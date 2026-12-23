@@ -198,12 +198,6 @@ public def Segment.reopenCpu (seg : Segment) (commands : System.FilePath) (snap 
 
 variable {trace : CpuTrace} {attachment : Attachment} {meter : SystemdTelemetry.Attachment} {source : ByteArray}
 
-/-- Both bounds refer to observations by the indicated provider. Use the
-original full reading so CPU and clock cannot come from different samples. -/
-public def CpuTrace.Observed (trace : CpuTrace) (incarnation : String) (measured : PhaseSampler.Reading → Prop) : Prop :=
-  ∀ b ∈ trace.bands, ∀ pair ∈ [(b.beforeUsec, b.low), (b.afterUsec, b.high)],
-    ∃ r, measured r ∧ r.incarnation = incarnation ∧ r.clockUsec = pair.1 ∧ r.cpuUsec = some pair.2
-
 variable {Key Owner : Type}
 
 /-- A revision identifies the retained text pair and owner for each key.

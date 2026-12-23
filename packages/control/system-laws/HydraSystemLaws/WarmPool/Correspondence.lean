@@ -142,40 +142,4 @@ public theorem host_capacity_and_group_safety
    SchedulerPostgresHost.Group.reopen_admits_verified_worker
      allowDrain admitted actor directoryMatches hne⟩
 
-/-- A positive managed warm-pool supervisor settlement requires the exact
-claimant match and a retirement reread, a proposed completion receipt binds
-to the exact permission read and store call, and every relay-published
-baseline pair passed both replay/age checks within the 65,536-byte limit
-before an atomic file rename. -/
-public theorem supervisor_settlement_and_baseline_publication
-    {Output : Type} {route : Hydra.Agent.NamedAuthority.Route}
-    {actor : WorkerInstance} {opened : Postgres.Managed.ScopedPool route}
-    {boundary : Hydra.Agent.ExecutionAuthority.ManagedExecution UInt64 UInt64 String Output}
-    {supervisor : Postgres.Managed.Supervisor route Output}
-    {pool : Postgres.Managed.Pool}
-    {release check : Hydra.Agent.Control.DispatchHandle → IO Bool}
-    {h : Hydra.Agent.Control.DispatchHandle}
-    {s0 t0 s1 t1 : World}
-    (effects : Postgres.Managed.Effects opened actor boundary supervisor pool release)
-    (settled : (supervisor.worker.withLaunchCheck check).settle h s0 = .ok (.settled true) t0)
-    {classify : Except IO.Error Output → IO (Option (Hydra.Completion.Evidenced.Decision ByteArray))}
-    {decision receipt}
-    (proposed : (supervisor.worker.withLaunchCheck check).complete h classify s1 =
-      .ok (.proposed decision (.ok receipt)) t1)
-    {cfg : Planning.Baseline.Relay.Config}
-    {read : IO (Option Planning.Baseline.Pair)}
-    {pair : Planning.Baseline.Pair} {rs rt : World}
-    (pubOk : Planning.Baseline.Relay.relayOnce cfg read rs = .ok (some pair) rt) :
-    (h.dispatch.claimant = route.claimant ∧ ∃ u v, Postgres.Managed.RetiredRelease pool h u v) ∧
-    (h.dispatch.claimant = route.claimant ∧ ∃ reply u v p,
-      classify reply u = .ok (some decision) v ∧
-      Postgres.Managed.Resolved pool h decision receipt p v t1) ∧
-    (pair.encode.compress.toUTF8.size ≤ 65536 ∧
-      ∃ previous receiptCut finalCut path u v,
-        Planning.Baseline.Relay.accepts cfg.meter.toPolicy previous pair receiptCut ∧
-        Planning.Baseline.Relay.accepts cfg.meter.toPolicy previous pair finalCut ∧
-        IO.FS.rename path cfg.meter.sample u = .ok () v) := by
-  obtain ⟨_, _, _, published⟩ := Planning.Baseline.Relay.publication pubOk
-  exact ⟨effects.settled settled, effects.proposed proposed, published.checks⟩
-
 end Hydra.Controller.WarmPool.Correspondence

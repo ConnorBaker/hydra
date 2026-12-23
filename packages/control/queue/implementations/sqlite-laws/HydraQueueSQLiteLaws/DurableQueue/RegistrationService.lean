@@ -162,7 +162,7 @@ public def Frame.indexed (f : Frame) (rank : UInt64 → Nat) : Prop :=
 
 /-- Read a new upper key only on wrapping. A fresh read includes the
 watched registration and cannot lose earlier registrations. -/
-public def Extends (f g : Frame) (rank : UInt64 → Nat) (k : Nat) : Prop :=
+private def Extends (f g : Frame) (rank : UInt64 → Nat) (k : Nat) : Prop :=
   last f.row = f.bounds.2 → k < rank g.latest ∧ rank f.bounds.2 ≤ rank g.latest
 
 private theorem Wins.prefixStep (history : Wins n limit frames) (i : Fin (n+1)) (t : Nat)
@@ -199,7 +199,7 @@ private theorem Wins.callback (history : Wins n limit frames) (m : Nat) (hm : m 
 
 /-- A single registration submitted with currently eligible alternatives.
 No predecessor allowance is needed on a one-row page. -/
-public def Frame.funded (f : Frame) (row : Entry) (offers : Array Snapshot.Alternative) : Prop :=
+private def Frame.funded (f : Frame) (row : Entry) (offers : Array Snapshot.Alternative) : Prop :=
   f.snapshot.validate ⟨f.snapshot.id, #[]⟩ = .ok () ∧
   f.snapshot.requests = #[⟨Planning.requestId row.key, row.kind, offers⟩] ∧
   Room f.snapshot offers (fun _ => 0)
@@ -335,7 +335,7 @@ public abbrev one (_ : Unit) (_ : Unit) : Nat := 1
 
 /-- The live admission wrapper reserves the generation before the
 protected grant. The store may recheck the caller at that boundary. -/
-public def reserving (a : ReservedStore UInt64 UInt64 String D R) : ReservedStore UInt64 UInt64 String D R :=
+private def reserving (a : ReservedStore UInt64 UInt64 String D R) : ReservedStore UInt64 UInt64 String D R :=
   {a with grant := fun key op request => do a.reserve key; a.grant key op request}
 
 local notation "Events" => Array (AdmissionLoop.Observation UInt64 UInt64 String)

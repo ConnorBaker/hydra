@@ -30,7 +30,7 @@ import all HydraWorker.NamedAuthority
 
 namespace Hydra.Agent.NamedAuthority.Grpc
 /-- Every accepted reply has the exact encoding for this physical request. -/
-public theorem decodeReply_exact {request bytes : ByteArray} {reply : Reply}
+private theorem decodeReply_exact {request bytes : ByteArray} {reply : Reply}
     (h : decodeReply request bytes = .ok reply) :
     ∃ route command, decodeRequest request = .ok (route, command) ∧
       command.accepts reply = true ∧ bytes = encodeReply request reply := by

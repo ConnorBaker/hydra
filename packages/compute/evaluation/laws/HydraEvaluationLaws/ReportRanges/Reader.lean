@@ -117,7 +117,7 @@ A rejected fragment has no successor. -/
 
 /-- The reader keeps its newest fragment first. The reducer consumes the
 same observations in chronological order. -/
-public theorem trace_iff_mtr :
+private theorem trace_iff_mtr :
     Trace r fs s ↔ (reducer r).MTr (Session.start r) fs.reverse s := by
   induction fs generalizing s with
   | nil => rw [List.reverse_nil, Cslib.LTS.MTr.nil_iff]; exact ⟨fun h => by cases h; rfl, fun h => h ▸ .start⟩
@@ -844,54 +844,6 @@ open Hydra.WP Std.WP
 
 section
 set_option experimental.vcgen true
-
-/-- A complete singleton page decodes only after its entire original
-line has been assembled. Check any marker independently at byte zero. -/
-public theorem poll_line {attempt : Attempt} {source : ByteArray} {ordinal limit : Nat}
-    {raw : Reader ByteArray ByteArray ByteArray} {line : String} {report : Iets.Report}
-    {snap : Remote.PageHistory.Snapshot} {s t : World}
-    (read : raw.readPage attempt ordinal limit s =
-      .ok (.page ⟨attempt, source, ordinal, #[⟨ordinal, line.toUTF8⟩], snap.terminal⟩) t)
-    (valid : 0 < limit) (inside : ordinal < snap.rows.length)
-    (parsed : Iets.parseLine line = .ok report)
-    (marker : ∀ bytes, snap.outcome = some bytes → ∃ observed,
-      decodeObservedTerminal attempt source bytes = .ok observed ∧
-      observed.outcome.validReportCount snap.rows.length = true) :
-    let logical := snap.outcome.bind fun bytes =>
-      (decodeObservedTerminal attempt source bytes).toOption.map fun observed =>
-        (⟨snap.rows.length, observed.outcome⟩ : Terminal TerminalOutcome)
-    Remote.pollFresh (reader raw) attempt source ordinal none limit s =
-      .ok (.ok ⟨attempt, source, ordinal, #[⟨ordinal, (report, line)⟩], logical⟩) t := by
-  intro logical
-  have event : (reader raw).readPage attempt ordinal limit s =
-      .ok (.page ⟨attempt, source, ordinal, #[⟨ordinal, (report, line)⟩], logical⟩) t := by
-    have decoded : decodeReport line.toUTF8 = .ok (report, line) := by
-      simp [decodeReport, String.fromUTF8?, String.toUTF8_eq_toByteArray, line.isValidUTF8, String.fromUTF8_eq_ofByteArray, parsed]
-    have single {α β : Type} (f : α → IO β) (a : α) : Array.mapM f #[a] = (do return #[← f a]) := by simp [Array.mapM, Array.mapM.map]
-    unfold reader readWith payloadDecoder Remote.PayloadDecoder.reader; dsimp only; rw [EIO.bind_of_ok _ read]; dsimp only
-    have harr : (Array.mapM (fun entry : ReportAt ByteArray => do
-        let r ← IO.ofExcept ((decodeReport entry.report).mapError fun error => s!"cannot read Iets report at ordinal {entry.ordinal}: {error}")
-        pure ({ ordinal := entry.ordinal, report := r } : ReportAt (Iets.Report × String)))
-        #[⟨ordinal, line.toUTF8⟩] : IO _) t = .ok #[⟨ordinal, (report, line)⟩] t := by
-      rw [single]; apply Triple.ok_of; vcgen; all_goals simp_all [Except.mapError]
-    rw [EIO.bind_of_ok _ harr]; dsimp only [Remote.PageHistory.Snapshot.terminal, logical]
-    cases h : snap.outcome with
-    | none => rw [Option.map_none, Option.mapM, EIO.bind_of_ok _ (EIO.pure_eq (none : Option (Terminal TerminalOutcome)) t)]; exact EIO.pure_eq _ _
-    | some bytes =>
-      obtain ⟨observed, ok, count⟩ := marker _ h; simp only [Option.map_some, Option.mapM, ← LawfulMonad.bind_pure_comp]
-      apply Triple.ok_of; vcgen; all_goals try grind
-      all_goals simp_all [Except.toOption, Bind.bind, Except.bind, Pure.pure, Except.pure, Functor.map, Except.mapError]
-  unfold Remote.pollFresh; simp only [beq_eq_false_iff_ne.mpr (Nat.ne_of_gt valid), Bool.false_eq_true, ↓reduceIte]
-  rw [EIO.bind_of_ok _ event]
-  have bound : ∀ m, logical = some m → ordinal < m.reportCount := by
-    simp only [logical, Option.bind_eq_some_iff, Option.map_eq_some_iff]; rintro m ⟨_, _, _, _, rfl⟩; exact inside
-  apply Triple.ok_of; vcgen; all_goals try grind
-  cases h : logical with
-  | none => simp [Remote.validatePage, Nat.ne_of_gt valid, Bind.bind, Except.bind, Pure.pure, Except.pure, ← Array.forIn_toList]
-  | some val =>
-    have hb := bound val h
-    simp [Remote.validatePage, Nat.ne_of_gt valid, Nat.not_lt.mpr valid, Bind.bind, Except.bind, Pure.pure, Except.pure, ← Array.forIn_toList]
-    rw [ite_eq_right (Nat.not_lt.mpr (by omega))]
 
 end
 

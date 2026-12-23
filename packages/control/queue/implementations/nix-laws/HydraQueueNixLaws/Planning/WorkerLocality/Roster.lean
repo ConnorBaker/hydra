@@ -54,7 +54,7 @@ variable {clock : IO Nat} {config : Config} {policy : Policy} {budget : Nat}
 
 /-- The provider returned the complete rows of this capture, in order.
 The last check inside the window succeeds after pricing. -/
-public def Priced (clock : IO Nat) (config : Config) (policy : Policy)
+private def Priced (clock : IO Nat) (config : Config) (policy : Policy)
     (offers : Capture) (inc result : Plan) (budget : Nat) (window : Window)
     (opened deadline priced : Nat) (s t : World) : Prop :=
   ∃ q, ∃ rows : Accepted q, ∃ before measured a b c d,

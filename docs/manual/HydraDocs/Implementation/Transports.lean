@@ -63,13 +63,13 @@ Trigger registry, evaluator journal reads and protected writes, scheduler and wo
 Listeners bind numeric IPv4 or IPv6 addresses subject to application restrictions. All routes must preserve the intended authority and history.
 :::
 
-:::theorem "unary-reply-observation" (parent := "service-transport") (uses := "native-grpc-endpoints, unary-caller-projection") (lean := "Hydra.Transport.Grpc.oneRequest_session, Hydra.Transport.Grpc.unaryBody_decoded, Hydra.Transport.Grpc.unaryResult_session, Hydra.Transport.Grpc.unaryResult_answered")
+:::theorem "unary-reply-observation" (parent := "service-transport") (uses := "native-grpc-endpoints, unary-caller-projection") (lean := "Hydra.Transport.Grpc.oneRequest_session, Hydra.Transport.Grpc.unaryBody_decoded, Hydra.Transport.Grpc.unaryResult_answered")
 On the server side, the adapter submits the complete batch of decoded messages to the {bpref "unary-caller-projection"}[session receiver]. A sole message, even an empty payload, gives the original handler action with all its effects and errors, whereas zero or multiple messages return invalid argument without calling the handler (using buffered dispatch at half-close rather than substituting empty bytes).
 
 On the client side, if the adapter returns OK, one decoder call on the full data buffer returns the exact payload with no remainder at the adapter’s IO boundaries under the supplied size limit, while a returned failure status requires absent data (distinguishing an empty message from absence). For an OK result, a projected exchange explains that payload exactly when the chosen relation permits it for the request; framing, routing and attribution to the actual service remain transport assumptions.
 :::
 
-:::theorem "grpc-method-lookup" (parent := "service-transport") (uses := "unary-reply-observation, worker-scoped-trace") (lean := "Hydra.Transport.Grpc.Routes.Unique.resolves, Hydra.Transport.Grpc.Routes.shadow, Hydra.Agent.Grpc.Routes.direct_checked, Hydra.Agent.Grpc.Routes.checked_exchange")
+:::theorem "grpc-method-lookup" (parent := "service-transport") (uses := "unary-reply-observation, worker-scoped-trace") (lean := "Hydra.Transport.Grpc.Routes.Unique.resolves, Hydra.Agent.Grpc.Routes.direct_checked, Hydra.Agent.Grpc.Routes.checked_exchange")
 The pinned server selects the first matching `/service/method` path: distinct paths resolve each registered handler to its own path, whereas service `A/B` with method `C` shadows service `A` with method `B/C` if registered first. Health, optional footprint probes, ordinary or evidenced worker control, and optional activity reader routes have distinct paths in the checked compositions.
 
 For a direct named worker with ordinary control, {bpref "grpc-worker-control"}[`WorkerRoute.Check`] is installed after Control and before the optional activity reader, preserving distinct paths and resolving to the worker’s pinned history and configured authority:

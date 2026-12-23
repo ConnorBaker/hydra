@@ -88,7 +88,7 @@ private theorem Target.selected_work {h : Control.DispatchHandle} {assignment : 
 worker configuration gives a fresh Start, the copy request used the measured cache
 and derivation. Its destination and the measured target share a selector.
 The instance claim and handoff still concern the exact assigned dispatch. -/
-public theorem Target.Measured.staged_start
+private theorem Target.Measured.staged_start
     {opened installed p q start finish : World} {i : WorkerInstance}
     {route : NamedAuthority.Route} {call : NamedAuthority.Call}
     {resolveWork : String → IO ExecutionAuthority.NixSelection} {trust : Bool}

@@ -729,7 +729,7 @@ public theorem retry (fmt : Format) (run : Round row last)
 
 /-- A committed submission with no successful reply. The error alone
 does not establish a commit. -/
-public def Lost (client : Client) (scope : String) (raw after : Raw) (state : History)
+private def Lost (client : Client) (scope : String) (raw after : Raw) (state : History)
     (r : Row) (cause : IO.Error) (s t : World) : Prop :=
   match client with
   | .sqlite h => SQLite.LostAcknowledge h scope raw after state r r cause s t

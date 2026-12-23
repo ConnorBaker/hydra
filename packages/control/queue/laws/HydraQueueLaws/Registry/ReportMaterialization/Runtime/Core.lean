@@ -220,29 +220,6 @@ private theorem retry_complete_iff (run : Run upper start final batch.intents pa
   refine ⟨fun ⟨replay, step⟩ => let ⟨_, _, _, all, guard, _⟩ := projected batch encode before replay step; ⟨all, guard.sourceMatches, guard.reportsAccepted⟩,
     fun ⟨all, source, accepted⟩ => ⟨⟨run.retry limit, run.order, all.symm⟩, by simp [advance, source, accepted, Except.toOption]⟩⟩
 
-/-- Set coverage alone misses the second occurrence. The protocol can
-checkpoint after one receipt and one lost reply for the same intent.
-The ordered policy blocks, and a retry can return both original keys. -/
-public theorem duplicate_loss {item : Item} {key : Key}
-    (twice : batch.intents = [item, item]) (first : start.ensure upper item = (Result.registered key, final))
-    (source : encode before.source = batch.cursor.source) {after : Table}
-    (accepted : acceptReports before batch.page.reports.toList = .ok after) :
-    let pair := (item, key); let pass : Pass Item := ⟨[pair], .lost pair⟩
-    ∃ run : Run upper start final batch.intents pass, advance batch encode before run = none ∧
-      Path batch.selected (recorded final) (fun _ => False) .ready (.checkpointed (seen pass.confirmed)) ∧
-      ∃ replay : Run upper final final batch.intents ⟨[pair, pair], .complete⟩,
-        advance batch encode before replay = some (batch.next, after) := by
-  let pair := (item, key); let loss : Pass Item := ⟨[pair], .lost pair⟩
-  have run : Run upper start final batch.intents loss :=
-    ⟨Calls.snoc (Calls.snoc .nil first) (final.ensure_replay upper item key (committed first)), by rw [twice]; exact List.prefix_refl _, trivial⟩
-  refine ⟨run, (blocked_retry batch encode before run (Or.inl (by simp [loss])) upper).1, ?_,
-    (retry_complete_iff batch encode before run after upper).mpr ⟨twice.symm, source, accepted⟩⟩
-  have equal : batch.selected = seen loss.confirmed := by ext; simp [Batch.selected, twice, seen, loss, Pass.confirmed, pair]
-  exact (((working batch.selected equal.symm.subset run.confirmed).tail
-    (show Hydra.Protocol.ReportMaterialization.Step batch.selected (recorded final) (fun _ => False) _
-      (.working (insert item (seen loss.confirmed)) (seen loss.confirmed)) from ⟨.request item (by simp [Batch.selected, twice])⟩)).tail
-    ⟨.replyLost item (Set.mem_insert _ _)⟩).tail ⟨.checkpoint equal.subset⟩
-
 section Ordered
 
 open _root_.Hydra.Protocol.ReportMaterialization

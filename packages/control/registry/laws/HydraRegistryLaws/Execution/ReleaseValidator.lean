@@ -267,7 +267,7 @@ public theorem publishes (a : Attempt) (ok : eligible m o a) :
   Policy.publishes (accepted m o a ok)
 /-- A returned attempt has a qualifying family at a greatest eligible rank.
 Conversely, every tied attempt with such a family appears in the result. -/
-public theorem mem_current (a : Attempt) :
+private theorem mem_current (a : Attempt) :
     a ∈ current m o ↔ ∃ ok : eligible m o a,
       (policy m o).current a (result (o.scan a)) (fun n => (selected m o a ok n).witness) := by
   simp only [current, List.mem_filter, List.all_eq_true, decide_eq_true_eq]
@@ -275,12 +275,6 @@ public theorem mem_current (a : Attempt) :
       best b ⟨(completed_info m o b (Policy.exact_scan yes).2.2).2.2.1, eligible_of_accepts m o yes⟩⟩,
     fun ⟨ok, valid⟩ => ⟨⟨(completed_info m o a (Policy.exact_scan valid.1).2.2).2.2.1, ok⟩,
       fun b ⟨_, checked⟩ => valid.2 b _ _ (accepted m o b checked)⟩⟩
-/-- Compare against the ranks of all qualifying families, including
-witnesses other than those selected by the executable search. -/
-public theorem greatest {a : Attempt} (mem : a ∈ current m o) :
-    let p := policy m o
-    IsGreatest {rank | ∃ b s family, p.qualifies b s family ∧ (p.expected b).2 = rank} (p.expected a).2 :=
-  (((policy m o).current_iff _ _ _).mp ((mem_current m o a).mp mem).choose_spec).2
 /-- Emit the ranked attempts with their exact receipts in manifest order. -/
 public def validate : List (Attempt × List (Path × Receipt)) :=
   (current m o).attach.map fun a =>

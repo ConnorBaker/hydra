@@ -363,7 +363,7 @@ private theorem ClaimRead.remote {history scope claimant host port timeoutMs bin
   · obtain ⟨rfl⟩ := ClaimObservation.observed.inj ‹ClaimObservation.observed _ = _›; subst ‹_ = t›; exact ⟨_, ‹_›⟩
 /-- Publish the exact binding at the resolved decision path and return
 from the staging cleanup before beginning the selected action. -/
-public def PublishedDecision (dir : Boundary) (grant : Binding) (path : System.FilePath) (k d : World) : Prop :=
+private def PublishedDecision (dir : Boundary) (grant : Binding) (path : System.FilePath) (k d : World) : Prop :=
   dir.decide path grant.admission.toUTF8 k = .ok true d
 /-- The winning publication returns after staging cleanup. Its continuation
 checks a derivation, reserves the output root when requested and hands that
@@ -593,7 +593,7 @@ public theorem ManagerReply.authorized {config : Configuration} {installable : S
 end
 /-- A positive managed read belongs to the requested instance, route and
 execution. It carries no observation of local quiescence. -/
-public def AdmittedRead (remote : RemoteReader) (endpoint : AdmissionEndpoint)
+private def AdmittedRead (remote : RemoteReader) (endpoint : AdmissionEndpoint)
     (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity) : Prop :=
   ∀ {history scope host : String} {claimant : UInt64} {port timeoutMs : Nat}
     {grant : Handle UInt64 UInt64 String} {claim : Recovery.ManagedPermission} {s t : World},

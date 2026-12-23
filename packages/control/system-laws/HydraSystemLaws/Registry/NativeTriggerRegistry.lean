@@ -107,14 +107,4 @@ public theorem postgres_page_refines_cut
       unfold Grpc.maxPageSize Hydra.Controller.JobsetRunRegistrySql.maxPageSize; omega] at hpage
     exact hpage.trans (by unfold History.Cut.view; rfl))
 
-/-- A failing PostgreSQL point read propagates its error instead of producing
-an empty answer that could be mistaken for trigger absence. -/
-public theorem postgres_interrupted_read_propagates_error
-    {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment}
-    {s t u v : World} {scope trigger : ByteArray} {err : IO.Error}
-    (opened : recoverAssigned execute pin s = .ok port t)
-    (failed : execute (Transfer.read pin scope trigger) true u = .error err v) :
-    port.lookup scope trigger u = .error err v :=
-  Transfer.interrupted opened failed
-
 end Hydra.SystemLaws.Registry.NativeTriggerRegistry

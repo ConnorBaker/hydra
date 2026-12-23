@@ -198,7 +198,7 @@ private theorem cacheTransfer_iff {nix : System.FilePath} {destination : Nix.Cli
 /-- A local hit or the complete installation sequence. Following a miss
 the receiver checks its own store before reconsidering the order under
 the delivery lock. A concurrent installation can supply the report. -/
-public def Installation (order : Order) (claim : Claim) (registry : Registry)
+private def Installation (order : Order) (claim : Claim) (registry : Registry)
     (transfer : Transfer) (report : Json) (s t : World) : Prop :=
   localStep order claim registry none none s = .ok (some report) t ∨
     ∃ a b c d tag evidence,

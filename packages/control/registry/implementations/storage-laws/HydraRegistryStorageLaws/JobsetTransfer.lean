@@ -41,7 +41,7 @@ public def read (pin : Assignment) (scope trigger : ByteArray) : String :=
 
 /-- SQL transmits invocation, submission and binding. It omits the attempt
 number. Only initial attempts are representable. -/
-public def Fields (values : List String) (run : Stored) : Prop :=
+private def Fields (values : List String) (run : Stored) : Prop :=
   ∃ invocation submission binding,
     values = [invocation, submission, binding] ∧
     Hydra.Sql.decodeUInt64 invocation = pure run.attempt.invocation ∧
@@ -199,7 +199,7 @@ public def pageQuery (pin : Assignment) (scope : ByteArray) (after : UInt64) (li
     ORDER BY invocation LIMIT {min limit maxPageSize};"
 
 /-- The four SQL fields, before the registry constructs a run. -/
-public def EntryFields (line : String) (row : Entry) : Prop :=
+private def EntryFields (line : String) (row : Entry) : Prop :=
   ∃ trigger fields, line.splitOn ":" = trigger :: fields ∧ parseHex trigger = pure row.1 ∧
     Fields fields row.2
 

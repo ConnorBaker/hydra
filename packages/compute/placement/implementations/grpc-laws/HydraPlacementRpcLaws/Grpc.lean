@@ -140,35 +140,6 @@ private theorem planWindowWith_ok {plan : Snapshot → IO (Except PlanError Snap
   · obtain ⟨_, _, called, mapped⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := EIO.pure_ok mapped
     exact .inr ⟨Bool.eq_false_iff.mpr ‹_›, _, called, rfl⟩
 
-/-- Both an initial selection and a retry filtered by retained IDs use the
-current parent snapshot. A successful answer is feasible for that parent.
-Only a nonempty window witnesses a remote attempt. -/
-public theorem window_success {window : Snapshot} {id : String} {ids : Std.HashSet String}
-    (original : s.validate ⟨s.id, #[]⟩ = .ok ())
-    (filtered : window = { s with id, requests := s.requests.filter (ids.contains ·.id) })
-    (ok : planWindowWith (planWith limits call) s.id window before = .ok (.ok p) after) :
-    (Placement.caller s).MTr .ready [.request s, .response p] (.accepted p) ∧
-      ((window.requests.isEmpty = true ∧ p = ⟨s.id, #[]⟩ ∧ before = after) ∨
-        (window.requests.isEmpty = false ∧ ∃ q,
-          Accepted limits call window q before after ∧
-          p = { q with snapshotId := s.id })) := by
-  rcases planWindowWith_ok ok with ⟨empty, h, rfl⟩ | ⟨nonempty, result, called, h⟩
-  · cases h; exact ⟨Placement.response_trace original, .inl ⟨empty, rfl, rfl⟩⟩
-  · cases result with
-    | error => cases h
-    | ok q =>
-      cases h; have accepted := success_iff.mp called; subst window
-      exact ⟨Placement.response_trace (s.validate_of_restriction _ _ q original
-        (fun _ m => by simp at m; exact Array.mem_toList_iff.mpr m.1) accepted.valid), .inr ⟨nonempty, q, accepted, rfl⟩⟩
-
-/-- The client checked admissibility. Correlation with the producer of
-the actual proposal remains necessary for a projected service exchange. -/
-public theorem Accepted.delivered_iff (h : Accepted limits call s p before after)
-    (produces : Placement.Service.Producer) :
-    Placement.Service.Delivered produces s p ↔ produces s p := by
-  rw [Placement.Service.exchange_iff]
-  exact ⟨And.left, fun produced => ⟨produced, (s.validate_iff p).mp h.valid⟩⟩
-
 variable {planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Plan)}
   {serverLimits : Limits} {u v : World}
 

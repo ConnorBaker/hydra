@@ -42,18 +42,6 @@ public def DeferredRevoke (worker : Worker UInt64 UInt64 String Output Decision)
 section
 set_option experimental.vcgen true
 
-/-- A pending reply requires a managed worker and a reported claim. Retirement
-of an unused permission would have returned a different phase. -/
-public theorem revoke_pending (ok : worker.revoke handle s = .ok (some .pending) t) :
-    worker.DeferredRevoke handle s t := by
-  apply Triple.of_ok ok; unfold revoke; vcgen
-  all_goals try contradiction
-  all_goals simp only [Option.some.injEq] at *; subst_vars
-  · exact ⟨_, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, rfl⟩
-  all_goals
-    have hadv : (‹Entry UInt64 UInt64 String Output›).phase.advance (.revoke : Event Unit) = .pending := ‹_›
-    cases hphase : (‹Entry UInt64 UInt64 String Output›).phase <;> simp [Phase.advance, hphase] at hadv
-
 /-- The initial phase read by the confirmation for this handle.
 The final cache update is a separate critical section. -/
 public def ConfirmationRead (worker : Worker UInt64 UInt64 String Output Decision)
@@ -207,7 +195,7 @@ set_option experimental.vcgen true
 
 /-- The optional policy for reporting joined failures can defer settlement
 of the current dispatch. On that path only a retired unused grant passes. -/
-public def SettlementGate (worker : Worker UInt64 UInt64 String Output Decision)
+private def SettlementGate (worker : Worker UInt64 UInt64 String Output Decision)
     (h : DispatchHandle) (s t : World) : Prop :=
   (worker.terminalFailure = none ∧ s = t) ∨
   ∃ owner decision current u,
@@ -408,7 +396,7 @@ public def FailureReceipt (worker : Worker UInt64 UInt64 String Output)
 
 /-- The dispatch recheck precedes retirement. A nonmatching or absent dispatch
 uses the same IO token. A matching dispatch must have a failure receipt. -/
-public def TerminalRow (worker : Worker UInt64 UInt64 String Output)
+private def TerminalRow (worker : Worker UInt64 UInt64 String Output)
     (journal : ManagedJournal UInt64 UInt64 String)
     (boundary : ManagedExecution UInt64 UInt64 String Output)
     (binding : ManagedBinding UInt64 UInt64 String)
@@ -530,23 +518,6 @@ public def PagePosition (worker : Worker UInt64 UInt64 String Output Decision)
     ∃ left right prior later, bindings.toList = left ++ member :: right ∧
       results.toList = prior ++ (h, .ok (.settled true)) :: later ∧
       left.mapM visit read = .ok prior a ∧ right.mapM visit b = .ok later t
-
-/-- Invert the opened worker's sweep through the selected journal, exact
-inventory member, matched occurrence and verified positive release callback. -/
-public theorem reconciled_page {lineage execution launches check}
-    {after next : Option ManagedCursor} {limit : Nat} {results} {initial openedAt : World}
-    (opened : openManagedWorkerAt lineage execution release launches boundary initial = .ok worker openedAt)
-    (run : (worker.withLaunchCheck check).reconcileManagedPage after limit s = .ok (next, results) t)
-    (settled : (h, .ok (.settled true)) ∈ results) :
-    ∃ journal bindings read, launches.managed = some journal ∧
-      journal.unsettled boundary.scope { after, limit := some limit } s = .ok bindings read ∧
-      ∃ member ∈ bindings, ∃ a b u v,
-        (worker.withLaunchCheck check).PagePosition journal boundary bindings results member h read a b t ∧
-        (worker.withLaunchCheck check).Reconciled release journal boundary member h a b u v := by
-  obtain ⟨journal, selected, bindings, read, managed, listed, member, mem, a, b, called⟩ := page_binding run settled
-  obtain ⟨_, _, found, rfl⟩ := openManagedWorkerAt_eq opened; cases managed
-  obtain ⟨u, v, recovered⟩ := reconcile_row (release := release) rfl rfl called.1
-  exact ⟨_, bindings, read, found, listed, member, mem, a, b, u, v, called, recovered⟩
 
 open Hydra.Protocol.WorkerControl.Managed
 

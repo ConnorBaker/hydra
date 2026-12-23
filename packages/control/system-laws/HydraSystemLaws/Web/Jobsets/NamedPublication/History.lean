@@ -341,45 +341,6 @@ local notation "Command" => Hydra.Protocol.JobsetRegistration.Service.Command
   (ByteArray × ByteArray) ByteArray ByteArray
 local notation "Response" => JobsetRunRegistry.Registration ByteArray ByteArray
 local notation "Event" => Hydra.ConcurrentGrants.Invocation Command Response
-/-- Compare a successful first registration with the actual Ensure occurrence
-after its empty lookup. A racing caller may already see a replay. Retaining
-that order across promotion suffices to replay the full receipt directly
-on the replacement, even if it has a different resolver. -/
-public theorem protected_first {initial replacement : DurableService} {old : Port}
-    {scope : Scope} {trigger : String} {force replayed : Bool}
-    {a : JobsetRunRegistry.Allocation} {calls : List Event} {log view : List Command}
-    {before after : Hydra.AuthorityPromotion.State Command} {epoch : Nat} {x y z : World}
-    (valid : ¬ trigger.trimAscii.isEmpty = true)
-    (uses : initial.Uses old)
-    (miss : old.lookup (scopeBytes scope) trigger.toUTF8 s = .ok none z)
-    (first : initial.register scope trigger force s = .ok (.accepted run replayed) t)
-    (compared : ∀ candidate u reply, initial.Candidate scope candidate z u →
-      old.ensure (scopeBytes scope) trigger.toUTF8 (forceBytes force) candidate u = .ok reply t →
-      ∃ i ∈ calls, i.call = ⟨⟨(scopeBytes scope, trigger.toUTF8), forceBytes force⟩, candidate⟩ ∧
-        ∃ n, i.reply = some (n, reply))
-    (explained : Hydra.InvocationHistory.Explains (AllocationHistory.register a)
-      (AllocationHistory.empty a) calls log)
-    (protectedCalls : log <+: before.protectedLog)
-    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
-    (served : after.CanServe epoch view)
-    (opened : replacement.Uses registry)
-    (lookup : registry.lookup (scopeBytes scope) trigger.toUTF8 x =
-      .ok ((AllocationHistory.recover a view).history (scopeBytes scope, trigger.toUTF8)) y) :
-    ∃ raw, Decodes scope trigger raw run ∧ run.scope = scope ∧ run.triggerId = trigger ∧
-      (AllocationHistory.recover a log).history (scopeBytes scope, trigger.toUTF8) = some raw ∧
-      (∃ i ∈ calls, i.call = ⟨⟨(scopeBytes scope, trigger.toUTF8), raw.request⟩, raw.binding⟩) ∧
-      registry.lookup (scopeBytes scope) trigger.toUTF8 x = .ok (some raw) y ∧
-      replacement.register scope trigger force x = .ok (.accepted run true) y := by
-  obtain ⟨raw, ⟨request, recorded⟩, decoded⟩ := register_recorded uses first
-  rcases recorded with ⟨hit, _⟩ | ⟨_, _, candidate, missing, built, ensured, _⟩; · cases miss.symm.trans hit
-  cases miss.symm.trans missing; obtain ⟨i, mem, call, _, reply⟩ := compared _ _ _ built ensured
-  have stored := (AllocationHistory.returned_run (run := raw) explained mem reply (by cases replayed <;> simp)).1
-  rw [call] at stored; have retained := (AllocationHistory.protected_retry stored protectedCalls steps served candidate).1
-  rw [retained] at lookup
-  have address : run.scope = scope ∧ run.triggerId = trigger := by
-    apply Triple.of_ok (decoded.2 y); unfold receipt; set_option experimental.vcgen true in vcgen <;> (subst_vars; rfl)
-  refine ⟨raw, decoded, address.1, address.2, stored, AllocationHistory.originating_call explained stored,
-    lookup, register_retained valid (by cases opened; exact ⟨raw, y, lookup, request, decoded.2 y⟩)⟩
 end Enrollment
 
 section Receiving

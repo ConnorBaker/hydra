@@ -704,7 +704,7 @@ variable {s : Scan K} {target : RecordedGrant} {possible : Finset K} {i start : 
 
 /-- A saved position parses as an in-range SQL tuple with a valid
 inclusive bound. The marker can refer to a grant no longer held. -/
-public def Scan.ValidMarker (s : Scan K) (i : Nat) : Prop :=
+private def Scan.ValidMarker (s : Scan K) (i : Nat) : Prop :=
   markerFields (s.marker i) = some (s.anchor i, s.cut i) ∧
   ∃ key op, (∀ u, decodeAnchor (s.anchor i) u = .ok (key, op) u) ∧ s.lo ≤ key.request ∧ key.request ≤ s.cut i ∧ s.cut i ≤ s.hi
 
@@ -750,7 +750,7 @@ private theorem Scan.Slice.project {cut : UInt64} {cursor : K} {visible : List K
 /-- Successful individual database calls in execution order. A nonempty
 suffix keeps its bound. On wrap the maximum and the new first page can
 come from different snapshots, each still containing the target. -/
-public def Scan.Queries (s : Scan K) (target : RecordedGrant) (possible : Finset K) (i : Nat) : Prop :=
+private def Scan.Queries (s : Scan K) (target : RecordedGrant) (possible : Finset K) (i : Nat) : Prop :=
   let size := s.config.realizationBatch.getD 8; let db := s.config.ledger
   ∃ u v tail,
     heldPage s.exe db (s.cut i) (some (s.anchor i)) size s.lo (some s.pin) u = .ok tail v ∧

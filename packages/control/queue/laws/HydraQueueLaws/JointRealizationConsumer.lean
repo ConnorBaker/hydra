@@ -38,7 +38,7 @@ private theorem Client.call_spec (c : Client R T) (g : Grant) (cmd : Command R)
 
 /-- The request only returned a slot after saving the same successor and
 observing the same committed reference on both sides of the worker reply. -/
-public def Client.Settled (c : Client R T) (g : Grant) (r : R) (successor : T) (s t : World) : Prop :=
+private def Client.Settled (c : Client R T) (g : Grant) (r : R) (successor : T) (s t : World) : Prop :=
   ∃ a b d e f released,
     c.save g.handle r successor s = .ok () a ∧ c.saved g.handle r a = .ok (some successor) b ∧
     c.authority.read g.handle.key b = .ok (.terminal (.succeeded r)) d ∧

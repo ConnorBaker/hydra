@@ -108,19 +108,19 @@ public noncomputable def reportFailure {σ : Type} [Handler σ]
     (handler : σ) (err : IO.Error) : Async Unit :=
   Connection.reportFailure handler err
 
-public noncomputable def pollNextEvent {α σ β : Type} [Transport α] [Handler σ] [Body β]
+private noncomputable def pollNextEvent {α σ β : Type} [Transport α] [Handler σ] [Body β]
     (config : Std.Http.Config) (handler : σ) (sources : ConnPollSources α β) : Async (ConnRecv β) :=
   Connection.pollNextEvent config handler sources
 
-public noncomputable def buildPollSources {α β : Type} [Transport α]
+private noncomputable def buildPollSources {α β : Type} [Transport α]
     (socket : α) (ctx : CancellationContext) (state : ConnState β)
     (wanted : Option (Option Nat)) (limit : Nat) : Async (ConnPollSources α β) :=
   Connection.buildPollSources socket ctx state wanted limit
 
-public noncomputable def endRequestStream {β : Type} (state : ConnState β) (reason : String) : Async Unit :=
+private noncomputable def endRequestStream {β : Type} (state : ConnState β) (reason : String) : Async Unit :=
   Connection.endRequestStream state reason
 
-public noncomputable def handleRecvEvent {σ β : Type} [Handler σ] [Body β]
+private noncomputable def handleRecvEvent {σ β : Type} [Handler σ] [Body β]
     (handler : σ) (config : Std.Http.Config) (event : ConnRecv β)
     (state : ConnState β) : Async (ConnState β × Bool) :=
   Connection.handleRecvEvent handler config event state

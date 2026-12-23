@@ -111,7 +111,7 @@ private theorem gzip_served {method route : String} (authority : String) (stream
 
 /-- The default client offer selects gzip. If this receipt survives the two codec calls,
 reading the exact server response through unaryResult recovers the invoked Submit result. -/
-public theorem submit_default {build : Build} {result : Result} (authority : String) (stream : UInt32) (frame : Framed data input s a)
+private theorem submit_default {build : Build} {result : Result} (authority : String) (stream : UInt32) (frame : Framed data input s a)
     (parsed : decodeRequest submission input = .ok (id, build)) (called : Invoked scope service.submit id build result a b)
     (encoded : Grpc.Compression.compressIO .gzip (receipt (echo input) result) b = .ok body c) (fits : body.size < 2^32)
     (read : Grpc.Compression.decompressIO .gzip body limit u = .ok (.ok (receipt (echo input) result)) v) :

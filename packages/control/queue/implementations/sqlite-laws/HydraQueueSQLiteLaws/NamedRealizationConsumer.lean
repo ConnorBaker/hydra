@@ -43,7 +43,7 @@ open Lean (FromJson Json fromJson?)
 /-- The successful answers of an IO operation at every initial world
 token under a fixed snapshot.
 Error details and the identity of the final token are outside this comparison. -/
-public def Answers {α : Type} (action : IO α) (p : α → Prop) : Prop :=
+private def Answers {α : Type} (action : IO α) (p : α → Prop) : Prop :=
   ∀ (s : World) a, (∃ t, action s = .ok a t) ↔ p a
 
 section

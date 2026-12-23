@@ -44,38 +44,6 @@ local notation "Dispatch" => GrantRecovery.Dispatch UInt64 UInt64 String
 variable {pool : Pool} {key : Key} {expected : PublicationDispatch.Description}
   {s t : World} {dispatch : Dispatch} {bytes : ByteArray} {result : Realized}
 
-/-- Historical evidence accepted for this dispatch. The stored worker store
-is descriptive. It does not authenticate a gateway or a reservation history. -/
-public def Matches (key : Key) (dispatch : Dispatch) (bytes : ByteArray) (result : Realized) : Prop :=
-  ∃ raw receipt, String.fromUTF8? bytes = some raw ∧
-    (Lean.Json.parse raw >>= Lean.fromJson?).toOption = some (receipt : Receipt) ∧
-    receipt.binding = Binding.forDispatch key dispatch ∧
-    result = ⟨receipt.outputPath, receipt.worker⟩
-/-- A terminal read and a grant receipt for operation zero of the same
-generation report the same assignment, even after a successful release. -/
-public def Winning (pool : Pool) (key : Key) (expected : PublicationDispatch.Description)
-    (dispatch : Dispatch) (s t : World) : Prop :=
-  ∃ assignment outcome u, dispatch = ⟨0, 0, assignment, expected.encode⟩ ∧
-    pool.store.authority key s = .ok (.terminal assignment outcome) u ∧
-    pool.store.lookupGrantReceipt key 0 ⟨0, none, expected.encode⟩ u =
-      .ok (some (.recorded (.granted assignment))) t
-/-- The dispatch had a durable claim. Retiring it after a launch does
-not erase that fact. An unused retirement cannot stand in for it. -/
-public def Claimed (pool : Pool) (key : Key) (expected : PublicationDispatch.Description)
-    (dispatch : Dispatch) (s t : World) : Prop :=
-  ∃ assignment u permission, dispatch = ⟨0, 0, assignment, expected.encode⟩ ∧
-    pool.store.lookupGrantReceipt key 0 ⟨0, none, expected.encode⟩ s =
-      .ok (some (.recorded (.granted assignment))) u ∧
-    pool.launches.read key dispatch u = .ok permission t ∧
-    (permission = .claimed ∨ permission = .retiredClaimed)
-/-- A replay can return true after the exact slot was already released.
-The final Boolean distinguishes a fresh release from this repeated call. -/
-public def Settled (pool : Pool) (key : Key) (dispatch : Dispatch)
-    (decision : Evidenced.Decision ByteArray) (changed : Bool) (s t : World) : Prop :=
-  ∃ u answer, pool.store.resolve key dispatch.claimant dispatch.assignment decision s =
-      .ok answer u ∧
-    (answer = .committed ∨ answer = .alreadyCommitted) ∧
-    pool.store.release key dispatch.assignment u = .ok changed t
 end Hydra.Web.Jobsets.SharedResult
 
 namespace Hydra.Web.Jobsets.DecisionStatus

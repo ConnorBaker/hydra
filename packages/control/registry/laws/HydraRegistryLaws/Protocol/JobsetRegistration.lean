@@ -350,10 +350,6 @@ public theorem recover_iff (a : Allocation) (log : List Input) (s : State) :
 variable {address : Scope × Trigger} {run : Run Request Binding}
 public theorem in_assignment (stored : (recover a log).history address = some run) :
     run.attempt.invocation.toNat ∈ Set.Icc a.first a.last := ((valid a log).known _ _ stored).2
-public theorem originating_call {calls : List (Invocation Input Reply)}
-    (explained : InvocationHistory.Explains (register a) (empty a) calls log) (stored : (recover a log).history address = some run) :
-    ∃ i ∈ calls, i.call = ⟨⟨address, run.request⟩, run.binding⟩ :=
-  List.mem_map.mp (explained.bounds.2.subset ((valid a log).known _ _ stored).1)
 public theorem persists {later : List Input} (kept : log <+: later)
     (stored : (recover a log).history address = some run) : (recover a later).history address = some run := by
   obtain ⟨tail, rfl⟩ := kept
@@ -418,22 +414,6 @@ public theorem returned_run {calls : List (Invocation Input Reply)} {i : Invocat
   rw [show recover a (prior.map Invocation.call) = (prior.map Invocation.call).foldl (fun t c => (register a t c).2) (empty a) from rfl,
     answer agrees heard] at atReply
   rcases success with rfl | rfl <;> simpa [AtReply] using atReply
-public theorem same_invocation {ranges : Array InvocationRange} {owner other : String} {b : Allocation}
-    {later : List Input} {key : Scope × Trigger} {r : Run Request Binding}
-    (left : Allocation.reserve owner ranges = .ok a) (right : Allocation.reserve other ranges = .ok b)
-    (lineage : owner = other → log <+: later ∨ later <+: log) (one : (recover a log).history address = some run)
-    (two : (recover b later).history key = some r) (equal : run.attempt.invocation = r.attempt.invocation) :
-    owner = other ∧ address = key ∧ run = r := by
-  have same : owner = other := by
-    by_contra distinct; have member := in_assignment one; rw [equal] at member
-    exact Set.disjoint_left.mp (Allocation.reserve_disjoint left right distinct) member (in_assignment two)
-  subst other; cases Except.ok.inj (left.symm.trans right)
-  have unique {xs : List Input} (h : (recover a xs).history address = some run) (k : (recover a xs).history key = some r) :
-      address = key ∧ run = r := by
-    have eq := (valid a xs).ba.2 address key ⟨run.request, (run.binding, run.attempt)⟩
-      ⟨r.request, (r.binding, r.attempt)⟩ (by simp [h]) (by simp [k]) (congrArg UInt64.toNat equal)
-    subst key; exact ⟨rfl, Option.some.inj (h.symm.trans k)⟩
-  exact ⟨rfl, (lineage rfl).elim (fun h => unique (persists h one) two) (fun h => unique one (persists h two))⟩
 public theorem protected_retry {before after : AuthorityPromotion.State Input} {epoch : Nat} {view : List Input}
     (stored : (recover a log).history address = some run) (protectedCalls : log <+: before.protectedLog)
     (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after) (served : after.CanServe epoch view) (candidate : Binding) :

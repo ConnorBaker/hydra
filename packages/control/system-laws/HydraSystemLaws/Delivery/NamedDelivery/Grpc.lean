@@ -58,7 +58,7 @@ variable {job : List String} {output source : String} {c : Citation} {w : Winner
 complete held closure. Its decoded reference is the one accepted for
 the issued order, including any prior pin. This statement concerns
 checked evidence. The receiver must establish its own live observation. -/
-public theorem delivered_report {expected : Option String} {call : Call} {publish : Publish} {s t : World} {json : Json}
+private theorem delivered_report {expected : Option String} {call : Call} {publish : Publish} {s t : World} {json : Json}
     (issued : assemble job output c w target source receipt = .ok o) (done : deliver o expected call publish s = .ok json t) :
     ∃ held ref tag, decode w.retained source = .ok held ∧ held.root.path = w.path ∧
       (c.path = none ∨ c.path = some held.root.path) ∧ o.checkReport json = .ok ref ∧
@@ -632,23 +632,6 @@ public def RootedRelease (receiver : Store.Retention.Registry) (held : Store.Ret
     Store.Retention.GuardedBy receiver key held (fun z a =>
       (∃ y, ManagedPublication.RootReport receiver key root.path y z) ∧ lock.tryLock false z = .ok true a) v w ∧
     Store.Retention.RecordedRelease authority source w x ∧ lock.unlock x = .ok () t
-
-/-- A successful journal handoff needs a second root check under the
-receiver lock even if a previous read verified an identical closure. -/
-public theorem releaseSource_rooted {pin : ReleasePin} {receiver : Store.Retention.Registry} {authority : Store.Retention.ReleaseAuthority}
-    (ok : j.releaseSource scope pin receiver authority s = .ok () t) :
-    ∃ held : Store.Retention.Retained, ∃ tag c b, held.handle.reference = pin.reference.toUTF8 ∧
-      held.observation.roots = #[scope.artifact] ∧ held.observation.scope = ⟨receiver.destination, tag, receiver.storeDir⟩ ∧
-      held.observation.selector = receiver.client.store ∧ VerifiedRead receiver tag held c ∧
-      RootedRelease receiver held scope.artifact authority pin.source b t := by
-  obtain ⟨_, _, claim, result, _, _, _, _, _, _, _, _, _, _, _, rechecked, ref, roots, _, read, use⟩ := releaseSource_checked ok
-  obtain ⟨_, _, ⟨_, _, _, _, seen⟩, _⟩ := NamedReceipt.Handoff.recheck_recovery_iff result rechecked
-  obtain ⟨_, _, _, capture⟩ := NamedReceipt.Handoff.active_capture seen; obtain ⟨route, selector, _⟩ := PublicationEvidence.capture_result capture; rw [← result.key] at use
-  obtain ⟨lock, u, v, w, x, validKey, file, guard, action, unlock⟩ := use
-  obtain ⟨dir, start, i, k, l, m, n, z, a, binding, valid, opened, entered, found, bound, active, matched, table, registered, taken, left⟩ := guard
-  refine ⟨result.retained, _, _, _, ref, roots, route, selector, read, lock, u, v, w, x, validKey, file,
-    ⟨dir, start, i, k, l, m, n, z, a, binding, valid, opened, entered, found, bound, active, matched, table, registered, ⟨⟨n, ?_⟩, taken⟩, left⟩, action, unlock⟩
-  rw [roots] at matched; rw [← bound]; exact ManagedPublication.report (ManagedPublication.single matched registered)
 
 local notation "View" => JobPublication.DestinationObservation Artifact String
 

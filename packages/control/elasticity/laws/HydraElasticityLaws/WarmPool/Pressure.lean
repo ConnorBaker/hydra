@@ -121,17 +121,6 @@ public theorem warm {v : Nat}
   all_goals try (simp_all [effective]; done)
   split at * <;> simp_all
 
-/-- Keep the exact original controller invariant across changing hints.
-A successful pressure turn starts a new history for the same worker. -/
-public theorem carries {signal : Option Nat} {past : List World}
-    (prior : Carries ledger provider graceMs clock worker past since)
-    (ok : reconcile ledger provider graceMs clock (effective worker signal) since s =
-      .ok (idle, action) t) :
-    Carries ledger provider graceMs clock worker (if signal.isSome then [] else s :: past) idle := by
-  cases signal with
-  | none => rw [show effective worker none = worker by simp [effective]] at ok; exact .step prior ok
-  | some v => rw [(warm ok).1]; exact .reset
-
 end
 
 end Hydra.Controller.WarmPool.Pressure
@@ -146,14 +135,6 @@ variable {worker : Worker} {ledger : Ledger} {provider : Provider} {graceMs : Na
 
 section
 set_option experimental.vcgen true
-
-/-- The reader supplied a post-start meter pair, observed the configured source
-and took its UTC cut, in that order. -/
-public def Sampled (ledger : Ledger) (input : IO (Option Planning.Baseline.Pair))
-    (rule : Rule) (start : Nat) (pair : Planning.Baseline.Pair)
-    (source : Demand) (cut : Nat) (s t : World) : Prop :=
-  ∃ a b, input s = .ok (some pair) a ∧ start < pair.lastAtMs ∧
-    ledger.observe rule.source a = .ok source b ∧ utcMs b = .ok (some cut) t
 
 end
 

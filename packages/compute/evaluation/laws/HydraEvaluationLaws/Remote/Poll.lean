@@ -509,18 +509,6 @@ public theorem monotone (covered : Covered state attempt prior) (served : Served
   cases prior; cases later; simp only [Snapshot.terminal] at rows source seals ⊢
   rename_i t1 _ _ t2; cases t1 <;> cases t2 <;> simp at seals ⊢; exact ⟨source, (rows.eq_of_length seals.1).symm, seals.2.symm⟩
 
-/-- At an exact cut these conditions are also sufficient in the promotion
-model. A permitted newer writer may carry any extension of an open prefix.
-This does not promise physical availability of such a writer. -/
-public theorem served_iff (exact : state.protectedLog = log attempt prior) :
-    Served state attempt later ↔ Extends prior later := by
-  refine ⟨monotone (by rw [Covered, exact]), fun ext => ?_⟩
-  have allowed : state.protectedLog <+: log attempt later := by
-    rw [exact]; cases h : prior.outcome with
-    | some => rw [ext.sealed (by simp [h])]
-    | none => obtain ⟨tail, rows⟩ := ext.rows; simp [log, Snapshot.terminal, h, ← rows, ext.source, List.append_assoc]
-  exact ⟨_, state.writer.epoch + 1, .single (.promote state ⟨state.writer.epoch + 1, log attempt later⟩ ⟨Nat.lt_succ_self _, allowed⟩), rfl, allowed, List.prefix_rfl⟩
-
 /-- Deployment premise at one particular opening call. A successful page
 has a witness at the requested authority and attempt, including the first
 retained row if present and the marker visible at that snapshot. No guarantee

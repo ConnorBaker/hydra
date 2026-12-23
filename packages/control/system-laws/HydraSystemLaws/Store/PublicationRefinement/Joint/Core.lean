@@ -110,50 +110,6 @@ private theorem closed_union {Name : Type} [Nonempty Name] {selected : Name → 
     obtain ⟨metadata, lookup, same⟩ := Option.map_eq_some_iff.mp resolved
     exact Option.isSome_iff_exists.mpr ⟨a, Option.map_eq_some_iff.mpr ⟨metadata, (rows _ _).mpr ⟨k, lookup⟩, same⟩⟩
 
-/-- One capture against a merged table supplies all the receiving premises
-for a run. Each selected name contributes a closed binding whose rows
-occur both in the merge and at its job's origin. Other jobs need not share
-that origin. The caller identifies the bindings, scopes and selectors and
-supplies one live interpretation of the captured table. -/
-public theorem capture_projections {Job : Type*} {request : Job → Capabilities.Request String String}
-    {transcript : Job → Realization.ChainObservation} {origin : Job → Receipt} (query : ∀ n, Query (request n) (transcript n) (origin n))
-    {nix : System.FilePath} {client : Nix.Client} {scope : Scope} {roots : Array Artifact} {expected : Table}
-    {s t : Hydra.WP.World} {whole : Receipt} (captured : capture nix client scope roots (some expected) s = .ok whole t)
-    (target : ∀ n, (query n).scope = scope ∧ (query n).selector = client.store ∧ (origin n).scope.storeDir = scope.storeDir)
-    (nonempty : ∀ n, (request n).names.Nonempty) (coverage : {a | a ∈ roots} = ⋃ n, Set.range (query n).selected.result.output)
-    (binding : ∀ n, (request n).names → Table) (closed : ∀ n k, checkClosure (binding n k) #[(query n).selected.result.output k] = true)
-    (merged : ∀ n k, agreesOnRows expected (binding n k) = true) (original : ∀ n k, agreesOnRows (origin n).table (binding n k) = true)
-    {view : DestinationObservation Artifact String} (coherent : Coherent whole.table view.references view.resolve view.accepted) :
-    ∃ receiving : Job → Receipt,
-      (∀ n, Delivered check (query n) (receiving n)) ∧ (∀ n, Coherent (receiving n).table view.references view.resolve view.accepted) ∧
-      (∀ n, (receiving n).roots = whole.roots.filter (fun a => decide (a ∈ (query n).selected.result.roots))) ∧
-      (∀ n, agreesOnRows whole.table (receiving n).table = true) ∧
-      ∀ n (path : String) (m : Metadata), (receiving n).table[path]? = some m ↔ ∃ k, (binding n k)[path]? = some m := by
-  classical
-  obtain ⟨address, selector, asked, equal, _⟩ := capture_calls captured
-  have same : sameMetadata whole.table expected = true := decide_eq_true (equal expected (by simp))
-  let part (n : Job) := whole.table.filter fun path m => decide (∃ k, (binding n k)[path]? = some m)
-  have rows (n : Job) (path : String) (m : Metadata) : (part n)[path]? = some m ↔ ∃ k, (binding n k)[path]? = some m := by
-    simp only [part, Std.TreeMap.getElem?_filter', Option.filter_eq_some_iff, decide_eq_true_eq]
-    exact and_iff_right_of_imp fun ⟨k, found⟩ => (sameMetadata_lookup same).trans (agreesOnRows_lookup (merged n k) found)
-  let selected (n : Job) := whole.roots.filter (fun a => decide (a ∈ (query n).selected.result.roots))
-  have covered (n : Job) (a : Artifact) : a ∈ selected n ↔ a ∈ Set.range (query n).selected.result.output := by
-    simp only [selected, Array.mem_filter, decide_eq_true_eq, asked, ← Finset.mem_coe, (query n).selected.result.coe_roots]
-    exact and_iff_right_of_imp fun member => by change a ∈ {x | x ∈ roots}; rw [coverage]; exact Set.mem_iUnion_of_mem n member
-  have valid (n : Job) : checkClosure (part n) (selected n) = true := by
-    obtain ⟨k, hk⟩ := nonempty n; let : Nonempty (request n).names := ⟨⟨k, hk⟩⟩; exact closed_union (closed n) (rows n) (covered n)
-  let receiving (n : Job) : Receipt := ⟨whole.scope, whole.selector, part n, selected n, valid n⟩
-  have included (n : Job) : agreesOnRows whole.table (part n) = true := List.all_eq_true.mpr fun ⟨_, _⟩ found => by
-    have row := Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp found
-    simp only [part, Std.TreeMap.getElem?_filter', Option.filter_eq_some_iff] at row; exact decide_eq_true row.1
-  refine ⟨receiving, fun n => ?_, fun n _ _ found => coherent (agreesOnRows_lookup (included n) found), fun _ => rfl, included, rows⟩
-  have exactRoots : (selected n).toList.toFinset = (query n).selected.result.roots := by
-    ext a; rw [List.mem_toFinset, Array.mem_toList_iff, covered, ← (query n).selected.result.coe_roots]; rfl
-  have agree : agreesOnRows (origin n).table (part n) = true := List.all_eq_true.mpr fun ⟨_, _⟩ found =>
-    let ⟨_, row⟩ := (rows n _ _).mp (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp found); decide_eq_true (agreesOnRows_lookup (original n _) row)
-  obtain ⟨label, store, directory⟩ := target n; rw [delivered_iff]
-  simp [check, checkDestination, receiving, address, selector, label, store, directory, exactRoots, agree]
-
 /-! ## Reading retained outputs at a receiving store -/
 
 variable {registry : Retention.Registry} {handles : Array Retention.Handle}

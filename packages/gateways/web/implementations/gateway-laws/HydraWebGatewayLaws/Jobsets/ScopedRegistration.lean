@@ -88,7 +88,7 @@ public def Site.handler (site : Site a) : Port := Grpc.restrictScopes site.owner
 
 /-- Pair a particular client Ensure with its handler and the protected writer
 position. Physical call pairing and SQL result fidelity are external evidence. -/
-public def Site.Write (site : Site a) (prior : List Command) (cmd : Command) (s t : World) : Prop :=
+private def Site.Write (site : Site a) (prior : List Command) (cmd : Command) (s t : World) : Prop :=
   ∃ bytes server, RegisterExchange site.pin.binding cmd ⟨site.handler, bytes, server⟩
     site.endpoint site.resolve s t ∧
     ∀ answer w, site.execute (Transfer.write site.pin cmd) false server = .ok answer w →

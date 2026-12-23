@@ -195,41 +195,4 @@ private theorem candidates_subperm {watch : Option (Observer OperationId Claiman
   obtain ⟨request, listed, same, _⟩ := offered choice selected
   exact List.mem_map.mpr ⟨request, listed, same⟩
 
-/-- Compare successful candidate batches on the same public snapshot.
-If one covers every request by count, a smaller batch omits the generation
-of a concrete call in the full batch. Tied full batches may choose different
-alternatives and use different private bindings. -/
-public theorem compare_full_candidates
-    {other : Offers OperationId Claimant Descriptor}
-    {alternative : Snapshot → IO (Except PlannerError Snapshot.Plan)}
-    {watch watch' : Option (Observer OperationId Claimant Descriptor PlannerError)}
-    {refiner refiner' : Option (OfferedRefinement OperationId Claimant Descriptor)}
-    {calls full : Array (Call OperationId Claimant Descriptor)} {t : Token}
-    (same : offers.snapshot = other.snapshot)
-    (first : (candidates offers planner watch refiner s).val = .ok calls)
-    (second : (candidates other alternative watch' refiner' t).val = .ok full)
-    (all : full.size = other.snapshot.requests.size) :
-    let ids := calls.toList.map fun call => requestId call.key
-    let complete := full.toList.map fun call => requestId call.key
-    ids.Subperm complete ∧
-    (calls.size = full.size → ids.Perm complete) ∧
-    (calls.size < full.size → ∃ call ∈ full.toList,
-      requestId call.key ∉ ids ∧ requestId call.key ∈ offers.snapshot.requests.toList.map Snapshot.Request.id) := by
-  intro ids complete
-  obtain ⟨_, subset⟩ := candidates_subperm first
-  obtain ⟨unique, covers⟩ := candidates_subperm second
-  rw [same] at subset ⊢
-  have perm := covers.perm_of_length_le (by simp [all])
-  have included : ids.Subperm complete := subset.trans perm.symm.subperm
-  refine ⟨included, fun equal => included.perm_of_length_le (by simp [ids, complete, equal]), ?_⟩
-  intro fewer
-  by_contra missing
-  have sub : complete ⊆ ids := by
-    intro id found
-    have offered := covers.subset found
-    obtain ⟨call, member, rfl⟩ := List.mem_map.mp found
-    by_contra absent
-    exact missing ⟨call, member, absent, offered⟩
-  exact Nat.not_le_of_lt fewer (by simpa [ids, complete] using unique.length_le_of_subset sub)
-
 end Hydra.Controller.Planning

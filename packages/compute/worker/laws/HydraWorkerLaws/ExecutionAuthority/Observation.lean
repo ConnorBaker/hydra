@@ -186,7 +186,7 @@ public theorem Guard.call {authority : Execution UInt64 UInt64 String Decision}
 
 /-- Every proposal runs the installed guard after observation and classification.
 Even a failed call returns its exact error and final world to the worker. -/
-public theorem complete_attempt {classify : Except IO.Error Output → IO (Option Decision)}
+private theorem complete_attempt {classify : Except IO.Error Output → IO (Option Decision)}
     {decision : Decision} {result : Except IO.Error Authorized.ResolveResult}
     (called : worker.complete handle classify s = .ok (.proposed decision result) t) :
     ∃ observed reply u v, worker.observe handle s = .ok (some observed) u ∧

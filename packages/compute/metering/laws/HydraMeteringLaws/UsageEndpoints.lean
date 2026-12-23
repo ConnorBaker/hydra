@@ -16,12 +16,6 @@ section Attribution
 variable {Key Atom : Type*} [DecidableEq Atom] {records : Finset Key}
   {scope : Key → Finset Atom} {physical : Finset Atom}
 
-/-- Every available meter reading agrees with the elementary costs.
-A missing reading places no constraint on its population. -/
-public def Agrees (records : Finset Key) (scope : Key → Finset Atom)
-    (meter : Key → Option ℕ) (cost : Atom → ℕ) : Prop :=
-  ∀ k ∈ records, ∀ n, meter k = some n → (∑ a ∈ scope k, cost a) = n
-
 end Attribution
 
 open Hydra.Usage Hydra.Usage.PhaseProfile Hydra.Usage.PhaseSampler
@@ -195,7 +189,7 @@ public def hi (s : Span) := s.last.cpuUsec.getD 0
 public def units (s : Span) := Finset.Ico s.lo s.hi
 
 /-- The meter must be present even for a measured zero. -/
-public def Valid (s : Span) (src : Source) : Prop :=
+private def Valid (s : Span) (src : Source) : Prop :=
   s.first.incarnation = src.incarnation ∧ s.last.incarnation = src.incarnation ∧
   s.first.clockUsec < s.last.clockUsec ∧
   s.first.cpuUsec.isSome ∧ s.last.cpuUsec.isSome ∧ s.lo ≤ s.hi
@@ -327,7 +321,7 @@ public structure Statement (Key Owner Epoch : Type) where
 
 /-- Compare absolute readings, ignoring unrelated memory and demand fields.
 The coverage check separately verifies both incarnations. -/
-public def Span.Matches (a b : Span) : Prop :=
+private def Span.Matches (a b : Span) : Prop :=
   a.first.clockUsec = b.first.clockUsec ∧ a.last.clockUsec = b.last.clockUsec ∧
   a.first.cpuUsec = b.first.cpuUsec ∧ a.last.cpuUsec = b.last.cpuUsec ∧
   a.first.incarnation = b.first.incarnation ∧ a.last.incarnation = b.last.incarnation

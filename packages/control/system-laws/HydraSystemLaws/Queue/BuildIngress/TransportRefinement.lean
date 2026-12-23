@@ -71,25 +71,6 @@ public theorem replayed_observe_refines_callback
   rw [← sameData] at tagged
   exact ⟨samePeer, sameStream, sameToken, got.tagged_observe configured framed tagged faithful native ok⟩
 
-/-- Under the default `identity,gzip` offer, a surviving gzip round trip binds
-the handler's encoded `Submit` response directly to `unaryResult` and the typed
-receipt decoded by the caller. -/
-public theorem gzip_submit_roundtrip_refines
-    {scope : Scope} {service : Service} {id : Identity} {build : Build} {result : Result}
-    {data input body : ByteArray} {limit : Nat} {s a b c u v : World}
-    (authority : String) (stream : UInt32) (frame : Framed data input s a)
-    (parsed : decodeRequest submission input = .ok (id, build))
-    (called : Invoked scope service.submit id build result a b)
-    (encoded : _root_.Grpc.Compression.compressIO .gzip (receipt (echo input) result) b = .ok body c)
-    (fits : body.size < 2^32)
-    (read : _root_.Grpc.Compression.decompressIO .gzip body limit u =
-      .ok (.ok (receipt (echo input) result)) v) :
-    streamHandler scope service stream (defaultHeaders authority "Submit") data true false s =
-        .ok (Gzip.response body) c ∧
-      ∃ reply, unaryResult limit (Gzip.asResponse (Gzip.response body)) u = .ok reply v ∧
-        acceptReceipt input reply = some result :=
-  submit_default authority stream frame parsed called encoded fits read
-
 /-- Pairing a replayed tagged `Submit` receipt with a subsequent tagged
 `Observe` success across a replacement listener and protected SQLite/grant
 histories recovers the exact build, key, approval, and winning offer. -/

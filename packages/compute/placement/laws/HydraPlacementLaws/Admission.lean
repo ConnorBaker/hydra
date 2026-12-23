@@ -23,7 +23,7 @@ open Hydra.Completion Hydra.Scheduler
 
 /-- The placement fits when the counted charges bound the previous load
 and the demand of this particular worker choice. -/
-public theorem Ready.covers {R : Type} {s : Scope R} {c : Candidate}
+private theorem Ready.covers {R : Type} {s : Scope R} {c : Candidate}
     (ready : Ready s c) (r : R) {held demand : Nat}
     (baseline : held ≤ Capacity.load s.reservation.context.charge s.reservation.held r)
     (priced : demand ≤ s.reservation.context.charge (c.key, 0) r) :

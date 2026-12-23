@@ -274,23 +274,6 @@ public def Paired (i : Invocation) (call : Call) (q : Request) (scope : String) 
     ∃ body status, serve i.pinned i.allowed i.route i.handle (encodeRequest q scope) i.initial = .ok (body, status) i.final ∧
       status.code = result.status.code
 
-/-- Given delivery, the reported refusal
-identifies the failed guard at this worker. Other attempts, including
-earlier executions of the same command, remain unconstrained. -/
-public theorem paired_refusal {i : Invocation}
-    (run : (viaGrpc call scope).send q.handle q.command s = ⟨.error guard.refusal, t⟩)
-    (paired : Paired i call q scope s t) :
-    ∃ result body status, call serviceName methodName (encodeRequest q scope) s = .ok result t ∧
-      result.status.code = guard.code ∧ status.code = guard.code ∧
-      Declined guard i.pinned i.allowed i.route q scope body status i.initial i.final := by
-  obtain ⟨codec, result, called, code⟩ := refused (q := q) (guard := guard) run
-  have pairedStatus : Transport.Grpc.PairedUnaryStatus (call serviceName methodName)
-      (serve i.pinned i.allowed i.route i.handle) (encodeRequest q scope) s t i.initial i.final :=
-    fun res hres _ => let ⟨body, status, ran, same⟩ := paired res hres
-      ⟨body, status, by rw [Transport.Grpc.oneRequest_singleton]; exact ran, same⟩
-  obtain ⟨body, status, ran, same⟩ := pairedStatus.refusal called (by rw [code]; cases guard <;> simp [Guard.code])
-  exact ⟨result, body, status, called, code, same.trans code, served codec ran (same.trans code)⟩
-
 section
 set_option experimental.vcgen true
 

@@ -240,49 +240,6 @@ private theorem absent_read {gateway : Jobset.Service}
   | none => exact invoked
   | some d => by_cases h : d.project = p ∧ d.name = n <;> simp [h] at checked
 
-/-- Retry delivers the same registration to the replacement wake callback.
-Any returned detail from the protected history names that run with its
-original source or an invoked, strictly newer run. -/
-public theorem retry_and_detail {list read wake} (uses : first.Uses old)
-    (returned : dispatch (first.gateway list read wake) (.trigger p n force (some token)) s =
-      .ok (.observed (.registered id replayed)) t)
-    (covered : Protects before first old p n token force replayed s)
-    (issued : Input → Evaluator.Journal.Attempt → Prop) :
-    ∃ (r : Matched (p,n) token force) (u : Token), r.val.attempt.invocation.toNat = id ∧
-      (wake r.val u).state = t ∧
-      (∀ {retry : DurableService} {current v} (list' read' wake') (a b : Token),
-        Uses retry current → Serves issued before (scopeBytes (p,n)) v →
-        current.lookup (scopeBytes (p,n)) token.toUTF8 a =
-          .ok (observe v (.lookup (scopeBytes (p,n)) token.toUTF8)) b →
-        retry.register (p,n) token force a = .ok (.accepted r.val true) b ∧
-        dispatch (retry.gateway list' read' wake') (.trigger p n force (some token)) a =
-          .ok (.observed (.registered id true)) (wake' r.val b).state) ∧
-      (∀ {front : DurableService} {current v} (list') (jobs : Array Jobset) (reader wake') (a b c : Token)
-          (reply : Protocol.JobsetGateway.Reply (.read p n)),
-        jobs.find? (fun j => (j.project, j.name) == (p, n)) ≠ none →
-        Uses front current → Serves issued before (scopeBytes (p,n)) v →
-        current.latest (scopeBytes (p,n)) a = .ok (observe v (.latest (scopeBytes (p,n)))) b →
-        dispatch (front.gateway list' (front.readDetail jobs reader) wake') (.read p n) a =
-          .ok (.observed reply) c →
-        ∃ detail shown, reply = some detail ∧ detail.1.val.latest = some shown ∧
-          ((shown.id = id ∧ shown.source = r.val.binding.source) ∨
-            (id < shown.id ∧ ∃ cmd attempt, issued cmd attempt ∧
-              cmd.call.address.1 = scopeBytes (p,n) ∧ attempt.invocation.toNat = shown.id))) := by
-  obtain ⟨r, run, u, recorded, decoded, woke, number, retry⟩ := retry_registration uses returned
-  have saved := covered run u recorded
-  refine ⟨r, u, decoded.attempt ▸ number, woke, fun {_ _ _} _ _ _ _ _ used served lookup => ?_, ?_⟩
-  · rw [lookup_saved served saved] at lookup; exact retry _ _ _ _ _ used lookup
-  · intro front current v l jobs reader wake' a b c reply configured used served raw done
-    obtain _ | detail := reply
-    · exact (configured (absent (service := front) (reader := reader) (absent_read done))).elim
-    obtain ⟨last, hit, sent, relation⟩ := latest served saved; rw [hit] at raw
-    obtain ⟨shown, present, sameId, sameSource⟩ :=
-      detail_origin (reader := reader) (jobs := jobs) used raw ((detail_iff detail).mp done).1
-    refine ⟨detail, shown, rfl, present, ?_⟩
-    rcases relation with rfl | newer
-    · exact .inl ⟨sameId.trans number, sameSource token r.val rfl decoded⟩
-    · exact .inr ⟨number ▸ sameId.symm ▸ newer, _, _, sent, rfl, sameId.symm⟩
-
 end Hydra.Web.Http.ReadRecovery
 
 namespace Hydra.Web.Http.Observation
@@ -313,16 +270,6 @@ public theorem endpoint_iff (service : Service) (s : Token) (c : Command) (old s
   · rintro ⟨rfl, (⟨_, t, ok, rfl⟩ | ⟨_, _, failed, rfl⟩)⟩
     · exact (exchange_trace _ c old _ ⟨t, by show dispatch _ _ _ = _; rw [dispatch_outcome, ok]⟩).imp (fun _ h => h.1)
     · exact (exchange_trace _ c old _ ⟨_, by show dispatch _ _ _ = _; rw [dispatch_outcome, failed]⟩).imp (fun _ h => h.1)
-
-/-- Compare one operations or latest-steps read on two services. The
-only visible distinction on failure is unavailability. -/
-public theorem status_replacement_iff {c : Command} (status : c = .operations ∨ c = .steps)
-    (replacement original : Service) (s t : Token) :
-    callerTraces (dispatched replacement s) c ⊆ callerTraces (dispatched original t) c ↔
-      (match operation replacement c s with | .ok raw _ => some raw | .error .. => none) =
-      (match operation original c t with | .ok raw _ => some raw | .error .. => none) := by
-  rw [callerTraces_subset_iff _ _ _ (.command c)]; simp only [endpoint_iff, dispatched, dispatch_outcome]
-  cases operation replacement c s <;> cases operation original c t <;> rcases status with rfl | rfl <;> simp [checkReply]
 
 /-- Another frontend using the same checked handler and service in the same
 initial state has the same one-call trace language, allowing reply loss.

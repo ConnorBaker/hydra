@@ -94,7 +94,7 @@ public theorem source_read_iff {cfg : IO.Process.StdioConfig} {helper : System.F
   · rintro ⟨_, _, _, _, hpre', _⟩; simp_all
 
 /-- An exit reported on the first poll ends the read at that poll's state. -/
-public theorem source_read_exited {cfg : IO.Process.StdioConfig} (helper : System.FilePath)
+private theorem source_read_exited {cfg : IO.Process.StdioConfig} (helper : System.FilePath)
     (child : IO.Process.Child cfg) (expectedStart : Nat) (base : Timebase)
     (execution : Execution) (worker workKey : String) {s t : World} {code : UInt32}
     (exited : child.tryWait s = .ok (some code) t) :

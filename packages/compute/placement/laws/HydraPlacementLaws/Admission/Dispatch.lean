@@ -168,7 +168,7 @@ This comparison alone cannot exclude release and reuse between cuts. -/
     | none => Live ctx c.call 0 (run (t+1))
 
 /-- Complete batches of independent grants and releases supply the frame. -/
-public theorem Polls.framed (steps : Polls accept c run reached report intervening) :
+private theorem Polls.framed (steps : Polls accept c run reached report intervening) :
     FramedPolls accept c run reached report := by
   intro t ctx live
   have h := steps t live.2.1

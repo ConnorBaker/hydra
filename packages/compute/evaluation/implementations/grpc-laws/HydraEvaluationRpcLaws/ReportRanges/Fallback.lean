@@ -222,7 +222,7 @@ private theorem readRanges_eq_pullM (endpoint : Endpoint) (deadline : Nat) (atte
 
 /-- The actual page reader returns the reconstructed result. For a
 qualified route, acceptance of the echo follows from the pull itself. -/
-public theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
+private theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
     (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline authority attempt start limit t u)
     (client : UsesClient endpoint deadline authority attempt start read reconstructionBytes)

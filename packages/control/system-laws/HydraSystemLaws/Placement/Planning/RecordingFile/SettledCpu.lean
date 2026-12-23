@@ -221,7 +221,7 @@ private theorem pair_read {policies : List Baseline.FilePolicy} {pairs : List Ba
 
 /-- A competing-load prediction at one CPU cell. The sample comes from
 the file named by its own binding and the delay consumes both budgets. -/
-public def HeldInput (policies : Array Baseline.FilePolicy) (pairs : Array Baseline.Pair)
+private def HeldInput (policies : Array Baseline.FilePolicy) (pairs : Array Baseline.Pair)
     (s t : World) (worker : String) (cut slot width : Nat) (res : Snapshot.Resource)
     (elapsed delta : Nat) : Prop :=
   (∀ n, res.held ≤ n ↔ delta * 1000 ≤ n * elapsed) ∧
