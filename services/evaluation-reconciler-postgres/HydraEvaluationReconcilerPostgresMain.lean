@@ -275,6 +275,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
         IetsInventoryProfile.executionDecoder (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust)
       runVisit env.json action (Successor.GroupPoll.reopen policy) pollRoster scan
         (fun _ => throw (IO.userError "group successor selection requires the installed roster"))
+        (verifiedCommittedChild? link env.render env.scope c.evaluationPlacement env.id (some NamedPlacement.encodeOffer))
     | _ => throw (IO.userError "unsupported grouped successor command")
   else
   match command with
@@ -291,6 +292,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
       Roster.Group.verify roster
       discard <| DurableQueue.PostgresCursor.observe env.e.writer (Roster.Group.cursor roster)
     runVisit env.json action verify pollRoster (Roster.Group.runOnce roster visit) visit
+      (verifiedCommittedChild? link env.render env.scope c.evaluationPlacement env.id (some NamedPlacement.encodeOffer))
 
 private def reconcileSingle (command : Reconciler.Command) : ReaderT ReconcileEnv IO Unit := fun env => do
   let c := env.cfg.managedWarmQueue

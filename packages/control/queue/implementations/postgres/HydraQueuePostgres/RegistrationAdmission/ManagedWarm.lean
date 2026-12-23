@@ -326,7 +326,14 @@ private def current (g : Group) (row : HeldPage.Row)
     (laneMeta : Option (Array (ByteArray × (String → IO String))) := none) : IO Unit := do
   let some v ← g.comparison row.call laneMeta | throw (IO.userError "missing held enrollment")
   unless v.entry == .pending (some row.assignment) && decide (v.winner = some ⟨row, true⟩) do
-    throw (IO.userError "changed held placement")
+    let detail :=
+      if decide (v.winner = some ⟨row, false⟩) then
+        "changed held placement (already released concurrently)"
+      else if v.winner.any (·.row.assignment > row.assignment) then
+        "changed held placement (superseded by higher assignment)"
+      else
+        "changed held placement"
+    throw (IO.userError detail)
 
 /-- Install the same enrolled-winner check on connection and on every
 worker command. The underlying owner still verifies the serving actor. -/

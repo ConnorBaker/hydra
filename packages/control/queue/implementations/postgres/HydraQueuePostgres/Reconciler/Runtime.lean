@@ -7,8 +7,11 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 public import HydraQueuePostgres.Reconciler.Config
+public import HydraQueuePostgres.RegistrationAdmission
+public import HydraRegistryPostgres.JobsetRunRegistry
 public import HydraSqlPostgres.Service
 
 /-! Runtime helpers for PostgreSQL evaluation reconciliation, roster visits,
@@ -29,22 +32,62 @@ def openLedger (psql : System.FilePath) (h : ScheduledConfig.History)
   let observed ← h.open psql scopes mode
   return ⟨(h.registry.connection psql).transaction, (h.ledger.connection psql).transaction, observed.config⟩
 
+/-- Classify the checkpoint contention errors emitted when two reconcilers
+race over the same report checkpoint or pending selection. -/
+public def isCheckpointContention (cause : IO.Error) : Bool :=
+  let text := cause.toString
+  (text.splitOn "stale or unauthorized checkpoint").length > 1 ||
+    (text.splitOn "changed pending selection").length > 1
+
+/-- Read-only check whether a checkpoint contention failure occurred because a
+peer reconciler already committed the verified child for `invocation`.
+Returns `some key` only when `invocation > 0`, the exact trigger row exists,
+and `Successor.Observation.inspectAnyGroup` verifies a committed child.
+Returns `none` on any lookup error so classification never masks the original
+checkpoint failure. -/
+public def verifiedCommittedChild? (link : ManagedWarm.GroupLink)
+    (render : NamedEvaluationMaterialization.Render) (scope : String)
+    (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id)
+    (mkRender : Option (Array ResourceReservation.Limit → NamedEvaluationMaterialization.Render) := none)
+    (invocation : UInt64) : IO (Option Hydra.Completion.Key) := do
+  unless invocation > 0 do return none
+  let check : IO (Option Hydra.Completion.Key) := do
+    let e := link.evaluator
+    let [(token, run)] := (← PostgresJobsetRunRegistry.pageThroughUsing
+        (DurableQueue.PostgresAdmission.Identity.read e.source e.config)
+        scope.toUTF8 (invocation - 1) invocation 1 e.config.allocation).toList
+      | return none
+    unless run.attempt.invocation == invocation do return none
+    let some (_, some (_, key)) ← Successor.Observation.inspectAnyGroup
+        link render scope token placement id mkRender
+      | return none
+    return some key
+  match ← check.toBaseIO with
+  | .ok found => return found
+  | .error _ => return none
+
 def runVisit (json : Json) (action : Visit) (verify : IO Unit)
     (pollRoster : IO Unit → Nat → IO Unit → IO Unit)
-    (runOnce : IO (Option Roster.Result)) (exact : ByteArray → IO Bool) : IO Unit := do
+    (runOnce : IO (Option Roster.Result)) (exact : ByteArray → IO Bool)
+    (verifiedChild? : UInt64 → IO (Option Hydra.Completion.Key) := fun _ => pure none) : IO Unit := do
   let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
-  let scan : IO Unit := do
+  let runScan (classifyRace : Bool) : IO Unit := do
     let some result ← runOnce | IO.println "empty"
     let status := if result.advanced then "advanced" else "superseded"
     IO.println s!"invocation {result.invocation} {status}"
     match result.outcome with
     | .ok value => report value
-    | .error cause => throw (IO.userError s!"visit failed ({status}): {cause}")
+    | .error cause =>
+      if classifyRace && isCheckpointContention cause then
+        if let .ok (some key) ← (verifiedChild? result.invocation).toBaseIO then
+          throw (IO.userError
+            s!"optimistic checkpoint contention ({status}; peer committed verified child {key.request}:{key.generation}): {cause}")
+      throw (IO.userError s!"visit failed ({status}): {cause}")
   match action with
-  | .scan => scan
+  | .scan => runScan false
   | .poll =>
     let interval ← IO.ofExcept <| Hydra.Config.decodeObj json (Hydra.Config.fieldD · "interval" 1000)
-    pollRoster verify interval scan
+    pollRoster verify interval (runScan true)
   | .exact token => report (← exact token.toUTF8)
 
 structure RetryEnv (ε : Type) where
