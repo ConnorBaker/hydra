@@ -76,7 +76,7 @@ public def ObservedAt (dir : Boundary) (h : DispatchHandle) (q : Quiescence) (pa
     (if prior.isNone then discard <| dir.decide path (grant.record "prevented-before-launch").toUTF8
       else pure ()) b = .ok () u ∧ readIfPresent path u = .ok (some bytes) v ∧
     ((bytes = (grant.record "prevented-before-launch").toUTF8 ∧ q.evidence = "prevented-before-launch") ∨
-     ((bytes = (grant.record "admitted").toUTF8 ∨ bytes = grant.admission.toUTF8) ∧
+     (bytes = grant.admission.toUTF8 ∧
       (∃ result w, dir.readJoined grant path bytes v = .ok (some result) w) ∧ q.evidence = "whole-action-joined"))
 /-- A physical execution directory and a complete requested grant.
 The initial absence check may have raced with either admission or prevention. -/
@@ -92,7 +92,7 @@ public theorem Observed.classify (seen : Observed dir h q) :
   let ⟨same, _, _, _, _, _, _, _, _, _, _, _, _, either⟩ := seen; ⟨same, either.imp And.right (·.2.2)⟩
 private theorem admission_of_join {path grant bytes result}
     (ok : dir.readJoined grant path bytes s = .ok (some result) t) :
-    bytes = (grant.record "admitted").toUTF8 ∨ bytes = grant.admission.toUTF8 := by
+    bytes = grant.admission.toUTF8 := by
   unfold Boundary.readJoined at ok; split at ok <;> simp_all [EIO.pure_eq]
 /-- A positive retirement re-reads the winning decision even if it attempted
 to install prevention. A missing decision or missing join cannot suffice. -/
@@ -795,15 +795,4 @@ public theorem FailureReceipt.nix {config : Configuration} {resolve : String →
   obtain ⟨dir, u, origin, w, x, selected, code, reopened, same, lookup, result, evidence⟩ := joined_failure_of_open opened installed positive
   exact ⟨dir, u, p, v, origin, w, x, selected, code, y, receipt, reopened, read, identity.trans same, lookup,
     result, evidence.1, evidence.2.1, evidence.2.2.1, evidence.2.2.2, ⟨worker.execution h, rfl, call⟩, status⟩
-/-- The fields needed to attribute a negative result. The directory and
-journal supply the binding, the retained record supplies work and status. -/
-public structure JoinedExit where
-  /-- The exact generation, operation and dispatch presented for completion. -/
-  handle : DispatchHandle
-  /-- The occurrence and boundary recorded in the launch journal. -/
-  identity : ExecutionIdentity
-  /-- The work resolved from the grant descriptor at recovery. -/
-  selection : NixSelection
-  /-- The status in the retained joined-command record. -/
-  code : Nat
 end Hydra.Agent.ExecutionAuthority.Worker

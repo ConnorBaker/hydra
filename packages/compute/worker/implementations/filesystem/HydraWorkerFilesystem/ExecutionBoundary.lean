@@ -204,14 +204,12 @@ public def Boundary.run (boundary : Boundary) (binding : Binding)
 
 private def Boundary.readJoined (boundary : Boundary) (binding : Binding)
     (decision : System.FilePath) (admission : ByteArray) : IO (Option (Option String)) := do
-  let legacy := admission == (binding.record "admitted").toUTF8
-  unless legacy || admission == binding.admission.toUTF8 do return none
+  unless admission == binding.admission.toUTF8 do return none
   let some bytes ← readIfPresent (decision.withExtension "quiescence") | return none
-  if legacy && bytes == joined.toUTF8 then return some none
   return do
     let text ← String.fromUTF8? bytes
     let record : JoinedRecord ← ((Json.parse text).bind fromJson?).toOption
-    if record.version == (if legacy then 1 else 2) && record.scope == boundary.name &&
+    if record.version == 2 && record.scope == boundary.name &&
         record.admission.toUTF8 == admission then
       some record.result
     else none

@@ -739,7 +739,7 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   let oldMarker := fixture.boundary / s!"{legacy.occurrence}.quiescence"
   IO.FS.writeFile (fixture.boundary / s!"{legacy.occurrence}.decision") admission
   IO.FS.writeFile oldMarker "whole-action-joined"
-  require ((← boundary.retire legacy).isSome) "a legacy occurrence lost its joined evidence"
+  require ((← boundary.retire legacy).isNone) "a legacy bare join supplied evidence"
   require ((← boundary.recoverResult legacy).isNone) "a legacy bare join recovered a result"
   IO.FS.writeFile oldMarker (Json.mkObj [
     ("version", toJson (1 : Nat)),
@@ -747,8 +747,9 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     ("admission", toJson admission),
     ("result", toJson "previously retained result")
   ]).compress
-  require ((← boundary.recoverResult legacy) == some "previously retained result")
-    "a legacy versioned occurrence lost its retained result"
+  require ((← boundary.retire legacy).isNone) "a legacy versioned join supplied evidence"
+  require ((← boundary.recoverResult legacy).isNone)
+    "a legacy versioned occurrence recovered a result"
 
   let competing : Binding := { binding with key := ⟨4, 1⟩ }
   let start ← IO.asTask (boundary.run competing (pure ())) (prio := .dedicated)

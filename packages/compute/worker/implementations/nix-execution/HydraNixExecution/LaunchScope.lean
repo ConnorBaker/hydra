@@ -65,8 +65,7 @@ public def resolveExact (scope : Scope) (expected : Expected) :
 The launch fixes the evaluated derivation, output name, and optional path. -/
 public def resolve (scope : Scope) (descriptor : String) :
     Except String (Σ expected : Expected, Launch scope expected) := do
-  let .exact expected ← LaunchDescriptor.decode descriptor
-    | throw "a provisioned realization scope requires an exact launch descriptor"
+  let expected ← LaunchDescriptor.decode descriptor
   return ⟨expected, ← resolveExact scope expected⟩
 
 /-- Project the exact work for the realizing adapter from the checked launch. -/

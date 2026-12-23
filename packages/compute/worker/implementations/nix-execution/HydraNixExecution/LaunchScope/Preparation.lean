@@ -34,7 +34,7 @@ public structure ProvisionedScope where
 public def scopeFor (scopes : Std.HashMap String ProvisionedScope) (descriptor : String) :
     Option ProvisionedScope :=
   if scopes.isEmpty then none else do
-    let .exact expected ← (LaunchDescriptor.decode descriptor).toOption | none
+    let expected ← (LaunchDescriptor.decode descriptor).toOption
     scopes[expected.profile]?
 
 /-- Select work through the configured descriptor decoder. A matching

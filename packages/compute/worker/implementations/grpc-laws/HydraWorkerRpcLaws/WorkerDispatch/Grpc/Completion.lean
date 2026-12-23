@@ -703,7 +703,7 @@ private theorem replay {reply : Authorized.ResolveResult}
 /-- Work selected by the original proposal, including both the required
 store namespace and the target that supplied the historical receipt. -/
 public def Selected (descriptor : String) (e : Evidence) (result : NativeResult.Result) : Prop :=
-  ∃ expected, LaunchDescriptor.decode descriptor = .ok (.exact expected) ∧
+  ∃ expected, LaunchDescriptor.decode descriptor = .ok expected ∧
     expected.derivationPath = e.derivationPath ∧ expected.outputName = e.outputName ∧
     expected.targetStore = some result.targetStore ∧ expected.storeDir = some result.storeDir ∧
     expected.originStore.isSome ∧ ∀ path, expected.outputPath = some path → path = e.outputPath
@@ -713,7 +713,6 @@ private theorem selected {receipt : NativeResult.Receipt h} {descriptor : String
     Selected descriptor e receipt.result := by
   subst descriptor e; have valid := receipt.accepted; unfold NativeResult.accepts at valid
   cases decoded : LaunchDescriptor.decode h.dispatch.descriptor <;> simp [decoded, Except.toOption] at valid
-  rename_i value; cases value <;> simp at valid
   obtain ⟨⟨⟨⟨⟨⟨⟨drv, name⟩, target⟩, dir⟩, origin⟩, agrees⟩, _⟩, _⟩ := valid
   exact ⟨_, decoded, drv, name, target, dir, origin, fun _ known => by
     rw [known, Option.all_some, beq_iff_eq] at agrees; exact agrees⟩

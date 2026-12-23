@@ -20,9 +20,7 @@ private def Expected.matches (expected : Expected) (selection : NixSelection) : 
 /-- Resolve the immutable label and reject a mismatched profile before
 allowing any binding or launch claim. -/
 public def resolve (lookup : String → Option NixSelection) (value : String) : Option NixSelection := do
-  match (decode value).toOption with
-  | some (.legacy profile) => lookup profile
-  | some (.exact expected) => (lookup expected.profile).filter expected.matches
-  | none => none
+  let expected ← (decode value).toOption
+  (lookup expected.profile).filter expected.matches
 
 end Hydra.Agent.LaunchDescriptor
