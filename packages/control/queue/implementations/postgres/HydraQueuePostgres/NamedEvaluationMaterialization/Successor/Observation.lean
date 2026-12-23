@@ -69,6 +69,23 @@ private def observeDelivered {α : Type} (tx : Sql.Postgres.Transaction)
     let item := d.selection.registered
     return (producer, some (item, ← finishChild item key))
 
+private def observeDeliveredWith {α : Type} (tx : Sql.Postgres.Transaction)
+    (livePolicy : Scope) (ticketLink : ManagedWarm.Transfer grouped) (render : Render)
+    (trigger : Scheduled.Trigger) (g : Grant) (winner : Call) (bytes : ByteArray)
+    (expectedTarget : Option JournalAuthority.Id)
+    (finishChild : SelectedIntent → Key → IO α) : IO (Producer × Option (SelectedIntent × α)) := do
+  let d ← IO.ofExcept (Selection.decode ticketLink render trigger g bytes)
+  unless expectedTarget.all (fun target => decide (d.target = target)) ∧ d.receipt.successor = winner do
+    throw (IO.userError "changed successor winner")
+  let producer : Producer := ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩
+  match ← Selection.deliveredUsingWith tx livePolicy ticketLink d.intent d.receipt bytes none with
+  | none => return (producer, none)
+  | some child =>
+    let some key ← Selection.inventory ticketLink d | throw (IO.userError "missing delivered child")
+    unless key.request = child do throw (IO.userError "different delivered child")
+    let item := d.selection.registered
+    return (producer, some (item, ← finishChild item key))
+
 private def fromTicket (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (winner : Call) : IO Result :=
   OptionT.run do
     OptionT.lift r.verifyPolicy
@@ -190,34 +207,14 @@ private def inspectGroupFetched (link : GroupLink) (render : Render)
       | .ok res => return res
       | .error currentErr =>
         let curPolicyHex := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)
-        let curLit := PostgresSql.sqlUtf8Text curPolicyHex
-        let chainSql := s!"
-          WITH RECURSIVE edges AS (
-            SELECT entry->>'oldPolicy' AS old_pol, entry->>'newPolicy' AS new_pol, entry, m.id
-            FROM {table}.group_migrations m, jsonb_array_elements(m.lane_policies) AS entry
-          ), walk(old_pol, entry, depth, seen) AS (
-            SELECT e.old_pol, e.entry, 1, ARRAY[{curLit}, e.old_pol]
-            FROM (SELECT * FROM edges WHERE new_pol = {curLit} ORDER BY id DESC LIMIT 1) e
-            UNION ALL
-            SELECT e.old_pol, e.entry, w.depth + 1, w.seen || e.old_pol
-            FROM walk w
-            JOIN LATERAL (SELECT * FROM edges WHERE new_pol = w.old_pol ORDER BY id DESC LIMIT 1) e ON true
-            WHERE w.depth < 64 AND NOT (e.old_pol = ANY(w.seen))
-          )
-          SELECT COALESCE((SELECT json_agg(entry ORDER BY depth)::text FROM walk), '[]')"
-        let chainReply ← OptionT.lift <| dest.writer chainSql true
-        let entries : Array GroupExpansion.HistoricalPolicy ← OptionT.lift <|
-          IO.ofExcept (PostgresSql.parseJsonAs chainReply)
+        let entries ← OptionT.lift <|
+          GroupExpansion.historicalChain (e.readTx · true) (dest.writer · true) curPolicyHex
         let mut found? : Option (Producer × Option (SelectedIntent × Key)) := none
         for hist in entries do
-          unless (Hydra.Sql.decodeBlob hist.oldPolicy).isSome do continue
-          let histOk ← OptionT.lift <| e.readTx s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
-            WHERE policy = decode('{hist.oldPolicy}', 'hex')), 'no')" true
-          unless histOk == "ok" do continue
           let histLink : GroupLink := {link with
             destination := {dest with config := {dest.config with limits := hist.oldLimits}}
             rule := hist.oldRule}
-          match ← (observeDelivered (reader link) histLink (mk hist.oldLimits) trigger g winner.row.call bytes (some target)
+          match ← (observeDeliveredWith (reader link) link.policy histLink (mk hist.oldLimits) trigger g winner.row.call bytes (some target)
             fun item key => do
               let _ ← ManagedObservation.observe (dest.writer · true) dest.config link.route.history
                 link.route.scope hist.oldRule item key (some fleetClaimants)

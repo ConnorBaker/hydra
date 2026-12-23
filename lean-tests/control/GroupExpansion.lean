@@ -154,18 +154,57 @@ def main (args : List String) : IO Unit := do
     UPDATE hydra_resource_reserved.trigger_cursor
       SET revision = 1, marker = {PostgresSql.sqlUtf8Bytes markerB};
     SELECT 'ok'" "ok" "failed to advance lane B trigger_cursor"
-  -- Register and enroll a pre-expansion realization on lane A.
+  -- Register and enroll a pre-expansion trigger, evaluator grant, checkpoint, and child on lane A.
   let oldPolA := mkPolicyBytes eHistA dHist "demo" "a" wireHistory scope oldRuleA
   let evalOp ← IO.getRandomBytes 32
   let evalDesc ← IO.ofExcept (RemoteEvaluationWork.Descriptor.create
     ⟨1, 0⟩ oldRuleA.authority oldRuleA.profile "in".toUTF8 evalOp true)
   let evalBound ← IO.ofExcept (ResourceReservation.Binding.encode ⟨evalDesc.encode, #[⟨"cpu", 1⟩]⟩)
+  let scopeA := (toJson ("demo", "a")).compress
+  let evalRegA ← PostgresJobsetRunRegistry.openWith eTxA
+  let evalTokA := "tok-pre-expand".toUTF8
+  let evalReqA := "req-pre-expand".toUTF8
+  let evalBindA := (Json.mkObj [
+    ("producer", Json.mkObj [
+      ("authority", toJson oldRuleA.authority),
+      ("profile", toJson oldRuleA.profile),
+      ("journalSource", toJson ("in".toUTF8.toList.map (·.toNat))),
+      ("operation", toJson (evalOp.toList.map (·.toNat)))]),
+    ("evaluationPlacement", toJson evalPlacement),
+    ("selections", toJson #[Json.mkObj [("name", toJson oldRuleA.name), ("output", toJson oldRuleA.output)]])
+  ]).compress.toUTF8
+  let .accepted evalRunA ← evalRegA.ensure scopeA.toUTF8 evalTokA evalReqA evalBindA
+    | throw (IO.userError "failed to register pre-expansion trigger")
+  check (evalRunA.attempt == ⟨1, 0⟩) s!"expected trigger attempt 1/0, got {repr evalRunA.attempt}"
+  let evalCallA : Hydra.GrantProposal.Call UInt64 UInt64 String :=
+    ⟨⟨1, 0⟩, evalPlacement.operation, ⟨evalPlacement.claimant, none, evalBound⟩⟩
+  let evalExpectedA : PostgresAdmission.Expected :=
+    ⟨.evaluation scopeA.toUTF8 evalRunA.request evalRunA.binding evalRunA.attempt,
+      evalPlacement.worker, evalPlacement.worker⟩
+  PostgresAdmission.Identity.retain (fun s _ => eCfgA0.source s) eTxA eCfgA0.config evalCallA evalExpectedA
+  let eStoreA ← ResourceReservedPostgres.reopen eTxA "evaluation" #[⟨"cpu", 2⟩] eHistA.ledgerHistory
+  eStoreA.authority.reserve evalCallA.key
+  let .grant (.recorded (.granted 0)) ← eStoreA.authority.grant evalCallA.key evalCallA.operation evalCallA.request
+    | throw (IO.userError "failed to grant pre-expansion evaluation")
+  let rawReportLine := (Json.mkObj [
+    ("attrPath", toJson oldRuleA.name),
+    ("drvPath", toJson "/nix/store/pre.drv"),
+    ("outputs", Json.mkObj [(oldRuleA.output, toJson "/nix/store/out")])
+  ]).compress
   let report : ReportMaterialization.AcceptedReport RemoteEvaluationWork.GrantCall ByteArray String :=
-    ⟨⟨1, 0⟩, ⟨⟨⟨1, 0⟩, 3, ⟨4, none, evalBound⟩⟩, evalDesc.source, oldRuleA.authority⟩,
+    ⟨⟨1, 0⟩, ⟨evalCallA, evalDesc.source, oldRuleA.authority⟩,
       0, oldRuleA.name, ⟨"/nix/store/pre.drv", #[(oldRuleA.output, some "/nix/store/out")]⟩⟩
-  let baseEv ← IO.ofExcept (renderEvidence (NamedPlacement.encodeOffer oldLimits) #[oldRuleA] 3 0 report oldRuleA.output)
+  let rawReportBytes := rawReportLine.toUTF8
+  let reportNameBytes := (toJson oldRuleA.name).compress.toUTF8
+  PostgresSql.checkReply eTxA s!"
+    INSERT INTO hydra_resource_reserved.report_cursor (request_id, generation, operation, frontier)
+      VALUES (1, 0, {evalCallA.operation}, 1);
+    INSERT INTO hydra_resource_reserved.report_rows (request_id, generation, operation, ordinal, report, name)
+      VALUES (1, 0, {evalCallA.operation}, 0, {PostgresSql.sqlBytes rawReportBytes}, {PostgresSql.sqlBytes reportNameBytes});
+    SELECT 'ok'" "ok" "failed to seed pre-expansion report checkpoint"
+  let baseEv ← IO.ofExcept (renderEvidence (NamedPlacement.encodeOffer oldLimits) #[oldRuleA] evalCallA.operation 0 report oldRuleA.output)
   let evJson ← IO.ofExcept (Json.parse (← IO.ofExcept (PostgresSql.decodeUtf8 "utf8" baseEv)))
-  let firstEvalJson := toJson ((4 : UInt64), evalBound, "{}")
+  let firstEvalJson := toJson (evalCallA.request.claimant, evalBound, rawReportLine)
   let parentJson := toJson (Sql.encodeBlob oldPolA, (1 : UInt64), (0 : UInt64))
   let preItem := report.intent (fun _ _ =>
     ((evJson.setObjVal! "firstEvaluation" firstEvalJson).setObjVal! "managedEvaluation" parentJson).compress.toUTF8) oldRuleA.output
@@ -244,6 +283,38 @@ def main (args : List String) : IO Unit := do
   let obs ← NamedRealizationConsumer.Postgres.ManagedObservation.observe
     (mTx · true) dCfgNew wireHistory scope effRule preItem preKey (some newClaimants)
   check (obs.winner.isNone) "unexpected winner on unscheduled pre-expansion child"
+  -- Post-expansion Reconcile.visitGroup with mkRender MUST return true for the
+  -- pre-expansion delivered trigger without throwing "changed grouped selection",
+  -- and without contacting the evaluator producer.
+  let evalIdA ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse oldRuleA.authority)
+  let noProducer : Hydra.Controller.RemoteEvaluationWork.Protected Unit evalIdA := {
+    claimant := evalPlacement.claimant
+    start := fun _ _ _ => throw (IO.userError "unexpected producer start during historical revisit")
+    reader := Hydra.Evaluator.JournalAuthority.Reader.mk ⟨fun _ _ _ =>
+      throw (IO.userError "unexpected producer read during historical revisit")⟩
+    prelaunch := fun _ => throw (IO.userError "unexpected producer prelaunch during historical revisit") }
+  let revisited ← Reconcile.visitGroup newLinkA (NamedPlacement.encodeOffer newLimits)
+    scopeA evalTokA evalPlacement noProducer
+    (fun _ _ _ => .error "unexpected execution decode during historical revisit")
+    (fun _ => pure false)
+    (some NamedPlacement.encodeOffer)
+  check revisited "expected Reconcile.visitGroup to return true for pre-expansion delivered trigger"
+  -- Negative control: a mismatched SelectedIntent MUST still fail with "changed grouped selection".
+  let preGrant : NamedEvaluationMaterialization.Checkpoint.Grant := ⟨evalCallA, 0, evalIdA.val⟩
+  let preParsedReport ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport rawReportBytes)
+  let prePage : NamedEvaluationMaterialization.Checkpoint.Page :=
+    ⟨evalDesc.attempt, evalDesc.source, 0, #[⟨0, preParsedReport⟩], none⟩
+  let badEv := ((evJson.setObjVal! "firstEvaluation" (toJson (evalCallA.request.claimant, evalBound, "{}"))).setObjVal! "managedEvaluation" parentJson).compress.toUTF8
+  let badItem := {preItem with evidence := badEv}
+  let badRes ← (GroupExpansion.verifyItemClassification eCfgA.ledger (mTx · true)
+    (ScheduledObservation.groupPolicyBytes newLinkA) newRuleA newLimits NamedPlacement.encodeOffer
+    preGrant prePage badItem (changedMsg := "changed grouped selection")).toBaseIO
+  match badRes with
+  | .error err =>
+    check (err.toString.contains "changed grouped selection")
+      s!"expected 'changed grouped selection' on mismatched item, got: {err}"
+  | .ok _ =>
+    throw (IO.userError "mismatched SelectedIntent unexpectedly passed verifyItemClassification")
   -- Newly added claimant 23 is present in warm_workers and unheld.
   let workerCount ← mTx "SELECT count(*) FROM hydra_resource_reserved.warm_workers" true
   check (workerCount == "8") s!"expected 8 warm_workers after expansion, got {workerCount}"

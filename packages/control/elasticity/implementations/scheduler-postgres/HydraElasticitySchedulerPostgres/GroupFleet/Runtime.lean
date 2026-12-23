@@ -464,7 +464,7 @@ def inspectAssignmentGroupM (triggerId : String) : ReaderT GroupEnv IO Unit := f
   let some (_, some (itemBefore, keyBefore)) ← readSource ()
     | throw (IO.userError "missing grouped realization for trigger")
   let table := Hydra.Completion.ResourceReservedPostgres.table
-  let sql := s!"SELECT json_build_object(
+  let sql := s!"SELECT COALESCE((SELECT json_build_object(
       'project', {DurableQueue.PostgresSql.sqlUtf8Text c.project},
       'jobset', {DurableQueue.PostgresSql.sqlUtf8Text c.jobset},
       'trigger', {DurableQueue.PostgresSql.sqlUtf8Text triggerId},
@@ -491,10 +491,12 @@ def inspectAssignmentGroupM (triggerId : String) : ReaderT GroupEnv IO Unit := f
         LEFT JOIN {table}.launches l USING (request_id, generation, assignment)
         WHERE COALESCE(g.request_id, s.request_id) = r.request_id
           AND COALESCE(g.generation, s.generation) = r.generation
-        ORDER BY g.assignment, g.operation), ARRAY[]::json[]))
+        ORDER BY g.assignment, g.operation), ARRAY[]::json[]))::text
     FROM {table}.recoverable_requests r
-    WHERE r.request_id = {keyBefore.request} AND r.generation = {keyBefore.generation}"
+    WHERE r.request_id = {keyBefore.request} AND r.generation = {keyBefore.generation}), 'absent')"
   let raw ← link.destination.writer sql true
+  if raw == "absent" then
+    throw (IO.userError "missing recoverable request for trigger")
   let some (_, some (itemAfter, keyAfter)) ← readSource ()
     | throw (IO.userError "registration disappeared during assignment inspection")
   unless itemBefore == itemAfter && keyBefore == keyAfter do

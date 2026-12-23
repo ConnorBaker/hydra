@@ -186,7 +186,9 @@ def runVisitRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
 
 def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
     (render : NamedEvaluationMaterialization.Render)
-    (action : SuccessorAction) (env : SuccessorEnv ε grouped id) : IO Unit := do
+    (action : SuccessorAction) (env : SuccessorEnv ε grouped id)
+    (mkRender : Option (Array ResourceReservation.Limit → NamedEvaluationMaterialization.Render) := none) :
+    IO Unit := do
   match action with
   | .installSelection =>
     Successor.Selection.install env.link
@@ -195,7 +197,7 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
     match grouped, env.link with
     | false, _ => throw (IO.userError "expected grouped recovery")
     | true, group =>
-      let some d ← Successor.discover group env.scope env.placement env.original id token.toUTF8
+      let some d ← Successor.discoverWith group env.scope env.placement env.original id token.toUTF8 mkRender
         | IO.println "missing"
       -- Check the selection tables before contacting a producer. A ticket
       -- hint alone cannot authorize delivery or stand in for acceptance.
@@ -209,7 +211,7 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
           unless d.active do throw (IO.userError "inactive grouped successor")
           IO.println "pending"
           return
-        let (_, key) ← Successor.Selection.repairGroup group render d.intent id env.placement.claimant
+        let (_, key) ← Successor.Selection.repairGroup group render d.intent id env.placement.claimant mkRender
         IO.println s!"repaired {key.request} {key.generation}"
   | .resumeGroup token =>
     match grouped, env.link with

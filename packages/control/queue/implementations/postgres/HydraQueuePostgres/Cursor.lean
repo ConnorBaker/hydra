@@ -37,8 +37,11 @@ public def decodeHexUtf8 (msg h : String) : Except String String := do
 public def parseJsonAs [Lean.FromJson α] (text : String) : Except String α :=
   if text.isEmpty then .error "empty JSON input (bytes=0)"
   else
-    ((Lean.Json.parse text).mapError fun err =>
-      s!"JSON parse error (bytes={text.utf8ByteSize}): {err}") >>= Lean.fromJson?
+    match Lean.Json.parse text with
+    | .error err => .error s!"JSON parse error (bytes={text.utf8ByteSize}): {err}"
+    | .ok json =>
+      (Lean.fromJson? json).mapError fun _ =>
+        s!"JSON decode error (bytes={text.utf8ByteSize})"
 /-- Decode UTF-8 bytes and parse JSON as `α`. -/
 public def parseUtf8Json [Lean.FromJson α] (msg : String) (b : ByteArray) : Except String α := do
   parseJsonAs (← decodeUtf8 msg b)

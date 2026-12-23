@@ -208,6 +208,7 @@ private def runSuccessors {grouped : Bool} (env : ReconcileEnv) (action : Succes
   let placement := env.cfg.managedWarmQueue.evaluationPlacement
   let route := Protected.grpc id placement.claimant address budget
   runSuccessorAction env.render action ⟨env.cfg, destination, route, link, env.scope, placement, env.id⟩
+    (if grouped then some NamedPlacement.encodeOffer else none)
 
 private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileEnv IO Unit := fun env => do
   let c := env.cfg.managedWarmQueue
@@ -221,7 +222,8 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
     match ← Successor.Settlement.settleSuccessorGroup link env.render env.scope
         c.evaluationPlacement (original := env.id) (target := target) replacement
         IetsInventoryProfile.executionDecoder
-        (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 with
+        (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8
+        (some NamedPlacement.encodeOffer) with
     | .open =>
       IO.println (Json.mkObj [("status", "open")]).compress
     | .awaitingQuiescence =>
@@ -273,6 +275,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
       let replacement := Protected.grpc target c.evaluationPlacement.claimant peer limit
       let scan := Successor.GroupPoll.runOnce policy env.render original replacement
         IetsInventoryProfile.executionDecoder (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust)
+        (some NamedPlacement.encodeOffer)
       runVisit env.json action (Successor.GroupPoll.reopen policy) pollRoster scan
         (fun _ => throw (IO.userError "group successor selection requires the installed roster"))
         (verifiedCommittedChild? link env.render env.scope c.evaluationPlacement env.id (some NamedPlacement.encodeOffer))
@@ -281,13 +284,15 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
   match command with
   | .successors action => runSuccessors env action link
   | .recover token =>
-    Reconcile.recoverGroup link env.render env.scope token.toUTF8 c.evaluationPlacement env.id
+    Reconcile.recoverGroupWith link env.render env.scope token.toUTF8 c.evaluationPlacement env.id
+      (some NamedPlacement.encodeOffer)
     IO.println "recovered"
   | .install => Roster.Group.install roster
   | .visit action =>
     let route ← env.route
     let visit := fun bytes => Reconcile.visitGroup link env.render env.scope bytes
-      c.evaluationPlacement route IetsInventoryProfile.executionDecoder (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust)
+      c.evaluationPlacement route IetsInventoryProfile.executionDecoder
+      (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) (some NamedPlacement.encodeOffer)
     let verify := do
       Roster.Group.verify roster
       discard <| DurableQueue.PostgresCursor.observe env.e.writer (Roster.Group.cursor roster)

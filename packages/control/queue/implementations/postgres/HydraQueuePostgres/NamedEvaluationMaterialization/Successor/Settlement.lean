@@ -144,9 +144,10 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
     {original target : JournalAuthority.Id}
     (replacement : Protected ε target)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
-    (token : ByteArray) : IO SuccessorOutcome := do
+    (token : ByteArray)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO SuccessorOutcome := do
   let link ← verifiedGroup l
-  let some d ← discover link scope placement original target token
+  let some d ← discoverWith link scope placement original target token mkRender
     | throw (IO.userError "missing grouped successor transfer")
   let parent := PostgresSql.parentKey d.receipt.original.call.key
   let hasTicket ← link.tx s!"SELECT CASE
@@ -155,7 +156,7 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
     ELSE 'absent' END" true
   let requireTicket ← match hasTicket with
     | "accepted" =>
-      discard <| Selection.repairGroup link render d.intent target replacement.claimant
+      discard <| Selection.repairGroup link render d.intent target replacement.claimant mkRender
       pure true
     | "absent" =>
       let allow ← successorUnmatchedOrFailed replacement d link.rule decode

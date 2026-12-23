@@ -175,7 +175,8 @@ transport is unreachable. An accepted selection can be recovered with both
 producers offline, including after an intervening terminal decision. -/
 public def runOnce (c : Config) (render : Render) {original target : JournalAuthority.Id}
     (source : Protected ε original) (replacement : Protected ε target)
-    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) : IO (Option Roster.Result) := do
+    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO (Option Roster.Result) := do
   let (g, l) := (c.group, c.group.link)
   unless original.val == l.rule.authority && target == c.target &&
       source.claimant == g.placement.claimant && replacement.claimant == g.placement.claimant do
@@ -183,17 +184,17 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
   (traversal c).runOnce fun token => do
     let sawUnreachable ← IO.mkRef false
     let runReconcile := Reconciliation.run {
-      discover := discover l g.scope g.placement original target token
+      discover := discoverWith l g.scope g.placement original target token mkRender
       ordinary := Reconcile.visitGroupUsing l render g.scope token g.placement source
-        (originals l source decode quiescent (some sawUnreachable))
+        (originals l source decode quiescent (some sawUnreachable)) mkRender
       selected := fun d => ticket l true d.receipt
       active := Discovery.active
       accept := selectGroup l render replacement
       repair := fun d => do
-        discard <| Selection.repairGroup l render d.intent target replacement.claimant
+        discard <| Selection.repairGroup l render d.intent target replacement.claimant mkRender
         if c.autoSettle then
           discard <| Settlement.settleSuccessorGroup l render g.scope g.placement
-            (original := original) (target := target) replacement decode quiescent token }
+            (original := original) (target := target) replacement decode quiescent token mkRender }
     if !c.autoRoute then runReconcile
     else try runReconcile catch originalErr =>
       let unreachable := isOriginalUnreachable originalErr || (← sawUnreachable.get)
