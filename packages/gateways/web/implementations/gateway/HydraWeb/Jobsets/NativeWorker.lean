@@ -283,7 +283,7 @@ structure ManagedPostgres where
   private destination : Option NativePublication.Destination
   private config : Config
   private tools : Tools
-  execute : Postgres.Transaction
+  execute : Hydra.Sql.Postgres.Transaction
 
 /-- Capture the ledger identity before opening the gateway histories. Retain
 the logical route so each transaction selects its own current writer. -/

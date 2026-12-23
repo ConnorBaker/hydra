@@ -10,7 +10,7 @@ before interpreting registered work. -/
 
 namespace Hydra.Web.Jobsets.PostgresMode
 
-open Hydra.Completion.Postgres (Transaction)
+open Hydra.Sql.Postgres (Transaction)
 open Lean (Json toJson)
 
 /-- The same byte comparison guards provisioning and later catalog reads. -/

@@ -163,11 +163,12 @@ private def openPostgresStores (executable : Option System.FilePath)
   let access ← notifications.mapM fun config => do
     let fixed ← requireSome service "expected a fixed PostgreSQL notification source"
     config.postgres fixed
-  let execute := match managed, route, service with
-    | some prepared, _, _ => prepared.execute
-    | none, some route, _ => route.transaction
-    | none, none, some service => service.transaction
-    | none, none, none => Hydra.Sql.Postgres.transactionOn { cmd := psql.toString }
+  let execute ← match managed, route, service with
+    | some prepared, _, _ => pure prepared.execute
+    | none, some route, _ => pure route.transaction
+    | none, none, some service => pure service.transaction
+    | none, none, none =>
+      throw (IO.userError "PostgreSQL registry requires an explicit service or postgresRoute")
   -- Bind every handle before schema bootstrap. A projection-only check
   -- cannot prevent a grant or resolution from crossing publishers.
   let execute := access.elim execute (·.publisher.transaction)

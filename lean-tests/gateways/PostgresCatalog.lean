@@ -21,8 +21,8 @@ private def tools : Tools := ⟨"unused", "/unused", "/unused", "daemon", "/nix/
 def main (args : List String) : IO Unit := do
   let [psql] := args | throw (IO.userError "expected PSQL")
   let client : IO.Process.SpawnArgs := {cmd := psql}
-  let tx := Postgres.transactionOn client
-  let authority := RecoveryPostgres.LaunchAuthority.fixed (pure client)
+  let tx := Hydra.Sql.Postgres.transactionOn client
+  let authority := RecoveryPostgres.LaunchAuthority.fixedTransaction tx
   let (store, _) ← RecoveryPostgres.openWith authority "builds" 2
   let triggers ← PostgresJobsetRunRegistry.openWith tx
   let intents ← PostgresRealizationRegistration.openWith tx 0 99

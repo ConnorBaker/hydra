@@ -20,6 +20,8 @@ resource has a null entry, distinct from an explicit zero. -/
 
 namespace Hydra.Completion.ResourceReservedPostgres
 
+open Hydra.Sql.Postgres (Transaction)
+
 open ResourceReservation (Binding Limit Load)
 
 @[expose] public def scope : Postgres.RecoverableNamespace := .resourceReserved
@@ -45,7 +47,7 @@ open ResourceReservation (Binding Limit Load)
 
 -- Only a fresh namespace may acquire a new identity. Lock schema creation
 -- before deciding freshness, including across concurrent first opens.
-@[expose] public def configure (execute : Postgres.Transaction) (binding : String)
+@[expose] public def configure (execute : Transaction) (binding : String)
     (launch : Option String) : IO String := do
   let managed := if launch.isSome then "TRUE" else "FALSE"
   let history := if launch.isSome then Postgres.RecoverableNamespace.resourceLaunch else scope
@@ -98,7 +100,7 @@ open ResourceReservation (Binding Limit Load)
 @[expose] public def heldUnits := s!"
   SELECT COALESCE(sum(s.charges[i]), 0) FROM {table}.slot_grants s WHERE s.held"
 
-@[expose] public def grant (execute : Postgres.Transaction) (limits : Array Limit) (key : Key)
+@[expose] public def grant (execute : Transaction) (limits : Array Limit) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
   let demand ← IO.ofExcept (charges limits request.descriptor)
   let quota := vector (limits.map fun l => toString l.maximum)
@@ -123,7 +125,7 @@ open ResourceReservation (Binding Limit Load)
     SELECT COALESCE((SELECT {receipt} FROM {table}.recoverable_grants g WHERE {atOperation}), 'reservation-refused')") false
   Sql.parseReservedGrant answer
 
-@[expose] public def release (execute : Postgres.Transaction) (key : Key)
+@[expose] public def release (execute : Transaction) (key : Key)
     (assignment : Authorized.Assignment) : IO Bool := do
   match ← execute (lock ++ s!"
     WITH settled AS (
@@ -136,7 +138,7 @@ open ResourceReservation (Binding Limit Load)
   | "1" => return true
   | _ => throw (IO.userError "invalid PostgreSQL named release")
 
-@[expose] public def capacity (execute : Postgres.Transaction) (limits : Array Limit) : IO (Array Load) := do
+@[expose] public def capacity (execute : Transaction) (limits : Array Limit) : IO (Array Load) := do
   let answer ← execute s!"
     WITH totals AS (
       SELECT idx, sum(val) AS held
@@ -157,7 +159,7 @@ open ResourceReservation (Binding Limit Load)
 
 public abbrev Dispatch := GrantRecovery.Dispatch UInt64 UInt64 String
 
-@[expose] public def winnerWhileHeld (execute : Postgres.Transaction) (limits : Array Limit) (key : Key)
+@[expose] public def winnerWhileHeld (execute : Transaction) (limits : Array Limit) (key : Key)
     (held : Dispatch) : IO (Option Dispatch) := do
   let demand := (charges limits held.descriptor).toOption.getD "NULL::bigint[]"
   let descriptor ← Sql.encodeDispatchDescriptor held.descriptor
@@ -196,9 +198,9 @@ public inductive Mode where
 public def validateLimits (pool : String) (limits : Array Limit) : IO Unit :=
   discard <| ordered pool limits
 
-@[expose] public def pinned (transaction : Postgres.Transaction) (binding id : String) (managed : Bool) :
-    LedgerLineage × Postgres.Transaction :=
-  let execute : Postgres.Transaction := fun sql readOnly => transaction s!"DO $pin$ BEGIN
+@[expose] public def pinned (transaction : Transaction) (binding id : String) (managed : Bool) :
+    LedgerLineage × Transaction :=
+  let execute : Transaction := fun sql readOnly => transaction s!"DO $pin$ BEGIN
       IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding}
           AND (to_regclass('{table}.launches') IS NOT NULL) = {if managed then "TRUE" else "FALSE"}
           AND uuid_send(lineage) = decode('{id}', 'hex')) THEN
@@ -209,14 +211,14 @@ public def validateLimits (pool : String) (limits : Array Limit) : IO Unit :=
 
 -- A managed history must start with both the evidence column and the
 -- launch journal. A client cannot add them to a status-only pool.
-@[expose] public def provision (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit)
-    (launch : Option String) : IO (Array Limit × LedgerLineage × Postgres.Transaction) := do
+@[expose] public def provision (transaction : Transaction) (pool : String) (limits : Array Limit)
+    (launch : Option String) : IO (Array Limit × LedgerLineage × Transaction) := do
   let limits ← ordered pool limits
   let binding := bytes (poolBinding pool limits (if launch.isSome then .managed else .ordinary))
   let id ← configure transaction binding launch
   return (limits, pinned transaction binding id launch.isSome)
 
-@[expose] public def ordinary (limits : Array Limit) (lineage : LedgerLineage) (execute : Postgres.Transaction) :
+@[expose] public def ordinary (limits : Array Limit) (lineage : LedgerLineage) (execute : Transaction) :
     ResourceReservation.Store :=
   ⟨{
     lineage := some lineage
@@ -234,7 +236,7 @@ public def validateLimits (pool : String) (limits : Array Limit) : IO Unit :=
 
 /-- Attach to an existing ordinary named ledger without schema creation privileges.
 The supplied history, mode and complete binding guard every operation. -/
-public def reopen (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit)
+public def reopen (transaction : Transaction) (pool : String) (limits : Array Limit)
     (identity : String) : IO ResourceReservation.Store := do
   Postgres.requireHexIdentity "invalid PostgreSQL named ledger binding" identity
   let limits ← ordered pool limits
@@ -247,7 +249,7 @@ protected writable history, trusted schema and READ COMMITTED transactions
 acknowledged only after durable commit. The caller authenticates claimants
 and settlement. Quantities must fit signed 64-bit integers. Each grant
 descriptor occupies at most 16384 UTF-8 bytes. -/
-public def openWith (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit) :
+public def openWith (transaction : Transaction) (pool : String) (limits : Array Limit) :
     IO ResourceReservation.Store := do
   let (limits, lineage, execute) ← provision transaction pool limits none
   return ordinary limits lineage execute
@@ -387,7 +389,7 @@ public def parse (reply : String) : Except String Observation := do
 
 /-- One read-only statement. The range and history are checked before
 query construction and the writer supplies the protected snapshot. -/
-public def query (execute : Postgres.Transaction) (w : Window)
+public def query (execute : Transaction) (w : Window)
     (after : Option Cursor) (limit : Nat) : IO Observation := do
   unless w.history.length == 32 && (Sql.decodeBlob w.history).isSome &&
       0 < limit && limit ≤ 1024 && w.minimum ≤ w.maximum &&
@@ -404,7 +406,7 @@ public def window (lineage : LedgerLineage) (pool : String)
 
 /-- The pool header guards even an empty page. The supplied transaction
 must read one protected writer and the original reservation history. -/
-public def read (execute : Postgres.Transaction) (lineage : LedgerLineage)
+public def read (execute : Transaction) (lineage : LedgerLineage)
     (pool : String) (limits : Array Limit) (minimum maximum : UInt64)
     (after : Option Cursor) (limit : Nat) (mode : Mode := .ordinary) : IO (List Row × Option Cursor) := do
   unless lineage.domain == table do throw (IO.userError "expected the named reservation ledger")
@@ -505,7 +507,7 @@ public def statement (w : HeldPage.Window) (call : Call) (descriptor : String) :
     LEFT JOIN {table}.slot_grants h ON (h.request_id, h.generation, h.operation) = (c.request_id, c.generation, c.operation)
     WHERE p.singleton AND uuid_send(p.lineage) = decode('{w.history}', 'hex') AND p.binding = decode('{Sql.encodeBlob w.binding}', 'hex')"
 
-private def query (execute : Postgres.Transaction) (lineage : LedgerLineage)
+private def query (execute : Transaction) (lineage : LedgerLineage)
     (pool : String) (limits : Array Limit) (call : Call) (mode : Mode) : IO View := do
   unless lineage.domain == table do throw (IO.userError "expected the named reservation ledger")
   Postgres.requireHexIdentity "expected the named reservation ledger" lineage.identity
@@ -515,7 +517,7 @@ private def query (execute : Postgres.Transaction) (lineage : LedgerLineage)
 
 /-- Observe only the original named ledger, canonical pool and selected mode. The caller
 separately establishes enrollment and registration history correspondence. -/
-public def read (execute : Postgres.Transaction) (lineage : LedgerLineage)
+public def read (execute : Transaction) (lineage : LedgerLineage)
     (pool : String) (limits : Array Limit) (call : Call) (mode : Mode := .ordinary) : IO View := do
   let result ← query execute lineage pool limits call mode
   unless consistent call result do throw (IO.userError "inconsistent named grant decision")
@@ -531,7 +533,7 @@ open ResourceReservation (Limit Load)
 private structure Adapter where
   limits : Array Limit
   lineage : LedgerLineage
-  execute : Postgres.Transaction
+  execute : Transaction
 
 private opaque representation : Σ carrier : Type, Adapter ≃ carrier := ⟨Adapter, Equiv.refl _⟩
 
@@ -543,14 +545,14 @@ private def Pool.adapter (pool : Pool) : Adapter := representation.2.symm pool
 /-- Open a new or previously managed pool. Use a protected READ COMMITTED
 transaction on one retained writer, with replies after durable commit.
 Authenticate callers and validate the evidence of completion and drain. -/
-public def openWith (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit) :
+public def openWith (transaction : Transaction) (pool : String) (limits : Array Limit) :
     IO Pool := do
   let (limits, lineage, execute) ← provision transaction pool limits (some (schema .named))
   return representation.2 ⟨limits, lineage, execute⟩
 
 /-- Attach an already-pinned transaction adapter without re-provisioning. -/
 public def attachWith (limits : Array Limit) (lineage : LedgerLineage)
-    (execute : Postgres.Transaction) : Pool :=
+    (execute : Transaction) : Pool :=
   representation.2 ⟨limits, lineage, execute⟩
 
 /-- Completion status and exact result reference survive retirement and settlement. -/
@@ -615,8 +617,8 @@ private def turnoverComparison (old next : Hydra.GrantProposal.Call UInt64 UInt6
   old.key == next.key && old.operation != next.operation && old.request.claimant == next.request.claimant &&
     next.request.expected == some assignment
 
-private def turnoverWriter (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit) (identity : String) :
-    IO (Array Limit × Postgres.Transaction) := do
+private def turnoverWriter (transaction : Transaction) (pool : String) (limits : Array Limit) (identity : String) :
+    IO (Array Limit × Transaction) := do
   Postgres.requireHexIdentity "invalid PostgreSQL named ledger binding" identity
   let limits ← ordered pool limits
   let (_, execute) := pinned transaction (bytes (poolBinding pool limits .ordinary)) identity false
@@ -664,7 +666,7 @@ private def turnoverStatement (guard : TurnoverGuard) (old next : Hydra.GrantPro
 
 /-- Enable provenance for future turnovers on an existing ordinary ledger.
 Earlier grants and earlier transfers supply no record at this boundary. -/
-public def provisionTurnoverReceipts (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit)
+public def provisionTurnoverReceipts (transaction : Transaction) (pool : String) (limits : Array Limit)
     (identity : String) : IO Unit := do
   let (_, execute) ← turnoverWriter transaction pool limits identity
   let result ← execute (lock ++ s!"
@@ -687,7 +689,7 @@ one protected ordinary ledger. The whole charge vector is preserved even
 when the pool is saturated. Failed comparisons record no grant. A lost
 reply requires an exact turnover receipt read. The caller supplies trusted
 physical retirement evidence and authorization for the next descriptor. -/
-public def turnoverWhen (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit) (identity : String)
+public def turnoverWhen (transaction : Transaction) (pool : String) (limits : Array Limit) (identity : String)
     (old : Hydra.GrantProposal.Call UInt64 UInt64 String) (assignment : Authorized.Assignment)
     (next : Hydra.GrantProposal.Call UInt64 UInt64 String) (guard : TurnoverGuard)
     (evidence : ByteArray) : IO Bool := do
@@ -706,7 +708,7 @@ public def turnoverWhen (transaction : Postgres.Transaction) (pool : String) (li
 /-- Recover the evidence from the same transaction as this exact grant pair's
 turnover. The immutable comparison has the same meaning after later release
 or resolution of the successor. The pool must explicitly provision receipts. -/
-public def readTurnoverReceipt (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit)
+public def readTurnoverReceipt (transaction : Transaction) (pool : String) (limits : Array Limit)
     (identity : String) (old : Hydra.GrantProposal.Call UInt64 UInt64 String)
     (assignment : Authorized.Assignment) (next : Hydra.GrantProposal.Call UInt64 UInt64 String) :
     IO (Option ByteArray) := do

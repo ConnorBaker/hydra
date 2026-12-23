@@ -376,8 +376,12 @@ open Hydra.Evaluator in
 private def promotedSeal : Journal.Terminal ByteArray := ⟨1, ⟨#[109, 0, 255]⟩⟩
 
 open Hydra.Evaluator in
+private def journalTx (executable : System.FilePath) : Hydra.Sql.Postgres.Transaction :=
+  Hydra.Sql.Postgres.transactionOnRepeatableRead { cmd := executable.toString }
+
+open Hydra.Evaluator in
 private def prepareReportJournal (executable : System.FilePath) : IO Unit := do
-  let journal ← PostgresJournal.openJournal executable
+  let journal ← PostgresJournal.openWith (journalTx executable)
   expect "bind evaluation source on first writer" (← journal.begin reportAttempt reportSource) .created
   expect "commit the first report on first writer" (← journal.append reportAttempt 0 firstReport) .appended
   expect "bind a separate attempt to seal on the first writer"
@@ -388,7 +392,7 @@ private def prepareReportJournal (executable : System.FilePath) : IO Unit := do
 
 open Hydra.Evaluator in
 private def sealBeforePromotion (executable ready gate : System.FilePath) : IO Unit := do
-  let journal ← PostgresJournal.openJournal executable
+  let journal ← PostgresJournal.openWith (journalTx executable)
   IO.FS.writeFile ready "ready to seal\n"
   IO.FS.withFile gate .read fun signal => do
     expect "release the tagged seal transaction" (← signal.getLine) "seal\n"
@@ -412,12 +416,12 @@ private def expectReportPage (reader : Journal.Reader ByteArray ByteArray ByteAr
 
 open Hydra.Evaluator in
 private def resumeReportJournal (executable : System.FilePath) : IO Unit := do
-  let reader := PostgresJournal.reader executable
+  let reader := PostgresJournal.readerWith (journalTx executable)
   expectReportPage reader reportAttempt reportSource 0 2 #[(0, firstReport.data)] none
   let expectedSeal := some (promotedSeal.reportCount, promotedSeal.outcome.data)
   expectReportPage reader sealedAttempt sealedSource 0 2 #[(0, secondReport.data)] expectedSeal
   expectReportPage reader sealedAttempt sealedSource 1 2 #[] expectedSeal
-  let journal ← PostgresJournal.openJournal executable
+  let journal ← PostgresJournal.openWith (journalTx executable)
   expect "retry the acknowledged seal" (← journal.seal sealedAttempt promotedSeal) .replayed
   expect "a different outcome cannot replace the promoted seal"
     (← journal.seal sealedAttempt { promotedSeal with outcome := "different".toUTF8 }) .conflict

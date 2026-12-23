@@ -112,15 +112,8 @@ public def primaryWriteGuard (message : String := "expected a writable primary")
   let safe := (message.replace "\x00" "").replace "'" "''"
   s!"DO $writer$ BEGIN
   IF pg_is_in_recovery() OR current_setting('default_transaction_read_only') <> 'off' THEN
-    RAISE EXCEPTION '{safe}';
+    RAISE EXCEPTION '%', '{safe}';
   END IF;
 END $writer$;"
 
 end Hydra.Sql.Postgres
-
--- Compatibility for callers using the original completion namespace.
-namespace Hydra.Completion.Postgres
-
-export Hydra.Sql.Postgres (Transaction transactionOn commandTransaction)
-
-end Hydra.Completion.Postgres

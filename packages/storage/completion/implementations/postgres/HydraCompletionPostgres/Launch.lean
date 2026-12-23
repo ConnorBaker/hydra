@@ -24,6 +24,7 @@ gate in their application transaction, including reads.
 namespace Hydra.Agent.RecoveryPostgres
 
 open Hydra.Completion
+open Hydra.Sql.Postgres (Transaction)
 open Hydra.Completion.GrantRecovery (Dispatch)
 open Hydra.Agent.Recovery
 open Lean (FromJson ToJson toJson)
@@ -39,7 +40,7 @@ private inductive AuthorityMode where
   | externalRoute (scope : String) (identity : PromotionRoute.Postgres.Identity)
 
 private opaque launchAuthorityRepresentation :
-    Σ carrier : Type, (AuthorityMode × Postgres.Transaction) ≃ carrier :=
+    Σ carrier : Type, (AuthorityMode × Transaction) ≃ carrier :=
   ⟨_, Equiv.refl _⟩
 
 /-- The pool binding and the transaction that implements it. Each constructor
@@ -50,21 +51,15 @@ public def LaunchAuthority := launchAuthorityRepresentation.1
 private def LaunchAuthority.mode (authority : LaunchAuthority) : AuthorityMode :=
   (launchAuthorityRepresentation.2.symm authority).1
 
-private def LaunchAuthority.transaction (authority : LaunchAuthority) : Postgres.Transaction :=
+private def LaunchAuthority.transaction (authority : LaunchAuthority) : Transaction :=
   (launchAuthorityRepresentation.2.symm authority).2
 
-private def LaunchAuthority.fixedWith (execute : Postgres.Transaction) : LaunchAuthority :=
+private def LaunchAuthority.fixedWith (execute : Transaction) : LaunchAuthority :=
   launchAuthorityRepresentation.2 (.fixed, execute)
-
-/-- A fixed pool executes on its configured client. The same pool cannot reopen
-in routed mode. -/
-public def LaunchAuthority.fixed (client : IO IO.Process.SpawnArgs) : LaunchAuthority :=
-  LaunchAuthority.fixedWith fun statement readOnly => do
-    Postgres.transactionOn (← client) statement readOnly
 
 /-- A fixed pool executes on its configured transaction runner. The same pool
 cannot reopen in routed mode. -/
-public def LaunchAuthority.fixedTransaction (tx : Postgres.Transaction) : LaunchAuthority :=
+public def LaunchAuthority.fixedTransaction (tx : Transaction) : LaunchAuthority :=
   LaunchAuthority.fixedWith tx
 
 /-- A fixed pool executes on its configured libpq service, using the persistent
@@ -82,7 +77,7 @@ public def LaunchAuthority.routed (scope : String)
 every launch operation using a transaction runner locator. The locator supplies
 no runner for a pending route. -/
 public def LaunchAuthority.routedWith (scope : String)
-    (locate : IO (Option (Promotion.Route × Postgres.Transaction))) : LaunchAuthority :=
+    (locate : IO (Option (Promotion.Route × Transaction))) : LaunchAuthority :=
   launchAuthorityRepresentation.2 (.routed scope, Postgres.routedTransactionWith scope locate)
 
 /-- Bind a scope with an independently identified route database. The locator
@@ -103,7 +98,7 @@ transaction runner locator. The locator observes that database. Each
 application transaction checks the selected writer and the configured data
 cluster's identity. -/
 public def LaunchAuthority.externalRouteWith (scope : String) (identity : PromotionRoute.Postgres.Identity)
-    (dataSystemId : Nat) (locate : IO (Option (Promotion.Route × Postgres.Transaction))) :
+    (dataSystemId : Nat) (locate : IO (Option (Promotion.Route × Transaction))) :
     LaunchAuthority :=
   launchAuthorityRepresentation.2 (.externalRoute scope identity, fun statement readOnly => do
     unless identity.valid && 0 < dataSystemId && dataSystemId < UInt64.size &&
@@ -229,7 +224,7 @@ public def permission (history : LaunchHistory) (exact : String) : String := s!"
 
 private structure LaunchEnv where
   history : LaunchHistory
-  execute : Postgres.Transaction
+  execute : Transaction
 
 private abbrev LaunchM := ReaderT LaunchEnv IO
 
@@ -305,7 +300,7 @@ private def readManagedM (key : Key) (dispatch : Contract) (pool := "true") :
   let quiet ← if evidence.isEmpty then pure none else some <$> decodePart evidence
   return some ⟨identity, quiet⟩
 
-private def readManaged (history : LaunchHistory) (execute : Postgres.Transaction) (key : Key) (dispatch : Contract)
+private def readManaged (history : LaunchHistory) (execute : Transaction) (key : Key) (dispatch : Contract)
     (pool := "true") :
     IO (Option ManagedPermission) :=
   (readManagedM key dispatch pool).run ⟨history, execute⟩
@@ -361,7 +356,7 @@ private def retireUnsettledM (key : Key) (dispatch : Contract) (execution : Exec
       JOIN {env.history.table}.launches AS l ON (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
       WHERE {exact} AND {identity} AND l.state = 'retired-claimed' AND (s.held OR l.quiet_evidence IS NOT NULL));" false)
 
-private def launchJournal (history : LaunchHistory) (execute : Postgres.Transaction)
+private def launchJournal (history : LaunchHistory) (execute : Transaction)
     (lineage : Option LedgerLineage) : Recovery.Journal UInt64 UInt64 String :=
   let env : LaunchEnv := ⟨history, execute⟩
   { lineage
@@ -438,7 +433,7 @@ public def readClaimWith (authority : LaunchAuthority) (pool : String) (slots : 
     (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) := do
   readManaged .status authority.transaction key dispatch (← poolCondition pool slots authority.mode)
 
-public def readLaunchableIn (history : LaunchHistory) (execute : Postgres.Transaction)
+public def readLaunchableIn (history : LaunchHistory) (execute : Transaction)
     (key : Key) (dispatch : Contract) (pool : String) : IO (Option ManagedPermission) := do
   readManaged history execute key dispatch s!"{pool} AND l.state = 'claimed' AND l.quiet_evidence IS NULL
     AND EXISTS (

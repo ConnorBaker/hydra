@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluationApi.Journal
-import HydraSql.Batch
+public import HydraSqlPostgres.Transaction
 import HydraSqlApi.Batch
 
 /-! An evaluator journal on a PostgreSQL writer. Each mutation locks the
@@ -155,39 +155,21 @@ BEGIN
 END; $seal$;
 "#
 
-private abbrev Execute := String → Bool → IO String
+private abbrev Execute := Hydra.Sql.Postgres.Transaction
 
--- Require a reply from *after* COMMIT. A client can exit successfully
--- after premature EOF while the server rolls back the open transaction.
-private def execute (client : IO.Process.SpawnArgs) : Execute := fun sql readOnly => do
-  let mode := if readOnly then "REPEATABLE READ READ ONLY" else "READ COMMITTED READ WRITE"
-  let input := s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL {mode};
-    SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;
-    {sql}; COMMIT; SELECT 'hydra-journal-committed';\n"
-  let args := client.args ++ #["--no-psqlrc", "--no-password", "--quiet", "--no-align",
-    "--tuples-only", "--set", "ON_ERROR_STOP=1", "--file", "-"]
-  let answer ← Sql.runConfiguredInput {client with args} input (rejectStderr := true)
-  let "hydra-journal-committed" :: rows := (answer.splitOn "\n").reverse
-    | throw (IO.userError "unconfirmed PostgreSQL evaluation journal transaction")
-  return (String.intercalate "\n" rows.reverse).trimAscii.toString
-
--- Legacy entry points receive only a `psql` path and rely on ambient libpq
--- connection settings. `Hydra.Sql.PostgresFfi.Pool.pooledTransaction` requires
--- an explicit `(serviceFile, service)` and `postgres_ffi.c` scrubs ambient
--- `PGSERVICE`/`PGSERVICEFILE` at load time, so `legacy` remains on `execute`.
--- Protected journals (`Protected.lean`) route through `pooledTransaction`.
-private def legacy (executable : System.FilePath) (install := false) : Execute := fun sql ro =>
+private def requireInitialized (install : Bool) : String :=
   let lock := if install then "pg_advisory_xact_lock" else "pg_advisory_xact_lock_shared"
   let missing := if install then "false" else
     "to_regclass('hydra_evaluation_journal.attempts') IS NULL OR to_regclass('hydra_evaluation_journal.reports') IS NULL"
-  execute {cmd := executable.toString} s!"
-    DO $lock$ BEGIN PERFORM {lock}(hashtext('hydra_evaluation_journal.schema')); END $lock$;
+  s!"DO $lock$ BEGIN PERFORM {lock}(hashtext('hydra_evaluation_journal.schema')); END $lock$;
     DO $legacy$ BEGIN
       IF {missing} OR to_regclass('hydra_evaluation_journal.authority') IS NOT NULL THEN
         RAISE EXCEPTION 'protected journal requires an explicit authority';
       END IF;
-    END $legacy$;
-    {sql}" ro
+    END $legacy$;"
+
+private def guardedTx (tx : Execute) (install := false) : Execute := fun sql ro =>
+  tx s!"{requireInitialized install}\n{sql}" ro
 
 private def bytea (bytes : ByteArray) : String :=
   s!"decode('{Hydra.Sql.encodeBlob bytes}', 'hex')"
@@ -289,22 +271,22 @@ private def store (tx : Execute) : Store ByteArray ByteArray ByteArray :=
   ⟨beginAttempt tx, appendReport tx, some (appendReportsBatch tx), sealAttempt tx, ⟨readPage tx⟩⟩
 
 /-- Bind and seal an unused attempt on the same initialized writer as
-`openJournal`. An ordinary begin, even followed by an identical zero-report
+`openWith`. An ordinary begin, even followed by an identical zero-report
 seal, never grants this receipt. Retry the exact request after an I/O error. -/
-public def prelaunch (executable : System.FilePath) : Prelaunch ByteArray ByteArray :=
-  prelaunchAt (legacy executable)
+public def prelaunchWith (tx : Hydra.Sql.Postgres.Transaction) : Prelaunch ByteArray ByteArray :=
+  prelaunchAt (guardedTx tx)
 
-/-- Read an initialized journal through the configured authoritative connection. -/
-public def reader (executable : System.FilePath) : Reader ByteArray ByteArray ByteArray :=
-  ⟨readPage (legacy executable)⟩
+/-- Read an initialized journal through the configured authoritative transaction runner. -/
+public def readerWith (tx : Hydra.Sql.Postgres.Transaction) : Reader ByteArray ByteArray ByteArray :=
+  ⟨readPage (guardedTx tx)⟩
 
-/-- Initialize and open the journal on the configured PostgreSQL writer. The
-caller authenticates writes and configures durable database storage. Reports
+/-- Initialize and open the journal on the configured PostgreSQL transaction runner.
+The caller authenticates writes and configures durable database storage. Reports
 and markers are retained for the lifetime of this journal. A successful write
 receipt follows synchronous commit, and a client failure can leave its effect
 uncertain. -/
-public def openJournal (executable : System.FilePath) : IO (Store ByteArray ByteArray ByteArray) := do
-  discard <| legacy executable true schema false
-  return store (legacy executable)
+public def openWith (tx : Hydra.Sql.Postgres.Transaction) : IO (Store ByteArray ByteArray ByteArray) := do
+  discard <| guardedTx tx true schema false
+  return store (guardedTx tx)
 
 end Hydra.Evaluator.PostgresJournal

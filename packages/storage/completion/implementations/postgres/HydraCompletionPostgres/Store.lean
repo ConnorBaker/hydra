@@ -13,6 +13,8 @@ writer and its storage must provide the commit durability promised to callers.
 
 namespace Hydra.Completion.Postgres
 
+open Hydra.Sql.Postgres (Transaction transactionOn commandTransaction)
+
 private def schema : String := r#"
 SELECT pg_advisory_xact_lock(hashtext('hydra_completion.schema'));
 CREATE SCHEMA IF NOT EXISTS hydra_completion;

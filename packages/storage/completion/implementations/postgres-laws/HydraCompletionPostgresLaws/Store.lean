@@ -20,6 +20,8 @@ public import HydraCompletionSqlLaws.Codec
 
 namespace Hydra.Completion.Postgres
 
+open Hydra.Sql.Postgres (commandTransaction)
+
 open Hydra.WP Std.WP
 
 section
@@ -47,7 +49,7 @@ section
 set_option experimental.vcgen true
 
 /-- Successful point reads check assignment and comparison consistency. -/
-public theorem read_consistent {tx : Postgres.Transaction} {pin : LedgerLineage}
+public theorem read_consistent {tx : Hydra.Sql.Postgres.Transaction} {pin : LedgerLineage}
     {pool : String} {limits : Array Limit} {call : Call} {mode : Mode} {result : View}
     {s t : World}
     (ok : read tx pin pool limits call mode s = .ok result t) :
@@ -169,7 +171,7 @@ section
 set_option experimental.vcgen true
 
 /-- Connect a live read to the single checked reader invocation. -/
-public theorem read_ok {tx : Postgres.Transaction} {pin : LedgerLineage}
+public theorem read_ok {tx : Hydra.Sql.Postgres.Transaction} {pin : LedgerLineage}
     {pool : String} {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {mode : Mode}
     {after : Option Cursor} {n : Nat} {s t : World} {rows : List Row} {next : Option Cursor}
     (ok : read tx pin pool limits lo hi after n mode s = .ok (rows, next) t) :
@@ -214,7 +216,7 @@ public theorem continuation {w : Window} {held : Row → Bool} {grants : List Ro
 /-- The SQL correspondence obligation for this call. The snapshot supplies
 the original successful comparisons and the physical holds in this history.
 The SQL projection must preserve their association and ordered prefix. -/
-public def Reflects (tx : Postgres.Transaction) (w : Window) (after : Option Cursor) (n : Nat)
+public def Reflects (tx : Hydra.Sql.Postgres.Transaction) (w : Window) (after : Option Cursor) (n : Nat)
     (s t : World) (held : Row → Bool) (grants : List Row) : Prop :=
   ∀ observed, query tx w after n s = .ok observed t →
     observed.rows = ((inventory w held grants).filter fun r =>
@@ -223,7 +225,7 @@ public def Reflects (tx : Postgres.Transaction) (w : Window) (after : Option Cur
 /-- Two successful reads over the same ordered inventory return its
 combined prefix. Changing holds can invalidate a common snapshot.
 Independent statement snapshots alone do not imply both prefix equations. -/
-public theorem pages {tx : Postgres.Transaction} {pin : LedgerLineage} {pool : String}
+public theorem pages {tx : Hydra.Sql.Postgres.Transaction} {pin : LedgerLineage} {pool : String}
     {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {mode : Mode} {n m : Nat} {s t u v : World}
     {rows rest : List Row} {cursor : Cursor} {next : Option Cursor} {held : Row → Bool} {grants : List Row}
     (ordered : Ordered grants) (first : read tx pin pool limits lo hi none n mode s = .ok (rows, some cursor) t)

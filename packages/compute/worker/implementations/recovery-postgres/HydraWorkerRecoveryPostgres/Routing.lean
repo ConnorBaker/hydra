@@ -42,25 +42,25 @@ public def Target.validate (target : Target) : IO Unit := do
   for writer in target.writers do
     writer.service.validate
 
-private def Target.transactionFor (target : Target) (route : Route) : IO Postgres.Transaction := do
+private def Target.transactionFor (target : Target) (route : Route) : IO Hydra.Sql.Postgres.Transaction := do
   let some writer := target.writers.find? (·.writer == route.writer)
     | throw (IO.userError "PostgreSQL authority route has no matching service")
   writer.service.validate
   return writer.service.transaction
 
-private def Target.guardData (target : Target) (execute : Postgres.Transaction) : Postgres.Transaction :=
+private def Target.guardData (target : Target) (execute : Hydra.Sql.Postgres.Transaction) : Hydra.Sql.Postgres.Transaction :=
   match target.provider with
   | .sqlite .. => execute
   | .postgres _ _ dataSystemId => fun statement readOnly =>
     execute (PromotionRoute.Postgres.systemIdentityStatement dataSystemId ++ "\n" ++ statement) readOnly
 
-private def Target.locate (target : Target) : IO (Option (Route × Postgres.Transaction)) := do
+private def Target.locate (target : Target) : IO (Option (Route × Hydra.Sql.Postgres.Transaction)) := do
   target.validate
   let .active route _ ← target.provider.observe target.scope | return none
   return some (route, ← target.transactionFor route)
 
 private def Target.launchAuthority (target : Target)
-    (locate : IO (Option (Route × Postgres.Transaction))) : LaunchAuthority :=
+    (locate : IO (Option (Route × Hydra.Sql.Postgres.Transaction))) : LaunchAuthority :=
   match target.provider with
   | .sqlite .. => .routedWith target.scope locate
   | .postgres _ identity dataSystemId => .externalRouteWith target.scope identity dataSystemId locate
@@ -68,7 +68,7 @@ private def Target.launchAuthority (target : Target)
 /-- Resolve the same authority for every application SQL transaction. A
 pending or missing route supplies no data connection, and every admitted
 external transaction also checks the configured data cluster identity. -/
-public def Target.transaction (target : Target) : Postgres.Transaction :=
+public def Target.transaction (target : Target) : Hydra.Sql.Postgres.Transaction :=
   target.guardData (Postgres.routedTransactionWith target.scope target.locate)
 
 /-- Bind a managed completion pool and its launch journal to the durable

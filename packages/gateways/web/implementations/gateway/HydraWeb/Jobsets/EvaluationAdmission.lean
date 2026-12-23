@@ -22,6 +22,7 @@ public section
 namespace Hydra.Web.Jobsets.EvaluationAdmission
 
 open Lean Hydra.Completion Hydra.Evaluator
+open Hydra.Sql.Postgres (Transaction)
 open Hydra.Controller.RemoteEvaluationWork (Descriptor Endpoint GrantCall begin settle)
 
 /-- A named quota for configured Iets producer processes. -/
@@ -183,7 +184,7 @@ private def bindPostgres (policy : PostgresPolicy) : String :=
 pool in one transaction. The trigger registry is already provisioned. A
 trusted startup extension may bind other services in that same transaction.
 Every subsequent pool operation uses the supplied authority, including reads. -/
-def openPostgres (execute : Postgres.Transaction) (policy : PostgresPolicy) (extension := "") : IO (Option Pool) := do
+def openPostgres (execute : Transaction) (policy : PostgresPolicy) (extension := "") : IO (Option Pool) := do
   let bootstrap := extension ++ "\n" ++ bindPostgres policy
   let some configured := policy.pool | do
     unless (← execute bootstrap false).isEmpty do
