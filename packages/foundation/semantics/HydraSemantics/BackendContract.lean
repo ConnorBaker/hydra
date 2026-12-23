@@ -31,7 +31,7 @@ The two views retain a common concrete client history. -/
     events.filterMap Sum.getLeft? <+: t ∧ events.filterMap publish = p}
 
 /-- Inclusion of contextual views is equivalent to inclusion in the contract. -/
-public theorem contextualView_contract (client : LTS Client (Option (Interface ⊕ Local))) (start : Client)
+private theorem contextualView_contract (client : LTS Client (Option (Interface ⊕ Local))) (start : Client)
     (publish : Interface ⊕ Local → Option Public) :
     GaloisConnection (contextualView client start publish) (contract client start publish) := by
   intro allowed legal
@@ -42,14 +42,6 @@ public theorem contextualView_contract (client : LTS Client (Option (Interface �
     exact conforms ⟨t, permitted, events, visible, sync, rfl⟩
   · rintro conforms p ⟨t, permitted, events, visible, sync, rfl⟩
     exact conforms permitted events visible sync
-
-/-- With one fixed client and projection, requiring every public rule is equivalent to intersecting their backend contracts. -/
-public theorem contract_iInter {Rule : Type*} (client : LTS Client (Option (Interface ⊕ Local)))
-    (start : Client) (publish : Interface ⊕ Local → Option Public)
-    (legal : Rule → Set (List Public)) :
-    contract client start publish (⋂ rule, legal rule) =
-      ⋂ rule, contract client start publish (legal rule) :=
-  (contextualView_contract client start publish).u_iInf
 
 /-- Maximality ranges over prefix-closed languages, including the empty
 language if even a client acting alone can violate the requirement. -/
@@ -79,7 +71,7 @@ private theorem observations_prefix (backend : LTS Backend (Option Interface)) (
 
 /-- On the language of a backend, the contextual view gives exactly the public
 traces of its connection with the client. -/
-public theorem contextualView_observations_connect
+private theorem contextualView_observations_connect
     (client : LTS Client (Option (Interface ⊕ Local))) (start : Client)
     (publish : Interface ⊕ Local → Option Public)
     (backend : LTS Backend (Option Interface)) (initial : Backend) :

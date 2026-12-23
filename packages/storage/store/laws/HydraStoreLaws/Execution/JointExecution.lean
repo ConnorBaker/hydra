@@ -156,16 +156,6 @@ public def lose : Effect State Bundle :=
 public def restore : Effect State Bundle :=
   guarded (fun _ => True) (fun s => {s with context := insert none s.context}) none
 
-/-- The same last slot can be reused after evidence permits release. -/
-public theorem sequential :
-    Possible Reservation.State.context publication initial (job false ++ job true) (some false, some true) := by
-  have fits := Capacity.shared_last_slot_counterexample
-  refine ⟨(⟨∅, {some true, some false, none}⟩, [(false, some false), (true, some true)]), ?_, rfl,
-    (Availability.usable_iff_exists_closed_subset _ _ _).mpr ⟨{some true, some false, none},
-      by simp [Set.insert_subset_iff], Set.Subset.rfl, fun _ _ _ ref => by simp [ref.2]⟩⟩
-  simp only [job, List.cons_append, List.nil_append, start, publish, settle, guarded_cons]
-  simp [initial, run, SetRel.mem_id, Reservation.State.admissible, fits.1, fits.2.1]
-
 end LastSlot
 
 end Hydra.Joint

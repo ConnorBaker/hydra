@@ -263,36 +263,8 @@ public theorem State.mem_pending_iff (state : State Key Value Receipt) (key : Ke
     | mk b receipt =>
       cases receipt <;> simp [State.journal, Journal.pending, lookup]
 
-/-- A fresh slot changes the journal by recording `(key, binding)`. -/
-public theorem State.journal_record_fresh [DecidableEq Key] [DecidableEq Value]
-    (state : State Key Value Receipt) (key : Key) (binding : Value) (fresh : state key = none) :
-    (state.record key binding).2.journal = state.journal.record {(key, binding)} := by
-  simp only [State.record, fresh, updateEntry_eq_update]
-  apply Journal.ext
-  · ext candidate
-    by_cases same : candidate.1 = key
-    · have old : state candidate.1 = none := by rw [same, fresh]
-      obtain ⟨id, b⟩ := candidate
-      change id = key at same
-      subst id
-      simp [State.journal, Journal.record, old, eq_comm]
-    · have different : candidate ≠ (key, binding) := fun equal => same (congrArg Prod.fst equal)
-      simp [State.journal, Journal.record, Function.update_of_ne same, different]
-  · ext candidate
-    by_cases same : candidate.1 = key
-    · simp [State.journal, Journal.record, same, fresh]
-    · simp [State.journal, Journal.record, Function.update_of_ne same]
-
-/-- Recording a known key compares the binding and preserves the entry. -/
-public theorem State.record_known [DecidableEq Key] [DecidableEq Value]
-    (state : State Key Value Receipt) (key : Key) (binding : Value) (entry : Entry Value Receipt)
-    (known : state key = some entry) :
-    state.record key binding =
-      (if entry.binding = binding then .replayed else .conflict, state) := by
-  simp [State.record, known]
-
 /-- First acceptance changes the journal by acknowledging `(key, binding)`. -/
-public theorem State.journal_acknowledge_fresh [DecidableEq Key] [DecidableEq Value]
+private theorem State.journal_acknowledge_fresh [DecidableEq Key] [DecidableEq Value]
     [DecidableEq Receipt] (state : State Key Value Receipt) (key : Key) (binding : Value)
     (receipt : Receipt) (pending : state key = some ⟨binding, none⟩) :
     (state.acknowledge key binding receipt).2.journal =
@@ -318,28 +290,6 @@ public theorem State.acknowledge_replay [DecidableEq Key] [DecidableEq Value] [D
     (recorded : state key = some ⟨binding, some receipt⟩) :
     state.acknowledge key binding receipt = (.replayed, state) := by
   simp [State.acknowledge, recorded]
-
-/-- A different receipt for the same binding conflicts and preserves the original receipt. -/
-public theorem State.acknowledge_conflict [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
-    (state : State Key Value Receipt) (key : Key) (binding : Value) {prior receipt : Receipt}
-    (recorded : state key = some ⟨binding, some prior⟩) (different : prior ≠ receipt) :
-    state.acknowledge key binding receipt = (.conflict, state) := by
-  simp [State.acknowledge, recorded, different]
-
-/-- Acknowledging an unknown key returns `.unknown` and preserves the state. -/
-public theorem State.acknowledge_unknown [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
-    (state : State Key Value Receipt) (key : Key) (binding : Value) (receipt : Receipt)
-    (absent : state key = none) :
-    state.acknowledge key binding receipt = (.unknown, state) := by
-  simp [State.acknowledge, absent]
-
-/-- Acknowledging with a mismatched binding returns `.conflict` and preserves the state. -/
-public theorem State.acknowledge_mismatch [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
-    (state : State Key Value Receipt) (key : Key) (binding : Value) (receipt : Receipt)
-    (entry : Entry Value Receipt) (recorded : state key = some entry)
-    (different : entry.binding ≠ binding) :
-    state.acknowledge key binding receipt = (.conflict, state) := by
-  simp [State.acknowledge, recorded, different]
 
 private theorem acknowledge_unchanged {Event : Type*} (journal : Journal Event) (event : Event)
     (known : event ∈ journal.occurred → event ∈ journal.acknowledged) :
@@ -379,68 +329,6 @@ public theorem State.journal_acknowledge [DecidableEq Key] [DecidableEq Value] [
     · rw [acknowledge_unchanged]
       · simp [State.acknowledge, found, sameBinding]
       · simp [State.journal, found, sameBinding]
-
-private theorem Step.preserves_present [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
-    {before after : State Key Value Receipt} (step : Step before after)
-    {key : Key} {binding : Value} {receipt : Option Receipt}
-    (present : before key = some ⟨binding, receipt⟩) :
-    ∃ receipt', after key = some ⟨binding, receipt'⟩ ∧ (receipt = none ∨ receipt' = receipt) := by
-  cases step with
-  | record k b =>
-    by_cases eq : k = key
-    · subst k
-      exact ⟨receipt, by simp [State.record, present], .inr rfl⟩
-    · cases atK : before k with
-      | none =>
-        exact ⟨receipt, by simp [State.record, atK, updateEntry_eq_update, Function.update_of_ne (Ne.symm eq), present],
-          .inr rfl⟩
-      | some _ =>
-        exact ⟨receipt, by simp [State.record, atK, present], .inr rfl⟩
-  | acknowledge k b r =>
-    by_cases eq : k = key
-    · subst k
-      cases receipt with
-      | none =>
-        by_cases same : binding = b
-        · exact ⟨some r, by simp [State.acknowledge, present, same, updateEntry], .inl rfl⟩
-        · exact ⟨none, by simp [State.acknowledge, present, same], .inl rfl⟩
-      | some prior =>
-        by_cases same : binding = b
-        · by_cases sameR : prior = r
-          · exact ⟨some prior, by simp [State.acknowledge, present, same, sameR], .inr rfl⟩
-          · exact ⟨some prior, by simp [State.acknowledge, present, same, sameR], .inr rfl⟩
-        · exact ⟨some prior, by simp [State.acknowledge, present, same], .inr rfl⟩
-    · cases atK : before k with
-      | none =>
-        exact ⟨receipt, by simp [State.acknowledge, atK, present], .inr rfl⟩
-      | some e =>
-        by_cases sameB : e.binding = b
-        · cases prior : e.receipt with
-          | none =>
-            exact ⟨receipt, by
-              simp [State.acknowledge, atK, sameB, prior, updateEntry_eq_update,
-                Function.update_of_ne (Ne.symm eq), present],
-              .inr rfl⟩
-          | some _ =>
-            exact ⟨receipt, by simp [State.acknowledge, atK, sameB, prior, present], .inr rfl⟩
-        · exact ⟨receipt, by simp [State.acknowledge, atK, sameB, present], .inr rfl⟩
-
-/-- Any recorded binding remains present through arbitrary finite histories, and any
-accepted receipt remains immutable. -/
-public theorem present_survives_steps [DecidableEq Key] [DecidableEq Value] [DecidableEq Receipt]
-    {before after : State Key Value Receipt} (steps : Relation.ReflTransGen Step before after)
-    {key : Key} {binding : Value} {receipt : Option Receipt}
-    (present : before key = some ⟨binding, receipt⟩) :
-    ∃ receipt', after key = some ⟨binding, receipt'⟩ ∧ (receipt = none ∨ receipt' = receipt) := by
-  induction steps with
-  | refl => exact ⟨receipt, present, .inr rfl⟩
-  | tail _ step ih =>
-    obtain ⟨rMid, hMid, keep1⟩ := ih
-    obtain ⟨rEnd, hEnd, keep2⟩ := step.preserves_present hMid
-    refine ⟨rEnd, hEnd, ?_⟩
-    rcases keep1 with rfl | rfl
-    · exact .inl rfl
-    · exact keep2
 
 private theorem record_replayed [DecidableEq Key] [DecidableEq Value]
     (state : State Key Value Receipt) (key : Key) (binding : Value) :
@@ -515,25 +403,6 @@ public theorem same_journal_different_retry :
   simp only [State.journal_acknowledge]
 
 end Model
-
-/-- Permuting a batch preserves its final state when each command depends only on its
-own key and the batch assigns at most one distinct command to each key. -/
-public theorem foldl_eq_of_permutation {Key Slot Command : Type*} [DecidableEq Key]
-    (key : Command → Key) (change : Command → Slot → Slot)
-    (step : (Key → Slot) → Command → (Key → Slot)) (initial : Key → Slot)
-    {original reordered : List Command} (permutation : original.Perm reordered)
-    (consistent : ∀ first ∈ original, ∀ second ∈ original, key first = key second → first = second)
-    (localStep : ∀ state command,
-      step state command = Function.update state (key command) (change command (state (key command)))) :
-    original.foldl step initial = reordered.foldl step initial := by
-  refine permutation.foldl_eq' ?_ initial
-  intro first firstMember second secondMember state
-  by_cases same : key first = key second
-  · rw [consistent first firstMember second secondMember same]
-  · rw [localStep (step state first) second, localStep (step state second) first,
-      localStep state first, localStep state second, Function.update_of_ne (Ne.symm same),
-      Function.update_of_ne same]
-    exact Function.update_comm same _ _ _
 
 end Keyed
 

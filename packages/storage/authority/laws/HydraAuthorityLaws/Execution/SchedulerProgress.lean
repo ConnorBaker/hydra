@@ -239,11 +239,6 @@ public structure Policy where
   /-- Observations through this tick determine the decision independently of later events. -/
   causal : ∀ left right tick, (∀ i ≤ tick, left i = right i) → choose left tick = choose right tick
 
-/-- Prompt service chooses the candidate on every enabled visit. This is
-a policy commitment beyond causality. -/
-public def Policy.Prompt (policy : Policy) : Prop :=
-  ∀ observations tick, (observations tick).enabled = true → (observations tick).visited = true → policy.choose observations tick = true
-
 section
 variable {Operation Claimant Descriptor : Type*} [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
 local notation "Caller" => GrantProposal.State Operation Claimant Descriptor

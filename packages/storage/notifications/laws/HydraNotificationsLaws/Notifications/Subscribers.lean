@@ -109,21 +109,6 @@ public theorem interrupted {a : World} {error : IO.Error}
   simp only [ne_eq, not_true_eq_false, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
   rw [EIO.bind_of_error _ (EIO.bind_of_error _ lost)]
 
-/-- Even after an answered deposit, the confirming read can fail. The row
-returns that exact error at the read boundary without calling the sender
-acknowledgement. This includes a deposit that replied with replay. -/
-public theorem confirmation_error {a b : World} {error : IO.Error} {status : WriteResult}
-    (pending : sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a)
-    (deposit : inbox.record row a = .ok status b)
-    (accepted : status = .recorded ∨ status = .replayed)
-    (lost : inbox.lookup row.id b = .error error t) :
-    attempt sender (receiver inbox) row s = .error error t := by
-  have failed : (receiver inbox).verify row row b = .error error t := by
-    simp only [receiver, ne_eq, not_true_eq_false, ite_false]; exact EIO.bind_of_error _ lost
-  unfold attempt; rw [EIO.bind_of_ok _ pending]
-  simp only [ne_eq, not_true_eq_false, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-  rw [EIO.bind_of_ok _ (deliver_ok deposit accepted)]; dsimp only; rw [EIO.bind_of_error _ failed]
-
 end
 
 variable [DecidableEq Evidence]

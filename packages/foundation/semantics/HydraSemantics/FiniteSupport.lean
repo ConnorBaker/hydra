@@ -41,7 +41,7 @@ public theorem mem_ofSupports (supports : FiniteSupports Fact A) (facts : Set Fa
   simp only [ofSupports, Set.mem_ofPred_eq]
 
 /-- Adding accepted facts preserves each result justified by a finite support. -/
-public theorem ofSupports_mono (supports : FiniteSupports Fact A) :
+private theorem ofSupports_mono (supports : FiniteSupports Fact A) :
     Monotone (ofSupports supports) := by
   intro known updated includes result hresult
   obtain ⟨support, sufficient, accepted⟩ := (mem_ofSupports supports known result).mp hresult
@@ -70,7 +70,7 @@ public theorem ofSupports_scottContinuous (supports : FiniteSupports Fact A) :
 
 /-- Every result of a Scott-continuous demand is justified by a finite subset
 of the accepted facts. -/
-public theorem finite_witness_of_scottContinuous (demand : Demand Fact A)
+private theorem finite_witness_of_scottContinuous (demand : Demand Fact A)
     (continuous : UpperScottContinuous demand) (accepted : Set Fact) {result : A}
     (justified : result ∈ demand accepted) :
     ∃ support : Finset Fact, (↑support : Set Fact) ⊆ accepted ∧ result ∈ demand ↑support := by

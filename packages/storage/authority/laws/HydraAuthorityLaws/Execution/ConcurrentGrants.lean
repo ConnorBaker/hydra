@@ -185,13 +185,6 @@ public theorem lost_reply_and_retry :
       (by simp [pending, answered, retry]) (by simp [pending, answered, retry]),
     by simp [Agrees, pending, answered, retry]; exact ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
 
-/-- The first invocation can win with both replies observed. -/
-public theorem first_can_win :
-    Admits step initial [answered false won, answered true .reservationRefused]
-      (fun s => s.reservation.held = {false}) :=
-  ⟨_, schedule_self (by simp [answered]) (by simp [answered]) (by simp [answered]),
-    by simp [Agrees, answered]; exact ⟨rfl, rfl⟩, rfl⟩
-
 /-- Two requests sent to the same pool, with neither reply available. -/
 public def unanswered : List (Invocation Request) :=
   [pending 0, ⟨1, request true, none⟩]
@@ -216,7 +209,7 @@ public def Explains (step : Model → Call → Reply × Model) (initial : Model)
 
 /-- Count occurrences even when the same command is submitted repeatedly.
 Every answered call contributes, and the log never exceeds what was submitted. -/
-public theorem Explains.bounds (h : Explains step initial history log) :
+private theorem Explains.bounds (h : Explains step initial history log) :
     ((history.filter (·.reply.isSome)).map Invocation.call).Subperm log ∧
       log.Subperm (history.map Invocation.call) := by
   obtain ⟨order, ⟨_, _, ⟨keep, perm⟩, _⟩, _, rfl⟩ := h
@@ -353,7 +346,7 @@ public theorem receipt_invoked
     (h : Explains completion .empty calls journal)
     (seen : journal.recover.lookupGrantReceipt key op req = some (.recorded receipt)) :
     ∃ i ∈ calls, i.call = .grant key op req := by
-  apply List.mem_map.mp; apply h.bounds.2.subset; apply recorded_in_log (receipt := receipt)
+  apply List.mem_map.mp; apply (Explains.bounds h).2.subset; apply recorded_in_log (receipt := receipt)
   simp only [State.lookupGrantReceipt, Option.map_eq_some_iff] at seen
   obtain ⟨⟨request, result⟩, stored, classification⟩ := seen
   unfold GrantRecovery.Record.classify at classification

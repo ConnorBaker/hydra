@@ -684,12 +684,6 @@ public theorem EIO.map_of_ok {ε α β : Type} (f : α → β) {x : EIO ε α} {
     (f <$> x) s = .ok (f a) t := by
   rw [map_eq_pure_bind, EIO.bind_of_ok _ h, EIO.pure_eq]
 
-/-- Evaluate `f <$> x` on `EIO` after `x` returns `.error e t`. -/
-public theorem EIO.map_of_error {ε α β : Type} (f : α → β) {x : EIO ε α} {e : ε}
-    {s t : World} (h : x s = .error e t) :
-    (f <$> x) s = .error e t := by
-  rw [map_eq_pure_bind, EIO.bind_of_error _ h]
-
 /-- Full expansion of `BaseIO` bind. -/
 public theorem BaseIO.bind_eq {α β : Type} (x : BaseIO α) (f : α → BaseIO β) (s : World) :
     (x >>= f) s = f (x s).val (x s).state := by

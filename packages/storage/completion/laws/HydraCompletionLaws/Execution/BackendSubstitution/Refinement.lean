@@ -153,12 +153,4 @@ public theorem Match.maximal (m : Match impl spec R) {x t : A} {y : B} (start : 
     ∃ z, spec.MTr y labels z ∧ R t z ∧ spec.IsTerminal z :=
   let ⟨z, tr, rel⟩ := m.simulation.sim_trace start labels t run; ⟨z, tr, rel, reflect t z rel stopped⟩
 
-/-- A hidden commit can enable a previously impossible observation.
-Replacing every private transition with a self-loop cannot simulate it. -/
-public theorem hidden_commit {x t v : A} {y : B} {e : Event} (commit : impl.Tr x none t)
-    (read : impl.Tr t (some e) v) (idle : ∀ z, spec.Tr y none z → z = y)
-    (impossible : ∀ z, ¬ spec.Tr y (some e) z) (start : R x y) : ¬ Nonempty (Match impl spec R) := by
-  rintro ⟨m⟩; obtain ⟨z, move, rel⟩ := m.advance start none t commit
-  cases idle z move; exact impossible _ (m.advance rel (some e) v read).property.1
-
 end Hydra.BackendSubstitution.Refinement

@@ -228,7 +228,7 @@ For a fixed framed page and ordered selections with stable evidence, wait for ea
 Track commits, observed receipts and completed callbacks separately. Commit may precede reply loss. A callback may act before failing. A failed pass yields no checkpoint.
 :::
 
-:::theorem "ordered-registration-correspondence" (parent := "report-materialization-refinement") (uses := "ordered-registration-pass, ordered-report-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Pass.checkpoint_mem, Hydra.Controller.ReportMaterialization.Recovery.Pass.ordered_returns, Hydra.Controller.ReportMaterialization.Recovery.advance_iff_ordered, Hydra.Controller.ReportMaterialization.Recovery.ordered_replay")
+:::theorem "ordered-registration-correspondence" (parent := "report-materialization-refinement") (uses := "ordered-registration-pass, ordered-report-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Pass.ordered_returns, Hydra.Controller.ReportMaterialization.Recovery.advance_iff_ordered, Hydra.Controller.ReportMaterialization.Recovery.ordered_replay")
 For fixed registry history and selected occurrences, advancement corresponds exactly to a successful ordered session with the recorded keys and report guard. Returned callbacks form a prefix of confirmed receipts, themselves a prefix of commits; interruption, source mismatch, duplicate reply loss or report rejection preserves the previous checkpoint, while replaying the committed prefix recovers its keys without allocation even at capacity.
 
 A final registry justifying the session permits a fresh replay. Earlier writes and callback effects remain undetermined.
@@ -238,7 +238,7 @@ A final registry justifying the session permits a fresh replay. Earlier writes a
 
 In the runtime loop (`RegistrationPages.lean`), throwing callbacks and refused or unanswered registrations stop the page before advancement while preserving confirmed earlier receipts; single-row open range visits, receipt-array coverage guards and multi-row checkpoint replay link each registered child back to the authenticated producer stream and SQLite ledger.
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "sqlite-report-admission, postgres-first-report-admission, managed-warm-selection-recovery, ordered-registration-correspondence, ordered-runtime-retry, open-report-pass, named-report-visit") (lean := "Hydra.SystemLaws.Queue.ReportMaterializationRuntime.open_run_selected_and_frontier, Hydra.SystemLaws.Queue.ReportMaterializationRuntime.history_drained_replays_all, Hydra.SystemLaws.Queue.ReportMaterializationRuntime.pass_readback_common_continuation, Hydra.SystemLaws.Queue.ReportMaterializationRuntime.ready_acknowledged_advances")
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "sqlite-report-admission, postgres-first-report-admission, managed-warm-selection-recovery, ordered-registration-correspondence, ordered-runtime-retry, open-report-pass, named-report-visit") (lean := "Hydra.SystemLaws.Queue.ReportMaterializationRuntime.open_run_selected_and_frontier, Hydra.SystemLaws.Queue.ReportMaterializationRuntime.history_drained_replays_all, Hydra.SystemLaws.Queue.ReportMaterializationRuntime.ready_acknowledged_advances")
 Under the stated SQLite, PostgreSQL, managed-visit, and producer-authentication premises, open report materialization runs preserve selected children and the frontier (`open_run_selected_and_frontier`), drained histories replay every accepted row (`history_drained_replays_all`), pass readbacks share a common registry continuation (`pass_readback_common_continuation`), and ready acknowledged pages advance the checkpoint (`ready_acknowledged_advances`).
 
 * A successful visit supplies {bpref "ordered-runtime-retry"}[ordered registration and checkpoint evidence]. When the first answer supplies the requested output, it can create a realization receipt {bpref "sqlite-report-admission"}[before sealing]. A {bpref "sqlite-report-admission"}[refusal] preserves confirmed earlier receipts and leaves the visit without a new checkpoint.
@@ -321,7 +321,7 @@ Realization and destination evidence
 A refusal precedes any effect of that call. Uncertainty or interruption leaves effects unresolved.
 :::
 
-:::theorem "joint-artifact-capabilities" (parent := "artifact-capabilities") (uses := "artifact-capability-interfaces") (lean := "Hydra.Store.Capabilities.Request.select_eq_some_iff, Hydra.Store.Capabilities.RealizationView.resolveChain_of_classified, Hydra.Store.Capabilities.CertifiedView.usable, Hydra.Store.Capabilities.selected_and_usable")
+:::theorem "joint-artifact-capabilities" (parent := "artifact-capabilities") (uses := "artifact-capability-interfaces") (lean := "Hydra.Store.Capabilities.Request.select_eq_some_iff, Hydra.Store.Capabilities.CertifiedView.usable, Hydra.Store.Capabilities.selected_and_usable")
 Resolve the chain even for an empty selection. An incomplete answer prevents the read. A failed read preserves the checked selection. Given a policy-admitted interpretation, successful selection, sound classification of generated derivations and a closure certificate, the selected result is admissible and usable in that view.
 :::
 
@@ -351,7 +351,7 @@ tag := "executor-directory-interface"
 Executor membership
 :::
 
-:::theorem "executor-directory" (parent := "executor-directory-contracts") (lean := "Hydra.Controller.ExecutorDirectory.Snapshot.apply_some_iff, Hydra.Controller.ExecutorDirectory.Snapshot.apply_stale, Hydra.Controller.ExecutorDirectory.Snapshot.revision_apply, Hydra.Controller.ExecutorDirectory.Snapshot.lookup_apply")
+:::theorem "executor-directory" (parent := "executor-directory-contracts") (lean := "Hydra.Controller.ExecutorDirectory.Snapshot.apply_some_iff, Hydra.Controller.ExecutorDirectory.Snapshot.apply_stale, Hydra.Controller.ExecutorDirectory.Snapshot.lookup_apply")
 A caller can register a node as an evaluator, a builder or both. The directory keeps a route and an asserted worker lifetime per role. Evaluation also names the journal authority. Within one reservation history and activation, a matching revision permits registration. Draining or withdrawing requires an existing entry. A successful change advances that role’s revision and preserves other roles. Withdrawal retains the advanced revision, so an old comparison fails even after the same address returns. Across accepted changes in one history, each role either keeps its revision and entire entry or advances its revision, so fixed resolution and approval at the same revision preserve that role’s routing decision.
 
 Routes inform eligibility. Capacity and launch permission have separate authorities. Shared writers must preserve revisions and agree on changes for each role. Authentication and fresh worker identities remain provider obligations.
@@ -561,7 +561,7 @@ A {bpref "named-sender-delivery"}[release acknowledgement] removes one reason fo
 
 ## Accounting for calls in a recovered history
 
-:::theorem "invocation-history" (parent := "completion-contracts") (uses := "concurrent-grant-history, protected-authority-promotion-history") (lean := "Hydra.InvocationHistory.Explains.bounds, Hydra.InvocationHistory.Explains.admits, Hydra.InvocationHistory.unanswered_of_surplus, Hydra.InvocationHistory.Explains.append")
+:::theorem "invocation-history" (parent := "completion-contracts") (uses := "concurrent-grant-history, protected-authority-promotion-history") (lean := "Hydra.InvocationHistory.Explains.admits, Hydra.InvocationHistory.unanswered_of_surplus, Hydra.InvocationHistory.Explains.append")
 Given an initial state and sequential command semantics, an explaining order respects response precedence, reproduces every observed reply and projects to the exact logical journal. Replay yields a final state admitted by that history. Counting retries separately, answered calls ≤ journal entries ≤ submitted calls for every command class.
 
 Across a protected prefix, suffix explanations concatenate when start positions are disjoint and no suffix reply precedes a prefix start; in an explained completion journal from empty, every receipt witnesses a grant invocation with matching generation, operation, claimant, expectation and descriptor.
@@ -607,12 +607,12 @@ Adapters must justify authentication, the order of effects, protection across fa
 
 Guarded outcome runners (`RecoverableResolution.lean`, `NamedCompletionCut.lean`, `NativePublication.lean`, `PlacementSetResolution.lean`) tie dispatched work and classified policy proposals to committed resolutions, including hidden commits after I/O errors and competing replacements across SQLite and PostgreSQL.
 
-:::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract, guarded-completion-preserves-decisions, worker-report-replay, worker-native-completion, registered-worker-start") (lean := "Hydra.Completion.GuardedOutcome.atomic_resolve_refines, Hydra.Completion.GuardedOutcome.overlapping_replacement_history, Hydra.Completion.GrantRecovery.postgres_resolve_refines, Hydra.Agent.ExecutionAuthority.CompletionHistory.confirmed")
-Authenticated worker reports for the generation and assignment admit only policy-permitted decisions; authority validation and commitment form one legal transition (`atomic_resolve_refines`, `postgres_resolve_refines`). Confirmed completion histories preserve the committed outcome (`CompletionHistory.confirmed`), and overlapping replacements and resolutions linearize to preserve sequential meaning, observed receipts, and decisions across covered failures (`overlapping_replacement_history`).
+:::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract, guarded-completion-preserves-decisions, worker-report-replay, worker-native-completion, registered-worker-start") (lean := "Hydra.Completion.GuardedOutcome.atomic_resolve_refines, Hydra.Completion.GuardedOutcome.overlapping_replacement_history, Hydra.Completion.GrantRecovery.postgres_resolve_refines")
+Authenticated worker reports for the generation and assignment admit only policy-permitted decisions; authority validation and commitment form one legal transition (`atomic_resolve_refines`, `postgres_resolve_refines`), and overlapping replacements and resolutions linearize to preserve sequential meaning, observed receipts, and decisions across covered failures (`overlapping_replacement_history`).
 :::
 
 :::proof "guarded-outcome-refinement" (uses := "guarded-completion-preserves-decisions, worker-report-replay, worker-native-completion, registered-worker-start")
-`Hydra.Completion.GuardedOutcome.atomic_resolve_refines` and `Hydra.Completion.GrantRecovery.postgres_resolve_refines` map committed assignments, receipts, and guarded PostgreSQL resolutions into the guarded completion model. `Hydra.Agent.ExecutionAuthority.CompletionHistory.confirmed` connects confirmed execution-authority completion reads to the committed decision, while `Hydra.Completion.GuardedOutcome.overlapping_replacement_history` orders overlapping replacements, resolutions, and hidden commits after I/O errors in one linearizable history.
+`Hydra.Completion.GuardedOutcome.atomic_resolve_refines` and `Hydra.Completion.GrantRecovery.postgres_resolve_refines` map committed assignments, receipts, and guarded PostgreSQL resolutions into the guarded completion model, while `Hydra.Completion.GuardedOutcome.overlapping_replacement_history` orders overlapping replacements, resolutions, and hidden commits after I/O errors in one linearizable history.
 :::
 
 # Delivery and notifications
@@ -629,7 +629,7 @@ Delivery and notifications
 *Recover.* Enumerate the complete scoped {bpref "recoverable-dispatch"}[pending set]. An {bpref "exactly-once-recovery-counterexample"}[external effect] can precede acknowledgement. Specify record survival, receipt meaning and conditions for delivery progress.
 :::
 
-:::theorem "notification-inventory-reconciliation" (parent := "delivery-contracts") (uses := "notification-contract, recoverable-dispatch") (lean := "Hydra.Semantics.TwoStageLedger.Keyed.State.mem_pending_iff, Hydra.Semantics.TwoStageLedger.Keyed.State.journal_acknowledge, Hydra.Semantics.TwoStageLedger.Keyed.State.acknowledge_replay, Hydra.Controller.Notifications.historical_hints_insufficient")
+:::theorem "notification-inventory-reconciliation" (parent := "delivery-contracts") (uses := "notification-contract, recoverable-dispatch") (lean := "Hydra.Semantics.TwoStageLedger.Keyed.State.mem_pending_iff, Hydra.Semantics.TwoStageLedger.Keyed.State.acknowledge_replay, Hydra.Controller.Notifications.historical_hints_insufficient")
 Typed pending entries match the delivery journal. Exact acknowledgement replay preserves state. Hints permute entries without changing multiplicity. Their historical union can cover the final pending set even if each earlier sweep missed an occurrence.
 :::
 
@@ -660,7 +660,7 @@ Replacement must preserve each subscriber’s pending inventory and the first ex
 
 ## Replacing a backend under a fixed client
 
-:::theorem "backend-refinement" (parent := "backend-correctness") (uses := "service-refinement, service-cuts, finite-backend-substitution, completion-context-substitution") (lean := "Hydra.BackendSubstitution.Refinement.execute_iff, Hydra.BackendSubstitution.Refinement.Match.simulation, Hydra.BackendSubstitution.Refinement.Match.service, Hydra.BackendSubstitution.Refinement.hidden_commit")
+:::theorem "backend-refinement" (parent := "backend-correctness") (uses := "service-refinement, service-cuts, finite-backend-substitution, completion-context-substitution") (lean := "Hydra.BackendSubstitution.Refinement.execute_iff, Hydra.BackendSubstitution.Refinement.Match.simulation, Hydra.BackendSubstitution.Refinement.Match.service")
 For deterministic operations, fix interpretations of arguments, replies and state. Executing any list of interpreted arguments from every interpreted starting state gives exactly the interpreted replies in order and the interpreted final state iff this holds for each operation at every state. Singleton lists show necessity.
 
 For concurrent or failure-dependent operations, fix the actual input and relate the initial states for that input. Use a joint label for each visible event, retaining caller, invocation, arguments and exact results wherever promised. Include errors, refusals and missing replies in the label whenever callers distinguish them. Restrict implementation transitions to the faults under consideration.
@@ -670,7 +670,7 @@ For this forward simulation, supply a matching contract successor for each cover
 One permitted contract run then explains the entire finite trace at the same input and all cuts of its joint projection. The local successor choices also construct one infinite contract run for every infinite implementation run. On infinite runs with pending obligations, a natural-number rank strictly decreasing at recurring service opportunities yields eventual response without bounding intervening steps.
 :::
 
-:::theorem "finite-backend-substitution" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.observes_iff_erases, Hydra.BackendSubstitution.observations_connect_eq, Hydra.BackendSubstitution.joint_prefixes, Hydra.BackendSubstitution.protected_completion_reads")
+:::theorem "finite-backend-substitution" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.observes_iff_erases, Hydra.BackendSubstitution.joint_prefixes, Hydra.BackendSubstitution.protected_completion_reads")
 A finite client trace is possible exactly when its shared actions match a backend trace after erasing private steps. Trace inclusion survives synchronization and further projection.
 
 Under finite backend trace inclusion, one specification trace explains the public events of each finite implementation trace in order. At every public prefix, a common cut of that same trace explains all callers’ views when projections filter and relabel individual events. Independent ports factor per-port checks precisely when the specification admits all compatible interleavings, and covered promotion preserves finite read-client traces in the protected terminal scope.
@@ -706,7 +706,7 @@ One original answer must match all the names read together: reading only one nam
 
 ## Comparing completion authorities
 
-:::theorem "completion-context-substitution" (parent := "backend-correctness") (uses := "completion-store-interface, persistence-contract, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.CompletionContext.explains, Hydra.BackendSubstitution.CompletionContext.contextual, Hydra.BackendSubstitution.CompletionContext.routed_correct, Hydra.BackendSubstitution.CompletionContext.lost_resolution_read")
+:::theorem "completion-context-substitution" (parent := "backend-correctness") (uses := "completion-store-interface, persistence-contract, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.CompletionContext.contextual, Hydra.BackendSubstitution.CompletionContext.routed_correct, Hydra.BackendSubstitution.CompletionContext.lost_resolution_read")
 Fix a generation scope and restrict reserve, resolve and read to it. Assume both serial implementations agree initially and satisfy the specified replies and successor observations throughout the scope. Under a common rule for unanswered effects, finite traces coincide for every synchronized client, including routed sharded owners when operations route to the owner.
 
 Policies allowing and excluding unanswered effects agree on isolated fully answered histories, while prefixes can distinguish them (a hidden commit followed by a terminal read or `alreadyCommitted` retry excludes mandatory rollback on loss). Across SQLite and PostgreSQL reopenings (`RecoverableResolution.lean`) and routed PostgreSQL handoffs (`PostgresGate.lean`), protected histories and transaction serialization points preserve the terminal decision, retry classification and held charges.
@@ -720,6 +720,6 @@ Availability covers the specified queries at that cut. Excluding former writers 
 
 Comparing full pools on release-then-grant, protected grant handoff capacity, scoped grant histories, and multi-provider notification interleavings and cold retries (`check-notification-providers`) requires preserving exact held identities and protected journals across writer changes.
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, finite-backend-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, publication-read-substitution, native-http-historical-publication") (lean := "Hydra.SystemLaws.Execution.BackendSubstitution.scoped_context_substitution, Hydra.SystemLaws.Execution.BackendSubstitution.adapter_refinement_and_terminal_progress, Hydra.SystemLaws.Execution.BackendSubstitution.adapter_recurring_progress, Hydra.SystemLaws.Execution.BackendSubstitution.failover_preserves_history_and_fences_old_writer")
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, finite-backend-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, publication-read-substitution, native-http-historical-publication") (lean := "Hydra.SystemLaws.Execution.BackendSubstitution.scoped_context_substitution, Hydra.SystemLaws.Execution.BackendSubstitution.adapter_refinement_and_terminal_progress, Hydra.SystemLaws.Execution.BackendSubstitution.failover_preserves_history_and_fences_old_writer")
 Under the stated snapshot, SQL, fault-coverage, and progress assumptions, deployed adapters refine their contracts under scoped context substitution (`scoped_context_substitution`), satisfy refinement with terminal and recurring progress (`adapter_refinement_and_terminal_progress`, `adapter_recurring_progress`), and preserve history while fencing old writers across failover (`failover_preserves_history_and_fences_old_writer`).
 :::

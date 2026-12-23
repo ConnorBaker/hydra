@@ -24,90 +24,6 @@ private theorem updateKey_eq_update [DecidableEq Key]
   · subst h; simp [updateKey]
   · simp [updateKey, h]
 
-/-- A request-scoped lookup returns `none` exactly when no matching record is stored. -/
-public theorem lookup_eq_none_iff [DecidableEq Request]
-    (map : Map Key Request Receipt) (key : Key) (request : Request) :
-    lookup map key request = none ↔
-      map key = none ∨ ∃ record, map key = some record ∧ record.request ≠ request := by
-  cases atKey : map key with
-  | none => simp [lookup, atKey]
-  | some record =>
-    by_cases same : record.request = request
-    · simp [lookup, atKey, same]
-    · simp [lookup, atKey, same]
-
-/-- A stored record for `request` is returned by `lookup`. -/
-public theorem lookup_recorded [DecidableEq Request]
-    {map : Map Key Request Receipt} {key : Key} {request : Request} {receipt : Receipt}
-    (recorded : map key = some ⟨request, receipt⟩) :
-    lookup map key request = some receipt := by
-  simp [lookup, recorded]
-
-/-- Committing against an existing or fresh key agrees with `lookup` on replays,
-conflicts, and mismatches. -/
-public theorem lookup_agrees_with_commit [DecidableEq Key] [DecidableEq Request] [DecidableEq Receipt]
-    (map : Map Key Request Receipt) (key : Key) (request : Request) (receipt : Receipt) :
-    ((commit map key request receipt).1 = .fresh ↔ map key = none) ∧
-    ((commit map key request receipt).1 = .replay ↔ lookup map key request = some receipt) ∧
-    ((commit map key request receipt).1 = .conflict ↔
-      ∃ prior, lookup map key request = some prior ∧ prior ≠ receipt) ∧
-    ((commit map key request receipt).1 = .mismatch ↔
-      ∃ record, map key = some record ∧ record.request ≠ request) := by
-  cases atKey : map key with
-  | none => simp [commit, lookup, atKey]
-  | some record =>
-    by_cases sameReq : record.request = request
-    · by_cases sameRec : record.receipt = receipt
-      · simp [commit, Record.classify, lookup, atKey, sameReq, sameRec]
-      · simp [commit, Record.classify, lookup, atKey, sameReq, sameRec]
-    · simp [commit, Record.classify, lookup, atKey, sameReq]
-
-/-- Committing at an unoccupied key records the pair and returns `.fresh`. -/
-public theorem commit_fresh [DecidableEq Key] [DecidableEq Request] [DecidableEq Receipt]
-    {map : Map Key Request Receipt} {key : Key} (fresh : map key = none)
-    (request : Request) (receipt : Receipt) :
-    commit map key request receipt = (.fresh, Function.update map key (some ⟨request, receipt⟩)) := by
-  simp [commit, fresh, updateKey_eq_update]
-
-/-- Replaying the exact same request and receipt returns `.replay` without changing the map. -/
-public theorem commit_replay [DecidableEq Key] [DecidableEq Request] [DecidableEq Receipt]
-    {map : Map Key Request Receipt} {key : Key} {request : Request} {receipt : Receipt}
-    (recorded : map key = some ⟨request, receipt⟩) :
-    commit map key request receipt = (.replay, map) := by
-  simp [commit, Record.classify, recorded]
-
-/-- Proposing a different receipt for the same recorded request returns `.conflict`
-without overwriting the original receipt. -/
-public theorem commit_conflict [DecidableEq Key] [DecidableEq Request] [DecidableEq Receipt]
-    {map : Map Key Request Receipt} {key : Key} {request : Request} {prior receipt : Receipt}
-    (recorded : map key = some ⟨request, prior⟩) (different : prior ≠ receipt) :
-    commit map key request receipt = (.conflict, map) := by
-  simp [commit, Record.classify, recorded, different]
-
-/-- Proposing a different request at an occupied key returns `.mismatch` without modifying the map. -/
-public theorem commit_mismatch [DecidableEq Key] [DecidableEq Request] [DecidableEq Receipt]
-    {map : Map Key Request Receipt} {key : Key} {record : Record Request Receipt}
-    {request : Request} (recorded : map key = some record)
-    (different : record.request ≠ request) (receipt : Receipt) :
-    commit map key request receipt = (.mismatch, map) := by
-  simp [commit, Record.classify, recorded, different]
-
-/-- Every commit preserves all previously recorded entries. -/
-public theorem commit_preserves [DecidableEq Key] [DecidableEq Request] [DecidableEq Receipt]
-    (map : Map Key Request Receipt) (key : Key) (request : Request) (receipt : Receipt) :
-    Preserves map (commit map key request receipt).2 := by
-  cases atKey : map key with
-  | none =>
-    intro other rec h
-    have diff : other ≠ key := by
-      intro same
-      subst same
-      rw [atKey] at h
-      contradiction
-    simpa [commit, atKey, updateKey_eq_update, Function.update_of_ne diff] using h
-  | some existing =>
-    simpa [commit, atKey] using Preserves.refl map
-
 /-- Every `replayOrRun` step preserves all previously recorded entries. -/
 public theorem replayOrRun_preserves [DecidableEq Key] [DecidableEq Request]
     (map : Map Key Request Receipt) (key : Key) (request : Request) (compute : Receipt) :
@@ -137,14 +53,6 @@ public theorem replayOrRun_replay [DecidableEq Key] [DecidableEq Request]
     replayOrRun map key request compute = (.recorded receipt, map) := by
   simp [replayOrRun, recorded]
 
-/-- Proposing a different request at an occupied key returns `.conflict` without changing `map`. -/
-public theorem replayOrRun_conflict [DecidableEq Key] [DecidableEq Request]
-    {map : Map Key Request Receipt} {key : Key} {record : Record Request Receipt}
-    {request : Request} (recorded : map key = some record) (different : record.request ≠ request)
-    (compute : Receipt) :
-    replayOrRun map key request compute = (.conflict, map) := by
-  simp [replayOrRun, recorded, different]
-
 end Core
 
 /-- A transition system whose steps preserve a projected `WithReceipts.Map`. -/
@@ -161,7 +69,7 @@ namespace Hom
 variable {State Key Request Receipt : Type*}
 
 /-- Any finite sequence of steps preserves all previously recorded receipts. -/
-public theorem preserves_steps (h : Hom State Key Request Receipt) {before after : State}
+private theorem preserves_steps (h : Hom State Key Request Receipt) {before after : State}
     (steps : Relation.ReflTransGen h.step before after) :
     Preserves (h.records before) (h.records after) := by
   induction steps with
@@ -174,18 +82,6 @@ public theorem record_survives_steps (h : Hom State Key Request Receipt) {before
     {record : Record Request Receipt} (recorded : h.records before key = some record) :
     h.records after key = some record :=
   h.preserves_steps steps key record recorded
-
-/-- Any request-scoped receipt observation survives an arbitrary finite sequence of steps. -/
-public theorem lookup_survives_steps [DecidableEq Request] (h : Hom State Key Request Receipt)
-    {before after : State} (steps : Relation.ReflTransGen h.step before after) {key : Key}
-    {request : Request} {receipt : Receipt}
-    (found : lookup (h.records before) key request = some receipt) :
-    lookup (h.records after) key request = some receipt := by
-  cases atKey : h.records before key with
-  | none => simp [lookup, atKey] at found
-  | some record =>
-    have survives := h.record_survives_steps steps atKey
-    simpa [lookup, atKey, survives] using found
 
 end Hom
 
@@ -286,18 +182,6 @@ public theorem allocate_preserves_valid {idOf : Receipt → Nat} {state : State 
     (freshId : ∀ n (h : n < bound), idOf (mkReceipt n h) = n) (valid : Valid idOf state) :
     Valid idOf (allocate state bound key request mkReceipt).2 :=
   allocate_preserves_validRel (fun h => h) bound key request freshId valid
-
-public theorem last_then_exhausted {state : State Key Request Receipt} {bound : Nat} {k₁ k₂ : Key} {r₁ r₂ : Request}
-    (mkReceipt : (n : Nat) → n < bound → Receipt) (last : state.next.succ = bound)
-    (unseen₁ : state.records k₁ = none) (unseen₂ : state.records k₂ = none) (distinct : k₂ ≠ k₁) :
-    let step := allocate state bound k₁ r₁ mkReceipt
-    ∃ receipt, step.1 = .fresh receipt ∧ receipt = mkReceipt state.next (last ▸ Nat.lt_succ_self state.next) ∧
-      allocate step.2 bound k₂ r₂ mkReceipt = (.exhausted, step.2) ∧
-      allocate step.2 bound k₁ r₁ mkReceipt = (.replay receipt, step.2) := by
-  have room : state.next < bound := last ▸ Nat.lt_succ_self state.next
-  dsimp only; rw [allocate_fresh unseen₁ room]
-  exact ⟨_, rfl, rfl, allocate_exhausted mkReceipt (by simpa [Function.update_of_ne distinct] using unseen₂)
-    (last ▸ Nat.lt_irrefl _), allocate_replay mkReceipt (Function.update_self ..)⟩
 
 omit [DecidableEq Key] [DecidableEq Request] in
 public theorem recover_iff (idOf : Receipt → Nat) (first : Nat) (s₁ s₂ : State Key Request Receipt)

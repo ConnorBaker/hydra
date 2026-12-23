@@ -148,14 +148,4 @@ public theorem mem_eligibleKeys_iff_authority
   refine ⟨fun ⟨d, f⟩ => ⟨d.assignment, state.pending_dispatch_authority key f⟩, fun ⟨a, p⟩ => ?_⟩
   obtain ⟨_, _, _, found⟩ := State.pending_dispatch_of_steps history key a p; exact ⟨_, found⟩
 
-/-- Recovering a recorded receipt preserves the discovery observation, including
-when a successful receipt belongs to an older assignment. -/
-public theorem observes_replay_iff
-    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    (scope : Set Key) (keys : List Key) (state : State OperationId Claimant Descriptor)
-    (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) (receipt : Receipt)
-    (recorded : state.records (key, operation) = some ⟨request, receipt⟩) :
-    Observes scope (state.grant key operation request).2 keys ↔ Observes scope state keys := by
-  rw [State.replay state key operation request receipt recorded]
-
 end Hydra.Completion.DispatchDiscovery

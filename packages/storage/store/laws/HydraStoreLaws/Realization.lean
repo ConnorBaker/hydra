@@ -63,42 +63,6 @@ public theorem restrict_admissibleResults
       admissibleResults allowed asDerivation root chain smaller facts := fun _ h =>
   let ⟨i, ok, t, res, sup, _⟩ := (mem_restrict_admissibleResults_iff ..).mp h; ⟨i, ok, t, res, sup⟩
 
-/-- Each observed row may have its own admitted interpretation. For more
-than one row, require that any two admitted interpretations have an admitted
-upper bound on this selection. Recover one answer in the observed order.
-An individual requested output needs no such policy restriction. -/
-public theorem joint_of_directed_outputs
-    (catalog : Set (Interpretation Derivation Name Artifact)) (drv : Derivation)
-    (names : List Name) (roots : List Artifact) (nonempty : names ≠ [])
-    (each : List.Forall₂ (fun n a => ∃ i ∈ catalog, i.output drv n = some a) names roots)
-    (combine : names.tail ≠ [] → DirectedOn
-      (fun i j => Interpretation.selectedGraph drv {n | n ∈ names} i ⊆
-        Interpretation.selectedGraph drv {n | n ∈ names} j) catalog) :
-    ∃ i ∈ catalog, ∃ answer : {n // n ∈ names} → Artifact,
-      (∀ n, i.output drv n.val = some (answer n)) ∧ roots = names.attach.map answer := by
-  classical
-  have seed : catalog.Nonempty := by cases each with | nil => contradiction | cons h _ => exact ⟨h.choose, h.choose_spec.1⟩
-  have joint : ∃ i ∈ catalog, List.Forall₂ (fun n a => i.output drv n = some a) names roots := by
-    by_cases one : names.tail = []
-    · cases each with
-      | nil => contradiction
-      | cons h tail => obtain ⟨i, ok, val⟩ := h; cases tail <;> first | exact ⟨i, ok, .cons val .nil⟩ | contradiction
-    · obtain ⟨i, ok, covers⟩ := DirectedOn.exists_mem_subset_of_finset_subset_biUnion seed (combine one)
-        (s := (names.zip roots).toFinset) (f := Interpretation.selectedGraph drv {n | n ∈ names}) fun ⟨n, a⟩ m => by
-          have p := List.mem_toFinset.mp m; obtain ⟨i, ok, val⟩ := List.forall₂_zip each p
-          exact Set.mem_iUnion₂.mpr ⟨i, ok, by
-            change n ∈ names; rw [← List.map_fst_zip each.length_eq.le]; exact List.mem_map.mpr ⟨_, p, rfl⟩, val⟩
-      exact ⟨i, ok, List.forall₂_iff_zip.mpr ⟨each.length_eq, fun h => (covers (List.mem_toFinset.mpr h)).2⟩⟩
-  obtain ⟨i, ok, witness⟩ := joint
-  have defined (n : {n // n ∈ names}) : ∃ a, i.output drv n.val = some a := by
-    obtain ⟨n, found⟩ := n; rw [← List.map_fst_zip each.length_eq.le] at found
-    obtain ⟨⟨_, a⟩, m, rfl⟩ := List.mem_map.mp found; exact ⟨a, List.forall₂_zip witness m⟩
-  choose answer output using defined
-  have attached : List.Forall₂ (fun n a => i.output drv n.val = some a) names.attach roots :=
-    (List.forall₂_map_left_iff (R := fun n a => i.output drv n = some a)).mp (by simpa using witness)
-  refine ⟨i, ok, answer, output, List.ext_getElem (by simp [each.length_eq]) fun j hj hi => ?_⟩
-  rw [List.getElem_map]; exact Option.some.inj ((attached.get (by simpa using hi) hj).symm.trans (output _))
-
 /-- A family of partial observations has a common extension exactly when
 every two reports agree where both supply an output. Extension alone places
 no acceptance requirements on the combined interpretation. -/
@@ -137,30 +101,6 @@ public theorem compatible_reports_without_joint_answer :
     fun i => ⟨_, ⟨i, rfl⟩, (), Interpretation.resolveChain_nil .., fun _ => by simp [Interpretation.output_eq]⟩,
     fun ⟨_, ⟨i, rfl⟩, _, _, sup⟩ => by have h := sup ⟨!i, Set.mem_univ _⟩; cases i <;> simp [Interpretation.output_eq] at h⟩
   simp [reports, Interpretation.output_eq] at both; rw [← both.1, ← both.2]
-
-/-- Usability of an admissible answer's artifacts in one destination
-observation is equivalent to publication under a witness for that answer. -/
-public theorem admissibleResults_usable_iff {Destination Observation : Type*}
-    (allowed : Demand Fact (Interpretation Derivation Name Artifact)) (asDerivation : Artifact → Option Derivation)
-    (root : Derivation) (chain : List Name) (facts : Set Fact) {names : Set Name} (answer : names → Artifact)
-    (refersTo : Artifact → Artifact → Prop) (available : Destination → Observation → Set Artifact)
-    (destination : Destination) (observation : Observation) :
-    (answer ∈ admissibleResults allowed asDerivation root chain names facts ∧
-      Availability.usable refersTo (available destination observation) (Set.range answer)) ↔
-      ∃ interpretation ∈ allowed facts, ∃ terminal,
-        interpretation.resolveChain asDerivation root chain = some terminal ∧
-          (∀ name : names, interpretation.output terminal name = some (answer name)) ∧
-          Publication.published interpretation refersTo available terminal names destination observation := by
-  have pub (i : Interpretation Derivation Name Artifact) (t : Derivation)
-      (sup : ∀ name : names, i.output t name = some (answer name)) :
-      Publication.published i refersTo available t names destination observation ↔
-        Availability.usable refersTo (available destination observation) (Set.range answer) := by
-    rw [Publication.published_iff, show {a | ∃ n ∈ names, i.output t n = some a} = Set.range answer from Set.ext fun a =>
-      ⟨fun ⟨n, hn, sel⟩ => ⟨⟨n, hn⟩, Option.some.inj ((sup ⟨n, hn⟩).symm.trans sel)⟩,
-       fun ⟨n, hn⟩ => ⟨n, n.2, hn ▸ sup n⟩⟩]
-    exact and_iff_right fun n hn => Option.isSome_iff_exists.mpr ⟨_, sup ⟨n, hn⟩⟩
-  exact ⟨fun ⟨⟨i, ok, t, res, sup⟩, u⟩ => ⟨i, ok, t, res, sup, (pub i t sup).mpr u⟩,
-    fun ⟨i, ok, t, res, sup, p⟩ => ⟨⟨i, ok, t, res, sup⟩, (pub i t sup).mp p⟩⟩
 
 variable {Id Key Provenance JobName Job Diagnostic Answer : Type*}
 

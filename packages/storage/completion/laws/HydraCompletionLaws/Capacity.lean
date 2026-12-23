@@ -22,14 +22,6 @@ public theorem withinCapacity_iff [AddCommMonoid Quantity] [LE Quantity]
       ∀ r, (∑ h ∈ holds, charge h r) ≤ limit r :=
   Iff.rfl
 
-/-- Adding the loads of overlapping allocation sets counts their common load twice. -/
-public theorem load_union_add_load_inter [AddCommMonoid Quantity] [DecidableEq Allocation]
-    (charge : Allocation → Resource → Quantity) (left right : Finset Allocation)
-    (resource : Resource) :
-    load charge (left ∪ right) resource + load charge (left ∩ right) resource =
-      load charge left resource + load charge right resource :=
-  Finset.sum_union_inter
-
 /-- A signed headroom check is exactly the capacity test for the held set
 after inserting one fresh allocation. -/
 public theorem withinCapacity_insert_iff_headroom [DecidableEq Allocation]
