@@ -111,7 +111,7 @@ public theorem retained {tx : Tx} {s : Scope} {read} {call : Call} {item a b}
 
 /-- Every issued insertion checks that the proposed row decodes to the
 same expectation before reaching the writer. -/
-public theorem representable {s : Scope} {call : Call} {item sql}
+private theorem representable {s : Scope} {call : Call} {item sql}
     (ok : insert s call item = .ok sql) :
     (decode s call (encode s call item)).toOption = some item := by
   unfold insert at ok; dsimp only at ok; split at ok <;> [assumption; contradiction]

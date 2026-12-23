@@ -155,7 +155,7 @@ open Hydra.WP Std.WP
 
 /-- A returned page retains the exact ordered calls and assignments and
 the same window. Even an empty page requires a matching ledger and pool. -/
-public theorem checked_ok {w : Window} {after : Option Position} {limit : Nat}
+private theorem checked_ok {w : Window} {after : Option Position} {limit : Nat}
     {id : String} {binding : ByteArray} {observed rows : List Row} {next : Option Cursor}
     (ok : checked w after limit id binding observed = .ok (rows, next)) :
     id = w.history ∧ binding = w.binding ∧ rows = observed ∧ rows.length ≤ limit ∧

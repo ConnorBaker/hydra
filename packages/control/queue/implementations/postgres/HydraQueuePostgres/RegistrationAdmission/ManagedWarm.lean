@@ -257,9 +257,10 @@ public def eligible (g : Group) (call : Decision.Call)
   match g.admissible with | none => owner.challenge | some check => check owner.claimant
 
 /-- Batch-local offer filter: probes route readiness concurrently across all
-`g.owners` once per planning batch, and memoizes `(Enrollment.recover,
-lane.authenticate, ManagedObservation.observe)` per work key using in-flight
-tasks so the mutex is never held across DB or network I/O. -/
+`g.owners` once per planning batch, runs `Enrollment.recover` per call, and
+memoizes `(g.resolveLane, lane.authenticate, ManagedObservation.observe)` per
+work key using in-flight tasks so the mutex is never held across DB or network
+I/O. -/
 public def eligibleOffers (g : Group)
     (laneMeta : Option (Array (ByteArray × (String → IO String))) := none) :
     IO (Decision.Call → IO Bool) := do

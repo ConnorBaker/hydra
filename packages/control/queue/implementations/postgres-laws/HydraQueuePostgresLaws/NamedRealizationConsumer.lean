@@ -135,7 +135,7 @@ namespace ManagedWarm
 
 /-- The last local check preserves every comparison coordinate and the
 original named demand. The subsequent worker claim still decides Start. -/
-public theorem Owner.checked_winner {owner : Owner} {pin row handle}
+private theorem Owner.checked_winner {owner : Owner} {pin row handle}
     {s t : World} (ok : owner.check pin row handle s = .ok () t) :
     row.call.request.claimant = owner.claimant ∧
     handle = ⟨row.call.key, row.call.operation, owner.claimant, row.assignment, row.call.request.descriptor⟩ ∧
@@ -326,7 +326,7 @@ private theorem guardedStart {answer} {grant : WorkerDispatch.Grant} {tr : Worke
 handle. Its own reads witness an accepted receipt, drain of that handle,
 slot release and the final uncharged named success. This does not assume
 that charge observations alone imply a continuous hold. -/
-public theorem recovered_settlement {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
+private theorem recovered_settlement {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
     {u v : World} {tr : WorkerDispatch.ScopedTransport}
     (choice : project j.target j.call = .ok dst)
     (saved : recover j dst i u = .ok grant v)
@@ -378,7 +378,7 @@ private theorem failedStart {client : WorkerDispatch.Client}
 
 /-- A successful last recheck followed by a lost response from the
 actual scoped transport. The visit ends at the state of that send. -/
-public theorem Bound.lost_start {seen checked : World} {cause : IO.Error}
+private theorem Bound.lost_start {seen checked : World} {cause : IO.Error}
     (prior : Bound j policy tr grant a z bound)
     (read : (tr.send j.target.token grant.handle .observe).toIO bound =
       .ok (.ok (.observation (some ⟨.pending, none⟩))) seen)
@@ -414,7 +414,7 @@ public def ObservedActive (j : Job) (policy : Policy) (tr : WorkerDispatch.Scope
 /-- Every such peer recovers the same slot-zero handle as the original
 visit. Its control advance stops at Observe without Start or Complete.
 The visit returns without settling. No order between peers is required. -/
-public theorem Bound.watching {t : World} (prior : Bound j policy tr grant a z bound)
+private theorem Bound.watching {t : World} (prior : Bound j policy tr grant a z bound)
     {peerPolicy peerTransport peerGrant s}
     (peer : Watching j peerPolicy peerTransport peerGrant s t) :
     peerGrant.handle = grant.handle ∧

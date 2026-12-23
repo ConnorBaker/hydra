@@ -644,7 +644,7 @@ private theorem inspectedGroupFetched {link render trigger call expected view or
 
 /-- A returned child cannot use a predecessor grant as its producer or
 a singleton enrollment as evidence of the complete group. -/
-public theorem inspectedGroup {l render scope token placement original target p item key s t}
+private theorem inspectedGroup {l render scope token placement original target p item key s t}
     (ok : inspectGroup l render scope token placement original target none s = .ok (some (p, some (item, key))) t) :
     GroupAssociated l render scope token placement original target p item key s t := by
   unfold inspectGroup at ok; apply Triple.of_OptionT_some ok; vcgen
@@ -685,7 +685,7 @@ public def AnyGroupAssociated (l : GroupLink) (render : Render) (scope : String)
 
 /-- Every unpinned grouped child authenticates either the original assignment-zero
 group or a delivered assignment-one replacement under its granted authority. -/
-public theorem inspectedAnyGroup {l render scope token placement original p item key s t}
+private theorem inspectedAnyGroup {l render scope token placement original p item key s t}
     (ok : inspectAnyGroup l render scope token placement original none s = .ok (some (p, some (item, key))) t) :
     AnyGroupAssociated l render scope token placement original p item key s t := by
   unfold inspectAnyGroup at ok; apply Triple.of_OptionT_some ok; vcgen
