@@ -173,7 +173,7 @@ public theorem publish_exact (h : publish journal destination result s = .ok tru
     ∃ registry key ref v, destination.targets result registry key ∧
       result.receipt.result.storeDir = registry.storeDir.toString ∧
       ((journal.read result s = .ok (some ref) v ∧
-        registry.matchesReferenceWithClosure key ref #[result.receipt.result.artifact] result.receipt.closureSha256? v = .ok true t) ∨
+        registry.matchesReferenceWithClosure key ref #[result.receipt.result.artifact] (some result.receipt.closureSha256) v = .ok true t) ∨
        (journal.read result s = .ok none v ∧
         ∃ (current : Current destination result) (tag : String) (x y : World),
           current.retained.handle.reference = ref ∧ current.retained.handle.key = key ∧

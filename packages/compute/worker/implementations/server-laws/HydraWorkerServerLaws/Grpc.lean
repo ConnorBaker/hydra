@@ -38,10 +38,10 @@ private theorem read_ok {handle : NativeResult.Dispatch} {bytes : ByteArray}
     (h : NativeResult.read handle bytes mode = some receipt) :
     ∃ text : String, ∃ encoded : NativeResult.Encoded, String.fromUTF8? bytes = some text ∧
       (Lean.Json.parse text >>= Lean.fromJson?).toOption = some encoded ∧
-      encoded.version = NativeResult.version encoded.closureSha256? ∧
+      encoded.version = 2 ∧
       encoded.binding = NativeResult.Binding.ofHandle handle ∧
       (Lean.toJson encoded).compress = text ∧
-      encoded.result = receipt.result ∧ encoded.closureSha256? = receipt.closureSha256? := by
+      encoded.result = receipt.result ∧ encoded.closureSha256 = receipt.closureSha256 := by
   unfold NativeResult.read at h; simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
   obtain ⟨text, utf, encoded, dec, acc⟩ := h
   split at acc <;> try contradiction
@@ -86,7 +86,7 @@ private theorem capture_with_closure_in {bundle : Store.Realization.Bundle}
     receipt.result.evidence = echo ∧
     (∃ scope, Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath s =
       .ok (receipt.result.artifact, captured) t) ∧
-    receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) := by
+    receipt.closureSha256 = Store.PublicationEvidence.closureSha256 captured.table := by
   apply Triple.of_ok checked; unfold NativeResult.captureWithClosureIn; vcgen
   all_goals try contradiction
   all_goals subst_vars
@@ -224,7 +224,7 @@ the guarded resolve call, in strict sequential order. -/
     NativeResult.evidenceOf bundle = some echo ∧
     NativeResult.captureWithClosureIn mode nix handle echo bundle u =
       .ok (some (receipt, captured)) v ∧
-    receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) ∧
+    receipt.closureSha256 = Store.PublicationEvidence.closureSha256 captured.table ∧
     publish handle bundle receipt captured v = .ok () w ∧
     worker.Guard handle (.succeeded receipt.encode) result w t
 

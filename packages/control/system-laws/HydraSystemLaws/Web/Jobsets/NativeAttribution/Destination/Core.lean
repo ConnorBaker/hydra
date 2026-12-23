@@ -277,7 +277,7 @@ private theorem publish_at_capture
     (∃ registry key ref v, target.targets result registry key ∧
       result.receipt.result.storeDir = registry.storeDir.toString ∧
       journal.read result s = .ok (some ref) v ∧
-      registry.matchesReferenceWithClosure key ref #[result.receipt.result.artifact] result.receipt.closureSha256? v = .ok true t) ∨
+      registry.matchesReferenceWithClosure key ref #[result.receipt.result.artifact] (some result.receipt.closureSha256) v = .ok true t) ∨
     ∃ current registry tag b, AcceptedCapture journal target result current registry tag s b t := by
   obtain ⟨registry, key, ref, v, configured, scope, prior | fresh⟩ := publish_exact ok
   · exact .inl ⟨registry, key, ref, v, configured, scope, prior⟩
@@ -335,7 +335,7 @@ public def Acknowledged (journal : NativePublication.Journal) (target : Destinat
     ((original = journal ∧ start = s ∧ stop = t) ∨
       ∃ v, journal.read result s = .ok (some current.retained.handle.reference) v ∧
         registry.matchesReferenceWithClosure current.retained.handle.key current.retained.handle.reference
-          #[result.receipt.result.artifact] result.receipt.closureSha256? v = .ok true t)
+          #[result.receipt.result.artifact] (some result.receipt.closureSha256) v = .ok true t)
 /-- A positive journal read needs an authentic earlier command on a
 missing link. The protected history relates its commit to this read.
 No assumption about availability at the later command is used. -/

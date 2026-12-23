@@ -193,7 +193,7 @@ private def changedDependency (sqlite nix nixStore directory : System.FilePath)
   let some (child, row) := table.toList.find? fun (path, _) => path != root.path
     | throw (IO.userError "missing dependency")
   let digest := PublicationEvidence.closureSha256 table
-  require (completed.receipt.closureSha256? == some digest) "worker did not commit the full closure"
+  require (completed.receipt.closureSha256 == digest) "worker did not commit the full closure"
   let extra := table.insert child { row with references := #[child, root.path] }
   let reordered := table.insert child { row with references := #[root.path, child, root.path] }
   require (PublicationEvidence.closureSha256 extra == PublicationEvidence.closureSha256 reordered &&
@@ -210,10 +210,8 @@ private def changedDependency (sqlite nix nixStore directory : System.FilePath)
     "closure growth exceeded the fixed receipt budget"
   let legacy := Json.mkObj [("version", toJson 1), ("binding", ← IO.ofExcept (raw.getObjVal? "binding")),
     ("result", toJson completed.receipt.result)]
-  let some v1 := NativeResult.read completed.handle legacy.compress.toUTF8
-    | throw (IO.userError "version 1 receipt no longer decodes")
-  require (v1.closureSha256?.isNone && v1.encode == legacy.compress.toUTF8)
-    "version 1 replay changed evidence or bytes"
+  require (NativeResult.read completed.handle legacy.compress.toUTF8).isNone
+    "version 1 root-only receipt should be rejected"
   for invalid in [legacy.setObjVal! "version" (toJson 2), raw.setObjVal! "version" (toJson 1),
       raw.setObjVal! "closureSha256" (toJson "short"), raw.setObjVal! "version" (toJson 3)] do
     require (NativeResult.read completed.handle invalid.compress.toUTF8).isNone "invalid receipt version or digest"
