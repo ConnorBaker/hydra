@@ -47,7 +47,7 @@ private def raceLast (registry peer : ByteRegistry) (limit : Nat) : IO Unit := d
 
 -- Reject migration even when the original invocation happens to fit.
 private def checkUsed (psql : String) : IO Unit := do
-  let execute := Hydra.Completion.Postgres.transactionOn {
+  let execute := Hydra.Sql.Postgres.transactionOn {
     cmd := psql, args := #["--dbname", "invocation_ranges_used"] }
   let legacy ← PostgresJobsetRunRegistry.openWith execute
   let .accepted _ ← legacy.ensure scope trigger request binding
@@ -60,7 +60,7 @@ private def checkUsed (psql : String) : IO Unit := do
 -- Abort after the reservation statement, before the transaction commits.
 -- The next genuine registration must still obtain the first available ID.
 private def rollback (psql : String) (allocation : Allocation) : IO Unit := do
-  let execute := Hydra.Completion.Postgres.transactionOn { cmd := psql }
+  let execute := Hydra.Sql.Postgres.transactionOn { cmd := psql }
   let inject ← IO.mkRef false
   let registry ← PostgresJobsetRunRegistry.openWithRange (fun sql readOnly => do
     let suffix := if ← inject.get then "SELECT 1/0;" else ""
@@ -313,7 +313,7 @@ private def checkAssignedPage (execute : Hydra.Sql.Postgres.Transaction) (pin : 
 
 private def alternatives (seed : Bool) (psql sqlite database : String) : IO Unit := do
   let allocation ← assigned "test" #[⟨"test", maximum - 3, maximum⟩]
-  let execute := Hydra.Completion.Postgres.transactionOn {
+  let execute := Hydra.Sql.Postgres.transactionOn {
     cmd := psql, args := #["--dbname", "trigger_alternative"] }
   let db := database ++ ".alternative"
   let ledger := String.ofList (List.replicate 64 'a')

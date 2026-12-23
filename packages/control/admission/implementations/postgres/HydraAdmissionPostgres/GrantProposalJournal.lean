@@ -11,7 +11,7 @@ writer. Grants and slot charges remain in the configured authority. -/
 namespace Hydra.Controller.PostgresGrantProposalJournal
 
 open Hydra.Completion
-open Hydra.Sql.Postgres (Transaction transactionOn)
+open Hydra.Sql.Postgres (Transaction)
 open Hydra.Controller.GrantProposalJournal
 
 private abbrev Call := GrantProposal.Call UInt64 UInt64 String
@@ -171,10 +171,5 @@ public def recoverWith (execute : Transaction) (scope : String) :
     END $caller$;
     {sql}" false
   return operations checked id
-
-/-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
-public def openJournal (executable : System.FilePath) (scope : String) :
-    IO (GrantProposalJournal.Journal UInt64 UInt64 String) :=
-  openWith (transactionOn {cmd := executable.toString}) scope
 
 end Hydra.Controller.PostgresGrantProposalJournal

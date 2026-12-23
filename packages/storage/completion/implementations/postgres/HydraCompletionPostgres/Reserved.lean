@@ -12,6 +12,8 @@ grant comparison and charges each successful assignment until exact settlement. 
 
 namespace Hydra.Completion.ReservedPostgres
 
+open Hydra.Sql.Postgres (Transaction)
+
 private def schema (schemaName : String) : String := s!"
 CREATE TABLE IF NOT EXISTS {schemaName}.slot_pool (
   singleton boolean PRIMARY KEY CHECK (singleton), name bytea NOT NULL,
@@ -80,7 +82,7 @@ END;
 $release_slot$;
 "
 
-private def grant (schemaName : String) (execute : Postgres.Transaction) (key : Key) (operation : UInt64)
+private def grant (schemaName : String) (execute : Transaction) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
   let expected := Sql.assignmentLiteral request.expected
@@ -91,7 +93,7 @@ private def grant (schemaName : String) (execute : Postgres.Transaction) (key : 
   if answer == "reservation-refused" then return .reservationRefused
   return .grant (← Sql.parseGrantResult answer)
 
-public def lookupGrantReceipt (schemaName : String) (execute : Postgres.Transaction)
+public def lookupGrantReceipt (schemaName : String) (execute : Transaction)
     (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) : IO (Option GrantRecovery.Result) := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
@@ -109,7 +111,7 @@ private def heldGrantJoin (schemaName : String) : String := s!"
       ON (g.request_id, g.generation, g.operation) = (s.request_id, s.generation, s.operation)
       AND s.held"
 
-public def dispatch (scope : Postgres.RecoverableNamespace) (execute : Postgres.Transaction) (key : Key) :
+public def dispatch (scope : Postgres.RecoverableNamespace) (execute : Transaction) (key : Key) :
     IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) := do
   let schemaName := scope.sqlName
   let command := s!"SELECT COALESCE((
@@ -119,7 +121,7 @@ public def dispatch (scope : Postgres.RecoverableNamespace) (execute : Postgres.
   ), 'none')"
   Sql.parseDispatch (← execute command true)
 
-public def discover (scope : Postgres.RecoverableNamespace) (execute : Postgres.Transaction) :
+public def discover (scope : Postgres.RecoverableNamespace) (execute : Transaction) :
     IO (Array Key) := do
   let schemaName := scope.sqlName
   let command := s!"SELECT concat(r.request_id, ':', r.generation)
@@ -127,7 +129,7 @@ public def discover (scope : Postgres.RecoverableNamespace) (execute : Postgres.
     WHERE r.state = 'pending'"
   Sql.parseDispatchKeys (← execute command true)
 
-public def authority (schemaName : String) (execute : Postgres.Transaction) (key : Key) :
+public def authority (schemaName : String) (execute : Transaction) (key : Key) :
     IO Authorized.Entry := do
   let command := s!"SELECT COALESCE((SELECT CASE
       WHEN r.state = 'unknown' THEN 'unknown'
@@ -138,7 +140,7 @@ public def authority (schemaName : String) (execute : Postgres.Transaction) (key
     WHERE (r.request_id, r.generation) = ({key.request}, {key.generation})), 'unknown')"
   Sql.parseAuthorityEntry (← execute command true)
 
-private def release (schemaName : String) (execute : Postgres.Transaction) (key : Key)
+private def release (schemaName : String) (execute : Transaction) (key : Key)
     (assignment : Authorized.Assignment) : IO Bool := do
   let command := s!"SELECT {schemaName}.release_slot_grant(
     {key.request}, {key.generation}, '{assignment}')"
@@ -147,13 +149,13 @@ private def release (schemaName : String) (execute : Postgres.Transaction) (key 
   | "f" => return false
   | _ => throw (IO.userError "invalid slot release response from PostgreSQL completion store")
 
-public def held (schemaName : String) (execute : Postgres.Transaction) :
+public def held (schemaName : String) (execute : Transaction) :
     IO (Array (Key × Authorized.Assignment)) := do
   let command := s!"SELECT concat(g.request_id, ':', g.generation, ':', g.assignment)
     FROM {schemaName}.recoverable_grants AS g {heldGrantJoin schemaName}"
   Sql.parseHeldSlots "invalid held slot from PostgreSQL completion store" (← execute command true)
 
-private def openAt (scope : Postgres.RecoverableNamespace) (execute : Postgres.Transaction)
+private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transaction)
     (pool : String) (slots : UInt64) (extension := "") : IO ReservedStore := do
   let schemaName := scope.sqlName
   let name ← Sql.encodeDispatchDescriptor pool
@@ -194,7 +196,7 @@ public def openStore (executable : System.FilePath) (pool : String) (slots : UIn
 
 /-- Use the separate evaluator authority. Provisioning can compare the
 gateway policy in the same transaction as the pool. -/
-public def openEvaluationWith (execute : Postgres.Transaction) (pool : String) (slots : UInt64)
+public def openEvaluationWith (execute : Transaction) (pool : String) (slots : UInt64)
     (bootstrap : String) : IO ReservedStore :=
   openAt .reservedEvaluation execute pool slots bootstrap
 

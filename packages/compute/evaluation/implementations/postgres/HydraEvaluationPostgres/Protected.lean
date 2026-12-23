@@ -40,10 +40,7 @@ private def Config.client (c : Config) (psql : System.FilePath) : IO IO.Process.
 private def Config.executor (c : Config) (psql : System.FilePath) : IO Execute := do
   let service := (⟨c.service, c.serviceFile⟩ : Sql.Postgres.ServiceTarget).connection psql
   service.validate
-  if ← Sql.Postgres.useFfiClient psql then
-    return Sql.Postgres.pooledTransaction c.serviceFile c.service (repeatableReadOnReadOnly := true)
-  else
-    return execute (← service.client)
+  return service.repeatableReadTransaction
 
 private def Config.target (c : Config) :=
   bytea (toJson (c.service, c.serviceFile.toString)).compress.toUTF8

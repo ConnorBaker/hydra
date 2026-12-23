@@ -199,8 +199,8 @@ private def journalScope := "native-realization/" ++ pool
 def main : List String → IO Unit
   | ["postgres", psql] => do
     let client : IO.Process.SpawnArgs := {cmd := psql}
-    let tx := Postgres.transactionOn client
-    let authority := RecoveryPostgres.LaunchAuthority.fixed (pure client)
+    let tx := Hydra.Sql.Postgres.transactionOn client
+    let authority := RecoveryPostgres.LaunchAuthority.fixedTransaction tx
     exercise (RecoveryPostgres.openWith authority pool 1)
       (PostgresGrantProposalJournal.openWith tx journalScope)
       (← PostgresJobsetRunRegistry.openWith tx)

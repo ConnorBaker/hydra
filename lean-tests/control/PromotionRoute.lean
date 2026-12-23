@@ -233,7 +233,7 @@ private def interruptedWrite (store : Store) (backend executable database : Stri
   let sqlite := fun statement => IO.Process.run {
     cmd := executable
     args := #["-batch", "-bail", "-init", "/dev/null", "-ifexists", "--", database, statement] }
-  let postgres := Hydra.Completion.Postgres.transactionOn {
+  let postgres := Hydra.Sql.Postgres.transactionOn {
     cmd := executable, args := #["--dbname", database] }
   let q := { first with scope := "interrupted" }
   let p ← checked (evidence q 125)
@@ -329,7 +329,7 @@ def main (args : List String) : IO Unit := do
   let openStore : IO Store := match backend with
     | "sqlite" => Hydra.Completion.PromotionRoute.SQLite.openStore executable database
     | "postgres" => Hydra.Completion.PromotionRoute.Postgres.openWith
-        (Hydra.Completion.Postgres.transactionOn { cmd := executable, args := #["--dbname", database] })
+        (Hydra.Sql.Postgres.transactionOn { cmd := executable, args := #["--dbname", database] })
     | _ => throw (IO.userError "unknown promotion route test backend")
   let store ← openStore
   match phase with

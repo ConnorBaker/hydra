@@ -4,7 +4,6 @@ public import HydraRegistryStorage.RealizationRegistration
 public import HydraWeb.Jobsets.CatalogSql
 public import HydraWeb.Jobsets.PostgresMode
 public import HydraWeb.Jobsets.NativeAdmission
-public import HydraWeb.Jobsets.EvaluationAdmission
 public import HydraWorkerRecoveryPostgres.Routing
 
 /-! One statement observes a page of configured registrations and the reserved
@@ -144,7 +143,7 @@ private def build (worker : NativeWorker.Pool) (run : DurableReceipt)
 The same configured scopes and service token must be retained across calls.
 Invocation order is not commit order. A later page can miss a concurrent
 registration with a previously allocated ID. -/
-def read (execute : Postgres.Transaction) (worker : NativeWorker.Pool)
+def read (execute : Hydra.Sql.Postgres.Transaction) (worker : NativeWorker.Pool)
     (binding : ByteArray) (route : Option Routing.Target) (evaluation : Option ByteArray)
     (pool : String) (slots : Nat) (targets : Array Jobset) (token : String)
     (query : CatalogQuery) (readGrants := false) (evidence : Option PostgresMode.Evidence := none) : IO CatalogResult := do

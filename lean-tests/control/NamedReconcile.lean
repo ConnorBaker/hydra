@@ -42,7 +42,7 @@ private def item (inner : String) : RealizationHandoff.SelectedIntent :=
 
 open NamedRealizationConsumer.Postgres (Target Round installOrigin installWorker)
 
-private def install (source ledger : Postgres.Transaction) (c : Config)
+private def install (source ledger : Hydra.Sql.Postgres.Transaction) (c : Config)
     (dir : System.FilePath) (psql worker nix manager : String) : IO Unit := do
   let some host ← IO.getEnv "PGHOST" | throw (IO.userError "expected socket")
   let some user ← IO.getEnv "PGUSER" | throw (IO.userError "expected worker administrator")
@@ -238,13 +238,13 @@ private def complete (round : Round) (j : Job) (worker : String) (dir : System.F
       trace.count "started" == 1 && (← IO.FS.readFile entered) == once &&
       decide ((← claim).identity = initial)) "repeated or rerouted launch"
 
-private def dispatchRecovery (source ledger : Postgres.Transaction) (c : Config)
+private def dispatchRecovery (source ledger : Hydra.Sql.Postgres.Transaction) (c : Config)
     (dir : System.FilePath) (psql worker inner : String) (seed : Bool)
     (call : Hydra.GrantProposal.Call UInt64 UInt64 String) : IO Unit := do
   let [history, token] := (← IO.FS.readFile (dir / "worker-scope")).splitOn ":"
     | throw (IO.userError "missing worker pins")
   let service : Hydra.Sql.Postgres.Service := ⟨psql, dir / "slot.conf", "child"⟩
-  let authority := Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixed service.client
+  let authority := Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedTransaction service.transaction
   let pool ← Postgres.Evidence.reopenManagedPool authority "child" 1 history
   let t : Target := ⟨history, token, "builder", 19⟩
   let slot := pool.pool.store
@@ -308,7 +308,7 @@ private def dispatchRecovery (source ledger : Postgres.Transaction) (c : Config)
   check ((← origin.authority.held).isEmpty && (← origin.capacity).map (·.held) == #[0])
     "resident named charge after settlement"
 
-private def setup (source ledger : Postgres.Transaction) (dir : System.FilePath)
+private def setup (source ledger : Hydra.Sql.Postgres.Transaction) (dir : System.FilePath)
     (psql worker nix manager inner : String) : IO Unit := do
   let store ← ResourceReservedPostgres.openWith ledger "ordinary" limits
   let some pin := store.authority.lineage | throw (IO.userError "missing history")
@@ -341,7 +341,7 @@ private def setup (source ledger : Postgres.Transaction) (dir : System.FilePath)
     service "readonly" "issuer_source" ++ "options=-cdefault_transaction_read_only=on\n")
   IO.FS.writeFile (dir / "issuer.pins") s!"{pin.identity}:{origin.evaluation}:{origin.realization}"
 
-private def snapshot (ledger : Postgres.Transaction) :=
+private def snapshot (ledger : Hydra.Sql.Postgres.Transaction) :=
   ledger "SELECT json_build_array(
     (SELECT json_agg(t) FROM hydra_resource_reserved.registration_cursor t),
     (SELECT json_agg(t) FROM hydra_grant_proposals.calls t),
@@ -367,8 +367,8 @@ def main (args : List String) : IO Unit := do
   let dir := System.FilePath.mk directory / "issuer-recovery"
   let inner ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
     ⟨"ci", drv, "out", some output, some "/nix/store", some "local", some "local"⟩)
-  let source := Postgres.transactionOn {cmd := psql, args := #["-d", "issuer_source"]}
-  let ledger := Postgres.transactionOn {cmd := psql, args := #["-d", "issuer_ledger"]}
+  let source := Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", "issuer_source"]}
+  let ledger := Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", "issuer_ledger"]}
   if seed then
     IO.FS.createDirAll dir
     setup source ledger dir psql worker nix manager inner

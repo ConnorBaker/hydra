@@ -9,10 +9,6 @@ name = "hydra-lib-evaluation-api"
 path = "../../api"
 
 [[require]]
-name = "hydra-lib-sql"
-path = "../../../../substrates/sql/implementations/process"
-
-[[require]]
 name = "hydra-lib-sql-api"
 path = "../../../../substrates/sql/api"
 

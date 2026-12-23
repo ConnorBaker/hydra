@@ -18,6 +18,7 @@ Neither mode can adopt a status-only grant. -/
 namespace Hydra.Completion.Postgres.Evidence
 
 open Hydra.Agent.RecoveryPostgres
+open Hydra.Sql.Postgres (Transaction)
 
 private def scope : RecoverableNamespace := .reservedEvidence
 private def table := scope.sqlName
