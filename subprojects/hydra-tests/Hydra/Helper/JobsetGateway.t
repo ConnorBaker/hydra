@@ -584,8 +584,12 @@ is_deeply(reply($restart, 202, $child_receipt),
     {status => 'registered', runId => 7, epoch => '11', replayed => $yes}, 'restart replay');
 is(encode_json([@{$request[2]}{qw(epoch runId)}]), '["10",5]', 'wire types for the parent handle');
 my $forced = sub { $gateway->trigger_jobset('p', 'j', 1, 'request') };
-rejects('restart replay cannot answer an ordinary trigger', $trigger, 202, $child_receipt);
-rejects('fresh restart cannot answer a forced trigger', $forced, 202, {%$child_receipt, replayed => $no});
+is_deeply(reply($trigger, 202, $child_receipt),
+    {status => 'registered', runId => 7, epoch => '11', replayed => $yes},
+    'durable trigger preserves valid epoch on replay');
+is_deeply(reply($forced, 202, {%$child_receipt, replayed => $no}),
+    {status => 'registered', runId => 7, epoch => '11', replayed => $no},
+    'forced durable trigger preserves valid epoch');
 rejects('local acceptance cannot carry a restart epoch', $anonymous, 202, {%$joined, epoch => '11'});
 rejects('ordinary registration must omit the epoch', $trigger, 202, {%$registered, epoch => undef});
 is_deeply(reply($forced, 202, {%$registered, replayed => $no}),

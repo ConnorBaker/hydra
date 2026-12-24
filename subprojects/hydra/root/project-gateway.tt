@@ -1,9 +1,22 @@
 [% USE HTML %]
 [% WRAPPER layout.tt title="Project " _ gatewayProject.name hideHeader=1 %]
-  <h1 class="page-header text-break">Project [% HTML.escape(gatewayProject.name) %]</h1>
+  <h1 class="page-header text-break">Project [% HTML.escape(gatewayProject.displayName || gatewayProject.name) %]</h1>
+  [% IF gatewayProject.description %]
+    <p>[% HTML.escape(gatewayProject.description) %]</p>
+  [% END %]
+  [% IF gatewayProject.owner %]
+    <p class="text-muted">Owner: [% HTML.escape(gatewayProject.owner) %]</p>
+  [% END %]
+  [% IF gatewayProject.homepage && gatewayProject.homepage.match('^https?://') %]
+    <p><a [% HTML.attributes(href => gatewayProject.homepage) %]>[% HTML.escape(gatewayProject.homepage) %]</a></p>
+  [% END %]
   <p>
     <a [% HTML.attributes(href => c.uri_for('/status', { view => 'builds', project => gatewayProject.name })) %]>Latest builds</a>
   </p>
   <h2>Jobsets</h2>
-  [% INCLUDE "jobset-gateway-overview.tt" groups=[gatewayProject] showProject=0 %]
+  [% IF gatewayProject.jobsets.size %]
+    [% INCLUDE "jobset-gateway-overview.tt" groups=[gatewayProject] showProject=0 %]
+  [% ELSE %]
+    <p>This project has no configured jobsets.</p>
+  [% END %]
 [% END %]

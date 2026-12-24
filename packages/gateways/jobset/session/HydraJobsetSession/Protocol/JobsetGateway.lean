@@ -280,6 +280,10 @@ public theorem checked_exchange (capabilities : DetailCapabilities) (request : C
         simp only [checkReply, checkedLookupTrigger]
         split <;> simp_all [admissible]
       | _ => trivial
+  | parityQuery query =>
+    simp only [checkReply]
+    split <;> trivial
+  | parityControl _ => trivial
 
 /-- Even when the service has produced a checked response, a caller that
 observes a cut cannot later receive that response in the same invocation. -/

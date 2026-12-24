@@ -1993,6 +1993,210 @@ private def checkTriggerLookup : IO Unit := do
   if trigDesc.contains "secret-tok" || lookupDesc.contains "secret-tok" then
     throw (IO.userError "command diagnostic leaked triggerId")
 
+private def curlRequest (curl : System.FilePath) (method url : String) (body : Option String := none) :
+    IO (Nat × String) := do
+  let base := #["--silent", "--show-error", "-X", method, "-w", "\n%{http_code}"]
+  let args := match body with
+    | none => base.push url
+    | some json => base ++ #["-H", "Content-Type: application/json", "--data-raw", json, url]
+  let out ← IO.Process.output { cmd := curl.toString, args }
+  unless out.exitCode == 0 do
+    throw (IO.userError s!"curl {method} {url} failed: {out.stderr}")
+  let lines := out.stdout.splitOn "\n"
+  let some codeStr := lines.getLast? | throw (IO.userError "missing HTTP status")
+  let some code := codeStr.trimAscii.toString.toNat?
+    | throw (IO.userError s!"invalid HTTP status: {codeStr}")
+  let respBody := String.intercalate "\n" lines.dropLast
+  return (code, respBody)
+
+private def checkParity (curl : System.FilePath) : IO Unit := do
+  let realizedHash := "0123456789abcdfghijklmnpqrsvwxyz"
+  let missingHash  := "zyxwvsrqpnmlkjihgfdcba9876543210"
+  let invalidHash  := "0123456789abcdef0123456789abcdef" -- contains 'e', excluded from Nix base-32
+  let realizedOut := s!"/nix/store/{realizedHash}-demo-out"
+  let drvBase := "00000000000000000000000000000000-sel.drv"
+  let drvPath := s!"/nix/store/{drvBase}"
+  let jobA : Hydra.Web.Jobsets.Jobset :=
+    { project := "p", name := "a", enabled := true, source := "/src/a",
+      selections := #[⟨["ci", "job"], "out"⟩] }
+  let jobB : Hydra.Web.Jobsets.Jobset :=
+    { project := "q", name := "b", enabled := true, source := "/src/b",
+      selections := #[⟨["ci", "job"], "out"⟩] }
+  let evalBackend : Hydra.Evaluator.Backend (Hydra.Evaluator.Iets.Report × String) Hydra.Evaluator.Iets.Job
+      Hydra.Evaluator.Iets.Diagnostic (Except Hydra.Evaluator.Iets.RunError Unit) :=
+    ⟨fun (r, _) => (r.name, r.result), fun emit => do
+      let selected : Hydra.Evaluator.Iets.Job :=
+        { drvPath, outputs := #[("out", some realizedOut)] }
+      let extra : Hydra.Evaluator.Iets.Job :=
+        { drvPath := "/nix/store/00000000000000000000000000000001-extra.drv", outputs := #[("out", none)] }
+      emit (⟨["ci", "job"], .ok selected⟩, "{}")
+      emit (⟨["ci", "extra"], .ok extra⟩, "{}")
+      return .ok ()⟩
+  let doc : Hydra.Evaluator.DerivationJson.Document :=
+    ⟨#[(drvBase, ⟨"x86_64-linux", #[("out", .deferred)], #[("dep.drv", .node #["out"] #[])], #[]⟩)]⟩
+  let reportJson := Json.arr #[Json.mkObj [("drvPath", .str drvPath), ("outputs", Json.mkObj [("out", .str realizedOut)])]]
+  let bundle ← IO.ofExcept (Hydra.Store.Realization.observeBuild ⟨"nix-store", "local"⟩
+    "/nix/store" doc drvPath reportJson.compress)
+  let runtime : Hydra.Web.Jobsets.Runtime := {
+    evaluate := fun _ => evalBackend
+    dispatch := fun observer _ => do
+      if let some obs := observer then
+        obs #[⟨.build, drvPath, true, none, some .succeeded, some 12, some 12⟩]
+      return .ok bundle
+    machines := pure #[{ role := .realization, name := "local-worker", slots := some 2, inUse := some 0 }] }
+  let narReader : String → IO (Option Hydra.Jobset.NarInfoObservation) := fun path =>
+    if path == realizedOut then
+      return some {
+        storeHash := realizedHash
+        storePath := realizedOut
+        narHash := "sha256:0000000000000000000000000000000000000000000000000000"
+        narSize := 42
+        compression := "none"
+        references := #[]
+        deriver := some drvBase }
+    else return none
+  -- Verify openWith without narInfoReader returns 501 (never fabricates narinfo).
+  let noNarSvc ← Hydra.Web.Jobsets.openWith #[jobA] runtime
+  let .unsupported ← noNarSvc.parityQuery (.narInfo realizedHash)
+    | throw (IO.userError "expected .unsupported when narInfoReader is absent")
+  let service ← Hydra.Web.Jobsets.openWith #[jobA, jobB] runtime (narInfoReader := some narReader)
+  Hydra.Web.Http.withServer service 0 fun server => do
+    let some (.v4 addr) := server.localAddr
+      | throw (IO.userError "fixture parity HTTP address unavailable")
+    let base := s!"http://127.0.0.1:{addr.port}/api/v1"
+    -- 1. Zero-jobset project CRUD + XSS homepage rejection
+    let (cxss, _) ← curlRequest curl "POST" s!"{base}/projects/xss"
+      (some "{\"name\":\"xss\",\"displayName\":\"XSS\",\"homepage\":\"javascript:alert(1)\"}")
+    unless cxss == 400 do throw (IO.userError s!"javascript homepage must return 400, got {cxss}")
+    let (c1, _) ← curlRequest curl "POST" s!"{base}/projects/empty"
+      (some "{\"name\":\"empty\",\"displayName\":\"Empty\",\"description\":\"no jobsets\",\"homepage\":\"https://example.invalid\",\"owner\":\"ops\",\"visible\":true,\"enabled\":true}")
+    unless c1 == 200 do throw (IO.userError s!"upsert zero-jobset project failed: {c1}")
+    let (c2, b2) ← curlRequest curl "GET" s!"{base}/projects/empty"
+    unless c2 == 200 && b2.contains "Empty" do throw (IO.userError s!"read zero-jobset project failed: {c2} {b2}")
+    -- Trigger both jobsets and poll until both reach "succeeded" (no fixed sleep flakiness).
+    let (ct1, _) ← curlRequest curl "POST" s!"{base}/jobsets/p/a/trigger" (some "{\"force\":false}")
+    let (ct2, _) ← curlRequest curl "POST" s!"{base}/jobsets/q/b/trigger" (some "{\"force\":false}")
+    unless ct1 == 202 && ct2 == 202 do throw (IO.userError s!"triggers failed: {ct1} {ct2}")
+    let waitSucceeded (proj name : String) : IO (String × Nat) := do
+      for _ in [:60] do
+        let (code, body) ← curlRequest curl "GET" s!"{base}/jobsets/{proj}/{name}"
+        if code == 200 then
+          if let .ok json := Json.parse body then
+            if let .ok js := json.getObjVal? "jobset" then
+              if let .ok latest := js.getObjVal? "latest" then
+                if (latest.getObjValAs? String "status").toOption == some "succeeded" then
+                  let some ep := (js.getObjValAs? String "epoch").toOption
+                    | throw (IO.userError s!"missing epoch for {proj}/{name}")
+                  let some rid := (latest.getObjValAs? Nat "id").toOption
+                    | throw (IO.userError s!"missing run id for {proj}/{name}")
+                  return (ep, rid)
+        IO.sleep 50
+      throw (IO.userError s!"timed out waiting for {proj}/{name} run to succeed")
+    let (epochA, runIdA) ← waitSucceeded "p" "a"
+    let (epochB, runIdB) ← waitSucceeded "q" "b"
+    let encSel := "%7B%22name%22%3A%5B%22ci%22%2C%22job%22%5D%2C%22output%22%3A%22out%22%7D"
+    let encJob := "%5B%22ci%22%2C%22job%22%5D"
+    -- 2. Jobset config read, clone, delete
+    let (cc, bc) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/config"
+    unless cc == 200 && bc.contains "/src/a" do throw (IO.userError s!"jobset config failed: {cc} {bc}")
+    let (ccl, _) ← curlRequest curl "POST" s!"{base}/jobsets/p/a/clone"
+      (some "{\"project\":\"p\",\"sourceName\":\"a\",\"targetName\":\"a-clone\"}")
+    unless ccl == 200 do throw (IO.userError s!"clone jobset failed: {ccl}")
+    let (cdel, _) ← curlRequest curl "POST" s!"{base}/jobsets/p/a-clone/delete" (some "{}")
+    unless cdel == 200 do throw (IO.userError s!"delete cloned jobset failed: {cdel}")
+    -- 3. Diagnostics & cross-jobset run comparison
+    let (cdiag, bdiag) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/runs/{epochA}/{runIdA}/diagnostics"
+    unless cdiag == 200 && bdiag.contains "succeeded" do
+      throw (IO.userError s!"run diagnostics failed: {cdiag} {bdiag}")
+    let (ccmp, bcmp) ← curlRequest curl "GET" s!"{base}/compare/runs/p/a/{epochA}/{runIdA}/q/b/{epochB}/{runIdB}"
+    unless ccmp == 200 && bcmp.contains "\"sameSource\":false" do
+      throw (IO.userError s!"cross-jobset run comparison failed: {ccmp} {bcmp}")
+    -- 4. Unselected evaluated job, constituents, and analytics
+    let (ce, be) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/evaluated-jobs"
+    unless ce == 200 && be.contains "extra" && be.contains "false" do
+      throw (IO.userError s!"evaluated-jobs missing unselected job: {ce} {be}")
+    let (cconst, bconst) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/jobs/{encJob}/constituents"
+    unless cconst == 200 && bconst.contains "constituents" do
+      throw (IO.userError s!"constituents failed: {cconst} {bconst}")
+    let (can, ban) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/jobs/{encJob}/analytics"
+    unless can == 200 && ban.contains "points" do
+      throw (IO.userError s!"analytics failed: {can} {ban}")
+    -- 5. Step progress & cross-build step comparison
+    let (cstp, bstp) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/steps/{epochA}/{runIdA}/{encSel}"
+    unless cstp == 200 && bstp.contains drvPath do
+      throw (IO.userError s!"step progress failed: {cstp} {bstp}")
+    let (cscmp, bscmp) ← curlRequest curl "GET"
+      s!"{base}/compare/steps/p/a/{epochA}/{runIdA}/{encSel}/q/b/{epochB}/{runIdB}/{encSel}"
+    unless cscmp == 200 && bscmp.contains "\"equal\":true" do
+      throw (IO.userError s!"step comparison failed: {cscmp} {bscmp}")
+    -- 6. Global queue + worker health
+    let (cq, bq) ← curlRequest curl "GET" s!"{base}/queue"
+    unless cq == 200 && bq.contains "local-worker" do throw (IO.userError s!"global queue failed: {cq} {bq}")
+    -- 7. Dependencies (asserting dep.drv edge is present!)
+    let (cdep, bdep) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/dependencies/{epochA}/{runIdA}/{encSel}"
+    unless cdep == 200 && bdep.contains "dep.drv" do
+      throw (IO.userError s!"dependencies missing dep.drv: {cdep} {bdep}")
+    -- 8. Reproduction & build controls (reprioritize + cancel)
+    let (crepro, brepro) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/reproduction/{epochA}/{runIdA}/{encSel}"
+    unless crepro == 200 && brepro.contains s!"nix-store --realise {drvPath}" do
+      throw (IO.userError s!"reproduction failed: {crepro} {brepro}")
+    let (cprio, _) ← curlRequest curl "POST" s!"{base}/jobsets/p/a/builds/{epochA}/{runIdA}/{encSel}/control"
+      (some "{\"action\":\"reprioritize\",\"priority\":10}")
+    unless cprio == 200 do throw (IO.userError s!"reprioritize failed: {cprio}")
+    let (ccanc, _) ← curlRequest curl "POST" s!"{base}/jobsets/p/a/builds/{epochA}/{runIdA}/{encSel}/control"
+      (some "{\"action\":\"cancel\"}")
+    unless ccanc == 200 do throw (IO.userError s!"cancel control failed: {ccanc}")
+    -- 9. Products, channels, nix-cache-info & scoped narinfo (200 realized, 404 unrealized)
+    let (cprod, bprod) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/products/{epochA}/{runIdA}/{encSel}"
+    unless cprod == 200 && bprod.contains realizedOut do
+      throw (IO.userError s!"products failed: {cprod} {bprod}")
+    let (cch, bch) ← curlRequest curl "GET" s!"{base}/jobsets/p/a/channels"
+    unless cch == 200 && bch.contains realizedOut do
+      throw (IO.userError s!"channels failed: {cch} {bch}")
+    let (ci, bi) ← curlRequest curl "GET" s!"{base}/cache/nix-cache-info"
+    unless ci == 200 && bi.contains "/nix/store" do throw (IO.userError s!"cache info failed: {ci} {bi}")
+    let (cnOk, bnOk) ← curlRequest curl "GET" s!"{base}/cache/narinfo/{realizedHash}"
+    unless cnOk == 200 && bnOk.contains realizedOut && bnOk.contains "\"narSize\":42" do
+      throw (IO.userError s!"realized narinfo failed: {cnOk} {bnOk}")
+    let (cnMiss, _) ← curlRequest curl "GET" s!"{base}/cache/narinfo/{missingHash}"
+    unless cnMiss == 404 do throw (IO.userError s!"unrealized narinfo must be 404, got {cnMiss}")
+    let (cnBad, _) ← curlRequest curl "GET" s!"{base}/cache/narinfo/{invalidHash}"
+    unless cnBad == 400 do throw (IO.userError s!"non-Nix-base32 hash must be 400, got {cnBad}")
+    -- Delete q/b (which owns run 2!), recreate q/b (must NOT resurrect old run history),
+    -- and verify catalog traversal still resolves run 1 & run 2 (State.owners index stability).
+    let (cdelb, _) ← curlRequest curl "POST" s!"{base}/jobsets/q/b/delete" (some "{}")
+    unless cdelb == 200 do throw (IO.userError s!"delete jobset q/b with retained run failed: {cdelb}")
+    let (creb, _) ← curlRequest curl "POST" s!"{base}/jobsets/q/b/config"
+      (some "{\"project\":\"q\",\"name\":\"b\",\"enabled\":true,\"description\":\"\",\"source\":\"/src/b2\",\"evaluationArgs\":[],\"selections\":[{\"name\":[\"ci\",\"job\"],\"output\":\"out\"}],\"inputs\":[],\"schedulingShares\":1,\"checkInterval\":0}")
+    unless creb == 200 do throw (IO.userError s!"recreate jobset q/b failed: {creb}")
+    let (cqb, bqb) ← curlRequest curl "GET" s!"{base}/jobsets/q/b"
+    unless cqb == 200 && bqb.contains "\"latest\":null" do
+      throw (IO.userError s!"recreated q/b resurrected tombstoned run history: {cqb} {bqb}")
+    let (ccat, bcat) ← curlRequest curl "GET" s!"{base}/catalog/page/16/first"
+    unless ccat == 200 && bcat.contains s!"\"id\":{runIdB}" && bcat.contains s!"\"id\":{runIdA}" do
+      throw (IO.userError s!"catalog after deleting q/b failed: {ccat} {bcat}")
+    -- 10. Admin accounts, pauseEvaluations gate (404 unknown, 409 unforced, 202 forced), clearNonCurrentQueue
+    let (ca, _) ← curlRequest curl "POST" s!"{base}/admin/accounts/alice"
+      (some "{\"username\":\"alice\",\"fullName\":\"Alice\",\"email\":\"a@example.invalid\",\"roles\":[\"admin\"],\"enabled\":true}")
+    unless ca == 200 do throw (IO.userError s!"upsert account failed: {ca}")
+    let (cp, _) ← curlRequest curl "POST" s!"{base}/admin/pause" (some "{\"paused\":true}")
+    unless cp == 200 do throw (IO.userError s!"pause failed: {cp}")
+    let (cunk, _) ← curlRequest curl "POST" s!"{base}/jobsets/p/nope/trigger" (some "{\"force\":false}")
+    unless cunk == 404 do throw (IO.userError s!"paused unknown jobset must return 404, got {cunk}")
+    let (cblk, bblk) ← curlRequest curl "POST" s!"{base}/jobsets/p/a/trigger" (some "{\"force\":false}")
+    unless cblk == 409 && bblk.contains "jobset_disabled" do
+      throw (IO.userError s!"paused unforced trigger must return 409 jobset_disabled: {cblk} {bblk}")
+    let (cforce, _) ← curlRequest curl "POST" s!"{base}/jobsets/p/a/trigger" (some "{\"force\":true}")
+    unless cforce == 202 do throw (IO.userError s!"paused forced trigger failed: {cforce}")
+    let (cres, _) ← curlRequest curl "POST" s!"{base}/admin/pause" (some "{\"paused\":false}")
+    unless cres == 200 do throw (IO.userError s!"resume failed: {cres}")
+    let (cclr, _) ← curlRequest curl "POST" s!"{base}/admin/clear-queue" (some "{}")
+    unless cclr == 200 do throw (IO.userError s!"clear queue failed: {cclr}")
+    let (cdproj, _) ← curlRequest curl "POST" s!"{base}/projects/empty/delete" (some "{}")
+    unless cdproj == 200 do throw (IO.userError s!"delete empty project failed: {cdproj}")
+    let (cdacc, _) ← curlRequest curl "POST" s!"{base}/admin/accounts/alice/delete" (some "{}")
+    unless cdacc == 200 do throw (IO.userError s!"delete account failed: {cdacc}")
+
 def main : List String → IO Unit
   | ["--routed-publication", phase, file] => checkRoutedPublication phase file
   | ["--client", perl, library, script] => checkClient perl library script
@@ -2000,7 +2204,7 @@ def main : List String → IO Unit
     Persistent.checkConnection false *> Persistent.checkConnection true *> checkPersistentHistory *>
       checkOverlappingRetry curl *> checkAttemptEndpoint curl *> checkCommands curl *> checkInputs *>
       checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment *>
-      checkTriggerLookup
+      checkTriggerLookup *> checkParity curl
   | ["--attempt-logs", sqlite, database] => checkAttemptLogs sqlite database
   | ["--logs", nixStore, root] => checkLogs nixStore root
   | _ => throw (IO.userError

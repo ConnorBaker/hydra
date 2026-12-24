@@ -4,6 +4,7 @@ public import HydraWeb.Jobsets.Remote.Config
 import all HydraWeb.Jobsets.Remote.Config
 public import HydraWeb.Jobsets.Remote.Destination
 public import HydraWeb.Jobsets.Remote.Journal
+public import HydraWeb.Jobsets.Remote.Parity
 public import HydraWeb.Jobsets.Remote.Scheduled
 import HydraFoundation.Distinct
 import Std.Sync.Mutex
@@ -240,7 +241,7 @@ def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
     service.remote.namedQueue.map fun queue => scheduled.restart queue service.durable
   service.remote.withGateway service.durable service.list service.read
     (fun run => service.reconcile run) poll fun gateway =>
-      use { gateway with
+      let base : Hydra.Jobset.Service := { gateway with
         restart
         catalog
         operations := service.operations evaluators
@@ -249,6 +250,8 @@ def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
         historyPage := service.durable.historyPage service.targets
         jobPage := service.durable.jobPage service.targets
         run := service.durable.readHistory service.targets service.readRun }
+      let storeDir := "/nix/store"
+      use { base with parityQuery := Remote.readParity base storeDir }
 
 /-- Validate the static route and launch bindings before a scheduled
 gateway attempts to open any of its protected histories. -/
@@ -305,7 +308,7 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
     let raw ← OptionT.mk (pure counts.toOption)
     OptionT.mk (pure (NamedQueue.checkedHolds #[claimant] raw))
   let gateway := durable.gateway list (durable.readDetail jobsets (readRun false)) (fun _ => pure false)
-  return { gateway with
+  let base : Hydra.Jobset.Service := { gateway with
     steps := do return (← list).map Summary.registrationSteps
     history := durable.history jobsets
     historyPage := durable.historyPage jobsets
@@ -317,6 +320,7 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
       realizationRoutes := holdReader.map fun reader => #[reader.1]
       realizationHolds := ← readHolds
       resources := ← resources } }
+  return { base with parityQuery := Remote.readParity base }
 
 /-- A caller-supplied scheduled gateway owns trigger registration and
 observations. No direct completion store, evaluator Start or reconciliation

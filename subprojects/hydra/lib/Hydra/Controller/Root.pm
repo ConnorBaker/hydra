@@ -141,15 +141,19 @@ sub begin :Private {
         return if _gatewayBookmark($c);
         my $path = $c->req->path;
         my $jobset = $path =~ m{\Ajobset/[^/]+/[^/]+\z};
+        my $gateway_route = $path =~ m{\Agateway(?:/.*)?\z};
+        my $gateway_post = $path =~ m{\Agateway/(?:projects/[^/]+|jobsets/[^/]+/[^/]+/config|builds/[^/]+/[^/]+/[0-9]+/[0-9]+/[^/]+|admin)\z};
         my $attempt = $path =~ m{\Ajobset/[^/]+/[^/]+/build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+/step/[1-9][0-9]*/attempt-(?:log|result)/[0-9a-f]{64}\z};
         notFound($c, 'This page is unavailable in jobset gateway mode.')
-            unless $path eq '' || $jobset || $attempt
+            unless $path eq '' || $jobset || $attempt || $gateway_route
+            || $path eq 'nix-cache-info' || $path =~ m{\A[0-9abcdfghijklmnpqrsvwxyz]{32}\.narinfo\z}
+            || $path =~ m{\Anar/[0-9abcdfghijklmnpqrsvwxyz]{32}-[^/]+\z}
             || $path =~ m{\A(?:search|status|steps|machines|queue-runner-status|project/[^/]+|static/.+)\z}
             || $path =~ m{\Ajob/[^/]+/[^/]+/[A-Za-z0-9_-]+\z}
             || $path =~ m{\Ajobset/[^/]+/[^/]+/(?:runs|run/[0-9]+/[0-9]+)\z}
             || $path =~ m{\Ajobset/[^/]+/[^/]+/build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+(?:/inputs|/log|/step/[1-9][0-9]*(?:/log/[A-Za-z0-9_-]+)?)?\z};
         checkPostOrigin($c);
-        if (!$jobset && $c->req->method ne 'GET' && ($attempt || $c->req->method ne 'HEAD')) {
+        if (!$jobset && !$gateway_post && $c->req->method ne 'GET' && ($attempt || $c->req->method ne 'HEAD')) {
             $c->response->header('Allow', $attempt ? 'GET' : 'GET, HEAD');
             error($c, 'This page is read-only.', 405);
         }
@@ -761,6 +765,29 @@ sub nar :Local :Args(1) {
 
     die if $path =~ /\//;
 
+    if ($c->stash->{jobsetGatewayOnly}) {
+        unless ($path =~ /\A([0-9abcdfghijklmnpqrsvwxyz]{32})-/) {
+            notFound($c, 'Invalid store path.');
+        }
+        my $hash = $1;
+        my $info = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->narinfo($hash) });
+        error($c, 'Binary cache is unavailable on this gateway backend.', 501)
+            if ref $info eq 'HASH' && $info->{unsupported};
+        notFound($c, 'Store path not found.') unless defined $info;
+        error($c, 'There is no colocated binary cache here.', 501) unless isLocalStore;
+        my $cache = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->cache_info });
+        error($c, 'Binary cache store directory does not match this host.', 501)
+            unless ref $cache eq 'HASH' && !$cache->{unsupported}
+            && ($cache->{storeDir} // '') eq machineLocalStore()->storeDir;
+        my $base = basename($info->{storePath});
+        notFound($c, 'Store path not found.') unless $base eq $path;
+        my $store_path = Nix::StorePath->new($path);
+        gone($c, "Path $store_path is no longer available.") unless machineLocalStore()->isValidPath($store_path);
+        $c->stash->{current_view} = 'NixNAR';
+        $c->stash->{storePath} = $store_path;
+        return;
+    }
+
     if (!isLocalStore) {
         notFound($c, "There is no binary cache here.");
     }
@@ -778,6 +805,20 @@ sub nar :Local :Args(1) {
 
 sub nix_cache_info :Path('nix-cache-info') :Args(0) {
     my ($self, $c) = @_;
+
+    if ($c->stash->{jobsetGatewayOnly}) {
+        my $info = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->cache_info });
+        notFound($c, 'There is no binary cache here.') unless defined $info && !$info->{unsupported};
+        error($c, 'Malformed storeDir from gateway.', 502)
+            if !defined $info->{storeDir} || ref $info->{storeDir} || $info->{storeDir} =~ /[\r\n]/;
+        $c->response->content_type('text/plain');
+        $c->stash->{plain}->{data} =
+            'StoreDir: ' . $info->{storeDir} . "\n" .
+            'WantMassQuery: ' . ($info->{wantMassQuery} ? '1' : '0') . "\n" .
+            'Priority: ' . $info->{priority} . "\n";
+        $c->forward('Hydra::View::Plain');
+        return;
+    }
 
     if (!isLocalStore) {
         notFound($c, "There is no binary cache here.");
@@ -877,6 +918,49 @@ sub build_trace :Path('build-trace-v2') :Args(StrMatch[BUILD_TRACE_DRV_REGEX], S
 
 sub narinfo :Path :Args(StrMatch[NARINFO_REGEX]) {
     my ($self, $c, $narinfo) = @_;
+
+    if ($c->stash->{jobsetGatewayOnly}) {
+        my ($hash) = $narinfo =~ NARINFO_REGEX;
+        unless ($hash =~ /\A[0-9abcdfghijklmnpqrsvwxyz]{32}\z/) {
+            $c->response->status(404);
+            $c->response->content_type('text/plain');
+            $c->stash->{plain}->{data} = "does not exist\n";
+            $c->forward('Hydra::View::Plain');
+            return;
+        }
+        my $info = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->narinfo($hash) });
+        if (ref $info eq 'HASH' && $info->{unsupported}) {
+            error($c, 'Binary cache metadata is unavailable on this gateway backend.', 501);
+        }
+        if (!defined $info) {
+            $c->response->status(404);
+            $c->response->content_type('text/plain');
+            $c->stash->{plain}->{data} = "does not exist\n";
+            $c->forward('Hydra::View::Plain');
+            return;
+        }
+        my @refs = @{$info->{references} // []};
+        my @fields = ($info->{storePath}, $info->{compression} // 'none', $info->{narHash}, @refs);
+        push @fields, $info->{deriver} if defined $info->{deriver};
+        for my $val (@fields) {
+            error($c, 'Malformed narinfo field from gateway.', 502)
+                if !defined $val || ref $val || $val =~ /[\r\n]/;
+        }
+        my $base = basename($info->{storePath});
+        my $refs = join ' ', @refs;
+        my $text = 'StorePath: ' . $info->{storePath} . "\n";
+        $text .= "URL: nar/$base\n" if isLocalStore;
+        $text .=
+            'Compression: ' . ($info->{compression} // 'none') . "\n" .
+            'NarHash: ' . $info->{narHash} . "\n" .
+            'NarSize: ' . ($info->{narSize} // 0) . "\n" .
+            "References: $refs\n";
+        $text .= 'Deriver: ' . $info->{deriver} . "\n" if defined $info->{deriver};
+        $c->response->content_type('text/x-nix-narinfo');
+        $c->stash->{plain}->{data} = $text;
+        $c->forward('Hydra::View::Plain');
+        return;
+    }
 
     if (!isLocalStore) {
         notFound($c, "There is no binary cache here.");

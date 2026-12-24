@@ -5,6 +5,7 @@ public import HydraJobsetApi.Service.Types.Core
 public import HydraJobsetApi.Service.Types.Activity
 public import HydraJobsetApi.Service.Types.Scheduled
 public import HydraJobsetApi.Service.Types.Catalog
+public import HydraJobsetApi.Service.Types.Parity
 
 /-! Restart requests, decoded gateway commands, and the jobset service interface. -/
 
@@ -59,6 +60,11 @@ public inductive Command where
   | lookupTrigger (project name triggerId : String) (force : Option Bool := none)
   /-- Register independent work after observing a retained scheduled run. -/
   | restart (project name token : String) (request : Restart)
+  /-- Read-only parity query covering projects, config, diagnostics, analytics,
+  queue/worker health, dependencies, reproduction, results, cache, and admin. -/
+  | parityQuery (query : ParityQuery)
+  /-- Mutating parity control covering project/jobset CRUD, build controls, and admin. -/
+  | parityControl (control : ParityControl)
 
 /-- Callables for one configured jobset scope. The caller establishes
 authorization for a trigger. I/O failure can leave its effect uncertain.
@@ -102,6 +108,12 @@ public structure Service where
   Must never allocate a run or fall back to `.latest`. -/
   lookupTrigger : (project name triggerId : String) → (force : Option Bool := none) →
     IO (Option TriggerResult) := fun _ _ _ _ => pure none
+
+  /-- Optional read-only parity query handler. Defaults to `.unsupported`. -/
+  parityQuery : ParityQuery → IO ParityResponse := fun _ => pure .unsupported
+
+  /-- Optional mutating parity control handler. Defaults to `.unsupported`. -/
+  parityControl : ParityControl → IO ParityControlResult := fun _ => pure .unsupported
 
 /-- Capability alone says nothing about whether a particular log exists. -/
 public def Service.logsEnabled (service : Service) : Bool :=

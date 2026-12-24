@@ -48,8 +48,21 @@ sub project_GET {
         my $name = $c->stash->{gatewayProjectName};
         my $all = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->list_jobsets });
         my @jobsets = grep { $_->{project} eq $name } @$all;
-        notFound($c, 'This project does not exist.') unless @jobsets;
-        my $project = { name => $name, jobsets => \@jobsets };
+        my $project;
+        if (@jobsets) {
+            $project = { name => $name, jobsets => \@jobsets };
+        } else {
+            my $info = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->read_project($name) });
+            notFound($c, 'This project does not exist.') unless defined $info && !$info->{unsupported};
+            $project = {
+                name => $info->{name},
+                displayName => $info->{displayName},
+                description => $info->{description},
+                homepage => $info->{homepage},
+                owner => $info->{owner},
+                jobsets => [],
+            };
+        }
         $c->stash->{gatewayProject} = $project;
         $c->stash->{template} = 'project-gateway.tt';
         return $self->status_ok($c, entity => $project);

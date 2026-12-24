@@ -99,6 +99,26 @@ public theorem registration_iff :
   exact ⟨by rintro ⟨raw, read, checked⟩; cases raw <;> simp at checked; (split at checked <;> simp_all),
     fun ⟨valid, validEpoch, read⟩ => ⟨.registered runId b epoch, read, by simp [valid, validEpoch]⟩⟩
 
+/-- An observed parity query comes directly from `service.parityQuery q` passing
+`q.matchesResponse` (which enforces project, jobset, run, and `narInfo` hash scope). -/
+public theorem parityQuery_iff {q : Hydra.Jobset.ParityQuery} (answer : Reply (.parityQuery q)) :
+    dispatch service (.parityQuery q) s = .ok (.observed answer) t ↔
+      service.parityQuery q s = .ok answer.val t := by
+  rw [dispatch_observed_iff]; simp only [operation, invoke, checkReply]
+  refine ⟨?_, fun read => ⟨answer.val, read, by simp [answer.property]⟩⟩
+  rintro ⟨raw, read, checked⟩
+  split at checked
+  · cases checked; exact read
+  · cases checked
+
+/-- An observed parity control comes directly from `service.parityControl ctrl`. -/
+public theorem parityControl_iff {ctrl : Hydra.Jobset.ParityControl}
+    (answer : Reply (.parityControl ctrl)) :
+    dispatch service (.parityControl ctrl) s = .ok (.observed answer) t ↔
+      service.parityControl ctrl s = .ok answer t := by
+  rw [dispatch_observed_iff]; simp only [operation, invoke, checkReply]
+  exact ⟨fun ⟨raw, read, h⟩ => by cases h; exact read, fun read => ⟨answer, read, rfl⟩⟩
+
 open Hydra.Controller.JobsetRunRegistry (Registry)
 
 variable {first : DurableService} {old : Registry ByteArray ByteArray ByteArray ByteArray}

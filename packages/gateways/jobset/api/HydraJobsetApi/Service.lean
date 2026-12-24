@@ -188,6 +188,58 @@ instance : ToJson TriggerResult := ⟨fun
       ("durable", toJson true), ("replayed", toJson replayed)] ++
       epoch.toList.map fun e => ("epoch", toJson e))⟩
 
+-- ============================================================================
+-- Parity JSON codecs (additive; existing wire payloads above are untouched)
+-- ============================================================================
+
+deriving instance FromJson, ToJson for ProjectInfo
+deriving instance FromJson, ToJson for ProjectUpsert
+deriving instance FromJson, ToJson for JobsetInput
+deriving instance FromJson, ToJson for JobsetConfig
+deriving instance FromJson, ToJson for JobsetCloneRequest
+
+deriving instance ToJson for PendingReason
+deriving instance ToJson for RunDiagnostics
+deriving instance ToJson for SelectionDiffKind
+deriving instance ToJson for SelectionDiff
+deriving instance ToJson for InputDiff
+deriving instance ToJson for RunComparison
+deriving instance ToJson for EvaluatedJobRow
+deriving instance ToJson for AggregateConstituents
+deriving instance ToJson for JobSeriesPoint
+deriving instance ToJson for JobAnalytics
+deriving instance ToJson for StepProgress
+deriving instance ToJson for StepDelta
+deriving instance ToJson for StepComparison
+deriving instance ToJson for GlobalQueueEntry
+deriving instance ToJson for WorkerHealth
+deriving instance ToJson for GlobalQueueStatus
+deriving instance ToJson for DependencyKind
+deriving instance ToJson for DependencyEdge
+deriving instance ToJson for DependencyGraph
+deriving instance ToJson for BuildReproduction
+
+instance : ToJson BuildControlAction := ⟨fun
+  | .cancel => Json.mkObj [("action", toJson "cancel")]
+  | .restart => Json.mkObj [("action", toJson "restart")]
+  | .reprioritize p => Json.mkObj [("action", toJson "reprioritize"), ("priority", toJson p)]⟩
+
+instance : FromJson BuildControlAction := ⟨fun json => do
+  let action ← json.getObjValAs? String "action"
+  match action with
+  | "cancel" => return .cancel
+  | "restart" => return .restart
+  | "reprioritize" => return .reprioritize (← json.getObjValAs? Int "priority")
+  | other => throw s!"unknown build control action: {other}"⟩
+deriving instance ToJson for BuildProduct
+deriving instance ToJson for ChannelEntry
+deriving instance ToJson for NixCacheInfo
+deriving instance ToJson for NarInfoObservation
+deriving instance FromJson, ToJson for AdminAccount
+deriving instance ToJson for AdminStatus
+deriving instance ToJson for ParityResponse
+deriving instance ToJson for ParityControlResult
+
 end
 
 end Hydra.Jobset

@@ -9,6 +9,7 @@ public import HydraDirect.JobsetDispatch
 public import HydraPlacementRpc.RemotePlanner
 public import HydraStoreApi.Evaluation
 public import HydraWebLocal.Jobsets.Definition
+public import HydraWebLocal.Parity
 public import Std.Data.TreeMap
 import HydraNix.Nix.Log
 import Std.Sync.Mutex
@@ -256,6 +257,9 @@ public def Config.progressDispatch (config : Config) : Option ProgressDispatch :
 private structure Entry extends LocalHistory where
   jobset : Jobset
   task : Option (Task (Except IO.Error Unit)) := none
+  deleted : Bool := false
+  /-- Snapshot of configured selections at the time each run was triggered. -/
+  runSelections : Std.TreeMap Nat (Array Selection) := {}
 
 private structure State where
   entries : Array Entry
@@ -271,6 +275,8 @@ private structure LocalService where
   epoch : String
   progress : Option ProgressDispatch
   archive : Option (Tools × AttemptLogs.Sink)
+  parity : Std.Mutex ParityStore
+  buildTasks : Std.Mutex (Std.HashMap String (Task (Except IO.Error Unit)))
 
 private def directMachines (workers : Array Worker) (pool : Pool) : BaseIO (Array Machine) := do
   let load ← pool.load
@@ -302,7 +308,7 @@ public def Config.runtime (config : Config) (processes : Option Iets.Processes :
     workerName := fun bundle => (workers.find? (·.store == bundle.client.store)).map (·.name) }
 
 private def LocalService.entries (service : LocalService) : IO (Array Entry) :=
-  service.state.atomically do return (← get).entries
+  service.state.atomically do return (← get).entries.filter (!·.deleted)
 
 private def LocalService.list (service : LocalService) : IO (Array Summary) := do
   return (← service.entries).map fun entry =>
@@ -354,7 +360,7 @@ private def LocalService.catalog (service : LocalService) (query : CatalogQuery)
 
 private def LocalService.snapshot (service : LocalService) (project name : String) : IO (Option Entry) :=
   service.state.atomically do
-    return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
+    return (← get).entries.find? (fun e => !e.deleted && (e.jobset.project, e.jobset.name) == (project, name))
 
 private def LocalService.read (service : LocalService) (project name : String) : IO (Option Detail) := do
   return (← service.snapshot project name).map fun entry =>
@@ -405,7 +411,8 @@ private def LocalService.jobPage (service : LocalService) (project name : String
   | .page page =>
     let outputs := outputsFor entry.jobset.selections job
     let rows : Array JobRun := page.runs.map fun key =>
-      ⟨key, outputs, (entry.lookup key.id).map (·.observeJob job)⟩
+      let rowOutputs := outputsFor (entry.runSelections.getD key.id entry.jobset.selections) job
+      ⟨key, rowOutputs, (entry.lookup key.id).map (·.observeJob job)⟩
     return .page ⟨job, outputs, page, rows⟩
 
 private def LocalService.run (service : LocalService) (project name epoch : String) (id : Nat) :
@@ -413,7 +420,8 @@ private def LocalService.run (service : LocalService) (project name epoch : Stri
   guard (epoch == service.epoch)
   let entry ← OptionT.mk <| service.snapshot project name
   OptionT.mk <| pure <| (entry.lookup id).map fun run =>
-    ⟨project, name, epoch, entry.jobset.selections, run, none⟩
+    let sels := entry.runSelections.getD id entry.jobset.selections
+    ⟨project, name, epoch, sels, run, none⟩
 
 private def LocalService.updateRun (service : LocalService) (index id : Nat) (update : Run → Run) : BaseIO Unit :=
   service.state.atomically do
@@ -446,7 +454,7 @@ public def stepSnapshot (id : Nat) (selection : Selection) (drv : String)
     (rows : Option (Array Store.Realization.Activity)) (run : Run) : Run :=
   { run with builds := run.builds.map fun b =>
     if run.id == id && run.status == .running && b.status == .running &&
-        b.selection == selection && b.derivationPath == drv then
+        b.status != .cancelled && b.selection == selection && b.derivationPath == drv then
       { b with activities := rows }
     else b }
 
@@ -485,6 +493,8 @@ private def Capture.retain (c : Capture) (service : LocalService) (jobset : Jobs
     trace.read? ⟨c.invocation, drv, selection.output⟩ trace.activityId trace.ordinal
   let binding : LogBinding := ⟨key, drv, ⟨c.sink.authority, c.invocation, toString trace.activityId⟩⟩
   OptionT.lift <| c.sink.append binding code result.status text
+  OptionT.lift <| service.parity.atomically do
+    modify fun st => st.recordAttempt key.project key.name key.epoch key.id selection binding.identity
 
 private def LocalService.realize (service : LocalService) (index id : Nat) (jobset : Jobset) (selection : Selection)
     (admission : Admission) : IO Unit := do
@@ -507,9 +517,23 @@ private def LocalService.realize (service : LocalService) (index id : Nat) (jobs
   let declaredInputs := if service.runtime.retainInputs then
     observation.toOption.bind fun r => r.inputs jobset.project jobset.name service.epoch
     else none
+  if let .ok r := observation then
+    let d := r.bundle.declaration
+    let direct : Array DependencyEdge :=
+      (d.inputSources.map fun (base : String) =>
+        ⟨r.bundle.derivationPath, (r.bundle.storeDir / base).toString, .directBuild, #[]⟩) ++
+      (d.inputDerivations.map fun (base, reqs) =>
+        ⟨r.bundle.derivationPath, (r.bundle.storeDir / base).toString, .directBuild, reqs.outputs⟩)
+    let dynamic : Array DependencyEdge := d.inputDerivations.filterMap fun (base, reqs) =>
+      if reqs.dynamicOutputs.isEmpty then none
+      else some ⟨r.bundle.derivationPath, (r.bundle.storeDir / base).toString, .dynamicBuild, reqs.dynamicOutputs.map (·.1)⟩
+    service.parity.atomically do
+      modify fun st => st.recordEdges r.bundle.derivationPath ⟨some r.result.path, direct, dynamic⟩
   let result := { observed with declaredInputs, activities := ← activities.get, timing := began.finish ended }
   service.updateRun index id fun run => { run with builds := run.builds.map fun build =>
-    if build.selection == selection then result else build }
+    if build.selection == selection then
+      if build.status == .cancelled then build else result
+    else build }
   if let some c := capture then
     if let .error _ ← (c.retain service jobset id admission result).toBaseIO then archiveWarning
 
@@ -523,13 +547,28 @@ private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset
     (fun _ _ => none) (fun _ => pure ()) fun event => do
       -- The controller invokes this callback only for the first accepted report for the name.
       let (name, answer) := backend.interpret event
+      let reportedOutputs : Array String := match answer with
+        | .ok job => job.outputs.map (·.1)
+        | .error _ => #[]
+      service.parity.atomically do
+        modify fun st => st.recordEvaluated jobset.project jobset.name name reportedOutputs
       let selections := jobset.selections.filter (·.name == name)
       unless selections.isEmpty do
         let initial := Ingestion.ReportTable.initial (Terminal := Unit) source
         let (_, accepted) := initial.offer name answer
         for selection in selections do
           if let some admission := Scheduler.admit ⟨selection.name, selection.output⟩ accepted then
-            let task ← IO.asTask (prio := .dedicated) (service.realize index run.id jobset selection admission)
+            let taskKey := (toJson (run.id, selection.name, selection.output)).compress
+            let doneRef ← IO.mkRef false
+            let task ← IO.asTask (prio := .dedicated) do
+              try
+                service.realize index run.id jobset selection admission
+              finally
+                doneRef.set true
+                service.buildTasks.atomically do modify (·.erase taskKey)
+            service.buildTasks.atomically do
+              unless ← doneRef.get do
+                modify (·.insert taskKey task)
             tasks.atomically do modify (·.push task)
   let ended ← Stamp.now
   service.updateRun index run.id fun run =>
@@ -565,17 +604,25 @@ private def LocalService.execute (service : LocalService) (index : Nat) (jobset 
         { observed with status, evaluation, message, timing := began.finish ended }
       { entry with toLocalHistory := history, task := none } }
 
-private def LocalService.trigger (service : LocalService) (project name : String) (force : Bool) : IO TriggerResult :=
+private def LocalService.trigger (service : LocalService) (project name : String) (force : Bool) : IO TriggerResult := do
+  let paused ← service.parity.atomically do return (← get).evaluationsPaused
   service.state.atomically do
     let state ← get
-    let some index := state.entries.findIdx? (fun entry => entry.jobset.project == project && entry.jobset.name == name)
+    let some index := state.entries.findIdx?
+        (fun entry => !entry.deleted && entry.jobset.project == project && entry.jobset.name == name)
       | return .unknown
+    if paused && !force then return .disabled
     let some entry := state.entries[index]? | return .unknown
     if let some result := entry.reply entry.jobset.enabled force then return result
     let began ← Stamp.now
     let run : Run := { id := state.owners.size + 1, source := entry.jobset.source, timing := began.start }
     let task ← IO.asTask (prio := .dedicated) (service.execute index entry.jobset run began)
-    let entries := state.entries.setIfInBounds index { entry with toLocalHistory := entry.start run, task := some task }
+    let updated : Entry := {
+      entry with
+      toLocalHistory := entry.start run
+      task := some task
+      runSelections := entry.runSelections.insert run.id entry.jobset.selections }
+    let entries := state.entries.setIfInBounds index updated
     modify fun current => { entries, owners := current.owners.push index }
     return .accepted run.id false
 
@@ -599,19 +646,192 @@ private def Config.logReader (config : Config) : IO (Option LogReader) := Option
   let tools := config.tools
   OptionT.lift <| Store.Nix.openLogReader tools.nixStore tools.store tools.storeDir
 
+private def LocalService.upsertJobsetEntry (service : LocalService) (cfg : JobsetConfig) :
+    IO (Except String Unit) := do
+  let jobset : Jobset := {
+    project := cfg.project, name := cfg.name, enabled := cfg.enabled
+    source := cfg.source, evaluationArgs := cfg.evaluationArgs, selections := cfg.selections }
+  let valid ← (validateJobsets #[jobset]).toBaseIO
+  if let .error err := valid then return .error err.toString
+  service.state.atomically do
+    let st ← get
+    -- Match only non-deleted entries so tombstoned slots keep their historical runs isolated.
+    match st.entries.findIdx? (fun e => !e.deleted && e.jobset.project == cfg.project && e.jobset.name == cfg.name) with
+    | some idx =>
+      let some entry := st.entries[idx]? | return .error "jobset entry missing"
+      if entry.latest.any (·.status == .running) then
+        return .error "jobset has an active run"
+      set { st with entries := st.entries.setIfInBounds idx { entry with jobset } }
+      return .ok ()
+    | none =>
+      set { st with entries := st.entries.push { jobset } }
+      return .ok ()
+
+private def LocalService.cloneJobsetEntry (service : LocalService) (req : JobsetCloneRequest) :
+    IO (Except String Unit) := do
+  let cloned : Option Jobset ← service.state.atomically do
+    let st ← get
+    let some src := st.entries.find? (fun e => !e.deleted && e.jobset.project == req.project && e.jobset.name == req.sourceName)
+      | return none
+    return some { src.jobset with name := req.targetName }
+  let some jobset := cloned | return .error "source jobset not found"
+  let valid ← (validateJobsets #[jobset]).toBaseIO
+  if let .error err := valid then return .error err.toString
+  service.state.atomically do
+    let st ← get
+    if st.entries.any (fun e => !e.deleted && e.jobset.project == req.project && e.jobset.name == req.targetName) then
+      return .error "target jobset already exists"
+    set { st with entries := st.entries.push { jobset } }
+    return .ok ()
+
+private def LocalService.deleteJobsetEntry (service : LocalService) (project name : String) :
+    IO (Except String Unit) :=
+  service.state.atomically do
+    let st ← get
+    let some idx := st.entries.findIdx? (fun e => !e.deleted && e.jobset.project == project && e.jobset.name == name)
+      | return .error "jobset not found"
+    let some entry := st.entries[idx]? | return .error "jobset not found"
+    if entry.latest.any (·.status == .running) then
+      return .error "jobset has an active run"
+    -- Never shift `state.entries`, preserving `state.owners` indices for catalog traversal.
+    set { st with entries := st.entries.setIfInBounds idx { entry with deleted := true } }
+    return .ok ()
+
+private def LocalService.deleteProjectEntries (service : LocalService) (project : String) :
+    IO (Except String Nat) :=
+  service.state.atomically do
+    let st ← get
+    for entry in st.entries do
+      if !entry.deleted && entry.jobset.project == project && entry.latest.any (·.status == .running) then
+        return .error s!"jobset {project}/{entry.jobset.name} has an active run"
+    let mut removed := 0
+    let mut nextEntries := #[]
+    for entry in st.entries do
+      if !entry.deleted && entry.jobset.project == project then
+        removed := removed + 1
+        nextEntries := nextEntries.push { entry with deleted := true }
+      else
+        nextEntries := nextEntries.push entry
+    set { st with entries := nextEntries }
+    return .ok removed
+
+private def LocalService.clearNonCurrentEntries (service : LocalService) : IO Nat :=
+  service.state.atomically do
+    let st ← get
+    let mut cleared := 0
+    let mut nextEntries := #[]
+    for entry in st.entries do
+      let mut nextPrev := entry.previous
+      for (id, run) in entry.previous.toArray do
+        let mut changed := false
+        let mut builds := #[]
+        for b in run.builds do
+          if b.status == .pending then
+            changed := true
+            cleared := cleared + 1
+            builds := builds.push { b with status := .cancelled }
+          else
+            builds := builds.push b
+        if changed then
+          nextPrev := nextPrev.insert id { run with builds }
+      nextEntries := nextEntries.push { entry with previous := nextPrev }
+    set { st with entries := nextEntries }
+    return cleared
+
+private def LocalService.cancelBuildEntry (service : LocalService)
+    (project name epoch : String) (runId : Nat) (sel : Selection) : IO Bool := do
+  if epoch != service.epoch then return false
+  let taskKey := (toJson (runId, sel.name, sel.output)).compress
+  let maybeTask ← service.buildTasks.atomically do
+    let map ← get
+    set (map.erase taskKey)
+    return map[taskKey]?
+  if let some task := maybeTask then
+    IO.cancel task
+  service.state.atomically do
+    let st ← get
+    let some idx := st.entries.findIdx? (fun e => !e.deleted && e.jobset.project == project && e.jobset.name == name)
+      | return false
+    let some entry := st.entries[idx]? | return false
+    let some run := entry.latest | return false
+    if run.id != runId then return false
+    let mut updated := false
+    let mut builds := #[]
+    for b in run.builds do
+      if b.selection == sel && (b.status == .pending || b.status == .running) then
+        updated := true
+        builds := builds.push { b with status := .cancelled }
+      else
+        builds := builds.push b
+    if updated then
+      set { st with entries := st.entries.setIfInBounds idx { entry with latest := some { run with builds } } }
+    return updated
+
+/-- Query real NAR metadata for a store path realized by this service via `nix path-info --json`. -/
+public def Tools.narInfoReader (tools : Tools) (realizedPath : String) :
+    IO (Option NarInfoObservation) := do
+  let some hash := storePathHash? tools.storeDir.toString realizedPath | return none
+  let .ok out ← (IO.Process.output {
+    cmd := tools.nix.toString
+    args := #["--extra-experimental-features", "nix-command", "path-info", "--json",
+      "--store", tools.store, realizedPath] }).toBaseIO
+    | return none
+  unless out.exitCode == 0 do return none
+  let .ok json := Json.parse out.stdout | return none
+  let entry? : Option Json := match json with
+    | .arr arr => arr[0]?
+    | .obj map => map.get? realizedPath
+    | _ => none
+  let some entry := entry? | return none
+  let some narHash := (entry.getObjValAs? String "narHash").toOption | return none
+  let some narSize := (entry.getObjValAs? Nat "narSize").toOption | return none
+  let prefixDir := let s := tools.storeDir.toString; if s.endsWith "/" then s else s ++ "/"
+  let stripPrefix (p : String) : String :=
+    if p.startsWith prefixDir then (p.drop prefixDir.length).toString else p
+  let refs := ((entry.getObjValAs? (Array String) "references").toOption.getD #[]).map stripPrefix
+  let deriver := (entry.getObjValAs? String "deriver").toOption.map stripPrefix
+  return some {
+    storeHash := hash
+    storePath := realizedPath
+    narHash
+    narSize
+    compression := "none"
+    references := refs
+    deriver }
+
 private def openLocal (jobsets : Array Jobset) (runtime : Runtime)
     (logReader : Option LogReader) (progress : Option ProgressDispatch)
-    (archive : Option (Tools × AttemptLogs.Sink)) : IO Service := do
+    (archive : Option (Tools × AttemptLogs.Sink)) (storeDir : String := "/nix/store")
+    (narInfoReader : Option (String → IO (Option NarInfoObservation)) := none) : IO Service := do
   validateJobsets jobsets
   let entries := jobsets.map (fun jobset : Jobset => ({ jobset } : Entry))
   let epoch ← freshEpoch false
-  let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch, progress, archive⟩
+  let parity ← Std.Mutex.new (ParityStore.init jobsets storeDir)
+  let buildTasks ← Std.Mutex.new ({} : Std.HashMap String (Task (Except IO.Error Unit)))
+  let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch, progress, archive, parity, buildTasks⟩
+  let operations : IO Operations := do
+    return { mode := .local, topology := runtime.topology,
+             machines := ← runtime.machines, jobsets := ← service.list }
+  let hooks : ParityHooks := {
+    list := service.list
+    read := service.read
+    history := service.history
+    run := service.run
+    operations
+    trigger := fun p n f => service.trigger p n f
+    upsertJobsetEntry := service.upsertJobsetEntry
+    cloneJobsetEntry := service.cloneJobsetEntry
+    deleteJobsetEntry := service.deleteJobsetEntry
+    deleteProjectEntries := service.deleteProjectEntries
+    clearNonCurrentEntries := service.clearNonCurrentEntries
+    cancelBuildEntry := service.cancelBuildEntry
+    narInfoReader
+  }
   return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
-    service.history, service.run, service.historyPage,
-    (do return { mode := .local, topology := runtime.topology,
-                 machines := ← runtime.machines, jobsets := ← service.list }),
+    service.history, service.run, service.historyPage, operations,
     service.steps, service.jobPage, logReader.map service.log, service.catalog, none,
-    fun _ _ _ _ => pure none⟩
+    (fun _ _ _ _ => pure none),
+    handleParityQuery parity hooks, handleParityControl parity hooks⟩
 
 /-- Open a process-local service with caller-supplied evaluation and realization.
 Accepted triggers share the active invocation while it is running. The next
@@ -621,8 +841,10 @@ When given, the progress dispatcher handles local admissions in place of
 the ordinary runtime dispatcher. It must publish snapshots in receipt order.
 Forcing a trigger bypasses the enabled policy. -/
 public def openWith (jobsets : Array Jobset) (runtime : Runtime)
-    (logReader : Option LogReader := none) (progress : Option ProgressDispatch := none) : IO Service := do
-  openLocal jobsets runtime logReader progress none
+    (logReader : Option LogReader := none) (progress : Option ProgressDispatch := none)
+    (storeDir : String := "/nix/store")
+    (narInfoReader : Option (String → IO (Option NarInfoObservation)) := none) : IO Service := do
+  openLocal jobsets runtime logReader progress none storeDir narInfoReader
 
 /-- Record only commands launched here by the direct local adapter. -/
 public def withAttemptLogs (config : Config) (sink : AttemptLogs.Sink) (use : Service → IO α) : IO α := do
@@ -630,16 +852,19 @@ public def withAttemptLogs (config : Config) (sink : AttemptLogs.Sink) (use : Se
     throw (IO.userError "attempt logs require direct realization in a local or daemon store")
   Iets.withProcesses fun processes => do
     use (← openLocal config.jobsets (← config.runtime (some processes)) (← config.logReader)
-      config.progressDispatch (some (config.tools, sink)))
+      config.progressDispatch (some (config.tools, sink)) config.tools.storeDir.toString
+      (some (Tools.narInfoReader config.tools)))
 
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do
   openWith config.jobsets (← config.runtime) (← config.logReader) config.progressDispatch
+    config.tools.storeDir.toString (some (Tools.narInfoReader config.tools))
 
 /-- Open the local gateway for one service lifetime and close its Iets launches on exit. -/
 public def withLocalService (config : Config) (use : Service → IO α)
     (planner : Option Planner := none) : IO α :=
   Iets.withProcesses fun processes => do
-    use (← openWith config.jobsets (← config.runtime (some processes) planner) (← config.logReader) config.progressDispatch)
+    use (← openWith config.jobsets (← config.runtime (some processes) planner) (← config.logReader)
+      config.progressDispatch config.tools.storeDir.toString (some (Tools.narInfoReader config.tools)))
 
 end Hydra.Web.Jobsets

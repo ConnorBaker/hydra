@@ -81,7 +81,12 @@ sub _json_object {
     my $result = eval { JSON::PP->new->utf8->allow_bignum->decode($response->content) };
     die "Jobset gateway returned an invalid JSON object\n" unless ref $result eq 'HASH';
     # Each reply selects one operation result or a tagged error.
-    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job log inputs attemptBindings binding steps operations accepted code);
+    my @tags = grep { exists $result->{$_} } qw(
+        jobset jobsets runs run job log inputs attemptBindings binding steps operations accepted code
+        projects projectInfo jobsetConfig diagnostics comparison evaluatedJobs constituents analytics
+        stepProgress stepComparison globalQueue dependencies reproduction products channels
+        cacheInfo narInfo admin control
+    );
     die "Jobset gateway returned an ambiguous reply\n"
         unless @tags == 1 && ($tags[0] eq 'code' || !exists $result->{error});
     return $result;
@@ -1047,6 +1052,351 @@ sub trigger_jobset {
     die "Jobset gateway returned an invalid local trigger receipt\n"
         unless !exists $result->{replayed} && is_bool($result->{reused}) && !exists $result->{epoch};
     return {status => 'accepted', runId => $result->{runId}, reused => $result->{reused}};
+}
+
+sub _parity_get {
+    my ($self, $path, $tag) = @_;
+    my $response = $self->_request('GET', $path);
+    if ($response->code == 404) {
+        my $code = eval { _json_object($response)->{code} } // '';
+        return undef if $code eq 'not_found';
+    }
+    if ($response->code == 501) {
+        my $code = eval { _json_object($response)->{code} } // '';
+        return { unsupported => 1 } if $code eq 'unsupported_parity';
+    }
+    my $result = _json_reply($response);
+    die "Jobset gateway returned an unexpected parity reply\n"
+        unless exists $result->{$tag};
+    return $result->{$tag};
+}
+
+sub _parity_post {
+    my ($self, $path, $body) = @_;
+    my $response = $self->_request('POST', $path, $body);
+    my $status = $response->code;
+    if ($status == 400 || $status == 404 || $status == 409 || $status == 501) {
+        my $err = eval { _json_object($response) };
+        my $code = $err ? ($err->{code} // '') : '';
+        return { status => 'invalid', error => $err->{error} // 'invalid request' }
+            if $status == 400 && $code eq 'invalid_request';
+        return { status => 'not_found', error => $err->{error} // 'not found' }
+            if $status == 404 && $code eq 'not_found';
+        return { status => 'conflict', error => $err->{error} // 'conflict' }
+            if $status == 409 && $code eq 'conflict';
+        return { status => 'unsupported', error => $err->{error} // 'unsupported' }
+            if $status == 501 && $code eq 'unsupported_parity';
+    }
+    my $result = _json_reply($response);
+    die "Jobset gateway returned an invalid control reply\n"
+        unless ref $result->{control} eq 'HASH' && _string($result->{control}{message})
+        && _nat($result->{control}{affected});
+    return { status => 'ok', %{$result->{control}} };
+}
+
+sub _selection_path_token {
+    my ($selection) = @_;
+    die "Invalid build selection\n" unless valid_selection($selection);
+    return uri_escape(JSON::MaybeXS->new(utf8 => 1, canonical => 1)->encode($selection));
+}
+
+sub _validate_run_ref {
+    my ($project, $name, $epoch, $id) = @_;
+    die "Invalid run reference\n"
+        unless valid_route_name($project) && valid_route_name($name)
+        && _epoch($epoch) && defined $id && !ref $id && $id =~ /\A(?:0|[1-9][0-9]*)\z/;
+    return 1;
+}
+
+sub list_projects {
+    my ($self) = @_;
+    my $rows = $self->_parity_get('/api/v1/projects', 'projects');
+    return undef unless defined $rows;
+    die "Invalid projects list\n" unless ref $rows eq 'ARRAY';
+    return $rows;
+}
+
+sub read_project {
+    my ($self, $name) = @_;
+    die "Invalid project name\n" unless valid_route_name($name);
+    my $proj = $self->_parity_get('/api/v1/projects/' . uri_escape_utf8($name), 'projectInfo');
+    return undef unless defined $proj;
+    return $proj if ref $proj eq 'HASH' && $proj->{unsupported};
+    die "Jobset gateway returned a different project\n"
+        unless ref $proj eq 'HASH' && ($proj->{name} // '') eq $name;
+    return $proj;
+}
+
+sub upsert_project {
+    my ($self, $project) = @_;
+    die "Invalid project payload\n"
+        unless ref $project eq 'HASH' && valid_route_name($project->{name})
+        && _nonblank_string($project->{displayName});
+    return $self->_parity_post('/api/v1/projects/' . uri_escape_utf8($project->{name}), $project);
+}
+
+sub delete_project {
+    my ($self, $name) = @_;
+    die "Invalid project name\n" unless valid_route_name($name);
+    return $self->_parity_post('/api/v1/projects/' . uri_escape_utf8($name) . '/delete', {});
+}
+
+sub _check_parity_ref {
+    my ($row, $project, $name, $epoch, $id, $id_field, $selection) = @_;
+    return if ref $row eq 'HASH' && $row->{unsupported};
+    $id_field //= 'id';
+    die "Jobset gateway returned a mismatched parity response\n"
+        unless ref $row eq 'HASH'
+        && ($row->{project} // '') eq $project
+        && ($row->{name} // '') eq $name
+        && (!defined $epoch || ($row->{epoch} // '') eq $epoch)
+        && (!defined $id || (_nat($row->{$id_field}) && compare_ids($row->{$id_field}, $id) == 0))
+        && (!defined $selection
+            || (valid_selection($row->{selection})
+                && JSON::MaybeXS->new(canonical => 1)->encode($row->{selection})
+                    eq JSON::MaybeXS->new(canonical => 1)->encode($selection)));
+}
+
+sub project_channels {
+    my ($self, $project) = @_;
+    die "Invalid project name\n" unless valid_route_name($project);
+    my $rows = $self->_parity_get('/api/v1/projects/' . uri_escape_utf8($project) . '/channels', 'channels');
+    return undef unless defined $rows;
+    return $rows if ref $rows eq 'HASH' && $rows->{unsupported};
+    die "Invalid project channels response\n" unless ref $rows eq 'ARRAY';
+    for my $item (@$rows) {
+        die "Jobset gateway returned a mismatched channel\n"
+            unless ref $item eq 'HASH' && ($item->{project} // '') eq $project && !defined $item->{jobset};
+    }
+    return $rows;
+}
+
+sub read_jobset_config {
+    my ($self, $project, $name) = @_;
+    my $cfg = $self->_parity_get(_jobset_path($project, $name) . '/config', 'jobsetConfig');
+    return undef unless defined $cfg;
+    return $cfg if ref $cfg eq 'HASH' && $cfg->{unsupported};
+    die "Jobset gateway returned a different jobset config\n"
+        unless ref $cfg eq 'HASH' && ($cfg->{project} // '') eq $project
+        && ($cfg->{name} // '') eq $name;
+    return $cfg;
+}
+
+sub update_jobset_config {
+    my ($self, $cfg) = @_;
+    die "Invalid jobset config\n"
+        unless ref $cfg eq 'HASH' && valid_route_name($cfg->{project})
+        && valid_route_name($cfg->{name}) && _nonblank_string($cfg->{source})
+        && ref $cfg->{selections} eq 'ARRAY' && @{$cfg->{selections}};
+    _check_selections($cfg->{selections});
+    return $self->_parity_post(_jobset_path($cfg->{project}, $cfg->{name}) . '/config', $cfg);
+}
+
+sub clone_jobset {
+    my ($self, $project, $source_name, $target_name) = @_;
+    die "Invalid clone target\n"
+        unless valid_route_name($project) && valid_route_name($source_name)
+        && valid_route_name($target_name) && $source_name ne $target_name;
+    return $self->_parity_post(_jobset_path($project, $source_name) . '/clone', {
+        project => $project, sourceName => $source_name, targetName => $target_name,
+    });
+}
+
+sub delete_jobset {
+    my ($self, $project, $name) = @_;
+    return $self->_parity_post(_jobset_path($project, $name) . '/delete', {});
+}
+
+sub evaluated_jobs {
+    my ($self, $project, $name) = @_;
+    return $self->_parity_get(_jobset_path($project, $name) . '/evaluated-jobs', 'evaluatedJobs');
+}
+
+sub jobset_channels {
+    my ($self, $project, $name) = @_;
+    my $rows = $self->_parity_get(_jobset_path($project, $name) . '/channels', 'channels');
+    return undef unless defined $rows;
+    return $rows if ref $rows eq 'HASH' && $rows->{unsupported};
+    die "Invalid jobset channels response\n" unless ref $rows eq 'ARRAY';
+    for my $item (@$rows) {
+        die "Jobset gateway returned a mismatched channel\n"
+            unless ref $item eq 'HASH' && ($item->{project} // '') eq $project
+            && ($item->{jobset} // '') eq $name;
+    }
+    return $rows;
+}
+
+sub job_constituents {
+    my ($self, $project, $name, $job) = @_;
+    die "Invalid job name\n" unless valid_segmented_name($job);
+    my $json = JSON::MaybeXS->new(utf8 => 1, canonical => 1);
+    my $encoded = uri_escape($json->encode($job));
+    my $res = $self->_parity_get(_jobset_path($project, $name) . "/jobs/$encoded/constituents", 'constituents');
+    return undef unless defined $res;
+    _check_parity_ref($res, $project, $name);
+    die "Jobset gateway returned mismatched constituents job\n"
+        unless (ref $res eq 'HASH' && $res->{unsupported})
+        || (valid_segmented_name($res->{aggregate}) && $json->encode($res->{aggregate}) eq $json->encode($job));
+    return $res;
+}
+
+sub job_analytics {
+    my ($self, $project, $name, $job) = @_;
+    die "Invalid job name\n" unless valid_segmented_name($job);
+    my $json = JSON::MaybeXS->new(utf8 => 1, canonical => 1);
+    my $encoded = uri_escape($json->encode($job));
+    my $res = $self->_parity_get(_jobset_path($project, $name) . "/jobs/$encoded/analytics", 'analytics');
+    return undef unless defined $res;
+    _check_parity_ref($res, $project, $name);
+    die "Jobset gateway returned mismatched analytics job\n"
+        unless (ref $res eq 'HASH' && $res->{unsupported})
+        || (valid_segmented_name($res->{job}) && $json->encode($res->{job}) eq $json->encode($job));
+    return $res;
+}
+
+sub run_diagnostics {
+    my ($self, $project, $name, $epoch, $id) = @_;
+    _validate_run_ref($project, $name, $epoch, $id);
+    my $res = $self->_parity_get(_jobset_path($project, $name) . "/runs/$epoch/$id/diagnostics", 'diagnostics');
+    return undef unless defined $res;
+    _check_parity_ref($res, $project, $name, $epoch, $id, 'id');
+    return $res;
+}
+
+sub compare_runs_across {
+    my ($self, $bp, $bn, $be, $bi, $tp, $tn, $te, $ti) = @_;
+    _validate_run_ref($bp, $bn, $be, $bi);
+    _validate_run_ref($tp, $tn, $te, $ti);
+    my $path = '/api/v1/compare/runs/'
+        . join('/', uri_escape_utf8($bp), uri_escape_utf8($bn), $be, $bi,
+                    uri_escape_utf8($tp), uri_escape_utf8($tn), $te, $ti);
+    my $res = $self->_parity_get($path, 'comparison');
+    return undef unless defined $res;
+    return $res if ref $res eq 'HASH' && $res->{unsupported};
+    die "Jobset gateway returned a mismatched run comparison\n"
+        unless ref $res eq 'HASH'
+        && ($res->{baseProject} // '') eq $bp && ($res->{baseName} // '') eq $bn
+        && ($res->{baseEpoch} // '') eq $be && _nat($res->{baseId}) && compare_ids($res->{baseId}, $bi) == 0
+        && ($res->{targetProject} // '') eq $tp && ($res->{targetName} // '') eq $tn
+        && ($res->{targetEpoch} // '') eq $te && _nat($res->{targetId}) && compare_ids($res->{targetId}, $ti) == 0;
+    return $res;
+}
+
+sub step_progress {
+    my ($self, $project, $name, $epoch, $id, $selection) = @_;
+    _validate_run_ref($project, $name, $epoch, $id);
+    my $tok = _selection_path_token($selection);
+    my $res = $self->_parity_get(_jobset_path($project, $name) . "/steps/$epoch/$id/$tok", 'stepProgress');
+    return undef unless defined $res;
+    _check_parity_ref($res, $project, $name, $epoch, $id, 'id', $selection);
+    return $res;
+}
+
+sub compare_steps_across {
+    my ($self, $bp, $bn, $be, $bi, $bs, $tp, $tn, $te, $ti, $ts) = @_;
+    _validate_run_ref($bp, $bn, $be, $bi);
+    _validate_run_ref($tp, $tn, $te, $ti);
+    my $btok = _selection_path_token($bs);
+    my $ttok = _selection_path_token($ts);
+    my $path = '/api/v1/compare/steps/'
+        . join('/', uri_escape_utf8($bp), uri_escape_utf8($bn), $be, $bi, $btok,
+                    uri_escape_utf8($tp), uri_escape_utf8($tn), $te, $ti, $ttok);
+    return $self->_parity_get($path, 'stepComparison');
+}
+
+sub global_queue {
+    my ($self) = @_;
+    return $self->_parity_get('/api/v1/queue', 'globalQueue');
+}
+
+sub build_dependencies {
+    my ($self, $project, $name, $epoch, $id, $selection) = @_;
+    _validate_run_ref($project, $name, $epoch, $id);
+    my $tok = _selection_path_token($selection);
+    my $res = $self->_parity_get(_jobset_path($project, $name) . "/dependencies/$epoch/$id/$tok", 'dependencies');
+    return undef unless defined $res;
+    _check_parity_ref($res, $project, $name, $epoch, $id, 'runId', $selection);
+    return $res;
+}
+
+sub build_reproduction {
+    my ($self, $project, $name, $epoch, $id, $selection) = @_;
+    _validate_run_ref($project, $name, $epoch, $id);
+    my $tok = _selection_path_token($selection);
+    my $res = $self->_parity_get(_jobset_path($project, $name) . "/reproduction/$epoch/$id/$tok", 'reproduction');
+    return undef unless defined $res;
+    _check_parity_ref($res, $project, $name, $epoch, $id, 'runId', $selection);
+    return $res;
+}
+
+sub build_products {
+    my ($self, $project, $name, $epoch, $id, $selection) = @_;
+    _validate_run_ref($project, $name, $epoch, $id);
+    my $tok = _selection_path_token($selection);
+    my $rows = $self->_parity_get(_jobset_path($project, $name) . "/products/$epoch/$id/$tok", 'products');
+    return undef unless defined $rows;
+    return $rows if ref $rows eq 'HASH' && $rows->{unsupported};
+    die "Invalid build products response\n" unless ref $rows eq 'ARRAY';
+    for my $item (@$rows) {
+        _check_parity_ref($item, $project, $name, $epoch, $id, 'runId', $selection);
+    }
+    return $rows;
+}
+
+sub control_build {
+    my ($self, $project, $name, $epoch, $id, $selection, $action) = @_;
+    _validate_run_ref($project, $name, $epoch, $id);
+    my $tok = _selection_path_token($selection);
+    die "Invalid build control action\n" unless ref $action eq 'HASH' && _string($action->{action});
+    return $self->_parity_post(_jobset_path($project, $name) . "/builds/$epoch/$id/$tok/control", $action);
+}
+
+sub cache_info {
+    my ($self) = @_;
+    return $self->_parity_get('/api/v1/cache/nix-cache-info', 'cacheInfo');
+}
+
+sub narinfo {
+    my ($self, $hash) = @_;
+    die "Invalid store hash\n"
+        unless defined $hash && !ref $hash && $hash =~ /\A[0-9abcdfghijklmnpqrsvwxyz]{32}\z/;
+    my $info = $self->_parity_get("/api/v1/cache/narinfo/$hash", 'narInfo');
+    return undef unless defined $info;
+    return $info if ref $info eq 'HASH' && $info->{unsupported};
+    die "Jobset gateway returned a different narinfo hash\n"
+        unless ref $info eq 'HASH' && ($info->{storeHash} // '') eq $hash
+        && _nonblank_string($info->{storePath}) && substr($info->{storePath}, 0, 1) eq '/';
+    return $info;
+}
+
+sub admin_status {
+    my ($self) = @_;
+    return $self->_parity_get('/api/v1/admin', 'admin');
+}
+
+sub upsert_account {
+    my ($self, $account) = @_;
+    die "Invalid account\n"
+        unless ref $account eq 'HASH' && valid_route_name($account->{username});
+    return $self->_parity_post('/api/v1/admin/accounts/' . uri_escape_utf8($account->{username}), $account);
+}
+
+sub delete_account {
+    my ($self, $username) = @_;
+    die "Invalid username\n" unless valid_route_name($username);
+    return $self->_parity_post('/api/v1/admin/accounts/' . uri_escape_utf8($username) . '/delete', {});
+}
+
+sub set_evaluations_paused {
+    my ($self, $paused) = @_;
+    return $self->_parity_post('/api/v1/admin/pause', {
+        paused => ($paused ? JSON::MaybeXS::true : JSON::MaybeXS::false),
+    });
+}
+
+sub clear_non_current_queue {
+    my ($self) = @_;
+    return $self->_parity_post('/api/v1/admin/clear-queue', {});
 }
 
 1;

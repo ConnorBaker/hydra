@@ -36,6 +36,7 @@ public structure EvaluationStatus where
   status : Status
   /-- Optional diagnostic from observing evaluation. -/
   message : Option String := none
+  deriving Repr
 
 /-- Current verification of a previously completed publication at the named
 destination. `retained` describes this observation. -/
@@ -46,6 +47,7 @@ public structure Publication where
   retained : Bool
   /-- An optional diagnostic from the retention check. -/
   message : Option String := none
+  deriving Repr
 
 /-- Times observed by the service in one operation. Wall readings use
 milliseconds since the Unix epoch and can move backwards. Elapsed time

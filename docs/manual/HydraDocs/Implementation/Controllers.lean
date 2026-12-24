@@ -115,34 +115,34 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
 :::table +header
 * * Task
   * Gateway evidence
-  * Still missing in gateway mode
+  * Parity interface and remaining limits
 * * Find a project
   * Browse jobsets, latest evaluations and reported build counts. Search projects, jobsets and reported builds.
-  * Projects without jobsets, project descriptions and creation
+  * Local stateful CRUD (including zero-jobset projects, descriptions, `http(s)` homepage, owner, visibility) via `/api/v1/projects` and `/gateway/projects`. Remote/scheduled backends expose read-only projections and return 501 for mutations.
 * * Configure a jobset
   * Read the source, enabled state and selected outputs.
-  * Edit inputs, clone or delete
+  * Local edit/clone/delete with tombstone history isolation and immutable per-run selections via `/api/v1/jobsets/{p}/{n}/{config,clone,delete}` and `/gateway/jobsets/{p}/{n}/config`. Remote/scheduled backends are read-only (501 on mutation).
 * * Inspect an evaluation
   * Open retained runs and compare selected outputs, statuses, source strings and derivation paths. Each run shows its own diagnostics and publication observations. Scheduled jobsets with restart support can accept a retained run as the parent of a new evaluation.
-  * Full job and input changes, comparisons across jobsets
+  * Structured pending reasons, publication evidence, configured/input diffs, and cross-jobset/cross-project comparisons via `/diagnostics` and `/api/v1/compare/runs/...` on all backends.
 * * Follow a job
   * Currently selected outputs and {bpref "http-gateway-dispatch"}[selections by run], with reported builds when available
-  * All evaluated jobs, aggregate constituents and charts
+  * Local evaluates and records all reported jobs (including unselected), aggregate constituents, and status/duration series via `/evaluated-jobs` and `/jobs/{job}/{constituents,analytics}`. Remote/scheduled expose selected outputs and run-based analytics.
 * * Inspect build steps
   * Optional {bpref "http-gateway-dispatch"}[live local steps], numbered activity pages on linked builds, {bpref "http-gateway-dispatch"}[local derivation logs], opt-in {bpref "http-gateway-dispatch"}[direct attempt logs] and {bpref "http-gateway-dispatch"}[archived command results on build steps, via API or CLI]
-  * Live progress and attempt logs from remote workers, ordering and step comparisons across builds
+  * Step progress (with locally recorded attempt bindings) and positional cross-build step comparisons via `/steps/...` and `/api/v1/compare/steps/...`.
 * * Check status
   * Latest counts, {bpref "http-gateway-dispatch"}[work across runs], configured executors, {bpref "scheduled-evaluator-selection"}[scheduler routes], {bpref "web-named-queue"}[named worker replies], {bpref "web-named-queue"}[proposal order], {bpref "scheduled-evaluator-selection"}[held grants per route], {bpref "scheduled-evaluator-selection"}[measured populations] and shared queue capacity
-  * Global queue order, continuous worker liveness and actual machine load
+  * Global queue ordering, worker liveness, and load telemetry via `/api/v1/queue` and `/gateway/queue` (combining scheduled roster checks, holds, load gauges, and catalog proposals on remote/scheduled backends).
 * * Trace dependencies
   * Derivation and output paths and optional {bpref "http-gateway-dispatch"}[declared direct inputs] through the local API and build page
-  * Transitive and dynamic build dependencies, runtime references and reverse links
+  * Local computes direct, dynamic, transitive, runtime, and reverse edges from observed declarations via `/dependencies/...`. Remote/scheduled expose direct inputs when retained.
 * * Obtain a result
   * {bpref "web-native-worker-realization"}[Publication and retention] when checked
-  * Product downloads, channels and cache access
+  * Product metadata and project/jobset channel pointers on all backends. Real `nix path-info`-backed `{hash}.narinfo` (with `URL: nar/...`) and service-scoped `/nar/*` downloads work only when a colocated local store reader is configured; remote/scheduled backends return 501.
 :::
 
-The local gateway reads structured diagnostics alongside the result of the selected Nix build. By default, once the client returns, the gateway reports build, substitution and copy starts in order. A failed dependency can close before the requested derivation starts. The step list omits raw log messages and store addresses. A missing trace means the service supplied no step information; an empty trace records zero observed starts; neither establishes a cache hit or build verdict. Reproduction instructions, build cancellation, restart/reprioritization controls and account management remain outside the local gateway.
+The local gateway reads structured diagnostics alongside the result of the selected Nix build. By default, once the client returns, the gateway reports build, substitution and copy starts in order. A failed dependency can close before the requested derivation starts. The step list omits raw log messages and store addresses. A missing trace means the service supplied no step information; an empty trace records zero observed starts; neither establishes a cache hit or build verdict. Reproduction commands, local build cancel/restart/reprioritization controls, and volatile in-memory admin state (accounts, `evaluationsPaused`, and `clearNonCurrentQueue` cancelling pending builds in non-current runs) are exposed through `parityQuery` and `parityControl` (`Hydra.Jobset.ParityQuery.narInfo_matches_iff`, `Hydra.Jobset.compareRunDetails_added_iff`, `Hydra.Jobset.compareBuildSteps_getElem?`, and `Hydra.Web.Http.Observation.parityQuery_iff`). Persistent RBAC enforcement and artifact streaming without a colocated store remain open.
 
 ## From a trigger to a durable run
 

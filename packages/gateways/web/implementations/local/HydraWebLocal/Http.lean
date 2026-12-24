@@ -499,14 +499,124 @@ private def expectedAllow? (parts : Array String) : Option String :=
   | ["api", "v1", "catalog", "page", _, _, _]
   | ["api", "v1", "operations"] | ["api", "v1", "steps"]
   | ["api", "v1", "jobsets"] => some "GET"
+  | ["api", "v1", "projects"]
+  | ["api", "v1", "projects", _, "channels"]
+  | ["api", "v1", "compare", "runs", _, _, _, _, _, _, _, _]
+  | ["api", "v1", "compare", "steps", _, _, _, _, _, _, _, _, _, _]
+  | ["api", "v1", "queue"]
+  | ["api", "v1", "cache", "nix-cache-info"]
+  | ["api", "v1", "cache", "narinfo", _]
+  | ["api", "v1", "admin"] => some "GET"
+  | ["api", "v1", "projects", _] => some "GET, POST"
+  | ["api", "v1", "projects", _, "delete"]
+  | ["api", "v1", "admin", "accounts", _]
+  | ["api", "v1", "admin", "accounts", _, "delete"]
+  | ["api", "v1", "admin", "pause"]
+  | ["api", "v1", "admin", "clear-queue"] => some "POST"
   | "api" :: "v1" :: "jobsets" :: _ :: _ :: tail =>
-    (jobsetMethod? tail).map fun | .get => "GET" | .post => "POST" | _ => ""
+    match jobsetMethod? tail with
+    | some .get => some "GET"
+    | some .post => some "POST"
+    | some _ => some ""
+    | none =>
+      match tail with
+      | ["config"] => some "GET, POST"
+      | ["clone"] | ["delete"] | ["builds", _, _, _, "control"] => some "POST"
+      | ["evaluated-jobs"] | ["channels"]
+      | ["runs", _, _, "diagnostics"]
+      | ["jobs", _, "constituents"] | ["jobs", _, "analytics"]
+      | ["steps", _, _, _]
+      | ["dependencies", _, _, _]
+      | ["reproduction", _, _, _]
+      | ["products", _, _, _] => some "GET"
+      | _ => none
   | _ => none
 
 private def dispatchField (service : Jobset.Service) (c : Jobset.Command) (field : String)
     [ToJson (Hydra.Protocol.JobsetGateway.Reply c)] : ContextAsync (Response Body.Full) := do
   let .observed value ← dispatch service c | unavailable
   jsonResponse .ok (Json.mkObj [(field, toJson value)])
+
+private def decodeJsonField {α : Type} [FromJson α] (req : Request Body.Stream) :
+    ContextAsync (Except (Response Body.Full) α) := do
+  unless hasJsonBody req do
+    return .error (← unsupportedMediaType)
+  let bytes ← req.body.readAll (α := ByteArray)
+  let some text := String.fromUTF8? bytes
+    | return .error (← errorResponse .badRequest "expected UTF-8 JSON" (code := some "invalid_request"))
+  let .ok json := Json.parse text
+    | return .error (← errorResponse .badRequest "expected valid JSON" (code := some "invalid_request"))
+  match fromJson? (α := α) json with
+  | .ok value => return .ok value
+  | .error msg => return .error (← errorResponse .badRequest msg (code := some "invalid_request"))
+
+private def parityQueryResponse (service : Jobset.Service) (query : Jobset.ParityQuery) :
+    ContextAsync (Response Body.Full) := do
+  let .observed answer ← EAsync.lift (dispatch service (.parityQuery query)) | unavailable
+  match answer.val with
+  | .unsupported => errorResponse .notImplemented "parity query unsupported" (code := some "unsupported_parity")
+  | .notFound => errorResponse .notFound "not found" (code := some "not_found")
+  | .projects items => jsonResponse .ok (Json.mkObj [("projects", toJson items)])
+  | .project item => jsonResponse .ok (Json.mkObj [("projectInfo", toJson item)])
+  | .jobsetConfig item => jsonResponse .ok (Json.mkObj [("jobsetConfig", toJson item)])
+  | .runDiagnostics item => jsonResponse .ok (Json.mkObj [("diagnostics", toJson item)])
+  | .runComparison item => jsonResponse .ok (Json.mkObj [("comparison", toJson item)])
+  | .evaluatedJobs items => jsonResponse .ok (Json.mkObj [("evaluatedJobs", toJson items)])
+  | .aggregateConstituents item => jsonResponse .ok (Json.mkObj [("constituents", toJson item)])
+  | .jobAnalytics item => jsonResponse .ok (Json.mkObj [("analytics", toJson item)])
+  | .stepProgress item => jsonResponse .ok (Json.mkObj [("stepProgress", toJson item)])
+  | .stepComparison item => jsonResponse .ok (Json.mkObj [("stepComparison", toJson item)])
+  | .globalQueue item => jsonResponse .ok (Json.mkObj [("globalQueue", toJson item)])
+  | .dependencies item => jsonResponse .ok (Json.mkObj [("dependencies", toJson item)])
+  | .reproduction item => jsonResponse .ok (Json.mkObj [("reproduction", toJson item)])
+  | .products items => jsonResponse .ok (Json.mkObj [("products", toJson items)])
+  | .channels items => jsonResponse .ok (Json.mkObj [("channels", toJson items)])
+  | .cacheInfo item => jsonResponse .ok (Json.mkObj [("cacheInfo", toJson item)])
+  | .narInfo item => jsonResponse .ok (Json.mkObj [("narInfo", toJson item)])
+  | .adminStatus item => jsonResponse .ok (Json.mkObj [("admin", toJson item)])
+
+private def parityControlResponse (service : Jobset.Service) (control : Jobset.ParityControl) :
+    ContextAsync (Response Body.Full) := do
+  let .observed answer ← EAsync.lift (dispatch service (.parityControl control)) | unavailable
+  match answer with
+  | .unsupported => errorResponse .notImplemented "parity control unsupported" (code := some "unsupported_parity")
+  | .notFound => errorResponse .notFound "not found" (code := some "not_found")
+  | .invalid reason => errorResponse .badRequest reason (code := some "invalid_request")
+  | .conflict reason => errorResponse .conflict reason (code := some "conflict")
+  | .ok message affected =>
+    jsonResponse .ok (Json.mkObj [("control", Json.mkObj [
+      ("message", toJson message), ("affected", toJson affected)])])
+
+private def parseJobSegments? (encoded : String) : Option (List String) := do
+  let json ← (Json.parse encoded).toOption
+  let segs ← (fromJson? (α := List String) json).toOption
+  guard (Jobset.validJob segs)
+  return segs
+
+private def parseSelection? (encoded : String) : Option Jobset.Selection := do
+  let sel ← token? (α := Jobset.Selection) encoded
+  guard (Jobset.validJob sel.name && Jobset.validOutput sel.output)
+  return sel
+
+private def validNarHash (hash : String) : Bool :=
+  Jobset.validNixStoreHash hash
+
+private structure PauseField where
+  paused : Bool
+  deriving FromJson
+
+private def isParityReadTail : List String → Bool
+  | ["evaluated-jobs"] | ["channels"]
+  | ["runs", _, _, "diagnostics"]
+  | ["jobs", _, "constituents"] | ["jobs", _, "analytics"]
+  | ["steps", _, _, _] | ["dependencies", _, _, _]
+  | ["reproduction", _, _, _] | ["products", _, _, _] => true
+  | _ => false
+
+private def parityTailAllowed? : List String → Option (String × (Method → Bool))
+  | ["config"] => some ("GET, POST", fun m => m == .get || m == .post)
+  | ["clone"] | ["delete"] | ["builds", _, _, _, "control"] => some ("POST", fun m => m == .post)
+  | tail => if isParityReadTail tail then some ("GET", fun m => m == .get) else none
 
 private def route (service : Jobset.Service) (request : Request Body.Stream)
     (attempts : Option Jobset.AttemptLogs.Reader := none) :
@@ -574,6 +684,148 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
     Trigger.respondLookup service project name body
   | #["api", "v1", "jobsets", project, name, "restart"], .post =>
     trigger service project name true request
+  | #["api", "v1", "projects"], .get =>
+    parityQueryResponse service .projects
+  | #["api", "v1", "projects", p], .get =>
+    parityQueryResponse service (.project p)
+  | #["api", "v1", "projects", p], .post => do
+    match ← decodeJsonField (α := Jobset.ProjectUpsert) request with
+    | .error resp => pure resp
+    | .ok body =>
+      if body.name == p then
+        parityControlResponse service (.upsertProject body)
+      else
+        errorResponse .badRequest "project name mismatch" (code := some "invalid_request")
+  | #["api", "v1", "projects", p, "delete"], .post =>
+    parityControlResponse service (.deleteProject p)
+  | #["api", "v1", "projects", p, "channels"], .get =>
+    parityQueryResponse service (.channels p none)
+  | #["api", "v1", "jobsets", p, n, "config"], .get =>
+    parityQueryResponse service (.jobsetConfig p n)
+  | #["api", "v1", "jobsets", p, n, "config"], .post => do
+    match ← decodeJsonField (α := Jobset.JobsetConfig) request with
+    | .error resp => pure resp
+    | .ok cfg =>
+      if cfg.project == p && cfg.name == n then
+        parityControlResponse service (.updateJobset cfg)
+      else
+        errorResponse .badRequest "jobset config identity mismatch" (code := some "invalid_request")
+  | #["api", "v1", "jobsets", p, n, "clone"], .post => do
+    match ← decodeJsonField (α := Jobset.JobsetCloneRequest) request with
+    | .error resp => pure resp
+    | .ok req =>
+      if req.project == p && req.sourceName == n then
+        parityControlResponse service (.cloneJobset req)
+      else
+        errorResponse .badRequest "clone source identity mismatch" (code := some "invalid_request")
+  | #["api", "v1", "jobsets", p, n, "delete"], .post =>
+    parityControlResponse service (.deleteJobset p n)
+  | #["api", "v1", "jobsets", p, n, "runs", epoch, id, "diagnostics"], .get =>
+    match decimal? id with
+    | some runId =>
+      if epoch.trimAscii.isEmpty then
+        errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+      else
+        parityQueryResponse service (.runDiagnostics p n epoch runId)
+    | none => errorResponse .badRequest "invalid run ID" (code := some "invalid_run")
+  | #["api", "v1", "compare", "runs", bp, bn, be, bi, tp, tn, te, ti], .get =>
+    match decimal? bi, decimal? ti with
+    | some bId, some tId =>
+      if be.trimAscii.isEmpty || te.trimAscii.isEmpty then
+        errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+      else
+        parityQueryResponse service (.compareRuns bp bn be bId tp tn te tId)
+    | _, _ => errorResponse .badRequest "invalid run ID" (code := some "invalid_run")
+  | #["api", "v1", "jobsets", p, n, "evaluated-jobs"], .get =>
+    parityQueryResponse service (.evaluatedJobs p n)
+  | #["api", "v1", "jobsets", p, n, "jobs", job, "constituents"], .get =>
+    match parseJobSegments? job with
+    | some segs => parityQueryResponse service (.aggregateConstituents p n segs)
+    | none => errorResponse .badRequest "invalid job name" (code := some "invalid_job")
+  | #["api", "v1", "jobsets", p, n, "jobs", job, "analytics"], .get =>
+    match parseJobSegments? job with
+    | some segs => parityQueryResponse service (.jobAnalytics p n segs)
+    | none => errorResponse .badRequest "invalid job name" (code := some "invalid_job")
+  | #["api", "v1", "jobsets", p, n, "steps", epoch, id, encodedSel], .get =>
+    match decimal? id, parseSelection? encodedSel with
+    | some runId, some sel =>
+      if epoch.trimAscii.isEmpty then
+        errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+      else
+        parityQueryResponse service (.stepProgress p n epoch runId sel)
+    | _, _ => errorResponse .badRequest "invalid step progress request" (code := some "invalid_request")
+  | #["api", "v1", "compare", "steps", bp, bn, be, bi, bs, tp, tn, te, ti, ts], .get =>
+    match decimal? bi, decimal? ti, parseSelection? bs, parseSelection? ts with
+    | some bId, some tId, some bSel, some tSel =>
+      if be.trimAscii.isEmpty || te.trimAscii.isEmpty then
+        errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+      else
+        parityQueryResponse service (.compareSteps bp bn be bId bSel tp tn te tId tSel)
+    | _, _, _, _ => errorResponse .badRequest "invalid step comparison request" (code := some "invalid_request")
+  | #["api", "v1", "queue"], .get =>
+    parityQueryResponse service .globalQueue
+  | #["api", "v1", "jobsets", p, n, "dependencies", epoch, id, encodedSel], .get =>
+    match decimal? id, parseSelection? encodedSel with
+    | some runId, some sel =>
+      if epoch.trimAscii.isEmpty then
+        errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+      else
+        parityQueryResponse service (.dependencies p n epoch runId sel)
+    | _, _ => errorResponse .badRequest "invalid dependencies request" (code := some "invalid_request")
+  | #["api", "v1", "jobsets", p, n, "reproduction", epoch, id, encodedSel], .get =>
+    match decimal? id, parseSelection? encodedSel with
+    | some runId, some sel =>
+      if epoch.trimAscii.isEmpty then
+        errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+      else
+        parityQueryResponse service (.reproduction p n epoch runId sel)
+    | _, _ => errorResponse .badRequest "invalid reproduction request" (code := some "invalid_request")
+  | #["api", "v1", "jobsets", p, n, "builds", epoch, id, encodedSel, "control"], .post =>
+    match decimal? id, parseSelection? encodedSel with
+    | some runId, some sel =>
+      if epoch.trimAscii.isEmpty then
+        errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+      else do
+        match ← decodeJsonField (α := Jobset.BuildControlAction) request with
+        | .error resp => pure resp
+        | .ok action =>
+          parityControlResponse service (.buildControl p n epoch runId sel action)
+    | _, _ => errorResponse .badRequest "invalid build control request" (code := some "invalid_request")
+  | #["api", "v1", "jobsets", p, n, "products", epoch, id, encodedSel], .get =>
+    match decimal? id, parseSelection? encodedSel with
+    | some runId, some sel =>
+      if epoch.trimAscii.isEmpty then
+        errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+      else
+        parityQueryResponse service (.products p n epoch runId sel)
+    | _, _ => errorResponse .badRequest "invalid products request" (code := some "invalid_request")
+  | #["api", "v1", "jobsets", p, n, "channels"], .get =>
+    parityQueryResponse service (.channels p (some n))
+  | #["api", "v1", "cache", "nix-cache-info"], .get =>
+    parityQueryResponse service .cacheInfo
+  | #["api", "v1", "cache", "narinfo", hash], .get =>
+    if validNarHash hash then
+      parityQueryResponse service (.narInfo hash)
+    else
+      errorResponse .badRequest "invalid store hash" (code := some "invalid_request")
+  | #["api", "v1", "admin"], .get =>
+    parityQueryResponse service .adminStatus
+  | #["api", "v1", "admin", "accounts", u], .post => do
+    match ← decodeJsonField (α := Jobset.AdminAccount) request with
+    | .error resp => pure resp
+    | .ok acc =>
+      if acc.username == u then
+        parityControlResponse service (.upsertAccount acc)
+      else
+        errorResponse .badRequest "account username mismatch" (code := some "invalid_request")
+  | #["api", "v1", "admin", "accounts", u, "delete"], .post =>
+    parityControlResponse service (.deleteAccount u)
+  | #["api", "v1", "admin", "pause"], .post => do
+    match ← decodeJsonField (α := PauseField) request with
+    | .error resp => pure resp
+    | .ok field => parityControlResponse service (.setEvaluationsPaused field.paused)
+  | #["api", "v1", "admin", "clear-queue"], .post =>
+    parityControlResponse service .clearNonCurrentQueue
   | parts, _ =>
     match expectedAllow? parts with
     | some allow =>
@@ -591,7 +843,11 @@ private def routePortfolio (service : Jobset.Service) (routes : Routes) (request
   let "api" :: "v1" :: "jobsets" :: p :: n :: tail := parts.toList | return ← route service request
   let extra := tail == ["ready"] || tail == ["operations"]
   if extra && method != .get then return ← errorResponse .methodNotAllowed "expected GET" (some "GET")
-  let scopedMethod := extra || jobsetMethod? tail == some method
+  let parityAllowed := parityTailAllowed? tail
+  if let some (allow, ok) := parityAllowed then
+    unless ok method do
+      return ← errorResponse .methodNotAllowed s!"expected {allow}" (some allow)
+  let scopedMethod := extra || parityAllowed.isSome || jobsetMethod? tail == some method
   unless scopedMethod do return ← route service request
   let some (_, _, acquire, probe) := routes.lanes.find? (fun lane => lane.1 == p && lane.2.1 == n)
     | return ← unknownJobset

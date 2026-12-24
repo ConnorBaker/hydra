@@ -9,7 +9,8 @@ HTTP gateway and its session semantics. -/
 namespace Hydra.Protocol.JobsetGateway
 
 open Hydra.Jobset (Command Summary Operations StepSummary CatalogQuery CatalogResult
-  LogKey LogObservation Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Restart RestartResult Service)
+  LogKey LogObservation Detail History HistoryResult HistoryCursor JobResult RunDetail
+  TriggerResult Restart RestartResult ParityQuery ParityResponse ParityControl ParityControlResult Service)
 
 /-- Check a returned page against the scoped request. Only a continuation
 can report that the original upper bound has expired. -/
@@ -114,6 +115,8 @@ public abbrev Reply : Command → Type
   | .trigger _ _ _ _ => TriggerResult
   | .lookupTrigger _ _ _ _ => Option TriggerResult
   | .restart .. => RestartResult
+  | .parityQuery query => { r : ParityResponse // query.matchesResponse r }
+  | .parityControl _ => ParityControlResult
 
 /-- The observable result of a call when the authority sends a reply. -/
 public inductive Result (command : Command) where
@@ -190,6 +193,8 @@ public abbrev ServiceReply : Command → Type
   | .trigger .. => TriggerResult
   | .lookupTrigger .. => Option TriggerResult
   | .restart .. => RestartResult
+  | .parityQuery .. => ParityResponse
+  | .parityControl .. => ParityControlResult
 
 /-- A restart can acknowledge only a durable, distinct invocation. -/
 public def checkedRestart (project name token : String) (request : Restart)
@@ -265,6 +270,9 @@ public def checkReply (capabilities : DetailCapabilities) :
   | .trigger project name force identity, answer => checkedTrigger project name force identity answer
   | .lookupTrigger project name triggerId force, answer => checkedLookupTrigger project name triggerId force answer
   | .restart p n token r, answer => checkedRestart p n token r answer
+  | .parityQuery query, answer =>
+    if h : query.matchesResponse answer then .observed ⟨answer, h⟩ else .unavailable
+  | .parityControl _, answer => .observed answer
 
 /-- Select the service action with the complete decoded command. -/
 public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
@@ -283,6 +291,8 @@ public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
   | .restart p n token r => match service.restart with
     | none => pure .conflict
     | some submit => submit p n token r
+  | .parityQuery query => service.parityQuery query
+  | .parityControl control => service.parityControl control
 
 /-- Format safe server-side command context for diagnostic logs without
 emitting secrets, trigger tokens, request bodies, or raw SQL. -/
@@ -300,6 +310,8 @@ public def describeCommand : Command → String
   | .trigger p n force _ => s!"trigger {p}/{n} force={force}"
   | .lookupTrigger p n _ _ => s!"lookupTrigger {p}/{n}"
   | .restart p n _ r => s!"restart {p}/{n} parent={r.epoch}/{r.runId}"
+  | .parityQuery _ => "parityQuery"
+  | .parityControl _ => "parityControl"
 
 /-- Check the service result before delivery. A reporting failure after a
 service exception leaves the response unavailable. -/

@@ -699,6 +699,221 @@ paths:
               schema:
                 type: string
 
+  /gateway/projects:
+    get:
+      summary: List gateway projects (including zero-jobset projects)
+      responses:
+        '200':
+          description: Project list
+
+  /gateway/projects/{project}:
+    get:
+      summary: Read gateway project metadata and channels
+      parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Project detail
+        '404':
+          description: Project not found
+    post:
+      summary: Create, update, or delete a gateway project
+      parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Control outcome
+
+  /gateway/jobsets/{project}/{jobset}/config:
+    get:
+      summary: Read jobset config, evaluated jobs, and channels
+      parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: jobset
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Jobset configuration and evaluated jobs
+    post:
+      summary: Update, clone, or delete a gateway jobset
+      parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: jobset
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Control outcome
+
+  /gateway/jobsets/{project}/{jobset}/jobs/{token}:
+    get:
+      summary: Read aggregate constituents and status/duration analytics for a job
+      parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: jobset
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Constituents and analytics
+
+  /gateway/runs/{project}/{jobset}/{epoch}/{id}/diagnostics:
+    get:
+      summary: Read run diagnostics, pending reasons, and publication evidence
+      parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: jobset
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: epoch
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Run diagnostics
+
+  /gateway/compare/runs:
+    get:
+      summary: Compare any two retained runs across jobsets or projects
+      responses:
+        '200':
+          description: Run comparison including configured and input diffs
+
+  /gateway/compare/steps:
+    get:
+      summary: Compare build step traces across runs or jobsets
+      responses:
+        '200':
+          description: Positional step comparison
+
+  /gateway/builds/{project}/{jobset}/{epoch}/{id}/{token}:
+    get:
+      summary: Read step progress, dependency graph, reproduction command, and products
+      parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: jobset
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: epoch
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Build parity details
+    post:
+      summary: Cancel, restart, or reprioritize a gateway build
+      parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: jobset
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: epoch
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Control outcome
+
+  /gateway/queue:
+    get:
+      summary: Read global queue ordering, worker liveness, and load telemetry
+      responses:
+        '200':
+          description: Global queue status
+
+  /gateway/admin:
+    get:
+      summary: Read gateway administration status and accounts
+      responses:
+        '200':
+          description: Admin status
+    post:
+      summary: Manage accounts, pause or resume evaluations, or clear non-current queue
+      responses:
+        '200':
+          description: Control outcome
+
 components:
   schemas:
 

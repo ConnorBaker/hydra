@@ -1,6 +1,7 @@
 module
 
 public import HydraJobsetApi.Service
+public import HydraWeb.Jobsets.Remote.Parity
 import HydraJobsetApi.Protocol.JobsetGateway.Core
 import Std.Sync.Mutex
 
@@ -123,6 +124,8 @@ private def describeCommand : Command → String
   | .trigger p n force token => s!"trigger project={p} jobset={n} force={force} hasTriggerId={token.isSome}"
   | .lookupTrigger p n _ _ => s!"lookupTrigger project={p} jobset={n}"
   | .restart p n _ r => s!"restart project={p} jobset={n} parentEpoch={r.epoch} parentId={r.runId}"
+  | .parityQuery _ => "parityQuery"
+  | .parityControl _ => "parityControl"
 
 open Hydra.Protocol.JobsetGateway in
 private def describeCheckFailure : (cmd : Command) → ServiceReply cmd → String
@@ -170,17 +173,20 @@ private def mapParallel (items : Array α) (f : α → IO β) : IO (Array β) :=
 /-- Combine scheduled jobsets. A scoped request invokes only the selected
 service, once, outside the opener lock. Aggregates require every row.
 The common view has no shared catalog, restart or log capability. -/
-public def Portfolio.service (portfolio : Portfolio) : Service where
-  list := mapParallel portfolio.lanes Lane.summary
-  steps := mapParallel portfolio.lanes fun lane => do
-    single lane (fun row => (row.project, row.name)) (← (← lane.acquire).steps)
-  operations := aggregate portfolio.lanes
-  read p n := call portfolio p n (.read p n) none
-  trigger p n force token := call portfolio p n (.trigger p n force token) .unknown
-  lookupTrigger p n token force := call portfolio p n (.lookupTrigger p n token force) (some .unknown)
-  history p n := call portfolio p n (.history p n) none
-  historyPage p n cursor limit := call portfolio p n (.historyPage p n cursor limit) .unknown
-  jobPage p n job cursor limit := call portfolio p n (.jobPage p n job cursor limit) .unknown
-  run p n epoch id := call portfolio p n (.run p n epoch id) none
+public def Portfolio.service (portfolio : Portfolio) : Service :=
+  let base : Service := {
+    list := mapParallel portfolio.lanes Lane.summary
+    steps := mapParallel portfolio.lanes fun lane => do
+      single lane (fun row => (row.project, row.name)) (← (← lane.acquire).steps)
+    operations := aggregate portfolio.lanes
+    read := fun p n => call portfolio p n (.read p n) none
+    trigger := fun p n force token => call portfolio p n (.trigger p n force token) .unknown
+    lookupTrigger := fun p n token force => call portfolio p n (.lookupTrigger p n token force) (some .unknown)
+    history := fun p n => call portfolio p n (.history p n) none
+    historyPage := fun p n cursor limit => call portfolio p n (.historyPage p n cursor limit) .unknown
+    jobPage := fun p n job cursor limit => call portfolio p n (.jobPage p n job cursor limit) .unknown
+    run := fun p n epoch id => call portfolio p n (.run p n epoch id) none
+  }
+  { base with parityQuery := Remote.readParity base }
 
 end Hydra.Web.Jobsets.Scoped
