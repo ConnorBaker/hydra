@@ -43,7 +43,7 @@ public def ticket (l : ManagedWarm.Transfer grouped) (enabled : Bool) (r : Recei
 rechecks assignment one and the frozen prefix before accepting a row. -/
 public def selectGroup (l : ManagedWarm.GroupLink) (render : Render) {id : JournalAuthority.Id}
     (route : Protected ε id) (d : Discovery) : IO Bool := do
-  unless d.active do throw (IO.userError "inactive grouped successor")
+  unless d.canSelect do throw (IO.userError "inactive grouped successor")
   Selection.acceptGroup l render d.intent route ⟨d.receipt.successor, 1⟩
 
 /-- Route one registered token using the authority and repair policy pinned
@@ -188,13 +188,22 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
       ordinary := Reconcile.visitGroupUsing l render g.scope token g.placement source
         (originals l source decode quiescent (some sawUnreachable)) mkRender
       selected := fun d => ticket l true d.receipt
-      active := Discovery.active
+      active := Discovery.canSelect
       accept := selectGroup l render replacement
       repair := fun d => do
         discard <| Selection.repairGroup l render d.intent target replacement.claimant mkRender
         if c.autoSettle then
           discard <| Settlement.settleSuccessorGroup l render g.scope g.placement
-            (original := original) (target := target) replacement decode quiescent token mkRender }
+            (original := original) (target := target) replacement decode quiescent token mkRender
+        else
+          let cfg := l.evaluator.config
+          let view ← ResourceReservedPostgres.Decision.read l.tx cfg.pin cfg.pool cfg.limits d.receipt.successor
+          match view.entry with
+          | .terminal 1 _ =>
+            if view.winner.any (fun w => w.row.assignment == 1 && w.held) then
+              let store ← ResourceReservedPostgres.reopen l.tx cfg.pool cfg.limits cfg.pin.identity
+              discard <| store.authority.release d.receipt.successor.key 1
+          | _ => pure () }
     if !c.autoRoute then runReconcile
     else try runReconcile catch originalErr =>
       let unreachable := isOriginalUnreachable originalErr || (← sawUnreachable.get)

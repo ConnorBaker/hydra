@@ -18,6 +18,7 @@ open Hydra.Evaluator.Profiles (Admission Request)
 open Hydra.Transport.Proto
 open hydra_evaluator_v1 (StartRequest StartReply PrelaunchRequest PrelaunchReply)
 open hydra_evaluator_v1 (StartAtAuthorityRequest StartAtAuthorityReply)
+open hydra_evaluator_v1 (ListenerControlRequest ListenerStatusReply)
 open Journal (PrelaunchResult)
 
 def Wire.serviceName := "hydra.evaluator.v1.JobsetEvaluation"
@@ -248,5 +249,152 @@ def prelaunchOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request
   let bytes := PrelaunchRequest.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
     request.profile, request.profileBinding, request.operation, authority.val⟩
   callMutation endpoint authority Wire.prelaunchMethod request bytes decodePrelaunchReply
+
+def Wire.inspectListenerMethod := "InspectListener"
+def Wire.drainListenerMethod := "DrainListener"
+
+/-- Validate a listener instance identifier (1..128 printable ASCII chars,
+excluding whitespace and `:` so receipts are unambiguous). -/
+def validListenerInstance (text : String) : Bool :=
+  !text.isEmpty && text.utf8ByteSize ≤ 128 &&
+    text.toList.all fun c => c.toNat > 32 && c.toNat < 127 && c != ':'
+
+/-- Identity and quiescence report returned by `InspectListener` and `DrainListener`. -/
+structure ListenerReport where
+  authority : Option String
+  epoch : Option UInt64
+  listenerInstance : String
+  draining : Bool
+  pendingStarts : Nat
+  activeAttempts : Array Journal.Attempt
+  deriving DecidableEq, Repr
+
+/-- True iff no Starts are pending and no local producer attempts remain active. -/
+def ListenerReport.quiescent (r : ListenerReport) : Bool :=
+  r.pendingStarts == 0 && r.activeAttempts.isEmpty
+
+/-- True iff the listener is fenced against new Starts and quiescent. -/
+def ListenerReport.safeToRemove (r : ListenerReport) : Bool :=
+  r.draining && r.quiescent
+
+/-- Immutable receipt string bound to `(authority, epoch, listenerInstance)`. -/
+def ListenerReport.drainReceipt (r : ListenerReport) : Option String :=
+  if r.safeToRemove then
+    let auth := r.authority.getD "local"
+    let ep := r.epoch.elim "local" toString
+    some s!"listener-drained-v1:{auth}:{ep}:{r.listenerInstance}"
+  else none
+
+private def encodeAttemptsJson (attempts : Array Journal.Attempt) : String :=
+  (Lean.Json.arr (attempts.map fun a =>
+    Lean.Json.mkObj [("invocation", Lean.toJson (toString a.invocation)),
+      ("attempt", Lean.toJson (toString a.number))])).compress
+
+private def decodeAttemptsJson (raw : String) : Except String (Array Journal.Attempt) := do
+  if raw.isEmpty then throw "missing active attempts JSON"
+  let json ← Lean.Json.parse raw
+  let arr ← json.getArr?
+  arr.mapM fun item => do
+    let inv ← identifier (← item.getObjValAs? String "invocation")
+    let num ← identifier (← item.getObjValAs? String "attempt")
+    return ⟨inv, num⟩
+
+/-- Encode a canonical listener control request. -/
+def Wire.encodeListenerControl (authority : Option String) (epoch : Option UInt64)
+    (expectedInstance : Option String) : ByteArray :=
+  ListenerControlRequest.encode {
+    authority := authority.getD ""
+    has_epoch := if epoch.isSome then 1 else 0
+    epoch := epoch.elim "" toString
+    expected_instance := expectedInstance.getD "" }
+
+/-- Decode and canonically validate a listener control request. -/
+def Wire.decodeListenerControl (bytes : ByteArray) :
+    Except String (Option String × Option UInt64 × Option String) := do
+  let wire ← Strict.decodeCanonical ListenerControlRequest.decode ListenerControlRequest.encode bytes
+    "noncanonical listener control request"
+  let authority ← if wire.authority.isEmpty then pure none else do
+    unless validAuthority wire.authority do throw "invalid listener authority"
+    pure (some wire.authority)
+  let epoch ← match wire.has_epoch with
+    | 0 =>
+      unless wire.epoch.isEmpty do throw "unexpected listener epoch"
+      pure none
+    | 1 => pure (some (← identifier wire.epoch))
+    | _ => throw "invalid listener epoch flag"
+  let expectedInstance ← if wire.expected_instance.isEmpty then pure none else do
+    unless validListenerInstance wire.expected_instance do throw "invalid expected listener instance"
+    pure (some wire.expected_instance)
+  return (authority, epoch, expectedInstance)
+
+/-- Encode a canonical listener status reply. -/
+def Wire.encodeListenerStatus (r : ListenerReport) : ByteArray :=
+  ListenerStatusReply.encode {
+    authority := r.authority.getD ""
+    has_epoch := if r.epoch.isSome then 1 else 0
+    epoch := r.epoch.elim "" toString
+    listener_instance := r.listenerInstance
+    draining := if r.draining then 1 else 0
+    pending_starts := toString r.pendingStarts
+    active_producers := toString r.activeAttempts.size
+    active_attempts_json := encodeAttemptsJson r.activeAttempts }
+
+/-- Decode and verify a canonical listener status reply against the requested
+authority, epoch, and optional expected instance ID. -/
+def Wire.decodeListenerStatus (expectedAuthority : Option String) (expectedEpoch : Option UInt64)
+    (expectedInstance : Option String) (requireDraining : Bool) (bytes : ByteArray) :
+    Except String ListenerReport := do
+  let wire ← Strict.decodeCanonical ListenerStatusReply.decode ListenerStatusReply.encode bytes
+    "noncanonical listener status reply"
+  let authority ← if wire.authority.isEmpty then pure none else do
+    unless validAuthority wire.authority do throw "invalid listener authority in reply"
+    pure (some wire.authority)
+  let epoch ← match wire.has_epoch with
+    | 0 =>
+      unless wire.epoch.isEmpty do throw "unexpected listener epoch in reply"
+      pure none
+    | 1 => pure (some (← identifier wire.epoch))
+    | _ => throw "invalid listener epoch flag in reply"
+  unless validListenerInstance wire.listener_instance do throw "invalid listener instance in reply"
+  let draining ← match wire.draining with
+    | 0 => pure false
+    | 1 => pure true
+    | _ => throw "invalid draining flag in reply"
+  let pendingStarts ← (identifier wire.pending_starts).map (·.toNat)
+  let activeCount ← (identifier wire.active_producers).map (·.toNat)
+  let activeAttempts ← decodeAttemptsJson wire.active_attempts_json
+  unless activeAttempts.size == activeCount do throw "active producer count mismatch"
+  unless authority == expectedAuthority do throw "listener reply authority mismatch"
+  unless epoch == expectedEpoch do throw "listener reply epoch mismatch"
+  if let some exp := expectedInstance then
+    unless wire.listener_instance == exp do throw "listener reply instance mismatch"
+  if requireDraining then
+    unless draining do throw "listener drain reply did not confirm draining state"
+  return ⟨authority, epoch, wire.listener_instance, draining, pendingStarts, activeAttempts⟩
+
+private def callListenerControl (endpoint : Endpoint) (method : String)
+    (authority : Option String) (epoch : Option UInt64)
+    (expectedInstance : Option String) (requireDraining : Bool) : IO (Except Error ListenerReport) := do
+  let bytes := Wire.encodeListenerControl authority epoch expectedInstance
+  if bytes.size > Wire.maxAuthorityRequestBytes then
+    return .error (.invalidRequest "oversized listener control request")
+  let spec : Hydra.Transport.Grpc.UnaryEndpoint :=
+    ⟨Wire.serviceName, method, "evaluator listener", Wire.maxAuthorityRequestBytes, 2 * Wire.maxAuthorityRequestBytes⟩
+  let deadline ← endpoint.deadline
+  receiveChecked (endpoint.callCheckedBefore spec deadline bytes)
+    (Wire.decodeListenerStatus authority epoch expectedInstance requireDraining)
+
+/-- Read one evaluator listener's live drain and active-producer status without
+fencing new Starts. -/
+def inspectListenerOn (endpoint : Endpoint) (authority : Option String) (epoch : Option UInt64)
+    (expectedInstance : Option String := none) : IO (Except Error ListenerReport) :=
+  callListenerControl endpoint Wire.inspectListenerMethod authority epoch expectedInstance false
+
+/-- Fence new Start requests on one evaluator listener instance (including
+existing HTTP/2 connections) and return its quiescence status bound to
+`(authority, epoch, listenerInstance)`. -/
+def drainListenerOn (endpoint : Endpoint) (authority : Option String) (epoch : Option UInt64)
+    (expectedInstance : Option String := none) : IO (Except Error ListenerReport) :=
+  callListenerControl endpoint Wire.drainListenerMethod authority epoch expectedInstance true
 
 end Hydra.Evaluator.Grpc.Start

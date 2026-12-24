@@ -322,11 +322,81 @@ def main (args : List String) : IO Unit := do
           let d22 ← drainGroupMember psql cfg22 22
           check ((d22.getObjValAs? Bool "closed").toOption == some true)
             s!"expected drain of unadvertised 22 to succeed: {d22.compress}"
+          -- Replaying Incident 1 with identical proof is a pure incident replay (never re-checks admissions or closes gates).
+          let repPrior ← recoverPrejoinHost psql cfg22 22 "never-admitted" "never-admitted" true none
+          check ((repPrior.getObjValAs? Bool "replayed").toOption == some true &&
+                 (repPrior.getObjValAs? Bool "closedIdleGate").toOption == some false)
+            s!"expected Incident 1 replay after drain without error: {repPrior.compress}"
+          -- A fresh --never-admitted incident MUST reject claimant previously admitted via --no-advertise!
           rejectContaining
-            (recoverPrejoinHost psql cfg22 22 "never-admitted" "never-admitted" true none)
+            (recoverPrejoinHost psql cfg22 22 "never-admitted" "never-admitted-after-no-adv" true none)
             "previously admitted"
             "recoverPrejoinHost --never-admitted must reject claimant previously admitted via --no-advertise"
+          -- H14 incident-bound replay: register replacement worker-22-boot-2, grant op 303,
+          -- and verify replaying Incident 1 proof NEVER closes boot-2's gate or retires op 303!
+          let actor22b ← IO.ofExcept (WorkerInstance.parse "worker-22-boot-2")
+          serve (mkRouteServer fleet 22 actor22b) fun port22b => do
+            let cfg22b : GroupHostConfig := { cfgRoutine with
+              allowReopen := true
+              members := cfgRoutine.members.push { claimant := 22, host := "127.0.0.1", port := port22b.toNat, drainRequested := false } }
+            -- Race: pause boot-1 registration after RouteCheck, admit boot-2, resume boot-1 with allowReopen=true.
+            let cfg22a : GroupHostConfig := { cfgRoutine with
+              allowReopen := true
+              members := cfgRoutine.members.push { claimant := 22, host := "127.0.0.1", port := port22.toNat, drainRequested := false } }
+            rejectContaining
+              (registerGroupMemberWithHook psql cfg22a 22 actor22 true (do
+                discard <| registerGroupMember psql cfg22b 22 actor22b true))
+              "differently-admitted"
+              "stale registerGroupMember must refuse to overwrite newer idle admission"
+            let inspRace ← inspectGroup psql cfg22b
+            let msRace ← IO.ofExcept (inspRace.getObjValAs? (Array Json) "members")
+            let some m22Race := msRace.find? (fun j => (j.getObjValAs? UInt64 "claimant").toOption == some 22)
+              | throw (IO.userError "missing 22 after registration race")
+            check ((m22Race.getObjValAs? String "admitted").toOption == some "worker-22-boot-2")
+              s!"registration race overwrote boot-2: {m22Race.compress}"
+            -- Replay Incident 1 ("never-admitted") while boot-2 is idle and admitted.
+            let repIdle ← recoverPrejoinHost psql cfg22b 22 "never-admitted" "never-admitted" true none
+            check ((repIdle.getObjValAs? Bool "replayed").toOption == some true &&
+                   (repIdle.getObjValAs? Bool "closedIdleGate").toOption == some false)
+              s!"expected incident 1 idle replay without closing gate: {repIdle.compress}"
+            let inspIdle ← inspectGroup psql cfg22b
+            let msIdle ← IO.ofExcept (inspIdle.getObjValAs? (Array Json) "members")
+            let some m22Idle := msIdle.find? (fun j => (j.getObjValAs? UInt64 "claimant").toOption == some 22)
+              | throw (IO.userError "missing 22 after idle replay")
+            check ((m22Idle.getObjValAs? String "admitted").toOption == some "worker-22-boot-2")
+              s!"incident 1 replay closed later replacement gate: {m22Idle.compress}"
+            -- Grant new operation 303 on claimant 22 and replay Incident 1 again.
+            let newKey := firstRealization + 6
+            let desc3 ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"d22c", #[⟨"cpu", 1⟩]⟩)
+            pool22.store.reserve ⟨newKey, 0⟩
+            let .grant (.recorded (.granted 0)) ← pool22.store.grant ⟨newKey, 0⟩ 303 ⟨22, none, desc3⟩
+              | throw (IO.userError "failed to grant 22c")
+            let state303 := tx s!"SELECT s.held::text || ':' || coalesce(l.state,'no-launch')
+              FROM hydra_resource_reserved.slot_grants s
+              JOIN hydra_resource_reserved.recoverable_grants g USING (request_id, generation, operation)
+              LEFT JOIN hydra_resource_reserved.launches l USING (request_id, generation, assignment)
+              WHERE g.claimant=22 AND s.request_id={newKey} AND s.operation=303" true
+            check ((← state303) == "true:no-launch") "unexpected state for 303 before replay"
+            let rep303 ← recoverPrejoinHost psql cfg22b 22 "never-admitted" "never-admitted" true none
+            check ((rep303.getObjValAs? Bool "replayed").toOption == some true &&
+                   (rep303.getObjValAs? (Array Json) "retired").toOption == some #[])
+              s!"incident 1 replay unexpectedly retired new operations: {rep303.compress}"
+            check ((← state303) == "true:no-launch")
+              s!"incident 1 replay modified operation 303: got {← state303}"
+            -- Genuinely new incident with distinct proof retires 303 cleanly.
+            let inc2 ← recoverPrejoinHost psql cfg22b 22 "host-termination"
+              "host-terminated:ec2:i-0022:claimant-22:incident-2" false none
+            let ret2 ← IO.ofExcept (inc2.getObjValAs? (Array Json) "retired")
+            check ((inc2.getObjValAs? Bool "replayed").toOption == some false && ret2.size == 1 &&
+                   (ret2[0]!.getObjValAs? String "operation").toOption == some "303")
+              s!"expected incident 2 to retire op 303: {inc2.compress}"
+            -- Mandatory warm_worker_admissions check: --never-admitted MUST fail if table is missing.
+            discard <| tx "DROP TABLE hydra_resource_reserved.warm_worker_admissions CASCADE; SELECT 'dropped'" false
+            rejectContaining
+              (recoverPrejoinHost psql cfg22b 21 "never-admitted" "never-admitted" true none)
+              "warm_worker_admissions history is missing"
+              "recoverPrejoinHost --never-admitted must reject missing warm_worker_admissions table"
         let _ := dPin
-    IO.println "HostGroupElection: H14 offline-peer timing control, outcome classification, single-snapshot demand, and atomic recoverPrejoinHost verified"
+    IO.println "HostGroupElection: H14 offline-peer timing control, outcome classification, single-snapshot demand, registration race, mandatory admissions, and incident-bound recoverPrejoinHost verified"
   finally
     Hydra.Sql.Postgres.closePool

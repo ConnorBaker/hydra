@@ -124,8 +124,12 @@ private def commit (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : By
     INSERT INTO {table}.successor_selection
       SELECT {r.original.call.key.request}, {r.original.call.key.generation}, {blob bytes}
       WHERE {guard}
-        AND EXISTS (SELECT FROM {table}.recoverable_requests WHERE {parent r} AND state = 'pending' AND winning_operation = {r.successor.operation})
-        AND EXISTS (SELECT FROM {table}.slot_grants WHERE {parent r} AND operation = {r.successor.operation} AND held AND charges = {demand})
+        AND EXISTS (SELECT FROM {table}.recoverable_requests WHERE {parent r}
+          AND winning_operation = {r.successor.operation} AND state IN ('pending', 'succeeded'))
+        AND EXISTS (SELECT FROM {table}.slot_grants WHERE {parent r}
+          AND operation = {r.successor.operation} AND charges = {demand}
+          AND (held OR EXISTS (SELECT FROM {table}.recoverable_requests WHERE {parent r}
+            AND winning_operation = {r.successor.operation} AND state = 'succeeded')))
       ON CONFLICT DO NOTHING;
     SELECT 'accepted' FROM {table}.successor_selection WHERE {parent r} AND ticket = {blob bytes} AND {guard}"
     "accepted" "stale or conflicting successor selection"
@@ -167,23 +171,40 @@ public def acceptGroup (l : GroupLink) (render : Render) (i : Intent) {id : Jour
       let some (rec, w) ← recover link i route ⟨row.call, row.assignment⟩
         | throw (IO.userError "stale grouped successor dispatch")
       let c := link.evaluator.config
-      let store ← ResourceReservedPostgres.reopen link.tx c.pool c.limits c.pin.identity
-      match ← NamedCapacity.begin (restricted store rec.successor) (.bound route) rec.successor with
-      | .ok _ => pure ()
-      | .error .notDispatched => throw (IO.userError "stale grouped successor dispatch")
-      | .error _ => throw (IO.userError "unconfirmed successor Start")
-      unless (← store.authority.dispatch rec.successor.key) == some (expected rec.successor) do
-        throw (IO.userError "stale grouped successor dispatch")
-      pure (rec, w, (#[] : Array (Journal.ReportAt (Iets.Report × String))),
-        (none : Option (Journal.Terminal IetsJournal.TerminalOutcome)))
+      let view ← ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits row.call
+      if view.entry == .terminal 1 .succeeded && view.winner.map (·.row.call) == some rec.successor then
+        pure (rec, w, (#[] : Array (Journal.ReportAt (Iets.Report × String))),
+          (none : Option (Journal.Terminal IetsJournal.TerminalOutcome)))
+      else
+        let store ← ResourceReservedPostgres.reopen link.tx c.pool c.limits c.pin.identity
+        match ← NamedCapacity.begin (restricted store rec.successor) (.bound route) rec.successor with
+        | .ok _ => pure ()
+        | .error .notDispatched => throw (IO.userError "stale grouped successor dispatch")
+        | .error _ => throw (IO.userError "unconfirmed successor Start")
+        unless (← store.authority.dispatch rec.successor.key) == some (expected rec.successor) do
+          throw (IO.userError "stale grouped successor dispatch")
+        pure (rec, w, (#[] : Array (Journal.ReportAt (Iets.Report × String))),
+          (none : Option (Journal.Terminal IetsJournal.TerminalOutcome)))
     else
-      let v ← visit link i route ⟨row.call, row.assignment⟩
-      match v with
-      | .rejected _ => throw (IO.userError "invalid successor prefix")
-      | .skipped => throw (IO.userError "stale grouped successor dispatch")
-      | .deferred => return false
-      | .matched m =>
-        pure (m.receipt, m.work, m.confirmed.page.reports, m.confirmed.page.terminal)
+      let some (rec, w) ← recover link i route ⟨row.call, row.assignment⟩
+        | throw (IO.userError "stale grouped successor dispatch")
+      let c := link.evaluator.config
+      let view ← ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits row.call
+      if view.entry == .terminal 1 .succeeded && view.winner.map (·.row.call) == some rec.successor then
+        match ← Remote.RecoveryPrefix.compare (fun report => report.2.toUTF8)
+            (IetsJournal.reader route.reader.reader) w.attempt w.source rec.retained.reports i.frontier with
+        | .ok (some confirmed) =>
+          pure (rec, w, confirmed.page.reports, confirmed.page.terminal)
+        | .ok none => return false
+        | .error _ => throw (IO.userError "invalid successor prefix")
+      else
+        let v ← visit link i route ⟨row.call, row.assignment⟩
+        match v with
+        | .rejected _ => throw (IO.userError "invalid successor prefix")
+        | .skipped => throw (IO.userError "stale grouped successor dispatch")
+        | .deferred => return false
+        | .matched m =>
+          pure (m.receipt, m.work, m.confirmed.page.reports, m.confirmed.page.terminal)
   let mut acc := acc0
   let mut priorTerm := term0
   for _ in [:257] do

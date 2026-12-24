@@ -675,9 +675,152 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
   let (unfB, heldB, unpB) ← auditCounts eTxB
   check (unfB == "0" && heldB == "0" && unpB == "0")
     s!"lane B grant-release-audit expected (0,0,0), got ({unfB},{heldB},{unpB})"
+  -- 5. H12 interrupted visit recovery (post-resolution & post-release) on BOTH
+  --    ordinary assignment-0 winners AND transferred assignment-1 winners, with
+  --    zero duplicate Start calls and independent worker completion/release.
+  let eCfgA := linkA.evaluator.config
+  HeldRound.Postgres.Cursor.provision eTxA eCfgA.pin eCfgA.pool eCfgA.limits
+    #[NamedEvaluationConsumer.Postgres.role #[RemoteEvaluationWork.Endpoint.bound protA]]
+  let readReqState (tx : Sql.Postgres.Transaction) (req : UInt64) (winOp : Option UInt64 := none) : IO String := do
+    let opFilter := winOp.elim "" (fun op => s!" AND s.operation = {op}")
+    let held ← tx s!"SELECT r.state || ':' || s.held::text FROM hydra_resource_reserved.recoverable_requests r
+      JOIN hydra_resource_reserved.slot_grants s ON (s.request_id, s.generation) = (r.request_id, r.generation)
+        AND s.operation = r.winning_operation
+      WHERE r.request_id = {req}{opFilter}" true
+    let children ← mTx s!"SELECT count(*) FROM hydra_realization_registration.bindings WHERE invocation = {req}" true
+    return held ++ ":" ++ children
+  let startCountA ← IO.mkRef (0 : Nat)
+  let countingProtA : RemoteEvaluationWork.Protected Unit authA := { protA with
+    start := fun req src op => do
+      startCountA.modify (· + 1)
+      protA.start req src op }
+  let workerClaimComplete (childReq : UInt64) (actorText : String) : IO Unit := do
+    let wActor ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actorText)
+    discard <| mTx s!"UPDATE hydra_resource_reserved.warm_workers SET instance = {PostgresSql.sqlBytes wActor.text.toUTF8} WHERE claimant = 19" false
+    let pool ← WarmPool.Postgres.Managed.reopen mTx fleet 19
+    let key : Key := ⟨childReq, 0⟩
+    pool.store.reserve key
+    let desc ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"w-work", #[⟨"cpu", 1⟩]⟩)
+    let .grant (.recorded (.granted 0)) ← pool.store.grant key 80 ⟨19, none, desc⟩
+      | throw (IO.userError s!"failed worker grant for child {childReq}")
+    let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨80, 19, 0, desc⟩
+    let occ : Hydra.Agent.Recovery.ExecutionIdentity := ⟨"b", toString childReq⟩
+    let .acquired ← pool.claimAt (fleet.route 19) wActor key dispatch occ
+      | throw (IO.userError s!"failed worker claim for child {childReq}")
+    let some mgd := pool.journal.managed | throw (IO.userError "missing managed journal")
+    discard <| pool.journal.retire key dispatch
+    discard <| mgd.recordQuiet key dispatch ⟨occ, "whole-action-joined"⟩
+    discard <| pool.store.resolve key 19 0 (.succeeded "done".toUTF8)
+    let rel ← pool.store.release key 0
+    check rel s!"expected worker release for child {childReq}"
+  -- 5a. Ordinary assignment-0 interruptions at succeeded:true:0 and succeeded:false:0.
+  for (req, cut) in [(11, "succeeded:true:0"), (12, "succeeded:false:0")] do
+    let reqU := req.toUInt64
+    let (tok, _call, desc) ← seedEval linkA eTxA scopeA authA s!"interrupt-ord-{req}" reqU
+    setPage pagesA ⟨⟨reqU, 0⟩, desc.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
+    check ((← readReqState eTxA reqU) == "pending:true:0") s!"unexpected initial state for ord-{req}"
+    let marker := s!"interrupted at {cut}"
+    let writer : Sql.Postgres.Transaction := fun sql readOnly => do
+      let reply ← linkA.evaluator.writer sql readOnly
+      if !readOnly && (← readReqState eTxA reqU) == cut then throw (IO.userError marker)
+      return reply
+    let interLink : ManagedWarm.GroupLink := { linkA with evaluator := { linkA.evaluator with writer } }
+    match ← (Reconcile.visitGroup interLink render scopeA tok evalPlacement countingProtA execDecode (fun _ => pure true)).toBaseIO with
+    | .ok _ => throw (IO.userError s!"ord-{req} did not reach {cut}")
+    | .error e => check (e.toString == marker) s!"ord-{req} unexpected error: {e}"
+    check ((← readReqState eTxA reqU) == cut) s!"ord-{req} wrong cut state"
+    let startsBefore ← startCountA.get
+    check (← Reconcile.visitGroup linkA render scopeA tok evalPlacement countingProtA execDecode (fun _ => pure true))
+      s!"ord-{req} recovery visit 1 returned false"
+    let after1 ← readReqState eTxA reqU
+    check (after1 == "succeeded:false:1") s!"ord-{req} expected succeeded:false:1 after visit 1, got {after1}"
+    let childKey1 ← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true
+    for _ in [:11] do
+      check (← Reconcile.visitGroup linkA render scopeA tok evalPlacement countingProtA execDecode (fun _ => pure true))
+        s!"ord-{req} revisit returned false"
+    check ((← readReqState eTxA reqU) == "succeeded:false:1") s!"ord-{req} unstable after 12 visits"
+    let childKey12 ← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true
+    check (childKey1 == childKey12) s!"ord-{req} child identity changed across revisits"
+    check ((← startCountA.get) == startsBefore) s!"ord-{req} unexpectedly re-started producer"
+    let some childReq := Hydra.Sql.parseUInt64 childKey1 | throw (IO.userError s!"invalid child key {childKey1}")
+    workerClaimComplete childReq s!"w19-ord-{req}"
+  -- 5b. Transferred assignment-1 interruptions at succeeded:true:0 and succeeded:false:0.
+  let startCountB ← IO.mkRef (0 : Nat)
+  let countingProtB : RemoteEvaluationWork.Protected Unit authB := { protB with
+    start := fun req src op => do
+      startCountB.modify (· + 1)
+      protB.start req src op }
+  let rosterA : Roster.Group.Config := ⟨linkA, scopeA, evalPlacement, true⟩
+  let pollCfgA : Successor.GroupPoll.Config := ⟨rosterA, authB, false, true⟩
+  Successor.GroupPoll.install pollCfgA
+  for (req, cut) in [(13, "succeeded:true:0"), (14, "succeeded:false:0")] do
+    let reqU := req.toUInt64
+    let (tok, _call, _desc) ← seedEval linkA eTxA scopeA authA s!"interrupt-succ-{req}" reqU
+    let tk ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
+      execDecode (fun _ => pure false) tok (.termination evTerm)
+    check (tk.reserved && tk.releasedPredecessor) s!"succ-{req} takeover failed"
+    let some d ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok
+      | throw (IO.userError s!"missing successor discovery for succ-{req}")
+    let wB ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d.receipt.successor.request.descriptor)
+    setPage pagesB ⟨wB.attempt, wB.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
+    -- Move request to terminal succeeded (held or released) BEFORE delivery.
+    let succOp := d.receipt.successor.operation
+    let store ← ResourceReservedPostgres.reopen eTxA eCfgA.pool eCfgA.limits eCfgA.pin.identity
+    discard <| store.authority.resolve ⟨reqU, 0⟩ evalPlacement.claimant 1 .succeeded
+    if cut == "succeeded:false:0" then
+      discard <| store.authority.release ⟨reqU, 0⟩ 1
+    check ((← readReqState eTxA reqU (some succOp)) == cut)
+      s!"succ-{req} expected pre-recovery state {cut}, got {← readReqState eTxA reqU (some succOp)}"
+    let startsBeforeB ← startCountB.get
+    -- Both GroupPoll.runOnce (accepting ticket + delivering + releasing) AND Reconcile.visitGroup
+    -- must recognize the transferred winner and converge to succeeded:false:1 without Start.
+    if req == 13 then
+      let mut reached13 := false
+      for _ in [:25] do
+        let some res ← Successor.GroupPoll.runOnce pollCfgA render protA countingProtB execDecode (fun _ => pure true)
+          | break
+        if res.invocation == reqU then
+          match res.outcome with
+          | .ok true => reached13 := true; break
+          | .ok false => throw (IO.userError "succ-13 poll returned false")
+          | .error err => throw (IO.userError s!"succ-13 poll failed: {err}")
+      check reached13 "succ-13 was not reached by GroupPoll.runOnce"
+      check ((← readReqState eTxA reqU (some succOp)) == "succeeded:false:1")
+        s!"succ-13 expected succeeded:false:1 after GroupPoll, got {← readReqState eTxA reqU (some succOp)}"
+      let childKey1 ← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true
+      for _ in [:11] do
+        check (← Reconcile.visitGroup linkA render scopeA tok evalPlacement protA execDecode (fun _ => pure true))
+          "succ-13 visitGroup revisit returned false"
+      check ((← readReqState eTxA reqU (some succOp)) == "succeeded:false:1") "succ-13 unstable"
+      check ((← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true) == childKey1)
+        "succ-13 child identity changed"
+      check ((← startCountB.get) == startsBeforeB) "succ-13 unexpectedly re-started replacement producer"
+      let some childReq := Hydra.Sql.parseUInt64 childKey1 | throw (IO.userError s!"invalid child key {childKey1}")
+      workerClaimComplete childReq "w19-succ-13"
+    else
+      -- Accept the ticket first (no Start on terminal succeeded), then recover delivery+release via visitGroup!
+      check (← Successor.selectGroup linkA render countingProtB d) "succ-14 selectGroup failed"
+      check ((← startCountB.get) == startsBeforeB) "succ-14 selectGroup unexpectedly started replacement producer"
+      check (← Reconcile.visitGroup linkA render scopeA tok evalPlacement protA execDecode (fun _ => pure true))
+        "succ-14 visitGroup delivery returned false"
+      check ((← readReqState eTxA reqU (some succOp)) == "succeeded:false:1")
+        s!"succ-14 expected succeeded:false:1 after visitGroup, got {← readReqState eTxA reqU (some succOp)}"
+      let childKey1 ← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true
+      for _ in [:11] do
+        check (← Reconcile.visitGroup linkA render scopeA tok evalPlacement protA execDecode (fun _ => pure true))
+          "succ-14 visitGroup revisit returned false"
+      check ((← readReqState eTxA reqU (some succOp)) == "succeeded:false:1") "succ-14 unstable"
+      check ((← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true) == childKey1)
+        "succ-14 child identity changed"
+      check ((← startCountB.get) == startsBeforeB) "succ-14 unexpectedly re-started replacement producer"
+      let some childReq := Hydra.Sql.parseUInt64 childKey1 | throw (IO.userError s!"invalid child key {childKey1}")
+      workerClaimComplete childReq "w19-succ-14"
+  let (unfAFinal, heldAFinal, unpAFinal) ← auditCounts eTxA
+  check (unfAFinal == "0" && heldAFinal == "0" && unpAFinal == "0")
+    s!"lane A final audit after H12 recovery expected (0,0,0), got ({unfAFinal},{heldAFinal},{unpAFinal})"
   let _ := (call1, call2, pagesB)
   Hydra.Sql.Postgres.closePool
-  IO.println "EvaluatorOutageProgress (postgres): fresh/begun/selected, online-unsealed/delayed-seal reads, audit=0/0/0, and 4-unit A<->B saturation verified"
+  IO.println "EvaluatorOutageProgress (postgres): fresh/begun/selected, online-unsealed/delayed-seal reads, interrupted visit recovery (ordinary & transferred), audit=0/0/0, and 4-unit A<->B saturation verified"
 
 public def main : List String → IO Unit
   | [] => do

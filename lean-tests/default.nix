@@ -63,6 +63,22 @@ let
     done
     exit 1
   '';
+  preReportBarrierProducer = pkgs.writeShellScript "pre-report-barrier-producer" ''
+    for arg in "$@"; do
+      case "$arg" in
+        */drain-release.nix)
+          for ((i=0; i<600; i++)); do
+            if test -f "$arg.unblock"; then
+              printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/early.drv","outputs":{"out":null}}'
+              exit 0
+            fi
+            ${pkgs.coreutils}/bin/sleep 0.05
+          done
+          ;;
+      esac
+    done
+    exit 1
+  '';
   prefixReportProducer = pkgs.writeShellScript "prefix-report-producer" ''
     for i in 1 2; do
       printf '%s\n' '{"attrPath":["prior"],"fatal":false,"error":"duplicate"}'
@@ -349,7 +365,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     if [[ "''${file#*-}" == EvaluatorReportChunks.lean || "''${file#*-}" == EvaluatorOpenSource.lean ]]; then duration=300s; fi
     if [[ "''${file#*-}" == PostgresEvaluationRanges.lean ]]; then duration=300s; fi
     # Multi-process Nix/PostgreSQL fixtures can exceed 60s under remote builder load.
-    if [[ "''${file#*-}" == SharedRealization.lean || "''${file#*-}" == EvaluatorOutageProgress.lean || "''${file#*-}" == SetupReceiptRecovery.lean || "''${file#*-}" == HostGroupElection.lean ]]; then duration=180s; fi
+    if [[ "''${file#*-}" == SharedRealization.lean || "''${file#*-}" == EvaluatorOutageProgress.lean || "''${file#*-}" == SetupReceiptRecovery.lean || "''${file#*-}" == SetupPrecommitRecovery.lean || "''${file#*-}" == HostGroupElection.lean || "''${file#*-}" == PostgresEvaluator.lean ]]; then duration=180s; fi
     # Stock Nix collection can scan the outer process table in some builders.
     if [[ "''${file#*-}" == ManagedNixHandover.lean || "''${file#*-}" == StoreRetention.lean ]]; then duration=120s; fi
     ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
@@ -773,6 +789,14 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     check_lean --run ${./control/SetupReceiptRecovery.lean} \
       ${leanLibrary}/bin/hydra-managed-warm-setup-postgres "$pg_bin/psql" \
       "$TMPDIR/setup-receipt-services.conf" "$TMPDIR/setup-receipt"
+    for sp_db in sp_src_a sp_led_a sp_man sp_src_b sp_led_b sp_part_src sp_part_led sp_part_man; do
+      "$pg_bin/createdb" "$sp_db"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\n' \
+        "$sp_db" "$PGHOST" "$PGPORT" "$sp_db" "$PGUSER" >> "$TMPDIR/setup-precommit-services.conf"
+    done
+    check_lean --run ${./control/SetupPrecommitRecovery.lean} \
+      ${leanLibrary}/bin/hydra-managed-warm-setup-postgres "$pg_bin/psql" \
+      "$TMPDIR/setup-precommit-services.conf" "$TMPDIR/setup-precommit"
     "$pg_bin/createdb" hg_managed
     printf '[hg_managed]\nhost=%s\nport=%s\ndbname=hg_managed\nuser=%s\n' \
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/host-group-services.conf"
@@ -909,7 +933,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/evaluator-peers.conf"
     check_lean --run ${./compute/PostgresEvaluator.lean} "$pg_bin/psql" "$TMPDIR/evaluator-peers.conf" \
       ${dropPostgresReply "appended"} ${dropPostgresReply "sealed"} \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} ${pkgs.sqlite.bin}/bin/sqlite3
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} ${pkgs.sqlite.bin}/bin/sqlite3 ${preReportBarrierProducer}
     echo "Checking disjoint SQLite and PostgreSQL registry allocations across restart"
     "$pg_bin/createdb" invocation_ranges_used
     "$pg_bin/createdb" invocation_ranges

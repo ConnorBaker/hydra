@@ -1,6 +1,7 @@
 module
 
 import HydraFoundation.Cli
+import HydraFoundation.Hex
 import HydraEvaluationNixCache.Profiles
 import HydraEvaluationPostgres.Protected
 import HydraEvaluationSQLite.DerivationPublication.Repair
@@ -38,10 +39,14 @@ private structure Config where
   reportReconstructionBytes : Option Nat := none
   /-- Optional write contract shared with every promised range reader. -/
   reportAdmissionBytes : Option Nat := none
+  /-- Optional stable listener instance identifier for planned single-listener drain. -/
+  listenerInstance : Option String := none
   deriving FromJson
 
 private def usage (program : String) : String := s!"usage: {program} CONFIG [HOST:PORT] (default 127.0.0.1:50060)\n" ++
   s!"       {program} --serve-postgres CONFIG HOST:PORT\n" ++
+  s!"       {program} --inspect-listener CONFIG HOST:PORT [--expected-instance ID]\n" ++
+  s!"       {program} --drain-listener CONFIG HOST:PORT [--expected-instance ID] [--wait-ms MS]\n" ++
   s!"       {program} --estimate-input CONFIG PROFILE\n" ++
   s!"       {program} --provision-journal CONFIG\n" ++
   s!"       {program} --advance-journal-epoch CONFIG\n" ++
@@ -173,12 +178,25 @@ private def managedExec (settings : ManagedConfig) : IO ManagedIets.Configuratio
   execution.validate
   return execution
 
+private def resolveListenerInstance (config : Config) : IO String := do
+  let raw ← match config.listenerInstance with
+    | some id => pure id
+    | none =>
+      match ← IO.getEnv "HYDRA_EVALUATOR_INSTANCE" with
+      | some id => pure id
+      | none => pure s!"listener-{Hydra.Hex.encode (← IO.getRandomBytes 16)}"
+  unless Hydra.Evaluator.Grpc.Start.validListenerInstance raw do
+    throw (IO.userError "invalid evaluator listener instance identifier")
+  return raw
+
 private def serveEvaluator (host : String) (port : UInt16) (config : Config) (iets : String)
     (journal : Journal.Store ByteArray ByteArray ByteArray) (managedIets : Option Profiles.ManagedStart)
     (readBounded : Nat → Journal.Attempt → Nat → Nat → IO (Option (Journal.ReadResult ByteArray ByteArray ByteArray)))
     (chunks : Hydra.Evaluator.Grpc.BlobHandlers) (authority : Option JournalAuthority.Id)
     (serverBytes : Nat) (prelaunch : Option (JournalAuthority.Id × Journal.Prelaunch ByteArray ByteArray))
+    (epoch : Option UInt64 := none)
     (startup : Option (IO Unit) := none) : IO Unit := do
+  let instanceId ← resolveListenerInstance config
   let worker ← Profiles.openService journal iets config.profiles reportCapture
     (controlledScratch := config.controlledScratch) (managedIets := managedIets)
     (inputStaging := config.inputStaging.getD #[])
@@ -186,7 +204,7 @@ private def serveEvaluator (host : String) (port : UInt16) (config : Config) (ie
     readBounded (authority := authority)
   let server := Hydra.Evaluator.Grpc.registerBlobChunks server chunks
     (authority := authority) (reconstructionBytes := serverBytes)
-  let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
+  let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch (some ⟨instanceId, epoch⟩)
   let listen := H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
   let some sweep := startup | listen
   let task ← IO.asTask (prio := .dedicated) do
@@ -237,7 +255,7 @@ private def serveLocal (host : String) (port : UInt16) (config : Config) (iets :
       terminal? := some (SQLiteJournal.terminalChunks sqlite path identity)
       record? := some (SQLiteJournal.recordChunks sqlite path identity)
       openSource? := some (SQLiteJournal.openSourceChunks sqlite path identity) }
-    identity serverBytes prelaunch startup
+    identity serverBytes prelaunch (epoch := none) startup
 
 -- The systemd owner reopens exactly this service and epoch. Credentials
 -- stay in the protected service file outside of the handoff.
@@ -270,7 +288,7 @@ private def servePostgres (host : String) (port : UInt16) (config : Config) (iet
   serveEvaluator host port config iets h.store managedIets h.readBounded
     { report? := some h.reportChunks, terminal? := some h.terminalChunks
       record? := some h.recordChunks, openSource? := some h.openSourceChunks }
-    (some id) serverBytes (some (id, h.prelaunch))
+    (some id) serverBytes (some (id, h.prelaunch)) (epoch := some target.epoch)
 
 private def serve (file bind : String) (requirePostgres := false) : IO Unit := do
   let (host, port) ← address bind
@@ -282,8 +300,77 @@ private def serve (file bind : String) (requirePostgres := false) : IO Unit := d
     serveLocal host port config iets sqlite path
   | .postgres psql target => servePostgres host port config iets psql target
 
+private def listenerReportJson (r : Hydra.Evaluator.Grpc.Start.ListenerReport) : Json :=
+  let status :=
+    if r.safeToRemove then "drained"
+    else if r.draining then "draining"
+    else "serving"
+  let attempts := r.activeAttempts.map fun a =>
+    Json.mkObj [("invocation", toJson (toString a.invocation)), ("attempt", toJson (toString a.number))]
+  Json.mkObj [
+    ("status", Json.str status),
+    ("authority", match r.authority with | some a => Json.str a | none => Json.null),
+    ("epoch", match r.epoch with | some ep => toJson ep.toNat | none => Json.null),
+    ("listenerInstance", Json.str r.listenerInstance),
+    ("draining", toJson r.draining),
+    ("quiescent", toJson r.quiescent),
+    ("safeToRemove", toJson r.safeToRemove),
+    ("pendingStarts", toJson r.pendingStarts),
+    ("activeProducers", toJson r.activeAttempts.size),
+    ("activeAttempts", Json.arr attempts),
+    ("drainReceipt", match r.drainReceipt with | some rc => Json.str rc | none => Json.null)
+  ]
+
+private def statusCodeName : _root_.Grpc.StatusCode → String
+  | .ok => "OK" | .cancelled => "CANCELLED" | .unknown => "UNKNOWN"
+  | .invalidArgument => "INVALID_ARGUMENT" | .deadlineExceeded => "DEADLINE_EXCEEDED"
+  | .notFound => "NOT_FOUND" | .alreadyExists => "ALREADY_EXISTS"
+  | .permissionDenied => "PERMISSION_DENIED" | .resourceExhausted => "RESOURCE_EXHAUSTED"
+  | .failedPrecondition => "FAILED_PRECONDITION" | .aborted => "ABORTED"
+  | .outOfRange => "OUT_OF_RANGE" | .unimplemented => "UNIMPLEMENTED"
+  | .internal => "INTERNAL" | .unavailable => "UNAVAILABLE"
+  | .dataLoss => "DATA_LOSS" | .unauthenticated => "UNAUTHENTICATED"
+
+private def formatStartError : Hydra.Evaluator.Grpc.Start.Error → String
+  | .invalidRequest msg => msg
+  | .transport cause => s!"transport error: {cause}"
+  | .status status => s!"gRPC {statusCodeName status.code}: {status.message}"
+  | .invalidReply msg => s!"invalid reply: {msg}"
+
+private def listenerControl (file bind : String) (drain : Bool)
+    (expectedInstance : Option String) (waitMs : Nat) : IO Unit := do
+  let (host, port) ← address bind
+  let (config, backend) ← readConfig file
+  let epoch : Option UInt64 := match backend with
+    | .postgres _ target => some target.epoch
+    | .sqlite .. => none
+  if let some exp := expectedInstance then
+    unless Hydra.Evaluator.Grpc.Start.validListenerInstance exp do
+      throw (IO.userError "invalid expected listener instance identifier")
+  let endpoint : Hydra.Evaluator.Grpc.Endpoint := ⟨host, port, 10000⟩
+  let first ← if drain then
+      Hydra.Evaluator.Grpc.Start.drainListenerOn endpoint config.prelaunchAuthority epoch expectedInstance
+    else
+      Hydra.Evaluator.Grpc.Start.inspectListenerOn endpoint config.prelaunchAuthority epoch expectedInstance
+  let mut report ← match first with
+    | .ok r => pure r
+    | .error err => throw (IO.userError s!"listener control failed: {formatStartError err}")
+  if drain && waitMs > 0 && !report.safeToRemove then
+    let deadline := (← IO.monoMsNow) + waitMs
+    while !report.safeToRemove && (← IO.monoMsNow) < deadline do
+      IO.sleep 50
+      match ← Hydra.Evaluator.Grpc.Start.inspectListenerOn endpoint config.prelaunchAuthority epoch
+          (some report.listenerInstance) with
+      | .ok next => report := next
+      | .error err => throw (IO.userError s!"listener drain poll failed: {formatStartError err}")
+  IO.println (listenerReportJson report).compress
+  if drain && !report.safeToRemove then
+    throw (IO.userError s!"evaluator listener {report.listenerInstance} is draining ({report.activeAttempts.size} active producer(s), {report.pendingStarts} pending start(s)); wait for completion before removal")
+
 private inductive EvaluatorCommand where
   | servePostgres (file bind : String)
+  | inspectListener (file bind : String) (expectedInstance : Option String)
+  | drainListener (file bind : String) (expectedInstance : Option String) (waitMs : Nat)
   | repairPublication (file citation : String)
   | estimateInput (file key : String)
   | provisionJournal (file : String)
@@ -293,9 +380,30 @@ private inductive EvaluatorCommand where
   | captureManagedIets (handoff : String)
   | serve (file bind : String)
 
+private def parseDrainFlags (usageText : String) (expected : Option String) (waitMs : Nat) :
+    List String → Except String (Option String × Nat)
+  | [] => .ok (expected, waitMs)
+  | "--expected-instance" :: id :: rest =>
+    if expected.isSome || id.isEmpty then Hydra.Cli.failUsage usageText
+    else parseDrainFlags usageText (some id) waitMs rest
+  | "--wait-ms" :: raw :: rest =>
+    match raw.toNat? with
+    | some n => parseDrainFlags usageText expected n rest
+    | none => Hydra.Cli.failUsage usageText
+  | _ => Hydra.Cli.failUsage usageText
+
 private def parseArgs (usageText : String) : List String → Except String EvaluatorCommand
   | ["--serve-postgres", file, bind] => .ok (.servePostgres file bind)
   | "--serve-postgres" :: _ => Hydra.Cli.failUsage usageText
+  | "--inspect-listener" :: file :: bind :: rest => do
+    let (exp, waitMs) ← parseDrainFlags usageText none 0 rest
+    if waitMs != 0 then Hydra.Cli.failUsage usageText
+    return .inspectListener file bind exp
+  | "--inspect-listener" :: _ => Hydra.Cli.failUsage usageText
+  | "--drain-listener" :: file :: bind :: rest => do
+    let (exp, waitMs) ← parseDrainFlags usageText none 0 rest
+    return .drainListener file bind exp waitMs
+  | "--drain-listener" :: _ => Hydra.Cli.failUsage usageText
   | ["--repair-publication", file, citation] => .ok (.repairPublication file citation)
   | ["--estimate-input", file, key] => .ok (.estimateInput file key)
   | ["--provision-journal", file] => .ok (.provisionJournal file)
@@ -309,6 +417,8 @@ private def parseArgs (usageText : String) : List String → Except String Evalu
 
 private def execute : EvaluatorCommand → IO Unit
   | .servePostgres file bind => serve file bind (requirePostgres := true)
+  | .inspectListener file bind exp => listenerControl file bind false exp 0
+  | .drainListener file bind exp waitMs => listenerControl file bind true exp waitMs
   | .repairPublication file citation => repair file citation
   | .estimateInput file key => estimateInput file key
   | .provisionJournal file => provision file

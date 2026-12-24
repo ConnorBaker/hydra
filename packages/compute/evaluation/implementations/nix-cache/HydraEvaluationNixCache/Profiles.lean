@@ -48,6 +48,38 @@ private structure MixedProfile where
   mode : IetsInventoryProfile.Mode
   command : IetsInventoryLive.Command mode.geometry
 
+/-- Snapshot of a single evaluator listener's admission fence and local
+in-process producer state. -/
+public structure ListenerObservation where
+  /-- True once this listener has stopped admitting new Starts (including on
+  existing HTTP/2 connections). -/
+  draining : Bool
+  /-- Number of Start requests admitted through the fence whose `begin` result
+  has not yet settled into an active producer entry or returned. -/
+  pendingStarts : Nat
+  /-- Attempts of local in-process capture tasks that have not yet finished. -/
+  activeAttempts : Array Attempt
+  deriving DecidableEq, Repr
+
+/-- Pure check that no Starts are in flight and no local producers remain active. -/
+@[expose] public def ListenerObservation.quiescent (o : ListenerObservation) : Bool :=
+  o.pendingStarts == 0 && o.activeAttempts.isEmpty
+
+/-- Pure check that the listener is both fenced against new Starts and quiescent. -/
+@[expose] public def ListenerObservation.safeToRemove (o : ListenerObservation) : Bool :=
+  o.draining && o.quiescent
+
+private structure LifecycleState where
+  draining : Bool := false
+  pendingStarts : Nat := 0
+  active : Array (Attempt × Task Unit) := #[]
+
+private def pruneActive (entries : Array (Attempt × Task Unit)) : IO (Array (Attempt × Task Unit)) :=
+  entries.filterM fun (_, task) => return !(← IO.hasFinished task)
+
+private def observeLifecycle (st : LifecycleState) : ListenerObservation :=
+  ⟨st.draining, st.pendingStarts, st.active.map Prod.fst⟩
+
 /-- The fixed profile inventory and its local capture tasks. -/
 public structure Service where
   private mk ::
@@ -58,7 +90,7 @@ public structure Service where
   private mixed : Std.HashMap String MixedProfile
   private executable : String
   private journal : Store ByteArray ByteArray ByteArray
-  private active : Std.Mutex (Array (Task Unit))
+  private lifecycle : Std.Mutex LifecycleState
   private observeCapture : Attempt → CaptureResult → BaseIO Unit
 
 /-- Build a worker with one immutable profile per key. The observer receives
@@ -103,7 +135,28 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
         arg.startsWith "--emit-branch-inventory=") then
       throw (IO.userError "Iets branch inventory requires a bound profile descriptor")
   unless staging.size == inputStaging.size do throw (IO.userError "unknown or duplicate input staging route")
-  return ⟨byKey, controlled, managed, staging, mixed, executable, journal, ← Std.Mutex.new #[], observeCapture⟩
+  return ⟨byKey, controlled, managed, staging, mixed, executable, journal, ← Std.Mutex.new {}, observeCapture⟩
+
+/-- Read this listener's current drain flag, pending Start count, and active
+local producer attempts without changing the fence. -/
+public def Service.inspectLifecycle (service : Service) : IO ListenerObservation :=
+  service.lifecycle.atomically do
+    let cur ← get
+    let still ← pruneActive cur.active
+    let next := { cur with active := still }
+    set next
+    return observeLifecycle next
+
+/-- Atomically fence this listener against all new Start requests (including
+requests arriving on existing HTTP/2 connections) and return its current
+lifecycle observation. Idempotent on retry. -/
+public def Service.beginDrain (service : Service) : IO ListenerObservation :=
+  service.lifecycle.atomically do
+    let cur ← get
+    let still ← pruneActive cur.active
+    let next := { cur with draining := true, active := still }
+    set next
+    return observeLifecycle next
 
 /-- Look up the same immutable bytes checked by Start without beginning a
 capture. A missing profile cannot authorize a new journal operation. -/
@@ -158,14 +211,45 @@ public def Service.start (service : Service) (request : Request)
             try stage catch cause => return .error (.prelaunchRejected cause)
           backend.run emit } encoder IetsJournal.observeTerminal
     service.observeCapture request.attempt result
-  service.active.atomically do
-    let stillRunning ← (← get).filterM (fun active => return !(← IO.hasFinished active))
-    set (stillRunning.push task)
+  -- Register the producer BEFORE waiting on `began` or returning so any
+  -- concurrent drain observes either `pendingStarts > 0` or this attempt.
+  service.lifecycle.atomically do
+    let cur ← get
+    let still ← pruneActive cur.active
+    set { cur with active := still.push (request.attempt, task) }
   let some result ← IO.wait began.result?
     | throw (IO.userError "evaluation capture ended before reporting begin")
   match ← EIO.ofExcept result with
   | .created => return .ok .admitted
   | .replayed => return .ok .existing
   | .conflict => return .error .bindingConflict
+
+/-- Run `action` under an admitted Start slot, or return `none` immediately if
+this listener has begun draining. -/
+public def Service.withStartSlot {α : Type} (service : Service) (action : IO α) :
+    IO (Option α) := do
+  let entered ← service.lifecycle.atomically do
+    let cur ← get
+    let still ← pruneActive cur.active
+    if cur.draining then
+      set { cur with active := still }
+      return false
+    set { cur with active := still, pendingStarts := cur.pendingStarts + 1 }
+    return true
+  unless entered do return none
+  try
+    return some (← action)
+  finally
+    service.lifecycle.atomically do
+      let cur ← get
+      let still ← pruneActive cur.active
+      set { cur with active := still, pendingStarts := cur.pendingStarts - 1 }
+
+/-- Fence-aware variant of `Service.start`. Returns `none` immediately (without
+touching `journal` or `managed`) if this listener has begun draining. -/
+public def Service.startGuarded (service : Service) (request : Request)
+    (expectedBinding : Option ByteArray := none) (operation : Option ByteArray := none) :
+    IO (Option (Except Refusal Admission)) :=
+  service.withStartSlot (service.start request expectedBinding operation)
 
 end Hydra.Evaluator.Profiles

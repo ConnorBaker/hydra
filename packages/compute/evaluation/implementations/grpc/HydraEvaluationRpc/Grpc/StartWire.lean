@@ -199,6 +199,68 @@ def StartAtAuthorityReply.decode (b : ByteArray) : Except String StartAtAuthorit
     admission := (Proto.Wire.fieldUInt32? fields 9).getD 0
   }
 
+structure ListenerControlRequest where
+  authority : String := ""
+  has_epoch : UInt32 := 0
+  epoch : String := ""
+  expected_instance : String := ""
+  deriving Inhabited
+
+def ListenerControlRequest.encode (m : ListenerControlRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 1 m.authority
+    if m.has_epoch != 0 then acc := Proto.Wire.encodeUInt32 acc 2 m.has_epoch
+    if !m.epoch.isEmpty then acc := Proto.Wire.encodeString acc 3 m.epoch
+    if !m.expected_instance.isEmpty then acc := Proto.Wire.encodeString acc 4 m.expected_instance
+    return acc
+
+def ListenerControlRequest.decode (b : ByteArray) : Except String ListenerControlRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    authority := (Proto.Wire.fieldString? fields 1).getD ""
+    has_epoch := (Proto.Wire.fieldUInt32? fields 2).getD 0
+    epoch := (Proto.Wire.fieldString? fields 3).getD ""
+    expected_instance := (Proto.Wire.fieldString? fields 4).getD ""
+  }
+
+structure ListenerStatusReply where
+  authority : String := ""
+  has_epoch : UInt32 := 0
+  epoch : String := ""
+  listener_instance : String := ""
+  draining : UInt32 := 0
+  pending_starts : String := ""
+  active_producers : String := ""
+  active_attempts_json : String := ""
+  deriving Inhabited
+
+def ListenerStatusReply.encode (m : ListenerStatusReply) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 1 m.authority
+    if m.has_epoch != 0 then acc := Proto.Wire.encodeUInt32 acc 2 m.has_epoch
+    if !m.epoch.isEmpty then acc := Proto.Wire.encodeString acc 3 m.epoch
+    if !m.listener_instance.isEmpty then acc := Proto.Wire.encodeString acc 4 m.listener_instance
+    if m.draining != 0 then acc := Proto.Wire.encodeUInt32 acc 5 m.draining
+    if !m.pending_starts.isEmpty then acc := Proto.Wire.encodeString acc 6 m.pending_starts
+    if !m.active_producers.isEmpty then acc := Proto.Wire.encodeString acc 7 m.active_producers
+    if !m.active_attempts_json.isEmpty then acc := Proto.Wire.encodeString acc 8 m.active_attempts_json
+    return acc
+
+def ListenerStatusReply.decode (b : ByteArray) : Except String ListenerStatusReply := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    authority := (Proto.Wire.fieldString? fields 1).getD ""
+    has_epoch := (Proto.Wire.fieldUInt32? fields 2).getD 0
+    epoch := (Proto.Wire.fieldString? fields 3).getD ""
+    listener_instance := (Proto.Wire.fieldString? fields 4).getD ""
+    draining := (Proto.Wire.fieldUInt32? fields 5).getD 0
+    pending_starts := (Proto.Wire.fieldString? fields 6).getD ""
+    active_producers := (Proto.Wire.fieldString? fields 7).getD ""
+    active_attempts_json := (Proto.Wire.fieldString? fields 8).getD ""
+  }
+
 /-- Register a typed unary handler for `JobsetEvaluation/StartAtAuthority`. -/
 def registerJobsetEvaluationStartAtAuthority (s : Grpc.Server)
     (h : StartAtAuthorityRequest → IO (StartAtAuthorityReply × Grpc.Status)) : Grpc.Server :=

@@ -358,6 +358,11 @@ public def Discovery.request (d : Discovery) : Request :=
 public def Discovery.active (d : Discovery) : Bool :=
   d.decision.entry == .pending (some 1) && d.decision.charged == some true
 
+/-- A transferred successor may accept its verified selection ticket either
+while pending and held or after committing terminal success before delivery. -/
+public def Discovery.canSelect (d : Discovery) : Bool :=
+  d.active || d.decision.entry == .terminal 1 .succeeded
+
 private def parseFrontier (sizeStr invalidMsg : String) (rangeMsg? : Option String := none) : IO Nat := do
   let frontier ← Hydra.Sql.parseNatIO invalidMsg sizeStr
   if let some msg := rangeMsg? then
