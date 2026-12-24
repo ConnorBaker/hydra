@@ -418,13 +418,13 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
       | none => restoreGroup link render g
       | some mk => restoreGroupHistorical link render mk g
     if pending then repair; return true
-    -- Never re-contact an offline/dead evaluator when an assignment-0 evaluation
-    -- is already terminally cancelled/failed/succeeded or recorded in abandoned_evaluations.
+    -- Never re-contact an offline/dead evaluator when an evaluation is already
+    -- terminally cancelled/failed/succeeded or recorded in abandoned_evaluations.
     let isTerminalOrAbandoned : IO Bool := do
       let eCfg := link.evaluator.config
       let view ← ResourceReservedPostgres.Decision.read link.tx eCfg.pin eCfg.pool eCfg.limits g.call
       let isTerminal := match view.entry with
-        | .terminal 0 .cancelled | .terminal 0 .failed | .terminal 0 .succeeded => true
+        | .terminal _ .cancelled | .terminal _ .failed | .terminal _ .succeeded => true
         | _ => false
       if isTerminal then return true
       let table := ResourceReservedPostgres.table

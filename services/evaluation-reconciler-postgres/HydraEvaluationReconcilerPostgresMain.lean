@@ -312,6 +312,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
       (original := env.id) (target := target) source? replacement
       IetsInventoryProfile.executionDecoder
       (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 ev
+      (some NamedPlacement.encodeOffer)
     IO.println (Json.mkObj [
       ("status", "taken-over"),
       ("request", toJson (toString res.key.request)),

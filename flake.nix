@@ -215,7 +215,7 @@
           inherit nixpkgs nixosModules tribuchet;
           inherit (nix-grpc-store.inputs) niks3;
           forEachSystem = forEachLinuxSystem;
-          ietsFor = system: iets.packages.${system}.default;
+          ietsFor = system: packages.${system}.hydra-iets;
           nixEvalJobsFor = system: packages.${system}.nix-eval-jobs;
           ietsInventoryFor = system: packages.${system}.iets-with-branch-inventory;
           cpuArbiterFor = system: packages.${system}.hydra-cpu-arbitration;
@@ -326,7 +326,7 @@
           notification-handoff = import ./lean-tests/storage/notification-handoff.nix {
             inherit pkgs;
             inherit (packages.${system}.hydra-lean-runtime) programs;
-            iets = iets.packages.${system}.default;
+            iets = packages.${system}.hydra-iets;
           };
           paired-native-publication = hydraJobs.nixosTests.paired-native-publication.${system};
           paired-native-publication-handoff =
@@ -351,12 +351,12 @@
           lean-laws = import ./lean-tests {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
-            iets = iets.packages.${system}.default;
+            iets = packages.${system}.hydra-iets;
           };
           evaluator-comparison = import ./lean-tests/compute/NixEvalJobs.nix {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
-            iets = iets.packages.${system}.default;
+            iets = packages.${system}.hydra-iets;
             nix-eval-jobs = packages.${system}.nix-eval-jobs;
           };
           iets-inventory-journal = import ./lean-tests/compute/iets-inventory-journal.nix {
@@ -645,7 +645,7 @@
               {
                 inherit pkgs leanRuntime;
                 hydra = hydraComponents.hydra-gateway-server;
-                iets = iets.packages.${system}.default;
+                iets = packages.${system}.hydra-iets;
               }
               // options
             );
@@ -834,7 +834,7 @@
           hydra-compare-releases = import ./scripts/compare-releases.nix {
             inherit pkgs;
             inherit (hydraComponents) nix-eval-jobs;
-            iets = iets.packages.${system}.default;
+            iets = packages.${system}.hydra-iets;
           };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") (

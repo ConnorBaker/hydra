@@ -328,6 +328,18 @@ private def install := "
   END $guard$;
   CREATE TRIGGER elected_epoch BEFORE UPDATE OF epoch ON hydra_resource_reserved.warm_fleet
     FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.require_election();
+  CREATE TABLE hydra_resource_reserved.warm_worker_admissions (
+    claimant numeric(20,0) PRIMARY KEY);
+  CREATE FUNCTION hydra_resource_reserved.record_warm_worker_admission() RETURNS trigger LANGUAGE plpgsql AS $adm$
+  BEGIN
+    IF NEW.instance IS NOT NULL THEN
+      INSERT INTO hydra_resource_reserved.warm_worker_admissions (claimant)
+        VALUES (NEW.claimant) ON CONFLICT (claimant) DO NOTHING;
+    END IF;
+    RETURN NEW;
+  END $adm$;
+  CREATE TRIGGER track_warm_worker_admission AFTER INSERT OR UPDATE OF instance ON hydra_resource_reserved.warm_workers
+    FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.record_warm_worker_admission();
   UPDATE hydra_resource_reserved.warm_fleet SET elected = true;"
 
 /-- Install only on a fresh managed namespace. No in-place adoption

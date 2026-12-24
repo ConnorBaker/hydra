@@ -228,7 +228,7 @@ private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
     | .ok status => return status
     | .error err =>
       IO.eprintln s!"Hydra web gateway: abandonedEvaluation lookup failed: {err}"
-      return none
+      throw err
   settledEvaluation := fun receipt => do
     let action : IO (Option Hydra.Jobset.EvaluationStatus) := do
       let (trigger, _) ← registration lookup receipt
@@ -364,7 +364,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     | .ok status => return status
     | .error err =>
       IO.eprintln s!"Hydra web gateway: grouped abandonedEvaluation lookup failed: {err}"
-      return none
+      throw err
   let settledEval (hasChild : Bool) (receipt : DurableReceipt) : IO (Option Hydra.Jobset.EvaluationStatus) := do
     unless receipt == run do return none
     let render := NamedPlacement.encodeOffer link.destination.config.limits

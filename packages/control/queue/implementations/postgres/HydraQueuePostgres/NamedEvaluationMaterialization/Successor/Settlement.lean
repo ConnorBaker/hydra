@@ -557,6 +557,8 @@ private def readTakeoverPage (link : GroupLink) (g : Grant) (frontier : Nat) : I
   let r : Range := ⟨⟨0, none⟩, ⟨work.attempt, work.source, 0, rows.toArray, none⟩⟩
   unless r.valid work ∧ r.rows = saved.rows ∧ r.page.reports.size = frontier do
     throw (IO.userError "invalid predecessor report rows during takeover")
+  unless ∀ row ∈ r.page.reports, row.report.1.name ≠ link.rule.name do
+    throw (IO.userError "cannot take over a selected predecessor prefix; use --dispose-abandoned-evaluation")
   return r.page
 
 private def readCursorForTakeover (link : GroupLink) (g : Grant) : IO (Bool × Nat) := do
@@ -600,23 +602,27 @@ private def deriveTakeoverSuccessor (link : GroupLink) (scope : String) (token :
     throw (IO.userError "expected 32-byte deterministic takeover token")
   return (nextOp, tok)
 
-/-- Fenced takeover routing for a grouped evaluation in `fresh` (no cursor),
-`begun` (durable attempt, no cursor), or open `0 ≤ frontier ≤ 256` (including
-`selected`). Requires explicit journal fence/quiescence or external termination
-evidence; never runs on bare RPC timeout. Atomically seeds an absent
-`report_cursor` at frontier 0, reserves an assignment-1 successor on the
-replacement authority using the deterministic token scheme matching
-`AutoRoute.openPrefix`, records `report_successors`, retires assignment 0 in
-`predecessor_retirements`, and releases assignment 0's hold in one transaction
-(excluding assignment 0's own hold from the replacement capacity check so a
-saturated 4-unit lane can advance). Idempotent on replay. -/
+/-- Fenced takeover routing for a grouped evaluation in an **unselected**
+state: `fresh` (no cursor), `begun` (durable attempt, no cursor), or open
+`0 ≤ frontier ≤ 256` with no report matching `link.rule.name` and no existing
+delivered child. Already-selected evaluations must use
+`--dispose-abandoned-evaluation`. Requires explicit journal fence/quiescence or
+external termination evidence; never runs on bare RPC timeout. Atomically
+seeds an absent `report_cursor` at frontier 0, reserves an assignment-1
+successor on the replacement authority using the deterministic token scheme
+matching `AutoRoute.openPrefix`, records `report_successors`, retires assignment
+0 in `predecessor_retirements`, and releases assignment 0's hold in one
+transaction (excluding assignment 0's own hold from the replacement capacity
+check so a saturated 4-unit lane can advance). Idempotent on replay after
+verifying the saved transfer matches the requested replacement authority. -/
 public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     (placement : EvaluationEnrollment.Placement)
     {original target : JournalAuthority.Id}
     (source : Option (Protected ε original))
     (replacement : Protected ε target)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
-    (token : ByteArray) (ev : PredecessorEvidence) : IO TakeoverResult := do
+    (token : ByteArray) (ev : PredecessorEvidence)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO TakeoverResult := do
   let link ← verifiedGroup l
   unless original.val != target.val && replacement.claimant == placement.claimant do
     throw (IO.userError "invalid replacement authority for takeover")
@@ -626,7 +632,8 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
   let key := g.call.key
   let pred := g.call.operation
   let parent := PostgresSql.parentKey key
-  -- Idempotent replay: if a successor transfer already exists, never re-reserve or contact destination.
+  -- Idempotent replay: verify the saved transfer and requested replacement
+  -- authority before checking or committing predecessor retirement.
   let existingSucc ← link.tx s!"SELECT COALESCE((
     SELECT concat(predecessor, ':', successor) FROM {table}.report_successors WHERE {parent}), 'absent')" true
   if existingSucc != "absent" then
@@ -636,6 +643,12 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     let savedSucc ← Hydra.Sql.decodeUInt64 savedSuccStr
     unless savedPred == pred do
       throw (IO.userError "existing successor transfer references a different predecessor")
+    let some discovered ← Successor.discoverWith link scope placement original target token mkRender
+      | throw (IO.userError "missing or mismatched existing successor transfer")
+    unless discovered.receipt.original.call.operation == pred &&
+        discovered.receipt.successor.operation == savedSucc &&
+        discovered.producer.authority == target.val do
+      throw (IO.userError "existing successor transfer does not match requested replacement authority")
     let (_, frontier) ← readCursorForTakeover link g
     if let some (savedMode, savedBytes, stillHeld) ← readExistingRetirement link key then
       checkEvidenceMatches savedMode savedBytes ev
@@ -657,6 +670,9 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
       throw (IO.userError "evaluation was already disposed in abandoned_evaluations")
   let (_, frontier) ← readCursorForTakeover link g
   let page ← readTakeoverPage link g frontier
+  let origWork ← IO.ofExcept g.work
+  unless (← ManagedWarm.inventory link origWork).isEmpty do
+    throw (IO.userError "existing predecessor child; use --dispose-abandoned-evaluation")
   let (nextOp, nextToken) ← deriveTakeoverSuccessor link scope token g.call target frontier
   let intent : Intent := ⟨trigger, original, frontier, 1, nextOp, nextToken⟩
   let (nextWork, nextCall) ← IO.ofExcept (candidate intent g target)
@@ -723,6 +739,11 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
             WHERE {parent} AND operation = {pred} ORDER BY ordinal)
           <> ARRAY[{String.intercalate "," rowBlobs}]::bytea[] THEN
         RAISE EXCEPTION 'changed or sealed predecessor cursor or prefix';
+      END IF;
+      IF EXISTS (SELECT 1 FROM {table}.report_rows
+          WHERE {parent} AND operation = {pred}
+            AND name = {PostgresSql.sqlUtf8Bytes (Lean.toJson link.rule.name).compress}) THEN
+        RAISE EXCEPTION 'cannot take over a selected predecessor prefix; use --dispose-abandoned-evaluation';
       END IF;
       IF EXISTS (SELECT 1 FROM generate_subscripts(quota, 1) AS i
           WHERE demand[i] > quota[i] - (

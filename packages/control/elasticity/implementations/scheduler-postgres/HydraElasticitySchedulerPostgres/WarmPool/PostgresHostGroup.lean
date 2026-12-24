@@ -398,6 +398,7 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
         ])
       continue
     let mut attemptedGateWrite := false
+    let mut attemptedWrite := false
     try
       let role := ExecutorDirectory.Role.realization m.claimant
       let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
@@ -419,7 +420,10 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
         let some actor := demand.admitted
           | throw (IO.userError "cannot advertise without an admitted worker instance")
         if directoryRefreshable revision entry address then
-          unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address do
+          attemptedWrite := true
+          let refreshed ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address
+          if !attemptedGateWrite then attemptedWrite := false
+          unless refreshed do
             throw (IO.userError "managed directory comparison failed")
           mutatedDir := true
           extra := [("directoryUpdated", toJson true)]
@@ -431,10 +435,12 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
         if entry.all (·.worker != actor) && !directoryRefreshable revision entry address then
           throw (IO.userError "executor directory role is draining or bound to a different route")
         attemptedGateWrite := true
+        attemptedWrite := true
         scaler.ledger.reopen m.claimant actor
         mutatedGate := true
         if entry.all (·.worker != actor) then
-          unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address do
+          let refreshed ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address
+          unless refreshed do
             throw (IO.userError "managed directory comparison failed")
           mutatedDir := true
           extra := [("reopened", toJson true), ("directoryUpdated", toJson true)]
@@ -444,6 +450,7 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
         let closed ←
           if !demand.charged && cfg.allowDrain && m.drainRequested then
             attemptedGateWrite := true
+            attemptedWrite := true
             scaler.ledger.closeIdle m.claimant demand.generation
           else
             pure false
@@ -464,8 +471,8 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
         (memberFields cfg.allowReopen cfg.allowDrain m postDemand live routeReachable
           postRevision postEntry address postDirectoryMatches action ++ extraWithClass))
     catch err =>
-      let classified := classifyGateError attemptedGateWrite err
-      let errClass := if attemptedGateWrite || err.toString.contains "uncertain warm gate write"
+      let classified := classifyGateError attemptedWrite err
+      let errClass := if attemptedWrite || err.toString.contains "uncertain warm gate write"
         then "uncertain_gate_write" else "known_refusal"
       failures := failures.push s!"claimant {m.claimant}: {classified}"
       memberReports := memberReports.push (Json.mkObj
@@ -541,8 +548,8 @@ disabled `allowDrain` with `[known_refusal]`. -/
 public def drainGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
     (claimant : UInt64) : IO Json := do
   IO.ofExcept cfg.validate
-  unless cfg.members.any (·.claimant == claimant) do
-    throw (IO.userError "[known_refusal] group host member claimant is not configured")
+  let some m := cfg.members.find? (·.claimant == claimant)
+    | throw (IO.userError "[known_refusal] group host member claimant is not configured")
   unless cfg.allowDrain do
     throw (IO.userError "[known_refusal] cannot drain idle gate while allowDrain is disabled")
   let tx := (cfg.postgres.connection psql).transaction
@@ -553,12 +560,13 @@ public def drainGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
   let demand ← scaler.ledger.observe claimant
   if demand.charged then
     throw (IO.userError "[known_refusal] cannot drain a held warm slot")
+  if let some exp := m.expectedWorker then
+    if let some adm := demand.admitted then
+      if adm != exp then
+        throw (IO.userError "[known_refusal] admitted worker invocation differs from configured expectedWorker")
   let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
   let directory ← ExecutorDirectory.Postgres.openWith tx id
-  let snapshot ← directory.read
   let role := ExecutorDirectory.Role.realization claimant
-  let entry := snapshot.lookup role
-  let revision := snapshot.revision role
   let mut attemptedGateWrite := false
   let closed ← try
     match demand.admitted with
@@ -568,10 +576,15 @@ public def drainGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
       scaler.ledger.closeIdle claimant demand.generation
   catch err =>
     throw (IO.userError (classifyGateError attemptedGateWrite err))
+  let postDemand ← scaler.ledger.observe claimant
+  if postDemand.charged || postDemand.admitted.isSome then
+    throw (IO.userError "[known_refusal] idle gate close refused by concurrent grant or worker change")
   if closed then
     for c in cfg.claimants do
       scaler.completed c
-  let postDemand ← if closed then scaler.ledger.observe claimant else pure demand
+  let postSnapshot ← directory.read
+  let entry := postSnapshot.lookup role
+  let revision := postSnapshot.revision role
   scaler.checkUsable
   return Json.mkObj
     [ ("status", Json.str "drained")
@@ -629,17 +642,22 @@ public def registerGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
   if needsRefresh && !directoryRefreshable revision entry address then
     throw (IO.userError "[known_refusal] executor directory role is draining or bound to a different route")
   let mut attemptedGateWrite := false
+  let mut attemptedWrite := false
   try
     if needsReopen then
       attemptedGateWrite := true
+      attemptedWrite := true
       scaler.ledger.reopen claimant actor
     if needsRefresh then
-      unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet claimant revision actor address do
+      attemptedWrite := true
+      let refreshed ← WarmPool.Postgres.Managed.refreshPlain tx fleet claimant revision actor address
+      if !attemptedGateWrite then attemptedWrite := false
+      unless refreshed do
         throw (IO.userError "managed directory comparison failed")
     for c in cfg.claimants do
       scaler.completed c
   catch err =>
-    throw (IO.userError (classifyGateError attemptedGateWrite err))
+    throw (IO.userError (classifyGateError attemptedWrite err))
   let postDemand ← if needsReopen then scaler.ledger.observe claimant else pure demand
   let postSnapshot ← if needsRefresh then directory.read else pure snapshot
   let postEntry := if needsRefresh then postSnapshot.lookup role else entry
@@ -732,9 +750,60 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
     DECLARE
       rec record;
       lstate text;
+      w_instance bytea;
+      prior_adm boolean := false;
       retired_acc jsonb := '[]'::jsonb;
+      reconciled_acc jsonb := '[]'::jsonb;
       found_any boolean := false;
+      any_held boolean := false;
     BEGIN
+      IF NOT EXISTS (SELECT 1 FROM {table}.warm_fleet f
+          JOIN {table}.pool p USING (singleton, lineage, binding)
+          WHERE p.singleton
+            AND uuid_send(p.lineage) = decode('{cfg.history}', 'hex')
+            AND f.wire_history = decode('{cfg.wireHistory}', 'hex')
+            AND f.scope = decode('{cfg.scope}', 'hex')
+            AND f.epoch = {scaler.epoch} AND f.elected) THEN
+        RAISE EXCEPTION 'missing, changed or superseded warm fleet';
+      END IF;
+      SELECT w.instance INTO STRICT w_instance FROM {table}.warm_workers w
+        WHERE w.claimant = {claimant} FOR UPDATE;
+      IF {if neverAdmitted then "true" else "false"} THEN
+        IF w_instance IS NOT NULL THEN
+          RAISE EXCEPTION 'cannot apply --never-admitted: claimant has an admitted worker instance';
+        END IF;
+        IF to_regclass('{table}.warm_worker_admissions') IS NOT NULL THEN
+          EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.warm_worker_admissions WHERE claimant = %s)',
+            '{table}', {claimant}) INTO prior_adm;
+          IF prior_adm THEN
+            RAISE EXCEPTION 'cannot apply --never-admitted: claimant was previously admitted';
+          END IF;
+        END IF;
+        IF EXISTS (SELECT 1 FROM hydra_executor_directory.roles
+            WHERE claimant = {claimant} AND journal = ''::bytea) THEN
+          RAISE EXCEPTION 'cannot apply --never-admitted: claimant already has an executor directory history';
+        END IF;
+        IF EXISTS (SELECT 1 FROM {table}.launches l
+            JOIN {table}.recoverable_grants g USING (request_id, generation, assignment)
+            WHERE g.claimant = {claimant} AND l.state IN ('claimed', 'retired-claimed')) THEN
+          RAISE EXCEPTION 'cannot apply --never-admitted: claimant has prior claimed launches';
+        END IF;
+      END IF;
+      IF EXISTS (SELECT 1 FROM {table}.prejoin_recoveries
+          WHERE claimant = {claimant}
+            AND (mode <> convert_from(decode('{modeHex}', 'hex'), 'UTF8')
+              OR evidence <> decode('{evHex}', 'hex'))) THEN
+        RAISE EXCEPTION 'conflicting prejoin recovery evidence';
+      END IF;
+      SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'request', pr.request_id::text,
+        'generation', pr.generation::text,
+        'operation', pr.operation::text,
+        'claimant', pr.claimant::text,
+        'mode', pr.mode) ORDER BY pr.request_id, pr.generation, pr.operation), '[]'::jsonb)
+      INTO reconciled_acc
+      FROM {table}.prejoin_recoveries pr
+      WHERE pr.claimant = {claimant};
       FOR rec IN
         SELECT g.request_id, g.generation, g.operation, g.assignment
         FROM {table}.slot_grants s
@@ -785,13 +854,20 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
           'assignment', rec.assignment::text,
           'state', 'retired-unused'));
       END LOOP;
-      IF NOT found_any AND {if demand.charged then "true" else "false"} THEN
+      SELECT EXISTS (SELECT 1 FROM {table}.slot_grants s
+        JOIN {table}.recoverable_grants g USING (request_id, generation, operation)
+        WHERE s.held AND g.claimant = {claimant}) INTO any_held;
+      IF NOT found_any AND any_held THEN
         RAISE EXCEPTION 'claimant slot is charged without matching pending held launches; refusing blind release';
       END IF;
-      PERFORM set_config('hydra.prejoin_retired', retired_acc::text, true);
+      PERFORM set_config('hydra.prejoin_retired',
+        jsonb_build_object('retired', retired_acc, 'reconciled', reconciled_acc)::text, true);
     END $prejoin_atomic$;
     SELECT current_setting('hydra.prejoin_retired')" false
-  let retired ← IO.ofExcept (Json.parse retiredJson >>= (·.getArr?))
+  let retiredObj ← IO.ofExcept (Json.parse retiredJson)
+  let retired ← IO.ofExcept (retiredObj.getObjValAs? (Array Json) "retired")
+  let reconciled ← IO.ofExcept (retiredObj.getObjValAs? (Array Json) "reconciled")
+  let replayed := retired.isEmpty && !reconciled.isEmpty
   let postDemand ← scaler.ledger.observe claimant
   let closedIdle ← try
     if !neverAdmitted && !postDemand.charged && postDemand.admitted.isSome && cfg.allowDrain then
@@ -819,7 +895,7 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
         ("fallbackAdmitted", optWorkerJson fbDemand.admitted),
         ("fallbackReachable", toJson fbReachable),
         ("fallbackReady", toJson fbReady),
-        ("replanAction", Json.str (if retired.isEmpty then "none" else "replan-quiesced-managed-warm-group"))
+        ("replanAction", Json.str (if retired.isEmpty && reconciled.isEmpty then "none" else "replan-quiesced-managed-warm-group"))
       ]
     | _, _ => pure []
   return Json.mkObj ([
@@ -834,6 +910,8 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
     ("evidence", Json.str evidence),
     ("closedIdleGate", toJson closedIdle),
     ("heldAfter", toJson postDemand.charged),
+    ("replayed", toJson replayed),
+    ("reconciled", Json.arr reconciled),
     ("retired", Json.arr retired)
   ] ++ fallbackInfo)
 

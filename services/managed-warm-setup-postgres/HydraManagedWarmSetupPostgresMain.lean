@@ -282,6 +282,76 @@ private def recordInstallationReceipt (tx : Tx) (kind : String) (raw receipt : J
   unless (← tx sql false) == "recorded" do
     throw (IO.userError s!"conflicting installation receipt for {kind} intent")
 
+private def readOnlyTx (role : String) (tx : Tx) : Tx := fun sql ro => do
+  unless ro do throw (IO.userError s!"unexpected write to {role} during receipt recovery")
+  tx sql true
+
+private def inspectReadOnly (role : String) (tx : Tx) : IO (String × String × Bool) := do
+  let result ← tx "SELECT json_build_object(
+    'db', current_database(),
+    'sysId', (SELECT system_identifier::text FROM pg_control_system()),
+    'present', EXISTS (SELECT FROM pg_namespace WHERE starts_with(nspname,'hydra_')))" true
+  let obj ← IO.ofExcept (Json.parse result)
+  let db ← IO.ofExcept (obj.getObjValAs? String "db")
+  let sysId ← IO.ofExcept (obj.getObjValAs? String "sysId")
+  let present ← IO.ofExcept (obj.getObjValAs? Bool "present")
+  unless present do
+    throw (IO.userError s!"{role} database {toJson db} is missing Hydra schemas")
+  return (db, sysId, present)
+
+private def sameTarget (a b : ServiceTarget) : Bool :=
+  a.service == b.service && a.serviceFile == b.serviceFile
+
+private def verifyRecoveredReceipt (psql : System.FilePath) (c : Setup) (savedReceipt : String) : IO Unit := do
+  let receiptJson ← IO.ofExcept (Json.parse savedReceipt)
+  let grouped := (receiptJson.getObjValAs? Bool "groupedManaged").toOption == some true
+  let srcTx := readOnlyTx "source" (c.source.connection psql).transaction
+  let ledTx := readOnlyTx "ledger" (c.ledger.connection psql).transaction
+  let manTx := readOnlyTx "managed" (c.managed.connection psql).transaction
+  let (srcDb, srcSys, _) ← inspectReadOnly "source" srcTx
+  let (ledDb, ledSys, _) ← inspectReadOnly "ledger" ledTx
+  let (manDb, manSys, _) ← inspectReadOnly "managed" manTx
+  unless [(srcSys, srcDb), (ledSys, ledDb), (manSys, manDb)].allDistinct do
+    throw (IO.userError "source, ledger, and managed must refer to three distinct databases")
+  let queueJson ← IO.ofExcept (receiptJson.getObjVal? "managedWarmQueue")
+  let evalJson ← IO.ofExcept (queueJson.getObjVal? "evaluator")
+  let destJson ← IO.ofExcept (queueJson.getObjVal? "destination")
+  let evalJson := if grouped then evalJson
+    else (evalJson.setObjVal! "registry" (toJson c.source)).setObjVal! "ledger" (toJson c.ledger)
+  let destJson := if grouped then destJson
+    else (destJson.setObjVal! "registry" (toJson c.managed)).setObjVal! "ledger" (toJson c.managed)
+  let normalizedQueue := (queueJson.setObjVal! "evaluator" evalJson).setObjVal! "destination" destJson
+  let scheduledCfg : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config ←
+    IO.ofExcept (Lean.fromJson? normalizedQueue)
+  unless sameTarget scheduledCfg.evaluator.registry c.source &&
+      sameTarget scheduledCfg.evaluator.ledger c.ledger &&
+      sameTarget scheduledCfg.destination.registry c.managed &&
+      sameTarget scheduledCfg.destination.ledger c.managed do
+    throw (IO.userError "recovered receipt database targets conflict with supplied config")
+  let authority ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
+  let eHist ← scheduledCfg.evaluator.open psql #[(toJson (c.project, c.jobset)).compress] .ordinary
+  let dHist ← scheduledCfg.destination.open psql #[] .managedWarm
+  let eLed : NamedEvaluationMaterialization.Postgres.ManagedWarm.Ledger :=
+    ⟨readOnlyTx "source" (fun sql _ => eHist.source sql), readOnlyTx "ledger" (fun sql _ => eHist.ledger sql), eHist.config⟩
+  let dLed : NamedEvaluationMaterialization.Postgres.ManagedWarm.Ledger :=
+    ⟨readOnlyTx "managed" (fun sql _ => dHist.source sql), readOnlyTx "managed" (fun sql _ => dHist.ledger sql), dHist.config⟩
+  (PostgresAdmission.Identity.scope eLed.source eLed.writer eLed.config .ordinary).binding.verify
+  (PostgresAdmission.Identity.scope dLed.source dLed.writer dLed.config .managedWarm).binding.verify
+  if grouped then
+    let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
+      ⟨eLed, dLed, ⟨scheduledCfg.wireHistory, scheduledCfg.scope⟩, scheduledCfg.rule⟩
+    NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
+  else
+    let #[placement] := scheduledCfg.rule.placements
+      | throw (IO.userError "expected one placement in non-grouped recovered receipt")
+    let route : Hydra.Agent.NamedAuthority.Route :=
+      ⟨scheduledCfg.wireHistory, scheduledCfg.scope, placement.claimant⟩
+    unless scheduledCfg.rule.authority == authority.val do
+      throw (IO.userError "recovered receipt authority conflicts with supplied config")
+    let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.Link :=
+      ⟨eLed, dLed, route, scheduledCfg.rule⟩
+    NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyTransfer link
+
 private def recoverReceipt (psql path : System.FilePath) (kind : String) : IO Unit := do
   let raw ← Hydra.Cli.parseJsonFile path
   let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
@@ -308,6 +378,7 @@ private def recoverReceipt (psql path : System.FilePath) (kind : String) : IO Un
   unless kindMatch && intentMatch do
     throw (IO.userError s!"installation receipt mismatch for {kind} intent")
   let savedReceipt ← IO.ofExcept (row.getObjValAs? String "receipt")
+  verifyRecoveredReceipt psql c savedReceipt
   IO.println savedReceipt
 
 private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json) := do

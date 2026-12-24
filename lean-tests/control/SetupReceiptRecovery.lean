@@ -128,6 +128,15 @@ def main (args : List String) : IO Unit := do
   IO.FS.writeFile badAPath (cfgA.setObjVal! "port" (toJson (50071 : Nat))).compress
   let badA ← runSetup setupBin psql #["--recover-receipt", badAPath.toString]
   check (badA.exitCode != 0) "expected altered config to fail --recover-receipt"
+  -- Redirected source or ledger pointing at a foreign/empty DB must refuse.
+  let redirSrcPath := System.FilePath.mk dir / "setup-a-redir-src.json"
+  IO.FS.writeFile redirSrcPath (cfgA.setObjVal! "source" (mkSvc "sr_part_src" services)).compress
+  let redirSrc ← runSetup setupBin psql #["--recover-receipt", redirSrcPath.toString]
+  check (redirSrc.exitCode != 0) "expected redirected source DB to fail --recover-receipt"
+  let redirLedPath := System.FilePath.mk dir / "setup-a-redir-led.json"
+  IO.FS.writeFile redirLedPath (cfgA.setObjVal! "ledger" (mkSvc "sr_part_led" services)).compress
+  let redirLed ← runSetup setupBin psql #["--recover-receipt", redirLedPath.toString]
+  check (redirLed.exitCode != 0) "expected redirected ledger DB to fail --recover-receipt"
   -- 4. Attach lane B onto existing managed DB and test --recover-attach-receipt.
   let existingManaged := Json.mkObj [
     ("evaluationOrigin", ← IO.ofExcept (destA.getObjVal? "evaluationOrigin")),

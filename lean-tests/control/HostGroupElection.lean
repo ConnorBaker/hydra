@@ -239,6 +239,14 @@ def main (args : List String) : IO Unit := do
         -- Held slot refuses targeted drain with [known_refusal].
         rejectContaining (drainGroupMember psql cfgRoutine 19) "[known_refusal]"
           "drainGroupMember must refuse held slot"
+        -- Mismatched expectedWorker refuses targeted drain with [known_refusal] (on unheld claimant 22 after setup below,
+        -- and first check a fresh drain with expectedWorker mismatch).
+        let wrongActor ← IO.ofExcept (WorkerInstance.parse "worker-19-wrong")
+        let cfgWrong19 : GroupHostConfig := { cfgRoutine with
+          members := cfgRoutine.members.map fun m =>
+            if m.claimant == 19 then { m with expectedWorker := some wrongActor } else m }
+        rejectContaining (drainGroupMember psql cfgWrong19 19) "[known_refusal]"
+          "drainGroupMember must refuse mismatched expectedWorker"
         -- recoverPrejoinHost --never-admitted MUST refuse previously admitted closed peer 20.
         rejectContaining (recoverPrejoinHost psql cfgRoutine 20 "never-admitted" "never-admitted" true none)
           "executor directory history"
@@ -280,8 +288,44 @@ def main (args : List String) : IO Unit := do
         let retired22 ← IO.ofExcept (rec22.getObjValAs? (Array Json) "retired")
         check ((rec22.getObjValAs? String "outcomeClass").toOption == some "recovered_prejoin" &&
                (rec22.getObjValAs? Bool "heldAfter").toOption == some false &&
+               (rec22.getObjValAs? Bool "replayed").toOption == some false &&
                retired22.size == 2)
           s!"expected both grants on 22 retired atomically: {rec22.compress}"
+        -- Lost-reply replay with identical evidence reconciles saved prejoin_recoveries rows.
+        let rec22Replay ← recoverPrejoinHost psql cfgRoutine 22 "never-admitted" "never-admitted" true none
+        let reconciled22 ← IO.ofExcept (rec22Replay.getObjValAs? (Array Json) "reconciled")
+        check ((rec22Replay.getObjValAs? Bool "replayed").toOption == some true &&
+               reconciled22.size == 2)
+          s!"expected replay of 22 to reconcile 2 saved rows: {rec22Replay.compress}"
+        -- Conflicting evidence on replay MUST refuse.
+        rejectContaining
+          (recoverPrejoinHost psql cfgRoutine 22 "host-termination"
+            "host-terminated:ec2:i-0022:claimant-22:conflict" false none)
+          "conflicting prejoin recovery evidence"
+          "recoverPrejoinHost must refuse conflicting replay evidence"
+        -- Prior unadvertised admission (--no-advertise) followed by drain MUST refuse --never-admitted!
+        let actor22 ← IO.ofExcept (WorkerInstance.parse "worker-22-boot-1")
+        serve (mkRouteServer fleet 22 actor22) fun port22 => do
+          let cfg22 : GroupHostConfig := { cfgRoutine with
+            allowReopen := true
+            members := cfgRoutine.members.push { claimant := 22, host := "127.0.0.1", port := port22.toNat, drainRequested := false } }
+          let r22Unadv ← registerGroupMember psql cfg22 22 actor22 false
+          check ((r22Unadv.getObjValAs? String "outcomeClass").toOption == some "unadvertised_open_gate")
+            s!"expected unadvertised_open_gate for 22, got {r22Unadv.compress}"
+          -- Check mismatched expectedWorker refuses drain on unheld slot 22 without closing it.
+          let wrong22 ← IO.ofExcept (WorkerInstance.parse "worker-22-wrong")
+          let cfg22Wrong : GroupHostConfig := { cfg22 with
+            members := cfg22.members.map fun m =>
+              if m.claimant == 22 then { m with expectedWorker := some wrong22 } else m }
+          rejectContaining (drainGroupMember psql cfg22Wrong 22) "[known_refusal]"
+            "drainGroupMember must refuse unheld slot with mismatched expectedWorker"
+          let d22 ← drainGroupMember psql cfg22 22
+          check ((d22.getObjValAs? Bool "closed").toOption == some true)
+            s!"expected drain of unadvertised 22 to succeed: {d22.compress}"
+          rejectContaining
+            (recoverPrejoinHost psql cfg22 22 "never-admitted" "never-admitted" true none)
+            "previously admitted"
+            "recoverPrejoinHost --never-admitted must reject claimant previously admitted via --no-advertise"
         let _ := dPin
     IO.println "HostGroupElection: H14 offline-peer timing control, outcome classification, single-snapshot demand, and atomic recoverPrejoinHost verified"
   finally

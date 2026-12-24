@@ -365,6 +365,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
     #[.realization firstRealization lastRealization claimants] .managedWarm
   let authA ← JournalAuthority.fresh
   let authB ← JournalAuthority.fresh
+  let authC ← IO.ofExcept (JournalAuthority.parse ("hydra-journal-v1:" ++ String.ofList (List.replicate 64 'c')))
   let evalPlacement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩
   let mkRule (auth : JournalAuthority.Id) (_jobset : String) : Rule := {
     authority := auth.val, profile := "source", name := ["ci", "job"], output := "out"
@@ -401,6 +402,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
   let pagesB : PageMap ← IO.mkRef []
   let protA := mkProtected evalPlacement.claimant authA pagesA
   let protB := mkProtected evalPlacement.claimant authB pagesB
+  let protC := mkProtected evalPlacement.claimant authC (← IO.mkRef [])
   let evTerm ← IO.ofExcept (TerminationEvidence.parse "host-terminated:ec2:i-0deadbeef01:eval-predecessor:proof-01")
   let evConflict ← IO.ofExcept (TerminationEvidence.parse "host-terminated:ec2:i-0deadbeef02:eval-predecessor:proof-02")
   let execDecode := IetsInventoryProfile.executionDecoder
@@ -447,11 +449,14 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
   check (tk1.frontier == 0 && tk1.seededCursor && tk1.reserved && tk1.releasedPredecessor)
     s!"unexpected fresh takeover result: frontier={tk1.frontier} seeded={tk1.seededCursor} reserved={tk1.reserved} rel={tk1.releasedPredecessor}"
   let tk1Replay ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
-    execDecode (fun _ => pure false) tok1 (.termination evTerm)
+    execDecode (fun _ => pure false) tok1 (.termination evTerm) (some NamedPlacement.encodeOffer)
   check (!tk1Replay.seededCursor && !tk1Replay.reserved && !tk1Replay.releasedPredecessor)
     "fresh takeover replay was not idempotent"
+  reject (Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protC
+    execDecode (fun _ => pure false) tok1 (.termination evTerm) (some NamedPlacement.encodeOffer))
+    "fresh takeover replay accepted changed replacement authority"
   reject (Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
-    execDecode (fun _ => pure false) tok1 (.termination evConflict))
+    execDecode (fun _ => pure false) tok1 (.termination evConflict) (some NamedPlacement.encodeOffer))
     "fresh takeover accepted conflicting evidence"
   -- Replacement B completes prefix + job and seals.
   let some d1 ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok1
@@ -505,6 +510,28 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
   let .registered childKey3 ← dReg.ensure childItem3
     | throw (IO.userError "failed to register selected-3 child in managed")
   discard <| PostgresAdmission.Enrollment.retainRegistered mTx dCfg ruleA childItem3 childKey3
+  -- Selected-prefix takeover MUST refuse BEFORE any mutation (H12 local wave 2 review).
+  let childCountBefore3 ← mTx "SELECT count(*) FROM hydra_realization_registration.bindings" true
+  let snapBefore3 ← eTxA "SELECT concat(
+    (SELECT state || ':' || winning_operation::text FROM hydra_resource_reserved.recoverable_requests WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT held::text FROM hydra_resource_reserved.slot_grants WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT frontier::text || ':' || COALESCE(pending::text, 'none') FROM hydra_resource_reserved.report_cursor WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT count(*)::text FROM hydra_resource_reserved.report_rows WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT count(*)::text FROM hydra_resource_reserved.report_successors WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT count(*)::text FROM hydra_resource_reserved.predecessor_retirements WHERE request_id = 3 AND generation = 0))" true
+  reject (Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
+    execDecode (fun _ => pure false) tok3 (.termination evTerm) (some NamedPlacement.encodeOffer))
+    "selected-3 takeover must refuse selected prefix before mutation"
+  let childCountAfter3 ← mTx "SELECT count(*) FROM hydra_realization_registration.bindings" true
+  let snapAfter3 ← eTxA "SELECT concat(
+    (SELECT state || ':' || winning_operation::text FROM hydra_resource_reserved.recoverable_requests WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT held::text FROM hydra_resource_reserved.slot_grants WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT frontier::text || ':' || COALESCE(pending::text, 'none') FROM hydra_resource_reserved.report_cursor WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT count(*)::text FROM hydra_resource_reserved.report_rows WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT count(*)::text FROM hydra_resource_reserved.report_successors WHERE request_id = 3 AND generation = 0), '|',
+    (SELECT count(*)::text FROM hydra_resource_reserved.predecessor_retirements WHERE request_id = 3 AND generation = 0))" true
+  check (snapBefore3 == snapAfter3 && childCountBefore3 == childCountAfter3)
+    s!"refused selected-3 takeover mutated state: before={snapBefore3} children={childCountBefore3} after={snapAfter3} children={childCountAfter3}"
   -- Open/unsealed A refuses .journalQuiescent disposal.
   reject (Successor.Settlement.disposeAbandonedPredecessor linkA scopeA evalPlacement (some protA)
     execDecode (fun _ => pure false) tok3 .journalQuiescent)
@@ -559,6 +586,11 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
     let lateRes ← readScheduledRunAttempt #[routeA] 4096 gwQueue none accounts recovery none gwReceipt3
     check (lateRes.val.evaluation.status == .failed && lateRes.val.builds.size == 1)
       s!"delayed-seal abandoned read mismatch: {repr lateRes.val.evaluation.status} builds={lateRes.val.builds.size}"
+    -- Injected disposition read failure MUST fail closed (propagate error, never mask late seal as succeeded).
+    let gwQueueFail : NamedQueue.Gateway := { gwQueue with
+      abandonedEvaluation := fun _ => throw (IO.userError "injected disposition read failure") }
+    reject (readScheduledRunAttempt #[routeA] 4096 gwQueueFail none accounts recovery none gwReceipt3)
+      "injected abandonedEvaluation failure must fail closed rather than masking late seal"
   -- Reconcile.visitGroup revisit must be safe even with unreachable A.
   let unreachableA : RemoteEvaluationWork.Protected Unit authA := mkProtected evalPlacement.claimant authA (← IO.mkRef [])
   check (← Reconcile.visitGroup linkA render scopeA tok3 evalPlacement unreachableA execDecode (fun _ => pure false))
@@ -580,6 +612,30 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
   let (unfA, heldA, unpA) ← auditCounts eTxA
   check (unfA == "0" && heldA == "0" && unpA == "0")
     s!"lane A grant-release-audit expected (0,0,0), got ({unfA},{heldA},{unpA})"
+  -- Simultaneous 4/4 saturation on lane A (requests 7, 8, 9, 10 all held at once).
+  let mut simA : Array (ByteArray × Nat) := #[]
+  for reqId in [7, 8, 9, 10] do
+    let (tok, _, _) ← seedEval linkA eTxA scopeA authA s!"sim-a-{reqId}" reqId.toUInt64
+    simA := simA.push (tok, reqId)
+  let (unfASim, heldASim, unpASim) ← auditCounts eTxA
+  check (unfASim == "4" && heldASim == "4" && unpASim == "0")
+    s!"lane A simultaneous saturation expected (4,4,0), got ({unfASim},{heldASim},{unpASim})"
+  for (tok, reqId) in simA do
+    let tk ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
+      execDecode (fun _ => pure false) tok (.termination evTerm) (some NamedPlacement.encodeOffer)
+    check (tk.reserved && tk.releasedPredecessor) s!"simultaneous A->B takeover failed for {reqId}"
+    let some d ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok
+      | throw (IO.userError s!"missing successor for sim-a-{reqId}")
+    let wB ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d.receipt.successor.request.descriptor)
+    setPage pagesB ⟨wB.attempt, wB.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
+    check (← Successor.selectGroup linkA render protB d) s!"selectGroup failed for sim-a-{reqId}"
+    discard <| Successor.Selection.repairGroup linkA render d.intent authB evalPlacement.claimant
+    let .settled _ _ _ true ← Successor.Settlement.settleSuccessorGroup linkA render scopeA evalPlacement
+      (original := authA) protB execDecode (fun _ => pure true) tok
+      | throw (IO.userError s!"settle failed for sim-a-{reqId}")
+  let (unfA2, heldA2, unpA2) ← auditCounts eTxA
+  check (unfA2 == "0" && heldA2 == "0" && unpA2 == "0")
+    s!"lane A post-simultaneous audit expected (0,0,0), got ({unfA2},{heldA2},{unpA2})"
   -- Reverse B -> A (5 forced requests on 4-unit lane B, using disjoint range 101..105).
   for reqId in [101, 102, 103, 104, 105] do
     let (tok, _, _) ← seedEval linkB eTxB scopeB authB s!"sat-b-{reqId}" reqId.toUInt64
@@ -595,6 +651,27 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
     let .settled _ _ _ true ← Successor.Settlement.settleSuccessorGroup linkB render scopeB evalPlacement
       (original := authB) protA execDecode (fun _ => pure true) tok
       | throw (IO.userError s!"reverse settle failed for sat-b-{reqId}")
+  -- Simultaneous 4/4 saturation on lane B (requests 106, 107, 108, 109 all held at once).
+  let mut simB : Array (ByteArray × Nat) := #[]
+  for reqId in [106, 107, 108, 109] do
+    let (tok, _, _) ← seedEval linkB eTxB scopeB authB s!"sim-b-{reqId}" reqId.toUInt64
+    simB := simB.push (tok, reqId)
+  let (unfBSim, heldBSim, unpBSim) ← auditCounts eTxB
+  check (unfBSim == "4" && heldBSim == "4" && unpBSim == "0")
+    s!"lane B simultaneous saturation expected (4,4,0), got ({unfBSim},{heldBSim},{unpBSim})"
+  for (tok, reqId) in simB do
+    let tk ← Successor.Settlement.fenceAndRouteSuccessor linkB scopeB evalPlacement (some protB) protA
+      execDecode (fun _ => pure false) tok (.termination evTerm) (some NamedPlacement.encodeOffer)
+    check (tk.reserved && tk.releasedPredecessor) s!"simultaneous B->A takeover failed for {reqId}"
+    let some d ← Successor.discoverWith linkB scopeB evalPlacement authB authA tok
+      | throw (IO.userError s!"missing reverse successor for sim-b-{reqId}")
+    let wA ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret d.receipt.successor.request.descriptor)
+    setPage pagesA ⟨wA.attempt, wA.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
+    check (← Successor.selectGroup linkB render protA d) s!"reverse selectGroup failed for sim-b-{reqId}"
+    discard <| Successor.Selection.repairGroup linkB render d.intent authA evalPlacement.claimant
+    let .settled _ _ _ true ← Successor.Settlement.settleSuccessorGroup linkB render scopeB evalPlacement
+      (original := authB) protA execDecode (fun _ => pure true) tok
+      | throw (IO.userError s!"reverse settle failed for sim-b-{reqId}")
   let (unfB, heldB, unpB) ← auditCounts eTxB
   check (unfB == "0" && heldB == "0" && unpB == "0")
     s!"lane B grant-release-audit expected (0,0,0), got ({unfB},{heldB},{unpB})"
