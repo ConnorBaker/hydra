@@ -610,7 +610,8 @@ private def openLocal (jobsets : Array Jobset) (runtime : Runtime)
     service.history, service.run, service.historyPage,
     (do return { mode := .local, topology := runtime.topology,
                  machines := ← runtime.machines, jobsets := ← service.list }),
-    service.steps, service.jobPage, logReader.map service.log, service.catalog, none⟩
+    service.steps, service.jobPage, logReader.map service.log, service.catalog, none,
+    fun _ _ _ _ => pure none⟩
 
 /-- Open a process-local service with caller-supplied evaluation and realization.
 Accepted triggers share the active invocation while it is running. The next

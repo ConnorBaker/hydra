@@ -418,9 +418,29 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
       | none => restoreGroup link render g
       | some mk => restoreGroupHistorical link render mk g
     if pending then repair; return true
+    -- Never re-contact an offline/dead evaluator when an assignment-0 evaluation
+    -- is already terminally cancelled/failed/succeeded or recorded in abandoned_evaluations.
+    let isTerminalOrAbandoned : IO Bool := do
+      let eCfg := link.evaluator.config
+      let view ← ResourceReservedPostgres.Decision.read link.tx eCfg.pin eCfg.pool eCfg.limits g.call
+      let isTerminal := match view.entry with
+        | .terminal 0 .cancelled | .terminal 0 .failed | .terminal 0 .succeeded => true
+        | _ => false
+      if isTerminal then return true
+      let table := ResourceReservedPostgres.table
+      let hasAbandoned ← link.tx s!"SELECT to_regclass('{table}.abandoned_evaluations') IS NOT NULL" true
+      if hasAbandoned == "t" then
+        let abandoned ← link.tx s!"SELECT EXISTS (
+          SELECT 1 FROM {table}.abandoned_evaluations
+          WHERE {PostgresSql.parentKey g.call.key} AND operation = {g.call.operation})" true
+        return abandoned == "t"
+      return false
     if (← IO.ofExcept (ManagedWarm.resume link work snapshot)) != snapshot.position.next then
-      if ← alreadyDelivered link render g work snapshot mkRender then held else repair
+      if ← alreadyDelivered link render g work snapshot mkRender then
+        unless ← isTerminalOrAbandoned do held
+      else repair
       return true
+    if ← isTerminalOrAbandoned then return true
   let some g ← admitAndObserve link trigger route held | return false
   ManagedWarm.deliverGroup link render g route
 

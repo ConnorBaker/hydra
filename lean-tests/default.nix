@@ -348,6 +348,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     # Recovery and large-diagnostic reads have independent 90s and 120s deadlines.
     if [[ "''${file#*-}" == EvaluatorReportChunks.lean || "''${file#*-}" == EvaluatorOpenSource.lean ]]; then duration=300s; fi
     if [[ "''${file#*-}" == PostgresEvaluationRanges.lean ]]; then duration=300s; fi
+    # Multi-process Nix/PostgreSQL fixtures can exceed 60s under remote builder load.
+    if [[ "''${file#*-}" == SharedRealization.lean || "''${file#*-}" == EvaluatorOutageProgress.lean || "''${file#*-}" == SetupReceiptRecovery.lean || "''${file#*-}" == HostGroupElection.lean ]]; then duration=180s; fi
     # Stock Nix collection can scan the outer process table in some builders.
     if [[ "''${file#*-}" == ManagedNixHandover.lean || "''${file#*-}" == StoreRetention.lean ]]; then duration=120s; fi
     ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
@@ -763,6 +765,26 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
         "$exp_db" "$PGHOST" "$PGPORT" "$exp_db" "$PGUSER" >> "$TMPDIR/expansion-services.conf"
     done
     check_lean --run ${./control/GroupExpansion.lean} "$pg_bin/psql" "$TMPDIR/expansion-services.conf" "$TMPDIR/expansion"
+    for sr_db in sr_src_a sr_led_a sr_man sr_src_b sr_led_b sr_part_src sr_part_led sr_part_man; do
+      "$pg_bin/createdb" "$sr_db"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\n' \
+        "$sr_db" "$PGHOST" "$PGPORT" "$sr_db" "$PGUSER" >> "$TMPDIR/setup-receipt-services.conf"
+    done
+    check_lean --run ${./control/SetupReceiptRecovery.lean} \
+      ${leanLibrary}/bin/hydra-managed-warm-setup-postgres "$pg_bin/psql" \
+      "$TMPDIR/setup-receipt-services.conf" "$TMPDIR/setup-receipt"
+    "$pg_bin/createdb" hg_managed
+    printf '[hg_managed]\nhost=%s\nport=%s\ndbname=hg_managed\nuser=%s\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/host-group-services.conf"
+    check_lean --run ${./control/HostGroupElection.lean} \
+      "$pg_bin/psql" "$TMPDIR/host-group-services.conf" "$TMPDIR/host-group"
+    for out_db in outage_managed outage_eval_a outage_eval_b; do
+      "$pg_bin/createdb" "$out_db"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\n' \
+        "$out_db" "$PGHOST" "$PGPORT" "$out_db" "$PGUSER" >> "$TMPDIR/outage-services.conf"
+    done
+    check_lean --run ${./gateways/EvaluatorOutageProgress.lean} postgres \
+      "$pg_bin/psql" "$TMPDIR/outage-services.conf" "$TMPDIR/outage"
     "$pg_bin/createdb" managed_warm_entry
     PGDATABASE=managed_warm_entry HYDRA_WARM_ENTRY_DIR="$TMPDIR/warm-entry" PATH=${pkgs.gzip}/bin \
       check_lean --run ${./gateways/ManagedWarmEntry.lean} "$pg_bin/psql" ${pkgs.lib.getExe packagedWorker} \

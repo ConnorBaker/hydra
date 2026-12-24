@@ -244,5 +244,11 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
     throw (IO.userError "grouped successor settlement requires the reconciler settlement entrypoint")
   | .retirePredecessor .. =>
     throw (IO.userError "grouped predecessor retirement requires the reconciler settlement entrypoint")
+  | .installRetirement =>
+    throw (IO.userError "predecessor retirement installation requires the reconciler settlement entrypoint")
+  | .disposeAbandoned .. =>
+    throw (IO.userError "abandoned evaluation disposal requires the reconciler settlement entrypoint")
+  | .takeoverGroup .. =>
+    throw (IO.userError "grouped evaluation takeover requires the reconciler settlement entrypoint")
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconciler

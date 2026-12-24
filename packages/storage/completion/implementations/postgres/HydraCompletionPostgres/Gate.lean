@@ -298,6 +298,33 @@ public def stageCandidate (connection : Connection) (ready : Ready) (verifyWrite
        AND {stateSQL request} = 'activated' AND activated_cutoff = {cut})", "COMMIT"]
   return output == "t"
 
+/-- Stage the candidate gate during non-cooperative fenced promotion after an
+external supervisor confirms the former writer is fenced and standby WAL replay
+was verified complete (`replay_lsn = receive_lsn`). Accepts either a replayed
+cooperative close marker or the still-open expected incarnation, recording the
+independent fence confirmation immutably. Admission stays closed until release. -/
+public def stageFencedCandidate (connection : Connection) (ready : Ready)
+    (fenceEvidence : String) (verifyWriter : String) : IO Bool := do
+  let request := ready.request
+  let scope := textLiteral request.scope
+  let operation := fingerprint request
+  let evLit := textLiteral fenceEvidence
+  let cut := s!"('0/0'::pg_lsn + {ready.fence.watermark.offset}::numeric)"
+  let output ← connection.batch #[beginTxn, verifyWriter,
+    "ALTER TABLE hydra_authority_gate.routes ADD COLUMN IF NOT EXISTS activated_cutoff pg_lsn",
+    "ALTER TABLE hydra_authority_gate.routes ADD COLUMN IF NOT EXISTS fence_evidence text",
+    s!"UPDATE hydra_authority_gate.routes SET writer = {textLiteral request.candidate.writer},
+        epoch = {request.candidate.epoch}, accepting = false,
+        fenced_by = NULL, cutoff = NULL, activated_by = {operation},
+        activated_cutoff = {cut}, fence_evidence = {evLit}
+       WHERE scope = {scope} AND (fence_evidence IS NULL OR fence_evidence = {evLit}) AND (
+         ({routePredicate request.expected} AND fenced_by = {operation} AND cutoff = {cut})
+         OR ({routePredicate request.expected} AND fenced_by IS NULL AND accepting))",
+    s!"SELECT EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE scope = {scope}
+       AND {stateSQL request} = 'activated' AND activated_cutoff = {cut}
+       AND fence_evidence = {evLit})", "COMMIT"]
+  return output == "t"
+
 /-- Allow application admission after the routing authority has committed
 this receipt. A delayed release cannot open an incarnation closed by a
 subsequent promotion. Only the promotion administrator calls this operation. -/

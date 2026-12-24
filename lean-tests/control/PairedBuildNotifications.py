@@ -345,7 +345,10 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                 else:
                     assert run_id == revision_number
                 if handoff:
-                    assert reply == {"accepted": True, "durable": True, "replayed": False, "runId": run_id}
+                    assert isinstance(reply.get("epoch"), str) and reply["epoch"], reply
+                    assert {k: v for k, v in reply.items() if k != "epoch"} == {
+                        "accepted": True, "durable": True, "replayed": False, "runId": run_id,
+                    }
                     if revision_number == 1:
                         original_reply = reply
                 invocations.append(run_id)

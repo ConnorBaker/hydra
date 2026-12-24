@@ -571,6 +571,61 @@
             leanRuntime = packages.${system}.hydra-lean-runtime;
             interface = packages.${system}.hydra-lean-jobset-interface;
           }
+          // {
+            lean-fleet-eval =
+              let
+                fleetHost = nixpkgs.lib.nixosSystem {
+                  inherit system;
+                  modules = [
+                    self.nixosModules.lean-fleet
+                    {
+                      boot.isContainer = true;
+                      system.stateVersion = "25.05";
+                      services.hydra-lean-fleet = {
+                        enable = true;
+                        pgServiceFileCredential = "/run/secrets/hydra-pg_service.conf";
+                        gateway = {
+                          enable = true;
+                          configFileCredential = "/run/secrets/hydra-gateway.json";
+                        };
+                        evaluator = {
+                          enable = true;
+                          configFileCredential = "/run/secrets/hydra-evaluator.json";
+                        };
+                        worker = {
+                          enable = true;
+                          configFileCredential = "/run/secrets/hydra-worker.json";
+                        };
+                        scheduler = {
+                          enable = true;
+                          configFileCredential = "/run/secrets/hydra-scheduler.json";
+                        };
+                        evaluationReconciler = {
+                          enable = true;
+                          configFileCredential = "/run/secrets/hydra-reconciler.json";
+                        };
+                        warmScaler = {
+                          enable = true;
+                          configFileCredential = "/run/secrets/hydra-scaler.json";
+                        };
+                        triggerRegistry = {
+                          enable = true;
+                          configFileCredential = "/run/secrets/hydra-trigger-registry.json";
+                        };
+                        buildIngress = {
+                          enable = true;
+                          configFileCredential = "/run/secrets/hydra-build-ingress.json";
+                        };
+                      };
+                    }
+                  ];
+                };
+              in
+              pkgs.runCommand "check-hydra-lean-fleet-eval" { } ''
+                test -n ${pkgs.lib.escapeShellArg fleetHost.config.system.build.toplevel.drvPath}
+                touch "$out"
+              '';
+          }
         )
       );
 

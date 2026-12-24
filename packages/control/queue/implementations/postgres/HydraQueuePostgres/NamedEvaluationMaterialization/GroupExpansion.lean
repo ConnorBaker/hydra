@@ -44,11 +44,21 @@ public structure LaneInput where
 
 /-- Top-level JSON configuration for `hydra-managed-warm-setup-postgres --expand-group`. -/
 public structure Config where
-  /-- New canonical destination realization resource limits (same resource names, non-decreasing maxima). -/
+  /-- New canonical destination realization resource limits (non-decreasing maxima;
+  exact resource names preserved unless `allowNewResourceNames = true`). -/
   realizationResourceLimits : Array ResourceReservation.Limit
   /-- All jobset lanes sharing this managed destination fleet. -/
   lanes : Array LaneInput
-  deriving FromJson
+  /-- Opt in to online addition of new canonical resource dimensions.
+  Defaults to `false`, refusing any change to the set of resource names. -/
+  allowNewResourceNames : Bool := false
+
+public instance : FromJson Config where
+  fromJson? json := do
+    let limits : Array ResourceReservation.Limit ← json.getObjValAs? _ "realizationResourceLimits"
+    let lanes : Array LaneInput ← json.getObjValAs? _ "lanes"
+    let allowNew : Bool := (json.getObjValAs? Bool "allowNewResourceNames").toOption.getD false
+    return { realizationResourceLimits := limits, lanes, allowNewResourceNames := allowNew }
 
 /-- Historical enrollment metadata preserved for realizations registered before a group expansion. -/
 public structure HistoricalPolicy where
@@ -78,30 +88,62 @@ private structure ParsedLane where
   oldCallerScope : String
   newCallerScope : String
 
-private def sortLimits (limits : Array ResourceReservation.Limit) :
+@[expose] public def sortLimits (limits : Array ResourceReservation.Limit) :
     Array ResourceReservation.Limit :=
   limits.qsort (fun a b => a.name < b.name)
 
-private def validateLimitsExpansion (oldRaw newRaw : Array ResourceReservation.Limit) :
+/-- Look up the charge associated with `name` in an association list of `(oldName, charge)`. -/
+@[expose] public def lookupOldCharge : List (String × Option Nat) → String → Option Nat
+  | [], _ => none
+  | (k, v) :: rest, name => if k == name then v else lookupOldCharge rest name
+
+/-- Pure charge-vector reindexing from `oldNames` order into `newNames` order,
+inserting `none` (`NULL::bigint`) for newly added dimensions while preserving
+every existing dimension's value verbatim. -/
+@[expose] public def reindexChargeVector (oldNames newNames : Array String)
+    (charges : Array (Option Nat)) : Array (Option Nat) :=
+  newNames.map (lookupOldCharge (oldNames.toList.zip charges.toList))
+
+/-- Validate destination resource-limit expansion.
+When `allowNewResourceNames = false` (the default), preserves the exact refusal
+message requiring identical canonical resource names. When `true`, allows
+strictly adding new canonical resource names while keeping all existing names
+with non-decreasing maxima. -/
+@[expose] public def validateLimitsExpansionWith (oldRaw newRaw : Array ResourceReservation.Limit)
+    (allowNewResourceNames : Bool := false) :
     Except String (Array ResourceReservation.Limit × Array ResourceReservation.Limit) := do
   let oldL := sortLimits oldRaw
   let newL := sortLimits newRaw
-  unless !oldL.isEmpty && oldL.size == newL.size &&
-      newL.allDistinctBy (·.name) &&
-      newL.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ ResourceReservedPostgres.maximum) do
-    throw "expanded realizationResourceLimits must preserve the exact resource names in canonical order"
-  for i in [:oldL.size] do
-    let some o := oldL[i]? | throw "missing old resource limit"
-    let some n := newL[i]? | throw "missing new resource limit"
-    unless o.name == n.name && o.maximum ≤ n.maximum do
-      throw s!"resource limit '{o.name}' cannot shrink or change name during group expansion"
-  return (oldL, newL)
+  if !allowNewResourceNames then
+    unless !oldL.isEmpty && oldL.size == newL.size &&
+        newL.allDistinctBy (·.name) &&
+        newL.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ ResourceReservedPostgres.maximum) do
+      throw "expanded realizationResourceLimits must preserve the exact resource names in canonical order"
+    for i in [:oldL.size] do
+      let some o := oldL[i]? | throw "missing old resource limit"
+      let some n := newL[i]? | throw "missing new resource limit"
+      unless o.name == n.name && o.maximum ≤ n.maximum do
+        throw s!"resource limit '{o.name}' cannot shrink or change name during group expansion"
+    return (oldL, newL)
+  else
+    unless !oldL.isEmpty && oldL.size ≤ newL.size &&
+        oldL.allDistinctBy (·.name) &&
+        newL.allDistinctBy (·.name) &&
+        newL.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ ResourceReservedPostgres.maximum) do
+      throw "expanded realizationResourceLimits must be distinct valid limits covering all existing resource names"
+    for o in oldL do
+      let some n := newL.find? (·.name == o.name)
+        | throw s!"resource limit '{o.name}' cannot be removed during group expansion"
+      unless o.maximum ≤ n.maximum do
+        throw s!"resource limit '{o.name}' cannot shrink during group expansion"
+    return (oldL, newL)
 
 private def limitsStrictlyIncreased (oldL newL : Array ResourceReservation.Limit) : Bool :=
-  (List.range oldL.size).any fun i =>
-    match oldL[i]?, newL[i]? with
-    | some o, some n => o.maximum < n.maximum
-    | _, _ => false
+  oldL.size < newL.size ||
+    oldL.any fun o =>
+      match newL.find? (·.name == o.name) with
+      | some n => o.maximum < n.maximum
+      | none => false
 
 private def validateRuleExpansion (oldRule newRule : NamedEvaluationMaterialization.Rule)
     (newLimits : Array ResourceReservation.Limit) (limitsExpanded : Bool)
@@ -184,7 +226,8 @@ private def prepareLanes (cfg : Config)
   let dest := firstQueue.destination
   let wireHistory := firstQueue.wireHistory
   let scope := firstQueue.scope
-  let (oldLimits, newLimits) ← validateLimitsExpansion dest.resourceLimits cfg.realizationResourceLimits
+  let (oldLimits, newLimits) ←
+    validateLimitsExpansionWith dest.resourceLimits cfg.realizationResourceLimits cfg.allowNewResourceNames
   let oldClaimants := firstQueue.rule.placements.map (·.claimant)
   let newClaimants := firstLane.rule.placements.map (·.claimant)
   unless (firstObj.get? "groupedManaged").any (· == .bool true) do
@@ -387,6 +430,19 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
       WHERE id = decode('{regId}', 'hex') AND revision = {regRev};
       IF NOT FOUND THEN RAISE EXCEPTION 'registration_cursor advanced concurrently; retry group expansion'; END IF;
     END $upd_reg$;"
+  let reindexSql := if oldLimits.size < newLimits.size then
+    let indices := newLimits.map fun l =>
+      match oldLimits.findIdx? (·.name == l.name) with
+      | some idx => toString (idx + 1)
+      | none => "0"
+    let mapSql := s!"ARRAY[{String.intercalate "," indices.toList}]::int[]"
+    s!"UPDATE {table}.slot_grants s
+      SET charges = ARRAY(
+        SELECT CASE WHEN src_idx = 0 THEN NULL::bigint ELSE s.charges[src_idx] END
+        FROM unnest({mapSql}) WITH ORDINALITY AS m(src_idx, ord)
+        ORDER BY m.ord
+      );\n"
+  else ""
   let poolUpdate := if needPoolUpdate then s!"
     DO $check_new$ BEGIN
       PERFORM 1 FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton)
@@ -401,7 +457,7 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
         RAISE EXCEPTION 'added claimant already has a held grant';
       END IF;
     END $check_new$;
-    INSERT INTO {table}.warm_workers (claimant) SELECT unnest({addRoster}) ON CONFLICT (claimant) DO NOTHING;
+    {reindexSql}INSERT INTO {table}.warm_workers (claimant) SELECT unnest({addRoster}) ON CONFLICT (claimant) DO NOTHING;
     UPDATE {table}.pool SET binding = decode('{newBindHex}', 'hex') WHERE singleton;
     UPDATE {table}.warm_fleet
       SET binding = decode('{newBindHex}', 'hex'), claimants = {newRoster}, epoch = epoch + 1, pulse = pulse + 1;" else ""

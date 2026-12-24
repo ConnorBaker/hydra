@@ -1036,7 +1036,7 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
       return true
     let poll := fun (use : IO Unit) => events.modify (·.push "poll") *> use
     mode.withGateway durable (pure #[]) (fun _ _ => pure none) wake poll fun gateway => do
-      let .registered 8 true ← gateway.trigger "fixture" "build" true (some " key ")
+      let .registered 8 true _ ← gateway.trigger "fixture" "build" true (some " key ")
         | throw (IO.userError "reconciliation mode changed registration replay")
     unless (← events.get) == expected do
       throw (IO.userError "gateway used the wrong reconciliation callbacks")
@@ -1087,7 +1087,7 @@ private def checkDurable : IO Unit := do
   let .unavailable ← dispatch drift (request true) | throw (IO.userError "accepted changed bytes")
   let .unavailable ← dispatch raceDrift (request true) | throw (IO.userError "replayed changed bytes")
   unless (← wakes.get).isEmpty do throw (IO.userError "inconsistent reply reached recovery")
-  let .observed (.registered 7 true) ← dispatch raced (request false)
+  let .observed (.registered 7 true _) ← dispatch raced (request false)
     | throw (IO.userError "lost racing registration")
   let #[receipt] ← wakes.get | throw (IO.userError "missing race wake")
   unless (DurableService.check ("other", "build") " key " false receipt).isNone &&
@@ -1110,9 +1110,9 @@ private def checkDurable : IO Unit := do
       if cut then throw (IO.userError "registry response lost after commit")
       return .accepted run }
     match cut, ← dispatch original (request true) with
-    | false, .observed (.registered 8 false) | true, .unavailable => pure ()
+    | false, .observed (.registered 8 false _) | true, .unavailable => pure ()
     | _, _ => throw (IO.userError "unexpected first registration response")
-    let .observed (.registered 8 true) ← dispatch retry (request true)
+    let .observed (.registered 8 true _) ← dispatch retry (request true)
       | throw (IO.userError "did not recover the saved registration")
     let .observed .triggerConflict ← dispatch retry (request false)
       | throw (IO.userError "changed force replayed")
@@ -1743,7 +1743,7 @@ private def checkRoutedPublication (phase file : String) : IO Unit := do
   reject "native-worker: different" { worker with
     publication := worker.publication.map fun pub => { pub with authority := 82 } }
   withRemoteService config remote fun service => do
-    let .registered id replay ← service.trigger "fixture" "build" true (some "key")
+    let .registered id replay _ ← service.trigger "fixture" "build" true (some "key")
       | throw (IO.userError "missing routed trigger receipt")
     let some history ← service.history "fixture" "build" | throw (IO.userError "missing routed history")
     unless replay == (phase == "replay") && history.runs.map (·.id) == #[id] do
@@ -1843,13 +1843,164 @@ private def checkAttemptLogs (sqlite database : System.FilePath) : IO Unit := do
   discard <| mutate "DELETE FROM attempt_history;"
   unavailable
 
+-- H13a: Durable trigger receipts carry optional epoch and read-only lookup
+-- never allocates runs or falls back to latest.
+private def checkTriggerLookup : IO Unit := do
+  let (_, noEpoch) := Hydra.Web.Http.Trigger.reply (.registered 42 true none)
+  unless (noEpoch.getObjVal? "epoch").toOption.isNone do
+    throw (IO.userError "omitted epoch unexpectedly emitted")
+  let (_, withEpoch) := Hydra.Web.Http.Trigger.reply (.registered 42 true (some "ep-9"))
+  unless (withEpoch.getObjValAs? String "epoch").toOption == some "ep-9" do
+    throw (IO.userError "missing epoch on durable trigger receipt")
+  if (Hydra.Web.Http.Trigger.decodeLookup "{}".toUTF8).isOk then
+    throw (IO.userError "lookup accepted missing triggerId")
+  if (Hydra.Web.Http.Trigger.decodeLookup "{\"triggerId\":\"   \"}".toUTF8).isOk then
+    throw (IO.userError "lookup accepted blank triggerId")
+  if (Hydra.Web.Http.Trigger.decodeLookup "{\"triggerId\":\"t\",\"epoch\":\"e\"}".toUTF8).isOk then
+    throw (IO.userError "lookup accepted unexpected epoch field")
+  if (Hydra.Web.Http.Trigger.decodeLookup "{\"triggerId\":\"t\",\"runId\":1}".toUTF8).isOk then
+    throw (IO.userError "lookup accepted unexpected runId field")
+  if (Hydra.Web.Http.Trigger.decodeLookup "{\"triggerId\":\"t\",\"extra\":true}".toUTF8).isOk then
+    throw (IO.userError "lookup accepted unknown extra field")
+  if (Hydra.Web.Http.Trigger.decodeLookup "{\"triggerId\":\"t\",\"force\":\"yes\"}".toUTF8).isOk then
+    throw (IO.userError "lookup accepted non-Boolean force field")
+  if (Hydra.Web.Http.Trigger.decodeLookup "{\"triggerId\":\"t\",\"force\":null}".toUTF8).isOk then
+    throw (IO.userError "lookup accepted null force field")
+  match Hydra.Web.Http.Trigger.decodeLookup "{\"triggerId\":\"t\",\"force\":true}".toUTF8 with
+  | .ok ("t", some true) => pure ()
+  | _ => throw (IO.userError "lookup failed to decode valid triggerId + force")
+  let triggerCalls ← IO.mkRef 0
+  let service : Hydra.Jobset.Service := {
+    list := pure #[]
+    read := fun _ _ => pure none
+    trigger := fun _ _ _ _ => do
+      triggerCalls.modify (· + 1)
+      return .unknown
+    lookupTrigger := fun p n tid force => do
+      if p == "demo" && n == "a" && tid == "known" then
+        if force.any (· == false) then return some .triggerConflict
+        return some (.registered 42 true (some "ep-9"))
+      if p == "demo" && n == "a" && tid == "bad-replay" then
+        return some (.registered 42 false (some "ep-9"))
+      if p == "demo" && n == "a" && tid == "blank-epoch" then
+        return some (.registered 42 true (some "   "))
+      return none }
+  let (.notFound, missJson) ← Hydra.Web.Http.Trigger.lookup service "demo" "a" "{\"triggerId\":\"missing\"}".toUTF8
+    | throw (IO.userError "missing trigger lookup did not return 404 unknown_trigger")
+  unless (missJson.getObjValAs? String "code").toOption == some "unknown_trigger" do
+    throw (IO.userError "missing trigger lookup did not return unknown_trigger code")
+  let (.ok, hitJson) ← Hydra.Web.Http.Trigger.lookup service "demo" "a" "{\"triggerId\":\"known\"}".toUTF8
+    | throw (IO.userError "valid trigger lookup did not return 200")
+  unless (hitJson.getObjValAs? Nat "runId").toOption == some 42 &&
+      (hitJson.getObjValAs? Bool "replayed").toOption == some true &&
+      (hitJson.getObjValAs? String "epoch").toOption == some "ep-9" do
+    throw (IO.userError "valid trigger lookup did not return exact receipt with epoch")
+  let (.ok, hitForceJson) ← Hydra.Web.Http.Trigger.lookup service "demo" "a" "{\"triggerId\":\"known\",\"force\":true}".toUTF8
+    | throw (IO.userError "matching force trigger lookup did not return 200")
+  unless (hitForceJson.getObjValAs? Nat "runId").toOption == some 42 &&
+      (hitForceJson.getObjValAs? String "epoch").toOption == some "ep-9" do
+    throw (IO.userError "matching force trigger lookup did not return exact receipt")
+  let (.conflict, conflictJson) ← Hydra.Web.Http.Trigger.lookup service "demo" "a" "{\"triggerId\":\"known\",\"force\":false}".toUTF8
+    | throw (IO.userError "conflicting force trigger lookup did not return 409")
+  unless (conflictJson.getObjValAs? String "code").toOption == some "trigger_conflict" do
+    throw (IO.userError "conflicting force trigger lookup did not return trigger_conflict code")
+  let (.internalServerError, _) ← Hydra.Web.Http.Trigger.lookup service "demo" "a" "{\"triggerId\":\"bad-replay\"}".toUTF8
+    | throw (IO.userError "lookup accepted non-replayed registration")
+  let (.internalServerError, _) ← Hydra.Web.Http.Trigger.lookup service "demo" "a" "{\"triggerId\":\"blank-epoch\"}".toUTF8
+    | throw (IO.userError "lookup accepted blank epoch")
+  unless (← triggerCalls.get) == 0 do
+    throw (IO.userError "trigger lookup invoked trigger handler")
+  -- Real durable registry tests: lost reply recovery, force mismatch, intervening triggers,
+  -- unknown jobset, read-only miss (zero allocation/cursor change), and distinct history epochs
+  -- sharing the same numeric runId=1.
+  let mkDurable (ep : String) : IO (Hydra.Web.Jobsets.DurableService × Hydra.Jobset.Service × IO.Ref Nat) := do
+    let rows ← IO.mkRef (#[] : Array (ByteArray × ByteArray × Hydra.Controller.JobsetRunRegistry.Run ByteArray ByteArray))
+    let nextId ← IO.mkRef (1 : Nat)
+    let reg : Hydra.Controller.JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray := {
+      lookup := fun scope tok => do
+        return (← rows.get).findSome? fun (s, t, r) => if s == scope && t == tok then some r else none
+      ensure := fun scope tok req binding => do
+        let cur ← rows.get
+        if let some (_, _, existing) := cur.find? (fun (s, t, _) => s == scope && t == tok) then
+          if existing.request.data != req.data then return .conflict
+          return .replayed existing
+        let id ← nextId.get
+        nextId.set (id + 1)
+        let run : Hydra.Controller.JobsetRunRegistry.Run ByteArray ByteArray := ⟨req, binding, ⟨id.toUInt64, 0⟩⟩
+        rows.set (cur.push (scope, tok, run))
+        return .accepted run
+      inventory := fun scope => do
+        return (← rows.get).filterMap fun (s, t, r) => if s == scope then some (t, r) else none
+      page := fun scope after limit => do
+        return ((← rows.get).filterMap fun (s, t, r) =>
+          if s == scope && r.attempt.invocation > after then some (t, r) else none).take limit
+      latest := fun scope => do
+        let found := (← rows.get).filterMap fun (s, t, r) => if s == scope then some (t, r) else none
+        return found.back? }
+    let jobsets : Array Hydra.Web.Jobsets.Jobset :=
+      #[⟨"demo", "a", true, "src", #[], #[⟨["ci", "job"], "out"⟩]⟩]
+    let dur ← Hydra.Web.Jobsets.openDurable jobsets reg fun _ =>
+      pure { profile := "p", journalSource := "js".toUTF8, authority := some "auth",
+             operation := some (ByteArray.mk (Array.replicate 32 1)),
+             historyEpoch := some ep }
+    let svc := dur.gateway (pure #[]) (fun _ _ => pure none) (fun _ => pure false)
+    return (dur, svc, nextId)
+  let (dur1, svc1, alloc1) ← mkDurable "200001"
+  let (dur2, svc2, alloc2) ← mkDurable "200002"
+  -- Miss does not allocate or change latest.
+  let (.notFound, _) ← Hydra.Web.Http.Trigger.lookup svc1 "demo" "a" "{\"triggerId\":\"absent\"}".toUTF8
+    | throw (IO.userError "durable miss did not return 404")
+  unless (← alloc1.get) == 1 && (← dur1.latest ("demo", "a")).isNone do
+    throw (IO.userError "durable lookup miss mutated registry or allocation counter")
+  -- Unknown jobset returns 404 unknown_jobset (via reply .unknown).
+  let (.notFound, unkJson) ← Hydra.Web.Http.Trigger.lookup svc1 "other" "z" "{\"triggerId\":\"absent\"}".toUTF8
+    | throw (IO.userError "durable unknown jobset did not return 404")
+  unless (unkJson.getObjValAs? String "code").toOption == some "unknown_jobset" do
+    throw (IO.userError "durable unknown jobset returned wrong code")
+  -- Submit trigger 1 (simulated lost reply), plus intervening triggers 2 and 3.
+  let (.accepted, _) ← Hydra.Web.Http.Trigger.submit svc1 "demo" "a"
+      "{\"force\":true,\"triggerId\":\"tok-1\"}".toUTF8
+    | throw (IO.userError "durable trigger 1 failed")
+  discard <| Hydra.Web.Http.Trigger.submit svc1 "demo" "a" "{\"force\":false,\"triggerId\":\"tok-2\"}".toUTF8
+  discard <| Hydra.Web.Http.Trigger.submit svc1 "demo" "a" "{\"force\":false,\"triggerId\":\"tok-3\"}".toUTF8
+  -- Lookup tok-1 recovers runId 1, epoch 200001 even after intervening triggers.
+  let (.ok, rec1) ← Hydra.Web.Http.Trigger.lookup svc1 "demo" "a"
+      "{\"triggerId\":\"tok-1\",\"force\":true}".toUTF8
+    | throw (IO.userError "durable lookup after intervening triggers failed")
+  unless (rec1.getObjValAs? Nat "runId").toOption == some 1 &&
+      (rec1.getObjValAs? String "epoch").toOption == some "200001" &&
+      (rec1.getObjValAs? Bool "replayed").toOption == some true do
+    throw (IO.userError "durable lookup returned wrong receipt for tok-1")
+  let (.conflict, rec1Bad) ← Hydra.Web.Http.Trigger.lookup svc1 "demo" "a"
+      "{\"triggerId\":\"tok-1\",\"force\":false}".toUTF8
+    | throw (IO.userError "durable lookup failed to detect force mismatch")
+  unless (rec1Bad.getObjValAs? String "code").toOption == some "trigger_conflict" do
+    throw (IO.userError "durable lookup force mismatch returned wrong code")
+  -- Independent history with same numeric runId=1 returns distinct epoch 200002.
+  discard <| Hydra.Web.Http.Trigger.submit svc2 "demo" "a" "{\"force\":true,\"triggerId\":\"tok-1\"}".toUTF8
+  let (.ok, rec2) ← Hydra.Web.Http.Trigger.lookup svc2 "demo" "a" "{\"triggerId\":\"tok-1\"}".toUTF8
+    | throw (IO.userError "second history durable lookup failed")
+  unless (rec2.getObjValAs? Nat "runId").toOption == some 1 &&
+      (rec2.getObjValAs? String "epoch").toOption == some "200002" &&
+      (← alloc2.get) == 2 && (← dur2.latest ("demo", "a")).any (·.attempt.invocation == 1) do
+    throw (IO.userError "second history lookup did not preserve distinct epoch for runId=1")
+  -- H2 safe diagnostics never leak triggerId secrets and preserve run coordinates.
+  let runDesc := Hydra.Protocol.JobsetGateway.describeCommand (.run "demo" "b" "ep-1" 1003)
+  unless runDesc.contains "demo/b" && runDesc.contains "ep-1" && runDesc.contains "1003" do
+    throw (IO.userError s!"run diagnostic missing coordinates: {runDesc}")
+  let trigDesc := Hydra.Protocol.JobsetGateway.describeCommand (.trigger "demo" "b" true (some "secret-tok"))
+  let lookupDesc := Hydra.Protocol.JobsetGateway.describeCommand (.lookupTrigger "demo" "b" "secret-tok")
+  if trigDesc.contains "secret-tok" || lookupDesc.contains "secret-tok" then
+    throw (IO.userError "command diagnostic leaked triggerId")
+
 def main : List String → IO Unit
   | ["--routed-publication", phase, file] => checkRoutedPublication phase file
   | ["--client", perl, library, script] => checkClient perl library script
   | [curl] =>
     Persistent.checkConnection false *> Persistent.checkConnection true *> checkPersistentHistory *>
       checkOverlappingRetry curl *> checkAttemptEndpoint curl *> checkCommands curl *> checkInputs *>
-      checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
+      checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment *>
+      checkTriggerLookup
   | ["--attempt-logs", sqlite, database] => checkAttemptLogs sqlite database
   | ["--logs", nixStore, root] => checkLogs nixStore root
   | _ => throw (IO.userError

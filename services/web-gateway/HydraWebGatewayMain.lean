@@ -112,6 +112,27 @@ private def fetchDecision (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer 
   let view ← ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
   return (call, view)
 
+private def ledgerAbandonedEvaluationOf (e : ManagedWarm.Ledger)
+    (call : ResourceReservedPostgres.Decision.Call) (view : ResourceReservedPostgres.Decision.View) :
+    IO (Option Hydra.Jobset.EvaluationStatus) := do
+  let c := e.config
+  let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
+  let some winner := view.winner | return none
+  unless winner.row.assignment == 0 do return none
+  let table := ResourceReservedPostgres.table
+  let hasAbandoned ← tx s!"SELECT to_regclass('{table}.abandoned_evaluations') IS NOT NULL" true
+  if hasAbandoned == "t" then
+    let abandoned ← tx s!"SELECT COALESCE((
+      SELECT a.mode
+      FROM {table}.abandoned_evaluations a
+      WHERE a.request_id = {call.key.request} AND a.generation = {call.key.generation}
+        AND a.operation = {call.operation}), 'none')" true
+    if !abandoned.isEmpty && abandoned != "none" then
+      return some ⟨.failed, some s!"Abandoned evaluation disposed ({abandoned})"⟩
+  if view.entry == .terminal 0 .cancelled then
+    return some ⟨.failed, some "Evaluation cancelled"⟩
+  return none
+
 private def ledgerSettledEvaluationOf (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
     (render : NamedEvaluationMaterialization.Render) (trigger : Scheduled.Trigger)
     (id : Evaluator.JournalAuthority.Id) (hasChild : Bool)
@@ -125,6 +146,10 @@ private def ledgerSettledEvaluationOf (e : ManagedWarm.Ledger) (link : ManagedWa
   if winner.row.assignment == 0 then
     match view.entry with
     | .terminal 0 .failed => return some ⟨.failed, none⟩
+    | .terminal 0 .cancelled =>
+      match ← ledgerAbandonedEvaluationOf e call view with
+      | some status => return some status
+      | none => return some ⟨.failed, some "Evaluation cancelled"⟩
     | .terminal 0 .succeeded =>
       if hasChild then return some ⟨.succeeded, none⟩
       let sealedOk ← tx s!"SELECT EXISTS (
@@ -134,7 +159,8 @@ private def ledgerSettledEvaluationOf (e : ManagedWarm.Ledger) (link : ManagedWa
           AND outcome = {PostgresSql.sqlBytes (Evaluator.IetsJournal.encodeTerminal .completed)})" true
       if sealedOk == "t" then return some ⟨.succeeded, none⟩
       return none
-    | _ => return none
+    | _ =>
+      return ← ledgerAbandonedEvaluationOf e call view
   else if winner.row.assignment == 1 then
     match view.entry with
     | .terminal 1 .failed => return some ⟨.failed, none⟩
@@ -175,10 +201,34 @@ private def ledgerSettledEvaluation (e : ManagedWarm.Ledger) (link : ManagedWarm
     | none => fetchDecision e link trigger id claimant
   ledgerSettledEvaluationOf e link render trigger id hasChild call view
 
+private def ledgerAbandonedEvaluation (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
+    (trigger : Scheduled.Trigger) (id : Evaluator.JournalAuthority.Id) (claimant : UInt64)
+    (cached : Option DecisionSnapshot := none) :
+    IO (Option Hydra.Jobset.EvaluationStatus) := do
+  let (call, view) ← match cached with
+    | some pair => pure pair
+    | none => fetchDecision e link trigger id claimant
+  ledgerAbandonedEvaluationOf e call view
+
 private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (placement : EvaluationEnrollment.Placement) : NamedQueue.Gateway where
   enroll := enrollPlacement placement
   evaluation := evaluation reader lookup
+  abandonedEvaluation := fun receipt => do
+    let action : IO (Option Hydra.Jobset.EvaluationStatus) := do
+      let (trigger, _) ← registration lookup receipt
+      let e := reader.evaluator
+      let d := reader.destination
+      let ro := readOnlyTx "write during abandoned evaluation observation"
+      let eLedger : ManagedWarm.Ledger := ⟨ro e.source, ro e.ledger, e.config⟩
+      let dLedger : ManagedWarm.Ledger := ⟨ro d.source, ro d.ledger, d.config⟩
+      let link : ManagedWarm.Link := ⟨eLedger, dLedger, reader.route, reader.rule⟩
+      ledgerAbandonedEvaluation eLedger link trigger reader.authority reader.claimant
+    match ← action.toBaseIO with
+    | .ok status => return status
+    | .error err =>
+      IO.eprintln s!"Hydra web gateway: abandonedEvaluation lookup failed: {err}"
+      return none
   settledEvaluation := fun receipt => do
     let action : IO (Option Hydra.Jobset.EvaluationStatus) := do
       let (trigger, _) ← registration lookup receipt
@@ -234,8 +284,12 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
       unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
           trigger.run.attempt.number < work.attempt.number do
         OptionT.lift <| throw (IO.userError "unexpected grouped successor descriptor")
-      let result ← OptionT.lift <| Successor.Observation.inspectGroup link render trigger.scope
-        trigger.token placement id peer (some NamedPlacement.encodeOffer)
+      let result ← match ← (Successor.Observation.inspectGroup link render trigger.scope
+          trigger.token placement id peer (some NamedPlacement.encodeOffer)).toBaseIO with
+        | .ok r => pure r
+        | .error e =>
+          if e.toString.contains "fresh unenrolled child" then pure none
+          else OptionT.lift (throw e)
       let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner.row.call.operation, 1⟩
       let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
       unless g.operation == grant.operation && g.attempt == work.attempt && g.source == work.source do
@@ -268,8 +322,12 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
         unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
             trigger.run.attempt.number < work.attempt.number do
           OptionT.lift <| throw (IO.userError "unexpected grouped successor descriptor")
-        let result ← OptionT.lift <| Successor.Observation.inspectGroup link render trigger.scope
-          trigger.token placement id peer (some NamedPlacement.encodeOffer)
+        let result ← match ← (Successor.Observation.inspectGroup link render trigger.scope
+            trigger.token placement id peer (some NamedPlacement.encodeOffer)).toBaseIO with
+          | .ok r => pure r
+          | .error e =>
+            if e.toString.contains "fresh unenrolled child" then pure none
+            else OptionT.lift (throw e)
         let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner2.row.call.operation, 1⟩
         let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
         unless g.operation == grant.operation && g.attempt == work.attempt && g.source == work.source do
@@ -292,6 +350,21 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
   let decisionCache ← IO.mkRef (none : Option DecisionSnapshot)
   let some (grant, producer, child) ← groupedHistory link trigger placement id target decisionCache
     | return (empty, none)
+  let abandonedEval (receipt : DurableReceipt) : IO (Option Hydra.Jobset.EvaluationStatus) := do
+    unless receipt == run do return none
+    let res ← (do
+      let pair ← match ← decisionCache.get with
+        | some saved => pure saved
+        | none =>
+          let fresh ← fetchDecision link.evaluator link trigger id placement.claimant
+          decisionCache.set (some fresh)
+          pure fresh
+      ledgerAbandonedEvaluationOf link.evaluator pair.1 pair.2).toBaseIO
+    match res with
+    | .ok status => return status
+    | .error err =>
+      IO.eprintln s!"Hydra web gateway: grouped abandonedEvaluation lookup failed: {err}"
+      return none
   let settledEval (hasChild : Bool) (receipt : DurableReceipt) : IO (Option Hydra.Jobset.EvaluationStatus) := do
     unless receipt == run do return none
     let render := NamedPlacement.encodeOffer link.destination.config.limits
@@ -321,6 +394,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     evaluation := evaluation #[]
     evaluationAttempt
     evaluationSource
+    abandonedEvaluation := abandonedEval
     settledEvaluation := settledEval false }, none)
   let (drv, outputs) ← IO.ofExcept (citation run g item)
   let (effRule, _, _) ← GroupExpansion.resolveRuleForItem
@@ -358,6 +432,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     evaluation := evaluation #[(projected, key)]
     evaluationAttempt
     evaluationSource
+    abandonedEvaluation := abandonedEval
     settledEvaluation := settledEval child.isSome
     progress := fun k => do
       unless k == key do throw (IO.userError "changed grouped realization")

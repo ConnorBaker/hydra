@@ -1028,24 +1028,24 @@ sub trigger_jobset {
     }
     _unexpected_status($response) unless $status == 202;
     my $result = _json_object($response);
-    # Only a restart receipt carries the child epoch.
     die "Jobset gateway returned an invalid trigger receipt\n"
         unless is_bool($result->{accepted}) && $result->{accepted}
         && _nat($result->{runId})
-        && (defined $parent || !exists $result->{epoch});
+        && (!exists $result->{epoch} || (exists $result->{durable} && _epoch($result->{epoch})));
     die "Jobset gateway returned an invalid restart receipt\n"
-        if defined $parent && (!exists $result->{durable} || !_epoch($result->{epoch})
+        if defined $parent && (!exists $result->{durable} || !exists $result->{epoch} || !_epoch($result->{epoch})
             || $result->{epoch} eq $parent->{epoch} || compare_ids($result->{runId}, $parent->{id}) <= 0);
     if (exists $result->{durable}) {
         die "Jobset gateway returned an invalid durable trigger receipt\n"
             unless defined $trigger_id && !ref $trigger_id && $trigger_id =~ /[^\t\n\r ]/
             && !exists $result->{reused}
-            && is_bool($result->{durable}) && $result->{durable} && is_bool($result->{replayed});
+            && is_bool($result->{durable}) && $result->{durable} && is_bool($result->{replayed})
+            && (!exists $result->{epoch} || _epoch($result->{epoch}));
         return {status => 'registered', runId => $result->{runId}, replayed => $result->{replayed},
-            (defined $parent ? (epoch => $result->{epoch}) : ())};
+            (exists $result->{epoch} ? (epoch => $result->{epoch}) : ())};
     }
     die "Jobset gateway returned an invalid local trigger receipt\n"
-        unless !exists $result->{replayed} && is_bool($result->{reused});
+        unless !exists $result->{replayed} && is_bool($result->{reused}) && !exists $result->{epoch};
     return {status => 'accepted', runId => $result->{runId}, reused => $result->{reused}};
 }
 

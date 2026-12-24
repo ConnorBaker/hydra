@@ -169,7 +169,7 @@ public abbrev Dispatch := GrantRecovery.Dispatch UInt64 UInt64 String
       JOIN {table}.slot_grants AS s ON (s.request_id, s.generation, s.operation) = (h.request_id, h.generation, h.operation)
       WHERE (h.request_id, h.generation, h.operation) = ({key.request}, {key.generation}, {held.operation})
         AND h.claimant = {held.claimant} AND h.assignment::text = '{held.assignment}'
-        AND h.descriptor = decode('{descriptor}', 'hex') AND s.held AND s.charges = {demand}
+        AND h.descriptor = decode('{descriptor}', 'hex') AND s.held AND s.charges IS NOT DISTINCT FROM {demand}
     ), 'none')" true)
 
 /-- The immutable launch and completion mode of a PostgreSQL named pool. -/

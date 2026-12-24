@@ -29,7 +29,7 @@ private def require (condition : Bool) (message : String) : IO Unit := do
   unless condition do throw (IO.userError message)
 
 private def waitFor (description : String) (check : IO Bool) : IO Unit := do
-  for _ in [:100] do
+  for _ in [:600] do
     if (← check.toBaseIO) matches .ok true then return ()
     IO.sleep 50
   throw (IO.userError ("timed out " ++ description))

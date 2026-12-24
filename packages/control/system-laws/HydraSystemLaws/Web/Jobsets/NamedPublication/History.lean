@@ -152,15 +152,24 @@ private theorem origin {shown : DurableService.Displayed run}
   obtain ⟨observed, u, _, read⟩ := EIO.bind_ok read; refine ⟨u, fun index build pub row published => ?_⟩
   obtain ⟨found, v, inspected, h⟩ := EIO.bind_ok read
   rcases found with _ | ⟨grant, rows, result⟩ <;>
-    (obtain ⟨started, a, clock, h⟩ := EIO.bind_ok h; obtain ⟨pending, b, first, h⟩ := EIO.bind_ok h)
-  case' some =>
+    (obtain ⟨started, a, clock, h⟩ := EIO.bind_ok h
+     obtain ⟨pending, b, first, h⟩ := EIO.bind_ok h
+     obtain ⟨abandoned?, c0, _, h⟩ := EIO.bind_ok h
+     rcases abandoned? with _ | abandonedStatus)
+  case' none.some => simp only [Hydra.Web.Jobsets.finishAbandoned] at h
+  case' some.some => simp only [Hydra.Web.Jobsets.finishAbandoned] at h
+  case' none.none => dsimp only at h; split at h <;> simp only [pure_bind] at h
+  case' some.none =>
+    dsimp only at h
     rcases answer : (Hydra.Web.Jobsets.classifyEvaluation result).2 with _ | ⟨terminal, session⟩ <;> rw [answer] at h
     case' some => cases conflict : observed.bind RunObservation.reportConflict <;> rw [conflict] at h
-  all_goals split at h; all_goals simp only [pure_bind] at h
-  case' some.some.none.isFalse => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+    all_goals split at h; all_goals simp only [pure_bind] at h
+    case' some.none.isFalse => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   all_goals
-    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h; obtain ⟨_, _, second, h⟩ := EIO.bind_ok h
-    obtain ⟨_, _, third, h⟩ := EIO.bind_ok h; obtain ⟨hEq, rfl⟩ := EIO.pure_ok h; cases hEq
+    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+    obtain ⟨_, _, second, h⟩ := EIO.bind_ok h
+    obtain ⟨_, _, third, h⟩ := EIO.bind_ok h
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h; cases hEq
     obtain ⟨raw, original, result⟩ := (enrich_rows (EIO.lift_BaseIO_ok third)).2 index build row
     obtain ⟨p, _, _, deferred, finished⟩ := before second original
     obtain ⟨⟨intent, key⟩, _, _, entry, checked⟩ := before first deferred; simp at entry
@@ -535,8 +544,8 @@ public theorem trigger_publication {first front : Jobset.Service} {initial : Dur
               .ok (observe view (.lookup (scopeBytes (p, n)) token.toUTF8)) v →
             registry.lookup (scopeBytes (p, n)) token.toUTF8 u = .ok (some raw) v ∧
             Assigned cfg store reports run.val raw grant selected v w := by
-  obtain ⟨num, reused, reply, submitted⟩ := Hydra.Web.Http.Observation.accepted_submission start decoded taken
-  cases registered_reply.mp (Prod.ext rfl reply : Http.Trigger.reply (.registered id replayed) = Http.Trigger.reply (.registered num reused))
+  obtain ⟨num, reused, numEpoch, reply, submitted⟩ := Hydra.Web.Http.Observation.accepted_submission start decoded taken
+  cases registered_reply.mp (Prod.ext rfl reply : Http.Trigger.reply (.registered id replayed) = Http.Trigger.reply (.registered num reused numEpoch))
   obtain ⟨_, _, parsedPost, triggered⟩ := submit_registered_iff.mp submitted; rw [decoded] at parsedPost; cases parsedPost
   obtain ⟨_, _, answer, t, returned, served, rendered⟩ := (historical_body_iff front get g target method parts parsed bytes).mp ok
   obtain ⟨run, raw, x, shown, saved, recorded, decodedRun, woke, number, _, inventory, history, _, read, detail⟩ :=

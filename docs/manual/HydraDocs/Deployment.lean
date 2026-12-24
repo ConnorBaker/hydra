@@ -65,6 +65,58 @@ Identify {ref "shared-authority-deployment"}[shared decisions] before adding {re
 
 {include 0 HydraDocs.Deployment.Placement}
 
+# Lean NixOS modules
+%%%
+tag := "lean-nixos-modules"
+%%%
+
+`nixos-modules/default.nix` exports declarative NixOS modules for each Lean control-plane service alongside the existing `reconciler` module (retained for backward compatibility) and the legacy Rust/Perl modules. Each role module provisions a dedicated system user and group, validates mutually exclusive non-store absolute `configFile` or `configFileCredential` paths (loaded via `LoadCredential`), applies `lib.mkDefault` systemd hardening, supports `startAtBoot`, and escapes `ExecStart` with `utils.escapeSystemdExecArgs`. PostgreSQL-capable roles also accept an optional non-store `pgServiceFileCredential` loaded as `pg_service.conf`.
+
+:::table +header
+* * Flake module
+  * Option namespace
+  * Default package
+  * Command mode
+* * `nixosModules.lean-gateway`
+  * `services.hydra-lean-gateway`
+  * `hydra-lean-runtime.components.hydra-web-gateway`
+  * `serve` (`CONFIG PORT`, default `8089`, loopback) or `reconcile` (`--reconcile CONFIG`)
+* * `nixosModules.lean-evaluator`
+  * `services.hydra-lean-evaluator`
+  * `hydra-evaluator-worker`
+  * `sqlite` (`CONFIG HOST:PORT`) or `postgres` (`--serve-postgres CONFIG HOST:PORT`)
+* * `nixosModules.lean-worker`
+  * `services.hydra-lean-worker`
+  * `hydra-managed-warm-worker-postgres`
+  * `CONFIG` with `HYDRA_WORKER_INSTANCE` defaulting to `$INVOCATION_ID`
+* * `nixosModules.lean-scheduler`
+  * `services.hydra-lean-scheduler`
+  * `hydra-scheduler-postgres`
+  * `group`, `shared-group`, `warm`, or `host-group` (`reconcile-managed-host-group --once` timer)
+* * `nixosModules.lean-evaluation-reconciler`
+  * `services.hydra-lean-evaluation-reconciler`
+  * `hydra-evaluation-reconciler-postgres`
+  * `--poll-roster CONFIG`
+* * `nixosModules.lean-warm-scaler`
+  * `services.hydra-lean-warm-scaler`
+  * `hydra-managed-warm-scaler-postgres`
+  * `CONFIG` (restarts on uncertain result for fresh observation)
+* * `nixosModules.lean-trigger-registry`
+  * `services.hydra-lean-trigger-registry`
+  * `hydra-trigger-registry`
+  * `CONFIG HOST:PORT` (brackets IPv6 automatically)
+* * `nixosModules.lean-build-ingress`
+  * `services.hydra-lean-build-ingress`
+  * `hydra-build-ingress`
+  * `CONFIG 127.0.0.1:PORT` (SQLite-only loopback ingress)
+* * `nixosModules.lean-fleet`
+  * `services.hydra-lean-fleet`
+  * Imports all eight role modules
+  * Composes selected roles with shared `startAtBoot` and `pgServiceFileCredential` defaults
+:::
+
+Operators may override each role’s `package` option—for example, selecting `hydra-managed-warm-worker-postgres-local`, `hydra-trigger-registry-postgres`, or `hydra-trigger-registry-sqlite`. Grouped fleet templates in `examples/nixos-fleet/grouped/default.nix` accept one or more placements (`>= 1`).
+
 # Kubernetes and Helm
 %%%
 tag := "helm-overview-deployment"

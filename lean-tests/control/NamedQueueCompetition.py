@@ -69,7 +69,11 @@ def exercise(config, queue, journals, drv, output, rows, once, wait_for, request
         return producer
 
     def post(i, replay=False):
-        assert request(f"place-{i}") == {"accepted": True, "durable": True, "replayed": replay, "runId": i}
+        got = request(f"place-{i}")
+        assert isinstance(got.get("epoch"), str) and got["epoch"], got
+        assert {k: v for k, v in got.items() if k != "epoch"} == {
+            "accepted": True, "durable": True, "replayed": replay, "runId": i,
+        }
 
     def reserve(i, winner):
         post(i)

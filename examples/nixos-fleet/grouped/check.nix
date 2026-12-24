@@ -240,9 +240,24 @@ assert rejects { routes = map (r: r // { host = "same"; }) settings.routes; };
 assert rejects { routes = map (r: r // { host = 4; }) settings.routes; };
 assert rejects (changed {
   rule = q.rule // {
-    placements = [ first ];
+    placements = [ ];
   };
 });
+assert (builtins.tryEval (
+  import ./. (
+    settings
+    // {
+      receipt = receipt // {
+        managedWarmQueue = q // {
+          rule = q.rule // {
+            placements = [ first ];
+          };
+        };
+      };
+      routes = [ (builtins.head settings.routes) ];
+    }
+  )
+)).success;
 assert rejects (changed {
   rule = q.rule // {
     placements = [

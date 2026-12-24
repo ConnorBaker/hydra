@@ -29,6 +29,103 @@ rec {
           flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-lean-runtime.components.hydra-web-gateway;
     };
 
+  lean-gateway =
+    { pkgs, lib, ... }:
+    {
+      _file = ./default.nix;
+      imports = [ ./lean-gateway.nix ];
+      services.hydra-lean-gateway.package =
+        lib.mkDefault
+          flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-lean-runtime.components.hydra-web-gateway;
+    };
+
+  lean-evaluator =
+    { pkgs, lib, ... }:
+    {
+      _file = ./default.nix;
+      imports = [ ./lean-evaluator.nix ];
+      services.hydra-lean-evaluator.package =
+        lib.mkDefault
+          flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-evaluator-worker;
+    };
+
+  lean-worker =
+    { pkgs, lib, ... }:
+    {
+      _file = ./default.nix;
+      imports = [ ./lean-worker.nix ];
+      services.hydra-lean-worker.package =
+        lib.mkDefault
+          flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-managed-warm-worker-postgres;
+    };
+
+  lean-scheduler =
+    { pkgs, lib, ... }:
+    {
+      _file = ./default.nix;
+      imports = [ ./lean-scheduler.nix ];
+      services.hydra-lean-scheduler.package =
+        lib.mkDefault
+          flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-scheduler-postgres;
+    };
+
+  lean-evaluation-reconciler =
+    { pkgs, lib, ... }:
+    {
+      _file = ./default.nix;
+      imports = [ ./lean-evaluation-reconciler.nix ];
+      services.hydra-lean-evaluation-reconciler.package =
+        lib.mkDefault
+          flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-evaluation-reconciler-postgres;
+    };
+
+  lean-warm-scaler =
+    { pkgs, lib, ... }:
+    {
+      _file = ./default.nix;
+      imports = [ ./lean-warm-scaler.nix ];
+      services.hydra-lean-warm-scaler.package =
+        lib.mkDefault
+          flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-managed-warm-scaler-postgres;
+    };
+
+  lean-trigger-registry =
+    { pkgs, lib, ... }:
+    {
+      _file = ./default.nix;
+      imports = [ ./lean-trigger-registry.nix ];
+      services.hydra-lean-trigger-registry.package =
+        lib.mkDefault
+          flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-trigger-registry;
+    };
+
+  lean-build-ingress =
+    { pkgs, lib, ... }:
+    {
+      _file = ./default.nix;
+      imports = [ ./lean-build-ingress.nix ];
+      services.hydra-lean-build-ingress.package =
+        lib.mkDefault
+          flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-build-ingress;
+    };
+
+  lean-fleet =
+    { ... }:
+    {
+      _file = ./default.nix;
+      imports = [
+        lean-gateway
+        lean-evaluator
+        lean-worker
+        lean-scheduler
+        lean-evaluation-reconciler
+        lean-warm-scaler
+        lean-trigger-registry
+        lean-build-ingress
+        ./lean-fleet.nix
+      ];
+    };
+
   postgresql = ./postgresql.nix;
 
   evaluator =

@@ -155,7 +155,7 @@ assert
   && builtins.match ".*/[.][.]?(/.*)?" source == null;
 assert builtins.isList evaluationArgs && lib.all builtins.isString evaluationArgs;
 assert
-  builtins.length placements > 1 && map (p: p.claimant) placements == map (r: r.claimant) routes;
+  builtins.length placements >= 1 && map (p: p.claimant) placements == map (r: r.claimant) routes;
 assert lib.all (key: unique (map (p: p.${key}) placements)) [
   "id"
   "worker"

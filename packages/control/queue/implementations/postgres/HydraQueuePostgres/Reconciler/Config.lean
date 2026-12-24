@@ -118,11 +118,14 @@ inductive SuccessorAction where
   | resumeGroup (token : String)
   | installSelection
   | install
+  | installRetirement
   | reserve (file : System.FilePath)
   | visit (file : System.FilePath)
   | autoRoute (token : String)
   | settleGroup (token : String)
   | retirePredecessor (token : String) (evidence : PredecessorEvidenceSpec)
+  | disposeAbandoned (token : String) (evidence : PredecessorEvidenceSpec)
+  | takeoverGroup (token : String) (evidence : PredecessorEvidenceSpec)
 
 structure SuccessorDestination extends Route where
   authority : String

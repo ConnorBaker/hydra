@@ -53,17 +53,25 @@ def paired (rule : Rule) (original : Grant) (successor : GrantCall)
 private def decoded (decode : Decode) (page : Page) : Bool :=
   page.reports.all fun row => decide ((decode row.report.2.toUTF8).toOption = some row.report)
 
-/-- Both prefixes begin at zero and agree byte for byte. The new page
-continues only the successor's marker and carries exactly one answer. -/
+/-- Validate a retained or compared prefix starting at ordinal zero, allowing
+an empty open prefix (`frontier = 0`). -/
+def prefixValid (p : Page) (work : Descriptor) : Bool :=
+  decide (p.attempt = work.attempt ∧ p.source = work.source ∧ p.start = 0 ∧
+    p.reports.toList.map (·.ordinal) = List.range' 0 p.reports.size) &&
+  (⟨p.reports.size, p.terminal⟩ : Position).valid
+
+/-- Both prefixes begin at zero and the retained prefix agrees byte for byte
+with the start of the compared prefix. The new page continues only the
+successor's marker and carries exactly one answer. -/
 def extendsPrefix (decode : Decode) (rule : Rule) (old work : Descriptor)
     (retained compared suffix : Page) : Bool :=
   let before : Range := ⟨⟨0, none⟩, retained⟩
   let seen : Range := ⟨⟨0, none⟩, compared⟩
   let after : Range := ⟨seen.after, suffix⟩
-  before.valid old && seen.valid work && after.valid work &&
+  prefixValid retained old && prefixValid compared work && after.valid work &&
     decoded decode retained && decoded decode compared && decoded decode suffix &&
-    decide (retained.terminal = none ∧ 0 < retained.reports.size ∧
-      before.rows = seen.rows ∧
+    decide (retained.terminal = none ∧ retained.reports.size ≤ compared.reports.size ∧
+      before.rows = seen.rows.take retained.reports.size ∧
       (∀ row ∈ compared.reports, row.report.1.name ≠ rule.name) ∧
       suffix.reports.size = 1) &&
     suffix.terminal.all (fun marker => decide (marker.outcome = .completed))
@@ -194,8 +202,9 @@ theorem attributed {old work}
 successor marker must persist, and a failed finish cannot be selected. -/
 theorem continued {old work}
     (ok : extendsPrefix decode rule old work retained compared suffix) :
-    retained.terminal = none ∧ 0 < retained.reports.size ∧
-    (⟨⟨0, none⟩, retained⟩ : Range).rows = (⟨⟨0, none⟩, compared⟩ : Range).rows ∧
+    retained.terminal = none ∧ retained.reports.size ≤ compared.reports.size ∧
+    (⟨⟨0, none⟩, retained⟩ : Range).rows =
+      (⟨⟨0, none⟩, compared⟩ : Range).rows.take retained.reports.size ∧
     (∀ row ∈ compared.reports, row.report.1.name ≠ rule.name) ∧
     suffix.attempt = work.attempt ∧ suffix.source = work.source ∧
     suffix.start = compared.reports.size ∧
@@ -203,10 +212,10 @@ theorem continued {old work}
     (compared.terminal = none ∨ compared.terminal = suffix.terminal) ∧
     suffix.terminal.all (fun marker => decide (marker.outcome = .completed)) := by
   simp only [extendsPrefix, Bool.and_eq_true, decide_eq_true_eq] at ok
-  obtain ⟨⟨⟨⟨⟨⟨_, valid⟩, _⟩, _⟩, _⟩, openPage, positive, raw, absent, size⟩, marker⟩ := ok
+  obtain ⟨⟨⟨⟨⟨⟨_, valid⟩, _⟩, _⟩, _⟩, openPage, leSize, raw, absent, size⟩, marker⟩ := ok
   simp only [Range.valid, Range.after, Bool.and_eq_true, decide_eq_true_eq, Nat.zero_add] at valid
   obtain ⟨⟨attempt, source, start, ordinals, inherited, _⟩, _⟩ := valid
-  exact ⟨openPage, positive, raw, absent, attempt, source, start,
+  exact ⟨openPage, leSize, raw, absent, attempt, source, start,
     by simpa [size, List.range'] using ordinals, inherited, marker⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.SuccessorSelection

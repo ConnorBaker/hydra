@@ -228,6 +228,88 @@ private def finishEvaluatorProvision (source ledger : Tx) (e : Config)
   discard <| HeldRound.Postgres.Cursor.openSource ledger
     ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, e.limits, .ordinary⟩ 1
 
+private partial def canonicalizeJson : Json → Json
+  | .obj fields =>
+    let sorted := fields.toArray.qsort (fun a b => a.1 < b.1)
+    Json.mkObj (sorted.toList.map fun (k, v) => (k, canonicalizeJson v))
+  | .arr items => Json.arr (items.map canonicalizeJson)
+  | other => other
+
+private def canonicalIntentBytes (kind : String) (raw : Json) : ByteArray :=
+  (Json.mkObj [("kind", toJson kind), ("intent", canonicalizeJson raw)]).compress.toUTF8
+
+private def ensureInstallationReceiptsTable (tx : Tx) : IO Unit := do
+  let table := ResourceReservedPostgres.table
+  let sql := s!"
+    CREATE TABLE IF NOT EXISTS {table}.installation_receipts (
+      intent_hash text PRIMARY KEY,
+      kind text NOT NULL,
+      intent_json bytea NOT NULL,
+      receipt_json text NOT NULL);
+    DO $inst_rec_trig$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+          WHERE tgname = 'retain_installation_receipts' AND tgrelid = '{table}.installation_receipts'::regclass) THEN
+        CREATE OR REPLACE FUNCTION {table}.retain_installation_receipts() RETURNS trigger LANGUAGE plpgsql AS $keep$
+        BEGIN RAISE EXCEPTION 'immutable installation receipt'; END $keep$;
+        CREATE TRIGGER retain_installation_receipts BEFORE UPDATE OR DELETE OR TRUNCATE
+          ON {table}.installation_receipts FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_installation_receipts();
+      END IF;
+    END $inst_rec_trig$;
+    SELECT 'installed'"
+  unless (← tx sql false) == "installed" do
+    throw (IO.userError "unconfirmed installation_receipts installation")
+
+private def recordInstallationReceipt (tx : Tx) (kind : String) (raw receipt : Json) : IO Unit := do
+  ensureInstallationReceiptsTable tx
+  let table := ResourceReservedPostgres.table
+  let intentHex := Hydra.Sql.encodeBlob (canonicalIntentBytes kind raw)
+  let kindHex := Hydra.Sql.encodeBlob kind.toUTF8
+  let receiptHex := Hydra.Sql.encodeBlob receipt.compress.toUTF8
+  let sql := s!"
+    INSERT INTO {table}.installation_receipts (intent_hash, kind, intent_json, receipt_json)
+    VALUES (encode(sha256(decode('{intentHex}', 'hex')), 'hex'),
+      convert_from(decode('{kindHex}', 'hex'), 'UTF8'),
+      decode('{intentHex}', 'hex'),
+      convert_from(decode('{receiptHex}', 'hex'), 'UTF8'))
+    ON CONFLICT (intent_hash) DO NOTHING;
+    SELECT CASE WHEN EXISTS (
+      SELECT 1 FROM {table}.installation_receipts
+      WHERE intent_hash = encode(sha256(decode('{intentHex}', 'hex')), 'hex')
+        AND kind = convert_from(decode('{kindHex}', 'hex'), 'UTF8')
+        AND intent_json = decode('{intentHex}', 'hex')
+        AND receipt_json = convert_from(decode('{receiptHex}', 'hex'), 'UTF8'))
+    THEN 'recorded' ELSE 'conflict' END"
+  unless (← tx sql false) == "recorded" do
+    throw (IO.userError s!"conflicting installation receipt for {kind} intent")
+
+private def recoverReceipt (psql path : System.FilePath) (kind : String) : IO Unit := do
+  let raw ← Hydra.Cli.parseJsonFile path
+  let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
+  let tx := (c.managed.connection psql).transaction
+  let table := ResourceReservedPostgres.table
+  let intentHex := Hydra.Sql.encodeBlob (canonicalIntentBytes kind raw)
+  let kindHex := Hydra.Sql.encodeBlob kind.toUTF8
+  let existsReply ← tx s!"SELECT CASE WHEN to_regclass('{table}.installation_receipts') IS NULL THEN 'missing' ELSE 'present' END" true
+  unless existsReply == "present" do
+    throw (IO.userError s!"installation receipt table missing for {kind} recovery")
+  let rowReply ← tx s!"
+    SELECT COALESCE((
+      SELECT json_build_object(
+        'kindMatch', kind = convert_from(decode('{kindHex}', 'hex'), 'UTF8'),
+        'intentMatch', intent_json = decode('{intentHex}', 'hex'),
+        'receipt', receipt_json)::text
+      FROM {table}.installation_receipts
+      WHERE intent_hash = encode(sha256(decode('{intentHex}', 'hex')), 'hex')), 'missing')" true
+  if rowReply == "missing" || rowReply.isEmpty then
+    throw (IO.userError s!"no installation receipt recorded for {kind} intent")
+  let row ← IO.ofExcept (Json.parse rowReply)
+  let kindMatch ← IO.ofExcept (row.getObjValAs? Bool "kindMatch")
+  let intentMatch ← IO.ofExcept (row.getObjValAs? Bool "intentMatch")
+  unless kindMatch && intentMatch do
+    throw (IO.userError s!"installation receipt mismatch for {kind} intent")
+  let savedReceipt ← IO.ofExcept (row.getObjValAs? String "receipt")
+  IO.println savedReceipt
+
 private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json) := do
   let grouped ← IO.ofExcept (groupedSetup c raw)
   let (election, realLimits, evalLimits) ← IO.ofExcept <| Hydra.Config.decodeObj raw fun fields =>
@@ -302,7 +384,9 @@ private def prepare (c : Setup) (raw : Json) : IO (Tx → Tx → Tx → IO Json)
     let (elastic, election) := match policy with
       | .elastic el => (true, el)
       | .controlled _ => (false, false)
-    return setupResult c grouped fleet e d elastic election term
+    let receipt := setupResult c grouped fleet e d elastic election term
+    recordInstallationReceipt managed "setup" raw receipt
+    return receipt
 
 private structure ExistingManaged where
   evaluationOrigin : String
@@ -362,36 +446,50 @@ private def attachGroup (psql path : System.FilePath) : IO Unit := do
   NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup link
   NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
   finishEvaluatorProvision source ledger e routes
-  IO.println (setupResult c true fleet e d true election).compress
+  let receipt := setupResult c true fleet e d true election
+  recordInstallationReceipt managed "attach-group" raw receipt
+  IO.println receipt.compress
 
-private def runExpandGroup (psql path : System.FilePath) : IO Unit := do
+private def runExpandGroup (psql path : System.FilePath) (allowNewResourceNames : Bool) : IO Unit := do
   let raw ← Hydra.Cli.parseJsonFile path
   let cfg : NamedEvaluationMaterialization.Postgres.GroupExpansion.Config ←
     IO.ofExcept (Lean.fromJson? raw)
+  let cfg := if allowNewResourceNames then { cfg with allowNewResourceNames := true } else cfg
   let updated ← NamedEvaluationMaterialization.Postgres.GroupExpansion.expandGroup psql cfg
     (fun lim r => NamedPlacement.validate lim r.storeDir r.originStore r.output r.placements)
   IO.println updated.compress
 
 private def usage :=
-  "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG | --expand-group CONFIG"
+  "usage: hydra-managed-warm-setup-postgres [--attach-group | --recover-receipt | --recover-attach-receipt] CONFIG | --expand-group [--allow-new-resource-names] CONFIG"
 
 private inductive SetupCommand where
   | setup (psql path : System.FilePath)
   | attachGroup (psql path : System.FilePath)
-  | expandGroup (psql path : System.FilePath)
+  | expandGroup (psql path : System.FilePath) (allowNewResourceNames : Bool)
+  | recoverReceipt (psql path : System.FilePath) (kind : String)
 
 private def parseArgs : List String → Except String SetupCommand
   | [psql, "--attach-group", path] => .ok (.attachGroup psql path)
-  | [psql, "--expand-group", path] => .ok (.expandGroup psql path)
+  | [psql, "--recover-receipt", path] => .ok (.recoverReceipt psql path "setup")
+  | [psql, "--recover-attach-receipt", path] => .ok (.recoverReceipt psql path "attach-group")
+  | [psql, "--expand-group", "--allow-new-resource-names", path] => .ok (.expandGroup psql path true)
+  | [psql, "--expand-group", path, "--allow-new-resource-names"] => .ok (.expandGroup psql path true)
+  | [psql, "--expand-group", path] =>
+    if path == "--allow-new-resource-names" then
+      Hydra.Cli.failUsage usage
+    else .ok (.expandGroup psql path false)
   | [psql, path] =>
-    if path == "--attach-group" || path == "--expand-group" then
+    if path == "--attach-group" || path == "--expand-group" ||
+        path == "--recover-receipt" || path == "--recover-attach-receipt" ||
+        path == "--allow-new-resource-names" then
       Hydra.Cli.failUsage usage
     else .ok (.setup psql path)
   | _ => Hydra.Cli.failUsage usage
 
 private def execute : SetupCommand → IO Unit
   | .attachGroup psql path => attachGroup psql path
-  | .expandGroup psql path => runExpandGroup psql path
+  | .recoverReceipt psql path kind => recoverReceipt psql path kind
+  | .expandGroup psql path allowNew => runExpandGroup psql path allowNew
   | .setup psql path => do
     let raw ← Hydra.Cli.parseJsonFile path
     let c : Setup ← IO.ofExcept (Lean.fromJson? raw)

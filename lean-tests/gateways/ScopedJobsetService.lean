@@ -120,12 +120,12 @@ def main (args : List String) : IO Unit := do
   unavailable composed.list
   unavailable composed.operations
   unavailable seenA
-  let .registered 1 false ← composed.trigger "b" "release" false (some "same")
+  let .registered 1 false _ ← composed.trigger "b" "release" false (some "same")
     | throw (IO.userError "healthy jobset unavailable")
   check ((← seenB).realizationHolds == some #[⟨7, 0⟩]) "lost explicit zero on healthy route"
   offline.set false
   check ((← first).project == "a" && (← seenA).realizationHolds == some #[⟨7, 1⟩]) "failed opener did not recover"
-  let .registered 1 false ← composed.trigger "a" "release" false (some "same")
+  let .registered 1 false _ ← composed.trigger "a" "release" false (some "same")
     | throw (IO.userError "first trigger was misrouted")
   let _ ← composed.run "b" "release" "historical-b" 1
   unavailable (composed.trigger "a" "release" true (some "lost"))

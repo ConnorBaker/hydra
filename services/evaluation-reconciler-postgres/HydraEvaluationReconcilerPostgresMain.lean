@@ -128,13 +128,15 @@ private def usage := String.intercalate "\n" [
   "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG",
   "       hydra-evaluation-reconciler-postgres --poll-roster CONFIG",
   "       hydra-evaluation-reconciler-postgres --recover-selection CONFIG TRIGGER_ID",
-  "       hydra-evaluation-reconciler-postgres (--install-managed-successors | --install-managed-successor-selection) CONFIG",
+  "       hydra-evaluation-reconciler-postgres (--install-managed-successors | --install-managed-successor-selection | --install-predecessor-retirements) CONFIG",
   "       hydra-evaluation-reconciler-postgres --resume-grouped-successor CONFIG TRIGGER",
   "       hydra-evaluation-reconciler-postgres (--select-grouped-successor | --repair-grouped-successor) CONFIG TRIGGER",
   "       hydra-evaluation-reconciler-postgres (--reserve-managed-successors | --visit-managed-successors) CONFIG REQUESTS",
   "       hydra-evaluation-reconciler-postgres --auto-route-successor CONFIG TRIGGER",
   "       hydra-evaluation-reconciler-postgres --settle-grouped-successor CONFIG TRIGGER",
   "       hydra-evaluation-reconciler-postgres --retire-grouped-predecessor CONFIG TRIGGER (--predecessor-quiescent | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
+  "       hydra-evaluation-reconciler-postgres --dispose-abandoned-evaluation CONFIG TRIGGER (--journal-fenced | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
+  "       hydra-evaluation-reconciler-postgres --takeover-grouped-evaluation CONFIG TRIGGER (--journal-fenced | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
   "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
 
 private inductive ReconcilerCommand where
@@ -152,6 +154,8 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
     .ok (.reconcile psql path (.successors .installSelection))
   | [psql, "--install-managed-successors", path] =>
     .ok (.reconcile psql path (.successors .install))
+  | [psql, "--install-predecessor-retirements", path] =>
+    .ok (.reconcile psql path (.successors .installRetirement))
   | [psql, "--select-grouped-successor", path, token] =>
     withToken psql path token (.successors <| .delivery .select ·)
   | [psql, "--repair-grouped-successor", path, token] =>
@@ -172,6 +176,18 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
     withToken psql path token (.successors <| .retirePredecessor · (.host provider inst proof))
   | [psql, "--retire-grouped-predecessor", path, token, "--termination-evidence", raw] =>
     withToken psql path token (.successors <| .retirePredecessor · (.raw raw))
+  | [psql, "--dispose-abandoned-evaluation", path, token, "--journal-fenced"] =>
+    withToken psql path token (.successors <| .disposeAbandoned · .journalQuiescent)
+  | [psql, "--dispose-abandoned-evaluation", path, token, "--host-termination", provider, inst, proof] =>
+    withToken psql path token (.successors <| .disposeAbandoned · (.host provider inst proof))
+  | [psql, "--dispose-abandoned-evaluation", path, token, "--termination-evidence", raw] =>
+    withToken psql path token (.successors <| .disposeAbandoned · (.raw raw))
+  | [psql, "--takeover-grouped-evaluation", path, token, "--journal-fenced"] =>
+    withToken psql path token (.successors <| .takeoverGroup · .journalQuiescent)
+  | [psql, "--takeover-grouped-evaluation", path, token, "--host-termination", provider, inst, proof] =>
+    withToken psql path token (.successors <| .takeoverGroup · (.host provider inst proof))
+  | [psql, "--takeover-grouped-evaluation", path, token, "--termination-evidence", raw] =>
+    withToken psql path token (.successors <| .takeoverGroup · (.raw raw))
   | [psql, "--recover-selection", path, token] => withToken psql path token .recover
   | [psql, "--install-roster", path] => .ok (.reconcile psql path .install)
   | [psql, "--poll-roster", path] => .ok (.reconcile psql path (.visit .poll))
@@ -179,7 +195,8 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
   | [psql, path, token] =>
     if ["--resume-grouped-successor", "--select-grouped-successor", "--repair-grouped-successor",
         "--reserve-managed-successors", "--visit-managed-successors", "--auto-route-successor",
-        "--settle-grouped-successor", "--retire-grouped-predecessor", "--recover-selection",
+        "--settle-grouped-successor", "--retire-grouped-predecessor",
+        "--dispose-abandoned-evaluation", "--takeover-grouped-evaluation", "--recover-selection",
         "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
       Hydra.Cli.failUsage usage
     else withToken psql path token (.visit <| .exact ·)
@@ -210,12 +227,32 @@ private def runSuccessors {grouped : Bool} (env : ReconcileEnv) (action : Succes
   runSuccessorAction env.render action ⟨env.cfg, destination, route, link, env.scope, placement, env.id⟩
     (if grouped then some NamedPlacement.encodeOffer else none)
 
+private def parseEvidenceSpec (env : ReconcileEnv) (spec : PredecessorEvidenceSpec) :
+    IO (Option (Protected Evaluator.Grpc.Start.Error env.id) × Successor.Settlement.PredecessorEvidence) := do
+  match spec with
+  | .journalQuiescent =>
+    pure (some (← env.route), Successor.Settlement.PredecessorEvidence.journalQuiescent)
+  | .host provider inst proof =>
+    let suffix := ((env.id.val.drop 17).take 32).toString
+    let actorId := if suffix.isEmpty then "eval-predecessor" else s!"eval-{suffix}"
+    let parsed ← IO.ofExcept (Hydra.Agent.TerminationEvidence.parse
+      s!"host-terminated:{provider}:{inst}:{actorId}:{proof}")
+    pure (none, Successor.Settlement.PredecessorEvidence.termination parsed)
+  | .raw rawEvidence =>
+    let parsed ← IO.ofExcept (Hydra.Agent.TerminationEvidence.parse rawEvidence)
+    pure (none, Successor.Settlement.PredecessorEvidence.termination parsed)
+
 private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileEnv IO Unit := fun env => do
   let c := env.cfg.managedWarmQueue
   let link : ManagedWarm.GroupLink := ⟨env.e, env.d, ⟨c.wireHistory, c.scope⟩, c.rule⟩
   let roster : Roster.Group.Config := ⟨link, env.scope, c.evaluationPlacement, env.trust⟩
-  -- Settlement and predecessor retirement work regardless of managedSuccessorPolicy.
+  -- Settlement, retirement installation, predecessor retirement, abandonment disposal,
+  -- and fenced takeover work regardless of managedSuccessorPolicy.
   match command with
+  | .successors .installRetirement =>
+    Successor.Settlement.installRetirement link
+    IO.println "installed"
+    return
   | .successors (.settleGroup token) =>
     let (_, target, peer, limit) ← successorEndpoint env.json env.id
     let replacement := Protected.grpc target c.evaluationPlacement.claimant peer limit
@@ -240,18 +277,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
     return
   | .successors (.retirePredecessor token spec) =>
     let (_, target, _, _) ← successorEndpoint env.json env.id
-    let (source?, ev) ← match spec with
-      | .journalQuiescent =>
-        pure (some (← env.route), Successor.Settlement.PredecessorEvidence.journalQuiescent)
-      | .host provider inst proof =>
-        let suffix := ((env.id.val.drop 17).take 32).toString
-        let actorId := if suffix.isEmpty then "eval-predecessor" else s!"eval-{suffix}"
-        let parsed ← IO.ofExcept (Hydra.Agent.TerminationEvidence.parse
-          s!"host-terminated:{provider}:{inst}:{actorId}:{proof}")
-        pure (none, Successor.Settlement.PredecessorEvidence.termination parsed)
-      | .raw rawEvidence =>
-        let parsed ← IO.ofExcept (Hydra.Agent.TerminationEvidence.parse rawEvidence)
-        pure (none, Successor.Settlement.PredecessorEvidence.termination parsed)
+    let (source?, ev) ← parseEvidenceSpec env spec
     let res ← Successor.Settlement.retirePredecessorGroup link env.scope c.evaluationPlacement
       (original := env.id) (target := target) source? IetsInventoryProfile.executionDecoder
       (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 ev
@@ -262,6 +288,41 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
       ("operation", toJson (toString res.predecessor)),
       ("mode", toJson res.mode),
       ("released", toJson res.released)
+    ]).compress
+    return
+  | .successors (.disposeAbandoned token spec) =>
+    let (source?, ev) ← parseEvidenceSpec env spec
+    let res ← Successor.Settlement.disposeAbandonedPredecessor link env.scope c.evaluationPlacement
+      (original := env.id) source? IetsInventoryProfile.executionDecoder
+      (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 ev
+    IO.println (Json.mkObj [
+      ("status", "abandoned"),
+      ("request", toJson (toString res.key.request)),
+      ("generation", toJson (toString res.key.generation)),
+      ("operation", toJson (toString res.operation)),
+      ("mode", toJson res.mode),
+      ("released", toJson res.released)
+    ]).compress
+    return
+  | .successors (.takeoverGroup token spec) =>
+    let (_, target, peer, limit) ← successorEndpoint env.json env.id
+    let replacement := Protected.grpc target c.evaluationPlacement.claimant peer limit
+    let (source?, ev) ← parseEvidenceSpec env spec
+    let res ← Successor.Settlement.fenceAndRouteSuccessor link env.scope c.evaluationPlacement
+      (original := env.id) (target := target) source? replacement
+      IetsInventoryProfile.executionDecoder
+      (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 ev
+    IO.println (Json.mkObj [
+      ("status", "taken-over"),
+      ("request", toJson (toString res.key.request)),
+      ("generation", toJson (toString res.key.generation)),
+      ("predecessor", toJson (toString res.predecessor)),
+      ("successor", toJson (toString res.successor)),
+      ("frontier", toJson res.frontier),
+      ("seededCursor", toJson res.seededCursor),
+      ("reserved", toJson res.reserved),
+      ("releasedPredecessor", toJson res.releasedPredecessor),
+      ("mode", toJson res.mode)
     ]).compress
     return
   | _ => pure ()
@@ -309,6 +370,9 @@ private def reconcileSingle (command : Reconciler.Command) : ReaderT ReconcileEn
   let policy := successor.map fun (target, repair, _, _) => (target, repair)
   let roster : Roster.Config := ⟨link, env.scope, c.evaluationPlacement, env.trust, policy⟩
   match command with
+  | .successors .installRetirement =>
+    Successor.Settlement.installRetirement link
+    IO.println "installed"
   | .successors action => runSuccessors env action link
   | .recover token =>
     Reconcile.recoverSelection link env.render env.scope token.toUTF8 c.evaluationPlacement env.id

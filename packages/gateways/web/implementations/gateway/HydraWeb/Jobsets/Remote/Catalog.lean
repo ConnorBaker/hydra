@@ -121,6 +121,7 @@ private def describeCommand : Command → String
   | .jobPage p n _ _ limit => s!"jobPage project={p} jobset={n} limit={limit}"
   | .run p n epoch id => s!"run project={p} jobset={n} epoch={epoch} id={id}"
   | .trigger p n force token => s!"trigger project={p} jobset={n} force={force} hasTriggerId={token.isSome}"
+  | .lookupTrigger p n _ _ => s!"lookupTrigger project={p} jobset={n}"
   | .restart p n _ r => s!"restart project={p} jobset={n} parentEpoch={r.epoch} parentId={r.runId}"
 
 open Hydra.Protocol.JobsetGateway in
@@ -142,6 +143,7 @@ private def describeCheckFailure : (cmd : Command) → ServiceReply cmd → Stri
     else if h.name != n then "jobset_mismatch"
     else "correlation_mismatch"
   | .trigger .., _ => "missing_trigger_identity"
+  | .lookupTrigger .., _ => "invalid_lookup_trigger_reply"
   | .restart .., _ => "invalid_restart_reply"
   | _, _ => "correlation_mismatch"
 
@@ -175,6 +177,7 @@ public def Portfolio.service (portfolio : Portfolio) : Service where
   operations := aggregate portfolio.lanes
   read p n := call portfolio p n (.read p n) none
   trigger p n force token := call portfolio p n (.trigger p n force token) .unknown
+  lookupTrigger p n token force := call portfolio p n (.lookupTrigger p n token force) (some .unknown)
   history p n := call portfolio p n (.history p n) none
   historyPage p n cursor limit := call portfolio p n (.historyPage p n cursor limit) .unknown
   jobPage p n job cursor limit := call portfolio p n (.jobPage p n job cursor limit) .unknown

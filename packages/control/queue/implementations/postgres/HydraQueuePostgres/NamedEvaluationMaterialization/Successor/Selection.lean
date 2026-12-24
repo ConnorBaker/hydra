@@ -156,11 +156,56 @@ public def accept (l : Link) (render : Render) (i : Intent) {id : JournalAuthori
   acceptUsing l (Early.validateOffer l.destination.config l.rule) render i route row
 
 /-- Require the complete installed group at acceptance. Inventory reads
-use the verified destination writer, including its fleet guard. -/
+use the verified destination writer, including its fleet guard. Supports
+zero-frontier (`fresh`/`begun`) takeovers and scans past unrelated prefix
+reports on the replacement journal (up to 256 reports). -/
 public def acceptGroup (l : GroupLink) (render : Render) (i : Intent) {id : JournalAuthority.Id}
     (route : Protected ε id) (row : Row l i route.claimant) : IO Bool := do
   let link ← verifiedGroup l
-  acceptUsing link (ManagedWarm.validateGroup link) render i route ⟨row.call, row.assignment⟩
+  let (receipt, work, acc0, term0) ←
+    if i.frontier == 0 then
+      let some (rec, w) ← recover link i route ⟨row.call, row.assignment⟩
+        | throw (IO.userError "stale grouped successor dispatch")
+      let c := link.evaluator.config
+      let store ← ResourceReservedPostgres.reopen link.tx c.pool c.limits c.pin.identity
+      match ← NamedCapacity.begin (restricted store rec.successor) (.bound route) rec.successor with
+      | .ok _ => pure ()
+      | .error .notDispatched => throw (IO.userError "stale grouped successor dispatch")
+      | .error _ => throw (IO.userError "unconfirmed successor Start")
+      unless (← store.authority.dispatch rec.successor.key) == some (expected rec.successor) do
+        throw (IO.userError "stale grouped successor dispatch")
+      pure (rec, w, (#[] : Array (Journal.ReportAt (Iets.Report × String))),
+        (none : Option (Journal.Terminal IetsJournal.TerminalOutcome)))
+    else
+      let v ← visit link i route ⟨row.call, row.assignment⟩
+      match v with
+      | .rejected _ => throw (IO.userError "invalid successor prefix")
+      | .skipped => throw (IO.userError "stale grouped successor dispatch")
+      | .deferred => return false
+      | .matched m =>
+        pure (m.receipt, m.work, m.confirmed.page.reports, m.confirmed.page.terminal)
+  let mut acc := acc0
+  let mut priorTerm := term0
+  for _ in [:257] do
+    let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
+        work.attempt work.source acc.size priorTerm 1
+      | throw (IO.userError "invalid successor continuation")
+    if page.reports.isEmpty then return false
+    let #[entry] := page.reports | throw (IO.userError "invalid successor continuation")
+    if entry.report.1.name == link.rule.name then
+      if page.terminal.any (·.outcome != .completed) then return false
+      let comparedFull : Page := ⟨work.attempt, work.source, 0, acc, priorTerm⟩
+      let item ← IO.ofExcept (propose link render receipt comparedFull page)
+      let _ ← ManagedWarm.validateGroup link item.registered
+      unless (← ManagedWarm.inventory link work).isEmpty do
+        throw (IO.userError "existing successor child")
+      commit link i receipt (encode link i receipt comparedFull page item.registered)
+      return true
+    else
+      unless acc.size < 256 do throw (IO.userError "successor prefix exceeds bound 256")
+      acc := acc.push entry
+      priorTerm := page.terminal
+  throw (IO.userError "successor prefix exceeds bound 256")
 
 /-- Accepted ticket reconstructed under the supplied trigger and policy. -/
 public structure Decoded where

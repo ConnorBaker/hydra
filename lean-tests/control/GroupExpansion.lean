@@ -348,4 +348,75 @@ def main (args : List String) : IO Unit := do
   let thirdLinkB : ManagedWarm.GroupLink := { newLinkB with rule := thirdRuleB }
   Successor.GroupPoll.reopen { pollA1 with group := { pollA1.group with link := thirdLinkA } }
   Successor.GroupPoll.reopen { pollB1 with group := { pollB1.group with link := thirdLinkB } }
+  -- H9 / Section 3.5: adding a new resource dimension MUST fail with the exact
+  -- refusal message by default (`allowNewResourceNames = false`).
+  let dimLimits : Array ResourceReservation.Limit := #[⟨"alpha", 4⟩, ⟨"cpu", 8⟩]
+  match GroupExpansion.validateLimitsExpansionWith newLimits dimLimits false with
+  | .error msg =>
+    check (msg == "expanded realizationResourceLimits must preserve the exact resource names in canonical order")
+      s!"unexpected default refusal message: {msg}"
+  | .ok _ =>
+    throw (IO.userError "default validateLimitsExpansionWith unexpectedly allowed a new resource name")
+  -- Opt-in `allowNewResourceNames = true` allows inserting `"alpha"` before `"cpu"`
+  -- and reindexes pure charge vectors with `none` for the new dimension.
+  let .ok (oldDim, newDim) := GroupExpansion.validateLimitsExpansionWith newLimits dimLimits true
+    | throw (IO.userError "opt-in validateLimitsExpansionWith rejected valid new resource dimension")
+  let reindexed := GroupExpansion.reindexChargeVector
+    (oldDim.map (·.name)) (newDim.map (·.name)) #[some 3]
+  check (reindexed == #[none, some 3])
+    s!"unexpected reindexed charge vector: {repr reindexed}"
+  -- Verify live slot_grants reindexing (both held and unheld rows) via expandGroup
+  -- with allowNewResourceNames = true.
+  let some thirdLanes := (updatedSame1.getObjValAs? (Array Json) "lanes").toOption
+    | throw (IO.userError "missing lanes in updatedSame1 receipt")
+  let #[recA2, recB2] := thirdLanes | throw (IO.userError "expected 2 updated lane receipts")
+  let expandDimCfg : GroupExpansion.Config := {
+    realizationResourceLimits := dimLimits
+    lanes := #[⟨recA2, thirdRuleA⟩, ⟨recB2, thirdRuleB⟩]
+    allowNewResourceNames := true }
+  -- Seed one held and one unheld slot_grants row on managed before dimension expansion.
+  let mPoolOld ← WarmPool.Postgres.Managed.reopen mTx
+    { fleet with limits := newLimits, claimants := thirdClaimants } 19
+  let dDesc1 ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"d1", #[⟨"cpu", 1⟩]⟩)
+  let dDesc2 ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"d2", #[⟨"cpu", 2⟩]⟩)
+  mPoolOld.store.reserve ⟨90001, 0⟩
+  mPoolOld.store.reserve ⟨90002, 0⟩
+  let .grant (.recorded (.granted 0)) ← mPoolOld.store.grant ⟨90001, 0⟩ 501 ⟨19, none, dDesc1⟩
+    | throw (IO.userError "failed to seed held grant before dimension expansion")
+  let .grant (.recorded (.granted 0)) ← mPoolOld.store.grant ⟨90002, 0⟩ 502 ⟨19, none, dDesc2⟩
+    | throw (IO.userError "failed to seed unheld grant before dimension expansion")
+  check ((← mPoolOld.journal.retire ⟨90002, 0⟩ ⟨502, 19, 0, dDesc2⟩) == .unused)
+    "failed to retire unused grant before dimension expansion"
+  check (← mPoolOld.store.release ⟨90002, 0⟩ 0)
+    "failed to release retired unused grant before dimension expansion"
+  discard <| GroupExpansion.expandGroup psql expandDimCfg validate
+  let reindexedRows ← mTx "SELECT string_agg(concat(request_id::text, ':', CASE WHEN held THEN 'held' ELSE 'unheld' END, ':', array_length(charges, 1)::text, ':', coalesce(charges[1]::text, 'null'), ':', coalesce(charges[2]::text, 'null')), ',' ORDER BY request_id) FROM hydra_resource_reserved.slot_grants WHERE request_id IN (90001, 90002)" true
+  check (reindexedRows == "90001:held:2:null:1,90002:unheld:2:null:2")
+    s!"unexpected reindexed slot_grants rows: {reindexedRows}"
+  -- Verify Managed.reopen capacity and winnerWhileHeld match post-H9 reindexed NULL dimensions.
+  let mPoolNew ← WarmPool.Postgres.Managed.reopen mTx
+    { fleet with limits := dimLimits, claimants := thirdClaimants } 19
+  let capNew ← mPoolNew.capacity
+  check (capNew.size == 2) s!"expected 2 capacity dimensions after expansion, got {capNew.size}"
+  let heldWinner ← ResourceReservedPostgres.winnerWhileHeld mTx newDim ⟨90001, 0⟩ ⟨501, 19, 0, dDesc1⟩
+  check heldWinner.isSome
+    "winnerWhileHeld failed to match post-H9 held grant with NULL resource dimension"
+  -- H2 regression: ManagedObservation.parseReply distinguishes empty replies,
+  -- valid fresh unenrolled child diagnostics, and partial/corrupt enrollments.
+  let obsW := ResourceReservedPostgres.HeldPage.window dPin fleet.pool dimLimits 1 1 .managedWarm
+  let obsInputs : Fin thirdRuleA.placements.size → PlacementSet.Discovery.Input := fun _ =>
+    ⟨preItem, "w19", "b19", { key := ⟨1, 0⟩, operation := 1, request := ⟨19, none, ""⟩ }⟩
+  let emptyErr ← (NamedRealizationConsumer.Postgres.ManagedObservation.parseReply (r := thirdRuleA) obsW obsInputs "").toBaseIO
+  match emptyErr with
+  | .error e =>
+    check (!e.toString.contains "unexpected end of input" && e.toString.contains "invariant failure")
+      s!"unexpected empty reply error: {e}"
+  | .ok _ => throw (IO.userError "parseReply accepted empty reply")
+  let partialDiag := "{\"diagnostic\":true,\"poolMatched\":true,\"cursorBound\":true,\"originMatched\":true,\"allocatorMatched\":true,\"childCount\":1,\"parentCount\":1,\"enrollmentCount\":1,\"enrollmentMismatch\":true,\"grantCount\":0,\"slotGrantCount\":0,\"grantMismatch\":false}"
+  let partialErr ← (NamedRealizationConsumer.Postgres.ManagedObservation.parseReply (r := thirdRuleA) obsW obsInputs partialDiag).toBaseIO
+  match partialErr with
+  | .error e =>
+    check (e.toString.contains "invariant failure" && e.toString.contains "enrollmentMismatch=true")
+      s!"unexpected partial diagnostic error: {e}"
+  | .ok _ => throw (IO.userError "parseReply accepted partial enrollment diagnostic")
   IO.println "H9 shared 2-lane group expanded 4->8 and same-binding 8->9 idempotently, reopened v2 trigger cursors, fenced old config, and resolved pre-expansion child via ledger DB"

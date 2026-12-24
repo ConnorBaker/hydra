@@ -135,9 +135,63 @@ def reply : Jobset.TriggerResult → Status × Json
   | .accepted runId reused =>
     (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
       ("reused", toJson reused)])
-  | .registered runId replayed =>
-    (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
-      ("durable", toJson true), ("replayed", toJson replayed)])
+  | .registered runId replayed epoch =>
+    let fields := [("accepted", toJson true), ("runId", toJson runId),
+      ("durable", toJson true), ("replayed", toJson replayed)]
+    let fields := fields ++ epoch.toList.map fun e => ("epoch", toJson e)
+    (.accepted, Json.mkObj fields)
+
+/-- Decode a read-only trigger lookup request body. Requires a nonblank
+`triggerId`, accepts optional Boolean `force`, and rejects unknown fields
+(including `epoch` and `runId`). -/
+def decodeLookup (bytes : ByteArray) : Except Json (String × Option Bool) := do
+  let some body := String.fromUTF8? bytes
+    | throw (errorJson "expected UTF-8 JSON")
+  let .ok payload := Json.parse body
+    | throw (errorJson "expected valid JSON")
+  let .ok fields := payload.getObj?
+    | throw (errorJson "expected a JSON object with a nonblank triggerId string")
+  if fields.contains "epoch" || fields.contains "runId" then
+    throw (errorJson "unexpected run handle field in trigger lookup" (some "invalid_trigger_id"))
+  for (key, _) in fields.toList do
+    unless key == "triggerId" || key == "force" do
+      throw (errorJson s!"unexpected field '{key}' in trigger lookup" (some "invalid_trigger_lookup"))
+  let triggerId ← match fields.get? "triggerId" with
+    | some (.str id) =>
+      if id.trimAscii.isEmpty then
+        throw (errorJson "expected a nonblank triggerId string" (some "invalid_trigger_id"))
+      else pure id
+    | _ => throw (errorJson "expected a nonblank triggerId string" (some "invalid_trigger_id"))
+  let force ← match fields.get? "force" with
+    | none => pure none
+    | some (.bool b) => pure (some b)
+    | some _ =>
+      throw (errorJson "expected a Boolean force field in trigger lookup" (some "invalid_force"))
+  return (triggerId, force)
+
+/-- Serve a read-only lookup for a previously registered durable trigger identity.
+Never creates a run and never falls back to `.latest`. -/
+def lookup (service : Jobset.Service) (project name : String) (bytes : ByteArray) :
+    IO (Status × Json) := do
+  match decodeLookup bytes with
+  | .error problem => return (.badRequest, problem)
+  | .ok (triggerId, force) =>
+    let .observed answer ← dispatch service (.lookupTrigger project name triggerId force)
+      | return failedPair
+    match answer with
+    | none => return (.notFound, errorJson "unknown trigger" (some "unknown_trigger"))
+    | some result =>
+      let (replyStatus, payload) := reply result
+      let status := match result with
+        | .registered .. => .ok
+        | _ => replyStatus
+      return (status, payload)
+
+/-- The POST continuation for read-only trigger lookup once the request body arrives. -/
+def respondLookup (service : Jobset.Service) (project name : String) (body : ByteArray) :
+    ContextAsync (Response Body.Full) := do
+  let (status, payload) ← EAsync.lift (lookup service project name body)
+  jsonResponse status payload
 
 /-- Serve one complete JSON body after selecting POST /trigger and its jobset.
 The outer HTTP handler still has to send the response. -/
@@ -428,7 +482,7 @@ private def probeAny (probes : Array (IO (Task Bool))) (budgetMs : Nat) :
   readiness false
 
 private def jobsetMethod? : List String → Option Method
-  | ["trigger"] | ["restart"] => some .post
+  | ["trigger"] | ["trigger", "lookup"] | ["restart"] => some .post
   | [] | ["runs"] | ["runs", _, _]
   | ["inputs", _, _, _] | ["logs", _, _, _] | ["logs", _, _, _, _]
   | ["jobs", _, "page", _, "first"] | ["jobs", _, "page", _, _, _] | ["jobs", _, "page", _, _, _, _]
@@ -513,6 +567,11 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
     logRequest service p n epoch id selection (some step)
   | #["api", "v1", "jobsets", project, name, "trigger"], .post =>
     trigger service project name false request
+  | #["api", "v1", "jobsets", project, name, "trigger", "lookup"], .post =>
+    unless hasJsonBody request do
+      return ← unsupportedMediaType
+    let body ← request.body.readAll (α := ByteArray)
+    Trigger.respondLookup service project name body
   | #["api", "v1", "jobsets", project, name, "restart"], .post =>
     trigger service project name true request
   | parts, _ =>

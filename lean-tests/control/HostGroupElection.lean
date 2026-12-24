@@ -1,0 +1,288 @@
+import HydraCompletionApi.ResourceReservation.Json
+import HydraDirectoryPostgres.ExecutorDirectory
+import HydraElasticityPostgres.Managed
+import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
+import HydraRegistryPostgres.RealizationRegistration
+import HydraSqlPostgres.Service
+import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraWorkerRpc.Grpc.RouteCheck
+
+/-!
+Real PostgreSQL integration test for Wave 2.5 Slice 2.5-C (`H14` + `recoverPrejoinHost`):
+1. `registerGroupMember` with `advertiseDirectory := false` reports
+   `outcomeClass == "unadvertised_open_gate"` and `gateOpenedUnadvertised == true`;
+   re-running with `advertiseDirectory := true` advertises idempotently (`reopened == false`).
+2. Minimal `H14` timing control: two members `19` and `20`, `allowReopen = false`,
+   `allowDrain = true`, `quietMs = 200`; `20` closed with directory row retained at
+   revision 1 and its port replaced by a silent TCP blackhole (`timeoutMs = 1200 >> quietMs`).
+   - Concurrent `runGroupElection` (draining `19`) vs routine `runGroupElection` drains `19`
+     cleanly with ZERO `uncertain warm gate write` errors; any loser returns `election_missed`.
+   - Targeted `drainGroupMember` races routine `runGroupElection` and closes `19` promptly
+     without waiting on `20`'s blackhole timeout.
+3. Single-statement read-only `inspectGroup` reports `pulse`, `directoryHost`/`directoryPort`,
+   and `demand` (`selected = 2, pending = 2, unreserved = 1, charged = 1`) when 1 binding is
+   unreserved and 1 binding is reserved+granted.
+4. `drainGroupMember` on a held slot fails closed with `[known_refusal]` and leaves it held.
+5. `recoverPrejoinHost`:
+   - `--never-admitted` on closed peer `20` (`generation > 0`, `directoryRevision == 1`) refuses.
+   - Multi-grant pre-join claimant `21` with grant #2 `claimed` rolls back atomically so BOTH
+     grant #1 and grant #2 remain `held = true` (H11).
+   - Multi-grant unclaimed claimant `22` (`neverAdmitted = true`) retires both atomically to
+     `retired-unused` and clears `heldAfter = false`.
+-/
+
+open Lean (Json toJson)
+open Hydra Hydra.Agent Hydra.Completion Hydra.Controller
+open Hydra.Controller.WarmPool.Postgres
+open Hydra.Controller.SchedulerPostgresHost.Group
+open Std.Async Std.Net
+
+private def check (ok : Bool) (reason : String) : IO Unit :=
+  unless ok do throw (IO.userError reason)
+
+private def rejectContaining (op : IO α) (needle reason : String) : IO Unit := do
+  match ← op.toBaseIO with
+  | .ok _ => throw (IO.userError s!"{reason}: unexpectedly succeeded")
+  | .error e =>
+    check (e.toString.contains needle) s!"{reason}: expected '{needle}' in '{e}'"
+
+private def serve (callback : IO H2.StreamHandler) (run : UInt16 → IO Unit) : IO Unit := do
+  let socket ← TCP.Socket.Server.mk
+  try
+    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    socket.listen 8
+    let .v4 address ← socket.getSockName | throw (IO.userError "expected a loopback socket")
+    let first ← socket.accept.asTask
+    let task ← IO.asTask (prio := .dedicated) (do
+      let mut pending := first
+      repeat
+        let connection ← Async.ofAsyncTask pending
+        pending ← socket.accept.asTask
+        background (prio := .dedicated) do
+          try
+            H2.serveTransportAsync (H2.tcpTransportAsync connection) (← callback)
+          finally
+            connection.close : Async Unit).block
+    try run address.port finally IO.cancel task
+  finally
+    socket.close
+
+private def serveBlackhole (run : UInt16 → IO Unit) : IO Unit := do
+  let socket ← TCP.Socket.Server.mk
+  try
+    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    socket.listen 8
+    let .v4 address ← socket.getSockName | throw (IO.userError "expected a loopback socket")
+    let first ← socket.accept.asTask
+    let task ← IO.asTask (prio := .dedicated) (do
+      let mut pending := first
+      repeat
+        let connection ← Async.ofAsyncTask pending
+        pending ← socket.accept.asTask
+        background (prio := .dedicated) do
+          try
+            IO.sleep 2500
+          finally
+            connection.close : Async Unit).block
+    try run address.port finally IO.cancel task
+  finally
+    socket.close
+
+private def mkRouteServer (fleet : WarmPool.Postgres.Config) (claimant : UInt64) (actor : WorkerInstance) :
+    IO H2.StreamHandler := do
+  let authority : Agent.Grpc.RouteAuthority := ⟨pure (fleet.wireHistory, some fleet.scope), claimant⟩
+  let server := Agent.Grpc.RouteCheck.registerInstance Grpc.Server.empty (some fleet.wireHistory) authority actor
+  return server.handlerFor
+
+private def firstRealization : UInt64 := 9223372036854775808
+private def lastRealization : UInt64 := 9223372036854776808
+
+def main (args : List String) : IO Unit := do
+  let [psql, services, _dir] := args
+    | throw (IO.userError "expected psql services directory")
+  let target : Sql.Postgres.ServiceTarget := ⟨"hg_managed", services⟩
+  let tx := (target.connection psql).transaction
+  let wireHistory := Sql.encodeBlob (← IO.getRandomBytes 32)
+  let scope := Sql.encodeBlob (← IO.getRandomBytes 32)
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 8⟩]
+  let claimants : Array UInt64 := #[19, 20, 21, 22]
+  let fleet ← Managed.Election.provision tx ⟨"", wireHistory, "warm", limits, scope, claimants⟩
+  let pool19 ← Managed.reopen tx fleet 19
+  let some dPin := pool19.store.lineage | throw (IO.userError "missing managed lineage")
+  let dirId : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  ExecutorDirectory.Postgres.provision tx dirId
+  discard <| Hydra.Controller.PostgresRealizationRegistration.openWith tx firstRealization lastRealization
+  let actor19 ← IO.ofExcept (WorkerInstance.parse "worker-19-boot-1")
+  let actor20 ← IO.ofExcept (WorkerInstance.parse "worker-20-boot-1")
+  try
+    serve (mkRouteServer fleet 19 actor19) fun port19 => do
+      let mkCfg (port20 : UInt16) (drain19 allowReopen allowDrain : Bool) (t20 : Option Nat := none) :
+          GroupHostConfig := {
+        postgres := target
+        history := fleet.history
+        wireHistory := fleet.wireHistory
+        scope := fleet.scope
+        pool := fleet.pool
+        resourceLimits := limits
+        claimants
+        members := #[
+          { claimant := 19, host := "127.0.0.1", port := port19.toNat, drainRequested := drain19 },
+          { claimant := 20, host := "127.0.0.1", port := port20.toNat, timeoutMs := t20, drainRequested := false }
+        ]
+        quietMs := 200
+        allowDrain
+        allowReopen }
+      -- Phase 1: register 19 (unadvertised first, then advertised) and 20.
+      let savedPort20 ← IO.mkRef (0 : Nat)
+      serve (mkRouteServer fleet 20 actor20) fun port20 => do
+        savedPort20.set port20.toNat
+        let cfg := mkCfg port20 false true true
+        let r19Unadv ← registerGroupMember psql cfg 19 actor19 false
+        check ((r19Unadv.getObjValAs? String "outcomeClass").toOption == some "unadvertised_open_gate")
+          s!"expected unadvertised_open_gate, got {r19Unadv.compress}"
+        check ((r19Unadv.getObjValAs? Bool "gateOpenedUnadvertised").toOption == some true)
+          "expected gateOpenedUnadvertised=true"
+        let inspUnadv ← inspectGroup psql cfg
+        let membersUnadv ← IO.ofExcept (inspUnadv.getObjValAs? (Array Json) "members")
+        let some m19u := membersUnadv.find? (fun j => (j.getObjValAs? UInt64 "claimant").toOption == some 19)
+          | throw (IO.userError "missing claimant 19 in inspectGroup")
+        check ((m19u.getObjValAs? String "admitted").toOption == some actor19.text &&
+               (m19u.getObjValAs? Bool "directoryMatches").toOption == some false)
+          s!"unexpected unadvertised inspect state: {m19u.compress}"
+        let r19Adv ← registerGroupMember psql cfg 19 actor19 true
+        check ((r19Adv.getObjValAs? Bool "reopened").toOption == some false &&
+               (r19Adv.getObjValAs? Bool "directoryUpdated").toOption == some true &&
+               (r19Adv.getObjValAs? String "outcomeClass").toOption == some "registered")
+          s!"expected idempotent advertise for 19, got {r19Adv.compress}"
+        let r20 ← registerGroupMember psql cfg 20 actor20 true
+        check ((r20.getObjValAs? String "outcomeClass").toOption == some "registered")
+          s!"expected registered for 20, got {r20.compress}"
+        -- Close 20 while retaining its directory row (revision 1).
+        let d20 ← drainGroupMember psql cfg 20
+        check ((d20.getObjValAs? Bool "closed").toOption == some true &&
+               (d20.getObjValAs? Nat "directoryRevision").toOption == some 1)
+          s!"unexpected drain result for 20: {d20.compress}"
+      -- Phase 2: minimal H14 timing control with 20 powered off (silent TCP blackhole, timeoutMs=1200 >> quietMs=200).
+      serveBlackhole fun blackPort => do
+        let cfgDrain := mkCfg blackPort true false true (some 1200)
+        let cfgRoutine := mkCfg blackPort false false true (some 1200)
+        let tDrain ← IO.asTask (prio := .dedicated) (runGroupElection psql cfgDrain)
+        IO.sleep 60
+        let tRoutine ← IO.asTask (prio := .dedicated) (runGroupElection psql cfgRoutine)
+        let resDrain ← IO.ofExcept (← IO.wait tDrain)
+        let resRoutine ← IO.ofExcept (← IO.wait tRoutine)
+        let drainStatus := (resDrain.getObjValAs? String "status").toOption
+        let routineStatus := (resRoutine.getObjValAs? String "status").toOption
+        check (drainStatus == some "reconciled" || drainStatus == some "not_elected")
+          s!"unexpected drain election status: {resDrain.compress}"
+        check (routineStatus == some "reconciled" || routineStatus == some "not_elected")
+          s!"unexpected routine election status: {resRoutine.compress}"
+        if drainStatus == some "not_elected" then
+          check ((resDrain.getObjValAs? String "outcomeClass").toOption == some "election_missed")
+            s!"expected election_missed for losing drain: {resDrain.compress}"
+          -- Retry once after routine finishes: must succeed cleanly.
+          let retry ← runGroupElection psql cfgDrain
+          check ((retry.getObjValAs? String "status").toOption == some "reconciled")
+            s!"expected retry drain to reconcile: {retry.compress}"
+        if routineStatus == some "not_elected" then
+          check ((resRoutine.getObjValAs? String "outcomeClass").toOption == some "election_missed")
+            s!"expected election_missed for losing routine: {resRoutine.compress}"
+        let inspAfter1 ← inspectGroup psql cfgRoutine
+        let ms1 ← IO.ofExcept (inspAfter1.getObjValAs? (Array Json) "members")
+        let some m19a := ms1.find? (fun j => (j.getObjValAs? UInt64 "claimant").toOption == some 19)
+          | throw (IO.userError "missing 19 after H14 drain")
+        check ((m19a.getObjVal? "admitted").toOption == some Json.null)
+          s!"expected 19 closed after H14 drain: {m19a.compress}"
+        -- Reopen 19 and test targeted drainGroupMember racing routine runGroupElection.
+        discard <| registerGroupMember psql (mkCfg blackPort false true true (some 1200)) 19 actor19 true
+        let startMs ← IO.monoMsNow
+        let tTarget ← IO.asTask (prio := .dedicated) (drainGroupMember psql cfgRoutine 19)
+        let resTarget ← IO.ofExcept (← IO.wait tTarget)
+        let elapsed := (← IO.monoMsNow) - startMs
+        check ((resTarget.getObjValAs? Bool "closed").toOption == some true && elapsed < 1000)
+          s!"expected fast targeted drain (<1000ms without probing blackhole), got {elapsed}ms: {resTarget.compress}"
+        -- Reopen 19 again for held-slot & demand snapshot checks.
+        discard <| registerGroupMember psql (mkCfg blackPort false true true (some 1200)) 19 actor19 true
+        -- Seed 2 bindings in hydra_realization_registration.bindings; reserve+grant only the first.
+        let evBytes := "{\"fixture\":true}".toUTF8
+        let nameBytes := "[\"ci\",\"job\"]".toUTF8
+        let outBytes := "out".toUTF8
+        discard <| tx s!"
+          INSERT INTO hydra_realization_registration.bindings
+            (request_id, invocation, attempt, ordinal, name, selection, evidence)
+          VALUES
+            ({firstRealization}, 1, 0, 0, decode('{Sql.encodeBlob nameBytes}', 'hex'), decode('{Sql.encodeBlob outBytes}', 'hex'), decode('{Sql.encodeBlob evBytes}', 'hex')),
+            ({firstRealization + 1}, 2, 0, 0, decode('{Sql.encodeBlob nameBytes}', 'hex'), decode('{Sql.encodeBlob outBytes}', 'hex'), decode('{Sql.encodeBlob evBytes}', 'hex'));
+          SELECT 'seeded'" false
+        let desc1 ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"d1", #[⟨"cpu", 1⟩]⟩)
+        pool19.store.reserve ⟨firstRealization, 0⟩
+        let .grant (.recorded (.granted 0)) ← pool19.store.grant ⟨firstRealization, 0⟩ 101 ⟨19, none, desc1⟩
+          | throw (IO.userError "failed to grant held slot on 19")
+        let inspDemand ← inspectGroup psql cfgRoutine
+        check ((inspDemand.getObjValAs? Nat "pulse").toOption.isSome)
+          s!"expected pulse in inspectGroup: {inspDemand.compress}"
+        let demand ← IO.ofExcept (inspDemand.getObjVal? "demand")
+        check ((demand.getObjValAs? Nat "selected").toOption == some 2 &&
+               (demand.getObjValAs? Nat "pending").toOption == some 2 &&
+               (demand.getObjValAs? Nat "unreserved").toOption == some 1 &&
+               (demand.getObjValAs? Nat "charged").toOption == some 1 &&
+               (demand.getObjValAs? Bool "singleStatementSnapshot").toOption == some true)
+          s!"unexpected inspectGroup demand snapshot: {demand.compress}"
+        let ms2 ← IO.ofExcept (inspDemand.getObjValAs? (Array Json) "members")
+        let some m20 := ms2.find? (fun j => (j.getObjValAs? UInt64 "claimant").toOption == some 20)
+          | throw (IO.userError "missing closed peer 20")
+        let dirPort20 ← savedPort20.get
+        check ((m20.getObjValAs? String "directoryHost").toOption == some "127.0.0.1" &&
+               (m20.getObjValAs? Nat "directoryPort").toOption == some dirPort20 &&
+               (m20.getObjValAs? Nat "port").toOption == some blackPort.toNat)
+          s!"expected directoryHost/directoryPort ({dirPort20}) distinct from config port ({blackPort}) on closed peer 20: {m20.compress}"
+        -- Held slot refuses targeted drain with [known_refusal].
+        rejectContaining (drainGroupMember psql cfgRoutine 19) "[known_refusal]"
+          "drainGroupMember must refuse held slot"
+        -- recoverPrejoinHost --never-admitted MUST refuse previously admitted closed peer 20.
+        rejectContaining (recoverPrejoinHost psql cfgRoutine 20 "never-admitted" "never-admitted" true none)
+          "executor directory history"
+          "recoverPrejoinHost --never-admitted must reject closed peer with generation > 0 / directory history"
+        -- recoverPrejoinHost atomic multi-grant rollback when grant #2 is claimed (claimant 21).
+        let desc21a ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"d21a", #[⟨"cpu", 1⟩]⟩)
+        let desc21b ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"d21b", #[⟨"cpu", 1⟩]⟩)
+        pool19.store.reserve ⟨firstRealization + 2, 0⟩
+        pool19.store.reserve ⟨firstRealization + 3, 0⟩
+        let .grant (.recorded (.granted 0)) ← pool19.store.grant ⟨firstRealization + 2, 0⟩ 201 ⟨21, none, desc21a⟩
+          | throw (IO.userError "failed to grant 21a")
+        let .grant (.recorded (.granted 0)) ← pool19.store.grant ⟨firstRealization + 3, 0⟩ 202 ⟨21, none, desc21b⟩
+          | throw (IO.userError "failed to grant 21b")
+        discard <| tx s!"
+          INSERT INTO hydra_resource_reserved.launches (request_id, generation, assignment, state, boundary, occurrence, instance)
+          VALUES ({firstRealization + 3}, 0, 0, 'claimed', 'b'::bytea, 'o'::bytea, 'w21'::bytea);
+          SELECT 'claimed'" false
+        rejectContaining
+          (recoverPrejoinHost psql cfgRoutine 21 "host-termination"
+            "host-terminated:ec2:i-0021:claimant-21:proof-21" false none)
+          "refusing pre-join recovery"
+          "recoverPrejoinHost must refuse claimant 21 when second grant is claimed"
+        let held21 ← tx s!"SELECT count(*) FROM hydra_resource_reserved.slot_grants s
+          JOIN hydra_resource_reserved.recoverable_grants g USING (request_id, generation, operation)
+          WHERE g.claimant = 21 AND s.held" true
+        check (held21 == "2")
+          s!"expected atomic rollback leaving both grants on 21 held, got {held21}"
+        -- recoverPrejoinHost succeeds atomically for fresh unclaimed claimant 22 (2 grants).
+        let pool22 ← Managed.reopen tx fleet 22
+        let desc22a ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"d22a", #[⟨"cpu", 1⟩]⟩)
+        let desc22b ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"d22b", #[⟨"cpu", 1⟩]⟩)
+        pool22.store.reserve ⟨firstRealization + 4, 0⟩
+        pool22.store.reserve ⟨firstRealization + 5, 0⟩
+        let .grant (.recorded (.granted 0)) ← pool22.store.grant ⟨firstRealization + 4, 0⟩ 301 ⟨22, none, desc22a⟩
+          | throw (IO.userError "failed to grant 22a")
+        let .grant (.recorded (.granted 0)) ← pool22.store.grant ⟨firstRealization + 5, 0⟩ 302 ⟨22, none, desc22b⟩
+          | throw (IO.userError "failed to grant 22b")
+        let rec22 ← recoverPrejoinHost psql cfgRoutine 22 "never-admitted" "never-admitted" true none
+        let retired22 ← IO.ofExcept (rec22.getObjValAs? (Array Json) "retired")
+        check ((rec22.getObjValAs? String "outcomeClass").toOption == some "recovered_prejoin" &&
+               (rec22.getObjValAs? Bool "heldAfter").toOption == some false &&
+               retired22.size == 2)
+          s!"expected both grants on 22 retired atomically: {rec22.compress}"
+        let _ := dPin
+    IO.println "HostGroupElection: H14 offline-peer timing control, outcome classification, single-snapshot demand, and atomic recoverPrejoinHost verified"
+  finally
+    Hydra.Sql.Postgres.closePool

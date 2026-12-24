@@ -265,6 +265,17 @@ publication supplies its own path independently of historical success. -/
     | some o => NamedPublication.enrich o.deadlineMs pending builds
   return displayRun receipt evaluation builds accounting (observed.bind (·.message))
 
+@[expose, reducible] def finishAbandoned (receipt : DurableReceipt)
+    (abandonedStatus : EvaluationStatus) (observed : Option RunObservation)
+    (pending : Array NamedPublication.Pending) (observer : Option NamedPublication.Observer) :
+    IO (DurableService.Displayed receipt) := do
+  let deadline := (← IO.monoMsNow) + 1000
+  let builds ← pending.mapM fun row => row.finish deadline
+  let builds ← match observer with
+    | none => pure builds
+    | some o => NamedPublication.enrich o.deadlineMs pending builds
+  return displayRun receipt abandonedStatus builds .accounted (observed.bind (·.message))
+
 @[expose, reducible] def readScheduledRun (routes : Array RemoteEvaluator) (reconstructionBytes : Nat)
     (scheduled : NamedQueue.Gateway) (observer : Option NamedPublication.Observer)
     (accounts : Std.Mutex (Std.HashMap Scope AccountingCache)) (recovery : Recovery)
@@ -275,6 +286,8 @@ publication supplies its own path independently of historical success. -/
   let started ← IO.monoMsNow
   let pending ← selected.mapM fun (intent, key) =>
     scheduledBuild scheduled observer started intent key (grant.map (receipt, ·))
+  if let some abandonedStatus ← scheduled.abandonedEvaluation receipt then
+    return ← finishAbandoned receipt abandonedStatus observed pending observer
   finishRun accounts recovery receipt grant evaluation marker observed selected pending observer
 
 @[expose, reducible] def readScheduledRunAttempt (routes : Array RemoteEvaluator)
@@ -289,6 +302,8 @@ publication supplies its own path independently of historical success. -/
   let started ← IO.monoMsNow
   let pending ← selected.mapM fun (intent, key) =>
     scheduledBuild scheduled observer started intent key (grant.map (receipt, ·))
+  if let some abandonedStatus ← scheduled.abandonedEvaluation receipt then
+    return ← finishAbandoned receipt abandonedStatus observed pending observer
   let fallback? ← match found with
     | some (_, _, .error _) => scheduled.settledEvaluation receipt
     | _ => pure none
@@ -349,6 +364,9 @@ publication supplies its own path independently of historical success. -/
         pure (classifyScheduled found)
     let started ← IO.monoMsNow
     let pending ← readUnscheduledPending service observed receipt selected started grant
+    if let some scheduled := service.scheduled then
+      if let some abandonedStatus ← scheduled.abandonedEvaluation receipt then
+        return ← finishAbandoned receipt abandonedStatus observed pending service.namedPublication
     finishRun service.accounting service.recovery receipt grant evaluation marker observed selected
       pending (service.scheduled.bind fun _ => service.namedPublication)
 

@@ -330,4 +330,180 @@ release can be retried from a retained receipt. -/
 public def release (plan : Plan) (receipt : Receipt) : IO Bool :=
   Option.isSome <$> (releaseM receipt).run.run plan
 
+/-- Pure check that a standby's WAL tail is complete (never bypass partial WAL
+tails, H7). Requires recovery mode, unpaused replay, and both `replayLsn` and
+`receiveLsn` present and equal. -/
+@[expose] public def walTailComplete (inRecovery paused : Bool)
+    (replayLsn receiveLsn : Option Nat) : Bool :=
+  inRecovery && !paused && match replayLsn, receiveLsn with
+    | some replay, some recv => decide (replay = recv)
+    | _, _ => false
+
+/-- Pure check that an independent supervisor/fence confirmation token is
+present, bounded, and not merely whitespace or a timeout/liveness/healthcheck signal. -/
+@[expose] public def validFenceEvidence (evidence : String) : Bool :=
+  !evidence.isEmpty &&
+  let trimmed := evidence.trimAscii.toString
+  let lower := trimmed.toLower
+  !trimmed.isEmpty && trimmed.utf8ByteSize ≤ 4096 &&
+    !lower.contains "timeout" && !lower.contains "unreachable" &&
+    !lower.contains "healthcheck" && !lower.contains "heartbeat" &&
+    !lower.contains "liveness" && !lower.contains "readiness"
+
+/-- Pure admission predicate for non-cooperative fenced PostgreSQL promotion:
+requires both valid independent fence confirmation AND a complete standby WAL
+tail (`replayLsn = receiveLsn`, in recovery, not paused). -/
+@[expose] public def fencedPromotionAdmissible (fenceEvidence : Option String)
+    (inRecovery paused : Bool) (replayLsn receiveLsn : Option Nat) : Bool :=
+  match fenceEvidence with
+  | none => false
+  | some ev => validFenceEvidence ev && walTailComplete inRecovery paused replayLsn receiveLsn
+
+private structure FencedCandidate where
+  systemId : String
+  inRecovery : Bool
+  paused : Bool
+  checkpoint : Nat
+  target : String
+  replay : Option String
+  receive : Option String
+  flushed : Option String
+  timeline : Option String
+  history : Option String
+  gate : Option String
+  active : Bool
+  cutoff : Option String
+  deriving FromJson
+
+private def observeFenced (plan : Plan) : IO FencedCandidate := do
+  let result ← plan.candidate.batch #[s!"WITH server AS MATERIALIZED (
+      SELECT pg_catalog.pg_is_in_recovery() AS standby,
+        CASE WHEN NOT pg_catalog.pg_is_in_recovery() THEN {writerTimeline} END AS timeline)
+    SELECT json_build_object(
+      'systemId', {systemIdQuery}, 'inRecovery', standby,
+      'paused', CASE WHEN standby THEN pg_catalog.pg_is_wal_replay_paused() ELSE false END,
+      'checkpoint', {sourceCheckpoint},
+      'target', pg_catalog.current_setting('recovery_target_timeline'),
+      'replay', pg_catalog.pg_last_wal_replay_lsn()::text,
+      'receive', pg_catalog.pg_last_wal_receive_lsn()::text,
+      'timeline', timeline,
+      'flushed', CASE WHEN NOT standby THEN pg_catalog.pg_current_wal_flush_lsn()::text END,
+      'history', CASE WHEN timeline <> '00000001'
+          THEN pg_catalog.pg_read_file('pg_wal/' || timeline || '.history') END,
+      'gate', CASE WHEN {Gate.dedicated} THEN {Gate.stateQuery plan.request} END,
+      'active', {Gate.dedicated} AND {Gate.activeQuery plan.request.scope plan.request.expected},
+      'cutoff', {Gate.cutoffQuery plan.request}) FROM server"]
+  match Json.parse result >>= fromJson? with
+  | .ok found => return found
+  | .error _ => throw (IO.userError "invalid fenced PostgreSQL promotion observation")
+
+private def checkFencedStandby (plan : Plan) (fenceEvidence : Option String)
+    (candidate : FencedCandidate) : Except String Nat := do
+  let some ev := fenceEvidence
+    | throw "fenced promotion requires explicit independent fence confirmation"
+  unless validFenceEvidence ev do
+    throw "invalid or non-termination fence confirmation"
+  unless candidate.systemId == toString plan.systemId do
+    throw s!"fenced standby system identifier mismatch: {candidate.systemId}"
+  let replayOpt := candidate.replay >>= lsn?
+  let receiveOpt := candidate.receive >>= lsn?
+  unless walTailComplete candidate.inRecovery candidate.paused replayOpt receiveOpt do
+    throw s!"fenced standby WAL tail incomplete (inRecovery={candidate.inRecovery}, paused={candidate.paused}, replay={candidate.replay.getD "null"}, receive={candidate.receive.getD "null"})"
+  unless candidate.checkpoint == plan.sourceTimeline &&
+      (candidate.target == "current" || candidate.target == toString plan.sourceTimeline) do
+    throw s!"fenced standby timeline mismatch: checkpoint={candidate.checkpoint}, target={candidate.target}"
+  unless candidate.active || candidate.gate == some "closed" do
+    throw "fenced standby gate is neither active for expected route nor closed for this operation"
+  let some replayOffset := replayOpt
+    | throw "missing fenced standby replay LSN"
+  unless plan.request.watermark.offset ≤ replayOffset do
+    throw s!"fenced standby replay LSN {replayOffset} precedes required watermark {plan.request.watermark.offset}"
+  return replayOffset
+
+private def promoteFenced (plan : Plan) (ready : Ready) : IO Bool := do
+  let output ← plan.candidate.batch #[s!"SELECT CASE WHEN pg_catalog.pg_is_in_recovery()
+        AND NOT pg_catalog.pg_is_wal_replay_paused()
+        AND pg_catalog.pg_last_wal_replay_lsn() = pg_catalog.pg_last_wal_receive_lsn()
+        AND {systemIdQuery} = '{plan.systemId}' AND {sourceCheckpoint} = {plan.sourceTimeline}
+        AND pg_catalog.current_setting('recovery_target_timeline') IN ('current', '{plan.sourceTimeline}')
+        AND {Gate.dedicated}
+        AND ({Gate.activeQuery plan.request.scope plan.request.expected} OR {Gate.stateQuery plan.request} = 'closed')
+        AND pg_catalog.pg_last_wal_replay_lsn() >= '0/0'::pg_lsn + {ready.replayed.applied.offset}::numeric
+      THEN pg_catalog.pg_promote(true, 10) ELSE false END"]
+  return output == "t"
+
+private def checkFencedPromoted (plan : Plan) (candidate : FencedCandidate) :
+    Option (Nat × Nat × Gate.Applied) := do
+  guard (!candidate.inRecovery && candidate.systemId == toString plan.systemId)
+  let timeline ← candidate.timeline >>= hex
+  let history ← candidate.history
+  let fork ← directFork? history plan.sourceTimeline timeline
+  let flushed ← candidate.flushed >>= lsn?
+  let gate ← candidate.gate >>= Gate.parseState
+  return (min flushed fork, timeline, gate)
+
+private def fencedFence (plan : Plan) (fenceEvidence : String) (request : Request) : IO (Option Fence) := do
+  unless plan.valid && request == plan.request && validFenceEvidence fenceEvidence do
+    return none
+  let candidate ← observeFenced plan
+  if candidate.inRecovery then
+    match checkFencedStandby plan (some fenceEvidence) candidate with
+    | .ok offset => return some ⟨request, ⟨request.watermark.lineage, offset⟩⟩
+    | .error err => throw (IO.userError err)
+  else
+    let some (applied, _, gate) := checkFencedPromoted plan candidate
+      | return none
+    unless gate == .activated do return none
+    let some offset := candidate.cutoff >>= lsn? | return none
+    unless plan.request.watermark.offset ≤ offset && offset ≤ applied do return none
+    return some ⟨request, ⟨request.watermark.lineage, offset⟩⟩
+
+private def fencedReplay (plan : Plan) (fenceEvidence : String) (request : Request) :
+    IO (Option Hydra.Completion.Promotion.Observation) := do
+  unless plan.valid && request == plan.request && validFenceEvidence fenceEvidence do
+    return none
+  let candidate ← observeFenced plan
+  if candidate.inRecovery then
+    match checkFencedStandby plan (some fenceEvidence) candidate with
+    | .ok offset => return some ⟨request, .standby, ⟨request.watermark.lineage, offset⟩⟩
+    | .error err => throw (IO.userError err)
+  else
+    let some (applied, _, gate) := checkFencedPromoted plan candidate
+      | return none
+    let role : Role := if gate == .activated then .writer else .standby
+    return some ⟨request, role, ⟨request.watermark.lineage, applied⟩⟩
+
+private def fencedActivate (plan : Plan) (fenceEvidence : String) (ready : Ready) :
+    IO (Option Hydra.Completion.Promotion.Observation) := do
+  unless plan.valid && ready.request == plan.request && validFenceEvidence fenceEvidence do
+    return none
+  let required := ready.replayed.applied.offset
+  let before ← observeFenced plan
+  if before.inRecovery then
+    match checkFencedStandby plan (some fenceEvidence) before with
+    | .ok offset =>
+      unless offset ≥ required do return none
+      unless ← promoteFenced plan ready do return none
+    | .error err => throw (IO.userError err)
+  let after ← observeFenced plan
+  let some (applied, timeline, _) := checkFencedPromoted plan after
+    | return none
+  unless applied ≥ required do return none
+  unless ← Gate.stageFencedCandidate plan.candidate ready fenceEvidence (writerAssertion plan timeline) do
+    return none
+  let opened ← observeFenced plan
+  let some (openApplied, openTimeline, openGate) := checkFencedPromoted plan opened
+    | return none
+  unless openTimeline == timeline && openGate == .activated do return none
+  return some ⟨plan.request, .writer, ⟨plan.request.watermark.lineage, openApplied⟩⟩
+
+/-- Non-cooperative fenced promotion backend. Never contacts the unreachable
+former writer; instead requires explicit independent supervisor fence
+confirmation AND complete standby WAL replay (`replay_lsn = receive_lsn`,
+never bypassing partial WAL tails per H7). -/
+public def fencedBackend (plan : Plan) (fenceEvidence : String) : Backend where
+  fence := fencedFence plan fenceEvidence
+  replay := fencedReplay plan fenceEvidence
+  activate := fencedActivate plan fenceEvidence
+
 end Hydra.Completion.Postgres.Promotion

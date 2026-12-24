@@ -168,30 +168,115 @@ private def statement (c : Identity.Config) (s : Scope) (w : HeldPage.Window)
   let address := PostgresSql.parentKey k
   let claimants := (fleetClaimants.getD (inputs.map (·.call.request.claimant))).qsort (· < ·)
   let roster := String.intercalate "," (claimants.map toString).toList
-  return s!"WITH expected(idx, operation, evidence, charges, decision) AS (VALUES {values})
-    SELECT (SELECT json_agg(json_build_array(idx, decision) ORDER BY idx) FROM expected)
-    FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding)
-    CROSS JOIN {table}.registration_cursor c
-    WHERE {guard} AND c.source_bound AND {PostgresSql.warmFleetMatch table history scope roster}
-      AND EXISTS (SELECT FROM hydra_jobset_run_registry.queue_origin WHERE singleton AND (evaluation, realization, ledger) = {origins})
-      AND EXISTS (SELECT FROM hydra_realization_registration.allocator WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization})
-      AND EXISTS (SELECT FROM hydra_realization_registration.bindings WHERE {Enrollment.child expected k})
-      AND (SELECT count(*) FROM hydra_realization_registration.bindings WHERE {Enrollment.parent expected}) = 1
-      AND NOT EXISTS (SELECT FROM expected e FULL JOIN (SELECT operation, evidence FROM {table}.proposal_enrollment WHERE scope = {Enrollment.caller s} AND {address}) saved USING (operation) WHERE e.evidence IS DISTINCT FROM saved.evidence)
-      AND NOT EXISTS (SELECT FROM (SELECT operation FROM {table}.recoverable_grants WHERE {address}) g
-        FULL JOIN (SELECT operation, charges FROM {table}.slot_grants WHERE {address}) h USING (operation)
-        LEFT JOIN expected e USING (operation)
-        WHERE g.operation IS NULL OR h.operation IS NULL OR e.operation IS NULL OR e.charges IS DISTINCT FROM h.charges)"
+  return s!"WITH expected(idx, operation, evidence, charges, decision) AS (VALUES {values}),
+    matched AS (
+      SELECT (SELECT json_agg(json_build_array(idx, decision) ORDER BY idx) FROM expected) AS decisions
+      FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding)
+      CROSS JOIN {table}.registration_cursor c
+      WHERE {guard} AND c.source_bound AND {PostgresSql.warmFleetMatch table history scope roster}
+        AND EXISTS (SELECT FROM hydra_jobset_run_registry.queue_origin WHERE singleton AND (evaluation, realization, ledger) = {origins})
+        AND EXISTS (SELECT FROM hydra_realization_registration.allocator WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization})
+        AND EXISTS (SELECT FROM hydra_realization_registration.bindings WHERE {Enrollment.child expected k})
+        AND (SELECT count(*) FROM hydra_realization_registration.bindings WHERE {Enrollment.parent expected}) = 1
+        AND NOT EXISTS (SELECT FROM expected e FULL JOIN (SELECT operation, evidence FROM {table}.proposal_enrollment WHERE scope = {Enrollment.caller s} AND {address}) saved USING (operation) WHERE e.evidence IS DISTINCT FROM saved.evidence)
+        AND NOT EXISTS (SELECT FROM (SELECT operation FROM {table}.recoverable_grants WHERE {address}) g
+          FULL JOIN (SELECT operation, charges FROM {table}.slot_grants WHERE {address}) h USING (operation)
+          LEFT JOIN expected e USING (operation)
+          WHERE g.operation IS NULL OR h.operation IS NULL OR e.operation IS NULL OR e.charges IS DISTINCT FROM h.charges)
+    )
+    SELECT COALESCE(
+      (SELECT decisions::text FROM matched LIMIT 1),
+      (SELECT json_build_object(
+        'diagnostic', true,
+        'poolMatched', EXISTS (SELECT FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding) WHERE {PostgresSql.warmFleetMatch table history scope roster}),
+        'cursorBound', EXISTS (SELECT FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding) CROSS JOIN {table}.registration_cursor c WHERE {guard} AND c.source_bound),
+        'originMatched', EXISTS (SELECT FROM hydra_jobset_run_registry.queue_origin WHERE singleton AND (evaluation, realization, ledger) = {origins}),
+        'allocatorMatched', EXISTS (SELECT FROM hydra_realization_registration.allocator WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization}),
+        'childCount', (SELECT count(*) FROM hydra_realization_registration.bindings WHERE {Enrollment.child expected k}),
+        'parentCount', (SELECT count(*) FROM hydra_realization_registration.bindings WHERE {Enrollment.parent expected}),
+        'enrollmentCount', (SELECT count(*) FROM {table}.proposal_enrollment WHERE scope = {Enrollment.caller s} AND {address}),
+        'enrollmentMismatch', EXISTS (SELECT FROM expected e FULL JOIN (SELECT operation, evidence FROM {table}.proposal_enrollment WHERE scope = {Enrollment.caller s} AND {address}) saved USING (operation) WHERE e.evidence IS DISTINCT FROM saved.evidence),
+        'grantCount', (SELECT count(*) FROM {table}.recoverable_grants WHERE {address}),
+        'slotGrantCount', (SELECT count(*) FROM {table}.slot_grants WHERE {address}),
+        'grantMismatch', EXISTS (SELECT FROM (SELECT operation FROM {table}.recoverable_grants WHERE {address}) g
+          FULL JOIN (SELECT operation, charges FROM {table}.slot_grants WHERE {address}) h USING (operation)
+          LEFT JOIN expected e USING (operation)
+          WHERE g.operation IS NULL OR h.operation IS NULL OR e.operation IS NULL OR e.charges IS DISTINCT FROM h.charges)
+      )::text)
+    )"
+
+private structure ObservationDiagnostic where
+  diagnostic : Bool
+  poolMatched : Bool
+  cursorBound : Bool
+  originMatched : Bool
+  allocatorMatched : Bool
+  childCount : Nat
+  parentCount : Nat
+  enrollmentCount : Nat
+  enrollmentMismatch : Bool
+  grantCount : Nat
+  slotGrantCount : Nat
+  grantMismatch : Bool
+
+private def decodeDiagnostic (json : Lean.Json) : Except String ObservationDiagnostic := do
+  return {
+    diagnostic := ← json.getObjValAs? Bool "diagnostic"
+    poolMatched := ← json.getObjValAs? Bool "poolMatched"
+    cursorBound := ← json.getObjValAs? Bool "cursorBound"
+    originMatched := ← json.getObjValAs? Bool "originMatched"
+    allocatorMatched := ← json.getObjValAs? Bool "allocatorMatched"
+    childCount := ← json.getObjValAs? Nat "childCount"
+    parentCount := ← json.getObjValAs? Nat "parentCount"
+    enrollmentCount := ← json.getObjValAs? Nat "enrollmentCount"
+    enrollmentMismatch := ← json.getObjValAs? Bool "enrollmentMismatch"
+    grantCount := ← json.getObjValAs? Nat "grantCount"
+    slotGrantCount := ← json.getObjValAs? Nat "slotGrantCount"
+    grantMismatch := ← json.getObjValAs? Bool "grantMismatch"
+  }
+
+/-- Decode a raw `statement` reply into per-placement views.
+Distinguishes a fresh unenrolled child (valid pending/unassigned state during
+a READ COMMITTED race between `bindings` and `proposal_enrollment`) from
+missing, partial, or corrupt enrollment and pin mismatches. -/
+public def parseReply (w : HeldPage.Window) (inputs : Fin r.placements.size → Input) (text : String) :
+    IO (Fin r.placements.size → Decision.View) := do
+  if text.trimAscii.isEmpty then
+    throw (IO.userError "managed observation invariant failure: empty database reply (bytes=0)")
+  let json ← match Lean.Json.parse text with
+    | .ok j => pure j
+    | .error err =>
+      throw (IO.userError s!"managed observation invariant failure: invalid JSON reply (bytes={text.utf8ByteSize}): {err}")
+  match json with
+  | .obj _ =>
+    let diag ← match decodeDiagnostic json with
+      | .ok d => pure d
+      | .error _ =>
+        throw (IO.userError s!"managed observation invariant failure: unrecognized diagnostic object (bytes={text.utf8ByteSize})")
+    unless diag.diagnostic do
+      throw (IO.userError s!"managed observation invariant failure: unexpected non-diagnostic object (bytes={text.utf8ByteSize})")
+    if diag.poolMatched && diag.cursorBound && diag.originMatched && diag.allocatorMatched &&
+        diag.childCount == 1 && diag.parentCount == 1 &&
+        diag.enrollmentCount == 0 && diag.grantCount == 0 && diag.slotGrantCount == 0 then
+      throw (IO.userError "managed observation invariant failure: fresh unenrolled child (pool=true cursor=true origin=true allocator=true child=1 parent=1 enrollments=0 grants=0 slotGrants=0)")
+    throw (IO.userError s!"managed observation invariant failure: pool={diag.poolMatched} cursor={diag.cursorBound} origin={diag.originMatched} allocator={diag.allocatorMatched} child={diag.childCount} parent={diag.parentCount} enrollments={diag.enrollmentCount} enrollmentMismatch={diag.enrollmentMismatch} grants={diag.grantCount} slotGrants={diag.slotGrantCount} grantMismatch={diag.grantMismatch}")
+  | .arr _ =>
+    let replies : Array (Nat × String) ← match Lean.fromJson? json with
+      | .ok rows => pure rows
+      | .error _ =>
+        throw (IO.userError s!"managed observation invariant failure: invalid comparison array (bytes={text.utf8ByteSize})")
+    let views ← replies.mapIdxM fun i reply => do
+      unless reply.1 == i do throw (IO.userError "changed comparison order")
+      if h : i < r.placements.size then Decision.parse w (inputs ⟨i, h⟩).call reply.2
+      else throw (IO.userError "unexpected comparison")
+    if h : views.size = r.placements.size then return fun i => views[i.val]'(h.symm ▸ i.isLt)
+    throw (IO.userError "missing comparison")
+  | _ =>
+    throw (IO.userError s!"managed observation invariant failure: unexpected JSON reply type (bytes={text.utf8ByteSize})")
 
 private def parse (w : HeldPage.Window) (inputs : Fin r.placements.size → Input) (text : String) :
-    IO (Fin r.placements.size → Decision.View) := do
-  let replies ← IO.ofExcept (PostgresSql.parseJsonAs (α := Array (Nat × String)) text)
-  let views ← replies.mapIdxM fun i reply => do
-    unless reply.1 == i do throw (IO.userError "changed comparison order")
-    if h : i < r.placements.size then Decision.parse w (inputs ⟨i, h⟩).call reply.2
-    else throw (IO.userError "unexpected comparison")
-  if h : views.size = r.placements.size then return fun i => views[i.val]'(h.symm ▸ i.isLt)
-  throw (IO.userError "missing comparison")
+    IO (Fin r.placements.size → Decision.View) :=
+  parseReply w inputs text
 
 private def checkedInputs (d : PlacementSet.Discovery r limits item item) (k : Key) :
     Except String { inputs // d.inputs k = .ok inputs } :=

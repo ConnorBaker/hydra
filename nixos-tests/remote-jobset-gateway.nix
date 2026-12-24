@@ -454,7 +454,10 @@ in
         assert recovered_build["publication"] is None, pending
         browser_trigger(token)
         status = gateway_trigger(token)
-        assert status == {"accepted": True, "durable": True, "runId": observed["id"], "replayed": True}, status
+        assert isinstance(status.get("epoch"), str) and status["epoch"], status
+        assert {k: v for k, v in status.items() if k != "epoch"} == {
+            "accepted": True, "durable": True, "runId": observed["id"], "replayed": True,
+        }, status
         release = shlex.quote('"release"')
         evaluator.succeed(f"printf '%s\\n' {release} > ${gate}", timeout=timeout)
         completed = wait_run('.latest.status == "succeeded"')
@@ -472,7 +475,10 @@ in
             "--header", "Content-Type: application/json",
             "--data", json.dumps({"force": False, "triggerId": token}),
         ), timeout=timeout))
-        assert reply == {"accepted": True, "durable": True, "runId": observed["id"], "replayed": False}, reply
+        assert isinstance(reply.get("epoch"), str) and reply["epoch"], reply
+        assert {k: v for k, v in reply.items() if k != "epoch"} == {
+            "accepted": True, "durable": True, "runId": observed["id"], "replayed": False,
+        }, reply
         collision = json.loads(server.succeed(request(independent_url), timeout=timeout))["jobset"]["latest"]
         assert collision["status"] == collision["evaluation"]["status"] == "pending", collision
         assert "wrongSource" in collision["evaluation"]["message"] and collision["builds"] == [], collision
@@ -511,7 +517,10 @@ in
         wait_run('.latest.evaluation.status == "succeeded" and .latest.status == "pending"')
         start_web("restart")
         status = gateway_trigger(second_token)
-        assert status == {"accepted": True, "durable": True, "runId": unresolved["id"], "replayed": True}, status
+        assert isinstance(status.get("epoch"), str) and status["epoch"], status
+        assert {k: v for k, v in status.items() if k != "epoch"} == {
+            "accepted": True, "durable": True, "runId": unresolved["id"], "replayed": True,
+        }, status
         # A clear run diagnostic follows accounting for the sealed evaluation in the replacement.
         replay = wait_run(
             '.latest.evaluation.status == "succeeded" and .latest.status == "pending" '
@@ -539,7 +548,10 @@ in
         )
         reply = gateway_trigger("registered-during-outage")
         stranded_id = reply["runId"]
-        assert reply == {"accepted": True, "durable": True, "runId": stranded_id, "replayed": False}, reply
+        assert isinstance(reply.get("epoch"), str) and reply["epoch"], reply
+        assert {k: v for k, v in reply.items() if k != "epoch"} == {
+            "accepted": True, "durable": True, "runId": stranded_id, "replayed": False,
+        }, reply
         assert stranded_id > unresolved["id"] > completed["id"], reply
         stranded = f'.latest.id == {stranded_id} and .latest.evaluation.status == "pending" '
         waiting = stranded + 'and .latest.status == "pending" and (.latest.message | type == "string")'

@@ -21,7 +21,7 @@ public inductive TriggerResult where
   /-- Observe a new run, or the active run when `reused` is true. -/
   | accepted (runId : Nat) (reused : Bool)
   /-- Observe the durable registration of an explicit trigger or its exact replay. -/
-  | registered (runId : Nat) (replayed : Bool)
+  | registered (runId : Nat) (replayed : Bool) (epoch : Option String := none)
   deriving Repr
 
 /-- How this gateway delegates work. The mode does not assert controller health. -/

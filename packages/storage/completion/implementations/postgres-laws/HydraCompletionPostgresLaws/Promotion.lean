@@ -122,3 +122,54 @@ public theorem completed_retry {execute : Transaction} {identity : Identity}
 end
 
 end Hydra.Completion.PromotionRoute.Postgres
+
+namespace Hydra.Completion.Postgres.Promotion
+
+/-- Fenced promotion strictly rejects partial WAL tails (`replay < receive`, H7),
+even when independent fence confirmation is supplied. -/
+public theorem fenced_rejects_partial_wal_tail (fenceEvidence : Option String)
+    (replay receive : Nat) (h : replay < receive) :
+    fencedPromotionAdmissible fenceEvidence true false (some replay) (some receive) = false := by
+  cases fenceEvidence with
+  | none => rfl
+  | some ev =>
+    simp [fencedPromotionAdmissible, walTailComplete, Nat.ne_of_lt h]
+
+/-- Fenced promotion strictly rejects missing fence confirmation. -/
+public theorem fenced_rejects_missing_fence (inRecovery paused : Bool)
+    (replayLsn receiveLsn : Option Nat) :
+    fencedPromotionAdmissible none inRecovery paused replayLsn receiveLsn = false :=
+  rfl
+
+/-- Fenced promotion strictly rejects empty fence confirmation. -/
+public theorem fenced_rejects_empty_fence (inRecovery paused : Bool)
+    (replayLsn receiveLsn : Option Nat) :
+    fencedPromotionAdmissible (some "") inRecovery paused replayLsn receiveLsn = false := by
+  simp [fencedPromotionAdmissible, validFenceEvidence]
+
+/-- Fenced promotion strictly rejects a paused standby even with equal LSNs. -/
+public theorem fenced_rejects_paused (fenceEvidence : Option String)
+    (replayLsn receiveLsn : Option Nat) :
+    fencedPromotionAdmissible fenceEvidence true true replayLsn receiveLsn = false := by
+  cases fenceEvidence <;> simp [fencedPromotionAdmissible, walTailComplete]
+
+/-- Fenced promotion strictly rejects a standby not in recovery mode. -/
+public theorem fenced_rejects_not_in_recovery (fenceEvidence : Option String) (paused : Bool)
+    (replayLsn receiveLsn : Option Nat) :
+    fencedPromotionAdmissible fenceEvidence false paused replayLsn receiveLsn = false := by
+  cases fenceEvidence <;> simp [fencedPromotionAdmissible, walTailComplete]
+
+/-- Characterization of `walTailComplete` when both LSNs are observed. -/
+public theorem walTailComplete_eq (inRecovery paused : Bool) (replay receive : Nat) :
+    walTailComplete inRecovery paused (some replay) (some receive) = true ↔
+      inRecovery = true ∧ paused = false ∧ replay = receive := by
+  simp [walTailComplete, and_assoc]
+
+/-- Fenced promotion admits iff both valid independent fence confirmation and
+a complete unpaused standby WAL tail (`replay = receive`) hold. -/
+public theorem fenced_admits_complete_wal_and_fence (ev : String) (pos : Nat)
+    (hv : validFenceEvidence ev = true) :
+    fencedPromotionAdmissible (some ev) true false (some pos) (some pos) = true := by
+  simp [fencedPromotionAdmissible, walTailComplete, hv]
+
+end Hydra.Completion.Postgres.Promotion

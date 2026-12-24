@@ -86,17 +86,18 @@ public theorem run_iff {p n epoch : String} {id : Nat} (answer : Reply (.run p n
         ¬epoch.trimAscii.isEmpty = true ∧ d.validParent = true <;>
       obtain _ | ⟨a, _⟩ := answer <;> simp_all [Subtype.ext_iff] <;> grind
 
-variable {p n k : String} {f b : Bool} {runId : Nat}
+variable {p n k : String} {f b : Bool} {runId : Nat} {epoch : Option String}
 
 /-- A durable observation requires an actual registered response for
-the same command and an explicit nonblank token. -/
+the same command, an explicit nonblank token, and any epoch to be nonblank. -/
 public theorem registration_iff :
-    dispatch service (.trigger p n f (some k)) s = .ok (.observed (.registered runId b)) t ↔
+    dispatch service (.trigger p n f (some k)) s = .ok (.observed (.registered runId b epoch)) t ↔
       (¬ k.trimAscii.isEmpty = true) ∧
-      service.trigger p n f (some k) s = .ok (.registered runId b) t := by
+      (epoch.all (fun e => !e.trimAscii.isEmpty) = true) ∧
+      service.trigger p n f (some k) s = .ok (.registered runId b epoch) t := by
   rw [dispatch_observed_iff]; simp only [operation, invoke, checkReply, checkedTrigger]
   exact ⟨by rintro ⟨raw, read, checked⟩; cases raw <;> simp at checked; (split at checked <;> simp_all),
-    fun ⟨valid, read⟩ => ⟨.registered runId b, read, by simp [valid]⟩⟩
+    fun ⟨valid, validEpoch, read⟩ => ⟨.registered runId b epoch, read, by simp [valid, validEpoch]⟩⟩
 
 open Hydra.Controller.JobsetRunRegistry (Registry)
 
@@ -107,16 +108,17 @@ variable {first : DurableService} {old : Registry ByteArray ByteArray ByteArray 
 passed to recovery, even if the first handler returned no registration. -/
 private theorem replay_lookup {list read run} {r : Matched (p,n) k f}
     (uses : first.Uses old) (valid : ¬ k.trimAscii.isEmpty = true)
+    (validEpoch : r.val.binding.producer.historyEpoch.all (fun e => !e.trimAscii.isEmpty) = true)
     (lookup : old.lookup (scopeBytes (p,n)) k.toUTF8 s = .ok (some run) t)
     (same : run.request.data = (forceBytes f).data)
     (decoded : Decodes (p,n) k run r.val) :
     first.register (p,n) k f s = .ok (.accepted r.val true) t ∧
     dispatch (first.gateway list read wake) (.trigger p n f (some k)) s =
-      .ok (.observed (.registered run.attempt.invocation.toNat true)) (wake r.val t).state := by
+      .ok (.observed (.registered run.attempt.invocation.toNat true r.val.binding.producer.historyEpoch)) (wake r.val t).state := by
   have accepted := register_retained valid (retained_of_lookup uses lookup same decoded)
-  exact ⟨accepted, registration_iff.mpr ⟨valid,
+  exact ⟨accepted, registration_iff.mpr ⟨valid, validEpoch,
     (registered_iff (service := first) (wake := wake) (project := p) (name := n)
-      (force := f) valid).mpr ⟨r, t, accepted, by rw [decoded.attempt], rfl⟩⟩⟩
+      (force := f) valid).mpr ⟨r, t, accepted, by rw [decoded.attempt], rfl, rfl⟩⟩⟩
 
 /-- A successful handler can have an unheard response. If another configured
 handler reads the same raw run at this scope and token, it wakes recovery
@@ -125,22 +127,25 @@ The second call can have different configuration and its own IO boundary.
 This theorem does not supply registry persistence, delivery or scheduling. -/
 private theorem retry_registration {list read} (uses : first.Uses old)
     (returned : dispatch (first.gateway list read wake) (.trigger p n f (some k)) s =
-      .ok (.observed (.registered runId b)) t) :
+      .ok (.observed (.registered runId b epoch)) t) :
     ∃ (r : Matched (p,n) k f) (run : Hydra.Controller.JobsetRunRegistry.Run ByteArray ByteArray)
         (u : Token),
       Recorded first old (p,n) k f b run s u ∧ Decodes (p,n) k run r.val ∧
       (wake r.val u).state = t ∧ run.attempt.invocation.toNat = runId ∧
+      r.val.binding.producer.historyEpoch = epoch ∧
       ∀ {retry current} (list' read' wake') (s' u' : Token), Uses retry current →
         current.lookup (scopeBytes (p,n)) k.toUTF8 s' = .ok (some run) u' →
         retry.register (p,n) k f s' = .ok (.accepted r.val true) u' ∧
         dispatch (retry.gateway list' read' wake') (.trigger p n f (some k)) s' =
-          .ok (.observed (.registered runId true)) (wake' r.val u').state := by
-  obtain ⟨valid, ok⟩ := registration_iff.mp returned
-  obtain ⟨r, u, accepted, id, done⟩ :=
+          .ok (.observed (.registered runId true epoch)) (wake' r.val u').state := by
+  obtain ⟨valid, validEpoch, ok⟩ := registration_iff.mp returned
+  obtain ⟨r, u, accepted, id, epochEq, done⟩ :=
     (registered_iff (service := first) (wake := wake) (project := p) (name := n) (force := f) valid).mp ok
   obtain ⟨run, record, dec⟩ := register_recorded uses accepted
-  exact ⟨r, run, u, record, dec, done, dec.attempt ▸ id,
-    fun {_ _} _ _ _ _ _ configured lookup => by rw [← id, dec.attempt]; exact replay_lookup (r := r) configured valid lookup record.1 dec⟩
+  exact ⟨r, run, u, record, dec, done, dec.attempt ▸ id, epochEq,
+    fun {_ _} _ _ _ _ _ configured lookup => by
+      rw [← id, dec.attempt, ← epochEq]
+      exact replay_lookup (r := r) configured valid (epochEq.symm ▸ validEpoch) lookup record.1 dec⟩
 
 end Hydra.Web.Http.Observation
 
@@ -214,12 +219,13 @@ public theorem protected_trigger {retry : DurableService} {current list read wak
       dispatch (retry.gateway list read wake) (.trigger p n force (some token)) s =
         .ok (.observed .triggerConflict) t) ∧
     (run.request.data = (forceBytes force).data → ∀ r : Matched (p,n) token force,
+      r.val.binding.producer.historyEpoch.all (fun e => !e.trimAscii.isEmpty) = true →
       Decodes (p,n) token run r.val →
       dispatch (retry.gateway list read wake) (.trigger p n force (some token)) s =
-        .ok (.observed (.registered run.attempt.invocation.toNat true)) (wake r.val t).state) := by
+        .ok (.observed (.registered run.attempt.invocation.toNat true r.val.binding.producer.historyEpoch)) (wake r.val t).state) := by
   rw [lookup_saved served saved] at lookup
-  refine ⟨fun changed => ?_, fun same r decoded =>
-    (replay_lookup (list := list) (read := read) (wake := wake) (r := r) uses valid lookup same decoded).2⟩
+  refine ⟨fun changed => ?_, fun same r validEpoch decoded =>
+    (replay_lookup (list := list) (read := read) (wake := wake) (r := r) uses valid validEpoch lookup same decoded).2⟩
   rw [dispatch_outcome]
   simp only [operation, Protocol.JobsetGateway.invoke, gateway, conflict_of_lookup uses valid lookup changed]; rfl
 
@@ -311,19 +317,32 @@ public theorem historical_ok_iff {p n epoch segment : String} {id : Nat} {payloa
       exact ⟨not_not.mp valid.2, by simp [valid.1], reply.1, reply.2, called, (Prod.mk.inj hpair).2.symm⟩
     · cases (Hydra.WP.EIO.pure_ok rendered).1
 
-private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {replayed : Bool} :
-    Trigger.reply answer = Trigger.reply (.registered id replayed) ↔
-      answer = .registered id replayed := by
+private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {replayed : Bool}
+    {epoch : Option String} :
+    Trigger.reply answer = Trigger.reply (.registered id replayed epoch) ↔
+      answer = .registered id replayed epoch := by
   refine ⟨fun h => ?_, fun e => by rw [e]⟩
   cases answer with
-  | accepted _ _ => cases (congrArg (fun r => r.2.getObjVal? "durable") h : Except.error _ = Except.ok _)
-  | registered other r =>
-    have run : (Except.ok (.num ⟨other, 0⟩) : Except String Json) = .ok (.num ⟨id, 0⟩) :=
-      congrArg (fun x => x.2.getObjVal? "runId") h
-    have bit : (Except.ok (.bool r) : Except String Json) = .ok (.bool replayed) :=
-      congrArg (fun x => x.2.getObjVal? "replayed") h
-    simp at run bit; rw [Int.ofNat.inj run, bit]
-  | _ => cases h
+  | accepted _ _ =>
+    cases epoch <;> cases (congrArg (fun r => r.2.getObjVal? "durable") h : Except.error _ = Except.ok _)
+  | registered other r otherEpoch =>
+    cases otherEpoch <;> cases epoch
+    · have run : (Except.ok (.num ⟨other, 0⟩) : Except String Json) = .ok (.num ⟨id, 0⟩) :=
+        congrArg (fun x => x.2.getObjVal? "runId") h
+      have bit : (Except.ok (.bool r) : Except String Json) = .ok (.bool replayed) :=
+        congrArg (fun x => x.2.getObjVal? "replayed") h
+      simp at run bit; rw [Int.ofNat.inj run, bit]
+    · cases (congrArg (fun x => x.2.getObjVal? "epoch") h : Except.error _ = Except.ok _)
+    · cases (congrArg (fun x => x.2.getObjVal? "epoch") h : Except.ok _ = Except.error _)
+    · rename_i e1 e2
+      have run : (Except.ok (.num ⟨other, 0⟩) : Except String Json) = .ok (.num ⟨id, 0⟩) :=
+        congrArg (fun x => x.2.getObjVal? "runId") h
+      have bit : (Except.ok (.bool r) : Except String Json) = .ok (.bool replayed) :=
+        congrArg (fun x => x.2.getObjVal? "replayed") h
+      have ep : (Except.ok (.str e1) : Except String Json) = .ok (.str e2) :=
+        congrArg (fun x => x.2.getObjVal? "epoch") h
+      simp at run bit ep; rw [Int.ofNat.inj run, bit, ep]
+  | _ => cases epoch <;> cases h
 
 /-- After routing and reading the trigger body, the HTTP adapter constructs
 this durable 202 reply exactly for a checked registration of the decoded
@@ -333,8 +352,8 @@ public theorem submit_registered_iff {p n : String} {bytes : ByteArray} {id : Na
       .ok (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson id),
         ("durable", toJson true), ("replayed", toJson replayed)]) t ↔
       ∃ force token, Trigger.decode bytes = .ok (force, token) ∧
-        dispatch service (.trigger p n force token) s = .ok (.observed (.registered id replayed)) t := by
-  change Trigger.submit service p n bytes s = .ok (Trigger.reply (.registered id replayed)) t ↔ _
+        dispatch service (.trigger p n force token) s = .ok (.observed (.registered id replayed none)) t := by
+  change Trigger.submit service p n bytes s = .ok (Trigger.reply (.registered id replayed none)) t ↔ _
   cases parsed : Trigger.decode bytes with
   | error => exact ⟨fun h => (by simp [Trigger.submit, parsed] at h; cases (Hydra.WP.EIO.pure_ok h).1),
       fun ⟨_, _, h, _⟩ => by cases h⟩

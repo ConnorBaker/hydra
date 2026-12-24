@@ -439,12 +439,31 @@ public def trigger (service : DurableService) (reconcile : DurableReceipt → Ba
     let some matched := check (project, name) token force receipt
       | throw (IO.userError "jobset registration differs from trigger")
     discard <| reconcile matched.val
-    return .registered matched.val.attempt.invocation.toNat replayed
+    return .registered matched.val.attempt.invocation.toNat replayed matched.val.binding.producer.historyEpoch
+
+/-- Read-only exact lookup of a previously registered durable trigger identity.
+When `force` is supplied, verifies it matches the stored submission's force bit
+and returns `.triggerConflict` on mismatch (or if the token belongs to `/restart`).
+Never allocates a run, invokes the resolver, wakes reconciliation, or falls back to `.latest`. -/
+public def lookupTrigger (service : DurableService) (project name triggerId : String)
+    (force : Option Bool := none) : IO (Option TriggerResult) := do
+  if triggerId.trimAscii.isEmpty then return some .identityRequired
+  let scope := (project, name)
+  let some previous ← service.registry.lookup (encode scope) triggerId.toUTF8
+    | if !service.jobsets.any (fun j => (j.project, j.name) == scope) then
+        return some .unknown
+      else
+        return none
+  let retained ← receipt scope triggerId previous
+  if retained.restart.isSome then return some .triggerConflict
+  if force.any (fun expected => previous.request.data != (encode expected).data) then
+    return some .triggerConflict
+  return some (.registered retained.attempt.invocation.toNat true retained.binding.producer.historyEpoch)
 
 /-- The command interface used by the remote gateway. -/
 @[expose] public def gateway (service : DurableService) (list : IO (Array Summary))
     (read : String → String → IO (Option Detail)) (reconcile : DurableReceipt → BaseIO Bool) : Service :=
-  { list, read, trigger := service.trigger reconcile }
+  { list, read, trigger := service.trigger reconcile, lookupTrigger := fun p n t f => service.lookupTrigger p n t f }
 
 /-- Progress can evolve while the invocation and registered source stay fixed. -/
 public abbrev Displayed (receipt : DurableReceipt) :=

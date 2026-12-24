@@ -237,4 +237,9 @@ public def openNamed (execute : Transaction) (identity : Identity) : IO Store :=
 public def namedTransaction (execute : Transaction) (identity : Identity) : Transaction :=
   requireWriter (bindIdentity execute identity)
 
+/-- Return whether a route observation can enter or resume promotion. -/
+@[expose] public def isPromotableView : View → Bool
+  | .active .. | .pending .. => true
+  | .unknown => false
+
 end Hydra.Completion.PromotionRoute.Postgres

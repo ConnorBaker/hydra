@@ -112,6 +112,7 @@ public abbrev Reply : Command → Type
   | .run p n epoch id => Option ({ d : RunDetail // d.project = p ∧ d.name = n ∧
       d.epoch = epoch ∧ d.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true ∧ d.validParent } × Bool)
   | .trigger _ _ _ _ => TriggerResult
+  | .lookupTrigger _ _ _ _ => Option TriggerResult
   | .restart .. => RestartResult
 
 /-- The observable result of a call when the authority sends a reply. -/
@@ -156,10 +157,23 @@ The service remains responsible for the actual durable binding. -/
 public def checkedTrigger (project name : String) (force : Bool) (identity : Option String)
     (answer : TriggerResult) : Result (.trigger project name force identity) :=
   match answer with
-  | .registered run replayed =>
-    if identity.any (fun id => !id.trimAscii.isEmpty) then .observed (.registered run replayed)
+  | .registered run replayed epoch =>
+    if identity.any (fun id => !id.trimAscii.isEmpty) && epoch.all (fun e => !e.trimAscii.isEmpty) then
+      .observed (.registered run replayed epoch)
     else .unavailable
   | other => .observed other
+
+/-- A read-only trigger lookup preserves absence and accepts only a nonblank
+identity, replay flag, and nonblank optional epoch. -/
+public def checkedLookupTrigger (project name triggerId : String) (force : Option Bool)
+    (answer : Option TriggerResult) : Result (.lookupTrigger project name triggerId force) :=
+  match answer with
+  | none => .observed none
+  | some (.registered run replayed epoch) =>
+    if !triggerId.trimAscii.isEmpty && replayed && epoch.all (fun e => !e.trimAscii.isEmpty) then
+      .observed (some (.registered run replayed epoch))
+    else .unavailable
+  | some other => .observed (some other)
 
 /-- Service response before correlating a detail with the requested key. -/
 public abbrev ServiceReply : Command → Type
@@ -174,6 +188,7 @@ public abbrev ServiceReply : Command → Type
   | .jobPage .. => JobResult
   | .run .. => Option RunDetail
   | .trigger .. => TriggerResult
+  | .lookupTrigger .. => Option TriggerResult
   | .restart .. => RestartResult
 
 /-- A restart can acknowledge only a durable, distinct invocation. -/
@@ -248,6 +263,7 @@ public def checkReply (capabilities : DetailCapabilities) :
     if h : jobPageMatches p n job cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
   | .run p n epoch id, detail => checkedRun capabilities.logsEnabled p n epoch id detail
   | .trigger project name force identity, answer => checkedTrigger project name force identity answer
+  | .lookupTrigger project name triggerId force, answer => checkedLookupTrigger project name triggerId force answer
   | .restart p n token r, answer => checkedRestart p n token r answer
 
 /-- Select the service action with the complete decoded command. -/
@@ -263,6 +279,7 @@ public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
   | .jobPage p n job cursor limit => service.jobPage p n job cursor limit
   | .run p n epoch id => service.run p n epoch id
   | .trigger p n f k => service.trigger p n f k
+  | .lookupTrigger p n k force => service.lookupTrigger p n k force
   | .restart p n token r => match service.restart with
     | none => pure .conflict
     | some submit => submit p n token r
@@ -281,6 +298,7 @@ public def describeCommand : Command → String
   | .jobPage p n _ _ limit => s!"jobPage {p}/{n} limit={limit}"
   | .run p n epoch id => s!"run {p}/{n} epoch={epoch} id={id}"
   | .trigger p n force _ => s!"trigger {p}/{n} force={force}"
+  | .lookupTrigger p n _ _ => s!"lookupTrigger {p}/{n}"
   | .restart p n _ r => s!"restart {p}/{n} parent={r.epoch}/{r.runId}"
 
 /-- Check the service result before delivery. A reporting failure after a

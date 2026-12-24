@@ -29,13 +29,15 @@ section
 set_option experimental.vcgen true
 
 /-- The exact command returned a durable registration precisely when
-registration accepted the checked receipt, its invocation number matched
+registration accepted the checked receipt, its invocation number and epoch matched
 and reconciliation was called on that receipt. Its Boolean is immaterial. -/
-public theorem registered_iff (valid : ¬ token.trimAscii.isEmpty = true) :
-    service.trigger wake project name force (some token) s = .ok (.registered id replayed) t ↔
+public theorem registered_iff {epoch : Option String} (valid : ¬ token.trimAscii.isEmpty = true) :
+    service.trigger wake project name force (some token) s = .ok (.registered id replayed epoch) t ↔
       ∃ (r : Matched (project, name) token force) (u : World),
         service.register (project, name) token force s = .ok (.accepted r.val replayed) u ∧
-        r.val.attempt.invocation.toNat = id ∧ (wake r.val u).state = t := by
+        r.val.attempt.invocation.toNat = id ∧
+        r.val.binding.producer.historyEpoch = epoch ∧
+        (wake r.val u).state = t := by
   simp only [trigger, Option.filter, valid, Bool.not_false, ↓reduceIte]
   constructor
   · intro ok
@@ -43,10 +45,10 @@ public theorem registered_iff (valid : ¬ token.trimAscii.isEmpty = true) :
     all_goals try contradiction
     have hchk := ‹(if h : _ then some _ else none) = some _›
     split at hchk
-    · cases hchk; cases ‹Jobset.TriggerResult.registered _ _ = Jobset.TriggerResult.registered id replayed›
-      exact ⟨⟨_, ‹_›⟩, _, rfl, rfl, by rw [‹wake _ _ = _›]⟩
+    · cases hchk; cases ‹Jobset.TriggerResult.registered _ _ _ = Jobset.TriggerResult.registered id replayed epoch›
+      exact ⟨⟨_, ‹_›⟩, _, rfl, rfl, rfl, by rw [‹wake _ _ = _›]⟩
     · cases hchk
-  · rintro ⟨⟨receipt, eq⟩, u, call, rfl, rfl⟩
+  · rintro ⟨⟨receipt, eq⟩, u, call, rfl, rfl, rfl⟩
     rw [EIO.bind_of_ok _ call]; simp only [check, dite_eq_left eq]
     rw [EIO.bind_of_ok _ (EIO.discard_ok_iff.mpr ⟨(wake receipt u).val, EIO.lift_BaseIO_eq _ u⟩), EIO.pure_eq]
 

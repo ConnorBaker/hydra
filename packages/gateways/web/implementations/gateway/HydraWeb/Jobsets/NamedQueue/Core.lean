@@ -337,6 +337,11 @@ structure Gateway where
   evaluator ledger when live evaluator gRPC observation fails. Must never infer
   evaluation completion from a completed child realization. -/
   settledEvaluation : DurableReceipt → IO (Option EvaluationStatus) := fun _ => pure none
+  /-- Optional authoritative abandoned evaluation disposal status read from the
+  evaluator ledger (`abandoned_evaluations`). Takes precedence over journal
+  observations (whether offline, online-unsealed, or delayed-seal) so a disposed
+  evaluation is never shown as open/pending while keeping any realized child visible. -/
+  abandonedEvaluation : DurableReceipt → IO (Option EvaluationStatus) := fun _ => pure none
   /-- Keep the winning assignment and outcome together in the authority's entry.
   The optional message describes launch progress while a decision is pending. -/
   progress : Key → IO (Authorized.Entry × Option String)

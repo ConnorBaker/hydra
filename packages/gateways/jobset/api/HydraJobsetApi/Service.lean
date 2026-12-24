@@ -174,6 +174,20 @@ deriving instance ToJson for Catalog
 
 deriving instance FromJson, ToJson for Restart
 
+/-- Preserve the original wire shape when a durable trigger receipt carries no epoch. -/
+instance : ToJson TriggerResult := ⟨fun
+  | .unknown => Json.mkObj [("status", toJson "unknown")]
+  | .disabled => Json.mkObj [("status", toJson "disabled")]
+  | .identityRequired => Json.mkObj [("status", toJson "identityRequired")]
+  | .triggerConflict => Json.mkObj [("status", toJson "triggerConflict")]
+  | .exhausted => Json.mkObj [("status", toJson "exhausted")]
+  | .accepted runId reused =>
+    Json.mkObj [("accepted", toJson true), ("runId", toJson runId), ("reused", toJson reused)]
+  | .registered runId replayed epoch =>
+    Json.mkObj ([("accepted", toJson true), ("runId", toJson runId),
+      ("durable", toJson true), ("replayed", toJson replayed)] ++
+      epoch.toList.map fun e => ("epoch", toJson e))⟩
+
 end
 
 end Hydra.Jobset

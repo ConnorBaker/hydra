@@ -12,6 +12,7 @@ public import HydraSqlPostgres.Service
 public import HydraTransport.Grpc
 public import HydraWorkerRpc.Grpc.RouteCheck
 public import Lean.Data.Json
+import HydraCompletionPostgres.ResourceReserved
 
 /-!
 Elected multi-host NixOS/EC2 lifecycle controller for a PostgreSQL-backed
@@ -224,11 +225,14 @@ private def probeMember
     (expectedWorker : Option WorkerInstance)
     (admitted : Option WorkerInstance)
     (directoryWorker : Option WorkerInstance) : IO (Option WorkerInstance × Bool) := do
+  -- Check basic reachability once first so an offline peer incurs at most one timeout.
+  let routeReachable ← Hydra.Agent.Grpc.RouteCheck.client endpoint route
+  unless routeReachable do
+    return (none, false)
   if let some expected := expectedWorker then
     if ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route expected then
       return (some expected, true)
-    let routeReachable ← Hydra.Agent.Grpc.RouteCheck.client endpoint route
-    return (none, routeReachable)
+    return (none, true)
   if let some a := admitted then
     if ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route a then
       return (some a, true)
@@ -236,8 +240,14 @@ private def probeMember
     if some w != admitted then
       if ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route w then
         return (some w, true)
-  let routeReachable ← Hydra.Agent.Grpc.RouteCheck.client endpoint route
-  return (none, routeReachable)
+  return (none, true)
+
+private def classifyGateError (attemptedGateWrite : Bool) (err : IO.Error) : String :=
+  let msg := err.toString
+  if attemptedGateWrite || msg.contains "uncertain warm gate write" then
+    s!"[uncertain_gate_write] {msg}"
+  else
+    s!"[known_refusal] {msg}"
 
 private def memberFields (allowReopen allowDrain : Bool) (m : HostMember) (demand : WarmPool.Demand)
     (live : Option WorkerInstance) (routeReachable : Bool)
@@ -261,6 +271,8 @@ private def memberFields (allowReopen allowDrain : Bool) (m : HostMember) (deman
   , ("routeReachable", toJson routeReachable)
   , ("directoryRevision", toJson revision)
   , ("directoryWorker", optWorkerJson (entry.map (·.worker)))
+  , ("directoryHost", match entry with | some e => Json.str e.route.host | none => Json.null)
+  , ("directoryPort", match entry with | some e => toJson e.route.port | none => Json.null)
   , ("directoryDraining", toJson (entry.map (·.draining) |>.getD false))
   , ("directoryMatches", toJson directoryMatches)
   , ("readyForLaunch", toJson reasons.isEmpty)
@@ -268,7 +280,46 @@ private def memberFields (allowReopen allowDrain : Bool) (m : HostMember) (deman
   , ("action", toJson action.label)
   ]
 
-/-- Read-only inspection of the managed warm fleet, directory snapshot, and
+private def readDemandSnapshot (tx : Hydra.Sql.Postgres.Transaction) : IO (Option Json × Option Nat) := do
+  let pulseStr ← tx "SELECT COALESCE((SELECT pulse::text FROM hydra_resource_reserved.warm_fleet WHERE singleton), '')" true
+  let pulse := pulseStr.toNat?
+  let hasBindings ← tx "SELECT to_regclass('hydra_realization_registration.bindings') IS NOT NULL" true
+  if hasBindings != "t" then
+    return (none, pulse)
+  let raw ← tx "SELECT json_build_object(
+    'selected', (SELECT count(*) FROM hydra_realization_registration.bindings),
+    'pending', (SELECT count(*) FROM hydra_realization_registration.bindings b
+      LEFT JOIN hydra_resource_reserved.recoverable_requests r
+        ON r.request_id = b.request_id AND r.generation = 0
+      WHERE r.state IS NULL OR r.state NOT IN ('succeeded','failed','cancelled')),
+    'unreserved', (SELECT count(*) FROM hydra_realization_registration.bindings b
+      LEFT JOIN hydra_resource_reserved.recoverable_requests r
+        ON r.request_id = b.request_id AND r.generation = 0
+      WHERE r.state IS NULL OR r.state = 'unknown'),
+    'charged', (SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held),
+    'singleStatementSnapshot', true)::text" true
+  let parsed ← IO.ofExcept (Json.parse raw)
+  return (some parsed, pulse)
+
+private def collectProbes (cfg : GroupHostConfig) (fleet : WarmPool.Postgres.Config)
+    (observations : Array (UInt64 × Nat × WarmPool.Demand))
+    (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address) :
+    IO (Array (HostMember × Except IO.Error (Option WorkerInstance × Bool))) := do
+  let sortedMembers := cfg.members.qsort (fun a b => a.claimant < b.claimant)
+  let mut tasks : Array (HostMember × Task (Except IO.Error (Option WorkerInstance × Bool))) := #[]
+  for m in sortedMembers do
+    let some (_, _, demand) := observations.find? (fun obs => obs.1 == m.claimant)
+      | throw (IO.userError s!"missing warm pool observation for claimant {m.claimant}")
+    let role := ExecutorDirectory.Role.realization m.claimant
+    let entry := snapshot.lookup role
+    let task ← IO.asTask (prio := .dedicated) <|
+      probeMember (memberEndpoint m) (fleet.route m.claimant)
+        m.expectedWorker demand.admitted (entry.map (·.worker))
+    tasks := tasks.push (m, task)
+  tasks.mapM fun (m, t) => return (m, ← IO.wait t)
+
+/-- Read-only inspection of the managed warm fleet, directory snapshot,
+single-statement demand counts (including unreserved selected requests), and
 worker `RouteCheck` probes without writing PostgreSQL or advancing the epoch. -/
 public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Json := do
   IO.ofExcept cfg.validate
@@ -278,6 +329,7 @@ public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Js
   let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let snapshot ← directory.read
+  let (demandJson, pulse) ← readDemandSnapshot tx
   let sortedMembers := cfg.members.qsort (fun a b => a.claimant < b.claimant)
   let mut prepared : Array (HostMember × WarmPool.Demand × ExecutorDirectory.Role ×
       ExecutorDirectory.Address × Option (ExecutorDirectory.Entry ExecutorDirectory.Address) × Nat) := #[]
@@ -311,13 +363,16 @@ public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Js
     , ("wireHistory", Json.str cfg.wireHistory)
     , ("scope", Json.str cfg.scope)
     , ("epoch", match observedEpoch with | some e => toJson e | none => Json.null)
+    , ("pulse", match pulse with | some p => toJson p | none => Json.null)
+    , ("demand", demandJson.getD Json.null)
     , ("members", Json.arr memberReports)
     ]
 
-/-- Reconcile every configured host member in claimant order using an already
-acquired `WarmPool.Scaler` handle. -/
-public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : GroupHostConfig)
-    (scaler : WarmPool.Scaler) : IO Json := do
+/-- Apply member reconciliation decisions using pre-fetched `RouteCheck` probe
+results so zero worker network RPCs execute while holding the scaler election. -/
+private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg : GroupHostConfig)
+    (scaler : WarmPool.Scaler)
+    (preProbes : Array (HostMember × Except IO.Error (Option WorkerInstance × Bool))) : IO Json := do
   IO.ofExcept cfg.validate
   scaler.checkUsable
   let fleet := cfg.toWarmFleet
@@ -325,36 +380,32 @@ public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : Group
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let snapshot ← directory.read
   let sortedMembers := cfg.members.qsort (fun a b => a.claimant < b.claimant)
-  let mut prepared : Array (HostMember × WarmPool.Demand × ExecutorDirectory.Role ×
-      ExecutorDirectory.Address × Option (ExecutorDirectory.Entry ExecutorDirectory.Address) × Nat) := #[]
-  for m in sortedMembers do
-    let role := ExecutorDirectory.Role.realization m.claimant
-    let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
-    let demand ← scaler.ledger.observe m.claimant
-    let entry := snapshot.lookup role
-    let revision := snapshot.revision role
-    prepared := prepared.push (m, demand, role, address, entry, revision)
-  let probeTasks ← prepared.mapM fun (m, demand, _, _, entry, _) =>
-    IO.asTask (prio := .dedicated) <|
-      probeMember (memberEndpoint m) (fleet.route m.claimant)
-        m.expectedWorker demand.admitted (entry.map (·.worker))
-  let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error _)))
   let mut memberReports : Array Json := #[]
   let mut failures : Array String := #[]
   let mut scalerDisabled := false
-  for ((m, demand, role, address, entry, revision), probeResult) in prepared.zip probeResults do
+  let mut anyUnadvertised := false
+  for m in sortedMembers do
     if scalerDisabled then
-      let msg := "skipped after scaler became unusable"
+      let msg := "[uncertain_gate_write] skipped after scaler became unusable"
       failures := failures.push s!"claimant {m.claimant}: {msg}"
       memberReports := memberReports.push (Json.mkObj
         [ ("claimant", toJson m.claimant)
         , ("host", toJson m.host)
         , ("port", toJson m.port)
         , ("status", Json.str "error")
+        , ("outcomeClass", Json.str "uncertain_gate_write")
         , ("error", Json.str msg)
         ])
       continue
+    let mut attemptedGateWrite := false
     try
+      let role := ExecutorDirectory.Role.realization m.claimant
+      let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
+      let demand ← scaler.ledger.observe m.claimant
+      let entry := snapshot.lookup role
+      let revision := snapshot.revision role
+      let some (_, probeResult) := preProbes.find? (fun p => p.1.claimant == m.claimant)
+        | throw (IO.userError s!"missing pre-election probe for claimant {m.claimant}")
       let (live, routeReachable) ← IO.ofExcept probeResult
       let directoryMatches := directoryMatchesEntry entry demand.admitted address
       let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested
@@ -377,9 +428,12 @@ public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : Group
       | .reopen =>
         let some actor := live
           | throw (IO.userError "cannot reopen without a confirmed live worker instance")
+        if entry.all (·.worker != actor) && !directoryRefreshable revision entry address then
+          throw (IO.userError "executor directory role is draining or bound to a different route")
+        attemptedGateWrite := true
         scaler.ledger.reopen m.claimant actor
         mutatedGate := true
-        if directoryRefreshable revision entry address && entry.all (·.worker != actor) then
+        if entry.all (·.worker != actor) then
           unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address do
             throw (IO.userError "managed directory comparison failed")
           mutatedDir := true
@@ -389,6 +443,7 @@ public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : Group
       | .closeIdle =>
         let closed ←
           if !demand.charged && cfg.allowDrain && m.drainRequested then
+            attemptedGateWrite := true
             scaler.ledger.closeIdle m.claimant demand.generation
           else
             pure false
@@ -400,17 +455,26 @@ public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : Group
       let postEntry := if mutatedDir then postSnapshot.lookup role else entry
       let postRevision := if mutatedDir then postSnapshot.revision role else revision
       let postDirectoryMatches := directoryMatchesEntry postEntry postDemand.admitted address
+      let unadvertised := postDemand.admitted.isSome && !postDirectoryMatches
+      if unadvertised then anyUnadvertised := true
+      let extraWithClass := extra ++ (if unadvertised then
+        [("outcomeClass", Json.str "unadvertised_open_gate"), ("gateOpenedUnadvertised", toJson true)]
+        else [("outcomeClass", Json.str "ok"), ("gateOpenedUnadvertised", toJson false)])
       memberReports := memberReports.push (Json.mkObj
         (memberFields cfg.allowReopen cfg.allowDrain m postDemand live routeReachable
-          postRevision postEntry address postDirectoryMatches action ++ extra))
+          postRevision postEntry address postDirectoryMatches action ++ extraWithClass))
     catch err =>
-      failures := failures.push s!"claimant {m.claimant}: {err}"
+      let classified := classifyGateError attemptedGateWrite err
+      let errClass := if attemptedGateWrite || err.toString.contains "uncertain warm gate write"
+        then "uncertain_gate_write" else "known_refusal"
+      failures := failures.push s!"claimant {m.claimant}: {classified}"
       memberReports := memberReports.push (Json.mkObj
         [ ("claimant", toJson m.claimant)
         , ("host", toJson m.host)
         , ("port", toJson m.port)
         , ("status", Json.str "error")
-        , ("error", Json.str (toString err))
+        , ("outcomeClass", Json.str errClass)
+        , ("error", Json.str classified)
         ])
       try
         scaler.checkUsable
@@ -421,6 +485,8 @@ public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : Group
     throw (IO.userError (String.intercalate "\n" failures.toList))
   return Json.mkObj
     [ ("status", Json.str "reconciled")
+    , ("outcomeClass", Json.str (if anyUnadvertised then "unadvertised_open_gate" else "reconciled"))
+    , ("gateOpenedUnadvertised", toJson anyUnadvertised)
     , ("elected", toJson true)
     , ("epoch", toJson scaler.epoch)
     , ("pool", Json.str cfg.pool)
@@ -430,21 +496,99 @@ public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : Group
     , ("members", Json.arr memberReports)
     ]
 
-/-- Run one elected group reconciliation round. Returns an explicit non-elected
-JSON status without mutating any slot if election fails or is superseded. -/
+/-- Reconcile every configured host member in claimant order using an already
+acquired `WarmPool.Scaler` handle. -/
+public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : GroupHostConfig)
+    (scaler : WarmPool.Scaler) : IO Json := do
+  IO.ofExcept cfg.validate
+  scaler.checkUsable
+  let fleet := cfg.toWarmFleet
+  let observations ← WarmPool.Postgres.Managed.inspect tx fleet
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let snapshot ← directory.read
+  let preProbes ← collectProbes cfg fleet observations snapshot
+  reconcileGroupWithProbes tx cfg scaler preProbes
+
+/-- Run one elected group reconciliation round. Probes all members concurrently
+BEFORE acquiring election so slow or unreachable peers (whose timeout exceeds
+`quietMs`) never expire an acquired election epoch. Returns an explicit
+`election_missed` status without mutating any slot if election fails. -/
 public def runGroupElection (psql : System.FilePath) (cfg : GroupHostConfig) : IO Json := do
   IO.ofExcept cfg.validate
   let tx := (cfg.postgres.connection psql).transaction
   let fleet := cfg.toWarmFleet
+  let observations ← WarmPool.Postgres.Managed.inspect tx fleet
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let snapshot ← directory.read
+  let preProbes ← collectProbes cfg fleet observations snapshot
   let some scaler ← WarmPool.Postgres.Managed.Election.acquire tx fleet cfg.quietMs
     | return Json.mkObj
         [ ("status", Json.str "not_elected")
+        , ("outcomeClass", Json.str "election_missed")
         , ("elected", toJson false)
         , ("reason", Json.str "contested_or_superseded")
         , ("pool", Json.str cfg.pool)
         , ("history", Json.str cfg.history)
         ]
-  reconcileGroupWith tx cfg scaler
+  reconcileGroupWithProbes tx cfg scaler preProbes
+
+/-- Targeted single-member idle drain under `WarmPool.Postgres.Managed.Election`.
+Does not probe peer workers, so a slow or offline peer cannot cause an election
+timeout or interfere with closing an unheld idle gate. Refuses held slots and
+disabled `allowDrain` with `[known_refusal]`. -/
+public def drainGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
+    (claimant : UInt64) : IO Json := do
+  IO.ofExcept cfg.validate
+  unless cfg.members.any (·.claimant == claimant) do
+    throw (IO.userError "[known_refusal] group host member claimant is not configured")
+  unless cfg.allowDrain do
+    throw (IO.userError "[known_refusal] cannot drain idle gate while allowDrain is disabled")
+  let tx := (cfg.postgres.connection psql).transaction
+  let fleet := cfg.toWarmFleet
+  let some scaler ← WarmPool.Postgres.Managed.Election.acquire tx fleet cfg.quietMs
+    | throw (IO.userError "[election_missed] scaler election contested or superseded")
+  scaler.checkUsable
+  let demand ← scaler.ledger.observe claimant
+  if demand.charged then
+    throw (IO.userError "[known_refusal] cannot drain a held warm slot")
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let snapshot ← directory.read
+  let role := ExecutorDirectory.Role.realization claimant
+  let entry := snapshot.lookup role
+  let revision := snapshot.revision role
+  let mut attemptedGateWrite := false
+  let closed ← try
+    match demand.admitted with
+    | none => pure false
+    | some _ =>
+      attemptedGateWrite := true
+      scaler.ledger.closeIdle claimant demand.generation
+  catch err =>
+    throw (IO.userError (classifyGateError attemptedGateWrite err))
+  if closed then
+    for c in cfg.claimants do
+      scaler.completed c
+  let postDemand ← if closed then scaler.ledger.observe claimant else pure demand
+  scaler.checkUsable
+  return Json.mkObj
+    [ ("status", Json.str "drained")
+    , ("outcomeClass", Json.str "drained")
+    , ("elected", toJson true)
+    , ("epoch", toJson scaler.epoch)
+    , ("pool", Json.str cfg.pool)
+    , ("history", Json.str cfg.history)
+    , ("claimant", toJson claimant)
+    , ("closed", toJson closed)
+    , ("alreadyClosed", toJson demand.admitted.isNone)
+    , ("held", toJson postDemand.charged)
+    , ("generation", toJson postDemand.generation)
+    , ("admitted", optWorkerJson postDemand.admitted)
+    , ("directoryRevision", toJson revision)
+    , ("directoryWorker", optWorkerJson (entry.map (·.worker)))
+    ]
 
 /-- Explicitly verify and admit one operator-supplied `WorkerInstance` for a
 configured group member under the managed scaler election. Fails closed if the
@@ -456,24 +600,24 @@ public def registerGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
     (claimant : UInt64) (actor : WorkerInstance) (advertiseDirectory : Bool := true) : IO Json := do
   IO.ofExcept cfg.validate
   let some m := cfg.members.find? (·.claimant == claimant)
-    | throw (IO.userError "group host member claimant is not configured")
+    | throw (IO.userError "[known_refusal] group host member claimant is not configured")
   if m.drainRequested then
-    throw (IO.userError "cannot register worker while drainRequested is enabled for this member")
+    throw (IO.userError "[known_refusal] cannot register worker while drainRequested is enabled for this member")
   if m.expectedWorker.any (· != actor) then
-    throw (IO.userError "requested worker invocation conflicts with configured expectedWorker")
+    throw (IO.userError "[known_refusal] requested worker invocation conflicts with configured expectedWorker")
   let fleet := cfg.toWarmFleet
   unless ← Hydra.Agent.Grpc.RouteCheck.clientInstance (memberEndpoint m) (fleet.route claimant) actor do
-    throw (IO.userError "route did not confirm the expected systemd invocation")
+    throw (IO.userError "[known_refusal] route did not confirm the expected systemd invocation")
   let tx := (cfg.postgres.connection psql).transaction
   let some scaler ← WarmPool.Postgres.Managed.Election.acquire tx fleet cfg.quietMs
-    | throw (IO.userError "scaler election contested or superseded")
+    | throw (IO.userError "[election_missed] scaler election contested or superseded")
   scaler.checkUsable
   let demand ← scaler.ledger.observe claimant
   if demand.charged then
-    throw (IO.userError "cannot register worker on a held warm slot")
+    throw (IO.userError "[known_refusal] cannot register worker on a held warm slot")
   let needsReopen := demand.admitted != some actor
   if needsReopen && !cfg.allowReopen then
-    throw (IO.userError "cannot reopen or replace idle gate while allowReopen is disabled")
+    throw (IO.userError "[known_refusal] cannot reopen or replace idle gate while allowReopen is disabled")
   let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let snapshot ← directory.read
@@ -483,20 +627,30 @@ public def registerGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
   let revision := snapshot.revision role
   let needsRefresh := advertiseDirectory && entry.all (·.worker != actor)
   if needsRefresh && !directoryRefreshable revision entry address then
-    throw (IO.userError "executor directory role is draining or bound to a different route")
-  if needsReopen then
-    scaler.ledger.reopen claimant actor
-  if needsRefresh then
-    unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet claimant revision actor address do
-      throw (IO.userError "managed directory comparison failed")
+    throw (IO.userError "[known_refusal] executor directory role is draining or bound to a different route")
+  let mut attemptedGateWrite := false
+  try
+    if needsReopen then
+      attemptedGateWrite := true
+      scaler.ledger.reopen claimant actor
+    if needsRefresh then
+      unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet claimant revision actor address do
+        throw (IO.userError "managed directory comparison failed")
+    for c in cfg.claimants do
+      scaler.completed c
+  catch err =>
+    throw (IO.userError (classifyGateError attemptedGateWrite err))
   let postDemand ← if needsReopen then scaler.ledger.observe claimant else pure demand
   let postSnapshot ← if needsRefresh then directory.read else pure snapshot
-  let postEntry := postSnapshot.lookup role
-  let postRevision := postSnapshot.revision role
+  let postEntry := if needsRefresh then postSnapshot.lookup role else entry
+  let postRevision := if needsRefresh then postSnapshot.revision role else revision
   let postDirectoryMatches := directoryMatchesEntry postEntry postDemand.admitted address
+  let unadvertised := postDemand.admitted.isSome && !postDirectoryMatches
   scaler.checkUsable
   return Json.mkObj
     [ ("status", Json.str "registered")
+    , ("outcomeClass", Json.str (if unadvertised then "unadvertised_open_gate" else "registered"))
+    , ("gateOpenedUnadvertised", toJson unadvertised)
     , ("elected", toJson true)
     , ("epoch", toJson scaler.epoch)
     , ("pool", Json.str cfg.pool)
@@ -512,5 +666,175 @@ public def registerGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
     , ("directoryDraining", toJson (postEntry.map (·.draining) |>.getD false))
     , ("directoryMatches", toJson postDirectoryMatches)
     ]
+
+/-- Recover pre-join, unclaimed, or never-admitted holds for `claimant` under
+`WarmPool.Postgres.Managed.Election`. Refuses to fence or retire any
+`claimed` launch (H11 safety invariant), performing zero writes if any held
+launch is already claimed or races to claimed. Optionally inspects `fallback`
+readiness for follow-up `replan-quiesced-managed-warm-group`. -/
+public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
+    (claimant : UInt64) (mode : String) (evidence : String)
+    (neverAdmitted : Bool) (fallback : Option UInt64 := none) : IO Json := do
+  IO.ofExcept cfg.validate
+  unless cfg.claimants.contains claimant do
+    throw (IO.userError "[known_refusal] target claimant is outside configured claimants")
+  if let some fb := fallback then
+    unless cfg.claimants.contains fb && fb != claimant do
+      throw (IO.userError "[known_refusal] fallback claimant must be a distinct configured claimant")
+  unless !evidence.trimAscii.isEmpty && evidence.utf8ByteSize ≤ 4096 do
+    throw (IO.userError "[known_refusal] pre-join recovery requires non-empty bounded evidence")
+  let tx := (cfg.postgres.connection psql).transaction
+  let fleet := cfg.toWarmFleet
+  let some scaler ← WarmPool.Postgres.Managed.Election.acquire tx fleet cfg.quietMs
+    | throw (IO.userError "[election_missed] scaler election contested or superseded")
+  scaler.checkUsable
+  let demand ← scaler.ledger.observe claimant
+  if neverAdmitted then
+    if demand.admitted.isSome then
+      throw (IO.userError "[known_refusal] cannot apply --never-admitted: claimant already has an admitted worker instance")
+    let dirId : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
+    let dir ← ExecutorDirectory.Postgres.openWith tx dirId
+    let dirSnap ← dir.read
+    let role := ExecutorDirectory.Role.realization claimant
+    if (dirSnap.lookup role).isSome || dirSnap.revision role > 0 then
+      throw (IO.userError s!"[known_refusal] cannot apply --never-admitted: claimant already has an executor directory history (revision={dirSnap.revision role}); supply --host-termination evidence")
+    let priorClaims ← tx s!"SELECT count(*) FROM {Hydra.Completion.ResourceReservedPostgres.table}.launches l
+      JOIN {Hydra.Completion.ResourceReservedPostgres.table}.recoverable_grants g
+        USING (request_id, generation, assignment)
+      WHERE g.claimant = {claimant} AND l.state IN ('claimed', 'retired-claimed')" true
+    if priorClaims != "0" then
+      throw (IO.userError s!"[known_refusal] cannot apply --never-admitted: claimant has {priorClaims} prior claimed launch(es); supply --host-termination evidence")
+  let table := Hydra.Completion.ResourceReservedPostgres.table
+  let modeHex := Hydra.Sql.encodeBlob mode.toUTF8
+  let evHex := Hydra.Sql.encodeBlob evidence.toUTF8
+  -- Atomically lock, verify ZERO claimed launches (H11), retire all pending
+  -- unclaimed held grants for `claimant`, persist immutable provenance in
+  -- `prejoin_recoveries`, and release their holds in ONE transaction.
+  let retiredJson ← tx s!"{Hydra.Completion.ResourceReservedPostgres.lock}
+    CREATE TABLE IF NOT EXISTS {table}.prejoin_recoveries (
+      request_id numeric(20,0) NOT NULL,
+      generation numeric(20,0) NOT NULL,
+      operation numeric(20,0) NOT NULL,
+      claimant numeric(20,0) NOT NULL,
+      mode text NOT NULL,
+      evidence bytea NOT NULL,
+      PRIMARY KEY (request_id, generation, operation));
+    DO $prejoin_trig$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+          WHERE tgname = 'retain_prejoin_recoveries' AND tgrelid = '{table}.prejoin_recoveries'::regclass) THEN
+        CREATE OR REPLACE FUNCTION {table}.retain_prejoin_recoveries() RETURNS trigger LANGUAGE plpgsql AS $keep$
+        BEGIN RAISE EXCEPTION 'immutable prejoin recovery record'; END $keep$;
+        CREATE TRIGGER retain_prejoin_recoveries BEFORE UPDATE OR DELETE OR TRUNCATE
+          ON {table}.prejoin_recoveries FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_prejoin_recoveries();
+      END IF;
+    END $prejoin_trig$;
+    DO $prejoin_atomic$
+    DECLARE
+      rec record;
+      lstate text;
+      retired_acc jsonb := '[]'::jsonb;
+      found_any boolean := false;
+    BEGIN
+      FOR rec IN
+        SELECT g.request_id, g.generation, g.operation, g.assignment
+        FROM {table}.slot_grants s
+        JOIN {table}.recoverable_grants g USING (request_id, generation, operation)
+        JOIN {table}.recoverable_requests r USING (request_id, generation)
+        WHERE s.held AND g.claimant = {claimant} AND r.state = 'pending' AND r.winning_operation = g.operation
+        ORDER BY g.request_id, g.generation, g.operation
+        FOR UPDATE OF r, s
+      LOOP
+        found_any := true;
+        SELECT state INTO lstate FROM {table}.launches
+          WHERE request_id = rec.request_id AND generation = rec.generation AND assignment = rec.assignment;
+        IF lstate = 'claimed' OR lstate = 'retired-claimed' THEN
+          RAISE EXCEPTION 'refusing pre-join recovery: held launch %:%:% is already % (use replan-lost-managed-warm-group with vanished actor evidence)',
+            rec.request_id, rec.generation, rec.assignment, lstate;
+        END IF;
+        INSERT INTO {table}.launches (request_id, generation, assignment, state)
+          VALUES (rec.request_id, rec.generation, rec.assignment, 'retired-unused')
+          ON CONFLICT (request_id, generation, assignment) DO NOTHING;
+        SELECT state INTO lstate FROM {table}.launches
+          WHERE request_id = rec.request_id AND generation = rec.generation AND assignment = rec.assignment;
+        IF lstate = 'claimed' OR lstate = 'retired-claimed' THEN
+          RAISE EXCEPTION 'claimed launch encountered during pre-join recovery';
+        END IF;
+        IF lstate IS DISTINCT FROM 'retired-unused' THEN
+          RAISE EXCEPTION 'unexpected launch state during pre-join recovery: %', lstate;
+        END IF;
+        INSERT INTO {table}.prejoin_recoveries (request_id, generation, operation, claimant, mode, evidence)
+          VALUES (rec.request_id, rec.generation, rec.operation, {claimant},
+            convert_from(decode('{modeHex}', 'hex'), 'UTF8'), decode('{evHex}', 'hex'))
+          ON CONFLICT (request_id, generation, operation) DO NOTHING;
+        IF NOT EXISTS (SELECT 1 FROM {table}.prejoin_recoveries
+            WHERE request_id = rec.request_id AND generation = rec.generation AND operation = rec.operation
+              AND claimant = {claimant}
+              AND mode = convert_from(decode('{modeHex}', 'hex'), 'UTF8')
+              AND evidence = decode('{evHex}', 'hex')) THEN
+          RAISE EXCEPTION 'conflicting prejoin recovery evidence';
+        END IF;
+        UPDATE {table}.slot_grants SET held = false
+          WHERE request_id = rec.request_id AND generation = rec.generation AND operation = rec.operation AND held;
+        IF NOT FOUND THEN
+          RAISE EXCEPTION 'failed to release pre-join hold';
+        END IF;
+        retired_acc := retired_acc || jsonb_build_array(jsonb_build_object(
+          'request', rec.request_id::text,
+          'generation', rec.generation::text,
+          'operation', rec.operation::text,
+          'assignment', rec.assignment::text,
+          'state', 'retired-unused'));
+      END LOOP;
+      IF NOT found_any AND {if demand.charged then "true" else "false"} THEN
+        RAISE EXCEPTION 'claimant slot is charged without matching pending held launches; refusing blind release';
+      END IF;
+      PERFORM set_config('hydra.prejoin_retired', retired_acc::text, true);
+    END $prejoin_atomic$;
+    SELECT current_setting('hydra.prejoin_retired')" false
+  let retired ← IO.ofExcept (Json.parse retiredJson >>= (·.getArr?))
+  let postDemand ← scaler.ledger.observe claimant
+  let closedIdle ← try
+    if !neverAdmitted && !postDemand.charged && postDemand.admitted.isSome && cfg.allowDrain then
+      scaler.ledger.closeIdle claimant postDemand.generation
+    else
+      pure false
+  catch err =>
+    throw (IO.userError (classifyGateError true err))
+  let fbDemandOpt ← match fallback with
+    | none => pure none
+    | some fb => some <$> scaler.ledger.observe fb
+  for c in cfg.claimants do
+    scaler.completed c
+  scaler.checkUsable
+  -- Probe optional fallback AFTER releasing/advancing the election pulse so a
+  -- slow or unreachable fallback never expires an election epoch after commit.
+  let fallbackInfo ← match fallback, fbDemandOpt with
+    | some fb, some fbDemand => do
+      let fbReachable ← match cfg.members.find? (·.claimant == fb) with
+        | some fm => Hydra.Agent.Grpc.RouteCheck.client (memberEndpoint fm) (fleet.route fb)
+        | none => pure false
+      let fbReady := fbDemand.admitted.isSome && fbReachable
+      pure [
+        ("fallbackClaimant", toJson fb),
+        ("fallbackAdmitted", optWorkerJson fbDemand.admitted),
+        ("fallbackReachable", toJson fbReachable),
+        ("fallbackReady", toJson fbReady),
+        ("replanAction", Json.str (if retired.isEmpty then "none" else "replan-quiesced-managed-warm-group"))
+      ]
+    | _, _ => pure []
+  return Json.mkObj ([
+    ("status", Json.str "recovered-prejoin"),
+    ("outcomeClass", Json.str "recovered_prejoin"),
+    ("elected", toJson true),
+    ("epoch", toJson scaler.epoch),
+    ("pool", Json.str cfg.pool),
+    ("history", Json.str cfg.history),
+    ("claimant", toJson claimant),
+    ("mode", Json.str mode),
+    ("evidence", Json.str evidence),
+    ("closedIdleGate", toJson closedIdle),
+    ("heldAfter", toJson postDemand.charged),
+    ("retired", Json.arr retired)
+  ] ++ fallbackInfo)
 
 end Hydra.Controller.SchedulerPostgresHost.Group

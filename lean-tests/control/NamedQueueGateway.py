@@ -329,9 +329,11 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         stack.callback(cleanup)
         check_holds(web, None)
         assert not registrations_snapshot()
-        created = {"accepted": True, "durable": True, "replayed": False, "runId": 1}
+        first_trigger = trigger(web)
+        assert isinstance(first_trigger.get("epoch"), str) and first_trigger["epoch"], first_trigger
+        created = {"accepted": True, "durable": True, "replayed": False, "runId": 1, "epoch": first_trigger["epoch"]}
         replay = created | {"replayed": True}
-        assert trigger(web) == created
+        assert first_trigger == created
         retained = registrations_snapshot()
         ((invocation, scope, token, submission, binding),) = retained
         assert (invocation, scope, token, submission) == (1, b'["demo","native"]', b"browser-token", b"false")

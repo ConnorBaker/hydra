@@ -134,7 +134,7 @@ private def usage :=
   "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | inspect-assignment-managed-warm-group CONFIG TRIGGER_ID | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] [--require-replacement] | replan-quiesced-managed-warm-group CONFIG TRIGGER_ID CLAIMANT FALLBACK_CLAIMANT | replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] [--host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "advertise-managed-warm-group CONFIG [--once] | " ++
-  "(install-managed-host | inspect-managed-host | inspect-managed-host-group) CONFIG | (reconcile-managed-host-group CONFIG --once) | (register-managed-host-group CONFIG CLAIMANT INVOCATION [--no-advertise] [--once]) | reconcile-managed-host CONFIG VERSION --once | " ++
+  "(install-managed-host | inspect-managed-host | inspect-managed-host-group) CONFIG | (reconcile-managed-host-group CONFIG --once) | (register-managed-host-group CONFIG CLAIMANT INVOCATION [--no-advertise] [--once]) | (drain-managed-host-group CONFIG CLAIMANT [--once]) | (recover-prejoin-managed-host CONFIG CLAIMANT (--host-termination PROVIDER INSTANCE PROOF | --never-admitted) [FALLBACK_CLAIMANT]) | reconcile-managed-host CONFIG VERSION --once | " ++
   "(transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
 
 private inductive SchedulerPostgresCommand where
@@ -144,6 +144,9 @@ private inductive SchedulerPostgresCommand where
   | reconcileHostGroup (psql : String) (file : System.FilePath)
   | registerHostGroup (psql : String) (file : System.FilePath) (claimant : UInt64)
       (actor : String) (advertiseDirectory : Bool)
+  | drainHostGroup (psql : String) (file : System.FilePath) (claimant : UInt64)
+  | recoverPrejoinHost (psql : String) (file : System.FilePath) (claimant : UInt64)
+      (mode evidence : String) (neverAdmitted : Bool) (fallback : Option UInt64)
   | transferHost (psql file expected holder : String) (confirm : Bool)
   | reconcileHost (psql nixStore file expected : String)
   | advertiseWarm (psql file : System.FilePath) (once : Bool)
@@ -200,6 +203,32 @@ private def parseArgs : List String → Except String SchedulerPostgresCommand
       (.registerHostGroup psql file · actor false) <$> parseClaimant "member" claimant
     | "register-managed-host-group", [file, claimant, actor, "--no-advertise", "--once"] =>
       (.registerHostGroup psql file · actor false) <$> parseClaimant "member" claimant
+    | "drain-managed-host-group", [file, claimant] =>
+      (.drainHostGroup psql file ·) <$> parseClaimant "member" claimant
+    | "drain-managed-host-group", [file, claimant, "--once"] =>
+      (.drainHostGroup psql file ·) <$> parseClaimant "member" claimant
+    | "recover-prejoin-managed-host", [file, claimant, "--never-admitted"] =>
+      (fun c => .recoverPrejoinHost psql file c "never-admitted" "never-admitted" true none) <$>
+        parseClaimant "member" claimant
+    | "recover-prejoin-managed-host", [file, claimant, "--never-admitted", fb] => do
+      let c ← parseClaimant "member" claimant
+      let f ← parseClaimant "fallback" fb
+      return .recoverPrejoinHost psql file c "never-admitted" "never-admitted" true (some f)
+    | "recover-prejoin-managed-host", [file, claimant, "--host-termination", provider, inst, proof] => do
+      let c ← parseClaimant "member" claimant
+      unless Hydra.Agent.validProvider provider && Hydra.Agent.validInstanceId inst &&
+          Hydra.Agent.validProof proof do
+        throw "invalid or non-termination host termination evidence"
+      let ev := s!"host-terminated:{provider}:{inst}:claimant-{c}:{proof}"
+      return .recoverPrejoinHost psql file c "host-termination" ev false none
+    | "recover-prejoin-managed-host", [file, claimant, "--host-termination", provider, inst, proof, fb] => do
+      let c ← parseClaimant "member" claimant
+      let f ← parseClaimant "fallback" fb
+      unless Hydra.Agent.validProvider provider && Hydra.Agent.validInstanceId inst &&
+          Hydra.Agent.validProof proof do
+        throw "invalid or non-termination host termination evidence"
+      let ev := s!"host-terminated:{provider}:{inst}:claimant-{c}:{proof}"
+      return .recoverPrejoinHost psql file c "host-termination" ev false (some f)
     | "transfer-managed-host", [file, expected, holder] =>
       .ok (.transferHost psql file expected holder false)
     | "confirm-managed-host", [file, expected, holder] =>
@@ -259,6 +288,12 @@ private def execute : SchedulerPostgresCommand → IO Unit
     let parsed ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
     let cfg ← Hydra.Cli.readJsonFile file
     IO.println (← SchedulerPostgresHost.Group.registerGroupMember psql cfg claimant parsed advertiseDirectory)
+  | .drainHostGroup psql file claimant => do
+    let cfg ← Hydra.Cli.readJsonFile file
+    IO.println (← SchedulerPostgresHost.Group.drainGroupMember psql cfg claimant)
+  | .recoverPrejoinHost psql file claimant mode evidence neverAdmitted fallback => do
+    let cfg ← Hydra.Cli.readJsonFile file
+    IO.println (← SchedulerPostgresHost.Group.recoverPrejoinHost psql cfg claimant mode evidence neverAdmitted fallback)
   | .transferHost psql file expected holder confirm => do
     IO.println (← handoff (← HostConfig.read file) psql expected holder confirm)
   | .reconcileHost psql nixStore file expected => do

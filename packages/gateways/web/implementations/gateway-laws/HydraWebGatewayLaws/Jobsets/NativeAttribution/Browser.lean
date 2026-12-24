@@ -91,8 +91,8 @@ public theorem trigger_history {first front : Jobset.Service} {old current : Por
       replacement.readHistory jobs reader p n epoch id a = .ok (some answer.val) c ∧
       reader r.val b = .ok shown c ∧
       answer.val = ⟨p, n, epoch, r.val.binding.selections, shown.val, restartParent r.val⟩ := by
-  obtain ⟨valid, call⟩ := registration_iff.mp triggered; rw [start] at call
-  obtain ⟨r, u, registered, number, woke⟩ := (registered_iff valid).mp call
+  obtain ⟨valid, _, call⟩ := registration_iff.mp triggered; rw [start] at call
+  obtain ⟨r, u, registered, number, _, woke⟩ := (registered_iff valid).mp call
   obtain ⟨run, recorded, decoded⟩ := register_recorded uses registered
   have hit := protected_page serving (covered _ _ recorded)
   rw [← decoded.attempt, number] at hit; rw [hit] at page
@@ -215,8 +215,8 @@ private theorem registered_start {front : Jobset.Service} {initial replacement :
           endpoint.start ⟨raw.attempt, run.binding.producer.profile⟩ run.binding.producer.journalSource
             operation y = .ok (.ok result) z := by
   obtain ⟨_, _, parsed, accepted⟩ := submit_registered_iff.mp submitted; rw [decoded] at parsed; cases parsed
-  obtain ⟨valid, call⟩ := registration_iff.mp accepted; rw [start] at call
-  obtain ⟨receipt, x, registered, number, woke⟩ := (registered_iff valid).mp call
+  obtain ⟨valid, _, call⟩ := registration_iff.mp accepted; rw [start] at call
+  obtain ⟨receipt, x, registered, number, _, woke⟩ := (registered_iff valid).mp call
   obtain ⟨raw, recorded, matched⟩ := register_recorded uses registered
   have hit := protected_page serving (covered _ _ recorded)
   rw [← matched.attempt, number] at hit; rw [hit] at page
@@ -268,8 +268,8 @@ private theorem no_local_acceptance {initial : DurableService} {wake} {id reused
 private theorem accepted_submission {initial : DurableService} {wake} {ctx : CancellationContext}
     (start : @Jobset.Service.trigger front = initial.trigger wake) (decoded : Trigger.decode body = .ok (false, some token))
     (taken : ((liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s).val.get = .ok (.accepted, payload)) :
-    ∃ id replayed, payload = (Trigger.reply (.registered id replayed)).2 ∧
-      Trigger.submit front p n body s = .ok (Trigger.reply (.registered id replayed))
+    ∃ id replayed epoch, payload = (Trigger.reply (.registered id replayed epoch)).2 ∧
+      Trigger.submit front p n body s = .ok (Trigger.reply (.registered id replayed epoch))
         (((liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s).state) := by
   rw [show (liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s =
       _ from lift_easync_eq (Trigger.submit front p n body) s] at taken ⊢
@@ -283,7 +283,7 @@ private theorem accepted_submission {initial : DurableService} {wake} {ctx : Can
     set_option experimental.vcgen true in vcgen <;> subst_vars
     · cases ‹Jobset.TriggerResult› with
       | accepted => exact (no_local_acceptance start ‹_›).elim
-      | registered id replayed => cases ‹Trigger.reply _ = _›; exact ⟨_, _, rfl, rfl⟩
+      | registered id replayed epoch => cases ‹Trigger.reply _ = _›; exact ⟨_, _, _, rfl, rfl⟩
       | _ => simp [Trigger.reply] at *
     · cases (Prod.mk.inj ‹(_, _) = (Status.accepted, payload)›).1
 

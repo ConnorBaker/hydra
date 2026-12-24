@@ -16,9 +16,13 @@ let
       }
       ''
         cp ${./probe.rs} probe.rs
-        sed -n -e '/^fn spawn_plain(/,/^}/p' \
+        sed -n -e '/^impl Agent {/,/^}/p' \
+          -e '/^fn spawn_plain(/,/^}/p' \
           -e '/^fn rewrite_tmp_dir_env(/,/^}/p' \
           -e '/^fn handle_adopt(/,/^}/p' \
+          -e '/^fn handle_kill(/,/^}/p' \
+          -e '/^fn handle_finish(/,/^}/p' \
+          -e '/^fn handle_cleanup(/,/^}/p' \
           -e '/^fn notify_exit(/,/^}/p' ${agent} > agent.rs
         rustc --edition=2024 -Dwarnings probe.rs -o "$out"
       '';

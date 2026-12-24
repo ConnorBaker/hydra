@@ -223,19 +223,25 @@ public theorem RestartAcceptance.readChild_iff {p n token : String}
   exact ⟨_, enabled, rfl⟩
 
 /-- A nonblank identity is necessary and sufficient for the bridge to
-preserve a returned registration with its exact run and replay flag. -/
+preserve a returned registration with its exact run, replay flag, and optional epoch. -/
 public theorem checkedTrigger_registered_iff (project name : String) (force : Bool)
-    (identity : Option String) (run : Nat) (replayed : Bool) :
-    checkedTrigger project name force identity (.registered run replayed) =
-      .observed (.registered run replayed) ↔ identity.any (fun id => !id.trimAscii.isEmpty) = true := by
+    (identity : Option String) (run : Nat) (replayed : Bool) (epoch : Option String := none) :
+    checkedTrigger project name force identity (.registered run replayed epoch) =
+      .observed (.registered run replayed epoch) ↔
+        (identity.any (fun id => !id.trimAscii.isEmpty) &&
+          epoch.all (fun e => !e.trimAscii.isEmpty)) = true := by
   simp only [checkedTrigger]
   split <;> simp_all
 
 /-- The reply type imposes the read key. For durable success, additionally
 require an explicit identity. Authorization and history remain separate. -/
 public def admissible : Observes
-  | .trigger _ _ _ identity, .observed (.registered ..) =>
-    identity.any (fun id => !id.trimAscii.isEmpty) = true
+  | .trigger _ _ _ identity, .observed (.registered _ _ epoch) =>
+    (identity.any (fun id => !id.trimAscii.isEmpty) &&
+      epoch.all (fun e => !e.trimAscii.isEmpty)) = true
+  | .lookupTrigger _ _ triggerId _, .observed (some (.registered _ replayed epoch)) =>
+    (!triggerId.trimAscii.isEmpty && replayed &&
+      epoch.all (fun e => !e.trimAscii.isEmpty)) = true
   | .restart _ _ token r, .observed (.registered id epoch _) =>
     (!token.trimAscii.isEmpty && r.valid && r.runId < id && id < UInt64.size &&
       !epoch.trimAscii.isEmpty && epoch != r.epoch) = true
@@ -260,9 +266,20 @@ public theorem checked_exchange (capabilities : DetailCapabilities) (request : C
     simp only [checkReply, checkedRestart]
     split <;> simp_all [admissible]
   | trigger project name force identity =>
-    cases raw <;> try exact True.intro
-    by_cases h : identity.any (fun id => !id.trimAscii.isEmpty) = true <;>
-      simp only [checkReply, checkedTrigger, h, ite_true, admissible]; trivial
+    cases raw with
+    | registered run replayed epoch =>
+      simp only [checkReply, checkedTrigger]
+      split <;> simp_all [admissible]
+    | _ => trivial
+  | lookupTrigger project name triggerId force =>
+    cases raw with
+    | none => trivial
+    | some answer =>
+      cases answer with
+      | registered run replayed epoch =>
+        simp only [checkReply, checkedLookupTrigger]
+        split <;> simp_all [admissible]
+      | _ => trivial
 
 /-- Even when the service has produced a checked response, a caller that
 observes a cut cannot later receive that response in the same invocation. -/

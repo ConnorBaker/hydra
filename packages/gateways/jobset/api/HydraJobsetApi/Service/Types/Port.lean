@@ -54,6 +54,9 @@ public inductive Command where
   | run (project name epoch : String) (runId : Nat)
   /-- Trigger one exact jobset with the supplied force request. -/
   | trigger (project name : String) (force : Bool) (triggerId : Option String := none)
+  /-- Read-only exact lookup of a previously registered durable trigger identity.
+  Optional `force` checks agreement against the stored submission force bit. -/
+  | lookupTrigger (project name triggerId : String) (force : Option Bool := none)
   /-- Register independent work after observing a retained scheduled run. -/
   | restart (project name token : String) (request : Restart)
 
@@ -94,6 +97,11 @@ public structure Service where
 
   /-- Optional scheduled restart. The caller must authorize the new trigger. -/
   restart : Option (String → String → String → Restart → IO RestartResult) := none
+
+  /-- Optional read-only exact lookup of a previously registered durable trigger.
+  Must never allocate a run or fall back to `.latest`. -/
+  lookupTrigger : (project name triggerId : String) → (force : Option Bool := none) →
+    IO (Option TriggerResult) := fun _ _ _ _ => pure none
 
 /-- Capability alone says nothing about whether a particular log exists. -/
 public def Service.logsEnabled (service : Service) : Bool :=

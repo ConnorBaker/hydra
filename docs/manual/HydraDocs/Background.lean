@@ -76,7 +76,7 @@ All seven daemons use `Restart=always`. Configuration changes restart evaluator 
 
 Upstream alternatives include Foreman scripts and launchd. See `Procfile` and `darwin-modules/builder-module.nix` in [NixOS/hydra](https://github.com/NixOS/hydra).
 
-*Lean recovery.* The {ref "verification"}[Lean VM fixtures] supervise test producers, journal servers and controllers with systemd. A production Lean NixOS module remains open.
+*Lean recovery.* The {ref "verification"}[Lean VM fixtures] supervise test producers, journal servers and controllers with systemd. Declarative NixOS modules for the Lean control-plane roles and umbrella fleet live in `nixos-modules/lean-*.nix` and are documented under {ref "lean-nixos-modules"}[Lean NixOS modules].
 
 * Restore attributed prefixes from the {bpref "durable-evaluation-journal"}[evaluation journal]. Preserve registrations, receipts, outstanding dispatches, held allocations, exposed decisions and retained artifacts across {bpref "assignment-grant-recovery"}[grant recovery] and {bpref "recoverable-dispatch-refinement"}[dispatch recovery].
 * Establish current authority at every guarded effect. Progress after missed timers or notifications requires available authority, a willing worker and fair reconciliation of durable obligations.
