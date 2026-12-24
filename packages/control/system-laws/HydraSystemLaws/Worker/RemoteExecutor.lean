@@ -45,11 +45,12 @@ public theorem grant_and_enrollment_before_start
   Launch.before_start path empty move started first
 
 /-- Both a closed-route `History.Drain` covering all retained authorities by
-`byCut` and a matched supervised `(closed, joined)` drain receipt guarantee
-empty outstanding inventories at every subsequent settlement cut. -/
+`byCut` and a matched supervised `(closed, joined)` drain receipt over the
+same physical inventory `h.actual` guarantee empty outstanding inventories at
+every subsequent settlement cut. -/
 public theorem drain_covers_settlement
-    {Route PWork : Type*}
-    {h : History Route PWork} {byCut effect : Nat}
+    {Route : Type*}
+    {h : History Route Physical} {byCut effect : Nat}
     (evidence : h.Drain byCut) (later : byCut ≤ effect)
     {expected : Binding Operation Claimant Descriptor}
     {closed : Fence Operation Claimant Descriptor}
@@ -57,16 +58,16 @@ public theorem drain_covers_settlement
     {receipt : Hydra.Agent.Recovery.Quiescence}
     [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
     (accepted : check expected closed joined = some receipt)
-    (supHistory : Nat → Inventory Physical) {observedAt supEffect : Nat}
+    {observedAt supEffect : Nat}
     (fenced : closed.binding = expected →
-      Hydra.WorkerRecovery.RoutedQuiescence.NoNewOutstanding supHistory Set.univ observedAt)
+      Hydra.WorkerRecovery.RoutedQuiescence.NoNewOutstanding h.actual Set.univ observedAt)
     (drained : joined.binding = expected → joined.fence = closed.reference →
-      (supHistory observedAt).outstanding = ∅)
+      (h.actual observedAt).outstanding = ∅)
     (supLater : observedAt ≤ supEffect) :
     (h.actual effect).outstanding = ∅ ∧
-    (supHistory supEffect).outstanding = ∅ :=
+    (h.actual supEffect).outstanding = ∅ :=
   ⟨h.quiet evidence effect later,
-   checked_quiet_at_effect accepted supHistory fenced drained supLater⟩
+   checked_quiet_at_effect accepted h.actual fenced drained supLater⟩
 
 /-- Reconnecting through an alias adopts a binding under an exact observation
 iff the alias resolves to that binding and the sample matches its attempt,

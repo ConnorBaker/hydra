@@ -1,9 +1,0 @@
-defaultTargets = ["HydraElasticityRpcLaws"]
-name = "hydra-lib-elasticity-rpc-laws"
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-globs = [ "HydraElasticityRpcLaws.+" ]
-name = "HydraElasticityRpcLaws"

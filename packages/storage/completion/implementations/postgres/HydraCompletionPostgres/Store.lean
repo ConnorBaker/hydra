@@ -6,8 +6,8 @@ public import HydraCompletionPostgres.Gate
 public import HydraSqlPostgres.Transaction
 public import HydraCompletionSql.Codec
 
-/-! A PostgreSQL completion store using a fresh `psql` connection per operation.
-Connections inherit libpq's environment and service settings. The configured
+/-! A PostgreSQL completion store executing transactions over an injected
+in-process `libpq` `Transaction` pool (`HydraSqlPostgresFfi`). The configured
 writer and its storage must provide the commit durability promised to callers.
 -/
 

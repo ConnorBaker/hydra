@@ -26,7 +26,7 @@ tag := "remote-evaluator-deployment"
 * * Input
   * Binding
 * * `evaluator.json`
-  * Choose a local SQLite `journal` path or a shared `postgresJournal`. Supply `profiles` with `key`, `source` and `evaluationArgs`. The launcher pins SQLite, psql and Iets.
+  * Choose a local SQLite `journal` path or a shared `postgresJournal`. Supply `profiles` with `key`, `source` and `evaluationArgs`. Database access uses in-process `libsqlite3` (`HydraSqlSQLiteFfi`) and `libpq` (`HydraSqlPostgresFfi`) pools; the launcher bundles Iets.
 * * Controller
   * Start with profile key and attempt. Read committed pages by attempt and ordinal.
 * * Direct producer
@@ -43,7 +43,7 @@ The two-guest `evaluator-start` VM checks independent protobuf starts and replay
 
 {bpref "detached-managed-evaluator-capture"}[Managed evaluation] applies to single producers.
 
-* Linux systemd with transient service privileges. Private persistent `managedIets.directory`, trusted executable and access to the configured journal from the transient service. Override pinned `systemd-run` with absolute `managedIets.systemdRun` if necessary.
+* Linux systemd with transient service privileges. Private persistent `managedIets.directory`, trusted executable and access to the configured journal from the transient service. Override bundled `systemd-run` with absolute `managedIets.systemdRun` if necessary.
 * Worker `bindingDescriptor` set to `{"managedExecution":"systemd-cgroup-v2"}`. Gateway `remote.profiles` entry with `managedExecution: true`.
 * SQLite evaluator quota on an unused registry or the {ref "named-queue-deployment"}[named queue].
 
@@ -139,7 +139,7 @@ Provisioning refuses existing journals. Inspect remnants of failed provisioning.
 
 ### Share a PostgreSQL journal across evaluator peers
 
-Use the {bpref "durable-jobset-evaluator-adapter"}[protected PostgreSQL journal] with an exclusive database schema and the same service name and absolute service file path on every peer. Omit both `journal` and `sqlite`. The wrapped launcher supplies psql. For an unwrapped executable set the absolute `psql` path or `HYDRA_EVALUATOR_PSQL`.
+Use the {bpref "durable-jobset-evaluator-adapter"}[protected PostgreSQL journal] with an exclusive database schema and the same service name and absolute service file path on every peer. Omit both `journal` and `sqlite`. PostgreSQL transactions execute in-process via pooled `libpq` (`HydraSqlPostgresFfi`) connections configured through the service file.
 
 ```
 {
@@ -438,7 +438,7 @@ The three-guest `remote-jobset-gateway` VM checks browser submission, output and
 
 # Splitting one evaluation across hosts
 
-The {bpref "sqlite-static-shard-recovery"}[Lean shard driver] uses native Start and page calls on fixed Iets chunks. Provision the same immutable logical Nix path, input closure and compatible pinned tools. Assign authority, origin store, profile and child attempt. Use `ParallelEvaluation.profileFor` to match parent, snapshot, context and geometry.
+The {bpref "sqlite-static-shard-recovery"}[Lean shard driver] uses native Start and page calls on fixed Iets chunks. Provision the same immutable logical Nix path, input closure and compatible tool versions. Assign authority, origin store, profile and child attempt. Use `ParallelEvaluation.profileFor` to match parent, snapshot, context and geometry.
 
 Require pure evaluation without IFD. The driver restricts options including aggregate rewriting. Establish that staged source, environment and origin implement the declared context. Callbacks may run concurrently with other readers. Replay preserves citation. Make effects replay-safe. Complete reads account for journal positions alone.
 

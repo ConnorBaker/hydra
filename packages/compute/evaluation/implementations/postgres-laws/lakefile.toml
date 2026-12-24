@@ -1,9 +1,0 @@
-defaultTargets = ["HydraEvaluationPostgresLaws"]
-name = "hydra-lib-evaluation-postgres-laws"
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-globs = [ "HydraEvaluationPostgresLaws.+" ]
-name = "HydraEvaluationPostgresLaws"

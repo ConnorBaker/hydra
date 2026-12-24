@@ -1,9 +1,0 @@
-defaultTargets = ["HydraDirectoryMemoryLaws"]
-name = "hydra-lib-directory-memory-laws"
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-globs = [ "HydraDirectoryMemoryLaws.+" ]
-name = "HydraDirectoryMemoryLaws"

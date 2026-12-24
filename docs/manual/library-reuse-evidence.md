@@ -1,4 +1,4 @@
-# Pinned Lean library reuse evidence
+# Lean library reuse evidence
 
 The survey asks which Lean representations and laws preserve Hydra’s caller observations. The census includes source ownership, imports, executable service roots, declarations, instances and available bodies. Comparison depth depends on the individual proofs and executable controls.
 
@@ -9,9 +9,9 @@ The survey asks which Lean representations and laws preserve Hydra’s caller ob
 | Census 3 | Lean source census of 869 package modules, 108 libraries, 13 service roots and 1,105 import graph paths. Thirteen package modules were added and 32 changed since Census 1, and two service entry points changed. Focused comparison and integration evidence is identified below. |
 | Census 4 | Native census checked all 889 compiled import headers against the source graph. It recorded 57,407 declaration entries (57,194 distinct printed names), including 4,033 type-shaped entries, 2,254 active instance entries and 52,203 available bodies. |
 | Census 5 | Source census of 878 package modules in 108 libraries, 13 service roots and 1,114 import graph paths across 21 responsibility families. Focused comparisons below use this source baseline. |
-| Forecast and handoff review | Separately reviewed candidates (forecast and handoff patches) checked against the Census 2 baseline. Exact declarations and owning modules were rechecked in their pinned Lean environments. |
+| Forecast and handoff review | Separately reviewed candidates (forecast and handoff patches) checked against the Census 2 baseline. Exact declarations and owning modules were rechecked in their Lean environments at that baseline. |
 
-Current toolchain and dependency pins live in `lean-toolchain`, `lake-manifest.json`, `packaging/lean/dependencies.nix`, and `packaging/lean/beam.nix` (run `lean --run packaging/LeanImports.lean --targets` for the current workspace library and service target inventory). Upstream census comparisons (Census 1–5) below record the historical `108`-library baseline before package splitting into six architectural planes and the Lean modernization waves.
+The current workspace inventory comprises **170 package libraries, 22 executable service entry points, and 13 root test targets** (after deleting the 8 hollow `-laws` packages; run `lean --run packaging/LeanImports.lean --targets` to inspect it). Toolchain and dependency declarations live in `lean-toolchain`, `lake-manifest.json`, `packaging/lean/dependencies.nix`, and `packaging/lean/beam.nix`. Historical Census 1–5 rows above record the earlier `108`-library baseline before package splitting into six architectural planes and the Lean modernization waves.
 
 At Census 1, 865 of 869 modules had Core or Std kernel references, 394 Mathlib references, 75 Batteries references and 127 CSLib references. These figures include generated terms and references in types. Across the Blueprint, 793 modules had a direct declaration attachment. The other 76, including all 13 service entry points, have scope or adjacent claims, such as a law for an adapter imported by a service.
 
@@ -87,7 +87,7 @@ The following first two comparisons were reviewed independently at the Census 2 
 
 ## Lean modernization suite (Waves 1–6) & Denotational Simplification (Waves 1–3)
 
-An audit of the Hydra Lean codebase against the pinned Lean toolchain, Lake, *Functional Programming in Lean*, the *Lean Language Reference Manual*, and vendored package guides produced 16 modernization workstreams (`M-01`–`M-16`), followed by Waves 4–6 (`Queue C` `ExceptT`/`ReaderT` flattening, `Std.Mutex` bridge, `EST.lean` retirement to `Std.WP`/`vcgen`, `lean-beam`, `UpperScottContinuous`, and Nixpkgs default `postgresql`). Alternate kernel checkers (`lake check`, `lake comparator`, `lean4lean`, `nanoda`) are excluded from this scope by project policy.
+An audit of the Hydra Lean codebase against the Lean toolchain, Lake, *Functional Programming in Lean*, the *Lean Language Reference Manual*, and vendored package guides produced 16 modernization workstreams (`M-01`–`M-16`), followed by Waves 4–6 (`Queue C` `ExceptT`/`ReaderT` flattening, `Std.Mutex` bridge, `EST.lean` retirement to `Std.WP`/`vcgen`, `lean-beam`, `UpperScottContinuous`, and Nixpkgs default `postgresql`). Alternate kernel checkers (`lake check`, `lake comparator`, `lean4lean`, `nanoda`) are excluded from this scope by project policy.
 
 ### Completed Waves 1–2 (`M-01`–`M-11`)
 
@@ -100,7 +100,7 @@ An audit of the Hydra Lean codebase against the pinned Lean toolchain, Lake, *Fu
 ### Completed Wave 3 (`M-12`–`M-16`)
 
 - **Async single-outer-`.block` event loops & transport channel abstraction (`M-12`).** Replaced the three per-tick `.block` calls with a single outer `Async` loop `.block` in `HydraEvaluationReconcilerPostgresMain.lean` (`pollRoster`) and `HydraSchedulerPostgresMain.lean` (`poll`); refactored `before`/`withAddressesBefore` into `Async` with the outer `.block` at `withConnectionBefore` and decomposed `UnaryChannel.call` onto `UnaryChannel.exchangeAsync` + `H2.Client.awaitUnaryAsync` in `HydraTransport/Grpc.lean`. Isolated the transport-internal `UnaryChannel.call` proof inside `HydraTransportLaws.Grpc.Unary` (`Exchanged`, `call_checked`) so `HydraPlacementRpcLaws.Grpc.Routes` delegates cleanly without `import all HydraTransport.Grpc` or unfolding `UnaryChannel.call`.
-- **Pinned native C `LEAN_GRPC_ZLIB_HELPER` (`M-13`).** Added `packaging/lean/zlib-helper.nix` compiling `native/{zlib_bridge.c,zlib_helper.c}` against `zlib` from pinned `lean-grpc`, wired it in `flake.nix`, and replaced `unset LEAN_GRPC_ZLIB_HELPER` in `services/{worker,managed-warm-executor,managed-warm-worker-postgres}/package.nix` (and worker image env) with pinned `LEAN_GRPC_ZLIB_HELPER` exports while keeping unwrapped raw binaries failing closed (`WorkerGzip`).
+- **Native C `LEAN_GRPC_ZLIB_HELPER` (`M-13`).** Added `packaging/lean/zlib-helper.nix` compiling `native/{zlib_bridge.c,zlib_helper.c}` against `zlib` from `lean-grpc`, wired it in `flake.nix`, and replaced `unset LEAN_GRPC_ZLIB_HELPER` in `services/{worker,managed-warm-executor,managed-warm-worker-postgres}/package.nix` (and worker image env) with packaged `LEAN_GRPC_ZLIB_HELPER` exports while keeping unwrapped raw binaries failing closed (`WorkerGzip`).
 - **`Plausible` property tests & shared CLI parser (`M-14`).** Added `lean-tests/foundation/PlausibleProperties.lean` (`18` passing randomized `Plausible.Testable.checkIO` properties across `HydraFoundation.{Hex,Distinct,Config.Validate}`, including `fieldD` absent-default and `null`-rejection checks) and shared `HydraFoundation.Cli` (`Hydra.Cli`) adopted in `services/{postgres-promote,phase-collect,publication-archive}/*Main.lean`, with `Plausible` enabled in `packaging/{LeanImports.lean,lean/prebuilt.nix}`.
 - **`HydraSql` subprocess helper consolidation (`M-15`).** Factored local SQLite CLI argument/query/bootstrap helpers across `HydraRegistrySQLite/{JobsetRunRegistry,RealizationRegistration}.lean` and `HydraEvaluationSQLite/JournalAuthority.lean` while preserving sibling `-laws` definitional equivalence; cross-package consolidation into `HydraSqlSQLite` is queued alongside persistent SQL C FFI in Queue E.
 - **Documentation & Blueprint sync (`M-16`).** Updated `docs/manual/library-reuse-evidence.md` and `docs/manual/HydraDocs/Verification/LibraryReuse.lean` with completed Waves 1–3 evidence and Follow-Up Queues A–E.
@@ -128,7 +128,7 @@ An audit of the Hydra Lean codebase against the pinned Lean toolchain, Lake, *Fu
 
 ## Reproduce the census and searches
 
-Run the native Lean inventory and scoped searches in the pinned shell from the repository root.
+Run the native Lean inventory and scoped searches in the Lean development shell from the repository root.
 
 ```bash
 mkdir -p .lake/tmp

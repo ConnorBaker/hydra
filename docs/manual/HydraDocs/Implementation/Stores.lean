@@ -97,8 +97,8 @@ Trace `realizeFrom` and the target build/query commands in order, check each dem
 The deployment must authenticate the journal writer, connect the manager response to the command, honor store selectors, and supply a coherent store through capture.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-static-terminal, nix-exact-publication-selection, realization-witness") (lean := "Hydra.Store.Realization.Bundle.checkDemand_iff, Hydra.Agent.NixExecutionBoundary.NamedDemand.completed, Hydra.Store.RealizationRefinement.nix_realization_refinement")
-Nix realization refinement pairs direct build invocations with staged derivations and retained build transcripts (`NixInvocation.realized`), characterizes per-output demand checking against a single terminal report (`checkDemand_iff`), commits joint local named-demand completions through the guarded execution boundary (`NamedDemand.completed`), and binds realized outputs and demand checks to the authorized input and store history (`nix_realization_refinement`).
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-static-terminal, nix-exact-publication-selection, realization-witness") (lean := "Hydra.Agent.NixInvocation.realized, Hydra.Store.Realization.Bundle.checkDemand_iff, Hydra.Agent.NixExecutionBoundary.NamedDemand.completed")
+Nix realization refinement pairs direct build invocations with staged derivations and retained build transcripts (`NixInvocation.realized`), characterizes per-output demand checking against a single terminal report (`checkDemand_iff`), and commits joint local named-demand completions through the guarded execution boundary (`NamedDemand.completed`).
 :::
 
 # Nix artifact store adapter

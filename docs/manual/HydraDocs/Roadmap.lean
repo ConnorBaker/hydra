@@ -6,6 +6,7 @@ import HydraSystemLaws.Delivery.NamedDelivery.Publication
 import HydraSystemLaws.Web.Jobsets.NamedPublication.History
 import HydraSystemLaws.Delivery.NamedDelivery.DeploymentRefinement
 import HydraSystemLaws.Web.Jobsets.WorkflowRefinement
+import HydraSystemLaws.Execution.DeployedConformance
 import HydraSystemLaws.Execution.ReplicatedJobsetService
 import HydraEvaluationLaws.Execution.JobPublication
 import HydraEvaluationLaws.Execution.JobPublication.Reads
@@ -35,7 +36,7 @@ Hydra’s components expose the observations needed to select work, grant capaci
 * * {ref "verification"}[Package boundaries]
   * Entry points build against their selected imports. Shared contracts, protocol implementations and provider composition have separate owners.
 * * {ref "roadmap-workflow"}[Conformance]
-  * Open. The deployed services must preserve those observations together.
+  * {bpref "deployed-multi-service-conformance"}[Model-checked] over one shared `DeployedTopology` and execution trace linking partition fencing, failover transfer, drained handoff, and recurring service progress. Runtime HA matrix remains tracked below.
 * * {ref "completion-plan"}[Acceptance]
   * Repeat one workload across substitutions and {ref "roadmap-failures"}[authority failures].
 :::
@@ -215,16 +216,20 @@ Under the stated registration, protected-history, transport, policy, and receivi
 
 ## Replication and continued service
 
-:::theorem "replicated-web-jobset-publication" (parent := "running-jobset") (uses := "web-jobset-publication, recoverable-dispatch-refinement, worker-execution-refinement, database-failover-refinement, reserved-grant-cut-replay") (lean := "Hydra.Web.Jobsets.WorkflowRefinement.replicated_web_jobset_publication, Hydra.Web.Jobsets.WorkflowRefinement.replicated_trigger_and_allocation_recovery")
-Across gateway contention, worker replacement, and authority changes, replicated web jobsets preserve capacity checks, uncertain-attempt charges, committed prefixes, and mutable-name destination guards through publication (`replicated_web_jobset_publication`), and recover original triggers and allocations across failover (`replicated_trigger_and_allocation_recovery`).
+:::theorem "replicated-web-jobset-publication" (parent := "running-jobset") (uses := "web-jobset-publication, recoverable-dispatch-refinement, worker-execution-refinement, database-failover-refinement, reserved-grant-cut-replay") (lean := "Hydra.Web.Jobsets.NativeAttribution.caller_replay, Hydra.SystemLaws.Execution.BackendSubstitution.failover_preserves_history_and_fences_old_writer, Hydra.Store.MutablePublication.Commit.at_rename")
+Across gateway contention, worker replacement, and authority changes, replicated web jobsets replay original caller registrations (`caller_replay`), preserve committed prefixes while fencing superseded writers (`failover_preserves_history_and_fences_old_writer`), and guard mutable-name destination updates at rename (`at_rename`).
 :::
 
 :::proof "replicated-web-jobset-publication" (uses := "native-http-historical-publication")
-`Hydra.Web.Jobsets.WorkflowRefinement.replicated_web_jobset_publication` combines {bpref "web-jobset-publication"}[single-workflow publication] with {bpref "recoverable-dispatch-refinement"}[recoverable dispatch], {bpref "worker-execution-refinement"}[execution identity and quiescence], and {bpref "database-failover-refinement"}[protected failover histories]. `replicated_trigger_and_allocation_recovery` recovers the original trigger binding and allocation under replacement and authority changes.
+`caller_replay` establishes idempotent trigger replay across contention, `failover_preserves_history_and_fences_old_writer` establishes protected history preservation and old-writer fencing across promotion, and `at_rename` guards mutable destination publication against stale writers.
 :::
 
-:::theorem "replicated-jobset-service" (parent := "running-jobset") (uses := "replicated-web-jobset-publication, scheduler-progress, partition-promotion-provider-refinement, replay-unacknowledged-delivery, trace-equivalence-allows-deadlock") (lean := "Hydra.Execution.ReplicatedJobsetService.replicated_jobset_service, Hydra.Execution.ReplicatedJobsetService.surviving_service_accepts_fresh_and_fences_old")
-Under the stated covered failures, surviving authorities, evidence, fair retry, and compatible-capacity assumptions, every outstanding request in a promised class reaches policy resolution (and publication under sufficient realization and store conditions) (`replicated_jobset_service`), while surviving services accept fresh work and fence superseded owners (`surviving_service_accepts_fresh_and_fences_old`).
+:::theorem "deployed-multi-service-conformance" (parent := "running-jobset") (uses := "database-failover-refinement, partition-promotion-provider-refinement, replicated-controller-refinement") (lean := "Hydra.Execution.DeployedConformance.end_to_end_conformance, Hydra.Execution.DeployedConformance.surviving_service_fences_and_progresses")
+Over one unified `DeployedTopology` and `DeployedExecution` trace, `PartitionFence.check`'s verified fence authorizes the exact `Failover.Transfer` whose promoted writer epoch preserves the explained history and exposed terminal decisions across both call cohorts, permits fresh commits on pending generations, and permanently fences the superseded writer epoch, closed acknowledgement register, and exclusive supervisor (`end_to_end_conformance`). Any infinite fair execution of a matching controller starting at the promoted state `states 0 = after` refines its specification and delivers responses for pending obligations (`surviving_service_fences_and_progresses`).
+:::
+
+:::theorem "replicated-jobset-service" (parent := "running-jobset") (uses := "deployed-multi-service-conformance, replicated-web-jobset-publication, scheduler-progress, replay-unacknowledged-delivery, trace-equivalence-allows-deadlock") (lean := "Hydra.Execution.DeployedConformance.end_to_end_conformance, Hydra.Execution.DeployedConformance.surviving_service_fences_and_progresses")
+Composes {bpref "deployed-multi-service-conformance"}[partition-fenced database failover conformance] (`end_to_end_conformance`) with fair post-failover controller progress from the promoted state (`surviving_service_fences_and_progresses`). End-to-end web publication, scheduling liveness, and delivery replay remain stated separately in {bpref "replicated-web-jobset-publication"}[replicated web jobset publication], {bpref "scheduler-progress"}[scheduler progress], and {bpref "replay-unacknowledged-delivery"}[delivery replay].
 :::
 
 # Completion plan

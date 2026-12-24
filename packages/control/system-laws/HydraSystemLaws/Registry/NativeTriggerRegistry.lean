@@ -57,28 +57,32 @@ public theorem protected_transfer_recovers_origin
   cut.transfer place covered steps served exchange applied
 
 /-- Composing the installed PostgreSQL `ensure` transaction comparison with a
-`History.Cut` lookup binds the SQL write decision and subsequent point read to
-the same owner-wide applied prefix. -/
+`History.Cut` lookup on the same owner-wide applied prefix (`prior ++ [cmd] <+:
+cut.events.map (·.call)`) binds the SQL write decision for `cmd` and the
+subsequent point read at `cmd.call.address` to that single history. -/
 public theorem postgres_write_and_lookup_refine
     {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment}
     {s t u v x y : World} {cmd : Input} {prior : List Input}
     {authority : ByteArray} {h : History authority pin.allocation} (cut : h.Cut)
-    {scope trigger : ByteArray} {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver}
+    (hprior : prior ++ [cmd] <+: cut.events.map (·.call))
+    {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver}
     (opened : recoverAssigned execute pin s = .ok port t)
     (writer : ∀ answer w, execute (Transfer.write pin cmd) false u = .ok answer w →
       Transfer.Decision pin prior cmd answer)
-    (reader : ∀ answer w, execute (Transfer.read pin scope trigger) true u = .ok answer w →
-      Transfer.Point pin (cut.events.map (·.call)) scope trigger answer)
-    (exchange : Lookup.Exchange authority scope trigger port endpoint resolve u v x y) :
+    (reader : ∀ answer w, execute (Transfer.read pin cmd.call.address.1 cmd.call.address.2) true u = .ok answer w →
+      Transfer.Point pin (cut.events.map (·.call)) cmd.call.address.1 cmd.call.address.2 answer)
+    (exchange : Lookup.Exchange authority cmd.call.address.1 cmd.call.address.2 port endpoint resolve u v x y) :
+    (prior ++ [cmd] <+: cut.events.map (·.call)) ∧
     (∀ reply finish,
       port.ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate u =
         .ok reply finish →
       (register pin.allocation (recover pin.allocation prior) cmd).1 = reply) ∧
-    ((Grpc.client authority endpoint resolve).lookup scope trigger x =
-        .ok (observe cut.view (.lookup scope trigger)) y ∧
-      ∀ run, (Grpc.client authority endpoint resolve).lookup scope trigger x = .ok (some run) y →
-        h.Origin cut.events scope trigger run) :=
-  ⟨Transfer.compared opened writer,
+    ((Grpc.client authority endpoint resolve).lookup cmd.call.address.1 cmd.call.address.2 x =
+        .ok (observe cut.view (.lookup cmd.call.address.1 cmd.call.address.2)) y ∧
+      ∀ run, (Grpc.client authority endpoint resolve).lookup cmd.call.address.1 cmd.call.address.2 x = .ok (some run) y →
+        h.Origin cut.events cmd.call.address.1 cmd.call.address.2 run) :=
+  ⟨hprior,
+   Transfer.compared opened writer,
    cut.lookup exchange (Transfer.applied opened reader)⟩
 
 /-- Composing the installed PostgreSQL `page` transaction with a `History.Cut`

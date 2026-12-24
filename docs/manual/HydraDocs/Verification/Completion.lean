@@ -7,7 +7,7 @@ open Informal
 
 #doc (Manual) "Durable completion" =>
 
-`completion-history` kills the controller between commit and reply. Both pinned {bpref "sql-completion-adapters"}[SQL adapters] passed these recovery checks. PostgreSQL stays live on a separate guest.
+`completion-history` kills the controller between commit and reply. Both {bpref "sql-completion-adapters"}[SQL adapters] passed these recovery checks. PostgreSQL stays live on a separate guest.
 
 :::table +header
 * * Property
@@ -41,7 +41,7 @@ tag := "check-promotion"
 `completion-failover` passed on three guests with PostgreSQL and the freshly compiled Lean verifier.
 
 1. Pause standby replay and stop its receiver. The controller’s evaluation journal seal waits in `SyncRep` without reply. Resuming reception permits acknowledgement before replay.
-2. Hold back the successful `psql` reply to a completion resolve. A second client observes the terminal decision, the pending sibling generation and the unknown unrelated request. Kill the resolver before it receives the reply. Confirm that the standby has received the writer’s flushed WAL while replay remains paused.
+2. Hold back the successful PostgreSQL reply to a completion resolve (using the pooled `libpq` `HydraSqlPostgresFfi` client transaction). A second client observes the terminal decision, the pending sibling generation and the unknown unrelated request. Kill the resolver before it receives the reply. Confirm that the standby has received the writer’s flushed WAL while replay remains paused.
 3. Power off the primary. Require an unavailable endpoint and received WAL beyond the replay position. Resume replay and promote manually. A fresh process reads the same decisions before retrying. The matching retry returns `alreadyCommitted` and the changed outcome conflicts. The terminal and pending reads remain unchanged after retry and repeat reservation. Two clients then race to resolve a fresh key, with one commit and one conflict.
 4. Fresh processes recover exact dispatches at both scopes, replay grant and terminal replies, replace a grant and commit a guarded resolution.
 5. Compare sealed source, report, count and terminal bytes. Identical seal replays, changed outcome conflicts and append fails. An open attempt preserves binding and report and accepts a second report and seal.
@@ -72,7 +72,7 @@ The cooperative fixture reads the whole table after close and after release befo
 tag := "partition-fence-fixture"
 %%%
 
-The private harness uses pinned PostgreSQL, SQLite and Lean.
+The private harness uses PostgreSQL, SQLite and Lean.
 
 1. Grant assignment zero for the same key in two databases with distinct descriptors. Drop a write reply. After direct standby flush, a separate SQLite register protects the revealing read, both grant observations and the declared database inventory at one cut.
 2. Move the old SQL socket with a live transaction. Acknowledgements close and routing waits for exclusion.
@@ -105,7 +105,7 @@ For managed coordinators, compare the default pair and three replicas spread acr
 
 Offline K3s installs local `hydra-backend`. Browser tests supply its Service addresses to `hydra-web`. Require `deployed` and Helm ownership of live resources in each release’s namespace.
 
-* `kubernetes-managed-builders` installs only builder endpoints. A Pod probes both {bpref "managed-local-nix-execution"}[Services]. A native client presents preassigned grants to wrong then correct workers on separate guests with independent SQLite authorities. Wrong routes refuse. With pinned matching binaries and production wrapper, each worker staged signed derivations from a third guest, ran `nix build` once and produced output only locally. Charges survived Nix exit until gated descendants drained and exact join and slot release were recorded.
+* `kubernetes-managed-builders` installs only builder endpoints. A Pod probes both {bpref "managed-local-nix-execution"}[Services]. A native client presents preassigned grants to wrong then correct workers on separate guests with independent SQLite authorities. Wrong routes refuse. With matching binaries and production wrapper, each worker staged signed derivations from a third guest, ran `nix build` once and produced output only locally. Charges survived Nix exit until gated descendants drained and exact join and slot release were recorded.
 * `kubernetes-host-directory` passed on two K3s guests. The static EndpointSlice stayed ready while the worker was stopped and the route probe failed. The replacement answered through the same Service. Host checks confirmed a new systemd `InvocationID` and the original execution directory. The PostgreSQL directory still showed the drained predecessor. It rejected a stale revision and the host IP, then retained the replacement at revision 3 across a database restart. Without a named SQLite grant, both `BIND` and `START` returned `UNAVAILABLE` before and after registration. The fixture exercises directory replacement with one fixed host worker.
 * `kubernetes-postgres-component` observed two streaming replicas, one synchronous acknowledgement required, and matching Lease, writer Service and SQL primary on three KVM guests. After power loss another member recovered the receipt and committed a second. The former host replayed both as standby and refused a write with SQLSTATE `25006`. Partition exclusion needs separate evidence.
 
@@ -208,7 +208,7 @@ Readiness permits a probe. Correlate independent reads and ingress responses by 
   * Stage replica with retained pre-loss witness. Preserve report citation and check receiving closure before launch. Producer recovery requires separate evidence.
 :::
 
-A focused K3s run preloaded pinned Iets and Hydra’s native evaluator with stock host Nix. A protobuf client read both selected reports and exact attributed binding before release. Late report and completed seal followed. Finite checks leave {bpref "partition-promotion-provider-refinement"}[partition fencing] and {bpref "replicated-web-jobset-publication"}[replicated publication correspondence] to the deployment.
+A focused K3s run preloaded Iets and Hydra’s native evaluator with stock host Nix. A protobuf client read both selected reports and exact attributed binding before release. Late report and completed seal followed. Finite checks leave {bpref "partition-promotion-provider-refinement"}[partition fencing] and {bpref "replicated-web-jobset-publication"}[replicated publication correspondence] to the deployment.
 
 # Scaling and reusing realization workers
 %%%
@@ -438,7 +438,7 @@ The Helm worker Service and EndpointSlice kept their identities. Retrying Start 
 
 The two-guest `kubernetes-managed-warm-scheduled` test passed. The driver saved one trigger ID before submission to the Helm gateway. It checked replay, rejected a conflicting force choice and confirmed that an unknown token admitted no work. A separate reconciler transferred the first live report for that trigger. The scheduler sent the selected `ci.job` output to claimant 19 through the worker Service. The gateway showed the stock Nix result while the evaluator still waited at the seal. A replacement gateway Pod returned the same result for the original run before the driver released the evaluator. Direct success retained its charge until the reconciler explicitly trusted that producer. Replay preserved the receipt, one grant per ledger and one managed launch. The evaluator and worker shared a host and Nix store. One PostgreSQL writer served all three databases. The script took 104.72 seconds and cleanup finished at 105.38 seconds.
 
-`kubernetes-managed-warm-publication` passed with the direct evaluator and builder sharing one store and the receiver on the other guest, including a sender lock check using pinned Coreutils that hid only the publication until unlock (119.33 seconds for the script, 120.06 including cleanup).
+`kubernetes-managed-warm-publication` passed with the direct evaluator and builder sharing one store and the receiver on the other guest, including a sender lock check using Coreutils that hid only the publication until unlock (119.33 seconds for the script, 120.06 including cleanup).
 
 The two-guest `kubernetes-managed-warm-archive` test passed. The first publication gateway mounted the sender’s records read-only on `kube1`. After delivery and garbage collection on both stores, the driver stopped the delivery channels. Helm moved the gateway to `kube2` behind the same Service, without the sender volume. The replacement read the original issuance and acknowledgement through a separately authenticated {bpref "named-sender-delivery"}[archive RPC] on `kube1` and checked retention with the local receiver on `kube2`.
 
@@ -719,7 +719,7 @@ A 200 status can precede a write failure. Require complete server logs, dedicate
 
 ## Matching the work
 
-Managed Iets on the server publishes to a signed file cache. The scheduler checks eligibility in that directory. Both agents start with Bash. Before import check the worker’s `NIX_SSL_CERT_FILE` against the pinned bundle. Workers use HTTP without a TLS handshake.
+Managed Iets on the server publishes to a signed file cache. The scheduler checks eligibility in that directory. Both agents start with Bash. Before import check the worker’s `NIX_SSL_CERT_FILE` against the packaged CA bundle. Workers use HTTP without a TLS handshake.
 
 All three forms offer A then B. Switch publication profiles between jobs on one journal.
 

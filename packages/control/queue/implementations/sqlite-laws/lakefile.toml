@@ -93,10 +93,6 @@ name = "hydra-lib-sql-sqlite"
 path = "../../../../substrates/sql/implementations/sqlite"
 
 [[require]]
-name = "hydra-lib-sql-sqlite-laws"
-path = "../../../../substrates/sql/implementations/sqlite-laws"
-
-[[require]]
 name = "hydra-lib-worker-laws"
 path = "../../../../compute/worker/laws"
 

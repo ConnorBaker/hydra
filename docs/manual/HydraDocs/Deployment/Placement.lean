@@ -213,7 +213,7 @@ Refresh on changes to offers or background load. The queue checks actual grants 
 
 * *Evaluation.* Use {ref "managed-evaluation-telemetry"}[managed Iets telemetry] or attach {bpref "queue-recording-forecast"}[`Hydra.Evaluator.PhaseTelemetry.source`] to `Hydra.Usage.PhaseSampler.collect`. Bind the meter to the journal authority, invocation, attempt, physical start, incarnation, population and clock. Totals, peaks and report times cannot reconstruct intervals.
 * *Realization.* Append bare `hydra-phase-collect` profiles without `--recording`. Set `"kind":"realization"` on matching offers.
-* *[Tribuchet archive](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record.rs#L61-L74).* Realizations only. Replace `profiles` with `database` and use the `running` clock. The archive omits measurement scope. Declare independently known population and memory basis per offer in `archiveMeasurement` using the series `measurement` shape. The importer records a caller assumption.
+* *[Tribuchet archive](https://github.com/connorbaker/tribuchet) (`crates/tribuchet/src/hub/record.rs`).* Realizations only. Replace `profiles` with `database` and use the `running` clock. The archive omits measurement scope. Declare independently known population and memory basis per offer in `archiveMeasurement` using the series `measurement` shape. The importer records a caller assumption.
 
 # Align a late recording with a proposed start
 %%%

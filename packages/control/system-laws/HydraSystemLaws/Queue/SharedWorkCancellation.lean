@@ -77,22 +77,24 @@ open Hydra.CausalAdmission in
 /-- Safe retirement across recovery holds under every subset of surviving
 active subscribers and every batch of receipts iff the recovered live reasons
 cover every original live reason, preserving unpaid receipt-absence matching
-across subsequent journal change logs. -/
+for every reason in `liveReasons policy original now active work` across
+subsequent journal change logs. -/
 public theorem retirement_recovery_preserves_live_reasons
     {O Work : Type}
     (policy index : Policy O Work)
     (original recovered : TwoStageLedger.Journal (Key × O))
     (now : Nat) (active : Set Key) (work : Work)
-    (e : Key × O) (changes : List (TwoStageLedger.Change (Key × O))) :
+    (changes : List (TwoStageLedger.Change (Key × O))) :
     ((∀ survivors ⊆ active, ∀ receipts,
         reconcile True (owing index (recovered.acknowledge receipts) now) survivors work .pending = .quiescent →
         reconcile True (owing policy (original.acknowledge receipts) now) survivors work .pending = .quiescent) ↔
       liveReasons policy original now active work ⊆ liveReasons index recovered now active work) ∧
-    (MatchesUnpaid original recovered e →
+    (∀ e ∈ liveReasons policy original now active work,
+      MatchesUnpaid original recovered e →
       MatchesUnpaid (changes.foldl TwoStageLedger.Change.journal original)
         (changes.foldl TwoStageLedger.Change.journal recovered) e) :=
   ⟨retirement_safe_iff policy index original recovered now active work,
-   fun h => h.replay changes⟩
+   fun _ _ h => h.replay changes⟩
 
 end AdmissionAndRetirement
 

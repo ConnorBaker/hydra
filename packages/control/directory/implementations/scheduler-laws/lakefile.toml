@@ -1,9 +1,0 @@
-defaultTargets = ["HydraDirectorySchedulerLaws"]
-name = "hydra-lib-directory-scheduler-laws"
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-globs = [ "HydraDirectorySchedulerLaws.+" ]
-name = "HydraDirectorySchedulerLaws"

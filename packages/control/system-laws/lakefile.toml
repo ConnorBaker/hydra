@@ -33,10 +33,6 @@ name = "hydra-lib-completion-laws"
 path = "../../storage/completion/laws"
 
 [[require]]
-name = "hydra-lib-completion-postgres-laws"
-path = "../../storage/completion/implementations/postgres-laws"
-
-[[require]]
 name = "hydra-lib-completion-promotion"
 path = "../../storage/completion/core"
 

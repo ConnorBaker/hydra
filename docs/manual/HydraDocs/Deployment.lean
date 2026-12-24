@@ -262,7 +262,7 @@ Under the stated writer-pin, coverage, and durable-exclusion premises, checked f
 
 ## PostgreSQL as one implementation
 
-The Hydra module provisions only the default local PostgreSQL URL. Hosted PostgreSQL needs access and extensions. Evaluator and queue ownership requirements remain. [Hydra database configuration](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/web-app.nix#L60-L75) [Local database provisioning](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/postgresql.nix)
+The Hydra module provisions only the default local PostgreSQL URL. Hosted PostgreSQL needs access and extensions. Evaluator and queue ownership requirements remain. See `nixos-modules/web-app.nix` and `nixos-modules/postgresql.nix` in [NixOS/hydra](https://github.com/NixOS/hydra).
 
 RDS Multi-AZ instances use a synchronous standby across zones. After promotion reconnect through updated DNS to the writer. Standby visibility requires replay and a fresh snapshot beyond WAL flush. [RDS Multi-AZ instances](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZSingleStandby.html) [RDS failover and DNS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.Failover.html) [PostgreSQL commit settings](https://www.postgresql.org/docs/18/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT) [PostgreSQL hot standby](https://www.postgresql.org/docs/18/hot-standby.html)
 
@@ -271,7 +271,7 @@ RDS Multi-AZ instances use a synchronous standby across zones. After promotion r
 Authoritative transactions hold a share lock on the writer incarnation until completion; closing takes a conflicting lock, drains admitted transactions and commits an operation marker before sampling the WAL cutoff.
 
 :::definition "postgres-routed-transaction" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Postgres.routedTransaction, Hydra.Completion.Postgres.Gate.admissionStatement")
-Resolve a writer per call. Check its incarnation and lock admission inside the SQL transaction for reads and writes alike. A pending route or closed incarnation yields no result. The scoped service supplies client and environment. SQL, including large registry payloads, uses stdin.
+Resolve a writer per call. Check its incarnation and lock admission inside the SQL transaction for reads and writes alike. A pending route or closed incarnation yields no result. Transactions execute through an injected pooled in-process `libpq` (`HydraSqlPostgresFfi`) `Transaction` and `ServiceTarget`, including large registry payloads.
 :::
 
 :::definition "postgres-route-authority" (parent := "authority-promotion") (uses := "promotion-route-authority") (lean := "Hydra.Completion.PromotionRoute.Postgres.openNamed, Hydra.Completion.PromotionRoute.Postgres.observeNamed")
@@ -382,7 +382,7 @@ Each successful claim records one authoritative transition incurring a dispatch 
 
 ### Fence stale publication attempts
 
-The builder can send NARs directly to S3. Recover at each destination by checking derivation and output closures, retaining roots for the promised duration and reconciling logs and manifests. Immutable staging permits repeated transfers. [Builder upload](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/state.rs#L1308-L1370) [Uploader recovery](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/uploader.rs)
+The builder can send NARs directly to S3. Recover at each destination by checking derivation and output closures, retaining roots for the promised duration and reconciling logs and manifests. Immutable staging permits repeated transfers. See `subprojects/hydra-builder/src/state.rs` and `subprojects/hydra-queue-runner/src/state/uploader.rs` in [NixOS/hydra](https://github.com/NixOS/hydra).
 
 Guard mutable publication with a conditional pointer update or a destination fence. Install the successor token before its assignment takes effect there. Validate and write atomically. Ledger updates alone cannot inform a destination, and a delayed request can outlive a controller precheck. [Burrows, The Chubby lock service, section 2.4](https://www.usenix.org/legacy/event/osdi06/tech/full_papers/burrows/burrows_html/index.html)
 

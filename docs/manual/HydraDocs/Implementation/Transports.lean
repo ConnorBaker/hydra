@@ -36,7 +36,7 @@ The {ref "lean-web-deployment"}[local web app] starts the site and gateway. By d
   * HiGHS subprocess
   * Model and solution files. Lean checks the candidate.
 * * {ref "sql-completion-adapter"}[Database clients]
-  * `sqlite3` or `psql`
+  * In-process `libsqlite3` (`HydraSqlSQLiteFfi`) and `libpq` (`HydraSqlPostgresFfi`) pooled C-FFI clients (with explicit `Transaction` injection and `ServiceTarget`)
   * Grant and completion queries and transactions
 * * {ref "nix-store-adapter"}[Store clients]
   * `nix` and `nix-store` with a store selector
@@ -70,7 +70,7 @@ On the client side, if the adapter returns OK, one decoder call on the full data
 :::
 
 :::theorem "grpc-method-lookup" (parent := "service-transport") (uses := "unary-reply-observation, worker-scoped-trace") (lean := "Hydra.Transport.Grpc.Routes.Unique.resolves, Hydra.Agent.Grpc.Routes.direct_checked, Hydra.Agent.Grpc.Routes.checked_exchange")
-The pinned server selects the first matching `/service/method` path: distinct paths resolve each registered handler to its own path, whereas service `A/B` with method `C` shadows service `A` with method `B/C` if registered first. Health, optional footprint probes, ordinary or evidenced worker control, and optional activity reader routes have distinct paths in the checked compositions.
+The gRPC server selects the first matching `/service/method` path: distinct paths resolve each registered handler to its own path, whereas service `A/B` with method `C` shadows service `A` with method `B/C` if registered first. Health, optional footprint probes, ordinary or evidenced worker control, and optional activity reader routes have distinct paths in the checked compositions.
 
 For a direct named worker with ordinary control, {bpref "grpc-worker-control"}[`WorkerRoute.Check`] is installed after Control and before the optional activity reader, preserving distinct paths and resolving to the worker’s pinned history and configured authority:
 

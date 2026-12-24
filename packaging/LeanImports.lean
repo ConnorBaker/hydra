@@ -386,6 +386,80 @@ private def lake (root : FilePath) (args : Array String) : IO Unit := do
   let child ← IO.Process.spawn { cmd := "lake", args, cwd := some root }
   unless (← child.wait) == 0 do throw (IO.userError s!"lake {args[0]!} failed")
 
+private def stripLeanCommentsAndStrings (text : String) : String := Id.run do
+  let cs := text.toList.toArray
+  let mut out := ""
+  let mut i := 0
+  let mut blockDepth := 0
+  let mut inLine := false
+  let mut inStr := false
+  while h : i < cs.size do
+    let c := cs[i]
+    let next? := cs[i + 1]?
+    if inLine then
+      if c == '\n' then
+        inLine := false
+        out := out.push '\n'
+      i := i + 1
+    else if inStr then
+      if c == '\\' then
+        i := i + 2
+      else
+        if c == '"' then inStr := false
+        i := i + 1
+    else if blockDepth > 0 then
+      if c == '/' && next? == some '-' then
+        blockDepth := blockDepth + 1
+        i := i + 2
+      else if c == '-' && next? == some '/' then
+        blockDepth := blockDepth - 1
+        i := i + 2
+      else
+        if c == '\n' then out := out.push '\n'
+        i := i + 1
+    else
+      if c == '-' && next? == some '-' then
+        inLine := true
+        i := i + 2
+      else if c == '/' && next? == some '-' then
+        blockDepth := 1
+        i := i + 2
+      else if c == '"' then
+        inStr := true
+        i := i + 1
+      else
+        out := out.push c
+        i := i + 1
+  return out
+
+private def lineHasTheoremDecl (line : String) : Bool :=
+  let tokens := (line.replace "\t" " ").splitOn " " |>.filter (!·.isEmpty)
+  let rec skipModifiers : List String → Bool
+    | [] => false
+    | tok :: rest =>
+      if tok == "theorem" || tok == "lemma" then !rest.isEmpty
+      else if tok == "public" || tok == "private" || tok == "protected" ||
+              tok == "noncomputable" || tok == "meta" || tok == "unsafe" ||
+              tok.startsWith "@[" || tok.endsWith "]" then
+        skipModifiers rest
+      else false
+  skipModifiers tokens
+
+private def checkNonEmptyLaws (root : FilePath) (ws : Workspace) (files : Sources) : IO Unit := do
+  for (_, pkg) in ws.packages do
+    let arch ← classifyPackage pkg
+    if arch.leaf == "laws" || arch.leaf == "impl-laws" || arch.leaf == "system-laws" then
+      let mut hasTheorem := false
+      for (path, _, owner) in files do
+        if owner.any (·.name == pkg.name) then
+          let stripped := stripLeanCommentsAndStrings (← IO.FS.readFile (root / path))
+          if (stripped.splitOn "\n").any lineHasTheoremDecl then
+            hasTheorem := true
+            break
+        if hasTheorem then break
+      unless hasTheorem do
+        throw (IO.userError s!"hollow laws package {pkg.dir} ({pkg.name}): contains zero theorem/lemma declarations")
+
 private def check (root : FilePath) (ws : Workspace) (files : Sources) : IO Unit := do
   -- Each local package has exactly one default target. Only the workspace
   -- root needs explicit target names because it defaults to the manual.
@@ -429,6 +503,7 @@ def main (args : List String) : IO Unit := do
     let current ← if ← manifest.pathExists then IO.FS.readFile manifest else pure ""
     unless current == graph do
       throw (IO.userError "Stale imports. Run lean --run packaging/LeanImports.lean --update-imports.")
+    checkNonEmptyLaws root ws files
     if mode == "--check" then check root ws files
     if mode == "--targets" then IO.println (toJson (← targets ws)).compress
   | _ => throw (IO.userError s!"unknown option {mode}")

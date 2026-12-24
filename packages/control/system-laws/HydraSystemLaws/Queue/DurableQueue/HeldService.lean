@@ -631,23 +631,24 @@ open Hydra.CausalAdmission Hydra.Completion Hydra.Scheduler Hydra.SchedulerProgr
 open Hydra.Controller.HeldService Hydra.Controller.HeldService.Admission
 open Hydra.StandingObligation
 
-/-- For a pending request in a promised class, distinguish expiry from
-fulfillment:
-- If every supporting reason in the standing policy has expired by `now`,
-  a delayed batch record leaves `(key, occ)` pending with no fabricated
-  acknowledgement, yet removes `work` from the live `owing` relation.
-- Otherwise, on a maximal execution under explicit fairness and a qualifying
-  first-fit registration window, the request reaches its first eligible
-  winning visit, selects an offered alternative, prepares the exact candidate,
-  settles the caller with `.granted 0`, and retains live `records`,
-  `pendingDispatch`, and `held` prior to every terminal cut. -/
+/-- For a pending request `key` in a promised class, branch on whether every
+supporting reason in the standing policy has expired by `now`:
+- If all supporting reasons for `work` have expired by `now`, a delayed batch
+  record leaves `(key, occ)` pending with no fabricated acknowledgement, yet
+  removes `work` from the live `owing policy (journal.record batch) now` relation.
+- Otherwise, some supporting reason remains live past `now`, and on a maximal
+  execution under explicit fairness and a qualifying first-fit registration
+  window, request `key` reaches its first eligible winning visit, selects an
+  offered alternative, prepares the exact candidate, settles the caller with
+  `.granted 0`, and retains live `records`, `pendingDispatch`, and `held`
+  prior to every terminal cut. -/
 public theorem class_resolution_or_fulfillment
     {Occurrence Work : Type*}
     (policy : Policy Occurrence Work)
     (journal : Hydra.Semantics.TwoStageLedger.Journal (Key × Occurrence))
     (now : Nat) (active : Set Key) (work : Work)
-    (batch : Set (Key × Occurrence)) (occKey : Key) (occ : Occurrence)
-    (selectedOcc : (occKey, occ) ∈ batch) (unpaid : (occKey, occ) ∉ journal.acknowledged)
+    (batch : Set (Key × Occurrence)) (key : Key) (occ : Occurrence)
+    (selectedOcc : (key, occ) ∈ batch) (unpaid : (key, occ) ∉ journal.acknowledged)
     {S L R : Type} [Fintype R] {ts : LTS S L} {states : ωSequence S} {labels : ωSequence L}
     {view : Admission.Projection S L R}
     {n : Nat} {i : Fin (n + 1)} {snapshots : Nat → Snapshot}
@@ -660,7 +661,7 @@ public theorem class_resolution_or_fulfillment
       ∃ start ≥ next (states 0), ∀ t, start ≤ t → t ≤ start + (w.page start).delay w.rank →
         Visits.Step w.rank (w.page t) (w.page (t + 1)) ∧
         (Admission.registration w next pending).eligible t)
-    (key : Key) (reqWork : Hydra.CausalAdmission.Work)
+    (reqWork : Hydra.CausalAdmission.Work)
     (operation worker : Nat → Snapshot.Alternative → Nat)
     (prepare : ∀ j, Reached ts states labels (j + 1) →
       FirstSince 0 (Admission.Wins w next pending states) j →
@@ -670,164 +671,32 @@ public theorem class_resolution_or_fulfillment
         let c : Candidate := ⟨key, operation t a, worker t a, reqWork⟩
         Admission.Fair ts states labels view (j + 1) c (snapshots (Visits.slot i t)) p
           ⟨w.id, .realization, a⟩) :
-    ((∀ k x, ((k, x), work) ∈ policy.supports → policy.expires (k, x) ≤ now) →
-      (occKey, occ) ∈ (journal.record batch).recover.pending ∧
-      work ∉ (owing policy (journal.record batch) now).image active) ∧
-    (∃ j, Reached ts states labels (j + 1) ∧
-      FirstSince 0 (Admission.Wins w next pending states) j ∧
-      let t := next (states j)
-      ∃ p, (snapshots (Visits.slot i t)).plan = .ok p ∧
-      ∃ a ∈ (w.offers t).toList, Snapshot.Selection.mk w.id .realization a ∈ p.selected ∧
-      let c : Candidate := ⟨key, operation t a, worker t a, reqWork⟩
-      (view.focus (states (j + 1))).caller = .pending c.call ∧
-      ∃ k ≥ j + 1, Reached ts states labels (k + 1) ∧
-        view.contact (labels k) = .observed ∧
-        (∀ m, ts.IsTerminal (states m) → k < m) ∧
-        let final := view.focus (states (k + 1))
-        final.caller = .settled c.call (.granted 0) ∧
-        final.authority.completion.records (c.key, c.operation) =
-          some ⟨c.call.request, .granted 0⟩ ∧
-        final.authority.completion.pendingDispatch c.key =
-          some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩ ∧
-        (c.key, 0) ∈ final.authority.reservation.held) := by
-  refine ⟨fun lapsed => Hydra.StandingObligation.expired lapsed selectedOcc unpaid, ?_⟩
-  obtain ⟨j, reached, first, p, planned, a, offered, selected, waiting, recovered⟩ :=
-    Admission.first_fit run w kind next pending fair window key reqWork operation worker prepare
-  exact ⟨j, reached, first, p, planned, a, offered, selected, waiting, recovered.dispatch⟩
-
-/-- After coordinator loss, a serial sequence of acknowledged cursor
-comparisons charges each fresh observation to a distinct shared advance
-(whereas overlapping losing readers against one revision cannot establish
-progress). Paired with a fair first-fit registration window, the surviving
-coordinator reaches the watched realization and recovers its live dispatch. -/
-public theorem surviving_coordinator_and_first_fit
-    {cmp : Nat → Comparison} {last : Nat} (serial : Comparison.Serial cmp last)
-    {S L R : Type} [Fintype R] {ts : LTS S L} {states : ωSequence S} {labels : ωSequence L}
-    {view : Admission.Projection S L R}
-    {n : Nat} {i : Fin (n + 1)} {snapshots : Nat → Snapshot}
-    (run : Maximal ts states labels)
-    (w : Visits.Watch i snapshots) (kind : w.kind = .realization)
-    (next : S → Nat) (pending : S → Prop)
-    (fair : (Admission.registration w next pending).Fair
-      (fun t => (w.page t).visits w.rank) ts states labels)
-    (window : ts.OmegaExecution states labels → (∀ j, pending (states j)) →
-      ∃ start ≥ next (states 0), ∀ t, start ≤ t → t ≤ start + (w.page start).delay w.rank →
-        Visits.Step w.rank (w.page t) (w.page (t + 1)) ∧
-        (Admission.registration w next pending).eligible t)
-    (key : Key) (reqWork : Hydra.CausalAdmission.Work)
-    (operation worker : Nat → Snapshot.Alternative → Nat)
-    (prepare : ∀ j, Reached ts states labels (j + 1) →
-      FirstSince 0 (Admission.Wins w next pending states) j →
-      let t := next (states j)
-      ∀ p, (snapshots (Visits.slot i t)).plan = .ok p →
-      ∀ a ∈ (w.offers t).toList, Snapshot.Selection.mk w.id .realization a ∈ p.selected →
+    ((∀ k x, ((k, x), work) ∈ policy.supports → policy.expires (k, x) ≤ now) ∧
+      (key, occ) ∈ (journal.record batch).recover.pending ∧
+      work ∉ (owing policy (journal.record batch) now).image active) ∨
+    ((∃ k x, ((k, x), work) ∈ policy.supports ∧ now < policy.expires (k, x)) ∧
+      ∃ j, Reached ts states labels (j + 1) ∧
+        FirstSince 0 (Admission.Wins w next pending states) j ∧
+        let t := next (states j)
+        ∃ p, (snapshots (Visits.slot i t)).plan = .ok p ∧
+        ∃ a ∈ (w.offers t).toList, Snapshot.Selection.mk w.id .realization a ∈ p.selected ∧
         let c : Candidate := ⟨key, operation t a, worker t a, reqWork⟩
-        Admission.Fair ts states labels view (j + 1) c (snapshots (Visits.slot i t)) p
-          ⟨w.id, .realization, a⟩) :
-    (cmp 0).observed + last < (cmp last).after ∧
-    ((∀ k ≤ last + 1, (⟨0, 1, false⟩ : Comparison).Valid) ∧
-      ¬ Comparison.Serial (fun _ => ⟨0, 1, false⟩) (last + 1) ∧
-      (⟨0, 1, false⟩ : Comparison).after = 1) ∧
-    ∃ j, Reached ts states labels (j + 1) ∧
-      FirstSince 0 (Admission.Wins w next pending states) j ∧
-      let t := next (states j)
-      ∃ p, (snapshots (Visits.slot i t)).plan = .ok p ∧
-      ∃ a ∈ (w.offers t).toList, Snapshot.Selection.mk w.id .realization a ∈ p.selected ∧
-      let c : Candidate := ⟨key, operation t a, worker t a, reqWork⟩
-      (view.focus (states (j + 1))).caller = .pending c.call ∧
-      Admission.Recovered ts states labels view (j + 1) c := by
-  exact ⟨serial.covered, Comparison.overlap last,
-    Admission.first_fit run w kind next pending fair window key reqWork operation worker prepare⟩
-
-/-- Held evaluation and realization service laws together: a jointly serviced
-winning evaluation grant issues `Start` against the configured endpoint table
-pinned to the ledger lineage (matching the held-task return), and a jointly
-serviced winning realization grant confirms an ordinary worker whose terminal
-success and grant receipt survive every later extension of the grant ledger. -/
-public theorem held_service_evaluation_and_realization
-    {Se Le Ke : Type} [LinearOrder Ke] {tse : LTS Se Le}
-    {statesE : ωSequence Se} {labelsE : ωSequence Le} {we : Watch Se}
-    {e : Type} {id : Hydra.Evaluator.JournalAuthority.Id}
-    {pe : NamedEvaluationConsumer.Sweep Ke} {x : NamedEvaluationConsumer.Target e id}
-    (runE : Maximal tse statesE labelsE)
-    (fairE : we.Fair (evaluationHit pe x) tse statesE labelsE)
-    (authE : pe.Authentic x.grant)
-    (windowE : tse.OmegaExecution statesE labelsE → (∀ i, we.pending (statesE i)) →
-      ∃ start ≥ we.next (statesE 0), ∃ cut, pe.Wins x.grant start cut ∧
-        Keeps we.eligible (evaluationHit pe x) start (pe.delay x.grant start cut))
-    (actors : Nat → Set (NamedEvaluationConsumer.Actor e))
-    (serveE : ∀ i, Reached tse statesE labelsE (i + 1) →
-      we.Visit (evaluationHit pe x) (statesE i) (statesE (i + 1)) →
-        pe.Service x (actors i) (we.next (statesE i)))
-    {Sr Lr Kr : Type} [LinearOrder Kr] {tsr : LTS Sr Lr}
-    {statesR : ωSequence Sr} {labelsR : ωSequence Lr} {wr : Watch Sr}
-    {scan : ResourceReservedSQLite.Scan Kr}
-    {row : ResourceReservedSQLite.RecordedGrant}
-    {clients : Std.HashMap UInt64 WorkerDispatch.ScopedTransport}
-    {connect : NamedRealizationConsumer.Route → WorkerDispatch.ScopedTransport}
-    (runR : Maximal tsr statesR labelsR)
-    (fairR : wr.Fair (realizationHit scan row) tsr statesR labelsR)
-    (opened : scan.config.clients connect = Except.ok clients)
-    (history : Nat → GrantRecovery.State UInt64 UInt64 String)
-    (initial : Relation.ReflTransGen GrantRecovery.State.Step GrantRecovery.State.empty (history 0))
-    (order : ∀ j, Relation.ReflTransGen GrantRecovery.State.Step (history j) (history (j + 1)))
-    (stored : (history 0).records (row.call.key, row.call.operation) =
-      some ⟨row.call.request, .granted row.assignment⟩)
-    (faithful : ∀ i, ∀ g ∈ scan.rows i, (history i).records (g.call.key, g.call.operation) =
-      some ⟨g.call.request, .granted g.assignment⟩)
-    (windowR : tsr.OmegaExecution statesR labelsR → (∀ i, wr.pending (statesR i)) →
-      ∃ start ≥ wr.next (statesR 0), ∃ cut, scan.Wins row start cut ∧
-        Keeps wr.eligible (realizationHit scan row) start (scan.delay row start cut))
-    (executed : Nat → NamedRealizationConsumer.Service.Visit scan clients row → Prop)
-    (serveR : ∀ i, Reached tsr statesR labelsR (i + 1) →
-      wr.Visit (realizationHit scan row) (statesR i) (statesR (i + 1)) →
-        ∃ v cut, executed i v ∧
-          v.AtCut (history (wr.next (statesR i))) cut (history (wr.next (statesR i) + 1))) :
-    (∃ i, Reached tse statesE labelsE (i + 1) ∧
-      we.Visit (evaluationHit pe x) (statesE i) (statesE (i + 1)) ∧
-      ∃ actor ∈ actors i, ∃ s, actor.runs (we.next (statesE i)) x.grant s ∧
-        actor.store.authority.lineage = some pe.pin ∧
-        (∃ u v, NamedEvaluationConsumer.configure pe.config actor.endpointFor u =
-          .ok actor.table v) ∧
-        x.Issued pe.exe actor.store actor.table s ∧
-        ∃ u t answer, x.remote.start ⟨x.work.attempt, x.work.profile⟩
-          x.work.profileBinding.toUTF8 x.work.operation u = .ok answer t ∧
-          NamedEvaluationConsumer.task pe.exe actor.store actor.table x.grant s =
-            NamedEvaluationConsumer.finish (answer.map Hydra.Evaluator.JournalAuthority.Receipt.value) t) ∧
-    (∃ i, Reached tsr statesR labelsR (i + 1) ∧
-      wr.Visit (realizationHit scan row) (statesR i) (statesR (i + 1)) ∧
-      ∃ v cut, executed i v ∧
-        v.AtCut (history (wr.next (statesR i))) cut (history (wr.next (statesR i) + 1)) ∧
-        v.Confirmed cut connect ∧
-        ∀ last, Relation.ReflTransGen GrantRecovery.State.Step
-            (history (wr.next (statesR i) + 1)) last →
-          last.authority row.call.key = .terminal row.assignment .succeeded ∧
-          last.grant row.call.key row.call.operation row.call.request =
-            (.recorded (.granted row.assignment), last)) :=
-  ⟨HeldService.evaluation runE fairE authE windowE actors serveE,
-   HeldService.realization runR fairR opened history initial order stored faithful windowR executed serveR⟩
-
-/-- Concurrent plan fragments placed in a common order share the intermediate
-bundle frame, preserve caller-observed possibilities through representation
-hiding, and (for monotone evidence contributions) succeed exactly when every
-step is ready on the accumulated prefix. -/
-public theorem concurrent_fragment_order_preserves_bundles
-    {C D B Fact Answer E : Type*}
-    (p q : List (Hydra.Joint.Effect C B))
-    {view : C → D} {spec : List (Hydra.Joint.Effect D B)}
-    {observe : D → Set Fact} {demand : Demand Fact (List B × Answer)}
-    {initial : Hydra.Joint.Frame C B} {answer : Answer}
-    (refines : Hydra.Joint.Refines view (p ++ q) spec)
-    (possible : Hydra.Joint.Possible (observe ∘ view) demand initial (p ++ q) answer)
-    (test : E → Set Fact → Prop) (facts : E → Set Fact) (emit : E → Option B)
-    (es : List E) (seed : Set Fact) (bs : List B) (z : Hydra.Joint.Frame (Set Fact) B) :
-    Hydra.Joint.run (p ++ q) = SetRel.comp (Hydra.Joint.run p) (Hydra.Joint.run q) ∧
-    Hydra.Joint.Possible observe demand (view initial.1, initial.2) spec answer ∧
-    (((seed, bs), z) ∈ Hydra.Joint.run (es.map (Hydra.Joint.contribute test facts emit)) ↔
-      Hydra.Joint.Ready test facts seed es ∧
-      (seed ∪ ⋃ e ∈ es, facts e, bs ++ es.flatMap (fun e => (emit e).toList)) = z) :=
-  ⟨Hydra.Joint.run_append p q,
-   refines.possible possible,
-   Hydra.Joint.accumulation_iff test facts emit es seed bs z⟩
+        (view.focus (states (j + 1))).caller = .pending c.call ∧
+        ∃ k ≥ j + 1, Reached ts states labels (k + 1) ∧
+          view.contact (labels k) = .observed ∧
+          (∀ m, ts.IsTerminal (states m) → k < m) ∧
+          let final := view.focus (states (k + 1))
+          final.caller = .settled c.call (.granted 0) ∧
+          final.authority.completion.records (c.key, c.operation) =
+            some ⟨c.call.request, .granted 0⟩ ∧
+          final.authority.completion.pendingDispatch c.key =
+            some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩ ∧
+          (c.key, 0) ∈ final.authority.reservation.held) := by
+  by_cases lapsed : ∀ k x, ((k, x), work) ∈ policy.supports → policy.expires (k, x) ≤ now
+  · exact .inl ⟨lapsed, Hydra.StandingObligation.expired lapsed selectedOcc unpaid⟩
+  · push Not at lapsed
+    obtain ⟨j, reached, first, p, planned, a, offered, selected, waiting, recovered⟩ :=
+      Admission.first_fit run w kind next pending fair window key reqWork operation worker prepare
+    exact .inr ⟨lapsed, j, reached, first, p, planned, a, offered, selected, waiting, recovered.dispatch⟩
 
 end Hydra.Controller.HeldService.Progress

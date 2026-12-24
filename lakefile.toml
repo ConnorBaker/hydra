@@ -84,16 +84,8 @@ name = "hydra-lib-evaluation-postgres"
 path = "packages/compute/evaluation/implementations/postgres"
 
 [[require]]
-name = "hydra-lib-evaluation-postgres-laws"
-path = "packages/compute/evaluation/implementations/postgres-laws"
-
-[[require]]
 name = "hydra-lib-evaluation-sqlite"
 path = "packages/compute/evaluation/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-evaluation-sqlite-laws"
-path = "packages/compute/evaluation/implementations/sqlite-laws"
 
 [[require]]
 name = "hydra-lib-evaluation-laws"
@@ -146,10 +138,6 @@ path = "packages/compute/placement/implementations/grpc-laws"
 [[require]]
 name = "hydra-lib-placement-highs"
 path = "packages/compute/placement/implementations/highs"
-
-[[require]]
-name = "hydra-lib-placement-highs-laws"
-path = "packages/compute/placement/implementations/highs-laws"
 
 [[require]]
 name = "hydra-lib-placement-laws"
@@ -256,10 +244,6 @@ name = "hydra-lib-admission-sqlite"
 path = "packages/control/admission/implementations/sqlite"
 
 [[require]]
-name = "hydra-lib-admission-sqlite-laws"
-path = "packages/control/admission/implementations/sqlite-laws"
-
-[[require]]
 name = "hydra-lib-admission-laws"
 path = "packages/control/admission/laws"
 
@@ -328,10 +312,6 @@ name = "hydra-lib-directory-memory"
 path = "packages/control/directory/implementations/memory"
 
 [[require]]
-name = "hydra-lib-directory-memory-laws"
-path = "packages/control/directory/implementations/memory-laws"
-
-[[require]]
 name = "hydra-lib-directory-postgres"
 path = "packages/control/directory/implementations/postgres"
 
@@ -342,10 +322,6 @@ path = "packages/control/directory/implementations/postgres-laws"
 [[require]]
 name = "hydra-lib-directory-scheduler"
 path = "packages/control/directory/implementations/scheduler"
-
-[[require]]
-name = "hydra-lib-directory-scheduler-laws"
-path = "packages/control/directory/implementations/scheduler-laws"
 
 [[require]]
 name = "hydra-lib-directory-laws"
@@ -370,10 +346,6 @@ path = "packages/control/elasticity/implementations/files-laws"
 [[require]]
 name = "hydra-lib-elasticity-rpc"
 path = "packages/control/elasticity/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-elasticity-rpc-laws"
-path = "packages/control/elasticity/implementations/grpc-laws"
 
 [[require]]
 name = "hydra-lib-elasticity-kubernetes"
@@ -746,10 +718,6 @@ path = "packages/substrates/sql/implementations/sqlite"
 [[require]]
 name = "hydra-lib-sql-sqlite-ffi"
 path = "packages/substrates/sql/implementations/sqlite-ffi"
-
-[[require]]
-name = "hydra-lib-sql-sqlite-laws"
-path = "packages/substrates/sql/implementations/sqlite-laws"
 
 [[require]]
 name = "hydra-build-ingress"

@@ -49,24 +49,24 @@ For `grpc://` stores run `nix run .#hydra-web-grpc-store -- ./gateway.json`. The
 tag := "nix-grpc-store-deployment"
 %%%
 
-Set `FARM` to the farm’s `grpc://` address. With a matching plugin, `nix build --store "$FARM" --eval-store auto .#packages.x86_64-linux.default` evaluates locally and builds there. Hydra’s Helm chart exposes no such endpoint. Its {ref "headless-admission-deployment"}[headless queue] consumes registered work. [Farm CI commands](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/docs/kubernetes.md#L413-L453)
+Set `FARM` to the farm’s `grpc://` address. With a matching plugin, `nix build --store "$FARM" --eval-store auto .#packages.x86_64-linux.default` evaluates locally and builds there. Hydra’s Helm chart exposes no such endpoint. Its {ref "headless-admission-deployment"}[headless queue] consumes registered work. See `docs/kubernetes.md` in [nix-grpc-store](https://github.com/Mic92/nix-grpc-store).
 
-The Linux flake pins `nix-with-grpc-store` and `nix-grpc-store-server` together. Clients opening `grpc://` stores use `hydra-web-grpc-store` or `hydra-realization-worker-grpc-store`. The [farm chart](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/docs/kubernetes.md#L8-L18) requires a separate niks3 release.
+The Linux flake provides `nix-with-grpc-store` and `nix-grpc-store-server` together. Clients opening `grpc://` stores use `hydra-web-grpc-store` or `hydra-realization-worker-grpc-store`. The [farm chart](https://github.com/Mic92/nix-grpc-store) (`docs/kubernetes.md`) requires a separate niks3 release.
 
-{ref "warm-worker-deployment"}[Worker staging] accepts a trusted niks3 HTTP(S) read URL as `derivationCache`. Serve the complete derivation closure, including inputs. The {ref "warm-transfer-checks"}[transfer test] uses a signed HTTP cache. Neither it nor `jobset-distribution` tests niks3 or the farm chart. [Farm cache and API addresses](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/docs/kubernetes.md#L32-L35)
+{ref "warm-worker-deployment"}[Worker staging] accepts a trusted niks3 HTTP(S) read URL as `derivationCache`. Serve the complete derivation closure, including inputs. The {ref "warm-transfer-checks"}[transfer test] uses a signed HTTP cache. Neither it nor `jobset-distribution` tests niks3 or the farm chart. See `docs/kubernetes.md` in [nix-grpc-store](https://github.com/Mic92/nix-grpc-store).
 
 For {ref "named-receipt-deployment"}[receiving outputs], configure the cache read URL, signing public key and a trusted publisher. The {ref "scheduled-niks3-checks"}[scheduled test] uses the {ref "named-order-deployment"}[local issuer] and `--deliver-named` for one retained output. The driver pushes three others directly. The queue and gateway perform no upload. Build status gives no cache guarantee.
 
 *Store and farm contracts*
 
-The `nix-grpc-store` service runs beside the daemon that imports, builds and serves artifacts. [Pinned farm client](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L636-L668) can report sibling outputs. Hydra checks paths and returns the selected name.
+The `nix-grpc-store` service runs beside the daemon that imports, builds and serves artifacts. The [farm client](https://github.com/Mic92/nix-grpc-store) (`src/client/build.cc`) can report sibling outputs. Hydra checks paths and returns the selected name.
 
-* The direct store tunnels the Nix worker protocol and supplies query, bulk import and NAR download RPCs. Some protobuf envelopes contain Nix records. The farm places ready derivations on compatible workers. [Wire records](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L23-L72) [Store RPCs](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L122-L146) [Scheduling RPCs](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L275-L278)
-* The client requires static input and output paths and rejects nested derived paths. The server requires static output paths. Floating content-addressed outputs are excluded. [Static farm paths](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L651-L668) [Nested derived paths](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L740-L746) [Worker admission](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/main.cc#L594-L606)
+* The direct store tunnels the Nix worker protocol and supplies query, bulk import and NAR download RPCs. Some protobuf envelopes contain Nix records. The farm places ready derivations on compatible workers. See `proto/nix_remote.proto` in [nix-grpc-store](https://github.com/Mic92/nix-grpc-store).
+* The client requires static input and output paths and rejects nested derived paths. The server requires static output paths. Floating content-addressed outputs are excluded. See `src/client/build.cc` and `src/daemon/main.cc` in [nix-grpc-store](https://github.com/Mic92/nix-grpc-store).
 
-* After scheduler loss the farm reconstructs placements on reconnect and can revoke a newer duplicate. Verify request history and destination separately from assignments or cached verdicts. Input-addressed builds can differ in bytes. Attribute the accepted destination artifact. [Farm restart](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/docs/farm.md#L29-L63) [Superseded placement](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/dispatcher.cc#L303-L321)
+* After scheduler loss the farm reconstructs placements on reconnect and can revoke a newer duplicate. Verify request history and destination separately from assignments or cached verdicts. Input-addressed builds can differ in bytes. Attribute the accepted destination artifact. See `docs/farm.md` and `src/daemon/dispatcher.cc` in [nix-grpc-store](https://github.com/Mic92/nix-grpc-store).
 
-* Imports register individual paths before optional publication. Interruption can leave a valid subset. The write role requires signatures and forbids repair. Daemon connection roots protect realization inputs and outputs through publication. Justify coherent destination usability and any longer lifetime separately. [Import and publication](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/main.cc#L372-L423) [Optional cache](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/cache.hh#L86-L102) [Scoped connection](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/main.cc#L156-L160) [Temporary roots](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/main.cc#L694-L701)
+* Imports register individual paths before optional publication. Interruption can leave a valid subset. The write role requires signatures and forbids repair. Daemon connection roots protect realization inputs and outputs through publication. Justify coherent destination usability and any longer lifetime separately. See `src/daemon/main.cc` and `src/daemon/cache.hh` in [nix-grpc-store](https://github.com/Mic92/nix-grpc-store).
 
 # Realization worker app
 
@@ -101,7 +101,7 @@ Scopes can coexist with profiles. Preserve physical store bindings across replac
 
 *SQLite continuity.* Each reservation namespace gets a random identity on lineage table creation. An empty table blocks reopening. An independently initialized database fails the {bpref "grpc-worker-control"}[open handle’s identity check] even with identical grants. Copies retain identity. Preserve the whole database and exclude writable copies and stale writers.
 
-Use pinned SQLite wherever a process opens the database, including detached executors with local SQLite access. Before substitution run `python3 lean-tests/substrates/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. Require rollback of prior writes in a failing batch passed by argument and on one stdin line. An error exit alone is insufficient. The runtime omits this probe.
+Production workers open SQLite in-process through the pooled `libsqlite3` FFI client (`HydraSqlSQLiteFfi`). When validating an external `sqlite3` CLI substrate, run `python3 lean-tests/substrates/SQLiteTransactions.py /absolute/path/to/sqlite3` in the Lean development shell. Require rollback of prior writes in a failing batch passed by argument and on one stdin line. An error exit alone is insufficient. The runtime omits this probe.
 
 ## Configure managed builds and staging
 
@@ -661,7 +661,7 @@ tag := "cpu-arbitration-deployment"
 
 CPU arbitration defaults off. Require an isolated Linux host running two managed local Nix builds across one or more workers. Use separate systemd services under `system.slice` with readable thread membership, cgroup v2 CPU and memory counters, `cgroup.stat.local` with `frozen_usec` and exclusive writable freezer controls. Exclude shared daemon work, supervisor and controller.
 
-Build with matching pinned runtime and inputs at the checkout root.
+Build with matching runtime and inputs at the checkout root.
 
 ```
 mkdir -p .lake/tmp

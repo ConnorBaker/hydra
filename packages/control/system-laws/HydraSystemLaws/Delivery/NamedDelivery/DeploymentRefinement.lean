@@ -24,23 +24,25 @@ open Hydra.Web.Jobsets
 open Hydra.WP
 
 /-- End-to-end refinement for a named delivery deployment over one order and
-receiver registry, unifying the decoded `claim` across:
+receiver registry, unifying the decoded `claim`, confirmed `report` JSON, and
+post-install world `t₁` across:
 1. Cross-transport confirmation agreement between a direct local receiver call
    and a paired unary gRPC call (`Grpc.client_confirmed_agree`).
 2. Cache installation with verified capture, final live query, and single-view
    `Transfer` to any coherent receiver (`Receiver.openCall_install`).
-3. Observation-only restart recovery after a protected first confirmation,
-   matching the same decoded handle as a public read with identical reachable
-   closures and availability-loss criterion (`NamedPublication.Capture.restart`). -/
+3. Observation-only restart recovery starting from `t₁` under the same
+   confirmed `report`, matching the same decoded handle as a public read with
+   identical reachable closures and availability-loss criterion
+   (`NamedPublication.Capture.restart`). -/
 public theorem deployment_refinement
     {endpoint : Hydra.Transport.Grpc.Endpoint} {order : Order}
     {registry remote : Retention.Registry} {origin source : Nix.Client}
-    {a b c d s₁ t₁ x y i j s₂ t₂ : World}
+    {a b c d s₁ t₁ x y i j t₂ : World}
     {call peer : Call} {q : Request} {echoed echo : Request}
     {report reply restartReport : Lean.Json} {limit budget : Nat}
     {reference : String} {root : Artifact} {route : NamedPublication.Route}
     {publish : Publish} {state : System.FilePath}
-    {direct : Option NamedDelivery.Command.DirectRoute} {initial : Lean.Json}
+    {direct : Option NamedDelivery.Command.DirectRoute}
     (opened : Receiver.openCall order registry origin a = .ok call b)
     (also : Receiver.openCall order remote source c = .ok peer d)
     (action : q.action = .install)
@@ -51,9 +53,9 @@ public theorem deployment_refinement
       .ok (Grpc.encodeReply ⟨echo, .confirmed reply⟩, .ok) y)
     (captured : NamedPublication.Capture registry order reference root)
     (pairedRoute : route.Paired registry order reference)
-    (first : order.checkReport initial = .ok reference)
-    (stable : ∀ prior u v, Issue.ReadConfirmation order direct state prior u v → prior = initial)
-    (restarted : NamedDelivery.Command.run order state true (route.call budget) publish direct s₂ =
+    (first : order.checkReport report = .ok reference)
+    (stable : ∀ prior u v, Issue.ReadConfirmation order direct state prior u v → prior = report)
+    (restarted : NamedDelivery.Command.run order state true (route.call budget) publish direct t₁ =
       .ok restartReport t₂) :
     echoed = q ∧ echo = q ∧ (q.order == order) = true ∧ q.check.isOk = true ∧
     ∃ (actual : Lean.Json) (claim : Claim),
@@ -97,7 +99,7 @@ public theorem deployment_refinement
             (∀ path ∈ claim.table.toList.map Prod.fst, ∀ artifact,
               receiver.resolve path = some artifact → artifact ∈ receiver.accepted) →
             JobPublication.Transfer worker receiver {claim.root}) ∧
-      (∃ r₁ r₂, Issue.ReadConfirmation order direct state initial r₁ r₂ ∧
+      (∃ r₁ r₂, Issue.ReadConfirmation order direct state report r₁ r₂ ∧
         ∃ (retry publicRead : Confirmed claim), ∃ u₁ v₁ x₁ y₁ earlier later k₁ k₂,
           NamedReceipt.observe claim registry reference u₁ = .ok retry v₁ ∧
           NamedReceipt.observe claim registry reference x₁ = .ok publicRead y₁ ∧

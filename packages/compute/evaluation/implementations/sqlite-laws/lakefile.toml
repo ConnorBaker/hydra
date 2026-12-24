@@ -1,9 +1,0 @@
-defaultTargets = ["HydraEvaluationSQLiteLaws"]
-name = "hydra-lib-evaluation-sqlite-laws"
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-globs = [ "HydraEvaluationSQLiteLaws.+" ]
-name = "HydraEvaluationSQLiteLaws"

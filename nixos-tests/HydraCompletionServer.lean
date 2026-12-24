@@ -1,5 +1,6 @@
 import Grpc
 import HydraCompletionPostgres.Store
+import HydraSqlPostgres.Transaction
 import HydraCompletionSession
 import Proto.Wire
 import Std.Sync.Mutex
@@ -215,7 +216,8 @@ private def startServer (address : String) (psql : Option System.FilePath)
   let server ← match psql with
     | none => pure legacy
     | some executable => do
-      let store ← Hydra.Completion.Postgres.openRecoverableStore executable
+      let tx : Hydra.Sql.Postgres.Transaction := Hydra.Sql.Postgres.transactionOn { cmd := executable.toString }
+      let store ← Hydra.Completion.Postgres.openRecoverableWith tx
       pure (HydraDurableCompletionTest.register legacy store failpoint)
   Grpc.Server.serveH2c server { host, port := port.toUInt16 }
 

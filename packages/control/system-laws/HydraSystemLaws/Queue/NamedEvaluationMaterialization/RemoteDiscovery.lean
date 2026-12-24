@@ -27,20 +27,13 @@ open Hydra.Evaluator.Journal (ReportAt)
 open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.WP
 
-/-- Checkpoint delivery refinement combining:
-1. Exact retention of a single invocation's deliveries under arbitrary finite
-   omissions, retries, and reorderings (`ReportDelivery.State.exact_retention_iff`).
-2. Readiness characterization once a witness exists
-   (`ReportDelivery.State.ready_iff_all_positions`).
-3. Checkpoint membership and registry replay for any positive registration in
+/-- Checkpoint delivery refinement on a single attributed report history:
+1. Checkpoint membership and registry replay for any positive registration in
    the attributed history (`History.saved_iff`).
-4. Admission provenance of that registration back to its exact poll,
+2. Admission provenance of that registration back to its exact poll,
    first-occurrence row, and `SuppliesIntent` (`History.admitted_origin`).
-5. Complete coverage and replay at any drained seal (`History.drained`). -/
+3. Complete coverage and replay at any drained seal (`History.drained`). -/
 public theorem checkpoint_delivery_refines
-    {Name Job Diagnostic Terminal : Type*}
-    [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
-    (deliveryEvents : List (ReportDelivery.Event Name Job Diagnostic Terminal))
     {sqlite ledger : System.FilePath} {scope : SQLite.Scope}
     {limits : Array Limit} {rules : Array Rule} {grant : RecordedGrant}
     {work : Descriptor} {stream xs : List (ReportAt (Iets.Report × String))}
@@ -51,13 +44,6 @@ public theorem checkpoint_delivery_refines
     (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
     (positive : (intent, key) ∈ all)
     (sealed : ∀ m, pos.terminal = some m → pos.next = m.reportCount) :
-    ((∀ ys ⊆ deliveryEvents, ∀ e,
-        ReportDelivery.State.Retains (ReportDelivery.State.initial.run ys) e ↔ e ∈ ys) ↔
-      ∃ w, ReportDelivery.State.Witnesses w deliveryEvents) ∧
-    (∀ m : ReportStream.EndMarker Name Terminal,
-      (∃ w, ReportDelivery.State.Witnesses w deliveryEvents) →
-      ((ReportDelivery.State.initial.run deliveryEvents).ready = some m ↔
-        .ended m ∈ deliveryEvents ∧ ∀ i < m.reportCount, ∃ n a, .report i n a ∈ deliveryEvents)) ∧
     (((intent, key) ∈ saved ↔ intent.ordinal < pos.next) ∧
       ∀ upper, state.ensure upper intent = (.registered key, state)) ∧
     (∃ (ε : Type) (endpoint : Endpoint ε) (journal : SQLite.Journal) (before : SQLite.Position)
@@ -75,16 +61,15 @@ public theorem checkpoint_delivery_refines
     (∀ m, pos.terminal = some m →
       xs = stream ∧ saved.map Prod.fst = requests limits rules grant work stream ∧
         ∀ p ∈ all, p ∈ saved ∧ ∀ upper, state.ensure upper p.1 = (.registered p.2, state)) :=
-  ⟨ReportDelivery.State.exact_retention_iff deliveryEvents,
-    fun m ⟨_, hw⟩ => ReportDelivery.State.ready_iff_all_positions hw m,
-    history.saved_iff positive,
+  ⟨history.saved_iff positive,
     history.admitted_origin positive,
     fun m hm => history.drained hm (sealed m hm)⟩
 
 /-- Dispatch from a committed open report (without requiring a terminal seal)
 recovers the exact registration intent, evidence, replayable key, and
-acknowledged checkpoint write, while a coherent retained closure at the
-consuming store establishes usability of the selected roots. -/
+acknowledged checkpoint write, and when `retained.observation.roots` contains
+the dispatched `(job.drvPath, rule.output)` artifact path, a coherent retained
+closure at the consuming store establishes usability of those roots. -/
 public theorem open_dispatch_usable
     {sqlite ledger : System.FilePath} {scope : SQLite.Scope}
     {limits : Array Limit} {rules : Array Rule} {grant : RecordedGrant}
@@ -101,6 +86,8 @@ public theorem open_dispatch_usable
     (chosen : rule ∈ rules)
     (output : (rule.output, path) ∈ job.outputs)
     {retained : Hydra.Store.Retention.Retained}
+    {artifact : Hydra.Store.PublicationEvidence.Artifact}
+    (rootOf : artifact ∈ retained.observation.roots ∧ path = some artifact.path)
     {declared : Hydra.Store.PublicationEvidence.Artifact → Set String}
     {resolution : String → Option Hydra.Store.PublicationEvidence.Artifact}
     {accepted : Set Hydra.Store.PublicationEvidence.Artifact}
@@ -117,8 +104,10 @@ public theorem open_dispatch_usable
         Registered registry limits rules grant work prior page.reports s t ∧
         Runtime.Rounds registry (fun _ _ => pure ()) s calls t ∧ (item, key) ∈ calls ∧
         registry.ensure item u = .ok (.registered key) v ∧ CheckpointWrite journal grant before page t true true) ∧
-    Hydra.AddressedClosure.usable declared resolution accepted
-      {root | root ∈ retained.observation.roots} :=
-  ⟨run.selected aligned found fresh chosen output, retained.usable coherent⟩
+    (artifact ∈ retained.observation.roots ∧ path = some artifact.path ∧
+      Hydra.AddressedClosure.usable declared resolution accepted
+        {root | root ∈ retained.observation.roots}) :=
+  ⟨run.selected aligned found fresh chosen output,
+    rootOf.1, rootOf.2, retained.usable coherent⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

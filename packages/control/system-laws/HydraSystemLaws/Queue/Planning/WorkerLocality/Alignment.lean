@@ -275,8 +275,9 @@ open Hydra.WP
 local notation "Profiles" => Std.HashMap String ProvisionedScope
 
 /-- Compose locality measurement, direct-store alignment, retained-input
-staging, registry capture, inventory movement balance, and pairwise closure
-registration balance across a fresh managed `Start`. -/
+staging, registry capture, inventory movement balance, and closure
+registration balance instantiated on the retained observation table and
+planned inventory across a fresh managed `Start`. -/
 public theorem correspondence
     {offers : Capture} {policy : DurableQueue.RealizationEligibility.Policy}
     {x : Target offers policy} {nix : System.FilePath} {scopes : Profiles}
@@ -289,10 +290,7 @@ public theorem correspondence
     (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
       assignment, x.grant.val.request.descriptor⟩⟩)
     (route : initial.ManagedLaunch journal claims (owner.managed nix scopes))
-    (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h start = .ok .started finish)
-    {closure planTable entryTable : Table} {qBytes fBytes : Nat}
-    (planned : DerivationFootprint.missing planTable closure.toList = some qBytes)
-    (current : DerivationFootprint.missing entryTable closure.toList = some fBytes) :
+    (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h start = .ok .started finish) :
     let pair := endpoints scope cache h
     (x.selection.scope.origin.store = scope.origin.store ∧
       x.selection.scope.target.store = scope.target.store ∧
@@ -319,16 +317,24 @@ public theorem correspondence
        launch.prepare nix e = .ok prepared f ∧ initial.Rechecked h f u ∧
        claims.claim h.key h.dispatch (owner.boundary.identity h) u = .ok .acquired v ∧
        (initial.withLaunchCheck (owner.preflight nix scopes)).Handoff h start u v finish ∧
+       (∀ fresh, DerivationFootprint.missing pin.observation.table quoted.toList = some fresh →
+         fresh = registered quoted pin.observation.table quoted ∧
+         fresh + registered quoted plan pin.observation.table =
+           bytes + registered quoted pin.observation.table plan) ∧
        (sameMetadata quoted receipt.advertised = true →
         sameMetadata receipt.destination.table pin.original = true →
         ∀ cuts added lost, movements pin.observation.table plan cuts = some (added, lost) →
-          added = bytes + lost)) ∧
-    (fBytes = registered closure entryTable closure ∧
-      fBytes + registered closure planTable entryTable =
-        qBytes + registered closure entryTable planTable) := by
+          added = bytes + lost)) := by
   obtain ⟨worker, measured⟩ := Target.measured (x := x) quote
   cases Option.some.inj (measured.1.symm.trans dynamic)
-  have inv := Target.retained_inventory quote dynamic assigned route started
-  exact ⟨measured.direct, inv.2, registration_balance planned current⟩
+  obtain ⟨_, quoted, plan, launch, a, b, j, k, c, d, e, f, u, v, receipt,
+    registry, authority, pin, prepared, inventory, probe, staged, source, copy, target,
+    opened, ensured, captured, ready, pending, claimed, handoff, moveBal⟩ :=
+    Target.retained_inventory quote dynamic assigned route started
+  refine ⟨measured.direct, quoted, plan, launch, a, b, j, k, c, d, e, f, u, v, receipt,
+    registry, authority, pin, prepared, inventory, probe, staged, source, copy, target,
+    opened, ensured, captured, ready, pending, claimed, handoff, fun fresh hfresh => ?_, moveBal⟩
+  obtain ⟨_, _, _, _, _, _, planned, _⟩ := inventory
+  exact registration_balance planned hfresh
 
 end Hydra.Controller.Planning.WorkerLocality

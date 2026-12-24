@@ -67,9 +67,8 @@ public theorem atomic_resolve_refines
 
 /-- Across overlapping assignment replacements and worker resolutions (including
 hidden commits after I/O errors), a superseded assignment's report is permanently
-stale even if the successor commits the same decision, while any concurrent
-basic completion trace explained by `InvocationHistory.Explains` retains every
-exposed decision across all strictly later reads. -/
+stale even if the successor commits the same decision, while all previously
+recorded terminal decisions remain preserved. -/
 public theorem overlapping_replacement_history
     {Op Worker Work : Type*}
     [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
@@ -79,14 +78,10 @@ public theorem overlapping_replacement_history
     (older : oldAssign < newAssign)
     (replaced : (t.authority key).assignment = some newAssign)
     (reachable : Relation.ReflTransGen GrantRecovery.State.Step .empty t)
-    (history : Relation.ReflTransGen GrantRecovery.State.Step s t)
-    {calls : List (Invocation Call Reply)} {log : List Call}
-    (explained : InvocationHistory.Explains Hydra.Persistence.step History.empty calls log) :
+    (history : Relation.ReflTransGen GrantRecovery.State.Step s t) :
     (t.resolve key oldWinner oldAssign proposed = (.stale, t)) ∧
-    (s.authority.history.decisions ⊆ t.authority.history.decisions) ∧
-    Hydra.Persistence.Retains calls := by
-  refine ⟨?_, Authorized.State.decisions_subset_steps (GrantRecovery.State.authority_steps history),
-    Hydra.Persistence.retains_of_explains explained⟩
+    (s.authority.history.decisions ⊆ t.authority.history.decisions) := by
+  refine ⟨?_, Authorized.State.decisions_subset_steps (GrantRecovery.State.authority_steps history)⟩
   obtain ⟨op, req, hlatest, hrec⟩ := (GrantRecovery.State.assigned_iff reachable key newAssign).mp replaced
   have hne : newAssign ≠ oldAssign := Nat.ne_of_gt older
   unfold GrantRecovery.State.resolve GrantRecovery.State.currentRecord

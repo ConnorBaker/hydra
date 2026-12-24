@@ -14,7 +14,6 @@ import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationSQLite.Journal
 import HydraQueue.NamedEvaluationConsumer.JoinedRetry
-import HydraSqlSQLiteLaws.Client
 
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator
 open Hydra.Controller.NamedEvaluationConsumer.JoinedRetry

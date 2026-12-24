@@ -209,7 +209,7 @@ Native gRPC supports registration, point and latest reads, pages and single-snap
 :::
 
 :::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-registration-transfer") (lean := "Hydra.SystemLaws.Registry.NativeTriggerRegistry.protected_transfer_recovers_origin, Hydra.SystemLaws.Registry.NativeTriggerRegistry.postgres_write_and_lookup_refine, Hydra.SystemLaws.Registry.NativeTriggerRegistry.postgres_page_refines_cut")
-Native trigger registry refinement recovers the original registration across protected authority transfers (`protected_transfer_recovers_origin`), refines PostgreSQL writes and point lookups (`postgres_write_and_lookup_refine`), refines paged scans to the exact snapshot cut (`postgres_page_refines_cut`), and propagates interrupted read errors without producing false empty pages (`postgres_interrupted_read_propagates_error`).
+Native trigger registry refinement recovers the original registration across protected authority transfers (`protected_transfer_recovers_origin`), refines PostgreSQL writes and point lookups (`postgres_write_and_lookup_refine`), and refines paged scans to the exact snapshot cut (`postgres_page_refines_cut`).
 :::
 
 ## Protected replay and identifying runs across registries

@@ -732,7 +732,9 @@ unjoined admission lookup on the protected execution boundary, preserve a
 unique spent marker per serialized watchdog registration history, and bound
 suspension so that after the runtime deadline plus physical lag elapse the
 bound occurrence is either absent from `actual.live` or eligible (not paused)
-with its hold intact and no second start issued. -/
+with its hold intact and no second start issued. All conjuncts share the exact
+same execution identity (`wtarget.binding.occurrence = target.identity`) and
+invocation (`wtarget.invocation = pin.invocation`). -/
 public theorem cpu_arbitration_refinement
     {boundary : Hydra.Agent.ExecutionBoundary.Boundary}
     {binding : Hydra.Agent.ExecutionBoundary.Binding}
@@ -748,6 +750,8 @@ public theorem cpu_arbitration_refinement
     {Pin : Type} {log : List (Watchdog.Decision × Option (Watchdog.Target Pin))}
     {i j : Nat} {wtarget other : Watchdog.Target Pin}
     {w : Watchdog.Window} {later : Option Watchdog.Window}
+    (sameOccurrence : wtarget.binding.occurrence = target.identity)
+    (sameInvocation : wtarget.invocation = pin.invocation)
     (spent : Watchdog.Spent log i wtarget (some w))
     (next : Watchdog.Spent log j other later)
     (more : List (Watchdog.Decision × Option (Watchdog.Target Pin)))
@@ -774,31 +778,37 @@ public theorem cpu_arbitration_refinement
     (past : w.opened + lease + l.issue + l.wake + l.attempt +
       l.failures * (l.retry + l.attempt) + lag ≤ now) :
     (boundary.observesUnjoinedAdmission binding s0 = .ok true t0 ∧
-      target.identity = boundary.identity binding ∧
-      target.unit = Hydra.Agent.NixExecutionBoundary.buildUnitName target.identity ∧
+      wtarget.binding.occurrence = boundary.identity binding ∧
+      target.identity = wtarget.binding.occurrence ∧
+      target.unit = Hydra.Agent.NixExecutionBoundary.buildUnitName wtarget.binding.occurrence ∧
       target.attempt = s!"{binding.key.request}/{binding.key.generation}" ∧
       target.worker = worker ∧ target.workKey = workKey) ∧
     (pin.complete target limit recording ∧
       ∃ attached a b c,
-        SystemdTelemetry.attachPinned ctl root target.unit pin.invocation (some pin.stat) s1 =
+        SystemdTelemetry.attachPinned ctl root target.unit wtarget.invocation (some pin.stat) s1 =
           .ok (some attached) a ∧
-        attached.unit = target.unit ∧ attached.invocation = pin.invocation ∧
+        attached.unit = target.unit ∧ attached.invocation = wtarget.invocation ∧
         attached.epoch.isSome ∧ attached.scope = pin.scope ∧
-        Hydra.Agent.RealizationTelemetry.readLaunchUsec ctl target.unit pin.invocation a =
+        Hydra.Agent.RealizationTelemetry.readLaunchUsec ctl target.unit wtarget.invocation a =
           .ok (some pin.launchUsec) b ∧
         PhaseRecording.collectFrom (Hydra.Agent.RealizationTelemetry.sourceFor target attached)
           .launch pin.launchUsec limit wait b = .ok (some recording) c ∧
-        Hydra.Agent.RealizationTelemetry.readLaunchUsec ctl target.unit pin.invocation c =
+        Hydra.Agent.RealizationTelemetry.readLaunchUsec ctl target.unit wtarget.invocation c =
           .ok (some pin.launchUsec) t1) ∧
     (i = j ∧ wtarget = other ∧ some w = later) ∧
     (wtarget.binding.occurrence ∉ actual.live ∨
       wtarget.binding.occurrence ∈ actual.live ∧
       wtarget.binding.occurrence ∉ paused now ∧
-      after.retained.phase.holds ∧ .start .started ∉ labels) :=
-  ⟨Hydra.Agent.RealizationTelemetry.Target.openAdmitted_exact opened,
-   Hydra.Agent.RealizationTelemetry.Pin.collect_exact collected,
-   spent.unique next,
-   spent.resume more progress fresh issue wake trace actual coherent coverage
-     requests paused response provider past⟩
+      after.retained.phase.holds ∧ .start .started ∉ labels) := by
+  have ⟨obs, idEq, unitEq, attEq, wrkEq, keyEq⟩ :=
+    Hydra.Agent.RealizationTelemetry.Target.openAdmitted_exact opened
+  have hcol := Hydra.Agent.RealizationTelemetry.Pin.collect_exact collected
+  refine ⟨⟨obs, sameOccurrence.trans idEq, sameOccurrence.symm,
+      sameOccurrence ▸ unitEq, attEq, wrkEq, keyEq⟩,
+    ?_,
+    spent.unique next,
+    spent.resume more progress fresh issue wake trace actual coherent coverage
+      requests paused response provider past⟩
+  simpa only [sameInvocation] using hcol
 
 end Hydra.Usage.Pause

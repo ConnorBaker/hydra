@@ -22,7 +22,7 @@ open Informal
   * {ref "check-worker-recovery"}[Launch recovery], {ref "check-managed-settlement"}[managed settlement] and {ref "check-cpu-arbitration"}[pausing competing builds]
 :::
 
-The {bpref "recoverable-generation-runner"}[bounded reconciliation] `#eval` in `lean-tests/control/denotation.lean` passed with pinned Lean. One pass uses injected discovery, in-memory grants and caller-supplied work and evidence checks. It looks up each generation once, preserving first occurrence order. Two workers overlap at concurrency two. The third fills the first vacancy while worker one remains gated.
+The {bpref "recoverable-generation-runner"}[bounded reconciliation] `#eval` in `lean-tests/control/denotation.lean` passed in the Lean development shell. One pass uses injected discovery, in-memory grants and caller-supplied work and evidence checks. It looks up each generation once, preserving first occurrence order. Two workers overlap at concurrency two. The third fills the first vacancy while worker one remains gated.
 
 :::table +header
 * * Generation
@@ -37,7 +37,7 @@ The {bpref "recoverable-generation-runner"}[bounded reconciliation] `#eval` in `
   * Already terminal at lookup. No work starts.
 :::
 
-Zero concurrency fails. Failed discovery propagates its error. Failed and empty discovery perform no dispatch lookups. The {bpref "dispatch-reconciliation-observations"}[typed trace] distinguishes stale resolution, commit, absent dispatch and successful empty inventory on these calls. A pinned SQLite adapter probe includes reply loss after commit.
+Zero concurrency fails. Failed discovery propagates its error. Failed and empty discovery perform no dispatch lookups. The {bpref "dispatch-reconciliation-observations"}[typed trace] distinguishes stale resolution, commit, absent dispatch and successful empty inventory on these calls. A SQLite adapter probe includes reply loss after commit.
 
 # Atomic reservation and grant
 %%%
@@ -67,13 +67,13 @@ tag := "check-grant-retry"
   * After one evaluator seal, switch to a different operation and journal with identical key, assignment and claimant. The second request stays pending and charged. Restoring the first file allows original settlement.
 :::
 
-SQLite must roll back earlier writes on batch error. Before changing clients, run `python3 lean-tests/substrates/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. The runtime accepts explicit executables without probing.
+SQLite must roll back earlier writes on batch error. Production code executes SQLite transactions in-process via pooled `libsqlite3` (`HydraSqlSQLiteFfi`). Before changing external `sqlite3` CLI clients, run `python3 lean-tests/substrates/SQLiteTransactions.py /absolute/path/to/sqlite3` in the Lean development shell. The runtime accepts explicit executables without probing.
 
 `lean-tests/substrates/SQLiteTransactions.py` commits a control row, then prints a tentative result after inserting another row and triggers a uniqueness error. A fresh process must see only the control. Both Nix shells returned errors for both command argument and single-line standard input. SQLite 3.54.1 rolled back both batches. 3.53.1 retained the second row twice. Multiline input concealed the defect.
 
 ## Recover the original grant or withdrawal
 
-The three-guest `reserved-grants` run passed with both pinned SQL engines and the packaged Lean verifier. Two requests contend for the last {bpref "unit-reserved-completion-store"}[unit slot]. Settle the winner, retry the refusal, kill the caller between grant commit and reply.
+The three-guest `reserved-grants` run passed with both SQL engines and the packaged Lean verifier. Two requests contend for the last {bpref "unit-reserved-completion-store"}[unit slot]. Settle the winner, retry the refusal, kill the caller between grant commit and reply.
 
 :::table +header
 * * Observation
@@ -542,14 +542,14 @@ tag := "check-planner"
   * Verify uncompressed inventory count 256, final invocation and 15 MiB bindings. Separate 80-entry page exceeds 4 MiB. Reject oversized inventory and two-message unary reply.
 :::
 
-The pinned HTTP/2 client could time out after 200 receive attempts with time and bytes left. Hydra derives bounded unary attempts from wire bytes and retains the absolute deadline.
+The HTTP/2 client previously timed out after 200 receive attempts with time and bytes left. Hydra derives bounded unary attempts from wire bytes and retains the absolute deadline.
 
 ## Compare the reference planner and HiGHS
 
 `nix build -L --no-link .#checks.x86_64-linux.scheduler-highs` checks both planning stages.
 
 :::table +header
-* * Pinned HiGHS fixture
+* * HiGHS fixture
   * Expected selection or control
 * * `scheduler-highs` with CPU, memory and existing holds
   * First fit takes one large request. HiGHS fits two smaller requests, evaluator and realizer, with exact offer validation. Saturation yields checked empty plan.
@@ -569,7 +569,7 @@ On `x86_64-linux`, the aggregate built `hydra-direct-gateway` and passed the `le
 
 With fixed protobuf plan, reject wrong media type, absent or duplicate HTTP status and duplicate content type or success trailers. Accept parameterized gRPC media type. Preserve non-success gRPC status.
 
-`lean-tests/gateways/Locality.lean` tests {bpref "queue-worker-locality"}[locality] at admission for inline and in-process pinned HiGHS planning on the named SQLite queue. Synthetic transfer costs penalize the first choice regardless of ties. Preserve chosen worker’s exact grant inputs and hard CPU demand. Missing, duplicate, stale or mismatched estimates, excess CPU demand or failed second solve keep original placement. Competing forecast files block grants.
+`lean-tests/gateways/Locality.lean` tests {bpref "queue-worker-locality"}[locality] at admission for inline and in-process HiGHS planning on the named SQLite queue. Synthetic transfer costs penalize the first choice regardless of ties. Preserve chosen worker’s exact grant inputs and hard CPU demand. Missing, duplicate, stale or mismatched estimates, excess CPU demand or failed second solve keep original placement. Competing forecast files block grants.
 
 ## Bound queue reads and recover the next page
 
@@ -721,7 +721,7 @@ Release permits first fit on A without further CPU advice. Managed Nix builds in
 tag := "worker-locality-checks"
 %%%
 
-Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-locality-deployment"}[worker locality]. Regenerate bindings with pinned `protoc`, built `protocGenLean4Grpc` and `bash packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Footprint/regenerate.sh`.
+Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-locality-deployment"}[worker locality]. Regenerate bindings with `protoc`, built `protocGenLean4Grpc` and `bash packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Footprint/regenerate.sh`.
 
 `PhaseAdvice.lean` gives two requests identical four synthetic scores under different input sharing patterns. {bpref "worker-locality-roster-execution"}[Comparison] moves only request two from A to B both times. Counting missing paths once per destination raises bytes by 896 with sharing and lowers them by 128 without. No Nix or HTTP.
 
@@ -904,7 +904,7 @@ Three local workers share SQLite ledger, scope and launch journal with separate 
 
 ## Observe a worker through the web gateway
 
-{bpref "web-native-worker-realization"}[Native web dispatch] passed with pinned Lean, SQLite and Nix. HTTP trigger journals fixed evaluator report. An unanswered worker handshake leaves one charge without launch claim. Reject direct-mode replica on same registry. Matching alias with different prepared derivation rejects descriptor before claim or build.
+{bpref "web-native-worker-realization"}[Native web dispatch] passed with Lean, SQLite and Nix. HTTP trigger journals fixed evaluator report. An unanswered worker handshake leaves one charge without launch claim. Reject direct-mode replica on same registry. Matching alias with different prepared derivation rejects descriptor before claim or build.
 
 :::table +header
 * * {bpref "web-native-worker-realization"}[Route migration]
@@ -957,7 +957,7 @@ With the decision in place, a changed work descriptor under the same occurrence 
 
 The fixture also claims then cancels a current assignment. A controlled delayed callback enters before the decision fence records retirement. Recovery reports it busy and keeps the charge. Late completion conflicts. Joining the callback enables settlement of the exact hold. The fixture exercises a controlled callback and SQLite admission state.
 
-`managed-nix-worker` passed on one Linux guest with a warm native worker built using pinned Lean. {bpref "managed-local-nix-execution"}[Local realization] rejects daemon-selected profile.
+`managed-nix-worker` passed on one Linux guest with a warm native worker built in the Lean toolchain. {bpref "managed-local-nix-execution"}[Local realization] rejects daemon-selected profile.
 
 * Gate sandbox builder by FIFO. Record retirement and kill supervisor after detached executor starts build service. Replacement blocks duplicate Start and keeps charge. Descendant closes inherited pipes but remains in cgroup after Nix exits with output.
 * Block inventory reads through final exit. Hold persists until restored route lets same worker record exact quiescence and release without controller settlement. Request stays pending. Exact settlement retry is inert.
@@ -1034,7 +1034,7 @@ The earlier two-vCPU loss trial recorded 61,994 microseconds suspended. CPU use 
 
 ## Reconnect through PostgreSQL after a route change
 
-Both writer VMs passed with incrementally built native binaries under pinned Lean. Two gateways share an Iets evaluator and managed Nix worker. See {ref "routed-realization-deployment"}[route configuration].
+Both writer VMs passed with incrementally built native binaries. Two gateways share an Iets evaluator and managed Nix worker. See {ref "routed-realization-deployment"}[route configuration].
 
 *Gateway replacement on one guest.* In `postgres-native-worker-gateway`, use a fixed writer. Kill the gateway during a FIFO-gated sandbox build with the trigger reply unread. Its peer must recover the receipt and commit a slot refusal for a second jobset while the first builder runs.
 

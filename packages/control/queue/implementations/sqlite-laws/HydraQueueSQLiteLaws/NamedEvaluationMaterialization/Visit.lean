@@ -8,7 +8,6 @@ public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraEvaluation.IetsInventoryProfile.Binding
 public import HydraSqlSQLite.Client
 public import HydraSqlApi.Batch
-public import HydraSqlSQLiteLaws.Client
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraFoundationProof.WP
 public import Mathlib.Order.Filter.AtTopBot.Basic

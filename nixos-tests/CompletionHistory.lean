@@ -1,6 +1,7 @@
 module
 
 import HydraCompletionPostgres.Store
+import HydraSqlPostgres.Transaction
 import HydraCompletionSQLite.Store
 import HydraEvaluationPostgres.Journal
 public import HydraCompletionPostgresLaws.Store
@@ -437,40 +438,43 @@ private def resumeReportJournal (executable : System.FilePath) : IO Unit := do
   expectReportPage reader reportAttempt reportSource 0 2 #[(0, firstReport.data), (1, secondReport.data)]
     (some (2, marker.outcome.data))
 
+private def pgTx (executable : System.FilePath) : Hydra.Sql.Postgres.Transaction :=
+  Hydra.Sql.Postgres.transactionOn { cmd := executable.toString }
+
 public def main : List String → IO Unit
   | ["prepare", "postgres", executable, marker, gate] => do
-    prepare (← Postgres.openStore ⟨executable⟩) ⟨marker⟩ ⟨gate⟩
+    prepare (← Postgres.openStoreWith (pgTx ⟨executable⟩ · false)) ⟨marker⟩ ⟨gate⟩
   | ["prepare", "sqlite", executable, database, marker, gate] => do
     prepare (← SQLite.openStore ⟨executable⟩ ⟨database⟩) ⟨marker⟩ ⟨gate⟩
   | ["observe", "postgres", executable] => do
-    checkExposed (← Postgres.openStore ⟨executable⟩)
+    checkExposed (← Postgres.openStoreWith (pgTx ⟨executable⟩ · false))
   | ["recover", "postgres", executable] => do
-    recover (← Postgres.openStore ⟨executable⟩)
+    recover (← Postgres.openStoreWith (pgTx ⟨executable⟩ · false))
   | ["recover", "sqlite", executable, database] => do
     recover (← SQLite.openStore ⟨executable⟩ ⟨database⟩)
   | ["guarded-initialize", executable] => do
-    initializeGuarded (← Postgres.openGuardedStore ⟨executable⟩)
+    initializeGuarded (← Postgres.openGuardedWith (pgTx ⟨executable⟩))
   | ["guarded-contend", executable] => do
-    contendForReplacement (← Postgres.openGuardedStore ⟨executable⟩) completed
+    contendForReplacement (← Postgres.openGuardedWith (pgTx ⟨executable⟩)) completed
   | ["guarded-race-assign", executable, generation] => do
-    contendForReplacement (← Postgres.openGuardedStore ⟨executable⟩) (← raceKey generation)
+    contendForReplacement (← Postgres.openGuardedWith (pgTx ⟨executable⟩)) (← raceKey generation)
   | ["guarded-race-resolve", executable, generation] => do
-    contendForResolution (← Postgres.openGuardedStore ⟨executable⟩) (← raceKey generation)
+    contendForResolution (← Postgres.openGuardedWith (pgTx ⟨executable⟩)) (← raceKey generation)
   | ["guarded-race-recover", executable] => do
-    checkRaceHistory (← Postgres.openGuardedStore ⟨executable⟩)
+    checkRaceHistory (← Postgres.openGuardedWith (pgTx ⟨executable⟩))
   | ["guarded-stale", executable] => do
-    checkStalePredecessor (← Postgres.openGuardedStore ⟨executable⟩)
+    checkStalePredecessor (← Postgres.openGuardedWith (pgTx ⟨executable⟩))
   | ["guarded-commit", executable] => do
-    commitReplacement (← Postgres.openGuardedStore ⟨executable⟩)
+    commitReplacement (← Postgres.openGuardedWith (pgTx ⟨executable⟩))
   | ["guarded-recover", executable] => do
-    recoverGuarded (← Postgres.openGuardedStore ⟨executable⟩)
+    recoverGuarded (← Postgres.openGuardedWith (pgTx ⟨executable⟩))
   | "recoverable" :: "postgres" :: executable :: command => do
-    runRecoverable (← Postgres.openRecoverableStore ⟨executable⟩) command
+    runRecoverable (← Postgres.openRecoverableWith (pgTx ⟨executable⟩)) command
   | "recoverable" :: "sqlite" :: executable :: database :: command => do
     runRecoverable (← SQLite.openRecoverableStore ⟨executable⟩ ⟨database⟩) command
   | "discovery" :: "postgres" :: executable :: command => do
-    runDiscovery (← Postgres.openRecoverableStore ⟨executable⟩)
-      (Postgres.openDispatchDiscovery ⟨executable⟩) command
+    runDiscovery (← Postgres.openRecoverableWith (pgTx ⟨executable⟩))
+      (Postgres.openDispatchDiscoveryWith (pgTx ⟨executable⟩)) command
   | "discovery" :: "sqlite" :: executable :: database :: command => do
     runDiscovery (← SQLite.openRecoverableStore ⟨executable⟩ ⟨database⟩)
       (SQLite.openDispatchDiscovery ⟨executable⟩ ⟨database⟩) command

@@ -1,9 +1,0 @@
-defaultTargets = ["HydraPlacementHighsLaws"]
-name = "hydra-lib-placement-highs-laws"
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-globs = [ "HydraPlacementHighsLaws.+" ]
-name = "HydraPlacementHighsLaws"

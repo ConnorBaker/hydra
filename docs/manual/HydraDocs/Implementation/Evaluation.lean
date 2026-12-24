@@ -114,7 +114,7 @@ tag := "iets-evaluator-adapter"
 
 The {ref "evaluation-interface"}[evaluation adapter] streams `iets eval-jobs` through Lean process handles.
 
-The caller binds each report to an invocation and evaluation store. The pinned `iets` executable instantiates over a Nix worker connection. See {ref "candidate-nix-backends"}[store and build transports].
+The caller binds each report to an invocation and evaluation store. The `iets` executable instantiates over a Nix worker connection. See {ref "candidate-nix-backends"}[store and build transports].
 
 :::group "evaluator-backend"
 `iets` evaluation
@@ -146,7 +146,7 @@ Both claims rewrite through `ReportTable.interpret_finish`. For `prefix_without_
 
 :::theorem "iets-derivation-correspondence" (parent := "evaluator-backend") (uses := "iets-controlled-discovery, iets-evaluation-backend") (lean := "Hydra.Evaluator.DerivationEvidence.Request.agrees_iff, Hydra.Evaluator.DerivationEvidence.Observation.uniqueOutput, Hydra.Evaluator.Outputs.agrees_iff")
 Version 4 derivation JSON decoding (`DerivationJson.decode`) preserves store basenames, output forms, source dependencies, and requested outputs throughout nested input derivations. For an accepted job output, querying the reported derivation in the declared store namespace identifies a unique matching graph entry and output declaration, agreeing with the request precisely when any candidate literal matches the declared literal (`Request.agrees_iff`, `Outputs.agrees_iff`).
-[iets command reference](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/commands.md) [Derivation JSON](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/api/drvshow.rs)
+See `docs/reference/commands.md` and `src/api/drvshow.rs` in [numtide/iets](https://github.com/numtide/iets).
 
 * Floating outputs require realization to resolve their path, repeated output names (even one literal and one unresolved) fail in both orders, and the {bpref "native-http-historical-publication"}[display check] applies the same agreement rule.
 :::
@@ -155,21 +155,21 @@ Version 4 derivation JSON decoding (`DerivationJson.decode`) preserves store bas
 
 Iets reads the root on the evaluator host. The worker can {bpref "durable-jobset-evaluator-adapter"}[stage it before launch]. The {ref "verification"}[Nixpkgs VM] stages two fixed-output snapshots by revision and hash. Each classic `eval-jobs` capture binds its source and selection. The guest supplies path and revision metadata to `pkgs/top-level/release.nix` and selects two native package jobs and the tarball.
 
-* `eval-jobs --flake` — supply a local root and complete matching lock. Local `git+file:` at an explicit revision also works. Iets can fetch locked remote dependencies after opening the root. [Root and lock rules](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/flakes.md#L11-L74) [Command mode selection](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/cli/jobs.rs#L274-L301)
+* `eval-jobs --flake` — supply a local root and complete matching lock. Local `git+file:` at an explicit revision also works. Iets can fetch locked remote dependencies after opening the root. See `docs/reference/flakes.md` and `src/cli/jobs.rs` in [numtide/iets](https://github.com/numtide/iets).
 
-* `--eval-store daemon` (default) — selects the instantiation and supported import-from-derivation endpoint. Even a remote endpoint leaves evaluation in Iets. Instantiation registers the derivation and input closure before reporting. `--gc-roots-dir` installs roots. The fixture uses the guest daemon, separate roots per attempt and disables import from derivation. Another store can build after {bpref "nix-exact-publication-selection"}[handoff]. [Evaluation defaults](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/cli/jobs.rs#L93-L154) [Import-from-derivation store](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/cli/jobs.rs#L302-L333) [Instantiation and roots](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/instantiate.rs#L63-L127)
+* `--eval-store daemon` (default) — selects the instantiation and supported import-from-derivation endpoint. Even a remote endpoint leaves evaluation in Iets. Instantiation registers the derivation and input closure before reporting. `--gc-roots-dir` installs roots. The fixture uses the guest daemon, separate roots per attempt and disables import from derivation. Another store can build after {bpref "nix-exact-publication-selection"}[handoff]. See `src/cli/jobs.rs` and `src/jobs/instantiate.rs` in [numtide/iets](https://github.com/numtide/iets).
 
 ## Source and compilation caches
 
-* *Computation.* Pinned `eval-jobs` disables the tracing cache for evaluation results. Compiled IR caching defaults on. Lean preserves the caller’s settings. The release VM’s `IETS_CACHE=false` disables compute caches while preserving native source lookup. [Command implementation](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/cli/jobs.rs#L270-L286) [Cache settings](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/settings.md#L46-L49)
+* *Computation.* `eval-jobs` disables the tracing cache for evaluation results. Compiled IR caching defaults on. Lean preserves the caller’s settings. The release VM’s `IETS_CACHE=false` disables compute caches while preserving native source lookup. See `src/cli/jobs.rs` and `docs/reference/settings.md` in [numtide/iets](https://github.com/numtide/iets).
 
-* *Locked inputs.* `iets` checks the local Nix and private input stores, then may try daemon substitution or direct fetch. Native insertion verifies the NAR hash. Revisions share private file objects. Warm index lookups assume intact payloads. [Fetch path](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/source/remote.rs#L430-L595) [Fetched inputs](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/explanation/caching.md#L364-L446)
+* *Locked inputs.* `iets` checks the local Nix and private input stores, then may try daemon substitution or direct fetch. Native insertion verifies the NAR hash. Revisions share private file objects. Warm index lookups assume intact payloads. See `src/source/remote.rs` and `docs/explanation/caching.md` in [numtide/iets](https://github.com/numtide/iets).
 
-* *Refresh.* Mutable Git and forge refs use `tarball-ttl`. Git may reuse expired refs after refresh failure. An explicit revision can reuse a local commit directly. The private store separately sweeps after 30 idle days. [Git fetch and refresh](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/fetch/git.rs#L116-L303) [Forge refs](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/source/remote.rs#L1023-L1053) [Cache lifetime](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/cachefs.rs#L52-L60)
+* *Refresh.* Mutable Git and forge refs use `tarball-ttl`. Git may reuse expired refs after refresh failure. An explicit revision can reuse a local commit directly. The private store separately sweeps after 30 idle days. See `src/fetch/git.rs`, `src/source/remote.rs`, and `src/cachefs.rs` in [numtide/iets](https://github.com/numtide/iets).
 
-* *Configuration.* Lean sets `IETS_NIX_FALLBACK=never` and inherits other settings. Iets reads `$XDG_CONFIG_HOME/iets/iets.toml` or `~/.config/iets/iets.toml`. `--cache-dir` or `IETS_CACHE_DIR` overrides `$XDG_CACHE_HOME/iets` or `~/.cache/iets`. [Cache root](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/cachefs.rs#L90-L111) [Configuration sources](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/settings.md#iets-toml-files-and-order)
+* *Configuration.* Lean sets `IETS_NIX_FALLBACK=never` and inherits other settings. Iets reads `$XDG_CONFIG_HOME/iets/iets.toml` or `~/.config/iets/iets.toml`. `--cache-dir` or `IETS_CACHE_DIR` overrides `$XDG_CACHE_HOME/iets` or `~/.cache/iets`. See `src/cachefs.rs` and `docs/reference/settings.md` in [numtide/iets](https://github.com/numtide/iets).
 
-* *Tarmac.* The optional stock Nix plugin caches tarballs and supports `tarmac://` evaluation stores. Pinned Iets rejects that selector. Staging uses standard Nix and Iets fetches dependencies through its native cache. Prefetch still needs readable roots and retention. See {ref "candidate-nix-backends"}[backend capabilities]. [Tarmac fetch cache](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/README.md#L7-L17) [Tarmac cache and evaluation store](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/README.md#L54-L71)
+* *Tarmac.* The optional stock Nix plugin caches tarballs and supports `tarmac://` evaluation stores. Iets rejects that selector. Staging uses standard Nix and Iets fetches dependencies through its native cache. Prefetch still needs readable roots and retention. See {ref "candidate-nix-backends"}[backend capabilities] and [Mic92/nix-tarmac](https://github.com/Mic92/nix-tarmac).
 
 # Journal-backed evaluation
 
@@ -217,8 +217,8 @@ Across bounded page polls and ranged fallbacks (including one `UNAVAILABLE` retr
 * *Counterexamples (`EvaluatorReportChunks.lean`, `EvaluatorOpenSource.lean`).* Unprotected writable copies with matching authority, seal, and length can splice `[x, y]` from `[x, x]` and `[y, y]` or serve altered bytes under matching fingerprints; record-component SHA3-256 checks catch mid-report copy switches, while single-history continuity remains a deployment obligation.
 :::
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "qualified-acknowledged-range, managed-start-recovery") (lean := "Hydra.Evaluator.Grpc.Qualified.associated_blob, Hydra.Evaluator.Grpc.RecordRange.Calls.assembled, Hydra.Evaluator.Grpc.RecordRange.large_record_transport_refinement")
-Large-record gRPC transport refinement pairs page replies with their originating requests (`Page.paired`), associates qualified blob ranges with their retained journal history (`Qualified.associated_blob`), assembles ranged component calls into the complete record (`RecordRange.Calls.assembled`), and links bounded reconstruction, open/terminal/record ranges, and observed seals back to the underlying journal (`large_record_transport_refinement`).
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "qualified-acknowledged-range, managed-start-recovery") (lean := "Hydra.Evaluator.Grpc.Page.paired, Hydra.Evaluator.Grpc.Qualified.associated_blob, Hydra.Evaluator.Grpc.RecordRange.Pull.assembled_protected")
+Large-record gRPC transport refinement pairs page replies with their originating requests (`Page.paired`), associates qualified blob ranges with their retained journal history (`Qualified.associated_blob`), and connects ranged component assembly with protected journal log prefixes over the shared pull session (`RecordRange.Pull.assembled_protected`).
 :::
 
 ## Publishing an evaluator's derivations
@@ -265,8 +265,8 @@ Static partitions reuse durable triggers and realization registration (`Sharded.
 * *Mixed orchestration & read-only audit.* Setting `inventoryRowLimit` enables mixed-profile shard replay and structural inventory checks on seal; `hydra-web --audit-shard-inventory` (`auditShardInventory`) verifies existing triggers read-only against provisioned journal authorities without allocating work or mutating seals (see {ref "check-open-producer"}[guest checks]).
 :::
 
-:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, detached-managed-evaluator-capture, durable-shard-runtime-refinement") (lean := "Hydra.Web.Jobsets.Sharded.resolved, Hydra.Web.Jobsets.Sharded.observed, Hydra.Web.Jobsets.Sharded.web_shard_runtime_refinement")
-Web shard runtime refinement ties gateway shard resolution (`Sharded.resolved`), moved listener reattachment (`Sharded.moved`), and page/terminal observations (`Sharded.observed`) back to the fixed per-run parent and child journal histories, preserving shared admission accounting and whole-attempt settlement evidence across retries and restarts (`web_shard_runtime_refinement`).
+:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, detached-managed-evaluator-capture, durable-shard-runtime-refinement") (lean := "Hydra.Web.Jobsets.Sharded.resolved, Hydra.Web.Jobsets.Sharded.observed, Hydra.Controller.ShardAuthority.Delegation.Joint.protected_recovery")
+Web shard runtime refinement ties gateway shard resolution (`Sharded.resolved`) and page/terminal observations (`Sharded.observed`) back to fixed per-run parent and child journal histories, and preserves shared admission accounting across delegated protected recovery (`Delegation.Joint.protected_recovery`).
 :::
 
 # Evaluator admission and report processing
@@ -309,8 +309,8 @@ An explicit retry inspection proposes a successor only on a sealed, quiesced, jo
 * *Operator commands.* `nix run .#hydra-evaluation-reconciler-postgres --` exposes `--retry-evaluation`, `--visit-retry-successor`, and `--cancel-retry-successor` (with `reportReconstructionBytes` defaulting to 16 MiB); exercised in `JoinedEvaluationRetry.lean`, `PostgresEvaluationTurnover.lean`, and the {ref "managed-iets-retry-check"}[stock Iets Linux guest].
 :::
 
-:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-replacement-settlement, postgres-evaluation-turnover, worker-settlement-quiescence") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Sent.command, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.execution_boundary_refinement")
-Named-capacity execution boundary refinement binds each sent command to its exact grant and launch permission (`Sent.command`) and preserves reservation, protected journal, and manager continuity through failure, retirement, and overlapping replacement (`execution_boundary_refinement`), keeping both overlapping charges held within capacity until each attempt's own settlement.
+:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-replacement-settlement, postgres-evaluation-turnover, worker-settlement-quiescence") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Sent.command, Hydra.Evaluator.ManagedIets.Detached.Authority.two_owners, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.transferred")
+Named-capacity execution boundary refinement binds each sent command to its exact grant and launch permission (`Sent.command`), enforces authority exclusivity across concurrent owners (`two_owners`), and preserves charged vectors and immutable paired citations across PostgreSQL evaluation turnover (`Retry.transferred`).
 :::
 
 ## Realization registration from reports

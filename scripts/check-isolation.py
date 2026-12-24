@@ -306,7 +306,6 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-sqlite", "hydra-lib-transport", *sql,
         ),
         "hydra-lib-evaluation-rpc-laws": ("hydra-lib-evaluation-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi"),
-        "hydra-lib-evaluation-sqlite-laws": ("hydra-lib-evaluation-rpc", "hydra-lib-transport"),
         "hydra-lib-store-api": ("hydra-lib-store", "hydra-lib-nix"),
         "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
         "hydra-lib-nix-execution": (

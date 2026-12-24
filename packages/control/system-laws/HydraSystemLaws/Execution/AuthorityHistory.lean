@@ -21,33 +21,40 @@ open Hydra.ConcurrentGrants (Invocation)
 open Hydra.InvocationHistory (Explains completion receipt_invoked)
 open Relation (ReflTransGen)
 
-/-- Along any finite transition sequence starting from a safe authority state,
-the safety invariant holds at the endpoint, every finite set of outstanding
-attempts fits within current capacity limits, and any step transitioning an
-attempt into `active` requires pending phase and full `MayUse` checks
-(current assignment, hold, authorization, eligibility, and usable inputs). -/
+/-- Along any finite transition sequence `s →* u → v →* t` starting from a safe
+authority state, the safety invariant holds at `u`, `v`, and `t`, every finite
+set of outstanding attempts at `t` fits within current capacity limits, and the
+step `startStep : Step p u v` transitioning `a` into `active` requires pending
+phase and full `MayUse` checks (current assignment, hold, authorization,
+eligibility, and usable inputs). -/
 public theorem scoped_history_safe
     {Context Principal Worker Work Resource : Type*}
     (p : Policy Context Principal Worker Work Resource)
-    {s t u v : State Context}
-    (path : ReflTransGen (Step p) s t)
+    {s u v t : State Context}
+    (toStart : ReflTransGen (Step p) s u)
+    (startStep : Step p u v)
+    (fromStart : ReflTransGen (Step p) v t)
     (initial : Safe p s)
     (attempts : Finset Attempt)
     (live : ∀ a ∈ attempts, (t.phase a).outstanding)
-    (startStep : Step p u v) (a : Attempt)
+    (a : Attempt)
     (before : u.phase a ≠ .active) (after : v.phase a = .active) :
-    Safe p t ∧
+    Safe p u ∧ Safe p v ∧ Safe p t ∧
     Capacity.withinCapacity (p.limit t.reservation.context) p.charge attempts ∧
-    (u.phase a = .pending ∧ MayUse p u a) :=
-  ⟨safe_history p path initial,
-   outstanding_capacity p path initial attempts live,
-   start_guarded p startStep a before after⟩
+    (u.phase a = .pending ∧ MayUse p u a) := by
+  have path : ReflTransGen (Step p) s t := (toStart.tail startStep).trans fromStart
+  exact ⟨safe_history p toStart initial,
+    safe_history p (toStart.tail startStep) initial,
+    safe_history p path initial,
+    outstanding_capacity p path initial attempts live,
+    start_guarded p startStep a before after⟩
 
 /-- Releasing a live attempt's hold in a finite authority trace requires a
-prior `confirmQuiescence` transition followed by a `settle` transition from
-`.quiescent`. Combined with closed fenced route drain evidence covering the
-execution boundary by `byCut`, the physical outstanding inventory is empty at
-any later settlement cut `byCut ≤ effect`. -/
+prior `confirmQuiescence` transition followed by a `settle` transition from a
+`.quiescent` state `v` at some cut index `i` in `s :: xs`. When closed fenced
+route drain evidence on the physical execution history is tied to that
+quiescence cut index, the physical outstanding inventory is empty at every
+settlement cut `effect` after the trace ends. -/
 public theorem silent_worker_release_requires_quiet
     {Context Principal Worker Work Resource Route PWork : Type*}
     (p : Policy Context Principal Worker Work Resource)
@@ -56,16 +63,37 @@ public theorem silent_worker_release_requires_quiet
     (last : (s :: xs).getLast? = some t)
     (safe : Safe p s) (a : Attempt)
     (live : (s.phase a).live) (gone : a ∉ t.reservation.held)
-    {h : History Route PWork} {byCut effect : Nat}
-    (evidence : h.Drain byCut) (later : byCut ≤ effect) :
+    {h : History Route PWork} {effect : Nat}
+    (drainAtQuiescence : ∀ i q, (s :: xs)[i]? = some q → q.phase a = .quiescent → h.Drain i)
+    (later : (s :: xs).length - 1 ≤ effect) :
     (∃ pre u us mid v post,
       s :: xs = pre ++ u :: u.advance a .confirmQuiescence :: us ∧
       (u.phase a).live ∧
       u.advance a .confirmQuiescence :: us = mid ++ v :: v.advance a .settle :: post ∧
-      v.phase a = .quiescent) ∧
-    (h.actual effect).outstanding = ∅ :=
-  ⟨release_after_start p steps last safe a live gone,
-   h.quiet evidence effect later⟩
+      v.phase a = .quiescent ∧
+      h.Drain (pre.length + 1 + mid.length)) ∧
+    (h.actual effect).outstanding = ∅ := by
+  obtain ⟨pre, u, us, mid, v, post, hEq, hLive, hMid, hQuiet⟩ :=
+    release_after_start p steps last safe a live gone
+  let idx := pre.length + 1 + mid.length
+  have hFull : s :: xs = (pre ++ u :: mid) ++ v :: v.advance a .settle :: post := by
+    rw [hEq, hMid]
+    simp [List.append_assoc]
+  have hLen : (pre ++ u :: mid).length = idx := by
+    simp [idx]
+    omega
+  have hAt : (s :: xs)[idx]? = some v := by
+    rw [hFull, ← hLen, List.getElem?_append_right (Nat.le_refl _)]
+    simp
+  have hDrain : h.Drain idx := drainAtQuiescence idx v hAt hQuiet
+  have hBound : idx ≤ effect := by
+    have hSz : (s :: xs).length = idx + 2 + post.length := by
+      rw [hFull]
+      simp [idx]
+      omega
+    omega
+  exact ⟨⟨pre, u, us, mid, v, post, hEq, hLive, hMid, hQuiet, hDrain⟩,
+    h.quiet hDrain effect hBound⟩
 
 /-- Across a promoted writer step preserving the protected prefix, combining
 a pre-promotion explained prefix with a post-promotion explained suffix yields

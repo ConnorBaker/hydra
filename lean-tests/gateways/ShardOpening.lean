@@ -6,7 +6,6 @@ import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationSQLite.Journal
 import HydraSqlSQLite.Client
-import HydraSqlSQLiteLaws.Client
 
 open Hydra.Evaluator Std.Async Std.Net
 open Hydra.Evaluator.Journal (Attempt)

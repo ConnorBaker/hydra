@@ -15,7 +15,6 @@ import all HydraSqlApi.Batch
 public import HydraFoundationProof.WP
 import all HydraNotificationsSQLite.BuildDecisions
 public import HydraNotificationsJsonLaws.Recovery
-public import HydraSqlSQLiteLaws.Client
 
 namespace Hydra.Controller.Notifications.SQLite
 

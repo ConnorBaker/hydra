@@ -24,10 +24,12 @@ local notation "Steps" => ReflTransGen GrantRecovery.State.Step
 local notation "GrantCall" => GrantProposal.Call UInt64 UInt64 String
 
 /-- Authenticated route pairing over a single protected grant and decision
-history: every completion exchange preserves the original grant receipt across
-all subsequent steps, commits only when the exact pending dispatch holds,
-reports `.stale` when superseded, and after a committed evidenced success fixes
-the terminal `CompletionSession.Phase.completed` projection so retries return
+history (`eFirst.authority = lookup`, `eNow.authority = before`,
+`decision = (Evidenced.Decision.succeeded bytes).status`): every completion
+exchange preserves the original grant receipt across all subsequent steps,
+commits only when the exact pending dispatch holds, reports `.stale` when
+superseded, and after a committed evidenced success fixes the terminal
+`CompletionSession.Phase.completed` projection so retries return
 `.alreadyCommitted` without mutation. -/
 public theorem route_history_refines
     {Output : Type} {worker : Worker UInt64 UInt64 String Output}
@@ -49,6 +51,9 @@ public theorem route_history_refines
       server.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment decision v = .ok receipt y →
       before.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment decision = (receipt, after))
     {eFirst eNow eLater : CompletionHistory.Ledger} {bytes : ByteArray}
+    (eFirstAuth : eFirst.authority = lookup)
+    (eNowAuth : eNow.authority = before)
+    (decisionEq : decision = (Evidenced.Decision.succeeded bytes).status)
     (ePending : eFirst.authority.pendingDispatch g.handle.key = some g.handle.dispatch)
     (ePrefix : ReflTransGen CompletionHistory.Step eFirst eNow)
     (ePositive : (eNow.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment (.succeeded bytes)).1 = .committed ∨
@@ -65,13 +70,16 @@ public theorem route_history_refines
           some (.recorded (.granted h.dispatch.assignment)) ∧
         t.grant proposal.key proposal.operation proposal.request =
           (.recorded (.granted h.dispatch.assignment), t)) ∧
+    eFirst.authority = lookup ∧ eNow.authority = before ∧
+    decision = (Evidenced.Decision.succeeded bytes).status ∧
     CompletionHistory.completed eLater g.handle.key = some (.completed g.handle (.succeeded bytes)) ∧
     eLater.read g.handle.key = .terminal (.succeeded bytes) ∧
     eLater.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment (.succeeded bytes) =
       (.alreadyCommitted, eLater) := by
   have p := CompletionExchange.paired recovered reflects reachable later uses completed transport effect
   have c := CompletionHistory.confirmed ePending ePrefix ePositive eSuffix
-  exact ⟨⟨p.2.1, p.2.2.1, p.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2⟩, c⟩
+  exact ⟨⟨p.2.1, p.2.2.1, p.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2⟩,
+    eFirstAuth, eNowAuth, decisionEq, c⟩
 
 /-- Eventual completion response after a hidden or answered commit: across any
 subsequent ledger cuts, grant recovery reconstructs the exact original handle,

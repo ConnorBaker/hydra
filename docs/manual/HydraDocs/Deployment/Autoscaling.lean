@@ -458,7 +458,7 @@ Meter the allocation’s unit. Use `nix-daemon.service` only if its cgroup tree 
 {"worker":"hydra-worker-a","unit":"nix-daemon.service","intervalMs":1000}
 ```
 
-Run `nix run .#hydra-phase-collect -- --baseline /etc/hydra/primary.json` on Linux. The Nix app supplies the pinned `systemctl`. An absolute `systemctl` field takes precedence. A caller of the unwrapped executable can supply `HYDRA_TELEMETRY_SYSTEMCTL`. Configure a positive 32-bit millisecond wait. Compute rates over actual elapsed time.
+Run `nix run .#hydra-phase-collect -- --baseline /etc/hydra/primary.json` on Linux. The Nix app supplies `systemctl`. An absolute `systemctl` field takes precedence. A caller of the unwrapped executable can supply `HYDRA_TELEMETRY_SYSTEMCTL`. Configure a positive 32-bit millisecond wait. Compute rates over actual elapsed time.
 
 For one-shot {ref "recording-forecast-deployment"}[placement forecasts], append `--allow-memory-only` after the configuration path. If either CPU counter is missing, the collector requires a final charged-memory reading. CPU remains unknown. A measured decrease still fails. Omit the flag for pressure samples. The listener and relay require measured CPU.
 
@@ -617,7 +617,7 @@ In the [AWS examples repository](https://github.com/ConnorBaker/hydra-examples),
   * Stop unfenced writers and retries before migration. The opt-in {bpref "warm-pool-turns"}[Deployment fence] requires each writer to read the pinned Deployment before checking its ledger epoch and to patch conditionally on UID and version. The successor changes the version on each target. An old request can still commit on an untouched target. Complete {bpref "warm-pool-controller"}[roster installation] before releasing writers.
 * *EC2 host counts.* Outside Kubernetes, [SetDesiredCapacity](https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_SetDesiredCapacity.html) accepts a count without an expected version and can trigger termination. A delayed call can undo a successor’s change even after the {bpref "warm-pool-turns"}[actuator] refuses new reservations from the old owner. Serialize requests by holder term and exact {bpref "host-capacity-intent"}[pool history, revision and target]. Retain the first receipt and reconcile or fence outstanding calls before takeover.
 
-The fixed host supports readback after a lost {bpref "managed-warm-worker-service"}[term transfer] reply. Automatic coordinator election remains open. Require each receiver to confirm the successor before advertising ownership.
+The fixed host supports readback after a lost {bpref "managed-warm-worker-service"}[term transfer] reply. PostgreSQL host-group and warm-pool scaler election is implemented via `WarmPool.Postgres.Managed.Election` ({ref "postgres-host-group-operator"}[`postgres-host-group-operator`]), while external cloud ASG term-transfer automation remains separate. Require each receiver to confirm the successor before advertising ownership.
 
 ## When can a host run work?
 

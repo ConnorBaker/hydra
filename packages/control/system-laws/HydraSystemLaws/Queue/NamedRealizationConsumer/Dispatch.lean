@@ -469,13 +469,13 @@ public theorem Issued.eligibility_correspondence
   have disp := won.dispatch path opened current v
   exact ⟨⟨recovered.1, recovered.2 sample path⟩, disp, v.attempt disp, won.hidden path current outcome⟩
 
-/-- Joint dispatch and eventual service refinement: combines an atomic
-authoritative comparison (`Issued row before after`, whose pending dispatch and
-grant receipt survive across retries before and after first send), the
-authenticated receiver effect check (`Ready.Dispatched` and `Ready.Attempt`),
-irrevocable hidden-commit handling (`Issued.hidden`), and eventual confirmed
-service (`HeldService.realization`) under explicit authority availability,
-worker readiness, and fair retry assumptions. -/
+/-- Joint dispatch and eventual service refinement on a single ledger
+history: combines an atomic authoritative comparison (`Issued row before after`,
+with `history 0 = after` and `∃ k, sample = history k`), the authenticated
+receiver effect check (`Ready.Dispatched` and `Ready.Attempt`), irrevocable
+hidden-commit handling (`Issued.hidden`), and eventual confirmed service
+(`HeldService.realization`) on that same `history` under explicit authority
+availability, worker readiness, and fair retry assumptions. -/
 public theorem joint_transaction_and_eventual_dispatch
     {S L : Type} {K : Type} [LinearOrder K]
     {ts : Cslib.LTS S L} {states : Cslib.ωSequence S} {labels : Cslib.ωSequence L}
@@ -484,7 +484,6 @@ public theorem joint_transaction_and_eventual_dispatch
     {clients : Std.HashMap UInt64 ScopedTransport}
     {row : RecordedGrant} {before after sample : State}
     (won : Issued row before after)
-    (path : Path after sample)
     (opened : scan.config.clients connect = .ok clients)
     (current : sample.pendingDispatch row.call.key = some (handle row).dispatch)
     (v : Ready scan clients row sample)
@@ -493,9 +492,9 @@ public theorem joint_transaction_and_eventual_dispatch
     (fair : w.Fair (HeldService.realizationHit scan row) ts states labels)
     (history : Nat → State)
     (initial : Path GrantRecovery.State.empty (history 0))
+    (history_after : history 0 = after)
+    (sample_at : ∃ k, sample = history k)
     (order : ∀ j, Path (history j) (history (j + 1)))
-    (stored : (history 0).records (row.call.key, row.call.operation) =
-      some ⟨row.call.request, .granted row.assignment⟩)
     (faithful : ∀ i, ∀ g ∈ scan.rows i, (history i).records (g.call.key, g.call.operation) =
       some ⟨g.call.request, .granted g.assignment⟩)
     (window : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
@@ -531,6 +530,17 @@ public theorem joint_transaction_and_eventual_dispatch
           last.authority row.call.key = .terminal row.assignment .succeeded ∧
           last.grant row.call.key row.call.operation row.call.request =
             (.recorded (.granted row.assignment), last) := by
+  have stored : (history 0).records (row.call.key, row.call.operation) =
+      some ⟨row.call.request, .granted row.assignment⟩ :=
+    history_after ▸ (won.recover.2 after .refl).1
+  have path : Path after sample := by
+    obtain ⟨k, rfl⟩ := sample_at
+    rw [← history_after]
+    have step : ∀ m, Path (history 0) (history m) := fun m => by
+      induction m with
+      | zero => exact .refl
+      | succ m ih => exact ih.trans (order m)
+    exact step k
   refine ⟨⟨won.recover.1, won.recover.2 sample path⟩, won.dispatch path opened current v,
     v.attempt (won.dispatch path opened current v), won.hidden path current outcome, ?_⟩
   exact HeldService.realization run fair opened history initial order stored faithful

@@ -1,15 +1,13 @@
 module
 
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
-public import HydraCompletionPostgresLaws.Promotion
-public import HydraWorkerLaws.TerminationEvidence
 
 /-!
 # PostgreSQL worker launch refinement
 
-Compose PostgreSQL decision/grant/claim/replay/settlement proofs, managed
-realization consumer start and settlement traces, standby promotion read
-coverage, held-page prefix consistency, and typed termination evidence laws.
+Compose PostgreSQL decision/grant/claim/replay/settlement proofs over one
+shared pinned pool and world trace, and managed realization consumer start
+followed by settlement on the same job and world state.
 -/
 
 namespace Hydra.Execution.PostgresWorkerLaunch
@@ -18,64 +16,69 @@ open Hydra.Agent
 open Hydra.Agent.Recovery (ExecutionIdentity ManagedJournal)
 open Hydra.Completion
 open Hydra.Completion.ResourceReservedPostgres
-open Hydra.Completion.Postgres.Promotion (ReadCut Plan)
-open Hydra.Completion.Promotion (Position)
 open Hydra.Controller.NamedRealizationConsumer.Postgres
 open Hydra.WP (World)
 
-/-- A consistent PostgreSQL decision read with a granted receipt ties to
-either the current call (charged) or an older comparison; a fresh launch
-claim requires the exact `"acquired"` SQL reply, a completion replay requires
-`"already-committed"`, and a positive release requires the single-row
-guarded settlement reply. -/
+/-- Over one pinned PostgreSQL pool (`Launch.attachWith limits pin tx`), one
+decision `call`, one dispatch `d := ⟨call.operation, call.request.claimant, a,
+call.request.descriptor⟩`, and one threaded world sequence
+`s0 → t0 → t1 → t2 → t3`:
+1. a consistent decision read with a granted receipt ties to either the
+   current call (charged) or an older comparison,
+2. a fresh launch claim requires the exact `"acquired"` SQL reply,
+3. a completion replay requires `"already-committed"`, and
+4. a positive release requires the single-row guarded settlement reply. -/
 public theorem grant_claim_replay_settlement
     {tx : Hydra.Sql.Postgres.Transaction} {pin : LedgerLineage}
     {poolName : String} {limits : Array ResourceReservation.Limit}
     {call : Decision.Call} {mode : Mode} {view : Decision.View}
-    {a : Nat} {s0 t0 : World}
+    {a : Nat} {s0 t0 t1 t2 t3 : World}
+    {j : ManagedJournal UInt64 UInt64 String}
+    {id : ExecutionIdentity} {value : ByteArray}
     (readOk : Decision.read tx pin poolName limits call mode s0 = .ok view t0)
     (receipt : view.receipt = some (.recorded (.granted a)))
-    {pool : Launch.Pool} {j : ManagedJournal UInt64 UInt64 String}
-    {key : Key} {d : GrantRecovery.Dispatch UInt64 UInt64 String}
-    {id : ExecutionIdentity} {s1 t1 s2 t2 s3 t3 : World}
-    {claimant : UInt64} {assignment : Authorized.Assignment} {value : ByteArray}
-    (exposed : pool.journal.managed = some j)
-    (claimOk : j.claim key d id s1 = .ok .acquired t1)
-    (replayOk : pool.store.resolve key claimant assignment (.succeeded value) s2 =
-      .ok .alreadyCommitted t2)
-    (releaseOk : pool.store.release key assignment s3 = .ok true t3) :
+    (exposed : (Launch.attachWith limits pin tx).journal.managed = some j)
+    (claimOk : j.claim call.key
+      ⟨call.operation, call.request.claimant, a, call.request.descriptor⟩ id t0 = .ok .acquired t1)
+    (replayOk : (Launch.attachWith limits pin tx).store.resolve
+      call.key call.request.claimant a (.succeeded value) t1 = .ok .alreadyCommitted t2)
+    (releaseOk : (Launch.attachWith limits pin tx).store.release
+      call.key a t2 = .ok true t3) :
+    let pool := Launch.attachWith limits pin tx
+    let d : GrantRecovery.Dispatch UInt64 UInt64 String :=
+      ⟨call.operation, call.request.claimant, a, call.request.descriptor⟩
     (∃ g, view.winner = some g ∧ view.entry.assignment = some g.row.assignment ∧
       ((g.row.call = call ∧ a = g.row.assignment ∧ view.charged = some g.held) ∨
        (g.row.call.operation ≠ call.operation ∧ a < g.row.assignment ∧ view.charged.isSome))) ∧
-    Launch.ClaimReply pool key d id s1 t1 ∧
-    Launch.ReplayReply pool key claimant assignment value s2 t2 ∧
-    Launch.SettlementReply pool key assignment s3 t3 :=
+    Launch.ClaimReply pool call.key d id t0 t1 ∧
+    Launch.ReplayReply pool call.key call.request.claimant a value t1 t2 ∧
+    Launch.SettlementReply pool call.key a t2 t3 :=
   ⟨Decision.granted (Decision.read_consistent readOk) receipt,
    Launch.acquired exposed claimOk,
    Launch.replay replayOk,
    Launch.released releaseOk⟩
 
-/-- A positive PostgreSQL managed-consumer `Start` reply requires a fresh
-`recheck` immediately prior to the scoped transport send, and a positive
-`settle` requires destination closure, receipt/quiescence/release, guarded
-source resolution, terminal readback, source release, and an uncharged
+/-- Along one threaded execution `a0 → b0 → b1` on a single PostgreSQL
+managed-consumer job `j`, a positive `Start` reply requires a fresh `recheck`
+immediately prior to the scoped transport send, and subsequent `settle`
+starting from `b0` requires destination closure, receipt/quiescence/release,
+guarded source resolution, terminal readback, source release, and an uncharged
 terminal final observation. -/
 public theorem managed_start_and_settlement
     {j : Execution.Job}
     {grant : Hydra.Controller.WorkerDispatch.Grant}
     {tr : Hydra.Controller.WorkerDispatch.ScopedTransport}
-    {reply : Control.Reply} {a0 b0 : World}
+    {reply : Control.Reply} {a0 b0 b1 : World}
     {policy : Execution.Policy}
     {result : Execution.Closed}
-    {a1 b1 : World}
     (started : Execution.Started j grant tr reply a0 b0)
-    (settled : Execution.settle j policy a1 = .ok result b1) :
+    (settled : Execution.settle j policy b0 = .ok result b1) :
     (∃ u, Hydra.Controller.NamedRealizationConsumer.Postgres.recheck
         j.source j.writer j.config j.target j.pool j.call j.item grant a0 = .ok () u ∧
       (tr.send j.target.token grant.handle .start).toIO u = .ok (.ok reply) b0) ∧
     ∃ u before v, ∃ store : ResourceReservation.Store,
     ∃ w answer x terminal y released z after,
-      Execution.closed j policy a1 = .ok result u ∧
+      Execution.closed j policy b0 = .ok result u ∧
       Execution.original j u = .ok before v ∧
       Execution.Opened j store v w ∧
       store.authority.resolve j.call.key j.target.claimant 0 .succeeded w = .ok answer x ∧
@@ -86,34 +89,5 @@ public theorem managed_start_and_settlement
       Execution.original j z = .ok after b1 ∧
       after.entry = .terminal 0 .succeeded ∧ after.charged = some false :=
   ⟨Execution.started started, Execution.settled settled⟩
-
-/-- Automatic replacement termination evidence is uniquely determined by its
-rendered wire representation, binds the exact expected `WorkerInstance`, and
-rejects empty, timeout, health-check, readiness, liveness, and unreachable
-tokens before mutating PostgreSQL launch state. -/
-public theorem termination_evidence_guards_replacement
-    {expected : WorkerInstance} {raw : String} {ev : TerminationEvidence}
-    (parsed : TerminationEvidence.parseFor expected raw = .ok ev)
-    {a b : TerminationEvidence} (same : a.render = b.render) :
-    ev.boundActor = expected ∧ a = b ∧
-    ((∃ err, TerminationEvidence.parse "" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "timeout" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "timeout:worker-1" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "healthcheck:worker-1" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "health-check:worker-1" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "unreachable:worker-1" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "probe-failed:worker-1" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "heartbeat-timeout:worker-1" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "liveness:worker-1" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "readiness:worker-1" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "host-terminated:aws:i-1:worker-1:timeout" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "host-terminated:aws:i-1:worker-1:healthcheck" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "host-terminated:aws:i-1:worker-1:unreachable" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "host-terminated:aws:i-1:worker-1:TIMEOUT" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "host-terminated:timeout:i-1:worker-1:sigkill" = .error err) ∧
-     (∃ err, TerminationEvidence.parse "host-terminated:aws:unreachable:worker-1:sigkill" = .error err)) :=
-  ⟨TerminationEvidence.parseFor_boundActor parsed,
-   TerminationEvidence.render_injective same,
-   TerminationEvidence.parse_rejects_nonTermination⟩
 
 end Hydra.Execution.PostgresWorkerLaunch

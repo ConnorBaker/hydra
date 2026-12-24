@@ -62,36 +62,36 @@ public theorem start_paired_trace
   ⟨obs.1, obs.2, srv⟩
 
 /-- A positive controller `retire` yields the ordered `Bind`, `Revoke`,
-`ConfirmQuiescence`, and `Settle` sequence; pairing the `Settle` exchange
-attributes settlement to `l.worker.settle`, and confirming quiescence from a
-pending cache entry forces a managed `RetirementRoute` and `QuietRead`. -/
+`ConfirmQuiescence`, and `Settle` sequence; confirming quiescence from a
+pending cache entry into the `Settle` exchange entry state `u0` forces a
+managed `RetirementRoute` and `QuietRead`, and pairing the `Settle` exchange
+attributes settlement to `l.worker.settle`. -/
 public theorem retirement_paired_trace
     {client : Client} {grant : Grant} {result : Settlement} {s t : World}
     {l : Listener} {server : _root_.Grpc.Server} {call : Call}
-    {scope : String} {a b u0 t0 v0 t1 : World}
+    {scope : String} {a b u0 t0 v0 vRead : World}
     (retired : client.retire grant s = .ok (.ok (.settlement result)) t)
+    (confirmOk : l.worker.confirmQuiescence grant.handle v0 = .ok (some .quiescent) u0)
+    (pending : l.worker.PendingConfirmation grant.handle v0 vRead)
     (pair : Paired server call ⟨grant.handle, .settle⟩ scope a b u0 t0)
     (installed : l.Installed server) (active : scope.isEmpty = false)
     (received : (ScopedTransport.viaGrpc call).send scope grant.handle .settle a =
-      .mk (.ok (.settlement result)) b)
-    (confirmOk : l.worker.confirmQuiescence grant.handle v0 = .ok (some .quiescent) t1)
-    {vRead : World}
-    (pending : l.worker.PendingConfirmation grant.handle v0 vRead) :
+      .mk (.ok (.settlement result)) b) :
     (∃ u, GrpcHistory.BeforeSettlement client grant.handle s u ∧
       Sent client grant.handle .settle (.settlement result) u t) ∧
-    (∃ u1, Permitted l ⟨grant.handle, .settle⟩ scope u0 u1 ∧
-      l.worker.settle grant.handle u1 = .ok result t0) ∧
-    ∃ launches journal boundary,
+    (∃ launches journal boundary,
       l.worker.RetirementRoute launches journal boundary ∧
-      QuietRead grant.handle launches journal boundary vRead :=
+      QuietRead grant.handle launches journal boundary vRead) ∧
+    ∃ u1, Permitted l ⟨grant.handle, .settle⟩ scope u0 u1 ∧
+      l.worker.settle grant.handle u1 = .ok result t0 :=
   ⟨GrpcHistory.retire_sent retired,
-   pair.settle installed active received,
-   confirm_pending_quiescent confirmOk pending⟩
+   confirm_pending_quiescent confirmOk pending,
+   pair.settle installed active received⟩
 
 /-- Supervised quiescence confirmation traces either to a quiescent cache read
-or to matching `Executor.Evidence` on the exact binding and fence; whenever
-the supervised fence and join receipt match, the fenced physical history
-remains empty at every later settlement cut. -/
+or to matching `Executor.Evidence` on the exact binding `⟨executor.managed.identity h, h⟩`
+and fence; whenever that supervised fence and join receipt match, the fenced
+physical history remains empty at every later settlement cut. -/
 public theorem supervised_quiescence_covers_effect
     {Output Decision Physical : Type}
     {executor : Executor UInt64 UInt64 String Output}
@@ -102,15 +102,14 @@ public theorem supervised_quiescence_covers_effect
     (identity : boundary.identity h = executor.managed.identity h)
     (supervised : boundary.quiesce = executor.managed.quiesce)
     (confirmed : worker.confirmQuiescence h s = .ok (some .quiescent) t)
-    {expected : Binding UInt64 UInt64 String}
     {closed : Fence UInt64 UInt64 String} {joined : Join UInt64 UInt64 String}
     {receipt : Recovery.Quiescence}
-    (accepted : check expected closed joined = some receipt)
+    (accepted : check ⟨executor.managed.identity h, h⟩ closed joined = some receipt)
     (history : Nat → Hydra.WorkerRecovery.Inventory Physical)
     {observedAt effect : Nat}
-    (fenced : closed.binding = expected →
+    (fenced : closed.binding = ⟨executor.managed.identity h, h⟩ →
       Hydra.WorkerRecovery.RoutedQuiescence.NoNewOutstanding history Set.univ observedAt)
-    (drained : joined.binding = expected → joined.fence = closed.reference →
+    (drained : joined.binding = ⟨executor.managed.identity h, h⟩ → joined.fence = closed.reference →
       (history observedAt).outstanding = ∅)
     (later : observedAt ≤ effect) :
     (∃ v phase, worker.ConfirmationRead h s v phase ∧

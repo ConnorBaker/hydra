@@ -111,7 +111,7 @@ private theorem preserves {before after : Acknowledgements} (history : Relation.
 /-- Once acknowledgement admission is closed for a request, no subsequent
 transition can authorize a new reply, advance the watermark, or accept a
 different close request; exact retries return the original cut unchanged. -/
-private theorem closed_fences_replies {before next later : Acknowledgements}
+public theorem closed_fences_replies {before next later : Acknowledgements}
     {req : Request} {cut : Cut}
     (closed : before.close req = (some cut, next))
     (history : Relation.ReflTransGen Step next later) :
@@ -206,18 +206,14 @@ public inductive Step : Supervisor → Supervisor → Prop where
 
 /-- A confirmed exclusion holds permanently across all supervisor transitions:
 neither launch nor commit can execute from any reachable successor, and exact
-re-confirmation succeeds. Conversely, a held but unstopped writer (e.g. a
-paused postmaster with live backends) cannot confirm exclusion and still
-permits already-admitted cached commits, while blocking fresh launches. -/
+re-confirmation succeeds. -/
 public theorem confirm_excludes_commits {s : Supervisor} {req : Request}
     (excluded : s.confirm req = some ⟨req⟩) :
-    (∀ later, Relation.ReflTransGen Step s later →
+    ∀ later, Relation.ReflTransGen Step s later →
       later.heldBy = some req ∧ later.stopped = true ∧
       later.confirm req = some ⟨req⟩ ∧
       (∀ t, ¬ Step later t ∨ t = later) ∧
-      (∀ {t}, Step later t → t.heldBy = some req ∧ t.stopped = true)) ∧
-    (∀ paused : Supervisor, paused.heldBy = some req → paused.stopped = false →
-      paused.confirm req = none ∧ Step paused paused ∧ ∀ t : Supervisor, Step paused t → t.heldBy = some req) := by
+      (∀ {t}, Step later t → t.heldBy = some req ∧ t.stopped = true) := by
   have ⟨hw, hh, hs⟩ : s.writer = req.expected ∧ s.heldBy = some req ∧ s.stopped = true := by
     unfold confirm at excluded; split at excluded
     · assumption
@@ -234,23 +230,31 @@ public theorem confirm_excludes_commits {s : Supervisor} {req : Request}
       | stop => exact ⟨tw, th, rfl⟩
       | launch free => simp [th] at free
       | commit live => simp [ts] at live
-  refine ⟨fun later steps => ?_, fun paused hp hs => ?_⟩
-  · obtain ⟨lw, lh, ls⟩ := stay steps
-    refine ⟨lh, ls, by simp [confirm, lw, lh, ls], fun t => ?_, fun step => (stay (steps.tail step)).2⟩
-    by_cases h : Step later t
-    · right
-      cases h with
-      | hold _ _ free => simp [lh] at free
-      | stop => cases later; simp only at ls; subst ls; rfl
-      | launch free => simp [lh] at free
-      | commit live => simp [ls] at live
-    · left; exact h
-  · refine ⟨by simp [confirm, hs], .commit hs, fun t step => ?_⟩
-    cases step with
-    | hold _ _ free => simp [hp] at free
-    | stop => exact hp
-    | launch free => simp [hp] at free
-    | commit _ => exact hp
+  intro later steps
+  obtain ⟨lw, lh, ls⟩ := stay steps
+  refine ⟨lh, ls, by simp [confirm, lw, lh, ls], fun t => ?_, fun step => (stay (steps.tail step)).2⟩
+  by_cases h : Step later t
+  · right
+    cases h with
+    | hold _ _ free => simp [lh] at free
+    | stop => cases later; simp only at ls; subst ls; rfl
+    | launch free => simp [lh] at free
+    | commit live => simp [ls] at live
+  · left; exact h
+
+/-- A held but unstopped writer (e.g. a paused postmaster with live backends)
+cannot confirm exclusion and still permits already-admitted cached commits,
+while every transition preserves the restart hold. -/
+public theorem paused_cannot_confirm {paused : Supervisor} {req : Request}
+    (held : paused.heldBy = some req) (live : paused.stopped = false) :
+    paused.confirm req = none ∧ Step paused paused ∧
+      ∀ t : Supervisor, Step paused t → t.heldBy = some req := by
+  refine ⟨by simp [confirm, live], .commit live, fun t step => ?_⟩
+  cases step with
+  | hold _ _ free => simp [held] at free
+  | stop => exact held
+  | launch free => simp [held] at free
+  | commit _ => exact held
 
 end Supervisor
 
@@ -303,7 +307,7 @@ public theorem provider_promotion_refines {request : Request} {cut : Cut}
       let ⟨_, wm, auth, _⟩ := Acknowledgements.closed_fences_replies closedAck steps
       ⟨wm, auth⟩,
     fun supLater steps =>
-      let ⟨lh, ls, _⟩ := (Supervisor.confirm_excludes_commits supExcluded).1 supLater steps
+      let ⟨lh, ls, _⟩ := Supervisor.confirm_excludes_commits supExcluded supLater steps
       ⟨lh, ls⟩⟩
 
 /-- Independent authority capabilities used in the order required by the

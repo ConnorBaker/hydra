@@ -1,9 +1,0 @@
-defaultTargets = ["HydraAdmissionSQLiteLaws"]
-name = "hydra-lib-admission-sqlite-laws"
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-globs = [ "HydraAdmissionSQLiteLaws.+" ]
-name = "HydraAdmissionSQLiteLaws"

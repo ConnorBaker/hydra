@@ -960,13 +960,11 @@ Deployment must match the projection to the {bpref "validated-placement-candidat
 
 Contended marker comparisons, reopened interrupted rounds, surviving coordinators after host loss, pending retries after slot release, and expired-without-start work each impose explicit causal-attribution, cut-fencing, and quiescence requirements on maximal executions.
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "maximal-first-fit-dispatch, fresh-admission-after-error, sqlite-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility, snapshot-placement-validation, managed-warm-selection-recovery") (lean := "Hydra.Controller.HeldService.Progress.class_resolution_or_fulfillment, Hydra.Controller.HeldService.Progress.surviving_coordinator_and_first_fit, Hydra.Controller.HeldService.Progress.held_service_evaluation_and_realization")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "maximal-first-fit-dispatch, fresh-admission-after-error, sqlite-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility, snapshot-placement-validation, managed-warm-selection-recovery") (lean := "Hydra.Controller.HeldService.Progress.class_resolution_or_fulfillment, Hydra.Controller.HeldService.Admission.first_fit, Hydra.Controller.HeldService.Comparison.Serial.covered")
 On maximal executions under the stated eligibility, capacity, retry, and fairness assumptions:
 
-* Every promised work class reaches either policy resolution (such as expiry) or fulfillment (`class_resolution_or_fulfillment`).
-* After coordinator loss, surviving coordinators account for outstanding cursor advances, visit eligible rows, and achieve first-fit selection and retry settlement (`surviving_coordinator_and_first_fit`).
-* Held evaluation and realization services submit local Start calls from jointly serviced visits to protected winning grants (`held_service_evaluation_and_realization`).
-* Concurrent fragments admit a common order preserving their bundles (`concurrent_fragment_order_preserves_bundles`).
+* Every promised work class reaches either policy resolution (such as expiry) or fulfillment for the same request key (`class_resolution_or_fulfillment`).
+* First-fit admission selects eligible pending demand under recurring capacity (`first_fit`), while surviving serial coordinators cover outstanding cursor advances (`Serial.covered`).
 :::
 
 # Administration and accounting

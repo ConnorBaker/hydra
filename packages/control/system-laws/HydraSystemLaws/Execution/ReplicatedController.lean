@@ -168,11 +168,12 @@ public theorem safety_refinement {Scope Value : Type*}
 
 /-- Progress under database failover and fair service: a verified failover
 transfer preserves the real-time completion history and fences the replaced
-writer, while any substituted backend matching an abstract specification with
-decreasing rank at recurring service opportunities delivers a response on
-every infinite admissible execution. -/
+writer, yielding a promoted post-failover state `after`. Any infinite
+execution of a substituted controller matching `spec` that starts at
+`states 0 = after` with decreasing rank at recurring service opportunities
+refines `spec` and delivers a response. -/
 public theorem progress_under_failover
-    {Impl Spec Label : Type*}
+    {Spec Label : Type*}
     {before : Hydra.AuthorityHandoff.State Hydra.Persistence.Call}
     {x : Hydra.Persistence.Failover.Transfer}
     {p : Hydra.Completion.Promotion.VerifiedPromotion}
@@ -189,32 +190,38 @@ public theorem progress_under_failover
     (draining : before.admission = .draining)
     (epochAtClose : old.route.epoch = before.authority.writer.epoch)
     (complete : before.authority.writer.observation = Hydra.Persistence.Failover.Transaction.calls x.earlier)
-    {impl : Cslib.LTS Impl (Option Label)} {spec : Cslib.LTS Spec (Option Label)}
-    {rel : Impl → Spec → Prop}
+    {impl : Cslib.LTS (Hydra.AuthorityHandoff.State Hydra.Persistence.Call) (Option Label)}
+    {spec : Cslib.LTS Spec (Option Label)}
+    {rel : Hydra.AuthorityHandoff.State Hydra.Persistence.Call → Spec → Prop}
     {pending : Spec → Prop} {rank : Spec → Nat}
-    {opportunity : Impl → Option Label → Impl → Prop} {answer : Label → Prop}
-    {states : Cslib.ωSequence Impl} {labels : Cslib.ωSequence (Option Label)}
+    {opportunity : Hydra.AuthorityHandoff.State Hydra.Persistence.Call → Option Label →
+      Hydra.AuthorityHandoff.State Hydra.Persistence.Call → Prop}
+    {answer : Label → Prop}
     {startS : Spec}
     (matchSim : Hydra.BackendSubstitution.Refinement.Match impl spec rel)
     (progress : Hydra.BackendSubstitution.Refinement.Response impl spec rel pending rank opportunity answer)
-    (related : rel (states 0) startS)
-    (waiting : pending startS)
-    (exec : impl.OmegaExecution states labels)
-    (fair : (∀ i, ¬ ∃ a, labels i = some a ∧ answer a) →
-      ∀ n, ∃ i ≥ n, opportunity (states i) (labels i) (states (i + 1))) :
+    (waiting : pending startS) :
     Hydra.Persistence.Retains (calls ++ more) ∧
-    (∃ after : Hydra.AuthorityHandoff.State Hydra.Persistence.Call,
+    ∃ after : Hydra.AuthorityHandoff.State Hydra.Persistence.Call,
       Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step before after ∧
       after.route = some fresh.route.epoch ∧
-      ∀ future, Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step after future →
+      (∀ future, Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step after future →
         ¬ future.CanUse old.route.epoch) ∧
-    (∃ t : Cslib.ωSequence Spec, t 0 = startS ∧ spec.OmegaExecution t labels ∧
-      (∀ i, rel (states i) (t i))) ∧
-    (∃ i a, labels i = some a ∧ answer a) := by
+      ∀ (states : Cslib.ωSequence (Hydra.AuthorityHandoff.State Hydra.Persistence.Call))
+        (labels : Cslib.ωSequence (Option Label)),
+        states 0 = after →
+        rel after startS →
+        impl.OmegaExecution states labels →
+        ((∀ i, ¬ ∃ a, labels i = some a ∧ answer a) →
+          ∀ n, ∃ i ≥ n, opportunity (states i) (labels i) (states (i + 1))) →
+        (∃ t : Cslib.ωSequence Spec, t 0 = startS ∧ spec.OmegaExecution t labels ∧
+          (∀ i, rel (states i) (t i))) ∧
+        (∃ i a, labels i = some a ∧ answer a) := by
   obtain ⟨_, _, _, retains, after, steps, route, _, fenced⟩ :=
     Hydra.Persistence.Failover.Transfer.history ok first last distinct started later draining epochAtClose complete
-  exact ⟨retains, ⟨after, steps, route, fun f cont => (fenced f cont).1⟩,
-    matchSim.omega related exec,
-    matchSim.recurring progress related waiting exec fair⟩
+  refine ⟨retains, after, steps, route, fun f cont => (fenced f cont).1,
+    fun states labels h0 hrel exec fair => ?_⟩
+  have related : rel (states 0) startS := h0.symm ▸ hrel
+  exact ⟨matchSim.omega related exec, matchSim.recurring progress related waiting exec fair⟩
 
 end Hydra.Controller.Replicated
