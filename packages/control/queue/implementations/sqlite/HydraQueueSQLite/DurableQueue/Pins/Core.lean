@@ -5,6 +5,7 @@ public import HydraWorkerRecovery.ReservationIdentity
 public import HydraWorker.ReservationScope.Core
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSql.Codec
+import HydraFoundation.Config
 import HydraSqlApi.Reply
 import HydraSqlSQLite.Client
 import HydraWorkerRecoverySQLite.ReservationScope
@@ -28,7 +29,7 @@ private def readJsonFile [Lean.FromJson α] (file : System.FilePath) : IO α := 
   IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file) >>= Lean.fromJson?)
 
 private def checkAbsPaths (paths : Array System.FilePath) (message : String) : IO Unit :=
-  ensure (paths.all fun p => p.isAbsolute && !p.toString.contains '\x00') message
+  ensure (paths.all fun p => Hydra.Config.isSafeAbsolutePath p) message
 
 namespace Pins
 

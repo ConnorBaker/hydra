@@ -1,6 +1,7 @@
 module
 
 public import HydraDirectoryApi.ExecutorDirectory.Observation
+public import HydraFoundationAlgebras.FencedCell
 public import HydraWorkerRecovery.ReservationIdentity
 public import HydraWorkerRecovery.WorkerInstance
 public import Std.Data.HashMap.Lemmas
@@ -12,6 +13,7 @@ capacity, launch permission, settlement evidence or authentication. -/
 namespace Hydra.Controller.ExecutorDirectory
 
 open Hydra.Agent (WorkerInstance)
+open Hydra.Semantics.FencedCell (VersionedCell)
 
 /-- Pin each directory to one reservation history and worker activation. -/
 public abbrev Identity := Hydra.Agent.ReservationIdentity
@@ -82,19 +84,21 @@ public def Snapshot.lookup (s : Snapshot Route) (role : Role) : Option (Entry Ro
   | .drain => prior.map fun e => some { e with draining := true }
   | .withdraw => prior.map fun _ => none
 
-/-- Compare and change a single role. No entry means no drain or withdrawal. -/
+/-- Compare and change a single role via `FencedCell.VersionedCell.cas`.
+No entry means no drain or withdrawal. -/
 public def Snapshot.apply (s : Snapshot Route) (role : Role) (expected : Nat)
     (change : Change Route) : Option (Snapshot Route) := do
-  guard (s.revision role = expected)
   let next ← change.next (s.lookup role)
-  return ⟨s.identity, s.entries.insert role (expected + 1, next)⟩
+  let current : VersionedCell (Option (Entry Route)) := ⟨s.revision role, s.lookup role⟩
+  let updated ← current.cas expected next
+  return ⟨s.identity, s.entries.insert role (updated.revision, updated.value)⟩
 
 /-- A withdrawal also consumes its revision, preventing an old proposal
 from matching on absence when a role leaves and rejoins. -/
 public theorem Snapshot.apply_stale (s : Snapshot Route) (role : Role) (expected : Nat)
     (change : Change Route) (stale : s.revision role ≠ expected) :
     s.apply role expected change = none := by
-  simp [apply, guard, stale]
+  simp [apply, VersionedCell.cas, stale]
 
 variable {s t : Snapshot Route} {role : Role} {expected : Nat} {change : Change Route}
 
@@ -102,7 +106,7 @@ private theorem applied (step : s.apply role expected change = some t) :
     s.revision role = expected ∧ ∃ next, change.next (s.lookup role) = some next ∧
       t = ⟨s.identity, s.entries.insert role (expected + 1, next)⟩ := by
   by_cases h : s.revision role = expected
-  · cases v : change.next (s.lookup role) <;> simp [Snapshot.apply, guard, h, v] at step ⊢
+  · cases v : change.next (s.lookup role) <;> simp [Snapshot.apply, VersionedCell.cas, h, v] at step ⊢
     exact step.symm
   · rw [s.apply_stale role expected change h] at step
     contradiction
@@ -114,7 +118,7 @@ public theorem Snapshot.apply_some_iff (s : Snapshot Route) (role : Role) (expec
       s.revision role = expected ∧
         (match change with | .register .. => True | _ => (s.lookup role).isSome = true) := by
   by_cases h : s.revision role = expected
-  · cases change <;> cases v : s.lookup role <;> simp [apply, guard, h, Change.next, v]
+  · cases change <;> cases v : s.lookup role <;> simp [apply, VersionedCell.cas, h, Change.next, v]
   · simp [s.apply_stale role expected change h, h]
 
 /-- Every successful comparison consumes exactly one revision. -/

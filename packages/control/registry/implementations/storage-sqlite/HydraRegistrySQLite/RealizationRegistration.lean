@@ -119,15 +119,21 @@ public def decodeSelections (rows : String) : IO (Array (SelectedIntent × Hydra
 public def selectionRows : String :=
   selectionColumns ++ " FROM hydra_realization_intents"
 
+private def dialect : RealizationSqlDialect where
+  table := "hydra_realization_intents"
+  selectionRows := selectionRows
+  attemptCol := "attempt_number"
+  decodeRequest := decodeRequest
+  requestExpr := fun request => toString (encodeRequest request)
+  numExpr := fun n => s!"'{n}'"
+
 private def readRows (executable database : System.FilePath) (suffix : String) :
     IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
   decodeSelections (← query executable database (selectionRows ++ suffix))
 
 /-- Read the upper bound using the caller's SQLite snapshot checks. -/
-public def lastRequestUsing (execute : String → IO String) : IO (Option UInt64) := do
-  Hydra.Sql.parseOptionalLine
-    (← execute "SELECT request_id FROM hydra_realization_intents ORDER BY request_id DESC LIMIT 1;")
-    decodeRequest
+public def lastRequestUsing (execute : String → IO String) : IO (Option UInt64) :=
+  dialect.lastRequestUsing execute
 
 /-- The last committed key at this snapshot, without loading the intent's evidence. -/
 public def lastRequest (executable database : System.FilePath) : IO (Option UInt64) :=
@@ -135,9 +141,8 @@ public def lastRequest (executable database : System.FilePath) : IO (Option UInt
 
 /-- Read an indexed page using the caller's SQLite snapshot checks. -/
 public def pageUsing (execute : String → IO String) (after : Option UInt64) (limit : Nat) :
-    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
-  let suffix := after.elim "" fun request => s!" WHERE request_id > {encodeRequest request}"
-  decodeSelections (← execute (selectionRows ++ suffix ++ s!" ORDER BY request_id LIMIT {min limit 256};"))
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
+  dialect.pageUsing execute after limit
 
 /-- Read up to one indexed keyset page of realization registrations. The
 private signed representation preserves the ordering of the original IDs. -/
@@ -148,16 +153,14 @@ public def page (executable database : System.FilePath) (after : Option UInt64) 
 /-- Observe the selected intents attributed to this evaluation attempt in
 registration order, independently of any admission or dispatch decisions. -/
 public def byAttempt (executable database : System.FilePath) (attempt : Hydra.Evaluator.Journal.Attempt) :
-    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
-  decodeSelections (← queryPooled executable database (selectionRows ++ s!"
-    WHERE invocation = '{attempt.invocation}' AND attempt_number = '{attempt.number}' ORDER BY request_id;"))
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
+  dialect.byAttemptUsing (queryPooled executable database ·) attempt
 
-/-- Recover the exact original registration for an already prepared key. -/
+/-- Recover the exact original registration for an already prepared key,
+rejecting ambiguous duplicates or mismatched keys. -/
 public def byKey (executable database : System.FilePath) (key : Hydra.Completion.Key) :
-    IO (Option SelectedIntent) := do
-  if key.generation != 0 then return none
-  let rows ← decodeSelections (← queryPooled executable database (selectionRows ++ s!" WHERE request_id = {encodeRequest key.request};"))
-  return rows[0]?.map Prod.fst
+    IO (Option SelectedIntent) :=
+  dialect.byKeyUsing (queryPooled executable database ·) key
 
 /-- Open the registry with an inclusive request-ID interval and generation
 zero for new intents. The caller owns that interval exclusively in the

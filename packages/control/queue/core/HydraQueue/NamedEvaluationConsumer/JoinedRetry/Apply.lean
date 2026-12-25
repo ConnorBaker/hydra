@@ -41,22 +41,6 @@ inductive Result where
   | transferred (assignment : Authorized.Assignment)
   deriving DecidableEq, Repr
 
-/-- Apply an explicit retry at the provider's comparison point. Retain the
-same intent, ledger and protected journal for every retry of this command.
-All writers must reserve the new operation, token and attempt exclusively
-for this work. Permission and whole-attempt quiescence must remain valid
-through the comparison. The ordinary held-grant sweep owns Start. -/
-def run {id : JournalAuthority.Id} (decode : ExecutionDecoder)
-    (store : ResourceReservation.Store) (route : Protected E id)
-    (quiescent : Seal → IO Bool) (intent : Intent) (authorize : Intent → Seal → Bool)
-    (transfer : Transfer) : IO Result := do
-  match ← inspect decode store route quiescent intent authorize with
-  | .refused => return .refused
-  | .recorded n => return .recorded n
-  | .proposed _ next =>
-    if ← transfer intent.old intent.assignment next then return .transferred intent.assignment.succ
-    return .refused
-
 namespace Apply
 
 /-- Monadic callbacks for applying a joined-failure retry. -/
@@ -84,5 +68,16 @@ end Apply
   | .proposed _ next =>
     if ← ops.transfer intent.old intent.assignment next then return .transferred intent.assignment.succ
     return .refused
+
+/-- Apply an explicit retry at the provider's comparison point. Retain the
+same intent, ledger and protected journal for every retry of this command.
+All writers must reserve the new operation, token and attempt exclusively
+for this work. Permission and whole-attempt quiescence must remain valid
+through the comparison. The ordinary held-grant sweep owns Start. -/
+def run {id : JournalAuthority.Id} (decode : ExecutionDecoder)
+    (store : ResourceReservation.Store) (route : Protected E id)
+    (quiescent : Seal → IO Bool) (intent : Intent) (authorize : Intent → Seal → Bool)
+    (transfer : Transfer) : IO Result :=
+  runM ⟨inspectOps decode store route quiescent intent, transfer⟩ intent authorize
 
 end Hydra.Controller.NamedEvaluationConsumer.JoinedRetry

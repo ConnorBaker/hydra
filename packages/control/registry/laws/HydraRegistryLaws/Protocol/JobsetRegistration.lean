@@ -243,7 +243,12 @@ public theorem Allocation.bounds (a : Allocation) : 0 < a.first ∧ a.first ≤ 
   split at ok <;> [contradiction; skip]; split at ok <;> [contradiction; skip]
   rename_i checked; split at ok <;> [contradiction; skip]
   rename_i found; obtain ⟨i, h, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_of_find?_eq_some found)
-  simp at checked; have := checked i h; have eq := Except.ok.inj ok; simp only [Prod.mk.injEq] at eq; omega
+  simp only [Bool.not_eq_true', Bool.eq_false_iff, Array.all_eq_true, not_not] at checked
+  have h1 := checked i h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
+  have hmax : _ ≤ 9223372036854775807 := h1.2
+  have eq := Except.ok.inj ok; simp only [Prod.mk.injEq] at eq
+  exact ⟨eq.1 ▸ h1.1.1.2, eq.1 ▸ eq.2.1 ▸ h1.1.2, eq.2.1 ▸ hmax⟩
 public theorem signed_ceiling (a : Allocation) : a.last ≤ 9223372036854775807 := (Allocation.bounds a).2.2
 private theorem fits (a : Allocation) : a.last < 2^64 := by have := signed_ceiling a; omega
 private abbrev toBA (s : State) : BoundedAllocator.State (Scope × Trigger) Request (Binding × Attempt) :=

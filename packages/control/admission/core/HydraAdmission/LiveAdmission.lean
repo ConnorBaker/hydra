@@ -148,15 +148,6 @@ def observeOffersUsing (journal : Journal OperationId Claimant Descriptor)
     requests := requests.push ⟨work.key, work.kind, alternatives⟩
   IO.ofExcept (Planning.Offers.capture inventory.id view.resources requests)
 
-/-- Form a planning observation for the shared unit pool and its charged
-holds, including unsettled superseded and resolved assignments. -/
-def observeOffers (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
-    (resource : String) (limit : Nat) (inventory : Inventory OperationId Claimant Descriptor)
-    (available : Call OperationId Claimant Descriptor → Bool := fun _ => true) :
-    IO (Planning.Offers OperationId Claimant Descriptor) :=
-  observeOffersUsing journal authority (unitCapacity authority resource limit) inventory available
-
 /-- Reconcile at startup and after each supplied wake. Recover original
 receipts before selecting new work. The authorization encloses preparation,
 an idempotent reserve and the guarded grant. Until this action runs no

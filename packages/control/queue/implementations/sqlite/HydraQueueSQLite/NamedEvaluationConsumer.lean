@@ -80,7 +80,7 @@ private def advanceHeld (decode : ExecutionDecoder) (sqlite : System.FilePath)
     | throw (IO.userError "the granted evaluator authority has no configured route")
   let endpoint ← recoveryEndpoint sqlite route endpoint descriptor
   advance decode store endpoint call held.assignment (·.quiescent (route.trustDirectSuccess.getD false))
-    (route.enablePrelaunch.getD false)
+    route.prelaunchEnabled
 
 private def routes (configured : Array Route) (endpointFor : Route → Except String (Endpoint StartFailure)) :
     IO (Std.HashMap String (Route × Endpoint StartFailure)) := do
@@ -91,17 +91,17 @@ private def routes (configured : Array Route) (endpointFor : Route → Except St
       "configure a named evaluator with an IPv4 address, port, and positive deadline"
     if routes.contains route.authority then throw (IO.userError "configure each evaluator authority once")
     if let some journal := route.prelaunchJournal then
-      DurableQueue.ensure (journal.isAbsolute && route.enablePrelaunch.getD false)
+      DurableQueue.ensure (journal.isAbsolute && route.prelaunchEnabled)
         "configure an absolute prelaunchJournal and enable prelaunch"
     let endpoint ← IO.ofExcept (endpointFor route)
     DurableQueue.ensure (endpoint.authority == route.authority && endpoint.claimant == route.claimant)
       "the evaluator adapter returned the wrong authority or claimant"
     match endpoint with
     | .legacy _ =>
-      if route.enablePrelaunch.getD false || route.authority.startsWith JournalAuthority.marker then
+      if route.prelaunchEnabled || route.authority.startsWith JournalAuthority.marker then
         throw (IO.userError "a protected evaluator requires an authority-bound adapter")
     | .bound _ =>
-      DurableQueue.ensure (route.enablePrelaunch.getD false) "enable prelaunch for a protected evaluator"
+      DurableQueue.ensure route.prelaunchEnabled "enable prelaunch for a protected evaluator"
     routes := routes.insert route.authority (route, endpoint)
   if routes.isEmpty then throw (IO.userError "configure at least one evaluator route")
   return routes
@@ -118,10 +118,11 @@ private def openQueue (config : Config) : IO (System.FilePath × ResourceReserva
   let sqlite ← queueSQLite config
   return (sqlite, ← ResourceReservedSQLite.openStore sqlite config.ledger config.pool config.resourceLimits)
 
-private def reportStepError (once : Bool) (label : String) (result : Except IO.Error α) : IO (Option α) :=
+private def reportStepError (once : Bool) (label : String) (result : Except IO.Error α)
+    (log : String → IO Unit := IO.eprintln) : IO (Option α) :=
   match result with
   | .ok value => return some value
-  | .error cause => do if once then throw cause else IO.eprintln s!"hydra-scheduler: {label}: {cause}"; return none
+  | .error cause => do if once then throw cause else log s!"hydra-scheduler: {label}: {cause}"; return none
 
 /-- Advance a bounded page of held evaluations at each wake. Bounded reads
 also find terminal or superseded assignments awaiting physical release.

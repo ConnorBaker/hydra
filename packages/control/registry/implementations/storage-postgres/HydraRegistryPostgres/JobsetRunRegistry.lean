@@ -95,6 +95,19 @@ private def equalBytes (column : String) (value : ByteArray) : String :=
 private def runColumns := "concat(invocation, ':', encode(submission, 'hex'), ':', encode(binding, 'hex'))"
 private def entryColumns := "encode(trigger_id, 'hex') || ':' || " ++ runColumns
 
+private def dialect : RegistrySqlDialect where
+  engine := "PostgreSQL"
+  table := "hydra_jobset_run_registry.runs"
+  triggerCol := "trigger_id"
+  blob := blob
+  equalBytes := equalBytes
+  runColumns := runColumns
+  entryColumns := entryColumns
+  scopeHexExpr := "encode(scope, 'hex')"
+  unionAlias := "batch"
+  unionScopeOrder := "scope"
+  unionScopeSelect := fun scope => s!"{blob scope} AS scope"
+
 private def ensure (execute : Transaction) (expected : String) (scope trigger submission binding : ByteArray) :
     IO (Registration ByteArray ByteArray) := do
   let sql := s!"SELECT hydra_jobset_run_registry.register_run(
@@ -102,47 +115,23 @@ private def ensure (execute : Transaction) (expected : String) (scope trigger su
   parseRegistration (← execute sql false)
 
 private def lookup (execute : Transaction) (scope trigger : ByteArray) : IO (Option (Run ByteArray ByteArray)) := do
-  let sql := s!"SELECT {runColumns} FROM hydra_jobset_run_registry.runs
-    WHERE {equalBytes "scope" scope} AND {equalBytes "trigger_id" trigger};"
-  parseLookup (← execute sql true)
+  parseLookup (← execute (dialect.lookupSql scope trigger) true)
 
 private def latest (execute : Transaction) (scope : ByteArray) : IO (Option (ByteArray × Run ByteArray ByteArray)) := do
-  let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
-    WHERE {equalBytes "scope" scope} ORDER BY invocation DESC LIMIT 1;"
-  parseLatest (← execute sql true)
+  parseLatest (← execute (dialect.scopeQuerySql scope "ORDER BY invocation DESC LIMIT 1") true)
 
 private def inventory (execute : Transaction) (scope : ByteArray) : IO (Array (ByteArray × Run ByteArray ByteArray)) := do
-  let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
-    WHERE {equalBytes "scope" scope} ORDER BY invocation;"
-  parseInventory (← execute sql true)
+  parseInventory (← execute (dialect.scopeQuerySql scope "ORDER BY invocation") true)
 
 private def inventoryScopes (execute : Transaction) (scopes : Array ByteArray) :
-    IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) := do
-  if scopes.isEmpty then return #[]
-  let unique := scopes.foldl (init := (#[] : Array ByteArray)) fun acc s =>
-    if acc.contains s then acc else acc.push s
-  let parts := unique.toList.map fun scope =>
-    s!"SELECT {blob scope} AS scope, invocation, {entryColumns} AS entry FROM hydra_jobset_run_registry.runs WHERE {equalBytes "scope" scope}"
-  let unionSql := String.intercalate " UNION ALL " parts
-  let sql := s!"SELECT encode(scope, 'hex') || ' ' || entry FROM ({unionSql}) batch ORDER BY scope, invocation;"
-  let raw ← execute sql true
-  let mut grouped : Std.HashMap ByteArray (Array (ByteArray × Run ByteArray ByteArray)) := {}
-  if !raw.isEmpty then
-    for line in raw.splitOn "\n" do
-      let [scopeHex, payload] := line.splitOn " "
-        | throw (IO.userError "invalid multi-scope inventory row from PostgreSQL")
-      let scope ← Hydra.Sql.decodeBlobIO "invalid scope hex from PostgreSQL" scopeHex
-      let parsed ← parseInventory payload
-      grouped := grouped.insert scope (grouped.getD scope #[] ++ parsed)
-  return scopes.map fun scope => (scope, grouped.getD scope #[])
+    IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) :=
+  dialect.inventoryScopesUsing (fun sql => execute sql true) scopes
 
 private def page (execute : Transaction) (scope : ByteArray) (after : UInt64) (limit : Nat) :
     IO (Array (ByteArray × Run ByteArray ByteArray)) := do
-  if limit == 0 || after ≥ 9223372036854775807 then return #[]
-  let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
-    WHERE {equalBytes "scope" scope} AND invocation > {after}
-    ORDER BY invocation LIMIT {min limit maxPageSize};"
-  parseInventory (← execute sql true)
+  if limit == 0 || after ≥ JobsetRunRegistrySql.maxSignedInvocation then return #[]
+  parseInventory (← execute (dialect.scopeQuerySql scope
+    s!"AND invocation > {after} ORDER BY invocation LIMIT {min limit maxPageSize}") true)
 
 -- The schema lock serializes initializers. The table lock also orders the
 -- migration against an older writer that does not yet take the shared lock.
@@ -175,8 +164,7 @@ private def readGuarded (read : String → IO String) (allocation : Option Assig
 guards the original registration history in each read transaction. -/
 public def latestInvocationUsing (read : String → IO String) (scope : ByteArray)
     (allocation : Option Assignment := none) : IO (Option UInt64) := do
-  let reply ← readGuarded read allocation
-    s!"SELECT invocation FROM hydra_jobset_run_registry.runs WHERE {equalBytes "scope" scope} ORDER BY invocation DESC LIMIT 1;"
+  let reply ← readGuarded read allocation (dialect.latestInvocationSql scope)
   Hydra.Sql.parseOptionalLine reply Hydra.Sql.decodeUInt64
 
 /-- Read the bounded suffix of one dedicated scope without decoding
@@ -185,9 +173,8 @@ public def pageThroughUsing (read : String → IO String) (scope : ByteArray)
     (after through : UInt64) (limit : Nat) (allocation : Option Assignment := none) :
     IO (Array (ByteArray × Run ByteArray ByteArray)) := do
   parseInventory (← readGuarded read allocation
-    s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
-      WHERE {equalBytes "scope" scope} AND invocation > {after} AND invocation <= {through}
-      ORDER BY invocation LIMIT {min limit maxPageSize};")
+    (dialect.scopeQuerySql scope
+      s!"AND invocation > {after} AND invocation <= {through} ORDER BY invocation LIMIT {min limit maxPageSize}"))
 
 /-- Observe a candidate and the least eligible invocation independently
 in one statement on a dedicated scope. The inclusive cut must still
@@ -212,9 +199,7 @@ namespace. The caller checks the source history in this transaction. -/
 public def byInvocationUsing (read : String → IO String) (invocation : UInt64)
     (allocation : Option Assignment := none) :
     IO (Option (ByteArray × Run ByteArray ByteArray)) := do
-  let sql := s!"SELECT encode(scope, 'hex') || ':' || {runColumns}
-    FROM hydra_jobset_run_registry.runs WHERE invocation = {invocation};"
-  parseLatest (← read (checkAllocation (expectedAllocation allocation) ++ sql))
+  parseLatest (← readGuarded read allocation (dialect.byInvocationSql invocation))
 
 private def openConfigured (execute : Transaction) (allocation : Option Assignment) (bootstrap := true) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do

@@ -51,14 +51,14 @@ public theorem run_joined (source : Source role pin) (visit : Grant role pin →
       | .error cause t => result = .error cause t
       | .ok _ t => if failed && once then ∃ cause, result = .error cause t else result = .ok () t := by
   dsimp only; cases hv : verify w with
-  | error cause t => dsimp only; apply Triple.error_of; unfold run WindowCursor.withPage; vcgen <;> grind
+  | error cause t => dsimp only; apply Triple.error_of; unfold run WindowCursor.withPage WindowCursorM.withPageM; vcgen <;> grind
   | ok u x =>
     cases u; dsimp only; cases ha : cursor.advance token x with
-    | error cause t => dsimp only; apply Triple.error_of; unfold run WindowCursor.withPage; vcgen <;> grind
+    | error cause t => dsimp only; apply Triple.error_of; unfold run WindowCursor.withPage WindowCursorM.withPageM; vcgen <;> grind
     | ok _ t =>
       dsimp only; by_cases hfail : (failed && once) = true
-      · simp only [hfail, ↓reduceIte]; apply Triple.exists_error_of; unfold run WindowCursor.withPage; vcgen <;> grind
-      · simp only [hfail, Bool.false_eq_true, ↓reduceIte]; apply Triple.ok_of; unfold run WindowCursor.withPage; vcgen <;> grind
+      · simp only [hfail, ↓reduceIte]; apply Triple.exists_error_of; unfold run WindowCursor.withPage WindowCursorM.withPageM; vcgen <;> grind
+      · simp only [hfail, Bool.false_eq_true, ↓reduceIte]; apply Triple.ok_of; unfold run WindowCursor.withPage WindowCursorM.withPageM; vcgen <;> grind
 
 /-- The actual consideration used the page at this cursor observation.
 Even a lost cursor comparison requires a successful post-visit check. -/
@@ -68,7 +68,7 @@ public theorem run_ok (source : Source role pin) (visit : Grant role pin → IO 
       source.observe s = .ok cursor u ∧ source.read cursor.after u = .ok (rows, marker) v ∧
       consider visit rows v = .ok failed w ∧ verify w = .ok () x ∧ (failed && once) = false ∧
       (match marker with | none => x = t | some token => ∃ won, cursor.advance token x = .ok won t) := by
-  apply Triple.of_ok ok; unfold run WindowCursor.withPage; vcgen <;> try (exfalso; grind)
+  apply Triple.of_ok ok; unfold run WindowCursor.withPage WindowCursorM.withPageM; vcgen <;> try (exfalso; grind)
   · subst_vars; exact ⟨_, _, _, some _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, by grind, _, by assumption⟩
   · subst_vars; cases Option.eq_none_iff_forall_ne_some.mpr (by assumption)
     exact ⟨_, _, _, none, _, _, _, _, by assumption, by assumption, by assumption, by assumption, by grind, rfl⟩
@@ -105,7 +105,7 @@ public theorem EnrollmentPlacements.placements_nonempty_realization
       RealizationEnrollment.citation json = .ok citation ∧
       offers = RealizationEnrollment.filter intent citation rows ∧
       s = t := by
-  apply Triple.of_ok ok; unfold placements; vcgen <;> try (exfalso; grind)
+  apply Triple.of_ok ok; unfold placements placementsWithLog; vcgen <;> try (exfalso; grind)
   subst_vars; rename_i decoded _ hdec; dsimp only [decoded] at hdec
   cases hutf : String.fromUTF8? intent.evidence <;> simp [hutf] at hdec
   case some text =>
@@ -135,7 +135,7 @@ public theorem RegistrationSource.retained {source : RegistrationSource} {previo
     (keep : freshCut previous retained = false) (ok : source.turn previous retained u = .ok (cut, work) v) :
     cut = retained ∧ source.readPage previous retained u = .ok work v ∧ work.isEmpty = false := by
   have h := keep; simp [freshCut] at h
-  apply Triple.of_ok ok; unfold turn; simp only [keep, Bool.false_eq_true, ↓reduceIte, registrationBounds]
+  apply Triple.of_ok ok; unfold turn RegistrationSourceM.turn; simp only [keep, Bool.false_eq_true, ↓reduceIte, registrationBounds]
   vcgen <;> grind
 
 /-- A new turn reads the source's high-water mark before the page.
@@ -144,7 +144,7 @@ public theorem RegistrationSource.fresh {source : RegistrationSource} {previous 
     (refresh : freshCut previous retained = true) (ok : source.turn previous retained u = .ok (cut, work) v) :
     ∃ high a, source.latest u = .ok high a ∧ high ≠ some 0 ∧ cut = high.getD 0 ∧
       (if cut == 0 then pure #[] else source.readPage (registrationBounds previous retained cut).1 cut) a = .ok work v := by
-  apply Triple.of_ok ok; unfold turn; simp only [refresh, ↓reduceIte, registrationBounds]
+  apply Triple.of_ok ok; unfold turn RegistrationSourceM.turn; simp only [refresh, ↓reduceIte, registrationBounds]
   vcgen <;> try (exfalso; grind)
   all_goals subst_vars; refine ⟨_, _, by assumption, by simp_all, by grind, ?_⟩; grind [EIO.pure_eq]
 

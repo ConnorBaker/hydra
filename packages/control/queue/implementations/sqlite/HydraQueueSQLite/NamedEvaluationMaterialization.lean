@@ -176,6 +176,19 @@ public def admittedReader (journal : SQLite.Journal) (grant : RecordedGrant) (wo
     journal.accept grant position page.reports terminal
     return reply
 
+private abbrev RegisterRowsFn :=
+  (Iets.Report × String → List String × Except Iets.Diagnostic Iets.Job) →
+  (Iets.Job → Iets.Job) →
+  RealizationHandoff.Registry Attempt (List String) String (Except String ByteArray) →
+  Attempt →
+  Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic IetsJournal.TerminalOutcome →
+  Array (Journal.ReportAt (Iets.Report × String)) →
+  (Accepted → Array String) →
+  (Accepted → String → Except String ByteArray) →
+  IO (Except ReportMaterialization.Error
+    (Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic IetsJournal.TerminalOutcome ×
+      Array (Hydra.Realization.Registration.Intent Attempt (List String) String (Except String ByteArray) × Key)))
+
 -- Only an acknowledged append of a nonempty, unfinished prefix warrants
 -- another visit. A lost reply leaves the next sweep to recover the position.
 private def advanceUsing {α : Type} (sqlite : System.FilePath) (registrations : RegistrationSource)
@@ -184,7 +197,9 @@ private def advanceUsing {α : Type} (sqlite : System.FilePath) (registrations :
     (matching : Descriptor → Array α) (check : RecordedGrant → Array α → IO Unit)
     (select : Array α → Accepted → Array String)
     (render : Array α → RecordedGrant → Accepted → String → Except String ByteArray)
-    (grant : RecordedGrant) : IO Bool := do
+    (grant : RecordedGrant)
+    (register : RegisterRowsFn := fun a b c d e f g h =>
+      ReportMaterialization.Core.registerRows a b c d e f g h) : IO Bool := do
   let work ← IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor)
   let rules := matching work
   check grant rules
@@ -207,7 +222,7 @@ private def advanceUsing {α : Type} (sqlite : System.FilePath) (registrations :
   for row in ← journal.prior grant page.reports do
     unless row.ordinal < position.next do throw (IO.userError "another consumer advanced the report cursor")
     table := (table.offer row.report.1.name row.report.1.result).2
-  match ← ReportMaterialization.Core.registerRows (fun (report, _) => (report.name, report.result)) ReportMaterialization.observeJob
+  match ← register (fun (report, _) => (report.name, report.result)) ReportMaterialization.observeJob
       attributed work.attempt table page.reports (select rules) (render rules grant) with
   | .error (.registrationIO _ cause) => throw cause
   | .error (.conflictingReport ordinal name) => throw (IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {toJson name}")
@@ -222,49 +237,12 @@ private def advance (sqlite : System.FilePath) (registrations : RegistrationSour
   advanceUsing sqlite registrations store resolve journal registry (config.reportPage.getD 32)
     (rulesFor config.selections) (checkSelections sqlite registrations) (fun rules report => selectedOutputs rules report.name report.job) (evidence limits) grant
 
-private def advanceBatchUsing {α : Type} (sqlite : System.FilePath) (registrations : RegistrationSource)
-    (store : ResourceReservation.Store) (resolve : String → Option (Endpoint StartFailure))
-    (journal : SQLite.Journal) (registry : Registry) (width : Nat)
-    (matching : Descriptor → Array α) (check : RecordedGrant → Array α → IO Unit)
-    (select : Array α → Accepted → Array String)
-    (render : Array α → RecordedGrant → Accepted → String → Except String ByteArray)
-    (grant : RecordedGrant) : IO Bool := do
-  let work ← IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor)
-  let rules := matching work
-  check grant rules
-  if rules.isEmpty then
-    journal.finishUnselected grant
-    return false
-  let some endpoint := resolve work.authority | throw (IO.userError "the report authority has no route")
-  let .ok (work, assignment) ← NamedCapacity.confirm store endpoint grant.call | throw (IO.userError "the report journal has no exact evaluator grant")
-  unless assignment == grant.assignment do throw (IO.userError "the report grant changed its retained assignment")
-  let mode ← IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding)
-  unless mode.isNone do throw (IO.userError "headless report selection currently requires ordinary Iets reports")
-  let attributed := attributedRegistry registry ⟨grant.call.key.request, grant.call.key.generation⟩ work.attempt
-  let position ← journal.position grant
-  let page ← match ← Remote.pollFresh (admittedReader journal grant work position endpoint.reader) work.attempt work.source position.next position.terminal width with
-    | .error .unknownAttempt => return false
-    | .error cause => throw (IO.userError s!"could not read the next evaluator report page: {repr cause}")
-    | .ok page => pure page
-  if page.reports.isEmpty && page.terminal.isNone then return false
-  let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic IetsJournal.TerminalOutcome := .initial ⟨grant.call, work.source, work.authority⟩
-  for row in ← journal.prior grant page.reports do
-    unless row.ordinal < position.next do throw (IO.userError "another consumer advanced the report cursor")
-    table := (table.offer row.report.1.name row.report.1.result).2
-  match ← ReportMaterialization.Core.registerRowsBatch (fun (report, _) => (report.name, report.result)) ReportMaterialization.observeJob
-      attributed work.attempt table page.reports (select rules) (render rules grant) with
-  | .error (.registrationIO _ cause) => throw cause
-  | .error (.conflictingReport ordinal name) => throw (IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {toJson name}")
-  | .error _ => throw (IO.userError "could not materialize the next exact evaluator report page")
-  | .ok (_, pairs) =>
-    journal.append grant position page.reports page.terminal (coverage registrations sqlite grant pairs)
-    return !page.reports.isEmpty && page.terminal.all (position.next + page.reports.size < ·.reportCount)
-
 private def advanceBatch (sqlite : System.FilePath) (registrations : RegistrationSource) (store : ResourceReservation.Store)
     (resolve : String → Option (Endpoint StartFailure)) (journal : SQLite.Journal) (registry : Registry)
     (limits : Array Limit) (config : Config) (grant : RecordedGrant) : IO Bool :=
-  advanceBatchUsing sqlite registrations store resolve journal registry (config.reportPage.getD 32)
+  advanceUsing sqlite registrations store resolve journal registry (config.reportPage.getD 32)
     (rulesFor config.selections) (checkSelections sqlite registrations) (fun rules report => selectedOutputs rules report.name report.job) (evidence limits) grant
+    (register := fun a b c d e f g h => ReportMaterialization.Core.registerRowsBatch a b c d e f g h)
 
 /-- The outcome of one fixed inventory batch. Time spent draining a busy
 grant can count toward the normal poll delay. -/
@@ -285,7 +263,8 @@ private def drain (visit resume : IO Bool) (starts deadline : Nat) : IO Bool := 
 private def openRoundsUsing (sqlite ledger registrations : System.FilePath) (pool : String)
     (store : ResourceReservation.Store) (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat)
     (requirePin : Bool) (validate : Except String Unit) (routed : Bool) (policy : ByteArray) (width : Nat)
-    (visit : RegistrationSource → SQLite.Journal → Registry → RecordedGrant → IO Bool) :
+    (visit : RegistrationSource → SQLite.Journal → Registry → RecordedGrant → IO Bool)
+    (log : String → IO Unit := IO.eprintln) :
     IO (Nat → IO Round) := do
   IO.ofExcept validate
   unless registrations.isAbsolute && routed do
@@ -318,10 +297,21 @@ private def openRoundsUsing (sqlite ledger registrations : System.FilePath) (poo
     for (grant, worker) in rows.zip workers do
       match ← IO.wait worker with
       | .ok pending => busy := busy || pending
-      | .error cause => failed := true; IO.eprintln s!"hydra-scheduler: evaluation reports {grant.anchor}: {cause}"
+      | .error cause => failed := true; log s!"hydra-scheduler: evaluation reports {grant.anchor}: {cause}"
     if let some next := marker then discard <| cursor.advance next
     let elapsed := (← IO.monoMsNow) - start
     return ⟨failed, if busy then min sliceMs elapsed else 0⟩
+
+/-- Open a report round with a caller-supplied time slice in milliseconds and
+a configurable log sink. -/
+public def openRoundsWithLog (log : String → IO Unit)
+    (sqlite ledger registrations : System.FilePath) (pool : String)
+    (store : ResourceReservation.Store) (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat)
+    (config : Config) (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) :=
+  openRoundsUsing sqlite ledger registrations pool store limits maximumEvaluation batch false (validation limits config)
+    (config.selections.all (fun rule => (resolve rule.authority).isSome))
+    (toJson config.selections).compress.toUTF8 (config.reportPage.getD 32)
+    (fun source journal registry => advanceBatch sqlite source store resolve journal registry limits config) log
 
 /-- Open a report round with a caller-supplied time slice in milliseconds.
 Zero gives one visit per grant. Even a full slice cannot start requests for
@@ -329,10 +319,7 @@ more report positions per grant than one maximum-sized page. -/
 public def openRounds (sqlite ledger registrations : System.FilePath) (pool : String)
     (store : ResourceReservation.Store) (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat)
     (config : Config) (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) :=
-  openRoundsUsing sqlite ledger registrations pool store limits maximumEvaluation batch false (validation limits config)
-    (config.selections.all (fun rule => (resolve rule.authority).isSome))
-    (toJson config.selections).compress.toUTF8 (config.reportPage.getD 32)
-    (fun source journal registry => advanceBatch sqlite source store resolve journal registry limits config)
+  openRoundsWithLog IO.eprintln sqlite ledger registrations pool store limits maximumEvaluation batch config resolve
 
 /-- Open report materialization for the queue's protected registration source
 and its established named ledger. The returned operation processes one

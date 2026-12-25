@@ -5,6 +5,10 @@ name = "hydra-lib-directory-api"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-foundation-algebras"
+path = "../../../foundation/core-algebras"
+
+[[require]]
 name = "hydra-lib-worker-recovery"
 path = "../../../compute/worker/api-recovery"
 

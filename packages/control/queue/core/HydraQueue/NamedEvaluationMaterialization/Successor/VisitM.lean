@@ -1,5 +1,7 @@
 module
 
+public import HydraQueue.NamedEvaluationMaterialization.Successor.Reconciliation
+
 /-! Polymorphic successor visit and poll orchestration over an arbitrary
 effect monad. Dispatch verification, prefix comparison, ticket checking, and
 repair stay decoupled in callbacks so adapters preserve their exact SQL/IO
@@ -109,5 +111,17 @@ an active transfer visits. -/
     return .repaired
   if !ops.active d then return .inactive
   return .visited (← ops.visit d)
+
+/-- Bridge a `PollOps` adapter onto `Successor.Reconciliation.Ops` when `visit`
+returns a `Bool` indicating whether a continuation was accepted. -/
+@[expose] public def PollOps.toReconciliationOps {m : Type → Type} [Monad m]
+    (ops : PollOps m Discovery Bool) (ordinary : m Bool) :
+    Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation.Ops m Discovery where
+  discover := ops.discover
+  ordinary := ordinary
+  selected := ops.ticket
+  active := ops.active
+  accept := ops.visit
+  repair := ops.repair
 
 end Hydra.Controller.NamedEvaluationMaterialization.Successor

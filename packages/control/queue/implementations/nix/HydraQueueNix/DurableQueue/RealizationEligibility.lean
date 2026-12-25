@@ -84,10 +84,26 @@ public def Policy.select (policy : Policy) (call : Call UInt64 UInt64 String) :
       let launch ← LaunchScope.resolveExact scope expected
       return ⟨work, expected, scope, source, h, matched, launch⟩
 
-private def withheld (call : Call UInt64 UInt64 String) : BaseIO Bool := do
+private def withheldWith (log : String → IO Unit) (call : Call UInt64 UInt64 String) : BaseIO Bool := do
   let message := s!"hydra-scheduler: unconfirmed realization eligibility for {call.key.request}/{call.operation}"
-  discard <| (IO.eprintln message).toBaseIO
+  discard <| (log message).toBaseIO
   return false
+
+private def withheld (call : Call UInt64 UInt64 String) : BaseIO Bool :=
+  withheldWith IO.eprintln call
+
+/-- A failed check withholds only this offer, using a configurable log sink.
+Evaluation invocations are in a separate key range and do not require a
+realization observation. -/
+public def Policy.allowsWithLog (log : String → IO Unit) (policy : Policy)
+    (first : UInt64) (call : Call UInt64 UInt64 String) : IO Bool := do
+  if call.key.request < first then return true
+  match policy.select call with
+  | .error _ => withheldWith log call
+  | .ok selected =>
+    match ← (policy.resolve selected.launch selected.source).toBaseIO with
+    | .ok _ => return true
+    | .error _ => withheldWith log call
 
 /-- A failed check withholds only this offer. Evaluation invocations are
 in a separate key range and do not require a realization observation. -/

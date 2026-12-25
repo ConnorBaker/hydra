@@ -55,4 +55,66 @@ public def decodeInventory (decodeRequest : String → IO UInt64) (answer : Stri
     let intent : SelectedIntent := ⟨origin, ← decodeNat ordinal, ← decodeHex evidence⟩
     return (intent, ⟨← decodeRequest request, 0⟩)
 
+/-- Validate a single-key realization lookup reply, rejecting ambiguous
+duplicate rows or mismatched keys instead of silently picking `rows[0]?`. -/
+public def decodeSingleByKey (key : Hydra.Completion.Key)
+    (rows : Array (SelectedIntent × Hydra.Completion.Key)) : IO (Option SelectedIntent) := do
+  if rows.isEmpty then return none
+  let #[(intent, found)] := rows | throw (IO.userError "ambiguous realization key")
+  unless found == key do throw (IO.userError "unexpected realization key")
+  return some intent
+
+/-- Engine-specific SQL fragments for realization registration reads. -/
+public structure RealizationSqlDialect where
+  /-- Qualified bindings table name. -/
+  table : String
+  /-- `SELECT ... FROM <table>` projection compatible with `decodeInventory`. -/
+  selectionRows : String
+  /-- Attempt-number column name (`attempt_number` in SQLite, `attempt` in PostgreSQL). -/
+  attemptCol : String
+  /-- Decode the engine's numeric `request_id` representation. -/
+  decodeRequest : String → IO UInt64
+  /-- Format a `UInt64` request ID for SQL comparison. -/
+  requestExpr : UInt64 → String
+  /-- Format a numeric `UInt64` attempt/invocation field for SQL comparison. -/
+  numExpr : UInt64 → String := toString
+
+/-- Recover one immutable selection by its assigned completion key.
+This registry allocates generation zero and rejects ambiguous or mismatched rows. -/
+public def RealizationSqlDialect.byKeyUsing (d : RealizationSqlDialect)
+    (read : String → IO String) (key : Hydra.Completion.Key) : IO (Option SelectedIntent) := do
+  if key.generation != 0 then return none
+  let rows ← decodeInventory d.decodeRequest
+    (← read (d.selectionRows ++ s!" WHERE request_id = {d.requestExpr key.request};"))
+  decodeSingleByKey key rows
+
+/-- Read one attempt's registrations in request-ID order. -/
+public def RealizationSqlDialect.byAttemptUsing (d : RealizationSqlDialect)
+    (read : String → IO String) (attempt : Hydra.Evaluator.Journal.Attempt) :
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
+  decodeInventory d.decodeRequest
+    (← read (d.selectionRows ++ s!" WHERE invocation = {d.numExpr attempt.invocation} AND {d.attemptCol} = {d.numExpr attempt.number} ORDER BY request_id;"))
+
+/-- Read the last committed request ID without decoding payloads. -/
+public def RealizationSqlDialect.lastRequestUsing (d : RealizationSqlDialect)
+    (read : String → IO String) : IO (Option UInt64) := do
+  Hydra.Sql.parseOptionalLine
+    (← read s!"SELECT request_id FROM {d.table} ORDER BY request_id DESC LIMIT 1;")
+    d.decodeRequest
+
+/-- Read an indexed keyset page capped at 256 rows. -/
+public def RealizationSqlDialect.pageUsing (d : RealizationSqlDialect)
+    (read : String → IO String) (after : Option UInt64) (limit : Nat) :
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
+  let suffix := after.elim "" fun request => s!" WHERE request_id > {d.requestExpr request}"
+  decodeInventory d.decodeRequest
+    (← read (d.selectionRows ++ suffix ++ s!" ORDER BY request_id LIMIT {min limit 256};"))
+
+/-- Read a bounded inclusive keyset suffix `(after, through]` capped at 256 rows. -/
+public def RealizationSqlDialect.pageThroughUsing (d : RealizationSqlDialect)
+    (read : String → IO String) (after through : UInt64) (limit : Nat) :
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
+  decodeInventory d.decodeRequest
+    (← read (d.selectionRows ++ s!" WHERE request_id > {d.requestExpr after} AND request_id <= {d.requestExpr through} ORDER BY request_id LIMIT {min limit 256};"))
+
 end Hydra.Controller.RegistrationSql

@@ -48,7 +48,7 @@ public theorem proposed {id : JournalAuthority.Id} {decode : ExecutionDecoder}
       (∃ code diagnostic, evidence.terminal.outcome = .commandFailed code diagnostic) ∧
       evidence.joined.isSome = true ∧ authorize intent evidence = true ∧ q evidence d = .ok true e ∧
       route.reader.reader.readPage next.attempt 0 1 e = .ok .unknown t := by
-  apply Triple.of_ok ran; unfold inspect; vcgen <;> try (exfalso; grind)
+  apply Triple.of_ok ran; unfold inspect inspectM inspectOps; vcgen <;> try (exfalso; grind)
   subst_vars; obtain ⟨heq, hcall⟩ := Inspection.proposed.inj (by assumption : Inspection.proposed _ _ = Inspection.proposed evidence _)
   cases heq; rw [← hcall]
   have hjoin : evidence.joined.isSome = true ∧ authorize intent evidence = true := by
@@ -80,7 +80,15 @@ public theorem transferred
       authorize i evidence = true ∧ next.key = i.old.key ∧ next.operation = i.nextOperation ∧
       next.request.expected = some i.assignment ∧
       transfer i.old i.assignment next u = .ok true t := by
-  apply Triple.of_ok ran; unfold run; vcgen <;> try (exfalso; grind)
+  apply Triple.of_ok ran
+  rw [show run decode store route q i authorize transfer = (do
+    match ← inspect decode store route q i authorize with
+    | .refused => return .refused
+    | .recorded n => return .recorded n
+    | .proposed _ next =>
+      if ← transfer i.old i.assignment next then return .transferred i.assignment.succ
+      return .refused) from rfl]
+  vcgen <;> try (exfalso; grind)
   · subst_vars; cases (Result.transferred.inj (by assumption)); rfl
   · subst_vars
     obtain ⟨_, _, encoded, _, _, _, _, _, _, _, _, rfl, _, _, _, _, _, allowed, _⟩ :=
@@ -91,7 +99,15 @@ public theorem transferred
 preserves the final observation state. -/
 public theorem recorded (seen : inspect decode store route q i authorize s = .ok (.recorded n) t) :
     run decode store route q i authorize transfer s = .ok (.recorded n) t := by
-  apply Triple.ok_of; unfold run; vcgen <;> grind
+  apply Triple.ok_of
+  rw [show run decode store route q i authorize transfer = (do
+    match ← inspect decode store route q i authorize with
+    | .refused => return .refused
+    | .recorded n => return .recorded n
+    | .proposed _ next =>
+      if ← transfer i.old i.assignment next then return .transferred i.assignment.succ
+      return .refused) from rfl]
+  vcgen <;> grind
 
 /-- Returning to the same grant operations and assignment after a lost
 reply needs only the two exact receipt observations. It does not require
@@ -102,7 +118,7 @@ public theorem replay {prior next : Descriptor} {encoded : String} {u : World}
     (receipt : store.authority.lookupGrantReceipt i.old.key i.nextOperation (i.call encoded).request u =
       .ok (some (.recorded (.granted i.assignment.succ))) t) :
     run decode store route q i authorize transfer s = .ok (.recorded i.assignment.succ) t := by
-  apply recorded; apply Triple.ok_of; unfold inspect; vcgen <;> dsimp +zetaDelta at * <;> grind [Intent.call]
+  apply recorded; apply Triple.ok_of; unfold inspect inspectM inspectOps; vcgen <;> dsimp +zetaDelta at * <;> grind [Intent.call]
 
 end
 

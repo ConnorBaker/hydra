@@ -36,8 +36,7 @@ public def write (pin : Assignment) (cmd : Input) : String :=
 
 /-- The read transaction checks the same pin and compares both key columns. -/
 public def read (pin : Assignment) (scope trigger : ByteArray) : String :=
-  checkAllocation (blob pin.binding) ++ s!"SELECT {runColumns} FROM hydra_jobset_run_registry.runs
-    WHERE {equalBytes "scope" scope} AND {equalBytes "trigger_id" trigger};"
+  checkAllocation (blob pin.binding) ++ dialect.lookupSql scope trigger
 
 /-- SQL transmits invocation, submission and binding. It omits the attempt
 number. Only initial attempts are representable. -/
@@ -194,9 +193,8 @@ variable {after : UInt64} {limit : Nat}
 /-- The assigned read checks the policy and scope, excludes the cursor
 and caps the ordered result in the same read-only transaction. -/
 public def pageQuery (pin : Assignment) (scope : ByteArray) (after : UInt64) (limit : Nat) : String :=
-  checkAllocation (blob pin.binding) ++ s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
-    WHERE {equalBytes "scope" scope} AND invocation > {after}
-    ORDER BY invocation LIMIT {min limit maxPageSize};"
+  checkAllocation (blob pin.binding) ++ dialect.scopeQuerySql scope
+    s!"AND invocation > {after} ORDER BY invocation LIMIT {min limit maxPageSize}"
 
 /-- The four SQL fields, before the registry constructs a run. -/
 private def EntryFields (line : String) (row : Entry) : Prop :=
@@ -243,7 +241,9 @@ private theorem page_action (opened : recoverAssigned execute pin s = .ok port t
     port.page scope after limit =
       if limit = 0 ∨ 9223372036854775807 ≤ after then pure #[]
       else execute (pageQuery pin scope after limit) true >>= parseInventory := by
-  rw [(recoverAssigned_ok opened).2.2]; simp only [page, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]; rfl
+  rw [(recoverAssigned_ok opened).2.2]
+  simp only [page, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
+  rw [JobsetRunRegistrySql.maxSignedInvocation]; rfl
 
 /-- Successful reads yield the exact capped page at the applied prefix.
 No provider observation is needed past the largest possible invocation. -/

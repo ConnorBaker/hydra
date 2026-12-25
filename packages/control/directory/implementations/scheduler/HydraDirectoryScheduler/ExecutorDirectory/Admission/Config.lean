@@ -24,7 +24,7 @@ public def psql (json : Json) : Except String (Option System.FilePath) :=
     | some raw =>
       Hydra.Config.Validate.ofExcept <| Hydra.Config.decodeObj raw fun dir =>
         let pathCheck := (Hydra.Config.field (α := System.FilePath) dir "psql").andThen fun path =>
-          Hydra.Config.Validate.ensure (path.isAbsolute && !path.toString.contains '\x00')
+          Hydra.Config.Validate.ensure (Hydra.Config.isSafeAbsolutePath path)
             "executorDirectory expects only an absolute psql path" (some path)
         Hydra.Config.rejectUnknownFields dir #["psql"] *> pathCheck
 
@@ -52,7 +52,7 @@ public def roster (json : Json) : Except String (Std.HashMap Role Address) := do
     unless !route.authority.trimAscii.isEmpty && !journals.contains route.authority &&
         (route.host == "localhost" || (Std.Net.IPv4Addr.ofString route.host).isSome) do
       throw "expected unique evaluator authorities with IPv4 endpoints"
-    if route.enablePrelaunch.getD false then
+    if route.prelaunchEnabled then
       discard <| Hydra.Evaluator.JournalAuthority.parse route.authority
     else if route.authority.startsWith Hydra.Evaluator.JournalAuthority.marker then
       throw "enable prelaunch for a protected evaluator"

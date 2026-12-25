@@ -14,26 +14,40 @@ open Lean (Json)
 
 local notation "Placement" => LiveAdmission.Placement UInt64 UInt64 String
 
+/-- Parsed form of a realization selection string: either a canonical joint
+selector over strictly ordered output names, or an opaque scalar selector. -/
+public inductive OutputSelector where
+  /-- An ordinary opaque scalar output selector. -/
+  | scalar (name : String)
+  /-- A canonical joint selector over strictly ordered output names. -/
+  | joint (outputs : List String)
+  deriving DecidableEq, Repr
+
 /-- The tag cannot be a scalar output name. The order is fixed by policy. -/
 private def tag := "^joint:"
 
 public def jointSelection (outputs : List String) : String :=
   tag ++ (Lean.toJson outputs).compress
 
+/-- Parse a selection string into its canonical `OutputSelector` form. -/
+public def OutputSelector.parse (value : String) : OutputSelector := Id.run do
+  unless value.startsWith tag do return .scalar value
+  let .ok outputs := Json.parse (value.drop tag.length).toString >>= Lean.fromJson? (α := List String)
+    | return .scalar value
+  if !outputs.isEmpty && decide (outputs.Pairwise (· < ·)) && value == jointSelection outputs then
+    return .joint outputs
+  return .scalar value
+
 /-- Reserve only the canonical ordered selector form. Other opaque
 selection strings keep their existing interpretation. -/
-public def isJointSelection (value : String) : Bool := Id.run do
-  unless value.startsWith tag do return false
-  let .ok outputs := Json.parse (value.drop tag.length).toString >>= Lean.fromJson? (α := List String)
-    | return false
-  return !outputs.isEmpty && decide (outputs.Pairwise (· < ·)) &&
-    value == jointSelection outputs
+public def isJointSelection (value : String) : Bool :=
+  match OutputSelector.parse value with
+  | .joint _ => true
+  | .scalar _ => false
 
-/-- Decode the original enrollment for admission and retained selection.
-Expand the registered evaluation attempt before checking alternatives.
-For a named realization, filter by the supplied selection and citation.
-Invalid enrollments contribute no alternatives. -/
-public def placements (mode : Capacity.Mode) (binding : ByteArray)
+/-- Decode the original enrollment for admission and retained selection using
+a configurable log sink for ignored enrollments. -/
+public def placementsWithLog (log : String → IO Unit) (mode : Capacity.Mode) (binding : ByteArray)
     (evaluation : Option Hydra.Evaluator.Journal.Attempt := none)
     (intent : Option RealizationHandoff.SelectedIntent := none) : IO (Array Placement) := do
   let decoded : Except String (Array Placement) := do
@@ -52,7 +66,16 @@ public def placements (mode : Capacity.Mode) (binding : ByteArray)
   | .ok decoded => return decoded
   | .error reason =>
     let kind := if evaluation.isSome then "evaluation" else "realization"
-    IO.eprintln s!"hydra-scheduler: ignored {kind} enrollment: {reason}"
+    log s!"hydra-scheduler: ignored {kind} enrollment: {reason}"
     return #[]
+
+/-- Decode the original enrollment for admission and retained selection.
+Expand the registered evaluation attempt before checking alternatives.
+For a named realization, filter by the supplied selection and citation.
+Invalid enrollments contribute no alternatives. -/
+public def placements (mode : Capacity.Mode) (binding : ByteArray)
+    (evaluation : Option Hydra.Evaluator.Journal.Attempt := none)
+    (intent : Option RealizationHandoff.SelectedIntent := none) : IO (Array Placement) :=
+  placementsWithLog IO.eprintln mode binding evaluation intent
 
 end Hydra.Controller.DurableQueue

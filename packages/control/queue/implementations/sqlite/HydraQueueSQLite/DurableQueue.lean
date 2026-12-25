@@ -77,13 +77,14 @@ private structure ForecastInput where
   offers : Array ForecastCharge
   deriving FromJson
 
-private def readForecast (file : System.FilePath) (snapshot : Snapshot) :
+private def readForecast (file : System.FilePath) (snapshot : Snapshot)
+    (logSink : String → IO Unit := IO.eprintln) :
     IO (Option (ForecastGuard × Hydra.Scheduler.PhaseAdvice.Forecast)) := OptionT.run do
   let json ← OptionT.mk ((readJsonFile (α := Json) file).toBaseIO.map Except.toOption)
   -- A raw feed has no trusted requested grid against which to check coverage.
   let obj ← OptionT.mk (pure json.getObj?.toOption)
   if obj.contains "coverage" then
-    discard <| (IO.eprintln "hydra-scheduler: coverage requires a recording configuration").toBaseIO
+    discard <| (logSink "hydra-scheduler: coverage requires a recording configuration").toBaseIO
     failure
   let applicability ← OptionT.mk (pure (ForecastGuard.parse json).toOption)
   let forecast ← OptionT.mk (pure (fromJson? (α := ForecastInput) json).toOption)
@@ -236,10 +237,11 @@ private def authorizeSubmission (binding : RegistrationBinding)
 
 private abbrev Observation := AdmissionLoop.Observation UInt64 UInt64 String
 
-private def log (observations : Array Observation) (compact : Bool) : IO Bool := do
+private def log (observations : Array Observation) (compact : Bool)
+    (logSink : String → IO Unit := IO.eprintln) : IO Bool := do
   let mut failed := false
   for observation in observations do
-    if let some cause := observation.unavailable then failed := true; IO.eprintln s!"hydra-scheduler: {cause}"
+    if let some cause := observation.unavailable then failed := true; logSink s!"hydra-scheduler: {cause}"
     if compact then
       if let .submission call (.submitted attempt _) := observation then
         if let .ok (.grant (.recorded (.granted assignment))) := attempt.result then
@@ -247,11 +249,12 @@ private def log (observations : Array Observation) (compact : Bool) : IO Bool :=
             ("operation", toJson (toString call.operation)), ("assignment", toJson (toString assignment))]).compress
   return failed
 
-private def logRetiring (sweep : RetiringAdmission.Sweep) (compact : Bool) : IO Bool := do
-  let mut failed ← log sweep.admission compact
+private def logRetiring (sweep : RetiringAdmission.Sweep) (compact : Bool)
+    (logSink : String → IO Unit := IO.eprintln) : IO Bool := do
+  let mut failed ← log sweep.admission compact logSink
   for event in sweep.retirement do
     match event with
-    | .observed _ (.error cause) | .policyFailed _ cause | .withdrawal _ (.error cause) => failed := true; IO.eprintln s!"hydra-scheduler: {cause}"
+    | .observed _ (.error cause) | .policyFailed _ cause | .withdrawal _ (.error cause) => failed := true; logSink s!"hydra-scheduler: {cause}"
     | _ => pure ()
   return failed
 

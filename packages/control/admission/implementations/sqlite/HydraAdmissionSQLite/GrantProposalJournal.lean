@@ -96,10 +96,7 @@ private def prepare (call : Call) : JournalM Preparation := do
     ON CONFLICT (scope, request_id, generation, operation) DO NOTHING;
     {selectEntries} WHERE {condition ctx.scope call.key call.operation};
     COMMIT;"
-  match ← queryEntry sql with
-  | .pending stored => return if stored = call then .pending else .conflict
-  | .settled stored receipt => return if stored = call then .settled receipt else .conflict
-  | .unprepared => throw (IO.userError "prepared call missing from SQLite grant proposal journal")
+  classifyPrepared call (← queryEntry sql)
 
 private def lookup (key : Key) (operation : UInt64) : JournalM State := do
   let ctx ← read
@@ -109,18 +106,12 @@ private def pending : JournalM (Array Call) := do
   let ctx ← read
   let answer ← querySQLite s!"
     {selectEntries} WHERE scope = {ctx.scope} AND receipt IS NULL;"
-  if answer.isEmpty then return #[]
-  (answer.splitOn "\n").toArray.mapM fun row => do
-    let .pending call ← parseEntry row
-      | throw (IO.userError "settled call returned by SQLite pending-proposal query")
-    return call
+  parsePendingRows answer parseEntry "settled call returned by SQLite pending-proposal query"
 
 private def settle (call : Call) (result : ReservedGrant.Result) : JournalM Settlement := do
   let ctx ← read
   let .grant (.recorded receipt) := result | return .notRecorded
-  let encoded := match receipt with
-    | .granted assignment => toString assignment
-    | .rejected => "rejected"
+  let encoded := encodeReceipt receipt
   let expected := Sql.assignmentLiteral call.request.expected
   let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
   let filter := condition ctx.scope call.key call.operation
@@ -131,11 +122,7 @@ private def settle (call : Call) (result : ReservedGrant.Result) : JournalM Sett
       AND expected IS {expected} AND descriptor = X'{descriptor}';
     {selectEntries} WHERE {filter};
     COMMIT;"
-  match ← queryEntry sql with
-  | .unprepared => return .unknown
-  | .pending _ => return .conflict
-  | .settled stored prior =>
-    return if stored = call ∧ prior = receipt then .settled else .conflict
+  return classifySettled call receipt (← queryEntry sql)
 
 /-- Open a named caller scope in a SQLite file. Use the same file and scope
 after restart, and associate the scope with the same authority. The scope

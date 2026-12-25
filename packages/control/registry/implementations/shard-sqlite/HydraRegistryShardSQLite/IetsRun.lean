@@ -232,16 +232,6 @@ private def Config.replayChecked (config : Config StartFailure) (observation : S
     IO (Except Sealing.ReplayObstacle (Array Sealing.ChildReplay × Bool)) :=
   ((Config.replayCheckedM observation checkpoints).run config).run
 
-/-- Replay every settled journal under its retained assignment and the
-configured child policy. Mixed inventories at a common path must agree where
-their slices overlap, and no inventory can exclude another observed branch.
-Inventories also have to agree with retained positive paths, including those
-from superseded journals. These comparisons use the premise that provisioned
-producers evaluate the same input and context. -/
-public def Config.replayChildren (config : Config StartFailure) (observation : Sealing.Observation) :
-    IO (Option (Array Sealing.ChildReplay)) :=
-  (·.toOption.map Prod.fst) <$> config.replayChecked observation
-
 private def Config.checkDecision (config : Config StartFailure)
     (checkpoints : Option (ReplayCheckpoint.Store × IetsCoverage.Manifest)) : Sealing.CheckDecision := fun observation => do
   match ← config.replayChecked observation checkpoints with

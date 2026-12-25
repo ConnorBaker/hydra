@@ -6,6 +6,7 @@ public import HydraQueue.JointRealizationConsumer
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraCompletionSQLite.History
 import HydraAdmissionSQLite.GrantProposalJournal
+import HydraFoundation.Config
 import HydraCompletionSQLite.Reserved
 import HydraQueue.DurableQueue.RegistrationAdmission
 import HydraWorkerRecoverySQLite.ReservationScope
@@ -98,7 +99,8 @@ public def Binding.open (c : Config) (admit : Bool) : IO Binding := do
   let nonce : Array Nat ← IO.ofExcept ((Json.parse target.boundary).bind fromJson?)
   DurableQueue.ensure (nonce.size == 16 && nonce.all (· < 256) && (toJson nonce).compress == target.boundary &&
     ReservationScope.valid target.history && ReservationScope.valid target.scope && !target.destination.isEmpty &&
-    (System.FilePath.mk target.directory).isAbsolute && c.database.isAbsolute && !c.database.toString.contains '\x00' &&
+    (System.FilePath.mk target.directory).isAbsolute &&
+    Hydra.Config.isSafeAbsolutePath c.database &&
     c.slots > 0 && !c.unitPool.trimAscii.isEmpty && c.port > 0 && c.port < 65536) "invalid joint target or pool"
   let (source, item, key, desc) ← c.selection
   let pin := SQLiteHistory.atIdentity "hydra_reserved_evidenced" target.history c.sqlite c.database

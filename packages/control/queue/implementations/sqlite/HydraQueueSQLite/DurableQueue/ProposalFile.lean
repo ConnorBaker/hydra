@@ -1,6 +1,7 @@
 module
 
 public import HydraAdmission.ProposalBatch
+import HydraFoundation.Fs
 import HydraFoundation.Hex
 import Lean.Data.Json
 import Std.Data.HashSet.Basic
@@ -24,22 +25,16 @@ private def path (directory : System.FilePath) := directory / "proposal-v1.json"
 observation instead of assigning new ordinals to a truncated selection. -/
 public def writer (directory : System.FilePath) (scope : ProposalBatch.Scope) : Writer := fun rows => do
   unless directory.isAbsolute do throw (IO.userError "expected a private proposal directory")
-  let token := Hydra.Hex.encode (← IO.getRandomBytes 16)
+  let token ← Hydra.Hex.randomHex 16
   let data := if rows.size > 1024 then "" else (toJson (Batch.mk scope token rows)).compress
-  let temporary := directory / s!"proposal-{token}.tmp"
-  let handle ← IO.FS.Handle.mk temporary .writeNew
-  try
-    if data.utf8ByteSize ≤ limit then handle.putStr data
-    handle.flush
-    IO.FS.rename temporary (path directory)
-  catch e => IO.FS.removeFile temporary; throw e
+  let payload := if data.utf8ByteSize ≤ limit then data else ""
+  Hydra.Fs.writeAtomic (path directory) payload (staging := directory / s!"proposal-{token}.tmp")
 
 private def decode (scope : ProposalBatch.Scope) (bytes : ByteArray) : Option Batch := do
   guard (bytes.size ≤ limit)
   let text ← String.fromUTF8? bytes
   let batch : Batch ← ((Json.parse text).bind fromJson?).toOption
-  guard (batch.scope = scope ∧ batch.token.length = 32 ∧ batch.rows.size ≤ 1024)
-  guard (batch.token.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f'))
+  guard (batch.scope = scope ∧ Hydra.Hex.isLowerHex 32 batch.token ∧ batch.rows.size ≤ 1024)
   guard (!batch.rows.isEmpty && (toJson batch).compress == text)
   let mut seen : Std.HashSet (UInt64 × UInt64) := {}
   for row in batch.rows do

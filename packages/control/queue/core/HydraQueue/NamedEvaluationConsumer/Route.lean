@@ -32,4 +32,25 @@ public structure Route where
   reportReconstructionBytes : Option Nat := none
   deriving FromJson
 
+/-- Normalized prelaunch configuration derived from a `Route`. -/
+public inductive PrelaunchMode where
+  /-- Prelaunch refusal is disabled. -/
+  | disabled
+  /-- Prelaunch refusal is enabled without a local read-only SQLite journal path. -/
+  | enabled
+  /-- Prelaunch refusal is enabled with a local read-only SQLite history path. -/
+  | withJournal (path : System.FilePath)
+  deriving DecidableEq
+
+/-- Extract the normalized `PrelaunchMode` from a route's optional config fields. -/
+@[expose] public def Route.prelaunchMode (route : Route) : PrelaunchMode :=
+  match route.enablePrelaunch.getD false, route.prelaunchJournal with
+  | true, some path => .withJournal path
+  | true, none => .enabled
+  | false, _ => .disabled
+
+/-- Whether prelaunch refusal is enabled on this route. -/
+@[expose] public def Route.prelaunchEnabled (route : Route) : Bool :=
+  route.enablePrelaunch.getD false
+
 end Hydra.Controller.NamedEvaluationConsumer
