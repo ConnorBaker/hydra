@@ -1,10 +1,12 @@
 import HydraCompletionSql.RouteObservation
 import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionSQLiteLaws.Store
+import HydraTestSupport.Assertions
 
 open Lean (FromJson Json fromJson? toJson)
 open Hydra.Completion.Promotion
 open Hydra.Completion.PromotionRoute.SQLite (Store openStore)
+open Hydra.TestSupport (requireProp)
 
 private structure Spec where
   sqlite : String
@@ -14,8 +16,7 @@ private structure Spec where
   fence_position : Nat
   deriving FromJson
 
-private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev require := @requireProp
 
 private def readJson [FromJson α] (path : System.FilePath) : IO α := do
   let input ← IO.FS.readFile path

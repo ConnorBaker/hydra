@@ -3,14 +3,13 @@ import HydraPlanning.PhaseAdvice
 import HydraPlacementRpc.Grpc.Upload
 import HydraPlacementRpc.Grpc.Upload.Response
 import HydraPlacementRpc.Grpc.Upload.Lifetime
+import HydraTestSupport.Assertions
 
 open Hydra.Scheduler (Snapshot)
 open Hydra.Scheduler.Grpc (PlanError)
 open hydra_scheduler_v1 (UploadHeader UploadInputPage UploadPosition UploadAck UploadOutputPage UploadId)
 open Std.Async Std.Net
-
-private def expect (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 -- Reusing the snapshot ID can make a stale unary answer admissible after
 -- the planner's preferred placement changes. The reply carries references

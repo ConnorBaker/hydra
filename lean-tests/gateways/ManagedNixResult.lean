@@ -1,9 +1,8 @@
 import HydraNixExecutionRecovery.Boundary
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def derivation := r#"{"version":4,"derivations":{"selected.drv":{"version":4,"system":"fixture","outputs":{"out":{"path":"expected"}},"inputs":{"drvs":{},"srcs":[]}}}}"#
 

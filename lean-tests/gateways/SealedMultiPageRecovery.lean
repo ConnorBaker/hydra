@@ -10,6 +10,7 @@ import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import Lean.Data.Json
+import HydraTestSupport.Assertions
 
 /-!
 Real PostgreSQL integration fixture for `H12` sealed multi-page cursor drain:
@@ -35,9 +36,7 @@ open Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Evaluator
 open NamedEvaluationMaterialization
 open NamedEvaluationMaterialization.Postgres
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (check)
 
 private def mkReportLine (attr : List String) (drv out : Option String) : ByteArray :=
   let base := [("attrPath", toJson attr)]

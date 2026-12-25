@@ -1,10 +1,12 @@
 import HydraWeb.Jobsets.Remote
 import HydraWebGatewayLaws.Jobsets.Remote
+import HydraTestSupport.Assertions
 
 open Hydra.Agent.Control (Command DispatchHandle Evidence Reply)
 open Hydra.Completion
 open Hydra.Controller.WorkerDispatch (Client)
 open Hydra.Web.Jobsets
+open Hydra.TestSupport (require)
 
 private def key : Key := ⟨12, 3⟩
 private def worker : NativeWorker.Config :=
@@ -13,9 +15,6 @@ private def worker : NativeWorker.Config :=
 private def tools : Tools := ⟨"/fixture/iets", "/fixture/nix", "/fixture/nix-store", "local", "/nix/store"⟩
 private def job : Hydra.Evaluator.Iets.Job := ⟨"/nix/store/fixture.drv", #[("out", some "/nix/store/result")]⟩
 private def result : Evidence := ⟨job.drvPath, "out", "/nix/store/result"⟩
-
-private def require (test : Bool) (message : String) : IO Unit := do
-  unless test do throw (IO.userError message)
 
 private structure LegacyRoute where
   name : String

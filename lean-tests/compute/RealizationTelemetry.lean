@@ -4,14 +4,13 @@ import HydraNixExecution.RealizationTelemetry
 import HydraPlanningSystemd.SystemdBaseline
 import HydraPlanningSystemdLaws.SystemdBaseline
 import HydraNixExecutionLaws.RealizationTelemetry
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.Planning
 
 open Lean Hydra.Agent.ExecutionBoundary Hydra.Agent.RealizationTelemetry
 open Hydra.Usage.SystemdTelemetry (attach)
-
-private def expect (holds : Bool) (label : String) : IO Unit :=
-  unless holds do throw (IO.userError label)
+open Hydra.TestSupport (expect)
 
 private def manager (shell chmod root : System.FilePath) : IO System.FilePath := do
   let executable := root / "systemctl-fixture"

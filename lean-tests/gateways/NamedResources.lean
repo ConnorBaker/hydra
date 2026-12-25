@@ -2,13 +2,12 @@ import HydraWeb.Jobsets.Remote
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraWebGatewayLaws.Jobsets.Remote
+import HydraTestSupport.Assertions
 
 /-! Sample the whole named pool from a gateway with no matching jobs. -/
 
 open Hydra.Web.Jobsets Hydra.Completion Lean
-
-private def check (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def maximum : Nat := 9223372036854775807
 

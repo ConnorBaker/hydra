@@ -16,6 +16,7 @@ import HydraQueueLaws.Directory.ExecutorDirectory
 import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.RegistrationAdmission
+import HydraTestSupport.Assertions
 
 open Lean (Json toJson)
 open Hydra Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
@@ -23,11 +24,9 @@ open Hydra.Controller.WarmPool.Postgres
 open PostgresAdmission.Identity
 open PostgresAdmission.ManagedWarm (Target)
 open NamedRealizationConsumer.Postgres.ManagedWarm (role Owner runPage)
+open Hydra.TestSupport (check)
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
 
 private def reject (op : IO α) : IO Unit := do
   let .error _ ← op.toBaseIO | throw (IO.userError "accepted crossed enrollment or cursor")

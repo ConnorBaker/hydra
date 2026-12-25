@@ -7,14 +7,13 @@ import HydraPlanning.RecordingForecast.Coverage
 import HydraPlanning.RecordingForecast.RetainedCpu
 import HydraMeteringLaws.PhaseAccounting
 import HydraSystemLaws.Placement.Planning.RecordingFile.SettledCpu
+import HydraTestSupport.Assertions
 
 open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry
 open Hydra.Usage.PhaseRecording
 open Hydra.Controller
 open Lean (Json toJson fromJson?)
-
-private def expect (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def hard : Snapshot := ⟨"1/0/0", #[⟨"slots", 1, 0⟩],
   #[⟨"1/0", .evaluation, #[⟨"a", "A", #[1]⟩, ⟨"b", "B", #[1]⟩]⟩]⟩

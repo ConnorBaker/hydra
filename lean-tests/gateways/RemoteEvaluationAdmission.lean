@@ -9,11 +9,13 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraAdmissionLaws.LiveAdmission
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork
 open Lean (Json toJson)
+open Hydra.TestSupport (require)
 
 private abbrev AdmissionStore := ReservedStore UInt64 UInt64 String
 
@@ -22,9 +24,6 @@ private structure Admission where
   begin : Endpoint Grpc.Start.Error → GrantCall → IO (Except (Error Grpc.Start.Error) Profiles.Admission)
   settle : Endpoint Grpc.Start.Error → GrantCall → (Seal → IO Bool) →
     IO (Except (Error Grpc.Start.Error) Settlement)
-
-private def ensure (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def claimant : UInt64 := 23
 private def authority := "fixture-evaluator-journal"
@@ -45,14 +44,14 @@ private def recoverEarly (endpoint : Legacy Grpc.Start.Error) (descriptor : Desc
     let .ok progress ← Remote.poll (IetsJournal.reader endpoint.reader) cursor 1
       | throw (IO.userError "trusted reader did not observe the original open attempt")
     if let #[entry] := progress.reports then
-      ensure (entry.ordinal == 0 && entry.report.1.name == ["ready"] && progress.cursor.terminal.isNone)
+      require (entry.ordinal == 0 && entry.report.1.name == ["ready"] && progress.cursor.terminal.isNone)
         "the original open attempt did not supply the early positive report"
       return
     IO.sleep 25
   throw (IO.userError "timed out waiting for the first accepted report")
 
 private def checkAttestation (call : GrantCall) (descriptor : Descriptor) (evidence : Seal) : IO Bool := do
-  ensure (decide (evidence.call = call ∧ evidence.descriptor = descriptor) &&
+  require (decide (evidence.call = call ∧ evidence.descriptor = descriptor) &&
     evidence.assignment == 0 && evidence.terminal.reportCount == 1 && evidence.terminal.outcome == .completed)
     "the boundary did not receive the original grant and its exact terminal marker"
   return true
@@ -70,14 +69,14 @@ private def start (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
   let .submitted run none ← PreparedGrant.run journal cut call
     | throw (IO.userError "grant delivery cut did not leave a pending exact call")
   let .error _ := run.result | throw (IO.userError "fixture exposed the lost grant reply")
-  ensure ((← store.held) == #[(call.key, 0)]) "a committed grant with lost reply did not charge capacity"
+  require ((← store.held) == #[(call.key, 0)]) "a committed grant with lost reply did not charge capacity"
   let cut : Legacy Grpc.Start.Error := { endpoint with start := fun request binding operation => do
     let .ok .admitted ← endpoint.start request binding operation
       | throw (IO.userError "the original authorized native Start was not admitted")
     return .error (.transport (IO.userError "lost original Start reply")) }
   let .error (.start (.transport _)) ← admission.begin (.legacy cut) call
     | throw (IO.userError "attempting Start exposed the withheld reply")
-  ensure ((← store.held) == #[(call.key, 0)]) "an uncertain Start released capacity"
+  require ((← store.held) == #[(call.key, 0)]) "an uncertain Start released capacity"
 
 private def reopen (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
     (journal : GrantProposalJournal.Journal UInt64 UInt64 String) (call rival : GrantCall)
@@ -108,7 +107,7 @@ private def close (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
     | .ok .open => IO.sleep 25
     | .ok (.awaitingQuiescence observed) =>
       discard (checkAttestation call descriptor observed)
-      ensure ((← store.held) == #[(call.key, 0)]) "a journal seal alone released capacity"
+      require ((← store.held) == #[(call.key, 0)]) "a journal seal alone released capacity"
       let .pending ← store.read call.key
         | throw (IO.userError "a journal seal alone resolved completion")
       let wrongSource := { endpoint with reader := ⟨fun attempt offset limit => do
@@ -152,16 +151,16 @@ private def superseded (sqlite : System.FilePath) (database : System.FilePath)
       (fun _ => throw (IO.userError "a sibling's binding reached original attestation"))
     | throw (IO.userError "the original hold accepted a terminal attributed to its successor")
   let held ← store.held
-  ensure (held.size == 2 && held.contains (call.key, 0) && held.contains (successor.key, 1))
+  require (held.size == 2 && held.contains (call.key, 0) && held.contains (successor.key, 1))
     "a misattributed terminal released a hold"
   let .ok (.settled _ .stale true) ← settle executionDecoder store (.legacy endpoint) call (checkAttestation call descriptor)
     | throw (IO.userError "the old attempt could not safely release its own hold")
-  ensure ((← store.held) == #[(successor.key, 1)]) "old settlement changed the successor allocation"
+  require ((← store.held) == #[(successor.key, 1)]) "old settlement changed the successor allocation"
 
 private def expectLoad (store : ResourceReservation.Store) (cpuA cpuB shared : Nat) : IO Unit := do
   let current ← store.capacity
   let read name := (current.find? (·.name == name)).map (·.held)
-  ensure (read "cpu-a" == some cpuA && read "cpu-b" == some cpuB && read "shared" == some shared)
+  require (read "cpu-a" == some cpuA && read "cpu-b" == some cpuB && read "shared" == some shared)
     "the evaluator grant observed different named capacity charges"
 
 private def named (phase : String) (sqlite directory executable : System.FilePath)
@@ -187,7 +186,7 @@ private def named (phase : String) (sqlite directory executable : System.FilePat
   let forged : GrantCall := { call with request.descriptor := forged }
   let noStart := { endpoint with start := noExecutable }
   let neverAttest := fun (_ : Seal) => throw (IO.userError "the changed demand reached attestation")
-  ensure (decide (NamedCapacity.interpret call.request.descriptor = .ok descriptor ∧
+  require (decide (NamedCapacity.interpret call.request.descriptor = .ok descriptor ∧
     NamedCapacity.interpret forged.request.descriptor = .ok descriptor) &&
     call.request.descriptor != forged.request.descriptor) "the changed vector did not preserve the decoded work"
   match phase with
@@ -247,7 +246,7 @@ private def queueCase (phase : String) (sqlite directory executable : System.Fil
       let observed ← EvaluationWork.observe (IetsJournal.executionReader endpoint.reader)
         ⟨producer.attempt, producer.source⟩
       if let .ok (.sealed evidence) := observed then
-        ensure (evidence.terminal.reportCount == 1 && evidence.terminal.outcome.outcome == .completed)
+        require (evidence.terminal.reportCount == 1 && evidence.terminal.outcome.outcome == .completed)
           "the exact headless evaluator seal changed"
         return
       IO.sleep 25
@@ -310,7 +309,7 @@ def main (args : List String) : IO Unit := do
     ⟨Array.replicate 32 2⟩)
   let call : GrantCall := ⟨mainKey, 10, ⟨claimant, none, descriptor.encode⟩⟩
   let rival : GrantCall := ⟨otherKey, 11, ⟨claimant, none, competing.encode⟩⟩
-  ensure (decide (Descriptor.decode call.request.descriptor = .ok descriptor)) "changed immutable descriptor bytes"
+  require (decide (Descriptor.decode call.request.descriptor = .ok descriptor)) "changed immutable descriptor bytes"
   match mode with
   | "start" => start admission endpoint journal call
   | "reopen" => reopen admission endpoint journal call rival descriptor

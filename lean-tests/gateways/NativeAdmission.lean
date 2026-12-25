@@ -8,12 +8,11 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraWeb.Jobsets.NativeAdmission
+import HydraTestSupport.Assertions
 
 open Hydra.Agent Hydra.Controller Hydra.Completion Hydra.Web.Jobsets
 open Hydra.Scheduler (Snapshot)
-
-private def require (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def drv := "/nix/store/00000000000000000000000000000000-job.drv"
 private def out := "/nix/store/11111111111111111111111111111111-job"

@@ -2,15 +2,11 @@ import HydraNixExecutionRecovery.Boundary
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 import HydraStore.Retention
 import HydraStoreNixLaws.RealizationRefinement
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Agent Hydra.Agent.ExecutionBoundary Hydra.Agent.NixExecutionBoundary
 open Hydra.Store Hydra.Store.PublicationEvidence
-
-private def require (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
-
-private def rejects (action : IO α) (message : String) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError message)
+open Hydra.TestSupport (require reject)
 
 private def checked (cmd : System.FilePath) (store : String) (args : Array String) : IO String := do
   let result ← IO.Process.output { cmd := cmd.toString, args := #["--store", store] ++ args }
@@ -167,7 +163,7 @@ private def direct (nix : System.FilePath) (client : Nix.Client) (dir : System.F
   let relabelled ← IO.ofExcept (interpretRealization other dir selection.job "dev" document report)
   require (relabelled.client.store == other.store && relabelled.outputs == bundle.outputs)
     "expected pure replay under the supplied client"
-  rejects (run { same with origin := other, target := other }) "worker used an unrelated registry"
+  reject (run { same with origin := other, target := other }) "worker used an unrelated registry"
 
   -- Preserve genuine successful stdout but fail the build command.
   let tool := root / "failed-build"
@@ -258,20 +254,20 @@ def main (args : List String) : IO Unit := do
   let binding : Binding := ⟨⟨1, 2⟩, ⟨4, 7, 3, "handover"⟩⟩
   let identity := boundary.identity binding
   let foreign := other.identity binding
-  rejects (OutputRoot.reserve directory foreign) "wrong authority reserved this occurrence"
+  reject (OutputRoot.reserve directory foreign) "wrong authority reserved this occurrence"
   let link ← OutputRoot.reserve directory identity
   let output ← build nix tool store bash system (some link)
   collect client
   require (output == baseline && (← System.FilePath.pathExists output))
     "GC lost the selected result before the first executor check"
   OutputRoot.check directory identity "dev" output client
-  rejects (OutputRoot.reserve directory identity) "reused a launch root"
-  rejects (OutputRoot.release directory foreign "dev" output client) "wrong boundary released a launch root"
+  reject (OutputRoot.reserve directory identity) "reused a launch root"
+  reject (OutputRoot.release directory foreign "dev" output client) "wrong boundary released a launch root"
   let child := (← IO.FS.readFile output).trimAscii.toString
   require (child != output && (← System.FilePath.pathExists child)) "expected a distinct retained child"
-  rejects (OutputRoot.release directory identity "dev" child client)
+  reject (OutputRoot.release directory identity "dev" child client)
     "a different target released a launch root"
-  rejects (OutputRoot.check directory identity "out" output client) "selected a different output"
+  reject (OutputRoot.check directory identity "out" output client) "selected a different output"
   OutputRoot.check directory identity "dev" output client
 
   let info ← checked nix store #["path-info", "--recursive", "--json", "--json-format", "2", "--", output]
@@ -283,8 +279,8 @@ def main (args : List String) : IO Unit := do
   let pin ← registry.ensure "handover" evidence
   OutputRoot.release directory identity "dev" output client
   OutputRoot.release directory identity "dev" output client
-  rejects (OutputRoot.reserve directory identity) "re-reserved a released occurrence"
-  rejects (OutputRoot.check directory identity "dev" output client)
+  reject (OutputRoot.reserve directory identity) "re-reserved a released occurrence"
+  reject (OutputRoot.check directory identity "dev" output client)
     "the permanent root stood in for the released execution root"
   collect client
   let .retained live ← registry.observe pin.handle "after"

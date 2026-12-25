@@ -1,8 +1,10 @@
 import HydraRegistryShardSQLite.Registry
 import HydraRegistryShardSQLite.Sealing
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.ShardAuthority.SQLite
 open Hydra.Controller.ShardAuthority
+open Hydra.TestSupport (requireProp)
 
 private def root : Obligation := ⟨"root:", "scope\nα"⟩
 private def parent : Parent := ⟨"report parent", "immutable input", root⟩
@@ -12,8 +14,7 @@ private def replacement : Assignment := ⟨2, "journal:worker/attempt-2"⟩
 private def report : Report :=
   ⟨parent, root.id, first, UInt64.size + 17, ["pkg", "a.b'\n"], "normalized:答案"⟩
 
-private def check (condition : Prop) [Decidable condition] (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
+private abbrev check := @requireProp
 
 private def verifySettlement : CheckSettlement := fun _ _ _ _ _ _ => pure false
 

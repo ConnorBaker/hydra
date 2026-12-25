@@ -32,6 +32,7 @@ import HydraElasticityPostgresLaws.Managed.Registration
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.RegistrationAdmission
+import HydraTestSupport.Assertions
 
 /-! Drive the packaged warm worker and its detached entry over gRPC and
 PostgreSQL. The stock mode uses a real guest service and Nix store. The
@@ -43,9 +44,7 @@ open Hydra.Agent.Control (Command DispatchHandle Evidence Reply)
 open Hydra.Controller.WarmPool.Postgres
 open Hydra.Controller.WorkerDispatch (ScopedTransport)
 open Std.Async Std.Net
-
-private def require (ok : Bool) (why : String) : IO Unit := do
-  unless ok do throw (IO.userError why)
+open Hydra.TestSupport (require)
 
 private def await (check : IO Bool) (why : String) : IO Unit := do
   for _ in [:1000] do

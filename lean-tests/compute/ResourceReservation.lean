@@ -2,16 +2,15 @@ import HydraCompletionPostgres.ResourceReserved
 import HydraCompletionSQLite.ResourceReserved
 import HydraAuthority.GrantProposal
 import Std.Sync.Mutex
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.Completion.ResourceReservation (Binding Charge Limit)
 open Hydra.GrantProposal (Call)
+open Hydra.TestSupport (expect)
 
 private abbrev Offer := Call UInt64 UInt64 String
 private abbrev ResourceStore := ResourceReservation.Store
-
-private def expect (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def offer (key : Key) (operation claimant : UInt64) (expected : Option Nat)
     (work : String) (demand : Array Charge) : IO Offer := do

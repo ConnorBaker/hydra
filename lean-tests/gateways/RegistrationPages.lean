@@ -13,13 +13,12 @@ import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Reserved
 import HydraPlacementRpc.Grpc
 import HydraPlacementRpcLaws.Grpc
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Completion
 open Lean (Json toJson)
 open Std.Async Std.Net
-
-private def expect (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def enrollment (operation : UInt64) (worker : String := "worker") : ByteArray :=
   (Json.mkObj [("placements", toJson #[Json.mkObj [

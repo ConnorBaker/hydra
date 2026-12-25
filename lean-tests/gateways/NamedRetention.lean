@@ -13,14 +13,13 @@ import HydraStore.ArtifactTransfer
 import HydraSystemLaws.Store.PublicationRefinement
 import HydraDeliveryFilesLaws.NamedDelivery.Command
 import HydraDeliverySQLiteLaws.NamedDelivery.Worker
+import HydraTestSupport.Assertions
 
 /-! A protected, synthetic joined report in a real named SQLite history.
 Use two private local Nix stores. The fixture supplies a provisional link. The production adapter installs durable roots. -/
 
 open Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Store
-
-private def require (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def refuses (act : IO α) (message : String) : IO Unit := do
   let .error error ← act.toBaseIO | throw (IO.userError s!"accepted: {message}")

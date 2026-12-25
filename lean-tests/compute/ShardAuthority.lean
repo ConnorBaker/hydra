@@ -1,6 +1,8 @@
 import HydraRegistryShardSQLite.Registry
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.ShardAuthority.SQLite
+open Hydra.TestSupport (requireProp)
 
 private def root : Obligation := ⟨"root", "a,b,c"⟩
 private def parent : Parent := ⟨"parent:\"\n", "bound input:\nπ", root⟩
@@ -15,8 +17,7 @@ private def partition : Array Obligation := #[right, left]
 private def peerAssignment : Assignment := ⟨1, "peer-journal"⟩
 private def abandonPeer : Command := .abandon left.id peerAssignment
 
-private def check (condition : Prop) [Decidable condition] (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
+private abbrev check := @requireProp
 
 private def verify : CheckSettlement := fun bound original assignment covered evidence children => do
   check (bound = parent ∧ original = root) "verification received the wrong immutable binding"

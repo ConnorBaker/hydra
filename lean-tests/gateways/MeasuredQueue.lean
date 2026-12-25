@@ -17,6 +17,7 @@ import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.ResourceReserved
 import HydraEvaluationNixCacheLaws.Profiles
 import HydraMeteringLinuxLaws.SystemdTelemetry
+import HydraTestSupport.Assertions
 
 /-! Exercise the inline planner through SQLite registration and charged
 settlement. Evaluation runs Iets without instantiation. With the four
@@ -32,9 +33,7 @@ open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Hydra.Controller.Planning
 open Hydra.Usage.PhaseRecording (Recording)
 open Lean (Json toJson)
-
-private def expect (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def workers := #["A", "B"]
 

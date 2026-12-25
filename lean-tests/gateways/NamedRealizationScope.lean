@@ -9,6 +9,7 @@ import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraQueueSQLiteLaws.NamedRealizationConsumer
+import HydraTestSupport.Assertions
 
 /-! Two reservation histories grant the identical proposal. Neither a
 worker command nor local settlement may cross histories. A second consumer
@@ -16,11 +17,9 @@ can recover an obsolete unused hold without the original worker. -/
 
 open Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Controller.NamedRealizationConsumer
 open Lean (Json toJson)
+open Hydra.TestSupport (expect)
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
-
-private def expect (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
 
 private def refuse (action : IO α) : IO Unit := do
   let .error _ ← action.toBaseIO | throw (IO.userError "mixed worker authority accepted")

@@ -5,6 +5,7 @@ import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraWorkerRecoveryPostgres.RouteConfig
 import HydraCompletionPostgresLaws.Promotion
+import HydraTestSupport.Assertions
 
 open Hydra.Controller
 open Hydra.Completion
@@ -14,9 +15,9 @@ open Hydra.Agent.RecoveryPostgres
 open Hydra.Agent.NixExecutionBoundary (LaunchLedger)
 open Hydra.Agent.ExecutionAuthority (Handle)
 open Lean (Json fromJson? toJson)
+open Hydra.TestSupport (requireProp)
 
-private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
+private abbrev require := @requireProp
 
 private def requireError (part : String) (action : IO α) : IO Unit := do
   let .error error ← action.toBaseIO | throw (IO.userError "unexpected authoritative reply")
