@@ -139,16 +139,6 @@ end Operations
 
 end TwoPhaseCAS
 
-/-- A position tagged with its lineage identifier. Positions are comparable
-only within the same lineage, modeling a fibered preorder over lineages. -/
-@[ext]
-public structure WithLineage (Lineage Pos : Type*) where
-  /-- Lineage identity distinguishing independent histories. -/
-  lineage : Lineage
-  /-- Position inside that lineage's preorder. -/
-  pos : Pos
-  deriving DecidableEq, Repr
-
 namespace WithLineage
 
 variable {Lineage Pos : Type*}

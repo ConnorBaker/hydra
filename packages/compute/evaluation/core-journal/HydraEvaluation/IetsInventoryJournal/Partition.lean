@@ -151,15 +151,13 @@ public theorem partitionTree_sound (ok : partitionTree expected journals = some 
     exact fun _ h => List.mem_map_of_mem h
   simp [partitionTree, Option.bind_eq_some_iff] at ok
   have closed := ok.2.2
-  constructor
-  · rintro ⟨p, member, answer⟩
-    obtain ⟨row, hit, event⟩ := Projection.answer_row answer
-    exact report _ (retained p member) _ _ (Projection.report_cited hit) event
-  · have step : ∀ path, seen views path = true →
-        (actual path = some result → ∃ p ∈ views, p.answer path = some result) ∧
-        ∀ child suffix, actual (path ++ child :: suffix) = some result →
-          seen views (path ++ [child]) = true := by
-      intro path observed
+  refine tree_closure_sound (seen := seen views)
+    (hasAnswer := fun path r => ∃ p ∈ views, p.answer path = some r)
+    (actual := actual) (Bool.and_eq_true_iff.mp closed).1
+    (fun _ _ ⟨p, member, answer⟩ => by
+      obtain ⟨row, hit, event⟩ := Projection.answer_row answer
+      exact report _ (retained p member) _ _ (Projection.report_cited hit) event)
+    (fun path observed => by
       obtain ⟨p, member, indexed⟩ := List.any_eq_true.mp observed
       unfold Projection.indexed at indexed
       cases hit : p.byPath[path]? with
@@ -171,40 +169,26 @@ public theorem partitionTree_sound (ok : partitionTree expected journals = some 
           simp [hit, event, Event.path] at indexed
           subst path
           have eq := report _ (retained p member) _ _ cited event
-          constructor
-          · intro wanted
-            simp [eq] at wanted
+          refine ⟨fun r wanted => ?_, fun child suffix r wanted => ?_⟩
+          · simp [eq] at wanted
             exact ⟨p, member, by simp [Projection.answer, Projection.reportAt, hit, event, wanted]⟩
-          · intro child suffix wanted
-            rw [leaf _ _ eq] at wanted
+          · rw [leaf _ _ eq] at wanted
             contradiction
         | inventory frame =>
           simp [hit, event, Event.path] at indexed
           subst path
-          constructor
-          · simp [(inventory _ (retained p member) _ _ cited event).1]
-          · intro child suffix wanted
-            obtain ⟨q, incl, row, present, f, observedFrame, same, covers⟩ :=
-              covering roster member entry.property event
-                (complete.expanded closed member entry.property event) child
-            have valid := (inventory _ (retained q incl) _ _
-              (Sealed.cites_of_mem present) observedFrame).2
-            have listed := (valid child covers).mpr (by rw [same]; exact edge _ _ _ _ wanted)
-            have checked := complete.expanded closed incl present observedFrame
-            rw [← same]
-            exact Array.all_eq_true_iff_forall_mem.mp
-              (Bool.and_eq_true_iff.mp checked).2 child listed
-    have walk : ∀ path suffix, seen views path = true →
-        actual (path ++ suffix) = some result →
-        ∃ p ∈ views, p.answer (path ++ suffix) = some result := by
-      intro path suffix observed wanted
-      induction suffix generalizing path with
-      | nil => simpa using (step path observed).1 (by simpa using wanted)
-      | cons child suffix ih =>
-        have next := (step path observed).2 child suffix wanted
-        rw [List.append_cons] at wanted ⊢
-        exact ih _ next wanted
-    intro wanted
-    simpa using walk [] name (Bool.and_eq_true_iff.mp closed).1 (by simpa using wanted)
+          refine ⟨fun _ wanted => by simp [(inventory _ (retained p member) _ _ cited event).1] at wanted,
+            fun child suffix _ wanted => ?_⟩
+          obtain ⟨q, incl, row, present, f, observedFrame, same, covers⟩ :=
+            covering roster member entry.property event
+              (complete.expanded closed member entry.property event) child
+          have valid := (inventory _ (retained q incl) _ _
+            (Sealed.cites_of_mem present) observedFrame).2
+          have listed := (valid child covers).mpr (by rw [same]; exact edge _ _ _ _ wanted)
+          have checked := complete.expanded closed incl present observedFrame
+          rw [← same]
+          exact Array.all_eq_true_iff_forall_mem.mp
+            (Bool.and_eq_true_iff.mp checked).2 child listed)
+    name result
 
 end Hydra.Evaluator.IetsInventoryJournal

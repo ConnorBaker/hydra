@@ -1,6 +1,7 @@
 module
 
 public import HydraPlacementLaws.Admission
+public import HydraSemantics.Temporal
 public import Mathlib.Order.Filter.Finite
 import all HydraEvaluationLaws.Execution.CausalAdmission
 import all HydraAuthorityLaws.Execution.GrantAuthorization
@@ -122,14 +123,12 @@ public theorem Retry.live {s : Snapshot} {p : Snapshot.Plan} {x : Snapshot.Selec
   exact ⟨known, first, hi, sent, admitted, live_interval retry.steps track bound sent waiting admitted⟩
 
 /-- First occurrence at or after a cut, in the clock of the given trace. -/
-@[expose] public def FirstSince (cut : Nat) (p : Nat → Prop) (t : Nat) : Prop :=
-  cut ≤ t ∧ p t ∧ ∀ u, cut ≤ u → u < t → ¬p u
+public abbrev FirstSince (cut : Nat) (p : Nat → Prop) (t : Nat) : Prop :=
+  Hydra.Semantics.Temporal.FirstSince cut p t
 
 private theorem firstSince_exists {cut : Nat} {p : Nat → Prop}
-    (hit : ∃ t, cut ≤ t ∧ p t) : ∃ t, FirstSince cut p t := by
-  classical
-  obtain ⟨lo, yes⟩ := Nat.find_spec hit
-  exact ⟨Nat.find hit, lo, yes, fun u ge lt ok => Nat.find_min hit lt ⟨ge, ok⟩⟩
+    (hit : ∃ t, cut ≤ t ∧ p t) : ∃ t, FirstSince cut p t :=
+  Hydra.Semantics.Temporal.exists_first_since hit
 
 /-- A report is indexed by the exact candidate. Its attribution to real
 work is an adapter obligation. A missing report, missed contact or policy

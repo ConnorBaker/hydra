@@ -165,18 +165,12 @@ def register (server : _root_.Grpc.Server) (policy : Policy) (limits : Limits)
 /-- Keep upload exchanges within one complete gRPC request frame. The byte
 guard runs before half-close so an oversized body is declined early. -/
 def handler (server : _root_.Grpc.Server) (limits : Limits) : H2.StreamHandler :=
-  let next : H2.StreamHandler := server.handlerFor
-  Hydra.Transport.Grpc.limitUnaryRequest limits.requestWireBytes fun stream headers body ended sent => do
-    let upload := headers.any fun header =>
-      header.name == _root_.Grpc.Metadata.ascii ":path" &&
-        (String.fromUTF8? header.value).any (·.startsWith s!"/{service}/")
-    if ended && upload then
-      let frame := Bytes.Slice.ofByteArray body
-      unless (Bytes.BE.readU32 frame 1).any (fun count =>
-        count.toNat + 5 == body.size && frame.get! 0 ≤ 1) do
-        let status := _root_.Grpc.Status.invalidArgument "placement upload requires one complete unary message"
-        return { headers := _root_.Grpc.Metadata.trailersOnly status }
-    next stream headers body ended sent
+  Hydra.Transport.Grpc.serveSingleUncompressedFrame
+    limits.requestWireBytes
+    "placement upload requires one complete unary message"
+    server.handlerFor
+    (allowCompressed := true)
+    (whenPath := some (·.startsWith s!"/{service}/"))
 
 /-- Serve a scheduler planner over H2C, optionally enabling the positional
 upload service when `uploadBytes?` is `some retainedBytes`. -/

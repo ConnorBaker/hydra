@@ -41,6 +41,10 @@ name = "hydra-lib-planning"
 path = "../../planning/core"
 
 [[require]]
+name = "hydra-lib-semantics"
+path = "../../../foundation/semantics"
+
+[[require]]
 name = "hydra-lib-sessions"
 path = "../../../substrates/protocol/sessions"
 

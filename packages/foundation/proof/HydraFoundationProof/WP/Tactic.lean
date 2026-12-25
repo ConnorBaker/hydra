@@ -121,6 +121,44 @@ public theorem Array.forIn_except_ok_inv {ε α β : Type}
     (fun x hx => hdone x (Array.mem_toList_iff.mp hx))
     hfinish run
 
+/-- General `EST.Out` loop-invariant induction for `List.forIn` over `EIO`,
+supporting early termination via `ForInStep.done` and thrown errors via `errInv`. -/
+public theorem List.forIn_EIO_inv {ε α β : Type}
+    (xs : List α) (init : β) (f : α → β → EIO ε (ForInStep β))
+    (inv : β → World → Prop) (doneInv : β → World → Prop)
+    (errInv : ε → World → Prop)
+    {s : World} (hinit : inv init s)
+    (hyield : ∀ x ∈ xs, ∀ acc next u v, inv acc u → f x acc u = .ok (.yield next) v → inv next v)
+    (hdone : ∀ x ∈ xs, ∀ acc next u v, inv acc u → f x acc u = .ok (.done next) v → doneInv next v)
+    (herror : ∀ x ∈ xs, ∀ acc err u v, inv acc u → f x acc u = .error err v → errInv err v)
+    (hfinish : ∀ acc u, inv acc u → doneInv acc u) :
+    match forIn xs init f s with
+    | .ok val t => doneInv val t
+    | .error err t => errInv err t := by
+  induction xs generalizing init s with
+  | nil =>
+    simp only [List.forIn_nil]
+    rw [show (pure init : EIO ε β) s = .ok init s from EIO.pure_eq init s]
+    exact hfinish init s hinit
+  | cons x rest ih =>
+    simp only [List.forIn_cons]
+    cases hstep : f x init s with
+    | error err u =>
+      rw [EIO.bind_of_error _ hstep]
+      exact herror x List.mem_cons_self init err s u hinit hstep
+    | ok step u =>
+      rw [EIO.bind_of_ok _ hstep]
+      cases step with
+      | done next =>
+        dsimp only
+        rw [show (pure next : EIO ε β) u = .ok next u from EIO.pure_eq next u]
+        exact hdone x List.mem_cons_self init next s u hinit hstep
+      | yield next =>
+        exact ih next (hyield x List.mem_cons_self init next s u hinit hstep)
+          (fun y hy => hyield y (List.mem_cons_of_mem x hy))
+          (fun y hy => hdone y (List.mem_cons_of_mem x hy))
+          (fun y hy => herror y (List.mem_cons_of_mem x hy))
+
 /-- Stateful loop-invariant induction for `List.forIn` over `EIO`, supporting
 early termination via `ForInStep.done`. -/
 public theorem List.forIn_EIO_ok_inv {ε α β : Type}
@@ -131,24 +169,9 @@ public theorem List.forIn_EIO_ok_inv {ε α β : Type}
     (hdone : ∀ x ∈ xs, ∀ acc next u v, inv acc u → f x acc u = .ok (.done next) v → doneInv next v)
     (hfinish : ∀ acc u, inv acc u → doneInv acc u)
     {out : β} (run : forIn xs init f s = .ok out t) : doneInv out t := by
-  induction xs generalizing init s with
-  | nil =>
-    simp only [List.forIn_nil] at run
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok run
-    exact hfinish init s hinit
-  | cons x rest ih =>
-    simp only [List.forIn_cons, EIO.bind_ok_iff] at run
-    obtain ⟨step, u, hstep, hnext⟩ := run
-    cases step with
-    | done next =>
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok hnext
-      exact hdone x List.mem_cons_self init next s u hinit hstep
-    | yield next =>
-      have hinv' := hyield x List.mem_cons_self init next s u hinit hstep
-      exact ih next hinv'
-        (fun y hy => hyield y (List.mem_cons_of_mem x hy))
-        (fun y hy => hdone y (List.mem_cons_of_mem x hy))
-        hnext
+  have h := List.forIn_EIO_inv xs init f inv doneInv (fun _ _ => True) hinit hyield hdone
+    (fun _ _ _ _ _ _ _ _ => trivial) hfinish
+  rwa [run] at h
 
 /-- Stateful loop-invariant induction for `Array.forIn` over `EIO`, supporting
 early termination via `ForInStep.done`. -/
@@ -201,47 +224,26 @@ public theorem Array.mapM_except_ok_mem {ε α β : Type} {f : α → Except ε 
 /-! ## `peel_eio` tactic -/
 
 /-- Unwind nested `EIO`, `IO.ofExcept`, `ExceptT`, `OptionT`, `ReaderT`, and
-`Except` monadic success equations (`= .ok ...` / `= .ok (some ...) ...`). -/
-macro "peel_eio" : tactic =>
+`Except` monadic success equations (`= .ok ...` / `= .ok (some ...) ...`),
+optionally at a tactic location (`at h`). -/
+macro "peel_eio" loc:(Lean.Parser.Tactic.location)? : tactic =>
   `(tactic| simp only [
-      Hydra.WP.EIO.bind_ok_iff,
-      Hydra.WP.EIO.pure_ok_iff,
-      Hydra.WP.IO.ofExcept_ok_iff,
-      Hydra.WP.ExceptT.bind_ok_iff,
-      Hydra.WP.ExceptT.lift_ok_iff,
-      Hydra.WP.OptionT.bind_some_iff,
-      Hydra.WP.OptionT.lift_some_iff,
-      Hydra.WP.OptionT.guard_some_iff,
-      Hydra.WP.OptionT.readerT_guard_some_iff,
-      Hydra.WP.OptionT.pure_some_iff,
-      Hydra.WP.ReaderT.bind_ok_iff,
-      Hydra.WP.ReaderT.lift_ok_iff,
-      Hydra.WP.Except.bind_ok_iff,
-      Hydra.WP.Except.map_ok_iff,
-      Hydra.WP.Except.mapError_ok,
-      Hydra.WP.Except.mapError_bind_ok,
-      pure_bind])
-
-/-- Unwind nested `EIO`, `IO.ofExcept`, `ExceptT`, `OptionT`, `ReaderT`, and
-`Except` monadic success equations in hypothesis `h`. -/
-macro "peel_eio" " at " h:ident : tactic =>
-  `(tactic| simp only [
-      Hydra.WP.EIO.bind_ok_iff,
-      Hydra.WP.EIO.pure_ok_iff,
-      Hydra.WP.IO.ofExcept_ok_iff,
-      Hydra.WP.ExceptT.bind_ok_iff,
-      Hydra.WP.ExceptT.lift_ok_iff,
-      Hydra.WP.OptionT.bind_some_iff,
-      Hydra.WP.OptionT.lift_some_iff,
-      Hydra.WP.OptionT.guard_some_iff,
-      Hydra.WP.OptionT.readerT_guard_some_iff,
-      Hydra.WP.OptionT.pure_some_iff,
-      Hydra.WP.ReaderT.bind_ok_iff,
-      Hydra.WP.ReaderT.lift_ok_iff,
-      Hydra.WP.Except.bind_ok_iff,
-      Hydra.WP.Except.map_ok_iff,
-      Hydra.WP.Except.mapError_ok,
-      Hydra.WP.Except.mapError_bind_ok,
-      pure_bind] at $h:ident)
+      _root_.Hydra.WP.EIO.bind_ok_iff,
+      _root_.Hydra.WP.EIO.pure_ok_iff,
+      _root_.Hydra.WP.IO.ofExcept_ok_iff,
+      _root_.Hydra.WP.ExceptT.bind_ok_iff,
+      _root_.Hydra.WP.ExceptT.lift_ok_iff,
+      _root_.Hydra.WP.OptionT.bind_some_iff,
+      _root_.Hydra.WP.OptionT.lift_some_iff,
+      _root_.Hydra.WP.OptionT.guard_some_iff,
+      _root_.Hydra.WP.OptionT.readerT_guard_some_iff,
+      _root_.Hydra.WP.OptionT.pure_some_iff,
+      _root_.Hydra.WP.ReaderT.bind_ok_iff,
+      _root_.Hydra.WP.ReaderT.lift_ok_iff,
+      _root_.Hydra.WP.Except.bind_ok_iff,
+      _root_.Hydra.WP.Except.map_ok_iff,
+      _root_.Hydra.WP.Except.mapError_ok,
+      _root_.Hydra.WP.Except.mapError_bind_ok,
+      pure_bind] $[$loc]?)
 
 end Hydra.WP

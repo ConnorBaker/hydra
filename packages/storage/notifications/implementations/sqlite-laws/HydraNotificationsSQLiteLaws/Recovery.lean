@@ -57,11 +57,21 @@ private theorem literal_ok {α : Type} [ToJson α] [FromJson α] [DecidableEq α
     (h : Canonical α) (a : α) : literal a = pure (blob (encode a)) := by
   simp [literal, h a invalid, blob]
 
-private theorem write_ok {history : History} {command key exact : String} {s t : World}
-    {result : WriteResult} (run : history.run (transaction command key exact) s = .ok (tag result) t) :
-    write history command key exact s = .ok result t := by
-  unfold write; erw [EIO.bind_of_ok _ run]; apply Triple.ok_of
-  cases result <;> vcgen <;> simp_all [tag]
+private def decodeTag (answer : String) : IO WriteResult :=
+  match answer with
+  | "recorded" => pure .recorded
+  | "replayed" => pure .replayed
+  | "conflict" => pure .conflict
+  | "unknown" => pure .unknown
+  | _ => throw invalid
+
+private theorem decodeTag_ok (w : World) (result : WriteResult) :
+    decodeTag (tag result) w = .ok result w := by
+  cases result <;> exact EIO.pure_eq _ _
+
+private theorem write_eq (history : History) (command key exact : String) :
+    write history command key exact = (history.run (transaction command key exact) >>= decodeTag) :=
+  rfl
 
 end
 
@@ -112,49 +122,54 @@ variable [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
   {history : History} {scope : String} {raw after : Raw} {state : State I D P R}
   {row : Occurrence I D P} {receipt : R} {s t : World}
 
+private theorem record_eq (snap : Snapshot raw state) :
+    (history.store scope : Store I D P R).record row =
+      (history.run (mutation (encodeScope scope) (encodeRow row) none) >>= decodeTag) := by
+  simp only [History.store, literal_ok snap.key, literal_ok snap.dest,
+    literal_ok snap.payload, pure_bind, write_eq]; rfl
+
+private theorem acknowledge_eq (snap : Snapshot raw state) :
+    (history.store scope : Store I D P R).acknowledge row receipt =
+      (history.run (mutation (encodeScope scope) (encodeRow row) (some (encode receipt))) >>= decodeTag) := by
+  simp only [History.store, literal_ok snap.key, literal_ok snap.dest,
+    literal_ok snap.payload, literal_ok snap.evidence, pure_bind, write_eq]; rfl
+
 /-- Convert the status from the insert or its fallback SELECT. -/
 public theorem Record.result (h : Record history scope raw after state row s t) :
     (history.store scope : Store I D P R).record row s = .ok (state.record row.id row.binding).1 t := by
   obtain ⟨snap, _, run⟩ := h
-  rw [effect_record] at run; rw [← (snap.rep.record snap.key snap.dest snap.payload row).1]
-  simp only [History.store, literal_ok snap.key, literal_ok snap.dest, literal_ok snap.payload, pure_bind]
-  exact write_ok run
+  rw [effect_record] at run
+  exact RawSql.record_result snap.rep snap.key snap.dest snap.payload (record_eq snap) run decodeTag_ok
 
 /-- An error instead of the transaction result propagates unchanged. -/
 public theorem LostRecord.result {cause : IO.Error}
     (h : LostRecord history scope raw after state row cause s t) :
-    (history.store scope : Store I D P R).record row s = .error cause t := by
-  obtain ⟨snap, _, run⟩ := h
-  simp only [History.store, literal_ok snap.key, literal_ok snap.dest, literal_ok snap.payload, pure_bind]
-  unfold write; erw [EIO.bind_of_error _ run]
+    (history.store scope : Store I D P R).record row s = .error cause t :=
+  RawSql.lost_result (record_eq h.1) h.2.2
 
 /-- The actual result distinguishes exact replay from conflict and absence. -/
 public theorem Acknowledge.result (h : Acknowledge history scope raw after state row receipt s t) :
     (history.store scope : Store I D P R).acknowledge row receipt s =
       .ok (state.acknowledge row.id row.binding receipt).1 t := by
   obtain ⟨snap, _, run⟩ := h
-  rw [effect_acknowledge] at run; rw [← (snap.rep.acknowledge snap.key snap.dest snap.payload snap.evidence row receipt).1]
-  simp only [History.store, literal_ok snap.key, literal_ok snap.dest, literal_ok snap.payload,
-    literal_ok snap.evidence, pure_bind]
-  exact write_ok run
+  rw [effect_acknowledge] at run
+  exact RawSql.acknowledge_result snap.rep snap.key snap.dest snap.payload snap.evidence
+    (acknowledge_eq snap) run decodeTag_ok
 
 /-- The three retained fields or absence determine the lookup result. -/
 public theorem Lookup.result {key : I} (h : Lookup history scope raw state key s t) :
     (history.store scope : Store I D P R).lookup key s = .ok (state key) t := by
   obtain ⟨snap, answer, run, frame⟩ := h
   unfold selectEntry encodeScope at run
-  simp only [History.store, literal_ok snap.key, Hydra.Sql.encodeBlob, pure_bind]
-  erw [EIO.bind_of_ok _ run, snap.rep.lookup snap.dest snap.payload snap.evidence key invalid frame]
-  set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+  exact RawSql.lookup_result (invalid := invalid) snap.rep snap.dest snap.payload snap.evidence
+    (by simp only [History.store, literal_ok snap.key, Hydra.Sql.encodeBlob, pure_bind])
+    run frame
 
 /-- Failure after the receipt transaction leaves the caller uncertain. -/
 public theorem LostAcknowledge.result {cause : IO.Error}
     (h : LostAcknowledge history scope raw after state row receipt cause s t) :
-    (history.store scope : Store I D P R).acknowledge row receipt s = .error cause t := by
-  obtain ⟨snap, _, run⟩ := h
-  simp only [History.store, literal_ok snap.key, literal_ok snap.dest, literal_ok snap.payload,
-    literal_ok snap.evidence, pure_bind]
-  unfold write; erw [EIO.bind_of_error _ run]
+    (history.store scope : Store I D P R).acknowledge row receipt s = .error cause t :=
+  RawSql.lost_result (acknowledge_eq h.1) h.2.2
 
 section
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
@@ -189,26 +204,26 @@ omit [DecidableEq R]
 /-- Interpret the durable cut independently of delivery of its reply. -/
 public theorem Record.committed (h : Record history scope raw after state row s t) :
     Represents after (state.record row.id row.binding).2 :=
-  h.effect ▸ (h.1.rep.record h.1.key h.1.dest h.1.payload row).2
+  RawSql.record_committed h.1.rep h.1.key h.1.dest h.1.payload h.effect
 
 /-- Interpret the durable cut independently of delivery of its reply. -/
 public theorem LostRecord.committed {cause : IO.Error}
     (h : LostRecord history scope raw after state row cause s t) :
     Represents after (state.record row.id row.binding).2 :=
-  h.effect ▸ (h.1.rep.record h.1.key h.1.dest h.1.payload row).2
+  RawSql.record_committed h.1.rep h.1.key h.1.dest h.1.payload h.effect
 
 end
 
 /-- Interpret the durable cut independently of delivery of its reply. -/
 public theorem Acknowledge.committed (h : Acknowledge history scope raw after state row receipt s t) :
     Represents after (state.acknowledge row.id row.binding receipt).2 :=
-  h.effect ▸ (h.1.rep.acknowledge h.1.key h.1.dest h.1.payload h.1.evidence row receipt).2
+  RawSql.acknowledge_committed h.1.rep h.1.key h.1.dest h.1.payload h.1.evidence h.effect
 
 /-- Interpret the durable cut independently of delivery of its reply. -/
 public theorem LostAcknowledge.committed {cause : IO.Error}
     (h : LostAcknowledge history scope raw after state row receipt cause s t) :
     Represents after (state.acknowledge row.id row.binding receipt).2 :=
-  h.effect ▸ (h.1.rep.acknowledge h.1.key h.1.dest h.1.payload h.1.evidence row receipt).2
+  RawSql.acknowledge_committed h.1.rep h.1.key h.1.dest h.1.payload h.1.evidence h.effect
 
 /-- Count and output lines must come from one primary-key scan. A correct
 count alone admits duplicate lines or substitutions from another read. -/
@@ -229,13 +244,9 @@ public theorem Pending.inventory (h : Pending history scope raw state s t) :
     ∃ rows, (history.store scope : Store I D P R).pending s = .ok rows t ∧
       (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧
       (rows.map Occurrence.id).Nodup := by
-  obtain ⟨snap, _, entries, lines, answer, rfl, scan, unique, run, count, fields⟩ := h
-  obtain ⟨filtered, keys⟩ := scopedEntries_scan scope scan unique
-  obtain ⟨rows, decoded, complete, distinct⟩ :=
-    snap.rep.pending snap.key snap.dest snap.payload invalid (PendingAnswer.of_table filtered keys count fields)
-  refine ⟨rows, ?_, complete, distinct⟩
-  simp only [History.store]; erw [EIO.bind_of_ok _ run, decoded]
-  set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+  obtain ⟨snap, table, entries, lines, answer, htable, scan, unique, run, count, fields⟩ := h
+  exact RawSql.pending_inventory snap.rep snap.key snap.dest snap.payload rfl
+    table entries lines answer htable scan unique run count fields
 
 end
 

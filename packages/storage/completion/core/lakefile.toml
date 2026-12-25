@@ -8,6 +8,10 @@ warningAsError = true
 name = "hydra-lib-authority"
 path = "../../authority/core"
 
+[[require]]
+name = "hydra-lib-foundation-algebras"
+path = "../../../foundation/core-algebras"
+
 [[lean_lib]]
 globs = [ "HydraCompletionPromotion.+" ]
 name = "HydraCompletionPromotion"

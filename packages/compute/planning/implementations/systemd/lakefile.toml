@@ -5,6 +5,10 @@ name = "hydra-lib-planning-systemd"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-metering"
 path = "../../../metering/core"
 

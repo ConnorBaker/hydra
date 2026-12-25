@@ -1,6 +1,7 @@
 module
 
 public import HydraAuthority.AuthorityPromotion
+public import HydraFoundationAlgebras.FencedCell
 
 /-!
 # Authority promotion
@@ -21,13 +22,34 @@ lost. The coordinator never selects a different candidate on that operation.
 namespace Hydra.Completion.Promotion
 
 /-- A position on one verified journal history. Comparisons require a common
-lineage, as equal positions on divergent histories convey different evidence. -/
+lineage, as equal positions on divergent histories convey different evidence.
+Persisted JSON uses fields `lineage` and `offset`; see `Position.toWithLineage`
+for the bridge to `Hydra.Semantics.FencedCell.WithLineage`. -/
 public structure Position where
   /-- The history against which the position was interpreted. -/
   lineage : String
   /-- The applied position in that history. -/
   offset : Nat
   deriving DecidableEq, Repr
+
+/-- Embed a promotion position into the shared `WithLineage` carrier. -/
+@[expose] public def Position.toWithLineage (position : Position) :
+    Hydra.Semantics.FencedCell.WithLineage String Nat :=
+  ⟨position.lineage, position.offset⟩
+
+/-- Project a `WithLineage String Nat` back into a promotion position. -/
+@[expose] public def Position.ofWithLineage
+    (value : Hydra.Semantics.FencedCell.WithLineage String Nat) : Position :=
+  ⟨value.lineage, value.pos⟩
+
+@[simp] public theorem Position.ofWithLineage_toWithLineage (position : Position) :
+    Position.ofWithLineage position.toWithLineage = position := by
+  cases position; rfl
+
+@[simp] public theorem Position.toWithLineage_ofWithLineage
+    (value : Hydra.Semantics.FencedCell.WithLineage String Nat) :
+    (Position.ofWithLineage value).toWithLineage = value := by
+  cases value; rfl
 
 /-- This position is at least the required one on the same verified lineage. -/
 @[expose] public def Position.Covers (position required : Position) : Prop :=

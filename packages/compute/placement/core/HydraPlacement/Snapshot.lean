@@ -2,6 +2,7 @@ module
 
 public import HydraPlacementApi.Snapshot.Basic
 public import HydraPlacement.Placement
+public import HydraFoundation.Distinct
 import all HydraPlacement.Placement
 import HydraCompletionApi.Capacity
 import HydraCompletionApi.Reservation
@@ -260,6 +261,16 @@ public theorem validate_capacity (snapshot : Snapshot) (result : Plan)
   have finalContext : final.context = () := Subsingleton.elim _ _
   rw [finalContext, feasible_load snapshot dimension result.selected.toList valid.feasible] at within
   simpa [Capacity.load, initial, limit, charge] using within
+
+/-- `Snapshot.unique` agrees definitionally with `HydraFoundation.Distinct`'s
+linear-time `List.allDistinctByGo _root_.id`. -/
+public theorem unique_eq_allDistinctByGo (xs : List String) (seen : Std.HashSet String) :
+    unique xs seen = List.allDistinctByGo _root_.id xs seen := by
+  induction xs generalizing seen with
+  | nil => rfl
+  | cons y ys ih =>
+    simp only [unique, List.allDistinctByGo, _root_.id]
+    cases seen.contains y <;> simp [ih]
 
 private theorem unique_iff (xs : List String) (seen : Std.HashSet String) :
     unique xs seen = true ↔ xs.Nodup ∧ ∀ x ∈ xs, x ∉ seen := by

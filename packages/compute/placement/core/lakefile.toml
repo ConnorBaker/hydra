@@ -9,6 +9,14 @@ name = "hydra-lib-completion-api"
 path = "../../../storage/completion/api"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-foundation-algebras"
+path = "../../../foundation/core-algebras"
+
+[[require]]
 name = "hydra-lib-placement-api"
 path = "../api"
 

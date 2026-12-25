@@ -2,6 +2,7 @@ module
 
 public import HydraPlanning.Planning.Baseline.Json
 public import HydraMeteringLinux.SystemdTelemetry
+import HydraFoundation.Hex
 import HydraMetering.PhaseSampler
 import Std.Time
 
@@ -26,7 +27,7 @@ public def endpointMs (utcUsec monoUsec lastUsec : Nat) : Option Nat :=
 
 private def validBoot (id : String) : Bool :=
   (id.splitOn "-").map String.length == [8, 4, 4, 4, 12] &&
-    id.all (fun c => c == '-' || c.isDigit || ('a' ≤ c && c ≤ 'f')) &&
+    id.all (fun c => c == '-' || Hydra.Hex.isLowerHexDigit c) &&
     id.any (fun c => c != '-' && c != '0')
 
 /-- Require a valid CPU interval unless the caller explicitly accepts

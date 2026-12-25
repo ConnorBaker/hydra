@@ -8,16 +8,32 @@ public import Std.Sync.Mutex
 
 namespace Hydra.Async
 
+/-- Thread-safe lazy initializer that can be cleared so the next caller reloads. -/
+public structure ResettableLazy (α : Type) where
+  /-- Return the cached value, or execute `load` while holding the mutex. -/
+  get : IO α
+  /-- Clear the cached value so the next `get` reloads. -/
+  reset : BaseIO Unit
+
+/-- Build a thread-safe resettable lazy initializer backed by `Std.Mutex`.
+A failing attempt leaves the cache empty so a later caller may retry.
+`load` executes while holding the mutex, so it must not re-enter this initializer. -/
+public def resettableLazy {α : Type} (load : IO α) : IO (ResettableLazy α) := do
+  let slot ← Std.Mutex.new (none : Option α)
+  return {
+    get := slot.atomically do
+      if let some value ← get then return value
+      let value ← load
+      set (some value)
+      return value
+    reset := slot.atomically (set (none : Option α))
+  }
+
 /-- Build a thread-safe lazy initializer backed by `Std.Mutex`.
 A failing attempt leaves the cache empty so a later caller may retry.
 `load` executes while holding the mutex, so it must not re-enter this initializer. -/
-public def lazyOnce {α : Type} (load : IO α) : IO (IO α) := do
-  let slot ← Std.Mutex.new (none : Option α)
-  return slot.atomically do
-    if let some value ← get then return value
-    let value ← load
-    set (some value)
-    return value
+public def lazyOnce {α : Type} (load : IO α) : IO (IO α) :=
+  (·.get) <$> resettableLazy load
 
 /-- Per-key in-flight call deduplicator. Concurrent callers sharing a key wait
 on the same `IO.Promise` instead of launching duplicate work. -/
@@ -30,27 +46,54 @@ namespace Singleflight
 public def new {κ α : Type} [BEq κ] [Hashable κ] : IO (Singleflight κ α) :=
   return ⟨← Std.Mutex.new {}⟩
 
-/-- Execute `load` for `key` if no call for `key` is currently in flight, or
-await the in-flight call's outcome otherwise. -/
-public def run {κ α : Type} [BEq κ] [Hashable κ] (sf : Singleflight κ α)
-    (key : κ) (load : IO α) : IO α := do
-  let (leader, promise) ← sf.inflight.atomically do
+private def acquire {κ α : Type} [BEq κ] [Hashable κ] (sf : Singleflight κ α) (key : κ) :
+    IO (Bool × IO.Promise (Except IO.Error α)) :=
+  sf.inflight.atomically do
     let map ← get
     if let some existing := map[key]? then
       return (false, existing)
     let p ← IO.Promise.new
     set (map.insert key p)
     return (true, p)
+
+private def complete {κ α : Type} [BEq κ] [Hashable κ] (sf : Singleflight κ α)
+    (key : κ) (promise : IO.Promise (Except IO.Error α)) (load : IO α) :
+    BaseIO (Except IO.Error α) := do
+  let outcome ← load.toBaseIO
+  sf.inflight.atomically do
+    modify (·.erase key)
+  promise.resolve outcome
+  return outcome
+
+/-- Execute `load` for `key` if no call for `key` is currently in flight, or
+await the in-flight call's outcome otherwise. -/
+public def run {κ α : Type} [BEq κ] [Hashable κ] (sf : Singleflight κ α)
+    (key : κ) (load : IO α) : IO α := do
+  let (leader, promise) ← sf.acquire key
   if !leader then
     let some outcome ← IO.wait promise.result?
       | throw (IO.userError "singleflight promise dropped without resolving")
     IO.ofExcept outcome
   else
-    let outcome ← load.toBaseIO
-    sf.inflight.atomically do
-      modify (·.erase key)
-    promise.resolve outcome
-    IO.ofExcept outcome
+    IO.ofExcept (← sf.complete key promise load)
+
+/-- Start `load` for `key` on a dedicated task if no call for `key` is currently
+in flight, returning the shared `IO.Promise` immediately without blocking. -/
+public def start {κ α : Type} [BEq κ] [Hashable κ] (sf : Singleflight κ α)
+    (key : κ) (load : IO α) : IO (IO.Promise (Except IO.Error α)) := do
+  let (leader, promise) ← sf.acquire key
+  if leader then
+    discard <| IO.asTask (prio := .dedicated) do
+      discard <| sf.complete key promise load
+  return promise
+
+/-- Non-blocking poll for a `Singleflight` promise returned by `start`.
+Returns `none` if the call is still in flight. -/
+public def tryPoll {α : Type} (promise : IO.Promise (Except IO.Error α)) :
+    BaseIO (Option (Except IO.Error α)) := do
+  if ← promise.isResolved then
+    return ← IO.wait promise.result?
+  return none
 
 end Singleflight
 
