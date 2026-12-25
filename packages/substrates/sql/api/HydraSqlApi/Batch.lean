@@ -1,10 +1,21 @@
 module
 
+public import Init.System.IO
 import HydraFoundation.Hex
 
-/-! Pure hexadecimal BLOB codecs shared across SQL adapters. -/
+/-! Pure hexadecimal BLOB codecs and transaction primitives shared across SQL adapters. -/
 
 namespace Hydra.Sql
+
+/-- Execute trusted adapter SQL in one transaction. The boolean requests a
+read-only transaction. -/
+public abbrev Transaction := String → Bool → IO String
+
+/-- Standard durability and search-path prelude for a PostgreSQL transaction. -/
+public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false) : String :=
+  let level := if repeatableRead then "REPEATABLE READ" else "READ COMMITTED"
+  let access := if readOnly then "READ ONLY" else "READ WRITE"
+  s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL {level} {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
 
 /-- Recover bytes from the lowercase hexadecimal representation emitted by SQL. -/
 public def decodeBlob (encoded : String) : Option ByteArray :=

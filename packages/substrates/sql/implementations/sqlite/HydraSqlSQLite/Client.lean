@@ -27,7 +27,7 @@ public def useFfi (executable : System.FilePath) : IO Bool := do
     "PRAGMA synchronous = EXTRA;"
 
 /-- SQLite transaction runner `(sql, readOnly) → IO String` matching `Postgres.Transaction`. -/
-public abbrev Transaction := String → Bool → IO String
+public abbrev Transaction := Hydra.Sql.Transaction
 
 /-- Standard batch arguments for the SQLite CLI. -/
 @[expose] public def batchArgs (database : System.FilePath)
@@ -43,24 +43,21 @@ public abbrev Transaction := String → Bool → IO String
 /-- Execute a SQLite stdin batch and reject both nonzero exit status and
 any stderr warning. -/
 @[expose] public def runStrictInput (executable database : System.FilePath)
-    (input errorPrefix : String) (create : Bool := false) (readOnly : Bool := false) :
-    IO String := do
-  let args := batchArgs database create readOnly
-  let result ← IO.Process.output { cmd := executable.toString, args } (some input)
-  unless result.exitCode == 0 && result.stderr.trimAscii.isEmpty do
-    throw (IO.userError s!"{errorPrefix} (status {result.exitCode})\n{result.stderr}")
-  return result.stdout.trimAscii.toString
+    (input errorPrefix : String) (create : Bool := false) (readOnly : Bool := false)
+    (busyMs : Nat := 5000) : IO String := do
+  let args := batchArgs database create readOnly busyMs
+  try
+    Sql.runConfiguredInput { cmd := executable.toString, args } input (rejectStderr := true)
+  catch err =>
+    throw (IO.userError s!"{errorPrefix}\n{err}")
 
 /-- Execute a SQLite query over stdin with `PRAGMA synchronous = EXTRA;` and
 optional `PRAGMA foreign_keys = ON;`. -/
 @[expose] public def queryStrict (executable database : System.FilePath)
     (sql errorPrefix : String) (create : Bool := false) (readOnly : Bool := false)
     (foreignKeys : Bool := false) : IO String :=
-  let pragmas := if foreignKeys then
-    "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n"
-  else
-    "PRAGMA synchronous = EXTRA;\n"
-  runStrictInput executable database (pragmas ++ sql ++ "\n") errorPrefix create readOnly
+  runStrictInput executable database (durabilityPragmas foreignKeys ++ "\n" ++ sql ++ "\n")
+    errorPrefix create readOnly
 
 /-- Run a SQLite batch and verify it reports `delete` journal mode. -/
 @[expose] public def requireDeleteMode (executable database : System.FilePath)
@@ -80,15 +77,8 @@ public def queryStrictPooled (executable database : System.FilePath)
       (create := create) (readOnly := readOnly)
       (busyMs := (min busyMs 2147483647).toUInt32) (foreignKeys := foreignKeys)
   else
-    let pragmas := if foreignKeys then
-      "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n"
-    else
-      "PRAGMA synchronous = EXTRA;\n"
-    let args := batchArgs database create readOnly busyMs
-    let result ← IO.Process.output { cmd := executable.toString, args } (some (pragmas ++ sql ++ "\n"))
-    unless result.exitCode == 0 && result.stderr.trimAscii.isEmpty do
-      throw (IO.userError s!"{errorPrefix} (status {result.exitCode})\n{result.stderr}")
-    return result.stdout.trimAscii.toString
+    runStrictInput executable database (durabilityPragmas foreignKeys ++ "\n" ++ sql ++ "\n")
+      errorPrefix create readOnly busyMs
 
 /-- Run a pooled SQLite batch and verify it reports `delete` journal mode. -/
 public def requireDeleteModePooled (executable database : System.FilePath)
@@ -175,9 +165,8 @@ public def markedReply (output text : String) : Prop :=
     (output.dropEnd (marker.length + 1)).toString.trimAscii.toString = text
 
 /-- Resolve a relative database path against the process's working directory. -/
-@[expose] public def absoluteDatabasePath (database : System.FilePath) : IO System.FilePath := do
-  if database.isAbsolute then return database
-  return (← IO.currentDir) / database
+@[expose] public def absoluteDatabasePath (database : System.FilePath) : IO System.FilePath :=
+  SQLiteFfi.resolveConfigPath database
 
 /-- Create or open a database and apply its schema in DELETE journal mode. -/
 private def initializeUsing (execute : System.FilePath → System.FilePath → String → Bool → IO String)
@@ -194,21 +183,15 @@ public def initializeStore (executable database : System.FilePath) (schema : Str
     IO System.FilePath :=
   initializeUsing @query executable database schema
 
-/-- Execute a line-oriented SQLite batch with completion-marker verification
-via the persistent `libsqlite3` pool when `useFfi` permits it, otherwise fall
-back to `queryLines`. -/
+/-- Execute a line-oriented SQLite batch via the persistent `libsqlite3` pool
+when `useFfi` permits it, otherwise fall back to `queryLines` (which verifies
+the subprocess completion marker). -/
 public def queryLinesPooled (executable database : System.FilePath) (sql : String)
     (create := false) : IO String := do
   if ← useFfi executable then
-    let marker := "hydra-batch-finished"
-    let output ← Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database
-      (sql ++ s!"\nSELECT '{marker}';\n")
+    Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database sql
       (create := create) (readOnly := false) (busyMs := 5000)
       (foreignKeys := true) (requireDeleteMode := false)
-    if output = marker then return ""
-    unless output.endsWith ("\n" ++ marker) do
-      throw (IO.userError "SQLite batch missing completion marker")
-    return (output.dropEnd (marker.length + 1)).toString.trimAscii.toString
   else
     queryLines executable database sql create
 

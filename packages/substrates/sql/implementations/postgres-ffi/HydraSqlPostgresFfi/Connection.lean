@@ -295,13 +295,6 @@ public def transaction (conn : Connection) (statement : String)
   conn.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
     c.queryLines statement
 
-/-- Execute a single parameterized SQL query inside a PostgreSQL transaction. -/
-public def transactionParams (conn : Connection) (sql : String)
-    (params : Array (Option String)) (readOnly : Bool := false)
-    (repeatableRead : Bool := false) : IO String :=
-  conn.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
-    c.queryLinesParams sql params
-
 /-- Execute a parameterized read-only query inside a `READ ONLY` transaction with
 an optional local `statement_timeout` (in milliseconds). -/
 public def readOnlyQuery (conn : Connection) (sql : String)
