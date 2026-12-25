@@ -201,15 +201,40 @@ public theorem transfer_of_receipt {origin : Table} (receiving : Receipt) {worke
   refine ⟨objects, covered, fun _ hx => (rows hx).1, fun x hx => ⟨(rows hx).2.1, fun p req => ?_⟩⟩
   obtain ⟨y, hy, resolved⟩ := closed hx req; exact ⟨y, hy, resolve_path resolved ▸ (rows hy).2.2⟩
 
+/-- Every root recorded in a checked receipt resolves to itself in the receipt's table. -/
+public theorem Receipt.root_resolves (receipt : Receipt) {root : Artifact}
+    (member : root ∈ receipt.roots) :
+    resolve receipt.table root.path = some root := by
+  have checked := receipt.checked
+  simp only [checkClosure, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at checked
+  exact of_decide_eq_true (checked.1.2 root member)
+
+/-- A fresh confirmation of a multi-output named worker claim transfers all of
+its exact roots. The caller authenticates the worker claim and identifies the
+two observations. A later time requires its own coherent receiving evidence. -/
+public theorem named_receipt_roots_transfer {claim : NamedReceipt.ClaimRoots}
+    (confirmation : NamedReceipt.ConfirmedRoots claim)
+    {worker receiver : DestinationObservation Artifact String}
+    (source : Coherent claim.table worker.references worker.resolve worker.accepted)
+    (target : Coherent confirmation.retained.observation.table
+      receiver.references receiver.resolve receiver.accepted) :
+    Transfer worker receiver {a | a ∈ claim.roots} := by
+  rw [← confirmation.roots]
+  exact transfer_of_receipt confirmation.retained.observation
+    (agreesOnRows_of_sameMetadata confirmation.exactMetadata) source target
+
 /-- A fresh confirmation of a named worker claim transfers its one exact
 root. The caller authenticates the worker claim and identifies the two
 observations. A later time requires its own coherent receiving evidence. -/
-public theorem named_receipt_transfer {claim : NamedReceipt.Claim} (confirmation : NamedReceipt.Confirmed claim)
-    {worker receiver : DestinationObservation Artifact String} (source : Coherent claim.table worker.references worker.resolve worker.accepted)
-    (target : Coherent confirmation.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
+public theorem named_receipt_transfer {claim : NamedReceipt.Claim}
+    (confirmation : NamedReceipt.Confirmed claim)
+    {worker receiver : DestinationObservation Artifact String}
+    (source : Coherent claim.table worker.references worker.resolve worker.accepted)
+    (target : Coherent confirmation.retained.observation.table
+      receiver.references receiver.resolve receiver.accepted) :
     Transfer worker receiver {claim.root} := by
-  convert transfer_of_receipt confirmation.retained.observation (agreesOnRows_of_sameMetadata confirmation.exactMetadata) source target using 1
-  rw [confirmation.roots]; ext; simp
+  simpa [NamedReceipt.Claim.toRoots] using
+    named_receipt_roots_transfer confirmation.toRoots source target
 
 private theorem resolves_in_view {table : Table} {view : DestinationObservation Artifact String} {x : Artifact}
     (coherent : Coherent table view.references view.resolve view.accepted) (resolved : resolve table x.path = some x) :
@@ -229,9 +254,8 @@ public theorem Selected.named_transfer {request : Capabilities.Request String St
     Transfer worker receiver (Set.range selected.result.output) := by
   apply (Transfer.range_iff _).mpr; intro i
   obtain ⟨claim, result, path, atWorker, atReceiver⟩ := confirmed i
-  have checked := claim.checked; simp only [checkClosure, Bool.and_eq_true] at checked
   have root : resolve claim.table claim.root.path = some claim.root :=
-    of_decide_eq_true (Array.all_eq_true.mp checked.1.2 0 (by simp))
+    Receipt.root_resolves ⟨⟨"", "", ""⟩, "", claim.table, #[claim.root], claim.checked⟩ (by simp)
   have exactRoot : claim.root = selected.result.output i := Option.some.inj <| by
     rw [← resolves_in_view atWorker root, path, resolves_in_view source (selected.output_origin i)]
   exact exactRoot ▸ named_receipt_transfer result atWorker atReceiver
@@ -302,17 +326,12 @@ public def checkRecovery (previous : Receipt) (key : String) (reference : ByteAr
     pin.observation.scope.storeDir = previous.scope.storeDir ∧ pin.observation.selector = previous.selector ∧
     pin.observation.roots.map Artifact.path = previous.roots.map Artifact.path ∧ sameMetadata previous.table pin.original = true)
 
-private theorem root_resolves (receipt : Receipt) {root : Artifact} (member : root ∈ receipt.roots) :
-    resolve receipt.table root.path = some root := by
-  have checked := receipt.checked; simp only [checkClosure, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at checked
-  exact of_decide_eq_true (checked.1.2 root member)
-
 private theorem roots_eq (live previous : Receipt) (paths : live.roots.map Artifact.path = previous.roots.map Artifact.path)
     (rows : live.table.toList = previous.table.toList) : live.roots = previous.roots := by
   refine Array.ext (by simpa using congrArg Array.size paths) fun i left right => Option.some.inj ?_
   have path : live.roots[i].path = previous.roots[i].path := by
     simpa [Array.getElem?_eq_getElem left, Array.getElem?_eq_getElem right] using congrArg (fun a => a[i]?) paths
-  rw [← root_resolves live (Array.getElem_mem left), ← root_resolves previous (Array.getElem_mem right), path]
+  rw [← Receipt.root_resolves live (Array.getElem_mem left), ← Receipt.root_resolves previous (Array.getElem_mem right), path]
   unfold resolve; rw [sameMetadata_lookup (first := live.table) (second := previous.table) (decide_eq_true rows)]
 
 variable {request : Request String String} {transcript : Realization.ChainObservation}
@@ -616,6 +635,64 @@ public theorem active_capture {current : Retained}
   · rfl
   · rcases capture_scope ‹Retention.capture _ _ _ _ = _› with ⟨_, a, run⟩; exact ⟨a, _, run⟩
 
+/-- An actual successful multi-output local observation matched the historical binding
+and performed a registry read for the tag carried in the new reply. -/
+public theorem observeRoots_active {claim : ClaimRoots} {expected : String}
+    {result : ConfirmedRoots claim}
+    (h : observeRoots claim registry expected s = .ok result t) :
+    ∃ u v tag, registry.matchesReference claim.key expected.toUTF8 claim.roots s = .ok true u ∧
+      Tagged u tag v ∧ registry.observeReference expected.toUTF8 tag v =
+        .ok (.retained result.retained) t ∧ (answerRoots result).tag = tag := by
+  apply Triple.of_ok h; unfold NamedReceipt.observeRoots checkedRoots confirmRoots
+  set_option experimental.vcgen true in vcgen; subst_vars; simp_all only [Bool.and_eq_true]
+  obtain ⟨_, _, _, run⟩ := active_capture ‹Registry.observeReference _ _ _ _ = _›
+  exact ⟨_, _, _, rfl, tag_iff.mpr ‹freshTag _ = _›, ‹Registry.observeReference _ _ _ _ = _›,
+    congrArg PublicationEvidence.Scope.observation (PublicationEvidence.capture_result run).1⟩
+
+/-- A successful single-output observation yields the corresponding multi-output observation. -/
+public theorem observe_toRoots {expected : String} {result : Confirmed claim}
+    (h : observe claim registry expected s = .ok result t) :
+    observeRoots claim.toRoots registry expected s = .ok result.toRoots t := by
+  have hsteps : ∃ u v tag current,
+      registry.destination = claim.destination ∧
+      registry.matchesReference claim.key expected.toUTF8 #[claim.root] s = .ok true u ∧
+      freshTag u = .ok tag v ∧
+      registry.observeReference expected.toUTF8 tag v = .ok (.retained current) t ∧
+      current = result.retained ∧
+      result.retained.handle.directory = registry.directory.toString ∧
+      (some expected.toUTF8).all (· == result.retained.handle.reference) = true := by
+    apply Triple.of_ok h; unfold NamedReceipt.observe checked confirm
+    set_option experimental.vcgen true in vcgen; subst_vars; simp_all only [Bool.and_eq_true, beq_iff_eq]
+    refine ⟨_, _, _, _, trivial, rfl, ‹_›, ‹_›, rfl, ?_, ?_⟩
+    · exact ‹handle.directory = registry.directory.toString ∧ _›.1
+    · exact ‹handle.directory = registry.directory.toString ∧ _›.2
+  obtain ⟨u, v, tag, current, hdest, hmatch, htag, hobs, rfl, hdir, href⟩ := hsteps
+  have hc : result.retained.handle.key = claim.toRoots.key ∧
+      result.retained.handle.destination = claim.toRoots.destination ∧
+      result.retained.observation.roots = claim.toRoots.roots ∧
+      PublicationEvidence.sameMetadata claim.toRoots.table result.retained.observation.table = true :=
+    ⟨result.key, result.destination, result.roots, result.exactMetadata⟩
+  have hbody : (do
+    unless registry.destination == claim.toRoots.destination &&
+        (← registry.matchesReference claim.toRoots.key expected.toUTF8 claim.toRoots.roots) do
+      throw (IO.userError "destination retention reference mismatch")
+    let .retained current ← registry.observeReference expected.toUTF8 (← freshTag)
+      | throw (IO.userError "destination retention is not active")
+    confirmRoots claim.toRoots current) s = .ok result.toRoots t := by
+    simp only [Claim.toRoots_destination, Claim.toRoots_key, Claim.toRoots_roots,
+      hdest, beq_self_eq_true, Bool.true_and]
+    refine (EIO.bind_of_ok _ hmatch).trans ?_
+    refine (EIO.bind_of_ok _ htag).trans ?_
+    refine (EIO.bind_of_ok _ hobs).trans ?_
+    unfold confirmRoots
+    dsimp only
+    rw [dite_eq_left hc]
+    exact EIO.pure_eq _ t
+  unfold NamedReceipt.observeRoots checkedRoots
+  refine (EIO.bind_of_ok _ hbody).trans ?_
+  rw [ite_eq_left ⟨hdir, href⟩]
+  exact EIO.pure_eq _ t
+
 /-- An actual successful local observation matched the historical binding
 and performed a registry read for the tag carried in the new reply. -/
 public theorem observe_active {expected : String} {result : Confirmed claim}
@@ -623,9 +700,8 @@ public theorem observe_active {expected : String} {result : Confirmed claim}
     ∃ u v tag, registry.matchesReference claim.key expected.toUTF8 #[claim.root] s = .ok true u ∧
       Tagged u tag v ∧ registry.observeReference expected.toUTF8 tag v =
         .ok (.retained result.retained) t ∧ (answer result).tag = tag := by
-  apply Triple.of_ok h; unfold NamedReceipt.observe checked confirm; set_option experimental.vcgen true in vcgen; subst_vars; simp_all only [Bool.and_eq_true]
-  obtain ⟨_, _, _, run⟩ := active_capture ‹Registry.observeReference _ _ _ _ = _›
-  exact ⟨_, _, _, rfl, tag_iff.mpr ‹freshTag _ = _›, ‹Registry.observeReference _ _ _ _ = _›, congrArg PublicationEvidence.Scope.observation (PublicationEvidence.capture_result run).1⟩
+  simpa only [NamedReceipt.Claim.toRoots_key, NamedReceipt.Claim.toRoots_roots,
+    NamedReceipt.Confirmed.toRoots, answer] using observeRoots_active (observe_toRoots h)
 
 private theorem finished_capture {binding : Binding} {prior : PublicationEvidence.Receipt}
     {retained : Retained}

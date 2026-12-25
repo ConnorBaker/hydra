@@ -139,6 +139,29 @@ private theorem live_row {table live : Table} (same : sameObservation table live
   obtain ⟨hash, size, refs⟩ := (Metadata.normalized_eq_iff ..).mp equal
   exact ⟨current, present, by simp [Metadata.artifact, hash, size], refs⟩
 
+/-- Coherence transfers across tables with the same normalized observation. -/
+public theorem Coherent.of_sameObservation {t1 t2 : Table}
+    {references : Artifact → Set String} {resolve : String → Option Artifact}
+    {accepted : Set Artifact} (same : sameObservation t1 t2 = true)
+    (h : Coherent t2 references resolve accepted) :
+    Coherent t1 references resolve accepted := by
+  intro path row found
+  obtain ⟨current, present, identity, refs⟩ := live_row same found
+  obtain ⟨resolved, acc, edges⟩ := h present
+  rw [identity] at resolved acc edges
+  exact ⟨resolved, acc, edges.trans (Set.ext refs)⟩
+
+/-- Every root recorded in a checked receipt resolves to itself in any view
+coherent with the receipt's table. -/
+public theorem Coherent.root_resolves {receipt : Receipt}
+    {references : Artifact → Set String} {resolve : String → Option Artifact}
+    {accepted : Set Artifact}
+    (h : Coherent receipt.table references resolve accepted)
+    {a : Artifact} (member : a ∈ receipt.roots) :
+    resolve a.path = some a := by
+  obtain ⟨row, found, eq⟩ := Option.map_eq_some_iff.mp (Receipt.root_resolves receipt member)
+  exact (h found).1.trans (congrArg some eq)
+
 /-- Interpret the final live query and the paths sent to verification in
 the same view. The first assumption supplies complete address resolution
 and direct references. The second supplies acceptance of the resolved
@@ -151,9 +174,15 @@ public theorem verified_rows {table live : Table} {receiver : DestinationObserva
     (trusted : ∀ path ∈ table.toList.map Prod.fst, ∀ artifact,
       receiver.resolve path = some artifact → artifact ∈ receiver.accepted) :
     Coherent table receiver.references receiver.resolve receiver.accepted := by
-  intro path row found; obtain ⟨current, present, identity, refs⟩ := live_row same found
-  obtain ⟨resolved, direct⟩ := registration path current present; rw [identity] at resolved direct
-  exact ⟨resolved, trusted path (List.mem_map.mpr ⟨(path, row), Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩) _ resolved, direct.trans (Set.ext refs)⟩
+  refine Coherent.of_sameObservation same fun path row present => ?_
+  obtain ⟨resolved, direct⟩ := registration path row present
+  have hmem : table[path]?.isSome := by
+    have matched := (sameObservation_iff ..).mp same path
+    rw [present, Option.map_some] at matched
+    cases h : table[path]? <;> simp [h] at matched ⊢
+  obtain ⟨orig, found⟩ := Option.isSome_iff_exists.mp hmem
+  exact ⟨resolved, trusted path (List.mem_map.mpr ⟨(path, orig),
+    Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩) _ resolved, direct⟩
 
 /-- The registry's positive joint read followed by a checked selection
 identifies the receiver, the exact verification input and both recursive
@@ -244,22 +273,37 @@ public def Interprets (registry : Retention.Registry) (tag : String) (pin : Rete
 
 variable {pin : Retention.Retained} {view : DestinationObservation Artifact String}
 
+private theorem sameObservation_of_recordedView_eq {table live : Table}
+    (eq : recordedView table = recordedView live) :
+    sameObservation table live = true := by
+  apply (sameObservation_iff ..).mpr; intro path
+  have hres := congrFun (congrArg (·.resolve) eq) path
+  cases h : table[path]? <;> cases k : live[path]? <;>
+    simp [recordedView, resolve, h, k] at hres ⊢
+  rename_i m1 m2
+  have hid : m1.narHash = m2.narHash ∧ m1.narSize = m2.narSize := by
+    simpa [Metadata.artifact] using hres
+  apply (Metadata.normalized_eq_iff m1 m2).mpr
+  refine ⟨hid.1, hid.2, fun a => ?_⟩
+  have hrefs := congrFun (congrArg (·.references) eq) (m1.artifact path)
+  have hmem : a ∈ (recordedView table).references (m1.artifact path) ↔
+      a ∈ (recordedView live).references (m1.artifact path) := by rw [hrefs]
+  simpa [recordedView, Metadata.artifact, h, k, hid.1, hid.2] using hmem
+
 /-- Interpret the verification and final query of the retained read at
 one view. The original and observed tables agree at every address. -/
 public theorem VerifiedRead.coherent
     (read : VerifiedRead registry tag pin t)
     (meaning : Interprets registry tag pin t view) :
     Coherent pin.observation.table view.references view.resolve view.accepted := by
-  obtain ⟨_, _, _, live, verify, query, recorded, _⟩ := read; obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify query; intro path metadata found
-  have actual : pin.original[path]? = some metadata := (sameMetadata_lookup pin.exactMetadata).trans found
-  have look : resolve live path = some (metadata.artifact path) := by change (recordedView live).resolve _ = _; rw [← recorded]; simp [recordedView, resolve, actual]
-  obtain ⟨row, entry, same⟩ := Option.map_eq_some_iff.mp look; obtain ⟨resolved, references⟩ := rows path row entry; rw [same] at resolved references
-  refine ⟨resolved, trusted _ (List.mem_map.mpr ⟨(path, metadata), Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩) _ resolved, references.trans ?_⟩
-  have refs := congrArg (fun r => r.references (metadata.artifact path)) recorded
-  change (recordedView pin.original).references _ = (recordedView live).references _ at refs
-  have first : (recordedView pin.original).references (metadata.artifact path) = {a | a ∈ metadata.references} := by simp [recordedView, Metadata.artifact, actual]
-  have second : (recordedView live).references (metadata.artifact path) = {a | a ∈ row.references} := by rw [← same]; simp [recordedView, Metadata.artifact, entry]
-  exact second.symm.trans (refs.symm.trans first)
+  obtain ⟨_, _, _, live, verify, query, recorded, _⟩ := read
+  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify query
+  have same : sameObservation pin.observation.table live = true := by
+    have h := sameObservation_of_recordedView_eq recorded
+    exact (sameObservation_iff ..).mpr fun p => by
+      rw [← sameMetadata_lookup pin.exactMetadata]
+      exact (sameObservation_iff ..).mp h p
+  exact verified_rows same rows trusted
 
 /-- Either a first read or a replay, including a replay after the worker
 disappeared, certifies the exact saved reachable set in the receiving view.
@@ -297,6 +341,46 @@ public theorem VerifiedRead.replay {old : Retention.Retained}
   exact ⟨equal, by rw [usable_iff, equal, Set.subset_sdiff, and_iff_right]; exact before.symm ▸ accepted⟩
 
 /-- Recover the same decoded handle, the actual receiving selector and two
+verification traces from rechecking the same multi-output named claim. No
+assumption of equal bytes between arbitrary stores can produce these observations. -/
+public theorem named_roots_replay {claim : NamedReceipt.ClaimRoots}
+    {old current : NamedReceipt.ConfirmedRoots claim} {reference : String} {a b : World}
+    (first : NamedReceipt.observeRoots claim registry reference a = .ok old b)
+    (again : NamedReceipt.observeRoots claim registry reference s = .ok current t) :
+    old.retained.handle = current.retained.handle ∧
+    old.retained.observation.selector = registry.client.store ∧
+    current.retained.observation.selector = registry.client.store ∧
+    ∃ earlier later u v,
+      VerifiedRead registry earlier old.retained u ∧
+      VerifiedRead registry later current.retained v ∧
+      ∀ (previous view : DestinationObservation Artifact String),
+        Interprets registry earlier old.retained u previous →
+        Interprets registry later current.retained v view →
+        referenceClosure view.resolved.refersTo {x | x ∈ claim.roots} =
+          referenceClosure previous.resolved.refersTo {x | x ∈ claim.roots} ∧
+        ∀ lost, usable view.resolved.refersTo (view.accepted \ lost) {x | x ∈ claim.roots} ↔
+          Disjoint (referenceClosure previous.resolved.refersTo {x | x ∈ claim.roots}) lost := by
+  obtain ⟨_, _, earlier, _, _, before, _⟩ := NamedReceipt.Handoff.observeRoots_active first
+  obtain ⟨_, _, later, _, _, after, _⟩ := NamedReceipt.Handoff.observeRoots_active again
+  obtain ⟨left, _, u, original⟩ := NamedReceipt.Handoff.active_capture before
+  obtain ⟨right, _, v, live⟩ := NamedReceipt.Handoff.active_capture after
+  have start := retained_read (pin := old.retained) original
+  have finish := retained_read (pin := current.retained) live
+  refine ⟨Except.ok.inj (left.symm.trans right), (capture_result original).2.1,
+    (capture_result live).2.1, earlier, later, u, v, start, finish,
+    fun previous view history fresh => ?_⟩
+  have binding : sameMetadata current.retained.original old.retained.original = true :=
+    decide_eq_true <|
+      (of_decide_eq_true current.retained.exactMetadata).trans
+        ((of_decide_eq_true current.exactMetadata).symm.trans
+          ((of_decide_eq_true old.exactMetadata).trans
+            (of_decide_eq_true old.retained.exactMetadata).symm))
+  have result := fun lost =>
+    start.replay history finish fresh (current.roots.trans old.roots.symm) binding lost
+  simp only [old.roots] at result
+  exact ⟨(result ∅).1, fun lost => (result lost).2⟩
+
+/-- Recover the same decoded handle, the actual receiving selector and two
 verification traces from rechecking the same named claim. No assumption of
 equal bytes between arbitrary stores can produce these observations. -/
 public theorem named_replay {claim : NamedReceipt.Claim} {old current : NamedReceipt.Confirmed claim} {reference : String} {a b : World}
@@ -310,17 +394,10 @@ public theorem named_replay {claim : NamedReceipt.Claim} {old current : NamedRec
         Interprets registry earlier old.retained u previous → Interprets registry later current.retained v view →
         referenceClosure view.resolved.refersTo {claim.root} = referenceClosure previous.resolved.refersTo {claim.root} ∧
         ∀ lost, usable view.resolved.refersTo (view.accepted \ lost) {claim.root} ↔ Disjoint (referenceClosure previous.resolved.refersTo {claim.root}) lost := by
-  obtain ⟨_, _, earlier, _, _, before, _⟩ := NamedReceipt.Handoff.observe_active first
-  obtain ⟨_, _, later, _, _, after, _⟩ := NamedReceipt.Handoff.observe_active again
-  obtain ⟨left, _, u, original⟩ := NamedReceipt.Handoff.active_capture before; obtain ⟨right, _, v, live⟩ := NamedReceipt.Handoff.active_capture after
-  have start := retained_read (pin := old.retained) original; have finish := retained_read (pin := current.retained) live
-  refine ⟨Except.ok.inj (left.symm.trans right), (capture_result original).2.1, (capture_result live).2.1,
-    earlier, later, u, v, start, finish, fun previous view history fresh => ?_⟩
-  have binding : sameMetadata current.retained.original old.retained.original = true := decide_eq_true <|
-    (of_decide_eq_true current.retained.exactMetadata).trans ((of_decide_eq_true current.exactMetadata).symm.trans
-      ((of_decide_eq_true old.exactMetadata).trans (of_decide_eq_true old.retained.exactMetadata).symm))
-  have result := fun lost => start.replay history finish fresh (current.roots.trans old.roots.symm) binding lost
-  simp only [old.roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] at result; exact ⟨(result ∅).1, fun lost => (result lost).2⟩
+  have h := named_roots_replay
+    (NamedReceipt.Handoff.observe_toRoots first)
+    (NamedReceipt.Handoff.observe_toRoots again)
+  simpa [NamedReceipt.Claim.toRoots, NamedReceipt.Confirmed.toRoots] using h
 
 open Retention (FamilyMember FamilySource Retained)
 

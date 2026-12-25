@@ -1,21 +1,11 @@
 module
 
-public import HydraSessions.JointObservation
-public import HydraStoreNixLaws.PublicationEvidence
-public import HydraSystemLaws.Store.PublicationRefinement
-public import HydraFoundationProof.WP
-public import HydraStore.Retention
-public import HydraStoreNixLaws.Retention
-public import HydraStoreLaws.Execution.RetentionRelease
-public import HydraStore.DestinationReader
-public import HydraStoreNixLaws.ArtifactTransfer
-public import HydraStore.MutablePublication
 public import HydraSemantics.FencedCell
+public import HydraSystemLaws.Store.PublicationRefinement.Joint.Core
 import HydraEvaluationLaws.Execution.JobPublication.Reads
 import all HydraSystemLaws.Store.PublicationRefinement
 import all HydraStore.DestinationReader
 import all HydraStore.MutablePublication
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Core
 import all HydraSystemLaws.Store.PublicationRefinement.Joint.Core
 
 /-!
@@ -117,16 +107,27 @@ public theorem destinationReader_transfer
   obtain ⟨_, _, _, _, during, recursive, direct⟩ := Nix.auditSelection_calls audited; rw [← scope] at last
   refine ⟨by rw [scope, dest], selector, _, _, _, _, live, _, _, during, _, verify, last, same, recursive, direct, leave, fun receiver registered trusted faithful => ?_⟩
   have refs := direct.references faithful canonical; let receipt := answer.view.revision
-  have target : Coherent receipt.table receiver.references receiver.resolve receiver.accepted := fun path row found => by
-    obtain ⟨current, present, identity, _⟩ := Joint.live_row same found; have resolved := registered path current present; rw [identity] at resolved
-    refine ⟨resolved, trusted path (List.mem_map.mpr ⟨(path, row), Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩) _ resolved, ?_⟩
-    ext address; have hmem := (refs path (Std.TreeMap.mem_keys.mpr (Std.TreeMap.mem_iff_isSome_getElem?.mpr (by rw [found]; rfl))) address).symm
-    dsimp only [receipt] at found; simpa [referencesAt, receipt, outgoing, resolved, found] using hmem
+  have targetLive : Coherent live receiver.references receiver.resolve receiver.accepted := fun path current present => by
+    have resolved := registered path current present
+    have hmem : answer.view.revision.table[path]?.isSome := by
+      have matched := (sameObservation_iff ..).mp same path
+      rw [present, Option.map_some] at matched
+      cases h : answer.view.revision.table[path]? <;> simp_all
+    obtain ⟨row, found⟩ := Option.isSome_iff_exists.mp hmem
+    have hkey : path ∈ answer.view.revision.table.keys :=
+      Std.TreeMap.mem_keys.mpr (Std.TreeMap.mem_iff_isSome_getElem?.mpr hmem)
+    refine ⟨resolved, trusted path (List.mem_map.mpr ⟨(path, row),
+      Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩) _ resolved, ?_⟩
+    ext address
+    have hmem' := (refs path hkey address).symm
+    have hnorm := (sameObservation_iff ..).mp same path
+    rw [found, present, Option.map_some, Option.map_some] at hnorm
+    have hrefs := ((Metadata.normalized_eq_iff row current).mp (Option.some.inj hnorm)).2.2 address
+    simpa [referencesAt, receipt, outgoing, resolved, found, hrefs] using hmem'
+  have target := Joint.Coherent.of_sameObservation same targetLive
   refine ⟨target, fun worker origin matchesOrigin source => ?_⟩
-  have initial : Coherent receipt.table worker.references worker.resolve worker.accepted := fun path row found => by
-    obtain ⟨_, present, identity, refs⟩ := Joint.live_row matchesOrigin found
-    obtain ⟨resolved, accepted, edges⟩ := source present; rw [identity] at resolved accepted edges; exact ⟨resolved, accepted, edges.trans (Set.ext refs)⟩
-  rw [← exactRoots]; exact transfer_of_receipt receipt (agreesOnRows_of_sameMetadata (by simp [sameMetadata])) initial target
+  have initial := Joint.Coherent.of_sameObservation matchesOrigin source
+  rw [← exactRoots]; exact transfer_of_receipt receipt (agreesOnRows_of_sameMetadata (by simp [sameMetadata, receipt])) initial target
 
 end Hydra.Store.Retention
 
