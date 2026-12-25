@@ -141,6 +141,7 @@ structure SuccessorEnv (ε : Type) (grouped : Bool) (id : JournalAuthority.Id) w
   scope : String
   placement : EvaluationEnrollment.Placement
   original : JournalAuthority.Id
+  groupBudget : Option GroupEvaluationBudget.Policy := none
 
 def readSuccessorRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
     (file : System.FilePath) (name : String) :
@@ -155,7 +156,8 @@ def runReserveRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
   let requests ← readSuccessorRequests file "reserve-managed-successors" env
   let mut failed := false
   for request in requests do
-    let result ← (Successor.reserveScheduled env.link env.scope env.placement env.original env.route request).toBaseIO
+    let result ← (Successor.reserveScheduled env.link env.scope env.placement env.original env.route request
+      (groupBudget := env.groupBudget)).toBaseIO
     let status := if result.isOk then "recorded" else "unconfirmed"
     failed := failed || !result.isOk
     IO.println s!"invocation {request.request} {status}"
@@ -229,7 +231,8 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
   | .reserve file => (runReserveRequests file).run env
   | .visit file => (runVisitRequests file).run env
   | .autoRoute token =>
-    match ← Successor.AutoRoute.reserveInFlight env.link env.scope env.placement env.original env.route token.toUTF8 with
+    match ← Successor.AutoRoute.reserveInFlight env.link env.scope env.placement env.original env.route token.toUTF8
+        (groupBudget := env.groupBudget) with
     | .existing _ => IO.println "existing"
     | .ineligible => IO.println "ineligible"
     | .reserved r =>

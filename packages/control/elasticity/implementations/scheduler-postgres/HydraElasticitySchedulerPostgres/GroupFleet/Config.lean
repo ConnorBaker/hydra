@@ -139,7 +139,7 @@ def GroupConfig.read (raw : Json) : Except String GroupConfig :=
       | .error err => .fail err
       | .ok queue =>
         only queueJson #["evaluator", "destination", "wireHistory", "scope",
-          "evaluationPlacement", "rule"] *>
+          "evaluationPlacement", "rule", "evaluationGroupBudget"] *>
         Hydra.Config.fieldWith queue "evaluator" (only · #["registry", "ledger",
           "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits",
           "invocationRange"]) *>
@@ -195,6 +195,11 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
     unless (c.lanes.map fun l => (l.project, l.jobset)).allDistinct &&
         (c.lanes.map (·.managedWarmQueue.evaluator.ledgerHistory)).allDistinct do
       throw "shared grouped lanes require distinct jobsets and evaluator ledgers"
+    let evalOrigins := c.lanes.flatMap fun l =>
+      #[l.managedWarmQueue.evaluator.evaluationOrigin, l.managedWarmQueue.evaluator.realizationOrigin]
+    unless evalOrigins.allDistinct do
+      throw "shared grouped lanes require distinct evaluator origins"
+  let anyBudget := c.lanes.any (·.managedWarmQueue.evaluationGroupBudget.isSome)
   for lane in c.lanes do
     let q := lane.managedWarmQueue
     let d := q.destination
@@ -206,7 +211,31 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
         q.wireHistory == fq.wireHistory && q.scope == fq.scope do
       throw (if minLanes == 1 then "invalid grouped managed configuration"
         else "shared grouped lanes must bind to the exact same destination fleet and route order")
+    if let some policy := q.evaluationGroupBudget then
+      unless !policy.pool.trimAscii.isEmpty && policy.maxPerLane.all (· > 0) &&
+          q.evaluator.invocationRange.isSome do
+        throw "invalid evaluationGroupBudget policy or missing invocationRange"
+    if anyBudget then
+      match fq.evaluationGroupBudget, q.evaluationGroupBudget with
+      | some firstPol, some lanePol =>
+        unless firstPol.equiv lanePol do
+          throw "shared grouped lanes must specify equivalent evaluationGroupBudget policies"
+      | _, _ =>
+        throw "all shared grouped lanes must specify evaluationGroupBudget when enabled"
     validateGroupQueue c.routes q
+  if anyBudget && minLanes ≥ 2 then
+    for i in [:c.lanes.size] do
+      for j in [i + 1 : c.lanes.size] do
+        let some a := c.lanes[i]? | continue
+        let some b := c.lanes[j]? | continue
+        match a.managedWarmQueue.evaluator.invocationRange, b.managedWarmQueue.evaluator.invocationRange with
+        | some ra, some rb =>
+          unless ra.owner != rb.owner &&
+              ra.ranges.map (fun r => (r.first, r.last)) == rb.ranges.map (fun r => (r.first, r.last)) &&
+              ra.assignment.isOk && rb.assignment.isOk do
+            throw "shared grouped lanes with evaluationGroupBudget require disjoint invocation ranges"
+        | _, _ =>
+          throw "shared grouped lanes with evaluationGroupBudget require disjoint invocation ranges"
 
 def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig := do
   let c ← Hydra.Config.decodeStrictObj raw #["groupedManaged", "reserveWhileCold", "lanes", "routes",

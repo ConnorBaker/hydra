@@ -9,6 +9,7 @@ import HydraFoundation.Cli
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.Reconciler.Config
 import HydraQueuePostgres.Reconciler.Runtime
+import HydraQueuePostgres.GroupEvaluationBudget
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Settlement
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
@@ -116,10 +117,12 @@ private def usage := String.intercalate "\n" [
   "       hydra-evaluation-reconciler-postgres --retire-grouped-predecessor CONFIG TRIGGER (--predecessor-quiescent | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
   "       hydra-evaluation-reconciler-postgres --dispose-abandoned-evaluation CONFIG TRIGGER (--journal-fenced | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
   "       hydra-evaluation-reconciler-postgres --takeover-grouped-evaluation CONFIG TRIGGER (--journal-fenced | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
+  "       hydra-evaluation-reconciler-postgres --inspect-group-evaluation-budget CONFIG",
   "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
 
 private inductive ReconcilerCommand where
   | retry (psql config request : System.FilePath) (action : RetryAction)
+  | inspectGroupBudget (psql path : String)
   | reconcile (psql path : String) (command : Reconciler.Command)
 
 private def parseArgs (args : List String) : Except String ReconcilerCommand :=
@@ -168,6 +171,7 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
   | [psql, "--takeover-grouped-evaluation", path, token, "--termination-evidence", raw] =>
     withToken psql path token (.successors <| .takeoverGroup · (.raw raw))
   | [psql, "--recover-selection", path, token] => withToken psql path token .recover
+  | [psql, "--inspect-group-evaluation-budget", path] => .ok (.inspectGroupBudget psql path)
   | [psql, "--install-roster", path] => .ok (.reconcile psql path .install)
   | [psql, "--poll-roster", path] => .ok (.reconcile psql path (.visit .poll))
   | [psql, "--visit-roster", path] => .ok (.reconcile psql path (.visit .scan))
@@ -176,6 +180,7 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
         "--reserve-managed-successors", "--visit-managed-successors", "--auto-route-successor",
         "--settle-grouped-successor", "--retire-grouped-predecessor",
         "--dispose-abandoned-evaluation", "--takeover-grouped-evaluation", "--recover-selection",
+        "--inspect-group-evaluation-budget",
         "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
       Hydra.Cli.failUsage usage
     else withToken psql path token (.visit <| .exact ·)
@@ -203,7 +208,9 @@ private def runSuccessors {grouped : Bool} (env : ReconcileEnv) (action : Succes
   let (destination, id, address, budget) ← successorEndpoint env.json env.id
   let placement := env.cfg.managedWarmQueue.evaluationPlacement
   let route := Protected.grpc id placement.claimant address budget
-  runSuccessorAction env.render action ⟨env.cfg, destination, route, link, env.scope, placement, env.id⟩
+  runSuccessorAction env.render action
+    ⟨env.cfg, destination, route, link, env.scope, placement, env.id,
+      env.cfg.managedWarmQueue.evaluationGroupBudget⟩
     (if grouped then some NamedPlacement.encodeOffer else none)
 
 private def parseEvidenceSpec (env : ReconcileEnv) (spec : PredecessorEvidenceSpec) :
@@ -225,6 +232,9 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
   let c := env.cfg.managedWarmQueue
   let link : ManagedWarm.GroupLink := ⟨env.e, env.d, ⟨c.wireHistory, c.scope⟩, c.rule⟩
   let roster : Roster.Group.Config := ⟨link, env.scope, c.evaluationPlacement, env.trust⟩
+  GroupEvaluationBudget.Postgres.verifySetupLane (fun sql _ => env.d.writer sql true)
+    c.wireHistory c.scope c.evaluationGroupBudget env.cfg.project env.cfg.jobset
+    env.e.config.pin.identity env.e.config.origin.evaluation env.e.config.allocation
   -- Settlement, retirement installation, predecessor retirement, abandonment disposal,
   -- and fenced takeover work regardless of managedSuccessorPolicy.
   match command with
@@ -239,7 +249,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
         c.evaluationPlacement (original := env.id) (target := target) replacement
         IetsInventoryProfile.executionDecoder
         (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8
-        (some NamedPlacement.encodeOffer) with
+        (some NamedPlacement.encodeOffer) c.evaluationGroupBudget with
     | .open =>
       IO.println (Json.mkObj [("status", "open")]).compress
     | .awaitingQuiescence =>
@@ -260,6 +270,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
     let res ← Successor.Settlement.retirePredecessorGroup link env.scope c.evaluationPlacement
       (original := env.id) (target := target) source? IetsInventoryProfile.executionDecoder
       (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 ev
+      c.evaluationGroupBudget
     IO.println (Json.mkObj [
       ("status", "retired"),
       ("request", toJson (toString res.key.request)),
@@ -274,6 +285,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
     let res ← Successor.Settlement.disposeAbandonedPredecessor link env.scope c.evaluationPlacement
       (original := env.id) source? IetsInventoryProfile.executionDecoder
       (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 ev
+      c.evaluationGroupBudget
     IO.println (Json.mkObj [
       ("status", "abandoned"),
       ("request", toJson (toString res.key.request)),
@@ -291,7 +303,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
       (original := env.id) (target := target) source? replacement
       IetsInventoryProfile.executionDecoder
       (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 ev
-      (some NamedPlacement.encodeOffer)
+      (some NamedPlacement.encodeOffer) c.evaluationGroupBudget
     IO.println (Json.mkObj [
       ("status", "taken-over"),
       ("request", toJson (toString res.key.request)),
@@ -316,7 +328,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
       let replacement := Protected.grpc target c.evaluationPlacement.claimant peer limit
       let scan := Successor.GroupPoll.runOnce policy env.render original replacement
         IetsInventoryProfile.executionDecoder (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust)
-        (some NamedPlacement.encodeOffer)
+        (some NamedPlacement.encodeOffer) c.evaluationGroupBudget
       runVisit env.json action (Successor.GroupPoll.reopen policy) pollRoster scan
         (fun _ => throw (IO.userError "group successor selection requires the installed roster"))
         (verifiedCommittedChild? link env.render env.scope c.evaluationPlacement env.id (some NamedPlacement.encodeOffer))
@@ -334,6 +346,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
     let visit := fun bytes => Reconcile.visitGroup link env.render env.scope bytes
       c.evaluationPlacement route IetsInventoryProfile.executionDecoder
       (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) (some NamedPlacement.encodeOffer)
+      c.evaluationGroupBudget
     let verify := do
       Roster.Group.verify roster
       discard <| DurableQueue.PostgresCursor.observe env.e.writer (Roster.Group.cursor roster)
@@ -403,8 +416,32 @@ private def reconcile (psql path : String) (command : Reconciler.Command) : IO U
   if grouped then (reconcileGrouped command).run env
   else (reconcileSingle command).run env
 
+private def inspectGroupBudget (psql path : String) : IO Unit := do
+  let json ← Hydra.Cli.parseJsonFile path
+  let cfg : ReconcilerConfig ← IO.ofExcept (fromJson? json)
+  let c := cfg.managedWarmQueue
+  let scope := (toJson (cfg.project, cfg.jobset)).compress
+  let e ← openLedger psql c.evaluator #[scope] .ordinary
+  let d ← openLedger psql c.destination #[] .managedWarm
+  let dro : Hydra.Sql.Postgres.Transaction := fun sql _ => d.writer sql true
+  let ero : Hydra.Sql.Postgres.Transaction := fun sql _ => e.writer sql true
+  let sro : Hydra.Sql.Postgres.Transaction := fun sql _ => e.source sql true
+  let laneReaders : Array (GroupEvaluationBudget.LaneSpec × Hydra.Sql.Postgres.Transaction ×
+      Option Hydra.Sql.Postgres.Transaction) :=
+    match e.config.allocation with
+    | none => #[]
+    | some alloc =>
+      if 0 < alloc.allocation.first && alloc.allocation.first ≤ alloc.allocation.last &&
+          alloc.allocation.last < UInt64.size then
+        #[⟨⟨cfg.project, cfg.jobset, e.config.pin.identity, e.config.origin.evaluation,
+            alloc.allocation.first.toUInt64, alloc.allocation.last.toUInt64⟩, ero, some sro⟩]
+      else #[]
+  let snap ← GroupEvaluationBudget.Postgres.inspect dro laneReaders
+  IO.println snap.compress
+
 private def execute : ReconcilerCommand → IO Unit
   | .retry psql config request action => EvaluationRetry.run psql config request action
+  | .inspectGroupBudget psql path => inspectGroupBudget psql path
   | .reconcile psql path command => reconcile psql path command
 
 public def main : List String → IO Unit :=

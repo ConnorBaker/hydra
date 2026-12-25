@@ -14,6 +14,7 @@ import HydraPlacementRpc.Grpc
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.GroupEvaluationBudget
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import HydraRegistryPostgres.RealizationRegistration
@@ -519,6 +520,8 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
         ⟨⟨readOnly e.source, readOnly e.ledger, e.config⟩, ⟨readOnly d.ledger, readOnly d.ledger, d.config⟩,
           ⟨c.wireHistory, c.scope⟩, c.rule⟩
       ScheduledObservation.verifyGroup link
+      GroupEvaluationBudget.Postgres.verifySetupLane (readOnly d.ledger) c.wireHistory c.scope
+        c.evaluationGroupBudget job.project job.name e.config.pin.identity e.config.origin.evaluation e.config.allocation
       return ← openScheduledGatewayFor jobs remote registry (enrollPlacement c.evaluationPlacement)
         (groupedQueue link registry.lookup c.evaluationPlacement authority (target.map (·.id)) publication)
         (extraRoutes := (target.bind (·.route)).toList.toArray)
@@ -616,7 +619,11 @@ private def validPortfolioMembers (members : Array Member) : Bool := Id.run do
         a.config.destination.realizationOrigin == b.config.destination.realizationOrigin ||
         a.config.wireHistory == b.config.wireHistory
       if sharesDest then
-        if !(sameDestination a b && disjointRanges a b) then return false
+        let sameBudget := match a.config.evaluationGroupBudget, b.config.evaluationGroupBudget with
+          | none, none => true
+          | some pa, some pb => pa.equiv pb
+          | _, _ => false
+        if !(sameDestination a b && disjointRanges a b && sameBudget) then return false
   return true
 
 def openPortfolio (jobs : Array Jobset) (members : Array Member) : IO Scoped.Portfolio := do
