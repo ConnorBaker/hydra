@@ -132,6 +132,7 @@ class Target(NamedTuple):
 def registration(record, held):
     unit = record.name.removesuffix(".registration")
     require(valid(unit))
+    held_units = {held.unit: held} if isinstance(held, Target) else {t.unit: t for t in (held or ())}
     with record.open() as stream:
         # Only the wrapper holds an exclusive lock. A crash loses it.
         try:
@@ -141,9 +142,9 @@ def registration(record, held):
         else:
             raise ValueError("expired registration")
         nonce = stream.read()
-    if held and unit == held.unit:
-        require(nonce == held.nonce + "+")
-        nonce = held.nonce
+    if unit in held_units:
+        require(nonce == held_units[unit].nonce + "+")
+        nonce = held_units[unit].nonce
     require(re.fullmatch("[0-9a-f]{32}", nonce))
     return unit, nonce
 
@@ -181,9 +182,10 @@ def identify(unit, nonce, info):
 
 
 def active_targets(held=None):
+    held_units = (held,) if isinstance(held, Target) else tuple(held or ())
     records = sorted(ROOT.glob("*.registration"))
     require(len(records) >= 2)
-    inputs = [registration(p, held) for p in records]
+    inputs = [registration(p, held_units) for p in records]
     replies = manager([unit for unit, _ in inputs])
     targets = tuple(identify(unit, nonce, replies[unit]) for unit, nonce in inputs)
     require(len({t.invocation for t in targets}) == len(targets)
@@ -342,64 +344,109 @@ def retire(lease):
     lease.stdout.close()
 
 
+def read_policy_line(stream):
+    buf = bytearray()
+    while True:
+        chunk = stream.read(4096)
+        require(bool(chunk))
+        buf.extend(chunk)
+        if buf.endswith(b"\n"):
+            require(b"\n" not in buf[:-1])
+            return bytes(buf)
+        require(b"\n" not in buf and len(buf) < 65536 and ready(stream, TICK))
+
+
 def arbitrate(cpus):
     private_directory()
     policy = subprocess.Popen([POLICY, cpus], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
-    lease = None
-    held = None
+    held_leases = {}
+    standbys = []
     try:
         while True:
             # A delayed startup can only serve a subsequent sample. Never
             # wait for readiness with an outstanding policy decision.
-            if lease and held is None:
-                if lease.stdin.closed:
+            next_standbys = []
+            for entry in standbys:
+                proc, bound, armed = entry
+                if proc.stdin.closed:
                     # Cancellation during slow startup. Reap without
-                    # blocking the sampler or starting a second service.
-                    if lease.poll() is not None:
-                        lease.stdout.close()
-                        lease = None
-                elif ready(lease.stdout, 0):
-                    if armed or lease.stdout.read(1) != b"R":
-                        lease.stdin.close()
+                    # blocking the sampler or starting a replacement service.
+                    if proc.poll() is not None:
+                        proc.stdout.close()
                     else:
-                        armed = True
+                        next_standbys.append(entry)
+                elif ready(proc.stdout, 0):
+                    if armed or proc.stdout.read(1) != b"R":
+                        proc.stdin.close()
+                    else:
+                        entry[2] = True
+                    next_standbys.append(entry)
+                else:
+                    next_standbys.append(entry)
+            standbys = next_standbys
             sampled = time.monotonic()
+            if not held_leases:
+                held_arg = None
+            elif len(held_leases) == 1:
+                held_arg = next(iter(held_leases))
+            else:
+                held_arg = tuple(held_leases)
             try:
-                targets = active_targets(held)
-                require(held is None or held in targets)
+                targets = active_targets(held_arg)
+                require(all(t in targets for t in held_leases))
             except (OSError, ValueError, subprocess.SubprocessError):
                 targets = ()
-            row = "\t".join(f"{t.invocation}\t{t.start}\t{t.path}\t{int(t == held)}"
+            row = "\t".join(f"{t.invocation}\t{t.start}\t{t.path}\t{int(t in held_leases)}"
                             for t in targets).encode() + b"\n"
             require(policy.stdin.write(row) == len(row) and ready(policy.stdout, TICK))
-            response = policy.stdout.read(128)
-            wanted = next((t for t in targets if response == b"hold\t" + t.invocation.encode() + b"\n"), None)
-            require(response == b"clear\n" or wanted is not None)
-            if lease is None and targets:
+            response = read_policy_line(policy.stdout)
+            if response == b"clear\n":
+                wanted = ()
+            else:
+                parts = response[:-1].split(b"\t")
+                require(parts[0] == b"hold")
+                keys = parts[1:]
+                require(1 <= len(keys) < len(targets) and len(set(keys)) == len(keys))
+                by_invocation = {t.invocation.encode(): t for t in targets}
+                require(all(k in by_invocation for k in keys))
+                wanted = tuple(by_invocation[k] for k in keys)
+            for t in list(held_leases):
+                proc, bound = held_leases[t]
+                if targets != bound or t not in wanted or ready(proc.stdout, 0):
+                    retire(proc)
+                    del held_leases[t]
+            for proc, bound, _ in standbys:
+                if not proc.stdin.closed and targets != bound:
+                    proc.stdin.close()
+            for t in wanted:
+                if t in held_leases:
+                    continue
+                idx = next(
+                    (i for i, (proc, bound, armed) in enumerate(standbys)
+                     if armed and not proc.stdin.closed and bound == targets),
+                    None,
+                )
+                if idx is None:
+                    continue
+                proc, _, _ = standbys.pop(idx)
+                if request(proc, targets.index(t), sampled):
+                    held_leases[t] = (proc, targets)
+                else:
+                    retire(proc)
+            while targets and len(held_leases) + len(standbys) < len(targets) - 1:
                 # Start outside the eventual decision window. Bind all active
                 # identities now and recheck them after the fresh decision.
-                lease = subprocess.Popen([
+                proc = subprocess.Popen([
                     RUN, "--quiet", "--pipe", "--wait", "--collect", "--property=Type=exec",
                     "--", sys.executable, "-I", __file__, "watchdog", *map(Target.token, targets),
                 ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
-                bound, armed = targets, False
-            elif held:
-                if targets != bound or held != wanted or ready(lease.stdout, 0):
-                    retire(lease)
-                    lease = held = None
-            elif lease and not lease.stdin.closed:
-                if targets != bound:
-                    lease.stdin.close()
-                elif armed and wanted:
-                    if request(lease, targets.index(wanted), sampled):
-                        held = wanted
-                    else:
-                        retire(lease)
-                        lease = None
+                standbys.append([proc, targets, False])
             time.sleep(max(0, sampled + TICK - time.monotonic()))
     finally:
-        if lease:
-            lease.stdin.close()
+        for proc, _ in held_leases.values():
+            proc.stdin.close()
+        for proc, _, _ in standbys:
+            proc.stdin.close()
         policy.stdin.close()
 
 

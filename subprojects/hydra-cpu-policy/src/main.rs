@@ -3,10 +3,10 @@
 //! deadlines and independent bounded thaw. A private pipe carries one
 //! tab-separated active set per tick, each member (invocation, start µs,
 //! absolute path, owned). "clear" means release any private hold.
-//! "hold\tID" names the sole suggested follower, never authority to
-//! act or to extend its deadline.
+//! "hold\tID[\tID...]" names the suggested followers, never authority to
+//! act or to extend their deadlines.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::MetadataExt;
@@ -151,7 +151,7 @@ struct Trace {
     last: Instant,
     members: Vec<Sample>,
     windows: Vec<VecDeque<u32>>,
-    hold: Option<String>,
+    holds: BTreeSet<String>,
 }
 
 fn tick(
@@ -161,49 +161,57 @@ fn tick(
     line: &str,
     roots: &memory::Roots,
     proc: &Path,
-) -> Option<String> {
+) -> BTreeSet<String> {
     let previous = trace.take();
     let fields: Vec<_> = line.split('\t').collect();
     if fields.len() < 8 || fields.len() % 4 != 0 {
-        return None;
+        return BTreeSet::new();
     }
-    let mut members = fields
+    let Some(mut members) = fields
         .chunks_exact(4)
         .map(|chunk| observe(chunk, roots, proc))
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Option<Vec<_>>>()
+    else {
+        return BTreeSet::new();
+    };
     members.sort_by(|a, b| a.target.key.cmp(&b.target.key));
     if members
         .windows(2)
         .any(|pair| pair[0].target.key == pair[1].target.key)
     {
-        return None;
+        return BTreeSet::new();
     }
     let mut inodes = HashSet::with_capacity(members.len());
     if !members.iter().all(|m| inodes.insert(m.target.inode)) {
-        return None;
+        return BTreeSet::new();
     }
-    let mut budget = memory::Budget::new(Some(memory::available(roots)?));
+    let Some(available) = memory::available(roots) else {
+        return BTreeSet::new();
+    };
+    let mut budget = memory::Budget::new(Some(available));
     let (mut policy, mut windows) = if let Some(prev) = previous {
-        let elapsed = now.checked_duration_since(prev.last)?;
+        let Some(elapsed) = now.checked_duration_since(prev.last) else {
+            return BTreeSet::new();
+        };
         if !(Duration::from_millis(100)..=Duration::from_millis(500)).contains(&elapsed)
             || members.len() != prev.members.len()
         {
-            return None;
+            return BTreeSet::new();
         }
         for (a, b) in members.iter().zip(&prev.members) {
             if a.target != b.target
                 || a.cpu < b.cpu
                 || a.frozen < b.frozen
-                || a.owned != (prev.hold.as_ref() == Some(&a.target.key))
+                || a.owned != prev.holds.contains(&a.target.key)
                 || (!a.owned && !b.owned && a.frozen != b.frozen)
             {
-                return None;
+                return BTreeSet::new();
             }
         }
         (prev.policy, prev.windows)
     } else {
         if members.iter().any(|m| m.owned) {
-            return None;
+            return BTreeSet::new();
         }
         (Policy::new(cpus), vec![VecDeque::new(); members.len()])
     };
@@ -226,35 +234,55 @@ fn tick(
         })
         .collect();
     let actions = policy.step(now, &builds);
-    let suggested = match actions.as_slice() {
-        [] => members.iter().find(|m| m.owned),
+    let mut holds: BTreeSet<String> = members
+        .iter()
+        .filter(|m| m.owned)
+        .map(|m| m.target.key.clone())
+        .collect();
+    match actions.as_slice() {
+        [] => {}
         _ if actions.iter().all(|a| matches!(a, Action::Freeze(_))) => {
-            if let Some(m) = members.iter().find(|m| m.owned) {
-                Some(m)
-            } else {
-                let key = actions[0].key();
-                Some(members.iter().find(|m| m.target.key == key)?)
+            for a in &actions {
+                let Some(m) = members.iter().find(|m| m.target.key == a.key()) else {
+                    return BTreeSet::new();
+                };
+                holds.insert(m.target.key.clone());
             }
         }
-        _ if actions.iter().all(|a| matches!(a, Action::Thaw(_))) => None,
-        _ => return None,
-    };
-    let hold = if let Some(m) = suggested {
-        if policy.leader()? == m.target.key || !budget.take(Some(&m.memory)) {
-            return None;
+        _ if actions.iter().all(|a| matches!(a, Action::Thaw(_))) => {
+            for a in &actions {
+                let Some(m) = members.iter().find(|m| m.target.key == a.key()) else {
+                    return BTreeSet::new();
+                };
+                holds.remove(&m.target.key);
+            }
         }
-        Some(m.target.key.clone())
-    } else {
-        None
-    };
+        _ => return BTreeSet::new(),
+    }
+    if !holds.is_empty() {
+        let Some(leader) = policy.leader() else {
+            return BTreeSet::new();
+        };
+        if holds.contains(leader) || holds.len() >= members.len() {
+            return BTreeSet::new();
+        }
+        for key in &holds {
+            let Some(m) = members.iter().find(|m| &m.target.key == key) else {
+                return BTreeSet::new();
+            };
+            if !budget.take(Some(&m.memory)) {
+                return BTreeSet::new();
+            }
+        }
+    }
     *trace = Some(Trace {
         policy,
         last: now,
         members,
         windows,
-        hold: hold.clone(),
+        holds: holds.clone(),
     });
-    hold
+    holds
 }
 
 fn main() -> io::Result<()> {
@@ -268,16 +296,22 @@ fn main() -> io::Result<()> {
     let mut output = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let line = line?;
-        match tick(
+        let holds = tick(
             &mut trace,
             cpus,
             Instant::now(),
             &line,
             &roots,
             Path::new("/proc"),
-        ) {
-            Some(key) => writeln!(output, "hold\t{key}")?,
-            None => writeln!(output, "clear")?,
+        );
+        if holds.is_empty() {
+            writeln!(output, "clear")?;
+        } else {
+            writeln!(
+                output,
+                "hold\t{}",
+                holds.into_iter().collect::<Vec<_>>().join("\t")
+            )?;
         }
         output.flush()?;
     }
