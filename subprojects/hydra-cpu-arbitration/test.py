@@ -484,3 +484,100 @@ def three_targets():
 
 
 three_targets()
+
+
+def multi_hold_arbitration():
+    triple = tuple(adapter["Target"](unit.replace("8-0-0", f"{i}-0-0"),
+                                     str(i) * 32, str(i + 2) * 32, 1, 1, i)
+                   for i in (1, 2, 3))
+    inv1 = triple[1].invocation.encode()
+    inv2 = triple[2].invocation.encode()
+    policy = Mock()
+    rows = []
+    policy.stdin.write.side_effect = lambda data: (rows.append(data), len(data))[1]
+    children = []
+
+    def make_child():
+        child = Mock()
+        child.stdin = io.BytesIO()
+        child.stdout = io.BytesIO(b"R+")
+        child.poll.return_value = None
+        children.append(child)
+        return child
+
+    child_iter = iter([make_child() for _ in range(4)])
+    tick = 0
+    frames = []
+    seen_held = []
+
+    def sample(held):
+        seen_held.append(held)
+        return triple
+
+    def ready(stream, timeout):
+        if stream is policy.stdout:
+            return True
+        if not timeout:
+            return tick == 1 and stream in (children[0].stdout, children[1].stdout)
+        assert timeout == adapter["FRESH"]
+        for i, child in enumerate(children):
+            if stream is child.stdout:
+                frames.append((tick, i, adapter["REQUEST"].unpack(child.stdin.getvalue())))
+                return True
+        raise AssertionError("unexpected stream")
+
+    def response(_):
+        if tick == 0:
+            return b"clear\n"
+        if tick in (1, 2):
+            return b"hold\t" + inv1 + b"\t" + inv2 + b"\n"
+        if tick == 3:
+            return b"hold\t" + inv1 + b"\n"
+        return b"clear\n"
+
+    def sleep(_):
+        nonlocal tick
+        tick += 1
+        if tick == 1:
+            assert popen.call_count == 3  # policy + 2 pre-armed standbys for N=3
+        if tick == 2:
+            assert popen.call_count == 3  # both standbys requested, none left to replace
+        if tick == 4:
+            # Partial thaw on tick 3 retired only index 2 (children[1]) and kept index 1 (children[0]).
+            assert children[0].wait.call_count == 0 and not children[0].stdin.closed
+            assert children[1].wait.call_count == 1 and children[1].stdin.closed
+        if tick == 5:
+            raise StopIteration
+
+    policy.stdout.read.side_effect = response
+
+    def popen_side_effect(*args, **kwargs):
+        if popen.call_count == 1:
+            return policy
+        return next(child_iter)
+
+    with patch.dict(adapter, active_targets=sample, ready=ready, private_directory=lambda: None), \
+            patch("time.sleep", sleep), patch("time.monotonic", lambda: 20.0 + 0.2 * tick), \
+            patch("subprocess.Popen", side_effect=popen_side_effect) as popen:
+        try:
+            adapter["arbitrate"]("2")
+        except StopIteration:
+            pass
+
+    assert tick == 5
+    # Both followers requested on tick 1 at indices 1 and 2.
+    assert frames == [(1, 0, (1, 20.2)), (1, 1, (2, 20.2))]
+    # Partial thaw retired children[1] on tick 3; full clear retired children[0] on tick 4.
+    assert children[0].wait.call_count == 1 and children[0].stdin.closed
+    assert children[1].wait.call_count == 1 and children[1].stdin.closed
+    # Verify owned flags reported to policy on each tick.
+    owned = [[int(row.decode().split("\t")[3 + 4 * j]) for j in range(3)] for row in rows]
+    assert owned == [[0, 0, 0], [0, 0, 0], [0, 1, 1], [0, 1, 1], [0, 1, 0]], owned
+    assert seen_held[0] is None and seen_held[1] is None
+    assert set(seen_held[2]) == {triple[1], triple[2]}
+    assert set(seen_held[3]) == {triple[1], triple[2]}
+    assert seen_held[4] == triple[1]
+    print("multi-hold arbitration ok")
+
+
+multi_hold_arbitration()
