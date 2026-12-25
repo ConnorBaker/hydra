@@ -269,32 +269,28 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
   decide (intent.origin.attempt = run.attempt) &&
     (run.selectedOutputs intent.origin.name (e.outputs.map Prod.fst)).contains intent.origin.selection
 
-@[expose] public def RemoteService.buildShared (service : RemoteService) (pool : SharedResult.Pool)
-    (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool := do
+@[expose] public def RemoteService.acquireShared (service : RemoteService) (pool : SharedResult.Pool)
+    (run : DurableReceipt) (intent : SelectedIntent) (key : Key)
+    (describe : String → WorkEvidence → Admission → String)
+    (onAccounted : IO Bool)
+    (onRealized : SharedResult.Lease → String → (admission : Admission) → ObservedRealization admission → IO Bool) :
+    IO Bool := do
   let (runtime, store) ← service.dispatcher
   let evidence ← WorkEvidence.decode intent
   unless selectedForShared run intent evidence do return false
+  let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
+  let admission : Admission := ⟨input, ⟨intent.origin.name, intent.origin.selection⟩,
+    ⟨evidence.derivationPath, evidence.outputs⟩⟩
+  let origin := evidence.originStore.getD store
   if ← IO.checkCanceled then return false
-  let work := sharedWork store intent evidence
-  let lease ← match ← pool.acquire key work.encode with
+  let lease ← match ← pool.acquire key (describe store evidence admission) with
     | .full => throw (IO.userError "All shared realization slots are held")
-    | .alreadyAccounted =>
-      if let .pending ← pool.read key then return false
-      unless ← SharedResult.recover pool key work do
-        throw (IO.userError "The shared realization has no confirmed exact terminal receipt")
-      return true
+    | .alreadyAccounted => return ← onAccounted
     | .acquired lease => pure lease
   service.withBuildActivity run key do
-    let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
-    let admission : Admission := ⟨input, ⟨intent.origin.name, intent.origin.selection⟩,
-      ⟨evidence.derivationPath, evidence.outputs⟩⟩
     match ← runtime.observeBundleFrom evidence.originStore admission with
-    | .ok realized =>
-      unless ← SharedResult.complete lease work.origin intent.ordinal admission realized do
-        throw (IO.userError "The exact shared realization decision is unconfirmed")
-      return true
+    | .ok realized => onRealized lease origin admission realized
     | .error failure =>
-      -- The configured dispatcher only reports this before invoking Nix work.
       let finished ← match failure with
         | .failed _ =>
           unless ← lease.complete .failed do
@@ -304,44 +300,45 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
       service.noteBuild run key ({ · with result := some (.error failure.message) })
       return finished
 
+@[expose] public def RemoteService.buildShared (service : RemoteService) (pool : SharedResult.Pool)
+    (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool := do
+  let evidence ← WorkEvidence.decode intent
+  let (_, store) ← service.dispatcher
+  let work := sharedWork store intent evidence
+  service.acquireShared pool run intent key
+    (fun _ _ _ => work.encode)
+    (do
+      if let .pending ← pool.read key then return false
+      unless ← SharedResult.recover pool key work do
+        throw (IO.userError "The shared realization has no confirmed exact terminal receipt")
+      return true)
+    (fun lease origin admission realized => do
+      unless ← SharedResult.complete lease origin intent.ordinal admission realized do
+        throw (IO.userError "The exact shared realization decision is unconfirmed")
+      return true)
+
 -- A claimed launch alone must not put the evaluator attempt in the recovery
 -- cache. Revisit the retained preparation without issuing another launch.
 
 @[expose] public def RemoteService.buildReservedPublication (service : RemoteService) (publication : ReservedPublication)
     (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool := do
-  let (runtime, store) ← service.dispatcher
   let evidence ← WorkEvidence.decode intent
-  unless selectedForShared run intent evidence do return false
+  let (_, store) ← service.dispatcher
   let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
   let admission : Admission := ⟨input, ⟨intent.origin.name, intent.origin.selection⟩,
     ⟨evidence.derivationPath, evidence.outputs⟩⟩
-  let origin := evidence.originStore.getD store
-  let expected := Publication.describe origin intent.ordinal admission
-  let descriptor := expected.encode
-  if ← IO.checkCanceled then return false
-  let lease ← match ← publication.pool.acquire key descriptor with
-    | .full => throw (IO.userError "All shared realization slots are held")
-    | .alreadyAccounted =>
-      return ← publication.destination.recover publication.pool key expected
-    | .acquired lease => pure lease
-  service.withBuildActivity run key do
-    match ← runtime.observeBundleFrom evidence.originStore admission with
-    | .error failure =>
-      let confirmed ← match failure with
-        | .failed _ =>
-          unless ← lease.complete .failed do return false
-          pure true
-        | .unconfirmed _ => pure false
-      service.noteBuild run key ({ · with result := some (.error failure.message) })
-      return confirmed
-    | .ok realized =>
+  let expected := Publication.describe (evidence.originStore.getD store) intent.ordinal admission
+  service.acquireShared publication.pool run intent key
+    (fun _ _ _ => expected.encode)
+    (publication.destination.recover publication.pool key expected)
+    (fun lease origin admission realized => do
       match ← (publication.destination.propose lease origin intent.ordinal admission realized).toBaseIO with
       | .error cause => service.unconfirmedPublication run key cause.toString
       | .ok none => service.unconfirmedPublication run key "The receiving closure's current retention could not be confirmed"
       | .ok (some decision) =>
         unless ← lease.complete decision do return false
         service.noteBuild run key ({ · with result := some (.ok realized.result) })
-        return true
+        return true)
 
 @[expose] public def RemoteService.build (service : RemoteService) (run : DurableReceipt)
     (intent : SelectedIntent) (key : Key) : IO Bool := do

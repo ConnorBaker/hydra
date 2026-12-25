@@ -6,6 +6,7 @@ import HydraFoundationProof.Mutex
 import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraWebGatewayLaws.Http.Endpoint
 import all HydraWebGatewayLaws.Http.StdHttpBridge
+import all HydraWebLocal.Http
 import all Std.Http.Data.Body.Stream
 import all Std.Http.Data.Response
 
@@ -96,7 +97,7 @@ private theorem routed_history (service : Jobset.Service) (ctx : CancellationCon
       response.line.status = status ∧ StdHttpBridge.bodyData response.body = payload.compress.toUTF8 := by
   obtain ⟨status, payload, t, done⟩ := readReturns service p n epoch segment s
   obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (body := route service req) (f := id)
-    (by delta route; rw [target]; dsimp only; rw [parts, method]; rfl) done
+    (by delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV1Jobset, getSpec]; rfl) done
   exact ⟨status, payload, t, response, u, done, rendered, code, data⟩
 
 /-- A 200 response at this parsed request has precisely the UTF-8 body
@@ -136,7 +137,8 @@ public theorem routed_detail (service : Jobset.Service) (ctx : CancellationConte
       ∃ final, (endpointLts (dispatched service s)).MTr (initial (.read p n) old)
         [.com .caller .gateway (Value.command (.read p n)), .com .gateway .caller (Value.result (.read p n) answer)] final ∧
         final.store .caller () = .result (.read p n) answer ∧ ∀ role, final.net role = .nil :=
-  routed_reply service ctx s (.read p n) detailReply old (by delta route; rw [target]; dsimp only; rw [parts, method]; rfl)
+  routed_reply service ctx s (.read p n) detailReply old
+    (by delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV1Jobset, getSpec]; rfl)
 
 section Logs
 

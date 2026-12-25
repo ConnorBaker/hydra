@@ -371,14 +371,18 @@ def withRemoteService (config : Config) (remote : RemoteConfig)
 
 /-- The advisory planner cannot block observation and retirement of prior
 grants. A failed pass leaves durable proposals for the next pass. -/
+private def defaultLog (message : String) : BaseIO Unit :=
+  discard <| (IO.eprintln s!"hydra-web-gateway: {message}").toBaseIO
+
 private def RemoteService.withAdmission (service : RemoteService)
-    (controller : NativeAdmission.Controller) (use : IO α) : IO α := do
+    (controller : NativeAdmission.Controller) (use : IO α)
+    (log : String → BaseIO Unit := defaultLog) : IO α := do
   let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)
   let task ← BaseIO.asTask (prio := .dedicated) do
     while !(← IO.checkCanceled) do
       let pass := controller.run service.durable scopes service.stores.intents service.evaluator.available
       if let .error cause ← pass.toBaseIO then
-        discard <| (IO.eprintln s!"hydra-web-gateway: realization admission failed: {cause}").toBaseIO
+        log s!"realization admission failed: {cause}"
       IO.sleep 2000
   try service.withPolling use
   finally IO.cancel task
@@ -387,7 +391,9 @@ private def RemoteService.withAdmission (service : RemoteService)
 one controller loop proposes grants and another revisits registered work.
 Every replica uses the same registration history and reservation pools. -/
 def withReconciliation (config : Config) (remote : RemoteConfig) (use : IO α)
-    (planner : Option NativeAdmission.Planner := none) : IO α := do
+    (planner : Option NativeAdmission.Planner := none)
+    (log : String → BaseIO Unit := fun message =>
+      discard <| (IO.eprintln s!"hydra-web-gateway: {message}").toBaseIO) : IO α := do
   require remote.headlessReconciliation "expected remote.headlessReconciliation = true"
   require (remote.plannedRealization == config.realizationPlanner.isSome &&
       remote.plannedRealization == planner.isSome)
@@ -395,7 +401,7 @@ def withReconciliation (config : Config) (remote : RemoteConfig) (use : IO α)
   let service ← configureRemoteService config.jobsets remote (some config.tools.iets)
     (some { config with realizationPlanner := none }) (.active remote.advanceWorker planner)
   let some controller := service.stores.driver.bind (·.admission) | return ← service.withPolling use
-  service.withAdmission controller use
+  service.withAdmission controller use log
 
 end Hydra.Web.Jobsets
 

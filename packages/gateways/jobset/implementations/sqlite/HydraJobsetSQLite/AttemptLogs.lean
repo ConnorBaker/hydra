@@ -2,6 +2,7 @@ module
 
 public import HydraJobsetApi.AttemptLogs
 public import HydraJobsetApi.Service
+import HydraFoundation.Hex
 import HydraSqlApi.Batch
 import HydraSqlSQLite.Client
 
@@ -23,10 +24,11 @@ private def paths (sqlite database : System.FilePath) : IO Unit := do
   unless sqlite.isAbsolute && database.isAbsolute do
     throw (IO.userError "expected absolute SQLite executable and archive paths")
 
-private def blob (text : String) := "X'" ++ Sql.encodeBlob text.toUTF8 ++ "'"
+private def blob (text : String) : String :=
+  Sql.SQLite.sqlUtf8Blob text
 
 private def decode (hex : String) : IO String := do
-  let some text := (Sql.decodeBlob hex).bind String.fromUTF8?
+  let some text := Hydra.Hex.decodeUtf8 hex
     | throw (IO.userError "invalid attempt archive bytes")
   return text
 
@@ -34,7 +36,7 @@ private def decode (hex : String) : IO String := do
 public def provision (sqlite database : System.FilePath) : IO Config := do
   paths sqlite database
   if ← database.pathExists then throw (IO.userError "expected a fresh archive path")
-  let authority := Sql.encodeBlob (← IO.getRandomBytes 32)
+  let authority ← Hydra.Hex.randomHex 32
   discard <| Sql.SQLite.initializeStoreLinesPooled sqlite database s!"
     BEGIN IMMEDIATE;
     CREATE TABLE attempt_history (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), authority BLOB NOT NULL) STRICT;
@@ -55,7 +57,7 @@ private def pin (c : Config) : String :=
 /-- Read an existing history without provisioning or rewriting its identity. -/
 public def validate (c : Config) : IO Unit := do
   paths c.sqlite c.database
-  unless c.authority.utf8ByteSize == 64 && (Sql.decodeBlob c.authority).isSome &&
+  unless Hydra.Hex.isLowerHex 64 c.authority &&
       (← Sql.readOnlySQLite c.sqlite c.database s!"SELECT {pin c};") == "1" do
     throw (IO.userError "unexpected attempt archive history")
 
@@ -74,13 +76,11 @@ private def append (c : Config) (b : LogBinding) (code : UInt32) (status : Statu
   -- repaired using the bytes supplied by a later call.
   discard <| Sql.SQLite.queryLinesPooled c.sqlite c.database s!"
     BEGIN IMMEDIATE;
-    CREATE TEMP TABLE verified (ok INTEGER CHECK(ok=1));
-    INSERT INTO verified SELECT {pin c};
-    INSERT INTO verified SELECT (NOT EXISTS(SELECT 1 FROM attempt_bindings WHERE attempt={attempt})
+    {Sql.SQLite.tempCheck "verified" s!"({pin c}) AND ((NOT EXISTS(SELECT 1 FROM attempt_bindings WHERE attempt={attempt})
       AND NOT EXISTS(SELECT 1 FROM attempt_streams WHERE binding={binding}))
       OR EXISTS(SELECT 1 FROM attempt_bindings JOIN attempt_streams USING(binding)
         WHERE attempt={attempt} AND lookup={key} AND binding={binding}
-        AND exit_code={code} AND outcome={outcome} AND content={bytes});
+        AND exit_code={code} AND outcome={outcome} AND content={bytes}))"}
     INSERT INTO attempt_bindings VALUES({attempt},{key},{binding},{code},{outcome}) ON CONFLICT(attempt) DO NOTHING;
     INSERT INTO attempt_streams VALUES({binding},{bytes}) ON CONFLICT(binding) DO NOTHING;
     COMMIT;"

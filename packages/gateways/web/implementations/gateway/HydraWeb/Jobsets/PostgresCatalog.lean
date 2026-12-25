@@ -5,6 +5,7 @@ public import HydraWeb.Jobsets.CatalogSql
 public import HydraWeb.Jobsets.PostgresMode
 public import HydraWeb.Jobsets.NativeAdmission
 public import HydraWorkerRecoveryPostgres.Routing
+import HydraSqlPostgres.Codec
 
 /-! One statement observes a page of configured registrations and the reserved
 authorities of a native PostgreSQL gateway. An assignment is independent of
@@ -19,7 +20,7 @@ open Hydra.Agent.RecoveryPostgres
 
 private def invalid := IO.userError "inconsistent PostgreSQL catalog observation"
 
-private def blob (bytes : ByteArray) : String := s!"decode('{Sql.encodeBlob bytes}', 'hex')"
+private def blob (bytes : ByteArray) : String := Hydra.Sql.Postgres.sqlBytes bytes
 
 open PostgresMode (nullable)
 

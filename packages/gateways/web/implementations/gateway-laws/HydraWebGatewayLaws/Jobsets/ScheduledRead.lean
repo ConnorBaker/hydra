@@ -96,7 +96,7 @@ private theorem session_pull {marker : Journal.Terminal EvaluationOutcome}
     {ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray}
     (observed : (DurableEvaluator.session run ev).observe s = .ok (.ok (.sealed marker)) t) :
     Pull ev.reader run.attempt ev.source marker s t := by
-  unfold DurableEvaluator.session DurableEvaluator.observe at observed
+  unfold DurableEvaluator.session DurableEvaluator.sessionAt DurableEvaluator.observeAt at observed
   obtain ⟨_, _, lifted, last⟩ := ExceptT.bind_ok observed
   obtain ⟨answer, _, pulled, done⟩ := EIO.bind_ok (ExceptT.lift_ok_iff.mp lifted)
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
@@ -119,7 +119,7 @@ private theorem unique {α : Type} {resolve : α → DurableEvaluator.Resolver B
     (opened : (DurableEvaluator.Resolver.combine (xs.map resolve)).open run s = .ok session t) :
     ∃ x, xs.filter (fun x => (resolve x).available run) = #[x] ∧
       (resolve x).available run ∧ (resolve x).connect run s = .ok session t := by
-  unfold DurableEvaluator.Resolver.open DurableEvaluator.Resolver.combine at opened; dsimp only at opened
+  unfold DurableEvaluator.Resolver.open DurableEvaluator.Resolver.openAt DurableEvaluator.Resolver.combine at opened; dsimp only at opened
   split at opened; case isFalse => exact (EIO.throw_bind_ok_absurd opened).elim
   rename_i count; have size := beq_iff_eq.mp count; rw [Array.filter_map, Array.size_map] at size
   obtain ⟨x, one⟩ := Array.size_eq_one_iff.mp size; rw [Array.filter_map, one] at opened
@@ -179,7 +179,7 @@ public theorem assigned {result : EvaluationRead}
     (ok : RemoteEvaluator.inspect routes assignment run reconstructionBytes s = .ok (some (grant, found, result)) t) :
     ∃ u, assignment run s = .ok (some (grant, found)) u := by
   open Hydra.WP Std.WP in
-  apply Triple.of_ok ok; unfold RemoteEvaluator.inspect
+  apply Triple.of_ok ok; unfold RemoteEvaluator.inspect RemoteEvaluator.inspectAttemptWith
   set_option experimental.vcgen true in vcgen <;> subst_vars <;>
     first | cases ‹none = some _› | (cases ‹some _ = some (grant, found, result)›; exact ⟨_, ‹_›⟩)
 
@@ -193,7 +193,8 @@ private theorem assigned_seal
       session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
       Served session routes grant.authority run marker u t reconstructionBytes := by
   open Hydra.WP Std.WP in
-  apply Triple.of_ok ok; unfold RemoteEvaluator.inspect
+  apply Triple.of_ok ok; unfold RemoteEvaluator.inspect RemoteEvaluator.inspectAttemptWith
+  simp only [Bool.not_false, Bool.true_or, ↓reduceIte]
   set_option experimental.vcgen true in vcgen <;> subst_vars
   · cases ‹some _ = some (grant, found, _)›; exact ⟨_, ‹_›, served eligible ‹_› ‹_›⟩
   all_goals first | cases ‹none = some _› | cases ‹some _ = some (grant, found, _)›

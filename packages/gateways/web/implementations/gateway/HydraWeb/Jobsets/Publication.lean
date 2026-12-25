@@ -9,6 +9,7 @@ public import HydraCompletionSQLite.Evidence
 import HydraDeliveryNix.ManagedPublication
 import HydraDelivery.ManagedPublication
 import HydraStore.VerifiedTransfer
+import HydraFoundation.Config
 import HydraFoundation.Distinct
 
 /-! Publication destinations, joint selection reads, and shared-result
@@ -76,8 +77,8 @@ public structure Gateway where
   private destination : Destination
   private completion : SQLiteEvidence.FreshStore
 
-private def observation : IO String := do
-  return (toJson ((← IO.getRandomBytes 16).data.map UInt8.toNat)).compress
+private def observation : IO String :=
+  Hydra.Config.randomByteArrayJson 16
 
 private def Config.client (config : Config) (tools : Tools) : Nix.Client :=
   ⟨tools.nixStore, config.store⟩
@@ -285,7 +286,7 @@ public def Destination.captureSelectedOrigins (destination : Destination)
   let some (capture, attachments) ← destination.registry.observeSelectedWithAttachments handles (← observation)
     | return none
   let origins ← attachments.mapM fun attachment => attachment.mapM fun raw => do
-    let source : Origin ← IO.ofExcept (Json.parse raw >>= fromJson?)
+    let source : Origin ← Hydra.Config.parseJsonIO raw
     unless (toJson source).compress == raw do throw (IO.userError "invalid publication origin encoding")
     return source
   return some (capture, origins)
@@ -460,7 +461,7 @@ private structure Receipt where
 private def Receipt.read (key : Key) (dispatch : Dispatch UInt64 UInt64 String) (bytes : ByteArray) :
     Option Realized := do
   let raw ← String.fromUTF8? bytes
-  let receipt : Receipt ← (Json.parse raw >>= fromJson?).toOption
+  let receipt : Receipt ← (Hydra.Config.parseJson raw).toOption
   guard (receipt.binding == Binding.forDispatch key dispatch)
   return ⟨receipt.outputPath, receipt.worker⟩
 
@@ -478,7 +479,7 @@ private structure Policy where
 
 private def decodeJsonBytes [FromJson α] (bytes : ByteArray) : Option α := do
   let text ← String.fromUTF8? bytes
-  (Json.parse text >>= fromJson?).toOption
+  (Hydra.Config.parseJson text).toOption
 
 private def Policy.read (bytes : ByteArray) : Option Policy :=
   decodeJsonBytes bytes

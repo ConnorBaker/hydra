@@ -3,51 +3,51 @@ module
 public import HydraJobsetApi.Service
 public import HydraJobsetApi.Protocol.JobsetGateway.Core
 import all HydraJobsetApi.Protocol.JobsetGateway.Core
+import HydraFoundation.Config
 
 /-! Explicit attempt lookups, independent of current derivation logs. -/
 
 namespace Hydra.Jobset.AttemptLogs
 
-open Lean Hydra.Protocol.JobsetGateway
+open Lean Hydra.Protocol.JobsetGateway Hydra.Config
 
 public def bindingJson (b : LogBinding) : Json :=
   Json.mkObj [("key", toJson b.key), ("derivationPath", toJson b.derivationPath), ("identity", toJson b.identity)]
 
-private structure StepKeyJson where
-  project : String
-  name : String
-  epoch : String
-  id : Nat
-  selection : Selection
-  step : LogStep
-  deriving FromJson
+private def stepKeySchema : SchemaObj LogKey :=
+  (fun project name epoch id selection step =>
+    ⟨project, name, epoch, id, selection, some step⟩) <$>
+    SchemaObj.field "project" <*>
+    SchemaObj.field "name" <*>
+    SchemaObj.field "epoch" <*>
+    SchemaObj.field "id" <*>
+    SchemaObj.field "selection" <*>
+    SchemaObj.field "step"
 
-private structure IdentityJson where
-  authority : String
-  attempt : String
-  stream : String
-  deriving FromJson
+private def identitySchema : SchemaObj LogAttempt :=
+  LogAttempt.mk <$>
+    SchemaObj.field "authority" <*>
+    SchemaObj.field "attempt" <*>
+    SchemaObj.field "stream"
 
-private structure BindingJson where
-  key : Json
-  derivationPath : String
-  identity : IdentityJson
-  deriving FromJson
+private def bindingSchema : SchemaObj (Json × String × LogAttempt) :=
+  (fun key path identity => (key, path, identity)) <$>
+    SchemaObj.field "key" <*>
+    SchemaObj.field "derivationPath" <*>
+    SchemaObj.fieldWith "identity" (fun raw =>
+      Validate.ofExcept (identitySchema.decode raw))
 
 /-- Decode only an explicit step, preserving segmented names and the full epoch. -/
 public def parseStepKey (key : Json) : Except String LogKey := do
-  let raw : StepKeyJson ← fromJson? key
-  let k : LogKey := ⟨raw.project, raw.name, raw.epoch, raw.id, raw.selection, raw.step⟩
-  unless toJson k == key && !k.epoch.trimAscii.isEmpty do throw "invalid attempt log key"
+  let k ← decodeCanonical stepKeySchema.decode toJson key "invalid attempt log key"
+  unless !k.epoch.trimAscii.isEmpty do throw "invalid attempt log key"
   return k
 
-public def parseBinding (value : Json) : Except String LogBinding := do
-  let raw : BindingJson ← fromJson? value
-  let key ← parseStepKey raw.key
-  let b : LogBinding := ⟨key, raw.derivationPath,
-    ⟨raw.identity.authority, raw.identity.attempt, raw.identity.stream⟩⟩
-  unless bindingJson b == value do throw "invalid log binding"
-  return b
+public def parseBinding (value : Json) : Except String LogBinding :=
+  decodeCanonical (fun v => do
+    let (rawKey, path, identity) ← bindingSchema.decode v
+    return ⟨← parseStepKey rawKey, path, identity⟩)
+    bindingJson value "invalid log binding"
 
 /-- Require a complete identity at the recorded step for an attempt read. -/
 public def validBinding (b : LogBinding) : Bool :=

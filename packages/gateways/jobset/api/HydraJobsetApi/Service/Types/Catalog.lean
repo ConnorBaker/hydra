@@ -2,6 +2,7 @@ module
 
 public import HydraJobsetApi.Service.Types.Core
 public import HydraJobsetApi.Service.Types.Activity
+import HydraFoundation.Hex
 
 /-! Cross-jobset catalog observations, grant disclosures, cursors, and validation. -/
 
@@ -29,7 +30,7 @@ public structure WorkKey where
   request : Nat
   /-- Generation of this request. -/
   generation : Nat
-  deriving Repr
+  deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
 
 /-- The current winning assignment in this role's ledger. The reservation
 belongs to that assignment alone, independently of the work's outcome. -/
@@ -66,7 +67,7 @@ public structure Work where
   grant : Option GrantObservation := none
   /-- Separate proposal evidence, only for a disclosed grant. -/
   proposal : Option ProposalObservation := none
-  deriving Repr
+  deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
 
 /-- One admitted realization, preserving the original selection. -/
 public structure CatalogBuild where
@@ -146,8 +147,8 @@ private def Work.valid (work : Work) : CatalogSource → Bool
       work.status.any (· != .cancelled)
   | .registry => work.proposal.isNone && work.grant.isNone && work.request.isNone && work.assigned.isNone && work.status.isNone
   | .scheduled => (work.proposal.all fun p =>
-        work.grant.isSome && 0 < p.position && p.position ≤ 1024 && p.batch.length == 32 &&
-        p.batch.toList.all (fun c => "0123456789abcdef".toList.contains c)) &&
+        work.grant.isSome && 0 < p.position && p.position ≤ 1024 &&
+        Hydra.Hex.isLowerHex 32 p.batch) &&
       (work.assigned.isNone || work.status == some .pending) &&
       work.status.all (fun s => s != .running && work.request.isSome) &&
       (work.grant.isNone || work.assigned == some true ||

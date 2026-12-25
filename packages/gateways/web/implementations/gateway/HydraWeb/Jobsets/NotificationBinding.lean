@@ -3,6 +3,7 @@ module
 public import HydraWeb.Jobsets.NotificationSource
 public import HydraWeb.Jobsets.Durable
 public import HydraNotifications.Notifications.BuildDecisions
+import HydraFoundation.Config
 
 namespace Hydra.Web.Jobsets.BuildNotifications
 
@@ -10,7 +11,7 @@ open Lean Hydra.Controller Hydra.Controller.Notifications.BuildDecisions
 
 private def decode [FromJson α] (bytes : ByteArray) : Except String α := do
   let some text := String.fromUTF8? bytes | throw "invalid retained jobset bytes"
-  Json.parse text >>= fromJson?
+  Hydra.Config.parseJson text
 
 /-- Expose the original registration without its request or producer details.
 The launch decoder closes over the same read, even when forced later. -/

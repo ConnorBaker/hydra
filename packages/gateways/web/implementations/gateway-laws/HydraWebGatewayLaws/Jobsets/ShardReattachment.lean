@@ -163,7 +163,7 @@ public theorem observer_available (authority endpoint winner encode) (run : Dura
       (run.binding.producer.authority = some authority ∨
         (run.binding.producer.authority = none ∧ JournalAuthority.valid authority)) ∧
       run.binding.producer.operation.isSome := by
-  cases h : run.binding.producer.authority <;> simp [observer, journalResolver, accepts, h, and_assoc]
+  cases h : run.binding.producer.authority <;> simp [observer, journalResolver, journalResolverAt, accepts, h, and_assoc]
 /-- An opened observer exposes the retained receipt and a journal reader
 for the requested endpoint. The result says nothing about remote delivery. -/
 public theorem observer_connected {authority endpoint winner encode reconstructionBytes}
@@ -174,7 +174,7 @@ public theorem observer_connected {authority endpoint winner encode reconstructi
       attached = DurableEvaluator.session run ev ∧ ev.source = run.binding.producer.reportSource ∧
       ev.reader = journal provider route.reader := by
   open Hydra.WP Std.WP in
-  apply Triple.of_ok ok; simp only [observer, journalResolver]
+  apply Triple.of_ok ok; simp only [observer, journalResolver, journalResolverAt, Bool.false_eq_true, ↓reduceIte, Option.getD_none]
   set_option experimental.vcgen true in vcgen; simp_all [EIO.pure_ok_iff]
   exact ⟨_, _, ⟨_, ‹EvaluationAdmission.endpointFor _ _ _ _ = _›⟩,
     _, ‹DurableEvaluator.session _ _ = attached›.symm, rfl, rfl⟩

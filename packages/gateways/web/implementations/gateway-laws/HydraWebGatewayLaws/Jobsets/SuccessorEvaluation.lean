@@ -194,7 +194,8 @@ public theorem inspectAttempt_routes_successor
       session.source = targetSource.getD run.binding.producer.reportSource ∧
       ServedSuccessor session routes grant.authority succAttempt targetSource run marker w t
         reconstructionBytes := by
-  unfold RemoteEvaluator.inspectAttempt at ok
+  unfold RemoteEvaluator.inspectAttempt RemoteEvaluator.inspectAttemptWith at ok
+  simp only [Bool.not_true, Bool.false_or] at ok
   obtain ⟨ans, u, hAssign, ok⟩ := EIO.bind_ok ok
   cases ans with
   | none => cases (EIO.pure_ok ok).1
