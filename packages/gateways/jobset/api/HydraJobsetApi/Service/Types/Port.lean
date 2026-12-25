@@ -6,7 +6,7 @@ public import HydraJobsetApi.Service.Types.Activity
 public import HydraJobsetApi.Service.Types.Scheduled
 public import HydraJobsetApi.Service.Types.Catalog
 public import HydraJobsetApi.Service.Types.Parity
-import Std.Data.HashMap
+public import Std.Data.HashMap
 
 /-! Restart requests, decoded gateway commands, and the jobset service interface. -/
 
@@ -124,6 +124,13 @@ public def Service.logsEnabled (service : Service) : Bool :=
 public def Service.log (service : Service) (key : LogKey) : IO (Option LogObservation) :=
   service.logReader.elim (pure none) (· key)
 
+/-- Insert `name` into `project`'s jobset list, initializing the project record if absent. -/
+public def ProjectInfo.insertJobset (projects : Std.HashMap String ProjectInfo)
+    (project name : String) (owner : String := "") : Std.HashMap String ProjectInfo :=
+  let cur := projects.getD project { name := project, displayName := project, owner }
+  let js := if cur.jobsets.contains name then cur.jobsets else cur.jobsets.push name
+  projects.insert project { cur with jobsets := js }
+
 end Hydra.Jobset
 
 namespace Hydra.Web.Jobsets
@@ -180,6 +187,30 @@ private def buildRepro (d : RunDetail) (sel : Selection) (b : Build) : BuildRepr
     inputs, substituters := #[]
   }
 
+/-- Project machine snapshots into queue worker health rows. -/
+public def workersOfMachines (machines : Array Machine) : Array WorkerHealth :=
+  machines.map fun m => {
+    name := m.name, role := m.role, alive := true
+    activeBuilds := m.inUse.getD 0, slots := m.slots.getD 0 }
+
+/-- Collect pending and running builds across jobset operation summaries into
+1-indexed queue entries, optionally decorating each row with priority and pending reason. -/
+public def activeJobsetQueueEntries (ops : Operations)
+    (decorate : Summary → String → Nat → BuildSummary → Int × Option PendingReason :=
+      fun _ _ _ _ => (0, none)) : Array GlobalQueueEntry :=
+  Id.run do
+    let mut entries : Array GlobalQueueEntry := #[]
+    for row in ops.jobsets do
+      if let (some ep, some rid, some act) := (row.epoch, row.runId, row.activity) then
+        for b in act.builds do
+          if b.status == .pending || b.status == .running then
+            let (priority, pendingReason) := decorate row ep rid b
+            entries := entries.push {
+              position := entries.size + 1, project := row.project, name := row.name
+              epoch := ep, runId := rid, selection := b.selection, status := b.status
+              priority, worker := b.worker, pendingReason }
+    return entries
+
 /-- Shared read-only projection for all 18 `ParityQuery` arms. Local and remote
 gateways customize only stateful/backend-specific projections via `overlay`. -/
 public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOverlay := {}) :
@@ -190,9 +221,7 @@ public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOver
       return .projects (← custom summaries)
     let mut map : Std.HashMap String ProjectInfo := {}
     for row in summaries do
-      let cur := map.getD row.project { name := row.project, displayName := row.project }
-      let js := if cur.jobsets.contains row.name then cur.jobsets else cur.jobsets.push row.name
-      map := map.insert row.project { cur with jobsets := js }
+      map := ProjectInfo.insertJobset map row.project row.name
     return .projects (map.toArray.map (·.2) |>.qsort (fun a b => a.name < b.name))
   | .project name => do
     let summaries ← src.list
@@ -280,19 +309,10 @@ public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOver
     let ops ← src.operations
     if let some custom := overlay.globalQueue? then
       return .globalQueue (← custom ops)
-    let mut entries : Array GlobalQueueEntry := #[]
-    for row in ops.jobsets do
-      if let (some ep, some rid, some act) := (row.epoch, row.runId, row.activity) then
-        for b in act.builds do
-          if b.status == .pending || b.status == .running then
-            entries := entries.push {
-              position := entries.size + 1, project := row.project, name := row.name
-              epoch := ep, runId := rid, selection := b.selection, status := b.status
-              priority := 0, worker := b.worker }
-    let workers : Array WorkerHealth := ops.machines.map fun m => {
-      name := m.name, role := m.role, alive := true
-      activeBuilds := m.inUse.getD 0, slots := m.slots.getD 0 }
-    return .globalQueue { paused := false, entries, workers }
+    return .globalQueue {
+      paused := false
+      entries := activeJobsetQueueEntries ops
+      workers := workersOfMachines ops.machines }
   | .dependencies p n e id sel => do
     let some d ← src.run p n e id | return .notFound
     let some b := findBuild? d sel | return .notFound

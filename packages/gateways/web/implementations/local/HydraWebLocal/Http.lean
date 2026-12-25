@@ -62,7 +62,7 @@ def hasJsonBody (request : Request Body.Stream) : Bool :=
   | none => false
   | some value =>
     let mediaType := (value.value.splitOn ";").headD ""
-    mediaType.trimAscii.toString.toLower == "application/json"
+    mediaType.trimAscii.eqIgnoreAsciiCase "application/json".toSlice
 
 private def runResponse (action : ExceptT (Response Body.Full) ContextAsync (Response Body.Full)) :
     ContextAsync (Response Body.Full) := do
@@ -500,6 +500,12 @@ private def decodeJsonField {α : Type} [FromJson α] (req : Request Body.Stream
   | .ok value => return .ok value
   | .error msg => return .error (← errorResponse .badRequest msg (code := some "invalid_request"))
 
+private def withDecodedJson {α : Type} [FromJson α] (req : Request Body.Stream)
+    (k : α → ContextAsync (Response Body.Full)) : ContextAsync (Response Body.Full) := do
+  match ← decodeJsonField (α := α) req with
+  | .error resp => pure resp
+  | .ok value => k value
+
 private def parityQueryPayload : Jobset.ParityResponse → Option (Status × Json)
   | .unsupported => none
   | .notFound => none
@@ -600,6 +606,11 @@ private def postSpec (scopedJobset : Option (String × String) := none)
       ContextAsync (Response Body.Full)) : RouteSpec :=
   ⟨"POST", fun m => match m with | .post => true | _ => false, scopedJobset, fun _ => h⟩
 
+private def postJsonSpec {α : Type} [FromJson α]
+    (scopedJobset : Option (String × String) := none)
+    (h : Jobset.Service → α → ContextAsync (Response Body.Full)) : RouteSpec :=
+  postSpec scopedJobset (h := fun s req _ => withDecodedJson req (h s))
+
 private def getPostSpec (scopedJobset : Option (String × String) := none)
     (get : Jobset.Service → Request Body.Stream → Option Jobset.AttemptLogs.Reader →
       ContextAsync (Response Body.Full))
@@ -623,6 +634,13 @@ private def matchV2 : List String → Option RouteSpec
     some <| postSpec (h := fun _ req attempts => Attempt.resultRequest attempts req)
   | _ => none
 
+private def matchHistoryPageCursor :
+    List String → Option (String × Option (String × String × Option String))
+  | [width, "first"] => some (width, none)
+  | [width, after, bound] => some (width, some (after, bound, none))
+  | [width, after, bound, epoch] => some (width, some (after, bound, some epoch))
+  | _ => none
+
 private def matchV1Jobset (p n : String) : List String → Option RouteSpec
   | [] =>
     some <| getSpec (some (p, n)) (h := fun s _ _ => do
@@ -641,18 +659,12 @@ private def matchV1Jobset (p n : String) : List String → Option RouteSpec
       match answer with
       | some history => jsonResponse .ok (toJson history.val)
       | none => unknownJobset)
-  | ["jobs", job, "page", width, "first"] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width none (some job))
-  | ["jobs", job, "page", width, after, bound] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width (some (after, bound, none)) (some job))
-  | ["jobs", job, "page", width, after, bound, epoch] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width (some (after, bound, some epoch)) (some job))
-  | ["runs", "page", width, "first"] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width none)
-  | ["runs", "page", width, after, bound] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width (some (after, bound, none)))
-  | ["runs", "page", width, after, bound, epoch] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width (some (after, bound, some epoch)))
+  | "jobs" :: job :: "page" :: rest =>
+    (matchHistoryPageCursor rest).map fun (width, cursor) =>
+      getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width cursor (some job))
+  | "runs" :: "page" :: rest =>
+    (matchHistoryPageCursor rest).map fun (width, cursor) =>
+      getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width cursor)
   | ["inputs", epoch, id, selection] =>
     some <| getSpec (some (p, n)) (h := fun s _ _ => do
       let (status, payload) ← EAsync.lift (Historical.inputs s p n epoch id selection)
@@ -673,19 +685,13 @@ private def matchV1Jobset (p n : String) : List String → Option RouteSpec
   | ["config"] =>
     some <| getPostSpec (some (p, n))
       (get := fun s _ _ => parityQueryResponse s (.jobsetConfig p n))
-      (post := fun s req _ => do
-        match ← decodeJsonField (α := Jobset.JobsetConfig) req with
-        | .error resp => pure resp
-        | .ok cfg =>
-          if cfg.project == p && cfg.name == n then parityControlResponse s (.updateJobset cfg)
-          else errorResponse .badRequest "jobset config identity mismatch" (code := some "invalid_request"))
+      (post := fun s req _ => withDecodedJson req fun (cfg : Jobset.JobsetConfig) =>
+        if cfg.project == p && cfg.name == n then parityControlResponse s (.updateJobset cfg)
+        else errorResponse .badRequest "jobset config identity mismatch" (code := some "invalid_request"))
   | ["clone"] =>
-    some <| postSpec (some (p, n)) (h := fun s req _ => do
-      match ← decodeJsonField (α := Jobset.JobsetCloneRequest) req with
-      | .error resp => pure resp
-      | .ok r =>
-        if r.project == p && r.sourceName == n then parityControlResponse s (.cloneJobset r)
-        else errorResponse .badRequest "clone source identity mismatch" (code := some "invalid_request"))
+    some <| postJsonSpec (some (p, n)) fun s (r : Jobset.JobsetCloneRequest) =>
+      if r.project == p && r.sourceName == n then parityControlResponse s (.cloneJobset r)
+      else errorResponse .badRequest "clone source identity mismatch" (code := some "invalid_request")
   | ["delete"] =>
     some <| postSpec (some (p, n)) (h := fun s _ _ => parityControlResponse s (.deleteJobset p n))
   | ["runs", epoch, id, "diagnostics"] =>
@@ -718,10 +724,9 @@ private def matchV1Jobset (p n : String) : List String → Option RouteSpec
         parityQueryResponse s (.reproduction p n epoch runId sel))
   | ["builds", epoch, id, encodedSel, "control"] =>
     some <| postSpec (some (p, n)) (h := fun s req _ =>
-      withRunSelection id epoch encodedSel "invalid build control request" fun runId sel => do
-        match ← decodeJsonField (α := Jobset.BuildControlAction) req with
-        | .error resp => pure resp
-        | .ok action => parityControlResponse s (.buildControl p n epoch runId sel action))
+      withRunSelection id epoch encodedSel "invalid build control request" fun runId sel =>
+        withDecodedJson req fun (action : Jobset.BuildControlAction) =>
+          parityControlResponse s (.buildControl p n epoch runId sel action))
   | ["products", epoch, id, encodedSel] =>
     some <| getSpec (some (p, n)) (h := fun s _ _ =>
       withRunSelection id epoch encodedSel "invalid products request" fun runId sel =>
@@ -746,12 +751,9 @@ private def matchV1Global : List String → Option RouteSpec
   | ["projects", p] =>
     some <| getPostSpec
       (get := fun s _ _ => parityQueryResponse s (.project p))
-      (post := fun s req _ => do
-        match ← decodeJsonField (α := Jobset.ProjectUpsert) req with
-        | .error resp => pure resp
-        | .ok body =>
-          if body.name == p then parityControlResponse s (.upsertProject body)
-          else errorResponse .badRequest "project name mismatch" (code := some "invalid_request"))
+      (post := fun s req _ => withDecodedJson req fun (body : Jobset.ProjectUpsert) =>
+        if body.name == p then parityControlResponse s (.upsertProject body)
+        else errorResponse .badRequest "project name mismatch" (code := some "invalid_request"))
   | ["projects", p, "delete"] =>
     some <| postSpec (h := fun s _ _ => parityControlResponse s (.deleteProject p))
   | ["projects", p, "channels"] =>
@@ -780,19 +782,14 @@ private def matchV1Global : List String → Option RouteSpec
       else errorResponse .badRequest "invalid store hash" (code := some "invalid_request"))
   | ["admin"] => some <| getSpec (h := fun s _ _ => parityQueryResponse s .adminStatus)
   | ["admin", "accounts", u] =>
-    some <| postSpec (h := fun s req _ => do
-      match ← decodeJsonField (α := Jobset.AdminAccount) req with
-      | .error resp => pure resp
-      | .ok acc =>
-        if acc.username == u then parityControlResponse s (.upsertAccount acc)
-        else errorResponse .badRequest "account username mismatch" (code := some "invalid_request"))
+    some <| postJsonSpec (h := fun s (acc : Jobset.AdminAccount) =>
+      if acc.username == u then parityControlResponse s (.upsertAccount acc)
+      else errorResponse .badRequest "account username mismatch" (code := some "invalid_request"))
   | ["admin", "accounts", u, "delete"] =>
     some <| postSpec (h := fun s _ _ => parityControlResponse s (.deleteAccount u))
   | ["admin", "pause"] =>
-    some <| postSpec (h := fun s req _ => do
-      match ← decodeJsonField (α := PauseField) req with
-      | .error resp => pure resp
-      | .ok field => parityControlResponse s (.setEvaluationsPaused field.paused))
+    some <| postJsonSpec (h := fun s (field : PauseField) =>
+      parityControlResponse s (.setEvaluationsPaused field.paused))
   | ["admin", "clear-queue"] =>
     some <| postSpec (h := fun s _ _ => parityControlResponse s .clearNonCurrentQueue)
   | _ => none

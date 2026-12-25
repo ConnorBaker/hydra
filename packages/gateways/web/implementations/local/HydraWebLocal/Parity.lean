@@ -50,11 +50,7 @@ public def ParityStore.init (jobsets : Array Jobset) (storeDir : String := "/nix
     let mut projects : Std.HashMap String ProjectInfo := {}
     let mut configs : Std.HashMap (String × String) JobsetConfig := {}
     for j in jobsets do
-      let existing := projects.getD j.project {
-        name := j.project, displayName := j.project, description := "",
-        owner := "operator", visible := true, enabled := true, jobsets := #[] }
-      let js := if existing.jobsets.contains j.name then existing.jobsets else existing.jobsets.push j.name
-      projects := projects.insert j.project { existing with jobsets := js }
+      projects := ProjectInfo.insertJobset projects j.project j.name (owner := "operator")
       configs := configs.insert (j.project, j.name) {
         project := j.project, name := j.name, enabled := j.enabled,
         description := "", source := j.source, evaluationArgs := j.evaluationArgs,
@@ -173,10 +169,7 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
     projects? := some fun summaries => do
       let mut merged := st.projects
       for row in summaries do
-        let existing := merged.getD row.project {
-          name := row.project, displayName := row.project, owner := "operator" }
-        let js := if existing.jobsets.contains row.name then existing.jobsets else existing.jobsets.push row.name
-        merged := merged.insert row.project { existing with jobsets := js }
+        merged := ProjectInfo.insertJobset merged row.project row.name (owner := "operator")
       return merged.toArray.map (·.2) |>.qsort (fun a b => a.name < b.name)
     project? := some fun name summaries => do
       let liveNames := (summaries.filter (·.project == name)).map (·.name)
@@ -228,27 +221,17 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
       pure (st.attemptBindings.getD (buildKey p n e id sel) #[])
     dependencies? := some fun detail sel b => pure (buildDeps st detail sel b)
     globalQueue? := some fun ops => do
-      let mut entries : Array GlobalQueueEntry := #[]
-      for row in ops.jobsets do
-        if let (some ep, some rid, some act) := (row.epoch, row.runId, row.activity) then
-          for b in act.builds do
-            if b.status == .pending || b.status == .running then
-              let prio := st.priorities.getD (buildKey row.project row.name ep rid b.selection) 0
-              let reason :=
-                if st.evaluationsPaused then some .evaluationsPaused
-                else if b.status == .pending then some .awaitingEvaluator
-                else b.worker.map .awaitingWorker
-              entries := entries.push {
-                position := 0, project := row.project, name := row.name, epoch := ep, runId := rid
-                selection := b.selection, status := b.status, priority := prio
-                worker := b.worker, pendingReason := reason }
+      let entries := activeJobsetQueueEntries ops fun row ep rid b =>
+        let prio := st.priorities.getD (buildKey row.project row.name ep rid b.selection) 0
+        let reason :=
+          if st.evaluationsPaused then some .evaluationsPaused
+          else if b.status == .pending then some .awaitingEvaluator
+          else b.worker.map .awaitingWorker
+        (prio, reason)
       let sorted := entries.qsort fun a b =>
         if a.priority != b.priority then a.priority > b.priority else a.runId < b.runId
       let indexed := sorted.mapIdx fun i e => { e with position := i + 1 }
-      let workers : Array WorkerHealth := ops.machines.map fun m => {
-        name := m.name, role := m.role, alive := true
-        activeBuilds := m.inUse.getD 0, slots := m.slots.getD 0 }
-      return { paused := st.evaluationsPaused, entries := indexed, workers }
+      return { paused := st.evaluationsPaused, entries := indexed, workers := workersOfMachines ops.machines }
     narInfo := fun hash => do
       unless validNixStoreHash hash do return .notFound
       let some readNar := hooks.narInfoReader | return .unsupported
@@ -311,11 +294,8 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
     | .ok () =>
       store.atomically do
         let st ← get
-        let p := st.projects.getD cfg.project {
-          name := cfg.project, displayName := cfg.project, owner := "operator" }
-        let js := if p.jobsets.contains cfg.name then p.jobsets else p.jobsets.push cfg.name
         set { st with
-          projects := st.projects.insert cfg.project { p with jobsets := js }
+          projects := ProjectInfo.insertJobset st.projects cfg.project cfg.name (owner := "operator")
           configs := st.configs.insert (cfg.project, cfg.name) cfg }
       return .ok s!"jobset {cfg.project}/{cfg.name} saved" 1
   | .cloneJobset req =>
@@ -326,11 +306,8 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
         let st ← get
         if let some src := st.configs[(req.project, req.sourceName)]? then
           let cloned := { src with name := req.targetName }
-          let p := st.projects.getD req.project {
-            name := req.project, displayName := req.project, owner := "operator" }
-          let js := if p.jobsets.contains req.targetName then p.jobsets else p.jobsets.push req.targetName
           set { st with
-            projects := st.projects.insert req.project { p with jobsets := js }
+            projects := ProjectInfo.insertJobset st.projects req.project req.targetName (owner := "operator")
             configs := st.configs.insert (req.project, req.targetName) cloned }
       return .ok s!"jobset {req.project}/{req.targetName} cloned from {req.sourceName}" 1
   | .deleteJobset p n =>
