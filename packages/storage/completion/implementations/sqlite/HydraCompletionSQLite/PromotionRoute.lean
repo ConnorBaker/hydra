@@ -61,8 +61,9 @@ private def jsonBlob [ToJson α] (value : α) : String :=
 private def guardTable : String := "
     CREATE TEMP TABLE promotion_guard (ok INTEGER NOT NULL CHECK (ok = 1));"
 
-private def checkWrite (predicate : String) : String := s!"
-    UPDATE OR ROLLBACK promotion_guard SET ok = changes() = 1 AND EXISTS (SELECT 1 FROM {predicate});"
+private def checkWrite (predicate : String) : String :=
+  "\n    " ++ Hydra.Sql.SQLite.tempCheckUpdate "promotion_guard"
+    s!"changes() = 1 AND EXISTS (SELECT 1 FROM {predicate})"
 
 private def provision (executable database : System.FilePath) (scope : String) (route : Route)
     (position : Position) : IO Provision := do

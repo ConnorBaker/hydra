@@ -147,8 +147,8 @@ public def reserveCheckedUsing (execute : String → IO String) (tablePrefix : S
     INSERT INTO {tablePrefix}_requests (request_id, generation, state)
     VALUES ('{key.request}', '{key.generation}', 'pending')
     ON CONFLICT (request_id, generation) DO UPDATE SET state = 'pending' WHERE {tablePrefix}_requests.state = 'unknown';
-    UPDATE OR ROLLBACK reservation SET ok = changes() = 1 AND EXISTS (
-      SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key} AND state = 'pending' AND winning_operation IS NULL);"
+    {Hydra.Sql.SQLite.tempCheckUpdate "reservation" s!"changes() = 1 AND EXISTS (
+      SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key} AND state = 'pending' AND winning_operation IS NULL)"}"
 
 public def reserveRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key) : IO Unit :=
@@ -163,9 +163,8 @@ private def insertGrant (tablePrefix : String) (key : Key) (operation : UInt64)
   return s!"BEGIN IMMEDIATE;
     INSERT INTO {tablePrefix}_requests (request_id, generation, state)
     VALUES ('{key.request}', '{key.generation}', 'unknown') ON CONFLICT (request_id, generation) DO NOTHING;
-    CREATE TEMP TABLE placeholder (ok INTEGER NOT NULL CHECK (ok = 1));
-    INSERT OR ROLLBACK INTO placeholder SELECT EXISTS (SELECT 1 FROM {tablePrefix}_requests
-      WHERE {keyCondition key} AND (changes() = 0 OR (state = 'unknown' AND winning_operation IS NULL)));
+    {Hydra.Sql.SQLite.tempCheck "placeholder" s!"EXISTS (SELECT 1 FROM {tablePrefix}_requests
+      WHERE {keyCondition key} AND (changes() = 0 OR (state = 'unknown' AND winning_operation IS NULL)))"}
     CREATE TEMP TABLE fresh_grant (state TEXT, winner TEXT, assigned TEXT, ok INTEGER NOT NULL DEFAULT 1 CHECK (ok = 1));
     INSERT INTO fresh_grant (state, winner, assigned)
     SELECT r.state, r.winning_operation,
@@ -236,9 +235,9 @@ public def referenceLimit : Nat := 16384
 
 private def referenceLiteral : Evidenced.Decision ByteArray → IO String
   | .succeeded reference => do
-    let encoded ← Sql.encodeBoundedBlob referenceLimit
+    discard <| Sql.encodeBoundedBlob referenceLimit
       s!"SQLite success reference exceeds {referenceLimit} bytes" reference
-    return s!"X'{encoded}'"
+    return Hydra.Sql.SQLite.sqlBlob reference
   | .failed | .cancelled => pure "NULL"
 
 private def resolutionBatch (tablePrefix : String) (key : Key) (claimant : UInt64)

@@ -62,7 +62,7 @@ private def replyOr {α : Type} (kind : String) (table : List (String × α)) (r
 
 private def referenceLiteral (reference : ByteArray) : IO String := do
   if reference.size > 16384 then throw (IO.userError "SQLite retention reference exceeds 16384 bytes")
-  return s!"X'{Sql.encodeBlob reference}'"
+  return Hydra.Sql.SQLite.sqlBlob reference
 
 private def tx (execute : String → IO String) (body : String) : IO String :=
   execute s!"BEGIN IMMEDIATE; {body} COMMIT;"

@@ -4,6 +4,7 @@ public import HydraEvaluationApi.Terminal
 public import HydraNixApi.Iets.Report
 public import HydraIngestion.Remote
 import HydraEvaluationApi.ExecutionEvidence
+import HydraFoundation.Hex
 import HydraStoreApi.Evaluation
 import HydraIngestion.EvaluationIngestion
 import HydraIngestion.ReportStream
@@ -28,7 +29,7 @@ private structure JoinedJson where
 public def commandNonce? (unit : String) : Option String := do
   let nonce := (unit.drop 11 |>.dropEnd 8).toString
   guard (unit.startsWith "hydra-iets-" && unit.endsWith ".service" && nonce.length == 32 &&
-    nonce.toList.all ("0123456789abcdef".contains ·))
+    nonce.toList.all Hydra.Hex.isLowerHexDigit)
   return nonce
 
 private def decodeTerminalEnvelope (bytes : ByteArray) :
