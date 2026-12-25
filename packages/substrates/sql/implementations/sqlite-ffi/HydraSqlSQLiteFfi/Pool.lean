@@ -1,8 +1,8 @@
 module
 
+public import HydraSqlApi.KeyedPool
 public import HydraSqlApi.SlotTracker
 public import HydraSqlSQLiteFfi.Persistent
-public import Std.Data.HashMap
 public import Std.Sync.Mutex
 
 /-! Process-wide connection cache for persistent `libsqlite3` clients keyed by
@@ -24,16 +24,12 @@ private structure PoolEntry where
   clients : Array PersistentClient
   tracker : Std.Mutex Hydra.Sql.SlotTracker
 
-private structure CacheState where
-  entries : Std.HashMap Key PoolEntry := {}
-  deriving Nonempty
-
-initialize cache : Std.Mutex CacheState ←
-  Std.Mutex.new {}
-
 private def closeEntry (entry : PoolEntry) : IO Unit := do
   for client in entry.clients do
     try client.close catch _ => pure ()
+
+initialize cache : Hydra.Sql.KeyedResourcePool Key PoolEntry ←
+  Hydra.Sql.KeyedResourcePool.new closeEntry
 
 private def openEntry (path : System.FilePath) (create readOnly : Bool)
     (busyMs : UInt32) (foreignKeys requireDeleteMode : Bool) : IO PoolEntry := do
@@ -58,21 +54,7 @@ private def getOrOpenEntry (path : System.FilePath) (create : Bool := false)
     (readOnly : Bool := false) (busyMs : UInt32 := 5000)
     (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO PoolEntry := do
   let key : Key := (path.toString, foreignKeys, readOnly, requireDeleteMode, busyMs)
-  let existing? ← cache.atomically do
-    let st ← get
-    return st.entries[key]?
-  if let some entry := existing? then
-    return entry
-  let fresh ← openEntry path create readOnly busyMs foreignKeys requireDeleteMode
-  let (chosen, duplicate?) ← cache.atomically do
-    let st ← get
-    if let some winner := st.entries[key]? then
-      return (winner, some fresh)
-    set ({ entries := st.entries.insert key fresh } : CacheState)
-    return (fresh, none)
-  if let some dup := duplicate? then
-    closeEntry dup
-  return chosen
+  cache.getOrOpen key (openEntry path create readOnly busyMs foreignKeys requireDeleteMode)
 
 private def withPooled {α : Type} (database : System.FilePath)
     (create readOnly : Bool) (busyMs : UInt32) (foreignKeys requireDeleteMode : Bool)
@@ -129,12 +111,7 @@ public def pooledExecBatchParams (database : System.FilePath)
     client.execBatchParams beginSql stmtSql rows commitSql (allowCreate := create && !readOnly)
 
 /-- Close and evict all cached persistent clients. -/
-public def closeAll : IO Unit := do
-  let entries ← cache.atomically do
-    let st ← get
-    set ({ st with entries := {} } : CacheState)
-    return st.entries.values
-  for entry in entries do
-    closeEntry entry
+public def closeAll : IO Unit :=
+  cache.closeAll
 
 end Hydra.Sql.SQLiteFfi.Pool

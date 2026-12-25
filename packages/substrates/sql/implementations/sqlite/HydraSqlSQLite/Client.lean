@@ -19,6 +19,19 @@ public def useFfi (executable : System.FilePath) : IO Bool := do
     return false
   return (← IO.getEnv "HYDRA_SQL_DISABLE_FFI").isNone
 
+/-- Format raw bytes as a SQLite hexadecimal blob literal `X'...'`. -/
+public def sqlBlob (bytes : ByteArray) : String :=
+  s!"X'{Hydra.Sql.encodeBlob bytes}'"
+
+/-- Format UTF-8 text as a SQLite hexadecimal blob literal `X'...'`. -/
+public def sqlUtf8Blob (text : String) : String :=
+  sqlBlob text.toUTF8
+
+/-- Assert a SQL boolean condition inside a SQLite transaction using a temporary
+table `CHECK (ok = 1)` constraint so violation aborts the batch under `-bail`. -/
+public def tempCheck (table cond : String) : String :=
+  s!"CREATE TEMP TABLE {table} (ok INTEGER NOT NULL CHECK (ok = 1)); INSERT INTO {table} VALUES (CASE WHEN {cond} THEN 1 ELSE 0 END);"
+
 /-- Standard SQLite durability PRAGMAs (`synchronous = EXTRA`, optional `foreign_keys = ON`). -/
 @[expose] public def durabilityPragmas (foreignKeys : Bool := true) : String :=
   if foreignKeys then
@@ -112,7 +125,7 @@ private def run (executable database : System.FilePath) (commands : Array String
   -- SQLite 3.53.3 can continue within a single argument after a
   -- constraint error even with -bail. Keep each supplied command in a
   -- separate argument or on a fresh input line in the same shell.
-  let pragmas := "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n"
+  let pragmas := durabilityPragmas true ++ "\n"
   let args := batchArgs database create (busyMs := busyMs)
   let header := pragmas ++ setup
   let size := commands.foldl (fun n command => n + command.utf8ByteSize) header.utf8ByteSize
@@ -155,7 +168,7 @@ public def linesInput (exe db : System.FilePath) (sql : String) : IO String :=
   let marker := "hydra-batch-finished"
   let setup := ""
   Sql.runInput exe (batchArgs db)
-    ("PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n" ++ setup ++ "\n" ++
+    (durabilityPragmas true ++ "\n" ++ setup ++ "\n" ++
       String.intercalate "\n" [sql ++ s!"\nSELECT '{marker}';\n"]) (rejectStderr := true)
 
 /-- The final marker follows a distinct, ASCII-trimmed reply. -/

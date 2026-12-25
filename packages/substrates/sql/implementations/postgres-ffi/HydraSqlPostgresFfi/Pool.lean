@@ -1,8 +1,8 @@
 module
 
+public import HydraSqlApi.KeyedPool
 public import HydraSqlApi.SlotTracker
 public import HydraSqlPostgresFfi.Persistent
-public import Std.Data.HashMap
 public import Std.Sync.Mutex
 
 /-! Process-wide connection cache for persistent `libpq` clients keyed by
@@ -26,14 +26,14 @@ private structure PoolEntry where
 private def defaultWriterCount : Nat := 4
 private def defaultReaderCount : Nat := 8
 
-initialize cache : Std.Mutex (Std.HashMap Key PoolEntry) ←
-  Std.Mutex.new {}
-
 private def closeEntry (entry : PoolEntry) : IO Unit := do
   for writer in entry.writers do
     try writer.close catch _ => pure ()
   for reader in entry.readers do
     try reader.close catch _ => pure ()
+
+initialize cache : Hydra.Sql.KeyedResourcePool Key PoolEntry ←
+  Hydra.Sql.KeyedResourcePool.new closeEntry
 
 private def openEntry (serviceFile : System.FilePath) (service : String)
     (connectTimeoutSec : UInt32) : IO PoolEntry := do
@@ -62,18 +62,7 @@ private def getOrOpenEntry (serviceFile : System.FilePath) (service : String)
     (connectTimeoutSec : UInt32 := 5) : IO PoolEntry := do
   validateService serviceFile service
   let key : Key := (serviceFile.toString, service)
-  if let some entry ← cache.atomically (return (← get)[key]?) then
-    return entry
-  let fresh ← openEntry serviceFile service connectTimeoutSec
-  let (chosen, duplicate?) ← cache.atomically do
-    let map ← get
-    if let some winner := map[key]? then
-      return (winner, some fresh)
-    set (map.insert key fresh)
-    return (fresh, none)
-  if let some dup := duplicate? then
-    closeEntry dup
-  return chosen
+  cache.getOrOpen key (openEntry serviceFile service connectTimeoutSec)
 
 private def withClient {α : Type} (entry : PoolEntry) (readOnly : Bool)
     (k : PersistentClient → IO α) : IO α :=
@@ -120,12 +109,7 @@ public def pooledReadUntil (serviceFile : System.FilePath) (service : String)
     client.readUntil deadline sql
 
 /-- Close and evict all cached persistent clients. -/
-public def closeAll : IO Unit := do
-  let entries ← cache.atomically do
-    let map ← get
-    set ({} : Std.HashMap Key PoolEntry)
-    return map.values
-  for entry in entries do
-    closeEntry entry
+public def closeAll : IO Unit :=
+  cache.closeAll
 
 end Hydra.Sql.PostgresFfi.Pool

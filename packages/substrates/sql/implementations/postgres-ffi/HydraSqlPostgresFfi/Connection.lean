@@ -137,14 +137,22 @@ private def encodeParams (params : Array Param) :
       values := values.push (some arrBytes)
   return (oids, formats, values)
 
+/-- Check whether `service` is a non-empty simple libpq service name
+containing only alphanumerics, `_`, or `-`. -/
+public def isValidServiceName (service : String) : Bool :=
+  !service.isEmpty && service.toList.all (fun c => c.isAlphanum || c == '_' || c == '-')
+
+/-- Validate a simple libpq service name without reading credentials. -/
+public def validateServiceName (service : String) : IO Unit := do
+  unless isValidServiceName service do
+    throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
+
 /-- Validate an explicit libpq service file path and simple service name
 without reading credentials. -/
 public def validateService (serviceFile : System.FilePath) (service : String) : IO Unit := do
   unless serviceFile.isAbsolute do
     throw (IO.userError "managed PostgreSQL requires an absolute service file path")
-  unless !service.isEmpty &&
-      service.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') do
-    throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
+  validateServiceName service
 
 /-- Reject a group- or world-accessible `pg_service.conf` only when the
 selected `[service]` section embeds an inline `password` entry. Missing or

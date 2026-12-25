@@ -14,32 +14,106 @@ namespace Hydra.Sql
 @[expose] public def nonEmptyLines (reply : String) : List String :=
   (reply.splitOn "\n").filter (!·.isEmpty)
 
-/-- Parse a canonical decimal natural number from a SQL reply field or raise `message`. -/
-@[expose] public def parseNatIO (message digits : String) : IO Nat := do
-  let some value := digits.toNat? | throw (IO.userError message)
-  unless toString value == digits do throw (IO.userError message)
+/-- Parse a canonical decimal natural number (no leading zeros), returning
+`invalid` on non-digits and `noncanonical` on leading zeros. -/
+@[expose] public def parseCanonicalNat (invalid noncanonical text : String) : Except String Nat := do
+  let some value := text.toNat? | throw invalid
+  unless toString value == text do throw noncanonical
   return value
+
+/-- Parse a canonical decimal natural number from a SQL reply field or return `message`. -/
+@[expose] public def parseNat (message digits : String) : Except String Nat :=
+  parseCanonicalNat message message digits
+
+/-- Parse a canonical decimal natural number from a SQL reply field or raise `message`. -/
+@[expose] public def parseNatIO (message digits : String) : IO Nat :=
+  IO.ofExcept (parseNat message digits)
+
+/-- Parse an optional decimal natural number field (`""` yields `none`). -/
+@[expose] public def parseOptionalNat (message digits : String) : Except String (Option Nat) :=
+  if digits.isEmpty then .ok none else some <$> parseNat message digits
 
 /-- Parse an optional decimal natural number field (`""` yields `none`). -/
 @[expose] public def parseOptionalNatIO (message digits : String) : IO (Option Nat) :=
-  if digits.isEmpty then pure none else some <$> parseNatIO message digits
+  IO.ofExcept (parseOptionalNat message digits)
+
+/-- Decode lowercase hexadecimal bytes or return `message`. -/
+@[expose] public def decodeHex (message encoded : String) : Except String ByteArray :=
+  decodeBlobPure message encoded
+
+/-- Decode canonical lowercase hexadecimal bytes with an optional exact byte
+length check, or return `message`. -/
+@[expose] public def decodeHexExact (message encoded : String) (size? : Option Nat := none) :
+    Except String ByteArray :=
+  match decodeBlobExact encoded size? with
+  | some bytes => .ok bytes
+  | none => .error message
+
+/-- Decode UTF-8 bytes into text or return `message`. -/
+@[expose] public def decodeUtf8 (message : String) (bytes : ByteArray) : Except String String :=
+  match String.fromUTF8? bytes with
+  | some text => .ok text
+  | none => .error message
+
+/-- Decode a lowercase hexadecimal blob into UTF-8 text or return `message`. -/
+@[expose] public def decodeHexUtf8 (message encoded : String) : Except String String :=
+  match decodeBlobUtf8 encoded with
+  | some text => .ok text
+  | none => .error message
+
+/-- Decode a lowercase hexadecimal blob into UTF-8 text or return `message`. -/
+@[expose] public def decodeTextBlob (message encoded : String) : Except String String :=
+  decodeHexUtf8 message encoded
 
 /-- Decode a lowercase hexadecimal blob into UTF-8 text or raise `message`. -/
-@[expose] public def decodeTextBlobIO (message encoded : String) : IO String := do
-  let bytes ← decodeBlobIO message encoded
-  let some text := String.fromUTF8? bytes | throw (IO.userError message)
-  return text
+@[expose] public def decodeTextBlobIO (message encoded : String) : IO String :=
+  IO.ofExcept (decodeTextBlob message encoded)
+
+/-- Parse JSON from `text` and decode as `α`, reporting byte length without echoing payloads. -/
+@[expose] public def parseJsonAs [Lean.FromJson α] (text : String) : Except String α :=
+  if text.isEmpty then .error "empty JSON input (bytes=0)"
+  else
+    match Lean.Json.parse text with
+    | .error err => .error s!"JSON parse error (bytes={text.utf8ByteSize}): {err}"
+    | .ok json =>
+      (Lean.fromJson? json).mapError fun _ =>
+        s!"JSON decode error (bytes={text.utf8ByteSize})"
+
+/-- Decode UTF-8 bytes and parse JSON as `α`. -/
+@[expose] public def parseUtf8Json [Lean.FromJson α] (message : String) (bytes : ByteArray) :
+    Except String α := do
+  parseJsonAs (← decodeUtf8 message bytes)
+
+/-- Decode a JSON array row returned by a SQL query or return `message`. -/
+@[expose] public def decodeJsonArrPure (message row : String) : Except String (Array Lean.Json) :=
+  match Lean.Json.parse row >>= Lean.Json.getArr? with
+  | .ok fields => .ok fields
+  | .error _ => .error s!"{message} (bytes={row.utf8ByteSize})"
 
 /-- Decode a JSON array row returned by a SQL query or raise `message`. -/
 @[expose] public def decodeJsonArr (message row : String) : IO (Array Lean.Json) :=
-  match Lean.Json.parse row >>= Lean.Json.getArr? with
-  | .ok fields => pure fields
-  | .error _ => throw (IO.userError s!"{message} (bytes={row.utf8ByteSize})")
+  IO.ofExcept (decodeJsonArrPure message row)
 
 /-- Decode a string-encoded `UInt64` identifier from a JSON value. -/
-@[expose] public def decodeJsonUInt64 (json : Lean.Json) : IO UInt64 := do
-  let digits : String ← IO.ofExcept (Lean.fromJson? json)
-  decodeUInt64 digits
+@[expose] public def decodeJsonUInt64Pure (json : Lean.Json) : Except String UInt64 := do
+  let digits : String ← Lean.fromJson? json
+  decodeUInt64Pure digits
+
+/-- Decode a string-encoded `UInt64` identifier from a JSON value. -/
+@[expose] public def decodeJsonUInt64 (json : Lean.Json) : IO UInt64 :=
+  IO.ofExcept (decodeJsonUInt64Pure json)
+
+/-- Execute `sql` through `tx` and require the exact reply `expected`, else throw `message`. -/
+@[expose] public def checkReply (tx : Transaction) (sql expected message : String)
+    (readOnly : Bool := false) : IO Unit := do
+  unless (← tx sql readOnly) == expected do throw (IO.userError message)
+
+/-- Parse an expected single non-empty line reply purely or return `message`. -/
+@[expose] public def parseSingleLinePure (message reply : String)
+    (parse : String → Except String α) : Except String α :=
+  match nonEmptyLines reply with
+  | [line] => parse line
+  | _ => .error message
 
 /-- Parse an expected single non-empty line reply or raise `message`. -/
 @[expose] public def parseSingleLine (message reply : String) (parse : String → IO α) : IO α :=
@@ -47,12 +121,25 @@ namespace Hydra.Sql
   | [line] => parse line
   | _ => throw (IO.userError message)
 
+/-- Parse an optional single-line reply purely (`""` yields `none`, rejecting embedded newlines). -/
+@[expose] public def parseOptionalLinePure (reply : String) (parse : String → Except String α)
+    (message : String := "unexpected multi-line reply from SQL adapter") :
+    Except String (Option α) :=
+  if reply.isEmpty then .ok none
+  else if reply.contains '\n' then .error message
+  else some <$> parse reply
+
 /-- Parse an optional single-line reply (`""` yields `none`, rejecting embedded newlines). -/
 @[expose] public def parseOptionalLine (reply : String) (parse : String → IO α)
     (message : String := "unexpected multi-line reply from SQL adapter") : IO (Option α) :=
   if reply.isEmpty then pure none
   else if reply.contains '\n' then throw (IO.userError message)
   else some <$> parse reply
+
+/-- Parse every non-empty line of a SQL reply purely into an array. -/
+@[expose] public def parseLinesPure (reply : String) (parse : String → Except String α) :
+    Except String (Array α) :=
+  (nonEmptyLines reply).toArray.mapM parse
 
 /-- Parse every non-empty line of a SQL reply into an array. -/
 @[expose] public def parseLines (reply : String) (parse : String → IO α) : IO (Array α) :=

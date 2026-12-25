@@ -33,6 +33,14 @@ public structure ServiceTarget where
 public def ServiceTarget.connection (target : ServiceTarget) (psql : System.FilePath) : Service :=
   ⟨psql, target.serviceFile, target.service⟩
 
+/-- Check whether `service` is a non-empty simple libpq service name. -/
+public def isValidServiceName (service : String) : Bool :=
+  Hydra.Sql.PostgresFfi.isValidServiceName service
+
+/-- Validate a simple libpq service name without reading credentials. -/
+public def validateServiceName (service : String) : IO Unit :=
+  Hydra.Sql.PostgresFfi.validateServiceName service
+
 /-- Validate an explicit libpq service file path and simple service name
 without reading credentials. -/
 public def validateServiceTarget (serviceFile : System.FilePath) (service : String) : IO Unit :=
