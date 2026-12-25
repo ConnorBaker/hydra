@@ -60,11 +60,7 @@ public theorem adapter_decision_iff
         simp only [hp, Prod.map, Option.some.injEq] at hcomm
         obtain ⟨hadm, hprop⟩ := (request.propose_eq_some_iff policy report observation d).mp hp
         refine ⟨d, hadm, hprop, ?_⟩
-        unfold Evidenced.State.resolve at hcomm
-        dsimp only at hcomm
-        split at hcomm
-        · assumption
-        · split at hcomm <;> [simp at hcomm; exact hcomm]
+        exact (state.resolve_committed_iff report.key report.claimant report.assignment d).mp hcomm
     · rintro ⟨d, hadm, hprop, hcomm⟩
       exact (request.resolve_committed policy report observation d state hadm hprop hcomm).1
   · intro habstain

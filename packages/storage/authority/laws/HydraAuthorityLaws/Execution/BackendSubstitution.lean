@@ -97,9 +97,19 @@ public theorem received_does_not_mean_applied :
       pending.recover.authority.read key = .pending ∧
       ¬ active.CanServe 1 pending ∧ ¬ active.CanPromote ⟨2, pending⟩ := by
   intro key request pending decided active
-  have longer : ¬ decided <+: pending := fun h => by have := h.length_le; simp [decided, Journal.commit] at this; omega
+  have longer : ¬ decided <+: pending := fun h => by
+    have := h.length_le
+    simp [decided, Journal.commit, JournalOf.commit] at this
+    omega
   refine ⟨⟨rfl, List.prefix_rfl, List.prefix_rfl⟩, List.prefix_append _ _, ?_, ?_, fun s => longer s.2.1, fun e => longer e.2⟩ <;>
-    simp [decided, pending, request, key, Journal.commit, Journal.recover, Journal.replayFrom, Journal.Command.run, GrantRecovery.State.resolve, GrantRecovery.State.grant, GrantRecovery.State.remember, GrantRecovery.State.reserve, GrantRecovery.State.empty, GrantRecovery.State.currentRecord, Authorized.State.resolve, Authorized.State.assign, Authorized.State.reserve, Authorized.State.empty, Authorized.State.read, Authorized.State.history, Authorized.Entry.observe, Completion.History.read, Hydra.Semantics.WithReceipts.updateKey]
+    simp [decided, pending, request, key, Journal.commit, JournalOf.commit, Journal.recover,
+      JournalOf.recover, JournalOf.replayFrom,
+      Journal.CommandOf.run, GrantRecovery.StateOf.resolve, GrantRecovery.StateOf.grant,
+      GrantRecovery.StateOf.remember, GrantRecovery.StateOf.reserve, GrantRecovery.StateOf.empty,
+      GrantRecovery.StateOf.currentRecord, Authorized.StateOf.resolve, Authorized.StateOf.assign,
+      Authorized.StateOf.reserve, Authorized.StateOf.empty, Authorized.StateOf.read,
+      Authorized.StateOf.history, Authorized.EntryOf.observe, Completion.HistoryOf.read,
+      Hydra.Semantics.WithReceipts.updateKey]
 
 end Hydra.AuthorityPromotion
 
@@ -304,7 +314,7 @@ public theorem lookup_agrees_of_record {before after : State OperationId Claiman
     (retained : before.records (key, operation) = after.records (key, operation))
     (request : Request Claimant Descriptor) :
     before.lookupGrantReceipt key operation request = after.lookupGrantReceipt key operation request := by
-  unfold State.lookupGrantReceipt; rw [retained]
+  unfold State.lookupGrantReceipt GrantRecovery.StateOf.lookupGrantReceipt; rw [retained]
 
 /-- Equality of the scoped authority entries and receipt lookup answers
 preserves every finite read-context trace at the fixed cut. The serving sets

@@ -631,7 +631,7 @@ public theorem DecisionPage.exact {config scope service id key build bytes entry
   simp only [List.getElem?_map, Array.getElem?_toList, Array.getElem?_map] at eq ⊢
   cases p : offers[i]? <;> cases r : reads[i]? <;> simp only [p, r] at eq <;> try (first | rfl | contradiction)
   rename_i row; obtain ⟨⟨⟩, op, result⟩ := row; cases Option.some.inj eq; rw [scalar i _ _ _ p r]
-  simp only [GrantRecovery.State.lookupGrantReceipt, compare_record, Option.map_some]
+  simp only [GrantRecovery.StateOf.lookupGrantReceipt, compare_record, Option.map_some]
 
 public theorem PageRows.reflects {config scope service id key cut b}
     (rows : PageRows config scope service id key cut b) (build bytes a) :
@@ -653,9 +653,9 @@ public theorem PageRows.reflects {config scope service id key cut b}
 open GrantRecovery.State in
 private theorem latest_pending {s : Ledger} {key : Key} {d : GrantRecovery.Dispatch UInt64 UInt64 String}
     (found : s.pendingDispatch key = some d) : s.latest key = some d.operation := by
-  unfold pendingDispatch at found; split at found <;> try contradiction
+  unfold pendingDispatch GrantRecovery.StateOf.pendingDispatch at found; split at found <;> try contradiction
   rename_i _ _ _ _ original; split at found <;> try contradiction
-  cases found; unfold currentRecord at original; split at original <;> try contradiction
+  cases found; unfold GrantRecovery.StateOf.currentRecord at original; split at original <;> try contradiction
   simp at original; exact original.2 ▸ ‹_›
 
 open GrantRecovery.State in
@@ -679,7 +679,7 @@ public theorem Compared.successful {config scope service id build key bytes entr
   obtain ⟨n, now, change⟩ := assignment_change steps (by rw [earlier.pending_dispatch_authority key found]; rfl)
   rw [won] at now; cases Option.some.inj now
   have chosen : ledger.successfulDispatch key = some d := by
-    simp [successfulDispatch, won, currentRecord, (change.resolve_left (Nat.lt_irrefl _)).2.trans (latest_pending found), record, req, d]
+    simp [successfulDispatch, won, GrantRecovery.StateOf.currentRecord, (change.resolve_left (Nat.lt_irrefl _)).2.trans (latest_pending found), record, req, d]
   obtain ⟨_, _, _, fixed⟩ := successful_of_steps reachable won
   exact ⟨record, ⟨earlier, prior, found, steps⟩, fun later path => (fixed later path).trans ((fixed ledger .refl).symm.trans chosen)⟩
 

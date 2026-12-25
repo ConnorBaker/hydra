@@ -73,155 +73,94 @@ public inductive Observation (Reference : Type*) where
   | .pending => .pending
   | .terminal decision => .terminal decision.status
 
-/-- The existing recoverable authority with evidence only for its successes. -/
+/-- Convert a generic completion observation carrying evidenced decisions into
+`Evidenced.Observation`. -/
+@[expose] public def Observation.ofCompletion :
+    Completion.ObservationOf (Decision Reference) → Observation Reference
+  | .unknown => .unknown
+  | .pending => .pending
+  | .terminal decision => .terminal decision
+
+/-- Convert an `Evidenced.Observation` into a generic completion observation. -/
+@[expose] public def Observation.toCompletion :
+    Observation Reference → Completion.ObservationOf (Decision Reference)
+  | .unknown => .unknown
+  | .pending => .pending
+  | .terminal decision => .terminal decision
+
+/-- Recoverable grant authority parameterized directly by evidenced decisions. -/
 public structure State (OperationId Claimant Descriptor Reference : Type*) where
-  /-- The underlying grants and status history. -/
-  authority : GrantRecovery.State OperationId Claimant Descriptor
-  /-- The evidence fixed by each successful terminal commit. -/
-  evidence : (key : Key) → authority.authority.read key = .terminal .succeeded → Reference
+  /-- The underlying recoverable grant and evidenced-decision authority. -/
+  raw : GrantRecovery.StateOf OperationId Claimant Descriptor (Decision Reference)
 
 namespace State
 
 variable {OperationId Claimant Descriptor Reference : Type*}
 
+/-- Forget the accepted evidence references while preserving grants and status. -/
+@[expose] public def authority (state : State OperationId Claimant Descriptor Reference) :
+    GrantRecovery.State OperationId Claimant Descriptor :=
+  state.raw.map Decision.status
+
 /-- There are no evidenced outcomes in the initial state. -/
-@[expose] public def empty : State OperationId Claimant Descriptor Reference where
-  authority := .empty
-  evidence := fun _ succeeded => nomatch succeeded
+@[expose] public def empty : State OperationId Claimant Descriptor Reference :=
+  ⟨.empty⟩
 
 /-- Recover the exact accepted evidence for a successful generation. -/
 @[expose] public def read (state : State OperationId Claimant Descriptor Reference) (key : Key) :
     Observation Reference :=
-  match recorded : state.authority.authority.read key with
-  | .unknown => .unknown
-  | .pending => .pending
-  | .terminal .succeeded => .terminal (.succeeded (state.evidence key recorded))
-  | .terminal .failed => .terminal .failed
-  | .terminal .cancelled => .terminal .cancelled
+  Observation.ofCompletion (state.raw.authority.read key)
 
 /-- Functorial projection of all recorded success references. -/
 @[expose] public def map {Reference' : Type*} (f : Reference → Reference')
     (state : State OperationId Claimant Descriptor Reference) :
-    State OperationId Claimant Descriptor Reference' where
-  authority := state.authority
-  evidence := fun key succeeded => f (state.evidence key succeeded)
+    State OperationId Claimant Descriptor Reference' :=
+  ⟨state.raw.map (Decision.map f)⟩
 
 /-- Mapping references commutes with reading evidenced observations. -/
 public theorem read_map {Reference' : Type*} (f : Reference → Reference')
     (state : State OperationId Claimant Descriptor Reference) (key : Key) :
     (state.map f).read key = (state.read key).map f := by
-  unfold read
-  dsimp only [map]
-  split <;> rfl
+  cases atKey : state.raw.authority key <;>
+    simp [read, map, GrantRecovery.StateOf.map, Authorized.StateOf.map,
+      Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
+      Authorized.EntryOf.map, Authorized.EntryOf.observe, Observation.ofCompletion,
+      Observation.map, atKey]
 
 /-- Evidenced reads project to reads of the underlying status history. -/
 public theorem read_status (state : State OperationId Claimant Descriptor Reference) (key : Key) :
     (state.read key).status = state.authority.authority.read key := by
-  unfold read
-  split <;> simp_all [Observation.status, Decision.status]
+  cases atKey : state.raw.authority key <;>
+    simp [read, authority, GrantRecovery.StateOf.map, Authorized.StateOf.map,
+      Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
+      Authorized.EntryOf.map, Authorized.EntryOf.observe, Observation.ofCompletion,
+      Observation.status, atKey]
 
-public theorem succeeded_before_reserve (before : Authorized.State) (key other : Key)
-    (recorded : (before.reserve key).read other = .terminal .succeeded) :
-    before.read other = .terminal .succeeded := by
-  change (before.reserve key).history.read other = _ at recorded
-  rw [Authorized.State.history_reserve] at recorded
-  by_cases same : other = key
-  · subst other
-    rw [Completion.History.read_reserve] at recorded
-    cases previous : before.read key <;> simp_all [Authorized.State.read]
-  · rwa [Completion.History.read_reserve_of_ne _ same] at recorded
-
-/-- Reserve through the existing authority, preserving earlier evidence. -/
+/-- Reserve through the underlying authority, preserving earlier evidence. -/
 @[expose] public def reserve (state : State OperationId Claimant Descriptor Reference) (key : Key) :
-    State OperationId Claimant Descriptor Reference where
-  authority := state.authority.reserve key
-  evidence := fun other recorded => state.evidence other (succeeded_before_reserve _ key other recorded)
+    State OperationId Claimant Descriptor Reference :=
+  ⟨state.raw.reserve key⟩
+
+/-- Reservation commutes with forgetting evidence references. -/
+public theorem authority_reserve (state : State OperationId Claimant Descriptor Reference)
+    (key : Key) :
+    (state.reserve key).authority = state.authority.reserve key :=
+  GrantRecovery.StateOf.map_reserve Decision.status state.raw key
 
 variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-
-public theorem grant_keeps_history (state : GrantRecovery.State OperationId Claimant Descriptor)
-    (key : Key) (operation : OperationId) (request : GrantRecovery.Request Claimant Descriptor) :
-    (state.grant key operation request).2.authority.history = state.authority.history := by
-  unfold GrantRecovery.State.grant
-  split
-  · exact Authorized.State.history_assign _ _ _
-  · rfl
 
 /-- Grants use the existing replay and authority operations. -/
 @[expose] public def grant (state : State OperationId Claimant Descriptor Reference) (key : Key)
     (operation : OperationId) (request : GrantRecovery.Request Claimant Descriptor) :
     GrantRecovery.Result × State OperationId Claimant Descriptor Reference :=
-  let granted := state.authority.grant key operation request
-  (granted.1, {
-    authority := granted.2
-    evidence := fun other recorded => state.evidence other (by
-      change granted.2.authority.history.read other = _ at recorded
-      rwa [grant_keeps_history] at recorded)
-  })
+  (state.raw.grant key operation request).map id State.mk
 
-omit [DecidableEq OperationId] [DecidableEq Descriptor] in
-public theorem resolved_authority (state : GrantRecovery.State OperationId Claimant Descriptor)
-    (key : Key) (claimant : Claimant) (assignment : Assignment) (outcome : Outcome) :
-    let resolved := state.resolve key claimant assignment outcome
-    resolved.2 = if resolved.1 = .committed then
-      { state with authority := Function.update state.authority key (.terminal assignment outcome) }
-      else state := by
-  dsimp only
-  unfold GrantRecovery.State.resolve
-  split
-  · rfl
-  · split
-    · unfold Authorized.State.resolve
-      split
-      · rfl
-      · split <;> simp
-      · split
-        · split <;> rfl
-        · rfl
-    · rfl
-
-omit [DecidableEq OperationId] [DecidableEq Descriptor] in
-@[expose] public def record (state : State OperationId Claimant Descriptor Reference) (key : Key)
-    (claimant : Claimant) (assignment : Assignment) (decision : Decision Reference)
-    (committed : (state.authority.resolve key claimant assignment decision.status).1 = .committed) :
-    State OperationId Claimant Descriptor Reference where
-  authority := (state.authority.resolve key claimant assignment decision.status).2
-  evidence := fun other recorded => by
-    have next := resolved_authority state.authority key claimant assignment decision.status
-    simp only [committed, ite_true] at next
-    change (state.authority.resolve key claimant assignment decision.status).2.authority.read other = _ at recorded
-    rw [next] at recorded
-    change Authorized.Entry.observe (Function.update state.authority.authority key
-      (.terminal assignment decision.status) other) = _ at recorded
-    by_cases same : other = key
-    · subst other
-      simp only [Function.update_self, Authorized.Entry.observe, Completion.Observation.terminal.injEq] at recorded
-      exact decision.evidence recorded
-    · exact state.evidence other (by rwa [Function.update_of_ne same] at recorded)
-
-omit [DecidableEq OperationId] [DecidableEq Descriptor] in
-private theorem read_record (state : State OperationId Claimant Descriptor Reference) (key : Key)
-    (claimant : Claimant) (assignment : Assignment) (decision : Decision Reference)
-    (committed : (state.authority.resolve key claimant assignment decision.status).1 = .committed) :
-    (state.record key claimant assignment decision committed).read key = .terminal decision := by
-  have next := resolved_authority state.authority key claimant assignment decision.status
-  simp only [committed, ite_true] at next
-  have observed :
-      (state.record key claimant assignment decision committed).authority.authority.read key =
-        .terminal decision.status := by
-    change (state.authority.resolve key claimant assignment decision.status).2.authority.read key = _
-    rw [next]
-    change Authorized.Entry.observe (Function.update state.authority.authority key
-      (.terminal assignment decision.status) key) = _
-    simp only [Function.update_self, Authorized.Entry.observe]
-  cases decision <;> simp only [Decision.status] at observed
-  all_goals
-    unfold read
-    split <;> rename_i readCase <;> simp [observed] at readCase
-  all_goals first
-  | rfl
-  | simp [record, Decision.evidence]
-    rfl
+/-- Granting commutes with forgetting evidence references. -/
+public theorem authority_grant (state : State OperationId Claimant Descriptor Reference) (key : Key)
+    (operation : OperationId) (request : GrantRecovery.Request Claimant Descriptor) :
+    (state.grant key operation request).map id State.authority =
+      state.authority.grant key operation request :=
+  GrantRecovery.StateOf.map_grant Decision.status state.raw key operation request
 
 variable [DecidableEq Reference]
 
@@ -231,11 +170,16 @@ retry agrees only when its evidence agrees as well as its status. -/
 @[expose] public def resolve (state : State OperationId Claimant Descriptor Reference) (key : Key)
     (claimant : Claimant) (assignment : Assignment) (decision : Decision Reference) :
     Authorized.ResolveResult × State OperationId Claimant Descriptor Reference :=
-  let receipt := (state.authority.resolve key claimant assignment decision.status).1
-  if committed : receipt = .committed then
-    (.committed, state.record key claimant assignment decision committed)
-  else
-    (if receipt = .alreadyCommitted ∧ state.read key ≠ .terminal decision then .conflict else receipt, state)
+  (state.raw.resolve key claimant assignment decision).map id State.mk
+
+omit [DecidableEq OperationId] [DecidableEq Descriptor] in
+/-- Whether a guarded commit succeeds agrees with the status-only authority. -/
+public theorem resolve_committed_iff (state : State OperationId Claimant Descriptor Reference)
+    (key : Key) (claimant : Claimant) (assignment : Assignment) (decision : Decision Reference) :
+    (state.resolve key claimant assignment decision).1 = .committed ↔
+      (state.authority.resolve key claimant assignment decision.status).1 = .committed :=
+  (GrantRecovery.StateOf.resolve_committed_map_iff Decision.status state.raw key claimant
+    assignment decision).symm
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 /-- Projecting the resulting state agrees with executing the existing guarded
@@ -243,11 +187,8 @@ operation. The richer receipt can distinguish different successful evidence. -/
 public theorem resolve_forget (state : State OperationId Claimant Descriptor Reference) (key : Key)
     (claimant : Claimant) (assignment : Assignment) (decision : Decision Reference) :
     (state.resolve key claimant assignment decision).2.authority =
-      (state.authority.resolve key claimant assignment decision.status).2 := by
-  by_cases committed : (state.authority.resolve key claimant assignment decision.status).1 = .committed
-  · simp [resolve, committed, record]
-  · simpa [resolve, committed] using
-      (resolved_authority state.authority key claimant assignment decision.status).symm
+      (state.authority.resolve key claimant assignment decision.status).2 :=
+  GrantRecovery.StateOf.map_resolve_snd Decision.status state.raw key claimant assignment decision
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 /-- A first guarded commit exposes the entire accepted decision on read. -/
@@ -256,7 +197,28 @@ public theorem resolve_committed (state : State OperationId Claimant Descriptor 
     (committed : (state.authority.resolve key claimant assignment decision.status).1 = .committed) :
     let result := state.resolve key claimant assignment decision
     result.1 = .committed ∧ result.2.read key = .terminal decision := by
-  simpa [resolve, committed] using state.read_record key claimant assignment decision committed
+  have rawCommit := (state.resolve_committed_iff key claimant assignment decision).mpr committed
+  cases atKey : state.raw.authority key with
+  | unknown =>
+    simp [resolve, GrantRecovery.StateOf.resolve, atKey] at rawCommit
+  | terminal assigned recorded =>
+    simp only [resolve, GrantRecovery.StateOf.resolve, atKey, Prod.map, id_eq] at rawCommit
+    split at rawCommit
+    · simp only [Authorized.StateOf.resolve, atKey] at rawCommit
+      split at rawCommit <;> (try split at rawCommit) <;> cases rawCommit
+    · cases rawCommit
+  | pending current =>
+    simp only [resolve, GrantRecovery.StateOf.resolve, atKey, Prod.map, id_eq] at rawCommit ⊢
+    split at rawCommit
+    · rename_i eligible
+      simp only [eligible, ↓reduceIte]
+      simp only [Authorized.StateOf.resolve, atKey] at rawCommit ⊢
+      split at rawCommit
+      · rename_i auth
+        simp [auth, read, Authorized.StateOf.read, Authorized.StateOf.history,
+          Completion.HistoryOf.read, Authorized.EntryOf.observe, Observation.ofCompletion]
+      · cases rawCommit
+    · cases rawCommit
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 /-- An exact retry receives the earlier commit classification and changes no evidence. -/
@@ -265,7 +227,31 @@ public theorem resolve_replay (state : State OperationId Claimant Descriptor Ref
     (authorized : (state.authority.resolve key claimant assignment decision.status).1 = .alreadyCommitted)
     (recorded : state.read key = .terminal decision) :
     state.resolve key claimant assignment decision = (.alreadyCommitted, state) := by
-  simp [resolve, authorized, recorded]
+  cases atKey : state.raw.authority key with
+  | unknown | pending _ =>
+    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
+      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at recorded
+  | terminal assigned prev =>
+    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
+      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at recorded
+    subst prev
+    have hcur : state.authority.currentRecord key = state.raw.currentRecord key := rfl
+    have hauth : state.authority.authority key = (state.raw.authority key).map Decision.status := rfl
+    unfold resolve
+    simp only [GrantRecovery.StateOf.resolve, hauth, hcur, atKey, Authorized.EntryOf.map,
+      Prod.map, id_eq] at authorized ⊢
+    by_cases eligible :
+        (state.raw.currentRecord key).map
+          (fun (_, record) => (record.request.claimant, record.receipt)) =
+          some (claimant, .granted assignment)
+    · rw [ite_eq_left eligible] at authorized
+      rw [ite_eq_left eligible]
+      simp only [Authorized.StateOf.resolve, hauth, atKey, Authorized.EntryOf.map] at authorized ⊢
+      by_cases auth : assignment = assigned
+      · simp [auth]
+      · simp [auth] at authorized
+    · rw [ite_eq_right eligible] at authorized
+      cases authorized
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 /-- A different evidence reference conflicts even when status-only replay agrees. -/
@@ -274,7 +260,31 @@ public theorem resolve_conflicting_evidence (state : State OperationId Claimant 
     (authorized : (state.authority.resolve key claimant assignment .succeeded).1 = .alreadyCommitted)
     (accepted : state.read key = .terminal (.succeeded recorded)) (different : proposed ≠ recorded) :
     state.resolve key claimant assignment (.succeeded proposed) = (.conflict, state) := by
-  simp [resolve, Decision.status, authorized, accepted, Ne.symm different]
+  cases atKey : state.raw.authority key with
+  | unknown | pending _ =>
+    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
+      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at accepted
+  | terminal assigned prev =>
+    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
+      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at accepted
+    subst prev
+    have hcur : state.authority.currentRecord key = state.raw.currentRecord key := rfl
+    have hauth : state.authority.authority key = (state.raw.authority key).map Decision.status := rfl
+    unfold resolve
+    simp only [GrantRecovery.StateOf.resolve, hauth, hcur, atKey, Authorized.EntryOf.map,
+      Prod.map, id_eq] at authorized ⊢
+    by_cases eligible :
+        (state.raw.currentRecord key).map
+          (fun (_, record) => (record.request.claimant, record.receipt)) =
+          some (claimant, .granted assignment)
+    · rw [ite_eq_left eligible] at authorized
+      rw [ite_eq_left eligible]
+      simp only [Authorized.StateOf.resolve, hauth, atKey, Authorized.EntryOf.map] at authorized ⊢
+      by_cases auth : assignment = assigned
+      · simp [auth, different]
+      · simp [auth] at authorized
+    · rw [ite_eq_right eligible] at authorized
+      cases authorized
 
 /-- After a first success, a different reference has the same rich receipt as
 a different status. The legacy history distinguishes those two proposals. -/

@@ -185,7 +185,7 @@ private theorem interval {start finish : Log} {h : DispatchHandle}
     ∀ mid : Log, start <+: mid → mid <+: finish → mid.recover.pendingDispatch h.key = some h.dispatch := by
   obtain ⟨current, latest, expected, record⟩ := GrantRecovery.State.pending_iff_record.mp prior
   have steps := Journal.Failover.steps_of_prefix extension
-  have same := CompletionHistory.same_latest steps (k := h.key) (by simp [Authorized.State.assignmentCount, current, pending])
+  have same := CompletionHistory.same_latest steps (k := h.key) (by simp [Authorized.StateOf.assignmentCount, current, pending])
   have exactDispatch := GrantRecovery.State.pending_iff_record.mpr ⟨pending, same.trans latest, expected, GrantRecovery.State.records_survive_steps steps record⟩
   exact fun _ early late => GrantRecovery.State.pending_of_later (Journal.Failover.steps_of_prefix late)
     (GrantRecovery.State.records_survive_steps (Journal.Failover.steps_of_prefix early) record) exactDispatch

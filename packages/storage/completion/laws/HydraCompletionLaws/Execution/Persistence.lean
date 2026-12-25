@@ -103,7 +103,7 @@ private theorem established (s : History) {c : Call} {r : Reply} {k d}
   | read => exact Reply.observed.inj ok
   | commit | replay =>
     change (s.resolve k d).2.read k = _; rw [History.read_resolve]
-    cases h : s.read k <;> simp [h, step, History.resolve] at ok ⊢; first | exact ok.symm | split at ok <;> contradiction
+    cases h : s.read k <;> simp [h, step, HistoryOf.resolve] at ok ⊢; first | exact ok.symm | split at ok <;> contradiction
 
 variable {s : History} {order calls : List (Invocation Call Reply)}
 
@@ -214,8 +214,8 @@ public def basic (engine : Engine) (rows : History) : Call → Reply × History
 public theorem basic_step (engine : Engine) : basic engine = step := by
   funext rows call; cases call with
   | read => rfl
-  | reserve k => cases h : rows k <;> simp [basic, step, History.reserve, History.read, h]
-  | resolve k d => cases engine <;> cases h : rows k <;> simp [basic, step, History.resolve, History.read, h, Prod.map, eq_comm] <;> grind
+  | reserve k => cases h : rows k <;> simp [basic, step, HistoryOf.reserve, HistoryOf.read, h]
+  | resolve k d => cases engine <;> cases h : rows k <;> simp [basic, step, HistoryOf.resolve, HistoryOf.read, h, Prod.map, eq_comm] <;> grind
 
 /-- Each definitive answer is the decoded result at that transaction's
 snapshot. `after` supplies the next snapshot, even if this answer was lost.

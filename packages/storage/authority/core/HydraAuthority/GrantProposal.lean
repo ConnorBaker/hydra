@@ -185,8 +185,8 @@ public theorem refreshing_expected_conflicts :
   intro key operation original before after refreshed
   have fresh : before.records (key, operation) = none := rfl
   have assigned : (before.authority.assign key original.expected).1 = some 0 := by
-    simp [before, original, GrantRecovery.State.reserve, GrantRecovery.State.empty,
-      Authorized.State.reserve, Authorized.State.empty, Authorized.State.assign]
+    simp [before, original, GrantRecovery.StateOf.reserve, GrantRecovery.StateOf.empty,
+      Authorized.StateOf.reserve, Authorized.StateOf.empty, Authorized.StateOf.assign]
   have recorded : after.records (key, operation) = some ⟨original, .granted 0⟩ := by
     simpa [assigned] using before.fresh_grant_record key operation original fresh
   have current := after.pending_dispatch_authority key
@@ -195,6 +195,6 @@ public theorem refreshing_expected_conflicts :
   apply after.conflict key operation (request := refreshed) recorded rfl
   intro same
   have sameExpectation := congrArg GrantRecovery.Request.expected same
-  simp [refreshed, original, current, Authorized.Entry.assignment] at sameExpectation
+  simp [refreshed, original, current, Authorized.EntryOf.assignment] at sameExpectation
 
 end Hydra.GrantProposal

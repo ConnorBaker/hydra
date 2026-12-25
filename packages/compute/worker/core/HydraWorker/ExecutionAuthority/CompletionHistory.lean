@@ -31,49 +31,40 @@ public inductive Step : Ledger → Ledger → Prop where
 
 variable {key : Key} {bytes : ByteArray} {s t : Ledger}
 
-private theorem keep_reference
-    (read : s.read key = .terminal (.succeeded bytes))
-    (status : s.authority.authority.read key = .terminal .succeeded →
-      t.authority.authority.read key = .terminal .succeeded)
-    (same : ∀ h, t.evidence key (status h) = s.evidence key h) :
-    t.read key = .terminal (.succeeded bytes) := by
-  unfold Evidenced.State.read at read ⊢
-  split at read <;> try solve | cases read
-  rename_i ok
-  split <;> rename_i atKey <;> simp [status ok] at atKey
-  rw [same ok, read]
+private theorem keep_read {d : Evidenced.Decision ByteArray}
+    (sub : s.raw.authority.history.decisions ⊆ t.raw.authority.history.decisions)
+    (read : s.read key = .terminal d) :
+    t.read key = .terminal d := by
+  have hmem : (key, d) ∈ s.raw.authority.history.decisions := by
+    cases atKey : s.raw.authority key <;>
+      simp [Evidenced.State.read, Authorized.StateOf.read, Authorized.StateOf.history,
+        HistoryOf.read, Authorized.EntryOf.observe, Evidenced.Observation.ofCompletion,
+        atKey] at read
+    subst d
+    simp [HistoryOf.decisions, HistoryOf.read, Authorized.StateOf.history, atKey,
+      Authorized.EntryOf.observe]
+  have hkept := sub hmem
+  change t.raw.authority.history.read key = .terminal d at hkept
+  simp [Evidenced.State.read, Authorized.StateOf.read, hkept, Evidenced.Observation.ofCompletion]
 
 private theorem keep_resolve (target : Key) (who : UInt64) (number : Authorized.Assignment)
     (d : Evidenced.Decision ByteArray) (read : s.read key = .terminal (.succeeded bytes)) :
     (s.resolve target who number d).2.read key = .terminal (.succeeded bytes) := by
-  simp only [Evidenced.State.resolve]
-  split
-  · rename_i first
-    have diff : key ≠ target := by
-      rintro rfl
-      have status := s.read_status key
-      rw [read] at status
-      have won : ∃ n, s.authority.authority key = .terminal n .succeeded := by
-        change Completion.Observation.terminal .succeeded =
-          (s.authority.authority key).observe at status
-        cases ex : s.authority.authority key with
-        | unknown | pending => simp [ex, Authorized.Entry.observe] at status
-        | terminal a o =>
-          simp [ex, Authorized.Entry.observe] at status
-          exact ⟨a, by rw [status]⟩
-      obtain ⟨n, won⟩ := won
-      simp [GrantRecovery.State.resolve, won, Authorized.State.resolve] at first
-      split_ifs at first <;> contradiction
-    refine keep_reference read ?_ ?_
-    · intro h
-      change (s.authority.resolve target who number d.status).2.authority.read key = _
-      rw [Evidenced.State.resolved_authority]
-      simp [first, Authorized.State.read, Authorized.State.history, History.read, diff]
-      exact h
-    · intro h
-      simp [Evidenced.State.record, diff]
-      rfl
-  · exact read
+  refine keep_read ?_ read
+  simp only [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, Prod.map, id_eq]
+  cases atKey : s.raw.authority target with
+  | unknown => exact Set.Subset.rfl
+  | pending _ | terminal _ _ =>
+    by_cases eligible :
+        (s.raw.currentRecord target).map
+          (fun (_, record) => (record.request.claimant, record.receipt)) =
+          some (who, .granted number)
+    · rw [ite_eq_left eligible]
+      have h := congrArg Prod.snd (Authorized.StateOf.resolve_history s.raw.authority target number d)
+      dsimp only at h
+      split at h <;> rw [h]
+      exact HistoryOf.decisions_subset_resolve s.raw.authority.history target d
+    · rw [ite_eq_right eligible]
 
 /-- Once successful, every legal suffix retains the exact evidence bytes. -/
 public theorem retained (steps : Relation.ReflTransGen Step s t)
@@ -84,23 +75,17 @@ public theorem retained (steps : Relation.ReflTransGen Step s t)
   | @tail s _ _ step prior =>
     cases step with
     | reserve target =>
-      refine keep_reference prior ?_ ?_
-      · intro h
-        change (s.authority.authority.reserve target).history.read key = _
-        rw [Authorized.State.history_reserve]
-        by_cases same : key = target
-        · subst target
-          rw [History.read_reserve]
-          change s.authority.authority.history.read key = _ at h
-          simp [h]
-        · rwa [History.read_reserve_of_ne _ same]
-      · intro; rfl
+      refine keep_read ?_ prior
+      show s.raw.authority.history.decisions ⊆ (s.raw.authority.reserve target).history.decisions
+      rw [Authorized.StateOf.history_reserve]
+      exact HistoryOf.decisions_subset_reserve s.raw.authority.history target
     | grant target op request =>
-      refine keep_reference prior ?_ ?_
-      · intro h
-        change (s.authority.grant target op request).2.authority.history.read key = _
-        rwa [Evidenced.State.grant_keeps_history]
-      · intro; rfl
+      refine keep_read ?_ prior
+      simp only [Evidenced.State.grant, GrantRecovery.StateOf.grant, Prod.map, id_eq]
+      split
+      · simp only [GrantRecovery.StateOf.remember]
+        rw [Authorized.StateOf.history_assign]
+      · exact Set.Subset.rfl
     | resolve target who number d => exact keep_resolve target who number d prior
 
 /-- Either positive receipt exposes precisely this successful reference.
@@ -112,10 +97,41 @@ public theorem positive_read {claimant : UInt64} {assignment : Authorized.Assign
       .terminal (.succeeded bytes) := by
   by_cases commit : (s.authority.resolve key claimant assignment .succeeded).1 = .committed
   · exact (s.resolve_committed key claimant assignment (.succeeded bytes) commit).2
-  · by_cases observed : s.read key = .terminal (.succeeded bytes)
-    · simp [Evidenced.State.resolve, Evidenced.Decision.status, commit, observed]
-    · simp [Evidenced.State.resolve, Evidenced.Decision.status, commit, observed] at positive
-      split at positive <;> simp_all
+  · cases atKey : s.raw.authority key with
+    | unknown =>
+      simp [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, atKey] at positive
+    | pending current =>
+      simp only [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, atKey, Prod.map,
+        id_eq] at positive ⊢
+      split at positive
+      · simp only [Authorized.StateOf.resolve, atKey] at positive
+        split at positive
+        · rename_i eligible auth
+          have h := (s.resolve_committed_iff key claimant assignment (.succeeded bytes)).mp (by
+            simp [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, atKey, eligible,
+              Authorized.StateOf.resolve, auth])
+          exact (commit h).elim
+        · simp at positive
+      · simp at positive
+    | terminal assigned recorded =>
+      simp only [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, atKey, Prod.map,
+        id_eq] at positive ⊢
+      split at positive
+      · rename_i eligible
+        simp only [Authorized.StateOf.resolve, atKey] at positive
+        split at positive
+        · rename_i auth
+          split at positive
+          · rename_i eqDec
+            subst recorded
+            simp only [eligible, ↓reduceIte, Authorized.StateOf.resolve, atKey, auth]
+            change Evidenced.Observation.ofCompletion
+              (Authorized.EntryOf.observe (s.raw.authority key)) = _
+            rw [atKey]
+            rfl
+          · simp at positive
+        · simp at positive
+      · simp at positive
 
 /-- A positive guard response requires the current operation record for
 this exact claimant and assignment. The resolve arguments alone do not
@@ -127,21 +143,23 @@ public theorem positive_grant {claimant : UInt64} {assignment : Authorized.Assig
       s.authority.records (key, op) = some ⟨request, .granted assignment⟩ ∧
       request.claimant = claimant := by
   have eligible :
-      (s.authority.currentRecord key).map (fun (_, r) => (r.request.claimant, r.receipt)) =
+      (s.raw.currentRecord key).map (fun (_, r) => (r.request.claimant, r.receipt)) =
         some (claimant, .granted assignment) := by
     by_contra refused
-    cases known : s.authority.authority key <;>
-      simp [Evidenced.State.resolve, GrantRecovery.State.resolve, known, refused] at positive
-  unfold GrantRecovery.State.currentRecord at eligible
-  cases latest : s.authority.latest key with
+    cases known : s.raw.authority key <;>
+      simp [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, known, refused] at positive
+  unfold GrantRecovery.StateOf.currentRecord at eligible
+  cases latest : s.raw.latest key with
   | none => simp [latest] at eligible
   | some op =>
-    cases record : s.authority.records (key, op) with
+    cases record : s.raw.records (key, op) with
     | none => simp [latest, record] at eligible
     | some r =>
       obtain ⟨request, receipt⟩ := r
       simp [latest, record] at eligible
-      exact ⟨op, request, rfl, by rw [record, eligible.2], eligible.1⟩
+      refine ⟨op, request, latest, ?_, eligible.1⟩
+      change s.raw.records (key, op) = _
+      rw [record, eligible.2]
 
 /-- A terminal read alone cannot identify the writer. After takeover the
 winning assignment can deposit arbitrary bytes, including a receipt that
@@ -155,18 +173,19 @@ public theorem unchecked_writer (bytes : ByteArray) :
       (accepted.2.resolve k 4 0 (.succeeded bytes)).1 = .stale := by
   intro k original next accepted
   have h1 : accepted.1 = .committed := by
-    simp [accepted, next, original, k, Evidenced.State.resolve, Evidenced.Decision.status,
-      GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, Evidenced.State.grant,
-      GrantRecovery.State.grant, GrantRecovery.State.remember, GrantRecovery.State.reserve,
-      Evidenced.State.reserve, Evidenced.State.empty, GrantRecovery.State.empty,
-      Authorized.State.assign, Authorized.State.reserve, Authorized.State.empty,
-      Authorized.State.resolve, Semantics.WithReceipts.updateKey, Function.update_self]
+    simp [accepted, next, original, k, Evidenced.State.resolve,
+      GrantRecovery.StateOf.resolve, GrantRecovery.StateOf.currentRecord, Evidenced.State.grant,
+      GrantRecovery.StateOf.grant, GrantRecovery.StateOf.remember, GrantRecovery.StateOf.reserve,
+      Evidenced.State.reserve, Evidenced.State.empty, GrantRecovery.StateOf.empty,
+      Authorized.StateOf.assign, Authorized.StateOf.reserve, Authorized.StateOf.empty,
+      Authorized.StateOf.resolve, Semantics.WithReceipts.updateKey, Function.update_self]
   refine ⟨h1, positive_read (.inl h1), ?_⟩
-  simp [accepted, next, original, k, Evidenced.State.resolve, Evidenced.Decision.status,
-    GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, Evidenced.State.record,
-    Evidenced.State.grant, GrantRecovery.State.grant, GrantRecovery.State.remember,
-    GrantRecovery.State.reserve, Evidenced.State.reserve, Evidenced.State.empty,
-    GrantRecovery.State.empty, Authorized.State.assign, Authorized.State.reserve,
-    Authorized.State.empty, Authorized.State.resolve, Semantics.WithReceipts.updateKey, Function.update_self]
+  simp [accepted, next, original, k, Evidenced.State.resolve,
+    GrantRecovery.StateOf.resolve, GrantRecovery.StateOf.currentRecord,
+    Evidenced.State.grant, GrantRecovery.StateOf.grant, GrantRecovery.StateOf.remember,
+    GrantRecovery.StateOf.reserve, Evidenced.State.reserve, Evidenced.State.empty,
+    GrantRecovery.StateOf.empty, Authorized.StateOf.assign, Authorized.StateOf.reserve,
+    Authorized.StateOf.empty, Authorized.StateOf.resolve, Semantics.WithReceipts.updateKey,
+    Function.update_self]
 
 end Hydra.Agent.ExecutionAuthority.CompletionHistory

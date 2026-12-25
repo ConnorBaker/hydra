@@ -151,22 +151,22 @@ private theorem terminal_batch {Op Claim D : Type*} [DecidableEq Op] [DecidableE
     obtain ⟨done, same⟩ := ih
     cases step with
     | reserve key =>
-      unfold GrantRecovery.State.reserve Authorized.State.reserve
+      unfold GrantRecovery.State.reserve GrantRecovery.StateOf.reserve Authorized.StateOf.reserve
       by_cases eq : k = key
       · subst key; simp [done, same]
       · split <;> simp [eq, done, same]
     | grant key _ _ =>
-      unfold GrantRecovery.State.grant; split <;> try exact ⟨done, same⟩
+      unfold GrantRecovery.State.grant GrantRecovery.StateOf.grant; split <;> try exact ⟨done, same⟩
       by_cases eq : k = key
-      · subst key; simp [GrantRecovery.State.remember, Authorized.State.assign, done, same]
-      · simp only [GrantRecovery.State.remember, Authorized.State.assign, Prod.map, id_eq]
+      · subst key; simp [GrantRecovery.StateOf.remember, Authorized.StateOf.assign, done, same]
+      · simp only [GrantRecovery.StateOf.remember, Authorized.StateOf.assign, Prod.map, id_eq]
         split <;> [split <;> rename_i h <;> simp [eq, done, same, h]; exact ⟨done, same⟩]
     | resolve key _ _ _ =>
-      unfold GrantRecovery.State.resolve; split <;> try exact ⟨done, same⟩
+      unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve; split <;> try exact ⟨done, same⟩
       split <;> try exact ⟨done, same⟩
       by_cases eq : k = key
-      · subst key; simp [Authorized.State.resolve, done, same]; split <;> exact done
-      · simp only [Authorized.State.resolve, Prod.map, id_eq]
+      · subst key; simp [Authorized.StateOf.resolve, done, same]; split <;> exact done
+      · simp only [Authorized.StateOf.resolve, Prod.map, id_eq]
         split <;> [exact ⟨done, same⟩; split <;> simp [eq, done, same]; split <;> exact ⟨done, same⟩]
 
 /-- Both kinds of replay remain possible. Neither a late grant retry nor
@@ -176,8 +176,8 @@ public theorem Recorded.replay {s : Scope R} (known : Recorded c o s) :
     s.completion.grant c.key c.operation c.call.request = (.recorded (.granted 0), s.completion) ∧
     s.completion.resolve c.key c.worker 0 o = (.alreadyCommitted, s.completion) := by
   obtain ⟨done, latest, stored⟩ := known
-  simp [GrantRecovery.State.pendingDispatch, GrantRecovery.State.grant, stored, GrantRecovery.Record.classify,
-    GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, Authorized.State.resolve, done, latest, Candidate.call] at *
+  simp [GrantRecovery.StateOf.pendingDispatch, GrantRecovery.StateOf.grant, stored, GrantRecovery.Record.classify,
+    GrantRecovery.StateOf.resolve, GrantRecovery.StateOf.currentRecord, Authorized.StateOf.resolve, done, latest, Candidate.call] at *
 
 public theorem Ordered.persistent {t : Nat} (order : Ordered c run)
     (recorded : Recorded c o (run t)) : ∀ i ≥ t, Recorded c o (run i) := by
@@ -195,15 +195,15 @@ private theorem recorded_of_attempt {ctx : Context R} {s next : Scope R}
   have answer : decideJob accept s c o = some (.committed, next) := by simpa [attempt, got] using commit
   have ⟨_, pending, _, _, done⟩ := decision_safe answer
   have latest : s.completion.latest c.key = some c.operation := by
-    unfold GrantRecovery.State.pendingDispatch at pending; split at pending <;> try contradiction
+    unfold GrantRecovery.State.pendingDispatch GrantRecovery.StateOf.pendingDispatch at pending; split at pending <;> try contradiction
     rename_i source; split at pending <;> try contradiction
-    unfold GrantRecovery.State.currentRecord at source
+    unfold GrantRecovery.StateOf.currentRecord at source
     cases h : s.completion.latest c.key <;> simp [h] at source
     obtain ⟨_, _, rfl, _⟩ := source; exact congrArg (fun d => some d.operation) (Option.some.inj pending)
   unfold decideJob at answer; split at answer <;> try contradiction
   obtain ⟨rfl⟩ := congrArg Prod.snd (Option.some.inj answer)
   refine ⟨done, ?_⟩
-  unfold GrantRecovery.State.resolve; split <;> [exact ⟨latest, (live_binding live).1⟩; (split <;> exact ⟨latest, (live_binding live).1⟩)]
+  unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve; split <;> [exact ⟨latest, (live_binding live).1⟩; (split <;> exact ⟨latest, (live_binding live).1⟩)]
 
 /-- One shared cut suffices for a fixed finite roster. Each candidate has
 its own commit turn and accepted outcome. The same grant and decision

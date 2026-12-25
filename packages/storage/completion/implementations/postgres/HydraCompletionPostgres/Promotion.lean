@@ -254,9 +254,6 @@ private def recoverFenceM : PlanM Fence := do
   guard (plan.request.watermark.offset ≤ offset ∧ offset ≤ checked.applied)
   return ⟨plan.request, ⟨plan.request.watermark.lineage, offset⟩⟩
 
-private def recoverFence (plan : Plan) : IO (Option Fence) :=
-  recoverFenceM.run.run plan
-
 private def promote (plan : Plan) (ready : Ready) : IO Bool := do
   let output ← plan.candidate.batch #[s!"SELECT CASE WHEN pg_catalog.pg_is_in_recovery()
         AND {systemIdQuery} = '{plan.systemId}' AND {sourceCheckpoint} = {plan.sourceTimeline}

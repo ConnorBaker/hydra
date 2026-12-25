@@ -580,7 +580,7 @@ public theorem winner {r : Reader} {item call s view t assignment}
   obtain ⟨⟨_, _, _, _, _, _, read⟩, matched⟩ := observed ok
   have valid := Decision.read_consistent read
   rcases matched with absent | ⟨same, receipt⟩
-  · simp [Decision.consistent, absent, success, Authorized.Entry.assignment] at valid
+  · simp [Decision.consistent, absent, success, Authorized.EntryOf.assignment] at valid
   obtain ⟨g, found, assigned, exact | previous⟩ := Decision.granted valid receipt
   · rw [success] at assigned; have eq : assignment = g.row.assignment := Option.some.inj assigned
     exact ⟨g, found, exact.1, eq.symm, eq.trans exact.2.1.symm, exact.2.2⟩
@@ -644,7 +644,7 @@ public theorem Observation.waiting (o : Observation r limits item key) (noneYet 
     (o.entry = .unknown ∨ o.entry = .pending none) ∧ ∀ i, Unchosen (o.views i) := by
   have selected := o.selected; rw [noneYet] at selected
   obtain ⟨unassigned, rest⟩ := selected
-  refine ⟨?_, rest⟩; cases e : o.entry <;> simp [e, Authorized.Entry.assignment] at unassigned ⊢; exact unassigned
+  refine ⟨?_, rest⟩; cases e : o.entry <;> simp [e, Authorized.EntryOf.assignment] at unassigned ⊢; exact unassigned
 
 /-- The initial authenticated lookup and the final grouped decision reply.
 The SQL semantics of the protected reader remain an adapter obligation. -/

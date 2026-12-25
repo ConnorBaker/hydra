@@ -318,22 +318,23 @@ public abbrev completion (state : State Op Worker Work) (cmd : Journal.Command O
 
 private theorem recorded_in_log (journal : Journal Op Worker Work)
     (recorded : journal.recover.records (key, op) = some ⟨req, receipt⟩) :
-    Journal.Command.grant key op req ∈ journal := by
+    Journal.CommandOf.grant key op req ∈ journal := by
   induction journal using List.reverseRecOn with
   | nil => contradiction
   | append_singleton prior cmd ih =>
     have next : (cmd.run (Journal.recover prior)).2.records (key, op) = some ⟨req, receipt⟩ := by
-      rw [← Journal.commit_refines]; exact recorded
+      have hc := congrArg (fun p => p.2.records (key, op)) (Journal.commit_refines prior cmd)
+      exact hc.symm.trans recorded
     rw [List.mem_append]
     cases cmd with
     | reserve => exact .inl (ih next)
     | resolve =>
-      refine .inl (ih ?_); simp only [Journal.Command.run, State.resolve] at next
+      refine .inl (ih ?_); simp only [Journal.CommandOf.run, GrantRecovery.StateOf.resolve] at next
       split at next <;> [exact next; (split at next <;> exact next)]
     | grant k o r =>
-      simp only [Journal.Command.run, State.grant] at next
+      simp only [Journal.CommandOf.run, GrantRecovery.StateOf.grant] at next
       split at next <;> try exact .inl (ih next)
-      simp only [Prod.map, id_eq, GrantRecovery.State.remember, Semantics.WithReceipts.updateKey] at next
+      simp only [Prod.map, id_eq, GrantRecovery.StateOf.remember, Semantics.WithReceipts.updateKey] at next
       split at next <;> try exact .inl (ih next)
       rename_i same; obtain ⟨rfl, rfl⟩ := Prod.mk.inj same; cases next; exact .inr (List.mem_singleton_self _)
 
@@ -347,7 +348,7 @@ public theorem receipt_invoked
     (seen : journal.recover.lookupGrantReceipt key op req = some (.recorded receipt)) :
     ∃ i ∈ calls, i.call = .grant key op req := by
   apply List.mem_map.mp; apply (Explains.bounds h).2.subset; apply recorded_in_log (receipt := receipt)
-  simp only [State.lookupGrantReceipt, Option.map_eq_some_iff] at seen
+  simp only [GrantRecovery.StateOf.lookupGrantReceipt, Option.map_eq_some_iff] at seen
   obtain ⟨⟨request, result⟩, stored, classification⟩ := seen
   unfold GrantRecovery.Record.classify at classification
   split at classification

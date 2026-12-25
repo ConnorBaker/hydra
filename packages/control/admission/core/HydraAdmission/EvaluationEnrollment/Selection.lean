@@ -186,7 +186,7 @@ private theorem recorded {state : Ledger} {key : Key} {op : UInt64}
     {request : GrantRecovery.Request UInt64 String} {receipt}
     (found : state.lookupGrantReceipt key op request = some (.recorded receipt)) :
     state.records (key, op) = some ⟨request, receipt⟩ := by
-  unfold GrantRecovery.State.lookupGrantReceipt at found
+  unfold GrantRecovery.State.lookupGrantReceipt GrantRecovery.StateOf.lookupGrantReceipt at found
   obtain ⟨⟨original, result⟩, stored, check⟩ := Option.map_eq_some_iff.mp found
   unfold GrantRecovery.Record.classify at check
   split at check
