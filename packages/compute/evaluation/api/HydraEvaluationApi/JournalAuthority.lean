@@ -1,12 +1,15 @@
 module
 
 public import HydraEvaluationApi.Journal
+public import HydraFoundationAlgebras.Opaque
 
 /-! Generated authority identities for evaluator journals. An address may
 change without changing the protected history. Copying an identifier cannot
 exclude stale writers, restore lost receipts or distinguish a fork. -/
 
 namespace Hydra.Evaluator.JournalAuthority
+
+open Hydra.Opaque
 
 /-- Reserved namespace for routes requiring a matching journal identity. -/
 public def marker := "hydra-journal-v1:"
@@ -26,13 +29,27 @@ public def parse (raw : String) : Except String Id :=
 
 -- Keep the representation opaque to ordinary clients, including tactics
 -- that could otherwise construct a private structure by its field types.
+-- Compatibility alias structure backed by `Hydra.Opaque.Representation` while
+-- downstream adapters and proofs still construct or reference `JournalAuthority.Box`.
 public structure Box (α : Type) where
   carrier : Type
   wrap : α → carrier
   get : carrier → α
   get_wrap (a : α) : get (wrap a) = a
 
-public opaque box (_id : Id) (α : Type) : Box α := ⟨α, id, id, fun _ => rfl⟩
+/-- Build a `Box` from a `Hydra.Opaque.Representation`. -/
+@[expose] public def Box.ofRepresentation {α : Type} (rep : Representation α) : Box α where
+  carrier := rep.carrier
+  wrap := rep.wrap
+  get := rep.unwrap
+  get_wrap := rep.unwrap_wrap
+
+/-- View a `Box` as a `Hydra.Opaque.Representation` when `wrap` is also a right inverse. -/
+@[expose] public def Box.toRepresentation {α : Type} (b : Box α)
+    (wrap_get : ∀ c, b.wrap (b.get c) = c) : Representation α :=
+  ⟨b.carrier, ⟨b.wrap, b.get, b.get_wrap, wrap_get⟩⟩
+
+public opaque box (_id : Id) (α : Type) : Box α := Box.ofRepresentation (.id α)
 
 /-- A reply validated for one journal authority by its adapter. -/
 @[expose] public def Receipt (id : Id) (α : Type) := (box id α).carrier
@@ -41,33 +58,41 @@ public opaque box (_id : Id) (α : Type) : Box α := ⟨α, id, id, fun _ => rfl
 @[expose] public def Receipt.value {id : Id} {α : Type} (receipt : Receipt id α) : α :=
   (box id α).get receipt
 
-public opaque readerBox (_id : Id) : Box (Journal.Reader ByteArray ByteArray ByteArray) :=
-  ⟨_, id, id, fun _ => rfl⟩
+public opaque readerBox (_id : Id) (Source : Type := ByteArray) (Report : Type := ByteArray)
+    (Outcome : Type := ByteArray) : Box (Journal.Reader Source Report Outcome) :=
+  Box.ofRepresentation (.id _)
 
 /-- A reader tied to the authority checked on every page. Storage adapters
 with access to the private constructor must enforce that check atomically. -/
-@[expose] public def Reader (id : Id) := (readerBox id).carrier
+@[expose] public def Reader (id : Id) (Source : Type := ByteArray) (Report : Type := ByteArray)
+    (Outcome : Type := ByteArray) :=
+  (readerBox id Source Report Outcome).carrier
 
-public def Reader.mk {id : Id} (raw : Journal.Reader ByteArray ByteArray ByteArray) : Reader id :=
-  (readerBox id).wrap raw
+public def Reader.mk {id : Id} {Source Report Outcome : Type}
+    (raw : Journal.Reader Source Report Outcome) : Reader id Source Report Outcome :=
+  (readerBox id Source Report Outcome).wrap raw
 
 /-- Read through the original checked adapter. -/
-@[expose] public def Reader.reader {id : Id} (handle : Reader id) : Journal.Reader ByteArray ByteArray ByteArray :=
-  (readerBox id).get handle
+@[expose] public def Reader.reader {id : Id} {Source Report Outcome : Type}
+    (handle : Reader id Source Report Outcome) : Journal.Reader Source Report Outcome :=
+  (readerBox id Source Report Outcome).get handle
 
 /-- Apply an additional page check to the answer of the selected reader.
 The check can refuse a page but cannot replace its contents or origin. -/
-public def checkPages (raw : Journal.Reader ByteArray ByteArray ByteArray)
-    (check : Journal.Page ByteArray ByteArray ByteArray → IO Unit) :
-    Journal.Reader ByteArray ByteArray ByteArray :=
+public def checkPages {Source Report Outcome : Type}
+    (raw : Journal.Reader Source Report Outcome)
+    (check : Journal.Page Source Report Outcome → IO Unit) :
+    Journal.Reader Source Report Outcome :=
   ⟨fun attempt start limit => do
     let answer ← raw.readPage attempt start limit
     if let .page page := answer then check page
     return answer⟩
 
 /-- A rejection-only check preserves the original authority index. -/
-public def Reader.checkPages {id : Id} (handle : Reader id)
-    (check : Journal.Page ByteArray ByteArray ByteArray → IO Unit) : Reader id :=
+public def Reader.checkPages {id : Id} {Source Report Outcome : Type}
+    (handle : Reader id Source Report Outcome)
+    (check : Journal.Page Source Report Outcome → IO Unit) :
+    Reader id Source Report Outcome :=
   Reader.mk (JournalAuthority.checkPages handle.reader check)
 
 /-- Restrict one qualified read to an independently expected page. Use
@@ -83,10 +108,11 @@ public def Reader.verifyPage {id : Id} (handle : Reader id) {α : Type} [Decidab
 
 /-- The restricted reader is exactly the original read followed by the
 additional check, even when a read or the check itself fails. -/
-public theorem Reader.reader_checkPages {id : Id} (handle : Reader id)
-    (check : Journal.Page ByteArray ByteArray ByteArray → IO Unit) :
+public theorem Reader.reader_checkPages {id : Id} {Source Report Outcome : Type}
+    (handle : Reader id Source Report Outcome)
+    (check : Journal.Page Source Report Outcome → IO Unit) :
     (handle.checkPages check).reader = JournalAuthority.checkPages handle.reader check :=
-  (readerBox id).get_wrap _
+  (readerBox id Source Report Outcome).get_wrap _
 
 /-- Allocate an independent 256-bit identity for a new journal. The storage
 adapter must persist it before making it available to clients. -/

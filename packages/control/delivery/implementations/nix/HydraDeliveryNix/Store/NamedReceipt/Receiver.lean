@@ -5,6 +5,7 @@ public import HydraDeliveryFiles.NamedDelivery.Acknowledgement
 import HydraDeliveryFiles.NamedDelivery.Files
 public import HydraStore.NamedReceipt.Probe
 import HydraFoundation.Config
+public import HydraFoundationAlgebras.NonEmpty
 import HydraStore.NamedReceipt
 import HydraStore.Retention
 
@@ -150,6 +151,10 @@ public structure FamilySelection where
   /-- Logical destination of the whole family. -/
   receiver : String
 
+/-- Authorized output names in order, guaranteed non-empty. -/
+@[expose] public def FamilySelection.outputs (f : FamilySelection) : Hydra.NonEmpty String :=
+  ⟨f.first.output, f.remaining⟩
+
 /-- Provision the local ACK file and receiving registry independently
 of its contents. The query comes from the appointed successful dispatch. -/
 public structure FamilyRow where
@@ -201,7 +206,7 @@ registry lock. Keep those associations stable across the lock boundaries.
 The exact ordered entries accompany the independent family binding. -/
 public def retainScheduled (registry : Registry) (key : String) (family : FamilySelection)
     (rows : List FamilyRow) (tag : String) : IO (Option (Retained × FamilySource)) := do
-  let outputs := family.first.output :: family.remaining
+  let outputs := family.outputs.toList
   unless (family.registration == .null) = false ∧ registry.destination = family.receiver ∧
       rows.map (·.query.selection.output) = outputs ∧ outputs.Nodup ∧
       rows.all family.matchesRow = true do return none
@@ -232,6 +237,10 @@ public structure FamilyPolicy where
   /-- Remaining outputs for this same occurrence and job. -/
   remaining : List FamilyInput
   deriving FromJson, ToJson
+
+/-- Authorized inputs in order, guaranteed non-empty. -/
+@[expose] public def FamilyPolicy.inputs (p : FamilyPolicy) : Hydra.NonEmpty FamilyInput :=
+  ⟨p.first, p.remaining⟩
 
 /-- Selection fixed by the first approved occurrence and all its output names. -/
 public def FamilyPolicy.selection (p : FamilyPolicy) : FamilySelection :=
@@ -268,7 +277,7 @@ public def runFamily (nix : System.FilePath) (client : Nix.Client)
   Command.checkAckPaths #[] reserved
   let policy ← readFamilyPolicy file
   unless policy.key = key do throw (IO.userError "unexpected receiving family key")
-  let inputs := policy.first :: policy.remaining
+  let inputs := policy.inputs.toList
   let acks := (inputs.map (·.ack)).toArray
   Command.checkAckPaths acks (reserved.push policy.directory)
   unless (reserved ++ acks).all (fun p => p != policy.directory &&

@@ -4,6 +4,10 @@ name = "hydra-lib-evaluation-api"
 [leanOptions]
 warningAsError = true
 
+[[require]]
+name = "hydra-lib-foundation-algebras"
+path = "../../../foundation/core-algebras"
+
 [[lean_lib]]
 globs = [ "HydraEvaluationApi.+" ]
 name = "HydraEvaluationApi"
