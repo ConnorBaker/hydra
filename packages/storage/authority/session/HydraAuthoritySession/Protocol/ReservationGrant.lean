@@ -233,33 +233,20 @@ public theorem project_to_authorityCall {original : Input} {after : Phase Input}
     {events : List (Event Input)}
     (trace : (planner Observed).MTr (.ready original) events after) :
     (AuthorityCall.caller original (Observed original)).MTr
-      .ready (events.map callEvent) (callPhase after) := by
-  have inv : ∀ {b a : Phase Input} {es : List (Event Input)},
-      (planner Observed).MTr b es a → b.proposal = original →
-      (AuthorityCall.caller original (Observed original)).MTr
-        (callPhase b) (es.map callEvent) (callPhase a) := by
-    intro b a es tr
-    induction tr with
-    | refl => intro _; exact .refl
-    | stepL first _ ih =>
-      intro hprop
-      obtain ⟨msg, rfl⟩ := first
-      have hnext : _ = original := msg.preserves_proposal.trans hprop
-      cases msg with
-      | request p =>
-        cases hprop; exact .stepL ⟨.request, rfl⟩ (ih hnext)
-      | retryUncertain p =>
-        cases hprop; exact .stepL ⟨.retry, rfl⟩ (ih hnext)
-      | retryReservation p =>
-        cases hprop; exact .stepL ⟨.retry, rfl⟩ (ih hnext)
-      | transportCut p =>
-        cases hprop; exact .stepL ⟨.transportCut, rfl⟩ (ih hnext)
-      | refused p obs =>
-        cases hprop; exact .stepL ⟨.transportCut, rfl⟩ (ih hnext)
-      | reply p ans obs =>
-        change p = original at hprop
-        cases hprop
-        exact .stepL ⟨.response (.grant ans) obs, rfl⟩ (by simpa [callPhase] using ih hnext)
-  exact inv trace rfl
+      .ready (events.map callEvent) (callPhase after) :=
+  AuthorityCall.simulate_caller (fun b => b.proposal = original) callPhase callEvent (by
+    rintro _ _ _ hprop ⟨msg, rfl⟩
+    have hnext := msg.preserves_proposal.trans hprop
+    refine ⟨hnext, ?_⟩
+    cases msg with
+    | request p => cases hprop; exact ⟨.request, rfl⟩
+    | retryUncertain p => cases hprop; exact ⟨.retry, rfl⟩
+    | retryReservation p => cases hprop; exact ⟨.retry, rfl⟩
+    | transportCut p => cases hprop; exact ⟨.transportCut, rfl⟩
+    | refused p obs => cases hprop; exact ⟨.transportCut, rfl⟩
+    | reply p ans obs =>
+      change p = original at hprop
+      cases hprop
+      exact ⟨.response (Result.grant ans) obs, rfl⟩) rfl trace
 
 end Hydra.Protocol.ReservationGrant

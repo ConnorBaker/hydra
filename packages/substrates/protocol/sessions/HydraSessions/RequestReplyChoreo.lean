@@ -249,4 +249,31 @@ public theorem completed_trace {Role Val : Type} [DecidableEq Role]
             · change (final.store server).read cell = req
               simp [hs2, hs1, h1, distinct.symm]
 
+/-- Completed request-reply delivery across arbitrary initial stores. -/
+@[expose] public def DeliveredWith {Role Val : Type} [DecidableEq Role]
+    (client server : Role) (distinct : client ≠ server) (rel : Val → Val → Prop)
+    (mkStore : Val → Val → (sig Role Val).Store) (req resp : Val) : Prop :=
+  ∀ old : Val, ∃ final events,
+    (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
+      ⟨endpoints client server distinct rel, mkStore req old⟩ events final ∧
+    (∀ role, final.net role = .nil) ∧ final.store client () = resp
+
+/-- Completed request-reply delivery coincides with the service reply relation. -/
+public theorem deliveredWith_iff {Role Val : Type} [DecidableEq Role]
+    (client server : Role) (distinct : client ≠ server) (rel : Val → Val → Prop)
+    (mkStore : Val → Val → (sig Role Val).Store)
+    (hclient : ∀ req old, mkStore req old client () = req)
+    {req resp : Val} :
+    DeliveredWith client server distinct rel mkStore req resp ↔ rel req resp := by
+  constructor
+  · intro delivery
+    obtain ⟨_, _, run, done, heard⟩ := delivery req
+    obtain ⟨_, hrel, _, hstored, _⟩ :=
+      completed_trace client server distinct rel (hclient req req) run done
+    exact (hstored.symm.trans heard) ▸ hrel
+  · intro allowed old
+    obtain ⟨final, run, hstored, _, done⟩ :=
+      trace client server distinct rel allowed (mkStore req old) (hclient req old)
+    exact ⟨final, _, run, done, hstored⟩
+
 end Hydra.Sessions.RequestReplyChoreo
