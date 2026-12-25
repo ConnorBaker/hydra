@@ -1,12 +1,13 @@
 import HydraCompletionSQLiteLaws.Runtime.ManagedRetention
 import HydraDeliveryNix.ManagedPublication
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.Completion.ManagedRetention
 open Hydra.Controller.ManagedPublication
+open Hydra.TestSupport (requireProp)
 
-private def require (check : Prop) [Decidable check] (failure : String) : IO Unit := do
-  unless check do throw (IO.userError failure)
+private abbrev require := @requireProp
 
 private def key : Key := ⟨4, 3⟩
 private def old : ByteArray := "old".toUTF8

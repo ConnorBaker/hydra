@@ -2,6 +2,7 @@ import HydraEvaluationApi.JournalAuthority
 import HydraEvaluationRpc.Grpc
 import HydraSqlPostgres.Service
 import Lean.Data.Json
+import HydraTestSupport.Assertions
 
 /-!
 Real PostgreSQL integration test for `H13` partial DDL interruption boundaries:
@@ -27,9 +28,7 @@ Real PostgreSQL integration test for `H13` partial DDL interruption boundaries:
 open Lean (Json toJson)
 open Hydra.Evaluator
 open Std.Async Std.Net
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (check)
 
 private def runSetup (setupBin psql : String) (args : Array String) : IO IO.Process.Output :=
   IO.Process.output { cmd := setupBin, args := #[psql] ++ args }

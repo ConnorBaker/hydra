@@ -7,6 +7,7 @@ import HydraWorkerLaws.TerminationEvidence
 import HydraElasticityPostgresLaws.Managed.RosterExpansion
 import HydraElasticitySchedulerPostgresLaws.WarmPool.PostgresHostGroup
 import HydraWebGatewayLaws.Jobsets.SuccessorEvaluation
+import HydraTestSupport.Assertions
 
 open Hydra.Agent
 open Hydra.Completion
@@ -15,9 +16,7 @@ open Hydra.Evaluator
 open Hydra.Sql.Postgres (Transaction transactionOn)
 open Hydra.Web.Jobsets
 open Lean (toJson)
-
-private def require (ok : Bool) (msg : String) : IO Unit := do
-  unless ok do throw (IO.userError msg)
+open Hydra.TestSupport (require)
 
 private def reject (act : IO α) (msg : String) : IO Unit := do
   match ← act.toBaseIO with

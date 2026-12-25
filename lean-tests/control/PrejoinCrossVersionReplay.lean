@@ -4,6 +4,7 @@ import HydraElasticityPostgres.Managed
 import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 import HydraSqlPostgres.Service
 import HydraWorkerRpc.Grpc.RouteCheck
+import HydraTestSupport.Assertions
 
 /-!
 Real PostgreSQL integration test for `H14` cross-version pre-join recovery replay:
@@ -43,9 +44,7 @@ open Hydra Hydra.Agent Hydra.Completion Hydra.Controller
 open Hydra.Controller.WarmPool.Postgres
 open Hydra.Controller.SchedulerPostgresHost.Group
 open Std.Async Std.Net
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (check)
 
 private def rejectContaining (op : IO α) (needle reason : String) : IO Unit := do
   match ← op.toBaseIO with

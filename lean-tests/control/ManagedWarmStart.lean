@@ -9,6 +9,7 @@ import HydraWorkerServer.Grpc
 import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraWorkerServerLaws.Grpc
+import HydraTestSupport.Assertions
 
 /-! Cut Start before sending or after capturing the checked response.
 The action waits behind the real file boundary. It runs no Nix build. -/
@@ -16,9 +17,7 @@ The action waits behind the real file boundary. It runs no Nix build. -/
 open Hydra.Agent Hydra.Completion Hydra.Controller.WorkerDispatch
 open Hydra.Controller.WarmPool.Postgres
 open Std.Net Std.Async
-
-private def require (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def serve (handler : H2.StreamHandler) (run : UInt16 → IO Unit) : IO Unit := do
   let listener ← TCP.Socket.Server.mk

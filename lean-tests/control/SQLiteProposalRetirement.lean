@@ -5,18 +5,17 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraAuthority.ProposalRetirement
 import HydraCompletionApi.ReservedGrant
 import Mathlib.Data.List.Perm.Basic
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.ProposalRetirement (Call Ledger)
 open Hydra.Controller
 open Hydra
+open Hydra.TestSupport (expect)
 
 private def old : Call := ⟨⟨1, 0⟩, 10, ⟨5, none, "original worker"⟩⟩
 private def replacement : Call := ⟨old.key, 11, ⟨8, none, "replacement worker"⟩⟩
 private def changed : Call := { old with request := { old.request with expected := some 0 } }
-
-private def expect (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 section
 open ReservationGrantTrace

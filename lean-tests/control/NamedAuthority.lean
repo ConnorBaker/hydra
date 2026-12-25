@@ -4,19 +4,18 @@ import HydraElasticitySQLite.WarmPool
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved
+import HydraTestSupport.Assertions
 
 /-! Test both orders of direct retirement and a conflicting managed claim
 in one real named ledger. Cut launch and release replies after commit. -/
 
 open Hydra.Agent Hydra.Completion
 open Hydra.Agent.Control (DispatchHandle)
+open Hydra.TestSupport (require)
 
 example (journal : Recovery.DirectJournal) : Recovery.DirectJournal := by
   fail_if_success constructor
   exact journal
-
-private def require (ok : Bool) (why : String) : IO Unit := do
-  unless ok do throw (IO.userError why)
 
 private def uncertain (action : IO α) : IO Unit := do
   let .error _ ← action.toBaseIO | throw (IO.userError "unexpected successful call")

@@ -6,11 +6,13 @@ import HydraSystemLaws.Execution.Promotion.PartitionFence
 import HydraCompletionSQLite.PromotionRoute
 import Lean.Data.Json
 import HydraCompletionSQLiteLaws.Store
+import HydraTestSupport.Assertions
 
 open Lean (FromJson fromJson? toJson Json)
 open Hydra.Completion.Promotion
 open Hydra.Completion.Promotion.PartitionFence
 open Hydra.Completion.PromotionRoute.SQLite (openStore)
+open Hydra.TestSupport (requireProp)
 
 private structure Spec where
   root : String
@@ -35,8 +37,7 @@ private def readJson [FromJson α] (path : System.FilePath) : IO α := do
   | .ok value => pure value
   | .error err => throw (IO.userError err)
 
-private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev require := @requireProp
 
 private def parseNat (value : String) : IO Nat :=
   value.toNat?.elim (throw (IO.userError s!"expected a WAL offset, received {value}")) pure

@@ -5,6 +5,7 @@ import HydraSqlPostgres.Service
 import HydraCompletionApi.ResourceReservation.Json
 import Lean.Data.Json
 import HydraQueueLaws.Directory.ExecutorDirectory
+import HydraTestSupport.Assertions
 
 /-! Directory callback for the managed warm stock guest. The driver verifies
 the systemd instance and Service endpoint before allowing each comparison.
@@ -13,6 +14,7 @@ Project the original named call through each snapshot independently of Start. -/
 open Hydra.Controller.ExecutorDirectory
 open Hydra.Controller.WarmPool.Postgres
 open Lean (FromJson Json fromJson?)
+open Hydra.TestSupport (require)
 
 private structure Worker where
   postgres : Hydra.Sql.Postgres.ServiceTarget
@@ -25,9 +27,6 @@ private structure Worker where
   claimant : UInt64
   port : Nat
   deriving FromJson
-
-private def require (ok : Bool) (reason : String) : IO Unit := do
-  unless ok do throw (IO.userError reason)
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
 

@@ -2,9 +2,11 @@ import HydraCompletionSQLite.Store
 import HydraCompletionSQLite.Evidence
 import HydraAdmission.Recoverable
 import HydraCompletionSQLiteLaws.Store
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.Controller
+open Hydra.TestSupport (requireProp)
 
 private abbrev BytesStore := EvidenceStore UInt64 UInt64 String ByteArray
 
@@ -12,8 +14,7 @@ private def original : Key := ⟨(UInt64.size - 1).toUInt64, 18⟩
 private def missing : Key := ⟨(UInt64.size - 1).toUInt64, 19⟩
 private def reference := ByteArray.mk #[0, 255, 39, 10, 58, 128]
 
-private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev require := @requireProp
 
 private def concurrently (left : IO α) (right : IO β) : IO (α × β) := do
   let start ← IO.Promise.new (α := Unit)

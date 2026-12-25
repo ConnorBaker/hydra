@@ -1,20 +1,19 @@
 import HydraQueue.ReportMaterialization
 import HydraEvaluationNixCache.IetsBackend
 import HydraEvaluationNixCache.NixEvalJobs
+import HydraTestSupport.Assertions
 
 /-! Compare finite observations of closed, immutable jobsets. These runs
 exercise evaluation only. Neither producer writes derivations to the store. -/
 
 open Lean Hydra.Evaluator Hydra.Controller.ReportMaterialization
+open Hydra.TestSupport (check)
 
 private abbrev Reports :=
   Ingestion.ReportTable (String × String) (Array String) String (String × Iets.Job) Iets.Diagnostic Unit
 
 private abbrev Producer :=
   Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (Except Iets.RunError Unit)
-
-private def check (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
 
 private structure Timing where
   records : Nat := 0

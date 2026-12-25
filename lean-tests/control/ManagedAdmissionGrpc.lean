@@ -4,6 +4,7 @@ import HydraSqlApi.Batch
 import HydraWorkerRpc.NamedAuthority.Managed.Codec
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpcLaws.NamedAuthority.Resolve
+import HydraTestSupport.Assertions
 
 /-! Run the typed admission exchange on a loopback listener backed by the
 protected managed PostgreSQL writer. A discarded reply stays ambiguous
@@ -19,12 +20,7 @@ open Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc
 open Hydra.Completion
 open Hydra.Controller.WarmPool.Postgres
 open Hydra.Sql.Postgres (Transaction transactionOn)
-
-private def require (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
-
-private def reject (action : IO α) (message : String) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError message)
+open Hydra.TestSupport (require reject)
 
 private def serve (handler : H2.StreamHandler) (run : UInt16 → IO Unit) : IO Unit := do
   let listener ← TCP.Socket.Server.mk

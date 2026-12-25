@@ -4,9 +4,11 @@ import HydraRegistryShardSQLite.IetsCoverage
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Reserved
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Controller.ShardAuthority Hydra.Evaluator
 open Hydra.Evaluator.ShardPlanner (Geometry)
+open Hydra.TestSupport (require)
 
 private abbrev JournalStore := Journal.Store ByteArray ByteArray ByteArray
 
@@ -27,9 +29,6 @@ private def shard : SQLite.Obligation := ⟨"0", "one fixed chunk"⟩
 
 private def positive := r#"{"attrPath":["stable"],"drvPath":"fixed.drv","outputs":{"out":null}}"#
 private def delayed := r#"{"attrPath":["late"],"drvPath":"late.drv","outputs":{"out":null}}"#
-
-private def require (test : Bool) (message : String) : IO Unit := do
-  unless test do throw (IO.userError message)
 
 private structure Cut where
   read : IO.Promise Unit

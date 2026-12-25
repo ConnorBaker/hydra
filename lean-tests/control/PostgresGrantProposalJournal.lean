@@ -2,17 +2,16 @@ import HydraCompletionPostgres.Reserved
 import HydraAdmission.LiveAdmission
 import HydraAdmissionPostgres.GrantProposalJournal
 import HydraAdmissionLaws.LiveAdmission
+import HydraTestSupport.Assertions
 
 open Hydra.Completion Hydra.Controller
+open Hydra.TestSupport (require)
 
 private def openJournal (psql : System.FilePath) (scope : String) :=
   PostgresGrantProposalJournal.openWith
     (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString }) scope
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def race {α β : Type} (left : IO α) (right : IO β) : IO (α × β) := do
   let a ← IO.asTask (prio := .dedicated) left
