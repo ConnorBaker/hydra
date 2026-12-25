@@ -1,8 +1,6 @@
 module
 
 public import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination.Core
-import HydraDeliveryNixLaws.NamedDelivery.Listener
-import HydraWebLocalLaws.Jobsets
 import all HydraWeb.Jobsets.Remote.Destination
 import all HydraWeb.Jobsets.Remote.Journal
 import all HydraWeb.Jobsets.Remote.Scheduled
@@ -17,7 +15,6 @@ import all HydraSystemLaws.Delivery.NativePublication
 import all HydraSystemLaws.Store.PublicationRefinement.Joint
 import all HydraCompletionApi.Completion
 import all HydraJobsetLaws.Protocol.JobsetGateway.Handler
-import all HydraAuthorityLaws.Execution.RequestResolution
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraWorkerServerLaws.Grpc
 import all HydraWorkerServer.Grpc
@@ -544,129 +541,3 @@ public theorem caller_replay {a b : World} {answer logs} {firstReport nextReport
 end CallerSection
 end Caller
 end Hydra.Web.Jobsets.NativeAttribution
-/-! Invert the native family check on historical reads. -/
-namespace Hydra.Web.Jobsets.NativeFamily
-open Hydra.Controller Hydra.Jobset NativePublication Hydra.WP Std.WP
-open Hydra.Store Hydra.Store.PublicationEvidence Hydra.Store.PublicationRefinement
-open Hydra.Store.PublicationRefinement.Joint Hydra.JobPublication Hydra.Availability
-open Hydra.Web.Jobsets (Stores RemoteService)
-open Hydra.Realization (Interpretation)
-open Hydra.JobPublication (DestinationObservation)
-variable {target : Destination} {result : Completed} {s t : World}
-local notation "Names" => Std.HashSet (List String)
-private theorem grouped (name : α → List String) (xs : Array α) (job : List String) :
-    (groups name xs).getD job #[] = xs.filter (fun x => name x == job) := by
-  have inv : ∀ i m, m = groups name xs → i = xs.size →
-      m.getD job #[] = (xs.extract 0 i).filter (fun x => name x == job) := by
-    rintro _ _ rfl rfl; unfold groups
-    apply Array.foldl_induction (fun i (m : Std.HashMap (List String) (Array α)) => m.getD job #[] = (xs.extract 0 i).filter (fun x => name x == job))
-    · simp
-    intro i m ih; rw [Std.HashMap.getD_insert, Array.extract_succ_right (by omega) i.isLt, Array.filter_push]
-    split <;> rename_i h
-    · erw [ite_eq_left h]; rw [beq_iff_eq.mp h, ih]; rfl
-    · erw [ite_eq_right h]; exact ih
-  simpa using inv _ _ rfl rfl
-private theorem checked {target : Destination} {inventory : Std.HashMap (List String) (Array Row)}
-    {job : List String} {selections : Array Selection} {s t : World} {initial withheld : Names}
-    {requests : List (List String × Array Selection)}
-    (many : 1 < selections.size)
-    (h : (requests.foldlM (fun blocked (name, chosen) => do
-      if chosen.size ≤ 1 then return blocked
-      if ← observe target chosen (inventory.getD name #[]) then return blocked
-      return blocked.insert name) initial : IO Names) s = .ok withheld t)
-    (shown : job ∉ withheld) :
-    job ∉ initial ∧ ((job, selections) ∈ requests →
-      ∃ a b, observe target selections (inventory.getD job #[]) a = .ok true b) := by
-  induction requests generalizing initial s with
-  | nil => obtain ⟨rfl, rfl⟩ := EIO.pure_ok h; exact ⟨shown, by simp⟩
-  | cons pair tail ih =>
-    rcases pair with ⟨name, chosen⟩; rw [List.foldlM_cons] at h
-    obtain ⟨next, _, step, rest⟩ := EIO.bind_ok h; obtain ⟨clear, later⟩ := ih rest
-    have hstep : (next = initial ∧ (chosen.size ≤ 1 ∨
-        ∃ a b, observe target chosen (inventory.getD name #[]) a = .ok true b)) ∨ next = initial.insert name := by
-      apply Triple.of_ok step; set_option experimental.vcgen true in vcgen <;> grind
-    rcases hstep with ⟨rfl, h1⟩ | rfl
-    · exact ⟨clear, fun mem => (List.mem_cons.mp mem).elim (fun eq => by cases eq; exact h1.resolve_left (by omega)) later⟩
-    · simp only [Std.HashSet.mem_insert, beq_iff_eq, not_or] at clear
-      exact ⟨clear.2, fun mem => (List.mem_cons.mp mem).elim (fun eq => by cases eq; exact (clear.1 rfl).elim) later⟩
-variable {target : Destination} {s t : World} {rows : Array Row} {requested : Array Selection}
-/-- A retained path for a job with several requested outputs requires
-one successful check of exactly that job's rows, in inventory order. -/
-public theorem displayed {withheld : Names} {build : Build} {info : Jobset.Publication} {path : String}
-    (h : unavailable (some target) requested rows s = .ok withheld t)
-    (many : 1 < (requested.filter (·.name == build.selection.name)).size)
-    (retained : (display withheld build).publication = some info) (live : info.retained = true)
-    (shown : (display withheld build).outputPath = some path) :
-    ∃ a b, observe target (requested.filter (·.name == build.selection.name))
-      (rows.filter (·.build.selection.name == build.selection.name)) a = .ok true b := by
-  have clear : build.selection.name ∉ withheld := by
-    intro blocked; unfold display at retained shown; split at retained
-    · rename_i prior was; rw [was] at shown; cases present : prior.retained <;> simp [present, blocked] at retained shown
-      cases Option.some.inj (was.symm.trans retained); exact Bool.false_ne_true (present.symm.trans live)
-    · rename_i was; change build.publication = some info at retained; rw [was] at retained; cases retained
-  unfold unavailable at h; dsimp only at h
-  rw [← grouped (·.name) requested] at many
-  rw [← grouped (·.name) requested, ← grouped (·.build.selection.name) rows]
-  apply (checked many h clear).2; rw [Std.HashMap.mem_toList_iff_getElem?_eq_some, Std.HashMap.getD_eq_getD_getElem?] at *
-  cases eq : (groups Selection.name requested)[build.selection.name]? <;> simp_all
-/-- Each row keeps its original dispatch key, output name and path. The
-selected family permits a permutation of the caller's output order. -/
-private theorem observe_exact (h : observe target requested rows s = .ok true t) :
-    (rows.toList.map (fun row => row.build.selection)).Perm requested.toList ∧
-    (∀ row ∈ rows, ∃ member, row.member = some member ∧ row.key = member.result.handle.key ∧
-      row.build.selection.output = member.result.receipt.result.outputName ∧
-      row.build.outputPath = some member.result.receipt.result.path) ∧
-    ∃ receipt, target.observeFamily (rows.filterMap (·.member)) s = .ok (some receipt) t := by
-  apply Triple.of_ok h; unfold observe; set_option experimental.vcgen true in vcgen <;> simp_all [Except.toOption]
-  · rename_i hvalid _ _ _; simpa [Function.comp_def] using (exactSelections_iff ..).mp hvalid.1.1.1
-  · rename_i hvalid _ _ _ _
-    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp ‹_ ∈ rows›; have ok := hvalid.2 i hi; unfold aligned at ok
-    cases eq : rows[i].member <;> simp [eq] at ok
-    exact ⟨_, rfl, ok.1.1.1.1.1.1.2, ok.1.1.1.2, ok.1.2⟩
-  · cases ‹Option Receipt› <;> simp_all
-end Hydra.Web.Jobsets.NativeFamily
-/-! Interpret a published historical row under a policy allowing reuse.
-The accepted request comes from the realization registry. The recipient's
-current observation and the worker's terminal reference remain separate. -/
-namespace Hydra.Web.Jobsets.NativeAttribution.Reuse
-open Hydra.Controller Hydra.Completion Hydra.Agent Hydra.RequestResolution NativeWorker NativePublication
-open Hydra.Controller.RealizationHandoff (SelectedIntent)
-open Hydra.Controller.RealizationInventory (Reflects Registered)
-open Hydra.Jobset (Build)
-open Hydra.Web.Jobsets (Stores RemoteService)
-/-- One original decision together with a receiving observation for it. -/
-public structure Evidence where
-  selected : SelectedIntent
-  result : Completed
-  destination : Destination
-  current : Current destination result
-/-- The read supplies no start time. The input time parameter is irrelevant
-because this interpretation refuses all input cutoffs. -/
-public def Evidence.attempt (seen : Evidence) (input : Nat) : Attempt UInt64 Evidence Nat :=
-  let h := seen.result.handle
-  ⟨h.key, h.dispatch.claimant, h.dispatch.assignment, seen, input, none⟩
-/-- Require the original selected output, configured dynamic route, canonical
-worker receipt and receiving root. This positive policy authorizes no failure
-and interprets no ownership or withdrawal rights. -/
-public def policy (scope : DynamicScope) (storeDir : String) (destination : Destination) :
-    Policy Unit SelectedIntent UInt64 Evidence Nat ByteArray Empty where
-  acceptsOutput request attempt bytes :=
-    let seen := attempt.provenance
-    let h := seen.result.handle
-    let result := seen.result.receipt.result
-    request.inputNotBefore = none ∧ request.intent = seen.selected ∧
-    h.key = attempt.key ∧ h.dispatch.claimant = attempt.claimant ∧
-    h.dispatch.assignment = attempt.assignment ∧
-    NativeResult.read h bytes = some seen.result.receipt ∧
-    seen.destination = destination ∧
-    seen.current.retained.observation.roots = #[result.artifact] ∧
-    ∃ evidence expected a b,
-      WorkEvidence.decode request.intent a = .ok evidence b ∧
-      LaunchDescriptor.decode h.dispatch.descriptor = .ok expected ∧
-      expected.profile = scope.key ∧ expected.storeDir = some storeDir ∧
-      expected.originStore = some scope.originStore ∧ expected.targetStore = some scope.targetStore ∧
-      result.derivationPath = evidence.derivationPath ∧
-      result.outputName = request.intent.origin.selection ∧
-      Evaluator.Outputs.agrees evidence.outputs request.intent.origin.selection result.path = true
-  establishesFailure _ _ _ := False
-end Hydra.Web.Jobsets.NativeAttribution.Reuse

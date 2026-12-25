@@ -19,7 +19,6 @@ public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraAuthorityLaws.Execution.RequestResolution
 import HydraDeliveryNixLaws.NamedDelivery.Listener
-import HydraWebLocalLaws.Jobsets
 import all HydraWeb.Jobsets.Remote.Destination
 import all HydraWeb.Jobsets.Remote.Journal
 import all HydraWeb.Jobsets.Remote.Scheduled
@@ -331,18 +330,6 @@ public abbrev ProtectedUntil := Hydra.Store.PublicationRefinement.Joint.Protecte
 public theorem ProtectedUntil.present {receipt first last}
     (steps : ProtectedUntil receipt first last) (initial : Present receipt first) :
     Present receipt last := Hydra.Store.PublicationRefinement.Joint.ProtectedUntil.present steps initial
-open ReportMaterialization
-open RemoteEvaluationWork (Descriptor)
-local notation "Event" => Iets.Report × String
-local notation "Checkpoint" => Core.State ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome
-local notation "Page" => Core.Progress ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome String ByteArray
-local notation "Register" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
-local notation "Note" => Intent → Key → IO Unit
-local notation "Reader" => Journal.Reader ByteArray Event EvaluationOutcome
-variable {r : DurableReceipt} {x : Sample} {scope : Hydra.Web.Jobsets.Scope} {token authority : String}
-  {pool : EvaluationAdmission.Pool} {endpoint : Hydra.Evaluator.Grpc.Endpoint} {reconstructionBytes : Nat}
-  {p : EvaluationAdmission.Producer} {s t u v : World} {registry : Register} {note : Note}
-  {reader : Reader} {prior : Checkpoint} {limit : Nat} {progress : Page} {a b : World}
 end Destination
 
 end Hydra.Web.Jobsets.NativeAttribution

@@ -33,6 +33,15 @@ public structure Call (OperationId Claimant Descriptor : Type*) where
   request : GrantRecovery.Request Claimant Descriptor
   deriving DecidableEq
 
+/-- A recorded grant call paired with the assignment returned by the
+original comparison. Backend-neutral across storage and transport layers. -/
+public structure Recorded (OperationId Claimant Descriptor : Type*) where
+  /-- The exact request, operation, and inputs of the original comparison. -/
+  call : Call OperationId Claimant Descriptor
+  /-- The assignment recorded at the comparison. -/
+  assignment : Authorized.Assignment
+  deriving DecidableEq
+
 /-- The caller's recoverable observation for one operation. -/
 public inductive State (OperationId Claimant Descriptor : Type*) where
   /-- No proposal has been prepared for this operation. -/

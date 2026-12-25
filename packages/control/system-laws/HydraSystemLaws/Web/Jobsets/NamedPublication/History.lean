@@ -5,7 +5,6 @@ public import HydraWebGatewayLaws.Jobsets.NamedPublication
 public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraWebGatewayLaws.Http.Historical
 public import HydraWebGatewayLaws.Http.StdHttpBridge
-public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.NamedDelivery.Grpc
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
@@ -45,33 +44,8 @@ local notation "Issued" => Hydra.Protocol.JobsetRegistration.Service.Command (By
 
 section History
 open Hydra.Jobset
-open scoped Hydra.Controller.RealizationInventory
-open RealizationInventory (mapped)
-open Hydra.Web.Jobsets.NamedQueue (openResults)
 variable {s t : World} {index : Nat}
 
-private theorem mappedAt {α β : Type} {xs : Array α} {ys : Array β} {f : Nat → α → BaseIO β}
-    (done : xs.mapIdxM f s = ⟨ys, t⟩) :
-    ys.size = xs.size ∧ ∀ (index : Nat) y, ys[index]? = some y → ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
-  have loop (n j : Nat) (h : n + j = xs.size) (acc : Array β) (len : acc.size = j) (u : World)
-      (out : Array.mapFinIdxM.map xs (fun i x _ => f i x) n j h acc u = ⟨ys, t⟩) :
-      ys.size = xs.size ∧ ∀ (index : Nat) y, ys[index]? = some y →
-      acc[index]? = some y ∨ ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
-    induction n generalizing j acc u with
-    | zero => rw [Array.mapFinIdxM.map.eq_1, BaseIO.pure_eq] at out; cases out; exact ⟨by omega, fun _ _ => .inl⟩
-    | succ n ih =>
-      rw [Array.mapFinIdxM.map.eq_2, BaseIO.bind_eq] at out
-      obtain ⟨size, entries⟩ := ih (j + 1) (by omega) (acc.push (f j xs[j] u).val) (by simp [len]) (f j xs[j] u).state out
-      refine ⟨size, fun index y row => (entries index y row).elim (fun first => ?_) .inr⟩
-      rw [Array.getElem?_push, len] at first; split at first
-      · cases first; subst index; exact .inr ⟨_, u, _, Array.getElem?_eq_getElem (by omega), rfl⟩
-      · exact .inl first
-  exact ⟨(loop xs.size 0 rfl _ rfl s done).1, fun i y row => ((loop xs.size 0 rfl _ rfl s done).2 i y row).resolve_left (by simp)⟩
-private theorem before {α β : Type} {xs : Array α} {ys : Array β} {f : α → IO β} {y : β}
-    (done : xs.mapM f s = .ok ys t) (row : ys[index]? = some y) : ∃ x a b, xs[index]? = some x ∧ f x a = .ok y b := by
-  obtain ⟨h, rfl⟩ := Array.getElem?_eq_some_iff.mp row; have rel := mapped done
-  have lt : index < xs.size := by simpa using (show index < xs.toList.length by rw [rel.length_eq]; simpa)
-  obtain ⟨a, b, action⟩ := rel.get (i := index) (by simpa) (by simpa); exact ⟨_, a, b, Array.getElem?_eq_getElem lt, by simpa using action⟩
 private def Consulted (pending : Pending) (original build : Build) (pub : Publication) : Prop :=
   original.publication = some pub ∨ ∃ read deadline a b now c, pending.observe = some read ∧
     read deadline a = ⟨some pub, b⟩ ∧ IO.monoMsNow b = ⟨now, c⟩ ∧ now < deadline ∧ build = display original (some pub)
@@ -92,7 +66,7 @@ private theorem enrich_rows {budget : Nat} {pending : Array Pending} {original b
           IO.monoMsNow c = ⟨finish, d⟩ ∧ finish < deadline ∧
           row = { raw with publication := some pub, message := none }) := by
   unfold enrich at run; rw [BaseIO.bind_eq] at run
-  obtain ⟨size, rows⟩ := mappedAt run; refine ⟨size, fun i row shown => ?_⟩
+  obtain ⟨size, rows⟩ := Hydra.WP.Array.mapIdxM_BaseIO_getElem? run; refine ⟨size, fun i row shown => ?_⟩
   obtain ⟨raw, a, _, hx, call⟩ := rows i row shown; refine ⟨raw, hx, ?_⟩
   cases obs : pending[i]?.bind Pending.observe with
   | none => simp_all [BaseIO.pure_eq]
@@ -172,8 +146,8 @@ private theorem origin {shown : DurableService.Displayed run}
     obtain ⟨_, _, third, h⟩ := EIO.bind_ok h
     obtain ⟨hEq, rfl⟩ := EIO.pure_ok h; cases hEq
     obtain ⟨raw, original, result⟩ := (enrich_rows (EIO.lift_BaseIO_ok third)).2 index build row
-    obtain ⟨p, _, _, deferred, finished⟩ := before second original
-    obtain ⟨⟨intent, key⟩, _, _, entry, checked⟩ := before first deferred; simp at entry
+    obtain ⟨p, _, _, deferred, finished⟩ := Hydra.WP.Array.mapM_EIO_getElem? second original
+    obtain ⟨⟨intent, key⟩, _, _, entry, checked⟩ := Hydra.WP.Array.mapM_EIO_getElem? first deferred; simp at entry
   all_goals
     have seen : Consulted p raw build pub := by
       rcases result with rfl | ⟨read, value, _, _, b, c, finish, d, obs, _, _, got, tick, timely, rfl⟩
@@ -231,10 +205,6 @@ public theorem Witness.confirmed {cap : Capability} {sqlite db : System.FilePath
   exact ⟨q, r, _, _, _, raw, _, _, _, _, _, _, _, _, root, result, r.supported.1.trans key,
     r.supported.2.1, selection.trans job, drv, path.trans (congrArg some output.symm), read, same,
     cited, by rwa [← key], by rw [← key]; exact generation, time, answered, output, destination, hret⟩
-open NamedDelivery.Publication
-variable {cap : Capability} {sqlite db : System.FilePath} {cfg : NamedQueue.Config}
-  {lineage : LedgerLineage} {scope : String} {row : SelectedIntent × Key}
-  {paths : AckPaths} {client : Nat → NamedDelivery.Call}
 end History
 
 section Enrollment
@@ -283,17 +253,6 @@ private theorem reflected {key : Key} {op : UInt64} {request : GrantRecovery.Req
     cut.records (key, op) = some ⟨request, .granted n⟩ :=
   let ⟨_, steps, observed⟩ := faithful _ _ _ _ _ hit
   EvaluationEnrollment.recorded (GrantRecovery.State.lookupGrantReceipt_survives_steps steps key op request observed)
-private theorem step {α β : Type} {x : Except String α} {f : α → Except String β} {y : β}
-    (h : (x >>= f) = .ok y) : ∃ v, x = .ok v ∧ f v = .ok y := by cases x with | error => cases h | ok v => exact ⟨v, rfl, h⟩
-private theorem source {α β : Type} {xs : Array α} {ys : Array β} {v : β} {f : α → Except String β}
-    (ok : xs.mapM f = .ok ys) (mem : v ∈ ys.toList) : ∃ x, f x = .ok v := by
-  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp] at ok
-  obtain ⟨values, done, ret⟩ := step ok; cases ret; rw [List.toList_toArray] at mem; clear ok; generalize xs.toList = l at done
-  induction l generalizing values with
-  | nil => cases done; cases mem
-  | cons x xs ih =>
-    rw [List.mapM_cons] at done; obtain ⟨y, first, rest⟩ := step done; obtain ⟨_, tail, ret⟩ := step rest; cases ret
-    exact (List.mem_cons.mp mem).elim (fun h => ⟨x, h ▸ first⟩) (fun h => ih _ h tail)
 private theorem Assigned.recorded {cut : Ledger} (chosen : Assigned cfg store reports run raw grant selected s t)
     (historical : Faithful store (attemptKey run) (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut)) :
     ∃ roster request, NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧
@@ -460,10 +419,6 @@ public theorem Capture.restart {budget : Nat} {publish : Publish}
   rw [checked] at valid; cases valid
   obtain ⟨same, _, _, earlier, later, i, j, left, right, replay⟩ := PublicationRefinement.Joint.named_replay again live
   exact ⟨a, b, read, claim, checked, rfl, retry, publicRead, u, v, x, y, earlier, later, i, j, again, live, same, left, right, replay⟩
-variable {gateway : NamedQueue.Gateway} {run : DurableReceipt} {grant : NamedQueue.EvaluationGrant}
-  {cap : Capability} {sqlite db : System.FilePath} {cfg : NamedQueue.Config}
-  {lineage : LedgerLineage} {scope : String} {row : SelectedIntent × Key}
-  {build : Hydra.Jobset.Build} {pub : Hydra.Jobset.Publication} {paths : AckPaths}
 /-- The receiving check verifies the whole table decoded from the issued
 worker receipt. Equal output paths alone cannot establish this match. -/
 public theorem Capture.issued {q : NamedDelivery.Publication.Query} {event : Entry}
@@ -482,9 +437,6 @@ public theorem Capture.issued {q : NamedDelivery.Publication.Query} {event : Ent
   obtain ⟨_, valid, rfl, _, _, result, x, y, z, live, _, table, trace⟩ := captured; rw [check] at valid; cases valid
   exact ⟨path_eq, by rwa [path_eq], held, original, dec, root_eq, check, rfl, result, x, y, z, live,
     fun p => (rows p).symm.trans (table p), trace⟩
-open PublicationEvidence (Artifact)
-open JobPublication (DestinationObservation)
-open PublicationRefinement.Joint
 end Receiving
 section Trigger
 open Hydra.Jobset Hydra.Web.Http.Observation Hydra.Web.Http.ReadRecovery DurableService NativeAttribution

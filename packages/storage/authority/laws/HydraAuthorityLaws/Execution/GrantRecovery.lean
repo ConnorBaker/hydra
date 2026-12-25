@@ -3,6 +3,7 @@ module
 public import HydraCompletionApi.AuthorizedCompletion
 public import HydraCompletionApi.GrantRecovery
 public import HydraAuthority.CompletionJournal
+public import HydraAuthority.GrantProposal
 public import HydraSemantics.FencedCell
 public import HydraSemantics.WithReceipts
 public import HydraSemantics.TwoStageLedger
@@ -457,3 +458,105 @@ public theorem pending_dispatch_of_recover (journal : Journal OperationId Claima
   State.pending_dispatch_of_steps (steps_of_replay .empty journal) key assignment pending
 
 end Hydra.Completion.Journal
+
+namespace Hydra.GrantProposal.Recorded
+
+open Hydra.Completion
+
+variable {OperationId Claimant Descriptor Outcome : Type*}
+
+/-- The completed comparison in a protected `GrantRecovery.StateOf` history.
+No response at the grant caller is required. -/
+public structure Issued (row : Recorded OperationId Claimant Descriptor)
+    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (before after : GrantRecovery.StateOf OperationId Claimant Descriptor Outcome) : Prop where
+  /-- No earlier comparison used this key and operation. -/
+  fresh : before.records (row.call.key, row.call.operation) = none
+  /-- The authoritative comparison installed this assignment. -/
+  compared : before.grant row.call.key row.call.operation row.call.request =
+    (.recorded (.granted row.assignment), after)
+
+/-- Backend-neutral transition relation on `GrantRecovery.StateOf` parameterized
+over an arbitrary decidable outcome type. -/
+public inductive Step [DecidableEq OperationId] [DecidableEq Claimant]
+    [DecidableEq Descriptor] [DecidableEq Outcome] :
+    GrantRecovery.StateOf OperationId Claimant Descriptor Outcome →
+    GrantRecovery.StateOf OperationId Claimant Descriptor Outcome → Prop where
+  /-- Create or retain a reservation. -/
+  | reserve (state : GrantRecovery.StateOf OperationId Claimant Descriptor Outcome) (key : Key) :
+    Step state (state.reserve key)
+  /-- Request a grant or recover its original receipt. -/
+  | grant (state : GrantRecovery.StateOf OperationId Claimant Descriptor Outcome) (key : Key)
+      (operation : OperationId) (request : GrantRecovery.Request Claimant Descriptor) :
+    Step state (state.grant key operation request).2
+  /-- Propose or replay a terminal decision. -/
+  | resolve (state : GrantRecovery.StateOf OperationId Claimant Descriptor Outcome) (key : Key)
+      (claimant : Claimant) (assignment : Authorized.Assignment) (outcome : Outcome) :
+    Step state (state.resolve key claimant assignment outcome).2
+
+/-- Every `GrantRecovery.State.Step` embeds into the polymorphic `Step`. -/
+public theorem Step.ofStateStep [DecidableEq OperationId] [DecidableEq Claimant]
+    [DecidableEq Descriptor]
+    {before after : GrantRecovery.State OperationId Claimant Descriptor}
+    (step : GrantRecovery.State.Step before after) : Step before after := by
+  cases step with
+  | reserve k => exact .reserve before k
+  | grant k op req => exact .grant before k op req
+  | resolve k c a o => exact .resolve before k c a o
+
+/-- Finite-step receipt preservation witness for `GrantRecovery.StateOf`. -/
+@[expose] public def receiptsHom [DecidableEq OperationId] [DecidableEq Claimant]
+    [DecidableEq Descriptor] [DecidableEq Outcome] :
+    Hydra.Semantics.WithReceipts.Hom
+      (GrantRecovery.StateOf OperationId Claimant Descriptor Outcome)
+      (Key × OperationId)
+      (GrantRecovery.Request Claimant Descriptor)
+      GrantRecovery.Receipt where
+  records := GrantRecovery.StateOf.records
+  step := Step
+  preserves {before after} step op record recorded := by
+    cases step with
+    | reserve => exact recorded
+    | grant key operation request =>
+      unfold GrantRecovery.StateOf.grant; split
+      · rename_i fresh
+        simpa [GrantRecovery.StateOf.remember, Hydra.Semantics.WithReceipts.updateKey,
+          show op ≠ (key, operation) from
+            fun same => by rw [same, fresh] at recorded; contradiction] using recorded
+      · exact recorded
+    | resolve =>
+      unfold GrantRecovery.StateOf.resolve; split
+      · exact recorded
+      · split <;> exact recorded
+
+/-- The dispatch already exists at the commit point. Across any finite
+step-monotonic extension, the original record and exact replay survive. -/
+public theorem Issued.recover [DecidableEq OperationId] [DecidableEq Claimant]
+    [DecidableEq Descriptor] [DecidableEq Outcome]
+    {row : Recorded OperationId Claimant Descriptor}
+    {before after : GrantRecovery.StateOf OperationId Claimant Descriptor Outcome}
+    (won : Issued row before after) :
+    after.pendingDispatch row.call.key =
+      some ⟨row.call.operation, row.call.request.claimant,
+        row.assignment, row.call.request.descriptor⟩ ∧
+    ∀ last, Relation.ReflTransGen Step after last →
+      last.records (row.call.key, row.call.operation) =
+        some ⟨row.call.request, .granted row.assignment⟩ ∧
+      last.grant row.call.key row.call.operation row.call.request =
+        (.recorded (.granted row.assignment), last) := by
+  have record := before.fresh_grant_record _ _ row.call.request won.fresh
+  have result := congrArg Prod.fst (before.fresh_grant_refines _ _ row.call.request won.fresh)
+  rw [won.compared] at record result
+  cases granted : (before.authority.assign row.call.key row.call.request.expected).1 with
+  | none => simp [granted] at result
+  | some a =>
+    simp [granted] at result; subst a
+    have dispatch := before.fresh_grant_dispatch _ _ _ _ won.fresh granted
+    rw [won.compared] at dispatch
+    exact ⟨dispatch, fun last path =>
+      let kept := (receiptsHom (OperationId := OperationId) (Claimant := Claimant)
+        (Descriptor := Descriptor) (Outcome := Outcome)).record_survives_steps path
+        (by simpa [receiptsHom, granted] using record)
+      ⟨kept, last.replay _ _ _ _ kept⟩⟩
+
+end Hydra.GrantProposal.Recorded

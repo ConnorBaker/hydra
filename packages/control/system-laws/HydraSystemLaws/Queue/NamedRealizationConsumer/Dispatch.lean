@@ -83,17 +83,12 @@ public theorem Issued.recover (won : Issued row before after) :
         some ⟨row.call.request, .granted row.assignment⟩ ∧
       last.grant row.call.key row.call.operation row.call.request =
         (.recorded (.granted row.assignment), last) := by
-  have record := before.fresh_grant_record _ _ row.call.request won.fresh
-  have result := congrArg Prod.fst (before.fresh_grant_refines _ _ row.call.request won.fresh)
-  rw [won.compared] at record result
-  cases granted : (before.authority.assign row.call.key row.call.request.expected).1 with
-  | none => simp [granted] at result
-  | some a =>
-    simp [granted] at result; subst a
-    have dispatch := before.fresh_grant_dispatch _ _ _ _ won.fresh granted; rw [won.compared] at dispatch
-    exact ⟨dispatch, fun last path =>
-      let kept := GrantRecovery.State.records_survive_steps path (by simpa [granted] using record)
-      ⟨kept, last.replay _ _ _ _ kept⟩⟩
+  have issued : Hydra.GrantProposal.Recorded.Issued
+      (⟨row.call, row.assignment⟩ : Hydra.GrantProposal.Recorded UInt64 UInt64 String)
+      before after := ⟨won.fresh, won.compared⟩
+  obtain ⟨dispatch, keep⟩ := issued.recover
+  exact ⟨dispatch, fun last path =>
+    keep last (Relation.ReflTransGen.mono (fun _ _ => Hydra.GrantProposal.Recorded.Step.ofStateStep) after last path)⟩
 
 /-- With no saved cursor, exact inventory and a retained slot locate
 the *first* task page even after the original grant reply disappeared.
@@ -390,6 +385,64 @@ open Hydra.Controller.WorkerDispatch (Succeeds call_ok bound pure_ok throw_not)
 variable {client : Client} {grant : Grant} {s t : World}
 
 end Hydra.Controller.NamedRealizationConsumer.TerminalRetirement
+
+namespace Hydra.Controller.HeldService
+
+open Cslib Filter
+open Hydra.Completion ResourceReservedSQLite
+open NamedRealizationConsumer NamedRealizationConsumer.Service WorkerDispatch
+
+variable {S L : Type} {ts : LTS S L} {states : ωSequence S} {labels : ωSequence L}
+variable {w : Watch S} {K : Type} [LinearOrder K]
+
+local notation "LedgerState" => GrantRecovery.State UInt64 UInt64 String
+local notation "Path" => Relation.ReflTransGen GrantRecovery.State.Step
+
+variable {scan : Scan K} {row : RecordedGrant}
+  {clients : Std.HashMap UInt64 ScopedTransport} {connect : Route → ScopedTransport}
+
+/-- The realization sweep uses its own request bounds and cursor. -/
+public def realizationHit (scan : Scan K) (row : RecordedGrant) (j : Nat) : Prop :=
+  HeldScan.Hit scan.Read scan.rows row j
+
+/-- Attribute a productive visit to the selected ordinary worker and
+its guard in the very history that supports the returned grant rows.
+The original receipt and decision survive every later extension. -/
+public theorem realization
+    (run : Maximal ts states labels)
+    (fair : w.Fair (realizationHit scan row) ts states labels)
+    (opened : scan.config.clients connect = .ok clients)
+    (history : Nat → LedgerState)
+    (initial : Path GrantRecovery.State.empty (history 0))
+    (order : ∀ j, Path (history j) (history (j+1)))
+    (stored : (history 0).records (row.call.key, row.call.operation) =
+      some ⟨row.call.request, .granted row.assignment⟩)
+    (faithful : ∀ i, ∀ g ∈ scan.rows i, (history i).records (g.call.key, g.call.operation) =
+      some ⟨g.call.request, .granted g.assignment⟩)
+    (window : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
+      ∃ start ≥ w.next (states 0), ∃ cut, scan.Wins row start cut ∧
+        Keeps w.eligible (realizationHit scan row) start (scan.delay row start cut))
+    (executed : Nat → Visit scan clients row → Prop)
+    (serve : ∀ i, Reached ts states labels (i+1) →
+      w.Visit (realizationHit scan row) (states i) (states (i+1)) →
+        ∃ v cut, executed i v ∧ v.AtCut (history (w.next (states i))) cut (history (w.next (states i)+1))) :
+    ∃ i, Reached ts states labels (i+1) ∧
+      w.Visit (realizationHit scan row) (states i) (states (i+1)) ∧
+      ∃ v cut, executed i v ∧ v.AtCut (history (w.next (states i))) cut (history (w.next (states i)+1)) ∧
+        v.Confirmed cut connect ∧
+        ∀ last, Path (history (w.next (states i)+1)) last →
+          last.authority row.call.key = .terminal row.assignment .succeeded ∧
+          last.grant row.call.key row.call.operation row.call.request =
+            (.recorded (.granted row.assignment), last) := by
+  obtain ⟨i, reached, visit⟩ := fair.visit run fun infinite pending => by
+    obtain ⟨start, later, cut, wins, keep⟩ := window infinite pending
+    obtain ⟨d, le, read, mem⟩ := wins.exact_row ⟨history, stored, order, faithful⟩; exact ⟨start, later, _, keep, d, le, read, mem⟩
+  have reachable (j : Nat) : Path GrantRecovery.State.empty (history j) := by
+    induction j with | zero => exact initial | succ j ih => exact ih.trans (order j)
+  obtain ⟨v, cut, scheduled, placed⟩ := serve i reached visit
+  exact ⟨i, reached, visit, v, cut, scheduled, placed, v.confirmed placed opened (reachable _)⟩
+
+end Hydra.Controller.HeldService
 
 namespace Hydra.Controller.NamedRealizationConsumer.Dispatch
 
