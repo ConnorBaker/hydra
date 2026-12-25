@@ -58,15 +58,17 @@ consumed or retired authority starts in the recovered phase. -/
   | .start _ .started => .active
   | .bind _ p | .start p _ | .observe p => p
 
-variable {Output Decision : Type}
-  {worker : Worker UInt64 UInt64 String Output Decision} {o : Origin} {e : Event}
+variable {OperationId Claimant Descriptor Output Decision : Type}
+  [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+  {worker : Worker OperationId Claimant Descriptor Output Decision}
+  {o : String × Handle OperationId Claimant Descriptor} {e : Event}
 
 /-- Actual local IO for the supplied cache and origin. Bind is positive
 and the cache never stores the pre-binding held phase. Start requires a
 cache hit. A cold worker can report unavailable even for an active claim.
 These facts do not require that the controller heard a response. -/
-@[expose] public def Event.Ran (worker : Worker UInt64 UInt64 String Output Decision)
-    (o : Origin) (e : Event) : Prop :=
+@[expose] public def Event.Ran (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (o : String × Handle OperationId Claimant Descriptor) (e : Event) : Prop :=
   worker.ledgerIdentity = some o.1 ∧ worker.Journaled ∧
   match e.action with
   | .bind inserted p => worker.bind o.2 e.input = .ok .bound e.output ∧
@@ -92,8 +94,8 @@ public theorem Event.step (ran : e.Ran worker o) (verified : Prop) :
 /-- Ordered handlers for one worker. Consecutive calls must sample the
 phase left by the previous handler. No continuity across workers follows
 from their sharing a lineage. -/
-@[expose] public def Continuous (worker : Worker UInt64 UInt64 String Output Decision)
-    (o : Origin) (initial : Phase) : List Event → Prop
+@[expose] public def Continuous (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (o : String × Handle OperationId Claimant Descriptor) (initial : Phase) : List Event → Prop
   | [] => True
   | event :: rest => event.Ran worker o ∧ event.action.before = initial ∧
       Continuous worker o event.action.after rest
@@ -103,7 +105,8 @@ those absent from the controller's reply stream. -/
 @[expose] public def log (events : List Event) : List (Command × Phase) :=
   events.map fun e => (e.action.command, e.action.after)
 
-private theorem realize {p : Phase} {events : List Event}
+private theorem realize {worker : Worker UInt64 UInt64 String Output Decision} {o : Origin}
+    {p : Phase} {events : List Event}
     (verified : Origin → Prop) (history : Continuous worker o p events) :
     ∃ finish, Exchange.network.MTr (Exchange.initial verified o o p ((log events).map Prod.fst))
         (Exchange.labels o p (log events)) finish ∧
@@ -119,7 +122,8 @@ private theorem realize {p : Phase} {events : List Event}
 /-- Exact synchronous explanation of all completed handlers at one cache.
 The logical labels include replies lost on the way to the client. The
 controller need not have learned the whole log. -/
-public theorem projection {p : Phase} {events : List Event}
+public theorem projection {worker : Worker UInt64 UInt64 String Output Decision} {o : Origin}
+    {p : Phase} {events : List Event}
     (verified : Origin → Prop) (history : Continuous worker o p events) :
     let entries := log events
     let commands := entries.map Prod.fst
@@ -149,7 +153,8 @@ public theorem Event.handoff {p : Phase} (ran : e.Ran worker o)
 
 /-- A lost successful Start still consumes the permission. No later
 prefix at this continuous cache can reach pending again. -/
-public theorem unanswered {p : Phase} {rest : List Event}
+public theorem unanswered {worker : Worker UInt64 UInt64 String Output Decision} {o : Origin}
+    {p : Phase} {rest : List Event}
     (history : Continuous worker o p (e :: rest))
     (unanswered : e.delivered = false)
     (fresh : e.action = .start p .started) :
@@ -173,8 +178,8 @@ claims between these positions. An acquired claim used for task submission
 must correspond to a fresh transition at that invocation's position. This
 is a storage and correlation premise, not a consequence of token equality. -/
 public structure Shared {ι : Type}
-    (workers : ι → Worker UInt64 UInt64 String Output Decision)
-    (o : Origin) (events : ι → Event) where
+    (workers : ι → Worker OperationId Claimant Descriptor Output Decision)
+    (o : String × Handle OperationId Claimant Descriptor) (events : ι → Event) where
   /-- Actual permission history at this origin. -/
   permission : Nat → Permission
   /-- Where the invocation exercised its permission, if it did so. -/
@@ -189,7 +194,7 @@ public structure Shared {ι : Type}
     (workers i).Handoff o.2 (events i).input u v (events i).output →
     permission (position i) = .unrecorded ∧ permission (position i + 1) = .claimed
 
-variable {ι : Type} {workers : ι → Worker UInt64 UInt64 String Output Decision}
+variable {ι : Type} {workers : ι → Worker OperationId Claimant Descriptor Output Decision}
     {events : ι → Event} {i j : ι}
 
 /-- No handler at a later position can start work once a shared claim was

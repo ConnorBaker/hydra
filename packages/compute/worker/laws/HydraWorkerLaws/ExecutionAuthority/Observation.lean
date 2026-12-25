@@ -15,13 +15,16 @@ open Hydra.WorkerExecution (Phase)
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WP Std.WP
 
-variable {Output Decision : Type} {worker : Worker UInt64 UInt64 String Output Decision}
-  {handle : DispatchHandle} {s t : World}
+variable {OperationId Claimant Descriptor Output Decision : Type}
+  [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+  {worker : Worker OperationId Claimant Descriptor Output Decision}
+  {handle : Handle OperationId Claimant Descriptor} {s t : World}
 
 section
 set_option experimental.vcgen true
 
-private theorem phase_eq (row : Entry UInt64 UInt64 String Output) (s : World) :
+omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
+private theorem phase_eq (row : Entry OperationId Claimant Descriptor Output) (s : World) :
     (row.observe s).val.phase = row.phase := by
   refine Triple.of_BaseIO (x := row.observe) (s := s) (a := (row.observe s).val) (t := (row.observe s).state) rfl ?_
   unfold Entry.observe; vcgen; all_goals rename_i _ heq _; rw [← heq]
@@ -39,20 +42,24 @@ private theorem local_read {value : Observation Output}
     simp only [found, AtomicT.map_lift_BaseIO_val] at h
     exact ⟨_, _, _, rfl, found, (phase_eq _ _).symm.trans (congrArg Observation.phase (Option.some.inj h))⟩
 
-private theorem member {rows : Array (Entry UInt64 UInt64 String Output)} {i row}
+private theorem member {rows : Array (Entry OperationId Claimant Descriptor Output)} {i row}
     (found : findExact rows handle = some (i, row)) : row ∈ rows ∧ row.handle = handle := by
   simp only [findExact, findEntry, Option.bind_eq_bind, Option.bind_eq_some_iff,
     Option.filter_eq_some_iff, Option.pure_def, Option.some.injEq, Prod.mk.injEq, decide_eq_true_eq] at found
   obtain ⟨⟨_, _, _, got, rfl, rfl⟩, rfl⟩ := found; exact ⟨Array.mem_of_getElem? got, rfl⟩
 
+omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 private theorem openDirectWorker_eq {lineage execution release execute attest launches}
-    (opened : openDirectWorker (Output := Output) (Decision := Decision)
+    (opened : openDirectWorker (OperationId := OperationId) (Claimant := Claimant) (Descriptor := Descriptor)
+      (Output := Output) (Decision := Decision)
       lineage execution release execute attest launches s = .ok worker t) :
     ∃ entries, worker = ⟨lineage, execution, release, execute, attest, launches, none, entries, none, none⟩ := by
   change id _; apply Triple.of_ok opened; unfold openDirectWorker; vcgen; subst_vars; exact ⟨_, rfl⟩
 
+omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 private theorem openManagedWorkerAt_eq {lineage execution release launches boundary}
-    (opened : openManagedWorkerAt (Output := Output) (Decision := Decision)
+    (opened : openManagedWorkerAt (OperationId := OperationId) (Claimant := Claimant) (Descriptor := Descriptor)
+      (Output := Output) (Decision := Decision)
       lineage execution release launches boundary s = .ok worker t) :
     ∃ j entries, launches.managed = some j ∧
       worker = ⟨lineage, execution, release, (fun h => boundary.execute (boundary.identity h) h),
@@ -108,8 +115,8 @@ end
 lock. Project the actual entry array read under that lock to handles and
 phases. This proposition describes an internal IO boundary, not a second
 read of the worker at reply time. -/
-public def CacheRead (worker : Worker UInt64 UInt64 String Output Decision)
-    (s : World) (rows : Array (DispatchHandle × Phase)) : Prop :=
+public def CacheRead (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (s : World) (rows : Array (Handle OperationId Claimant Descriptor × Phase)) : Prop :=
   ∃ u, worker.verify s = .ok () u ∧
     rows = (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock u).state).val.map
       fun row => (row.handle, row.phase)
@@ -128,9 +135,9 @@ public theorem observe_cache {value : Observation Output}
 /-- Source of a recovered result, including the exact winning dispatch
 and the two protected reads made before opening a private attachment.
 The authority supplies one retained history for these separate reads. -/
-public def RetiredRead (worker : Worker UInt64 UInt64 String Output Decision)
-    (winner : Hydra.Completion.Key → IO (Option (Hydra.Completion.GrantRecovery.Dispatch UInt64 UInt64 String)))
-    (handle : DispatchHandle) (value : Observation Output) (s t : World) : Prop :=
+public def RetiredRead (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (winner : Hydra.Completion.Key → IO (Option (Hydra.Completion.GrantRecovery.Dispatch OperationId Claimant Descriptor)))
+    (handle : Handle OperationId Claimant Descriptor) (value : Observation Output) (s t : World) : Prop :=
   ∃ journal boundary launches a b c d claim entries u,
     worker.managed = some (journal, boundary) ∧ worker.launches = some launches ∧
     worker.verify s = .ok () a ∧ winner handle.key a = .ok (some handle.dispatch) b ∧
@@ -138,12 +145,12 @@ public def RetiredRead (worker : Worker UInt64 UInt64 String Output Decision)
     journal.read handle.key handle.dispatch c = .ok (some claim) d ∧
     claim.identity = boundary.identity handle ∧ claim.quiescence.isSome ∧
     (Std.Mutex.new #[⟨handle, Phase.quiescent, none⟩] : IO _) d = .ok entries u ∧
-    ({ worker with entries } : Worker UInt64 UInt64 String Output Decision).observe handle u = .ok (some value) t
+    ({ worker with entries } : Worker OperationId Claimant Descriptor Output Decision).observe handle u = .ok (some value) t
 
 /-- An unavailable winner, launch record, or quiescence receipt cannot
 supply historical evidence. No release or current path check is implied. -/
 public theorem observeRetired_source
-    {winner : Hydra.Completion.Key → IO (Option (Hydra.Completion.GrantRecovery.Dispatch UInt64 UInt64 String))}
+    {winner : Hydra.Completion.Key → IO (Option (Hydra.Completion.GrantRecovery.Dispatch OperationId Claimant Descriptor))}
     {value : Observation Output} (h : worker.observeRetired winner handle s = .ok (some value) t) :
     worker.RetiredRead winner handle value s t ∧ ∃ output, value.reply = some (.ok output) := by
   change id _; apply Triple.of_OptionT_some h; set_option experimental.vcgen true in vcgen
@@ -157,6 +164,12 @@ public theorem observeRetired_source
   obtain ⟨heq, rfl⟩ := EIO.pure_ok hdone; obtain ⟨⟨⟩, identity⟩ := Option.filter_eq_some_iff.mp heq
   refine ⟨⟨_, _, _, _, _, _, _, _, _, _, hm, hl, ‹_›, ‹_›, ‹_›, hread, of_decide_eq_true identity, hq, ‹_›, ‹_›⟩, ?_⟩
   rcases hrep : value.reply with _ | (_ | out) <;> simp [hrep, Except.toBool] at hrep_ok ⊢
+
+-- Concrete `UInt64 UInt64 String` section: `UsesExecution`/`UsesExecutionAt` in
+-- `HydraWorker.ExecutionAuthority.Completion` (outside this shard's ownership) are concrete.
+section ConcreteExecution
+
+variable {worker : Worker UInt64 UInt64 String Output Decision} {handle : DispatchHandle}
 
 /-- Specialize a shared guard to one dispatch. -/
 private theorem UsesExecution.atHandle {authority : Execution UInt64 UInt64 String Decision}
@@ -231,4 +244,6 @@ public theorem UsesExecution.withTerminalJoinedFailure
     {plain : Worker UInt64 UInt64 String Output} {authority : Execution UInt64 UInt64 String}
     (uses : plain.UsesExecution authority) (claimant : UInt64) :
     (plain.withTerminalJoinedFailure claimant).UsesExecution authority := uses
+
+end ConcreteExecution
 end Hydra.Agent.ExecutionAuthority.Worker

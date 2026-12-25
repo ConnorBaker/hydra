@@ -442,34 +442,34 @@ namespace Hydra.GrantAuthorization.Recovery
 
 open Hydra.Completion Hydra.Completion.GrantRecovery ConcurrentGrants InvocationHistory Relation
 
-public abbrev Call := GrantProposal.Call UInt64 UInt64 String
-public abbrev Work := Dispatch UInt64 UInt64 String
+public abbrev Call (Op WorkerId Descriptor : Type) := GrantProposal.Call Op WorkerId Descriptor
+public abbrev Work (Op WorkerId Descriptor : Type) := Dispatch Op WorkerId Descriptor
 
 /-- Release concerns one generation and assignment. Superseded work can
 still hold a slot until the caller has evidence for settlement. -/
-public structure Pool where
+public structure Pool (Op WorkerId Descriptor : Type) where
   /-- The immutable comparisons and current decision authority. -/
-  ledger : State UInt64 UInt64 String
+  ledger : State Op WorkerId Descriptor
   /-- Every outstanding charge, including older generations. -/
   held : Finset (Key × Authorized.Assignment)
 
 /-- Calls sharing one protected history. -/
-public inductive Command where
+public inductive Command (Op WorkerId Descriptor : Type) where
   /-- Register a generation without taking a slot. -/
   | reserve (k : Key)
   /-- Attempt an assignment or recover a recorded comparison. -/
-  | grant (c : Call)
+  | grant (c : Call Op WorkerId Descriptor)
   /-- Observe the original comparison without submitting it. -/
-  | lookup (c : Call)
+  | lookup (c : Call Op WorkerId Descriptor)
   /-- Read currently dispatchable work. -/
   | dispatch (k : Key)
   /-- Release one allocation, without revoking its grant record. -/
   | release (k : Key) (a : Authorized.Assignment)
   /-- Guard an outcome by assignment and authenticated worker. -/
-  | resolve (k : Key) (who : UInt64) (a : Authorized.Assignment) (d : Outcome)
+  | resolve (k : Key) (who : WorkerId) (a : Authorized.Assignment) (d : Outcome)
 
 /-- Definitive replies. Transport loss is represented by an unanswered invocation. -/
-public inductive Answer where
+public inductive Answer (Op WorkerId Descriptor : Type) where
   /-- Registration returned. -/
   | reserved
   /-- A reservation refusal or response from the grant comparison. -/
@@ -477,21 +477,42 @@ public inductive Answer where
   /-- The observed receipt, mismatch or absence of a record. -/
   | lookup (r : Option Result)
   /-- The held current assignment, when available. -/
-  | dispatch (work : Option Work)
+  | dispatch (work : Option (Work Op WorkerId Descriptor))
   /-- Whether this call released a live allocation. -/
   | released (removed : Bool)
   /-- The decision authority’s response to the proposed outcome. -/
   | resolved (r : Authorized.ResolveResult)
 
+section PoolOps
+
+variable {Op WorkerId Descriptor : Type}
+
 /-- A new pool with no registered work or held slots. -/
-public def empty : Pool := ⟨.empty, ∅⟩
+public def empty : Pool Op WorkerId Descriptor := ⟨.empty, ∅⟩
+
+/-- Join the pending generation to its winning operation. Read the
+assignment from that recorded row and check its hold at the same cut.
+For a store without capacity filtering take the constantly true test. -/
+public def available (ledger : State Op WorkerId Descriptor)
+    (held : Key → Authorized.Assignment → Bool) (k : Key) : Option (Dispatch Op WorkerId Descriptor) :=
+  match ledger.authority.read k, ledger.currentRecord k with
+  | .pending, some (op, ⟨req, .granted a⟩) => if held k a then some ⟨op, req.claimant, a, req.descriptor⟩ else none
+  | _, _ => none
+
+/-- In a unit-slot pool the same recovery supplies the held set. -/
+public def dispatch (s : Pool Op WorkerId Descriptor) (k : Key) : Option (Work Op WorkerId Descriptor) :=
+  available s.ledger (fun key stamp => decide ((key, stamp) ∈ s.held)) k
+
+variable [DecidableEq Op] [DecidableEq WorkerId] [DecidableEq Descriptor]
 
 /-- Check the exact proposal against the stored comparison. -/
-public def lookup (s : Pool) (c : Call) := s.ledger.lookupGrantReceipt c.key c.operation c.request
+public def lookup (s : Pool Op WorkerId Descriptor) (c : Call Op WorkerId Descriptor) :=
+  s.ledger.lookupGrantReceipt c.key c.operation c.request
 
 /-- Recover first, including when full. Only an unrecorded operation
 competes for a new slot. A refused comparison takes none. -/
-public def submit (slots : Nat) (s : Pool) (c : Call) : ReservedGrant.Result × Pool :=
+public def submit (slots : Nat) (s : Pool Op WorkerId Descriptor) (c : Call Op WorkerId Descriptor) :
+    ReservedGrant.Result × Pool Op WorkerId Descriptor :=
   match lookup s c with
   | some r => (.grant r, s)
   | none =>
@@ -500,21 +521,9 @@ public def submit (slots : Nat) (s : Pool) (c : Call) : ReservedGrant.Result × 
       (.grant g.1, ⟨g.2, match g.1 with | .recorded (.granted a) => insert (c.key, a) s.held | _ => s.held⟩)
     else (.reservationRefused, s)
 
-/-- Join the pending generation to its winning operation. Read the
-assignment from that recorded row and check its hold at the same cut.
-For a store without capacity filtering take the constantly true test. -/
-public def available {Op Worker Descriptor : Type*} (ledger : State Op Worker Descriptor)
-    (held : Key → Authorized.Assignment → Bool) (k : Key) : Option (Dispatch Op Worker Descriptor) :=
-  match ledger.authority.read k, ledger.currentRecord k with
-  | .pending, some (op, ⟨req, .granted a⟩) => if held k a then some ⟨op, req.claimant, a, req.descriptor⟩ else none
-  | _, _ => none
-
-/-- In a unit-slot pool the same recovery supplies the held set. -/
-public def dispatch (s : Pool) (k : Key) : Option Work :=
-  available s.ledger (fun key stamp => decide ((key, stamp) ∈ s.held)) k
-
 /-- Atomic effects of the pool interface. -/
-public def step (slots : Nat) (s : Pool) : Command → Answer × Pool
+public def step (slots : Nat) (s : Pool Op WorkerId Descriptor) :
+    Command Op WorkerId Descriptor → Answer Op WorkerId Descriptor × Pool Op WorkerId Descriptor
   | .reserve k => (.reserved, {s with ledger := s.ledger.reserve k})
   | .grant c => (submit slots s c).map .grant id
   | .lookup c => (.lookup (lookup s c), s)
@@ -523,33 +532,33 @@ public def step (slots : Nat) (s : Pool) : Command → Answer × Pool
   | .resolve k who a d => (s.ledger.resolve k who a d).map .resolved fun t => {s with ledger := t}
 
 /-- Recover the state from the ordered commands of this pool. -/
-public def run (slots : Nat) (log : List Command) : Pool := log.foldl (fun s c => (step slots s c).2) empty
+public def run (slots : Nat) (log : List (Command Op WorkerId Descriptor)) : Pool Op WorkerId Descriptor :=
+  log.foldl (fun s c => (step slots s c).2) empty
 
-variable {slots : Nat} {s : Pool} {c : Call} {r : Receipt}
+variable {slots : Nat} {s : Pool Op WorkerId Descriptor} {c : Call Op WorkerId Descriptor} {r : Receipt}
 
-private theorem advance (s : Pool) (cmd : Command) : ReflTransGen State.Step s.ledger (step slots s cmd).2.ledger := by
+private theorem advance (s : Pool Op WorkerId Descriptor) (cmd : Command Op WorkerId Descriptor) :
+    ReflTransGen State.Step s.ledger (step slots s cmd).2.ledger := by
   cases cmd with
   | reserve => exact .single (.reserve ..)
   | resolve => exact .single (.resolve ..)
   | grant c => simp only [step, submit, Prod.map, id_eq]; split <;> first | exact .refl | (split <;> first | exact .single (.grant ..) | exact .refl)
   | _ => exact .refl
 
-private theorem extends_log (pre post : List Command) : ReflTransGen State.Step (run slots pre).ledger (run slots (pre ++ post)).ledger := by
+private theorem extends_log (pre post : List (Command Op WorkerId Descriptor)) :
+    ReflTransGen State.Step (run slots pre).ledger (run slots (pre ++ post)).ledger := by
   induction post using List.reverseRecOn with
   | nil => rw [List.append_nil]
   | append_singleton xs cmd ih => simpa only [run, List.foldl_append, List.foldl_cons, List.foldl_nil] using ih.trans (advance (slots := slots) (run slots (pre ++ xs)) cmd)
 
-private theorem reached (slots : Nat) (log : List Command) : ReflTransGen State.Step .empty (run slots log).ledger :=
+private theorem reached (slots : Nat) (log : List (Command Op WorkerId Descriptor)) :
+    ReflTransGen State.Step .empty (run slots log).ledger :=
   extends_log (slots := slots) [] log
-
-section Generic
-
-variable {Op Worker Descriptor : Type*} [DecidableEq Op] [DecidableEq Worker] [DecidableEq Descriptor]
 
 /-- Recover the descriptor of the current assignment, and only while
 that exact assignment passes the hold test. -/
-private theorem available_iff {ledger : State Op Worker Descriptor} (path : ReflTransGen State.Step .empty ledger)
-    (held : Key → Authorized.Assignment → Bool) (k : Key) (w : Dispatch Op Worker Descriptor) :
+private theorem available_iff {ledger : State Op WorkerId Descriptor} (path : ReflTransGen State.Step .empty ledger)
+    (held : Key → Authorized.Assignment → Bool) (k : Key) (w : Dispatch Op WorkerId Descriptor) :
     available ledger held k = some w ↔ ledger.pendingDispatch k = some w ∧ held k w.assignment = true := by
   cases authority : ledger.authority k with
   | unknown | terminal => simp [available, Authorized.State.read, Authorized.State.history, History.read, authority, Authorized.Entry.observe, State.pendingDispatch]
@@ -571,7 +580,7 @@ private theorem available_iff {ledger : State Op Worker Descriptor} (path : Refl
 
 /-- Once replaced, a dispatch cannot pass a fresh current-authority check
 at any later cut, even if the old worker is still draining and charged. -/
-public theorem replaced {before after : State Op Worker Descriptor} {k : Key} {old : Dispatch Op Worker Descriptor}
+public theorem replaced {before after : State Op WorkerId Descriptor} {k : Key} {old : Dispatch Op WorkerId Descriptor}
     {newer : Authorized.Assignment} (initial : ReflTransGen State.Step .empty before)
     (observed : (before.authority k).assignment = some newer) (advanced : old.assignment < newer)
     (path : ReflTransGen State.Step before after) (held : Key → Authorized.Assignment → Bool) : available after held k ≠ some old := by
@@ -582,18 +591,16 @@ public theorem replaced {before after : State Op Worker Descriptor} {k : Key} {o
   change (before.authority k).assignment.elim 0 Nat.succ ≤ old.assignment + 1 at bound
   rw [observed] at bound; exact Nat.not_le_of_gt advanced (Nat.le_of_succ_le_succ bound)
 
-end Generic
-
 /-- Exactly the latest pending assignment while its own hold is live.
 The authority status and winning record can only be joined this way
 because every transition preserves their common assignment. -/
-public theorem dispatch_iff {log : List Command} {k : Key} {w : Work} :
+public theorem dispatch_iff {log : List (Command Op WorkerId Descriptor)} {k : Key} {w : Work Op WorkerId Descriptor} :
     let s := run slots log; dispatch s k = some w ↔ s.ledger.pendingDispatch k = some w ∧ (k, w.assignment) ∈ s.held := by
   simpa [dispatch] using available_iff (reached slots log) (fun key stamp => decide ((key, stamp) ∈ (run slots log).held)) k w
 
 /-- A pending stamp suffices to reconstruct its full grant. The unit
 pool derives eligibility from all grants and releases through the cut. -/
-public theorem current_iff (slots : Nat) (log : List Command) (k : Key) :
+public theorem current_iff (slots : Nat) (log : List (Command Op WorkerId Descriptor)) (k : Key) :
     let s := run slots log; (dispatch s k).isSome ↔ ∃ a, s.ledger.authority k = .pending (some a) ∧ (k, a) ∈ s.held := by
   dsimp only; rw [Option.isSome_iff_exists]; constructor
   · rintro ⟨w, found⟩; obtain ⟨pending, held⟩ := dispatch_iff.mp found; exact ⟨_, State.pending_dispatch_authority _ _ pending, held⟩
@@ -610,16 +617,20 @@ public theorem replay_iff : submit slots s c = (.grant (.recorded r), s) ↔ loo
     · refine ⟨fun eq => ?_, by simp [absent]⟩
       have fresh := (State.lookupGrantReceipt_eq_none_iff ..).mp absent
       have stored := s.ledger.fresh_grant_record c.key c.operation c.request fresh
-      have eqL : (s.ledger.grant c.key c.operation c.request).2 = s.ledger := congrArg (fun p : ReservedGrant.Result × Pool => p.2.ledger) eq
+      have eqL : (s.ledger.grant c.key c.operation c.request).2 = s.ledger :=
+        congrArg (fun p : ReservedGrant.Result × Pool Op WorkerId Descriptor => p.2.ledger) eq
       rw [eqL, fresh] at stored; contradiction
     · simp [absent]
 
-public abbrev Visit := Invocation Command Answer
+public abbrev Visit (Op WorkerId Descriptor : Type) :=
+  Invocation (Command Op WorkerId Descriptor) (Answer Op WorkerId Descriptor)
 
-private theorem at_visit {pre post : List Visit} {i : Visit} (ok : Agrees (step slots) s (pre ++ i :: post)) :
+private theorem at_visit {pre post : List (Visit Op WorkerId Descriptor)} {i : Visit Op WorkerId Descriptor}
+    (ok : Agrees (step slots) s (pre ++ i :: post)) :
     ∀ reply ∈ i.reply, (step slots ((pre.map Invocation.call).foldl (fun t cmd => (step slots t cmd).2) s) i.call).1 = reply.2 := by
   induction pre generalizing s with | nil => exact ok.1 | cons _ _ ih => exact ih ok.2
 
+omit [DecidableEq Op] in
 private theorem exact_record (seen : lookup s c = some (.recorded r)) : s.ledger.records (c.key, c.operation) = some ⟨c.request, r⟩ := by
   unfold lookup State.lookupGrantReceipt Record.classify at seen
   obtain ⟨⟨request, result⟩, stored, h⟩ := Option.map_eq_some_iff.mp seen
@@ -629,13 +640,14 @@ private theorem exact_record (seen : lookup s c = some (.recorded r)) : s.ledger
     · cases h; simp_all
     · contradiction
 
-local notation "Writer" => AuthorityHandoff.State Command
+local notation "Writer" => AuthorityHandoff.State (Command Op WorkerId Descriptor)
 
-private theorem preserved {pre : List Command} (seen : lookup (run slots pre) c = some (.recorded r)) (post : List Command) :
+private theorem preserved {pre : List (Command Op WorkerId Descriptor)} (seen : lookup (run slots pre) c = some (.recorded r))
+    (post : List (Command Op WorkerId Descriptor)) :
     lookup (run slots (pre ++ post)) c = some (.recorded r) :=
   State.lookupGrantReceipt_survives_steps (extends_log pre post) _ _ _ seen
 
-private theorem preserved_at_handoff {before after : Writer} {epoch : Nat} {snapshot : List Command}
+private theorem preserved_at_handoff {before after : Writer} {epoch : Nat} {snapshot : List (Command Op WorkerId Descriptor)}
     (seen : lookup (run slots before.authority.protectedLog) c = some (.recorded r))
     (path : ReflTransGen AuthorityHandoff.State.Step before after) (auth : after.CanAuthorize epoch snapshot) :
     lookup (run slots snapshot) c = some (.recorded r) := by
@@ -645,7 +657,8 @@ private theorem preserved_at_handoff {before after : Writer} {epoch : Nat} {snap
 order. At its own position, a replay preserves the entire pool, while a
 dispatch read observes the current assignment and hold in that snapshot.
 The prefix and suffix may contain unanswered effects. -/
-public theorem served {before after : Writer} {epoch : Nat} {snapshot : List Command} {calls later : List Visit}
+public theorem served {before after : Writer} {epoch : Nat} {snapshot : List (Command Op WorkerId Descriptor)}
+    {calls later : List (Visit Op WorkerId Descriptor)}
     (initial : Explains (step slots) empty calls before.authority.protectedLog)
     (path : ReflTransGen AuthorityHandoff.State.Step before after) (auth : after.CanAuthorize epoch snapshot)
     (suffix : Explains (step slots) (run slots before.authority.protectedLog) later (snapshot.drop before.authority.protectedLog.length))
@@ -674,7 +687,7 @@ public theorem served {before after : Writer} {epoch : Nat} {snapshot : List Com
 
 /-- A different current assignment prevents dispatch of the old work,
 even if its original slot remains charged. -/
-public theorem superseded {log : List Command} {k : Key} {w : Work}
+public theorem superseded {log : List (Command Op WorkerId Descriptor)} {k : Key} {w : Work Op WorkerId Descriptor}
     (replaced : (run slots log).ledger.authority k ≠ .pending (some w.assignment)) : dispatch (run slots log) k ≠ some w :=
   fun sent => replaced (State.pending_dispatch_authority _ _ (dispatch_iff.mp sent).1)
 
@@ -703,10 +716,10 @@ public theorem fresh (missing : lookup s c = none) :
 At a protected serving snapshot it settles with the original comparison.
 Reusing the operation under another authenticated claimant or changing
 the request cannot recover that receipt, even in a full pool. -/
-public theorem caller {before after : Writer} {epoch : Nat} {snapshot : List Command}
+public theorem caller {before after : Writer} {epoch : Nat} {snapshot : List (Command Op WorkerId Descriptor)}
     (seen : lookup (run slots before.authority.protectedLog) c = some (.recorded r))
     (path : ReflTransGen AuthorityHandoff.State.Step before after) (auth : after.CanAuthorize epoch snapshot)
-    (events : List (GrantProposal.Event UInt64 UInt64 String))
+    (events : List (GrantProposal.Event Op WorkerId Descriptor))
     (unknown : (events.foldl GrantProposal.State.advance (.pending c)).receipt = none) :
     let s := run slots snapshot; let localState := events.foldl GrantProposal.State.advance (.pending c)
     localState.retry = some c ∧ submit slots s c = (.grant (.recorded r), s) ∧
@@ -723,11 +736,15 @@ public theorem caller {before after : Writer} {epoch : Nat} {snapshot : List Com
   · have saved := exact_record kept; by_cases same : request.claimant = c.request.claimant <;>
       simp [submit, lookup, State.lookupGrantReceipt, saved, Record.classify, same, different]
 
+end PoolOps
+
 /-- The very same unanswered call can belong to either history. A later
 submission returns assignment zero in both. Only one allocates a new slot. -/
 public theorem unanswered :
-    let c : Call := ⟨⟨7, 1⟩, 10, ⟨21, none, "a"⟩⟩; let register : Visit := ⟨0, .reserve c.key, some (1, .reserved)⟩
-    let request : Visit := ⟨2, .grant c, none⟩; let start : List Command := [.reserve c.key]
+    let c : Call UInt64 UInt64 String := ⟨⟨7, 1⟩, 10, ⟨21, none, "a"⟩⟩;
+    let register : Visit UInt64 UInt64 String := ⟨0, .reserve c.key, some (1, .reserved)⟩
+    let request : Visit UInt64 UInt64 String := ⟨2, .grant c, none⟩;
+    let start : List (Command UInt64 UInt64 String) := [.reserve c.key]
     let recorded := start ++ [.grant c]; let a := run 1 start; let b := run 1 recorded
     Explains (step 1) empty [register, request] start ∧ Explains (step 1) empty [register, request] recorded ∧
       lookup a c = none ∧ lookup b c = some (.recorded (.granted 0)) ∧ (submit 1 a c).1 = (submit 1 b c).1 ∧
@@ -739,9 +756,11 @@ public theorem unanswered :
 
 section ReservedGrantBridge
 
+variable {Op WorkerId Descriptor : Type}
+
 /-- Unit-slot reservation state backing a `Pool` via `ReservedGrant.State`. -/
-public abbrev UnitReservedState :=
-  ReservedGrant.State (Key × Authorized.Assignment) Nat UInt64 UInt64 Unit String
+public abbrev UnitReservedState (Op WorkerId Descriptor : Type) :=
+  ReservedGrant.State (Key × Authorized.Assignment) Nat Op WorkerId Unit Descriptor
 
 /-- Constant slot limit for a unit-slot pool. -/
 @[expose] public def unitLimit (slots : Nat) (_ : Unit) : Nat := slots
@@ -750,20 +769,22 @@ public abbrev UnitReservedState :=
 @[expose] public def unitCharge (_ : Nat) (_ : Key × Authorized.Assignment) (_ : Unit) : Nat := 1
 
 /-- Unconditional unit-slot authorization/eligibility predicate. -/
-@[expose] public def unitAllowed
+@[expose] public def unitAllowed {WorkerId : Type*}
     (_ : Reservation.State (Key × Authorized.Assignment) Nat)
-    (_ : Reservation.Proposal (Key × Authorized.Assignment) (Key × UInt64 × Unit)) : Prop := True
+    (_ : Reservation.Proposal (Key × Authorized.Assignment) (Key × WorkerId × Unit)) : Prop := True
 
-public instance : DecidableRel unitAllowed := fun _ _ => isTrue trivial
+public instance {WorkerId : Type*} : DecidableRel (@unitAllowed WorkerId) := fun _ _ => isTrue trivial
 
 /-- Lift a pool grant request into a unit-slot `ReservedGrant.Placement` whose
 allocation identity is the next assignment stamp implied by `req.expected`. -/
-@[expose] public def liftRequest (key : Key) (req : GrantRecovery.Request UInt64 String) :
-    GrantRecovery.Request UInt64 (ReservedGrant.Placement (Key × Authorized.Assignment) Unit String) :=
+@[expose] public def liftRequest {WorkerId Descriptor : Type*} (key : Key)
+    (req : GrantRecovery.Request WorkerId Descriptor) :
+    GrantRecovery.Request WorkerId (ReservedGrant.Placement (Key × Authorized.Assignment) Unit Descriptor) :=
   ⟨req.claimant, req.expected, ⟨(), [(key, req.expected.elim 0 Nat.succ)], req.descriptor⟩⟩
 
-/-- Embed a `Pool` into `ReservedGrant.State` at quota `slots`. -/
-@[expose] public def Pool.toReservedGrant (slots : Nat) (s : Pool) : UnitReservedState where
+/-- Direct projection of a `Pool` into `UnitReservedState` at quota `slots`. -/
+@[expose] public def Pool.toUnitReservedState (slots : Nat) (s : Pool Op WorkerId Descriptor) :
+    UnitReservedState Op WorkerId Descriptor where
   reservation := ⟨s.held, slots⟩
   completion :=
     { authority := s.ledger.authority
@@ -771,8 +792,12 @@ allocation identity is the next assignment stamp implied by `req.expected`. -/
         (s.ledger.records key).map fun rec => ⟨liftRequest key.1 rec.request, rec.receipt⟩
       latest := s.ledger.latest }
 
+/-- Embed a `Pool` into `ReservedGrant.State` at quota `slots`. -/
+public abbrev Pool.toReservedGrant := @Pool.toUnitReservedState
+
 /-- `Pool.held` respects the configured slot quota across every reachable command log. -/
-public theorem held_card_le_slots (slots : Nat) (log : List Command) :
+public theorem held_card_le_slots [DecidableEq Op] [DecidableEq WorkerId] [DecidableEq Descriptor]
+    (slots : Nat) (log : List (Command Op WorkerId Descriptor)) :
     (run slots log).held.card ≤ slots := by
   induction log using List.reverseRecOn with
   | nil => simp [run, empty]
@@ -795,12 +820,13 @@ public theorem held_card_le_slots (slots : Nat) (log : List Command) :
             · exact ih)
 
 /-- Capacity check on `Pool.toReservedGrant` agrees with `held.card ≤ slots`. -/
-public theorem toReservedGrant_withinCapacity_iff (slots : Nat) (s : Pool) :
+public theorem toReservedGrant_withinCapacity_iff (slots : Nat) (s : Pool Op WorkerId Descriptor) :
     Capacity.withinCapacity (unitLimit slots) (unitCharge slots) s.held ↔ s.held.card ≤ slots := by
   simp [Capacity.withinCapacity, Capacity.load, unitLimit, unitCharge]
 
 /-- Any `ReservedGrant.State.reserveGrant` step preserves `Pool.toReservedGrant` capacity. -/
-public theorem reserveGrant_step_preserves_capacity (slots : Nat) (s : Pool) (c : Call)
+public theorem reserveGrant_step_preserves_capacity [DecidableEq Op] [DecidableEq WorkerId] [DecidableEq Descriptor]
+    (slots : Nat) (s : Pool Op WorkerId Descriptor) (c : Call Op WorkerId Descriptor)
     (within : s.held.card ≤ slots) :
     ((s.toReservedGrant slots).reserveGrant unitLimit unitCharge unitAllowed unitAllowed
       c.key c.operation (liftRequest c.key c.request)).2.reservation.held.card ≤ slots := by
@@ -819,7 +845,7 @@ public theorem reserveGrant_step_preserves_capacity (slots : Nat) (s : Pool) (c 
       · next hacc =>
         have hres := Reservation.State.reserve_state_of_success unitLimit unitCharge unitAllowed
           unitAllowed (s.toReservedGrant slots).reservation _ hacc
-        dsimp only [Pool.toReservedGrant] at hres
+        dsimp only [Pool.toReservedGrant, Pool.toUnitReservedState] at hres
         split <;> first | exact congrArg Reservation.State.context hres | rfl
       · rfl
   dsimp only at h

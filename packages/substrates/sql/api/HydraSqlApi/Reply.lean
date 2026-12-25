@@ -38,14 +38,13 @@ namespace Hydra.Sql
   IO.ofExcept (parseOptionalNat message digits)
 
 /-- Decode lowercase hexadecimal bytes or return `message`. -/
-@[expose] public def decodeHex (message encoded : String) : Except String ByteArray :=
-  decodeBlobPure message encoded
+public abbrev decodeHex := decodeBlobPure
 
 /-- Decode canonical lowercase hexadecimal bytes with an optional exact byte
 length check, or return `message`. -/
 @[expose] public def decodeHexExact (message encoded : String) (size? : Option Nat := none) :
     Except String ByteArray :=
-  match decodeBlobExact encoded size? with
+  match Hex.decodeExact encoded size? with
   | some bytes => .ok bytes
   | none => .error message
 
@@ -57,13 +56,12 @@ length check, or return `message`. -/
 
 /-- Decode a lowercase hexadecimal blob into UTF-8 text or return `message`. -/
 @[expose] public def decodeHexUtf8 (message encoded : String) : Except String String :=
-  match decodeBlobUtf8 encoded with
+  match Hex.decodeUtf8 encoded with
   | some text => .ok text
   | none => .error message
 
 /-- Decode a lowercase hexadecimal blob into UTF-8 text or return `message`. -/
-@[expose] public def decodeTextBlob (message encoded : String) : Except String String :=
-  decodeHexUtf8 message encoded
+public abbrev decodeTextBlob := decodeHexUtf8
 
 /-- Decode a lowercase hexadecimal blob into UTF-8 text or raise `message`. -/
 @[expose] public def decodeTextBlobIO (message encoded : String) : IO String :=
