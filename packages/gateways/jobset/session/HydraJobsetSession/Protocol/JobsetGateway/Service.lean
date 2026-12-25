@@ -44,4 +44,24 @@ public theorem exchange_inv {observes : Observes} {request : Command} {old : Val
         · intro role
           rw [hnext2]
 
+/-- Inversion for a terminated `AuthorityCall.Dep` jobset gateway exchange,
+delegating directly to `AuthorityCall.Dep.service_completed_trace`. -/
+public theorem dep_exchange_inv {observes : Observes} {request : Command}
+    {old : AuthorityCall.Dep.Value Command Result}
+    {events : List (Cslib.StatefulProcesses.Cfg.TrLabel.{0} AuthorityCall.Role Empty)}
+    {final : AuthorityCall.Dep.Configuration Command Result}
+    (trace : (AuthorityCall.Dep.serviceLts (Request := Command) (Reply := Result)).MTr
+      (AuthorityCall.Dep.initial observes request old) events final)
+    (done : ∀ role, final.net role = .nil) :
+    ∃ answer : Result request,
+      events = [.com .client .service (.request request : AuthorityCall.Dep.Value Command Result),
+        .com .service .client (.response request answer : AuthorityCall.Dep.Value Command Result)] ∧
+      final.store .client () = .response request answer ∧
+      final.store .service () = .request request ∧
+      observes request answer ∧
+      (caller request).MTr .ready [.request, .response answer] answer.phase := by
+  obtain ⟨answer, hev, hclient, hserv, hobs⟩ :=
+    AuthorityCall.Dep.service_completed_trace trace done
+  exact ⟨answer, hev, hclient, hserv, hobs, response_trace answer⟩
+
 end Hydra.Protocol.JobsetGateway

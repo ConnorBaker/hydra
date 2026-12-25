@@ -3,8 +3,12 @@ module
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraJobsetApi.Protocol.JobsetGateway.Core
+public import HydraSessions.AuthorityCall
 public import HydraSessions.RequestReplyChoreo
 import all HydraJobsetApi.Protocol.JobsetGateway.Core
+import all HydraSessions.AuthorityCall
+import Cslib.Foundations.Semantics.LTS.MapHom
+import Cslib.Foundations.Semantics.LTS.Simulation
 
 /-! One logical caller request to an already selected jobset authority.
 Replies depend on the operation and its key. A transport cut and a returned
@@ -292,5 +296,70 @@ public theorem cut_excludes_checked_reply (capabilities : DetailCapabilities) (r
     (caller request).MTr .ready [.request, .cut] .cut ∧
       ¬ (caller request).MTr .cut [.response (checkReply capabilities request raw)] after := by
   exact ⟨cut_trace request, fun trace => by cases (cut_ends trace).1⟩
+
+/-- Generic `AuthorityCall.Dep.caller` instantiation for a jobset gateway command. -/
+public abbrev authorityCaller (command : Command) (observed : Result command → Prop) :=
+  AuthorityCall.Dep.caller (Request := Command) (Reply := Result) command observed
+
+/-- Generic `AuthorityCall.Dep.exchange` instantiation for jobset gateway commands. -/
+public abbrev authorityExchange (observes : Observes) :=
+  AuthorityCall.Dep.exchange (Request := Command) (Reply := Result) observes
+
+/-- Map a gateway `Phase` to its `AuthorityCall.Dep.Phase`. -/
+@[expose] public def callPhase : Phase command →
+    AuthorityCall.Dep.Phase (Request := Command) (Reply := Result) command
+  | .ready => .ready
+  | .awaiting => .awaiting
+  | .answered reply => .answered (.observed reply)
+  | .unavailable => .answered .unavailable
+  | .cut => .uncertain
+
+/-- Map a gateway `Event` to its `AuthorityCall.Dep.Event`. -/
+@[expose] public def callEvent (command : Command) :
+    Event command → AuthorityCall.Dep.Event Command Result
+  | .request => .call command
+  | .response result => .response command result
+  | .cut => .cut command
+
+/-- Map a gateway `Value` to its `AuthorityCall.Dep.Value`. -/
+@[expose] public def toDepValue : Value → AuthorityCall.Dep.Value Command Result
+  | .command cmd => .request cmd
+  | .result cmd ans => .response cmd ans
+
+/-- Map an `AuthorityCall.Dep.Value` back to a gateway `Value`. -/
+@[expose] public def ofDepValue : AuthorityCall.Dep.Value Command Result → Value
+  | .request cmd => .command cmd
+  | .response cmd ans => .result cmd ans
+
+/-- Every finite `JobsetGateway.caller` trace simulates `AuthorityCall.Dep.caller`. -/
+public theorem project_to_authorityCall {before after : Phase command}
+    {events : List (Event command)}
+    (trace : (caller command).MTr before events after) :
+    (authorityCaller command (fun _ => True)).MTr
+      (callPhase before) (events.map (callEvent command)) (callPhase after) := by
+  induction trace with
+  | refl => exact .refl
+  | stepL first _ ih =>
+    obtain ⟨msg, rfl⟩ := first
+    cases msg with
+    | request => exact .stepL ⟨.request, rfl⟩ ih
+    | reply answer =>
+      exact .stepL ⟨.response (.observed answer) trivial, rfl⟩ (by simpa [callPhase] using ih)
+    | unavailable =>
+      exact .stepL ⟨.response .unavailable trivial, rfl⟩ (by simpa [callPhase] using ih)
+    | transportCut => exact .stepL ⟨.transportCut, rfl⟩ ih
+
+/-- Complete synchronous exchange lifted directly from `AuthorityCall.Dep.service_trace`. -/
+public theorem dep_exchange_trace (observes : Observes) (request : Command)
+    (old : AuthorityCall.Dep.Value Command Result)
+    (answer : Result request) (observed : observes request answer) :
+    ∃ final : AuthorityCall.Dep.Configuration Command Result,
+      (AuthorityCall.Dep.serviceLts (Request := Command) (Reply := Result)).MTr
+        (AuthorityCall.Dep.initial observes request old)
+        [.com .client .service (.request request : AuthorityCall.Dep.Value Command Result),
+         .com .service .client (.response request answer : AuthorityCall.Dep.Value Command Result)]
+        final ∧
+      final.store .client () = .response request answer ∧ ∀ role, final.net role = .nil :=
+  AuthorityCall.Dep.service_trace observed old
 
 end Hydra.Protocol.JobsetGateway

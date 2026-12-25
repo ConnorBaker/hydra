@@ -38,49 +38,80 @@ def readUInt32 (source : Bytes.Slice) (start : Nat) (label : String := "protobuf
     throw s!"{label} field exceeds uint32"
   return (value.toNat, next)
 
+def skipField (source : Bytes.Slice) (wireNat : Nat) (start : Nat)
+    (label : String) : Except String Nat := do
+  match wireNat with
+  | 0 =>
+    let (_, next) ← Proto.Wire.decodeVarint source start
+    return next
+  | 1 =>
+    let finish := start + 8
+    unless finish ≤ source.size do throw s!"truncated {label} field"
+    return finish
+  | 2 =>
+    let (len, next) ← readUInt32 source start label
+    let finish := next + len
+    unless finish ≤ source.size do throw s!"truncated {label} field"
+    return finish
+  | 5 =>
+    let finish := start + 4
+    unless finish ≤ source.size do throw s!"truncated {label} field"
+    return finish
+  | _ => throw s!"unsupported {label} wire type"
+
 /-- Decode a singular-field protobuf message strictly within `maxBytes`.
-Rejects trailing unconsumed bytes, field zero, unknown fields, wrong wire types,
-repeated singular fields, oversized varints/lengths, invalid UTF-8 in `text`
-fields, empty `nonEmptyMessage` payloads, and missing `required` fields. -/
+Rejects trailing unconsumed bytes, field zero, unknown fields (unless
+`allowUnknown := true`, in which case unknown fields are wire-validated and
+skipped), wrong wire types, repeated singular fields, oversized
+varints/lengths, invalid UTF-8 in `text` fields, empty `nonEmptyMessage`
+payloads, and missing `required` fields. -/
 def decodeStrict (bytes : ByteArray) (fieldsSpec : Array FieldKind)
     (required : Nat → Bool) (maxBytes : Option Nat := none)
-    (label : String := "protobuf") : Except String (Array Field) := do
+    (label : String := "protobuf") (allowUnknown : Bool := false) :
+    Except String (Array Field) := do
   if let some limit := maxBytes then
     unless bytes.size ≤ limit do throw s!"{label} message exceeds its size limit"
   let source := Bytes.Slice.ofByteArray bytes
   let mut seen := Array.replicate fieldsSpec.size false
   let mut out : Array Field := #[]
   let mut pos := 0
-  for _ in [:fieldsSpec.size] do
+  let maxSteps := if allowUnknown then bytes.size else fieldsSpec.size
+  for _ in [:maxSteps] do
     if pos == bytes.size then break
     let (key, start) ← readUInt32 source pos label
     if key / 8 == 0 then throw s!"invalid {label} field number"
     let index := key / 8 - 1
-    let some expected := fieldsSpec[index]? | throw s!"unknown {label} field"
-    let wire := expected.wireType
-    unless key % 8 == wire.toNat && !(seen.getD index false) do
-      throw s!"wrong wire type or repeated {label} field"
-    let (value, next) ← readUInt32 source start label
-    pos := next
-    let payload ← match wire with
-      | .varint =>
-        pure (Proto.Wire.encodeVarint ByteArray.empty value.toUInt64)
-      | .lengthDelimited =>
-        let finish := next + value
-        unless finish ≤ bytes.size do throw s!"truncated {label} field"
-        pos := finish
-        let slice := bytes.extract next finish
-        match expected with
-        | .text =>
-          unless (String.fromUTF8? slice).isSome do throw s!"invalid {label} text"
-        | .nonEmptyMessage =>
-          if value == 0 then throw s!"empty {label} submessage"
-        | .bytes | .uint32 => pure ()
-        pure slice
-      | .fixed64 | .fixed32 | .startGroup | .endGroup =>
-        throw s!"unsupported {label} wire type"
-    out := out.push ⟨index + 1, wire, payload⟩
-    seen := seen.setIfInBounds index true
+    match fieldsSpec[index]? with
+    | none =>
+      if allowUnknown then
+        pos ← skipField source (key % 8) start label
+      else
+        throw s!"unknown {label} field"
+    | some expected =>
+      let wire := expected.wireType
+      unless key % 8 == wire.toNat && !(seen.getD index false) do
+        throw s!"wrong wire type or repeated {label} field"
+      let (value, next) ← readUInt32 source start label
+      pos := next
+      let payload ← match wire with
+        | .varint =>
+          pure (Proto.Wire.encodeVarint ByteArray.empty value.toUInt64)
+        | .lengthDelimited =>
+          let finish := next + value
+          unless finish ≤ bytes.size do throw s!"truncated {label} field"
+          pos := finish
+          let slice := bytes.extract next finish
+          match expected with
+          | .text =>
+            unless (String.fromUTF8? slice).isSome do throw s!"invalid {label} text"
+          | .nonEmptyMessage =>
+            if value == 0 then throw s!"empty {label} submessage"
+          | .bytes | .uint32 => pure ()
+          pure slice
+        | .fixed64 | .fixed32 | .startGroup | .endGroup =>
+          throw s!"unsupported {label} wire type"
+      out := out.push ⟨index + 1, wire, payload⟩
+      seen := seen.setIfInBounds index true
   unless pos == bytes.size do throw s!"extra {label} fields"
   for index in [:fieldsSpec.size] do
     if required (index + 1) then
@@ -89,8 +120,25 @@ def decodeStrict (bytes : ByteArray) (fieldsSpec : Array FieldKind)
 
 /-- Validate a protobuf message shape where fields `1..requiredCount` are mandatory. -/
 def checkPrefixRequired (bytes : ByteArray) (requiredCount : Nat) (fieldsSpec : Array FieldKind)
-    (maxBytes : Option Nat := none) (label : String := "protobuf") : Except String Unit :=
-  discard <| decodeStrict bytes fieldsSpec (· ≤ requiredCount) maxBytes label
+    (maxBytes : Option Nat := none) (label : String := "protobuf")
+    (allowUnknown : Bool := false) : Except String Unit :=
+  discard <| decodeStrict bytes fieldsSpec (· ≤ requiredCount) maxBytes label allowUnknown
+
+/-- Append a repeated length-delimited `ByteArray` field to `acc`. -/
+def encodeRepeatedBytes (acc : ByteArray) (field : Nat) (items : Array ByteArray) : ByteArray :=
+  items.foldl (fun buf item => Proto.Wire.encodeBytes buf field item) acc
+
+/-- Extract all length-delimited payloads matching `field` in wire order.
+Rejects any occurrence of `field` carrying a non-length-delimited wire type. -/
+def decodeRepeatedBytes (fields : Array Field) (field : Nat) (label : String := "protobuf") :
+    Except String (Array ByteArray) := do
+  let mut out : Array ByteArray := #[]
+  for f in fields do
+    if f.number == field then
+      unless f.wireType == .lengthDelimited do
+        throw s!"wrong wire type for repeated {label} field"
+      out := out.push f.payload
+  return out
 
 /-- Decode a protobuf message and require its canonical re-encoding to equal `bytes`. -/
 def decodeCanonical {α : Type} (decode : ByteArray → Except String α) (encode : α → ByteArray)

@@ -98,8 +98,192 @@ end Hydra.Transport.Proto.Size
 
 namespace Hydra.Transport.Proto.Strict
 
+/-- `decodeCanonical` succeeds iff `decode` succeeds and re-encoding reproduces `bytes`. -/
+public theorem decodeCanonical_ok_iff {α : Type}
+    {decode : ByteArray → Except String α} {encode : α → ByteArray}
+    {bytes : ByteArray} {message : String} {wire : α} :
+    decodeCanonical decode encode bytes message = .ok wire ↔
+      decode bytes = .ok wire ∧ encode wire = bytes := by
+  unfold decodeCanonical
+  cases h : decode bytes with
+  | error e => simp [bind, Except.bind]
+  | ok w =>
+    simp only [bind, Except.bind, pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw, beq_iff_eq]
+    split
+    · rename_i heq
+      constructor
+      · intro hok; cases hok; exact ⟨rfl, heq⟩
+      · rintro ⟨hok, _⟩; cases hok; rfl
+    · rename_i hne
+      constructor
+      · intro hbad; cases hbad
+      · rintro ⟨hok, heq⟩; cases hok; exact absurd heq hne
+
+/-- Any value returned by `decodeCanonical` re-encodes to the exact input bytes. -/
+public theorem decodeCanonical_canonical {α : Type}
+    {decode : ByteArray → Except String α} {encode : α → ByteArray}
+    {bytes : ByteArray} {message : String} {wire : α}
+    (ok : decodeCanonical decode encode bytes message = .ok wire) :
+    encode wire = bytes :=
+  (decodeCanonical_ok_iff.mp ok).2
+
+/-- A round-tripping `decode` lifts directly to `decodeCanonical`. -/
+public theorem decodeCanonical_encode {α : Type}
+    {decode : ByteArray → Except String α} {encode : α → ByteArray}
+    {x : α} {message : String} (roundtrip : decode (encode x) = .ok x) :
+    decodeCanonical decode encode (encode x) message = .ok x :=
+  decodeCanonical_ok_iff.mpr ⟨roundtrip, rfl⟩
+
+/-- Any text accepted by `canonicalNat` is the exact decimal rendering of its result. -/
+public theorem canonicalNat_roundtrip {text label : String} {value : Nat}
+    (ok : canonicalNat text label = .ok value) :
+    toString value = text := by
+  unfold canonicalNat at ok
+  cases h : text.toNat? with
+  | none => simp [h, throw, throwThe, MonadExceptOf.throw] at ok
+  | some v =>
+    simp only [h, bind, Except.bind, pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw, beq_iff_eq] at ok
+    split at ok
+    · cases ok; assumption
+    · cases ok
+
+/-- Any text accepted by `canonicalUInt64` is the exact decimal rendering of its result. -/
+public theorem canonicalUInt64_roundtrip {text label : String} {value : UInt64}
+    (ok : canonicalUInt64 text label = .ok value) :
+    toString value = text := by
+  unfold canonicalUInt64 at ok
+  cases h : canonicalNat text label with
+  | error e => simp [h, bind, Except.bind] at ok
+  | ok v =>
+    have hnat := canonicalNat_roundtrip h
+    simp only [h, bind, Except.bind, pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw] at ok
+    split at ok
+    · cases ok
+      rw [show (toString (UInt64.ofNatLT v ‹_›)) = toString v from by
+        change toString (UInt64.ofNatLT v ‹_›).toNat = toString v
+        simp [UInt64.toNat_ofNatLT]]
+      exact hnat
+    · cases ok
+
+/-- Extracting a repeated bytes field from an empty field array returns `#[]`. -/
+public theorem decodeRepeatedBytes_nil (field : Nat) (label : String := "protobuf") :
+    decodeRepeatedBytes #[] field label = .ok #[] := by
+  simp [decodeRepeatedBytes, bind, Except.bind, pure, Except.pure]
+
+/-- Extracting a matching length-delimited field from a singleton array returns its payload. -/
+public theorem decodeRepeatedBytes_singleton_ok (field : Nat) (payload : ByteArray)
+    (label : String := "protobuf") :
+    decodeRepeatedBytes #[⟨field, .lengthDelimited, payload⟩] field label = .ok #[payload] := by
+  simp only [decodeRepeatedBytes, ← Array.forIn_toList,
+    List.forIn_cons, List.forIn_nil, bind, Except.bind, pure, Except.pure,
+    beq_self_eq_true, ↓reduceIte]
+  rfl
+
+/-- Extracting a repeated bytes field rejects a matching field with a non-length-delimited wire type. -/
+public theorem decodeRepeatedBytes_wrong_wireType (field : Nat) (wt : Proto.Wire.WireType)
+    (payload : ByteArray) (wrong : wt ≠ .lengthDelimited) (label : String := "protobuf") :
+    decodeRepeatedBytes #[⟨field, wt, payload⟩] field label =
+      .error s!"wrong wire type for repeated {label} field" := by
+  have hbeq : (wt == Proto.Wire.WireType.lengthDelimited) = false := by
+    cases wt <;> first | exact absurd rfl wrong | decide
+  simp [decodeRepeatedBytes, ← Array.forIn_toList, hbeq, bind, Except.bind,
+    pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+
 end Hydra.Transport.Proto.Strict
 
 namespace Hydra.Transport.Proto
+
+/-- Identity canonical codec over raw protobuf wire bytes. -/
+@[expose] public def CanonicalCodec.id (label : String := "bytes") : CanonicalCodec ByteArray where
+  encode := fun b => b
+  decode := fun b => .ok b
+  label := label
+
+/-- Pull back a `CanonicalCodec` through a validated partial bijection. -/
+@[expose] public def CanonicalCodec.xmap {α β : Type} (codec : CanonicalCodec α)
+    (toBeta : α → Except String β) (fromBeta : β → α)
+    (label : String := codec.label) : CanonicalCodec β where
+  encode := fun b => codec.encode (fromBeta b)
+  decode := fun bytes => codec.decode bytes >>= toBeta
+  label := label
+
+/-- `CanonicalCodec.decodeCanonical` succeeds iff `decode` succeeds and re-encoding matches `bytes`. -/
+public theorem CanonicalCodec.decodeCanonical_ok_iff {α : Type} {codec : CanonicalCodec α}
+    {bytes : ByteArray} {wire : α} :
+    codec.decodeCanonical bytes = .ok wire ↔
+      codec.decode bytes = .ok wire ∧ codec.encode wire = bytes :=
+  Strict.decodeCanonical_ok_iff
+
+/-- Any value accepted by `CanonicalCodec.decodeCanonical` re-encodes identically to `bytes`. -/
+public theorem CanonicalCodec.decodeCanonical_canonical {α : Type} {codec : CanonicalCodec α}
+    {bytes : ByteArray} {wire : α} (ok : codec.decodeCanonical bytes = .ok wire) :
+    codec.encode wire = bytes :=
+  Strict.decodeCanonical_canonical ok
+
+/-- If `decode` inverts `encode`, then `decodeCanonical` also inverts `encode`. -/
+public theorem CanonicalCodec.decodeCanonical_encode {α : Type} {codec : CanonicalCodec α}
+    {x : α} (roundtrip : codec.decode (codec.encode x) = .ok x) :
+    codec.decodeCanonical (codec.encode x) = .ok x :=
+  Strict.decodeCanonical_encode roundtrip
+
+/-- A left-inverse `decode` implies `encode` is injective. -/
+public theorem CanonicalCodec.encode_injective_of_roundtrip {α : Type} {codec : CanonicalCodec α}
+    (roundtrip : ∀ x, codec.decode (codec.encode x) = .ok x) :
+    Function.Injective codec.encode := by
+  intro x y heq
+  have hx := roundtrip x
+  have hy := roundtrip y
+  rw [heq] at hx
+  exact Except.ok.inj (hx.symm.trans hy)
+
+/-- Canonical decoding is injective: equal decoded values came from identical wire bytes. -/
+public theorem CanonicalCodec.decodeCanonical_injective {α : Type} {codec : CanonicalCodec α}
+    {b₁ b₂ : ByteArray} {x : α}
+    (h₁ : codec.decodeCanonical b₁ = .ok x)
+    (h₂ : codec.decodeCanonical b₂ = .ok x) :
+    b₁ = b₂ :=
+  (decodeCanonical_canonical h₁).symm.trans (decodeCanonical_canonical h₂)
+
+/-- The identity canonical codec always round-trips. -/
+public theorem CanonicalCodec.id_roundtrip (label : String := "bytes") (b : ByteArray) :
+    (CanonicalCodec.id label).decodeCanonical ((CanonicalCodec.id label).encode b) = .ok b :=
+  decodeCanonical_encode rfl
+
+/-- `CanonicalCodec.xmap` preserves round-tripping whenever both layers round-trip. -/
+public theorem CanonicalCodec.xmap_roundtrip {α β : Type} {codec : CanonicalCodec α}
+    {toBeta : α → Except String β} {fromBeta : β → α} {label : String}
+    (baseRoundtrip : ∀ a, codec.decode (codec.encode a) = .ok a)
+    (mapRoundtrip : ∀ b, toBeta (fromBeta b) = .ok b) (b : β) :
+    (codec.xmap toBeta fromBeta label).decodeCanonical
+      ((codec.xmap toBeta fromBeta label).encode b) = .ok b := by
+  apply decodeCanonical_encode
+  change (codec.decode (codec.encode (fromBeta b)) >>= toBeta) = .ok b
+  rw [baseRoundtrip]
+  exact mapRoundtrip b
+
+/-- Canonical decoding through `xmap` succeeds iff the underlying bytes are
+canonical for `fromBeta b` and `toBeta` accepts that representation. -/
+public theorem CanonicalCodec.xmap_decodeCanonical_ok_iff {α β : Type}
+    {codec : CanonicalCodec α} {toBeta : α → Except String β} {fromBeta : β → α}
+    {label : String} {bytes : ByteArray} {b : β} :
+    (codec.xmap toBeta fromBeta label).decodeCanonical bytes = .ok b ↔
+      (∃ a, codec.decode bytes = .ok a ∧ toBeta a = .ok b) ∧
+      codec.encode (fromBeta b) = bytes := by
+  rw [decodeCanonical_ok_iff]
+  constructor
+  · rintro ⟨hdec, henc⟩
+    change (codec.decode bytes >>= toBeta) = .ok b at hdec
+    cases ha : codec.decode bytes with
+    | error e => simp [ha, bind, Except.bind] at hdec
+    | ok a =>
+      simp only [ha, bind, Except.bind] at hdec
+      exact ⟨⟨a, rfl, hdec⟩, henc⟩
+  · rintro ⟨⟨a, ha, hb⟩, henc⟩
+    refine ⟨?_, henc⟩
+    change (codec.decode bytes >>= toBeta) = .ok b
+    simp [ha, bind, Except.bind, hb]
 
 end Hydra.Transport.Proto

@@ -4,7 +4,9 @@ public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraAuthority.GrantProposal
 public import HydraAuthority.Protocol.ReservationGrant
+public import HydraSessions.AuthorityCall
 public import HydraSessions.RequestReplyChoreo
+import all HydraSessions.AuthorityCall
 
 /-!
 A planner sends one immutable proposal to reservation authority. A reservation
@@ -208,5 +210,64 @@ public theorem exchange_trace (Observed : Input → Result → Prop) (proposal :
     (req := .proposal proposal) (resp := .response answer) heard
     (fun | Role.planner, _ => .proposal proposal | Role.authority, _ => authorityValue) rfl
   ⟨final, htrace, hplanner, hdone⟩
+
+/-- Generic `AuthorityCall.caller` instantiation for one reservation-grant proposal. -/
+public abbrev authorityCaller (proposal : Input) (Observed : Input → Result → Prop) :=
+  AuthorityCall.caller proposal (Observed proposal)
+
+/-- Generic `AuthorityCall.exchange` instantiation for reservation-grant calls. -/
+public abbrev authorityExchange (Observed : Input → Result → Prop) :=
+  AuthorityCall.exchange Observed
+
+/-- Project a reservation-grant planner phase to its `AuthorityCall.Phase`.
+A retryable reservation refusal maps to `.uncertain`; only a grant reply is terminal. -/
+@[expose] public def callPhase : Phase Input → AuthorityCall.Phase Result
+  | .ready _ => .ready
+  | .awaiting _ => .awaiting
+  | .uncertain _ => .uncertain
+  | .reservationRefused _ => .uncertain
+  | .answered _ answer => .answered (.grant answer)
+
+/-- Project a reservation-grant event to its `AuthorityCall.Event`, mapping
+a retryable reservation refusal to `.cut`. -/
+@[expose] public def callEvent : Event Input → AuthorityCall.Event Input Result
+  | .call proposal => .call proposal
+  | .transportCut proposal => .cut proposal
+  | .response proposal .reservationRefused => .cut proposal
+  | .response proposal (.grant answer) => .response proposal (.grant answer)
+
+/-- Every finite planner trace simulates `AuthorityCall.caller` for the original proposal. -/
+public theorem project_to_authorityCall {original : Input} {after : Phase Input}
+    {events : List (Event Input)}
+    (trace : (planner Observed).MTr (.ready original) events after) :
+    (authorityCaller original Observed).MTr
+      .ready (events.map callEvent) (callPhase after) := by
+  have inv : ∀ {b a : Phase Input} {es : List (Event Input)},
+      (planner Observed).MTr b es a → b.proposal = original →
+      (authorityCaller original Observed).MTr
+        (callPhase b) (es.map callEvent) (callPhase a) := by
+    intro b a es tr
+    induction tr with
+    | refl => intro _; exact .refl
+    | stepL first _ ih =>
+      intro hprop
+      obtain ⟨msg, rfl⟩ := first
+      have hnext : _ = original := msg.preserves_proposal.trans hprop
+      cases msg with
+      | request p =>
+        cases hprop; exact .stepL ⟨.request, rfl⟩ (ih hnext)
+      | retryUncertain p =>
+        cases hprop; exact .stepL ⟨.retry, rfl⟩ (ih hnext)
+      | retryReservation p =>
+        cases hprop; exact .stepL ⟨.retry, rfl⟩ (ih hnext)
+      | transportCut p =>
+        cases hprop; exact .stepL ⟨.transportCut, rfl⟩ (ih hnext)
+      | refused p obs =>
+        cases hprop; exact .stepL ⟨.transportCut, rfl⟩ (ih hnext)
+      | reply p ans obs =>
+        change p = original at hprop
+        cases hprop
+        exact .stepL ⟨.response (.grant ans) obs, rfl⟩ (by simpa [callPhase] using ih hnext)
+  exact inv trace rfl
 
 end Hydra.Protocol.ReservationGrant

@@ -451,6 +451,19 @@ def serveUnaryH2c (host : String) (port : UInt16) (maxRequestBytes : Nat)
     (server : _root_.Grpc.Server) : IO Unit :=
   listenH2c { host, port } (limitUnaryRequest maxRequestBytes server.handlerFor)
 
+/-- Wrap a stream handler with `limitUnaryRequest` and reject any ended request
+that is not exactly one uncompressed gRPC length-prefixed frame before invoking `handle`. -/
+def serveSingleUncompressedFrame (maxRequestBytes : Nat) (errorMessage : String)
+    (handle : H2.StreamHandler) : H2.StreamHandler :=
+  limitUnaryRequest maxRequestBytes fun stream headers data ended sent => do
+    if ended then
+      let frame := Bytes.Slice.ofByteArray data
+      unless data.size ≥ 5 && frame.get! 0 == 0 &&
+          (Bytes.BE.readU32 frame 1).any (fun size => size.toNat + 5 == data.size) do
+        let status := _root_.Grpc.Status.invalidArgument errorMessage
+        return { headers := _root_.Grpc.Metadata.trailersOnly status }
+    handle stream headers data ended sent
+
 open Hydra.Protocol.AuthorityCall (receiveOne?)
 
 /-- Invoke the handler only with the request that reached the reply phase
@@ -466,5 +479,45 @@ def registerUnary (server : _root_.Grpc.Server) (service method : String)
     (handle : _root_.Grpc.UnaryHandler) : _root_.Grpc.Server :=
   server.registerClientStream service method (oneRequest handle)
 
+/-- Specification of a typed unary gRPC handler: decode request bytes, execute
+an authority action returning either a refusal status or a typed reply, and
+encode the reply bytes, with optional raw request and encoded reply byte bounds. -/
+structure UnaryHandlerSpec (Req Resp : Type) where
+  /-- Decode raw request bytes into a typed request. -/
+  decode : ByteArray → Except String Req
+  /-- Execute the decoded request, returning a refusal status or a typed reply. -/
+  action : Req → IO (Except _root_.Grpc.Status Resp)
+  /-- Encode a typed reply into response bytes. -/
+  encode : Resp → ByteArray
+  /-- Optional maximum accepted decoded request payload size in bytes. -/
+  maxRequestBytes : Option Nat := none
+  /-- Optional maximum accepted encoded reply payload size in bytes. -/
+  maxReplyBytes : Option Nat := none
+
+/-- Build a `_root_.Grpc.UnaryHandler` from a `UnaryHandlerSpec`.
+Oversized requests or replies return `RESOURCE_EXHAUSTED` when bounds are set.
+Request decode failures return `INVALID_ARGUMENT`, uncaught IO errors
+return `UNAVAILABLE`, `.error` statuses with code `.ok` are sanitized to
+`INTERNAL`, and successful replies return `.ok`. -/
+@[expose] def UnaryHandlerSpec.handler {Req Resp : Type}
+    (spec : UnaryHandlerSpec Req Resp) : _root_.Grpc.UnaryHandler := fun bytes => do
+  if let some limit := spec.maxRequestBytes then
+    if bytes.size > limit then
+      return (ByteArray.empty, .resourceExhausted "unary request exceeds its size limit")
+  match spec.decode bytes with
+  | .error msg => return (ByteArray.empty, .invalidArgument msg)
+  | .ok req =>
+    match ← (spec.action req).toBaseIO with
+    | .error _ => return (ByteArray.empty, .unavailable "unary handler operation failed")
+    | .ok (.error status) =>
+      if status.code == .ok then
+        return (ByteArray.empty, .internal "handler returned OK as an error")
+      return (ByteArray.empty, status)
+    | .ok (.ok resp) =>
+      let payload := spec.encode resp
+      if let some limit := spec.maxReplyBytes then
+        if payload.size > limit then
+          return (ByteArray.empty, .resourceExhausted "unary reply exceeds its size limit")
+      return (payload, .ok)
 
 end Hydra.Transport.Grpc

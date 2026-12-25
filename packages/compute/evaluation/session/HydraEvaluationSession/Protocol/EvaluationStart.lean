@@ -1,7 +1,11 @@
 module
 
 public import HydraEvaluationSession.Protocol.EvaluationPages
+public import HydraSessions.AuthorityCall
 public import HydraSessions.RequestReplyChoreo
+import all HydraSessions.AuthorityCall
+import Cslib.Foundations.Semantics.LTS.MapHom
+import Cslib.Foundations.Semantics.LTS.Simulation
 
 /-! One exact evaluation start against an immutable profile inventory. The
 observed reply describes the journal begin. Launch and liveness are separate
@@ -336,5 +340,54 @@ public theorem exchange_trace (observed : Request Profile Binding → Reply → 
       (req := .request request) (resp := .reply answer) heard
       (fun | .caller, _ => .request request | .evaluator, _ => evaluatorValue) rfl
   ⟨final, run, hcaller, done⟩
+
+/-- Generic `AuthorityCall.caller` instantiation for an evaluation start request. -/
+public abbrev authorityCaller (request : Request Profile Binding)
+    (observed : Request Profile Binding → Reply → Prop) :=
+  AuthorityCall.caller request (observed request)
+
+/-- Generic `AuthorityCall.exchange` instantiation for an evaluation start observation relation. -/
+public abbrev authorityExchange (observed : Request Profile Binding → Reply → Prop) :=
+  AuthorityCall.exchange observed
+
+/-- Project an `EvaluationStart` phase to its `AuthorityCall.Phase`. -/
+@[expose] public def callPhase : Phase request → AuthorityCall.Phase Reply
+  | .ready => .ready
+  | .awaiting => .awaiting
+  | .uncertain => .uncertain
+  | .admitted => .answered (.accepted .admitted)
+  | .existing => .answered (.accepted .existing)
+  | .refused reason => .answered (.refused reason)
+
+/-- Project an `EvaluationStart` event to its `AuthorityCall.Event`, treating
+an `.unavailable` response as a cut. -/
+@[expose] public def callEvent (request : Request Profile Binding) :
+    Event Profile Binding → AuthorityCall.Event (Request Profile Binding) Reply
+  | .submit req => .call req
+  | .cut => .cut request
+  | .response .unavailable => .cut request
+  | .response reply => .response request reply
+
+/-- Every finite `EvaluationStart.caller` trace simulates `AuthorityCall.caller`. -/
+public theorem project_to_authorityCall {before after : Phase request}
+    {events : List (Event Profile Binding)}
+    (trace : (caller request Observed).MTr before events after) :
+    (authorityCaller request Observed).MTr
+      (callPhase before) (events.map (callEvent request)) (callPhase after) := by
+  induction trace with
+  | refl => exact .refl
+  | stepL first _ ih =>
+    obtain ⟨msg, rfl⟩ := first
+    cases msg with
+    | request => exact .stepL ⟨.request, rfl⟩ ih
+    | retry => exact .stepL ⟨.retry, rfl⟩ ih
+    | cut => exact .stepL ⟨.transportCut, rfl⟩ ih
+    | unavailable _ => exact .stepL ⟨.transportCut, rfl⟩ ih
+    | admitted heard =>
+      exact .stepL ⟨.response (.accepted .admitted) heard, rfl⟩ (by simpa [callPhase] using ih)
+    | existing heard =>
+      exact .stepL ⟨.response (.accepted .existing) heard, rfl⟩ (by simpa [callPhase] using ih)
+    | refused reason heard =>
+      exact .stepL ⟨.response (.refused reason) heard, rfl⟩ (by simpa [callPhase] using ih)
 
 end Hydra.Protocol.EvaluationStart

@@ -1,6 +1,7 @@
 module
 
 public import HydraEvaluationSession.Protocol.EvaluationStart
+public import HydraSessions.AsyncAuthorityCall
 import all HydraEvaluationSession.Protocol.EvaluationStart
 import Cslib.Foundations.Semantics.LTS.MapHom
 import Cslib.Foundations.Semantics.LTS.Simulation
@@ -155,6 +156,84 @@ public inductive Step (request : Request Profile Binding) (observed : Observatio
 
 variable {request : Request Profile Binding} {observed : Observation Profile Binding}
 
+/-- Metadata carried alongside an `Envelope` for `AsyncAuthorityCall` instantiation. -/
+public abbrev EnvelopeMeta (Profile : Type) :=
+  Method × Attempt × Profile × Option ByteArray
+
+/-- Predicate matching an `AsyncAuthorityCall` metadata tuple against a Start request. -/
+@[expose] public def matchesStartMeta (_call : Nat) (request : Request Profile Binding)
+    (context : EnvelopeMeta Profile) : Prop :=
+  context.1 = .start ∧ context.2.1 = request.attempt ∧
+    context.2.2.1 = request.profile ∧ context.2.2.2 = request.operation
+
+/-- Confirmable replies for `AsyncEvaluationStart`. -/
+@[expose] public def isAdmissionReply : Reply → Prop
+  | .accepted _ => True
+  | _ => False
+
+/-- Refusal replies for `AsyncEvaluationStart`. -/
+@[expose] public def isRefusalReply : Reply → Prop
+  | .refused _ => True
+  | _ => False
+
+/-- Generic `AsyncAuthorityCall` transport instantiated for `EvaluationStart`. -/
+public abbrev asyncTransport (request : Request Profile Binding)
+    (observed : Observation Profile Binding) :=
+  AsyncAuthorityCall.transport
+    (matchesStartMeta (Profile := Profile) (Binding := Binding))
+    isAdmissionReply isRefusalReply request observed
+
+/-- Embed a Start `Envelope` into `AsyncAuthorityCall.Envelope`. -/
+@[expose] public def Envelope.toAsync (envelope : Envelope Profile) :
+    AsyncAuthorityCall.Envelope Reply (EnvelopeMeta Profile) :=
+  ⟨envelope.call, (envelope.method, envelope.attempt, envelope.profile, envelope.operation),
+    .accepted envelope.admission⟩
+
+/-- Embed a Start `State` into `AsyncAuthorityCall.State Reply`. -/
+@[expose] public def State.toAsync : State → AsyncAuthorityCall.State Reply
+  | .ready => .ready
+  | .pending call => .pending call
+  | .uncertain retired => .uncertain retired
+  | .complete retired admission => .complete retired (.accepted admission)
+  | .refused retired reason => .refused retired (.refused reason)
+
+/-- Embed a Start `TransportEvent` into `AsyncAuthorityCall.Event`. -/
+@[expose] public def TransportEvent.toAsync :
+    TransportEvent Profile → AsyncAuthorityCall.Event Reply (EnvelopeMeta Profile)
+  | .submit call => .submit call
+  | .cut call => .cut call
+  | .confirm envelope => .confirm envelope.toAsync
+  | .refuse call reason => .refuse call (.refused reason)
+  | .discard envelope => .discard envelope.toAsync
+
+private theorem step_toAsync {source target : State} {event : TransportEvent Profile}
+    (step : Step request observed source event target) :
+    (asyncTransport request observed).Tr source.toAsync event.toAsync target.toAsync := by
+  cases step with
+  | submit => exact .submit
+  | retry retired => exact .retry retired
+  | cut call => exact .cut call
+  | confirm corr heard =>
+    exact .confirm ⟨corr.1, corr.2⟩ trivial heard
+  | refuse call reason heard =>
+    exact .refuse call (Reply.refused reason) trivial heard
+  | discard unconfirmed =>
+    refine .discard ?_
+    rintro ⟨acc, _, heard⟩
+    apply unconfirmed
+    refine ⟨?_, heard⟩
+    cases source <;> simp [State.toAsync, AsyncAuthorityCall.State.accepts,
+      Envelope.toAsync, matchesStartMeta] at acc
+    exact acc
+
+private theorem trace_toAsync {source target : State} {events : List (TransportEvent Profile)}
+    (trace : (transport request observed).MTr source events target) :
+    (asyncTransport request observed).MTr source.toAsync (events.map TransportEvent.toAsync)
+      target.toAsync := by
+  induction trace with
+  | refl => exact .refl
+  | stepL first _ ih => exact .stepL (step_toAsync first) ih
+
 /-- Discarding preserves the exact state and requires either a mismatch
 or missing evidence for that physical call. -/
 public theorem discard_iff {source target : State} {envelope : Envelope Profile} :
@@ -227,23 +306,15 @@ public theorem confirmation_matches {source target : State} {envelope : Envelope
   cases step with
   | confirm correlation heard => exact ⟨_, rfl, correlation, heard, rfl⟩
 
-private theorem callFloor_le_step {source target : State} {event : TransportEvent Profile}
-    (step : Step request observed source event target) : source.callFloor ≤ target.callFloor := by
-  cases step <;> simp [State.callFloor, Nat.le_add_right]
-
 /-- Every future confirmation belongs to a call at or above the initial
 state's lower bound. Method and request echoes alone cannot bypass the floor. -/
 public theorem confirmation_callFloor {source target : State} {events : List (TransportEvent Profile)}
     (trace : (transport request observed).MTr source events target) (envelope : Envelope Profile)
     (member : .confirm envelope ∈ events) : source.callFloor ≤ envelope.call := by
-  induction trace with
-  | refl => simp at member
-  | @stepL before _ _ _ _ first _ later =>
-    rcases List.mem_cons.mp member with head | tail
-    · subst head
-      obtain ⟨_, rfl, correlation, _, _⟩ := confirmation_matches first
-      exact correlation.1.ge
-    · exact (callFloor_le_step first).trans (later tail)
+  have floor := AsyncAuthorityCall.confirmation_callFloor (trace_toAsync trace) envelope.toAsync
+    (List.mem_map_of_mem (f := TransportEvent.toAsync) member)
+  have hfloor : source.toAsync.callFloor = source.callFloor := by cases source <;> rfl
+  exact hfloor ▸ floor
 
 /-- An envelope from a retired physical call can never confirm over a later
 finite suffix, even when the retry has the same logical invocation. -/
@@ -252,8 +323,8 @@ public theorem retired_call_never_confirms {retired : Nat} {target : State}
     (trace : (transport request observed).MTr (.uncertain retired) events target)
     {envelope : Envelope Profile} (old : envelope.call = retired) : .confirm envelope ∉ events := by
   intro confirmed
-  have floor := confirmation_callFloor trace envelope confirmed
-  exact Nat.not_succ_le_self retired (old ▸ floor)
+  exact AsyncAuthorityCall.retired_call_never_confirms (trace_toAsync trace) old
+    (List.mem_map_of_mem (f := TransportEvent.toAsync) confirmed)
 
 /-- Every confirmation in a finite trace matches the logical request and is
 supported by an authority observation for that request. -/
@@ -261,23 +332,17 @@ public theorem trace_confirmation_matches {source target : State} {events : List
     (trace : (transport request observed).MTr source events target)
     {envelope : Envelope Profile} (confirmed : .confirm envelope ∈ events) :
     envelope.matches envelope.call request ∧ observed envelope.call request (.accepted envelope.admission) := by
-  induction trace with
-  | refl => simp at confirmed
-  | stepL first _ later =>
-    rcases List.mem_cons.mp confirmed with head | tail
-    · subst head
-      obtain ⟨call, _, correlation, heard, _⟩ := confirmation_matches first
-      rw [← correlation.1] at heard
-      exact ⟨⟨rfl, correlation.2⟩, heard⟩
-    · exact later tail
+  obtain ⟨hmeta, _, heard⟩ := AsyncAuthorityCall.trace_confirmation_matches
+    (trace_toAsync trace) (List.mem_map_of_mem (f := TransportEvent.toAsync) confirmed)
+  exact ⟨⟨rfl, hmeta⟩, heard⟩
 
 /-- A response for another method cannot confirm at any point in a trace. -/
 public theorem wrong_method_never_confirms {source target : State} {events : List (TransportEvent Profile)}
     (trace : (transport request observed).MTr source events target)
     {envelope : Envelope Profile} (wrong : envelope.method ≠ .start) : .confirm envelope ∉ events := by
   intro confirmed
-  obtain ⟨correlation, _⟩ := trace_confirmation_matches trace confirmed
-  exact wrong correlation.2.1
+  exact AsyncAuthorityCall.wrong_meta_never_confirms (trace_toAsync trace)
+    (fun h => wrong h.1) (List.mem_map_of_mem (f := TransportEvent.toAsync) confirmed)
 
 /-- An incorrect echo of the logical attempt, profile, or operation cannot confirm when
 the envelope has the active physical identity and the right method. -/
@@ -287,18 +352,13 @@ public theorem wrong_echo_never_confirms {source target : State} {events : List 
       envelope.operation ≠ request.operation) :
     .confirm envelope ∉ events := by
   intro confirmed
-  obtain ⟨⟨_, _, sameAttempt, sameProfile, sameOperation⟩, _⟩ :=
-    trace_confirmation_matches trace confirmed
+  refine AsyncAuthorityCall.wrong_meta_never_confirms (trace_toAsync trace) ?_
+    (List.mem_map_of_mem (f := TransportEvent.toAsync) confirmed)
+  rintro ⟨_, sameAttempt, sameProfile, sameOperation⟩
   rcases wrong with attempt | profile | operation
   · exact attempt sameAttempt
   · exact profile sameProfile
   · exact operation sameOperation
-
-private theorem complete_step {retired : Nat} {admission : Admission} {target : State}
-    {event : TransportEvent Profile} (step : Step request observed (.complete retired admission) event target) :
-    target = .complete retired admission ∧ event.visible request = none := by
-  cases step with
-  | discard _ => exact ⟨rfl, rfl⟩
 
 /-- After consuming an admission, any later observations preserve the result.
 In particular, arbitrarily many duplicate envelopes are invisible. -/
@@ -306,14 +366,29 @@ public theorem complete_stutters {retired : Nat} {admission : Admission} {target
     {events : List (TransportEvent Profile)}
     (trace : (transport request observed).MTr (.complete retired admission) events target) :
     target = .complete retired admission ∧ events.filterMap (TransportEvent.visible request) = [] := by
-  generalize sameSource : State.complete retired admission = source at trace
-  induction trace with
-  | refl => exact ⟨rfl, rfl⟩
-  | @stepL before _ _ _ _ first _ later =>
-    subst before
-    obtain ⟨sameMiddle, hidden⟩ := complete_step first
-    obtain ⟨sameTarget, tail⟩ := later sameMiddle.symm
-    exact ⟨sameTarget.trans sameMiddle, by simp [hidden, tail]⟩
+  obtain ⟨sameTarget, hidden⟩ := AsyncAuthorityCall.complete_stutters (trace_toAsync trace)
+  refine ⟨?_, ?_⟩
+  · cases target <;> simp [State.toAsync] at sameTarget
+    obtain ⟨rfl, rfl⟩ := sameTarget; rfl
+  · rw [List.filterMap_map] at hidden
+    have hcomp : ∀ e : TransportEvent Profile,
+        AsyncAuthorityCall.Event.toAuthority request e.toAsync = none →
+        e.visible request = none := by
+      intro e he; cases e <;> simp_all [TransportEvent.toAsync,
+        AsyncAuthorityCall.Event.toAuthority, TransportEvent.visible]
+    clear trace
+    induction events with
+    | nil => rfl
+    | cons e es ih =>
+      simp only [List.filterMap_cons] at hidden ⊢
+      cases h : AsyncAuthorityCall.Event.toAuthority request e.toAsync with
+      | none =>
+        simp only [Function.comp_def, h] at hidden
+        simp only [hcomp e h]
+        exact ih hidden
+      | some v =>
+        simp only [Function.comp_def, h] at hidden
+        cases hidden
 
 /-- For a concrete Start observation relation, a correlated bound confirmation
 gives the original expected binding at the journal observation. -/
