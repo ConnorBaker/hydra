@@ -120,7 +120,7 @@ let
     if [[ "''${file#*-}" == EvaluatorReportChunks.lean || "''${file#*-}" == EvaluatorOpenSource.lean ]]; then duration=300s; fi
     if [[ "''${file#*-}" == PostgresEvaluationRanges.lean ]]; then duration=300s; fi
     # Multi-process Nix/PostgreSQL fixtures can exceed 60s under remote builder load.
-    if [[ "''${file#*-}" == SharedRealization.lean || "''${file#*-}" == EvaluatorOutageProgress.lean || "''${file#*-}" == SetupReceiptRecovery.lean || "''${file#*-}" == SetupPrecommitRecovery.lean || "''${file#*-}" == HostGroupElection.lean || "''${file#*-}" == PostgresEvaluator.lean ]]; then duration=180s; fi
+    if [[ "''${file#*-}" == SharedRealization.lean || "''${file#*-}" == EvaluatorOutageProgress.lean || "''${file#*-}" == SetupReceiptRecovery.lean || "''${file#*-}" == SetupPrecommitRecovery.lean || "''${file#*-}" == SetupPartialInterruption.lean || "''${file#*-}" == SealedMultiPageRecovery.lean || "''${file#*-}" == PrejoinCrossVersionReplay.lean || "''${file#*-}" == SharedGroupEvaluationBudget.lean || "''${file#*-}" == HostGroupElection.lean || "''${file#*-}" == PostgresEvaluator.lean ]]; then duration=180s; fi
     # Stock Nix collection can scan the outer process table in some builders.
     if [[ "''${file#*-}" == ManagedNixHandover.lean || "''${file#*-}" == StoreRetention.lean ]]; then duration=120s; fi
     ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
@@ -937,6 +937,31 @@ let
     done
     check_lean --run ${./gateways/EvaluatorOutageProgress.lean} postgres \
       "$pg_bin/psql" "$TMPDIR/outage-services.conf" "$TMPDIR/outage"
+    for mp_db in mp_managed mp_eval mp_journal; do
+      "$pg_bin/createdb" "$mp_db"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\n' \
+        "$mp_db" "$PGHOST" "$PGPORT" "$mp_db" "$PGUSER" >> "$TMPDIR/multipage-services.conf"
+    done
+    check_lean --run ${./gateways/SealedMultiPageRecovery.lean} \
+      "$pg_bin/psql" "$TMPDIR/multipage-services.conf"
+    for pi_db in pi_r_src pi_r_led pi_r_man pi_r_spare pi_p_src_a pi_p_src_b pi_p_led_a pi_p_led_b pi_p_man pi_p_spare pi_o_src pi_o_led pi_o_man pi_oa_src pi_oa_led; do
+      "$pg_bin/createdb" "$pi_db"
+    done
+    check_lean --run ${./control/SetupPartialInterruption.lean} \
+      ${leanLibrary}/bin/hydra-managed-warm-setup-postgres "$pg_bin/psql" \
+      "$PGHOST" "$PGPORT" "$PGUSER" "$TMPDIR/setup-partial"
+    "$pg_bin/createdb" hg_prejoin_replay
+    printf '[hg_managed]\nhost=%s\nport=%s\ndbname=hg_prejoin_replay\nuser=%s\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/prejoin-replay-services.conf"
+    check_lean --run ${./control/PrejoinCrossVersionReplay.lean} \
+      "$pg_bin/psql" "$TMPDIR/prejoin-replay-services.conf" "$TMPDIR/prejoin-replay"
+    for gb_svc in managed managed_fair source_a ledger_a source_b ledger_b source_c ledger_c; do
+      "$pg_bin/createdb" "gb_$gb_svc"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\n' \
+        "$gb_svc" "$PGHOST" "$PGPORT" "gb_$gb_svc" "$PGUSER" >> "$TMPDIR/group-budget-services.conf"
+    done
+    check_lean --run ${./gateways/SharedGroupEvaluationBudget.lean} \
+      "$pg_bin/psql" "$TMPDIR/group-budget-services.conf"
     "$pg_bin/createdb" managed_warm_entry
     PGDATABASE=managed_warm_entry HYDRA_WARM_ENTRY_DIR="$TMPDIR/warm-entry" PATH=${pkgs.gzip}/bin \
       check_lean --run ${./gateways/ManagedWarmEntry.lean} "$pg_bin/psql" ${pkgs.lib.getExe packagedWorker} \

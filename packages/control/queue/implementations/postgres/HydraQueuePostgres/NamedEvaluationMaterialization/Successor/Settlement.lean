@@ -786,7 +786,7 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     SELECT current_setting('hydra.takeover_seeded')" false
   catch err =>
     if groupBudget.isSome then
-      GroupEvaluationBudget.Postgres.cancelTakeoverSwap gtx lro predGid succGid
+      discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap gtx lro predGid succGid).toBaseIO
     throw err
   if groupBudget.isSome then
     GroupEvaluationBudget.Postgres.completeTakeoverSwap gtx predGid succGid

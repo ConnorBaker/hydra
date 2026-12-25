@@ -54,7 +54,7 @@ public def Qualified (l : Transfer grouped) (i : Intent) {id : JournalAuthority.
       Reconcile.originalGrant l i.trigger i.original route.claimant b = .ok r.original d ∧
       candidate i r.original id = .ok (work, r.successor) ∧
       retainedPage l bound i r.original d = .ok r.retained e ∧
-      ensure l bound i r work route e = .ok () f ∧ recorded l i r f = .ok true h ∧
+      ensure l bound i r work route none e = .ok () f ∧ recorded l i r f = .ok true h ∧
       ResourceReservedPostgres.Decision.read l.tx c.pin c.pool c.limits r.successor .ordinary h = .ok view t ∧
       view.receipt = some (.recorded (.granted 1)) ∧ view.winner = some winner ∧
       ((winner.row.call = r.successor ∧ winner.row.assignment = 1) ∨
@@ -66,7 +66,7 @@ record, the named comparison is either still the winner or strictly older.
 The SQL writer must enforce the guards and preserve both histories. -/
 public theorem reserved {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {r : Receipt} {s t : World}
-    (ok : reserve l i route s = .ok r t) :
+    (ok : reserve l i route none s = .ok r t) :
     Qualified l i route r s t := by
   apply Triple.of_ok ok; unfold reserve; vcgen; subst_vars
   obtain ⟨_, winner, _, state⟩ := ResourceReservedPostgres.Decision.granted
@@ -80,7 +80,7 @@ changing the generation, registered claimant, inputs or resource demand.
 This check is local. Global freshness still requires exclusive allocation. -/
 public theorem replacement {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {r : Receipt} {s t : World}
-    (ok : reserve l i route s = .ok r t) :
+    (ok : reserve l i route none s = .ok r t) :
     ∃ old next binding, r.original.work = .ok old ∧
       ResourceReservation.Binding.decode r.original.call.request.descriptor = .ok binding ∧
       old.authority ≠ id.val ∧ NamedEvaluationConsumer.validReplacement old next
@@ -117,7 +117,7 @@ and preserves raw lines. -/
 public theorem retained {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {r : Receipt} {s t : World}
     (nonempty : 0 < i.frontier)
-    (ok : reserve l i route s = .ok r t) :
+    (ok : reserve l i route none s = .ok r t) :
     let e := l.evaluator
     ∃ old sql answer saved a b, r.original.work = .ok old ∧
       statement (checkpoint l) r.original 0 i.frontier = .ok sql ∧
@@ -691,7 +691,7 @@ public def Routed (c : Roster.Config) (render : Render) (original : JournalAutho
 /-- Successful polling witnesses the exact policy, discovery and action. -/
 public theorem routed {c render original} {id : JournalAuthority.Id}
     {route : Protected ε id} {token result s t}
-    (ok : poll c render original route token none s = .ok result t) :
+    (ok : poll c render original route token none none s = .ok result t) :
     Routed c render original route token result s t := by
   unfold poll at ok; cases enabled : c.successor <;> simp only [enabled] at ok
   · exact False.elim (EIO.throw_ok_absurd ok)

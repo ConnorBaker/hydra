@@ -153,6 +153,14 @@ private def effectiveDemandViolationSql : String := s!"
       SELECT 1
       FROM {table}.group_evaluation_grants g
       WHERE g.held
+        AND NOT EXISTS (
+          SELECT 1 FROM {table}.group_evaluation_grants s
+          WHERE s.held
+            AND s.ledger_history = g.ledger_history
+            AND s.request_id = g.request_id
+            AND s.generation = g.generation
+            AND s.swapping_from = g.operation
+        )
       GROUP BY g.ledger_history
       HAVING count(*) > v_max_per_lane
     )
@@ -207,6 +215,9 @@ public def provisionPool (managedTx : Tx) (wireHistory scope : String) (policy :
       );
       CREATE INDEX IF NOT EXISTS group_evaluation_grants_held_idx
         ON {table}.group_evaluation_grants (held) WHERE held;
+      CREATE UNIQUE INDEX IF NOT EXISTS group_evaluation_grants_active_swap_idx
+        ON {table}.group_evaluation_grants (ledger_history, request_id, generation, swapping_from)
+        WHERE held AND swapping_from IS NOT NULL;
       INSERT INTO {table}.group_evaluation_pool (singleton, wire_history, scope, pool, resource_limits, max_per_lane)
         VALUES (true, {sqlUtf8Text wireHistory}, {sqlUtf8Text scope}, {sqlUtf8Text policy.pool}, {limitsSql}, {sqlOptBigint policy.maxPerLane})
         ON CONFLICT (singleton) DO NOTHING;
@@ -486,6 +497,22 @@ public def beginTakeoverSwap (managedTx : Tx) (policy : Policy) (predId succId :
           AND held
       ) THEN
         RAISE EXCEPTION 'missing held predecessor for group evaluation takeover swap';
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM {table}.group_evaluation_grants
+        WHERE ledger_history = {sqlUtf8Text predId.ledgerHistory}
+          AND request_id = {predId.request}
+          AND generation = {predId.generation}
+          AND operation = {predId.operation}
+          AND held AND swapping_from IS NOT NULL
+      ) OR EXISTS (
+        SELECT 1 FROM {table}.group_evaluation_grants
+        WHERE ledger_history = {sqlUtf8Text predId.ledgerHistory}
+          AND request_id = {predId.request}
+          AND generation = {predId.generation}
+          AND held AND swapping_from = {predId.operation}
+      ) THEN
+        RAISE EXCEPTION 'conflicting group evaluation takeover swap';
       END IF;
       BEGIN
         INSERT INTO {table}.group_evaluation_grants

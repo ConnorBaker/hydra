@@ -168,11 +168,19 @@ def State.availableUnits (s : State) : Array Charge :=
 def laneHeldCount (grants : Array HoldEntry) (ledgerHistory : String) : Nat :=
   grants.foldl (fun acc e => if e.held && e.id.ledgerHistory == ledgerHistory then acc + 1 else acc) 0
 
+/-- Number of currently held grants attributed to `ledgerHistory`, counting an
+active takeover-swap pair `(pred, succ)` once. -/
+def effectiveLaneHeldCount (grants : Array HoldEntry) (ledgerHistory : String) : Nat :=
+  grants.foldl (init := 0) fun acc e =>
+    if e.held && e.id.ledgerHistory == ledgerHistory && !isSupersededBySwap grants e then
+      acc + 1
+    else acc
+
 /-- True iff every configured limit and the optional per-lane fairness cap are satisfied. -/
 def State.fitsPolicy (s : State) : Bool :=
   s.policy.canonicalLimits.all (fun lim => effectiveDemand s.grants lim.name ≤ lim.maximum) &&
   s.policy.maxPerLane.all (fun cap =>
-    s.grants.all fun e => !e.held || laneHeldCount s.grants e.id.ledgerHistory ≤ cap)
+    s.grants.all fun e => !e.held || effectiveLaneHeldCount s.grants e.id.ledgerHistory ≤ cap)
 
 /-- Check that `grants` satisfies the global resource bound for every limit in `policy`. -/
 def withinLimits (policy : Policy) (grants : Array HoldEntry) : Prop :=
@@ -251,7 +259,9 @@ inductive SwapResult where
   deriving BEq, DecidableEq
 
 /-- Stage a successor grant `succ` with `swappingFrom = some predOp` replacing
-the currently held `predOp` on the same `(ledgerHistory, request, generation)`. -/
+the currently held `predOp` on the same `(ledgerHistory, request, generation)`.
+Rejects swap chains (`pred.swappingFrom.isSome`) and multiple active swaps
+targeting the same predecessor. -/
 def State.beginSwap (s : State) (succ : HoldEntry) (predOp : UInt64) : SwapResult :=
   let predId : GrantId := { succ.id with operation := predOp }
   let stagedEntry : HoldEntry := { succ with held := true, swappingFrom := some predOp }
@@ -264,11 +274,15 @@ def State.beginSwap (s : State) (succ : HoldEntry) (predOp : UInt64) : SwapResul
       .staged s true
     else .conflicting
   | none =>
-    if !s.grants.any (fun p => p.id == predId && p.held) then
-      .missingPredecessor
-    else
-      let candidate : State := { s with grants := s.grants.push stagedEntry }
-      if candidate.fitsPolicy then .staged candidate false else .saturated
+    match s.grants.find? (fun p => p.id == predId && p.held) with
+    | none => .missingPredecessor
+    | some pred =>
+      if pred.swappingFrom.isSome ||
+          s.grants.any (fun e => e.held && e.predId? == some predId) then
+        .conflicting
+      else
+        let candidate : State := { s with grants := s.grants.push stagedEntry }
+        if candidate.fitsPolicy then .staged candidate false else .saturated
 
 /-- Finalize a staged takeover swap after the source ledger confirms `predOp` is
 no longer held and `succId` is held: marks `predOp` unheld and clears `swappingFrom`. -/

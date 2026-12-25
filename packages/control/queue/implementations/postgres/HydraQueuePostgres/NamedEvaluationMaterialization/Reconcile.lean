@@ -68,12 +68,8 @@ private def admitAndObserve (l : ManagedWarm.Transfer grouped) (trigger : Schedu
   let e := l.evaluator
   let call ← Scheduled.enroll l trigger route
   let lro := readOnlyLedgerTx e
-  if let some policy := groupBudget then
+  if groupBudget.isSome then
     discard <| GroupEvaluationBudget.Postgres.reconcileLane l.destination.writer lro e.config.pin.identity
-    let demand ← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand call)
-    let gid := GroupEvaluationBudget.Postgres.grantId e.config.pin.identity call
-    let acquired ← GroupEvaluationBudget.Postgres.acquireHold l.destination.writer policy gid 0 call.request.claimant demand
-    unless acquired do return none
   let .stopped ← match groupBudget with
       | none =>
         PostgresAdmission.Identity.runOnce e.source e.writer e.config 8 "evaluation"

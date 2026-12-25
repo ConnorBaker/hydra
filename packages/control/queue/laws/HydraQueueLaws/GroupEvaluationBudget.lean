@@ -145,8 +145,10 @@ public theorem beginSwap_preserves_fitsPolicy {s t : State} {succ : HoldEntry}
     split at h
     · cases h
     · split at h
-      · cases h; exact ⟨by simp, fun _ => by assumption⟩
       · cases h
+      · split at h
+        · cases h; exact ⟨by simp, fun _ => by assumption⟩
+        · cases h
 
 /-- Releasing a hold never modifies the group policy or enrolled lanes. -/
 public theorem release_preserves_policy (s : State) (id : GrantId) :
@@ -235,12 +237,44 @@ public theorem effectiveDemand_le_sum (grants : Array HoldEntry) (name : String)
       grants.foldl (fun acc e => if e.held then acc + chargeFor e.demand name else acc) 0 := by
   rw [effectiveDemand_eq_sum_of_no_swaps grants name hnoswap]
 
+/-- When no grant is staged in a takeover swap, `effectiveLaneHeldCount` agrees
+with `laneHeldCount`. -/
+public theorem effectiveLaneHeldCount_eq_laneHeldCount_of_no_swaps
+    (grants : Array HoldEntry) (ledgerHistory : String)
+    (hnoswap : ∀ e ∈ grants.toList, e.swappingFrom = none) :
+    effectiveLaneHeldCount grants ledgerHistory = laneHeldCount grants ledgerHistory := by
+  unfold effectiveLaneHeldCount laneHeldCount
+  rw [← Array.foldl_toList, ← Array.foldl_toList]
+  have hsup : ∀ e, isSupersededBySwap grants e = false := by
+    intro e
+    unfold isSupersededBySwap
+    have hnone : (grants.any fun s => s.held && s.predId? == some e.id) = false := by
+      rw [← Array.any_toList, List.any_eq_false]
+      intro g hg
+      simp [HoldEntry.predId?, hnoswap g hg]
+    simp [hnone]
+  have hgen : ∀ (xs : List HoldEntry) (init : Nat),
+      xs.foldl (fun acc e =>
+        if e.held && e.id.ledgerHistory == ledgerHistory && !isSupersededBySwap grants e then
+          acc + 1
+        else acc) init =
+      xs.foldl (fun acc e =>
+        if e.held && e.id.ledgerHistory == ledgerHistory then acc + 1 else acc) init := by
+    intro xs
+    induction xs with
+    | nil => intro _; rfl
+    | cons x xs ih =>
+      intro init
+      simp only [List.foldl_cons, hsup x, Bool.not_false, Bool.and_true]
+      exact ih _
+  exact hgen grants.toList 0
+
 /-- Monotone bracket invariant for active holds: if a duplicate-free local view
 `localGrants` has every held grant backed by a held grant with the same
 `GrantId` in `s.grants`, then every lane's local held count is bounded above by
-`laneHeldCount s.grants`, and when `s.fitsPolicy = true` and
-`s.policy.maxPerLane = some cap`, every enrolled lane's local held count is
-`≤ cap`. -/
+`laneHeldCount s.grants`, and when `s.fitsPolicy = true`, `s.policy.maxPerLane = some cap`,
+and no takeover swap is currently in progress, every enrolled lane's local held
+count is `≤ cap`. -/
 public theorem bracket_bounds_local_count {s : State} {localGrants : Array HoldEntry}
     (hnodup : (localGrants.toList.map (·.id)).Nodup)
     (hbracket : ∀ e ∈ localGrants.toList, e.held = true →
@@ -248,6 +282,7 @@ public theorem bracket_bounds_local_count {s : State} {localGrants : Array HoldE
     (∀ ledgerHistory : String,
       laneHeldCount localGrants ledgerHistory ≤ laneHeldCount s.grants ledgerHistory) ∧
     (∀ cap : Nat, s.fitsPolicy = true → s.policy.maxPerLane = some cap →
+      (∀ e ∈ s.grants.toList, e.swappingFrom = none) →
       ∀ lane ∈ s.lanes.toList, laneHeldCount localGrants lane.ledgerHistory ≤ cap) := by
   have hle : ∀ ledgerHistory : String,
       laneHeldCount localGrants ledgerHistory ≤ laneHeldCount s.grants ledgerHistory := by
@@ -270,7 +305,7 @@ public theorem bracket_bounds_local_count {s : State} {localGrants : Array HoldE
     have hcard := list_nodup_length_le_of_subset hnodupFilt hsubIds
     simpa [List.length_map] using hcard
   refine ⟨hle, ?_⟩
-  intro cap hfit hcap lane _
+  intro cap hfit hcap hnoswap lane _
   have hlocal := hle lane.ledgerHistory
   cases hzero : laneHeldCount localGrants lane.ledgerHistory with
   | zero => exact Nat.zero_le cap
@@ -291,7 +326,7 @@ public theorem bracket_bounds_local_count {s : State} {localGrants : Array HoldE
     obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp (by simpa using hgmem)
     have hgbound := hcapAll i hi
     simp only [hgp'.1, Bool.not_true, Bool.false_or, decide_eq_true_eq] at hgbound
-    rw [hlh] at hgbound
+    rw [hlh, effectiveLaneHeldCount_eq_laneHeldCount_of_no_swaps s.grants lane.ledgerHistory hnoswap] at hgbound
     omega
 
 end Hydra.Controller.GroupEvaluationBudget
