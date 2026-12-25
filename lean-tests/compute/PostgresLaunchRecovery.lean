@@ -2,14 +2,15 @@ import HydraCompletionPostgres.Evidence
 import HydraWorker.ExecutionAuthority.Core
 import HydraWorkerRecoveryPostgres.Service
 import HydraCompletionPostgres.Reserved
+import HydraTestSupport.Assertions
 
 open Hydra.Agent.ExecutionAuthority Hydra.Agent.Recovery Hydra.Completion
+open Hydra.TestSupport (requireProp)
 
 private abbrev Attempt := Handle UInt64 UInt64 String
 private abbrev Managed := ManagedJournal UInt64 UInt64 String
 
-private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev require := @requireProp
 
 private def pool := "hosted:launches"
 private def slots : UInt64 := 3

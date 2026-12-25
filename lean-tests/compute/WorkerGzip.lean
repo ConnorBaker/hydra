@@ -6,6 +6,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraTransportLaws.Grpc.Gzip
+import HydraTestSupport.Assertions
 
 /-! Start the packaged worker with an empty PATH and let a clean manager
 invoke the executor it selected. A real loopback peer uses pinned gzip for
@@ -15,9 +16,7 @@ open Lean (Json toJson)
 open Std.Net Std.Async
 open Hydra Hydra.Agent Hydra.Agent.NamedAuthority
 open Hydra.Agent.Control (DispatchHandle)
-
-private def require (test : Bool) (message : String) : IO Unit := do
-  unless test do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def route : Route := ⟨String.ofList (List.replicate 64 'a'),
   String.ofList (List.replicate 64 'b'), 4⟩

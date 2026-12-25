@@ -13,6 +13,7 @@ import Std.Async
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
 import HydraQueuePostgresLaws.NamedRealizationConsumer
+import HydraTestSupport.Assertions
 
 /-! Read the fresh installation in ManagedGroupInstallation.lean through
 a separate role without writer privileges. The fixture writer supplies
@@ -23,9 +24,7 @@ The successor mode uses the restarted evaluator capacity fixture. -/
 open Lean Hydra Hydra.Controller Hydra.Completion Std.Async Std.Net
 open NamedEvaluationMaterialization.Postgres NamedRealizationConsumer.Postgres.ManagedObservation
 open WarmPool.Postgres
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (check)
 
 private def output := "/nix/store/00000000000000000000000000000000-result"
 

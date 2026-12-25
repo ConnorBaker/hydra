@@ -9,6 +9,7 @@ import HydraWeb.Jobsets.PostgresMode
 import HydraCompletionPostgresLaws.Promotion
 import HydraCompletionPostgresLaws.Store
 import HydraCompletionSQLiteLaws.Store
+import HydraTestSupport.Assertions
 
 open Lean (Json fromJson? toJson)
 open Hydra.Agent Hydra.Agent.RecoveryPostgres Hydra.Completion Hydra.Controller
@@ -18,14 +19,9 @@ open Hydra.Completion.Postgres (openPinnedRoutedStore)
 open Hydra.Completion.Postgres.Gate (Connection)
 open Hydra.Completion.Postgres.Promotion (Plan backend provision release)
 open Hydra.Completion.PromotionRoute.SQLite (Store openStore)
+open Hydra.TestSupport (reject requireProp)
 
-private def assertThat (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
-
-private def mustReject (action : IO α) (message : String) : IO Unit := do
-  match ← action.toBaseIO with
-  | .error _ => pure ()
-  | .ok _ => throw (IO.userError message)
+private abbrev assertThat := @requireProp
 
 private def requireGateError (part : String) (action : IO α) : IO Unit := do
   let .error error ← action.toBaseIO | throw (IO.userError s!"expected gate refusal: {part}")
@@ -619,12 +615,12 @@ def main (args : List String) : IO Unit := do
     let other := systemId + 1
     let mark := { request with watermark := ⟨s!"postgres:{other}", 0⟩ }
     let wrongCluster := { plan with systemId := other, request := mark }
-    mustReject (wrongCluster.captureRead statement) "wrong cluster read"
-    mustReject (plan.captureRead "SELECT NULL::text") "missing scalar result"
-    mustReject (({ plan with sourceTimeline := 2 } : Plan).captureRead statement)
+    reject (wrongCluster.captureRead statement) "wrong cluster read"
+    reject (plan.captureRead "SELECT NULL::text") "missing scalar result"
+    reject (({ plan with sourceTimeline := 2 } : Plan).captureRead statement)
       "wrong timeline read"
     let wrong := { request with scope := otherScope }
-    mustReject (({ plan with request := wrong } : Plan).captureRead statement) "wrong scope read"
+    reject (({ plan with request := wrong } : Plan).captureRead statement) "wrong scope read"
     let otherDb := { candidate with database := candidate.database.replace "dbname=postgres" "dbname=legacy" }
     let crossed ← ({ plan with candidate := otherDb } : Plan).captureRead statement
     assertThat (← crossed.release).isNone "different standby database authorized release"
@@ -634,10 +630,10 @@ def main (args : List String) : IO Unit := do
     checkCached routing plan (service psql rootPath primary.writer) rootPath
       (connection psql root primary.writer "postgres") cluster
   | "unreachable" =>
-    mustReject (run routing.routes (backend plan) request) "promotion accepted an unavailable former writer"
+    reject (run routing.routes (backend plan) request) "promotion accepted an unavailable former writer"
     expectPending
-    mustReject routed "a pending route issued a completion connection"
-    mustReject (SQLiteRoute.readClaim target pool slots grant.key grant.dispatch)
+    reject routed "a pending route issued a completion connection"
+    reject (SQLiteRoute.readClaim target pool slots grant.key grant.dispatch)
       "a pending route issued a detached claim read"
   | "behind" =>
     assertThat ((← run routing.routes (backend plan) request) = .refused .replay)
@@ -661,9 +657,9 @@ def main (args : List String) : IO Unit := do
       { request with expected := ⟨primary.writer, 3⟩, candidate := ⟨standby.writer, 4⟩ }]
     for changed in changes do
       let other := { plan with request := changed }
-      mustReject ((backend other).fence changed) "a different request used the applied fence cutoff"
+      reject ((backend other).fence changed) "a different request used the applied fence cutoff"
     let wrongSource := { plan with sourceTimeline := 2 }
-    mustReject ((backend wrongSource).fence request) "the applied fence was accepted on a different source timeline"
+    reject ((backend wrongSource).fence request) "the applied fence was accepted on a different source timeline"
     expectPending
   | "staged" =>
     let routes : Routes := { routing.routes with install := fun checked => do
@@ -675,7 +671,7 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "could not recover and stage the applied cutoff with the old endpoint unreachable")
   | "published" =>
     let wrongSource := { plan with sourceTimeline := 2 }
-    mustReject ((backend wrongSource).fence request) "a staged writer accepted a different source fork"
+    reject ((backend wrongSource).fence request) "a staged writer accepted a different source fork"
     let .published receipt ← run routing.routes (backend plan) request
       | throw (IO.userError "could not publish the exact staged writer")
     let staged ← IO.FS.readFile (rootPath / "staged-cutoff")

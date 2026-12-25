@@ -4,11 +4,10 @@ import HydraPlanningFiles.PhaseTelemetry
 import HydraPlanning.PhaseTelemetry.Advice
 import HydraQueueSQLite.DurableQueue
 import HydraCompletionSqlLaws.Codec
+import HydraTestSupport.Assertions
 
 open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry Lean
-
-private def expect (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def populate (sqlite database : System.FilePath) : IO Unit := do
   discard <| Hydra.Completion.Sql.run sqlite #[database.toString, "

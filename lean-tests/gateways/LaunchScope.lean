@@ -8,13 +8,12 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraNixExecution.LaunchScope
 import HydraNixExecutionRecovery.Boundary
 import HydraQueueNixLaws.Planning.WorkerLocality
+import HydraTestSupport.Assertions
 
 open Hydra.Agent
 open Hydra.Agent.LaunchScope
 open Hydra.Agent.NixExecutionBoundary (BuildMode)
-
-private def require (test : Bool) (failure : String) : IO Unit :=
-  unless test do throw (IO.userError failure)
+open Hydra.TestSupport (require)
 
 private def evalPath (nix : System.FilePath) (store system name field : String)
     (floating := false) (inputs := false) : IO String := do
@@ -141,8 +140,6 @@ private def checkAdmission (nix nixStore sqlite : System.FilePath) (store system
   let some grant ← store.authority.dispatch key | throw (IO.userError "lost original dispatch")
   require (grant.claimant == 2 && grant.operation == 12 && grant.descriptor == binding)
     "eligibility altered the committed grant"
-
-
 
 private inductive Comparison where
   | detached | scalar | missing | stale | budget | joint

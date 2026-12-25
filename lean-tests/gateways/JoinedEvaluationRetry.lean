@@ -14,14 +14,13 @@ import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationSQLite.Journal
 import HydraQueue.NamedEvaluationConsumer.JoinedRetry
+import HydraTestSupport.Assertions
 
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator
 open Hydra.Controller.NamedEvaluationConsumer.JoinedRetry
+open Hydra.TestSupport (check)
 
 private def token (n : UInt8) : ByteArray := ⟨Array.replicate 32 n⟩
-
-private def check (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
 
 private def refused (action : IO Inspection) (message : String) : IO Unit := do
   let .refused ← action | throw (IO.userError message)
@@ -124,7 +123,6 @@ private def liveRetry (scheduler evaluator : String) (sqlite dir : System.FilePa
     check (replay.exitCode == 0 && replay.stdout.trimAscii.toString == "recorded 1")
       s!"scheduler lost grant receipt: {replay.stderr}"
 
-
 -- None of the competing issuers has called Start. The protected reader
 -- therefore sees an unknown target even when another writer owns it.
 private def reservations {id : JournalAuthority.Id} (sqlite dir : System.FilePath)
@@ -169,7 +167,6 @@ private def reservations {id : JournalAuthority.Id} (sqlite dir : System.FilePat
   let unrelated ← claim ⟨95, 0⟩ id.val ⟨95, 2⟩ 20
   issue unrelated
   return unrelated.key
-
 
 private def retryReplacement (call : GrantCall) : Json :=
   Json.mkObj [("request", toJson 91), ("generation", toJson 0), ("operation", toJson 41),
@@ -295,7 +292,6 @@ private def command {id : JournalAuthority.Id} (scheduler evaluator : String) (s
   let .terminal 1 .succeeded ← store.authority.authority call.key | throw (IO.userError "missing success")
   let .recorded 1 ← invoke | throw (IO.userError "lost receipt after completion")
   check (← store.authority.held).isEmpty "replay charged terminated work"
-
 
 private inductive Scenario where
   | unjoined

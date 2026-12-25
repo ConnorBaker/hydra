@@ -9,13 +9,12 @@ import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedRealizationConsumer
+import HydraTestSupport.Assertions
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Evaluator RemoteEvaluationWork Std.Async Std.Net
 open NamedEvaluationMaterialization.Postgres PostgresAdmission.Identity
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (check)
 
 -- Interrupt a live coordinator only after its protected comparison.
 -- The caller checks effects separately, since a failed visit can also advance.

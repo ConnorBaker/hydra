@@ -8,6 +8,7 @@ import HydraEvaluation.PhaseTelemetry
 import HydraPlanning.RecordingForecast.Coverage
 import HydraMeteringLaws.PhaseCharges
 import Std.Time
+import HydraTestSupport.Assertions
 
 /-! Linux fixture. Two logical worker roles evaluate the same expression
 on this host. One process includes the launcher through exec and excludes
@@ -17,9 +18,7 @@ Two further processes supply competing load. Limits are controlled. -/
 open Hydra.Completion Hydra.Controller Hydra.Usage Hydra.Usage.PhaseRecording
 open Hydra.Scheduler.PhaseTelemetry
 open Lean (Json toJson)
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (check)
 
 -- Hash a shared 4 KiB string after the known first digest. This gives
 -- Iets about 128 MiB of SHA work before the first byte without retaining

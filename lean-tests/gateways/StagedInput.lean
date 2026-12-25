@@ -12,6 +12,7 @@ import HydraEvaluationApi.InputQuote
 import Std.Time
 import HydraEvaluationNixCacheLaws.InputStaging
 import HydraWebGatewayLaws.Jobsets.Remote
+import HydraTestSupport.Assertions
 
 /-! Staging failures at a protected evaluator. Test missing tools without
 a daemon and, on Linux, two private daemons with an incomplete supplier.
@@ -20,14 +21,12 @@ No provider executable or system manager runs. -/
 open Lean Hydra.Evaluator Hydra.Web.Jobsets
 open Hydra.Controller.RemoteEvaluationWork (Descriptor)
 open Hydra.Evaluator.InputStaging (Artifact Route)
+open Hydra.TestSupport (check)
 
 private def source := "/nix/store/00000000000000000000000000000000-jobs.nix"
 private def artifact : Artifact := ⟨"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", 128⟩
 private def other : Artifact := ⟨"sha256-BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", 128⟩
 private def token : ByteArray := ⟨Array.replicate 32 7⟩
-
-private def check (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
 
 private def checkIdentity : IO Unit := do
   for a in [artifact, other] do IO.ofExcept (a.validate source)

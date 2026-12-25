@@ -1,8 +1,10 @@
 import HydraRegistryShardSQLite.Sealing
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.ShardAuthority
 open Hydra.Evaluator
+open Hydra.TestSupport (check)
 
 private def parent : SQLite.Parent := ⟨"checked parent", "immutable input", ⟨"scope", "a,z"⟩⟩
 private def attempt : Journal.Attempt := ⟨70, 12⟩
@@ -32,9 +34,6 @@ private abbrev Reader := Journal.Reader ByteArray ByteArray ByteArray
 private def resolve (id : JournalAuthority.Id) (reader : Reader)
     (requested : JournalBinding.Identity) : IO (Option Reader) :=
   pure (if identity id == requested then some reader else none)
-
-private def check (condition : Bool) (failure : String) : IO Unit := do
-  unless condition do throw (IO.userError failure)
 
 private def openAuthority (sqlite database : System.FilePath) : IO SQLite.Registry :=
   SQLite.openRegistry sqlite database (fun _ _ _ _ _ _ => pure true) (some fun _ _ => pure true)

@@ -14,6 +14,7 @@ import HydraWorkerServer.Grpc
 import HydraWorkerLaws.WorkerDispatch.Observation
 import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerServerLaws.Grpc
+import HydraTestSupport.Assertions
 
 /-! A named reservation preserves its full demand descriptor when the native
 worker captures and replays a success receipt for an actual Nix result. -/
@@ -22,9 +23,7 @@ open Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.Store
 open Hydra.Agent.Control (DispatchHandle Command Evidence Reply)
 open Std.Async Std.Net
 open Hydra.Controller.WorkerDispatch (recover)
-
-private def require (test : Bool) (message : String) : IO Unit := do
-  unless test do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def withListener (handler : H2.StreamHandler) (run : UInt16 → IO Unit) : IO Unit := do
   let listener ← TCP.Socket.Server.mk

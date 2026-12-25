@@ -52,6 +52,7 @@ import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.RegistrationAdmission
 import HydraWebGatewayLaws.Jobsets.Remote
+import HydraTestSupport.Assertions
 
 /- A fixed PostgreSQL writer holds the caller journal and reservation pool.
 Two separate registration histories deliberately allocate the same keys.
@@ -60,13 +61,11 @@ A protected evaluator reports one job before sealing. The optional guest also ex
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Completion.ResourceReservation (Binding Limit)
 open Lean (Json toJson)
+open Hydra.TestSupport (check)
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
 private abbrev Frame := LiveAdmission.Inventory UInt64 UInt64 String
 private def limits : Array Limit := #[⟨"io", 1⟩, ⟨"cpu", 3⟩]
-
-private def check (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
 
 private def enrollment (cpu : Nat) (first : Bool) : Json :=
   let demand := if first then #[("io", 1), ("cpu", cpu)] else #[("cpu", cpu)]

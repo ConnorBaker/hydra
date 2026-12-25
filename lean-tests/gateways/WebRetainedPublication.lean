@@ -9,11 +9,10 @@ import HydraAdmissionSQLite.SharedRealization
 import HydraCompletionSQLite.Store
 import HydraWebGatewayLaws.Jobsets.Remote
 import HydraCompletionSQLiteLaws.Store
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Completion Hydra.Controller Hydra.Store Hydra.Web.Jobsets
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def key : Key := ⟨0, 0⟩
 private def second : Key := ⟨1, 0⟩

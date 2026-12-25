@@ -2,11 +2,10 @@ import HydraPlacementHighs.Highs
 import HydraPlanning.PhaseTelemetry.Advice
 import HydraPlanning.HeldLoad
 import HydraPlanning.RecordingForecast.Coverage
+import HydraTestSupport.Assertions
 
 open Hydra.Scheduler
-
-private def require (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def request (id : String) (kind : Snapshot.Kind) (charge : Array Nat) : Snapshot.Request :=
   ⟨id, kind, #[⟨"candidate", "worker-A", charge⟩]⟩

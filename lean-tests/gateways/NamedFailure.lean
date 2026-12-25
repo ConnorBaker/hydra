@@ -4,6 +4,7 @@ import HydraNixExecution.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
+import HydraTestSupport.Assertions
 
 /-! Exercise the real named journal, protected occurrence records and Nix
 failure reader. The fixture supplies retained command records in place of
@@ -11,9 +12,7 @@ a system manager and cuts logical resolution before and after commit. -/
 
 open Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Completion
 open Lean (Json toJson)
-
-private def require (ok : Bool) (why : String) : IO Unit := do
-  unless ok do throw (IO.userError why)
+open Hydra.TestSupport (require)
 
 private def record (output : String) (exitCode : Nat)
     (expectedPath := "/nix/store/expected") (origin := "local") : String :=

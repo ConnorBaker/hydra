@@ -4,6 +4,7 @@ import HydraNixExecutionRecovery.Boundary
 import HydraSqlApi.Batch
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpcLaws.NamedAuthority.Resolve
+import HydraTestSupport.Assertions
 
 /-! Exercise both orders at the local admission decision. The test uses
 real gRPC and a protected PostgreSQL admission ledger, a manager that
@@ -17,12 +18,7 @@ open Hydra.Agent.NamedAuthority (ManagedAdmission Route)
 open Hydra.Agent.NixExecutionBoundary
 open Hydra.Controller.WarmPool.Postgres
 open Hydra.Sql.Postgres (Transaction transactionOn)
-
-private def require (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
-
-private def reject (action : IO α) (message : String) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError message)
+open Hydra.TestSupport (require reject)
 
 private def serve (server : _root_.Grpc.Server) (run : UInt16 → IO Unit) : IO Unit := do
   let listener ← TCP.Socket.Server.mk

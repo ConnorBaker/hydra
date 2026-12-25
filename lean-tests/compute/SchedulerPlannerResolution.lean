@@ -1,16 +1,15 @@
 import HydraPlacementHighs.Highs
 import HydraPlacementRpc.Grpc
 import HydraPlacementRpcLaws.Grpc
+import HydraTestSupport.Assertions
 
 /-! Exercise one configured planner against changing addresses without an
 external resolver. Each listening backend runs the pinned HiGHS solver. -/
 
 open Hydra.Scheduler Std.Async Std.Net
+open Hydra.TestSupport (expect)
 
 private def serviceName := "planner.hydra.svc.cluster.local"
-
-private def expect (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def requireError (result : Except String α) (text : String) : IO Unit := do
   let .error cause := result | throw (IO.userError s!"expected planner error: {text}")

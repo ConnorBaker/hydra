@@ -15,12 +15,11 @@ import HydraMeteringLinux.SystemdTelemetry
 import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraMeteringLinuxLaws.SystemdTelemetry
 import HydraWebGatewayLaws.Jobsets.ShardReattachment
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Web.Jobsets
-
-private def expect (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 -- Exercise both worker entry points without a system manager. Return
 -- immediately for detached capture, wait for the inner command.

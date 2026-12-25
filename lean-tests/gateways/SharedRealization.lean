@@ -10,18 +10,17 @@ import HydraCompletionSQLite.Store
 import HydraWeb.Jobsets.Publication
 import HydraWeb.Jobsets.SQLiteMode
 import HydraCompletionSQLiteLaws.Store
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.Controller.SharedRealization
+open Hydra.TestSupport (expect)
 
 private structure Fixture where
   lean : String
   file : String
   sqlite : System.FilePath
   directory : System.FilePath
-
-private def expect (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def Fixture.pool (fixture : Fixture) : IO Pool :=
   openSQLite fixture.sqlite (fixture.directory / "gateway.sqlite") "realization" 1

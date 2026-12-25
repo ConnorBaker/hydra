@@ -1,10 +1,9 @@
 import HydraWeb.Jobsets.Remote
 import HydraWebLocal.Http
+import HydraTestSupport.Assertions
 
 open Hydra.Jobset Hydra.Web.Jobsets.Scoped
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def unavailable (action : IO α) : IO Unit := do
   check (← action.toBaseIO).isOk.not "expected unavailability"

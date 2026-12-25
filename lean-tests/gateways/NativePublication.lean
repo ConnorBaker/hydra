@@ -7,14 +7,13 @@ import HydraDeliverySQLite.NativePublication
 import HydraNixExecution.LaunchDescriptor
 import HydraPlanning.Planning
 import HydraCompletionSqlLaws.Codec
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Store
 open Hydra.Controller.NativePublication
+open Hydra.TestSupport (require reject)
 
 private def key : Key := ⟨40, 2⟩
-
-private def require (actual : Bool) (message : String) : IO Unit := do
-  unless actual do throw (IO.userError message)
 
 -- Operator code cannot turn a pre-commit receipt into a completed launch
 -- or commit arbitrary bytes through a publication journal.
@@ -456,9 +455,6 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
   let (_, _, _) ← openFixture sqlite nix nixStore directory
   IO.println "Native publication reopens the exact first success and withholds its path after root loss."
 
-private def fails (action : IO α) (message : String) : IO Unit := do
-  if let .ok _ ← action.toBaseIO then throw (IO.userError message)
-
 private def fenced (action : IO α) : IO Unit := do
   let .error error ← action.toBaseIO | throw (IO.userError "cached client passed a closed writer gate")
   require (error.toString.contains "Hydra writer incarnation is closed or stale")
@@ -503,15 +499,15 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     let .conflict ← resolve (.succeeded (receipt.push 0)) | throw (IO.userError "changed receipt replayed")
     let .stale ← store.resolve key 8 assignment (.succeeded receipt) | throw (IO.userError "wrong claimant")
     let .stale ← store.resolve key 9 (assignment + 1) (.succeeded receipt) | throw (IO.userError "wrong stamp")
-    fails (Postgres.Evidence.openPool (.fixedTransaction (Hydra.Sql.Postgres.transactionOn client)) "native" 1) "fixed client adopted a routed pool"
-    fails (Postgres.Evidence.openManagedPool scope "native" 1) "managed journal adopted a standalone pool"
-    fails (Postgres.Evidence.openPool scope "native" 2) "quota changed across reopen"
+    reject (Postgres.Evidence.openPool (.fixedTransaction (Hydra.Sql.Postgres.transactionOn client)) "native" 1) "fixed client adopted a routed pool"
+    reject (Postgres.Evidence.openManagedPool scope "native" 1) "managed journal adopted a standalone pool"
+    reject (Postgres.Evidence.openPool scope "native" 2) "quota changed across reopen"
     let other ← openDestination nix nixStore "/nix/store" { settings directory with authority := 82 }
-    fails (NativePublication.Postgres.openJournal pub other) "changed destination policy reopened"
+    reject (NativePublication.Postgres.openJournal pub other) "changed destination policy reopened"
     rejected (publish journal other completed) "changed destination policy"
     discard <| sql "CREATE TABLE hydra_reserved_evidenced.saved AS SELECT lineage FROM hydra_reserved_evidenced.slot_pool;
       UPDATE hydra_reserved_evidenced.slot_pool SET lineage = gen_random_uuid();"
-    fails (store.read key) "stale completion handle read another history"
+    reject (store.read key) "stale completion handle read another history"
     rejected (publish journal destination completed) "stale publication handle"
     let (_, otherPub) ← Postgres.Evidence.openPool scope "native" 1
     let foreignJournal ← NativePublication.Postgres.openJournal otherPub destination
@@ -555,25 +551,25 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     discard <| sql "CREATE TABLE hydra_reserved_evidenced.policy_copy AS
       TABLE hydra_reserved_evidenced.publication_policy;
       DELETE FROM hydra_reserved_evidenced.publication_policy"
-    fails (NativePublication.Postgres.openJournal pub destination) "replaced a missing publication policy"
+    reject (NativePublication.Postgres.openJournal pub destination) "replaced a missing publication policy"
     discard <| sql "INSERT INTO hydra_reserved_evidenced.publication_policy
       TABLE hydra_reserved_evidenced.policy_copy"
     -- Missing relations must never be silently replaced with empty
     -- history. Older pools with neither journal table still serve receipts.
     let other ← openDestination nix nixStore "/nix/store" { settings directory with authority := 82 }
     discard <| sql "ALTER TABLE hydra_reserved_evidenced.publications RENAME TO lost_links"
-    fails (NativePublication.Postgres.openJournal pub destination) "recreated missing links"
+    reject (NativePublication.Postgres.openJournal pub destination) "recreated missing links"
     discard <| sql "ALTER TABLE hydra_reserved_evidenced.publication_policy RENAME TO lost_policy"
     let (reopened, reopenedPub) ← Postgres.Evidence.openPool scope "native" 1
     let .terminal (.succeeded original) ← reopened.store.read key
       | throw (IO.userError "missing publication metadata hid completion")
     require (original == receipt) "changed completion while reopening without publication"
-    fails (NativePublication.Postgres.openJournal reopenedPub other) "rebound a missing journal"
+    reject (NativePublication.Postgres.openJournal reopenedPub other) "rebound a missing journal"
     discard <| sql "ALTER TABLE hydra_reserved_evidenced.lost_links RENAME TO publications"
-    fails (NativePublication.Postgres.openJournal reopenedPub destination) "replaced missing policy table"
+    reject (NativePublication.Postgres.openJournal reopenedPub destination) "replaced missing policy table"
     discard <| sql "ALTER TABLE hydra_reserved_evidenced.lost_policy RENAME TO publication_policy;
       ALTER TABLE hydra_reserved_evidenced.slot_grants RENAME TO lost_holds"
-    fails (Postgres.Evidence.openPool scope "native" 1) "recreated missing capacity history"
+    reject (Postgres.Evidence.openPool scope "native" 1) "recreated missing capacity history"
     discard <| sql "ALTER TABLE hydra_reserved_evidenced.lost_holds RENAME TO slot_grants"
     require (← publish journal destination completed) "lost restored journal"
     let request : Promotion.Request := ⟨"close", pgScope, primary, ⟨"next", 1⟩, ⟨"publication", 0⟩⟩
@@ -582,7 +578,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     fenced (store.release key assignment)
     fenced (resolve (.succeeded receipt))
     discard <| sql "DELETE FROM hydra_reserved_evidenced.slot_pool"
-    fails (Postgres.Evidence.openPool (.fixedTransaction (Hydra.Sql.Postgres.transactionOn client)) "new" 2) "relabelled retained grants"
+    reject (Postgres.Evidence.openPool (.fixedTransaction (Hydra.Sql.Postgres.transactionOn client)) "new" 2) "relabelled retained grants"
     IO.println "PostgreSQL native publication preserved the exact success and detected root loss and fencing."
   | _ => throw (IO.userError "unexpected PostgreSQL publication fixture mode")
 

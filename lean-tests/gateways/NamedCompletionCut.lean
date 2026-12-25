@@ -4,6 +4,7 @@ import HydraQueue.NamedRealizationConsumer
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
+import HydraTestSupport.Assertions
 
 /-! Exercise both sides of the guarded comparison through the scoped
 client, installed worker handler, and named SQLite authority. Invoke the
@@ -12,9 +13,7 @@ registered unary callback directly to choose where delivery fails. -/
 open Hydra.Agent Hydra.Agent.Control Hydra.Agent.ExecutionAuthority Hydra.Completion
 open Hydra.Controller.WorkerDispatch
 open Hydra.Controller.NamedRealizationConsumer
-
-private def require (test : Bool) (message : String) : IO Unit := do
-  unless test do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def evidence : Evidence := ⟨"/nix/store/demo.drv", "out", "/nix/store/demo"⟩
 

@@ -7,17 +7,16 @@ import HydraRegistryPostgres.RealizationRegistration
 import HydraCompletionPostgres.Store
 import HydraWebGatewayLaws.Jobsets.Remote
 import HydraCompletionPostgresLaws.Store
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Web.Jobsets Hydra.Controller Hydra.Controller.Notifications
 open Hydra.Controller.Notifications.BuildDecisions
 open Hydra.Controller.Notifications.BuildDecisions.V1 (inboxScope outboxScope)
 open Hydra.Completion (GuardedStore Key)
+open Hydra.TestSupport (require)
 
 private def scope : Scope := ("project", "main")
 private def subscriber : Subscriber := ⟨"audit", 3⟩
-
-private def require (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
 
 private def reject (operation : IO α) : IO Unit := do
   let .error _ ← operation.toBaseIO | throw (IO.userError "expected publisher refusal")

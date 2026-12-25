@@ -1,9 +1,8 @@
 import HydraWeb.Jobsets.Remote.Scheduled
+import HydraTestSupport.Assertions
 
 open Hydra Hydra.Completion Hydra.Controller Hydra.Evaluator Hydra.Jobset Hydra.Web.Jobsets
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (check)
 
 private def mkReceipt (auth : String) : IO DurableReceipt := do
   let job : Jobset := {
