@@ -21,7 +21,7 @@ public structure InvocationRange where
   first : Nat
   /-- Largest invocation this registry may issue. -/
   last : Nat
-  deriving FromJson, ToJson
+  deriving BEq, DecidableEq, FromJson, ToJson
 
 /-- Different entries have distinct authorities and disjoint closed intervals. -/
 @[expose] public def Separate (ranges : Array InvocationRange) : Prop :=

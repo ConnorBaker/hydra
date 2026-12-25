@@ -28,9 +28,11 @@ public def sqlUtf8Blob (text : String) : String :=
   sqlBlob text.toUTF8
 
 /-- Assert a SQL boolean condition inside a SQLite transaction using a temporary
-table `CHECK (ok = 1)` constraint so violation aborts the batch under `-bail`. -/
+table `CHECK (ok = 1)` constraint with `INSERT OR ROLLBACK` on a separate line
+so violation rolls back the active transaction (safe under SQLite 3.53.3 `-bail`
+and `queryLines`). -/
 public def tempCheck (table cond : String) : String :=
-  s!"CREATE TEMP TABLE {table} (ok INTEGER NOT NULL CHECK (ok = 1)); INSERT INTO {table} VALUES (CASE WHEN {cond} THEN 1 ELSE 0 END);"
+  s!"CREATE TEMP TABLE {table} (ok INTEGER NOT NULL CHECK (ok = 1));\nINSERT OR ROLLBACK INTO {table} VALUES (CASE WHEN {cond} THEN 1 ELSE 0 END);"
 
 /-- Assert a post-write SQL condition by updating an existing `tempCheck` table's
 `ok` column, rolling back the transaction if the check fails. -/

@@ -484,9 +484,9 @@ public def turnoverWhen (sqlite ledger : System.FilePath) (lineage : LedgerLinea
        SELECT request_id, generation, '{next.operation}', resource, units FROM {tablePrefix}_charges WHERE {original} AND {eligible};",
     -- A suppressed release, insertion, winner change or charge must abort
     -- the whole transaction. A losing comparison did not enter this path.
-    Hydra.Sql.SQLite.tempCheck "turnover_check"
-      s!"NOT ({eligible}) OR (({prior}) = '{assignment}' AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {original} AND slot_held = 0)
-         AND ({successor}) = '{assignment.succ}' AND EXISTS (SELECT 1 {current} AND g.operation = '{next.operation}' AND {exactCharges next.request.descriptor}))",
+    "CREATE TEMP TABLE turnover_check (ok INTEGER NOT NULL CHECK (ok = 1));",
+    s!"INSERT OR ROLLBACK INTO turnover_check VALUES (CASE WHEN NOT ({eligible}) OR (({prior}) = '{assignment}' AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {original} AND slot_held = 0)
+         AND ({successor}) = '{assignment.succ}' AND EXISTS (SELECT 1 {current} AND g.operation = '{next.operation}' AND {exactCharges next.request.descriptor})) THEN 1 ELSE 0 END);",
     s!"SELECT {eligible};"]
   Sql.parseBoolIO "1" "0" "unexpected named assignment turnover result" result
 

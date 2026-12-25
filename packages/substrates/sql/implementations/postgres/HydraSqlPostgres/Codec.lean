@@ -68,7 +68,7 @@ public def immutableTableTriggerSql (schema fnName triggerName tableName message
   if ifMissing then
     let trgGuard := dollarQuoteTag createTrigger "trg"
     let trgBlock := s!"DO {trgGuard} BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = '{triggerName}'
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgname = '{triggerName}'
       AND tgrelid = '{schema}.{tableName}'::regclass) THEN
     {createTrigger}
   END IF;
@@ -78,7 +78,7 @@ END {trgGuard};"
 {body} {tag};"
       let fnGuard := dollarQuoteTag fnStmt "fn"
       s!"DO {fnGuard} BEGIN
-  IF to_regprocedure('{schema}.{fnName}()') IS NULL THEN
+  IF pg_catalog.to_regprocedure('{schema}.{fnName}()') IS NULL THEN
     {fnStmt}
   END IF;
 END {fnGuard};

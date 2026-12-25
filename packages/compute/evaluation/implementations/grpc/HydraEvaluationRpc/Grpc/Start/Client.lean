@@ -235,7 +235,9 @@ def startAtAuthorityOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (
     (expectedBinding operation : ByteArray) : IO (Except Error (JournalAuthority.Receipt authority Admission)) :=
   let identity : Prelaunch.Request := ⟨request.attempt, request.profile, expectedBinding, operation⟩
   let bytes := Authority.encode authority identity
-  if (Authority.decodeRequest bytes).toOption = some (authority.val, identity) then
+  if bytes.size > Wire.maxAuthorityRequestBytes then
+    pure (.error (.invalidRequest "oversized evaluator request"))
+  else if (Authority.decodeRequest bytes).toOption = some (authority.val, identity) then
     callMutation endpoint authority Wire.authorityMethod identity bytes Authority.decodeReply
   else pure (.error (.invalidRequest "authority start fields failed the local wire check"))
 
