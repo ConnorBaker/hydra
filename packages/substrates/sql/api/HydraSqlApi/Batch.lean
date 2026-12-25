@@ -21,10 +21,24 @@ public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false
 public def decodeBlob (encoded : String) : Option ByteArray :=
   Hex.decode encoded
 
+/-- Recover bytes from lowercase hexadecimal or return `message`. -/
+public def decodeBlobPure (message encoded : String) : Except String ByteArray :=
+  match decodeBlob encoded with
+  | some bytes => .ok bytes
+  | none => .error message
+
+/-- Recover bytes from canonical lowercase hexadecimal, optionally requiring an
+exact byte length. -/
+public def decodeBlobExact (encoded : String) (size? : Option Nat := none) : Option ByteArray :=
+  Hex.decodeExact encoded size?
+
+/-- Recover UTF-8 text from lowercase hexadecimal bytes. -/
+public def decodeBlobUtf8 (encoded : String) : Option String :=
+  Hex.decodeUtf8 encoded
+
 /-- Recover bytes from lowercase hexadecimal or throw an I/O error with `message`. -/
-public def decodeBlobIO (message : String) (encoded : String) : IO ByteArray := do
-  let some bytes := decodeBlob encoded | throw (IO.userError message)
-  return bytes
+public def decodeBlobIO (message : String) (encoded : String) : IO ByteArray :=
+  IO.ofExcept (decodeBlobPure message encoded)
 
 /-- Encode bytes for use in a hexadecimal SQL blob literal. -/
 public def encodeBlob (bytes : ByteArray) : String :=

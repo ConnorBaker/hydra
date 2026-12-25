@@ -6,7 +6,8 @@ public import Init.System.IO
 
 namespace Hydra.Sql
 
-private def identifier (digits : String) : Except String UInt64 := do
+/-- Purely parse a bounded `UInt64` identifier with the registry diagnostics. -/
+public def decodeUInt64Pure (digits : String) : Except String UInt64 := do
   let some value := digits.toNat?
     | throw "invalid unsigned integer from SQL realization registry"
   if fits : value < UInt64.size then return UInt64.ofNatLT value fits
@@ -14,16 +15,16 @@ private def identifier (digits : String) : Except String UInt64 := do
 
 /-- Reject malformed and out-of-range identifiers before conversion. -/
 public def parseUInt64 (digits : String) : Option UInt64 :=
-  (identifier digits).toOption
+  (decodeUInt64Pure digits).toOption
 
 /-- Preserve the original registry diagnostics for SQL clients. -/
 public def decodeUInt64 (digits : String) : IO UInt64 :=
-  IO.ofExcept (identifier digits)
+  IO.ofExcept (decodeUInt64Pure digits)
 
 /-- `decodeUInt64` is a pure `IO.ofExcept` conversion. -/
 public theorem decodeUInt64_eq_ofExcept (digits : String) :
     ∃ e : Except String UInt64, decodeUInt64 digits = IO.ofExcept e :=
-  ⟨identifier digits, rfl⟩
+  ⟨decodeUInt64Pure digits, rfl⟩
 
 end Hydra.Sql
 

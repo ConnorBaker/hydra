@@ -2,6 +2,8 @@ module
 
 public import Init.System.IO
 public import HydraSqlApi.Batch
+public import HydraSqlApi.Reply
+public import HydraSqlPostgres.Codec
 import HydraSql.Batch
 
 /-! PostgreSQL transactions against one configured client. The caller selects
@@ -18,8 +20,34 @@ public abbrev Transaction := Hydra.Sql.Transaction
 public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false) : String :=
   Hydra.Sql.beginTransactionSql readOnly repeatableRead
 
-private def batchArgs : Array String :=
+/-- Standard non-interactive batch flags for `psql` subprocess invocations. -/
+public def batchArgs : Array String :=
   #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only", "--set", "ON_ERROR_STOP=1"]
+
+/-- Execute discrete PostgreSQL commands via `psql` with `batchArgs`, optional
+`statement_timeout` and `lock_timeout` session settings, and strict stderr
+rejection. -/
+public def runPsqlCommands (psql : System.FilePath) (database : String)
+    (commands : Array String)
+    (statementTimeout : Option String := none)
+    (lockTimeout : Option String := none)
+    (connectTimeoutSec : Nat := 5)
+    (errorPrefix : String := "PostgreSQL command failed") : IO String := do
+  let mut prelude := "SET client_min_messages = warning;"
+  if let some st := statementTimeout then
+    let lit ← IO.ofExcept (Hydra.Sql.sqlTextLiteral? st)
+    prelude := s!"{prelude} SET statement_timeout = {lit};"
+  if let some lt := lockTimeout then
+    let lit ← IO.ofExcept (Hydra.Sql.sqlTextLiteral? lt)
+    prelude := s!"{prelude} SET lock_timeout = {lit};"
+  let args := batchArgs ++ #["--dbname", database, "--command", prelude]
+  let args := commands.foldl (fun acc command => acc.push "--command" |>.push command) args
+  try
+    Sql.runConfigured
+      { cmd := psql.toString, args, env := #[("PGCONNECT_TIMEOUT", some (toString connectTimeoutSec))] }
+      (rejectStderr := true)
+  catch err =>
+    throw (IO.userError s!"{errorPrefix}: {err}")
 
 private def commitMarker : String := "hydra-journal-committed"
 
@@ -117,7 +145,7 @@ private def writerTag (body : String) : String :=
 
 /-- SQL `DO` guard asserting that the PostgreSQL session is a writable primary. -/
 public def primaryWriteGuard (message : String := "expected a writable primary") : String :=
-  let safe := (message.replace "\x00" "").replace "'" "''"
+  let safe := Hydra.Sql.sqlQuote (message.replace "\x00" "")
   let tag := writerTag safe
   s!"DO {tag} BEGIN
   IF pg_is_in_recovery() OR current_setting('default_transaction_read_only') <> 'off' THEN
