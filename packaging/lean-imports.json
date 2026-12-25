@@ -998,6 +998,7 @@
   "packages/control/test-support/HydraTestSupport/Temp.lean":{"external":["Init"],"local":[],"module":"HydraTestSupport.Temp"},
   "packages/foundation/core-algebras/HydraFoundationAlgebras/FencedCell.lean":{"external":["Init"],"local":[],"module":"HydraFoundationAlgebras.FencedCell"},
   "packages/foundation/core-algebras/HydraFoundationAlgebras/MealyLog.lean":{"external":["Init"],"local":[],"module":"HydraFoundationAlgebras.MealyLog"},
+  "packages/foundation/core-algebras/HydraFoundationAlgebras/NonEmpty.lean":{"external":["Init"],"local":[],"module":"HydraFoundationAlgebras.NonEmpty"},
   "packages/foundation/core-algebras/HydraFoundationAlgebras/Opaque.lean":{"external":["Init"],"local":[],"module":"HydraFoundationAlgebras.Opaque"},
   "packages/foundation/core-algebras/HydraFoundationAlgebras/TwoStageLedger.lean":{"external":["Init"],"local":["packages/foundation/core-algebras/HydraFoundationAlgebras/WithReceipts.lean"],"module":"HydraFoundationAlgebras.TwoStageLedger"},
   "packages/foundation/core-algebras/HydraFoundationAlgebras/WithReceipts.lean":{"external":["Init"],"local":[],"module":"HydraFoundationAlgebras.WithReceipts"},
