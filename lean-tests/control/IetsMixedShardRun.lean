@@ -2,12 +2,11 @@ import HydraRegistryShardSQLite.IetsRun
 import HydraRegistryShardSQLite.IetsCoverage
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.ShardAuthority
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def leaf := r#"{"attrPath":["leaf"],"drvPath":"leaf.drv","outputs":{"out":null}}"#
 private def retiredLeaf := r#"{"attrPath":["retired"],"drvPath":"retired.drv","outputs":{"out":null}}"#

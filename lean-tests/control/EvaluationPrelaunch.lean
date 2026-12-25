@@ -5,18 +5,17 @@ import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraEvaluationApi.Prelaunch
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 /-! Delay an authorized Start across replacement and evaluator restart. -/
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork
+open Hydra.TestSupport (check)
 
 private abbrev Route := Endpoint Grpc.Start.Error
 private abbrev GrantStore := ResourceReservation.Store
-
-private def check (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
 
 private def claimant : UInt64 := 17
 private def profile : Profiles.Profile := ⟨"gated", "gate", #[], none⟩

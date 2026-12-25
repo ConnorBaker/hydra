@@ -6,9 +6,11 @@ import HydraRegistrySQLite.JobsetRunRegistry
 import HydraTransport.Grpc
 import Lean.Data.Json
 import HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Lean Std.Async Std.Net
 open Hydra.Controller.JobsetRunRegistry (Registration Run)
+open Hydra.TestSupport (require)
 
 private abbrev RPC := JobsetRunRegistry.Grpc.ByteRegistry
 private abbrev Endpoint := JobsetRunRegistry.Grpc.Endpoint
@@ -24,9 +26,6 @@ private def submission := ByteArray.mk #[128, 0]
 private def binding := ByteArray.mk #[0, 255, 38, 58]
 private def candidate := "different source resolution".toUTF8
 private def serviceName := "trigger-registry-test"
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def waitFor (description : String) (check : IO Bool) : IO Unit := do
   for _ in [:600] do

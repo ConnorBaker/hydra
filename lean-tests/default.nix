@@ -21,6 +21,7 @@ let
     }
   ];
   inherit (fixtures)
+    mkGateWait
     loseNamedGrant
     interruptInbox
     openSourceProducer
@@ -411,22 +412,28 @@ let
       "$nix" daemon --store "local?root=$base/evaluator" --socket-path "$NIX_DAEMON_SOCKET_PATH" &
       daemon=$!
       trap 'kill "$daemon" || true; wait "$daemon" || true' EXIT
-      for i in {1..200}; do
-        if [[ -S "$NIX_DAEMON_SOCKET_PATH" ]]; then break; fi
-        sleep 0.05
-      done
-      test -S "$NIX_DAEMON_SOCKET_PATH"
+      ${mkGateWait {
+        resumeFile = "$NIX_DAEMON_SOCKET_PATH";
+        testFlag = "-S";
+        sleepSeconds = "0.05";
+        iterations = 200;
+        onResume = "break";
+        onTimeout = ''test -S "$NIX_DAEMON_SOCKET_PATH"'';
+      }}
 
       # A second evaluator uses its own daemon for both measurement and staging.
       export SECOND_INPUT_SOCKET="$base/second.socket"
       "$nix" daemon --store "local?root=$base/second" --socket-path "$SECOND_INPUT_SOCKET" &
       second=$!
       trap 'kill "$daemon" "$second" || true; wait "$daemon" "$second" || true' EXIT
-      for i in {1..200}; do
-        if [[ -S "$SECOND_INPUT_SOCKET" ]]; then break; fi
-        sleep 0.05
-      done
-      test -S "$SECOND_INPUT_SOCKET"
+      ${mkGateWait {
+        resumeFile = "$SECOND_INPUT_SOCKET";
+        testFlag = "-S";
+        sleepSeconds = "0.05";
+        iterations = 200;
+        onResume = "break";
+        onTimeout = ''test -S "$SECOND_INPUT_SOCKET"'';
+      }}
       for tool in nix nix-store; do
         printf '%s\n' '#!${pkgs.runtimeShell}' 'export NIX_DAEMON_SOCKET_PATH="$SECOND_INPUT_SOCKET"' \
           "exec ${pkgs.nix}/bin/$tool \"\$@\"" > "$base/$tool"

@@ -4,11 +4,10 @@ import HydraEvaluationNixCache.DerivationPublication.Repair
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationSQLite.Journal
 import HydraCompletionSqlLaws.Codec
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Evaluator.DerivationPublication
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def rejected (action : IO Unit) (label : String) : IO Unit := do
   if let .ok _ ← action.toBaseIO then throw (IO.userError s!"accepted {label}")

@@ -1,11 +1,10 @@
 import HydraEvaluation.IetsInventory
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator
 open Hydra.Evaluator.IetsInventory
 open Lean
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def producer : Producer := ⟨"iets worker", ⟨31, 4⟩, "same retained source".toUTF8⟩
 

@@ -2,12 +2,11 @@ import HydraEvaluationPostgres.Protected
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationSQLite.Journal
 import HydraIngestion.Remote
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator Std.Async Std.Net
 open Hydra.Evaluator.Journal
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 -- Compare the byte observations and statuses, never the provider-specific
 -- snapshot labels. Only stability within one protected journal is required.

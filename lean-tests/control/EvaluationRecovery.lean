@@ -1,14 +1,13 @@
 import HydraCompletionSQLite.ResourceReserved
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraTestSupport.Assertions
 
 /-! Seed an ordinary headless grant. Recheck attributed reports against the
 exact old and replacement receipts independently of scheduler process state. -/
 
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator
-
-private def check (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 def main (args : List String) : IO Unit := do
   let [phase, sqlite, dir, authority, current, port, limit] := args

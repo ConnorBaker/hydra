@@ -1,12 +1,11 @@
 import HydraRegistryShardSQLite.IetsCoverage
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.ShardAuthority
 open Hydra.Controller.ShardAuthority.IetsCoverage
 open Hydra.Evaluator
 open Hydra.Evaluator.ShardPlanner (geometry)
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def decode (raw : String) : IO (Iets.Report × String) :=
   return (← IO.ofExcept (Iets.parseLine raw), raw)

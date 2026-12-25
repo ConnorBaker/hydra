@@ -36,6 +36,7 @@ let
     {
       readyFile ? null,
       resumeFile,
+      testFlag ? "-e",
       sleepSeconds ? "0.02",
       iterations ? 500,
       onResume ? "exit 75",
@@ -44,7 +45,7 @@ let
     ''
       ${pkgs.lib.optionalString (readyFile != null) ": > \"${readyFile}\""}
       for ((i=0; i<${toString iterations}; i++)); do
-        if [[ -e "${resumeFile}" ]]; then ${onResume}; fi
+        if [[ ${testFlag} "${resumeFile}" ]]; then ${onResume}; fi
         ${pkgs.coreutils}/bin/sleep ${sleepSeconds}
       done
       ${onTimeout}
@@ -59,10 +60,14 @@ let
     for arg in "$@"; do
       case "$arg" in
         */release.nix)
-          for ((i=0; i<600; i++)); do
-            if test -f "$arg"; then exit 0; fi
-            ${pkgs.coreutils}/bin/sleep 0.1
-          done
+          ${mkGateWait {
+            resumeFile = "$arg";
+            testFlag = "-f";
+            sleepSeconds = "0.1";
+            iterations = 600;
+            onResume = "exit 0";
+            onTimeout = "";
+          }}
           ;;
       esac
     done
@@ -140,13 +145,14 @@ in
     for arg in "$@"; do
       case "$arg" in
         */drain-release.nix)
-          for ((i=0; i<600; i++)); do
-            if test -f "$arg.unblock"; then
-              printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/early.drv","outputs":{"out":null}}'
-              exit 0
-            fi
-            ${pkgs.coreutils}/bin/sleep 0.05
-          done
+          ${mkGateWait {
+            resumeFile = "$arg.unblock";
+            testFlag = "-f";
+            sleepSeconds = "0.05";
+            iterations = 600;
+            onResume = ''printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/early.drv","outputs":{"out":null}}'; exit 0'';
+            onTimeout = "";
+          }}
           ;;
       esac
     done
@@ -320,14 +326,14 @@ in
           test "$#" -eq 5 && test "$2" = --no-link && test "$3" = --json && test "$4" = -- && \
             test "$5" = '/nix/store/11111111111111111111111111111111-selected.drv^out' || exit 40
           printf '%s\n' "$*" >> "$work/entered"
-          for ((attempt=0; attempt<1200; ++attempt)); do
-            if test -f "$work/finish"; then
-              printf '%s\n' '[{"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":"/nix/store/00000000000000000000000000000000-expected"}}]'
-              exit
-            fi
-            ${pkgs.coreutils}/bin/sleep 0.1
-          done
-          exit 41 ;;
+          ${mkGateWait {
+            resumeFile = "$work/finish";
+            testFlag = "-f";
+            sleepSeconds = "0.1";
+            iterations = 1200;
+            onResume = ''printf '%s\n' '[{"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":"/nix/store/00000000000000000000000000000000-expected"}}]' ; exit'';
+            onTimeout = "exit 41";
+          }} ;;
         path-info)
           test -f "$work/finish" || exit 42
           printf '%s\n' '{"info":{"00000000000000000000000000000000-expected":{"version":2,"storeDir":"/nix/store","narHash":"sha256-issuer-fixture","narSize":54,"references":[]}}}'
@@ -367,10 +373,12 @@ in
 
   warmEntryCommand = pkgs.writeShellScript "hydra-warm-entry-command" ''
     printf '%s\n' "$*" >> "$HYDRA_WARM_ENTRY_DIR/entered"
-    for ((attempt = 0; attempt < 600; ++attempt)); do
-      if [ -e "$HYDRA_WARM_ENTRY_DIR/release" ]; then exit 24; fi
-      ${pkgs.coreutils}/bin/sleep 0.02
-    done
-    exit 32
+    ${mkGateWait {
+      resumeFile = "$HYDRA_WARM_ENTRY_DIR/release";
+      sleepSeconds = "0.02";
+      iterations = 600;
+      onResume = "exit 24";
+      onTimeout = "exit 32";
+    }}
   '';
 }

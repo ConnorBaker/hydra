@@ -1,12 +1,11 @@
 import HydraCompletionSQLite.Reserved
 import HydraPlanning.Planning.Measured
+import HydraTestSupport.Assertions
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Hydra.Controller.Planning
 open Hydra.Usage.PhaseRecording (Recording)
-
-private def expect (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 -- None of these private grant fields occur in the hard planner snapshot.
 private inductive Operation where | first | second | other deriving DecidableEq

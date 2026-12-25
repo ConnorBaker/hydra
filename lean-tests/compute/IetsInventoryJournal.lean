@@ -1,13 +1,12 @@
 import HydraEvaluationNixCache.IetsInventoryJournal
 import HydraEvaluation.IetsInventoryJournal.Partition
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator
 open Hydra.Evaluator.IetsInventoryJournal
 open ShardPlanner (Geometry geometry)
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def positive (name : String) : String :=
   "{\"attrPath\":" ++ name ++ ",\"drvPath\":\"observed.drv\",\"outputs\":{\"out\":null}}\n"

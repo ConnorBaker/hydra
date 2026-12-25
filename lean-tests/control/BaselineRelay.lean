@@ -10,15 +10,14 @@ import HydraElasticityFiles.WarmPool.Pressure
 import HydraElasticity.WarmPool.Inspection
 import HydraElasticitySQLite.WarmPool
 import Std.Time
+import HydraTestSupport.Assertions
 
 /-! Synthetic meter and replica provider with in-process unary calls.
 The relay and scaler share the actual file and the scaler observes SQLite grants. -/
 
 open Hydra.Agent Hydra.Completion Hydra.Controller.WarmPool
 open Hydra.Controller.Planning.Baseline
-
-private def check (ok : Bool) (why : String) : IO Unit := do
-  unless ok do throw (IO.userError why)
+open Hydra.TestSupport (check)
 
 private def reserve (ledger : ReservedStore) (who : UInt64) : IO Unit := do
   let key : Key := ⟨who, 0⟩

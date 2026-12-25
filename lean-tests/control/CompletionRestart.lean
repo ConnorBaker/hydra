@@ -1,9 +1,8 @@
 import HydraSystemLaws.Execution.DatabaseFailover
+import HydraTestSupport.Assertions
 
 open Hydra.Completion Hydra.Persistence Hydra.Persistence.Failover
-
-private def expect (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (expect)
 
 private def readAt (pin : Writer) (k : Key) (start finish : Nat) (row : Observation) : Transaction :=
   ⟨pin, ⟨start, .read k, some (finish, .observed row)⟩, row, .observed row, row⟩
