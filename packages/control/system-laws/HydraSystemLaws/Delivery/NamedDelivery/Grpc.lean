@@ -548,39 +548,6 @@ namespace Hydra.Controller.NamedDelivery.Postgres.Journal
 open Lean Store Store.PublicationRefinement.Joint Protocol.NamedDelivery NamedDelivery.Publication Hydra.WP Std.WP
 open Store.NamedReceipt hiding observe
 
-/-- A successful handoff loads the exact protected issue and first report,
-verifies its receiving closure afresh, and requests release of just the
-authorized source under the receiving operation's shared use lock.
-The release can finish or repeat an earlier retirement. -/
-private theorem releaseSource_checked {j : Journal} {scope : Scope} {pin : ReleasePin}
-    {receiver : Store.Retention.Registry} {authority : Store.Retention.ReleaseAuthority} {s t : World}
-    (ok : j.releaseSource scope pin receiver authority s = .ok () t) :
-    ∃ (state : State scope) (first : Json) (claim : Claim) (result : Confirmed claim) (a b c : World),
-      j.load scope s = .ok (some state) a ∧ (toJson state.event).compress = (toJson pin.issue).compress ∧
-      state.first = some first ∧ state.event.order.check = .ok claim ∧ claim.root = scope.artifact ∧
-      claim.source = pin.source ∧ claim.source.directory ≠ receiver.directory.toString ∧
-      state.event.order.checkReport first = .ok pin.reference ∧ Handoff.recheck claim receiver first a = .ok result b ∧
-      (Handoff.answer result).reference = pin.reference.toUTF8 ∧ result.retained.observation.roots = #[scope.artifact] ∧
-      (∀ path : String, claim.table[path]? = result.retained.observation.table[path]?) ∧
-      VerifiedRead receiver (Handoff.answer result).tag result.retained c ∧
-      Store.Retention.UsedBy receiver claim.key result.retained (Store.Retention.RecordedRelease authority pin.source) b t := by
-  apply Triple.of_ok ok; unfold releaseSource; set_option experimental.vcgen true in vcgen
-  rename_i _ a loaded st hst first prior claim selected same ref reported accepted b seen res u held hres hu
-  subst hst hres hu; simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at same
-  obtain ⟨⟨⟨⟨issue, handle⟩, dirEq⟩, dest⟩, _⟩ := same; obtain ⟨saved, checked, _, _, linked⟩ := Handoff.recheck_returns seen
-  have report : st.event.order.checkReport first = .ok saved.reference := by
-    unfold Handoff.checkSaved at checked; change order.checkReport first = _
-    simp only [Order.checkReport, selected, bind, Except.bind, Receiver.checkReport, pure, Except.pure]; rw [← dirEq, ← dest, checked]
-  have refEq := (Except.ok.inj (report.symm.trans reported)).trans (beq_iff_eq.mp accepted)
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, valid, root⟩ := st.bound; cases Except.ok.inj (valid.symm.trans selected)
-  have active := seen; unfold Handoff.recheck at active; rw [checked] at active
-  obtain ⟨_, _, _, _, _, observed, tag⟩ := Handoff.observe_active active; obtain ⟨_, _, c, captured⟩ := Handoff.active_capture observed
-  refine ⟨st, first, claim, result, a, b, c, loaded, issue, prior, selected, root, handle, by rwa [dirEq], by rw [← refEq]; exact report, seen,
-    by rw [linked, ← refEq]; exact saved.canonical, by rw [result.roots, root], result.metadata_eq, by rw [tag]; exact retained_read captured,
-    (Store.Retention.Registry.withUse_checked held).2.map fun x y ran => ?_⟩
-  apply Triple.of_ok ran; set_option experimental.vcgen true in vcgen
-  rename_i _ released _ call hres hstate; cases released <;> cases hres; subst hstate; exact Store.Retention.ReleaseAuthority.release_recorded call
-
 variable {j : Journal} {scope : Scope} {s t : World} {call : Call} {root : PublicationEvidence.Artifact}
 
 /-- An unconfirmed issue ends the read at the journal, before any receiver call. -/

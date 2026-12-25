@@ -119,10 +119,6 @@ public def Owner (i : Invocation) (work : Descriptor) : Prop :=
       (Hydra.Evaluation.Prelaunch.begin i.prior
         (Profiles.journalBinding (profile.binding exe) (some work.operation))).1 = result
 
-private theorem admitted_of_fresh {i : Invocation} {work : Descriptor} {answer : Profiles.Admission}
-    (fresh : i.prior = none) (handled : i.Handled work answer) : answer = .admitted := by
-  have decision := handled.decision.2.2; rw [fresh] at decision; cases answer <;> [rfl; cases decision]
-
 open Hydra.Evaluator.Grpc.Fallback (Ranged acknowledged)
 
 section Settlement

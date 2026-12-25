@@ -206,14 +206,6 @@ public theorem bounds_interval_iff {first last : Reading} {p : Point}
   exact ⟨fun ⟨used, ⟨start, a, b⟩, limit⟩ => ⟨start, used, a, b, limit⟩,
     fun ⟨start, used, a, b, limit⟩ => ⟨used, ⟨start, a, b⟩, limit⟩⟩
 
-private def burst (source : RetainedProfile) (early : Bool) : Recording :=
-  ⟨{ source with clock := some .elapsed, points :=
-    #[⟨10, some (if early then 10 else 0), none, none⟩,
-      ⟨10, some (if early then 0 else 10), none, none⟩] }, .launch, 0, .sampleLimit⟩
-
-private def reading (name : String) (clock cpu : Nat) : Reading :=
-  ⟨name, clock, some cpu, none, none⟩
-
 end Duration
 
 section Lag
@@ -239,72 +231,6 @@ public theorem Offer.aligned {series : Series} {i n : Nat}
       · rename_i eq; exact ((estimate_eq_some_iff ..).mp eq).2.1
       · cases measured
     · contradiction
-
-private def columns (xs : Array Series) : Array Column :=
-  xs.flatMap fun series => series.held.mapIdx fun i x => ⟨series, i, x⟩
-
-private theorem layout (offer : Offer) (grid : Grid) (r : Recording) (acq : Nat) (xs : Array Series) :
-    let values := xs.flatMap (offer.recordedCharges grid r acq)
-    (columns xs).size = values.size ∧
-    ∀ (i : Nat) (col : Column) (n : Nat), (columns xs)[i]? = some col → col.series.worker = offer.selection.worker →
-      values[i]? = some (.ok n) → offer.offsetUsec + r.offsetUsec ≤ col.slot * grid.slotUsec := by
-  rw [← xs.toArray_toList]; generalize xs.toList = ys
-  induction ys using List.reverseRecOn with
-  | nil => simp [columns]
-  | append_singleton ys series ih =>
-    rw [show (ys ++ [series]).toArray = ys.toArray.push series by simp]
-    let xs := ys.toArray; dsimp only [columns] at *
-    rw [Array.flatMap_push, Array.flatMap_push]
-    refine ⟨?_, fun i col n found target value => ?_⟩
-    · simp only [Array.size_append, Array.size_mapIdx, ih.1, Offer.recordedCharges, seriesCharges]
-      split <;> simp [sweep_eq_map]; split <;> simp
-    · by_cases lt : i < (columns xs).size <;> dsimp only [columns, xs] at lt
-      · rw [Array.getElem?_append_left lt] at found; rw [Array.getElem?_append_left (ih.1 ▸ lt)] at value
-        exact ih.2 i _ _ found target value
-      · have le := Nat.le_of_not_lt lt
-        rw [Array.getElem?_append_right le, Array.getElem?_mapIdx] at found
-        rw [Array.getElem?_append_right (ih.1 ▸ le), ← ih.1] at value
-        obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp found; exact Offer.aligned target value
-
-private def Copied (values : Array (Except String Nat))
-    (row : CommonDimensions.Row) (rest : Subarray (Except String Nat)) : Prop :=
-  rest.array = values ∧ rest.start = row.size ∧
-  ∀ (i n : Nat), row[i]? = some (some n) → values[i]? = some (.ok n)
-
-private theorem empty (v : Array (Except String Nat)) : Copied v #[] (Std.toStream v) := by
-  simp [Copied, Std.toStream, Std.Rii.Sliceable.mkSlice, Array.toSubarray, Subarray.start, Subarray.array]
-
-private theorem copy {values : Array (Except String Nat)} {row : CommonDimensions.Row}
-    {rest tail : Subarray (Except String Nat)} {x : Except String Nat}
-    (prior : Copied values row rest) (step : Std.Stream.next? rest = some (x, tail)) :
-    Copied values (row.push x.toOption) tail := by
-  obtain ⟨rfl, size, valid⟩ := prior; simp only [Std.Stream.next?] at step
-  split at step <;> cases step
-  refine ⟨rfl, by rw [Array.size_push, ← size]; rfl, fun i n measured => ?_⟩
-  rw [Array.getElem?_push] at measured
-  split at measured
-  · rename_i same
-    rw [same, ← size, Array.getElem?_eq_getElem (by have := rest.stop_le_array_size; omega)]
-    simp only [Except.toOption] at measured; split at measured <;> simp_all
-  · exact valid i n measured
-
-private def Supplied (values : Array (Except String Nat)) (rows : Array CommonDimensions.Row) : Prop :=
-  ∃ row ∈ rows, ∀ (i n : Nat), row[i]? = some (some n) → values[i]? = some (.ok n)
-
-private theorem supported {workers : Array String} {rows : Array CommonDimensions.Row}
-    (used : Supplied (grid.series.flatMap (offer.recordedCharges grid r acq)) rows)
-    (dest : offer.selection.worker ∈ workers)
-    {i : Nat} {col : Column} (found : (columns grid.series)[i]? = some col)
-    (kept : i ∈ CommonDimensions.keep workers ((columns grid.series).map Column.dimension) rows) :
-    offer.offsetUsec + r.offsetUsec ≤ col.slot * grid.slotUsec := by
-  obtain ⟨_, _, ⟨⟨_, first⟩, _⟩, peers⟩ := CommonDimensions.peer_kept _ _ kept
-  obtain ⟨j, _, ⟨_, other⟩, known⟩ := peers _ dest
-  obtain ⟨row, mem, cells⟩ := used; obtain ⟨n, read⟩ := known _ mem
-  rw [Array.getElem?_map, found] at first; rw [Array.getElem?_map] at other
-  obtain ⟨target, atTarget, same⟩ := Option.map_eq_some_iff.mp other
-  have slot : target.slot = col.slot :=
-    congrArg (fun k => k.2.1) ((congrArg (fun d => d.2.1) same).trans (congrArg (fun d => d.2.1) (Option.some.inj first)).symm)
-  rw [← slot]; exact (layout ..).2 j target n atTarget (congrArg Prod.fst same) (cells _ _ read)
 
 variable {cfg : Config} {history : Array Recording} {out : Report}
 

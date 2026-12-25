@@ -173,37 +173,6 @@ public theorem published
   obtain ⟨a, b, c⟩ := result.receipt.known_output decodedDesc
   exact ⟨a.trans (drvEq.trans drv.symm), b.trans nameEq,
     (request.agrees_iff path).mpr fun literal mem => (c literal (outputEq.trans mem)).symm.trans pathEq.symm⟩
-private theorem recheck {store pub result u}
-    (evidenced : Pool.store pool = .inr store)
-    (installed : Pool.publication pool = some pub)
-    (done : Pool.completed pool store key job output s = .ok (.terminal .succeeded, some result) u) :
-    let checked := (NativePublication.observe (Publication.journal pub)
-      (Publication.destination pub) result).toBaseIO u
-    let path := checked.val.toOption.bind fun live =>
-      live.map fun _ => result.receipt.result.path
-    let message := match checked.val with
-      | .ok (some _) => none
-      | .ok none => some "Current retention is unconfirmed"
-      | .error _ => some "Current retention verification failed"
-    pool.observePublication key job output s = .ok (.terminal .succeeded,
-      some ⟨result.receipt.result.path, some (Pool.config pool).name⟩,
-      some (⟨(Publication.destination pub).name, path.isSome, message⟩, path)) checked.state := by
-  unfold Pool.observePublication Pool.inspect
-  simp only [evidenced, installed, bind_assoc]; rw [EIO.bind_of_ok _ done]; dsimp only; simp only [bind_assoc]
-  cases hx : NativePublication.observe (Publication.journal pub) (Publication.destination pub) result u with
-  | error err v =>
-    have hCur : (liftM (NativePublication.observe (Publication.journal pub) (Publication.destination pub) result >>=
-        fun o => pure (o.map fun c => (⟨Publication.destination pub, result, c⟩ : NativePublication.Member))).toBaseIO :
-        IO _) u = .ok (.error err) v := by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq, EIO.bind_of_error _ hx]
-    erw [EIO.bind_of_ok _ hCur, EIO.toBaseIO_eq_error.mpr hx]
-    exact (EIO.bind_of_ok _ (EIO.pure_eq _ v)).trans (EIO.pure_eq _ v)
-  | ok answer v =>
-    have hCur : (liftM (NativePublication.observe (Publication.journal pub) (Publication.destination pub) result >>=
-        fun o => pure (o.map fun c => (⟨Publication.destination pub, result, c⟩ : NativePublication.Member))).toBaseIO :
-        IO _) u = .ok (.ok (answer.map fun c => (⟨Publication.destination pub, result, c⟩ : NativePublication.Member))) v := by
-      rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq, EIO.bind_of_ok _ hx, EIO.pure_eq]
-    erw [EIO.bind_of_ok _ hCur, EIO.toBaseIO_eq_ok.mpr hx]
-    cases answer <;> exact (EIO.bind_of_ok _ (EIO.pure_eq _ v)).trans (EIO.pure_eq _ v)
 end Display
 section Destination
 open Hydra.Evaluator Hydra.Store Hydra.Store.PublicationEvidence Hydra.Store.PublicationRefinement
