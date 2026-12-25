@@ -11,12 +11,14 @@ program
   wrap =
     {
       lib,
-      writeShellScriptBin,
+      writeShellApplication,
       systemd,
     }:
 
-    writeShellScriptBin "hydra-phase-collect" ''
-      export HYDRA_TELEMETRY_SYSTEMCTL=${systemd}/bin/systemctl
-      exec ${lib.getExe program} "$@"
-    '';
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
+      name = "hydra-phase-collect";
+      inherit program;
+      inheritPath = true;
+      runtimeEnv.HYDRA_TELEMETRY_SYSTEMCTL = "${systemd}/bin/systemctl";
+    };
 }

@@ -20,9 +20,9 @@ program
       gitMinimal,
     }:
 
-    writeShellApplication {
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-direct-gateway";
-      inheritPath = false;
+      inherit program;
       runtimeInputs = [
         coreutils
         curl
@@ -34,9 +34,6 @@ program
         HYDRA_WEB_NIX_STORE = "${nix}/bin/nix-store";
         HYDRA_WEB_SQLITE = "${sqlite.bin}/bin/sqlite3";
       };
-      text = ''
-        umask 077
-        exec ${lib.getExe program} "$@"
-      '';
+      extraText = "umask 077";
     };
 }

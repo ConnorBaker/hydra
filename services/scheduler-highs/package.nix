@@ -16,12 +16,12 @@ program
       coreutils,
     }:
 
-    writeShellApplication {
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-scheduler-highs";
-      inheritPath = false;
-      text = ''
-        exec ${lib.getExe program} \
-          ${highs}/bin/highs ${coreutils}/bin/timeout "$@"
-      '';
+      inherit program;
+      extraArgs = [
+        "${highs}/bin/highs"
+        "${coreutils}/bin/timeout"
+      ];
     };
 }

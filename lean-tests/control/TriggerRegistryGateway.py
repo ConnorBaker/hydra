@@ -15,27 +15,22 @@ import tempfile
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
-
-def ports(count):
-    with ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
-        for listener in sockets:
-            listener.bind(("127.0.0.1", 0))
-        return [listener.getsockname()[1] for listener in sockets]
+try:
+    from hydra_fixture import free_ports as ports, http_json, stop_process as stop, wait_for
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from hydra_fixture import free_ports as ports, http_json, stop_process as stop, wait_for
 
 
 def until(observe, note):
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        try:
-            if result := observe():
-                return result
-        except (OSError, KeyError, TypeError):
-            pass
-        time.sleep(0.05)
-    raise RuntimeError(note)
+    return wait_for(
+        observe,
+        note,
+        timeout=10,
+        interval=0.05,
+        catch=(OSError, KeyError, TypeError),
+    )
 
 
 def ready(process, port):
@@ -46,16 +41,6 @@ def ready(process, port):
             return True
 
     until(probe, f"listener at {port} never became ready")
-
-
-def stop(process):
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=3)
 
 
 def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
@@ -116,12 +101,11 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
 
     def request(token=None, *, suffix=""):
         url = f"http://127.0.0.1:{web}/api/v1/jobsets/{label}/jobs{suffix}"
-        body = None
+        payload = None
         if token is not None:
             url += "/trigger"
-            body = json.dumps({"triggerId": token, "force": False}).encode()
-        with urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=5) as response:
-            return json.load(response)
+            payload = {"triggerId": token, "force": False}
+        return http_json(url, payload, timeout=5)
 
     def rows(path=database):
         return subprocess.check_output(

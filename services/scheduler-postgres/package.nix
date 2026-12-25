@@ -17,15 +17,16 @@ program
       gzip,
     }:
 
-    writeShellApplication {
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-scheduler-postgres";
+      inherit program;
       # The worker can return gzip frames beyond the stored-block fallback.
       runtimeInputs = [ gzip ];
-      inheritPath = false;
-      text = ''
-        export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
-        exec ${lib.getExe program} \
-          ${postgresql}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store "$@"
-      '';
+      nixExperimentalFeatures = true;
+      extraArgs = [
+        "${postgresql}/bin/psql"
+        "${nix}/bin/nix"
+        "${nix}/bin/nix-store"
+      ];
     };
 }

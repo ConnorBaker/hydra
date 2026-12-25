@@ -7,8 +7,10 @@ import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 import HydraQueuePostgresLaws.NamedRealizationConsumer
+import HydraTestSupport.Assertions
 
 open Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
+open Hydra.TestSupport (check reject)
 open NamedEvaluationMaterialization RealizationHandoff PostgresAdmission PostgresAdmission.Identity
 open WarmPool.Postgres NamedRealizationConsumer.Postgres.ManagedObservation
 
@@ -26,12 +28,6 @@ private def selected (n : UInt64) : IO SelectedIntent := do
       2, rule.name, ⟨"/nix/store/early.drv", #[(rule.output, some "/nix/store/result")]⟩⟩
   let bytes ← IO.ofExcept (renderEvidence (NamedPlacement.encodeOffer limits) #[rule] 3 0 report rule.output)
   return report.intent (fun _ _ => bytes) rule.output
-
-private def reject (op : IO α) : IO Unit := do
-  let .error _ ← op.toBaseIO | throw (IO.userError "accepted inconsistent decision")
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
 
 -- The fixture stores synthetic bytes. Require the exact dispatch as well
 -- as the bytes, just as a caller must for its domain-specific decoder.

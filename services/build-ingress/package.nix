@@ -11,12 +11,14 @@ program
   wrap =
     {
       lib,
-      writeShellScriptBin,
+      writeShellApplication,
       sqlite,
     }:
 
-    writeShellScriptBin "hydra-build-ingress" ''
-      export HYDRA_SCHEDULER_SQLITE=${sqlite.bin}/bin/sqlite3
-      exec ${lib.getExe program} "$@"
-    '';
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
+      name = "hydra-build-ingress";
+      inherit program;
+      inheritPath = true;
+      runtimeEnv.HYDRA_SCHEDULER_SQLITE = "${sqlite.bin}/bin/sqlite3";
+    };
 }

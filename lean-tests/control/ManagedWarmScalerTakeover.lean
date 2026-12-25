@@ -1,6 +1,7 @@
 import HydraElasticityPostgres.Managed
 import HydraCompletionApi.ResourceReservation.Json
 import HydraSqlPostgres.Service
+import HydraTestSupport.Assertions
 
 /-! Exercise the acquisition boundary, then seed one retained assignment
 for independent processes running the installed scaler command. -/
@@ -8,12 +9,7 @@ for independent processes running the installed scaler command. -/
 open Hydra.Completion Hydra.Controller.WarmPool
 open Hydra.Controller.WarmPool.Postgres
 open Hydra.Sql.Postgres (Transaction)
-
-private def check (ok : Bool) (why : String) : IO Unit :=
-  unless ok do throw (IO.userError why)
-
-private def reject (op : IO α) (why : String) : IO Unit := do
-  let .error _ ← op.toBaseIO | throw (IO.userError why)
+open Hydra.TestSupport (check reject)
 
 private def election (tx : Transaction) (c : Config) : IO Unit := do
   let counters := tx "SELECT epoch || ':' || pulse FROM hydra_resource_reserved.warm_fleet" true

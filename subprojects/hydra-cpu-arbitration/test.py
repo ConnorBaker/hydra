@@ -385,7 +385,7 @@ def delayed(case):
         return b"clear\n"
 
     policy.stdout.read.side_effect = response
-    with patch.dict(adapter, pair=sample, ready=ready, private_directory=lambda: None), \
+    with patch.dict(adapter, active_targets=sample, ready=ready, private_directory=lambda: None), \
             patch("time.sleep", sleep), patch("time.monotonic", lambda: 10.0 + 0.2 * tick), \
             patch("subprocess.Popen", side_effect=[policy, child]) as popen:
         try:
@@ -403,3 +403,84 @@ def delayed(case):
 standby_frames()
 for scenario in ("fresh", "missing", "changed"):
     delayed(scenario)
+
+
+def three_targets():
+    with TemporaryDirectory() as temp, ExitStack() as resources:
+        root = Path(temp)
+        cgroups = root / "mock-cgroups"
+        records = root / "records"
+        records.mkdir()
+        responses = {}
+        for n in (1, 2, 3):
+            name = unit.replace("8-0-0", f"{n}-0-0")
+            group = cgroups / "system.slice" / name
+            group.mkdir(parents=True)
+            (group / "cgroup.freeze").write_text("0")
+            owner = resources.enter_context((records / (name + ".registration")).open("x"))
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            nonce = str(n) * 32
+            owner.write(nonce)
+            owner.flush()
+            responses[name] = (f"Id={name}\nDescription=hydra-cpu-{nonce}\n"
+                               f"InvocationID={str(n + 4) * 32}\nActiveState=active\n"
+                               f"ControlGroup=/system.slice/{name}\nExecMainStartTimestampMonotonic=1\n")
+
+        def show(args, **kw):
+            assert args[-4:] == ["--", *responses]
+            return "\n".join(reversed(responses.values()))
+
+        with patch.dict(adapter, ROOT=records, CGROUPS=cgroups, private_directory=lambda: None), \
+                patch("subprocess.check_output", side_effect=show):
+            targets = adapter["active_targets"]()
+            assert len(targets) == 3
+            assert adapter["pair"]() == targets
+            tokens = [t.token() for t in targets]
+
+            # Reject duplicate invocation IDs across the 3-member set.
+            third = targets[2].unit
+            saved = responses[third]
+            responses[third] = saved.replace("7" * 32, "5" * 32)
+            try:
+                adapter["active_targets"]()
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("accepted duplicate invocation across 3 targets")
+            responses[third] = saved
+
+            # Standby accepts index 2 for 3 tokens and rejects index 3.
+            frame = adapter["REQUEST"].pack
+            for idx, should_run in ((2, True), (3, False)):
+                wait, run = Mock(return_value=True), Mock()
+                with patch("os.write", return_value=1), patch("os.read", return_value=frame(idx, 20.0)), \
+                        patch("time.monotonic", return_value=20.1), patch.dict(adapter, ready=wait, run_watchdog=run):
+                    adapter["standby"](*tokens)
+                    if should_run:
+                        run.assert_called_once_with(2, 20.0, *tokens)
+                    else:
+                        run.assert_not_called()
+
+            # Watchdog freezes index 2 (third unit), leaves 0 and 1 at 0, and clears on deadline.
+            def control(fd, _, __, sampled, deadline):
+                r, w = os.pipe()
+                ar, aw = os.pipe()
+                try:
+                    return hold(fd, r, aw, sampled, min(deadline, time.monotonic() + 0.03))
+                finally:
+                    for pipe_fd in (r, w, ar, aw):
+                        os.close(pipe_fd)
+
+            stream = io.StringIO()
+            with patch.dict(adapter, hold=control), patch("sys.stderr", stream):
+                lease(2, str(time.monotonic()), *tokens)
+            report = stream.getvalue()
+            assert report.startswith(f"hydra-cpu-watchdog invocation={targets[2].invocation} ")
+            fields = dict(field.split("=") for field in report.split()[1:])
+            assert fields["reason"] == "deadline" and fields["requested"] == "1" and fields["release"] == "cleared"
+            for t in targets:
+                assert (t.path / "cgroup.freeze").read_text() == "0"
+    print("three-targets ok")
+
+
+three_targets()

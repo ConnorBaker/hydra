@@ -16,9 +16,9 @@ program
       postgresql,
     }:
 
-    writeShellApplication {
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-trigger-registry";
-      inheritPath = false;
+      inherit program;
       runtimeEnv =
         lib.optionalAttrs (sqlite != null) {
           HYDRA_TRIGGER_REGISTRY_SQLITE = "${sqlite.bin}/bin/sqlite3";
@@ -26,8 +26,5 @@ program
         // lib.optionalAttrs (postgresql != null) {
           HYDRA_TRIGGER_REGISTRY_PSQL = "${postgresql}/bin/psql";
         };
-      text = ''
-        exec ${lib.getExe program} "$@"
-      '';
     };
 }

@@ -1,10 +1,8 @@
 import HydraEvaluationLaws.ShardPlanner
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator.ShardPlanner
-
-private def require (condition : Bool) (message : String) : IO Unit :=
-  unless condition do
-    throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def orThrow (result : Except String α) : IO α :=
   match result with

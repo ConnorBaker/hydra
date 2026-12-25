@@ -9,20 +9,16 @@ import HydraCompletionApi.ResourceReservation.Json
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerLaws.WorkerDispatch.Observation
 import HydraElasticityPostgresLaws.Managed.Registration
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.Controller.WarmPool
 open Hydra.Sql.Postgres (Transaction transactionOn)
 open Hydra.Agent (WorkerInstance)
 open Hydra.Agent.ExecutionBoundary (Binding Boundary)
+open Hydra.TestSupport (check reject)
 
 private abbrev Pool := ResourceReservation.Store
-
-private def check (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
-
-private def reject (op : IO α) (message : String) : IO Unit := do
-  let .error _ ← op.toBaseIO | throw (IO.userError message)
 
 private def config (history : String) : Hydra.Controller.WarmPool.Postgres.Config :=
   ⟨history, String.ofList (List.replicate 64 'c'), "fleet", #[⟨"cpu", 2⟩, ⟨"gpu", 0⟩], String.ofList (List.replicate 64 'a'), #[19, 20]⟩

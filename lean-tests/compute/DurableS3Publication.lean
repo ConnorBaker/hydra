@@ -4,11 +4,10 @@ import HydraStore.Retention
 import HydraStoreNixLaws.DurablePublication
 import HydraWorkerServer.Grpc
 import HydraWorkerServerLaws.Grpc
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Evaluator Hydra.Store Hydra.Store.DurablePublication
-
-private def require (ok : Bool) (msg : String) : IO Unit :=
-  unless ok do throw (IO.userError msg)
+open Hydra.TestSupport (require)
 
 private def runCmd (cmd : String) (args : Array String) (stdin : Option String := none) : IO String := do
   let res ← IO.Process.output { cmd, args } stdin

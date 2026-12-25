@@ -13,256 +13,38 @@ let
   inherit (leanRuntime) programs;
   workspace = import ../packaging/lean/workspace.nix { inherit (pkgs) lib; };
   roots = map (target: target.root or target.name) workspace.programs;
-  # Lose only the reply to the committed ordinary grant. Keep libpq's
-  # configured service, transaction input and errors unchanged.
-  loseNamedGrant = pkgs.writeShellScript "lose-named-grant" ''
-    set -eu
-    sql=$(${pkgs.coreutils}/bin/cat)
-    if [[ "$sql" == *'DO $grant$'* ]]; then
-      ${pkgs.postgresql}/bin/psql "$@" <<< "$sql" >/dev/null
-      exit 75
-    fi
-    exec ${pkgs.postgresql}/bin/psql "$@" <<< "$sql"
-  '';
-  # Stop just the first worker's inbox INSERT before dispatch or after
-  # SQLite exits successfully. Keep its caller blocked during peer recovery.
-  interruptInbox = pkgs.writeShellScript "interrupt-notification-inbox" ''
-    set -eu
-    case "$*" in
-      *"INSERT INTO hydra_notifications (scope, id, destination, payload)"*)
-        if [[ -e "$notificationGate.commit" ]]; then
-          answer=$(${pkgs.sqlite.bin}/bin/sqlite3 "$@")
-          [[ "$answer" == recorded ]] || exit 71
-        fi
-        : > "$notificationGate.ready"
-        for ((i=0; i<500; i++)); do
-          if [[ -e "$notificationGate.resume" ]]; then exit 75; fi
-          ${pkgs.coreutils}/bin/sleep 0.02
-        done
-        exit 72
-        ;;
-    esac
-    exec ${pkgs.sqlite.bin}/bin/sqlite3 "$@"
-  '';
-  openSourceProducer = pkgs.writeShellScript "open-source-producer" ''
-    for ((i=0; i<10; i++)); do
-      printf '{"attrPath":["x%d"],"fatal":false,"error":"fixture"}\n' "$i"
-    done
-  '';
-  earlyReportProducer = pkgs.writeShellScript "early-report-producer" ''
-    printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/early.drv","outputs":{"out":null}}'
-    for arg in "$@"; do
-      case "$arg" in
-        */release.nix)
-          for ((i=0; i<600; i++)); do
-            if test -f "$arg"; then exit 0; fi
-            ${pkgs.coreutils}/bin/sleep 0.1
-          done
-          ;;
-      esac
-    done
-    exit 1
-  '';
-  preReportBarrierProducer = pkgs.writeShellScript "pre-report-barrier-producer" ''
-    for arg in "$@"; do
-      case "$arg" in
-        */drain-release.nix)
-          for ((i=0; i<600; i++)); do
-            if test -f "$arg.unblock"; then
-              printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/early.drv","outputs":{"out":null}}'
-              exit 0
-            fi
-            ${pkgs.coreutils}/bin/sleep 0.05
-          done
-          ;;
-      esac
-    done
-    exit 1
-  '';
-  prefixReportProducer = pkgs.writeShellScript "prefix-report-producer" ''
-    for i in 1 2; do
-      printf '%s\n' '{"attrPath":["prior"],"fatal":false,"error":"duplicate"}'
-    done
-    ${earlyReportProducer} "$@" || exit $?
-    printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/conflicting.drv","outputs":{"out":null}}'
-  '';
-  failedSuccessorProducer = pkgs.writeShellScript "failed-successor-producer" ''
-    ${prefixReportProducer} "$@" || exit $?
-    exit 73
-  '';
-  pauseSuccessor = pkgs.writeShellScript "interrupt-successor-comparison" ''
-    set -eu
-    sql=$(${pkgs.coreutils}/bin/cat)
-    if [[ "$sql" == *'register_intent('* ]]; then
-      ${pkgs.postgresql}/bin/psql "$@" <<< "$sql" >/dev/null
-      : > "$PGSERVICEFILE.registration"
-      exit 75
-    fi
-    if [[ ! -e "$PGSERVICEFILE.granted" && "$sql" == *'INSERT INTO hydra_resource_reserved.report_successors'* ]]; then
-      ${pkgs.postgresql}/bin/psql "$@" <<< "$sql" >/dev/null
-      : > "$PGSERVICEFILE.granted"
-      exit 75
-    fi
-    if [[ -e "$PGSERVICEFILE.hide" && "$sql" == *'SELECT EXISTS (SELECT FROM hydra_resource_reserved.report_successors'* ]]; then
-      echo f
-      exit 0
-    fi
-    if [[ "$sql" == *'SELECT concat(g.operation,'* ]]; then
-      if [[ -e "$PGSERVICEFILE.first" ]]; then
-        ${pkgs.postgresql}/bin/psql "$@" <<< "$sql" >/dev/null
-        : > "$PGSERVICEFILE.paused"
-        for ((i=0; i<1200; i++)); do
-          if [[ -e "$PGSERVICEFILE.resume" ]]; then
-            : > "$PGSERVICEFILE.dropped"
-            exit 75
-          fi
-          ${pkgs.coreutils}/bin/sleep 0.05
-        done
-        exit 76
-      fi
-      : > "$PGSERVICEFILE.first"
-    fi
-    exec ${pkgs.postgresql}/bin/psql "$@" <<< "$sql"
-  '';
-  largeDiagnostic = pkgs.writeShellScript "large-diagnostic" ''
-    if [[ "$2" == "empty.nix" ]]; then exit 0; fi
-    printf '%s%*s\n' '{"attrPath":["x"],"fatal":false,"error":"fixture"}' 16777216 ""
-  '';
-  pauseSubscriberEdit = pkgs.writeShellScript "pause-subscriber-edit" ''
-    set -eu
-    pause() {
-      : > "$raceDir/paused"
-      for ((i=0; i<1000; i++)); do
-        if [[ -e "$raceDir/resume" ]]; then return; fi
-        ${pkgs.coreutils}/bin/sleep 0.02
-      done
-      exit 28
+  fixtures = import ./lib/fixtures.nix { inherit pkgs; };
+  hydraFixture = pkgs.linkFarm "hydra-fixture-py" [
+    {
+      name = "hydra_fixture.py";
+      path = ./hydra_fixture.py;
     }
-    case "$*" in
-      *"SELECT lower(hex(snapshot)) FROM hydra_shared_groups"*)
-        reply=$(${pkgs.sqlite.bin}/bin/sqlite3 "$@")
-        if [[ "$raceOrder" == sealed || "$raceOrder" == rollback ]]; then pause; fi
-        printf '%s\n' "$reply"
-        ;;
-      *"UPDATE hydra_shared_groups SET snapshot ="*"THEN 'retry'"*)
-        if [[ "$raceOrder" == withdrawn && ! -e "$raceDir/paused" ]]; then pause; fi
-        reply=$(${pkgs.sqlite.bin}/bin/sqlite3 "$@")
-        printf '%s\n' "$reply" >> "$raceDir/edits"
-        if [[ "$raceOrder" == issued && ! -e "$raceDir/paused" ]]; then pause; fi
-        printf '%s\n' "$reply"
-        ;;
-      *) exec ${pkgs.sqlite.bin}/bin/sqlite3 "$@" ;;
-    esac
-  '';
-  replaceSharedPool = pkgs.writeShellScript "replace-shared-pool" ''
-    set -eu
-    ${pkgs.sqlite.bin}/bin/sqlite3 "$@"
-    case "$*" in
-      *"_pool (singleton, name, capacity)"*)
-        ${pkgs.coreutils}/bin/mv "$poolDir/live" "$poolDir/original"
-        ${pkgs.coreutils}/bin/mv "$poolDir/replacement" "$poolDir/live"
-        ;;
-    esac
-  '';
-  boundedRegistrationReads = pkgs.writeShellScript "bounded-registration-reads" ''
-    input="$(${pkgs.coreutils}/bin/cat)"
-    case "$input" in
-      *"FROM hydra_jobset_runs WHERE scope = "*"ORDER BY invocation;"*|\
-      *"FROM hydra_realization_intents ORDER BY request_id;"*)
-        printf '%s\n' 'fixture rejected an unbounded registration read' >&2
-        exit 27
-        ;;
-    esac
-    exec ${pkgs.sqlite.bin}/bin/sqlite3 "$@" <<<"$input"
-  '';
-  deadlineClient = pkgs.writeShellScript "postgres-read-deadline-client" ''
-    set -eu
-    if [[ $1 == probe ]]; then kill -0 "$2" 2>/dev/null; exit 0; fi
-    test "$1" = --dbname
-    name=''${2#service=}
-    echo "$$" > "$PGSERVICEFILE.$name"
-    case "$name" in
-      blocked) exec ${pkgs.coreutils}/bin/sleep 8 ;;
-      duplex) printf '%1048576s' ' '; printf '%1048576s' ' ' >&2 ;;
-    esac
-    while IFS= read -r line; do :; done
-    printf 'ok\n'
-    case "$name" in
-      delayed) exec ${pkgs.coreutils}/bin/sleep 8 ;;
-      warning) echo 'uncertain output' >&2 ;;
-      failed) exit 27 ;;
-      invalid) printf '\377' ;;
-      duplex) ;;
-      *) exit 28 ;;
-    esac
-  '';
-  dropPostgresReply =
-    expected:
-    pkgs.writeShellScript "drop-postgres-${expected}-reply" ''
-      response=$(${pkgs.postgresql}/bin/psql "$@") || exit $?
-      if [ "$response" = '${expected}' ] || [ "$response" = '${expected}'$'\nhydra-journal-committed' ]; then
-        printf '%s\n' 'injected lost PostgreSQL ${expected} reply after commit' >&2
-        exit 24
-      fi
-      printf '%s\n' "$response"
-    '';
-  dropLaunchReply = dropPostgresReply "acquired";
-  dropPrelaunchReply = dropPostgresReply "created";
-  managedWorkerSystemd = pkgs.writeShellScript "managed-worker-test-systemd" ''
-    test -z "''${PGPASSWORD+x}" || exit 30
-    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
-    test "$#" -gt 1 || exit 31
-    shift
-    exec "$@"
-  '';
-  managedWorkerNix = pkgs.writeShellScript "managed-worker-test-nix" ''
-    test -z "''${PGPASSWORD+x}" || exit 32
-    for argument in "$@"; do
-      case "$argument" in
-        derivation)
-          printf '%s\n' '{"version":4,"derivations":{"selected.drv":{"version":4,"system":"fixture","outputs":{"out":{"path":"expected"}},"inputs":{"drvs":{},"srcs":[]}}}}'
-          exit ;;
-        build)
-          printf '%s\n' '[{"drvPath":"/nix/store/selected.drv","outputs":{"out":"/nix/store/expected"}}]'
-          exit ;;
-      esac
-    done
-    exit 33
-  '';
-  # Pause the ordinary worker's unrooted command until both charges are checked.
-  issuerNix = pkgs.writeShellScript "issuer-worker-test-nix" ''
-    set -eu
-    work="$HYDRA_ISSUER_FIXTURE"
-    for argument in "$@"; do
-      case "$argument" in
-        derivation)
-          printf '%s\n' '{"version":4,"derivations":{"11111111111111111111111111111111-selected.drv":{"version":4,"system":"fixture","outputs":{"out":{"path":"00000000000000000000000000000000-expected"}},"inputs":{"drvs":{},"srcs":[]}}}}'
-          exit ;;
-        build)
-          while [ "$1" != build ]; do shift; done
-          test "$#" -eq 5 && test "$2" = --no-link && test "$3" = --json && test "$4" = -- && \
-            test "$5" = '/nix/store/11111111111111111111111111111111-selected.drv^out' || exit 40
-          printf '%s\n' "$*" >> "$work/entered"
-          for ((attempt=0; attempt<1200; ++attempt)); do
-            if test -f "$work/finish"; then
-              printf '%s\n' '[{"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":"/nix/store/00000000000000000000000000000000-expected"}}]'
-              exit
-            fi
-            ${pkgs.coreutils}/bin/sleep 0.1
-          done
-          exit 41 ;;
-        path-info)
-          test -f "$work/finish" || exit 42
-          printf '%s\n' '{"info":{"00000000000000000000000000000000-expected":{"version":2,"storeDir":"/nix/store","narHash":"sha256-issuer-fixture","narSize":54,"references":[]}}}'
-          exit ;;
-        store)
-          test -f "$work/finish" || exit 43
-          ${pkgs.coreutils}/bin/cat > /dev/null
-          exit ;;
-      esac
-    done
-    exit 44
-  '';
+  ];
+  inherit (fixtures)
+    loseNamedGrant
+    interruptInbox
+    openSourceProducer
+    earlyReportProducer
+    preReportBarrierProducer
+    prefixReportProducer
+    failedSuccessorProducer
+    pauseSuccessor
+    largeDiagnostic
+    pauseSubscriberEdit
+    replaceSharedPool
+    boundedRegistrationReads
+    deadlineClient
+    dropPostgresReply
+    dropLaunchReply
+    dropPrelaunchReply
+    dropNativeInsertReply
+    managedWorkerSystemd
+    managedWorkerNix
+    issuerNix
+    cleanWorkerManager
+    warmEntryManager
+    warmEntryCommand
+    ;
   plannerOracle = import ../nixos-tests/planner-gate.nix { inherit pkgs; };
   runNativeWorkerGateway = mode: ''
     mkdir "$TMPDIR/native-worker-${mode}-web"
@@ -299,36 +81,6 @@ let
     touch "$out"
   '';
   packagedWorker = pkgs.callPackage programs.hydra-worker.wrap { };
-  cleanWorkerManager = pkgs.writeShellScript "hydra-clean-worker-manager" ''
-    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
-    test "$#" -gt 1 || exit 30
-    shift
-    if [ "$1" != "$HYDRA_TEST_EXECUTOR" ]; then
-      printf 'unexpected detached executor %s\n' "$1" > "$HYDRA_TEST_LOG"
-      exit 31
-    fi
-    output=$(${pkgs.coreutils}/bin/env -i PATH= "$@" 2>&1)
-    status=$?
-    printf '%s\n' "$output" > "$HYDRA_TEST_LOG.pending"
-    ${pkgs.coreutils}/bin/mv "$HYDRA_TEST_LOG.pending" "$HYDRA_TEST_LOG"
-    exit "$status"
-  '';
-  warmEntryManager = pkgs.writeShellScript "hydra-warm-entry-manager" ''
-    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
-    test "$#" -eq 4 || exit 30
-    shift
-    test "$2" = --execute-managed-warm-nix || exit 31
-    printf '%s' "$3" > "$HYDRA_WARM_ENTRY_DIR/handoff"
-    exit 24
-  '';
-  warmEntryCommand = pkgs.writeShellScript "hydra-warm-entry-command" ''
-    printf '%s\n' "$*" >> "$HYDRA_WARM_ENTRY_DIR/entered"
-    for ((attempt = 0; attempt < 600; ++attempt)); do
-      if [ -e "$HYDRA_WARM_ENTRY_DIR/release" ]; then exit 24; fi
-      ${pkgs.coreutils}/bin/sleep 0.02
-    done
-    exit 32
-  '';
   runWorkerRouteCheck = ''
     mkdir "$TMPDIR/worker-route-check"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
@@ -350,9 +102,8 @@ let
     name: body:
     pkgs.runCommand "hydra-lean-laws-${name}" { } ''
       export TMPDIR="$PWD/lean-tmp"
+      export PYTHONPATH="${hydraFixture}''${PYTHONPATH:+:$PYTHONPATH}"
       mkdir -p "$TMPDIR" "$out"
-  export TMPDIR="$PWD/lean-tmp"
-  mkdir -p "$TMPDIR"
   check_lean() {
     local source="$1"
     if [[ "$1" == --run ]]; then source="$2"; fi
@@ -1327,18 +1078,7 @@ let
     for mode in seed prepare commit verify; do
       native_sqlite=${pkgs.sqlite.bin}/bin/sqlite3
       if [[ "$mode" == commit ]]; then
-        native_sqlite=${pkgs.writeShellScript "drop-native-insert-reply" ''
-          set -eu
-          for arg in "$@"; do
-            if [[ "$arg" == *"INSERT INTO hydra_native_publications"* ]]; then
-              reply=$(${pkgs.sqlite.bin}/bin/sqlite3 "$@")
-              [[ "$reply" == 1 ]] || exit 1
-              echo "lost SQLite publication reply" >&2
-              exit 73
-            fi
-          done
-          exec ${pkgs.sqlite.bin}/bin/sqlite3 "$@"
-        ''}
+        native_sqlite=${dropNativeInsertReply}
       fi
       NIX_CONFIG="$native_nix_config" check_lean --run ${./gateways/NativePublication.lean} "$mode" \
         "$native_sqlite" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication"

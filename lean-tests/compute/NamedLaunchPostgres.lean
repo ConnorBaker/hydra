@@ -1,9 +1,12 @@
 import HydraCompletionPostgres.ResourceReserved
 import HydraCompletionPostgresLaws.Store
+import HydraTestSupport.Assertions
 
 open Hydra.Agent.Recovery
 open Hydra.Completion
 open Hydra.Completion.ResourceReservation (Binding Limit)
+open Hydra.TestSupport (rejectWith)
+open Hydra.TestSupport (requireProp)
 
 private def limits : Array Limit := #[⟨"memory", 7⟩, ⟨"cpu", 2⟩]
 private def key : Key := ⟨42, 9⟩
@@ -11,12 +14,10 @@ private def other : Key := ⟨42, 10⟩
 private def actor : ExecutionIdentity := ⟨"boundary", "original"⟩
 private def result : ByteArray := ⟨#[0, 255, 1, 0]⟩
 
-private def require (p : Prop) [Decidable p] (message : String) : IO Unit := do
-  unless p do throw (IO.userError message)
+private abbrev require := @requireProp
 
-private def reject (action : IO α) (reason : String) : IO Unit := do
-  let .error error ← action.toBaseIO | throw (IO.userError s!"expected refusal: {reason}")
-  unless error.toString.contains reason do throw error
+private def reject (action : IO α) (reason : String) : IO Unit :=
+  rejectWith action (·.toString.contains reason) s!"expected refusal: {reason}"
 
 private def openManaged := ResourceReservedPostgres.Launch.openWith
 

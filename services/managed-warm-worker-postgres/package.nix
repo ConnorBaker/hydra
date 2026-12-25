@@ -18,21 +18,19 @@ let
       manager,
       leanGrpcZlibHelper,
     }:
-    writeShellApplication {
-      inherit name;
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
+      inherit name program leanGrpcZlibHelper;
       runtimeInputs = [ gzip ];
-      inheritPath = false;
-      text = ''
-        ${
-          if leanGrpcZlibHelper == null then
-            "unset LEAN_GRPC_ZLIB_HELPER"
-          else
-            "export LEAN_GRPC_ZLIB_HELPER=${lib.getExe leanGrpcZlibHelper}"
-        }
-        export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
-        exec ${lib.getExe program} ${profile} ${postgresql}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store \
-          ${manager} ${lib.getExe detachedWorker} "$@"
-      '';
+      nixExperimentalFeatures = true;
+      extraArgs =
+        lib.optional (profile != "") profile
+        ++ [
+          "${postgresql}/bin/psql"
+          "${nix}/bin/nix"
+          "${nix}/bin/nix-store"
+          manager
+          (lib.getExe detachedWorker)
+        ];
     };
   scoped =
     name: profile:
