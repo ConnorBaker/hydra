@@ -4,6 +4,8 @@ public import HydraDeliveryFiles.NamedDelivery.Command
 public import HydraDeliveryPostgres.NamedDelivery.Journal.Read
 import all HydraDeliveryPostgres.NamedDelivery.Journal.Read
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
+import HydraDeliveryPostgres.NamedDelivery.Journal.Group
+import HydraDeliveryPostgres.NamedDelivery.Managed
 import HydraFoundation.Config
 import HydraSqlPostgres.Codec
 
@@ -25,19 +27,14 @@ ticketed evaluator and the initial realization assignment. This read
 needs neither the issuing worker nor a writer lock on the fleet. -/
 public def scheduled (reader : ScheduledObservation.Reader) (project jobset token : String)
     (placement : EvaluationEnrollment.Placement) (target : Issue.Target) : IO Scope := do
-  reader.verifyPolicy
-  let scope := (toJson (project, jobset)).compress
-  let e := reader.evaluator
-  let (run, registration) ← Scheduled.lookupPlacement
-    ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩ scope token.toUTF8 placement
-  let trigger : Scheduled.Trigger := ⟨scope, token.toUTF8, run⟩
+  let (trigger, registration) ← Managed.observeSingleTrigger reader project jobset token placement
   let some (_, some (item, call)) ← Successor.Observation.inspect reader trigger
     | throw (IO.userError "missing scheduled managed realization")
   let some receipt ← ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
       reader.results item call 0 | throw (IO.userError "missing successful managed terminal receipt")
   let q ← IO.ofExcept (Publication.Managed.query reader.evaluator.config.origin.evaluation
     project jobset token target.receiver reader.route registration item receipt)
-  return ⟨q, target.directory, receipt.result.artifact⟩
+  return Scope.ofQuery q target receipt.result.artifact
 
 /-- Provision exactly once. Reads and retries never create a new history. -/
 public def provision (run : Sql.Postgres.Transaction) : IO String := do
