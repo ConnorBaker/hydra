@@ -38,23 +38,23 @@ private theorem current_before (step : Step s t)
   cases step with
   | reserve key =>
     refine ⟨?_, latest⟩; cases h : s.authority key
-    · by_cases eq : k = key <;> simp_all [State.reserve, Authorized.State.reserve]
-    all_goals simpa [State.reserve, Authorized.State.reserve, h] using pending
+    · by_cases eq : k = key <;> simp_all [StateOf.reserve, Authorized.StateOf.reserve]
+    all_goals simpa [StateOf.reserve, Authorized.StateOf.reserve, h] using pending
   | resolve key _ _ _ =>
-    unfold State.resolve at pending latest
+    unfold State.resolve StateOf.resolve at pending latest
     refine ⟨?_, by split at latest <;> (try split at latest) <;> exact latest⟩
     split at pending; · exact pending
     split at pending; swap; exact pending
-    simp only [Prod.map, Authorized.State.resolve] at pending
+    simp only [Prod.map, Authorized.StateOf.resolve] at pending
     split at pending; · exact pending
     · split at pending; swap; exact pending
       by_cases same : k = key <;> simp_all
     · split at pending <;> exact pending
   | grant key op request =>
     cases h : s.records (key, op) with
-    | some _ => simpa [grant, h] using And.intro pending latest
+    | some _ => simpa [StateOf.grant, h] using And.intro pending latest
     | none =>
-      simp only [grant, h, remember, Prod.map, id_eq, authority_assign_entry s.authority key k request.expected] at pending latest
+      simp only [StateOf.grant, h, StateOf.remember, Prod.map, id_eq, authority_assign_entry s.authority key k request.expected] at pending latest
       by_cases same : k = key
       · subst key; cases issued : (s.authority.assign k request.expected).1 with
         | none => simpa [issued] using And.intro pending latest
@@ -90,8 +90,8 @@ public theorem issued_of_record {state : State Op Claimant Descriptor}
     | none =>
       refine ⟨after, path.tail step, record, ?_, .refl⟩
       cases step with
-      | reserve => simp [reserve, prior] at record
-      | resolve => unfold resolve at record; split at record <;> (try split at record) <;> simp [prior] at record
+      | reserve => simp [StateOf.reserve, prior] at record
+      | resolve => unfold State.resolve StateOf.resolve at record; split at record <;> (try split at record) <;> simp [prior] at record
       | grant k operation request =>
         by_cases same : (key, op) = (k, operation)
         · cases Prod.mk.inj same; subst k operation
@@ -101,8 +101,8 @@ public theorem issued_of_record {state : State Op Claimant Descriptor}
           | some _ =>
             simp [granted, record] at stored; obtain ⟨rfl, rfl⟩ := stored
             exact before.fresh_grant_dispatch key op _ _ prior granted
-        · unfold grant at record
-          split at record <;> simp [remember, Semantics.WithReceipts.updateKey, same, prior] at record
+        · unfold State.grant StateOf.grant at record
+          split at record <;> simp [StateOf.remember, Semantics.WithReceipts.updateKey, same, prior] at record
 
 omit [DecidableEq Op] [DecidableEq Work] in
 private theorem record_of_lookup {state : State Op Claimant Descriptor}
@@ -161,14 +161,14 @@ private theorem committed_iff {h : Hydra.Agent.Control.DispatchHandle}
   · rintro rfl; obtain ⟨dispatch, found, same⟩ := report.pending_dispatch
     have equal : dispatch.assignment = h.dispatch.assignment := congrArg (·.2.2) same
     have latest := CompletionHistory.same_latest steps (k := h.key) (by
-      simp [assignmentCount, State.pending_dispatch_authority _ _ issued,
-        State.pending_dispatch_authority _ _ found, Authorized.Entry.assignment, equal])
+      simp [Authorized.StateOf.assignmentCount, State.pending_dispatch_authority _ _ issued,
+        State.pending_dispatch_authority _ _ found, Authorized.EntryOf.assignment, equal])
     obtain ⟨_, op, expected, stored⟩ := State.pending_iff_record.mp issued
     exact State.pending_iff_record.mpr ⟨equal ▸ t.pending_dispatch_authority _ found, latest.trans op, expected,
       State.records_survive_steps steps stored⟩
   · intro found; have pending := t.pending_dispatch_authority _ found
     rcases Worker.Report.after_dispatch issued steps report with ⟨_, _, newer, older⟩ | ⟨committed, _⟩ | ⟨_, terminal, _⟩
-    · simp [pending, Authorized.Entry.assignment] at newer; exact False.elim (Nat.lt_irrefl _ (newer ▸ older))
+    · simp [pending, Authorized.EntryOf.assignment] at newer; exact False.elim (Nat.lt_irrefl _ (newer ▸ older))
     · exact committed
     · rw [pending] at terminal; contradiction
 

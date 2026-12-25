@@ -457,7 +457,7 @@ public theorem replacement_granted (limit : Context → Resource → Quantity)
         (.grant (.recorded (.granted assignment)), effect.2) := by
   intro effect
   have assign : (s.completion.authority.assign next.key next.request.expected).1 = some (assignment + 1) := by
-    simp [Authorized.State.assign, same, s.completion.pending_dispatch_authority old.key live.2.1, expected]
+    simp [Authorized.StateOf.assign, same, s.completion.pending_dispatch_authority old.key live.2.1, expected]
   have granted : effect.1 = .grant (.recorded (.granted (assignment + 1))) :=
     (s.fresh_grant_iff limit charge authorized eligible next.key next.operation next.request _ fresh).mpr ⟨fits, assign⟩
   have installed := s.fresh_grant_installs limit charge authorized eligible next.key next.operation next.request _ fresh granted
@@ -465,8 +465,8 @@ public theorem replacement_granted (limit : Context → Resource → Quantity)
     have r := live.1; rw [eq, fresh] at r; contradiction
   have retained : effect.2.completion.records (old.key, old.operation) = some ⟨old.request, .granted assignment⟩ := by
     have acc := (s.reservation.reserve_succeeds_iff limit charge authorized eligible _).mpr fits
-    simp [effect, State.reserveGrant, fresh, acc, assign, GrantRecovery.State.grant,
-      GrantRecovery.State.remember, Hydra.Semantics.WithReceipts.updateKey, distinct, live.1]
+    simp [effect, State.reserveGrant, fresh, acc, assign, GrantRecovery.StateOf.grant,
+      GrantRecovery.StateOf.remember, Hydra.Semantics.WithReceipts.updateKey, distinct, live.1]
   exact ⟨granted, GrantAuthorization.live_through_history limit charge authorized eligible s next _ [] fresh granted (by simp),
     live.fresh_disjoint limit charge authorized eligible fresh granted, congrArg Reservation.State.held installed.1, retained,
     effect.2.replay limit charge authorized eligible _ _ _ _ retained⟩
@@ -488,7 +488,7 @@ public theorem stale_comparison_refused (limit : Context → Resource → Quanti
   intro assignment granted
   have assigned := ((s.fresh_grant_iff limit charge authorized eligible rival.key rival.operation
     rival.request assignment fresh).mp granted).2
-  simp [Authorized.State.assign, same, s.completion.pending_dispatch_authority next.key live.2.1, expected] at assigned
+  simp [Authorized.StateOf.assign, same, s.completion.pending_dispatch_authority next.key live.2.1, expected] at assigned
 
 end
 

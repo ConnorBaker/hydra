@@ -146,22 +146,22 @@ public theorem safety_refinement {Scope Value : Type*}
   · obtain ⟨hc, hd⟩ := perScope s
     exact ⟨hc, Authorized.State.decisions_subset_steps hc, hd, Cell.epoch_le_of_steps hd⟩
   · cases h : final.completion s k with
-    | unknown => simp [h, Authorized.Entry.assignment] at cur
+    | unknown => simp [h, Authorized.EntryOf.assignment] at cur
     | pending a =>
       cases a with
-      | none => simp [h, Authorized.Entry.assignment] at cur
+      | none => simp [h, Authorized.EntryOf.assignment] at cur
       | some n =>
-        simp only [h, Authorized.Entry.assignment] at cur
+        simp only [h, Authorized.EntryOf.assignment] at cur
         have hEq := Option.some.inj cur
         subst hEq
         have hne : n ≠ oldA := Nat.ne_of_gt lt
-        simp [Authorized.State.resolve, h, Ne.symm hne]
+        simp [Authorized.StateOf.resolve, h, Ne.symm hne]
     | terminal a e =>
-      simp only [h, Authorized.Entry.assignment] at cur
+      simp only [h, Authorized.EntryOf.assignment] at cur
       have hEq := Option.some.inj cur
       subst hEq
       have hne : a ≠ oldA := Nat.ne_of_gt lt
-      simp [Authorized.State.resolve, h, Ne.symm hne]
+      simp [Authorized.StateOf.resolve, h, Ne.symm hne]
   · exact Hydra.Fencing.Update.delayed q (atName s) rank (initial.destination s) (final.destination s)
       (perScope s).2 old vis
 

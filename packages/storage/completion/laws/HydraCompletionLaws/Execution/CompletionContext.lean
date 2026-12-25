@@ -48,11 +48,11 @@ private theorem locality {x y : History} {c : Call} (same : Set.EqOn x y scope)
   | read => exact ⟨congrArg Reply.observed (same owned), same⟩
   | reserve k =>
     have atKey : x k = y k := same owned
-    exact ⟨rfl, fun q hq => by cases h : x k <;> by_cases eq : q = k <;> simp [step, History.reserve, History.read, h, ← atKey, eq, same hq]⟩
+    exact ⟨rfl, fun q hq => by cases h : x k <;> by_cases eq : q = k <;> simp [step, HistoryOf.reserve, HistoryOf.read, h, ← atKey, eq, same hq]⟩
   | resolve k d =>
     have atKey : x k = y k := same owned
-    exact ⟨by cases h : x k <;> simp [step, History.resolve, History.read, h, ← atKey],
-      fun q hq => by cases h : x k <;> by_cases eq : q = k <;> simp [step, History.resolve, History.read, h, ← atKey, eq, same hq]⟩
+    exact ⟨by cases h : x k <;> simp [step, HistoryOf.resolve, HistoryOf.read, h, ← atKey],
+      fun q hq => by cases h : x k <;> by_cases eq : q = k <;> simp [step, HistoryOf.resolve, HistoryOf.read, h, ← atKey, eq, same hq]⟩
 
 local notation "Entry" => Invocation Call Reply
 
@@ -166,10 +166,6 @@ Record only a new reservation or a terminal change. -/
       | .unknown => (.resolved .unknown, rows)
       | .pending => (.resolved .committed, (k, .terminal d) :: rows)
       | .terminal old => (.resolved (if d = old then .alreadyCommitted else .conflict), rows)
-
-private theorem latest_cons (rows : List (Key × Observation)) (k : Key) (o : Observation) :
-    latest ((k,o) :: rows) = Function.update (latest rows) k o := by
-  funext q; by_cases eq : q = k <;> simp [latest, eq, Ne.symm]
 
 private def k : Key := ⟨9, 1⟩
 private def current := History.empty.reserve k
@@ -333,7 +329,7 @@ private theorem Reopened.probe {engine : Persistence.Sql.Engine} {store : Store}
   obtain ⟨_, _, _, r, next, read, one, exactCall, two, changedCall, last⟩ := calls
   have recorded : History.read (Function.update h k (.terminal d)) k = .terminal d := Function.update_self ..
   rw [runProbe read exactCall changedCall last]
-  cases decision <;> simp [observeDecision, step, History.resolve, seen, recorded, PeerRestart.answers] at one two seen ⊢ <;> exact ⟨one.symm, two.symm⟩
+  cases decision <;> simp [observeDecision, step, HistoryOf.resolve, seen, recorded, PeerRestart.answers] at one two seen ⊢ <;> exact ⟨one.symm, two.symm⟩
 
 /-- Interpret consecutive callbacks in one retained history. The caller
 may reopen a different handle. There is no intervening write to this key.
@@ -355,7 +351,7 @@ public theorem Restart.observed {engine : Persistence.Sql.Engine} {original reop
     {initial : History} {k : Key} {d other : Outcome} {applied : Bool} {s u v : World}
     (calls : Restart engine original reopened initial k d other applied s u v)
     (pending : initial.read k = .pending) (different : other ≠ d) (cause : IO.Error) :
-    let seen := if applied then Observation.terminal d else .pending
+    let seen := if applied then ObservationOf.terminal d else .pending
     let receipt := if applied then ResolveResult.alreadyCommitted else .committed
     (∃ t, interrupt original k d applied cause s = .error cause t) ∧
     retryAfterRestart reopened k d other u = .ok (seen, receipt, .conflict, .terminal d) v ∧
@@ -364,10 +360,10 @@ public theorem Restart.observed {engine : Persistence.Sql.Engine} {original reop
   intro seen receipt; unfold Restart at calls; rw [Persistence.Sql.basic_step] at calls; obtain ⟨first, reopenedCalls⟩ := calls
   have probed : retryAfterRestart reopened k d other u = .ok (seen, receipt, .conflict, .terminal d) v := by
     have p := Reopened.probe reopenedCalls (decision := if applied then some d else none) (by
-      cases applied <;> simp [step, History.resolve, pending, observeDecision]; exact Function.update_self ..)
+      cases applied <;> simp [step, HistoryOf.resolve, pending, observeDecision]; exact Function.update_self ..)
     cases applied <;> simpa [PeerRestart.answers, observeDecision, different, seen, receipt] using p
   refine ⟨?_, probed, fun loss => ?_⟩
-  · cases applied with | false => exact ⟨s, interrupt_error rfl⟩ | true => obtain ⟨t, _, eq, call⟩ := first rfl; simp [step, History.resolve, pending] at eq; exact ⟨t, interrupt_error (eq ▸ call)⟩
+  · cases applied with | false => exact ⟨s, interrupt_error rfl⟩ | true => obtain ⟨t, _, eq, call⟩ := first rfl; simp [step, HistoryOf.resolve, pending] at eq; exact ⟨t, interrupt_error (eq ▸ call)⟩
   · cases applied with
     | true => obtain ⟨allowed, excluded⟩ := lost_resolution_read initial k d pending; cases loss <;> [exact ⟨fun h => (excluded h).elim, fun h => by cases h rfl⟩; exact ⟨fun _ _ => rfl, fun _ => allowed⟩]
     | false => exact ⟨(fun _ h => by cases h), fun _ => ⟨initial, .stepL (.single ⟨Set.mem_univ _, .inl ⟨rfl, rfl⟩⟩)
@@ -421,10 +417,10 @@ public theorem observed {engine : Persistence.Sql.Engine} {x peer y : Store} {h 
     retryAfterRestart y k d other u = .ok (answers d other (retained d applied proposal)) v := by
   unfold PeerRestart at calls; rw [Persistence.Sql.basic_step] at calls; obtain ⟨first, second, rest⟩ := calls
   have recorded : History.read (Function.update h k (.terminal d)) k = .terminal d := Function.update_self ..
-  refine ⟨interrupt_error (by cases applied <;> simp_all [step, History.resolve]),
-    fun p hp => by subst hp; cases applied <;> simpa [step, History.resolve, pending, recorded] using second,
+  refine ⟨interrupt_error (by cases applied <;> simp_all [step, HistoryOf.resolve]),
+    fun p hp => by subst hp; cases applied <;> simpa [step, HistoryOf.resolve, pending, recorded] using second,
     Reopened.probe rest (by
-      cases applied <;> cases proposal <;> simp [step, History.resolve, pending, recorded, retained, observeDecision]
+      cases applied <;> cases proposal <;> simp [step, HistoryOf.resolve, pending, recorded, retained, observeDecision]
       exact Function.update_self ..)⟩
 
 /-- Compare only the recovering caller. The two services keep independent

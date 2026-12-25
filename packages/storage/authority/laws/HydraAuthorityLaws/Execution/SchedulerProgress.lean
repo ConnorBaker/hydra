@@ -203,8 +203,8 @@ public theorem replay_after_policy_change :
   intro call limit charge authorize eligible initial afterLost withdrawn
   have ready : Ready limit charge authorize eligible initial call :=
     ⟨(initial.authority.reservation.reserve_succeeds_iff limit charge authorize eligible _).mp rfl,
-      0, by simp [initial, call, GrantRecovery.State.reserve, GrantRecovery.State.empty,
-        Authorized.State.reserve, Authorized.State.assign, Authorized.State.empty]⟩
+      0, by simp [initial, call, GrantRecovery.StateOf.reserve, GrantRecovery.StateOf.empty,
+        Authorized.StateOf.reserve, Authorized.StateOf.assign, Authorized.StateOf.empty]⟩
   obtain ⟨assignment, accepted⟩ := ready_cycle_accepts limit charge authorize eligible initial call .lost (by decide) rfl rfl ready
   exact ⟨ready, rfl, fun r => Bool.false_ne_true r.1.2.2.2.1, assignment,
     observed_cycle_settles limit charge authorize eligible withdrawn call assignment accepted⟩

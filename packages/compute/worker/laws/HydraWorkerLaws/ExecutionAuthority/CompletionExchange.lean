@@ -99,12 +99,12 @@ public theorem committed
     (effect : before.resolve h.key h.dispatch.claimant h.dispatch.assignment decision = (.committed, after)) :
     before.authority h.key = .pending (some h.dispatch.assignment) ∧
       after.authority h.key = .terminal h.dispatch.assignment decision := by
-  unfold GrantRecovery.State.resolve at effect
+  unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve at effect
   split at effect; · cases effect
   split at effect; case isFalse => cases effect
   have active := (Authorized.State.resolve_commits_iff before.authority h.key
     h.dispatch.assignment decision).mp (congrArg Prod.fst effect)
-  have eq := congrArg (·.2.authority h.key) effect; simp [Authorized.State.resolve, active] at eq
+  have eq := congrArg (·.2.authority h.key) effect; simp [Authorized.StateOf.resolve, active] at eq
   exact ⟨active, eq.symm⟩
 
 /-- Interpret a server-side return even if transport drops its receipt.
@@ -133,14 +133,14 @@ public theorem hidden_commit
   have exactHandle : s.pendingDispatch h.key = some h.dispatch := identity ▸ original
   have update : Steps before after := Eq.mp (congrArg (Steps before) (congrArg Prod.snd installed)) (.single (.resolve ..))
   have final := (Worker.Report.keep facts.2 later).1
-  have winner := Worker.Report.original exactHandle (path.trans (update.trans later)) (by simp [final, Authorized.Entry.assignment])
+  have winner := Worker.Report.original exactHandle (path.trans (update.trans later)) (by simp [final, Authorized.EntryOf.assignment])
   obtain ⟨pending, latest, expected, record⟩ := GrantRecovery.State.pending_iff_record.mp exactHandle
-  have same := CompletionHistory.same_latest path (k := h.key) (by simp [Authorized.State.assignmentCount, pending, facts.1])
+  have same := CompletionHistory.same_latest path (k := h.key) (by simp [Authorized.StateOf.assignmentCount, pending, facts.1])
   refine ⟨who, scope, GrantRecovery.State.pending_iff_record.mpr ⟨facts.1, same.trans latest, expected,
     GrantRecovery.State.records_survive_steps path record⟩, cut.lookupGrantReceipt_recorded _ _ _ _
     (GrantRecovery.State.records_survive_steps (update.trans later) stored), final,
-    by simp [GrantRecovery.State.pendingDispatch, final], fun other => ?_⟩
-  unfold Worker.Report.winner at winner; simp [GrantRecovery.State.resolve, final, winner, Authorized.State.resolve]
+    by simp [GrantRecovery.StateOf.pendingDispatch, final], fun other => ?_⟩
+  unfold Worker.Report.winner at winner; simp [GrantRecovery.StateOf.resolve, final, winner, Authorized.StateOf.resolve]
 
 open Hydra.Protocol.CompletionRecovery
 
@@ -163,12 +163,13 @@ public theorem recover_after_cut {first last : Ledger} {winner : Authorized.Assi
   have retained := GrantRecovery.State.lookupGrantReceipt_survives_steps earlier _ _ _ grant
   have atRead := (Worker.Report.keep terminal (earlier.trans later)).1
   have equal : last.authority.history.read h.key = .terminal decision := by
-    simp [History.read, Authorized.State.history, atRead, Authorized.Entry.observe]
+    simp [HistoryOf.read, Authorized.StateOf.history, atRead, Authorized.EntryOf.observe]
   have value : answer = .terminal decision := observed.symm.trans equal
   refine ⟨⟨Hydra.Controller.WorkerDispatch.observed h, (recover_iff ..).mpr ⟨h.dispatch.assignment,
     by rwa [← retained, reflects], ((observed_eq ..).mp rfl).trans identity⟩, (observed_eq ..).mp rfl⟩,
     by rwa [← value], fun wake => ?_⟩
   obtain ⟨final, trace, cell, done⟩ := readTrace last.authority.history h.key wake
+  change History.read last.authority.history h.key = .terminal decision at equal
   rw [equal] at trace cell; rw [value]; exact ⟨final, trace, cell, done⟩
 
 /-- A shared order of observations, allowing arbitrarily many intervening

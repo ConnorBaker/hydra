@@ -27,9 +27,9 @@ private theorem records_other {Op Principal Work : Type*} [DecidableEq Op] [Deci
     (distinct : other ≠ (key, operation)) :
     (state.grant key operation request).2.records other = state.records other := by
   cases recorded : state.records (key, operation) with
-  | none => simp [GrantRecovery.State.grant, recorded, GrantRecovery.State.remember,
+  | none => simp [GrantRecovery.StateOf.grant, recorded, GrantRecovery.StateOf.remember,
       Hydra.Semantics.WithReceipts.updateKey, distinct]
-  | some _ => simp [GrantRecovery.State.grant, recorded]
+  | some _ => simp [GrantRecovery.StateOf.grant, recorded]
 
 section Authority
 

@@ -149,7 +149,7 @@ private theorem closed (same : p.Shared)
   have dispatch := same a i x inserted ▸ p.pending a i x inserted
   have pending := (p.ledger i).authority.pending_dispatch_authority h.key dispatch
   have status := (p.ledger i).read_status h.key; rw [fixed] at status
-  change Completion.Observation.terminal .succeeded = ((p.ledger i).authority.authority h.key).observe at status
+  change Completion.ObservationOf.terminal .succeeded = ((p.ledger i).authority.authority h.key).observe at status
   rw [pending] at status; cases status
 /-- A delayed acknowledgement can still precede a start. That action uses
 an earlier permission and contributes no new independent occurrence. -/

@@ -219,12 +219,12 @@ variable [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Claim] [Dec
 private theorem dispatch_other_key (s : S) (call other : Call) (different : call.key ≠ other.key) :
     (s.completion.grant other.key other.operation other.request).2.pendingDispatch call.key = s.completion.pendingDispatch call.key := by
   cases fresh : s.completion.records (other.key, other.operation) with
-  | some _ => simp [GrantRecovery.State.grant, fresh]
+  | some _ => simp [GrantRecovery.StateOf.grant, fresh]
   | none =>
     have auth := GrantRecovery.State.authority_assign_entry s.completion.authority other.key call.key other.request.expected
     have pairs : ∀ op, (call.key, op) ≠ (other.key, other.operation) := fun _ h => different (congrArg Prod.fst h)
-    simp [GrantRecovery.State.grant, fresh, GrantRecovery.State.remember, Prod.map, GrantRecovery.State.pendingDispatch,
-      GrantRecovery.State.currentRecord, auth, Semantics.WithReceipts.updateKey, pairs, ite_apply, different]
+    simp [GrantRecovery.StateOf.grant, fresh, GrantRecovery.StateOf.remember, Prod.map, GrantRecovery.StateOf.pendingDispatch,
+      GrantRecovery.StateOf.currentRecord, auth, Semantics.WithReceipts.updateKey, pairs, ite_apply, different]
 
 section StepLaws
 
@@ -561,21 +561,21 @@ private theorem available_iff {ledger : State Op WorkerId Descriptor} (path : Re
     (held : Key → Authorized.Assignment → Bool) (k : Key) (w : Dispatch Op WorkerId Descriptor) :
     available ledger held k = some w ↔ ledger.pendingDispatch k = some w ∧ held k w.assignment = true := by
   cases authority : ledger.authority k with
-  | unknown | terminal => simp [available, Authorized.State.read, Authorized.State.history, History.read, authority, Authorized.Entry.observe, State.pendingDispatch]
+  | unknown | terminal => simp [available, Authorized.StateOf.read, Authorized.StateOf.history, HistoryOf.read, authority, Authorized.EntryOf.observe, StateOf.pendingDispatch]
   | pending current =>
     cases row : ledger.currentRecord k with
-    | none => simp [available, row, State.pendingDispatch]
+    | none => simp [available, row, StateOf.pendingDispatch]
     | some pair =>
       obtain ⟨op, req, receipt⟩ := pair
       cases receipt with
-      | rejected => cases current <;> simp [available, row, State.pendingDispatch, authority]
+      | rejected => cases current <;> simp [available, row, StateOf.pendingDispatch, authority]
       | granted a =>
         have stamp := (State.assigned_iff path k a).mpr (by
-          unfold State.currentRecord at row; split at row
+          unfold State.currentRecord StateOf.currentRecord at row; split at row
           · contradiction
           · next found => simp at row; obtain ⟨stored, rfl⟩ := row; exact ⟨_, _, found, stored⟩)
-        simp [authority, Authorized.Entry.assignment] at stamp; subst current
-        simp [available, Authorized.State.read, Authorized.State.history, History.read, authority, Authorized.Entry.observe, row, State.pendingDispatch]
+        simp [authority, Authorized.EntryOf.assignment] at stamp; subst current
+        simp [available, Authorized.StateOf.read, Authorized.StateOf.history, HistoryOf.read, authority, Authorized.EntryOf.observe, row, StateOf.pendingDispatch]
         exact ⟨by rintro ⟨h, rfl⟩; exact ⟨rfl, h⟩, by rintro ⟨rfl, h⟩; exact ⟨h, rfl⟩⟩
 
 /-- Once replaced, a dispatch cannot pass a fresh current-authority check
@@ -587,7 +587,7 @@ public theorem replaced {before after : State Op WorkerId Descriptor} {k : Key} 
   intro returned
   have pending := (available_iff (initial.trans path) held k old).mp returned
   have bound := Authorized.State.assignmentCount_le_of_steps (State.authority_steps path) k
-  simp only [Authorized.State.assignmentCount, State.pending_dispatch_authority _ _ pending.1] at bound
+  simp only [Authorized.StateOf.assignmentCount, State.pending_dispatch_authority _ _ pending.1] at bound
   change (before.authority k).assignment.elim 0 Nat.succ ≤ old.assignment + 1 at bound
   rw [observed] at bound; exact Nat.not_le_of_gt advanced (Nat.le_of_succ_le_succ bound)
 
@@ -632,7 +632,7 @@ private theorem at_visit {pre post : List (Visit Op WorkerId Descriptor)} {i : V
 
 omit [DecidableEq Op] in
 private theorem exact_record (seen : lookup s c = some (.recorded r)) : s.ledger.records (c.key, c.operation) = some ⟨c.request, r⟩ := by
-  unfold lookup State.lookupGrantReceipt Record.classify at seen
+  unfold lookup State.lookupGrantReceipt StateOf.lookupGrantReceipt Record.classify at seen
   obtain ⟨⟨request, result⟩, stored, h⟩ := Option.map_eq_some_iff.mp seen
   split at h
   · contradiction
@@ -734,7 +734,7 @@ public theorem caller {before after : Writer} {epoch : Nat} {snapshot : List (Co
   · have original : localState = .pending c := by cases h : localState <;> simp_all [GrantProposal.State.retry]
     rw [original, replay]; exact GrantProposal.State.recorded_response_settles c r
   · have saved := exact_record kept; by_cases same : request.claimant = c.request.claimant <;>
-      simp [submit, lookup, State.lookupGrantReceipt, saved, Record.classify, same, different]
+      simp [submit, lookup, StateOf.lookupGrantReceipt, saved, Record.classify, same, different]
 
 end PoolOps
 

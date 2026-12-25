@@ -208,12 +208,12 @@ private theorem ChargeHistory.continuous {p q : Producer} {x z w : World}
   have pending := h.pending; have latest := h.latest; have charged := h.charged
   rw [← same] at pending latest charged
   have active := h.later.pending_dispatch_authority _ pending
-  simp [GrantRecovery.State.pendingDispatch, GrantRecovery.State.currentRecord, active, latest, retained] at pending
+  simp [GrantRecovery.StateOf.pendingDispatch, GrantRecovery.StateOf.currentRecord, active, latest, retained] at pending
   obtain ⟨eq, dispatch⟩ := pending; rw [← eq] at charged
   refine ⟨eq ▸ dispatch.symm, charged, fun cut before after => by
     by_contra gone
     apply no_regrant policy (p.grant.key, assignment) _ before gone after ((h.faithful _).mp charged)
-    simp [h.initial, first, Authorized.Entry.assignment]⟩
+    simp [h.initial, first, Authorized.EntryOf.assignment]⟩
 
 public def command (scope : Scope) (token : String) (force : Bool) (candidate : ByteArray) : Command :=
   ⟨⟨(scopeBytes scope, token.toUTF8), forceBytes force⟩, candidate⟩

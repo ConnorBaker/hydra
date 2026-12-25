@@ -124,8 +124,13 @@ private theorem projected {u v : Ledger}
   | refl => exact .refl
   | @tail w _ _ step ih =>
     cases step with
-    | reserve k => exact ih.tail (.reserve _ k)
-    | grant k op req => exact ih.tail (.grant _ k op req)
+    | reserve k =>
+      have h := w.authority_reserve k
+      rw [h]; exact ih.tail (.reserve _ k)
+    | grant k op req =>
+      have h := congrArg Prod.snd (w.authority_grant k op req)
+      simp only [Prod.map, id_eq] at h
+      rw [h]; exact ih.tail (.grant _ k op req)
     | resolve k c n decision => rw [Evidenced.State.resolve_forget]; exact ih.tail (.resolve _ k c n decision.status)
 
 /-- Every historical observation survives, including the winning assignment.

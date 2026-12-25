@@ -156,15 +156,15 @@ public theorem decision_safe {accept : Work → Outcome → Bool} {s next : Scop
     result = .committed ∧ next.reservation = s.reservation ∧
     next.completion.authority c.key = .terminal 0 outcome := by
   unfold decideJob at answered; split at answered <;> cases answered
-  rename_i permit; have current := permit.2; unfold GrantRecovery.State.pendingDispatch at current
+  rename_i permit; have current := permit.2; unfold GrantRecovery.State.pendingDispatch GrantRecovery.StateOf.pendingDispatch at current
   split at current <;> try cases current
   split at current <;> try cases current
   rename_i assignment _ _ assigned granted matching
   have worker := congrArg GrantRecovery.Dispatch.claimant (Option.some.inj current)
   have zero := congrArg GrantRecovery.Dispatch.assignment (Option.some.inj current)
   simp only at worker zero; subst assignment
-  simp [permit.1, permit.2, GrantRecovery.State.resolve, assigned, granted, matching, worker,
-    Authorized.State.resolve]
+  simp [permit.1, permit.2, GrantRecovery.StateOf.resolve, assigned, granted, matching, worker,
+    Authorized.StateOf.resolve]
 
 variable [Fintype R]
 
@@ -218,7 +218,7 @@ public theorem admit {s : Scope R} {c : Candidate} (ready : Ready s c) : Admitte
   simp only [enabled, Bool.and_eq_true, Reservation.State.reserve_succeeds_iff] at ok
   have granted : (submit s c).1 = .grant (.recorded (.granted 0)) :=
     (s.fresh_grant_iff Context.limit Context.charge authorize eligible c.key c.operation
-      c.call.request 0 ready.1).mpr ⟨ok.2, by simp [Authorized.State.assign, Candidate.call, ready.2.1]⟩
+      c.call.request 0 ready.1).mpr ⟨ok.2, by simp [Authorized.StateOf.assign, Candidate.call, ready.2.1]⟩
   have inst := (s.fresh_grant_installs Context.limit Context.charge authorize eligible c.key c.operation c.call.request 0 ready.1 granted).1
   exact ⟨granted, GrantAuthorization.live_through_history Context.limit Context.charge authorize eligible s c.call 0 [] ready.1 granted (by simp),
     by rw [submit, inst]; simp [Candidate.call], by rw [submit, inst]; exact ok.2.2.2.2.2,

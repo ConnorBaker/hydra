@@ -28,7 +28,7 @@ private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String By
   all_goals try (cases (Prod.mk.inj ‹(_, _) = (_, _)›).2; done)
   cases ‹_ = t›; obtain ⟨h1, h2⟩ := Prod.mk.inj ‹(_, _) = (_, _)›
   have ⟨_, ha_eq⟩ : ∃ a, authority = .terminal a .succeeded := ⟨_, by assumption⟩
-  cases ha_eq; cases ‹Authorized.Entry.terminal _ _ = _›; cases ‹_ = Evidenced.Observation.terminal _›
+  cases ha_eq; cases ‹Authorized.EntryOf.terminal _ _ = _›; cases ‹_ = Evidenced.Observation.terminal _›
   cases ‹_ = Recovery.granted _›; cases Option.some.inj h2
   obtain ⟨_, look, eq⟩ := (recover_iff _ _ _).mp ‹recover store call _ = _›
   rw [eq] at ‹(_ == _) = true›; cases eq_of_beq ‹(_ == _) = true›

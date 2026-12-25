@@ -38,7 +38,7 @@ private theorem resolve_initial {cut : Ledger} {i : Fin rule.placements.size}
     (selected : cut.pendingDispatch key = some (group i).initial) (j : Fin rule.placements.size) (outcome : Outcome) :
     (cut.resolve key (group j).call.request.claimant 0 outcome).1 = if j = i then .committed else .stale := by
   have pending := cut.pending_dispatch_authority key selected
-  unfold GrantRecovery.State.pendingDispatch at selected; rw [pending] at selected
+  unfold GrantRecovery.State.pendingDispatch GrantRecovery.StateOf.pendingDispatch at selected; rw [pending] at selected
   cases current : cut.currentRecord key with
   | none => simp [current] at selected
   | some pair =>
@@ -46,8 +46,8 @@ private theorem resolve_initial {cut : Ledger} {i : Fin rule.placements.size}
     split at selected <;> try contradiction
     rename_i granted; have owner := congrArg (Option.map (·.claimant)) selected; simp only [Option.map_some, Option.some.injEq] at owner
     by_cases same : j = i
-    · subst j; simp [GrantRecovery.State.resolve, pending, current, granted, owner, Authorized.State.resolve]
-    · simp [GrantRecovery.State.resolve, pending, current, granted, owner, same, Ne.symm (d.separate ok same).2.2.2]
+    · subst j; simp [GrantRecovery.StateOf.resolve, pending, current, granted, owner, Authorized.StateOf.resolve]
+    · simp [GrantRecovery.StateOf.resolve, pending, current, granted, owner, same, Ne.symm (d.separate ok same).2.2.2]
 
 include ok in
 /-- A fresh replacement of this pending dispatch wins assignment one,
@@ -66,13 +66,13 @@ public theorem replaced {cut : Ledger} {i : Fin rule.placements.size}
         last.resolve key (group i).call.request.claimant 0 outcome = (.stale, last) := by
   intro request next
   have pending : cut.authority key = .pending (some 0) := cut.pending_dispatch_authority key selected
-  have won : (cut.authority.assign key request.expected).1 = some 1 := by simp [request, Authorized.State.assign, pending]
+  have won : (cut.authority.assign key request.expected).1 = some 1 := by simp [request, Authorized.StateOf.assign, pending]
   have dispatch := cut.fresh_grant_dispatch key operation request 1 fresh won
   refine ⟨fun outcome => by simpa using d.resolve_initial ok selected i outcome,
-    by simp [next, GrantRecovery.State.grant, fresh, GrantRecovery.State.remember, won], dispatch, fun last steps outcome => ?_⟩
+    by simp [next, GrantRecovery.StateOf.grant, fresh, GrantRecovery.StateOf.remember, won], dispatch, fun last steps outcome => ?_⟩
   have distinct : (group i).call.operation ≠ operation := fun same => by rw [same, fresh] at recorded; contradiction
   exact GrantRecovery.State.replay_superseded steps key _ _ outcome
-    (by simp [next, GrantRecovery.State.grant, fresh, GrantRecovery.State.remember, Semantics.WithReceipts.updateKey, distinct, recorded])
+    (by simp [next, GrantRecovery.StateOf.grant, fresh, GrantRecovery.StateOf.remember, Semantics.WithReceipts.updateKey, distinct, recorded])
     (newer := 1) (by rw [next.2.pending_dispatch_authority key dispatch]; rfl) (by decide)
 
 end Hydra.Controller.NamedEvaluationMaterialization.PlacementSet.Discovery

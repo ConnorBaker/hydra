@@ -251,8 +251,8 @@ private theorem absent_step {s t : State Context} (step : Step p s t) (a : Attem
     have ne : a ≠ b := by
       rintro rfl
       cases h : s.authority a.1 with
-      | unknown | terminal => simp [Authorized.State.assign, h] at assign
-      | pending _ => simp [Authorized.State.assign, h] at assign; split at assign <;> simp_all [epoch, Authorized.Entry.assignment]
+      | unknown | terminal => simp [Authorized.StateOf.assign, h] at assign
+      | pending _ => simp [Authorized.StateOf.assign, h] at assign; split at assign <;> simp_all [epoch, Authorized.EntryOf.assignment]
     simpa [State.install, ne] using gone
 
 private theorem settled_after {s t : State Context} (path : Relation.ReflTransGen (Step p) s t)
@@ -390,7 +390,16 @@ public theorem settleJoined_grants_successor
   have different : retiring ≠ (retiring.1, retiring.2.succ) := fun same => Nat.ne_of_lt (Nat.lt_succ_self _) (congrArg Prod.snd same)
   have authority : (execution.advance retiring .settle).authority = execution.authority := by simp [ExecutionAuthority.State.advance]
   refine ⟨.grant _ _ _ (by simpa [expected, authority] using assigned) eligible,
-    by simpa [Evidenced.State.grant, ExecutionAuthority.State.install, authority, ← history.property, expected, assigned] using sound,
+    by
+      have hgrant : (history.val.grant retiring.1 operation next).map id Evidenced.State.authority =
+          history.val.authority.grant retiring.1 operation next :=
+        Evidenced.State.authority_grant history.val retiring.1 operation next
+      have h1 := congrArg Prod.fst hgrant
+      have h2 := congrArg (fun x => x.2.authority) hgrant
+      simp only [Prod.map, id_eq] at h1 h2
+      rw [h1, h2]
+      simpa [ExecutionAuthority.State.install, authority, ← history.property, expected, assigned]
+        using sound,
     ?_, by simp [ExecutionAuthority.State.install], ?_⟩ <;>
     simp [ExecutionAuthority.State.install, ExecutionAuthority.State.advance, quiet, WorkerExecution.Phase.advance, different]
 
@@ -424,12 +433,12 @@ private theorem keep (step : Step s t) (won : s.authority key = .terminal a .suc
   refine ⟨Authorized.State.terminal_survives_steps (authority_steps (.single step)) won, ?_⟩
   cases step with
   | reserve => rfl
-  | resolve => unfold resolve; split <;> [rfl; split <;> rfl]
+  | resolve => unfold State.resolve StateOf.resolve; split <;> [rfl; split <;> rfl]
   | grant target op request =>
-    unfold grant; split
+    unfold State.grant StateOf.grant; split
     · by_cases eq : key = target
-      · subst target; simp [remember, Authorized.State.assign, won]
-      · simp [remember, ite_apply, eq]
+      · subst target; simp [StateOf.remember, Authorized.StateOf.assign, won]
+      · simp [StateOf.remember, ite_apply, eq]
     · rfl
 
 /-- From a reachable success, one original receipt determines the
@@ -440,14 +449,14 @@ public theorem successful_of_steps (reachable : Relation.ReflTransGen Step empty
     ∃ op request, s.records (key, op) = some ⟨request, .granted a⟩ ∧
       ∀ t, Relation.ReflTransGen Step s t →
         t.successfulDispatch key = some ⟨op, request.claimant, a, request.descriptor⟩ := by
-  obtain ⟨op, request, latest, receipt⟩ := recoverable_of_steps reachable key a (by simp [won, Authorized.Entry.assignment])
+  obtain ⟨op, request, latest, receipt⟩ := recoverable_of_steps reachable key a (by simp [won, Authorized.EntryOf.assignment])
   refine ⟨op, request, receipt, fun t steps => ?_⟩
   have latestEq : t.latest key = some op := by
     induction steps with
     | refl => exact latest
     | tail sub step ih => exact (keep step (Authorized.State.terminal_survives_steps (authority_steps sub) won)).2.trans ih
   simp [successfulDispatch, Authorized.State.terminal_survives_steps (authority_steps steps) won,
-    currentRecord, latestEq, records_survive_steps steps receipt]
+    StateOf.currentRecord, latestEq, records_survive_steps steps receipt]
 
 omit [DecidableEq O] [DecidableEq C] [DecidableEq D] in
 /-- A dispatch can answer a successful read only for its own winning
@@ -470,23 +479,23 @@ private theorem assignment_change (steps : Relation.ReflTransGen Step s t)
     | reserve target =>
       exact ⟨b, (authority_reserve_assignment before.authority target key).trans current, prior⟩
     | resolve target claimant assignment outcome =>
-      unfold State.resolve
+      unfold State.resolve StateOf.resolve
       split <;> [exact ⟨b, current, prior⟩; split <;> [exact ⟨b, (authority_resolve_assignment before.authority target key _ _).trans current, prior⟩; exact ⟨b, current, prior⟩]]
     | grant target op request =>
-      unfold State.grant; split
-      · simp only [remember, Prod.map, id_eq]
+      unfold State.grant StateOf.grant; split
+      · simp only [StateOf.remember, Prod.map, id_eq]
         have entry := authority_assign_entry before.authority target key request.expected
         by_cases same : key = target
         · subst target
           cases e : before.authority key with
-          | unknown => simp [e, Authorized.Entry.assignment] at current
-          | terminal => simp only [Authorized.State.assign, e, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, e ▸ current, prior⟩
+          | unknown => simp [e, Authorized.EntryOf.assignment] at current
+          | terminal => simp only [Authorized.StateOf.assign, e, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, e ▸ current, prior⟩
           | pending pending =>
-            simp [e, Authorized.Entry.assignment] at current; subst pending
+            simp [e, Authorized.EntryOf.assignment] at current; subst pending
             by_cases expected : request.expected = some b
-            · exact ⟨b + 1, by simp [Authorized.State.assign, e, expected, Authorized.Entry.assignment],
+            · exact ⟨b + 1, by simp [Authorized.StateOf.assign, e, expected, Authorized.EntryOf.assignment],
                 .inl (Nat.lt_succ_of_le (prior.elim Nat.le_of_lt fun h => Nat.le_of_eq h.1))⟩
-            · simp only [Authorized.State.assign, e, expected, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, rfl, prior⟩
+            · simp only [Authorized.StateOf.assign, e, expected, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, rfl, prior⟩
         · exact ⟨b, by simpa only [entry, ite_eq_right same] using current, by split <;> simp [same, prior]⟩
       · exact ⟨b, current, prior⟩
 
@@ -500,12 +509,12 @@ public theorem resolve_success_iff {d : Dispatch O C D}
     result.1 = .committed ∨ result.1 = .alreadyCommitted ↔
       result.2.successfulDispatch key = some d := by
   have assigned := pending_dispatch_authority s key found
-  obtain ⟨b, current, change⟩ := assignment_change steps (key := key) (a := d.assignment) (by simp [assigned, Authorized.Entry.assignment])
-  unfold pendingDispatch at found; split at found <;> try contradiction
+  obtain ⟨b, current, change⟩ := assignment_change steps (key := key) (a := d.assignment) (by simp [assigned, Authorized.EntryOf.assignment])
+  unfold State.pendingDispatch StateOf.pendingDispatch at found; split at found <;> try contradiction
   rename_i n op record entry original
   split at found <;> try contradiction
   rename_i granted; cases found
-  unfold currentRecord at original; split at original <;> try contradiction
+  unfold StateOf.currentRecord at original; split at original <;> try contradiction
   rename_i operation first; simp at original; obtain ⟨stored, rfl⟩ := original
   have kept := records_survive_steps steps stored
   rcases change with newer | ⟨rfl, latest⟩
@@ -515,9 +524,9 @@ public theorem resolve_success_iff {d : Dispatch O C D}
     intro chosen; rw [successful_authority chosen] at current; exact Nat.ne_of_lt newer (Option.some.inj current)
   · rw [first] at latest
     cases e : t.authority key with
-    | unknown => simp [e, Authorized.Entry.assignment] at current
-    | pending p => simp [e, Authorized.Entry.assignment] at current; subst p; simp [resolve, e, currentRecord, latest, kept, granted, Authorized.State.resolve, successfulDispatch]
-    | terminal a out => simp [e, Authorized.Entry.assignment] at current; subst a; cases out <;> simp [resolve, e, currentRecord, latest, kept, granted, Authorized.State.resolve, successfulDispatch]
+    | unknown => simp [e, Authorized.EntryOf.assignment] at current
+    | pending p => simp [e, Authorized.EntryOf.assignment] at current; subst p; simp [StateOf.resolve, e, StateOf.currentRecord, latest, kept, granted, Authorized.StateOf.resolve, successfulDispatch]
+    | terminal a out => simp [e, Authorized.EntryOf.assignment] at current; subst a; cases out <;> simp [StateOf.resolve, e, StateOf.currentRecord, latest, kept, granted, Authorized.StateOf.resolve, successfulDispatch]
 
 /-- Once selected, the dispatch used by every later observation stays
 fixed. Only the optional evidence available for this grant can vary. -/

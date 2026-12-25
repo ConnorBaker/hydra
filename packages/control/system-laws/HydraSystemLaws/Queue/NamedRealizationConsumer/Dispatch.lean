@@ -260,7 +260,7 @@ private theorem Issued.hidden (won : Issued row before after) (path : Path after
         (.alreadyCommitted, last) := by
   have issued := sample.pending_dispatch_authority _ current
   have latest : sample.latest row.call.key = some row.call.operation := by
-    unfold GrantRecovery.State.pendingDispatch GrantRecovery.State.currentRecord at current
+    unfold GrantRecovery.State.pendingDispatch GrantRecovery.StateOf.pendingDispatch GrantRecovery.StateOf.currentRecord at current
     cases known : sample.latest row.call.key with
     | none => simp [known, issued] at current
     | some op => simp only [known, issued] at current; cases entry : sample.records (row.call.key, op) with
@@ -269,12 +269,12 @@ private theorem Issued.hidden (won : Issued row before after) (path : Path after
   let next := (sample.resolve row.call.key row.call.request.claimant row.assignment outcome).2
   have effect : (sample.resolve row.call.key row.call.request.claimant row.assignment outcome).1 = .committed ∧
       next.authority row.call.key = .terminal row.assignment outcome ∧ next.latest row.call.key = some row.call.operation := by
-    simp [next, GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, latest, record, issued, handle, Authorized.State.resolve]
+    simp [next, GrantRecovery.StateOf.resolve, GrantRecovery.StateOf.currentRecord, latest, record, issued, handle, Authorized.StateOf.resolve]
   refine ⟨effect.1, fun last later => ?_⟩
   obtain ⟨terminal, same⟩ := ExecutionAuthority.Worker.Report.keep effect.2.1 later
   obtain ⟨kept, replay⟩ := won.recover.2 last ((path.tail (.resolve _ _ _ _ _)).trans later)
-  exact ⟨terminal, by simp [GrantRecovery.State.pendingDispatch, terminal], replay,
-    by simp [GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, terminal, same, effect.2.2, kept, Authorized.State.resolve]⟩
+  exact ⟨terminal, by simp [GrantRecovery.StateOf.pendingDispatch, terminal], replay,
+    by simp [GrantRecovery.StateOf.resolve, GrantRecovery.StateOf.currentRecord, terminal, same, effect.2.2, kept, Authorized.StateOf.resolve]⟩
 
 section Progress
 open Cslib Filter HeldService ResourceReservedSQLite
