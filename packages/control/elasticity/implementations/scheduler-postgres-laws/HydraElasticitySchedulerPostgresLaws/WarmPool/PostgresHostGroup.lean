@@ -3,9 +3,7 @@ module
 public import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 public meta import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 public import HydraWorkerRecovery.WorkerInstance
-import HydraFoundation.Distinct
-import Std.Data.HashSet
-import Std.Data.HashSet.Lemmas
+import HydraFoundationProof.Distinct
 
 /-! Pure safety and configuration validation laws for the multi-host
 PostgreSQL warm-pool group lifecycle controller (`PostgresHostGroup`). -/
@@ -13,54 +11,6 @@ PostgreSQL warm-pool group lifecycle controller (`PostgresHostGroup`). -/
 namespace Hydra.Controller.SchedulerPostgresHost.Group
 
 open Hydra.Agent (WorkerInstance)
-
-private theorem allDistinctByGo_eq_true_iff {α : Type u} {β : Type v}
-    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
-    (xs : Array α) (key : α → β) (i : Nat) (seen : Std.HashSet β) :
-    Array.allDistinctByGo xs key i seen = true ↔
-      ((xs.toList.drop i).map key).Nodup ∧
-        ∀ x ∈ (xs.toList.drop i).map key, x ∉ seen := by
-  fun_induction Array.allDistinctByGo xs key i seen with
-  | case1 i seen h k hmem =>
-    have hdrop : xs.toList.drop i = xs[i] :: xs.toList.drop (i + 1) := by
-      have h' : i < xs.toList.length := by simpa using h
-      simpa using List.drop_eq_getElem_cons h'
-    constructor
-    · intro hfalse; cases hfalse
-    · rintro ⟨_, hnotmem⟩
-      exfalso
-      apply hnotmem k _ (Std.HashSet.mem_iff_contains.mpr hmem)
-      rw [hdrop, List.map_cons]
-      exact .head _
-  | case2 i seen h k hmem ih =>
-    rw [ih]
-    have hdrop : xs.toList.drop i = xs[i] :: xs.toList.drop (i + 1) := by
-      have h' : i < xs.toList.length := by simpa using h
-      simpa using List.drop_eq_getElem_cons h'
-    rw [hdrop, List.map_cons, List.nodup_cons]
-    simp only [List.mem_cons, forall_eq_or_imp, Std.HashSet.mem_insert, beq_iff_eq, not_or]
-    have hk : k ∉ seen := by
-      intro hm
-      have hc := Std.HashSet.mem_iff_contains.mp hm
-      simp [hmem] at hc
-    constructor
-    · rintro ⟨hnodup, hnotmem⟩
-      refine ⟨⟨fun hm => (hnotmem k hm).1 rfl, hnodup⟩, hk, fun x hx => (hnotmem x hx).2⟩
-    · rintro ⟨⟨hkm, hnodup⟩, _, hnotmem⟩
-      refine ⟨hnodup, fun x hx => ⟨fun heq => hkm ?_, hnotmem x hx⟩⟩
-      rw [← heq] at hx
-      exact hx
-  | case3 i seen h =>
-    have hlen : xs.toList.length ≤ i := by simpa using Nat.le_of_not_lt h
-    simp [List.drop_eq_nil_of_le hlen]
-
-private theorem allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
-    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
-    (xs : Array α) (key : α → β) :
-    xs.allDistinctBy key = true ↔ (xs.toList.map key).Nodup := by
-  unfold Array.allDistinctBy
-  rw [allDistinctByGo_eq_true_iff]
-  simp [Std.HashSet.mem_iff_contains, Std.HashSet.contains_emptyWithCapacity]
 
 /-- A held claimant slot is never closed by member reconciliation. -/
 public theorem held_never_closed
@@ -105,7 +55,7 @@ private theorem validate_ok {c : GroupHostConfig} (ok : c.validate = .ok ()) :
 
 private theorem validate_ok_members_nodup {c : GroupHostConfig} (ok : c.validate = .ok ()) :
     (c.members.toList.map (·.claimant)).Nodup :=
-  (allDistinctBy_eq_true_iff_nodup c.members (·.claimant)).mp (validate_ok ok).2.2.2.1
+  (Array.allDistinctBy_eq_true_iff_nodup c.members (·.claimant)).mp (validate_ok ok).2.2.2.1
 
 /-- Duplicate member claimants are rejected by `GroupHostConfig.validate`. -/
 public theorem duplicate_member_claimants_rejected (c : GroupHostConfig)

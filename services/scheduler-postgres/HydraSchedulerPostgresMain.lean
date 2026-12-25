@@ -9,10 +9,9 @@ import HydraElasticitySystemd.WarmPool
 import HydraFoundation.Cli
 import HydraFoundation.Config
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
+import HydraSqlApi.Contention
 import HydraSqlPostgres.Service
 import HydraWorkerRecovery.TerminationEvidence
-import Std.Async.Signal
-import Std.Async.Timer
 
 /-! Visit existing holds or schedule work on preconfigured authorities. Configuration
 selects the owner and its services, never an individual job or grant. -/
@@ -23,46 +22,22 @@ open Hydra.Controller.SchedulerPostgresHost.GroupFleet
 open Lean (FromJson Json fromJson?)
 
 private def isContentionError (cause : IO.Error) : Bool :=
-  if DurableQueue.RegistrationAdmission.isOptimisticContention cause then
+  if DurableQueue.RegistrationAdmission.isOptimisticContention cause ||
+      Hydra.Sql.isSerializationOrDeadlock cause.toString then
     true
   else
     let msg := cause.toString
-    msg.contains "40001" ||
-    msg.contains "40P01" ||
-    msg.contains "could not serialize access" ||
-    msg.contains "deadlock detected" ||
     msg.contains "managed directory comparison failed" ||
     msg.contains "directory revision"
 
 -- Serial passes never accumulate timer ticks. Stop during the pause or
 -- after the in-flight pass has finished.
-open Std.Async in
-private def poll (label : String) (interval : Nat) (pass : IO Unit) : IO Unit := do
-  let terminate ← Signal.Waiter.mk .sigterm false
-  let interrupt ← Signal.Waiter.mk .sigint false
-  let stop : Array (Selectable Bool) := #[
-    .case terminate.selector fun () => pure true,
-    .case interrupt.selector fun () => pure true]
-  try
-    discard terminate.wait
-    discard interrupt.wait
-    if ← IO.checkCanceled then return
-    (do
-      repeat
-        if (← Selectable.tryOne stop).isSome then return
-        try pass
-        catch cause =>
-          if isContentionError cause then
-            IO.eprintln s!"hydra-scheduler-postgres: {label}: optimistic contention (retrying next pass): {cause}"
-          else
-            IO.eprintln s!"hydra-scheduler-postgres: {label}: {cause}"
-        if (← Selectable.tryOne stop).isSome then return
-        let delay ← Selector.sleep (.ofNat interval)
-        if ← Selectable.one (stop.push (.case delay fun () => pure false)) then return
-      : Async Unit).block
-  finally
-    terminate.stop
-    interrupt.stop
+private def poll (label : String) (interval : Nat) (pass : IO Unit) : IO Unit :=
+  Hydra.Cli.pollUnitWithSignals interval pass fun cause =>
+    if isContentionError cause then
+      IO.eprintln s!"hydra-scheduler-postgres: {label}: optimistic contention (retrying next pass): {cause}"
+    else
+      IO.eprintln s!"hydra-scheduler-postgres: {label}: {cause}"
 
 -- One serial driver per independently supervised history. Reopen on
 -- every pass. Neither a slow pass nor its failures enqueue timer ticks.

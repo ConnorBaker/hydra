@@ -524,7 +524,7 @@ public theorem transfer {grant result}
     match result with
     | none => Awaiting l grant route s t
     | some (item, child) => Transferred l render grant route item child s t := by
-  apply Triple.of_ok ok; unfold ManagedWarm.deliverIfReady ManagedWarm.deliverTransfer Delivery.deliverM; vcgen
+  apply Triple.of_ok ok; unfold ManagedWarm.deliverIfReady ManagedWarm.deliverIfReadyWith ManagedWarm.deliverTransferWith Delivery.deliverM; vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
   · obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (by assumption : Option.isSome _ = true)

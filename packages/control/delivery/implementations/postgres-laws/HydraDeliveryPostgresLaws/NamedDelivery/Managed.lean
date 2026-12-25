@@ -18,6 +18,7 @@ import all HydraDeliveryPostgres.NamedDelivery.Managed
 import all HydraDeliveryPostgres.NamedDelivery.Managed.PlacementQuery
 import all HydraDeliveryPostgres.NamedDelivery.Managed.PlacementSet
 import all HydraDeliveryPostgres.NamedDelivery.Managed.GroupIssue
+import all HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
@@ -74,7 +75,7 @@ public theorem issueGroup_checked
           (NixExecutionBoundary.readProtected directory (pin.domain, q.citation.history)
             (resolve link.rule.placements[i].profile))
           pin.verify worker directory r.result.evidence.result.artifact v = .ok retained w := by
-  unfold issueGroup at ok; apply Triple.of_ok ok; vcgen; dsimp only at *; subst_vars
+  unfold issueGroup Journal.observeGroupItem at ok; apply Triple.of_ok ok; vcgen; dsimp only at *; subst_vars
   have hsame := (by assumption : ((_ == _) && (_ == _) && (_ == _)) = true)
   simp only [Bool.and_eq_true, beq_iff_eq] at hsame
   refine ⟨_, _, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,

@@ -4,6 +4,7 @@ public import HydraElasticity.WarmPool
 public import HydraElasticity.WarmPool.Lifecycle
 public import HydraWorkerRecovery.WorkerInstance
 public import Lean.Data.Json
+import HydraFoundationIo.Fs
 
 /-! One protected host and systemd service. The actuator is the only writer.
 No automatic restart, competing manager, unit alias, boot activation, reused
@@ -68,13 +69,8 @@ private def record : State → Record
   | .pending _ r => ⟨encode r.before, some r.desired, none⟩
   | .stable v prior => ⟨encode v, none, prior.map fun r => (encode r.before, r.desired)⟩
 
-private def regular (path : System.FilePath) : IO Bool := do
-  match ← path.symlinkMetadata.toBaseIO with
-  | .error (.noFileOrDirectory ..) => return false
-  | .error error => throw error
-  | .ok info =>
-    unless info.type == .file do throw (IO.userError "expected a regular actuator file")
-    return true
+private def regular (path : System.FilePath) : IO Bool :=
+  Hydra.Fs.regularFile? path "expected a regular actuator file"
 
 -- The actuator holds this descriptor itself, including through acknowledgment.
 
@@ -84,17 +80,11 @@ private def withLock (c : Config) (act : IO α) : IO α := do
       c.unit.endsWith ".service" && !c.unit.startsWith "-" &&
       c.unit.toList.all (fun ch => ch.isAlphanum || "._-".toList.contains ch) &&
       (← regular lock) do throw (IO.userError "invalid fixed worker installation or lock")
-  IO.FS.withFile lock .append fun handle => do
-    unless ← handle.tryLock do throw (IO.userError "worker actuator busy")
-    try act finally handle.unlock
+  Hydra.Fs.withFileLock lock act (blocking := false) (busyMessage := "worker actuator busy")
 
-private def save (c : Config) (s : State) : IO Unit := do
+private def save (c : Config) (s : State) : IO Unit :=
   let staging := System.FilePath.mk (c.journal.toString ++ ".new")
-  discard <| regular staging
-  IO.FS.withFile staging .write fun file => do
-    file.putStr (toJson (record s)).compress
-    file.flush
-  IO.FS.rename staging c.journal
+  Hydra.Fs.writeAtomic c.journal (toJson (record s)).compress staging (fun p => discard <| regular p)
 
 private def readStable (c : Config) : IO (Version × Option Request) := do
   unless ← regular c.journal do throw (IO.userError "missing worker journal")

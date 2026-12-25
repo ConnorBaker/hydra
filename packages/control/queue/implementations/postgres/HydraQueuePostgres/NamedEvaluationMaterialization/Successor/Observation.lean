@@ -53,24 +53,8 @@ private def deliveredUsing (tx : Sql.Postgres.Transaction) (link : ManagedWarm.T
     (d : Selection.Decoded) (bytes : ByteArray) : IO (Option UInt64) :=
   Selection.deliveredUsing tx link d.intent d.receipt bytes none
 
-private def observeDelivered {α : Type} (tx : Sql.Postgres.Transaction)
-    (link : ManagedWarm.Transfer grouped) (render : Render) (trigger : Scheduled.Trigger)
-    (g : Grant) (winner : Call) (bytes : ByteArray) (expectedTarget : Option JournalAuthority.Id)
-    (finishChild : SelectedIntent → Key → IO α) : IO (Producer × Option (SelectedIntent × α)) := do
-  let d ← IO.ofExcept (Selection.decode link render trigger g bytes)
-  unless expectedTarget.all (fun target => decide (d.target = target)) ∧ d.receipt.successor = winner do
-    throw (IO.userError "changed successor winner")
-  let producer : Producer := ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩
-  match ← deliveredUsing tx link d bytes with
-  | none => return (producer, none)
-  | some child =>
-    let some key ← Selection.inventory link d | throw (IO.userError "missing delivered child")
-    unless key.request = child do throw (IO.userError "different delivered child")
-    let item := d.selection.registered
-    return (producer, some (item, ← finishChild item key))
-
 private def observeDeliveredWith {α : Type} (tx : Sql.Postgres.Transaction)
-    (livePolicy : Scope) (ticketLink : ManagedWarm.Transfer grouped) (render : Render)
+    (livePolicy : Option Scope) (ticketLink : ManagedWarm.Transfer grouped) (render : Render)
     (trigger : Scheduled.Trigger) (g : Grant) (winner : Call) (bytes : ByteArray)
     (expectedTarget : Option JournalAuthority.Id)
     (finishChild : SelectedIntent → Key → IO α) : IO (Producer × Option (SelectedIntent × α)) := do
@@ -78,13 +62,22 @@ private def observeDeliveredWith {α : Type} (tx : Sql.Postgres.Transaction)
   unless expectedTarget.all (fun target => decide (d.target = target)) ∧ d.receipt.successor = winner do
     throw (IO.userError "changed successor winner")
   let producer : Producer := ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩
-  match ← Selection.deliveredUsingWith tx livePolicy ticketLink d.intent d.receipt bytes none with
+  let delivered ← match livePolicy with
+    | none => deliveredUsing tx ticketLink d bytes
+    | some policy => Selection.deliveredUsingWith tx policy ticketLink d.intent d.receipt bytes none
+  match delivered with
   | none => return (producer, none)
   | some child =>
     let some key ← Selection.inventory ticketLink d | throw (IO.userError "missing delivered child")
     unless key.request = child do throw (IO.userError "different delivered child")
     let item := d.selection.registered
     return (producer, some (item, ← finishChild item key))
+
+private def observeDelivered {α : Type} (tx : Sql.Postgres.Transaction)
+    (link : ManagedWarm.Transfer grouped) (render : Render) (trigger : Scheduled.Trigger)
+    (g : Grant) (winner : Call) (bytes : ByteArray) (expectedTarget : Option JournalAuthority.Id)
+    (finishChild : SelectedIntent → Key → IO α) : IO (Producer × Option (SelectedIntent × α)) :=
+  observeDeliveredWith tx none link render trigger g winner bytes expectedTarget finishChild
 
 private def fromTicket (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (winner : Call) : IO Result :=
   OptionT.run do
@@ -214,7 +207,7 @@ private def inspectGroupFetched (link : GroupLink) (render : Render)
           let histLink : GroupLink := {link with
             destination := {dest with config := {dest.config with limits := hist.oldLimits}}
             rule := hist.oldRule}
-          match ← (observeDeliveredWith (reader link) link.policy histLink (mk hist.oldLimits) trigger g winner.row.call bytes (some target)
+          match ← (observeDeliveredWith (reader link) (some link.policy) histLink (mk hist.oldLimits) trigger g winner.row.call bytes (some target)
             fun item key => do
               let _ ← ManagedObservation.observe (dest.writer · true) dest.config link.route.history
                 link.route.scope hist.oldRule item key (some fleetClaimants)

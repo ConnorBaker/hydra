@@ -8,6 +8,7 @@ import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import HydraDeliveryRpc.NamedDelivery.Archive
 import HydraFoundation.Cli
 import HydraFoundation.Distinct
+import HydraFoundationIo.Async
 import HydraNixExecution.NativeResult
 import HydraPlacementRpc.Grpc
 import HydraQueueNix.NamedPlacement.Offer
@@ -264,6 +265,28 @@ private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
 -- both destination checks run through the same read-only client.
 private abbrev readOnly := readOnlyTx "write during grouped observation"
 
+private def inspectSuccessorWinner (link : ManagedWarm.GroupLink)
+    (render : NamedEvaluationMaterialization.Render) (trigger : Scheduled.Trigger)
+    (placement : EvaluationEnrollment.Placement) (id peer : Evaluator.JournalAuthority.Id)
+    (winner : ResourceReservedPostgres.Decision.Grant) :
+    IO (NamedQueue.EvaluationGrant × Option (Evaluator.Journal.Attempt × ByteArray) ×
+      Option (Successor.Observation.Producer × RealizationHandoff.SelectedIntent × Key)) := do
+  let work ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret winner.row.call.request.descriptor)
+  unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
+      trigger.run.attempt.number < work.attempt.number do
+    throw (IO.userError "unexpected grouped successor descriptor")
+  let result ← match ← (Successor.Observation.inspectGroup link render trigger.scope
+      trigger.token placement id peer (some NamedPlacement.encodeOffer)).toBaseIO with
+    | .ok r => pure r
+    | .error e =>
+      if e.toString.contains "fresh unenrolled child" then pure none
+      else throw e
+  let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner.row.call.operation, 1⟩
+  let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
+  unless g.operation == grant.operation && g.attempt == work.attempt && g.source == work.source do
+    throw (IO.userError "changed successor operation")
+  return (grant, some (work.attempt, work.source), child.map (g, ·))
+
 -- The preliminary read chooses a verifier only. Each verifier rechecks
 -- its own winner and the complete history. Never retry on the other path.
 -- Populate `decisionCache` with the latest `(call, view)` so `settledEvaluation`
@@ -280,21 +303,7 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
     OptionT.lift <| decisionCache.set (some (call, view))
     let winner ← OptionT.mk (pure view.winner)
     if winner.row.assignment == 1 then
-      let work ← OptionT.lift <| IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret winner.row.call.request.descriptor)
-      unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
-          trigger.run.attempt.number < work.attempt.number do
-        OptionT.lift <| throw (IO.userError "unexpected grouped successor descriptor")
-      let result ← match ← (Successor.Observation.inspectGroup link render trigger.scope
-          trigger.token placement id peer (some NamedPlacement.encodeOffer)).toBaseIO with
-        | .ok r => pure r
-        | .error e =>
-          if e.toString.contains "fresh unenrolled child" then pure none
-          else OptionT.lift (throw e)
-      let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner.row.call.operation, 1⟩
-      let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
-      unless g.operation == grant.operation && g.attempt == work.attempt && g.source == work.source do
-        OptionT.lift <| throw (IO.userError "changed successor operation")
-      return (grant, some (work.attempt, work.source), child.map (g, ·))
+      return ← OptionT.lift <| inspectSuccessorWinner link render trigger placement id peer winner
     unless winner.row.assignment == 0 do
       OptionT.lift <| throw (IO.userError "unsupported evaluator assignment")
   match ← (ScheduledObservation.observeGroupLive link render trigger.scope
@@ -318,21 +327,7 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
       OptionT.lift <| decisionCache.set (some (call, view2))
       let some winner2 := view2.winner | OptionT.lift (throw err)
       if winner2.row.assignment == 1 then
-        let work ← OptionT.lift <| IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret winner2.row.call.request.descriptor)
-        unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
-            trigger.run.attempt.number < work.attempt.number do
-          OptionT.lift <| throw (IO.userError "unexpected grouped successor descriptor")
-        let result ← match ← (Successor.Observation.inspectGroup link render trigger.scope
-            trigger.token placement id peer (some NamedPlacement.encodeOffer)).toBaseIO with
-          | .ok r => pure r
-          | .error e =>
-            if e.toString.contains "fresh unenrolled child" then pure none
-            else OptionT.lift (throw e)
-        let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner2.row.call.operation, 1⟩
-        let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
-        unless g.operation == grant.operation && g.attempt == work.attempt && g.source == work.source do
-          OptionT.lift <| throw (IO.userError "changed successor operation")
-        return (grant, some (work.attempt, work.source), child.map (g, ·))
+        return ← OptionT.lift <| inspectSuccessorWinner link render trigger placement id peer winner2
     OptionT.lift (throw err)
 
 private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
@@ -350,15 +345,14 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
   let decisionCache ← IO.mkRef (none : Option DecisionSnapshot)
   let some (grant, producer, child) ← groupedHistory link trigger placement id target decisionCache
     | return (empty, none)
+  let getDecision ← Hydra.Async.lazyOnce do
+    match ← decisionCache.get with
+    | some saved => pure saved
+    | none => fetchDecision link.evaluator link trigger id placement.claimant
   let abandonedEval (receipt : DurableReceipt) : IO (Option Hydra.Jobset.EvaluationStatus) := do
     unless receipt == run do return none
     let res ← (do
-      let pair ← match ← decisionCache.get with
-        | some saved => pure saved
-        | none =>
-          let fresh ← fetchDecision link.evaluator link trigger id placement.claimant
-          decisionCache.set (some fresh)
-          pure fresh
+      let pair ← getDecision
       ledgerAbandonedEvaluationOf link.evaluator pair.1 pair.2).toBaseIO
     match res with
     | .ok status => return status
@@ -369,12 +363,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     unless receipt == run do return none
     let render := NamedPlacement.encodeOffer link.destination.config.limits
     let res ← (do
-      let pair ← match ← decisionCache.get with
-        | some saved => pure saved
-        | none =>
-          let fresh ← fetchDecision link.evaluator link trigger id placement.claimant
-          decisionCache.set (some fresh)
-          pure fresh
+      let pair ← getDecision
       ledgerSettledEvaluationOf link.evaluator link render trigger id hasChild pair.1 pair.2).toBaseIO
     match res with
     | .ok status => return status
@@ -493,7 +482,8 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
   if grouped then
     unless !readRouteHolds && publication.all (·.journalDirectory.isSome) && !c.rule.placements.isEmpty &&
         c.evaluator.admissionPolicy.isNone && c.destination.admissionPolicy.isNone &&
-        toJson c.destination.registry == toJson c.destination.ledger do
+        c.destination.registry.service == c.destination.ledger.service &&
+        c.destination.registry.serviceFile == c.destination.ledger.serviceFile do
       throw (IO.userError "expected one dedicated managed group without holds and with only journal-backed publication")
   else unless c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
   let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
@@ -601,7 +591,7 @@ private def sameDestination (a b : Member) : Bool :=
 private def disjointRanges (a b : Member) : Bool :=
   match a.config.evaluator.invocationRange, b.config.evaluator.invocationRange with
   | some ra, some rb =>
-    ra.owner != rb.owner && toJson ra.ranges == toJson rb.ranges &&
+    ra.owner != rb.owner && ra.ranges.map (fun r => (r.first, r.last)) == rb.ranges.map (fun r => (r.first, r.last)) &&
       ra.assignment.isOk && rb.assignment.isOk
   | _, _ => false
 

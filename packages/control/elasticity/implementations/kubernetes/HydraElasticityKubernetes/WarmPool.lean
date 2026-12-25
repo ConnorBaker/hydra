@@ -36,7 +36,7 @@ private def validName (name : String) : Bool :=
     name.toList.all (fun c => c.isLower || c.isDigit || c == '-')
 
 private def absolute (path : System.FilePath) : Bool :=
-  path.isAbsolute && !path.toString.contains '\x00'
+  Hydra.Config.isSafeAbsolutePath path
 
 private def Config.client (config : Config) : Except String (System.FilePath × Array String) := do
   let (cmd, args) ← match config.kubectl, config.k3s with

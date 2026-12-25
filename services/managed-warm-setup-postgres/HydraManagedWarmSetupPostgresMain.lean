@@ -4,6 +4,7 @@ import HydraDirectoryPostgres.ExecutorDirectory
 import HydraFoundation.Cli
 import HydraFoundation.Distinct
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
+import HydraSqlPostgres.Codec
 import HydraSqlPostgres.Service
 import HydraQueuePostgres.RegistrationAdmission
 import HydraQueuePostgres.NamedEvaluationConsumer
@@ -95,6 +96,13 @@ private def mode (c : Setup) (election grouped : Bool) : IO Mode := do
   unless c.issue.all (·.valid) do throw (IO.userError "invalid initial controller identity")
   return if elastic then .elastic election else .controlled c.issue
 
+private def decodeSortedLimits (poolLabel : String) (value : Json) (errMsg : String) :
+    IO (Array ResourceReservation.Limit) := do
+  let configured : Array ResourceReservation.Limit ← IO.ofExcept (Lean.fromJson? value)
+  unless toJson configured == value do throw (IO.userError errMsg)
+  ResourceReservedPostgres.validateLimits poolLabel configured
+  return configured.qsort (fun a b => a.name < b.name)
+
 -- Each evaluator grant charges the full placement until settlement. An
 -- authorized replacement may overlap its predecessor without releasing it.
 private def evaluatorLimits (c : Setup) (input : Option Json) :
@@ -103,14 +111,12 @@ private def evaluatorLimits (c : Setup) (input : Option Json) :
   let some value := input | do
     unless demand == #[⟨"cpu", 1⟩] do throw (IO.userError "expected one CPU for the evaluator")
     return limits
-  let configured : Array ResourceReservation.Limit ← IO.ofExcept (Lean.fromJson? value)
-  unless toJson configured == value do throw (IO.userError "expected named evaluation resource limits")
-  ResourceReservedPostgres.validateLimits "evaluation" configured
+  let configured ← decodeSortedLimits "evaluation" value "expected named evaluation resource limits"
   discard <| IO.ofExcept (ResourceReservation.Binding.encode ⟨"", demand⟩)
   unless demand.all (fun charge =>
       configured.any (fun bound => charge.name == bound.name && charge.units ≤ bound.maximum)) do
     throw (IO.userError "evaluation placement exceeds configured limits")
-  return configured.qsort (fun a b => a.name < b.name)
+  return configured
 
 -- A grouped fleet can declare per-worker or shared named limits so
 -- independent workers can run concurrently. Single-worker and default setups
@@ -124,11 +130,7 @@ private def realizationLimits (c : Setup) (input : Option Json) (grouped : Bool)
     return limits
   unless grouped do
     throw (IO.userError "realizationResourceLimits requires groupedManaged")
-  let configured : Array ResourceReservation.Limit ← IO.ofExcept (Lean.fromJson? value)
-  unless toJson configured == value do
-    throw (IO.userError "expected named realization resource limits")
-  ResourceReservedPostgres.validateLimits "warm" configured
-  return configured.qsort (fun a b => a.name < b.name)
+  decodeSortedLimits "warm" value "expected named realization resource limits"
 
 private def validate (c : Setup) (grouped : Bool) (destLimits : Array ResourceReservation.Limit) :
     IO NamedPlacement := do
@@ -234,7 +236,7 @@ private def canonicalIntentBytes (kind : String) (raw : Json) : ByteArray :=
 private structure OriginPair where
   evaluation : String
   realization : String
-  deriving Lean.FromJson, Lean.ToJson
+  deriving DecidableEq, Lean.FromJson, Lean.ToJson
 
 private def OriginPair.ofOrigin (o : RegistrationOrigin) : OriginPair :=
   ⟨o.evaluation, o.realization⟩
@@ -282,12 +284,17 @@ private structure PlannedPins where
   destOrigin : Option OriginPair := none
   wireHistory : Option String := none
   scope : Option String := none
-  deriving Lean.FromJson, Lean.ToJson
+  deriving DecidableEq, Lean.FromJson, Lean.ToJson
+
+private def precommittedMatches (expected : PlannedPins) : Option (Bool × Option PlannedPins) → Bool
+  | none => true
+  | some (_, some q) => q == expected
+  | some (_, none) => false
 
 private def precommitIntent (tx : Tx) (kind : String) (raw : Json) (planned : PlannedPins) : IO Unit := do
-  let intentHex := Hydra.Sql.encodeBlob (canonicalIntentBytes kind raw)
-  let kindHex := Hydra.Sql.encodeBlob kind.toUTF8
-  let plannedHex := Hydra.Sql.encodeBlob (toJson planned).compress.toUTF8
+  let intentSql := Hydra.Sql.Postgres.sqlBytes (canonicalIntentBytes kind raw)
+  let kindSql := Hydra.Sql.Postgres.sqlUtf8Text kind
+  let plannedSql := Hydra.Sql.Postgres.sqlUtf8Text (toJson planned).compress
   let sql := s!"
     CREATE SCHEMA IF NOT EXISTS hydra_installation_intent;
     CREATE TABLE IF NOT EXISTS hydra_installation_intent.precommitted (
@@ -299,26 +306,16 @@ private def precommitIntent (tx : Tx) (kind : String) (raw : Json) (planned : Pl
       IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
           WHERE tgname = 'retain_precommitted_intents'
             AND tgrelid = 'hydra_installation_intent.precommitted'::regclass) THEN
-        CREATE OR REPLACE FUNCTION hydra_installation_intent.retain_precommitted_intents()
-          RETURNS trigger LANGUAGE plpgsql AS $keep$
-        BEGIN RAISE EXCEPTION 'immutable precommitted installation intent'; END $keep$;
-        CREATE TRIGGER retain_precommitted_intents BEFORE UPDATE OR DELETE OR TRUNCATE
-          ON hydra_installation_intent.precommitted FOR EACH STATEMENT
-          EXECUTE FUNCTION hydra_installation_intent.retain_precommitted_intents();
+        {Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_installation_intent" "retain_precommitted_intents" "retain_precommitted_intents" "precommitted" "immutable precommitted installation intent" (idempotent := false)}
       END IF;
     END $intent_trig$;
     INSERT INTO hydra_installation_intent.precommitted (intent_hash, kind, intent_json, planned_pins)
-    VALUES (encode(sha256(decode('{intentHex}', 'hex')), 'hex'),
-      convert_from(decode('{kindHex}', 'hex'), 'UTF8'),
-      decode('{intentHex}', 'hex'),
-      convert_from(decode('{plannedHex}', 'hex'), 'UTF8'))
+    VALUES (encode(sha256({intentSql}), 'hex'), {kindSql}, {intentSql}, {plannedSql})
     ON CONFLICT (intent_hash) DO NOTHING;
     SELECT CASE WHEN EXISTS (
       SELECT 1 FROM hydra_installation_intent.precommitted
-      WHERE intent_hash = encode(sha256(decode('{intentHex}', 'hex')), 'hex')
-        AND kind = convert_from(decode('{kindHex}', 'hex'), 'UTF8')
-        AND intent_json = decode('{intentHex}', 'hex')
-        AND planned_pins = convert_from(decode('{plannedHex}', 'hex'), 'UTF8'))
+      WHERE intent_hash = encode(sha256({intentSql}), 'hex')
+        AND kind = {kindSql} AND intent_json = {intentSql} AND planned_pins = {plannedSql})
     THEN 'recorded' ELSE 'conflict' END"
   unless (← tx sql false) == "recorded" do
     throw (IO.userError s!"conflicting precommitted installation intent for {kind}")
@@ -355,6 +352,18 @@ private def readPrecommitted (tx : Tx) (kind : String) (raw : Json) :
   let planned : PlannedPins ← IO.ofExcept ((Json.parse plannedStr).bind Lean.fromJson?)
   return some (hasApp == "t", some planned)
 
+private def resumePrecommitted (source ledger managed : Tx) (kind : String) (raw : Json) :
+    IO PlannedPins := do
+  let some (_, some p) ← readPrecommitted managed kind raw
+    | throw (IO.userError s!"cannot continue {kind}: missing matching precommitted installation intent on managed")
+  let srcPre ← readPrecommitted source kind raw
+  let ledPre ← readPrecommitted ledger kind raw
+  unless precommittedMatches p srcPre && precommittedMatches p ledPre do
+    throw (IO.userError s!"cannot continue {kind}: conflicting or unrecorded partial schemas on source or ledger")
+  if srcPre.isNone then precommitIntent source kind raw p
+  if ledPre.isNone then precommitIntent ledger kind raw p
+  return p
+
 private def ensureInstallationReceiptsTable (tx : Tx) : IO Unit := do
   let table := ResourceReservedPostgres.table
   let sql := s!"
@@ -366,10 +375,7 @@ private def ensureInstallationReceiptsTable (tx : Tx) : IO Unit := do
     DO $inst_rec_trig$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
           WHERE tgname = 'retain_installation_receipts' AND tgrelid = '{table}.installation_receipts'::regclass) THEN
-        CREATE OR REPLACE FUNCTION {table}.retain_installation_receipts() RETURNS trigger LANGUAGE plpgsql AS $keep$
-        BEGIN RAISE EXCEPTION 'immutable installation receipt'; END $keep$;
-        CREATE TRIGGER retain_installation_receipts BEFORE UPDATE OR DELETE OR TRUNCATE
-          ON {table}.installation_receipts FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_installation_receipts();
+        {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_installation_receipts" "retain_installation_receipts" "installation_receipts" "immutable installation receipt" (idempotent := false)}
       END IF;
     END $inst_rec_trig$;
     SELECT 'installed'"
@@ -549,12 +555,7 @@ private def inspectInstallation (psql path : System.FilePath) (kind : String) (v
   let manPre ← readPrecommitted manTx kind raw
   match manPre with
   | some (_, some planned) =>
-    let okSub (pre : Option (Bool × Option PlannedPins)) : Bool :=
-      match pre with
-      | none => true
-      | some (_, some p) => toJson p == toJson planned
-      | some (_, none) => false
-    unless okSub srcPre && okSub ledPre do
+    unless precommittedMatches planned srcPre && precommittedMatches planned ledPre do
       throw (IO.userError s!"foreign, conflicting, or unrecorded partial Hydra schemas without matching precommitted intent for {kind}")
     IO.println (Json.mkObj [
       ("status", Json.str "interrupted_precommit"),
@@ -588,21 +589,7 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
   return fun source ledger managed => do
     let planned ← if continuing then do
         checkDistinctThree source ledger managed
-        let manPre ← readPrecommitted managed "setup" raw
-        let some (_, some p) := manPre
-          | throw (IO.userError "cannot continue setup: missing matching precommitted installation intent on managed")
-        let srcPre ← readPrecommitted source "setup" raw
-        let ledPre ← readPrecommitted ledger "setup" raw
-        let okSub (pre : Option (Bool × Option PlannedPins)) : Bool :=
-          match pre with
-          | none => true
-          | some (_, some q) => toJson q == toJson p
-          | some (_, none) => false
-        unless okSub srcPre && okSub ledPre do
-          throw (IO.userError "cannot continue setup: conflicting or unrecorded partial schemas on source or ledger")
-        if srcPre.isNone then precommitIntent source "setup" raw p
-        if ledPre.isNone then precommitIntent ledger "setup" raw p
-        pure p
+        resumePrecommitted source ledger managed "setup" raw
       else do
         let databases ← [source, ledger, managed].mapM inspect
         unless (databases.map Prod.fst).allDistinct && databases.all (!·.2) do
@@ -748,22 +735,8 @@ private def attachGroup (psql path : System.FilePath) (continuing : Bool := fals
       verifyRecoveredReceipt psql c savedReceipt verifyJournal
       IO.println savedReceipt
       return
-  let planned ← if continuing then do
-      let manPre ← readPrecommitted managed "attach-group" raw
-      let some (_, some p) := manPre
-        | throw (IO.userError "cannot continue attach-group: missing matching precommitted installation intent on managed")
-      let srcPre ← readPrecommitted source "attach-group" raw
-      let ledPre ← readPrecommitted ledger "attach-group" raw
-      let okSub (pre : Option (Bool × Option PlannedPins)) : Bool :=
-        match pre with
-        | none => true
-        | some (_, some q) => toJson q == toJson p
-        | some (_, none) => false
-      unless okSub srcPre && okSub ledPre do
-        throw (IO.userError "cannot continue attach-group: conflicting or unrecorded partial schemas on source or ledger")
-      if srcPre.isNone then precommitIntent source "attach-group" raw p
-      if ledPre.isNone then precommitIntent ledger "attach-group" raw p
-      pure p
+  let planned ← if continuing then
+      resumePrecommitted source ledger managed "attach-group" raw
     else do
       let databases ← [source, ledger, managed].mapM inspect
       let validDatabases := (databases.map Prod.fst).allDistinct &&

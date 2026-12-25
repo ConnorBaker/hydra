@@ -42,13 +42,13 @@ private def bindPolicy (sqlite database : System.FilePath) (mode : Mode)
     (legacyWorker : Option ByteArray) (scope : Option WorkerScope) : IO String := do
   let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
   let code := mode.code
-  let binding := Sql.encodeBlob mode.binding
+  let binding := Hydra.Sql.SQLite.sqlBlob mode.binding
   let canInitialize := if legacyWorker.isNone then "true" else "false"
   let reservedHistory := scope.elim "" fun scope => s!"OR EXISTS (SELECT 1 FROM {scope.grantTable})"
-  let ready := s!"singleton = 1 AND mode = '{code}' AND binding = X'{binding}'"
+  let ready := s!"singleton = 1 AND mode = '{code}' AND binding = {binding}"
   let migration := legacyWorker.elim "" fun previous => s!"
-    UPDATE hydra_web_completion_mode SET binding = X'{binding}'
-    WHERE singleton = 1 AND mode = 'shared' AND binding = X'{Sql.encodeBlob previous}';"
+    UPDATE hydra_web_completion_mode SET binding = {binding}
+    WHERE singleton = 1 AND mode = 'shared' AND binding = {Hydra.Sql.SQLite.sqlBlob previous};"
   let activate := scope.elim "" fun scope => scope.schema ++ s!"
     INSERT INTO {scope.table}
     SELECT 1, randomblob(32) WHERE EXISTS (SELECT 1 FROM hydra_web_completion_mode WHERE {ready})
@@ -63,7 +63,7 @@ private def bindPolicy (sqlite database : System.FilePath) (mode : Mode)
       binding BLOB NOT NULL
     ) STRICT;
     INSERT INTO hydra_web_completion_mode
-    SELECT 1, '{code}', X'{binding}' WHERE {canInitialize}
+    SELECT 1, '{code}', {binding} WHERE {canInitialize}
     ON CONFLICT DO NOTHING;
     DELETE FROM hydra_web_completion_mode WHERE singleton = 1 AND changes() = 1
       AND mode <> 'ordinary'

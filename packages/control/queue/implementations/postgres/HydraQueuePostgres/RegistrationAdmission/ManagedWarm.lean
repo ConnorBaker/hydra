@@ -168,10 +168,8 @@ public def authenticateTransfer (link : Postgres.ManagedWarm.GroupLink)
 
 /-- Extract the hexadecimal report policy bytes embedded by `ManagedWarm.classify`
 in `item.evidence`'s `managedEvaluation` tuple. -/
-public def policyHex (item : SelectedIntent) : Except String String := do
-  let json : Lean.Json ← PostgresSql.parseUtf8Json "invalid managed citation UTF-8" item.evidence
-  let some first := (← json.getObjValAs? (Array Lean.Json) "managedEvaluation")[0]? | throw "missing managedEvaluation policy"
-  first.getStr?
+public def policyHex (item : SelectedIntent) : Except String String :=
+  NamedEvaluationMaterialization.Postgres.GroupExpansion.extractPolicyHex item
 
 /-- Select the configured lane for `item`. A single-lane group selects its sole
 lane directly; a shared fleet matches `item.evidence`'s embedded report policy

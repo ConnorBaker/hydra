@@ -6,8 +6,6 @@ import HydraCompletionRouting.Provider
 import HydraCompletionSql.RouteObservation
 import HydraFoundation.Cli
 import HydraSqlSQLite.Client
-import Std.Async.Signal
-import Std.Async.Timer
 
 open Lean (FromJson toJson)
 open Hydra.Completion.Promotion (Request run)
@@ -108,41 +106,11 @@ private def runPromotionOnce (store : Hydra.Completion.PromotionRoute.Store) (pl
     IO.eprintln s!"PostgreSQL promotion unobserved: {repr other}"
     return false
 
-open Std.Async in
 private def watchPromotion (interval : Nat) (attempt : IO Bool) : IO UInt32 := do
-  unless 0 < interval && interval < UInt32.size do
-    throw (IO.userError "expected a positive uint32 watch interval")
-  let terminate ← Signal.Waiter.mk .sigterm false
-  let interrupt ← Signal.Waiter.mk .sigint false
-  let stop : Array (Selectable Bool) := #[
-    .case terminate.selector fun () => pure true,
-    .case interrupt.selector fun () => pure true]
-  try
-    discard terminate.wait
-    discard interrupt.wait
-    if ← IO.checkCanceled then return 1
-    (do
-      let mut done := false
-      let mut stopped := false
-      while !done && !stopped do
-        if (← Selectable.tryOne stop).isSome then
-          stopped := true
-          break
-        try
-          done ← attempt
-        catch cause =>
-          IO.eprintln s!"hydra-postgres-promote: watch pass deferred: {cause}"
-        if done then break
-        if (← Selectable.tryOne stop).isSome then
-          stopped := true
-          break
-        let delay ← Selector.sleep (.ofNat interval)
-        stopped ← Selectable.one (stop.push (.case delay fun () => pure false))
-      return if done then 0 else 1
-      : Async UInt32).block
-  finally
-    terminate.stop
-    interrupt.stop
+  let done ← Hydra.Cli.pollWithSignals interval attempt
+    (fun cause => IO.eprintln s!"hydra-postgres-promote: watch pass deferred: {cause}")
+    "expected a positive uint32 watch interval"
+  return if done then 0 else 1
 
 private def execute (cli : CliArgs) : IO UInt32 := do
   let config : Config ← Hydra.Cli.readJsonFile cli.configPath "invalid PostgreSQL promotion plan"

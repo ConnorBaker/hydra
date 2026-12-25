@@ -4,6 +4,7 @@ public import HydraAdmission.GrantProposalJournal
 public import HydraSqlPostgres.Transaction
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
+import HydraSqlPostgres.Codec
 
 /-! Exact preparation and receipt recovery for callers sharing one PostgreSQL
 writer. Grants and slot charges remain in the configured authority. -/
@@ -19,7 +20,7 @@ private abbrev State := GrantProposal.State UInt64 UInt64 String
 
 -- Provision scopes under the schema lock. The surrogate keeps arbitrary
 -- scope bytes out of the bounded PostgreSQL primary key index.
-private def initializeScope (name : String) : String := s!"
+private def initializeScope (nameSql : String) : String := s!"
 SELECT pg_advisory_xact_lock(hashtext('hydra_grant_proposals.schema'));
 CREATE SCHEMA IF NOT EXISTS hydra_grant_proposals;
 CREATE TABLE IF NOT EXISTS hydra_grant_proposals.scopes (
@@ -37,9 +38,9 @@ CREATE TABLE IF NOT EXISTS hydra_grant_proposals.calls (
   receipt text COLLATE \"C\",
   PRIMARY KEY (scope, request_id, generation, operation)
 );
-INSERT INTO hydra_grant_proposals.scopes (name) VALUES (decode('{name}', 'hex'))
+INSERT INTO hydra_grant_proposals.scopes (name) VALUES ({nameSql})
   ON CONFLICT (name) DO NOTHING;
-SELECT id FROM hydra_grant_proposals.scopes WHERE name = decode('{name}', 'hex');"
+SELECT id FROM hydra_grant_proposals.scopes WHERE name = {nameSql};"
 
 private def condition (scope : UInt64) (key : Key) (operation : UInt64) : String :=
   s!"scope = {scope} AND request_id = {key.request} AND generation = {key.generation}
@@ -76,7 +77,8 @@ private def exec (sql : String) (readOnly : Bool) : JournalM String := do
 
 private def prepare (call : Call) : JournalM Preparation := do
   let ctx ← read
-  let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
+  discard <| Sql.encodeDispatchDescriptor call.request.descriptor
+  let descSql := Hydra.Sql.Postgres.sqlBytes call.request.descriptor.toUTF8
   -- A conflicting insert may commit after INSERT takes its snapshot. Read
   -- the winner in the next statement of this READ COMMITTED transaction.
   let answer ← exec s!"
@@ -84,13 +86,10 @@ private def prepare (call : Call) : JournalM Preparation := do
       (scope, request_id, generation, operation, claimant, expected, descriptor)
     VALUES ({ctx.scope}, {call.key.request}, {call.key.generation}, {call.operation},
       {call.request.claimant}, {Sql.assignmentLiteral call.request.expected},
-      decode('{descriptor}', 'hex'))
+      {descSql})
     ON CONFLICT (scope, request_id, generation, operation) DO NOTHING;
     {entries} WHERE {condition ctx.scope call.key call.operation};" false
-  match ← parseEntry answer with
-  | .pending stored => return if stored = call then .pending else .conflict
-  | .settled stored receipt => return if stored = call then .settled receipt else .conflict
-  | .unprepared => throw (IO.userError "missing PostgreSQL grant preparation")
+  classifyPrepared call (← parseEntry answer)
 
 private def lookup (key : Key) (operation : UInt64) : JournalM State := do
   let ctx ← read
@@ -101,19 +100,14 @@ private def lookup (key : Key) (operation : UInt64) : JournalM State := do
 private def pending : JournalM (Array Call) := do
   let ctx ← read
   let answer ← exec s!"{entries} WHERE scope = {ctx.scope} AND receipt IS NULL;" true
-  if answer.isEmpty then return #[]
-  (answer.splitOn "\n").toArray.mapM fun row => do
-    let .pending call ← parseEntry row
-      | throw (IO.userError "unexpected settled PostgreSQL grant proposal")
-    return call
+  parsePendingRows answer parseEntry "unexpected settled PostgreSQL grant proposal"
 
 private def settle (call : Call) (result : ReservedGrant.Result) : JournalM Settlement := do
   let ctx ← read
   let .grant (.recorded receipt) := result | return .notRecorded
-  let encoded := match receipt with
-    | .granted assignment => toString assignment
-    | .rejected => "rejected"
-  let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
+  let encoded := encodeReceipt receipt
+  discard <| Sql.encodeDispatchDescriptor call.request.descriptor
+  let descSql := Hydra.Sql.Postgres.sqlBytes call.request.descriptor.toUTF8
   let key := condition ctx.scope call.key call.operation
   -- Test existence at the UPDATE snapshot. A preparation committed later
   -- must not turn an unknown call into a spurious conflict.
@@ -122,7 +116,7 @@ private def settle (call : Call) (result : ReservedGrant.Result) : JournalM Sett
       UPDATE hydra_grant_proposals.calls SET receipt = '{encoded}'
       WHERE {key} AND claimant = {call.request.claimant}
         AND expected IS NOT DISTINCT FROM {Sql.assignmentLiteral call.request.expected}
-        AND descriptor = decode('{descriptor}', 'hex')
+        AND descriptor = {descSql}
         AND (receipt IS NULL OR receipt = '{encoded}') RETURNING 1
     ) SELECT CASE
       WHEN EXISTS (SELECT 1 FROM accepted) THEN 'settled'
@@ -151,8 +145,9 @@ failover. Only authenticated recorded replies may settle calls. Scope and
 descriptor each admit up to 16384 UTF-8 bytes. -/
 public def openWith (execute : Transaction) (scope : String) :
     IO (GrantProposalJournal.Journal UInt64 UInt64 String) := do
-  let name ← Sql.encodeDispatchDescriptor scope
-  let id ← Sql.decodeUInt64 (← execute (initializeScope name) false)
+  discard <| Sql.encodeDispatchDescriptor scope
+  let nameSql := Hydra.Sql.Postgres.sqlBytes scope.toUTF8
+  let id ← Sql.decodeUInt64 (← execute (initializeScope nameSql) false)
   return operations execute id
 
 /-- Attach to an existing caller scope without initializing missing state.
@@ -160,13 +155,14 @@ A transaction checks and locks that same name and surrogate on every
 operation. The deployment protects the journal against rollback or forks. -/
 public def recoverWith (execute : Transaction) (scope : String) :
     IO (GrantProposalJournal.Journal UInt64 UInt64 String) := do
-  let name ← Sql.encodeDispatchDescriptor scope
+  discard <| Sql.encodeDispatchDescriptor scope
+  let nameSql := Hydra.Sql.Postgres.sqlBytes scope.toUTF8
   let id ← Sql.decodeUInt64 (← execute s!"SELECT id FROM hydra_grant_proposals.scopes
-    WHERE name = decode('{name}', 'hex')" true)
+    WHERE name = {nameSql}" true)
   let checked : Transaction := fun sql _ => execute s!"
     DO $caller$ BEGIN
       PERFORM FROM hydra_grant_proposals.scopes
-        WHERE id = {id} AND name = decode('{name}', 'hex') FOR SHARE;
+        WHERE id = {id} AND name = {nameSql} FOR SHARE;
       IF NOT FOUND THEN RAISE EXCEPTION 'changed proposal scope'; END IF;
     END $caller$;
     {sql}" false

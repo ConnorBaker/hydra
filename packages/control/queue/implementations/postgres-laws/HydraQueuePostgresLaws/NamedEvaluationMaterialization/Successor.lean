@@ -435,7 +435,7 @@ private theorem observeDelivered_checked {α : Type} {tx} {link : ManagedWarm.Tr
       Selection.inventory link d c = .ok (some key) e ∧
       item = d.selection.registered ∧ item.origin.attempt = trigger.run.attempt ∧
       finishChild item key e = .ok res t := by
-  apply Triple.of_ok ok; unfold observeDelivered; vcgen; all_goals try (exfalso; grind)
+  apply Triple.of_ok ok; unfold observeDelivered observeDeliveredWith; vcgen; all_goals try (exfalso; grind)
   obtain ⟨rfl, h1⟩ := Prod.mk.inj (by assumption : (_, _) = (p, _))
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h1); subst_vars
   obtain ⟨original, _, _, logical, _⟩ := Selection.decoded (by assumption : Selection.decode _ _ _ _ _ = .ok _)

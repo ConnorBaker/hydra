@@ -51,6 +51,18 @@ public structure Receipt where
   /-- Conditional grant for the new protected journal. -/
   successor : GrantCall
 
+/-- Render a `RemoteEvaluationWork.Error` for operator diagnostics. -/
+public def formatWorkError {ε : Type} : RemoteEvaluationWork.Error ε → String
+  | .invalidDescriptor msg => s!"invalid descriptor: {msg}"
+  | .wrongEndpoint => "wrong endpoint"
+  | .unconfirmedGrant => "unconfirmed grant"
+  | .notDispatched => "not dispatched"
+  | .start _ => "start transport failure"
+  | .journal cause => s!"journal error: {repr cause}"
+  | .prelaunch _ => "prelaunch transport failure"
+  | .sharedAttempt => "shared attempt"
+  | .unconfirmedSeal => "unconfirmed seal"
+
 private def verified (l : Transfer grouped) : IO (Transfer grouped) :=
   match grouped, l with
   | false, link => do link.verify; ScheduledObservation.verifyTransfer link; return link
@@ -67,10 +79,7 @@ public def install (l : Transfer grouped) : IO Unit := do
       successor numeric(20,0) NOT NULL, evidence bytea NOT NULL, PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation, predecessor) REFERENCES {table}.report_cursor (request_id, generation, operation),
       FOREIGN KEY (request_id, generation, successor) REFERENCES {table}.recoverable_grants (request_id, generation, operation));
-    CREATE FUNCTION {table}.retain_successor() RETURNS trigger LANGUAGE plpgsql AS $keep$
-    BEGIN RAISE EXCEPTION 'immutable successor receipt'; END $keep$;
-    CREATE TRIGGER retain_successor BEFORE UPDATE OR DELETE OR TRUNCATE
-      ON {table}.report_successors FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_successor" "report_successors" "immutable successor receipt" (idempotent := false)}
     CREATE TABLE {table}.predecessor_retirements (
       request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
       predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
@@ -78,8 +87,7 @@ public def install (l : Transfer grouped) : IO Unit := do
       evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
-    CREATE TRIGGER retain_predecessor_retirement BEFORE UPDATE OR DELETE OR TRUNCATE
-      ON {table}.predecessor_retirements FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_predecessor_retirement" "predecessor_retirements" "immutable successor receipt" (idempotent := false)}
     SELECT 'installed'" "installed" "unconfirmed successor installation"
 
 private def candidate (i : Intent) (g : Grant) (target : JournalAuthority.Id) : Except String (Descriptor × GrantCall) := do

@@ -3,28 +3,29 @@ module
 public import HydraQueue.DurableQueue.Cursor
 public import HydraCompletionPostgres.ResourceReserved
 public import HydraSqlApi.Reply
+public import HydraSqlPostgres.Codec
+public import HydraFoundation.Hex
 
 namespace Hydra.Controller.DurableQueue.PostgresSql
 
 open Hydra.Completion
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
-/-- Format raw bytes as a PostgreSQL `decode('...', 'hex')` literal. -/
-public def sqlBytes (b : ByteArray) : String := s!"decode('{Sql.encodeBlob b}', 'hex')"
-/-- Format UTF-8 bytes as a PostgreSQL `bytea` `decode('...', 'hex')` literal. -/
-public def sqlUtf8Bytes (s : String) : String := sqlBytes s.toUTF8
-/-- Format UTF-8 text as a PostgreSQL `text` expression via `convert_from(decode('...', 'hex'), 'UTF8')`. -/
-public def sqlUtf8Text (s : String) : String := s!"convert_from({sqlUtf8Bytes s}, 'UTF8')"
+/-- Format raw bytes as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
+public def sqlBytes (b : ByteArray) : String := Hydra.Sql.Postgres.sqlBytes b
+/-- Format UTF-8 bytes as a PostgreSQL `bytea` `pg_catalog.decode('...', 'hex')` literal. -/
+public def sqlUtf8Bytes (s : String) : String := Hydra.Sql.Postgres.sqlUtf8Bytes s
+/-- Format UTF-8 text as a PostgreSQL `text` expression via `pg_catalog.convert_from(pg_catalog.decode('...', 'hex'), 'UTF8')`. -/
+public def sqlUtf8Text (s : String) : String := Hydra.Sql.Postgres.sqlUtf8Text s
 /-- Format a pre-encoded hex string as a PostgreSQL `decode('...', 'hex')` literal. -/
 public def sqlHex (h : String) : String := s!"decode('{h}', 'hex')"
 /-- Decode lowercase hexadecimal bytes or throw `msg`. -/
 public def decodeHex (msg h : String) : Except String ByteArray := do
-  let some bytes := Sql.decodeBlob h | throw msg
+  let some bytes := Hydra.Hex.decode h | throw msg
   return bytes
 /-- Decode canonical lowercase hexadecimal bytes with optional exact length check. -/
 public def decodeHexExact (msg h : String) (size? : Option Nat := none) : Except String ByteArray := do
-  let bytes ← decodeHex msg h
-  unless size?.all (bytes.size == ·) && Sql.encodeBlob bytes == h do throw msg
+  let some bytes := Hydra.Hex.decodeExact h size? | throw msg
   return bytes
 /-- Decode UTF-8 bytes or throw `msg`. -/
 public def decodeUtf8 (msg : String) (b : ByteArray) : Except String String := do
@@ -32,7 +33,8 @@ public def decodeUtf8 (msg : String) (b : ByteArray) : Except String String := d
   return text
 /-- Decode a lowercase hexadecimal blob into UTF-8 text or throw `msg`. -/
 public def decodeHexUtf8 (msg h : String) : Except String String := do
-  decodeUtf8 msg (← decodeHex msg h)
+  let some text := Hydra.Hex.decodeUtf8 h | throw msg
+  return text
 /-- Parse JSON from `text` and decode as `α`, reporting byte length without echoing payloads. -/
 public def parseJsonAs [Lean.FromJson α] (text : String) : Except String α :=
   if text.isEmpty then .error "empty JSON input (bytes=0)"

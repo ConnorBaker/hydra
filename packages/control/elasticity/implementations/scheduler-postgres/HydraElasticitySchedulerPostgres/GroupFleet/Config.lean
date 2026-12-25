@@ -172,21 +172,29 @@ structure SharedGroupConfig where
   remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
   deriving FromJson
 
-def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig := do
-  let c ← Hydra.Config.decodeStrictObj raw #["groupedManaged", "reserveWhileCold", "lanes", "routes",
-    "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
-    (fun _ => Hydra.Config.Validate.ofExcept (fromJson? (α := SharedGroupConfig) raw))
-    (s!"unsupported shared managed group field: {·}") (allowNull := false)
-  unless c.lanes.size ≥ 2 &&
+def SharedGroupConfig.ofSingle (c : GroupConfig) : SharedGroupConfig :=
+  { groupedManaged := c.groupedManaged
+    reserveWhileCold := c.reserveWhileCold
+    lanes := #[⟨c.project, c.jobset, c.managedWarmQueue⟩]
+    routes := c.routes
+    admissionBatch := c.admissionBatch
+    realizationBatch := c.realizationBatch
+    interval := c.interval
+    remotePlanner := c.remotePlanner }
+
+def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except String Unit := do
+  unless c.lanes.size ≥ minLanes &&
       validGroupScalarHeader c.groupedManaged c.interval c.admissionBatch &&
       validGroupRoutes c.routes do
-    throw "invalid shared grouped managed configuration"
+    throw (if minLanes == 1 then "invalid grouped managed configuration"
+      else "invalid shared grouped managed configuration")
   let some first := c.lanes[0]? | throw "missing shared group lane"
   let fq := first.managedWarmQueue
   let fd := fq.destination
-  unless (c.lanes.map fun l => (l.project, l.jobset)).allDistinct &&
-      (c.lanes.map (·.managedWarmQueue.evaluator.ledgerHistory)).allDistinct do
-    throw "shared grouped lanes require distinct jobsets and evaluator ledgers"
+  if minLanes ≥ 2 then
+    unless (c.lanes.map fun l => (l.project, l.jobset)).allDistinct &&
+        (c.lanes.map (·.managedWarmQueue.evaluator.ledgerHistory)).allDistinct do
+      throw "shared grouped lanes require distinct jobsets and evaluator ledgers"
   for lane in c.lanes do
     let q := lane.managedWarmQueue
     let d := q.destination
@@ -197,8 +205,16 @@ def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig := do
         d.registry.serviceFile == fd.registry.serviceFile && d.ledger.service == fd.ledger.service &&
         d.ledger.serviceFile == fd.ledger.serviceFile &&
         q.wireHistory == fq.wireHistory && q.scope == fq.scope do
-      throw "shared grouped lanes must bind to the exact same destination fleet and route order"
+      throw (if minLanes == 1 then "invalid grouped managed configuration"
+        else "shared grouped lanes must bind to the exact same destination fleet and route order")
     validateGroupQueue c.routes q
+
+def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig := do
+  let c ← Hydra.Config.decodeStrictObj raw #["groupedManaged", "reserveWhileCold", "lanes", "routes",
+    "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
+    (fun _ => Hydra.Config.Validate.ofExcept (fromJson? (α := SharedGroupConfig) raw))
+    (s!"unsupported shared managed group field: {·}") (allowNull := false)
+  validateSharedGroupCore c 2
   return c
 
 def findRoute (routes : Array Route) (claimant : UInt64) : IO Route := do

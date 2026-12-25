@@ -1,6 +1,7 @@
 module
 
 public import HydraElasticityKubernetes.WarmPool
+public import HydraFoundationProof.Config
 public import HydraFoundationProof.WP
 public import HydraElasticitySession.Protocol.WarmPool
 public import HydraElasticityLaws.Protocol.WarmPool
@@ -41,51 +42,6 @@ private theorem bound {α β : Type} {action : Except String α} {next : α → 
     (ok : (action >>= next) = .ok b) : ∃ a, action = .ok a ∧ next a = .ok b := by
   cases action with | error => contradiction | ok a => exact ⟨a, rfl, ok⟩
 
-private theorem field_getObjValAs {α : Type} [FromJson α]
-    {obj : Std.TreeMap.Raw String Json compare} {key : String} {v : α}
-    (hv : Hydra.Config.field obj key = .ok v) :
-    (Json.obj obj).getObjValAs? α key = .ok v := by
-  unfold Hydra.Config.field Hydra.Config.fieldWith at hv
-  cases hit : obj.get? key with
-  | none => simp [hit, Hydra.Config.Validate.fail] at hv
-  | some raw =>
-    simp only [hit, Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors] at hv
-    cases p : fromJson? (α := α) raw <;> simp [p] at hv
-    subst hv; simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, hit]; exact p
-
-private theorem field_getObjVal {obj : Std.TreeMap.Raw String Json compare} {key : String} {v : Json}
-    (hv : Hydra.Config.field obj key = .ok v) :
-    (Json.obj obj).getObjVal? key = .ok v := by
-  unfold Hydra.Config.field Hydra.Config.fieldWith at hv
-  cases hit : obj.get? key with
-  | none => simp [hit, Hydra.Config.Validate.fail] at hv
-  | some raw =>
-    simp only [hit, fromJson?, FromJson.fromJson?, Hydra.Config.Validate.ofExcept,
-      Hydra.Config.Validate.mapErrors] at hv
-    cases hv; simp [Json.getObjVal?, hit]; rfl
-
-private theorem decodeObj_field_ok {α : Type} [FromJson α] {json : Json} {key : String} {v : α}
-    (ok : Hydra.Config.decodeObj json (Hydra.Config.field · key) = .ok v) :
-    json.getObjValAs? α key = .ok v := by
-  unfold Hydra.Config.decodeObj at ok; obtain ⟨obj, isObj, ok'⟩ := bound ok
-  cases json <;> simp [Json.getObj?] at isObj; cases isObj
-  cases fv : Hydra.Config.field (α := α) obj key <;>
-    simp [Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept, fv] at ok'
-  subst ok'; exact field_getObjValAs fv
-
-private theorem decodeObj_pair_ok {α β : Type} [FromJson α] [FromJson β]
-    {json : Json} {k1 k2 : String} {v1 : α} {v2 : β}
-    (ok : (Hydra.Config.decodeObj json fun obj =>
-      Prod.mk <$> Hydra.Config.field obj k1 <*> Hydra.Config.field obj k2) = .ok (v1, v2)) :
-    ∃ obj, json = .obj obj ∧ Hydra.Config.field obj k1 = .ok v1 ∧ Hydra.Config.field obj k2 = .ok v2 := by
-  unfold Hydra.Config.decodeObj at ok; obtain ⟨obj, isObj, ok'⟩ := bound ok
-  cases json <;> simp [Json.getObj?] at isObj; cases isObj
-  dsimp only [Functor.map, Hydra.Config.Validate.map, Seq.seq, Hydra.Config.Validate.seq,
-    Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept] at ok'
-  cases f1 : Hydra.Config.field (α := α) obj k1 <;>
-    cases f2 : Hydra.Config.field (α := β) obj k2 <;> simp only [f1, f2] at ok' <;> cases ok'
-  exact ⟨obj, rfl, f1, f2⟩
-
 private theorem checked {activation : Option String} {list : Json}
     (ok : serving config target activation list = .ok i) : Eligible config target list i := by
   unfold serving at ok
@@ -100,18 +56,18 @@ private theorem checked {activation : Option String} {list : Json}
     simp only [Bool.and_eq_true, beq_iff_eq] at tests
     obtain ⟨rfl, rfl⟩ := tests
     obtain ⟨⟨name, uid⟩, idEq, parsed⟩ := bound d
-    obtain ⟨podObj, rfl, fs, fm⟩ := decodeObj_pair_ok smEq
+    obtain ⟨podObj, rfl, fs, fm⟩ := Hydra.Config.decodeObj_pair_ok smEq
     unfold identity at idEq
     obtain ⟨⟨n0, u0⟩, pairEq, idEq⟩ := bound idEq
     dsimp only at idEq
     split at idEq; swap; · cases idEq
     cases idEq
-    obtain ⟨metaObj, rfl, _, fu⟩ := decodeObj_pair_ok pairEq
+    obtain ⟨metaObj, rfl, _, fu⟩ := Hydra.Config.decodeObj_pair_ok pairEq
     simp only [WorkerInstance.parse] at parsed
     split at parsed; swap; · contradiction
     cases parsed
-    exact ⟨_, _, _, _, selected, field_getObjVal fm, field_getObjValAs fu,
-      field_getObjVal fs, decodeObj_field_ok phaseEq, readyEq⟩
+    exact ⟨_, _, _, _, selected, Hydra.Config.field_getObjVal fm, Hydra.Config.field_getObjValAs fu,
+      Hydra.Config.field_getObjVal fs, Hydra.Config.decodeObj_field_ok phaseEq, readyEq⟩
 
 /-- Serving requires a selected Pod in the supplied inventory. -/
 private theorem decode_serving {history scope : String} {deployment : Json} {revision : Option String}
