@@ -5,6 +5,10 @@ name = "hydra-lib-jobset-sqlite"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-jobset-api"
 path = "../../api"
 

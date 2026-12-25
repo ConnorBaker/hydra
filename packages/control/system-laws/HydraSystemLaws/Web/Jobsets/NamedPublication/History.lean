@@ -148,7 +148,8 @@ private theorem origin {shown : DurableService.Displayed run}
         selected[index]? = some entry ∧ Witness gateway observer run grant entry build pub := by
   unfold Hydra.Web.Jobsets.RemoteService.readRun at read
   simp only [queue, installed, ordinary, Hydra.Web.Jobsets.readScheduledRun,
-    Hydra.Web.Jobsets.classifyScheduled, Hydra.Web.Jobsets.finishRun, pure_bind] at read
+    Hydra.Web.Jobsets.readScheduledRunWith, Hydra.Web.Jobsets.classifyScheduled,
+    Hydra.Web.Jobsets.finishRun, Bool.false_eq_true, ↓reduceIte, pure_bind] at read
   obtain ⟨observed, u, _, read⟩ := EIO.bind_ok read; refine ⟨u, fun index build pub row published => ?_⟩
   obtain ⟨found, v, inspected, h⟩ := EIO.bind_ok read
   rcases found with _ | ⟨grant, rows, result⟩ <;>
@@ -156,8 +157,8 @@ private theorem origin {shown : DurableService.Displayed run}
      obtain ⟨pending, b, first, h⟩ := EIO.bind_ok h
      obtain ⟨abandoned?, c0, _, h⟩ := EIO.bind_ok h
      rcases abandoned? with _ | abandonedStatus)
-  case' none.some => simp only [Hydra.Web.Jobsets.finishAbandoned] at h
-  case' some.some => simp only [Hydra.Web.Jobsets.finishAbandoned] at h
+  case' none.some => simp only [Hydra.Web.Jobsets.finishAbandoned, Hydra.Web.Jobsets.finalizePendingBuilds] at h
+  case' some.some => simp only [Hydra.Web.Jobsets.finishAbandoned, Hydra.Web.Jobsets.finalizePendingBuilds] at h
   case' none.none => dsimp only at h; split at h <;> simp only [pure_bind] at h
   case' some.none =>
     dsimp only at h
@@ -178,8 +179,9 @@ private theorem origin {shown : DurableService.Displayed run}
       rcases result with rfl | ⟨read, value, _, _, b, c, finish, d, obs, _, _, got, tick, timely, rfl⟩
       · exact .inl published
       · cases published; exact .inr ⟨read, _, b, c, finish, d, by simpa [deferred] using obs, got, tick, timely, rfl⟩
-    unfold RemoteEvaluator.inspect at inspected
+    unfold RemoteEvaluator.inspect RemoteEvaluator.inspectAttemptWith at inspected
     obtain ⟨_ | ⟨g, items⟩, _, granted, inspected⟩ := EIO.bind_ok inspected; · cases (EIO.pure_ok inspected).1
+    simp only [pure_bind] at inspected
     obtain ⟨_, _, _, done⟩ := EIO.bind_ok inspected; obtain ⟨hEq2, rfl⟩ := EIO.pure_ok done; cases hEq2
     exact ⟨_, _, _, _, granted, entry, worker checked finished seen⟩
 open Std.Http (URI)

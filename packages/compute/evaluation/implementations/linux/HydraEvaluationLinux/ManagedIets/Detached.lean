@@ -5,8 +5,8 @@ public import HydraEvaluationNixCache.Profiles
 public import HydraEvaluationApi.JournalAuthority
 public import HydraEvaluationNixCache.DerivationPublication
 import HydraEvaluationSQLite.Journal
-public import HydraFoundation.Fs
-public import HydraFoundation.Time
+public import HydraFoundationIo.Fs
+public import HydraFoundationIo.Time
 
 /-! The transient capture service owns both the journal begin and the report
 stream. The public evaluator can disappear while that service is waiting for

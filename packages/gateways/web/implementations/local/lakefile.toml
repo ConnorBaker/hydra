@@ -9,6 +9,10 @@ name = "hydra-lib-direct"
 path = "../../../jobset/implementations/direct"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-jobset-api"
 path = "../../../jobset/api"
 

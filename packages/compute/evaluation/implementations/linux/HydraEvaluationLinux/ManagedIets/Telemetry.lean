@@ -4,9 +4,9 @@ public import HydraEvaluationApi.JournalAuthority
 public import HydraEvaluation.PhaseTelemetry
 import HydraMetering.PhaseRecording
 public import HydraMeteringLinux.SystemdTelemetry
-import HydraFoundation.Fs
+import HydraFoundationIo.Fs
 import HydraFoundation.Hex
-import HydraFoundation.Time
+import HydraFoundationIo.Time
 
 /-! Observe the transient Iets service from its separate capture owner.
 The trusted operator supplies responsive private local directories, the same host's

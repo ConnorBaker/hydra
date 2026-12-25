@@ -765,6 +765,16 @@
   {
    "type": "path",
    "scope": "",
+   "name": "\u00abhydra-lib-foundation-io\u00bb",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "packages/foundation/core-io",
+   "copy": false,
+   "configFile": "lakefile.toml"
+  },
+  {
+   "type": "path",
+   "scope": "",
    "name": "\u00abhydra-lib-foundation\u00bb",
    "manifestFile": "lake-manifest.json",
    "inherited": false,

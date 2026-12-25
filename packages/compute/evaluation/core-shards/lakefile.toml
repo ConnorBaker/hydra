@@ -16,6 +16,14 @@ path = "../api"
 name = "hydra-lib-foundation"
 path = "../../../foundation/core"
 
+[[require]]
+name = "hydra-lib-foundation-io"
+path = "../../../foundation/core-io"
+
+[[require]]
+name = "hydra-lib-nix-api"
+path = "../../../substrates/nix/api"
+
 [[lean_lib]]
 globs = [ "HydraEvaluationShards.+" ]
 name = "HydraEvaluationShards"

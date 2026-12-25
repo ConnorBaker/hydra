@@ -5,6 +5,14 @@ name = "hydra-lib-worker-filesystem"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-foundation-io"
+path = "../../../../foundation/core-io"
+
+[[require]]
 name = "hydra-lib-worker"
 path = "../../core"
 

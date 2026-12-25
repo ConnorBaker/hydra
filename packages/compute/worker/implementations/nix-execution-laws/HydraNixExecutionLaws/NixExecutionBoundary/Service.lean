@@ -18,8 +18,8 @@ import all HydraManagedBuild.NixExecutionBoundary.Build
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Settlement
-import all HydraFoundation.Fs
-import all HydraFoundation.Process
+import all HydraFoundationIo.Fs
+import all HydraFoundationIo.Process
 /-! Execution boundary service, retirement quiescence, process lifetime,
 admitted handoff, and failure policy laws. -/
 
@@ -178,8 +178,10 @@ private theorem publishOnce_ok {staging path : System.FilePath} {contents : Byte
       IO.FS.hardLink staging path x = .ok () y := by
   (apply Triple.of_ok ok; unfold Hydra.Fs.publishOnce; vcgen) <;>
     simp_all [throw, MonadExcept.throw, throwThe, MonadExceptOf.throw, ExceptT.mk, EIO.pure_eq]
-  · rename_i h1 _ h3 _ _; rw [← h1.1] at h3; simp [EIO.pure_eq] at h3
-  · rename_i h1 _ h3 _ _; rw [← h1.1] at h3; simp [EIO.pure_eq] at h3
+  all_goals
+    rename_i h1 _ h3 _ _
+    rw [← h1.1] at h3
+    simp [EIO.pure_eq] at h3
 /-- The admission staging file and the exclusive link at this handoff.
 A successful link can survive a later cleanup failure. -/
 public def Linked (dir : Boundary) (grant : Binding) (path : System.FilePath) (s : World) : Prop :=

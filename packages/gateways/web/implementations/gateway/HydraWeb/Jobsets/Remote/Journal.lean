@@ -272,8 +272,9 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
 @[expose] public def RemoteService.acquireShared (service : RemoteService) (pool : SharedResult.Pool)
     (run : DurableReceipt) (intent : SelectedIntent) (key : Key)
     (describe : String → WorkEvidence → Admission → String)
-    (onAccounted : IO Bool)
-    (onRealized : SharedResult.Lease → String → (admission : Admission) → ObservedRealization admission → IO Bool) :
+    (onAccounted : String → WorkEvidence → Admission → IO Bool)
+    (onRealized : SharedResult.Lease → String → (admission : Admission) → ObservedRealization admission → IO Bool)
+    (throwOnUnconfirmedFailure : Bool := true) :
     IO Bool := do
   let (runtime, store) ← service.dispatcher
   let evidence ← WorkEvidence.decode intent
@@ -285,7 +286,7 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
   if ← IO.checkCanceled then return false
   let lease ← match ← pool.acquire key (describe store evidence admission) with
     | .full => throw (IO.userError "All shared realization slots are held")
-    | .alreadyAccounted => return ← onAccounted
+    | .alreadyAccounted => return ← onAccounted store evidence admission
     | .acquired lease => pure lease
   service.withBuildActivity run key do
     match ← runtime.observeBundleFrom evidence.originStore admission with
@@ -293,21 +294,22 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
     | .error failure =>
       let finished ← match failure with
         | .failed _ =>
-          unless ← lease.complete .failed do
+          if ← lease.complete .failed then
+            pure true
+          else if throwOnUnconfirmedFailure then
             throw (IO.userError "The exact shared realization decision is unconfirmed")
-          pure true
+          else
+            pure false
         | .unconfirmed _ => pure false
       service.noteBuild run key ({ · with result := some (.error failure.message) })
       return finished
 
 @[expose] public def RemoteService.buildShared (service : RemoteService) (pool : SharedResult.Pool)
-    (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool := do
-  let evidence ← WorkEvidence.decode intent
-  let (_, store) ← service.dispatcher
-  let work := sharedWork store intent evidence
+    (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool :=
   service.acquireShared pool run intent key
-    (fun _ _ _ => work.encode)
-    (do
+    (fun store evidence _ => (sharedWork store intent evidence).encode)
+    (fun store evidence _ => do
+      let work := sharedWork store intent evidence
       if let .pending ← pool.read key then return false
       unless ← SharedResult.recover pool key work do
         throw (IO.userError "The shared realization has no confirmed exact terminal receipt")
@@ -316,21 +318,19 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
       unless ← SharedResult.complete lease origin intent.ordinal admission realized do
         throw (IO.userError "The exact shared realization decision is unconfirmed")
       return true)
+    (throwOnUnconfirmedFailure := true)
 
 -- A claimed launch alone must not put the evaluator attempt in the recovery
 -- cache. Revisit the retained preparation without issuing another launch.
 
 @[expose] public def RemoteService.buildReservedPublication (service : RemoteService) (publication : ReservedPublication)
-    (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool := do
-  let evidence ← WorkEvidence.decode intent
-  let (_, store) ← service.dispatcher
-  let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
-  let admission : Admission := ⟨input, ⟨intent.origin.name, intent.origin.selection⟩,
-    ⟨evidence.derivationPath, evidence.outputs⟩⟩
-  let expected := Publication.describe (evidence.originStore.getD store) intent.ordinal admission
+    (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool :=
   service.acquireShared publication.pool run intent key
-    (fun _ _ _ => expected.encode)
-    (publication.destination.recover publication.pool key expected)
+    (fun store evidence admission =>
+      (Publication.describe (evidence.originStore.getD store) intent.ordinal admission).encode)
+    (fun store evidence admission =>
+      let expected := Publication.describe (evidence.originStore.getD store) intent.ordinal admission
+      publication.destination.recover publication.pool key expected)
     (fun lease origin admission realized => do
       match ← (publication.destination.propose lease origin intent.ordinal admission realized).toBaseIO with
       | .error cause => service.unconfirmedPublication run key cause.toString
@@ -339,6 +339,7 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
         unless ← lease.complete decision do return false
         service.noteBuild run key ({ · with result := some (.ok realized.result) })
         return true)
+    (throwOnUnconfirmedFailure := false)
 
 @[expose] public def RemoteService.build (service : RemoteService) (run : DurableReceipt)
     (intent : SelectedIntent) (key : Key) : IO Bool := do

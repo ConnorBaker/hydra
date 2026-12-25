@@ -3,7 +3,7 @@ module
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraEvaluation.ManagedIets.Descriptor
 public import HydraEvaluationApi.JournalAuthority
-import HydraFoundation.Fs
+import HydraFoundationIo.Fs
 
 /-! Retain one protected managed evaluator join observation separately from
 the evaluation journal. Readers compare an exact claim with the archived

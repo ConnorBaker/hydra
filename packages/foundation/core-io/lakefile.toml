@@ -1,0 +1,9 @@
+defaultTargets = ["HydraFoundationIo"]
+name = "hydra-lib-foundation-io"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraFoundationIo.+" ]
+name = "HydraFoundationIo"

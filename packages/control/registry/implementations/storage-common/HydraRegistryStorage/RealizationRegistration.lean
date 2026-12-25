@@ -81,7 +81,7 @@ public structure RealizationSqlDialect where
 
 /-- Recover one immutable selection by its assigned completion key.
 This registry allocates generation zero and rejects ambiguous or mismatched rows. -/
-public def RealizationSqlDialect.byKeyUsing (d : RealizationSqlDialect)
+@[expose] public def RealizationSqlDialect.byKeyUsing (d : RealizationSqlDialect)
     (read : String → IO String) (key : Hydra.Completion.Key) : IO (Option SelectedIntent) := do
   if key.generation != 0 then return none
   let rows ← decodeInventory d.decodeRequest

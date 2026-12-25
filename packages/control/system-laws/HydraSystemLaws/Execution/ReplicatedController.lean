@@ -88,12 +88,11 @@ private theorem step_destination_steps {Scope Value : Type*}
   | publish s' q =>
     by_cases hs : s = s'
     · subst hs; simp only [ite_true]
-      unfold Hydra.Fencing.Update.apply
-      split
-      · rename_i ok
-        obtain ⟨_, _, _, _⟩ := (Hydra.Fencing.Update.accept_iff ..).mp ok
-        exact .single (.publish _ _ _)
-      · exact .refl
+      by_cases ok : q.accept (atName s) rank (f.destination s)
+      · rw [(Hydra.Fencing.Update.committed ok).1]
+        have hstep := Cell.Step.publish (f.destination s) (f.destination s).epoch (some q.next)
+        simpa [Cell.publish] using Relation.ReflTransGen.single hstep
+      · simp [Hydra.Fencing.Update.apply, ok]; exact .refl
     · simp only [hs, ite_false]; exact .refl
 
 /-- Safety refinement for replicated controllers: across any finite interleaved

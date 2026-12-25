@@ -19,6 +19,7 @@ public def readParity (service : Service) (storeDir : String := "/nix/store") :
     ⟨service.list, service.read, service.history, service.run, service.operations, service.catalog⟩
   let overlay : ParityReadOverlay := {
     storeDir
+    includeBuildPendingReasons := false
     globalQueue? := some fun ops => do
       let mut entries : Array GlobalQueueEntry := #[]
       for row in ops.jobsets do

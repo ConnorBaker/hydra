@@ -1,6 +1,6 @@
 module
 
-import HydraFoundation.Time
+import HydraFoundationIo.Time
 
 public import HydraNixExecution.NixExecutionBoundary.Core
 public import HydraWorkerRecoveryPostgres.Service

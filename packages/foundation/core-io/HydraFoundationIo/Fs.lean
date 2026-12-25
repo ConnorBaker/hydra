@@ -78,12 +78,10 @@ public def publishOnce (staging target : System.FilePath) (contents : ByteArray)
     (validateStaging : System.FilePath → IO Unit := fun _ => pure ())
     (onExists : System.FilePath → IO Unit := fun _ => pure ()) : IO Bool := do
   validateStaging staging
-  let writeStage : IO Unit := do
-    let handle ← IO.FS.Handle.mk staging .writeNew
+  let handle ← IO.FS.Handle.mk staging .writeNew
+  try
     handle.write contents
     handle.flush
-  writeStage
-  try
     IO.FS.hardLink staging target
     return true
   catch error =>

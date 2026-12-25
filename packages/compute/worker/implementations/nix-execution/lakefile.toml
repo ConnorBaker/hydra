@@ -9,6 +9,14 @@ name = "hydra-lib-completion-api"
 path = "../../../../storage/completion/api"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
+name = "hydra-lib-foundation-io"
+path = "../../../../foundation/core-io"
+
+[[require]]
 name = "hydra-lib-managed-build"
 path = "../../../../substrates/nix/implementations/managed-build"
 

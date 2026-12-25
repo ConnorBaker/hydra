@@ -41,6 +41,10 @@ name = "hydra-lib-foundation"
 path = "../../../../foundation/core"
 
 [[require]]
+name = "hydra-lib-foundation-io"
+path = "../../../../foundation/core-io"
+
+[[require]]
 name = "hydra-lib-metering"
 path = "../../../../compute/metering/core"
 

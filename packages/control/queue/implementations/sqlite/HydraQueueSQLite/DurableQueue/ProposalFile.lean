@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.ProposalBatch
-import HydraFoundation.Fs
+import HydraFoundationIo.Fs
 import HydraFoundation.Hex
 import Lean.Data.Json
 import Std.Data.HashSet.Basic

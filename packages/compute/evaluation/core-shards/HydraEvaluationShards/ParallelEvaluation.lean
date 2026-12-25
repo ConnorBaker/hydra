@@ -6,7 +6,7 @@ public import HydraEvaluation.IetsInventoryJournal.Reader
 import Init.Data.Array.QSort
 import Std.Data.HashSet.Basic
 import Std.Sync.Mutex
-import HydraFoundation.Concurrency
+import HydraFoundationIo.Concurrency
 import HydraNixApi.Nix.Path
 
 /-! Drive independently authorized Iets chunks over their retained Start and

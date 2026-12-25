@@ -54,7 +54,7 @@ private def contested (arrivals : Std.Mutex Nat) (key : Key) (snapshot : Snapsho
 
 -- Two real registrations retain the same derivation and output. Crossing
 -- the producer binding or attempt must stop before creating any intent.
-open private DurableEvaluator.applyPage DurableEvaluator.initial from HydraWeb.Jobsets.DurableEvaluator in
+open private DurableEvaluator.applyPage DurableEvaluator.initialAt from HydraWeb.Jobsets.DurableEvaluator in
 private def observed (intents : DurableEvaluator.Register ByteArray)
     (run other : DurableReceipt) : IO Key := do
   let job : Hydra.Evaluator.Iets.Job := ⟨drv, #[("out", some out)]⟩
@@ -72,7 +72,7 @@ private def observed (intents : DurableEvaluator.Register ByteArray)
       outputs := fun selected => selected.outputs.map Prod.fst
       evidence := fun c _ => WorkEvidence.encode c.job.drvPath c.job.outputs
       start := pure () }
-    DurableEvaluator.applyPage run evaluator (DurableEvaluator.initial run evaluator) counted 1
+    DurableEvaluator.applyPage run evaluator (DurableEvaluator.initialAt run.attempt run evaluator) counted 1
   let .error (.materialization (.remote .wrongSource)) ← apply run.attempt other.binding.producer.reportSource
     | throw (IO.userError "another producer supplied the same job for this attempt")
   let .error (.materialization (.remote .wrongAttempt)) ← apply other.attempt run.binding.producer.reportSource

@@ -1,6 +1,6 @@
 module
 
-import HydraFoundation.Process
+import HydraFoundationIo.Process
 
 public import HydraNixExecution.NixExecutionBoundary.Retained
 public import HydraNixExecution.NixExecutionBoundary.SystemdUnit

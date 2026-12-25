@@ -2,7 +2,7 @@ module
 
 public import HydraWorker.ExecutionAuthority.Core
 import HydraFoundation.Config
-import HydraFoundation.Fs
+import HydraFoundationIo.Fs
 import Lean.Data.Json
 
 /-!

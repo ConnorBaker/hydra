@@ -13,6 +13,10 @@ name = "hydra-lib-authority-laws"
 path = "../../../../storage/authority/laws"
 
 [[require]]
+name = "hydra-lib-foundation-io"
+path = "../../../../foundation/core-io"
+
+[[require]]
 name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
 

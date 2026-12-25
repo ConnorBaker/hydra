@@ -15,12 +15,10 @@ private def reportRefusal (log : String → BaseIO Unit) (reason : RecordingFore
     BaseIO Unit :=
   log s!"hydra-scheduler: {reason.message}"
 
-/-- Read a protected manifest afresh for a checked first plan. Require
-a scoped, expiring forecast. The report checks worker and work kind and
-the comparison needs all alternatives of every selected request. -/
-public def refine (clock : IO Nat) (file : System.FilePath) (lineage : Option LedgerLineage)
-    (pool : String) (planner : Snapshot → IO (Except String Snapshot.Plan))
-    (log : String → BaseIO Unit := fun message => discard <| (IO.eprintln message).toBaseIO) :
+/-- Read a protected manifest afresh for a checked first plan using a caller-supplied log sink. -/
+public def refineWithLog (log : String → BaseIO Unit) (clock : IO Nat) (file : System.FilePath)
+    (lineage : Option LedgerLineage) (pool : String)
+    (planner : Snapshot → IO (Except String Snapshot.Plan)) :
     OfferedRefinement UInt64 UInt64 String := fun offers incumbent => do
   if incumbent.selected.isEmpty then return .disabled
   let some authority := lineage | return .unavailable
@@ -50,5 +48,13 @@ public def refine (clock : IO Nat) (file : System.FilePath) (lineage : Option Le
     Measured.compareCovered (mode.getD .common) observer clock authority planner offers.snapshot
       incumbent feed acquired
   catch _ => return .unavailable
+
+/-- Read a protected manifest afresh for a checked first plan. Require
+a scoped, expiring forecast. The report checks worker and work kind and
+the comparison needs all alternatives of every selected request. -/
+@[expose] public def refine (clock : IO Nat) (file : System.FilePath) (lineage : Option LedgerLineage)
+    (pool : String) (planner : Snapshot → IO (Except String Snapshot.Plan)) :
+    OfferedRefinement UInt64 UInt64 String :=
+  refineWithLog (fun message => discard <| (IO.eprintln message).toBaseIO) clock file lineage pool planner
 
 end Hydra.Controller.Planning.RecordingFile

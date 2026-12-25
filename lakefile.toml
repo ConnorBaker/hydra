@@ -512,6 +512,10 @@ name = "hydra-lib-foundation-algebras"
 path = "packages/foundation/core-algebras"
 
 [[require]]
+name = "hydra-lib-foundation-io"
+path = "packages/foundation/core-io"
+
+[[require]]
 name = "hydra-lib-foundation-proof"
 path = "packages/foundation/proof"
 

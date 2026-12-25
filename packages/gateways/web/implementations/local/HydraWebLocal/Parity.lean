@@ -112,6 +112,7 @@ public structure ParityReadOverlay where
   project? : Option (String → Array Summary → IO (Option ProjectInfo)) := none
   jobsetConfig? : Option (String → String → IO (Option JobsetConfig)) := none
   evaluationsPaused : IO Bool := pure false
+  includeBuildPendingReasons : Bool := true
   evaluatedJobs? : Option (String → String → Detail → IO (Array EvaluatedJobRow)) := none
   aggregateConstituents? :
     Option (String → String → List String → Detail → IO (Array (Selection × Option Status))) := none
@@ -179,7 +180,7 @@ public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOver
       reasons := reasons.push .evaluationsPaused
     if d.run.evaluation.status == .pending || d.run.evaluation.status == .running then
       reasons := reasons.push .awaitingEvaluator
-    if paused then
+    if overlay.includeBuildPendingReasons then
       for b in d.run.builds do
         match b.status with
         | .pending => reasons := reasons.push (.custom s!"build pending: {b.selection.output}")

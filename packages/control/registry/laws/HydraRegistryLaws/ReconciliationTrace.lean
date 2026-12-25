@@ -4,7 +4,7 @@ public import HydraAdmission.Recoverable
 public import HydraAuthority.Discovery
 public import HydraAuthoritySession.Execution.Protocol.Reconciliation
 import all HydraAuthoritySession.Execution.Protocol.Reconciliation
-import HydraFoundation.Concurrency
+import HydraFoundationIo.Concurrency
 import HydraFoundation.Distinct
 import Std.Data.HashSet.Basic
 import Std.Sync.Mutex

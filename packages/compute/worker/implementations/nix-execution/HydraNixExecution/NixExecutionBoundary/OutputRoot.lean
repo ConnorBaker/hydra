@@ -3,8 +3,8 @@ module
 public import HydraWorkerFilesystem.ExecutionBoundary
 public import HydraNix.Nix
 import HydraFoundation.Config
-import HydraFoundation.Fs
-import HydraFoundation.Process
+import HydraFoundationIo.Fs
+import HydraFoundationIo.Process
 
 /-!
 A fresh directory under the protected execution authority belongs to one

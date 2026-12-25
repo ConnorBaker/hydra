@@ -17,12 +17,10 @@ private def initial : Authority :=
   .initial ⟨⟨∅, false⟩, GrantRecovery.State.empty.reserve old.key⟩
 
 private def permitOld (state : Authority) : Authority :=
-  { state with authority := {
-      state.authority with reservation := { state.authority.reservation with context := true } } }
+  { state with reservation := { state.reservation with context := true } }
 
 private def revokeOld (state : Authority) : Authority :=
-  { state with authority := {
-      state.authority with reservation := { state.authority.reservation with context := false } } }
+  { state with reservation := { state.reservation with context := false } }
 
 private def eligible (state : Scope) (request : Claim) : Prop :=
   state.context = true ∨ request.claim.2.2 = true

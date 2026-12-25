@@ -51,20 +51,34 @@ public def sleepCancelable (durationMs : Nat) (pollMs : Nat := 100)
   return true
 
 /-- Repeatedly invoke `step remainingMs` until it returns `some value`,
+sleeping up to `pollMs` between attempts, and returning `none` once
+`deadline` is reached (throwing `canceled` when `checkCancel` fires). -/
+public def pollUntil? {α : Type} (deadline : Nat) (pollMs : Nat)
+    (step : Nat → IO (Option α))
+    (checkCancel : IO Bool := IO.checkCanceled)
+    (canceled : IO.Error := IO.userError "polling canceled") : IO (Option α) := do
+  let interval := max 1 pollMs
+  repeat
+    if ← checkCancel then throw canceled
+    let now ← IO.monoMsNow
+    if now ≥ deadline then return none
+    if let some value ← step (deadline - now) then
+      return some value
+    let nowAfter ← IO.monoMsNow
+    if nowAfter ≥ deadline then return none
+    let sleepFor := min (deadline - nowAfter) interval
+    IO.sleep (clampPollMs sleepFor)
+  return none
+
+/-- Repeatedly invoke `step remainingMs` until it returns `some value`,
 sleeping up to `pollMs` between attempts, and throwing `expired` once
 `deadline` is reached (or `canceled` when `checkCancel` fires). -/
 public def pollUntil {α : Type} (deadline : Nat) (pollMs : Nat)
     (step : Nat → IO (Option α)) (expired : IO.Error)
     (checkCancel : IO Bool := IO.checkCanceled)
     (canceled : IO.Error := IO.userError "polling canceled") : IO α := do
-  let interval := max 1 pollMs
-  repeat
-    if ← checkCancel then throw canceled
-    let rem ← remainingMs deadline expired
-    if let some value ← step rem then
-      return value
-    let sleepFor := min (← remainingMs deadline expired) interval
-    IO.sleep (clampPollMs sleepFor)
-  throw expired
+  match ← pollUntil? deadline pollMs step checkCancel canceled with
+  | some value => return value
+  | none => throw expired
 
 end Hydra.Time

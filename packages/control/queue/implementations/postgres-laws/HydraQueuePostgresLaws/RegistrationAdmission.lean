@@ -232,7 +232,9 @@ public theorem point {source : Tx} {c : Config} {call : Call} {a row b}
     simp only [atKey, eval, ↓reduceIte] at hran
     obtain ⟨guarded, formed, done⟩ := executed hran; exact ⟨_, guarded, answer, u, formed, done⟩
   · have sel : ¬isEvaluationRequest call.key.request = true := by assumption
-    rename_i _ _ hby hmap hb; cases hb; unfold PostgresRealizationRegistration.byKeyUsing at hby
+    rename_i _ _ hby hmap hb; cases hb
+    unfold PostgresRealizationRegistration.byKeyUsing PostgresRealizationRegistration.dialect
+      Hydra.Controller.RegistrationSql.RealizationSqlDialect.byKeyUsing at hby
     split at hby
     · exfalso; apply Triple.of_ok hby; vcgen; rename_i hnone _; rw [← hnone] at hmap; cases hmap
     · dsimp only at hby; obtain ⟨answer, u, hran, _⟩ := EIO.bind_ok hby

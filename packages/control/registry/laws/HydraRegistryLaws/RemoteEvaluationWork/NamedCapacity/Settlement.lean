@@ -393,7 +393,7 @@ public theorem retired {decision evidence direct released}
       simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at valid
       exact ⟨rfl, winner, _, a, b, c, d, receipt, Hydra.WP.ExceptT.lift_ok_iff.mp hsel, superseded.1, superseded.2,
         successorAt, distinct, confirmed, (by simp [won]), seen, (observed_origin seen).1, (observed_origin seen).2.1,
-        (observed_origin seen).2.2, valid.1.1, reserved valid.1.2, valid.2, Hydra.WP.ExceptT.lift_ok_iff.mp hres,
+        (observed_origin seen).2.2, valid.1.1, reserved (beq_iff_eq.mpr valid.1.2), valid.2, Hydra.WP.ExceptT.lift_ok_iff.mp hres,
         Hydra.WP.ExceptT.lift_ok_iff.mp hrel, initial, final, events, link, trace,
         fun _ covered => (confirmed_fences_start trace excludes covered).2⟩
 

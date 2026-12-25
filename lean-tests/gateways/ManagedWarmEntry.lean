@@ -87,7 +87,7 @@ private def capture (config : Configuration) (pin : LedgerLineage) (actor : Work
   adapter.pinLedger (some pin)
   let .error cut ← (adapter.execute (adapter.identity handle) handle).toBaseIO
     | throw (IO.userError "the capture manager unexpectedly produced a successful result")
-  require (cut.toString.contains "exit 24") s!"could not capture instance-bound handoff: {cut}"
+  require (cut.toString.contains "exited with status 24") s!"could not capture instance-bound handoff: {cut}"
   IO.FS.readFile destination
 
 private def exercise (tx : Transaction) (worker manager nix directory : System.FilePath) : IO Unit := do

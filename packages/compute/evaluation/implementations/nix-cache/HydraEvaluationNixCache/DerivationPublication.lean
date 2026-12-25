@@ -3,7 +3,7 @@ module
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraNixApi.DerivationEvidence
 import HydraFoundation.Config
-import HydraFoundation.Process
+import HydraFoundationIo.Process
 import HydraStore.PublicationEvidence
 import Std.Data.HashSet
 
@@ -78,7 +78,9 @@ private def run (config : Config) (deadline : Nat) (args : Array String)
     (acceptanceTime? := some fun _ => acceptanceTime)
     (teardown := .killAlways)
   unless result.exitCode == 0 do
-    throw (IO.userError s!"Nix publication command exited with code {result.exitCode}")
+    let detail := result.stderr.trimAscii.toString
+    let suffix := if detail.isEmpty then "" else s!": {detail}"
+    throw (IO.userError s!"Nix publication command exited with code {result.exitCode}{suffix}")
   return result.stdout
 
 private def metadata (config : Config) (deadline : Nat) (selector drv : String)

@@ -2,7 +2,7 @@ module
 
 public import HydraJobsetApi.Service
 public import HydraWeb.Jobsets.Remote.Parity
-import HydraFoundation.Async
+import HydraFoundationIo.Async
 import HydraJobsetApi.Protocol.JobsetGateway.Core
 import Std.Sync.Mutex
 

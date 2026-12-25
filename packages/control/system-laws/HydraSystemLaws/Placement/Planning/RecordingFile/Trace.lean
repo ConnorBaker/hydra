@@ -195,7 +195,7 @@ public theorem changed_manifest
         acquired w = .ok advice t := by
   have unavailable : advice ≠ .unavailable := fun h => changed (h ▸ PhaseAdvice.Advice.unavailable_plan)
   generalize action : refine clock file lineage pool planner offers incumbent = io at run
-  unfold refine at action; dsimp only at action
+  unfold refine refineWithLog at action; dsimp only at action
   split at action
   · subst io; cases (EIO.pure_ok run).1; exact absurd (by simp [PhaseAdvice.Advice.result]) changed
   split at action; swap; · subst io; cases (EIO.pure_ok run).1; contradiction
@@ -222,7 +222,7 @@ public theorem changed_manifest
       Generated clock raw feed acquired v w ∧
       (do let __x ← pure (feed, acquired)
           let r ← Measured.compareCovered (mode.getD .common)
-            (if mode.isSome then reportRefusal else fun _ => pure ()) clock authority planner
+            (if mode.isSome then reportRefusal (fun message => discard <| (IO.eprintln message).toBaseIO) else fun _ => pure ()) clock authority planner
             offers.snapshot incumbent __x.1 __x.2
           ExceptT.run (pure r)) w = .ok result t := by
     split at body
