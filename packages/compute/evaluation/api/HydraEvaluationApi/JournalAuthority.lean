@@ -44,11 +44,6 @@ public structure Box (α : Type) where
   get := rep.unwrap
   get_wrap := rep.unwrap_wrap
 
-/-- View a `Box` as a `Hydra.Opaque.Representation` when `wrap` is also a right inverse. -/
-@[expose] public def Box.toRepresentation {α : Type} (b : Box α)
-    (wrap_get : ∀ c, b.wrap (b.get c) = c) : Representation α :=
-  ⟨b.carrier, ⟨b.wrap, b.get, b.get_wrap, wrap_get⟩⟩
-
 public opaque box (_id : Id) (α : Type) : Box α := Box.ofRepresentation (.id α)
 
 /-- A reply validated for one journal authority by its adapter. -/

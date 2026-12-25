@@ -179,6 +179,7 @@ private def compatibleBatch (g : Grant) (work : Descriptor)
       | throw "conflicting managed evaluation report"
     table := next
 
+/-- Check report compatibility assuming `first` (when present) matches `row.report.1.name`. -/
 private def compatible (g : Grant) (work : Descriptor)
     (first : Option (Journal.ReportAt (Iets.Report × String)))
     (row : Journal.ReportAt (Iets.Report × String)) : Except String Unit :=

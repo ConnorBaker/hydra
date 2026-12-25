@@ -183,6 +183,7 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
         q.wireHistory == fq.wireHistory && q.scope == fq.scope do
       throw (if minLanes == 1 then "invalid grouped managed configuration"
         else "shared grouped lanes must bind to the exact same destination fleet and route order")
+    validateGroupQueue c.routes q
     if let some policy := q.evaluationGroupBudget then
       unless !policy.pool.trimAscii.isEmpty && policy.maxPerLane.all (· > 0) &&
           q.evaluator.invocationRange.isSome do
@@ -194,7 +195,6 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
           throw "shared grouped lanes must specify equivalent evaluationGroupBudget policies"
       | _, _ =>
         throw "all shared grouped lanes must specify evaluationGroupBudget when enabled"
-    validateGroupQueue c.routes q
   if anyBudget && minLanes ≥ 2 then
     for i in [:c.lanes.size] do
       for j in [i + 1 : c.lanes.size] do

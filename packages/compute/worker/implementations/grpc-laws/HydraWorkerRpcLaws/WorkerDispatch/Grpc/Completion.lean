@@ -898,13 +898,13 @@ private theorem liftSteps {path : Scoped.Route} {state : Scoped.State} {launch :
     | nil => exact .refl
     | cons v _ ih =>
       refine .stepL ⟨guard, atCache, later v (by simp), ?_⟩ (ih fun w hw => later w (by simp [hw]))
-      funext o; simp only [Scoped.Delivery.apply]; split <;> simp_all
-  have active : first.apply state path.cache = .active := by simp [first, Scoped.Delivery.apply]
+      funext o; simp only [Scoped.DeliveryOf.apply]; split <;> simp_all
+  have active : first.apply state path.cache = .active := by simp [first, Scoped.DeliveryOf.apply]
   have run : (Scoped.session stable verified).MTr state (deliveries path (launch :: rest)) (first.apply state) :=
     .stepL ⟨guard, pending, start, rfl⟩ (loop _ active)
   have trace := Scoped.project_trace ((Scoped.aligned_iff_stable (accept := stable) (fun _ ok => ok.1)).mpr (fun _ ok => ok.2)) path.target run
   rw [show state path.target = .pending from same ▸ pending, show first.apply state path.target = .active from same ▸ active] at trace
-  exact ⟨⟨_, run, same ▸ active⟩, by simpa [deliveries, Scoped.Delivery.commandFor, List.filterMap_map, Function.comp_def] using trace⟩
+  exact ⟨⟨_, run, same ▸ active⟩, by simpa [deliveries, Scoped.DeliveryOf.commandFor, List.filterMap_map, Function.comp_def] using trace⟩
 
 /-- The handler order, including all intermediate probes, projects to a
 single destination session. Assume a stable destination separately from

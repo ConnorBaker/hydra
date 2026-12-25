@@ -11,8 +11,6 @@ namespace Hydra.Agent.ExecutionAuthority.Worker
 
 open Hydra.Completion
 
-open Hydra.Agent.Control (DispatchHandle)
-
 variable {OperationId Claimant Descriptor Output Decision : Type}
 
 /-- The exact execution authority installed in this worker. Establishing
