@@ -98,6 +98,50 @@ private theorem retained {cfg : Config} {rows : Array Recording} {now acquired :
   obtain ⟨j, after, valid, name, charge⟩ := RetainedCpu.rate_index (cells i hi).1
   exact ⟨j, dims ▸ after, valid, by rw [name, dest, worker], charge⟩
 
+/-- Shared branch predicate for file-backed forecast replay (`changed_rates`)
+and settled CPU correspondence (`forecast_correspondence`). -/
+public abbrev ForecastBranch
+    (clock : IO Nat) (raw : Json) (obj : Std.TreeMap.Raw String Json compare)
+    (mode : Option Coverage) (v w : World) (feed : Report) (acq : Nat)
+    (hard : Snapshot) (inc : Snapshot.Plan) (input : Snapshot)
+    (extra : Config → Array Recording → Nat → Prop := fun _ _ _ => True) : Prop :=
+  if obj.contains "baseline" then
+    acq = feed.cutMs ∧
+    ∃ (paths : Array System.FilePath) (policies : Array Baseline.FilePolicy)
+        (cfg : Config) (rows : Array Recording) (pairs : Array Baseline.Pair) (a b : World),
+      MeteredGrid raw paths policies pairs acq cfg ∧
+      Reads paths.toList v rows.toList a ∧
+      Reads (policies.toList.map (·.sample)) a pairs.toList b ∧
+      clock b = .ok acq w ∧ project cfg rows acq = .ok feed ∧
+      RetainedRates cfg rows acq (mode.getD .common) hard inc acq input ∧
+      extra cfg rows acq
+  else
+    ∃ (cfg : Config) (rows : Array Recording) (a : World) (wall : Std.Time.Timestamp) (b : World),
+      fromJson? raw = .ok cfg ∧ Reads cfg.recordings.toList v rows.toList a ∧
+      Std.Time.Timestamp.now a = .ok wall b ∧
+      project cfg rows wall.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
+      clock b = .ok acq w ∧ feed.cutMs = cfg.cutMs ∧
+      RetainedRates cfg rows wall.toMillisecondsSinceUnixEpoch.val.toNat
+        (mode.getD .common) hard inc acq input ∧
+      extra cfg rows wall.toMillisecondsSinceUnixEpoch.val.toNat
+
+private theorem ForecastBranch.extend
+    {clock : IO Nat} {raw : Json} {obj : Std.TreeMap.Raw String Json compare}
+    {mode : Option Coverage} {v w : World} {feed : Report} {acq : Nat}
+    {hard : Snapshot} {inc : Snapshot.Plan} {input : Snapshot}
+    {extra : Config → Array Recording → Nat → Prop}
+    (h : ForecastBranch clock raw obj mode v w feed acq hard inc input)
+    (he : ∀ cfg rows now, extra cfg rows now) :
+    ForecastBranch clock raw obj mode v w feed acq hard inc input extra := by
+  unfold ForecastBranch at h ⊢
+  split at h <;> rename_i route
+  · simp only [route, ↓reduceIte] at h ⊢
+    obtain ⟨hcut, paths, policies, cfg, rows, pairs, a, b, grid, history, meters, timed, projected, rates, _⟩ := h
+    exact ⟨hcut, paths, policies, cfg, rows, pairs, a, b, grid, history, meters, timed, projected, rates, he ..⟩
+  · simp only [route] at h ⊢
+    obtain ⟨cfg, rows, a, wall, b, decoded, read, wallOk, projected, timed, cut, rates, _⟩ := h
+    exact ⟨cfg, rows, a, wall, b, decoded, read, wallOk, projected, timed, cut, rates, he ..⟩
+
 /-- Recover the actual comparison call. On the fixed-grid branch the
 recording read sequence ends at the wall timestamp used for projection.
 The decision clock supplies acquisition separately, before the two checks
@@ -124,23 +168,7 @@ private theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snap
       authority.verify y = .ok () z ∧ clock z = .ok after t ∧ before ≤ after ∧
       feed.report.forecastGuard.accepts offers.snapshot.id after = true ∧
       advice.result.1 = PhaseAdvice.finish comparison (some plan) ∧
-      if obj.contains "baseline" then
-        acquired = feed.cutMs ∧
-        ∃ (paths : Array System.FilePath) (policies : Array Baseline.FilePolicy)
-            (cfg : Config) (rows : Array Recording) (pairs : Array Baseline.Pair) (a b : World),
-          MeteredGrid raw paths policies pairs acquired cfg ∧
-          Reads paths.toList v rows.toList a ∧
-          Reads (policies.toList.map (·.sample)) a pairs.toList b ∧
-          clock b = .ok acquired w ∧ project cfg rows acquired = .ok feed ∧
-          RetainedRates cfg rows acquired (mode.getD .common) offers.snapshot inc acquired input
-      else
-        ∃ (cfg : Config) (rows : Array Recording) (a : World) (now : Std.Time.Timestamp) (b : World),
-          fromJson? raw = .ok cfg ∧ Reads cfg.recordings.toList v rows.toList a ∧
-          Std.Time.Timestamp.now a = .ok now b ∧
-          project cfg rows now.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
-          clock b = .ok acquired w ∧ feed.cutMs = cfg.cutMs ∧
-          RetainedRates cfg rows now.toMillisecondsSinceUnixEpoch.val.toNat
-            (mode.getD .common) offers.snapshot inc acquired input := by
+      ForecastBranch clock raw obj mode v w feed acquired offers.snapshot inc input := by
   obtain ⟨authority, text, raw, mode, _, u, v, feed, acquired, w, auth, verify, fileRead,
     parse, coverage, _, _, _, _, _, _, _, generated, used, complete, compared⟩ := changed_manifest run changed
   obtain ⟨_, _, _, fresh, comparison, input, before, plan, after, x, y, z, prepared, sent,
@@ -151,15 +179,18 @@ private theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snap
   refine ⟨authority, text, raw, obj, mode, u, v, feed, acquired, w, comparison, input, before,
     plan, after, x, y, z, auth, verify, fileRead, parse, source, coverage, generated, covered, fresh,
     prepared, sent, start, ordered, ready, called, valid, checked, stop, later, current, result, ?_⟩
+  unfold ForecastBranch
   split at reads <;> rename_i route
   · rw [ite_eq_left route]; obtain ⟨other, parsed, call⟩ := generated
     cases Except.ok.inj (source.symm.trans parsed); rw [ite_eq_left route] at call
     obtain ⟨done, rfl⟩ := call
     obtain ⟨paths, policies, cfg, rows, pairs, a, b, grid, history, meters, timed, projected, _⟩ := metered_grid done used
-    exact ⟨rfl, paths, policies, cfg, rows, pairs, a, b, grid, history, meters, timed, projected, retained projected prepared sent _⟩
+    exact ⟨rfl, paths, policies, cfg, rows, pairs, a, b, grid, history, meters, timed, projected,
+      retained projected prepared sent _, trivial⟩
   · rw [ite_eq_right route]
     obtain ⟨cfg, rows, a, now, b, decoded, read, wall, projected, timed, cut, _⟩ := reads
-    exact ⟨cfg, rows, a, now, b, decoded, read, wall, projected, timed, cut, retained projected prepared sent _⟩
+    exact ⟨cfg, rows, a, now, b, decoded, read, wall, projected, timed, cut,
+      retained projected prepared sent _, trivial⟩
 
 private theorem Reads.split {paths : List System.FilePath} {rows : List Recording}
     {s t : World} {r : Recording} (read : Reads paths s rows t) (mem : r ∈ rows) :
@@ -685,45 +716,17 @@ public theorem forecast_correspondence
       authority.verify y = .ok () z ∧ clock z = .ok after t ∧ before ≤ after ∧
       feed.report.forecastGuard.accepts offers.snapshot.id after = true ∧
       advice.result.1 = PhaseAdvice.finish comparison (some plan) ∧
-      if obj.contains "baseline" then
-        acq = feed.cutMs ∧
-        ∃ (paths : Array System.FilePath) (policies : Array Baseline.FilePolicy)
-            (gcfg : Config) (grows : Array Recording) (pairs : Array Baseline.Pair) (a b : World),
-          MeteredGrid raw paths policies pairs acq gcfg ∧
-          Reads paths.toList v grows.toList a ∧
-          Reads (policies.toList.map (·.sample)) a pairs.toList b ∧
-          clock b = .ok acq w ∧ project gcfg grows acq = .ok feed ∧
-          RetainedRates gcfg grows acq (mode.getD .common) offers.snapshot inc acq input ∧
-          (obs.check gcfg grows acq offers.snapshot inc acq input plan = true →
-            obs.CheckedSummary gcfg grows acq offers.snapshot inc acq input plan)
-      else
-        ∃ (fcfg : Config) (frows : Array Recording) (a : World) (wall : Std.Time.Timestamp) (b : World),
-          Lean.fromJson? raw = .ok fcfg ∧ Reads fcfg.recordings.toList v frows.toList a ∧
-          Std.Time.Timestamp.now a = .ok wall b ∧
-          project fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
-          clock b = .ok acq w ∧ feed.cutMs = fcfg.cutMs ∧
-          RetainedRates fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat
-            (mode.getD .common) offers.snapshot inc acq input ∧
-          (obs.check fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat
-              offers.snapshot inc acq input plan = true →
-            obs.CheckedSummary fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat
-              offers.snapshot inc acq input plan) := by
+      ForecastBranch clock raw obj mode v w feed acq offers.snapshot inc input
+        (fun cfg rows now =>
+          obs.check cfg rows now offers.snapshot inc acq input plan = true →
+            obs.CheckedSummary cfg rows now offers.snapshot inc acq input plan) := by
   obtain ⟨authority, text, raw, obj, mode, u, v, feed, acq, w, comparison, input, before,
     plan, after, x, y, z, auth, verify, fileRead, parse, source, coverage, generated, covered,
     fresh, prepared, sent, start, ordered, ready, called, valid, checked, stop, later, current,
     result, branch⟩ := changed_rates run changed
-  refine ⟨authority, text, raw, obj, mode, u, v, feed, acq, w, comparison, input, before,
+  exact ⟨authority, text, raw, obj, mode, u, v, feed, acq, w, comparison, input, before,
     plan, after, x, y, z, auth, verify, fileRead, parse, source, coverage, generated, covered,
     fresh, prepared, sent, start, ordered, ready, called, valid, checked, stop, later, current,
-    result, ?_⟩
-  split at branch <;> rename_i hroute
-  · simp only [hroute]
-    obtain ⟨hcut, paths, policies, gcfg, grows, pairs, a, b, grid, history, meters, timed, projected, rates⟩ := branch
-    exact ⟨hcut, paths, policies, gcfg, grows, pairs, a, b, grid, history, meters, timed, projected, rates,
-      obs.checked_summary⟩
-  · simp only [hroute]
-    obtain ⟨fcfg, frows, a, wall, b, decoded, read, wallOk, projected, timed, cut, rates⟩ := branch
-    exact ⟨fcfg, frows, a, wall, b, decoded, read, wallOk, projected, timed, cut, rates,
-      obs.checked_summary⟩
+    result, branch.extend fun _ _ _ => obs.checked_summary⟩
 
 end Hydra.Controller.Planning.RecordingFile.SettledCpu

@@ -47,23 +47,6 @@ private def Submitted (visit : Grant role pin → IO Unit) (rows : Array (Grant 
     after.mapM spawn b = .ok right c ∧
     rows.mapM spawn s = .ok (left ++ task :: right).toArray c
 
-/-- Each grant value in a completed consideration has a matching submission, including when
-one of the visits reported an error. -/
-private theorem consider_submitted
-    {visit : Grant role pin → IO Unit} {rows : Array (Grant role pin)} {s t failed}
-    (done : consider visit rows s = .ok failed t)
-    {row : Grant role pin} (member : row ∈ rows) :
-    Submitted visit rows row s := by
-  unfold consider at done; obtain ⟨tasks, c, launched, _⟩ := EIO.bind_ok done
-  obtain ⟨before, after, split⟩ := List.mem_iff_append.mp (Array.mem_toList_iff.mpr member)
-  have complete := launched
-  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp, split, List.mapM_append, List.mapM_cons] at launched
-  obtain ⟨_, _, traversed, array⟩ := EIO.bind_ok launched; obtain ⟨left, a, prefixTasks, tail⟩ := EIO.bind_ok traversed
-  obtain ⟨_, _, rest, joined⟩ := EIO.bind_ok tail; obtain ⟨task, b, issued, suffixTasks⟩ := EIO.bind_ok rest
-  obtain ⟨right, _, suffixTasks', found⟩ := EIO.bind_ok suffixTasks
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok found; obtain ⟨rfl, rfl⟩ := EIO.pure_ok joined; obtain ⟨rfl, rfl⟩ := EIO.pure_ok array
-  exact ⟨before, after, left, task, right, a, b, _, split, prefixTasks, EIO.lift_BaseIO_ok issued, suffixTasks', complete⟩
-
 end Hydra.Controller.DurableQueue.HeldRound
 
 namespace Hydra.Controller.HeldService
@@ -137,35 +120,6 @@ public structure Round (role : Role) (pin : LedgerLineage) where
   /-- Output world of this call. -/
   stop : World
 
-/-- Require an actual winning comparison after the joins and verification.
-A losing caller's observation does not identify the winning page. -/
-private def Round.Won (r : Round role pin) (rows : Array (Grant role pin)) : Prop :=
-  ∃ cursor token u v failed x y,
-    r.source.observe r.start = .ok cursor u ∧
-    r.source.read cursor.after u = .ok (rows, some token) v ∧
-    consider r.visit rows v = .ok failed x ∧
-    r.verify x = .ok () y ∧ cursor.advance token y = .ok true r.stop
-
-/-- The matching submission belongs to the same read, verification and
-successful cursor update. Include the result of the actual round. -/
-private def Round.Submits (r : Round role pin) (rows : Array (Grant role pin))
-    (row : Grant role pin) : Prop :=
-    ∃ cursor token u v failed x y,
-      r.source.observe r.start = .ok cursor u ∧
-      r.source.read cursor.after u = .ok (rows, some token) v ∧
-      Submitted r.visit rows row v ∧ consider r.visit rows v = .ok failed x ∧
-      r.verify x = .ok () y ∧ cursor.advance token y = .ok true r.stop ∧
-      let result := HeldRound.run r.source r.visit r.verify r.once r.start
-      if failed && r.once then ∃ cause, result = .error cause r.stop else result = .ok () r.stop
-
-/-- A one-shot invocation can report a failed visit after successfully
-saving its cursor. The submission still precedes that comparison. -/
-private theorem Round.Won.submitted {r : Round role pin} {rows : Array (Grant role pin)}
-    {row : Grant role pin} (won : r.Won rows) (member : row ∈ rows) : r.Submits rows row := by
-  obtain ⟨cursor, token, u, v, failed, x, y, seen, page, joined, check, saved⟩ := won
-  have actual := run_joined r.source r.visit r.verify r.once seen page joined; rw [check] at actual; simp only [saved] at actual
-  exact ⟨cursor, token, u, v, failed, x, y, seen, page, consider_submitted joined member, joined, check, saved, actual⟩
-
 /-- A reader can observe an older revision than the writer finds
 when locking the cursor for the marker comparison. -/
 public structure Comparison where
@@ -199,12 +153,6 @@ public theorem Comparison.Serial.covered {c : Nat → Comparison} {last : Nat}
     induction i with | zero => exact step 0 le | succ i ih => have := ih (by omega); have := serial.2 i le; have := step (i + 1) le; omega
   exact bound last le_rfl
 
-/-- A single competitor can defeat arbitrarily many readers of the
-same revision. Counting the lost replies would invent progress. -/
-private theorem Comparison.overlap (n : Nat) :
-    let c := fun _ : Nat => (⟨0, 1, false⟩ : Comparison)
-    (∀ i ≤ n+1, (c i).Valid) ∧ ¬ Serial c (n+1) ∧ (c (n+1)).after = 1 :=
-  ⟨fun _ _ => Nat.zero_lt_one, fun h => Nat.not_succ_le_zero 0 (h.2 0 (Nat.zero_lt_succ n)), rfl⟩
 
 /-- One opportunity spans enough winning pages to drain the old suffix
 and reach the watched key after wrap. The rank need only fit this block.
@@ -239,17 +187,6 @@ private theorem Opportunity.visit {target : Grant role pin} {pages : Nat → Arr
   obtain ⟨j, left, right, ready, seen⟩ := keep.first ⟨n + m, bound, same ▸ member⟩
   exact ⟨j, left, right.trans_lt fits, ready, seen⟩
 
-/-- The actual joined page submitted its marker after verification. The
-callback can have lost its answer. This fact alone cannot identify a
-commit, even when the next observed marker equals the submitted one. -/
-private def Round.Compared (r : Round role pin) (rows : Array (Grant role pin))
-    (before after : Option String) : Prop :=
-  ∃ cursor token u v failed x y,
-    r.source.observe r.start = .ok cursor u ∧ cursor.after = before ∧
-    r.source.read cursor.after u = .ok (rows, some token) v ∧ some token = after ∧
-    consider r.visit rows v = .ok failed x ∧ r.verify x = .ok () y ∧
-    (cursor.advance token y = .ok true r.stop ∨
-      ∃ cause, cursor.advance token y = .error cause r.stop)
 
 /-- A task submitted in the very round whose comparison failed. The
 failure propagated unchanged, even when a visit had already failed. -/
@@ -262,16 +199,6 @@ public def Round.Interrupted (r : Round role pin) (rows : Array (Grant role pin)
     r.verify x = .ok () y ∧ cursor.advance token y = .error cause r.stop ∧
     HeldRound.run r.source r.visit r.verify r.once r.start = .error cause r.stop
 
-/-- An interrupted comparison preserves the task evidence but supplies
-no winning reply. -/
-private theorem Round.Compared.submitted {r : Round role pin} {rows : Array (Grant role pin)}
-    {before after : Option String} {row : Grant role pin}
-    (compared : r.Compared rows before after) (member : row ∈ rows) :
-    r.Submits rows row ∨ r.Interrupted rows row := by
-  obtain ⟨cursor, token, u, v, failed, x, y, seen, _, page, _, joined, verified, saved | ⟨cause, interrupted⟩⟩ := compared
-  · exact .inl (Round.Won.submitted ⟨cursor, token, u, v, failed, x, y, seen, page, joined, verified, saved⟩ member)
-  · have actual := run_joined r.source r.visit r.verify r.once seen page joined; rw [verified] at actual; simp only [interrupted] at actual
-    exact .inr ⟨cursor, token, u, v, failed, x, y, cause, seen, page, consider_submitted joined member, joined, verified, interrupted, actual⟩
 
 end Submission
 
@@ -289,37 +216,6 @@ variable {e : Type} {id : JournalAuthority.Id} {p : Sweep K} {x : Target e id}
 public def evaluationHit (p : Sweep K) (x : Target e id) (j : Nat) : Prop :=
   HeldScan.Hit p.Read p.rows x.grant j
 
-/-- The eligible visit is attributed to an executing actor at the watched
-revision. Open settlement, current dispatch, and a responding client are
-separate from holding a reservation. A typed failure still witnesses the
-Start attempt and its actual held-task return. -/
-private theorem evaluation
-    (run : Maximal ts states labels)
-    (fair : w.Fair (evaluationHit p x) ts states labels)
-    (auth : p.Authentic x.grant)
-    (window : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
-      ∃ start ≥ w.next (states 0), ∃ cut, p.Wins x.grant start cut ∧
-        Keeps w.eligible (evaluationHit p x) start (p.delay x.grant start cut))
-    (actors : Nat → Set (Actor e))
-    (serve : ∀ i, Reached ts states labels (i+1) →
-      w.Visit (evaluationHit p x) (states i) (states (i+1)) →
-        p.Service x (actors i) (w.next (states i))) :
-    ∃ i, Reached ts states labels (i+1) ∧
-      w.Visit (evaluationHit p x) (states i) (states (i+1)) ∧
-      ∃ actor ∈ actors i, ∃ s, actor.runs (w.next (states i)) x.grant s ∧
-        actor.store.authority.lineage = some p.pin ∧
-        (∃ u v, configure p.config actor.endpointFor u = .ok actor.table v) ∧
-        x.Issued p.exe actor.store actor.table s ∧
-        ∃ u t answer, x.remote.start ⟨x.work.attempt, x.work.profile⟩
-          x.work.profileBinding.toUTF8 x.work.operation u = .ok answer t ∧
-          task p.exe actor.store actor.table x.grant s = finish (answer.map JournalAuthority.Receipt.value) t := by
-  obtain ⟨i, reached, visit⟩ := fair.visit run fun infinite pending => by
-    obtain ⟨start, later, cut, wins, keep⟩ := window infinite pending
-    obtain ⟨d, le, read, mem, _⟩ := wins.exact auth; exact ⟨start, later, _, keep, d, le, read, mem⟩
-  obtain ⟨actor, member, s, executes, pin, configured, _, _, _, _, ready⟩ := serve i reached visit
-  have stored := GrantRecovery.State.records_survive_steps (auth.2.2.1 (Nat.zero_le (p.snapshot (w.next (states i))))) auth.1
-  obtain ⟨_, _, _, t, answer, _, _, ⟨_, _, _, u, _, _, start⟩, _, _, _, done⟩ := ready.issued stored
-  exact ⟨i, reached, visit, actor, member, s, executes, pin, configured, ready.issued stored, u, t, answer, start, done⟩
 
 end Evaluation
 

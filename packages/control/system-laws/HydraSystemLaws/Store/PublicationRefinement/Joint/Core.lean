@@ -89,26 +89,6 @@ public theorem transfer {worker receiver : DestinationObservation Artifact Strin
   have rows := (checkDestination_scope q.selected (by simpa [check] using delivered_iff.mp delivery)).2.2.2.2
   rw [← roots_eq delivery]; exact transfer_of_receipt receiving rows source target
 
-/-! ## Projections of a joint receiving capture -/
-
-private theorem closed_union {Name : Type} [Nonempty Name] {selected : Name → Artifact}
-    {binding : Name → Table} {table : Table} {roots : Array Artifact}
-    (closed : ∀ k, checkClosure (binding k) #[selected k] = true)
-    (rows : ∀ (path : String) (m : Metadata), table[path]? = some m ↔ ∃ k, (binding k)[path]? = some m)
-    (covered : ∀ a, a ∈ roots ↔ a ∈ Set.range selected) :
-    checkClosure table roots = true := by
-  simp only [checkClosure, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem, List.all_eq_true, Bool.not_eq_true',
-    Array.isEmpty_eq_false_iff] at closed ⊢
-  refine ⟨⟨fun h => by obtain ⟨k⟩ := ‹Nonempty Name›; have := (covered _).mpr (Set.mem_range_self k); simp [h] at this, fun a ha => ?_⟩,
-    fun ⟨path, m⟩ found address ref => ?_⟩
-  · obtain ⟨k, rfl⟩ := (covered a).mp ha
-    obtain ⟨m, found, same⟩ := Option.map_eq_some_iff.mp (of_decide_eq_true ((closed k).1.2 (selected k) (by simp)))
-    exact decide_eq_true (Option.map_eq_some_iff.mpr ⟨m, (rows _ _).mpr ⟨k, found⟩, same⟩)
-  · obtain ⟨k, row⟩ := (rows _ _).mp (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp found)
-    obtain ⟨a, resolved⟩ := Option.isSome_iff_exists.mp ((closed k).2 (path, m) (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr row) address ref)
-    obtain ⟨metadata, lookup, same⟩ := Option.map_eq_some_iff.mp resolved
-    exact Option.isSome_iff_exists.mpr ⟨a, Option.map_eq_some_iff.mpr ⟨metadata, (rows _ _).mpr ⟨k, lookup⟩, same⟩⟩
-
 /-! ## Reading retained outputs at a receiving store -/
 
 variable {registry : Retention.Registry} {handles : Array Retention.Handle}

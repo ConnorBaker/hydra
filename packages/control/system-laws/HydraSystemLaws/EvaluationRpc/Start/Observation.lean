@@ -235,15 +235,10 @@ public theorem observed {result : Except Error Admission}
 public theorem attributed {result : Except Error Admission} (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok result t) :
     Result i q endpoint s t result := (observed (i := i) run).2
 
-end Hydra.Evaluator.Grpc.Start.Legacy
-
-namespace Hydra.Evaluator.Grpc.Start.Legacy
-
 open Hydra.Protocol
 open Hydra.Evaluator.Profiles (Admission)
 open Hydra.Evaluation.Prelaunch (Winner)
 open Hydra.Protocol.AsyncEvaluationStart (transport Step Envelope)
-open Hydra.WP Std.WP
 
 /-- Full attributed request, including the binding absent from legacy reply bytes. -/
 public def Submission.logical (q : Submission) : EvaluationStart.Request String ByteArray :=
@@ -251,16 +246,6 @@ public def Submission.logical (q : Submission) : EvaluationStart.Request String 
 
 /-- The journal binds the configured bytes together with the registration token. -/
 public def Submission.source (q : Submission) := Profiles.journalBinding q.binding (some q.operation)
-
-/-- A checked legacy admission requires a nonempty precondition and a valid token
-even before attributing the reply to a server invocation. -/
-private theorem accepted_input {q : Submission} {endpoint : Endpoint} {s t : World} {answer : Admission}
-    (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok (.ok answer) t) :
-    q.binding.isEmpty = false ∧ Profiles.validOperation q.operation := by
-  unfold startAttributedOn at run
-  split at run
-  · rename_i valid; simpa using valid
-  · cases (EIO.pure_ok run).1
 
 /-- The first decision at the requested attempt, if any. -/
 public abbrev Entry := Option (Winner ByteArray ByteArray)
@@ -304,16 +289,6 @@ private theorem unknownProfile_heard {prior : Entry}
     (absent : (i.worker.profileBinding? q.request.profile).toOption.join = none) :
     i.heard q prior prior q.logical (.refused .unknownProfile) :=
   ⟨by simp [Submission.logical, absent], rfl⟩
-
-/-- Matched unknown-profile status identifies a refusal before any service
-effect. This does not classify an unpaired status or an intermediate proxy. -/
-private theorem refused {status : _root_.Grpc.Status}
-    (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok (.error (.status status)) t)
-    (missing : status.code = .notFound) (paired : Delivered i q endpoint s t) :
-    i.worker.profileBinding? q.request.profile = .ok none ∧ i.initial = i.final ∧
-    ∀ initial, Exchange i q initial initial (.refused .unknownProfile) := by
-  obtain ⟨absent, same⟩ := (Profiles.Service.attributed ((attributed (i := i) run) missing paired)).2 rfl
-  exact ⟨absent, same, fun _ => EvaluationStart.exchange_trace _ _ _ _ (unknownProfile_heard (by simp [absent, Except.toOption]))⟩
 
 /-- Project one applied Start to the logical exchange, independently of
 the method used to deliver it. -/
@@ -425,13 +400,6 @@ private theorem submitted_input {answer}
          cases eq : (Authority.identity q).validate with
          | ok => rfl | error cause => exact (‹∀ cause, identity.validate = .error cause → False› cause eq).elim
        first | exact checked | (unfold Prelaunch.Request.validate at checked; split at checked; { rename_i f; simp only [Bool.and_eq_true] at f; exact f.1.2 }; contradiction))
-
-/-- A checked qualified admission passed the client validation shared with
-Prelaunch, including the token width and the profile key in the binding. -/
-private theorem accepted_input
-    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t) :
-    (identity q).validate = .ok () ∧ Profiles.validOperation q.operation :=
-  submitted_input run (by intro _ h; cases h)
 
 private theorem handleOne_inv {status : _root_.Grpc.Status}
     (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q))
@@ -716,74 +684,6 @@ public theorem retry {old : Endpoint} {x y : World} {cause : IO.Error} {first : 
 attempt, including the invocation number, in the chosen prior history. -/
 public def Retained (entries : Journal.Attempt → Entry) (request : Prelaunch.Request) : Prop :=
   entries request.attempt = some (.producer request.source) ∨ ∃ outcome, entries request.attempt = some (.stopped request.source outcome)
-
-/-- At one attempt, the retained winner determines every validated
-request field, including the profile key and operation token. -/
-private theorem Retained.unique {entries : Journal.Attempt → Entry} {first next : Prelaunch.Request}
-    (old : Retained entries first) (replay : Retained entries next)
-    (checked : first.validate = .ok ()) (valid : next.validate = .ok ()) (same : first.attempt = next.attempt) : first = next := by
-  apply Prelaunch.Request.eq_of_source checked valid same; unfold Retained at old replay; rw [same] at old
-  rcases old with ordinary | ⟨_, ordinary⟩ <;> rcases replay with current | ⟨_, current⟩ <;>
-    have eq := Option.some.inj (ordinary.symm.trans current) <;>
-    first | exact Hydra.Evaluation.Prelaunch.Winner.producer.inj eq
-          | exact (Hydra.Evaluation.Prelaunch.Winner.stopped.inj eq).1 | contradiction
-
-end Hydra.Evaluator.Grpc.Start.Authority
-
-namespace Hydra.Controller.ParallelEvaluation
-
-open Hydra.Evaluator Hydra.Evaluator.Grpc.Start.Legacy Hydra.Protocol
-open Hydra.WP Std.WP
-
-open Grpc.Start
-open Hydra.Evaluation.Prelaunch (begin)
-
-/-- What a matched protected Start establishes about the selected handler.
-This includes the actual qualified call before the shard adapter forgets
-the receipt index. The provider supplies the begin rule for that invocation. -/
-public structure ProtectedAdmission (id : JournalAuthority.Id) (endpoint : Grpc.Endpoint)
-    (q : Submission) (i : Invocation) (prior : Entry) (a : Profiles.Admission) (s t : World) : Prop where
-  received : ∃ receipt : JournalAuthority.Receipt id Profiles.Admission,
-    Grpc.Start.startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t ∧
-    receipt.value = a
-  validated : (Authority.identity q).validate = .ok ()
-  applied : i.applied q (.ok a)
-  decision : (begin prior q.source).1 = Profiles.Service.decision a
-  exchange : Exchange i q prior (begin prior q.source).2 (.accepted (admission a))
-
-variable {id server : JournalAuthority.Id} {endpoint : Grpc.Endpoint}
-    {q : Submission} {i : Invocation} {prior : Entry} {a : Profiles.Admission} {s t : World}
-
-/-- An existing journal may be the prelaunch winner. Neither answer
-certifies that a producer is running. -/
-private theorem ProtectedAdmission.classify (accepted : ProtectedAdmission id endpoint q i prior a s t) :
-    (a = .admitted ↔ prior = none) ∧
-    (a = .existing ↔ prior = some (.producer q.source) ∨ ∃ outcome, prior = some (.stopped q.source outcome)) := by
-  have decision := accepted.decision
-  cases a <;> rcases prior with _ | ⟨original | ⟨original, outcome⟩⟩ <;>
-    simp [begin, Profiles.Service.decision] at decision ⊢ <;> first | exact decision.symm | split at decision <;> contradiction
-
-/-- Given retention of the first decision, another accepted request
-for the same attempt must be an exact replay, even on another listener.
-Both submissions agree on every field. -/
-private theorem ProtectedAdmission.replay {other : Grpc.Endpoint} {later : Submission} {j : Invocation} {u v : World}
-    (first : ProtectedAdmission id endpoint q i prior .admitted s t)
-    (next : ProtectedAdmission id other later j (begin prior q.source).2 a u v)
-    (attempt : q.request.attempt = later.request.attempt) : a = .existing ∧ q = later := by
-  have empty := first.classify.1.mp rfl; subst prior; have decision := next.decision
-  cases a <;> simp [begin, Profiles.Service.decision] at decision
-  · split at decision <;> contradiction
-  have same := Prelaunch.Request.eq_of_source first.validated next.validated attempt decision.symm
-  rcases q with ⟨⟨_, _⟩, _, _⟩; rcases later with ⟨⟨_, _⟩, _, _⟩
-  simp [Authority.identity, Prelaunch.Request.mk.injEq] at same; simp [same]
-
-end Hydra.Controller.ParallelEvaluation
-
-namespace Hydra.Evaluator.Grpc.Start.Authority
-
-open Hydra.Evaluator.JournalAuthority
-open Legacy (Invocation Submission Entry)
-open Hydra.WP
 
 /-- Unified transport refinement for `StartAtAuthority` against an immutable
 managed `Profiles.Service`:
