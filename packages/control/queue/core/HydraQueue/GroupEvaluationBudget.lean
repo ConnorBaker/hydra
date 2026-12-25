@@ -140,20 +140,30 @@ in `grants` (so its demand is folded into `max(pred, succ)` on the swap entry). 
 def isSupersededBySwap (grants : Array HoldEntry) (pred : HoldEntry) : Bool :=
   pred.held && grants.any fun s => s.held && s.predId? == some pred.id
 
+/-- True iff `e` is actively held and not currently superseded by a takeover swap
+entry in `grants`. -/
+def isEffectiveHold (grants : Array HoldEntry) (e : HoldEntry) : Bool :=
+  e.held && !isSupersededBySwap grants e
+
+/-- Effective resource demand contributed by one hold entry `e` for resource `name`.
+Entries that are not effective holds contribute `0`; an active swap pair `(pred, succ)`
+contributes `max(pred, succ)` on the swap entry; every other effective hold contributes
+its own demand. -/
+def effectiveEntryDemand (grants : Array HoldEntry) (e : HoldEntry) (name : String) : Nat :=
+  if isEffectiveHold grants e then
+    match e.predId? with
+    | some predId =>
+      match grants.find? (fun p => p.id == predId && p.held) with
+      | some pred => max (chargeFor pred.demand name) (chargeFor e.demand name)
+      | none => chargeFor e.demand name
+    | none => chargeFor e.demand name
+  else 0
+
 /-- Effective simultaneous demand for resource `name` across `grants`.
 A held takeover-swap pair `(pred, succ)` contributes `max(pred, succ)` once;
 every other held entry contributes its full demand. -/
 def effectiveDemand (grants : Array HoldEntry) (name : String) : Nat :=
-  grants.foldl (init := 0) fun acc e =>
-    if !e.held then acc
-    else if isSupersededBySwap grants e then acc
-    else
-      match e.predId? with
-      | some predId =>
-        match grants.find? (fun p => p.id == predId && p.held) with
-        | some pred => acc + max (chargeFor pred.demand name) (chargeFor e.demand name)
-        | none => acc + chargeFor e.demand name
-      | none => acc + chargeFor e.demand name
+  grants.foldl (init := 0) fun acc e => acc + effectiveEntryDemand grants e name
 
 /-- Total used units per configured resource limit. -/
 def State.usedUnits (s : State) : Array Charge :=
@@ -172,7 +182,7 @@ def laneHeldCount (grants : Array HoldEntry) (ledgerHistory : String) : Nat :=
 active takeover-swap pair `(pred, succ)` once. -/
 def effectiveLaneHeldCount (grants : Array HoldEntry) (ledgerHistory : String) : Nat :=
   grants.foldl (init := 0) fun acc e =>
-    if e.held && e.id.ledgerHistory == ledgerHistory && !isSupersededBySwap grants e then
+    if isEffectiveHold grants e && e.id.ledgerHistory == ledgerHistory then
       acc + 1
     else acc
 

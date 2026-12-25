@@ -184,6 +184,21 @@ public theorem withinLimits_of_fitsPolicy {s : State} (hfit : s.fitsPolicy = tru
   have := hfit.1 i hi
   simpa using this
 
+private theorem isSupersededBySwap_eq_false_of_no_swaps (grants : Array HoldEntry) (e : HoldEntry)
+    (hnoswap : ∀ g ∈ grants.toList, g.swappingFrom = none) :
+    isSupersededBySwap grants e = false := by
+  unfold isSupersededBySwap
+  have hnone : (grants.any fun s => s.held && s.predId? == some e.id) = false := by
+    rw [← Array.any_toList, List.any_eq_false]
+    intro g hg
+    simp [HoldEntry.predId?, hnoswap g hg]
+  simp [hnone]
+
+private theorem isEffectiveHold_eq_held_of_no_swaps (grants : Array HoldEntry) (e : HoldEntry)
+    (hnoswap : ∀ g ∈ grants.toList, g.swappingFrom = none) :
+    isEffectiveHold grants e = e.held := by
+  simp [isEffectiveHold, isSupersededBySwap_eq_false_of_no_swaps grants e hnoswap]
+
 /-- Under a swap-free state, `effectiveDemand` equals the plain sum of held
 entry demands. -/
 public theorem effectiveDemand_eq_sum_of_no_swaps (grants : Array HoldEntry) (name : String)
@@ -192,42 +207,22 @@ public theorem effectiveDemand_eq_sum_of_no_swaps (grants : Array HoldEntry) (na
       grants.foldl (fun acc e => if e.held then acc + chargeFor e.demand name else acc) 0 := by
   unfold effectiveDemand
   rw [← Array.foldl_toList, ← Array.foldl_toList]
-  have hstep : ∀ e ∈ grants.toList,
-      isSupersededBySwap grants e = false ∧ e.predId? = none := by
-    intro e he
-    have hnone := hnoswap e he
-    constructor
-    · unfold isSupersededBySwap
-      have hany : (grants.any fun s => s.held && s.predId? == some e.id) = false := by
-        rw [Array.any_eq_false]
-        intro i hi
-        have hs := hnoswap grants[i] (Array.getElem_mem_toList hi)
-        simp [HoldEntry.predId?, hs]
-      simp [hany]
-    · simp [HoldEntry.predId?, hnone]
   have hgen : ∀ (xs : List HoldEntry) (init : Nat),
-      (∀ e ∈ xs, isSupersededBySwap grants e = false ∧ e.predId? = none) →
-      xs.foldl (fun acc e =>
-        if !e.held then acc
-        else if isSupersededBySwap grants e then acc
-        else match e.predId? with
-          | some predId =>
-            match grants.find? (fun p => p.id == predId && p.held) with
-            | some pred => acc + max (chargeFor pred.demand name) (chargeFor e.demand name)
-            | none => acc + chargeFor e.demand name
-          | none => acc + chargeFor e.demand name) init =
+      (∀ e ∈ xs, e.swappingFrom = none) →
+      xs.foldl (fun acc e => acc + effectiveEntryDemand grants e name) init =
       xs.foldl (fun acc e => if e.held then acc + chargeFor e.demand name else acc) init := by
     intro xs
     induction xs with
     | nil => intro init _; rfl
     | cons x xs ih =>
       intro init hxs
-      have ⟨hsup, hpred⟩ := hxs x (by simp)
-      simp only [List.foldl_cons, hsup, hpred, Bool.false_eq_true, ↓reduceIte]
-      cases x.held <;> simp only [Bool.not_false, Bool.not_true, ↓reduceIte, Bool.false_eq_true]
+      have hnone := hxs x (by simp)
+      have heff := isEffectiveHold_eq_held_of_no_swaps grants x hnoswap
+      simp only [List.foldl_cons, effectiveEntryDemand, heff, HoldEntry.predId?, hnone, Option.map_none]
+      cases x.held <;> simp only [↓reduceIte, Bool.false_eq_true, Nat.add_zero]
       · exact ih init (fun e he => hxs e (by simp [he]))
       · exact ih (init + chargeFor x.demand name) (fun e he => hxs e (by simp [he]))
-  exact hgen grants.toList 0 hstep
+  exact hgen grants.toList 0 hnoswap
 
 /-- Under a swap-free state, `effectiveDemand` is trivially bounded by the sum
 of all held entry demands. -/
@@ -245,17 +240,9 @@ public theorem effectiveLaneHeldCount_eq_laneHeldCount_of_no_swaps
     effectiveLaneHeldCount grants ledgerHistory = laneHeldCount grants ledgerHistory := by
   unfold effectiveLaneHeldCount laneHeldCount
   rw [← Array.foldl_toList, ← Array.foldl_toList]
-  have hsup : ∀ e, isSupersededBySwap grants e = false := by
-    intro e
-    unfold isSupersededBySwap
-    have hnone : (grants.any fun s => s.held && s.predId? == some e.id) = false := by
-      rw [← Array.any_toList, List.any_eq_false]
-      intro g hg
-      simp [HoldEntry.predId?, hnoswap g hg]
-    simp [hnone]
   have hgen : ∀ (xs : List HoldEntry) (init : Nat),
       xs.foldl (fun acc e =>
-        if e.held && e.id.ledgerHistory == ledgerHistory && !isSupersededBySwap grants e then
+        if isEffectiveHold grants e && e.id.ledgerHistory == ledgerHistory then
           acc + 1
         else acc) init =
       xs.foldl (fun acc e =>
@@ -265,7 +252,7 @@ public theorem effectiveLaneHeldCount_eq_laneHeldCount_of_no_swaps
     | nil => intro _; rfl
     | cons x xs ih =>
       intro init
-      simp only [List.foldl_cons, hsup x, Bool.not_false, Bool.and_true]
+      simp only [List.foldl_cons, isEffectiveHold_eq_held_of_no_swaps grants x hnoswap]
       exact ih _
   exact hgen grants.toList 0
 
