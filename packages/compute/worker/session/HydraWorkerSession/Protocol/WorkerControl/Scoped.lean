@@ -20,16 +20,20 @@ namespace Hydra.Protocol.WorkerControl.Scoped
 
 open Hydra.Agent
 open Hydra.Agent.Control (DispatchHandle)
+open Hydra.Agent.ExecutionAuthority (Handle)
 open Hydra.WorkerExecution (Phase)
 open Cslib
 
 /-- A handle identifies an execution only relative to a ledger history. -/
-public abbrev Origin := String × DispatchHandle
+public abbrev OriginOf (Op Claimant Descriptor : Type) := String × Handle Op Claimant Descriptor
+
+/-- A handle identifies an execution only relative to a ledger history. -/
+public abbrev Origin := OriginOf UInt64 UInt64 String
 
 /-- One delivery with the exact same handle at all three boundaries. -/
-public structure Route where
+public structure RouteOf (Op Claimant Descriptor : Type) where
   /-- Immutable dispatch supplied by the caller. -/
-  handle : DispatchHandle
+  handle : Handle Op Claimant Descriptor
   /-- The lineage under which the worker acquired its local state. -/
   pinned : String
   /-- The ledger identity read during authorization. -/
@@ -39,21 +43,28 @@ public structure Route where
   /-- Current optional RPC correlation token read alongside the identity. -/
   retained : Option String
   /-- Claimant allowed to use an activated route. -/
-  allowed : UInt64
+  allowed : Claimant
   /-- Token submitted by the caller. -/
   submitted : String
 
+/-- One delivery with the exact same dispatch handle at all three boundaries. -/
+public abbrev Route := RouteOf UInt64 UInt64 String
+
 /-- Source of a cached worker transition. -/
-@[expose] public def Route.cache (r : Route) : Origin := (r.pinned, r.handle)
+@[expose] public def RouteOf.cache {Op Claimant Descriptor : Type}
+    (r : RouteOf Op Claimant Descriptor) : OriginOf Op Claimant Descriptor :=
+  (r.pinned, r.handle)
 
 /-- Origin to which the caller or effect attributes the transition. -/
-@[expose] public def Route.target (r : Route) : Origin := (r.destination, r.handle)
+@[expose] public def RouteOf.target {Op Claimant Descriptor : Type}
+    (r : RouteOf Op Claimant Descriptor) : OriginOf Op Claimant Descriptor :=
+  (r.destination, r.handle)
 
 /-- A successful local command and its phase observation. In particular
 a transition from quiescent to settled directs release at the target. -/
-public structure Delivery where
+public structure DeliveryOf (Op Claimant Descriptor : Type) where
   /-- How the command reached the worker and its destination. -/
-  route : Route
+  route : RouteOf Op Claimant Descriptor
   /-- The operation performed. -/
   command : Command
   /-- Phase at the local observation before the operation. -/
@@ -61,36 +72,58 @@ public structure Delivery where
   /-- Phase established by the worker. -/
   after : Phase
 
+/-- A successful local command and its phase observation for concrete dispatch routes. -/
+public abbrev Delivery := DeliveryOf UInt64 UInt64 String
+
 /-- Interleaved local execution states, one for each distinct origin. -/
-public abbrev State := Origin → Phase
+public abbrev StateOf (Op Claimant Descriptor : Type) := OriginOf Op Claimant Descriptor → Phase
+
+/-- Interleaved local execution states, one for each distinct concrete origin. -/
+public abbrev State := StateOf UInt64 UInt64 String
 
 /-- Only the worker performing the command advances its cached phase. -/
-@[expose] public def Delivery.apply (d : Delivery) (state : State) : State :=
+@[expose] public def DeliveryOf.apply {Op Claimant Descriptor : Type}
+    [DecidableEq Op] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (d : DeliveryOf Op Claimant Descriptor) (state : StateOf Op Claimant Descriptor) :
+    StateOf Op Claimant Descriptor :=
   fun origin => if origin = d.route.cache then d.after else state origin
 
 /-- Accepting a route exposes a worker step from its actual cache. The
 destination need not agree with that cache for an arbitrary policy. -/
-@[expose] public def session (accept : Route → Prop) (verified : Origin → Prop) :
-    LTS State Delivery :=
+@[expose] public def session {Op Claimant Descriptor : Type}
+    [DecidableEq Op] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (accept : RouteOf Op Claimant Descriptor → Prop)
+    (verified : OriginOf Op Claimant Descriptor → Prop) :
+    LTS (StateOf Op Claimant Descriptor) (DeliveryOf Op Claimant Descriptor) :=
   ⟨fun state d next => accept d.route ∧ state d.route.cache = d.before ∧
-    Step (verified d.route.cache) d.before d.command d.after ∧ next = d.apply state⟩
+    Step (verified d.route.cache) d.before d.command d.after ∧ next = DeliveryOf.apply d state⟩
 
 /-- Keep commands by destination, independently of the state used by the worker. -/
-@[expose] public def Delivery.commandFor (origin : Origin) (d : Delivery) : Option Command :=
+@[expose] public def DeliveryOf.commandFor {Op Claimant Descriptor : Type}
+    [DecidableEq Op] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (origin : OriginOf Op Claimant Descriptor) (d : DeliveryOf Op Claimant Descriptor) :
+    Option Command :=
   if d.route.target = origin then some d.command else none
 
 /-- A policy never routes an observation or release between different origins. -/
-@[expose] public def Aligned (accept : Route → Prop) : Prop :=
+@[expose] public def Aligned {Op Claimant Descriptor : Type}
+    (accept : RouteOf Op Claimant Descriptor → Prop) : Prop :=
   ∀ r, accept r → r.cache = r.target
 
-variable {accept : Route → Prop} {verified : Origin → Prop} {state final : State}
-  {events : List Delivery} {d : Delivery}
+section Polymorphic
+
+variable {Op Claimant Descriptor : Type}
+  [DecidableEq Op] [DecidableEq Claimant] [DecidableEq Descriptor]
+  {accept : RouteOf Op Claimant Descriptor → Prop}
+  {verified : OriginOf Op Claimant Descriptor → Prop}
+  {state final : StateOf Op Claimant Descriptor}
+  {events : List (DeliveryOf Op Claimant Descriptor)} {d : DeliveryOf Op Claimant Descriptor}
 
 /-- Every destination sees a legal single-worker session even when other
 workers with identical handles act between its commands. -/
-public theorem project_trace (aligned : Aligned accept) (origin : Origin)
+public theorem project_trace (aligned : Aligned accept) (origin : OriginOf Op Claimant Descriptor)
     (trace : (session accept verified).MTr state events final) :
-    Trace (verified origin) (state origin) (events.filterMap (Delivery.commandFor origin)) (final origin) := by
+    Trace (verified origin) (state origin) (events.filterMap (DeliveryOf.commandFor origin)) (final origin) := by
   induction trace with
   | refl => exact .nil _
   | @stepL s event next rest t first _ ih =>
@@ -99,15 +132,15 @@ public theorem project_trace (aligned : Aligned accept) (origin : Origin)
     by_cases here : event.route.target = origin
     · subst origin
       rw [same] at action seen
-      simp only [Delivery.apply, same, ↓reduceIte] at ih
-      simp only [List.filterMap_cons, Delivery.commandFor, ↓reduceIte, seen]
+      simp only [DeliveryOf.apply, same, ↓reduceIte] at ih
+      simp only [List.filterMap_cons, DeliveryOf.commandFor, ↓reduceIte, seen]
       exact .cons action ih
-    · simp only [List.filterMap_cons, Delivery.commandFor, here, ↓reduceIte]
-      simpa only [Delivery.apply, same, Ne.symm here, ↓reduceIte] using ih
+    · simp only [List.filterMap_cons, DeliveryOf.commandFor, here, ↓reduceIte]
+      simpa only [DeliveryOf.apply, same, Ne.symm here, ↓reduceIte] using ih
 
 /-- Removing the observation authority for one origin suffices to protect
 its live hold. Other workers may have positive quiescence evidence. -/
-public theorem live_protected (aligned : Aligned accept) (origin : Origin)
+public theorem live_protected (aligned : Aligned accept) (origin : OriginOf Op Claimant Descriptor)
     (unknown : ¬ verified origin) (live : (state origin).live)
     (trace : (session accept verified).MTr state events final) :
     (final origin).live ∧ (final origin).holds := by
@@ -121,12 +154,12 @@ public theorem observed_at_target (aligned : Aligned accept)
     state d.route.target = d.before ∧ final d.route.target = d.after := by
   obtain ⟨granted, seen, _, rfl⟩ := step
   rw [← aligned _ granted]
-  exact ⟨seen, by simp [Delivery.apply]⟩
+  exact ⟨seen, by simp [DeliveryOf.apply]⟩
 
 /-- If a policy admits a cross-origin delivery, an unused revoked permission
 can supply a release against a different, active execution. Both incoming
 phases are reachable from fresh holds without a physical attestation. -/
-public theorem substituted_release (r : Route) (accepted : accept r) (wrong : r.cache ≠ r.target) :
+public theorem substituted_release (r : RouteOf Op Claimant Descriptor) (accepted : accept r) (wrong : r.cache ≠ r.target) :
     Trace False .held [.bind, .revoke] .quiescent ∧
     Trace False .held [.bind, .start] .active ∧
     ∃ initial final, (session accept (fun _ => False)).Tr initial
@@ -134,14 +167,14 @@ public theorem substituted_release (r : Route) (accepted : accept r) (wrong : r.
       initial r.target = .active ∧ final r.target = .active := by
   refine ⟨.cons .bound (.cons (.revoked _) (.nil _)),
     .cons .bound (.cons (.started _) (.nil _)), ?_⟩
-  let initial : State := fun origin => if origin = r.cache then .quiescent else .active
+  let initial : StateOf Op Claimant Descriptor := fun origin => if origin = r.cache then .quiescent else .active
   refine ⟨initial, _, ⟨accepted, by simp [initial], .released _ rfl, rfl⟩, ?_, ?_⟩ <;>
-    simp [Delivery.apply, initial, Ne.symm wrong]
+    simp [DeliveryOf.apply, initial, Ne.symm wrong]
 
 /-- Origin agreement is exactly what a route-only filter must enforce to
 exclude a positive release against an active destination in every state. -/
 public theorem aligned_iff_no_false_release :
-    Aligned accept ↔ ∀ {s t : State} {r : Route},
+    Aligned accept ↔ ∀ {s t : StateOf Op Claimant Descriptor} {r : RouteOf Op Claimant Descriptor},
       (session accept (fun _ => False)).Tr s ⟨r, .settle, .quiescent, .settled⟩ t →
       s r.target ≠ .active := by
   constructor
@@ -155,7 +188,7 @@ public theorem aligned_iff_no_false_release :
 
 /-- A trace from live work cannot even contain a positive release directed
 at that identity without its own physical evidence. -/
-public theorem no_live_release (aligned : Aligned accept) (r : Route)
+public theorem no_live_release (aligned : Aligned accept) (r : RouteOf Op Claimant Descriptor)
     (unknown : ¬ verified r.target) (live : (state r.target).live)
     (trace : (session accept verified).MTr state events final) :
     ⟨r, .settle, .quiescent, .settled⟩ ∉ events := by
@@ -167,6 +200,12 @@ public theorem no_live_release (aligned : Aligned accept) (r : Route)
   have quiet : middle r.target = .quiescent := (observed_at_target aligned step).1
   rw [quiet] at active
   exact active
+
+end Polymorphic
+
+section ReservationScope
+
+variable {accept : Route → Prop}
 
 /-- Check a correlation token and claimant against the ledger read for
 this call, independently of the lifetime of the worker. -/
@@ -219,5 +258,7 @@ public theorem effect_substitution (handle : DispatchHandle) (token a b : String
   exact ⟨ReservationScope.permitsWorker_iff.mpr
       ⟨rfl, ReservationScope.permits_scoped_iff.mpr ⟨rfl, rfl⟩⟩,
     fun same => different (congrArg Prod.fst same)⟩
+
+end ReservationScope
 
 end Hydra.Protocol.WorkerControl.Scoped

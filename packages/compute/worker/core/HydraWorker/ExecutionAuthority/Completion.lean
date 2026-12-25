@@ -13,16 +13,19 @@ open Hydra.Completion
 
 open Hydra.Agent.Control (DispatchHandle)
 
+variable {OperationId Claimant Descriptor Output Decision : Type}
+
 /-- The exact execution authority installed in this worker. Establishing
 which durable history its methods implement is an adapter obligation. -/
-public def UsesExecution (worker : Worker UInt64 UInt64 String Output Decision)
-    (authority : Execution UInt64 UInt64 String Decision) : Prop :=
+public def UsesExecution (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (authority : Execution OperationId Claimant Descriptor Decision) : Prop :=
   ∀ handle, worker.execution handle = authority
 
 /-- The guard installed for this handle. A remote service can retain the
 original operation and descriptor when forwarding the call. -/
-public def UsesExecutionAt (worker : Worker UInt64 UInt64 String Output Decision)
-    (handle : DispatchHandle) (authority : Execution UInt64 UInt64 String Decision) : Prop :=
+public def UsesExecutionAt (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (handle : Handle OperationId Claimant Descriptor)
+    (authority : Execution OperationId Claimant Descriptor Decision) : Prop :=
   worker.execution handle = authority
 
 end Hydra.Agent.ExecutionAuthority.Worker

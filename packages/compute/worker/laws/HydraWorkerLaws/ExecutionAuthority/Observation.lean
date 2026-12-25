@@ -165,33 +165,32 @@ public theorem observeRetired_source
   refine ⟨⟨_, _, _, _, _, _, _, _, _, _, hm, hl, ‹_›, ‹_›, ‹_›, hread, of_decide_eq_true identity, hq, ‹_›, ‹_›⟩, ?_⟩
   rcases hrep : value.reply with _ | (_ | out) <;> simp [hrep, Except.toBool] at hrep_ok ⊢
 
--- Concrete `UInt64 UInt64 String` section: `UsesExecution`/`UsesExecutionAt` in
--- `HydraWorker.ExecutionAuthority.Completion` (outside this shard's ownership) are concrete.
-section ConcreteExecution
-
-variable {worker : Worker UInt64 UInt64 String Output Decision} {handle : DispatchHandle}
-
+omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 /-- Specialize a shared guard to one dispatch. -/
-private theorem UsesExecution.atHandle {authority : Execution UInt64 UInt64 String Decision}
-    (uses : worker.UsesExecution authority) (handle : DispatchHandle) : worker.UsesExecutionAt handle authority := uses handle
+private theorem UsesExecution.atHandle {authority : Execution OperationId Claimant Descriptor Decision}
+    (uses : worker.UsesExecution authority) (handle : Handle OperationId Claimant Descriptor) :
+    worker.UsesExecutionAt handle authority := uses handle
 
 /-- The actual call uses the key, claimant and assignment from this handle.
 The selected guard may also retain the entire dispatch. -/
-@[expose] public def Guard (worker : Worker UInt64 UInt64 String Output Decision)
-    (handle : DispatchHandle) (decision : Decision) (receipt : Authorized.ResolveResult) (s t : World) : Prop :=
+@[expose] public def Guard (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (handle : Handle OperationId Claimant Descriptor) (decision : Decision)
+    (receipt : Authorized.ResolveResult) (s t : World) : Prop :=
   ∃ authority, worker.UsesExecutionAt handle authority ∧
     authority.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision s = .ok receipt t
 
+omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 /-- Once the installed authority is pinned, the guard names exactly its
 resolve call, with no additional IO between that response and the return. -/
-public theorem Guard.call_at {authority : Execution UInt64 UInt64 String Decision}
+public theorem Guard.call_at {authority : Execution OperationId Claimant Descriptor Decision}
     {decision : Decision} {receipt : Authorized.ResolveResult}
     (guard : worker.Guard handle decision receipt s t) (uses : worker.UsesExecutionAt handle authority) :
     authority.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision s = .ok receipt t := by
   obtain ⟨other, pinned, called⟩ := guard; rwa [← pinned.symm.trans uses]
 
+omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 /-- A single shared execution authority also determines the guard for this handle. -/
-public theorem Guard.call {authority : Execution UInt64 UInt64 String Decision}
+public theorem Guard.call {authority : Execution OperationId Claimant Descriptor Decision}
     {decision : Decision} {receipt : Authorized.ResolveResult}
     (guard : worker.Guard handle decision receipt s t) (uses : worker.UsesExecution authority) :
     authority.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision s = .ok receipt t :=
@@ -229,21 +228,24 @@ public theorem complete_proposed {classify : Except IO.Error Output → IO (Opti
   obtain ⟨seen, reply, u, v, obs, cache, found, policy, guard⟩ := complete_attempt called
   exact ⟨seen, reply, u, v, obs, cache, found, policy, _, rfl, guard _ rfl⟩
 
+omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 /-- Adding a launch check preserves a dispatch-specific guard. -/
-public theorem UsesExecutionAt.withLaunchCheck {authority : Execution UInt64 UInt64 String Decision}
-    (uses : worker.UsesExecutionAt handle authority) (check : DispatchHandle → IO Bool) :
+public theorem UsesExecutionAt.withLaunchCheck {authority : Execution OperationId Claimant Descriptor Decision}
+    (uses : worker.UsesExecutionAt handle authority) (check : Handle OperationId Claimant Descriptor → IO Bool) :
     (worker.withLaunchCheck check).UsesExecutionAt handle authority := uses
 
+omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 /-- Adding a launch check preserves the installed guard. -/
-public theorem UsesExecution.withLaunchCheck {authority : Execution UInt64 UInt64 String Decision}
-    (uses : worker.UsesExecution authority) (check : DispatchHandle → IO Bool) :
+public theorem UsesExecution.withLaunchCheck {authority : Execution OperationId Claimant Descriptor Decision}
+    (uses : worker.UsesExecution authority) (check : Handle OperationId Claimant Descriptor → IO Bool) :
     (worker.withLaunchCheck check).UsesExecution authority := uses
 
+omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 /-- A terminal-failure policy also leaves the guard unchanged. -/
 public theorem UsesExecution.withTerminalJoinedFailure
-    {plain : Worker UInt64 UInt64 String Output} {authority : Execution UInt64 UInt64 String}
-    (uses : plain.UsesExecution authority) (claimant : UInt64) :
+    {plain : Worker OperationId Claimant Descriptor Output}
+    {authority : Execution OperationId Claimant Descriptor}
+    (uses : plain.UsesExecution authority) (claimant : Claimant) :
     (plain.withTerminalJoinedFailure claimant).UsesExecution authority := uses
 
-end ConcreteExecution
 end Hydra.Agent.ExecutionAuthority.Worker
