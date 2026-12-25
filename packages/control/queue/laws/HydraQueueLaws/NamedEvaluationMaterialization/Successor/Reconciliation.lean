@@ -7,21 +7,12 @@ public import HydraQueue.NamedEvaluationMaterialization.Successor.VisitM
 public import HydraCompletionApi.EvidencedCompletion
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraFoundationProof.WP
-public import Cslib.Foundations.Control.Monad.IsMonadHom
 import all HydraQueue.NamedEvaluationMaterialization.Delivery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.EvidencedCompletion
 import all HydraQueue.NamedEvaluationMaterialization.Successor.Reconciliation
 import all HydraQueue.NamedEvaluationMaterialization.Successor.VisitM
-
-namespace Hydra.Controller.NamedEvaluationMaterialization.Delivery
-
-namespace Repair
-
-end Repair
-
-end Hydra.Controller.NamedEvaluationMaterialization.Delivery
 
 /-! ### Placement set resolution laws -/
 

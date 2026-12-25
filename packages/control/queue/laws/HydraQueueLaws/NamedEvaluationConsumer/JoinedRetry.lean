@@ -7,7 +7,6 @@ public import HydraAdmission.RemoteEvaluationWork.Quiescence
 public import HydraAuthorityLaws.Execution.ExecutionAuthority
 public import HydraFoundation.Config
 public import HydraNixApi.ExecutionPolicy
-public import Cslib.Foundations.Control.Monad.IsMonadHom
 public import HydraFoundationProof.WP
 import all HydraQueue.NamedEvaluationConsumer
 import all HydraQueue.NamedEvaluationConsumer.JoinedRetry

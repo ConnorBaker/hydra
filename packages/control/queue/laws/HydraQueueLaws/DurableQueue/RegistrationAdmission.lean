@@ -15,7 +15,6 @@ public import HydraCompletionApi.Reserved
 public import HydraAdmission.LiveAdmission
 public import HydraAdmissionLaws.LiveAdmission
 public import HydraFoundationProof.WP
-public import Cslib.Foundations.Control.Monad.IsMonadHom
 public import Lean.Data.Json
 import all HydraQueue.DurableQueue.Cursor
 import all HydraQueue.DurableQueue.HeldRound

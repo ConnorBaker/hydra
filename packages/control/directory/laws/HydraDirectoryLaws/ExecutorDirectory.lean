@@ -2,7 +2,6 @@ module
 
 public import HydraDirectorySession.Protocol.ExecutorRegistration
 public import HydraDirectoryApi.ExecutorDirectory
-public import HydraSemantics.FencedCell
 public import Mathlib.Logic.Relation
 public import HydraSessions.AuthorityCall.Projection
 import all HydraSessions.AuthorityCall
@@ -10,8 +9,6 @@ import all HydraDirectorySession.Protocol.ExecutorRegistration
 public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.ExecutorDirectory
-
-open Hydra.Semantics
 
 /-- Every serialized history of accepted changes satisfies the observation
 law for each role separately. Changes to other roles can be interleaved. -/

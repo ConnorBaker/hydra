@@ -177,6 +177,78 @@ def decodeStrictObj {α : Type} (json : Json) (allowed : Array String)
     (allowNull : Bool := true) (sep : String := "; ") : Except String α :=
   decodeObj json (fun obj => checkFields obj allowed formatKey allowNull *> decode obj) sep
 
+/-- Validate a numeric TCP port in `1..65535`. -/
+def validatePort (port : Nat) (label : String := "port") : Validate String UInt16 :=
+  if 0 < port && port < UInt16.size then .ok port.toUInt16
+  else .fail s!"invalid {label}"
+
+/-- Decode a required JSON object field holding a numeric TCP port in `1..65535`. -/
+def portField (obj : JsonObj) (key : String) (label : String := key) : Validate String UInt16 :=
+  fieldWith obj key fun raw =>
+    (Validate.ofExcept (fromJson? (α := Nat) raw)).andThen fun n => validatePort n label
+
+/-- Error-accumulating JSON object decoder that records every declared field key
+so unknown keys are rejected automatically without a separate `allowed` list. -/
+structure SchemaObj (α : Type) where
+  /-- Field keys declared by this decoder. -/
+  keys : Array String
+  /-- Error-accumulating decoder over the parsed JSON object. -/
+  run : JsonObj → Validate String α
+
+namespace SchemaObj
+
+instance : Functor SchemaObj where
+  map f s := ⟨s.keys, fun obj => f <$> s.run obj⟩
+
+instance : Applicative SchemaObj where
+  pure a := ⟨#[], fun _ => .ok a⟩
+  seq sf sa :=
+    let a := sa ()
+    ⟨sf.keys ++ a.keys, fun obj => sf.run obj <*> a.run obj⟩
+
+/-- Declare additional accepted field names without decoding a value. -/
+def allow (keys : Array String) : SchemaObj Unit :=
+  ⟨keys, fun _ => .ok ()⟩
+
+/-- Decode a required field with a custom `Validate` decoder and record `key`. -/
+def fieldWith {α : Type} (key : String) (decode : Json → Validate String α) : SchemaObj α :=
+  ⟨#[key], fun obj => Hydra.Config.fieldWith obj key decode⟩
+
+/-- Decode a required field via `FromJson` and record `key`. -/
+def field {α : Type} [FromJson α] (key : String) : SchemaObj α :=
+  ⟨#[key], fun obj => Hydra.Config.field obj key⟩
+
+/-- Decode an optional field (`none` when absent or `null`) with a custom decoder and record `key`. -/
+def optFieldWith {α : Type} (key : String) (decode : Json → Validate String α) :
+    SchemaObj (Option α) :=
+  ⟨#[key], fun obj => Hydra.Config.optFieldWith obj key decode⟩
+
+/-- Decode an optional field (`none` when absent or `null`) via `FromJson` and record `key`. -/
+def optField {α : Type} [FromJson α] (key : String) : SchemaObj (Option α) :=
+  ⟨#[key], fun obj => Hydra.Config.optField obj key⟩
+
+/-- Decode an optional field falling back to `default` when absent, and record `key`. -/
+def fieldD {α : Type} [FromJson α] (key : String) (default : α) : SchemaObj α :=
+  ⟨#[key], fun obj => Hydra.Config.fieldD obj key default⟩
+
+/-- Decode a required numeric TCP port field in `1..65535` and record `key`. -/
+def portField (key : String) (label : String := key) : SchemaObj UInt16 :=
+  ⟨#[key], fun obj => Hydra.Config.portField obj key label⟩
+
+/-- Validate a parsed JSON object against `schema`, rejecting keys not recorded in `schema.keys`. -/
+def checkObj {α : Type} (schema : SchemaObj α) (obj : JsonObj)
+    (formatKey : String → String := fun key => s!"unexpected field '{key}'")
+    (allowNull : Bool := true) : Validate String α :=
+  checkFields obj schema.keys formatKey allowNull *> schema.run obj
+
+/-- Parse `json` as an object, reject keys not recorded in `schema.keys`, and decode `α`. -/
+def decode {α : Type} (schema : SchemaObj α) (json : Json)
+    (formatKey : String → String := fun key => s!"unexpected field '{key}'")
+    (allowNull : Bool := true) (sep : String := "; ") : Except String α :=
+  decodeObj json (fun obj => schema.checkObj obj formatKey allowNull) sep
+
+end SchemaObj
+
 /-- Parse a canonical decimal TCP port in `1..65535`. -/
 def parsePort (portText : String) (label : String := "address") : Except String UInt16 := do
   let some port := portText.toNat? | throw s!"invalid {label} port"

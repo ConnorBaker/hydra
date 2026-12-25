@@ -1,9 +1,5 @@
 module
 
-public import Cslib.Foundations.Control.Monad.IsMonadHom
-public import Cslib.Foundations.Control.Monad.IsMonadHom.List
-public import Cslib.Foundations.Control.Monad.Free
-public import Cslib.Foundations.Control.Monad.Free.Fold
 public import HydraNotifications.Notifications
 public import HydraNotifications.Notifications.Runtime
 public import HydraSemantics.TwoStageLedger
@@ -284,21 +280,26 @@ omit [BEq Id] in
 public theorem retained (steps : Relation.ReflTransGen Update initial later)
     (known : initial id = some ⟨binding, some receipt⟩) :
     later id = some ⟨binding, some receipt⟩ := by
-  induction steps with
-  | refl => exact known
-  | tail _ step ih =>
-    cases step with
-    | record row =>
-      by_cases same : row.id = id
-      · simp [TwoStageLedger.Keyed.State.record, same, ih]
-      · unfold TwoStageLedger.Keyed.State.record
-        split <;> simp [TwoStageLedger.Keyed.updateEntry, Ne.symm same, ih]
-    | acknowledge row r =>
-      by_cases same : row.id = id
-      · simp only [TwoStageLedger.Keyed.State.acknowledge, same, ih]; split <;> exact ih
-      · unfold TwoStageLedger.Keyed.State.acknowledge
-        repeat split <;> try exact ih
-        simp [TwoStageLedger.Keyed.updateEntry, Ne.symm same, ih]
+  have hsteps : Relation.ReflTransGen TwoStageLedger.Keyed.Step initial later :=
+    Relation.ReflTransGen.mono (fun s _ (step : Update _ _) => by
+      cases step with
+      | record row => exact .record s row.id row.binding
+      | acknowledge row r => exact .acknowledge s row.id row.binding r) initial later steps
+  have hinit : TwoStageLedger.Keyed.receiptsHom.records initial id = some ⟨binding, receipt⟩ := by
+    dsimp only [TwoStageLedger.Keyed.receiptsHom, TwoStageLedger.Keyed.State.receipts]
+    rw [known]
+  have hrec := TwoStageLedger.Keyed.receiptsHom.record_survives_steps hsteps hinit
+  dsimp only [TwoStageLedger.Keyed.receiptsHom, TwoStageLedger.Keyed.State.receipts] at hrec
+  cases h : later id with
+  | none => rw [h] at hrec; cases hrec
+  | some entry =>
+    obtain ⟨b, r⟩ := entry
+    cases r with
+    | none => rw [h] at hrec; cases hrec
+    | some rc =>
+      rw [h] at hrec
+      obtain ⟨rfl, rfl⟩ := by simpa using hrec
+      rfl
 
 /-- A committed receipt survives every modeled update even if the writer's
 reply was lost. A replacement with a complete current inventory omits its

@@ -4,7 +4,6 @@ public import HydraEvaluationApi.Prelaunch.Model
 public import HydraAuthority.AuthorityPromotion
 public import HydraEvaluationApi.Journal
 import all HydraAuthority.AuthorityPromotion
-import HydraSemantics.FencedCell
 import all HydraEvaluationApi.Prelaunch.Model
 
 namespace Hydra.Evaluation.Prelaunch
@@ -85,7 +84,6 @@ public theorem never_both (attempt : Id) (source delayed : Source) (outcome : Ou
     (begin_survives attempt delayed beginIn created)
 
 open AuthorityPromotion
-open Hydra.Semantics.FencedCell (Cell)
 
 /-- Every authoritative snapshot after any sequence of appends, protections
 and promotions retains the stopped binding. Exact retry recovers it. A
