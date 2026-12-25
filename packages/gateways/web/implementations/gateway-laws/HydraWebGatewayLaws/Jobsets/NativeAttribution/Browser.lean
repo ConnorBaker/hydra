@@ -14,9 +14,8 @@ import all HydraWeb.Jobsets.Durable
 import all HydraWeb.Jobsets.IetsDurableEvaluator
 import all HydraWeb.Jobsets.DurableEvaluator
 
-/-! Trigger/historical attribution across replacement gateways, direct
-evaluator Start after a registered HTTP trigger, and the ordinary browser POST
-continuation. -/
+/-! Trigger/historical attribution across replacement gateways and the ordinary
+browser POST continuation. -/
 
 namespace Hydra.Web.Jobsets.NativeAttribution
 

@@ -29,7 +29,7 @@ private def projectionOrder : IO Unit := do
     completion := fun _ => pure (.terminal .cancelled)
     byInvocation := BuildNotifications.decodeRegistration fun _ =>
       pure (some ((toJson scope).compress.toUTF8, ⟨ByteArray.empty, ⟨#[255]⟩, ⟨2, 4⟩⟩)) }
-  for status in [Hydra.Completion.Observation.pending, .unknown] do
+  for status in [Hydra.Completion.ObservationOf.pending, .unknown] do
     let waiting := {source with
       completion := fun _ => pure status
       byInvocation := fun _ => throw (IO.userError "read registration before terminal completion")}

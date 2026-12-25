@@ -81,13 +81,6 @@ public inductive Observation (Reference : Type*) where
   | .pending => .pending
   | .terminal decision => .terminal decision
 
-/-- Convert an `Evidenced.Observation` into a generic completion observation. -/
-@[expose] public def Observation.toCompletion :
-    Observation Reference → Completion.ObservationOf (Decision Reference)
-  | .unknown => .unknown
-  | .pending => .pending
-  | .terminal decision => .terminal decision
-
 /-- Recoverable grant authority parameterized directly by evidenced decisions. -/
 public structure State (OperationId Claimant Descriptor Reference : Type*) where
   /-- The underlying recoverable grant and evidenced-decision authority. -/

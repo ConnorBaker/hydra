@@ -167,15 +167,6 @@ public theorem receive_returns {origin : Nix.Client}
   simpa [request, answer, Confirmed.toRoots, Confirmed.ofRoots] using receiveRoots_returns hrun
 
 /-- Observation also returns exactly the independently selected reference. -/
-private theorem observeRoots_returns {reference : String}
-    (h : observeRoots claimRoots registry reference s = .ok resultRoots t) :
-    Corresponds (requestRoots claimRoots registry (some reference.toUTF8)) (answerRoots resultRoots) ∧
-      resultRoots.retained.handle.reference = reference.toUTF8 := by
-  unfold observeRoots at h
-  have ok := checkedRoots_ok h
-  exact ⟨corresponds ok, ok.2 _ rfl⟩
-
-/-- Observation also returns exactly the independently selected reference. -/
 private theorem observe_returns {reference : String}
     (h : observe claim registry reference s = .ok result t) :
     Corresponds (request claim registry (some reference.toUTF8)) (answer result) ∧

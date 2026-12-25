@@ -278,9 +278,6 @@ private theorem accepted
     (positive : (s.resolve k who a (.succeeded bytes)).1 = .committed ∨
       (s.resolve k who a (.succeeded bytes)).1 = .alreadyCommitted) :
     (s.resolve k who a (.succeeded bytes)).2.authority.authority k = .terminal a .succeeded := by
-  have hread := positive_read positive
-  have hstatus := (s.resolve k who a (.succeeded bytes)).2.read_status k
-  rw [hread] at hstatus
   cases e : s.raw.authority k with
   | unknown =>
     simp [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, e] at positive

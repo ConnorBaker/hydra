@@ -19,7 +19,7 @@ def main : IO Unit := do
       ⟨request, .writer, applied⟩⟩ | throw (IO.userError "invalid promotion")
   let k : Key := ⟨19, 1⟩
   let next : Key := ⟨19, 2⟩
-  let won := Observation.terminal .succeeded
+  let won := ObservationOf.terminal .succeeded
   -- The resolver loses its answer. One answer arrives before closing,
   -- another reaches the caller only after the replacement's first read.
   let earlier : List Transaction := [
@@ -63,7 +63,7 @@ def main : IO Unit := do
       !resume [readAt wrong k 16 17 won]) "accepted a substituted serving writer"
   expect (!check { x with earlier := earlier.map fun tx => { tx with writer := fresh } } &&
     !check { x with closed.writer := fresh }) "wrong original writer"
-  for stale in [Observation.unknown, .pending, .terminal .failed] do
+  for stale in [ObservationOf.unknown, .pending, .terminal .failed] do
     let changed := readAt fresh k 7 8 stale
     expect (!check { x with later := changed :: later.tail } &&
       !check { x with later := { seen with invocation := changed.invocation } :: later.tail } &&

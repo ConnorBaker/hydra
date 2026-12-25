@@ -57,7 +57,7 @@ private def candidateCannotServe (app : Connection) : IO Unit :=
 namespace Probe
 
 open Hydra.Persistence Hydra.Persistence.Failover
-deriving instance Lean.ToJson, Lean.FromJson for Key, Outcome, ResolveResult, Observation, Call, Reply
+deriving instance Lean.ToJson, Lean.FromJson for Key, Outcome, ResolveResult, ObservationOf, Call, Reply
 
 -- The harness admits one basic completion operation at a time. Its SQL
 -- probes bracket the transaction under exclusive control of this table.

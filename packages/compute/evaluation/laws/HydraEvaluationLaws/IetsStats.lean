@@ -5,7 +5,6 @@ import all HydraEvaluation.IetsJournal.Reader
 import all HydraNixApi.Iets.Report
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
-import Std.Data.TreeMap.Raw.Lemmas
 import HydraFoundation.Config
 import HydraFoundationProof.Config
 

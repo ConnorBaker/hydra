@@ -49,7 +49,7 @@ def main (args : List String) : IO Unit := do
     let .committed ← store.resolve first.key newer.request.claimant 1 .succeeded
       | throw (IO.userError "missing decision")
   else unless phase == "recover" do throw (IO.userError "unexpected phase")
-  let done := Authorized.Entry.terminal 1 .succeeded
+  let done := Authorized.EntryOf.terminal 1 .succeeded
   check newer ⟨done, some latest, currentReceipt, some true⟩
   check first ⟨done, some latest, oldReceipt, some true⟩
   check rejected ⟨done, some latest, some (.recorded .rejected), none⟩

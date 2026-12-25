@@ -688,7 +688,6 @@ public theorem Spec.failure_OptionT_WP {m : Type → Type} {Pred EPosts : Type} 
   Spec.throw_OptionT.{0, 0, 0} PUnit.unit post eposts
 
 /-- Generic WP spec for `guard` in `OptionT m` over any `WPMonad`. -/
-@[spec]
 public theorem Spec.guard_OptionT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
     [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
     {p : Prop} [Decidable p]

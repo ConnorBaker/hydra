@@ -486,8 +486,8 @@ private def comparePeers (sqlite postgres : Store) : IO Unit := do
   let observe := fun (store : Store) (n : UInt64) (test : Rival) => do
     let actual ← retryAfterRestart store (generation n) .succeeded .failed
     let expected := match test.winner with
-      | .succeeded => (Observation.terminal .succeeded, ResolveResult.alreadyCommitted,
-          ResolveResult.conflict, Observation.terminal .succeeded)
+      | .succeeded => (ObservationOf.terminal .succeeded, ResolveResult.alreadyCommitted,
+          ResolveResult.conflict, ObservationOf.terminal .succeeded)
       | .failed => (.terminal .failed, .conflict, .alreadyCommitted, .terminal .failed)
       | .cancelled => (.terminal .cancelled, .conflict, .conflict, .terminal .cancelled)
     let decision := PeerRestart.retained .succeeded test.applied (some test.proposal)
@@ -520,7 +520,7 @@ private def compareBasic (sqlite postgres : Store) : IO Unit := do
     let first ← retryAfterRestart sqlite k .succeeded .failed
     let second ← retryAfterRestart postgres k .succeeded .failed
     unless first == second do throw (IO.userError "backend changed the restart observations")
-    let before := if n == 2 then Observation.pending else .terminal .succeeded
+    let before := if n == 2 then ObservationOf.pending else .terminal .succeeded
     let receipt := if n == 2 then ResolveResult.committed else .alreadyCommitted
     let decision := PeerRestart.retained .succeeded (n == 1) (if n == 3 then some .succeeded else none)
     unless first == (before, receipt, .conflict, .terminal .succeeded) &&

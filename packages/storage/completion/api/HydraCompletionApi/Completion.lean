@@ -80,11 +80,6 @@ variable {Outcome : Type*}
 @[expose] public def read (history : HistoryOf Outcome) (key : Key) : ObservationOf Outcome :=
   history key
 
-/-- Functorial projection on the terminal outcomes recorded in a history. -/
-@[expose] public def map {Outcome' : Type*} (f : Outcome → Outcome')
-    (history : HistoryOf Outcome) : HistoryOf Outcome' :=
-  ObservationOf.map f ∘ history
-
 /-- Create a pending reservation for an unknown generation. Existing reservations remain. -/
 @[expose] public def reserve (history : HistoryOf Outcome) (key : Key) : HistoryOf Outcome :=
   match history.read key with
