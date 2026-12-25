@@ -1,6 +1,7 @@
 module
 
 public import HydraAuthority.AuthorityPromotion
+public import Mathlib.Order.Defs.PartialOrder
 
 /-!
 # Authority promotion
@@ -33,13 +34,19 @@ public structure Position where
 @[expose] public def Position.Covers (position required : Position) : Prop :=
   position.lineage = required.lineage ∧ required.offset ≤ position.offset
 
+/-- Fibered preorder on positions: comparable only within a shared lineage. -/
+public instance : Preorder Position where
+  le required position := position.Covers required
+  le_refl _ := ⟨rfl, Nat.le_refl _⟩
+  le_trans _ _ _ h1 h2 := ⟨h2.1.trans h1.1, Nat.le_trans h1.2 h2.2⟩
+
 public instance (position required : Position) : Decidable (position.Covers required) :=
   inferInstanceAs (Decidable (position.lineage = required.lineage ∧ required.offset ≤ position.offset))
 
 /-- Coverage is transitive on the same history. -/
 public theorem Position.Covers.trans {a b c : Position} (ab : a.Covers b) (bc : b.Covers c) :
     a.Covers c :=
-  ⟨ab.1.trans bc.1, Nat.le_trans bc.2 ab.2⟩
+  @le_trans Position _ c b a bc ab
 
 /-- A writer incarnation named by one route. -/
 public structure Route where

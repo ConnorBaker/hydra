@@ -4,6 +4,7 @@ public import HydraCompletionApi.Reserved
 public import HydraCompletionPostgres.Store
 import all HydraCompletionPostgres.Store
 import HydraSqlApi.Identifier
+import HydraSqlPostgres.Codec
 import HydraCompletionSql.Codec
 
 /-! One durable unit-slot pool on the configured PostgreSQL writer. Its
@@ -155,6 +156,29 @@ public def held (schemaName : String) (execute : Transaction) :
     FROM {schemaName}.recoverable_grants AS g {heldGrantJoin schemaName}"
   Sql.parseHeldSlots "invalid held slot from PostgreSQL completion store" (← execute command true)
 
+/-- Shared `ReservedStore` assembly for all PostgreSQL completion pools
+(`Reserved`, `Evidence`, `ResourceReserved.ordinary`, and `ResourceReserved.Pool.store`). -/
+@[expose] public def mkStore {Decision Read : Type}
+    (scope : Postgres.RecoverableNamespace) (execute : Transaction)
+    (grant : Key → UInt64 → GrantRecovery.Request UInt64 String → IO ReservedGrant.Result)
+    (resolve : Key → UInt64 → Authorized.Assignment → Decision → IO Authorized.ResolveResult)
+    (read : Key → IO Read)
+    (release : Key → Authorized.Assignment → IO Bool)
+    (lineage : Option LedgerLineage := none) :
+    ReservedStoreM IO UInt64 UInt64 String Decision Read :=
+  let schemaName := scope.sqlName
+  { lineage
+    reserve := Postgres.reserveRecoverable scope execute
+    grant
+    lookupGrantReceipt := lookupGrantReceipt schemaName execute
+    dispatch := dispatch scope execute
+    discover := discover scope execute
+    authority := authority schemaName execute
+    resolve
+    read
+    release
+    held := held schemaName execute }
+
 private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transaction)
     (pool : String) (slots : UInt64) (extension := "") : IO ReservedStore := do
   let schemaName := scope.sqlName
@@ -172,18 +196,11 @@ private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transactio
   unless (← execute
       (Postgres.recoverableSchema scope ++ schema schemaName ++ extension ++ configure) false) == s!"{name}:{slots}" do
     throw (IO.userError "PostgreSQL completion ledger already owns a different slot pool")
-  return {
-    reserve := Postgres.reserveRecoverable scope execute
-    grant := grant schemaName execute
-    lookupGrantReceipt := lookupGrantReceipt schemaName execute
-    dispatch := dispatch scope execute
-    discover := discover scope execute
-    authority := authority schemaName execute
-    resolve := Postgres.resolveRecoverable scope execute
-    read := Postgres.readUsing (execute · true) s!"{schemaName}.recoverable_requests"
-    release := release schemaName execute
-    held := held schemaName execute
-  }
+  return mkStore scope execute
+    (grant schemaName execute)
+    (Postgres.resolveRecoverable scope execute)
+    (Postgres.readUsing (execute · true) s!"{schemaName}.recoverable_requests")
+    (release schemaName execute)
 
 /-- Configure one named pool with an immutable slot quota and reopen it with
 the same name and quota through the supplied PostgreSQL transaction port. -/

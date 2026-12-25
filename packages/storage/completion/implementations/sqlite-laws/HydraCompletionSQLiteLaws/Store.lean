@@ -65,7 +65,7 @@ public theorem basic_queries {exe db : System.FilePath} {store : Store}
       ∀ k d, store.resolve k d =
         (queryLines exe path (basicResolution k d) >>= Sql.parseResolveResult) := by
   apply Triple.of_ok opened; unfold openStore; vcgen; subst_vars
-  exact ⟨_, ‹_›, fun _ => rfl, fun _ _ => rfl⟩
+  exact ⟨_, ‹_›, Sql.basic_store_queries _ _ _ _ (fun _ => rfl) (fun _ _ => rfl)⟩
 
 end
 

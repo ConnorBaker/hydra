@@ -2,6 +2,7 @@ module
 
 public import HydraCompletionApi.ResourceReservation
 public import HydraCompletionApi.BlockingReason
+import HydraFoundation.Config
 import HydraFoundation.Distinct
 public import Lean.Data.Json
 
@@ -25,10 +26,14 @@ def Binding.encode (binding : Binding) : Except String String := do
   return (toJson { binding with demand := ordered }).compress
 
 /-- Recover work and demand from an exact recorded proposal descriptor. -/
-def Binding.decode (encoded : String) : Except String Binding := do
-  let binding : Binding ← Json.parse encoded >>= fromJson?
-  unless (← binding.encode) == encoded do throw "noncanonical resource reservation binding"
-  return binding
+def Binding.decode (encoded : String) : Except String Binding :=
+  Hydra.Config.decodeCanonical
+    (fun raw => do
+      let binding : Binding ← Json.parse raw >>= fromJson?
+      let _ ← binding.encode
+      return binding)
+    (fun binding => binding.encode.toOption.getD "")
+    encoded "noncanonical resource reservation binding"
 
 end
 

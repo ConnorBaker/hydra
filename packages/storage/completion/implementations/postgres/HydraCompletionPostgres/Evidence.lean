@@ -8,6 +8,8 @@ import all HydraCompletionPostgres.Store
 import all HydraCompletionPostgres.Launch
 import all HydraCompletionPostgres.Reserved
 import HydraCompletionSql.Codec
+import HydraFoundation.Hex
+import HydraSqlPostgres.Codec
 import Lean.Data.Json
 
 /-! A separate PostgreSQL reservation pool for evidence-bearing decisions.
@@ -41,7 +43,7 @@ private def resolve (table : String) (execute : Transaction) (key : Key) (claima
   let reference ← match decision with
     | .succeeded bytes => do
       if bytes.size > 16384 then throw (IO.userError "PostgreSQL success reference exceeds 16384 bytes")
-      pure s!"decode('{Sql.encodeBlob bytes}', 'hex')"
+      pure (Hydra.Sql.Postgres.sqlBytes bytes)
     | .failed | .cancelled => pure "NULL"
   Sql.parseAuthorizedResolveResult (← execute s!"
     SELECT {table}.resolve_recoverable_request({key.request}, {key.generation}, {claimant},
@@ -61,19 +63,12 @@ The caller authenticates the claimant, validates success evidence and
 supplies independent physical settlement evidence before releasing a slot. -/
 public def Pool.store (pool : Pool) : ReservedEvidenceStore UInt64 UInt64 String ByteArray :=
   let execute := pool.adapter.execute
-  {
-    lineage := some pool.adapter.lineage
-    reserve := reserveRecoverable scope execute
-    grant := ReservedPostgres.grant table execute
-    lookupGrantReceipt := ReservedPostgres.lookupGrantReceipt table execute
-    dispatch := ReservedPostgres.dispatch scope execute
-    discover := ReservedPostgres.discover scope execute
-    authority := ReservedPostgres.authority table execute
-    resolve := resolve table execute
-    read := read table execute
-    release := ReservedPostgres.release table execute
-    held := ReservedPostgres.held table execute
-  }
+  ReservedPostgres.mkStore scope execute
+    (ReservedPostgres.grant table execute)
+    (resolve table execute)
+    (read table execute)
+    (ReservedPostgres.release table execute)
+    (lineage := some pool.adapter.lineage)
 
 private inductive Settlement where
   | standalone
@@ -264,7 +259,7 @@ public def detached (authority : LaunchAuthority) (name : String) (slots : UInt6
 open Hydra.Completion.Postgres.Publication (Target Link)
 
 private def policyBytes (destination : String) : String :=
-  s!"decode('{Sql.encodeBlob destination.toUTF8}', 'hex')"
+  Hydra.Sql.Postgres.sqlUtf8Bytes destination
 
 private def checkPolicy (destination : String) : String := s!"DO $policy$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM {table}.publication_policy
@@ -296,7 +291,7 @@ private def Pool.terminal (pool : Pool) (target : Target) : IO String := do
   return s!"SELECT r.request_id, r.generation, r.success_reference
     FROM {table}.recoverable_requests AS r {winningGrantJoin scope}
     WHERE (r.request_id, r.generation) = ({target.key.request}, {target.key.generation})
-      AND r.state = 'succeeded' AND r.success_reference = decode('{Sql.encodeBlob target.result}', 'hex')
+      AND r.state = 'succeeded' AND r.success_reference = {Hydra.Sql.Postgres.sqlBytes target.result}
       AND g.operation = {d.operation} AND g.claimant = {d.claimant}
       AND g.assignment::text = '{d.assignment}' AND g.descriptor = decode('{descriptor}', 'hex')"
 
@@ -320,7 +315,7 @@ transaction. Only the exact retained link may replay a committed entry. -/
 public def PublicationAuthority.commitPublication (authority : PublicationAuthority) (link : Link) :
     IO Bool := do
   let success ← authority.pool.terminal link.target
-  let linkBytes := s!"decode('{Sql.encodeBlob link.reference}', 'hex')"
+  let linkBytes := Hydra.Sql.Postgres.sqlBytes link.reference
   let answer ← authority.pool.adapter.execute s!"{checkPolicy link.target.destination}
     INSERT INTO {table}.publications
     SELECT request_id, generation, success_reference, {linkBytes} FROM ({success}) AS r
@@ -340,15 +335,18 @@ public structure Activation where
   binding : ByteArray
 
 private def Activation.values (a : Activation) (pool : ManagedPool) : IO String := do
-  unless pool.pool.adapter.lineage.identity == a.history && a.token.length == 64 &&
-      (Sql.decodeBlob a.token).map Sql.encodeBlob == some a.token && !a.binding.isEmpty do
+  unless pool.pool.adapter.lineage.identity == a.history &&
+      Hydra.Hex.isLowerHex 64 a.token && !a.binding.isEmpty do
     throw (IO.userError "invalid managed destination activation")
-  return s!"decode('{a.history}', 'hex'), decode('{a.token}', 'hex'), decode('{Sql.encodeBlob a.binding}', 'hex')"
+  return s!"decode('{a.history}', 'hex'), decode('{a.token}', 'hex'), {Hydra.Sql.Postgres.sqlBytes a.binding}"
 
 /-- Install once on a dedicated, unused managed destination. Reading or
 reopening a destination never creates this activation. -/
 public def Activation.install (a : Activation) (pool : ManagedPool) : IO Unit := do
   let values ← a.values pool
+  let immutInputs := Hydra.Sql.Postgres.immutableTableTriggerSql
+    table "immutable_input" "keep_inputs" "worker_inputs" "immutable worker activation or input"
+    (idempotent := false)
   let answer ← pool.pool.adapter.execute s!"LOCK TABLE {table}.recoverable_requests IN SHARE MODE;
     DO $fresh$ BEGIN
       IF EXISTS (SELECT FROM {table}.recoverable_requests) OR EXISTS (SELECT FROM {table}.publication_policy WHERE binding IS NOT NULL) THEN
@@ -360,9 +358,7 @@ public def Activation.install (a : Activation) (pool : ManagedPool) : IO Unit :=
       FROM {table}.slot_pool, (VALUES ({values})) AS auth(history, token, policy) WHERE singleton AND uuid_send(lineage) = auth.history;
     CREATE TABLE {table}.worker_inputs (request_id numeric(20,0), generation numeric(20,0),
       input bytea NOT NULL, PRIMARY KEY (request_id,generation));
-    CREATE FUNCTION {table}.immutable_input() RETURNS trigger LANGUAGE plpgsql AS $keep$
-    BEGIN RAISE EXCEPTION 'immutable worker activation or input'; END $keep$;
-    CREATE TRIGGER keep_inputs BEFORE UPDATE OR DELETE OR TRUNCATE ON {table}.worker_inputs FOR EACH STATEMENT EXECUTE FUNCTION {table}.immutable_input();
+    {immutInputs}
     CREATE TRIGGER keep_scope BEFORE UPDATE OR DELETE OR TRUNCATE ON {table}.worker_scope FOR EACH STATEMENT EXECUTE FUNCTION {table}.immutable_input();
     SELECT 'installed' FROM {table}.worker_scope WHERE singleton" false
   unless answer == "installed" do throw (IO.userError "unconfirmed worker activation")
@@ -413,7 +409,7 @@ private def Activation.guards (a : Activation) (pool : ManagedPool) (call : Call
   let row := s!"request_id = {call.key.request} AND generation = {call.key.generation}"
   let input := (Lean.toJson (call.key.request, call.key.generation, call.operation, call.request.claimant,
     call.request.expected, call.request.descriptor, Sql.encodeBlob input)).compress.toUTF8
-  return (check, row, s!"decode('{Sql.encodeBlob input}', 'hex')")
+  return (check, row, Hydra.Sql.Postgres.sqlBytes input)
 
 /-- Guard every operation by the exact original input and worker activation.
 Use only for this key under the exclusive issuer's comparison protocol. -/

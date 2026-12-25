@@ -36,6 +36,17 @@ public theorem resolve_token {action : IO ResolveResult} {query : IO String}
   rw [installed, EIO.bind_of_ok _ returned]; apply Triple.ok_of
   unfold parseResolveResult resolutionToken; cases receipt <;> vcgen <;> grind
 
+/-- Shared basic-store WP specification: both `read` and `resolve` forward
+directly through the SQL observation and resolution decoders. -/
+public theorem basic_store_queries
+    (readRun : Key → IO String) (resolveRun : Key → Outcome → IO String)
+    (readFn : Key → IO Observation) (resolveFn : Key → Outcome → IO ResolveResult)
+    (hread : ∀ k, readFn k = (readRun k >>= parseObservation))
+    (hresolve : ∀ k d, resolveFn k d = (resolveRun k d >>= parseResolveResult)) :
+    (∀ k, readFn k = (readRun k >>= parseObservation)) ∧
+      (∀ k d, resolveFn k d = (resolveRun k d >>= parseResolveResult)) :=
+  ⟨hread, hresolve⟩
+
 end
 
 end Hydra.Completion.Sql

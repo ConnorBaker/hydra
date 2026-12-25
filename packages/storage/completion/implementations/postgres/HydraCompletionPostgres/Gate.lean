@@ -3,7 +3,9 @@ module
 public import HydraCompletionPromotion.Coordinator
 import HydraCompletionSql.RouteObservation
 import HydraSqlApi.Batch
+import HydraSqlPostgres.Codec
 import HydraSqlPostgres.Service
+import HydraSqlPostgres.Transaction
 
 /-!
 # PostgreSQL authority gate
@@ -30,8 +32,7 @@ public structure Connection where
 private def parseServiceTarget? (database : String) : IO (Option (System.FilePath × String)) := do
   unless database.startsWith "service=" do return none
   let serviceName := (database.drop "service=".length).toString
-  unless !serviceName.isEmpty &&
-      serviceName.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') do
+  unless Hydra.Sql.Postgres.isValidServiceName serviceName do
     return none
   let some sf ← IO.getEnv "PGSERVICEFILE" | return none
   let sfPath : System.FilePath := sf
@@ -81,21 +82,15 @@ public def Connection.batch (connection : Connection) (commands : Array String) 
         let runTx := Hydra.Sql.Postgres.pooledTransaction serviceFile serviceName false
         let sql := String.intercalate ";\n" (prelude :: commands.toList)
         return ← runTx sql false
-  let args := #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only",
-    "--set=ON_ERROR_STOP=1", "--dbname", connection.database, "--command",
-    "SET client_min_messages = warning; SET statement_timeout = '20s'; SET lock_timeout = '10s'"]
-  let args := commands.foldl (fun args command => args.push "--command" |>.push command) args
-  let output ← IO.Process.output {
-    cmd := connection.psql.toString, args, env := #[("PGCONNECT_TIMEOUT", some "5")] }
-  if output.exitCode != 0 || !output.stderr.trimAscii.isEmpty then
-    throw (IO.userError s!"PostgreSQL authority operation unobserved: {output.stderr}")
-  return output.stdout.trimAscii.toString
+  Hydra.Sql.Postgres.runPsqlCommands connection.psql connection.database commands
+    (statementTimeout := some "20s") (lockTimeout := some "10s")
+    (connectTimeoutSec := 5) (errorPrefix := "PostgreSQL authority operation unobserved")
 
 private def pgBytea (value : String) : String :=
-  s!"pg_catalog.decode('{Hydra.Sql.encodeBlob value.toUTF8}', 'hex')"
+  Hydra.Sql.Postgres.sqlUtf8Bytes value
 
 private def textLiteral (value : String) : String :=
-  s!"pg_catalog.convert_from({pgBytea value}, 'UTF8')"
+  Hydra.Sql.Postgres.sqlUtf8Text value
 
 private def routePredicate (route : Route) : String :=
   s!"writer = {textLiteral route.writer} AND epoch = {route.epoch}"

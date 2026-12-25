@@ -31,15 +31,13 @@ public inductive Decision (Reference : Type*) where
   | failed
   /-- Record terminal cancellation. -/
   | cancelled
-  deriving Repr
+  deriving DecidableEq, Repr
 
-public instance {Reference : Type*} [DecidableEq Reference] : DecidableEq (Decision Reference)
-  | .succeeded a, .succeeded b =>
-    if h : a = b then isTrue (h ▸ rfl) else isFalse (by intro h'; cases h'; exact h rfl)
-  | .failed, .failed | .cancelled, .cancelled => isTrue rfl
-  | .succeeded _, .failed | .succeeded _, .cancelled
-  | .failed, .succeeded _ | .failed, .cancelled
-  | .cancelled, .succeeded _ | .cancelled, .failed => isFalse (by intro h; cases h)
+/-- Functorial action on the accepted evidence reference of a decision. -/
+@[expose] public def Decision.map {α β : Type*} (f : α → β) : Decision α → Decision β
+  | .succeeded evidence => .succeeded (f evidence)
+  | .failed => .failed
+  | .cancelled => .cancelled
 
 /-- The status visible to a caller that forgets the accepted evidence. -/
 @[expose] public def Decision.status : Decision Reference → Outcome
@@ -61,15 +59,13 @@ public inductive Observation (Reference : Type*) where
   | pending
   /-- The generation has this terminal decision. -/
   | terminal (decision : Decision Reference)
-  deriving Repr
+  deriving DecidableEq, Repr
 
-public instance {Reference : Type*} [DecidableEq Reference] : DecidableEq (Observation Reference)
-  | .unknown, .unknown | .pending, .pending => isTrue rfl
-  | .terminal a, .terminal b =>
-    if h : a = b then isTrue (h ▸ rfl) else isFalse (by intro h'; cases h'; exact h rfl)
-  | .unknown, .pending | .unknown, .terminal _
-  | .pending, .unknown | .pending, .terminal _
-  | .terminal _, .unknown | .terminal _, .pending => isFalse (by intro h; cases h)
+/-- Functorial action on the accepted evidence reference of an observation. -/
+@[expose] public def Observation.map {α β : Type*} (f : α → β) : Observation α → Observation β
+  | .unknown => .unknown
+  | .pending => .pending
+  | .terminal decision => .terminal (decision.map f)
 
 /-- Forget the evidence in a read while preserving its completion status. -/
 @[expose] public def Observation.status : Observation Reference → Completion.Observation
@@ -102,6 +98,21 @@ variable {OperationId Claimant Descriptor Reference : Type*}
   | .terminal .succeeded => .terminal (.succeeded (state.evidence key recorded))
   | .terminal .failed => .terminal .failed
   | .terminal .cancelled => .terminal .cancelled
+
+/-- Functorial projection of all recorded success references. -/
+@[expose] public def map {Reference' : Type*} (f : Reference → Reference')
+    (state : State OperationId Claimant Descriptor Reference) :
+    State OperationId Claimant Descriptor Reference' where
+  authority := state.authority
+  evidence := fun key succeeded => f (state.evidence key succeeded)
+
+/-- Mapping references commutes with reading evidenced observations. -/
+public theorem read_map {Reference' : Type*} (f : Reference → Reference')
+    (state : State OperationId Claimant Descriptor Reference) (key : Key) :
+    (state.map f).read key = (state.read key).map f := by
+  unfold read
+  dsimp only [map]
+  split <;> rfl
 
 /-- Evidenced reads project to reads of the underlying status history. -/
 public theorem read_status (state : State OperationId Claimant Descriptor Reference) (key : Key) :
