@@ -781,6 +781,37 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
             'closedIdleGate', false)::text, true);
         RETURN;
       END IF;
+      -- Step A2: Legacy replay guard for prejoin_recoveries rows created before
+      -- prejoin_incidents existed. Refuse conflicting modes, or migrate an exact
+      -- match into prejoin_incidents and return immediately without closing any
+      -- live gate or touching later slot_grants.
+      IF EXISTS (SELECT 1 FROM {table}.prejoin_recoveries
+          WHERE claimant = {claimant} AND evidence = ev_bytes AND mode <> mode_txt) THEN
+        RAISE EXCEPTION 'conflicting prejoin recovery evidence';
+      END IF;
+      IF EXISTS (SELECT 1 FROM {table}.prejoin_recoveries
+          WHERE claimant = {claimant} AND mode = mode_txt AND evidence = ev_bytes) THEN
+        SELECT COALESCE(jsonb_agg(jsonb_build_object(
+          'request', p.request_id::text,
+          'generation', p.generation::text,
+          'operation', p.operation::text,
+          'claimant', {claimant}::text,
+          'mode', mode_txt) ORDER BY p.request_id, p.generation, p.operation), '[]'::jsonb)
+        INTO reconciled_acc
+        FROM {table}.prejoin_recoveries p
+        WHERE p.claimant = {claimant} AND p.mode = mode_txt AND p.evidence = ev_bytes;
+        INSERT INTO {table}.prejoin_incidents
+          (claimant, mode, evidence, never_admitted, observed_worker, closed_idle_gate, retired_json)
+        VALUES ({claimant}, mode_txt, ev_bytes, {neverBool}, NULL, false, reconciled_acc)
+          ON CONFLICT (claimant, mode, evidence) DO NOTHING;
+        PERFORM set_config('hydra.prejoin_retired',
+          jsonb_build_object(
+            'retired', '[]'::jsonb,
+            'reconciled', reconciled_acc,
+            'replayed', true,
+            'closedIdleGate', false)::text, true);
+        RETURN;
+      END IF;
       -- Step B: New incident. Enforce mandatory never-admitted history checks.
       IF {neverBool} THEN
         IF w_instance IS NOT NULL THEN
