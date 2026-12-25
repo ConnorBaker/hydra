@@ -154,14 +154,6 @@ private theorem checkpoint_report
   refine ⟨parsed, src.trans (congrArg some (binding.symm.trans src')), report, line, obs, job, outcome, v, first, hd, he, inspected, mark, loaded, ?_⟩
   rw [← src', binding]; exact fun witness verified => suffix witness verified (Nat.succ_pos _)
 
-/-- A covered result from the decision callback used by openSQLite with
-ordinary checkpointing enabled. This starts at the callback, before any
-subsequent attempt to commit its decision. -/
-private def CoveredDecision (config : Config E) (store : Store) (manifest : Manifest) (obs : Observation)
-    (coverage : Sealing.Coverage) (s t : World) : Prop :=
-  config.input.inventoryRowLimit = none ∧ config.incrementalManifest = some manifest ∧
-  config.checkDecision (some (store, manifest)) obs s = .ok (.covered coverage) t
-
 /-- One iteration of the configured ordinary verifier. A connection must
 be obtained for the retained identity at this occurrence of the entry. -/
 @[expose] public def CheckpointCall (config : Config E) (store : Store) (manifest : Manifest)
@@ -192,65 +184,6 @@ public inductive FrontierCalls (config : Config E) (store : Store) (manifest : M
   | cons {entry entries child children s u t} (call : CheckpointCall config store manifest obs entry child s u)
       (tail : FrontierCalls config store manifest obs entries children u t) :
       FrontierCalls config store manifest obs (entry :: entries) (child :: children) s t
-
-/-- The covered ordinary callback verifies the entire supplied frontier
-in order, before asking the configured certificate policy. -/
-private theorem covered_frontier {store : Store} {manifest : Manifest} {obs : Observation} {coverage : Sealing.Coverage}
-    (decision : CoveredDecision c store manifest obs coverage s t) :
-    obs.frontier.parent = c.parent ∧ ∃ w, FrontierCalls c store manifest obs obs.frontier.entries.toList coverage.children.toList s w ∧
-      c.certify obs w = .ok (some coverage.evidence) t := by
-  obtain ⟨_, _, callback⟩ := decision
-  have hdec : ∃ children selected w, c.replayChecked obs (some (store, manifest)) s = .ok (.ok (children, selected)) w ∧
-      selected = true ∧ c.certify obs w = .ok (some coverage.evidence) t ∧ coverage.children = children := by
-    apply Triple.of_ok callback; unfold IetsRun.Config.checkDecision; vcgen <;> simp_all; cases ‹_ = coverage›; simp_all
-  obtain ⟨children, selected, w, run, hsel, certify, hchildEq⟩ := hdec; subst selected; rw [hchildEq]
-  unfold IetsRun.Config.replayChecked IetsRun.Config.replayCheckedM at run; rw [Hydra.WP.ReaderT.run_read_bind] at run; dsimp only at run
-  split at run <;> try (obtain ⟨_, ⟨⟩⟩ := Hydra.WP.ReaderT.exceptT_throw_bind_error run)
-  rename_i parent; simp at parent; refine ⟨parent.1, w, ?_, certify⟩
-  clear callback hchildEq certify; rw [← Array.forIn_toList] at run
-  generalize obs.frontier.entries.toList = entries at run ⊢; generalize hp : (#[] : Array ChildReplay) = prefixChildren at run
-  suffices ∃ suffixChildren, children.toList = prefixChildren.toList ++ suffixChildren ∧ FrontierCalls c store manifest obs entries suffixChildren s w by
-    obtain ⟨suffixChildren, eq, calls⟩ := this; simp [← hp] at eq; exact eq.symm ▸ calls
-  clear hp; induction entries generalizing prefixChildren s with
-  | nil =>
-    simp only [List.forIn_nil, pure_bind, Std.HashMap.isEmpty_empty, ↓reduceIte, Hydra.WP.ReaderT.run_pure, Hydra.WP.ExceptT.run_pure] at run
-    obtain ⟨hp, rfl⟩ := Hydra.WP.EIO.pure_ok run; cases (Prod.mk.inj (Except.ok.inj hp)).1; exact ⟨[], by simp, .nil⟩
-  | cons entry entries ih =>
-    rw [Hydra.WP.ReaderT.run_bind] at run; obtain ⟨acc, z, loop, finish⟩ := Hydra.WP.ExceptT.bind_ok run
-    rw [List.forIn_cons, Hydra.WP.ReaderT.run_bind] at loop; obtain ⟨step, y, action, yielded⟩ := Hydra.WP.ExceptT.bind_ok loop
-    cases settled : entry.terminal with
-    | none => rw [settled] at action; obtain ⟨_, ⟨⟩⟩ := Hydra.WP.ReaderT.exceptT_throw_bind_error action
-    | some terminal =>
-      rw [settled] at action; cases terminal with
-      | claim | abandon => obtain ⟨_, ⟨⟩⟩ := Hydra.WP.ReaderT.exceptT_throw_bind_error action
-      | settle shard assignment a b next =>
-        dsimp only at action; split at action
-        · rename_i shardEq; have : shard = entry.obligation.id := beq_iff_eq.mp shardEq; subst shard
-          cases routeEq : c.route entry.obligation assignment with
-          | error => rw [routeEq] at action; obtain ⟨_, ⟨⟩⟩ := Hydra.WP.ReaderT.exceptT_throw_bind_error action
-          | ok route =>
-            rw [routeEq, Hydra.WP.ReaderT.run_bind] at action
-            obtain ⟨cs, u, connect0, rest⟩ := Hydra.WP.ExceptT.bind_ok action; have connect := Hydra.WP.ExceptT.lift_ok_iff.mp connect0
-            rcases cs with _ | calls
-            · obtain ⟨_, ⟨⟩⟩ := Hydra.WP.ReaderT.exceptT_throw_bind_error rest
-            · rw [Hydra.WP.ReaderT.run_bind] at rest
-              obtain ⟨ver, y', verify0, after⟩ := Hydra.WP.ExceptT.bind_ok rest; have verify := Hydra.WP.ExceptT.lift_ok_iff.mp verify0
-              cases ver with
-              | unavailable | paused => obtain ⟨_, ⟨⟩⟩ := Hydra.WP.ReaderT.exceptT_throw_bind_error after
-              | verified witness =>
-                dsimp only at after
-                cases check : obs.checkpointReplay witness with
-                | none => rw [check] at after; obtain ⟨_, ⟨⟩⟩ := Hydra.WP.ReaderT.exceptT_throw_bind_error after
-                | some child =>
-                  rw [check, Hydra.WP.ReaderT.run_pure, Hydra.WP.ExceptT.run_pure] at after
-                  obtain ⟨ha, rfl⟩ := Hydra.WP.EIO.pure_ok after; cases ha
-                  obtain ⟨chunk, parsed, worker, authority, attempt, originStore, origin⟩ := route_fields routeEq
-                  obtain ⟨suffixChildren, eq, tail⟩ := ih (prefixChildren.push child)
-                    (by rw [Hydra.WP.ReaderT.run_bind]; exact Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨acc, z, yielded, finish⟩)
-                  exact ⟨child :: suffixChildren, by simpa using eq,
-                    .cons ⟨assignment, a, b, next, route.chunk, route.identity, route.origin, calls, u, witness,
-                      settled, chunk, parsed, worker, ⟨route.worker.profile, by rw [origin, authority, attempt, originStore]⟩, connect, verify, check⟩ tail⟩
-        · obtain ⟨_, ⟨⟩⟩ := Hydra.WP.ReaderT.exceptT_throw_bind_error action
 
 /-- Repeated entries are counted once per occurrence. -/
 private theorem FrontierCalls.length {store : Store} {manifest : Manifest} {obs : Observation}

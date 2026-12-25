@@ -171,22 +171,6 @@ variable (batch : Batch Source (Name × Except Diagnostic Job) Outcome Name Sele
     (encode : InputObservation Id Input Provenance → Source)
     (before : Prefix Id Input Provenance Name Job Diagnostic Outcome)
 
-/-- Interruption, a source mismatch, or rejection anywhere on the page
-preserves the old checkpoint. Exact retry recovers the committed prefix. -/
-private theorem blocked_retry (run : Run upper start final batch.intents pass)
-    (stop : pass.exit ≠ .complete ∨ encode before.source ≠ batch.cursor.source ∨
-      ∃ cause, acceptReports before batch.page.reports.toList = .error cause) (limit : Nat) :
-    advance batch encode before run = none ∧
-    (advance batch encode before run).getD (batch.cursor, before) = (batch.cursor, before) ∧
-    Calls limit final final pass.committed := by
-  have blocked : advance batch encode before run = none := by
-    unfold advance; split <;> [skip; rfl]
-    rename_i good; rcases stop with failed | mismatch | ⟨_, conflict⟩
-    · exact absurd good.1 failed
-    · exact absurd good.2 mismatch
-    · simp [conflict, Except.toOption]
-  exact ⟨blocked, by rw [blocked]; rfl, run.retry limit⟩
-
 /-- Successful advancement requires every occurrence, including repeats.
 The accepted prefix and confirmed registrations project to the existing
 checkpoint and receipt-only consumer session. -/
@@ -207,18 +191,6 @@ public theorem projected (run : Run upper start final batch.intents pass)
       change batch.intents = pass.returned.map Prod.fst at all; simp [seen, Batch.selected, returned, all]
     have guard : Checkpoint batch encode before table (seen pass.confirmed) := ⟨good.2, accepted, equal.subset⟩
     exact ⟨rfl, good.1, returned, all.symm, guard, guard.project (working batch.selected equal.symm.subset run.confirmed)⟩
-
-/-- If every occurrence committed, even losing the very last reply or
-failing the batch callback admits a successful exact retry. This assumes
-the same page, choices and evidence, and successful callback returns on
-retry. It makes no delivery or callback idempotence promise. -/
-private theorem retry_complete_iff (run : Run upper start final batch.intents pass) (after : Table) (limit : Nat) :
-    (∃ replay : Run limit final final batch.intents ⟨pass.committed, .complete⟩,
-      advance batch encode before replay = some (batch.next, after)) ↔
-    pass.committed.map Prod.fst = batch.intents ∧ encode before.source = batch.cursor.source ∧
-      acceptReports before batch.page.reports.toList = .ok after := by
-  refine ⟨fun ⟨replay, step⟩ => let ⟨_, _, _, all, guard, _⟩ := projected batch encode before replay step; ⟨all, guard.sourceMatches, guard.reportsAccepted⟩,
-    fun ⟨all, source, accepted⟩ => ⟨⟨run.retry limit, run.order, all.symm⟩, by simp [advance, source, accepted, Except.toOption]⟩⟩
 
 section Ordered
 

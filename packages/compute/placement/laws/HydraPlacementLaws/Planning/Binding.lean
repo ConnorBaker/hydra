@@ -175,24 +175,4 @@ public theorem candidates_bound {watch : Option (Observer OperationId Claimant D
 
 end
 
-/-- A recovered batch uses each public request generation at most once.
-Its ordered IDs may omit and reorder requests from the capture. -/
-private theorem candidates_subperm {watch : Option (Observer OperationId Claimant Descriptor PlannerError)}
-    {refiner : Option (OfferedRefinement OperationId Claimant Descriptor)}
-    {calls : Array (Call OperationId Claimant Descriptor)}
-    (ok : (candidates offers planner watch refiner s).val = .ok calls) :
-    let ids := calls.toList.map fun call => requestId call.key
-    ids.Nodup ∧ ids.Subperm (offers.snapshot.requests.toList.map Snapshot.Request.id) := by
-  obtain ⟨_, plan, _, _, _, checked, bound, _⟩ := candidates_bound ok
-  obtain ⟨_, unique, offered⟩ := offers.snapshot.validate_selections plan checked
-  have keys := congrArg Array.toList bound.keys
-  rw [Array.toList_map, Array.toList_map] at keys
-  dsimp only
-  rw [keys]
-  refine ⟨unique, List.subperm_of_subset unique ?_⟩
-  intro id present
-  obtain ⟨choice, selected, rfl⟩ := List.mem_map.mp present
-  obtain ⟨request, listed, same, _⟩ := offered choice selected
-  exact List.mem_map.mpr ⟨request, listed, same⟩
-
 end Hydra.Controller.Planning

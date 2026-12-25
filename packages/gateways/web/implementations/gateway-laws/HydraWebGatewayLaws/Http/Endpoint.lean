@@ -47,18 +47,6 @@ private theorem dispatch_observed_iff {answer : Reply c} :
         checkReply (detailCapabilities service) c raw = .observed answer := by
   rw [dispatch_outcome]; cases operation service c s <;> simp [and_comm]
 
-/-- A present detail is precisely the one read with the requested names,
-paired with the serving gateway’s log and restart capabilities. -/
-private theorem detail_iff {p n : String}
-    (detail : {d : Hydra.Jobset.Detail // d.project = p ∧ d.name = n} × DetailCapabilities) :
-    dispatch service (.read p n) s = .ok (.observed (some detail)) t ↔
-      service.read p n s = .ok (some detail.1.val) t ∧ detail.2 = detailCapabilities service := by
-  obtain ⟨detail, capabilities⟩ := detail
-  rw [dispatch_observed_iff]; simp only [operation, invoke, checkReply, checkedRead]
-  refine ⟨?_, fun ⟨read, eq⟩ => ⟨some detail.val, read, by simp [detail.property, eq]⟩⟩
-  rintro ⟨_ | d, read, checked⟩; · cases checked
-  by_cases h : d.project = p ∧ d.name = n <;> simp [h, Subtype.ext_iff] at checked; grind
-
 /-- A history response is the supplied service's exact list at the requested
 jobset, or its explicit absence. The gateway does not sort or filter handles. -/
 public theorem history_iff {p n : String} (answer : Reply (.history p n)) :
@@ -139,33 +127,6 @@ private theorem replay_lookup {list read run} {r : Matched (p,n) k f}
   exact ⟨accepted, registration_iff.mpr ⟨valid, validEpoch,
     (registered_iff (service := first) (wake := wake) (project := p) (name := n)
       (force := f) valid).mpr ⟨r, t, accepted, by rw [decoded.attempt], rfl, rfl⟩⟩⟩
-
-/-- A successful handler can have an unheard response. If another configured
-handler reads the same raw run at this scope and token, it wakes recovery
-with the identical receipt and returns the same invocation as a replay.
-The second call can have different configuration and its own IO boundary.
-This theorem does not supply registry persistence, delivery or scheduling. -/
-private theorem retry_registration {list read} (uses : first.Uses old)
-    (returned : dispatch (first.gateway list read wake) (.trigger p n f (some k)) s =
-      .ok (.observed (.registered runId b epoch)) t) :
-    ∃ (r : Matched (p,n) k f) (run : Hydra.Controller.JobsetRunRegistry.Run ByteArray ByteArray)
-        (u : Token),
-      Recorded first old (p,n) k f b run s u ∧ Decodes (p,n) k run r.val ∧
-      (wake r.val u).state = t ∧ run.attempt.invocation.toNat = runId ∧
-      r.val.binding.producer.historyEpoch = epoch ∧
-      ∀ {retry current} (list' read' wake') (s' u' : Token), Uses retry current →
-        current.lookup (scopeBytes (p,n)) k.toUTF8 s' = .ok (some run) u' →
-        retry.register (p,n) k f s' = .ok (.accepted r.val true) u' ∧
-        dispatch (retry.gateway list' read' wake') (.trigger p n f (some k)) s' =
-          .ok (.observed (.registered runId true epoch)) (wake' r.val u').state := by
-  obtain ⟨valid, validEpoch, ok⟩ := registration_iff.mp returned
-  obtain ⟨r, u, accepted, id, epochEq, done⟩ :=
-    (registered_iff (service := first) (wake := wake) (project := p) (name := n) (force := f) valid).mp ok
-  obtain ⟨run, record, dec⟩ := register_recorded uses accepted
-  exact ⟨r, run, u, record, dec, done, dec.attempt ▸ id, epochEq,
-    fun {_ _} _ _ _ _ _ configured lookup => by
-      rw [← id, dec.attempt, ← epochEq]
-      exact replay_lookup (r := r) configured valid (epochEq.symm ▸ validEpoch) lookup record.1 dec⟩
 
 end Hydra.Web.Http.Observation
 
@@ -255,16 +216,6 @@ public def Protects (before : AuthorityPromotion.State Row) (first : DurableServ
     (p n token : String) (force replayed : Bool) (s : Token) : Prop :=
   ∀ run u, Recorded first old (p,n) token force replayed run s u →
     (token.toUTF8, run) ∈ before.protectedLog
-
-open Protocol.JobsetGateway in
-private theorem absent_read {gateway : Jobset.Service}
-    (miss : dispatch gateway (.read p n) s = .ok (.observed none) t) :
-    gateway.read p n s = .ok none t := by
-  rw [dispatch_observed_iff] at miss; obtain ⟨raw, invoked, checked⟩ := miss
-  simp only [operation, invoke, checkReply, checkedRead] at invoked checked
-  cases raw with
-  | none => exact invoked
-  | some d => by_cases h : d.project = p ∧ d.name = n <;> simp [h] at checked
 
 end Hydra.Web.Http.ReadRecovery
 

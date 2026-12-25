@@ -128,18 +128,6 @@ public theorem Accepted.caller_trace (h : Accepted limits call s p before after)
     (Placement.caller s).MTr .ready [.request s, .response p] (.accepted p) :=
   Placement.response_trace h.valid
 
-private theorem planWindowWith_ok {plan : Snapshot → IO (Except PlanError Snapshot.Plan)}
-    {parentId : String} {window : Snapshot} {res : Except String Snapshot.Plan}
-    (ok : planWindowWith plan parentId window before = .ok res after) :
-    (window.requests.isEmpty = true ∧ res = .ok ⟨parentId, #[]⟩ ∧ before = after) ∨
-    (window.requests.isEmpty = false ∧ ∃ result, plan window before = .ok result after ∧
-      res = (result.map fun advice => { advice with snapshotId := parentId }).mapError
-        fun cause => s!"remote planner: {cause.message}") := by
-  unfold planWindowWith at ok; split at ok
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok; exact .inl ⟨‹_›, rfl, rfl⟩
-  · obtain ⟨_, _, called, mapped⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := EIO.pure_ok mapped
-    exact .inr ⟨Bool.eq_false_iff.mpr ‹_›, _, called, rfl⟩
-
 variable {planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Plan)}
   {serverLimits : Limits} {u v : World}
 

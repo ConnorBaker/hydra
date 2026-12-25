@@ -337,15 +337,6 @@ public noncomputable def beforeEdit (table : Registration) (a : World) : Entries
   let time := IO.monoMsNow (table.mutex.lock a).state
   ((Hydra.WP.Mutex.ref table.toMutex).get : BaseIO _) time.state |>.val
 
-private noncomputable def afterSweep (table : Registration) (policy : Policy) (a : World) : Entries :=
-  Lifetime.sweep (beforeEdit table a) (IO.monoMsNow (table.mutex.lock a).state).val policy.idleMs
-
-private noncomputable def afterRefusal (table : Registration) (policy : Policy) (a : World) : World :=
-  let ref := Hydra.WP.Mutex.ref table.toMutex
-  let time := IO.monoMsNow (table.mutex.lock a).state
-  let previous := (ref.get : BaseIO _) time.state
-  (table.mutex.unlock ((ref.set (afterSweep table policy a) : BaseIO Unit) previous.state).state).state
-
 section
 set_option experimental.vcgen true
 open scoped Hydra.WP
@@ -356,30 +347,7 @@ private theorem applied {table : Registration} {policy : Policy} {op : Edit α} 
   unfold edit ExceptT.run at ok; dsimp only [ExceptT.mk] at ok
   apply Hydra.WP.Triple.of_ok ok; vcgen; exact ⟨_, _, rfl, Prod.ext (by simp_all) rfl, by simp_all⟩
 
-private theorem refused_edit {table : Registration} {policy : Policy} {op : Edit α} {cause : Status}
-    (denied : ∀ now, op.run policy now (afterSweep table policy before) = .error cause) :
-    (edit (State.mk policy table planner) op).run before =
-      .ok (.error cause) (afterRefusal table policy before) := by
-  unfold edit ExceptT.run; dsimp only [ExceptT.mk]
-  apply Hydra.WP.Triple.ok_of; vcgen <;> (
-    simp only [Edit.commit, beforeEdit, afterSweep, afterRefusal] at *
-    have hfail := denied (IO.monoMsNow (table.mutex.lock before).state).val; simp_all)
-
 end
-
-private theorem refused_route {α β : Type} {server : _root_.Grpc.Server} {limits : Limits}
-    {path : String} {fields : Array (Proto.Wire.WireType × Bool)}
-    {decode : ByteArray → Except String α} {handle : α → Nat → Transfer β}
-    {encode : β → ByteArray} {req : α} {errStatus : Status} {input : ByteArray} {stopped : World}
-    (found : Hydra.Transport.Grpc.Routes.lookup server path =
-      some (.clientStream (oneRequest (handleMethod limits fields decode handle encode))))
-    (notOk : (errStatus.code == .ok) = false) (fits : input.size ≤ limits.requestBytes)
-    (decoded : (Grpc.checkFields input fields *> decode input) = .ok req)
-    (rejected : (handle req input.size).run before = .ok (.error errStatus) stopped) :
-    Ran server path #[input] ByteArray.empty errStatus before stopped := by
-  refine ⟨_, found, ?_⟩
-  rw [oneRequest_singleton]; unfold handleMethod; simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact bind_ok_iff.mpr ⟨_, _, rejected, by simp only [notOk, Bool.false_eq_true, ↓reduceIte]; exact pure_eq _ _⟩
 
 /-- The two possible sources of a successful native Finish response. -/
 public inductive FinishReceipt (table : Registration) (policy : Policy) (planner : Planner)
@@ -448,82 +416,6 @@ public theorem FinishReceipt.replay {table : Registration} {policy : Policy}
   cases receipt with
   | retained closed => obtain ⟨rfl, rfl⟩ := retained_exact prior edits (commit_ok closed.2.1); exact ⟨rfl, rfl, _, _, closed⟩
   | @computed _ _ _ _ _ _ _ closed _ _ => exact absurd (finished_close prior edits (commit_ok closed.2.1)).2 (by intro h; cases h)
-
-/-- A successful Release removes the decoded token at its commit. -/
-private theorem release_receipt {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
-    {u v : World} {messages : Array ByteArray} {payload : ByteArray} {status : Status}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Release" messages payload status before after)
-    (good : status.code = .ok) :
-    ∃ table : Registration, ∃ input wire reply now next,
-      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
-      messages = #[input] ∧
-      (Grpc.checkFields input #[text] *> UploadId.decode input) = .ok wire ∧
-      Applied table policy (Edit.release wire.upload_id) reply before after now next ∧
-      payload = UploadAck.encode reply ∧ next[wire.upload_id]? = none := by
-  obtain ⟨table, input, wire, reply, created, single, decoded, ok, rfl⟩ :=
-    server_method_receipt "Release" #[text] UploadId.decode (fun st req _ => release st req)
-      UploadAck.encode registered (fun _ => by simp only [Routes.uploadEntries, List.mem_cons, List.not_mem_nil]; tauto) ran good
-  obtain ⟨now, _, committed⟩ := applied (op := .release wire.upload_id) ok
-  obtain ⟨_, _, _, _, rfl⟩ := release_run_ok (commit_ok committed.2.1)
-  exact ⟨table, input, wire, reply, now, _, created, single, decoded, committed, rfl, Std.HashMap.getElem?_erase_self⟩
-
-private theorem refused_edit_route {α β γ : Type} {server : _root_.Grpc.Server} {limits : Limits}
-    {name : String} {fields : Array (Proto.Wire.WireType × Bool)}
-    {decode : ByteArray → Except String α} {handle : α → Nat → Transfer β}
-    {encode : β → ByteArray} {req : α} {errStatus : Status} {input : ByteArray}
-    {table : Registration} {policy : Policy} {op : Edit γ} {k : γ → Transfer β}
-    (found : Hydra.Transport.Grpc.Routes.lookup server s!"/{Upload.service}/{name}" =
-      some (.clientStream (oneRequest (handleMethod limits fields decode handle encode))))
-    (hbind : (handle req input.size).run before =
-      (edit ⟨policy, table, planner⟩ op >>= k).run before)
-    (notOk : (errStatus.code == .ok) = false) (fits : input.size ≤ limits.requestBytes)
-    (decoded : (Grpc.checkFields input fields *> decode input) = .ok req)
-    (denied : ∀ now, op.run policy now (afterSweep table policy before) = .error errStatus) :
-    Ran server s!"/{Upload.service}/{name}" #[input] ByteArray.empty errStatus before (afterRefusal table policy before) := by
-  refine refused_route found notOk fits decoded ?_
-  rw [hbind, Hydra.WP.ExceptT.run_bind]; exact bind_ok_iff.mpr ⟨_, _, refused_edit denied, pure_eq _ _⟩
-
-private theorem step_absent {a : Option Entry} (history : ReflTransGen Step none a) : a = none := by
-  induction history with | refl => rfl | tail _ step ih => rw [ih] at step; cases step
-
-/-- Once a token is absent from a table, no non-allocating `Edit.Change` history can resurrect it. -/
-private theorem absent_of_changes {policy : Policy} {table next : Entries}
-    (gone : table[token]? = none) (edits : ReflTransGen (Edit.Change policy token) table next) :
-    next[token]? = none := by
-  have h := Edit.history_steps edits; rw [gone] at h; exact step_absent h
-
-/-- Until reallocation, an absent token causes Finish, Read, and Release to return `NOT_FOUND`. -/
-private theorem missing_after_changes {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
-    {u v : World} {table : Registration} {initial : Entries} {input : ByteArray}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)
-    (gone : initial[token]? = none)
-    (edits : ReflTransGen (Edit.Change policy token) initial (beforeEdit table before))
-    (fits : input.size ≤ limits.requestBytes) :
-    (∀ extent, (Grpc.checkFields input #[text, text] *> UploadPosition.decode input) =
-        .ok ⟨token, extent⟩ →
-      Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" #[input] ByteArray.empty
-        ⟨.notFound, "unknown or expired placement upload", none⟩ before
-        (afterRefusal table policy before)) ∧
-    (∀ offset hint, (Grpc.checkFields input #[text, text, text] *> decodeRead input) =
-        .ok (⟨token, offset⟩, hint) →
-      Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" #[input] ByteArray.empty
-        ⟨.notFound, "unknown or expired placement upload", none⟩ before
-        (afterRefusal table policy before)) ∧
-    ((Grpc.checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩ →
-      Ran server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input] ByteArray.empty
-        ⟨.notFound, "unknown or expired placement upload", none⟩ before
-        (afterRefusal table policy before)) := by
-  have swept : (afterSweep table policy before)[token]? = none := by simp [afterSweep, Lifetime.lookup_sweep, absent_of_changes gone edits]
-  exact ⟨fun _ decoded => refused_edit_route (planner := planner) (Routes.upload_lookup "Finish" registered allocated
-        (handler := handleMethod limits #[text, text] UploadPosition.decode (fun req _ => finish ⟨policy, table, planner⟩ req) UploadAck.encode)
-        (by simp only [Routes.uploadEntries, List.mem_cons]; tauto)) rfl rfl fits decoded fun _ => by simp [Edit.run, entry, swept, bind, Except.bind]; rfl,
-    fun _ _ decoded => refused_edit_route (planner := planner) (Routes.upload_lookup "Read" registered allocated
-        (handler := handleMethod limits #[text, text, text] decodeRead (fun req _ => read ⟨policy, table, planner⟩ limits req) UploadOutputPage.encode)
-        (by simp only [Routes.uploadEntries, List.mem_cons]; tauto)) rfl rfl fits decoded fun _ => by simp [Edit.run, lookup, entry, swept, bind, Except.bind]; rfl,
-    fun decoded => refused_route (Routes.upload_lookup "Release" registered allocated (handler := handleMethod limits #[text] UploadId.decode (fun req _ => release ⟨policy, table, planner⟩ req) UploadAck.encode)
-      (by simp only [Routes.uploadEntries, List.mem_cons, List.not_mem_nil]; tauto)) rfl fits decoded (refused_edit (op := .release token) fun _ => by simp [Edit.run, entry, swept, bind, Except.bind]; rfl)⟩
 
 end Server
 
