@@ -57,9 +57,13 @@ public def decodeExact (encoded : String) (size? : Option Nat := none) : Option 
   return bytes
 
 /-- Recover UTF-8 text from a lowercase hexadecimal representation. -/
-public def decodeUtf8 (encoded : String) : Option String := do
+@[expose] public def decodeUtf8 (encoded : String) : Option String := do
   let bytes ← decode encoded
   String.fromUTF8? bytes
+
+/-- Decode a big-endian byte sequence into a natural number. -/
+@[expose] public def bytesToNat (bytes : ByteArray) : Nat :=
+  bytes.foldl (fun acc b => acc * 256 + b.toNat) 0
 
 /-- Byte sequence represented externally as canonical lowercase hexadecimal text.
 JSON instances live in `HydraFoundation.Config` to keep this module JSON-free. -/

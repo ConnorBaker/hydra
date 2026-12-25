@@ -165,7 +165,7 @@ def register (server : _root_.Grpc.Server) (policy : Policy) (limits : Limits)
 /-- Keep upload exchanges within one complete gRPC request frame. The byte
 guard runs before half-close so an oversized body is declined early. -/
 def handler (server : _root_.Grpc.Server) (limits : Limits) : H2.StreamHandler :=
-  Hydra.Transport.Grpc.serveSingleUncompressedFrame
+  Hydra.Transport.Grpc.serveSingleFrame
     limits.requestWireBytes
     "placement upload requires one complete unary message"
     server.handlerFor

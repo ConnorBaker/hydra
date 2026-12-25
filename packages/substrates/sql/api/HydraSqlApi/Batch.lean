@@ -1,7 +1,7 @@
 module
 
 public import Init.System.IO
-import HydraFoundation.Hex
+public import HydraFoundation.Hex
 
 /-! Pure hexadecimal BLOB codecs and transaction primitives shared across SQL adapters. -/
 
@@ -18,7 +18,7 @@ public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false
   s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL {level} {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
 
 /-- Recover bytes from the lowercase hexadecimal representation emitted by SQL. -/
-public def decodeBlob (encoded : String) : Option ByteArray :=
+@[expose] public def decodeBlob (encoded : String) : Option ByteArray :=
   Hex.decode encoded
 
 /-- Recover bytes from lowercase hexadecimal or return `message`. -/

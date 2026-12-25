@@ -67,6 +67,6 @@ request frames before invoking the server dispatcher. -/
 def serveUncompressedUnary (host : String) (port : UInt16) (maxRequestBytes : Nat)
     (errorMessage : String) (server : _root_.Grpc.Server) : IO Unit :=
   Hydra.Transport.Grpc.listenH2c { host, port } <|
-    Hydra.Transport.Grpc.serveSingleUncompressedFrame maxRequestBytes errorMessage server.handlerFor
+    Hydra.Transport.Grpc.serveSingleFrame maxRequestBytes errorMessage server.handlerFor
 
 end Hydra.Agent.Grpc

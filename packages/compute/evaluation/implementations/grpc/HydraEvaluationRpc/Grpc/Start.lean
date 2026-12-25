@@ -163,7 +163,7 @@ def handlerFor (server : _root_.Grpc.Server) : H2.StreamHandler :=
   let inspectPath := _root_.Grpc.Metadata.path Wire.serviceName Wire.inspectListenerMethod
   let drainPath := _root_.Grpc.Metadata.path Wire.serviceName Wire.drainListenerMethod
   let handler : H2.StreamHandler := server.handlerFor
-  let checked := Hydra.Transport.Grpc.serveSingleUncompressedFrame
+  let checked := Hydra.Transport.Grpc.serveSingleFrame
     Wire.maxAuthorityRequestBytes "expected one uncompressed evaluator request" handler
   fun stream headers data ended sent => do
     let paths := headers.filterMap fun field => if field.name == path.name then some field.value else none

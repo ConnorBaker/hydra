@@ -19,7 +19,7 @@ public structure Service where
   serviceFile : System.FilePath
   /-- A simple service name in the specified file. -/
   name : String
-  deriving FromJson, ToJson
+  deriving BEq, DecidableEq, FromJson, ToJson
 
 /-- The libpq service reference supplied by a deployment configuration. -/
 public structure ServiceTarget where
@@ -27,7 +27,7 @@ public structure ServiceTarget where
   service : String
   /-- An absolute path to the libpq service file. -/
   serviceFile : System.FilePath
-  deriving FromJson, ToJson
+  deriving BEq, DecidableEq, FromJson, ToJson
 
 /-- Bind the deployment's packaged client to this service reference. -/
 public def ServiceTarget.connection (target : ServiceTarget) (psql : System.FilePath) : Service :=

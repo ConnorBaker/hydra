@@ -51,11 +51,14 @@ for `schema.tableName`, raising `message` on `UPDATE`, `DELETE`, or `TRUNCATE`.
 When `ifMissing` is true, creates the function and trigger only if absent
 (avoiding drop/replace privileges on already-provisioned tables). Otherwise,
 when `idempotent` is true, drops any existing trigger with the same name first.
+When `createFunction` is false, omits the trigger function DDL so multiple
+triggers on the same schema can share one already-created function.
 
 `schema`, `fnName`, `triggerName`, and `tableName` must be trusted static SQL
 identifiers; they are interpolated unquoted. -/
 public def immutableTableTriggerSql (schema fnName triggerName tableName message : String)
-    (idempotent : Bool := true) (ifMissing : Bool := false) : String :=
+    (idempotent : Bool := true) (ifMissing : Bool := false)
+    (createFunction : Bool := true) : String :=
   let safeMsg := Hydra.Sql.sqlQuote (message.replace "\x00" "")
   let body := s!"BEGIN\n  RAISE EXCEPTION '%', '{safeMsg}';\nEND"
   let tag := dollarQuoteTag body "trigger"
@@ -63,27 +66,34 @@ public def immutableTableTriggerSql (schema fnName triggerName tableName message
   BEFORE UPDATE OR DELETE OR TRUNCATE ON {schema}.{tableName}
   FOR EACH STATEMENT EXECUTE FUNCTION {schema}.{fnName}();"
   if ifMissing then
-    let fnStmt := s!"CREATE FUNCTION {schema}.{fnName}() RETURNS trigger LANGUAGE plpgsql AS {tag}
-{body} {tag};"
-    let fnGuard := dollarQuoteTag fnStmt "fn"
     let trgGuard := dollarQuoteTag createTrigger "trg"
-    s!"DO {fnGuard} BEGIN
-  IF to_regprocedure('{schema}.{fnName}()') IS NULL THEN
-    {fnStmt}
-  END IF;
-END {fnGuard};
-DO {trgGuard} BEGIN
+    let trgBlock := s!"DO {trgGuard} BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = '{triggerName}'
       AND tgrelid = '{schema}.{tableName}'::regclass) THEN
     {createTrigger}
   END IF;
 END {trgGuard};"
+    if createFunction then
+      let fnStmt := s!"CREATE FUNCTION {schema}.{fnName}() RETURNS trigger LANGUAGE plpgsql AS {tag}
+{body} {tag};"
+      let fnGuard := dollarQuoteTag fnStmt "fn"
+      s!"DO {fnGuard} BEGIN
+  IF to_regprocedure('{schema}.{fnName}()') IS NULL THEN
+    {fnStmt}
+  END IF;
+END {fnGuard};
+{trgBlock}"
+    else
+      trgBlock
   else
     let drop := if idempotent then
       s!"DROP TRIGGER IF EXISTS {triggerName} ON {schema}.{tableName};\n"
     else ""
-    s!"CREATE OR REPLACE FUNCTION {schema}.{fnName}() RETURNS trigger LANGUAGE plpgsql AS {tag}
+    if createFunction then
+      s!"CREATE OR REPLACE FUNCTION {schema}.{fnName}() RETURNS trigger LANGUAGE plpgsql AS {tag}
 {body} {tag};
 {drop}{createTrigger}"
+    else
+      s!"{drop}{createTrigger}"
 
 end Hydra.Sql.Postgres

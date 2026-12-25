@@ -306,4 +306,8 @@ theorem isLowerHex_iff_decodeExact (bytes : Nat) (encoded : String) :
         simpa [String.length_toList] using this
       · simp [hsz] at hout
 
+/-- `decodeUtf8` parses the hex-decoded bytes as UTF-8. -/
+public theorem decodeUtf8_eq (s : String) :
+    Hydra.Hex.decodeUtf8 s = (Hydra.Hex.decode s).bind String.fromUTF8? := rfl
+
 end Hydra.Hex

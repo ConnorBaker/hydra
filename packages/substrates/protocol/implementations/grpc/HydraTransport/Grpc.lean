@@ -456,7 +456,7 @@ def serveUnaryH2c (host : String) (port : UInt16) (maxRequestBytes : Nat)
 one gRPC length-prefixed frame before invoking `handle`. When `allowCompressed`
 is `false` (the default), the compression flag must be `0`; when `true`, flags
 `0` and `1` are accepted. -/
-def serveSingleUncompressedFrame (maxRequestBytes : Nat) (errorMessage : String)
+def serveSingleFrame (maxRequestBytes : Nat) (errorMessage : String)
     (handle : H2.StreamHandler) (allowCompressed : Bool := false)
     (whenPath : Option (String → Bool) := none) : H2.StreamHandler :=
   limitUnaryRequest maxRequestBytes fun stream headers data ended sent => do

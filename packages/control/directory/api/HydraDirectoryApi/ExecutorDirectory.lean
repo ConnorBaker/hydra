@@ -151,6 +151,19 @@ of one role. Neither worker identity nor a route is required for absence. -/
     | none => (false, s)
   else (false, s)
 
+/-- Whether a directory slot at `revision` holding `entry` can be refreshed to
+`address` (either a brand-new revision-0 slot or an undrained entry at the same route). -/
+@[expose] public def Entry.refreshableAt {Route : Type} [BEq Route] (revision : Nat)
+    (entry : Option (Entry Route)) (address : Route) : Bool :=
+  match entry with
+  | none => revision == 0
+  | some e => !e.draining && e.route == address
+
+/-- Whether `role` in `snapshot` can be refreshed to `address`. -/
+public def Snapshot.refreshableAt {Route : Type} [BEq Route] (snapshot : Snapshot Route)
+    (role : Role) (address : Route) : Bool :=
+  Entry.refreshableAt (snapshot.revision role) (snapshot.lookup role) address
+
 /-- Read or conditionally change a role within the identified history.
 Conflicts return false. An IO error can leave the outcome unknown. -/
 public structure Provider (Route : Type) where
