@@ -53,10 +53,38 @@ private def namedKey (key : String) : Bool := Id.run do
   return history.length == 64 && history.toList.all (fun c => "0123456789abcdef".contains c) &&
     canonical request && canonical generation
 
-/-- Decode a trusted worker receipt. Reject a different source reference,
-a changed root, open references and extra fields. -/
-public def decode (json : Json) (reference : String) : Except String Claim := do
-  let (refField, tag, roots, closureObj) ← Hydra.Config.decodeObj json fun obj =>
+/-- A nonempty selection of artifacts and exact closure from a trusted worker receipt. -/
+public structure ClaimRoots where
+  private mk ::
+  /-- The canonical source registry reference selected by the caller. -/
+  reference : String
+  /-- The operation in the source registry. -/
+  source : Retention.Handle
+  /-- The worker's selected paths and NAR identities (nonempty). -/
+  roots : Array Artifact
+  /-- The worker's verified NAR metadata and immediate references. -/
+  table : Table
+  /-- At least one root was selected. -/
+  nonempty : !roots.isEmpty = true
+  /-- The source reference is the selected handle's canonical encoding. -/
+  canonical : source.reference = reference.toUTF8
+  /-- The supplied metadata resolves every selected artifact and all references. -/
+  checked : checkClosure table roots = true
+
+/-- One destination operation per named worker operation. -/
+public def ClaimRoots.key (claim : ClaimRoots) : String := "received-" ++ claim.source.key
+
+/-- Bind the receiving operation to the exact worker registry identity. -/
+public def ClaimRoots.destination (claim : ClaimRoots) : String := "received:" ++ claim.reference
+
+/-- Promote a single-root claim into a multi-root claim. -/
+public def Claim.toRoots (claim : Claim) : ClaimRoots :=
+  ⟨claim.reference, claim.source, #[claim.root], claim.table, rfl, claim.canonical, claim.checked⟩
+
+/-- Decode a trusted multi-root worker receipt. Reject a different source
+reference, empty or changed roots, open references, and extra fields. -/
+public def decodeRoots (json : Json) (reference : String) : Except String ClaimRoots := do
+  let (refField, tag, rawRoots, closureObj) ← Hydra.Config.decodeObj json fun obj =>
     (fun r t rts cls => (r, t, rts, cls)) <$>
       Hydra.Config.field (α := String) obj "reference" <*>
       Hydra.Config.field (α := String) obj "tag" <*>
@@ -67,21 +95,40 @@ public def decode (json : Json) (reference : String) : Except String Claim := do
   let source ← Retention.Handle.decodeReference reference.toUTF8
   unless source.destination == "local" && namedKey source.key do
     throw "expected a named local worker reference"
-  let #[selected] := roots
-    | throw "expected one selected worker output"
+  unless !rawRoots.isEmpty do
+    throw "expected at least one selected worker output"
   let mut table : Table := {}
   for (address, row) in closureObj do
     table := table.insert address (← fromJson? row)
-  let selectedPath ← Hydra.Config.decodeObj selected (Hydra.Config.field (α := String) · "path")
-  let some root := resolve table selectedPath
-    | throw "worker retention closure mismatch"
-  unless !tag.isEmpty && json == report reference tag #[root] table do
+  let roots ← rawRoots.mapM fun selected => do
+    let selectedPath ← Hydra.Config.decodeObj selected (Hydra.Config.field (α := String) · "path")
+    let some root := resolve table selectedPath
+      | throw "worker retention closure mismatch"
+    return root
+  unless !tag.isEmpty && json == report reference tag roots table do
     throw "worker retention closure mismatch"
-  if canonical : source.reference = reference.toUTF8 then
-    if checked : checkClosure table #[root] = true then
-      return ⟨reference, source, root, table, canonical, checked⟩
-    else throw "worker retention closure mismatch"
-  else throw "worker retention reference mismatch"
+  if nonempty : (!roots.isEmpty) = true then
+    if canonical : source.reference = reference.toUTF8 then
+      if checked : checkClosure table roots = true then
+        return ⟨reference, source, roots, table, nonempty, canonical, checked⟩
+      else throw "worker retention closure mismatch"
+    else throw "worker retention reference mismatch"
+  else throw "expected at least one selected worker output"
+
+/-- Decode a trusted worker receipt. Reject a different source reference,
+a changed root, open references and extra fields. -/
+public def decode (json : Json) (reference : String) : Except String Claim := do
+  let claim ← decodeRoots json reference
+  match h : claim.roots.toList with
+  | [root] =>
+    have hArr : claim.roots = #[root] := by
+      cases hr : claim.roots with
+      | mk xs =>
+        simp only [hr] at h
+        subst h
+        rfl
+    return ⟨claim.reference, claim.source, root, claim.table, claim.canonical, hArr ▸ claim.checked⟩
+  | _ => throw "expected one selected worker output"
 
 
 end Hydra.Store.NamedReceipt

@@ -1,6 +1,7 @@
 module
 
 public import HydraStoreApi.AddressedClosure
+public import HydraNixApi.Nix.Path
 public import Lean.Data.Json.FromToJson.Basic
 import Lean.Data.Json.Parser
 import Std.Data.TreeMap.Lemmas
@@ -173,13 +174,52 @@ public structure Scope where
   storeDir : System.FilePath
 
 @[expose] public def validBasename (name : String) : Bool :=
-  name.length > 33 && name.toList[32]? == some '-' &&
-    (name.toList.take 32).all (fun c => "0123456789abcdfghijklmnpqrsvwxyz".contains c) &&
-    name.toList.all (fun c => c.isAlphanum || "+-._?=".contains c)
+  Hydra.Store.Nix.validBasename name
 
 @[expose] public def validPath (storeDir : System.FilePath) (path : String) : Bool :=
-  ((System.FilePath.mk path).fileName).any fun name =>
-    validBasename name && (storeDir / name).toString == path
+  Hydra.Store.Nix.validPath storeDir path
+
+/-- Decode one `info` row of Nix's version 2 path-info format into a
+normalized `Metadata` entry, checking `version == 2`, `storeDir`, and Nix
+store basenames. -/
+@[expose] public def readMetadataRow (storeDir : System.FilePath) (basename : String) (row : Json) :
+    Except String Metadata := do
+  let (declaredStore, version, narHash, narSize, refs) ← Hydra.Config.decodeObj row fun rObj =>
+    (fun ds v nh ns rf => (ds, v, nh, ns, rf)) <$>
+      Hydra.Config.field (α := String) rObj "storeDir" <*>
+      Hydra.Config.field (α := Nat) rObj "version" <*>
+      Hydra.Config.field (α := String) rObj "narHash" <*>
+      Hydra.Config.field (α := Nat) rObj "narSize" <*>
+      Hydra.Config.field (α := Array String) rObj "references"
+  unless version == 2 && storeDir.isAbsolute && declaredStore == storeDir.toString do
+    throw s!"unexpected Nix path-info version or store directory for {basename}"
+  unless validBasename basename && !narHash.isEmpty && refs.all validBasename do
+    throw s!"invalid Nix path-info metadata for {basename}"
+  let references := refs.map fun (reference : String) => (storeDir / reference).toString
+  return (Metadata.mk narHash narSize references).normalized
+
+/-- Decode the requested rows of a Nix version 2 `path-info --json --json-format 2`
+envelope directly from JSON without re-serializing. Explicit `null` rows denote
+absence when `allowMissing` is true. -/
+@[expose] public def readPathInfoRows (storeDir : System.FilePath) (paths : Array String)
+    (raw : String) (allowMissing : Bool) : Except String Table := do
+  let json ← Json.parse raw
+  let (version, directory, rows) ← Hydra.Config.decodeObj json fun obj =>
+    (fun v d r => (v, d, r)) <$>
+      Hydra.Config.field (α := Nat) obj "version" <*>
+      Hydra.Config.field (α := String) obj "storeDir" <*>
+      Hydra.Config.fieldWith obj "info" (Hydra.Config.Validate.ofExcept ∘ Json.getObj?)
+  unless version == 2 && storeDir.toString == directory && rows.size == paths.size do
+    throw "wrong path-info response"
+  let mut table : Table := {}
+  for path in paths do
+    let some name := (System.FilePath.mk path).fileName | throw "invalid path"
+    let some value := rows.get? name | throw "incomplete path-info response"
+    if value == .null then
+      unless allowMissing do throw "missing source registration"
+    else
+      table := table.insert (storeDir / name).toString (← readMetadataRow storeDir name value)
+  return table
 
 /-- Interpret the metadata rows of Nix's version 2 path-info format. Each
 row is a registration observation. The conversion adds the verified store
@@ -190,19 +230,7 @@ prefix to each basename and reference and orders each reference set. -/
     Hydra.Config.fieldWith obj "info" (Hydra.Config.Validate.ofExcept ∘ Json.getObj?)
   let mut table : Table := {}
   for (basename, row) in info.toArray do
-    let (declaredStore, version, narHash, narSize, refs) ← Hydra.Config.decodeObj row fun rObj =>
-      (fun ds v nh ns rf => (ds, v, nh, ns, rf)) <$>
-        Hydra.Config.field (α := String) rObj "storeDir" <*>
-        Hydra.Config.field (α := Nat) rObj "version" <*>
-        Hydra.Config.field (α := String) rObj "narHash" <*>
-        Hydra.Config.field (α := Nat) rObj "narSize" <*>
-        Hydra.Config.field (α := Array String) rObj "references"
-    unless version == 2 && storeDir.isAbsolute && declaredStore == storeDir.toString do
-      throw s!"unexpected Nix path-info version or store directory for {basename}"
-    unless validBasename basename && !narHash.isEmpty && refs.all validBasename do
-      throw s!"invalid Nix path-info metadata for {basename}"
-    let references := refs.map fun (reference : String) => (storeDir / reference).toString
-    table := table.insert (storeDir / basename).toString (Metadata.mk narHash narSize references).normalized
+    table := table.insert (storeDir / basename).toString (← readMetadataRow storeDir basename row)
   return table
 
 /-- A successful capture retains its metadata, the exact roots that were

@@ -1,6 +1,5 @@
 module
 
-public import Cslib.Foundations.Control.Monad.IsMonadHom
 public import HydraDelivery.NamedDelivery
 public import HydraDeliverySession.Protocol.NamedDelivery
 public import HydraSessions.ReceiptHandoff.Retention
@@ -56,26 +55,13 @@ variable {A Q : Type}
 The answer relation records the return of this callback at this cut.
 The initial contents of the remote process cell are irrelevant. -/
 @[expose] public def Exchange (q : Q) (action : IO A) (answer : A) (s t : World) : Prop :=
-  ∀ old : AuthorityCall.Value Q A, ∃ final,
-    (AuthorityCall.serviceLts (Request := Q) (Reply := A)).MTr
-      (AuthorityCall.initial (fun request reply => request = q ∧ action s = .ok reply t) q old)
-      [.com .client .service (.request q : AuthorityCall.Value Q A),
-       .com .service .client (.response q answer : AuthorityCall.Value Q A)] final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .client () = .response q answer
+  AuthorityCall.Delivered (fun request reply => request = q ∧ action s = .ok reply t) q answer
 
 /-- The projected pair can finish on exactly the observed callback results. -/
 public theorem exchange_iff {q : Q} {action : IO A} {answer : A} {s t : World} :
     Exchange q action answer s t ↔ action s = .ok answer t := by
-  constructor
-  · intro h
-    obtain ⟨_, run, done, got⟩ := h (.request q)
-    obtain ⟨_, _, heard, _, _, success⟩ := AuthorityCall.service_completed_trace run done
-    exact (AuthorityCall.Value.response.inj (heard.symm.trans got)).2 ▸ success
-  · intro h old
-    obtain ⟨final, trace, got, done⟩ := AuthorityCall.service_trace
-      (answers := fun request reply => request = q ∧ action s = .ok reply t)
-      (request := q) (reply := answer) ⟨rfl, h⟩ old
-    exact ⟨final, trace, done, got⟩
+  rw [Exchange, AuthorityCall.delivered_iff]
+  exact ⟨fun h => h.2, fun h => ⟨rfl, h⟩⟩
 
 /-- The receiver may reject the call even if publication succeeded. -/
 @[expose] public def terminal (p : Phase) : Option A → Response A p

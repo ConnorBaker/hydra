@@ -1,6 +1,7 @@
 module
 
 public import Lean.Data.Json
+public import HydraStore.Retention
 
 /-! Delivery orders and sender state use the same protected filesystem
 convention. The operator reserves the companion .new and .lock paths
@@ -27,13 +28,8 @@ public def regular (path : System.FilePath) : IO Bool := do
     return true
 
 /-- Publish a complete JSON value by same-directory rename under the caller’s lock. -/
-public def save [ToJson α] (path : System.FilePath) (value : α) : IO Unit := do
-  let staging := System.FilePath.mk (path.toString ++ ".new")
-  discard <| regular staging
-  IO.FS.withFile staging .write fun file => do
-    file.putStr (toJson value).compress
-    file.flush
-  IO.FS.rename staging path
+public def save [ToJson α] (path : System.FilePath) (value : α) : IO Unit :=
+  Hydra.Store.Retention.writeAtomicFile path (toJson value).compress (fun staging => discard <| regular staging)
 
 /-- Cooperating local writers reserve one companion lock per protected file. -/
 public def withLock (path : System.FilePath) (action : IO α) : IO α := do
