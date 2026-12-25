@@ -444,16 +444,38 @@ public def Delivered (answers : Request → Reply → Prop) (request : Request) 
 
 /-- Delivery by the projected endpoints coincides with the service relation. -/
 public theorem delivered_iff {reply : Reply} :
-    Delivered answers request reply ↔ answers request reply := by
-  constructor
-  · intro delivery
-    obtain ⟨_, _, trace, done, heard⟩ := delivery (.request request)
-    obtain ⟨answer, _, stored, _, ok⟩ := service_completed_trace trace done
-    cases stored.symm.trans heard
-    exact ok
-  · intro ok old
-    obtain ⟨final, trace, stored, done⟩ := service_trace ok old
-    exact ⟨_, final, trace, done, stored⟩
+    Delivered answers request reply ↔ answers request reply :=
+  (Iff.trans (forall_congr' fun _ => exists_comm)
+    (RequestReplyChoreo.deliveredWith_iff Role.client Role.service (by decide) (replyRel answers)
+      (fun req old => fun | .client, _ => req | .service, _ => old) (fun _ _ => rfl)
+      (req := .request request) (resp := .response request reply))).trans
+    ⟨And.right, fun h => ⟨rfl, h⟩⟩
+
+/-- Simulate any LTS whose steps preserve an invariant and map to `AuthorityCall.caller` transitions. -/
+public theorem simulate_caller {S E Request Reply : Type} {L : LTS S E}
+    {request : Request} {observed : Reply → Prop}
+    (Inv : S → Prop) (phaseOf : S → Phase Reply) (eventOf : E → Event Request Reply)
+    (step_sim : ∀ {b a e}, Inv b → L.Tr b e a →
+      Inv a ∧ (caller request observed).Tr (phaseOf b) (eventOf e) (phaseOf a))
+    {before after : S} {events : List E}
+    (inv : Inv before) (trace : L.MTr before events after) :
+    (caller request observed).MTr (phaseOf before) (events.map eventOf) (phaseOf after) := by
+  induction trace with
+  | refl => exact .refl
+  | stepL first _ ih =>
+    obtain ⟨hinv, hstep⟩ := step_sim inv first
+    exact .stepL hstep (ih hinv)
+
+/-- Invariant-free corollary of `simulate_caller`. -/
+public theorem simulate_caller' {S E Request Reply : Type} {L : LTS S E}
+    {request : Request} {observed : Reply → Prop}
+    (phaseOf : S → Phase Reply) (eventOf : E → Event Request Reply)
+    (step_sim : ∀ {b a e}, L.Tr b e a →
+      (caller request observed).Tr (phaseOf b) (eventOf e) (phaseOf a))
+    {before after : S} {events : List E}
+    (trace : L.MTr before events after) :
+    (caller request observed).MTr (phaseOf before) (events.map eventOf) (phaseOf after) :=
+  simulate_caller (fun _ => True) phaseOf eventOf (fun _ h => ⟨trivial, step_sim h⟩) trivial trace
 
 namespace Dep
 
@@ -615,16 +637,26 @@ public def Delivered (answers : (r : Request) → Reply r → Prop)
 /-- Delivery by the projected dependent endpoints coincides with the service relation. -/
 public theorem delivered_iff {answers : (r : Request) → Reply r → Prop}
     {request : Request} {reply : Reply request} :
-    Delivered answers request reply ↔ answers request reply := by
-  constructor
-  · intro delivery
-    obtain ⟨_, _, trace, done, heard⟩ := delivery (.request request)
-    obtain ⟨answer, _, stored, _, ok⟩ := service_completed_trace trace done
-    cases stored.symm.trans heard
-    exact ok
-  · intro ok old
-    obtain ⟨final, trace, stored, done⟩ := service_trace ok old
-    exact ⟨_, final, trace, done, stored⟩
+    Delivered answers request reply ↔ answers request reply :=
+  (Iff.trans (forall_congr' fun _ => exists_comm)
+    (RequestReplyChoreo.deliveredWith_iff Role.client Role.service (by decide) (replyRel answers)
+      (fun req old => fun | .client, _ => req | .service, _ => old) (fun _ _ => rfl)
+      (req := .request request) (resp := .response request reply))).trans
+    ⟨fun ⟨rfl, h⟩ => h, fun h => ⟨rfl, h⟩⟩
+
+/-- Invariant-free simulation theorem targeting `AuthorityCall.Dep.caller`. -/
+public theorem simulate_caller {S E Request : Type} {Reply : Request → Type} {L : LTS S E}
+    {request : Request} {observed : Reply request → Prop}
+    (phaseOf : S → Phase (Reply := Reply) request) (eventOf : E → Event Request Reply)
+    (step_sim : ∀ {b a e}, L.Tr b e a →
+      (caller (Reply := Reply) request observed).Tr (phaseOf b) (eventOf e) (phaseOf a))
+    {before after : S} {events : List E}
+    (trace : L.MTr before events after) :
+    (caller (Reply := Reply) request observed).MTr
+      (phaseOf before) (events.map eventOf) (phaseOf after) := by
+  induction trace with
+  | refl => exact .refl
+  | stepL first _ ih => exact .stepL (step_sim first) ih
 
 end Dep
 

@@ -364,21 +364,16 @@ public theorem project_to_authorityCall {before after : Phase request}
     {events : List (Event Profile Binding)}
     (trace : (caller request Observed).MTr before events after) :
     (AuthorityCall.caller request (Observed request)).MTr
-      (callPhase before) (events.map (callEvent request)) (callPhase after) := by
-  induction trace with
-  | refl => exact .refl
-  | stepL first _ ih =>
-    obtain ⟨msg, rfl⟩ := first
+      (callPhase before) (events.map (callEvent request)) (callPhase after) :=
+  AuthorityCall.simulate_caller' callPhase (callEvent request) (by
+    rintro _ _ _ ⟨msg, rfl⟩
     cases msg with
-    | request => exact .stepL ⟨.request, rfl⟩ ih
-    | retry => exact .stepL ⟨.retry, rfl⟩ ih
-    | cut => exact .stepL ⟨.transportCut, rfl⟩ ih
-    | unavailable _ => exact .stepL ⟨.transportCut, rfl⟩ ih
-    | admitted heard =>
-      exact .stepL ⟨.response (.accepted .admitted) heard, rfl⟩ (by simpa [callPhase] using ih)
-    | existing heard =>
-      exact .stepL ⟨.response (.accepted .existing) heard, rfl⟩ (by simpa [callPhase] using ih)
-    | refused reason heard =>
-      exact .stepL ⟨.response (.refused reason) heard, rfl⟩ (by simpa [callPhase] using ih)
+    | request => exact ⟨.request, rfl⟩
+    | retry => exact ⟨.retry, rfl⟩
+    | cut => exact ⟨.transportCut, rfl⟩
+    | unavailable _ => exact ⟨.transportCut, rfl⟩
+    | admitted heard => exact ⟨.response (Reply.accepted .admitted) heard, rfl⟩
+    | existing heard => exact ⟨.response (Reply.accepted .existing) heard, rfl⟩
+    | refused reason heard => exact ⟨.response (Reply.refused reason) heard, rfl⟩) trace
 
 end Hydra.Protocol.EvaluationStart

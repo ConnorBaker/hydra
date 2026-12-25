@@ -313,45 +313,18 @@ public theorem cut_excludes_checked_reply (capabilities : DetailCapabilities) (r
   | .response result => .response command result
   | .cut => .cut command
 
-/-- Map a gateway `Value` to its `AuthorityCall.Dep.Value`. -/
-@[expose] public def toDepValue : Value → AuthorityCall.Dep.Value Command Result
-  | .command cmd => .request cmd
-  | .result cmd ans => .response cmd ans
-
-/-- Map an `AuthorityCall.Dep.Value` back to a gateway `Value`. -/
-@[expose] public def ofDepValue : AuthorityCall.Dep.Value Command Result → Value
-  | .request cmd => .command cmd
-  | .response cmd ans => .result cmd ans
-
 /-- Every finite `JobsetGateway.caller` trace simulates `AuthorityCall.Dep.caller`. -/
 public theorem project_to_authorityCall {before after : Phase command}
     {events : List (Event command)}
     (trace : (caller command).MTr before events after) :
     (AuthorityCall.Dep.caller (Request := Command) (Reply := Result) command (fun _ => True)).MTr
-      (callPhase before) (events.map (callEvent command)) (callPhase after) := by
-  induction trace with
-  | refl => exact .refl
-  | stepL first _ ih =>
-    obtain ⟨msg, rfl⟩ := first
+      (callPhase before) (events.map (callEvent command)) (callPhase after) :=
+  AuthorityCall.Dep.simulate_caller callPhase (callEvent command) (by
+    rintro _ _ _ ⟨msg, rfl⟩
     cases msg with
-    | request => exact .stepL ⟨.request, rfl⟩ ih
-    | reply answer =>
-      exact .stepL ⟨.response (.observed answer) trivial, rfl⟩ (by simpa [callPhase] using ih)
-    | unavailable =>
-      exact .stepL ⟨.response .unavailable trivial, rfl⟩ (by simpa [callPhase] using ih)
-    | transportCut => exact .stepL ⟨.transportCut, rfl⟩ ih
-
-/-- Complete synchronous exchange lifted directly from `AuthorityCall.Dep.service_trace`. -/
-public theorem dep_exchange_trace (observes : Observes) (request : Command)
-    (old : AuthorityCall.Dep.Value Command Result)
-    (answer : Result request) (observed : observes request answer) :
-    ∃ final : AuthorityCall.Dep.Configuration Command Result,
-      (AuthorityCall.Dep.serviceLts (Request := Command) (Reply := Result)).MTr
-        (AuthorityCall.Dep.initial observes request old)
-        [.com .client .service (.request request : AuthorityCall.Dep.Value Command Result),
-         .com .service .client (.response request answer : AuthorityCall.Dep.Value Command Result)]
-        final ∧
-      final.store .client () = .response request answer ∧ ∀ role, final.net role = .nil :=
-  AuthorityCall.Dep.service_trace observed old
+    | request => exact ⟨.request, rfl⟩
+    | reply answer => exact ⟨.response (Result.observed answer) trivial, rfl⟩
+    | unavailable => exact ⟨.response Result.unavailable trivial, rfl⟩
+    | transportCut => exact ⟨.transportCut, rfl⟩) trace
 
 end Hydra.Protocol.JobsetGateway
