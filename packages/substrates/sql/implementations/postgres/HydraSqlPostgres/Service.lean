@@ -35,12 +35,8 @@ public def ServiceTarget.connection (target : ServiceTarget) (psql : System.File
 
 /-- Validate an explicit libpq service file path and simple service name
 without reading credentials. -/
-public def validateServiceTarget (serviceFile : System.FilePath) (service : String) : IO Unit := do
-  unless serviceFile.isAbsolute do
-    throw (IO.userError "managed PostgreSQL requires an absolute service file path")
-  unless !service.isEmpty &&
-      service.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') do
-    throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
+public def validateServiceTarget (serviceFile : System.FilePath) (service : String) : IO Unit :=
+  Hydra.Sql.PostgresFfi.validateService serviceFile service
 
 /-- Whether a configured PostgreSQL client should use the persistent in-process
 `libpq` C-FFI connection pool. Custom wrapper scripts (e.g., fault-injection

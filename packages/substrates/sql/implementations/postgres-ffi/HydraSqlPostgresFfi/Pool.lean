@@ -1,5 +1,6 @@
 module
 
+public import HydraSqlApi.SlotTracker
 public import HydraSqlPostgresFfi.Persistent
 public import Std.Data.HashMap
 public import Std.Sync.Mutex
@@ -16,15 +17,11 @@ namespace Hydra.Sql.PostgresFfi.Pool
 
 private abbrev Key := String × String
 
-private structure SlotTracker where
-  active : Array Nat
-  nextOverflow : Nat := 0
-
 private structure PoolEntry where
   writers : Array PersistentClient
-  writerTracker : Std.Mutex SlotTracker
+  writerTracker : Std.Mutex Hydra.Sql.SlotTracker
   readers : Array PersistentClient
-  readerTracker : Std.Mutex SlotTracker
+  readerTracker : Std.Mutex Hydra.Sql.SlotTracker
 
 private def defaultWriterCount : Nat := 4
 private def defaultReaderCount : Nat := 8
@@ -51,8 +48,8 @@ private def openEntry (serviceFile : System.FilePath) (service : String)
       openedReaders.modify (·.push reader)
     let writers ← openedWriters.get
     let readers ← openedReaders.get
-    let writerTracker ← Std.Mutex.new { active := Array.replicate defaultWriterCount 0 }
-    let readerTracker ← Std.Mutex.new { active := Array.replicate defaultReaderCount 0 }
+    let writerTracker ← Hydra.Sql.SlotTracker.new defaultWriterCount
+    let readerTracker ← Hydra.Sql.SlotTracker.new defaultReaderCount
     return { writers, writerTracker, readers, readerTracker }
   catch err =>
     for reader in (← openedReaders.get) do
@@ -78,38 +75,12 @@ private def getOrOpenEntry (serviceFile : System.FilePath) (service : String)
     closeEntry dup
   return chosen
 
-private def withPooledClient {α : Type} (clients : Array PersistentClient)
-    (tracker : Std.Mutex SlotTracker) (label : String)
-    (k : PersistentClient → IO α) : IO α := do
-  if clients.isEmpty then
-    throw (IO.userError s!"PostgreSQL {label} pool is empty")
-  let idx ← tracker.atomically do
-    let st ← get
-    let idle? := (List.range clients.size).find? fun i => st.active.getD i 0 == 0
-    let (idx, nextOverflow) := match idle? with
-      | some i => (i, st.nextOverflow)
-      | none => (st.nextOverflow % clients.size, st.nextOverflow + 1)
-    let updated := st.active.set! idx (st.active.getD idx 0 + 1)
-    set ({ active := updated, nextOverflow } : SlotTracker)
-    return idx
-  let client ← if h : idx < clients.size then
-    pure clients[idx]
-  else
-    tracker.atomically (modify fun st =>
-      { st with active := st.active.set! idx (st.active.getD idx 0 - 1) })
-    throw (IO.userError s!"PostgreSQL {label} pool index out of bounds")
-  try
-    k client
-  finally
-    tracker.atomically (modify fun st =>
-      { st with active := st.active.set! idx (st.active.getD idx 0 - 1) })
-
 private def withClient {α : Type} (entry : PoolEntry) (readOnly : Bool)
     (k : PersistentClient → IO α) : IO α :=
   if readOnly then
-    withPooledClient entry.readers entry.readerTracker "reader" k
+    Hydra.Sql.SlotTracker.withSlot entry.readers entry.readerTracker "PostgreSQL reader" k
   else
-    withPooledClient entry.writers entry.writerTracker "writer" k
+    Hydra.Sql.SlotTracker.withSlot entry.writers entry.writerTracker "PostgreSQL writer" k
 
 /-- Execute trusted adapter SQL through the cached persistent `libpq` client
 for `(serviceFile, service)`. Read-only transactions use the reader pool; writes

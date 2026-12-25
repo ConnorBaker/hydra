@@ -4,6 +4,10 @@ name = "hydra-lib-sql-postgres-ffi"
 [leanOptions]
 warningAsError = true
 
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../api"
+
 [[lean_lib]]
 globs = [ "HydraSqlPostgresFfi.+" ]
 moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq" ]

@@ -1,5 +1,6 @@
 module
 
+public import HydraSqlApi.Batch
 public import HydraSqlPostgresFfi.Connection
 public import Std.Sync.Mutex
 
@@ -12,13 +13,11 @@ namespace Hydra.Sql.PostgresFfi
 
 /-- Standard durability and search-path prelude for a PostgreSQL transaction. -/
 public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false) : String :=
-  let level := if repeatableRead then "REPEATABLE READ" else "READ COMMITTED"
-  let access := if readOnly then "READ ONLY" else "READ WRITE"
-  s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL {level} {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
+  Hydra.Sql.beginTransactionSql readOnly repeatableRead
 
 /-- Execute trusted adapter SQL in one PostgreSQL transaction. The boolean
 requests a read-only transaction. -/
-public abbrev Transaction := String → Bool → IO String
+public abbrev Transaction := Hydra.Sql.Transaction
 
 /-- Configuration for a persistent reconnecting PostgreSQL FFI client. -/
 public structure ClientConfig where
@@ -171,13 +170,6 @@ public def transaction (client : PersistentClient) : Transaction :=
   fun statement readOnly =>
     client.withTransaction (readOnly := readOnly) fun c => c.queryLines statement
 
-/-- Execute a single parameterized SQL query inside a serialized persistent transaction. -/
-public def transactionParams (client : PersistentClient) (sql : String)
-    (params : Array (Option String)) (readOnly : Bool := false)
-    (repeatableRead : Bool := false) : IO String :=
-  client.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
-    c.queryLinesParams sql params
-
 /-- Execute multiple typed prepared-statement queries inside one serialized
 persistent transaction using the connection's 64-slot LRU prepared statement
 cache. Each query returns one `Array String` entry per result row. -/
@@ -198,6 +190,24 @@ public def readOnlyQuery (client : PersistentClient) (sql : String)
     else
       c.queryLinesParams sql params
 
+private def remainingMs (deadline : Nat) (expired : IO.Error) : IO Nat := do
+  let now ← IO.monoMsNow
+  if now ≥ deadline then throw expired
+  return deadline - now
+
+private def runReadAttempt (config : ClientConfig) (deadline : Nat)
+    (sql : String) (expired : IO.Error) :
+    Std.AtomicT ClientState IO (Connection × Except IO.Error String) := do
+  let rem ← remainingMs deadline expired
+  let connTimeoutMs := (max 1 (min rem 2147483647)).toUInt32
+  let conn ← acquireWithDeadlineMs config connTimeoutMs
+  let budget ← remainingMs deadline expired
+  let fullSql :=
+    s!"{beginTransactionSql true false}\nSET LOCAL statement_timeout = {min budget 2147483647};\n{sql};\nCOMMIT;"
+  let timeoutMs := (min (budget + 1) 2147483647).toUInt32
+  let result ← (conn.queryLinesTimeout fullSql timeoutMs).toBaseIO
+  return (conn, result)
+
 /-- Read trusted SQL before the absolute `IO.monoMsNow` deadline using a single
 pipelined read-only transaction with both server-side `statement_timeout` and
 client-side non-blocking monotonic polling. On timeout or aborted/broken state,
@@ -205,21 +215,10 @@ the underlying connection is dropped immediately without retrying the read. -/
 public def readUntil (client : PersistentClient) (deadline : Nat) (sql : String) :
     IO String := do
   let expired := IO.userError "PostgreSQL read deadline expired"
-  let now ← IO.monoMsNow
-  if now ≥ deadline then throw expired
+  discard <| remainingMs deadline expired
   let attempt : IO String := client.state.atomically do
-    let now2 ← (IO.monoMsNow : IO Nat)
-    if now2 ≥ deadline then throw expired
-    let rem2 := deadline - now2
-    let connTimeoutMs := (max 1 (min rem2 2147483647)).toUInt32
-    let mut conn ← acquireWithDeadlineMs client.config connTimeoutMs
-    let now3 ← (IO.monoMsNow : IO Nat)
-    if now3 ≥ deadline then throw expired
-    let budget := deadline - now3
-    let fullSql :=
-      s!"{beginTransactionSql true false}\nSET LOCAL statement_timeout = {min budget 2147483647};\n{sql};\nCOMMIT;"
-    let timeoutMs := (min (budget + 1) 2147483647).toUInt32
-    match ← (conn.queryLinesTimeout fullSql timeoutMs).toBaseIO with
+    let (conn, res) ← runReadAttempt client.config deadline sql expired
+    match res with
     | .ok value =>
       cleanupBroken conn
       return value
@@ -228,24 +227,9 @@ public def readUntil (client : PersistentClient) (deadline : Nat) (sql : String)
       -- on a fresh connection when time remains.
       if err.toString == "PostgreSQL query send failed" then
         set (← dropSlot (← get))
-        let now4 ← (IO.monoMsNow : IO Nat)
-        if now4 ≥ deadline then throw expired
-        let rem4 := deadline - now4
-        let connTimeoutMs2 := (max 1 (min rem4 2147483647)).toUInt32
-        conn ← acquireWithDeadlineMs client.config connTimeoutMs2
-        let now5 ← (IO.monoMsNow : IO Nat)
-        if now5 ≥ deadline then throw expired
-        let budget2 := deadline - now5
-        let fullSql2 :=
-          s!"{beginTransactionSql true false}\nSET LOCAL statement_timeout = {min budget2 2147483647};\n{sql};\nCOMMIT;"
-        let timeoutMs2 := (min (budget2 + 1) 2147483647).toUInt32
-        try
-          let value ← conn.queryLinesTimeout fullSql2 timeoutMs2
-          cleanupBroken conn
-          return value
-        catch err2 =>
-          cleanupBroken conn
-          throw err2
+        let (conn2, res2) ← runReadAttempt client.config deadline sql expired
+        cleanupBroken conn2
+        IO.ofExcept res2
       else
         cleanupBroken conn
         throw err
@@ -262,11 +246,5 @@ public def readUntil (client : PersistentClient) (deadline : Nat) (sql : String)
     throw err
 
 end PersistentClient
-
-/-- Create a persistent, auto-reconnecting `Transaction` runner backed by `libpq` FFI. -/
-public def persistentTransaction (serviceFile : System.FilePath) (service : String)
-    (connectTimeoutSec : UInt32 := 5) : IO Transaction := do
-  let client ← PersistentClient.open serviceFile service connectTimeoutSec
-  return client.transaction
 
 end Hydra.Sql.PostgresFfi

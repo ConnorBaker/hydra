@@ -1,18 +1,19 @@
 module
 
+public import HydraSqlApi.Batch
 public import HydraSqlSQLiteFfi.Connection
 public import Std.Sync.Mutex
 
-/-! Thread-safe, auto-reconnecting and pooled persistent `libsqlite3` drivers.
+/-! Thread-safe, auto-reconnecting persistent `libsqlite3` client.
 Preserves `PRAGMA synchronous = EXTRA`, `PRAGMA foreign_keys = ON`,
-`busy_timeout = 5000`, and `DELETE` journal mode across operations, rolls back
-any transaction left open by a failed batch so persistent connections never
-stay poisoned, and keeps a serialized writer alongside a bounded read-only pool. -/
+`busy_timeout = 5000`, and `DELETE` journal mode across operations, and rolls
+back any transaction left open by a failed batch so persistent connections never
+stay poisoned. -/
 
 namespace Hydra.Sql.SQLiteFfi
 
 /-- SQLite transaction runner `(sql, readOnly) → IO String`. -/
-public abbrev Transaction := String → Bool → IO String
+public abbrev Transaction := Hydra.Sql.Transaction
 
 /-- Persistent SQLite connection configuration. -/
 public structure Config where
@@ -23,10 +24,12 @@ public structure Config where
   foreignKeys : Bool := true
   requireDeleteMode : Bool := true
 
-private def isInMemory (path : System.FilePath) : Bool :=
+/-- Whether `path` refers to an in-memory SQLite database. -/
+@[expose] public def isInMemory (path : System.FilePath) : Bool :=
   path.toString == ":memory:" || path.toString.startsWith "file::memory:"
 
-private def resolveConfigPath (path : System.FilePath) : IO System.FilePath := do
+/-- Resolve non-memory SQLite paths against the current working directory. -/
+@[expose] public def resolveConfigPath (path : System.FilePath) : IO System.FilePath := do
   if isInMemory path || path.isAbsolute then return path
   return (← IO.currentDir) / path
 
@@ -109,6 +112,14 @@ public def «open» (config : Config) : IO PersistentClient := do
   let conn ← Connection.open resolved.path resolved.create resolved.readOnly
     resolved.busyMs resolved.foreignKeys resolved.requireDeleteMode
   let mutex ← Std.Mutex.new { conn := some conn, allowCreate := false }
+  return ⟨resolved, mutex⟩
+
+/-- Resolve non-memory paths to absolute paths and create a persistent client
+that connects lazily on first use (never creating a missing file). -/
+public def openLazy (config : Config) : IO PersistentClient := do
+  let path ← resolveConfigPath config.path
+  let resolved := { config with path, create := false }
+  let mutex ← Std.Mutex.new { conn := none, allowCreate := false }
   return ⟨resolved, mutex⟩
 
 /-- Open a persistent SQLite client with keyword defaults matching `Connection.open`. -/
@@ -229,132 +240,5 @@ public def transaction (client : PersistentClient) : Transaction :=
   fun sql readOnly => client.queryLinesInTransaction sql (readOnly := readOnly)
 
 end PersistentClient
-
-/-- Create or open a SQLite store in `DELETE` mode with `EXTRA` sync, apply `schema`
-inside a transaction, and return the open persistent client. -/
-public def initializeStore (path : System.FilePath) (schema : String)
-    (busyMs : UInt32 := 5000) (foreignKeys : Bool := true) : IO PersistentClient := do
-  let client ← PersistentClient.openPath path (create := true) (readOnly := false)
-    (busyMs := busyMs) (foreignKeys := foreignKeys) (requireDeleteMode := true)
-  try
-    client.withTransaction fun c => c.exec schema
-    return client
-  catch err =>
-    client.close
-    throw err
-
-private structure PoolState where
-  readers : Array PersistentClient
-  nextReader : Nat := 0
-  closed : Bool := false
-
-/-- Persistent SQLite query and transaction driver with one serialized writer
-and a bounded round-robin pool of read-only reader connections.
-In-memory databases share the single writer connection because each `:memory:`
-connection opens an isolated database. -/
-public structure Pool where
-  private mk ::
-  writer : PersistentClient
-  private readers : Std.Mutex PoolState
-  config : Config
-
-namespace Pool
-
-/-- Open a persistent SQLite pool. For on-disk databases, opens one writable
-connection (unless `readOnly := true`) and `readerCount` read-only connections. -/
-public def «open» (path : System.FilePath)
-    (create : Bool := false) (readOnly : Bool := false)
-    (busyMs : UInt32 := 5000) (foreignKeys : Bool := true)
-    (requireDeleteMode : Bool := true) (readerCount : Nat := 2) : IO Pool := do
-  let resolvedPath ← resolveConfigPath path
-  let config : Config := {
-    path := resolvedPath, create, readOnly, busyMs, foreignKeys, requireDeleteMode }
-  let writer ← PersistentClient.open config
-  let readers ← if isInMemory resolvedPath then
-      pure #[]
-    else
-      let openedRef ← IO.mkRef (#[] : Array PersistentClient)
-      try
-        for _ in [:readerCount] do
-          let reader ← PersistentClient.open { config with create := false, readOnly := true }
-          openedRef.modify (·.push reader)
-        openedRef.get
-      catch err =>
-        for reader in (← openedRef.get) do
-          reader.close
-        writer.close
-        throw err
-  let mutex ← Std.Mutex.new { readers }
-  return ⟨writer, mutex, config⟩
-
-/-- Close the writer and all pooled reader connections. Idempotent. -/
-public def close (pool : Pool) : IO Unit := do
-  pool.writer.close
-  let readers ← pool.readers.atomically do
-    let st ← get
-    set { st with readers := #[], closed := true }
-    return st.readers
-  for reader in readers do
-    reader.close
-
-/-- Open a pool, pass it to `act`, and always close all connections on exit. -/
-public def withPool {α : Type} (path : System.FilePath) (act : Pool → IO α)
-    (create : Bool := false) (readOnly : Bool := false)
-    (busyMs : UInt32 := 5000) (foreignKeys : Bool := true)
-    (requireDeleteMode : Bool := true) (readerCount : Nat := 2) : IO α := do
-  let pool ← «open» path create readOnly busyMs foreignKeys requireDeleteMode readerCount
-  try
-    act pool
-  finally
-    pool.close
-
-private def pickClient (pool : Pool) (readOnly : Bool) : IO PersistentClient := do
-  unless readOnly do return pool.writer
-  pool.readers.atomically do
-    let st ← get
-    if st.closed then
-      throw (IO.userError "SQLite pool is closed")
-    if st.readers.isEmpty then
-      return pool.writer
-    let idx := st.nextReader % st.readers.size
-    set { st with nextReader := idx + 1 }
-    return st.readers[idx]?.getD pool.writer
-
-/-- Run `act` inside a transaction on a pooled reader (when `readOnly`) or the writer. -/
-public def withTransaction {α : Type} (pool : Pool)
-    (act : Connection → IO α) (readOnly : Bool := false) : IO α := do
-  let client ← pool.pickClient readOnly
-  client.withTransaction (readOnly := readOnly) act
-
-/-- Execute a SQL batch directly on a pooled reader (when `readOnly`) or the writer. -/
-public def queryLines (pool : Pool) (sql : String) (readOnly : Bool := false) : IO String := do
-  let client ← pool.pickClient readOnly
-  client.queryLines sql
-
-/-- Execute a SQL batch inside a transaction on a pooled reader (when `readOnly`) or the writer. -/
-public def queryLinesInTransaction (pool : Pool) (sql : String) (readOnly : Bool := false) :
-    IO String := do
-  let client ← pool.pickClient readOnly
-  client.queryLinesInTransaction sql (readOnly := readOnly)
-
-/-- Execute a write SQL batch on the serialized writer connection. -/
-public def exec (pool : Pool) (sql : String) : IO Unit :=
-  pool.writer.exec sql
-
-/-- Execute a parameterized write SQL statement on the serialized writer connection. -/
-public def execParams (pool : Pool) (sql : String) (params : Array Param) : IO Unit :=
-  pool.writer.execParams sql params
-
-/-- Execute a parameterized SQL query on a pooled reader (when `readOnly`) or the writer. -/
-public def queryLinesParams (pool : Pool) (sql : String) (params : Array Param)
-    (readOnly : Bool := false) : IO String := do
-  let client ← pool.pickClient readOnly
-  client.queryLinesParams sql params
-
-/-- View this pool as a `Transaction` (`sql → readOnly → IO String`). -/
-public def transaction (pool : Pool) : Transaction :=
-  fun sql readOnly => pool.queryLinesInTransaction sql (readOnly := readOnly)
-
-end Pool
 
 end Hydra.Sql.SQLiteFfi
