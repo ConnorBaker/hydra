@@ -5,9 +5,11 @@ import HydraCompletionLaws.PromotionRoute
 import HydraSystemLaws.Execution.Promotion.SharedWriter
 import HydraCompletionPostgresLaws.Promotion
 import HydraCompletionSQLiteLaws.Store
+import HydraTestSupport.Assertions
 
 open Hydra.Completion.Promotion
 open Hydra.Completion.PromotionRoute (State Store View)
+open Hydra.TestSupport (requireProp)
 
 private def scope := "live:customer's\nstream"
 private def oldRoute : Route := ⟨"old.example", 18446744073709551615⟩
@@ -26,8 +28,7 @@ private def evidence (request : Request) (offset : Nat) : Receipt :=
   ⟨request, ⟨request, applied offset⟩, ⟨request, .standby, applied (offset + 1)⟩,
     ⟨request, .writer, applied (offset + 2)⟩⟩
 
-private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev require := @requireProp
 
 -- Exact compact bytes emitted by the original promotion coordinator. The
 -- gate and ledgers compare request bytes and recover the first receipt.

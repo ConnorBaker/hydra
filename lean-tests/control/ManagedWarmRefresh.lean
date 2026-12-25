@@ -6,6 +6,7 @@ import HydraSqlPostgres.Service
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraElasticityPostgresLaws.Managed.Registration
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraTestSupport.Assertions
 
 /-! Exercise the installed refresh producer against the original PostgreSQL
 writer. Replace an admitted actor inside the listener check while preserving
@@ -15,9 +16,7 @@ open Lean (Json toJson)
 open Hydra Hydra.Agent Hydra.Completion Hydra.Controller
 open Hydra.Controller.WarmPool.Postgres
 open Std.Async Std.Net
-
-private def require (test : Bool) (message : String) : IO Unit := do
-  unless test do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def serve (callback : IO H2.StreamHandler) (run : UInt16 → IO Unit) : IO Unit := do
   let socket ← TCP.Socket.Server.mk

@@ -6,6 +6,7 @@ import HydraCompletionSQLite.ResourceReserved
 import HydraElasticityKubernetes.Directory.ExecutorDirectory
 import HydraDirectoryMemory.ExecutorDirectory.Memory
 import HydraElasticitySQLite.WarmPool
+import HydraTestSupport.Assertions
 
 /-! Real direct permissions, charges and idle gate with a simulated
 replica provider. The fixture claims permissions but starts no processes. -/
@@ -13,9 +14,7 @@ replica provider. The fixture claims permissions but starts no processes. -/
 open Hydra.Controller
 open Hydra.Agent Hydra.Completion Hydra.Controller.WarmPool
 open Hydra.Agent.Control (DispatchHandle)
-
-private def require (ok : Bool) (why : String) : IO Unit := do
-  unless ok do throw (IO.userError why)
+open Hydra.TestSupport (require)
 
 private def rejected (action : IO α) : IO Unit := do
   let .error _ ← action.toBaseIO | throw (IO.userError "unexpected success")

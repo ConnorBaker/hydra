@@ -3,8 +3,10 @@ import HydraCompletionSQLite.Evidence
 import HydraDeliveryNix.RetainedPublication.Nix
 import HydraAdmissionSQLite.SharedRealization
 import HydraCompletionLaws.Execution.ReservedEvidence
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
+open Hydra.TestSupport (requireProp)
 
 private abbrev JointStore := ReservedEvidenceStore UInt64 UInt64 String ByteArray
 
@@ -15,8 +17,7 @@ private def successor : GrantRecovery.Request UInt64 String := ⟨20, some 0, "r
 private def nextJob : GrantRecovery.Request UInt64 String := ⟨30, none, "other dispatch"⟩
 private def reference := ByteArray.mk #[0, 255, 39, 10, 58, 128]
 
-private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev require := @requireProp
 
 private def seed (sqlite database : System.FilePath) : IO Unit := do
   let legacy ← ReservedSQLite.openStore sqlite database "legacy" 1

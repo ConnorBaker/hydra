@@ -4,12 +4,11 @@ import HydraQueuePostgres.Enrollment
 import HydraQueueNix.NamedPlacement.Offer
 import HydraEvaluation.IetsJournal.Reader
 import HydraQueuePostgresLaws.Enrollment
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Completion Hydra.Evaluator
 open NamedEvaluationMaterialization Checkpoint SuccessorSelection RemoteEvaluationWork
-
-private def check (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def work (number : UInt64) (journal : Char) (token : UInt8)
     (source := "release.nix") : IO Descriptor := do

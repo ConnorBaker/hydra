@@ -3,14 +3,13 @@ import HydraRegistryShardSQLite.IetsRun
 import HydraRegistryShardSQLite.IetsCoverage
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Hydra.Controller
 open Hydra.Controller.ShardAuthority
 open Hydra.Evaluator
 open Hydra.Evaluator.ShardPlanner (Geometry geometry)
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def attempt : Journal.Attempt := ⟨77, 3⟩
 private def root : SQLite.Obligation := ⟨"root", "scope containing accepted jobs"⟩

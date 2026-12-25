@@ -4,16 +4,15 @@ import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Reserved
 import HydraAdmissionLaws.LiveAdmission
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.Controller
 open Hydra.Scheduler (Snapshot)
+open Hydra.TestSupport (expect)
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
 private abbrev AdmissionObservation := AdmissionLoop.Observation UInt64 UInt64 String
-
-private def expect (ok : Bool) (failure : String) : IO Unit := do
-  unless ok do throw (IO.userError failure)
 
 -- The same public snapshot and solver reply can name different grant
 -- calls. Resolve only the capture supplied to this invocation.

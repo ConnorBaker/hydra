@@ -1,9 +1,11 @@
 import HydraCompletionSQLite.Evidence
 import HydraCompletionSQLite.History
 import HydraDeliveryNix.RetainedPublication.Nix
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.Controller.RetainedPublication
+open Hydra.TestSupport (requireProp)
 
 private abbrev Work := GrantRecovery.Dispatch UInt64 UInt64 String
 private abbrev FixtureRetention := Retention Work ByteArray ByteArray ByteArray
@@ -11,8 +13,7 @@ private abbrev FixtureRetention := Retention Work ByteArray ByteArray ByteArray
 private def key : Key := ⟨12, 3⟩
 private def artifact : ByteArray := ByteArray.mk #[0, 255, 63, 128]
 
-private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev require := @requireProp
 
 private def referenceFor (key : Key) (work : Work) : ByteArray :=
   s!"{key.request}/{key.generation}/{work.operation}/{work.claimant}/{work.assignment}/{work.descriptor}".toUTF8

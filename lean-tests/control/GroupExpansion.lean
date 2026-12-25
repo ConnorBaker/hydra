@@ -10,17 +10,13 @@ import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgres.HeldRound
 import HydraSqlPostgres.Service
+import HydraTestSupport.Assertions
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open NamedEvaluationMaterialization RealizationHandoff
 open NamedEvaluationMaterialization.Postgres
 open WarmPool.Postgres
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
-
-private def reject (op : IO α) (reason : String) : IO Unit := do
-  let .error _ ← op.toBaseIO | throw (IO.userError reason)
+open Hydra.TestSupport (check reject)
 
 private def mkPlacement (id worker : String) (op claimant : UInt64) : NamedPlacement :=
   ⟨id, worker, op, claimant, "ci", "local", #[⟨"cpu", 1⟩]⟩

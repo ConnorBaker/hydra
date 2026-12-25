@@ -3,6 +3,7 @@ import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraEvaluation.ReportRanges.Reader
 import HydraQueueNixLaws.ReportMaterialization.Derivation
 import HydraEvaluationLaws.ReportRanges.Reader
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.PositiveDiscovery
 open Hydra.Controller.RealizationHandoff (Registry)
@@ -10,6 +11,7 @@ open Hydra.Controller.ReportMaterialization (State step)
 open Hydra.Evaluation (InputObservation)
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt Reader)
+open Hydra.TestSupport (require)
 
 private def attempt : Attempt := ⟨42, 3⟩
 private def input : InputObservation Nat String String := ⟨7, "locked revision", "trigger 7"⟩
@@ -38,9 +40,6 @@ private def graph (root outputBasename : String) : String :=
     }}
   }"#
   (template.replace "ROOT" root).replace "OUTPUT" outputBasename
-
-private def require (condition : Bool) (message : String) : IO Unit :=
-  unless condition do throw (IO.userError message)
 
 private def document (root outputBasename : String) : IO DerivationJson.Document :=
   IO.ofExcept ((DerivationJson.parse (graph root outputBasename)).mapError (IO.userError ∘ reprStr))

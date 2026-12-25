@@ -6,13 +6,12 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraTestSupport.Assertions
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Evaluator Std.Async Std.Net
 open NamedEvaluationMaterialization.Postgres PostgresAdmission.Identity
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (check)
 
 private def prepare (tx : Sql.Postgres.Transaction) (c : Config)
     (mode : ResourceReservedPostgres.Mode) : IO Unit := do

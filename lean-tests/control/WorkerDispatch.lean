@@ -9,20 +9,19 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraWorkerServerLaws.Grpc
+import HydraTestSupport.Assertions
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion
 open Hydra.Controller.WorkerDispatch
 open Hydra.Agent.Control (Command Evidence Reply)
 open Std.Async Std.Net
+open Hydra.TestSupport (require)
 
 -- A private structure constructor once let callers turn a raw handle into
 -- a grant without observing a dispatch or recovering a winning receipt.
 example (grant : Grant) : Grant := by
   fail_if_success constructor
   exact grant
-
-private def require (test : Bool) (message : String) : IO Unit := do
-  unless test do throw (IO.userError message)
 
 private def proposal : Hydra.GrantProposal.Call UInt64 UInt64 String :=
   ⟨⟨1, 1⟩, 8, ⟨4, none, "controller profile"⟩⟩

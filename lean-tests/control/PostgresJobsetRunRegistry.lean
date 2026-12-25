@@ -1,6 +1,8 @@
 import HydraRegistryPostgres.JobsetRunRegistry
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Controller.JobsetRunRegistry
+open Hydra.TestSupport (require)
 
 private abbrev BytesRun := Run ByteArray ByteArray
 private abbrev BytesRegistry := Registry ByteArray ByteArray ByteArray ByteArray
@@ -12,9 +14,6 @@ private def request := "original request".toUTF8
 private def alternative := "different request".toUTF8
 private def firstBinding := ByteArray.mk #[0, 255, 10, 58, 39]
 private def secondBinding := "a different candidate after input resolution".toUTF8
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def sameRun (left right : BytesRun) : Bool :=
   left.attempt == right.attempt && left.request.data == right.request.data && left.binding.data == right.binding.data

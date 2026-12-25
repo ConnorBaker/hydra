@@ -4,9 +4,11 @@ import HydraRegistryStorageLaws.JobsetTransfer
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraFoundationProof.WP
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Controller.JobsetRunRegistry
 open Hydra.WP (World)
+open Hydra.TestSupport (require reject)
 
 private abbrev ByteRegistry := Registry ByteArray ByteArray ByteArray ByteArray
 private abbrev OpenRange := Allocation → IO ByteRegistry
@@ -22,11 +24,7 @@ private def trigger := "shared trigger".toUTF8
 private def request := "shared submission".toUTF8
 private def binding := ByteArray.mk #[0, 255, 10, 58, 39]
 
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
-
-private def refused {α : Type} (call : IO α) (message : String) : IO Unit := do
-  require (!(← call.toBaseIO).isOk) message
+private abbrev refused := @reject
 
 private def assigned (owner : String) (plan := ranges) : IO Allocation :=
   IO.ofExcept (Allocation.reserve owner plan)

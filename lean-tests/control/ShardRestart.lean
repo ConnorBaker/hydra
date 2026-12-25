@@ -3,9 +3,11 @@ import HydraRegistryShardSQLite.Sealing
 import HydraRegistryShardSQLite.Delegation
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.ShardAuthority.SQLite
 open Hydra.Controller.ShardAuthority
+open Hydra.TestSupport (requireProp reject)
 
 /-! Exercise the authority, producer journal, and intent registry across four independent
 controller processes. The producer rows and scope certificates are fixtures. -/
@@ -97,8 +99,7 @@ private def roster : Ledger.Roster := ⟨parent, "finite names v1", [
 private def openAuthority (sqlite database : String) : IO Registry :=
   openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some verifyReport) (roster := some roster)
 
-private def check (condition : Prop) [Decidable condition] (failure : String) : IO Unit := do
-  unless condition do throw (IO.userError failure)
+private abbrev check := @requireProp
 
 private def observed (report : Report) : ByteArray :=
   (Lean.toJson (report.name, report.fact)).compress.toUTF8
@@ -217,8 +218,7 @@ private def checkEarlyIntent (realizations : Realizations) (citation : Report) :
     recorded.ordinal = early.ordinal ∧ recorded.evidence = (Lean.toJson early).compress.toUTF8)
     "the realization intent lost its first accepted citation"
 
-private def fails (action : IO α) (message : String) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError message)
+private abbrev fails := @reject
 
 private def runSql (sqlite database batch : String) : IO Unit := do
   let result ← IO.Process.output {

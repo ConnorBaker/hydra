@@ -3,12 +3,14 @@ import HydraQueue.NamedEvaluationMaterialization.Codec
 import HydraQueueNix.NamedPlacement.Offer
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionPostgres.ResourceReserved
+import HydraTestSupport.Assertions
 
 /-! Reuse two enrolled operation identities across distinct realization keys.
 Run the same guarded comparisons through two independent named SQL adapters. -/
 
 open Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open NamedEvaluationMaterialization RealizationHandoff
+open Hydra.TestSupport (require)
 
 private def limits : Array ResourceReservation.Limit := #[⟨"a", 2⟩, ⟨"b", 2⟩]
 
@@ -24,9 +26,6 @@ private def selected (n : UInt64) : IO SelectedIntent := do
       2, rule.name, ⟨"/nix/store/early.drv", #[(rule.output, some "/nix/store/result")]⟩⟩
   let bytes ← IO.ofExcept (renderEvidence (NamedPlacement.encodeOffer limits) #[rule] 3 0 report rule.output)
   return report.intent (fun _ _ => bytes) rule.output
-
-private def require (test : Bool) (why : String) : IO Unit := do
-  unless test do throw (IO.userError why)
 
 private def exercise (openPool : IO ResourceReservation.Store) (replace : Bool) : IO Unit := do
   let item ← selected (if replace then 8 else 7)

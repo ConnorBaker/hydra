@@ -9,10 +9,12 @@ import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
 import HydraQueuePostgres.NamedEvaluationConsumer.Retry
 import HydraQueuePostgresLaws.NamedEvaluationConsumer
+import HydraTestSupport.Assertions
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue Hydra.Evaluator RemoteEvaluationWork
 open PostgresAdmission.Identity NamedEvaluationConsumer NamedEvaluationConsumer.Postgres
 open Lean (Json toJson)
+open Hydra.TestSupport (check reject)
 
 private abbrev Tx := Hydra.Sql.Postgres.Transaction
 private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 2⟩, ⟨"io", 1⟩, ⟨"memory", 2⟩]
@@ -20,9 +22,6 @@ private def pool := "evaluation turnover"
 private def scopeName := "consumer"
 private def scopeBytes := scopeName.toUTF8
 private def token (n : UInt8) : ByteArray := ⟨Array.replicate 32 n⟩
-
-private def check (test : Bool) (message : String) : IO Unit :=
-  unless test do throw (IO.userError message)
 
 private def readPins (source writer : Tx) (dir : System.FilePath) (seed : Bool) : IO Config := do
   let file := dir / "pins"
@@ -125,8 +124,7 @@ private def approve (old : GrantCall) (work : Descriptor) (i : JoinedRetry.Inten
 private def denied (action : IO JoinedRetry.Result) (message : String) : IO Unit := do
   let .refused ← action | throw (IO.userError message)
 
-private def unavailable (action : IO JoinedRetry.Result) (message : String) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError message)
+private abbrev unavailable := @reject JoinedRetry.Result
 
 private def held (store : ResourceReservation.Store) (old next : GrantCall) : IO Unit := do
   check ((← store.authority.authority old.key) == .pending (some 0) &&

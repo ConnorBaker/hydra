@@ -1,12 +1,14 @@
 import HydraAdmission.RetiringAdmission
 import HydraCompletionSQLite.Reserved
 import HydraAdmissionSQLite.GrantProposalJournal
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.ProposalRetirement (Call Ledger)
 open Hydra.Controller
 open Hydra.Controller.GrantProposalJournal (Journal)
 open Hydra.PreparedPlacement (Policy)
+open Hydra.TestSupport (expect)
 
 private def old : Call := ⟨⟨1, 0⟩, 10, ⟨5, none, "original worker"⟩⟩
 private def other : Call := ⟨old.key, 11, ⟨6, none, "another pending worker"⟩⟩
@@ -18,9 +20,6 @@ private def inventory : LiveAdmission.Inventory UInt64 UInt64 String :=
     ⟨"changed", "a", old.operation, old.request.claimant, "stale offer with changed binding"⟩,
     ⟨"another", "b", other.operation, other.request.claimant, other.request.descriptor⟩,
     ⟨"replacement", "c", replacement.operation, replacement.request.claimant, replacement.request.descriptor⟩]⟩]⟩
-
-private def expect (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def once (journal : Journal UInt64 UInt64 String) (ledger : Ledger) (policy : Call → IO Policy) :
     IO RetiringAdmission.Sweep := do

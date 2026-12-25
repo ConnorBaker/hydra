@@ -1,14 +1,15 @@
 import HydraSystemLaws.Execution.Promotion.SharedWriter
 import HydraSystemLaws.Execution.Promotion.PartitionFence
+import HydraTestSupport.Assertions
 
 open Hydra.Completion.Promotion
 open Hydra.Completion.Promotion.PartitionFence
+open Hydra.TestSupport (requireProp)
 
 private def position (offset : Nat) : Position := ⟨"journal", offset⟩
 private def request : Request := ⟨"promote", "completion", ⟨"old", 0⟩, ⟨"standby", 1⟩, position 8⟩
 
-private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev require := @requireProp
 
 private inductive Call
   | close | exclude | replay | activate | install

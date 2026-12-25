@@ -18,6 +18,7 @@ import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraQueuePostgresLaws.JointRealizationConsumer
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.RegistrationAdmission
+import HydraTestSupport.Assertions
 
 /-! The operator provisions independent registration, reservation and
 worker histories with one retained placement. A separate login runs only
@@ -26,9 +27,7 @@ the installed ordinary issuer. -/
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open PostgresAdmission.Identity
 open Lean (Json toJson)
-
-private def check (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 3⟩]
 
