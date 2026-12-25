@@ -511,29 +511,6 @@ public def reconcileManagedPage (worker : Worker OperationId Claimant Descriptor
   let outcomes ← bindings.mapM fun binding => worker.recoverBinding journal boundary binding true
   return (next, outcomes)
 
-/-- Reap managed holds after a positive, passive observation that the launch
-ended with a command error. Even a current dispatch may retire once that exact
-occurrence is joined. Confirmation still retains durable quiescence before
-settlement. This sweep never proposes a logical failure or starts work. -/
-public def reapJoinedFailures (worker : Worker OperationId Claimant Descriptor Output Decision) :
-    IO (Array (Handle OperationId Claimant Descriptor × Except IO.Error Settlement)) := do
-  let some (journal, boundary) := worker.managed | return #[]
-  let some recover := boundary.recoverJoinedFailure | return #[]
-  let bindings ← journal.unsettled boundary.scope
-  let mut reaped := #[]
-  for binding in bindings do
-    let handle : Handle OperationId Claimant Descriptor := ⟨binding.key, binding.dispatch⟩
-    let result : IO (Option Settlement) := OptionT.run do
-      let execution := boundary.identity handle
-      guard (binding.occurrence = execution.occurrence)
-      guard (← OptionT.lift (recover execution handle))
-      OptionT.lift (worker.finishRetirement handle)
-    match ← result.toBaseIO with
-    | .ok none => pure ()
-    | .ok (some settlement) => reaped := reaped.push (handle, .ok settlement)
-    | .error error => reaped := reaped.push (handle, .error error)
-  return reaped
-
 end Worker
 
 end Hydra.Agent.ExecutionAuthority

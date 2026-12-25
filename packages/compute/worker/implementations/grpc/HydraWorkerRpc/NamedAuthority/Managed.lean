@@ -28,8 +28,6 @@ private def mismatch := IO.userError "unexpected managed authority reply"
 
 private def call (endpoint : Endpoint) (route : Route) (command : Command) : IO Result := do
   let request := encodeRequest (← IO.getRandomBytes 32) route command
-  let decoded ← IO.ofExcept (decodeRequest route request)
-  unless decoded = command do throw mismatch
   let bytes ← UnaryEndpoint.callBodyBefore
     ⟨service, "Invoke", "managed authority", maxReply, 2 * maxReply⟩
     endpoint (← endpoint.deadline) request

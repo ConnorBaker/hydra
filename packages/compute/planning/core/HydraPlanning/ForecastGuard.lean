@@ -22,6 +22,18 @@ namespace ForecastGuard
 
 open Lean (Json fromJson? toJson)
 
+/-- Optional half-open UTC validity window `[originMs, validUntilMs)`. -/
+public structure ValidityWindow where
+  /-- Planning grid origin in milliseconds since the Unix epoch. -/
+  originMs : Option Nat
+  /-- Exclusive end of the operator-specified validity window. -/
+  validUntilMs : Option Nat
+  deriving DecidableEq, Repr
+
+/-- Extract the optional validity window from a `ForecastGuard`. -/
+@[expose] public def validityWindow (g : ForecastGuard) : ValidityWindow :=
+  ⟨g.originMs, g.validUntilMs⟩
+
 /-- A supplied identity must be nonblank and an explicit validity interval
 must have both endpoints in strictly increasing order. -/
 public def validate (g : ForecastGuard) : Except String Unit := do

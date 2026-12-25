@@ -2,6 +2,9 @@ module
 
 public import HydraWorkerFilesystem.ExecutionBoundary
 public import HydraNix.Nix
+import HydraFoundation.Config
+import HydraFoundation.Fs
+import HydraFoundation.Process
 
 /-!
 A fresh directory under the protected execution authority belongs to one
@@ -43,14 +46,10 @@ private def link (directory : System.FilePath) (identity : Recovery.ExecutionIde
   return parent / (if output == "out" then "result" else "result-" ++ output)
 
 private def isLink (file : System.FilePath) : IO Bool := do
-  try
-    let .symlink := (← file.symlinkMetadata).type
-      | throw (IO.userError "unexpected file at managed output root")
-    return true
-  catch error =>
-    match error with
-    | .noFileOrDirectory .. => return false
-    | _ => throw error
+  let some info ← Hydra.Fs.absentOr file.symlinkMetadata | return false
+  let .symlink := info.type
+    | throw (IO.userError "unexpected file at managed output root")
+  return true
 
 /-- Observe this exact registration. A missing link can also mean that a
 concurrent handover already removed it. A different target is an error. -/
@@ -58,14 +57,13 @@ public def present (directory : System.FilePath) (identity : Recovery.ExecutionI
     (output path : String) (client : Store.Nix.Client) : IO Bool := do
   let file ← link directory identity output
   unless ← isLink file do return false
-  unless client.executable.isAbsolute && (System.FilePath.mk path).isAbsolute &&
-      !path.contains '\n' && !path.contains '\r' && !path.contains '\x00' do
+  unless Hydra.Config.isSafeAbsolutePath client.executable &&
+      Hydra.Config.isSafeAbsolutePath (System.FilePath.mk path) (allowNewlines := false) do
     throw (IO.userError "invalid output root query")
-  let result ← IO.Process.output {
+  let stdout ← Hydra.Process.runChecked "managed output root lookup" {
     cmd := client.executable.toString
     args := #["--store", client.store, "--query", "--roots", "--", path] }
-  unless result.exitCode == 0 do throw (IO.userError "managed output root lookup failed")
-  if (result.stdout.splitOn "\n").contains s!"{file} -> {path}" then return true
+  if (stdout.splitOn "\n").contains s!"{file} -> {path}" then return true
   if ← isLink file then throw (IO.userError "managed output root registration mismatch")
   return false
 
@@ -82,10 +80,6 @@ public def release (directory : System.FilePath) (identity : Recovery.ExecutionI
     (output path : String) (client : Store.Nix.Client) : IO Unit := do
   if ← present directory identity output path client then
     let file ← link directory identity output
-    try IO.FS.removeFile file
-    catch error =>
-      match error with
-      | .noFileOrDirectory .. => pure ()
-      | _ => throw error
+    discard <| Hydra.Fs.absentOr (IO.FS.removeFile file)
 
 end Hydra.Agent.NixExecutionBoundary.OutputRoot

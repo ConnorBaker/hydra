@@ -25,6 +25,24 @@ where the meter's declared population includes it. -/
   /-- Sampled memory with the scope's declared basis. -/
   memoryBytes : Option Nat
 
+/-- Pure measurement contract identifying what a sampler observes, excluding its I/O action. -/
+public structure MeterSpec where
+  /-- The exact authority and execution occurrence the provider observes. -/
+  execution : Execution
+  /-- Identity of the observed physical incarnation within that provider. -/
+  incarnation : String
+  /-- The scheduler's identifier for the worker being observed. -/
+  worker : String
+  /-- An attributed key for comparing comparable workloads. -/
+  workKey : String
+  /-- Which population and memory account are measured. -/
+  scope : Scope
+  /-- Clock used for successive readings. -/
+  clock : Clock
+  /-- Which work is being measured, fixed for the lifetime of the attachment. -/
+  kind : Kind := .realization
+  deriving DecidableEq, BEq
+
 /-- A read-only provider attached to one physical execution incarnation. -/
 public structure Source where
   /-- The exact authority and execution occurrence the provider observes. -/
@@ -43,6 +61,11 @@ public structure Source where
   read : IO (Option Reading)
   /-- Which work is being measured, fixed for the lifetime of the attachment. -/
   kind : Kind := .realization
+
+/-- Extract the pure measurement contract from a live `Source`. -/
+@[expose] public def Source.spec (source : Source) : MeterSpec :=
+  ⟨source.execution, source.incarnation, source.worker, source.workKey,
+    source.scope, source.clock, source.kind⟩
 
 /-- Form an interval from observations of the same incarnation with advancing
 time. A missing or decreasing CPU counter leaves CPU unavailable. -/

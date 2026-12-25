@@ -1,6 +1,7 @@
 module
 
 public import Lean.Data.Json
+import HydraFoundation.Config
 
 /-! A versioned launch description binds a profile alias to the selected
 derivation and output before the worker is allowed to consume its grant. -/
@@ -54,8 +55,9 @@ public def decode (value : String) : Except String Expected := do
     throw "named realization requires an exact launch descriptor"
   unless value.startsWith versionOne && value.utf8ByteSize ≤ 8192 do
     throw "unsupported or oversized worker launch descriptor"
-  let expected : Expected ← (Json.parse (value.drop versionOne.length).toString).bind fromJson?
-  unless (← encode expected) == value do throw "noncanonical worker launch descriptor"
-  return expected
+  Hydra.Config.decodeCanonical
+    (fun raw => (Json.parse (raw.drop versionOne.length).toString).bind fromJson?)
+    (fun expected => (encode expected).toOption.getD "")
+    value "noncanonical worker launch descriptor"
 
 end Hydra.Agent.LaunchDescriptor

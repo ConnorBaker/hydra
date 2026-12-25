@@ -39,8 +39,26 @@ structure UploadEnv where
 /-- Shared upload/read monad over `UploadEnv` and `PlanError`. -/
 abbrev UploadM := ReaderT UploadEnv (ExceptT PlanError IO)
 
+/-- Generic specification of a contiguous, offset-tracked paged unary exchange.
+Unifies input page sending (`InItem`) and output page assembly (`OutItem`) over
+a common `call` / `ack` envelope. -/
+structure PagedUnaryExchange (Item Acc : Type) where
+  /-- Method name used for each page exchange. -/
+  method : String
+  /-- Build the wire request for a page starting at `offset`. -/
+  encodePage : Nat → Item → ByteArray
+  /-- Validate the reply bytes and advance the accumulator. -/
+  acceptPage : Nat → Acc → ByteArray → Except PlanError Acc
+
 def callMethod (method : String) (bytes : ByteArray) : UploadM ByteArray := fun env =>
   ExceptT.mk (env.call method bytes)
+
+/-- Execute one step of a `PagedUnaryExchange`, advancing from `offset` and
+returning the updated accumulator. -/
+def PagedUnaryExchange.step {Item Acc : Type} (ex : PagedUnaryExchange Item Acc)
+    (offset : Nat) (item : Item) (acc : Acc) : UploadM Acc := do
+  let payload ← callMethod ex.method (ex.encodePage offset item)
+  MonadExcept.ofExcept (ex.acceptPage offset acc payload)
 
 def done (snapshot : Snapshot) (extent : Nat) (selected : Response.Rows) :
     UploadM Snapshot.Plan := fun _ =>

@@ -127,7 +127,6 @@ def client (endpoint : Transport.Grpc.Endpoint) (policy : Policy) :
     let .ok token ← (IO.getRandomBytes 32).toBaseIO
       | return .error (.invalidRequest "missing invocation")
     let sent := encode token q
-    unless decode sent = some q do return .error (.invalidRequest "invalid joint worker request")
     let deadline ← endpoint.deadline
     let result ← (unaryEndpoint.callBodyBefore endpoint deadline sent).toBaseIO
     match result with

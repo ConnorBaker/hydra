@@ -440,10 +440,4 @@ does not establish whether any bytes reached the planner. -/
 def attempt (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat) (limits : Limits) :=
   callNativeBefore host address deadline limits service method
 
-/-- A fresh Plan attempt with the original host and resolver. A transport
-error alone does not establish whether the request reached a planner. -/
-def endpointAttempt (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat) (limits : Limits)
-    (resolve : Hydra.Transport.Grpc.AddressResolver) :=
-  callEndpointBefore endpoint deadline limits resolve
-
 end Hydra.Scheduler.Grpc.Unary

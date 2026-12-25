@@ -30,8 +30,7 @@ private def Config.storage (config : Config) : IO Storage := do
     | some path => pure (some path)
     | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
     | throw (IO.userError "configure sqlite or set HYDRA_SCHEDULER_SQLITE")
-  unless sqlite.isAbsolute && config.ledger.isAbsolute && !sqlite.toString.contains '\x00' &&
-      !config.ledger.toString.contains '\x00' do
+  unless Hydra.Config.isSafeAbsolutePath sqlite && Hydra.Config.isSafeAbsolutePath config.ledger do
     throw (IO.userError "expected absolute sqlite and ledger paths")
   let lineage := Completion.SQLiteHistory.atIdentity "hydra_resource_reserved" config.history sqlite config.ledger
   let claimants := config.settings.workers.map (·.claimant)
@@ -86,17 +85,15 @@ private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => d
 private def serve (address : String) (options : List String) : IO UInt32 := do
   let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort address)
   let (limits, remainder) ← IO.ofExcept (Limits.parseOptions options)
-  let planner := Hydra.Scheduler.Grpc.firstFitPlanner
-  let server := Hydra.Scheduler.Grpc.nativeServer planner limits
-  let config : H2.ServerConfig := { host, port }
-  match remainder with
-    | [] => Hydra.Scheduler.Grpc.serveH2c server config limits
-    | ["--upload-bytes", value] => do
+  let uploadBytes? ← match remainder with
+    | [] => pure none
+    | ["--upload-bytes", value] =>
       let some retainedBytes := value.toNat?
         | throw (IO.userError "expected a decimal byte count after --upload-bytes")
-      let server ← Hydra.Scheduler.Grpc.Upload.register server { retainedBytes } limits planner
-      Hydra.Scheduler.Grpc.listenH2c config (Hydra.Scheduler.Grpc.Upload.handler server limits)
+      pure (some retainedBytes)
     | _ => throw (IO.userError s!"unexpected server options: {remainder}")
+  Hydra.Scheduler.Grpc.Upload.serveCommand host port limits uploadBytes?
+    Hydra.Scheduler.Grpc.firstFitPlanner
   return 0
 
 private def usage :=
