@@ -3,6 +3,7 @@ import HydraEvaluationLaws.RealizationHandoff
 import HydraRegistry.RealizationHandoff
 import HydraRegistryLaws.ReconciliationTrace
 import Std.Sync.Mutex
+import HydraTestSupport.Assertions
 
 /- Run with `lake env lean --run lean-tests/gateways/RealizationHandoff.lean`.
 The test supplies reference stores in one process and exercises independent
@@ -14,6 +15,7 @@ open Hydra.Controller.RealizationHandoff
 open Hydra.Evaluation
 open Hydra.Evaluator
 open Hydra.Evaluator.Ingestion
+open Hydra.TestSupport (checkMsg)
 
 deriving instance DecidableEq for InputObservation
 deriving instance DecidableEq for Hydra.Realization.Citation
@@ -31,8 +33,7 @@ private structure RealizationEvidence where
 
 private abbrev Table := ReportTable Nat String String Iets.Job Iets.Diagnostic Outcome
 
-private def check (message : String) (result : Bool) : IO Unit :=
-  unless result do throw (IO.userError message)
+private abbrev check := checkMsg
 
 private def storeOf {Descriptor : Type} [DecidableEq Descriptor]
     (state : Std.Mutex (GrantRecovery.State Nat Nat Descriptor)) :

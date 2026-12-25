@@ -4,6 +4,7 @@ import HydraCompletionSQLite.ResourceReserved
 import HydraQueueSQLite.DurableQueue.HeldRound
 import HydraQueuePostgresLaws.JointRealizationConsumer
 import HydraQueueSQLiteLaws.NamedRealizationConsumer
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.DurableQueue
 open Hydra.Completion
@@ -19,8 +20,8 @@ private def submit (store : ReservedStore) (call : Call) (assignment : Nat) : IO
     | throw (IO.userError "comparison did not grant")
   unless got == assignment do throw (IO.userError "unexpected assignment")
 
-private def reject (action : IO α) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError "expected a refused page")
+private def reject (action : IO α) : IO Unit :=
+  Hydra.TestSupport.reject action "expected a refused page"
 
 -- Refuse the first row only after its peer has had a chance to run. A
 -- failed postcheck keeps the page. A one-shot refusal can still save it.

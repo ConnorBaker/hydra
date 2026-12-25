@@ -1,5 +1,6 @@
 import HydraRegistryLaws.Execution.RealizationRegistration
 import HydraQueueLaws.Registry.RemoteJobset
+import HydraTestSupport.Assertions
 
 /- Run with `lake env lean --run lean-tests/control/ReportMaterialization.lean`. -/
 
@@ -10,6 +11,7 @@ open Hydra.Evaluation (InputObservation)
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt Reader)
 open Hydra.Realization.Registration (Intent)
+open Hydra.TestSupport (checkMsg)
 
 private abbrev Evidence := String × String
 private abbrev Selected := Intent Attempt (List String) String Evidence
@@ -27,8 +29,7 @@ private def rawReports : Array ByteArray := #[
   "{ \"outputs\": { \"debug\": null, \"out\": null }, \"drvPath\": \"first.drv\", \"attrPath\": [\"ci\",\"first\"] }".toUTF8
 ]
 
-private def check (message : String) (condition : Bool) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev check := checkMsg
 
 private def checkReadBounds : IO Unit := do
   let cursor := Remote.Cursor.initial attempt ()

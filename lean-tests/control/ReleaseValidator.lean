@@ -3,8 +3,10 @@ import HydraRegistryLaws.Execution.ReleaseValidator
 import HydraRegistryLaws.StandingEvaluation.Release
 import HydraEvaluation.IetsJournal.Reader
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Hydra.Release.Validator
+open Hydra.TestSupport (check)
 
 namespace ReleaseCheck
 
@@ -361,9 +363,6 @@ private def direct (job : Iets.Job) (output : String) : Option (String × String
 
 private def extract (preview : Release.Preview ByteArray Iets.Job) (cursor : Cursor) :=
   Release.project single preview (fun (r, _) => (r.name, r.result.toOption)) direct .completed cursor
-
-private def check (ok : Bool) (why : String) : IO Unit :=
-  unless ok do throw (IO.userError why)
 
 open Hydra.Controller
 
