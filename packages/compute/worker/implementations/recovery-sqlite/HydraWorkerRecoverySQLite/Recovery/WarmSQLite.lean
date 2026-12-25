@@ -168,7 +168,7 @@ public def closeIdle (scope : String) (who : UInt64) (count owner : Nat) : Strin
 
 public def reopen (scope : String) (who : UInt64) (owner : Nat) (worker : WorkerInstance) : String := s!"
   BEGIN IMMEDIATE;
-  UPDATE hydra_resource_worker_gate SET instance = X'{Sql.encodeBlob worker.text.toUTF8}'
+  UPDATE hydra_resource_worker_gate SET instance = {Hydra.Sql.SQLite.sqlUtf8Blob worker.text}
   WHERE {selected scope who owner};
   SELECT changes();
   COMMIT;"

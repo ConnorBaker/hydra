@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundation.Config
+
 /-! This deployment shares a ledger between two registries. SQLite assigns
 signed row IDs to evaluations, leaving the upper half of the unsigned space
 for realizations. Admission, recovery and executor routing use this convention
@@ -11,7 +13,7 @@ public section
 namespace Hydra.Controller.DurableQueue
 
 /-- Evaluation invocations use positive signed 64-bit identifiers. -/
-def lastEvaluation : UInt64 := 9223372036854775807
+def lastEvaluation : UInt64 := Hydra.Config.maxSignedInt64.toUInt64
 
 /-- The realization registry starts immediately above the evaluation range. -/
 def firstRealization : UInt64 := lastEvaluation + 1

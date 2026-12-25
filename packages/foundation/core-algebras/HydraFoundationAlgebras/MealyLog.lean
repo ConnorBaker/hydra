@@ -75,6 +75,50 @@ public theorem repliesFrom_length (init : St) (xs : List Cmd) :
 
 end Laws
 
+/-- Fold a partial transition function (`Cmd → St → Option St`) over a list of
+commands starting from `init`, stopping at the first `none`. -/
+@[expose] public def replayOption {Cmd : Type u} {St : Type v}
+    (step : Cmd → St → Option St) (init : St) : List Cmd → Option St
+  | [] => some init
+  | cmd :: rest =>
+    match step cmd init with
+    | some next => replayOption step next rest
+    | none => none
+
+section OptionLaws
+
+variable {Cmd : Type u} {St : Type v}
+variable (step : Cmd → St → Option St)
+
+@[simp]
+public theorem replayOption_nil (init : St) :
+    replayOption step init [] = some init := rfl
+
+@[simp]
+public theorem replayOption_cons (init : St) (cmd : Cmd) (rest : List Cmd) :
+    replayOption step init (cmd :: rest) =
+      match step cmd init with
+      | some next => replayOption step next rest
+      | none => none := rfl
+
+/-- Replaying a concatenated command log with `replayOption` equals replaying
+the suffix from the state reached after the prefix, propagating failure. -/
+@[simp]
+public theorem replayOption_append (init : St) (xs ys : List Cmd) :
+    replayOption step init (xs ++ ys) =
+      match replayOption step init xs with
+      | some mid => replayOption step mid ys
+      | none => none := by
+  induction xs generalizing init with
+  | nil => rfl
+  | cons cmd rest ih =>
+    simp only [List.cons_append, replayOption_cons]
+    cases step cmd init with
+    | none => rfl
+    | some next => exact ih next
+
+end OptionLaws
+
 /-- A deterministic Mealy machine bundled with its initial state. -/
 public structure Machine (Cmd : Type u) (St : Type v) (Reply : Type w) where
   /-- Initial state before any command is applied. -/

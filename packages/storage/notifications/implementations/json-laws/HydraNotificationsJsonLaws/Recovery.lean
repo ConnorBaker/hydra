@@ -296,4 +296,143 @@ public theorem scopedEntries_scan {rows : TableRows} {table : String → Raw}
   intro a b ha hb ne eq
   exact ne (Prod.ext ((beq_iff_eq.mp (List.mem_filter.mp ha).2).trans (beq_iff_eq.mp (List.mem_filter.mp hb).2).symm) eq)
 
+/-! ## Shared raw SQL adapter recovery kernel -/
+
+namespace RawSql
+
+/-- Engine-independent raw mutation operation carried by SQL notification adapters. -/
+public inductive Op where
+  | record (row : RawRow)
+  | acknowledge (row : RawRow) (receipt : String)
+
+/-- Raw ledger effect of a `RawSql.Op`. -/
+@[expose] public def Op.apply (raw : Raw) : Op → WriteResult × Raw
+  | .record row => raw.record row.id row.binding
+  | .acknowledge row receipt => raw.acknowledge row.id row.binding receipt
+
+section
+set_option experimental.vcgen true
+
+/-- Decoding a tagged write result preserves the world state after the SQL runner returns. -/
+public theorem write_ok_of_tag {tag : WriteResult → String}
+    {op : IO String} {decode : String → IO WriteResult}
+    {s t : World} {result : WriteResult}
+    (run : op s = .ok (tag result) t)
+    (hdec : ∀ w, decode (tag result) w = .ok result w) :
+    (op >>= decode) s = .ok result t := by
+  rw [EIO.bind_of_ok _ run, hdec]
+
+/-- A transport error returned by the SQL runner propagates unchanged through decoding. -/
+public theorem write_error {op : IO String} {decode : String → IO WriteResult}
+    {s t : World} {cause : IO.Error}
+    (run : op s = .error cause t) :
+    (op >>= decode) s = .error cause t :=
+  EIO.bind_of_error _ run
+
+end
+
+section
+variable {I D P R : Type}
+  [ToJson I] [FromJson I] [ToJson D] [FromJson D]
+  [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+  {raw after : Raw} {state : State I D P R}
+  {row : Occurrence I D P} {receipt : R} {s t : World}
+
+omit [FromJson I] in
+/-- Generic lookup soundness shared by SQLite and PostgreSQL notification stores. -/
+public theorem lookup_result {action : IO (Option (Entry D P R))} {query : IO String}
+    {id : I} {answer : String} {invalid : IO.Error}
+    (rep : Represents raw state)
+    (dest : Canonical D) (payload : Canonical P) (evidence : Canonical R)
+    (haction : action = (query >>= JournalJson.lookup invalid))
+    (run : query s = .ok answer t)
+    (frame : LookupAnswer (raw (encode id)) answer) :
+    action s = .ok (state id) t := by
+  rw [haction, EIO.bind_of_ok _ run, rep.lookup dest payload evidence id invalid frame]
+  set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+
+omit [FromJson R] in
+/-- Generic pending-inventory soundness shared by SQLite and PostgreSQL notification stores. -/
+public theorem pending_inventory {scope separator : String} {invalid : IO.Error}
+    {action : IO (List (Occurrence I D P))} {query : IO String}
+    (rep : Represents raw state)
+    (key : Canonical I) (dest : Canonical D) (payload : Canonical P)
+    (haction : action = (query >>= JournalJson.pending invalid separator))
+    (table : String → Raw) (entries : TableRows) (lines : List String) (answer : String)
+    (htable : table (encodeScope scope) = raw)
+    (scan : ∀ j k e, ((j, k), e) ∈ entries ↔ table j k = some e)
+    (unique : (entries.map Prod.fst).Nodup)
+    (run : query s = .ok answer t)
+    (count : answer.splitOn "\n" = toString lines.length :: lines)
+    (fields : List.Forall₂ (fun r (line : String) => line.splitOn separator =
+      [r.id, r.binding.destination, r.binding.payload]) (selected (scopedEntries entries scope)) lines) :
+    ∃ rows, action s = .ok rows t ∧
+      (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧
+      (rows.map Occurrence.id).Nodup := by
+  subst htable
+  obtain ⟨filtered, keys⟩ := scopedEntries_scan scope scan unique
+  obtain ⟨rows, decoded, complete, distinct⟩ :=
+    rep.pending key dest payload invalid (PendingAnswer.of_table filtered keys count fields)
+  refine ⟨rows, ?_, complete, distinct⟩
+  rw [haction, EIO.bind_of_ok _ run, decoded]
+  set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+
+/-- Propagate a transport error on a write operation. -/
+public theorem lost_result {action : IO WriteResult} {op : IO String}
+    {decode : String → IO WriteResult} {cause : IO.Error}
+    (haction : action = (op >>= decode))
+    (run : op s = .error cause t) :
+    action s = .error cause t :=
+  haction ▸ write_error run
+
+variable [DecidableEq I] [DecidableEq D] [DecidableEq P]
+
+omit [FromJson R] in
+/-- Interpret a durable record cut independently of reply delivery. -/
+public theorem record_committed (rep : Represents raw state)
+    (key : Canonical I) (dest : Canonical D) (payload : Canonical P)
+    (heff : after = (raw.record (encodeRow row).id (encodeRow row).binding).2) :
+    Represents after (state.record row.id row.binding).2 :=
+  heff.symm ▸ (rep.record key dest payload row).2
+
+omit [FromJson R] in
+/-- Typed result of a committed record operation. -/
+public theorem record_result {tag : WriteResult → String}
+    {action : IO WriteResult} {op : IO String}
+    {decode : String → IO WriteResult}
+    (rep : Represents raw state)
+    (key : Canonical I) (dest : Canonical D) (payload : Canonical P)
+    (haction : action = (op >>= decode))
+    (run : op s = .ok (tag (raw.record (encodeRow row).id (encodeRow row).binding).1) t)
+    (hdec : ∀ w r, decode (tag r) w = .ok r w) :
+    action s = .ok (state.record row.id row.binding).1 t := by
+  rw [haction, ← (rep.record key dest payload row).1]
+  exact write_ok_of_tag run (fun w => hdec w _)
+
+variable [DecidableEq R]
+
+/-- Interpret a durable acknowledge cut independently of reply delivery. -/
+public theorem acknowledge_committed (rep : Represents raw state)
+    (key : Canonical I) (dest : Canonical D) (payload : Canonical P) (evidence : Canonical R)
+    (heff : after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2) :
+    Represents after (state.acknowledge row.id row.binding receipt).2 :=
+  heff.symm ▸ (rep.acknowledge key dest payload evidence row receipt).2
+
+/-- Typed result of a committed conditional acknowledge operation. -/
+public theorem acknowledge_result {tag : WriteResult → String}
+    {action : IO WriteResult} {op : IO String}
+    {decode : String → IO WriteResult}
+    (rep : Represents raw state)
+    (key : Canonical I) (dest : Canonical D) (payload : Canonical P) (evidence : Canonical R)
+    (haction : action = (op >>= decode))
+    (run : op s = .ok (tag (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).1) t)
+    (hdec : ∀ w r, decode (tag r) w = .ok r w) :
+    action s = .ok (state.acknowledge row.id row.binding receipt).1 t := by
+  rw [haction, ← (rep.acknowledge key dest payload evidence row receipt).1]
+  exact write_ok_of_tag run (fun w => hdec w _)
+
+end
+
+end RawSql
+
 end Hydra.Controller.Notifications.JournalJson

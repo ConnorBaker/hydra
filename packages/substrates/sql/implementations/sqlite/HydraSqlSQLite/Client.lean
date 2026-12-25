@@ -32,6 +32,11 @@ table `CHECK (ok = 1)` constraint so violation aborts the batch under `-bail`. -
 public def tempCheck (table cond : String) : String :=
   s!"CREATE TEMP TABLE {table} (ok INTEGER NOT NULL CHECK (ok = 1)); INSERT INTO {table} VALUES (CASE WHEN {cond} THEN 1 ELSE 0 END);"
 
+/-- Assert a post-write SQL condition by updating an existing `tempCheck` table's
+`ok` column, rolling back the transaction if the check fails. -/
+public def tempCheckUpdate (table cond : String) : String :=
+  s!"UPDATE OR ROLLBACK {table} SET ok = {cond};"
+
 /-- Standard SQLite durability PRAGMAs (`synchronous = EXTRA`, optional `foreign_keys = ON`). -/
 @[expose] public def durabilityPragmas (foreignKeys : Bool := true) : String :=
   if foreignKeys then

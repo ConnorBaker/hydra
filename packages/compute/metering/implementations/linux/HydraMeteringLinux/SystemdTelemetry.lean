@@ -1,6 +1,7 @@
 module
 
 public import HydraMetering.PhaseSampler
+import HydraFoundation.Hex
 import HydraMeteringLinux.CgroupV2
 
 /-! Read-only Linux telemetry for a systemd service. The caller supplies an
@@ -25,7 +26,7 @@ public structure UnitObservation where
 /-- The nonzero lower-case hexadecimal form emitted by systemd. -/
 public def validInvocation (invocation : String) : Bool :=
   invocation.length == 32 && invocation.any (· != '0') &&
-    invocation.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f'))
+    invocation.all Hydra.Hex.isLowerHexDigit
 
 /-- Query both the invocation and group for the named unit. -/
 public def observeUnit (executable : System.FilePath) (unit : String) : IO (Option UnitObservation) :=
@@ -100,7 +101,7 @@ public def attach (systemctl cgroupRoot : System.FilePath) (unit : String)
 private def epochAt (stat directory : System.FilePath) : IO (Option String) := OptionT.run do
   let boot ← OptionT.mk ((·.toOption) <$> (IO.FS.readFile "/proc/sys/kernel/random/boot_id").toBaseIO)
   let boot := boot.trimAscii.toString
-  guard (boot.length == 36 && boot.toList.all ("0123456789abcdef-".contains ·))
+  guard (boot.length == 36 && boot.toList.all (fun c => c == '-' || Hydra.Hex.isLowerHexDigit c))
   let result ← OptionT.mk ((·.toOption) <$> (IO.Process.output {
     cmd := stat.toString
     args := #["-L", "--format=%d:%i", "--", directory.toString] }).toBaseIO)

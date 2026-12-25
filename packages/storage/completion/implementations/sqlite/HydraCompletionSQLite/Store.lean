@@ -14,7 +14,7 @@ namespace Hydra.Completion.SQLite
 
 open SQLiteHistory
 
-open Hydra.Sql.SQLite (queryLines initializeStoreLines initializeStoreLinesPooled)
+open Hydra.Sql.SQLite (queryLines initializeStoreLines initializeStoreLinesPooled tempCheckUpdate)
 
 /-- Bootstrap statement for the basic table. -/
 public def basicSchema : String := "
@@ -32,12 +32,13 @@ checks its completion marker after the batch commits. -/
 public def basicResolution (key : Key) (outcome : Outcome) : String :=
   let condition := keyCondition key
   let outcome := Sql.outcomeName outcome
+  let postCheck := tempCheckUpdate "resolving" s!"changes() = 1 AND EXISTS (
+      SELECT 1 FROM hydra_completion WHERE {condition} AND state = '{outcome}')"
   s!"BEGIN IMMEDIATE;
     CREATE TEMP TABLE resolving (ok INTEGER NOT NULL CHECK (ok = 1));
     INSERT INTO resolving SELECT 1 FROM hydra_completion WHERE {condition} AND state = 'pending';
     UPDATE hydra_completion SET state = '{outcome}' WHERE {condition} AND state = 'pending';
-    UPDATE OR ROLLBACK resolving SET ok = changes() = 1 AND EXISTS (
-      SELECT 1 FROM hydra_completion WHERE {condition} AND state = '{outcome}');
+    {postCheck}
     SELECT CASE WHEN EXISTS (SELECT 1 FROM resolving) THEN 'committed' ELSE COALESCE((
       SELECT CASE state WHEN '{outcome}' THEN 'already-committed' ELSE 'conflict' END
       FROM hydra_completion WHERE {condition}), 'unknown') END;
@@ -51,6 +52,8 @@ public def openStore (executable database : System.FilePath) : IO Store := do
   let database ← initializeStoreLines executable database basicSchema
   return {
     reserve := fun key => do
+      let postCheck := tempCheckUpdate "reservation" s!"changes() = 1 AND EXISTS (
+          SELECT 1 FROM hydra_completion WHERE {keyCondition key} AND state = 'pending')"
       discard <| queryLines executable database s!"
         BEGIN IMMEDIATE;
         CREATE TEMP TABLE reservation (ok INTEGER NOT NULL CHECK (ok = 1));
@@ -59,8 +62,7 @@ public def openStore (executable database : System.FilePath) : IO Store := do
         INSERT INTO hydra_completion (request_id, generation, state)
         VALUES ('{key.request}', '{key.generation}', 'pending')
         ON CONFLICT (request_id, generation) DO NOTHING;
-        UPDATE OR ROLLBACK reservation SET ok = changes() = 1 AND EXISTS (
-          SELECT 1 FROM hydra_completion WHERE {keyCondition key} AND state = 'pending');
+        {postCheck}
         COMMIT;"
     resolve := fun key outcome => do
       let line ← queryLines executable database (basicResolution key outcome)

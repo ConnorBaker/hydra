@@ -1,6 +1,7 @@
 module
 
 public import HydraRegistryApi.JobsetRunRegistry
+public import HydraFoundation.Config
 import HydraSqlApi.Batch
 import HydraSqlApi.Identifier
 import HydraSqlApi.Reply
@@ -17,7 +18,7 @@ open JobsetRunRegistry
 @[expose] public def maxPageSize : Nat := 256
 
 /-- Signed 64-bit positive invocation ceiling shared by SQL jobset run registries. -/
-@[expose] public def maxSignedInvocation : UInt64 := 9223372036854775807
+@[expose] public def maxSignedInvocation : UInt64 := Hydra.Config.maxSignedInt64.toUInt64
 
 /-- Engine-specific SQL fragments for jobset run registry queries. -/
 public structure RegistrySqlDialect where

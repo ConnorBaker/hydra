@@ -16,6 +16,10 @@ private def readHexDigit (digit : Char) : Option Nat :=
 public def isLowerHexDigit (digit : Char) : Bool :=
   digit.isDigit || ('a' ≤ digit && digit ≤ 'f')
 
+/-- Whether a character belongs to the Nix base-32 alphabet (excludes `e`, `o`, `u`, `t`). -/
+@[expose] public def isNixBase32Char (c : Char) : Bool :=
+  "0123456789abcdfghijklmnpqrsvwxyz".toList.contains c
+
 /-- Whether a string consists of exactly `len` canonical lowercase hexadecimal digits. -/
 public def isLowerHex (len : Nat) (encoded : String) : Bool :=
   encoded.length == len && encoded.toList.all isLowerHexDigit

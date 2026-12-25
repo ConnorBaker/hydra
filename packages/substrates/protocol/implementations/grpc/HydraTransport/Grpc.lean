@@ -452,13 +452,23 @@ def serveUnaryH2c (host : String) (port : UInt16) (maxRequestBytes : Nat)
   listenH2c { host, port } (limitUnaryRequest maxRequestBytes server.handlerFor)
 
 /-- Wrap a stream handler with `limitUnaryRequest` and reject any ended request
-that is not exactly one uncompressed gRPC length-prefixed frame before invoking `handle`. -/
+(optionally restricted by `whenPath` on the `:path` header) that is not exactly
+one gRPC length-prefixed frame before invoking `handle`. When `allowCompressed`
+is `false` (the default), the compression flag must be `0`; when `true`, flags
+`0` and `1` are accepted. -/
 def serveSingleUncompressedFrame (maxRequestBytes : Nat) (errorMessage : String)
-    (handle : H2.StreamHandler) : H2.StreamHandler :=
+    (handle : H2.StreamHandler) (allowCompressed : Bool := false)
+    (whenPath : Option (String → Bool) := none) : H2.StreamHandler :=
   limitUnaryRequest maxRequestBytes fun stream headers data ended sent => do
-    if ended then
+    let matchesPath := match whenPath with
+      | none => true
+      | some pred => headers.any fun header =>
+        header.name == _root_.Grpc.Metadata.ascii ":path" &&
+          (String.fromUTF8? header.value).any pred
+    if ended && matchesPath then
       let frame := Bytes.Slice.ofByteArray data
-      unless data.size ≥ 5 && frame.get! 0 == 0 &&
+      let validFlag := fun flag : UInt8 => if allowCompressed then flag ≤ 1 else flag == 0
+      unless data.size ≥ 5 && validFlag (frame.get! 0) &&
           (Bytes.BE.readU32 frame 1).any (fun size => size.toNat + 5 == data.size) do
         let status := _root_.Grpc.Status.invalidArgument errorMessage
         return { headers := _root_.Grpc.Metadata.trailersOnly status }

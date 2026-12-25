@@ -265,6 +265,18 @@ def decode {α : Type} (schema : SchemaObj α) (json : Json)
 
 end SchemaObj
 
+/-- Maximum positive signed 64-bit integer (`2^63 - 1`). -/
+def maxSignedInt64 : Nat := 9223372036854775807
+
+/-- Parse a canonical decimal unsigned 64-bit integer (`0..2^64-1`). -/
+def parseUInt64 (text : String) (label : String := "unsigned 64-bit integer") :
+    Except String UInt64 := do
+  let some value := text.toNat? | throw s!"invalid {label}"
+  if fits : value < UInt64.size then
+    unless toString value == text do throw s!"noncanonical {label}"
+    return UInt64.ofNatLT value fits
+  throw s!"{label} exceeds UInt64"
+
 /-- Parse a canonical decimal TCP port in `1..65535`. -/
 def parsePort (portText : String) (label : String := "address") : Except String UInt16 := do
   let some port := portText.toNat? | throw s!"invalid {label} port"

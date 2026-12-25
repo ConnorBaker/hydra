@@ -2,6 +2,7 @@ module
 
 public import Lean.Data.Json
 public import HydraAuthority.InvocationNamespace
+public import HydraFoundation.Config
 import HydraFoundation.Hex
 
 /-! A deployment distributes the same finite range assignment to every
@@ -33,7 +34,7 @@ public instance (ranges : Array InvocationRange) : Decidable (Separate ranges) :
   infer_instance
 
 /-- Signed 64-bit positive invocation ceiling shared across registry allocations and queues. -/
-@[expose] public def maxSignedInvocation : Nat := 9223372036854775807
+@[expose] public def maxSignedInvocation : Nat := Hydra.Config.maxSignedInt64
 
 private def checkedFields (authority : String) (ranges : Array InvocationRange) :
     Except String (Nat × Nat × ByteArray) :=

@@ -89,16 +89,21 @@ private theorem literal_ok {α : Type} [DecidableEq α] [ToJson α] [FromJson α
     (valid : Canonical α) (value : α) : literal value = pure (blob (encode value)) := by
   simp [literal, valid value invalid, blob]
 
-private theorem write_ok {history : History} {statement : String} {s t : World}
-    {reply : WriteResult} (run : history.run statement s = .ok (tag reply) t) :
-    write history statement s = .ok reply t := by
-  unfold write; rw [EIO.bind_of_ok _ run]; apply Triple.ok_of
-  cases reply <;> vcgen <;> simp_all [tag]
+private def decodeTag (answer : String) : IO WriteResult :=
+  match answer with
+  | "recorded" => pure .recorded
+  | "replayed" => pure .replayed
+  | "conflict" => pure .conflict
+  | "unknown" => pure .unknown
+  | _ => throw invalid
 
-private theorem write_error {history : History} {statement : String} {s t : World}
-    {error : IO.Error} (run : history.run statement s = .error error t) :
-    write history statement s = .error error t := by
-  unfold write; rw [EIO.bind_of_error _ run]
+private theorem decodeTag_ok (w : World) (result : WriteResult) :
+    decodeTag (tag result) w = .ok result w := by
+  cases result <;> exact EIO.pure_eq _ _
+
+private theorem write_eq (history : History) (statement : String) :
+    write history statement = (history.run statement >>= decodeTag) :=
+  rfl
 
 end
 
@@ -170,37 +175,33 @@ variable [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
 private theorem record_sql (journal : Journal raw state) (history : History) (scope : String)
     (row : Occurrence I D P) :
     (history.store scope : Store I D P R).record row =
-      write history (Mutation.sql ⟨encodeRow row, none⟩ scope) := by
+      (history.run (Mutation.sql ⟨encodeRow row, none⟩ scope) >>= decodeTag) := by
   simp only [History.store, literal_ok journal.key, literal_ok journal.destination,
-    literal_ok journal.payload, pure_bind]; rfl
+    literal_ok journal.payload, pure_bind, write_eq]; rfl
 
 private theorem acknowledge_sql (journal : Journal raw state) (history : History) (scope : String)
     (row : Occurrence I D P) (receipt : R) :
     (history.store scope : Store I D P R).acknowledge row receipt =
-      write history (Mutation.sql ⟨encodeRow row, some (encode receipt)⟩ scope) := by
+      (history.run (Mutation.sql ⟨encodeRow row, some (encode receipt)⟩ scope) >>= decodeTag) := by
   simp only [History.store, literal_ok journal.key, literal_ok journal.destination,
-    literal_ok journal.payload, literal_ok journal.evidence, pure_bind]; rfl
+    literal_ok journal.payload, literal_ok journal.evidence, pure_bind, write_eq]; rfl
 
 /-- Successful guarded SELECT decodes the exact retained binding and receipt. -/
 public theorem Lookup.result (h : Lookup history scope raw state id s t) :
     (history.store scope : Store I D P R).lookup id s = .ok (state id) t := by
   obtain ⟨answer, frame, run⟩ := h.run
-  simp only [History.store, literal_ok h.key, pure_bind]
-  erw [EIO.bind_of_ok _ run, h.represents.lookup h.destination h.payload h.evidence id invalid frame]
-  set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+  exact RawSql.lookup_result (invalid := invalid) h.represents h.destination h.payload h.evidence
+    (by simp only [History.store, literal_ok h.key, pure_bind]; rfl)
+    run frame
 
 /-- Complete inventory from the single SELECT, with no duplicate identity. -/
 public theorem Pending.inventory (h : Pending history scope raw state s t) :
     ∃ rows, (history.store scope : Store I D P R).pending s = .ok rows t ∧
       (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧
       (rows.map Occurrence.id).Nodup := by
-  obtain ⟨_, _, _, answer, rfl, scan, primary, run, count, fields⟩ := h.run
-  obtain ⟨entries, keys⟩ := scopedEntries_scan scope scan primary
-  obtain ⟨rows, decoded, complete, unique⟩ :=
-    h.represents.pending h.key h.destination h.payload invalid (PendingAnswer.of_table entries keys count fields)
-  refine ⟨rows, ?_, complete, unique⟩
-  simp only [History.store]; erw [EIO.bind_of_ok _ run, decoded]
-  set_option experimental.vcgen true in apply Triple.ok_of; vcgen
+  obtain ⟨table, rows, lines, answer, htable, scan, primary, run, count, fields⟩ := h.run
+  exact RawSql.pending_inventory h.represents h.key h.destination h.payload rfl
+    table rows lines answer htable.symm scan primary run count fields
 
 section
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
@@ -233,27 +234,29 @@ end
 public theorem Record.result (h : Record history scope raw after state row s t) :
     (history.store scope : Store I D P R).record row s = .ok (state.record row.id row.binding).1 t := by
   obtain ⟨answer, done, run⟩ := h.run
-  rw [record_sql h.toJournal, ← (h.represents.record h.key h.destination h.payload row).1, done.effect.1] at *
-  exact write_ok run
+  rw [done.effect.1] at run
+  exact RawSql.record_result h.represents h.key h.destination h.payload
+    (record_sql h.toJournal history scope row) run decodeTag_ok
 
 /-- Typed result of the production conditional UPDATE operation. -/
 public theorem Acknowledge.result (h : Acknowledge history scope raw after state row receipt s t) :
     (history.store scope : Store I D P R).acknowledge row receipt s =
       .ok (state.acknowledge row.id row.binding receipt).1 t := by
   obtain ⟨answer, done, run⟩ := h.run
-  rw [acknowledge_sql h.toJournal, ← (h.represents.acknowledge h.key h.destination h.payload h.evidence row receipt).1]
-  rw [done.effect.1] at run; exact write_ok run
+  rw [done.effect.1] at run
+  exact RawSql.acknowledge_result h.represents h.key h.destination h.payload h.evidence
+    (acknowledge_sql h.toJournal history scope row receipt) run decodeTag_ok
 
 /-- A client failure after INSERT propagates to the publisher. -/
 public theorem LostRecord.result (h : LostRecord history scope raw after state row error s t) :
-    (history.store scope : Store I D P R).record row s = .error error t := by
-  rw [record_sql h.toJournal]; exact write_error h.run.choose_spec.2
+    (history.store scope : Store I D P R).record row s = .error error t :=
+  RawSql.lost_result (record_sql h.toJournal history scope row) h.run.choose_spec.2
 
 /-- A client failure after UPDATE propagates to the caller. -/
 public theorem LostAcknowledge.result
     (h : LostAcknowledge history scope raw after state row receipt error s t) :
-    (history.store scope : Store I D P R).acknowledge row receipt s = .error error t := by
-  rw [acknowledge_sql h.toJournal]; exact write_error h.run.choose_spec.2
+    (history.store scope : Store I D P R).acknowledge row receipt s = .error error t :=
+  RawSql.lost_result (acknowledge_sql h.toJournal history scope row receipt) h.run.choose_spec.2
 
 section
 omit [DecidableEq R]
@@ -261,25 +264,25 @@ omit [DecidableEq R]
 /-- The typed ledger represents this exact raw post-state. -/
 public theorem Record.committed (h : Record history scope raw after state row s t) :
     Represents after (state.record row.id row.binding).2 :=
-  h.effect.symm ▸ (h.represents.record h.key h.destination h.payload row).2
+  RawSql.record_committed h.represents h.key h.destination h.payload h.effect
 
 /-- Retain an unobserved INSERT commit as the next starting state. -/
 public theorem LostRecord.committed (h : LostRecord history scope raw after state row error s t) :
     Represents after (state.record row.id row.binding).2 :=
-  h.effect.symm ▸ (h.represents.record h.key h.destination h.payload row).2
+  RawSql.record_committed h.represents h.key h.destination h.payload h.effect
 
 end
 
 /-- The typed ledger carries the first exact receipt across this commit. -/
 public theorem Acknowledge.committed (h : Acknowledge history scope raw after state row receipt s t) :
     Represents after (state.acknowledge row.id row.binding receipt).2 :=
-  h.effect.symm ▸ (h.represents.acknowledge h.key h.destination h.payload h.evidence row receipt).2
+  RawSql.acknowledge_committed h.represents h.key h.destination h.payload h.evidence h.effect
 
 /-- Retain an unobserved UPDATE commit as the next starting state. -/
 public theorem LostAcknowledge.committed
     (h : LostAcknowledge history scope raw after state row receipt error s t) :
     Represents after (state.acknowledge row.id row.binding receipt).2 :=
-  h.effect.symm ▸ (h.represents.acknowledge h.key h.destination h.payload h.evidence row receipt).2
+  RawSql.acknowledge_committed h.represents h.key h.destination h.payload h.evidence h.effect
 
 /-- After the first receipt committed without a reply, a replacement
 starting at the retained table can only replay that receipt or refuse a
