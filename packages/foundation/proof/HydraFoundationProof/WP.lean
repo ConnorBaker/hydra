@@ -1,6 +1,7 @@
 module
 
 public import HydraFoundationProof.WP.Core
+public import HydraFoundationProof.WP.Tactic
 import all Init.System.IO
 import all Init.System.ST
 

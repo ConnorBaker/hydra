@@ -36,7 +36,55 @@ public theorem publish_stale (cell : Cell Value) {epoch : Nat} (stale : epoch < 
     (value : Value) : cell.publish epoch value = cell := by
   simp [publish, Nat.ne_of_lt stale]
 
+/-- Compare-and-swap the cell value if the current cell matches `expected`. -/
+@[expose] public def cas [DecidableEq Value] (cell expected : Cell Value) (next : Value) :
+    Option (Cell Value) :=
+  if cell = expected then some { cell with observation := next } else none
+
+/-- `Cell.cas` succeeds iff `cell = expected`. -/
+public theorem cas_eq_some_iff [DecidableEq Value] {cell expected nextCell : Cell Value}
+    {next : Value} :
+    cell.cas expected next = some nextCell ↔
+      cell = expected ∧ nextCell = { expected with observation := next } := by
+  unfold cas
+  by_cases h : cell = expected <;> simp [h, eq_comm]
+
 end Cell
+
+/-- A cell carrying a monotonic write revision and payload value with atomic CAS. -/
+@[ext]
+public structure VersionedCell (Value : Type u) where
+  /-- Monotonic write revision incremented on each accepted CAS. -/
+  revision : Nat
+  /-- Current payload value. -/
+  value : Value
+  deriving DecidableEq, Repr
+
+namespace VersionedCell
+
+variable {Value : Type u}
+
+/-- Compare-and-swap on exact revision, incrementing the revision on commit. -/
+@[expose] public def cas (cell : VersionedCell Value) (expectedRev : Nat) (next : Value) :
+    Option (VersionedCell Value) :=
+  if cell.revision = expectedRev then some ⟨cell.revision + 1, next⟩ else none
+
+/-- `VersionedCell.cas` succeeds iff the current revision matches `expectedRev`. -/
+public theorem cas_eq_some_iff {cell nextCell : VersionedCell Value}
+    {expectedRev : Nat} {next : Value} :
+    cell.cas expectedRev next = some nextCell ↔
+      cell.revision = expectedRev ∧ nextCell = ⟨expectedRev + 1, next⟩ := by
+  unfold cas
+  by_cases h : cell.revision = expectedRev <;> simp [h, eq_comm]
+
+/-- A successful `VersionedCell.cas` strictly advances the revision by 1. -/
+public theorem cas_revision {cell nextCell : VersionedCell Value}
+    {expectedRev : Nat} {next : Value} (h : cell.cas expectedRev next = some nextCell) :
+    nextCell.revision = cell.revision + 1 ∧ nextCell.value = next := by
+  obtain ⟨rfl, rfl⟩ := cas_eq_some_iff.mp h
+  exact ⟨rfl, rfl⟩
+
+end VersionedCell
 
 /-- Commands updating a fenced cell. -/
 public inductive Update (Value : Type u) where

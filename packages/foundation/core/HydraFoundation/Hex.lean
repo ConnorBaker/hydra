@@ -1,7 +1,5 @@
 module
 
-public import Lean.Data.Json
-
 /-! Canonical lowercase hexadecimal for opaque byte identities. -/
 
 namespace Hydra.Hex
@@ -13,6 +11,18 @@ private def readHexDigit (digit : Char) : Option Nat :=
   if digit.isDigit then some (digit.toNat - '0'.toNat)
   else if 'a' ≤ digit ∧ digit ≤ 'f' then some (10 + (digit.toNat - 'a'.toNat))
   else none
+
+/-- Whether a character is a canonical lowercase hexadecimal digit (`0-9`, `a-f`). -/
+public def isLowerHexDigit (digit : Char) : Bool :=
+  digit.isDigit || ('a' ≤ digit && digit ≤ 'f')
+
+/-- Whether a string consists of exactly `len` canonical lowercase hexadecimal digits. -/
+public def isLowerHex (len : Nat) (encoded : String) : Bool :=
+  encoded.length == len && encoded.toList.all isLowerHexDigit
+
+/-- Refined canonical lowercase hexadecimal digest of exactly `bytes` raw bytes. -/
+public abbrev HexDigest (bytes : Nat) :=
+  { value : String // isLowerHex (2 * bytes) value = true }
 
 private def decodeHex : List Char → ByteArray → Option ByteArray
   | [], bytes => some bytes
@@ -31,11 +41,15 @@ public def encode (bytes : ByteArray) : String :=
   bytes.foldl (init := "") fun text byte =>
     (text.push (hexDigit (byte.toNat / 16))).push (hexDigit (byte.toNat % 16))
 
+/-- Sample `n` random bytes and encode them as lowercase hexadecimal text. -/
+public def randomHex (n : Nat := 16) : IO String :=
+  return encode (← IO.getRandomBytes n.toUSize)
+
 /-- Recover bytes from a canonical lowercase hexadecimal representation, optionally
 requiring an exact byte length. -/
 public def decodeExact (encoded : String) (size? : Option Nat := none) : Option ByteArray := do
   let bytes ← decode encoded
-  guard (size?.all (bytes.size == ·) && encode bytes == encoded)
+  guard (size?.all (bytes.size == ·))
   return bytes
 
 /-- Recover UTF-8 text from a lowercase hexadecimal representation. -/
@@ -43,7 +57,8 @@ public def decodeUtf8 (encoded : String) : Option String := do
   let bytes ← decode encoded
   String.fromUTF8? bytes
 
-/-- Byte sequence serialized as canonical lowercase hexadecimal JSON strings. -/
+/-- Byte sequence represented externally as canonical lowercase hexadecimal text.
+JSON instances live in `HydraFoundation.Config` to keep this module JSON-free. -/
 public structure HexBytes where
   /-- Underlying raw byte sequence. -/
   bytes : ByteArray
@@ -58,16 +73,6 @@ public def toHex (value : HexBytes) : String :=
 /-- Parse canonical lowercase hexadecimal text, optionally checking exact byte length. -/
 public def ofHex? (encoded : String) (size? : Option Nat := none) : Option HexBytes :=
   HexBytes.mk <$> decodeExact encoded size?
-
-public instance : Lean.ToJson HexBytes where
-  toJson value := .str value.toHex
-
-public instance : Lean.FromJson HexBytes where
-  fromJson? json := do
-    let text ← json.getStr?
-    match ofHex? text with
-    | some value => .ok value
-    | none => .error "expected canonical lowercase hexadecimal string"
 
 end HexBytes
 

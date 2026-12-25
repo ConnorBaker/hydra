@@ -1,15 +1,31 @@
 module
 
 public import Lean.Data.Json
+public import HydraFoundation.Hex
 
 /-! Error-accumulating applicative configuration validation (`Validate`), JSON
-object field combinators, and `ReaderT`/`ExceptT` configuration runners. -/
+object field combinators, canonical/tagged JSON helpers, path checks, `HexBytes`
+JSON instances, and `ReaderT`/`ExceptT` configuration runners. -/
 
 @[expose] public section
 
+namespace Hydra.Hex.HexBytes
+
+instance : Lean.ToJson Hydra.Hex.HexBytes where
+  toJson value := .str value.toHex
+
+instance : Lean.FromJson Hydra.Hex.HexBytes where
+  fromJson? json := do
+    let text ← json.getStr?
+    match ofHex? text with
+    | some value => .ok value
+    | none => .error "expected canonical lowercase hexadecimal string"
+
+end Hydra.Hex.HexBytes
+
 namespace Hydra.Config
 
-open Lean (Json FromJson fromJson?)
+open Lean (Json FromJson ToJson fromJson? toJson)
 
 /-- Error-accumulating validation result.
 Unlike `Except`, `<*>` collects errors from both independent branches. -/
@@ -324,5 +340,89 @@ def withContext {m : Type → Type v} [Functor m] {α : Type}
   ExceptT.mk <| (fun
     | .ok a => .ok a
     | .error err => .error s!"{label}: {err}") <$> action.run
+
+/-- Whether `path` is absolute, NUL-free, and (unless `allowNewlines` is `true`)
+free of CR/LF characters. -/
+def isSafeAbsolutePath (path : System.FilePath) (allowNewlines : Bool := true) : Bool :=
+  let text := path.toString
+  path.isAbsolute && !text.contains '\x00' &&
+    (allowNewlines || (!text.contains '\n' && !text.contains '\r'))
+
+/-- Validate that `path` satisfies `isSafeAbsolutePath`. -/
+def Validate.absolutePath (path : System.FilePath) (label : String := "path")
+    (allowNewlines : Bool := true) : Validate String System.FilePath :=
+  Validate.ensure (isSafeAbsolutePath path allowNewlines) s!"invalid {label}" path
+
+/-- Validate that every `(label, path)` entry satisfies `isSafeAbsolutePath`,
+accumulating failures across all invalid entries. -/
+def checkAbsolutePaths (paths : Array (String × System.FilePath))
+    (allowNewlines : Bool := true) : Validate String Unit :=
+  Validate.traverse (fun (label, path) => Validate.absolutePath path label allowNewlines) paths *>
+    .ok ()
+
+/-- Decode a value and require its canonical re-encoding via `encode` to equal `raw`. -/
+def decodeCanonical {α β : Type} [BEq α] (decode : α → Except String β) (encode : β → α)
+    (raw : α) (message : String := "noncanonical encoding") : Except String β := do
+  let value ← decode raw
+  unless encode value == raw do throw message
+  return value
+
+/-! Helpers for discriminated JSON object envelopes (`{ "<tagKey>": "<tag>", ... }`). -/
+namespace TaggedJson
+
+/-- Construct a JSON object carrying `tagKey : tag` followed by `fields`. -/
+def mk (tag : String) (fields : List (String × Json) := [])
+    (tagKey : String := "type") : Json :=
+  Json.mkObj ((tagKey, Json.str tag) :: fields)
+
+/-- Decode the string discriminator field at `tagKey`. -/
+def getTag (obj : JsonObj) (tagKey : String := "type") : Except String String :=
+  (field (α := String) obj tagKey).toExceptString
+
+/-- Parse `json` as an object, read its discriminator at `tagKey`, and dispatch to `decode`. -/
+def matchTag {α : Type} (json : Json) (decode : String → JsonObj → Except String α)
+    (tagKey : String := "type") : Except String α := do
+  let obj ← json.getObj?
+  let tag ← getTag obj tagKey
+  decode tag obj
+
+/-- Decode a tagged JSON object, requiring `tagKey` to match `expectedTag` and rejecting
+undeclared keys via `schema`. -/
+def decodeExact {α : Type} (expectedTag : String) (schema : SchemaObj α) (json : Json)
+    (tagKey : String := "type") (allowNull : Bool := true) (sep : String := "; ") :
+    Except String α := do
+  let obj ← json.getObj?
+  let tag ← getTag obj tagKey
+  unless tag == expectedTag do
+    throw s!"expected {tagKey} '{expectedTag}', got '{tag}'"
+  let full : SchemaObj α := SchemaObj.allow #[tagKey] *> schema
+  (full.checkObj obj (allowNull := allowNull)).toExceptString sep
+
+end TaggedJson
+
+/-- Parse JSON text and decode it with `FromJson`. -/
+def parseJson {α : Type} [FromJson α] (raw : String) : Except String α :=
+  (Json.parse raw).bind fromJson?
+
+/-- Parse JSON text and decode it with `FromJson`, lifting errors to `IO.userError`. -/
+def parseJsonIO {α : Type} [FromJson α] (raw : String) : IO α :=
+  IO.ofExcept (parseJson raw)
+
+/-- Read a file and decode its JSON contents, optionally verifying compact canonical
+re-encoding via `ToJson.toJson` and `Json.compress`. -/
+def readCanonicalJson {α : Type} [FromJson α] [ToJson α]
+    (path : System.FilePath) (label : String := "JSON file")
+    (checkCanonical : Bool := true) : IO α := do
+  let raw ← IO.FS.readFile path
+  let value ← parseJsonIO (α := α) raw
+  if checkCanonical then
+    unless (toJson value).compress == raw do
+      throw (IO.userError s!"noncanonical {label}")
+  return value
+
+/-- Sample `n` random bytes and encode them as a compact JSON array of byte integers. -/
+def randomByteArrayJson (n : Nat := 16) : IO String := do
+  let bytes ← IO.getRandomBytes n.toUSize
+  return (toJson (bytes.data.map UInt8.toNat)).compress
 
 end Hydra.Config
