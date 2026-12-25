@@ -2,14 +2,10 @@ import HydraWeb.Jobsets.PostgresCatalog
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraCompletionPostgres.Reserved
+import HydraTestSupport.Assertions
 
 open Hydra.Agent Hydra.Controller Hydra.Completion Hydra.Web.Jobsets Hydra.Jobset
-
-private def require (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
-
-private def reject (action : IO CatalogResult) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError "catalog accepted mismatched evidence")
+open Hydra.TestSupport (require reject)
 
 private def drv := "/nix/store/00000000000000000000000000000000-job.drv"
 private def out := "/nix/store/11111111111111111111111111111111-job"

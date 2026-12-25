@@ -15,11 +15,9 @@ program
       postgresql,
     }:
 
-    writeShellApplication {
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-managed-warm-scaler-postgres";
-      inheritPath = false;
-      text = ''
-        exec ${lib.getExe program} ${postgresql}/bin/psql "$@"
-      '';
+      inherit program;
+      extraArgs = [ "${postgresql}/bin/psql" ];
     };
 }

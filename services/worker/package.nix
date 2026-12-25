@@ -24,34 +24,24 @@ program
       leanGrpcZlibHelper ? callPackage ../../packaging/lean/zlib-helper.nix { },
     }:
 
-    writeShellApplication rec {
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } rec {
       name = "hydra-realization-worker";
-      runtimeEnv = {
-        HYDRA_CLI_NAME = name;
-        HYDRA_WORKER_EXECUTOR = "${builtins.placeholder "out"}/bin/${name}";
-      };
+      inherit program leanGrpcZlibHelper cacert;
+      cliName = true;
+      nixExperimentalFeatures = true;
       runtimeInputs = [ gzip ];
-      inheritPath = false;
-      text = ''
-        ${
-          if leanGrpcZlibHelper == null then
-            "unset LEAN_GRPC_ZLIB_HELPER"
-          else
-            "export LEAN_GRPC_ZLIB_HELPER=${lib.getExe leanGrpcZlibHelper}"
-        }
-        export HYDRA_WORKER_NIX=${nixTools}/bin/nix
-        export HYDRA_WORKER_NIX_STORE=${nixTools}/bin/nix-store
-        export HYDRA_WORKER_LOCAL_NIX=${nix}/bin/nix
-        export HYDRA_WORKER_LOCAL_NIX_STORE=${nix}/bin/nix-store
-        ${lib.optionalString stdenv.hostPlatform.isLinux ''
-          export HYDRA_WORKER_SYSTEMD_RUN=${systemd}/bin/systemd-run
-        ''}
-        export HYDRA_WORKER_SQLITE=${sqlite}/bin/sqlite3
-        export HYDRA_WORKER_PSQL=${postgresql}/bin/psql
-        export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
-        export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${cacert}/etc/ssl/certs/ca-bundle.crt}"
-        exec ${lib.getExe program} "$@"
-      '';
+      runtimeEnv = {
+        HYDRA_WORKER_EXECUTOR = "${builtins.placeholder "out"}/bin/${name}";
+        HYDRA_WORKER_NIX = "${nixTools}/bin/nix";
+        HYDRA_WORKER_NIX_STORE = "${nixTools}/bin/nix-store";
+        HYDRA_WORKER_LOCAL_NIX = "${nix}/bin/nix";
+        HYDRA_WORKER_LOCAL_NIX_STORE = "${nix}/bin/nix-store";
+        HYDRA_WORKER_SQLITE = "${sqlite}/bin/sqlite3";
+        HYDRA_WORKER_PSQL = "${postgresql}/bin/psql";
+      }
+      // lib.optionalAttrs stdenv.hostPlatform.isLinux {
+        HYDRA_WORKER_SYSTEMD_RUN = "${systemd}/bin/systemd-run";
+      };
     };
 
   image =

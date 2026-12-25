@@ -16,12 +16,10 @@ program
       gzip,
     }:
 
-    writeShellApplication {
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-managed-admission-postgres";
+      inherit program;
       runtimeInputs = [ gzip ];
-      inheritPath = false;
-      text = ''
-        exec ${lib.getExe program} ${postgresql}/bin/psql "$@"
-      '';
+      extraArgs = [ "${postgresql}/bin/psql" ];
     };
 }

@@ -1,15 +1,11 @@
 import HydraQueuePostgres.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.NamedEvaluationMaterialization Hydra.Controller.RemoteEvaluationWork
 open Hydra.Evaluator Hydra.Completion.ResourceReservation
 open Checkpoint
-
-private def expect (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
-
-private def reject (action : IO α) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError "expected checkpoint rejection")
+open Hydra.TestSupport (expect reject)
 
 private def grant (n : UInt64) (token : UInt8 := 7) : IO Grant := do
   let profile : Profiles.Profile := { key := "ci", source := "jobs.nix" }

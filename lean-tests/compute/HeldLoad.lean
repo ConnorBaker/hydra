@@ -1,11 +1,10 @@
 import HydraPlanning.HeldLoad
 import HydraPlanning.PhaseTelemetry.Advice
+import HydraTestSupport.Assertions
 
 open Hydra.Scheduler Hydra.Scheduler.HeldLoad
 open Hydra.Usage.PhaseRecording
-
-private def expect (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def meter (worker : String) : Meter :=
   ⟨worker, ⟨"group-meter", "pool-" ++ worker, .resourceGroup, some .charged⟩,

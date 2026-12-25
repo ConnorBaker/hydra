@@ -3,6 +3,7 @@ use super::*;
 
 const FIRST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const SECOND: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const THIRD: &str = "cccccccccccccccccccccccccccccccc";
 
 fn directory(number: u32) -> String {
     format!("/system.slice/hydra-build-12-{number}.service")
@@ -16,6 +17,14 @@ fn line(owned: u8) -> String {
     )
 }
 
+fn line3(owned_second: u8, owned_third: u8) -> String {
+    format!(
+        "{}\t{THIRD}\t3\t/sys/fs/cgroup{}\t{owned_third}",
+        line(owned_second),
+        directory(3)
+    )
+}
+
 struct Fixture {
     roots: memory::Roots,
     proc: PathBuf,
@@ -25,12 +34,16 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
+        Self::new_with_units(name, 2)
+    }
+
+    fn new_with_units(name: &str, units: u32) -> Self {
         let base = PathBuf::from(format!("fixture-{name}-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
         let roots = memory::Roots::under(&base);
         let proc = base.join("proc");
         fs::write(&roots.meminfo, "MemAvailable: 1 kB").unwrap();
-        for unit in 1..=2 {
+        for unit in 1..=units {
             let relative = directory(unit);
             let group = base.join(&relative[1..]);
             fs::create_dir_all(&group).unwrap();
@@ -151,5 +164,41 @@ fn check_memory_before_and_during_a_hold() {
     f.frozen();
     fs::write(&f.roots.meminfo, "MemAvailable: 0 kB").unwrap();
     assert_eq!(f.sample(&line(1)), None);
+    assert!(f.trace.is_none());
+}
+
+#[test]
+fn three_units_follow_resize_and_release_on_slack() {
+    let mut f = Fixture::new_with_units("triple", 3);
+    for _ in 0..25 {
+        assert_eq!(f.sample(&line3(0, 0)), None);
+    }
+    // Both followers (SECOND, THIRD) are sustained parallel; the single-hold
+    // wire protocol deterministically selects the first sorted key (SECOND).
+    assert_eq!(f.sample(&line3(0, 0)).as_deref(), Some(SECOND));
+    f.frozen();
+    // Subsequent tick stays stably held on SECOND even while THIRD stays unfrozen.
+    assert_eq!(f.sample(&line3(1, 0)).as_deref(), Some(SECOND));
+    // When the leader leaves slack, the held follower is cleared.
+    for tid in 10..13 {
+        fs::write(f.proc.join(format!("{tid}/stat")), format!("{tid} (x) S 0")).unwrap();
+    }
+    assert_eq!(f.sample(&line3(1, 0)), None);
+    assert!(f.trace.is_some());
+    // Resizing the active set from 3 back to 2 clears the trace.
+    assert_eq!(f.sample(&line(0)), None);
+    assert!(f.trace.is_none());
+    // Odd field count and duplicate inode/key are rejected.
+    let mut bad_fields = line3(0, 0);
+    bad_fields.push_str("\textra");
+    assert_eq!(f.sample(&bad_fields), None);
+    assert!(f.trace.is_none());
+    let dup_inode = format!(
+        "{FIRST}\t1\t/sys/fs/cgroup{}\t0\t{SECOND}\t2\t/sys/fs/cgroup{}\t0\t{THIRD}\t3\t/sys/fs/cgroup{}\t0",
+        directory(1),
+        directory(2),
+        directory(1)
+    );
+    assert_eq!(f.sample(&dup_inode), None);
     assert!(f.trace.is_none());
 }

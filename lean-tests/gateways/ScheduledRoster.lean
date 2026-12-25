@@ -6,16 +6,12 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraTestSupport.Assertions
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Evaluator RemoteEvaluationWork Std.Async Std.Net
 open NamedEvaluationMaterialization.Postgres PostgresAdmission.Identity
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
-
-private def reject (op : IO α) : IO Unit := do
-  let .error _ ← op.toBaseIO | throw (IO.userError "accepted wrong scheduled scope or cursor")
+open Hydra.TestSupport (check reject)
 
 private def prepare (tx : Sql.Postgres.Transaction) (c : Config)
     (mode : ResourceReservedPostgres.Mode) : IO Unit := do

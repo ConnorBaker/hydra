@@ -3,15 +3,11 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
+import HydraTestSupport.Assertions
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Evaluator
 open NamedEvaluationMaterialization.Postgres
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
-
-private def reject (op : IO α) : IO Unit := do
-  let .error _ ← op.toBaseIO | throw (IO.userError "accepted invalid successor history")
+open Hydra.TestSupport (check reject)
 
 private def reopen (psql : System.FilePath) (cfg : Json) (target : JournalAuthority.Id) : IO Roster.Config := do
   let project ← IO.ofExcept (cfg.getObjValAs? String "project")

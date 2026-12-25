@@ -9,7 +9,12 @@ import socket
 import subprocess
 import sys
 import time
-from urllib.request import Request, urlopen
+
+try:
+    from hydra_fixture import free_ports, http_json, stop_process as stop, wait_for
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from hydra_fixture import free_ports, http_json, stop_process as stop, wait_for
 
 
 def release(gate):
@@ -34,12 +39,7 @@ def unblock(gate):
 
 
 def await_observation(check, label, timeout=14):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if check():
-            return
-        time.sleep(0.1)
-    raise RuntimeError(f"fixture timed out: {label}")
+    return wait_for(check, label, timeout=timeout, interval=0.1, catch=())
 
 
 def await_server(process, port):
@@ -56,20 +56,7 @@ def await_server(process, port):
 
 
 def allocate_port():
-    with socket.socket() as address:
-        address.bind(("127.0.0.1", 0))
-        return address.getsockname()[1]
-
-
-def stop(process):
-    if process.poll() is not None:
-        return
-    process.terminate()
-    try:
-        process.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=3)
+    return free_ports(1)[0]
 
 
 def gateway_scenario(gateway, work, evaluator_port, sqlite, producer, launches):
@@ -101,11 +88,10 @@ def gateway_scenario(gateway, work, evaluator_port, sqlite, producer, launches):
 
     def request(port, name, token=None):
         url = f"http://127.0.0.1:{port}/api/v1/jobsets/demo/{name}"
-        data = None if token is None else json.dumps({"triggerId": token, "force": False}).encode()
-        if data is not None:
+        payload = None if token is None else {"triggerId": token, "force": False}
+        if payload is not None:
             url += "/trigger"
-        with urlopen(Request(url, data, {"Content-Type": "application/json"}), timeout=4) as response:
-            return json.load(response)
+        return http_json(url, payload, timeout=4)
 
     def started():
         return [line.split()[0] for line in launches.read_text().splitlines()]

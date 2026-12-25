@@ -3,8 +3,10 @@ import HydraNotificationsPostgres.Postgres
 import HydraNotificationsSQLite.SQLite
 import HydraWeb.Jobsets.Notifications
 import HydraWebGatewayLaws.Jobsets.Notifications
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.Notifications
+open Hydra.TestSupport (require reject)
 
 private abbrev Row := Occurrence String String String
 private abbrev Sender := Store String String String Row
@@ -13,13 +15,6 @@ private abbrev InboxStore := Store String String String String
 private def first : Row := ⟨"a", "left", "λ'|\x00\n"⟩
 private def second : Row := ⟨"b", "right", ""⟩
 private def fresh : Row := ⟨"c", "left", "next"⟩
-
-private def require (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
-
-private def reject (action : IO Unit) : IO Unit := do
-  try action catch _ => return
-  throw (IO.userError "expected the notification operation to fail closed")
 
 -- Exercise each provider as both sender and recipient. No hints survive.
 private def seed (sender : Sender) (inbox : InboxStore) : IO Unit := do

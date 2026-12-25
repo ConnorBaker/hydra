@@ -1,12 +1,11 @@
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorker.ExecutionAuthority.Core
 import HydraCompletionSQLite.Reserved
+import HydraTestSupport.Assertions
 
 open Hydra.Agent.ExecutionAuthority Hydra.Agent.Recovery Hydra.Completion
 open Hydra.Completion.GrantRecovery (Dispatch)
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def grant (store : ReservedStore) (key : Key) (operation : UInt64)
     (expected : Option Authorized.Assignment := none) : IO (Dispatch UInt64 UInt64 String) := do

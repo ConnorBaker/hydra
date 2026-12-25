@@ -11,14 +11,16 @@ program
   wrap =
     {
       lib,
-      writeShellScriptBin,
+      writeShellApplication,
       sqlite,
       gzip,
     }:
 
-    writeShellScriptBin "hydra-scheduler" ''
-      export PATH="${lib.makeBinPath [ gzip ]}''${PATH:+:$PATH}"
-      export HYDRA_SCHEDULER_SQLITE=${sqlite.bin}/bin/sqlite3
-      exec ${lib.getExe program} "$@"
-    '';
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
+      name = "hydra-scheduler";
+      inherit program;
+      inheritPath = true;
+      runtimeInputs = [ gzip ];
+      runtimeEnv.HYDRA_SCHEDULER_SQLITE = "${sqlite.bin}/bin/sqlite3";
+    };
 }

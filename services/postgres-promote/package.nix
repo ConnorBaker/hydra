@@ -16,12 +16,12 @@ program
       sqlite,
     }:
 
-    writeShellApplication {
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-postgres-promote";
-      inheritPath = false;
-      text = ''
-        exec ${lib.getExe program} \
-          ${postgresql}/bin/psql ${sqlite.bin}/bin/sqlite3 "$@"
-      '';
+      inherit program;
+      extraArgs = [
+        "${postgresql}/bin/psql"
+        "${sqlite.bin}/bin/sqlite3"
+      ];
     };
 }

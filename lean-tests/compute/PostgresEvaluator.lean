@@ -4,24 +4,17 @@ import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationNixCache.Profiles
 import HydraEvaluationNixCacheLaws.Profiles
 import HydraTransport.Grpc.Connection
+import HydraTestSupport.Assertions
+import HydraTestSupport.Net
 
 open Lean Hydra.Evaluator Std.Async Std.Net
 open Journal (Attempt)
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
-
-private def reject (io : IO α) : IO Unit := do
-  if (← io.toBaseIO).isOk then throw (IO.userError "unexpected evaluator operation")
+open Hydra.TestSupport (check reject freeLoopbackPort)
 
 private def serverAt (program file : String) (requirePostgres : Bool)
     (extraEnv : Array (String × Option String) := #[])
     (run : Grpc.Endpoint → IO.Process.Child {} → IO Unit) : IO Unit := do
-  let socket ← TCP.Socket.Server.mk
-  let port ← try
-    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
-    pure (← socket.getSockName).port
-  finally socket.close
+  let port ← freeLoopbackPort
   let address : Grpc.Endpoint := ⟨"127.0.0.1", port, 5000⟩
   let flags := if requirePostgres then #["--serve-postgres"] else #[]
   let server ← IO.Process.spawn {

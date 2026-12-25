@@ -1,7 +1,7 @@
-//! Read-only advice for a pair of dedicated managed Nix build units.
+//! Read-only advice for at least two dedicated managed Nix build units.
 //! The caller owns registration, identity checks, permission to act,
 //! deadlines and independent bounded thaw. A private pipe carries one
-//! tab-separated pair per tick, each member (invocation, start µs,
+//! tab-separated active set per tick, each member (invocation, start µs,
 //! absolute path, owned). "clear" means release any private hold.
 //! "hold\tID" names the sole suggested follower, never authority to
 //! act or to extend its deadline.
@@ -143,13 +143,14 @@ fn observe(fields: &[&str], roots: &memory::Roots, proc: &Path) -> Option<Sample
     })
 }
 
-// A fresh process cannot inherit holds. A failed or delayed observation
-// ends the entire pair's trace, including the policy's saturation history.
+// A fresh process cannot inherit holds. A failed, delayed or resized
+// observation ends the entire active set's trace, including the policy's
+// saturation history.
 struct Trace {
     policy: Policy,
     last: Instant,
-    members: [Sample; 2],
-    windows: [VecDeque<u32>; 2],
+    members: Vec<Sample>,
+    windows: Vec<VecDeque<u32>>,
     hold: Option<String>,
 }
 
@@ -163,23 +164,30 @@ fn tick(
 ) -> Option<String> {
     let previous = trace.take();
     let fields: Vec<_> = line.split('\t').collect();
-    if fields.len() != 8 {
+    if fields.len() < 8 || fields.len() % 4 != 0 {
         return None;
     }
-    let mut members = [
-        observe(&fields[..4], roots, proc)?,
-        observe(&fields[4..], roots, proc)?,
-    ];
+    let mut members = fields
+        .chunks_exact(4)
+        .map(|chunk| observe(chunk, roots, proc))
+        .collect::<Option<Vec<_>>>()?;
     members.sort_by(|a, b| a.target.key.cmp(&b.target.key));
-    if members[0].target.key == members[1].target.key
-        || members[0].target.inode == members[1].target.inode
+    if members
+        .windows(2)
+        .any(|pair| pair[0].target.key == pair[1].target.key)
     {
+        return None;
+    }
+    let mut inodes = HashSet::with_capacity(members.len());
+    if !members.iter().all(|m| inodes.insert(m.target.inode)) {
         return None;
     }
     let mut budget = memory::Budget::new(Some(memory::available(roots)?));
     let (mut policy, mut windows) = if let Some(prev) = previous {
         let elapsed = now.checked_duration_since(prev.last)?;
-        if !(Duration::from_millis(100)..=Duration::from_millis(500)).contains(&elapsed) {
+        if !(Duration::from_millis(100)..=Duration::from_millis(500)).contains(&elapsed)
+            || members.len() != prev.members.len()
+        {
             return None;
         }
         for (a, b) in members.iter().zip(&prev.members) {
@@ -197,31 +205,38 @@ fn tick(
         if members.iter().any(|m| m.owned) {
             return None;
         }
-        (Policy::new(cpus), Default::default())
+        (Policy::new(cpus), vec![VecDeque::new(); members.len()])
     };
-    let builds = [0, 1].map(|i| {
-        let m = &members[i];
-        let window = &mut windows[i];
-        if window.len() == 5 {
-            window.pop_front();
-        }
-        window.push_back(m.runnable);
-        Build {
-            key: &m.target.key,
-            order: m.target.order,
-            eligible: true,
-            runnable: m.runnable,
-            mean: mean(window),
-            frozen: m.owned,
-        }
-    });
+    let builds: Vec<_> = members
+        .iter()
+        .zip(&mut windows)
+        .map(|(m, window)| {
+            if window.len() == 5 {
+                window.pop_front();
+            }
+            window.push_back(m.runnable);
+            Build {
+                key: &m.target.key,
+                order: m.target.order,
+                eligible: true,
+                runnable: m.runnable,
+                mean: mean(window),
+                frozen: m.owned,
+            }
+        })
+        .collect();
     let actions = policy.step(now, &builds);
     let suggested = match actions.as_slice() {
         [] => members.iter().find(|m| m.owned),
-        [action @ Action::Freeze(_)] => {
-            Some(members.iter().find(|m| m.target.key == action.key())?)
+        _ if actions.iter().all(|a| matches!(a, Action::Freeze(_))) => {
+            if let Some(m) = members.iter().find(|m| m.owned) {
+                Some(m)
+            } else {
+                let key = actions[0].key();
+                Some(members.iter().find(|m| m.target.key == key)?)
+            }
         }
-        [Action::Thaw(_)] => None,
+        _ if actions.iter().all(|a| matches!(a, Action::Thaw(_))) => None,
         _ => return None,
     };
     let hold = if let Some(m) = suggested {

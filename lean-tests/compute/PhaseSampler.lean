@@ -4,13 +4,12 @@ import HydraMetering.PhaseRecording
 import HydraMeteringLaws.PhaseAccounting
 import HydraEvaluation.PhaseTelemetry
 import HydraPlanningFiles.PhaseTelemetry
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Usage.PhaseSampler
 open Hydra.Usage.PhaseProfile (Scope RetainedProfile)
 open Hydra.Scheduler.PhaseTelemetry (Config Grid Offer generate)
-
-private def expect (holds : Bool) (label : String) : IO Unit :=
-  unless holds do throw (IO.userError label)
+open Hydra.TestSupport (expect)
 
 private def checkLegacy : IO Unit := do
   let json ← IO.ofExcept <| Json.parse r#"{

@@ -3,18 +3,15 @@ import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraWeb.Jobsets.PostgresMode
+import HydraTestSupport.Assertions
 
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Web.Jobsets
 open Hydra.Web.Jobsets.EvaluationAdmission (Pool PostgresPolicy openPostgres postgresPolicy)
+open Hydra.TestSupport (require rejectWith)
 
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
-
-private def reject (action : IO α) (reason : String) : IO Unit := do
-  let .error error ← action.toBaseIO
-    | throw (IO.userError s!"unexpected success while checking {reason}")
-  require (error.toString.contains reason) s!"unexpected refusal while checking {reason}: {error}"
+private def reject (action : IO α) (reason : String) : IO Unit :=
+  rejectWith action (·.toString.contains reason) s!"unexpected success while checking {reason}"
 
 private abbrev Registry := JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
 

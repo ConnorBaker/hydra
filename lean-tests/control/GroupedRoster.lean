@@ -3,15 +3,11 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraTestSupport.Assertions
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open NamedEvaluationMaterialization.Postgres PostgresAdmission.Identity
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
-
-private def reject (op : IO α) : IO Unit := do
-  let .error _ ← op.toBaseIO | throw (IO.userError "accepted a changed or missing group roster")
+open Hydra.TestSupport (check reject)
 
 private def jobsetScope := (toJson ("demo", "ci")).compress
 private def pin (c : Char) := String.ofList (List.replicate 64 c)

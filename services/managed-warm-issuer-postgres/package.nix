@@ -17,12 +17,14 @@ program
       nix,
     }:
 
-    writeShellApplication {
+    import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-managed-warm-issuer-postgres";
+      inherit program;
       runtimeInputs = [ gzip ];
-      inheritPath = false;
-      text = ''
-        exec ${lib.getExe program} ${postgresql}/bin/psql ${nix}/bin/nix ${nix}/bin/nix-store "$@"
-      '';
+      extraArgs = [
+        "${postgresql}/bin/psql"
+        "${nix}/bin/nix"
+        "${nix}/bin/nix-store"
+      ];
     };
 }

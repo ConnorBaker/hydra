@@ -1,4 +1,4 @@
-"""Optional Linux adapter for exactly two managed local build services.
+"""Optional Linux adapter for at least two managed local build services.
 
 Only the transient watchdog writes cgroup.freeze. Its control pipe has one
 writer (the arbiter). Losing that writer requests early release. No other
@@ -30,7 +30,7 @@ LEASE = 2.0
 FRESH = 0.5
 TICK = 0.2
 STANDBY = 15.0  # Limit passive service lifetime even if the arbiter stops polling.
-REQUEST = struct.Struct("!Bd")  # pair index and original monotonic sample time
+REQUEST = struct.Struct("!Bd")  # active-set index and original monotonic sample time
 
 # The package's ExecutionConfig.joinBuild and buildHelper? interface. Any other
 # command (including the outer executor) remains an ordinary systemd-run.
@@ -180,14 +180,19 @@ def identify(unit, nonce, info):
     return Target(unit, nonce, invocation, start, s.st_dev, s.st_ino)
 
 
-def pair(held=None):
+def active_targets(held=None):
     records = sorted(ROOT.glob("*.registration"))
-    require(len(records) == 2)
+    require(len(records) >= 2)
     inputs = [registration(p, held) for p in records]
     replies = manager([unit for unit, _ in inputs])
-    a, b = (identify(unit, nonce, replies[unit]) for unit, nonce in inputs)
-    require(a.invocation != b.invocation and a.ino != b.ino and a.nonce != b.nonce)
-    return a, b
+    targets = tuple(identify(unit, nonce, replies[unit]) for unit, nonce in inputs)
+    require(len({t.invocation for t in targets}) == len(targets)
+            and len({t.ino for t in targets}) == len(targets)
+            and len({t.nonce for t in targets}) == len(targets))
+    return targets
+
+
+pair = active_targets
 
 
 def restore(fd):
@@ -237,16 +242,19 @@ def fresh(sampled):
     return now
 
 
-def watchdog(index, sampled, first, second):
+def watchdog(index, sampled, *tokens):
+    require(len(tokens) >= 2)
+    index = int(index)
+    require(0 <= index < len(tokens))
     sampled = float(sampled)
     fresh(sampled)
     private_directory()
     with (ROOT / "lease").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        targets = pair()
+        targets = active_targets()
         fresh(sampled)
-        require([t.token() for t in targets] == [first, second])
-        target = targets[int(index)]
+        require([t.token() for t in targets] == list(tokens))
+        target = targets[index]
         group = os.open(target.path, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             status = os.fstat(group)
@@ -255,8 +263,8 @@ def watchdog(index, sampled, first, second):
         finally:
             os.close(group)
         with os.fdopen(fd, "r+b", buffering=0):
-            # Recheck both after opening. A reused name cannot redirect a write.
-            require(pair() == targets)
+            # Recheck all active targets after opening. A reused name cannot redirect a write.
+            require(active_targets() == targets)
             fresh(sampled)
             with target.record.open("r+") as spent:
                 require(spent.read() == target.nonce)
@@ -265,14 +273,17 @@ def watchdog(index, sampled, first, second):
             return hold(fd, 0, 1, sampled, deadline)
 
 
-def run_watchdog(index, sampled, first, second):
+def run_watchdog(index, sampled, *tokens):
     # An expected miss sends no acknowledgement. Only the control pipe
     # carries an acknowledgement, never a process exit code or a log line.
-    invocation = (first, second)[int(index)].split(":")[2]
+    require(len(tokens) >= 2)
+    idx = int(index)
+    require(0 <= idx < len(tokens))
+    invocation = tokens[idx].split(":")[2]
     require(re.fullmatch("[0-9a-f]{32}", invocation))
     requested, release = "0", "none"
     try:
-        reason, requested, release, at = watchdog(index, sampled, first, second)
+        reason, requested, release, at = watchdog(idx, sampled, *tokens)
     except Stale:
         reason, at = "stale", time.monotonic()
     except (ValueError, BlockingIOError, subprocess.SubprocessError):
@@ -294,9 +305,11 @@ def ready(stream, timeout):
     return bool(select.select([stream], [], [], timeout)[0])
 
 
-def standby(first, second):
+def standby(*tokens):
     # No lease, registration consumption or freezer access until one
     # complete request arrives. Keep the same pipe for withdrawal.
+    if len(tokens) < 2:
+        return
     try:
         if os.write(1, b"R") != 1 or not ready(0, STANDBY):
             return
@@ -306,8 +319,8 @@ def standby(first, second):
     if len(message) != REQUEST.size:
         return
     index, sampled = REQUEST.unpack(message)
-    if index < 2 and 0 <= sampled <= time.monotonic():
-        run_watchdog(index, sampled, first, second)
+    if 0 <= index < len(tokens) and 0 <= sampled <= time.monotonic():
+        run_watchdog(index, sampled, *tokens)
 
 
 def request(lease, index, sampled):
@@ -350,7 +363,7 @@ def arbitrate(cpus):
                         armed = True
             sampled = time.monotonic()
             try:
-                targets = pair(held)
+                targets = active_targets(held)
                 require(held is None or held in targets)
             except (OSError, ValueError, subprocess.SubprocessError):
                 targets = ()
@@ -361,7 +374,7 @@ def arbitrate(cpus):
             wanted = next((t for t in targets if response == b"hold\t" + t.invocation.encode() + b"\n"), None)
             require(response == b"clear\n" or wanted is not None)
             if lease is None and targets:
-                # Start outside the eventual decision window. Bind both
+                # Start outside the eventual decision window. Bind all active
                 # identities now and recheck them after the fresh decision.
                 lease = subprocess.Popen([
                     RUN, "--quiet", "--pipe", "--wait", "--collect", "--property=Type=exec",
