@@ -849,157 +849,56 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          mkApp = pkg: description: {
+            type = "app";
+            program = pkgs.lib.getExe pkg;
+            meta.description = description;
+          };
+          mkApps = pkgs.lib.mapAttrs (
+            name: description:
+            mkApp (
+              if name == "hydra" then packages.${system}.hydra-local else packages.${system}.${name}
+            ) description
+          );
+          commonApps = {
+            hydra-run = "Run a Hydra Lean role";
+            hydra-nar-transfer = "Pack and verify reusable chunks of exact NAR bytes";
+            hydra-scheduler = "Serve placement advice or admit registered Hydra work";
+            hydra-scheduler-highs = "Propose finite Hydra placements with HiGHS";
+            hydra-phase-forecast = "Project evaluation and realization measurements into placement advice";
+            hydra-evaluation-reconciler-postgres = "Reconcile one scheduled evaluation and its first managed realization";
+            hydra-managed-warm-scaler-postgres = "Scale a managed Kubernetes worker fleet against PostgreSQL";
+            hydra-managed-warm-setup-postgres = "Provision one scheduled evaluator and one managed worker on fresh PostgreSQL databases";
+            hydra-managed-warm-issuer-postgres = "Issue a delivery from the original retired managed worker";
+            hydra-publication-archive = "Read protected issuance and confirmation records on the sender host";
+            hydra-scheduler-postgres = "Visit one page of named PostgreSQL realization grants";
+            hydra-managed-admission-postgres = "Serve managed admission for one PostgreSQL warm pool claimant";
+            hydra-postgres-promote = "Promote a configured PostgreSQL authority to its direct standby";
+            hydra-trigger-registry = "Serve a configured jobset trigger registry over native gRPC";
+            hydra-direct-gateway = "Serve local jobset observations and manage an optional direct attempt archive";
+            hydra-local-direct = "Run the local Hydra site with direct evaluation and realization";
+            hydra-local-web = "Run the local Hydra site and gateway from a deployment file";
+            hydra = "Run Hydra's local web, evaluator, and realization services";
+            hydra-init-evaluator-comparison = "Initialize a private scheduled comparison with two evaluator journals";
+            hydra-evaluator-worker = "Serve configured Iets evaluation profiles over gRPC";
+            hydra-realization-worker = "Serve scoped realization authority over gRPC";
+            hydra-web = "Run Hydra's Lean jobset backend and local web interface";
+            hydra-build-ingress = "Serve a local gRPC endpoint for submitting and observing configured builds";
+          };
+          linuxApps = {
+            hydra-managed-warm-worker-postgres = "Serve one managed warm realization worker against PostgreSQL";
+            hydra-managed-warm-worker-postgres-local = "Serve one managed warm realization worker with a local Linux process join";
+            hydra-managed-warm-worker-postgres-pod = "Serve one Pod UID as a managed warm realization worker";
+            hydra-phase-collect = "Collect a managed build profile, serve a Linux unit baseline or relay readings";
+            hydra-realization-worker-grpc-store = "Serve realization with an optional grpc:// Nix store";
+            hydra-web-grpc-store = "Run Hydra's web interface with optional grpc:// Nix stores";
+          };
         in
         {
           default = apps.${system}.hydra;
-          hydra-run = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-run;
-            meta.description = "Run a Hydra Lean role";
-          };
-          hydra-nar-transfer = {
-            type = "app";
-            program = "${packages.${system}.hydra-nar-transfer}/bin/hydra-nar-transfer";
-            meta.description = "Pack and verify reusable chunks of exact NAR bytes";
-          };
-          hydra-scheduler = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-scheduler;
-            meta.description = "Serve placement advice or admit registered Hydra work";
-          };
-          hydra-scheduler-highs = {
-            type = "app";
-            program = "${packages.${system}.hydra-scheduler-highs}/bin/hydra-scheduler-highs";
-            meta.description = "Propose finite Hydra placements with HiGHS";
-          };
-          hydra-phase-forecast = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-phase-forecast;
-            meta.description = "Project evaluation and realization measurements into placement advice";
-          };
-          hydra-evaluation-reconciler-postgres = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-evaluation-reconciler-postgres;
-            meta.description = "Reconcile one scheduled evaluation and its first managed realization";
-          };
-          hydra-managed-warm-scaler-postgres = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-scaler-postgres;
-            meta.description = "Scale a managed Kubernetes worker fleet against PostgreSQL";
-          };
-          hydra-managed-warm-setup-postgres = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-setup-postgres;
-            meta.description = "Provision one scheduled evaluator and one managed worker on fresh PostgreSQL databases";
-          };
-          hydra-managed-warm-issuer-postgres = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-issuer-postgres;
-            meta.description = "Issue a delivery from the original retired managed worker";
-          };
-          hydra-publication-archive = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-publication-archive;
-            meta.description = "Read protected issuance and confirmation records on the sender host";
-          };
-          hydra-scheduler-postgres = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-scheduler-postgres;
-            meta.description = "Visit one page of named PostgreSQL realization grants";
-          };
-          hydra-managed-admission-postgres = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-managed-admission-postgres;
-            meta.description = "Serve managed admission for one PostgreSQL warm pool claimant";
-          };
-          hydra-postgres-promote = {
-            type = "app";
-            program = "${packages.${system}.hydra-postgres-promote}/bin/hydra-postgres-promote";
-            meta.description = "Promote a configured PostgreSQL authority to its direct standby";
-          };
-          hydra-trigger-registry = {
-            type = "app";
-            program = "${packages.${system}.hydra-trigger-registry}/bin/hydra-trigger-registry";
-            meta.description = "Serve a configured jobset trigger registry over native gRPC";
-          };
-          hydra-direct-gateway = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-direct-gateway;
-            meta.description = "Serve local jobset observations and manage an optional direct attempt archive";
-          };
-          hydra-local-direct = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-local-direct;
-            meta.description = "Run the local Hydra site with direct evaluation and realization";
-          };
-          hydra-local-web = {
-            type = "app";
-            program = "${packages.${system}.hydra-local-web}/bin/hydra";
-            meta.description = "Run the local Hydra site and gateway from a deployment file";
-          };
-          hydra = {
-            type = "app";
-            program = "${packages.${system}.hydra-local}/bin/hydra";
-            meta.description = "Run Hydra's local web, evaluator, and realization services";
-          };
-          hydra-init-evaluator-comparison = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-init-evaluator-comparison;
-            meta.description = "Initialize a private scheduled comparison with two evaluator journals";
-          };
-          hydra-evaluator-worker = {
-            type = "app";
-            program = "${packages.${system}.hydra-evaluator-worker}/bin/hydra-evaluator-worker";
-            meta.description = "Serve configured Iets evaluation profiles over gRPC";
-          };
-          hydra-realization-worker = {
-            type = "app";
-            program = "${packages.${system}.hydra-realization-worker}/bin/hydra-realization-worker";
-            meta.description = "Serve scoped realization authority over gRPC";
-          };
-          hydra-web = {
-            type = "app";
-            program = "${packages.${system}.hydra-web}/bin/hydra-web";
-            meta.description = "Run Hydra's Lean jobset backend and local web interface";
-          };
-          hydra-build-ingress = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-build-ingress;
-            meta.description = "Serve a local gRPC endpoint for submitting and observing configured builds";
-          };
         }
-        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
-          hydra-managed-warm-worker-postgres = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-worker-postgres;
-            meta.description = "Serve one managed warm realization worker against PostgreSQL";
-          };
-          hydra-managed-warm-worker-postgres-local = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-worker-postgres-local;
-            meta.description = "Serve one managed warm realization worker with a local Linux process join";
-          };
-          hydra-managed-warm-worker-postgres-pod = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-worker-postgres-pod;
-            meta.description = "Serve one Pod UID as a managed warm realization worker";
-          };
-          hydra-phase-collect = {
-            type = "app";
-            program = pkgs.lib.getExe packages.${system}.hydra-phase-collect;
-            meta.description = "Collect a managed build profile, serve a Linux unit baseline or relay readings";
-          };
-          hydra-realization-worker-grpc-store = {
-            type = "app";
-            program = "${packages.${system}.hydra-realization-worker-grpc-store}/bin/hydra-realization-worker";
-            meta.description = "Serve realization with an optional grpc:// Nix store";
-          };
-          hydra-web-grpc-store = {
-            type = "app";
-            program = "${packages.${system}.hydra-web-grpc-store}/bin/hydra-web";
-            meta.description = "Run Hydra's web interface with optional grpc:// Nix stores";
-          };
-        }
+        // mkApps commonApps
+        // pkgs.lib.optionalAttrs (builtins.elem system linuxSystems) (mkApps linuxApps)
       );
 
       devShells = forEachSystem (

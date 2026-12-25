@@ -1,6 +1,7 @@
 module
 
 import HydraFoundation.Cli
+import HydraJobsetApi.Service
 import HydraNixExecution.Agent
 import HydraDirect.Controller
 import HydraSqlSQLite.Client
@@ -18,12 +19,9 @@ private structure Source where
 private def Source.observation (source : Source) : Evaluation.InputObservation String Json Json :=
   ⟨source.id, source.effectiveInputs, source.provenance⟩
 
-private structure Selection where
-  name : List String
-  output : String
-  deriving FromJson, ToJson
+open Hydra.Jobset (Selection)
 
-private def Selection.namedOutput (selection : Selection) : Scheduler.Selection :=
+private def namedOutput (selection : Selection) : Scheduler.Selection :=
   ⟨selection.name, selection.output⟩
 
 private structure Request where
@@ -65,7 +63,7 @@ private def acceptReports (source : Source) (reports : Array Json) : Except Stri
 
 private def Admission.validate (admission : Admission) : Except String JobAdmission := do
   let table ← acceptReports admission.source #[admission.report]
-  let some job := Scheduler.admit admission.selection.namedOutput table
+  let some job := Scheduler.admit (namedOutput admission.selection) table
     | throw "the admission report does not establish the selected named output"
   return job
 
@@ -127,7 +125,7 @@ private def schedule : IO UInt32 := do
       Hydra.Config.field (α := Array Json) obj "reports"
     pure (request, reports)
   let table ← IO.ofExcept (acceptReports request.source reports)
-  let admission := (Scheduler.admit request.selection.namedOutput table).map Admission.ofJob
+  let admission := (Scheduler.admit (namedOutput request.selection) table).map Admission.ofJob
   reply (Json.mkObj [("admission", toJson admission)])
 
 private def readAdmission : IO (Option Admission) := do
@@ -195,7 +193,7 @@ private def replicaAgent (worker : Worker) (authority : ReplicaAuthority)
 private def controller (evaluator : String) (worker : Worker) (args : List String) : IO UInt32 := do
   let request : Request ← IO.ofExcept (fromJson? (← readRequest))
   let outcome ← Controller.runOne evaluator args.toArray request.source.observation
-    request.selection.namedOutput worker.realize
+    (namedOutput request.selection) worker.realize
   let workFailed := outcome.work.any fun (_, result) => !result.isOk
   reply (Json.mkObj [
     ("invocation", Json.mkObj [("executable", toJson evaluator),

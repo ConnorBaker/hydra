@@ -1,32 +1,11 @@
 import HydraSqlSQLiteFfi.Connection
 import HydraSqlSQLiteFfi.Persistent
 import HydraSqlSQLiteFfi.Pool
+import HydraTestSupport.Assertions
+import HydraTestSupport.Temp
 
 open Hydra.Sql.SQLiteFfi
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do
-    throw (IO.userError message)
-
-private def requireFailure {α : Type} (action : IO α) (message : String) : IO Unit := do
-  match ← action.toBaseIO with
-  | .ok _ => throw (IO.userError message)
-  | .error _ => pure ()
-
-private def withTempDb (act : System.FilePath → IO Unit) : IO Unit := do
-  let pid ← IO.Process.getPID
-  let now ← IO.monoMsNow
-  let dir : System.FilePath := s!".lake/tmp/sql-ffi-test-{pid}-{now}"
-  IO.FS.createDirAll dir
-  let db := dir / "test.sqlite"
-  try
-    act db
-  finally
-    for suffix in ["", "-journal", "-wal", "-shm"] do
-      let f : System.FilePath := ⟨db.toString ++ suffix⟩
-      if ← f.pathExists then
-        try IO.FS.removeFile f catch _ => pure ()
-    try IO.FS.removeDir dir catch _ => pure ()
+open Hydra.TestSupport (require requireFailure withTempDb)
 
 def main : IO Unit := do
   withTempDb fun db => do

@@ -13,6 +13,10 @@ name = "hydra-lib-foundation"
 path = "../../packages/foundation/core"
 
 [[require]]
+name = "hydra-lib-jobset-api"
+path = "../../packages/gateways/jobset/api"
+
+[[require]]
 name = "hydra-lib-nix-execution"
 path = "../../packages/compute/worker/implementations/nix-execution"
 

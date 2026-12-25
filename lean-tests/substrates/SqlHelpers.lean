@@ -1,17 +1,10 @@
 import HydraSqlApi.Reply
 import HydraSqlPostgres.Transaction
+import HydraTestSupport.Assertions
 
 open Hydra.Sql
 open Hydra.Sql.Postgres
-
-private def require (cond : Bool) (msg : String) : IO Unit := do
-  unless cond do
-    throw (IO.userError s!"SqlHelpers FAIL: {msg}")
-
-private def requireFailure {α : Type} (act : IO α) (msg : String) : IO Unit := do
-  match ← act.toBaseIO with
-  | .ok _ => throw (IO.userError s!"SqlHelpers FAIL (expected error): {msg}")
-  | .error _ => pure ()
+open Hydra.TestSupport (require requireFailure)
 
 public def main : IO Unit := do
   require (nonEmptyLines "a\n\nb\n" == ["a", "b"]) "nonEmptyLines"

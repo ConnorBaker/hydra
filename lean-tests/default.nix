@@ -346,8 +346,11 @@ let
     retained-publication = retainedPublication;
     worker-route-check = workerRouteCheck;
   };
-in
-pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
+  mkShard =
+    name: body:
+    pkgs.runCommand "hydra-lean-laws-${name}" { } ''
+      export TMPDIR="$PWD/lean-tmp"
+      mkdir -p "$TMPDIR" "$out"
   export TMPDIR="$PWD/lean-tmp"
   mkdir -p "$TMPDIR"
   check_lean() {
@@ -371,6 +374,240 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
       ${leanLibrary}/bin/hydra-lean -DwarningAsError=true "$@"
   }
+      ${body}
+      touch "$out/done"
+    '';
+  withEphemeralPostgres =
+    port: body:
+    ''
+      pg_bin=${pkgs.postgresql}/bin
+      export PGDATA="$PWD/jobset-postgres" PGHOST="$TMPDIR/pgsock" PGPORT=${toString port}
+      export PGDATABASE=postgres PGUSER=hydra_fixture PGCONNECT_TIMEOUT=5
+      mkdir "$PGHOST"
+      ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s "$pg_bin/initdb" \
+        --no-locale --encoding=UTF8 --auth=trust --username="$PGUSER"
+      printf "listen_addresses = '%s'\nunix_socket_directories = '%s'\nport = %s\n" \
+        "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
+      trap '${pkgs.coreutils}/bin/timeout --kill-after=5s 25s "$pg_bin/pg_ctl" -w -m immediate stop || true' EXIT
+      ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" -w -l "$TMPDIR/postgres.log" start
+      ${body}
+    '';
+  restartPostgres = ''
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
+      -w -m immediate -l "$TMPDIR/postgres.log" restart
+  '';
+  postgresNamed = mkShard "postgres-named" (
+    pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+      withEphemeralPostgres 55433 ''
+    "$pg_bin/createdb" named_launch
+    "$pg_bin/createdb" named_ordinary
+    PGDATABASE=named_launch check_lean --run ${./compute/NamedLaunchPostgres.lean} seed "$pg_bin/psql" named_ordinary
+    "$pg_bin/createdb" held_page
+    "$pg_bin/createdb" named_decision
+    PGDATABASE=named_decision check_lean --run ${./compute/NamedDecision.lean} seed "$pg_bin/psql"
+    PGDATABASE=held_page check_lean --run ${./control/HeldPage.lean} seed "$pg_bin/psql" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/held-page.sqlite"
+    "$pg_bin/createdb" named_publication_journal
+    PGDATABASE=named_publication_journal check_lean --run ${./control/NamedPublicationJournal.lean} "$pg_bin/psql"
+    echo "Checking named admission recovery with separate registration histories"
+    "$pg_bin/createdb" named_admission
+    "$pg_bin/createdb" named_source
+    "$pg_bin/createdb" named_other
+    "$pg_bin/createdb" named_child
+    "$pg_bin/createdb" named_round
+    printf '[child]\nhost=%s\nport=%s\ndbname=named_child\nuser=%s\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/named-worker.conf"
+    PGDATABASE=named_admission check_lean --run ${./gateways/NamedAdmission.lean} seed "$pg_bin/psql" named_source named_other \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} \
+      "$TMPDIR/named-worker.conf" ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
+    echo "Checking open report transfer to a managed warm enrollment"
+    "$pg_bin/createdb" managed_report
+    "$pg_bin/createdb" managed_report_source
+    "$pg_bin/createdb" managed_report_ledger
+    PGDATABASE=managed_report check_lean --run ${./gateways/NamedAdmission.lean} seed managed "$pg_bin/psql" \
+      managed_report_source managed_report_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-report" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
+    "$pg_bin/createdb" placement_resolution
+    PGDATABASE=placement_resolution check_lean --run ${./control/PlacementSetResolution.lean} "$pg_bin/psql" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/placement-resolution.sqlite"
+    "$pg_bin/createdb" placement_set
+    PGDATABASE=placement_set check_lean --run ${./control/PlacementSetPostgres.lean} "$pg_bin/psql"
+    "$pg_bin/createdb" placement_observation
+    PGDATABASE=placement_observation check_lean --run ${./gateways/PlacementSetObservationPostgres.lean} "$pg_bin/psql"
+    "$pg_bin/createdb" managed_group
+    "$pg_bin/createdb" managed_group_source
+    "$pg_bin/createdb" managed_group_ledger
+    PGDATABASE=managed_group check_lean --run ${./gateways/NamedAdmission.lean} seed managed-group "$pg_bin/psql" \
+      managed_group_source managed_group_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-group" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
+    "$pg_bin/createdb" managed_prefix
+    "$pg_bin/createdb" managed_prefix_source
+    "$pg_bin/createdb" managed_prefix_ledger
+    PGDATABASE=managed_prefix check_lean --run ${./gateways/NamedAdmission.lean} seed managed-prefix "$pg_bin/psql" \
+      managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    for role in source ledger managed; do
+      "$pg_bin/createdb" "recovery_$role"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=recovery_%s\nuser=%s\n' \
+        "$role" "$PGHOST" "$PGPORT" "$role" "$PGUSER" >> "$TMPDIR/selection-services.conf"
+    done
+    check_lean --run ${./gateways/NamedAdmission.lean} seed managed-recovery "$pg_bin/psql" \
+      "$TMPDIR/selection-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-recovery" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    for role in source ledger managed; do
+      "$pg_bin/createdb" "successor_$role"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=successor_%s\nuser=%s\n' \
+        "$role" "$PGHOST" "$PGPORT" "$role" "$PGUSER" >> "$TMPDIR/successor-services.conf"
+    done
+    check_lean --run ${./gateways/NamedAdmission.lean} seed managed-successor "$pg_bin/psql" \
+      "$TMPDIR/successor-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${failedSuccessorProducer} \
+      ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres ${pauseSuccessor}
+    for role in source ledger managed; do
+      "$pg_bin/createdb" "successor_cli_$role"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=successor_cli_%s\nuser=%s\n' \
+        "$role" "$PGHOST" "$PGPORT" "$role" "$PGUSER" >> "$TMPDIR/successor-cli.conf"
+    done
+    check_lean --run ${./gateways/NamedAdmission.lean} seed managed-successor-cli "$pg_bin/psql" \
+      "$TMPDIR/successor-cli.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
+      ${pauseSuccessor} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor-cli" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    "$pg_bin/createdb" issuer_source
+    "$pg_bin/createdb" issuer_ledger
+    "$pg_bin/createdb" issuer_worker
+    check_lean --run ${./control/NamedReconcile.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
+      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
+      ${leanLibrary}/bin/hydra-worker ${issuerNix} ${managedWorkerSystemd}
+    check_lean --run ${./compute/NamedRound.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
+      "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
+    "$pg_bin/createdb" named_checkpoint
+    PGDATABASE=named_checkpoint check_lean --run ${./control/NamedCheckpoint.lean} seed "$pg_bin/psql" \
+      named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
+    "$pg_bin/createdb" -T named_checkpoint named_checkpoint_fork
+    "$pg_bin/createdb" named_reports
+    PGDATABASE=named_reports check_lean --run ${./gateways/NamedReports.lean} seed "$pg_bin/psql" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-reports.sqlite"
+    echo "Checking exact PostgreSQL worker launch recovery"
+    check_lean --run ${./compute/PostgresLaunchRecovery.lean} seed "$pg_bin/psql"
+    check_lean --run ${./compute/PostgresLaunchRecovery.lean} lose-reply ${dropLaunchReply}
+    echo "Checking PostgreSQL evidenced completion and native publication"
+    "$pg_bin/createdb" native_publication
+    mkdir "$TMPDIR/native-publication-pg"
+    native_nix_config=$'experimental-features = nix-command ca-derivations\nplugin-files =\nsubstitute = false\nmax-jobs = 1\nbuilders =\nbuild-users-group =\nsandbox = false\nuse-cgroups = false\nrequire-drop-supplementary-groups = false\n'
+    check_pg_publication() {
+      PGDATABASE=native_publication NIX_CONFIG="$native_nix_config" \
+        check_lean --run ${./gateways/NativePublication.lean} "$1" "$pg_bin/psql" \
+        ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication-pg"
+    }
+    check_pg_publication pg-seed
+    check_pg_publication pg-prepare
+    echo "Checking detached PostgreSQL evaluator across listener replacement and epoch change"
+    "$pg_bin/createdb" managed_capture
+    mkdir "$TMPDIR/managed-capture"
+    printf '[capture]\nhost=%s\nport=%s\nuser=%s\ndbname=managed_capture\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/managed-capture/service.conf"
+    PGDATABASE=unavailable check_lean --run ${./compute/ManagedPostgresEvaluator.lean} \
+      "$TMPDIR/managed-capture" ${leanLibrary}/bin/hydra-lean-evaluator "$pg_bin/psql" \
+      ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin
+    echo "Checking PostgreSQL evaluation journal recovery after a lost reply"
+    "$pg_bin/createdb" evaluation_prelaunch
+    PGDATABASE=evaluation_prelaunch check_lean --run ${./compute/PostgresPrelaunch.lean} seed "$pg_bin/psql"
+    PGDATABASE=evaluation_prelaunch check_lean --run ${./compute/PostgresPrelaunch.lean} lose-reply ${dropPrelaunchReply}
+    echo "Checking two evaluator peers on one protected PostgreSQL journal"
+    "$pg_bin/createdb" evaluator_peers
+    printf '[evaluator]\nhost=%s\nport=%s\ndbname=evaluator_peers\nuser=%s\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/evaluator-peers.conf"
+    check_lean --run ${./compute/PostgresEvaluator.lean} "$pg_bin/psql" "$TMPDIR/evaluator-peers.conf" \
+      ${dropPostgresReply "appended"} ${dropPostgresReply "sealed"} \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} ${pkgs.sqlite.bin}/bin/sqlite3 ${preReportBarrierProducer}
+    echo "Checking disjoint SQLite and PostgreSQL registry allocations across restart"
+    "$pg_bin/createdb" invocation_ranges_used
+    "$pg_bin/createdb" invocation_ranges
+    "$pg_bin/createdb" trigger_alternative
+    PGDATABASE=invocation_ranges check_lean --run ${./control/PostgresInvocationRanges.lean} seed \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
+    echo "Checking SQLite and PostgreSQL realization registration against the handoff model"
+    "$pg_bin/createdb" realization_recovery
+    PGDATABASE=realization_recovery check_lean --run ${./control/RealizationRegistryRecovery.lean} seed \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/realization-recovery.sqlite"
+        ${restartPostgres}
+    PGDATABASE=named_admission check_lean --run ${./gateways/NamedAdmission.lean} recover "$pg_bin/psql" named_source named_other \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} \
+      "$TMPDIR/named-worker.conf" ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
+    PGDATABASE=managed_report check_lean --run ${./gateways/NamedAdmission.lean} recover managed "$pg_bin/psql" \
+      managed_report_source managed_report_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-report" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
+    PGDATABASE=managed_prefix check_lean --run ${./gateways/NamedAdmission.lean} recover managed-prefix "$pg_bin/psql" \
+      managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    check_lean --run ${./gateways/NamedAdmission.lean} recover-selection "$pg_bin/psql" \
+      "$TMPDIR/selection-services.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
+      "$TMPDIR/managed-recovery"
+    check_lean --run ${./gateways/NamedAdmission.lean} recover managed-successor-cli "$pg_bin/psql" \
+      "$TMPDIR/successor-cli.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
+      ${pauseSuccessor} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor-cli" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    mkdir "$TMPDIR/fresh-coordinator"
+    mv "$TMPDIR/managed-successor-cli/client.json" "$TMPDIR/fresh-coordinator/config.json"
+    check_lean --run ${./control/ManagedSuccessorDiscovery.lean} "$pg_bin/psql" "$TMPDIR/fresh-coordinator/config.json"
+    check_lean --run ${./control/NamedReconcile.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
+      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
+      ${leanLibrary}/bin/hydra-worker ${issuerNix} ${managedWorkerSystemd}
+    check_lean --run ${./compute/NamedRound.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
+      "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
+    PGDATABASE=named_checkpoint check_lean --run ${./control/NamedCheckpoint.lean} recover "$pg_bin/psql" \
+      named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
+    PGDATABASE=named_reports check_lean --run ${./gateways/NamedReports.lean} recover "$pg_bin/psql" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-reports.sqlite"
+    PGDATABASE=named_launch check_lean --run ${./compute/NamedLaunchPostgres.lean} recover "$pg_bin/psql" named_ordinary
+    PGDATABASE=named_decision check_lean --run ${./compute/NamedDecision.lean} recover "$pg_bin/psql"
+    PGDATABASE=held_page check_lean --run ${./control/HeldPage.lean} recover "$pg_bin/psql" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/held-page.sqlite"
+    check_lean --run ${./compute/PostgresLaunchRecovery.lean} recover "$pg_bin/psql"
+    PGDATABASE=evaluation_prelaunch check_lean --run ${./compute/PostgresPrelaunch.lean} recover "$pg_bin/psql"
+    PGDATABASE=invocation_ranges check_lean --run ${./control/PostgresInvocationRanges.lean} recover \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
+    PGDATABASE=realization_recovery check_lean --run ${./control/RealizationRegistryRecovery.lean} recover \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/realization-recovery.sqlite"
+    check_pg_publication pg-commit
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
+      -w -m immediate -l "$TMPDIR/postgres.log" restart
+    check_pg_publication pg-verify
+        cp "$TMPDIR/native-publication-pg/comparison.json" "$out/comparison.json"
+    echo "Checking the configured detached PostgreSQL worker"
+    "$pg_bin/psql" --no-psqlrc --set ON_ERROR_STOP=1 \
+      --command "CREATE ROLE launch_worker LOGIN PASSWORD 'fixture-passfile-secret'" \
+      --command "CREATE DATABASE launch_worker OWNER launch_worker"
+    printf '%s\n' 'local launch_worker launch_worker scram-sha-256' > "$PGDATA/pg_hba.new"
+    cat "$PGDATA/pg_hba.conf" >> "$PGDATA/pg_hba.new"
+    mv "$PGDATA/pg_hba.new" "$PGDATA/pg_hba.conf"
+    "$pg_bin/pg_ctl" reload
+    password_required=no
+    for attempt in {1..20}; do
+      if ! ${pkgs.coreutils}/bin/env -u PGPASSWORD PGPASSFILE="$TMPDIR/no-passfile" \
+        "$pg_bin/psql" --no-psqlrc --no-password --dbname launch_worker --username launch_worker \
+        --command "SELECT 1" >/dev/null 2>&1; then
+        password_required=yes
+        break
+      fi
+      sleep 0.05
+    done
+    test "$password_required" = yes
+    mkdir "$TMPDIR/postgres-worker"
+    launch_service="$TMPDIR/postgres-worker/service.conf"
+    launch_passfile="$TMPDIR/postgres-worker/passfile"
+    (umask 077
+      printf '*:%s:launch_worker:launch_worker:fixture-passfile-secret\n' "$PGPORT" > "$launch_passfile"
+      printf '[managed-worker]\nhost=%s\nport=%s\ndbname=launch_worker\nuser=launch_worker\npassfile=%s\n' \
+        "$PGHOST" "$PGPORT" "$launch_passfile" > "$launch_service"
+    )
+    check_lean --run ${./gateways/PostgresWorkerDeployment.lean} "$pg_bin/psql" "$launch_service" \
+      ${leanLibrary}/bin/hydra-worker ${managedWorkerNix} ${managedWorkerSystemd} "$TMPDIR/postgres-worker" 55811
+      ''
+    )
+  );
+  shards = {
+    core = mkShard "core" ''
   echo "Checking SQLite transaction rollback after a batch error"
   ${pkgs.python3}/bin/python3 ${./substrates/SQLiteTransactions.py} ${pkgs.sqlite.bin}/bin/sqlite3
   echo "Checking Lean denotation, reconciliation, and placement"
@@ -512,6 +749,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       echo "Process recording fixture unavailable without Linux procfs"
     fi
   ''}
+    '';
+    control-sqlite = mkShard "control-sqlite" ''
   echo "Checking jobset registration and evaluator journal recovery across processes"
   check_lean --run ${./gateways/ControllerLifecycle.lean}
   check_lean --run ${./gateways/ScopedJobsetService.lean} ${pkgs.lib.getExe pkgs.curl}
@@ -555,7 +794,147 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     ${pkgs.python3}/bin/python3 ${./control/TriggerRegistryGateway.py} ${./control/NativeWorkerGateway.py} \
     ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
     ${leanLibrary}/bin/hydra-trigger-registry ${pkgs.sqlite.bin}/bin/sqlite3
-  ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+  echo "Checking attributed publication, notification reconciliation, and durable recovery"
+  check_lean ${./compute/JobPublication.lean}
+  check_lean --run ${./storage/PublicationEvidence.lean}
+  check_lean --run ${./storage/ArtifactCapabilities.lean}
+  check_lean --run ${./storage/Notifications.lean}
+  check_lean --run ${./storage/NotificationInbox.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./control/PositiveDiscovery.lean}
+  check_lean --run ${./control/LiveAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./gateways/ExecutorDirectory.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean ${./storage/PreparedPlacement.lean}
+  mkdir "$TMPDIR/placement-retirement"
+  check_lean --run ${./control/SQLiteProposalRetirement.lean} exercise \
+    ${leanLibrary}/bin/hydra-lean ${./control/SQLiteProposalRetirement.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+    "$TMPDIR/placement-retirement"
+  mkdir "$TMPDIR/retiring-admission"
+  check_lean --run ${./control/RetiringAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/retiring-admission"
+  mkdir "$TMPDIR/resource-reservation"
+  check_lean --run ${./compute/ResourceReservation.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/resource-reservation"
+  for group in admission forecast window; do
+    echo "Checking durable queue $group"
+    mkdir "$TMPDIR/durable-queue-$group"
+    check_lean --run ${./gateways/DurableQueue.lean} --group "$group" \
+      ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/durable-queue-$group"
+  done
+  check_lean --run ${./gateways/AdmissionReport.lean} \
+    ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3
+  ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+    ${pkgs.python3}/bin/python3 ${./control/EligibilityReads.py} \
+      ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3
+  mkdir "$TMPDIR/durable-queue-identity"
+  mkdir "$TMPDIR/registration-pages"
+  check_lean --run ${./gateways/RegistrationPages.lean} \
+    ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 \
+    ${boundedRegistrationReads} "$TMPDIR/registration-pages"
+  check_lean --run ${./gateways/DurableQueueIdentity.lean} \
+    ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/durable-queue-identity"
+  mkdir "$TMPDIR/shared-realization"
+  HYDRA_SHARED_NIX=${pkgs.nix}/bin/nix HYDRA_SHARED_BASH=${pkgs.bash}/bin/bash \
+  HYDRA_SHARED_SLEEP=${pkgs.coreutils}/bin/sleep \
+  check_lean --run ${./gateways/SharedRealization.lean} exercise \
+    ${leanLibrary}/bin/hydra-lean ${./gateways/SharedRealization.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+    "$TMPDIR/shared-realization"
+  for order in withdrawn issued sealed rollback; do
+    mkdir "$TMPDIR/subscriber-$order"
+    raceDir="$TMPDIR/subscriber-$order" raceOrder="$order" \
+      check_lean --run ${./gateways/SharedRealization.lean} issue-race "$order" \
+        ${pkgs.sqlite.bin}/bin/sqlite3 ${pauseSubscriberEdit} "$TMPDIR/subscriber-$order"
+  done
+  for kind in status evidence; do
+    mkdir "$TMPDIR/shared-$kind"
+    poolDir="$TMPDIR/shared-$kind" check_lean --run ${./gateways/SharedRealization.lean} replace "$kind" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 ${replaceSharedPool} "$TMPDIR/shared-$kind"
+  done
+  check_lean --run ${./control/EvaluatorProfileConfig.lean}
+  check_lean --run ${./control/IetsContext.lean} quota ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/iets-context.sqlite3"
+  check_lean --run ${./control/IetsCoverage.lean}
+  check_lean --run ${./compute/IetsInventory.lean}
+  check_lean --run ${./compute/IetsInventoryJournal.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/iets-inventory-journal.sqlite3"
+  check_lean --run ${./gateways/ShardOpening.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./control/IetsUnsatisfied.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/iets-unsatisfied.sqlite3"
+  check_lean --run ${./compute/PromotionGuards.lean}
+  check_lean --run ${./control/CompletionRestart.lean}
+  check_lean --run ${./control/PromotionPartitionFence.lean}
+  check_lean --run ${./control/ShardRegistry.lean}
+  check_lean --run ${./compute/ShardReports.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-reports.sqlite3"
+  check_lean --run ${./control/ShardMaterialize.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-materialize.sqlite3"
+  for mode in typed-seed typed-close; do
+    check_lean --run ${./control/ShardMaterialize.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-iets.sqlite3"
+  done
+  for mode in seed advance finish recover; do
+    check_lean --run ${./control/ShardRestart.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-restart.sqlite3"
+  done
+  for mode in seed resume finish; do
+    check_lean --run ${./compute/ShardReplayCheckpoint.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-replay-checkpoint.sqlite3"
+  done
+  mkdir "$TMPDIR/shard-replacement"
+  for mode in seed replace reopen; do
+    check_lean --run ${./control/ShardReplacement.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/shard-replacement"
+  done
+  for mode in seed publish recover; do
+    check_lean --run ${./control/PromotionRoute.lean} "$mode" sqlite ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/promotion-route.sqlite3"
+  done
+  for mode in record recover verify; do
+    check_lean --run ${./control/RetainedPublication.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/retained-publication.sqlite3"
+  done
+  check_lean --run ${./control/ManagedRetention.lean} sql ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/managed-retention.sqlite3"
+  for mode in record recover; do
+    check_lean --run ${./control/SQLiteEvidence.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/evidenced.sqlite3"
+  done
+  for mode in seed recover race; do
+    check_lean --run ${./control/ReservedEvidence.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/reserved-evidence.sqlite3"
+  done
+  for mode in seed commit recover; do
+    check_lean --run ${./compute/ShardAuthority.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shards.sqlite3"
+  done
+  check_lean ${./control/WorkerImports.lean}
+  for mode in seed claim recover; do
+    check_lean --run ${./compute/WorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker.sqlite3"
+  done
+  check_lean --run ${./gateways/NamedFailure.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-failure.sqlite3"
+  check_lean --run ${./gateways/NamedResources.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-resources.sqlite3"
+  mkdir "$TMPDIR/named-observation"
+  check_lean --run ${./gateways/NamedObservationSQLite.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-observation"
+  check_lean --run ${./control/NamedAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-authority.sqlite3"
+  check_lean --run ${./compute/NamedAuthorityGrpc.lean}
+  check_lean --run ${./gateways/NamedDeliveryGrpc.lean}
+  check_lean --run ${./control/WarmPool.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/warm-pool.sqlite3"
+  check_lean --run ${./control/BaselineRelay.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/baseline-relay"
+  ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
+    ${pkgs.python3}/bin/python3 ${./control/WarmPool.py} ${leanLibrary}/bin/hydra-lean \
+      ${./control/WarmPool.lean} ${pkgs.sqlite.bin}/bin/sqlite3 ${leanLibrary}/bin/hydra-scheduler
+  for mode in seed claim confirm settle; do
+    check_lean --run ${./compute/ManagedWorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-managed.sqlite3"
+  done
+  for mode in seed-cold recover-cold retry-cold; do
+    check_lean --run ${./compute/ManagedWorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-cold.sqlite3"
+  done
+  check_lean --run ${./compute/ManagedWorkerRecovery.lean} pending-revoke ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./compute/ManagedWorkerRecovery.lean} paged ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-paged.sqlite3"
+  check_lean --run ${./compute/ManagedWorkerRecovery.lean} namespaces ${pkgs.sqlite.bin}/bin/sqlite3 \
+    "$PWD/worker-pools.sqlite3"
+  check_lean --run ${./control/WorkerDispatch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+    "$PWD/controller-worker.sqlite3"
+  check_lean --run ${./gateways/NamedCompletionCut.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+    "$TMPDIR/named-completion-cut"
+  check_lean --run ${./gateways/WorkerCompletionEcho.lean}
+  PATH=${pkgs.gzip}/bin check_lean --run ${./compute/WorkerGzip.lean} \
+    ${pkgs.lib.getExe packagedWorker} ${pkgs.lib.getExe programs.hydra-worker} \
+    ${pkgs.gzip}/bin/gzip ${cleanWorkerManager} "$TMPDIR/worker-gzip"
+  check_lean ${./compute/PostgresLaunchAuthority.lean}
+  check_lean --run ${./gateways/WorkerFootprint.lean} ${pkgs.python3}/bin/python3 \
+    ${pkgs.coreutils}/bin/chmod ${./control/WorkerFootprintNix.py}
+  check_lean --run ${./gateways/NamedRealizationScope.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+    ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin/ln "$TMPDIR/realization-scope"
+  check_lean --run ${./gateways/JobsetPlacement.lean}
+  check_lean --run ${./gateways/NativeAdmission.lean} sqlite ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./gateways/NativeWorkerAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+    "$PWD/native-worker-authority.sqlite3"
+    '';
+    postgres-core = mkShard "postgres-core" (
+      pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
     echo "Checking evaluator decisions and a held launch after PostgreSQL promotion"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
       ${pkgs.python3}/bin/python3 ${./control/PostgresPrelaunchPromotion.py} ${./compute/PostgresPromotion.py} \
@@ -586,17 +965,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.python3}/bin/python3 ${./control/PostgresPartition.py} ${./compute/PostgresPromotion.py} \
       ${leanLibrary}/bin/hydra-lean ${./control/PostgresPartition.lean} \
       ${pkgs.postgresql}/bin ${pkgs.sqlite.bin}/bin/sqlite3
-    echo "Checking independent controllers against a PostgreSQL jobset registry"
-    pg_bin=${pkgs.postgresql}/bin
-    export PGDATA="$PWD/jobset-postgres" PGHOST="$TMPDIR/pgsock" PGPORT=55432
-    export PGDATABASE=postgres PGUSER=hydra_fixture PGCONNECT_TIMEOUT=5
-    mkdir "$PGHOST"
-    ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s "$pg_bin/initdb" \
-      --no-locale --encoding=UTF8 --auth=trust --username="$PGUSER"
-    printf "listen_addresses = '%s'\nunix_socket_directories = '%s'\nport = %s\n" \
-      "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
-    trap '${pkgs.coreutils}/bin/timeout --kill-after=5s 25s "$pg_bin/pg_ctl" -w -m immediate stop || true' EXIT
-    ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" -w -l "$TMPDIR/postgres.log" start
+        echo "Checking independent controllers against a PostgreSQL jobset registry"
+        ${withEphemeralPostgres 55432 ''
     "$pg_bin/createdb" deadline
     printf '[deadline]\nhost=%s\nport=%s\nuser=%s\ndbname=deadline\n' \
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/deadline.conf"
@@ -813,363 +1183,27 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=managed_warm_entry HYDRA_WARM_ENTRY_DIR="$TMPDIR/warm-entry" PATH=${pkgs.gzip}/bin \
       check_lean --run ${./gateways/ManagedWarmEntry.lean} "$pg_bin/psql" ${pkgs.lib.getExe packagedWorker} \
       ${warmEntryManager} ${warmEntryCommand} "$TMPDIR/warm-entry"
-    "$pg_bin/createdb" named_launch
-    "$pg_bin/createdb" named_ordinary
-    PGDATABASE=named_launch check_lean --run ${./compute/NamedLaunchPostgres.lean} seed "$pg_bin/psql" named_ordinary
-    "$pg_bin/createdb" held_page
-    "$pg_bin/createdb" named_decision
-    PGDATABASE=named_decision check_lean --run ${./compute/NamedDecision.lean} seed "$pg_bin/psql"
-    PGDATABASE=held_page check_lean --run ${./control/HeldPage.lean} seed "$pg_bin/psql" \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/held-page.sqlite"
-    "$pg_bin/createdb" named_publication_journal
-    PGDATABASE=named_publication_journal check_lean --run ${./control/NamedPublicationJournal.lean} "$pg_bin/psql"
-    echo "Checking named admission recovery with separate registration histories"
-    "$pg_bin/createdb" named_admission
-    "$pg_bin/createdb" named_source
-    "$pg_bin/createdb" named_other
-    "$pg_bin/createdb" named_child
-    "$pg_bin/createdb" named_round
-    printf '[child]\nhost=%s\nport=%s\ndbname=named_child\nuser=%s\n' \
-      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/named-worker.conf"
-    PGDATABASE=named_admission check_lean --run ${./gateways/NamedAdmission.lean} seed "$pg_bin/psql" named_source named_other \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} \
-      "$TMPDIR/named-worker.conf" ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
-    echo "Checking open report transfer to a managed warm enrollment"
-    "$pg_bin/createdb" managed_report
-    "$pg_bin/createdb" managed_report_source
-    "$pg_bin/createdb" managed_report_ledger
-    PGDATABASE=managed_report check_lean --run ${./gateways/NamedAdmission.lean} seed managed "$pg_bin/psql" \
-      managed_report_source managed_report_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-report" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
-    "$pg_bin/createdb" placement_resolution
-    PGDATABASE=placement_resolution check_lean --run ${./control/PlacementSetResolution.lean} "$pg_bin/psql" \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/placement-resolution.sqlite"
-    "$pg_bin/createdb" placement_set
-    PGDATABASE=placement_set check_lean --run ${./control/PlacementSetPostgres.lean} "$pg_bin/psql"
-    "$pg_bin/createdb" placement_observation
-    PGDATABASE=placement_observation check_lean --run ${./gateways/PlacementSetObservationPostgres.lean} "$pg_bin/psql"
-    "$pg_bin/createdb" managed_group
-    "$pg_bin/createdb" managed_group_source
-    "$pg_bin/createdb" managed_group_ledger
-    PGDATABASE=managed_group check_lean --run ${./gateways/NamedAdmission.lean} seed managed-group "$pg_bin/psql" \
-      managed_group_source managed_group_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-group" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
-    "$pg_bin/createdb" managed_prefix
-    "$pg_bin/createdb" managed_prefix_source
-    "$pg_bin/createdb" managed_prefix_ledger
-    PGDATABASE=managed_prefix check_lean --run ${./gateways/NamedAdmission.lean} seed managed-prefix "$pg_bin/psql" \
-      managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
-    for role in source ledger managed; do
-      "$pg_bin/createdb" "recovery_$role"
-      printf '[%s]\nhost=%s\nport=%s\ndbname=recovery_%s\nuser=%s\n' \
-        "$role" "$PGHOST" "$PGPORT" "$role" "$PGUSER" >> "$TMPDIR/selection-services.conf"
-    done
-    check_lean --run ${./gateways/NamedAdmission.lean} seed managed-recovery "$pg_bin/psql" \
-      "$TMPDIR/selection-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-recovery" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
-    for role in source ledger managed; do
-      "$pg_bin/createdb" "successor_$role"
-      printf '[%s]\nhost=%s\nport=%s\ndbname=successor_%s\nuser=%s\n' \
-        "$role" "$PGHOST" "$PGPORT" "$role" "$PGUSER" >> "$TMPDIR/successor-services.conf"
-    done
-    check_lean --run ${./gateways/NamedAdmission.lean} seed managed-successor "$pg_bin/psql" \
-      "$TMPDIR/successor-services.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${failedSuccessorProducer} \
-      ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres ${pauseSuccessor}
-    for role in source ledger managed; do
-      "$pg_bin/createdb" "successor_cli_$role"
-      printf '[%s]\nhost=%s\nport=%s\ndbname=successor_cli_%s\nuser=%s\n' \
-        "$role" "$PGHOST" "$PGPORT" "$role" "$PGUSER" >> "$TMPDIR/successor-cli.conf"
-    done
-    check_lean --run ${./gateways/NamedAdmission.lean} seed managed-successor-cli "$pg_bin/psql" \
-      "$TMPDIR/successor-cli.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
-      ${pauseSuccessor} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor-cli" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
-    "$pg_bin/createdb" issuer_source
-    "$pg_bin/createdb" issuer_ledger
-    "$pg_bin/createdb" issuer_worker
-    check_lean --run ${./control/NamedReconcile.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
-      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
-      ${leanLibrary}/bin/hydra-worker ${issuerNix} ${managedWorkerSystemd}
-    check_lean --run ${./compute/NamedRound.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
-      "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
-    "$pg_bin/createdb" named_checkpoint
-    PGDATABASE=named_checkpoint check_lean --run ${./control/NamedCheckpoint.lean} seed "$pg_bin/psql" \
-      named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
-    "$pg_bin/createdb" -T named_checkpoint named_checkpoint_fork
-    "$pg_bin/createdb" named_reports
-    PGDATABASE=named_reports check_lean --run ${./gateways/NamedReports.lean} seed "$pg_bin/psql" \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-reports.sqlite"
-    echo "Checking exact PostgreSQL worker launch recovery"
-    check_lean --run ${./compute/PostgresLaunchRecovery.lean} seed "$pg_bin/psql"
-    check_lean --run ${./compute/PostgresLaunchRecovery.lean} lose-reply ${dropLaunchReply}
-    echo "Checking PostgreSQL evidenced completion and native publication"
-    "$pg_bin/createdb" native_publication
-    mkdir "$TMPDIR/native-publication-pg"
-    native_nix_config=$'experimental-features = nix-command ca-derivations\nplugin-files =\nsubstitute = false\nmax-jobs = 1\nbuilders =\nbuild-users-group =\nsandbox = false\nuse-cgroups = false\nrequire-drop-supplementary-groups = false\n'
-    check_pg_publication() {
-      PGDATABASE=native_publication NIX_CONFIG="$native_nix_config" \
-        check_lean --run ${./gateways/NativePublication.lean} "$1" "$pg_bin/psql" \
-        ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication-pg"
-    }
-    check_pg_publication pg-seed
-    check_pg_publication pg-prepare
-    echo "Checking detached PostgreSQL evaluator across listener replacement and epoch change"
-    "$pg_bin/createdb" managed_capture
-    mkdir "$TMPDIR/managed-capture"
-    printf '[capture]\nhost=%s\nport=%s\nuser=%s\ndbname=managed_capture\n' \
-      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/managed-capture/service.conf"
-    PGDATABASE=unavailable check_lean --run ${./compute/ManagedPostgresEvaluator.lean} \
-      "$TMPDIR/managed-capture" ${leanLibrary}/bin/hydra-lean-evaluator "$pg_bin/psql" \
-      ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin
-    echo "Checking PostgreSQL evaluation journal recovery after a lost reply"
-    "$pg_bin/createdb" evaluation_prelaunch
-    PGDATABASE=evaluation_prelaunch check_lean --run ${./compute/PostgresPrelaunch.lean} seed "$pg_bin/psql"
-    PGDATABASE=evaluation_prelaunch check_lean --run ${./compute/PostgresPrelaunch.lean} lose-reply ${dropPrelaunchReply}
-    echo "Checking two evaluator peers on one protected PostgreSQL journal"
-    "$pg_bin/createdb" evaluator_peers
-    printf '[evaluator]\nhost=%s\nport=%s\ndbname=evaluator_peers\nuser=%s\n' \
-      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/evaluator-peers.conf"
-    check_lean --run ${./compute/PostgresEvaluator.lean} "$pg_bin/psql" "$TMPDIR/evaluator-peers.conf" \
-      ${dropPostgresReply "appended"} ${dropPostgresReply "sealed"} \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} ${pkgs.sqlite.bin}/bin/sqlite3 ${preReportBarrierProducer}
-    echo "Checking disjoint SQLite and PostgreSQL registry allocations across restart"
-    "$pg_bin/createdb" invocation_ranges_used
-    "$pg_bin/createdb" invocation_ranges
-    "$pg_bin/createdb" trigger_alternative
-    PGDATABASE=invocation_ranges check_lean --run ${./control/PostgresInvocationRanges.lean} seed \
-      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
-    echo "Checking SQLite and PostgreSQL realization registration against the handoff model"
-    "$pg_bin/createdb" realization_recovery
-    PGDATABASE=realization_recovery check_lean --run ${./control/RealizationRegistryRecovery.lean} seed \
-      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/realization-recovery.sqlite"
-    ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
-      -w -m immediate -l "$TMPDIR/postgres.log" restart
+          ${restartPostgres}
     check_lean --run ${./gateways/NotificationProviders.lean} recover "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications" ${interruptInbox}
     HYDRA_WEB_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3 check_lean --run ${./gateways/BuildNotificationSource.lean} \
       recover "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
-    PGDATABASE=named_admission check_lean --run ${./gateways/NamedAdmission.lean} recover "$pg_bin/psql" named_source named_other \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} \
-      "$TMPDIR/named-worker.conf" ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
-    PGDATABASE=managed_report check_lean --run ${./gateways/NamedAdmission.lean} recover managed "$pg_bin/psql" \
-      managed_report_source managed_report_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-report" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
-    PGDATABASE=managed_prefix check_lean --run ${./gateways/NamedAdmission.lean} recover managed-prefix "$pg_bin/psql" \
-      managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
-    check_lean --run ${./gateways/NamedAdmission.lean} recover-selection "$pg_bin/psql" \
-      "$TMPDIR/selection-services.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
-      "$TMPDIR/managed-recovery"
-    check_lean --run ${./gateways/NamedAdmission.lean} recover managed-successor-cli "$pg_bin/psql" \
-      "$TMPDIR/successor-cli.conf" ${leanLibrary}/bin/hydra-evaluation-reconciler-postgres \
-      ${pauseSuccessor} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-successor-cli" \
-      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
-    mkdir "$TMPDIR/fresh-coordinator"
-    mv "$TMPDIR/managed-successor-cli/client.json" "$TMPDIR/fresh-coordinator/config.json"
-    check_lean --run ${./control/ManagedSuccessorDiscovery.lean} "$pg_bin/psql" "$TMPDIR/fresh-coordinator/config.json"
-    check_lean --run ${./control/NamedReconcile.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
-      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
-      ${leanLibrary}/bin/hydra-worker ${issuerNix} ${managedWorkerSystemd}
-    check_lean --run ${./compute/NamedRound.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
-      "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
-    PGDATABASE=named_checkpoint check_lean --run ${./control/NamedCheckpoint.lean} recover "$pg_bin/psql" \
-      named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
-    PGDATABASE=named_reports check_lean --run ${./gateways/NamedReports.lean} recover "$pg_bin/psql" \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-reports.sqlite"
     PGDATABASE=resource_pool check_lean --run ${./compute/ResourceReservation.lean} recover "$pg_bin/psql"
     PGDATABASE=warm_ledger check_lean --run ${./control/WarmLedgerPostgres.lean} recover "$pg_bin/psql" "$TMPDIR/warm-ledger-history"
     PGDATABASE=warm_managed check_lean --run ${./control/WarmLedgerPostgres.lean} managed-recover "$pg_bin/psql" "$TMPDIR/managed-history"
-    PGDATABASE=named_launch check_lean --run ${./compute/NamedLaunchPostgres.lean} recover "$pg_bin/psql" named_ordinary
-    PGDATABASE=named_decision check_lean --run ${./compute/NamedDecision.lean} recover "$pg_bin/psql"
-    PGDATABASE=held_page check_lean --run ${./control/HeldPage.lean} recover "$pg_bin/psql" \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/held-page.sqlite"
     PGDATABASE=evaluation_retry check_lean --run ${./control/PostgresEvaluationTurnover.lean} recover \
       "$pg_bin/psql" evaluation_retry_source ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/evaluation-retry"
     PGDATABASE=grant_proposals check_lean --run ${./control/PostgresGrantProposalJournal.lean} recover "$pg_bin/psql"
-    check_lean --run ${./compute/PostgresLaunchRecovery.lean} recover "$pg_bin/psql"
-    PGDATABASE=evaluation_prelaunch check_lean --run ${./compute/PostgresPrelaunch.lean} recover "$pg_bin/psql"
     check_registry_owners recover
-    PGDATABASE=invocation_ranges check_lean --run ${./control/PostgresInvocationRanges.lean} recover \
-      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
-    PGDATABASE=realization_recovery check_lean --run ${./control/RealizationRegistryRecovery.lean} recover \
-      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/realization-recovery.sqlite"
     PGDATABASE=recoverable_resolution check_lean --run ${./control/RecoverableResolution.lean} recover \
       "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/resolution.sqlite"
-    check_pg_publication pg-commit
-    ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
-      -w -m immediate -l "$TMPDIR/postgres.log" restart
-    check_pg_publication pg-verify
-    echo "Checking the configured detached PostgreSQL worker"
-    "$pg_bin/psql" --no-psqlrc --set ON_ERROR_STOP=1 \
-      --command "CREATE ROLE launch_worker LOGIN PASSWORD 'fixture-passfile-secret'" \
-      --command "CREATE DATABASE launch_worker OWNER launch_worker"
-    printf '%s\n' 'local launch_worker launch_worker scram-sha-256' > "$PGDATA/pg_hba.new"
-    cat "$PGDATA/pg_hba.conf" >> "$PGDATA/pg_hba.new"
-    mv "$PGDATA/pg_hba.new" "$PGDATA/pg_hba.conf"
-    "$pg_bin/pg_ctl" reload
-    password_required=no
-    for attempt in {1..20}; do
-      if ! ${pkgs.coreutils}/bin/env -u PGPASSWORD PGPASSFILE="$TMPDIR/no-passfile" \
-        "$pg_bin/psql" --no-psqlrc --no-password --dbname launch_worker --username launch_worker \
-        --command "SELECT 1" >/dev/null 2>&1; then
-        password_required=yes
-        break
-      fi
-      sleep 0.05
-    done
-    test "$password_required" = yes
-    mkdir "$TMPDIR/postgres-worker"
-    launch_service="$TMPDIR/postgres-worker/service.conf"
-    launch_passfile="$TMPDIR/postgres-worker/passfile"
-    (umask 077
-      printf '*:%s:launch_worker:launch_worker:fixture-passfile-secret\n' "$PGPORT" > "$launch_passfile"
-      printf '[managed-worker]\nhost=%s\nport=%s\ndbname=launch_worker\nuser=launch_worker\npassfile=%s\n' \
-        "$PGHOST" "$PGPORT" "$launch_passfile" > "$launch_service"
-    )
-    check_lean --run ${./gateways/PostgresWorkerDeployment.lean} "$pg_bin/psql" "$launch_service" \
-      ${leanLibrary}/bin/hydra-worker ${managedWorkerNix} ${managedWorkerSystemd} "$TMPDIR/postgres-worker" 55811
-  ''}
-  echo "Checking attributed publication, notification reconciliation, and durable recovery"
-  check_lean ${./compute/JobPublication.lean}
-  check_lean --run ${./storage/PublicationEvidence.lean}
-  check_lean --run ${./storage/ArtifactCapabilities.lean}
-  check_lean --run ${./storage/Notifications.lean}
-  check_lean --run ${./storage/NotificationInbox.lean} ${pkgs.sqlite.bin}/bin/sqlite3
-  check_lean --run ${./control/PositiveDiscovery.lean}
-  check_lean --run ${./control/LiveAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
-  check_lean --run ${./gateways/ExecutorDirectory.lean} ${pkgs.sqlite.bin}/bin/sqlite3
-  check_lean ${./storage/PreparedPlacement.lean}
-  mkdir "$TMPDIR/placement-retirement"
-  check_lean --run ${./control/SQLiteProposalRetirement.lean} exercise \
-    ${leanLibrary}/bin/hydra-lean ${./control/SQLiteProposalRetirement.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
-    "$TMPDIR/placement-retirement"
-  mkdir "$TMPDIR/retiring-admission"
-  check_lean --run ${./control/RetiringAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/retiring-admission"
-  mkdir "$TMPDIR/resource-reservation"
-  check_lean --run ${./compute/ResourceReservation.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/resource-reservation"
-  for group in admission forecast window; do
-    echo "Checking durable queue $group"
-    mkdir "$TMPDIR/durable-queue-$group"
-    check_lean --run ${./gateways/DurableQueue.lean} --group "$group" \
-      ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/durable-queue-$group"
-  done
-  check_lean --run ${./gateways/AdmissionReport.lean} \
-    ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3
-  ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
-    ${pkgs.python3}/bin/python3 ${./control/EligibilityReads.py} \
-      ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3
-  mkdir "$TMPDIR/durable-queue-identity"
-  mkdir "$TMPDIR/registration-pages"
-  check_lean --run ${./gateways/RegistrationPages.lean} \
-    ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 \
-    ${boundedRegistrationReads} "$TMPDIR/registration-pages"
-  check_lean --run ${./gateways/DurableQueueIdentity.lean} \
-    ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/durable-queue-identity"
-  mkdir "$TMPDIR/shared-realization"
-  HYDRA_SHARED_NIX=${pkgs.nix}/bin/nix HYDRA_SHARED_BASH=${pkgs.bash}/bin/bash \
-  HYDRA_SHARED_SLEEP=${pkgs.coreutils}/bin/sleep \
-  check_lean --run ${./gateways/SharedRealization.lean} exercise \
-    ${leanLibrary}/bin/hydra-lean ${./gateways/SharedRealization.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
-    "$TMPDIR/shared-realization"
-  for order in withdrawn issued sealed rollback; do
-    mkdir "$TMPDIR/subscriber-$order"
-    raceDir="$TMPDIR/subscriber-$order" raceOrder="$order" \
-      check_lean --run ${./gateways/SharedRealization.lean} issue-race "$order" \
-        ${pkgs.sqlite.bin}/bin/sqlite3 ${pauseSubscriberEdit} "$TMPDIR/subscriber-$order"
-  done
-  for kind in status evidence; do
-    mkdir "$TMPDIR/shared-$kind"
-    poolDir="$TMPDIR/shared-$kind" check_lean --run ${./gateways/SharedRealization.lean} replace "$kind" \
-      ${pkgs.sqlite.bin}/bin/sqlite3 ${replaceSharedPool} "$TMPDIR/shared-$kind"
-  done
-  check_lean --run ${./control/EvaluatorProfileConfig.lean}
-  check_lean --run ${./control/IetsContext.lean} quota ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/iets-context.sqlite3"
-  check_lean --run ${./control/IetsCoverage.lean}
-  check_lean --run ${./compute/IetsInventory.lean}
-  check_lean --run ${./compute/IetsInventoryJournal.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/iets-inventory-journal.sqlite3"
-  check_lean --run ${./gateways/ShardOpening.lean} ${pkgs.sqlite.bin}/bin/sqlite3
-  check_lean --run ${./control/IetsUnsatisfied.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/iets-unsatisfied.sqlite3"
-  check_lean --run ${./compute/PromotionGuards.lean}
-  check_lean --run ${./control/CompletionRestart.lean}
-  check_lean --run ${./control/PromotionPartitionFence.lean}
-  check_lean --run ${./control/ShardRegistry.lean}
-  check_lean --run ${./compute/ShardReports.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-reports.sqlite3"
-  check_lean --run ${./control/ShardMaterialize.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-materialize.sqlite3"
-  for mode in typed-seed typed-close; do
-    check_lean --run ${./control/ShardMaterialize.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-iets.sqlite3"
-  done
-  for mode in seed advance finish recover; do
-    check_lean --run ${./control/ShardRestart.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-restart.sqlite3"
-  done
-  for mode in seed resume finish; do
-    check_lean --run ${./compute/ShardReplayCheckpoint.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-replay-checkpoint.sqlite3"
-  done
-  mkdir "$TMPDIR/shard-replacement"
-  for mode in seed replace reopen; do
-    check_lean --run ${./control/ShardReplacement.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/shard-replacement"
-  done
-  for mode in seed publish recover; do
-    check_lean --run ${./control/PromotionRoute.lean} "$mode" sqlite ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/promotion-route.sqlite3"
-  done
-  for mode in record recover verify; do
-    check_lean --run ${./control/RetainedPublication.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/retained-publication.sqlite3"
-  done
-  check_lean --run ${./control/ManagedRetention.lean} sql ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/managed-retention.sqlite3"
-  for mode in record recover; do
-    check_lean --run ${./control/SQLiteEvidence.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/evidenced.sqlite3"
-  done
-  for mode in seed recover race; do
-    check_lean --run ${./control/ReservedEvidence.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/reserved-evidence.sqlite3"
-  done
-  for mode in seed commit recover; do
-    check_lean --run ${./compute/ShardAuthority.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shards.sqlite3"
-  done
-  check_lean ${./control/WorkerImports.lean}
-  for mode in seed claim recover; do
-    check_lean --run ${./compute/WorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker.sqlite3"
-  done
-  check_lean --run ${./gateways/NamedFailure.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-failure.sqlite3"
-  check_lean --run ${./gateways/NamedResources.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-resources.sqlite3"
-  mkdir "$TMPDIR/named-observation"
-  check_lean --run ${./gateways/NamedObservationSQLite.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-observation"
-  check_lean --run ${./control/NamedAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-authority.sqlite3"
-  check_lean --run ${./compute/NamedAuthorityGrpc.lean}
-  check_lean --run ${./gateways/NamedDeliveryGrpc.lean}
-  check_lean --run ${./control/WarmPool.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/warm-pool.sqlite3"
-  check_lean --run ${./control/BaselineRelay.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/baseline-relay"
-  ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
-    ${pkgs.python3}/bin/python3 ${./control/WarmPool.py} ${leanLibrary}/bin/hydra-lean \
-      ${./control/WarmPool.lean} ${pkgs.sqlite.bin}/bin/sqlite3 ${leanLibrary}/bin/hydra-scheduler
-  for mode in seed claim confirm settle; do
-    check_lean --run ${./compute/ManagedWorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-managed.sqlite3"
-  done
-  for mode in seed-cold recover-cold retry-cold; do
-    check_lean --run ${./compute/ManagedWorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-cold.sqlite3"
-  done
-  check_lean --run ${./compute/ManagedWorkerRecovery.lean} pending-revoke ${pkgs.sqlite.bin}/bin/sqlite3
-  check_lean --run ${./compute/ManagedWorkerRecovery.lean} paged ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-paged.sqlite3"
-  check_lean --run ${./compute/ManagedWorkerRecovery.lean} namespaces ${pkgs.sqlite.bin}/bin/sqlite3 \
-    "$PWD/worker-pools.sqlite3"
-  check_lean --run ${./control/WorkerDispatch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
-    "$PWD/controller-worker.sqlite3"
-  check_lean --run ${./gateways/NamedCompletionCut.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
-    "$TMPDIR/named-completion-cut"
-  check_lean --run ${./gateways/WorkerCompletionEcho.lean}
-  PATH=${pkgs.gzip}/bin check_lean --run ${./compute/WorkerGzip.lean} \
-    ${pkgs.lib.getExe packagedWorker} ${pkgs.lib.getExe programs.hydra-worker} \
-    ${pkgs.gzip}/bin/gzip ${cleanWorkerManager} "$TMPDIR/worker-gzip"
-  check_lean ${./compute/PostgresLaunchAuthority.lean}
-  check_lean --run ${./gateways/WorkerFootprint.lean} ${pkgs.python3}/bin/python3 \
-    ${pkgs.coreutils}/bin/chmod ${./control/WorkerFootprintNix.py}
-  check_lean --run ${./gateways/NamedRealizationScope.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
-    ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin/ln "$TMPDIR/realization-scope"
-  check_lean --run ${./gateways/JobsetPlacement.lean}
-  check_lean --run ${./gateways/NativeAdmission.lean} sqlite ${pkgs.sqlite.bin}/bin/sqlite3
-  check_lean --run ${./gateways/NativeWorkerAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
-    "$PWD/native-worker-authority.sqlite3"
-  ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+        ''}
+      ''
+    );
+    postgres-named = postgresNamed;
+    nix-integration = mkShard "nix-integration" (
+      pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+    native_nix_config=$'experimental-features = nix-command ca-derivations\nplugin-files =\nsubstitute = false\nmax-jobs = 1\nbuilders =\nbuild-users-group =\nsandbox = false\nuse-cgroups = false\nrequire-drop-supplementary-groups = false\n'
     mkdir "$TMPDIR/store-retention" "$TMPDIR/retained-publication"
     mkdir "$TMPDIR/named-queue-gateway"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
@@ -1309,7 +1343,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       NIX_CONFIG="$native_nix_config" check_lean --run ${./gateways/NativePublication.lean} "$mode" \
         "$native_sqlite" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication"
     done
-    cmp "$TMPDIR/native-publication-pg/comparison.json" "$TMPDIR/native-publication/comparison.json"
+    cmp "${postgresNamed}/comparison.json" "$TMPDIR/native-publication/comparison.json"
     NIX_CONFIG="$native_nix_config" check_lean --run ${./gateways/NamedNativeResult.lean} \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-native-result"
     durable_dir="$TMPDIR/durable-s3-publication"
@@ -1353,6 +1387,21 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
       ${pkgs.python3}/bin/python3 ${./control/ShardAuthorityCut.py} \
       ${leanLibrary}/bin/hydra-lean ${pkgs.sqlite.bin}/bin/sqlite3 ${./control/ShardAuthorityCut.lean}
-  ''}
-  touch "$out"
+      ''
+    );
+  };
+in
+pkgs.runCommand "hydra-lean-laws" {
+  passthru = {
+    inherit tests shards;
+  };
+} ''
+  # Retain direct runtime dependencies on the production library and farm
+  # required by scripts/check-isolation.py.
+  test -d ${leanLibrary}
+  test -d ${leanRuntime.production}
+  mkdir -p "$out"
+  ${pkgs.lib.concatStringsSep "\n" (
+    pkgs.lib.mapAttrsToList (name: drv: "ln -s ${drv} \"$out/${name}\"") shards
+  )}
 ''

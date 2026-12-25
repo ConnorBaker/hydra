@@ -500,6 +500,10 @@ name = "hydra-lib-system-laws"
 path = "packages/control/system-laws"
 
 [[require]]
+name = "hydra-lib-test-support"
+path = "packages/control/test-support"
+
+[[require]]
 name = "hydra-lib-foundation"
 path = "packages/foundation/core"
 

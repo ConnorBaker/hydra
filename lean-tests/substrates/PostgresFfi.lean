@@ -1,18 +1,13 @@
 import HydraSqlPostgresFfi.Connection
 import HydraSqlPostgresFfi.Persistent
 import HydraSqlPostgresFfi.Pool
+import HydraTestSupport.Assertions
+import HydraTestSupport.Net
+import HydraTestSupport.Temp
 import Std.Async
 
 open Hydra.Sql.PostgresFfi Std.Async Std.Net
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do
-    throw (IO.userError message)
-
-private def requireFailure {α : Type} (action : IO α) (message : String) : IO Unit := do
-  match ← action.toBaseIO with
-  | .ok _ => throw (IO.userError message)
-  | .error _ => pure ()
+open Hydra.TestSupport (require requireFailure withLoopbackListener removeIfExists)
 
 def main (args : List String) : IO Unit := do
   -- Subprocess entry point for testing ambient PGSERVICE neutralization and TLS.
@@ -89,8 +84,8 @@ def main (args : List String) : IO Unit := do
       requireFailure (Connection.open fifoPath "hydra")
         "expected Connection.open to reject FIFO"
   finally
-    try IO.FS.removeFile (tmpDir / "pg_service.fifo") catch _ => pure ()
-    try IO.FS.removeFile serviceFile catch _ => pure ()
+    removeIfExists (tmpDir / "pg_service.fifo")
+    removeIfExists serviceFile
     try IO.FS.removeDir tmpDir catch _ => pure ()
   let envAfter ← IO.getEnv "PGSERVICEFILE"
   require (envBefore == envAfter) "expected Connection.open not to modify PGSERVICEFILE"
@@ -99,40 +94,36 @@ def main (args : List String) : IO Unit := do
   let stalledDir := (← IO.currentDir) / s!".lake/tmp/pg-ffi-stalled-{pid}-{now}"
   IO.FS.createDirAll stalledDir
   let stalledConf := stalledDir / "stalled.conf"
-  let srv ← TCP.Socket.Server.mk
   try
-    srv.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
-    srv.listen 1
-    let port := (← srv.getSockName).port
-    let accepted ← srv.accept.asTask
-    IO.FS.writeFile stalledConf
-      s!"[stalled]\nhost=127.0.0.1\nport={port}\nuser=reader\ndbname=journal\nsslmode=disable\ngssencmode=disable\nconnect_timeout=30\n"
-    let start ← IO.monoMsNow
-    requireFailure (Pool.pooledReadUntil stalledConf "stalled" (start + 400) "SELECT 1")
-      "expected stalled handshake pooledReadUntil to time out"
-    let elapsed := (← IO.monoMsNow) - start
-    require (400 ≤ elapsed && elapsed < 3000)
-      s!"expected stalled handshake timeout in [400, 3000) ms, got {elapsed} ms"
-    require (← IO.hasFinished accepted) "stalled server never accepted client connection"
-    let peer ← IO.ofExcept (← IO.wait accepted)
-    try
-      let drained ← IO.asTask (prio := .dedicated) (do
-        let mut sent := false
-        repeat
-          let some bytes ← peer.recv? 4096 | break
-          if bytes.isEmpty then break
-          sent := true
-        return sent : Async Bool).block
-      while !(← IO.hasFinished drained) && (← IO.monoMsNow) - start < 5000 do
-        IO.sleep 10
-      require (← IO.hasFinished drained) "stalled client socket stayed open past timeout"
-      require (← IO.ofExcept (← IO.wait drained)) "stalled client sent no PostgreSQL startup bytes"
-    finally
-      peer.close
+    withLoopbackListener 1 fun srv port => do
+      let accepted ← srv.accept.asTask
+      IO.FS.writeFile stalledConf
+        s!"[stalled]\nhost=127.0.0.1\nport={port}\nuser=reader\ndbname=journal\nsslmode=disable\ngssencmode=disable\nconnect_timeout=30\n"
+      let start ← IO.monoMsNow
+      requireFailure (Pool.pooledReadUntil stalledConf "stalled" (start + 400) "SELECT 1")
+        "expected stalled handshake pooledReadUntil to time out"
+      let elapsed := (← IO.monoMsNow) - start
+      require (400 ≤ elapsed && elapsed < 3000)
+        s!"expected stalled handshake timeout in [400, 3000) ms, got {elapsed} ms"
+      require (← IO.hasFinished accepted) "stalled server never accepted client connection"
+      let peer ← IO.ofExcept (← IO.wait accepted)
+      try
+        let drained ← IO.asTask (prio := .dedicated) (do
+          let mut sent := false
+          repeat
+            let some bytes ← peer.recv? 4096 | break
+            if bytes.isEmpty then break
+            sent := true
+          return sent : Async Bool).block
+        while !(← IO.hasFinished drained) && (← IO.monoMsNow) - start < 5000 do
+          IO.sleep 10
+        require (← IO.hasFinished drained) "stalled client socket stayed open past timeout"
+        require (← IO.ofExcept (← IO.wait drained)) "stalled client sent no PostgreSQL startup bytes"
+      finally
+        peer.close
   finally
     Pool.closeAll
-    srv.close
-    try IO.FS.removeFile stalledConf catch _ => pure ()
+    removeIfExists stalledConf
     try IO.FS.removeDir stalledDir catch _ => pure ()
 
   -- When invoked with `<service-file> <service-name> [script-path runner]`, exercise live persistent connections.
