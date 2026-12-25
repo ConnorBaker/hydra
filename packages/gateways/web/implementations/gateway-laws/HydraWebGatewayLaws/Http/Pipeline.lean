@@ -8,6 +8,7 @@ import all HydraJobsetApi.AttemptLogs
 import all HydraSessions.AuthorityCall
 import all HydraWebGatewayLaws.Http.Historical
 import all HydraWebGatewayLaws.Http.StdHttpBridge
+import all HydraWebLocal.Http
 import all Std.Http.Data.Body.Full
 import all Std.Http.Protocol.H1
 import all Std.Http.Server.Connection
@@ -48,7 +49,8 @@ public theorem capability (service : Hydra.Jobset.Service) (reader : Option Read
         ⟨.pure (.ok response), t⟩ ∧ response.line.status = .ok ∧
       StdHttpBridge.bodyData response.body = (Json.mkObj [("enabled", toJson reader.isSome)]).compress.toUTF8 := by
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
-  cases reader <;> exact Observation.handle_route_json (by delta route; rw [target]; dsimp only; rw [parts, method]; rfl)
+  cases reader <;> exact Observation.handle_route_json
+    (by delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, getPostSpec]; rfl)
 
 /-- Both the default and opt-in listeners select the same typed operation.
 The stream read remains in the server's asynchronous context. -/
@@ -60,7 +62,7 @@ public theorem routed (service : Hydra.Jobset.Service) (reader : Option Reader)
       try let body ← req.body.readAll (α := ByteArray); respond reader body
       catch error => discard (reportFailure error).toBaseIO; unavailable) := by
   have selected : route service req reader = request reader req := by
-    delta route; rw [target]; dsimp only; rw [parts, method]; rfl
+    delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, getPostSpec]; rfl
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
   cases reader <;> change tryCatch (route service req _) _ = _ <;> rw [selected] <;> unfold request <;> rw [media] <;> rfl
 
@@ -142,7 +144,7 @@ public theorem routed (service : Hydra.Jobset.Service) (reader : Option Reader)
       try respondBindings reader key
       catch error => discard (reportFailure error).toBaseIO; unavailable) := by
   have selected : route service req reader = respondBindings reader key := by
-    delta route; rw [target]; dsimp only; rw [parts, method]
+    delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, getSpec]
     change bindingsRequest reader p n epoch id selection step = _; rw [bindingsRequest, decoded]
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
   cases reader <;> change tryCatch (route service req _) _ = _ <;> rw [selected]

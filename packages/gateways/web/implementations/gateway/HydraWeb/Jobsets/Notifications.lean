@@ -84,7 +84,7 @@ private def sqliteSource (sqlite database : System.FilePath) (history : String) 
     SQLiteRealizationRegistration.pageUsing read, Hydra.Completion.SQLite.readGuardedUsing read,
     decodeRegistration (SQLiteJobsetRunRegistry.byInvocationUsing read)⟩
 
-private def report (message : String) : BaseIO Unit := do
+private def report (message : String) : BaseIO Unit :=
   discard <| (IO.eprintln s!"hydra-web-gateway: notifications: {message}").toBaseIO
 
 /-- Reopen the pinned history once per pass. The caller selects the
@@ -134,7 +134,7 @@ private def JournalAccess.reopen (journal : JournalAccess) : IO (String → Ledg
 -- fan-out. Read errors and conflicts are reported and retried on later passes.
 
 private def scan (journal : JournalAccess) (subscribers : Array Subscription)
-    (source : Source) (scopes : Array Scope) : IO Unit := do
+    (source : Source) (scopes : Array Scope) (log : String → BaseIO Unit := report) : IO Unit := do
   let history := source.history
   let some through ← source.lastRequest | return
   let sender ← journal.reopen
@@ -149,7 +149,7 @@ private def scan (journal : JournalAccess) (subscribers : Array Subscription)
         reachedEnd := true
         break
       match ← (source.project scopes intent key).toBaseIO with
-      | .error e => report s!"request {key.request}: {e}"
+      | .error e => log s!"request {key.request}: {e}"
       | .ok none => pure ()
       | .ok (some decision) =>
         let (event, payload) := decision.toV1
@@ -170,9 +170,9 @@ private def scan (journal : JournalAccess) (subscribers : Array Subscription)
             match results[i]'hres with
             | Hydra.Semantics.TwoStageLedger.Keyed.WriteResult.recorded
             | Hydra.Semantics.TwoStageLedger.Keyed.WriteResult.replayed => pure ()
-            | result => report s!"request {(decisions[i]'hdec).1} for {route.subscriber.name}: {repr result}"
+            | result => log s!"request {(decisions[i]'hdec).1} for {route.subscriber.name}: {repr result}"
         | .error e =>
-          report s!"batch of {rows.size} decisions for {route.subscriber.name}: {e}"
+          log s!"batch of {rows.size} decisions for {route.subscriber.name}: {e}"
     if reachedEnd then return
 
 /-- Each pass opens this subscriber's pinned inbox before constructing
@@ -191,24 +191,25 @@ public def Subscription.sweep (route : Subscription) (journal : JournalAccess) (
   let receiver ← route.receiver history
   IO.ofExcept (← reconcile sender receiver [])
 
-private def deliver (journal : JournalAccess) (history : String) (route : Subscription) : IO Unit := do
+private def deliver (journal : JournalAccess) (history : String) (route : Subscription)
+    (log : String → BaseIO Unit := report) : IO Unit := do
   let results ← route.sweep journal history
   for ((event, _), result) in results do
     match result with
     | .ok .alreadyAcknowledged | .ok (.acknowledgement .recorded)
     | .ok (.acknowledgement .replayed) => pure ()
-    | .ok refusal => report s!"request {event.request} for {route.subscriber.name}: {repr refusal}"
-    | .error e => report s!"request {event.request} for {route.subscriber.name}: {e}"
+    | .ok refusal => log s!"request {event.request} for {route.subscriber.name}: {repr refusal}"
+    | .error e => log s!"request {event.request} for {route.subscriber.name}: {e}"
 
 private def poll (label : String) (source : Option System.FilePath)
-    (pass : IO Unit) : BaseIO (Task Unit) :=
+    (pass : IO Unit) (log : String → BaseIO Unit := report) : BaseIO (Task Unit) :=
   BaseIO.asTask (prio := .dedicated) do
     let gate ← match source with
       | some path => SweepWake.file path
       | none => pure SweepWake.disabled
     while !(← IO.checkCanceled) do
       gate.arm
-      if let .error e ← pass.toBaseIO then report s!"{label}: {e}"
+      if let .error e ← pass.toBaseIO then log s!"{label}: {e}"
       gate.wait (IO.sleep 2000)
 
 /-- Each inbox reconciles independently of projection, producer recovery and
@@ -217,13 +218,15 @@ The source identity is local to its registry. Retain the schema and fence
 the registry and journals against replacement, copies and rollback. -/
 public def runPolling (source : Source) (file : Option System.FilePath) (scopes : Array Scope)
     (sender : JournalAccess) (subscribers : Array Subscription) (wakeOnChange : Bool)
-    (use : IO α) : IO α := do
+    (use : IO α)
+    (log : String → BaseIO Unit := fun message =>
+      discard <| (IO.eprintln s!"hydra-web-gateway: notifications: {message}").toBaseIO) : IO α := do
   let history := source.history
   let projection ← poll "projection" (if wakeOnChange then file else none)
-    (scan sender subscribers source scopes)
+    (scan sender subscribers source scopes log) log
   let deliveries ← subscribers.mapM fun route =>
     poll route.subscriber.name (if wakeOnChange then sender.pin.file else none)
-      (deliver sender history route)
+      (deliver sender history route log) log
   try use finally
     IO.cancel projection
     for task in deliveries do IO.cancel task

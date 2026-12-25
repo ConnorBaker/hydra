@@ -2,6 +2,8 @@ module
 
 public import HydraWebLocal.Http
 public import HydraWebLocal.Jobsets
+import HydraFoundation.Cli
+import HydraFoundation.Config
 
 /-! Shared configuration, loopback listener and process lifetime for the jobset gateways. -/
 
@@ -51,7 +53,7 @@ before exiting on a signal, even if an RPC or delegated build remains pending. -
 def run (usage : String) (readConfig : Json → IO α)
     (use : Signal.Waiter → Signal.Waiter → α → IO Bool) (file : String) : IO Unit := do
   if file.startsWith "-" then throw (IO.userError usage)
-  let config ← readConfig (← IO.ofExcept (Json.parse (← IO.FS.readFile file)))
+  let config ← readConfig (← Hydra.Cli.parseJsonFile file)
   let terminate ← Signal.Waiter.mk .sigterm false
   let interrupt ← Signal.Waiter.mk .sigint false
   let interrupted ← try
@@ -67,17 +69,18 @@ def run (usage : String) (readConfig : Json → IO α)
 def listen (usage : String) (readConfig : Json → IO α)
     (withService : α → (Jobsets.Service → IO Bool) → IO Bool) (args : List String)
     (attempts : Option Hydra.Jobset.AttemptLogs.Reader := none)
-    (routes : α → Option Http.Routes := fun _ => none) : IO Unit := do
-  let start := fun file port => run usage readConfig
-    (fun terminate interrupt config => withService config (serve terminate interrupt port attempts (routes config))) file
-  match args with
-  | ["--help"] | ["-h"] => IO.println usage
-  | [file] => start file 8089
-  | [file, portText] => do
-    let some port := portText.toNat? | throw (IO.userError "expected a decimal port")
-    unless toString port == portText && 0 < port && port < UInt16.size do
-      throw (IO.userError "expected a port in 1 through 65535")
-    start file port.toUInt16
-  | _ => throw (IO.userError usage)
+    (routes : α → Option Http.Routes := fun _ => none) : IO Unit :=
+  Hydra.Cli.dispatchUnit usage
+    (fun
+      | [file] => .ok (file, (8089 : UInt16))
+      | [file, portText] => do
+        let port ← (Hydra.Config.parsePort portText "port").mapError (fun _ =>
+          "expected a canonical decimal port in 1 through 65535")
+        return (file, port)
+      | _ => .error usage)
+    (fun (file, port) => run usage readConfig
+      (fun terminate interrupt config => withService config (serve terminate interrupt port attempts (routes config)))
+      file)
+    args
 
 end Hydra.Web.Command

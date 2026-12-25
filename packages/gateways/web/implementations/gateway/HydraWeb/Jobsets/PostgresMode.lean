@@ -3,6 +3,7 @@ module
 public import HydraCompletionPostgres.Store
 public import HydraWorkerRecoveryPostgres.Routing
 import HydraFoundation.Hex
+import HydraSqlPostgres.Codec
 
 /-! Persist the gateway's admission and completion policy in its PostgreSQL registration
 authority. Every gateway sharing the request allocator uses this binding
@@ -43,10 +44,10 @@ public structure Evidence where
   authority : Option String
 
 private def blob (value : String) : String :=
-  s!"decode('{Hydra.Hex.encode value.toUTF8}', 'hex')"
+  Hydra.Sql.Postgres.sqlUtf8Bytes value
 
 public def nullable (text : Option String) : String :=
-  text.elim "NULL" fun s => s!"convert_from({blob s}, 'UTF8')"
+  text.elim "NULL" Hydra.Sql.Postgres.sqlUtf8Text
 
 -- NULL means publication is still unconfigured. Empty bytes cannot encode
 -- a native destination object and permanently select no publication.

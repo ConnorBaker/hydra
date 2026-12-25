@@ -2,6 +2,7 @@ module
 
 public import HydraJobsetApi.Service
 public import HydraWeb.Jobsets.Remote.Parity
+import HydraFoundation.Async
 import HydraJobsetApi.Protocol.JobsetGateway.Core
 import Std.Sync.Mutex
 
@@ -38,12 +39,8 @@ private def component (s : String) : Bool :=
   !s.trimAscii.isEmpty && s != "." && s != ".." && !s.contains '/'
 
 private def cache (lane : Lane) : IO Lane := do
-  let opened ← Std.Mutex.new (none : Option Service)
-  return { lane with acquire := opened.atomically do
-    if let some service ← get then return service
-    let service ← lane.acquire
-    set (some service)
-    return service }
+  let acquire ← Hydra.Async.lazyOnce lane.acquire
+  return { lane with acquire }
 
 /-- Validate routing before any acquisition. A failed open leaves only
 its own cache empty. A later call can retry the same opener. -/

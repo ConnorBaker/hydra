@@ -109,7 +109,7 @@ def Controller.run (controller : Controller) (durable : DurableService) (scopes 
     (intents : RealizationHandoff.Registry Hydra.Evaluator.Journal.Attempt (List String) String ByteArray)
     (available : DurableReceipt → Bool := fun _ => true) : IO Unit := do
   let selected ← selections durable scopes available
-  let id := Hydra.Hex.encode (← IO.getRandomBytes 16)
+  let id ← Hydra.Hex.randomHex 16
   controller.worker.admit controller.journal controller.pool controller.slots id
     intents (selection selected) controller.planner observe
 

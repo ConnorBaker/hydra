@@ -213,6 +213,51 @@ instance : FromJson RemoteConfig where
 @[expose] public def RemoteConfig.reconstructionBytes (remote : RemoteConfig) : Nat :=
   remote.reportReconstructionBytes.getD Grpc.maxReportBytes
 
+/-- Algebraic classification of valid remote gateway execution topologies.
+Derived from `RemoteConfig` so wire JSON format and existing field projections
+remain unchanged while mode invariants are checked in one place. -/
+inductive ExecutionTopology where
+  /-- Direct registration and unscheduled realization (optionally with notifications). -/
+  | ordinary
+  /-- Split listener/controller with reserved evaluation and fixed or evidenced worker. -/
+  | headless (worker : NativeWorker.Config) (evaluationAdmission : EvaluationAdmission.Config)
+      (reservations : RemoteReservations) (planned : Bool)
+  /-- Scheduled evaluation and realization through a named queue authority. -/
+  | scheduled (namedQueue : NamedQueue.Config)
+  /-- Sharded evaluation over a fixed partition plan. -/
+  | sharded (shards : Array ShardConfig.Policy) (replayReports : Option Nat)
+
+/-- Classify and validate `remote`'s mode switches into a single `ExecutionTopology`. -/
+def RemoteConfig.topology (remote : RemoteConfig) : Except String ExecutionTopology := do
+  if remote.headlessReconciliation then
+    let some worker := remote.realizationWorker
+      | throw "headlessReconciliation requires a native realizationWorker"
+    match remote.registry with
+    | .sqlite .. | .postgres _ (some _) none => pure ()
+    | .postgres _ none (some route) =>
+      unless route.postgres.isSome && route.database.isNone && route.sqlite.isNone &&
+          !remote.plannedRealization && remote.notifications.isNone do
+        throw "routed headlessReconciliation requires an external PostgreSQL authority without a planner or notifications"
+      if worker.dynamicScope.isSome && worker.publication.isNone then
+        throw "routed headlessReconciliation with dynamicScope requires retained worker publication"
+    | _ => throw "headlessReconciliation requires one explicit registry authority"
+    let some evaluationAdmission := remote.evaluationAdmission
+      | throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
+    let some reservations := remote.reservations
+      | throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
+    unless remote.evaluator.isSome &&
+        remote.triggerRegistry.isNone && remote.namedQueue.isNone && remote.publication.isNone &&
+        remote.shards.isEmpty && remote.shardReplayReports.isNone && worker.movableEndpoint != some true &&
+        worker.previousEndpoint.isNone && (if worker.dynamicScope.isSome then worker.profiles.isEmpty
+          else !worker.profiles.isEmpty && worker.publication.isNone) do
+      throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
+    return .headless worker evaluationAdmission reservations remote.plannedRealization
+  if let some namedQueue := remote.namedQueue then
+    return .scheduled namedQueue
+  if !remote.shards.isEmpty then
+    return .sharded remote.shards remote.shardReplayReports
+  return .ordinary
+
 /-- A separate controller needs both reservation authorities. For routed
 writers require an external authority and either fixed profiles or an
 evidenced worker with a retained destination. The PostgreSQL adapter checks
@@ -220,23 +265,7 @@ the launch stores and opens the receiver for both roles. Replicas must
 share the protected receiver and its retention directory. -/
 def RemoteConfig.checkHeadless (remote : RemoteConfig) : Except String Unit := do
   unless remote.headlessReconciliation do throw "expected remote.headlessReconciliation = true"
-  let some worker := remote.realizationWorker
-    | throw "headlessReconciliation requires a native realizationWorker"
-  match remote.registry with
-  | .sqlite .. | .postgres _ (some _) none => pure ()
-  | .postgres _ none (some route) =>
-    unless route.postgres.isSome && route.database.isNone && route.sqlite.isNone &&
-        !remote.plannedRealization && remote.notifications.isNone do
-      throw "routed headlessReconciliation requires an external PostgreSQL authority without a planner or notifications"
-    if worker.dynamicScope.isSome && worker.publication.isNone then
-      throw "routed headlessReconciliation with dynamicScope requires retained worker publication"
-  | _ => throw "headlessReconciliation requires one explicit registry authority"
-  unless remote.evaluator.isSome && remote.evaluationAdmission.isSome && remote.reservations.isSome &&
-      remote.triggerRegistry.isNone && remote.namedQueue.isNone && remote.publication.isNone &&
-      remote.shards.isEmpty && remote.shardReplayReports.isNone && worker.movableEndpoint != some true &&
-      worker.previousEndpoint.isNone && (if worker.dynamicScope.isSome then worker.profiles.isEmpty
-        else !worker.profiles.isEmpty && worker.publication.isNone) do
-    throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
+  discard remote.topology
 
 /-- Pin the split controller and listener to the same external route identity
 and data cluster. Service names and the elected writer may change. The

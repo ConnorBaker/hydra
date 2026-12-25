@@ -9,10 +9,9 @@ import HydraWebLocal.Command
 open Lean Hydra.Web Hydra.Jobset
 
 private def archiveConfig (file : String) : IO SQLite.AttemptLogs.Config :=
-  Hydra.Cli.readJsonWith file fun value => do
-    let c : SQLite.AttemptLogs.Config ← fromJson? value
-    unless toJson c == value do throw "invalid attempt archive configuration"
-    return c
+  Hydra.Cli.readJsonWith file <|
+    Hydra.Config.decodeCanonical (fromJson? (α := SQLite.AttemptLogs.Config)) toJson
+      (message := "invalid attempt archive configuration")
 
 private def usage := String.intercalate "\n" [
   "usage: hydra-direct-gateway CONFIG [PORT] (default 8089, IPv4 loopback)",

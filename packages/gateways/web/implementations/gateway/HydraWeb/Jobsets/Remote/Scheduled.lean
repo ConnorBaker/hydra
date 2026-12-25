@@ -42,34 +42,20 @@ def RemoteService.list (service : RemoteService) : IO (Array Summary) :=
 abbrev EvaluationRead := Except IO.Error
   (DurableEvaluator.Session ByteArray × Except Remote.Error DurableEvaluation)
 
-/-- A scheduled read is a pull, never a start request. Resolve only after
-grant recovery and report citation checks have both succeeded. -/
-@[expose] public def RemoteEvaluator.inspect (routes : Array RemoteEvaluator)
-    (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
-    (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
-    IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) := do
-  let some (grant, rows) ← assignment run | return none
-  let resolver := DurableEvaluator.Resolver.combine <| routes.map fun (route : RemoteEvaluator) =>
-    IetsDurableEvaluator.observer route.authority route.endpoint grant.authority
-      (fun job _ => WorkEvidence.encode job.drvPath job.outputs) reconstructionBytes
-  let result ← (do
-    let session ← resolver.open run
-    return (session, ← session.observe)).toBaseIO
-  return some (grant, rows, result)
-
 /-- A scheduled read that also resolves an optional successor attempt and source
 for assignment-positive grants without altering ordinary assignment-zero reads. -/
-@[expose] public def RemoteEvaluator.inspectAttempt (routes : Array RemoteEvaluator)
+@[expose] public def RemoteEvaluator.inspectAttemptWith (routes : Array RemoteEvaluator)
     (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
     (attempt : DurableReceipt → IO (Option Journal.Attempt))
     (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes)
-    (producerSource : DurableReceipt → IO (Option ByteArray) := fun _ => pure none) :
+    (producerSource : DurableReceipt → IO (Option ByteArray) := fun _ => pure none)
+    (allowSuccessor : Bool := true) :
     IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) := do
   let some (grant, rows) ← assignment run | return none
   let targetAttempt ← attempt run
   let targetSource ← producerSource run
   let resolver := DurableEvaluator.Resolver.combine <| routes.map fun (route : RemoteEvaluator) =>
-    if targetAttempt.isNone && targetSource.isNone && grant.assignment == 0 then
+    if !allowSuccessor || (targetAttempt.isNone && targetSource.isNone && grant.assignment == 0) then
       IetsDurableEvaluator.observer route.authority route.endpoint grant.authority
         (fun job _ => WorkEvidence.encode job.drvPath job.outputs) reconstructionBytes
     else
@@ -80,6 +66,23 @@ for assignment-positive grants without altering ordinary assignment-zero reads. 
     let session ← resolver.openAt run targetSource
     return (session, ← session.observe)).toBaseIO
   return some (grant, rows, result)
+
+@[expose] public def RemoteEvaluator.inspectAttempt (routes : Array RemoteEvaluator)
+    (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
+    (attempt : DurableReceipt → IO (Option Journal.Attempt))
+    (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes)
+    (producerSource : DurableReceipt → IO (Option ByteArray) := fun _ => pure none) :
+    IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) :=
+  RemoteEvaluator.inspectAttemptWith routes assignment attempt run reconstructionBytes producerSource true
+
+/-- A scheduled read is a pull, never a start request. Resolve only after
+grant recovery and report citation checks have both succeeded. -/
+@[expose] public def RemoteEvaluator.inspect (routes : Array RemoteEvaluator)
+    (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
+    (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
+    IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) :=
+  RemoteEvaluator.inspectAttemptWith routes assignment (fun _ => pure none) run reconstructionBytes
+    (allowSuccessor := false)
 
 @[expose] public def classifyEvaluation (result : EvaluationRead) :
     EvaluationStatus × Option (Terminal EvaluationOutcome × DurableEvaluator.Session ByteArray) :=
@@ -265,60 +268,62 @@ publication supplies its own path independently of historical success. -/
     | some o => NamedPublication.enrich o.deadlineMs pending builds
   return displayRun receipt evaluation builds accounting (observed.bind (·.message))
 
-@[expose, reducible] def finishAbandoned (receipt : DurableReceipt)
-    (abandonedStatus : EvaluationStatus) (observed : Option RunObservation)
-    (pending : Array NamedPublication.Pending) (observer : Option NamedPublication.Observer) :
-    IO (DurableService.Displayed receipt) := do
+@[expose, reducible] public def finalizePendingBuilds (receipt : DurableReceipt)
+    (status : EvaluationStatus) (accounting : DurableEvaluator.Accounting)
+    (observed : Option RunObservation) (pending : Array NamedPublication.Pending)
+    (observer : Option NamedPublication.Observer) : IO (DurableService.Displayed receipt) := do
   let deadline := (← IO.monoMsNow) + 1000
   let builds ← pending.mapM fun row => row.finish deadline
   let builds ← match observer with
     | none => pure builds
     | some o => NamedPublication.enrich o.deadlineMs pending builds
-  return displayRun receipt abandonedStatus builds .accounted (observed.bind (·.message))
+  return displayRun receipt status builds accounting (observed.bind (·.message))
 
-@[expose, reducible] def readScheduledRun (routes : Array RemoteEvaluator) (reconstructionBytes : Nat)
-    (scheduled : NamedQueue.Gateway) (observer : Option NamedPublication.Observer)
+@[expose, reducible] def finishAbandoned (receipt : DurableReceipt)
+    (abandonedStatus : EvaluationStatus) (observed : Option RunObservation)
+    (pending : Array NamedPublication.Pending) (observer : Option NamedPublication.Observer) :
+    IO (DurableService.Displayed receipt) :=
+  finalizePendingBuilds receipt abandonedStatus .accounted observed pending observer
+
+@[expose, reducible] public def readScheduledRunWith (routes : Array RemoteEvaluator)
+    (reconstructionBytes : Nat) (scheduled : NamedQueue.Gateway)
+    (observer : Option NamedPublication.Observer)
     (accounts : Std.Mutex (Std.HashMap Scope AccountingCache)) (recovery : Recovery)
-    (observed : Option RunObservation) (receipt : DurableReceipt) :
-    IO (DurableService.Displayed receipt) := do
-  let found ← RemoteEvaluator.inspect routes scheduled.evaluation receipt reconstructionBytes
+    (observed : Option RunObservation) (receipt : DurableReceipt)
+    (fallbackOnError : Bool) : IO (DurableService.Displayed receipt) := do
+  let found ← if fallbackOnError then
+    RemoteEvaluator.inspectAttempt routes scheduled.evaluation
+      scheduled.evaluationAttempt receipt reconstructionBytes scheduled.evaluationSource
+  else
+    RemoteEvaluator.inspect routes scheduled.evaluation receipt reconstructionBytes
   let (grant, selected, evaluation, marker) ← pure (classifyScheduled found)
   let started ← IO.monoMsNow
   let pending ← selected.mapM fun (intent, key) =>
     scheduledBuild scheduled observer started intent key (grant.map (receipt, ·))
   if let some abandonedStatus ← scheduled.abandonedEvaluation receipt then
     return ← finishAbandoned receipt abandonedStatus observed pending observer
+  if fallbackOnError then
+    if let some (_, _, .error _) := found then
+      if let some settledStatus ← scheduled.settledEvaluation receipt then
+        return ← finalizePendingBuilds receipt settledStatus
+          (.pending (some "Evaluator journal offline; terminal status read from evaluator ledger"))
+          observed pending observer
   finishRun accounts recovery receipt grant evaluation marker observed selected pending observer
+
+@[expose, reducible] def readScheduledRun (routes : Array RemoteEvaluator) (reconstructionBytes : Nat)
+    (scheduled : NamedQueue.Gateway) (observer : Option NamedPublication.Observer)
+    (accounts : Std.Mutex (Std.HashMap Scope AccountingCache)) (recovery : Recovery)
+    (observed : Option RunObservation) (receipt : DurableReceipt) :
+    IO (DurableService.Displayed receipt) :=
+  readScheduledRunWith routes reconstructionBytes scheduled observer accounts recovery observed receipt false
 
 @[expose, reducible] def readScheduledRunAttempt (routes : Array RemoteEvaluator)
     (reconstructionBytes : Nat) (scheduled : NamedQueue.Gateway)
     (observer : Option NamedPublication.Observer)
     (accounts : Std.Mutex (Std.HashMap Scope AccountingCache)) (recovery : Recovery)
     (observed : Option RunObservation) (receipt : DurableReceipt) :
-    IO (DurableService.Displayed receipt) := do
-  let found ← RemoteEvaluator.inspectAttempt routes scheduled.evaluation
-    scheduled.evaluationAttempt receipt reconstructionBytes scheduled.evaluationSource
-  let (grant, selected, evaluation, marker) ← pure (classifyScheduled found)
-  let started ← IO.monoMsNow
-  let pending ← selected.mapM fun (intent, key) =>
-    scheduledBuild scheduled observer started intent key (grant.map (receipt, ·))
-  if let some abandonedStatus ← scheduled.abandonedEvaluation receipt then
-    return ← finishAbandoned receipt abandonedStatus observed pending observer
-  let fallback? ← match found with
-    | some (_, _, .error _) => scheduled.settledEvaluation receipt
-    | _ => pure none
-  match fallback? with
-  | some settledStatus =>
-    let deadline := (← IO.monoMsNow) + 1000
-    let builds ← pending.mapM fun row => row.finish deadline
-    let builds ← match observer with
-      | none => pure builds
-      | some o => NamedPublication.enrich o.deadlineMs pending builds
-    return displayRun receipt settledStatus builds
-      (.pending (some "Evaluator journal offline; terminal status read from evaluator ledger"))
-      (observed.bind (·.message))
-  | none =>
-    finishRun accounts recovery receipt grant evaluation marker observed selected pending observer
+    IO (DurableService.Displayed receipt) :=
+  readScheduledRunWith routes reconstructionBytes scheduled observer accounts recovery observed receipt true
 
 @[expose, reducible] def readUnscheduledPending (service : RemoteService)
     (observed : Option RunObservation) (receipt : DurableReceipt)

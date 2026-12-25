@@ -81,37 +81,38 @@ instance : FromJson Config where
 private def Config.orderedProfiles (config : Config) : Array Profile :=
   config.profiles.qsort (fun left right => left.key < right.key)
 
+private def jsonBytes (fields : List (String × Json)) : ByteArray :=
+  (Json.mkObj fields).compress.toUTF8
+
+private def poolFields (pool : String) (slots : UInt64) : List (String × Json) :=
+  [("pool", toJson pool), ("slots", toJson (toString slots)), ("claimant", toJson (0 : Nat))]
+
 /-- The original address-bound registry policy. Preserve these exact bytes
 for gateways and grants initialized with this version. -/
 def Config.binding (config : Config) (tools : Tools) : ByteArray :=
   let route := Json.mkObj [
     ("name", toJson config.name), ("host", toJson config.host), ("port", toJson config.port),
     ("profiles", toJson config.orderedProfiles)]
-  (Json.mkObj [
+  jsonBytes [
     ("version", toJson (1 : Nat)), ("route", route),
-    ("originStore", toJson tools.store), ("storeDir", toJson tools.storeDir.toString)
-  ]).compress.toUTF8
+    ("originStore", toJson tools.store), ("storeDir", toJson tools.storeDir.toString)]
 
 /-- Retain the worker policy, the reservation pool and claimant independently
 of which network address this gateway uses to reach its worker. -/
 def Config.movableBinding (config : Config) (tools : Tools) (pool : String) (slots : UInt64) : ByteArray :=
-  (Json.mkObj [
+  jsonBytes <| [
     ("version", toJson (2 : Nat)), ("worker", toJson config.name),
     ("profiles", toJson config.orderedProfiles), ("originStore", toJson tools.store),
-    ("storeDir", toJson tools.storeDir.toString), ("pool", toJson pool),
-    ("slots", toJson (toString slots)), ("claimant", toJson (0 : Nat))
-  ]).compress.toUTF8
+    ("storeDir", toJson tools.storeDir.toString)] ++ poolFields pool slots
 
 /-- Keep the evidenced worker policy fixed for every gateway sharing the registry. -/
 def Config.evidenceBinding (config : Config) (tools : Tools) (pool : String) (slots : UInt64)
     (publication : Option String := none) : ByteArray :=
-  let route := [
+  jsonBytes <| [
     ("version", toJson (3 : Nat)), ("name", toJson config.name),
     ("host", toJson config.host), ("port", toJson config.port), ("scope", toJson config.dynamicScope),
-    ("storeDir", toJson tools.storeDir.toString), ("pool", toJson pool),
-    ("slots", toJson (toString slots)), ("claimant", toJson (0 : Nat))
-  ]
-  (Json.mkObj (route ++ (publication.map fun binding => ("publication", toJson binding)).toList)).compress.toUTF8
+    ("storeDir", toJson tools.storeDir.toString)] ++ poolFields pool slots ++
+    (publication.map fun binding => ("publication", toJson binding)).toList
 
 /-- All issuers sharing a worker ledger must agree on who may grant work. -/
 inductive Policy where
@@ -125,10 +126,10 @@ def Policy.binding (policy : Policy) (route : ByteArray) : ByteArray :=
   let worker := toJson (Hydra.Hex.encode route)
   match policy with
   | .direct => route
-  | .headless => (Json.mkObj [("headlessReconciliation", .bool true), ("worker", worker)]).compress.toUTF8
+  | .headless => jsonBytes [("headlessReconciliation", .bool true), ("worker", worker)]
   | .planned =>
-    (Json.mkObj [("headlessReconciliation", .bool true), ("plannedRealization", .bool true),
-      ("worker", worker)]).compress.toUTF8
+    jsonBytes [("headlessReconciliation", .bool true), ("plannedRealization", .bool true),
+      ("worker", worker)]
 
 private def Endpoint.valid (endpoint : Endpoint) : Bool :=
   Hydra.Transport.Grpc.validClientHost endpoint.host && 0 < endpoint.port && endpoint.port < UInt16.size
@@ -532,26 +533,28 @@ private def publishCompleted (pool : Pool) (store : EvidenceStore) (key : Key)
   unless ← NativePublication.publish publication.journal publication.destination completed do return false
   return result
 
-def Pool.recovered (pool : Pool) (call : FirstCall) : IO Hydra.Controller.WorkerDispatch.Recovery :=
+private def Pool.withStore {α : Type} (pool : Pool)
+    (k : ∀ {Decision Read : Type}, ReservedStore UInt64 UInt64 String Decision Read → α) : α :=
   match pool.store with
-  | .inl store => recover store call
-  | .inr store => recover store call
+  | .inl store => k store
+  | .inr store => k store
+
+def Pool.recovered (pool : Pool) (call : FirstCall) : IO Hydra.Controller.WorkerDispatch.Recovery :=
+  pool.withStore (recover · call)
 
 /-- Read the exact proposal receipt without granting or resolving work. -/
 def Pool.lookupGrantReceipt (pool : Pool) (call : FirstCall) : IO (Option GrantRecovery.Result) :=
-  match pool.store with
-  | .inl store => store.lookupGrantReceipt call.key call.operation call.request
-  | .inr store => store.lookupGrantReceipt call.key call.operation call.request
+  pool.withStore (·.lookupGrantReceipt call.key call.operation call.request)
 
 /-- Missing and refused receipts leave work pending. A true result requires
 a terminal decision and retirement of this hold. Observe the winner separately. -/
 def Pool.advanceGranted (pool : Pool) (key : Key) (job : Iets.Job) (output : String) : IO Bool := do
   let (expected, offer) ← IO.ofExcept (pool.launchOffer job output)
   let .granted grant ← pool.recovered (offer.firstCall key) | return false
+  let done ← pool.withStore (advanceHeld pool · expected grant)
   match pool.store with
-  | .inl store => advanceHeld pool store expected grant
-  | .inr store =>
-    publishCompleted pool store key job output (← advanceHeld pool store expected grant)
+  | .inl _ => pure done
+  | .inr store => publishCompleted pool store key job output done
 
 private def advanceWith (pool : Pool) (store : ReservedStore UInt64 UInt64 String Decision Read)
     (key : Key) (job : Iets.Job) (output : String) : IO Bool := do
@@ -567,11 +570,10 @@ private def advanceWith (pool : Pool) (store : ReservedStore UInt64 UInt64 Strin
   advanceHeld pool store expected grant
 
 /-- Run the same launch protocol for scalar and evidenced completion. -/
-def Pool.advance (pool : Pool) (key : Key) (job : Iets.Job) (output : String) : IO Bool :=
+def Pool.advance (pool : Pool) (key : Key) (job : Iets.Job) (output : String) : IO Bool := do
+  let result ← pool.withStore (advanceWith pool · key job output)
   match pool.store with
-  | .inl store => advanceWith pool store key job output
-  | .inr store => do
-    let result ← advanceWith pool store key job output
-    publishCompleted pool store key job output result
+  | .inl _ => pure result
+  | .inr store => publishCompleted pool store key job output result
 
 end Hydra.Web.Jobsets.NativeWorker

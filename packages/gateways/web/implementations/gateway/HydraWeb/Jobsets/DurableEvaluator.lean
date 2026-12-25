@@ -88,16 +88,9 @@ public structure Resolver (Evidence : Type) where
   available : DurableReceipt → Bool
   connect : DurableReceipt → IO (Session Evidence)
 
-/-- Attach to a retained run without modifying its trigger or requesting launch. -/
-public def Resolver.open (resolver : Resolver Evidence) (receipt : DurableReceipt) : IO (Session Evidence) := do
-  unless resolver.available receipt do throw (IO.userError "The retained evaluator authority is unavailable")
-  let attached ← resolver.connect receipt
-  unless attached.receipt == receipt && attached.source == receipt.binding.producer.reportSource do
-    throw (IO.userError "The evaluator session differs from the retained receipt or input")
-  return attached
-
 /-- Attach to a retained run using an explicit expected report source when observing
-a successor attempt (`assignment > 0`). When `expectedSource` is `none`, this matches `open`. -/
+a successor attempt (`assignment > 0`). When `expectedSource` is `none`, checks
+`receipt.binding.producer.reportSource`. -/
 public def Resolver.openAt (resolver : Resolver Evidence) (receipt : DurableReceipt)
     (expectedSource : Option ByteArray := none) : IO (Session Evidence) := do
   unless resolver.available receipt do throw (IO.userError "The retained evaluator authority is unavailable")
@@ -106,6 +99,10 @@ public def Resolver.openAt (resolver : Resolver Evidence) (receipt : DurableRece
       attached.source == expectedSource.getD receipt.binding.producer.reportSource do
     throw (IO.userError "The evaluator session differs from the retained receipt or input")
   return attached
+
+/-- Attach to a retained run without modifying its trigger or requesting launch. -/
+public def Resolver.open (resolver : Resolver Evidence) (receipt : DurableReceipt) : IO (Session Evidence) :=
+  resolver.openAt receipt none
 
 /-- Route by retained ownership. Missing and overlapping claims both refuse
 the receipt before any connection is opened. There is no fallback to a
@@ -123,18 +120,19 @@ private abbrev Checkpoint (Event Job Diagnostic : Type) :=
 private abbrev AppliedPage (Event Job Diagnostic Evidence : Type) :=
   Progress ByteArray Nat String (Array String) Event Job Diagnostic EvaluationOutcome String Evidence
 
-/-- Reconstruct the original input and restart report accounting at ordinal zero. -/
-private def initial (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) :
+/-- Reconstruct the original input at `target` and restart report accounting at ordinal zero. -/
+private def initialAt (target : Attempt) (run : DurableReceipt)
+    (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) :
     Checkpoint Event Job Diagnostic :=
-  let source : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
-  State.initial run.attempt source (fun _ => evaluator.source)
+  let source : Invocation := ⟨target.invocation.toNat, run.binding.source, run.binding.arguments⟩
+  State.initial target source (fun _ => evaluator.source)
 
-/-- Observe a bound producer. A mismatched source or I/O failure cannot stand
+/-- Observe a bound producer at `target`. A mismatched source or I/O failure cannot stand
 in for an absent attempt or terminal observation. -/
-private def observe [DecidableEq Event] (run : DurableReceipt)
+private def observeAt [DecidableEq Event] (target : Attempt)
     (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) :
     IO (Except Remote.Error DurableEvaluation) := ExceptT.run do
-  match ← ExceptT.lift (EvaluationWork.observe evaluator.reader ⟨run.attempt, evaluator.source⟩) with
+  match ← ExceptT.lift (EvaluationWork.observe evaluator.reader ⟨target, evaluator.source⟩) with
   | .error .unknownAttempt => return .registered
   | .error cause => throw cause
   | .ok .pending => return .boundOpen
@@ -152,13 +150,13 @@ private def applyPage [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnos
     evaluator.evidence onReceipt
   return progress.mapError .materialization
 
-/-- Attach launch and settlement to report consumption. Confirm each durable
+/-- Attach launch and settlement to report consumption at `target`. Confirm each durable
 selection as soon as it registers, including while the evaluator stays open. -/
-private def coordinate [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
-    (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
+private def coordinateAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
+    (target : Attempt) (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
     (registry : Register Evidence) (limit : Nat) (polling : Remote.Polling) (onReceipt : OnReceipt Evidence) :
     IO (Except ReadError (Terminal EvaluationOutcome)) := ExceptT.run do
-  let closedAtStart ← match ← ExceptT.lift (observe run evaluator) with
+  let closedAtStart ← match ← ExceptT.lift (observeAt target evaluator) with
     | .ok .registered =>
       if ← polling.cancelled then throw (.polling .cancelled)
       evaluator.start
@@ -170,7 +168,7 @@ private def coordinate [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagno
       evaluator.confirmTerminal
       pure true
     | .error cause => throw (.polling cause)
-  let (checkpoint, consumed) ← consume (initial run evaluator)
+  let (checkpoint, consumed) ← consume (initialAt target run evaluator)
     (fun state => applyPage run evaluator state registry limit onReceipt) polling
   let settlement ← (unless closedAtStart do evaluator.confirmTerminal).toBaseIO
   let _ ← ExceptT.mk (pure consumed)
@@ -206,71 +204,25 @@ private def accountFrom [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagn
       return .pending (some "The evaluator journal has not supplied its complete sealed prefix") true
     checkpoint := page.state
 
-private def account [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
-    (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
-    (registry : Register Evidence) (limit : Nat) (marker : Terminal EvaluationOutcome) (registered : Nat) :
-    IO Accounting :=
-  accountFrom run evaluator registry limit marker registered (initial run evaluator)
-
-private def initialAt (target : Attempt) (run : DurableReceipt)
-    (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) :
-    Checkpoint Event Job Diagnostic :=
-  let source : Invocation := ⟨target.invocation.toNat, run.binding.source, run.binding.arguments⟩
-  State.initial target source (fun _ => evaluator.source)
-
-private def observeAt [DecidableEq Event] (target : Attempt)
-    (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) :
-    IO (Except Remote.Error DurableEvaluation) := ExceptT.run do
-  match ← ExceptT.lift (EvaluationWork.observe evaluator.reader ⟨target, evaluator.source⟩) with
-  | .error .unknownAttempt => return .registered
-  | .error cause => throw cause
-  | .ok .pending => return .boundOpen
-  | .ok (.sealed evidence) => return .sealed evidence.terminal
-
-private def coordinateAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
-    (target : Attempt) (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
-    (registry : Register Evidence) (limit : Nat) (polling : Remote.Polling) (onReceipt : OnReceipt Evidence) :
-    IO (Except ReadError (Terminal EvaluationOutcome)) := ExceptT.run do
-  let closedAtStart ← match ← ExceptT.lift (observeAt target evaluator) with
-    | .ok .registered =>
-      if ← polling.cancelled then throw (.polling .cancelled)
-      evaluator.start
-      pure false
-    | .ok .boundOpen =>
-      evaluator.checkOpen
-      pure false
-    | .ok (.sealed _) =>
-      evaluator.confirmTerminal
-      pure true
-    | .error cause => throw (.polling cause)
-  let (checkpoint, consumed) ← consume (initialAt target run evaluator)
-    (fun state => applyPage run evaluator state registry limit onReceipt) polling
-  let settlement ← (unless closedAtStart do evaluator.confirmTerminal).toBaseIO
-  let _ ← ExceptT.mk (pure consumed)
-  ExceptT.lift (IO.ofExcept settlement)
-  let some marker := checkpoint.cursor.terminal
-    | ExceptT.lift (throw (IO.userError "No producer marker after accounting for the complete report prefix"))
-  return marker
-
 private def accountAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (target : Attempt) (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
     (registry : Register Evidence) (limit : Nat) (marker : Terminal EvaluationOutcome) (registered : Nat) :
     IO Accounting :=
   accountFrom run evaluator registry limit marker registered (initialAt target run evaluator)
 
-/-- Bind a typed evaluator, including its exact report identity and original-evidence
-projection, to the same durable jobset receipt used for launch and replay. -/
-public def session [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
-    (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) : Session Evidence :=
-  ⟨run, evaluator.source, observe run evaluator, coordinate run evaluator, account run evaluator⟩
-
-/-- Bind a typed evaluator at an explicit successor attempt while keeping the
+/-- Bind a typed evaluator at an explicit attempt while keeping the
 original durable jobset receipt identity for registration and status display. -/
 public def sessionAt [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (run : DurableReceipt) (target : Attempt)
     (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) : Session Evidence :=
   ⟨run, evaluator.source, observeAt target evaluator, coordinateAt target run evaluator,
     accountAt target run evaluator⟩
+
+/-- Bind a typed evaluator, including its exact report identity and original-evidence
+projection, to the same durable jobset receipt used for launch and replay. -/
+public def session [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
+    (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) : Session Evidence :=
+  sessionAt run run.attempt evaluator
 
 end DurableEvaluator
 

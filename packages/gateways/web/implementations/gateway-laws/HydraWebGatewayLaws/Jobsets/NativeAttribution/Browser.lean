@@ -116,7 +116,7 @@ private theorem started {run : DurableReceipt}
     (first : (session run ev).observe s = .ok (.ok .registered) t)
     (done : (session run ev).coordinate reg limit polling callback s = .ok (.ok marker) u) :
     ∃ r v, polling.cancelled t = .ok false r ∧ ev.start r = .ok () v := by
-  simp only [session, DurableEvaluator.coordinate] at first done
+  simp only [session, DurableEvaluator.sessionAt, DurableEvaluator.coordinateAt] at first done
   obtain ⟨_, _, hobs, next⟩ := ExceptT.bind_ok done
   obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj (first.symm.trans (ExceptT.lift_ok_iff.mp hobs)); dsimp only at next
   obtain ⟨cancel, r, hcancel, rest⟩ := ExceptT.bind_ok next
@@ -155,8 +155,9 @@ private theorem connected_start {route : RemoteEvaluator} {budget encode} {u v w
       endpoint.start ⟨run.attempt, run.binding.producer.profile⟩ run.binding.producer.journalSource
         operation y = .ok (.ok result) z := by
   open Hydra.WP Std.WP in
-  simp only [resolver, journalResolver, accepts, Bool.and_eq_true, beq_iff_eq] at available
-  apply Triple.of_ok connected; simp only [resolver, journalResolver, Option.mapM]
+  simp only [resolver, journalResolver, journalResolverAt, Bool.false_eq_true, ↓reduceIte,
+    accepts, Bool.and_eq_true, beq_iff_eq] at available
+  apply Triple.of_ok connected; simp only [resolver, journalResolver, journalResolverAt, Bool.false_eq_true, ↓reduceIte, Option.getD_none, Option.mapM]
   set_option experimental.vcgen true in vcgen <;> subst_vars
   · rfl
   · rfl
@@ -225,12 +226,13 @@ private theorem registered_start {front : Jobset.Service} {initial replacement :
   obtain ⟨same, source, authority, profile, op, endpoint, m, y, z, result, operation,
     resolved, checked, invoked⟩ := connected_start available connection first done
   rw [matched.attempt] at invoked number; obtain ⟨project, identity, requested⟩ := receipt.property
-  simp only [resolver, journalResolver, accepts, Bool.and_eq_true, beq_iff_eq] at available
+  simp only [resolver, journalResolver, journalResolverAt, Bool.false_eq_true, ↓reduceIte,
+    accepts, Bool.and_eq_true, beq_iff_eq] at available
   refine ⟨raw, x, recorded, project, identity, requested, matched, woke, number, rfl,
     Option.isNone_iff_eq_none.mp available.1.1, same, source, route, ?_, authority,
     profile, op, endpoint, m, y, z, result, operation, resolved, checked, invoked⟩
   convert one using 2; funext r; apply Bool.eq_iff_iff.mpr
-  simp [resolver, journalResolver, accepts, authority, operation, available.1.1]; exact eq_comm
+  simp [resolver, journalResolver, journalResolverAt, accepts, authority, operation, available.1.1]; exact eq_comm
 
 end Start
 

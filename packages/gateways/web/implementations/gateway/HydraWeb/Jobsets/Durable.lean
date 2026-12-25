@@ -231,7 +231,7 @@ private def encode [ToJson α] (value : α) : ByteArray := (toJson value).compre
 
 private def decode [FromJson α] (bytes : ByteArray) : IO α := do
   let some text := String.fromUTF8? bytes | throw (IO.userError "invalid retained jobset registration")
-  IO.ofExcept (Json.parse text >>= fromJson?)
+  Hydra.Config.parseJsonIO text
 
 private def receipt (scope : Scope) (triggerId : String)
     (run : JobsetRunRegistry.Run ByteArray ByteArray) : IO DurableReceipt := do
@@ -685,7 +685,9 @@ stops scheduling and requests cancellation of outstanding local tasks.
 Durable work remains available to its replacement. -/
 public def Recovery.withPolling (recovery : Recovery) (scopes : Array Scope)
     (service : DurableService) (submit : DurableReceipt → BaseIO Bool)
-    (use : IO α) : IO α := do
+    (use : IO α)
+    (log : String → BaseIO Unit := fun message =>
+      discard <| (IO.eprintln s!"hydra-web-gateway: {message}").toBaseIO) : IO α := do
   let poll ← BaseIO.asTask (prio := .dedicated) do
     if scopes.isEmpty then return
     let mut scopeIndex := 0
@@ -698,8 +700,8 @@ public def Recovery.withPolling (recovery : Recovery) (scopes : Array Scope)
           cursors := cursors.setIfInBounds scopeIndex (window.accept receipt)
           deferred := none
       else
-        let report := fun (cause : IO.Error) => do
-          discard <| (IO.eprintln s!"hydra-web-gateway: cannot recover jobset {scope.1}/{scope.2}: {cause}").toBaseIO
+        let report := fun (cause : IO.Error) =>
+          log s!"cannot recover jobset {scope.1}/{scope.2}: {cause}"
         match ← (scanScope service scope (cursors[scopeIndex]?.join) submit).toBaseIO with
         | .ok (.advanced cursor) => cursors := cursors.setIfInBounds scopeIndex cursor
         | .ok (.deferred window receipt) => deferred := some (window, receipt)
