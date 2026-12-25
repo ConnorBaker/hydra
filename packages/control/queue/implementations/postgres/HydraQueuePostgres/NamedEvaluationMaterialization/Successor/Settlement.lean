@@ -691,13 +691,16 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
   let lro : Hydra.Sql.Postgres.Transaction := fun sql _ => link.evaluator.writer sql true
   let predGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity g.call
   let succGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity nextCall
-  if let some policy := groupBudget then
-    discard <| GroupEvaluationBudget.Postgres.reconcileLane gtx lro c.pin.identity
-    let groupDemand ← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand nextCall)
-    let staged ← GroupEvaluationBudget.Postgres.beginTakeoverSwap gtx policy predGid succGid 1
-      nextCall.request.claimant groupDemand
-    unless staged do
-      throw (IO.userError "group evaluation budget saturated for takeover swap")
+  let groupDemand? ← match groupBudget with
+    | none => pure none
+    | some policy =>
+      discard <| GroupEvaluationBudget.Postgres.reconcileLane gtx lro c.pin.identity
+      let gd ← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand nextCall)
+      let staged ← GroupEvaluationBudget.Postgres.beginTakeoverSwap gtx policy predGid succGid 1
+        nextCall.request.claimant gd
+      unless staged do
+        throw (IO.userError "group evaluation budget saturated for takeover swap")
+      pure (some (policy, gd))
   let seededReply ← try
     link.tx s!"{ResourceReservedPostgres.lock}
     DO $takeover$
@@ -788,8 +791,9 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     if groupBudget.isSome then
       discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap gtx lro predGid succGid).toBaseIO
     throw err
-  if groupBudget.isSome then
-    GroupEvaluationBudget.Postgres.completeTakeoverSwap gtx predGid succGid
+  if let some (policy, groupDemand) := groupDemand? then
+    GroupEvaluationBudget.Postgres.completeTakeoverSwapWith gtx policy predGid succGid 1
+      nextCall.request.claimant groupDemand
   let seeded ← match seededReply with
     | "true" | "t" => pure true
     | "false" | "f" => pure false

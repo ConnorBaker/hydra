@@ -227,15 +227,48 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   check (!rA5 && !rB1) s!"expected saturation for both a/5 ({rA5}) and b/1001 ({rB1})"
 
   -- Verify inspect snapshot: 4 used, 0 available, a holds 4 with 2 queued, b holds 0 with 4 queued.
+  let findRawLane (snap : Json) (jobset : String) : IO Json := do
+    let lanes ← IO.ofExcept (snap.getObjValAs? (Array Json) "enrolledLanes")
+    let some lane := lanes.find? (fun j => j.getObjValAs? String "jobset" == .ok jobset)
+      | throw (IO.userError s!"missing raw lane {jobset}")
+    return lane
+  let checkRawQueuedNull (snap : Json) (jobset : String) : IO Unit := do
+    let lane ← findRawLane snap jobset
+    match lane.getObjVal? "queuedRegistrations" with
+    | .ok .null => pure ()
+    | .ok v => throw (IO.userError s!"expected queuedRegistrations=null for lane {jobset}, got {v.compress}")
+    | .error err => throw (IO.userError s!"expected queuedRegistrations=null for lane {jobset}, got error: {err}")
   let snap1 ← inspect managedRo readers
   check ((← readUsedCpu snap1) == 4 && (← readAvailableCpu snap1) == 0) "expected 4/4 used"
   let parsed1 : Snapshot ← IO.ofExcept (fromJson? snap1)
   let some obsA := parsed1.enrolledLanes.find? (·.jobset == "a") | throw (IO.userError "missing lane a")
   let some obsB := parsed1.enrolledLanes.find? (·.jobset == "b") | throw (IO.userError "missing lane b")
-  check (obsA.heldCount == 4 && obsA.queuedRegistrations == 2)
-    s!"unexpected lane a obs: held={obsA.heldCount} queued={obsA.queuedRegistrations}"
-  check (obsB.heldCount == 0 && obsB.queuedRegistrations == 4)
-    s!"unexpected lane b obs: held={obsB.heldCount} queued={obsB.queuedRegistrations}"
+  check (obsA.heldCount == 4 && obsA.queuedRegistrations == some 2)
+    s!"unexpected lane a obs: held={obsA.heldCount} queued={repr obsA.queuedRegistrations}"
+  check (obsB.heldCount == 0 && obsB.queuedRegistrations == some 4)
+    s!"unexpected lane b obs: held={obsB.heldCount} queued={repr obsB.queuedRegistrations}"
+  -- Single-reader inspect must emit explicit JSON null for unobserved peer lanes.
+  let snapOnlyA ← inspect managedRo #[(specA, roLedgerA, some roSourceA)]
+  let parsedOnlyA : Snapshot ← IO.ofExcept (fromJson? snapOnlyA)
+  let some obsOnlyA := parsedOnlyA.enrolledLanes.find? (·.jobset == "a") | throw (IO.userError "missing lane a")
+  check (obsOnlyA.queuedRegistrations == some 2) s!"expected lane a queued=some 2, got {repr obsOnlyA.queuedRegistrations}"
+  checkRawQueuedNull snapOnlyA "b"
+  checkRawQueuedNull snapOnlyA "c"
+  let snapOnlyB ← inspect managedRo #[(specB, roLedgerB, some roSourceB)]
+  let parsedOnlyB : Snapshot ← IO.ofExcept (fromJson? snapOnlyB)
+  let some obsOnlyB := parsedOnlyB.enrolledLanes.find? (·.jobset == "b") | throw (IO.userError "missing lane b")
+  check (obsOnlyB.queuedRegistrations == some 4) s!"expected lane b queued=some 4, got {repr obsOnlyB.queuedRegistrations}"
+  checkRawQueuedNull snapOnlyB "a"
+  checkRawQueuedNull snapOnlyB "c"
+  -- Missing registry reader emits explicit JSON null for that lane.
+  let snapNoReg ← inspect managedRo #[(specA, roLedgerA, none)]
+  checkRawQueuedNull snapNoReg "a"
+  -- FromJson LaneObservation rejects missing queuedRegistrations key.
+  expectFail "missing queuedRegistrations key" <|
+    IO.ofExcept (fromJson? (α := LaneObservation) (Json.mkObj [
+      ("project", "demo"), ("jobset", "a"), ("ledgerHistory", histA),
+      ("heldCount", 0), ("usedUnits", Json.arr #[])
+    ]))
 
   -- Simulate lost reply after group acquire: release a/1 locally, reconcile, acquire a/5 on managed
   -- without inserting into ledger_a slot_grants.
@@ -310,17 +343,62 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   check ((← readUsedCpu (← inspect managedRo readers)) == 4) "expected 4/4 after swap cancel"
   -- Oversized swap (cpu: 2 replacing cpu: 1 at 4/4) must saturate without changing DB.
   check (!(← beginTakeoverSwap managed policy predId succId 1 3 (cpu 2))) "expected oversized swap saturated"
-  -- Stage again, commit local atomic swap, simulate lost reply -> cancelTakeoverSwap completes!
+  -- Concurrent takeover cancel race 1: stage twice, cancel deletes succId before
+  -- Caller 2 commits locally, then recover via completeTakeoverSwapWith.
   check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1)) "expected takeover swap re-staged"
-  atomicLocalSwap ledgerB limits 1002 0 0 1 3 1
+  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1)) "expected takeover swap re-staged replay"
   cancelTakeoverSwap managed roLedgerB predId succId
-  -- Idempotent replay of completeTakeoverSwap.
+  atomicLocalSwap ledgerB limits 1002 0 0 1 3 1
+  completeTakeoverSwapWith managed policy predId succId 1 3 (cpu 1)
+  -- Idempotent replay of both completeTakeoverSwapWith and completeTakeoverSwap.
+  completeTakeoverSwapWith managed policy predId succId 1 3 (cpu 1)
   completeTakeoverSwap managed predId succId
   let snapAfterSwap ← inspect managedRo readers
   let parsedAfterSwap : Snapshot ← IO.ofExcept (fromJson? snapAfterSwap)
   check (chargeFor parsedAfterSwap.usedUnits "cpu" == 4 &&
-      parsedAfterSwap.heldGrants.all (·.swappingFrom.isNone))
-    "expected 4/4 with no residual swappingFrom after takeover"
+      parsedAfterSwap.heldGrants.all (·.swappingFrom.isNone) &&
+      parsedAfterSwap.heldGrants.any (fun e => e.id == succId && e.held) &&
+      !parsedAfterSwap.heldGrants.any (fun e => e.id == predId && e.held))
+    "expected 4/4 with succId held and no residual swappingFrom after race 1"
+  check (!(← acquireHold managed policy ⟨histA, 6, 0, 0⟩ 0 3 (cpu 1))) "expected a/6 still saturated after race 1"
+  check (!(← acquireHold managed policy ⟨histB, 1003, 0, 0⟩ 0 3 (cpu 1))) "expected b/1003 still saturated after race 1"
+
+  -- Concurrent takeover cancel race 2: stage twice, cancel deletes succId, Caller 2
+  -- commits locally, recover via reconcileLane (must upsert succId and release predId).
+  let cPred : GrantId := ⟨histC, 2001, 0, 0⟩
+  let cSucc : GrantId := ⟨histC, 2001, 0, 1⟩
+  check (← beginTakeoverSwap managed policy cPred cSucc 1 3 (cpu 1)) "expected c/2001 swap staged"
+  check (← beginTakeoverSwap managed policy cPred cSucc 1 3 (cpu 1)) "expected c/2001 swap staged replay"
+  cancelTakeoverSwap managed roLedgerC cPred cSucc
+  atomicLocalSwap ledgerC limits 2001 0 0 1 3 1
+  discard <| reconcileLane managed roLedgerC histC
+  let parsedRace2 : Snapshot ← IO.ofExcept (fromJson? (← inspect managedRo readers))
+  check (chargeFor parsedRace2.usedUnits "cpu" == 4 &&
+      parsedRace2.heldGrants.all (·.swappingFrom.isNone) &&
+      parsedRace2.heldGrants.any (fun e => e.id == cSucc && e.held) &&
+      !parsedRace2.heldGrants.any (fun e => e.id == cPred && e.held))
+    "expected 4/4 with cSucc held after reconcileLane race 2"
+  check (!(← acquireHold managed policy ⟨histA, 6, 0, 0⟩ 0 3 (cpu 1))) "expected a/6 still saturated after race 2"
+
+  -- Concurrent takeover cancel race 3: releaseHold on unheld pred with locally-held
+  -- succ on same (req, gen) delegates to reconcileLane and preserves 4/4 coverage.
+  releaseLocal ledgerB 1001 0 0
+  check ((← reconcileLane managed roLedgerB histB) == 1) "expected b/1001/0 released"
+  let bPred5 : GrantId := ⟨histB, 1005, 0, 0⟩
+  let bSucc5 : GrantId := ⟨histB, 1005, 0, 1⟩
+  check (← acquireHold managed policy bPred5 0 3 (cpu 1)) "expected b/1005/0 acquire"
+  grantLocal ledgerB limits 1005 0 0 3 1
+  check (← beginTakeoverSwap managed policy bPred5 bSucc5 1 3 (cpu 1)) "expected b/1005 swap staged"
+  cancelTakeoverSwap managed roLedgerB bPred5 bSucc5
+  atomicLocalSwap ledgerB limits 1005 0 0 1 3 1
+  releaseHold managed roLedgerB bPred5
+  let parsedRace3 : Snapshot ← IO.ofExcept (fromJson? (← inspect managedRo readers))
+  check (chargeFor parsedRace3.usedUnits "cpu" == 4 &&
+      parsedRace3.heldGrants.all (·.swappingFrom.isNone) &&
+      parsedRace3.heldGrants.any (fun e => e.id == bSucc5 && e.held) &&
+      !parsedRace3.heldGrants.any (fun e => e.id == bPred5 && e.held))
+    "expected 4/4 with bSucc5 held after releaseHold race 3"
+  check (!(← acquireHold managed policy ⟨histA, 6, 0, 0⟩ 0 3 (cpu 1))) "expected a/6 still saturated after race 3"
 
   -- Optional per-lane fairness cap (maxPerLane = 2 on global cpu = 4).
   setupProvision managedFair wireHistory fleetScope fairPolicy "demo" "a" histA origA (some allocA)
@@ -333,10 +411,10 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   check ((← readUsedCpu (← inspect (roOf "managed_fair") #[])) == 4) "fair pool 4/4"
 
   -- Settle everything on main pool and confirm 0 residual holds.
-  releaseLocal ledgerB 1001 0 0
   releaseLocal ledgerB 1001 0 1
   releaseLocal ledgerB 1002 0 1
-  releaseLocal ledgerC 2001 0 0
+  releaseLocal ledgerB 1005 0 1
+  releaseLocal ledgerC 2001 0 1
   discard <| reconcileLane managed roLedgerA histA
   discard <| reconcileLane managed roLedgerB histB
   discard <| reconcileLane managed roLedgerC histC
