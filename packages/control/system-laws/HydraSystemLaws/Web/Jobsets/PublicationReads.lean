@@ -3,7 +3,6 @@ module
 public import HydraWeb.Jobsets.DurableEvaluator
 public import HydraWeb.Jobsets.Publication
 public import HydraWeb.Jobsets.NamedQueue
-public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.SharedResult
 public import HydraWebGatewayLaws.Jobsets.NamedPublication
 public import HydraWebGatewayLaws.Jobsets.ReadObservation

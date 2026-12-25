@@ -6,6 +6,7 @@ import all HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
+import HydraFoundation.Config
 import HydraFoundation.Distinct
 import Std.Data.HashSet.Basic
 
@@ -21,7 +22,7 @@ open Hydra.Completion.SQLiteHistory
 open Lean (Json fromJson?)
 
 public def tablePrefix := "hydra_resource_reserved"
-private def integerMax : Nat := 9223372036854775807
+private def integerMax : Nat := Hydra.Config.maxSignedInt64
 
 private def schema : String :=
   recoverableSchema tablePrefix
@@ -47,7 +48,7 @@ private def schema : String :=
 public def pairs (rows : Array (String × Nat)) : String :=
   if rows.isEmpty then "SELECT NULL, NULL WHERE 0"
   else "VALUES " ++ String.intercalate ", " (rows.toList.map fun (name, amount) =>
-    s!"(X'{Sql.encodeBlob name.toUTF8}', {amount})")
+    s!"({Hydra.Sql.SQLite.sqlUtf8Blob name}, {amount})")
 
 /-- SQLite guard for the named launch journal's grant alias `g`. Compare
 the full demand to the original charge rows in the claiming transaction.
@@ -64,12 +65,13 @@ public def exactCharges (descriptor : String) : String := Id.run do
 
 private def configure (execute : String → IO String) (pool : String)
     (limits : Array Limit) : IO Unit := do
-  let name ← Sql.encodeDispatchDescriptor pool
+  discard <| Sql.encodeDispatchDescriptor pool
+  let name := Hydra.Sql.SQLite.sqlUtf8Blob pool
   let rows := pairs (limits.map fun limit => (limit.name, limit.maximum))
   let configured := s!"WITH configured(name, capacity) AS ({rows})"
-  let answer ← tx execute s!"INSERT INTO {tablePrefix}_scope VALUES (1, X'{name}') ON CONFLICT DO NOTHING;
+  let answer ← tx execute s!"INSERT INTO {tablePrefix}_scope VALUES (1, {name}) ON CONFLICT DO NOTHING;
     {configured} INSERT INTO {tablePrefix}_limits (name, capacity) SELECT name, capacity FROM configured WHERE changes() = 1;
-    {configured} SELECT CASE WHEN name = X'{name}'
+    {configured} SELECT CASE WHEN name = {name}
       AND NOT EXISTS (SELECT * FROM configured EXCEPT SELECT * FROM {tablePrefix}_limits)
       AND NOT EXISTS (SELECT * FROM {tablePrefix}_limits EXCEPT SELECT * FROM configured)
       THEN 'ready' ELSE 'mismatch' END FROM {tablePrefix}_scope WHERE singleton = 1;"
@@ -137,9 +139,8 @@ private def validScope (lineage : LedgerLineage) (identity : String) : Bool :=
 private def scopedQuery (sqlite database : System.FilePath) (lineage : LedgerLineage)
     (identity pool sql : String) : IO String := do
   unless validScope lineage identity do throw (IO.userError "expected a scoped named reservation ledger")
-  let pool := Sql.encodeBlob pool.toUTF8
   let text ← SQLiteHistory.queryPinnedLines lineage sqlite database s!"BEGIN;
-    SELECT EXISTS (SELECT 1 FROM {tablePrefix}_scope WHERE singleton = 1 AND name = X'{pool}')
+    SELECT EXISTS (SELECT 1 FROM {tablePrefix}_scope WHERE singleton = 1 AND name = {Hydra.Sql.SQLite.sqlUtf8Blob pool})
       AND EXISTS (SELECT 1 FROM hydra_resource_worker_scope WHERE singleton = 1 AND identity = X'{identity}');
     {sql} COMMIT;"
   let "1" :: rows := text.splitOn "\n" | throw (IO.userError "named capacity scope changed")
@@ -483,10 +484,9 @@ public def turnoverWhen (sqlite ledger : System.FilePath) (lineage : LedgerLinea
        SELECT request_id, generation, '{next.operation}', resource, units FROM {tablePrefix}_charges WHERE {original} AND {eligible};",
     -- A suppressed release, insertion, winner change or charge must abort
     -- the whole transaction. A losing comparison did not enter this path.
-    "CREATE TEMP TABLE turnover_check (ok INTEGER NOT NULL CHECK (ok = 1));",
-    s!"INSERT INTO turnover_check SELECT ({prior}) = '{assignment}' AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {original} AND slot_held = 0)
-         AND ({successor}) = '{assignment.succ}' AND EXISTS (SELECT 1 {current} AND g.operation = '{next.operation}' AND {exactCharges next.request.descriptor})
-       WHERE {eligible};",
+    Hydra.Sql.SQLite.tempCheck "turnover_check"
+      s!"NOT ({eligible}) OR (({prior}) = '{assignment}' AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {original} AND slot_held = 0)
+         AND ({successor}) = '{assignment.succ}' AND EXISTS (SELECT 1 {current} AND g.operation = '{next.operation}' AND {exactCharges next.request.descriptor}))",
     s!"SELECT {eligible};"]
   Sql.parseBoolIO "1" "0" "unexpected named assignment turnover result" result
 

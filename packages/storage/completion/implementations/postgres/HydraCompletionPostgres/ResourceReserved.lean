@@ -5,6 +5,7 @@ public import HydraAuthority.GrantProposal
 public import HydraCompletionPostgres.Store
 public import HydraCompletionPostgres.Reserved
 public import HydraCompletionPostgres.Evidence
+public import HydraFoundation.Config
 public import HydraFoundation.Distinct
 import all HydraCompletionPostgres.Store
 import all HydraCompletionPostgres.Reserved
@@ -27,7 +28,7 @@ open ResourceReservation (Binding Limit Load)
 
 @[expose] public def scope : Postgres.RecoverableNamespace := .resourceReserved
 @[expose] public def table := scope.sqlName
-@[expose] public def maximum : Nat := 9223372036854775807
+@[expose] public def maximum : Nat := Hydra.Config.maxSignedInt64
 
 @[expose] public def bytes (value : String) := Hydra.Sql.Postgres.sqlUtf8Bytes value
 
@@ -363,7 +364,7 @@ private def statement (w : Window) (after : Option Position) (limit : Nat) :=
           JOIN {table}.recoverable_grants r USING (request_id, generation, operation)
           WHERE s.held AND s.request_id BETWEEN {w.minimum} AND {w.maximum} {lower} ORDER BY {columns "s"} LIMIT {limit}) g), '[]'::json))
     FROM {table}.pool p WHERE p.singleton AND uuid_send(p.lineage) = decode('{w.history}', 'hex')
-      AND p.binding = decode('{Sql.encodeBlob w.binding}', 'hex')"
+      AND p.binding = {Hydra.Sql.Postgres.sqlBytes w.binding}"
 
 /-- One untrusted query reply, before checking the header and vector. -/
 public structure Observation where
@@ -502,7 +503,7 @@ public def statement (w : HeldPage.Window) (call : Call) (descriptor : String) :
     LEFT JOIN {table}.slot_grants s ON (s.request_id, s.generation, s.operation) = (g.request_id, g.generation, g.operation)
     LEFT JOIN {table}.recoverable_grants c ON (c.request_id, c.generation, c.operation) = (r.request_id, r.generation, {call.operation})
     LEFT JOIN {table}.slot_grants h ON (h.request_id, h.generation, h.operation) = (c.request_id, c.generation, c.operation)
-    WHERE p.singleton AND uuid_send(p.lineage) = decode('{w.history}', 'hex') AND p.binding = decode('{Sql.encodeBlob w.binding}', 'hex')"
+    WHERE p.singleton AND uuid_send(p.lineage) = decode('{w.history}', 'hex') AND p.binding = {Hydra.Sql.Postgres.sqlBytes w.binding}"
 
 private def query (execute : Transaction) (lineage : LedgerLineage)
     (pool : String) (limits : Array Limit) (call : Call) (mode : Mode) : IO View := do

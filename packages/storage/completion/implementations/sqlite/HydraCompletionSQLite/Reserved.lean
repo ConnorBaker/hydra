@@ -26,10 +26,11 @@ CREATE INDEX IF NOT EXISTS {tablePrefix}_held ON {tablePrefix}_grants (slot_held
 
 private def checkPool (execute : String → IO String)
     (tablePrefix pool : String) (slots : UInt64) : IO Unit := do
-  let name ← Sql.encodeDispatchDescriptor pool
-  let answer ← tx execute s!"INSERT INTO {tablePrefix}_pool (singleton, name, capacity) VALUES (1, X'{name}', '{slots}')
+  discard <| Sql.encodeDispatchDescriptor pool
+  let name := Hydra.Sql.SQLite.sqlUtf8Blob pool
+  let answer ← tx execute s!"INSERT INTO {tablePrefix}_pool (singleton, name, capacity) VALUES (1, {name}, '{slots}')
     ON CONFLICT (singleton) DO NOTHING;
-    SELECT CASE WHEN name = X'{name}' AND capacity = '{slots}' THEN 'ready' ELSE 'mismatch' END
+    SELECT CASE WHEN name = {name} AND capacity = '{slots}' THEN 'ready' ELSE 'mismatch' END
     FROM {tablePrefix}_pool WHERE singleton = 1;"
   unless answer == "ready" do throw (IO.userError "SQLite reservation pool name or capacity changed")
 
