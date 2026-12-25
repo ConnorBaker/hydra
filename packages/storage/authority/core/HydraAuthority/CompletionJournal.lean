@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionApi.GrantRecovery
+public import HydraFoundationAlgebras.MealyLog
 import HydraCompletionApi.AuthorizedCompletion
 import HydraCompletionApi.Completion
 
@@ -56,36 +57,29 @@ variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descripto
   | .resolve key claimant assignment outcome =>
     (state.resolve key claimant assignment outcome).map .resolve id
 
-/-- Apply a committed sequence to a checkpoint state. -/
+/-- Apply a committed sequence to a checkpoint state via `MealyLog.replayFrom`. -/
 @[expose] public def replayFrom (state : State OperationId Claimant Descriptor)
     (commands : List (Command OperationId Claimant Descriptor)) : State OperationId Claimant Descriptor :=
-  commands.foldl (fun current command => (command.run current).2) state
+  Hydra.Semantics.MealyLog.replayFrom Command.run state commands
 
-/-- Reconstruct each command's response by replaying from the supplied checkpoint. -/
-@[expose] public def repliesFrom (state : State OperationId Claimant Descriptor) :
-    List (Command OperationId Claimant Descriptor) → List Reply
-  | [] => []
-  | command :: rest =>
-    let (reply, state') := command.run state
-    reply :: repliesFrom state' rest
+/-- Reconstruct each command's response by replaying from the supplied checkpoint via `MealyLog.repliesFrom`. -/
+@[expose] public def repliesFrom (state : State OperationId Claimant Descriptor)
+    (commands : List (Command OperationId Claimant Descriptor)) : List Reply :=
+  Hydra.Semantics.MealyLog.repliesFrom Command.run state commands
 
 /-- Replay may start from a state recovered for the committed prefix. -/
 public theorem replayFrom_append (state : State OperationId Claimant Descriptor)
     (earlier later : List (Command OperationId Claimant Descriptor)) :
-    replayFrom state (earlier ++ later) = replayFrom (replayFrom state earlier) later := by
-  exact List.foldl_append
+    replayFrom state (earlier ++ later) = replayFrom (replayFrom state earlier) later :=
+  Hydra.Semantics.MealyLog.replayFrom_append Command.run state earlier later
 
 /-- Restarting after the prefix preserves all responses to the suffix, including
 the original classifications of retried commands. -/
 public theorem repliesFrom_append (state : State OperationId Claimant Descriptor)
     (earlier later : List (Command OperationId Claimant Descriptor)) :
     repliesFrom state (earlier ++ later) =
-      repliesFrom state earlier ++ repliesFrom (replayFrom state earlier) later := by
-  induction earlier generalizing state with
-  | nil => rfl
-  | cons head tail ih =>
-    simp only [List.cons_append, repliesFrom, replayFrom, List.foldl_cons]
-    exact congrArg (List.cons (head.run state).1) (ih (head.run state).2)
+      repliesFrom state earlier ++ repliesFrom (replayFrom state earlier) later :=
+  Hydra.Semantics.MealyLog.repliesFrom_append Command.run state earlier later
 
 end Journal
 

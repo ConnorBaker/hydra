@@ -6,8 +6,10 @@ public import HydraCompletionApi.Store
 public import HydraCompletionPostgres.Gate
 public import HydraCompletionPostgres.ResourceReserved
 public import HydraSqlPostgres.Transaction
+public import HydraSqlPostgres.Codec
 public import HydraCompletionSql.Codec
 import all HydraCompletionPostgres.Store
+import all HydraCompletionPostgres.Reserved
 import all HydraCompletionPostgres.ResourceReserved
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
@@ -104,14 +106,14 @@ public theorem acquired {j : ManagedJournal UInt64 UInt64 String} {id : Executio
     (ok : j.claim key d id s = .ok .acquired t) :
     ClaimReply pool key d id s t := by
   simp only [Pool.journal, launchJournal, Option.some.injEq] at exposed; subst j; dsimp only at ok
-  apply Triple.of_ReaderT_ok ok; unfold claimM Sql.encodeDispatchDescriptor encodePart
+  apply Triple.of_ReaderT_ok ok; unfold claimM Sql.encodeDispatchDescriptor encodePart Sql.encodeLaunchPartHex
   (vcgen <;> simp_all [ClaimReply, Returned]); assumption
 
 /-- The exact replay call received the retained success reply
 for the supplied claimant, assignment and unmodified reference bytes. -/
 public def ReplayReply (pool : Pool) (key : Key) (claimant : UInt64)
     (assignment : Authorized.Assignment) (value : ByteArray) (s t : World) : Prop :=
-  let reference := s!"decode('{Sql.encodeBlob value}', 'hex')"
+  let reference := Hydra.Sql.Postgres.sqlBytes value
   Returned pool s!"
     SELECT {ResourceReservedPostgres.table}.resolve_recoverable_request({key.request}, {key.generation}, {claimant},
       '{assignment}', '{Sql.outcomeName (Evidenced.Decision.succeeded value).status}', {reference})" "already-committed" s t
@@ -120,7 +122,7 @@ public def ReplayReply (pool : Pool) (key : Key) (claimant : UInt64)
 public theorem replay {claimant : UInt64} {assignment : Authorized.Assignment} {value : ByteArray}
     (ok : pool.store.resolve key claimant assignment (.succeeded value) s = .ok .alreadyCommitted t) :
     ReplayReply pool key claimant assignment value s t := by
-  simp only [Pool.store, Postgres.Evidence.resolve] at ok
+  simp only [Pool.store, ReservedPostgres.mkStore, Postgres.Evidence.resolve] at ok
   apply Triple.of_ok ok; unfold Sql.parseAuthorizedResolveResult; vcgen <;> simp_all [ReplayReply, Returned]
 
 /-- A settlement targets only one held grant of this generation with the
@@ -140,7 +142,7 @@ that updates zero rows cannot count as another release. -/
 public theorem released {assignment : Authorized.Assignment}
     (ok : pool.store.release key assignment s = .ok true t) :
     SettlementReply pool key assignment s t := by
-  simp only [Pool.store, release] at ok; apply Triple.of_ok ok; (vcgen; simp_all [SettlementReply, Returned])
+  simp only [Pool.store, ReservedPostgres.mkStore, release] at ok; apply Triple.of_ok ok; (vcgen; simp_all [SettlementReply, Returned])
 
 end
 
@@ -207,7 +209,7 @@ private theorem continuation {w : Window} {held : Row → Bool} {grants : List R
     items.take n ++ ((items.filter fun b => r.position.before b.position).take m) =
       items.take (n + m) :=
   Hydra.Semantics.KeysetScan.take_add_filter_lt (fun a b => a.position.before b.position)
-    (inventory w held grants) n m (fun x => by simp [Position.before, Std.lt_irrefl])
+    (inventory w held grants) n m (fun x => by simp [Position.before])
     ((List.Pairwise.filter _ ordered).imp fun h => ⟨h.1, Bool.eq_false_iff.mpr h.2⟩) last
 
 /-- The SQL correspondence obligation for this call. The snapshot supplies

@@ -33,17 +33,7 @@ public structure Request (Claimant Descriptor : Type*) where
   expected : Option Assignment
   /-- The information the caller supplied for a later dispatch. -/
   descriptor : Descriptor
-  deriving Repr
-
-public instance {Claimant Descriptor : Type*} [DecidableEq Claimant] [DecidableEq Descriptor] :
-    DecidableEq (Request Claimant Descriptor)
-  | ⟨c₁, e₁, d₁⟩, ⟨c₂, e₂, d₂⟩ =>
-    if hc : c₁ = c₂ then
-      if he : e₁ = e₂ then
-        if hd : d₁ = d₂ then isTrue (by subst hc he hd; rfl)
-        else isFalse (by intro h; cases h; exact hd rfl)
-      else isFalse (by intro h; cases h; exact he rfl)
-    else isFalse (by intro h; cases h; exact hc rfl)
+  deriving DecidableEq, Repr
 
 /-- The durable answer to the first use of an operation identity. -/
 public inductive Receipt where
@@ -51,13 +41,7 @@ public inductive Receipt where
   | granted (assignment : Assignment)
   /-- The original comparison did not grant an assignment. -/
   | rejected
-  deriving BEq, ReflBEq, LawfulBEq, Repr
-
-public instance : DecidableEq Receipt
-  | .granted a, .granted b =>
-    if h : a = b then isTrue (h ▸ rfl) else isFalse (by intro h'; cases h'; exact h rfl)
-  | .rejected, .rejected => isTrue rfl
-  | .granted _, .rejected | .rejected, .granted _ => isFalse (by intro h; cases h)
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
 /-- The receipt can only be recovered by its claimant with the original request. -/
 public inductive Result where

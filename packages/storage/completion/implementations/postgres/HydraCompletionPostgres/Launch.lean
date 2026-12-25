@@ -7,6 +7,7 @@ public import HydraSqlPostgres.Service
 import all HydraCompletionPostgres.Store
 import all HydraCompletionPostgres.Reserved
 import HydraCompletionSql.Codec
+import HydraSqlPostgres.Codec
 import Lean.Data.Json.Printer
 
 /-!
@@ -236,15 +237,11 @@ private def readPermissionM (key : Key) (dispatch : Contract) : LaunchM Permissi
   | "retired-claimed" => return .retiredClaimed
   | _ => throw invalid
 
-public def encodePart (value : String) : IO String := do
-  let bytes := value.toUTF8
-  if bytes.isEmpty || bytes.size > 4096 then
-    throw (IO.userError "worker identity and evidence must contain 1 through 4096 UTF-8 bytes")
-  return bytea (Sql.encodeBlob bytes)
+public def encodePart (value : String) : IO String :=
+  bytea <$> Sql.encodeLaunchPartHex value
 
-private def decodePart (encoded : String) : IO String := do
-  let some value := (Sql.decodeBlob encoded).bind String.fromUTF8? | throw invalid
-  return value
+private def decodePart (encoded : String) : IO String :=
+  Sql.decodeLaunchPartIO invalid encoded
 
 public def exactIdentity (identity : ExecutionIdentity) : IO String := do
   let boundary ← encodePart identity.boundary
@@ -368,7 +365,7 @@ private def launchJournal (history : LaunchHistory) (execute : Transaction)
       retireUnsettled := fun key dispatch execution => (retireUnsettledM key dispatch execution).run env } }
 
 private def textLiteral (value : String) : String :=
-  s!"convert_from(decode('{Sql.encodeBlob value.toUTF8}', 'hex'), 'UTF8')"
+  Hydra.Sql.Postgres.sqlUtf8Text value
 
 private def scopeLiteral (scope : String) : IO String := do
   if scope.isEmpty then throw (IO.userError "managed PostgreSQL routing requires a nonempty scope")

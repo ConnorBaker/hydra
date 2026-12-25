@@ -48,10 +48,12 @@ public theorem Update.accept_iff (q : Update Value) (atName : Destination)
       ∀ old, current.observation = some old → rank old < rank q.next := by
   simp [accept, Option.all_eq_true, and_assoc]
 
-/-- Guard the original epoch transition by the destination comparison. -/
+/-- Guard the original epoch transition by the destination comparison via `Cell.cas`. -/
 @[expose] public def Update.apply (q : Update Value) (atName : Destination)
     (rank : Value → Nat) (current : Cell (Option Value)) : Cell (Option Value) :=
-  if q.accept atName rank current then current.publish q.epoch (some q.next) else current
+  if q.accept atName rank current then
+    (current.cas ⟨q.epoch, q.incumbent⟩ (some q.next)).getD current
+  else current
 
 /-- An accepted update keeps the installed epoch, installs exactly the
 selected release, and invalidates its own incumbent comparison. -/
@@ -60,8 +62,14 @@ public theorem Update.committed {q : Update Value} {atName : Destination}
     (ok : q.accept atName rank current) :
     q.apply atName rank current = ⟨current.epoch, some q.next⟩ ∧
     ¬ q.accept atName rank (q.apply atName rank current) := by
-  obtain ⟨_, epoch, _, _⟩ := (accept_iff ..).mp ok
-  simp only [apply, ok, ite_true, Cell.publish, epoch]
-  simp [accept_iff]
+  obtain ⟨_, epoch, incumbent, _⟩ := (accept_iff ..).mp ok
+  have eqCell : current = ⟨q.epoch, q.incumbent⟩ := by
+    cases current; simp_all
+  have applied : q.apply atName rank current = ⟨current.epoch, some q.next⟩ := by
+    unfold apply
+    rw [ite_eq_left ok, eqCell, Cell.cas, ite_eq_left rfl, Option.getD_some, epoch]
+  refine ⟨applied, ?_⟩
+  rw [applied]
+  simp [accept_iff, incumbent]
 
 end Hydra.Fencing

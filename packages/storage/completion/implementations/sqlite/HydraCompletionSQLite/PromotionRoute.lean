@@ -50,7 +50,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS hydra_promotion_one_pending
 COMMIT;"
 
 private def blob (text : String) : String :=
-  s!"X'{Hydra.Sql.encodeBlob text.toUTF8}'"
+  Hydra.Sql.SQLite.sqlUtf8Blob text
 
 private def jsonBlob [ToJson α] (value : α) : String :=
   blob (toJson value).compress

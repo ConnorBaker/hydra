@@ -42,18 +42,35 @@ public structure Binding where
   demand : Array Charge
   deriving DecidableEq
 
-/-- One authority for a shared set of named capacities. -/
-public structure Store where
+/-- One authority for a shared set of named capacities, parameterized over the
+effect monad `m` and the five type parameters of `ReservedStoreM`. -/
+public structure StoreM (m : Type → Type) (OperationId : Type := UInt64)
+    (Claimant : Type := UInt64) (Descriptor : Type := String)
+    (Decision : Type := Outcome) (Read : Type := Observation) where
   /-- Exact grant, dispatch, and settlement operations. Grant descriptors
   bind the work and demand. Each fresh grant checks all limits at commit. -/
-  authority : ReservedStore
+  authority : ReservedStoreM m OperationId Claimant Descriptor Decision Read
   /-- Every configured resource and its charged load from one committed read. -/
-  capacity : IO (Array Load)
+  capacity : m (Array Load)
   /-- Observe the generation's winning assignment and original work only
   while the supplied exact grant is still charged. This single snapshot
   includes a winner that has already resolved or settled. A missing result
   conveys no evidence of replacement or permission to act. -/
-  winnerWhileHeld : Key → GrantRecovery.Dispatch UInt64 UInt64 String →
-    IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String))
+  winnerWhileHeld : Key → GrantRecovery.Dispatch OperationId Claimant Descriptor →
+    m (Option (GrantRecovery.Dispatch OperationId Claimant Descriptor))
+
+/-- IO-specialized named-capacity store over any `ReservedStore` decision/read pair. -/
+public abbrev StoreWith (OperationId : Type := UInt64) (Claimant : Type := UInt64)
+    (Descriptor : Type := String) (Decision : Type := Outcome) (Read : Type := Observation) :=
+  StoreM IO OperationId Claimant Descriptor Decision Read
+
+/-- Default status-only named-capacity store. -/
+public abbrev Store := StoreWith
+
+/-- Named-capacity store retaining exact success evidence references. -/
+public abbrev EvidenceStore (OperationId : Type := UInt64) (Claimant : Type := UInt64)
+    (Descriptor : Type := String) (Reference : Type := ByteArray) :=
+  StoreWith OperationId Claimant Descriptor (Evidenced.Decision Reference)
+    (Evidenced.Observation Reference)
 
 end Hydra.Completion.ResourceReservation

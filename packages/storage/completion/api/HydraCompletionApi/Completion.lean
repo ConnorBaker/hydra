@@ -21,14 +21,7 @@ public structure Key where
   request : UInt64
   /-- The generation allocated for the request. -/
   generation : UInt64
-  deriving BEq, ReflBEq, LawfulBEq, Repr
-
-public instance : DecidableEq Key
-  | ⟨r₁, g₁⟩, ⟨r₂, g₂⟩ =>
-    if hr : r₁ = r₂ then
-      if hg : g₁ = g₂ then isTrue (by subst hr hg; rfl)
-      else isFalse (by intro h; cases h; exact hg rfl)
-    else isFalse (by intro h; cases h; exact hr rfl)
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Hashable, Repr
 
 /-- A terminal decision about a request generation. -/
 public inductive Outcome where
@@ -38,13 +31,7 @@ public inductive Outcome where
   | failed
   /-- The generation was cancelled. -/
   | cancelled
-  deriving BEq, ReflBEq, LawfulBEq, Repr
-
-public instance : DecidableEq Outcome
-  | .succeeded, .succeeded | .failed, .failed | .cancelled, .cancelled => isTrue rfl
-  | .succeeded, .failed | .succeeded, .cancelled
-  | .failed, .succeeded | .failed, .cancelled
-  | .cancelled, .succeeded | .cancelled, .failed => isFalse (by intro h; cases h)
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
 /-- The current observation of a request generation. -/
 public inductive Observation where
@@ -54,15 +41,7 @@ public inductive Observation where
   | pending
   /-- The reservation has the given terminal decision. -/
   | terminal (outcome : Outcome)
-  deriving BEq, ReflBEq, LawfulBEq, Repr
-
-public instance : DecidableEq Observation
-  | .unknown, .unknown | .pending, .pending => isTrue rfl
-  | .terminal a, .terminal b =>
-    if h : a = b then isTrue (h ▸ rfl) else isFalse (by intro h'; cases h'; exact h rfl)
-  | .unknown, .pending | .unknown, .terminal _
-  | .pending, .unknown | .pending, .terminal _
-  | .terminal _, .unknown | .terminal _, .pending => isFalse (by intro h; cases h)
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
 /-- How the history responds to a proposed terminal decision. -/
 public inductive ResolveResult where

@@ -12,6 +12,7 @@ import all HydraCompletionPostgres.Launch
 import all HydraCompletionPostgres.Evidence
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
+import HydraSqlPostgres.Codec
 import Std.Data.HashMap.Basic
 
 /-! A named reservation pool on one protected PostgreSQL writer. Each
@@ -28,7 +29,7 @@ open ResourceReservation (Binding Limit Load)
 @[expose] public def table := scope.sqlName
 @[expose] public def maximum : Nat := 9223372036854775807
 
-@[expose] public def bytes (value : String) := s!"decode('{Sql.encodeBlob value.toUTF8}', 'hex')"
+@[expose] public def bytes (value : String) := Hydra.Sql.Postgres.sqlUtf8Bytes value
 
 @[expose] public def vector (values : Array String) :=
   s!"ARRAY[{String.intercalate "," values.toList}]::bigint[]"
@@ -220,19 +221,13 @@ public def validateLimits (pool : String) (limits : Array Limit) : IO Unit :=
 
 @[expose] public def ordinary (limits : Array Limit) (lineage : LedgerLineage) (execute : Transaction) :
     ResourceReservation.Store :=
-  ⟨{
-    lineage := some lineage
-    reserve := Postgres.reserveRecoverable scope execute
-    grant := grant execute limits
-    lookupGrantReceipt := ReservedPostgres.lookupGrantReceipt table execute
-    dispatch := ReservedPostgres.dispatch scope execute
-    discover := ReservedPostgres.discover scope execute
-    authority := ReservedPostgres.authority table execute
-    resolve := Postgres.resolveRecoverable scope execute
-    read := Postgres.readUsing (execute · true) s!"{table}.recoverable_requests"
-    release := release execute
-    held := ReservedPostgres.held table execute
-  }, capacity execute limits, winnerWhileHeld execute limits⟩
+  ⟨ReservedPostgres.mkStore scope execute
+      (grant execute limits)
+      (Postgres.resolveRecoverable scope execute)
+      (Postgres.readUsing (execute · true) s!"{table}.recoverable_requests")
+      (release execute)
+      (lineage := some lineage),
+    capacity execute limits, winnerWhileHeld execute limits⟩
 
 /-- Attach to an existing ordinary named ledger without schema creation privileges.
 The supplied history, mode and complete binding guard every operation. -/
@@ -304,12 +299,11 @@ public structure Row where
 /-- Project the cursor position of one comparison. -/
 public def Row.position (row : Row) : Position := ⟨row.call.key, row.call.operation⟩
 
-/-- The strict order shared by both reservation inventories. -/
+/-- The strict lexicographic order shared by both reservation inventories. -/
 public def Position.before (x y : Position) : Bool :=
-  decide (x.key.request < y.key.request) ||
-    (x.key.request == y.key.request &&
-      (decide (toString x.key.generation < toString y.key.generation) ||
-       (x.key.generation == y.key.generation && decide (toString x.operation < toString y.operation))))
+  (compare x.key.request y.key.request
+    |>.then (compare (toString x.key.generation) (toString y.key.generation))
+    |>.then (compare (toString x.operation) (toString y.operation))) == .lt
 
 /-- Apply the request bounds and optional exclusive cursor. -/
 public def Window.contains (w : Window) (after : Option Position) (r : Row) : Bool :=
@@ -561,19 +555,12 @@ public def attachWith (limits : Array Limit) (lineage : LedgerLineage)
 /-- Completion status and exact result reference survive retirement and settlement. -/
 public def Pool.store (pool : Pool) : ReservedEvidenceStore UInt64 UInt64 String ByteArray :=
   let execute := pool.adapter.execute
-  {
-    lineage := some pool.adapter.lineage
-    reserve := Postgres.reserveRecoverable scope execute
-    grant := grant execute pool.adapter.limits
-    lookupGrantReceipt := ReservedPostgres.lookupGrantReceipt table execute
-    dispatch := ReservedPostgres.dispatch scope execute
-    discover := ReservedPostgres.discover scope execute
-    authority := ReservedPostgres.authority table execute
-    resolve := Postgres.Evidence.resolve table execute
-    read := Postgres.Evidence.read table execute
-    release := release execute
-    held := ReservedPostgres.held table execute
-  }
+  ReservedPostgres.mkStore scope execute
+    (grant execute pool.adapter.limits)
+    (Postgres.Evidence.resolve table execute)
+    (Postgres.Evidence.read table execute)
+    (release execute)
+    (lineage := some pool.adapter.lineage)
 
 /-- One launch permission per exact dispatch. Acquisition requires a
 managed execution occurrence. Unmanaged claims are always refused. -/

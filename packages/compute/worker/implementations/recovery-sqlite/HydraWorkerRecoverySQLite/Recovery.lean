@@ -112,14 +112,11 @@ private def readSQLite (tables : Tables) (lineage : LedgerLineage) (executable d
   | "retired-claimed" => return .retiredClaimed
   | _ => throw (IO.userError "unexpected worker launch permission from SQLite")
 
-private def encodeIdentityPart (part : String) : IO String := do
-  let bytes := part.toUTF8
-  unless !bytes.isEmpty && bytes.size ≤ 4096 do
-    throw (IO.userError "worker execution identity and evidence must contain 1 through 4096 UTF-8 bytes")
-  return Sql.encodeBlob bytes
+private def encodeIdentityPart (part : String) : IO String :=
+  Sql.encodeLaunchPartHex part
 
 private def decodeIdentityPart (part : String) : Option String :=
-  (Sql.decodeBlob part).bind String.fromUTF8?
+  Sql.decodeLaunchPart? part
 
 private def executionCondition (identity : ExecutionIdentity) : IO String := do
   let boundary ← encodeIdentityPart identity.boundary

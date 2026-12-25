@@ -20,14 +20,6 @@ open Hydra.Sql.SQLite (queryLinesPooled)
 public def keyCondition (key : Key) (qualifier := "") : String :=
   s!"{qualifier}request_id = '{key.request}' AND {qualifier}generation = '{key.generation}'"
 
-/-- Encode UTF-8 text as a SQLite hexadecimal BLOB literal. -/
-public def hexBlob (text : String) : String :=
-  s!"X'{Sql.encodeBlob text.toUTF8}'"
-
-/-- Encode raw bytes as a SQLite hexadecimal BLOB literal. -/
-public def bytesBlob (bytes : ByteArray) : String :=
-  s!"X'{Sql.encodeBlob bytes}'"
-
 /-- Project `operation:claimant:assignment:hex(descriptor)` from a grant row. -/
 public def dispatchProjection (qualifier := "") : String :=
   s!"{qualifier}operation || ':' || {qualifier}claimant || ':' || {qualifier}assignment || ':' || lower(hex({qualifier}descriptor))"

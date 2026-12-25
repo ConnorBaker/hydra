@@ -5,6 +5,7 @@ import HydraCompletionSQLite.Evidence
 public import HydraCompletionSQLite.History
 public import HydraFoundationProof.WP
 import HydraCompletionSql.Codec
+import HydraFoundation.Hex
 public import HydraCompletionSqlLaws.Codec
 
 /-!
@@ -208,7 +209,7 @@ namespace ReleasePlan
 /-- The lowercase, 32-byte encoding returned by enrollment. This rejects
 case variants that SQLite would otherwise read as the same identity. -/
 public def canonical (id : Identity) : Bool :=
-  id.value.utf8ByteSize == 64 && id.value.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+  Hydra.Hex.isLowerHex 64 id.value
 
 /-- Capture identities independently of their current filesystem routes. -/
 public def capture (members : List Identity) (owner : Owner UInt64) (reference : ByteArray) :

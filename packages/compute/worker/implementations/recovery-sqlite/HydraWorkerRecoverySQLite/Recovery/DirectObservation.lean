@@ -66,13 +66,13 @@ public def write (sqlite database : System.FilePath) (lineage : LedgerLineage) (
   unless request.size > 0 && request.size ≤ 32768 &&
       reply.all (fun bytes => bytes.size > 0 && bytes.size ≤ 2097152) do throw invalid
   let source ← grant lineage scope h
-  let payload := reply.elim "NULL" fun bytes => s!"X'{Sql.encodeBlob bytes}'"
+  let payload := reply.elim "NULL" Hydra.Sql.SQLite.sqlBlob
   let claimed := s!"EXISTS (SELECT 1 {source})"
   let result ← SQLiteHistory.queryPinnedWhen lineage sqlite database writeBusyMs claimed s!"
     BEGIN IMMEDIATE;
     {schema}
     CREATE TEMP TABLE candidate AS SELECT g.request_id, g.generation, g.assignment,
-      X'{Sql.encodeBlob request}' AS evidence, {payload} AS reply,
+      {Hydra.Sql.SQLite.sqlBlob request} AS evidence, {payload} AS reply,
       (r.state = 'pending' AND g.slot_held = 1 AND l.state = 'claimed') AS fresh
       {source};
     INSERT INTO hydra_resource_worker_observations

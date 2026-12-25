@@ -4,6 +4,7 @@ public import HydraSqlPostgres.Transaction
 public import HydraCompletionPromotion.Route
 public import HydraCompletionSql.RouteObservation
 import HydraSqlApi.Batch
+import HydraSqlPostgres.Codec
 import Lean.Data.Json
 
 /-! A promotion route authority reachable independently of the data writer.
@@ -144,7 +145,7 @@ END; $publish$;
 "#
 
 private def blob (value : String) : String :=
-  s!"decode('{Hydra.Sql.encodeBlob value.toUTF8}', 'hex')"
+  Hydra.Sql.Postgres.sqlUtf8Bytes value
 
 private def jsonBlob [ToJson α] (value : α) : String :=
   blob (toJson value).compress

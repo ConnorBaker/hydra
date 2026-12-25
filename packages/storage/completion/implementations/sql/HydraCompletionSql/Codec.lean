@@ -168,11 +168,30 @@ public def parseBoolIO (trueTok falseTok message reply : String) : IO Bool :=
   else if reply == falseTok then pure false
   else throw (IO.userError message)
 
-/-- Decode a JSON string into `α` or raise `message`. -/
-public def decodeJson [Lean.FromJson α] (message row : String) : IO α :=
-  match Lean.Json.parse row >>= Lean.fromJson? with
-  | .ok value => pure value
-  | .error _ => throw (IO.userError message)
+/-- Encode a nonempty UTF-8 worker identity or evidence string (1–4096 bytes) as lowercase hex. -/
+public def encodeLaunchPartHex (value : String) : IO String := do
+  let bytes := value.toUTF8
+  unless !bytes.isEmpty && bytes.size ≤ 4096 do
+    throw (IO.userError "worker execution identity and evidence must contain 1 through 4096 UTF-8 bytes")
+  return encodeBlob bytes
+
+/-- Decode a lowercase hex-encoded UTF-8 worker identity or evidence string. -/
+public def decodeLaunchPart? (encoded : String) : Option String :=
+  (decodeBlob encoded).bind String.fromUTF8?
+
+/-- Decode a lowercase hex-encoded UTF-8 worker identity or evidence string, raising `err` on failure. -/
+public def decodeLaunchPartIO (err : IO.Error) (encoded : String) : IO String := do
+  let some value := decodeLaunchPart? encoded | throw err
+  return value
+
+/-- Decode a SQL launch permission token. -/
+public def parseLaunchPermission (msg : String) : String → IO String
+  | "unknown" => pure "unknown"
+  | "unrecorded" => pure "unrecorded"
+  | "claimed" => pure "claimed"
+  | "retired-unused" => pure "retired-unused"
+  | "retired-claimed" => pure "retired-claimed"
+  | _ => throw (IO.userError msg)
 
 end Sql
 

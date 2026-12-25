@@ -737,4 +737,95 @@ public theorem unanswered :
     ⟨[register, request], ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩, rfl, rfl, rfl, ?_, ?_, rfl⟩
   all_goals first | decide +revert | simp [register, request, Agrees, step]
 
+section ReservedGrantBridge
+
+/-- Unit-slot reservation state backing a `Pool` via `ReservedGrant.State`. -/
+public abbrev UnitReservedState :=
+  ReservedGrant.State (Key × Authorized.Assignment) Nat UInt64 UInt64 Unit String
+
+/-- Constant slot limit for a unit-slot pool. -/
+@[expose] public def unitLimit (slots : Nat) (_ : Unit) : Nat := slots
+
+/-- Unit charge per held `(key, assignment)` allocation. -/
+@[expose] public def unitCharge (_ : Nat) (_ : Key × Authorized.Assignment) (_ : Unit) : Nat := 1
+
+/-- Unconditional unit-slot authorization/eligibility predicate. -/
+@[expose] public def unitAllowed
+    (_ : Reservation.State (Key × Authorized.Assignment) Nat)
+    (_ : Reservation.Proposal (Key × Authorized.Assignment) (Key × UInt64 × Unit)) : Prop := True
+
+public instance : DecidableRel unitAllowed := fun _ _ => isTrue trivial
+
+/-- Lift a pool grant request into a unit-slot `ReservedGrant.Placement` whose
+allocation identity is the next assignment stamp implied by `req.expected`. -/
+@[expose] public def liftRequest (key : Key) (req : GrantRecovery.Request UInt64 String) :
+    GrantRecovery.Request UInt64 (ReservedGrant.Placement (Key × Authorized.Assignment) Unit String) :=
+  ⟨req.claimant, req.expected, ⟨(), [(key, req.expected.elim 0 Nat.succ)], req.descriptor⟩⟩
+
+/-- Embed a `Pool` into `ReservedGrant.State` at quota `slots`. -/
+@[expose] public def Pool.toReservedGrant (slots : Nat) (s : Pool) : UnitReservedState where
+  reservation := ⟨s.held, slots⟩
+  completion :=
+    { authority := s.ledger.authority
+      records := fun key =>
+        (s.ledger.records key).map fun rec => ⟨liftRequest key.1 rec.request, rec.receipt⟩
+      latest := s.ledger.latest }
+
+/-- `Pool.held` respects the configured slot quota across every reachable command log. -/
+public theorem held_card_le_slots (slots : Nat) (log : List Command) :
+    (run slots log).held.card ≤ slots := by
+  induction log using List.reverseRecOn with
+  | nil => simp [run, empty]
+  | append_singleton xs cmd ih =>
+    simpa only [run, List.foldl_append, List.foldl_cons, List.foldl_nil] using
+      (show ((step slots (run slots xs) cmd).2).held.card ≤ slots by
+        cases cmd with
+        | reserve _ | lookup _ | dispatch _ | resolve _ _ _ _ => exact ih
+        | release k a =>
+          exact (Finset.card_erase_le (s := (run slots xs).held) (a := (k, a))).trans ih
+        | grant c =>
+          simp only [step, submit]
+          split
+          · exact ih
+          · split
+            · next room =>
+              split
+              · next a => exact (Finset.card_insert_le _ _).trans (Nat.succ_le_of_lt room)
+              · exact ih
+            · exact ih)
+
+/-- Capacity check on `Pool.toReservedGrant` agrees with `held.card ≤ slots`. -/
+public theorem toReservedGrant_withinCapacity_iff (slots : Nat) (s : Pool) :
+    Capacity.withinCapacity (unitLimit slots) (unitCharge slots) s.held ↔ s.held.card ≤ slots := by
+  simp [Capacity.withinCapacity, Capacity.load, unitLimit, unitCharge]
+
+/-- Any `ReservedGrant.State.reserveGrant` step preserves `Pool.toReservedGrant` capacity. -/
+public theorem reserveGrant_step_preserves_capacity (slots : Nat) (s : Pool) (c : Call)
+    (within : s.held.card ≤ slots) :
+    ((s.toReservedGrant slots).reserveGrant unitLimit unitCharge unitAllowed unitAllowed
+      c.key c.operation (liftRequest c.key c.request)).2.reservation.held.card ≤ slots := by
+  have h := ReservedGrant.State.reserveGrant_preserves_capacity
+    unitLimit unitCharge unitAllowed unitAllowed
+    (s.toReservedGrant slots) c.key c.operation (liftRequest c.key c.request)
+    ((toReservedGrant_withinCapacity_iff slots s).mpr within)
+  have hctx :
+      ((s.toReservedGrant slots).reserveGrant unitLimit unitCharge unitAllowed unitAllowed
+        c.key c.operation (liftRequest c.key c.request)).2.reservation.context = slots := by
+    unfold ReservedGrant.State.reserveGrant
+    split
+    · rfl
+    · dsimp only
+      split
+      · next hacc =>
+        have hres := Reservation.State.reserve_state_of_success unitLimit unitCharge unitAllowed
+          unitAllowed (s.toReservedGrant slots).reservation _ hacc
+        dsimp only [Pool.toReservedGrant] at hres
+        split <;> first | exact congrArg Reservation.State.context hres | rfl
+      · rfl
+  dsimp only at h
+  rw [hctx] at h
+  simpa [Capacity.withinCapacity, Capacity.load, unitLimit, unitCharge] using h
+
+end ReservedGrantBridge
+
 end Hydra.GrantAuthorization.Recovery

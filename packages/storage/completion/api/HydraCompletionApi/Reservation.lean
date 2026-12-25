@@ -25,6 +25,7 @@ public structure Proposal (Allocation Claim : Type*) where
   claim : Claim
   /-- The requested identities, with repeats retained for validation. -/
   allocations : List Allocation
+  deriving DecidableEq
 
 namespace State
 

@@ -1,6 +1,7 @@
 module
 
 import HydraCompletionSql.Codec
+import HydraSqlSQLite.Client
 public import HydraWorkerRecovery.WorkerInstance
 
 /-! SQLite predicates shared by the launch journal and replica controller.
@@ -84,8 +85,8 @@ public def permits (scope : Option ByteArray) (required : Option UInt64)
   | some claimant, some worker, some bytes => s!"g.claimant = '{claimant}'
     AND {enrolled "g.claimant"} AND EXISTS (
       SELECT 1 FROM hydra_resource_worker_gate
-      WHERE claimant = g.claimant AND scope = X'{Sql.encodeBlob bytes}'
-        AND instance = X'{Sql.encodeBlob worker.text.toUTF8}')"
+      WHERE claimant = g.claimant AND scope = {Hydra.Sql.SQLite.sqlBlob bytes}
+        AND instance = {Hydra.Sql.SQLite.sqlUtf8Blob worker.text})"
   | _, _, _ => "0"
 
 public def active (scope : String) : String := s!"
