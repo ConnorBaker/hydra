@@ -39,7 +39,7 @@ public def install (l : Transfer grouped) : IO Unit := do
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation) REFERENCES {table}.successor_selection (request_id, generation));
     {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_selection" "successor_selection" "immutable successor receipt" (idempotent := false)}
-    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_delivery" "successor_delivery" "immutable successor receipt" (idempotent := false)}
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_delivery" "successor_delivery" "immutable successor receipt" (idempotent := false) (createFunction := false)}
     SELECT 'installed'" "installed" "unconfirmed successor selection installation"
 
 private structure SavedPage where

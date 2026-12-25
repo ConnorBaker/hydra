@@ -3,6 +3,7 @@ module
 public import HydraJobsetApi.Service
 public import HydraNixApi.Outputs
 public import HydraStoreApi.Evaluation
+import HydraFoundation.Hex
 import Std.Data.HashSet.Basic
 
 /-! Configured jobset targets, output selections, pagination, and output-path
@@ -69,7 +70,7 @@ public abbrev Invocation := Evaluation.InputObservation Nat String (Array String
 separates process lifetimes from durable registrations. Uniqueness across
 independent openings or registrations relies on fresh random bytes. -/
 public def freshEpoch (durable : Bool) : IO String := do
-  let number := (← IO.getRandomBytes 16).foldl (init := 0) fun n byte => n * 256 + byte.toNat
+  let number := Hydra.Hex.bytesToNat (← IO.getRandomBytes 16)
   return (if durable then "2" else "1") ++ toString number
 
 /-- Set the continuation from the last displayed invocation. The reader

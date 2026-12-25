@@ -275,9 +275,7 @@ def advertiseGroupM (once : Bool) : ReaderT GroupEnv IO Unit := fun env => do
     let role := ExecutorDirectory.Role.realization r.claimant
     let address : ExecutorDirectory.Address := ⟨r.host, r.port⟩
     let revision := snapshot.revision role
-    let needsAdv := match snapshot.lookup role with
-      | none => revision == 0
-      | some entry => !entry.draining && entry.route == address && entry.worker != actor
+    let needsAdv := snapshot.refreshableAt role address && (snapshot.lookup role).all (·.worker != actor)
     if needsAdv then
       candidates := candidates.push (r, actor, revision, address)
   let probeTasks ← candidates.mapM fun (r, actor, _, _) =>

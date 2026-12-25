@@ -296,9 +296,7 @@ public def refreshPlain (tx : Transaction) (c : Config) (claimant : UInt64) (exp
 
 private def needsAdvertisement (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address)
     (role : ExecutorDirectory.Role) (actor : WorkerInstance) (address : ExecutorDirectory.Address) : Bool :=
-  match snapshot.lookup role with
-  | none => snapshot.revision role == 0
-  | some entry => !entry.draining && entry.route == address && entry.worker != actor
+  snapshot.refreshableAt role address && (snapshot.lookup role).all (·.worker != actor)
 
 /-- One independent observation of a fixed plain-fleet endpoint. Sample
 the role before the challenge and recheck both revision and admitted
