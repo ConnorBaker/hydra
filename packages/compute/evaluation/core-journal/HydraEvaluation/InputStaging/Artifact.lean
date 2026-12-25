@@ -1,6 +1,7 @@
 module
 
 public import Lean.Data.Json
+import HydraNixApi.Nix.Path
 
 namespace Hydra.Evaluator.InputStaging
 
@@ -21,7 +22,7 @@ public def Artifact.validate (artifact : Artifact) (source : String) : Except St
   let suffix := (name.drop 33).toString
   let first := (suffix.splitOn "-").headD ""
   unless !suffix.isEmpty && suffix.length ≤ 211 && first != "." && first != ".." && name.toList[32]? == some '-' &&
-      (name.toList.take 32).all ("0123456789abcdfghijklmnpqrsvwxyz".contains ·) &&
+      (name.toList.take 32).all Hydra.Store.Nix.isBase32Char &&
       name.toList.all (fun c => c.isAlphanum || "+-._?=".contains c) do
     throw "invalid staged input store path"
   let digest := (artifact.narHash.drop 7).toString

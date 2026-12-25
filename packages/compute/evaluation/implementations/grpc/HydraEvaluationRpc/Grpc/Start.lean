@@ -86,13 +86,6 @@ def handleMutationOne (worker : Service) (authority : String)
     return (ByteArray.empty, { code := .failedPrecondition, message := "wrong evaluator profile binding" })
   apply request
 
-/-- Check the submitted identity and current profile before a journal mutation. -/
-def handleMutation (worker : Service) (authority : String)
-    (decode : ByteArray → Except String (String × Prelaunch.Request))
-    (apply : Prelaunch.Request → IO (ByteArray × _root_.Grpc.Status)) :
-    _root_.Grpc.Stream.ClientStreamHandler :=
-  Hydra.Transport.Grpc.oneRequest (handleMutationOne worker authority decode apply)
-
 /-- The unary callback registered for StartAtAuthority. -/
 def Authority.handleOne (worker : Service) (id : JournalAuthority.Id) : _root_.Grpc.UnaryHandler :=
   handleMutationOne worker id.val Authority.decodeRequest fun request =>
@@ -105,22 +98,25 @@ def Authority.handle (worker : Service) (id : JournalAuthority.Id) :
   Hydra.Transport.Grpc.oneRequest (Authority.handleOne worker id)
 
 private def handleListenerControl (worker : Service) (authority : Option String)
-    (ctx : ListenerContext) (drain : Bool) : _root_.Grpc.UnaryHandler := fun bytes => do
-  unless bytes.size ≤ Wire.maxAuthorityRequestBytes do
-    return (ByteArray.empty, .resourceExhausted "oversized listener control request")
-  let .ok (reqAuth, reqEpoch, expectedInstance) := Wire.decodeListenerControl bytes
-    | return (ByteArray.empty, .invalidArgument "invalid listener control request")
-  unless reqAuth == authority do
-    return (ByteArray.empty, { code := .failedPrecondition, message := "wrong evaluator authority" })
-  unless reqEpoch == ctx.epoch do
-    return (ByteArray.empty, { code := .failedPrecondition, message := "wrong evaluator journal epoch" })
-  if let some exp := expectedInstance then
-    unless exp == ctx.listenerInstance do
-      return (ByteArray.empty, { code := .failedPrecondition, message := "wrong evaluator listener instance" })
-  let obs ← if drain then worker.beginDrain else worker.inspectLifecycle
-  let report : ListenerReport :=
-    ⟨authority, ctx.epoch, ctx.listenerInstance, obs.draining, obs.pendingStarts, obs.activeAttempts⟩
-  return (Wire.encodeListenerStatus report, .ok)
+    (ctx : ListenerContext) (drain : Bool) : _root_.Grpc.UnaryHandler :=
+  let spec : Hydra.Transport.Grpc.UnaryHandlerSpec
+      (Option String × Option UInt64 × Option String) ListenerReport := {
+    maxRequestBytes := some Wire.maxAuthorityRequestBytes
+    decode := fun bytes =>
+      (Wire.decodeListenerControl bytes).mapError fun _ => "invalid listener control request"
+    action := fun (reqAuth, reqEpoch, expectedInstance) => do
+      unless reqAuth == authority do
+        return .error { code := .failedPrecondition, message := "wrong evaluator authority" }
+      unless reqEpoch == ctx.epoch do
+        return .error { code := .failedPrecondition, message := "wrong evaluator journal epoch" }
+      if let some exp := expectedInstance then
+        unless exp == ctx.listenerInstance do
+          return .error { code := .failedPrecondition, message := "wrong evaluator listener instance" }
+      let obs ← if drain then worker.beginDrain else worker.inspectLifecycle
+      return .ok ⟨authority, ctx.epoch, ctx.listenerInstance, obs.draining, obs.pendingStarts, obs.activeAttempts⟩
+    encode := Wire.encodeListenerStatus
+  }
+  spec.handler
 
 /-- Install exactly one Start policy. A provisioned authority requires the
 authority-qualified method for every start and serves Prelaunch at the same
@@ -167,13 +163,8 @@ def handlerFor (server : _root_.Grpc.Server) : H2.StreamHandler :=
   let inspectPath := _root_.Grpc.Metadata.path Wire.serviceName Wire.inspectListenerMethod
   let drainPath := _root_.Grpc.Metadata.path Wire.serviceName Wire.drainListenerMethod
   let handler : H2.StreamHandler := server.handlerFor
-  let checked := Hydra.Transport.Grpc.limitUnaryRequest Wire.maxAuthorityRequestBytes fun stream headers data ended sent => do
-    if ended then
-      let frame := Bytes.Slice.ofByteArray data
-      unless (Bytes.BE.readU32 frame 1).any (fun n => n.toNat + 5 == data.size) && frame.get! 0 == 0 do
-        let status := _root_.Grpc.Status.invalidArgument "expected one uncompressed evaluator request"
-        return { headers := _root_.Grpc.Metadata.trailersOnly status }
-    handler stream headers data ended sent
+  let checked := Hydra.Transport.Grpc.serveSingleUncompressedFrame
+    Wire.maxAuthorityRequestBytes "expected one uncompressed evaluator request" handler
   fun stream headers data ended sent => do
     let paths := headers.filterMap fun field => if field.name == path.name then some field.value else none
     if paths.contains path.value || paths.contains startPath.value || paths.contains legacy.value ||

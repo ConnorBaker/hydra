@@ -6,6 +6,8 @@ public import HydraEvaluation.IetsInventoryJournal.Reader
 import Init.Data.Array.QSort
 import Std.Data.HashSet.Basic
 import Std.Sync.Mutex
+import HydraFoundation.Concurrency
+import HydraNixApi.Nix.Path
 
 /-! Drive independently authorized Iets chunks over their retained Start and
 report-page endpoints. Successful collection accounts for journal ordinals.
@@ -197,7 +199,7 @@ private def sourcePath (source : String) (flake : Bool) : Bool := Id.run do
   let hash := root.toList.take 32
   let canonical name := !name.isEmpty && name != "." && name != ".."
   return root.length > 33 && root.toList[32]? == some '-' &&
-    hash.all ("0123456789abcdfghijklmnpqrsvwxyz".contains ·) && components.all canonical
+    hash.all Hydra.Store.Nix.isBase32Char && components.all canonical
 
 private def supportedArgs : List String → Std.HashSet String → Bool
   | [], _ => true
@@ -341,26 +343,9 @@ private def runInventory (input : Input) (geometry : Geometry) (shards : Array (
   let polling := { polling with cancelled := do
     if ← stopped.isResolved then return true
     polling.cancelled }
-  let next ← Std.Mutex.new 0
-  let workers ← (List.range (min maxConcurrent shards.size)).mapM fun _ =>
-    BaseIO.asTask (prio := .dedicated) do
-      let mut results := #[]
-      repeat
-        let index ← next.atomically (modifyGet fun index => (index, index + 1))
-        let some shard := shards[index]? | break
-        let result ← observe input shard limit polling emit
-        results := results.push (index, result)
-      return results
-  let mut results := #[]
-  for worker in workers do
-    -- IO.wait cannot observe cancellation of the task doing the waiting.
-    while !(← IO.hasFinished worker) do
-      if ← IO.checkCanceled then
-        stopped.resolve ()
-        break
-      IO.sleep 10
-    results := results ++ (← IO.wait worker)
-  return .ok ⟨(results.qsort (fun left right => left.1 < right.1)).map Prod.snd⟩
+  let results ← Hydra.Concurrency.mapBounded maxConcurrent shards
+    (fun shard => observe input shard limit polling emit) (some stopped)
+  return .ok ⟨results⟩
 
 /-- Observe every chunk in an authorized inventory with bounded parallelism.
 Callbacks preserve each journal's report order and can run concurrently. -/

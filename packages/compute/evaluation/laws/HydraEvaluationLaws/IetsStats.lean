@@ -7,6 +7,7 @@ import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
 import Std.Data.TreeMap.Raw.Lemmas
 import HydraFoundation.Config
+import HydraFoundationProof.Config
 
 /-!
 Process-worker statistics retained in Iets journal reports. Discovery and
@@ -101,26 +102,6 @@ private theorem contains_erase_stats (obj : Std.TreeMap.Raw String Json compare)
   rw [Std.TreeMap.Raw.contains_erase hwf]
   simp [hne]
 
-private theorem getObjVal?_erase_stats (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF)
-    {k : String} (hk : k ≠ "stats") :
-    (Json.obj (obj.erase "stats")).getObjVal? k = (Json.obj obj).getObjVal? k := by
-  unfold Json.getObjVal?
-  dsimp only
-  rw [get?_erase_stats obj hwf hk]
-
-private theorem getObjValD_erase_stats (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF)
-    {k : String} (hk : k ≠ "stats") :
-    (Json.obj (obj.erase "stats")).getObjValD k = (Json.obj obj).getObjValD k := by
-  unfold Json.getObjValD
-  rw [getObjVal?_erase_stats obj hwf hk]
-
-private theorem getObjValAs?_erase_stats {α : Type} [FromJson α]
-    (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF)
-    {k : String} (hk : k ≠ "stats") :
-    (Json.obj (obj.erase "stats")).getObjValAs? α k = (Json.obj obj).getObjValAs? α k := by
-  unfold Json.getObjValAs?
-  rw [getObjValD_erase_stats obj hwf hk]
-
 private theorem decodeReport_erase_stats (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF) :
     Iets.decodeReport (.obj (obj.erase "stats")) = Iets.decodeReport (.obj obj) := by
   unfold Iets.decodeReport
@@ -136,19 +117,19 @@ private theorem decodeReport_erase_stats (obj : Std.TreeMap.Raw String Json comp
       fromJson? (α := Iets.ReportHeader) (.obj obj) := by
     change Iets.instFromJsonReportHeader.fromJson _ = Iets.instFromJsonReportHeader.fromJson _
     simp only [Iets.instFromJsonReportHeader.fromJson, Json.getObjValAs?,
-      getObjValD_erase_stats obj hwf (by decide : "attrPath" ≠ "stats")]
+      Lean.Json.getObjValD_erase_ne hwf (by decide : "attrPath" ≠ "stats")]
   have hjob : (fromJson? (α := Iets.JobRow) (.obj (obj.erase "stats"))) =
       fromJson? (α := Iets.JobRow) (.obj obj) := by
     change Iets.instFromJsonJobRow.fromJson _ = Iets.instFromJsonJobRow.fromJson _
     simp only [Iets.instFromJsonJobRow.fromJson, Json.getObjValAs?,
-      getObjValD_erase_stats obj hwf (by decide : "drvPath" ≠ "stats"),
-      getObjValD_erase_stats obj hwf (by decide : "outputs" ≠ "stats")]
+      Lean.Json.getObjValD_erase_ne hwf (by decide : "drvPath" ≠ "stats"),
+      Lean.Json.getObjValD_erase_ne hwf (by decide : "outputs" ≠ "stats")]
   have hdiag : (fromJson? (α := Iets.DiagnosticRow) (.obj (obj.erase "stats"))) =
       fromJson? (α := Iets.DiagnosticRow) (.obj obj) := by
     change Iets.instFromJsonDiagnosticRow.fromJson _ = Iets.instFromJsonDiagnosticRow.fromJson _
     simp only [Iets.instFromJsonDiagnosticRow.fromJson, Json.getObjValAs?,
-      getObjValD_erase_stats obj hwf (by decide : "error" ≠ "stats"),
-      getObjValD_erase_stats obj hwf (by decide : "fatal" ≠ "stats")]
+      Lean.Json.getObjValD_erase_ne hwf (by decide : "error" ≠ "stats"),
+      Lean.Json.getObjValD_erase_ne hwf (by decide : "fatal" ≠ "stats")]
   simp only [Json.getObj?, Bind.bind, Except.bind, Pure.pure, Except.pure,
     hkind, hdrv, herr, hfat, hheader, hjob, hdiag]
 

@@ -245,11 +245,4 @@ public def Service.withStartSlot {α : Type} (service : Service) (action : IO α
       let still ← pruneActive cur.active
       set { cur with active := still, pendingStarts := cur.pendingStarts - 1 }
 
-/-- Fence-aware variant of `Service.start`. Returns `none` immediately (without
-touching `journal` or `managed`) if this listener has begun draining. -/
-public def Service.startGuarded (service : Service) (request : Request)
-    (expectedBinding : Option ByteArray := none) (operation : Option ByteArray := none) :
-    IO (Option (Except Refusal Admission)) :=
-  service.withStartSlot (service.start request expectedBinding operation)
-
 end Hydra.Evaluator.Profiles

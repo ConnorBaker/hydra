@@ -4,6 +4,9 @@ public import HydraEvaluationApi.JournalAuthority
 public import HydraEvaluation.PhaseTelemetry
 import HydraMetering.PhaseRecording
 public import HydraMeteringLinux.SystemdTelemetry
+import HydraFoundation.Fs
+import HydraFoundation.Hex
+import HydraFoundation.Time
 
 /-! Observe the transient Iets service from its separate capture owner.
 The trusted operator supplies responsive private local directories, the same host's
@@ -14,7 +17,7 @@ namespace Hydra.Evaluator.ManagedIets
 
 /-- A fresh command nonce can safely name a private handoff and recording. -/
 public def validNonce (nonce : String) : Bool :=
-  nonce.length == 32 && nonce.toList.all ("0123456789abcdef".contains ·)
+  Hydra.Hex.isLowerHex 32 nonce
 
 /-- The helper, manager and external observer refer to the same producer unit. -/
 @[expose] public def commandUnit (nonce : String) : String := s!"hydra-iets-{nonce}.service"
@@ -80,14 +83,10 @@ private def marker (directory : System.FilePath) (nonce : String) : System.FileP
 -- One local producer per nonce. Refuse overwrites, including a preexisting
 -- staging file. A reader may observe absence, never a partially written file.
 private def publish (path : System.FilePath) (value : Json) : IO Unit := do
-  let staging := path.withExtension "pending"
-  let output ← IO.FS.Handle.mk staging .writeNew
-  try
-    output.putStr value.compress
-    output.flush
-    IO.FS.hardLink staging path
-  finally
-    IO.FS.removeFile staging
+  let published ← Hydra.Fs.publishOnce (path.withExtension "pending") path value.compress.toUTF8
+    (onExists := fun _ => throw (IO.userError s!"{path}: file already exists"))
+  unless published do
+    throw (IO.userError s!"{path}: file already exists")
 
 /-- Called only in the managed helper after a successful producer spawn.
 The timestamp is a post-spawn observation, not a process creation time.
@@ -181,17 +180,13 @@ private def awaitStart (directory : System.FilePath) (execution : Usage.Executio
   let path := marker directory execution.id
   for _ in [:400] do
     if ← IO.checkCanceled then return none
-    if ← path.pathExists then
-      return some (← IO.FS.readFile path)
+    if let some content ← Hydra.Fs.absentOr (IO.FS.readFile path) then
+      return some content
     IO.sleep 25
   return none
 
-private def delay (ms : Nat) : IO Unit := do
-  let deadline := (← IO.monoMsNow) + ms
-  repeat
-    let now ← IO.monoMsNow
-    if now ≥ deadline || (← IO.checkCanceled) then return
-    IO.sleep (min 25 (deadline - now)).toUInt32
+private def delay (ms : Nat) : IO Unit :=
+  discard <| Hydra.Time.sleepCancelable ms 25
 
 /-- Validate the observer settings and read the private marker for this nonce.
 Nothing observed here identifies a meter or supplies launch permission. -/

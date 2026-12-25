@@ -3,6 +3,7 @@ module
 public import HydraEvaluationNixCache.IetsJournal
 public import HydraEvaluationNixCache.ManagedIets.JoinReceipt
 public import HydraEvaluationLinux.ManagedIets.Telemetry
+import HydraFoundation.Hex
 
 /-! A Linux systemd execution boundary for a local evaluator process tree.
 The manager supplies the whole-cgroup observation. The producer owns its report
@@ -14,9 +15,8 @@ namespace Hydra.Evaluator.ManagedIets
 open Lean Journal
 
 /-- A fresh name for an invocation of the protected local system manager. -/
-public def freshNonce : IO String := do
-  return String.ofList ((← IO.getRandomBytes 16).data.toList.flatMap fun byte =>
-    (Nat.toDigits 16 (256 + byte.toNat)).drop 1)
+public def freshNonce : IO String :=
+  Hydra.Hex.randomHex 16
 
 /-- Publish a fresh request in the trusted authority directory before sending
 its path across the process boundary. -/

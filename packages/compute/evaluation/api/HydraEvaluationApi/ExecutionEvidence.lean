@@ -17,14 +17,7 @@ public inductive TerminalOutcome where
   | prelaunchRejected (diagnostic : String)
   | completed
   | commandFailed (exitCode : UInt32) (stderr : String)
-  deriving DecidableEq, Repr
-
-public instance : BEq TerminalOutcome where
-  beq
-    | .prelaunchRejected a, .prelaunchRejected b => a == b
-    | .completed, .completed => true
-    | .commandFailed ac as, .commandFailed bc bs => ac == bc && as == bs
-    | _, _ => false
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
 /-- A terminal command outcome associated with the drained local evaluator
 service. The reader constructs this fact only for the exact attempt and source. -/

@@ -2,6 +2,7 @@ module
 
 import HydraFoundation.Cli
 import HydraFoundation.Hex
+import HydraFoundation.Time
 import HydraEvaluationNixCache.Profiles
 import HydraEvaluationPostgres.Protected
 import HydraEvaluationSQLite.DerivationPublication.Repair
@@ -184,7 +185,7 @@ private def resolveListenerInstance (config : Config) : IO String := do
     | none =>
       match ← IO.getEnv "HYDRA_EVALUATOR_INSTANCE" with
       | some id => pure id
-      | none => pure s!"listener-{Hydra.Hex.encode (← IO.getRandomBytes 16)}"
+      | none => pure s!"listener-{← Hydra.Hex.randomHex 16}"
   unless Hydra.Evaluator.Grpc.Start.validListenerInstance raw do
     throw (IO.userError "invalid evaluator listener instance identifier")
   return raw
@@ -357,12 +358,21 @@ private def listenerControl (file bind : String) (drain : Bool)
     | .error err => throw (IO.userError s!"listener control failed: {formatStartError err}")
   if drain && waitMs > 0 && !report.safeToRemove then
     let deadline := (← IO.monoMsNow) + waitMs
-    while !report.safeToRemove && (← IO.monoMsNow) < deadline do
-      IO.sleep 50
-      match ← Hydra.Evaluator.Grpc.Start.inspectListenerOn endpoint config.prelaunchAuthority epoch
-          (some report.listenerInstance) with
-      | .ok next => report := next
-      | .error err => throw (IO.userError s!"listener drain poll failed: {formatStartError err}")
+    let latest ← IO.mkRef report
+    let _ ← try
+      some <$> Hydra.Time.pollUntil deadline 50
+        (fun _ => do
+          match ← Hydra.Evaluator.Grpc.Start.inspectListenerOn endpoint config.prelaunchAuthority epoch
+              (some report.listenerInstance) with
+          | .ok next =>
+            latest.set next
+            if next.safeToRemove then return some next else return none
+          | .error err => throw (IO.userError s!"listener drain poll failed: {formatStartError err}"))
+        (IO.userError "drain wait expired")
+        (checkCancel := pure false)
+    catch err =>
+      if err.toString == "drain wait expired" then pure none else throw err
+    report ← latest.get
   IO.println (listenerReportJson report).compress
   if drain && !report.safeToRemove then
     throw (IO.userError s!"evaluator listener {report.listenerInstance} is draining ({report.activeAttempts.size} active producer(s), {report.pendingStarts} pending start(s)); wait for completion before removal")

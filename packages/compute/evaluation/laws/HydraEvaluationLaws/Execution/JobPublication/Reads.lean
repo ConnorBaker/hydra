@@ -92,6 +92,17 @@ public theorem published_reads_iff
       (usable_range_iff view answer).mpr (fun n => usable _ (valid n))⟩, rfl⟩,
       fun row m => Option.some.inj ((values row.1).symm.trans (supplies row m))⟩
 
+/-- Removing `collected` from `view.accepted` preserves usability of `roots`
+exactly when `collected` is disjoint from every artifact reachable from `roots`. -/
+private theorem usable_sdiff_iff (view : DestinationObservation Artifact Address)
+    (roots collected : Set Artifact) :
+    AddressedClosure.usable view.references view.resolve (view.accepted \ collected) roots ↔
+      AddressedClosure.usable view.references view.resolve view.accepted roots ∧
+        Disjoint (Availability.referenceClosure view.resolved.refersTo roots) collected := by
+  simp only [AddressedClosure.usable_iff_resolved_usable_and_total
+    view.references view.resolve _ _ view.resolved.refersTo (fun _ _ => Iff.rfl),
+    Availability.usable_iff, Set.subset_sdiff, and_right_comm]
+
 /-- Holding declarations and address resolutions fixed, collection preserves
 a covering exchange exactly when it misses every artifact reachable from
 the replies. This is a test of usability, independent of active pins. -/
@@ -119,9 +130,8 @@ public theorem published_reads_after_collection_iff
     have roots : {a | a ∈ rows.map Prod.snd} = Set.range answer := by
       ext a; rw [Set.mem_ofPred_eq, List.mem_map]
       exact ⟨fun ⟨r, m, eq⟩ => ⟨r.1, eq ▸ seen r m⟩, fun ⟨n, eq⟩ => let ⟨a, m⟩ := covered n; ⟨(n, a), m, eq ▸ (seen _ m).symm⟩⟩
-    simp only [roots, AddressedClosure.usable_iff_resolved_usable_and_total
-      view.references view.resolve _ _ view.resolved.refersTo (fun _ _ => Iff.rfl),
-      Availability.usable_iff, Set.subset_sdiff, and_right_comm]
+    rw [roots]
+    exact usable_sdiff_iff view (Set.range answer) collected
   unfold permitted; rw [mem_reads_iff, mem_reads_iff]
   exact ⟨fun ⟨a, ⟨j, l, v, p⟩, s⟩ => let ⟨b, m⟩ := (usable a s).mp p; ⟨⟨a, ⟨j, l, v, b⟩, s⟩, m⟩,
     fun ⟨⟨a, ⟨j, l, v, b⟩, s⟩, m⟩ => ⟨a, ⟨j, l, v, (usable a s).mpr ⟨b, m⟩⟩, s⟩⟩

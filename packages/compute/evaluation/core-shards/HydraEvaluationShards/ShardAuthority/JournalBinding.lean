@@ -40,7 +40,7 @@ public def Identity.producerAttempt (identity : Identity) : Attempt :=
   ⟨identity.invocation, identity.attempt⟩
 
 public def Identity.source (identity : Identity) : Option ByteArray :=
-  Hex.decode identity.binding
+  (Hex.HexBytes.ofHex? identity.binding).map (·.bytes)
 
 /-- Require the exact serialized identity supplied at provisioning. -/
 public def Identity.parse (worker : String) : Except String Identity := do

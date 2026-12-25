@@ -247,51 +247,109 @@ public inductive SealResult where
   | countMismatch (next : Nat)
   deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
-/-- Durable writes for report collection and a reader for committed results.
-Each write compares and updates at one committed state. An I/O failure leaves
-the caller uncertain about the write. The calling protocol supplies authority
-to write the named attempt. -/
-public structure Store (Source Report Outcome : Type) where
+/-- Durable writes for report collection and a reader for committed results,
+parameterized by an effect monad `m`. Each write compares and updates at one
+committed state. An I/O failure leaves the caller uncertain about the write.
+The calling protocol supplies authority to write the named attempt. -/
+public structure StoreM (m : Type → Type) (Source Report Outcome : Type) where
   /-- Bind the attempt to its original source. An exact retry replays. -/
-  begin : Attempt → Source → IO BeginResult
+  begin : Attempt → Source → m BeginResult
   /-- Only the next ordinal can append. An occupied ordinal replays its exact
   report or conflicts, including after sealing. -/
-  append : Attempt → Nat → Report → IO AppendResult
+  append : Attempt → Nat → Report → m AppendResult
   /-- Optional batched append of contiguous reports starting at `start`.
   Must agree observationally with appending each report sequentially from
-  `start`. When omitted, `Store.appendBatch` falls back to sequential calls. -/
-  appendBatch? : Option (Attempt → Nat → Array Report → IO AppendResult) := none
+  `start`. When omitted, `StoreM.appendBatch` falls back to sequential calls. -/
+  appendBatch? : Option (Attempt → Nat → Array Report → m AppendResult) := none
   /-- The first seal must match the committed report count. An exact retry
   replays and any other seal conflicts. -/
-  «seal» : Attempt → Terminal Outcome → IO SealResult
+  «seal» : Attempt → Terminal Outcome → m SealResult
   /-- Read the same committed journal used by the writer. -/
   reader : Reader Source Report Outcome
 
 /-- Append a contiguous batch sequentially using `store.append`, stopping at
 the first non-accepting result. Returns `.replayed` when every report replayed
 and `.appended` when empty or at least one new report was appended. -/
-public def Store.appendBatchSequential {Source Report Outcome : Type}
-    (store : Store Source Report Outcome) (attempt : Attempt) (start : Nat)
-    (reports : Array Report) : IO AppendResult := do
-  let mut sawAppended := false
-  let mut i := 0
-  for report in reports do
-    match ← store.append attempt (start + i) report with
-    | .appended => sawAppended := true
-    | .replayed => pure ()
-    | other => return other
-    i := i + 1
-  if reports.isEmpty || sawAppended then return .appended else return .replayed
+@[expose] public def StoreM.appendBatchSequential {m : Type → Type} [Monad m]
+    {Source Report Outcome : Type}
+    (store : StoreM m Source Report Outcome) (attempt : Attempt) (start : Nat)
+    (reports : Array Report) (sawAppended : Bool := false) : m AppendResult :=
+  go 0 (reports.isEmpty || sawAppended)
+where
+  go (i : Nat) (seen : Bool) : m AppendResult := do
+    if h : i < reports.size then
+      match ← store.append attempt (start + i) reports[i] with
+      | .appended => go (i + 1) true
+      | .replayed => go (i + 1) seen
+      | other => return other
+    else
+      return if seen then .appended else .replayed
+  termination_by reports.size - i
 
 /-- Append a contiguous batch of reports starting at `start`, using the
 adapter's native batch transaction when available and falling back to
 `appendBatchSequential` otherwise. -/
-public def Store.appendBatch {Source Report Outcome : Type}
-    (store : Store Source Report Outcome) (attempt : Attempt) (start : Nat)
-    (reports : Array Report) : IO AppendResult := do
+@[expose] public def StoreM.appendBatch {m : Type → Type} [Monad m]
+    {Source Report Outcome : Type}
+    (store : StoreM m Source Report Outcome) (attempt : Attempt) (start : Nat)
+    (reports : Array Report) : m AppendResult := do
   if reports.isEmpty then return .appended
   match store.appendBatch? with
   | some batch => batch attempt start reports
   | none => store.appendBatchSequential attempt start reports
+
+/-- `IO`-specialized durable journal store interface. -/
+public abbrev Store (Source Report Outcome : Type) := StoreM IO Source Report Outcome
+
+/-- Append a contiguous batch sequentially using `store.append`, stopping at
+the first non-accepting result. -/
+public abbrev Store.appendBatchSequential {Source Report Outcome : Type}
+    (store : Store Source Report Outcome) (attempt : Attempt) (start : Nat)
+    (reports : Array Report) : IO AppendResult :=
+  StoreM.appendBatchSequential store attempt start reports
+
+/-- Append a contiguous batch of reports starting at `start`, using the
+adapter's native batch transaction when available and falling back to
+`appendBatchSequential` otherwise. -/
+public abbrev Store.appendBatch {Source Report Outcome : Type}
+    (store : Store Source Report Outcome) (attempt : Attempt) (start : Nat)
+    (reports : Array Report) : IO AppendResult :=
+  StoreM.appendBatch store attempt start reports
+
+/-- Parse a canonical colon-delimited append receipt returned by SQL journal adapters. -/
+public def parseAppendReceipt (parseOrdinal : String → Except String Nat)
+    (reply : String) : Except String AppendResult :=
+  match reply.splitOn ":" with
+  | ["appended"] => .ok .appended
+  | ["replayed"] => .ok .replayed
+  | ["conflict"] => .ok .conflict
+  | ["unknown"] => .ok .unknown
+  | ["closed"] => .ok .closed
+  | ["ahead", next] => .offsetAhead <$> parseOrdinal next
+  | _ => .error "invalid append receipt"
+
+/-- Parse a canonical colon-delimited seal receipt returned by SQL journal adapters. -/
+public def parseSealReceipt (parseOrdinal : String → Except String Nat)
+    (reply : String) : Except String SealResult :=
+  match reply.splitOn ":" with
+  | ["sealed"] => .ok .sealed
+  | ["replayed"] => .ok .replayed
+  | ["conflict"] => .ok .conflict
+  | ["unknown"] => .ok .unknown
+  | ["count-mismatch", next] => .countMismatch <$> parseOrdinal next
+  | _ => .error "invalid seal receipt"
+
+/-- Parse contiguous `ordinal:hexReport` page rows returned by SQL journal adapters. -/
+public def parsePageRows (parseOrdinal : String → Except String Nat)
+    (parseBlob : String → Except String ByteArray)
+    (rows : List String) (start : Nat) (invalid : String) :
+    Except String (Array (ReportAt ByteArray)) := do
+  let mut reports := #[]
+  for row in rows do
+    let [digits, encoded] := row.splitOn ":" | throw invalid
+    let ordinal ← parseOrdinal digits
+    unless ordinal == start + reports.size do throw invalid
+    reports := reports.push ⟨ordinal, ← parseBlob encoded⟩
+  return reports
 
 end Hydra.Evaluator.Journal

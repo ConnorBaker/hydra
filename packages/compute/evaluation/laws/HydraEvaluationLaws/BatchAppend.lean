@@ -35,8 +35,16 @@ public structure AttemptState (Report : Type) where
   else
     (.appended, { st with reports := st.reports ++ [report] })
 
-/-- Execute a contiguous batch sequentially using `appendOne`, stopping at the
-first non-accepting result. -/
+/-- Pure `StateM` journal store adapter backed by `appendOne`. -/
+@[expose] public def stateStore {Report : Type} [DecidableEq Report] :
+    StoreM (StateM (AttemptState Report)) Unit Report Unit where
+  begin := fun _ _ => pure .replayed
+  append := fun _ ord r st => appendOne st ord r
+  «seal» := fun _ _ => pure .replayed
+  reader := { readPage := fun _ _ _ => pure .unknown }
+
+/-- Execute a contiguous batch sequentially using `StoreM.appendBatchSequential`,
+stopping at the first non-accepting result. -/
 @[expose] public def appendSeq {Report : Type} [DecidableEq Report]
     (st : AttemptState Report) (start : Nat) (reports : List Report)
     (sawAppended : Bool := false) : AppendResult × AttemptState Report :=
@@ -47,6 +55,48 @@ first non-accepting result. -/
     | (.appended, next) => appendSeq next (start + 1) rs true
     | (.replayed, next) => appendSeq next (start + 1) rs sawAppended
     | (err, next) => (err, next)
+
+/-- `appendSeq` agrees identically with `Journal.StoreM.appendBatchSequential`
+on the pure `StateM` journal store `stateStore` for every non-empty batch. -/
+public theorem appendSeq_eq_storeM {Report : Type} [DecidableEq Report]
+    (st : AttemptState Report) (start : Nat) (reports : List Report)
+    (hnonempty : reports ≠ []) (sawAppended : Bool := false) :
+    (StoreM.appendBatchSequential (stateStore (Report := Report)) ⟨0, 0⟩ start
+      reports.toArray sawAppended).run st = appendSeq st start reports sawAppended := by
+  have hgo : ∀ (xs : List Report) (i : Nat) (acc : AttemptState Report) (s : Nat) (seen : Bool),
+      StoreM.appendBatchSequential.go (stateStore (Report := Report)) ⟨0, 0⟩ s
+        xs.toArray i seen acc = appendSeq acc (s + i) (xs.drop i) seen := by
+    intro xs i acc s seen
+    induction hrem : xs.length - i generalizing i acc seen with
+    | zero =>
+      have hge : xs.length ≤ i := by omega
+      rw [StoreM.appendBatchSequential.go, dite_eq_right (by simpa using hge),
+        List.drop_of_length_le hge]
+      rfl
+    | succ k ih =>
+      have hlt : i < xs.length := by omega
+      have ha : i < xs.toArray.size := by simpa using hlt
+      rw [StoreM.appendBatchSequential.go, dite_eq_left ha, List.drop_eq_getElem_cons hlt]
+      simp only [List.getElem_toArray, appendSeq]
+      change (match (appendOne acc (s + i) (xs[i]'hlt)).1 with
+        | .appended =>
+          StoreM.appendBatchSequential.go stateStore ⟨0, 0⟩ s xs.toArray (i + 1) true
+        | .replayed =>
+          StoreM.appendBatchSequential.go stateStore ⟨0, 0⟩ s xs.toArray (i + 1) seen
+        | other => fun st => (other, st)) (appendOne acc (s + i) (xs[i]'hlt)).2 = _
+      cases h1 : appendOne acc (s + i) (xs[i]'hlt) with
+      | mk res nxt =>
+        cases res <;> simp only []
+        · have hstep := ih (i + 1) nxt true (by omega)
+          rwa [show s + (i + 1) = s + i + 1 by omega] at hstep
+        · have hstep := ih (i + 1) nxt seen (by omega)
+          rwa [show s + (i + 1) = s + i + 1 by omega] at hstep
+  cases reports with
+  | nil => exact absurd rfl hnonempty
+  | cons r rs =>
+    change StoreM.appendBatchSequential.go stateStore ⟨0, 0⟩ start (r :: rs).toArray 0
+      ((r :: rs).toArray.isEmpty || sawAppended) st = _
+    simpa [List.drop_zero, Nat.add_zero] using hgo (r :: rs) 0 st start sawAppended
 
 /-- Atomic batch append matching `append_reports_batch`: checks overlap conflict
 first, then full replay, then closed / ahead, then appends the whole suffix. -/
