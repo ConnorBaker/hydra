@@ -740,4 +740,97 @@ public theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : 
   rw [EIO.wp_apply_eq, run] at hwp
   exact hwp
 
+/-- Elementwise inversion for `Array.mapIdxM` over `BaseIO`. -/
+public theorem Array.mapIdxM_BaseIO_getElem? {α β : Type} {xs : Array α} {ys : Array β}
+    {f : Nat → α → BaseIO β} {s t : World}
+    (done : xs.mapIdxM f s = ⟨ys, t⟩) :
+    ys.size = xs.size ∧
+      ∀ (index : Nat) y, ys[index]? = some y → ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
+  have loop (n j : Nat) (h : n + j = xs.size) (acc : Array β) (len : acc.size = j) (u : World)
+      (out : Array.mapFinIdxM.map xs (fun i x _ => f i x) n j h acc u = ⟨ys, t⟩) :
+      ys.size = xs.size ∧ ∀ (index : Nat) y, ys[index]? = some y →
+        acc[index]? = some y ∨ ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
+    induction n generalizing j acc u with
+    | zero =>
+      rw [Array.mapFinIdxM.map.eq_1, BaseIO.pure_eq] at out
+      cases out
+      exact ⟨by omega, fun _ _ => .inl⟩
+    | succ n ih =>
+      rw [Array.mapFinIdxM.map.eq_2, BaseIO.bind_eq] at out
+      obtain ⟨size, entries⟩ := ih (j + 1) (by omega)
+        (acc.push (f j xs[j] u).val) (by simp [len]) (f j xs[j] u).state out
+      refine ⟨size, fun index y row => (entries index y row).elim (fun first => ?_) .inr⟩
+      rw [Array.getElem?_push, len] at first
+      split at first
+      · cases first
+        subst index
+        exact .inr ⟨_, u, _, Array.getElem?_eq_getElem (by omega), rfl⟩
+      · exact .inl first
+  exact ⟨(loop xs.size 0 rfl _ rfl s done).1,
+    fun i y row => ((loop xs.size 0 rfl _ rfl s done).2 i y row).resolve_left (by simp)⟩
+
+/-- Elementwise inversion for `Array.mapM` over `EIO`, proved via `List.mapM_EIO_inv`. -/
+public theorem Array.mapM_EIO_getElem? {ε α β : Type} {xs : Array α} {ys : Array β}
+    {f : α → EIO ε β} {s t : World} {index : Nat} {y : β}
+    (done : xs.mapM f s = .ok ys t) (row : ys[index]? = some y) :
+    ∃ x a b, xs[index]? = some x ∧ f x a = .ok y b := by
+  have mapped : xs.toList.mapM f s = .ok ys.toList t := by
+    rw [← Array.toList_mapM, ← bind_pure_comp]
+    exact EIO.bind_ok_iff.mpr ⟨ys, t, done, EIO.pure_eq _ _⟩
+  have inv := List.mapM_EIO_inv (f := f) (xs := xs.toList) (ys := ys.toList)
+    (fun (pref : List α) (acc : List β) (_ : World) =>
+      acc.length = pref.length ∧
+      ∀ (i : Nat) (y' : β), acc[i]? = some y' → ∃ x a b, pref[i]? = some x ∧ f x a = .ok y' b)
+    (fun pref cur suff acc u y' v _ ⟨hlen, hacc⟩ hf => by
+      refine ⟨by simp [hlen], fun i z hz => ?_⟩
+      rw [List.getElem?_append] at hz
+      split at hz
+      · obtain ⟨x, a, b, hx, hfx⟩ := hacc i z hz
+        have hlt : i < pref.length := by
+          cases Nat.lt_or_ge i pref.length with
+          | inl h => exact h
+          | inr hge => simp [List.getElem?_eq_none hge] at hx
+        exact ⟨x, a, b, by rw [List.getElem?_append_left hlt]; exact hx, hfx⟩
+      · rename_i hge
+        have hle : i - acc.length < 1 := by
+          cases Nat.lt_or_ge (i - acc.length) 1 with
+          | inl h => exact h
+          | inr hgt =>
+            have hge' : [y'].length ≤ i - acc.length := by simpa using hgt
+            simp [List.getElem?_eq_none hge'] at hz
+        have hidx : i = pref.length := by omega
+        subst hidx
+        simp only [hlen, Nat.sub_self, List.getElem?_cons_zero, Option.some.injEq] at hz
+        subst hz
+        exact ⟨cur, u, v, by rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]; rfl, hf⟩)
+    ⟨rfl, fun _ _ h => by simp at h⟩
+    mapped
+  have rowL : ys.toList[index]? = some y := by simpa using row
+  obtain ⟨x, a, b, hx, hfx⟩ := inv.2 index y rowL
+  exact ⟨x, a, b, by simpa using hx, hfx⟩
+
+/-- Loop invariant for `forIn` over an `Array` in `EIO`, preserving `P` across
+both `ForInStep.yield` and early `ForInStep.done` exits. -/
+public theorem Array.forIn_EIO_inv {ε α β : Type} {xs : Array α} {init out : β}
+    {step : α → β → EIO ε (ForInStep β)} {s t : World}
+    (P : β → Prop) (hinit : P init)
+    (hstep : ∀ x b u y v, P b → step x b u = .ok y v → P y.value)
+    (run : forIn xs init step s = .ok out t) : P out := by
+  have inv : ∀ (l : List α) (b : β) (u : World), P b → forIn l b step u = .ok out t → P out := by
+    intro l
+    induction l with
+    | nil =>
+      intro b u hb ok
+      rw [List.forIn_nil] at ok
+      exact (EIO.pure_ok ok).1 ▸ hb
+    | cons x l ih =>
+      intro b u hb ok
+      rw [List.forIn_cons] at ok
+      obtain ⟨y, v, first, rest⟩ := EIO.bind_ok ok
+      cases y with
+      | done b' => exact (EIO.pure_ok rest).1 ▸ hstep x b u (.done b') v hb first
+      | yield b' => exact ih b' v (hstep x b u (.yield b') v hb first) rest
+  rw [← Array.forIn_toList] at run
+  exact inv xs.toList init s hinit run
+
 end Hydra.WP

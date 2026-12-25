@@ -63,11 +63,6 @@ private theorem resolves {receipt : Receipt} {view : JobPublication.DestinationO
     (a : Artifact) (member : a ∈ receipt.roots) : view.resolve a.path = some a :=
   ((Joint.present_of_coherent coherent).1 a ((Hydra.Availability.mem_referenceClosure ..).mpr ⟨a, member, .refl⟩)).1
 
-section Capture
-open Hydra.WP
-
-end Capture
-
 section Run
 
 /-- Group the registered direct outputs by their full segmented job names. -/
@@ -135,10 +130,6 @@ public theorem run_eligible_iff {Fact : Type*}
 
 end Run
 
-section Substitution
-open Hydra.Store.PublicationEvidence Hydra.JobPublication
-
-end Substitution
 end Hydra.Web.Jobsets.PublicationReads
 
 namespace Hydra.Web.Jobsets.Publication
@@ -147,38 +138,22 @@ open Hydra.Jobset Hydra.Completion Hydra.Store Hydra.WP
 section Selected
 open PublicationEvidence PublicationRefinement
 
--- The loops may reject a request early. None can produce a positive
--- receipt without executing the subsequent receiving read.
-private theorem no_success {α β γ : Type} {xs : Array α} {state : γ}
-    {step : α → Option (Option β) × γ → IO (ForInStep (Option (Option β) × γ))} {s t : World} {out}
-    (run : forIn xs (none, state) step s = .ok out t)
-    (safe : ∀ x b s y t, step x b s = .ok y t → y.value.1 = none ∨ y.value.1 = some none) :
-    out.1 = none ∨ out.1 = some none := by
-  have inv := show ∀ (l : List α) (b : Option (Option β) × γ) s, (b.1 = none ∨ b.1 = some none) →
-      forIn l b step s = .ok out t → out.1 = none ∨ out.1 = some none by
-    intro l; induction l with
-    | nil => intro b s h ok; rw [List.forIn_nil] at ok; exact (EIO.pure_ok ok).1 ▸ h
-    | cons x l ih =>
-      intro b s _ ok; rw [List.forIn_cons] at ok; obtain ⟨y, u, first, rest⟩ := EIO.bind_ok ok
-      cases y with
-      | done b => exact (EIO.pure_ok rest).1 ▸ safe x _ s (.done b) u first
-      | yield b => exact ih b u (safe x _ s (.yield b) u first) rest
-  rw [← Array.forIn_toList] at run; exact inv xs.toList (none, state) s (.inl rfl) run
-
 private theorem winners {d : Destination} {pool rows} {receipt : Receipt} {s t : World}
     (ok : d.captureWinners pool rows s = .ok (some receipt) t) :
     ∃ handles tag a b attachments,
       d.registry.observeSelectedWithAttachments handles tag a = .ok (some (receipt, attachments)) b := by
   unfold Destination.captureWinners at ok
   obtain ⟨⟨flag, _, _⟩, _, loop, rest⟩ := EIO.bind_ok ok
-  rcases no_success loop (fun ⟨_, _⟩ b s y t h => by
-      apply Triple.of_ok h; set_option experimental.vcgen true in vcgen <;> (subst_vars; simp)) with
+  rcases Hydra.WP.Array.forIn_EIO_inv (fun b => b.1 = none ∨ b.1 = some none) (.inl rfl)
+    (fun ⟨_, _⟩ b s y t _ h => by
+      apply Triple.of_ok h; set_option experimental.vcgen true in vcgen <;> (subst_vars; simp)) loop with
     h | h <;> change flag = _ at h <;> subst h
   · obtain ⟨_ | ⟨capture, extra⟩, _, read, rest⟩ := EIO.bind_ok rest
     · cases (EIO.pure_ok rest).1
     dsimp only at rest; split at rest
     · obtain ⟨⟨early, _⟩, _, loop, ret⟩ := EIO.bind_ok rest
-      rcases no_success loop (fun ⟨_, _⟩ b s y t h => by
+      rcases Hydra.WP.Array.forIn_EIO_inv (fun b => b.1 = none ∨ b.1 = some none) (.inl rfl)
+        (fun ⟨_, _⟩ b s y t _ h => by
           dsimp only at h
           generalize Std.Stream.next? b.2.2.2 = src at h; generalize Std.Stream.next? b.2.2.1 = dst at h
           rcases src with _ | ⟨_ | _, _⟩ <;> rcases dst with _ | ⟨_, _⟩ <;>
@@ -186,13 +161,14 @@ private theorem winners {d : Destination} {pool rows} {receipt : Receipt} {s t :
             | exact (EIO.pure_ok h).1 ▸ .inl rfl
             | (dsimp only at h; split at h
                · obtain ⟨_, _, _, r⟩ := EIO.bind_ok h; exact (EIO.pure_ok r).1 ▸ .inl rfl
-               · exact (EIO.pure_ok h).1 ▸ .inr rfl)) with
+               · exact (EIO.pure_ok h).1 ▸ .inr rfl)) loop with
         h | h <;> change early = _ at h <;> subst h
       · simp only at ret; split at ret
         · cases (EIO.pure_ok ret).1; unfold Destination.captureSelectedOrigins at read
           obtain ⟨⟨flag, _, _⟩, _, loop, rest⟩ := EIO.bind_ok read
-          rcases no_success loop (fun ⟨_, _⟩ b s y t h => by
-              apply Triple.of_ok h; set_option experimental.vcgen true in vcgen <;> (subst_vars; simp)) with
+          rcases Hydra.WP.Array.forIn_EIO_inv (fun b => b.1 = none ∨ b.1 = some none) (.inl rfl)
+            (fun ⟨_, _⟩ b s y t _ h => by
+              apply Triple.of_ok h; set_option experimental.vcgen true in vcgen <;> (subst_vars; simp)) loop with
             h | h <;> change flag = _ at h <;> subst h
           · obtain ⟨_, _, _, rest⟩ := EIO.bind_ok rest
             obtain ⟨_ | ⟨_, _⟩, _, observed, rest⟩ := EIO.bind_ok rest
@@ -290,8 +266,7 @@ private theorem Destination.selected_capture {tools : Tools} {cfg : Config} {d :
     fun n h k => by rw [rows n h (by rwa [← count]) k]; exact ⟨rfl, rfl⟩,
     captured, verify, last, fun receiver registration trusted => by
       intro roots; have coherent := Joint.verified_rows (receiver := receiver) same registration trusted
-      exact ⟨receipt.usable coherent, fun x hx =>
-        ((Joint.present_of_coherent coherent).1 x ((Hydra.Availability.mem_referenceClosure ..).mpr ⟨x, hx, .refl⟩)).1,
+      exact ⟨receipt.usable coherent, fun x hx => PublicationReads.resolves coherent x hx,
         fun _ _ _ _ _ delivery source => by rw [show roots = _ from Joint.roots_eq delivery]; exact Joint.transfer delivery source coherent⟩⟩
 
 end Selected

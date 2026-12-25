@@ -2,21 +2,13 @@ module
 
 public import Cslib.Foundations.Semantics.LTS.OmegaExecution
 public import Cslib.Foundations.Data.OmegaSequence.InfOcc
-public import HydraQueueSQLiteLaws.NamedEvaluationConsumer.Service
-public import HydraSystemLaws.Queue.NamedRealizationConsumer.Service
-public import HydraQueue.DurableQueue.HeldRound
-public import HydraQueueLaws.Registry.RealizationInventory
-public import HydraQueueLaws.DurableQueue.HeldDecision
 public import HydraCompletionApi.GrantRecovery
 public import HydraAuthorityLaws.Execution.GrantRecovery
-public import HydraSemantics.KeysetScan
 public import HydraSemantics.Temporal
-public import HydraFoundationProof.WP
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraPlacementLaws.Admission.Dispatch
 public import HydraAuthorityLaws.Execution.StandingObligation
 public import HydraStoreLaws.Execution.JointExecution
-import all HydraQueue.DurableQueue.HeldRound
 import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraAuthorityLaws.Execution.StandingObligation
 import all HydraAuthority.WorkerExecution
@@ -26,33 +18,10 @@ A stalled task can prevent the next cursor advance, even when a different
 consumer continues to serve requests. A held row alone grants no permission
 to start work or complete it. -/
 
-namespace Hydra.Controller.DurableQueue.HeldRound
-
-open scoped Hydra.Controller.RealizationInventory
-open Hydra.WP Std.WP
-variable {role : Role} {pin : Hydra.Completion.LedgerLineage}
-
-local notation "Handle" => Task (Except IO.Error Unit)
-
-/-- The traversal submitted this occurrence between the tasks for the
-preceding and following rows. This records the task handle, independently
-of whether the worker was contacted. -/
-private def Submitted (visit : Grant role pin → IO Unit) (rows : Array (Grant role pin))
-    (row : Grant role pin) (s : World) : Prop :=
-  let spawn := fun g => (liftM (IO.asTask (prio := .dedicated) (visit g)) : IO Handle)
-  ∃ before after left task right a b c,
-    rows.toList = before ++ row :: after ∧
-    before.mapM spawn s = .ok left a ∧
-    IO.asTask (prio := .dedicated) (visit row) a = ⟨task, b⟩ ∧
-    after.mapM spawn b = .ok right c ∧
-    rows.mapM spawn s = .ok (left ++ task :: right).toArray c
-
-end Hydra.Controller.DurableQueue.HeldRound
-
 namespace Hydra.Controller.HeldService
 
 open Cslib Filter
-open Hydra.Completion ResourceReservedSQLite
+open Hydra.Completion
 
 variable {S L : Type} {ts : LTS S L} {states : ωSequence S} {labels : ωSequence L}
 
@@ -93,32 +62,7 @@ public theorem Watch.Fair.visit (fair : w.Fair hit ts states labels)
     ∃ i, Reached ts states labels (i+1) ∧ w.Visit hit (states i) (states (i+1)) :=
   Hydra.Semantics.Temporal.Watch.Fair.visit fair run window
 
-variable {K : Type} [LinearOrder K]
-
 section Submission
-
-open DurableQueue DurableQueue.HeldRound Hydra.Semantics.KeysetScan
-open Hydra.CausalAdmission.Held Hydra.WP
-local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
-local notation "Steps" => Relation.ReflTransGen GrantRecovery.State.Step
-variable {role : Role} {pin : LedgerLineage}
-
-/-- One local attempt at the winning revision. Identify the source and
-visitor independently of the row sought. The role and ledger pin scope
-both the source and its visitor. -/
-public structure Round (role : Role) (pin : LedgerLineage) where
-  /-- The cursor and page reader used by this call. -/
-  source : Source role pin
-  /-- The callback submitted for each grant. -/
-  visit : Grant role pin → IO Unit
-  /-- The check between joining all tasks and saving the cursor. -/
-  verify : IO Unit
-  /-- Whether the caller reports visit errors after saving. -/
-  once : Bool
-  /-- Input world of this call. -/
-  start : World
-  /-- Output world of this call. -/
-  stop : World
 
 /-- A reader can observe an older revision than the writer finds
 when locking the cursor for the marker comparison. -/
@@ -153,123 +97,12 @@ public theorem Comparison.Serial.covered {c : Nat → Comparison} {last : Nat}
     induction i with | zero => exact step 0 le | succ i ih => have := ih (by omega); have := serial.2 i le; have := step (i + 1) le; omega
   exact bound last le_rfl
 
-
-/-- One opportunity spans enough winning pages to drain the old suffix
-and reach the watched key after wrap. The rank need only fit this block.
-The key projection and the actual charged rows are checked separately. -/
-public def Opportunity (target : Grant role pin) (pages : Nat → Array (Grant role pin))
-    (anchor : Key × UInt64 → K) (eligible : Nat → Prop) (lo hi : Nat) : Prop :=
-  ∃ old fresh : Sweep K,
-    let key := anchor (target.call.key, target.call.operation)
-    lo + budget key old fresh < hi ∧ fresh.cursor 0 < key ∧
-    (∀ m, fresh.cursor m < key → key ∈ fresh.visible m) ∧
-    (∀ n, (∀ i < n, old.rows i ≠ []) → old.rows n ≠ [] →
-      (pages (lo + n)).toList.map (fun g => anchor (g.call.key, g.call.operation)) = old.rows n) ∧
-    (∀ n, old.rows n = [] → (∀ i < n, old.rows i ≠ []) →
-      ∀ m, (∀ i < m, fresh.rows i ≠ []) → fresh.rows m ≠ [] →
-        n + m ≤ budget key old fresh →
-        (pages (lo + (n + m))).toList.map (fun g => anchor (g.call.key, g.call.operation)) =
-          fresh.rows m) ∧
-    Keeps eligible (fun j => target ∈ pages j) lo (budget key old fresh)
-
-private theorem Opportunity.visit {target : Grant role pin} {pages : Nat → Array (Grant role pin)}
-    {anchor : Key × UInt64 → K} {eligible : Nat → Prop} {lo hi : Nat}
-    (window : Opportunity target pages anchor eligible lo hi)
-    (unique : Function.Injective anchor)
-    (original : ∀ j, lo ≤ j → j < hi → ∀ g ∈ pages j,
-      (g.call.key, g.call.operation) = (target.call.key, target.call.operation) → g = target) :
-    ∃ j, lo ≤ j ∧ j < hi ∧ eligible j ∧ target ∈ pages j := by
-  obtain ⟨old, fresh, fits, low, visible, _, returned, keep⟩ := window
-  obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ := Sweep.held_revisit old fresh _ low visible
-  rw [← returned n empty prior m prefixPages (List.ne_nil_of_mem found) bound] at found
-  obtain ⟨other, mem, eq⟩ := List.mem_map.mp found; have member := Array.mem_toList_iff.mp mem
-  have same := original _ (Nat.le_add_right lo (n+m)) ((Nat.add_le_add_left bound lo).trans_lt fits) other member (unique eq)
-  obtain ⟨j, left, right, ready, seen⟩ := keep.first ⟨n + m, bound, same ▸ member⟩
-  exact ⟨j, left, right.trans_lt fits, ready, seen⟩
-
-
-/-- A task submitted in the very round whose comparison failed. The
-failure propagated unchanged, even when a visit had already failed. -/
-public def Round.Interrupted (r : Round role pin) (rows : Array (Grant role pin))
-    (row : Grant role pin) : Prop :=
-  ∃ cursor token u v failed x y cause,
-    r.source.observe r.start = .ok cursor u ∧
-    r.source.read cursor.after u = .ok (rows, some token) v ∧
-    Submitted r.visit rows row v ∧ consider r.visit rows v = .ok failed x ∧
-    r.verify x = .ok () y ∧ cursor.advance token y = .error cause r.stop ∧
-    HeldRound.run r.source r.visit r.verify r.once r.start = .error cause r.stop
-
-
 end Submission
 
 /-- Shared predicate matching a successful scan read containing a target row. -/
 public abbrev HeldScan.Hit {α : Type} (read : Nat → Prop) (rows : Nat → Array α)
     (target : α) (j : Nat) : Prop :=
   read j ∧ target ∈ rows j
-
-section Evaluation
-open NamedEvaluationConsumer Hydra.Evaluator
-
-variable {e : Type} {id : JournalAuthority.Id} {p : Sweep K} {x : Target e id}
-
-/-- A successful pinned evaluation read containing the full winning grant. -/
-public def evaluationHit (p : Sweep K) (x : Target e id) (j : Nat) : Prop :=
-  HeldScan.Hit p.Read p.rows x.grant j
-
-
-end Evaluation
-
-section Realization
-open NamedRealizationConsumer NamedRealizationConsumer.Service WorkerDispatch
-
-local notation "LedgerState" => GrantRecovery.State UInt64 UInt64 String
-local notation "Path" => Relation.ReflTransGen GrantRecovery.State.Step
-
-variable {scan : Scan K} {row : RecordedGrant}
-  {clients : Std.HashMap UInt64 ScopedTransport} {connect : Route → ScopedTransport}
-
-/-- The realization sweep uses its own request bounds and cursor. -/
-public def realizationHit (scan : Scan K) (row : RecordedGrant) (j : Nat) : Prop :=
-  HeldScan.Hit scan.Read scan.rows row j
-
-/-- Attribute a productive visit to the selected ordinary worker and
-its guard in the very history that supports the returned grant rows.
-The original receipt and decision survive every later extension. -/
-public theorem realization
-    (run : Maximal ts states labels)
-    (fair : w.Fair (realizationHit scan row) ts states labels)
-    (opened : scan.config.clients connect = .ok clients)
-    (history : Nat → LedgerState)
-    (initial : Path GrantRecovery.State.empty (history 0))
-    (order : ∀ j, Path (history j) (history (j+1)))
-    (stored : (history 0).records (row.call.key, row.call.operation) =
-      some ⟨row.call.request, .granted row.assignment⟩)
-    (faithful : ∀ i, ∀ g ∈ scan.rows i, (history i).records (g.call.key, g.call.operation) =
-      some ⟨g.call.request, .granted g.assignment⟩)
-    (window : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
-      ∃ start ≥ w.next (states 0), ∃ cut, scan.Wins row start cut ∧
-        Keeps w.eligible (realizationHit scan row) start (scan.delay row start cut))
-    (executed : Nat → Visit scan clients row → Prop)
-    (serve : ∀ i, Reached ts states labels (i+1) →
-      w.Visit (realizationHit scan row) (states i) (states (i+1)) →
-        ∃ v cut, executed i v ∧ v.AtCut (history (w.next (states i))) cut (history (w.next (states i)+1))) :
-    ∃ i, Reached ts states labels (i+1) ∧
-      w.Visit (realizationHit scan row) (states i) (states (i+1)) ∧
-      ∃ v cut, executed i v ∧ v.AtCut (history (w.next (states i))) cut (history (w.next (states i)+1)) ∧
-        v.Confirmed cut connect ∧
-        ∀ last, Path (history (w.next (states i)+1)) last →
-          last.authority row.call.key = .terminal row.assignment .succeeded ∧
-          last.grant row.call.key row.call.operation row.call.request =
-            (.recorded (.granted row.assignment), last) := by
-  obtain ⟨i, reached, visit⟩ := fair.visit run fun infinite pending => by
-    obtain ⟨start, later, cut, wins, keep⟩ := window infinite pending
-    obtain ⟨d, le, read, mem⟩ := wins.exact_row ⟨history, stored, order, faithful⟩; exact ⟨start, later, _, keep, d, le, read, mem⟩
-  have reachable (j : Nat) : Path GrantRecovery.State.empty (history j) := by
-    induction j with | zero => exact initial | succ j ih => exact ih.trans (order j)
-  obtain ⟨v, cut, scheduled, placed⟩ := serve i reached visit
-  exact ⟨i, reached, visit, v, cut, scheduled, placed, v.confirmed placed opened (reachable _)⟩
-
-end Realization
 
 end Hydra.Controller.HeldService
 
