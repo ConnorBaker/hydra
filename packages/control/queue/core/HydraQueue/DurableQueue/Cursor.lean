@@ -44,11 +44,7 @@ No marker means no write. A lost comparison needs no retry on this page,
 since a newer cursor has already won. Transport failures still propagate. -/
 @[expose] public def WindowCursor.withPage {α β : Type} (observe : IO WindowCursor)
     (read : Option String → IO (Array α × Option String))
-    (visit : Array α → (IO β → IO β) → IO β) : IO β := do
-  let cursor ← observe
-  let (rows, marker) ← read cursor.after
-  visit rows fun next => do
-    if let some token := marker then discard <| cursor.advance token
-    next
+    (visit : Array α → (IO β → IO β) → IO β) : IO β :=
+  WindowCursorM.withPageM observe read visit
 
 end Hydra.Controller.DurableQueue

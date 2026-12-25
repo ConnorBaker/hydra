@@ -47,41 +47,6 @@ inductive Inspection where
   /-- Candidate for retirement without resolution and subsequent comparison. -/
   | proposed (evidence : Seal) (successor : GrantCall)
 
-/-- Inspect an opt-in command against one retained history. The caller's
-authorization must independently approve retry and abstention for this
-exact authenticated seal. A separate quiescence callback checks physical
-evidence for the whole occurrence. Neither a diagnostic nor a decoded join
-marker suffices. A historical receipt alone never authorizes a new effect.
-Read and quiescence callbacks must be observational. The caller
-must establish headless enrollment and coordinate ownership, capacity and
-freshness with all writers. Ordinary one-shot settlement and replacement
-remain unchanged. -/
-def inspect {id : JournalAuthority.Id} (decode : ExecutionDecoder)
-    (store : ResourceReservation.Store) (route : Protected E id)
-    (quiescent : Seal → IO Bool) (intent : Intent) (authorize : Intent → Seal → Bool) :
-    IO Inspection := do
-  let .ok (prior, recorded) ← NamedCapacity.confirm store (.bound route) intent.old
-    | return .refused
-  unless recorded = intent.assignment do return .refused
-  let .ok (next, encoded) := intent.successor prior | return .refused
-  let call := intent.call encoded
-  match ← store.authority.lookupGrantReceipt call.key call.operation call.request with
-  | some (.recorded (.granted n)) =>
-    return if n = intent.assignment + 1 then .recorded n else .refused
-  | some _ => return .refused
-  | none =>
-    unless (← store.authority.authority call.key) = .pending (some intent.assignment) do
-      return .refused
-    if exact : prior.authority = id.val then
-      let .ok (some evidence) ← observeSeal decode (descriptor := prior) (.bound route exact)
-          intent.old intent.assignment | return .refused
-      let .commandFailed .. := evidence.terminal.outcome | return .refused
-      unless evidence.joined.isSome && authorize intent evidence do return .refused
-      unless ← quiescent evidence do return .refused
-      let .unknown ← route.reader.reader.readPage next.attempt 0 1 | return .refused
-      return .proposed evidence call
-    else return .refused
-
 /-- Monadic callbacks for inspecting an opt-in joined-failure retry. -/
 structure Ops (m : Type → Type) (authorityId : String) where
   /-- Confirm the predecessor grant and recover its descriptor and assignment. -/
@@ -130,5 +95,39 @@ structure Ops (m : Type → Type) (authorityId : String) where
       unless ← ops.unused next.attempt do return .refused
       return .proposed evidence call
     else return .refused
+
+/-- Build `Ops IO id.val` from a concrete reservation store and protected route. -/
+def inspectOps {id : JournalAuthority.Id} (decode : ExecutionDecoder)
+    (store : ResourceReservation.Store) (route : Protected E id)
+    (quiescent : Seal → IO Bool) (intent : Intent) : Ops IO id.val where
+  confirm := do
+    let .ok pair ← NamedCapacity.confirm store (.bound route) intent.old | return none
+    return some pair
+  lookupReceipt := fun call => store.authority.lookupGrantReceipt call.key call.operation call.request
+  authority := store.authority.authority
+  observeSeal := fun prior exact => do
+    let .ok res ← observeSeal decode (descriptor := prior) (.bound route exact) intent.old intent.assignment
+      | return none
+    return res
+  quiescent := quiescent
+  unused := fun attempt => do
+    match ← route.reader.reader.readPage attempt 0 1 with
+    | .unknown => return true
+    | _ => return false
+
+/-- Inspect an opt-in command against one retained history. The caller's
+authorization must independently approve retry and abstention for this
+exact authenticated seal. A separate quiescence callback checks physical
+evidence for the whole occurrence. Neither a diagnostic nor a decoded join
+marker suffices. A historical receipt alone never authorizes a new effect.
+Read and quiescence callbacks must be observational. The caller
+must establish headless enrollment and coordinate ownership, capacity and
+freshness with all writers. Ordinary one-shot settlement and replacement
+remain unchanged. -/
+def inspect {id : JournalAuthority.Id} (decode : ExecutionDecoder)
+    (store : ResourceReservation.Store) (route : Protected E id)
+    (quiescent : Seal → IO Bool) (intent : Intent) (authorize : Intent → Seal → Bool) :
+    IO Inspection :=
+  inspectM (inspectOps decode store route quiescent intent) intent authorize
 
 end Hydra.Controller.NamedEvaluationConsumer.JoinedRetry

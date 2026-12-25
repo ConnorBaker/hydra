@@ -2,6 +2,7 @@ module
 
 public import Lean.Data.Json
 public import HydraAuthority.InvocationNamespace
+import HydraFoundation.Hex
 
 /-! A deployment distributes the same finite range assignment to every
 independent registry sharing one journal key space. Each registry exclusively
@@ -31,11 +32,14 @@ public instance (ranges : Array InvocationRange) : Decidable (Separate ranges) :
   unfold Separate
   infer_instance
 
+/-- Signed 64-bit positive invocation ceiling shared across registry allocations and queues. -/
+@[expose] public def maxSignedInvocation : Nat := 9223372036854775807
+
 private def checkedFields (authority : String) (ranges : Array InvocationRange) :
     Except String (Nat × Nat × ByteArray) :=
   if ¬ Separate ranges then .error "duplicate registry authorities or overlapping invocation ranges"
   else if !ranges.all (fun entry => !entry.authority.trimAscii.isEmpty && entry.authority.utf8ByteSize ≤ 1024 &&
-      0 < entry.first && entry.first ≤ entry.last && entry.last ≤ 9223372036854775807) then
+      0 < entry.first && entry.first ≤ entry.last && entry.last ≤ maxSignedInvocation) then
     .error "expected a registry authority and positive ordered signed 64-bit invocation bounds"
   else match ranges.find? (·.authority == authority) with
     | none => .error "no invocation range assigned to this registry authority"
@@ -260,8 +264,7 @@ public structure AdmissionPolicy where
 /-- Opaque to storage. Use the same policy bytes for initial provisioning,
 RPC correlation and every subsequent registration transaction. -/
 public def AdmissionPolicy.encode (policy : AdmissionPolicy) : Except String ByteArray := do
-  unless policy.ledger.length == 64 &&
-      policy.ledger.toList.all ("0123456789abcdef".contains ·) do
+  unless Hydra.Hex.isLowerHex 64 policy.ledger do
     throw "expected a lowercase 32-byte evaluation ledger identity"
   let fields ← policy.quota.getObj?
   unless !fields.isEmpty do throw "expected a nonempty evaluation quota object"

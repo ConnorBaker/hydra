@@ -234,33 +234,34 @@ public structure Sweep (K : Type) where
 
 variable {K : Type} [LinearOrder K] {p : Sweep K} {start : Nat} {possible : Finset K}
 
+/-- Project an evaluation `Sweep` onto the shared `HeldScan` at `lo := 0`. -/
+@[expose] public def Sweep.toHeldScan (s : Sweep K) :
+    HeldScan K s.config.ledger (s.config.evaluationBatch.getD 8) where
+  exe := s.exe
+  pin := s.pin
+  lo := 0
+  hi := s.hi
+  key := s.key
+  bottom := s.bottom
+  batch := s.batch
+  marker := s.marker
+  anchor := s.anchor
+  cut := s.cut
+  suffix := s.suffix
+  fresh := s.fresh
+  requests := s.requests
+  rows := s.rows
+  next := s.next
+
 /-- Count calls before a guaranteed revisit from the saved cursor. -/
 @[expose] public def Sweep.delay (s : Sweep K) (target : RecordedGrant) (start : Nat) (possible : Finset K) :=
-  (possible.filter (s.key (s.anchor start) < ·)).card + (possible.filter (· < s.key target.anchor)).card
+  s.toHeldScan.delay target start possible
 
 /-- Exact successful reads and faithful marker transfer through the first
 hit or the finite budget, whichever comes first. An empty suffix and its
 fresh read still count as one call. -/
 @[expose] public def Sweep.Wins (s : Sweep K) (target : RecordedGrant) (start : Nat) (possible : Finset K) : Prop :=
-  let size := s.config.evaluationBatch.getD 8; let db := s.config.ledger
-  let hit := s.key target.anchor; let request := target.call.key.request.toNat
-  let out := fun i => (s.rows i).toList.map (fun r => s.key r.anchor)
-  s.bottom < hit ∧ target.call.key.request ≤ s.hi ∧ hit ∈ possible ∧
-  (∀ g : RecordedGrant, s.key g.anchor = hit → g.call.key = target.call.key ∧ g.call.operation = target.call.operation) ∧
-  ∀ n ≤ s.delay target start possible, (∀ j < n, hit ∉ out (start+j)) →
-    let i := start+n
-    (∀ k ∈ s.suffix i ++ s.fresh i, k ∈ possible) ∧ (s.suffix i).Pairwise (· < ·) ∧ (s.fresh i).Pairwise (· < ·) ∧
-    markerFields (s.marker i) = some (s.anchor i, s.cut i) ∧
-    (∀ g : RecordedGrant, ∀ through, s.next i = some (markerText g.anchor through) → s.anchor (i+1) = g.anchor ∧ s.cut (i+1) = through) ∧
-    ∃ u t, heldRound s.exe db s.hi (some (s.marker i)) size 0 (some s.pin) u = .ok (s.rows i, s.next i) t ∧
-    (∀ rs v, heldPage s.exe db (s.cut i) (some (s.anchor i)) size 0 (some s.pin) u = .ok rs v →
-      rs.toList.map (fun r => s.key r.anchor) = page (fun k => k) (s.key (s.anchor i)) size (s.suffix i) ∧
-      (request ≤ (s.cut i).toNat → s.key (s.anchor i) < hit → hit ∈ s.suffix i)) ∧
-    (∀ v q w, heldPage s.exe db (s.cut i) (some (s.anchor i)) size 0 (some s.pin) u = .ok #[] v →
-      heldUpper s.exe db (some s.pin) s.hi v = .ok q w →
-      ∃ r, q = some r ∧ request ∈ s.requests i ∧ IsGreatest (s.requests i) r.toNat ∧
-        (heldPage s.exe db r none size 0 (some s.pin) w = .ok (s.rows i) t →
-          out i = page (fun k => k) s.bottom size (s.fresh i) ∧ hit ∈ s.fresh i))
+  s.toHeldScan.Wins target start possible
 
 /-- The original receipt and all supplied pages are authentic. -/
 @[expose] public def Sweep.Authentic (p : Sweep K) (row : RecordedGrant) : Prop :=
@@ -272,26 +273,18 @@ fresh read still count as one call. -/
 
 /-- The actual bounded evaluation read, with lower request bound zero. -/
 @[expose] public def Sweep.Read (p : Sweep K) (i : Nat) : Prop :=
-  ∃ u t, heldRound p.exe p.config.ledger p.hi (some (p.marker i)) (p.config.evaluationBatch.getD 8) 0 (some p.pin) u =
-    .ok (p.rows i, p.next i) t
+  p.toHeldScan.Read i
 
 /-- Recover the complete original request and assignment, including the
 expectation that the order key and the current dispatch both omit. -/
 public theorem Sweep.Wins.exact (seen : p.Wins row start possible) (auth : p.Authentic row) :
     ∃ d ≤ p.delay row start possible, p.Read (start+d) ∧ row ∈ p.rows (start+d) ∧ ∀ j < d, row ∉ p.rows (start+j) := by
-  obtain ⟨low, _, inRange, distinguish, calls⟩ := seen
   obtain ⟨stored, _, later, snapshots⟩ := auth
-  obtain ⟨d, within, mem, before⟩ := held_first_hit p.key row (p.delay row start possible) start p.rows distinguish
-    (held_progress p.key p.bottom row possible (fun _ => p.config.evaluationBatch.getD 8) (fun i => p.marker (start+i))
-      (fun i => p.anchor (start+i)) (fun i => p.cut (start+i)) (fun i => p.suffix (start+i)) (fun i => p.fresh (start+i))
-      (fun i => p.requests (start+i)) (fun i => p.rows (start+i)) (fun i => p.next (start+i)) low UInt64.zero_le inRange
-      distinguish fun i h prior => ⟨p.batch.1, calls i h prior⟩)
-    fun i actual mem key op => by
-      have record := snapshots _ actual mem
-      rw [key, op, GrantRecovery.State.records_survive_steps (later (Nat.zero_le _)) stored] at record
-      rcases actual with ⟨⟨⟩, _⟩; rcases row with ⟨⟨⟩, _⟩; simp at key op record; simp [key, op, record.1, record.2]
-  obtain ⟨_, _, _, _, _, u, t, reading, _⟩ := calls d within before
-  exact ⟨d, within, ⟨u, t, reading⟩, mem, fun j hj m => before j hj (List.mem_map.mpr ⟨row, Array.mem_toList_iff.mpr m, rfl⟩)⟩
+  obtain ⟨d, within, read, mem, before⟩ := HeldScan.Wins.first_row_of seen fun i actual mem key op => by
+    have record := snapshots _ actual mem
+    rw [key, op, GrantRecovery.State.records_survive_steps (later (Nat.zero_le _)) stored] at record
+    rcases actual with ⟨⟨⟩, _⟩; rcases row with ⟨⟨⟩, _⟩; simp at key op record; simp [key, op, record.1, record.2]
+  exact ⟨d, within, read, mem, fun j hj m => before j hj (List.mem_map.mpr ⟨row, Array.mem_toList_iff.mpr m, rfl⟩)⟩
 
 /-- Opening the consumer's configured evaluator routes. -/
 public def configure (config : Config) (endpointFor : Route → Except String (Endpoint e)) :=

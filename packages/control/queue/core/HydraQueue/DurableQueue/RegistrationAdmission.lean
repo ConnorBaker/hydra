@@ -58,6 +58,23 @@ def authorizeUsing (check : Call → IO Bool) : AdmissionLoop.Authorize UInt64 U
 def Port.authorize (port : Port) : AdmissionLoop.Authorize UInt64 UInt64 String :=
   authorizeUsing port.check
 
+/-- Diagnostic message emitted by `guardGrant` when authorization changes
+between preparation and grant. -/
+def optimisticContentionMessage : String :=
+  "registration authorization changed after reservation"
+
+/-- Typed classification of optimistic contention errors observed during admission. -/
+inductive ContentionReason where
+  /-- Registration authorization changed between reservation and grant. -/
+  | authorizationChanged
+  deriving DecidableEq, Repr
+
+/-- Classify an `IO.Error` raised during grant admission as optimistic contention. -/
+def classifyContention (err : IO.Error) : Option ContentionReason :=
+  if (err.toString.splitOn optimisticContentionMessage).length > 1 then
+    some .authorizationChanged
+  else none
+
 /-- Live admission reserves after preparing. Recheck between that reserve
 and the actual grant. A failed check leaves the preparation pending.
 The authority must still protect the checked facts through commit. -/
@@ -65,14 +82,14 @@ def guardGrant (check : Call → IO Bool) (store : ReservedStore UInt64 UInt64 S
     ReservedStore UInt64 UInt64 String Decision Read :=
   { store with grant := fun key operation request => do
       unless ← check ⟨key, operation, request⟩ do
-        throw (IO.userError "registration authorization changed after reservation")
+        throw (IO.userError optimisticContentionMessage)
       store.grant key operation request }
 
 /-- Classify the post-reservation optimistic contention error emitted by
 `guardGrant` when another controller claimed or changed the request between
 preparation and grant. -/
 def isOptimisticContention (err : IO.Error) : Bool :=
-  (err.toString.splitOn "registration authorization changed after reservation").length > 1
+  (classifyContention err).isSome
 
 def Port.guardedUsing (port : Port) (store : ReservedStore UInt64 UInt64 String Decision Read) :
     ReservedStore UInt64 UInt64 String Decision Read :=

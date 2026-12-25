@@ -4,7 +4,8 @@ public import HydraAdmission.Recoverable
 public import HydraAuthority.Discovery
 public import HydraAuthoritySession.Execution.Protocol.Reconciliation
 import all HydraAuthoritySession.Execution.Protocol.Reconciliation
-import Init.Data.Array.QSort
+import HydraFoundation.Concurrency
+import HydraFoundation.Distinct
 import Std.Data.HashSet.Basic
 import Std.Sync.Mutex
 
@@ -29,9 +30,7 @@ public inductive SweepError where
   | discoveryFailed (cause : IO.Error)
 
 private def uniqueKeys (keys : Array Key) : Array Key :=
-  letI : Hashable Key := ⟨fun key => hash (key.request, key.generation)⟩
-  (keys.foldl (fun (acc : Std.HashSet Key × Array Key) key =>
-    let (present, seen) := acc.1.containsThenInsert key; (seen, if present then acc.2 else acc.2.push key)) (∅, #[])).2
+  keys.distinctBy fun key => (key.request, key.generation)
 
 /-- Read a supplied inventory once and look up each listed generation through the
 execution capability. The inventory can describe a particular eligibility
@@ -52,16 +51,9 @@ public def runWith {OperationId Claimant Descriptor Evidence : Type}
   if maxConcurrent == 0 then return .error .invalidConcurrency
   let keys ← match ← observe.toBaseIO with
     | .error cause => return .error (.discoveryFailed cause) | .ok keys => pure (uniqueKeys keys)
-  let next ← Std.Mutex.new 0
-  let workers ← (List.range (min maxConcurrent keys.size)).mapM fun _ => BaseIO.asTask (prio := .dedicated) do
-    let mut results := #[]
-    repeat
-      let index ← next.atomically (modifyGet fun index => (index, index + 1))
-      let some key := keys[index]? | break
-      results := results.push (index, key, ← Recoverable.runWith execution key work accept)
-    return results
-  let results ← workers.foldlM (fun results worker => return results ++ (← IO.wait worker)) #[]
-  return .ok ((results.qsort (fun left right => left.1 < right.1)).map Prod.snd)
+  let results ← Hydra.Concurrency.mapBounded maxConcurrent keys fun key => do
+    return (key, ← Recoverable.runWith execution key work accept)
+  return .ok results
 
 /-- Sweep the ordinary recoverable completion store using its discovery handle. -/
 public def run {OperationId Claimant Descriptor Evidence : Type}

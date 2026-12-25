@@ -14,15 +14,16 @@ private def name := Grpc.Metadata.ascii "x-hydra-ingress-call"
 
 /-- One independent challenge per socket, including retries. -/
 def fresh : IO ByteArray := do
-  return (Hydra.Hex.encode (← IO.getRandomBytes 32)).toUTF8
+  return (← Hydra.Hex.randomHex 32).toUTF8
 
 /-- The same field travels on the request and on its response. -/
 def field (token : ByteArray) : Hpack.HeaderField := ⟨name, token⟩
 
 /-- Only the fixed-width lowercase hexadecimal profile can be reflected. -/
 def valid (token : ByteArray) : Bool :=
-  token.size == 64 && token.data.all fun byte =>
-    (48 ≤ byte && byte ≤ 57) || (97 ≤ byte && byte ≤ 102)
+  match String.fromUTF8? token with
+  | some text => Hydra.Hex.isLowerHex 64 text
+  | none => false
 
 private def reserved (h : Hpack.HeaderField) : Bool :=
   h.name == name || (String.fromUTF8? h.name).any (·.toLower == "x-hydra-ingress-call")

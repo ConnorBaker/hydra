@@ -133,7 +133,7 @@ structure Session where
   private planning : IO.Ref (Array Json)
 
 def Session.open (authority pool : String) (mode : PlannerMode) : IO Session := do
-  let sessionId := Hydra.Hex.encode (← IO.getRandomBytes 16)
+  let sessionId ← Hydra.Hex.randomHex 16
   pure ⟨authority, pool, sessionId, mode, ← IO.mkRef #[]⟩
 
 private def Session.event (session : Session) (sweep : Nat) (kind : String) (fields : Fields) : Json :=

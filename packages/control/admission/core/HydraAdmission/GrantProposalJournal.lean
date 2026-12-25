@@ -1,6 +1,7 @@
 module
 
 public import HydraAuthority.GrantProposal
+public import HydraFoundationAlgebras.TwoStageLedger
 public import Init.System.IO
 
 /-! Durable observations of the caller's grant operations in one configured
@@ -10,6 +11,7 @@ that submission after losing its process-local state. -/
 namespace Hydra.Controller.GrantProposalJournal
 
 open Hydra.Completion
+open Hydra.Semantics.TwoStageLedger
 
 /-- The committed observation of a prepare, including its exact replay. -/
 public inductive Preparation where
@@ -32,6 +34,84 @@ public inductive Settlement where
   /-- This reply contains no recorded comparison for the submitted call. -/
   | notRecorded
   deriving DecidableEq, Repr
+
+/-- Canonical pure ledger state for grant proposals, backed by `TwoStageLedger.Keyed`. -/
+public abbrev Model (OperationId Claimant Descriptor : Type) :=
+  Keyed.State (Key × OperationId) (GrantRecovery.Request Claimant Descriptor) GrantRecovery.Receipt
+
+/-- Translate a `TwoStageLedger.Keyed.WriteResult` from `record` into a `Preparation`. -/
+@[expose] public def Preparation.ofWriteResult :
+    Keyed.WriteResult → Option GrantRecovery.Receipt → Preparation
+  | .recorded, _ => .pending
+  | .replayed, none => .pending
+  | .replayed, some receipt => .settled receipt
+  | .conflict, _ => .conflict
+  | .unknown, _ => .conflict
+
+/-- Translate a `TwoStageLedger.Keyed.WriteResult` from `acknowledge` into a `Settlement`. -/
+@[expose] public def Settlement.ofWriteResult : Keyed.WriteResult → Settlement
+  | .recorded | .replayed => .settled
+  | .unknown => .unknown
+  | .conflict => .conflict
+
+/-- Pure `prepare` transition via `TwoStageLedger.Keyed.State.record`. -/
+@[expose] public def Model.prepare {OperationId Claimant Descriptor : Type}
+    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (state : Model OperationId Claimant Descriptor)
+    (call : GrantProposal.Call OperationId Claimant Descriptor) :
+    Preparation × Model OperationId Claimant Descriptor :=
+  let key := (call.key, call.operation)
+  let (res, next) := state.record key call.request
+  let existingReceipt := (state key).bind Keyed.Entry.receipt
+  (Preparation.ofWriteResult res existingReceipt, next)
+
+/-- Pure `settle` transition via `TwoStageLedger.Keyed.State.acknowledge`. -/
+@[expose] public def Model.settle {OperationId Claimant Descriptor : Type}
+    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (state : Model OperationId Claimant Descriptor)
+    (call : GrantProposal.Call OperationId Claimant Descriptor)
+    (result : ReservedGrant.Result) :
+    Settlement × Model OperationId Claimant Descriptor :=
+  match result with
+  | .grant (.recorded receipt) =>
+    let (res, next) := state.acknowledge (call.key, call.operation) call.request receipt
+    (Settlement.ofWriteResult res, next)
+  | _ => (.notRecorded, state)
+
+/-- Canonical SQL text representation of a recorded grant receipt shared by SQLite and PostgreSQL. -/
+@[expose] public def encodeReceipt : GrantRecovery.Receipt → String
+  | .granted assignment => toString assignment
+  | .rejected => "rejected"
+
+/-- Classify a stored row read back after `INSERT ... ON CONFLICT DO NOTHING`. -/
+@[expose] public def classifyPrepared {OperationId Claimant Descriptor : Type}
+    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (call : GrantProposal.Call OperationId Claimant Descriptor) :
+    GrantProposal.State OperationId Claimant Descriptor → IO Preparation
+  | .pending stored => return if stored = call then .pending else .conflict
+  | .settled stored receipt => return if stored = call then .settled receipt else .conflict
+  | .unprepared => throw (IO.userError "prepared call missing from grant proposal journal")
+
+/-- Classify a stored row read back after a SQLite/PostgreSQL `UPDATE` in `settle`. -/
+@[expose] public def classifySettled {OperationId Claimant Descriptor : Type}
+    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (call : GrantProposal.Call OperationId Claimant Descriptor)
+    (receipt : GrantRecovery.Receipt) :
+    GrantProposal.State OperationId Claimant Descriptor → Settlement
+  | .unprepared => .unknown
+  | .pending _ => .conflict
+  | .settled stored prior =>
+    if stored = call ∧ prior = receipt then .settled else .conflict
+
+/-- Decode a newline-delimited pending-proposal query reply using `parseEntry`. -/
+public def parsePendingRows {OperationId Claimant Descriptor : Type}
+    (answer : String) (parseEntry : String → IO (GrantProposal.State OperationId Claimant Descriptor))
+    (unexpected : String := "settled call returned by pending-proposal query") :
+    IO (Array (GrantProposal.Call OperationId Claimant Descriptor)) := do
+  if answer.isEmpty then return #[]
+  (answer.splitOn "\n").toArray.mapM fun row => do
+    let .pending call ← parseEntry row | throw (IO.userError unexpected)
+    return call
 
 /-- A caller journal for exact grant recovery. The scope and operation
 identities are supplied by the caller. Write errors can leave the local

@@ -51,7 +51,7 @@ private theorem withheld_false (call : Call UInt64 UInt64 String) (s : World) :
   | mk a t =>
     dsimp only
     apply Triple.of_BaseIO h
-    unfold withheld
+    unfold withheld withheldWith
     set_option experimental.vcgen true in vcgen <;> grind
 
 /-- For a realization, the check succeeds exactly when this call selects a

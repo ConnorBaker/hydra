@@ -145,45 +145,39 @@ private def selections := "SELECT concat(invocation, ':', attempt, ':', encode(n
       encode(selection, 'hex'), ':', ordinal, ':', encode(evidence, 'hex'), ':', request_id)
     FROM hydra_realization_registration.bindings"
 
+private def dialect : RegistrationSql.RealizationSqlDialect where
+  table := "hydra_realization_registration.bindings"
+  selectionRows := selections
+  attemptCol := "attempt"
+  decodeRequest := RegistrationSql.decodeUInt64
+  requestExpr := toString
+
 private def observe (execute : Transaction) :
     IO (Array (Intent Attempt (List String) String ByteArray × Hydra.Completion.Key)) := do
   RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
     (← execute (selections ++ " ORDER BY request_id;") true)
 
-private def readSelections (read : String → IO String) (suffix : String) :
-    IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key)) := do
-  RegistrationSql.decodeInventory RegistrationSql.decodeUInt64 (← read (selections ++ suffix))
-
 /-- Recover one immutable selection by its assigned completion key under
 the caller's transaction guard. This registry allocates generation zero. -/
 public def byKeyUsing (read : String → IO String) (key : Hydra.Completion.Key) :
-    IO (Option RealizationHandoff.SelectedIntent) := do
-  if key.generation != 0 then return none
-  let rows ← RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
-    (← read (selections ++ s!" WHERE request_id = {key.request};"))
-  if rows.isEmpty then return none
-  let #[(intent, found)] := rows | throw (IO.userError "ambiguous realization key")
-  unless found == key do throw (IO.userError "unexpected realization key")
-  return some intent
+    IO (Option RealizationHandoff.SelectedIntent) :=
+  dialect.byKeyUsing read key
 
 /-- Read one attempt in registration order in a single snapshot. The caller
 supplies the same history guard as for the original registrations. -/
 public def byAttemptUsing (read : String → IO String) (attempt : Attempt) :
     IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key)) :=
-  readSelections read s!" WHERE invocation = {attempt.invocation} AND attempt = {attempt.number} ORDER BY request_id;"
+  dialect.byAttemptUsing read attempt
 
 /-- Bound a scan by the last committed request without reading evidence. -/
-public def lastRequestUsing (read : String → IO String) : IO (Option UInt64) := do
-  Hydra.Sql.parseOptionalLine
-    (← read "SELECT request_id FROM hydra_realization_registration.bindings ORDER BY request_id DESC LIMIT 1;")
-    RegistrationSql.decodeUInt64
+public def lastRequestUsing (read : String → IO String) : IO (Option UInt64) :=
+  dialect.lastRequestUsing read
 
 /-- Read a bounded keyset page under the caller's history checks.
 Request zero belongs to the first page. -/
 public def pageUsing (read : String → IO String) (after : Option UInt64) (limit : Nat) :
-    IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key)) := do
-  let cursor := after.elim "" fun request => s!" WHERE request_id > {request}"
-  readSelections read (cursor ++ s!" ORDER BY request_id LIMIT {min limit 256};")
+    IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key)) :=
+  dialect.pageUsing read after limit
 
 /-- Require the configured allocation interval even for an empty source.
 The caller must check the original history in this transaction. -/
@@ -198,7 +192,7 @@ public def inRange (read : String → IO String) (first last : UInt64) (sql : St
 for the initial anchor. Later evidence is outside this query. -/
 public def pageThroughUsing (read : String → IO String) (after through : UInt64) (limit : Nat) :
     IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key)) :=
-  readSelections read s!" WHERE request_id > {after} AND request_id <= {through} ORDER BY request_id LIMIT {min limit 256};"
+  dialect.pageThroughUsing read after through limit
 
 /-- Open a durable registry through the configured PostgreSQL transaction port. The
 inclusive request interval is exclusively owned by this registry in the

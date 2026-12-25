@@ -47,9 +47,10 @@ structure Source (role : Role) (pin : LedgerLineage) where
   /-- Read from the observed marker, returning the next marker when available. -/
   read : Option String → IO (Array (Grant role pin) × Option String)
 
-/-- Start every visit before joining. An unavailable worker does not
-prevent another grant on this page from being considered. -/
-def consider (visit : Grant role pin → IO Unit) (rows : Array (Grant role pin)) : IO Bool := do
+/-- Start every visit before joining using a configurable log sink. An
+unavailable worker does not prevent another grant on this page from being considered. -/
+def considerWithLog (log : String → IO Unit) (visit : Grant role pin → IO Unit)
+    (rows : Array (Grant role pin)) : IO Bool := do
   let tasks ← rows.mapM fun row => IO.asTask (prio := .dedicated) (visit row)
   let mut failed := false
   for (row, task) in rows.zip tasks do
@@ -57,8 +58,24 @@ def consider (visit : Grant role pin → IO Unit) (rows : Array (Grant role pin)
       failed := true
       let key := row.call.key
       let anchor := s!"{key.request}:{key.generation}:{row.call.operation}"
-      IO.eprintln s!"hydra-scheduler: held {role.name} {anchor}: {cause}"
+      log s!"hydra-scheduler: held {role.name} {anchor}: {cause}"
   return failed
+
+/-- Start every visit before joining. An unavailable worker does not
+prevent another grant on this page from being considered. -/
+def consider (visit : Grant role pin → IO Unit) (rows : Array (Grant role pin)) : IO Bool :=
+  considerWithLog IO.eprintln visit rows
+
+/-- Recheck any additional role-specific binding after all joins, before
+attempting to save the marker, using a configurable log sink. -/
+def runWithLog (log : String → IO Unit) (source : Source role pin)
+    (visit : Grant role pin → IO Unit) (verify : IO Unit) (once : Bool) : IO Unit :=
+  WindowCursor.withPage source.observe source.read fun rows finish => do
+    let failed ← considerWithLog log visit rows
+    verify
+    finish do
+      if failed && once then
+        throw (IO.userError s!"the {role.name} pass had unavailable observations")
 
 /-- Recheck any additional role-specific binding after all joins, before
 attempting to save the marker. Report a one-shot failure after that attempt. -/

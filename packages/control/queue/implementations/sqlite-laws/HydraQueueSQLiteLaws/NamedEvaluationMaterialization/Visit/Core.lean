@@ -251,7 +251,7 @@ public theorem checked_iff_perm {ledger pool maximum batch round a b u requested
     (filtered : rules = config.selections.filter (fun r => r.authority == work.authority && r.profile == work.profile))
     (read : SelectionRead sqlite registrations grant requested s u) :
     Checked sqlite registrations grant rules s t ↔ (rules.toList.map fun r => (r.name, r.output)).Perm requested ∧ u = t := by
-  unfold openRounds openRoundsUsing at opened; obtain ⟨⟨⟩, _, check, _⟩ := EIO.bind_ok opened
+  unfold openRounds openRoundsWithLog openRoundsUsing at opened; obtain ⟨⟨⟩, _, check, _⟩ := EIO.bind_ok opened
   have unique := distinct_selections (work := work) (IO.ofExcept_ok check).1
   change rules = rulesFor config.selections work at filtered; rw [← filtered] at unique
   obtain ⟨_, _, _, _, entries, lookup, utf8, json, parsed, rfl⟩ := read

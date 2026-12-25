@@ -137,18 +137,6 @@ def expectationQuery (id : Identity) (key : Key) : ByteArray :=
 /-- The transport-independent expectation returned by this reader. -/
 abbrev CheckedExpectation := Hydra.Controller.BuildIngress.CheckedExpectation
 
-/-- Use a trusted service and a retained submission and receipt. A missing
-expectation also covers incomplete reads and outputs whose path was omitted.
-Keep the full Observe reply to distinguish these cases. -/
-def acceptExpectation (limit : Nat) (id : Identity) (key : Key) (saved : Build)
-    (reply : Grpc.CallResult) : Option CheckedExpectation :=
-  if let .ok := reply.status.code then
-    match saved.expectedPath, decodeAnswer limit (expectationQuery id key) reply.message with
-    | some path, some (.registered found build (.terminal .succeeded) (some grant)) =>
-      if found = key ∧ build = saved ∧ saved.destination = none then some ⟨id, key, saved, grant, path⟩ else none
-    | _, _ => none
-  else none
-
 end Observe
 
 /-- A stream number can be reused on a different connection. Give each

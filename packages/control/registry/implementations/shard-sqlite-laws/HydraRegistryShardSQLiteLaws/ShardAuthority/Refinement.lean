@@ -306,12 +306,8 @@ private theorem optionT_readerT_bind_some {ρ α β : Type} {x : OptionT (Reader
   cases res with | none => cases (Hydra.WP.EIO.pure_ok hk).1 | some a => exact ⟨a, m, hx, hk⟩
 
 private theorem optionT_readerT_guard_some {ρ : Type} {p : Prop} [Decidable p] {r : ρ} {u : Unit} {s t : World}
-    (ok : (guard p : OptionT (ReaderT ρ IO) Unit).run.run r s = .ok (some u) t) : p ∧ s = t := by
-  by_cases hp : p
-  · simp only [guard, hp, ↓reduceIte, pure, OptionT.pure, OptionT.mk, OptionT.run, ReaderT.pure, ReaderT.run] at ok
-    exact ⟨hp, (Hydra.WP.EIO.pure_ok ok).2⟩
-  · simp only [guard, hp, ↓reduceIte, failure, OptionT.fail, OptionT.mk, OptionT.run, ReaderT.run] at ok
-    cases (Hydra.WP.EIO.pure_ok ok).1
+    (ok : (guard p : OptionT (ReaderT ρ IO) Unit).run.run r s = .ok (some u) t) : p ∧ s = t :=
+  Hydra.WP.OptionT.readerT_guard_some_iff.mp ok
 
 /-- A successful fresh check reads the assigned producer at the cited ordinal.
 The observed row, including its original JSONL text, justifies a citation in

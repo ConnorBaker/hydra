@@ -51,7 +51,8 @@ public def Config.clients (config : Config) (connect : Route → α) :
 /-- Scan a bounded page, resuming from the claimant roster's durable cursor
 across process replacements. Each uncertain attempt keeps its own charge. -/
 public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
-    (connect : Route → WorkerDispatch.ScopedTransport) : IO Unit := do
+    (connect : Route → WorkerDispatch.ScopedTransport)
+    (log : String → IO Unit := IO.eprintln) : IO Unit := do
   let config : Config ← DurableQueue.readJsonFile file
   let sqlite ← DurableQueue.resolveSQLite config.sqlite "configure SQLite or set HYDRA_SCHEDULER_SQLITE"
   DurableQueue.checkAbsPaths #[sqlite, config.ledger] "configure absolute SQLite and ledger paths"
@@ -84,7 +85,7 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
       DurableQueue.HeldRound.run source (fun row =>
         advanceWith ledger (verifySQLite id sqlite config.ledger) clients[row.call.request.claimant]?
           (some settleUnused) row.call row.assignment) verify once
-    catch cause => if once then throw cause else IO.eprintln s!"hydra-scheduler: realization sweep: {cause}"
+    catch cause => if once then throw cause else log s!"hydra-scheduler: realization sweep: {cause}"
     if once then return
     IO.sleep interval.toUInt32
 

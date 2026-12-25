@@ -46,7 +46,7 @@ private def query (executable database : System.FilePath) (sql : String)
   Hydra.Sql.SQLite.queryStrictPooled executable database sql
     "SQLite jobset run registry failed" create readOnly 5000 (foreignKeys := true)
 
-private def blob (value : ByteArray) : String := s!"X'{Hydra.Sql.encodeBlob value}'"
+private def blob (value : ByteArray) : String := Hydra.Sql.SQLite.sqlBlob value
 
 private def attachmentSchema := "CREATE TABLE IF NOT EXISTS hydra_jobset_registry_attachment (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1), authority BLOB NOT NULL, identity BLOB NOT NULL CHECK (length(identity) = 32)) STRICT;"
@@ -69,19 +69,29 @@ private def transaction (executable database : System.FilePath) (access : Access
     | .attached expected => pure s!"{unreserved} AND EXISTS (SELECT 1 FROM hydra_jobset_registry_attachment
         WHERE singleton = 1 AND authority = {blob expected.authority} AND identity = {blob expected.identity})"
     | .reserved assignment => pure (matchesAllocation assignment)
-  let guard := s!"CREATE TEMP TABLE hydra_trigger_attachment_check (exact INTEGER NOT NULL CHECK (exact = 1));
-    INSERT INTO hydra_trigger_attachment_check SELECT {condition};"
+  let guard := Hydra.Sql.SQLite.tempCheck "hydra_trigger_attachment_check" condition
   query executable database ("PRAGMA temp_store = MEMORY;" ++ (if write then "BEGIN IMMEDIATE;" else "BEGIN;") ++ guard ++ sql ++ "COMMIT;")
 
 private def runColumns : String := "invocation || ':' || lower(hex(submission)) || ':' || lower(hex(binding))"
 private def entryColumns : String := "lower(hex(trigger)) || ':' || " ++ runColumns
+
+private def dialect : RegistrySqlDialect where
+  engine := "SQLite"
+  table := "hydra_jobset_runs"
+  triggerCol := "trigger"
+  blob := blob
+  equalBytes := fun col val => s!"{col} = {blob val}"
+  runColumns := runColumns
+  entryColumns := entryColumns
+  scopeHexExpr := "lower(hex(scope))"
+  unionScopeSelect := fun _scope => "lower(hex(scope)) AS scope_hex"
 
 private def ensure (executable database : System.FilePath) (access : Access)
     (scope trigger submission binding : ByteArray) : IO (Registration ByteArray ByteArray) := do
   let (first, last, enter, leave) := match access with
     | .reserved a => (a.allocation.first, a.allocation.last,
         "UPDATE hydra_jobset_allocation SET issuing = 1;", "UPDATE hydra_jobset_allocation SET issuing = 0;")
-    | _ => (1, 9223372036854775807, "", "")
+    | _ => (1, JobsetRunRegistrySql.maxSignedInvocation.toNat, "", "")
   let sql := s!"{enter}
     INSERT INTO hydra_jobset_runs (invocation, scope, trigger, submission, binding)
     SELECT previous + 1, {blob scope}, {blob trigger}, {blob submission}, {blob binding}
@@ -93,8 +103,7 @@ private def ensure (executable database : System.FilePath) (access : Access)
   parseRegistration (← transaction executable database access true sql)
 
 private def lookupSql (scope trigger : ByteArray) (ordinary : Bool := false) : String :=
-  let guard := if ordinary then s!" AND {unreserved}" else ""
-  s!"SELECT {runColumns} FROM hydra_jobset_runs WHERE scope = {blob scope} AND trigger = {blob trigger}{guard};"
+  dialect.lookupSql scope trigger (if ordinary then s!" AND {unreserved}" else "")
 
 /-- Read a trigger from an ordinary registry through a read-only SQLite
 connection without initializing the database. A retained range assignment
@@ -116,20 +125,17 @@ public def lookupExisting (executable database : System.FilePath) (scope trigger
 
 private def scopeRead {α : Type} (executable database : System.FilePath) (access : Access)
     (parse : String → IO α) (scope : ByteArray) (tail : String) : IO α := do
-  parse (← transaction executable database access false
-    s!"SELECT {entryColumns} FROM hydra_jobset_runs WHERE scope = {blob scope} {tail};")
+  parse (← transaction executable database access false (dialect.scopeQuerySql scope tail))
 
 /-- The last invocation in the scope without loading its binding or submission. -/
 public def latestInvocation (executable database : System.FilePath) (scope : ByteArray) : IO (Option UInt64) := do
-  let row ← query executable database
-    s!"SELECT invocation FROM hydra_jobset_runs WHERE scope = {blob scope} ORDER BY invocation DESC LIMIT 1;"
+  let row ← query executable database (dialect.latestInvocationSql scope)
   Hydra.Sql.parseOptionalLine row Hydra.Sql.decodeUInt64
 
 /-- Recover a binding using the caller's SQLite snapshot checks. -/
 public def byInvocationUsing (execute : String → IO String) (invocation : UInt64) :
     IO (Option (ByteArray × Run ByteArray ByteArray)) := do
-  parseLatest (← execute s!"SELECT lower(hex(scope)) || ':' || {runColumns}
-    FROM hydra_jobset_runs WHERE invocation = {invocation};")
+  parseLatest (← execute (dialect.byInvocationSql invocation))
 
 /-- Look up the retained scope and binding of one invocation by its durable
 key. This lets proposal recovery identify the original enrollment even when
@@ -140,24 +146,8 @@ public def byInvocation (executable database : System.FilePath) (invocation : UI
 
 private def inventoryScopes (executable database : System.FilePath) (access : Access)
     (scopes : Array ByteArray) :
-    IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) := do
-  if scopes.isEmpty then return #[]
-  let unique := scopes.foldl (init := (#[] : Array ByteArray)) fun acc s =>
-    if acc.contains s then acc else acc.push s
-  let parts := unique.toList.map fun scope =>
-    s!"SELECT lower(hex(scope)) AS scope_hex, invocation, {entryColumns} AS entry FROM hydra_jobset_runs WHERE scope = {blob scope}"
-  let unionSql := String.intercalate " UNION ALL " parts
-  let sql := s!"SELECT scope_hex || ' ' || entry FROM ({unionSql}) ORDER BY scope_hex, invocation;"
-  let raw ← transaction executable database access false sql
-  let mut grouped : Std.HashMap ByteArray (Array (ByteArray × Run ByteArray ByteArray)) := {}
-  if !raw.isEmpty then
-    for line in raw.splitOn "\n" do
-      let [scopeHex, payload] := line.splitOn " "
-        | throw (IO.userError "invalid multi-scope inventory row from SQLite")
-      let scope ← Hydra.Sql.decodeBlobIO "invalid scope hex from SQLite" scopeHex
-      let parsed ← parseInventory payload
-      grouped := grouped.insert scope (grouped.getD scope #[] ++ parsed)
-  return scopes.map fun scope => (scope, grouped.getD scope #[])
+    IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) :=
+  dialect.inventoryScopesUsing (transaction executable database access false) scopes
 
 private def opened (executable database : System.FilePath) (access : Access) : ByteRegistry := {
   ensure := ensure executable database access
@@ -167,7 +157,7 @@ private def opened (executable database : System.FilePath) (access : Access) : B
   inventoryScopes? := some (inventoryScopes executable database access)
   pageCeiling := some ⟨maxPageSize, by decide⟩
   page := fun scope after limit =>
-    if limit == 0 || after ≥ 9223372036854775807 then return #[]
+    if limit == 0 || after ≥ JobsetRunRegistrySql.maxSignedInvocation then return #[]
     else scopeRead executable database access parseInventory scope
       s!"AND invocation > {after} ORDER BY invocation LIMIT {min limit maxPageSize}"
 }

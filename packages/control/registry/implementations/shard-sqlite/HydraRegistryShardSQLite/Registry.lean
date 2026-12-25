@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluationShards.ShardAuthority.Registry
-import HydraSqlSQLite.Client
+public import HydraSqlSQLite.Client
 import HydraSqlApi.Batch
 
 /-!
@@ -21,7 +21,6 @@ namespace Hydra.Controller.ShardAuthority.SQLite
 
 open Lean
 open Hydra.Sql.SQLite (query)
-open Hydra.Sql (encodeBlob)
 
 -- Keep the SQLite names used by current callers.
 export Ledger (Obligation Parent initialPartition initialPartition_exact initialPartition_perm
@@ -79,7 +78,7 @@ COMMIT;
 "#
 
 private def blobBytes (value : ByteArray) : String :=
-  s!"X'{encodeBlob value}'"
+  Hydra.Sql.SQLite.sqlBlob value
 
 /-- Encode a value as its exact JSON bytes in a SQLite byte literal. -/
 public def blob [ToJson α] (value : α) : String :=
@@ -119,7 +118,7 @@ private structure Context where
 private abbrev RegistryM := ReaderT Context IO
 
 private def tempCheck (table cond : String) : String :=
-  s!"CREATE TEMP TABLE {table}(ok INTEGER CHECK(ok = 1));\n    INSERT INTO {table} SELECT {cond};"
+  Hydra.Sql.SQLite.tempCheck table (if (cond.splitOn " FROM ").length > 1 then s!"(SELECT {cond})" else cond)
 
 private def queryM (sql : String) : RegistryM String := do
   let ctx ← read

@@ -162,6 +162,18 @@ public structure Contribution where
   /-- Successful receipts in the declared registry scope. -/
   batch : Batch
 
+/-- Merge an arbitrary list of receipt sets over `View.merge`, starting from
+the base view `empty`. -/
+@[expose] public def mergeBatchViews {α : Type} (empty : Hydra.Release.View (fun _ : Path => α))
+    (project : Batch → Hydra.Release.View (fun _ : Path => α)) :
+    List Batch → Hydra.Release.View (fun _ : Path => α)
+  | [] => empty
+  | b :: rest => (project b).merge (mergeBatchViews empty project rest)
+
+/-- Combine all receipt sets from a list of `Contribution` entries. -/
+@[expose] public def Contribution.allReceipts (contributions : List Contribution) : List Receipt :=
+  contributions.flatMap (·.batch.successes)
+
 /-- Proposed reassembly of a versioned direct release. Independent reads
 supply the manifest, registry, scans, history and accepted receipts. -/
 public structure Assembly where
@@ -176,6 +188,11 @@ public structure Assembly where
   /-- Complete receiving certificate at one observation. -/
   receiver : Destination
 
+/-- Construct an `Assembly` from a list of contributions, keeping the
+2-contribution wrapper fields for existing callers. -/
+@[expose] public def Assembly.contributions (input : Assembly) : List Contribution :=
+  [input.left, input.right]
+
 namespace Assembly
 variable (revision : String × Nat) (input : Assembly)
 
@@ -185,7 +202,7 @@ private theorem contains_iff (xs : List Receipt) (r : Receipt) : contains xs r �
   ⟨fun ⟨⟨_, _, _⟩, mem, rfl, rfl, rfl⟩ => mem, fun h => ⟨r, h, rfl, rfl, rfl⟩⟩
 
 /-- All delivered receipts, independently of retries or batch boundaries. -/
-public def receipts := input.left.batch.successes ++ input.right.batch.successes
+@[expose] public def receipts := Contribution.allReceipts input.contributions
 
 /-- Even an empty result needs the right scopes, valid registry,
 closed receiving certificate and complete scan history for every candidate. -/
@@ -246,7 +263,8 @@ public theorem complete (ok : validate m o check cut read revision input = some 
       Receipt.witness '' {r | r ∈ o.left.successes} ∪ Receipt.witness '' {r | r ∈ o.right.successes}
     rw [← Set.image_union, ← Set.image_union]; congr 1; ext r
     simp only [Set.mem_union, Set.mem_ofPred_eq, ← List.mem_append]
-    exact ⟨fun m => (contains_iff ..).mp (issued r m), fun m => (contains_iff ..).mp (all r m)⟩
+    exact ⟨fun m => (contains_iff ..).mp (issued r (by simpa [receipts, contributions, Contribution.allReceipts] using m)),
+           fun m => by simpa [receipts, contributions, Contribution.allReceipts] using (contains_iff ..).mp (all r m)⟩
   have support : p.Compatible input.delivery revision := ⟨left, right, fun a r _ =>
     (Hydra.Release.View.merge_supportedBy_iff ..).mp (by
       have eq := Set.ext_iff.mp same; simp only [Hydra.Release.View.SupportedBy, Hydra.Release.View.merge,

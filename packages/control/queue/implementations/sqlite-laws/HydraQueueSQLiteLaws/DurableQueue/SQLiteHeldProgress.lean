@@ -347,7 +347,7 @@ public theorem Stable.offered (s : c.Stable n) (enough : n * c.size < c.roster.l
     (i : Nat) (h : i ≤ n) {β : Type} (visit : Array RecordedGrant → (IO β → IO β) → IO β) :
     let w := c.window i
     WindowCursor.withPage c.observe c.read visit w.before = visit (c.page (i*c.size)) (finish w) w.visitAt := by
-  dsimp only; unfold WindowCursor.withPage
+  dsimp only; unfold WindowCursor.withPage WindowCursorM.withPageM
   erw [EIO.bind_of_ok _ (s.observe i h), EIO.bind_of_ok _ (s.success i h), (s.pages enough i h).1]; rfl
 
 /-- With an initially absent cursor, position k in the stable roster
@@ -418,6 +418,94 @@ open Cslib Filter Controller.NamedRealizationConsumer CausalAdmission
 local notation "Journal" => GrantRecovery.State UInt64 UInt64 String
 variable {K : Type} [LinearOrder K]
 
+/-- Core SQL responses and ordered snapshots for one held scan, parameterized
+by `(ledgerPath, batchSize)` independently of evaluation vs realization config. -/
+public structure HeldScan (K : Type) (ledgerPath : System.FilePath) (batchSize : Nat) where
+  /-- Configured SQLite executable. -/
+  exe : System.FilePath
+  /-- Reservation lineage checked by inventory reads. -/
+  pin : LedgerLineage
+  /-- Inclusive lower request bound. -/
+  lo : UInt64
+  /-- Inclusive upper request bound. -/
+  hi : UInt64
+  /-- Order embedding of the SQL anchor tuples. -/
+  key : String → K
+  /-- Starting cursor before every eligible tuple. -/
+  bottom : K
+  /-- Batch bound checked at startup. -/
+  batch : 0 < batchSize ∧ batchSize ≤ 32
+  /-- Saved marker at each call. -/
+  marker : Nat → String
+  /-- Decoded exclusive tuple position. -/
+  anchor : Nat → String
+  /-- Decoded inclusive round bound. -/
+  cut : Nat → UInt64
+  /-- Ordered snapshot used for the suffix. -/
+  suffix : Nat → List K
+  /-- Ordered snapshot at a restart. -/
+  fresh : Nat → List K
+  /-- Held request numbers at the separate maximum read. -/
+  requests : Nat → Set Nat
+  /-- Page returned to the consumer. -/
+  rows : Nat → Array RecordedGrant
+  /-- Marker returned with the page. -/
+  next : Nat → Option String
+
+/-- Count calls before a guaranteed revisit from the saved cursor. -/
+@[expose] public def HeldScan.delay {ledgerPath : System.FilePath} {batchSize : Nat}
+    (s : HeldScan K ledgerPath batchSize) (target : RecordedGrant) (start : Nat) (possible : Finset K) :=
+  (possible.filter (s.key (s.anchor start) < ·)).card + (possible.filter (· < s.key target.anchor)).card
+
+/-- Exact successful reads and faithful marker transfer through the first
+hit or the finite budget, whichever comes first. -/
+@[expose] public def HeldScan.Wins {ledgerPath : System.FilePath} {batchSize : Nat}
+    (s : HeldScan K ledgerPath batchSize) (target : RecordedGrant) (start : Nat) (possible : Finset K) : Prop :=
+  let hit := s.key target.anchor; let request := target.call.key.request.toNat
+  let out := fun i => (s.rows i).toList.map (fun r => s.key r.anchor)
+  s.bottom < hit ∧ s.lo ≤ target.call.key.request ∧ hit ∈ possible ∧
+  (∀ g : RecordedGrant, s.key g.anchor = hit → g.call.key = target.call.key ∧ g.call.operation = target.call.operation) ∧
+  ∀ n ≤ s.delay target start possible, (∀ j < n, hit ∉ out (start+j)) →
+    let i := start+n
+    (∀ k ∈ s.suffix i ++ s.fresh i, k ∈ possible) ∧ (s.suffix i).Pairwise (· < ·) ∧ (s.fresh i).Pairwise (· < ·) ∧
+    markerFields (s.marker i) = some (s.anchor i, s.cut i) ∧
+    (∀ g : RecordedGrant, ∀ through, s.next i = some (markerText g.anchor through) → s.anchor (i+1) = g.anchor ∧ s.cut (i+1) = through) ∧
+    ∃ u t, heldRound s.exe ledgerPath s.hi (some (s.marker i)) batchSize s.lo (some s.pin) u = .ok (s.rows i, s.next i) t ∧
+    (∀ rs v, heldPage s.exe ledgerPath (s.cut i) (some (s.anchor i)) batchSize s.lo (some s.pin) u = .ok rs v →
+      rs.toList.map (fun r => s.key r.anchor) = page id (s.key (s.anchor i)) batchSize (s.suffix i) ∧
+      (request ≤ (s.cut i).toNat → s.key (s.anchor i) < hit → hit ∈ s.suffix i)) ∧
+    (∀ v q w, heldPage s.exe ledgerPath (s.cut i) (some (s.anchor i)) batchSize s.lo (some s.pin) u = .ok #[] v →
+      heldUpper s.exe ledgerPath (some s.pin) s.hi v = .ok q w →
+      ∃ r, q = some r ∧ request ∈ s.requests i ∧ IsGreatest (s.requests i) r.toNat ∧
+        (heldPage s.exe ledgerPath r none batchSize s.lo (some s.pin) w = .ok (s.rows i) t →
+          out i = page id s.bottom batchSize (s.fresh i) ∧ hit ∈ s.fresh i))
+
+/-- A successful pinned call at this index, with the supplied rows and
+the returned marker. Winning its cursor update is an external premise. -/
+@[expose] public def HeldScan.Read {ledgerPath : System.FilePath} {batchSize : Nat}
+    (s : HeldScan K ledgerPath batchSize) (i : Nat) : Prop :=
+  ∃ u t, heldRound s.exe ledgerPath s.hi (some (s.marker i)) batchSize s.lo (some s.pin) u =
+    .ok (s.rows i, s.next i) t
+
+/-- First hit inside a winning `HeldScan` window, parameterized over an
+arbitrary uniqueness proof for rows with matching key and operation. -/
+public theorem HeldScan.Wins.first_row_of {ledgerPath : System.FilePath} {batchSize : Nat}
+    {s : HeldScan K ledgerPath batchSize} {target : RecordedGrant} {start : Nat} {possible : Finset K}
+    (seen : s.Wins target start possible)
+    (unique : ∀ i actual, actual ∈ s.rows (start + i) →
+      actual.call.key = target.call.key → actual.call.operation = target.call.operation → actual = target) :
+    ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧
+      ∀ n < d, s.key target.anchor ∉ (s.rows (start+n)).toList.map (fun r => s.key r.anchor) := by
+  obtain ⟨low, fromLo, inRange, distinguish, calls⟩ := seen
+  obtain ⟨d, within, mem, before⟩ := held_first_hit s.key target (s.delay target start possible) start s.rows distinguish
+    (held_progress s.key s.bottom target possible (fun _ => batchSize) (fun i => s.marker (start+i))
+      (fun i => s.anchor (start+i)) (fun i => s.cut (start+i)) (fun i => s.suffix (start+i)) (fun i => s.fresh (start+i))
+      (fun i => s.requests (start+i)) (fun i => s.rows (start+i)) (fun i => s.next (start+i)) low fromLo inRange
+      distinguish fun i h prior => ⟨s.batch.1, calls i h prior⟩)
+    unique
+  obtain ⟨_, _, _, _, _, u, t, reading, _⟩ := calls d within before
+  exact ⟨d, within, ⟨u, t, reading⟩, mem, before⟩
+
 /-- The SQL responses and ordered snapshots supplied for one held scan.
 Each index counts one successful call winning the marker comparison. -/
 public structure Scan (K : Type) where
@@ -454,33 +542,34 @@ public structure Scan (K : Type) where
   /-- Marker returned with the page. -/
   next : Nat → Option String
 
+/-- Project a realization `Scan` onto the parameterized `HeldScan`. -/
+@[expose] public def Scan.toHeldScan (s : Scan K) :
+    HeldScan K s.config.ledger (s.config.realizationBatch.getD 8) where
+  exe := s.exe
+  pin := s.pin
+  lo := s.lo
+  hi := s.hi
+  key := s.key
+  bottom := s.bottom
+  batch := s.batch
+  marker := s.marker
+  anchor := s.anchor
+  cut := s.cut
+  suffix := s.suffix
+  fresh := s.fresh
+  requests := s.requests
+  rows := s.rows
+  next := s.next
+
 /-- Count calls before a guaranteed revisit from the saved cursor. -/
 @[expose] public def Scan.delay (s : Scan K) (target : RecordedGrant) (start : Nat) (possible : Finset K) :=
-  (possible.filter (s.key (s.anchor start) < ·)).card + (possible.filter (· < s.key target.anchor)).card
+  s.toHeldScan.delay target start possible
 
 /-- Exact successful reads and faithful marker transfer through the first
 hit or the finite budget, whichever comes first. An empty suffix and its
 fresh read still count as one call. -/
 @[expose] public def Scan.Wins (s : Scan K) (target : RecordedGrant) (start : Nat) (possible : Finset K) : Prop :=
-  let size := s.config.realizationBatch.getD 8; let db := s.config.ledger
-  let hit := s.key target.anchor; let request := target.call.key.request.toNat
-  let out := fun i => (s.rows i).toList.map (fun r => s.key r.anchor)
-  s.bottom < hit ∧ s.lo ≤ target.call.key.request ∧ hit ∈ possible ∧
-  (∀ g : RecordedGrant, s.key g.anchor = hit → g.call.key = target.call.key ∧ g.call.operation = target.call.operation) ∧
-  ∀ n ≤ s.delay target start possible, (∀ j < n, hit ∉ out (start+j)) →
-    let i := start+n
-    (∀ k ∈ s.suffix i ++ s.fresh i, k ∈ possible) ∧ (s.suffix i).Pairwise (· < ·) ∧ (s.fresh i).Pairwise (· < ·) ∧
-    markerFields (s.marker i) = some (s.anchor i, s.cut i) ∧
-    (∀ g : RecordedGrant, ∀ through, s.next i = some (markerText g.anchor through) → s.anchor (i+1) = g.anchor ∧ s.cut (i+1) = through) ∧
-    ∃ u t, heldRound s.exe db s.hi (some (s.marker i)) size s.lo (some s.pin) u = .ok (s.rows i, s.next i) t ∧
-    (∀ rs v, heldPage s.exe db (s.cut i) (some (s.anchor i)) size s.lo (some s.pin) u = .ok rs v →
-      rs.toList.map (fun r => s.key r.anchor) = page id (s.key (s.anchor i)) size (s.suffix i) ∧
-      (request ≤ (s.cut i).toNat → s.key (s.anchor i) < hit → hit ∈ s.suffix i)) ∧
-    (∀ v q w, heldPage s.exe db (s.cut i) (some (s.anchor i)) size s.lo (some s.pin) u = .ok #[] v →
-      heldUpper s.exe db (some s.pin) s.hi v = .ok q w →
-      ∃ r, q = some r ∧ request ∈ s.requests i ∧ IsGreatest (s.requests i) r.toNat ∧
-        (heldPage s.exe db r none size s.lo (some s.pin) w = .ok (s.rows i) t →
-          out i = page id s.bottom size (s.fresh i) ∧ hit ∈ s.fresh i))
+  s.toHeldScan.Wins target start possible
 
 /-- The original comparison is immutable. Every returned row must be
 backed by its full receipt on an extension of the same protected history. -/
@@ -495,8 +584,7 @@ variable {s : Scan K} {target : RecordedGrant} {start : Nat} {possible : Finset 
 /-- A successful pinned call at this index, with the supplied rows and
 the returned marker. Winning its cursor update is an external premise. -/
 @[expose] public def Scan.Read (s : Scan K) (i : Nat) : Prop :=
-  ∃ u t, heldRound s.exe s.config.ledger s.hi (some (s.marker i)) (s.config.realizationBatch.getD 8) s.lo (some s.pin) u =
-    .ok (s.rows i, s.next i) t
+  s.toHeldScan.Read i
 
 omit [LinearOrder K] in
 private theorem Scan.Authentic.identify {i : Nat} {row : RecordedGrant} (auth : s.Authentic target)
@@ -509,15 +597,8 @@ private theorem Scan.Authentic.identify {i : Nat} {row : RecordedGrant} (auth : 
 
 private theorem Scan.Wins.first_row (seen : s.Wins target start possible) (auth : s.Authentic target) :
     ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧
-      ∀ n < d, s.key target.anchor ∉ (s.rows (start+n)).toList.map (fun r => s.key r.anchor) := by
-  obtain ⟨low, fromLo, inRange, distinguish, calls⟩ := seen
-  obtain ⟨d, within, mem, before⟩ := held_first_hit s.key target (s.delay target start possible) start s.rows distinguish
-    (held_progress s.key s.bottom target possible (fun _ => s.config.realizationBatch.getD 8) (fun i => s.marker (start+i))
-      (fun i => s.anchor (start+i)) (fun i => s.cut (start+i)) (fun i => s.suffix (start+i)) (fun i => s.fresh (start+i))
-      (fun i => s.requests (start+i)) (fun i => s.rows (start+i)) (fun i => s.next (start+i)) low fromLo inRange
-      distinguish fun i h prior => ⟨s.batch.1, calls i h prior⟩)
-    fun _ _ => auth.identify
-  obtain ⟨_, _, _, _, _, u, t, reading, _⟩ := calls d within before; exact ⟨d, within, ⟨u, t, reading⟩, mem, before⟩
+      ∀ n < d, s.key target.anchor ∉ (s.rows (start+n)).toList.map (fun r => s.key r.anchor) :=
+  HeldScan.Wins.first_row_of seen fun _ _ => auth.identify
 
 /-- The exact comparison and assignment reappear, including the original
 expectation and descriptor that the ordering tuple alone omits. -/
@@ -798,10 +879,10 @@ public theorem Scan.Window.wins (window : s.Window target start possible) : s.Wi
     · exact bounded k a
     · split at result
       · obtain ⟨_, _, _, _, _, _, _, second, _⟩ := result; exact second.project.1 k b
-      · rw [result.1] at b; contradiction
+      · dsimp only [Scan.toHeldScan] at b; rw [result.1] at b; contradiction
   · split at result
     · obtain ⟨_, _, _, _, _, _, _, second, _⟩ := result; exact second.project.2.1
-    · rw [result.1]; exact .nil
+    · dsimp only [Scan.toHeldScan]; rw [result.1]; exact .nil
   · intro rs v' eq; obtain ⟨rfl, _⟩ := EST.Out.ok.inj (read.symm.trans eq); exact ⟨mapped, fun le _ => includes le⟩
   · intro v' q w' empty last; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj (read.symm.trans empty)
     simp only [Array.isEmpty_empty, ↓reduceIte] at result; obtain ⟨upper, w, _, maximum, live, greatest, _, second, _⟩ := result
@@ -816,7 +897,7 @@ public theorem Scan.Window.visit (window : s.Window target start possible)
       s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧ s.next (start+d) = some (s.marker (start+d+1)) := by
   obtain ⟨d, le, read, mem, prior⟩ := window.wins.first_row auth; obtain ⟨_, _, _, _, _, _, saves⟩ := window
   have left := possible.card_filter_le (s.key (s.anchor start) < ·); have right := possible.card_filter_le (· < s.key target.anchor)
-  unfold Scan.delay at le space; exact ⟨d, le, by omega, by omega, read, mem, (saves d le prior).2.2.2⟩
+  unfold Scan.delay Scan.toHeldScan HeldScan.delay at le space; dsimp only at le space; exact ⟨d, le, by omega, by omega, read, mem, (saves d le prior).2.2.2⟩
 
 end Window
 

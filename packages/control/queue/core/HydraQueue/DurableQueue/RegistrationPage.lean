@@ -46,13 +46,16 @@ finishes any remaining suffix before wrapping. -/
   { p with nextSource := (p.nextSource + 1) % p.after.size
            after := p.after.setIfInBounds p.nextSource last }
 
+/-- One source in the fixed roster over an arbitrary effect monad `m`. -/
+structure RegistrationSourceM (m : Type → Type) where
+  /-- Greatest committed request at this source, if any. -/
+  latest : m (Option UInt64)
+  /-- Project work strictly after the anchor, through the inclusive cut. -/
+  readPage : (after through : UInt64) → m (Array Work)
+
 /-- One source in the fixed roster. The registry supplies strictly ordered
 pages from a single protected append-only history. -/
-structure RegistrationSource where
-  /-- Greatest committed request at this source, if any. -/
-  latest : IO (Option UInt64)
-  /-- Project work strictly after the anchor, through the inclusive cut. -/
-  readPage : (after through : UInt64) → IO (Array Work)
+abbrev RegistrationSource := RegistrationSourceM IO
 
 /-- Work observed for a single source turn and its uncommitted cut. -/
 structure RegistrationPage where
@@ -65,8 +68,9 @@ structure RegistrationPage where
 
 /-- Reuse the unfinished cut or capture a high-water mark once when
 opening a round. A reported zero cannot stand in for an empty source. -/
-def RegistrationSource.turn (source : RegistrationSource) (previous retained : UInt64) :
-    IO (UInt64 × Array Work) := do
+def RegistrationSourceM.turn {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
+    (source : RegistrationSourceM m) (previous retained : UInt64) :
+    m (UInt64 × Array Work) := do
   let latest ← if freshCut previous retained then
       let latest ← source.latest
       if latest == some 0 then throw (IO.userError "registration zero is reserved for the initial anchor")
@@ -77,6 +81,12 @@ def RegistrationSource.turn (source : RegistrationSource) (previous retained : U
   let work ← if cut == 0 then pure #[] else source.readPage after cut
   if work.isEmpty && after < cut then throw (IO.userError "missing retained registration suffix")
   return (cut, work)
+
+/-- Reuse the unfinished cut or capture a high-water mark once when
+opening a round. A reported zero cannot stand in for an empty source. -/
+def RegistrationSource.turn (source : RegistrationSource) (previous retained : UInt64) :
+    IO (UInt64 × Array Work) :=
+  RegistrationSourceM.turn source previous retained
 
 /-- Capture one bounded turn at this observed revision. Only the planner
 completion callback can advance this position after consideration. -/
@@ -98,19 +108,22 @@ def registrationPage (observe : IO WindowCursor)
   let (cut, work) ← source.turn previous retained
   return ⟨cursor, position.openAt cuts cut, work⟩
 
-/-- The registry ports required for bounded admission. Each callback reads
-one protected snapshot. Different sources need no common transaction. -/
-structure RegistrationReader where
+/-- The registry ports required for bounded admission over an arbitrary effect monad `m`. -/
+structure RegistrationReaderM (m : Type → Type) where
   /-- Greatest invocation in the requested evaluation scope. -/
-  latestInvocation : ByteArray → IO (Option UInt64)
+  latestInvocation : ByteArray → m (Option UInt64)
   /-- Original trigger and run pairs in ascending invocation order. -/
   evaluationPage : ByteArray → UInt64 → UInt64 → Nat →
-    IO (Array (ByteArray × JobsetRunRegistry.Run ByteArray ByteArray))
+    m (Array (ByteArray × JobsetRunRegistry.Run ByteArray ByteArray))
   /-- Greatest dedicated realization request. -/
-  lastRequest : IO (Option UInt64)
+  lastRequest : m (Option UInt64)
   /-- Original selected intents and keys in ascending request order. -/
   realizationPage : UInt64 → UInt64 → Nat →
-    IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key))
+    m (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key))
+
+/-- The registry ports required for bounded admission. Each callback reads
+one protected snapshot. Different sources need no common transaction. -/
+abbrev RegistrationReader := RegistrationReaderM IO
 
 /-- Validate the bounded provider reply before discarding arrivals beyond
 the retained cut. A role mix-up or a reversed suffix must fail the read. -/
