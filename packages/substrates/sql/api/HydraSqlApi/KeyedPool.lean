@@ -50,15 +50,22 @@ public def getOrOpen {Key Entry : Type} [BEq Key] [Hashable Key]
   return chosen
 
 /-- Atomically drain all cached entries from the pool and close them outside
-the cache mutex. -/
+the cache mutex. Attempts to close every entry even if one fails, rethrowing
+the first error afterward. -/
 public def closeAll {Key Entry : Type} [BEq Key] [Hashable Key]
     (pool : KeyedResourcePool Key Entry) : IO Unit := do
   let entries ← pool.cache.atomically do
     let map ← get
     set ({} : Std.HashMap Key Entry)
     return map.values
+  let mut firstError : Option IO.Error := none
   for entry in entries do
-    pool.closeEntry entry
+    try
+      pool.closeEntry entry
+    catch err =>
+      if firstError.isNone then firstError := some err
+  if let some err := firstError then
+    throw err
 
 end KeyedResourcePool
 

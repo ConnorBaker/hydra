@@ -135,18 +135,10 @@ public def readOnlyTx (message : String) (read : String → IO String) : Transac
     unless readOnly do throw (IO.userError message)
     read sql
 
-private def writerTag (body : String) : String :=
-  let rec go (n fuel : Nat) : String :=
-    let tag := if n == 0 then "$writer$" else s!"$writer{n}$"
-    match fuel with
-    | 0 => tag
-    | fuel + 1 => if body.contains tag then go (n + 1) fuel else tag
-  go 0 (body.length + 1)
-
 /-- SQL `DO` guard asserting that the PostgreSQL session is a writable primary. -/
 public def primaryWriteGuard (message : String := "expected a writable primary") : String :=
   let safe := Hydra.Sql.sqlQuote (message.replace "\x00" "")
-  let tag := writerTag safe
+  let tag := dollarQuoteTag safe "writer"
   s!"DO {tag} BEGIN
   IF pg_is_in_recovery() OR current_setting('default_transaction_read_only') <> 'off' THEN
     RAISE EXCEPTION '%', '{safe}';

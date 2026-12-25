@@ -279,14 +279,24 @@ private theorem toBA_register (a : Allocation) (s : State) (cmd : Input) :
     toBA (register a s cmd).2 = (BoundedAllocator.allocate (toBA s) (a.last + 1)
       cmd.call.address cmd.call.submission (mkOf cmd)).2 := by
   cases h : s.history cmd.call.address with
-  | some r => by_cases eq : r.request = cmd.call.submission <;> simp [register_some h, BoundedAllocator.allocate, h, eq]
+  | some r =>
+    by_cases eq : r.request = cmd.call.submission
+    · have hrec : (toBA s).records cmd.call.address = some ⟨cmd.call.submission, (r.binding, r.attempt)⟩ := by
+        simp [h, eq]
+      rw [register_some h, BoundedAllocator.allocate_replay (mkOf cmd) hrec]
+    · have hrec : (toBA s).records cmd.call.address = some ⟨r.request, (r.binding, r.attempt)⟩ := by
+        simp [h]
+      rw [register_some h, BoundedAllocator.allocate_conflict (mkOf cmd) hrec eq]
   | none =>
     by_cases sp : s.next ≤ a.last
     · have sp' : s.next < a.last + 1 := Nat.lt_succ_iff.mpr sp
-      refine congrArg₂ BoundedAllocator.State.mk (by simp [register_none_le h sp, BoundedAllocator.allocate, h, sp'])
-        (funext fun k => by by_cases keq : k = cmd.call.address <;>
-          simp [register_none_le h sp, BoundedAllocator.allocate, h, sp', updateKey, keq])
-    · simp [register_none_gt h (Nat.lt_of_not_le sp), BoundedAllocator.allocate, h, show ¬ s.next < a.last + 1 by omega]
+      rw [register_none_le h sp, BoundedAllocator.allocate_fresh (by simp [h]) sp']
+      refine congrArg₂ BoundedAllocator.State.mk rfl
+        (funext fun k => by by_cases keq : k = cmd.call.address <;> simp [keq])
+    · have hfull : ¬ (toBA s).next < a.last + 1 := by
+        change ¬ s.next < a.last + 1; omega
+      rw [register_none_gt h (Nat.lt_of_not_le sp),
+        BoundedAllocator.allocate_exhausted (mkOf cmd) (by simp [h]) hfull]
 
 private structure Valid (a : Allocation) (log : List Input) (s : State) : Prop where
   lower : a.first ≤ s.next

@@ -20,10 +20,12 @@ public def runChecked (label : String) (args : IO.Process.SpawnArgs)
 
 /-- Policy for tearing down a child process when `runChildUntil` exits. -/
 public inductive TeardownMode where
-  /-- Leave the child running on normal exit; kill only on error or timeout. -/
+  /-- Leave the child running on normal exit; kill, wait, and join tasks on error or timeout. -/
   | killOnError
-  /-- Always call `child.kill` in `finally` (a no-op if already exited). -/
+  /-- Always kill, wait, and join reader/writer tasks in `finally`. -/
   | killAlways
+  /-- Kill without blocking `wait` or task joins in `finally` (for latency-bounded requests). -/
+  | killNoWait
   /-- Never call `child.kill`. -/
   | leaveRunning
   deriving DecidableEq, Repr, Inhabited
@@ -40,13 +42,17 @@ public structure ChildResult (α β : Type) where
   /-- Monotonic timestamp (`IO.monoMsNow`) recorded when the exit and streams finished. -/
   finishedAtMs : Nat
 
+private def clampSleepMs (ms : Nat) : UInt32 :=
+  (max 1 (min ms 2147483647)).toUInt32
+
 /-- Spawn a child process with piped stdout/stderr (and piped stdin when
 `stdin?` is `some`), drain both streams concurrently on dedicated tasks, and
-wait until exit or the absolute `IO.monoMsNow` `deadline`. -/
+wait until exit or optional absolute `IO.monoMsNow` `deadline?`. Fails fast
+when either stream reader task throws before child exit. -/
 public def runChildUntil {α β : Type} (args : IO.Process.SpawnArgs)
-    (deadline : Nat)
     (readStdout : IO.FS.Handle → IO α)
     (readStderr : IO.FS.Handle → IO β)
+    (deadline? : Option Nat := none)
     (stdin? : Option ByteArray := none)
     (pollMs : Nat := 5)
     (expired : IO.Error := IO.userError "process deadline expired")
@@ -54,7 +60,8 @@ public def runChildUntil {α β : Type} (args : IO.Process.SpawnArgs)
     (teardown : TeardownMode := .killAlways)
     (checkCancel : IO Bool := IO.checkCanceled)
     (canceled : IO.Error := IO.userError "process canceled") : IO (ChildResult α β) := do
-  if (← IO.monoMsNow) ≥ deadline then throw expired
+  if let some deadline := deadline? then
+    if (← IO.monoMsNow) ≥ deadline then throw expired
   let (stdinHandle?, child) ← match stdin? with
     | some bytes =>
       let spawned ← IO.Process.spawn { args with
@@ -66,40 +73,59 @@ public def runChildUntil {α β : Type} (args : IO.Process.SpawnArgs)
         stdin := .null, stdout := .piped, stderr := .piped }
       pure (none, c)
   let succeeded ← IO.mkRef false
+  let written ← match stdinHandle? with
+    | some (h, bytes) =>
+      IO.asTask (prio := .dedicated) do
+        h.write bytes
+        h.flush
+    | none =>
+      pure (Task.pure (.ok ()))
+  let outTask ← IO.asTask (prio := .dedicated) (readStdout child.stdout)
+  let errTask ← IO.asTask (prio := .dedicated) (readStderr child.stderr)
   try
-    let written ← match stdinHandle? with
-      | some (h, bytes) =>
-        IO.asTask (prio := .dedicated) do
-          h.write bytes
-          h.flush
-      | none =>
-        pure (Task.pure (.ok ()))
-    let outTask ← IO.asTask (prio := .dedicated) (readStdout child.stdout)
-    let errTask ← IO.asTask (prio := .dedicated) (readStderr child.stderr)
     repeat
       if ← checkCancel then throw canceled
       let now ← IO.monoMsNow
-      if now ≥ deadline then throw expired
+      if let some deadline := deadline? then
+        if now ≥ deadline then throw expired
+      if ← IO.hasFinished outTask then
+        if let .error err ← IO.wait outTask then throw err
+      if ← IO.hasFinished errTask then
+        if let .error err ← IO.wait errTask then throw err
       if let some code ← child.tryWait then
         if (← IO.hasFinished written) && (← IO.hasFinished outTask) && (← IO.hasFinished errTask) then
           IO.ofExcept (← IO.wait written)
           let outVal ← IO.ofExcept (← IO.wait outTask)
           let errVal ← IO.ofExcept (← IO.wait errTask)
-          let finished ← match acceptanceTime? with
-            | some measure => measure deadline
-            | none => IO.monoMsNow
-          if finished ≥ deadline then throw expired
+          let finished ← match acceptanceTime?, deadline? with
+            | some measure, some deadline => measure deadline
+            | _, _ => IO.monoMsNow
+          if let some deadline := deadline? then
+            if finished ≥ deadline then throw expired
           succeeded.set true
           return ⟨code, outVal, errVal, finished⟩
-      let remaining := deadline - now
-      IO.sleep (min remaining (max 1 pollMs)).toUInt32
+      let sleepNat := match deadline? with
+        | some deadline => min (deadline - now) (max 1 pollMs)
+        | none => max 1 pollMs
+      IO.sleep (clampSleepMs sleepNat)
     throw expired
   finally
     match teardown with
-    | .killAlways => discard <| child.kill.toBaseIO
+    | .killAlways =>
+      discard <| child.kill.toBaseIO
+      discard <| child.wait.toBaseIO
+      discard <| IO.wait written
+      discard <| IO.wait outTask
+      discard <| IO.wait errTask
     | .killOnError =>
       if !(← succeeded.get) then
         discard <| child.kill.toBaseIO
+        discard <| child.wait.toBaseIO
+        discard <| IO.wait written
+        discard <| IO.wait outTask
+        discard <| IO.wait errTask
+    | .killNoWait =>
+      discard <| child.kill.toBaseIO
     | .leaveRunning => pure ()
 
 end Hydra.Process

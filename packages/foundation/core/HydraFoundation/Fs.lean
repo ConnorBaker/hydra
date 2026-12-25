@@ -42,28 +42,31 @@ public def withFileLock {α : Type} (path : System.FilePath) (action : IO α)
       handle.unlock
 
 /-- Stage raw bytes at `staging` (flushing before rename) and atomically rename
-into place at `path`. Runs `validateStaging` before opening the staging file. -/
+into place at `path`. Runs `validateStaging` before opening the staging file
+and removes `staging` if writing, flushing, or renaming fails.
+
+Callers writing concurrently to the same `path` must pass a unique `staging`
+path per writer. Note that `Handle.flush` only flushes userspace buffers and
+does not provide `fsync` power-loss durability. -/
 public def writeAtomicBytes (path : System.FilePath) (contents : ByteArray)
     (staging : System.FilePath := System.FilePath.mk (path.toString ++ ".new"))
-    (validateStaging : System.FilePath → IO Unit := fun _ => pure ())
-    (mode : IO.FS.Mode := .write) : IO Unit := do
+    (validateStaging : System.FilePath → IO Unit := fun _ => pure ()) : IO Unit := do
   validateStaging staging
-  IO.FS.withFile staging mode fun file => do
-    file.write contents
-    file.flush
-  IO.FS.rename staging path
+  try
+    IO.FS.withFile staging .write fun file => do
+      file.write contents
+      file.flush
+    IO.FS.rename staging path
+  catch err =>
+    discard <| (IO.FS.removeFile staging).toBaseIO
+    throw err
 
 /-- Stage UTF-8 text at `staging` (flushing before rename) and atomically rename
-into place at `path`. Runs `validateStaging` before opening the staging file. -/
+into place at `path`. Delegates to `writeAtomicBytes`. -/
 public def writeAtomic (path : System.FilePath) (contents : String)
     (staging : System.FilePath := System.FilePath.mk (path.toString ++ ".new"))
-    (validateStaging : System.FilePath → IO Unit := fun _ => pure ())
-    (mode : IO.FS.Mode := .write) : IO Unit := do
-  validateStaging staging
-  IO.FS.withFile staging mode fun file => do
-    file.putStr contents
-    file.flush
-  IO.FS.rename staging path
+    (validateStaging : System.FilePath → IO Unit := fun _ => pure ()) : IO Unit :=
+  writeAtomicBytes path contents.toUTF8 staging validateStaging
 
 /-- Create `staging` exclusively (`writeNew`), write and flush `contents`,
 hard-link it into `target` so an existing destination is never overwritten, and
@@ -75,21 +78,20 @@ public def publishOnce (staging target : System.FilePath) (contents : ByteArray)
     (validateStaging : System.FilePath → IO Unit := fun _ => pure ())
     (onExists : System.FilePath → IO Unit := fun _ => pure ()) : IO Bool := do
   validateStaging staging
-  let handle ← IO.FS.Handle.mk staging .writeNew
-  try
+  let writeStage : IO Unit := do
+    let handle ← IO.FS.Handle.mk staging .writeNew
     handle.write contents
     handle.flush
-    let published ←
-      try
-        IO.FS.hardLink staging target
-        pure true
-      catch error =>
-        match error with
-        | .alreadyExists .. =>
-          onExists target
-          pure false
-        | _ => throw error
-    return published
+  writeStage
+  try
+    IO.FS.hardLink staging target
+    return true
+  catch error =>
+    match error with
+    | .alreadyExists .. =>
+      onExists target
+      return false
+    | _ => throw error
   finally
     discard <| (IO.FS.removeFile staging).toBaseIO
 

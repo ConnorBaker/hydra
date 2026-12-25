@@ -840,7 +840,7 @@ root   = "NixStoreObservations"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3" ]
 name         = "hydra-check-completion-history"
 root         = "CompletionHistory"
 srcDir       = "nixos-tests"
@@ -858,13 +858,13 @@ root         = "EvaluatorRegistration"
 srcDir       = "nixos-tests"
 
 [[lean_exe]]
-moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3" ]
 name         = "hydra-check-nixpkgs-release-journal"
 root         = "NixpkgsReleaseJournal"
 srcDir       = "nixos-tests"
 
 [[lean_exe]]
-moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3" ]
 name         = "hydra-check-reserved-grants"
 root         = "ReservedGrants"
 srcDir       = "nixos-tests"
@@ -888,12 +888,13 @@ root         = "KubernetesBuilder"
 srcDir       = "nixos-tests"
 
 [[lean_exe]]
-moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3" ]
 name         = "hydra-check-managed-nix-evidence"
 root         = "ManagedNixEvidence"
 srcDir       = "nixos-tests"
 
 [[lean_exe]]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq" ]
 name   = "hydra-lean-grpc-server"
 root   = "HydraCompletionServer"
 srcDir = "nixos-tests"

@@ -1,11 +1,21 @@
 module
 
+public import HydraFoundation.Hex
 public import HydraSqlApi.Batch
 public import HydraSqlApi.Reply
 
 /-! PostgreSQL literal encoding and immutability trigger DDL helpers. -/
 
 namespace Hydra.Sql.Postgres
+
+/-- Choose a dollar-quote tag (`$stem$`, `$stem1$`, ...) that does not occur in `body`. -/
+public def dollarQuoteTag (body : String) (stem : String := "hydra") : String :=
+  let rec go (n fuel : Nat) : String :=
+    let tag := if n == 0 then s!"${stem}$" else s!"${stem}{n}$"
+    match fuel with
+    | 0 => tag
+    | fuel + 1 => if body.contains tag then go (n + 1) fuel else tag
+  go 0 (body.length + 1)
 
 /-- Format raw bytes as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
 @[expose] public def sqlBytes (bytes : ByteArray) : String :=
@@ -20,23 +30,38 @@ namespace Hydra.Sql.Postgres
 @[expose] public def sqlUtf8Text (text : String) : String :=
   s!"pg_catalog.convert_from({sqlUtf8Bytes text}, 'UTF8')"
 
-/-- Format a pre-encoded hex string as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
-@[expose] public def sqlHex (hex : String) : String :=
-  s!"pg_catalog.decode('{hex}', 'hex')"
+/-- Validate an even-length lowercase hexadecimal string and format it as a
+PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
+public def sqlHex? (hex : String) : Except String String :=
+  if hex.length % 2 == 0 && hex.toList.all Hydra.Hex.isLowerHexDigit then
+    .ok s!"pg_catalog.decode('{hex}', 'hex')"
+  else
+    .error "expected even-length lowercase hex string"
+
+/-- Format a `HexBytes` value as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
+@[expose] public def sqlHexBytes (value : Hydra.Hex.HexBytes) : String :=
+  sqlBytes value.bytes
+
+/-- Format a validated `HexDigest n` as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
+@[expose] public def sqlHexDigest {n : Nat} (digest : Hydra.Hex.HexDigest n) : String :=
+  s!"pg_catalog.decode('{digest.1}', 'hex')"
 
 /-- Build a PostgreSQL statement-level immutability trigger function and trigger
 for `schema.tableName`, raising `message` on `UPDATE`, `DELETE`, or `TRUNCATE`.
-When `idempotent` is true, drops any existing trigger with the same name first. -/
+When `idempotent` is true, drops any existing trigger with the same name first.
+
+`schema`, `fnName`, `triggerName`, and `tableName` must be trusted static SQL
+identifiers; they are interpolated unquoted. -/
 public def immutableTableTriggerSql (schema fnName triggerName tableName message : String)
     (idempotent : Bool := true) : String :=
   let safeMsg := Hydra.Sql.sqlQuote (message.replace "\x00" "")
+  let body := s!"BEGIN\n  RAISE EXCEPTION '%', '{safeMsg}';\nEND"
+  let tag := dollarQuoteTag body "trigger"
   let drop := if idempotent then
     s!"DROP TRIGGER IF EXISTS {triggerName} ON {schema}.{tableName};\n"
   else ""
-  s!"CREATE OR REPLACE FUNCTION {schema}.{fnName}() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  RAISE EXCEPTION '{safeMsg}';
-END $$;
+  s!"CREATE OR REPLACE FUNCTION {schema}.{fnName}() RETURNS trigger LANGUAGE plpgsql AS {tag}
+{body} {tag};
 {drop}CREATE TRIGGER {triggerName}
   BEFORE UPDATE OR DELETE OR TRUNCATE ON {schema}.{tableName}
   FOR EACH STATEMENT EXECUTE FUNCTION {schema}.{fnName}();"

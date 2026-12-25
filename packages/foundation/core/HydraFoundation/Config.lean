@@ -370,10 +370,11 @@ def decodeCanonical {α β : Type} [BEq α] (decode : α → Except String β) (
 /-! Helpers for discriminated JSON object envelopes (`{ "<tagKey>": "<tag>", ... }`). -/
 namespace TaggedJson
 
-/-- Construct a JSON object carrying `tagKey : tag` followed by `fields`. -/
+/-- Construct a JSON object carrying `tagKey : tag` followed by `fields`,
+filtering any duplicate `tagKey` entry from `fields` so the discriminator cannot be overridden. -/
 def mk (tag : String) (fields : List (String × Json) := [])
     (tagKey : String := "type") : Json :=
-  Json.mkObj ((tagKey, Json.str tag) :: fields)
+  Json.mkObj ((tagKey, Json.str tag) :: fields.filter (·.1 != tagKey))
 
 /-- Decode the string discriminator field at `tagKey`. -/
 def getTag (obj : JsonObj) (tagKey : String := "type") : Except String String :=

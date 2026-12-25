@@ -38,7 +38,8 @@ private def isAsciiUpperOrDigit (c : Char) : Bool :=
   ('0' ≤ c && c ≤ '9') || ('A' ≤ c && c ≤ 'Z')
 
 private def isSqlStateSep (c : Char) : Bool :=
-  c == ' ' || c == '\t' || c == ':' || c == '=' || c == '\'' || c == '"'
+  c == ' ' || c == '\t' || c == ':' || c == '=' || c == '\'' || c == '"' ||
+  c == '(' || c == ')' || c == '[' || c == ']'
 
 private def takeSqlState? (chars : List Char) : Option String :=
   let rec skipSep : List Char → List Char
@@ -55,25 +56,42 @@ private def takeSqlState? (chars : List Char) : Option String :=
     else none
   | _ => none
 
-/-- Extract the first valid 5-character SQLSTATE code following a `SQLSTATE`
-label in `message` (e.g. `"(SQLSTATE 40001): ..."` or `"SQLSTATE '40P01'"`). -/
+/-- Extract the first valid 5-character SQLSTATE code following a word-bounded
+`SQLSTATE` label in `message` (e.g. `"(SQLSTATE 40001): ..."`, `"SQLSTATE(40P01)"`). -/
 public def extractSqlState (message : String) : Option String :=
   let lower := message.map Char.toLower
   match lower.splitOn "sqlstate" with
   | [] | [_] => none
-  | _ :: rest => rest.findSome? fun seg => takeSqlState? seg.toList
+  | first :: rest =>
+    let rec go (prev : String) : List String → Option String
+      | [] => none
+      | seg :: more =>
+        let leadingOk := match prev.toList.getLast? with
+          | none => true
+          | some c => !isAsciiAlphaNum c
+        if leadingOk then
+          match takeSqlState? seg.toList with
+          | some code => some code
+          | none => go seg more
+        else go seg more
+    go first rest
 
-/-- Classify a 5-character SQLSTATE code into a structured contention kind. -/
+/-- Classify a 5-character SQLSTATE code into a structured contention or
+connection-failure kind (`08xxx` and `57P01`–`57P03` map to `transientTransport`). -/
 public def classifySqlState (sqlstate : String) : Option SqlContentionKind :=
-  match sqlstate.map Char.toUpper with
+  let upper := sqlstate.map Char.toUpper
+  match upper with
   | "40001" => some .serializationFailure
   | "40P01" => some .deadlockDetected
   | "55P03" => some .lockNotAvailable
   | "23505" => some .uniqueViolation
-  | _ => none
+  | "57P01" | "57P02" | "57P03" => some .transientTransport
+  | _ =>
+    if upper.length == 5 && upper.startsWith "08" && upper.toList.all isAsciiUpperOrDigit then
+      some .transientTransport
+    else none
 
-/-- Whether a SQLSTATE code is a retryable concurrency/lock failure
-(`40001`, `40P01`, or `55P03`). -/
+/-- Whether a SQLSTATE code is a retryable concurrency/lock/connection failure. -/
 public def isRetryableSqlState (sqlstate : String) : Bool :=
   match classifySqlState sqlstate with
   | some kind => kind.isRetryable
@@ -91,25 +109,29 @@ public def isTransientTransportMessage (message : String) : Bool :=
   lower.contains "timed out" ||
   lower.contains "timeout expired" ||
   lower.contains "deadline_exceeded" ||
-  lower.contains "unavailable" ||
+  lower.contains "temporarily unavailable" ||
+  lower.contains "service unavailable" ||
+  lower.contains "grpc-status: 14" ||
   lower.contains "could not connect" ||
   lower.contains "network is unreachable" ||
   lower.contains "terminating connection" ||
   lower.contains "server closed the connection unexpectedly" ||
   lower.contains "failed to connect" ||
-  lower.contains "eof"
+  lower.contains "unexpected eof" ||
+  lower.contains ": eof" ||
+  lower.contains "end of file"
 
 /-- Check whether an `IO.Error` indicates a transient connection or transport
 interruption. -/
 public def isTransientTransportError (err : IO.Error) : Bool :=
   isTransientTransportMessage err.toString
 
-/-- Classify an error message into a structured `SqlContentionKind`, checking
-embedded SQLSTATE codes first and falling back to PostgreSQL, SQLite, and
-transient-transport diagnostic phrases. -/
+/-- Classify an error message into a structured `SqlContentionKind`.
+When an explicit SQLSTATE code is present, only `classifySqlState` is consulted
+so permanent schema errors (e.g. `42P01`) never fall through to substring matching. -/
 public def classifyContentionMessage (message : String) : Option SqlContentionKind :=
-  if let some kind := extractSqlState message >>= classifySqlState then
-    some kind
+  if let some code := extractSqlState message then
+    classifySqlState code
   else
     let lower := message.map Char.toLower
     if lower.contains "could not serialize access" then
