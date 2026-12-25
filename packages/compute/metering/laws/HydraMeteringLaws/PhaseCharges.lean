@@ -118,13 +118,6 @@ the two-segment window below. -/
     (r : Allocation Owner) : Owner →₀ Nat :=
   r.share ↾₀ owners
 
-/-- Two allocations agree on all listed owners iff their finite-support share views are equal. -/
-private theorem finShare_eq_iff [DecidableEq Owner] {owners : Finset Owner}
-    {a b : Allocation Owner} :
-    a.finShare owners = b.finShare owners ↔ ∀ o ∈ owners, a.share o = b.share o := by
-  refine ⟨fun h o ho => ?_, fun h => FinFun.ext fun o => by by_cases ho : o ∈ owners <;> simp [finShare, FinFun.coe_eq_fn, FinFun.fromFun_fn, ho, h]⟩
-  simpa [finShare, FinFun.coe_eq_fn, FinFun.fromFun_fn, ho] using FinFun.congrFinFun h o
-
 /-- The cache reconstructed from the single retained allocation. -/
 @[expose] public def initial (prior : Allocation Owner) : UsageWindow.Cache Nat Nat Owner Nat :=
   UsageWindow.rebuild id (charges prior prior) prior.batch
@@ -269,13 +262,6 @@ public theorem Applied.reconstruct (h : Applied src ref owners first offers rows
   obtain ⟨r, hr, rfl⟩ := List.mem_map.mp (List.mem_toFinset.mp hk)
   simp only [bill, bound r hr]; exact (valid r hr).1.2.2.2.2.2
 
-private theorem same_incarnation {a z : Reading} {tail : List Reading} {points : List Point}
-    (chain : PhaseAccounting.Chain a tail points z) : a.incarnation = z.incarnation := by
-  induction chain with
-  | nil => rfl
-  | cons step rest ih =>
-    exact (List.isChain_cons_cons.mp (PhaseAccounting.Chain.cons step rest).comparable).1.1.trans ih
-
 private theorem Applied.telescope (h : Applied src ref owners first offers rows last)
     (counter : Nat → Option Nat) (used : Nat → Nat)
     (segment : ∀ r ∈ first :: rows, ∃ n, counter r.recording.offsetUsec = some n ∧
@@ -390,23 +376,6 @@ public theorem reconcile {Atom : Type*} [DecidableEq Atom]
     obtain ⟨value, measured⟩ := Option.isSome_iff_exists.mp (available id h)
     exact measured.trans (congrArg some (faithful id h value measured))
 
-/-- An observed zero cannot be dropped when all other charges survive.
-The two calls differ only in the availability of this one recording. -/
-private theorem omit_zero {id : String} (present : id ∈ members)
-    (zero : w.charge id (scope id) (recording id) = some 0)
-    (complete : ∀ i ∈ members, i ≠ id →
-      (w.charge i (scope i) (recording i)).isSome) :
-    (w.total members scope recording).isSome ∧
-    w.total members scope (fun i => if i = id then none else recording i) = none := by
-  have measured : ∀ i ∈ members, (w.charge i (scope i) (recording i)).isSome := fun i hi => by
-    by_cases same : i = id
-    · simp [same, zero]
-    · exact complete i hi same
-  refine ⟨by simp [total]; exact ⟨⟨id, present⟩, measured⟩, ?_⟩
-  unfold total; dsimp only; split
-  · rename_i valid; simpa [charge] using valid.2 id present
-  · rfl
-
 /-- `WithTop Nat` view of a single member's CPU charge (`⊤` when absent). -/
 @[expose] public def chargeTop (w : CpuWindow) (id : String) (scope : Scope)
     (recording : Option Recording) : WithTop Nat :=
@@ -419,45 +388,6 @@ An empty roster or any missing member yields `⊤`. -/
 @[expose] public def totalTop (w : CpuWindow) (members : Finset String) (scope : String → Scope)
     (recording : String → Option Recording) : WithTop Nat :=
   if members.Nonempty then ∑ id ∈ members, w.chargeTop id (scope id) (recording id) else ⊤
-
-private theorem chargeTop_eq_coe_iff {id : String} {s : Scope} {rec : Option Recording} {m : Nat} :
-    w.chargeTop id s rec = (m : WithTop Nat) ↔ w.charge id s rec = some m := by
-  cases h : w.charge id s rec <;> simp [chargeTop, h]
-
-private theorem chargeTop_eq_top_iff {id : String} {s : Scope} {rec : Option Recording} :
-    w.chargeTop id s rec = ⊤ ↔ w.charge id s rec = none := by
-  cases h : w.charge id s rec <;> simp [chargeTop, h]
-
-/-- `total` returns `some n` iff `totalTop` equals `(n : WithTop Nat)`. -/
-private theorem total_eq_some_iff_totalTop :
-    w.total members scope recording = some n ↔
-      w.totalTop members scope recording = (n : WithTop Nat) := by
-  rw [total_iff]; unfold totalTop; split
-  · rename_i nonempty
-    simp only [nonempty, true_and]
-    constructor
-    · rintro ⟨used, measured, rfl⟩
-      exact (Finset.sum_congr rfl fun id hi => (chargeTop_eq_coe_iff (w := w)).mpr (measured id hi)).trans
-        (WithTop.coe_sum members used).symm
-    · intro hsum
-      have hex : ∀ id ∈ members, ∃ u, w.charge id (scope id) (recording id) = some u := fun id hi =>
-        Option.ne_none_iff_exists'.mp (mt (chargeTop_eq_top_iff (w := w)).mpr
-          (WithTop.sum_ne_top.mp (by rw [hsum]; exact WithTop.coe_ne_top) id hi))
-      refine ⟨fun id => (w.charge id (scope id) (recording id)).getD 0,
-        fun id hi => by obtain ⟨u, hu⟩ := hex id hi; simp [hu], ?_⟩
-      exact WithTop.coe_inj.mp (((Finset.sum_congr rfl fun id hi => by
-        obtain ⟨u, hu⟩ := hex id hi; simp [chargeTop, hu]).trans (WithTop.coe_sum members _).symm).symm.trans hsum)
-  · rename_i empty; simp [empty]
-
-/-- `totalTop` equals `⊤` iff the roster is empty or some member is unmeasured. -/
-private theorem totalTop_eq_top_iff :
-    w.totalTop members scope recording = ⊤ ↔
-      members = ∅ ∨ ∃ id ∈ members, w.charge id (scope id) (recording id) = none := by
-  unfold totalTop
-  split
-  · rename_i nonempty
-    rw [WithTop.sum_eq_top]; simp [nonempty.ne_empty, chargeTop_eq_top_iff]
-  · rename_i empty; simp [Finset.not_nonempty_iff_eq_empty.mp empty]
 
 end CpuWindow
 end Hydra.Usage.PhaseRecording

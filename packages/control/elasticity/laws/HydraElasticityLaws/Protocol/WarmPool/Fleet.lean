@@ -6,34 +6,9 @@ public import HydraFoundationProof.WP
 public import HydraElasticityLaws.Protocol.WarmPool
 import all HydraElasticitySession.Protocol.WarmPool
 import all HydraElasticity.WarmPool.Fleet
-import Mathlib.Data.List.SplitLengths
-import Mathlib.Data.List.Nodup
-import Mathlib.Algebra.BigOperators.Group.List.Basic
 
 /-! Balance, preservation, disjointness, and protocol interleaving laws for
 warm-pool fleet lanes. -/
-
-namespace Hydra.Controller.WarmPool.Fleet
-
-private theorem splitLengths_eq {α : Type} (ns : List Nat) (xs : List α) :
-    splitLengths ns xs = ns.splitLengths xs := by
-  induction ns generalizing xs with
-  | nil => simp [splitLengths, List.splitLengths]
-  | cons n ns ih => simp [splitLengths, List.splitLengths, List.splitAt_eq, ih]
-
-private theorem widths_sum (size : Nat) {limit : Nat} (positive : 0 < limit) :
-    (widths size (min limit size)).sum = size := by
-  by_cases zero : size = 0
-  · simp [widths, zero]
-  have smaller := Nat.mod_lt size (show 0 < min limit size by omega)
-  simp only [widths, List.sum_append, List.sum_const_nat, Nat.mul_add, Nat.mul_one, Nat.sub_mul]
-  have le := Nat.mul_le_mul_right (size / min limit size) smaller.le
-  have total := Nat.mod_add_div size (min limit size)
-  omega
-
-variable {parallelism : Nat}
-
-end Hydra.Controller.WarmPool.Fleet
 
 namespace Hydra.Protocol.WarmPool.Fleet
 
@@ -49,41 +24,6 @@ variable {Lane : Type} [DecidableEq Lane]
 @[expose] public def parallel (Lane : Type) : LTS (Lane → Configuration) (Lane × Label) where
   Tr x event y := network.Tr (x event.1) event.2 (y event.1) ∧
     ∀ j, j ≠ event.1 → y j = x j
-
-variable {x y : Lane → Configuration} {events : List (Lane × Label)}
-
-/-- A proposed interleaving is admitted exactly when each lane follows
-the existing warm-pool network, including for unfinished turns. -/
-private theorem run_iff :
-    (parallel Lane).MTr x events y ↔
-      ∀ i, network.MTr (x i) (inLane i events) (y i) := by
-  constructor
-  · intro run
-    induction run with
-    | refl => exact fun _ => .refl
-    | @stepL _ event _ _ _ step _ ih =>
-      obtain ⟨i, label⟩ := event
-      obtain ⟨move, same⟩ := step
-      intro j
-      by_cases h : j = i
-      · subst j; simpa [inLane] using LTS.MTr.stepL move (ih i)
-      · simpa [inLane, h, same j h] using ih j
-  · induction events generalizing x with
-    | nil =>
-      intro lanes
-      have : x = y := funext fun i => LTS.MTr.nil_eq network (lanes i)
-      rw [this]; exact .refl
-    | cons event tail ih =>
-      obtain ⟨i, label⟩ := event
-      intro lanes
-      obtain ⟨mid, move, more⟩ := LTS.MTr.cons_iff.mp (by simpa [inLane] using lanes i)
-      refine .stepL (s2 := Function.update x i mid) ⟨by simpa using move,
-        fun j ne => Function.update_of_ne ne _ _⟩ (ih fun j => ?_)
-      by_cases h : j = i
-      · subst j; simpa [inLane] using more
-      · simpa [inLane, h, Function.update_of_ne h] using lanes j
-
-variable (messages : Lane → List Message) (stores : Lane → Store)
 
 /-- Start one network per lane on its ordered transcript. -/
 @[expose] public def initial (messages : Lane → List Message) (stores : Lane → Store)
@@ -148,14 +88,5 @@ initial program. This asserts no scheduler or provider progress. -/
       (turn.map fun m => (i, m.label)) final ∧
     (∀ role, (final i).net role = .nil) ∧
     ∀ j, j ≠ i → final j = initial messages stores j
-
-private theorem alone (i : Lane) (turn : List Message) :
-    Alone messages stores i turn := by
-  obtain ⟨done, run, stopped⟩ := trace turn (stores i)
-  refine ⟨Function.update (initial messages stores) i done, run_iff.mpr fun j => ?_,
-    by simpa using stopped, fun j ne => Function.update_of_ne ne _ _⟩
-  by_cases same : j = i
-  · subst j; simpa [initial, inLane, List.filterMap_map, Function.comp_def] using run
-  · simp [initial, inLane, List.filterMap_map, same, Function.update_of_ne, LTS.MTr.nil_iff]
 
 end Hydra.Protocol.WarmPool.Fleet

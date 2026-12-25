@@ -133,9 +133,8 @@ private theorem loop (s : World) (rows : List Row) (acc : Results) :
     | mk result u =>
       obtain ⟨results, t, run, rest⟩ := ih u ((row.id, result) :: acc)
       have hone : one store receiver row s = ⟨(row.id, result), u⟩ := by
-        apply Triple.BaseIO_of; unfold one; vcgen <;>
-          (first | rw [EIO.toBaseIO_eq_ok.mpr ‹_›] at first | rw [EIO.toBaseIO_eq_error.mpr ‹_›] at first
-           obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj first; rfl)
+        change ((row.id, ·) <$> (attempt store receiver row).toBaseIO) s = _
+        rw [map_eq_pure_bind, BaseIO.bind_of_mk _ first]; exact BaseIO.pure_eq _ _
       refine ⟨_, _, ?_, .cons first rest⟩
       rw [List.mapM.loop]; apply Triple.BaseIO_of; vcgen <;>
         (rename_i r1 u1 h1 r2 u2 h2; rw [hone] at h1; obtain ⟨hpair, rfl⟩ := ST.Out.mk.inj h1

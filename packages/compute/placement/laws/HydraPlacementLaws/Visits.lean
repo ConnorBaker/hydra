@@ -262,17 +262,6 @@ private def alternating (kind : Kind) : Watch (n := 0) 0 (batch kind) :=
 #guard [Kind.evaluation, Kind.realization].all fun k =>
   [0,1].all fun t => ((batch k t).validate ⟨(batch k t).id, #[]⟩).toOption.isSome
 
-private theorem empty_plan (kind : Kind) (valid : Checked kind) (t : Nat) :
-    (batch kind t).plan = .ok ⟨(batch kind t).id, #[]⟩ := by
-  rw [plan_eq_fast]
-  by_cases even : t%2 = 0
-  · rw [show batch kind t = batch kind 0 by simp [batch, even]]
-    simp only [planFast, ((validate_iff _ _).mp valid.1).1, Bind.bind, Except.bind, Pure.pure, Except.pure]
-    simp [batch, scan, pick, row, canPlace, limit, charge, unitOffer]
-  · rw [show batch kind t = batch kind 1 by simp [batch, even]]
-    simp only [planFast, ((validate_iff _ _).mp valid.2).1, Bind.bind, Except.bind, Pure.pure, Except.pure]
-    simp [batch, scan]
-
 private theorem spare (kind : Kind) :
     Room (batch kind 1) #[unitOffer] (fun _ => 0) :=
   ⟨unitOffer, by simp, fun i => by

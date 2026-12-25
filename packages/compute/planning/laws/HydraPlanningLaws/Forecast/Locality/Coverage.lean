@@ -304,17 +304,6 @@ public def assignments (s : Snapshot) (work : List String) : Nat :=
 public def plans (s : Snapshot) (work : List String) : List Plan :=
   (work.map (choices s)).sections.map fun xs => ⟨s.id, xs.toArray⟩
 
-private theorem count {α : Type} (xss : List (List α)) :
-    xss.sections.length = (xss.map List.length).prod := by
-  induction xss with
-  | nil => rfl
-  | cons _ _ ih => simp [List.sections, List.length_flatMap, List.map_const', ih, Nat.mul_comm]
-
-/-- The preflight product is exactly the number of assignments that would be enumerated. -/
-private theorem plans_length (s : Snapshot) (work : List String) :
-    (plans s work).length = assignments s work := by
-  unfold plans assignments; rw [List.length_map, count]
-
 /-- Exactly this work, in order, checked against the original hard snapshot. -/
 @[expose] public def Eligible (s : Snapshot) (work : List String) (p : Plan) : Prop :=
   p.selected.toList.map Selection.requestId = work ∧ s.validate p = .ok ()
@@ -324,23 +313,6 @@ private def feasible (s : Snapshot) (work : List String) : List Plan :=
   if assignments s work = 0 then [] else
     (plans s work).filter fun p => p.selected.toList.map Selection.requestId == work &&
       (s.validate p).isOk
-
-private theorem mem_feasible (s : Snapshot) (work : List String) (p : Plan) :
-    p ∈ feasible s work ↔ Eligible s work p := by
-  have enumerate : feasible s work = (plans s work).filter (fun p =>
-      p.selected.toList.map Selection.requestId == work && (s.validate p).isOk) := by
-    unfold feasible; split
-    · rename_i zero; rw [List.length_eq_zero_iff.mp ((plans_length s work).trans zero)]; rfl
-    · rfl
-  simp only [enumerate, List.mem_filter, Bool.and_eq_true, beq_iff_eq, Eligible]
-  have valid : (s.validate p).isOk = true ↔ s.validate p = .ok () := by
-    cases s.validate p <;> simp [Except.isOk, Except.toBool]
-  rw [valid]; refine ⟨And.right, fun h => ⟨?_, h⟩⟩
-  obtain ⟨same, _, offered⟩ := s.validate_selections p h.2
-  refine List.mem_map.mpr ⟨p.selected.toList, ?_, by simp [← same]⟩
-  rw [List.mem_sections, ← h.1, List.map_map, List.forall₂_map_right_iff, List.forall₂_same]
-  intro x hx; obtain ⟨r, member, key, kind, alt⟩ := offered x hx
-  exact List.mem_flatMap.mpr ⟨r, member, by simp only [key, ↓reduceIte]; exact List.mem_map.mpr ⟨x.alternative, alt, by simp [kind]⟩⟩
 
 /-- Enumerate only after checking the product budget. Require complete
 measurements on every feasible candidate. Among tied minimizers return
