@@ -35,25 +35,29 @@ def rows : List (Origin × Binding) :=
 
 def receipt (j : Job) (k : UInt64) : Receipt := ⟨⟨k, 0⟩, j, j.artifact⟩
 
+def leftBatch : Batch := ⟨"registry", [receipt lib 1, receipt lib 3, receipt lib 5]⟩
+def rightBatch : Batch := ⟨"registry", [receipt app 2, receipt app 4]⟩
 def observed : Observations :=
   ⟨scan, some ∘ scan, ⟨"registry", 7, rows⟩,
-    ⟨"registry", [receipt lib 1, receipt lib 3, receipt lib 5]⟩,
-    ⟨"registry", [receipt app 2, receipt app 4]⟩,
+    [leftBatch, rightBatch],
     ⟨("receiver", 7), [("library", ["runtime"]), ("application", []), ("runtime", [])]⟩⟩
+
+def withRight (b : Batch) (o : Observations := observed) : Observations :=
+  { o with batches := [leftBatch, b] }
 
 #guard (validate expected observed).map (fun (a, rs) => (a, rs.map fun (n, r) => (n, r.key.request))) ==
   [(first, [(x, 1), (y, 2)]), (retry, [(x, 3), (y, 4)])]
-#guard current expected { observed with right.successes := receipt app 6 :: observed.right.successes }
+#guard current expected (withRight ⟨"registry", receipt app 6 :: rightBatch.successes⟩)
   == [later]
 
 def single : Manifest := { expected with candidates := [(first, src, 4)] }
 
 #guard current single observed == [first]
-#guard (current single { observed with right.scope := "other" }).isEmpty
+#guard (current single (withRight { rightBatch with scope := "other" })).isEmpty
 #guard (current single { observed with registry.scope := "other" }).isEmpty
-#guard (current single { observed with right.successes := [receipt app 4] }).isEmpty
-#guard (current single { observed with right.successes := [{ receipt app 2 with key := ⟨2, 1⟩ }] }).isEmpty
-#guard (current single { observed with right.successes := [{ receipt app 2 with artifact := "runtime" }] }).isEmpty
+#guard (current single (withRight ⟨"registry", [receipt app 4]⟩)).isEmpty
+#guard (current single (withRight ⟨"registry", [{ receipt app 2 with key := ⟨2, 1⟩ }]⟩)).isEmpty
+#guard (current single (withRight ⟨"registry", [{ receipt app 2 with artifact := "runtime" }]⟩)).isEmpty
 #guard (current single { observed with registry.next := 6 }).isEmpty
 #guard (current single { observed with registry.rows := registration retry src y app 2 :: rows.take 2 }).isEmpty
 #guard (current single { observed with history := fun _ => none }).isEmpty
@@ -63,20 +67,39 @@ def single : Manifest := { expected with candidates := [(first, src, 4)] }
 #guard (current single { observed with destination.cut := ("receiver", 6) }).isEmpty
 #guard (current single { observed with destination.objects := observed.destination.objects.take 2 }).isEmpty
 
+-- Zero, one, and three receipt batches.
+def noBatches : Observations := { observed with batches := [] }
+def oneBatch : Observations :=
+  { observed with batches := [⟨"registry", leftBatch.successes ++ rightBatch.successes⟩] }
+def threeBatches : Observations :=
+  { observed with batches := [
+      ⟨"registry", [receipt lib 1, receipt app 2]⟩,
+      ⟨"registry", [receipt lib 3, receipt lib 5]⟩,
+      ⟨"registry", [receipt app 4]⟩] }
+
+#guard (validate expected noBatches).isEmpty
+#guard (current single noBatches).isEmpty
+#guard (validate expected oneBatch).map (fun (a, rs) => (a, rs.map fun (n, r) => (n, r.key.request))) ==
+  [(first, [(x, 1), (y, 2)]), (retry, [(x, 3), (y, 4)])]
+#guard (validate expected threeBatches).map (fun (a, rs) => (a, rs.map fun (n, r) => (n, r.key.request))) ==
+  [(first, [(x, 1), (y, 2)]), (retry, [(x, 3), (y, 4)])]
+#guard current single threeBatches == [first]
+#guard (current single { threeBatches with
+  batches := threeBatches.batches.take 2 ++ [⟨"other", [receipt app 4]⟩] }).isEmpty
+
 def rescan (s : Scan) : Observations := { observed with scan := fun _ => s, history := fun _ => some s }
 
 #guard (current single (rescan (scan retry))).isEmpty
 #guard (current single (rescan { scan first with coverage := [x] })).isEmpty
 #guard (current single (rescan { scan first with succeeded := false })).isEmpty
 #guard (current single (rescan { scan first with reports := [(x, .ok lib), (y, .error ())] })).isEmpty
-#guard (current single { rescan { scan first with reports := [(x, .ok lib)] } with
-  right.successes := [] }).isEmpty
+#guard (current single (withRight ⟨"registry", []⟩ (rescan { scan first with reports := [(x, .ok lib)] }))).isEmpty
 
 -- Even internally consistent bindings cannot reuse a report ordinal.
 def duplicate : Job := { app with ordinal := lib.ordinal }
 #guard (current single { rescan { scan first with reports := [(x, .ok lib), (y, .ok duplicate)] } with
   registry.rows := [registration first src x lib 1, registration first src y duplicate 2]
-  right.successes := [receipt duplicate 2] }).isEmpty
+  batches := [leftBatch, ⟨"registry", [receipt duplicate 2]⟩] }).isEmpty
 
 -- Each singleton publishes at its own cut. Neither cut supports both jobs.
 def before : Observations := { observed with
@@ -94,8 +117,9 @@ def isolate (o : Observations) (n : Path) (j : Job) : Observations :=
 
 -- Each later receipt qualifies alone. The joint rule permits only the two
 -- earlier pairs, so filtering the output of the unconstrained ranking fails.
+def fullRight : Batch := ⟨"registry", receipt app 6 :: rightBatch.successes⟩
 def full : Observations :=
-  { observed with right.successes := receipt app 6 :: observed.right.successes }
+  { observed with batches := [leftBatch, fullRight] }
 
 def approved : Joint.Check := fun _ receipts =>
   match receipts with
@@ -107,11 +131,12 @@ def approved : Joint.Check := fun _ receipts =>
 #guard (Joint.validate expected full approved).map (fun (a, rs) => (a, rs.map (·.2.key.request))) ==
   [(first, [1, 2]), (retry, [3, 4])]
 #guard (Joint.validate expected full (fun _ _ => true)).map Prod.fst == [later]
-#guard (Joint.validate expected {full with left := full.right, right := full.left} approved).map Prod.fst
+#guard (Joint.validate expected {full with batches := [fullRight, leftBatch]} approved).map Prod.fst
   == [first, retry]
-#guard (Joint.validate expected {full with left.successes :=
-  full.right.successes ++ full.left.successes} approved).map Prod.fst == [first, retry]
-#guard (Joint.validate expected {full with right.scope := "other"} approved).isEmpty
+#guard (Joint.validate expected {full with batches := [
+  ⟨"registry", fullRight.successes ++ leftBatch.successes⟩]} approved).map Prod.fst == [first, retry]
+#guard (Joint.validate expected {full with batches := [leftBatch, {fullRight with scope := "other"}]} approved).isEmpty
+#guard (Joint.validate expected {full with batches := []} approved).isEmpty
 #guard (Joint.validate {expected with selection := expected.selection.reverse} full approved).isEmpty
 #guard (Joint.validate single before approved).isEmpty
 #guard (Joint.validate newer after approved).isEmpty
@@ -146,7 +171,7 @@ def moved := { app with ordinal := 9 }
 def renumbered : Observations :=
   { rescan { scan first with reports := [(x, .ok lib), (y, .ok moved)] } with
     registry.rows := [registration first src x lib 1, registration first src y moved 2]
-    right.successes := [receipt moved 2] }
+    batches := [leftBatch, ⟨"registry", [receipt moved 2]⟩] }
 
 #guard (Joint.validate single renumbered approved).map Prod.fst == [first]
 #guard (Joint.validate single {renumbered with history := observed.history} approved).isEmpty
@@ -239,7 +264,7 @@ def restored := Release.confirmed full (fun _ _ => true) cut original
 -- Delivery order can change. The policy still sees its own manifest order.
 def revision : String × Nat := ("policy", 17)
 def assembly : Release.Assembly :=
-  ⟨expected, cut, ⟨revision, full.left⟩, ⟨revision, full.right⟩, full.destination⟩
+  ⟨expected, cut, [⟨revision, leftBatch⟩, ⟨revision, fullRight⟩], full.destination⟩
 
 def replay (input : Release.Assembly) (o : Observations := full)
     (check : Joint.Check := approved) (read : Release.Read := original) :=
@@ -250,13 +275,18 @@ def replay (input : Release.Assembly) (o : Observations := full)
 def reversed : Release.Assembly := { assembly with
   manifest.selection := expected.selection.reverse
   manifest.candidates := expected.candidates.reverse
-  left := assembly.right
-  right := assembly.left
+  batches := [⟨revision, fullRight⟩, ⟨revision, leftBatch⟩]
   receiver.objects := full.destination.objects.reverse }
 
 #guard replay reversed == some [(first, [(x, 1), (y, 2)]), (retry, [(x, 3), (y, 4)])]
-#guard replay { reversed with right.batch.successes :=
-  full.left.successes ++ full.right.successes } == replay assembly
+#guard replay { reversed with batches := [
+  ⟨revision, ⟨"registry", leftBatch.successes ++ fullRight.successes⟩⟩] } == replay assembly
+#guard replay { assembly with batches := [
+  ⟨revision, ⟨"registry", [receipt lib 1, receipt app 2]⟩⟩,
+  ⟨revision, ⟨"registry", [receipt lib 3, receipt lib 5]⟩⟩,
+  ⟨revision, ⟨"registry", [receipt app 4, receipt app 6]⟩⟩] } == replay assembly
+#guard replay { assembly with batches := [] } noBatches == some []
+#guard (replay { assembly with batches := [] }).isNone
 #guard replay assembly full (fun _ _ => false) == some []
 #guard replay assembly full (fun _ _ => true) == some [(later, [(x, 5), (y, 6)])]
 
@@ -283,8 +313,8 @@ def copiedTable := Hydra.Controller.StandingEvaluation.matchesCopy
 
 -- Missing one tie and missing the highest candidate can each make a
 -- partial report look convincing. Neither is a complete reconstruction.
-#guard (replay {assembly with right.batch.successes := [receipt app 2, receipt app 6]}).isNone
-#guard (replay {assembly with right.batch := observed.right} full (fun _ _ => true)).isNone
+#guard (replay {assembly with batches := [⟨revision, leftBatch⟩, ⟨revision, ⟨"registry", [receipt app 2, receipt app 6]⟩⟩]}).isNone
+#guard (replay {assembly with batches := [⟨revision, leftBatch⟩, ⟨revision, rightBatch⟩]} full (fun _ _ => true)).isNone
 #guard (replay assembly full (fun _ _ => true)
   (fun a => if a == later then none else original a)).isNone
 #guard (replay {assembly with manifest.candidates :=
@@ -297,16 +327,16 @@ def copiedTable := Hydra.Controller.StandingEvaluation.matchesCopy
 -- Dropping a constituent, its receipt and a dependency edge can leave a
 -- locally closed certificate. The independent inventory and table survive.
 #guard (replay { assembly with
-  manifest.selection := [(x, "dev")], right.batch.successes := []
+  manifest.selection := [(x, "dev")], batches := [⟨revision, leftBatch⟩]
   receiver.objects := [("library", [])]}).isNone
 #guard (replay {assembly with receiver := omitted.destination}).isNone
-#guard (replay {assembly with left.revision := ("policy", 16)}).isNone
+#guard (replay {assembly with batches := [⟨("policy", 16), leftBatch⟩, ⟨revision, fullRight⟩]}).isNone
 #guard (replay {assembly with journal := ("other", 42)}).isNone
 #guard (replay {assembly with receiver := before.destination}).isNone
 #guard (replay {assembly with receiver := after.destination}).isNone
 #guard (replay {assembly with receiver.cut := ("receiver", 8)}).isNone
 #guard (replay assembly {full with registry.scope := "other"}).isNone
-#guard (replay assembly {full with left.scope := "other"}).isNone
+#guard (replay assembly {full with batches := [{leftBatch with scope := "other"}, fullRight]}).isNone
 #guard (replay assembly {full with registry.rows := rows ++ rows}).isNone
 #guard (replay assembly {full with history := fun a => if a == later then none else some (scan a)}).isNone
 #guard (replay {assembly with receiver.objects := full.destination.objects.take 2}
@@ -593,7 +623,7 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
   -- two-provider check. A different authority is unavailable. A complete
   -- contradictory journal gives a definite negative citation instead.
   let packet : Release.Assembly := ⟨single, preview.cut,
-    ⟨revision, observed.right⟩, ⟨revision, observed.left⟩,
+    [⟨revision, rightBatch⟩, ⟨revision, leftBatch⟩],
     ⟨observed.destination.cut, Release.Assembly.objects jointReceiver⟩⟩
   check (Hydra.Controller.StandingEvaluation.matchesCopy single.destination packet.receiver.cut
     "library" jointOrigin jointReceiver) "registered replay lost the shared delivery table"
