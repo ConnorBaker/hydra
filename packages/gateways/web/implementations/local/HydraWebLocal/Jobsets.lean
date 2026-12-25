@@ -11,6 +11,7 @@ public import HydraStoreApi.Evaluation
 public import HydraWebLocal.Jobsets.Definition
 public import HydraWebLocal.Parity
 public import Std.Data.TreeMap
+import HydraFoundation.Config
 import HydraFoundation.Hex
 import HydraNix.Nix.Log
 import Std.Sync.Mutex
@@ -116,17 +117,18 @@ public structure Config where
   localBuildProgress : Bool := false
 
 public instance : FromJson Config where
-  fromJson? json := do
-    let fields ← json.getObj?
-    return {
-      tools := ← json.getObjValAs? Tools "tools"
-      jobsets := ← json.getObjValAs? (Array Jobset) "jobsets"
-      localBuildProgress := (← (fields.get? "localBuildProgress").mapM fromJson?).getD false
-      localBuildInputs := (← (fields.get? "localBuildInputs").mapM fromJson?).getD false
-      localBuildLogs := (← (fields.get? "localBuildLogs").mapM fromJson?).getD false
-      workers := ← (fields.get? "workers").mapM fromJson?
-      realizationPlanner := (← (fields.get? "realizationPlanner").mapM
-        (fromJson? (α := Option Scheduler.RemotePlanner))).join }
+  fromJson? json :=
+    Hydra.Config.decodeObj json fun obj =>
+      (fun tools jobsets workers realizationPlanner localBuildLogs localBuildInputs localBuildProgress =>
+        { tools, jobsets, workers, realizationPlanner,
+          localBuildLogs, localBuildInputs, localBuildProgress : Config }) <$>
+        Hydra.Config.field obj "tools" <*>
+        Hydra.Config.field obj "jobsets" <*>
+        Hydra.Config.optField obj "workers" <*>
+        Hydra.Config.optField obj "realizationPlanner" <*>
+        Hydra.Config.fieldD obj "localBuildLogs" false <*>
+        Hydra.Config.fieldD obj "localBuildInputs" false <*>
+        Hydra.Config.fieldD obj "localBuildProgress" false
 
 /-- One selected output with its accepted Iets report and invocation binding. -/
 public abbrev Admission := Scheduler.Admission Nat String (Array String)
@@ -170,6 +172,9 @@ public structure ObservedRealization (admission : Admission) where
   /-- Exactly one declaration, with any known literal equal to the observed path. -/
   declared : OutputPath.agrees admission.job.outputs admission.selection.output result.path = true
 
+private def expandStorePath (storeDir : System.FilePath) (base : String) : String :=
+  (storeDir / base).toString
+
 /-- Project the checked document in the admission's own invocation. A dynamic
 requirement cannot be represented by a flat list of output names. -/
 public def ObservedRealization.inputs {a : Admission} (r : ObservedRealization a)
@@ -180,9 +185,9 @@ public def ObservedRealization.inputs {a : Admission} (r : ObservedRealization a
       key := ⟨project, name, epoch, a.source.id, ⟨a.selection.name, a.selection.output⟩⟩
       derivationPath := r.bundle.derivationPath
       outputPath := r.result.path
-      sources := d.inputSources.map fun (base : String) => (r.bundle.storeDir / base).toString
+      sources := d.inputSources.map (expandStorePath r.bundle.storeDir)
       derivations := d.inputDerivations.map fun (base, requirements) =>
-        ⟨(r.bundle.storeDir / base).toString, requirements.outputs⟩ }
+        ⟨expandStorePath r.bundle.storeDir base, requirements.outputs⟩ }
   else none
 
 private def Runtime.checkRealization (runtime : Runtime) (admission : Admission)
@@ -259,10 +264,19 @@ private structure Entry extends LocalHistory where
   /-- Snapshot of configured selections at the time each run was triggered. -/
   runSelections : Std.TreeMap Nat (Array Selection) := {}
 
+private def Entry.isActiveFor (project name : String) (e : Entry) : Bool :=
+  !e.deleted && e.jobset.project == project && e.jobset.name == name
+
 private structure State where
   entries : Array Entry
   /-- Entry index at invocation ID minus one. Histories own the observations. -/
   owners : Array Nat := #[]
+
+private def State.findActiveIdx? (st : State) (project name : String) : Option Nat :=
+  st.entries.findIdx? (Entry.isActiveFor project name)
+
+private def State.findActive? (st : State) (project name : String) : Option Entry :=
+  st.entries.find? (Entry.isActiveFor project name)
 
 /-- The caller-facing jobset operations supplied by the local implementation. -/
 public abbrev Service := Hydra.Jobset.Service
@@ -358,7 +372,7 @@ private def LocalService.catalog (service : LocalService) (query : CatalogQuery)
 
 private def LocalService.snapshot (service : LocalService) (project name : String) : IO (Option Entry) :=
   service.state.atomically do
-    return (← get).entries.find? (fun e => !e.deleted && (e.jobset.project, e.jobset.name) == (project, name))
+    return (← get).findActive? project name
 
 private def LocalService.read (service : LocalService) (project name : String) : IO (Option Detail) := do
   return (← service.snapshot project name).map fun entry =>
@@ -517,14 +531,15 @@ private def LocalService.realize (service : LocalService) (index id : Nat) (jobs
     else none
   if let .ok r := observation then
     let d := r.bundle.declaration
+    let expand := expandStorePath r.bundle.storeDir
     let direct : Array DependencyEdge :=
-      (d.inputSources.map fun (base : String) =>
-        ⟨r.bundle.derivationPath, (r.bundle.storeDir / base).toString, .directBuild, #[]⟩) ++
+      (d.inputSources.map fun base =>
+        ⟨r.bundle.derivationPath, expand base, .directBuild, #[]⟩) ++
       (d.inputDerivations.map fun (base, reqs) =>
-        ⟨r.bundle.derivationPath, (r.bundle.storeDir / base).toString, .directBuild, reqs.outputs⟩)
+        ⟨r.bundle.derivationPath, expand base, .directBuild, reqs.outputs⟩)
     let dynamic : Array DependencyEdge := d.inputDerivations.filterMap fun (base, reqs) =>
       if reqs.dynamicOutputs.isEmpty then none
-      else some ⟨r.bundle.derivationPath, (r.bundle.storeDir / base).toString, .dynamicBuild, reqs.dynamicOutputs.map (·.1)⟩
+      else some ⟨r.bundle.derivationPath, expand base, .dynamicBuild, reqs.dynamicOutputs.map (·.1)⟩
     service.parity.atomically do
       modify fun st => st.recordEdges r.bundle.derivationPath ⟨some r.result.path, direct, dynamic⟩
   let result := { observed with declaredInputs, activities := ← activities.get, timing := began.finish ended }
@@ -606,8 +621,7 @@ private def LocalService.trigger (service : LocalService) (project name : String
   let paused ← service.parity.atomically do return (← get).evaluationsPaused
   service.state.atomically do
     let state ← get
-    let some index := state.entries.findIdx?
-        (fun entry => !entry.deleted && entry.jobset.project == project && entry.jobset.name == name)
+    let some index := state.findActiveIdx? project name
       | return .unknown
     if paused && !force then return .disabled
     let some entry := state.entries[index]? | return .unknown
@@ -654,7 +668,7 @@ private def LocalService.upsertJobsetEntry (service : LocalService) (cfg : Jobse
   service.state.atomically do
     let st ← get
     -- Match only non-deleted entries so tombstoned slots keep their historical runs isolated.
-    match st.entries.findIdx? (fun e => !e.deleted && e.jobset.project == cfg.project && e.jobset.name == cfg.name) with
+    match st.findActiveIdx? cfg.project cfg.name with
     | some idx =>
       let some entry := st.entries[idx]? | return .error "jobset entry missing"
       if entry.latest.any (·.status == .running) then
@@ -669,7 +683,7 @@ private def LocalService.cloneJobsetEntry (service : LocalService) (req : Jobset
     IO (Except String Unit) := do
   let cloned : Option Jobset ← service.state.atomically do
     let st ← get
-    let some src := st.entries.find? (fun e => !e.deleted && e.jobset.project == req.project && e.jobset.name == req.sourceName)
+    let some src := st.findActive? req.project req.sourceName
       | return none
     return some { src.jobset with name := req.targetName }
   let some jobset := cloned | return .error "source jobset not found"
@@ -677,7 +691,7 @@ private def LocalService.cloneJobsetEntry (service : LocalService) (req : Jobset
   if let .error err := valid then return .error err.toString
   service.state.atomically do
     let st ← get
-    if st.entries.any (fun e => !e.deleted && e.jobset.project == req.project && e.jobset.name == req.targetName) then
+    if (st.findActiveIdx? req.project req.targetName).isSome then
       return .error "target jobset already exists"
     set { st with entries := st.entries.push { jobset } }
     return .ok ()
@@ -686,7 +700,7 @@ private def LocalService.deleteJobsetEntry (service : LocalService) (project nam
     IO (Except String Unit) :=
   service.state.atomically do
     let st ← get
-    let some idx := st.entries.findIdx? (fun e => !e.deleted && e.jobset.project == project && e.jobset.name == name)
+    let some idx := st.findActiveIdx? project name
       | return .error "jobset not found"
     let some entry := st.entries[idx]? | return .error "jobset not found"
     if entry.latest.any (·.status == .running) then
@@ -748,7 +762,7 @@ private def LocalService.cancelBuildEntry (service : LocalService)
     IO.cancel task
   service.state.atomically do
     let st ← get
-    let some idx := st.entries.findIdx? (fun e => !e.deleted && e.jobset.project == project && e.jobset.name == name)
+    let some idx := st.findActiveIdx? project name
       | return false
     let some entry := st.entries[idx]? | return false
     let some run := entry.latest | return false

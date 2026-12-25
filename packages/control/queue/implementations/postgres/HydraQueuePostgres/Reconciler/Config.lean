@@ -203,21 +203,14 @@ structure SuccessorPolicy where
   deriving DecidableEq
 
 instance : FromJson SuccessorPolicy where
-  fromJson? json := do
-    let obj ← json.getObj?
-    for (k, _) in obj.toList do
-      unless k == "repair" || k == "autoSelect" || k == "autoSettle" do
-        throw s!"unexpected managedSuccessorPolicy field: {k}"
-    let repair ← match obj.get? "repair" with
-      | none => pure true
-      | some v => fromJson? v
-    let autoSelect ← match obj.get? "autoSelect" with
-      | none => pure false
-      | some v => fromJson? v
-    let autoSettle ← match obj.get? "autoSettle" with
-      | none => pure false
-      | some v => fromJson? v
-    return ⟨repair, autoSelect, autoSettle⟩
+  fromJson? json :=
+    Hydra.Config.decodeStrictObj json #["repair", "autoSelect", "autoSettle"]
+      (fun obj =>
+        SuccessorPolicy.mk <$>
+          Hydra.Config.fieldD obj "repair" true <*>
+          Hydra.Config.fieldD obj "autoSelect" false <*>
+          Hydra.Config.fieldD obj "autoSettle" false)
+      (formatKey := (s!"unexpected managedSuccessorPolicy field: {·}"))
 
 def decodeSuccessorPolicy (json : Json) : Except String (Option SuccessorPolicy) := do
   let obj ← json.getObj?

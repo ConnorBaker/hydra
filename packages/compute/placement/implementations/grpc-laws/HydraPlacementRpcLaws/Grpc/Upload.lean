@@ -646,12 +646,12 @@ public theorem plan_correspondence {name : String} {address : Std.Net.SocketAddr
           (Placement.Upload.Session.history snapshot token plan.selected.size inputs
             (pages.map (·.rows.toList)) plan) := by
   cases withRetry <;> simp only [Bool.false_eq_true, ↓reduceIte] at ok ⊢
-  · unfold planBefore runChecked at ok; split at ok; · cases (pure_ok ok).1
+  · unfold planBefore planWithEndpointBefore runChecked Client.defaultEndpoint at ok; split at ok; · cases (pure_ok ok).1
     obtain ⟨_, token, extent, startRead, lastRead, ⟨_, bound, opened, sealed, inputs, began, apps, assembled, closed⟩, rd, cln⟩ := Client.run_success ok
     obtain ⟨pages, trace, recon⟩ := Read.readPlan_trace rd; obtain ⟨_, _, sizeEq, _⟩ := Response.reconstruct_exact recon; subst extent
     exact ⟨token, inputs, pages, opened, sealed, sealed, startRead, lastRead, began, apps,
       Placement.Upload.Session.input_order assembled, rfl, closed, trace, recon, cln, fun _ _ _ _ _ _ _ => correspondence_epilogue assembled apps.positive bound trace recon rd⟩
-  · unfold planWithFinishRetryBefore runChecked at ok; split at ok; · cases (pure_ok ok).1
+  · unfold planWithFinishRetryBefore planWithEndpointBefore runChecked Client.defaultEndpoint at ok; split at ok; · cases (pure_ok ok).1
     obtain ⟨_, token, extent, startRead, lastRead, ⟨_, bound, opened, sealed, inputs, began, apps, assembled, payFin, callFin, decFin⟩, rd, cln⟩ := Client.run_success ok
     obtain ⟨sent, gapOk, lastFin⟩ := Client.retryFinish_ok callFin; rw [Client.reads_retry] at rd
     obtain ⟨pages, trace, recon⟩ := Read.readPlan_trace rd; obtain ⟨_, _, sizeEq, _⟩ := Response.reconstruct_exact recon; subst extent

@@ -20,15 +20,7 @@ public def readParity (service : Service) (storeDir : String := "/nix/store") :
     storeDir
     includeBuildPendingReasons := false
     globalQueue? := some fun ops => do
-      let mut entries : Array GlobalQueueEntry := #[]
-      for row in ops.jobsets do
-        if let (some ep, some rid, some act) := (row.epoch, row.runId, row.activity) then
-          for b in act.builds do
-            if b.status == .pending || b.status == .running then
-              entries := entries.push {
-                position := entries.size + 1, project := row.project, name := row.name
-                epoch := ep, runId := rid, selection := b.selection, status := b.status
-                priority := 0, worker := b.worker }
+      let mut entries := activeJobsetQueueEntries ops
       if let .page cat ← service.catalog ⟨none, 64⟩ then
         for run in cat.runs do
           if let some ep := run.handle.epoch then
@@ -66,10 +58,7 @@ public def readParity (service : Service) (storeDir : String := "/nix/store") :
               | none => (none, none, none)
             { name := s!"claimant-{claimant}", role := .realization, alive
               activeBuilds := held, slots := 0, cpuLoadMilli, memoryBytes, lastHeartbeatMs }
-        | none =>
-          ops.machines.map fun m => {
-            name := m.name, role := m.role, alive := true
-            activeBuilds := m.inUse.getD 0, slots := m.slots.getD 0 }
+        | none => workersOfMachines ops.machines
       return { paused := false, entries, workers }
   }
   defaultParityQuery src overlay
