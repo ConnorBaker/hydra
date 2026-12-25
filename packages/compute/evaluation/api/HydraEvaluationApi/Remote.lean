@@ -108,4 +108,20 @@ public def pollFresh [DecidableEq Source] [DecidableEq Outcome]
         if page.reports.isEmpty && next < marker.reportCount then throw (.missingReport next)
       return { page with terminal }
 
+/-- Fuel-bounded monadic fold over consecutive journal pages fetched by `fetch`.
+Stops early when `step` returns `none`, or when `fuel` is exhausted. -/
+@[expose] public def foldPagesM {m : Type → Type _} [Monad m] {α β ε : Type}
+    (fetch : Nat → m (Except ε α))
+    (step : β → α → Except ε (β × Option Nat)) :
+    Nat → Nat → β → m (Except ε β)
+  | 0, _, acc => pure (.ok acc)
+  | fuel + 1, cursor, acc => do
+    match ← fetch cursor with
+    | .error err => return .error err
+    | .ok page =>
+      match step acc page with
+      | .error err => return .error err
+      | .ok (nextAcc, none) => return .ok nextAcc
+      | .ok (nextAcc, some nextCursor) => foldPagesM fetch step fuel nextCursor nextAcc
+
 end Hydra.Evaluator.Remote

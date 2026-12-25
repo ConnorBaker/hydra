@@ -3,6 +3,7 @@ module
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraNixApi.DerivationEvidence
 import HydraFoundation.Config
+import HydraFoundation.Process
 import HydraStore.PublicationEvidence
 import Std.Data.HashSet
 
@@ -66,32 +67,19 @@ public def Config.validate (config : Config) : IO Unit := do
 timeout can leave partial cache effects. Join the child before returning. -/
 private def run (config : Config) (deadline : Nat) (args : Array String)
     (acceptanceTime : IO Nat := IO.monoMsNow) : IO String := do
-  let timeout := IO.userError "derivation publication deadline expired"
-  if (← IO.monoMsNow) ≥ deadline then throw timeout
-  let child ← IO.Process.spawn {
-    cmd := config.nix.toString
-    args := #["--extra-experimental-features", "nix-command"] ++ args
-    stdin := .null
-    stdout := .piped }
-  try
-    let output ← IO.asTask child.stdout.readToEnd (prio := .dedicated)
-    repeat
-      if let some code ← child.tryWait then
-        while !(← IO.hasFinished output) do
-          if (← IO.monoMsNow) ≥ deadline then throw timeout
-          IO.sleep 10
-        let text ← IO.ofExcept (← IO.wait output)
-        unless code == 0 do throw (IO.userError s!"Nix publication command exited with code {code}")
-        -- Both polls can succeed immediately after a long scheduling delay.
-        if (← acceptanceTime) ≥ deadline then throw timeout
-        return text
-      if (← IO.monoMsNow) ≥ deadline then throw timeout
-      IO.sleep 10
-    throw timeout
-  finally
-    unless (← child.tryWait).isSome do
-      child.kill
-      discard child.wait
+  let result ← Hydra.Process.runChildUntil
+    { cmd := config.nix.toString
+      args := #["--extra-experimental-features", "nix-command"] ++ args }
+    (fun h => h.readToEnd)
+    (fun h => h.readToEnd)
+    (deadline? := some deadline)
+    (pollMs := 10)
+    (expired := IO.userError "derivation publication deadline expired")
+    (acceptanceTime? := some fun _ => acceptanceTime)
+    (teardown := .killAlways)
+  unless result.exitCode == 0 do
+    throw (IO.userError s!"Nix publication command exited with code {result.exitCode}")
+  return result.stdout
 
 private def metadata (config : Config) (deadline : Nat) (selector drv : String)
     (cache : Bool) : IO Table := do

@@ -4,6 +4,7 @@ public import HydraEvaluationApi.Journal
 public import HydraEvaluationApi.JournalAuthority
 public import HydraEvaluationApi.Prelaunch
 import HydraEvaluationSQLite.JournalAuthority
+import HydraSqlApi.Reply
 import HydraSqlSQLite.Client
 
 /-! Store attributed evaluator reports and the terminal marker in a local
@@ -18,15 +19,17 @@ open JournalAuthority.SQLite (transaction)
 private def attemptCondition (attempt : Attempt) (qualifier := "") : String :=
   s!"{qualifier}invocation = '{attempt.invocation}' AND {qualifier}number = '{attempt.number}'"
 
-private def hexLiteral (bytes : ByteArray) : String := s!"X'{Hydra.Sql.encodeBlob bytes}'"
+private def hexLiteral (bytes : ByteArray) : String :=
+  Hydra.Sql.SQLite.sqlBlob bytes
 
 private def parseHex (encoded : String) : IO ByteArray :=
   Hydra.Sql.decodeBlobIO "invalid blob from SQLite evaluation journal" encoded
 
+private def parseOrdinalPure (digits : String) : Except String Nat :=
+  Hydra.Sql.parseNat "invalid ordinal from SQLite evaluation journal" digits
+
 private def parseOrdinal (digits : String) : IO Nat :=
-  match digits.toNat? with
-  | some ordinal => pure ordinal
-  | none => throw (IO.userError "invalid ordinal from SQLite evaluation journal")
+  IO.ofExcept (parseOrdinalPure digits)
 
 /-- Optional contract of a producer serving range-capable readers. The
 server and every promised reader must support at least this many bytes.
@@ -135,12 +138,9 @@ public def readPrelaunch? (executable database : System.FilePath) (id : JournalA
   | some "replayed" => return some ((JournalAuthority.box id PrelaunchResult).wrap .replayed)
   | _ => throw (IO.userError "conflicting retained evaluator prelaunch receipt")
 
-private def parseAppendReceipt (reply : String) : IO AppendResult := do
-  match reply.splitOn ":" with
-  | ["appended"] => return .appended | ["replayed"] => return .replayed | ["conflict"] => return .conflict
-  | ["unknown"] => return .unknown | ["closed"] => return .closed
-  | ["ahead", next] => return .offsetAhead (← parseOrdinal next)
-  | _ => throw (IO.userError "invalid append receipt from SQLite evaluation journal")
+private def parseAppendReceipt (reply : String) : IO AppendResult :=
+  IO.ofExcept <| (Journal.parseAppendReceipt parseOrdinalPure reply).mapError fun _ =>
+    "invalid append receipt from SQLite evaluation journal"
 
 private def appendReport (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (attempt : Attempt) (ordinal : Nat) (report : ByteArray) : IO AppendResult := do
@@ -239,22 +239,16 @@ private def sealAttempt (executable database : System.FilePath) (authority : Opt
         ELSE 'count-mismatch:' || next_ordinal END
       FROM hydra_eval_attempts WHERE {attemptCondition attempt}
     ), 'unknown') END;"
-  match (← transaction executable database authority sql (write := true)).splitOn ":" with
-  | ["sealed"] => return .sealed | ["replayed"] => return .replayed | ["conflict"] => return .conflict
-  | ["unknown"] => return .unknown
-  | ["count-mismatch", next] => return .countMismatch (← parseOrdinal next)
-  | _ => throw (IO.userError "invalid seal receipt from SQLite evaluation journal")
+  let reply ← transaction executable database authority sql (write := true)
+  IO.ofExcept <| (Journal.parseSealReceipt parseOrdinalPure reply).mapError fun _ =>
+    "invalid seal receipt from SQLite evaluation journal"
 
 private def parsePageRows (rows : List String) (start maxCount : Nat) : IO (Array (ReportAt ByteArray)) := do
-  let error := IO.userError "invalid report page from SQLite evaluation journal"
-  unless rows.length ≤ maxCount do throw error
-  let mut reports := #[]
-  for row in rows do
-    let [digits, encoded] := row.splitOn ":" | throw error
-    let ordinal ← parseOrdinal digits
-    unless ordinal == start + reports.size do throw error
-    reports := reports.push ⟨ordinal, ← parseHex encoded⟩
-  return reports
+  let error := "invalid report page from SQLite evaluation journal"
+  unless rows.length ≤ maxCount do throw (IO.userError error)
+  IO.ofExcept <| Journal.parsePageRows parseOrdinalPure
+    (Hydra.Sql.decodeBlobPure "invalid blob from SQLite evaluation journal")
+    rows start error
 
 private def runPage (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (maxCount : Nat) (readOnly : Bool) (invalid : IO.Error) (build : Nat → String) :

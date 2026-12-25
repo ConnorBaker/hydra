@@ -5,6 +5,8 @@ public import HydraEvaluationNixCache.Profiles
 public import HydraEvaluationApi.JournalAuthority
 public import HydraEvaluationNixCache.DerivationPublication
 import HydraEvaluationSQLite.Journal
+public import HydraFoundation.Fs
+public import HydraFoundation.Time
 
 /-! The transient capture service owns both the journal begin and the report
 stream. The public evaluator can disappear while that service is waiting for
@@ -85,8 +87,7 @@ private def Handoff.check [Target α] (request : Handoff α) : IO Provider := do
   request.checkAdmission
   unless !request.profile.source.trimAscii.isEmpty && !request.profile.source.startsWith "-" &&
       Profiles.validKey request.profile.key && request.operation.size == 32 &&
-      request.operation.all (· < 256) && request.nonce.length == 32 &&
-      request.nonce.toList.all ("0123456789abcdef".contains ·) do
+      request.operation.all (· < 256) && validNonce request.nonce do
     throw (IO.userError "invalid detached evaluator capture handoff")
   if let some telemetry := request.telemetry then
     telemetry.check
@@ -118,21 +119,14 @@ private def Handoff.acknowledge [Target α] (request : Handoff α) (wire : Strin
     | .replayed => .replayed
     | .conflict => .conflict
   let receipt : Acknowledgement := ⟨wire, admission⟩
-  let staging := request.acknowledgement.withExtension "pending"
-  let out ← IO.FS.Handle.mk staging .writeNew
-  try
-    out.putStr (toJson receipt).compress
-    out.flush
-    IO.FS.hardLink staging request.acknowledgement
-  finally
-    IO.FS.removeFile staging
+  let published ← Hydra.Fs.publishOnce (request.acknowledgement.withExtension "pending")
+    request.acknowledgement (toJson receipt).compress.toUTF8
+    (onExists := fun _ => throw (IO.userError s!"{request.acknowledgement}: file already exists"))
+  unless published do
+    throw (IO.userError s!"{request.acknowledgement}: file already exists")
 
 private def Handoff.observe [Target α] (request : Handoff α) (wire : String) : IO (Option BeginResult) := do
-  let observed ← try some <$> IO.FS.readFile request.acknowledgement catch error =>
-    match error with
-    | .noFileOrDirectory .. => pure none
-    | _ => throw error
-  let some content := observed | return none
+  let some content ← Hydra.Fs.absentOr (IO.FS.readFile request.acknowledgement) | return none
   let receipt : Acknowledgement ← IO.ofExcept ((Json.parse content).bind fromJson?)
   unless receipt.handoff == wire do throw (IO.userError "detached evaluator acknowledgement mismatch")
   return some <| match receipt.admission with
@@ -243,13 +237,13 @@ private def startWith [Target α] [ToJson α] (authority : α) (command : String
         request.file.toString] }
     let deadline := (← IO.monoMsNow) + 3000
     try
-      repeat
-        if let some recorded ← request.observe wire then
+      Hydra.Time.pollUntil deadline 25
+        (fun _ => do
+          let some recorded ← request.observe wire | return none
           discard (IO.FS.removeFile request.acknowledgement).toBaseIO
-          return recorded
-        if (← IO.monoMsNow) ≥ deadline then
-          throw (IO.userError "detached evaluator begin remains unconfirmed")
-        IO.sleep 25
+          return some recorded)
+        (IO.userError "detached evaluator begin remains unconfirmed")
+        (checkCancel := pure false)
     finally
       unless (← child.tryWait).isSome do
         child.kill

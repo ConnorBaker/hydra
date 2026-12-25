@@ -172,14 +172,16 @@ private def guardedTx (tx : Execute) (install := false) : Execute := fun sql ro 
   tx s!"{requireInitialized install}\n{sql}" ro
 
 private def bytea (bytes : ByteArray) : String :=
-  s!"decode('{Hydra.Sql.encodeBlob bytes}', 'hex')"
+  Hydra.Sql.Postgres.sqlBytes bytes
 
 private def parseHex (encoded : String) : IO ByteArray :=
   Hydra.Sql.decodeBlobIO "invalid bytea from PostgreSQL evaluation journal" encoded
 
-private def parseOrdinal (decimal : String) : IO Nat := do
-  let some ordinal := decimal.toNat? | throw (IO.userError "invalid PostgreSQL journal ordinal")
-  return ordinal
+private def parseOrdinalPure (decimal : String) : Except String Nat :=
+  Hydra.Sql.parseNat "invalid PostgreSQL journal ordinal" decimal
+
+private def parseOrdinal (decimal : String) : IO Nat :=
+  IO.ofExcept (parseOrdinalPure decimal)
 
 private def attemptWhere (attempt : Attempt) : String :=
   s!"invocation = {attempt.invocation} AND number = {attempt.number}"
@@ -204,12 +206,9 @@ private def prelaunchAt (tx : Execute) : Prelaunch ByteArray ByteArray :=
     | "occupied" => return .occupied | "conflict" => return .conflict
     | _ => throw (IO.userError "invalid prelaunch receipt from PostgreSQL evaluation journal")
 
-private def parseAppendReceipt (reply : String) : IO AppendResult := do
-  match reply.splitOn ":" with
-  | ["appended"] => return .appended | ["replayed"] => return .replayed
-  | ["conflict"] => return .conflict | ["unknown"] => return .unknown
-  | ["closed"] => return .closed | ["ahead", next] => return .offsetAhead (← parseOrdinal next)
-  | _ => throw (IO.userError "invalid append receipt from PostgreSQL evaluation journal")
+private def parseAppendReceipt (reply : String) : IO AppendResult :=
+  IO.ofExcept <| (Journal.parseAppendReceipt parseOrdinalPure reply).mapError fun _ =>
+    "invalid append receipt from PostgreSQL evaluation journal"
 
 private def appendReport (tx : Execute) (attempt : Attempt)
     (ordinal : Nat) (report : ByteArray) : IO AppendResult := do
@@ -223,23 +222,17 @@ private def appendReportsBatch (tx : Execute) (attempt : Attempt)
 
 private def sealAttempt (tx : Execute) (attempt : Attempt)
     (terminal : Terminal ByteArray) : IO SealResult := do
-  match (← callAttempt tx "seal_attempt" attempt s!"{terminal.reportCount}, {bytea terminal.outcome}").splitOn ":" with
-  | ["sealed"] => return .sealed | ["replayed"] => return .replayed
-  | ["conflict"] => return .conflict | ["unknown"] => return .unknown
-  | ["count-mismatch", next] => return .countMismatch (← parseOrdinal next)
-  | _ => throw (IO.userError "invalid seal receipt from PostgreSQL evaluation journal")
+  let reply ← callAttempt tx "seal_attempt" attempt s!"{terminal.reportCount}, {bytea terminal.outcome}"
+  IO.ofExcept <| (Journal.parseSealReceipt parseOrdinalPure reply).mapError fun _ =>
+    "invalid seal receipt from PostgreSQL evaluation journal"
 
 private def parsePageRows (rows : List String) (start expectedCount : Nat) :
     IO (Array (ReportAt ByteArray)) := do
-  let invalid := IO.userError "incomplete or invalid report page from PostgreSQL evaluation journal"
-  unless rows.length == expectedCount do throw invalid
-  let mut reports := #[]
-  for row in rows do
-    let [ordinal, report] := row.splitOn ":" | throw invalid
-    let ordinal ← parseOrdinal ordinal
-    unless ordinal == start + reports.size do throw invalid
-    reports := reports.push ⟨ordinal, ← parseHex report⟩
-  return reports
+  let invalid := "incomplete or invalid report page from PostgreSQL evaluation journal"
+  unless rows.length == expectedCount do throw (IO.userError invalid)
+  IO.ofExcept <| Journal.parsePageRows parseOrdinalPure
+    (Hydra.Sql.decodeBlobPure "invalid bytea from PostgreSQL evaluation journal")
+    rows start invalid
 
 private def readPage (tx : Execute) (attempt : Attempt) (start maxCount : Nat) :
     IO (ReadResult ByteArray ByteArray ByteArray) := do

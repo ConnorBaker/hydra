@@ -3,6 +3,7 @@ module
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraEvaluation.ManagedIets.Descriptor
 public import HydraEvaluationApi.JournalAuthority
+import HydraFoundation.Fs
 
 /-! Retain one protected managed evaluator join observation separately from
 the evaluation journal. Readers compare an exact claim with the archived
@@ -42,15 +43,10 @@ public def Claim.path (claim : Claim) (directory : System.FilePath) : Except Str
   let some nonce := IetsJournal.commandNonce? claim.unit | throw "invalid evaluator join unit"
   return directory / s!"{nonce}.joined.json"
 
-private def read? (file : System.FilePath) : IO (Option String) :=
-  tryCatch (do pure (some (← IO.FS.readFile file))) fun
-  | .noFileOrDirectory .. => pure none
-  | error => throw error
-
 /-- A missing file gives no join observation. Accept the exact canonical
 record for the independently supplied claim in the protected directory. -/
 public def Claim.confirmed (claim : Claim) (directory : System.FilePath) : IO Bool := do
   let file ← IO.ofExcept (claim.path directory)
-  return (← read? file) == some claim.encode
+  return (← Hydra.Fs.absentOr (IO.FS.readFile file)) == some claim.encode
 
 end Hydra.Evaluator.ManagedIets.JoinReceipt

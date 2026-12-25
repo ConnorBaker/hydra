@@ -19,6 +19,7 @@ import all HydraIngestion.ReportDelivery
 import all HydraIngestion.ReportStream
 import all HydraStoreApi.Evaluation
 import all Batteries.Data.Except
+import HydraSemantics.Temporal
 
 /-! Bounded first admission on a fixed roster. A visit is one atomic
 opportunity to prepare and submit a new operation at the current authority.
@@ -690,11 +691,11 @@ public theorem Window.outcome (w : Window states contacts c start last)
       Admitted (states t).authority c ∧ Accepted (states (last + 1)) c.call 0 ∧
       ((states (last + 1)).caller = .settled c.call (.granted 0) ↔
         ∃ u, t ≤ u ∧ u ≤ last ∧ contacts u = .observed) := by
-  classical
-  let t := Nat.find w.service
-  obtain ⟨lo, hi, contact⟩ := Nat.find_spec w.service
+  have hit : ∃ t, start ≤ t ∧ t ≤ last ∧ Opportunity (states t).authority c (contacts t) := w.service
+  obtain ⟨t, lo, ⟨hi, contact⟩, first'⟩ :=
+    Hydra.Semantics.Temporal.exists_first_since hit
   have first : ∀ u, start ≤ u → u < t → ¬Opportunity (states u).authority c (contacts u) :=
-    fun u lower earlier found => Nat.find_min w.service earlier ⟨lower, by omega, found⟩
+    fun u lower earlier found => first' u lower earlier ⟨by omega, found⟩
   obtain ⟨waiting, absent⟩ := wait_until w.steps pending w.fresh lo hi first
   have installed := admit ((enabled_iff ..).mp (Bool.and_eq_true_iff.mpr
     ⟨Bool.and_eq_true_iff.mpr ⟨Option.isNone_iff_eq_none.mpr absent, decide_eq_true (w.current t lo hi contact absent)⟩, contact.2⟩))
