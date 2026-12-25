@@ -39,30 +39,14 @@ public theorem missing_eq_some_iff (localRows : Table) (rows : List (String × M
 section
 open Lean.Order
 
-@[spec]
+@[spec high]
 private theorem spec_guard_OptionT {ρ ε : Type} {p : Prop} [Decidable p]
     (post : Unit → ρ → World → Prop) (eposts : (Unit → ρ → World → Prop) × (ε → World → Prop)) :
     Triple (guard p : OptionT (ReaderT ρ (EIO ε)) Unit)
-      (fun r s => (p → post () r s) ∧ (¬p → eposts.1 () r s)) post eposts := by
-  refine Triple.intro fun r s ⟨hp, hnp⟩ => ?_
-  by_cases h : p <;> simp only [guard, h, ↓reduceIte, WP.wp, WP.trans, PredTrans.pushOptionT,
-    PredTrans.apply_mk, pure, OptionT.pure, failure, OptionT.fail, OptionT.mk, OptionT.run]
-  · rw [show (ReaderT.pure (some ()) : ReaderT ρ (EIO ε) (Option Unit)).run r s = .ok (some ()) s
-      from EIO.pure_eq _ _]
-    exact hp h
-  · rw [show (ReaderT.pure none : ReaderT ρ (EIO ε) (Option Unit)).run r s = .ok none s
-      from EIO.pure_eq _ _]
-    exact hnp h
-
-@[spec]
-private theorem spec_failure_OptionT {m : Type → Type} {Pred EPosts : Type} [Monad m]
-    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts] {α : Type}
-    (post : α → Pred) (eposts : (Unit → Pred) × EPosts) :
-    Triple (failure : OptionT m α) (eposts.1 ()) post eposts := by
-  refine Triple.intro ?_
-  simp only [failure, OptionT.fail, OptionT.mk, WP.wp, WP.trans, PredTrans.pushOptionT,
-    PredTrans.apply_mk, OptionT.run]
-  exact WPMonad.pure_le_wp_pure none (pushOption post eposts.1) eposts.2
+      (fun r s => (p → post () r s) ∧ (¬p → eposts.1 () r s)) post eposts :=
+  Triple.intro fun r s ⟨hp, hnp⟩ =>
+    (WP.Spec.guard_OptionT_WP (m := ReaderT ρ (EIO ε)) post eposts).le_wp r s
+      (by by_cases h : p <;> simp [h, hp, hnp])
 
 @[spec]
 private theorem spec_monadLift_OptReader {ρ α : Type} (x : IO α)

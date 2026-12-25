@@ -4,6 +4,7 @@ public import HydraStoreApi.PublicationEvidence
 public import HydraStoreApi.Retention.Handle
 public import Lean.Data.Json.FromToJson.Basic
 import HydraFoundation.Config
+import HydraFoundation.Hex
 
 /-!
 The caller authenticates the whole result of the worker's named retention
@@ -40,19 +41,6 @@ public structure Claim where
   /-- The supplied metadata resolves the selected artifact and all references. -/
   checked : checkClosure table #[root] = true
 
-/-- One destination operation per named worker operation. -/
-public def Claim.key (claim : Claim) : String := "received-" ++ claim.source.key
-
-/-- Bind the receiving operation to the exact worker registry identity. -/
-public def Claim.destination (claim : Claim) : String := "received:" ++ claim.reference
-
-private def namedKey (key : String) : Bool := Id.run do
-  let ["named", history, request, generation] := key.splitOn "-" | return false
-  let canonical := fun (text : String) =>
-    text.toNat?.any fun n => n < UInt64.size && toString n == text
-  return history.length == 64 && history.toList.all (fun c => "0123456789abcdef".contains c) &&
-    canonical request && canonical generation
-
 /-- A nonempty selection of artifacts and exact closure from a trusted worker receipt. -/
 public structure ClaimRoots where
   private mk ::
@@ -80,6 +68,37 @@ public def ClaimRoots.destination (claim : ClaimRoots) : String := "received:" +
 /-- Promote a single-root claim into a multi-root claim. -/
 public def Claim.toRoots (claim : Claim) : ClaimRoots :=
   ⟨claim.reference, claim.source, #[claim.root], claim.table, rfl, claim.canonical, claim.checked⟩
+
+@[simp] public theorem Claim.toRoots_reference (claim : Claim) :
+    claim.toRoots.reference = claim.reference := by unfold Claim.toRoots; rfl
+
+@[simp] public theorem Claim.toRoots_source (claim : Claim) :
+    claim.toRoots.source = claim.source := by unfold Claim.toRoots; rfl
+
+@[simp] public theorem Claim.toRoots_roots (claim : Claim) :
+    claim.toRoots.roots = #[claim.root] := by unfold Claim.toRoots; rfl
+
+@[simp] public theorem Claim.toRoots_table (claim : Claim) :
+    claim.toRoots.table = claim.table := by unfold Claim.toRoots; rfl
+
+/-- One destination operation per named worker operation. -/
+public def Claim.key (claim : Claim) : String := claim.toRoots.key
+
+/-- Bind the receiving operation to the exact worker registry identity. -/
+public def Claim.destination (claim : Claim) : String := claim.toRoots.destination
+
+@[simp] public theorem Claim.toRoots_key (claim : Claim) :
+    claim.toRoots.key = claim.key := by unfold Claim.key; rfl
+
+@[simp] public theorem Claim.toRoots_destination (claim : Claim) :
+    claim.toRoots.destination = claim.destination := by unfold Claim.destination; rfl
+
+private def namedKey (key : String) : Bool := Id.run do
+  let ["named", history, request, generation] := key.splitOn "-" | return false
+  let canonical := fun (text : String) =>
+    text.toNat?.any fun n => n < UInt64.size && toString n == text
+  return history.length == 64 && history.toList.all Hydra.Hex.isLowerHexDigit &&
+    canonical request && canonical generation
 
 /-- Decode a trusted multi-root worker receipt. Reject a different source
 reference, empty or changed roots, open references, and extra fields. -/
