@@ -4,6 +4,7 @@ public import Mathlib.Basic.Rel
 public import Mathlib.Logic.Relation
 public import Mathlib.Order.Closure
 public import Mathlib.Order.GaloisConnection.Basic
+import Std.Data.TreeSet
 
 /-! Closure usability in one interpreted store observation. The reference
 relation is supplied by a complete interpretation of object identities and
@@ -93,5 +94,70 @@ public theorem usable_iff_exists_closed_subset (refersTo : Artifact → Artifact
 
 @[simp] public theorem referenceClosureOp_apply (refersTo : Artifact → Artifact → Prop) (roots : Set Artifact) :
     referenceClosureOp refersTo roots = referenceClosure refersTo roots := rfl
+
+section FiniteReachability
+
+variable {α : Type*} [Ord α] [Std.TransOrd α] [Std.LawfulEqOrd α] [BEq α] [LawfulBEq α]
+
+/-- Expand a finite graph from `seen` for at most `n` rounds along `edges`,
+stopping early when a round adds no new vertices. -/
+public def expandReachable (edges : α → List α) : Nat → List α → List α
+  | 0, seen => seen
+  | n + 1, seen =>
+    let more := (Std.TreeSet.ofList (seen ++ seen.flatMap edges)).toList
+    if more == seen then seen else expandReachable edges n more
+
+/-- Every vertex produced by `expandReachable` stays inside `referenceClosure`
+whenever the initial frontier does. -/
+public theorem expandReachable_subset_referenceClosure (edges : α → List α) (roots : Set α)
+    (n : Nat) (seen : List α)
+    (inside : ∀ x ∈ seen, x ∈ referenceClosure (fun x y => y ∈ edges x) roots) :
+    ∀ x ∈ expandReachable edges n seen,
+      x ∈ referenceClosure (fun x y => y ∈ edges x) roots := by
+  induction n generalizing seen with
+  | zero => exact inside
+  | succ n ih =>
+    rw [expandReachable]
+    dsimp only
+    split
+    · exact inside
+    apply ih
+    intro x member
+    simp only [Std.TreeSet.mem_toList, Std.TreeSet.mem_ofList, List.contains_iff_mem,
+      List.mem_append, List.mem_flatMap] at member
+    rcases member with old | ⟨y, prior, edge⟩
+    · exact inside x old
+    · obtain ⟨r, hr, path⟩ := (mem_referenceClosure ..).mp (inside y prior)
+      exact (mem_referenceClosure ..).mpr ⟨r, hr, path.tail edge⟩
+
+/-- Check that `nodes` contains `root`, every node satisfies `valid`, every node
+is reached from `root` within `nodes.length` expansion rounds of `edges`, and
+`nodes` is closed under `edges`. -/
+public def checkClosedReachable [DecidableEq α] (edges : α → List α) (valid : α → Bool)
+    (root : α) (nodes : List α) : Bool :=
+  let reached := expandReachable edges nodes.length [root]
+  decide (root ∈ nodes ∧ ∀ x ∈ nodes,
+    x ∈ reached ∧ valid x = true ∧ ∀ y ∈ edges x, y ∈ nodes)
+
+/-- An accepted `checkClosedReachable` answer equals the exact
+`referenceClosure` of `{root}` under `edges`. -/
+public theorem checkClosedReachable_eq_referenceClosure [DecidableEq α] (edges : α → List α)
+    (valid : α → Bool)
+    (root : α) (nodes : List α)
+    (ok : checkClosedReachable edges valid root nodes = true) :
+    {x | x ∈ nodes} = referenceClosure (fun x y => y ∈ edges x) {root} := by
+  unfold checkClosedReachable at ok
+  obtain ⟨first, all⟩ := of_decide_eq_true ok
+  apply Set.Subset.antisymm
+  · intro x hx
+    have inside := expandReachable_subset_referenceClosure edges {root} nodes.length [root]
+      (by simp [mem_referenceClosure, Relation.ReflTransGen.refl])
+    exact inside x (all x hx).1
+  · apply (usable_iff ..).mp
+    apply (usable_iff_exists_closed_subset ..).mpr
+    exact ⟨_, Set.singleton_subset_iff.mpr first, Set.Subset.rfl,
+      fun x y hx hy => (all x hx).2.2 y hy⟩
+
+end FiniteReachability
 
 end Hydra.Availability

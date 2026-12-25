@@ -27,18 +27,7 @@ public structure Artifact where
   narHash : String
   /-- The length of the NAR in bytes. -/
   narSize : Nat
-  deriving DecidableEq, Repr
-
-public instance : BEq Artifact where
-  beq a b := a.path == b.path && a.narHash == b.narHash && a.narSize == b.narSize
-
-public instance : LawfulBEq Artifact where
-  eq_of_beq {a b} h := by
-    cases a; cases b
-    simp [BEq.beq] at h
-    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
-    rfl
-  rfl {a} := by cases a; simp [BEq.beq]
+  deriving DecidableEq, Repr, BEq, ReflBEq, LawfulBEq
 
 /-- The NAR metadata and complete direct reference addresses for one path. -/
 public structure Metadata where
@@ -263,58 +252,23 @@ requires a registration at every address, including at each leaf. -/
 @[expose] public def referencesAt (table : Table) (path : String) : List String :=
   (table[path]?.map (·.references.toList)).getD []
 
-/-- Expand the recorded graph from one root, bounding the number of rounds
-by the length of the answer being checked. Early convergence is allowed. -/
-private def expandReachable (table : Table) : Nat → List String → List String
-  | 0, seen => seen
-  | n + 1, seen =>
-    let more := (Std.TreeSet.ofList (seen ++ seen.flatMap (referencesAt table))).toList
-    if more == seen then seen else expandReachable table n more
-
 /-- Check both inclusions. Every reported path must be reachable. The
 answer must also contain the root and be closed under the recorded edges.
 An internally closed but disconnected component cannot supply extra paths. -/
 public def checkRequisites (table : Table) (root : String) (paths : Array String) : Bool :=
-  let reached := expandReachable table paths.size [root]
-  decide (root ∈ paths ∧ ∀ x ∈ paths.toList,
-    x ∈ reached ∧ (table[x]?).isSome = true ∧ ∀ y ∈ referencesAt table x, y ∈ paths)
+  Hydra.Availability.checkClosedReachable (referencesAt table) (fun x => (table[x]?).isSome)
+    root paths.toList
 
 open Hydra.Availability
-
-private theorem expand_sound (table : Table) (path : String) (n : Nat) (seen : List String)
-    (inside : ∀ x ∈ seen, Relation.ReflTransGen (fun x y => y ∈ referencesAt table x) path x) :
-    ∀ x ∈ expandReachable table n seen, Relation.ReflTransGen (fun x y => y ∈ referencesAt table x) path x := by
-  induction n generalizing seen with
-  | zero => exact inside
-  | succ n ih =>
-    rw [expandReachable]
-    dsimp only
-    split
-    · exact inside
-    apply ih
-    intro x member
-    simp only [Std.TreeSet.mem_toList, Std.TreeSet.mem_ofList, List.contains_iff_mem,
-      List.mem_append, List.mem_flatMap] at member
-    rcases member with old | ⟨y, prior, edge⟩
-    · exact inside x old
-    · exact (inside y prior).tail edge
 
 /-- The checked answer is exactly the closure of the recorded direct rows.
 This conclusion does not assume a discovery order from Nix. -/
 public theorem checkRequisites_sound {table : Table} {path : String} {paths : Array String}
     (ok : checkRequisites table path paths = true) :
     {x | x ∈ paths} = referenceClosure (fun x y => y ∈ referencesAt table x) {path} := by
-  unfold checkRequisites at ok
-  obtain ⟨first, all⟩ := of_decide_eq_true ok
-  apply Set.Subset.antisymm
-  · intro x hx
-    have inside := expand_sound table path paths.size [path] (by simp [Relation.ReflTransGen.refl])
-    exact (mem_referenceClosure ..).mpr
-      ⟨path, rfl, inside x (all x (by simpa using hx)).1⟩
-  · apply (usable_iff ..).mp
-    apply (usable_iff_exists_closed_subset ..).mpr
-    exact ⟨_, Set.singleton_subset_iff.mpr first, Set.Subset.rfl,
-      fun x y hx hy => (all x (by simpa using hx)).2.2 y hy⟩
+  simpa only [Array.mem_toList_iff] using
+    Hydra.Availability.checkClosedReachable_eq_referenceClosure
+      (referencesAt table) (fun x => (table[x]?).isSome) path paths.toList ok
 
 
 /-- Require the precise union, even when a closed table has extra components. -/
