@@ -214,6 +214,17 @@ private def readBinding (registry : Registry) (key : String) : IO (Option Bindin
 private def readForHandle (registry : Registry) (handle : Handle) : IO (Option Binding) := do
   return (← readBinding registry handle.key).filter fun binding => binding.handle == handle
 
+/-- Stage `contents` at `path ++ ".new"` (flushing before rename) and atomically
+rename into place, using `validateStaging` to reject unexpected staging entries. -/
+public def writeAtomicFile (path : System.FilePath) (contents : String)
+    (validateStaging : System.FilePath → IO Unit) : IO Unit := do
+  let staging := System.FilePath.mk (path.toString ++ ".new")
+  validateStaging staging
+  IO.FS.withFile staging .write fun file => do
+    file.putStr contents
+    file.flush
+  IO.FS.rename staging path
+
 public def writeRecord (path : System.FilePath) (contents : String) : IO Unit := do
   let staging := System.FilePath.mk (path.toString ++ ".new")
   IO.FS.writeFile staging contents
@@ -622,15 +633,10 @@ public def Registry.observeReference (registry : Registry) (reference : ByteArra
     (observation : String) : IO Observation := do
   registry.observe (← IO.ofExcept (Handle.decodeReference reference)) observation
 
-/-- Like `Registry.observe`, passing explicit `nix store verify` trust options. -/
-public def Registry.observeWithVerifyOptions (registry : Registry) (handle : Handle)
-    (observation : String) (verifyOptions : Array String) : IO Observation :=
-  observeWith registry handle observation verifyOptions
-
 /-- Like `Registry.observeReference`, passing explicit `nix store verify` trust options. -/
 public def Registry.observeReferenceWithVerifyOptions (registry : Registry) (reference : ByteArray)
     (observation : String) (verifyOptions : Array String) : IO Observation := do
-  registry.observeWithVerifyOptions (← IO.ofExcept (Handle.decodeReference reference)) observation verifyOptions
+  observeWith registry (← IO.ofExcept (Handle.decodeReference reference)) observation verifyOptions
 
 /-- Continue an interrupted preparation from its immutable binding. Only
 authorized preparers use this path, since it can install missing roots. -/

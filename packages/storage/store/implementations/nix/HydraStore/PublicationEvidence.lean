@@ -74,6 +74,74 @@ private def invoke (nix : System.FilePath) (client : Nix.Client) (arguments : Ar
       s!"nix {String.intercalate " " arguments.toList} exited with code {result.exitCode}\n{result.stderr}")
   return result.stdout
 
+/-- Read at most `maxBytes` UTF-8 bytes from a child process stream. -/
+public def readBounded (handle : IO.FS.Handle) (maxBytes : Nat := 1048576)
+    (label : String := "path-info response") : IO String := do
+  let mut data := ByteArray.empty
+  repeat
+    let chunk ← handle.read 65536
+    if chunk.isEmpty then break
+    if data.size + chunk.size > maxBytes then
+      throw (IO.userError s!"excessive {label}")
+    data := data ++ chunk
+  let some text := String.fromUTF8? data | throw (IO.userError s!"invalid {label}")
+  return text
+
+private def drainStream (handle : IO.FS.Handle) : IO String := do
+  repeat
+    let chunk ← handle.read 65536
+    if chunk.isEmpty then break
+  return ""
+
+private def pollChild {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg)
+    (reader : Task (Except IO.Error String))
+    (errReader : Task (Except IO.Error String))
+    (deadline : Option Nat) : IO String := do
+  repeat
+    let done := (← IO.getTaskState reader) == .finished
+    let expired : Bool ← match deadline with
+      | some limit => (fun now => decide (now ≥ limit)) <$> IO.monoMsNow
+      | none => pure false
+    if expired || (done && reader.get.toOption.isNone) then
+      child.kill
+      discard child.wait
+      throw (IO.userError "Nix query exceeded its budget")
+    if done then
+      if let some exit ← child.tryWait then
+        if exit != 0 then
+          let errText := (← IO.wait errReader).toOption.getD ""
+          if errText.isEmpty then
+            throw (IO.userError s!"Nix command failed (exit {exit})")
+          else
+            throw (IO.userError s!"nix command failed (exit {exit})\n{errText}")
+        return ← IO.ofExcept reader.get
+    IO.sleep 5
+
+/-- Spawn a command, stream optional stdin, capture stdout (and optionally
+stderr) up to `maxBytes`, and poll until both stdout and process exit complete
+or `deadline` (monotonic ms) expires. -/
+public def runWithDeadline (cmd : System.FilePath) (args : Array String)
+    (deadline : Option Nat := none) (maxBytes : Nat := 1048576)
+    (label : String := "path-info response") (input : Option String := none)
+    (captureStderr : Bool := false) : IO String := do
+  let child ← IO.Process.spawn {
+    cmd := cmd.toString
+    args := args
+    stdin := .piped
+    stdout := .piped
+    stderr := .piped }
+  let reader ← IO.asTask (readBounded child.stdout maxBytes label) (prio := .dedicated)
+  let errReader ← IO.asTask
+    (if captureStderr then readBounded child.stderr maxBytes "stderr" else drainStream child.stderr)
+    (prio := .dedicated)
+  let child ← do
+    let (stdin, child') ← child.takeStdin
+    if let some data := input then
+      stdin.putStr data
+      stdin.flush
+    pure child'
+  pollChild child reader errReader deadline
+
 private def readPaths (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
     (paths : Array String) : IO Table := do
   let json ← invoke nix client (#["path-info", "--recursive", "--json", "--json-format", "2", "--"] ++ paths)

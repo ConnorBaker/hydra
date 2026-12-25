@@ -2,8 +2,6 @@ module
 
 public import HydraNixApi.DerivationEvidence
 public import HydraStore.PublicationEvidence
-import Lean.Data.Json.Parser
-import HydraFoundation.Config
 
 /-! Stage a reported derivation through provisioned Nix stores. The caller
 retains a checked origin observation before an outage and supplies the
@@ -165,25 +163,6 @@ public def stageAdvertised (nix : System.FilePath) (source target : Endpoint)
     throw (IO.userError "worker observation differs from advertised closure")
   throw (IO.userError "advertisement did not confirm the reported derivation")
 
-private def decodePresentLocal (storeDir : System.FilePath) (paths : Array String) (raw : String) :
-    Except String Table := do
-  let json ← Lean.Json.parse raw
-  let (version, directory, rows) ← Hydra.Config.decodeObj json fun obj =>
-    (fun v d r => (v, d, r)) <$>
-      Hydra.Config.field (α := Nat) obj "version" <*>
-      Hydra.Config.field (α := String) obj "storeDir" <*>
-      Hydra.Config.fieldWith obj "info" (Hydra.Config.Validate.ofExcept ∘ Lean.Json.getObj?)
-  unless version == 2 && storeDir.toString == directory && rows.size == paths.size do
-    throw "wrong path-info response"
-  let mut present := []
-  for path in paths do
-    let some name := (System.FilePath.mk path).fileName | throw "invalid path"
-    let some value := rows.get? name | throw "incomplete path-info response"
-    unless value == .null do
-      present := (name, value) :: present
-  if present.isEmpty then return {}
-  readMetadata storeDir (Lean.Json.mkObj [("info", Lean.Json.mkObj present)]).compress
-
 /-- Opt-in helper for container images (such as `hydra-managed-warm-worker-postgres-pod-image`)
 whose preloaded `/nix/store` runtime closure is registered without signatures in the local
 Nix database. Verifies the remote advertised closure and its trust on `source` first, then
@@ -207,7 +186,7 @@ public def importPreloadedSignatures (nix : System.FilePath) (source target : En
   if probe.exitCode != 0 then
     throw (IO.userError
       s!"nix path-info on {target.client.store} exited with code {probe.exitCode}\n{probe.stderr}")
-  let localTable ← IO.ofExcept (decodePresentLocal storeDir paths probe.stdout)
+  let localTable ← IO.ofExcept (readPathInfoRows storeDir paths probe.stdout true)
   let mut preloaded : Array String := #[]
   for (path, expected) in advertised.toList do
     if let some actual := localTable[path]? then

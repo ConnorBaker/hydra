@@ -1,6 +1,7 @@
 module
 
 public import HydraAdmission.Recoverable
+public import HydraDelivery.ManagedPublication
 
 /-!
 Publish a retained observation before committing a successful outcome. The
@@ -100,16 +101,11 @@ def run (completion : EvidenceStore OperationId Claimant Descriptor Reference)
     (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Publication)) :
     BaseIO (Recoverable.ClassifiedResult (Dispatch OperationId Claimant Descriptor) Reference
       (Evidenced.Decision Reference)) :=
-  Recoverable.runEvidenced completion key
-    (fun key dispatch => prepare retention key dispatch (work key dispatch))
-    (fun _ _ => accept retention)
-
-end Hydra.Controller.RetainedPublication
-
-namespace Hydra.Controller.RetainedPublication
-
-/-- Exact Nix binding name for a dispatch in a configured authority namespace. -/
-def nixKey (authority : UInt64) (key : Hydra.Completion.Key) (operation : UInt64) : String :=
-  s!"publication-{authority}-{key.request}-{key.generation}-{operation}"
+  ManagedPublication.run (ManagedPublication.unmanagedAuthority completion)
+    { lookup := retention.prepared
+      reserve := retention.prepare
+      retain := fun _ _ _ => pure true
+      observe := fun _ _ => retention.observe }
+    key work
 
 end Hydra.Controller.RetainedPublication

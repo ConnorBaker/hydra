@@ -2,6 +2,8 @@ module
 
 public import Mathlib.Basic.Rel
 public import Mathlib.Logic.Relation
+public import Mathlib.Order.Closure
+public import Mathlib.Order.GaloisConnection.Basic
 
 /-! Closure usability in one interpreted store observation. The reference
 relation is supplied by a complete interpretation of object identities and
@@ -45,6 +47,12 @@ public theorem usable_iff_subset_usableRoots (refersTo : Artifact → Artifact �
     usable refersTo available roots ↔ roots ⊆ usableRoots refersTo available :=
   SetRel.image_subset_iff
 
+/-- `referenceClosure` is left adjoint to `usableRoots`. -/
+public theorem galoisConnection_referenceClosure_usableRoots
+    (refersTo : Artifact → Artifact → Prop) :
+    GaloisConnection (referenceClosure refersTo) (usableRoots refersTo) :=
+  fun roots available => usable_iff_subset_usableRoots refersTo available roots
+
 /-- A closure certificate covers the roots, lies within one store observation,
 and contains every immediate reference of each artifact it certifies. -/
 public theorem usable_iff_exists_closed_subset (refersTo : Artifact → Artifact → Prop)
@@ -71,5 +79,19 @@ public theorem usable_iff_exists_closed_subset (refersTo : Artifact → Artifact
     induction reachable with
     | refl => exact coversRoots rootIncluded
     | tail _ reference ih => exact closed ih reference
+
+/-- The Mathlib `ClosureOperator` induced by `referenceClosure refersTo` via
+`ClosureOperator.ofPred`, with closed sets equal to `refersTo`-closed sets. -/
+@[expose] public def referenceClosureOp (refersTo : Artifact → Artifact → Prop) :
+    ClosureOperator (Set Artifact) :=
+  ClosureOperator.ofPred (referenceClosure refersTo)
+    (fun S => ∀ ⦃parent child⦄, parent ∈ S → refersTo parent child → child ∈ S)
+    (fun _ x hx => (mem_referenceClosure ..).mpr ⟨x, hx, .refl⟩)
+    (fun _ _ _ hx step => let ⟨r, hr, path⟩ := (mem_referenceClosure ..).mp hx
+      (mem_referenceClosure ..).mpr ⟨r, hr, path.tail step⟩)
+    (fun _ _ sub closed => (usable_iff ..).mp ((usable_iff_exists_closed_subset ..).mpr ⟨_, sub, Set.Subset.rfl, closed⟩))
+
+@[simp] public theorem referenceClosureOp_apply (refersTo : Artifact → Artifact → Prop) (roots : Set Artifact) :
+    referenceClosureOp refersTo roots = referenceClosure refersTo roots := rfl
 
 end Hydra.Availability

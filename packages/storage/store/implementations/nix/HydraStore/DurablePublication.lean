@@ -164,6 +164,8 @@ absolute path to the cache's secret signing key. -/
 public structure Target where
   policy : CachePolicy
   signingKey : System.FilePath
+  /-- Optional extra flags passed to `nix copy` (e.g. `#["--derivation"]`). -/
+  copyFlags : Array String := #[]
   deriving BEq, DecidableEq, Repr
 
 /-- Parse a worker `publicationCache` JSON object strictly. -/
@@ -178,7 +180,7 @@ public def Target.fromJsonStrict (json : Json) : Except String Target := do
   unless validSigningKeyPath keyPath do
     throw "publicationCache.signingKey must be an absolute path without special characters"
   discard <| policy.writeSelector keyPath
-  return ⟨policy, keyPath⟩
+  return { policy, signingKey := keyPath }
 
 /-- Validate both read and signed write selectors for a target. -/
 public def Target.selectors (target : Target) : Except String (String × String) := do
@@ -227,14 +229,11 @@ public structure PublishedReceipt (origin : Receipt) where
   destinationChecked : checkClosure destinationTable origin.roots = true
 
 private def runNix (nix : System.FilePath) (args : Array String)
-    (input : Option String := none) : IO String := do
-  let result ← IO.Process.output {
-    cmd := nix.toString
-    args := #["--extra-experimental-features", "nix-command"] ++ args
-  } input
-  unless result.exitCode == 0 do
-    throw (IO.userError s!"nix command failed (exit {result.exitCode})\n{result.stderr}")
-  return result.stdout
+    (input : Option String := none) (deadline : Option Nat := none) : IO String :=
+  PublicationEvidence.runWithDeadline nix
+    (#["--extra-experimental-features", "nix-command"] ++ args)
+    (deadline := deadline) (maxBytes := 16777216) (label := "nix response")
+    (input := input) (captureStderr := true)
 
 private def readRemoteClosure (nix : System.FilePath) (storeSelector : String)
     (storeDir : System.FilePath) (paths : Array String) : IO (String × Table) := do
@@ -299,7 +298,8 @@ public def publish (nix : System.FilePath) (originClient : Nix.Client)
   let pub ← target.publicKey nix
   let rootPaths := origin.roots.map Artifact.path
   discard <| runNix nix
-    (freshCacheArgs ++ #["copy", "--from", originClient.store, "--to", writeSel, "--"] ++ rootPaths)
+    (freshCacheArgs ++ #["copy"] ++ target.copyFlags ++
+      #["--from", originClient.store, "--to", writeSel, "--"] ++ rootPaths)
   let (rawJson, remoteTable) ← readRemoteClosure nix readSel origin.scope.storeDir rootPaths
   if checked : checkClosure remoteTable origin.roots = true ∧
       sameObservation origin.table remoteTable = true then
@@ -315,7 +315,7 @@ from PostgreSQL. Fails closed on bad credentials, missing dependencies,
 unsigned entries, or metadata mismatch. -/
 public def recover (nix : System.FilePath) (cache : Nix.Client) (destination : Nix.Client)
     (scope : Scope) (root : Artifact) (expectedClosureSha256 : Option String)
-    (trustedPublicKey : Option String := none) : IO Receipt := do
+    (trustedPublicKey : Option String := none) (copyFlags : Array String := #[]) : IO Receipt := do
   let (rawJson, remoteTable) ← readRemoteClosure nix cache.store scope.storeDir #[root.path]
   unless checkClosure remoteTable #[root] do
     throw (IO.userError "remote binary cache closure does not match the recorded root artifact")
@@ -324,8 +324,8 @@ public def recover (nix : System.FilePath) (cache : Nix.Client) (destination : N
   verifyRemoteSignatures nix cache.store rawJson remoteTable trustedPublicKey
   let copyTrust ← verifyTrustOptions trustedPublicKey
   discard <| runNix nix
-    (freshCacheArgs ++ copyTrust ++
-      #["copy", "--from", cache.store, "--to", destination.store, "--", root.path])
+    (freshCacheArgs ++ copyTrust ++ #["copy"] ++ copyFlags ++
+      #["--from", cache.store, "--to", destination.store, "--", root.path])
   let received ← PublicationEvidence.captureWithVerifyOptions nix destination scope #[root]
     (some remoteTable) copyTrust
   unless expectedClosureSha256.all (· == closureSha256 received.table) do

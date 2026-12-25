@@ -2,6 +2,7 @@ module
 
 public import Lean.Data.Json
 public import Init.System.IO
+import HydraNixApi.Nix.Path
 
 /-! An opt-in context for raw, immutable Iets input. The launch descriptor
 commits to the local Nix verification tool and expected store contents. The
@@ -38,9 +39,7 @@ public def rawArgs : Array String := #["--force-recurse", "--eval-store", "daemo
 
 private def storeRoot (path : String) : Option String := do
   let "" :: "nix" :: "store" :: root :: rest := path.splitOn "/" | none
-  let hash := root.toList.take 32
-  if root.length > 33 && root.toList[32]? == some '-' &&
-      hash.all ("0123456789abcdfghijklmnpqrsvwxyz".contains ·) &&
+  if Hydra.Store.Nix.validHashPrefix root &&
       !(path.contains '#' || path.contains '?' || path.contains '%') &&
       rest.all (fun segment => !segment.isEmpty && segment != "." && segment != "..") then
     some ("/nix/store/" ++ root)

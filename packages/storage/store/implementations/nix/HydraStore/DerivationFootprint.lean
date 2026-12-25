@@ -3,8 +3,6 @@ module
 public import HydraStore.PublicationEvidence
 import all HydraStore.PublicationEvidence
 import Std.Data.TreeSet
-import Lean.Data.Json.Parser
-import HydraFoundation.Config
 
 /-! Estimate the uncompressed NAR bytes of a union of derivation reference closures
 missing from a worker's local store. This samples metadata, not archive
@@ -37,38 +35,12 @@ private def validSize (metadata : Metadata) : Bool :=
 -- worker's local path-info is the only evidence we interpret as absence.
 private def decode (dir : System.FilePath) (paths : Array String) (raw : String)
     (allowMissing : Bool) : Except String Table := do
-  let json ← Json.parse raw
-  let (version, directory, rows) ← Hydra.Config.decodeObj json fun obj =>
-    (fun v d r => (v, d, r)) <$>
-      Hydra.Config.field (α := Nat) obj "version" <*>
-      Hydra.Config.field (α := String) obj "storeDir" <*>
-      Hydra.Config.fieldWith obj "info" (Hydra.Config.Validate.ofExcept ∘ Json.getObj?)
-  unless version == 2 && dir.toString == directory && rows.size == paths.size do
-    throw "wrong path-info response"
-  let mut present := []
-  for path in paths do
-    let some name := (System.FilePath.mk path).fileName | throw "invalid path"
-    let some value := rows.get? name | throw "incomplete path-info response"
-    if value == .null then
-      unless allowMissing do throw "missing source registration"
-    else
-      present := (name, value) :: present
-  let parsed ← readMetadata dir (Json.mkObj [("info", Json.mkObj present)]).compress
+  let parsed ← readPathInfoRows dir paths raw allowMissing
   unless parsed.toList.all (fun (_, m) => validSize m) do throw "invalid NAR metadata"
   return parsed
 
 private def maxPaths := 256
 private def maxPathBytes := 267
-
-private def readReply (handle : IO.FS.Handle) : IO String := do
-  let mut data := ByteArray.empty
-  repeat
-    let chunk ← handle.read 65536
-    if chunk.isEmpty then break
-    if data.size + chunk.size > 1048576 then throw (IO.userError "excessive path-info response")
-    data := data ++ chunk
-  let some text := String.fromUTF8? data | throw (IO.userError "invalid path-info response")
-  return text
 
 private structure QueryEnv where
   nix : System.FilePath
@@ -81,24 +53,11 @@ private def queryM (paths : Array String) (allowMissing : Bool) : ReaderT QueryE
   unless !paths.isEmpty && paths.size ≤ maxPaths &&
       paths.all (fun path => path.utf8ByteSize ≤ maxPathBytes && validPath env.dir path) &&
       (← IO.monoMsNow) < env.deadline do throw (IO.userError "invalid or expired query")
-  let child ← IO.Process.spawn {
-    cmd := env.nix.toString
-    args := #["--extra-experimental-features", "nix-command", "--offline", "--store", env.store.store,
-      "--option", "substituters", "", "path-info", "--json", "--json-format", "2", "--"] ++ paths
-    stdin := .null, stdout := .piped, stderr := .null }
-  let reader ← IO.asTask (readReply child.stdout) (prio := .dedicated)
-  repeat
-    let done := (← IO.getTaskState reader) == .finished
-    if (← IO.monoMsNow) ≥ env.deadline || (done && reader.get.toOption.isNone) then
-      child.kill
-      discard child.wait
-      throw (IO.userError "Nix query exceeded its budget")
-    if done then
-      if let some exit ← child.tryWait then
-        if exit != 0 then throw (IO.userError "Nix path-info failed")
-        let text ← IO.ofExcept reader.get
-        return ← IO.ofExcept (decode env.dir paths text allowMissing)
-    IO.sleep 5
+  let text ← runWithDeadline env.nix
+    (#["--extra-experimental-features", "nix-command", "--offline", "--store", env.store.store,
+      "--option", "substituters", "", "path-info", "--json", "--json-format", "2", "--"] ++ paths)
+    (deadline := some env.deadline)
+  return ← IO.ofExcept (decode env.dir paths text allowMissing)
 
 private def query (nix : System.FilePath) (store : Nix.Client) (dir : System.FilePath)
     (paths : Array String) (allowMissing : Bool) (deadline : Nat) : IO Table :=

@@ -36,20 +36,6 @@ public theorem finite_usable_iff_exists_finite_closed_subset (refersTo : Artifac
     have inCert := (usable_iff _ _ _).mp ((usable_iff_exists_closed_subset _ _ _).mpr ⟨cert, covers, Set.Subset.rfl, closed⟩)
     exact ⟨finite.subset inCert, (usable_iff _ _ _).mpr (inCert.trans present)⟩
 
-/-- The Mathlib `ClosureOperator` induced by `referenceClosure refersTo` via
-`ClosureOperator.ofPred`, with closed sets equal to `refersTo`-closed sets. -/
-@[expose] public def referenceClosureOp (refersTo : Artifact → Artifact → Prop) :
-    ClosureOperator (Set Artifact) :=
-  ClosureOperator.ofPred (referenceClosure refersTo)
-    (fun S => ∀ ⦃parent child⦄, parent ∈ S → refersTo parent child → child ∈ S)
-    (fun _ x hx => (mem_referenceClosure ..).mpr ⟨x, hx, .refl⟩)
-    (fun _ _ _ hx step => let ⟨r, hr, path⟩ := (mem_referenceClosure ..).mp hx
-      (mem_referenceClosure ..).mpr ⟨r, hr, path.tail step⟩)
-    (fun _ _ sub closed => (usable_iff ..).mp ((usable_iff_exists_closed_subset ..).mpr ⟨_, sub, Set.Subset.rfl, closed⟩))
-
-@[simp] public theorem referenceClosureOp_apply (refersTo : Artifact → Artifact → Prop) (roots : Set Artifact) :
-    referenceClosureOp refersTo roots = referenceClosure refersTo roots := rfl
-
 end Hydra.Availability
 
 namespace Hydra.Store.Capabilities

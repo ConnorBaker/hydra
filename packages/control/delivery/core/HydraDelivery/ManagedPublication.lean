@@ -1,7 +1,7 @@
 module
 
+public import HydraAdmission.Recoverable
 public import HydraCompletionApi.ManagedRetention
-public import HydraDelivery.RetainedPublication
 public import HydraStoreApi.Retention.Handle
 
 /-!
@@ -13,11 +13,31 @@ once the dispatch and all admitted consumers are finished.
 
 public section
 
+namespace Hydra.Controller.RetainedPublication
+
+/-- Exact Nix binding name for a dispatch in a configured authority namespace. -/
+@[expose] def nixKey (authority : UInt64) (key : Hydra.Completion.Key) (operation : UInt64) : String :=
+  s!"publication-{authority}-{key.request}-{key.generation}-{operation}"
+
+end Hydra.Controller.RetainedPublication
+
 namespace Hydra.Controller.ManagedPublication
 
 open Hydra.Completion
 open Hydra.Completion.GrantRecovery (Dispatch)
 open Hydra.Completion.ManagedRetention
+
+/-- Trivial lifecycle authority for unmanaged retained publications: references
+are treated as staged and confirmable, while consumer holds and retirement fail
+closed as unsupported. -/
+def unmanagedAuthority (completion : EvidenceStore OperationId Claimant Descriptor Reference) :
+    Authority OperationId Claimant Descriptor Reference where
+  completion := completion
+  stage _ _ _ := pure .staged
+  confirm _ := pure true
+  acquire _ _ := pure .unavailable
+  endUse _ _ := pure false
+  retire _ := pure .unknown
 
 /-- An immutable reference may be prepared and recovered independently of
 the effect that establishes live retention. -/
