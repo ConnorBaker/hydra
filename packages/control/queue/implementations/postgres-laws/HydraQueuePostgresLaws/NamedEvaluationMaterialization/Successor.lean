@@ -161,9 +161,7 @@ private theorem recovered {l : Transfer grouped} {i : Intent} {id : JournalAutho
     (ok : recover l i route row s = .ok (some (r, work)) t) :
     row.assignment = 1 ∧ row.call = r.successor ∧ Recovered l i route r work s t := by
   apply Triple.of_OptionT_some ok; unfold guard; vcgen
-  all_goals try (exfalso; first
-    | exact Hydra.WP.OptionT.fail_EIO_some_absurd (by assumption)
-    | exact Hydra.WP.OptionT.lift_throw_EIO_some_absurd (by assumption))
+  all_goals try (exfalso; exact Hydra.WP.OptionT.lift_throw_EIO_some_absurd (by assumption))
   · grind
   · grind
   · rename_i hpair _; obtain ⟨hr, hw⟩ := Prod.mk.inj hpair; subst hr hw; subst_vars

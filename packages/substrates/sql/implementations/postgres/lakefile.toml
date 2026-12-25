@@ -5,6 +5,10 @@ name = "hydra-lib-sql-postgres"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-sql-api"
+path = "../../api"
+
+[[require]]
 name = "hydra-lib-sql"
 path = "../process"
 

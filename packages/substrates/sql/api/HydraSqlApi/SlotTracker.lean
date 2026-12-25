@@ -26,6 +26,8 @@ public def SlotTracker.withSlot {α β : Type} (slots : Array α)
     throw (IO.userError s!"{label} pool is empty")
   let idx ← tracker.atomically do
     let st ← get
+    if st.active.size < slots.size then
+      throw (IO.userError s!"{label} slot tracker size mismatch")
     let idle? := (List.range slots.size).find? fun i => st.active.getD i 0 == 0
     let (idx, nextOverflow) := match idle? with
       | some i => (i, st.nextOverflow)

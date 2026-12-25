@@ -25,8 +25,7 @@ private structure PoolEntry where
   tracker : Std.Mutex Hydra.Sql.SlotTracker
 
 private structure CacheState where
-  nextGen : Nat := 0
-  entries : Std.HashMap Key (Nat × PoolEntry) := {}
+  entries : Std.HashMap Key PoolEntry := {}
   deriving Nonempty
 
 initialize cache : Std.Mutex CacheState ←
@@ -35,15 +34,6 @@ initialize cache : Std.Mutex CacheState ←
 private def closeEntry (entry : PoolEntry) : IO Unit := do
   for client in entry.clients do
     try client.close catch _ => pure ()
-
-private def entrySameFile (entry : PoolEntry) : IO Bool := do
-  let mut sawOpen := false
-  for client in entry.clients do
-    if ← client.isOpen then
-      sawOpen := true
-      unless ← client.sameFile do
-        return false
-  return sawOpen
 
 private def openEntry (path : System.FilePath) (create readOnly : Bool)
     (busyMs : UInt32) (foreignKeys requireDeleteMode : Bool) : IO PoolEntry := do
@@ -71,28 +61,14 @@ private def getOrOpenEntry (path : System.FilePath) (create : Bool := false)
   let existing? ← cache.atomically do
     let st ← get
     return st.entries[key]?
-  if let some (gen, entry) := existing? then
-    if ← entrySameFile entry then
-      return entry
-    let stale? ← cache.atomically do
-      let st ← get
-      match st.entries[key]? with
-      | some (curGen, curEntry) =>
-        if curGen == gen then
-          set { st with entries := st.entries.erase key }
-          return some curEntry
-        else
-          return none
-      | none => return none
-    if let some stale := stale? then
-      closeEntry stale
+  if let some entry := existing? then
+    return entry
   let fresh ← openEntry path create readOnly busyMs foreignKeys requireDeleteMode
   let (chosen, duplicate?) ← cache.atomically do
     let st ← get
-    if let some (_, winner) := st.entries[key]? then
+    if let some winner := st.entries[key]? then
       return (winner, some fresh)
-    let gen := st.nextGen
-    set ({ nextGen := gen + 1, entries := st.entries.insert key (gen, fresh) } : CacheState)
+    set ({ entries := st.entries.insert key fresh } : CacheState)
     return (fresh, none)
   if let some dup := duplicate? then
     closeEntry dup
@@ -120,7 +96,7 @@ public def pooledQueryLines (database : System.FilePath) (sql : String)
     (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
     (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO String :=
   withPooled database create readOnly busyMs foreignKeys requireDeleteMode fun client =>
-    client.queryLines sql
+    client.queryLines sql (allowCreate := create && !readOnly)
 
 /-- Execute a SQL batch with `errorPrefix` context on failure, matching `queryStrict`. -/
 public def pooledQueryStrict (database : System.FilePath) (sql errorPrefix : String)
@@ -140,7 +116,7 @@ public def pooledQueryLinesParams (database : System.FilePath) (sql : String)
     (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
     (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO String :=
   withPooled database create readOnly busyMs foreignKeys requireDeleteMode fun client =>
-    client.queryLinesParams sql params
+    client.queryLinesParams sql params (allowCreate := create && !readOnly)
 
 /-- Execute a single parameterized SQL statement across `rows` through the cached
 persistent `libsqlite3` client under one lock acquisition, optionally bracketed by
@@ -150,14 +126,14 @@ public def pooledExecBatchParams (database : System.FilePath)
     (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
     (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO String :=
   withPooled database create readOnly busyMs foreignKeys requireDeleteMode fun client =>
-    client.execBatchParams beginSql stmtSql rows commitSql
+    client.execBatchParams beginSql stmtSql rows commitSql (allowCreate := create && !readOnly)
 
 /-- Close and evict all cached persistent clients. -/
 public def closeAll : IO Unit := do
   let entries ← cache.atomically do
     let st ← get
     set ({ st with entries := {} } : CacheState)
-    return st.entries.values.map (·.2)
+    return st.entries.values
   for entry in entries do
     closeEntry entry
 

@@ -24,6 +24,7 @@ import HydraIngestion.ReportDelivery
 import HydraIngestion.ReportStream
 import HydraEvaluationSession.Protocol.AsyncEvaluationStart
 import HydraSessions.AuthorityCall
+import HydraSessions.AsyncAuthorityCall
 import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 import HydraSessions.AuthorityCall.Projection
 import HydraSessions.AuthorityCall.Unary
@@ -220,6 +221,10 @@ The caller retains the request across a cut. Hiding applications and permitted a
 From a ready or uncertain connection, each delivered answer and final state result from applying the request to some reachable state. Reachability allows finitely many applications of that same request and permitted authority changes. It does not identify which calls took effect.
 :::
 
+:::definition "dependent-authority-call-session" (parent := "protocols") (uses := "authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.Dep.exchange, Hydra.Protocol.AuthorityCall.Dep.serviceLts, Hydra.Protocol.AuthorityCall.Dep.caller")
+Request-indexed authority choreography, projected endpoint service transition system and local caller session where the reply type depends on the submitted request.
+:::
+
 ## Changing an executor route
 
 A fixed deployment can supply routes directly. For a mutable {bpref "executor-directory"}[directory], a worker or an operator could act as registrar. The registrar submits the directory identity, executor role, expected revision and proposed change. The directory checks the caller’s policy before invoking its provider.
@@ -245,7 +250,7 @@ Jobset gateway exchanges
 
 The gateway checks command and reply correlation. Durable replay requires the registry to preserve the trigger binding across retries, including {ref "scheduled-cross-host-checks"}[gateway restart after a lost HTTP reply].
 
-:::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "standing-policy-reconciliation") (lean := "Hydra.Protocol.JobsetGateway.caller, Hydra.Protocol.JobsetGateway.exchange, Hydra.Protocol.JobsetGateway.endpointLts")
+:::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "standing-policy-reconciliation, dependent-authority-call-session") (lean := "Hydra.Protocol.JobsetGateway.caller, Hydra.Protocol.JobsetGateway.exchange, Hydra.Protocol.JobsetGateway.endpointLts")
 * *List* returns the configured jobsets, possibly none.
 * *Operations* returns a jobset listing, configured roles and any reported limits, usage and scheduler worker routes. Capacity and usage can be sampled separately from the listing.
 * *Steps* reports the latest visible run per configured jobset. A registration alone supplies no build list. A missing activity trace differs from an observed empty trace.
@@ -411,8 +416,8 @@ Start fixes the attempt, invocation and configured profile. Optional fields cons
 A fresh begin records the result of applying the journal’s binding function to the configured profile bytes and optional operation, and both projected endpoints complete the synchronous exchange; an existing reply observes that prior binding, while refusal preserves the attempt even for an unknown profile. An inventory edit before Start preserves acceptance iff the selected profile still supplies the expected binding; after a cut, an attributed retry replays `existing` when the journal retains the matching token and profile. A cursor for the confirmed attempt and derived binding accepts only pages citing both.
 :::
 
-:::definition "async-evaluation-start-transport" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session") (lean := "Hydra.Protocol.AsyncEvaluationStart.transport")
-Caller-side asynchronous transport session tracking physical Start call identities, cuts, discards and authoritative confirmations.
+:::definition "async-evaluation-start-transport" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session") (lean := "Hydra.Protocol.AsyncAuthorityCall.transport, Hydra.Protocol.AsyncEvaluationStart.transport")
+Generic call-ID correlation and stale-reply discard transport (`AsyncAuthorityCall.transport`), instantiated for caller-side asynchronous Start tracking physical call identities, cuts, discards and authoritative confirmations.
 :::
 
 :::theorem "async-evaluation-start-projection" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session, async-evaluation-start-transport, evaluation-start-binding") (lean := "Hydra.Protocol.AsyncEvaluationStart.project_trace, Hydra.Protocol.AsyncEvaluationStart.retired_call_never_confirms, Hydra.Protocol.AsyncEvaluationStart.confirmation_records_expected_binding")

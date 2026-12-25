@@ -310,7 +310,6 @@ public theorem confirmed {id : JournalAuthority.Id} {route : Protected ε id}
       | .fenced => (reply.value = .created ∨ reply.value = .replayed) ∧ sealedUnused report = true ∧ v = t
       | .joined => reply.value = .occupied ∧ sealedJoined report = true ∧ quiescent report v = .ok true t) := by
   apply Triple.of_OptionT_some ok; unfold confirm; vcgen; all_goals try (exfalso; grind)
-  all_goals try exact False.elim (OptionT.fail_EIO_some_absurd ‹_›)
   all_goals subst_vars; obtain ⟨hval, h2', h3'⟩ := prelaunch_seal_ok ‹_› ‹_› ‹_›
   · obtain ⟨hguard, rfl⟩ := OptionT.guard_some (ε := IO.Error) ‹_›; exact ⟨_, _, _, _, hval, h2', h3', .inl ‹_›, hguard, rfl⟩
   · obtain ⟨hguard, rfl⟩ := OptionT.guard_some (ε := IO.Error) ‹_›; exact ⟨_, _, _, _, hval, h2', h3', .inr ‹_›, hguard, rfl⟩

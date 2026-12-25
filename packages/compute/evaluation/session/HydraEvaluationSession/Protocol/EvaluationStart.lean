@@ -341,15 +341,6 @@ public theorem exchange_trace (observed : Request Profile Binding → Reply → 
       (fun | .caller, _ => .request request | .evaluator, _ => evaluatorValue) rfl
   ⟨final, run, hcaller, done⟩
 
-/-- Generic `AuthorityCall.caller` instantiation for an evaluation start request. -/
-public abbrev authorityCaller (request : Request Profile Binding)
-    (observed : Request Profile Binding → Reply → Prop) :=
-  AuthorityCall.caller request (observed request)
-
-/-- Generic `AuthorityCall.exchange` instantiation for an evaluation start observation relation. -/
-public abbrev authorityExchange (observed : Request Profile Binding → Reply → Prop) :=
-  AuthorityCall.exchange observed
-
 /-- Project an `EvaluationStart` phase to its `AuthorityCall.Phase`. -/
 @[expose] public def callPhase : Phase request → AuthorityCall.Phase Reply
   | .ready => .ready
@@ -372,7 +363,7 @@ an `.unavailable` response as a cut. -/
 public theorem project_to_authorityCall {before after : Phase request}
     {events : List (Event Profile Binding)}
     (trace : (caller request Observed).MTr before events after) :
-    (authorityCaller request Observed).MTr
+    (AuthorityCall.caller request (Observed request)).MTr
       (callPhase before) (events.map (callEvent request)) (callPhase after) := by
   induction trace with
   | refl => exact .refl

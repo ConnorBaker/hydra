@@ -26,6 +26,7 @@ import HydraPlacementSession.Protocol.Placement.Service
 import HydraPlacementSession.Protocol.PlacementUpload
 import HydraRegistryLaws.Protocol.JobsetRegistryRead
 import HydraSessions.AuthorityCall
+import HydraSessions.AsyncAuthorityCall
 import HydraSessions.AuthorityCall.Projection
 import HydraSessions.AuthorityCall.Reply
 import HydraSessions.Dialogue

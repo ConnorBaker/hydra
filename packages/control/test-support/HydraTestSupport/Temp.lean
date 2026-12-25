@@ -11,7 +11,7 @@ def removeIfExists (path : System.FilePath) : IO Unit := do
   if ← path.pathExists then
     try IO.FS.removeFile path catch _ => pure ()
 
-/-- Run `action` with a fresh temporary directory under `TMPDIR` (or `.lake/tmp` if unset),
+/-- Run `action` with a fresh temporary directory under `TMPDIR` (or the OS temp directory if unset),
 removing it on exit. -/
 def withTempDir {α : Type} (action : System.FilePath → IO α) : IO α :=
   IO.FS.withTempDir action

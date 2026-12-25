@@ -128,7 +128,7 @@ private theorem step_some {w w' : World perform request} {ev : Event Request Rep
   | deliver _ reply supported => exact ⟨.response reply supported, rfl⟩
 
 /-- Caller session extended with stuttering (`none`) steps that preserve the phase. -/
-@[expose] public def callerOpt (request : Request) (observed : Reply → Prop) :
+private def callerOpt (request : Request) (observed : Reply → Prop) :
     LTS (Phase Reply) (Option (Event Request Reply)) :=
   ⟨fun before event after => match event with
     | none => before = after
@@ -137,7 +137,7 @@ private theorem step_some {w w' : World perform request} {ev : Event Request Rep
 /-- Infinite-trace session adherence expressed directly as a
 `Cslib.LTS.OmegaExecution` of `callerOpt`: hidden (`none`) steps preserve
 the phase and visible (`some ev`) steps advance `caller`. -/
-@[expose] public def FollowsSession (perform : Authority → Request → Reply × Authority)
+public def FollowsSession (perform : Authority → Request → Reply × Authority)
     (request : Request) (events : Nat → Option (Event Request Reply))
     (phases : Nat → Phase Reply) : Prop :=
   (callerOpt request (Supports perform request)).OmegaExecution ⟨phases⟩ ⟨events⟩

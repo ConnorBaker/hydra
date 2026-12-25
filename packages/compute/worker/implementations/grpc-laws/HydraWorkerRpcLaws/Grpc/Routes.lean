@@ -114,7 +114,6 @@ private theorem handleAuthorized_ok {pinned authority route q body} {s t : World
     pinned = some route.history ∧ authority.claimant = route.claimant ∧
     authority.read s = .ok (route.history, some route.scope) t ∧ body = receipt q := by
   change id _; apply Triple.of_OptionT_some h; unfold handleAuthorized; vcgen
-  all_goals try (exfalso; exact OptionT.fail_EIO_some_absurd ‹_›)
   repeat cases ‹Unit›
   simp only [OptionT.guard_some_iff, OptionT.lift_some_iff, EIO.lift_BaseIO_eq, EST.Out.ok.injEq] at *
   subst_vars; rename_i hmatch hpin hread; rw [← hpin.2] at hread
@@ -191,14 +190,14 @@ private theorem checkChallenge_ok {endpoint : Transport.Grpc.Endpoint} {deadline
   change id _; apply Triple.of_OptionT_some run; unfold checkChallenge callUnary
   rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]
   cases hdec : NamedAuthority.Grpc.decodeRequest plain with
-  | error => dsimp only; vcgen; simp_all [OptionT.run_failure, EIO.pure_ok_iff]
+  | error => dsimp only; vcgen
   | ok pair =>
     obtain ⟨decoded, cmd⟩ := pair; cases cmd <;> dsimp only
     · vcgen; repeat cases ‹Unit›
       simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
       obtain ⟨rfl, rfl⟩ := ‹decoded = route ∧ _›; obtain ⟨hacc, rfl⟩ := ‹accept _ = true ∧ _›
       obtain ⟨htim, rfl⟩ := ‹_ < deadline ∧ _›; exact ⟨_, _, _, rfl, ‹_›, hacc, ‹_›, htim⟩
-    all_goals vcgen; exact (OptionT.fail_EIO_some_absurd ‹_›).elim
+    all_goals vcgen
 
 /-- A positive check retained this challenge throughout the call and
 accepted its exact response before the deadline. The draw need not be
@@ -484,7 +483,6 @@ private theorem handleAuthorized_ok {identity authority allowed q body} (cache :
       items.all (fun row => row.provider.isNone && row.status.isNone &&
         row.elapsedMs.isNone && row.observedElapsedMs.isNone && !row.subject.isEmpty) = true := by
   change id _; apply Triple.of_OptionT_some h; unfold handleAuthorized; vcgen
-  all_goals try (exfalso; exact OptionT.fail_EIO_some_absurd ‹_›)
   repeat cases ‹Unit›
   simp only [OptionT.guard_some_iff, OptionT.lift_some_iff, EIO.lift_BaseIO_eq, EST.Out.ok.injEq] at *
   subst_vars; rename_i hlim henc hperm hraw hcall; rw [← hperm.2] at hcall

@@ -72,16 +72,17 @@ private def ensureClean (config : Config) (conn : Connection) : IO Bool := do
   try conn.resetTemp catch _ => pure ()
   return true
 
-private def acquire (config : Config) : Std.AtomicT ClientState IO Connection := do
+private def acquire (config : Config) (allowCreate : Bool := false) :
+    Std.AtomicT ClientState IO Connection := do
   let st ← get
   if st.closed then
     throw (IO.userError "SQLite persistent client is closed")
   if let some conn := st.conn then
-    if (← ensureClean config conn) && (← conn.sameFile config.path) then
+    if (← conn.sameFile config.path) && (← ensureClean config conn) then
       return conn
     set (← dropSlot st)
   let current ← get
-  let conn ← Connection.open config.path current.allowCreate config.readOnly
+  let conn ← Connection.open config.path (current.allowCreate || allowCreate) config.readOnly
     config.busyMs config.foreignKeys config.requireDeleteMode
   set { current with conn := some conn, allowCreate := false }
   return conn
@@ -91,9 +92,10 @@ private def cleanupAfter (config : Config) (conn : Connection) : Std.AtomicT Cli
     try conn.close catch _ => pure ()
     modify fun st => { st with conn := none }
 
-private def runBatch {α : Type} (client : PersistentClient) (act : Connection → IO α) : IO α :=
+private def runBatch {α : Type} (client : PersistentClient) (act : Connection → IO α)
+    (allowCreate : Bool := false) : IO α :=
   client.state.atomically do
-    let conn ← acquire client.config
+    let conn ← acquire client.config (allowCreate := allowCreate)
     try
       let value ← act conn
       if ← conn.inTransaction then
@@ -168,25 +170,26 @@ public def exec (client : PersistentClient) (sql : String) : IO Unit :=
   client.runBatch fun c => c.exec sql
 
 /-- Execute one or more SQL statements sequentially and return trimmed `|`-delimited rows. -/
-public def queryLines (client : PersistentClient) (sql : String) : IO String :=
-  client.runBatch fun c => c.queryLines sql
+public def queryLines (client : PersistentClient) (sql : String)
+    (allowCreate : Bool := false) : IO String :=
+  client.runBatch (allowCreate := allowCreate) fun c => c.queryLines sql
 
 /-- Execute a single parameterized SQL statement. -/
 public def execParams (client : PersistentClient) (sql : String) (params : Array Param) : IO Unit :=
   client.runBatch fun c => c.execParams sql params
 
 /-- Execute a single parameterized SQL query and return trimmed `|`-delimited rows. -/
-public def queryLinesParams (client : PersistentClient) (sql : String) (params : Array Param) :
-    IO String :=
-  client.runBatch fun c => c.queryLinesParams sql params
+public def queryLinesParams (client : PersistentClient) (sql : String) (params : Array Param)
+    (allowCreate : Bool := false) : IO String :=
+  client.runBatch (allowCreate := allowCreate) fun c => c.queryLinesParams sql params
 
 /-- Execute a single parameterized SQL statement across `rows` inside one lock
 acquisition, optionally bracketed by `beginSql` and `commitSql`, returning
 trimmed `|`-delimited result rows. -/
 public def execBatchParams (client : PersistentClient)
-    (beginSql stmtSql : String) (rows : Array (Array Param)) (commitSql : String) :
-    IO String :=
-  client.runBatch fun c => c.execBatchParams beginSql stmtSql rows commitSql
+    (beginSql stmtSql : String) (rows : Array (Array Param)) (commitSql : String)
+    (allowCreate : Bool := false) : IO String :=
+  client.runBatch (allowCreate := allowCreate) fun c => c.execBatchParams beginSql stmtSql rows commitSql
 
 /-- Run `act` inside a serialized `BEGIN;` (when `readOnly`) or `BEGIN IMMEDIATE;` transaction. -/
 public def withTransaction {α : Type} (client : PersistentClient)

@@ -46,7 +46,7 @@ public theorem read_confirmed {cap : Capability} {sqlite db : System.FilePath} {
     rw [BaseIO.map_eq, EIO.toBaseIO_eq] at success
     rcases hobs : observe cap sqlite db cfg lineage.identity scope run grant intent q r deadline s with _ | (_ | _) <;>
       rw [hobs] at success <;> cases success; rfl
-  apply Triple.of_OptionT_some ok; set_option experimental.vcgen true in vcgen <;> subst_vars
+  apply Triple.of_OptionT_some ok; set_option experimental.vcgen true in (vcgen; subst_vars)
   · obtain ⟨_, hw1⟩ := OptionT.guard_some ‹OptionT.run (guard (f := OptionT (EIO IO.Error)) _) s = _›
     obtain ⟨h2, hw2⟩ := OptionT.guard_some ‹OptionT.run (guard (f := OptionT (EIO IO.Error)) ((_ == raw) = true)) _ = _›
     obtain ⟨h3, hw3⟩ := OptionT.guard_some ‹OptionT.run (guard (f := OptionT (EIO IO.Error)) ((_ && citation.offers.contains _ = true))) _ = _›
@@ -58,7 +58,6 @@ public theorem read_confirmed {cap : Capability} {sqlite db : System.FilePath} {
     exact ⟨_, _, _, _, _, _, _, _, _, ‹registration _ _ _ _ = _›,
       ‹NamedDelivery.SQLite.Registration.read _ _ _ _ _ _ _ _ _ _ _ _ _ = _›, h2, hcit_ok,
       hcr, hcg, ‹IO.monoMsNow _ = _›, Nat.pos_of_ne_zero h4, ‹cap.reader _ _ _ = _›, h5, trivial⟩
-  · exact (OptionT.fail_EIO_some_absurd ‹_›).elim
 end Hydra.Web.Jobsets.NamedPublication
 
 namespace Hydra.Web.Jobsets.Publication

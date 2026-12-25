@@ -169,36 +169,40 @@ def pollWithSignals (intervalMs : Nat) (step : IO Bool)
   unless 0 < intervalMs && intervalMs < UInt32.size do
     throw (IO.userError invalidIntervalMsg)
   let terminate ← Std.Async.Signal.Waiter.mk .sigterm false
-  let interrupt ← Std.Async.Signal.Waiter.mk .sigint false
-  let stop : Array (Std.Async.Selectable Bool) := #[
-    .case terminate.selector fun () => pure true,
-    .case interrupt.selector fun () => pure true]
   try
-    discard terminate.wait
-    discard interrupt.wait
-    if ← IO.checkCanceled then return false
-    (do
-      let mut done := false
-      let mut stopped := false
-      while !done && !stopped do
-        if (← Std.Async.Selectable.tryOne stop).isSome then
-          stopped := true
-          break
-        try
-          done ← step
-        catch cause =>
-          onError cause
-        if done then break
-        if (← Std.Async.Selectable.tryOne stop).isSome then
-          stopped := true
-          break
-        let delay ← Std.Async.Selector.sleep (.ofNat intervalMs)
-        stopped ← Std.Async.Selectable.one (stop.push (.case delay fun () => pure false))
-      return done
-      : Std.Async.Async Bool).block
+    let interrupt ← Std.Async.Signal.Waiter.mk .sigint false
+    try
+      let stop : Array (Std.Async.Selectable Bool) := #[
+        .case terminate.selector fun () => pure true,
+        .case interrupt.selector fun () => pure true]
+      discard terminate.wait
+      discard interrupt.wait
+      (do
+        let mut done := false
+        let mut stopped := false
+        while !done && !stopped do
+          if ← IO.checkCanceled then
+            stopped := true
+            break
+          if (← Std.Async.Selectable.tryOne stop).isSome then
+            stopped := true
+            break
+          try
+            done ← step
+          catch cause =>
+            onError cause
+          if done then break
+          if (← IO.checkCanceled) || (← Std.Async.Selectable.tryOne stop).isSome then
+            stopped := true
+            break
+          let delay ← Std.Async.Selector.sleep (.ofNat intervalMs)
+          stopped ← Std.Async.Selectable.one (stop.push (.case delay fun () => pure false))
+        return done
+        : Std.Async.Async Bool).block
+    finally
+      interrupt.stop
   finally
     terminate.stop
-    interrupt.stop
 
 /-- Poll `pass` serially at `intervalMs` intervals until `SIGTERM`/`SIGINT`
 arrives or the task is canceled. Errors thrown by `pass` are passed to `onError`. -/

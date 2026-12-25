@@ -81,7 +81,6 @@ public theorem completed {expected} (ok : session.complete h expected s = .ok (s
       (result = .committed ∨ result = .alreadyCommitted) ∧
       session.ledger.read h.key d = .ok (.terminal (.succeeded terminal.reference)) e := by
   unfold Session.complete at ok; apply Triple.of_OptionT_some ok; vcgen
-  all_goals try exact (OptionT.fail_EIO_some_absurd ‹_›).elim
   all_goals
     repeat cases ‹Unit›
     simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *

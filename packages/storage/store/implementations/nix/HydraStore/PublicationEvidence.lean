@@ -87,39 +87,74 @@ public def readBounded (handle : IO.FS.Handle) (maxBytes : Nat := 1048576)
   let some text := String.fromUTF8? data | throw (IO.userError s!"invalid {label}")
   return text
 
-private def drainStream (handle : IO.FS.Handle) : IO String := do
+/-- Read at most `maxBytes` UTF-8 bytes from a stderr stream, continuing to drain
+and discard any excess bytes so the child process never blocks on a full pipe. -/
+private def readStderrBounded (handle : IO.FS.Handle) (maxBytes : Nat := 1048576) :
+    IO (String × Bool) := do
+  let mut data := ByteArray.empty
+  let mut truncated := false
   repeat
     let chunk ← handle.read 65536
     if chunk.isEmpty then break
-  return ""
+    if !truncated then
+      if data.size + chunk.size > maxBytes then
+        let keep := maxBytes - data.size
+        data := data ++ chunk.extract 0 keep
+        truncated := true
+      else
+        data := data ++ chunk
+  let text := String.fromUTF8? data |>.getD "<invalid UTF-8 stderr>"
+  return (text, truncated)
+
+private def drainStream (handle : IO.FS.Handle) : IO (String × Bool) := do
+  repeat
+    let chunk ← handle.read 65536
+    if chunk.isEmpty then break
+  return ("", false)
+
+private def cleanupChild {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg)
+    (reader : Task (Except IO.Error String))
+    (errReader : Task (Except IO.Error (String × Bool))) : IO Unit := do
+  try child.kill catch _ => pure ()
+  try discard child.wait catch _ => pure ()
+  discard (IO.wait reader)
+  discard (IO.wait errReader)
 
 private def pollChild {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg)
     (reader : Task (Except IO.Error String))
-    (errReader : Task (Except IO.Error String))
+    (errReader : Task (Except IO.Error (String × Bool)))
     (deadline : Option Nat) : IO String := do
   repeat
     let done := (← IO.getTaskState reader) == .finished
     let expired : Bool ← match deadline with
       | some limit => (fun now => decide (now ≥ limit)) <$> IO.monoMsNow
       | none => pure false
-    if expired || (done && reader.get.toOption.isNone) then
-      child.kill
-      discard child.wait
+    if expired then
+      cleanupChild child reader errReader
       throw (IO.userError "Nix query exceeded its budget")
     if done then
-      if let some exit ← child.tryWait then
-        if exit != 0 then
-          let errText := (← IO.wait errReader).toOption.getD ""
-          if errText.isEmpty then
-            throw (IO.userError s!"Nix command failed (exit {exit})")
-          else
-            throw (IO.userError s!"nix command failed (exit {exit})\n{errText}")
-        return ← IO.ofExcept reader.get
+      match reader.get with
+      | .error err =>
+        cleanupChild child reader errReader
+        throw err
+      | .ok stdout =>
+        if let some exit ← child.tryWait then
+          let errRes ← IO.wait errReader
+          if exit != 0 then
+            let errText := match errRes with
+              | .ok (msg, false) => msg
+              | .ok (msg, true) => s!"{msg}\n[stderr truncated]"
+              | .error err => s!"[stderr read failed: {err}]"
+            if errText.isEmpty then
+              throw (IO.userError s!"Nix command failed (exit {exit})")
+            else
+              throw (IO.userError s!"nix command failed (exit {exit})\n{errText}")
+          return stdout
     IO.sleep 5
 
 /-- Spawn a command, stream optional stdin, capture stdout (and optionally
 stderr) up to `maxBytes`, and poll until both stdout and process exit complete
-or `deadline` (monotonic ms) expires. -/
+or `deadline` (monotonic ms) expires. Excess stderr is drained and flagged. -/
 public def runWithDeadline (cmd : System.FilePath) (args : Array String)
     (deadline : Option Nat := none) (maxBytes : Nat := 1048576)
     (label : String := "path-info response") (input : Option String := none)
@@ -132,14 +167,17 @@ public def runWithDeadline (cmd : System.FilePath) (args : Array String)
     stderr := .piped }
   let reader ← IO.asTask (readBounded child.stdout maxBytes label) (prio := .dedicated)
   let errReader ← IO.asTask
-    (if captureStderr then readBounded child.stderr maxBytes "stderr" else drainStream child.stderr)
+    (if captureStderr then readStderrBounded child.stderr maxBytes else drainStream child.stderr)
     (prio := .dedicated)
-  let child ← do
+  let child ← try
     let (stdin, child') ← child.takeStdin
     if let some data := input then
       stdin.putStr data
       stdin.flush
     pure child'
+  catch err =>
+    cleanupChild child reader errReader
+    throw err
   pollChild child reader errReader deadline
 
 private def readPaths (nix : System.FilePath) (client : Nix.Client) (scope : Scope)

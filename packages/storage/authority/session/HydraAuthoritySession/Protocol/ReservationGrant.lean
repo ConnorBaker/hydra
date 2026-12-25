@@ -211,14 +211,6 @@ public theorem exchange_trace (Observed : Input → Result → Prop) (proposal :
     (fun | Role.planner, _ => .proposal proposal | Role.authority, _ => authorityValue) rfl
   ⟨final, htrace, hplanner, hdone⟩
 
-/-- Generic `AuthorityCall.caller` instantiation for one reservation-grant proposal. -/
-public abbrev authorityCaller (proposal : Input) (Observed : Input → Result → Prop) :=
-  AuthorityCall.caller proposal (Observed proposal)
-
-/-- Generic `AuthorityCall.exchange` instantiation for reservation-grant calls. -/
-public abbrev authorityExchange (Observed : Input → Result → Prop) :=
-  AuthorityCall.exchange Observed
-
 /-- Project a reservation-grant planner phase to its `AuthorityCall.Phase`.
 A retryable reservation refusal maps to `.uncertain`; only a grant reply is terminal. -/
 @[expose] public def callPhase : Phase Input → AuthorityCall.Phase Result
@@ -240,11 +232,11 @@ a retryable reservation refusal to `.cut`. -/
 public theorem project_to_authorityCall {original : Input} {after : Phase Input}
     {events : List (Event Input)}
     (trace : (planner Observed).MTr (.ready original) events after) :
-    (authorityCaller original Observed).MTr
+    (AuthorityCall.caller original (Observed original)).MTr
       .ready (events.map callEvent) (callPhase after) := by
   have inv : ∀ {b a : Phase Input} {es : List (Event Input)},
       (planner Observed).MTr b es a → b.proposal = original →
-      (authorityCaller original Observed).MTr
+      (AuthorityCall.caller original (Observed original)).MTr
         (callPhase b) (es.map callEvent) (callPhase a) := by
     intro b a es tr
     induction tr with

@@ -635,7 +635,7 @@ public theorem Triple.of_ExceptT_run {ε ε' α : Type} {x : ExceptT ε (EIO ε'
   cases a <;> exact hwp rfl rfl
 
 /-- Generic WP spec for lifting an `Except` value into `ExceptT ε m`. -/
-@[spec]
+@[spec low]
 public theorem Spec.ofExcept_ExceptT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
     [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
     {ε α : Type} (e : Except ε α)
@@ -648,7 +648,6 @@ public theorem Spec.ofExcept_ExceptT_WP {m : Type → Type} {Pred EPosts : Type}
   | error err => exact Spec.throw_ExceptT err post eposts
 
 /-- Generic WP spec for `ExceptT.mk` over any `WPMonad`. -/
-@[spec low]
 public theorem Spec.mk_ExceptT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
     [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
     {ε α : Type} (x : m (Except ε α))

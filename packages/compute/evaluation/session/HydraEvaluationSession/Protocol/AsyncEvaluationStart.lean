@@ -177,7 +177,7 @@ public abbrev EnvelopeMeta (Profile : Type) :=
   | _ => False
 
 /-- Generic `AsyncAuthorityCall` transport instantiated for `EvaluationStart`. -/
-public abbrev asyncTransport (request : Request Profile Binding)
+private abbrev asyncTransport (request : Request Profile Binding)
     (observed : Observation Profile Binding) :=
   AsyncAuthorityCall.transport
     (matchesStartMeta (Profile := Profile) (Binding := Binding))

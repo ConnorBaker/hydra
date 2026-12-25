@@ -297,14 +297,6 @@ public theorem cut_excludes_checked_reply (capabilities : DetailCapabilities) (r
       ¬ (caller request).MTr .cut [.response (checkReply capabilities request raw)] after := by
   exact ⟨cut_trace request, fun trace => by cases (cut_ends trace).1⟩
 
-/-- Generic `AuthorityCall.Dep.caller` instantiation for a jobset gateway command. -/
-public abbrev authorityCaller (command : Command) (observed : Result command → Prop) :=
-  AuthorityCall.Dep.caller (Request := Command) (Reply := Result) command observed
-
-/-- Generic `AuthorityCall.Dep.exchange` instantiation for jobset gateway commands. -/
-public abbrev authorityExchange (observes : Observes) :=
-  AuthorityCall.Dep.exchange (Request := Command) (Reply := Result) observes
-
 /-- Map a gateway `Phase` to its `AuthorityCall.Dep.Phase`. -/
 @[expose] public def callPhase : Phase command →
     AuthorityCall.Dep.Phase (Request := Command) (Reply := Result) command
@@ -335,7 +327,7 @@ public abbrev authorityExchange (observes : Observes) :=
 public theorem project_to_authorityCall {before after : Phase command}
     {events : List (Event command)}
     (trace : (caller command).MTr before events after) :
-    (authorityCaller command (fun _ => True)).MTr
+    (AuthorityCall.Dep.caller (Request := Command) (Reply := Result) command (fun _ => True)).MTr
       (callPhase before) (events.map (callEvent command)) (callPhase after) := by
   induction trace with
   | refl => exact .refl

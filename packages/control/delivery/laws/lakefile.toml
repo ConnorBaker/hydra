@@ -28,11 +28,6 @@ path = "../../../substrates/protocol/sessions"
 name = "hydra-lib-store-api"
 path = "../../../storage/store/api"
 
-[[require]]
-git = "https://github.com/leanprover/cslib.git"
-name = "cslib"
-rev = "96d264a41f1584f752bfc3f1542e13349eed8526"
-
 [[lean_lib]]
 globs = [ "HydraDeliveryLaws.+" ]
 name = "HydraDeliveryLaws"

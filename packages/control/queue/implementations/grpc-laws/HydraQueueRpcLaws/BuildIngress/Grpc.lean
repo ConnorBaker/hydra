@@ -214,7 +214,8 @@ private theorem string_bound (acc : ByteArray) (n : Nat) (s : String) :
 
 private theorem blob_read {tag : Nat} {b : ByteArray} {rest : Bytes} (fits : b.size < 2^64) :
     takeBlob tag (blob tag b ++ rest) = some (b, rest) := by
-  simp [takeBlob, blob, Varint.read_digits, guard, Nat.mod_eq_of_lt fits]
+  have hmod : b.size % 18446744073709551616 = b.size := Nat.mod_eq_of_lt (by simpa using fits)
+  simp [takeBlob, blob, Varint.read_digits, guard, hmod]
 
 private theorem blob_end {tag : Nat} {b : ByteArray} (fits : b.size < 2^64) :
     takeBlob tag (blob tag b) = some (b, []) := by simpa only [List.append_nil] using blob_read (tag := tag) (rest := []) fits
