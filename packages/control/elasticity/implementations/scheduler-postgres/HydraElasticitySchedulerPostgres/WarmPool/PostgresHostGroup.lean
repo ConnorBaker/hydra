@@ -209,9 +209,7 @@ private def directoryRefreshable
     (revision : Nat)
     (entry : Option (ExecutorDirectory.Entry ExecutorDirectory.Address))
     (address : ExecutorDirectory.Address) : Bool :=
-  match entry with
-  | none => revision == 0
-  | some e => !e.draining && e.route == address
+  ExecutorDirectory.Entry.refreshableAt revision entry address
 
 private def optWorkerJson : Option WorkerInstance → Json
   | some w => Json.str w.text
@@ -707,6 +705,9 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
       throw (IO.userError "[known_refusal] cannot apply --never-admitted: warm_worker_admissions history is missing")
   let modeSql := Hydra.Sql.Postgres.sqlUtf8Text mode
   let evSql := Hydra.Sql.Postgres.sqlUtf8Bytes evidence
+  let historySql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? cfg.history)
+  let wireHistorySql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? cfg.wireHistory)
+  let scopeSql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? cfg.scope)
   let neverBool := if neverAdmitted then "true" else "false"
   let allowDrainBool := if cfg.allowDrain then "true" else "false"
   -- Atomically lock, check immutable `prejoin_incidents` for exact replay
@@ -726,16 +727,8 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
       mode text NOT NULL, evidence bytea NOT NULL, never_admitted boolean NOT NULL,
       observed_worker bytea, closed_idle_gate boolean NOT NULL, retired_json jsonb NOT NULL,
       UNIQUE (claimant, mode, evidence));
-    DO $prejoin_trig$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
-          WHERE tgname = 'retain_prejoin_recoveries' AND tgrelid = '{table}.prejoin_recoveries'::regclass) THEN
-        {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_prejoin_recoveries" "retain_prejoin_recoveries" "prejoin_recoveries" "immutable prejoin recovery record" (idempotent := false)}
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
-          WHERE tgname = 'retain_prejoin_incidents' AND tgrelid = '{table}.prejoin_incidents'::regclass) THEN
-        {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_prejoin_incidents" "retain_prejoin_incidents" "prejoin_incidents" "immutable prejoin incident record" (idempotent := false)}
-      END IF;
-    END $prejoin_trig$;
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_prejoin_recoveries" "retain_prejoin_recoveries" "prejoin_recoveries" "immutable prejoin recovery record" (ifMissing := true)}
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_prejoin_incidents" "retain_prejoin_incidents" "prejoin_incidents" "immutable prejoin incident record" (ifMissing := true)}
     DO $prejoin_atomic$
     DECLARE
       rec record;
@@ -754,9 +747,9 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
       IF NOT EXISTS (SELECT 1 FROM {table}.warm_fleet f
           JOIN {table}.pool p USING (singleton, lineage, binding)
           WHERE p.singleton
-            AND uuid_send(p.lineage) = decode('{cfg.history}', 'hex')
-            AND f.wire_history = decode('{cfg.wireHistory}', 'hex')
-            AND f.scope = decode('{cfg.scope}', 'hex')
+            AND uuid_send(p.lineage) = {historySql}
+            AND f.wire_history = {wireHistorySql}
+            AND f.scope = {scopeSql}
             AND f.epoch = {scaler.epoch} AND f.elected) THEN
         RAISE EXCEPTION 'missing, changed or superseded warm fleet';
       END IF;

@@ -302,13 +302,7 @@ private def precommitIntent (tx : Tx) (kind : String) (raw : Json) (planned : Pl
       kind text NOT NULL,
       intent_json bytea NOT NULL,
       planned_pins text NOT NULL);
-    DO $intent_trig$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
-          WHERE tgname = 'retain_precommitted_intents'
-            AND tgrelid = 'hydra_installation_intent.precommitted'::regclass) THEN
-        {Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_installation_intent" "retain_precommitted_intents" "retain_precommitted_intents" "precommitted" "immutable precommitted installation intent" (idempotent := false)}
-      END IF;
-    END $intent_trig$;
+    {Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_installation_intent" "retain_precommitted_intents" "retain_precommitted_intents" "precommitted" "immutable precommitted installation intent" (ifMissing := true)}
     INSERT INTO hydra_installation_intent.precommitted (intent_hash, kind, intent_json, planned_pins)
     VALUES (encode(sha256({intentSql}), 'hex'), {kindSql}, {intentSql}, {plannedSql})
     ON CONFLICT (intent_hash) DO NOTHING;
@@ -372,12 +366,7 @@ private def ensureInstallationReceiptsTable (tx : Tx) : IO Unit := do
       kind text NOT NULL,
       intent_json bytea NOT NULL,
       receipt_json text NOT NULL);
-    DO $inst_rec_trig$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
-          WHERE tgname = 'retain_installation_receipts' AND tgrelid = '{table}.installation_receipts'::regclass) THEN
-        {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_installation_receipts" "retain_installation_receipts" "installation_receipts" "immutable installation receipt" (idempotent := false)}
-      END IF;
-    END $inst_rec_trig$;
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_installation_receipts" "retain_installation_receipts" "installation_receipts" "immutable installation receipt" (ifMissing := true)}
     SELECT 'installed'"
   unless (← tx sql false) == "installed" do
     throw (IO.userError "unconfirmed installation_receipts installation")
@@ -436,9 +425,6 @@ private def verifyLiveJournal (c : Setup) (authority : Hydra.Evaluator.JournalAu
   | .error err =>
     throw (IO.userError s!"evaluator journal verification failed for {c.host}:{c.port}: {err}")
 
-private def sameTarget (a b : ServiceTarget) : Bool :=
-  a.service == b.service && a.serviceFile == b.serviceFile
-
 private def verifyRecoveredReceipt (psql : System.FilePath) (c : Setup) (savedReceipt : String)
     (verifyJournal : Bool := false) : IO Unit := do
   let receiptJson ← IO.ofExcept (Json.parse savedReceipt)
@@ -461,10 +447,10 @@ private def verifyRecoveredReceipt (psql : System.FilePath) (c : Setup) (savedRe
   let normalizedQueue := (queueJson.setObjVal! "evaluator" evalJson).setObjVal! "destination" destJson
   let scheduledCfg : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config ←
     IO.ofExcept (Lean.fromJson? normalizedQueue)
-  unless sameTarget scheduledCfg.evaluator.registry c.source &&
-      sameTarget scheduledCfg.evaluator.ledger c.ledger &&
-      sameTarget scheduledCfg.destination.registry c.managed &&
-      sameTarget scheduledCfg.destination.ledger c.managed do
+  unless scheduledCfg.evaluator.registry == c.source &&
+      scheduledCfg.evaluator.ledger == c.ledger &&
+      scheduledCfg.destination.registry == c.managed &&
+      scheduledCfg.destination.ledger == c.managed do
     throw (IO.userError "recovered receipt database targets conflict with supplied config")
   let authority ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority)
   let eHist ← scheduledCfg.evaluator.open psql #[(toJson (c.project, c.jobset)).compress] .ordinary

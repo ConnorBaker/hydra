@@ -11,6 +11,7 @@ public import HydraStoreApi.Evaluation
 public import HydraWebLocal.Jobsets.Definition
 public import HydraWebLocal.Parity
 public import Std.Data.TreeMap
+import HydraFoundation.Hex
 import HydraNix.Nix.Log
 import Std.Sync.Mutex
 import Std.Time.DateTime.Timestamp
@@ -30,9 +31,6 @@ open Hydra.Evaluator
 open Hydra.Jobset
 
 open Hydra.Controller.JobsetDispatch (Failure Planner Pool Worker)
-
-private def bytesToNat (bytes : ByteArray) : Nat :=
-  bytes.foldl (init := 0) fun n byte => n * 256 + byte.toNat
 
 /-- Two successive clock reads at a local observation boundary. Only
 the wall reading is meaningful outside this process. -/
@@ -472,7 +470,7 @@ private def LocalService.capture (service : LocalService) : BaseIO (Option Captu
   let .ok bytes ← OptionT.lift <| (IO.getRandomBytes 32).toBaseIO
     | OptionT.lift archiveWarning
       failure
-  return ⟨tools, sink, toString (bytesToNat bytes), ← OptionT.lift <| IO.mkRef none⟩
+  return ⟨tools, sink, toString (Hydra.Hex.bytesToNat bytes), ← OptionT.lift <| IO.mkRef none⟩
 
 private def Capture.dispatch (c : Capture) (progress : Option Store.Realization.Progress) :
     AdmissionDispatch :=

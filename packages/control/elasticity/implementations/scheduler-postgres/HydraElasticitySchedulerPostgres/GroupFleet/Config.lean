@@ -115,7 +115,7 @@ def validGroupRoutes (routes : Array Route) : Bool :=
 def validateGroupQueue (routes : Array Route)
     (q : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config) : Except String Unit := do
   let d := q.destination
-  unless d.registry.service == d.ledger.service && d.registry.serviceFile == d.ledger.serviceFile do
+  unless d.registry == d.ledger do
     throw "invalid grouped managed configuration"
   unless validGroupRoutes routes &&
       q.rule.placements.map (·.claimant) == routes.map (·.claimant) &&
@@ -201,9 +201,8 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
     unless !lane.project.isEmpty && !lane.jobset.isEmpty &&
         d.ledgerHistory == fd.ledgerHistory && d.evaluationOrigin == fd.evaluationOrigin &&
         d.realizationOrigin == fd.realizationOrigin && d.pool == fd.pool &&
-        d.resourceLimits == fd.resourceLimits && d.registry.service == fd.registry.service &&
-        d.registry.serviceFile == fd.registry.serviceFile && d.ledger.service == fd.ledger.service &&
-        d.ledger.serviceFile == fd.ledger.serviceFile &&
+        d.resourceLimits == fd.resourceLimits && d.registry == fd.registry &&
+        d.ledger == fd.ledger &&
         q.wireHistory == fq.wireHistory && q.scope == fq.scope do
       throw (if minLanes == 1 then "invalid grouped managed configuration"
         else "shared grouped lanes must bind to the exact same destination fleet and route order")

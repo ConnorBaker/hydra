@@ -482,8 +482,7 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
   if grouped then
     unless !readRouteHolds && publication.all (·.journalDirectory.isSome) && !c.rule.placements.isEmpty &&
         c.evaluator.admissionPolicy.isNone && c.destination.admissionPolicy.isNone &&
-        c.destination.registry.service == c.destination.ledger.service &&
-        c.destination.registry.serviceFile == c.destination.ledger.serviceFile do
+        c.destination.registry == c.destination.ledger do
       throw (IO.userError "expected one dedicated managed group without holds and with only journal-backed publication")
   else unless c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
   let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)

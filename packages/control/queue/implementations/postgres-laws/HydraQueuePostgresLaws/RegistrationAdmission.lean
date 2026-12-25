@@ -18,7 +18,7 @@ public import HydraRegistryPostgres.RealizationRegistration
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraFoundationProof.WP
 import all HydraCompletionPostgres.ResourceReserved
-import all HydraFoundation.Hex
+import HydraFoundationProof.Hex
 import all HydraSqlApi.Batch
 import all HydraQueuePostgres.RegistrationAdmission
 import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm
@@ -160,7 +160,7 @@ public theorem recovered {tx : Tx} {s : Scope} {call : Call} {a b item}
     ∃ reply text, ledger tx s (statement s call) true a = .ok reply b ∧
       (Sql.decodeBlob reply >>= String.fromUTF8?) = some text ∧ decode s call text = .ok item := by
   apply Triple.of_ok ok; unfold recover; vcgen; subst_vars
-  rename_i _ hread h; unfold parse PostgresSql.decodeHexUtf8 Hydra.Hex.decodeUtf8 at h
+  rename_i _ hread h; unfold parse PostgresSql.decodeHexUtf8 at h; rw [Hydra.Hex.decodeUtf8_eq] at h
   split at h
   · cases h
   · cases h1 : Hydra.Hex.decode ‹_› with

@@ -87,7 +87,7 @@ public def install (l : Transfer grouped) : IO Unit := do
       evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
-    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_predecessor_retirement" "predecessor_retirements" "immutable successor receipt" (idempotent := false)}
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_predecessor_retirement" "predecessor_retirements" "immutable successor receipt" (idempotent := false) (createFunction := false)}
     SELECT 'installed'" "installed" "unconfirmed successor installation"
 
 private def candidate (i : Intent) (g : Grant) (target : JournalAuthority.Id) : Except String (Descriptor × GrantCall) := do

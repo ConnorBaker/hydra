@@ -51,8 +51,8 @@ CREATE TABLE hydra_named_publication.confirmations (
   slot bytea PRIMARY KEY REFERENCES hydra_named_publication.issues,
   report bytea NOT NULL CHECK (octet_length(report) > 0));
 {Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_named_publication" "immutable" "immutable" "history" "immutable named publication" (idempotent := false)}
-{Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_named_publication" "immutable" "immutable" "issues" "immutable named publication" (idempotent := false)}
-{Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_named_publication" "immutable" "immutable" "confirmations" "immutable named publication" (idempotent := false)}
+{Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_named_publication" "immutable" "immutable" "issues" "immutable named publication" (idempotent := false) (createFunction := false)}
+{Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_named_publication" "immutable" "immutable" "confirmations" "immutable named publication" (idempotent := false) (createFunction := false)}
 INSERT INTO hydra_named_publication.history VALUES (true, gen_random_uuid()) RETURNING id" false
   unless id.length == 36 do throw (IO.userError "invalid named publication identity")
   return id

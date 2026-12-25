@@ -24,12 +24,13 @@ structure Placement where
   operation : UInt64
   claimant : UInt64
   demand : Array Charge
-  deriving FromJson, ToJson
+  deriving BEq, DecidableEq, FromJson, ToJson
 
 /-- A candidate for the common profile and operation token at one protected journal. -/
 structure Alternative extends Placement where
   /-- The provisioned journal identity, independent of the network address. -/
   authority : String
+  deriving BEq, DecidableEq
 
 instance : FromJson Alternative where
   fromJson? json := Hydra.Config.decodeObj json fun obj =>
@@ -50,6 +51,7 @@ inductive Schedule where
   | single (placement : Placement)
   /-- A nonempty ordered roster leaves authority selection to admission. -/
   | alternatives (first : Alternative) (others : Array Alternative)
+  deriving BEq, DecidableEq
 
 /-- Recover the exact field and ordered candidates submitted to the registry. -/
 def Schedule.field : Schedule → String × Json

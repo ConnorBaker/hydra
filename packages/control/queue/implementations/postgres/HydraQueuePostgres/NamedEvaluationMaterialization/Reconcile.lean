@@ -208,12 +208,7 @@ public def installGroup (l : GroupLink) : IO Unit := do
       policy bytea PRIMARY KEY,
       rule_json bytea NOT NULL,
       destination_limits bytea NOT NULL);
-    DO $policy_hist_trig$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
-          WHERE tgname = 'retain_policy_history' AND tgrelid = '{table}.report_policy_history'::regclass) THEN
-        {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_policy_history" "retain_policy_history" "report_policy_history" "immutable report policy history" (idempotent := false)}
-      END IF;
-    END $policy_hist_trig$;
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_policy_history" "retain_policy_history" "report_policy_history" "immutable report policy history" (ifMissing := true)}
     SELECT 'installed'" "installed" "unconfirmed report_policy_history installation"
 
 private def validateGroup (l : GroupLink) (item : SelectedIntent) : IO Unit :=

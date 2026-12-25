@@ -4,6 +4,7 @@ public import HydraJobsetApi.Service.Types.Core
 public import HydraJobsetApi.Service.Types.Activity
 public import HydraJobsetApi.Service.Types.Scheduled
 public import HydraFoundation.Distinct
+public import HydraFoundation.Hex
 
 /-! Pure caller-facing types, comparison functions, and key-correlation
 predicates for full web UI and jobset-service feature parity.
@@ -60,7 +61,7 @@ public structure ProjectUpsert where
 
 /-- Nix base-32 alphabet (excludes `e`, `o`, `u`, `t`). -/
 @[expose] public def isNixBase32Char (c : Char) : Bool :=
-  "0123456789abcdfghijklmnpqrsvwxyz".toList.contains c
+  Hydra.Hex.isNixBase32Char c
 
 /-- True iff `h` is a 32-character Nix base-32 store path hash. -/
 @[expose] public def validNixStoreHash (h : String) : Bool :=

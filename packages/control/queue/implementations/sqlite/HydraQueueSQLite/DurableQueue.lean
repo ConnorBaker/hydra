@@ -296,7 +296,8 @@ public def run (config : Config) (once : Bool)
     (observeWorker : Option Planning.WorkerLocality.Observe := none)
     (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none)
     (routes : IO (LiveAdmission.Routes UInt64 UInt64 String) := pure fun _ => true)
-    (directory : Option PinnedRoutes := none) : IO AdmissionLoop.Exit := do
+    (directory : Option PinnedRoutes := none)
+    (logSink : String → IO Unit := IO.eprintln) : IO AdmissionLoop.Exit := do
   ensure (!(config.requiresDirectory && directory.isNone)) "executorDirectory requires a directory adapter"
   ensure (!(directory.isSome && config.resourceLimits.isNone)) "executorDirectory requires a named queue"
   let live ← selectLiveComparison config live observeWorker observeGroup
@@ -354,7 +355,7 @@ public def run (config : Config) (once : Bool)
     let pMode : AdmissionReport.PlannerMode := if config.remotePlanner.isSome then .remote else if config.forecast.isSome || live.isSome then .forecastConfigured else .inline
     match ← (AdmissionReport.Session.open label config.pool pMode).toBaseIO with
     | .ok session => return some session
-    | .error _ => discard <| (IO.eprintln "hydra-scheduler: could not initialize diagnostics").toBaseIO; return none).join
+    | .error _ => discard <| (logSink "hydra-scheduler: could not initialize diagnostics").toBaseIO; return none).join
   let recorder ← config.proposalDirectory.mapM fun dir => do
     let some activation := ledgerIdentity | throw (IO.userError "proposalDirectory requires named reservations")
     ensure (vector.isSome && dir.isAbsolute) "expected a named queue and absolute proposal directory"
@@ -404,7 +405,7 @@ public def run (config : Config) (once : Bool)
       let observe : Array Observation → IO Unit := fun observations => do
         if let some (pending, write) := recorder then ProposalBatch.flush pending write
         if let some session := report then session.finish (← tick.get) observations
-        failed.set (← log observations config.reportAuthority.isNone)
+        failed.set (← log observations config.reportAuthority.isNone logSink)
       match vector with
       | some store => LiveAdmission.runUsing journal authority (Capacity.observeNamed store) inventory planner authorize waitNext observe observePlanning (some (refine authority.lineage)) eligible routes
       | none =>
@@ -417,7 +418,7 @@ public def run (config : Config) (once : Bool)
         (fun call => do if ← withdraws index call then return .withdraw else if ← enrolled call then return .retry else return .wait)
         authorize waitNext (fun sweep => do
           if let some session := report then session.finish (← tick.get) sweep.admission sweep.retirement
-          failed.set (← logRetiring sweep config.reportAuthority.isNone))
+          failed.set (← logRetiring sweep config.reportAuthority.isNone logSink))
         observePlanning (some (refine retirement.pool.lineage)) routes
   ensure (!(once && (← failed.get))) "the admission pass had unavailable observations"
   return exit

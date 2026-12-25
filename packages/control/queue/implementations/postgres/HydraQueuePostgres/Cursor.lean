@@ -17,8 +17,12 @@ public def sqlBytes (b : ByteArray) : String := Hydra.Sql.Postgres.sqlBytes b
 public def sqlUtf8Bytes (s : String) : String := Hydra.Sql.Postgres.sqlUtf8Bytes s
 /-- Format UTF-8 text as a PostgreSQL `text` expression via `pg_catalog.convert_from(pg_catalog.decode('...', 'hex'), 'UTF8')`. -/
 public def sqlUtf8Text (s : String) : String := Hydra.Sql.Postgres.sqlUtf8Text s
-/-- Format a pre-encoded hex string as a PostgreSQL `decode('...', 'hex')` literal. -/
-public def sqlHex (h : String) : String := s!"decode('{h}', 'hex')"
+/-- Format a pre-encoded hex string as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
+public def sqlHex (h : String) : String := s!"pg_catalog.decode('{h}', 'hex')"
+/-- Validate an even-length lowercase hex string and format it as a PostgreSQL
+`pg_catalog.decode('...', 'hex')` literal. -/
+public def sqlHex? (h : String) : Except String String :=
+  Hydra.Sql.Postgres.sqlHex? h
 /-- Decode lowercase hexadecimal bytes or throw `msg`. -/
 public def decodeHex (msg h : String) : Except String ByteArray := do
   let some bytes := Hydra.Hex.decode h | throw msg

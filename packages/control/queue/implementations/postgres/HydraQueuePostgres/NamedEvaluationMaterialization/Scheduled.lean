@@ -69,7 +69,7 @@ public def lookupPlacement (e : Ledger) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) : IO (Run × Lean.Json) := do
   let some run ← (← registry e).lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
   let (registration, enrolled) ← IO.ofExcept (decodePlacement run.binding)
-  unless Lean.toJson enrolled == Lean.toJson placement do throw (IO.userError "changed scheduled evaluation placement")
+  unless enrolled == placement do throw (IO.userError "changed scheduled evaluation placement")
   return (run, registration)
 
 private def offerFor (l : ManagedWarm.Transfer grouped) (scope : String) (run : Run) :
@@ -364,6 +364,31 @@ public structure RangePin where
   owner : String
   ranges : Array JobsetRunRegistry.InvocationRange
   deriving FromJson, ToJson
+
+public instance : DecidableEq RangePin := fun a b =>
+  if h : a.owner = b.owner ∧
+      a.ranges.map (fun r => (r.authority, r.first, r.last)) =
+      b.ranges.map (fun r => (r.authority, r.first, r.last)) then
+    isTrue (by
+      rcases a with ⟨ao, ar⟩; rcases b with ⟨bo, br⟩
+      dsimp only at h
+      obtain ⟨ho, hr⟩ := h
+      subst ho
+      congr 1
+      apply Array.ext
+      · have := congrArg Array.size hr; simpa using this
+      · intro i hi1 hi2
+        have := congrArg (·[i]?) hr
+        simp only [Array.getElem?_map, Array.getElem?_eq_getElem hi1, Array.getElem?_eq_getElem hi2,
+          Option.map_some, Option.some.injEq, Prod.mk.injEq] at this
+        cases h1 : ar[i]; cases h2 : br[i]
+        rw [h1, h2] at this
+        simpa using this)
+  else
+    isFalse (by rintro rfl; exact h ⟨rfl, rfl⟩)
+
+public instance : BEq RangePin where
+  beq a b := decide (a = b)
 
 public def RangePin.assignment (pin : RangePin) : Except String JobsetRunRegistry.Assignment := do
   return ⟨← JobsetRunRegistry.Allocation.reserve pin.owner pin.ranges, none⟩
