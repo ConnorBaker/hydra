@@ -1,8 +1,10 @@
 import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 import HydraQueue.NamedEvaluationMaterialization.Codec
 import HydraQueueNix.NamedPlacement.Offer
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Completion
+open Hydra.TestSupport (rejectExcept)
 open NamedEvaluationMaterialization RealizationHandoff DurableQueue
 
 private def limits : Array ResourceReservation.Limit := #[⟨"a", 1⟩, ⟨"b", 1⟩]
@@ -23,7 +25,7 @@ private def rendered (rows : Array Placement) (path : Option String := none) : I
   return report.intent (fun _ _ => bytes) r.output
 
 private def reject {α : Type} (result : Except String α) (what : String) : IO Unit :=
-  if result.isOk then throw (IO.userError s!"accepted {what}") else pure ()
+  rejectExcept result s!"accepted {what}"
 
 private def check (rows : Array Placement) (item : SelectedIntent) : IO Unit := do
   let d ← IO.ofExcept (PlacementSet.discover (rule rows) limits item item)
@@ -31,12 +33,12 @@ private def check (rows : Array Placement) (item : SelectedIntent) : IO Unit := 
   let group ← IO.ofExcept (d.inputs key)
   let decoded ← placements (.named limits) item.evidence none (some item)
   let all := Array.ofFn group
-  unless all.size == rows.size && all.size == decoded.size do throw (IO.userError "lost offer")
+  Hydra.TestSupport.check (all.size == rows.size && all.size == decoded.size) "lost offer"
   for input in all, offer in decoded do
-    unless input.intent = item && input.id == offer.id && input.worker == offer.worker &&
+    Hydra.TestSupport.check (input.intent = item && input.id == offer.id && input.worker == offer.worker &&
         input.call.key == key && input.call.operation == offer.operation &&
         input.call.request.claimant == offer.claimant && input.call.request.expected.isNone &&
-        input.call.request.descriptor == offer.descriptor do throw (IO.userError "changed enrollment")
+        input.call.request.descriptor == offer.descriptor) "changed enrollment"
   reject (d.inputs ⟨7, 0⟩) "evaluation key"
   reject (d.inputs ⟨key.request, 1⟩) "later generation"
 

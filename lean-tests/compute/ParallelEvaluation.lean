@@ -2,15 +2,16 @@ import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationNixCache.Profiles
 import Std.Sync.Mutex
 import HydraEvaluationNixCacheLaws.Profiles
+import HydraTestSupport.Assertions
 
 /- Run with lake env lean --run lean-tests/compute/ParallelEvaluation.lean. -/
 
 open Hydra.Controller.ParallelEvaluation
 open Hydra.Evaluator
 open Hydra.Evaluator.ShardPlanner (Geometry geometry)
+open Hydra.TestSupport (checkMsg)
 
-private def check (message : String) (condition : Bool) : IO Unit := do
-  unless condition do throw (IO.userError message)
+private abbrev check := checkMsg
 
 private def input : Input := {
   invocation := "accepted request"

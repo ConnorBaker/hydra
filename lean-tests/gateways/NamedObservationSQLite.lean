@@ -5,6 +5,7 @@ import HydraWorkerServer.NamedObservationSQLite
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved
 import HydraWorkerServerLaws.Grpc
+import HydraTestSupport.Assertions
 
 /-! Reopen the actual named ledger after recording the same output on
 different generations. Exercise loss, retirement and contradictory receipts. -/
@@ -12,9 +13,10 @@ different generations. Exercise loss, retirement and contradictory receipts. -/
 open Hydra.Agent Hydra.Completion
 open Hydra.Agent.NamedObservationSQLite
 open Hydra.Store.Realization (Activity)
+open Hydra.TestSupport (reject)
 
-private def refused (what : String) (action : IO α) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError s!"accepted {what}")
+private def refused (what : String) (action : IO α) : IO Unit :=
+  reject action s!"accepted {what}"
 
 private def evidence : Control.Evidence := ⟨"/nix/store/demo.drv", "out", "/nix/store/output"⟩
 

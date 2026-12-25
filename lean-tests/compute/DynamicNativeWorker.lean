@@ -4,14 +4,14 @@ import HydraWorkerRpc.Grpc
 import HydraCompletionSQLite.Reserved
 import HydraNixApi.DerivationEvidence
 import HydraEvaluationRpc.Grpc.Endpoint
+import HydraTestSupport.Assertions
 
 open Lean Hydra Hydra.Agent Hydra.Agent.Grpc Hydra.Completion
 open Hydra.Evaluator.Grpc (Endpoint)
+open Hydra.TestSupport (expectDecEq)
 open Std.Net Std.Async
 
-private def expect [DecidableEq α] [Repr α] (label : String) (actual expected : α) : IO Unit := do
-  unless actual = expected do
-    throw (IO.userError s!"{label}: expected {repr expected}, got {repr actual}")
+private abbrev expect := @expectDecEq
 
 private def checkDeclarations : IO Unit := do
   let path := some "/nix/store/result"

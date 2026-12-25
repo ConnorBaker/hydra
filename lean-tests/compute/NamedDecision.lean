@@ -1,14 +1,16 @@
 import HydraCompletionPostgres.ResourceReserved
 import HydraCompletionPostgresLaws.Store
+import HydraTestSupport.Assertions
 
 open Hydra.Completion
 open Hydra.Completion.ResourceReservation (Binding Limit)
 open Hydra.Completion.ResourceReservedPostgres
+open Hydra.TestSupport (reject)
 
 private def limits : Array Limit := #[⟨"cpu", 4⟩, ⟨"gpu", 1⟩]
 
-private def refuse (action : IO α) : IO Unit := do
-  let .error _ ← action.toBaseIO | throw (IO.userError "expected a failed named decision read")
+private def refuse (action : IO α) : IO Unit :=
+  reject action "expected a failed named decision read"
 
 def main (args : List String) : IO Unit := do
   let [phase, psql] := args | throw (IO.userError "expected phase and psql")

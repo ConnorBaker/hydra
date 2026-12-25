@@ -5,13 +5,14 @@ import HydraCompletionSQLite.History
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator
+open Hydra.TestSupport (reject)
 
-private def rejected (action : IO α) : IO Unit := do
-  if (← action.toBaseIO).isOk then
-    throw (IO.userError "a stale handle accepted a different ledger at the same path")
+private def rejected (action : IO α) : IO Unit :=
+  reject action "a stale handle accepted a different ledger at the same path"
 
 private def descriptor : IO String :=
   IO.ofExcept (ResourceReservation.Binding.encode ⟨"same work", #[⟨"cpu", 1⟩]⟩)
