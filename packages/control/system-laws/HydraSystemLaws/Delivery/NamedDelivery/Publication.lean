@@ -190,10 +190,15 @@ private theorem cacheTransfer_iff {nix : System.FilePath} {destination : Nix.Cli
     cacheTransfer nix origin destination scope root expected s = .ok () t ↔
       ∃ u, PublicationEvidence.checkAdvertisement nix origin scope #[root] expected s = .ok () u ∧
         origin.copyTo nix destination root.path u = .ok () t := by
-  unfold cacheTransfer
-  refine ⟨fun ok => ?_, fun ⟨u, advertised, copied⟩ => (EIO.bind_of_ok _ advertised).trans copied⟩
-  apply Triple.of_ok ok; set_option experimental.vcgen true in vcgen; subst_vars
-  exact ⟨_, ‹PublicationEvidence.checkAdvertisement _ _ _ _ _ _ = _›, ‹Nix.Client.copyTo _ _ _ _ _ = _›⟩
+  unfold cacheTransfer cacheTransferRoots
+  simp only [← Array.forIn_toList, List.forIn_cons, List.forIn_nil, bind_assoc, pure_bind]
+  refine ⟨fun ok => ?_, fun ⟨u, advertised, copied⟩ => ?_⟩
+  · obtain ⟨_, u, advertised, rest⟩ := EIO.bind_ok ok
+    obtain ⟨_, v, copied, done⟩ := EIO.bind_ok rest
+    obtain ⟨_, rfl⟩ := EIO.pure_ok done
+    exact ⟨u, advertised, copied⟩
+  · rw [EIO.bind_of_ok _ advertised, EIO.bind_of_ok _ copied]
+    exact EIO.pure_eq _ _
 
 /-- A local hit or the complete installation sequence. Following a miss
 the receiver checks its own store before reconsidering the order under
@@ -222,7 +227,7 @@ private theorem openCallWith_install
       registry.directory.toString = order.directory ∧
       Installation order claim registry transfer report s t := by
   obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := served opened accepted (by simp)
-  refine ⟨echo, agreed, valid, claim, selected, dest, dir, ?_⟩; rw [action] at ran; apply Triple.of_ok ran; unfold run stage; set_option experimental.vcgen true in vcgen
+  refine ⟨echo, agreed, valid, claim, selected, dest, dir, ?_⟩; rw [action] at ran; apply Triple.of_ok ran; unfold run stage stageRoots; simp only [Claim.toRoots_reference, Claim.toRoots_roots, Claim.toRoots_table]; set_option experimental.vcgen true in vcgen
   · cases ‹Outcome.confirmed _ = Outcome.confirmed _›; cases ‹_ = some _›; cases ‹_ = t›; exact .inl (by rw [action] at *; exact ‹_›)
   all_goals try (rw [action] at *; cases ‹Outcome.refused = _›)
   · cases ‹Outcome.confirmed _ = Outcome.confirmed _›; cases ‹_ = some _›; cases ‹_ = t›
@@ -230,7 +235,7 @@ private theorem openCallWith_install
       have : ∀ {x y : Option Json}, x = y → (∀ r, y = some r → False) → x = none := fun {_ y} h g => match y, h, g with | none, h, _ => h | some r, _, g => absurd rfl (g r)
       exact this (by assumption) (by assumption)
     refine .inr ⟨_, _, _, _, _, _, ?_, Handoff.tag_iff.mpr ‹freshTag _ = _›, ‹transfer _ _ _ _ = _›, ‹PublicationEvidence.capture _ _ _ _ _ _ = _›, ‹localStep _ _ _ none (some _) _ = _›⟩
-    change localStep order claim registry expected none s = .ok none _; rw [← hrep]; exact (by assumption)
+    rw [← hrep]; exact (by assumption)
 
 private theorem checked_directory {expected : Option ByteArray} {result : Confirmed claim}
     {action : IO (Confirmed claim)}
@@ -319,7 +324,9 @@ public theorem openCallWith_agree {remote : Registry} {x y : World}
   obtain ⟨eq, _, _, claim, selected, _, dir, left, l, ld, _⟩ := openCallWith_confirmed opened accepted
   obtain ⟨eq', _, _, alt, checked, _, loc, right, r, rd, _⟩ := openCallWith_confirmed also returned
   cases Except.ok.inj (selected.symm.trans checked); refine ⟨eq, eq', claim, selected, left, right, l, r, ?_, fun path => ?_⟩
-  · simp only [Handoff.answer, left.key, right.key, left.destination, right.destination, left.roots, right.roots, ld, rd, dir, loc, Handoff.Subject.mk.injEq, true_and]
+  · simp only [Handoff.answer, Handoff.answerRoots, Confirmed.toRoots, left.key, right.key,
+      left.destination, right.destination, left.roots, right.roots, ld, rd, dir, loc,
+      Handoff.Subject.mk.injEq, true_and]
     exact funext fun path => (left.metadata_eq path).symm.trans (right.metadata_eq path)
   · rw [left.retained.metadata_eq, right.retained.metadata_eq, ← left.metadata_eq, ← right.metadata_eq]; exact ⟨rfl, rfl⟩
 
@@ -756,13 +763,14 @@ private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMe
     prior, dir, dest, rfl, rfl, key, exactRef, wp, fun iss => iss.dispatch hBound wp⟩
 
 private theorem scheduled_rows {rows : List FamilyRow} {result : List (Publication.Entry × FamilyMember)}
-    (ok : readRows rows s = .ok result t) : List.Forall₂ ScheduledMember rows result := by
-  induction rows generalizing result s with
-  | nil => rw [readRows] at ok; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok; exact .nil
-  | cons row rows ih =>
-    rw [readRows] at ok
-    obtain ⟨_, _, checked, ok⟩ := EIO.bind_ok ok; obtain ⟨_, _, tail, done⟩ := EIO.bind_ok ok
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done; exact .cons (scheduled_member checked) (ih tail)
+    (ok : rows.mapM readRow s = .ok result t) : List.Forall₂ ScheduledMember rows result :=
+  List.mapM_EIO_inv (fun pref acc _ => List.Forall₂ ScheduledMember pref acc)
+    (fun _ _ _ _ _ _ _ _ hinv hstep => by
+      clear * - hinv hstep
+      induction hinv with
+      | nil => exact .cons (scheduled_member hstep) .nil
+      | cons h _ ih => exact .cons h ih)
+    .nil ok
 
 /-- A successful scheduled retention checks the caller's exact selection
 and both protected histories before the family lock. Its durable evidence

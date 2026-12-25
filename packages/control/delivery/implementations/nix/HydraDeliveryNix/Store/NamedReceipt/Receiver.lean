@@ -194,12 +194,6 @@ private def readRow (row : FamilyRow) : IO (Publication.Entry × FamilyMember) :
   unless saved = some reference do throw (IO.userError "missing matching receiver confirmation")
   return (event, ⟨row.registry, handle, claim.root⟩)
 
-private def readRows : List FamilyRow → IO (List (Publication.Entry × FamilyMember))
-  | [] => pure []
-  | row :: rest => do
-    let first ← readRow row
-    return first :: (← readRows rest)
-
 /-- A local retention capability, separate from the wire Observe operation.
 Check the immutable sender and receiver histories before taking the common
 registry lock. Keep those associations stable across the lock boundaries.
@@ -211,7 +205,7 @@ public def retainScheduled (registry : Registry) (key : String) (family : Family
       rows.map (·.query.selection.output) = outputs ∧ outputs.Nodup ∧
       rows.all family.matchesRow = true do return none
   Command.checkAckPaths (rows.map (·.ack.toString)).toArray
-  let checked ← readRows rows
+  let checked ← rows.mapM readRow
   let attachment := (toJson (checked.map Prod.fst)).compress
   registry.retainFamily key (checked.map Prod.snd).toArray tag (some attachment)
 

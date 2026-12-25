@@ -687,6 +687,21 @@ public theorem Spec.failure_OptionT_WP {m : Type → Type} {Pred EPosts : Type} 
     Triple (failure : OptionT m α) (eposts.1 ()) post eposts :=
   Spec.throw_OptionT.{0, 0, 0} PUnit.unit post eposts
 
+/-- Generic WP spec for `guard` in `OptionT m` over any `WPMonad`. -/
+@[spec]
+public theorem Spec.guard_OptionT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
+    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
+    {p : Prop} [Decidable p]
+    (post : Unit → Pred) (eposts : (Unit → Pred) × EPosts) :
+    Triple (guard p : OptionT m Unit)
+      (if p then post () else eposts.1 ())
+      post eposts := by
+  by_cases h : p
+  · simp only [guard, h, ↓reduceIte]
+    exact Triple.pure () PartialOrder.rel_refl
+  · simp only [guard, h, ↓reduceIte]
+    exact Spec.failure_OptionT_WP post eposts
+
 /-- Generic WP spec for `ReaderT.mk` over any `WPMonad`. -/
 @[spec low]
 public theorem Spec.mk_ReaderT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
@@ -701,7 +716,7 @@ public theorem Spec.mk_ReaderT_WP {m : Type → Type} {Pred EPosts : Type} [Mona
   exact PartialOrder.rel_refl
 
 /-- Stateful invariant induction for `List.mapM` over `EIO`, derived from `Spec.list_mapM`. -/
-private theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
+public theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
     {s t : World} (Inv : List α → List β → World → Prop)
     (hstep : ∀ pref cur suff acc u y v,
       xs = pref ++ cur :: suff →
