@@ -206,39 +206,15 @@ public theorem PairedUnaryStatus.refusal {call : ByteArray → IO _root_.Grpc.Ca
       status.code = reply.status.code :=
   paired reply called bad
 
-/-- Specification of a typed unary gRPC handler: decode request bytes, execute
-an authority action returning either a refusal status or a typed reply, and
-encode the reply bytes. -/
-public structure UnaryHandlerSpec (Req Resp : Type) where
-  /-- Decode raw request bytes into a typed request. -/
-  decode : ByteArray → Except String Req
-  /-- Execute the decoded request, returning a refusal status or a typed reply. -/
-  action : Req → IO (Except _root_.Grpc.Status Resp)
-  /-- Encode a typed reply into response bytes. -/
-  encode : Resp → ByteArray
-
-/-- Build a `_root_.Grpc.UnaryHandler` from a `UnaryHandlerSpec`.
-Request decode failures return `INVALID_ARGUMENT`, uncaught IO errors
-return `UNAVAILABLE`, `.error` statuses with code `.ok` are sanitized to
-`INTERNAL`, and successful replies return `.ok`. -/
-@[expose] public def UnaryHandlerSpec.handler {Req Resp : Type}
-    (spec : UnaryHandlerSpec Req Resp) : _root_.Grpc.UnaryHandler := fun bytes => do
-  match spec.decode bytes with
-  | .error msg => return (ByteArray.empty, .invalidArgument msg)
-  | .ok req =>
-    match ← (spec.action req).toBaseIO with
-    | .error _ => return (ByteArray.empty, .unavailable "unary handler operation failed")
-    | .ok (.error status) =>
-      if status.code == .ok then
-        return (ByteArray.empty, .internal "handler returned OK as an error")
-      return (ByteArray.empty, status)
-    | .ok (.ok resp) =>
-      return (spec.encode resp, .ok)
-
 /-- Exact causes of a non-OK response emitted by `UnaryHandlerSpec.handler`. -/
 public inductive UnaryHandlerSpec.Refusal {Req Resp : Type}
     (spec : UnaryHandlerSpec Req Resp) (input : ByteArray) (u v : Token) :
     _root_.Grpc.Status → Prop where
+  /-- Request exceeded `spec.maxRequestBytes` before decoding. -/
+  | requestTooLarge (limit : Nat) (bound : spec.maxRequestBytes = some limit)
+      (over : limit < input.size) (unchanged : u = v) :
+      UnaryHandlerSpec.Refusal spec input u v
+        (.resourceExhausted "unary request exceeds its size limit")
   /-- Request decoding failed before running `spec.action`. -/
   | invalidRequest (msg : String) (bad : spec.decode input = .error msg) (unchanged : u = v) :
       UnaryHandlerSpec.Refusal spec input u v (.invalidArgument msg)
@@ -256,20 +232,59 @@ public inductive UnaryHandlerSpec.Refusal {Req Resp : Type}
       (status : _root_.Grpc.Status) (denied : spec.action req u = .ok (.error status) v)
       (okCode : status.code = .ok) :
       UnaryHandlerSpec.Refusal spec input u v (.internal "handler returned OK as an error")
+  /-- Encoded reply exceeded `spec.maxReplyBytes`. -/
+  | replyTooLarge (req : Req) (resp : Resp) (limit : Nat)
+      (decoded : spec.decode input = .ok req)
+      (ran : spec.action req u = .ok (.ok resp) v)
+      (bound : spec.maxReplyBytes = some limit)
+      (over : limit < (spec.encode resp).size) :
+      UnaryHandlerSpec.Refusal spec input u v
+        (.resourceExhausted "unary reply exceeds its size limit")
 
 /-- An OK invocation of `oneRequest spec.handler` witnesses a singleton request,
 successful request decoding, an OK `spec.action` execution across the exact
-same IO boundaries, and the encoded reply. -/
-public theorem UnaryHandlerSpec.handler_ok {Req Resp : Type}
+same IO boundaries, the encoded reply, and satisfaction of any configured size bounds. -/
+public theorem UnaryHandlerSpec.handler_ok_bounded {Req Resp : Type}
     {spec : UnaryHandlerSpec Req Resp} {messages : Array ByteArray}
     {bytes : ByteArray} {status : _root_.Grpc.Status} {u v : Token}
     (run : oneRequest spec.handler messages u = .ok (bytes, status) v)
     (good : status.code = .ok) :
-    ∃ input req resp, messages = #[input] ∧ spec.decode input = .ok req ∧
+    ∃ input req resp, messages = #[input] ∧
+      (∀ limit, spec.maxRequestBytes = some limit → input.size ≤ limit) ∧
+      spec.decode input = .ok req ∧
       spec.action req u = .ok (.ok resp) v ∧ bytes = spec.encode resp ∧
+      (∀ limit, spec.maxReplyBytes = some limit → bytes.size ≤ limit) ∧
       status = .ok := by
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok run good
   unfold UnaryHandlerSpec.handler at ok
+  have reqOk : (∀ limit, spec.maxRequestBytes = some limit → input.size ≤ limit) ∧
+      ((match spec.decode input with
+        | .error msg => pure (ByteArray.empty, _root_.Grpc.Status.invalidArgument msg)
+        | .ok req => do
+          match ← (spec.action req).toBaseIO with
+          | .error _ =>
+            return (ByteArray.empty, _root_.Grpc.Status.unavailable "unary handler operation failed")
+          | .ok (.error status) =>
+            if status.code == _root_.Grpc.StatusCode.ok then
+              return (ByteArray.empty, _root_.Grpc.Status.internal "handler returned OK as an error")
+            return (ByteArray.empty, status)
+          | .ok (.ok resp) =>
+            let payload := spec.encode resp
+            if let some limit := spec.maxReplyBytes then
+              if payload.size > limit then
+                return (ByteArray.empty, _root_.Grpc.Status.resourceExhausted "unary reply exceeds its size limit")
+            return (payload, _root_.Grpc.Status.ok)) : IO (ByteArray × _root_.Grpc.Status)) u =
+        EST.Out.ok (bytes, status) v := by
+    cases hlim : spec.maxRequestBytes with
+    | none => simp only [hlim] at ok; exact ⟨(fun _ h => by cases h), ok⟩
+    | some limit =>
+      simp only [hlim] at ok
+      by_cases hgt : input.size > limit
+      · simp only [hgt, ↓reduceIte] at ok
+        obtain ⟨hpair, _⟩ := EIO.pure_ok ok; cases hpair; cases good
+      · simp only [hgt, ↓reduceIte] at ok
+        exact ⟨fun _ h => by cases h; omega, ok⟩
+  obtain ⟨reqBound, ok⟩ := reqOk
   cases hdec : spec.decode input with
   | error => rw [hdec] at ok; obtain ⟨hpair, _⟩ := EIO.pure_ok ok; cases hpair; cases good
   | ok req =>
@@ -288,8 +303,37 @@ public theorem UnaryHandlerSpec.handler_ok {Req Resp : Type}
           rename_i badStatus
           exact (badStatus ((status_ok_iff _).mpr good)).elim
       | ok resp =>
-        obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
-        exact ⟨input, req, resp, rfl, hdec, hact, rfl, rfl⟩
+        dsimp only at rest
+        cases hrl : spec.maxReplyBytes with
+        | none =>
+          simp only [hrl] at rest
+          obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
+          exact ⟨input, req, resp, rfl, reqBound, hdec, hact, rfl,
+            (fun _ h => by cases h), rfl⟩
+        | some limit =>
+          simp only [hrl] at rest
+          by_cases hgt : (spec.encode resp).size > limit
+          · simp only [hgt, ↓reduceIte] at rest
+            obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair; cases good
+          · simp only [hgt, ↓reduceIte] at rest
+            obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
+            exact ⟨input, req, resp, rfl, reqBound, hdec, hact, rfl,
+              fun _ h => by cases h; omega, rfl⟩
+
+/-- An OK invocation of `oneRequest spec.handler` witnesses a singleton request,
+successful request decoding, an OK `spec.action` execution across the exact
+same IO boundaries, and the encoded reply. -/
+public theorem UnaryHandlerSpec.handler_ok {Req Resp : Type}
+    {spec : UnaryHandlerSpec Req Resp} {messages : Array ByteArray}
+    {bytes : ByteArray} {status : _root_.Grpc.Status} {u v : Token}
+    (run : oneRequest spec.handler messages u = .ok (bytes, status) v)
+    (good : status.code = .ok) :
+    ∃ input req resp, messages = #[input] ∧ spec.decode input = .ok req ∧
+      spec.action req u = .ok (.ok resp) v ∧ bytes = spec.encode resp ∧
+      status = .ok := by
+  obtain ⟨input, req, resp, hmsg, _, hdec, hact, hbytes, _, hst⟩ :=
+    UnaryHandlerSpec.handler_ok_bounded run good
+  exact ⟨input, req, resp, hmsg, hdec, hact, hbytes, hst⟩
 
 /-- Specification of a nonce-echoing unary gRPC client with a post-call clock check. -/
 public structure NonceClientSpec (Req Resp : Type) where
@@ -462,6 +506,89 @@ public theorem PairedUnaryBody.delivered {Req Resp : Type}
       Answered (fun q r => q = req ∧ spec.action q u = .ok (.ok r) v) req old [resp] resp := by
   obtain ⟨_, ran, okStatus⟩ := paired.handler_ok called
   exact delivered_of_handler_ok ran okStatus reqRoundtrip respRoundtrip decoded
+
+/-- Bundles a bounded unary endpoint specification with canonical request and reply codecs. -/
+public structure TypedUnaryRpc (Req Resp : Type) where
+  /-- Wire-level endpoint metadata and size limits. -/
+  endpoint : UnaryEndpoint
+  /-- Canonical codec for outgoing requests. -/
+  requestCodec : CanonicalCodec Req
+  /-- Canonical codec for incoming replies. -/
+  replyCodec : CanonicalCodec Resp
+
+/-- Decompose a `UnaryEndpoint.receiveChecked` invocation into its transport
+error, framing/decoding error, non-OK gRPC status, or framed OK decoded reply. -/
+public theorem receiveChecked_observed {α : Type} {limit : Nat}
+    {call : IO (Except String _root_.Grpc.CallResult)}
+    (framed_of : ∀ {result u v}, call u = .ok (.ok result) v → Framed limit result)
+    {decode : ByteArray → Except String α} {answer : Except UnaryError α} {u t : Token}
+    {R : Except UnaryError α → Prop}
+    (rest : UnaryEndpoint.receiveChecked call decode u = .ok answer t)
+    (onOk : ∀ {a result}, answer = .ok a → call u = .ok (.ok result) t →
+      Framed limit result → result.status.code = .ok → decode result.message = .ok a → R answer)
+    (onStatus : ∀ {status result}, answer = .error (.rpc status) →
+      call u = .ok (.ok result) t → Framed limit result →
+      result.status = status → status.code ≠ .ok → R answer)
+    (onTransport : ∀ {cause}, answer = .error (.transport cause.toString) →
+      call u = .error cause t → R answer)
+    (onInvalidReply : ∀ {msg}, answer = .error (.invalidReply msg) → R answer) :
+    R answer := by
+  unfold UnaryEndpoint.receiveChecked at rest
+  obtain ⟨view, _, seen, last⟩ := EIO.bind_ok rest
+  have hraw := EIO.lift_BaseIO_ok seen
+  cases view with
+  | error cause =>
+    have herr : call u = .error cause _ := EIO.toBaseIO_eq_error.mp hraw
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
+    exact onTransport rfl herr
+  | ok checked =>
+    have hok : call u = .ok checked _ := EIO.toBaseIO_eq_ok.mp hraw
+    cases checked with
+    | error msg =>
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
+      exact onInvalidReply rfl
+    | ok result =>
+      have framed := framed_of hok
+      obtain ⟨hproj, rfl⟩ := EIO.pure_ok last
+      by_cases hgood : (result.status.code == _root_.Grpc.StatusCode.ok) = true
+      · have code : result.status.code = .ok := (status_ok_iff _).mp hgood
+        cases hdec : decode result.message with
+        | error msg =>
+          have hEq : answer = .error (.invalidReply msg) := by
+            simpa [projectChecked, hgood, hdec, Except.mapError] using hproj.symm
+          exact onInvalidReply hEq
+        | ok a =>
+          have hEq : answer = .ok a := by
+            simpa [projectChecked, hgood, hdec, Except.mapError] using hproj.symm
+          exact onOk hEq hok framed code hdec
+      · have codeNe : result.status.code ≠ .ok := fun h => hgood ((status_ok_iff _).mpr h)
+        have hEq : answer = .error (.rpc result.status) := by
+          simpa [projectChecked, hgood] using hproj.symm
+        exact onStatus hEq hok framed rfl codeNe
+
+/-- Decompose a `UnaryEndpoint.receiveCheckedBefore` call using
+`UnaryEndpoint.callCheckedBefore_framed`. -/
+public theorem UnaryEndpoint.receiveCheckedBefore_observed {α : Type}
+    {spec : UnaryEndpoint} {endpoint : Endpoint} {deadline : Nat} {request : ByteArray}
+    {authority : String} {resolve : AddressResolver}
+    {decode : ByteArray → Except String α} {answer : Except UnaryError α} {u t : Token}
+    {R : Except UnaryError α → Prop}
+    (rest : spec.receiveCheckedBefore endpoint deadline request decode authority resolve u = .ok answer t)
+    (onOk : ∀ {a result}, answer = .ok a →
+      spec.callCheckedBefore endpoint deadline request authority resolve u = .ok (.ok result) t →
+      Framed spec.maxReplyBytes result → result.status.code = .ok →
+      decode result.message = .ok a → R answer)
+    (onStatus : ∀ {status result}, answer = .error (.rpc status) →
+      spec.callCheckedBefore endpoint deadline request authority resolve u = .ok (.ok result) t →
+      Framed spec.maxReplyBytes result → result.status = status →
+      status.code ≠ .ok → R answer)
+    (onTransport : ∀ {cause}, answer = .error (.transport cause.toString) →
+      spec.callCheckedBefore endpoint deadline request authority resolve u = .error cause t →
+      R answer)
+    (onInvalidReply : ∀ {msg}, answer = .error (.invalidReply msg) → R answer) :
+    R answer :=
+  receiveChecked_observed UnaryEndpoint.callCheckedBefore_framed rest
+    onOk onStatus onTransport onInvalidReply
 
 end Hydra.Transport.Grpc
 
