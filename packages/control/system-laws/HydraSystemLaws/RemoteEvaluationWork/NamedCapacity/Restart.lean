@@ -53,6 +53,8 @@ public def Delivered (store : Store) (call : GrantCall) (work : Descriptor) (end
 for the protected gRPC route. The owner law concerns just the selected
 profile, token and invocation. -/
 private theorem paired {store call endpoint s t} {id server : JournalAuthority.Id} {work : Descriptor} {i : Invocation}
+    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity (submission work))) =
+      .ok (id.val, Authority.identity (submission work)))
     (claimant : UInt64) (delivered : Delivered store call work endpoint server id i s t)
     (managed : i.service.managedAt work.profile)
     (owner : ∀ start, i.service.Managed work.profile start → ∀ (profile : Profiles.Profile) (exe : String) result,
@@ -64,7 +66,7 @@ private theorem paired {store call endpoint s t} {id server : JournalAuthority.I
       i.Handled work receipt.value := by
   rintro n receipt ⟨_, _, u, v, grant, dispatch, run⟩
   exact ⟨managed, ((Authority.attributed (q := submission work) (i := invoked i) (server := server)
-    (endpoint := endpoint) (id := id) run) (delivered n u v grant dispatch)).2, owner⟩
+    (endpoint := endpoint) (id := id) codec run) (delivered n u v grant dispatch)).2, owner⟩
 
 /-- External evidence that this failed receive lost a successful handler
 response. The client alone cannot distinguish it from a cut before delivery.
@@ -82,7 +84,10 @@ public def LostReply (store : Store) (call : GrantCall) (work : Descriptor) (end
 failed native receive with its handler to recover the original managed
 call used by a replayed visit. The particular admission result is derived. -/
 public theorem lost {store call endpoint s t cause} {id server : JournalAuthority.Id} {work : Descriptor} {i : Invocation}
-    {claimant : UInt64} {budget assignment : Nat} (decoded : interpret call.request.descriptor = .ok work)
+    {claimant : UInt64} {budget assignment : Nat}
+    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity (submission work))) =
+      .ok (id.val, Authority.identity (submission work)))
+    (decoded : interpret call.request.descriptor = .ok work)
     (ran : begin store (.bound (Protected.grpc id claimant endpoint budget)) call s = .ok (.error (.start (.transport cause))) t)
     (stable : ∀ n u, store.authority.lookupGrantReceipt call.key call.operation call.request s =
       .ok (some (.recorded (.granted n))) u → n = assignment)
@@ -101,10 +106,8 @@ public theorem lost {store call endpoint s t cause} {id server : JournalAuthorit
   | error failure =>
     cases Except.error.inj answer; obtain ⟨u, v, grant, dispatch, run⟩ := sent.2.2
     obtain ⟨deadline, w, clock, cut⟩ := Authority.attributed (i := invoked i) (q := submission work)
-      (server := server) (endpoint := endpoint) (id := id) (answer := .error (.transport cause)) run
+      (server := server) (endpoint := endpoint) (id := id) (answer := .error (.transport cause)) codec run
     obtain ⟨bytes, handled⟩ := paired n u v deadline w grant dispatch clock cut
-    have codec := (Authority.submission_codec (q := submission work) (id := id) (endpoint := endpoint)
-      (result := .error (.transport cause)) run).resolve_right (by rintro ⟨_, h⟩; cases h)
     obtain ⟨matched, hidden, applied, _⟩ := Authority.issued (i := invoked i) (server := server) codec handled
     exact ⟨matched, hidden, stable n u grant ▸ sent, managed, applied, owner⟩
 

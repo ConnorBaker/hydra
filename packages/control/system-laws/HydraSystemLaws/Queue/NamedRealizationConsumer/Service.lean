@@ -158,11 +158,10 @@ public def handle (row : RecordedGrant) : Control.DispatchHandle :=
   ⟨row.call.key, ⟨row.call.operation, row.call.request.claimant,
     row.assignment, row.call.request.descriptor⟩⟩
 
-/-- Service on an active, already admitted realization. The controller and
-server have independent IO states. The adapter must attribute these calls
-to one visit and place the returned guard in the sampled ledger history. -/
-public structure Visit (s : Scan K) (clients : Std.HashMap UInt64 ScopedTransport)
-    (row : RecordedGrant) where
+/-- Shared controller session, ledger, transport, and verification timestamps
+for a held realization row, parametric over the activation check `verify`. -/
+public structure SessionCore (s : Scan K) (clients : Std.HashMap UInt64 ScopedTransport)
+    (row : RecordedGrant) (verify : Identity → IO Unit) where
   /-- Reservation lineage and active route observed by the controller. -/
   id : Identity
   /-- Handles attached to that lineage. -/
@@ -171,20 +170,12 @@ public structure Visit (s : Scan K) (clients : Std.HashMap UInt64 ScopedTranspor
   tr : ScopedTransport
   /-- The controller client performing the joint check. -/
   client : Client
-  /-- Worker serving the completion command. -/
-  worker : Native
-  /-- Handle recovered from the original proposal. -/
-  grant : Grant
-  /-- Result echoed by the controller. -/
-  output : Control.Evidence
   /-- Expected work for the selected output. -/
   work : LaunchDescriptor.Expected
   /-- Work descriptor inside the named charge binding. -/
   payload : String
-  /-- Guard response, as yet unclassified. -/
-  result : Authorized.ResolveResult
-  /-- Controller entry after the task is scheduled. -/
-  start : World
+  /-- Task / controller entry before the first verification. -/
+  entryAt : World
   /-- Receipt lookup input. -/
   readAt : World
   /-- Input to the charge check. -/
@@ -193,10 +184,35 @@ public structure Visit (s : Scan K) (clients : Std.HashMap UInt64 ScopedTranspor
   checkedAt : World
   /-- Current dispatch read input. -/
   dispatchAt : World
-  /-- Input to the controller advance. -/
+  /-- Input to the controller advance / Bind. -/
   bindAt : World
   /-- After Bind, before Observe. -/
   observeAt : World
+  /-- The scan and controller share a reservation lineage. -/
+  pin : ledger.store.authority.lineage = some s.pin
+  /-- The client uses this path and both pinned handles. -/
+  via : Projected.SQLiteClient ledger s.exe s.config.ledger tr client
+  /-- The claimant selects this transport. -/
+  picked : clients[row.call.request.claimant]? = some tr
+  /-- Verify the activation before looking up the receipt. -/
+  verifiedAtEntry : verify id entryAt = .ok () readAt
+  /-- Verify the activation after the charge check. -/
+  verified : verify id checkedAt = .ok () dispatchAt
+
+/-- Service on an active, already admitted realization. The controller and
+server have independent IO states. The adapter must attribute these calls
+to one visit and place the returned guard in the sampled ledger history. -/
+public structure Visit (s : Scan K) (clients : Std.HashMap UInt64 ScopedTransport)
+    (row : RecordedGrant) extends
+    SessionCore s clients row (fun id => verifySQLite id s.exe s.config.ledger) where
+  /-- Worker serving the completion command. -/
+  worker : Native
+  /-- Handle recovered from the original proposal. -/
+  grant : Grant
+  /-- Result echoed by the controller. -/
+  output : Control.Evidence
+  /-- Guard response, as yet unclassified. -/
+  result : Authorized.ResolveResult
   /-- Input to the controller completion command. -/
   sendAt : World
   /-- Controller return from that command. -/
@@ -207,14 +223,6 @@ public structure Visit (s : Scan K) (clients : Std.HashMap UInt64 ScopedTranspor
   guardAt : World
   /-- Worker state after guard response. -/
   replied : World
-  /-- The scan and controller share a reservation lineage. -/
-  pin : ledger.store.authority.lineage = some s.pin
-  /-- The client uses this path and both pinned handles. -/
-  via : Projected.SQLiteClient ledger s.exe s.config.ledger tr client
-  /-- The claimant selects this transport. -/
-  picked : clients[row.call.request.claimant]? = some tr
-  /-- Recheck the activation before recovering the grant. -/
-  verifiedAtEntry : verifySQLite id s.exe s.config.ledger start = .ok () readAt
   /-- The store returned a winning comparison. -/
   recovered : recover ledger.store.authority row.call readAt = .ok (.granted grant) heldAt
   /-- The recovered assignment agrees with the held row. -/
@@ -222,8 +230,6 @@ public structure Visit (s : Scan K) (clients : Std.HashMap UInt64 ScopedTranspor
   /-- The charged winner read returns that exact dispatch. -/
   charged : ledger.store.winnerWhileHeld grant.handle.key grant.handle.dispatch heldAt =
     .ok (some grant.handle.dispatch) checkedAt
-  /-- Recheck activation before reading current authority. -/
-  verified : verifySQLite id s.exe s.config.ledger checkedAt = .ok () dispatchAt
   /-- Interpret the outer descriptor and expected output. -/
   descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor = .ok (payload, work)
   /-- The dispatcher still offers this assignment. -/

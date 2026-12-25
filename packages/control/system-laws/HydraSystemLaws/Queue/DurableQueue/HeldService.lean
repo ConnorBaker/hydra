@@ -10,6 +10,7 @@ public import HydraQueueLaws.DurableQueue.HeldDecision
 public import HydraCompletionApi.GrantRecovery
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraSemantics.KeysetScan
+public import HydraSemantics.Temporal
 public import HydraFoundationProof.WP
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraPlacementLaws.Admission.Dispatch
@@ -73,76 +74,28 @@ open Hydra.Completion ResourceReservedSQLite
 variable {S L : Type} {ts : LTS S L} {states : ωSequence S} {labels : ωSequence L}
 
 /-- All transitions before this point are present. -/
-public def Reached (ts : LTS S L) (states : ωSequence S) (labels : ωSequence L) (n : Nat) : Prop :=
-  ∀ i < n, ts.Tr (states i) (labels i) (states (i+1))
+public abbrev Reached {S L : Type} := Hydra.Semantics.Temporal.Reached (S := S) (L := L)
 
 /-- An execution either reaches a terminal state after a finite prefix or
 keeps taking steps. Values beyond a finite prefix are never inspected. -/
-public def Maximal (ts : LTS S L) (states : ωSequence S) (labels : ωSequence L) : Prop :=
-  ts.OmegaExecution states labels ∨
-    ∃ n, Reached ts states labels n ∧ ts.IsTerminal (states n)
+public abbrev Maximal {S L : Type} := Hydra.Semantics.Temporal.Maximal (S := S) (L := L)
 
 /-- Eligibility starts at a particular winning revision of this roster.
 Within the budget only a miss needs to carry it forward. -/
-public def Keeps (eligible hit : Nat → Prop) (start budget : Nat) : Prop :=
-  eligible start ∧ ∀ d < budget, eligible (start+d) → ¬ hit (start+d) → eligible (start+d+1)
-
-private theorem Keeps.first {eligible hit : Nat → Prop} {start budget : Nat} (keep : Keeps eligible hit start budget)
-    (seen : ∃ d ≤ budget, hit (start+d)) : ∃ i ≥ start, i ≤ start + budget ∧ eligible i ∧ hit i := by
-  classical
-  obtain ⟨d, bound, found⟩ := seen; have existsHit : ∃ k, hit (start+k) := ⟨d, found⟩
-  have first := (Nat.find_min' existsHit found).trans bound
-  have held : ∀ k ≤ Nat.find existsHit, eligible (start+k) := by
-    intro k le; induction k with
-    | zero => exact keep.1 | succ k ih => exact keep.2 k (by omega) (ih (by omega)) (Nat.find_min existsHit le)
-  exact ⟨_, Nat.le_add_right _ _, Nat.add_le_add_left first _, held _ le_rfl, Nat.find_spec existsHit⟩
+public abbrev Keeps := Hydra.Semantics.Temporal.Keeps
 
 /-- The next local revision counts winning held pages. Interleaved calls
 and failed attempts may leave it unchanged. Service consumes one revision. -/
-public structure Watch (S : Type) where
-  /-- Index of the next winning page for this consumer. -/
-  next : S → Nat
-  /-- The request still needs a productive visit. -/
-  pending : S → Prop
-  /-- The service opportunity is available at this local revision. -/
-  eligible : Nat → Prop
+public abbrev Watch (S : Type) := Hydra.Semantics.Temporal.Watch S
 
 /-- A winning page that actually reaches the watched row while eligible. -/
-public def Watch.Visit (w : Watch S) (hit : Nat → Prop) (s t : S) : Prop :=
-  w.pending s ∧ w.next t = w.next s + 1 ∧ w.eligible (w.next s) ∧ hit (w.next s)
+public abbrev Watch.Visit {S : Type} (w : Watch S) := Hydra.Semantics.Temporal.Watch.Visit w
 
 /-- A pending row rules out deadlock and cannot disappear before its
 eligible visit. On an infinite pending run this consumer must continue
 winning revisions. The other consumer's revisions do not count. -/
-public structure Watch.Fair (w : Watch S) (hit : Nat → Prop)
-    (ts : LTS S L) (states : ωSequence S) (labels : ωSequence L) : Prop where
-  /-- The execution starts with the watched request pending. -/
-  initial : w.pending (states 0)
-  /-- Deadlock is excluded only at reached pending states. -/
-  enabled : ∀ i, Reached ts states labels i → w.pending (states i) → ¬ ts.IsTerminal (states i)
-  /-- A global transition consumes at most one local page. -/
-  advances : ∀ i, Reached ts states labels (i+1) → w.pending (states i) →
-    w.next (states (i+1)) = w.next (states i) ∨ w.next (states (i+1)) = w.next (states i) + 1
-  /-- The watch persists across failed calls and misses. -/
-  retained : ∀ i, Reached ts states labels (i+1) → w.pending (states i) →
-    ¬ w.Visit hit (states i) (states (i+1)) → w.pending (states (i+1))
-  /-- A perpetually pending request sees infinitely many winning revisions. -/
-  recurring : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
-    ∃ᶠ i in atTop, w.next (states (i+1)) = w.next (states i) + 1
-
-/-- A local revision cannot be skipped in an execution that keeps
-advancing by at most one. There is no bound on intervening global steps. -/
-private theorem crossing {clock : Nat → Nat} (steps : ∀ i, clock (i+1) = clock i ∨ clock (i+1) = clock i + 1)
-    (often : ∃ᶠ i in atTop, clock (i+1) = clock i + 1) (page : Nat) (ahead : clock 0 ≤ page) :
-    ∃ i, clock i = page ∧ clock (i+1) = clock i + 1 := by
-  have mono : Monotone clock := monotone_nat_of_le_succ fun i => by have := steps i; omega
-  obtain ⟨f, increasing, moves⟩ := ωSequence.frequently_iff_strictMono.mp often
-  have bound (k : Nat) : k < clock (f k + 1) := by
-    induction k with | zero => rw [moves]; omega | succ k ih => rw [moves]; exact Nat.succ_lt_succ (ih.trans_le (mono (increasing (Nat.lt_succ_self k))))
-  have beyond : ∃ i, page < clock (i+1) := ⟨f page, bound page⟩
-  have atMost : clock (Nat.find beyond) ≤ page := by
-    cases eq : Nat.find beyond with | zero => exact ahead | succ j => exact Nat.le_of_not_lt (Nat.find_min beyond (m := j) (by omega))
-  have := Nat.find_spec beyond; have := steps (Nat.find beyond); exact ⟨Nat.find beyond, by omega, by omega⟩
+public abbrev Watch.Fair {S L : Type} (w : Watch S) :=
+  Hydra.Semantics.Temporal.Watch.Fair (L := L) w
 
 variable {w : Watch S} {hit : Nat → Prop}
 
@@ -154,21 +107,8 @@ public theorem Watch.Fair.visit (fair : w.Fair hit ts states labels)
     (window : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
       ∃ start ≥ w.next (states 0), ∃ budget,
         Keeps w.eligible hit start budget ∧ ∃ d ≤ budget, hit (start+d)) :
-    ∃ i, Reached ts states labels (i+1) ∧ w.Visit hit (states i) (states (i+1)) := by
-  by_contra missed
-  have waiting (i) (reached : Reached ts states labels i) : w.pending (states i) := by
-    induction i with
-    | zero => exact fair.initial
-    | succ i ih => exact fair.retained i reached (ih fun j lt => reached j (by omega)) (fun s => missed ⟨i, reached, s⟩)
-  rcases run with infinite | ⟨n, reached, terminal⟩
-  · have full : ∀ n, Reached ts states labels n := fun _ i _ => infinite i
-    have pending := fun n => waiting n (full n)
-    obtain ⟨start, later, budget, keep, seen⟩ := window infinite pending
-    obtain ⟨page, le, _, ready, found⟩ := keep.first seen
-    obtain ⟨i, atPage, advance⟩ := crossing (clock := fun j => w.next (states j))
-      (fun i => fair.advances i (full _) (pending i)) (fair.recurring infinite pending) page (later.trans le)
-    exact missed ⟨i, full _, pending i, advance, atPage.symm ▸ ready, atPage.symm ▸ found⟩
-  · exact fair.enabled n reached (waiting n reached) terminal
+    ∃ i, Reached ts states labels (i+1) ∧ w.Visit hit (states i) (states (i+1)) :=
+  Hydra.Semantics.Temporal.Watch.Fair.visit fair run window
 
 variable {K : Type} [LinearOrder K]
 
@@ -335,6 +275,11 @@ private theorem Round.Compared.submitted {r : Round role pin} {rows : Array (Gra
 
 end Submission
 
+/-- Shared predicate matching a successful scan read containing a target row. -/
+public abbrev HeldScan.Hit {α : Type} (read : Nat → Prop) (rows : Nat → Array α)
+    (target : α) (j : Nat) : Prop :=
+  read j ∧ target ∈ rows j
+
 section Evaluation
 open NamedEvaluationConsumer Hydra.Evaluator
 
@@ -342,7 +287,7 @@ variable {e : Type} {id : JournalAuthority.Id} {p : Sweep K} {x : Target e id}
 
 /-- A successful pinned evaluation read containing the full winning grant. -/
 public def evaluationHit (p : Sweep K) (x : Target e id) (j : Nat) : Prop :=
-  p.Read j ∧ x.grant ∈ p.rows j
+  HeldScan.Hit p.Read p.rows x.grant j
 
 /-- The eligible visit is attributed to an executing actor at the watched
 revision. Open settlement, current dispatch, and a responding client are
@@ -389,7 +334,7 @@ variable {scan : Scan K} {row : RecordedGrant}
 
 /-- The realization sweep uses its own request bounds and cursor. -/
 public def realizationHit (scan : Scan K) (row : RecordedGrant) (j : Nat) : Prop :=
-  scan.Read j ∧ row ∈ scan.rows j
+  HeldScan.Hit scan.Read scan.rows row j
 
 /-- Attribute a productive visit to the selected ordinary worker and
 its guard in the very history that supports the returned grant rows.

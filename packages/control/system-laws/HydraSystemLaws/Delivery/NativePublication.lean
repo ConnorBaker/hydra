@@ -23,7 +23,7 @@ private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String By
       store.lookupGrantReceipt call.key call.operation call.request v = .ok (some (.recorded (.granted assignment))) t ∧
       result.handle = ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩ ∧
       NativeResult.read result.handle bytes = some result.receipt ∧
-      ((box Success).get result).lineage = store.lineage ∧ status = .terminal .succeeded := by
+      ((box Success).unwrap result).lineage = store.lineage ∧ status = .terminal .succeeded := by
   apply Triple.of_ok h; unfold readCompleted; set_option experimental.vcgen true in vcgen
   all_goals try (cases (Prod.mk.inj ‹(_, _) = (_, _)›).2; done)
   cases ‹_ = t›; obtain ⟨h1, h2⟩ := Prod.mk.inj ‹(_, _) = (_, _)›
@@ -32,7 +32,7 @@ private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String By
   cases ‹_ = Recovery.granted _›; cases Option.some.inj h2
   obtain ⟨_, look, eq⟩ := (recover_iff _ _ _).mp ‹recover store call _ = _›
   rw [eq] at ‹(_ == _) = true›; cases eq_of_beq ‹(_ == _) = true›
-  dsimp only [Completed.handle, Completed.receipt]; rw [Box.get_wrap]
+  dsimp only [Completed.handle, Completed.receipt]; rw [Hydra.Opaque.Representation.unwrap_wrap]
   exact ⟨_, _, _, _, ‹_›, ‹_›, look, eq, ‹_›, rfl, h1.symm⟩
 
 /-- A successful read threads the world through the terminal authority,
@@ -77,7 +77,7 @@ private theorem observed {current : Current destination result}
   apply Triple.of_ok h; unfold Destination.observeReference; set_option experimental.vcgen true in vcgen
   all_goals try cases ‹none = some current›
   cases ‹_ = t›; cases ‹_ = Retention.Observation.retained _›; cases ‹_ = some current›.symm
-  simp only [Current.retained, Box.get_wrap] at *
+  simp only [Current.retained, Hydra.Opaque.Representation.unwrap_wrap] at *
   have hDec := ‹Retention.Handle.decodeReference reference = Except.ok _›; have checked := ‹(_ && _) = true›
   have observed := observeReference_of_observe hDec ‹destination.data.registry.observe _ _ _ = _›
   obtain ⟨decoded', capture⟩ := NamedReceipt.Handoff.active_capture observed
@@ -93,7 +93,7 @@ public def Destination.targets (destination : Destination) (result : Completed)
 /-- The configured journal accepted this exact reference for this result.
 The deployment supplies the meaning of an adapter's positive reply. -/
 public def Journal.accepted (journal : Journal) (result : Completed) (reference : ByteArray) (s t : World) : Prop :=
-  ((box Adapter).get journal).commit result reference s = .ok true t
+  ((box Adapter).unwrap journal).commit result reference s = .ok true t
 
 private theorem checked_scope {start u : World} {p1 p2 : Unit}
     (policy : journal.checkDestination destination s = .ok p1 start)
@@ -115,7 +115,7 @@ public def Issued (journal : Journal) (destination : Destination) (result : Comp
 /-- The outcome of the configured commit callback, including an I/O error. -/
 public def Journal.replied (journal : Journal) (result : Completed) (reference : ByteArray)
     (y : World) (outcome : EST.Out IO.Error IO.RealWorld Bool) : Prop :=
-  ((box Adapter).get journal).commit result reference y = outcome
+  ((box Adapter).unwrap journal).commit result reference y = outcome
 
 /-- After issuing this reference, the publisher returns the adapter's
 outcome unchanged. An error alone cannot identify a committed insertion. -/
@@ -201,6 +201,6 @@ public theorem publish_exact (h : publish journal destination result s = .ok tru
 /-- Compare the two stable names on the journal. Equality of physical
 ledgers across time is a separate deployment premise. -/
 public def Journal.names (journal : Journal) (domain identity : String) : Prop :=
-  let lineage := ((box Adapter).get journal).lineage; lineage.domain = domain ∧ lineage.identity = identity
+  let lineage := ((box Adapter).unwrap journal).lineage; lineage.domain = domain ∧ lineage.identity = identity
 
 end Hydra.Controller.NativePublication

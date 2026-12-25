@@ -126,11 +126,29 @@ private theorem Target.Measured.staged_start
 open Hydra.Store
 open Hydra.Store.PublicationEvidence (Table sameMetadata)
 
+/-- Total weight of entries satisfying `pred`. -/
+private def weightedCount {α : Type} (rows : List α) (weight : α → Nat) (pred : α → Bool) : Nat :=
+  ((rows.filter pred).map weight).sum
+
+/-- Generic telescoping balance over any finite key/row list, weight function,
+and pair of presence predicates: missing in `q` plus newly present in `q`
+equals missing in `p` plus newly absent in `q`. -/
+private theorem weighted_balance {α : Type} (rows : List α) (weight : α → Nat)
+    (p q : α → Bool) :
+    weightedCount rows weight (fun r => !q r) + weightedCount rows weight (fun r => !p r && q r) =
+    weightedCount rows weight (fun r => !p r) + weightedCount rows weight (fun r => !q r && p r) := by
+  induction rows with
+  | nil => simp [weightedCount]
+  | cons r rs ih =>
+    cases hp : p r <;> cases hq : q r <;>
+      simp only [weightedCount, List.filter_cons, hp, hq, Bool.not_true, Bool.not_false,
+        Bool.and_self, Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
+        List.map_cons, List.sum_cons] at ih ⊢ <;> omega
+
 /-- Logical NAR length of selected paths absent in the earlier inventory
 and present in the later one. Test addresses only, using closure sizes. -/
 public def registered (closure earlier later : Table) : Nat :=
-  ((closure.toList.filter fun row =>
-    earlier[row.1]?.isNone && later[row.1]?.isSome).map (·.2.narSize)).sum
+  weightedCount closure.toList (·.2.narSize) fun row => earlier[row.1]?.isNone && later[row.1]?.isSome
 
 /-- Compare two successful measurements on the same closure. A path
 warmed between them reduces the gap, and an eviction increases it.
@@ -142,19 +160,15 @@ private theorem registration_balance {closure plan entry : Table} {quoted fresh 
     fresh + registered closure plan entry = quoted + registered closure entry plan := by
   rw [((DerivationFootprint.missing_eq_some_iff ..).mp current).2,
       ((DerivationFootprint.missing_eq_some_iff ..).mp planned).2]
-  unfold registered
   constructor
   · have all : ∀ row ∈ closure.toList, closure[row.1]?.isSome = true := fun ⟨key, val⟩ mem => by
       simp [Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp mem]
-    congr 2
+    unfold registered weightedCount; congr 2
     exact List.filter_congr fun row mem => by simp [all row mem]
-  · induction closure.toList with
-    | nil => simp
-    | cons row rest ih =>
-      cases e : entry[row.1]? <;> cases p : plan[row.1]? <;>
-        simp only [List.filter_cons, e, p, Option.isNone_none, Option.isNone_some,
-          Option.isSome_none, Option.isSome_some, Bool.and_self, Bool.false_and,
-          Bool.and_false, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.sum_cons] <;> omega
+  · have isSome_not {β : Type} (o : Option β) : (!o.isSome) = o.isNone := by cases o <;> rfl
+    have h := weighted_balance closure.toList (·.2.narSize)
+      (fun row => plan[row.1]?.isSome) (fun row => entry[row.1]?.isSome)
+    simpa only [registered, weightedCount, isSome_not] using h
 
 /-- Follow the paths of one verified closure through successive receiver
 inventories. Check the opening inventory separately with the quote. Reject

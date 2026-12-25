@@ -57,6 +57,6 @@ open Hydra.Store
 public theorem Current.exactRoot {destination : Destination} {result : Completed}
     (current : Current destination result) :
     current.retained.observation.roots = #[result.receipt.result.artifact] :=
-  ((box (Checked destination result)).get current).exactRoot
+  ((box (Checked destination result)).unwrap current).exactRoot
 
 end Hydra.Controller.NativePublication

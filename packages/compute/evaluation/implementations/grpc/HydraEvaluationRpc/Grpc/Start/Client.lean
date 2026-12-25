@@ -138,8 +138,6 @@ def startAttributedOn (endpoint : Endpoint) (request : Request)
   unless Profiles.validKey request.profile do return .error (.invalidRequest "invalid evaluation profile key")
   let bytes := Legacy.encode request (some expectedBinding) (some operation)
   if bytes.size > maxRequestBytes then return .error (.invalidRequest "evaluation start request exceeds its size limit")
-  unless Legacy.checkAttributed request expectedBinding operation bytes do
-    return .error (.invalidRequest "evaluation start fields failed the local wire check")
   send endpoint request bytes (some operation)
 
 def Wire.prelaunchMethod := "Prelaunch"
@@ -237,9 +235,7 @@ def startAtAuthorityOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (
   let bytes := Authority.encode authority identity
   if bytes.size > Wire.maxAuthorityRequestBytes then
     pure (.error (.invalidRequest "oversized evaluator request"))
-  else if (Authority.decodeRequest bytes).toOption = some (authority.val, identity) then
-    callMutation endpoint authority Wire.authorityMethod identity bytes Authority.decodeReply
-  else pure (.error (.invalidRequest "authority start fields failed the local wire check"))
+  else callMutation endpoint authority Wire.authorityMethod identity bytes Authority.decodeReply
 
 /-- Ask the provisioned Start journal to bind and seal this unused attempt.
 Only the dedicated created and replayed receipts identify that decision.

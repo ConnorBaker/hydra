@@ -13,6 +13,7 @@ public import HydraStoreLaws.Capabilities
 public import HydraFoundationProof.WP
 import all HydraStoreNixLaws.RealizationRefinement.Invocation
 import all HydraEvaluationLaws.Execution.JobPublication
+import all HydraEvaluationLaws.Execution.JobPublication.Reads
 import all HydraStore.PublicationSelection
 import all HydraStoreNixLaws.NamedReceipt
 import Std.Data.TreeMap.Lemmas
@@ -346,11 +347,8 @@ public theorem usable_after_collection_iff (selected : Selected request transcri
       (Set.range selected.result.output)) collected := by
   have checked := (checkRecovery_destination selected historical recovered).2.2.2
   have usable := checkDestination_usable selected (observation := view) checked coherent
-  let edges := fun source target => ∃ address ∈ view.references source, view.resolve address = some target
-  have criterion := fun accepted => AddressedClosure.usable_iff_resolved_usable_and_total
-    view.references view.resolve accepted (Set.range selected.result.output) edges (fun _ _ => Iff.rfl)
-  obtain ⟨present, total⟩ := (criterion _).mp usable; rw [criterion, Availability.usable_iff, Set.subset_sdiff]
-  exact ⟨fun reached => reached.1.2, fun disjoint => ⟨⟨(Availability.usable_iff ..).mp present, disjoint⟩, total⟩⟩
+  exact ⟨fun kept => (JobPublication.usable_sdiff_iff view (Set.range selected.result.output) collected).mp kept |>.2,
+    fun disjoint => (JobPublication.usable_sdiff_iff view (Set.range selected.result.output) collected).mpr ⟨usable, disjoint⟩⟩
 
 end Hydra.Store.PublicationRecovery
 
