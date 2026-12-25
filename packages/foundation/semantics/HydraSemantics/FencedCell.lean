@@ -3,6 +3,7 @@ module
 public import HydraFoundationAlgebras.FencedCell
 public import Cslib.Foundations.Relation.Preserves
 public import Mathlib.Logic.Relation
+public import Mathlib.Order.Defs.PartialOrder
 
 /-! Epoch-fenced mutable cells, monotonic epoch homomorphisms, and two-phase CAS handoffs. -/
 
@@ -137,5 +138,50 @@ public theorem consumed [DecidableEq Value] [DecidableEq Request]
 end Operations
 
 end TwoPhaseCAS
+
+/-- A position tagged with its lineage identifier. Positions are comparable
+only within the same lineage, modeling a fibered preorder over lineages. -/
+@[ext]
+public structure WithLineage (Lineage Pos : Type*) where
+  /-- Lineage identity distinguishing independent histories. -/
+  lineage : Lineage
+  /-- Position inside that lineage's preorder. -/
+  pos : Pos
+  deriving DecidableEq, Repr
+
+namespace WithLineage
+
+variable {Lineage Pos : Type*}
+
+/-- Fibered preorder: `a ≤ b` iff both share the same lineage and `a.pos ≤ b.pos`. -/
+public instance instPreorder [Preorder Pos] : Preorder (WithLineage Lineage Pos) where
+  le a b := a.lineage = b.lineage ∧ a.pos ≤ b.pos
+  le_refl a := ⟨rfl, le_rfl⟩
+  le_trans _ _ _ h1 h2 := ⟨h1.1.trans h2.1, h1.2.trans h2.2⟩
+
+/-- Characterization of `≤` on `WithLineage`. -/
+@[simp]
+public theorem le_iff [Preorder Pos] {a b : WithLineage Lineage Pos} :
+    a ≤ b ↔ a.lineage = b.lineage ∧ a.pos ≤ b.pos := Iff.rfl
+
+/-- Characterization of `<` on `WithLineage`. -/
+@[simp]
+public theorem lt_iff [Preorder Pos] {a b : WithLineage Lineage Pos} :
+    a < b ↔ a.lineage = b.lineage ∧ a.pos < b.pos := by
+  constructor
+  · intro h
+    obtain ⟨⟨hl, hle⟩, hnot⟩ := lt_iff_le_not_ge.mp h
+    exact ⟨hl, lt_iff_le_not_ge.mpr ⟨hle, fun hge => hnot ⟨hl.symm, hge⟩⟩⟩
+  · rintro ⟨hl, hlt⟩
+    obtain ⟨hle, hnot⟩ := lt_iff_le_not_ge.mp hlt
+    exact lt_iff_le_not_ge.mpr ⟨⟨hl, hle⟩, fun ⟨_, hge⟩ => hnot hge⟩
+
+/-- Elements from distinct lineages are incomparable. -/
+public theorem incomparable_of_ne [DecidableEq Lineage] [Preorder Pos]
+    {a b : WithLineage Lineage Pos} (hne : a.lineage ≠ b.lineage) :
+    ¬ a ≤ b ∧ ¬ b ≤ a :=
+  ⟨fun h => hne h.1, fun h => hne h.1.symm⟩
+
+end WithLineage
 
 end Hydra.Semantics.FencedCell
