@@ -127,34 +127,6 @@ def validateGroupQueue (routes : Array Route)
   NamedPlacement.validate d.resourceLimits q.rule.storeDir q.rule.originStore
     q.rule.output q.rule.placements
 
-def GroupConfig.read (raw : Json) : Except String GroupConfig :=
-  let only := fun j allowed =>
-    Hydra.Config.onlyFieldsJson j allowed (s!"unsupported managed group field: {·}") (allowNull := false)
-  Hydra.Config.decodeObj raw fun fields =>
-    let topFields := only raw #["groupedManaged", "reserveWhileCold", "project",
-      "jobset", "host", "port", "scalerElection", "managedWarmQueue", "routes",
-      "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
-    let queueCheck := Hydra.Config.fieldWith fields "managedWarmQueue" fun queueJson =>
-      match queueJson.getObj? with
-      | .error err => .fail err
-      | .ok queue =>
-        only queueJson #["evaluator", "destination", "wireHistory", "scope",
-          "evaluationPlacement", "rule", "evaluationGroupBudget"] *>
-        Hydra.Config.fieldWith queue "evaluator" (only · #["registry", "ledger",
-          "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits",
-          "invocationRange"]) *>
-        Hydra.Config.fieldWith queue "destination" (only · #["registry", "ledger",
-          "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits"])
-    let routesCheck := Hydra.Config.fieldWith fields "routes"
-      (Hydra.Config.decodeArray · (only · #["claimant", "host", "port", "timeoutMs"]))
-    ((Hydra.Config.Validate.ofExcept (fromJson? (α := GroupConfig) raw)) <*
-        topFields <* queueCheck <* routesCheck).andThen fun c =>
-      let validTop := !c.project.isEmpty && !c.jobset.isEmpty &&
-        validGroupScalarHeader c.groupedManaged c.interval c.admissionBatch
-      (Hydra.Config.Validate.guard validTop "invalid grouped managed configuration" *>
-        Hydra.Config.Validate.ofExcept (validateGroupQueue c.routes c.managedWarmQueue)).map
-        fun _ => c
-
 structure SharedLaneConfig where
   project : String
   jobset : String
@@ -185,7 +157,7 @@ def SharedGroupConfig.ofSingle (c : GroupConfig) : SharedGroupConfig :=
 def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except String Unit := do
   unless c.lanes.size ≥ minLanes &&
       validGroupScalarHeader c.groupedManaged c.interval c.admissionBatch &&
-      validGroupRoutes c.routes do
+      (minLanes == 1 || validGroupRoutes c.routes) do
     throw (if minLanes == 1 then "invalid grouped managed configuration"
       else "invalid shared grouped managed configuration")
   let some first := c.lanes[0]? | throw "missing shared group lane"
@@ -237,6 +209,31 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
         | _, _ =>
           throw "shared grouped lanes with evaluationGroupBudget require disjoint invocation ranges"
 
+def GroupConfig.read (raw : Json) : Except String GroupConfig :=
+  let only := fun j allowed =>
+    Hydra.Config.onlyFieldsJson j allowed (s!"unsupported managed group field: {·}") (allowNull := false)
+  Hydra.Config.decodeObj raw fun fields =>
+    let topFields := only raw #["groupedManaged", "reserveWhileCold", "project",
+      "jobset", "host", "port", "scalerElection", "managedWarmQueue", "routes",
+      "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
+    let queueCheck := Hydra.Config.fieldWith fields "managedWarmQueue" fun queueJson =>
+      match queueJson.getObj? with
+      | .error err => .fail err
+      | .ok queue =>
+        only queueJson #["evaluator", "destination", "wireHistory", "scope",
+          "evaluationPlacement", "rule", "evaluationGroupBudget"] *>
+        Hydra.Config.fieldWith queue "evaluator" (only · #["registry", "ledger",
+          "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits",
+          "invocationRange"]) *>
+        Hydra.Config.fieldWith queue "destination" (only · #["registry", "ledger",
+          "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits"])
+    let routesCheck := Hydra.Config.fieldWith fields "routes"
+      (Hydra.Config.decodeArray · (only · #["claimant", "host", "port", "timeoutMs"]))
+    ((Hydra.Config.Validate.ofExcept (fromJson? (α := GroupConfig) raw)) <*
+        topFields <* queueCheck <* routesCheck).andThen fun c =>
+      (Hydra.Config.Validate.ofExcept
+        (validateSharedGroupCore (SharedGroupConfig.ofSingle c) 1)).map fun _ => c
+
 def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig := do
   let c ← Hydra.Config.decodeStrictObj raw #["groupedManaged", "reserveWhileCold", "lanes", "routes",
     "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
@@ -250,9 +247,6 @@ def findRoute (routes : Array Route) (claimant : UInt64) : IO Route := do
     | throw (IO.userError "unconfigured managed group route")
   return r
 
-def decodeHexTextIO (message encoded : String) : IO String := do
-  let some value := (Hydra.Hex.decode encoded).bind String.fromUTF8?
-    | throw (IO.userError message)
-  return value
+abbrev decodeHexTextIO := Hydra.Sql.decodeTextBlobIO
 
 end Hydra.Controller.SchedulerPostgresHost.GroupFleet

@@ -159,16 +159,33 @@ private def prior (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Po
     throw (IO.userError "changed prior report")
   return some row
 
-private def compatible (g : Grant) (work : Descriptor)
-    (first : Option (Journal.ReportAt (Iets.Report × String)))
-    (row : Journal.ReportAt (Iets.Report × String)) : Except String Unit := do
+private def compatibleBatch (g : Grant) (work : Descriptor)
+    (priors : Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String)))
+    (rows : Array (Journal.ReportAt (Iets.Report × String))) : Except String Unit := do
   let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
       IetsJournal.TerminalOutcome := .initial ⟨g.call, work.source, work.authority⟩
-  for event in first.toList ++ [row] do
+  let mut seeded : Std.HashSet (List String) := {}
+  for row in rows do
+    let name := row.report.1.name
+    if !seeded.contains name then
+      seeded := seeded.insert name
+      if let some first := priors[name]? then
+        let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
+          work.attempt table ⟨first.ordinal, first.report.1.name, first.report.1.result⟩
+          | throw "conflicting managed evaluation report"
+        table := next
     let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
-      work.attempt table ⟨event.ordinal, event.report.1.name, event.report.1.result⟩
+      work.attempt table ⟨row.ordinal, row.report.1.name, row.report.1.result⟩
       | throw "conflicting managed evaluation report"
     table := next
+
+private def compatible (g : Grant) (work : Descriptor)
+    (first : Option (Journal.ReportAt (Iets.Report × String)))
+    (row : Journal.ReportAt (Iets.Report × String)) : Except String Unit :=
+  let priors := match first with
+    | some f => ({} : Std.HashMap _ _).insert f.report.1.name f
+    | none => {}
+  compatibleBatch g work priors #[row]
 
 /-- The last retained selection is replayed in place. An unselected
 prefix continues at its exclusive frontier. -/
@@ -316,26 +333,6 @@ private def priorBatch (l : Transfer grouped) (g : Grant) (p : Position) (names 
     unless ordinal < p.next && event.1.name == name do throw (IO.userError "crossed report index")
     result := result.insert name (Journal.ReportAt.mk ordinal event)
   return result
-
-private def compatibleBatch (g : Grant) (work : Descriptor)
-    (priors : Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String)))
-    (rows : Array (Journal.ReportAt (Iets.Report × String))) : Except String Unit := do
-  let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
-      IetsJournal.TerminalOutcome := .initial ⟨g.call, work.source, work.authority⟩
-  let mut seeded : Std.HashSet (List String) := {}
-  for row in rows do
-    let name := row.report.1.name
-    if !seeded.contains name then
-      seeded := seeded.insert name
-      if let some first := priors[name]? then
-        let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
-          work.attempt table ⟨first.ordinal, first.report.1.name, first.report.1.result⟩
-          | throw "conflicting managed evaluation report"
-        table := next
-    let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
-      work.attempt table ⟨row.ordinal, row.report.1.name, row.report.1.result⟩
-      | throw "conflicting managed evaluation report"
-    table := next
 
 private def advancePrefix (l : Transfer grouped) (g : Grant) (work : Descriptor)
     (before : Position) (page : Page) : IO Unit := do
