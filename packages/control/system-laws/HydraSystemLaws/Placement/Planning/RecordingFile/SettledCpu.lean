@@ -581,6 +581,30 @@ private theorem bound {input : Snapshot} {plan : Snapshot.Plan} {i width j : Nat
   rw [← Nat.add_assoc, Nat.add_mul]
   exact (Nat.add_le_add fits.1 localBound).trans (by rw [← Nat.add_mul]; exact Nat.mul_le_mul_right width capacity)
 
+/-- Shared post-check summary returned by `Observation.checked` and reused
+across both branches of `forecast_correspondence`. -/
+public abbrev CheckedSummary
+    {I Key Owner Epoch : Type} [DecidableEq I] [DecidableEq Key]
+    [DecidableEq Owner] [DecidableEq Epoch]
+    (obs : Observation I Key Owner Epoch)
+    (cfg : Config) (rows : Array Recording) (now : Nat)
+    (hard : Snapshot) (inc : Snapshot.Plan) (acquired : Nat)
+    (input : Snapshot) (plan : Snapshot.Plan) : Prop :=
+  auditCpu cfg rows now .complete hard inc acquired input = true ∧
+  obs.originMs = cfg.grid.originMs ∧
+  0 < cfg.grid.slots ∧ 0 < cfg.grid.slotUsec ∧ obs.picks plan ≠ [] ∧
+  ((obs.roster plan).map fun role => (obs.source role).execution).Nodup ∧
+  (∀ role ∈ obs.roster plan, ∀ row ∈ rows.toList,
+    (obs.source role).execution ≠ row.profile.execution) ∧
+  (∀ p ∈ obs.picks plan, ∃ r,
+    retainedCpu? cfg rows now .complete hard inc acquired p.requestId p.alternative.id = some r ∧
+    obs.matchesRun cfg p r) ∧
+  ∀ i < cfg.grid.slots, ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
+    input.resources[j].name = PhaseTelemetry.name obs.worker .cpuMilli i ∧
+    obs.Aligned plan i cfg.grid.slotUsec ∧ obs.Fits plan i cfg.grid.slotUsec j input.resources[j].held ∧
+    ∃ paid, (obs.slot i).combine = some paid ∧
+      (∑ o ∈ obs.owners, paid o) * 1000 ≤ input.resources[j].limit * cfg.grid.slotUsec
+
 /-- Sum the replayed bills of every owner, at the same planner resource
 as the local prices and baseline. No slot can be skipped. -/
 public theorem checked {cfg : Config} {rows : Array Recording} {now acquired : Nat}
@@ -611,6 +635,14 @@ public theorem checked {cfg : Config} {rows : Array Recording} {now acquired : N
   obtain ⟨j, _, res, cell, ⟨after, name, aligned, fits⟩, paid, settled⟩ := all i hi
   obtain ⟨h, rfl⟩ := Array.getElem?_eq_some_iff.mp cell
   exact ⟨j, after, h, name, aligned, fits, paid, settled, obs.bound accepted h settled aligned fits⟩
+
+private theorem checked_summary {cfg : Config} {rows : Array Recording} {now : Nat}
+    {hard : Snapshot} {inc : Snapshot.Plan} {acquired : Nat}
+    {input : Snapshot} {plan : Snapshot.Plan}
+    (ok : obs.check cfg rows now hard inc acquired input plan = true) :
+    obs.CheckedSummary cfg rows now hard inc acquired input plan :=
+  let ⟨audit, _, origin, slots, width, picked, distinct, freshEp, assigns, all⟩ := obs.checked ok
+  ⟨audit, origin, slots, width, picked, distinct, freshEp, assigns, all⟩
 
 end Observation
 end SettledCpu
@@ -663,20 +695,7 @@ public theorem forecast_correspondence
           clock b = .ok acq w ∧ project gcfg grows acq = .ok feed ∧
           RetainedRates gcfg grows acq (mode.getD .common) offers.snapshot inc acq input ∧
           (obs.check gcfg grows acq offers.snapshot inc acq input plan = true →
-            auditCpu gcfg grows acq .complete offers.snapshot inc acq input = true ∧
-            obs.originMs = gcfg.grid.originMs ∧
-            0 < gcfg.grid.slots ∧ 0 < gcfg.grid.slotUsec ∧ obs.picks plan ≠ [] ∧
-            ((obs.roster plan).map fun role => (obs.source role).execution).Nodup ∧
-            (∀ role ∈ obs.roster plan, ∀ row ∈ grows.toList,
-              (obs.source role).execution ≠ row.profile.execution) ∧
-            (∀ p ∈ obs.picks plan, ∃ r,
-              retainedCpu? gcfg grows acq .complete offers.snapshot inc acq p.requestId p.alternative.id = some r ∧
-              obs.matchesRun gcfg p r) ∧
-            ∀ i < gcfg.grid.slots, ∃ j, offers.snapshot.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
-              input.resources[j].name = PhaseTelemetry.name obs.worker .cpuMilli i ∧
-              obs.Aligned plan i gcfg.grid.slotUsec ∧ obs.Fits plan i gcfg.grid.slotUsec j input.resources[j].held ∧
-              ∃ paid, (obs.slot i).combine = some paid ∧
-                (∑ o ∈ obs.owners, paid o) * 1000 ≤ input.resources[j].limit * gcfg.grid.slotUsec)
+            obs.CheckedSummary gcfg grows acq offers.snapshot inc acq input plan)
       else
         ∃ (fcfg : Config) (frows : Array Recording) (a : World) (wall : Std.Time.Timestamp) (b : World),
           Lean.fromJson? raw = .ok fcfg ∧ Reads fcfg.recordings.toList v frows.toList a ∧
@@ -687,22 +706,8 @@ public theorem forecast_correspondence
             (mode.getD .common) offers.snapshot inc acq input ∧
           (obs.check fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat
               offers.snapshot inc acq input plan = true →
-            auditCpu fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat
-              .complete offers.snapshot inc acq input = true ∧
-            obs.originMs = fcfg.grid.originMs ∧
-            0 < fcfg.grid.slots ∧ 0 < fcfg.grid.slotUsec ∧ obs.picks plan ≠ [] ∧
-            ((obs.roster plan).map fun role => (obs.source role).execution).Nodup ∧
-            (∀ role ∈ obs.roster plan, ∀ row ∈ frows.toList,
-              (obs.source role).execution ≠ row.profile.execution) ∧
-            (∀ p ∈ obs.picks plan, ∃ r,
-              retainedCpu? fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat
-                .complete offers.snapshot inc acq p.requestId p.alternative.id = some r ∧
-              obs.matchesRun fcfg p r) ∧
-            ∀ i < fcfg.grid.slots, ∃ j, offers.snapshot.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
-              input.resources[j].name = PhaseTelemetry.name obs.worker .cpuMilli i ∧
-              obs.Aligned plan i fcfg.grid.slotUsec ∧ obs.Fits plan i fcfg.grid.slotUsec j input.resources[j].held ∧
-              ∃ paid, (obs.slot i).combine = some paid ∧
-                (∑ o ∈ obs.owners, paid o) * 1000 ≤ input.resources[j].limit * fcfg.grid.slotUsec) := by
+            obs.CheckedSummary fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat
+              offers.snapshot inc acq input plan) := by
   obtain ⟨authority, text, raw, obj, mode, u, v, feed, acq, w, comparison, input, before,
     plan, after, x, y, z, auth, verify, fileRead, parse, source, coverage, generated, covered,
     fresh, prepared, sent, start, ordered, ready, called, valid, checked, stop, later, current,
@@ -714,13 +719,11 @@ public theorem forecast_correspondence
   split at branch <;> rename_i hroute
   · simp only [hroute]
     obtain ⟨hcut, paths, policies, gcfg, grows, pairs, a, b, grid, history, meters, timed, projected, rates⟩ := branch
-    refine ⟨hcut, paths, policies, gcfg, grows, pairs, a, b, grid, history, meters, timed, projected, rates, fun ok => ?_⟩
-    obtain ⟨audit, _, origin, slots, width, picked, distinct, freshEp, assigns, all⟩ := obs.checked ok
-    exact ⟨audit, origin, slots, width, picked, distinct, freshEp, assigns, all⟩
+    exact ⟨hcut, paths, policies, gcfg, grows, pairs, a, b, grid, history, meters, timed, projected, rates,
+      obs.checked_summary⟩
   · simp only [hroute]
     obtain ⟨fcfg, frows, a, wall, b, decoded, read, wallOk, projected, timed, cut, rates⟩ := branch
-    refine ⟨fcfg, frows, a, wall, b, decoded, read, wallOk, projected, timed, cut, rates, fun ok => ?_⟩
-    obtain ⟨audit, _, origin, slots, width, picked, distinct, freshEp, assigns, all⟩ := obs.checked ok
-    exact ⟨audit, origin, slots, width, picked, distinct, freshEp, assigns, all⟩
+    exact ⟨fcfg, frows, a, wall, b, decoded, read, wallOk, projected, timed, cut, rates,
+      obs.checked_summary⟩
 
 end Hydra.Controller.Planning.RecordingFile.SettledCpu

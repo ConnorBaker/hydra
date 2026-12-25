@@ -118,45 +118,12 @@ variable {K : Type} {scan : Scan K} {connect : Route → ScopedTransport}
 Worker readiness here means a bound client and a pending snapshot.
 All the local reads refer to one configured ledger and activation. -/
 public structure Ready (scan : Scan K) (clients : Std.HashMap UInt64 ScopedTransport)
-    (row : RecordedGrant) (sample : State) where
-  /-- Reservation history and active worker scope. -/
-  id : Identity
-  /-- Store and launch journal at this identity. -/
-  ledger : Ledger id
-  /-- Transport selected by claimant. -/
-  tr : ScopedTransport
-  /-- Client which verifies the activation before each command. -/
-  client : Client
-  /-- Exact work expected by the evidence policy. -/
-  work : LaunchDescriptor.Expected
-  /-- Inner launch descriptor. -/
-  payload : String
-  /-- Task entry. -/
-  entryAt : World
-  /-- Input to the receipt lookup. -/
-  readAt : World
-  /-- Input to the charge check. -/
-  heldAt : World
-  /-- Local verification after the charge check. -/
-  checkedAt : World
-  /-- Input to current dispatch lookup. -/
-  dispatchAt : World
-  /-- Client entry for Bind. -/
-  bindAt : World
-  /-- Client entry for Observe. -/
-  observeAt : World
+    (row : RecordedGrant) (sample : State) extends
+    Service.SessionCore scan clients row (fun id => verifySQLite id scan.exe scan.config.ledger) where
   /-- Client entry for Start. -/
   startAt : World
   /-- Transport entry after the last successful check. -/
   sendAt : World
-  /-- The held inventory and store share the reservation lineage. -/
-  pin : ledger.store.authority.lineage = some scan.pin
-  /-- Both handles and the client use the configured SQLite path. -/
-  via : Projected.SQLiteClient ledger scan.exe scan.config.ledger tr client
-  /-- The table selects this transport for the original claimant. -/
-  picked : clients[row.call.request.claimant]? = some tr
-  /-- The task verifies the activation before looking up the receipt. -/
-  entry : verifySQLite id scan.exe scan.config.ledger entryAt = .ok () readAt
   /-- The receipt lookup reflects the sampled history. -/
   lookup : ledger.store.authority.lookupGrantReceipt row.call.key row.call.operation
     row.call.request readAt =
@@ -164,8 +131,6 @@ public structure Ready (scan : Scan K) (clients : Std.HashMap UInt64 ScopedTrans
   /-- The exact dispatch wins while this grant remains charged. -/
   charged : ledger.store.winnerWhileHeld row.call.key (handle row).dispatch heldAt =
     .ok (some (handle row).dispatch) checkedAt
-  /-- The route still passes verification after that read. -/
-  verified : verifySQLite id scan.exe scan.config.ledger checkedAt = .ok () dispatchAt
   /-- The original descriptor yields the expected launch policy. -/
   descriptor : LaunchDescriptor.NamedCapacity.interpret row.call.request.descriptor = .ok (payload, work)
   /-- The dispatch read agrees with the sample. -/
@@ -230,7 +195,7 @@ private theorem Ready.task_result (v : Ready scan clients row sample)
         .ok (some (handle row).dispatch) u → v.task release v.entryAt = .ok () u) := by
   have via := v.via; unfold Projected.SQLiteClient at via
   unfold Replay.matchesOutput at progress; unfold Ready.task poll advanceWith
-  rw [v.picked]; erw [EIO.bind_of_ok _ v.entry, EIO.bind_of_ok _ receipt]; simp only [same, handle, beq_self_eq_true, ↓reduceIte]
+  rw [v.picked]; erw [EIO.bind_of_ok _ v.verifiedAtEntry, EIO.bind_of_ok _ receipt]; simp only [same, handle, beq_self_eq_true, ↓reduceIte]
   erw [EIO.bind_of_ok _ v.charged]; dsimp only; erw [EIO.bind_of_ok _ v.verified]; rw [v.descriptor, IO.ofExcept_ok_eq]
   erw [EIO.bind_of_ok _ (EIO.pure_eq _ v.dispatchAt), EIO.bind_of_ok _ v.current]; simp only [current, handle, ↓reduceIte, ← via.2.2]
   erw [EIO.bind_of_ok _ (EIO.pure_eq v.client v.bindAt), EIO.bind_of_ok _ progress]

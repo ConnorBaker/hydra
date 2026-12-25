@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.Opaque
 public import HydraNixExecution.NativeResult
 public import HydraCompletionApi.ReservedEvidence
 public import HydraDelivery.RetainedPublication
@@ -19,13 +20,7 @@ open Hydra.Completion.GrantRecovery (Dispatch)
 
 -- A private constructor by itself is accessible to the constructor tactic.
 -- Keep creation of these capabilities local to this module and its adapters.
-private structure Box (α : Type) where
-  carrier : Type
-  wrap : α → carrier
-  get : carrier → α
-  get_wrap : ∀ x, get (wrap x) = x
-
-private opaque box (α : Type) : Box α := ⟨α, id, id, fun _ => rfl⟩
+private opaque box (α : Type) : Hydra.Opaque.Representation α := .id α
 
 private structure Success where
   lineage : Option LedgerLineage
@@ -38,15 +33,15 @@ public def Completed := (box Success).carrier
 
 /-- The original launch accepted by the reservation authority. -/
 public def Completed.handle (completed : Completed) : NativeResult.Dispatch :=
-  ((box Success).get completed).handle
+  ((box Success).unwrap completed).handle
 
 /-- The receipt the authority committed for this launch. -/
 public def Completed.receipt (completed : Completed) : NativeResult.Receipt completed.handle :=
-  ((box Success).get completed).receipt
+  ((box Success).unwrap completed).receipt
 
 /-- The pinned completion ledger lineage recorded with this result. -/
 public def Completed.lineage (completed : Completed) : Option LedgerLineage :=
-  ((box Success).get completed).lineage
+  ((box Success).unwrap completed).lineage
 
 /-- Recover an exact historical success before performing any destination work.
 Only the assignment from the original proposal can supply the receipt. -/
@@ -79,8 +74,8 @@ public def Journal.openAdapter (lineage : LedgerLineage) (read : Completed → I
 terminal receipt and grant in this ledger. Missing history is an error.
 Only an existing terminal success without a publication returns none. -/
 public def Journal.read (journal : Journal) (result : Completed) : IO (Option ByteArray) := do
-  let adapter := (box Adapter).get journal
-  let some original := ((box Success).get result).lineage
+  let adapter := (box Adapter).unwrap journal
+  let some original := ((box Success).unwrap result).lineage
     | throw (IO.userError "native publication requires a pinned completion ledger")
   unless original.domain == adapter.lineage.domain && original.identity == adapter.lineage.identity do
     throw (IO.userError "native publication belongs to another completion ledger")
@@ -108,7 +103,7 @@ private structure Receiving where
 public def Destination := (box Receiving).carrier
 
 private def Destination.data (destination : Destination) : Receiving :=
-  (box Receiving).get destination
+  (box Receiving).unwrap destination
 
 /-- Open the configured retaining destination. The source selector must
 reach the worker's result store or a trusted replica of its exact artifacts. -/
@@ -127,7 +122,7 @@ public def Destination.name (destination : Destination) : String := destination.
 public def Destination.binding (destination : Destination) : String := (toJson destination.data.config).compress
 
 private def Journal.checkDestination (journal : Journal) (destination : Destination) : IO Unit := do
-  if let some binding := ((box Adapter).get journal).destinationBinding then
+  if let some binding := ((box Adapter).unwrap journal).destinationBinding then
     unless binding == destination.binding do
       throw (IO.userError "native publication journal belongs to another destination policy")
 
@@ -152,7 +147,7 @@ public def Current (destination : Destination) (result : Completed) :=
 /-- The read of the original retained binding at this destination. -/
 public def Current.retained {destination : Destination} {result : Completed}
     (current : Current destination result) : Retention.Retained :=
-  ((box (Checked destination result)).get current).retained
+  ((box (Checked destination result)).unwrap current).retained
 
 private def Destination.checkNamespace (destination : Destination) (result : Completed) : IO Unit := do
   unless result.receipt.result.storeDir == destination.data.registry.storeDir.toString do
@@ -213,7 +208,7 @@ public def publish (journal : Journal) (destination : Destination) (result : Com
     return true
   let some (.succeeded reference) ← destination.proposal result
     | return false
-  ((box Adapter).get journal).commit result reference
+  ((box Adapter).unwrap journal).commit result reference
 
 /-- Read-only check for current retention. An unavailable destination or
 unregistered indirect root leaves the first native result intact. -/
