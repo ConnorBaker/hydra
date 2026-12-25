@@ -363,6 +363,7 @@ private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Gran
   let snapshot ← IO.ofExcept (parse (← l.tx (← IO.ofExcept (latestStatement l.policy g)) true))
   let mut before := snapshot.position
   let mut start ← IO.ofExcept (resume l work snapshot)
+  if start == before.next && before.exhausted then return none
   repeat
     let page ← match ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
         work.attempt work.source start before.terminal pageLimit with
@@ -372,6 +373,15 @@ private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Gran
         throw (IO.userError "failed managed report lookup")
       | .error _ => throw (IO.userError "failed managed report lookup")
     if page.reports.isEmpty && page.terminal.isNone && start == before.next then return none
+    if page.reports.isEmpty && start == before.next && before.terminal.isNone &&
+        page.terminal.any (fun m => m.reportCount == before.next) then
+      unless (← inventory l work).isEmpty do
+        throw (IO.userError "cannot skip a managed selection")
+      preflight l.tx l.policy g true
+      append l.tx l.policy g ⟨before, page⟩
+      unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do
+        throw (IO.userError "unconfirmed managed prefix")
+      return none
     if page.reports.isEmpty then throw (IO.userError "missing selected report")
     match page.reports.findIdx? (fun row => row.report.1.name == l.rule.name) with
     | some idx =>
@@ -384,7 +394,7 @@ private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Gran
     | none =>
       advancePrefix l g work before page
       let nextPos : Position := ⟨before.next + page.reports.size, page.terminal⟩
-      if page.reports.size < pageLimit || nextPos.terminal.any (fun m => nextPos.next == m.reportCount) then
+      if page.reports.size < pageLimit || nextPos.exhausted then
         return none
       before := nextPos
       start := nextPos.next

@@ -279,12 +279,29 @@ private def finishEvaluatorProvision (source ledger : Tx) (e : Config)
   discard <| HeldRound.Postgres.Cursor.openSource ledger
     ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, e.limits, .ordinary⟩ 1
 
+private structure DbIdentity where
+  db : String
+  sysId : String
+  deriving DecidableEq, Lean.FromJson, Lean.ToJson
+
 private structure PlannedPins where
   evalOrigin : OriginPair
   destOrigin : Option OriginPair := none
   wireHistory : Option String := none
   scope : Option String := none
+  srcIdentity : Option DbIdentity := none
+  ledIdentity : Option DbIdentity := none
+  manIdentity : Option DbIdentity := none
   deriving DecidableEq, Lean.FromJson, Lean.ToJson
+
+private def verifyPlannedIdentities (planned : PlannedPins) (srcId ledId manId : DbIdentity) : IO Unit := do
+  let checkOne (role : String) (expected : Option DbIdentity) (actual : DbIdentity) : IO Unit := do
+    if let some exp := expected then
+      unless exp == actual do
+        throw (IO.userError s!"{role} database identity changed since precommit: expected {toJson exp.db} ({exp.sysId}), got {toJson actual.db} ({actual.sysId})")
+  checkOne "source" planned.srcIdentity srcId
+  checkOne "ledger" planned.ledIdentity ledId
+  checkOne "managed" planned.manIdentity manId
 
 private def precommittedMatches (expected : PlannedPins) : Option (Bool × Option PlannedPins) → Bool
   | none => true
@@ -346,10 +363,11 @@ private def readPrecommitted (tx : Tx) (kind : String) (raw : Json) :
   let planned : PlannedPins ← IO.ofExcept ((Json.parse plannedStr).bind Lean.fromJson?)
   return some (hasApp == "t", some planned)
 
-private def resumePrecommitted (source ledger managed : Tx) (kind : String) (raw : Json) :
-    IO PlannedPins := do
+private def resumePrecommitted (source ledger managed : Tx) (kind : String) (raw : Json)
+    (srcId ledId manId : DbIdentity) : IO PlannedPins := do
   let some (_, some p) ← readPrecommitted managed kind raw
     | throw (IO.userError s!"cannot continue {kind}: missing matching precommitted installation intent on managed")
+  verifyPlannedIdentities p srcId ledId manId
   let srcPre ← readPrecommitted source kind raw
   let ledPre ← readPrecommitted ledger kind raw
   unless precommittedMatches p srcPre && precommittedMatches p ledPre do
@@ -411,12 +429,11 @@ private def inspectReadOnly (role : String) (tx : Tx) : IO (String × String × 
     throw (IO.userError s!"{role} database {toJson db} is missing Hydra schemas")
   return (db, sysId, present)
 
-private def inspectIdentity (tx : Tx) : IO (String × String) := do
+private def inspectIdentity (tx : Tx) : IO DbIdentity := do
   let result ← tx "SELECT json_build_object(
     'db', current_database(),
     'sysId', (SELECT system_identifier::text FROM pg_control_system()))" true
-  let obj ← IO.ofExcept (Json.parse result)
-  return (← IO.ofExcept (obj.getObjValAs? String "db"), ← IO.ofExcept (obj.getObjValAs? String "sysId"))
+  IO.ofExcept ((Json.parse result).bind Lean.fromJson?)
 
 private def verifyLiveJournal (c : Setup) (authority : Hydra.Evaluator.JournalAuthority.Id) : IO Unit := do
   let endpoint : Hydra.Evaluator.Grpc.Endpoint := ⟨c.host, c.port.toUInt16, 5000⟩
@@ -513,12 +530,13 @@ private def recoverReceipt (psql path : System.FilePath) (kind : String) (verify
   verifyRecoveredReceipt psql c savedReceipt verifyJournal
   IO.println savedReceipt
 
-private def checkDistinctThree (srcTx ledTx manTx : Tx) : IO Unit := do
-  let (srcDb, srcSys) ← inspectIdentity srcTx
-  let (ledDb, ledSys) ← inspectIdentity ledTx
-  let (manDb, manSys) ← inspectIdentity manTx
-  unless [(srcSys, srcDb), (ledSys, ledDb), (manSys, manDb)].allDistinct do
+private def checkDistinctThree (srcTx ledTx manTx : Tx) : IO (DbIdentity × DbIdentity × DbIdentity) := do
+  let srcId ← inspectIdentity srcTx
+  let ledId ← inspectIdentity ledTx
+  let manId ← inspectIdentity manTx
+  unless [(srcId.sysId, srcId.db), (ledId.sysId, ledId.db), (manId.sysId, manId.db)].allDistinct do
     throw (IO.userError "source, ledger, and managed must refer to three distinct databases")
+  return (srcId, ledId, manId)
 
 private def inspectInstallation (psql path : System.FilePath) (kind : String) (verifyJournal : Bool := false) : IO Unit := do
   let raw ← Hydra.Cli.parseJsonFile path
@@ -526,7 +544,7 @@ private def inspectInstallation (psql path : System.FilePath) (kind : String) (v
   let srcTx := readOnlyTx "source" (c.source.connection psql).transaction
   let ledTx := readOnlyTx "ledger" (c.ledger.connection psql).transaction
   let manTx := readOnlyTx "managed" (c.managed.connection psql).transaction
-  checkDistinctThree srcTx ledTx manTx
+  let (srcId, ledId, manId) ← checkDistinctThree srcTx ledTx manTx
   if let some savedReceipt ← lookupSavedReceipt manTx kind raw then
     verifyRecoveredReceipt psql c savedReceipt verifyJournal
     IO.println (Json.mkObj [
@@ -536,13 +554,19 @@ private def inspectInstallation (psql path : System.FilePath) (kind : String) (v
       ("receipt", ← IO.ofExcept (Json.parse savedReceipt))
     ]).compress
     return
+  if kind == "setup" && c.issue.isSome && !(c.reserveWhileCold.getD false) &&
+      (raw.getObjValAs? Bool "groupedManaged").toOption != some true then
+    throw (IO.userError "cannot continue setup for leased controlled intake; controllerTerm is not persisted in precommitted intent")
   let srcPre ← readPrecommitted srcTx kind raw
   let ledPre ← readPrecommitted ledTx kind raw
   let manPre ← readPrecommitted manTx kind raw
   match manPre with
   | some (_, some planned) =>
+    verifyPlannedIdentities planned srcId ledId manId
     unless precommittedMatches planned srcPre && precommittedMatches planned ledPre do
       throw (IO.userError s!"foreign, conflicting, or unrecorded partial Hydra schemas without matching precommitted intent for {kind}")
+    if verifyJournal then
+      verifyLiveJournal c (← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority))
     IO.println (Json.mkObj [
       ("status", Json.str "interrupted_precommit"),
       ("kind", Json.str kind),
@@ -566,6 +590,9 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
     (fun e => (e, fields.get? "realizationResourceLimits", fields.get? "evaluationResourceLimits")) <$>
       Hydra.Config.fieldD fields "scalerElection" false
   let policy ← mode c election grouped
+  if continuing then
+    if let .controlled (some _) := policy then
+      throw (IO.userError "cannot continue setup for leased controlled intake; controllerTerm is not persisted in precommitted intent")
   let destLimits ← realizationLimits c realLimits grouped
   let offer ← validate c grouped destLimits
   let capacity ← evaluatorLimits c evalLimits
@@ -573,9 +600,9 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
     raw offer.worker offer.claimant offer.profile)
   let routes ← evaluatorRoutes c
   return fun source ledger managed => do
-    let planned ← if continuing then do
-        checkDistinctThree source ledger managed
-        resumePrecommitted source ledger managed "setup" raw
+    let (srcId, ledId, manId) ← checkDistinctThree source ledger managed
+    let planned ← if continuing then
+        resumePrecommitted source ledger managed "setup" raw srcId ledId manId
       else do
         let databases ← [source, ledger, managed].mapM inspect
         unless (databases.map Prod.fst).allDistinct && databases.all (!·.2) do
@@ -584,7 +611,10 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
           evalOrigin := OriginPair.ofOrigin (← freshOrigin)
           destOrigin := some (OriginPair.ofOrigin (← freshOrigin))
           wireHistory := some (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32))
-          scope := some (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)) }
+          scope := some (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32))
+          srcIdentity := some srcId
+          ledIdentity := some ledId
+          manIdentity := some manId }
         -- Write precommitted intent to managed FIRST, then source, then ledger.
         precommitIntent managed "setup" raw p
         precommitIntent source "setup" raw p
@@ -602,9 +632,6 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
     let who := offer.claimant
     let table := ResourceReservedPostgres.table
     let fresh : WarmPool.Postgres.Config := ⟨"", wireHistory, "warm", destLimits, scope, claimants⟩
-    if continuing then
-      if let .controlled (some _) := policy then
-        throw (IO.userError "cannot continue setup for leased controlled intake; controllerTerm is not persisted in precommitted intent")
     let hasManagedPool ← if continuing then do
         pure ((← managed s!"SELECT to_regclass('{table}.pool') IS NOT NULL" true) == "t")
       else pure false
@@ -623,16 +650,15 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
     let some destination := pool.store.lineage | throw (IO.userError "missing destination pin")
     let d : Config := ⟨destination, destOrigin.toOrigin, "warm", destLimits, #[], admission, none⟩
     installHistory managed managed d .managedWarm continuing
-    let hasReportPolicy ← if continuing then do
-        pure ((← ledger s!"SELECT to_regclass('{table}.report_policy') IS NOT NULL" true) == "t")
-      else pure false
     let verify ← if grouped then do
       let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
         ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, c.rule⟩
-      unless hasReportPolicy do
-        NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup link
+      NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup link (idempotent := continuing)
       pure (NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link)
     else do
+      let hasReportPolicy ← if continuing then do
+          pure ((← ledger s!"SELECT to_regclass('{table}.report_policy') IS NOT NULL" true) == "t")
+        else pure false
       let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.Link :=
         ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, fleet.route who, c.rule⟩
       unless hasReportPolicy do
@@ -715,21 +741,27 @@ private def attachGroup (psql path : System.FilePath) (continuing : Bool := fals
   let routes ← evaluatorRoutes c
   let tx (target : ServiceTarget) := (target.connection psql).transaction
   let (source, ledger, managed) := (tx c.source, tx c.ledger, tx c.managed)
+  let (srcId, ledId, manId) ← checkDistinctThree source ledger managed
   if continuing then
-    checkDistinctThree source ledger managed
     if let some savedReceipt ← lookupSavedReceipt managed "attach-group" raw then
       verifyRecoveredReceipt psql c savedReceipt verifyJournal
       IO.println savedReceipt
       return
+    if verifyJournal then
+      verifyLiveJournal c (← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority))
   let planned ← if continuing then
-      resumePrecommitted source ledger managed "attach-group" raw
+      resumePrecommitted source ledger managed "attach-group" raw srcId ledId manId
     else do
       let databases ← [source, ledger, managed].mapM inspect
       let validDatabases := (databases.map Prod.fst).allDistinct &&
         databases[0]?.any (!·.2) && databases[1]?.any (!·.2) && databases[2]?.any (·.2)
       unless validDatabases do
         throw (IO.userError "expected two fresh evaluator databases and one existing managed fleet database")
-      let p : PlannedPins := { evalOrigin := OriginPair.ofOrigin (← freshOrigin) }
+      let p : PlannedPins := {
+        evalOrigin := OriginPair.ofOrigin (← freshOrigin)
+        srcIdentity := some srcId
+        ledIdentity := some ledId
+        manIdentity := some manId }
       precommitIntent managed "attach-group" raw p
       precommitIntent source "attach-group" raw p
       precommitIntent ledger "attach-group" raw p
@@ -750,12 +782,7 @@ private def attachGroup (psql path : System.FilePath) (continuing : Bool := fals
   let e ← installEvaluatorHistory source ledger c capacity (some alloc) planned.evalOrigin continuing
   let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
     ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, c.rule⟩
-  let table := ResourceReservedPostgres.table
-  let hasReportPolicy ← if continuing then do
-      pure ((← ledger s!"SELECT to_regclass('{table}.report_policy') IS NOT NULL" true) == "t")
-    else pure false
-  unless hasReportPolicy do
-    NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup link
+  NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup link (idempotent := continuing)
   NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
   finishEvaluatorProvision source ledger e routes continuing
   let receipt := setupResult c true fleet e d true election
@@ -829,12 +856,14 @@ private def execute : SetupCommand → IO Unit
     let raw ← Hydra.Cli.parseJsonFile path
     let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
     let tx := fun (target : ServiceTarget) => (target.connection psql).transaction
-    checkDistinctThree (tx c.source) (tx c.ledger) (tx c.managed)
+    discard <| checkDistinctThree (tx c.source) (tx c.ledger) (tx c.managed)
     if let some savedReceipt ← lookupSavedReceipt (tx c.managed) "setup" raw then
       verifyRecoveredReceipt psql c savedReceipt verifyJournal
       IO.println savedReceipt
       return
     let install ← prepare c raw true
+    if verifyJournal then
+      verifyLiveJournal c (← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority))
     let pins ← install (tx c.source) (tx c.ledger) (tx c.managed)
     if verifyJournal then
       verifyRecoveredReceipt psql c pins.compress true

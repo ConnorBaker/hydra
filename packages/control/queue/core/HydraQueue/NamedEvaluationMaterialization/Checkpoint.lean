@@ -58,6 +58,10 @@ def Range.after (r : Range) : Position :=
 def Position.valid (p : Position) : Bool :=
   p.terminal.all fun m => decide (p.next ≤ m.reportCount)
 
+/-- True once the retained frontier reaches the sealed producer count. -/
+@[expose] public def Position.exhausted (p : Position) : Bool :=
+  p.terminal.any fun m => p.next == m.reportCount
+
 /-- Validate the charged descriptor without reinterpreting its parent key
 as a producer attempt. Only an original successful comparison is eligible. -/
 def Grant.work (g : Grant) : Except String Descriptor := do

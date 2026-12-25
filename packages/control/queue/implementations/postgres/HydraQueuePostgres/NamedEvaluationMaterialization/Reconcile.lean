@@ -185,7 +185,7 @@ private def boundGroup (l : GroupLink) : IO GroupLink := do
 /-- Bind the whole rule and destination audience before accepting work.
 Provisions `group_migrations` on the destination and `report_policy_history`
 (with its immutability trigger) on the evaluator upfront. -/
-public def installGroup (l : GroupLink) : IO Unit := do
+public def installGroup (l : GroupLink) (idempotent : Bool := false) : IO Unit := do
   let link ← boundGroup l
   link.destination.config.pin.verify
   let table := ResourceReservedPostgres.table
@@ -202,7 +202,11 @@ public def installGroup (l : GroupLink) : IO Unit := do
       completed boolean NOT NULL DEFAULT false,
       UNIQUE (to_binding, to_claimants));
     SELECT 'installed'" "installed" "unconfirmed group_migrations installation"
-  provision link.tx link.policy
+  let hasReportPolicy ← if idempotent then
+    pure ((← link.tx s!"SELECT to_regclass('{table}.report_policy') IS NOT NULL" true) == "t")
+    else pure false
+  unless hasReportPolicy do
+    provision link.tx link.policy
   PostgresSql.checkReply link.tx s!"
     CREATE TABLE IF NOT EXISTS {table}.report_policy_history (
       policy bytea PRIMARY KEY,
@@ -241,8 +245,14 @@ private def verifiedGroup (l : GroupLink) : IO GroupLink := do
   let table := ResourceReservedPostgres.table
   let answer ← link.evaluator.readTx s!"SELECT 'matched' FROM {table}.pool p JOIN {table}.report_policy b
       ON b.singleton AND b.lineage = p.lineage AND b.binding = p.binding
-    WHERE p.singleton AND b.policy = {PostgresSql.sqlBytes (ScheduledObservation.groupPolicyBytes link)}" true
+    WHERE p.singleton AND b.policy = {PostgresSql.sqlBytes (ScheduledObservation.groupPolicyBytes link)}
+      AND to_regclass('{table}.report_policy_history') IS NOT NULL
+      AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+        WHERE tgname = 'retain_policy_history'
+          AND tgrelid = to_regclass('{table}.report_policy_history'))" true
   unless answer == "matched" do throw (IO.userError "scheduled group transfer policy differs")
+  let hasMig ← link.destination.writer s!"SELECT to_regclass('{table}.group_migrations') IS NOT NULL" true
+  unless hasMig == "t" do throw (IO.userError "scheduled group transfer policy differs")
   return link
 
 /-- Check both registrations, the managed fleet and the v2 policy using reads only. -/
@@ -620,10 +630,25 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
       return true
     if view.entry == .terminal 0 .succeeded then
       releaseIfTerminalHeld
-      if snapshot.position.terminal.isSome then return true
-      return ← ManagedWarm.deliverGroup link render g route
+      if snapshot.position.exhausted then return true
+      let delivered ← ManagedWarm.deliverGroup link render g route
+      if delivered then return true
+      let (_, afterSnap) ← selectionStatus link.tx link.policy g
+      return afterSnap.position.exhausted
     let some g' ← admitAndObserve link trigger route held | return false
-    ManagedWarm.deliverGroup link render g' route
+    let delivered ← ManagedWarm.deliverGroup link render g' route
+    if delivered then return true
+    let (_, afterSnap) ← selectionStatus link.tx link.policy g'
+    if afterSnap.position.exhausted then
+      let view' ← ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits g'.call
+      match view'.entry with
+      | .terminal 0 _ =>
+        if view'.charged == some true || view'.winner.any (·.held) then
+          let store ← ResourceReservedPostgres.reopen link.tx c.pool c.limits c.pin.identity
+          discard <| store.authority.release g'.call.key 0
+        return true
+      | _ => return false
+    return false
 
 /-- A retained selection can only repair its original group. Fresh work
 still requires current evaluator admission and a live protected journal. -/
