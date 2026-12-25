@@ -1,6 +1,6 @@
 module
 
-public import HydraFoundation.Opaque
+public import HydraFoundationAlgebras.Opaque
 public import HydraNixExecution.NativeResult
 public import HydraCompletionApi.ReservedEvidence
 public import HydraDelivery.RetainedPublication

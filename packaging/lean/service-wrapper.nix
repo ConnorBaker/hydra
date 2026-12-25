@@ -26,7 +26,7 @@ let
       nixExperimentalFeatures
     else
       null;
-  argsStr = lib.optionalString (extraArgs != [ ]) (" " + lib.concatStringsSep " " extraArgs);
+  argsStr = lib.optionalString (extraArgs != [ ]) (" " + lib.escapeShellArgs extraArgs);
   text = lib.concatStrings (
     lib.optional (leanGrpcZlibHelper != false) (
       if leanGrpcZlibHelper == null then

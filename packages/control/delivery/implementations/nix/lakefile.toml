@@ -21,6 +21,10 @@ name = "hydra-lib-foundation"
 path = "../../../../foundation/core"
 
 [[require]]
+name = "hydra-lib-foundation-algebras"
+path = "../../../../foundation/core-algebras"
+
+[[require]]
 name = "hydra-lib-nix"
 path = "../../../../substrates/nix/implementations/cli"
 

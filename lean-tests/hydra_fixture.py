@@ -53,7 +53,7 @@ def free_ports(count=1, *, host="127.0.0.1"):
 def http_json(url, payload=None, *, method=None, headers=None, timeout=4.0):
     """Send an HTTP request (JSON-encoding `payload` when provided) and parse the JSON reply."""
     data = json.dumps(payload).encode() if payload is not None else None
-    request_headers = {"Content-Type": "application/json"}
+    request_headers = {"Content-Type": "application/json"} if payload is not None else {}
     if headers:
         request_headers.update(headers)
     request = Request(url, data=data, headers=request_headers, method=method)

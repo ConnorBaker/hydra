@@ -3042,7 +3042,7 @@ private def transferGroup (link : GroupLink) (trigger : Scheduled.Trigger)
   check (← inspect link).isNone "unexpected evaluator admission"
   interrupted do
     for _ in [:100] do
-      discard <| run {link with evaluator.writer := lose e "SET pending = decode("}
+      discard <| run {link with evaluator.writer := lose e "SET pending = pg_catalog.decode("}
       IO.sleep 20
   count "0"
   rejectPage (repair crossed)

@@ -239,11 +239,10 @@ def sharded_scenario(gateway, evaluator, work, sqlite):
 
     def request(name, token=None):
         url = f"http://127.0.0.1:{gateway_port}/api/v1/jobsets/sharded/{name}"
-        data = None if token is None else json.dumps({"triggerId": token, "force": False}).encode()
-        if data is not None:
+        payload = None if token is None else {"triggerId": token, "force": False}
+        if payload is not None:
             url += "/trigger"
-        with urlopen(Request(url, data, {"Content-Type": "application/json"}), timeout=4) as response:
-            return json.load(response)
+        return http_json(url, payload, timeout=4)
 
     try:
         for chunk, worker in enumerate(workers):

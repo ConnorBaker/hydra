@@ -48,22 +48,42 @@ public def sqlHex? (hex : String) : Except String String :=
 
 /-- Build a PostgreSQL statement-level immutability trigger function and trigger
 for `schema.tableName`, raising `message` on `UPDATE`, `DELETE`, or `TRUNCATE`.
-When `idempotent` is true, drops any existing trigger with the same name first.
+When `ifMissing` is true, creates the function and trigger only if absent
+(avoiding drop/replace privileges on already-provisioned tables). Otherwise,
+when `idempotent` is true, drops any existing trigger with the same name first.
 
 `schema`, `fnName`, `triggerName`, and `tableName` must be trusted static SQL
 identifiers; they are interpolated unquoted. -/
 public def immutableTableTriggerSql (schema fnName triggerName tableName message : String)
-    (idempotent : Bool := true) : String :=
+    (idempotent : Bool := true) (ifMissing : Bool := false) : String :=
   let safeMsg := Hydra.Sql.sqlQuote (message.replace "\x00" "")
   let body := s!"BEGIN\n  RAISE EXCEPTION '%', '{safeMsg}';\nEND"
   let tag := dollarQuoteTag body "trigger"
-  let drop := if idempotent then
-    s!"DROP TRIGGER IF EXISTS {triggerName} ON {schema}.{tableName};\n"
-  else ""
-  s!"CREATE OR REPLACE FUNCTION {schema}.{fnName}() RETURNS trigger LANGUAGE plpgsql AS {tag}
-{body} {tag};
-{drop}CREATE TRIGGER {triggerName}
+  let createTrigger := s!"CREATE TRIGGER {triggerName}
   BEFORE UPDATE OR DELETE OR TRUNCATE ON {schema}.{tableName}
   FOR EACH STATEMENT EXECUTE FUNCTION {schema}.{fnName}();"
+  if ifMissing then
+    let fnStmt := s!"CREATE FUNCTION {schema}.{fnName}() RETURNS trigger LANGUAGE plpgsql AS {tag}
+{body} {tag};"
+    let fnGuard := dollarQuoteTag fnStmt "fn"
+    let trgGuard := dollarQuoteTag createTrigger "trg"
+    s!"DO {fnGuard} BEGIN
+  IF to_regprocedure('{schema}.{fnName}()') IS NULL THEN
+    {fnStmt}
+  END IF;
+END {fnGuard};
+DO {trgGuard} BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = '{triggerName}'
+      AND tgrelid = '{schema}.{tableName}'::regclass) THEN
+    {createTrigger}
+  END IF;
+END {trgGuard};"
+  else
+    let drop := if idempotent then
+      s!"DROP TRIGGER IF EXISTS {triggerName} ON {schema}.{tableName};\n"
+    else ""
+    s!"CREATE OR REPLACE FUNCTION {schema}.{fnName}() RETURNS trigger LANGUAGE plpgsql AS {tag}
+{body} {tag};
+{drop}{createTrigger}"
 
 end Hydra.Sql.Postgres

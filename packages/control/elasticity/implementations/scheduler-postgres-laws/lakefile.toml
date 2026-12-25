@@ -9,10 +9,6 @@ name = "hydra-lib-elasticity-scheduler-postgres"
 path = "../scheduler-postgres"
 
 [[require]]
-name = "hydra-lib-foundation"
-path = "../../../../foundation/core"
-
-[[require]]
 name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
 

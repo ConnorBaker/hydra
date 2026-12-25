@@ -45,7 +45,7 @@ public def installRetirement (l : Transfer grouped) : IO Unit := do
       evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
-    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_predecessor_retirement" "predecessor_retirements" "immutable successor receipt"}
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_predecessor_retirement" "predecessor_retirements" "immutable successor receipt" (ifMissing := true)}
     SELECT 'installed'" "installed" "unconfirmed predecessor retirement installation"
 
 /-- Idempotently install `abandoned_evaluations` and its immutability trigger
@@ -61,7 +61,7 @@ public def installAbandoned (l : Transfer grouped) : IO Unit := do
       evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation, operation) REFERENCES {table}.recoverable_grants (request_id, generation, operation));
-    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_abandoned_evaluation" "abandoned_evaluations" "immutable successor receipt"}
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_abandoned_evaluation" "abandoned_evaluations" "immutable successor receipt" (ifMissing := true)}
     SELECT 'installed'" "installed" "unconfirmed abandoned evaluations installation"
 
 /-- Return whether the superseded assignment-0 predecessor for `key` has an

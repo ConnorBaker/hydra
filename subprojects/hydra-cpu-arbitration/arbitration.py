@@ -30,7 +30,7 @@ LEASE = 2.0
 FRESH = 0.5
 TICK = 0.2
 STANDBY = 15.0  # Limit passive service lifetime even if the arbiter stops polling.
-REQUEST = struct.Struct("!Bd")  # active-set index and original monotonic sample time
+REQUEST = struct.Struct("!Id")  # active-set index and original monotonic sample time
 
 # The package's ExecutionConfig.joinBuild and buildHelper? interface. Any other
 # command (including the outer executor) remains an ordinary systemd-run.
@@ -279,7 +279,9 @@ def run_watchdog(index, sampled, *tokens):
     require(len(tokens) >= 2)
     idx = int(index)
     require(0 <= idx < len(tokens))
-    invocation = tokens[idx].split(":")[2]
+    parts = tokens[idx].split(":")
+    require(len(parts) >= 3)
+    invocation = parts[2]
     require(re.fullmatch("[0-9a-f]{32}", invocation))
     requested, release = "0", "none"
     try:
@@ -330,7 +332,7 @@ def request(lease, index, sampled):
         fresh(sampled)
         return (lease.stdin.write(REQUEST.pack(index, sampled)) == REQUEST.size
                 and ready(lease.stdout, FRESH) and lease.stdout.read(1) == b"+")
-    except (OSError, Stale):
+    except (OSError, Stale, struct.error):
         return False
 
 
