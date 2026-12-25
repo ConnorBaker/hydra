@@ -1,6 +1,8 @@
 module
 
 public import HydraFoundation.Config
+public import Std.Async.Signal
+public import Std.Async.Timer
 
 /-! Shared command-line argument parsing, `--help` handling, usage reporting,
 and JSON configuration loading for Hydra service entry points. -/
@@ -155,5 +157,55 @@ def readStrictJsonObject (path : System.FilePath) (allowed : Array String)
   readJsonWith path (fun json =>
     Hydra.Config.decodeObj json (fun obj =>
       Hydra.Config.checkFields obj allowed formatKey *> .ok json)) errorPrefix
+
+/-- Poll `step` serially at `intervalMs` intervals until `step` returns `true`,
+`SIGTERM`/`SIGINT` arrives, or the task is canceled.
+Returns `true` if `step` signaled completion, `false` if interrupted or canceled.
+Errors thrown by `step` are passed to `onError` and polling continues. -/
+def pollWithSignals (intervalMs : Nat) (step : IO Bool)
+    (onError : IO.Error → IO Unit)
+    (invalidIntervalMsg : String := "expected a positive uint32 poll interval") :
+    IO Bool := do
+  unless 0 < intervalMs && intervalMs < UInt32.size do
+    throw (IO.userError invalidIntervalMsg)
+  let terminate ← Std.Async.Signal.Waiter.mk .sigterm false
+  let interrupt ← Std.Async.Signal.Waiter.mk .sigint false
+  let stop : Array (Std.Async.Selectable Bool) := #[
+    .case terminate.selector fun () => pure true,
+    .case interrupt.selector fun () => pure true]
+  try
+    discard terminate.wait
+    discard interrupt.wait
+    if ← IO.checkCanceled then return false
+    (do
+      let mut done := false
+      let mut stopped := false
+      while !done && !stopped do
+        if (← Std.Async.Selectable.tryOne stop).isSome then
+          stopped := true
+          break
+        try
+          done ← step
+        catch cause =>
+          onError cause
+        if done then break
+        if (← Std.Async.Selectable.tryOne stop).isSome then
+          stopped := true
+          break
+        let delay ← Std.Async.Selector.sleep (.ofNat intervalMs)
+        stopped ← Std.Async.Selectable.one (stop.push (.case delay fun () => pure false))
+      return done
+      : Std.Async.Async Bool).block
+  finally
+    terminate.stop
+    interrupt.stop
+
+/-- Poll `pass` serially at `intervalMs` intervals until `SIGTERM`/`SIGINT`
+arrives or the task is canceled. Errors thrown by `pass` are passed to `onError`. -/
+def pollUnitWithSignals (intervalMs : Nat) (pass : IO Unit)
+    (onError : IO.Error → IO Unit)
+    (invalidIntervalMsg : String := "expected a positive uint32 poll interval") :
+    IO Unit := do
+  discard <| pollWithSignals intervalMs (pass *> pure false) onError invalidIntervalMsg
 
 end Hydra.Cli

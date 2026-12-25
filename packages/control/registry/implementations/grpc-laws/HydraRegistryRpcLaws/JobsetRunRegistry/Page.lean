@@ -7,7 +7,6 @@ import all HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import all HydraTransport.Grpc
-import HydraSemantics.KeysetScan
 public import HydraFoundationProof.WP
 
 /-! A bounded Page call on the trigger registry. A successful exchange can

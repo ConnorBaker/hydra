@@ -1,6 +1,7 @@
 module
 
 public import HydraFoundationAlgebras.FencedCell
+public import Cslib.Foundations.Relation.Preserves
 public import Mathlib.Logic.Relation
 
 /-! Epoch-fenced mutable cells, monotonic epoch homomorphisms, and two-phase CAS handoffs. -/
@@ -27,9 +28,9 @@ public theorem Step.epoch_le {before after : Cell Value} (step : Step before aft
 /-- Each finite cell history preserves or advances the current authority. -/
 public theorem epoch_le_of_steps {before after : Cell Value}
     (steps : Relation.ReflTransGen Step before after) : before.epoch ≤ after.epoch := by
-  induction steps with
-  | refl => exact Nat.le_refl _
-  | tail _ step ih => exact Nat.le_trans ih step.epoch_le
+  have hpres : Relation.Preserves (Step (Value := Value)) (fun s => before.epoch ≤ s.epoch) :=
+    fun _ _ step held => Nat.le_trans held step.epoch_le
+  exact (Relation.preserves_reflTransGen_iff.mpr hpres) steps (Nat.le_refl _)
 
 end Cell
 
@@ -49,9 +50,9 @@ variable {State : Type*}
 /-- Any finite sequence of steps preserves or advances the projected epoch. -/
 public theorem epoch_le_of_steps (h : FencedHom State) {before after : State}
     (steps : Relation.ReflTransGen h.step before after) : h.epoch before ≤ h.epoch after := by
-  induction steps with
-  | refl => exact Nat.le_refl _
-  | tail _ step ih => exact Nat.le_trans ih (h.mono step)
+  have hpres : Relation.Preserves h.step (fun s => h.epoch before ≤ h.epoch s) :=
+    fun _ _ step held => Nat.le_trans held (h.mono step)
+  exact (Relation.preserves_reflTransGen_iff.mpr hpres) steps (Nat.le_refl _)
 
 /-- Any epoch strictly below a state's epoch stays strictly below after arbitrary steps. -/
 public theorem lt_of_handoff (h : FencedHom State) {before after : State} {stale : Nat}

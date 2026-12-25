@@ -10,7 +10,6 @@ public import HydraStoreLaws.Execution.RetentionRelease
 public import HydraStore.DestinationReader
 public import HydraStoreNixLaws.ArtifactTransfer
 public import HydraStore.MutablePublication
-public import HydraSemantics.FencedCell
 import HydraEvaluationLaws.Execution.JobPublication.Reads
 import all HydraSystemLaws.Store.PublicationRefinement
 import all HydraStore.DestinationReader

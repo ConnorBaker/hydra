@@ -194,7 +194,7 @@ section Model
 
 variable {Key Value Receipt : Type*}
 
-private theorem updateEntry_eq_update [DecidableEq Key]
+public theorem updateEntry_eq_update [DecidableEq Key]
     (state : State Key Value Receipt) (key : Key) (value : Option (Entry Value Receipt)) :
     updateEntry state key value = Function.update state key value := by
   funext k

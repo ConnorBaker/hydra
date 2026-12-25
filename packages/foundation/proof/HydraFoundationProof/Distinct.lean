@@ -50,7 +50,7 @@ private theorem Array.allDistinctByGo_eq_true_iff {α : Type u} {β : Type v}
     simp [List.drop_eq_nil_of_le hlen]
 
 /-- `Array.allDistinctBy` holds iff the mapped keys form a duplicate-free list. -/
-private theorem Array.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
+theorem Array.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
     (xs : Array α) (key : α → β) :
     xs.allDistinctBy key = true ↔ (xs.toList.map key).Nodup := by
@@ -94,7 +94,7 @@ private theorem List.allDistinctByGo_eq_true_iff {α : Type u} {β : Type v}
       exact hy
 
 /-- `List.allDistinctBy` holds iff the mapped keys form a duplicate-free list. -/
-private theorem List.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
+theorem List.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
     (xs : List α) (key : α → β) :
     xs.allDistinctBy key = true ↔ (xs.map key).Nodup := by

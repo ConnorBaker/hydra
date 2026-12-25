@@ -1,8 +1,10 @@
 module
 
 public import HydraFoundationAlgebras.WithReceipts
+public import Cslib.Foundations.Relation.Preserves
 public import Mathlib.Logic.Function.Basic
 public import Mathlib.Logic.Relation
+public import Mathlib.Order.Defs.PartialOrder
 
 /-! Immutable keyed receipts and monotonic receipt-preserving transitions.
 
@@ -16,13 +18,109 @@ section Core
 
 variable {Key Request Receipt : Type*}
 
-private theorem updateKey_eq_update [DecidableEq Key]
+public theorem updateKey_eq_update [DecidableEq Key]
     (map : Map Key Request Receipt) (key : Key) (value : Option (Record Request Receipt)) :
     updateKey map key value = Function.update map key value := by
   funext k
   by_cases h : k = key
   · subst h; simp [updateKey]
   · simp [updateKey, h]
+
+/-- Flat-domain partial order on receipt maps: `a ≤ b` iff `b` preserves every entry recorded in `a`. -/
+public scoped instance instPartialOrderMap : PartialOrder (Map Key Request Receipt) where
+  le := Preserves
+  le_refl := Preserves.refl
+  le_trans _ _ _ := Preserves.trans
+  le_antisymm a b ab ba := by
+    funext k
+    cases ha : a k with
+    | none =>
+      cases hb : b k with
+      | none => rfl
+      | some record =>
+        have := ba k record hb
+        rw [ha] at this
+        contradiction
+    | some record =>
+      exact (ab k record ha).symm
+
+/-- Outcome of a receipt-backed transition that checks replay before evaluating a guard. -/
+public inductive GuardOutcome (Receipt : Type*) where
+  /-- No entry existed and the guard accepted; `receipt` was freshly frozen at the key. -/
+  | fresh (receipt : Receipt)
+  /-- The key already held this exact request; its retained receipt was replayed without checking the guard. -/
+  | replay (receipt : Receipt)
+  /-- The key already held a different request. -/
+  | conflict
+  /-- No entry existed and the guard rejected; the map is unchanged. -/
+  | rejected
+  deriving DecidableEq, BEq, Repr
+
+/-- Check an existing receipt at `key` before evaluating `guard`.
+If `key` already holds `request`, replay its receipt even if `guard` is false.
+If `key` holds a different request, return `.conflict`.
+If `key` is fresh and `guard` holds, freeze the candidate `mkReceipt h` into `map`.
+If `key` is fresh and `guard` fails, leave `map` unchanged and return `.rejected`. -/
+@[expose] public def replayOrGuard [DecidableEq Key] [DecidableEq Request]
+    (map : Map Key Request Receipt) (key : Key) (request : Request)
+    (guard : Prop) [Decidable guard] (mkReceipt : guard → Receipt) :
+    GuardOutcome Receipt × Map Key Request Receipt :=
+  match map key with
+  | some record =>
+    if record.request = request then (.replay record.receipt, map)
+    else (.conflict, map)
+  | none =>
+    if h : guard then
+      let receipt := mkReceipt h
+      (.fresh receipt, updateKey map key (some ⟨request, receipt⟩))
+    else (.rejected, map)
+
+/-- Every `replayOrGuard` step preserves all previously recorded entries. -/
+public theorem replayOrGuard_preserves [DecidableEq Key] [DecidableEq Request]
+    (map : Map Key Request Receipt) (key : Key) (request : Request)
+    (guard : Prop) [Decidable guard] (mkReceipt : guard → Receipt) :
+    Preserves map (replayOrGuard map key request guard mkReceipt).2 := by
+  cases atKey : map key with
+  | some record =>
+    by_cases eq : record.request = request <;>
+      simpa [replayOrGuard, atKey, eq] using Preserves.refl map
+  | none =>
+    by_cases h : guard
+    · intro other rec hrec
+      have diff : other ≠ key := fun same => by subst same; rw [atKey] at hrec; contradiction
+      simpa [replayOrGuard, atKey, h, updateKey_eq_update, Function.update_of_ne diff] using hrec
+    · simpa [replayOrGuard, atKey, h] using Preserves.refl map
+
+/-- On a fresh key where `guard` holds, `replayOrGuard` freezes `mkReceipt h` and tags it `.fresh`. -/
+public theorem replayOrGuard_fresh [DecidableEq Key] [DecidableEq Request]
+    {map : Map Key Request Receipt} {key : Key} {guard : Prop} [Decidable guard]
+    (unseen : map key = none) (h : guard) (request : Request) (mkReceipt : guard → Receipt) :
+    replayOrGuard map key request guard mkReceipt =
+      (.fresh (mkReceipt h), Function.update map key (some ⟨request, mkReceipt h⟩)) := by
+  simp [replayOrGuard, unseen, h, updateKey_eq_update]
+
+/-- On an existing matching key, `replayOrGuard` replays the original receipt regardless of `guard`. -/
+public theorem replayOrGuard_replay [DecidableEq Key] [DecidableEq Request]
+    {map : Map Key Request Receipt} {key : Key} {request : Request} {receipt : Receipt}
+    {guard : Prop} [Decidable guard] (mkReceipt : guard → Receipt)
+    (recorded : map key = some ⟨request, receipt⟩) :
+    replayOrGuard map key request guard mkReceipt = (.replay receipt, map) := by
+  simp [replayOrGuard, recorded]
+
+/-- On an existing key bound to a different request, `replayOrGuard` returns `.conflict` without changing `map`. -/
+public theorem replayOrGuard_conflict [DecidableEq Key] [DecidableEq Request]
+    {map : Map Key Request Receipt} {key : Key} {request : Request} {record : Record Request Receipt}
+    {guard : Prop} [Decidable guard] (mkReceipt : guard → Receipt)
+    (recorded : map key = some record) (different : record.request ≠ request) :
+    replayOrGuard map key request guard mkReceipt = (.conflict, map) := by
+  simp [replayOrGuard, recorded, different]
+
+/-- On a fresh key where `guard` fails, `replayOrGuard` returns `.rejected` without changing `map`. -/
+public theorem replayOrGuard_rejected [DecidableEq Key] [DecidableEq Request]
+    {map : Map Key Request Receipt} {key : Key} {guard : Prop} [Decidable guard]
+    (mkReceipt : guard → Receipt) (unseen : map key = none) (denied : ¬ guard) (request : Request) :
+    replayOrGuard map key request guard mkReceipt = (.rejected, map) := by
+  simp [replayOrGuard, unseen, denied]
 
 /-- Every `replayOrRun` step preserves all previously recorded entries. -/
 public theorem replayOrRun_preserves [DecidableEq Key] [DecidableEq Request]
@@ -68,20 +166,14 @@ namespace Hom
 
 variable {State Key Request Receipt : Type*}
 
-/-- Any finite sequence of steps preserves all previously recorded receipts. -/
-private theorem preserves_steps (h : Hom State Key Request Receipt) {before after : State}
-    (steps : Relation.ReflTransGen h.step before after) :
-    Preserves (h.records before) (h.records after) := by
-  induction steps with
-  | refl => exact Preserves.refl _
-  | tail _ step ih => exact ih.trans (h.preserves step)
-
 /-- Any single recorded entry survives an arbitrary finite sequence of steps. -/
 public theorem record_survives_steps (h : Hom State Key Request Receipt) {before after : State}
     (steps : Relation.ReflTransGen h.step before after) {key : Key}
     {record : Record Request Receipt} (recorded : h.records before key = some record) :
-    h.records after key = some record :=
-  h.preserves_steps steps key record recorded
+    h.records after key = some record := by
+  have hpres : Relation.Preserves h.step (fun s => h.records s key = some record) :=
+    fun _ _ step held => h.preserves step key record held
+  exact (Relation.preserves_reflTransGen_iff.mpr hpres) steps recorded
 
 end Hom
 
@@ -99,6 +191,19 @@ public inductive Outcome (Receipt : Type*) where
 variable {Key Request Receipt : Type*}
 
 @[expose] public def empty (first : Nat) : State Key Request Receipt := ⟨first, WithReceipts.empty⟩
+
+/-- Allocate a contiguous batch of `count` identifiers starting at `state.next`, checking
+replay before the capacity guard and freezing the candidate receipt on a fresh write. -/
+@[expose] public def allocateBatch [DecidableEq Key] [DecidableEq Request]
+    (state : State Key Request Receipt) (bound count : Nat) (key : Key) (request : Request)
+    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt) :
+    Outcome Receipt × State Key Request Receipt :=
+  match state.records key with
+  | some record => if record.request = request then (.replay record.receipt, state) else (.conflict, state)
+  | none => if room : state.next + count ≤ bound then
+      let receipt := mkReceipt state.next room
+      (.fresh receipt, ⟨state.next + count, updateKey state.records key (some ⟨request, receipt⟩)⟩)
+    else (.exhausted, state)
 
 @[expose] public def allocate [DecidableEq Key] [DecidableEq Request]
     (state : State Key Request Receipt) (bound : Nat) (key : Key) (request : Request)
@@ -122,6 +227,48 @@ public theorem valid_empty (idOf : Receipt → Nat) (first : Nat) :
     Valid idOf (empty first : State Key Request Receipt) := by simp [Valid, ValidRel, empty, WithReceipts.empty]
 
 variable [DecidableEq Key] [DecidableEq Request]
+
+public theorem allocateBatch_fresh {state : State Key Request Receipt} {bound count : Nat}
+    {key : Key} {request : Request}
+    {mkReceipt : (start : Nat) → start + count ≤ bound → Receipt}
+    (unseen : state.records key = none) (room : state.next + count ≤ bound) :
+    allocateBatch state bound count key request mkReceipt =
+      (.fresh (mkReceipt state.next room),
+        ⟨state.next + count, Function.update state.records key (some ⟨request, mkReceipt state.next room⟩)⟩) := by
+  simp [allocateBatch, unseen, room, updateKey_eq_update]
+
+public theorem allocateBatch_replay {state : State Key Request Receipt} {bound count : Nat}
+    {key : Key} {request : Request} {receipt : Receipt}
+    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt)
+    (recorded : state.records key = some ⟨request, receipt⟩) :
+    allocateBatch state bound count key request mkReceipt = (.replay receipt, state) := by
+  simp [allocateBatch, recorded]
+
+public theorem allocateBatch_conflict {state : State Key Request Receipt} {bound count : Nat}
+    {key : Key} {request : Request} {record : Record Request Receipt}
+    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt)
+    (recorded : state.records key = some record) (different : record.request ≠ request) :
+    allocateBatch state bound count key request mkReceipt = (.conflict, state) := by
+  simp [allocateBatch, recorded, different]
+
+public theorem allocateBatch_exhausted {state : State Key Request Receipt} {bound count : Nat}
+    {key : Key} {request : Request}
+    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt)
+    (unseen : state.records key = none) (full : ¬ state.next + count ≤ bound) :
+    allocateBatch state bound count key request mkReceipt = (.exhausted, state) := by
+  simp [allocateBatch, unseen, full]
+
+public theorem allocateBatch_preserves (state : State Key Request Receipt) (bound count : Nat)
+    (key : Key) (request : Request)
+    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt) :
+    Preserves state.records (allocateBatch state bound count key request mkReceipt).2.records := by
+  cases atKey : state.records key with
+  | some r => by_cases eq : r.request = request <;> simp [allocateBatch, atKey, eq, Preserves.refl]
+  | none =>
+    by_cases room : state.next + count ≤ bound
+    · intro k r h; have diff : k ≠ key := fun same => by subst k; rw [atKey] at h; contradiction
+      simpa [allocateBatch_fresh atKey room, Function.update_of_ne diff] using h
+    · simp [allocateBatch_exhausted mkReceipt atKey room, Preserves.refl]
 
 public theorem allocate_fresh {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
     {mkReceipt : (n : Nat) → n < bound → Receipt} (unseen : state.records key = none) (room : state.next < bound) :

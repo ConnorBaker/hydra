@@ -634,7 +634,73 @@ public theorem Triple.of_ExceptT_run {ε ε' α : Type} {x : ExceptT ε (EIO ε'
   rw [EIO.wp_apply_eq, h] at hwp
   cases a <;> exact hwp rfl rfl
 
-/-- Stateful invariant induction for `List.mapM` over `EIO`. -/
+/-- Generic WP spec for lifting an `Except` value into `ExceptT ε m`. -/
+@[spec]
+public theorem Spec.ofExcept_ExceptT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
+    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
+    {ε α : Type} (e : Except ε α)
+    (post : α → Pred) (eposts : (ε → Pred) × EPosts) :
+    Triple (MonadExcept.ofExcept e : ExceptT ε m α)
+      (match e with | .ok a => post a | .error err => eposts.1 err)
+      post eposts := by
+  cases e with
+  | ok a => exact Triple.pure a PartialOrder.rel_refl
+  | error err => exact Spec.throw_ExceptT err post eposts
+
+/-- Generic WP spec for `ExceptT.mk` over any `WPMonad`. -/
+@[spec low]
+public theorem Spec.mk_ExceptT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
+    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
+    {ε α : Type} (x : m (Except ε α))
+    (post : α → Pred) (eposts : (ε → Pred) × EPosts) :
+    Triple (ExceptT.mk x : ExceptT ε m α)
+      (wp x (fun r => match r with | .ok a => post a | .error err => eposts.1 err) eposts.2)
+      post eposts := by
+  refine Triple.intro ?_
+  have heq : (fun r => match r with | .ok a => post a | .error err => eposts.1 err) =
+      pushExcept post eposts.1 := funext fun r => by cases r <;> rfl
+  rw [heq]
+  simp only [WP.wp, WP.trans, PredTrans.pushExceptT, PredTrans.apply_mk]
+  exact PartialOrder.rel_refl
+
+/-- Generic WP spec for `OptionT.mk` over any `WPMonad`. -/
+@[spec low]
+public theorem Spec.mk_OptionT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
+    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
+    {α : Type} (x : m (Option α))
+    (post : α → Pred) (eposts : (Unit → Pred) × EPosts) :
+    Triple (OptionT.mk x : OptionT m α)
+      (wp x (fun r => match r with | some a => post a | none => eposts.1 ()) eposts.2)
+      post eposts := by
+  refine Triple.intro ?_
+  have heq : (fun r => match r with | some a => post a | none => eposts.1 ()) =
+      pushOption post eposts.1 := funext fun r => by cases r <;> rfl
+  rw [heq]
+  simp only [WP.wp, WP.trans, PredTrans.pushOptionT, PredTrans.apply_mk]
+  exact PartialOrder.rel_refl
+
+/-- Generic WP spec for `OptionT.fail` / `failure` over any `WPMonad`. -/
+@[spec]
+public theorem Spec.failure_OptionT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
+    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
+    {α : Type} (post : α → Pred) (eposts : (Unit → Pred) × EPosts) :
+    Triple (failure : OptionT m α) (eposts.1 ()) post eposts :=
+  Spec.throw_OptionT.{0, 0, 0} PUnit.unit post eposts
+
+/-- Generic WP spec for `ReaderT.mk` over any `WPMonad`. -/
+@[spec low]
+public theorem Spec.mk_ReaderT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
+    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
+    {ρ α : Type} (f : ρ → m α)
+    (post : α → ρ → Pred) (eposts : EPosts) :
+    Triple (ReaderT.mk f : ReaderT ρ m α)
+      (fun r => wp (f r) (fun a => post a r) eposts)
+      post eposts := by
+  refine Triple.intro fun r => ?_
+  simp only [WP.wp, WP.trans, PredTrans.apply_mk]
+  exact PartialOrder.rel_refl
+
+/-- Stateful invariant induction for `List.mapM` over `EIO`, derived from `Spec.list_mapM`. -/
 private theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
     {s t : World} (Inv : List α → List β → World → Prop)
     (hstep : ∀ pref cur suff acc u y v,
@@ -645,45 +711,19 @@ private theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs :
     (hinit : Inv [] [] s)
     (run : xs.mapM f s = .ok ys t) :
     Inv xs ys t := by
-  have hloop : ∀ suff pref acc u,
-      xs = pref ++ suff →
-      Inv pref acc u →
-      List.mapM.loop f suff acc.reverse u = .ok ys t →
-      Inv xs ys t := by
-    intro suff
-    induction suff with
-    | nil =>
-      intro pref acc u hxs hinv hrun
-      rw [List.append_nil] at hxs
-      rw [hxs]
-      rw [List.mapM.loop, List.reverse_reverse] at hrun
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok hrun
-      exact hinv
-    | cons cur rest ih =>
-      intro pref acc u hxs hinv hrun
-      rw [List.mapM.loop] at hrun
-      obtain ⟨y, v, hf, htail⟩ := EIO.bind_ok hrun
-      have hinv' := hstep pref cur rest acc u y v hxs hinv hf
-      have hxs' : xs = (pref ++ [cur]) ++ rest := by simpa [List.append_assoc] using hxs
-      have hrev : y :: acc.reverse = (acc ++ [y]).reverse := by simp
-      rw [hrev] at htail
-      exact ih (pref ++ [cur]) (acc ++ [y]) v hxs' hinv' htail
-  simpa [List.mapM] using hloop xs [] [] s rfl hinit run
-
-/-- Stateful invariant induction for `Array.mapM` over `EIO`. -/
-private theorem Array.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : Array α} {ys : Array β}
-    {s t : World} (Inv : List α → List β → World → Prop)
-    (hstep : ∀ pref cur suff acc u y v,
-      xs.toList = pref ++ cur :: suff →
-      Inv pref acc u →
-      f cur u = .ok y v →
-      Inv (pref ++ [cur]) (acc ++ [y]) v)
-    (hinit : Inv [] [] s)
-    (run : xs.mapM f s = .ok ys t) :
-    Inv xs.toList ys.toList t := by
-  have mapped : xs.toList.mapM f s = .ok ys.toList t := by
-    rw [← Array.toList_mapM, ← bind_pure_comp]
-    exact EIO.bind_ok_iff.mpr ⟨ys, t, run, EIO.pure_eq _ _⟩
-  exact List.mapM_EIO_inv Inv hstep hinit mapped
+  have ht : Triple (xs.mapM f)
+      (fun u => Inv [] [] u)
+      (fun out u => Inv xs out u)
+      (fun _ _ => True) := by
+    refine Spec.list_mapM (fun pref _ acc u => Inv pref acc u) ?_
+    intro pref cur suff hxs acc
+    refine Triple.intro fun u hinv => ?_
+    rw [EIO.wp_apply_eq]
+    cases hf : f cur u with
+    | ok y v => exact hstep pref cur suff acc u y v hxs hinv hf
+    | error _ _ => trivial
+  have hwp := ht.le_wp s hinit
+  rw [EIO.wp_apply_eq, run] at hwp
+  exact hwp
 
 end Hydra.WP
