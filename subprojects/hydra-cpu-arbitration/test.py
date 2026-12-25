@@ -580,4 +580,85 @@ def multi_hold_arbitration():
     print("multi-hold arbitration ok")
 
 
+def multi_hold_edge_cases():
+    # (a) When policy requests 2 new holds but only 1 standby is armed, skip
+    # issuing any request() so we avoid a wasted freeze/thaw cycle.
+    triple = tuple(
+        adapter["Target"](
+            unit.replace("8-0-0", f"{n}-0-0"), str(n) * 32, str(n + 4) * 32, 1, 1, n
+        )
+        for n in (1, 2, 3)
+    )
+    inv1, inv2 = triple[1].invocation.encode(), triple[2].invocation.encode()
+    policy = Mock()
+    policy.stdin.write.side_effect = len
+    children = [Mock() for _ in range(2)]
+    for child in children:
+        child.stdin = io.BytesIO()
+        child.poll.return_value = None
+    child_iter = iter(children)
+    frames = []
+    tick = 0
+
+    def ready(stream, timeout):
+        if stream is policy.stdout:
+            return True
+        if not timeout:
+            # Arm only the first standby on tick 1; leave the second unarmed.
+            return tick == 1 and stream is children[0].stdout
+        raise AssertionError(f"unexpected blocking request() call at tick {tick}")
+
+    def response(_):
+        return b"hold\t" + inv1 + b"\t" + inv2 + b"\n" if tick == 1 else b"clear\n"
+
+    def sleep(_):
+        nonlocal tick
+        tick += 1
+        if tick == 2:
+            raise StopIteration
+
+    policy.stdout.read.side_effect = response
+
+    def popen_side_effect(*args, **kwargs):
+        return policy if popen.call_count == 1 else next(child_iter)
+
+    with patch.dict(adapter, active_targets=lambda held=None: triple, ready=ready,
+                    private_directory=lambda: None), \
+            patch("time.sleep", sleep), patch("time.monotonic", lambda: 30.0 + 0.2 * tick), \
+            patch("subprocess.Popen", side_effect=popen_side_effect) as popen:
+        try:
+            adapter["arbitrate"]("2")
+        except StopIteration:
+            pass
+    assert tick == 2 and frames == []
+    assert all(child.wait.call_count == 0 for child in children)
+
+    # (b) read_policy_line accepts a >4096-byte multi-chunk line within one TICK
+    # deadline and rejects a slow trickle that exhausts that single deadline.
+    payload = b"hold\t" + b"\t".join(f"{i:032x}".encode() for i in range(130)) + b"\n"
+    assert len(payload) > 4096
+    stream = Mock()
+    stream.read.side_effect = [payload[:4096], payload[4096:]]
+    timeouts = []
+    clock = iter([10.0, 10.05])
+    with patch("time.monotonic", lambda: next(clock)), \
+            patch.dict(adapter, ready=lambda _, t: (timeouts.append(t), True)[1]):
+        assert adapter["read_policy_line"](stream) == payload
+    assert len(timeouts) == 1 and abs(timeouts[0] - 0.15) < 1e-9
+
+    slow_stream = Mock()
+    slow_stream.read.side_effect = [b"hold\t", b"a" * 32]
+    slow_clock = iter([10.0, 10.25])
+    with patch("time.monotonic", lambda: next(slow_clock)), \
+            patch.dict(adapter, ready=lambda _, t: True):
+        try:
+            adapter["read_policy_line"](slow_stream)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("accepted slow trickle past TICK deadline")
+    print("multi-hold edge-cases ok")
+
+
 multi_hold_arbitration()
+multi_hold_edge_cases()

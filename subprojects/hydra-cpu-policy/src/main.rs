@@ -263,7 +263,10 @@ fn tick(
         let Some(leader) = policy.leader() else {
             return BTreeSet::new();
         };
-        if holds.contains(leader) || holds.len() >= members.len() {
+        if holds.contains(leader)
+            || holds.len() >= members.len()
+            || !members.iter().any(|m| m.target.key == leader)
+        {
             return BTreeSet::new();
         }
         for key in &holds {

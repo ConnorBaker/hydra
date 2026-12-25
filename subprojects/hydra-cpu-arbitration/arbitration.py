@@ -346,6 +346,7 @@ def retire(lease):
 
 def read_policy_line(stream):
     buf = bytearray()
+    deadline = time.monotonic() + TICK
     while True:
         chunk = stream.read(4096)
         require(bool(chunk))
@@ -353,7 +354,8 @@ def read_policy_line(stream):
         if buf.endswith(b"\n"):
             require(b"\n" not in buf[:-1])
             return bytes(buf)
-        require(b"\n" not in buf and len(buf) < 65536 and ready(stream, TICK))
+        remaining = deadline - time.monotonic()
+        require(b"\n" not in buf and len(buf) < 65536 and remaining > 0 and ready(stream, remaining))
 
 
 def arbitrate(cpus):
@@ -418,21 +420,25 @@ def arbitrate(cpus):
             for proc, bound, _ in standbys:
                 if not proc.stdin.closed and targets != bound:
                     proc.stdin.close()
-            for t in wanted:
-                if t in held_leases:
-                    continue
-                idx = next(
-                    (i for i, (proc, bound, armed) in enumerate(standbys)
-                     if armed and not proc.stdin.closed and bound == targets),
-                    None,
-                )
-                if idx is None:
-                    continue
-                proc, _, _ = standbys.pop(idx)
-                if request(proc, targets.index(t), sampled):
-                    held_leases[t] = (proc, targets)
-                else:
-                    retire(proc)
+            needed = [t for t in wanted if t not in held_leases]
+            armed_standbys = [
+                i for i, (proc, bound, armed) in enumerate(standbys)
+                if armed and not proc.stdin.closed and bound == targets
+            ]
+            if len(armed_standbys) >= len(needed):
+                for t in needed:
+                    idx = next(
+                        (i for i, (proc, bound, armed) in enumerate(standbys)
+                         if armed and not proc.stdin.closed and bound == targets),
+                        None,
+                    )
+                    if idx is None:
+                        break
+                    proc, _, _ = standbys.pop(idx)
+                    if request(proc, targets.index(t), sampled):
+                        held_leases[t] = (proc, targets)
+                    else:
+                        retire(proc)
             while targets and len(held_leases) + len(standbys) < len(targets) - 1:
                 # Start outside the eventual decision window. Bind all active
                 # identities now and recheck them after the fresh decision.
