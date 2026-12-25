@@ -18,6 +18,8 @@ import all HydraManagedBuild.NixExecutionBoundary.Build
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Settlement
+import all HydraFoundation.Fs
+import all HydraFoundation.Process
 /-! Execution boundary service, retirement quiescence, process lifetime,
 admitted handoff, and failure policy laws. -/
 
@@ -167,12 +169,17 @@ public theorem confirmed {config : Configuration} {resolve : String → IO NixSe
     ∃ ref, let receipt : Quiescence := ⟨adapter.identity h, ref⟩
            Logged launches journal adapter h v receipt ∧ ∃ dir, Observed dir h receipt :=
   observed_of_quiet opened (route.quiet pending ok) prior
-private theorem link_ok {staging path : System.FilePath}
-    (ok : linkIfAbsent staging path s = .ok true t) : IO.FS.hardLink staging path s = .ok () t := by
-  (apply Triple.of_ok ok; unfold linkIfAbsent; vcgen) <;>
+private theorem publishOnce_ok {staging path : System.FilePath} {contents : ByteArray}
+    (ok : Hydra.Fs.publishOnce staging path contents (fun _ => pure ()) (fun _ => pure ()) s = .ok true t) :
+    ∃ handle v w x y,
+      IO.FS.Handle.mk staging .writeNew s = .ok handle v ∧
+      handle.write contents v = .ok () w ∧
+      handle.flush w = .ok () x ∧
+      IO.FS.hardLink staging path x = .ok () y := by
+  (apply Triple.of_ok ok; unfold Hydra.Fs.publishOnce; vcgen) <;>
     simp_all [throw, MonadExcept.throw, throwThe, MonadExceptOf.throw, ExceptT.mk, EIO.pure_eq]
-  · next _ _ _ _ _ h _ _ _ => obtain ⟨rfl, rfl⟩ := h; simp_all [EIO.pure_eq]
-  · next _ _ _ _ _ _ _ h _ _ _ => obtain ⟨rfl, rfl⟩ := h; simp_all [EIO.pure_eq]
+  · rename_i h1 _ h3 _ _; rw [← h1.1] at h3; simp [EIO.pure_eq] at h3
+  · rename_i h1 _ h3 _ _; rw [← h1.1] at h3; simp [EIO.pure_eq] at h3
 /-- The admission staging file and the exclusive link at this handoff.
 A successful link can survive a later cleanup failure. -/
 public def Linked (dir : Boundary) (grant : Binding) (path : System.FilePath) (s : World) : Prop :=
@@ -183,8 +190,9 @@ public def Linked (dir : Boundary) (grant : Binding) (path : System.FilePath) (s
 private theorem linked_of_decide {path : System.FilePath} {grant : Binding}
     (won : dir.decide path grant.admission.toUTF8 s = .ok true t) : Linked dir grant path s := by
   (apply Triple.of_ok won; unfold Boundary.decide; vcgen); simp_all
-  exact ⟨_, _, _, _, _, _, _, ‹freshNonce _ = _›, ‹IO.FS.Handle.mk _ _ _ = _›,
-    ‹IO.FS.Handle.write _ _ _ = _›, ‹IO.FS.Handle.flush _ _ = _›, link_ok ‹linkIfAbsent _ _ _ = _›⟩
+  obtain ⟨handle, v, w, x, y, hmk, hwr, hfl, hlk⟩ :=
+    publishOnce_ok ‹Hydra.Fs.publishOnce _ _ _ (fun _ => pure ()) (fun _ => pure ()) _ = _›
+  exact ⟨_, _, handle, v, w, x, y, ‹freshNonce _ = _›, hmk, hwr, hfl, hlk⟩
 /-- The concrete exclusive operation for the attempted publication. -/
 public theorem Linked.hardLink {grant : Binding} {path : System.FilePath} (linked : Linked dir grant path s) :
     ∃ staging x y, IO.FS.hardLink staging path x = .ok () y :=
@@ -321,7 +329,7 @@ private theorem manager_reply {manager : ProcessManager} {config : ExecutionConf
     {link : Option System.FilePath} {observed : CommandExit} {s t : World}
     (ok : config.joinBuild identity installable mode link manager s = .ok observed t) :
     ManagerReply config (buildUnitName identity) installable mode link observed s t manager := by
-  (apply Triple.of_ok ok; unfold ExecutionConfig.joinBuild ExecutionConfig.runService; vcgen); simp_all
+  (apply Triple.of_ok ok; unfold ExecutionConfig.joinBuild ExecutionConfig.runService Hydra.Process.runChecked; vcgen); simp_all
   refine ⟨_, ?_, by cases manager <;> exact ‹_›, ‹_›, ‹_›, by assumption⟩
   cases mode <;> cases link <;> simp [buildArguments, buildHelper?]
 private def handed [FromJson Ledger] (json : Json) (handoff : Handoff Ledger) : Prop :=

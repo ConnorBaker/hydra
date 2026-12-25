@@ -178,4 +178,16 @@ def handler (server : _root_.Grpc.Server) (limits : Limits) : H2.StreamHandler :
         return { headers := _root_.Grpc.Metadata.trailersOnly status }
     next stream headers body ended sent
 
+/-- Serve a scheduler planner over H2C, optionally enabling the positional
+upload service when `uploadBytes?` is `some retainedBytes`. -/
+def serveCommand (host : String) (port : UInt16) (limits : Limits)
+    (uploadBytes? : Option Nat) (planner : Server.Planner) : IO Unit := do
+  let server := Grpc.nativeServer planner limits
+  let config : H2.ServerConfig := { host, port }
+  match uploadBytes? with
+  | none => Grpc.serveH2c server config limits
+  | some retainedBytes =>
+    let server ← register server { retainedBytes } limits planner
+    Grpc.listenH2c config (handler server limits)
+
 end Hydra.Scheduler.Grpc.Upload

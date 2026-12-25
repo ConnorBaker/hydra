@@ -1,6 +1,8 @@
 module
 
 public import HydraWorker.ExecutionAuthority.Core
+import HydraFoundation.Config
+import HydraFoundation.Fs
 import Lean.Data.Json
 
 /-!
@@ -65,26 +67,19 @@ public structure Boundary where
   name : String
   private pinned : IO.Ref (Option (Option (String × String)))
 
-private def readIfPresent (file : System.FilePath) : IO (Option ByteArray) := do
-  try
-    return some (← IO.FS.readBinFile file)
-  catch error =>
-    match error with
-    | .noFileOrDirectory .. => return none
-    | _ => throw error
+private def readIfPresent (file : System.FilePath) : IO (Option ByteArray) :=
+  Hydra.Fs.absentOr (IO.FS.readBinFile file)
 
-private def writeRecord (file : System.FilePath) (contents : String) : IO Unit := do
-  let staging := file.withExtension "pending"
-  IO.FS.writeBinFile staging contents.toUTF8
-  IO.FS.rename staging file
+private def writeRecord (file : System.FilePath) (contents : String) : IO Unit :=
+  Hydra.Fs.writeAtomic file contents (file.withExtension "pending")
 
-private def freshNonce : IO String := do
-  return (toJson ((← IO.getRandomBytes 16).data.map UInt8.toNat)).compress
+private def freshNonce : IO String :=
+  Hydra.Config.randomByteArrayJson 16
 
 /-- Open an authority provisioned earlier. An absent or malformed scope record
 cannot supply authority over permits. -/
 public def Boundary.reopen (directory : System.FilePath) : IO Boundary := do
-  unless directory.isAbsolute do
+  unless Hydra.Config.isSafeAbsolutePath directory do
     throw (IO.userError "execution boundary requires an absolute path")
   let directory ← IO.FS.realPath directory
   let bytes ← IO.FS.readBinFile (directory / "boundary.json")
@@ -99,32 +94,17 @@ public def Boundary.reopen (directory : System.FilePath) : IO Boundary := do
 /-- Provision a new authority inside an existing protected parent. Operators
 reopen this same directory when a controller or executor is replaced. -/
 public def Boundary.openNew (directory : System.FilePath) : IO Boundary := do
-  unless directory.isAbsolute do
+  unless Hydra.Config.isSafeAbsolutePath directory do
     throw (IO.userError "execution boundary requires an absolute path")
   let name ← freshNonce
   IO.FS.createDir directory
   writeRecord (directory / "boundary.json") name
   Boundary.reopen directory
 
-private def linkIfAbsent (staging file : System.FilePath) : IO Bool := do
-  try
-    IO.FS.hardLink staging file
-    return true
-  catch error =>
-    match error with
-    | .alreadyExists .. => return false
-    | _ => throw error
-
 private def Boundary.decide (boundary : Boundary) (file : System.FilePath)
     (record : ByteArray) : IO Bool := do
   let staging := boundary.directory / s!".{← freshNonce}.pending"
-  let handle ← IO.FS.Handle.mk staging .writeNew
-  try
-    handle.write record
-    handle.flush
-    linkIfAbsent staging file
-  finally
-    IO.FS.removeFile staging
+  Hydra.Fs.publishOnce staging file record
 
 private def Boundary.checkScope (boundary : Boundary) : IO Unit := do
   unless (← IO.FS.readBinFile (boundary.directory / "boundary.json")) == boundary.name.toUTF8 do

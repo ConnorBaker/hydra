@@ -81,18 +81,32 @@ private def columns (snapshot : Snapshot) : Array Snapshot.Selection :=
 
 /-- Integers and row activity sums at or below this bound are exactly
 representable in binary64. The solver can still use numerical tolerances. -/
-private def maxExactUnits : Nat := 2^53 - 1
+public def maxExactUnits : Nat := 2^53 - 1
 
-private def formatModel (snapshot : Snapshot) (offers : Array Snapshot.Selection) :
+private def formatObjectiveTerm (weight : Int) (name : String) : String :=
+  if weight < 0 then s!" - {weight.natAbs} {name}"
+  else s!" + {weight} {name}"
+
+private def formatModel (snapshot : Snapshot) (offers : Array Snapshot.Selection)
+    (weightOf : Snapshot.Request → Int := fun _ => 1) :
     Except Error String := do
   let mut rows := #[]
   let mut columnIndex := 0
+  let mut objectiveTerms := #[]
+  let mut objectiveBound : Nat := 0
   for (request, requestIndex) in snapshot.requests.zipIdx do
+    let w := weightOf request
     unless request.alternatives.isEmpty do
       let terms := (List.range request.alternatives.size).map fun offset =>
         s!" + 1 {column (columnIndex + offset)}"
       rows := rows.push s!"r{requestIndex}:\n{String.intercalate "\n" terms} <= 1"
+      if w != 0 then
+        objectiveBound := objectiveBound + w.natAbs
+        for offset in List.range request.alternatives.size do
+          objectiveTerms := objectiveTerms.push (formatObjectiveTerm w (column (columnIndex + offset)))
       columnIndex := columnIndex + request.alternatives.size
+  if objectiveBound > maxExactUnits then
+    throw (.outsideNumericDomain "objective")
   let indexedOffers := offers.zipIdx
   for (resource, dimension) in snapshot.resources.zipIdx do
     let residual := resource.limit - resource.held
@@ -109,7 +123,7 @@ private def formatModel (snapshot : Snapshot) (offers : Array Snapshot.Selection
         throw (.outsideNumericDomain resource.name)
       rows := rows.push s!"d{dimension}:\n{String.intercalate "\n" terms.toList} <= {residual}"
   let names := (List.range offers.size).map column
-  let objective := String.intercalate "\n" (names.map (s!" + 1 {·}"))
+  let objective := if objectiveTerms.isEmpty then " + 0 x0" else String.intercalate "\n" objectiveTerms.toList
   return s!"Maximize\n objective:\n{objective}\nSubject To\n{String.intercalate "\n" rows.toList}\nBinary\n {String.intercalate "\n " names}\nEnd\n"
 
 private def checked (snapshot : Snapshot) (selected : Array Snapshot.Selection) :
@@ -142,7 +156,16 @@ private def binaryValues (offers : Array Snapshot.Selection) (body : List String
   return (offers.zip values).filterMap fun (offer, selected) =>
     if selected == some true then some offer else none
 
-private def columnValues (offers : Array Snapshot.Selection) (lines : List String) :
+private def selectedObjective (snapshot : Snapshot) (selected : Array Snapshot.Selection)
+    (weightOf : Snapshot.Request → Int) : Int :=
+  selected.foldl (init := 0) fun acc selection =>
+    let w := match snapshot.requests.find? (·.id == selection.requestId) with
+      | some req => weightOf req
+      | none => 0
+    acc + w
+
+private def columnValues (snapshot : Snapshot) (offers : Array Snapshot.Selection) (lines : List String)
+    (weightOf : Snapshot.Request → Int := fun _ => 1) :
     Except Error (Array Snapshot.Selection) := do
   let words := fun (line : String) => (line.splitOn " ").filter (!·.isEmpty)
   let objective :: report := lines
@@ -159,8 +182,9 @@ private def columnValues (offers : Array Snapshot.Selection) (lines : List Strin
   unless words heading == ["#", "Columns", toString offers.size] do
     throw (.invalidSolution "HiGHS column count does not match the model")
   let selected ← binaryValues offers body
-  unless words objective == ["Objective", toString selected.size] do
-    throw (.invalidSolution "HiGHS objective does not match the selected request count")
+  let expected := selectedObjective snapshot selected weightOf
+  unless words objective == ["Objective", toString expected] do
+    throw (.invalidSolution "HiGHS objective does not match the selected request weight sum")
   return selected
 
 private def checkSnapshot (snapshot : Snapshot) : Except Error Unit :=
@@ -168,9 +192,10 @@ private def checkSnapshot (snapshot : Snapshot) : Except Error Unit :=
 
 /-- Interpret the pinned solver's raw solution format. Every column must
 appear exactly once with a binary value in the primal section. Check
-the unit objective against the number selected. Optimality remains
+the objective against the selected request weight sum. Optimality remains
 a solver report even after exact feasibility validation. -/
-public def interpretSolution (snapshot : Snapshot) (raw : String) : Except Error (Outcome snapshot) := do
+public def interpretSolution (snapshot : Snapshot) (raw : String)
+    (weightOf : Snapshot.Request → Int := fun _ => 1) : Except Error (Outcome snapshot) := do
   checkSnapshot snapshot
   let lines := ((raw.splitOn "\n").map (·.trimAscii.toString)).filter (!·.isEmpty)
   let "Model status" :: modelStatus :: "# Primal solution values" :: availability :: body := lines
@@ -181,7 +206,7 @@ public def interpretSolution (snapshot : Snapshot) (raw : String) : Except Error
   match termination, availability with
   | .optimal, "Feasible" | .timeLimit, "Feasible" | .iterationLimit, "Feasible"
   | .solutionLimit, "Feasible" =>
-    return .candidate (← checked snapshot (← columnValues (columns snapshot) body)) termination
+    return .candidate (← checked snapshot (← columnValues snapshot (columns snapshot) body weightOf)) termination
   | .optimal, _ =>
     throw (.invalidSolution "HiGHS reported an optimum without a feasible incumbent")
   | _, "None" | _, "Infeasible" =>
@@ -193,7 +218,8 @@ private def duration (ms : Nat) : String :=
   let millis := (toString (1000 + ms % 1000)).drop 1
   s!"{ms / 1000}.{millis}"
 
-private def run (config : Config) (snapshot : Snapshot) (lp : String) :
+private def run (config : Config) (snapshot : Snapshot) (lp : String)
+    (weightOf : Snapshot.Request → Int := fun _ => 1) :
     IO (Except Error (Outcome snapshot)) :=
   IO.FS.withTempDir fun directory => do
     let model := directory / "placement.lp"
@@ -218,20 +244,23 @@ private def run (config : Config) (snapshot : Snapshot) (lp : String) :
       return .error (.processFailure s!"HiGHS process exited with {process.exitCode}: {process.stderr.trimAscii}")
     if !(← solution.pathExists) then
       return .error (.processFailure "HiGHS did not write a solution report")
-    return interpretSolution snapshot (← IO.FS.readFile solution)
+    return interpretSolution snapshot (← IO.FS.readFile solution) weightOf
 
 /-- Run the external solver for one finite snapshot. Candidate validation
-uses the original natural-number quantities and complete offer identities. -/
-public def solve (config : Config) (snapshot : Snapshot) : IO (Except Error (Outcome snapshot)) := do
+uses the original natural-number quantities and complete offer identities.
+Optional `weightOf` assigns integer objective weights (default `1` per request);
+the sum of absolute weights is bounded by `maxExactUnits`. -/
+public def solve (config : Config) (snapshot : Snapshot)
+    (weightOf : Snapshot.Request → Int := fun _ => 1) : IO (Except Error (Outcome snapshot)) := do
   if let .error error := checkSnapshot snapshot then return .error error
   let offers := columns snapshot
   if offers.isEmpty then return (checked snapshot #[]).map (Outcome.candidate · .emptyModel)
   if !config.solver.isAbsolute || !config.timeout.isAbsolute || config.solveTimeMs == 0 then
     return .error (.processFailure "HiGHS requires absolute executable paths and a positive solve limit")
-  match formatModel snapshot offers with
+  match formatModel snapshot offers weightOf with
   | .error error => return .error error
   | .ok lp =>
-    try run config snapshot lp
+    try run config snapshot lp weightOf
     catch error => return .error (.processFailure error.toString)
 
 end Hydra.Scheduler.Highs

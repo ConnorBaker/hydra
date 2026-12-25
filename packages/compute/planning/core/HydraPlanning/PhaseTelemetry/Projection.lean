@@ -15,6 +15,17 @@ open Lean
 open Hydra.Usage.PhaseProfile
 export Hydra.Usage.PhaseProfile (Clock Point Citation Execution RetainedProfile)
 
+/-- Shared provenance metadata carried by both acquired `Profile` records and
+projected `Observed` summaries. -/
+public structure Provenance where
+  resultRow : Option Nat
+  execution : Option Execution
+  acquiredAtMs : Nat
+  kind : Kind
+  clock : Option Clock
+  scope : Option Scope
+  deriving ToJson
+
 /-- An acquired history record. The Tribuchet archive supplies a result row
 identity. A native profile supplies its physical execution binding. -/
 public structure Profile where
@@ -111,6 +122,15 @@ public structure Observed where
   clock : Option Clock
   scope : Option Scope
   deriving ToJson
+
+/-- Extract shared provenance metadata from a `Profile`. -/
+@[expose] public def Profile.provenance (profile : Profile) : Provenance :=
+  ⟨profile.resultRow, profile.execution, profile.acquiredAtMs, profile.kind,
+    profile.clock, profile.scope⟩
+
+/-- Extract shared provenance metadata from an `Observed` summary. -/
+@[expose] public def Observed.provenance (obs : Observed) : Provenance :=
+  ⟨obs.resultRow, obs.execution, obs.acquiredAtMs, obs.kind, obs.clock, obs.scope⟩
 
 /-- The `resources` and `offers` fields match the durable queue forecast file.
 A report retains the input series, including missing held values. Only

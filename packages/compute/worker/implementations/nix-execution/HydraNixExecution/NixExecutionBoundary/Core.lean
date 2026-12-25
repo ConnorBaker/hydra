@@ -1,5 +1,7 @@
 module
 
+import HydraFoundation.Process
+
 public import HydraNixExecution.NixExecutionBoundary.Retained
 public import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 public import HydraManagedBuild.NixExecutionBoundary.Build
@@ -116,11 +118,8 @@ private def ExecutionConfig.runService (config : ExecutionConfig Ledger) (manage
         cmd := config.systemdRun.toString
         args := #["join", program.toString] ++ arguments
         inheritEnv := false }
-  let result ← IO.Process.output spawn
-  let role := match role with | .executor => "executor" | .build => "build"
-  unless result.exitCode == 0 do
-    throw (IO.userError s!"managed Nix {role} did not complete (exit {result.exitCode})\n{result.stderr}")
-  return result.stdout
+  let roleName := match role with | .executor => "executor" | .build => "build"
+  Hydra.Process.runChecked s!"managed Nix {roleName}" spawn
 
 /-- A missing reported path is insufficient. Only a checked declaration for
 the selected output can request content-addressed realization. -/

@@ -1,6 +1,7 @@
 module
 
 public import HydraPlacementRpc.Grpc.Upload.Read
+import HydraFoundation.Hex
 
 /-! SnapshotUpload caller. Each append packs complete requests up to the
 message bound. Only the current page is buffered. -/
@@ -33,8 +34,7 @@ def check (wire : UploadAck) (token : String) (snapshot : Snapshot) (offset tota
 def tokenBytes : Nat := 64
 
 def tokenShape (id : String) : Bool :=
-  id.utf8ByteSize == tokenBytes && id.toList.all fun char =>
-    ('0' ≤ char && char ≤ '9') || ('a' ≤ char && char ≤ 'f')
+  Hydra.Hex.isLowerHex tokenBytes id
 
 def appendPage (offset next : Nat) (requests : ByteArray) : Read.UploadM Unit := fun env => do
   let slice : UploadInputPage := ⟨env.token, toString offset, requests⟩
@@ -161,6 +161,13 @@ def withReadBudget (limits : Limits) (call : Read.Call) : Read.Call := fun metho
 
 end Client
 
+private def runChecked (endpoint : Client.Endpoint) (deadline : Nat) (snapshot : Snapshot)
+    (limits : Limits) : IO (Except PlanError Snapshot.Plan) :=
+  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
+    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
+  else
+    Client.run endpoint deadline snapshot limits
+
 /-- Submit a logical snapshot in bounded contiguous request pages. Reject a
 Finish that cannot fit before opening an upload. Each call owns a
 connection. Release can shorten the common deadline to 250 ms from
@@ -168,21 +175,15 @@ cleanup start. Yield a plan only after
 validating the complete returned placement against the retained snapshot. -/
 def planBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
     (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
-  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
-    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
-  else
-    Client.run (fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service)
-      deadline snapshot limits
+  runChecked (fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service)
+    deadline snapshot limits
 
 /-- Ask the server to pack Read pages within the local response ceiling.
 The hint itself counts against the request ceiling. No call is retried. -/
 def planWithReadBudgetBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
     (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
-  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
-    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
-  else
-    Client.run (fun untilMs => Client.withReadBudget limits
-      (Grpc.unaryPayloadBefore host address untilMs limits service)) deadline snapshot limits
+  runChecked (fun untilMs => Client.withReadBudget limits
+    (Grpc.unaryPayloadBefore host address untilMs limits service)) deadline snapshot limits
 
 /-- Opt in to a single Finish retry on transport failure. The caller must
 route all connections to one registration with the original upload still
@@ -190,10 +191,7 @@ live. Reusing the configured address alone cannot establish that premise.
 A refusal, malformed reply or failed Read still ends the exchange. -/
 def planWithFinishRetryBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
     (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
-  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
-    pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
-  else
-    let peer := fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service
-    Client.run (Client.retryFinish peer) deadline snapshot limits
+  runChecked (Client.retryFinish fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service)
+    deadline snapshot limits
 
 end Hydra.Scheduler.Grpc.Upload

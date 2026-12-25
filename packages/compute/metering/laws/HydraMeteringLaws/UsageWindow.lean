@@ -190,8 +190,8 @@ public theorem foldl_sup_idem {α : Type*} [SemilatticeSup α] (a d : α) (l : L
     · exact ih _ tail
 
 /-- Reference history retains expired identities. -/
-public def Batch.merge (a b : Batch Time Key) : Batch Time Key :=
-  ⟨max a.cutoff b.cutoff, a.keys ∪ b.keys⟩
+@[expose] public def Batch.merge (a b : Batch Time Key) : Batch Time Key :=
+  a ⊔ b
 
 /-- Materialized state keeps only current keys alongside their owner totals. -/
 public structure Cache (Time Key Owner Cost : Type*) where

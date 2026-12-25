@@ -3,6 +3,7 @@ module
 import HydraFoundation.Cli
 import HydraPlacementRpc.Envelope
 import HydraPlacementRpc.Grpc
+import HydraPlacementRpc.Grpc.Upload
 import HydraPlacementHighs.Highs
 
 open Hydra.Scheduler
@@ -33,22 +34,28 @@ private def propose (config : Highs.Config) (snapshot : Snapshot) :
   | .error (.processFailure reason) => return .error (.unavailable reason)
 
 private def usage :=
-  "usage: hydra-scheduler-highs HOST:PORT [--time-limit-ms MILLISECONDS] [--request-bytes N] [--reply-bytes N]"
+  "usage: hydra-scheduler-highs HOST:PORT [--time-limit-ms MILLISECONDS] [--request-bytes N] [--reply-bytes N] [--upload-bytes N]"
 
 private def serve (solver timeout address : String) (options : List String) : IO UInt32 := do
   let (limits, remaining) ← IO.ofExcept (Envelope.Limits.parseOptions options)
-  let solveTimeMs ← match remaining with
-    | [] => pure 1000
-    | ["--time-limit-ms", budget] => do
-      let some ms := budget.toNat? | throw (IO.userError usage)
-      pure ms
-    | _ => throw (IO.userError usage)
+  let rec parseExtras (solveTimeMs : Nat) (uploadBytes? : Option Nat) :
+      List String → Except String (Nat × Option Nat)
+    | [] => .ok (solveTimeMs, uploadBytes?)
+    | "--time-limit-ms" :: budget :: rest => do
+      let some ms := budget.toNat? | throw usage
+      parseExtras ms uploadBytes? rest
+    | "--upload-bytes" :: value :: rest => do
+      let some retained := value.toNat?
+        | throw "expected a decimal byte count after --upload-bytes"
+      parseExtras solveTimeMs (some retained) rest
+    | _ => .error usage
+  let (solveTimeMs, uploadBytes?) ← IO.ofExcept (parseExtras 1000 none remaining)
   let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort address)
   let config : Highs.Config := ⟨solver, timeout, solveTimeMs⟩
-  unless config.solver.isAbsolute && config.timeout.isAbsolute && solveTimeMs > 0 do
+  unless Hydra.Config.isSafeAbsolutePath config.solver &&
+      Hydra.Config.isSafeAbsolutePath config.timeout && solveTimeMs > 0 do
     throw (IO.userError "expected absolute executable paths and a positive HiGHS time limit")
-  let server := Hydra.Scheduler.Grpc.nativeServer (propose config) limits
-  Hydra.Scheduler.Grpc.serveH2c server { host, port } limits
+  Hydra.Scheduler.Grpc.Upload.serveCommand host port limits uploadBytes? (propose config)
   return 0
 
 private def parseArgs : List String → Except String (String × String × String × List String)

@@ -1,5 +1,7 @@
 module
 
+import HydraFoundation.Hex
+
 public import HydraWorker.Control
 public import HydraWorker.LaunchDescriptor.Core
 public import HydraWorker.LaunchDescriptor.NamedCapacity
@@ -109,7 +111,7 @@ public structure Receipt (handle : Dispatch) (mode : DescriptorMode := .exact) w
   closureSha256 : String
 
 private def validDigest (hash : String) : Bool :=
-  hash.length == 64 && hash.toList.all ("0123456789abcdef".contains ·)
+  Hydra.Hex.isLowerHex 64 hash
 
 /-- Read an accepted terminal receipt for one exact historical grant.
 This check consults no files or live store metadata. -/

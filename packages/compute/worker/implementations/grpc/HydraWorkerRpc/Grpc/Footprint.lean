@@ -99,8 +99,6 @@ def client (endpoint : Hydra.Transport.Grpc.Endpoint) (claimant : UInt64)
     let untilMs := min deadline (← endpoint.deadline)
     unless call.request.claimant == claimant && (← IO.monoMsNow) < untilMs do return none
     let request := encodeRequest (← IO.getRandomBytes 32) scope call
-    let .ok decoded := decodeRequest claimant scope request | return none
-    unless decoded = call do return none
     let bytes ← fetch endpoint untilMs request
     let missing := decodeReply request bytes
     if (← IO.monoMsNow) ≥ untilMs then return none

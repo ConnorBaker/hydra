@@ -1,5 +1,7 @@
 module
 
+import HydraFoundation.Time
+
 public import HydraNixExecution.NixExecutionBoundary.Core
 public import HydraWorkerRecoveryPostgres.Service
 public import HydraNixExecutionRecovery.SQLiteRoute
@@ -117,17 +119,26 @@ private def LaunchLedger.observeClaim (ledger : LaunchLedger) (grant : Handle UI
   let some observe := ledger.routedObservation? grant origin
     | return .observed (← ledger.readClaim grant origin)
   let deadline := (← IO.monoMsNow) + 60000
-  repeat
-    if ← IO.checkCanceled then throw (IO.userError "managed Nix claim observation canceled")
-    let observed ← observe
-    if ← IO.checkCanceled then throw (IO.userError "managed Nix claim observation canceled")
-    let expired := (← IO.monoMsNow) ≥ deadline
-    match observed with
-    | .pending => if expired then return .routeStillPending
-    | .published (.ok claim) => return .observed claim
-    | .published (.error error) => if expired then throw error
-    IO.sleep 250
-  return .observed none
+  let lastError ← IO.mkRef (none : Option IO.Error)
+  let result : Except IO.Error ClaimObservation ← (do
+    try
+      return .ok <| ← Hydra.Time.pollUntil deadline 250 (fun _ => do
+        match ← observe with
+        | .pending =>
+          lastError.set none
+          return none
+        | .published (.ok claim) => return some (.observed claim)
+        | .published (.error error) =>
+          lastError.set (some error)
+          return none)
+        (IO.userError "routeStillPending")
+        (canceled := IO.userError "managed Nix claim observation canceled")
+    catch err =>
+      if err.toString == "routeStillPending" then
+        if let some cause ← lastError.get then return .error cause
+        return .ok .routeStillPending
+      return .error err)
+  IO.ofExcept result
 
 private def LaunchLedger.observeWithReader (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
     (origin : Option (String × String)) (remote : RemoteReader) (rooted : Bool) :

@@ -43,8 +43,6 @@ def register (server : _root_.Grpc.Server) {route : Route} (authority : At route
 private def invoke (endpoint : Endpoint) (route : Route) (command : Command) : IO (Response command) := do
   let nonce ← IO.getRandomBytes 32
   let request := encodeRequest nonce route command
-  unless (← IO.ofExcept (decodeRequest route request)) = (nonce, command) do
-    throw (IO.userError "managed admission command did not round-trip")
   let payload ← UnaryEndpoint.callBodyBefore
     ⟨service, method, "managed admission", maxReply, 2 * maxReply⟩
     endpoint (← endpoint.deadline) request

@@ -62,25 +62,11 @@ def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
       ← Strict.canonicalUInt64 wire.claimant "worker identifier",
       ← Strict.canonicalNat wire.assignment "worker identifier", wire.profile⟩⟩
 
-/-- Canonical codec for `DispatchHandle` over `HeldDispatch`. -/
-def handleCodec : CanonicalCodec DispatchHandle where
-  encode := encodeHandle
-  decode := decodeHandle
-  label := "worker dispatch"
-
 /-- Serve a unary gRPC server over H2C, rejecting compressed or non-singleton
 request frames before invoking the server dispatcher. -/
 def serveUncompressedUnary (host : String) (port : UInt16) (maxRequestBytes : Nat)
     (errorMessage : String) (server : _root_.Grpc.Server) : IO Unit :=
-  let handler : H2.StreamHandler := server.handlerFor
   Hydra.Transport.Grpc.listenH2c { host, port } <|
-    Hydra.Transport.Grpc.limitUnaryRequest maxRequestBytes fun stream headers data ended sent => do
-      if ended then
-        let frame := Bytes.Slice.ofByteArray data
-        unless (Bytes.BE.readU32 frame 1).any (fun size => size.toNat + 5 == data.size) &&
-            frame.get! 0 == 0 do
-          let status := _root_.Grpc.Status.invalidArgument errorMessage
-          return { headers := _root_.Grpc.Metadata.trailersOnly status }
-      handler stream headers data ended sent
+    Hydra.Transport.Grpc.serveSingleUncompressedFrame maxRequestBytes errorMessage server.handlerFor
 
 end Hydra.Agent.Grpc

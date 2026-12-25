@@ -57,13 +57,13 @@ private def openSampler (file : String) (allowMemoryOnly : Bool := false) : IO (
   unless config.intervalMs > 0 && config.intervalMs < UInt32.size do
     throw (IO.userError "configure a positive 32-bit intervalMs")
   let systemctl ← manager config.systemctl
-  unless systemctl.isAbsolute && !systemctl.toString.contains '\x00' &&
+  unless Hydra.Config.isSafeAbsolutePath systemctl &&
       !config.worker.trimAscii.isEmpty && !config.unit.trimAscii.isEmpty &&
       !config.unit.any (fun c => ['\x00', '/', '*', '?', '['].contains c) do
     throw (IO.userError "configure a worker, one exact systemd unit and an absolute manager path")
   let interval := config.intervalMs.toUInt32
   if let some pin := pin? then
-    unless pin.stat.isAbsolute && !pin.stat.toString.contains '\x00' &&
+    unless Hydra.Config.isSafeAbsolutePath pin.stat &&
         pin.expected.worker == config.worker do
       throw (IO.userError "configure an absolute stat and a matching worker for the pinned meter")
     return pin.collect systemctl "/sys/fs/cgroup" config.unit config.worker

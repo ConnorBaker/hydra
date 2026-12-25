@@ -51,8 +51,8 @@ public instance [DecidableEq Key] : SemilatticeSup (CpuCut Key) where
   sup_le _ _ _ h1 h2 := ⟨max_le h1.1 h2.1, sup_le h1.2 h2.2⟩
 
 /-- Replaying an older delivery cannot replace a correction or lower the cutoff. -/
-public def CpuCut.merge [DecidableEq Key] (a b : CpuCut Key) : CpuCut Key :=
-  ⟨max a.revision b.revision, a.batch.merge b.batch⟩
+@[expose] public def CpuCut.merge [DecidableEq Key] (a b : CpuCut Key) : CpuCut Key :=
+  a ⊔ b
 
 namespace CpuHistory
 
@@ -201,9 +201,8 @@ public def Before (s t : Span) : Prop :=
 end Span
 
 /-- Compare the entire observation contract, excluding the IO action. -/
-public def SameMeter (a b : Source) : Prop :=
-  a.execution = b.execution ∧ a.incarnation = b.incarnation ∧ a.worker = b.worker ∧
-  a.workKey = b.workKey ∧ a.scope = b.scope ∧ a.clock = b.clock ∧ a.kind = b.kind
+@[expose] public def SameMeter (a b : Source) : Prop :=
+  a.spec = b.spec
 
 /-- Compare each surviving reading with the committed revision. Check the
 outer interval by widths and ordering without enumerating CPU microseconds. -/

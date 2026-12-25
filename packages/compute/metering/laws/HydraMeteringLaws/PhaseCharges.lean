@@ -149,8 +149,9 @@ public theorem resume_totals
   refine ⟨rfl, resume_iff.mpr ⟨right, right, rfl, .inl ⟨rfl, by simp, rfl⟩⟩,
     UsageWindow.ingest_replay id (charges prior next) prior.batch next.batch [] [], fun o _ => ?_⟩
   rw [UsageWindow.ingest_rebuild]
-  simp [UsageWindow.rebuild, UsageWindow.Batch.merge, Allocation.batch, fresh, fresh.symm,
-    charges, Finset.sum_insert]
+  simp [UsageWindow.rebuild,
+    show ∀ a b : UsageWindow.Batch Nat Nat, a.merge b = ⟨max a.cutoff b.cutoff, a.keys ∪ b.keys⟩ from fun _ _ => rfl,
+    Allocation.batch, fresh, fresh.symm, charges, Finset.sum_insert]
 
 open UsageWindow
 
@@ -233,7 +234,8 @@ private theorem batches (start : Batch Nat Nat) :
   | nil => simp
   | cons r rs ih =>
     rw [List.map_cons, List.foldl_cons, ih]
-    simp [batch, Batch.merge]
+    simp [batch,
+      show ∀ a b : Batch Nat Nat, a.merge b = ⟨max a.cutoff b.cutoff, a.keys ∪ b.keys⟩ from fun _ _ => rfl]
 
 /-- Every accepted cursor has an unambiguous entry at its starting offset.
 The distinct offsets partition the elapsed interval covered by this stream.
