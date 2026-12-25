@@ -111,71 +111,49 @@ private def readOutput (json : Json) : Except DecodeError Output := do
     if fields.isEmpty then return .deferred else throw (.malformed "unrecognized derivation output")
   | _, _, _, _ => throw (.malformed "malformed derivation output")
 
-private theorem impl_get?_sizeOf {α β : Type} [Ord α] [SizeOf α] [SizeOf β]
-    (t : Std.DTreeMap.Internal.Impl α (fun _ => β))
-    (k : α) {v : β} (h : Std.DTreeMap.Internal.Impl.Const.get? t k = some v) :
-    sizeOf v < sizeOf t := by
-  induction t with
-  | leaf => contradiction
-  | inner sz k' v' l r ihl ihr =>
-    simp only [Std.DTreeMap.Internal.Impl.Const.get?] at h
-    split at h
-    · exact Nat.lt_trans (ihl h) (by simp +arith)
-    · exact Nat.lt_trans (ihr h) (by simp +arith)
-    · cases h
-      simp +arith
+private structure InputObjView where
+  dynamicOutputs : Option (Array (String × InputDerivation) →
+    Except DecodeError (Array (String × InputDerivation)))
+  collect : Array (String × InputDerivation) →
+    Except DecodeError (Array (String × InputDerivation))
 
-private theorem impl_foldl_push_mem {α β : Type} [SizeOf α] [SizeOf β]
-    (t : Std.DTreeMap.Internal.Impl α (fun _ => β)) (acc : Array (α × β))
-    {p : α × β} (hp : p ∈ t.foldl (fun l k v => l.push (k, v)) acc) :
-    p ∈ acc ∨ sizeOf p.2 < sizeOf t := by
-  induction t generalizing acc with
-  | leaf =>
-    simp [Std.DTreeMap.Internal.Impl.foldl, Std.DTreeMap.Internal.Impl.foldlM] at hp
-    exact .inl hp
-  | inner sz k v l r ihl ihr =>
-    simp only [Std.DTreeMap.Internal.Impl.foldl, Std.DTreeMap.Internal.Impl.foldlM, Id.run,
-      Bind.bind, Pure.pure] at hp
-    rcases ihr _ hp with hp | hlt
-    · simp only [Array.mem_push] at hp
-      rcases hp with hp | rfl
-      · rcases ihl _ hp with hp | hlt
-        · exact .inl hp
-        · exact .inr (Nat.lt_trans hlt (by simp +arith))
-      · exact .inr (by simp +arith)
-    · exact .inr (Nat.lt_trans hlt (by simp +arith))
+-- Structural recursion avoids `sizeOf` termination lemmas on `Std.TreeMap.Raw`;
+-- Lean 4.37's code generator rejects `Lean.Json.rec` and stdlib exposes no
+-- public eliminator or `sizeOf` lemma for `Std.TreeMap.Raw`.
+mutual
+  private def buildInputNode :
+      Json → (Unit → Except DecodeError InputDerivation) ×
+        Option (Array (String × InputDerivation) →
+          Except DecodeError (Array (String × InputDerivation)))
+    | .obj fields =>
+      let objView := buildInputObj fields.inner.inner
+      (fun _ => do
+        let outputs : Array String ← readField (.obj fields) "outputs"
+        let some collectDyn := objView.dynamicOutputs
+          | throw (.malformed "object expected")
+        return .node outputs (← collectDyn #[]),
+       some objView.collect)
+    | _ => (fun _ => .error (.malformed "object expected"), none)
 
-private theorem tree_toArray_sizeOf {t : Std.TreeMap.Raw String Json compare}
-    {p : String × Json} (hp : p ∈ t.toArray) :
-    sizeOf p.2 < sizeOf t := by
-  rcases t with ⟨⟨inner⟩⟩
-  rcases impl_foldl_push_mem inner _ hp with hp | hlt
-  · simp at hp
-  · exact Nat.lt_trans hlt (by simp +arith)
+  private def buildInputObj :
+      Std.DTreeMap.Internal.Impl String (fun _ => Json) → InputObjView
+    | .leaf => { dynamicOutputs := none, collect := Except.ok }
+    | .inner _ k v l r =>
+      let ihv := buildInputNode v
+      let ihl := buildInputObj l
+      let ihr := buildInputObj r
+      { dynamicOutputs := match compare "dynamicOutputs" k with
+          | .lt => ihl.dynamicOutputs
+          | .gt => ihr.dynamicOutputs
+          | .eq => ihv.2
+        collect := fun acc => do
+          let acc ← ihl.collect acc
+          let node ← ihv.1 ()
+          ihr.collect (acc.push (k, node)) }
+end
 
-private theorem tree_get?_sizeOf {t : Std.TreeMap.Raw String Json compare}
-    {k : String} {v : Json} (h : t.get? k = some v) :
-    sizeOf v < sizeOf t := by
-  rcases t with ⟨⟨inner⟩⟩
-  exact Nat.lt_trans (impl_get?_sizeOf inner k h) (by simp +arith)
-
-private def readInputDerivation (json : Json) : Except DecodeError InputDerivation := do
-  let outputs ← readField json "outputs"
-  match json with
-  | .obj fields =>
-    match hdyn : fields.get? "dynamicOutputs" with
-    | some (.obj dynFields) =>
-      let generated ← dynFields.toArray.attach.mapM fun ⟨(name, value), hmem⟩ => do
-        have : sizeOf value < 1 + sizeOf fields := by
-          have h1 : sizeOf value < sizeOf dynFields := tree_toArray_sizeOf hmem
-          have h2 : sizeOf (Json.obj dynFields) < sizeOf fields := tree_get?_sizeOf hdyn
-          have h3 : sizeOf dynFields < sizeOf (Json.obj dynFields) := by simp +arith
-          omega
-        return (name, ← readInputDerivation value)
-      return .node outputs generated
-    | _ => throw (.malformed "object expected")
-  | _ => throw (.malformed "object expected")
-termination_by sizeOf json
+private def readInputDerivation (json : Json) : Except DecodeError InputDerivation :=
+  (buildInputNode json).1 ()
 
 private def readDerivation (json : Json) : Except DecodeError Derivation := do
   checkVersion json

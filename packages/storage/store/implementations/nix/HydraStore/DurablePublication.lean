@@ -164,9 +164,12 @@ absolute path to the cache's secret signing key. -/
 public structure Target where
   policy : CachePolicy
   signingKey : System.FilePath
-  /-- Optional extra flags passed to `nix copy` (e.g. `#["--derivation"]`). -/
-  copyFlags : Array String := #[]
+  /-- Pass `--derivation` to `nix copy` when publishing derivations. -/
+  derivationMode : Bool := false
   deriving BEq, DecidableEq, Repr
+
+private def copyModeArgs (derivationMode : Bool) : Array String :=
+  if derivationMode then #["--derivation"] else #[]
 
 /-- Parse a worker `publicationCache` JSON object strictly. -/
 public def Target.fromJsonStrict (json : Json) : Except String Target := do
@@ -298,7 +301,7 @@ public def publish (nix : System.FilePath) (originClient : Nix.Client)
   let pub ← target.publicKey nix
   let rootPaths := origin.roots.map Artifact.path
   discard <| runNix nix
-    (freshCacheArgs ++ #["copy"] ++ target.copyFlags ++
+    (freshCacheArgs ++ #["copy"] ++ copyModeArgs target.derivationMode ++
       #["--from", originClient.store, "--to", writeSel, "--"] ++ rootPaths)
   let (rawJson, remoteTable) ← readRemoteClosure nix readSel origin.scope.storeDir rootPaths
   if checked : checkClosure remoteTable origin.roots = true ∧
@@ -315,7 +318,7 @@ from PostgreSQL. Fails closed on bad credentials, missing dependencies,
 unsigned entries, or metadata mismatch. -/
 public def recover (nix : System.FilePath) (cache : Nix.Client) (destination : Nix.Client)
     (scope : Scope) (root : Artifact) (expectedClosureSha256 : Option String)
-    (trustedPublicKey : Option String := none) (copyFlags : Array String := #[]) : IO Receipt := do
+    (trustedPublicKey : Option String := none) (derivationMode : Bool := false) : IO Receipt := do
   let (rawJson, remoteTable) ← readRemoteClosure nix cache.store scope.storeDir #[root.path]
   unless checkClosure remoteTable #[root] do
     throw (IO.userError "remote binary cache closure does not match the recorded root artifact")
@@ -324,7 +327,7 @@ public def recover (nix : System.FilePath) (cache : Nix.Client) (destination : N
   verifyRemoteSignatures nix cache.store rawJson remoteTable trustedPublicKey
   let copyTrust ← verifyTrustOptions trustedPublicKey
   discard <| runNix nix
-    (freshCacheArgs ++ copyTrust ++ #["copy"] ++ copyFlags ++
+    (freshCacheArgs ++ copyTrust ++ #["copy"] ++ copyModeArgs derivationMode ++
       #["--from", cache.store, "--to", destination.store, "--", root.path])
   let received ← PublicationEvidence.captureWithVerifyOptions nix destination scope #[root]
     (some remoteTable) copyTrust

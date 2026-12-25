@@ -35,12 +35,6 @@ public theorem mem_admissibleResults_iff
           ∀ name : names, interpretation.output terminal name = some (answer name) :=
   Iff.rfl
 
-/-- The selected part of one derivation’s output graph. Unselected
-outputs and observations of other derivations impose no constraints. -/
-public def Interpretation.selectedGraph (drv : Derivation) (names : Set Name)
-    (i : Interpretation Derivation Name Artifact) : Set (Name × Artifact) :=
-  {row | row.1 ∈ names ∧ i.output drv row.1 = some row.2}
-
 variable {Id Key Provenance JobName Job Diagnostic Answer : Type*}
 
 /-- Realize the request determined by a reported job, retaining its cited
