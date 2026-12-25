@@ -287,7 +287,7 @@ def groupedConfig (command : Command) (json : Json) (c : ScheduledConfig.Config)
               | .error err => .fail err
               | .ok queue =>
                 let qFields := Hydra.Config.checkFields queue #["evaluator", "destination", "scope",
-                  "wireHistory", "evaluationPlacement", "rule"] unsupported
+                  "wireHistory", "evaluationPlacement", "rule", "evaluationGroupBudget"] unsupported
                 let histCheck (key : String) :=
                   let extraHist := if key == "evaluator" then #["invocationRange"] else #[]
                   Hydra.Config.fieldWith queue key fun histJson =>

@@ -3,6 +3,7 @@ module
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 public import HydraQueuePostgres.NamedEvaluationMaterialization.GroupExpansion
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
+public import HydraQueuePostgres.GroupEvaluationBudget
 public import HydraQueue.NamedEvaluationMaterialization.Delivery
 import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
@@ -27,16 +28,64 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
 namespace Reconcile
 
-private def admitAndObserve (l : ManagedWarm.Transfer grouped) (trigger : Scheduled.Trigger)
-    {id : JournalAuthority.Id} (route : Protected ε id) (held : IO Unit) : IO (Option Grant) := do
+private def readOnlyLedgerTx (e : ManagedWarm.Ledger) : Hydra.Sql.Postgres.Transaction :=
+  fun sql _ => e.writer sql true
+
+private def admitWithGroupBudget (l : ManagedWarm.Transfer grouped)
+    (policy : GroupEvaluationBudget.Policy) (call : Call) : IO AdmissionLoop.Exit := do
   let e := l.evaluator
-  let _ ← Scheduled.enroll l trigger route
-  let .stopped ← PostgresAdmission.Identity.runOnce e.source e.writer e.config 8 "evaluation"
-      (fun frame => pure frame.plan) (fun events => do
-        for event in events do if let some cause := event.unavailable then throw cause)
+  let c := e.config
+  let gtx := l.destination.writer
+  let s := PostgresAdmission.Identity.scope e.source e.writer c
+  let tx := PostgresAdmission.Identity.ledger e.writer s
+  let guarded := PostgresAdmission.Enrollment.ledger tx s
+  let read := PostgresAdmission.Identity.read e.source c
+  s.binding.verify
+  discard <| PostgresRegistration.Cursor.observe tx s
+  let basePort := PostgresAdmission.Enrollment.port tx s read 8
+  let checkWithBudget (cand : Call) : IO Bool := do
+    unless ← basePort.check cand do return false
+    let demand ← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand cand)
+    let gid := GroupEvaluationBudget.Postgres.grantId c.pin.identity cand
+    GroupEvaluationBudget.Postgres.acquireHold gtx policy gid 0 cand.request.claimant demand
+  let budgetPort : RegistrationAdmission.Port := { basePort with check := checkWithBudget }
+  let journal ← PostgresGrantProposalJournal.recoverWith guarded (PostgresAdmission.journalName s)
+  let store ← ResourceReservedPostgres.reopen guarded c.pool c.limits c.pin.identity
+  let targetReqId := Planning.requestId call.key
+  let planner (frame : Hydra.Scheduler.Snapshot) : IO (Except String Hydra.Scheduler.Snapshot.Plan) :=
+    return frame.plan.map fun p => { p with selected := p.selected.filter (·.requestId == targetReqId) }
+  let outcome ← (RegistrationAdmission.runOnce budgetPort journal store "evaluation" planner fun events => do
+    for event in events do if let some cause := event.unavailable then throw cause).toBaseIO
+  match outcome with
+  | .ok exit => return exit
+  | .error err =>
+    if RegistrationAdmission.isOptimisticContention err then return .stopped
+    throw err
+
+private def admitAndObserve (l : ManagedWarm.Transfer grouped) (trigger : Scheduled.Trigger)
+    {id : JournalAuthority.Id} (route : Protected ε id) (held : IO Unit)
+    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO (Option Grant) := do
+  let e := l.evaluator
+  let call ← Scheduled.enroll l trigger route
+  let lro := readOnlyLedgerTx e
+  if let some policy := groupBudget then
+    discard <| GroupEvaluationBudget.Postgres.reconcileLane l.destination.writer lro e.config.pin.identity
+    let demand ← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand call)
+    let gid := GroupEvaluationBudget.Postgres.grantId e.config.pin.identity call
+    let acquired ← GroupEvaluationBudget.Postgres.acquireHold l.destination.writer policy gid 0 call.request.claimant demand
+    unless acquired do return none
+  let .stopped ← match groupBudget with
+      | none =>
+        PostgresAdmission.Identity.runOnce e.source e.writer e.config 8 "evaluation"
+          (fun frame => pure frame.plan) (fun events => do
+            for event in events do if let some cause := event.unavailable then throw cause)
+      | some policy => admitWithGroupBudget l policy call
     | throw (IO.userError "interrupted evaluator admission")
   held
-  Scheduled.observe l trigger route
+  let obs ← Scheduled.observe l trigger route
+  if groupBudget.isSome then
+    discard <| GroupEvaluationBudget.Postgres.reconcileLane l.destination.writer lro e.config.pin.identity
+  return obs
 
 /-- Enroll and transfer only the named trigger. Admission and held visits each
 advance one bounded round for the whole dedicated evaluator roster. Return
@@ -568,24 +617,31 @@ private def repairTransferredWinner (link : GroupLink) (render : Render)
 private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
     (held : IO Unit)
-    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Bool := do
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none)
+    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO Bool := do
   let link ← verifiedGroup l
   let trigger ← triggerAt link.evaluator scope token placement
   let (call, original) ← Scheduled.proposal link trigger route
   let e := link.evaluator
   let c := e.config
   let table := ResourceReservedPostgres.table
+  let syncGroupBudget : IO Unit := do
+    if groupBudget.isSome then
+      discard <| GroupEvaluationBudget.Postgres.reconcileLane link.destination.writer (readOnlyLedgerTx e) c.pin.identity
+  syncGroupBudget
   let view ← ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call
   match view.winner with
   | none =>
-    let some g ← admitAndObserve link trigger route held | return false
+    let some g ← admitAndObserve link trigger route held groupBudget | return false
     ManagedWarm.deliverGroup link render g route
   | some winner =>
     if winner.row.assignment == 1 then
       unless view.receipt = some (.recorded (.granted 0)) ∧
           (← PostgresAdmission.Identity.recover e.source e.writer c call) = some original do
         throw (IO.userError "unconfirmed scheduled evaluator grant")
-      return ← repairTransferredWinner link render trigger ⟨call, 0, id.val⟩ winner view.entry mkRender
+      let res ← repairTransferredWinner link render trigger ⟨call, 0, id.val⟩ winner view.entry mkRender
+      syncGroupBudget
+      return res
     unless winner.row.assignment == 0 ∧
         view.receipt = some (.recorded (.granted 0)) ∧
         winner.row.call = call ∧
@@ -599,6 +655,7 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
       if isTerminal0 && (winner.held || view.charged == some true) then
         let store ← ResourceReservedPostgres.reopen link.tx c.pool c.limits c.pin.identity
         discard <| store.authority.release g.call.key 0
+      syncGroupBudget
     let checkAbandoned : IO Bool := do
       if view.entry == .terminal 0 .cancelled then return true
       let hasAbandoned ← link.tx s!"SELECT to_regclass('{table}.abandoned_evaluations') IS NOT NULL" true
@@ -620,13 +677,13 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
     if pending then
       repair
       releaseIfTerminalHeld
-      if view.entry == .pending (some 0) then held
+      if view.entry == .pending (some 0) then held; syncGroupBudget
       return true
     if (← IO.ofExcept (ManagedWarm.resume link work snapshot)) != snapshot.position.next then
       unless ← alreadyDelivered link render g work snapshot mkRender do
         repair
       releaseIfTerminalHeld
-      if view.entry == .pending (some 0) then held
+      if view.entry == .pending (some 0) then held; syncGroupBudget
       return true
     if view.entry == .terminal 0 .succeeded then
       releaseIfTerminalHeld
@@ -635,7 +692,7 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
       if delivered then return true
       let (_, afterSnap) ← selectionStatus link.tx link.policy g
       return afterSnap.position.exhausted
-    let some g' ← admitAndObserve link trigger route held | return false
+    let some g' ← admitAndObserve link trigger route held groupBudget | return false
     let delivered ← ManagedWarm.deliverGroup link render g' route
     if delivered then return true
     let (_, afterSnap) ← selectionStatus link.tx link.policy g'
@@ -646,6 +703,7 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
         if view'.charged == some true || view'.winner.any (·.held) then
           let store ← ResourceReservedPostgres.reopen link.tx c.pool c.limits c.pin.identity
           discard <| store.authority.release g'.call.key 0
+        syncGroupBudget
         return true
       | _ => return false
     return false
@@ -655,11 +713,12 @@ still requires current evaluator admission and a live protected journal. -/
 public def visitGroup (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
-    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Bool := do
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none)
+    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO Bool := do
   let e := l.evaluator
   visitGroupUsing l render scope token placement route
     (NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config #[Endpoint.bound route] decode quiescent 8)
-    mkRender
+    mkRender groupBudget
 
 end Reconcile
 

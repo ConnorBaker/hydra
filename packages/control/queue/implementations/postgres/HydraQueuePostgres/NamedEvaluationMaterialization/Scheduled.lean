@@ -2,6 +2,7 @@ module
 
 public import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
+public import HydraQueue.GroupEvaluationBudget
 public import HydraRegistryPostgres.JobsetRunRegistry
 public import HydraCompletionPostgres.ResourceReserved
 public import HydraRegistry.JobsetRunRegistry.Allocation
@@ -387,6 +388,7 @@ public structure Config where
   scope : String
   evaluationPlacement : EvaluationEnrollment.Placement
   rule : NamedEvaluationMaterialization.Rule
+  evaluationGroupBudget : Option Hydra.Controller.GroupEvaluationBudget.Policy := none
   deriving FromJson, ToJson
 
 public def History.open (h : History) (psql : System.FilePath) (scopes : Array String)

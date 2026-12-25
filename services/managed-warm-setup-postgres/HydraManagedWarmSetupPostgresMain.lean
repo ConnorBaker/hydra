@@ -27,6 +27,7 @@ import HydraJobsetApi.Service.Types
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueueNix.DurableQueue.RealizationEligibility.Registration
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.GroupEvaluationBudget
 
 /-! One installation under exclusive custody of three fresh databases on
 the same protected writer. Each database transaction commits separately.
@@ -54,6 +55,7 @@ private structure Setup where
   controllerTerm : Option Json := none
   issue : Option WarmPool.Postgres.Managed.Intake.Lease.Issue := none
   invocationRange : Option NamedEvaluationMaterialization.Postgres.ScheduledConfig.RangePin := none
+  evaluationGroupBudget : Option Hydra.Controller.GroupEvaluationBudget.Policy := none
   deriving Lean.FromJson
 
 private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
@@ -71,7 +73,8 @@ private def groupedSetup (c : Setup) (raw : Json) : Except String Bool := do
     match key with
     | "source" | "ledger" | "managed" | "project" | "jobset" | "host" | "port"
     | "evaluationPlacement" | "evaluationResourceLimits" | "realizationResourceLimits"
-    | "rule" | "groupedManaged" | "reserveWhileCold" | "scalerElection" | "invocationRange" => pure ()
+    | "rule" | "groupedManaged" | "reserveWhileCold" | "scalerElection" | "invocationRange"
+    | "evaluationGroupBudget" => pure ()
     | "controlledIntake" =>
       if ← Lean.fromJson? (α := Bool) v then throw s!"incompatible grouped setup field: {key}"
     | _ => throw s!"unsupported grouped setup field: {key}"
@@ -207,6 +210,9 @@ private def setupResult (c : Setup) (grouped : Bool) (fleet : WarmPool.Postgres.
     ("destination", receipt d c.managed c.managed none),
     ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
     ("evaluationPlacement", toJson c.evaluationPlacement), ("rule", toJson c.rule)]
+  let pins := match c.evaluationGroupBudget with
+    | none => pins
+    | some policy => pins.setObjVal! "evaluationGroupBudget" (toJson policy)
   let result := Json.mkObj [("project", toJson c.project), ("jobset", toJson c.jobset),
     ("host", toJson c.host), ("port", toJson c.port), ("managedWarmQueue", pins)]
   if elastic then
@@ -482,6 +488,9 @@ private def verifyRecoveredReceipt (psql : System.FilePath) (c : Setup) (savedRe
     let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
       ⟨eLed, dLed, ⟨scheduledCfg.wireHistory, scheduledCfg.scope⟩, scheduledCfg.rule⟩
     NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
+    GroupEvaluationBudget.Postgres.verifySetupLane manTx scheduledCfg.wireHistory scheduledCfg.scope
+      scheduledCfg.evaluationGroupBudget c.project c.jobset eLed.config.pin.identity
+      eLed.config.origin.evaluation eLed.config.allocation
   else
     let #[placement] := scheduledCfg.rule.placements
       | throw (IO.userError "expected one placement in non-grouped recovered receipt")
@@ -586,6 +595,10 @@ private def inspectInstallation (psql path : System.FilePath) (kind : String) (v
 private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
     IO (Tx → Tx → Tx → IO Json) := do
   let grouped ← IO.ofExcept (groupedSetup c raw)
+  if let some budget := c.evaluationGroupBudget then
+    unless grouped && c.invocationRange.isSome do
+      throw (IO.userError "evaluationGroupBudget requires groupedManaged and a disjoint invocationRange")
+    discard <| GroupEvaluationBudget.Postgres.validatePolicy budget
   let (election, realLimits, evalLimits) ← IO.ofExcept <| Hydra.Config.decodeObj raw fun fields =>
     (fun e => (e, fields.get? "realizationResourceLimits", fields.get? "evaluationResourceLimits")) <$>
       Hydra.Config.fieldD fields "scalerElection" false
@@ -654,6 +667,9 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
       let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
         ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, c.rule⟩
       NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup link (idempotent := continuing)
+      if let some budget := c.evaluationGroupBudget then
+        GroupEvaluationBudget.Postgres.setupProvision managed fleet.wireHistory fleet.scope budget
+          c.project c.jobset e.pin.identity e.origin.evaluation alloc
       pure (NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link)
     else do
       let hasReportPolicy ← if continuing then do
@@ -741,7 +757,16 @@ private def attachGroup (psql path : System.FilePath) (continuing : Bool := fals
   let routes ← evaluatorRoutes c
   let tx (target : ServiceTarget) := (target.connection psql).transaction
   let (source, ledger, managed) := (tx c.source, tx c.ledger, tx c.managed)
+  if let some budget := c.evaluationGroupBudget then
+    discard <| GroupEvaluationBudget.Postgres.validatePolicy budget
   let (srcId, ledId, manId) ← checkDistinctThree source ledger managed
+  if !continuing then
+    let hasPool ← GroupEvaluationBudget.Postgres.hasGroupPool managed
+    match hasPool, c.evaluationGroupBudget with
+    | false, none => pure ()
+    | true, none => throw (IO.userError "managed fleet has a shared evaluation group budget; evaluationGroupBudget is required")
+    | false, some _ => throw (IO.userError "managed fleet does not have a shared evaluation group budget pool")
+    | true, some _ => pure ()
   if continuing then
     if let some savedReceipt ← lookupSavedReceipt managed "attach-group" raw then
       verifyRecoveredReceipt psql c savedReceipt verifyJournal
@@ -783,6 +808,8 @@ private def attachGroup (psql path : System.FilePath) (continuing : Bool := fals
   let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
     ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, c.rule⟩
   NamedEvaluationMaterialization.Postgres.ManagedWarm.installGroup link (idempotent := continuing)
+  GroupEvaluationBudget.Postgres.attachEnroll managed fleet.wireHistory fleet.scope
+    c.evaluationGroupBudget c.project c.jobset e.pin.identity e.origin.evaluation (some alloc)
   NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
   finishEvaluatorProvision source ledger e routes continuing
   let receipt := setupResult c true fleet e d true election

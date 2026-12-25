@@ -1,0 +1,361 @@
+import HydraCompletionPostgres.ResourceReserved
+import HydraQueuePostgres.GroupEvaluationBudget
+import HydraRegistryPostgres.JobsetRunRegistry
+import HydraSqlPostgres.Service
+import HydraTestSupport.Assertions
+import Lean.Data.Json
+
+/-! End-to-end PostgreSQL 18 verification of H15 shared group evaluation
+admission budgets across three jobset lanes (`demo/a`, `demo/b`, `demo/c`).
+
+CLI args: `PSQL SERVICES_FILE`
+Expected services in `SERVICES_FILE`:
+- `managed` (shared managed DB, global limit `cpu = 4`, no fairness cap)
+- `managed_fair` (second managed DB, global limit `cpu = 4`, `maxPerLane = 2`)
+- `source_a`, `ledger_a` (lane `demo/a`, invocations `1..1000`)
+- `source_b`, `ledger_b` (lane `demo/b`, invocations `1001..2000`)
+- `source_c`, `ledger_c` (lane `demo/c`, invocations `2001..3000`)
+-/
+
+open Lean Hydra Hydra.Completion Hydra.Controller
+open Hydra.Controller.GroupEvaluationBudget
+open Hydra.Controller.GroupEvaluationBudget.Postgres
+open Hydra.Sql.Postgres (ServiceTarget Transaction)
+open Hydra.TestSupport (check)
+
+private def cpu (n : Nat) : Array ResourceReservation.Charge := #[⟨"cpu", n⟩]
+
+private def mkDesc (units : Nat) : IO String :=
+  IO.ofExcept (ResourceReservation.Binding.encode ⟨"eval-work", cpu units⟩)
+
+private def grantLocal (tx : Transaction) (limits : Array ResourceReservation.Limit)
+    (req gen op claimant : UInt64) (units : Nat) : IO Unit := do
+  let table := ResourceReservedPostgres.table
+  discard <| tx s!"INSERT INTO {table}.recoverable_requests (request_id, generation, state)
+    VALUES ({req}, {gen}, 'pending') ON CONFLICT (request_id, generation) DO NOTHING; SELECT 'ok'" false
+  let desc ← mkDesc units
+  let res ← ResourceReservedPostgres.grant tx limits ⟨req, gen⟩ op ⟨claimant, none, desc⟩
+  match res with
+  | .grant (.recorded (.granted _)) => pure ()
+  | other => throw (IO.userError s!"expected local grant, got {repr other}")
+
+private def grantLocalSuccessor (tx : Transaction) (limits : Array ResourceReservation.Limit)
+    (req gen op claimant : UInt64) (units : Nat) : IO Unit := do
+  let desc ← mkDesc units
+  let res ← ResourceReservedPostgres.grant tx limits ⟨req, gen⟩ op ⟨claimant, some 0, desc⟩
+  match res with
+  | .grant (.recorded (.granted 1)) => pure ()
+  | other => throw (IO.userError s!"expected local assignment-1 grant, got {repr other}")
+
+private def releaseLocal (tx : Transaction) (req gen op : UInt64) : IO Unit := do
+  let table := ResourceReservedPostgres.table
+  let reply ← tx s!"
+    UPDATE {table}.slot_grants SET held = false
+    WHERE request_id = {req} AND generation = {gen} AND operation = {op} AND held;
+    SELECT 'ok'" false
+  check (reply == "ok") s!"failed local release for ({req}, {gen}, {op})"
+
+private def atomicLocalSwap (tx : Transaction) (limits : Array ResourceReservation.Limit)
+    (req gen predOp succOp claimant : UInt64) (units : Nat) : IO Unit := do
+  let table := ResourceReservedPostgres.table
+  let desc ← mkDesc units
+  let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits desc)
+  let descSql := Hydra.Sql.Postgres.sqlUtf8Bytes desc
+  let reply ← tx s!"
+    {ResourceReservedPostgres.lock}
+    UPDATE {table}.slot_grants SET held = false
+      WHERE request_id = {req} AND generation = {gen} AND operation = {predOp} AND held;
+    DO $sw$
+    DECLARE res text;
+    BEGIN
+      res := {table}.record_grant_request({req}, {gen}, {succOp}, {claimant}, '0', {descSql});
+      IF res IS DISTINCT FROM '1' THEN
+        RAISE EXCEPTION 'expected assignment 1, got %', res;
+      END IF;
+      INSERT INTO {table}.slot_grants (request_id, generation, operation, held, charges)
+        VALUES ({req}, {gen}, {succOp}, true, {demand});
+    END $sw$;
+    SELECT 'swapped'" false
+  check (reply == "swapped") "atomic local swap failed"
+
+private def expectFail (label : String) (action : IO α) : IO Unit := do
+  match ← action.toBaseIO with
+  | .ok _ => throw (IO.userError s!"expected refusal: {label}")
+  | .error _ => pure ()
+
+private def readUsedCpu (snap : Json) : IO Nat := do
+  let parsed : Snapshot ← IO.ofExcept (fromJson? snap)
+  return chargeFor parsed.usedUnits "cpu"
+
+private def readAvailableCpu (snap : Json) : IO Nat := do
+  let parsed : Snapshot ← IO.ofExcept (fromJson? snap)
+  return chargeFor parsed.availableUnits "cpu"
+
+private def initLane (sourceTx ledgerTx : Transaction)
+    (ranges : Array JobsetRunRegistry.InvocationRange) (owner project jobset : String)
+    (limits : Array ResourceReservation.Limit) : IO (String × String × JobsetRunRegistry.Assignment × LaneSpec) := do
+  let alloc : JobsetRunRegistry.Assignment :=
+    ⟨← IO.ofExcept (JobsetRunRegistry.Allocation.reserve owner ranges), none⟩
+  discard <| PostgresJobsetRunRegistry.openAssigned sourceTx alloc
+  let store ← ResourceReservedPostgres.openWith ledgerTx "evaluation" limits
+  let some lineage := store.authority.lineage | throw (IO.userError s!"missing lineage for {project}/{jobset}")
+  let origin := Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)
+  let spec : LaneSpec :=
+    ⟨project, jobset, lineage.identity, origin, alloc.allocation.first.toUInt64, alloc.allocation.last.toUInt64⟩
+  return (lineage.identity, origin, alloc, spec)
+
+private def insertTrigger (sourceTx : Transaction) (project jobset token : String) (inv : UInt64) : IO Unit := do
+  let scope := (toJson (project, jobset)).compress
+  let tok := Hydra.Sql.Postgres.sqlUtf8Bytes token
+  let scopeSql := Hydra.Sql.Postgres.sqlUtf8Bytes scope
+  let reply ← sourceTx s!"
+    INSERT INTO hydra_jobset_run_registry.runs (invocation, scope, trigger_id, submission, binding, allocated)
+    VALUES ({inv}, {scopeSql}, {tok}, {tok}, {tok}, true);
+    SELECT 'ok'" false
+  check (reply == "ok") s!"failed to insert trigger {inv}"
+
+private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
+  let target (name : String) : ServiceTarget := ⟨name, services⟩
+  let txOf (name : String) : Transaction := (target name |>.connection psql).transaction
+  let roOf (name : String) : Transaction := fun sql _ => txOf name sql true
+
+  let managed := txOf "managed"
+  let managedRo := roOf "managed"
+  let managedFair := txOf "managed_fair"
+  let sourceA := txOf "source_a"
+  let ledgerA := txOf "ledger_a"
+  let sourceB := txOf "source_b"
+  let ledgerB := txOf "ledger_b"
+  let sourceC := txOf "source_c"
+  let ledgerC := txOf "ledger_c"
+  let roLedgerA := roOf "ledger_a"
+  let roLedgerB := roOf "ledger_b"
+  let roLedgerC := roOf "ledger_c"
+  let roSourceA := roOf "source_a"
+  let roSourceB := roOf "source_b"
+  let roSourceC := roOf "source_c"
+
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 4⟩]
+  let wireHistory := Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)
+  let fleetScope := Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)
+  let policy : Policy := { pool := "eval-group", resourceLimits := limits, maxPerLane := none }
+  let fairPolicy : Policy := { pool := "eval-fair", resourceLimits := limits, maxPerLane := some 2 }
+
+  let ranges : Array JobsetRunRegistry.InvocationRange := #[
+    ⟨"lane-a", 1, 1000⟩,
+    ⟨"lane-b", 1001, 2000⟩,
+    ⟨"lane-c", 2001, 3000⟩
+  ]
+  let (histA, origA, allocA, specA) ← initLane sourceA ledgerA ranges "lane-a" "demo" "a" limits
+  let (histB, origB, allocB, specB) ← initLane sourceB ledgerB ranges "lane-b" "demo" "b" limits
+  let (histC, origC, allocC, specC) ← initLane sourceC ledgerC ranges "lane-c" "demo" "c" limits
+  discard <| ResourceReservedPostgres.openWith managed "warm" limits
+  discard <| ResourceReservedPostgres.openWith managedFair "warm" limits
+
+  -- Verify initial pool absence check.
+  check (!(← hasGroupPool managed)) "expected no group pool before setup"
+
+  -- Provision pool and enroll lane demo/a.
+  setupProvision managed wireHistory fleetScope policy "demo" "a" histA origA (some allocA)
+  check (← hasGroupPool managed) "expected group pool after setup"
+  -- Idempotent replay of setupProvision.
+  setupProvision managed wireHistory fleetScope policy "demo" "a" histA origA (some allocA)
+
+  -- Enroll demo/b and verify idempotency.
+  attachEnroll managed wireHistory fleetScope (some policy) "demo" "b" histB origB (some allocB)
+  attachEnroll managed wireHistory fleetScope (some policy) "demo" "b" histB origB (some allocB)
+
+  -- Attach 3rd jobset demo/c: confirm 0 new journals/pools and limit remains 4.
+  attachEnroll managed wireHistory fleetScope (some policy) "demo" "c" histC origC (some allocC)
+  let poolCount ← managedRo s!"SELECT count(*) FROM {ResourceReservedPostgres.table}.group_evaluation_pool" true
+  check (poolCount == "1") s!"expected singleton group pool, got {poolCount}"
+  let laneCount ← managedRo s!"SELECT count(*) FROM {ResourceReservedPostgres.table}.group_evaluation_lanes" true
+  check (laneCount == "3") s!"expected 3 enrolled lanes, got {laneCount}"
+
+  -- Read-only verification succeeds for all three lanes.
+  verifySetupLane managedRo wireHistory fleetScope (some policy) "demo" "a" histA origA (some allocA)
+  verifySetupLane managedRo wireHistory fleetScope (some policy) "demo" "b" histB origB (some allocB)
+  verifySetupLane managedRo wireHistory fleetScope (some policy) "demo" "c" histC origC (some allocC)
+
+  -- Refusal checks: crossed profiles, overlapping ranges, duplicate identities, mismatched pool binding.
+  let freshHist := Hydra.Sql.encodeBlob (← IO.getRandomBytes 16)
+  let freshOrig := Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)
+  expectFail "overlapping invocation range" <|
+    enrollLane managed wireHistory fleetScope policy ⟨"demo", "d", freshHist, freshOrig, 500, 1500⟩
+  expectFail "duplicate jobset" <|
+    enrollLane managed wireHistory fleetScope policy ⟨"demo", "a", freshHist, freshOrig, 3001, 4000⟩
+  expectFail "duplicate ledger history" <|
+    enrollLane managed wireHistory fleetScope policy ⟨"demo", "d", histA, freshOrig, 3001, 4000⟩
+  expectFail "duplicate evaluation origin" <|
+    enrollLane managed wireHistory fleetScope policy ⟨"demo", "d", freshHist, origA, 3001, 4000⟩
+  expectFail "mismatched pool limit (8 vs 4)" <|
+    provisionPool managed wireHistory fleetScope { policy with resourceLimits := #[⟨"cpu", 8⟩] }
+  expectFail "mismatched wireHistory" <|
+    enrollLane managed (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)) fleetScope policy
+      ⟨"demo", "d", freshHist, freshOrig, 3001, 4000⟩
+  expectFail "mismatched maxPerLane" <|
+    verifyEnrolledLane managedRo wireHistory fleetScope { policy with maxPerLane := some 2 } specA
+  expectFail "missing policy on attachEnroll" <|
+    attachEnroll managed wireHistory fleetScope none "demo" "d" freshHist freshOrig none
+  expectFail "missing policy on verifySetupLane" <|
+    verifySetupLane managedRo wireHistory fleetScope none "demo" "a" histA origA (some allocA)
+
+  -- Seed triggers so inspect reports queuedRegistrations accurately.
+  for inv in [1, 2, 3, 4, 5, 6] do
+    insertTrigger sourceA "demo" "a" s!"tok-a-{inv}" inv.toUInt64
+  for inv in [1001, 1002, 1003, 1004] do
+    insertTrigger sourceB "demo" "b" s!"tok-b-{inv}" inv.toUInt64
+  insertTrigger sourceC "demo" "c" "tok-c-2001" 2001
+
+  let readers : Array (LaneSpec × Transaction × Option Transaction) := #[
+    (specA, roLedgerA, some roSourceA),
+    (specB, roLedgerB, some roSourceB),
+    (specC, roLedgerC, some roSourceC)
+  ]
+
+  -- Admit 4 demo/a producers with b/c idle.
+  for inv in [1, 2, 3, 4] do
+    let gid : GrantId := ⟨histA, inv.toUInt64, 0, 0⟩
+    check (← acquireHold managed policy gid 0 3 (cpu 1)) s!"failed to acquire a/{inv}"
+    grantLocal ledgerA limits inv.toUInt64 0 0 3 1
+
+  -- Race 2 concurrent reconcilers attempting 5th a AND b/1001 -> BOTH must wait!
+  let tA5 ← IO.asTask (prio := .dedicated) (acquireHold (txOf "managed") policy ⟨histA, 5, 0, 0⟩ 0 3 (cpu 1))
+  let tB1 ← IO.asTask (prio := .dedicated) (acquireHold (txOf "managed") policy ⟨histB, 1001, 0, 0⟩ 0 3 (cpu 1))
+  let rA5 ← IO.ofExcept (← IO.wait tA5)
+  let rB1 ← IO.ofExcept (← IO.wait tB1)
+  check (!rA5 && !rB1) s!"expected saturation for both a/5 ({rA5}) and b/1001 ({rB1})"
+
+  -- Verify inspect snapshot: 4 used, 0 available, a holds 4 with 2 queued, b holds 0 with 4 queued.
+  let snap1 ← inspect managedRo readers
+  check ((← readUsedCpu snap1) == 4 && (← readAvailableCpu snap1) == 0) "expected 4/4 used"
+  let parsed1 : Snapshot ← IO.ofExcept (fromJson? snap1)
+  let some obsA := parsed1.enrolledLanes.find? (·.jobset == "a") | throw (IO.userError "missing lane a")
+  let some obsB := parsed1.enrolledLanes.find? (·.jobset == "b") | throw (IO.userError "missing lane b")
+  check (obsA.heldCount == 4 && obsA.queuedRegistrations == 2)
+    s!"unexpected lane a obs: held={obsA.heldCount} queued={obsA.queuedRegistrations}"
+  check (obsB.heldCount == 0 && obsB.queuedRegistrations == 4)
+    s!"unexpected lane b obs: held={obsB.heldCount} queued={obsB.queuedRegistrations}"
+
+  -- Simulate lost reply after group acquire: release a/1 locally, reconcile, acquire a/5 on managed
+  -- without inserting into ledger_a slot_grants.
+  releaseLocal ledgerA 1 0 0
+  let rel1 ← reconcileLane managed roLedgerA histA
+  check (rel1 == 1) s!"expected 1 released grant, got {rel1}"
+  check (← acquireHold managed policy ⟨histA, 5, 0, 0⟩ 0 3 (cpu 1)) "expected a/5 acquire after a/1 release"
+  -- Idempotent replay of a/5.
+  check (← acquireHold managed policy ⟨histA, 5, 0, 0⟩ 0 3 (cpu 1)) "expected idempotent replay of a/5"
+  -- Conflicting replay must fail.
+  expectFail "conflicting hold replay" <|
+    acquireHold managed policy ⟨histA, 5, 0, 0⟩ 0 99 (cpu 1)
+  -- Default reconcileLane (releaseIfAbsent := false) keeps ungranted a/5 held!
+  check ((← reconcileLane managed roLedgerA histA) == 0) "expected race-safe reconcile to keep absent a/5 held"
+  -- 5th request from either source MUST still wait!
+  check (!(← acquireHold managed policy ⟨histA, 6, 0, 0⟩ 0 3 (cpu 1))) "expected a/6 saturated"
+  check (!(← acquireHold managed policy ⟨histB, 1001, 0, 0⟩ 0 3 (cpu 1))) "expected b/1001 saturated"
+  -- Explicit quiescent cleanup releases absent a/5.
+  check ((← reconcileLane managed roLedgerA histA (releaseIfAbsent := true)) == 1) "expected quiescent release of a/5"
+
+  -- releaseHold refuses to release locally-held a/2.
+  releaseHold managed roLedgerA ⟨histA, 2, 0, 0⟩
+  check ((← readUsedCpu (← inspect managedRo readers)) == 3) "expected a/2 still held in group"
+
+  -- Release a/2 locally (lost reply after local release) and recover via reconcileLane.
+  releaseLocal ledgerA 2 0 0
+  check ((← reconcileLane managed roLedgerA histA) == 1) "expected lost-reply release recovery for a/2"
+  -- Admit b/1001 -> 3 (a:3,4 + b:1001) -> wait: a holds 3,4 (2), b holds 1001 (1) => 3/4!
+  check (← acquireHold managed policy ⟨histB, 1001, 0, 0⟩ 0 3 (cpu 1)) "expected b/1001 acquire"
+  grantLocal ledgerB limits 1001 0 0 3 1
+
+  -- Release remaining a/3, a/4 and reverse skew: b holds 4, a waits.
+  releaseLocal ledgerA 3 0 0
+  releaseLocal ledgerA 4 0 0
+  check ((← reconcileLane managed roLedgerA histA) == 2) "expected a/3,a/4 released"
+  for inv in [1002, 1003, 1004] do
+    check (← acquireHold managed policy ⟨histB, inv.toUInt64, 0, 0⟩ 0 3 (cpu 1)) s!"expected b/{inv}"
+    grantLocal ledgerB limits inv.toUInt64 0 0 3 1
+  check (!(← acquireHold managed policy ⟨histA, 6, 0, 0⟩ 0 3 (cpu 1))) "expected a/6 waiting under b skew"
+
+  -- Race an authorized successor (assignment=1 while assignment=0 stays charged) with new work.
+  releaseLocal ledgerB 1003 0 0
+  releaseLocal ledgerB 1004 0 0
+  check ((← reconcileLane managed roLedgerB histB) == 2) "expected b/1003,b/1004 released"
+  -- b holds 1001/0 and 1002/0 (2/4). Authorize successor b/1001/1 (3/4).
+  check (← acquireHold managed policy ⟨histB, 1001, 0, 1⟩ 1 3 (cpu 1)) "expected b/1001/1 successor"
+  grantLocalSuccessor ledgerB limits 1001 0 1 3 1
+  -- Admit c/2001 (4/4).
+  check (← acquireHold managed policy ⟨histC, 2001, 0, 0⟩ 0 3 (cpu 1)) "expected c/2001"
+  grantLocal ledgerC limits 2001 0 0 3 1
+  -- Saturation: neither a/6 nor b/1002/1 can acquire!
+  check (!(← acquireHold managed policy ⟨histA, 6, 0, 0⟩ 0 3 (cpu 1))) "expected a/6 saturated with successor"
+  check (!(← acquireHold managed policy ⟨histB, 1002, 0, 1⟩ 1 3 (cpu 1))) "expected b/1002/1 saturated"
+  -- Reopen fresh handle check.
+  Hydra.Sql.Postgres.closePool
+  let snapReopen ← inspect (roOf "managed") readers
+  check ((← readUsedCpu snapReopen) == 4 && (← readAvailableCpu snapReopen) == 0)
+    "expected 4/4 after reopening handles"
+
+  -- Atomic takeover swap at 4/4 saturation: b/1002 op 0 -> op 1 (cpu:1 -> max(1,1) = 1).
+  let predId : GrantId := ⟨histB, 1002, 0, 0⟩
+  let succId : GrantId := ⟨histB, 1002, 0, 1⟩
+  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1)) "expected takeover swap staged at 4/4"
+  -- Idempotent replay of staged swap.
+  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1)) "expected staged swap replay"
+  -- Effective demand MUST stay 4/4 (not 5!).
+  let snapSwap ← inspect managedRo readers
+  check ((← readUsedCpu snapSwap) == 4 && (← readAvailableCpu snapSwap) == 0)
+    "expected effective demand 4/4 during swap"
+  -- Cancel when local takeover did NOT commit -> leaves pred held, clears succ.
+  cancelTakeoverSwap managed roLedgerB predId succId
+  check ((← readUsedCpu (← inspect managedRo readers)) == 4) "expected 4/4 after swap cancel"
+  -- Oversized swap (cpu: 2 replacing cpu: 1 at 4/4) must saturate without changing DB.
+  check (!(← beginTakeoverSwap managed policy predId succId 1 3 (cpu 2))) "expected oversized swap saturated"
+  -- Stage again, commit local atomic swap, simulate lost reply -> cancelTakeoverSwap completes!
+  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1)) "expected takeover swap re-staged"
+  atomicLocalSwap ledgerB limits 1002 0 0 1 3 1
+  cancelTakeoverSwap managed roLedgerB predId succId
+  -- Idempotent replay of completeTakeoverSwap.
+  completeTakeoverSwap managed predId succId
+  let snapAfterSwap ← inspect managedRo readers
+  let parsedAfterSwap : Snapshot ← IO.ofExcept (fromJson? snapAfterSwap)
+  check (chargeFor parsedAfterSwap.usedUnits "cpu" == 4 &&
+      parsedAfterSwap.heldGrants.all (·.swappingFrom.isNone))
+    "expected 4/4 with no residual swappingFrom after takeover"
+
+  -- Optional per-lane fairness cap (maxPerLane = 2 on global cpu = 4).
+  setupProvision managedFair wireHistory fleetScope fairPolicy "demo" "a" histA origA (some allocA)
+  attachEnroll managedFair wireHistory fleetScope (some fairPolicy) "demo" "b" histB origB (some allocB)
+  check (← acquireHold managedFair fairPolicy ⟨histA, 1, 0, 0⟩ 0 3 (cpu 1)) "fair a/1"
+  check (← acquireHold managedFair fairPolicy ⟨histA, 2, 0, 0⟩ 0 3 (cpu 1)) "fair a/2"
+  check (!(← acquireHold managedFair fairPolicy ⟨histA, 3, 0, 0⟩ 0 3 (cpu 1))) "fair cap blocks a/3"
+  check (← acquireHold managedFair fairPolicy ⟨histB, 1001, 0, 0⟩ 0 3 (cpu 1)) "fair b/1001"
+  check (← acquireHold managedFair fairPolicy ⟨histB, 1002, 0, 0⟩ 0 3 (cpu 1)) "fair b/1002"
+  check ((← readUsedCpu (← inspect (roOf "managed_fair") #[])) == 4) "fair pool 4/4"
+
+  -- Settle everything on main pool and confirm 0 residual holds.
+  releaseLocal ledgerB 1001 0 0
+  releaseLocal ledgerB 1001 0 1
+  releaseLocal ledgerB 1002 0 1
+  releaseLocal ledgerC 2001 0 0
+  discard <| reconcileLane managed roLedgerA histA
+  discard <| reconcileLane managed roLedgerB histB
+  discard <| reconcileLane managed roLedgerC histC
+  let snapFinal ← inspect managedRo readers
+  let parsedFinal : Snapshot ← IO.ofExcept (fromJson? snapFinal)
+  check (chargeFor parsedFinal.usedUnits "cpu" == 0 &&
+      chargeFor parsedFinal.availableUnits "cpu" == 4 &&
+      parsedFinal.heldGrants.isEmpty)
+    s!"expected 0 residual holds, got {snapFinal.compress}"
+
+  -- Pure Policy.equiv check (limit reordering invariant).
+  let p1 : Policy := { pool := "p", resourceLimits := #[⟨"mem", 2⟩, ⟨"cpu", 4⟩], maxPerLane := some 2 }
+  let p2 : Policy := { pool := "p", resourceLimits := #[⟨"cpu", 4⟩, ⟨"mem", 2⟩], maxPerLane := some 2 }
+  check (p1.equiv p2) "expected Policy.equiv to ignore limit order"
+  check (!(p1.equiv { p2 with maxPerLane := none })) "expected Policy.equiv to detect maxPerLane diff"
+  IO.println "SharedGroupEvaluationBudget: ok"
+
+def main (args : List String) : IO Unit := do
+  let [psql, services] := args
+    | throw (IO.userError "usage: SharedGroupEvaluationBudget PSQL SERVICES_FILE")
+  try runMain psql services
+  finally Hydra.Sql.Postgres.closePool
