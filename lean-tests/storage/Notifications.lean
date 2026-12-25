@@ -1,6 +1,8 @@
 import HydraNotifications.Notifications
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.Notifications
+open Hydra.TestSupport (check)
 
 private abbrev Notice := Occurrence Nat String String
 private abbrev TestState := State Nat String String Nat
@@ -10,9 +12,6 @@ private abbrev TestReceiver := Receiver Nat String String Nat
 private def first : Notice := ⟨1, ⟨"queue", "first"⟩⟩
 private def second : Notice := ⟨2, ⟨"queue", "second"⟩⟩
 private def third : Notice := ⟨3, ⟨"queue", "third"⟩⟩
-
-private def check (holds : Bool) (message : String) : IO Unit :=
-  unless holds do throw (IO.userError message)
 
 private def testStore (ledger : IO.Ref TestState) : TestStore where
   record := fun occurrence => ledger.modifyGet fun state => state.record occurrence.id occurrence.binding

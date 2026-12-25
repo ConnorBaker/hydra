@@ -1,9 +1,8 @@
 import HydraSqlPostgres.Service
+import HydraTestSupport.Assertions
 
 open Hydra.Sql.Postgres
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def refused (read : IO String) : IO Unit := do
   if let .ok result ← read.toBaseIO then

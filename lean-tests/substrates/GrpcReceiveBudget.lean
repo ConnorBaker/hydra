@@ -1,7 +1,10 @@
 import HydraTransport.Grpc
+import HydraTestSupport.Assertions
+import HydraTestSupport.Net
 
 open Std.Async Std.Net
 open Hydra.Transport.Grpc
+open Hydra.TestSupport (require withLoopbackListener)
 
 private def checkCompletedRequestBody : IO Unit := do
   let stream : H2.Stream := { H2.Stream.create 1 65535 65535 with
@@ -13,14 +16,14 @@ private def checkCompletedRequestBody : IO Unit := do
   let fragment := ByteArray.mk (Array.replicate 64 32)
   let (next, _) ← IO.ofExcept (H2.handleFrame initial (H2.Frame.data 1 fragment false))
   let some partialStream := next.getStream 1 | throw (IO.userError "missing open receive state")
-  unless partialStream.dataBuf.isEmpty && partialStream.state == .halfClosedLocal &&
-      next.recvConnWindow == 65471 && partialStream.recvWindow == 65471 do
-    throw (IO.userError "discarded body bytes changed receive credit or stayed buffered")
+  require (partialStream.dataBuf.isEmpty && partialStream.state == .halfClosedLocal &&
+      next.recvConnWindow == 65471 && partialStream.recvWindow == 65471)
+    "discarded body bytes changed receive credit or stayed buffered"
   let (finished, _) ← IO.ofExcept (H2.handleFrame next (H2.Frame.data 1 fragment true))
   let some finalStream := finished.getStream 1 | throw (IO.userError "missing closed receive state")
-  unless finalStream.dataBuf.isEmpty && finalStream.state == .closed &&
-      finished.recvConnWindow == 65407 && finalStream.recvWindow == 65407 do
-    throw (IO.userError "the discarded body did not close the exhausted request")
+  require (finalStream.dataBuf.isEmpty && finalStream.state == .closed &&
+      finished.recvConnWindow == 65407 && finalStream.recvWindow == 65407)
+    "the discarded body did not close the exhausted request"
 
 private def service := "hydra.transport.fixture"
 
@@ -53,12 +56,9 @@ private def checkReplyEncodings : IO Unit := do
       | throw (IO.userError s!"accepted an unoffered {name} response")
     unless cause.toString.contains "unsupported unary response encoding" do throw cause
 
-private def checkWireReceive : IO Unit := do
-  let listener ← TCP.Socket.Server.mk
-  try
-    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
-    listener.listen 4
-    let .v4 endpoint ← listener.getSockName | throw (IO.userError "expected an IPv4 fixture socket")
+private def checkWireReceive : IO Unit :=
+  withLoopbackListener 4 fun listener port => do
+    let endpoint : SocketAddressV4 := ⟨IPv4Addr.ofParts 127 0 0 1, port⟩
     let calls ← IO.mkRef (0 : Nat)
     let largeReply := ByteArray.mk (Array.replicate 4096 32)
 
@@ -141,8 +141,6 @@ private def checkWireReceive : IO Unit := do
     let .error reason := cut | throw (IO.userError "the client exceeded its configured HTTP/2 receive budget")
     unless reason.toString.contains "HTTP/2 receive budget exceeded" do throw reason
     IO.ofExcept (← IO.wait peer)
-  finally
-    listener.close
 
 def main : IO Unit := do
   checkCompletedRequestBody

@@ -1,9 +1,8 @@
 import HydraStore.PublicationEvidence
+import HydraTestSupport.Assertions
 
 open Hydra.Store.PublicationEvidence
-
-private def require (check : Bool) (failure : String) : IO Unit := do
-  unless check do throw (IO.userError failure)
+open Hydra.TestSupport (require)
 
 private def root : Artifact := ⟨"/store/root", "sha256-root", 64⟩
 private def mid : Artifact := ⟨"/store/mid", "sha256-mid", 35⟩

@@ -1,6 +1,8 @@
 import HydraStoreApi.Capabilities
+import HydraTestSupport.Assertions
 
 open Hydra.Store.Capabilities
+open Hydra.TestSupport (require)
 
 private def candidate : RealizationView Nat Bool Nat :=
   ⟨fun
@@ -41,23 +43,23 @@ def main : IO Unit := do
   let .realized result (.error (.interrupted _)) ←
       observePublication (buildView builds) (interruptedViews reads) () () generated 9
     | throw (IO.userError "an interrupted read discarded the realized selection")
-  unless result.selection.terminal == 1 && result.selection.roots == {10, 20} do
-    throw (IO.userError "selected outputs did not stay correlated to the terminal derivation")
-  unless (← reads.get) == [(9, {10, 20})] do
-    throw (IO.userError "selection was not submitted in one destination read")
+  require (result.selection.terminal == 1 && result.selection.roots == {10, 20})
+    "selected outputs did not stay correlated to the terminal derivation"
+  require ((← reads.get) == [(9, {10, 20})])
+    "selection was not submitted in one destination read"
   let .incomplete _ ←
       observePublication (buildView builds) (inspectedViews reads) () () unknownChain 9
     | throw (IO.userError "an unresolved generated chain with empty selection was accepted")
   let .incomplete _ ←
       observePublication (buildView builds) (inspectedViews reads) () () directWithMissingName 9
     | throw (IO.userError "a result missing one requested name was accepted")
-  unless (← reads.get) == [(9, {10, 20})] do
-    throw (IO.userError "an incomplete selection issued a destination read")
+  require ((← reads.get) == [(9, {10, 20})])
+    "an incomplete selection issued a destination read"
   let .realized _ (.ok capture) ←
       observePublication (buildView builds) (inspectedViews reads) () () generated 11
     | throw (IO.userError "expected a certified destination view")
-  unless capture.view.revision == 42 && (← reads.get) == [(11, {10, 20}), (9, {10, 20})] do
-    throw (IO.userError "lost destination or revision attribution")
-  unless (← builds.get) == 4 do
-    throw (IO.userError "an observation issued an additional build")
+  require (capture.view.revision == 42 && (← reads.get) == [(11, {10, 20}), (9, {10, 20})])
+    "lost destination or revision attribution"
+  require ((← builds.get) == 4)
+    "an observation issued an additional build"
   IO.println "Artifact capability workflow passed"

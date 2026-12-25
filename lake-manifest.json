@@ -785,6 +785,16 @@
   {
    "type": "path",
    "scope": "",
+   "name": "\u00abhydra-lib-test-support\u00bb",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "packages/control/test-support",
+   "copy": false,
+   "configFile": "lakefile.toml"
+  },
+  {
+   "type": "path",
+   "scope": "",
    "name": "\u00abhydra-lib-registry-laws\u00bb",
    "manifestFile": "lake-manifest.json",
    "inherited": false,

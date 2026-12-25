@@ -5,8 +5,10 @@ import HydraNotificationsSQLite.BuildDecisions
 import HydraNotifications.Notifications.Subscribers
 import HydraNotificationsLaws.Notifications.Subscribers
 import HydraNotificationsSQLiteLaws.Recovery
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.Notifications
+open Hydra.TestSupport (require)
 
 private abbrev Row := Occurrence (Nat × Nat) Nat Nat
 private abbrev Journal := Store (Nat × Nat) Nat Nat Row
@@ -26,9 +28,6 @@ private def openDB (sqlite path : String) : IO Journal := do
   let history ← SQLite.provision sqlite path
   countAdmissions sqlite path
   return history.publisher "journal"
-
-private def require (b : Bool) (msg : String) : IO Unit :=
-  unless b do throw (IO.userError msg)
 
 private def exercise (sqlite dir : String) : IO Unit := do
   let src := dir ++ "/sender"

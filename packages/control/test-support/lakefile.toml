@@ -1,0 +1,13 @@
+defaultTargets = ["HydraTestSupport"]
+name = "hydra-lib-test-support"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../substrates/protocol/implementations/grpc"
+
+[[lean_lib]]
+globs = ["HydraTestSupport.+"]
+name = "HydraTestSupport"

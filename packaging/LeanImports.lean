@@ -143,6 +143,8 @@ private def classifyPackage (pkg : Package) : IO Arch := do
         throw (IO.userError s!"{pkg.dir}: invalid foundation leaf {sub}")
   | ["packages", "control", "system-laws"] =>
     return ⟨"control", 4, "system-laws", false⟩
+  | ["packages", "control", "test-support"] =>
+    return ⟨"control", 4, "test-support", false⟩
   | ["packages", plane, _, leaf] =>
     let .ok r := planeRank plane | throw (IO.userError s!"{pkg.dir}: unknown plane {plane}")
     unless plane != "foundation" do throw (IO.userError s!"{pkg.dir}: invalid foundation layout")
@@ -170,7 +172,8 @@ private def leafAllows (srcLeaf dstLeaf : String) (dstIsFoundationCore : Bool) :
   | "impl" => ["api", "core", "impl"].contains dstLeaf
   | "impl-laws" =>
     ["api", "core", "semantics", "proof", "session", "laws", "impl", "impl-laws"].contains dstLeaf
-  | "system-laws" => dstLeaf != "service"
+  | "system-laws" => dstLeaf != "service" && dstLeaf != "test-support"
+  | "test-support" => dstLeaf != "service"
   | "service" => ["api", "core", "impl"].contains dstLeaf
   | _ => false
 

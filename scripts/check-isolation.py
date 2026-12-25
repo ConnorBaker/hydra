@@ -186,7 +186,7 @@ def check_core_requirements(base, libraries):
         name for name, directory in libraries.items()
         if directory.parts[:1] == ("packages",)
         and "implementations" not in directory.parts
-        and directory.name != "system-laws"
+        and directory.name not in ("system-laws", "test-support")
     ]
     for core in sorted(abstract):
         pending, seen = [core], set()

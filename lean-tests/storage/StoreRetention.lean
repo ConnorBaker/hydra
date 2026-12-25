@@ -2,13 +2,12 @@ import HydraNixApi.Nix.Path
 import HydraStore.DestinationReader
 import HydraStore.MutablePublication
 import HydraStore.Retention
+import HydraTestSupport.Assertions
 
 open Hydra.Store
 open Hydra.Store.PublicationEvidence
 open Hydra.Store.Retention
-
-private def require (condition : Bool) (failure : String) : IO Unit := do
-  unless condition do throw (IO.userError failure)
+open Hydra.TestSupport (require)
 
 private def operation := "tested-retention"
 
@@ -55,12 +54,7 @@ private def evidence (nix : System.FilePath) (directory : System.FilePath) (path
     else table
   capture nix ⟨directory / "unused", store directory⟩ (scope tag) #[root] (some table)
 
-private def rejects (act : IO α) (report : String) : IO Unit := do
-  let rejected ← try
-    let _ ← act
-    pure false
-  catch _ => pure true
-  require rejected report
+private abbrev rejects := @Hydra.TestSupport.reject
 
 private def rootExpression :=
   "let a = builtins.toFile \"a\" \"a\"; b = builtins.toFile \"b\" \"b\"; in builtins.toFile \"root\" \"${a} ${b}\""
