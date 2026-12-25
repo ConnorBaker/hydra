@@ -10,12 +10,11 @@ import HydraWorker.LaunchDescriptor.Core
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved
 import HydraDirectoryLaws.ExecutorDirectory
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Controller.ExecutorDirectory
 open Hydra.Completion Hydra.Agent
-
-private def expect (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 open Lean (Json fromJson? toJson)
 

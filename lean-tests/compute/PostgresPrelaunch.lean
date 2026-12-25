@@ -1,8 +1,10 @@
 import HydraEvaluationPostgres.Journal
 import HydraEvaluationNixCache.Profiles
 import HydraEvaluationNixCacheLaws.Profiles
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator Hydra.Evaluator.Journal
+open Hydra.TestSupport (require)
 
 private abbrev BytesStore := Store ByteArray ByteArray ByteArray
 
@@ -18,9 +20,6 @@ private def running : Attempt := ⟨1, 1⟩
 private def ordinary : Attempt := ⟨1, 2⟩
 private def lost : Attempt := ⟨1, 3⟩
 private def lostStart : Attempt := ⟨1, 4⟩
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def journalTx (psql : System.FilePath) : Hydra.Sql.Postgres.Transaction :=
   Hydra.Sql.Postgres.transactionOnRepeatableRead { cmd := psql.toString }

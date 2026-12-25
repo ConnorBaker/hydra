@@ -7,12 +7,11 @@ import HydraEvaluationApi.Remote.RecoveryPrefix
 import HydraNixApi.Iets.Report
 import HydraEvaluationSQLite.Journal
 import HydraWebGatewayLaws.Jobsets.Remote
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator Std.Async Std.Net
 open Hydra.Evaluator.Journal (Attempt BlobChunks ReportHeader Terminal)
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def withHandler (handler : H2.StreamHandler) (run : Grpc.Endpoint → IO Unit) : IO Unit := do
   let listener ← TCP.Socket.Server.mk

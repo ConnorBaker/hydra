@@ -1,15 +1,14 @@
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionPostgres.ResourceReserved
 import HydraSqlPostgres.Service
+import HydraTestSupport.Assertions
 
 /-! Run the fixed-writer scheduler under an independent login.
 NamedAdmission supplies the enrolled issuer and managed worker. -/
 
 open Hydra.Completion
 open Lean (Json toJson)
-
-private def check (ok : Bool) (message : String) : IO Unit :=
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def deny (action : IO α) : IO Unit := do
   check (!(← action.toBaseIO).isOk) "unexpected authority"

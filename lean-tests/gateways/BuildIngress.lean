@@ -1,13 +1,12 @@
 import HydraSystemLaws.Queue.BuildIngress.Acknowledgment
 import HydraQueueRpc.BuildIngress
 import HydraQueueRpc.BuildIngress.Receive
+import HydraTestSupport.Assertions
 
 open Std.Async Std.Net Hydra.Transport.Grpc
 open Hydra.Controller.BuildIngress Hydra.Controller.BuildIngress.Native
 open Proto.Wire (encodeBytes encodeString)
-
-private def expect (test : Bool) (message : String) : IO Unit :=
-  unless test do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def submission (id : Identity) (policy := "policy") : ByteArray :=
   let scope := encodeString (encodeString ByteArray.empty 1 id.authority) 2 id.history

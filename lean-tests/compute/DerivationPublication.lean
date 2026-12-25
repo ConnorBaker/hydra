@@ -1,11 +1,10 @@
 import Batteries.Tactic.OpenPrivate
 import HydraEvaluationNixCache.DerivationPublication
 import HydraEvaluationApi.Capture
+import HydraTestSupport.Assertions
 
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Evaluator.DerivationPublication
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def journal (reply : AppendResult) : Store ByteArray ByteArray ByteArray where
   begin := fun _ _ => pure .created

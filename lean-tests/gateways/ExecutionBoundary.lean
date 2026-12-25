@@ -4,13 +4,12 @@ import HydraNixExecutionRecovery.Boundary
 import HydraWorkerLaws.SupervisedExecution
 import HydraCompletionSQLite.Reserved
 import HydraWorker.LaunchDescriptor.Core
+import HydraTestSupport.Assertions
 
 open Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary Hydra.Agent.Recovery
 open Hydra.Completion
 open Lean (Json toJson)
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private structure Fixture where
   lean : String

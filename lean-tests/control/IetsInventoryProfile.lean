@@ -6,13 +6,12 @@ import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 import HydraEvaluationNixCache.Profiles
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationNixCacheLaws.Profiles
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Lean Hydra.Completion Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def authority := "pinned mixed evaluator journal"
 private def attempt : Journal.Attempt := ⟨71, 3⟩

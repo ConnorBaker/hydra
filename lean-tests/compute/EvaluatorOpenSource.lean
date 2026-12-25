@@ -1,12 +1,11 @@
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator Std.Async Std.Net
 open Hydra.Evaluator.Journal (Attempt)
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def withPeer (server : _root_.Grpc.Server) (run : Grpc.Endpoint → IO Unit) : IO Unit := do
   let listener ← TCP.Socket.Server.mk

@@ -1,14 +1,13 @@
 import HydraEvaluationNixCache.IetsInventoryProfile.Manifest
 import HydraEvaluationNixCache.IetsInventoryLive
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator
 open Hydra.Evaluator.IetsInventoryProfile.Manifest (declarations)
 open Hydra.Evaluator.IetsInventoryJournal
 open Hydra.Evaluator.ShardPlanner (Geometry geometry)
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def expression := r#"
   let d = derivation { name = "live-inventory"; system = "x86_64-linux"; builder = "/bin/sh"; };

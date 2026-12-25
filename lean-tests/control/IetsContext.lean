@@ -7,14 +7,13 @@ import HydraNix.IetsContext
 import HydraAdmission.RemoteEvaluationWork
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationNixCacheLaws.Profiles
+import HydraTestSupport.Assertions
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Controller
 open Hydra.Evaluator
 open Lean
-
-private def check (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (check)
 
 private def input (contract : IetsContext.Contract) (source executable : String) : ParallelEvaluation.Input where
   invocation := "verified jobset invocation"

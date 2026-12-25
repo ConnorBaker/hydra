@@ -16,6 +16,7 @@ import HydraQueueNixLaws.ReportMaterialization.Derivation.Query
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraWorkerServerLaws.Grpc
 import HydraQueueSQLiteLaws.NamedRealizationConsumer
+import HydraTestSupport.Assertions
 
 open Hydra.Controller
 open Hydra.Evaluation (InputObservation)
@@ -23,9 +24,7 @@ open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt Reader)
 open Hydra.Store
 open Hydra.Store.DerivationReplica (Endpoint)
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def checked (executable : System.FilePath) (args : Array String) : IO String := do
   let result ← IO.Process.output { cmd := executable.toString, args }

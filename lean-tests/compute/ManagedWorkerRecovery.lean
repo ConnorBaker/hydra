@@ -1,14 +1,13 @@
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorker.ExecutionAuthority.Core
 import HydraCompletionSQLite.Reserved
+import HydraTestSupport.Assertions
 
 open Hydra.Agent.ExecutionAuthority Hydra.Agent.Recovery Hydra.Completion
+open Hydra.TestSupport (require)
 
 private abbrev Held := Handle UInt64 UInt64 String
 private abbrev Boundary := ManagedExecution UInt64 UInt64 String Unit
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def oldKey : Key := ⟨1, 1⟩
 

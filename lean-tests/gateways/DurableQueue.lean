@@ -11,6 +11,7 @@ import HydraPlacementRpc.Grpc
 import HydraPlacementHighs.Highs
 import Std.Sync.Mutex
 import HydraPlacementRpcLaws.Grpc
+import HydraTestSupport.Assertions
 
 open Hydra.Completion Hydra.Controller
 open Hydra.ProposalRetirement (Call)
@@ -18,9 +19,7 @@ open Hydra.Scheduler.Envelope (Limits)
 open Lean (Json toJson)
 open Std.Async Std.Net
 open hydra_scheduler_v1 (PlanRequest PlanReply Selection)
-
-private def expect (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def alternative (id worker : String) (operation claimant : Nat) (descriptor : String) : Json :=
   Json.mkObj [("id", toJson id), ("worker", toJson worker), ("operation", toJson (toString operation)),

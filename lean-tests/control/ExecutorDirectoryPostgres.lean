@@ -1,11 +1,10 @@
 import HydraDirectoryPostgres.ExecutorDirectory
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.ExecutorDirectory
 open Hydra.Agent (WorkerInstance)
 open Hydra.Sql.Postgres (transactionOn Transaction)
-
-private def expect (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def pin : Identity :=
   ⟨"hydra_resource_reserved", String.ofList (List.replicate 64 'a'), String.ofList (List.replicate 64 'b')⟩

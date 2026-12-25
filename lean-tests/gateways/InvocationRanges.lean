@@ -8,8 +8,10 @@ import HydraRegistrySQLite.JobsetRunRegistry
 import HydraEvaluationSQLite.Journal
 import HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
 import HydraWebGatewayLaws.Jobsets.Remote
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Controller.JobsetRunRegistry Lean Std.Async Std.Net
+open Hydra.TestSupport (require)
 
 -- A private constructor alone still permits the constructor tactic to
 -- combine unrelated bounds with a previously accepted manifest.
@@ -26,9 +28,6 @@ private def ranges : Array InvocationRange := #[
 private def scope := "project".toUTF8
 private def key := "build".toUTF8
 private def input := "original input".toUTF8
-
-private def require (ok : Bool) (message : String) : IO Unit := do
-  unless ok do throw (IO.userError message)
 
 private def refused (action : IO α) (message : String) : IO Unit := do
   require (!(← action.toBaseIO).isOk) message

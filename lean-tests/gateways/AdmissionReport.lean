@@ -5,12 +5,11 @@ import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.History
+import HydraTestSupport.Assertions
 
 open Hydra.Completion Hydra.Controller
 open Lean (Json toJson)
-
-private def expect (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def text (json : Json) (key : String) : IO String :=
   IO.ofExcept (json.getObjValAs? String key)

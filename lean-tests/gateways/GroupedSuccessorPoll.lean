@@ -6,13 +6,12 @@ import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraQueueNix.NamedPlacement.Offer
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
+import HydraTestSupport.Assertions
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Evaluator Std.Async Std.Net
 open NamedEvaluationMaterialization.Postgres
-
-private def check (ok : Bool) (reason : String) : IO Unit :=
-  unless ok do throw (IO.userError reason)
+open Hydra.TestSupport (check)
 
 private structure Producer where
   file : System.FilePath

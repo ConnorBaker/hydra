@@ -2,8 +2,10 @@ import HydraRegistry.JobsetRunRegistry
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraEvaluationNixCache.IetsJournal
 import HydraEvaluationSQLite.Journal
+import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Evaluator
+open Hydra.TestSupport (require)
 
 private def scope := "project:nightly".toUTF8
 private def trigger := ByteArray.mk #[0, 255, 58, 10]
@@ -11,9 +13,6 @@ private def request := ByteArray.mk #[254, 0]
 private def binding := "explicit source and arguments".toUTF8
 private def firstLine :=
   "{\"attrPath\":[\"a.b\",\"job\"],\"drvPath\":\"/nix/store/example.drv\",\"outputs\":{\"out\":null}}"
-
-private def require (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
 
 private def record (sqlite database : System.FilePath) : IO Unit := do
   let lookup := SQLiteJobsetRunRegistry.lookupExisting sqlite database scope trigger

@@ -1,13 +1,12 @@
 import HydraDirect.JobsetDispatch
 import HydraPlacementRpc.Grpc
 import HydraPlacementRpcLaws.Grpc
+import HydraTestSupport.Assertions
 
 open Hydra.Controller.JobsetDispatch
 open Hydra.Scheduler (Snapshot)
 open Std.Async Std.Net
-
-private def require (test : Bool) (message : String) : IO Unit := do
-  unless test do throw (IO.userError message)
+open Hydra.TestSupport (require)
 
 private def workers : Array Worker := #[
   ⟨"first", "first-store", #["linux"], 1⟩,

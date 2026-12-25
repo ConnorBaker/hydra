@@ -5,12 +5,11 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraCompletionSQLite.Reserved
 import Lean.Data.Json
+import HydraTestSupport.Assertions
 
 open Hydra.Completion Hydra.Controller
 open Lean (Json toJson)
-
-private def expect (condition : Bool) (message : String) : IO Unit := do
-  unless condition do throw (IO.userError message)
+open Hydra.TestSupport (expect)
 
 private def enrollment (descriptor : String) : ByteArray :=
   (Json.mkObj [("placements", toJson #[Json.mkObj [
