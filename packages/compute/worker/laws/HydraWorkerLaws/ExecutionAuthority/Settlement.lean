@@ -364,30 +364,6 @@ public theorem Attachment.miss {phase} (installed : worker.Attachment h s t true
   obtain ⟨a, rows, b, _, ok, got, _, fresh⟩ := installed; refine ⟨b, a, rows, ok, got, ?_⟩
   cases found : findEntry rows h <;> simp_all
 
-private theorem mapM_append_singleton {α β : Type} {f : α → IO β} {xs : List α} {ys : List β}
-    {x : α} {y : β} {s u v : World}
-    (hxs : xs.mapM f s = .ok ys u) (hx : f x u = .ok y v) :
-    (xs ++ [x]).mapM f s = .ok (ys ++ [y]) v := by
-  rw [List.mapM_append, EIO.bind_of_ok _ hxs, List.mapM_cons, bind_assoc,
-    EIO.bind_of_ok _ hx, List.mapM_nil, pure_bind, pure_bind, EIO.pure_eq]
-
-private theorem mapped_mem {α β : Type} {f : α → IO β} {xs : List α} {ys : List β}
-    {s t : World} {y : β} (run : xs.mapM f s = .ok ys t) (mem : y ∈ ys) :
-    ∃ x ∈ xs, ∃ a b left right prior later,
-      f x a = .ok y b ∧ xs = left ++ x :: right ∧ ys = prior ++ y :: later ∧
-      left.mapM f s = .ok prior a ∧ right.mapM f b = .ok later t := by
-  induction xs generalizing s ys with
-  | nil => rw [List.mapM_nil, EIO.pure_eq] at run; cases run; cases mem
-  | cons x tail ih =>
-    rw [List.mapM_cons] at run
-    obtain ⟨z, a, fz, rest⟩ := EIO.bind_ok run; obtain ⟨zs, b, tail_ok, done⟩ := EIO.bind_ok rest
-    obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok done
-    rcases List.mem_cons.mp mem with rfl | mem_tail
-    · exact ⟨x, .head _, s, a, [], tail, [], zs, fz, rfl, rfl, by simp [EIO.pure_eq], tail_ok⟩
-    · obtain ⟨x', hmem, a', b', l, r, p, lat, hx, hxs, hzs, hl, hr⟩ := ih tail_ok mem_tail
-      exact ⟨x', .tail _ hmem, a', b', x :: l, r, z :: p, lat, hx, congrArg (x :: ·) hxs,
-        congrArg (z :: ·) hzs, by rw [List.mapM_cons, EIO.bind_of_ok _ fz, EIO.bind_of_ok _ hl, EIO.pure_eq], hr⟩
-
 section
 variable {plain : Worker OperationId Claimant Descriptor Output}
   {binding : ManagedBinding OperationId Claimant Descriptor}
@@ -405,62 +381,6 @@ public def FailureReceipt (worker : Worker OperationId Claimant Descriptor Outpu
     recover (boundary.identity h) h a = .ok true b ∧
     (worker.execution h).resolve h.key h.dispatch.claimant h.dispatch.assignment .failed b =
       .ok receipt t ∧ (receipt = .committed ∨ receipt = .alreadyCommitted)
-
-/-- The dispatch recheck precedes retirement. A nonmatching or absent dispatch
-uses the same IO token. A matching dispatch must have a failure receipt. -/
-private def TerminalRow (worker : Worker OperationId Claimant Descriptor Output)
-    (journal : ManagedJournal OperationId Claimant Descriptor)
-    (boundary : ManagedExecution OperationId Claimant Descriptor Output)
-    (binding : ManagedBinding OperationId Claimant Descriptor)
-    (h : Handle OperationId Claimant Descriptor) (claimant : Claimant) (released : Bool) (s t : World) : Prop :=
-  h = ⟨binding.key, binding.dispatch⟩ ∧ binding.occurrence = (boundary.identity h).occurrence ∧
-  h.dispatch.claimant = claimant ∧ ∃ seen a b c,
-    (worker.execution h).dispatch h.key s = .ok seen a ∧
-    (if seen = some h.dispatch then worker.FailureReceipt journal boundary h a b else a = b) ∧
-    journal.retireUnsettled h.key h.dispatch (boundary.identity h) b = .ok true c ∧
-    worker.finishRetirement h c = .ok (.settled released) t
-
-section
-set_option experimental.vcgen true
-
-private theorem row (policy : plain.terminalFailure = some (claimant, .failed))
-    (run : plain.recoverBinding journal boundary binding true s = .ok (h, .ok (.settled released)) t) :
-    plain.TerminalRow journal boundary binding h claimant released s t := by
-  apply Triple.of_ok run; unfold recoverBinding; simp only [policy]; vcgen
-  all_goals simp only [Prod.mk.injEq, Except.ok.injEq, Option.isSome_some, reduceCtorEq, not_true_eq_false, and_false] at *
-  all_goals obtain ⟨rfl, hset⟩ := (‹_› : _ = h ∧ _); cases hset; subst_vars
-  all_goals
-    refine ⟨rfl, ‹_›, rfl, _, _, _, _, ‹_›, ?_, ‹_›, ‹_›⟩
-    first | rw [ite_eq_right ‹_›] |
-      (rw [ite_eq_left rfl]; obtain ⟨p, got⟩ := Option.isSome_iff_exists.mp ‹_›
-       have hmp : managedPermission journal boundary ⟨binding.key, binding.dispatch⟩ _ = EST.Out.ok _ _ := ‹_›
-       rw [got] at hmp; have read := permission_read hmp
-       exact ⟨p, _, _, _, _, read.1, read.2, ‹_›, ‹_›, ‹_›, by first | exact .inl rfl | exact .inr rfl⟩)
-
-end
-
-private theorem page_binding {Decision : Type} {current : Worker OperationId Claimant Descriptor Output Decision}
-    {after next : Option ManagedCursor} {limit : Nat} {results}
-    (run : current.reconcileManagedPage after limit s = .ok (next, results) t)
-    (settled : (h, .ok (.settled released)) ∈ results) :
-    ∃ journal boundary bindings u, current.managed = some (journal, boundary) ∧
-      journal.unsettled boundary.scope { after, limit := some limit } s = .ok bindings u ∧
-      ∃ binding ∈ bindings, ∃ a b, current.recoverBinding journal boundary binding true a =
-        .ok (h, .ok (.settled released)) b ∧
-        ∃ left right prior later, bindings.toList = left ++ binding :: right ∧
-          results.toList = prior ++ (h, .ok (.settled released)) :: later ∧
-          left.mapM (fun row => current.recoverBinding journal boundary row true) u = .ok prior a ∧
-          right.mapM (fun row => current.recoverBinding journal boundary row true) b = .ok later t := by
-  change id _; apply Triple.of_ok run; unfold reconcileManagedPage; set_option experimental.vcgen true in vcgen
-  case inv1 =>
-    rename_i journal boundary _ u _
-    exact fun pref _ acc v => pref.mapM (fun row => current.recoverBinding journal boundary row true) u = .ok acc.toList v
-  · simp [EIO.pure_eq]
-  · subst_vars; obtain ⟨_, rfl⟩ := Prod.mk.inj ‹(next, _) = (_, results)›
-    obtain ⟨x, mem, a, b, left, right, prior, later, call, hxs, hys, hl, hr⟩ := mapped_mem ‹_› (by simpa using settled)
-    exact ⟨_, _, _, _, ‹_›, ‹_›, x, by simpa using mem, a, b, by simpa using call, left, right, prior, later, hxs, hys, hl, hr⟩
-  · simpa using mapM_append_singleton ‹_› ‹_›
-  · obtain ⟨_, hres⟩ := Prod.mk.inj ‹(none, #[]) = (_, results)›; simp [← hres] at settled
 
 end
 
@@ -489,36 +409,6 @@ public def Reconciled (worker : Worker OperationId Claimant Descriptor Output De
     worker.SettlementEffect h true confirm t ∧
     worker.verify (worker.entries.mutex.lock confirm).state = .ok () verified ∧
     ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) verified = ⟨rows, u⟩
-
-section
-set_option experimental.vcgen true
-
-private theorem finish (policy : worker.terminalFailure = none) (rel : worker.release = release)
-    (done : worker.finishRetirement h s = .ok (.settled true) t) :
-    ∃ u v, release h u = .ok true v ∧ ∃ attached phase confirm verified rows,
-      worker.bind h s = .ok .bound attached ∧ worker.confirmQuiescence h attached = .ok phase confirm ∧
-      worker.settle h confirm = .ok (.settled true) t ∧ worker.SettlementEffect h true confirm t ∧
-      worker.verify (worker.entries.mutex.lock confirm).state = .ok () verified ∧
-      ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) verified = ⟨rows, u⟩ := by
-  apply Triple.of_ok done; unfold finishRetirement; vcgen; all_goals try contradiction
-  subst_vars; have settled : worker.settle h _ = .ok (.settled true) _ := ‹_›
-  obtain ⟨verified, rows, _, _, _, pin, get, _, cached | ⟨_, u, v, _, gate, call, _⟩⟩ := settlement_effect settled
-  · cases cached.2.1
-  · rcases gate with ⟨_, rfl⟩ | ⟨_, _, _, _, configured, _⟩
-    · exact ⟨_, v, call, _, _, _, verified, rows, ‹_›, ‹_›, settled, settlement_effect settled, pin, get⟩
-    · simp [policy] at configured
-
-private theorem reconcile_row (policy : worker.terminalFailure = none) (rel : worker.release = release)
-    (run : worker.recoverBinding journal boundary binding true s = .ok (h, .ok (.settled true)) t) :
-    ∃ u v, worker.Reconciled release journal boundary binding h s t u v := by
-  apply Triple.of_ok run; unfold recoverBinding; simp only [policy]; vcgen
-  all_goals simp only [Prod.mk.injEq, Except.ok.injEq, Option.isSome_none,
-    reduceCtorEq, Bool.false_eq_true, Bool.not_eq_true, and_false] at *
-  all_goals obtain ⟨rfl, hset⟩ := (‹_› : _ = h ∧ _); cases hset; subst_vars
-  all_goals obtain ⟨u, v, call, a, p, b, c, rows, tail⟩ := finish policy rfl ‹_›
-  · exact ⟨u, v, rfl, ‹_›, call, _, a, p, b, c, rows, .inl ‹_›, tail⟩
-  · exact ⟨u, v, rfl, ‹_›, call, _, a, p, b, c, rows, .inr ⟨_, _, ‹_›, ‹_›, ‹_›⟩, tail⟩
-end
 
 /-- A row's position in this successful page. The scan consumes the inventory
 in order, including the calls before and after the reported release. -/

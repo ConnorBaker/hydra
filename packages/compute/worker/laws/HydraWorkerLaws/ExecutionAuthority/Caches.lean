@@ -223,45 +223,10 @@ public theorem Shared.unique_start (history : Shared workers o events)
   · obtain ⟨u, v, acquired, posted⟩ := Event.handoff other again
     exact (history.excludes (.inl (history.reflects j q u v again other acquired posted).2) gt ran p fresh).elim
 
-/-- A pending cache cannot report the other worker's task as its own.
-After consumption, even an entirely unobserved one, a returned Start
-on that stale entry must say unavailable. -/
-private theorem Shared.stale_pending {n : Nat} (history : Shared workers o events)
-    (used : consumed (history.permission n)) (later : n ≤ history.position i)
-    (ran : (events i).Ran (workers i) o) {reply : StartResult}
-    (pending : (events i).action = .start .pending reply) : reply = .unavailable := by
-  cases reply with
-  | unavailable => rfl
-  | started => exact (history.excludes used later ran .pending pending).elim
-  | existing => obtain ⟨_, _, r⟩ := ran; rw [pending] at r; exact (Worker.pending_not_existing r.2 _ r.1).elim
-variable {s t : World} {cut : Nat}
-
 /-- Exact local actions while the cache remains stale. -/
 @[expose] public def StaleReply (event : Event) : Prop :=
   event.action = .bind false .pending ∨
   event.action = .start .pending .unavailable ∨
   event.action = .observe .pending
-
-private theorem stale_suffix (history : Shared workers o events)
-    (used : consumed (history.permission cut)) {calls : List ι}
-    (later : ∀ i ∈ calls, cut ≤ history.position i)
-    (here : ∀ i ∈ calls, workers i = worker)
-    (continuous : Continuous worker o .pending (calls.map events)) :
-    ∀ i ∈ calls, StaleReply (events i) := by
-  induction calls with
-  | nil => simp
-  | cons i rest ih =>
-    obtain ⟨ran, before, tail⟩ := continuous
-    have first : StaleReply (events i) := by
-      unfold StaleReply; cases action : (events i).action <;> rw [action] at before
-      · cases ‹Bool› <;> cases ‹Phase› <;> first | exact .inl rfl | cases before
-      · obtain rfl := (before : _ = Phase.pending); rw [← here i (by simp)] at ran
-        exact .inr (.inl (congrArg _ (history.stale_pending used (later i (by simp)) ran action)))
-      · exact .inr (.inr (congrArg Action.observe before))
-    have after : (events i).action.after = .pending := by rcases first with h | h | h <;> rw [h] <;> rfl
-    intro j mem; rcases List.mem_cons.mp mem with rfl | mem
-    · exact first
-    · exact ih (fun k h => later k (List.mem_cons_of_mem _ h))
-        (fun k h => here k (List.mem_cons_of_mem _ h)) (after ▸ tail) j mem
 
 end Hydra.Agent.ExecutionAuthority.Caches

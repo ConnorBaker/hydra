@@ -3,8 +3,6 @@ module
 public import HydraEvaluationSession.Protocol.EvaluationStart
 public import HydraSessions.AsyncAuthorityCall
 import all HydraEvaluationSession.Protocol.EvaluationStart
-import Cslib.Foundations.Semantics.LTS.MapHom
-import Cslib.Foundations.Semantics.LTS.Simulation
 import Mathlib.Data.List.Basic
 
 /-!
@@ -234,17 +232,94 @@ private theorem trace_toAsync {source target : State} {events : List (TransportE
   | refl => exact .refl
   | stepL first _ ih => exact .stepL (step_toAsync first) ih
 
+private theorem State.toAsync_injective : Function.Injective State.toAsync := by
+  intro a b h
+  cases a <;> cases b <;> simp [State.toAsync] at h ⊢ <;> exact h
+
+private theorem State.accepts_toAsync {state : State} {envelope : Envelope Profile} :
+    state.toAsync.accepts (matchesStartMeta (Profile := Profile) (Binding := Binding))
+      request envelope.toAsync ↔ state.accepts request envelope := by
+  cases state <;> simp [State.toAsync, AsyncAuthorityCall.State.accepts,
+    Envelope.toAsync, matchesStartMeta, State.accepts, Envelope.matches]
+
+private def mapAuthorityEvent :
+    AuthorityCall.Event (Request Profile Binding) Reply → EvaluationStart.Event Profile Binding
+  | .call r => .submit r
+  | .cut _ => .cut
+  | .response _ reply => .response reply
+
+private def mapAuthorityPhase (request : Request Profile Binding) :
+    AuthorityCall.Phase Reply → EvaluationStart.Phase request
+  | .ready => .ready
+  | .awaiting => .awaiting
+  | .uncertain => .uncertain
+  | .answered (.accepted .admitted) => .admitted
+  | .answered (.accepted .existing) => .existing
+  | .answered (.refused reason) => .refused reason
+  | .answered .unavailable => .uncertain
+
+private theorem mapAuthorityPhase_toAsync (state : State) :
+    mapAuthorityPhase request state.toAsync.toAuthorityPhase = state.phase request := by
+  cases state with
+  | complete _ admission => cases admission <;> rfl
+  | _ => rfl
+
+private theorem visible_eq_map_toAuthority (events : List (TransportEvent Profile)) :
+    events.filterMap (TransportEvent.visible request) =
+      ((events.map TransportEvent.toAsync).filterMap
+        (AsyncAuthorityCall.Event.toAuthority request)).map mapAuthorityEvent := by
+  induction events with
+  | nil => rfl
+  | cons e es ih =>
+    cases e <;> simp [List.filterMap_cons, TransportEvent.visible, TransportEvent.toAsync,
+      Envelope.toAsync, AsyncAuthorityCall.Event.toAuthority, mapAuthorityEvent, ih]
+
+private theorem trace_no_unavailable {events : List (TransportEvent Profile)} :
+    ∀ ev ∈ (events.map TransportEvent.toAsync).filterMap
+      (AsyncAuthorityCall.Event.toAuthority request),
+      ev ≠ .response request .unavailable := by
+  intro ev mem
+  simp only [List.mem_filterMap, List.mem_map] at mem
+  obtain ⟨_, ⟨e, _, rfl⟩, heq⟩ := mem
+  cases e <;> simp [TransportEvent.toAsync, AsyncAuthorityCall.Event.toAuthority] at heq <;>
+    exact fun h => by subst heq; cases h
+
+private theorem authority_trace_to_start {before after : AuthorityCall.Phase Reply}
+    {events : List (AuthorityCall.Event (Request Profile Binding) Reply)}
+    (trace : (AuthorityCall.caller request (observed.logical request)).MTr before events after)
+    (noUnavail : ∀ ev ∈ events, ev ≠ .response request .unavailable) :
+    (EvaluationStart.caller request observed.logical).MTr
+      (mapAuthorityPhase request before) (events.map mapAuthorityEvent)
+      (mapAuthorityPhase request after) := by
+  induction trace with
+  | refl => exact .refl
+  | stepL first _ ih =>
+    obtain ⟨msg, rfl⟩ := first
+    have tail := ih (fun ev mem => noUnavail ev (List.mem_cons_of_mem _ mem))
+    cases msg with
+    | request => exact .stepL ⟨.request, rfl⟩ tail
+    | retry => exact .stepL ⟨.retry, rfl⟩ tail
+    | transportCut => exact .stepL ⟨.cut, rfl⟩ tail
+    | response reply heard =>
+      cases reply with
+      | accepted admission =>
+        cases admission with
+        | admitted => exact .stepL ⟨.admitted heard, rfl⟩ tail
+        | existing => exact .stepL ⟨.existing heard, rfl⟩ tail
+      | refused reason => exact .stepL ⟨.refused reason heard, rfl⟩ tail
+      | unavailable => exact absurd rfl (noUnavail _ List.mem_cons_self)
+
 /-- Discarding preserves the exact state and requires either a mismatch
 or missing evidence for that physical call. -/
 public theorem discard_iff {source target : State} {envelope : Envelope Profile} :
     (transport request observed).Tr source (.discard envelope) target ↔
       target = source ∧ ¬ (source.accepts request envelope ∧
         observed envelope.call request (.accepted envelope.admission)) := by
-  change Step request observed source (.discard envelope) target ↔ _
   constructor
   · intro step
-    cases step with
-    | discard unconfirmed => exact ⟨rfl, unconfirmed⟩
+    obtain ⟨hTarget, hUnconf⟩ := AsyncAuthorityCall.discard_iff.mp (step_toAsync step)
+    exact ⟨State.toAsync_injective hTarget, fun ⟨acc, heard⟩ =>
+      hUnconf ⟨State.accepts_toAsync.mpr acc, trivial, heard⟩⟩
   · rintro ⟨rfl, unconfirmed⟩
     exact .discard unconfirmed
 
@@ -257,44 +332,15 @@ public theorem wrong_method_discards (request : Request Profile Binding)
   rintro ⟨accepts, _⟩
   cases state <;> simp [State.accepts, Envelope.matches, wrong] at accepts
 
-private theorem step_visible {source target : State} {event : TransportEvent Profile}
-    (step : Step request observed source event target) :
-    (EvaluationStart.caller request observed.logical).MTr (source.phase request)
-      (Option.toList (event.visible request)) (target.phase request) := by
-  cases step with
-  | submit => exact .stepL ⟨.request, rfl⟩ .refl
-  | retry _ => exact .stepL ⟨.retry, rfl⟩ .refl
-  | cut _ => exact .stepL ⟨.cut, rfl⟩ .refl
-  | @confirm call envelope _ heard =>
-    cases admission : envelope.admission with
-    | admitted =>
-      have observation : observed call request (.accepted .admitted) := admission ▸ heard
-      have callerStep : (EvaluationStart.caller request observed.logical).Tr
-          .awaiting (.response (.accepted .admitted)) .admitted := ⟨.admitted ⟨call, observation⟩, rfl⟩
-      simpa [State.phase, TransportEvent.visible, admission] using
-        (LTS.MTr.stepL callerStep .refl)
-    | existing =>
-      have observation : observed call request (.accepted .existing) := admission ▸ heard
-      have callerStep : (EvaluationStart.caller request observed.logical).Tr
-          .awaiting (.response (.accepted .existing)) .existing := ⟨.existing ⟨call, observation⟩, rfl⟩
-      simpa [State.phase, TransportEvent.visible, admission] using
-        (LTS.MTr.stepL callerStep .refl)
-  | refuse call reason heard => exact .stepL ⟨.refused reason ⟨call, heard⟩, rfl⟩ .refl
-  | discard _ => exact .refl
-
 /-- Erasing physical call identities and discarded packets projects every
 finite transport trace to a trace of the existing evaluator Start session. -/
 public theorem project_trace {source target : State} {events : List (TransportEvent Profile)}
     (trace : (transport request observed).MTr source events target) :
     (EvaluationStart.caller request observed.logical).MTr (source.phase request)
       (events.filterMap (TransportEvent.visible request)) (target.phase request) := by
-  let labels := Language.Hom.lift fun event : TransportEvent Profile => (event.visible request).toList
-  have sim : (transport request observed).IsSimulationMap
-      ((EvaluationStart.caller request observed.logical).mapHom labels) (·.phase request) := by
-    intro before event after step
-    simpa [labels, Language.Hom.lift_eq_flatMap] using step_visible step
-  simpa only [labels, Language.Hom.lift_eq_flatMap, List.filterMap_eq_flatMap_toList] using
-    LTS.mapHom_mTr.mp (sim.sim_trace trace)
+  have auth := AsyncAuthorityCall.project_to_authorityCall (trace_toAsync trace)
+  have proj := authority_trace_to_start auth (trace_no_unavailable (request := request))
+  simpa only [mapAuthorityPhase_toAsync, ← visible_eq_map_toAuthority] using proj
 
 /-- A confirmation step identifies the exact active call, method and echoed
 fields, and carries the original authority observation. -/
@@ -367,28 +413,7 @@ public theorem complete_stutters {retired : Nat} {admission : Admission} {target
     (trace : (transport request observed).MTr (.complete retired admission) events target) :
     target = .complete retired admission ∧ events.filterMap (TransportEvent.visible request) = [] := by
   obtain ⟨sameTarget, hidden⟩ := AsyncAuthorityCall.complete_stutters (trace_toAsync trace)
-  refine ⟨?_, ?_⟩
-  · cases target <;> simp [State.toAsync] at sameTarget
-    obtain ⟨rfl, rfl⟩ := sameTarget; rfl
-  · rw [List.filterMap_map] at hidden
-    have hcomp : ∀ e : TransportEvent Profile,
-        AsyncAuthorityCall.Event.toAuthority request e.toAsync = none →
-        e.visible request = none := by
-      intro e he; cases e <;> simp_all [TransportEvent.toAsync,
-        AsyncAuthorityCall.Event.toAuthority, TransportEvent.visible]
-    clear trace
-    induction events with
-    | nil => rfl
-    | cons e es ih =>
-      simp only [List.filterMap_cons] at hidden ⊢
-      cases h : AsyncAuthorityCall.Event.toAuthority request e.toAsync with
-      | none =>
-        simp only [Function.comp_def, h] at hidden
-        simp only [hcomp e h]
-        exact ih hidden
-      | some v =>
-        simp only [Function.comp_def, h] at hidden
-        cases hidden
+  exact ⟨State.toAsync_injective sameTarget, by rw [visible_eq_map_toAuthority, hidden]; rfl⟩
 
 /-- For a concrete Start observation relation, a correlated bound confirmation
 gives the original expected binding at the journal observation. -/
