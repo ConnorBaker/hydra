@@ -30,7 +30,7 @@ public structure Manifest where
   selection : List (Path × String)
   /-- Candidate attempts with their expected sources and preference ranks. -/
   candidates : List (Attempt × Source × Nat)
-  /-- Registry scope required for both receipt batches. -/
+  /-- Registry scope required for all receipt batches. -/
   registry : String
   /-- Expected receiver identity and acceptance epoch. -/
   destination : String × Nat
@@ -108,10 +108,8 @@ public structure Observations where
   history : Attempt → Option Scan
   /-- Registration snapshot used to check receipt keys. -/
   registry : Registry
-  /-- First batch searched for matching receipts. -/
-  left : Batch
-  /-- Second batch searched for matching receipts. -/
-  right : Batch
+  /-- Receipt batches searched for matching receipts. -/
+  batches : List Batch
   /-- Shared receiver observation for all selected artifacts. -/
   destination : Destination
 
@@ -144,7 +142,7 @@ private def artifacts := o.destination.objects.map Prod.fst
 public def closed : Bool := decide ((artifacts o).Nodup ∧ ∀ x ∈ o.destination.objects, x.2 ⊆ artifacts o)
 private def context : Bool :=
   o.registry.check && closed o && decide ((attempts m).Nodup ∧
-    o.registry.scope = m.registry ∧ o.left.scope = m.registry ∧ o.right.scope = m.registry ∧ o.destination.cut = m.destination)
+    o.registry.scope = m.registry ∧ (∀ b ∈ o.batches, b.scope = m.registry) ∧ o.destination.cut = m.destination)
 private def uniqueOrdinals (s : Scan) : Bool :=
   decide (s.reports.filterMap fun row => row.2.toOption.map Job.ordinal).Nodup
 private def completed (a : Attempt) : Bool :=
@@ -161,8 +159,7 @@ public def policy : Policy Attempt Path String String String Job Unit Evidence U
   fatal n _ := n ∈ names m
   registry := state o.registry
   citation _ s _ j := (j.ordinal, (s.id, s.effectiveInputs, s.provenance), j)
-  left := Receipt.witness '' {c | c ∈ o.left.successes}
-  right := Receipt.witness '' {c | c ∈ o.right.successes}
+  batches := o.batches.map fun b => Receipt.witness '' {c | c ∈ b.successes}
   allowed _ j _ := {interpret j}
   root := Job.derivation
   asDerivation _ := none
@@ -175,8 +172,9 @@ private def matchesJob (a : Attempt) (n : Path) (c : Receipt) : Bool :=
   decide (s.reports.lookup n = some (.ok c.job) ∧
     o.registry.rows.lookup ⟨a, n, output m n⟩ = some (c.job.ordinal, (s.source, c.job), c.key) ∧
     output m n = c.job.output ∧ c.job.artifact = c.artifact ∧ c.artifact ∈ artifacts o)
-/-- Search only the two batches supplied for this observation. -/
-public def choose (a : Attempt) (n : Path) : Option Receipt := (o.left.successes ++ o.right.successes).find? (matchesJob m o a n)
+/-- Search all batches supplied for this observation. -/
+public def choose (a : Attempt) (n : Path) : Option Receipt :=
+  (o.batches.flatMap Batch.successes).find? (matchesJob m o a n)
 /-- Reject incomplete, duplicate or foreign inventories before ranking. -/
 public def eligible (a : Attempt) : Bool :=
   let s := o.scan a; let seen := s.reports.map Prod.fst
@@ -216,11 +214,11 @@ private theorem completed_info (a : Attempt) (h : completed m o a) :
 public def selected (a : Attempt) (ok : eligible m o a) (n : (policy m o).selected.toFinset) : Receipt :=
   (choose m o a n.val).get (List.all_eq_true.mp (Bool.and_eq_true_iff.mp ok).2 _ (List.mem_toFinset.mp n.property))
 private theorem found (a : Attempt) (ok : eligible m o a) (n : (names m).toFinset) :
-    (selected m o a ok n ∈ o.left.successes ∨ selected m o a ok n ∈ o.right.successes) ∧
+    (∃ b ∈ o.batches, selected m o a ok n ∈ b.successes) ∧
       matchesJob m o a n.val (selected m o a ok n) :=
-  have h : (o.left.successes ++ o.right.successes).find? (matchesJob m o a n.val) =
+  have h : (o.batches.flatMap Batch.successes).find? (matchesJob m o a n.val) =
       some (selected m o a ok n) := (Option.some_get _).symm
-  ⟨List.mem_append.mp (List.mem_of_find?_eq_some h), List.find?_some h⟩
+  ⟨List.mem_flatMap.mp (List.mem_of_find?_eq_some h), List.find?_some h⟩
 /-- Each selected receipt is justified at the same retained scan and cut.
 The result contains the actual successful search witnesses. -/
 public theorem accepted (a : Attempt) (ok : eligible m o a) :
@@ -234,8 +232,11 @@ public theorem accepted (a : Attempt) (ok : eligible m o a) :
       (each ⟨n, List.mem_toFinset.mpr req⟩).1.1) (by simp [err])
   refine ⟨⟨registry_valid _ valid, congrArg (Option.map result) history, congrArg input source,
       Prod.ext identity rfl, done, nonempty, fun n h => coverage (h.elim id fun ⟨_, r⟩ => r)⟩,
-    inventory, ⟨.inl rfl, by simp [View.blocked, View.merge, Policy.batch, good], fun n => ?_⟩, trivial⟩
-  exact (found m o a ok n).1.elim (fun l => .inl ⟨⟨_, l, rfl⟩, each n⟩) (fun r => .inr ⟨⟨_, r, rfl⟩, each n⟩)
+    inventory, ?_, trivial⟩
+  rw [Policy.mergedBatches_eq]
+  refine ⟨rfl, by simp [View.blocked, Policy.batch, good], fun n => ?_⟩
+  obtain ⟨b, hb, hmem⟩ := (found m o a ok n).1
+  exact ⟨⟨_, List.mem_map_of_mem hb, ⟨_, hmem, rfl⟩⟩, each n⟩
 /-- Search does not miss another admissible family. There is no additional
 cross-job constraint in this direct-output profile. -/
 private theorem eligible_of_accepts {a : Attempt} {r : Result String String String Path Job Unit}
@@ -252,11 +253,12 @@ private theorem eligible_of_accepts {a : Attempt} {r : Result String String Stri
   obtain ⟨_, _, _, _, receipts, available, _⟩ := ((policy m o).accepts_iff _ _ _).mp yes
   rw [usable_iUnion] at available
   let i : (policy m o).selected.toFinset := ⟨n, List.mem_toFinset.mpr mem⟩
-  obtain ⟨batches, supplies⟩ := receipts i
+  obtain ⟨⟨s, hs, hmem⟩, supplies⟩ := receipts i
+  obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hs
+  obtain ⟨c, hc, eq⟩ := hmem
   apply List.find?_isSome.mpr
-  rcases batches with ⟨c, h, eq⟩ | ⟨c, h, eq⟩ <;>
-    exact ⟨c, by first | exact List.mem_append_left _ h | exact List.mem_append_right _ h,
-      (match_iff m o joint a n c).mpr (by rw [eq]; exact ⟨supplies, available i⟩)⟩
+  exact ⟨c, List.mem_flatMap.mpr ⟨b, hb, hc⟩,
+    (match_iff m o joint a n c).mpr (by rw [eq]; exact ⟨supplies, available i⟩)⟩
 /-- The selected artifacts publish under the original history and destination. -/
 public theorem publishes (a : Attempt) (ok : eligible m o a) :
     let p := policy m o
@@ -320,7 +322,7 @@ private theorem unique_witness {a : Attempt} {r : Evaluation.Result String Strin
   subst i i'; cases terminal.symm.trans terminal'; cases artifact.symm.trans artifact'; rfl
 /-- Every accepted family is exactly the executable choice, including the
 interpretations, completion keys and artifacts. Duplicate receipt copies
-or a different order across the two batches cannot hide an alternative. -/
+or a different order across batches cannot hide an alternative. -/
 public theorem unique {a : Attempt} {r : Evaluation.Result String String String Path Job Unit}
     {chosen : Family m o} (yes : (policy m o).accepts a r chosen) (ok : eligible m o a) :
     r = result (o.scan a) ∧ chosen = family m o a ok := by

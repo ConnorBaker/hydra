@@ -13,7 +13,7 @@ import all HydraEvaluationLaws.Execution.PublishedRelease
 
 /-! A completed release scan with one named output per registered job.
 The registry observation, history, policy and destination are fixed across
-both batches. Compare ranks only after checking the actual witness family. -/
+all batches. Compare ranks only after checking the actual witness family. -/
 
 namespace Hydra.Release
 open Evaluation JobPublication
@@ -36,7 +36,7 @@ public structure Constituent (Job Derivation Output Artifact : Type*) where
 attempt identity includes the invocation and producer identity. -/
 public structure Policy (Attempt Name Id Key Provenance Job Diagnostic Evidence Fact
     Derivation Output Artifact Address Rank : Type*) [DecidableEq Name] where
-  /-- Names supplied independently of both receipt batches. -/
+  /-- Names supplied independently of all receipt batches. -/
   selected : List Name
   /-- Named output required for each job. -/
   output : Name → Output
@@ -54,10 +54,8 @@ public structure Policy (Attempt Name Id Key Provenance Job Diagnostic Evidence 
   registry : Realization.Registration.State Attempt Name Output Evidence
   /-- Canonical report position and evidence for this attributed job. -/
   citation : Attempt → InputObservation Id Key Provenance → Name → Job → Nat × Evidence
-  /-- First set of accepted completion receipts. -/
-  left : Set (Constituent Job Derivation Output Artifact)
-  /-- Second set of accepted completion receipts. -/
-  right : Set (Constituent Job Derivation Output Artifact)
+  /-- Sets of accepted completion receipts across all providers. -/
+  batches : List (Set (Constituent Job Derivation Output Artifact))
   /-- Policy for accepting interpretations of one job. -/
   allowed : InputObservation Id Key Provenance → Job →
     Demand Fact (Realization.Interpretation Derivation Output Artifact)
@@ -67,7 +65,7 @@ public structure Policy (Attempt Name Id Key Provenance Job Diagnostic Evidence 
   asDerivation : Artifact → Option Derivation
   /-- Generated outputs to follow before selecting the named output. -/
   chain : Name → List Output
-  /-- Single destination observation shared across both batches. -/
+  /-- Single destination observation shared across all batches. -/
   destination : DestinationObservation Artifact Address
   /-- Facts supplied to the acceptance policy. -/
   facts : Set Fact
@@ -103,6 +101,38 @@ public def batch (a : Attempt) (r : Run) (receipts : Set Receipt) :
     AddressedClosure.usable p.destination.references p.destination.resolve
       p.destination.accepted {c.artifact}}
 
+/-- Merge every receipt batch supplied by the policy, starting from the empty
+batch view so `p.batches = []` yields no eligible receipts. -/
+public def mergedBatches (a : Attempt) (r : Run) : View (fun _ : Name => Receipt) :=
+  p.batches.foldl (fun acc s => acc.merge (p.batch a r s)) (p.batch a r ∅)
+
+private theorem foldl_batch_eq (a : Attempt) (r : Run)
+    (acc : Set Receipt) (xs : List (Set Receipt)) :
+    xs.foldl (fun v s => v.merge (p.batch a r s)) (p.batch a r acc) =
+      p.batch a r {c | c ∈ acc ∨ ∃ s ∈ xs, c ∈ s} := by
+  induction xs generalizing acc with
+  | nil =>
+    simp only [List.foldl_nil, List.not_mem_nil, false_and, exists_false, or_false, Set.ofPred_mem_eq]
+  | cons s rest ih =>
+    dsimp only [List.foldl_cons]
+    have hstep : (p.batch a r acc).merge (p.batch a r s) = p.batch a r (acc ∪ s) := by
+      simp only [View.merge, batch, or_self, Set.union_empty]
+      congr 1; funext n; ext c; simp [Set.mem_union]
+    rw [hstep, ih (acc ∪ s)]
+    congr 1; ext c; simp; tauto
+
+/-- Folding `View.merge` across `p.batches` produces the same view as the
+single batch over the union of all batches (including `p.batches = []`). -/
+public theorem mergedBatches_eq (a : Attempt) (r : Run) :
+    p.mergedBatches a r = p.batch a r {c | ∃ s ∈ p.batches, c ∈ s} := by
+  simpa only [mergedBatches, Set.mem_empty_iff_false, false_or] using p.foldl_batch_eq a r ∅ p.batches
+
+/-- Folding `View.merge` across `p.batches` yields the exact same eligible
+families as the single batch over the union of all batches (including `[]`). -/
+public theorem mergedBatches_eligible_eq (a : Attempt) (r : Run) (req : Finset Name) :
+    (p.mergedBatches a r).eligible req = (p.batch a r {c | ∃ s ∈ p.batches, c ∈ s}).eligible req := by
+  rw [p.mergedBatches_eq]
+
 /-- Check a completed scan before considering individual receipts. All names
 at which a fatal diagnostic could occur must be covered. -/
 public def bound (a : Attempt) (r : Run) : Prop :=
@@ -116,7 +146,7 @@ public def accepts (a : Attempt) (r : Run) (chosen : Family) : Prop :=
   p.bound a r ∧
   ((p.scan a).2.length = p.selected.length ∧ (p.scan a).2.Nodup ∧
     (p.scan a).2 ⊆ p.selected) ∧
-  chosen ∈ ((p.batch a r p.left).merge (p.batch a r p.right)).eligible p.selected.toFinset ∧
+  chosen ∈ (p.mergedBatches a r).eligible p.selected.toFinset ∧
   p.joint a chosen
 
 /-- Denotation of a complete receipt family. The order may vary. All
@@ -124,15 +154,17 @@ chosen artifacts have to be usable together at the same destination. -/
 public def qualifies (a : Attempt) (r : Run) (chosen : Family) : Prop :=
   p.bound a r ∧ p.selected.Nodup ∧ (p.scan a).2.Perm p.selected ∧
   (∀ n d, r.discovery.report n = some (.error d) → ¬ p.fatal n d) ∧
-  (∀ n, chosen n ∈ p.left ∪ p.right ∧ p.supplies a r n.val (chosen n)) ∧
+  (∀ n, (∃ s ∈ p.batches, chosen n ∈ s) ∧ p.supplies a r n.val (chosen n)) ∧
   AddressedClosure.usable p.destination.references p.destination.resolve
     p.destination.accepted (⋃ n, {(chosen n).artifact}) ∧ p.joint a chosen
 
 /-- Checking the merged receipt view is equivalent to checking a permutation
 of the independent inventory and one coherent, jointly usable family. -/
 public theorem accepts_iff (a : Attempt) (r : Run) (chosen : Family) : p.accepts a r chosen ↔ p.qualifies a r chosen := by
-  simp only [accepts, qualifies, scan_names_iff, View.eligible, View.blocked, View.merge,
-    batch, Set.mem_ofPred_eq, Set.mem_union, Set.notMem_empty, or_self, true_and, usable_iUnion]
+  unfold accepts qualifies
+  rw [mergedBatches_eligible_eq]
+  simp only [scan_names_iff, View.eligible, View.blocked,
+    batch, Set.mem_ofPred_eq, Set.notMem_empty, true_and, usable_iUnion]
   grind
 variable {p} {a : Attempt} {r : Result Id Key Provenance Name Job Diagnostic}
     {chosen : p.selected.toFinset → Constituent Job Derivation Output Artifact}
@@ -169,7 +201,7 @@ public theorem discharges {Request : Type*} (permitted : Request → Set (Id × 
 public theorem omitted (n : Name) (required : n ∈ p.selected) (missing : n ∉ (p.scan a).2) : ¬ p.accepts a r chosen :=
   fun yes => missing (((p.accepts_iff _ _ _).mp yes).2.2.1.mem_iff.mpr required)
 /-- A receipt key registered for a different output, job or attempt
-cannot stand in for a required selection in either batch. -/
+cannot stand in for a required selection in any batch. -/
 public theorem crossed (n : p.selected.toFinset) {origin : Realization.Registration.Origin Attempt Name Output}
     {binding : Realization.Registration.Binding Evidence} (registered : p.registry.bindings origin = some binding)
     (same : binding.key = (chosen n).key) (wrong : origin ≠ ⟨a, n.val, p.output n.val⟩) : ¬ p.accepts a r chosen :=
@@ -192,38 +224,32 @@ public theorem current_iff (a : Attempt) (r : Run) (chosen : Family) :
   exact ⟨fun ⟨ok, best⟩ => ⟨ok, ⟨a, r, chosen, ok, rfl⟩, fun _ ⟨b, s, f, q, e⟩ => e ▸ best b s f q⟩,
     fun ⟨ok, _, upper⟩ => ⟨ok, fun b s f q => upper ⟨b, s, f, q, rfl⟩⟩⟩
 
-/-- Two possibly incomplete deliveries. The version identifies the complete
-policy observation, including the admitted roster and ranks, retained
-history, registration scope, joint constraints and receiving cut. -/
+/-- Possibly incomplete deliveries across any number of providers. Each
+version identifies the complete policy observation, including the admitted
+roster and ranks, retained history, registration scope, joint constraints
+and receiving cut. -/
 public structure Delivery (Version Witness : Type*) where
-  /-- Version cited by the first provider. -/
-  first : Version
-  /-- First receipt set, including the actual interpretation. -/
-  left : Set Witness
-  /-- Version cited by the second provider. -/
-  second : Version
-  /-- Second receipt set. -/
-  right : Set Witness
+  /-- Version cited by each provider paired with its receipt set. -/
+  batches : List (Version × Set Witness)
 
 variable {Version : Type*} (d : Delivery Version (Constituent Job Derivation Output Artifact))
 
-/-- Use the independent policy for every field other than the two
-delivered sets. In particular neither batch sets diagnostic fatality. -/
-@[expose] public def delivered := { p with left := d.left, right := d.right }
+/-- Use the independent policy for every field other than the delivered
+receipt sets. In particular no batch sets diagnostic fatality. -/
+@[expose] public def delivered := { p with batches := d.batches.map Prod.snd }
 
-/-- The named version is supplied independently of both deliveries.
-Even matching versions require both sets of interpreted observations
+/-- The named version is supplied independently of all deliveries.
+Even matching versions require every set of interpreted observations
 to be supported by the same authoritative history. -/
 public def Compatible (version : Version) : Prop :=
-  d.first = version ∧ d.second = version ∧
+  (∀ entry ∈ d.batches, entry.1 = version) ∧
   ∀ a r, p.bound a r →
-    let reference := (p.batch a r p.left).merge (p.batch a r p.right)
-    (p.batch a r d.left).SupportedBy reference ∧
-    (p.batch a r d.right).SupportedBy reference
+    let reference := p.mergedBatches a r
+    ∀ entry ∈ d.batches, (p.batch a r entry.2).SupportedBy reference
 
 /-- Visibility concerns every actual witness, not just the selected keys,
 output paths or the existence of some family at that attempt. -/
-public def Visible (family : Family) := ∀ n, family n ∈ d.left ∪ d.right
+public def Visible (family : Family) := ∀ n, ∃ entry ∈ d.batches, family n ∈ entry.2
 
 variable {p d} {version : Version}
 omit [Preorder Rank] in
@@ -233,11 +259,39 @@ public theorem Compatible.accepts_iff (h : p.Compatible d version) (a : Attempt)
     (p.delivered d).accepts a r family ↔ p.accepts a r family ∧ p.Visible d family := by
   refine ⟨fun obs => ?_, fun ⟨yes, seen⟩ => ?_⟩
   · have yes := obs; obtain ⟨bound, scan, eligible, joint⟩ := obs
-    have heard := ((View.merge_supportedBy_iff ..).mpr (h.2.2 a r bound)).eligible_iff
-      p.selected.toFinset (chosen := family) eligible
-    exact ⟨⟨bound, scan, heard.mpr eligible.2.1, joint⟩, fun n => ((((p.delivered d).accepts_iff ..).mp yes).2.2.2.2.1 n).1⟩
+    have hdel : (p.delivered d).mergedBatches a r =
+        p.batch a r {c | ∃ entry ∈ d.batches, c ∈ entry.2} := by
+      have h := (p.delivered d).mergedBatches_eq a r
+      have hs : {c | ∃ s ∈ (p.delivered d).batches, c ∈ s} =
+          {c | ∃ entry ∈ d.batches, c ∈ entry.2} := by
+        ext c; simp only [Set.mem_ofPred_eq, delivered, List.mem_map, Prod.exists]
+        exact ⟨fun ⟨s, ⟨v, b, hv, hbs⟩, hc⟩ => ⟨v, b, hv, hbs ▸ hc⟩,
+          fun ⟨v, b, hv, hc⟩ => ⟨b, ⟨v, b, hv, rfl⟩, hc⟩⟩
+      rw [h, hs]; rfl
+    have hsup : ((p.delivered d).mergedBatches a r).SupportedBy (p.mergedBatches a r) := by
+      have href := p.mergedBatches_eq a r
+      rw [hdel, href]
+      refine ⟨fun _ h => h, id, Set.Subset.rfl, fun n c hc => ?_⟩
+      obtain ⟨⟨entry, hentry, hce⟩, hsupp, husable⟩ := hc
+      have hsub := h.2 a r bound entry hentry
+      rw [href] at hsub
+      exact hsub.2.2.2 n ⟨hce, hsupp, husable⟩
+    have hnoblock : ¬ (p.mergedBatches a r).blocked p.selected.toFinset := by
+      have h := eligible.2.1
+      change ¬ ((p.delivered d).mergedBatches a r).blocked p.selected.toFinset at h
+      rw [hdel] at h; rw [p.mergedBatches_eq]
+      exact h
+    have heard := hsup.eligible_iff p.selected.toFinset (chosen := family) eligible
+    have hvis : p.Visible d family := fun n => by
+      obtain ⟨s, hs, hmem⟩ := ((((p.delivered d).accepts_iff ..).mp yes).2.2.2.2.1 n).1
+      obtain ⟨entry, hentry, rfl⟩ := List.mem_map.mp hs
+      exact ⟨entry, hentry, hmem⟩
+    exact ⟨⟨bound, scan, heard.mpr hnoblock, joint⟩, hvis⟩
   · obtain ⟨bound, distinct, perm, clean, members, usable, joint⟩ := (p.accepts_iff ..).mp yes
-    exact ((p.delivered d).accepts_iff ..).mpr ⟨bound, distinct, perm, clean, fun n => ⟨seen n, (members n).2⟩, usable, joint⟩
+    refine ((p.delivered d).accepts_iff ..).mpr
+      ⟨bound, distinct, perm, clean, fun n => ⟨?_, (members n).2⟩, usable, joint⟩
+    obtain ⟨entry, hentry, hmem⟩ := seen n
+    exact ⟨entry.2, List.mem_map_of_mem hentry, hmem⟩
 omit [Preorder Rank] in
 /-- Full family equivalence requires covering even witnesses that never win. -/
 public theorem Compatible.complete_iff (h : p.Compatible d version) :
@@ -249,14 +303,14 @@ omit [Preorder Rank] in
 /-- Recover the same attempt, source, retained result and accepted
 publication of the original artifact family under the reference policy. -/
 public theorem Compatible.published (h : p.Compatible d version) (yes : (p.delivered d).accepts a r chosen) :
-    d.first = version ∧ d.second = version ∧ (p.scan a).1 = (a, r) ∧
+    (∀ entry ∈ d.batches, entry.1 = version) ∧ (p.scan a).1 = (a, r) ∧
     r.source = (p.expected a).1 ∧ a ∈ p.completed ∧
     ∃ recorded : p.history a = some r,
       (fun (n : p.selected.toFinset) (_ : ↥({p.output n.val} : Set Output)) => (chosen n).artifact) ∈
         (published p.history a r (↑p.selected.toFinset) p.fatal p.allowed p.root p.asDerivation p.chain
           (fun n => {p.output n}) p.destination p.facts recorded).eligible p.selected.toFinset := by
   have original := ((h.accepts_iff ..).mp yes).1; obtain ⟨scan, source, completed⟩ := exact_scan original
-  exact ⟨h.1, h.2.1, scan, source, completed, recorded original, publishes original⟩
+  exact ⟨h.1, scan, source, completed, recorded original, publishes original⟩
 /-- A delivered winner is current at the reference exactly when every
 omitted admissible family ranks at most as high. Incomparable ranks matter. -/
 public theorem Compatible.current_iff (h : p.Compatible d version) (winner : (p.delivered d).current a r chosen) :

@@ -608,11 +608,11 @@ private def validate (queue : Queue) (journal : String) (m : Manifest) (entries 
   let left : Batch := ⟨m.registry, (receipts.take 2).map Prod.snd⟩
   let right : Batch := ⟨m.registry, (receipts.drop 2).map Prod.snd⟩
   let objects := fun (table : List ObjectRow) => table.map fun r => (r.path, r.references)
-  let observed : Observations := ⟨scan, history, ⟨m.registry, 5, rows⟩, left, right,
+  let observed : Observations := ⟨scan, history, ⟨m.registry, 5, rows⟩, [left, right],
     ⟨m.destination, objects ev.origin⟩⟩
   let cut := (journal, 1)
   let revision := ("nixpkgs-release", 1)
-  let packet : Release.Assembly := ⟨m, cut, ⟨revision, left⟩, ⟨revision, right⟩,
+  let packet : Release.Assembly := ⟨m, cut, [⟨revision, left⟩, ⟨revision, right⟩],
     ⟨destination, objects ev.received⟩⟩
   let check : Joint.Check := fun _ rs => rs.map Prod.fst == names m
   let compare := Release.Assembly.validate m observed check cut read revision
@@ -626,7 +626,7 @@ private def validate (queue : Queue) (journal : String) (m : Manifest) (entries 
   let renamed := m.candidates.map fun (a, s, rank) => (a, s, 3 - rank)
   let mixed := right.successes.take 1 ++ left.successes.drop 1
   require ((compare { packet with manifest.candidates := renamed }).isNone &&
-    (compare { packet with right.batch.successes := mixed }).isNone &&
+    (compare { packet with batches := [⟨revision, left⟩, ⟨revision, { right with successes := mixed }⟩] }).isNone &&
     (compare { packet with receiver.cut := (ev.receiver, ev.epoch + 1) }).isNone)
     "crossed rank, receipt or receiver epoch"
   IO.println (toJson (descriptors.drop 2)).compress

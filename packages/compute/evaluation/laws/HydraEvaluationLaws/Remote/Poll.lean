@@ -448,53 +448,55 @@ open Hydra.Protocol Hydra.WP Std.WP
 open Journal
 
 /-- One observation of an attempt. Its outcome, when present, seals all rows. -/
-public structure Snapshot where
+public structure Snapshot (Payload : Type := ByteArray) where
   /-- The retained input binding. -/
-  source : ByteArray
+  source : Payload
   /-- Retained reports in ordinal order. -/
-  rows : List ByteArray
+  rows : List Payload
   /-- The committed outcome in this observation, absent while open. -/
-  outcome : Option ByteArray
+  outcome : Option Payload
 
 /-- The seal count is the length of this snapshot, independent of page size. -/
-@[expose] public def Snapshot.terminal (snap : Snapshot) : Option (Terminal ByteArray) :=
+@[expose] public def Snapshot.terminal {Payload : Type} (snap : Snapshot Payload) : Option (Terminal Payload) :=
   snap.outcome.map fun outcome => ⟨snap.rows.length, outcome⟩
 
 /-- The source and reports are applied at an eligible epoch above this cut. -/
-@[expose] public def Applied (start : State ByteArray) (snap : Snapshot) : Prop :=
+@[expose] public def Applied {Payload : Type} (start : State Payload) (snap : Snapshot Payload) : Prop :=
   ∃ finish epoch, Relation.ReflTransGen State.Step start finish ∧
     finish.CanServe epoch (snap.source :: snap.rows)
 
 /-- The protected observations of one provisioned attempt, in commit order. -/
-public inductive Entry where
-  | bind (attempt : Attempt) (source : ByteArray)
-  | report (bytes : ByteArray)
-  | seal (marker : Terminal ByteArray)
+public inductive Entry (Payload : Type := ByteArray) where
+  | bind (attempt : Attempt) (source : Payload)
+  | report (bytes : Payload)
+  | seal (marker : Terminal Payload)
 
 /-- A sealed journal ends with its marker, even when it has no rows. -/
-@[expose] public def log (attempt : Attempt) (snap : Snapshot) : List Entry :=
+@[expose] public def log {Payload : Type} (attempt : Attempt) (snap : Snapshot Payload) : List (Entry Payload) :=
   .bind attempt snap.source :: (snap.rows.map Entry.report ++ snap.terminal.toList.map Entry.seal)
 
 /-- A provisioned authority protected all the observations at this cut. -/
-@[expose] public def Covered (state : State Entry) (attempt : Attempt) (snap : Snapshot) : Prop :=
+@[expose] public def Covered {Payload : Type} (state : State (Entry Payload)) (attempt : Attempt)
+    (snap : Snapshot Payload) : Prop :=
   log attempt snap <+: state.protectedLog
 
 /-- At an eligible serving epoch, a single applied snapshot above the cut. -/
-@[expose] public def Served (state : State Entry) (attempt : Attempt) (snap : Snapshot) : Prop :=
+@[expose] public def Served {Payload : Type} (state : State (Entry Payload)) (attempt : Attempt)
+    (snap : Snapshot Payload) : Prop :=
   ∃ finish epoch, Relation.ReflTransGen State.Step state finish ∧
     finish.CanServe epoch (log attempt snap)
 
 /-- Open prefixes may grow. A sealed attempt cannot gain or lose a report
 or change its outcome. -/
-public structure Extends (prior later : Snapshot) : Prop where
+public structure Extends {Payload : Type} (prior later : Snapshot Payload) : Prop where
   source : later.source = prior.source
   rows : prior.rows <+: later.rows
   sealed : prior.outcome.isSome → later = prior
 
-private def row : Entry → Option ByteArray | .report bytes => some bytes | _ => none
-private def marker : Entry → Option (Terminal ByteArray) | .seal value => some value | _ => none
+private def row {Payload : Type} : Entry Payload → Option Payload | .report bytes => some bytes | _ => none
+private def marker {Payload : Type} : Entry Payload → Option (Terminal Payload) | .seal value => some value | _ => none
 
-variable {state : State Entry} {attempt : Attempt} {prior later : Snapshot}
+variable {Payload : Type} {state : State (Entry Payload)} {attempt : Attempt} {prior later : Snapshot Payload}
 
 /-- Promotion preserves the whole protected observation. It imposes
 no order between two independently served unprotected suffixes. -/
@@ -513,27 +515,29 @@ public theorem monotone (covered : Covered state attempt prior) (served : Served
 has a witness at the requested authority and attempt, including the first
 retained row if present and the marker visible at that snapshot. No guarantee
 of delivery, producer progress or future service is required. -/
-@[expose] public def Probe (state : State Entry) (reader : Journal.Reader ByteArray ByteArray ByteArray)
+@[expose] public def Probe {Payload : Type} (state : State (Entry Payload))
+    (reader : Journal.Reader Payload Payload Payload)
     (attempt : Attempt) (initial : World) : Prop :=
   ∀ page final, reader.readPage attempt 0 1 initial = .ok (.page page) final →
     ∃ snap, Served state attempt snap ∧ page.source = snap.source ∧
       page.reports.toList.map (·.report) = snap.rows.take 1 ∧ page.terminal = snap.terminal
 
-/-- At a common cut, the resumed bytes and each subsequently accepted row
+/-- At a common cut, the resumed payloads and each subsequently accepted row
 must be covered. Their witnessing snapshots may differ. -/
-public structure ProtectedReplay (state : State Entry) (first : Cursor ByteArray ByteArray ByteArray)
-    (rows : List (ReportAt ByteArray)) : Prop where
+public structure ProtectedReplay {Payload : Type} (state : State (Entry Payload))
+    (first : Cursor Payload Payload Payload)
+    (rows : List (ReportAt Payload)) : Prop where
   resumed : ∃ snap, Covered state first.attempt snap ∧ snap.source = first.source ∧
     first.received.toList <+: snap.rows
   recorded : ∀ entry ∈ rows, ∃ snap, Covered state first.attempt snap ∧
     snap.rows[entry.ordinal]? = some entry.report
 
-variable {first last : Cursor ByteArray ByteArray ByteArray} {initial final : World}
-  {rows : List (ReportAt ByteArray)}
+variable {first last : Cursor Payload Payload Payload} {initial final : World}
+  {rows : List (ReportAt Payload)}
 
 /-- A finite replay, including a retry after an interrupted poll, retains an
 ordered prefix of every later served snapshot. No seal is necessary. -/
-public theorem replay_prefix (calls : Poll.Calls first initial rows last final)
+public theorem replay_prefix [DecidableEq Payload] (calls : Poll.Calls first initial rows last final)
     (protectedRows : ProtectedReplay state first rows)
     (served : Served state first.attempt later) :
     later.source = first.source ∧ last.received.toList <+: later.rows := by
@@ -542,7 +546,7 @@ public theorem replay_prefix (calls : Poll.Calls first initial rows last final)
   obtain ⟨_, protectedAt, stored⟩ := protectedRows.recorded entry mem; obtain ⟨inside, equal⟩ := List.getElem?_eq_some_iff.mp stored
   exact (List.prefix_iff_getElem?.mp (monotone protectedAt served).rows _ inside).trans (congrArg some equal)
 
-private theorem sealed_of_covered {count : Nat} {outcome : ByteArray}
+private theorem sealed_of_covered {count : Nat} {outcome : Payload}
     (marker : ∃ snap, Covered state attempt snap ∧ snap.terminal = some ⟨count, outcome⟩)
     (served : Served state attempt later) :
     later.rows.length = count ∧ later.outcome = some outcome := by
@@ -554,7 +558,7 @@ private theorem sealed_of_covered {count : Nat} {outcome : ByteArray}
 
 /-- Completion additionally requires protection of the marker seen by
 the poller, which may come from a different call than the final row. -/
-public theorem replay_complete {outcome : ByteArray}
+public theorem replay_complete [DecidableEq Payload] {outcome : Payload}
     (calls : Poll.Calls first initial rows last final)
     (protectedRows : ProtectedReplay state first rows)
     (done : last.outcome = some outcome)
@@ -571,15 +575,13 @@ public theorem replay_complete {outcome : ByteArray}
 
 section JournalPrefix
 
-local notation "BytesCursor" => Cursor ByteArray ByteArray ByteArray
-local notation "BytesStore" => Store ByteArray ByteArray ByteArray
-
 /-- A finite sequence of store observations from a fresh begin. Only
 acknowledgements of the next ordinal count. An uncertain append can be
 retried at that position by a store client. Capture itself stops on
 an append error. Intervening work need not be observed. -/
-public inductive Writes (state : State Entry) (store : BytesStore) (attempt : Attempt)
-    (source : ByteArray) (initial : World) : List ByteArray → Option ByteArray → World → Prop where
+public inductive Writes {Payload : Type} (state : State (Entry Payload))
+    (store : Store Payload Payload Payload) (attempt : Attempt)
+    (source : Payload) (initial : World) : List Payload → Option Payload → World → Prop where
   /-- Create the attempt and protect its source binding before counting appends. -/
   | begin {t} (fresh : store.begin attempt source initial = .ok .created t)
       (bound : Covered state attempt ⟨source, [], none⟩) : Writes state store attempt source initial [] none t
@@ -607,11 +609,11 @@ public inductive Writes (state : State Entry) (store : BytesStore) (attempt : At
       (prior : Writes state store attempt source initial rows none s)
       (ran : action s = .ok () t) : Writes state store attempt source initial rows none t
 
-variable {store : BytesStore} {source : ByteArray} {start stop : World} {written : List ByteArray}
+variable {store : Store Payload Payload Payload} {source : Payload} {start stop : World} {written : List Payload}
 
 /-- The next write position counts receipts, including exact replays.
-Its bytes form a prefix even if the final append reply was lost. -/
-public theorem Writes.prefix {result : Option ByteArray}
+Its payloads form a prefix even if the final append reply was lost. -/
+public theorem Writes.prefix {result : Option Payload}
     (writes : Writes state store attempt source start written result stop)
     (served : Served state attempt later) :
     later.source = source ∧ written <+: later.rows ∧
@@ -629,29 +631,31 @@ public theorem Writes.prefix {result : Option ByteArray}
 
 /-- A raw page can expose a shorter batch than requested. Protect its
 actual slice and any visible seal. A missing marker makes no claim that
-the producer is still running. This explains exposed bytes, without
+the producer is still running. This explains exposed payloads, without
 requiring the witness to be the physical serving snapshot. -/
-@[expose] public def CoveredPage (state : State Entry) (page : Page ByteArray ByteArray ByteArray) : Prop :=
+@[expose] public def CoveredPage {Payload : Type} (state : State (Entry Payload))
+    (page : Page Payload Payload Payload) : Prop :=
   ∃ snap, Covered state page.attempt snap ∧ snap.source = page.source ∧
     page.reports.toList.map (·.report) <+: snap.rows.drop page.start ∧
     (page.terminal.isSome → snap.terminal = page.terminal)
 
 /-- Successful active polls with a storage explanation for the actual
 page returned. Readers, limits and visible seals may vary. -/
-public inductive Reads (state : State Entry) (first : BytesCursor) (initial : World) :
-    List (ReportAt ByteArray) → BytesCursor → World → Prop where
+public inductive Reads {Payload : Type} [DecidableEq Payload] (state : State (Entry Payload))
+    (first : Cursor Payload Payload Payload) (initial : World) :
+    List (ReportAt Payload) → Cursor Payload Payload Payload → World → Prop where
   /-- Start at the supplied cursor with no newly received rows. -/
   | start : Reads state first initial [] first initial
   /-- Advance by the actual rows and cursor from one successful active poll. -/
-  | step {rows cursor s t limit} {reader : Reader ByteArray ByteArray ByteArray}
-      {p : Progress ByteArray ByteArray ByteArray}
+  | step {rows cursor s t limit} {reader : Reader Payload Payload Payload}
+      {p : Progress Payload Payload Payload}
       (prior : Reads state first initial rows cursor s) (active : cursor.outcome = none)
       (ok : poll reader cursor limit s = .ok (.ok p) t)
       (storage : ∀ raw, reader.readPage cursor.attempt cursor.next limit s = .ok (.page raw) t →
         CoveredPage state raw) :
       Reads state first initial (rows ++ p.reports.toList) p.cursor t
   /-- A failed poll leaves the recorded rows and cursor available for retry. -/
-  | retry {rows cursor s t limit cause} {reader : Reader ByteArray ByteArray ByteArray}
+  | retry {rows cursor s t limit cause} {reader : Reader Payload Payload Payload}
       (prior : Reads state first initial rows cursor s)
       (cut : poll reader cursor limit s = .error cause t) :
       Reads state first initial rows cursor t
@@ -660,13 +664,14 @@ public inductive Reads (state : State Entry) (first : BytesCursor) (initial : Wo
       (prior : Reads state first initial rows cursor s) (ran : action s = .ok () t) :
       Reads state first initial rows cursor t
 
-variable {first last : BytesCursor} {reports : List (ReportAt ByteArray)}
+variable {reports : List (ReportAt Payload)}
 
 /-- An earlier marker can justify completion after a later page without one. -/
-@[expose] public def CoveredMarker (state : State Entry) (attempt : Attempt) (cursor : BytesCursor) : Prop :=
+@[expose] public def CoveredMarker {Payload : Type} (state : State (Entry Payload)) (attempt : Attempt)
+    (cursor : Cursor Payload Payload Payload) : Prop :=
   cursor.terminal.isSome → ∃ snap, Covered state attempt snap ∧ snap.terminal = cursor.terminal
 
-public theorem Reads.replay (reads : Reads state first initial reports last final)
+public theorem Reads.replay [DecidableEq Payload] (reads : Reads state first initial reports last final)
     (resumed : ProtectedReplay state first [])
     (marker : CoveredMarker state first.attempt first) :
     Poll.Calls first initial reports last final ∧ last.attempt = first.attempt ∧
@@ -691,8 +696,8 @@ public theorem Reads.replay (reads : Reads state first initial reports last fina
       cases h : cursor.terminal with | none => exact fun seen => ⟨snap, covered, sealed seen⟩ | some old => exact fun _ => let ⟨p, b, e⟩ := known (by simp [h]); ⟨p, b, e.trans h⟩
 
 /-- Retries and idle reads do not consume ordinals. Account for every
-physical row, including repeated bytes and non-job records. -/
-public theorem Reads.positions (reads : Reads state first initial reports last final) :
+physical row, including repeated payloads and non-job records. -/
+public theorem Reads.positions [DecidableEq Payload] (reads : Reads state first initial reports last final) :
     last.received.toList = first.received.toList ++ reports.map (·.report) ∧
     last.next = first.next + reports.length := by
   have calls : Poll.Calls first initial reports last final := by
@@ -701,7 +706,7 @@ public theorem Reads.positions (reads : Reads state first initial reports last f
 
 /-- A fresh begin protects the initial cursor even when neither process
 has seen a report or a seal. -/
-public theorem Writes.origin {result : Option ByteArray}
+public theorem Writes.origin {result : Option Payload}
     (writes : Writes state store attempt source start written result stop) :
     ProtectedReplay state (Cursor.initial attempt source) [] := by
   suffices bound : Covered state attempt ⟨source, [], none⟩ from ⟨⟨_, bound, rfl, List.prefix_rfl⟩, by simp⟩
@@ -711,9 +716,9 @@ public theorem Writes.origin {result : Option ByteArray}
 
 /-- Compare independent IO histories at a common protection cut. Each
 side may lag the other. Having observed both completions, one knows the
-same ordered bytes and outcome on both sides. This is about physical
+same ordered payloads and outcome on both sides. This is about physical
 rows before any interpretation, filtering or consumer callback. -/
-public theorem prefixes {result : Option ByteArray}
+public theorem prefixes [DecidableEq Payload] {result : Option Payload}
     (writes : Writes state store attempt source start written result stop)
     (reads : Reads state (Cursor.initial attempt source) initial reports last final)
     (served : Served state attempt later) :
@@ -741,9 +746,10 @@ variable {N J D : Type}
 /-- A supplied attribution to a fresh poll of this attempt. Earlier calls
 may include failures. Only the last poll supplies events, even if the
 cursor already retains more reports. -/
-@[expose] public def Receipt (cut : Hydra.AuthorityPromotion.State Entry) (attempt : Attempt)
-    (interpret : ByteArray → (N × Except D J)) (event : Event N J D ByteArray) : Prop :=
-  ∃ (first : Cursor ByteArray ByteArray ByteArray), ∃ initial rows cursor s t limit reader p,
+@[expose] public def Receipt {Payload : Type} [DecidableEq Payload]
+    (cut : Hydra.AuthorityPromotion.State (Entry Payload)) (attempt : Attempt)
+    (interpret : Payload → (N × Except D J)) (event : Event N J D Payload) : Prop :=
+  ∃ (first : Cursor Payload Payload Payload), ∃ initial rows cursor s t limit reader p,
     first.attempt = attempt ∧
     ProtectedReplay cut first [] ∧ CoveredMarker cut first.attempt first ∧
     Reads cut first initial rows cursor s ∧ cursor.outcome = none ∧
@@ -751,8 +757,8 @@ cursor already retains more reports. -/
     (∀ raw, reader.readPage cursor.attempt cursor.next limit s = .ok (.page raw) t →
       CoveredPage cut raw) ∧ event ∈ p.delivery interpret
 
-variable {cut : Hydra.AuthorityPromotion.State Entry} {attempt : Attempt}
-  {interpret : ByteArray → (N × Except D J)} {later : Snapshot} {event : Event N J D ByteArray}
+variable [DecidableEq Payload] {cut : Hydra.AuthorityPromotion.State (Entry Payload)} {attempt : Attempt}
+  {interpret : Payload → (N × Except D J)} {later : Snapshot Payload} {event : Event N J D Payload}
 
 /-- Match a delivered report to its protected ordinal or a drained marker
 to the served seal. The marker supplies no independent name coverage. -/
@@ -782,8 +788,8 @@ private theorem indexed (values : List (N × Except D J)) :
     exact ⟨table.insert xs.length x, fun i => by rw [Std.HashMap.getElem?_insert, correct]; grind [List.getElem?_append_left, List.getElem?_append_right]⟩
 
 /-- Construct a compatible inbox from one served journal. Name agreement
-is independent of protection of the raw bytes at their ordinals. -/
-public theorem Receipt.witnesses {events : List (Event N J D ByteArray)}
+is independent of protection of the raw payloads at their ordinals. -/
+public theorem Receipt.witnesses {events : List (Event N J D Payload)}
     (receipts : ∀ e ∈ events, Receipt cut attempt interpret e)
     (served : Served cut attempt later)
     (consistent : ∀ x ∈ later.rows, ∀ y ∈ later.rows,
@@ -807,7 +813,7 @@ public theorem Receipt.witnesses {events : List (Event N J D ByteArray)}
 Reordering, replay and partial delivery are allowed. Readiness counts
 distinct positions and requires delivery of the seal itself. -/
 public theorem Receipt.accounted [DecidableEq N] [DecidableEq J] [DecidableEq D]
-    {events : List (Event N J D ByteArray)}
+    {events : List (Event N J D Payload)}
     (receipts : ∀ e ∈ events, Receipt cut attempt interpret e)
     (served : Served cut attempt later)
     (consistent : ∀ x ∈ later.rows, ∀ y ∈ later.rows,
