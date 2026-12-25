@@ -4,6 +4,8 @@ public import HydraDeliveryFiles.NamedDelivery.Command
 public import HydraDeliveryPostgres.NamedDelivery.Journal.Read
 import all HydraDeliveryPostgres.NamedDelivery.Journal.Read
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
+import HydraFoundation.Config
+import HydraSqlPostgres.Codec
 
 /-! Opt-in journal for named delivery. Supply the original protected issue
 and independently authenticated winning selection, destination and terminal
@@ -39,7 +41,7 @@ public def scheduled (reader : ScheduledObservation.Reader) (project jobset toke
 
 /-- Provision exactly once. Reads and retries never create a new history. -/
 public def provision (run : Sql.Postgres.Transaction) : IO String := do
-  let id ← run "
+  let id ← run s!"
 CREATE SCHEMA hydra_named_publication;
 CREATE TABLE hydra_named_publication.history (
   singleton boolean PRIMARY KEY CHECK (singleton), id uuid NOT NULL);
@@ -48,14 +50,9 @@ CREATE TABLE hydra_named_publication.issues (
 CREATE TABLE hydra_named_publication.confirmations (
   slot bytea PRIMARY KEY REFERENCES hydra_named_publication.issues,
   report bytea NOT NULL CHECK (octet_length(report) > 0));
-CREATE FUNCTION hydra_named_publication.immutable() RETURNS trigger
-LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'immutable named publication'; END $$;
-CREATE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON hydra_named_publication.history
-  FOR EACH STATEMENT EXECUTE FUNCTION hydra_named_publication.immutable();
-CREATE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON hydra_named_publication.issues
-  FOR EACH STATEMENT EXECUTE FUNCTION hydra_named_publication.immutable();
-CREATE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON hydra_named_publication.confirmations
-  FOR EACH STATEMENT EXECUTE FUNCTION hydra_named_publication.immutable();
+{Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_named_publication" "immutable" "immutable" "history" "immutable named publication" (idempotent := false)}
+{Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_named_publication" "immutable" "immutable" "issues" "immutable named publication" (idempotent := false)}
+{Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_named_publication" "immutable" "immutable" "confirmations" "immutable named publication" (idempotent := false)}
 INSERT INTO hydra_named_publication.history VALUES (true, gen_random_uuid()) RETURNING id" false
   unless id.length == 36 do throw (IO.userError "invalid named publication identity")
   return id
@@ -76,7 +73,8 @@ SELECT encode(event, 'hex') FROM hydra_named_publication.issues
 /-- Read the protected issuer pair under the issuer lock, then reserve
 the exact issue. Never import a local sender confirmation. -/
 public def reserveFile (j : Journal) (scope : Scope) (file : System.FilePath) : IO Unit := do
-  unless file.isAbsolute do throw (IO.userError "expected absolute managed order path")
+  unless Hydra.Config.isSafeAbsolutePath file (allowNewlines := false) do
+    throw (IO.userError "expected absolute managed order path")
   let event ← Command.withLock file do
     let binding := System.FilePath.mk (file.toString ++ ".issuance")
     unless (← Command.regular binding) && (← Command.regular file) &&

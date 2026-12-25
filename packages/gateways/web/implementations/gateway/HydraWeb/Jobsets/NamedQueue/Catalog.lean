@@ -10,6 +10,7 @@ public import HydraRegistrySQLite.RealizationRegistration
 public import HydraSqlApi.Batch
 public import HydraSqlSQLite.Client
 public import HydraWeb.Jobsets.CatalogSql
+import HydraFoundation.Hex
 
 public section
 
@@ -80,7 +81,7 @@ def scheduledPage (sqlite database : System.FilePath) (identity : String)
     (scopes : Array ByteArray) (before : Option Nat) (limit : Nat)
     (decode : Nat → String → IO α) :
     IO (Array α × Bool × Array (SelectedIntent × Hydra.Completion.Key) × String) := do
-  unless identity.utf8ByteSize == 64 && (Hydra.Sql.decodeBlob identity).isSome do
+  unless Hydra.Hex.isLowerHex 64 identity do
     throw invalid
   let page := pageQuery scopes before limit
   let text ← Hydra.Sql.SQLite.query sqlite database s!"

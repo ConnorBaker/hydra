@@ -21,6 +21,10 @@ name = "hydra-lib-elasticity-postgres"
 path = "../../../elasticity/implementations/postgres"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-nix-execution"
 path = "../../../../compute/worker/implementations/nix-execution"
 

@@ -4,6 +4,7 @@ public import HydraDeliveryPostgres.NamedDelivery.Managed.PlacementSet
 public import HydraDeliveryPostgres.NamedDelivery.Managed.PlacementQuery
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
+import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import all HydraDeliveryPostgres.NamedDelivery.Managed
 
 namespace Hydra.Controller.NamedDelivery.Postgres.Managed
@@ -30,11 +31,8 @@ caller preserves one immutable history through both observations. -/
 public def readGroup (link : ManagedWarm.GroupLink) (render : Render) (scope : String)
     (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id) :
     IO (GroupSelection link) := do
-  let trigger ← Reconcile.groupTrigger link scope token placement
-  let some text := String.fromUTF8? trigger.run.binding | throw (IO.userError "invalid scheduled binding")
-  let registration ← IO.ofExcept (Json.parse text)
-  let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroup link render scope token placement id
-    | throw (IO.userError "missing grouped realization")
+  let (registration, item, key, _, _) ←
+    Journal.observeGroupItem link render scope token placement id
   let some retired ← readRetiredPlacement link.destination.writer link.destination.config
       link.route.history link.route.scope link.rule item key
     | throw (IO.userError "missing successful grouped placement")
@@ -53,20 +51,9 @@ public def issueGroup (link : ManagedWarm.GroupLink) (render : Render)
     (file : System.FilePath)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Unit := do
   let scope := (toJson (project, jobset)).compress
-  let trigger ← Reconcile.groupTrigger link scope token.toUTF8 placement
-  let some text := String.fromUTF8? trigger.run.binding | throw (IO.userError "invalid scheduled binding")
-  let registration ← IO.ofExcept (Json.parse text)
-  let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroup
-      link render scope token.toUTF8 placement id mkRender
-    | throw (IO.userError "missing grouped realization")
+  let (registration, item, key, effRule, fleetClaimants) ←
+    Journal.observeGroupItem link render scope token.toUTF8 placement id mkRender
   let d := link.destination.config
-  let (effRule, fleetClaimants) ← match mkRender with
-    | none => pure (link.rule, none)
-    | some _ =>
-      let (eff, _, _) ← GroupExpansion.resolveRuleForItem
-        (link.evaluator.readTx · true) (link.destination.writer · true)
-        (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule d.limits item
-      pure (eff, some (link.rule.placements.map (·.claimant)))
   let some r ← readRetiredPlacement link.destination.writer d
       link.route.history link.route.scope effRule item key fleetClaimants
     | throw (IO.userError "missing successful grouped placement")

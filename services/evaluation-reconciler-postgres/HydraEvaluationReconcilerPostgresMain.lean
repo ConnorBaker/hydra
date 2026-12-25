@@ -14,8 +14,6 @@ import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorker.ReservationScope.Core
 import HydraWorkerRecovery.TerminationEvidence
-import Std.Async.Signal
-import Std.Async.Timer
 
 /-! CLI entrypoint for the PostgreSQL evaluation reconciler, roster polling,
 joined retry commands, and managed successor orchestration. -/
@@ -97,32 +95,13 @@ end EvaluationRetry
 
 -- One poller holds no private position. Each attempt reopens the installed
 -- cursor and rechecks the immutable transfer before moving the shared marker.
-open Std.Async in
 private def pollRoster (verify : IO Unit) (interval : Nat) (scan : IO Unit) : IO Unit := do
   unless 0 < interval && interval < UInt32.size do
     throw (IO.userError "expected a positive uint32 roster interval")
   verify
-  let terminate ← Signal.Waiter.mk .sigterm false
-  let interrupt ← Signal.Waiter.mk .sigint false
-  let stop : Array (Selectable Bool) := #[
-    .case terminate.selector fun () => pure true,
-    .case interrupt.selector fun () => pure true]
-  try
-    discard terminate.wait
-    discard interrupt.wait
-    if ← IO.checkCanceled then return
-    (do
-      repeat
-        if (← Selectable.tryOne stop).isSome then return
-        try scan
-        catch cause => IO.eprintln s!"hydra-evaluation-reconciler-postgres: roster visit: {cause}"
-        if (← Selectable.tryOne stop).isSome then return
-        let delay ← Selector.sleep (.ofNat interval)
-        if ← Selectable.one (stop.push (.case delay fun () => pure false)) then return
-      : Async Unit).block
-  finally
-    terminate.stop
-    interrupt.stop
+  Hydra.Cli.pollUnitWithSignals interval scan
+    (fun cause => IO.eprintln s!"hydra-evaluation-reconciler-postgres: roster visit: {cause}")
+    "expected a positive uint32 roster interval"
 
 private def usage := String.intercalate "\n" [
   "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG",

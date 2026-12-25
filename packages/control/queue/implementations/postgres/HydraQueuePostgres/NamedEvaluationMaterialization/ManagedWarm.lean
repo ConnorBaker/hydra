@@ -227,14 +227,16 @@ public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent)
     throw (IO.userError "different retained selection")
   return none
 
-private def deliverTransfer {Choice Out : Type} (l : Transfer grouped) (render : Render) (g : Grant)
-    {id : JournalAuthority.Id} (route : Protected ε id) (prepare : IO Descriptor)
+private def deliverTransferWith {Choice Out : Type}
+    (poll : Descriptor → IO (Option Page))
+    (l : Transfer grouped) (render : Render) (g : Grant)
+    (prepare : IO Descriptor)
     (validate : SelectedIntent → IO Choice) (verifyMsg : String) (retain : SelectedIntent → Choice → Key → IO Out)
     (afterConfirm : SelectedIntent → Key → IO Unit := fun _ _ => pure ()) :
     IO (Option Out) :=
   let d := l.destination
   Delivery.deliverM {
-    prepare := prepare, poll := fun work => nextPage l work g route
+    prepare := prepare, poll := poll
     classify := fun page => IO.ofExcept (classify l render g page), validate := validate
     originalPage := fun page item => originalPage l.tx l.policy g page item.evidence, ticket := appendFrom l g
     accept := fun before page item => accept l.tx l.policy g before page item.evidence
@@ -247,16 +249,21 @@ private def deliverTransfer {Choice Out : Type} (l : Transfer grouped) (render :
       unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do throw (IO.userError verifyMsg)
     retain := retain }
 
-/-- Transfer the selected positive report. Retry uncertain registration
-on the same destination and keep the citation independent of the seal. -/
-public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
+private def deliverIfReadyWith (poll : (work : Descriptor) → IO (Option Page))
+    (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (Option (SelectedIntent × Call)) :=
   let d := l.destination
-  deliverTransfer l render g route (prepare l g route) (Early.validateOffer d.config l.rule)
+  deliverTransferWith poll l render g (prepare l g route) (Early.validateOffer d.config l.rule)
     "unconfirmed managed first report" fun item offer key => do
       let child := proposal key offer
       PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child (expected item offer)
       return (item, child)
+
+/-- Transfer the selected positive report. Retry uncertain registration
+on the same destination and keep the citation independent of the seal. -/
+public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
+    (route : Protected ε id) : IO (Option (SelectedIntent × Call)) :=
+  deliverIfReadyWith (fun work => nextPage l work g route) l render g route
 
 private def priorBatchStatement (scope : Scope) (g : Grant) (names : Array (List String)) : Except String String := do
   let table := ResourceReservedPostgres.table
@@ -383,38 +390,13 @@ private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Gran
       start := nextPos.next
   return none
 
-private def deliverTransferBatched {Choice Out : Type} (l : Transfer grouped) (render : Render) (g : Grant)
-    {id : JournalAuthority.Id} (route : Protected ε id) (prepare : IO Descriptor)
-    (validate : SelectedIntent → IO Choice) (verifyMsg : String) (retain : SelectedIntent → Choice → Key → IO Out)
-    (afterConfirm : SelectedIntent → Key → IO Unit := fun _ _ => pure ()) :
-    IO (Option Out) :=
-  let d := l.destination
-  Delivery.deliverM {
-    prepare := prepare, poll := fun work => nextPageBatched l work g route
-    classify := fun page => IO.ofExcept (classify l render g page), validate := validate
-    originalPage := fun page item => originalPage l.tx l.policy g page item.evidence, ticket := appendFrom l g
-    accept := fun before page item => accept l.tx l.policy g before page item.evidence
-    confirm := fun item => do
-      let key ← Early.confirm d.source d.config item
-      afterConfirm item key
-      return key
-    finish := fun before page item => finish l.tx l.policy g before page item.evidence
-    verify := fun page => do
-      unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do throw (IO.userError verifyMsg)
-    retain := retain }
-
 /-- Batched fast-forward variant of `deliverIfReady`: skips contiguous leading
 prefixes of unselected rows (up to 128 reports per poll) in a single multi-row
 checkpoint append while passing any selected row through the exact single-row
 confirmation path. -/
 public def deliverIfReadyBatched (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (Option (SelectedIntent × Call)) :=
-  let d := l.destination
-  deliverTransferBatched l render g route (prepare l g route) (Early.validateOffer d.config l.rule)
-    "unconfirmed managed first report" fun item offer key => do
-      let child := proposal key offer
-      PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child (expected item offer)
-      return (item, child)
+  deliverIfReadyWith (fun work => nextPageBatched l work g route) l render g route
 
 /-- Require the selected report, including when replaying a retained transfer. -/
 public def deliver (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}

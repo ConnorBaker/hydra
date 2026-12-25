@@ -145,7 +145,7 @@ def observeOffersUsing (journal : Journal OperationId Claimant Descriptor)
       let charges ← IO.ofExcept (view.charge offer.descriptor)
       return (⟨⟨offer.id, offer.worker, charges⟩, offer.firstCall work.key, rfl⟩ :
         Planning.OfferedAlternative work.key OperationId Claimant Descriptor)
-    requests := requests.push ⟨work.key, work.kind, alternatives⟩
+    requests := requests.push { key := work.key, kind := work.kind, alternatives }
   IO.ofExcept (Planning.Offers.capture inventory.id view.resources requests)
 
 /-- Reconcile at startup and after each supplied wake. Recover original

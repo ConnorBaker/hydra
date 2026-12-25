@@ -1,7 +1,6 @@
 module
 
 public import HydraJobsetApi.Service
-import HydraWebLocal.Parity
 
 /-! Read-only parity projection helper for remote and scheduled jobset gateways.
 Delegates all shared query arms to `Hydra.Web.Jobsets.defaultParityQuery`,

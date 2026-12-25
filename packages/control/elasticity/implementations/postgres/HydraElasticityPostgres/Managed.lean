@@ -2,6 +2,7 @@ module
 
 public import HydraDirectoryPostgres.ExecutorDirectory.Refresh
 public import HydraElasticityPostgres.WarmPool
+import HydraFoundationIo.Time
 public import HydraCompletionPostgres.ResourceReserved
 public import HydraWorkerRecovery.Recovery.Admission
 public import HydraWorker.NamedAuthority.ManagedAdmission
@@ -348,15 +349,10 @@ public def provision (tx : Transaction) (c : Config) : IO Config :=
   provisionWith tx c install
 
 private def pause (ms : Nat) : IO Unit := do
-  let start ← IO.monoMsNow
-  let mut last := start
-  repeat
-    if ← IO.checkCanceled then throw (IO.userError "scaler election cancelled")
-    let now ← IO.monoMsNow
-    if now < last then throw (IO.userError "scaler election clock regressed")
-    if now ≥ start + ms then return
-    last := now
-    IO.sleep (min 100 (start + ms - now)).toUInt32
+  let completed ← Hydra.Time.sleepCancelable ms 100
+    (onClockRegression := some fun _ _ => throw (IO.userError "scaler election clock regressed"))
+  unless completed do
+    throw (IO.userError "scaler election cancelled")
 
 private def owner (tx : Transaction) (c : Config) (b : Binding) (epoch pulse : Nat) : IO Scaler := do
   let pending ← IO.mkRef (c.claimants, pulse)

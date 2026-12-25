@@ -13,6 +13,7 @@ public import HydraEvaluation.ManagedIets.Descriptor
 public import HydraEvaluationApi.JournalAuthority
 public import HydraWeb.Jobsets.Durable
 import HydraFoundation.Distinct
+import HydraSqlPostgres.Codec
 
 /-! One durable pool for direct producers at the configured evaluators. The
 jobset registry fixes pool configuration before it accepts any trigger. -/
@@ -74,18 +75,18 @@ private def quota (config : Config) (authorities : Array String) (managedExecuti
   return ⟨Json.mkObj (capacity ++ execution), config.slots.toUInt64, authorities⟩
 
 private def bind (sqlite database : System.FilePath) (binding : String) : IO Unit := do
-  let encoded := Sql.encodeBlob binding.toUTF8
+  let encoded := Hydra.Sql.SQLite.sqlUtf8Blob binding
   let result ← Hydra.Sql.SQLite.query sqlite database s!"
     BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS hydra_web_evaluator_pool (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       binding BLOB NOT NULL
     ) STRICT;
-    INSERT INTO hydra_web_evaluator_pool VALUES (1, X'{encoded}')
+    INSERT INTO hydra_web_evaluator_pool VALUES (1, {encoded})
     ON CONFLICT DO NOTHING;
     DELETE FROM hydra_web_evaluator_pool WHERE singleton = 1 AND changes() = 1
       AND length(binding) > 0 AND EXISTS (SELECT 1 FROM hydra_jobset_runs);
-    SELECT COALESCE((SELECT CASE WHEN binding = X'{encoded}'
+    SELECT COALESCE((SELECT CASE WHEN binding = {encoded}
       THEN 'ready' ELSE 'different' END FROM hydra_web_evaluator_pool), 'used');
     COMMIT;"
   unless result == "ready" do
@@ -151,11 +152,11 @@ def PostgresPolicy.poolBinding (policy : PostgresPolicy) : Option ByteArray :=
 /-- Require the original evaluator policy even when no quota was configured. -/
 def PostgresPolicy.checkMode (policy : PostgresPolicy) : String :=
   s!"PERFORM FROM hydra_web_gateway.evaluation_mode
-       WHERE singleton AND binding = decode('{Sql.encodeBlob policy.binding.toUTF8}', 'hex') FOR SHARE;
+       WHERE singleton AND binding = {Hydra.Sql.Postgres.sqlUtf8Bytes policy.binding} FOR SHARE;
      IF NOT FOUND THEN RAISE EXCEPTION 'PostgreSQL evaluator policy changed'; END IF;"
 
 private def bindPostgres (policy : PostgresPolicy) : String :=
-  let binding := Sql.encodeBlob policy.binding.toUTF8
+  let binding := Hydra.Sql.Postgres.sqlUtf8Bytes policy.binding
   let pooled := if policy.pool.isSome then "true" else "false"
   s!"
     SELECT pg_advisory_xact_lock(hashtext('hydra_web_gateway.completion_mode'));
@@ -173,9 +174,9 @@ private def bindPostgres (policy : PostgresPolicy) : String :=
             RAISE EXCEPTION 'PostgreSQL evaluator admission requires an unused jobset registry';
           END IF;
         END IF;
-        INSERT INTO hydra_web_gateway.evaluation_mode VALUES (true, decode('{binding}', 'hex'));
+        INSERT INTO hydra_web_gateway.evaluation_mode VALUES (true, {binding});
       ELSIF NOT EXISTS (SELECT 1 FROM hydra_web_gateway.evaluation_mode
-          WHERE singleton AND binding = decode('{binding}', 'hex')) THEN
+          WHERE singleton AND binding = {binding}) THEN
         RAISE EXCEPTION 'PostgreSQL jobset registry uses a different evaluator admission policy';
       END IF;
     END $bind_evaluation$;"

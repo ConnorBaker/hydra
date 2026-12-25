@@ -5,6 +5,8 @@ public import HydraElasticity.WarmPool.Fleet
 public import HydraElasticity.WarmPool.Storage
 public import HydraPlanning.Planning.Baseline.Json
 public import HydraElasticity.WarmPool.Pressure.Observe
+import HydraFoundationIo.Async
+import HydraFoundationIo.Time
 import Std.Sync.Mutex
 
 /-! Execute prepared warm pool lanes with a supplied ledger and provider roster. -/
@@ -43,11 +45,9 @@ private def report (state : Fleet.State) (signal : Option Nat) (action : Action)
 -- Cancellation is cooperative. A long interval must not delay a join
 -- until the next scheduled sweep.
 private def pause (intervalMs : Nat) : BaseIO Unit := do
-  let mut remaining := intervalMs
-  while remaining > 0 && !(← IO.checkCanceled) do
-    let chunk := min remaining 100
-    IO.sleep chunk.toUInt32
-    remaining := remaining - chunk
+  match ← (Hydra.Time.sleepCancelable intervalMs 100).toBaseIO with
+  | .ok _ => pure ()
+  | .error _ => pure ()
 
 private def runLane (program : String) (scaler : Scaler) (graceMs intervalMs : Nat) (started : Option Nat)
     (read : UInt64 → IO (Option Planning.Baseline.Pair))
@@ -76,25 +76,8 @@ private def runLane (program : String) (scaler : Scaler) (graceMs intervalMs : N
 
 -- Each job is a continuous serial lane. Stop the others on an unexpected
 -- exit, including an output failure. Join even a partially started roster.
-private def supervise (jobs : Array (IO Unit)) : IO Unit := do
-  let running ← IO.mkRef (#[] : Array (Task (Except IO.Error Unit)))
-  try
-    for job in jobs do
-      if ← IO.checkCanceled then return
-      let task ← IO.asTask job .dedicated
-      running.modify (·.push task)
-    let tasks ← running.get
-    while !(← IO.checkCanceled) do
-      for task in tasks do
-        if ← IO.hasFinished task then
-          match ← IO.wait task with
-          | .error error => throw error
-          | .ok () => throw (IO.userError "warm pool lane exited unexpectedly")
-      IO.sleep 100
-  finally
-    let tasks ← running.get
-    for task in tasks do IO.cancel task
-    for task in tasks do discard <| IO.wait task
+private def supervise (jobs : Array (IO Unit)) : IO Unit :=
+  Hydra.Async.supervise jobs 100 "warm pool lane exited unexpectedly"
 
 private def providerJson (observation : Option (View × Bool)) : Json :=
   match observation with

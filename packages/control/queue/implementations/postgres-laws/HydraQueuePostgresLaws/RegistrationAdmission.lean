@@ -18,6 +18,8 @@ public import HydraRegistryPostgres.RealizationRegistration
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraFoundationProof.WP
 import all HydraCompletionPostgres.ResourceReserved
+import all HydraFoundation.Hex
+import all HydraSqlApi.Batch
 import all HydraQueuePostgres.RegistrationAdmission
 import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
@@ -158,10 +160,10 @@ public theorem recovered {tx : Tx} {s : Scope} {call : Call} {a b item}
     ∃ reply text, ledger tx s (statement s call) true a = .ok reply b ∧
       (Sql.decodeBlob reply >>= String.fromUTF8?) = some text ∧ decode s call text = .ok item := by
   apply Triple.of_ok ok; unfold recover; vcgen; subst_vars
-  rename_i _ hread h; unfold parse PostgresSql.decodeHexUtf8 PostgresSql.decodeUtf8 PostgresSql.decodeHex at h
+  rename_i _ hread h; unfold parse PostgresSql.decodeHexUtf8 Hydra.Hex.decodeUtf8 at h
   split at h
   · cases h
-  · cases h1 : Sql.decodeBlob ‹_› with
+  · cases h1 : Hydra.Hex.decode ‹_› with
     | none => simp [h1, throw, bind, Except.bind] at h
     | some bs =>
       simp [h1] at h
@@ -173,7 +175,7 @@ public theorem recovered {tx : Tx} {s : Scope} {call : Call} {a b item}
         | error _ => simp [h3] at h
         | ok val =>
           simp [h3] at h; cases h
-          exact ⟨_, txt, hread, by simp [h1, h2], h3⟩
+          exact ⟨_, txt, hread, by simp [Sql.decodeBlob, h1, h2], h3⟩
 
 /-- Given a faithful read of the bytes protected at insertion, even a
 retry on a later page must use the same original entry for its grant. -/

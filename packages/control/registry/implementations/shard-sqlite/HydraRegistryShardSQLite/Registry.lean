@@ -117,9 +117,6 @@ private structure Context where
 
 private abbrev RegistryM := ReaderT Context IO
 
-private def tempCheck (table cond : String) : String :=
-  Hydra.Sql.SQLite.tempCheck table (if (cond.splitOn " FROM ").length > 1 then s!"(SELECT {cond})" else cond)
-
 private def queryM (sql : String) : RegistryM String := do
   let ctx ← read
   query ctx.executable ctx.database sql
@@ -149,11 +146,11 @@ private def ensureInitialM (parent : Parent)
   -- Never opt in a pre-existing parent, including one with no receipts.
   let track := if partition.isNone then "" else s!"
     INSERT INTO hydra_shard_static_orders (parent) SELECT {key} FROM new_parent WHERE created;
-    {tempCheck "tracked" "changes() = created FROM new_parent"}"
+    {Hydra.Sql.SQLite.tempCheck "tracked" "(SELECT changes() = created FROM new_parent)"}"
   let provision := ctx.roster.elim "" fun binding => s!"
     INSERT INTO hydra_shard_rosters (parent, binding)
     SELECT {key}, {blob binding} FROM new_parent WHERE created;
-    {tempCheck "provisioned" "changes() = created FROM new_parent"}"
+    {Hydra.Sql.SQLite.tempCheck "provisioned" "(SELECT changes() = created FROM new_parent)"}"
   let sql := s!"BEGIN IMMEDIATE; {stageScopes "initial_scopes" (partition.getD [parent.root])}
     INSERT INTO hydra_shard_parents (parent, description) VALUES ({key}, {description}) ON CONFLICT (parent) DO NOTHING;
     CREATE TEMP TABLE new_parent AS SELECT changes() = 1 AS created;
@@ -280,7 +277,7 @@ private def record (roster : Option Ledger.Roster) (key columns values guard : S
   s!"
     INSERT INTO {table} (parent, {columns})
     SELECT {key}, {values} FROM decision WHERE {publish};
-    {tempCheck "published" s!"changes() = ({publish}) FROM decision"}"
+    {Hydra.Sql.SQLite.tempCheck "published" s!"(SELECT changes() = ({publish}) FROM decision)"}"
 
 private def applyM (verify : CheckSettlement) (checkClaim : Option CheckClaim)
     (parent operation : String) (command : Command) : RegistryM Result := do
@@ -425,7 +422,7 @@ private def commitReport (executable database : System.FilePath) (report : Repor
     SELECT {parent}, {name}, {fact}, {request} FROM decision WHERE result = 'recorded' ON CONFLICT (parent, name) DO NOTHING;
     INSERT INTO hydra_shard_report_receipts (parent, shard, epoch, worker, ordinal, name, report)
     SELECT {parent}, {shard}, {epoch}, {worker}, {ordinal}, {name}, {request} FROM decision WHERE result = 'recorded';
-    {tempCheck "submitted" "changes() = (result = 'recorded') FROM decision"}
+    {Hydra.Sql.SQLite.tempCheck "submitted" "(SELECT changes() = (result = 'recorded') FROM decision)"}
     {record roster parent "report, name" (request ++ ", " ++ name) "result = 'recorded'"}
     SELECT json_array(d.result, CASE WHEN d.result IN ('recorded', 'replayed') THEN json(CAST(c.report AS TEXT)) ELSE NULL END)
     FROM decision AS d LEFT JOIN hydra_shard_reports AS c ON c.parent = {parent} AND c.name = {name};

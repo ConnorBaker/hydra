@@ -38,10 +38,8 @@ public def install (l : Transfer grouped) : IO Unit := do
       request_id numeric(20,0), generation numeric(20,0), child numeric(20,0) NOT NULL,
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation) REFERENCES {table}.successor_selection (request_id, generation));
-    CREATE TRIGGER retain_selection BEFORE UPDATE OR DELETE OR TRUNCATE
-      ON {table}.successor_selection FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
-    CREATE TRIGGER retain_delivery BEFORE UPDATE OR DELETE OR TRUNCATE
-      ON {table}.successor_delivery FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_selection" "successor_selection" "immutable successor receipt" (idempotent := false)}
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_delivery" "successor_delivery" "immutable successor receipt" (idempotent := false)}
     SELECT 'installed'" "installed" "unconfirmed successor selection installation"
 
 private structure SavedPage where

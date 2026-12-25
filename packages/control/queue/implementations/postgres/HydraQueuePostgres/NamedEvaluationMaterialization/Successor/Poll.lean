@@ -13,6 +13,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationConsumer
 import HydraCompletionPostgres.ResourceReserved
 import HydraQueuePostgres.Cursor
+import HydraSqlApi.Contention
 
 /-! Single-route and grouped opt-in roster polling for successor reconciliation. -/
 
@@ -55,7 +56,7 @@ public def poll (c : Roster.Config) (render : Render) (original : JournalAuthori
     (settle : Option (ExecutionDecoder × (Seal → IO Bool)) := none) : IO Poll := do
   let some (target, repair) := c.successor | throw (IO.userError "missing successor policy")
   unless target = id ∧ route.claimant = c.placement.claimant do throw (IO.userError "crossed successor route")
-  NamedEvaluationMaterialization.Successor.pollM {
+  let ops : NamedEvaluationMaterialization.Successor.PollOps IO Discovery Visit := {
     discover := discover c.link c.scope c.placement original id token
     ticket := fun d => ticket c.link repair d.receipt
     repair := fun d => do
@@ -69,21 +70,12 @@ public def poll (c : Roster.Config) (render : Render) (original : JournalAuthori
           match ← NamedCapacity.settle decode store (.bound route) d.receipt.successor quiescent with
           | .ok _ => pure ()
           | .error err =>
-            let msg := match err with
-              | .invalidDescriptor m => s!"invalid descriptor: {m}"
-              | .wrongEndpoint => "wrong endpoint"
-              | .unconfirmedGrant => "unconfirmed grant"
-              | .notDispatched => "not dispatched"
-              | .start _ => "start transport failure"
-              | .journal cause => s!"journal error: {repr cause}"
-              | .prelaunch _ => "prelaunch transport failure"
-              | .sharedAttempt => "shared attempt"
-              | .unconfirmedSeal => "unconfirmed seal"
-            throw (IO.userError s!"successor settlement refused: {msg}")
+            throw (IO.userError s!"successor settlement refused: {formatWorkError err}")
         else if view.winner.any (fun w => w.row.assignment == 1 && w.held) then
           discard <| store.authority.release d.receipt.successor.key 1
     active := Discovery.active
     visit := fun d => visitScheduled c.link c.scope c.placement original route d.request }
+  NamedEvaluationMaterialization.Successor.pollM ops
 
 namespace GroupPoll
 
@@ -131,19 +123,12 @@ public def reopen (c : Config) : IO Unit := do
 private def isOriginalUnreachable (err : IO.Error) : Bool :=
   let lower := err.toString.map Char.toLower
   !lower.contains "postgresql" && (
+    Hydra.Sql.isTransientTransportError err ||
     lower.contains "failed managed report lookup" ||
     lower.contains "could not obtain the original evaluator start observation" ||
     lower.contains "could not observe the exact granted evaluator terminal" ||
     lower.contains "evaluator transport" ||
-    lower.contains "failed to connect" ||
-    lower.contains "connection refused" ||
-    lower.contains "connection reset" ||
-    lower.contains "deadline_exceeded" ||
     lower.contains "unavailable" ||
-    lower.contains "econnrefused" ||
-    lower.contains "econnreset" ||
-    lower.contains "broken pipe" ||
-    lower.contains "timed out" ||
     lower.contains "eof")
 
 private def originals (l : ManagedWarm.GroupLink) {id : JournalAuthority.Id}

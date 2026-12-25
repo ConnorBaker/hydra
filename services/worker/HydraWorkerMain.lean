@@ -78,21 +78,18 @@ private instance : FromJson ScopeSpec where
       Hydra.Config.optField f "derivationCache"
 
 private instance : FromJson ManagedOptions where
-  fromJson? value := Hydra.Config.decodeStrictObj value
-    #["directory", "systemdRun", "retentionDirectory"] fun fields =>
-      let retention := (Hydra.Config.optField (α := System.FilePath) fields "retentionDirectory").andThen
-        fun optPath => match optPath with
-          | none => .ok none
-          | some path =>
-            Hydra.Config.Validate.ensure
-              (path.isAbsolute && !path.toString.contains '\x00' &&
-                !path.toString.contains '\n' && !path.toString.contains '\r')
-              "expected an absolute managedNix.retentionDirectory" (some path)
+  fromJson? value :=
+    let schema : Hydra.Config.SchemaObj ManagedOptions :=
       (fun directory systemdRun retentionDirectory =>
           { directory, systemdRun, retentionDirectory }) <$>
-        Hydra.Config.field fields "directory" <*>
-        Hydra.Config.optField fields "systemdRun" <*>
-        retention
+        Hydra.Config.SchemaObj.field "directory" <*>
+        Hydra.Config.SchemaObj.optField "systemdRun" <*>
+        Hydra.Config.SchemaObj.optFieldWith "retentionDirectory" fun raw =>
+          (Hydra.Config.Validate.ofExcept (fromJson? (α := System.FilePath) raw)).andThen fun path =>
+            Hydra.Config.Validate.ensure
+              (Hydra.Config.isSafeAbsolutePath path (allowNewlines := false))
+              "expected an absolute managedNix.retentionDirectory" path
+    schema.decode value
 
 private structure Config where
   nix : Option String := none

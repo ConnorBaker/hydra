@@ -2,7 +2,9 @@ module
 
 public import HydraElasticity.Planning.Baseline.Relay.Core
 public import HydraPlanning.Planning.Baseline.Json
+import HydraFoundation.Config
 import HydraFoundation.Hex
+import HydraFoundationIo.Fs
 import Std.Time
 
 /-! Single-writer publication into an operator-provisioned directory on a
@@ -36,7 +38,7 @@ public def Config.validate (config : Config) : Except String Unit := do
       policy.maxAgeUsec > 0 && policy.persistUsec > 0 do
     throw "expected a pinned meter with positive freshness limits"
   let some name := policy.sample.fileName | throw "expected a relay sample file"
-  unless policy.sample.isAbsolute && !policy.sample.toString.contains '\x00' &&
+  unless Hydra.Config.isSafeAbsolutePath policy.sample &&
       name != "." && name != ".." do
     throw "expected an absolute relay sample file"
   -- A first publication must not create its destination during staging.
@@ -49,11 +51,8 @@ public def Config.validate (config : Config) : Except String Unit := do
 -- unrelated state as a reset of the replay boundary.
 private def retained (policy : FilePolicy) : IO (Option Pair) := do
   let path := policy.sample
-  match ← path.symlinkMetadata.toBaseIO with
-  | .error (.noFileOrDirectory ..) => return none
-  | .error error => throw error
-  | .ok info =>
-    unless info.type == .file do throw (IO.userError "expected a regular relay sample file")
+  unless ← Hydra.Fs.regularFile? path "expected a regular relay sample file" do
+    return none
   IO.FS.withFile path .read fun file => do
     let bytes ← file.read 65536
     unless (← file.read 1).isEmpty do throw (IO.userError "oversized relay sample")

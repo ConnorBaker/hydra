@@ -211,10 +211,7 @@ public def installGroup (l : GroupLink) : IO Unit := do
     DO $policy_hist_trig$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
           WHERE tgname = 'retain_policy_history' AND tgrelid = '{table}.report_policy_history'::regclass) THEN
-        CREATE OR REPLACE FUNCTION {table}.retain_policy_history() RETURNS trigger LANGUAGE plpgsql AS $keep$
-        BEGIN RAISE EXCEPTION 'immutable report policy history'; END $keep$;
-        CREATE TRIGGER retain_policy_history BEFORE UPDATE OR DELETE OR TRUNCATE
-          ON {table}.report_policy_history FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_policy_history();
+        {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_policy_history" "retain_policy_history" "report_policy_history" "immutable report policy history" (idempotent := false)}
       END IF;
     END $policy_hist_trig$;
     SELECT 'installed'" "installed" "unconfirmed report_policy_history installation"
@@ -232,7 +229,8 @@ private def deliverGroup (l : GroupLink) (render : Render) (g : Grant) {id : Jou
     (route : Protected ε id) : IO Bool := do
   let e := l.evaluator
   let d := l.destination
-  let res ← deliverTransferBatched l render g route (Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route)
+  let res ← deliverTransferWith (fun work => nextPageBatched l work g route) l render g
+    (Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route)
     (validateGroup l) "unconfirmed managed group checkpoint" (fun item _ key => confirmGroup l item key)
     (afterConfirm := fun item key =>
       discard <| PostgresAdmission.Enrollment.retainRegistered d.writer d.config l.rule item key)
@@ -278,12 +276,6 @@ public def recoverGroup (l : GroupLink) (render : Render) (scope : String)
   let link ← verifiedGroup l
   let trigger ← triggerAt link.evaluator scope token placement
   restoreGroup link render (← originalGrant link trigger id placement.claimant)
-
-private def extractCitationPolicyHex (citation : ByteArray) : Except String String := do
-  let json : Lean.Json ← PostgresSql.parseUtf8Json "invalid managed citation UTF-8" citation
-  let some first := (← json.getObjValAs? (Array Lean.Json) "managedEvaluation")[0]?
-    | throw "missing managedEvaluation policy"
-  first.getStr?
 
 private def classifyWithPolicy (g : Grant) (rule : Rule) (render : Render)
     (policyHex : String) (page : Page) : Except String SelectedIntent := do
@@ -354,7 +346,7 @@ private def restoreGroupHistorical (l : GroupLink) (render : Render)
   | [] =>
     match pending with
     | some (_, citation) =>
-      let citHex ← IO.ofExcept (extractCitationPolicyHex citation)
+      let citHex ← IO.ofExcept (GroupExpansion.extractCitationPolicyHex citation)
       if citHex == currentHex then
         restoreGroup l render g
       else

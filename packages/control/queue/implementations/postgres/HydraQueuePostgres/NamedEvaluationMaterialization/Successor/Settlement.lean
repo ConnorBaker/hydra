@@ -38,12 +38,6 @@ on an existing evaluator ledger that already has `report_successors`. Creates
 public def installRetirement (l : Transfer grouped) : IO Unit := do
   discard <| verified l
   PostgresSql.checkReply l.tx s!"
-    DO $fn$ BEGIN
-      IF to_regprocedure('{table}.retain_successor()') IS NULL THEN
-        CREATE FUNCTION {table}.retain_successor() RETURNS trigger LANGUAGE plpgsql AS $keep$
-        BEGIN RAISE EXCEPTION 'immutable successor receipt'; END $keep$;
-      END IF;
-    END $fn$;
     CREATE TABLE IF NOT EXISTS {table}.predecessor_retirements (
       request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
       predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
@@ -51,13 +45,7 @@ public def installRetirement (l : Transfer grouped) : IO Unit := do
       evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
-    DO $trg$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'retain_predecessor_retirement'
-          AND tgrelid = '{table}.predecessor_retirements'::regclass) THEN
-        CREATE TRIGGER retain_predecessor_retirement BEFORE UPDATE OR DELETE OR TRUNCATE
-          ON {table}.predecessor_retirements FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
-      END IF;
-    END $trg$;
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_predecessor_retirement" "predecessor_retirements" "immutable successor receipt"}
     SELECT 'installed'" "installed" "unconfirmed predecessor retirement installation"
 
 /-- Idempotently install `abandoned_evaluations` and its immutability trigger
@@ -66,12 +54,6 @@ for H12 disposal of abandoned assignment-0 evaluations (including when no
 public def installAbandoned (l : Transfer grouped) : IO Unit := do
   discard <| verified l
   PostgresSql.checkReply l.tx s!"
-    DO $fn$ BEGIN
-      IF to_regprocedure('{table}.retain_successor()') IS NULL THEN
-        CREATE FUNCTION {table}.retain_successor() RETURNS trigger LANGUAGE plpgsql AS $keep$
-        BEGIN RAISE EXCEPTION 'immutable successor receipt'; END $keep$;
-      END IF;
-    END $fn$;
     CREATE TABLE IF NOT EXISTS {table}.abandoned_evaluations (
       request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
       operation numeric(20,0) NOT NULL,
@@ -79,13 +61,7 @@ public def installAbandoned (l : Transfer grouped) : IO Unit := do
       evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation, operation) REFERENCES {table}.recoverable_grants (request_id, generation, operation));
-    DO $trg$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'retain_abandoned_evaluation'
-          AND tgrelid = '{table}.abandoned_evaluations'::regclass) THEN
-        CREATE TRIGGER retain_abandoned_evaluation BEFORE UPDATE OR DELETE OR TRUNCATE
-          ON {table}.abandoned_evaluations FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
-      END IF;
-    END $trg$;
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_abandoned_evaluation" "abandoned_evaluations" "immutable successor receipt"}
     SELECT 'installed'" "installed" "unconfirmed abandoned evaluations installation"
 
 /-- Return whether the superseded assignment-0 predecessor for `key` has an
@@ -149,17 +125,6 @@ private def verifyFrozenPrefix (l : GroupLink) (d : Discovery) (requireTicket : 
       AND (SELECT count(*) FROM {table}.report_rows
         WHERE {parent} AND operation = {d.receipt.original.call.operation}) = {d.intent.frontier}{valuesCheck}{ticketCheck}"
     "ok" "grouped successor frozen prefix, ticket, or delivery changed" true
-
-private def formatWorkError {ε : Type} : RemoteEvaluationWork.Error ε → String
-  | .invalidDescriptor msg => s!"invalid descriptor: {msg}"
-  | .wrongEndpoint => "wrong endpoint"
-  | .unconfirmedGrant => "unconfirmed grant"
-  | .notDispatched => "not dispatched"
-  | .start _ => "start transport failure"
-  | .journal cause => s!"journal error: {repr cause}"
-  | .prelaunch _ => "prelaunch transport failure"
-  | .sharedAttempt => "shared attempt"
-  | .unconfirmedSeal => "unconfirmed seal"
 
 private def successorUnmatchedOrFailed {target : JournalAuthority.Id}
     (replacement : Protected ε target) (d : Discovery) (rule : NamedEvaluationMaterialization.Rule)

@@ -609,12 +609,17 @@ public def lookupHistorical? (read : String → IO String) (policyHex : String) 
   return some (← IO.ofExcept (PostgresSql.parseJsonAs reply))
 
 /-- Extract the hexadecimal report policy bytes embedded by `ManagedWarm.classify`
-in `item.evidence`'s `managedEvaluation` tuple. -/
-public def extractPolicyHex (item : RealizationHandoff.SelectedIntent) : Except String String := do
-  let json : Json ← PostgresSql.parseUtf8Json "invalid managed citation UTF-8" item.evidence
+in a citation JSON payload's `managedEvaluation` tuple. -/
+public def extractCitationPolicyHex (citation : ByteArray) : Except String String := do
+  let json : Json ← PostgresSql.parseUtf8Json "invalid managed citation UTF-8" citation
   let some first := (← json.getObjValAs? (Array Json) "managedEvaluation")[0]?
     | throw "missing managedEvaluation policy"
   first.getStr?
+
+/-- Extract the hexadecimal report policy bytes embedded by `ManagedWarm.classify`
+in `item.evidence`'s `managedEvaluation` tuple. -/
+public def extractPolicyHex (item : RealizationHandoff.SelectedIntent) : Except String String :=
+  extractCitationPolicyHex item.evidence
 
 /-- Attempt to resolve the effective `(rule, destinationLimits, policyHex)` for an
 enrolled realization item against one lane's current policy. Returns `none` if

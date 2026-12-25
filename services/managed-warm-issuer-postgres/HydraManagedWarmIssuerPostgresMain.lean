@@ -97,6 +97,9 @@ private inductive Action where
   | observe
   | recover (nix nixStore : System.FilePath)
 
+private def sameTarget (a b : Hydra.Sql.Postgres.ServiceTarget) : Bool :=
+  a.service == b.service && a.serviceFile == b.serviceFile
+
 private def checkGroupQueue (fields : Hydra.Config.JsonObj) (c : ScheduledConfig.Config) :
     Hydra.Config.Validate String Unit :=
   let unsupported := (s!"unsupported grouped issuer field: {·}")
@@ -215,7 +218,7 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
   unless validPublicationPolicy token p.project p.jobset p.receiver p.directory c do
     throw (IO.userError "invalid shared publication policy")
   if grouped then
-    unless 0 < c.rule.placements.size && toJson c.destination.registry == toJson c.destination.ledger do
+    unless 0 < c.rule.placements.size && sameTarget c.destination.registry c.destination.ledger do
       throw (IO.userError "expected a grouped placement journal")
     let route := match action with
       | .recover .. => #["cache", "privateS3Cache"]
@@ -285,7 +288,7 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
   let c := policy.managedWarmQueue
   unless 0 < c.rule.placements.size && w.claimants == c.rule.placements.map (·.claimant) &&
       w.claimants.contains w.claimant && w.directory.isAbsolute &&
-      toJson c.destination.registry == toJson c.destination.ledger && c.destination.admissionPolicy.isNone do
+      sameTarget c.destination.registry c.destination.ledger && c.destination.admissionPolicy.isNone do
     throw (IO.userError "invalid grouped issuer roster")
   let (authority, e, d) ← openHistoriesM.run ⟨psql, c, policy.project, policy.jobset⟩
   let tx := (w.postgres.connection psql).transaction
@@ -318,7 +321,7 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
   let scopeStr := (toJson (p.project, p.jobset)).compress
   let historyEnv : HistoryEnv := ⟨psql, c, p.project, p.jobset⟩
   let (req, gen, assignment, artifact, expectedSha256) ← if grouped then do
-    unless 0 < c.rule.placements.size && toJson c.destination.registry == toJson c.destination.ledger do
+    unless 0 < c.rule.placements.size && sameTarget c.destination.registry c.destination.ledger do
       throw (IO.userError "expected a grouped placement configuration")
     IO.ofExcept (Hydra.Config.decodeObj json (checkGroupQueue · c))
     let (authority, e, d, link) ← (openReadOnlyGroupLinkM "write during published recovery observation").run historyEnv
@@ -438,7 +441,7 @@ private def execute : IssuerCommand → IO Unit
     let w : Worker ← Hydra.Cli.readJsonFile policy.worker
     unless w.history == c.destination.ledgerHistory &&
         w.wireHistory == c.wireHistory && w.scope == c.scope && w.pool == c.destination.pool &&
-        toJson w.resourceLimits == toJson c.destination.resourceLimits do
+        w.resourceLimits == c.destination.resourceLimits do
       throw (IO.userError "managed issuance belongs to another fleet or claimant")
     let client : Store.Nix.Client := ⟨nixStore, "local"⟩
     if ← IO.ofExcept (grouped json policy) then

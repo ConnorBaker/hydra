@@ -193,10 +193,7 @@ public def provision (tx : Tx) (s : Scope) : IO Unit := do
       scope bigint NOT NULL REFERENCES hydra_grant_proposals.scopes(id),
       request_id numeric(20,0), generation numeric(20,0), operation numeric(20,0),
       evidence bytea NOT NULL, PRIMARY KEY(scope, request_id, generation, operation));
-    CREATE FUNCTION {table}.retain_enrollment() RETURNS trigger LANGUAGE plpgsql AS $keep$
-    BEGIN RAISE EXCEPTION 'immutable proposal enrollment'; END $keep$;
-    CREATE TRIGGER retain_enrollment BEFORE UPDATE OR DELETE OR TRUNCATE
-      ON {table}.proposal_enrollment FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_enrollment();
+    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_enrollment" "retain_enrollment" "proposal_enrollment" "immutable proposal enrollment" (idempotent := false)}
     SELECT 'installed'"
   PostgresSql.checkReply (fun q ro => do tx (← IO.ofExcept (scopedCommand s false true false q)) ro)
     sql "installed" "unconfirmed enrollment installation"
