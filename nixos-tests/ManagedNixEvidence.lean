@@ -254,7 +254,8 @@ private def jointRpc (mode : String) (port : UInt16) (sqlite state : System.File
   let .granted g ← Controller.WorkerDispatch.recover ledger ⟨key, 0, ⟨0, none, descriptor⟩⟩
     | throw (IO.userError "missing original winning grant")
   let h := g.handle
-  let route : Protocol.WorkerControl.Joint.Route := ⟨history, scope, boundary.name, h.dispatch.claimant⟩
+  let route : Protocol.WorkerControl.Joint.Route :=
+    { history, scope, claimant := h.dispatch.claimant, boundary := boundary.name }
   let policy := Joint.policy destination retention.toString
   let client := Joint.client ⟨"127.0.0.1", port, 60000⟩ policy
   let call : Protocol.WorkerControl.Joint.Command ByteArray → IO Joint.Reply := fun cmd => do

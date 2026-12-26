@@ -115,12 +115,12 @@ public def Binding.open (c : Config) (admit : Bool) : IO Binding := do
 
 private def Binding.check (b : Binding) (h : Control.DispatchHandle) (bytes : ByteArray) : IO Unit :=
   DurableQueue.ensure (h.key == b.key && h.dispatch.operation == b.target.operation && h.dispatch.claimant == b.target.claimant &&
-    h.dispatch.descriptor == b.offer.descriptor && NamedDemand.valid ⟨⟨b.target.history, b.target.scope, b.target.boundary, b.target.claimant⟩, h, .read⟩ bytes)
+    h.dispatch.descriptor == b.offer.descriptor && NamedDemand.valid ⟨{ history := b.target.history, scope := b.target.scope, claimant := b.target.claimant, boundary := b.target.boundary }, h, .read⟩ bytes)
     "unexpected joint receipt owner"
 
 public def Binding.save (b : Binding) (h : Control.DispatchHandle) (r t : ByteArray) : IO Unit := do
   b.check h r; let target := b.target
-  DurableQueue.ensure (NamedDemand.retained target.destination target.directory ⟨⟨target.history, target.scope, target.boundary, target.claimant⟩, h, .retain r⟩ r t) "unexpected joint successor"
+  DurableQueue.ensure (NamedDemand.retained target.destination target.directory ⟨{ history := target.history, scope := target.scope, claimant := target.claimant, boundary := target.boundary }, h, .retain r⟩ r t) "unexpected joint successor"
   discard <| b.query s!"UPDATE hydra_joint_children SET reference = X'{Sql.encodeBlob r}', successor = X'{Sql.encodeBlob t}'
     WHERE {SQLiteHistory.keyCondition b.key} AND reference IS NULL AND EXISTS (
       SELECT 1 FROM hydra_reserved_evidenced_requests WHERE {SQLiteHistory.keyCondition b.key} AND state = 'succeeded' AND success_reference = X'{Sql.encodeBlob r}');"
@@ -161,7 +161,7 @@ public def execute (config : Config) (connect : Connect) : IO (Result ByteArray 
   let b ← Binding.open config false; let t := b.target
   let retained := NamedDemand.retained t.destination t.directory
   let client : Client ByteArray ByteArray := {
-    authority := b.authority, route := ⟨t.history, t.scope, t.boundary, t.claimant⟩, port := connect valid retained
+    authority := b.authority, route := { history := t.history, scope := t.scope, claimant := t.claimant, boundary := t.boundary }, port := connect valid retained
     valid, retained, verify := b.verify, save := b.save, saved := b.saved }
   client.visit (b.offer.firstCall b.key)
 
