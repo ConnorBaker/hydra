@@ -419,7 +419,7 @@ private def reconcile (psql path : String) (command : Reconciler.Command) : IO U
 
 private def inspectGroupBudget (psql path : String) (peerPaths : List String) : IO Unit := do
   let paths := path :: peerPaths
-  let mut refKey? : Option (String × String) := none
+  let mut refKey? : Option (String × String × String × String × String × String × Array ResourceReservation.Limit) := none
   let mut seenHistories : Array String := #[]
   let mut primaryDro? : Option Hydra.Sql.Postgres.Transaction := none
   let mut laneReaders : Array (GroupEvaluationBudget.LaneSpec × Hydra.Sql.Postgres.Transaction ×
@@ -428,12 +428,14 @@ private def inspectGroupBudget (psql path : String) (peerPaths : List String) : 
     let json ← Hydra.Cli.parseJsonFile cfgPath
     let cfg : ReconcilerConfig ← IO.ofExcept (fromJson? json)
     let c := cfg.managedWarmQueue
-    let poolKey := (c.wireHistory, c.scope)
+    let poolKey := (c.wireHistory, c.scope, c.destination.ledgerHistory,
+      c.destination.evaluationOrigin, c.destination.realizationOrigin, c.destination.pool,
+      c.destination.resourceLimits.qsort (fun a b => a.name < b.name))
     match refKey? with
     | none => refKey? := some poolKey
     | some expected =>
       unless poolKey == expected do
-        throw (IO.userError s!"group evaluation budget config {cfgPath} has mismatched (wireHistory, scope)")
+        throw (IO.userError s!"group evaluation budget config {cfgPath} has mismatched pool or destination identity")
     let scope := (toJson (cfg.project, cfg.jobset)).compress
     let e ← openLedger psql c.evaluator #[scope] .ordinary
     if seenHistories.contains e.config.pin.identity then

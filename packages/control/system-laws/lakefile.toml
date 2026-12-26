@@ -329,10 +329,6 @@ name = "hydra-lib-web-laws-gateway"
 path = "../../gateways/web/implementations/gateway-laws"
 
 [[require]]
-name = "hydra-lib-web-laws-local"
-path = "../../gateways/web/implementations/local-laws"
-
-[[require]]
 name = "hydra-lib-worker"
 path = "../../compute/worker/core"
 

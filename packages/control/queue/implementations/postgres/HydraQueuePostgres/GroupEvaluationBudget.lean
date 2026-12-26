@@ -539,9 +539,13 @@ public def completeTakeoverSwap (managedTx : Tx) (predId succId : GrantId) : IO 
     throw (IO.userError "unconfirmed group evaluation takeover swap completion")
 
 /-- Finalize a takeover swap after the source ledger confirms `predId` is
-released and `succId` is held. If a concurrent `cancelTakeoverSwap` deleted or
+released and `succId` is held. Checks `(assignment, claimant, demand)` on any
+existing held `succId` row. If a concurrent `cancelTakeoverSwap` deleted or
 unheld `succId` while `predId` is still held, atomically unholds `predId`,
-upserts `succId` as held, and verifies the effective group budget. -/
+restores `succId` as held, and verifies the effective group budget.
+(Non-2PC note: if `demand(succ) > demand(pred)` and another lane claims the
+interim gap after cancel, `effectiveDemandViolationSql` rolls back this call;
+`reconcileLane` recovers coverage via `INSERT ... ON CONFLICT DO NOTHING`.) -/
 public def completeTakeoverSwapWith (managedTx : Tx) (policy : Policy) (predId succId : GrantId)
     (assignment : Nat) (claimant : UInt64) (demand : Array Charge) : IO Unit := do
   checkSwapPair predId succId
@@ -550,21 +554,30 @@ public def completeTakeoverSwapWith (managedTx : Tx) (policy : Policy) (predId s
   discard <| IO.ofExcept (sqlHex? succId.ledgerHistory)
   let demandSql := sqlCanonicalDemand demand
   let limitsSql := sqlCanonicalPolicyLimits policy
+  let tupleMatch := s!"assignment = {assignment} AND claimant = {claimant} AND demand = {demandSql}"
   let sql := s!"
     DO $gep_swap_done$
     DECLARE
       v_limits jsonb := {limitsSql};
       v_max_per_lane bigint := {sqlOptBigint policy.maxPerLane};
+      v_existing record;
     BEGIN
       {lockPoolAndCheck policy}
-      IF EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId} AND held AND swapping_from IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" predId} AND held) THEN
-        RETURN;
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId} AND held AND swapping_from = {predId.operation}) THEN
-        UPDATE {table}.group_evaluation_grants SET held = false, swapping_from = NULL WHERE {grantWhere "" predId};
-        UPDATE {table}.group_evaluation_grants SET swapping_from = NULL WHERE {grantWhere "" succId} AND swapping_from = {predId.operation};
-        RETURN;
+      SELECT assignment, claimant, demand, held, swapping_from INTO v_existing
+        FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId};
+      IF FOUND AND v_existing.held THEN
+        IF v_existing.assignment = {assignment} AND v_existing.claimant = {claimant}
+          AND v_existing.demand = {demandSql} THEN
+          IF v_existing.swapping_from IS NULL
+            AND NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" predId} AND held) THEN
+            RETURN;
+          ELSIF v_existing.swapping_from = {predId.operation} THEN
+            UPDATE {table}.group_evaluation_grants SET held = false, swapping_from = NULL WHERE {grantWhere "" predId};
+            UPDATE {table}.group_evaluation_grants SET swapping_from = NULL WHERE {grantWhere "" succId} AND swapping_from = {predId.operation};
+            RETURN;
+          END IF;
+        END IF;
+        RAISE EXCEPTION 'conflicting group evaluation takeover swap';
       END IF;
       IF EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" predId} AND held) THEN
         UPDATE {table}.group_evaluation_grants SET held = false, swapping_from = NULL WHERE {grantWhere "" predId};
@@ -574,7 +587,11 @@ public def completeTakeoverSwapWith (managedTx : Tx) (policy : Policy) (predId s
           {assignment}, {claimant}, {demandSql}, true, NULL)
         ON CONFLICT (ledger_history, request_id, generation, operation) DO UPDATE
           SET assignment = EXCLUDED.assignment, claimant = EXCLUDED.claimant,
-              demand = EXCLUDED.demand, held = true, swapping_from = NULL;
+              demand = EXCLUDED.demand, held = true, swapping_from = NULL
+          WHERE NOT {table}.group_evaluation_grants.held;
+        IF NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId} AND held AND {tupleMatch}) THEN
+          RAISE EXCEPTION 'conflicting group evaluation takeover swap';
+        END IF;
         IF {effectiveDemandViolationSql} THEN
           RAISE EXCEPTION 'hydra_group_budget_saturated';
         END IF;
@@ -649,8 +666,10 @@ private structure LocalCheck where
   deriving FromJson
 
 /-- Reconcile every `held = true` row for `ledgerHistory` against `ledgerReadTx`:
-- Upserts every locally-held row from `ledgerReadTx` before releasing any
-  locally-released row so a concurrent `cancelTakeoverSwap` cannot drop coverage.
+- Reads `localHeld` before `heldRows` and inserts missing locally-held rows via
+  `ON CONFLICT DO NOTHING` before releasing locally-released rows, so a
+  concurrent `cancelTakeoverSwap` deletion is healed without resurrecting
+  already-settled `held = false` rows.
 - Releases rows where `slot_grants` has `held = false` or `recoverable_requests`
   is terminal without `slot_grants` held at that operation.
 - Finalizes `swapping_from = NULL` when a staged swap successor is locally held
@@ -658,14 +677,6 @@ private structure LocalCheck where
 - Only releases rows absent from `slot_grants` when `releaseIfAbsent = true`. -/
 public def reconcileLane (managedTx ledgerReadTx : Tx) (ledgerHistory : String)
     (releaseIfAbsent : Bool := false) : IO Nat := do
-  let rawHeld ← managedTx s!"
-    SELECT COALESCE(json_agg(json_build_object(
-      'request', request_id::text, 'generation', generation::text,
-      'operation', operation::text, 'swappingFrom', swapping_from::text
-    )), '[]'::json)::text
-    FROM {table}.group_evaluation_grants
-    WHERE ledger_history = {sqlUtf8Text ledgerHistory} AND held" true
-  let heldRows : Array HeldRow ← IO.ofExcept ((Json.parse rawHeld).bind fromJson?)
   let rawLocalHeld ← ledgerReadTx s!"
     SELECT COALESCE(json_agg(json_build_object(
       'request', sg.request_id::text, 'generation', sg.generation::text,
@@ -676,6 +687,14 @@ public def reconcileLane (managedTx ledgerReadTx : Tx) (ledgerHistory : String)
     JOIN {table}.recoverable_grants rg USING (request_id, generation, operation)
     WHERE sg.held" true
   let localHeld : Array LocalHeldRow ← IO.ofExcept ((Json.parse rawLocalHeld).bind fromJson?)
+  let rawHeld ← managedTx s!"
+    SELECT COALESCE(json_agg(json_build_object(
+      'request', request_id::text, 'generation', generation::text,
+      'operation', operation::text, 'swappingFrom', swapping_from::text
+    )), '[]'::json)::text
+    FROM {table}.group_evaluation_grants
+    WHERE ledger_history = {sqlUtf8Text ledgerHistory} AND held" true
+  let heldRows : Array HeldRow ← IO.ofExcept ((Json.parse rawHeld).bind fromJson?)
   if heldRows.isEmpty && localHeld.isEmpty then return 0
   let missingLocal := localHeld.any fun lr =>
     !heldRows.any fun h => h.request == lr.request && h.generation == lr.generation && h.operation == lr.operation
@@ -721,14 +740,7 @@ public def reconcileLane (managedTx ledgerReadTx : Tx) (ledgerHistory : String)
       SELECT {sqlUtf8Text ledgerHistory}, v.request_id, v.generation, v.operation,
         v.assignment, v.claimant, v.demand, true, NULL
       FROM (VALUES {sqlValues rows}) AS v(request_id, generation, operation, assignment, claimant, demand)
-      ON CONFLICT (ledger_history, request_id, generation, operation) DO UPDATE
-        SET assignment = EXCLUDED.assignment, claimant = EXCLUDED.claimant,
-            demand = EXCLUDED.demand, held = true,
-            swapping_from = CASE WHEN {table}.group_evaluation_grants.held THEN {table}.group_evaluation_grants.swapping_from ELSE NULL END
-        WHERE NOT {table}.group_evaluation_grants.held
-           OR {table}.group_evaluation_grants.assignment IS DISTINCT FROM EXCLUDED.assignment
-           OR {table}.group_evaluation_grants.claimant IS DISTINCT FROM EXCLUDED.claimant
-           OR {table}.group_evaluation_grants.demand IS DISTINCT FROM EXCLUDED.demand;"
+      ON CONFLICT (ledger_history, request_id, generation, operation) DO NOTHING;"
   let finalizeSql := if toFinalize.isEmpty then "" else
     let vals := sqlValues (toFinalize.toList.map fun (r, g, o, p) =>
       s!"({r}::numeric, {g}::numeric, {o}::numeric, {p}::numeric)")

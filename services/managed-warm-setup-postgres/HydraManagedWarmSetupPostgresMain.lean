@@ -455,7 +455,7 @@ private def inspectIdentity (tx : Tx) : IO (DbIdentity × Nat) := do
   let result ← tx "SELECT json_build_object(
     'db', current_database(),
     'sysId', (SELECT system_identifier::text FROM pg_control_system()),
-    'oid', (SELECT oid FROM pg_database WHERE datname = current_database()))" true
+    'oid', (SELECT oid::bigint FROM pg_database WHERE datname = current_database()))" true
   let obj ← IO.ofExcept (Json.parse result)
   let db ← IO.ofExcept (obj.getObjValAs? String "db")
   let sysId ← IO.ofExcept (obj.getObjValAs? String "sysId")

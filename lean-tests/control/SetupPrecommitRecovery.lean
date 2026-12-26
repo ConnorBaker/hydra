@@ -180,7 +180,7 @@ private def removeStopTrigger (psql services db : String) : IO Unit := do
 
 private def querySysIdOid (psql services db : String) : IO (String × Nat) := do
   let raw ← psqlExec psql services db
-    "SELECT json_build_object('sysId', (SELECT system_identifier::text FROM pg_control_system()), 'oid', (SELECT oid FROM pg_database WHERE datname = current_database()))"
+    "SELECT json_build_object('sysId', (SELECT system_identifier::text FROM pg_control_system()), 'oid', (SELECT oid::bigint FROM pg_database WHERE datname = current_database()))"
   let obj ← IO.ofExcept (Json.parse raw)
   return (← IO.ofExcept (obj.getObjValAs? String "sysId"), ← IO.ofExcept (obj.getObjValAs? Nat "oid"))
 
@@ -189,8 +189,11 @@ private def hasAnyHydraSchema (psql services db : String) : IO Bool := do
     "SELECT EXISTS (SELECT FROM pg_namespace WHERE starts_with(nspname, 'hydra_'))") == "t"
 
 private def receiptCount (psql services db : String) : IO Nat := do
+  let has ← psqlExec psql services db
+    "SELECT to_regclass('hydra_resource_reserved.installation_receipts') IS NOT NULL"
+  if has != "t" then return 0
   let raw ← psqlExec psql services db
-    "SELECT CASE WHEN to_regclass('hydra_resource_reserved.installation_receipts') IS NULL THEN '0' ELSE (SELECT count(*)::text FROM hydra_resource_reserved.installation_receipts) END"
+    "SELECT count(*)::text FROM hydra_resource_reserved.installation_receipts"
   match raw.toNat? with
   | some n => return n
   | none => throw (IO.userError s!"invalid receipt count on {db}: {raw}")

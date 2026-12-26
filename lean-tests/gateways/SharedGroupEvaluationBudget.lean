@@ -350,6 +350,9 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   cancelTakeoverSwap managed roLedgerB predId succId
   atomicLocalSwap ledgerB limits 1002 0 0 1 3 1
   completeTakeoverSwapWith managed policy predId succId 1 3 (cpu 1)
+  -- Complete takeover swap with mismatched tuple must fail.
+  expectFail "conflicting completeTakeoverSwapWith tuple" <|
+    completeTakeoverSwapWith managed policy predId succId 1 99 (cpu 1)
   -- Idempotent replay of both completeTakeoverSwapWith and completeTakeoverSwap.
   completeTakeoverSwapWith managed policy predId succId 1 3 (cpu 1)
   completeTakeoverSwap managed predId succId
