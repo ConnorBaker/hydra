@@ -1,7 +1,6 @@
 module
 
-public import Lean.Data.Json
-public import Mathlib.Logic.Equiv.Defs
+public import HydraFoundation.Config
 public meta import Lean.Elab.Deriving.Basic
 
 /-! Compile-time deriving handlers (`StrictFromJson`, `HasTupleIso`), string/tag
@@ -92,6 +91,35 @@ instance : StrictFromJson UInt32 where
     else .error #[s!"value {n} out of range for UInt32"]
 instance : StrictFromJson UInt64 := StrictFromJson.ofFromJson
 instance : StrictFromJson System.FilePath := StrictFromJson.ofFromJson
+instance : StrictFromJson Hydra.Hex.HexBytes := StrictFromJson.ofFromJson
+instance {n : Nat} : StrictFromJson (Hydra.Hex.HexDigest n) where
+  fromJsonStrict j := do
+    let s ← StrictFromJson.fromJsonStrict (α := String) j
+    if h : Hydra.Hex.isLowerHex (2 * n) s = true then
+      .ok ⟨s, h⟩
+    else
+      .error #[s!"expected {2 * n} lowercase hex characters"]
+
+/-- Generate `bytes` random bytes encoded as a canonical lowercase hex string. -/
+def randomHexString (bytes : USize := 16) : IO String := do
+  return Hydra.Hex.encode (← IO.getRandomBytes bytes)
+
+/-- Order-preserving bijection `UInt64 → Int64` (sign-bit flip `xor 2^63`) for
+signed-integer SQLite `INTEGER` primary keys without ASCII `TEXT` sorting bugs. -/
+def _root_.UInt64.toOrderedInt64 (x : UInt64) : Int64 :=
+  Int64.ofBitVec (x.toBitVec ^^^ (0x8000000000000000 : BitVec 64))
+
+/-- Inverse of `UInt64.toOrderedInt64`. -/
+def _root_.UInt64.ofOrderedInt64 (y : Int64) : UInt64 :=
+  UInt64.ofBitVec (y.toBitVec ^^^ (0x8000000000000000 : BitVec 64))
+
+theorem _root_.UInt64.ofOrderedInt64_toOrderedInt64 (x : UInt64) :
+    UInt64.ofOrderedInt64 (UInt64.toOrderedInt64 x) = x := by
+  simp [UInt64.ofOrderedInt64, UInt64.toOrderedInt64, BitVec.xor_assoc]
+
+theorem _root_.UInt64.toOrderedInt64_ofOrderedInt64 (y : Int64) :
+    UInt64.toOrderedInt64 (UInt64.ofOrderedInt64 y) = y := by
+  simp [UInt64.ofOrderedInt64, UInt64.toOrderedInt64, BitVec.xor_assoc]
 
 instance {α : Type u} [StrictFromJson α] : StrictFromJson (Option α) where
   fromJsonStrict
@@ -179,13 +207,6 @@ structure MessageIso (α β : Type) where
   /-- Projecting after reconstructing recovers the original tuple. -/
   right_inv : ∀ y, toTuple (ofTuple y) = y
 
-/-- Convert a `MessageIso` to a Mathlib `Equiv`. -/
-def MessageIso.toEquiv {α β : Type} (iso : MessageIso α β) : α ≃ β where
-  toFun := iso.toTuple
-  invFun := iso.ofTuple
-  left_inv := iso.left_inv
-  right_inv := iso.right_inv
-
 /-- Typeclass witnessing a canonical nested-product isomorphism for a structure `α`. -/
 class HasTupleIso (α : Type) where
   /-- Nested product type matching `α`'s field order. -/
@@ -219,19 +240,6 @@ theorem ofTag_eq_some_iff {α τ : Type} (b : EnumBijection α τ) {t : τ} {a :
     b.ofTag t = some a ↔ b.toTag a = t :=
   ⟨b.right_inv t a, fun h => h ▸ b.left_inv a⟩
 
-/-- Exact Mathlib equivalence between `α` and the subtype of valid tags. -/
-def toEquiv {α τ : Type} (b : EnumBijection α τ) : α ≃ { t : τ // (b.ofTag t).isSome } where
-  toFun a := ⟨b.toTag a, by simp [b.left_inv a]⟩
-  invFun t := (b.ofTag t.val).get t.property
-  left_inv a := by
-    have h := b.left_inv a
-    simp [h]
-  right_inv t := by
-    apply Subtype.ext
-    dsimp only
-    obtain ⟨a, ha⟩ := Option.isSome_iff_exists.mp t.property
-    simpa [ha] using b.right_inv t.val a ha
-
 /-- Encode an enum value to JSON via its tag representation. -/
 def toJson {α τ : Type} [Lean.ToJson τ] (b : EnumBijection α τ) (a : α) : Lean.Json :=
   Lean.toJson (b.toTag a)
@@ -254,6 +262,11 @@ def strictFromJson {α τ : Type} [Lean.FromJson τ] [ToString τ]
     | .error e => .error #[e]
 
 end EnumBijection
+
+/-- Canonical string-tag bijection class for nullary enum inductives. -/
+class JsonEnum (α : Type) where
+  /-- Proven bijection between `α` and canonical lowercase/kebab-case JSON tags. -/
+  bijection : EnumBijection α String
 
 end Hydra.Config
 
@@ -367,5 +380,71 @@ private def Hydra.Config.mkHasTupleIsoHandler (typeNames : Array Name) : Command
   else return false
 
 initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.HasTupleIso Hydra.Config.mkHasTupleIsoHandler
+
+open Lean Elab Command Meta Hydra.Config in
+/-- Convert a camelCase constructor name to canonical lowercase kebab-case (e.g. `fooBar` → `"foo-bar"`). -/
+private def toKebabCase (s : String) : String := Id.run do
+  let mut out := ""
+  let mut prevLower := false
+  for c in s.toList do
+    if c.isUpper then
+      if prevLower then out := out.push '-'
+      out := out.push c.toLower
+      prevLower := false
+    else
+      out := out.push c
+      prevLower := c.isLower || c.isDigit
+  return out
+
+open Lean Elab Command Meta Hydra.Config in
+/-- Deriving handler for `Hydra.Config.JsonEnum` on nullary inductive types.
+Emits `JsonEnum`, `Lean.ToJson`, `Lean.FromJson`, and `StrictFromJson` with proved round-trips. -/
+private def Hydra.Config.mkJsonEnumHandler (typeNames : Array Name) : CommandElabM Bool := do
+  if h : typeNames.size = 1 then
+    let declName := typeNames[0]
+    let env ← getEnv
+    let indInfo ← getConstInfoInduct declName
+    if indInfo.numParams != 0 || indInfo.numIndices != 0 then
+      throwError "cannot derive JsonEnum for parameterized/indexed inductive `{declName}`"
+    let mut tags : Array (Name × String) := #[]
+    for ctor in indInfo.ctors do
+      let cinfo ← getConstInfoCtor ctor
+      if cinfo.numFields != 0 then
+        throwError "cannot derive JsonEnum for `{declName}`: constructor `{ctor}` has fields"
+      let tag := toKebabCase ctor.getString!
+      if tags.any (·.2 == tag) then
+        throwError "cannot derive JsonEnum for `{declName}`: duplicate kebab-case tag `{tag}`"
+      tags := tags.push (ctor, tag)
+    let toAlts ← tags.mapM fun (ctor, tag) =>
+      `(Lean.Parser.Term.matchAltExpr| | .$(mkIdent (.mkSimple ctor.getString!)) => $(Syntax.mkStrLit tag))
+    let ofAlts ← tags.mapM fun (ctor, tag) =>
+      `(Lean.Parser.Term.matchAltExpr| | $(Syntax.mkStrLit tag) => some .$(mkIdent (.mkSimple ctor.getString!)))
+    let fallbackAlt ← `(Lean.Parser.Term.matchAltExpr| | _ => none)
+    let allOfAlts := ofAlts.push fallbackAlt
+    let tyId := mkIdent declName
+    let label := Syntax.mkStrLit declName.getString!
+    elabCommand <| ← `(
+      instance : JsonEnum $tyId where
+        bijection := {
+          toTag := fun x => match x with $toAlts:matchAlt*
+          ofTag := fun s => match s with $allOfAlts:matchAlt*
+          left_inv := by intro a; cases a <;> rfl
+          right_inv := by
+            intro t a ha
+            split at ha <;> cases ha <;> rfl
+        })
+    elabCommand <| ← `(
+      instance : Lean.ToJson $tyId where
+        toJson a := (JsonEnum.bijection (α := $tyId)).toJson a)
+    elabCommand <| ← `(
+      instance : Lean.FromJson $tyId where
+        fromJson? j := (JsonEnum.bijection (α := $tyId)).fromJson? $label j)
+    elabCommand <| ← `(
+      instance : StrictFromJson $tyId :=
+        (JsonEnum.bijection (α := $tyId)).strictFromJson $label)
+    return true
+  else return false
+
+initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.JsonEnum Hydra.Config.mkJsonEnumHandler
 
 end

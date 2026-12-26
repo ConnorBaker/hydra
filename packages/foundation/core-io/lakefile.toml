@@ -4,6 +4,15 @@ name = "hydra-lib-foundation-io"
 [leanOptions]
 warningAsError = true
 
+[[require]]
+git = "https://github.com/leanprover/lean4-cli"
+name = "Cli"
+rev = "34f029c3662d55f9d83b8231c636030769aaa555"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../core"
+
 [[lean_lib]]
 globs = [ "HydraFoundationIo.+" ]
 name = "HydraFoundationIo"

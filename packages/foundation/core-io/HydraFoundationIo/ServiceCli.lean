@@ -1,6 +1,7 @@
 module
 
 public import Cli
+public import HydraFoundation.Config.Derive
 
 /-! Declarative `lean4-cli` (`Cli.Cmd`) building blocks and reusable
 `ParseableType` instances for Hydra service entry points.
@@ -113,6 +114,67 @@ instance : ParseableType System.FilePath where
   parse? s :=
     if s.isEmpty || s.contains '\x00' then none else some ⟨s⟩
 
+/-- Validated `HOST:PORT` endpoint splitting on the last `:`. -/
+structure EndpointAddr where
+  /-- Non-empty host name or bracketed IPv6 literal without whitespace or control characters. -/
+  host : String
+  /-- Validated strictly positive TCP port (`1..65535`). -/
+  port : NonZeroPort
+  /-- Proof that host is non-empty and free of whitespace or ASCII control characters. -/
+  hostValid :
+    !host.isEmpty = true ∧
+    !(host.any fun c => c.isWhitespace || c.toNat < 0x20 || c.toNat == 0x7f) = true
+  deriving DecidableEq, Repr
+
+instance : ToString EndpointAddr where
+  toString e := s!"{e.host}:{e.port}"
+
+instance : ParseableType EndpointAddr where
+  name := "Host:Port"
+  parse? s :=
+    match (s.splitOn ":").reverse with
+    | portStr :: hostRev =>
+      let host := String.intercalate ":" hostRev.reverse
+      match (ParseableType.parse? (τ := NonZeroPort) portStr) with
+      | some (port : NonZeroPort) =>
+        if h : !host.isEmpty = true ∧
+            !(host.any fun (c : Char) => c.isWhitespace || c.toNat < 0x20 || c.toNat == 0x7f) = true then
+          (some ⟨host, port, h⟩ : Option EndpointAddr)
+        else (none : Option EndpointAddr)
+      | none => (none : Option EndpointAddr)
+    | [] => (none : Option EndpointAddr)
+
+/-- Read and decode a strict JSON file using `Hydra.Config.parseStrict`. -/
+def loadStrictJsonFile {α : Type} [Hydra.Config.StrictFromJson α]
+    (path : System.FilePath) (errorPrefix : String := "") : IO α := do
+  let raw ← IO.FS.readFile path
+  match Hydra.Config.parseStrict (α := α) raw with
+  | .ok value => pure value
+  | .error errs =>
+    let body := String.intercalate "; " errs.toList
+    let msg := if errorPrefix.isEmpty then body else s!"{errorPrefix}: {body}"
+    throw (IO.userError msg)
+
+/-- Extract up to `prefixCount` legacy positional tool-path wrapper arguments when
+`envPresent` is false and enough leading absolute-path arguments exist. -/
+def normalizeLegacyToolPrefix (prefixCount : Nat) (envPresent : Bool)
+    (args : List String) : Array String × List String :=
+  if envPresent || prefixCount == 0 || args.length < prefixCount then
+    (#[], args)
+  else
+    let head := args.take prefixCount
+    if head.all (fun a => (System.FilePath.mk a).isAbsolute) then
+      (head.toArray, args.drop prefixCount)
+    else
+      (#[], args)
+
+/-- Validate and run a `Cli.Cmd`, always running `cleanup` (e.g., pool teardown) afterwards. -/
+def runWithCleanup (cleanup : IO Unit) (cmd : Cmd) (args : List String) : IO UInt32 := do
+  try
+    cmd.validate args
+  finally
+    cleanup
+
 /-- Construct a standard Hydra service `serve` command with `--port`, `--read-only`,
 and a positional `config` argument. -/
 def mkServeCmd (runServe : Parsed → IO UInt32) (defaultPort : String := "8080") : Cmd := `[Cli|
@@ -151,5 +213,12 @@ def mkRootCmd (name version description : String) (subcommands : Array Cmd) : Cm
 #guard (ParseableType.parse? (τ := SafeAbsPath) "/etc/hydra/cfg.json\n").isNone
 #guard (ParseableType.parse? (τ := SafeAbsPath) "/etc/hydra/cfg.json").map (·.path.toString) ==
     some "/etc/hydra/cfg.json"
+#guard (ParseableType.parse? (τ := EndpointAddr) "127.0.0.1:8080").map toString ==
+    some "127.0.0.1:8080"
+#guard (ParseableType.parse? (τ := EndpointAddr) "[::1]:9090").map toString ==
+    some "[::1]:9090"
+#guard (ParseableType.parse? (τ := EndpointAddr) ":8080").isNone
+#guard (ParseableType.parse? (τ := EndpointAddr) "localhost:0").isNone
+#guard (ParseableType.parse? (τ := EndpointAddr) "bad host:8080").isNone
 
 end Hydra.ServiceCli
