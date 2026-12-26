@@ -6,10 +6,13 @@ processes with concurrent stdin writing and stdout/stderr draining. JSON-free. -
 namespace Hydra.Process
 
 /-- Run a command via `IO.Process.output`, throwing a descriptive `IO.userError`
-when its exit code is non-zero, and return its stdout. When `includeOutput` is
-`false`, raw stdout and stderr are omitted from the error message. -/
+when its exit code is non-zero (or when `rejectStderr` is `true` and stderr is
+non-empty after trimming ASCII whitespace), and return its stdout (trimmed of
+ASCII whitespace when `trimStdout` is `true`). When `includeOutput` is `false`,
+raw stdout and stderr are omitted from error messages. -/
 public def runChecked (label : String) (args : IO.Process.SpawnArgs)
-    (input? : Option String := none) (includeOutput : Bool := true) : IO String := do
+    (input? : Option String := none) (includeOutput : Bool := true)
+    (rejectStderr : Bool := false) (trimStdout : Bool := false) : IO String := do
   let result ← IO.Process.output args input?
   if result.exitCode != 0 then
     let suffix :=
@@ -20,7 +23,14 @@ public def runChecked (label : String) (args : IO.Process.SpawnArgs)
         if detail.isEmpty then "" else s!": {detail}"
       else ""
     throw (IO.userError s!"{label} exited with status {result.exitCode}{suffix}")
-  return result.stdout
+  if rejectStderr then
+    if !result.stderr.trimAscii.isEmpty then
+      let suffix := if includeOutput then s!": {result.stderr.trimAscii.toString}" else ""
+      throw (IO.userError s!"{label} wrote to stderr{suffix}")
+  if trimStdout then
+    return result.stdout.trimAscii.toString
+  else
+    return result.stdout
 
 /-- Policy for tearing down a child process when `runChildUntil` exits. -/
 public inductive TeardownMode where

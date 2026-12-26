@@ -370,6 +370,45 @@ def decodeCanonical {α β : Type} [BEq α] (decode : α → Except String β) (
   unless encode value == raw do throw message
   return value
 
+namespace SchemaObj
+
+/-- Decode a required nested JSON object field using `schema`, rejecting unknown
+keys inside the nested object and prefixing errors with `key`. -/
+def nestedObj {α : Type} (key : String) (schema : SchemaObj α)
+    (formatKey : String → String := fun k => s!"unexpected field '{k}'")
+    (allowNull : Bool := true) : SchemaObj α :=
+  fieldWith key fun raw =>
+    match raw.getObj? with
+    | .ok obj => schema.checkObj obj formatKey allowNull
+    | .error err => .fail err
+
+/-- Decode a required field via `FromJson`, rejecting `null` and requiring its
+canonical JSON re-encoding (`toJson value == raw`) to match the input value. -/
+def canonicalField {α : Type} [FromJson α] [ToJson α] (key : String)
+    (message : String := "noncanonical encoding") : SchemaObj α :=
+  fieldWith key fun raw =>
+    if raw.isNull then .fail "null is not allowed"
+    else
+      Validate.ofExcept <|
+        Hydra.Config.decodeCanonical (fromJson? (α := α)) toJson raw message
+
+/-- Decode an optional field (`none` when absent; explicit `null` is rejected)
+via `FromJson`, requiring canonical JSON re-encoding (`toJson value == raw`)
+when present. -/
+def optCanonicalField {α : Type} [FromJson α] [ToJson α] (key : String)
+    (message : String := "noncanonical encoding") : SchemaObj (Option α) :=
+  ⟨#[key], fun obj =>
+    match obj.get? key with
+    | none => .ok none
+    | some raw =>
+      if raw.isNull then .fail s!"{key}: null is not allowed"
+      else
+        (some <$> Validate.ofExcept
+          (Hydra.Config.decodeCanonical (fromJson? (α := α)) toJson raw message)).mapErrors
+          fun err => s!"{key}: {err}"⟩
+
+end SchemaObj
+
 /-! Helpers for discriminated JSON object envelopes (`{ "<tagKey>": "<tag>", ... }`). -/
 namespace TaggedJson
 
