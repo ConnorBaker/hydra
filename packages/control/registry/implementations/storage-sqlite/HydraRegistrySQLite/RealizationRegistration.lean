@@ -28,39 +28,26 @@ CREATE TABLE IF NOT EXISTS hydra_realization_intents (
   job_name BLOB NOT NULL, selection BLOB NOT NULL, ordinal TEXT NOT NULL, evidence BLOB NOT NULL,
   UNIQUE (invocation, attempt_number, job_name, selection)) STRICT;"#
 
-private def query (executable database : System.FilePath) (sql : String)
-    (create := false) : IO String :=
-  Hydra.Sql.SQLite.queryStrict executable database sql
-    "SQLite realization registry command failed" create
+private def query (executable database : System.FilePath) (sql : String) (create := false) : IO String :=
+  Hydra.Sql.SQLite.queryStrict executable database sql "SQLite realization registry command failed" create
 
-private def queryPooled (executable database : System.FilePath) (sql : String)
-    (create := false) : IO String :=
-  Hydra.Sql.SQLite.queryStrictPooled executable database sql
-    "SQLite realization registry command failed" create
+private def queryPooled (executable database : System.FilePath) (sql : String) (create := false) : IO String :=
+  Hydra.Sql.SQLite.queryStrictPooled executable database sql "SQLite realization registry command failed" create
 
--- Bias the full unsigned interval into SQLite's signed integer domain. The
--- guarded allocator can advance without converting to a floating-point value.
 private def requestBias : Int := 9223372036854775808
 
-public def encodeRequest (request : UInt64) : Int :=
-  Int.ofNat request.toNat - requestBias
+public def encodeRequest (request : UInt64) : Int := Int.ofNat request.toNat - requestBias
 
 public def decodeRequest (digits : String) : IO UInt64 := do
   let some encoded := digits.toInt? | throw (IO.userError "invalid request ID from SQLite")
   let decoded := encoded + requestBias
-  if fits : 0 ≤ decoded ∧ decoded.toNat < UInt64.size then
-    return UInt64.ofNatLT decoded.toNat fits.2
+  if fits : 0 ≤ decoded ∧ decoded.toNat < UInt64.size then return UInt64.ofNatLT decoded.toNat fits.2
   throw (IO.userError "request ID out of range from SQLite")
 
--- A trusted adapter may assert the source under the write lock before
--- either allocation or replay. The shell reads separate lines with -bail.
-public def ensure (executable database : System.FilePath) (guardSql : String)
-    (intent : SelectedIntent) : IO Hydra.Realization.Registration.Result := do
+private def intentSql (intent : SelectedIntent) : String :=
   let attempt := intent.origin.attempt
-  let (name, selection, evidence) :=
-    (encodeName intent.origin.name, encodeHex intent.origin.selection.toUTF8, encodeHex intent.evidence)
-  let sql := s!"BEGIN IMMEDIATE; {guardSql}
-    INSERT INTO hydra_realization_intents (request_id, invocation, attempt_number, job_name, selection, ordinal, evidence)
+  let (name, selection, evidence) := encodeIntentParts intent
+  s!"INSERT INTO hydra_realization_intents (request_id, invocation, attempt_number, job_name, selection, ordinal, evidence)
     SELECT next_request, '{attempt.invocation}', '{attempt.number}', X'{name}', X'{selection}', '{intent.ordinal}', X'{evidence}'
     FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 0
     ON CONFLICT (invocation, attempt_number, job_name, selection) DO NOTHING;
@@ -71,53 +58,32 @@ public def ensure (executable database : System.FilePath) (guardSql : String)
         THEN 'registered:' || request_id ELSE 'conflict' END
       FROM hydra_realization_intents WHERE invocation = '{attempt.invocation}'
         AND attempt_number = '{attempt.number}' AND job_name = X'{name}' AND selection = X'{selection}'),
-      (SELECT 'exhausted' FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 1)); COMMIT;"
-  decodeResult decodeRequest (← queryPooled executable database sql)
+      (SELECT 'exhausted' FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 1));"
 
-/-- Enroll a batch of intents inside a single `BEGIN IMMEDIATE ... COMMIT`
-transaction, returning one `Result` per input intent in positional order. -/
+public def ensure (executable database : System.FilePath) (guardSql : String)
+    (intent : SelectedIntent) : IO Hydra.Realization.Registration.Result := do
+  decodeResult decodeRequest
+    (← queryPooled executable database s!"BEGIN IMMEDIATE; {guardSql} {intentSql intent} COMMIT;")
+
+/-- Enroll a batch of intents inside a single `BEGIN IMMEDIATE ... COMMIT` transaction. -/
 public def ensureBatch (executable database : System.FilePath) (guardSql : String)
     (intents : Array SelectedIntent) : IO (Array Hydra.Realization.Registration.Result) := do
   if intents.isEmpty then return #[]
-  let mut stmts : Array String := #[]
-  for intent in intents do
-    let attempt := intent.origin.attempt
-    let (name, selection, evidence) :=
-      (encodeName intent.origin.name, encodeHex intent.origin.selection.toUTF8, encodeHex intent.evidence)
-    stmts := stmts.push s!"
-      INSERT INTO hydra_realization_intents (request_id, invocation, attempt_number, job_name, selection, ordinal, evidence)
-      SELECT next_request, '{attempt.invocation}', '{attempt.number}', X'{name}', X'{selection}', '{intent.ordinal}', X'{evidence}'
-      FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 0
-      ON CONFLICT (invocation, attempt_number, job_name, selection) DO NOTHING;
-      UPDATE hydra_realization_range SET exhausted = (next_request = last_request),
-        next_request = CASE WHEN next_request < last_request THEN next_request + 1 ELSE next_request END
-      WHERE singleton = 1 AND changes() = 1;
-      SELECT COALESCE((SELECT CASE WHEN ordinal = '{intent.ordinal}' AND evidence = X'{evidence}'
-          THEN 'registered:' || request_id ELSE 'conflict' END
-        FROM hydra_realization_intents WHERE invocation = '{attempt.invocation}'
-          AND attempt_number = '{attempt.number}' AND job_name = X'{name}' AND selection = X'{selection}'),
-        (SELECT 'exhausted' FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 1));"
-  let body := String.intercalate "\n" stmts.toList
-  let sql := s!"BEGIN IMMEDIATE; {guardSql}\n{body}\nCOMMIT;"
-  let lines := (← Hydra.Sql.SQLite.queryStrictPooled executable database sql
-    "SQLite realization registry command failed").splitOn "\n"
-  unless lines.length == intents.size do
-    throw (IO.userError "unexpected batch registration reply count from SQLite")
-  lines.toArray.mapM (decodeResult decodeRequest)
+  let body := String.intercalate "\n" (intents.toList.map intentSql)
+  let raw ← queryPooled executable database s!"BEGIN IMMEDIATE; {guardSql}\n{body}\nCOMMIT;"
+  Subtype.val <$> decodeBatchResults decodeRequest intents.size
+    "unexpected batch registration reply count from SQLite" raw
 
-/-- SQL projection of intent rows for registry and joined snapshot reads.
-Use `decodeSelections` to recover the original keys and evidence. -/
+/-- SQL projection of intent rows for registry and joined snapshot reads. -/
 public def selectionColumns : String := "
     SELECT invocation || ':' || attempt_number || ':' || lower(hex(job_name)) || ':'
       || lower(hex(selection)) || ':' || ordinal || ':' || lower(hex(evidence)) || ':' || request_id"
 
-/-- Decode rows projected by `selectionColumns`, including this registry's
-signed representation of unsigned request identifiers. -/
+/-- Decode rows projected by `selectionColumns`. -/
 public def decodeSelections (rows : String) : IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
   decodeInventory decodeRequest rows
 
-public def selectionRows : String :=
-  selectionColumns ++ " FROM hydra_realization_intents"
+public def selectionRows : String := selectionColumns ++ " FROM hydra_realization_intents"
 
 private def dialect : RealizationSqlDialect where
   table := "hydra_realization_intents"
@@ -126,10 +92,6 @@ private def dialect : RealizationSqlDialect where
   decodeRequest := decodeRequest
   requestExpr := fun request => toString (encodeRequest request)
   numExpr := fun n => s!"'{n}'"
-
-private def readRows (executable database : System.FilePath) (suffix : String) :
-    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
-  decodeSelections (← query executable database (selectionRows ++ suffix))
 
 /-- Read the upper bound using the caller's SQLite snapshot checks. -/
 public def lastRequestUsing (execute : String → IO String) : IO (Option UInt64) :=
@@ -144,44 +106,29 @@ public def pageUsing (execute : String → IO String) (after : Option UInt64) (l
     IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
   dialect.pageUsing execute after limit
 
-/-- Read up to one indexed keyset page of realization registrations. The
-private signed representation preserves the ordering of the original IDs. -/
+/-- Read up to one indexed keyset page of realization registrations. -/
 public def page (executable database : System.FilePath) (after : Option UInt64) (limit : Nat) :
     IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
   pageUsing (queryPooled executable database ·) after limit
 
-/-- Observe the selected intents attributed to this evaluation attempt in
-registration order, independently of any admission or dispatch decisions. -/
+/-- Observe the selected intents attributed to this evaluation attempt in registration order. -/
 public def byAttempt (executable database : System.FilePath) (attempt : Hydra.Evaluator.Journal.Attempt) :
     IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
   dialect.byAttemptUsing (queryPooled executable database ·) attempt
 
-/-- Recover the exact original registration for an already prepared key,
-rejecting ambiguous duplicates or mismatched keys. -/
+/-- Recover the exact original registration for an already prepared key. -/
 public def byKey (executable database : System.FilePath) (key : Hydra.Completion.Key) :
     IO (Option SelectedIntent) :=
   dialect.byKeyUsing (queryPooled executable database ·) key
 
-/-- Open the registry with an inclusive request-ID interval and generation
-zero for new intents. The caller owns that interval exclusively in the
-associated completion authority, including across independently provisioned
-registries and other completion writers. A reopen must use the original
-interval for the same file. The database path must keep designating the same
-registry for the lifetime of this handle.
-
-The selection string is the caller's entire stable selected request identity,
-including the destination or policy when those distinguish requests. The
-registry records historical intent. Scheduling and granting use separate
-interfaces. SQLite uses its DELETE journal and EXTRA synchronization on the
-configured filesystem. -/
+/-- Open the registry with an inclusive request-ID interval and generation zero for new intents. -/
 public def openRegistration (executable database : System.FilePath)
     (firstRequest lastRequest : UInt64) :
     IO (Hydra.Controller.RealizationHandoff.Registry Hydra.Evaluator.Journal.Attempt
       (List String) String ByteArray) := do
   if lastRequest < firstRequest then
     throw (IO.userError "SQLite realization registry requires a nonempty request-ID interval")
-  let first := encodeRequest firstRequest
-  let last := encodeRequest lastRequest
+  let (first, last) := (encodeRequest firstRequest, encodeRequest lastRequest)
   let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
   let sql := schema ++ s!"
     INSERT INTO hydra_realization_range (singleton, first_request, last_request, next_request)
@@ -195,7 +142,7 @@ public def openRegistration (executable database : System.FilePath)
   return {
     ensure := ensure executable database ""
     ensureBatch? := some (ensureBatch executable database "")
-    observe := readRows executable database " ORDER BY request_id;"
+    observe := do decodeSelections (← query executable database (selectionRows ++ " ORDER BY request_id;"))
   }
 
 end Hydra.Controller.SQLiteRealizationRegistration

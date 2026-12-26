@@ -22,27 +22,16 @@ open JobsetRunRegistry
 
 /-- Engine-specific SQL fragments for jobset run registry queries. -/
 public structure RegistrySqlDialect where
-  /-- Human-readable engine name for error messages. -/
   engine : String
-  /-- Qualified runs table name. -/
   table : String
-  /-- Trigger column name (`trigger` in SQLite, `trigger_id` in PostgreSQL). -/
   triggerCol : String
-  /-- Encode raw bytes as a SQL blob literal. -/
   blob : ByteArray → String
-  /-- Equality predicate comparing a blob column against a literal value. -/
   equalBytes : String → ByteArray → String
-  /-- SQL expression projecting `(invocation, submission, binding)`. -/
   runColumns : String
-  /-- SQL expression projecting `(trigger, invocation, submission, binding)`. -/
   entryColumns : String
-  /-- SQL expression encoding `scope` as lowercase hex. -/
   scopeHexExpr : String
-  /-- Optional subquery alias for `UNION ALL` (empty for SQLite, `"batch"` for PostgreSQL). -/
   unionAlias : String := ""
-  /-- Sort column expression for multi-scope inventories. -/
   unionScopeOrder : String := "scope_hex"
-  /-- Label expression for the scope hex column in a `UNION ALL` branch. -/
   unionScopeSelect : ByteArray → String
 
 /-- Build a single-scope trigger lookup query. -/
@@ -68,19 +57,17 @@ public def RegistrySqlDialect.inventoryScopesSql (d : RegistrySqlDialect) (scope
     if acc.contains s then acc else acc.push s
   let parts := unique.toList.map fun scope =>
     s!"SELECT {d.unionScopeSelect scope}, invocation, {d.entryColumns} AS entry FROM {d.table} WHERE {d.equalBytes "scope" scope}"
-  let unionSql := String.intercalate " UNION ALL " parts
   let alias := if d.unionAlias.isEmpty then "" else s!" {d.unionAlias}"
   let proj := if d.unionScopeOrder == "scope_hex" then "scope_hex" else s!"{d.scopeHexExpr}"
-  s!"SELECT {proj} || ' ' || entry FROM ({unionSql}){alias} ORDER BY {d.unionScopeOrder}, invocation;"
+  s!"SELECT {proj} || ' ' || entry FROM ({String.intercalate " UNION ALL " parts}){alias} ORDER BY {d.unionScopeOrder}, invocation;"
 
 private def invalidRun : IO.Error := IO.userError "invalid reply from SQL jobset run registry"
 
 private def parseRun : List String → IO (Run ByteArray ByteArray)
   | [invocation, submission, binding] => do
-    let attempt := ⟨← Hydra.Sql.decodeUInt64 invocation, 0⟩
     return ⟨← Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" submission,
             ← Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" binding,
-            attempt⟩
+            ⟨← Hydra.Sql.decodeUInt64 invocation, 0⟩⟩
   | _ => throw invalidRun
 
 /-- Recover the accepted request, original input binding, and assigned attempt. -/
@@ -119,9 +106,36 @@ public def parseMultiScopeInventory (engine : String) (scopes : Array ByteArray)
       let [scopeHex, payload] := line.splitOn " "
         | throw (IO.userError s!"invalid multi-scope inventory row from {engine}")
       let scope ← Hydra.Sql.decodeBlobIO s!"invalid scope hex from {engine}" scopeHex
-      let parsed ← parseInventory payload
-      grouped := grouped.insert scope (grouped.getD scope #[] ++ parsed)
+      grouped := grouped.insert scope (grouped.getD scope #[] ++ (← parseInventory payload))
   return scopes.map fun scope => (scope, grouped.getD scope #[])
+
+/-- Execute a trigger lookup using a shared `RegistrySqlDialect`. -/
+public def RegistrySqlDialect.lookupUsing (d : RegistrySqlDialect)
+    (read : String → IO String) (scope trigger : ByteArray) (extraGuard : String := "") :
+    IO (Option (Run ByteArray ByteArray)) := do
+  parseLookup (← read (d.lookupSql scope trigger extraGuard))
+
+/-- Execute a scoped query clause and parse the reply. -/
+public def RegistrySqlDialect.scopeReadUsing {α : Type} (d : RegistrySqlDialect)
+    (read : String → IO String) (parse : String → IO α) (scope : ByteArray) (tail : String) : IO α := do
+  parse (← read (d.scopeQuerySql scope tail))
+
+/-- Execute a high-water-mark query using a shared `RegistrySqlDialect`. -/
+public def RegistrySqlDialect.latestInvocationUsing (d : RegistrySqlDialect)
+    (read : String → IO String) (scope : ByteArray) : IO (Option UInt64) := do
+  Hydra.Sql.parseOptionalLine (← read (d.latestInvocationSql scope)) Hydra.Sql.decodeUInt64
+
+/-- Execute a lookup-by-invocation query using a shared `RegistrySqlDialect`. -/
+public def RegistrySqlDialect.byInvocationUsing (d : RegistrySqlDialect)
+    (read : String → IO String) (invocation : UInt64) : IO (Option (ByteArray × Run ByteArray ByteArray)) := do
+  parseLatest (← read (d.byInvocationSql invocation))
+
+/-- Execute a bounded inclusive suffix page query `(after, through]`. -/
+public def RegistrySqlDialect.pageThroughUsing (d : RegistrySqlDialect)
+    (read : String → IO String) (scope : ByteArray) (after through : UInt64) (limit : Nat) :
+    IO (Array (ByteArray × Run ByteArray ByteArray)) :=
+  d.scopeReadUsing read parseInventory scope
+    s!"AND invocation > {after} AND invocation <= {through} ORDER BY invocation LIMIT {min limit maxPageSize}"
 
 /-- Execute a multi-scope inventory read using a shared `RegistrySqlDialect`. -/
 public def RegistrySqlDialect.inventoryScopesUsing (d : RegistrySqlDialect)
@@ -129,5 +143,22 @@ public def RegistrySqlDialect.inventoryScopesUsing (d : RegistrySqlDialect)
     IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) := do
   if scopes.isEmpty then return #[]
   parseMultiScopeInventory d.engine scopes (← read (d.inventoryScopesSql scopes))
+
+/-- Build a `Registry` handle from an engine's dialect, read runner, and `ensure` implementation. -/
+public def RegistrySqlDialect.mkRegistry (d : RegistrySqlDialect)
+    (read : String → IO String)
+    (ensure : ByteArray → ByteArray → ByteArray → ByteArray → IO (Registration ByteArray ByteArray)) :
+    Registry ByteArray ByteArray ByteArray ByteArray := {
+  ensure := ensure
+  lookup := fun scope trigger => d.lookupUsing read scope trigger
+  latest := (d.scopeReadUsing read parseLatest · "ORDER BY invocation DESC LIMIT 1")
+  inventory := (d.scopeReadUsing read parseInventory · "ORDER BY invocation")
+  inventoryScopes? := some (d.inventoryScopesUsing read)
+  pageCeiling := some ⟨maxPageSize, by decide⟩
+  page := fun scope after limit =>
+    if limit == 0 || after ≥ maxSignedInvocation then return #[]
+    else d.scopeReadUsing read parseInventory scope
+      s!"AND invocation > {after} ORDER BY invocation LIMIT {min limit maxPageSize}"
+}
 
 end Hydra.Controller.JobsetRunRegistrySql

@@ -141,12 +141,9 @@ public def ensureBatchUsing (execute : Transaction)
   let command := s!"SELECT hydra_realization_registration.register_intents_batch(
     ARRAY[{invs}]::numeric[], ARRAY[{nums}]::numeric[], ARRAY[{names}]::bytea[],
     ARRAY[{sels}]::bytea[], ARRAY[{ords}]::text[], ARRAY[{evs}]::bytea[]);"
-  let lines := (← execute command false).splitOn "\n"
-  let results ← lines.toArray.mapM (RegistrationSql.decodeResult RegistrationSql.decodeUInt64)
-  if hSize : results.size = intents.size then
-    return ⟨results, hSize⟩
-  else
-    throw (IO.userError "unexpected batch registration reply count from PostgreSQL")
+  let raw ← execute command false
+  RegistrationSql.decodeBatchResults RegistrationSql.decodeUInt64 intents.size
+    "unexpected batch registration reply count from PostgreSQL" raw
 
 private def selections := "SELECT concat(invocation, ':', attempt, ':', encode(name, 'hex'), ':',
       encode(selection, 'hex'), ':', ordinal, ':', encode(evidence, 'hex'), ':', request_id)

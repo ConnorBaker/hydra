@@ -32,16 +32,9 @@ public theorem basic_queries {execute : String → IO String} {store : Store} {s
     (opened : openStoreWith execute s = .ok store t) :
     (∀ k, store.read k = (execute (readStatement k) >>= Sql.parseObservation)) ∧
     ∀ k d, store.resolve k d = (execute (basicResolution k d) >>= Sql.parseResolveResult) := by
-  apply Triple.of_ok opened; unfold openStoreWith
-  have h := Sql.basic_store_queries
-    (fun k => execute (readStatement k))
-    (fun k d => execute (basicResolution k d))
-    (readUsing execute "hydra_completion.requests")
-    (resolve execute)
-    (fun _ => rfl) (fun _ _ => rfl)
-  vcgen <;> subst_vars
-  · exact h.1 _
-  · exact h.2 _ _
+  apply Triple.of_ok opened; unfold openStoreWith; vcgen <;> subst_vars
+  · exact (Sql.mkBasicStore_queries _ _ _).1 _
+  · exact (Sql.mkBasicStore_queries _ _ _).2 _ _
 
 end
 
@@ -112,38 +105,28 @@ private theorem bytea_encode_ok {b : ByteArray} {out : String} {s t : World}
     (h : bytea (Sql.encodeBlob b) s = .ok out t) :
     out = (Hydra.Sql.Postgres.PgHex.ofBytes b).sqlBytea ∧ s = t := by
   unfold bytea at h
-  rw [Hydra.Sql.Postgres.PgHex.parse_ofBytes, IO.ofExcept_ok_eq (ε := String)] at h
-  rw [map_eq_pure_bind] at h
-  obtain ⟨v, _, hv, hp⟩ := EIO.bind_ok h
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok hv
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok hp
-  exact ⟨rfl, rfl⟩
+  rw [Hydra.Sql.Postgres.PgHex.parse_ofBytes, IO.ofExcept_ok_eq (ε := String), map_eq_pure_bind] at h
+  obtain ⟨_, _, hv, hp⟩ := EIO.bind_ok h
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok hv; obtain ⟨rfl, rfl⟩ := EIO.pure_ok hp; exact ⟨rfl, rfl⟩
 
 private theorem encode_descriptor_ok {x : String} {out : String} {s t : World}
     (h : Sql.encodeDispatchDescriptor x s = .ok out t) :
     out = Sql.encodeBlob x.toUTF8 ∧ s = t := by
-  apply Triple.of_ok h
-  unfold Sql.encodeDispatchDescriptor
-  vcgen
+  apply Triple.of_ok h; unfold Sql.encodeDispatchDescriptor; vcgen
   · simp_all; subst_vars; rfl
   · assumption
 
 private theorem part_ok {x : String} {out : String} {s t : World}
     (h : encodePart x s = .ok out t) :
     out = (Hydra.Sql.Postgres.PgHex.ofBytes x.toUTF8).sqlBytea ∧ s = t := by
-  unfold encodePart at h
-  obtain ⟨hex, u, h1, h2⟩ := EIO.bind_ok h
+  unfold encodePart at h; obtain ⟨hex, u, h1, h2⟩ := EIO.bind_ok h
   have ⟨hhex, hu⟩ : hex = Sql.encodeBlob x.toUTF8 ∧ s = u := by
-    apply Triple.of_ok h1
-    unfold Sql.encodeLaunchPartHex
-    vcgen
+    apply Triple.of_ok h1; unfold Sql.encodeLaunchPartHex; vcgen
     · simp_all; subst_vars; rfl
     · assumption
-  subst hhex hu
-  exact bytea_encode_ok h2
+  subst hhex hu; exact bytea_encode_ok h2
 
-/-- A fresh permission requires the acquisition reply to this exact
-occurrence and dispatch in the pool's guarded transaction. -/
+/-- A fresh permission requires the acquisition reply to this exact occurrence and dispatch. -/
 public theorem acquired {j : ManagedJournal UInt64 UInt64 String} {id : ExecutionIdentity}
     (exposed : pool.journal.managed = some j)
     (ok : j.claim key d id s = .ok .acquired t) :
@@ -151,18 +134,14 @@ public theorem acquired {j : ManagedJournal UInt64 UInt64 String} {id : Executio
   simp only [Pool.journal, launchJournal, Option.some.injEq] at exposed; subst j; dsimp only at ok
   change (claimM key d id).run ⟨.named, pool.adapter.execute⟩ s = .ok .acquired t at ok
   unfold claimM ReaderT.run at ok
-  dsimp only [bind, ReaderT.bind, read, readThe, MonadReaderOf.read, liftM, monadLift, MonadLift.monadLift, pure, ReaderT.pure] at ok
-  obtain ⟨env, s0, henv, ok⟩ := EIO.bind_ok ok
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok henv
-  obtain ⟨raw, s1, hraw, ok⟩ := EIO.bind_ok ok
-  obtain ⟨rfl, rfl⟩ := encode_descriptor_ok hraw
-  obtain ⟨desc, s2, hdesc, ok⟩ := EIO.bind_ok ok
-  obtain ⟨rfl, rfl⟩ := bytea_encode_ok hdesc
-  obtain ⟨bnd, s3, hbnd, ok⟩ := EIO.bind_ok ok
-  obtain ⟨rfl, rfl⟩ := part_ok hbnd
-  obtain ⟨occ, s4, hocc, ok⟩ := EIO.bind_ok ok
-  obtain ⟨rfl, rfl⟩ := part_ok hocc
-  obtain ⟨ans, s5, hans, hparse⟩ := EIO.bind_ok ok
+  dsimp only [bind, ReaderT.bind, read, readThe, MonadReaderOf.read, liftM, monadLift,
+    MonadLift.monadLift, pure, ReaderT.pure] at ok
+  obtain ⟨_, _, henv, ok⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := EIO.pure_ok henv
+  obtain ⟨_, _, hraw, ok⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := encode_descriptor_ok hraw
+  obtain ⟨_, _, hdesc, ok⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := bytea_encode_ok hdesc
+  obtain ⟨_, _, hbnd, ok⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := part_ok hbnd
+  obtain ⟨_, _, hocc, ok⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := part_ok hocc
+  obtain ⟨_, _, hans, hparse⟩ := EIO.bind_ok ok
   unfold Sql.parseClaim at hparse
   split at hparse <;> first
     | (obtain ⟨_, rfl⟩ := EIO.pure_ok hparse; exact hans)
@@ -183,7 +162,8 @@ public theorem replay {claimant : UInt64} {assignment : Authorized.Assignment} {
     (ok : pool.store.resolve key claimant assignment (.succeeded value) s = .ok .alreadyCommitted t) :
     ReplayReply pool key claimant assignment value s t := by
   simp only [Pool.store, ReservedPostgres.mkStore, Postgres.Evidence.resolve] at ok
-  apply Triple.of_ok ok; unfold Sql.parseAuthorizedResolveResult; vcgen <;> simp_all [ReplayReply, Returned]
+  apply Triple.of_ok ok; unfold Sql.resolveAuthorizedUsing Sql.parseAuthorizedResolveResult
+  vcgen <;> simp_all [ReplayReply, Returned]
 
 /-- A settlement targets only one held grant of this generation with the
 specified assignment. It reports exactly one updated row. -/
@@ -269,25 +249,18 @@ public def inventory (w : Window) (held : Row → Bool) (grants : List Row) : Li
     (compare (toString x.key.generation) (toString y.key.generation))).then
     (compare (toString x.operation) (toString y.operation))
 
-private theorem cmp_then_eq_lt {a b : Ordering} :
-    a.then b = .lt ↔ a = .lt ∨ (a = .eq ∧ b = .lt) := by
+private theorem cmp_then_eq_lt {a b : Ordering} : a.then b = .lt ↔ a = .lt ∨ (a = .eq ∧ b = .lt) := by
   cases a <;> cases b <;> decide
 
-private theorem cmp_then_eq_eq {a b : Ordering} :
-    a.then b = .eq ↔ a = .eq ∧ b = .eq := by
+private theorem cmp_then_eq_eq {a b : Ordering} : a.then b = .eq ↔ a = .eq ∧ b = .eq := by
   cases a <;> cases b <;> decide
 
-private theorem cmp_then_swap {a b : Ordering} :
-    (a.then b).swap = a.swap.then b.swap := by
+private theorem cmp_then_swap {a b : Ordering} : (a.then b).swap = a.swap.then b.swap := by
   cases a <;> cases b <;> rfl
 
-private theorem cmp_lt_self {α : Type} [Ord α] [Std.OrientedOrd α] (x : α) :
-    compare x x = .eq := by
+private theorem cmp_lt_self {α : Type} [Ord α] [Std.OrientedOrd α] (x : α) : compare x x = .eq := by
   have h : (compare x x).swap = compare x x := (Std.OrientedCmp.eq_swap (cmp := compare (α := α))).symm
-  cases hc : compare x x with
-  | lt => rw [hc] at h; cases h
-  | eq => rfl
-  | gt => rw [hc] at h; cases h
+  cases hc : compare x x <;> simp_all
 
 private theorem cmp_trans_lt {α : Type} [Ord α] [Std.TransOrd α] {a b c : α}
     (h1 : compare a b = .lt) (h2 : compare b c = .lt) : compare a c = .lt :=
@@ -305,8 +278,7 @@ public theorem Position.compareKey_swap (x y : Position) :
     ← Std.OrientedCmp.eq_swap (cmp := compare (α := String)),
     ← Std.OrientedCmp.eq_swap (cmp := compare (α := String))]
 
-/-- `Position.before` coincides with `Position.compareKey _ _ = .lt` and thus with the
-strict lexicographic ordering on `(request, toString generation, toString operation)`. -/
+/-- `Position.before` coincides with the strict lexicographic ordering on `lexKey`. -/
 public theorem Position.before_iff_lex (x y : Position) :
     x.before y = true ↔
       compare x.key.request y.key.request = .lt ∨
@@ -327,18 +299,13 @@ public theorem Position.before_iff_lex (x y : Position) :
 
 /-- Irreflexivity of `Position.before` derived from `Std.OrientedOrd`. -/
 public theorem Position.before_irrefl (x : Position) : x.before x = false := by
-  rw [Position.before, cmp_lt_self, cmp_lt_self, cmp_lt_self]
-  rfl
+  rw [Position.before, cmp_lt_self, cmp_lt_self, cmp_lt_self]; rfl
 
 /-- Asymmetry of `Position.before` derived from `Std.OrientedOrd`. -/
-public theorem Position.before_asymm {x y : Position}
-    (xy : x.before y = true) : y.before x = false := by
-  change (Position.compareKey x y == .lt) = true at xy
-  simp only [beq_iff_eq] at xy
-  have h : Position.compareKey y x = .gt := by
-    rw [← Position.compareKey_swap x y, xy]; rfl
-  change (Position.compareKey y x == .lt) = false
-  simp [h]
+public theorem Position.before_asymm {x y : Position} (xy : x.before y = true) : y.before x = false := by
+  change (Position.compareKey x y == .lt) = true at xy; simp only [beq_iff_eq] at xy
+  have h : Position.compareKey y x = .gt := by rw [← Position.compareKey_swap x y, xy]; rfl
+  change (Position.compareKey y x == .lt) = false; simp [h]
 
 /-- Transitivity of `Position.before` derived from `Std.OrientedOrd`, `Std.TransOrd`, and `Std.LawfulEqOrd`. -/
 public theorem Position.before_trans {x y z : Position}

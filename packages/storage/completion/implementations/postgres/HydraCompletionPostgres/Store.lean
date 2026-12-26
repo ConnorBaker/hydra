@@ -215,34 +215,18 @@ BEGIN
 END; $resolve$;
 "
 
-/-- Resolve the current writer before each operation and hold its admission
-lock through the operation's commit. The locator supplies the explicit client
-and last observed epoch. A pending route supplies no client. Even a read
-uses a read-write transaction to acquire the share lock. The trusted adapter
-supplies its SQL within that transaction and preserves the commit settings. -/
-public def routedTransaction (scope : String)
-    (locate : IO (Option (Promotion.Route × IO.Process.SpawnArgs))) : Transaction := fun statement _ => do
-  let some (route, client) ← locate
-    | throw (IO.userError "PostgreSQL authority has no active route")
-  transactionOn client
-    s!"SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s';
+/-- Resolve the current writer transaction runner before each operation and hold its admission lock. -/
+public def routedTransactionWith (scope : String)
+    (locate : IO (Option (Promotion.Route × Transaction))) : Transaction := fun statement _ => do
+  let some (route, tx) ← locate | throw (IO.userError "PostgreSQL authority has no active route")
+  tx s!"SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s';
     {Gate.admissionStatement scope route}
     {statement}" false
 
-/-- Resolve the current writer transaction runner before each operation and
-hold its admission lock through the operation's commit. The locator supplies
-the explicit transaction runner (such as a pooled `libpq` service) and last
-observed epoch. A pending route supplies no runner. Even a read uses a
-read-write transaction to acquire the share lock. The trusted adapter supplies
-its SQL within that transaction and preserves the commit settings. -/
-public def routedTransactionWith (scope : String)
-    (locate : IO (Option (Promotion.Route × Transaction))) : Transaction := fun statement _ => do
-  let some (route, tx) ← locate
-    | throw (IO.userError "PostgreSQL authority has no active route")
-  tx
-    s!"SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s';
-    {Gate.admissionStatement scope route}
-    {statement}" false
+/-- Resolve the current writer before each operation and hold its admission lock. -/
+public def routedTransaction (scope : String)
+    (locate : IO (Option (Promotion.Route × IO.Process.SpawnArgs))) : Transaction :=
+  routedTransactionWith scope (do return (← locate).map fun (r, c) => (r, transactionOn c))
 
 private def keyPredicate (key : Key) : String :=
   s!"request_id = {key.request} AND generation = {key.generation}"
@@ -271,10 +255,8 @@ public def basicResolution (key : Key) (outcome : Outcome) : String :=
     {key.request}, {key.generation}, '{Sql.outcomeName outcome}')"
 
 private def resolve (execute : String → IO String) (key : Key) (outcome : Outcome) :
-    IO ResolveResult := do
-  let command := basicResolution key outcome
-  let result ← execute command
-  Sql.parseResolveResult result
+    IO ResolveResult :=
+  Sql.resolveBasicUsing execute (basicResolution key outcome)
 
 private def readQuery (table : String) (key : Key) : String :=
   s!"SELECT COALESCE((
@@ -286,25 +268,19 @@ Use the ordinary observation decoder after verifying read protection. -/
 public def readStatement (key : Key) : String :=
   readQuery "hydra_completion.requests" key
 
-public def readUsing (execute : String → IO String) (table : String) (key : Key) : IO Observation := do
-  Sql.parseObservation (← execute (readQuery table key))
+public def readUsing (execute : String → IO String) (table : String) (key : Key) : IO Observation :=
+  Sql.readObservationUsing execute (readQuery table key)
 
 /-- Initialize the completion schema on the supplied PostgreSQL writer
-transaction and open a store. A database error leaves the operation outcome
-unconfirmed. -/
+transaction and open a store. -/
 public def openStoreWith (execute : String → IO String) : IO Store := do
   let _ ← execute schema
-  return {
-    reserve := reserveIn execute "hydra_completion.requests"
-    resolve := resolve execute
-    read := readUsing execute "hydra_completion.requests"
-  }
+  return Sql.mkBasicStore
+    (reserveIn execute "hydra_completion.requests")
+    (fun k d => execute (basicResolution k d))
+    (fun k => execute (readStatement k))
 
-/-- Open a completion store behind a promotion gate. Each operation asks
-the independent routing authority for the current route. The transaction also
-checks that route in PostgreSQL, so a route observed before a concurrent
-promotion cannot authorize a new operation after the former writer is fenced.
-A pending route supplies no endpoint. -/
+/-- Open a completion store behind a promotion gate. -/
 public def openRoutedStore (scope : String)
     (locate : IO (Option (Promotion.Route × Gate.Connection))) : IO Store :=
   openStoreWith fun statement => do
@@ -312,8 +288,7 @@ public def openRoutedStore (scope : String)
       | throw (IO.userError "PostgreSQL completion authority has no active route")
     Gate.transaction connection scope route statement
 
-/-- Resolve the route per call and independently select its expected
-installation. A missing pin never falls back to the ordinary gate. -/
+/-- Resolve the route per call and independently select its expected installation. -/
 public def pinnedCommand (scope : String)
     (locate : IO (Option (Promotion.Route × Gate.Connection)))
     (expected : Promotion.Route → Option Gate.WriterPin) (statement : String) : IO String := do
@@ -341,32 +316,20 @@ private def assignGuarded (execute : String → IO String) (key : Key)
   if result == "not-granted" then return none
   return some (← Hydra.Sql.parseNatIO "unexpected assignment from PostgreSQL" result)
 
-private def resolveGuarded (execute : String → IO String) (key : Key)
-    (assignment : Authorized.Assignment) (outcome : Outcome) : IO Authorized.ResolveResult := do
-  let command := s!"SELECT hydra_completion.resolve_authorized_request(
-    {key.request}, {key.generation}, '{assignment}', '{Sql.outcomeName outcome}')"
-  Sql.parseAuthorizedResolveResult (← execute command)
-
 /-- Observe the exact guarded generation inside the caller's history checks. -/
 public def readGuardedUsing (read : String → IO String) (key : Key) : IO Observation :=
   readUsing read "hydra_completion.authorized_requests" key
 
-/-- Open the guarded schema on the configured PostgreSQL writer. Successful
-operations are confirmed after commit. Trusted controllers hold the database
-write role, and the calling protocol controls who may request assignment and
-binds proposals to their assignments. Assignment allocation uses PostgreSQL's
-integer-valued `numeric` range, with overflow reported as an I/O error. A
-recovering coordinator must confirm ownership before acting on an uncertain
-grant. -/
+/-- Open the guarded schema on the configured PostgreSQL writer. -/
 public def openGuardedWith (execute : Transaction) : IO GuardedStore := do
   let _ ← execute guardedSchema false
   let table := "hydra_completion.authorized_requests"
-  return {
-    reserve := reserveIn (execute · false) table
-    assign := assignGuarded (execute · false)
-    resolve := resolveGuarded (execute · false)
-    read := readGuardedUsing (execute · true)
-  }
+  return Sql.mkGuardedStore
+    (reserveIn (execute · false) table)
+    (assignGuarded (execute · false))
+    (fun key assignment outcome => execute s!"SELECT hydra_completion.resolve_authorized_request(
+      {key.request}, {key.generation}, '{assignment}', '{Sql.outcomeName outcome}')" false)
+    (fun key => execute (readQuery table key) true)
 
 public def reserveRecoverable (scope : RecoverableNamespace) (execute : Transaction)
     (key : Key) : IO Unit := do
@@ -422,19 +385,11 @@ private def dispatchRecoverable (execute : Transaction) (key : Key) :
 
 public def resolveRecoverable (scope : RecoverableNamespace) (execute : Transaction)
     (key : Key) (claimant : UInt64)
-    (assignment : Authorized.Assignment) (outcome : Outcome) : IO Authorized.ResolveResult := do
-  let command := s!"SELECT {scope.sqlName}.resolve_recoverable_request(
+    (assignment : Authorized.Assignment) (outcome : Outcome) : IO Authorized.ResolveResult :=
+  Sql.resolveAuthorizedUsing (execute · false) s!"SELECT {scope.sqlName}.resolve_recoverable_request(
     {key.request}, {key.generation}, {claimant}, '{assignment}', '{Sql.outcomeName outcome}')"
-  Sql.parseAuthorizedResolveResult (← execute command false)
 
-/-- Open a separate receipt history on the supplied PostgreSQL writer
-transaction. Trusted controllers use the database role and bind the claimant
-before calling it. Every successful response follows commit. A suppressed or
-mismatched resolution update raises an error. The schema must still exclude
-later trigger effects that change the decision. The writer retains grant
-receipts for this store's lifetime, and its pending dispatch query takes a
-known key. Descriptors can occupy up to 16384 UTF-8 bytes. Assignment
-allocation is limited by PostgreSQL's numeric range. -/
+/-- Open a separate receipt history on the supplied PostgreSQL writer transaction. -/
 public def openRecoverableWith (execute : Transaction) : IO RecoverableStore := do
   let _ ← execute (recoverableSchema .ordinary) false
   return {
@@ -445,9 +400,7 @@ public def openRecoverableWith (execute : Transaction) : IO RecoverableStore := 
     read := readUsing (execute · true) "hydra_completion.recoverable_requests"
   }
 
-/-- Observe the initialized recoverable history on the supplied PostgreSQL
-transaction. `none` selects the whole history. `some request` selects that
-request's generations. -/
+/-- Observe the initialized recoverable history on the supplied PostgreSQL transaction. -/
 public def openDispatchDiscoveryWith (execute : Transaction) (request : Option UInt64) :
     IO DispatchDiscovery := do
   let requestFilter := request.elim "" fun id => s!" AND r.request_id = {id}"
