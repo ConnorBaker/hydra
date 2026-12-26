@@ -86,6 +86,16 @@ def propose (retention : Retention Work Publication Reference Current)
   let some reference ← prepare retention key dispatch work | return none
   accept retention reference
 
+/-- View a `Retention` store as a `ManagedPublication.Preparation` with no
+separate staging step (`retain` is trivially satisfied). -/
+def Retention.toPreparation
+    (retention : Retention Work Publication Reference Current) :
+    ManagedPublication.Preparation Work Publication Reference Current where
+  lookup := retention.prepared
+  reserve := retention.prepare
+  retain := fun _ _ _ => pure true
+  observe := fun _ _ => retention.observe
+
 /-- Prepare an accepted publication durably before trying the existing
 guarded completion. A replay of a pending dispatch can use the original
 preparation without running the publication again. If the preparation's
@@ -102,10 +112,7 @@ def run (completion : EvidenceStore OperationId Claimant Descriptor Reference)
     BaseIO (Recoverable.ClassifiedResult (Dispatch OperationId Claimant Descriptor) Reference
       (Evidenced.Decision Reference)) :=
   ManagedPublication.run (ManagedPublication.unmanagedAuthority completion)
-    { lookup := retention.prepared
-      reserve := retention.prepare
-      retain := fun _ _ _ => pure true
-      observe := fun _ _ => retention.observe }
+    retention.toPreparation
     key work
 
 end Hydra.Controller.RetainedPublication

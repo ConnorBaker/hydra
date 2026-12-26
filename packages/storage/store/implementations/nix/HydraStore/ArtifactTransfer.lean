@@ -9,20 +9,6 @@ namespace Hydra.Store.VerifiedTransfer
 
 open PublicationEvidence
 
-/-- The two checked views of one exact artifact after a copy. -/
-public structure ArtifactReceipt (root : Artifact) where
-  private mk ::
-  /-- Checked source metadata, obtained before the copy. -/
-  origin : PublicationEvidence.Receipt
-  /-- Checked receiving metadata, obtained after the copy. -/
-  destination : PublicationEvidence.Receipt
-  /-- The source observed the expected exact artifact. -/
-  originRoots : origin.roots = #[root]
-  /-- The recipient observed the expected exact artifact. -/
-  destinationRoots : destination.roots = #[root]
-  /-- Each reported prerequisite and direct reference agrees. -/
-  exactMetadata : sameMetadata origin.table destination.table = true
-
 /-- The two checked views of an exact root selection after copying all roots. -/
 public structure ArtifactsReceipt (roots : Array Artifact) where
   private mk ::
@@ -37,6 +23,9 @@ public structure ArtifactsReceipt (roots : Array Artifact) where
   /-- Each reported prerequisite and direct reference agrees. -/
   exactMetadata : sameMetadata origin.table destination.table = true
 
+/-- The two checked views of one exact artifact after a copy. -/
+public abbrev ArtifactReceipt (root : Artifact) := ArtifactsReceipt #[root]
+
 private def transferCapturedMany (roots : Array Artifact) (nix : System.FilePath)
     (origin : PublicationEvidence.Receipt) (destination : Nix.Client)
     (destinationScope : Scope) (transfer : IO Unit) : IO (ArtifactsReceipt roots) := do
@@ -47,13 +36,6 @@ private def transferCapturedMany (roots : Array Artifact) (nix : System.FilePath
     return ⟨origin, received, checked.1, checked.2.1, checked.2.2⟩
   else
     throw (IO.userError "verified transfer receipts differ from the requested exact closure")
-
-private def transferCaptured (root : Artifact) (nix : System.FilePath)
-    (origin : PublicationEvidence.Receipt) (destination : Nix.Client)
-    (destinationScope : Scope) (transfer : IO Unit) : IO (ArtifactReceipt root) := do
-  let copied ← transferCapturedMany #[root] nix origin destination destinationScope transfer
-  return ⟨copied.origin, copied.destination, copied.originRoots, copied.destinationRoots,
-    copied.exactMetadata⟩
 
 /-- Copy an independently attested nonempty selection of exact artifacts.
 Capture the source closure against any supplied worker evidence before copying,
@@ -77,9 +59,7 @@ closure against any supplied worker evidence before copying. Require the
 same closure at the destination. -/
 public def copyArtifact (nix : System.FilePath) (origin : Nix.Client) (originScope : Scope)
     (destination : Nix.Client) (destinationScope : Scope) (root : Artifact)
-    (expectedSha256 : Option String := none) : IO (ArtifactReceipt root) := do
-  let copied ← copyArtifacts nix origin originScope destination destinationScope #[root] expectedSha256
-  return ⟨copied.origin, copied.destination, copied.originRoots, copied.destinationRoots,
-    copied.exactMetadata⟩
+    (expectedSha256 : Option String := none) : IO (ArtifactReceipt root) :=
+  copyArtifacts nix origin originScope destination destinationScope #[root] expectedSha256
 
 end Hydra.Store.VerifiedTransfer

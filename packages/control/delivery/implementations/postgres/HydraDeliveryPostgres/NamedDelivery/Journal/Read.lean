@@ -4,6 +4,8 @@ public import HydraDeliveryNix.NamedDelivery.Publication.Managed
 public import HydraSqlPostgres.Transaction
 import HydraDeliveryFiles.NamedDelivery.Acknowledgement
 import HydraSqlApi.Batch
+import HydraSqlApi.Reply
+import HydraSqlPostgres.Codec
 
 /-! Shared publication records and read-only access for managed gateways.
 Check the complete protected issuance against the independently selected
@@ -32,7 +34,7 @@ public structure Scope where
   /-- Full artifact from the protected terminal result. -/
   artifact : Store.PublicationEvidence.Artifact
 
-private def bytes (s : String) := s!"decode('{Sql.encodeBlob s.toUTF8}', 'hex')"
+private def bytes (s : String) := (Sql.Postgres.PgHex.ofUtf8 s).sqlBytea
 
 private def history (j : Journal) :=
   s!"FROM hydra_named_publication.history h WHERE convert_to(h.id::text, 'UTF8') = {bytes j.identity}"
@@ -40,14 +42,9 @@ private def history (j : Journal) :=
 -- The hash only narrows the search. Check the complete issue after every conflict.
 private def slot (q : Query) := s!"sha256({bytes (toJson (q.selection, q.receiver)).compress})"
 
-private def encode [ToJson α] (a : α) := Sql.encodeBlob (toJson a).compress.toUTF8
-
-private def decode [FromJson α] [ToJson α] (s : String) : IO α := do
-  let some txt := (Sql.decodeBlob s).bind String.fromUTF8?
-    | throw (IO.userError "invalid named publication bytes")
-  let a : α ← IO.ofExcept (Json.parse txt >>= fromJson?)
-  unless encode a == s do throw (IO.userError "noncanonical named publication")
-  return a
+private def decode [FromJson α] [ToJson α] (s : String) : IO α :=
+  IO.ofExcept (Sql.decodeCanonicalJsonHex
+    "invalid named publication bytes" "noncanonical named publication" s)
 
 /-- The occurrence and protected result needed by both writer and reader.
 JSON, citation and registration comparisons use the publication codec. -/

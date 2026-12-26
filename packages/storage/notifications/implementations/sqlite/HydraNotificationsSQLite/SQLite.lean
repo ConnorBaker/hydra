@@ -6,6 +6,7 @@ public import HydraNotificationsJson.Journal
 public import HydraNotificationsJson.Recovery
 public import Lean.Data.Json
 public import HydraSqlApi.Batch
+public import HydraSqlApi.Reply
 public import HydraSqlSQLite.Lineage
 import HydraSql.Batch
 
@@ -15,7 +16,7 @@ by the caller. Receipt validation belongs to the caller. -/
 
 namespace Hydra.Controller.Notifications.SQLite
 
-open Hydra.Sql (encodeBlob runInput)
+open Hydra.Sql (encodeBlob casClassifySql runInput)
 open Hydra.Sql.SQLite (absoluteDatabasePath batchArgs)
 open Lean (ToJson FromJson)
 
@@ -76,9 +77,7 @@ private def blob (hex : String) := s!"X'{hex}'"
 private def slot (scope id : String) := s!"scope = {blob scope} AND id = {blob id}"
 
 private def transaction (command key exact : String) := s!"BEGIN IMMEDIATE; {command};
-  SELECT CASE WHEN changes() = 1 THEN 'recorded' ELSE COALESCE((
-    SELECT CASE WHEN {exact} THEN 'replayed' ELSE 'conflict' END
-    FROM hydra_notifications WHERE {key}), 'unknown') END;
+  {casClassifySql "changes() = 1" "hydra_notifications" key exact};
   COMMIT;"
 
 private def mutation (scope : String) (row : Occurrence String String String)
@@ -104,22 +103,19 @@ private def literal {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (valu
     throw (IO.userError "lossy SQLite notification encoding")
   return blob field
 
-private def write (history : History) (command key exact : String) : IO WriteResult := do
-  match ← history.run (transaction command key exact) with
-  | "recorded" => return .recorded | "replayed" => return .replayed
-  | "conflict" => return .conflict | "unknown" => return .unknown
-  | _ => throw invalid
-
-variable {Id Destination Payload Receipt : Type}
-  [DecidableEq Id] [ToJson Id] [FromJson Id]
-  [DecidableEq Destination] [ToJson Destination] [FromJson Destination]
-  [DecidableEq Payload] [ToJson Payload] [FromJson Payload]
-
 private def decodeWriteResult (reply : String) : IO WriteResult := do
   match reply with
   | "recorded" => return .recorded | "replayed" => return .replayed
   | "conflict" => return .conflict | "unknown" => return .unknown
   | _ => throw invalid
+
+private def write (history : History) (command key exact : String) : IO WriteResult :=
+  history.run (transaction command key exact) >>= decodeWriteResult
+
+variable {Id Destination Payload Receipt : Type}
+  [DecidableEq Id] [ToJson Id] [FromJson Id]
+  [DecidableEq Destination] [ToJson Destination] [FromJson Destination]
+  [DecidableEq Payload] [ToJson Payload] [FromJson Payload]
 
 /-- Keep the scope, field types and canonical JSON codecs fixed for the life
 of each journal. Use distinct scopes for independent journals. Shared inbox
@@ -151,9 +147,7 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
         let dest ← literal row.binding.destination
         let payload ← literal row.binding.payload
         stmts := stmts.push s!"INSERT INTO hydra_notifications (scope, id, destination, payload) VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING;
-          SELECT CASE WHEN changes() = 1 THEN 'recorded' ELSE COALESCE((
-            SELECT CASE WHEN destination = {dest} AND payload = {payload} THEN 'replayed' ELSE 'conflict' END
-            FROM hydra_notifications WHERE scope = {scope} AND id = {id}), 'unknown') END;"
+          {casClassifySql "changes() = 1" "hydra_notifications" s!"scope = {scope} AND id = {id}" s!"destination = {dest} AND payload = {payload}"};"
       let body := "BEGIN IMMEDIATE;\n" ++ String.intercalate "\n" stmts.toList ++ "\nCOMMIT;"
       let lines := (← history.run body).splitOn "\n"
       unless lines.length == rows.size do throw invalid
@@ -166,9 +160,7 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
         let matchesBinding := s!"destination = {← literal row.binding.destination} AND payload = {← literal row.binding.payload}"
         let evidence ← literal receipt
         stmts := stmts.push s!"UPDATE hydra_notifications SET receipt = {evidence} WHERE {key} AND {matchesBinding} AND receipt IS NULL;
-          SELECT CASE WHEN changes() = 1 THEN 'recorded' ELSE COALESCE((
-            SELECT CASE WHEN {matchesBinding} AND receipt = {evidence} THEN 'replayed' ELSE 'conflict' END
-            FROM hydra_notifications WHERE {key}), 'unknown') END;"
+          {casClassifySql "changes() = 1" "hydra_notifications" key s!"{matchesBinding} AND receipt = {evidence}"};"
       let body := "BEGIN IMMEDIATE;\n" ++ String.intercalate "\n" stmts.toList ++ "\nCOMMIT;"
       let lines := (← history.run body).splitOn "\n"
       unless lines.length == rows.size do throw invalid

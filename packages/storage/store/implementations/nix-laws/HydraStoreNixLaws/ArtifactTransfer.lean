@@ -22,31 +22,49 @@ variable {nix : System.FilePath} {origin destination : Nix.Client}
     {expected : Option String} {receipt : ArtifactReceipt root} {s t : World}
 
 /-- Every address has the same metadata in both observations. -/
-public theorem ArtifactReceipt.metadata_eq {root : Artifact} (receipt : ArtifactReceipt root)
-    (address : String) :
+public theorem ArtifactsReceipt.metadata_eq {roots : Array Artifact}
+    (receipt : ArtifactsReceipt roots) (address : String) :
     receipt.origin.table[address]? = receipt.destination.table[address]? :=
   sameMetadata_lookup receipt.exactMetadata
 
-/-- A coherent interpretation of the receiving observation makes the exact
-artifact usable there. Later use requires a separate lifetime guarantee. -/
-public theorem ArtifactReceipt.usable {root : Artifact} (receipt : ArtifactReceipt root)
+/-- A coherent interpretation of the receiving observation makes all exact
+artifacts usable there. Later use requires a separate lifetime guarantee. -/
+public theorem ArtifactsReceipt.usable {roots : Array Artifact}
+    (receipt : ArtifactsReceipt roots)
     {declared : Artifact → Set String} {resolution : String → Option Artifact}
     {accepted : Set Artifact} (coherent : Coherent receipt.destination.table declared resolution accepted) :
-    AddressedClosure.usable declared resolution accepted {root} := by
-  have sameRoots : {artifact | artifact ∈ receipt.destination.roots} = ({root} : Set Artifact) := by
+    AddressedClosure.usable declared resolution accepted {artifact | artifact ∈ roots} := by
+  have sameRoots : {artifact | artifact ∈ receipt.destination.roots} =
+      {artifact | artifact ∈ roots} := by
     ext artifact; simp [receipt.destinationRoots]
   exact sameRoots ▸ receipt.destination.usable coherent
 
-private def Receipt.artifact {bundle : Realization.Bundle} {name : String} {root : Artifact}
-    (receipt : Receipt bundle name root) : ArtifactReceipt root :=
-  ⟨receipt.origin, receipt.destination, receipt.originRoots, receipt.destinationRoots, receipt.exactMetadata⟩
+/-- The completed multi-output transfer preserves the origin metadata binding
+at every address in the confirmed destination table. -/
+public theorem SelectionReceipt.metadata_eq {bundle : Realization.Bundle}
+    {outputs : Array (String × Artifact)} (receipt : SelectionReceipt bundle outputs)
+    (address : String) :
+    receipt.origin.table[address]? = receipt.destination.table[address]? :=
+  receipt.transfer.metadata_eq address
+
+/-- All named outputs have a usable exact joint closure in a destination view
+that coherently interprets the post-transfer observation. Retention adds a
+separate guarantee at later observations. -/
+public theorem SelectionReceipt.confirms {bundle : Realization.Bundle}
+    {outputs : Array (String × Artifact)} (receipt : SelectionReceipt bundle outputs)
+    {declared : Artifact → Set String} {resolution : String → Option Artifact}
+    {accepted : Set Artifact} (coherent : Coherent receipt.destination.table declared resolution accepted) :
+    (∀ p ∈ outputs, bundle.output? p.1 = some p.2.path) ∧
+      AddressedClosure.usable declared resolution accepted
+        {artifact | artifact ∈ outputs.map Prod.snd} :=
+  ⟨receipt.reportedAll, receipt.transfer.usable coherent⟩
 
 /-- The completed transfer preserves the origin metadata binding at every
 address in the confirmed destination table. -/
 public theorem Receipt.metadata_eq {bundle : Realization.Bundle} {name : String}
     {root : Artifact} (receipt : Receipt bundle name root) (address : String) :
     receipt.origin.table[address]? = receipt.destination.table[address]? :=
-  receipt.artifact.metadata_eq address
+  receipt.transfer.metadata_eq address
 
 /-- The named output has a usable exact closure in a destination view that
 coherently interprets the post-transfer observation. Retention adds a
@@ -56,8 +74,10 @@ public theorem Receipt.confirms {bundle : Realization.Bundle} {name : String}
     {declared : Artifact → Set String} {resolution : String → Option Artifact}
     {accepted : Set Artifact} (coherent : Coherent receipt.destination.table declared resolution accepted) :
     bundle.output? name = some root.path ∧
-      AddressedClosure.usable declared resolution accepted {root} :=
-  ⟨receipt.reported, receipt.artifact.usable coherent⟩
+      AddressedClosure.usable declared resolution accepted {root} := by
+  obtain ⟨hrep, husable⟩ := SelectionReceipt.confirms receipt coherent
+  refine ⟨hrep (name, root) (by simp), ?_⟩
+  simpa only [Array.map_singleton, Array.mem_singleton, Set.ofPred_eq_eq_singleton] using husable
 
 section
 set_option experimental.vcgen true

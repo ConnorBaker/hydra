@@ -1,8 +1,11 @@
 module
 
 public import HydraDeliveryApi.NamedDelivery.Core
+public import HydraFoundation.Hex
 public import HydraStoreApi.NamedReceipt.Report
 public import HydraWorker.LaunchDescriptor.Core
+import HydraSqlApi.Identifier
+import HydraSqlApi.Reply
 import HydraWorker.LaunchDescriptor.NamedCapacity
 
 /-! One protected order, provisioned independently at both endpoints.
@@ -83,21 +86,17 @@ structure Reply where
   outcome : Outcome
   deriving ToJson, FromJson, BEq
 
-private def hex64 (text : String) : Bool :=
-  text.length == 64 && text.toList.all (fun c => "0123456789abcdef".contains c)
-
 private def parseDecimalNat (text : String) : Option Nat :=
-  text.toNat?.filter fun n => toString n == text
+  (Hydra.Sql.parseNat "invalid" text).toOption
 
 private def parseDecimal64 (text : String) : Option UInt64 :=
-  (parseDecimalNat text).bind fun n =>
-    if h : n < UInt64.size then some (UInt64.ofNatLT n h) else none
+  if (Hydra.Sql.parseNat "invalid" text).isOk then Hydra.Sql.parseUInt64 text else none
 
 /-- Validated delivery order with parsed numeric identifiers, exact launch
 selection and decoded source retention claim. -/
 public structure CheckedOrder where
-  history : String
-  scope : String
+  history : Hydra.Hex.HexDigest 32
+  scope : Hydra.Hex.HexDigest 32
   request : UInt64
   generation : UInt64
   operation : UInt64
@@ -111,33 +110,36 @@ public structure CheckedOrder where
 selection and decoded source retention claim. -/
 public def Order.validate (order : Order) : Except String CheckedOrder := do
   unless !order.receiver.trimAscii.isEmpty && !order.receiver.contains '\x00' &&
-      order.directory.startsWith "/" && !order.directory.contains '\x00' &&
-      hex64 order.history && hex64 order.scope do
+      order.directory.startsWith "/" && !order.directory.contains '\x00' do
     throw "invalid named delivery identity"
-  let (some request, some generation, some operation, some claimant, some assignment) :=
-      (parseDecimal64 order.request, parseDecimal64 order.generation,
-       parseDecimal64 order.operation, parseDecimal64 order.claimant,
-       parseDecimalNat order.assignment)
-    | throw "invalid named delivery identity"
-  let claim ← decode order.receipt order.source
-  unless claim.source.key == s!"named-{order.history}-{order.request}-{order.generation}" do
-    throw "delivery source does not match the named grant"
-  let (descriptor, work) ← Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor
-  unless work.originStore.isSome && work.targetStore.isSome && work.storeDir.isSome &&
-      work.outputPath.all (· == claim.root.path) do
-    throw "expected an exact named selection for the retained output"
-  return {
-    history := order.history
-    scope := order.scope
-    request
-    generation
-    operation
-    assignment
-    claimant
-    descriptor
-    work
-    claim
-  }
+  if h : Hydra.Hex.isLowerHex 64 order.history = true ∧
+      Hydra.Hex.isLowerHex 64 order.scope = true then
+    let (some request, some generation, some operation, some claimant, some assignment) :=
+        (parseDecimal64 order.request, parseDecimal64 order.generation,
+         parseDecimal64 order.operation, parseDecimal64 order.claimant,
+         parseDecimalNat order.assignment)
+      | throw "invalid named delivery identity"
+    let claim ← decode order.receipt order.source
+    unless claim.source.key == s!"named-{order.history}-{order.request}-{order.generation}" do
+      throw "delivery source does not match the named grant"
+    let (descriptor, work) ← Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor
+    unless work.originStore.isSome && work.targetStore.isSome && work.storeDir.isSome &&
+        work.outputPath.all (· == claim.root.path) do
+      throw "expected an exact named selection for the retained output"
+    return {
+      history := ⟨order.history, h.1⟩
+      scope := ⟨order.scope, h.2⟩
+      request
+      generation
+      operation
+      assignment
+      claimant
+      descriptor
+      work
+      claim
+    }
+  else
+    throw "invalid named delivery identity"
 
 /-- Validate the declared identity, recover the named claim and reject a
 known output mismatch. Floating selections still require issuer evidence. -/
@@ -157,7 +159,7 @@ private def checkReference (claim : Claim) (directory reference : String) : Exce
 /-- Check a call before allowing any adapter effect. -/
 def Request.check (q : Request) : Except String Claim := do
   let claim ← q.order.check
-  unless hex64 q.nonce do throw "invalid delivery challenge"
+  unless Hydra.Hex.isLowerHex 64 q.nonce do throw "invalid delivery challenge"
   if let .observe reference := q.action then
     checkReference claim q.order.directory reference
   return claim
@@ -218,7 +220,7 @@ private def Session.action (s : Session) (p : Phase) : Except String Action :=
 private def Session.decodeReply (s : Session) (p : Phase) (nonce : String)
     (reply : Reply) : Except String (Response (Ack s) p) := do
   let action ← s.action p
-  unless hex64 nonce && reply.request == ⟨s.order, nonce, action⟩ do
+  unless Hydra.Hex.isLowerHex 64 nonce && reply.request == ⟨s.order, nonce, action⟩ do
     throw "delivery reply does not match request"
   match reply.outcome with
   | .refused => return .refused
@@ -243,7 +245,7 @@ def Session.send (s : Session) (call : Call) (p : Phase) : IO (Response (Ack s) 
   let bytes ← IO.getRandomBytes 32
   let nonce := String.ofList (bytes.toList.flatMap fun byte =>
     [Nat.digitChar (byte.toNat / 16), Nat.digitChar (byte.toNat % 16)])
-  unless hex64 nonce do throw (IO.userError "invalid delivery challenge")
+  unless Hydra.Hex.isLowerHex 64 nonce do throw (IO.userError "invalid delivery challenge")
   let reply ← call ⟨s.order, nonce, action⟩
   IO.ofExcept (s.decodeReply p nonce reply)
 

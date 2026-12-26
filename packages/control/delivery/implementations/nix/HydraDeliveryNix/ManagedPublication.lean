@@ -1,7 +1,7 @@
 module
 
 public import HydraDelivery.ManagedPublication
-public import HydraDeliveryNix.RetainedPublication.Nix
+public import HydraStore.Retention
 
 namespace Hydra.Controller.ManagedPublication
 

@@ -67,6 +67,29 @@ public abbrev decodeTextBlob := decodeHexUtf8
 @[expose] public def decodeTextBlobIO (message encoded : String) : IO String :=
   IO.ofExcept (decodeTextBlob message encoded)
 
+/-- Decode a canonical lowercase hexadecimal blob containing UTF-8 JSON for `α`,
+verifying that re-encoding `(Lean.toJson value).compress` yields the exact same
+hexadecimal text (rejecting whitespace, field reordering, uppercase hex, or
+dropped unknown fields). -/
+@[expose] public def decodeCanonicalJsonHex [Lean.FromJson α] [Lean.ToJson α]
+    (invalidMessage noncanonicalMessage encoded : String) : Except String α := do
+  let raw ← decodeTextBlob invalidMessage encoded
+  let value : α ← match Lean.Json.parse raw >>= Lean.fromJson? with
+    | .ok parsed => .ok parsed
+    | .error err => .error err
+  unless encodeBlob (Lean.toJson value).compress.toUTF8 == encoded do
+    throw noncanonicalMessage
+  return value
+
+/-- Shared SQL `CASE` expression classifying an idempotent conditional write:
+`'recorded'` when `insertedCond` holds, otherwise `'replayed'` if the existing
+row in `table` matching `whereCond` satisfies `exactCond`, `'conflict'` if it
+differs, and `'unknown'` if no row is visible. -/
+@[expose] public def casClassifySql (insertedCond table whereCond exactCond : String) : String :=
+  s!"SELECT CASE WHEN {insertedCond} THEN 'recorded' ELSE COALESCE((
+    SELECT CASE WHEN {exactCond} THEN 'replayed' ELSE 'conflict' END
+    FROM {table} WHERE {whereCond}), 'unknown') END"
+
 /-- Parse JSON from `text` and decode as `α`, reporting byte length without echoing payloads. -/
 @[expose] public def parseJsonAs [Lean.FromJson α] (text : String) : Except String α :=
   if text.isEmpty then .error "empty JSON input (bytes=0)"

@@ -17,8 +17,16 @@ name = "hydra-lib-delivery-api"
 path = "../api"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-queue"
 path = "../../queue/core"
+
+[[require]]
+name = "hydra-lib-sql-api"
+path = "../../../substrates/sql/api"
 
 [[require]]
 name = "hydra-lib-store-api"

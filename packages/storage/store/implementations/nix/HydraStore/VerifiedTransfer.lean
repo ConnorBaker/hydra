@@ -12,30 +12,86 @@ namespace Hydra.Store.VerifiedTransfer
 
 open PublicationEvidence
 
-/-- A confirmed transfer names the selected output and records the verified
-origin and destination metadata for its exact closure. -/
-public structure Receipt (bundle : Realization.Bundle) (name : String) (root : Artifact) where
+/-- A confirmed transfer names the selected outputs and records the verified
+origin and destination metadata for their exact joint closure. -/
+public structure SelectionReceipt (bundle : Realization.Bundle)
+    (outputs : Array (String × Artifact)) where
   private mk ::
-  /-- The bundle names this artifact's path as the selected output. -/
-  reported : bundle.output? name = some root.path
-  /-- The origin observation obtained before the copy. -/
-  origin : PublicationEvidence.Receipt
-  /-- The destination observation obtained after the copy. -/
-  destination : PublicationEvidence.Receipt
-  /-- The verified origin checked the same exact artifact. -/
-  originRoots : origin.roots = #[root]
-  /-- The verified destination checked the same exact artifact. -/
-  destinationRoots : destination.roots = #[root]
-  /-- Every captured artifact and direct reference agrees with the origin. -/
-  exactMetadata : sameMetadata origin.table destination.table = true
+  /-- Each selected output names its artifact's path in the bundle. -/
+  reportedAll : ∀ p ∈ outputs, bundle.output? p.1 = some p.2.path
+  /-- The verified origin and destination receipts for the joint closure. -/
+  transfer : ArtifactsReceipt (outputs.map Prod.snd)
+
+/-- The origin observation obtained before the copy. -/
+@[expose] public def SelectionReceipt.origin {bundle : Realization.Bundle}
+    {outputs : Array (String × Artifact)} (r : SelectionReceipt bundle outputs) :
+    PublicationEvidence.Receipt :=
+  r.transfer.origin
+
+/-- The destination observation obtained after the copy. -/
+@[expose] public def SelectionReceipt.destination {bundle : Realization.Bundle}
+    {outputs : Array (String × Artifact)} (r : SelectionReceipt bundle outputs) :
+    PublicationEvidence.Receipt :=
+  r.transfer.destination
+
+/-- The verified origin checked the same exact artifacts. -/
+public theorem SelectionReceipt.originRoots {bundle : Realization.Bundle}
+    {outputs : Array (String × Artifact)} (r : SelectionReceipt bundle outputs) :
+    r.origin.roots = outputs.map Prod.snd :=
+  r.transfer.originRoots
+
+/-- The verified destination checked the same exact artifacts. -/
+public theorem SelectionReceipt.destinationRoots {bundle : Realization.Bundle}
+    {outputs : Array (String × Artifact)} (r : SelectionReceipt bundle outputs) :
+    r.destination.roots = outputs.map Prod.snd :=
+  r.transfer.destinationRoots
+
+/-- Every captured artifact and direct reference agrees with the origin. -/
+public theorem SelectionReceipt.exactMetadata {bundle : Realization.Bundle}
+    {outputs : Array (String × Artifact)} (r : SelectionReceipt bundle outputs) :
+    sameMetadata r.origin.table r.destination.table = true :=
+  r.transfer.exactMetadata
+
+/-- A confirmed single-output transfer names the selected output and records
+the verified origin and destination metadata for its exact closure. -/
+public abbrev Receipt (bundle : Realization.Bundle) (name : String) (root : Artifact) :=
+  SelectionReceipt bundle #[(name, root)]
+
+/-- The bundle names this artifact's path as the selected output. -/
+public theorem Receipt.reported {bundle : Realization.Bundle} {name : String} {root : Artifact}
+    (r : Receipt bundle name root) : bundle.output? name = some root.path :=
+  r.reportedAll (name, root) (by simp)
 
 private def copyCaptured (bundle : Realization.Bundle) (name : String) (root : Artifact)
     (reported : bundle.output? name = some root.path) (nix : System.FilePath)
     (origin : PublicationEvidence.Receipt) (destination : Nix.Client)
     (destinationScope : Scope) : IO (Receipt bundle name root) := do
-  let received ← transferCaptured root nix origin destination destinationScope (bundle.copyTo nix destination name)
-  return ⟨reported, received.origin, received.destination, received.originRoots,
-    received.destinationRoots, received.exactMetadata⟩
+  let received ← transferCapturedMany #[root] nix origin destination destinationScope
+    (bundle.copyTo nix destination name)
+  return ⟨fun p hp => by
+    simp only [Array.mem_singleton] at hp; subst hp; exact reported,
+    by simpa only [Array.map_singleton] using received⟩
+
+/-- Verify the expected outputs of an admitted realization bundle, copy their
+joint closure, and check the destination against the captured exact origin closure. -/
+public def copyOutputs (bundle : Realization.Bundle) (outputs : Array (String × Artifact))
+    (nix : System.FilePath) (originScope : Scope) (destination : Nix.Client)
+    (destinationScope : Scope) : IO (SelectionReceipt bundle outputs) := do
+  unless originScope.storeDir == bundle.storeDir && destinationScope.storeDir == bundle.storeDir do
+    throw (IO.userError "verified transfer requires a shared Nix store namespace")
+  unless !outputs.isEmpty do
+    throw (IO.userError "verified transfer requires at least one selected output")
+  if reported : outputs.all (fun p => bundle.output? p.1 == some p.2.path) = true then
+    let roots := outputs.map Prod.snd
+    let origin ← PublicationEvidence.capture nix bundle.client originScope roots
+    let received ← transferCapturedMany roots nix origin destination destinationScope
+      (for (name, _) in outputs do bundle.copyTo nix destination name)
+    have reportedAll : ∀ p ∈ outputs, bundle.output? p.1 = some p.2.path := by
+      intro p hp
+      exact beq_iff_eq.mp (Array.all_eq_true_iff_forall_mem.mp reported p hp)
+    return ⟨reportedAll, received⟩
+  else
+    throw (IO.userError "an expected artifact path differs from the selected build output")
 
 /-- Verify the expected artifact of an admitted realization bundle, copy its
 closure, and check the destination against the captured exact origin closure.

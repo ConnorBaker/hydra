@@ -7,14 +7,16 @@ public import HydraNotificationsJson.Recovery
 public import HydraSqlPostgres.Service
 public import Lean.Data.Json
 public import HydraSqlApi.Batch
+public import HydraSqlApi.Reply
+public import HydraSqlPostgres.Codec
 
 /-! Notification journals on a fixed PostgreSQL writer. The adapter owns
 the schema and all mutations. The caller validates receipts. -/
 
 namespace Hydra.Controller.Notifications.Postgres
 
-open Hydra.Sql (encodeBlob decodeBlob)
-open Hydra.Sql.Postgres (Service)
+open Hydra.Sql (encodeBlob casClassifySql)
+open Hydra.Sql.Postgres (Service PgHex)
 open Lean (ToJson FromJson)
 
 /-- A handle pinned to one retained notification history. -/
@@ -37,9 +39,11 @@ public structure Publisher where
   identity : String
   transaction : Hydra.Sql.Postgres.Transaction
 
-private def checkPublisherId (identity : String) : IO Unit := do
-  unless identity.length == 64 && (decodeBlob identity).isSome do
-    throw (IO.userError "invalid PostgreSQL notification publisher identity")
+private def parseId (message identity : String) : IO PgHex :=
+  IO.ofExcept ((PgHex.parse identity (some 32)).mapError fun _ => message)
+
+private def checkPublisherId (identity : String) : IO PgHex :=
+  parseId "invalid PostgreSQL notification publisher identity" identity
 
 /-- Provision once under independent operator control. Retain the returned
 identity outside the database. After a lost provisioning reply, verify the
@@ -51,10 +55,10 @@ public def Publisher.provision (service : Service) (binding : ByteArray) : IO St
       singleton boolean PRIMARY KEY CHECK (singleton),
       identity bytea NOT NULL CHECK (length(identity) = 32), binding bytea NOT NULL);
     INSERT INTO hydra_notification_source.publisher VALUES
-      (true, uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()), decode('{encodeBlob binding}', 'hex'))
+      (true, uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()), {(PgHex.ofBytes binding).sqlBytea})
       RETURNING encode(identity, 'hex')" false
-  checkPublisherId identity
-  return identity
+  let idHex ← checkPublisherId identity
+  return idHex.raw
 
 private def checkSingleton (tag lockSql table cond relCheck err : String) : String :=
   s!"{writer} SET LOCAL row_security = off; {lockSql}
@@ -68,18 +72,21 @@ statement, including bootstrap. Row locking needs a writable transaction
 even when the command itself only reads. -/
 public def Publisher.resume (service : Service) (identity : String) (binding : ByteArray) :
     IO Publisher := do
-  checkPublisherId identity
+  let idHex ← checkPublisherId identity
   let check := checkSingleton "publisher" "" "hydra_notification_source.publisher"
-    s!"identity = decode('{identity}', 'hex') AND binding = decode('{encodeBlob binding}', 'hex')"
+    s!"identity = {idHex.sqlBytea} AND binding = {(PgHex.ofBytes binding).sqlBytea}"
     "NOT EXISTS (SELECT FROM pg_class WHERE oid = 'hydra_notification_source.publisher'::regclass AND relkind = 'r' AND relpersistence = 'p')"
     "notification publisher or roster differs"
   let transaction := fun (statement : String) (_ : Bool) => service.transaction (check ++ statement) false
   discard <| transaction "SELECT 1" true
-  return ⟨identity, transaction⟩
+  return ⟨idHex.raw, transaction⟩
 
 private def guarded (identity command : String) : String :=
+  let idLit := match PgHex.parse identity (some 32) with
+    | .ok hex => hex.sqlBytea
+    | .error _ => s!"pg_catalog.decode('{identity}', 'hex')"
   checkSingleton "check" "LOCK TABLE hydra_notifications.entries IN ACCESS SHARE MODE;"
-    "hydra_notifications.lineage" s!"identity = decode('{identity}', 'hex')"
+    "hydra_notifications.lineage" s!"identity = {idLit}"
     "(SELECT count(*) FROM pg_class WHERE oid IN ('hydra_notifications.lineage'::regclass, 'hydra_notifications.entries'::regclass) AND relkind = 'r' AND relpersistence = 'p') <> 2"
     "expected retained notification history" ++ "\n" ++ command
 
@@ -87,11 +94,10 @@ private def guarded (identity command : String) : String :=
 history. The deployment must protect the schema and data, fence old writers
 and exclude rollback or divergent copies carrying the same identity. -/
 public def resume (service : Service) (identity : String) : IO History := do
-  unless identity.length == 64 && (decodeBlob identity).isSome do
-    throw (IO.userError "invalid PostgreSQL notification history identity")
-  let run := fun command => service.transaction (guarded identity command) false
+  let idHex ← parseId "invalid PostgreSQL notification history identity" identity
+  let run := fun command => service.transaction (guarded idHex.raw command) false
   discard <| run "SELECT scope, id, destination, payload, receipt FROM hydra_notifications.entries LIMIT 0"
-  return ⟨identity, run⟩
+  return ⟨idHex.raw, run⟩
 
 /-- Create a fresh schema once. Retain the returned identity externally and
 use `resume` on replacement. Synchronous commit assumes reliable storage.
@@ -113,7 +119,7 @@ public def provision (service : Service) : IO History := do
       RETURNING encode(identity, 'hex')" false
   resume service identity
 
-private def blob (hex : String) : String := s!"decode('{hex}', 'hex')"
+private def blob (hex : String) : String := s!"pg_catalog.decode('{hex}', 'hex')"
 
 private def invalid := IO.userError "invalid PostgreSQL notification journal observation"
 
@@ -123,6 +129,12 @@ private def literal {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (valu
     throw (IO.userError "lossy PostgreSQL notification encoding")
   return blob field
 
+private def decodeWriteResult (reply : String) : IO WriteResult := do
+  match reply with
+  | "recorded" => return .recorded | "replayed" => return .replayed
+  | "conflict" => return .conflict | "unknown" => return .unknown
+  | _ => throw invalid
+
 -- Take the key lock before acquiring the READ COMMITTED snapshot. The
 -- hash only schedules writers. Exact byte comparisons decide the result.
 -- This also serializes acknowledgements racing the very first insert.
@@ -131,16 +143,10 @@ private def mutation (scope id command exact : String) : String :=
     SELECT pg_advisory_xact_lock(hashtextextended(
       encode({scope}, 'hex') || ':' || encode({id}, 'hex'), 0));
     WITH written AS ({command} RETURNING 1)
-    SELECT CASE WHEN EXISTS (SELECT FROM written) THEN 'recorded' ELSE COALESCE((
-      SELECT CASE WHEN {exact} THEN 'replayed' ELSE 'conflict' END
-      FROM hydra_notifications.entries WHERE scope = {scope} AND id = {id}
-    ), 'unknown') END"
+    {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" s!"scope = {scope} AND id = {id}" exact}"
 
-private def write (history : History) (statement : String) : IO WriteResult := do
-  match ← history.run statement with
-  | "recorded" => return .recorded | "replayed" => return .replayed
-  | "conflict" => return .conflict | "unknown" => return .unknown
-  | _ => throw invalid
+private def write (history : History) (statement : String) : IO WriteResult :=
+  history.run statement >>= decodeWriteResult
 
 private def key (scope id : String) : String := s!"scope = {scope} AND id = {id}"
 
@@ -174,12 +180,6 @@ variable {Id Destination Payload Receipt : Type}
   [DecidableEq Id] [ToJson Id] [FromJson Id]
   [DecidableEq Destination] [ToJson Destination] [FromJson Destination]
   [DecidableEq Payload] [ToJson Payload] [FromJson Payload]
-
-private def decodeWriteResult (reply : String) : IO WriteResult := do
-  match reply with
-  | "recorded" => return .recorded | "replayed" => return .replayed
-  | "conflict" => return .conflict | "unknown" => return .unknown
-  | _ => throw invalid
 
 private def sortedAdvisoryLockSQL (scope : String) (ids : Array String) : String :=
   let arr := String.intercalate ", " ids.toList
@@ -222,10 +222,7 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
         ids := ids.push id
         stmts := stmts.push s!"WITH written AS (INSERT INTO hydra_notifications.entries (scope, id, destination, payload)
           VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING RETURNING 1)
-          SELECT CASE WHEN EXISTS (SELECT FROM written) THEN 'recorded' ELSE COALESCE((
-            SELECT CASE WHEN {binding dest payload} THEN 'replayed' ELSE 'conflict' END
-            FROM hydra_notifications.entries WHERE {key scope id}
-          ), 'unknown') END;"
+          {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" (key scope id) (binding dest payload)};"
       let lockSql := sortedAdvisoryLockSQL scope ids
       let body := lockSql ++ "\n" ++ String.intercalate "\n" stmts.toList
       let lines := (← history.run body).splitOn "\n"
@@ -246,10 +243,7 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
         ids := ids.push id
         stmts := stmts.push s!"WITH written AS (UPDATE hydra_notifications.entries SET receipt = {evidence}
           WHERE {key scope id} AND {matchesBinding} AND receipt IS NULL RETURNING 1)
-          SELECT CASE WHEN EXISTS (SELECT FROM written) THEN 'recorded' ELSE COALESCE((
-            SELECT CASE WHEN {matchesBinding} AND receipt = {evidence} THEN 'replayed' ELSE 'conflict' END
-            FROM hydra_notifications.entries WHERE {key scope id}
-          ), 'unknown') END;"
+          {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" (key scope id) s!"{matchesBinding} AND receipt = {evidence}"};"
       let lockSql := sortedAdvisoryLockSQL scope ids
       let body := lockSql ++ "\n" ++ String.intercalate "\n" stmts.toList
       let lines := (← history.run body).splitOn "\n"
