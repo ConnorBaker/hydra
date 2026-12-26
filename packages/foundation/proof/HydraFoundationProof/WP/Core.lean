@@ -3,6 +3,7 @@ module
 public import Std.WP
 public import Init.System.IO
 public import Init.System.ST
+public import HydraFoundationProof.WP.ST
 import all Init.System.IO
 import all Init.System.ST
 
@@ -17,38 +18,14 @@ open Lean.Order Std.WP
 attribute [scoped instance] Std.Internal.Order.instPartialOrderProp
   Std.Internal.Order.instCompleteLatticeProp Lean.Order.instCCPOOfCompleteLattice
 
-/-- Opaque state token for an `EST` / `ST` state thread. -/
-public abbrev WorldToken (σ : Type) := ST.Internal.Void σ
-
 /-- Opaque world token for `IO`, `EIO`, and `BaseIO`. -/
 public abbrev World := WorldToken IO.RealWorld
-
-public instance {ε σ : Type} : LawfulMonad (EST ε σ) := by
-  refine LawfulMonad.mk' (EST ε σ) ?_ ?_ ?_
-  · intro α x; funext s
-    show EST.bind x EST.pure s = x s
-    unfold EST.bind EST.pure
-    cases x s <;> rfl
-  · intro α β a f; funext s; rfl
-  · intro α β γ x f g; funext s
-    show EST.bind (EST.bind x f) g s = EST.bind x (fun a => EST.bind (f a) g) s
-    unfold EST.bind
-    cases x s <;> rfl
 
 public instance {ε : Type} : LawfulMonad (EIO ε) :=
   inferInstanceAs (LawfulMonad (EST ε IO.RealWorld))
 
-public instance : LawfulMonad BaseIO := by
-  refine LawfulMonad.mk' BaseIO ?_ ?_ ?_
-  · intro α x; funext s
-    show ST.bind x ST.pure s = x s
-    unfold ST.bind ST.pure
-    cases x s; rfl
-  · intro α β a f; funext s; rfl
-  · intro α β γ x f g; funext s
-    show ST.bind (ST.bind x f) g s = ST.bind x (fun a => ST.bind (f a) g) s
-    unfold ST.bind
-    cases x s; rfl
+public instance : LawfulMonad BaseIO :=
+  inferInstanceAs (LawfulMonad (ST IO.RealWorld))
 
 public instance EIO.wpInst {ε α : Type} : WP (EIO ε α) α (World → Prop) (ε → World → Prop) where
   trans x := PredTrans.mk (fun post eposts s => match x s with

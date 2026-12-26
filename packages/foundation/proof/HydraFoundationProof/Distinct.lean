@@ -136,3 +136,48 @@ theorem List.mem_distinct {α : Type} [BEq α] [LawfulBEq α] [Hashable α] [Law
     (xs : List α) (y : α) : y ∈ xs.distinct ↔ y ∈ xs := by
   simp only [List.distinct, Array.distinct, Array.distinctBy, Array.mem_toList_iff, mem_distinctByGo]
   simp [Std.HashSet.mem_iff_contains, Std.HashSet.contains_emptyWithCapacity]
+
+/-! ## `CanonicalRoster` laws -/
+
+namespace CanonicalRoster
+
+/-- `r.contains x = true` iff `x ∈ r.claimants`. -/
+theorem mem_iff (r : CanonicalRoster) (x : UInt64) :
+    r.contains x = true ↔ x ∈ r.claimants := by
+  simp [CanonicalRoster.contains]
+
+/-- `r.size` equals the length of `r.claimants`. -/
+theorem size_eq (r : CanonicalRoster) : r.size = r.claimants.size := rfl
+
+/-- Membership in a roster produced by `ofArray xs` coincides with membership in `xs`. -/
+theorem ofArray_mem_iff {xs : Array UInt64} {r : CanonicalRoster}
+    (h : CanonicalRoster.ofArray xs = .ok r) (x : UInt64) :
+    x ∈ r.claimants ↔ x ∈ xs := by
+  simpa only [Array.mem_toList_iff] using (ofArray_perm h).mem_iff
+
+/-- A roster produced by `ofArray xs` has the same size as `xs`. -/
+theorem ofArray_size_eq {xs : Array UInt64} {r : CanonicalRoster}
+    (h : CanonicalRoster.ofArray xs = .ok r) :
+    r.size = xs.size := by
+  have hp := (ofArray_perm h).length_eq
+  simpa [CanonicalRoster.size] using hp
+
+/-- Membership in `expand existing additions` is the union of both rosters. -/
+theorem expand_mem_iff {existing additions r : CanonicalRoster}
+    (h : CanonicalRoster.expand existing additions = .ok r) (x : UInt64) :
+    x ∈ r.claimants ↔ x ∈ existing.claimants ∨ x ∈ additions.claimants := by
+  simpa [Array.mem_append] using ofArray_mem_iff h x
+
+/-- Successful `expand` adds sizes without losing or duplicating elements. -/
+theorem expand_size_eq {existing additions r : CanonicalRoster}
+    (h : CanonicalRoster.expand existing additions = .ok r) :
+    r.size = existing.size + additions.size := by
+  simpa [CanonicalRoster.size, Array.size_append] using ofArray_size_eq h
+
+/-- A roster produced by `expand` has no duplicate claimants. -/
+theorem expand_nodup {existing additions r : CanonicalRoster}
+    (_h : CanonicalRoster.expand existing additions = .ok r) :
+    r.claimants.toList.Nodup :=
+  r.nodup
+
+end CanonicalRoster
