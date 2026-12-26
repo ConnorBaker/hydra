@@ -3,6 +3,7 @@ module
 public import HydraWorkerRpc.Grpc.Footprint
 public import HydraWorkerRpc.Grpc.Joint
 public import HydraWorkerRpc.Grpc.RouteCheck
+public import HydraWorkerRpcLaws.NamedAuthority.Roundtrip
 public import HydraWorkerRpc.Grpc.Activities
 public import HydraWorkerRpc.Grpc.Footprint.Group
 public import HydraWorkerServer.Grpc
@@ -22,6 +23,7 @@ import all HydraWorkerRpc.Grpc.Footprint
 import all HydraWorkerRpc.Grpc.Footprint.Generated
 import all HydraWorkerRpc.Grpc.Footprint.Group
 import all HydraWorkerRpc.Grpc.Joint
+import all HydraWorkerRpc.NamedAuthority.Grpc
 import all HydraWorkerRpc.Grpc.RouteCheck
 import all HydraWorkerRpc.Grpc.Activities
 import all HydraWorkerRpc.Grpc.Activities.Generated
@@ -98,7 +100,7 @@ variable {q other bytes : ByteArray} {route : NamedAuthority.Route}
 
 /-- Even on the same route, a different encoded attempt cannot reuse the receipt. -/
 private theorem accepted_unique (first : accepts q bytes) (second : accepts other bytes) : q = other := by
-  simp only [accepts, Bool.and_eq_true, beq_iff_eq] at first second
+  simp only [accepts, acceptsBody, Bool.and_eq_true, beq_iff_eq] at first second
   exact Option.some.inj (first.1.1.2.symm.trans second.1.1.2)
 
 /-- The successful service actions of the registered handler. -/
@@ -154,7 +156,7 @@ private theorem matching_read (decoded : NamedAuthority.Grpc.decodeRequest q = .
     (small : q.size ≤ 256) (accepted : accepts q bytes) (claimant : authority.claimant = route.claimant)
     (read : authority.read s = .ok (route.history, some route.scope) t) (old : Value ByteArray ByteArray) :
     Projected (Answers (some route.history) authority s t) q old [.request q, .response bytes] := by
-  simp only [accepts, Bool.and_eq_true, beq_iff_eq] at accepted; obtain rfl := accepted.1.2
+  simp only [accepts, acceptsBody, Bool.and_eq_true, beq_iff_eq] at accepted; obtain rfl := accepted.1.2
   refine AuthorityCall.projected_iff.mpr ⟨_, RequestReply.response_trace ⟨.ok, ?_, rfl⟩⟩
   unfold handle; rw [ite_eq_left (by exact small), decoded]; dsimp only
   rw [EIO.bind_of_ok _ (a := some (receipt q)) ?_]; · exact EIO.pure_eq _ t
@@ -178,10 +180,10 @@ section
 set_option experimental.vcgen true
 
 private theorem checkChallenge_ok {endpoint : Transport.Grpc.Endpoint} {deadline : Nat}
-    {route : NamedAuthority.Route} {label : String} {limit : Nat}
-    {plain request : ByteArray} {accept : ByteArray → Bool} {v t : World}
-    (run : (checkChallenge endpoint deadline route label limit plain request accept).run v = .ok (some ()) t) :
-    ∃ bytes w now, NamedAuthority.Grpc.decodeRequest plain = .ok (route, .verify) ∧
+    {label : String} {limit : Nat}
+    {request : ByteArray} {accept : ByteArray → Bool} {v t : World}
+    (run : (checkChallenge endpoint deadline label limit request accept).run v = .ok (some ()) t) :
+    ∃ bytes w now,
       (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some 32768)
         fun connection => do
           let response ← Transport.Grpc.boundedUnaryResponse connection 32768 service method endpoint.authority request
@@ -189,15 +191,10 @@ private theorem checkChallenge_ok {endpoint : Transport.Grpc.Endpoint} {deadline
       accept bytes = true ∧ (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline := by
   change id _; apply Triple.of_OptionT_some run; unfold checkChallenge callUnary
   rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]
-  cases hdec : NamedAuthority.Grpc.decodeRequest plain with
-  | error => dsimp only; vcgen
-  | ok pair =>
-    obtain ⟨decoded, cmd⟩ := pair; cases cmd <;> dsimp only
-    · vcgen; repeat cases ‹Unit›
-      simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
-      obtain ⟨rfl, rfl⟩ := ‹decoded = route ∧ _›; obtain ⟨hacc, rfl⟩ := ‹accept _ = true ∧ _›
-      obtain ⟨htim, rfl⟩ := ‹_ < deadline ∧ _›; exact ⟨_, _, _, rfl, ‹_›, hacc, ‹_›, htim⟩
-    all_goals vcgen
+  vcgen; repeat cases ‹Unit›
+  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
+  obtain ⟨hacc, rfl⟩ := ‹accept _ = true ∧ _›
+  obtain ⟨htim, rfl⟩ := ‹_ < deadline ∧ _›; exact ⟨_, _, _, ‹_›, hacc, ‹_›, htim⟩
 
 /-- A positive check retained this challenge throughout the call and
 accepted its exact response before the deadline. The draw need not be
@@ -214,8 +211,17 @@ private theorem client_trace {endpoint : Transport.Grpc.Endpoint} (ok : client e
       (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline ∧
       (RequestReply.caller request (fun q b => accepts q b = true)).MTr .ready [.request request, .response bytes] (.accepted bytes) := by
   apply Triple.of_OptionT_some (runBoolCheck_ok ok); vcgen; repeat cases ‹Unit›
-  simp only [OptionT.lift_some_iff] at *; subst_vars
-  obtain ⟨bytes, w, now, checked, sent, accepted, clock, timely⟩ := checkChallenge_ok ‹_›
+  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
+  obtain ⟨hcond, rfl⟩ := ‹_ ∧ _›
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+  obtain ⟨⟨⟨htok, hhist⟩, hscope⟩, hsz⟩ := hcond
+  have hszMax : (NamedAuthority.Grpc.encodeRequest nonce route .verify).size ≤ 32768 := by
+    dsimp only [request] at hsz; unfold maxMessage at hsz; omega
+  have checked := Hydra.WorkerRpcLaws.Roundtrip.namedAuthority_decodeRequest_encodeRequest htok
+    (by simp [NamedAuthority.Grpc.validRequest, NamedAuthority.Grpc.validCommand, hhist, hscope]) hszMax
+  obtain ⟨bytes, w, now, sent, acceptedBody, clock, timely⟩ := checkChallenge_ok ‹_›
+  have accepted : accepts (NamedAuthority.Grpc.encodeRequest nonce route .verify) bytes = true := by
+    unfold accepts validCheck; rw [checked]; simpa using acceptedBody
   exact ⟨_, _, _, _, _, _, _, ‹_›, ‹_›, checked, sent, clock, timely, RequestReply.response_trace accepted⟩
 
 end
@@ -288,9 +294,20 @@ public theorem instance_trace {endpoint : Transport.Grpc.Endpoint} {expected : W
       (RequestReply.caller request (fun q b => b = receipt q)).MTr .ready [.request request, .response bytes] (.accepted bytes) := by
   apply Triple.of_OptionT_some (runBoolCheck_ok ok); vcgen; repeat cases ‹Unit›
   simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
-  obtain ⟨bytes, w, now, checkedPlain, sent, echo, clock, timely⟩ := checkChallenge_ok ‹_›
-  obtain ⟨⟨hvalid, hinst⟩, rfl⟩ := ‹(validCheck _ = false ∧ _) ∧ _›
-  exact ⟨_, _, _, _, _, _, _, ‹_›, ‹_›, hvalid, hinst, checkedPlain, sent, clock, timely, RequestReply.response_trace (eq_of_beq echo)⟩
+  obtain ⟨hcond, rfl⟩ := ‹_ ∧ _›
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+  obtain ⟨⟨⟨htok, hhist⟩, hscope⟩, hsz⟩ := hcond
+  have hvalid := Hydra.WorkerRpcLaws.Roundtrip.validCheck_instanceRequest_false hsz
+  have hinst := Hydra.WorkerRpcLaws.Roundtrip.instanceCheck_instanceRequest htok hhist hscope hsz
+  have hle : (NamedAuthority.Grpc.encodeRequest nonce route .verify).size ≤ 32768 := by
+    have h1 := Hydra.WorkerRpcLaws.Roundtrip.authorityRequest_plain_size_le_instance nonce route expected
+    dsimp only [request] at hsz
+    unfold instanceLimit at hsz
+    exact Nat.le_trans h1 (by omega)
+  have checkedPlainDec := Hydra.WorkerRpcLaws.Roundtrip.namedAuthority_decodeRequest_encodeRequest htok
+    (by simp [NamedAuthority.Grpc.validRequest, NamedAuthority.Grpc.validCommand, hhist, hscope]) hle
+  obtain ⟨bytes, w, now, sent, echo, clock, timely⟩ := checkChallenge_ok ‹_›
+  exact ⟨_, _, _, _, _, _, _, ‹_›, ‹_›, hvalid, hinst, checkedPlainDec, sent, clock, timely, RequestReply.response_trace (eq_of_beq echo)⟩
 
 end
 

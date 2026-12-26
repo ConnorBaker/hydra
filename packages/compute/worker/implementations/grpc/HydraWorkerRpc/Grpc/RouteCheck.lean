@@ -33,11 +33,15 @@ def validCheck (request : ByteArray) : Bool :=
   | .ok (_, .verify) => true
   | _ => false
 
+/-- Validate the echoed receipt envelope without re-decoding the request. -/
+private def acceptsBody (request bytes : ByteArray) : Bool :=
+  bytes.size ≤ maxMessage && (WorkerRouteReceipt.decode bytes).toOption.map (·.echo) == some request &&
+    bytes == receipt request
+
 /-- A worker receipt must echo the whole challenge. An authority VERIFY reply
 also contains the result tag and cannot pass the canonical byte comparison. -/
 def accepts (request bytes : ByteArray) : Bool :=
-  bytes.size ≤ maxMessage && (WorkerRouteReceipt.decode bytes).toOption.map (·.echo) == some request &&
-    bytes == receipt request && validCheck request
+  acceptsBody request bytes && validCheck request
 
 private def handleAuthorized (pinned : Option String) (authority : RouteAuthority)
     (route : NamedAuthority.Route) (request : ByteArray) : OptionT IO ByteArray := do
@@ -69,10 +73,8 @@ private def runBoolCheck (action : OptionT IO Unit) : IO Bool :=
   tryCatch (do return (← action.run).isSome) (fun _ => pure false)
 
 private def checkChallenge (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat)
-    (route : NamedAuthority.Route) (label : String) (limit : Nat)
-    (plain request : ByteArray) (accept : ByteArray → Bool) : OptionT IO Unit := do
-  let .ok (decoded, .verify) := NamedAuthority.Grpc.decodeRequest plain | failure
-  guard (decoded = route)
+    (label : String) (limit : Nat) (request : ByteArray) (accept : ByteArray → Bool) :
+    OptionT IO Unit := do
   let bytes ← OptionT.lift (callUnary endpoint deadline label limit request)
   guard (accept bytes)
   guard ((← OptionT.lift IO.monoMsNow) < deadline)
@@ -84,7 +86,9 @@ def client (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuthority.Ro
     let deadline ← OptionT.lift endpoint.deadline
     let nonce ← OptionT.lift (IO.getRandomBytes 32)
     let request := NamedAuthority.Grpc.encodeRequest nonce route .verify
-    checkChallenge endpoint deadline route "worker route" maxMessage request request (accepts request)
+    guard (nonce.size == 32 && ReservationScope.valid route.history &&
+      ReservationScope.valid route.scope && request.size ≤ maxMessage)
+    checkChallenge endpoint deadline "worker route" maxMessage request (acceptsBody request)
 
 open hydra_authority_v1 (AuthorityRequest)
 
@@ -123,12 +127,6 @@ def registerInstance (server : _root_.Grpc.Server) (pinned : Option String)
     (authority : RouteAuthority) (actor : WorkerInstance) : _root_.Grpc.Server :=
   Hydra.Transport.Grpc.registerUnary server service method (handleInstance pinned authority actor)
 
-local instance {ε α : Type _} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α)
-  | .ok a, .ok b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.ok.inj e)
-  | .error a, .error b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.error.inj e)
-  | .ok _, .error _ => .isFalse nofun
-  | .error _, .ok _ => .isFalse nofun
-
 /-- Require the actor-aware receipt. An ordinary listener, unsupported
 method or late response supplies no evidence for automatic advertisement. -/
 def clientInstance (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuthority.Route)
@@ -137,8 +135,8 @@ def clientInstance (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuth
     let deadline ← OptionT.lift endpoint.deadline
     let nonce ← OptionT.lift (IO.getRandomBytes 32)
     let request := instanceRequest nonce route actor
-    let plain := NamedAuthority.Grpc.encodeRequest nonce route .verify
-    guard (validCheck request = false ∧ instanceCheck actor request = some plain)
-    checkChallenge endpoint deadline route "worker instance" instanceLimit plain request (· == receipt request)
+    guard (nonce.size == 32 && ReservationScope.valid route.history &&
+      ReservationScope.valid route.scope && request.size ≤ instanceLimit)
+    checkChallenge endpoint deadline "worker instance" instanceLimit request (· == receipt request)
 
 end Hydra.Agent.Grpc.RouteCheck

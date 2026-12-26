@@ -96,13 +96,33 @@ private def candidate (bytes : ByteArray) : Except String Reply := do
   let some reply := results[wire.result.toNat - 1]? | throw "unknown named authority reply"
   return reply
 
-/-- A delayed claim receipt must never satisfy a new physical invocation. -/
-def decodeReply (request bytes : ByteArray) : Except String Reply :=
-  match decodeRequest request, candidate bytes with
-  | .ok (_, command), .ok reply =>
+private def validCommand (claimant : UInt64) : Command → Bool
+  | .verify => true
+  | .permission h | .current h | .claim h | .retire h | .resolve h _ | .release h =>
+    h.dispatch.claimant == claimant && Hydra.Agent.Grpc.validHandle h
+  | .claimAt h _ =>
+    h.dispatch.claimant == claimant && Hydra.Agent.Grpc.validHandle h
+
+/-- Pure domain check guaranteeing `decodeRequest (encodeRequest token route command) = .ok (route, command)`
+whenever `token.size = 32` and the encoded request fits in `maxRequest`. -/
+def validRequest (route : Route) (command : Command) : Bool :=
+  ReservationScope.valid route.history && ReservationScope.valid route.scope &&
+    validCommand route.claimant command
+
+/-- Check a reply against a caller-supplied command and exact encoded request bytes
+without re-decoding the request. -/
+def decodeReplyFor (command : Command) (request bytes : ByteArray) : Except String Reply :=
+  match candidate bytes with
+  | .ok reply =>
     if command.accepts reply = true ∧ bytes = encodeReply request reply then .ok reply
     else .error "named authority receipt did not match invocation or operation"
-  | _, _ => .error "invalid named authority exchange"
+  | .error _ => .error "invalid named authority exchange"
+
+/-- A delayed claim receipt must never satisfy a new physical invocation. -/
+def decodeReply (request bytes : ByteArray) : Except String Reply :=
+  match decodeRequest request with
+  | .ok (_, command) => decodeReplyFor command request bytes
+  | .error _ => .error "invalid named authority exchange"
 
 /-- Interpret only validated calls. An authority error may follow a commit. -/
 def handle (call : Call) (bytes : ByteArray) : IO (ByteArray × _root_.Grpc.Status) := do
@@ -128,10 +148,11 @@ private def unaryEndpoint : Hydra.Transport.Grpc.UnaryEndpoint :=
 /-- Connection failures may try other addresses only before sending. The
 endpoint must serve the pinned history without caching. -/
 def client (endpoint : Hydra.Transport.Grpc.Endpoint) : Call := fun route command => do
-  let request := encodeRequest (← IO.getRandomBytes 32) route command
-  let decoded ← IO.ofExcept (decodeRequest request)
-  unless decoded = (route, command) do throw (IO.userError "invalid named authority request")
+  let token ← IO.getRandomBytes 32
+  let request := encodeRequest token route command
+  unless token.size == 32 && validRequest route command && request.size ≤ maxRequest do
+    throw (IO.userError "invalid named authority request")
   let bytes ← unaryEndpoint.callBodyBefore endpoint (← endpoint.deadline) request
-  IO.ofExcept (decodeReply request bytes)
+  IO.ofExcept (decodeReplyFor command request bytes)
 
 end Hydra.Agent.NamedAuthority.Grpc

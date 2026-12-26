@@ -43,10 +43,12 @@ def register (server : _root_.Grpc.Server) {route : Route} (authority : At route
 private def invoke (endpoint : Endpoint) (route : Route) (command : Command) : IO (Response command) := do
   let nonce ← IO.getRandomBytes 32
   let request := encodeRequest nonce route command
+  unless nonce.size == 32 && validRequest route command && request.size ≤ maxRequest do
+    throw (IO.userError "invalid managed admission request or oversized reply")
   let payload ← UnaryEndpoint.callBodyBefore
     ⟨service, method, "managed admission", maxReply, 2 * maxReply⟩
     endpoint (← endpoint.deadline) request
-  IO.ofExcept (decodeReply nonce route command payload)
+  IO.ofExcept (decodeReplyFor request command payload)
 
 /-- Connect to a single configured listener for this route. -/
 def clientAt (endpoint : Endpoint) (route : Route) : At route where

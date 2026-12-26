@@ -420,13 +420,16 @@ private theorem Paired.masked_answer {cmd : Agent.Control.Command} {reply : Repl
       | some value => (viaGrpc (fun _ _ _ => pure value) scope).send h cmd
       | none => pure (.error (.unobserved why))) c = ⟨.ok reply, f⟩) :
     let interrupted := viaGrpc (fun service method bytes => do captured.set (some (← call service method bytes)); throw why) scope
-    interrupted.send h cmd a = ⟨.error (.unobserved why), c⟩ ∧ Refusal.RoundTrip ⟨h, cmd⟩ scope ∧
+    interrupted.send h cmd a = ⟨.error (.unobserved why), c⟩ ∧
+    Agent.Grpc.validRequest ⟨h, cmd⟩ scope = true ∧ Refusal.RoundTrip ⟨h, cmd⟩ scope ∧
     ∃ body status, l.runIn mode (encodeRequest ⟨h, cmd⟩ scope) s = .ok (body, status) t ∧ status.code = .ok ∧ Accepts scope reply ⟨h, cmd⟩ body := by
-  simp only [BaseIO.bind_eq, retained] at monitor; have codec := viaGrpc_request monitor
+  simp only [BaseIO.bind_eq, retained] at monitor
+  have valid := viaGrpc_validRequest monitor
+  have codec := viaGrpc_request monitor
   obtain ⟨result, read, ok, accepted, _⟩ := viaGrpc_answered monitor
   obtain ⟨hres, rfl⟩ := EIO.pure_ok (show (pure response : IO _) d = .ok result f from read); cases hres
   obtain ⟨status, ran, same⟩ := paired _ returned
-  refine ⟨viaGrpc_of_call_error codec ?_, codec, _, _, ran, same.trans ok, accepted⟩
+  refine ⟨viaGrpc_of_call_error valid ?_, valid, codec, _, _, ran, same.trans ok, accepted⟩
   apply Triple.error_of; set_option experimental.vcgen true in vcgen <;> simp_all [ST.Ref.set_IO_eq, BaseIO.toIO_eq_ok]
 
 /-- The transport returned a response and a separate monitor decoded
@@ -455,9 +458,9 @@ public theorem MonitoredStart.started {why captured c}
     (seen : MonitoredStart l call h scope why captured a c s t) (nonempty : scope.isEmpty = false) :
     StartCuts call h scope why captured a c ∧ ∃ u, Permitted l scope h s u ∧ l.worker.start h u = .ok .started t := by
   obtain ⟨_, _, _, _, paired, returned, recorded, retained, monitor⟩ := seen
-  obtain ⟨lost, codec, _, _, ran, good, checked⟩ := paired.masked_answer returned recorded retained monitor
+  obtain ⟨lost, valid, codec, _, _, ran, good, checked⟩ := paired.masked_answer returned recorded retained monitor
   obtain ⟨u, allowed, command⟩ := emitted_interpreted nonempty codec ran good checked
-  exact ⟨⟨viaGrpc_of_call_error codec (EIO.throw_eq why _), lost⟩, u, allowed, command.start (nix := l.nix) (read := l.read)⟩
+  exact ⟨⟨viaGrpc_of_call_error valid (EIO.throw_eq why _), lost⟩, u, allowed, command.start (nix := l.nix) (read := l.read)⟩
 
 /-- An exact retry after the masked response has its own route check.
 An active cache answers from its own action, independently of whether
@@ -539,12 +542,13 @@ public def peer (server : _root_.Grpc.Server) (forward : Bool) (record : H2.Stre
 
 /-- On the intercepted stream the caller receives a status, distinct
 from both worker refusal classes and any checked completion. -/
-public theorem unobserved {response : _root_.Grpc.CallResult} (codec : Refusal.RoundTrip ⟨h, .complete e⟩ scope)
+public theorem unobserved {response : _root_.Grpc.CallResult}
+    (valid : Agent.Grpc.validRequest ⟨h, .complete e⟩ scope = true)
     (called : call serviceName methodName (encodeRequest ⟨h, .complete e⟩ scope) a = .ok response b)
     (status : response.status.code = .unavailable) :
     (viaGrpc call scope).send h (.complete e) a =
       ⟨.error (.unobserved (IO.userError s!"gRPC worker call failed: {response.status.message}")), b⟩ := by
-  have := Client.viaGrpc_of_call_status codec called (by rw [status]; intro h; cases h)
+  have := Client.viaGrpc_of_call_status valid called (by rw [status]; intro h; cases h)
   simpa [Hydra.Controller.WorkerDispatch.failure, status] using this
 
 /-- Before dispatch, neither the mounted handler nor recorder runs. -/
@@ -624,7 +628,7 @@ public theorem recovered {store : Authority} {g : Grant}
   obtain ⟨receipt, _, _, v, u, _, _, _, _, _, guard, _, lookupAgain, done, _, read, projected⟩ :=
     Paired.recovered_retry recovered reachable reflects uses codec first nonempty pinnedStore samePin rfl paired received aligned
   have checked := (answered_iff.mp (projected (.request ⟨g.handle, .complete e⟩))).2
-  exact ⟨unobserved codec called unavailable, notPaired, lookupAgain, receipt, v, u, guard, done, read, caller_retry_witness ⟨received, checked.2⟩⟩
+  exact ⟨unobserved (viaGrpc_validRequest received) called unavailable, notPaired, lookupAgain, receipt, v, u, guard, done, read, caller_retry_witness ⟨received, checked.2⟩⟩
 
 end Unavailable
 end Hydra.Controller.WorkerDispatch.Client.Completion

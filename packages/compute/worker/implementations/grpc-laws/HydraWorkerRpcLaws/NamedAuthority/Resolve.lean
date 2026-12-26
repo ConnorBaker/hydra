@@ -5,6 +5,7 @@ public import HydraNixExecution.NamedAuthority
 public import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWorkerRpc.NamedAuthority.Grpc
+public import HydraWorkerRpcLaws.NamedAuthority.Roundtrip
 public import HydraWorkerRpc.NamedAuthority.Managed.Codec
 public import HydraWorkerRpc.NamedAuthority.Managed.Generated
 public import HydraWorkerRpc.NamedAuthority.ManagedAdmission
@@ -29,13 +30,23 @@ import all HydraWorker.NamedAuthority
 /-! Direct, managed, and managed-admission named-authority codec laws and Resolve projection. -/
 
 namespace Hydra.Agent.NamedAuthority.Grpc
+private theorem decodeReplyFor_exact {command : Command} {request bytes : ByteArray} {reply : Reply}
+    (h : decodeReplyFor command request bytes = .ok reply) :
+    command.accepts reply = true ∧ bytes = encodeReply request reply := by
+  unfold decodeReplyFor at h; repeat' (split at h <;> try contradiction)
+  cases h; exact ‹_ ∧ _›
+
 /-- Every accepted reply has the exact encoding for this physical request. -/
 private theorem decodeReply_exact {request bytes : ByteArray} {reply : Reply}
     (h : decodeReply request bytes = .ok reply) :
     ∃ route command, decodeRequest request = .ok (route, command) ∧
       command.accepts reply = true ∧ bytes = encodeReply request reply := by
-  unfold decodeReply at h; repeat' (split at h <;> try contradiction)
-  cases h; exact ⟨_, _, by assumption, by assumption⟩
+  unfold decodeReply at h
+  cases hd : decodeRequest request with
+  | error _ => rw [hd] at h; cases h
+  | ok pair =>
+    rw [hd] at h
+    exact ⟨pair.1, pair.2, rfl, decodeReplyFor_exact h⟩
 end Hydra.Agent.NamedAuthority.Grpc
 
 namespace Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc
@@ -58,9 +69,21 @@ private theorem decodeReply_exact {route : Route} {request bytes : ByteArray} {r
     (h : decodeReply route request bytes = .ok result) :
     ∃ nonce command, nonce.size = 32 ∧ request = encodeRequest nonce route command ∧
       decodeRequest route request = .ok command ∧ command.accepts route result = true ∧ bytes = encodeReply request result := by
-  unfold decodeReply at h; repeat' (split at h <;> try contradiction)
-  cases h; obtain ⟨nonce, size, encoded⟩ := decodeRequest_exact (by assumption : decodeRequest route request = .ok _)
-  exact ⟨nonce, _, size, encoded, by assumption, by assumption⟩
+  unfold decodeReply at h
+  cases hd : decodeRequest route request with
+  | error _ => rw [hd] at h; cases h
+  | ok cmd =>
+    rw [hd] at h
+    unfold decodeReplyFor at h
+    split at h <;> try contradiction
+    rename_i command heq1
+    cases heq1
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    rename_i hcond
+    cases h
+    obtain ⟨nonce, size, encoded⟩ := decodeRequest_exact hd
+    exact ⟨nonce, cmd, size, encoded, rfl, hcond.1, hcond.2⟩
 end Hydra.Agent.NamedAuthority.Managed
 
 namespace Hydra.Agent.NamedAuthority.Grpc
@@ -126,10 +149,19 @@ private theorem client_received {cmd : Command} {reply : Reply}
     ∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok reply := by
   set_option experimental.vcgen true in
   (change id _; apply Triple.of_ok ok; unfold client; vcgen)
-  dsimp only [id]; cases ‹(_, _) = (route, cmd)›; subst_vars
-  have hsent := ‹unaryEndpoint.callBodyBefore endpoint _ _ Transport.Grpc.systemResolve _ = _›
-  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hsent
-  exact ⟨_, _, ⟨_, _, _, _, ‹_›, rfl, ‹_›, (EIO.lift_BaseIO_eq _ _).trans (by rw [‹endpoint.deadline _ = _›]), hsent⟩, ‹_›⟩
+  dsimp only [id]
+  rename_i u hrand hcond dl v hdl w hcall reply' hrep' heq1 heq2
+  subst reply'; subst w
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+  obtain ⟨⟨htok, hv⟩, hsz⟩ := hcond
+  have hdec := Hydra.WorkerRpcLaws.Roundtrip.namedAuthority_decodeRequest_encodeRequest htok hv hsz
+  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hcall
+  have hrep : decodeReply request bytes = .ok reply := by
+    unfold decodeReply; rw [show request = encodeRequest token route cmd from rfl, hdec]; exact hrep'
+  exact ⟨request, bytes,
+    ⟨token, u, dl, v, hrand, rfl, hdec,
+      (EIO.lift_BaseIO_eq endpoint.deadline u).trans (by rw [hdl]), hcall⟩,
+    hrep⟩
 
 /-- A transport binds the body to this invocation of the installed handler.
 It need not know the semantic resolution result. -/
