@@ -98,24 +98,15 @@ private def snapshotReplanTables (tx : Sql.Postgres.Transaction) : IO String :=
 
 private def testH16Case1Replan (psql : String) (tx : Sql.Postgres.Transaction)
     (fleet : WarmPool.Postgres.Config) (limits : Array ResourceReservation.Limit)
+    (c : DurableQueue.PostgresAdmission.Identity.Config)
+    (registry : RealizationHandoff.Registry Hydra.Evaluator.Journal.Attempt (List String) String ByteArray)
     (cfg : GroupHostConfig) (actor20 : WorkerInstance) : IO Unit := do
   let pool19 ← Managed.reopen tx fleet 19
-  let some pin := pool19.store.lineage | throw (IO.userError "h16 case 1: missing lineage")
   let rule : NamedEvaluationMaterialization.Rule := {
     authority := "journal", profile := "consumer", name := ["ci", "h16-replan"], output := "out"
     originStore := "local", placements := #[
       ⟨"left", "builder-a", 81, 19, "ci", "local", #[⟨"cpu", 1⟩]⟩,
       ⟨"right", "builder-b", 82, 20, "ci", "local", #[⟨"cpu", 1⟩]⟩] }
-  let c : DurableQueue.PostgresAdmission.Identity.Config :=
-    ⟨pin, ← DurableQueue.PostgresAdmission.Identity.freshOrigin, fleet.pool, limits, #[], none, none⟩
-  discard <| PostgresJobsetRunRegistry.openWith tx
-  let registry ← PostgresRealizationRegistration.openWith tx
-    DurableQueue.firstRealization
-    DurableQueue.lastRealization
-  DurableQueue.PostgresAdmission.Identity.provisionSource tx c
-  DurableQueue.PostgresAdmission.Identity.provisionLedger tx tx c .managedWarm
-  DurableQueue.PostgresAdmission.Identity.provisionCaller tx tx c .managedWarm
-  DurableQueue.PostgresAdmission.Identity.provisionEnrollment tx tx c .managedWarm
   -- Seed item on claimant 19 (already activated).
   let report : ReportMaterialization.AcceptedReport RemoteEvaluationWork.GrantCall ByteArray String :=
     ⟨⟨500, 0⟩, ⟨⟨⟨500, 0⟩, 3, ⟨4, none, "producer"⟩⟩, "h16-input".toUTF8, rule.authority⟩,
@@ -242,6 +233,17 @@ def main (args : List String) : IO Unit := do
     check (← Managed.hasActivationBarrier tx) "expected barrier fleet with warm_worker_activations"
     ExecutorDirectory.Postgres.provision tx ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
     let pool19 ← Managed.reopen tx fleet 19
+    let some pin19 := pool19.store.lineage | throw (IO.userError "missing lineage on barrier fleet")
+    let replanCfg : DurableQueue.PostgresAdmission.Identity.Config :=
+      ⟨pin19, ← DurableQueue.PostgresAdmission.Identity.freshOrigin, fleet.pool, limits, #[], none, none⟩
+    discard <| PostgresJobsetRunRegistry.openWith tx
+    let replanRegistry ← PostgresRealizationRegistration.openWith tx
+      DurableQueue.firstRealization
+      DurableQueue.lastRealization
+    DurableQueue.PostgresAdmission.Identity.provisionSource tx replanCfg
+    DurableQueue.PostgresAdmission.Identity.provisionLedger tx tx replanCfg .managedWarm
+    DurableQueue.PostgresAdmission.Identity.provisionCaller tx tx replanCfg .managedWarm
+    DurableQueue.PostgresAdmission.Identity.provisionEnrollment tx tx replanCfg .managedWarm
     let pool20 ← Managed.reopen tx fleet 20
     let route19 := fleet.route 19
 
@@ -423,7 +425,7 @@ def main (args : List String) : IO Unit := do
         let m19Live ← findMember inspLive 19
         let b19Live : ActivationBinding ← IO.ofExcept (fromJson? (← IO.ofExcept (m19Live.getObjVal? "activationBinding")))
         discard <| activateGroupMember psql cfgLive b19Live
-        testH16Case1Replan psql tx fleet limits cfgLive actor20
+        testH16Case1Replan psql tx fleet limits replanCfg replanRegistry cfgLive actor20
       -- H16 Request #3a: Adding a new claimant row to warm_workers seeds warm_worker_activations
       -- unactivated (opening_seq = 0, activated = false) via seed_warm_worker_activation_barrier
       -- while preserving existing holds and fencing grants for the new claimant.
