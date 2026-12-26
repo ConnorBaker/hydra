@@ -18,6 +18,8 @@ program
     import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-managed-warm-scaler-postgres";
       inherit program;
-      extraArgs = [ "${postgresql}/bin/psql" ];
+      runtimeEnv = {
+        HYDRA_PSQL = "${postgresql}/bin/psql";
+      };
     };
 }

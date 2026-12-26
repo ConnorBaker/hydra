@@ -25,10 +25,6 @@ name = "hydra-lib-foundation"
 path = "../../packages/foundation/core"
 
 [[require]]
-name = "hydra-lib-foundation-io"
-path = "../../packages/foundation/core-io"
-
-[[require]]
 name = "hydra-lib-queue-nix"
 path = "../../packages/control/queue/implementations/nix"
 

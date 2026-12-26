@@ -89,7 +89,7 @@ private def symbol (fn : Expr) : MetaM String := do
       `Hydra.BackendSubstitution.observations, `Hydra.Service.denotation, `Hydra.Service.Refines,
       `Hydra.Service.prefixes, `Set, `List, `Nat, `Finset, `List.filterMap, `List.length, `Sum, `Option, `Set.range,
       `Set.image, `Stream'.Seq, `Stream'.Seq.take, `Option.some, `Option.none,
-      `Except.ok, `True, `False, `Finset].contains n do
+      `Except.ok, `True, `False].contains n do
     throwError "Unsupported formula symbol {n}"
   checkFresh (.mkSimple n.getString!)
   return ← identifier n
@@ -132,6 +132,9 @@ private partial def render (expr : Expr) (outer : Nat := 0) : MetaM String := do
   let args ← arguments fn e.getAppArgs
   match n, args with
   | `Membership.mem, [s, x] => infixTeX 6 "\\in" x s
+  | `OfNat.ofNat, [lit] =>
+    if let some k := lit.rawNatLit? then return toString k
+    throwError "Unsupported numeric literal {e}"
   | `Max.max, [a,b] | `Min.min, [a,b] =>
     unless [`Set, `Finset].contains ((← inferType a).getAppFn.constName?.getD .anonymous) do
       throwError "Expected a set operation in {e}"
@@ -174,22 +177,30 @@ private def allowedClasses : List Name :=
    `OrderTop, `OrderBot, `Ord, `BEq, `LawfulBEq, `Hashable, `LawfulHashable,
    `TransCmp, `LawfulEqCmp, `MonoidHomClass, `OrderHomClass, `FunLike, `DFunLike]
 
+private def restrictedType? (ty : Expr) : Bool :=
+  ty.isAppOf `Subtype || ty.isAppOf `Fin ||
+  ty.isAppOf `ClosureOperator || ty.isAppOf `GaloisConnection ||
+  ty.isAppOf `MonoidHom || ty.isAppOf `OrderHom
+
 /-- Render the proposition of a checked declaration, treating leading data and
-type parameters as fixed in context. Every proof premise stays visible. -/
+type parameters as fixed in context. Every proof premise stays visible, and
+restricted or dependent non-typeclass binders retain explicit domain hypotheses. -/
 partial def formulaTeX (type : Expr) : MetaM String := do
   unless ← isProp type do throwError "Expected a proposition for a formula"
   let rec statement (e : Expr) : MetaM String := do
     let .forallE n ty body bi := e.consumeMData | return ← render e
     if ← isProp ty then return ← render e
-    if ty.isAppOf `Subtype || ty.isAppOf `Fin then
-      throwError "Restricted formula parameter {n} needs its domain"
     if bi.isInstImplicit then
       let head := ty.getAppFn.constName?.getD .anonymous
-      unless ty.isApp && ty.appArg!.isFVar && allowedClasses.contains head do
+      unless (← Lean.Meta.isClass? ty).isSome && allowedClasses.contains head do
         throwError "Unsupported formula instance {ty}"
-    for d in ← getLCtx do
-      if ty.containsFVar d.fvarId && !typeFamily d.type then
-        throwError "Dependent formula parameter {n}"
+    let hasDepNonType := (← getLCtx).any fun d => ty.containsFVar d.fvarId && !typeFamily d.type
+    if !bi.isInstImplicit && (restrictedType? ty || hasDepNonType) then
+      checkFresh n
+      let var ← identifier n
+      let dom ← render ty 7
+      let rest ← withLocalDecl n bi ty fun x => statement (body.instantiate1 x)
+      return "\\forall " ++ var ++ " \\in " ++ dom ++ ",\\; " ++ rest
     unless body.hasLooseBVar 0 do throwError "Unused formula parameter {n}"
     if !bi.isInstImplicit then checkFresh n
     withLocalDecl n bi ty fun x => statement (body.instantiate1 x)

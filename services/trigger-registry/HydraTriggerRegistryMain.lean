@@ -79,11 +79,7 @@ private def openRegistry (config : Config) (bootstrap : Bool) : IO (JobsetRunReg
 private def serve (file bind : String) (bootstrap := false) : IO Unit := do
   let some ep := Cli.ParseableType.parse? (τ := Hydra.ServiceCli.EndpointAddr) bind
     | throw (IO.userError usage)
-  let (host, port) :=
-    if bind.startsWith "[" && ep.host.startsWith "[" && ep.host.endsWith "]" then
-      (((ep.host.drop 1).dropEnd 1).toString, ep.port.val)
-    else
-      (ep.host, ep.port.val)
+  let (host, port) := (ep.host, ep.port.val)
   let validHost := if bind.startsWith "[" then (Std.Net.IPv6Addr.ofString host).isSome
     else (Std.Net.IPv4Addr.ofString host).isSome
   unless validHost do throw (IO.userError usage)

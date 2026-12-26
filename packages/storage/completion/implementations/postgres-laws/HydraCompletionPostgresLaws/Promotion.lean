@@ -89,6 +89,37 @@ public theorem ReadCut.protected_read {cut : ReadCut} {plan : Plan} {statement :
       exact ⟨rfl, rfl, rfl, ⟨rfl, advanced⟩, result, row, bound, hbatch, fields, parsed, pos⟩
   · exfalso; apply Triple.of_ok captured; vcgen
 
+/-- Non-cooperative fenced promotion is admissible iff fence evidence is present
+and valid, and the standby WAL tail is complete (in recovery, unpaused, with
+matching `replayLsn` and `receiveLsn`). -/
+public theorem fencedPromotionAdmissible_eq_true_iff (fenceEvidence : Option String)
+    (inRecovery paused : Bool) (replayLsn receiveLsn : Option Nat) :
+    fencedPromotionAdmissible fenceEvidence inRecovery paused replayLsn receiveLsn = true ↔
+      ∃ ev r, fenceEvidence = some ev ∧ validFenceEvidence ev = true ∧
+        inRecovery = true ∧ paused = false ∧ replayLsn = some r ∧ receiveLsn = some r := by
+  unfold fencedPromotionAdmissible walTailComplete
+  cases fenceEvidence with
+  | none => simp
+  | some ev =>
+    cases replayLsn <;> cases receiveLsn <;>
+      simp [Bool.and_eq_true, and_assoc]
+    intro _ _ _
+    exact eq_comm
+
+/-- A `FencePayload` matches a promotion `Plan` iff its `systemId`, `writer`,
+`epoch`, and `operation` match exactly, `authority` is nonempty and NUL-free,
+and `confirmation` passes `validFenceEvidence`. -/
+public theorem FenceAttestation.matchesPlan_iff (payload : FencePayload) (plan : Plan) :
+    payload.matchesPlan plan = true ↔
+      payload.systemId = plan.systemId ∧
+      payload.writer = plan.request.expected.writer ∧
+      payload.epoch = plan.request.expected.epoch ∧
+      payload.operation = plan.request.operation ∧
+      payload.authority.trimAscii.toString.isEmpty = false ∧
+      payload.authority.contains '\x00' = false ∧
+      validFenceEvidence payload.confirmation = true := by
+  simp [FencePayload.matchesPlan, Bool.and_eq_true, beq_iff_eq, and_assoc]
+
 end
 
 end Hydra.Completion.Postgres.Promotion

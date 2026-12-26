@@ -424,19 +424,6 @@ def receiveChecked {α : Type}
     unless result.status.code == .ok do return .error (.status result.status)
     return (decode result.message).mapError .invalidReply
 
-/-- Send a deadline-bounded unary request carrying a fresh 32-byte invocation
-nonce via `UnaryEndpoint.callBodyBefore`, then check and decode the reply
-against the exact encoded request bytes. -/
-def callInvokedUnary {α : Type} (spec : UnaryEndpoint) (endpoint : Endpoint)
-    (encodeRequest : ByteArray → ByteArray)
-    (decodeReply : ByteArray → ByteArray → Except String α) : IO (Except CallError α) := do
-  let deadline ← endpoint.deadline
-  let nonce ← IO.getRandomBytes 32
-  let request := encodeRequest nonce
-  match ← (spec.callBodyBefore endpoint deadline request).toBaseIO with
-  | .error cause => return .error (.transport cause)
-  | .ok bytes => return (decodeReply request bytes).mapError .invalidReply
-
 /-- Classified error returned by a checked unary gRPC client call. -/
 inductive UnaryError where
   /-- Transport, socket, or deadline failure before a checked reply was obtained. -/

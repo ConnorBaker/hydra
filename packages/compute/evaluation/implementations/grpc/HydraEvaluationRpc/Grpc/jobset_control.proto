@@ -15,6 +15,10 @@ service JobsetEvaluation {
   // messages require ascending field order, minimal varints and each field
   // exactly once, matching the generated codecs.
   rpc Prelaunch(PrelaunchRequest) returns (PrelaunchReply);
+  // Read live drain and active-producer status without fencing new Starts.
+  rpc InspectListener(ListenerControlRequest) returns (ListenerStatusReply);
+  // Fence new Starts on one listener instance and report its quiescence status.
+  rpc DrainListener(ListenerControlRequest) returns (ListenerStatusReply);
 }
 
 message StartRequest {
@@ -101,4 +105,22 @@ message StartAtAuthorityReply {
   reserved 6, 7;
   string authority = 8;
   StartAdmission admission = 9;
+}
+
+message ListenerControlRequest {
+  string authority = 1;
+  uint32 has_epoch = 2;
+  string epoch = 3;
+  string expected_instance = 4;
+}
+
+message ListenerStatusReply {
+  string authority = 1;
+  uint32 has_epoch = 2;
+  string epoch = 3;
+  string listener_instance = 4;
+  uint32 draining = 5;
+  string pending_starts = 6;
+  string active_producers = 7;
+  string active_attempts_json = 8;
 }

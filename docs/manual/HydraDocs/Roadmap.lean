@@ -225,7 +225,7 @@ Across gateway contention, worker replacement, and authority changes, replicated
 `caller_replay` establishes idempotent trigger replay across contention and `Transfer.history` establishes protected history preservation and old-writer fencing across promotion.
 :::
 
-:::theorem "deployed-multi-service-conformance" (parent := "running-jobset") (uses := "database-failover-refinement, partition-promotion-provider-refinement, replicated-controller-refinement") (lean := "Hydra.Execution.DeployedConformance.end_to_end_conformance, Hydra.Controller.Replicated.progress_under_failover")
+:::theorem "deployed-multi-service-conformance" (parent := "running-jobset") (uses := "database-failover-refinement, partition-promotion-provider-refinement, replicated-controller-refinement") (tags := "open-obligation") (lean := "Hydra.Execution.DeployedConformance.end_to_end_conformance, Hydra.Controller.Replicated.progress_under_failover")
 Over one unified `DeployedTopology` and `DeployedExecution` trace, `PartitionFence.check`'s verified fence authorizes the exact `Failover.Transfer` whose promoted writer epoch preserves the explained history and exposed terminal decisions across both call cohorts, permits fresh commits on pending generations, and permanently fences the superseded writer epoch, closed acknowledgement register, and exclusive supervisor (`end_to_end_conformance`). Any infinite fair execution of a matching controller starting at the promoted state `states 0 = after` refines its specification and delivers responses for pending obligations (`surviving_service_fences_and_progresses`).
 :::
 

@@ -6,7 +6,6 @@ import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.Profiles.LaunchBinding
 import HydraEvaluationNixCache.ManagedIets.JoinReceipt
 import HydraFoundation.Cli
-import HydraFoundationIo.ServiceCli
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.Reconciler.Config
 import HydraQueuePostgres.Reconciler.Runtime
@@ -464,8 +463,6 @@ private def execute : ReconcilerCommand → IO Unit
   | .inspectGroupBudget psql path peerPaths => inspectGroupBudget psql path peerPaths
   | .reconcile psql path command => reconcile psql path command
 
-public def main (args : List String) : IO Unit := do
-  let (pfx, rest) := if args.length > 1 then Hydra.ServiceCli.normalizeLegacyToolPrefix 1 false args else (#[], args)
-  let dispatched := if pfx.isEmpty then args else pfx.toList ++ rest
+public def main (args : List String) : IO Unit :=
   Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs (fun cmd =>
-    try execute cmd finally Hydra.Sql.Postgres.closePool) dispatched
+    try execute cmd finally Hydra.Sql.Postgres.closePool) args

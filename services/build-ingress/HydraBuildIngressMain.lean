@@ -10,7 +10,7 @@ open Cli Hydra.ServiceCli Hydra.Controller.BuildIngress
 private def runServe (p : Parsed) : IO UInt32 := do
   let some file := (p.positionalArg? "config").map (·.as! System.FilePath)
     | throw (IO.userError "usage: hydra-build-ingress CONFIG 127.0.0.1:PORT")
-  let some bind := (p.positionalArg? "bind").bind (fun a => ParseableType.parse? (τ := EndpointAddr) a.value)
+  let some bind := (p.positionalArg? "bind").map (·.as! EndpointAddr)
     | throw (IO.userError "usage: hydra-build-ingress CONFIG 127.0.0.1:PORT")
   unless bind.host == "127.0.0.1" do
     throw (IO.userError "usage: hydra-build-ingress CONFIG 127.0.0.1:PORT")

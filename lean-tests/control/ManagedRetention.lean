@@ -1,4 +1,4 @@
-import HydraCompletionSQLiteLaws.Runtime.ManagedRetention
+import HydraCompletionSQLite.ManagedRetention
 import HydraDeliveryNix.ManagedPublication
 import HydraTestSupport.Assertions
 

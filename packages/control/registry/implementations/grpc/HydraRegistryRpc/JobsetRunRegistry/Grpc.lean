@@ -127,14 +127,26 @@ private def putVarint (bytes : ByteArray) (number : Nat) (value : UInt64) : Byte
 private def readUInt64Field (fields : Array Field) (number : Nat) : Except String UInt64 :=
   pure ((Hydra.Transport.Proto.ProtoSchema.fieldUInt64? fields number).getD 0)
 
-/-- Wire representation of a single trigger-registry entry (proto3 implicit zero). -/
+/-- Wire representation of a single trigger-registry entry. Emits all 5 fields
+explicitly (including `number = 0`), matching `TriggerRegistryGateway.py`. -/
 structure WireEntry where
   trigger : ByteArray := ByteArray.empty
   request : ByteArray := ByteArray.empty
   binding : ByteArray := ByteArray.empty
   invocation : UInt64 := 0
   number : UInt64 := 0
-  deriving Inhabited, Hydra.Transport.Proto.ProtoSchema.ProtoMessage
+  deriving Inhabited
+
+@[expose] def WireEntry.schema : Hydra.Transport.Proto.ProtoSchema.ProtoSchema :=
+  [⟨1, .bytes, true⟩, ⟨2, .bytes, true⟩, ⟨3, .bytes, true⟩, ⟨4, .uint64, true⟩, ⟨5, .uint64, true⟩]
+
+@[expose] def WireEntry.iso :
+    Hydra.Transport.Proto.ProtoSchema.MessageIso WireEntry.schema WireEntry where
+  toValues m := (m.trigger, m.request, m.binding, m.invocation, m.number, ())
+  ofValues v := ⟨v.1, v.2.1, v.2.2.1, v.2.2.2.1, v.2.2.2.2.1⟩
+
+def WireEntry.encode (m : WireEntry) : ByteArray := WireEntry.iso.encode m
+def WireEntry.decode (b : ByteArray) : Except String WireEntry := WireEntry.iso.decode b
 
 private abbrev Shape := Array (Nat × WireType)
 
@@ -142,15 +154,35 @@ private def scopeShape : Shape := #[(1, .lengthDelimited), (2, .lengthDelimited)
 
 private def decodeShape (bytes : ByteArray) (shape : Shape) (repeated : Option Nat := none) :
     Except String (Array Field) := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)
-  let mut seen := #[]
-  for field in fields do
-    unless shape.any (fun expected => expected.1 == field.number && expected.2 == field.wireType) do
+  let source := Bytes.Slice.ofByteArray bytes
+  let mut seen : Array Nat := #[]
+  let mut out : Array Field := #[]
+  let mut pos := 0
+  for _ in [:bytes.size] do
+    if pos == bytes.size then break
+    let (key, start) ← Hydra.Transport.Proto.Strict.readUInt32 source pos "trigger registry"
+    let fieldNum := key / 8
+    let wireNat := key % 8
+    unless fieldNum > 0 &&
+        shape.any (fun expected => expected.1 == fieldNum && expected.2.toNat == wireNat) do
       throw "unknown protobuf field or unexpected wire type in trigger registry message"
-    if repeated != some field.number then
-      if seen.contains field.number then throw "duplicate singular field in trigger registry message"
-      seen := seen.push field.number
-  return fields
+    if repeated != some fieldNum then
+      if seen.contains fieldNum then throw "duplicate singular field in trigger registry message"
+      seen := seen.push fieldNum
+    match wireNat with
+    | 0 =>
+      let (v, next) ← Hydra.Transport.Proto.Strict.readUInt64 source start "trigger registry"
+      out := out.push ⟨fieldNum, .varint, Proto.Wire.encodeVarint ByteArray.empty v⟩
+      pos := next
+    | 2 =>
+      let (len, next) ← Hydra.Transport.Proto.Strict.readUInt64 source start "trigger registry"
+      let finish := next + len.toNat
+      unless finish ≤ bytes.size do throw "truncated trigger registry field"
+      out := out.push ⟨fieldNum, .lengthDelimited, bytes.extract next finish⟩
+      pos := finish
+    | _ => throw "unsupported wire type in trigger registry message"
+  unless pos == bytes.size do throw "extra trigger registry fields"
+  return out
 
 private def encodeScope (authority scope : ByteArray) : ByteArray :=
   fieldBytes 1 authority ++ fieldBytes 2 scope

@@ -2,7 +2,6 @@ module
 
 import HydraDirect.RunCli
 import HydraFoundation.Cli
-import HydraFoundationIo.ServiceCli
 import HydraSqlSQLite.Client
 
 open Hydra.Direct.RunCli
@@ -20,16 +19,7 @@ private def parseArgs : List String → Except String RunCommand
     .ok (.controller evaluator nix nixStore store storeDir evalArgs)
   | _ => Hydra.Cli.failUsage usage
 
-private def runSchedule (_ : Parsed) : IO UInt32 := execute .schedule
-
-private def scheduleCmd : Cli.Cmd := `[Cli|
-  schedule VIA runSchedule;
-  "Admit eligible jobs from native Iets reports read on stdin."
-]
-
 public def main (args : List String) : IO UInt32 := do
-  if args == ["schedule"] then
-    return ← Hydra.ServiceCli.runWithCleanup Hydra.Sql.SQLite.closePool scheduleCmd []
   try
     match Hydra.Cli.parseWithHelp usage parseArgs args with
     | .ok (.help text) => IO.println text *> pure 0

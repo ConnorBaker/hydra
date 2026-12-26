@@ -19,9 +19,9 @@ program
     import ../../packaging/lean/service-wrapper.nix { inherit lib writeShellApplication; } {
       name = "hydra-scheduler-highs";
       inherit program;
-      extraArgs = [
-        "${highs}/bin/highs"
-        "${coreutils}/bin/timeout"
-      ];
+      runtimeEnv = {
+        HYDRA_HIGHS = "${highs}/bin/highs";
+        HYDRA_TIMEOUT = "${coreutils}/bin/timeout";
+      };
     };
 }

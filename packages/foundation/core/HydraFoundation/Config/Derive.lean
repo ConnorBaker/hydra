@@ -3,9 +3,9 @@ module
 public import HydraFoundation.Config
 public meta import Lean.Elab.Deriving.Basic
 
-/-! Compile-time deriving handlers (`StrictFromJson`, `HasTupleIso`), string/tag
-enum bijection helper (`EnumBijection`), and decidable-proposition `Except`
-refinement helpers (`decideExcept`, `refineExcept`).
+/-! Compile-time deriving handlers (`StrictFromJson`, `JsonEnum`), string/tag
+enum bijection helper (`EnumBijection`), and order-preserving `UInt64 ↔ Int64`
+bit-flip conversion (`UInt64.toOrderedInt64` / `UInt64.ofOrderedInt64`).
 
 `Lean.Json.parse` already rejects duplicate object keys in Lean 4.37.1, so
 pairing `Lean.Json.parse` with `StrictFromJson.fromJsonStrict` rejects
@@ -15,50 +15,6 @@ while accumulating field and unknown-key diagnostics in a single pass. -/
 @[expose] public section
 
 namespace Hydra.Config
-
-/-- Decide a proposition `p`, returning `PLift p` on success or `err` on failure. -/
-def decideExcept {ε : Type u} (p : Prop) [Decidable p] (err : ε) : Except ε (PLift p) :=
-  if h : p then .ok ⟨h⟩ else .error err
-
-/-- `decideExcept` succeeds iff the proposition holds. -/
-theorem decideExcept_ok_iff {ε : Type u} {p : Prop} [Decidable p] {err : ε} {x : PLift p} :
-    decideExcept p err = .ok x ↔ p := by
-  unfold decideExcept
-  by_cases h : p
-  · simp [h]
-  · simp [h]
-
-/-- `decideExcept` fails iff the proposition is false and the error matches. -/
-theorem decideExcept_error_iff {ε : Type u} {p : Prop} [Decidable p] {err e : ε} :
-    decideExcept p err = .error e ↔ ¬p ∧ err = e := by
-  unfold decideExcept
-  by_cases h : p
-  · simp [h]
-  · simp [h]
-
-/-- Refine `x : α` with a decidable predicate `p`, returning `{ a : α // p a }` or `err`. -/
-def refineExcept {α : Type u} {ε : Type v} (p : α → Prop) [DecidablePred p]
-    (x : α) (err : ε) : Except ε { a : α // p a } :=
-  if h : p x then .ok ⟨x, h⟩ else .error err
-
-/-- `refineExcept` succeeds with `y` iff `y.val = x` and `p x`. -/
-theorem refineExcept_ok_iff {α : Type u} {ε : Type v} {p : α → Prop} [DecidablePred p]
-    {x : α} {err : ε} {y : { a : α // p a }} :
-    refineExcept p x err = .ok y ↔ y.val = x ∧ p x := by
-  unfold refineExcept
-  by_cases h : p x
-  · simp only [h, ↓reduceDIte, Except.ok.injEq, and_true]
-    exact ⟨fun hy => hy ▸ rfl, fun hy => Subtype.ext hy.symm⟩
-  · simp [h]
-
-/-- `refineExcept` fails with `e` iff `¬ p x` and `err = e`. -/
-theorem refineExcept_error_iff {α : Type u} {ε : Type v} {p : α → Prop} [DecidablePred p]
-    {x : α} {err e : ε} :
-    refineExcept p x err = .error e ↔ ¬p x ∧ err = e := by
-  unfold refineExcept
-  by_cases h : p x
-  · simp [h]
-  · simp [h]
 
 /-- Error-accumulating strict JSON decoder that rejects unknown and missing object fields. -/
 class StrictFromJson (α : Type u) where
@@ -73,9 +29,20 @@ def StrictFromJson.ofFromJson {α : Type u} [Lean.FromJson α] : StrictFromJson 
     | .ok a => .ok a
     | .error e => .error #[e]
 
+def strictJsonInt (j : Lean.Json) : Except (Array String) Int :=
+  match j with
+  | .num jn =>
+    if jn.exponent == 0 then .ok jn.mantissa
+    else .error #[s!"expected integer JSON number without exponent, got {j.compress}"]
+  | _ => .error #[s!"expected integer JSON number, got {j.compress}"]
+
 instance : StrictFromJson Bool := StrictFromJson.ofFromJson
-instance : StrictFromJson Nat := StrictFromJson.ofFromJson
-instance : StrictFromJson Int := StrictFromJson.ofFromJson
+instance : StrictFromJson Int := ⟨strictJsonInt⟩
+instance : StrictFromJson Nat where
+  fromJsonStrict j := do
+    let i ← strictJsonInt j
+    if 0 ≤ i then .ok i.toNat
+    else .error #[s!"expected non-negative integer JSON number, got {j.compress}"]
 instance : StrictFromJson Float := StrictFromJson.ofFromJson
 instance : StrictFromJson String := StrictFromJson.ofFromJson
 instance : StrictFromJson Lean.Json := ⟨fun j => .ok j⟩
@@ -89,8 +56,24 @@ instance : StrictFromJson UInt32 where
     let n ← StrictFromJson.fromJsonStrict (α := Nat) j
     if n < UInt32.size then .ok (UInt32.ofNat n)
     else .error #[s!"value {n} out of range for UInt32"]
-instance : StrictFromJson UInt64 := StrictFromJson.ofFromJson
-instance : StrictFromJson System.FilePath := StrictFromJson.ofFromJson
+instance : StrictFromJson UInt64 where
+  fromJsonStrict j :=
+    match j with
+    | .str s =>
+      if !s.isEmpty && (s == "0" || !s.startsWith "0") && s.all Char.isDigit then
+        match s.toNat? with
+        | some n =>
+          if n < UInt64.size then .ok (UInt64.ofNat n)
+          else .error #[s!"value {n} out of range for UInt64"]
+        | none => .error #[s!"invalid UInt64 string `{s}`"]
+      else .error #[s!"expected canonical decimal UInt64 string, got `{s}`"]
+    | _ => .error #[s!"expected canonical decimal UInt64 string, got {j.compress}"]
+instance : StrictFromJson System.FilePath where
+  fromJsonStrict j := do
+    let s ← StrictFromJson.fromJsonStrict (α := String) j
+    if s.isEmpty || s.contains '\x00' then
+      .error #["expected non-empty NUL-free file path"]
+    else .ok ⟨s⟩
 instance : StrictFromJson Hydra.Hex.HexBytes := StrictFromJson.ofFromJson
 instance {n : Nat} : StrictFromJson (Hydra.Hex.HexDigest n) where
   fromJsonStrict j := do
@@ -99,10 +82,6 @@ instance {n : Nat} : StrictFromJson (Hydra.Hex.HexDigest n) where
       .ok ⟨s, h⟩
     else
       .error #[s!"expected {2 * n} lowercase hex characters"]
-
-/-- Generate `bytes` random bytes encoded as a canonical lowercase hex string. -/
-def randomHexString (bytes : USize := 16) : IO String := do
-  return Hydra.Hex.encode (← IO.getRandomBytes bytes)
 
 /-- Order-preserving bijection `UInt64 → Int64` (sign-bit flip `xor 2^63`) for
 signed-integer SQLite `INTEGER` primary keys without ASCII `TEXT` sorting bugs. -/
@@ -120,6 +99,68 @@ theorem _root_.UInt64.ofOrderedInt64_toOrderedInt64 (x : UInt64) :
 theorem _root_.UInt64.toOrderedInt64_ofOrderedInt64 (y : Int64) :
     UInt64.toOrderedInt64 (UInt64.ofOrderedInt64 y) = y := by
   simp [UInt64.ofOrderedInt64, UInt64.toOrderedInt64, BitVec.xor_assoc]
+
+private theorem xor_signBit_toInt (b : BitVec 64) :
+    (b ^^^ (0x8000000000000000 : BitVec 64)).toInt = (b.toNat : Int) - 9223372036854775808 := by
+  have hlt : (b ^^^ (0x8000000000000000 : BitVec 64)).toNat =
+      if b.toNat < 2 ^ 63 then b.toNat + 2 ^ 63 else b.toNat - 2 ^ 63 := by
+    have hb : b.toNat < 2 ^ 64 := b.isLt
+    change b.toNat ^^^ 2 ^ 63 = _
+    have hbit : ∀ k m : Nat, m < 2 ^ 63 → (m + 2 ^ 63).testBit k = (m.testBit k ^^ decide (63 = k)) := by
+      intro k m hm
+      by_cases hk : k < 63
+      · have hne : 63 ≠ k := by omega
+        have hpos : 0 < 2 ^ k := Nat.two_pow_pos k
+        have hfac : 2 ^ 63 = 2 ^ k * 2 ^ (63 - k) := by
+          rw [← Nat.pow_add]; congr 1; omega
+        have hdiv : (m + 2 ^ 63) / 2 ^ k = m / 2 ^ k + 2 ^ (63 - k) := by
+          rw [hfac, Nat.add_mul_div_left m _ hpos]
+        have heven : 2 ^ (63 - k) % 2 = 0 := by
+          have hs : 63 - k = (63 - k - 1) + 1 := by omega
+          rw [hs, Nat.pow_succ]; omega
+        have hmod : (m / 2 ^ k + 2 ^ (63 - k)) % 2 = (m / 2 ^ k) % 2 := by omega
+        simp [hne, Nat.testBit, Nat.shiftRight_eq_div_pow, hdiv, hmod]
+      · by_cases heq : k = 63
+        · subst heq
+          have hlt0 : m / 2 ^ 63 = 0 := Nat.div_eq_of_lt hm
+          have hsum : (m + 2 ^ 63) / 2 ^ 63 = 1 := by
+            have h1 : (m + 2 ^ 63) / 2 ^ 63 = (m + 2 ^ 63 * 1) / 2 ^ 63 := by simp
+            rw [h1, Nat.add_mul_div_left m 1 (Nat.two_pow_pos 63), hlt0]
+          simp [Nat.testBit, Nat.shiftRight_eq_div_pow, hlt0, hsum]
+        · have hne : 63 ≠ k := by omega
+          have hpow : 2 ^ 64 ≤ 2 ^ k := Nat.pow_le_pow_right (by decide) (by omega)
+          have hlt1 : m < 2 ^ k := by omega
+          have hlt2 : m + 2 ^ 63 < 2 ^ k := by omega
+          simp [hne, Nat.testBit_lt_two_pow hlt1, Nat.testBit_lt_two_pow hlt2]
+    split <;> rename_i h
+    · apply Nat.eq_of_testBit_eq; intro k
+      rw [Nat.testBit_xor, Nat.testBit_two_pow, hbit k b.toNat h]
+    · apply Nat.eq_of_testBit_eq; intro k
+      have hm : b.toNat - 2 ^ 63 < 2 ^ 63 := by omega
+      have hnb : b.toNat.testBit k = ((b.toNat - 2 ^ 63).testBit k ^^ decide (63 = k)) := by
+        have hstep := hbit k (b.toNat - 2 ^ 63) hm
+        rwa [Nat.sub_add_cancel (by omega : 2 ^ 63 ≤ b.toNat)] at hstep
+      rw [Nat.testBit_xor, Nat.testBit_two_pow, hnb]
+      cases (b.toNat - 2 ^ 63).testBit k <;> cases decide (63 = k) <;> rfl
+  rw [BitVec.toInt_eq_toNat_cond, hlt]
+  have hb := b.isLt
+  split <;> split <;> omega
+
+theorem _root_.UInt64.lt_iff_toOrderedInt64_lt (a b : UInt64) :
+    a < b ↔ a.toOrderedInt64 < b.toOrderedInt64 := by
+  change a.toBitVec < b.toBitVec ↔
+    (a.toBitVec ^^^ (0x8000000000000000 : BitVec 64)).slt
+      (b.toBitVec ^^^ (0x8000000000000000 : BitVec 64))
+  rw [BitVec.lt_def, BitVec.slt_iff_toInt_lt, xor_signBit_toInt, xor_signBit_toInt]
+  omega
+
+theorem _root_.UInt64.le_iff_toOrderedInt64_le (a b : UInt64) :
+    a ≤ b ↔ a.toOrderedInt64 ≤ b.toOrderedInt64 := by
+  change a.toBitVec ≤ b.toBitVec ↔
+    (a.toBitVec ^^^ (0x8000000000000000 : BitVec 64)).sle
+      (b.toBitVec ^^^ (0x8000000000000000 : BitVec 64))
+  rw [BitVec.le_def, BitVec.sle_iff_toInt_le, xor_signBit_toInt, xor_signBit_toInt]
+  omega
 
 instance {α : Type u} [StrictFromJson α] : StrictFromJson (Option α) where
   fromJsonStrict
@@ -150,10 +191,22 @@ def parseStrict {α : Type u} [StrictFromJson α] (raw : String) :
   | .ok j => StrictFromJson.fromJsonStrict j
 
 /-- Field-level decoding policy separating optional (`Option α`) from required fields
-(so required `Lean.Json` fields still fail when omitted). -/
+(so required `Lean.Json` fields still fail when omitted, and `Option (Option α)`
+distinguishes absent keys from explicit `null`). -/
 class StrictJsonField (α : Type) where
   /-- Decode field `k` from object `obj`. -/
   decodeAt : Std.TreeMap.Raw String Lean.Json compare → String → Except (Array String) α
+
+instance (priority := high + 10) {α : Type} [StrictFromJson α] :
+    StrictJsonField (Option (Option α)) where
+  decodeAt obj k :=
+    match obj.get? k with
+    | none => .ok none
+    | some .null => .ok (some none)
+    | some v =>
+      match StrictFromJson.fromJsonStrict (α := Option α) v with
+      | .ok a => .ok (some a)
+      | .error es => .error (es.map (s!"field `{k}`: {·}"))
 
 instance (priority := high) {α : Type} [StrictFromJson α] : StrictJsonField (Option α) where
   decodeAt obj k :=
@@ -179,6 +232,11 @@ def decodeField (obj : Std.TreeMap.Raw String Lean.Json compare) (k : String)
     (α : Type) [StrictJsonField α] : Except (Array String) α :=
   StrictJsonField.decodeAt obj k
 
+/-- Decode a JSON object field strictly when present, or use `default` when the key is absent. -/
+def decodeFieldWithDefault (obj : Std.TreeMap.Raw String Lean.Json compare) (k : String)
+    {α : Type} [StrictJsonField α] (default : α) : Except (Array String) α :=
+  if obj.contains k then StrictJsonField.decodeAt obj k else .ok default
+
 /-- Collect diagnostics for every key in `obj` not listed in `allowed`. -/
 def checkOnlyKeys (obj : Std.TreeMap.Raw String Lean.Json compare) (allowed : Array String) :
     Array String :=
@@ -193,26 +251,6 @@ def apValidate {α β : Type} (ef : Except (Array String) (α → β))
   | .error e1, .ok _ => .error e1
   | .ok _, .error e2 => .error e2
   | .error e1, .error e2 => .error (e1 ++ e2)
-
-scoped infixl:60 " <*>! " => apValidate
-
-/-- Structural bijection between a record type `α` and a nested product representation `β`. -/
-structure MessageIso (α β : Type) where
-  /-- Project a record value into its nested product representation. -/
-  toTuple : α → β
-  /-- Reconstruct a record value from its nested product representation. -/
-  ofTuple : β → α
-  /-- Reconstructing after projecting recovers the original value. -/
-  left_inv : ∀ x, ofTuple (toTuple x) = x
-  /-- Projecting after reconstructing recovers the original tuple. -/
-  right_inv : ∀ y, toTuple (ofTuple y) = y
-
-/-- Typeclass witnessing a canonical nested-product isomorphism for a structure `α`. -/
-class HasTupleIso (α : Type) where
-  /-- Nested product type matching `α`'s field order. -/
-  TupleRepr : Type
-  /-- Proven bijection between `α` and `TupleRepr`. -/
-  iso : MessageIso α TupleRepr
 
 /-- Partial bijection between an enum type `α` and canonical tags `τ` (typically `String`).
 Induces an `Equiv` between `α` and the valid-tag subtype `{ t : τ // (ofTag t).isSome }`. -/
@@ -302,15 +340,34 @@ private def checkDerivableStructure (handler : String) (declName : Name) :
 open Lean Elab Command Meta Hydra.Config in
 /-- Deriving handler for `Hydra.Config.StrictFromJson` on single-constructor structures. -/
 private def Hydra.Config.mkStrictFromJsonHandler (typeNames : Array Name) : CommandElabM Bool := do
-  if h : typeNames.size = 1 then
-    let declName := typeNames[0]
+  if typeNames.isEmpty then return false
+  let env ← getEnv
+  for declName in typeNames do
     let some (info, ctor) ← checkDerivableStructure "StrictFromJson" declName | return false
     let ctorName := ctor.name
     let allowedTerms : Array Term := info.fieldNames.map (Syntax.mkStrLit ·.toString)
     let objIdent := mkIdent `obj
     let mut appTerm : Term ← `(Except.ok $(mkIdent ctorName))
     for fn in info.fieldNames do
-      appTerm ← `(apValidate $appTerm (decodeField $objIdent $(Syntax.mkStrLit fn.toString) _))
+      let fieldDecode ← match getDefaultFnForField? env declName fn with
+        | some defaultFn =>
+          let ci ← getConstInfo defaultFn
+          if ci.type.getNumHeadForalls != 0 then
+            throwError "cannot derive StrictFromJson for structure `{declName}` with dependent default value for field `{fn}`"
+          let defaultTerm ← liftTermElabM do
+            let raw := match ci.value? with
+              | some val =>
+                -- Unwrap `id` inserted by structure field default elaboration to avoid
+                -- Lean 4.37.1 ExplicitBoxing IR panic on `id "literal"` and keep defaults exposed.
+                match val.getAppFn, val.getAppArgs with
+                | .const ``id _, #[_, inner] => inner
+                | _, _ => val
+              | none => mkConst defaultFn
+            PrettyPrinter.delab raw
+          `(decodeFieldWithDefault $objIdent $(Syntax.mkStrLit fn.toString) $defaultTerm)
+        | none =>
+          `(decodeField $objIdent $(Syntax.mkStrLit fn.toString) _)
+      appTerm ← `(apValidate $appTerm $fieldDecode)
     elabCommand <| ← `(
       instance : StrictFromJson $(mkIdent declName) where
         fromJsonStrict j :=
@@ -321,91 +378,47 @@ private def Hydra.Config.mkStrictFromJsonHandler (typeNames : Array Name) : Comm
             match ($appTerm) with
             | .ok val => if unknownErrs.isEmpty then .ok val else .error unknownErrs
             | .error fieldErrs => .error (fieldErrs ++ unknownErrs))
-    return true
-  else return false
+  return true
 
 initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.StrictFromJson Hydra.Config.mkStrictFromJsonHandler
 
-open Lean Elab Command Meta in
-private partial def mkNestedProdType : List Term → MacroM Term
-  | [] => `(Unit)
-  | [t] => pure t
-  | t :: ts => do `($t × $(← mkNestedProdType ts))
-
-open Lean Elab Command Meta in
-private partial def mkNestedProdVal : List Term → MacroM Term
-  | [] => `(())
-  | [v] => pure v
-  | v :: vs => do `(($v, $(← mkNestedProdVal vs)))
-
-open Lean Elab Command Meta in
-private def mkTupleProj (root : Term) (idx total : Nat) : MacroM Term := do
-  let mut cur := root
-  for _ in [:idx] do cur ← `($(cur).2)
-  if idx + 1 < total then cur ← `($(cur).1)
-  return cur
-
 open Lean Elab Command Meta Hydra.Config in
-/-- Deriving handler for `Hydra.Config.HasTupleIso` on structures, proving both inverse laws. -/
-private def Hydra.Config.mkHasTupleIsoHandler (typeNames : Array Name) : CommandElabM Bool := do
-  if h : typeNames.size = 1 then
-    let declName := typeNames[0]
-    let some (info, ctor) ← checkDerivableStructure "HasTupleIso" declName | return false
-    let ctorName := ctor.name
-    let fieldNames := info.fieldNames.toList
-    let fieldTypes ← liftTermElabM <| fieldNames.mapM fun fn => do
-      let (_, _, retTy) ← forallMetaTelescope (← getConstInfo (declName ++ fn)).type
-      PrettyPrinter.delab retTy
-    let tupleTy ← liftMacroM <| mkNestedProdType fieldTypes
-    let (xIdent, vIdent) := (mkIdent `x, mkIdent `v)
-    let toVals ← fieldNames.mapM fun fn => liftMacroM `($(mkIdent (declName ++ fn)) $xIdent)
-    let toTupleBody ← liftMacroM <| mkNestedProdVal toVals
-    let n := fieldNames.length
-    let ofArgs ← (List.range n).toArray.mapM fun i => liftMacroM <| mkTupleProj vIdent i n
-    let rightInvTactic : TSyntax `Lean.Parser.Tactic.tacticSeq ←
-      match n with
-      | 0 => `(Lean.Parser.Tactic.tacticSeq| intro y; cases y; rfl)
-      | 1 => `(Lean.Parser.Tactic.tacticSeq| intro y; rfl)
-      | _ => `(Lean.Parser.Tactic.tacticSeq| intro y; simp only [Prod.eta])
-    elabCommand <| ← `(
-      instance : HasTupleIso $(mkIdent declName) where
-        TupleRepr := $tupleTy
-        iso := {
-          toTuple   := fun $xIdent => $toTupleBody
-          ofTuple   := fun $vIdent => $(Syntax.mkApp (mkIdent ctorName) ofArgs)
-          left_inv  := by intro x; cases x; rfl
-          right_inv := by $rightInvTactic
-        })
-    return true
-  else return false
-
-initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.HasTupleIso Hydra.Config.mkHasTupleIsoHandler
-
-open Lean Elab Command Meta Hydra.Config in
-/-- Convert a camelCase constructor name to canonical lowercase kebab-case (e.g. `fooBar` → `"foo-bar"`). -/
+/-- Convert a camelCase, acronym, or snake_case constructor name to canonical lowercase kebab-case
+(e.g. `fooBar` → `"foo-bar"`, `HTTPSProxy` → `"https-proxy"`, `foo_bar` → `"foo-bar"`). -/
 private def toKebabCase (s : String) : String := Id.run do
+  let cs := s.toList.toArray
   let mut out := ""
-  let mut prevLower := false
-  for c in s.toList do
-    if c.isUpper then
-      if prevLower then out := out.push '-'
+  for i in [:cs.size] do
+    let c := cs[i]!
+    if c == '_' then
+      if !out.isEmpty && !out.endsWith "-" then
+        out := out.push '-'
+    else if c.isUpper then
+      if i > 0 then
+        let prev := cs[i - 1]!
+        let nextIsLower :=
+          match cs[i + 1]? with
+          | some n => n.isLower
+          | none => false
+        if prev != '_' && prev != '-' && (prev.isLower || prev.isDigit || (prev.isUpper && nextIsLower)) then
+          if !out.isEmpty && !out.endsWith "-" then
+            out := out.push '-'
       out := out.push c.toLower
-      prevLower := false
     else
       out := out.push c
-      prevLower := c.isLower || c.isDigit
   return out
 
 open Lean Elab Command Meta Hydra.Config in
 /-- Deriving handler for `Hydra.Config.JsonEnum` on nullary inductive types.
 Emits `JsonEnum`, `Lean.ToJson`, `Lean.FromJson`, and `StrictFromJson` with proved round-trips. -/
 private def Hydra.Config.mkJsonEnumHandler (typeNames : Array Name) : CommandElabM Bool := do
-  if h : typeNames.size = 1 then
-    let declName := typeNames[0]
-    let env ← getEnv
+  if typeNames.isEmpty then return false
+  for declName in typeNames do
     let indInfo ← getConstInfoInduct declName
     if indInfo.numParams != 0 || indInfo.numIndices != 0 then
       throwError "cannot derive JsonEnum for parameterized/indexed inductive `{declName}`"
+    if indInfo.ctors.isEmpty then
+      throwError "cannot derive JsonEnum for empty inductive `{declName}`"
     let mut tags : Array (Name × String) := #[]
     for ctor in indInfo.ctors do
       let cinfo ← getConstInfoCtor ctor
@@ -442,8 +455,7 @@ private def Hydra.Config.mkJsonEnumHandler (typeNames : Array Name) : CommandEla
     elabCommand <| ← `(
       instance : StrictFromJson $tyId :=
         (JsonEnum.bijection (α := $tyId)).strictFromJson $label)
-    return true
-  else return false
+  return true
 
 initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.JsonEnum Hydra.Config.mkJsonEnumHandler
 

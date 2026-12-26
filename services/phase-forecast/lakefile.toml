@@ -5,10 +5,6 @@ name           = "hydra-phase-forecast"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-foundation"
-path = "../../packages/foundation/core"
-
-[[require]]
 name = "hydra-lib-foundation-io"
 path = "../../packages/foundation/core-io"
 

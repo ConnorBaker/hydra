@@ -7,6 +7,7 @@ module
 
 public import Grpc
 public import Proto
+public import HydraTransport.Grpc
 public import HydraTransport.Proto.Schema
 
 @[expose] public section
@@ -112,7 +113,7 @@ structure ListenerStatusReply where
 /-- Register a typed unary handler for `JobsetEvaluation/StartAtAuthority`. -/
 def registerJobsetEvaluationStartAtAuthority (s : Grpc.Server)
     (h : StartAtAuthorityRequest → IO (StartAtAuthorityReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.evaluator.v1.JobsetEvaluation" "StartAtAuthority" fun reqBytes => do
+  Hydra.Transport.Grpc.registerUnary s "hydra.evaluator.v1.JobsetEvaluation" "StartAtAuthority" fun reqBytes => do
     match StartAtAuthorityRequest.decode reqBytes with
     | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
     | .ok req =>
@@ -122,7 +123,7 @@ def registerJobsetEvaluationStartAtAuthority (s : Grpc.Server)
 /-- Register a typed unary handler for `JobsetEvaluation/Prelaunch`. -/
 def registerJobsetEvaluationPrelaunch (s : Grpc.Server)
     (h : PrelaunchRequest → IO (PrelaunchReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.evaluator.v1.JobsetEvaluation" "Prelaunch" fun reqBytes => do
+  Hydra.Transport.Grpc.registerUnary s "hydra.evaluator.v1.JobsetEvaluation" "Prelaunch" fun reqBytes => do
     match PrelaunchRequest.decode reqBytes with
     | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
     | .ok req =>

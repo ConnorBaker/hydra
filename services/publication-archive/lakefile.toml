@@ -13,10 +13,6 @@ name = "hydra-lib-delivery-rpc"
 path = "../../packages/control/delivery/implementations/grpc"
 
 [[require]]
-name = "hydra-lib-foundation"
-path = "../../packages/foundation/core"
-
-[[require]]
 name = "hydra-lib-foundation-io"
 path = "../../packages/foundation/core-io"
 [[lean_exe]]

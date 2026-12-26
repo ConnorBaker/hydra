@@ -88,40 +88,29 @@ private def takeScalar (tag : UInt64) (bytes : Bytes) : Option (UInt64 × Bytes)
   guard (t = tag)
   Varint.read bytes
 
-/-- Validate singular field numbers, wire types, UTF-8 text fields, and absence
-of duplicates over `Proto.Wire.decodeFields` (supports payloads up to `2^64`). -/
-private def checkShapeList (expected : Array Hydra.Transport.Proto.Strict.FieldKind)
-    (seen : Array Nat) : List Field → Option Unit
-  | [] => some ()
-  | f :: rest => do
-    guard (0 < f.number && !seen.contains f.number)
-    let some k := expected[f.number - 1]? | none
-    guard (f.wireType == k.wireType)
-    if k == .text then guard (String.fromUTF8? f.payload).isSome
-    checkShapeList expected (seen.push f.number) rest
-
-private def checkShape (bytes : ByteArray) (expected : Array Hydra.Transport.Proto.Strict.FieldKind) :
-    Option (Array Field) := do
-  let fields ← (decodeFields (Bytes.Slice.ofByteArray bytes)).toOption
-  checkShapeList expected #[] fields.toList
-  return fields
-
 private def key? (bytes : ByteArray) : Option Key := do
-  discard <| checkShape bytes #[.uint64, .uint64]
-  let wk ← (WireKey.decode bytes).toOption
+  -- Require field 1; allow proto3 implicit-zero generation on field 2.
+  let fs ← (Hydra.Transport.Proto.Strict.decodeStrict bytes
+    #[.uint64, .uint64] (· == 1) (label := "key") (maxLen64 := true)).toOption
+  let wk := WireKey.iso.ofValues (projectSchema fs WireKey.schema)
   return ⟨wk.request, wk.generation⟩
 
 private def build? (bytes : ByteArray) : Option Build := do
-  let fs ← checkShape bytes #[.text, .bytes, .text, .text, .text, .text, .text]
-  let wb ← (WireBuild.decode bytes).toOption
-  let expected := Proto.Wire.fieldString? fs 6
+  -- Require all non-optional fields {1, 2, 3, 4, 5, 7}.
+  let fs ← (Hydra.Transport.Proto.Strict.decodeStrict bytes
+    #[.text, .bytes, .text, .text, .text, .text, .text] (· != 6)
+    (label := "build") (maxLen64 := true)).toOption
+  let wb := WireBuild.iso.ofValues (projectSchema fs WireBuild.schema)
+  let expected := (fieldBytes? fs 6).bind String.fromUTF8?
   return ⟨wb.source, Hydra.Hex.encode wb.digest, wb.store_dir, wb.derivation_path,
     wb.output_name, expected, wb.policy, none⟩
 
 private def grant? (bytes : ByteArray) : Option Grant := do
-  let fs ← checkShape bytes #[.uint64, .text, .uint32]
-  guard ((Proto.Wire.fieldUInt32? fs 3).all (· ≤ 1))
-  let wg ← (WireGrant.decode bytes).toOption
+  -- Require all fields {1, 2, 3} with canonical non-overflowing varints and bool in {0, 1}.
+  let fs ← (Hydra.Transport.Proto.Strict.decodeStrict bytes
+    #[.uint64, .text, .bool] (fun _ => true)
+    (label := "grant") (maxLen64 := true)).toOption
+  let wg := WireGrant.iso.ofValues (projectSchema fs WireGrant.schema)
   let .ok n := Hydra.Transport.Proto.Strict.canonicalNat wg.assignment "assignment" | none
   return ⟨wg.operation, n, wg.charge_held⟩
 

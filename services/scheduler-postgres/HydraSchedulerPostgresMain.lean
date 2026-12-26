@@ -351,9 +351,7 @@ private def execute : SchedulerPostgresCommand → IO Unit
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
     (replanLostGroupM triggerId who actor spec fb).run ⟨c, psql⟩
 
-public def main (args : List String) : IO UInt32 := do
-  let (pfx, rest) := if args.length > 3 then Hydra.ServiceCli.normalizeLegacyToolPrefix 3 false args else (#[], args)
-  let dispatched := if pfx.isEmpty then args else pfx.toList ++ rest
+public def main (args : List String) : IO UInt32 :=
   Hydra.Cli.dispatchWrappedAt 3 usage parseArgs (fun cmd =>
     try
       execute cmd
@@ -365,4 +363,4 @@ public def main (args : List String) : IO UInt32 := do
       else
         throw cause
     finally
-      Hydra.Sql.Postgres.closePool) dispatched
+      Hydra.Sql.Postgres.closePool) args

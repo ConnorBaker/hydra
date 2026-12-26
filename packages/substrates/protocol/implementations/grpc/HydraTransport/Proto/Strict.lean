@@ -19,6 +19,8 @@ inductive FieldKind where
   | uint32
   /-- Unsigned 64-bit varint field. -/
   | uint64
+  /-- Boolean encoded as a canonical single-byte varint (`0` or `1`). -/
+  | bool
   /-- Valid UTF-8 length-delimited string field. -/
   | text
   /-- Arbitrary length-delimited bytes field. -/
@@ -28,7 +30,7 @@ inductive FieldKind where
   deriving BEq, DecidableEq, Inhabited
 
 def FieldKind.wireType : FieldKind → WireType
-  | .uint32 | .uint64 => .varint
+  | .uint32 | .uint64 | .bool => .varint
   | .text | .bytes | .nonEmptyMessage => .lengthDelimited
 
 /-- Decode one base-128 varint and verify it fits in `UInt32` without
@@ -40,8 +42,26 @@ def readUInt32 (source : Bytes.Slice) (start : Nat) (label : String := "protobuf
     throw s!"{label} field exceeds uint32"
   return (value.toNat, next)
 
+/-- Decode one base-128 varint and verify it fits in `UInt64` without overflow
+bits in a tenth byte or non-canonical overlong encoding. -/
+def readUInt64 (source : Bytes.Slice) (start : Nat) (label : String := "protobuf") :
+    Except String (UInt64 × Nat) := do
+  let (value, next) ← Proto.Wire.decodeVarint source start
+  unless (source.sub start (next - start)).toByteArray == Proto.Wire.encodeVarint ByteArray.empty value do
+    throw s!"invalid or non-canonical {label} uint64 varint"
+  return (value, next)
+
+/-- Decode one canonical single-byte boolean varint (`0` or `1`). -/
+def readBool (source : Bytes.Slice) (start : Nat) (label : String := "protobuf") :
+    Except String (UInt64 × Nat) := do
+  let (value, next) ← Proto.Wire.decodeVarint source start
+  unless value.toNat ≤ 1 &&
+      (source.sub start (next - start)).toByteArray == Proto.Wire.encodeVarint ByteArray.empty value do
+    throw s!"invalid or non-canonical {label} bool varint"
+  return (value, next)
+
 def skipField (source : Bytes.Slice) (wireNat : Nat) (start : Nat)
-    (label : String) : Except String Nat := do
+    (label : String) (maxLen64 : Bool := false) : Except String Nat := do
   match wireNat with
   | 0 =>
     let (_, next) ← Proto.Wire.decodeVarint source start
@@ -51,7 +71,10 @@ def skipField (source : Bytes.Slice) (wireNat : Nat) (start : Nat)
     unless finish ≤ source.size do throw s!"truncated {label} field"
     return finish
   | 2 =>
-    let (len, next) ← readUInt32 source start label
+    let (len, next) ← if maxLen64 then
+        let (v64, next) ← readUInt64 source start label
+        pure (v64.toNat, next)
+      else readUInt32 source start label
     let finish := next + len
     unless finish ≤ source.size do throw s!"truncated {label} field"
     return finish
@@ -64,12 +87,14 @@ def skipField (source : Bytes.Slice) (wireNat : Nat) (start : Nat)
 /-- Decode a singular-field protobuf message strictly within `maxBytes`.
 Rejects trailing unconsumed bytes, field zero, unknown fields (unless
 `allowUnknown := true`, in which case unknown fields are wire-validated and
-skipped), wrong wire types, repeated singular fields, oversized
+skipped), wrong wire types, repeated singular fields, oversized or non-canonical
 varints/lengths, invalid UTF-8 in `text` fields, empty `nonEmptyMessage`
-payloads, and missing `required` fields. -/
+payloads, and missing `required` fields. When `maxLen64 := true`, length-delimited
+field lengths are validated as canonical `UInt64` varints instead of `UInt32`. -/
 def decodeStrict (bytes : ByteArray) (fieldsSpec : Array FieldKind)
     (required : Nat → Bool) (maxBytes : Option Nat := none)
-    (label : String := "protobuf") (allowUnknown : Bool := false) :
+    (label : String := "protobuf") (allowUnknown : Bool := false)
+    (maxLen64 : Bool := false) :
     Except String (Array Field) := do
   if let some limit := maxBytes then
     unless bytes.size ≤ limit do throw s!"{label} message exceeds its size limit"
@@ -86,7 +111,7 @@ def decodeStrict (bytes : ByteArray) (fieldsSpec : Array FieldKind)
     match fieldsSpec[index]? with
     | none =>
       if allowUnknown then
-        pos ← skipField source (key % 8) start label
+        pos ← skipField source (key % 8) start label maxLen64
       else
         throw s!"unknown {label} field"
     | some expected =>
@@ -95,15 +120,22 @@ def decodeStrict (bytes : ByteArray) (fieldsSpec : Array FieldKind)
         throw s!"wrong wire type or repeated {label} field"
       let payload ← match expected, wire with
         | .uint64, .varint =>
-          let (v64, next) ← Proto.Wire.decodeVarint source start
+          let (v64, next) ← readUInt64 source start label
           pos := next
           pure (Proto.Wire.encodeVarint ByteArray.empty v64)
+        | .bool, .varint =>
+          let (vb, next) ← readBool source start label
+          pos := next
+          pure (Proto.Wire.encodeVarint ByteArray.empty vb)
         | _, .varint =>
           let (value, next) ← readUInt32 source start label
           pos := next
           pure (Proto.Wire.encodeVarint ByteArray.empty value.toUInt64)
         | _, .lengthDelimited =>
-          let (value, next) ← readUInt32 source start label
+          let (value, next) ← if maxLen64 then
+              let (v64, next) ← readUInt64 source start label
+              pure (v64.toNat, next)
+            else readUInt32 source start label
           let finish := next + value
           unless finish ≤ bytes.size do throw s!"truncated {label} field"
           pos := finish
@@ -113,7 +145,7 @@ def decodeStrict (bytes : ByteArray) (fieldsSpec : Array FieldKind)
             unless (String.fromUTF8? slice).isSome do throw s!"invalid {label} text"
           | .nonEmptyMessage =>
             if value == 0 then throw s!"empty {label} submessage"
-          | .bytes | .uint32 | .uint64 => pure ()
+          | .bytes | .uint32 | .uint64 | .bool => pure ()
           pure slice
         | _, .fixed64 | _, .fixed32 | _, .startGroup | _, .endGroup =>
           throw s!"unsupported {label} wire type"

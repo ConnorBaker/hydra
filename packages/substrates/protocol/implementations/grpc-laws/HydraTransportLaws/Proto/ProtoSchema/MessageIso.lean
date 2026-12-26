@@ -1,6 +1,7 @@
 module
 
 public import HydraTransportLaws.Proto.ProtoSchema
+public import HydraTransportLaws.Proto.ProtoSchema.DecodeStrict
 import all HydraTransportLaws.Proto.ProtoSchema
 import all Init.Data.String.Basic
 
@@ -119,15 +120,15 @@ public theorem fitsStrictField_of_le (f : FieldSpec) (v : f.kind.TypeOf) (bound 
     have hz := encodeField_default_size f v he
     rcases f with ⟨num, kind, ed⟩
     cases kind with
-    | text | bytes => dsimp only [FitsStrictField]; omega
-    | nonEmptyMessage => exact ⟨fun h => absurd (he.symm.trans h) Bool.false_ne_true, by omega⟩
+    | text | bytes => exact show _ < UInt32.size by dsimp only at hz; omega
+    | nonEmptyMessage => exact ⟨fun h => absurd (he.symm.trans h) Bool.false_ne_true, show _ < UInt32.size by dsimp only at hz; omega⟩
     | uint32 | uint64 | bool => trivial
   | true =>
     have hle := encodeField_size_le_of_emit f v he
     rcases f with ⟨num, kind, ed⟩
     cases kind with
-    | text | bytes => dsimp only [FitsStrictField]; omega
-    | nonEmptyMessage => exact ⟨fun _ => hne he, by omega⟩
+    | text | bytes => exact show _ < UInt32.size by dsimp only at hle; omega
+    | nonEmptyMessage => exact ⟨fun _ => hne he, show _ < UInt32.size by dsimp only at hle; omega⟩
     | uint32 | uint64 | bool => trivial
 
 public theorem fitsStrict_cons_of_le {f : FieldSpec} {fs : ProtoSchema}
@@ -198,6 +199,7 @@ public theorem MessageIso.decode_encode {s : ProtoSchema} {α : Type}
   unfold MessageIso.decode
   rw [decodeFields_encodeSchema s (iso.toValues m) hv.1 (fits64_all s (iso.toValues m) hsize)]
   simp only [bind, Except.bind, pure, Except.pure,
+    validateSchemaFields_rawFields s (iso.toValues m) hv.2,
     projectSchema_rawFields s (iso.toValues m) hv.2, hlaw m]
 
 /-- Universal strict validation law for any `MessageIso`. -/
@@ -215,14 +217,6 @@ public theorem MessageIso.decodeStrict_encode {s : ProtoSchema} {α : Type}
       .ok (rawFields s (iso.toValues m)).toArray :=
   decodeStrict_encodeSchema fieldsSpec required maxBytes label s (iso.toValues m)
     hv hspec hreq hreqCov hfits hsize
-
-/-- Universal round-trip law for any derived `ProtoMessage`. -/
-public theorem ProtoMessage.decode_encode {α : Type} [ProtoMessage α] (m : α)
-    (hv : ValidFieldNums (ProtoMessage.schema (α := α)))
-    (hsize : (ProtoMessage.encode m).size < UInt64.size) :
-    ProtoMessage.decode (ProtoMessage.encode m) = .ok m :=
-  MessageIso.decode_encode (ProtoMessage.iso (α := α)) m
-    (ProtoMessage.left_inv (α := α)) hv hsize
 
 /-- Universal prefix-required check for any `MessageIso`. -/
 public theorem MessageIso.checkPrefixRequired_encode {s : ProtoSchema} {α : Type}

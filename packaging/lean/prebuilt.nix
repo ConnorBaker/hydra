@@ -18,6 +18,7 @@ let
       "Mathlib.Logic.Function.Basic"
     ];
     shared = [
+      "Cli"
       "Mathlib.Algebra.BigOperators.Group.Finset.Basic"
       "Mathlib.Algebra.Group.Support"
       "Mathlib.Algebra.Order.Group.Unbundled.Basic"
@@ -64,6 +65,12 @@ let
     name = "batteries";
     roots = [ "Batteries" ];
     require = [ "batteries" ];
+    inherited = [ ];
+  };
+  cli = {
+    name = "cli";
+    roots = [ "Cli" ];
+    require = [ "Cli" ];
     inherited = [ ];
   };
   groups = [
@@ -205,13 +212,15 @@ let
     };
   built = map prebuild groups;
   # Choose once for the whole consumer. Mathlib and CSLib already provide
-  # Batteries, so a mixed graph must use their copy on every dependency path.
+  # Batteries and Cli, so a mixed graph must use their copy on every dependency path.
   select =
     modules:
     map (
       group:
       if group.name == "mathlib" && imports group modules == imports batteries modules then
         prebuild batteries
+      else if group.name == "mathlib" && imports group modules == imports cli modules then
+        prebuild cli
       else
         group
     ) (builtins.filter (group: imports group modules != [ ]) built);

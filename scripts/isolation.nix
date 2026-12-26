@@ -168,6 +168,9 @@ let
           && !(
             builtins.elem "libhydra-lean-batteries.so" linked && builtins.elem "libhydra-lean-mathlib.so" linked
           )
+          && !(
+            builtins.elem "libhydra-lean-cli.so" linked && builtins.elem "libhydra-lean-mathlib.so" linked
+          )
         ) "Duplicate native Lean provider in ${name}";
         p.drvPath
       ) rt.libraries;

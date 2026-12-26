@@ -424,6 +424,43 @@ public theorem readUInt32_encodeVarint (v : Nat) (hv : v < UInt32.size)
   simp only [bind, Except.bind, pure, Except.pure, hto, hv, hlt10, decide_true, Bool.true_or,
     Bool.true_and, ↓reduceIte]
 
+public theorem readUInt64_encodeVarint (v : UInt64)
+    (pre post : ByteArray) (label : String := "protobuf") :
+    Strict.readUInt64
+      (Bytes.Slice.ofByteArray (pre ++ encodeVarint ByteArray.empty v ++ post))
+      pre.size label =
+      .ok (v, pre.size + (encodeVarint ByteArray.empty v).size) := by
+  unfold Strict.readUInt64
+  rw [decodeVarint_append v pre post]
+  have hdiff : pre.size + (encodeVarint ByteArray.empty v).size - pre.size =
+      (encodeVarint ByteArray.empty v).size := by omega
+  have hsub : ((Bytes.Slice.ofByteArray (pre ++ encodeVarint ByteArray.empty v ++ post)).sub
+      pre.size (encodeVarint ByteArray.empty v).size).toByteArray =
+      encodeVarint ByteArray.empty v := slice_sub_mid pre (encodeVarint ByteArray.empty v) post
+  simp only [bind, Except.bind, pure, Except.pure, hdiff, hsub, beq_self_eq_true, ↓reduceIte]
+
+/-- `Strict.readBool` round-trips canonical single-byte boolean varints (`0` or `1`). -/
+public theorem readBool_encodeVarint (v : Bool)
+    (pre post : ByteArray) (label : String := "protobuf") :
+    Strict.readBool
+      (Bytes.Slice.ofByteArray
+        (pre ++ encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64 ++ post))
+      pre.size label =
+      .ok ((if v then (1 : UInt32) else 0).toUInt64,
+        pre.size + (encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64).size) := by
+  unfold Strict.readBool
+  rw [decodeVarint_append _ pre post]
+  have hle : ((if v then (1 : UInt32) else 0).toUInt64).toNat ≤ 1 := by cases v <;> decide
+  have hdiff : pre.size + (encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64).size - pre.size =
+      (encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64).size := by omega
+  have hsub : ((Bytes.Slice.ofByteArray
+      (pre ++ encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64 ++ post)).sub
+      pre.size (encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64).size).toByteArray =
+      encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64 :=
+    slice_sub_mid pre (encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64) post
+  simp only [bind, Except.bind, pure, Except.pure, hle, hdiff, hsub,
+    decide_true, beq_self_eq_true, Bool.true_and, ↓reduceIte]
+
 /-! ### Key decoding and `decodeFieldsAux` step lemmas -/
 
 public theorem key_decode_parts (field : Nat) (hf : field < 2 ^ 29) (wt : WireType) :

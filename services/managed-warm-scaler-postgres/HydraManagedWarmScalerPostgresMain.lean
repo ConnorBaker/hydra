@@ -94,8 +94,6 @@ private def mkCmd (psql : System.FilePath) : Cmd :=
 
 public def main (args : List String) : IO UInt32 := do
   let envPsql ← IO.getEnv "HYDRA_PSQL"
-  let (pfx, rest) :=
-    if args.length > 1 then normalizeLegacyToolPrefix 1 false args
-    else (#[], args)
+  let (pfx, rest) := extractLeadingTools (if envPsql.isSome then 0 else 1) 1 #[] args
   let psql : System.FilePath := System.FilePath.mk (pfx[0]?.getD (envPsql.getD "psql"))
   runWithCleanup Hydra.Sql.Postgres.closePool (mkCmd psql) rest

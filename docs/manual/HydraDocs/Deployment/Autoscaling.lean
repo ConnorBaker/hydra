@@ -85,3 +85,59 @@ On AWS/EKS or multi-host PostgreSQL clusters, `PostgresHostGroup` manages an ele
 * *Membership:* Duplicate member claimants are rejected; expansion uses `--expand-group` against the active elected epoch.
 * *Fencing:* A successor fences prior epochs before mutating idle or closed gates; held claimants are never closed while charged.
 * *Reopening:* Reconciliation reopens an unheld, non-draining gate only for a route-confirmed live `WorkerInstance`.
+
+Minimal configuration (omitted `drainRequested` defaults to `false`, `quietMs` to `1000` ms, `allowDrain` to `true`, and `allowReopen` to `true`; `timeoutMs` and `expectedWorker` are optional; decode errors report indexed `members[i]: <field>` paths):
+
+```
+{
+  "postgres": {
+    "serviceFile": "/etc/hydra/pg_service.conf",
+    "service": "hydra-managed"
+  },
+  "history": "000102030405060708090a0b0c0d0e0f",
+  "wireHistory": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+  "scope": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+  "pool": "warm-hosts",
+  "resourceLimits": [{ "name": "cpu", "maximum": 1 }],
+  "claimants": ["19"],
+  "members": [
+    {
+      "claimant": "19",
+      "host": "192.0.2.10",
+      "port": 50070,
+      "expectedWorker": "worker-19-boot-1"
+    }
+  ]
+}
+```
+
+## Operator CLI reference
+
+:::table +header
+* * Command
+  * Purpose
+* * `hydra-scheduler-postgres inspect-managed-host-group CONFIG`
+  * Read-only view of host-group members, gates, and active epoch.
+* * `hydra-scheduler-postgres register-managed-host-group CONFIG CLAIMANT INVOCATION [--no-advertise] [--once]`
+  * Register a host-group member claimant and optional route advertisement.
+* * `hydra-scheduler-postgres activate-managed-host-group CONFIG (--binding BINDING_FILE | CLAIMANT INVOCATION HOST PORT GENERATION DIRECTORY_REVISION ACTIVATION_TOKEN) [--once]`
+  * Activate a reopened gate under exact token, generation, and directory revision.
+* * `hydra-scheduler-postgres drain-managed-host-group CONFIG CLAIMANT [--once]`
+  * Request draining of a host-group member claimant without closing held slots.
+* * `hydra-scheduler-postgres recover-prejoin-managed-host CONFIG CLAIMANT (--host-termination PROVIDER INSTANCE PROOF | --never-admitted) [FALLBACK_CLAIMANT]`
+  * Recover a pre-join host-group member using termination proof or never-admitted evidence.
+* * `hydra-scheduler-postgres inspect-assignment-managed-warm-group CONFIG TRIGGER_ID`
+  * Inspect the active warm-group assignment and grant lineage for a trigger.
+* * `hydra-scheduler-postgres replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] [--require-replacement]`
+  * Replan an unused warm-group assignment onto an eligible claimant.
+* * `hydra-scheduler-postgres replan-quiesced-managed-warm-group CONFIG TRIGGER_ID CLAIMANT FALLBACK_CLAIMANT`
+  * Replan a confirmed-quiesced warm-group assignment to a fallback claimant.
+* * `hydra-scheduler-postgres replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] [--host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW]`
+  * Replan a lost warm-group worker once host or process termination is evidenced.
+* * `hydra-scheduler warm-pool ./pool.json --inspect`
+  * Read-only inspection of the local SQLite warm pool state and charges.
+* * `hydra-phase-collect --serve-baseline CONFIG IPv4:PORT`
+  * Serve challenged 32-byte `Baseline.Grpc` CPU/memory telemetry samples.
+* * `hydra-evaluation-reconciler-postgres --settle-grouped-successor CONFIG TRIGGER`
+  * Settle a grouped evaluation successor after predecessor retirement/settlement checks.
+:::

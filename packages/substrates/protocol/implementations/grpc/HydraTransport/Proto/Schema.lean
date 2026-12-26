@@ -13,7 +13,7 @@ Zero Mathlib, zero JSON. -/
 namespace Hydra.Transport.Proto.ProtoSchema
 
 open Proto.Wire (Field WireType decodeFields decodeVarint encodeBool encodeBytes encodeKey
-  encodeString encodeUInt32 encodeVarint fieldBytes? fieldBytesMany fieldString? fieldUInt32?)
+  encodeString encodeUInt32 encodeVarint fieldBytes? fieldUInt32?)
 
 /-- Encode a single unsigned 64-bit varint field onto `acc`. -/
 @[expose] public def encodeUInt64 (acc : ByteArray) (num : Nat) (v : UInt64) : ByteArray :=
@@ -55,15 +55,12 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
 
 /-- Total mapping to the corresponding `Strict.FieldKind` shape validator. -/
 @[expose] public def ScalarKind.toStrict : ScalarKind → Strict.FieldKind
-  | .uint32 | .bool => .uint32
+  | .uint32 => .uint32
+  | .bool => .bool
   | .uint64 => .uint64
   | .text => .text
   | .bytes => .bytes
   | .nonEmptyMessage => .nonEmptyMessage
-
-/-- Backward-compatible `Option` projection of `ScalarKind.toStrict`. -/
-public abbrev ScalarKind.toStrict? (k : ScalarKind) : Option Strict.FieldKind :=
-  some k.toStrict
 
 /-- Protobuf wire type used by a `ScalarKind`. -/
 @[expose] public def ScalarKind.wireType : ScalarKind → WireType
@@ -107,13 +104,15 @@ public abbrev ScalarKind.toStrict? (k : ScalarKind) : Option Strict.FieldKind :=
   | .bytes, v => v
   | .nonEmptyMessage, v => v
 
-/-- Look up a singular field value in a decoded field array. -/
+/-- Look up a singular field value in a decoded field array.
+Boolean fields read the full 64-bit varint (no 32-bit truncation) and text
+fields require valid UTF-8 (no Latin-1 fallback). -/
 @[expose] public def ScalarKind.lookupField (fields : Array Field) (num : Nat) :
     (k : ScalarKind) → Option k.TypeOf
   | .uint32 => fieldUInt32? fields num
   | .uint64 => fieldUInt64? fields num
-  | .bool => (fieldUInt32? fields num).map (· != 0)
-  | .text => fieldString? fields num
+  | .bool => (fieldUInt64? fields num).map (· != 0)
+  | .text => (fieldBytes? fields num).bind String.fromUTF8?
   | .bytes => fieldBytes? fields num
   | .nonEmptyMessage => fieldBytes? fields num
 
@@ -170,23 +169,36 @@ public structure MessageIso (s : ProtoSchema) (α : Type) where
     (iso : MessageIso s α) (m : α) : ByteArray :=
   encodeSchema s (iso.toValues m)
 
+/-- Verify that no field declared in `s` appears more than once and that every
+length-delimited occurrence of a `.text` field in `s` contains valid UTF-8. -/
+@[expose] public def validateSchemaFieldsGo (s : ProtoSchema) (seen : List Nat) :
+    List Field → Except String Unit
+  | [] => .ok ()
+  | f :: rest =>
+    match s.find? (·.num == f.number) with
+    | none => validateSchemaFieldsGo s seen rest
+    | some spec =>
+      if seen.contains f.number then
+        .error s!"duplicate singular field {f.number}"
+      else if spec.kind == .text && f.wireType == .lengthDelimited &&
+          (String.fromUTF8? f.payload).isNone then
+        .error s!"invalid UTF-8 in text field {f.number}"
+      else
+        validateSchemaFieldsGo s (f.number :: seen) rest
+
+/-- Validate singular field uniqueness and UTF-8 text payloads for schema `s`. -/
+@[expose] public def validateSchemaFields (fields : Array Field) (s : ProtoSchema) :
+    Except String Unit :=
+  validateSchemaFieldsGo s [] fields.toList
+
 /-- Derive a protobuf decoder from a `MessageIso`. Omitted scalar fields decode to
-their proto3 implicit zero/default values. -/
+their proto3 implicit zero/default values. Rejects duplicate singular fields and
+invalid UTF-8 text payloads for fields declared in `s`. -/
 @[expose] public def MessageIso.decode {s : ProtoSchema} {α : Type}
     (iso : MessageIso s α) (b : ByteArray) : Except String α := do
   let fields ← decodeFields (Bytes.Slice.ofByteArray b)
+  validateSchemaFields fields s
   return iso.ofValues (projectSchema fields s)
-
-/-- Unpacked repeated length-delimited encoder helper for nested submessages or byte arrays. -/
-@[expose] public def encodeRepeated {α : Type} (field : Nat) (items : Array α)
-    (encode : α → ByteArray) : ByteArray :=
-  items.foldl (init := ByteArray.empty) fun acc item => encodeBytes acc field (encode item)
-
-/-- Unpacked repeated length-delimited decoder helper for nested submessages or byte arrays. -/
-@[expose] public def decodeRepeated {α : Type} (field : Nat) (bytes : ByteArray)
-    (decode : ByteArray → Except String α) : Except String (Array α) := do
-  let fields ← decodeFields (Bytes.Slice.ofByteArray bytes)
-  (fieldBytesMany fields field).mapM decode
 
 /-- Typeclass associating a Lean message structure with its canonical `ProtoSchema`,
 `MessageIso`, and left-inverse proof (synthesized by `deriving ProtoMessage`). -/
@@ -206,11 +218,6 @@ public class ProtoMessage (α : Type) where
 @[expose] public def ProtoMessage.decode {α : Type} [ProtoMessage α]
     (b : ByteArray) : Except String α :=
   (ProtoMessage.iso (α := α)).decode b
-
-/-- Decode a `ProtoMessage` and require canonical re-encoding equality. -/
-@[expose] public def ProtoMessage.decodeCanonical {α : Type} [ProtoMessage α]
-    (bytes : ByteArray) (message : String := "noncanonical protobuf message") : Except String α :=
-  Strict.decodeCanonical (ProtoMessage.decode (α := α)) (ProtoMessage.encode (α := α)) bytes message
 
 end Hydra.Transport.Proto.ProtoSchema
 

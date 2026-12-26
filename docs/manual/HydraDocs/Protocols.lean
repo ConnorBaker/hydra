@@ -433,8 +433,8 @@ Evaluation shard session
 A shard binds attempt, parent, exact input and scope; begin and replay agree on assignment, and the reader accepts attributed pages within scope.
 :::
 {session_table HydraDocs.SessionDiagramData.evaluationShardTable "Evaluation shard caller transitions"}
-:::theorem "evaluation-shard-publication" (parent := "evaluation-shard-protocol") (uses := "evaluation-shard-session, mech-syntax, scoped-shard-frontier, authority-call-retry") (lean := "Hydra.Protocol.EvaluationShard.Path.publication, Hydra.Protocol.EvaluationShard.publication_trace, Hydra.Protocol.ShardDelegation.exact_receipt_after_cut")
-Publication requires a drained journal at the cited terminal count and valid scope evidence; settlement cuts before/after commit match at the caller and replay the exact receipt when retained.
+:::theorem "evaluation-shard-publication" (parent := "evaluation-shard-protocol") (uses := "evaluation-shard-session, mech-syntax, scoped-shard-frontier, authority-call-retry") (tags := "open-obligation") (lean := "Hydra.Protocol.EvaluationShard.Path.publication, Hydra.Protocol.EvaluationShard.publication_trace, Hydra.Protocol.ShardDelegation.exact_receipt_after_cut")
+Publication requires a drained journal at the cited terminal count and valid scope evidence; settlement cuts before/after commit match at the caller and replay the exact receipt when retained. Asynchronous delivery, durable settlement and replacement authority remain open.
 :::
 {session_table HydraDocs.SessionDiagramData.authorityCallTable "The shard settlement caller uses the shared authority session. After a cut, the caller cannot tell whether settlement took effect."}
 

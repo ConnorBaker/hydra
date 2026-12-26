@@ -180,28 +180,6 @@ block_extension Block.sessionDiagram (payload : Payload) where
       pure (.text (String.intercalate ". " (diagram.caption :: (diagram.edges.map (renderText diagram)).toList)))
     | Option.none => pure .empty
 
-structure Config where
-  phase : Name
-  message : Name
-  caption : String
-
-instance : Verso.ArgParse.FromArgs Config DocElabM where
-  fromArgs :=
-    Config.mk <$> .positional' `phase <*> .positional' `message <*> .positional' `caption
-
-/-- Draw phase transitions from message or move constructors, omitting any middle event index. -/
-@[block_command]
-meta def _root_.session_fsm : BlockCommandOf Config := fun cfg => do
-  let (states, transitions) ← liftM (SessionDiagramData.extract cfg.phase cfg.message)
-  let edges ← transitions.mapM fun transition => do
-    let some source := states.idxOf? transition.source
-      | throwError "session diagram: missing source phase {transition.source}"
-    let some target := states.idxOf? transition.target
-      | throwError "session diagram: missing target phase {transition.target}"
-    pure ({ label := label transition.label, source, target } : Edge)
-  Informal.Commands.serializedBlockTerm `HydraDocs.SessionDiagram.Block.sessionDiagram
-    (Payload.diagram { layout := .session, caption := cfg.caption, states := states.map label, edges })
-
 structure TableConfig where
   table : Name
   caption : String

@@ -93,17 +93,8 @@ def handle (latest : IO (Option Pair)) : _root_.Grpc.UnaryHandler := fun bytes =
 
 /-- Accept exactly one uncompressed challenge on the dedicated listener. -/
 def handler (latest : IO (Option Pair)) : H2.StreamHandler :=
-  let server := Hydra.Transport.Grpc.registerUnary { _root_.Grpc.Server.empty with maxMsgSize := challengeSize }
-    service method (handle latest)
-  let dispatch : H2.StreamHandler := server.handlerFor
-  Hydra.Transport.Grpc.limitUnaryRequest challengeSize fun stream headers data ended sent => do
-    if ended then
-      let frame := Bytes.Slice.ofByteArray data
-      unless data.size == challengeSize + 5 && frame.get! 0 == 0 &&
-          Bytes.BE.readU32 frame 1 == some challengeSize.toUInt32 do
-        let status := _root_.Grpc.Status.invalidArgument "expected one baseline challenge"
-        return { headers := _root_.Grpc.Metadata.trailersOnly status }
-    dispatch stream headers data ended sent
+  Hydra.Transport.Grpc.serveSingleFrameUnary service method challengeSize
+    "expected one baseline challenge" (handle latest)
 
 def serve (host : String) (port : UInt16) (latest : IO (Option Pair)) : IO Unit :=
   Hydra.Transport.Grpc.listenH2c { host, port } (handler latest)

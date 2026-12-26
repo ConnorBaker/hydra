@@ -15,6 +15,7 @@ import HydraTransport.Grpc.Varint
 import HydraTransportLaws.Grpc.Gzip
 import HydraTransportLaws.Proto.Strict
 import HydraTransportLaws.Proto.ProtoSchema
+import HydraTransportLaws.Proto.ProtoSchema.DecodeStrict
 import HydraTransportLaws.Proto.ProtoSchema.MessageIso
 import HydraTransportLaws.Proto.WireRoundtrip
 import Proto
@@ -230,124 +231,6 @@ private theorem scalar_read (tag value : UInt64) (rest : Bytes) :
 private theorem scalar_end (tag value : UInt64) :
     takeScalar tag (scalar tag value) = some (value, []) := by simpa only [List.append_nil] using scalar_read tag value []
 
-private theorem fieldUInt64?_cons_match_enc (num : Nat) (v : UInt64) (rest : List Field) :
-    Hydra.Transport.Proto.ProtoSchema.fieldUInt64?
-      ⟨⟨num, .varint, encodeVarint ByteArray.empty v⟩ :: rest⟩ num = some v := by
-  have hb : (num == num && WireType.varint == WireType.varint) = true := by simp; decide
-  have hd : decodeVarint (Bytes.Slice.ofByteArray (encodeVarint ByteArray.empty v)) 0 =
-      .ok (v, (encodeVarint ByteArray.empty v).size) := by
-    simpa using Hydra.Transport.Proto.WireRoundtrip.decodeVarint_encodeVarint_empty v
-  unfold Hydra.Transport.Proto.ProtoSchema.fieldUInt64?
-  rw [← Array.forIn_toList, List.forIn_cons]
-  simp only [hb, ↓reduceIte, hd, bind, pure, Id.run]
-
-private theorem fieldUInt64?_cons_skip_num (f : Field) (rest : List Field) (num : Nat)
-    (hne : f.number ≠ num) :
-    Hydra.Transport.Proto.ProtoSchema.fieldUInt64? ⟨f :: rest⟩ num =
-      Hydra.Transport.Proto.ProtoSchema.fieldUInt64? ⟨rest⟩ num := by
-  have hb : (f.number == num && f.wireType == WireType.varint) = false := by
-    simp [beq_false_of_ne hne]
-  unfold Hydra.Transport.Proto.ProtoSchema.fieldUInt64?
-  rw [← Array.forIn_toList, ← Array.forIn_toList, List.forIn_cons]
-  simp only [hb, Bool.false_eq_true, ↓reduceIte, bind, pure, Id.run]
-
-private theorem checkShapeList_ok (expected : Array Hydra.Transport.Proto.Strict.FieldKind)
-    (xs : List Field) (seen : Array Nat)
-    (hnd : (xs.map Field.number).Nodup)
-    (hnot : ∀ f ∈ xs, f.number ∉ seen)
-    (hprops : ∀ f ∈ xs, 0 < f.number ∧ ∃ k, expected[f.number - 1]? = some k ∧
-      f.wireType = k.wireType ∧ (k = .text → (String.fromUTF8? f.payload).isSome = true)) :
-    checkShapeList expected seen xs = some () := by
-  induction xs generalizing seen with
-  | nil => rfl
-  | cons f rest ih =>
-    rw [List.map_cons, List.nodup_cons] at hnd
-    obtain ⟨hpos, k, hslot, hwt, hutf⟩ := hprops f (List.mem_cons_self ..)
-    have hns : f.number ∉ seen := hnot f (List.mem_cons_self ..)
-    have hcontains : seen.contains f.number = false := by
-      rw [Bool.eq_false_iff]; intro h
-      have hmem : f.number ∈ seen := by
-        rw [Array.contains_eq_any_beq, Array.any_eq_true] at h
-        obtain ⟨i, hi, heq⟩ := h
-        exact (beq_iff_eq.mp heq) ▸ Array.getElem_mem hi
-      exact hns hmem
-    have hwtb : (f.wireType == k.wireType) = true := by rw [hwt]; cases k.wireType <;> decide
-    have htail := ih (seen.push f.number) hnd.2
-      (fun g hg hmem => by
-        rcases Array.mem_push.mp hmem with h1 | h2
-        · exact hnot g (List.mem_cons_of_mem f hg) h1
-        · exact hnd.1 (h2 ▸ List.mem_map.mpr ⟨g, hg, rfl⟩))
-      (fun g hg => hprops g (List.mem_cons_of_mem f hg))
-    unfold checkShapeList
-    simp only [hpos, decide_true, hcontains, Bool.not_false, Bool.and_self, guard, ite_true,
-      hslot, hwtb, Bind.bind, Option.bind]
-    cases hk : k <;> simp_all
-    all_goals intro h; exact absurd h (by decide)
-
-private theorem checkShape_ok {expected : Array Hydra.Transport.Proto.Strict.FieldKind}
-    {s : Hydra.Transport.Proto.ProtoSchema.ProtoSchema}
-    {vs : Hydra.Transport.Proto.ProtoSchema.HValues s}
-    (hv : Hydra.Transport.Proto.ProtoSchema.ValidFieldNums s)
-    (hspec : Hydra.Transport.Proto.ProtoSchema.StrictSpecOk expected s)
-    (hfits : Hydra.Transport.Proto.ProtoSchema.Fits64Schema s vs) :
-    checkShape (Hydra.Transport.Proto.ProtoSchema.encodeSchema s vs) expected =
-      some (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray := by
-  have hdec := Hydra.Transport.Proto.ProtoSchema.decodeFields_encodeSchema s vs hv.1 hfits
-  have hspec_mem : ∀ (t : Hydra.Transport.Proto.ProtoSchema.ProtoSchema)
-      (vt : Hydra.Transport.Proto.ProtoSchema.HValues t) (fld : Field),
-      fld ∈ Hydra.Transport.Proto.ProtoSchema.rawFields t vt →
-      ∃ g ∈ t, fld.number = g.num ∧ fld.wireType = g.kind.wireType ∧
-        (g.kind = .text → (String.fromUTF8? fld.payload).isSome = true) := by
-    intro t vt fld h
-    induction t with
-    | nil => cases h
-    | cons a as iha =>
-      rcases vt with ⟨va, vas⟩
-      change fld ∈ (if Hydra.Transport.Proto.ProtoSchema.shouldEmit a va then _ :: _ else _) at h
-      split at h
-      · rcases List.mem_cons.mp h with rfl | ht
-        · refine ⟨a, List.mem_cons_self .., rfl, rfl, fun htext => ?_⟩
-          rcases a with ⟨num, kind, ed⟩
-          dsimp only at htext; subst htext
-          simp only [Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
-            Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8, Option.isSome_some]
-        · obtain ⟨g, hg, he⟩ := iha vas ht; exact ⟨g, List.mem_cons_of_mem a hg, he⟩
-      · obtain ⟨g, hg, he⟩ := iha vas h; exact ⟨g, List.mem_cons_of_mem a hg, he⟩
-  have hnodup : ((Hydra.Transport.Proto.ProtoSchema.rawFields s vs).map Field.number).Nodup := by
-    clear hdec hspec hfits
-    induction s with
-    | nil => exact List.Pairwise.nil
-    | cons f fs ih =>
-      rcases vs with ⟨v, vs⟩
-      have hp := hv.2; rw [List.map_cons, List.pairwise_cons] at hp
-      have hfs : Hydra.Transport.Proto.ProtoSchema.ValidFieldNums fs :=
-        ⟨fun g hg => hv.1 g (List.mem_cons_of_mem f hg), hp.2⟩
-      change ((if Hydra.Transport.Proto.ProtoSchema.shouldEmit f v then _ :: _ else _).map _).Nodup
-      split
-      · rw [List.map_cons, List.nodup_cons]
-        refine ⟨fun hmem => ?_, ih hfs⟩
-        obtain ⟨fld, hfm, hfeq⟩ := List.mem_map.mp hmem
-        obtain ⟨g, hg, hgn, _⟩ := hspec_mem fs vs fld hfm
-        exact hp.1 g.num (List.mem_map.mpr ⟨g, hg, rfl⟩) (hfeq.symm.trans hgn)
-      · exact ih hfs
-  have hprops : ∀ f ∈ Hydra.Transport.Proto.ProtoSchema.rawFields s vs,
-      0 < f.number ∧ ∃ k, expected[f.number - 1]? = some k ∧
-        f.wireType = k.wireType ∧ (k = .text → (String.fromUTF8? f.payload).isSome = true) := by
-    intro f hf
-    obtain ⟨g, hg, hnum, hwt, hutf⟩ := hspec_mem s vs f hf
-    refine ⟨hnum ▸ (hv.1 g hg).1, g.kind.toStrict, hnum ▸ hspec g hg, ?_, ?_⟩
-    · rw [hwt]; cases g.kind <;> rfl
-    · intro htext
-      cases hgk : g.kind with
-      | text => exact hutf hgk
-      | uint32 | uint64 | bool | bytes | nonEmptyMessage =>
-        simp [Hydra.Transport.Proto.ProtoSchema.ScalarKind.toStrict, hgk] at htext
-  have hloop := checkShapeList_ok expected (Hydra.Transport.Proto.ProtoSchema.rawFields s vs) #[]
-    hnodup (by simp) hprops
-  unfold checkShape
-  rw [hdec]
-  simp only [Bind.bind, Option.bind, Except.toOption, hloop, pure]
-
 private theorem key_read (key : Key) : key? (keyBytes key) = some key := by
   let s : Hydra.Transport.Proto.ProtoSchema.ProtoSchema :=
     [⟨1, .uint64, true⟩, ⟨2, .uint64, true⟩]
@@ -359,31 +242,25 @@ private theorem key_read (key : Key) : key? (keyBytes key) = some key := by
       Hydra.Transport.Proto.ProtoSchema.shouldEmit,
       Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne,
       Hydra.Transport.Proto.ProtoSchema.encodeUInt64, Bool.true_or, ↓reduceIte]
-  have hchk := checkShape_ok (expected := #[.uint64, .uint64]) (s := s) (vs := vs)
-    (by decide) (by decide) ⟨trivial, trivial, trivial⟩
-  have hdec := Hydra.Transport.Proto.ProtoSchema.decodeFields_encodeSchema s vs (by decide)
-    ⟨trivial, trivial, trivial⟩
-  unfold key? WireKey.decode Hydra.Transport.Proto.ProtoSchema.MessageIso.decode
-  rw [henc, hchk, hdec]
-  dsimp only [Bind.bind, Option.bind, Except.toOption, bind, Except.bind, pure, Except.pure]
-  have h1 : Hydra.Transport.Proto.ProtoSchema.fieldUInt64?
-      (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 1 = some key.request := by
-    simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields,
-      Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload, Bool.true_or, ↓reduceIte]
-    exact fieldUInt64?_cons_match_enc 1 key.request _
-  have h2 : Hydra.Transport.Proto.ProtoSchema.fieldUInt64?
-      (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 2 = some key.generation := by
-    simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields,
-      Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload, Bool.true_or, ↓reduceIte]
-    rw [fieldUInt64?_cons_skip_num _ _ 2 (by simp)]
-    exact fieldUInt64?_cons_match_enc 2 key.generation _
-  simp only [WireKey.schema, WireKey.iso, Hydra.Transport.Proto.ProtoSchema.projectSchema,
-    Hydra.Transport.Proto.ProtoSchema.ScalarKind.lookupField, h1, h2, Option.getD_some, discard]
-  cases key; rfl
+  have hstrict := Hydra.Transport.Proto.ProtoSchema.decodeStrict64_encodeSchema
+    #[.uint64, .uint64] (· == 1) none "key" s vs
+    (by decide) (by decide)
+    (by simp [s, vs, Hydra.Transport.Proto.ProtoSchema.AllRequiredEmitted,
+      Hydra.Transport.Proto.ProtoSchema.shouldEmit])
+    (by intro idx hlt hreq; match idx with
+        | 0 => exact ⟨⟨1, .uint64, true⟩, by simp [s], rfl⟩
+        | 1 => simp at hreq
+        | _ + 2 => simp at hlt)
+    ⟨trivial, trivial, trivial⟩ (fun _ h => by cases h)
+  have hproj := Hydra.Transport.Proto.ProtoSchema.projectSchema_rawFields s vs (by decide)
+  unfold key?
+  rw [henc, hstrict]
+  simp only [Except.toOption, Bind.bind, Option.bind, WireKey.schema, WireKey.iso]
+  change some (⟨(Hydra.Transport.Proto.ProtoSchema.projectSchema
+    (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray s).1,
+    (Hydra.Transport.Proto.ProtoSchema.projectSchema
+    (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray s).2.1⟩ : Key) = some key
+  rw [hproj]
 
 private theorem string_field (acc : ByteArray) (n : Nat) (s : String) :
     (encodeString acc n s).data.toList = acc.data.toList ++ blob n s.toUTF8 := bytes_field _ _ _
@@ -418,70 +295,88 @@ private theorem build_read {build : Build} {bytes : ByteArray} (localBuild : Loc
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne, Bool.true_or, ↓reduceIte]
     simp only [present, Option.elim_none, henc] at fits ⊢
     have hfits := Hydra.Transport.Proto.ProtoSchema.fits64_all s vs fits
-    have hchk := checkShape_ok (expected := #[.text, .bytes, .text, .text, .text, .text, .text])
-      (s := s) (vs := vs) (by decide) (by decide) hfits
-    have hdec := Hydra.Transport.Proto.ProtoSchema.decodeFields_encodeSchema s vs (by decide) hfits
-    unfold build? WireBuild.decode Hydra.Transport.Proto.ProtoSchema.MessageIso.decode
-    rw [hchk, hdec]
-    dsimp only [Bind.bind, Option.bind, Except.toOption, bind, Except.bind, pure, Except.pure]
-    have h1 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 1 = some build.source := by
-      simpa only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
+    have hstrict := Hydra.Transport.Proto.ProtoSchema.decodeStrict64_encodeSchema
+      #[.text, .bytes, .text, .text, .text, .text, .text] (· != 6) none "build" s vs
+      (by decide) (by decide)
+      (by simp [s, vs, Hydra.Transport.Proto.ProtoSchema.AllRequiredEmitted,
+        Hydra.Transport.Proto.ProtoSchema.shouldEmit])
+      (by intro idx hlt hreq; match idx with
+          | 0 => exact ⟨⟨1, .text, true⟩, by simp [s], rfl⟩
+          | 1 => exact ⟨⟨2, .bytes, true⟩, by simp [s], rfl⟩
+          | 2 => exact ⟨⟨3, .text, true⟩, by simp [s], rfl⟩
+          | 3 => exact ⟨⟨4, .text, true⟩, by simp [s], rfl⟩
+          | 4 => exact ⟨⟨5, .text, true⟩, by simp [s], rfl⟩
+          | 5 => simp at hreq
+          | 6 => exact ⟨⟨7, .text, true⟩, by simp [s], rfl⟩
+          | _ + 7 => simp at hlt)
+      hfits (fun _ h => by cases h)
+    have h1' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 1).bind String.fromUTF8? = some build.source := by
+      simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
-        Bool.true_or, ↓reduceIte] using Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 1 build.source rfl rfl rfl
+        Bool.true_or, ↓reduceIte, Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match,
+        Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8, Option.bind_some]
     have h2 : fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 2 = some digest := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
       rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 2 (.inl (by simp))]
       exact Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 2 rfl rfl
-    have h3 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 3 = some build.storeDir := by
+    have h3' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 3).bind String.fromUTF8? = some build.storeDir := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 3 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 3 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 3 build.storeDir rfl rfl rfl
-    have h4 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 4 = some build.derivationPath := by
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 3 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 3 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 3 rfl rfl]
+      exact Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8 _
+    have h4' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 4).bind String.fromUTF8? = some build.derivationPath := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 4 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 4 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 4 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 4 build.derivationPath rfl rfl rfl
-    have h5 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 5 = some build.outputName := by
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 4 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 4 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 4 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 4 rfl rfl]
+      exact Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8 _
+    have h5' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 5).bind String.fromUTF8? = some build.outputName := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 5 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 5 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 5 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 5 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 5 build.outputName rfl rfl rfl
-    have h6 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 6 = none := by
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 5 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 5 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 5 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 5 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 5 rfl rfl]
+      exact Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8 _
+    have h6 : fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 6 = none := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_nil 6
-    have h7 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 7 = some build.policy := by
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp))]
+      exact Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_nil 6
+    have h7' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 7).bind String.fromUTF8? = some build.policy := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 7 build.policy rfl rfl rfl
-    simp only [WireBuild.schema, WireBuild.iso, Hydra.Transport.Proto.ProtoSchema.projectSchema,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.lookupField, h1, h2, h3, h4, h5, h6, h7,
-      Option.getD_some, canonical]
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 7 rfl rfl]
+      exact Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8 _
+    unfold build?
+    rw [hstrict]
+    simp only [Except.toOption, Bind.bind, Option.bind, pure]
+    dsimp only [WireBuild.iso, WireBuild.schema, Hydra.Transport.Proto.ProtoSchema.projectSchema,
+      Hydra.Transport.Proto.ProtoSchema.ScalarKind.lookupField]
+    rw [h1', h2, h3', h4', h5', h6, h7']
+    simp only [Option.getD_some, canonical]
     cases build; simp_all
   | some p =>
     let s : Hydra.Transport.Proto.ProtoSchema.ProtoSchema :=
@@ -500,70 +395,90 @@ private theorem build_read {build : Build} {bytes : ByteArray} (localBuild : Loc
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne, Bool.true_or, ↓reduceIte]
     simp only [present, Option.elim_some, henc] at fits ⊢
     have hfits := Hydra.Transport.Proto.ProtoSchema.fits64_all s vs fits
-    have hchk := checkShape_ok (expected := #[.text, .bytes, .text, .text, .text, .text, .text])
-      (s := s) (vs := vs) (by decide) (by decide) hfits
-    have hdec := Hydra.Transport.Proto.ProtoSchema.decodeFields_encodeSchema s vs (by decide) hfits
-    unfold build? WireBuild.decode Hydra.Transport.Proto.ProtoSchema.MessageIso.decode
-    rw [hchk, hdec]
-    dsimp only [Bind.bind, Option.bind, Except.toOption, bind, Except.bind, pure, Except.pure]
-    have h1 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 1 = some build.source := by
-      simpa only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
+    have hstrict := Hydra.Transport.Proto.ProtoSchema.decodeStrict64_encodeSchema
+      #[.text, .bytes, .text, .text, .text, .text, .text] (· != 6) none "build" s vs
+      (by decide) (by decide)
+      (by simp [s, vs, Hydra.Transport.Proto.ProtoSchema.AllRequiredEmitted,
+        Hydra.Transport.Proto.ProtoSchema.shouldEmit])
+      (by intro idx hlt hreq; match idx with
+          | 0 => exact ⟨⟨1, .text, true⟩, by simp [s], rfl⟩
+          | 1 => exact ⟨⟨2, .bytes, true⟩, by simp [s], rfl⟩
+          | 2 => exact ⟨⟨3, .text, true⟩, by simp [s], rfl⟩
+          | 3 => exact ⟨⟨4, .text, true⟩, by simp [s], rfl⟩
+          | 4 => exact ⟨⟨5, .text, true⟩, by simp [s], rfl⟩
+          | 5 => simp at hreq
+          | 6 => exact ⟨⟨7, .text, true⟩, by simp [s], rfl⟩
+          | _ + 7 => simp at hlt)
+      hfits (fun _ h => by cases h)
+    have h1' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 1).bind String.fromUTF8? = some build.source := by
+      simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
-        Bool.true_or, ↓reduceIte] using Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 1 build.source rfl rfl rfl
+        Bool.true_or, ↓reduceIte, Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match,
+        Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8, Option.bind_some]
     have h2 : fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 2 = some digest := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
       rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 2 (.inl (by simp))]
       exact Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 2 rfl rfl
-    have h3 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 3 = some build.storeDir := by
+    have h3' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 3).bind String.fromUTF8? = some build.storeDir := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 3 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 3 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 3 build.storeDir rfl rfl rfl
-    have h4 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 4 = some build.derivationPath := by
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 3 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 3 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 3 rfl rfl]
+      exact Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8 _
+    have h4' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 4).bind String.fromUTF8? = some build.derivationPath := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 4 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 4 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 4 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 4 build.derivationPath rfl rfl rfl
-    have h5 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 5 = some build.outputName := by
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 4 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 4 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 4 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 4 rfl rfl]
+      exact Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8 _
+    have h5' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 5).bind String.fromUTF8? = some build.outputName := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 5 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 5 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 5 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 5 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 5 build.outputName rfl rfl rfl
-    have h6 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 6 = some p := by
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 5 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 5 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 5 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 5 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 5 rfl rfl]
+      exact Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8 _
+    have h6b : fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 6 = some p.toUTF8 := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 6 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 6 p rfl rfl rfl
-    have h7 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 7 = some build.policy := by
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 6 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 6 rfl rfl]
+    have h6 : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 6).bind String.fromUTF8? = some p := by
+      rw [h6b]; exact Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8 _
+    have h7' : (fieldBytes? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 7).bind String.fromUTF8? = some build.policy := by
       simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
         Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType, Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload,
         Bool.true_or, ↓reduceIte]
-      rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp)),
-          Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 7 (.inl (by simp))]
-      exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 7 build.policy rfl rfl rfl
-    simp only [WireBuild.schema, WireBuild.iso, Hydra.Transport.Proto.ProtoSchema.projectSchema,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.lookupField, h1, h2, h3, h4, h5, h6, h7,
-      Option.getD_some, canonical]
+      rw [Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_skip _ _ 7 (.inl (by simp)),
+          Hydra.Transport.Proto.WireRoundtrip.fieldBytes?_cons_match _ _ 7 rfl rfl]
+      exact Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8 _
+    unfold build?
+    rw [hstrict]
+    simp only [Except.toOption, Bind.bind, Option.bind, pure]
+    dsimp only [WireBuild.iso, WireBuild.schema, Hydra.Transport.Proto.ProtoSchema.projectSchema,
+      Hydra.Transport.Proto.ProtoSchema.ScalarKind.lookupField]
+    rw [h1', h2, h3', h4', h5', h7']
+    simp only [h6b, Hydra.Transport.Proto.WireRoundtrip.fromUTF8?_toUTF8, Option.getD_some, canonical]
     cases build; simp_all
 
 private def grantBytes (g : Grant) : ByteArray := encodeBool (encodeString (number ByteArray.empty 1 g.operation) 2 (toString g.assignment)) 3 g.chargeHeld
@@ -585,48 +500,30 @@ private theorem grant_read (g : Grant) (fits : (grantBytes g).size < 2^64) : gra
       Hydra.Transport.Proto.ProtoSchema.encodeUInt64, Bool.true_or, ↓reduceIte]
   rw [henc] at fits ⊢
   have hfits := Hydra.Transport.Proto.ProtoSchema.fits64_all s vs fits
-  have hchk := checkShape_ok (expected := #[.uint64, .text, .uint32]) (s := s) (vs := vs)
-    (by decide) (by decide) hfits
-  have hdec := Hydra.Transport.Proto.ProtoSchema.decodeFields_encodeSchema s vs (by decide) hfits
-  unfold grant? WireGrant.decode Hydra.Transport.Proto.ProtoSchema.MessageIso.decode
-  rw [hchk, hdec]
-  dsimp only [Bind.bind, Option.bind, Except.toOption, bind, Except.bind, pure, Except.pure]
-  have h1 : Hydra.Transport.Proto.ProtoSchema.fieldUInt64?
-      (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 1 = some g.operation := by
-    simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields,
-      Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload, Bool.true_or, ↓reduceIte]
-    exact fieldUInt64?_cons_match_enc 1 g.operation _
-  have h2 : fieldString? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 2 =
-      some (toString g.assignment) := by
-    simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields,
-      Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload, Bool.true_or, ↓reduceIte]
-    rw [Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_skip _ _ 2 (.inl (by simp))]
-    exact Hydra.Transport.Proto.WireRoundtrip.fieldString?_cons_match_utf8 _ _ 2 _ rfl rfl rfl
-  have h3 : fieldUInt32? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 3 =
-      some (if g.chargeHeld then 1 else 0) := by
-    simp only [s, vs, Hydra.Transport.Proto.ProtoSchema.rawFields,
-      Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.wireType,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.fieldPayload, Bool.true_or, ↓reduceIte]
-    rw [Hydra.Transport.Proto.WireRoundtrip.fieldUInt32?_cons_skip _ _ 3 (.inl (by simp)),
-      Hydra.Transport.Proto.WireRoundtrip.fieldUInt32?_cons_skip _ _ 3 (.inl (by simp))]
-    exact Hydra.Transport.Proto.WireRoundtrip.fieldUInt32?_cons_match_encoded _ _ 3 _ rfl rfl rfl
-  have hheld : (fieldUInt32? (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray 3).all (· ≤ 1) = true := by
-    rw [h3]; cases g.chargeHeld <;> decide
-  have hproj : Hydra.Transport.Proto.ProtoSchema.projectSchema
-      (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray WireGrant.schema =
-      (g.operation, toString g.assignment, g.chargeHeld, ()) := by
-    simp only [WireGrant.schema, Hydra.Transport.Proto.ProtoSchema.projectSchema,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.lookupField, h1, h2, h3,
-      Option.map_some, Option.getD_some]
-    cases g.chargeHeld <;> rfl
-  simp only [hheld, guard, ite_true, hproj, WireGrant.iso, Strict.canonicalNat,
-    Nat.toString_eq_repr, Nat.toNat?_repr, beq_self_eq_true, pure, Except.pure,
-    throw, throwThe, MonadExceptOf.throw]
+  have hstrict := Hydra.Transport.Proto.ProtoSchema.decodeStrict64_encodeSchema
+    #[.uint64, .text, .bool] (fun _ => true) none "grant" s vs
+    (by decide) (by decide)
+    (by simp [s, vs, Hydra.Transport.Proto.ProtoSchema.AllRequiredEmitted,
+      Hydra.Transport.Proto.ProtoSchema.shouldEmit])
+    (by intro idx hlt _; match idx with
+        | 0 => exact ⟨⟨1, .uint64, true⟩, by simp [s], rfl⟩
+        | 1 => exact ⟨⟨2, .text, true⟩, by simp [s], rfl⟩
+        | 2 => exact ⟨⟨3, .bool, true⟩, by simp [s], rfl⟩
+        | _ + 3 => simp at hlt)
+    hfits (fun _ h => by cases h)
+  have hproj := Hydra.Transport.Proto.ProtoSchema.projectSchema_rawFields s vs (by decide)
+  unfold grant?
+  rw [hstrict]
+  simp only [Except.toOption, Bind.bind, Option.bind, WireGrant.schema]
+  change (do
+    let wg := WireGrant.iso.ofValues (Hydra.Transport.Proto.ProtoSchema.projectSchema
+      (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray s)
+    let .ok n := Hydra.Transport.Proto.Strict.canonicalNat wg.assignment "assignment" | none
+    return (⟨wg.operation, n, wg.charge_held⟩ : Grant)) = some g
+  rw [hproj]
+  dsimp only [WireGrant.iso, vs]
+  simp only [Strict.canonicalNat, Nat.toString_eq_repr, Nat.toNat?_repr,
+    beq_self_eq_true, ↓reduceIte, pure, Except.pure]
 
 private theorem decision_read (d : Hydra.Completion.Observation) : decision? (decisionTag d).toUInt64 = some d := by
   cases d with | terminal outcome => cases outcome <;> rfl | _ => rfl

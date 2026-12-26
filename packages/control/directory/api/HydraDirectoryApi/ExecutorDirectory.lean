@@ -94,6 +94,7 @@ public structure Snapshot (Route : Type) where
   identity : Identity
   /-- The positive revision and optional route for every role previously changed. -/
   entries : Std.ExtTreeMap Role (PosVersioned Route)
+  deriving DecidableEq
 
 variable {Route : Type}
 

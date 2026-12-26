@@ -58,6 +58,8 @@ import HydraWeb.Jobsets.Remote
 import VersoBlueprint
 import VersoManual
 import HydraQueuePostgresLaws.NamedEvaluationConsumer
+import HydraQueueLaws.GroupEvaluationBudget
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.GroupExpansion
 
 open Verso.Genre Manual
 open Informal
@@ -323,4 +325,12 @@ Open-prefix classification offers exactly one registration intent per newly seen
 
 * *Crash recovery, readback & drain.* Across registration I/O errors, lost replies, and checkpoint append failures, linearized visit histories preserve exact ordinals, evidence, and allocated keys (`Visit.History.recovered`), distinguishing commit from rollback via position readback (`RegistrationPages.lean`, {ref "check-report-backlog"}[released-grant fixture]); persistent non-decreasing visits with a retained seal eventually reach the exact terminal count (`Visit.eventually_complete`).
 * *PostgreSQL checkpoint & open-pull recovery.* The PostgreSQL checkpoint adapter commits up to 256 consecutive reports per transaction against pinned ledger identity and grant; single-row open-journal streaming (`ReportMaterialization.Streaming.recover`) recovers interrupted registration keys in exact prefix order, while browser {bpref "scheduled-evaluator-selection"}[run verdicts] still read the evaluator journal directly.
+:::
+
+:::theorem "group-evaluation-budget-safety" (parent := "evaluation-admission-implementation") (uses := "sqlite-report-admission") (lean := "Hydra.Controller.GroupEvaluationBudget.acquire_preserves_fitsPolicy, Hydra.Controller.GroupEvaluationBudget.beginSwap_preserves_fitsPolicy, Hydra.Controller.GroupEvaluationBudget.acquire_idempotent_held, Hydra.Controller.GroupEvaluationBudget.bracket_bounds_local_count")
+Shared group evaluation budgets preserve `fitsPolicy` across hold acquisition (`acquire_preserves_fitsPolicy`) and atomic takeover swaps (`beginSwap_preserves_fitsPolicy`), keep exact hold replays idempotent without double-charging (`acquire_idempotent_held`), and bound any duplicate-free local view of held grants by the lane cap (`bracket_bounds_local_count`).
+:::
+
+:::theorem "group-resource-expansion-conservation" (parent := "evaluation-admission-implementation") (uses := "sqlite-report-admission") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_size, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_new_is_none, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_preserves_old")
+Online resource-dimension expansion in `GroupExpansion.reindexChargeVector` aligns every charge vector to `newNames` (`reindexChargeVector_size`), assigns `none` (`NULL::bigint`) to newly added dimensions (`reindexChargeVector_new_is_none`), and preserves existing charges across distinct old dimension names (`reindexChargeVector_preserves_old`).
 :::

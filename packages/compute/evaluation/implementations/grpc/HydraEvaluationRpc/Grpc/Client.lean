@@ -65,22 +65,16 @@ private def uint64 (label value : String) : Except String UInt64 := do
   unless value.utf8ByteSize ≤ maxRequestBytes do throw s!"{label} is too long"
   Hydra.Transport.Proto.Strict.canonicalUInt64 value label
 
-/-- Validate singular envelope fields before using the generated scalar codecs.
-Unknown field numbers remain available for protocol extensions. -/
+/-- Validate singular envelope fields directly on raw wire bytes before using the
+generated scalar codecs (rejecting overlong/overflowing varints). Unknown field
+numbers remain available for protocol extensions. -/
 private def singularFields (bytes : ByteArray) (types : Array WireType) : Except String (Array Field) := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)
-  let mut seen := Array.replicate types.size false
-  for field in fields do
-    unless field.number > 0 do throw "invalid protobuf field number"
-    let index := field.number - 1
-    if let some wireType := types[index]? then
-      unless field.wireType == wireType do throw s!"wrong wire type for field {field.number}"
-      if seen.getD index false then throw s!"duplicate singular field {field.number}"
-      seen := seen.setIfInBounds index true
-      if wireType == .varint then
-        let (value, _) ← Proto.Wire.decodeVarint (Bytes.Slice.ofByteArray field.payload) 0
-        unless value.toNat < UInt32.size do throw s!"field {field.number} exceeds uint32"
-  return fields
+  let spec : Array Hydra.Transport.Proto.Strict.FieldKind ← types.mapM fun
+    | .lengthDelimited => pure .bytes
+    | .varint => pure .uint32
+    | _ => throw "unsupported protobuf field wire type"
+  Hydra.Transport.Proto.Strict.decodeStrict bytes spec (fun _ => false)
+    (label := "journal") (allowUnknown := true)
 
 private def validateLimit (limit : Nat) : Except String Unit :=
   unless 0 < limit ∧ limit ≤ maxPageReports do

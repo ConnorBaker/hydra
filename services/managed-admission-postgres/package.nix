@@ -20,6 +20,8 @@ program
       name = "hydra-managed-admission-postgres";
       inherit program;
       runtimeInputs = [ gzip ];
-      extraArgs = [ "${postgresql}/bin/psql" ];
+      runtimeEnv = {
+        HYDRA_PSQL = "${postgresql}/bin/psql";
+      };
     };
 }

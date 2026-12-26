@@ -11,7 +11,6 @@ import all HydraWebGatewayLaws.Http.StdHttpBridge
 import all HydraWebLocal.Http
 import all Std.Http.Data.Body.Full
 import all Std.Http.Protocol.H1
-import all Std.Http.Server.Connection
 
 /-! Attempt-log HTTP handlers, serial HTTP/1 connection capture/response
 verification, and pipeline loop/buffering laws. -/
@@ -382,7 +381,7 @@ end Hydra.Web.Http.Observation.Serial
 
 namespace Hydra.Web.Http.Observation.Pipeline
 
-open Std.Http Std.Http.Protocol Std.Http.Server Std.Http.Internal Serial
+open Std.Http Std.Http.Protocol Serial
 
 /-- Replay two request heads from one input, with a response in between. -/
 public def buffered (bytes : ByteArray) (response : Response Body.Full) (date : Option Header.Value) :

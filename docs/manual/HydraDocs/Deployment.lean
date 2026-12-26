@@ -346,6 +346,10 @@ Fresh direct provisioning binds one gate table to one scope. Repeating the comma
 Direct promotion (`Hydra.Completion.Postgres.Promotion`) additionally verifies system identifier, source timeline, dedicated index and applied close marker, checking direct-parent history after promotion and bounding coverage at the fork point while keeping admission closed until route publication.
 :::
 
+:::theorem "postgres-fenced-promotion-admission" (parent := "authority-promotion") (uses := "postgres-dedicated-gate") (lean := "Hydra.Completion.Postgres.Promotion.fencedPromotionAdmissible_eq_true_iff, Hydra.Completion.Postgres.Promotion.FenceAttestation.matchesPlan_iff")
+Non-cooperative fenced PostgreSQL promotion is admissible iff valid independent fence evidence is present and the standby WAL tail is complete in unpaused recovery with matching `replayLsn` and `receiveLsn` (`fencedPromotionAdmissible_eq_true_iff`). A `FencePayload` matches a promotion `Plan` iff `systemId`, former `writer`, `epoch`, and `operation` agree, `authority` is nonempty and NUL-free, and `confirmation` passes `validFenceEvidence` (`FenceAttestation.matchesPlan_iff`).
+:::
+
 :::table +header
 * * Step
   * Requirement

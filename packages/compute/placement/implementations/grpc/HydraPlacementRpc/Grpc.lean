@@ -42,22 +42,16 @@ private def nestedField : FieldSpec := (.lengthDelimited, false)
 
 private def enumField : FieldSpec := (.varint, false)
 
-/-- Validate the singular fields used by the generated scalar codecs. -/
+/-- Validate the singular fields used by the generated scalar codecs directly on
+raw wire bytes (rejecting overlong/overflowing varints and invalid UTF-8). -/
 def checkFields (bytes : ByteArray) (expected : Array (WireType × Bool)) : Except String Unit := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)
-  let mut seen := Array.replicate expected.size false
-  for field in fields do
-    unless field.number > 0 && field.number < 2^29 do throw "invalid protobuf field number"
-    let index := field.number - 1
-    if let some (wireType, isText) := expected[index]? then
-      unless field.wireType == wireType do throw s!"wrong wire type for field {field.number}"
-      if seen.getD index false then throw s!"duplicate singular field {field.number}"
-      seen := seen.setIfInBounds index true
-      if isText && (String.fromUTF8? field.payload).isNone then
-        throw s!"invalid UTF-8 for field {field.number}"
-      if wireType == .varint then
-        discard <| Hydra.Transport.Proto.Strict.readUInt32
-          (Bytes.Slice.ofByteArray field.payload) 0 s!"field {field.number}"
+  let spec : Array Hydra.Transport.Proto.Strict.FieldKind ← expected.mapM fun
+    | (.lengthDelimited, true) => pure .text
+    | (.lengthDelimited, false) => pure .bytes
+    | (.varint, _) => pure .uint32
+    | _ => throw "unsupported protobuf field wire type"
+  discard <| Hydra.Transport.Proto.Strict.decodeStrict bytes spec (fun _ => false)
+    (label := "scheduler") (allowUnknown := true)
 
 /- The generator uses byte fields for nested messages. Collections use the
    library's repeated length-delimited representation. -/

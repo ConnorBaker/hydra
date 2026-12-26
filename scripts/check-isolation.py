@@ -926,10 +926,11 @@ def check(base):
     })
     forecast = "hydra-phase-forecast"
     direct = "hydra-direct-gateway"
-    # Ensure the chosen shared Mathlib import is read by at least one non-direct program.
+    # Ensure the chosen shared Mathlib import is read by exactly one non-direct program
+    # so the 1 -> 2 promotion check remains active.
     readers = {name for name in programs
                if any(shared_mathlib in graph[f]["external"] for f in closure(graph, [roots[name]]))}
-    if len(readers) < 1 or direct in readers:
+    if len(readers) != 1 or direct in readers:
         raise SystemExit(f"Choose a non-direct Mathlib import read by a service instead of {shared_mathlib}")
     placement = libraries["hydra-lib-placement"]
     placement_users = {name for name, root in roots.items()

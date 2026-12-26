@@ -1,7 +1,7 @@
 module
 
 import HydraFoundation.Cli
-import HydraFoundationIo.ServiceCli
+import HydraFoundation.Config.Derive
 import HydraJobsetApi.AttemptLogs
 import HydraJobsetSQLite.AttemptLogs
 import HydraSqlSQLite.Client
@@ -9,10 +9,12 @@ import HydraWebLocal.Command
 
 open Lean Hydra.Web Hydra.Jobset
 
-private def archiveConfig (file : String) : IO SQLite.AttemptLogs.Config :=
-  Hydra.Cli.readJsonWith file <|
-    Hydra.Config.decodeCanonical (fromJson? (α := SQLite.AttemptLogs.Config)) toJson
-      (message := "invalid attempt archive configuration")
+private def archiveConfig (file : String) : IO SQLite.AttemptLogs.Config := do
+  let raw ← IO.FS.readFile file
+  match Hydra.Config.parseStrict (α := SQLite.AttemptLogs.Config) raw with
+  | .ok cfg => pure cfg
+  | .error errs =>
+    throw (IO.userError s!"invalid attempt archive configuration: {String.intercalate "; " errs.toList}")
 
 private def usage := String.intercalate "\n" [
   "usage: hydra-direct-gateway CONFIG [PORT] (default 8089, IPv4 loopback)",
@@ -55,14 +57,7 @@ private def parseArgs : List String → Except String DirectCommand
   | "--serve-attempt-logs" :: archive :: args => .ok (.serveAttemptLogs archive args)
   | "--record-attempt-logs" :: archive :: args => .ok (.recordAttemptLogs archive args)
   | "--reconcile" :: _ => .ok .reconcile
-  | args =>
-    let rest := match args with
-      | [cfg, port] =>
-        match Cli.ParseableType.parse? (τ := Hydra.ServiceCli.NonZeroPort) port with
-        | some p => [cfg, toString p.val]
-        | none => args
-      | _ => args
-    .ok (.listen rest)
+  | args => .ok (.listen args)
 
 private def withArchiveReader (archive file : String) (decode : Json → Except String α)
     (act : AttemptLogs.Reader → α → IO Json) : IO Unit := do

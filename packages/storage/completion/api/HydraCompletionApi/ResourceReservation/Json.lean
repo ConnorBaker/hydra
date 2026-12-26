@@ -3,7 +3,6 @@ module
 public import HydraCompletionApi.ResourceReservation
 public import HydraCompletionApi.BlockingReason
 import HydraFoundation.Config
-import HydraFoundation.Distinct
 public import Lean.Data.Json
 
 /-! Canonical JSON descriptors for named resource grants and journal replay. -/
@@ -41,11 +40,8 @@ instance : FromJson CanonicalCharges where
 /-- Encode a deterministic proposal descriptor for the existing exact
 grant and caller-journal ports. Names are unique within one demand. -/
 def Binding.encode (binding : Binding) : Except String String := do
-  unless binding.demand.all (fun charge => !charge.name.trimAscii.isEmpty) &&
-      binding.demand.allDistinctBy (·.name) do
-    throw "resource demand requires distinct nonblank names"
-  let ordered := binding.demand.qsort (fun left right => left.name < right.name)
-  return (toJson { binding with demand := ordered }).compress
+  let canonical ← CanonicalCharges.ofArray binding.demand
+  return (toJson { binding with demand := canonical.entries }).compress
 
 /-- Recover work and demand from an exact recorded proposal descriptor. -/
 def Binding.decode (encoded : String) : Except String Binding :=

@@ -184,6 +184,9 @@ private def checkArchitecture (key : String) (pkg : Package) (dep : Option Packa
   let srcArch ← classifyPackage pkg
   match dep with
   | none =>
+    if srcArch.isRuntime &&
+        (imp.module.getRoot == `Cslib || imp.module.getRoot == `Aesop || imp.module.getRoot == `Qq) then
+      throw (IO.userError s!"{key}: runtime package {pkg.dir} ({srcArch.leaf}) cannot import {imp.module}")
     if srcArch.isRuntime && imp.importAll &&
         (imp.module.getRoot == `Init || imp.module.getRoot == `Std || imp.module.getRoot == `Lean) then
       throw (IO.userError s!"{key}: runtime package {pkg.dir} ({srcArch.leaf}) cannot `import all` {imp.module}")

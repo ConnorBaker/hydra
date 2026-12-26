@@ -1,7 +1,6 @@
 module
 
 public import HydraFoundation.Config
-public import HydraFoundation.Config.Derive
 public import Std.Async.Signal
 public import Std.Async.Timer
 

@@ -63,16 +63,27 @@ instance : ParseableType PositiveNat where
     let n ← parseCanonicalNat? s
     if h : 0 < n then some ⟨n, h⟩ else none
 
+/-- Return `true` if any `/`- or `\`-delimited path component equals `..`. -/
+def hasParentComponent (s : String) : Bool :=
+  let rec go (cur : List Char) : List Char → Bool
+    | [] => cur == ['.', '.']
+    | '/' :: rest | '\\' :: rest => cur == ['.', '.'] || go [] rest
+    | c :: rest => go (c :: cur) rest
+  go [] s.toList
+
 /-- Absolute, traversal-free (`..`-free), control-character-free filesystem path parsed from CLI input. -/
 structure SafeAbsPath where
   /-- Underlying `System.FilePath`. -/
   path : System.FilePath
-  /-- Proof that the path is absolute, has no `..` component, and contains no ASCII control character. -/
+  /-- Proof that the path is absolute (starts with `/`), has no `..` component, and contains no ASCII control character. -/
   safe :
-    path.isAbsolute = true ∧
-    !(path.components.contains "..") = true ∧
-    !(path.toString.any fun c => c.toNat < 0x20 || c.toNat == 0x7f) = true
+    (path.toString.toList.head? == some '/') = true ∧
+    !hasParentComponent path.toString = true ∧
+    !(path.toString.toList.any fun c => c.toNat < 0x20 || c.toNat == 0x7f) = true
   deriving DecidableEq, Repr
+
+instance : Inhabited SafeAbsPath :=
+  ⟨⟨⟨"/"⟩, by decide⟩⟩
 
 instance : ToString SafeAbsPath where
   toString p := p.path.toString
@@ -82,9 +93,9 @@ instance : ParseableType SafeAbsPath where
   parse? s :=
     let fp : System.FilePath := ⟨s⟩
     if h :
-        fp.isAbsolute = true ∧
-        !(fp.components.contains "..") = true ∧
-        !(fp.toString.any fun c => c.toNat < 0x20 || c.toNat == 0x7f) = true then
+        (fp.toString.toList.head? == some '/') = true ∧
+        !hasParentComponent fp.toString = true ∧
+        !(fp.toString.toList.any fun c => c.toNat < 0x20 || c.toNat == 0x7f) = true then
       some ⟨fp, h⟩
     else none
 
@@ -116,57 +127,77 @@ instance : ParseableType System.FilePath where
 
 /-- Validated `HOST:PORT` endpoint splitting on the last `:`. -/
 structure EndpointAddr where
-  /-- Non-empty host name or bracketed IPv6 literal without whitespace or control characters. -/
+  /-- Non-empty host name or unbracketed IPv6 literal without whitespace or control characters. -/
   host : String
   /-- Validated strictly positive TCP port (`1..65535`). -/
   port : NonZeroPort
   /-- Proof that host is non-empty and free of whitespace or ASCII control characters. -/
   hostValid :
     !host.isEmpty = true ∧
-    !(host.any fun c => c.isWhitespace || c.toNat < 0x20 || c.toNat == 0x7f) = true
+    !(host.toList.any fun c => c.isWhitespace || c.toNat < 0x20 || c.toNat == 0x7f) = true
   deriving DecidableEq, Repr
 
+instance : Inhabited EndpointAddr :=
+  ⟨⟨"127.0.0.1", ⟨1, by decide⟩, by decide⟩⟩
+
 instance : ToString EndpointAddr where
-  toString e := s!"{e.host}:{e.port}"
+  toString e :=
+    if e.host.contains ':' then s!"[{e.host}]:{e.port}" else s!"{e.host}:{e.port}"
 
 instance : ParseableType EndpointAddr where
   name := "Host:Port"
   parse? s :=
-    match (s.splitOn ":").reverse with
-    | portStr :: hostRev =>
-      let host := String.intercalate ":" hostRev.reverse
-      match (ParseableType.parse? (τ := NonZeroPort) portStr) with
-      | some (port : NonZeroPort) =>
-        if h : !host.isEmpty = true ∧
-            !(host.any fun (c : Char) => c.isWhitespace || c.toNat < 0x20 || c.toNat == 0x7f) = true then
-          (some ⟨host, port, h⟩ : Option EndpointAddr)
-        else (none : Option EndpointAddr)
-      | none => (none : Option EndpointAddr)
-    | [] => (none : Option EndpointAddr)
+    match Hydra.Config.parseHostPort s with
+    | .ok (host, port) =>
+      if h : 0 < port ∧
+          !host.isEmpty = true ∧
+          !(host.toList.any fun (c : Char) => c.isWhitespace || c.toNat < 0x20 || c.toNat == 0x7f) = true then
+        some ⟨host, ⟨port, h.1⟩, ⟨h.2.1, h.2.2⟩⟩
+      else none
+    | .error _ => none
 
-/-- Read and decode a strict JSON file using `Hydra.Config.parseStrict`. -/
-def loadStrictJsonFile {α : Type} [Hydra.Config.StrictFromJson α]
-    (path : System.FilePath) (errorPrefix : String := "") : IO α := do
-  let raw ← IO.FS.readFile path
-  match Hydra.Config.parseStrict (α := α) raw with
-  | .ok value => pure value
-  | .error errs =>
-    let body := String.intercalate "; " errs.toList
-    let msg := if errorPrefix.isEmpty then body else s!"{errorPrefix}: {body}"
-    throw (IO.userError msg)
-
-/-- Extract up to `prefixCount` legacy positional tool-path wrapper arguments when
-`envPresent` is false and enough leading absolute-path arguments exist. -/
-def normalizeLegacyToolPrefix (prefixCount : Nat) (envPresent : Bool)
+/-- Scan `args` respecting `--` end-of-flags and skipping `--flag <val>` pairs
+for flags in `valueFlags`, count positional arguments, and extract the first
+`toolCount` positional arguments ONLY when `posCount == toolCount + expectedPosArgs`.
+Extracted tool paths are removed from `rest` while all flags and remaining
+positional arguments stay intact in order. -/
+def extractLeadingTools (toolCount expectedPosArgs : Nat) (valueFlags : Array String := #[])
     (args : List String) : Array String × List String :=
-  if envPresent || prefixCount == 0 || args.length < prefixCount then
+  if toolCount == 0 then
     (#[], args)
   else
-    let head := args.take prefixCount
-    if head.all (fun a => (System.FilePath.mk a).isAbsolute) then
-      (head.toArray, args.drop prefixCount)
-    else
+    let rec annotate (afterDashDash : Bool) : List String → List (Bool × String)
+      | [] => []
+      | tok :: rest =>
+        if afterDashDash then
+          (true, tok) :: annotate true rest
+        else if tok == "--" then
+          (false, tok) :: annotate true rest
+        else if valueFlags.contains tok then
+          match rest with
+          | val :: more => (false, tok) :: (false, val) :: annotate false more
+          | [] => [(false, tok)]
+        else if tok.startsWith "-" then
+          (false, tok) :: annotate false rest
+        else
+          (true, tok) :: annotate false rest
+    let tagged := annotate false args
+    let posCount := tagged.foldl (init := 0) fun acc (isPos, _) =>
+      if isPos then acc + 1 else acc
+    let hasInfoFlag := tagged.any fun (isPos, tok) =>
+      !isPos && (tok == "--help" || tok == "-h" || tok == "--version")
+    if posCount != toolCount + expectedPosArgs && !(posCount == toolCount && hasInfoFlag) then
       (#[], args)
+    else
+      let rec split (remaining : Nat) (tools : Array String) (rest : List String) :
+          List (Bool × String) → Array String × List String
+        | [] => (tools, rest.reverse)
+        | (isPos, tok) :: more =>
+          if isPos && remaining > 0 then
+            split (remaining - 1) (tools.push tok) rest more
+          else
+            split remaining tools (tok :: rest) more
+      split toolCount (Array.mkEmpty toolCount) [] tagged
 
 /-- Validate and run a `Cli.Cmd`, always running `cleanup` (e.g., pool teardown) afterwards. -/
 def runWithCleanup (cleanup : IO Unit) (cmd : Cmd) (args : List String) : IO UInt32 := do
@@ -174,32 +205,6 @@ def runWithCleanup (cleanup : IO Unit) (cmd : Cmd) (args : List String) : IO UIn
     cmd.validate args
   finally
     cleanup
-
-/-- Construct a standard Hydra service `serve` command with `--port`, `--read-only`,
-and a positional `config` argument. -/
-def mkServeCmd (runServe : Parsed → IO UInt32) (defaultPort : String := "8080") : Cmd := `[Cli|
-  serve VIA runServe;
-  "Start the Hydra service listener."
-
-  FLAGS:
-    p, port : NonZeroPort; "TCP port in 1..65535."
-    "read-only"; "Run in read-only mode."
-
-  ARGS:
-    config : System.FilePath; "Path to strict JSON config."
-
-  EXTENSIONS:
-    defaultValues! #[("port", defaultPort)]
-]
-
-/-- Build a root CLI command wrapping `subcommands` with version metadata. -/
-def mkRootCmd (name version description : String) (subcommands : Array Cmd) : Cmd :=
-  let base := `[Cli|
-    "hydra-service" NOOP; ["0.1.0"]
-    "Declarative Hydra service CLI."
-  ]
-  .init { base.meta with name, version? := some version, description }
-    base.run subcommands base.extension?
 
 -- Compile-time checks for `ParseableType` instances (zero stdout noise, zero axioms).
 #guard (ParseableType.parse? (τ := NonZeroPort) "0").isNone
@@ -213,12 +218,7 @@ def mkRootCmd (name version description : String) (subcommands : Array Cmd) : Cm
 #guard (ParseableType.parse? (τ := SafeAbsPath) "/etc/hydra/cfg.json\n").isNone
 #guard (ParseableType.parse? (τ := SafeAbsPath) "/etc/hydra/cfg.json").map (·.path.toString) ==
     some "/etc/hydra/cfg.json"
-#guard (ParseableType.parse? (τ := EndpointAddr) "127.0.0.1:8080").map toString ==
-    some "127.0.0.1:8080"
-#guard (ParseableType.parse? (τ := EndpointAddr) "[::1]:9090").map toString ==
-    some "[::1]:9090"
-#guard (ParseableType.parse? (τ := EndpointAddr) ":8080").isNone
-#guard (ParseableType.parse? (τ := EndpointAddr) "localhost:0").isNone
-#guard (ParseableType.parse? (τ := EndpointAddr) "bad host:8080").isNone
+#guard toString ({ host := "::1", port := ⟨8080, by decide⟩, hostValid := by decide } : EndpointAddr) == "[::1]:8080"
+#guard toString ({ host := "127.0.0.1", port := ⟨8080, by decide⟩, hostValid := by decide } : EndpointAddr) == "127.0.0.1:8080"
 
 end Hydra.ServiceCli

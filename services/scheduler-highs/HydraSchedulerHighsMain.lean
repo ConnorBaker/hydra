@@ -34,7 +34,7 @@ private def propose (config : Highs.Config) (snapshot : Snapshot) :
   | .error (.processFailure reason) => return .error (.unavailable reason)
 
 private def runServe (solver timeout : String) (p : Parsed) : IO UInt32 := do
-  let some addr := (p.positionalArg? "address").bind (fun a => ParseableType.parse? (τ := EndpointAddr) a.value)
+  let some addr := (p.positionalArg? "address").map (·.as! EndpointAddr)
     | throw (IO.userError "usage: hydra-scheduler-highs HOST:PORT")
   let solveTimeMs := (p.flag? "time-limit-ms").map (·.as! PositiveNat |>.val) |>.getD 1000
   let reqBytes := (p.flag? "request-bytes").map (·.as! PositiveNat |>.val) |>.getD Envelope.defaultBytes
@@ -67,10 +67,8 @@ private def mkCmd (solver timeout : String) : Cmd :=
 public def main (args : List String) : IO UInt32 := do
   let envHighs ← IO.getEnv "HYDRA_HIGHS"
   let envTimeout ← IO.getEnv "HYDRA_TIMEOUT"
-  let (pfx, rest) :=
-    if args.length > 2 then
-      normalizeLegacyToolPrefix 2 false args
-    else (#[], args)
+  let valueFlags := #["--time-limit-ms", "--request-bytes", "--reply-bytes", "--upload-bytes"]
+  let (pfx, rest) := extractLeadingTools (if envHighs.isSome && envTimeout.isSome then 0 else 2) 1 valueFlags args
   let solver := pfx[0]?.getD (envHighs.getD "highs")
   let timeout := pfx[1]?.getD (envTimeout.getD "timeout")
   runWithCleanup (pure ()) (mkCmd solver timeout) rest

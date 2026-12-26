@@ -53,11 +53,14 @@ private def usage := "usage: hydra-postgres-promote " ++ arguments
 private def fullUsage := "usage: hydra-postgres-promote PSQL SQLITE " ++ arguments
 
 private def parseInterval (text : String) : Except String Nat :=
-  match Cli.ParseableType.parse? (τ := Hydra.ServiceCli.PositiveNat) text with
+  match Cli.ParseableType.parse? (τ := UInt32) text with
   | some n =>
-    if n.val < UInt32.size then .ok n.val
+    if 0 < n then .ok n.toNat
     else .error "expected a positive uint32 --interval value in milliseconds"
-  | none => .error "invalid --interval value"
+  | none =>
+    match Hydra.ServiceCli.parseCanonicalNat? text with
+    | some _ => .error "expected a positive uint32 --interval value in milliseconds"
+    | none => .error "invalid --interval value"
 
 private partial def parseFlagsAndPos (psql sqlite : String) (mode : PromoteMode)
     (flags : FlagState) (positionals : List String) : List String → Except String CliArgs

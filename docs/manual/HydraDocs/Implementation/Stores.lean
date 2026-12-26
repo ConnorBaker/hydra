@@ -1,4 +1,4 @@
-import HydraCompletionSQLiteLaws.Runtime.ManagedRetention
+import HydraCompletionSQLite.ManagedRetention
 import HydraSystemLaws.Delivery.ManagedPublication.Reclaim
 import HydraDelivery.NamedDelivery
 import HydraDeliveryFiles.NamedDelivery.Publication
