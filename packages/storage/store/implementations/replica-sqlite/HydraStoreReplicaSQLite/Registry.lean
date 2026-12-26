@@ -3,6 +3,7 @@ module
 public import HydraStore.DerivationReplica
 import HydraSqlSQLite.Client
 import HydraSqlApi.Batch
+import HydraSqlApi.Reply
 import Lean.Data.Json.Parser
 
 /-! A protected authority for the exact derivation closure accepted before
@@ -13,8 +14,8 @@ namespace Hydra.Store.DerivationReplica.SQLite
 
 open Lean Hydra.Evaluator PublicationEvidence
 
-private def blob (bytes : ByteArray) : String :=
-  "X'" ++ Sql.encodeBlob bytes ++ "'"
+private abbrev blob (bytes : ByteArray) : String :=
+  Hydra.Sql.SQLite.sqlBlob bytes
 
 private def jsonBlob [ToJson α] (value : α) : String :=
   blob (toJson value).compress.toUTF8
@@ -78,10 +79,19 @@ private def selectionBlob (job : Iets.Job) (name : String) : String :=
 private def conditions (key : String) : String :=
   s!"witness_key = {blob key.toUTF8}"
 
+-- Local strict-order check; integration can swap to `StrictSortedBy` from `HydraFoundation.Distinct` (C14-A).
+private def isStrictSortedBy {α β : Type} [Ord β] (key : α → β) (xs : Array α) : Bool :=
+  let rec go (i : Nat) : Bool :=
+    if h : i + 1 < xs.size then
+      compare (key xs[i]) (key xs[i + 1]) == .lt && go (i + 1)
+    else true
+  go 0
+
 private def decodeTable (raw : String) : Except String Table := do
-  let some bytes := Sql.decodeBlob raw | throw "invalid origin metadata bytes"
-  let some text := String.fromUTF8? bytes | throw "invalid origin metadata text"
+  let text ← Sql.decodeTextBlob "invalid origin metadata bytes" raw
   let rows : Array (String × Metadata) ← fromJson? (← Json.parse text)
+  unless isStrictSortedBy Prod.fst rows do
+    throw "the origin metadata contains duplicated or unordered rows"
   let table : Table := rows.foldl (fun table (path, metadata) => table.insert path metadata) {}
   unless table.toArray == rows do
     throw "the origin metadata contains duplicated or unordered rows"

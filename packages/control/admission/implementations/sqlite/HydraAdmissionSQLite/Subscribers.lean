@@ -8,6 +8,7 @@ import HydraAdmission.SharedRealization
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlApi.Batch
+import HydraSqlApi.Reply
 import Lean.Data.Json
 
 /-! Closed one-shot groups in a dedicated evidenced realization pool.
@@ -102,11 +103,8 @@ namespace Group
 
 private def read (group : Group) : IO Snapshot := do
   let hex ← group.query #[s!"SELECT lower(hex(snapshot)) FROM hydra_shared_groups WHERE {group.condition};"]
-  let some raw := Hydra.Sql.decodeBlob hex >>= String.fromUTF8?
-    | throw (IO.userError "invalid subscriber journal")
-  let snapshot : Snapshot ← IO.ofExcept (Json.parse raw >>= fromJson?)
-  unless (toJson snapshot).compress == raw do throw (IO.userError "noncanonical subscriber journal")
-  return snapshot
+  IO.ofExcept (Hydra.Sql.decodeCanonicalJsonHex
+    "invalid subscriber journal" "noncanonical subscriber journal" hex)
 
 private def update (group : Group) (before after : Snapshot) : Array String :=
   #[s!"

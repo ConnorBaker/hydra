@@ -51,13 +51,13 @@ requires identical evidence, including the worker observation. -/
 public def reserve (j : Journal) (scope : Scope) (event : Issuance.Stored) : IO Unit := do
   discard <| validate scope event
   let key := slot scope.query
-  let data := encode event
+  let eventHex := Sql.Postgres.PgHex.ofUtf8 (toJson event).compress
   let saved ← j.run s!"
 INSERT INTO hydra_named_publication.issues
-  SELECT {key}, decode('{data}', 'hex') {history j} ON CONFLICT DO NOTHING;
+  SELECT {key}, {eventHex.sqlBytea} {history j} ON CONFLICT DO NOTHING;
 SELECT encode(event, 'hex') FROM hydra_named_publication.issues
   WHERE slot = {key} AND EXISTS (SELECT 1 {history j})" false
-  unless saved == data do throw (IO.userError "named publication reservation changed")
+  unless saved == eventHex.raw do throw (IO.userError "named publication reservation changed")
 
 /-- Read the protected issuer pair under the issuer lock, then reserve
 the exact issue. Never import a local sender confirmation. -/
@@ -78,12 +78,14 @@ public def reserveFile (j : Journal) (scope : Scope) (file : System.FilePath) : 
 private def commit (j : Journal) (scope : Scope) (event : Issuance.Stored) (report : Json) :
     IO Unit := do
   let ref ← IO.ofExcept (event.order.checkReport report)
+  let eventHex := Sql.Postgres.PgHex.ofUtf8 (toJson event).compress
+  let reportHex := Sql.Postgres.PgHex.ofUtf8 (toJson report).compress
   let guardIssue := s!"FROM hydra_named_publication.issues i
-    WHERE i.slot = {slot scope.query} AND i.event = decode('{encode event}', 'hex')
+    WHERE i.slot = {slot scope.query} AND i.event = {eventHex.sqlBytea}
     AND EXISTS (SELECT 1 {history j})"
   let saved ← j.run s!"
 INSERT INTO hydra_named_publication.confirmations
-  SELECT i.slot, decode('{encode report}', 'hex') {guardIssue} ON CONFLICT DO NOTHING;
+  SELECT i.slot, {reportHex.sqlBytea} {guardIssue} ON CONFLICT DO NOTHING;
 SELECT encode(report, 'hex') FROM hydra_named_publication.confirmations
   WHERE slot IN (SELECT i.slot {guardIssue})" false
   let first ← IO.ofExcept (event.order.checkReport (← decode saved))

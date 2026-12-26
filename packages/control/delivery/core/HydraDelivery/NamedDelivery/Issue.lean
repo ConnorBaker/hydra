@@ -116,6 +116,7 @@ private theorem validate_interpret {order : Order} {checked : CheckedOrder}
   simp only [bind, Except.bind, pure, Except.pure] at h
   split at h <;> try contradiction
   split at h <;> try contradiction
+  split at h <;> try contradiction
   cases hc : NamedReceipt.decode order.receipt order.source <;> rw [hc] at h <;> try contradiction
   dsimp only at h
   split at h <;> try contradiction
