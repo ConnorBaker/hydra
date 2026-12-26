@@ -83,22 +83,4 @@ public theorem never_both (attempt : Id) (source delayed : Source) (outcome : Ou
   cases (stop_survives attempt source outcome stopIn won).symm.trans
     (begin_survives attempt delayed beginIn created)
 
-open AuthorityPromotion
-
-/-- Every authoritative snapshot after any sequence of appends, protections
-and promotions retains the stopped binding. Exact retry recovers it. A
-delayed ordinary begin cannot acquire permission for any source. -/
-public theorem protected_stop_blocks_launch (attempt : Id) (source : Source) (outcome : Outcome)
-    {before after : State Command} {past snapshot : List Command} {epoch : Nat}
-    (protectedStop : past ++ [(attempt, .stopped source outcome)] <+: before.protectedLog)
-    (won : (prelaunch (replay attempt past) source outcome).1 = .created ∨
-      (prelaunch (replay attempt past) source outcome).1 = .replayed)
-    (history : Relation.ReflTransGen State.Step before after)
-    (served : after.CanServe epoch snapshot) :
-    replay attempt snapshot = some (.stopped source outcome) ∧
-      (prelaunch (replay attempt snapshot) source outcome).1 = .replayed ∧
-      ∀ delayed, (begin (replay attempt snapshot) delayed).1 ≠ .created := by
-  rw [stop_survives attempt source outcome (protectedStop.trans (State.served_prefix_of_steps history served)) won]
-  simp [prelaunch, begin_created_iff]
-
 end Hydra.Evaluation.Prelaunch

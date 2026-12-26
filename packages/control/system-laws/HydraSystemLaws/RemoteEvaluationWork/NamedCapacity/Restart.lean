@@ -2,7 +2,8 @@ module
 
 public import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 public import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
-public import HydraSystemLaws.EvaluationRpc.Start.Observation
+public import HydraSystemLaws.EvaluationRpc.Start.Observation.Legacy
+public import HydraSystemLaws.EvaluationRpc.Start.Observation.Authority
 public import HydraEvaluationRpcLaws.Page.Observation
 public import HydraEvaluationRpcLaws.ReportRanges.Fallback
 public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
@@ -13,7 +14,6 @@ import all HydraEvaluationNixCache.Profiles
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
 import all HydraEvaluationApi.Profiles.Binding
 import all HydraAdmissionRpc.RemoteEvaluationWork.Grpc
-import all HydraSystemLaws.EvaluationRpc.Start.Observation
 import all HydraSystemLaws.EvaluationRpc.Start.Observation.Legacy
 import all HydraSystemLaws.EvaluationRpc.Start.Observation.Authority
 import all HydraSystemLaws.Profiles.ManagedObservation

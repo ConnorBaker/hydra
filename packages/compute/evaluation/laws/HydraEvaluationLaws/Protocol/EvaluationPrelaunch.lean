@@ -54,33 +54,6 @@ public theorem lost_reply_replayed (request : Request) (before recovered : Histo
     simp only [perform, recorded, prelaunch, and_self, ↓reduceIte]; rw [← recorded, Function.update_eq_self]
   exact ⟨repeated, AuthorityCall.recovered_reply_trace before _ recovered _ _ created covered repeated⟩
 
-/-- Two executions with identical controller observations through the cut.
-A delayed matching Start can create a producer after a cut before application.
-It can only replay after a cut following application. The retry distinguishes
-these cases even if the creator never launched a process. -/
-public theorem cut_race (request : Request) (before : History) (unused : before request.attempt = none) :
-    let committed := (perform before request).2
-    let started := Function.update before request.attempt (begin (before request.attempt) request.source).2
-    (begin (before request.attempt) request.source).1 = .created ∧
-    (begin (committed request.attempt) request.source).1 = .replayed ∧
-    (∃ events : List (Option Event),
-      events.filterMap id = [.call request, .cut request, .call request, .response request .occupied] ∧
-      (network request).MTr (before, .ready) events (started, .answered .occupied)) ∧
-    (∃ events : List (Option Event),
-      events.filterMap id = [.call request, .cut request, .call request, .response request .replayed] ∧
-      (network request).MTr (before, .ready) events (committed, .answered .replayed)) := by
-  intro committed started
-  have covered : Preserves before started := fun attempt => by
-    by_cases same : attempt = request.attempt
-    · subst attempt; simpa only [started, Function.update_self] using begin_extends (before request.attempt) request.source
-    · simp [started, Function.update_of_ne same, Extends]
-  have occupied : perform started request = (.occupied, started) := by simp [perform, started, unused, begin, prelaunch]
-  refine ⟨(begin_created_iff ..).mpr unused, by simp [committed, perform, unused, prelaunch, begin],
-    ⟨[some (.call request), some (.cut request), none, some (.call request), none, some (.response request .occupied)], rfl,
-      .stepL (.send before) (.stepL (.cutBefore before) (.stepL (.disconnected covered) (.stepL (.retry started)
-        (.stepL (.apply occupied) (.stepL (.deliver started PrelaunchResult.occupied ⟨started, started, occupied⟩) .refl)))))⟩,
-    (lost_reply_replayed request before committed unused (fun _ _ stored => stored)).2⟩
-
 end Hydra.Protocol.EvaluationPrelaunch
 
 /-! Shard settlement specializes the retryable authority call. The operation

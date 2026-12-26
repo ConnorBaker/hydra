@@ -202,6 +202,28 @@ meta def _root_.session_fsm : BlockCommandOf Config := fun cfg => do
   Informal.Commands.serializedBlockTerm `HydraDocs.SessionDiagram.Block.sessionDiagram
     (Payload.diagram { layout := .session, caption := cfg.caption, states := states.map label, edges })
 
+structure TableConfig where
+  table : Name
+  caption : String
+
+instance : Verso.ArgParse.FromArgs TableConfig DocElabM where
+  fromArgs := TableConfig.mk <$> .positional' `table <*> .positional' `caption
+
+/-- Render a validated value-level `SessionDiagramData.TransitionTable` block. -/
+def tableBlock (table : SessionDiagramData.TransitionTable)
+    (caption : String) : Doc.Block Manual :=
+  let payload := match SessionDiagramData.fromTable table with
+    | .ok (states, rawEdges) =>
+      let edges := rawEdges.map fun (label, source, target) => ({ label, source, target } : Edge)
+      Payload.diagram { layout := .session, caption, states, edges }
+    | .error cause => Payload.invalid cause
+  .other { name := `HydraDocs.SessionDiagram.Block.sessionDiagram, data := toJson payload } #[]
+
+/-- Draw phase transitions from a value-level `SessionDiagramData.TransitionTable`. -/
+@[block_command]
+meta def _root_.session_table : BlockCommandOf TableConfig := fun cfg => do
+  ``(tableBlock $(mkIdent cfg.table) $(quote cfg.caption))
+
 section WorkerControl
 
 open Hydra.Protocol.WorkerControl (Step)
