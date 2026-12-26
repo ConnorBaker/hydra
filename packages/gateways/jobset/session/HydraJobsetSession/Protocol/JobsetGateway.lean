@@ -85,22 +85,13 @@ public theorem cut_trace (command : Command) : (caller command).MTr .ready [.req
 /-- The same invocation cannot produce more events after a cut. -/
 public theorem cut_ends {events : List (Event command)} {after : Phase command}
     (trace : (caller command).MTr .cut events after) : events = [] ∧ after = .cut := by
-  cases trace with
-  | refl => exact ⟨rfl, rfl⟩
-  | stepL first _ =>
-    obtain ⟨message, _⟩ := first
-    cases message
+  cases trace with | refl => exact ⟨rfl, rfl⟩ | stepL f _ => obtain ⟨m, _⟩ := f; cases m
 
 /-- A returned detail cannot identify another project or jobset. -/
 public theorem detail_matches {project name : String} (answer : Reply (.read project name))
     (detail : Detail) (present : answer.map (fun x => x.1.val) = some detail) :
     detail.project = project ∧ detail.name = name := by
-  cases answer with
-  | none => cases present
-  | some exactDetail =>
-    have equal : exactDetail.1.val = detail := Option.some.inj present
-    subst detail
-    exact exactDetail.1.property
+  cases answer with | none => cases present | some d => cases Option.some.inj present; exact d.1.property
 
 /-- The participants of the application exchange. -/
 public inductive Role where
@@ -263,31 +254,21 @@ public theorem checked_exchange (capabilities : DetailCapabilities) (request : C
       ∀ role, final.net role = .nil := by
   apply exchange_trace
   cases request with
-  | list | operations | steps | catalog => trivial
-  | read | history | historyPage | jobPage | run | log => trivial
   | restart p n token r =>
-    cases raw <;> try exact True.intro
-    simp only [checkReply, checkedRestart]
-    split <;> simp_all [admissible]
+    cases raw <;> try trivial
+    simp only [checkReply, checkedRestart]; split <;> simp_all [admissible]
   | trigger project name force identity =>
     cases raw with
-    | registered run replayed epoch =>
-      simp only [checkReply, checkedTrigger]
-      split <;> simp_all [admissible]
+    | registered run replayed epoch => simp only [checkReply, checkedTrigger]; split <;> simp_all [admissible]
     | _ => trivial
   | lookupTrigger project name triggerId force =>
     cases raw with
     | none => trivial
-    | some answer =>
-      cases answer with
-      | registered run replayed epoch =>
-        simp only [checkReply, checkedLookupTrigger]
-        split <;> simp_all [admissible]
+    | some answer => cases answer with
+      | registered run replayed epoch => simp only [checkReply, checkedLookupTrigger]; split <;> simp_all [admissible]
       | _ => trivial
-  | parityQuery query =>
-    simp only [checkReply]
-    split <;> trivial
-  | parityControl _ => trivial
+  | parityQuery _ => simp only [checkReply]; split <;> trivial
+  | _ => trivial
 
 /-- Even when the service has produced a checked response, a caller that
 observes a cut cannot later receive that response in the same invocation. -/
@@ -300,18 +281,13 @@ public theorem cut_excludes_checked_reply (capabilities : DetailCapabilities) (r
 /-- Map a gateway `Phase` to its `AuthorityCall.Dep.Phase`. -/
 @[expose] public def callPhase : Phase command →
     AuthorityCall.Dep.Phase (Request := Command) (Reply := Result) command
-  | .ready => .ready
-  | .awaiting => .awaiting
-  | .answered reply => .answered (.observed reply)
-  | .unavailable => .answered .unavailable
-  | .cut => .uncertain
+  | .ready => .ready | .awaiting => .awaiting | .cut => .uncertain
+  | .answered reply => .answered (.observed reply) | .unavailable => .answered .unavailable
 
 /-- Map a gateway `Event` to its `AuthorityCall.Dep.Event`. -/
 @[expose] public def callEvent (command : Command) :
     Event command → AuthorityCall.Dep.Event Command Result
-  | .request => .call command
-  | .response result => .response command result
-  | .cut => .cut command
+  | .request => .call command | .response result => .response command result | .cut => .cut command
 
 /-- Every finite `JobsetGateway.caller` trace simulates `AuthorityCall.Dep.caller`. -/
 public theorem project_to_authorityCall {before after : Phase command}

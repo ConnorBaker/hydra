@@ -86,22 +86,17 @@ public theorem trace_events_keep_proposal {before after : Phase Input} {events :
     · cases message <;> rfl
     · exact (ih event later).trans message.preserves_proposal
 
-private def Phase.justified (Observed : Input → Result → Prop) : Phase Input → Prop
-  | .answered proposal answer => Observed proposal (.grant answer)
-  | .reservationRefused proposal => Observed proposal .reservationRefused
-  | _ => True
-
 /-- A grant result reached from the start is an authoritative observation for
 the original proposal. A transport cut by itself supplies no such result. -/
 public theorem answered_observed {original current : Input} {answer} {events}
     (trace : (planner Observed).MTr (.ready original) events (.answered current answer)) :
     current = original ∧ Observed original (.grant answer) := by
-  have same : current = original := trace_preserves_proposal trace
-  subst current
-  refine ⟨rfl, ?_⟩
-  refine LTS.mtrInv_of_trInv (p := Phase.justified Observed) ?_ _ _ _ trace True.intro
-  rintro _ _ _ ⟨message, _⟩ _
-  cases message <;> first | assumption | trivial
+  have same : current = original := trace_preserves_proposal trace; subst current
+  refine ⟨rfl, LTS.mtrInv_of_trInv (p := fun
+      | .answered p a => Observed p (.grant a)
+      | .reservationRefused p => Observed p .reservationRefused
+      | _ => True) ?_ _ _ _ trace True.intro⟩
+  rintro _ _ _ ⟨message, _⟩ _; cases message <;> first | assumption | trivial
 
 section AtomicModel
 
@@ -214,19 +209,15 @@ public theorem exchange_trace (Observed : Input → Result → Prop) (proposal :
 /-- Project a reservation-grant planner phase to its `AuthorityCall.Phase`.
 A retryable reservation refusal maps to `.uncertain`; only a grant reply is terminal. -/
 @[expose] public def callPhase : Phase Input → AuthorityCall.Phase Result
-  | .ready _ => .ready
-  | .awaiting _ => .awaiting
-  | .uncertain _ => .uncertain
-  | .reservationRefused _ => .uncertain
+  | .ready _ => .ready | .awaiting _ => .awaiting
+  | .uncertain _ | .reservationRefused _ => .uncertain
   | .answered _ answer => .answered (.grant answer)
 
 /-- Project a reservation-grant event to its `AuthorityCall.Event`, mapping
 a retryable reservation refusal to `.cut`. -/
 @[expose] public def callEvent : Event Input → AuthorityCall.Event Input Result
-  | .call proposal => .call proposal
-  | .transportCut proposal => .cut proposal
-  | .response proposal .reservationRefused => .cut proposal
-  | .response proposal (.grant answer) => .response proposal (.grant answer)
+  | .call p => .call p | .transportCut p | .response p .reservationRefused => .cut p
+  | .response p (.grant a) => .response p (.grant a)
 
 /-- Every finite planner trace simulates `AuthorityCall.caller` for the original proposal. -/
 public theorem project_to_authorityCall {original : Input} {after : Phase Input}
@@ -236,17 +227,11 @@ public theorem project_to_authorityCall {original : Input} {after : Phase Input}
       .ready (events.map callEvent) (callPhase after) :=
   AuthorityCall.simulate_caller (fun b => b.proposal = original) callPhase callEvent (by
     rintro _ _ _ hprop ⟨msg, rfl⟩
-    have hnext := msg.preserves_proposal.trans hprop
-    refine ⟨hnext, ?_⟩
+    refine ⟨msg.preserves_proposal.trans hprop, ?_⟩
     cases msg with
     | request p => cases hprop; exact ⟨.request, rfl⟩
-    | retryUncertain p => cases hprop; exact ⟨.retry, rfl⟩
-    | retryReservation p => cases hprop; exact ⟨.retry, rfl⟩
-    | transportCut p => cases hprop; exact ⟨.transportCut, rfl⟩
-    | refused p obs => cases hprop; exact ⟨.transportCut, rfl⟩
-    | reply p ans obs =>
-      change p = original at hprop
-      cases hprop
-      exact ⟨.response (Result.grant ans) obs, rfl⟩) rfl trace
+    | retryUncertain p | retryReservation p => cases hprop; exact ⟨.retry, rfl⟩
+    | transportCut p | refused p _ => cases hprop; exact ⟨.transportCut, rfl⟩
+    | reply p ans obs => change p = original at hprop; cases hprop; exact ⟨.response (Result.grant ans) obs, rfl⟩) rfl trace
 
 end Hydra.Protocol.ReservationGrant

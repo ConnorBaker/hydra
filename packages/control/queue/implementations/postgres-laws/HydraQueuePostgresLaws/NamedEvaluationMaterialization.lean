@@ -463,7 +463,7 @@ the exact group write receipt and the grouped observation for this child. -/
 public theorem repairedGroup {l render scope token placement id s t}
     (ok : recoverGroup l render scope token placement id s = .ok () t) :
     RepairedGroup l render scope token placement id s t := by
-  apply Triple.of_ok ok; unfold recoverGroup restoreGroup ManagedWarm.confirmGroup; vcgen; subst_vars
+  apply Triple.of_ok ok; unfold recoverGroup recoverGroupWith restoreGroup ManagedWarm.confirmGroup; vcgen; subst_vars
   have grant := original_granted (by assumption)
   exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, grant.1, grant.2.1,
     by assumption, PostgresAdmission.Enrollment.retainedGroup (by assumption),
@@ -509,13 +509,13 @@ private theorem occurrence {l : GroupLink} {g : Grant} {work item page render}
   repeat' first | contradiction | split at picked
   cases picked; exact origin
 
-private theorem pinned {l link : GroupLink} {s t : World}
+public theorem pinned {l link : GroupLink} {s t : World}
     (ok : verifiedGroup l s = .ok link t) :
     link.evaluator = l.evaluator ∧ link.destination.config = l.destination.config ∧
     link.route = l.route ∧ link.rule = l.rule := by
   apply Triple.of_ok ok; unfold verifiedGroup ManagedWarm.boundGroup; vcgen <;> grind
 
-private theorem requested {e scope token placement trigger} {s t : World}
+public theorem requested {e scope token placement trigger} {s t : World}
     (ok : Reconcile.triggerAt e scope token placement s = .ok trigger t) :
     trigger.scope = scope ∧ trigger.token = token := by
   apply Triple.of_ok ok; unfold Reconcile.triggerAt; vcgen <;> grind
@@ -564,7 +564,6 @@ public theorem inspectedGroup {l render scope token placement id g item key s t}
         ResourceReservedPostgres.Decision.read (PostgresAdmission.Identity.ledger link.evaluator.writer
             (PostgresAdmission.Identity.scope link.evaluator.source link.evaluator.writer link.evaluator.config))
           link.evaluator.config.pin link.evaluator.config.pool link.evaluator.config.limits call .ordinary u = .ok view v ∧
-        view.winner ≠ none ∧
         PostgresAdmission.Identity.observeEnrollment link.evaluator.source link.evaluator.writer
           link.evaluator.config .ordinary call v = .ok (some original) x ∧
         view.receipt = some (.recorded (.granted 0)) ∧ view.winner.map (·.row.call) = some call ∧
@@ -576,22 +575,21 @@ public theorem inspectedGroup {l render scope token placement id g item key s t}
         ManagedWarm.classify link render g page = .ok item ∧
         ManagedObservation.observe (link.destination.writer · true) link.destination.config
           link.route.history link.route.scope link.rule item key none z = .ok decision t := by
-    apply Triple.of_ok ok; unfold inspectGroup; vcgen; all_goals try (exfalso; grind)
+    apply Triple.of_ok ok; unfold inspectGroup groupGrantContext Reconcile.verifyGroupClass; vcgen
+    all_goals try (exfalso; grind)
     simp only [Bool.not_eq_true', decide_eq_true_eq] at *
     obtain ⟨hrec, hmap, hsaved⟩ := (by assumption :
       _ = some (GrantRecovery.Result.recorded (GrantRecovery.Receipt.granted 0)) ∧
       Option.map (fun x : ResourceReservedPostgres.Decision.Grant => x.row.call) _ = some _ ∧ _ = some _)
-    subst_vars
-    rename_i hopt
+    subst_vars; rename_i hopt
     obtain ⟨hgeq, hpair⟩ := Prod.mk.inj (Option.some.inj hopt)
     obtain ⟨hiteq, hceq⟩ := Prod.mk.inj (Option.some.inj hpair)
     rw [← hgeq, ← hiteq, ← hceq]
-    refine ⟨link, _, trigger, _, call, original, _, view, _, _, work, rows, _, snapshot, _, page, _,
-      rfl, by assumption, by assumption, by assumption, by assumption, by grind, by assumption,
-      hrec, hmap, by assumption, by assumption, by assumption, by assumption, by assumption,
-      by assumption, by assumption⟩
+    exact ⟨link, _, trigger, _, call, original, _, view, _, _, _, rows, _, snapshot, _, page, _,
+      rfl, by assumption, by assumption, by assumption, by assumption, by assumption, hrec, hmap,
+      by assumption, by assumption, by assumption, by assumption, by assumption, by assumption, by assumption⟩
   rcases hobs with ⟨link, a, trigger, b, call, original, u, view, v, x, work, rows, y, snapshot, z,
-    page, decision, hg, checked, found, proposed, read, hwin, enrolled, hrec, hmap, valid, inventory,
+    page, decision, hg, checked, found, proposed, read, enrolled, hrec, hmap, valid, inventory,
     status, registered, lastPage, classification, observed⟩
   subst hg
   obtain ⟨evaluator, config, route, rule⟩ := pinned checked
@@ -606,11 +604,11 @@ public theorem inspectedGroup {l render scope token placement id g item key s t}
   rw [sameWork, parent] at invocation number
   have attempt : work.attempt = trigger.run.attempt := congrArg₂ Journal.Attempt.mk invocation number
   rw [evaluator] at found read enrolled status
-  have cited := (occurrence valid lastPage classification).trans attempt
   exact ⟨rfl, rfl, link, a, trigger, b, original, u, view, v, winner, x, work, rows, y, snapshot, z,
     page, decision, checked, evaluator, config, route, rule, found, jobset, requestedToken, proposed,
     parent, claimant, read, hrec, current, same.1, same.2.1.symm, same.2.2, enrolled, valid, attempt,
-    cited, inventory, registered, status, lastPage, classification, ManagedObservation.observedGroup observed⟩
+    (occurrence valid lastPage classification).trans attempt, inventory, registered, status, lastPage,
+    classification, ManagedObservation.observedGroup observed⟩
 
 end GroupObservation
 

@@ -226,10 +226,6 @@ public theorem Registered.exact {l : Transfer grouped} {scope placement r trigge
 
 end ScheduledVisit
 
-section ScheduledReserve
-
-end ScheduledReserve
-
 section Discovery
 
 /-- Point discovery certifies the original registered parent, immutable
@@ -293,54 +289,38 @@ public theorem requested {l : Transfer grouped} {scope placement original target
 
 end Discovery
 
-namespace AutoRoute
-section AutoRoute
-
-end AutoRoute
-end AutoRoute
-
 namespace Selection
 open Lean (toJson fromJson? Json)
-
-private def AcceptedUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
-    (render : Render) (i : Intent) {id : JournalAuthority.Id}
-    (route : Protected ε id) (row : Row l i route.claimant) (s t : World) : Prop :=
-    row.assignment = 1 ∧
-      ∃ m page item offer a b c d e,
-        visit l i route row s = .ok (.matched m) a ∧ row.call = m.receipt.successor ∧
-        Remote.pollFresh (IetsJournal.reader route.reader.reader) m.work.attempt m.work.source
-          i.frontier m.confirmed.page.terminal 1 a = .ok (.ok page) b ∧
-        propose l render m.receipt m.confirmed.page page = .ok item ∧
-        item.registered.origin.attempt = SuccessorSelection.parent m.receipt.original ∧
-        item.registered.evidence = item.producer.evidence ∧
-        validate item.registered b = .ok offer c ∧
-        ManagedWarm.inventory l m.work c = .ok #[] d ∧
-        commit l i m.receipt (encode l i m.receipt m.confirmed.page page item.registered)
-          d = .ok () e ∧ e = t
-
-private theorem acceptedUsing {l : Transfer grouped} {validate : SelectedIntent → IO α} {render : Render} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {row : Row l i route.claimant} {s t : World}
-    (ok : acceptUsing l validate render i route row s = .ok true t) :
-    AcceptedUsing l validate render i route row s t := by
-  apply Triple.of_ok ok; unfold acceptUsing; vcgen; subst_vars
-  obtain ⟨assignment, winner, _⟩ := matched (by assumption)
-  obtain ⟨parent, _, _, _, citation⟩ := (SuccessorSelection.registered_iff (by assumption)).mp rfl
-  refine ⟨assignment, _, _, _, _, _, _, _, _, _, by assumption, winner, by assumption,
-    by assumption, parent, citation, by assumption, ?_, by assumption, rfl⟩
-  grind
 
 /-- Each accepted selection follows the recorded assignment-one Start and a
 fresh successor suffix read. The protected writer receives that same proposal
 with its unchanged citation under the original parent. -/
 public def Accepted (l : Link) (render : Render) (i : Intent) {id : JournalAuthority.Id}
     (route : Protected ε id) (row : Row l i route.claimant) (s t : World) : Prop :=
-  AcceptedUsing l (Early.validateOffer l.destination.config l.rule) render i route row s t
+  row.assignment = 1 ∧
+    ∃ m page item offer a b c d e,
+      visit l i route row s = .ok (.matched m) a ∧ row.call = m.receipt.successor ∧
+      Remote.pollFresh (IetsJournal.reader route.reader.reader) m.work.attempt m.work.source
+        i.frontier m.confirmed.page.terminal 1 a = .ok (.ok page) b ∧
+      propose l render m.receipt m.confirmed.page page = .ok item ∧
+      item.registered.origin.attempt = SuccessorSelection.parent m.receipt.original ∧
+      item.registered.evidence = item.producer.evidence ∧
+      Early.validateOffer l.destination.config l.rule item.registered b = .ok offer c ∧
+      ManagedWarm.inventory l m.work c = .ok #[] d ∧
+      commit l i m.receipt (encode l i m.receipt m.confirmed.page page item.registered)
+        d = .ok () e ∧ e = t
 
 /-- A successful singleton acceptance witnesses those ordered checks. -/
 public theorem accepted {l : Link} {render : Render} {i : Intent} {id : JournalAuthority.Id}
     {route : Protected ε id} {row : Row l i route.claimant} {s t : World}
     (ok : accept l render i route row s = .ok true t) :
-    Accepted l render i route row s t := acceptedUsing ok
+    Accepted l render i route row s t := by
+  apply Triple.of_ok ok; unfold accept acceptUsing; vcgen; subst_vars
+  obtain ⟨assignment, winner, _⟩ := matched (by assumption)
+  obtain ⟨parent, _, _, _, citation⟩ := (SuccessorSelection.registered_iff (by assumption)).mp rfl
+  refine ⟨assignment, _, _, _, _, _, _, _, _, _, by assumption, winner, by assumption,
+    by assumption, parent, citation, by assumption, ?_, by assumption, rfl⟩
+  grind
 
 /-- Parsing a ticket recomputes the attribution and recovers the same
 canonical bytes. The stored citation alone cannot authorize a different job. -/
@@ -371,13 +351,13 @@ public def Repaired (l : Link) (render : Render) (i : Intent) (id : JournalAutho
     (∃ work, candidate i g id = .ok (work, d.receipt.successor)) ∧
     item = d.selection.registered ∧
     Early.validateOffer l.destination.config l.rule item h = .ok offer j ∧
-    delivered l i d.receipt bytes none j = .ok completed k ∧
+    deliveredUsingWith l.tx l.policy l i d.receipt bytes none j = .ok completed k ∧
     inventory l d k = .ok prior m ∧
     child = ManagedWarm.proposal child.key offer ∧
     ManagedWarm.check l child (ManagedWarm.expected item offer) n =
       .ok () o ∧
     ((completed = some child.key.request ∧ prior = some child.key ∧ m = n ∧ o = t) ∨
-      (completed = none ∧ delivered l i d.receipt bytes (some child.key.request) o =
+      (completed = none ∧ deliveredUsingWith l.tx l.policy l i d.receipt bytes (some child.key.request) o =
         .ok (some child.key.request) t))
 
 /-- Exact replay confirms the prior key without repeating enrollment. -/
@@ -392,7 +372,7 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
     obtain ⟨work, hcand⟩ : ∃ w, candidate i g id = .ok (w, call) := ⟨_, by assumption⟩
     refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
       (by with_reducible assumption), (by with_reducible assumption), (by with_reducible assumption),
-      (by with_reducible assumption), (by with_reducible assumption), (by with_reducible assumption),
+      (by assumption), (by with_reducible assumption), (by with_reducible assumption),
       htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl,
       (by with_reducible assumption), (by with_reducible assumption), (by with_reducible assumption), rfl,
       (by with_reducible assumption), ?_⟩
@@ -443,18 +423,6 @@ private theorem observeDelivered_checked {α : Type} {tx} {link : ManagedWarm.Tr
   refine ⟨_, _, _, _, by assumption, original, by grind, ?_, rfl, by assumption, by assumption, rfl, logical, by assumption⟩
   intro target ht; subst ht; grind
 
-private theorem fromTicket_checked {r trigger g winner p item call s t}
-    (ok : fromTicket r trigger g winner s = .ok (some (p, some (item, call))) t) :
-    Delivered r trigger g winner p item call s t := by
-  unfold fromTicket at ok; apply Triple.of_OptionT_some ok; vcgen
-  simp only [OptionT.lift_some_iff] at *; dsimp only [OptionT.mk, OptionT.run] at *; subst_vars
-  obtain ⟨rfl, h1⟩ := Prod.mk.inj (by assumption : (_, _) = (_, some _))
-  have hobs := (by assumption : observeDelivered _ _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _); rw [h1] at hobs
-  obtain ⟨d, c, key, e, hdec, horig, hsucc, _, hp, hdel, hinv, hitem, hlog, hfin⟩ := observeDelivered_checked hobs
-  apply Triple.of_ok hfin; vcgen; subst_vars
-  exact ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, hdec, rfl, rfl, rfl, hdel, hinv, rfl, hlog,
-    by assumption, rfl, ManagedObservation.observed (by assumption)⟩
-
 /-- The ordinary observer still needs its original comparison. A replacement
 needs the original enrollment, the precise next winner and a delivered ticket. -/
 public def Associated (r : Reader) (trigger : Scheduled.Trigger) (p : Producer)
@@ -473,6 +441,18 @@ public def Associated (r : Reader) (trigger : Scheduled.Trigger) (p : Producer)
         ∃ w, PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary pending v =
           .ok (some original) w ∧
           Delivered r trigger ⟨pending, 0, r.authority.val⟩ winner.row.call p item call w t))
+
+private theorem fromTicket_checked {r trigger g winner p item call s t}
+    (ok : fromTicket r trigger g winner s = .ok (some (p, some (item, call))) t) :
+    Delivered r trigger g winner p item call s t := by
+  unfold fromTicket at ok; apply Triple.of_OptionT_some ok; vcgen
+  simp only [OptionT.lift_some_iff] at *; dsimp only [OptionT.mk, OptionT.run] at *; subst_vars
+  obtain ⟨rfl, h1⟩ := Prod.mk.inj (by assumption : (_, _) = (_, some _))
+  have hobs := (by assumption : observeDelivered _ _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _); rw [h1] at hobs
+  obtain ⟨d, c, key, e, hdec, _, _, _, _, hdel, hinv, _, hlog, hfin⟩ := observeDelivered_checked hobs
+  apply Triple.of_ok hfin; vcgen; subst_vars
+  exact ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, hdec, rfl, rfl, rfl, hdel, hinv, rfl, hlog,
+    by assumption, rfl, ManagedObservation.observed (by assumption)⟩
 
 private theorem initial_checked {r trigger p item call s t}
     (ok : initial r trigger s = .ok (some (p, some (item, call))) t) :
@@ -504,46 +484,6 @@ end Ordinary
 
 section Group
 
-private theorem preserved {l link : GroupLink} {s t : World}
-    (ok : verifiedGroup l s = .ok link t) :
-    link.rule = l.rule ∧ link.route = l.route ∧ link.destination.config = l.destination.config := by
-  apply Triple.of_ok ok; unfold verifiedGroup ManagedWarm.boundGroup; vcgen <;> grind
-
-private theorem exactTrigger {e scope token placement trigger} {s t : World}
-    (ok : Reconcile.triggerAt e scope token placement s = .ok trigger t) :
-    trigger.scope = scope ∧ trigger.token = token := by
-  apply Triple.of_ok ok; unfold Reconcile.triggerAt; vcgen <;> grind
-
-/-- The original enrollment, replacement winner and immutable delivery
-refer to the same trigger. The physical producer comes from the successor.
-The destination observation checks every index under the original rule. -/
-public def GroupAssociated (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
-    (placement : EvaluationEnrollment.Placement) (original target : JournalAuthority.Id)
-    (p : Producer) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
-  ∃ link a trigger b call expected c view u winner v bytes x d y z decision,
-    let e := link.evaluator
-    let g : Grant := ⟨call, 0, original.val⟩
-    verifiedGroup l s = .ok link a ∧ link.rule = l.rule ∧ link.route = l.route ∧
-    link.destination.config = l.destination.config ∧
-    Reconcile.triggerAt e scope token placement a = .ok trigger b ∧
-    trigger.scope = scope ∧ trigger.token = token ∧
-    Scheduled.proposalAt link trigger original placement.claimant b = .ok (call, expected) c ∧
-    ResourceReservedPostgres.Decision.read (reader link) e.config.pin e.config.pool e.config.limits
-      call .ordinary c = .ok view u ∧
-    view.winner = some winner ∧ winner.row.assignment = 1 ∧
-    view.receipt = some (.recorded (.granted 0)) ∧
-    PostgresAdmission.Identity.observeEnrollment e.source e.writer e.config .ordinary call u =
-      .ok (some expected) v ∧
-    groupTicket link trigger original target g winner.row.call v = .ok (some bytes) x ∧
-    Selection.decode link render trigger g bytes = .ok d ∧
-    d.receipt.original = g ∧ d.target = target ∧ d.receipt.successor = winner.row.call ∧
-    p = ⟨target.val, winner.row.call.operation, 1, d.suffix.attempt, d.suffix.source⟩ ∧
-    deliveredUsing (reader link) link d bytes x = .ok (some key.request) y ∧
-    Selection.inventory link d y = .ok (some key) z ∧
-    item = d.selection.registered ∧ item.origin.attempt = trigger.run.attempt ∧
-    ManagedObservation.Observed (link.destination.writer · true) link.destination.config
-      link.route.history link.route.scope link.rule item key decision z t
-
 /-- Replacement-branch observations starting from an already-fetched
 `(link, trigger, call, expected, view)`. -/
 public def GroupAssociatedFetched (link : GroupLink) (render : Render) (trigger : Scheduled.Trigger)
@@ -567,6 +507,32 @@ public def GroupAssociatedFetched (link : GroupLink) (render : Render) (trigger 
     ManagedObservation.Observed (link.destination.writer · true) link.destination.config
       link.route.history link.route.scope link.rule item key decision z t
 
+/-- Shared verified-trigger prefix for grouped observations. -/
+private def GroupHeader (l : GroupLink) (scope : String) (token : ByteArray)
+    (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)
+    (link : GroupLink) (trigger : Scheduled.Trigger) (call : GrantCall)
+    (expected : PostgresAdmission.Expected) (view : ResourceReservedPostgres.Decision.View)
+    (s u : World) : Prop :=
+  ∃ a b c,
+    let e := link.evaluator
+    verifiedGroup l s = .ok link a ∧ link.rule = l.rule ∧ link.route = l.route ∧
+    link.destination.config = l.destination.config ∧
+    Reconcile.triggerAt e scope token placement a = .ok trigger b ∧
+    trigger.scope = scope ∧ trigger.token = token ∧
+    Scheduled.proposalAt link trigger original placement.claimant b = .ok (call, expected) c ∧
+    ResourceReservedPostgres.Decision.read (reader link) e.config.pin e.config.pool e.config.limits
+      call .ordinary c = .ok view u
+
+/-- The original enrollment, replacement winner and immutable delivery
+refer to the same trigger. The physical producer comes from the successor.
+The destination observation checks every index under the original rule. -/
+public def GroupAssociated (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
+    (placement : EvaluationEnrollment.Placement) (original target : JournalAuthority.Id)
+    (p : Producer) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
+  ∃ link trigger call expected view u,
+    GroupHeader l scope token placement original link trigger call expected view s u ∧
+    GroupAssociatedFetched link render trigger call expected view original target p item key u t
+
 private theorem inspectedGroupFetched {link render trigger call expected view original target p item key s t}
     (ok : inspectGroupFetched link render none trigger call expected view original target s =
       .ok (some (p, some (item, key))) t) :
@@ -583,37 +549,14 @@ private theorem inspectedGroupFetched {link render trigger call expected view or
   exact ⟨_, _, _, _, _, _, _, _, by assumption, hw1, hrcp, by assumption, by assumption, hdec, horig,
     htarget _ rfl, hsucc, by rw [htarget _ rfl], hdel, hinv, rfl, hlog, ManagedObservation.observedGroup (by assumption)⟩
 
-/-- A returned child cannot use a predecessor grant as its producer or
-a singleton enrollment as evidence of the complete group. -/
-private theorem inspectedGroup {l render scope token placement original target p item key s t}
-    (ok : inspectGroup l render scope token placement original target none s = .ok (some (p, some (item, key))) t) :
-    GroupAssociated l render scope token placement original target p item key s t := by
-  unfold inspectGroup at ok; apply Triple.of_OptionT_some ok; vcgen
-  simp only [OptionT.lift_some_iff] at *
-  dsimp only [OptionT.mk, OptionT.run] at *
-  obtain ⟨rule, fleet, config⟩ := preserved (by assumption); obtain ⟨hscope, htok⟩ := exactTrigger (by assumption)
-  subst_vars
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
-  obtain ⟨winner, v, bytes, x, d, y, z, decision, hw, hw1, hrcp, hobsEnr, htick, hdec, horig, htarget, hsucc, hp, hdel, hinv, hitem, hlog, hobs⟩ :=
-    inspectedGroupFetched (by assumption)
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, by assumption, rule, fleet, config, by assumption, rfl, rfl,
-    by assumption, by assumption, hw, hw1, hrcp, hobsEnr, htick, hdec, horig, htarget, hsucc, hp, hdel, hinv, hitem, hlog, hobs⟩
-
 /-- An unpinned grouped observation establishes either the assignment-zero
 grouped selection or an assignment-one delivered successor association reusing
 the already-fetched `(link, trigger, call, expected, view)`. -/
 public def AnyGroupAssociated (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)
     (p : Producer) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
-  ∃ link a trigger b call expected c view v winner,
-    let e := link.evaluator
-    verifiedGroup l s = .ok link a ∧
-    link.rule = l.rule ∧ link.route = l.route ∧ link.destination.config = l.destination.config ∧
-    Reconcile.triggerAt e scope token placement a = .ok trigger b ∧
-    trigger.scope = scope ∧ trigger.token = token ∧
-    Scheduled.proposalAt link trigger original placement.claimant b = .ok (call, expected) c ∧
-    ResourceReservedPostgres.Decision.read (reader link) e.config.pin e.config.pool e.config.limits
-      call .ordinary c = .ok view v ∧
+  ∃ link trigger call expected view v winner,
+    GroupHeader l scope token placement original link trigger call expected view s v ∧
     view.winner = some winner ∧
     ((winner.row.assignment = 0 ∧ ∃ g work,
         ScheduledObservation.GroupSelection l render scope token placement original g item key v t ∧
@@ -635,19 +578,17 @@ private theorem inspectedAnyGroup {l render scope token placement original p ite
   all_goals
     obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _)
     obtain ⟨hwork, rfl⟩ := (by assumption : _ = Except.ok _ ∧ _)
-    obtain ⟨rule, fleet, config⟩ := preserved (by assumption)
-    obtain ⟨hscope, htok⟩ := exactTrigger (by assumption)
+    obtain ⟨_, config, fleet, rule⟩ := ScheduledObservation.pinned (by assumption)
+    obtain ⟨hscope, htok⟩ := ScheduledObservation.requested (by assumption)
   · subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
-    exact ⟨_, _, _, _, _, _, _, _, _, _, by assumption, rule, fleet, config, by assumption, rfl, rfl,
-      by assumption, by assumption, hwin,
-      .inl ⟨by assumption, _, _, ScheduledObservation.inspectedGroup (by assumption), hwork, rfl⟩⟩
+    exact ⟨_, _, _, _, _, _, _, ⟨_, _, _, by assumption, rule, fleet, config, by assumption, rfl, rfl, by assumption, by assumption⟩,
+      hwin, .inl ⟨by assumption, _, _, ScheduledObservation.inspectedGroup (by assumption), hwork, rfl⟩⟩
   · obtain ⟨htarg, rfl⟩ := (by assumption : JournalAuthority.parse _ = Except.ok _ ∧ _)
     subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
-    exact ⟨_, _, _, _, _, _, _, _, _, _, by assumption, rule, fleet, config, by assumption, rfl, rfl,
-      by assumption, by assumption, hwin,
-      .inr ⟨by assumption, _, _, hwork, htarg, inspectedGroupFetched (by assumption)⟩⟩
+    exact ⟨_, _, _, _, _, _, _, ⟨_, _, _, by assumption, rule, fleet, config, by assumption, rfl, rfl, by assumption, by assumption⟩,
+      hwin, .inr ⟨by assumption, _, _, hwork, htarg, inspectedGroupFetched (by assumption)⟩⟩
 
 /-- Either authenticated grouped producer establishes the same complete
 destination observation over the installed placement alternatives. -/
@@ -658,7 +599,7 @@ public theorem inspectedAnyGroup_observed {l render scope token placement origin
       link.route = l.route ∧ link.rule = l.rule ∧
       ManagedObservation.Observed (link.destination.writer · true) link.destination.config
         link.route.history link.route.scope link.rule item key decision z t := by
-  obtain ⟨link, _, _, _, _, _, _, _, _, _, _, rule, fleet, config, _, _, _, _, _, _, branch⟩ := inspectedAnyGroup ok
+  obtain ⟨link, _, _, _, _, _, _, ⟨_, _, _, _, rule, fleet, config, _⟩, _, branch⟩ := inspectedAnyGroup ok
   rcases branch with ⟨_, g, work, gs, _, _⟩ | ⟨_, work, target, _, _, ga⟩
   · rcases gs with ⟨_, _, link', _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, config', route', rule', _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, observed⟩
     exact ⟨link', _, _, config', route', rule', observed⟩

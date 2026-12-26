@@ -96,22 +96,8 @@ public theorem refusal_preserves_attempt (journalBinding : Binding → Option By
     after request.attempt = before request.attempt := by
   cases reason with
   | unknownProfile => exact heard.2
-  | bindingConflict =>
-    obtain ⟨_, _, _, _, prior, _, retained⟩ := heard
-    exact retained.trans prior.symm
-  | bindingMismatch =>
-    obtain ⟨_, _, _, retained⟩ := heard
-    exact retained
-
-private theorem accepted_exact (journalBinding : Binding → Option ByteArray → Binding)
-    (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
-    (request : Request Profile Binding) (admission : Admission)
-    (received : observesWith journalBinding profiles before after request (.accepted admission)) :
-    ∃ source, profiles request.profile = some source ∧ request.permits source ∧
-      after request.attempt = some (journalBinding source request.operation) := by
-  cases admission <;>
-    obtain ⟨source, configured, permitted, _, stored⟩ := received <;>
-    exact ⟨source, configured, permitted, stored⟩
+  | bindingConflict => obtain ⟨_, _, _, _, prior, _, retained⟩ := heard; exact retained.trans prior.symm
+  | bindingMismatch => obtain ⟨_, _, _, retained⟩ := heard; exact retained
 
 /-- Admission records the journal binding formed from the configured profile and
 the retained operation token. -/
@@ -121,16 +107,16 @@ public theorem recorded_journal_binding (journalBinding : Binding → Option Byt
     (configured : profiles request.profile = some binding)
     (received : observesWith journalBinding profiles before after request (.accepted admission)) :
     after request.attempt = some (journalBinding binding request.operation) := by
-  obtain ⟨source, profile, _, stored⟩ := accepted_exact journalBinding profiles before after request admission received
-  exact stored.trans (congrArg (fun value => some (journalBinding value request.operation))
-    (Option.some.inj (profile.symm.trans configured)))
+  cases admission <;> obtain ⟨_, profile, _, _, stored⟩ := received <;>
+    exact stored.trans (congrArg (fun v => some (journalBinding v request.operation))
+      (Option.some.inj (profile.symm.trans configured)))
 
 /-- A confirmed begin identifies the exact recorded profile binding. -/
 public theorem recorded_binding (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
     (request : Request Profile Binding) (admission : Admission) {binding : Binding}
     (configured : profiles request.profile = some binding)
     (received : observes profiles before after request (.accepted admission)) : after request.attempt = some binding :=
-  recorded_journal_binding (fun value _ => value) profiles before after request admission configured received
+  recorded_journal_binding (fun v _ => v) profiles before after request admission configured received
 
 /-- Admission under a retained precondition records the expected profile
 combined with the exact operation token. -/
@@ -140,8 +126,8 @@ public theorem expected_journal_binding_recorded (journalBinding : Binding → O
     (expected : request.expectedBinding = some binding)
     (received : observesWith journalBinding profiles before after request (.accepted admission)) :
     after request.attempt = some (journalBinding binding request.operation) := by
-  obtain ⟨source, _, permitted, stored⟩ := accepted_exact journalBinding profiles before after request admission received
-  exact stored.trans (congrArg (fun value => some (journalBinding value request.operation)) (permitted binding expected))
+  cases admission <;> obtain ⟨_, _, permitted, _, stored⟩ := received <;>
+    exact stored.trans (congrArg (fun v => some (journalBinding v request.operation)) (permitted binding expected))
 
 /-- A confirmed response to a bound start records the caller's exact expected binding. -/
 public theorem expected_binding_recorded (profiles : Profile → Option Binding)
@@ -149,7 +135,7 @@ public theorem expected_binding_recorded (profiles : Profile → Option Binding)
     (admission : Admission) {binding : Binding} (expected : request.expectedBinding = some binding)
     (received : observes profiles before after request (.accepted admission)) :
     after request.attempt = some binding :=
-  expected_journal_binding_recorded (fun value _ => value) profiles before after request admission expected received
+  expected_journal_binding_recorded (fun v _ => v) profiles before after request admission expected received
 
 /-- A page accepted by a cursor for the confirmed attempt and operation-bound
 journal describes that recorded attempt. Start does not supply the page, cursor
@@ -343,20 +329,15 @@ public theorem exchange_trace (observed : Request Profile Binding → Reply → 
 
 /-- Project an `EvaluationStart` phase to its `AuthorityCall.Phase`. -/
 @[expose] public def callPhase : Phase request → AuthorityCall.Phase Reply
-  | .ready => .ready
-  | .awaiting => .awaiting
-  | .uncertain => .uncertain
-  | .admitted => .answered (.accepted .admitted)
-  | .existing => .answered (.accepted .existing)
+  | .ready => .ready | .awaiting => .awaiting | .uncertain => .uncertain
+  | .admitted => .answered (.accepted .admitted) | .existing => .answered (.accepted .existing)
   | .refused reason => .answered (.refused reason)
 
 /-- Project an `EvaluationStart` event to its `AuthorityCall.Event`, treating
 an `.unavailable` response as a cut. -/
 @[expose] public def callEvent (request : Request Profile Binding) :
     Event Profile Binding → AuthorityCall.Event (Request Profile Binding) Reply
-  | .submit req => .call req
-  | .cut => .cut request
-  | .response .unavailable => .cut request
+  | .submit req => .call req | .cut | .response .unavailable => .cut request
   | .response reply => .response request reply
 
 /-- Every finite `EvaluationStart.caller` trace simulates `AuthorityCall.caller`. -/
@@ -370,10 +351,9 @@ public theorem project_to_authorityCall {before after : Phase request}
     cases msg with
     | request => exact ⟨.request, rfl⟩
     | retry => exact ⟨.retry, rfl⟩
-    | cut => exact ⟨.transportCut, rfl⟩
-    | unavailable _ => exact ⟨.transportCut, rfl⟩
-    | admitted heard => exact ⟨.response (Reply.accepted .admitted) heard, rfl⟩
-    | existing heard => exact ⟨.response (Reply.accepted .existing) heard, rfl⟩
-    | refused reason heard => exact ⟨.response (Reply.refused reason) heard, rfl⟩) trace
+    | cut | unavailable _ => exact ⟨.transportCut, rfl⟩
+    | admitted h => exact ⟨.response (Reply.accepted .admitted) h, rfl⟩
+    | existing h => exact ⟨.response (Reply.accepted .existing) h, rfl⟩
+    | refused r h => exact ⟨.response (Reply.refused r) h, rfl⟩) trace
 
 end Hydra.Protocol.EvaluationStart

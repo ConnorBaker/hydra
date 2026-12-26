@@ -132,16 +132,14 @@ reports on the replacement journal (up to 256 reports). -/
 public def acceptGroup (l : GroupLink) (render : Render) (i : Intent) {id : JournalAuthority.Id}
     (route : Protected ε id) (row : Row l i route.claimant) : IO Bool := do
   let link ← verifiedGroup l
+  let some (rec, w) ← recover link i route ⟨row.call, row.assignment⟩
+    | throw (IO.userError "stale grouped successor dispatch")
+  let c := link.evaluator.config
+  let view ← ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits row.call
+  let succeeded := view.entry == .terminal 1 .succeeded && view.winner.map (·.row.call) == some rec.successor
   let (receipt, work, acc0, term0) ←
     if i.frontier == 0 then
-      let some (rec, w) ← recover link i route ⟨row.call, row.assignment⟩
-        | throw (IO.userError "stale grouped successor dispatch")
-      let c := link.evaluator.config
-      let view ← ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits row.call
-      if view.entry == .terminal 1 .succeeded && view.winner.map (·.row.call) == some rec.successor then
-        pure (rec, w, (#[] : Array (Journal.ReportAt (Iets.Report × String))),
-          (none : Option (Journal.Terminal IetsJournal.TerminalOutcome)))
-      else
+      unless succeeded do
         let store ← ResourceReservedPostgres.reopen link.tx c.pool c.limits c.pin.identity
         match ← NamedCapacity.begin (restricted store rec.successor) (.bound route) rec.successor with
         | .ok _ => pure ()
@@ -149,28 +147,19 @@ public def acceptGroup (l : GroupLink) (render : Render) (i : Intent) {id : Jour
         | .error _ => throw (IO.userError "unconfirmed successor Start")
         unless (← store.authority.dispatch rec.successor.key) == some (expected rec.successor) do
           throw (IO.userError "stale grouped successor dispatch")
-        pure (rec, w, (#[] : Array (Journal.ReportAt (Iets.Report × String))),
-          (none : Option (Journal.Terminal IetsJournal.TerminalOutcome)))
+      pure (rec, w, #[], none)
+    else if succeeded then
+      match ← Remote.RecoveryPrefix.compare (fun report => report.2.toUTF8)
+          (IetsJournal.reader route.reader.reader) w.attempt w.source rec.retained.reports i.frontier with
+      | .ok (some confirmed) => pure (rec, w, confirmed.page.reports, confirmed.page.terminal)
+      | .ok none => return false
+      | .error _ => throw (IO.userError "invalid successor prefix")
     else
-      let some (rec, w) ← recover link i route ⟨row.call, row.assignment⟩
-        | throw (IO.userError "stale grouped successor dispatch")
-      let c := link.evaluator.config
-      let view ← ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits row.call
-      if view.entry == .terminal 1 .succeeded && view.winner.map (·.row.call) == some rec.successor then
-        match ← Remote.RecoveryPrefix.compare (fun report => report.2.toUTF8)
-            (IetsJournal.reader route.reader.reader) w.attempt w.source rec.retained.reports i.frontier with
-        | .ok (some confirmed) =>
-          pure (rec, w, confirmed.page.reports, confirmed.page.terminal)
-        | .ok none => return false
-        | .error _ => throw (IO.userError "invalid successor prefix")
-      else
-        let v ← visit link i route ⟨row.call, row.assignment⟩
-        match v with
-        | .rejected _ => throw (IO.userError "invalid successor prefix")
-        | .skipped => throw (IO.userError "stale grouped successor dispatch")
-        | .deferred => return false
-        | .matched m =>
-          pure (m.receipt, m.work, m.confirmed.page.reports, m.confirmed.page.terminal)
+      match ← visit link i route ⟨row.call, row.assignment⟩ with
+      | .rejected _ => throw (IO.userError "invalid successor prefix")
+      | .skipped => throw (IO.userError "stale grouped successor dispatch")
+      | .deferred => return false
+      | .matched m => pure (m.receipt, m.work, m.confirmed.page.reports, m.confirmed.page.terminal)
   let mut acc := acc0
   let mut priorTerm := term0
   for _ in [:257] do
@@ -252,10 +241,6 @@ public def deliveredUsing (tx : Sql.Postgres.Transaction) (l : Transfer grouped)
     (r : Receipt) (bytes : ByteArray) (finish : Option UInt64) : IO (Option UInt64) :=
   deliveredUsingWith tx l.policy l i r bytes finish
 
-private def delivered (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray)
-    (finish : Option UInt64) : IO (Option UInt64) :=
-  deliveredUsing l.tx l i r bytes finish
-
 private def inventory (l : Transfer grouped) (d : Decoded) : IO (Option Key) := do
   let old ← IO.ofExcept d.receipt.original.work
   let next ← IO.ofExcept (NamedCapacity.interpret d.receipt.successor.request.descriptor)
@@ -268,37 +253,41 @@ private def inventory (l : Transfer grouped) (d : Decoded) : IO (Option Key) := 
     return some key
   | _ => throw (IO.userError "ambiguous logical child")
 
-private def repairUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
-    (deliver : SelectedIntent → Key → α → Bool → IO β)
-    (render : Render) (i : Intent) (id : JournalAuthority.Id) (claimant : UInt64) : IO (SelectedIntent × β) :=
+private def repairUsing (l : Transfer grouped)
+    (decodeTicket : Grant → ByteArray → IO (Transfer grouped × Decoded))
+    (validate : Transfer grouped → SelectedIntent → IO α)
+    (deliver : Transfer grouped → SelectedIntent → Key → α → Bool → IO β)
+    (i : Intent) (id : JournalAuthority.Id) (claimant : UInt64) : IO (SelectedIntent × β) :=
   Delivery.Repair.repairM {
     stage := do
       let g ← Reconcile.originalGrant l i.trigger i.original claimant
       let (_, call) ← IO.ofExcept (candidate i g id)
-      let text ← l.tx s!"SELECT encode(ticket, 'hex') FROM hydra_resource_reserved.successor_selection
+      let text ← l.tx s!"SELECT encode(ticket, 'hex') FROM {table}.successor_selection
     WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}" true
       let some bytes := Sql.decodeBlob text | throw (IO.userError "missing successor selection")
-      let d ← IO.ofExcept (decode l render i.trigger g bytes)
+      let (ticketLink, d) ← decodeTicket g bytes
       unless d.receipt.successor = call ∧ d.intent.frontier = i.frontier ∧ d.target = id do
         throw (IO.userError "changed replacement")
       let item := d.selection.registered
-      let offer ← validate item
-      let completed ← delivered l i d.receipt bytes none
+      let offer ← validate ticketLink item
+      let completed ← deliveredUsingWith l.tx l.policy ticketLink i d.receipt bytes none
       let existing ← inventory l d
       let status : Delivery.Repair.Status Unit UInt64 := match completed with
         | none => .pending () | some child => .completed child
-      return ((d, bytes, item, offer, existing), status)
-    confirm := fun (d, _, item, _, existing) _ => do
+      return ((ticketLink, d, bytes, item, offer, existing), status)
+    confirm := fun (_, d, _, item, _, existing) _ => do
       let key ← Early.confirm l.destination.source l.destination.config item
-      unless existing.all (· == key) && decide ((← inventory l d) = some key) do throw (IO.userError "unconfirmed successor child")
+      unless existing.all (· == key) && decide ((← inventory l d) = some key) do
+        throw (IO.userError "unconfirmed successor child")
       return key
-    reuse := fun (_, _, _, _, existing) child => do
+    reuse := fun (_, _, _, _, _, existing) child => do
       let some key := existing | throw (IO.userError "missing delivered child")
       unless key.request == child do throw (IO.userError "different delivered child")
       return key
-    deliver := fun (_, _, item, offer, _) key pending => return (item, ← deliver item key offer pending)
-    complete := fun (d, bytes, _, _, _) key => do
-      unless (← delivered l i d.receipt bytes (some key.request)) == some key.request do
+    deliver := fun (ticketLink, _, _, item, offer, _) key pending =>
+      return (item, ← deliver ticketLink item key offer pending)
+    complete := fun (ticketLink, d, bytes, _, _, _) key => do
+      unless (← deliveredUsingWith l.tx l.policy ticketLink i d.receipt bytes (some key.request)) == some key.request do
         throw (IO.userError "unconfirmed successor delivery") }
 
 private def single (l : Link) (item : SelectedIntent) (key : Key)
@@ -317,61 +306,16 @@ public def repair (l : Link) (render : Render) (i : Intent) (id : JournalAuthori
     (claimant : UInt64) : IO (SelectedIntent × Call) := do
   l.verify
   ScheduledObservation.verifyTransfer l
-  repairUsing l (Early.validateOffer l.destination.config l.rule) (single l) render i id claimant
+  repairUsing l (fun g bytes => do return (l, ← IO.ofExcept (decode l render i.trigger g bytes)))
+    (fun _ => Early.validateOffer l.destination.config l.rule) (fun _ => single l) i id claimant
 
-private def group (l : GroupLink) (item : SelectedIntent) (key : Key) (_ : Unit) (pending : Bool) : IO Key := do
+private def group (l : GroupLink) (fleetClaimants : Option (Array UInt64)) (ticketLink : GroupLink)
+    (item : SelectedIntent) (key : Key) (_ : Unit) (pending : Bool) : IO Key := do
   let d := l.destination
-  if pending then let _ ← PostgresAdmission.Enrollment.retainRegistered d.writer d.config l.rule item key
-  let _ ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config l.route.history l.route.scope l.rule item key
+  if pending then let _ ← PostgresAdmission.Enrollment.retainRegistered d.writer d.config ticketLink.rule item key
+  let _ ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
+    l.route.history l.route.scope ticketLink.rule item key fleetClaimants
   return key
-
-private def repairGroupHistorical (link : GroupLink) (render : Render)
-    (mk : Array ResourceReservation.Limit → Render) (i : Intent) (id : JournalAuthority.Id)
-    (claimant : UInt64) : IO (SelectedIntent × Key) := do
-  let fleetClaimants := some (link.rule.placements.map (·.claimant))
-  let d := link.destination
-  Delivery.Repair.repairM {
-    stage := do
-      let g ← Reconcile.originalGrant link i.trigger i.original claimant
-      let (_, call) ← IO.ofExcept (candidate i g id)
-      let text ← link.tx s!"SELECT encode(ticket, 'hex') FROM {table}.successor_selection
-        WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}" true
-      let some bytes := Sql.decodeBlob text | throw (IO.userError "missing successor selection")
-      let (ticketLink, dec) ← match decode link render i.trigger g bytes with
-        | .ok dec => pure (link, dec)
-        | .error currentErr =>
-          GroupExpansion.tryHistoricalLinks link link.policyBytes
-            (fun histLink oldLimits =>
-              pure ((decode histLink (mk oldLimits) i.trigger g bytes).map
-                (fun dec => (histLink, dec)) |>.mapError IO.userError))
-            (IO.userError currentErr)
-      unless dec.receipt.successor = call ∧ dec.intent.frontier = i.frontier ∧ dec.target = id do
-        throw (IO.userError "changed replacement")
-      let item := dec.selection.registered
-      discard <| IO.ofExcept (PlacementSet.discover ticketLink.rule d.config.limits item item)
-      let completed ← deliveredUsingWith link.tx link.policy ticketLink i dec.receipt bytes none
-      let existing ← inventory link dec
-      let status : Delivery.Repair.Status Unit UInt64 := match completed with
-        | none => .pending () | some child => .completed child
-      return ((ticketLink, dec, bytes, item, existing), status)
-    confirm := fun (_, dec, _, item, existing) _ => do
-      let key ← Early.confirm d.source d.config item
-      unless existing.all (· == key) && decide ((← inventory link dec) = some key) do
-        throw (IO.userError "unconfirmed successor child")
-      return key
-    reuse := fun (_, _, _, _, existing) child => do
-      let some key := existing | throw (IO.userError "missing delivered child")
-      unless key.request == child do throw (IO.userError "different delivered child")
-      return key
-    deliver := fun (ticketLink, _, _, item, _) key pending => do
-      if pending then
-        let _ ← PostgresAdmission.Enrollment.retainRegistered d.writer d.config ticketLink.rule item key
-      let _ ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
-        link.route.history link.route.scope ticketLink.rule item key fleetClaimants
-      return (item, key)
-    complete := fun (ticketLink, dec, bytes, _, _) key => do
-      unless (← deliveredUsingWith link.tx link.policy ticketLink i dec.receipt bytes (some key.request)) == some key.request do
-        throw (IO.userError "unconfirmed successor delivery") }
 
 /-- Return one logical child after checking all its enrolled alternatives.
 Replaying a completed delivery can neither register nor re-enroll it. When
@@ -381,8 +325,21 @@ public def repairGroup (l : GroupLink) (render : Render) (i : Intent) (id : Jour
     (claimant : UInt64)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO (SelectedIntent × Key) := do
   let link ← verifiedGroup l
-  match mkRender with
-  | none => repairUsing link (ManagedWarm.validateGroup link) (group link) render i id claimant
-  | some mk => repairGroupHistorical link render mk i id claimant
+  let fleetClaimants := mkRender.map fun _ => link.rule.placements.map (·.claimant)
+  let decodeTicket (g : Grant) (bytes : ByteArray) : IO (GroupLink × Decoded) :=
+    match decode link render i.trigger g bytes with
+    | .ok dec => pure (link, dec)
+    | .error currentErr =>
+      match mkRender with
+      | none => throw (IO.userError currentErr)
+      | some mk =>
+        GroupExpansion.tryHistoricalLinks link link.policyBytes
+          (fun histLink oldLimits =>
+            pure ((decode histLink (mk oldLimits) i.trigger g bytes).map
+              (fun dec => (histLink, dec)) |>.mapError IO.userError))
+          (IO.userError currentErr)
+  repairUsing link decodeTicket
+    (fun ticketLink item => discard <| IO.ofExcept (PlacementSet.discover ticketLink.rule link.destination.config.limits item item))
+    (group link fleetClaimants) i id claimant
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection
