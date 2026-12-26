@@ -2,7 +2,9 @@ module
 
 public import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 public meta import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
+public import HydraFoundationProof.WP
 public import HydraWorkerRecovery.WorkerInstance
+import all HydraElasticitySchedulerPostgres.WarmPool.HostGroupActivation
 import HydraFoundationProof.Distinct
 import all Init.Data.Repr
 import all Init.Data.ToString.Basic
@@ -378,20 +380,55 @@ private theorem nat_repr_inj {a b : Nat} (h : toString a = toString b) : a = b :
   rw [ha, hb] at hl
   exact toDigits_10_inj_aux f (by omega) (by omega) hl
 
+private theorem toDigitsCore_no_dash (fuel n : Nat) (acc : List Char)
+    (hacc : '-' ∉ acc) : '-' ∉ Nat.toDigitsCore 10 fuel n acc := by
+  induction fuel generalizing n acc with
+  | zero => exact hacc
+  | succ f ih =>
+    unfold Nat.toDigitsCore
+    dsimp only
+    have hd : Nat.digitChar (n % 10) ≠ '-' := by
+      have : ∀ d < 10, Nat.digitChar d ≠ '-' := by decide
+      exact this (n % 10) (Nat.mod_lt n (by decide))
+    split
+    · simp [List.mem_cons, hd.symm, hacc]
+    · exact ih (n / 10) (Nat.digitChar (n % 10) :: acc) (by simp [hd.symm, hacc])
+
+private theorem nat_toString_no_dash (n : Nat) : '-' ∉ (toString n).toList := by
+  change '-' ∉ (String.ofList (Nat.toDigits 10 n)).toList
+  rw [String.toList_ofList]
+  exact toDigitsCore_no_dash (n + 1) n [] (by simp)
+
+private theorem takeWhile_ne_dash_append (l r : List Char) (hno : '-' ∉ l) :
+    (l ++ '-' :: r).takeWhile (· != '-') = l := by
+  induction l with
+  | nil => simp
+  | cons c cs ih =>
+    have hc : c ≠ '-' := fun h => hno (by simp [h])
+    have hcs : '-' ∉ cs := fun h => hno (by simp [h])
+    simp [hc, ih hcs]
+
 private theorem mintActivationToken_seq_inj (claimant : UInt64) (actor : WorkerInstance)
     {n₁ n₂ : Nat}
     (h : mintActivationToken claimant n₁ actor = mintActivationToken claimant n₂ actor) :
     n₁ = n₂ := by
   unfold mintActivationToken at h
   have hlist :
-      ("act-" ++ toString claimant ++ "-" ++ toString n₁ ++ "-" ++ actor.text).toList =
-      ("act-" ++ toString claimant ++ "-" ++ toString n₂ ++ "-" ++ actor.text).toList :=
+      ("act-" ++ toString claimant ++ "-" ++ toString n₁ ++ "-" ++
+          Vir.sha256 (s!"{actor.text}:{n₁}").toUTF8).toList =
+      ("act-" ++ toString claimant ++ "-" ++ toString n₂ ++ "-" ++
+          Vir.sha256 (s!"{actor.text}:{n₂}").toUTF8).toList :=
     congrArg String.toList h
   simp only [String.toList_append, List.append_assoc] at hlist
   have h1 := List.append_cancel_left hlist
   have h2 := List.append_cancel_left h1
   have h3 := List.append_cancel_left h2
-  have h4 := List.append_cancel_right h3
+  have h4 := congrArg (List.takeWhile (· != '-')) h3
+  have hd : ("-" : String).toList = ['-'] := by decide
+  rw [hd] at h4
+  simp only [List.singleton_append] at h4
+  rw [takeWhile_ne_dash_append _ _ (nat_toString_no_dash n₁),
+      takeWhile_ne_dash_append _ _ (nat_toString_no_dash n₂)] at h4
   exact nat_repr_inj (String.toList_inj.mp h4)
 
 /-- Closing and reopening a gate (even with the same actor, zero grants, and
@@ -472,5 +509,86 @@ public theorem replayActivated_false_after_close_reopen
         currentGeneration currentRevision = false := by
   unfold ActivationState.replayActivated ActivationState.close ActivationState.reopen
   simp
+
+section ActivationRefinement
+
+open Hydra.WP Std.WP
+
+set_option experimental.vcgen true
+
+/-- Any successful `activateGroupMemberOutcome` has passed barrier compatibility,
+fleet identity, claimant membership, endpoint match, drain-clear, expected-worker
+compatibility, and field bounds, and bound both the warm fleet and executor
+directory pin before executing one write transaction whose returned metadata
+matches the binding. -/
+public theorem activateGroupMemberOutcome_refines
+    {tx : Hydra.Sql.Postgres.Transaction} {fleet : WarmPool.Postgres.Config}
+    {configuredBarrier : Option Bool} {memberHost : String} {memberPort : Nat}
+    {memberDrainRequested : Bool} {memberExpectedWorker : Option WorkerInstance}
+    {binding : ActivationBinding} {out : ActivationOutcome} {s t : World}
+    (ok : activateGroupMemberOutcome tx fleet configuredBarrier memberHost memberPort
+      memberDrainRequested memberExpectedWorker binding s = .ok out t) :
+    binding.pool = fleet.pool ∧
+    binding.history = fleet.history ∧
+    binding.wireHistory = fleet.wireHistory ∧
+    binding.scope = fleet.scope ∧
+    fleet.claimants.contains binding.claimant = true ∧
+    binding.host = memberHost ∧
+    binding.port = memberPort ∧
+    memberDrainRequested = false ∧
+    memberExpectedWorker.any (· != binding.actor) = false ∧
+    0 < binding.port ∧ binding.port < UInt16.size ∧
+    binding.generation < 2^63 ∧ binding.directoryRevision < 2^63 ∧
+    out.pool = fleet.pool ∧
+    out.history = fleet.history ∧
+    out.wireHistory = fleet.wireHistory ∧
+    out.scope = fleet.scope ∧
+    out.claimant = binding.claimant ∧
+    out.actor = binding.actor ∧
+    out.host = binding.host ∧
+    out.port = binding.port ∧
+    out.activatedGeneration = binding.generation ∧
+    out.directoryRevision = binding.directoryRevision ∧
+    out.activationToken = binding.activationToken ∧
+    ∃ u1 u2 b pinPred,
+      checkBarrierCompat tx configuredBarrier s = .ok true u1 ∧
+      WarmPool.Postgres.bind fleet .managedWarm u1 = .ok b u2 ∧
+      ExecutorDirectory.Postgres.pinMatchSql
+        ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩ = .ok pinPred := by
+  apply Triple.of_ok ok
+  unfold activateGroupMemberOutcome throwHostGroup
+  vcgen
+  all_goals
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
+      Bool.not_eq_true'] at *
+    subst out
+    subst_vars
+    first
+      | rfl
+      | assumption
+      | (exact ⟨_, _, _, _, ‹_›, ‹_›, ‹_›⟩)
+      | (by_cases h : memberDrainRequested <;> simp_all)
+
+/-- JSON wrapper corollary: successful `activateGroupMemberCore` produces the
+exact `Lean.toJson` encoding of a refined `ActivationOutcome`. -/
+public theorem activateGroupMemberCore_refines
+    {tx : Hydra.Sql.Postgres.Transaction} {fleet : WarmPool.Postgres.Config}
+    {configuredBarrier : Option Bool} {memberHost : String} {memberPort : Nat}
+    {memberDrainRequested : Bool} {memberExpectedWorker : Option WorkerInstance}
+    {binding : ActivationBinding} {json : Lean.Json} {s t : World}
+    (ok : activateGroupMemberCore tx fleet configuredBarrier memberHost memberPort
+      memberDrainRequested memberExpectedWorker binding s = .ok json t) :
+    ∃ out : ActivationOutcome,
+      activateGroupMemberOutcome tx fleet configuredBarrier memberHost memberPort
+        memberDrainRequested memberExpectedWorker binding s = .ok out t ∧
+      json = Lean.toJson out := by
+  unfold activateGroupMemberCore at ok
+  rw [map_eq_pure_bind] at ok
+  obtain ⟨out, u, hout, hpure⟩ := EIO.bind_ok ok
+  rw [EIO.pure_eq] at hpure
+  cases hpure
+  exact ⟨out, hout, rfl⟩
+
+end ActivationRefinement
 
 end Hydra.Controller.SchedulerPostgresHost.Group

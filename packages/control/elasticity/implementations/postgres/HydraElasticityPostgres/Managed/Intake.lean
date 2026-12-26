@@ -108,7 +108,7 @@ public def acquire (tx : Transaction) (c : Config) : IO Owner := do
       let [rev, actor] := answer.splitOn ":" | throw (IO.userError "missing intake policy")
       return ⟨← Sql.parseNatIO "invalid intake revision" rev, ← decodeInstance actor⟩
     publish := fun who expected actor => do
-      let value := actor.elim "NULL" (fun a => hexSql (Sql.encodeBlob a.text.toUTF8))
+      let value := actor.elim "NULL" (fun a => (Hydra.Sql.Postgres.PgHex.ofUtf8 a.text).sqlBytea)
       let allowed := if actor.isSome then s!"w.instance = {value}" else "true"
       match ← run who s!"WITH updated AS (
           UPDATE hydra_resource_reserved.warm_intake i SET revision = i.revision + 1, instance = {value}

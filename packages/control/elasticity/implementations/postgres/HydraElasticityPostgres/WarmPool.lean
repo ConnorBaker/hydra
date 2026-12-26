@@ -2,7 +2,7 @@ module
 
 public import HydraElasticity.WarmPool.Storage
 public import HydraCompletionApi.ResourceReservation.Json
-import HydraCompletionPostgres.ResourceReserved
+public import HydraCompletionPostgres.ResourceReserved
 public import HydraSqlPostgres.Transaction
 import HydraSqlApi.Batch
 import HydraSqlApi.Reply
@@ -27,7 +27,7 @@ contraction can rely on this ledger. No writer promotion is implemented here.
 namespace Hydra.Controller.WarmPool.Postgres
 
 open Hydra.Completion.ResourceReservedPostgres
-open Hydra.Sql.Postgres (Transaction)
+open Hydra.Sql.Postgres (PgHex Transaction)
 
 /-- The ledger UUID, worker protocol history and deployment scope are immutable.
 The roster and reservation mode are fixed at installation. -/
@@ -49,55 +49,77 @@ public structure Config where
 public def Config.route (c : Config) (claimant : UInt64) : Agent.NamedAuthority.Route :=
   ⟨c.wireHistory, c.scope, claimant⟩
 
-private structure Fleet where
+/-- Validated SQL fragments identifying a warm fleet's wire history,
+deployment scope, and canonical claimant roster. -/
+public structure Fleet where
+  private mk ::
+  /-- Canonical PostgreSQL `ARRAY[...]::numeric[]` literal for the sorted roster. -/
   roster : String
+  /-- Validated `pg_catalog.decode(..., 'hex')` literal for the 32-byte wire history. -/
   wireHistory : String
+  /-- Validated `pg_catalog.decode(..., 'hex')` literal for the 32-byte deployment scope. -/
   scope : String
 
-private structure Binding extends Fleet where
+/-- Validated SQL fragments binding a warm fleet to its singleton named
+reservation pool row. -/
+public structure Binding extends Fleet where
+  private mk ::
+  /-- SQL predicate matching the singleton `hydra_resource_reserved.pool` row. -/
   poolMatch : String
+  /-- PL/pgSQL `DO` block locking the matching pool row `FOR UPDATE`. -/
   lock : String
-
-private def hexSql (hex : String) : String := s!"decode('{hex}', 'hex')"
 
 /-- Validate and merge new logical claimants into an existing nonempty distinct
 roster, rejecting empty inputs, duplicates, and overlaps. -/
 @[expose] public def expandClaimants (existing additions : Array UInt64) :
     Except String (Array UInt64) :=
-  if existing.isEmpty then .error "existing warm pool roster cannot be empty"
-  else if additions.isEmpty then .error "claimant additions cannot be empty"
-  else if !existing.allDistinct then .error "existing warm pool roster contains duplicates"
-  else if !additions.allDistinct then .error "claimant additions contain duplicates"
-  else if additions.any (existing.contains ·) then .error "claimant additions overlap existing roster"
-  else .ok ((existing ++ additions).qsort (· < ·))
+  match CanonicalRoster.ofArray existing with
+  | .error _ =>
+    .error (if existing.isEmpty then "existing warm pool roster cannot be empty"
+            else "existing warm pool roster contains duplicates")
+  | .ok e =>
+    match CanonicalRoster.ofArray additions with
+    | .error _ =>
+      .error (if additions.isEmpty then "claimant additions cannot be empty"
+              else "claimant additions contain duplicates")
+    | .ok a =>
+      match CanonicalRoster.expand e a with
+      | .error _ => .error "claimant additions overlap existing roster"
+      | .ok merged => .ok merged.claimants
 
-private def rosterSql (claimants : Array UInt64) : String :=
-  let roster := String.intercalate "," ((claimants.qsort (· < ·)).toList.map toString)
-  s!"ARRAY[{roster}]::numeric[]"
+private def rosterSql (roster : CanonicalRoster) : String :=
+  let items := String.intercalate "," (roster.claimants.toList.map toString)
+  s!"ARRAY[{items}]::numeric[]"
 
 private def checkClaimant (c : Config) (claimant : UInt64)
     (msg : String := "worker outside configured fleet") : IO Unit := do
   unless c.claimants.contains claimant do throw (IO.userError msg)
 
 private def fleet (c : Config) : IO Fleet := do
-  unless Agent.ReservationScope.valid c.wireHistory && Agent.ReservationScope.valid c.scope &&
-      !c.claimants.isEmpty && c.claimants.allDistinct do
-    throw (IO.userError "invalid PostgreSQL warm pool identity, scope or roster")
+  let invalid := fun _ => "invalid PostgreSQL warm pool identity, scope or roster"
+  let wireHex ← IO.ofExcept ((PgHex.parse c.wireHistory (some 32)).mapError invalid)
+  let scopeHex ← IO.ofExcept ((PgHex.parse c.scope (some 32)).mapError invalid)
+  let roster ← IO.ofExcept ((CanonicalRoster.ofArray c.claimants).mapError invalid)
   return {
-    roster := rosterSql c.claimants
-    wireHistory := hexSql c.wireHistory
-    scope := hexSql c.scope
+    roster := rosterSql roster
+    wireHistory := wireHex.sqlBytea
+    scope := scopeHex.sqlBytea
   }
 
 -- As in grant and release, take the pool lock before the statement
 -- reading grants. A statement that waited for the lock can have an old snapshot.
-private def bind (c : Config) (mode : Mode := .ordinary) : IO Binding := do
-  unless c.history.length == 32 && (Sql.decodeBlob c.history).isSome do
-    throw (IO.userError "invalid PostgreSQL warm pool history")
+/-- Validate pool history, resource limits, wire history, deployment scope, and
+claimant roster, returning reusable SQL fragments for locking and matching. -/
+public def bind (c : Config) (mode : Mode := .ordinary) : IO Binding := do
+  let histHex ← IO.ofExcept ((PgHex.parse c.history (some 16)).mapError fun _ =>
+    "invalid PostgreSQL warm pool history")
+  let canonicalLimits ← IO.ofExcept
+    (Hydra.Completion.ResourceReservation.CanonicalLimits.ofArray c.limits)
   let w : HeldPage.Window :=
-    ⟨c.history, c.pool, c.limits.qsort (fun a b => a.name < b.name), 0, 0, mode⟩
-  let poolMatch := s!"p.singleton AND uuid_send(p.lineage) = {hexSql c.history}
-    AND p.binding = {hexSql (Sql.encodeBlob w.binding)}
+    ⟨histHex.raw, c.pool, canonicalLimits.entries, 0, 0, mode⟩
+  let bindHex := PgHex.ofBytes w.binding
+  let poolMatch := s!"p.singleton AND uuid_send(p.lineage) = {histHex.sqlBytea}
+    AND p.binding = {bindHex.sqlBytea}
     AND (to_regclass('hydra_resource_reserved.launches') IS NOT NULL) = {if mode == .ordinary then "false" else "true"}"
   return {
     toFleet := ← fleet c
@@ -143,11 +165,15 @@ public def provision (tx : Transaction) (c : Config) : IO Unit := do
   unless (← tx s!"{b.lock}{install b.toFleet} SELECT 'installed'" false) == "installed" do
     throw (IO.userError "unconfirmed warm pool installation")
 
-private def fleetMatch (b : Fleet) :=
+/-- SQL predicate matching `hydra_resource_reserved.warm_fleet` and the
+`warm_workers` roster against `b`. -/
+public def fleetMatch (b : Fleet) : String :=
   s!"f.wire_history = {b.wireHistory} AND f.scope = {b.scope} AND f.claimants = {b.roster}
     AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)"
 
-private def guardFleet (b : Binding) (epoch : Option Nat) :=
+/-- PL/pgSQL guard locking the named pool row and verifying the fleet row
+(and optional epoch) before mutating statements. -/
+public def guardFleet (b : Binding) (epoch : Option Nat) : String :=
   let owner := epoch.elim "true" fun n => s!"f.epoch = {n}"
   s!"{b.lock}
     DO $guard$ BEGIN
@@ -158,7 +184,9 @@ private def guardFleet (b : Binding) (epoch : Option Nat) :=
       END IF;
     END $guard$;"
 
-private def guardFleetRead (b : Binding) (epoch : Option Nat := none) :=
+/-- Read-only PL/pgSQL guard verifying the named pool and fleet row (and
+optional epoch) without acquiring a `FOR UPDATE` lock. -/
+public def guardFleetRead (b : Binding) (epoch : Option Nat := none) : String :=
   let owner := epoch.elim "true" fun n => s!"f.epoch = {n}"
   s!"DO $guard$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_fleet f
@@ -232,7 +260,7 @@ private def scalerAt (tx : Transaction) (c : Config) (b : Binding) (epoch : Nat)
       return result == "1"
     reopen := fun who worker => do
       let result ← run who true s!"WITH activated AS (
-          UPDATE hydra_resource_reserved.warm_workers SET instance = {hexSql (Sql.encodeBlob worker.text.toUTF8)}
+          UPDATE hydra_resource_reserved.warm_workers SET instance = {(PgHex.ofUtf8 worker.text).sqlBytea}
           WHERE claimant = {who}{activationGuard who worker} RETURNING 1)
         SELECT count(*) FROM activated"
       unless result == "1" do throw (IO.userError "unconfirmed warm gate activation")
