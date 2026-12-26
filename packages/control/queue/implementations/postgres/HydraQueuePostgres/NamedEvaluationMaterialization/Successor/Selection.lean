@@ -42,44 +42,12 @@ public def install (l : Transfer grouped) : IO Unit := do
     {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_delivery" "successor_delivery" "immutable successor receipt" (idempotent := false) (createFunction := false)}
     SELECT 'installed'" "installed" "unconfirmed successor selection installation"
 
-private structure SavedPage where
-  start : Nat
-  rows : Array (Nat × String)
-  marker : Option (Nat × String)
-  deriving Lean.ToJson, Lean.FromJson
-
-private def save (p : Page) : SavedPage :=
-  ⟨p.start, p.reports.map fun row => (row.ordinal, row.report.2),
-    p.terminal.map fun m => (m.reportCount, Sql.encodeBlob (IetsJournal.encodeTerminal m.outcome))⟩
-
-private def SavedPage.restore (p : SavedPage) (work : Descriptor) : Except String Page := do
-  let rows ← p.rows.mapM fun (ordinal, raw) => return Journal.ReportAt.mk ordinal (← IetsJournal.decodeReport raw.toUTF8)
-  let marker ← p.marker.mapM fun (count, encoded) =>
-    return Journal.Terminal.mk count (← IetsJournal.decodeTerminal (← PostgresSql.decodeHex "invalid successor marker" encoded))
-  return ⟨work.attempt, work.source, p.start, rows, marker⟩
-
-private structure Ticket where
-  version : String
-  parent : UInt64 × UInt64
-  trigger : String × String × String × String
-  policy : String
-  original : UInt64 × String
-  successor : UInt64 × String
-  retained : SavedPage
-  compared : SavedPage
-  suffix : SavedPage
-  citation : String
-  deriving Lean.ToJson, Lean.FromJson
-
 /-- Canonical ticket bytes for the two journal observations and selected continuation. -/
 public def encode (l : Transfer grouped) (i : Intent) (r : Receipt) (compared suffix : Page)
     (item : SelectedIntent) : ByteArray :=
-  let (t, prior) := (i.trigger, r.original.call)
-  let launch := (t.scope, Sql.encodeBlob t.token, Sql.encodeBlob t.run.request, Sql.encodeBlob t.run.binding)
-  (toJson (⟨"successor-selection-v1", (prior.key.request, prior.key.generation),
-    launch, Sql.encodeBlob l.policy.policy, (prior.operation, prior.request.descriptor),
-    (r.successor.operation, r.successor.request.descriptor), save r.retained,
-    save compared, save suffix, Sql.encodeBlob item.evidence⟩ : Ticket)).compress.toUTF8
+  let t := i.trigger
+  ManagedWarm.encodeRawTicket t.scope t.token t.run.request t.run.binding
+    l.policyBytes r.original.call r.successor r.retained compared suffix item.evidence
 
 /-- Reconstruct the selection using the configured policy and Iets decoder. -/
 public def propose (l : Transfer grouped) (render : Render) (r : Receipt) (compared suffix : Page) :=
@@ -245,7 +213,7 @@ public structure Decoded where
 and trigger and separately verify the transfer and checkpoint with `bound`. -/
 public def decode (l : Transfer grouped) (render : Render) (trigger : Scheduled.Trigger) (g : Grant)
     (bytes : ByteArray) : Except String Decoded := do
-  let ticket : Ticket ← PostgresSql.parseUtf8Json "invalid successor selection" bytes
+  let ticket : ManagedWarm.SuccessorTicket ← PostgresSql.parseUtf8Json "invalid successor selection" bytes
   let original ← JournalAuthority.parse g.authority
   let old ← g.work
   let next ← NamedCapacity.interpret ticket.successor.2
@@ -372,19 +340,11 @@ private def repairGroupHistorical (link : GroupLink) (render : Render)
       let (ticketLink, dec) ← match decode link render i.trigger g bytes with
         | .ok dec => pure (link, dec)
         | .error currentErr =>
-          let curPolHex := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)
-          let entries ← GroupExpansion.historicalChain (link.evaluator.readTx · true) (d.writer · true) curPolHex
-          let mut found? : Option (GroupLink × Decoded) := none
-          for hist in entries do
-            let histLink : GroupLink := {link with
-              destination := {d with config := {d.config with limits := hist.oldLimits}}
-              rule := hist.oldRule}
-            match decode histLink (mk hist.oldLimits) i.trigger g bytes with
-            | .ok dec => found? := some (histLink, dec); break
-            | .error _ => continue
-          match found? with
-          | some pair => pure pair
-          | none => throw (IO.userError currentErr)
+          GroupExpansion.tryHistoricalLinks link link.policyBytes
+            (fun histLink oldLimits =>
+              pure ((decode histLink (mk oldLimits) i.trigger g bytes).map
+                (fun dec => (histLink, dec)) |>.mapError IO.userError))
+            (IO.userError currentErr)
       unless dec.receipt.successor = call ∧ dec.intent.frontier = i.frontier ∧ dec.target = id do
         throw (IO.userError "changed replacement")
       let item := dec.selection.registered

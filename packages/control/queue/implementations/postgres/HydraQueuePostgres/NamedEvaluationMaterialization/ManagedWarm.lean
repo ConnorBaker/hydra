@@ -43,6 +43,12 @@ public abbrev Audience : Bool → Type
   | false => Hydra.Agent.NamedAuthority.Route
   | true => Fleet
 
+/-- Realization child handle: single-worker transfers return the enrolled call,
+while grouped transfers return the logical child key. -/
+public abbrev ChildHandle : Bool → Type
+  | false => Call
+  | true => Key
+
 /-- A configured transfer from an ordinary evaluator to a managed destination. -/
 public structure Transfer (grouped : Bool) where
   /-- Owner of the original grant and report checkpoint. -/
@@ -71,6 +77,58 @@ private def Transfer.policy (l : Transfer grouped) : Scope :=
     | true, link => toJson ("managed-first-report-group-v2", fromKey,
         (link.target.identity, link.route.history, link.route.scope), link.rule)
   ⟨e.config.pin, e.config.pool, e.config.limits, .ordinary, bytes.compress.toUTF8⟩
+/-- Exact policy bytes bound on the evaluator ledger for this transfer. -/
+public def Transfer.policyBytes (l : Transfer grouped) : ByteArray :=
+  l.policy.policy
+
+/-- JSON-serializable snapshot of a checkpoint page carried inside an accepted
+successor selection ticket. -/
+public structure SavedPage where
+  start : Nat
+  rows : Array (Nat × String)
+  marker : Option (Nat × String)
+  deriving Lean.ToJson, Lean.FromJson
+
+/-- Snapshot a checkpoint `Page` into its ticket wire representation. -/
+public def SavedPage.save (p : Page) : SavedPage :=
+  ⟨p.start, p.reports.map fun row => (row.ordinal, row.report.2),
+    p.terminal.map fun m => (m.reportCount, Hydra.Sql.encodeBlob (IetsJournal.encodeTerminal m.outcome))⟩
+
+/-- Restore a checkpoint `Page` from its ticket wire representation for `work`. -/
+public def SavedPage.restore (p : SavedPage) (work : Descriptor) : Except String Page := do
+  let rows ← p.rows.mapM fun (ordinal, raw) =>
+    return Journal.ReportAt.mk ordinal (← IetsJournal.decodeReport raw.toUTF8)
+  let marker ← p.marker.mapM fun (count, encoded) =>
+    return Journal.Terminal.mk count
+      (← IetsJournal.decodeTerminal (← Hydra.Sql.decodeHex "invalid successor marker" encoded))
+  return ⟨work.attempt, work.source, p.start, rows, marker⟩
+
+/-- Canonical wire payload for an accepted assignment-1 successor selection ticket. -/
+public structure SuccessorTicket where
+  version : String
+  parent : UInt64 × UInt64
+  trigger : String × String × String × String
+  policy : String
+  original : UInt64 × String
+  successor : UInt64 × String
+  retained : SavedPage
+  compared : SavedPage
+  suffix : SavedPage
+  citation : String
+  deriving Lean.ToJson, Lean.FromJson
+
+/-- Encode a canonical successor selection ticket to UTF-8 JSON bytes. -/
+public def encodeRawTicket (scope : String) (token request binding : ByteArray)
+    (policy : ByteArray) (prior succ : Call) (retained compared suffix : Page)
+    (evidence : ByteArray) : ByteArray :=
+  let launch := (scope, Hydra.Sql.encodeBlob token, Hydra.Sql.encodeBlob request,
+    Hydra.Sql.encodeBlob binding)
+  (toJson (⟨"successor-selection-v1", (prior.key.request, prior.key.generation),
+    launch, Hydra.Sql.encodeBlob policy, (prior.operation, prior.request.descriptor),
+    (succ.operation, succ.request.descriptor), SavedPage.save retained,
+    SavedPage.save compared, SavedPage.save suffix,
+    Hydra.Sql.encodeBlob evidence⟩ : SuccessorTicket)).compress.toUTF8
+
 private def Transfer.verify (l : Link) : IO Unit := do
   let #[offer] := l.rule.placements | throw (IO.userError "expected one warm placement")
   unless JournalAuthority.valid l.rule.authority && Profiles.validKey l.rule.profile &&
@@ -397,6 +455,20 @@ private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Gran
       before := nextPos
       start := nextPos.next
   return none
+
+/-- Batched fast-forward delivery parameterized on `grouped`: single-worker
+transfers validate and retain one offer (`Call`), while grouped transfers
+validate and enroll the full placement set (`Key`). -/
+public def deliverTransferBatched {Choice : Type} (l : Transfer grouped) (render : Render)
+    (g : Grant) {id : JournalAuthority.Id} (route : Protected ε id)
+    (prepare : IO Descriptor) (validate : SelectedIntent → IO Choice)
+    (verifyMsg : String) (retain : SelectedIntent → Choice → Key → IO (ChildHandle grouped))
+    (afterConfirm : SelectedIntent → Key → IO Unit := fun _ _ => pure ()) :
+    IO (Option (SelectedIntent × ChildHandle grouped)) :=
+  deliverTransferWith (fun work => nextPageBatched l work g route) l render g
+    prepare validate verifyMsg
+    (fun item choice key => return (item, ← retain item choice key))
+    afterConfirm
 
 /-- Batched fast-forward variant of `deliverIfReady`: skips contiguous leading
 prefixes of unselected rows (up to 128 reports per poll) in a single multi-row

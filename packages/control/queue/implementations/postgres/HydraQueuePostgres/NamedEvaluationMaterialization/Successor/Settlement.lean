@@ -67,7 +67,7 @@ public def installAbandoned (l : Transfer grouped) : IO Unit := do
 
 /-- Return whether the superseded assignment-0 predecessor for `key` has an
 immutable retirement record and its `slot_grants.held` flag is already false. -/
-public def isPredecessorRetired (l : GroupLink) (key : Key) : IO Bool := do
+public def isPredecessorRetired (l : Transfer grouped) (key : Key) : IO Bool := do
   let answer ← l.tx s!"SELECT EXISTS (
     SELECT 1 FROM {table}.predecessor_retirements pr
     JOIN {table}.slot_grants s
@@ -108,7 +108,7 @@ public structure PredecessorResult where
   /-- True iff this call transitioned assignment-0's `slot_grants.held` from true to false. -/
   released : Bool
 
-private def verifyFrozenPrefix (l : GroupLink) (d : Discovery) (requireTicket : Bool := true) : IO Unit := do
+private def verifyFrozenPrefix (l : Transfer grouped) (d : Discovery) (requireTicket : Bool := true) : IO Unit := do
   let rows := d.receipt.retained.reports.toList.map fun row =>
     s!"({row.ordinal}, {blob row.report.2.toUTF8}, {blob (toJson row.report.1.name).compress.toUTF8})"
   let parent := PostgresSql.parentKey d.receipt.original.call.key
@@ -222,7 +222,7 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
   | _ =>
     throw (IO.userError "unexpected grouped successor decision state")
 
-private def readExistingRetirement (l : GroupLink) (key : Key) :
+private def readExistingRetirement (l : Transfer grouped) (key : Key) :
     IO (Option (String × ByteArray × Bool)) := OptionT.run do
   let answer ← OptionT.lift <| l.tx s!"SELECT COALESCE((
     SELECT concat(pr.mode, ':', encode(pr.evidence, 'hex'), ':', s.held::text)
@@ -283,7 +283,7 @@ private def confirmJournalEvidence {original : JournalAuthority.Id}
     IO (String × ByteArray) :=
   confirmGrantJournalEvidence route d.receipt.original decode quiescent
 
-private def commitRetirementAt (l : GroupLink) (key : Key) (pred succ : UInt64)
+private def commitRetirementAt (l : Transfer grouped) (key : Key) (pred succ : UInt64)
     (frontier : Nat) (mode : String) (evidenceBytes : ByteArray) : IO Bool := do
   let parent := PostgresSql.parentKey key
   let evSql := blob evidenceBytes
@@ -324,7 +324,7 @@ private def commitRetirementAt (l : GroupLink) (key : Key) (pred succ : UInt64)
   | "1" => return true
   | _ => throw (IO.userError "invalid predecessor retirement release count")
 
-private def commitRetirement (l : GroupLink) (d : Discovery)
+private def commitRetirement (l : Transfer grouped) (d : Discovery)
     (mode : String) (evidenceBytes : ByteArray) : IO Bool :=
   commitRetirementAt l d.receipt.original.call.key d.receipt.original.call.operation
     d.receipt.successor.operation d.intent.frontier mode evidenceBytes
@@ -385,7 +385,7 @@ public structure AbandonedResult where
   /-- True iff this call transitioned assignment-0's `slot_grants.held` from true to false. -/
   released : Bool
 
-private def readExistingAbandoned (l : GroupLink) (key : Key) :
+private def readExistingAbandoned (l : Transfer grouped) (key : Key) :
     IO (Option (UInt64 × String × ByteArray × Bool × String)) := OptionT.run do
   let answer ← OptionT.lift <| l.tx s!"SELECT COALESCE((
     SELECT concat(a.operation, ':', a.mode, ':', encode(a.evidence, 'hex'), ':', s.held::text, ':', r.state)
@@ -416,7 +416,7 @@ private def checkEvidenceMatches (savedMode : String) (savedBytes : ByteArray)
     unless savedMode == "journal-fenced" || savedMode == "journal-quiescent" do
       throw (IO.userError "conflicting retirement or disposal evidence")
 
-private def commitAbandoned (l : GroupLink) (key : Key) (op : UInt64)
+private def commitAbandoned (l : Transfer grouped) (key : Key) (op : UInt64)
     (mode : String) (evidenceBytes : ByteArray) : IO Bool := do
   let parent := PostgresSql.parentKey key
   let evSql := blob evidenceBytes
@@ -529,7 +529,7 @@ public structure TakeoverResult where
   /-- Retirement evidence mode recorded immutably in `predecessor_retirements`. -/
   mode : String
 
-private def readTakeoverPage (link : GroupLink) (g : Grant) (frontier : Nat) : IO Page := do
+private def readTakeoverPage (link : Transfer grouped) (g : Grant) (frontier : Nat) : IO Page := do
   let work ← IO.ofExcept g.work
   unless frontier ≤ 256 do
     throw (IO.userError "takeover predecessor frontier exceeds bound 256")
@@ -548,7 +548,7 @@ private def readTakeoverPage (link : GroupLink) (g : Grant) (frontier : Nat) : I
     throw (IO.userError "cannot take over a selected predecessor prefix; use --dispose-abandoned-evaluation")
   return r.page
 
-private def readCursorForTakeover (link : GroupLink) (g : Grant) : IO (Bool × Nat) := do
+private def readCursorForTakeover (link : Transfer grouped) (g : Grant) : IO (Bool × Nat) := do
   let parent := PostgresSql.parentKey g.call.key
   let answer ← link.tx s!"SELECT COALESCE((
     SELECT CASE
@@ -572,7 +572,7 @@ private def readCursorForTakeover (link : GroupLink) (g : Grant) : IO (Bool × N
   else
     throw (IO.userError "invalid predecessor cursor state for takeover")
 
-private def deriveTakeoverSuccessor (link : GroupLink) (scope : String) (token : ByteArray)
+private def deriveTakeoverSuccessor (link : Transfer grouped) (scope : String) (token : ByteArray)
     (call : GrantCall) (target : JournalAuthority.Id) (frontier : Nat) : IO (UInt64 × ByteArray) := do
   let seed := (toJson ("auto-successor-v1", link.evaluator.config.pin.identity, scope,
     Sql.encodeBlob token, call.key.request, call.key.generation, call.operation, target.val)).compress

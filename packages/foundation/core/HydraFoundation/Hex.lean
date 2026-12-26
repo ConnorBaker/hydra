@@ -45,6 +45,77 @@ public def encode (bytes : ByteArray) : String :=
   bytes.foldl (init := "") fun text byte =>
     (text.push (hexDigit (byte.toNat / 16))).push (hexDigit (byte.toNat % 16))
 
+/-- Length extracted from a validated `isLowerHex` proof. -/
+public theorem isLowerHex_length {len : Nat} {encoded : String}
+    (h : isLowerHex len encoded = true) : encoded.length = len := by
+  unfold isLowerHex at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1
+
+/-- Digit predicate extracted from a validated `isLowerHex` proof. -/
+public theorem isLowerHex_all {len : Nat} {encoded : String}
+    (h : isLowerHex len encoded = true) : encoded.toList.all isLowerHexDigit = true := by
+  unfold isLowerHex at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact h.2
+
+private theorem hexDigit_isLowerHexDigit {n : Nat} (hn : n < 16) :
+    isLowerHexDigit (hexDigit n) = true := by
+  have ok : ∀ i : Fin 16, isLowerHexDigit (hexDigit i.val) = true := by decide
+  exact ok ⟨n, hn⟩
+
+private theorem encodeLoop_props (bs : ByteArray) (fuel i : Nat) (s : String)
+    (size : i + fuel = bs.size) :
+    let out := (ByteArray.foldlM.loop (m := Id)
+      (fun text byte => pure ((text.push (hexDigit (byte.toNat / 16))).push (hexDigit (byte.toNat % 16))))
+      bs bs.size (Nat.le_refl _) fuel i s).run
+    out.length = s.length + 2 * fuel ∧
+    (s.toList.all isLowerHexDigit = true → out.toList.all isLowerHexDigit = true) := by
+  induction fuel generalizing i s with
+  | zero =>
+    simp only [Nat.add_zero] at size
+    subst i
+    rw [ByteArray.foldlM.loop, dite_eq_right (by omega)]
+    exact ⟨by simp, id⟩
+  | succ n ih =>
+    have lt : i < bs.size := by omega
+    rw [ByteArray.foldlM.loop, dite_eq_left lt]
+    let b := bs[i]
+    let s' := (s.push (hexDigit (b.toNat / 16))).push (hexDigit (b.toNat % 16))
+    have ⟨hlen, hall⟩ := ih (i + 1) s' (by omega)
+    have hb := b.toNat_lt
+    have hhi : isLowerHexDigit (hexDigit (b.toNat / 16)) = true := hexDigit_isLowerHexDigit (by omega)
+    have hlo : isLowerHexDigit (hexDigit (b.toNat % 16)) = true := hexDigit_isLowerHexDigit (by omega)
+    refine ⟨?_, ?_⟩
+    · change (ByteArray.foldlM.loop (m := Id) _ bs bs.size (Nat.le_refl _) n (i + 1) s').run.length = _
+      have hs'len : s'.length = s.length + 2 := by
+        simp [s', String.length_push]
+      omega
+    · intro hs
+      apply hall
+      simp [s', String.toList_push, List.all_append, hs, hhi, hlo]
+
+/-- Lowercase hexadecimal encoding always produces an even-length string. -/
+public theorem encode_length_even (bytes : ByteArray) :
+    (encode bytes).length % 2 = 0 := by
+  have h := (encodeLoop_props bytes bytes.size 0 "" (by simp)).1
+  simp only [String.length_empty, Nat.zero_add] at h
+  unfold encode ByteArray.foldl ByteArray.foldlM
+  rw [dite_eq_left (Nat.le_refl bytes.size)]
+  change (ByteArray.foldlM.loop (m := Id)
+      (fun text byte => pure ((text.push (hexDigit (byte.toNat / 16))).push (hexDigit (byte.toNat % 16))))
+      bytes bytes.size (Nat.le_refl _) bytes.size 0 "").run.length % 2 = 0
+  rw [h]
+  omega
+
+/-- Every character produced by lowercase hexadecimal encoding satisfies `isLowerHexDigit`. -/
+public theorem encode_all_isLowerHexDigit (bytes : ByteArray) :
+    (encode bytes).toList.all isLowerHexDigit = true := by
+  have h := (encodeLoop_props bytes bytes.size 0 "" (by simp)).2 rfl
+  unfold encode ByteArray.foldl ByteArray.foldlM
+  rw [dite_eq_left (Nat.le_refl bytes.size)]
+  exact h
+
 /-- Sample `n` random bytes and encode them as lowercase hexadecimal text. -/
 public def randomHex (n : Nat := 16) : IO String :=
   return encode (← IO.getRandomBytes n.toUSize)

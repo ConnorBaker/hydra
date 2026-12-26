@@ -4,6 +4,7 @@ public import HydraDeliveryPostgres.NamedDelivery.Journal.Read
 public import HydraDeliveryPostgres.NamedDelivery.Managed.PlacementQuery
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
+import HydraDeliveryPostgres.NamedDelivery.Managed
 
 namespace Hydra.Controller.NamedDelivery.Postgres.Journal
 
@@ -88,5 +89,30 @@ public def scheduledGroup (link : ManagedWarm.GroupLink) (render : Render)
     | throw (IO.userError "missing successful grouped placement")
   IO.ofExcept (ofPlacement link.evaluator.config.origin.evaluation project jobset token
     link.route.history link.route.scope target obs.registration result)
+
+/-- Mode-parameterized publication input for `scheduledFor`. -/
+public abbrev ScheduledSource : Bool → Type
+  | false => ScheduledObservation.Reader
+  | true => ManagedWarm.GroupLink × Render × Evaluator.JournalAuthority.Id ×
+      Option (Array ResourceReservation.Limit → Render)
+
+/-- Recover a publication `Scope` uniformly for single-worker (`grouped = false`)
+and grouped (`grouped = true`) managed transfers. -/
+public def scheduledFor (grouped : Bool) (source : ScheduledSource grouped)
+    (project jobset token : String) (placement : EvaluationEnrollment.Placement)
+    (target : Issue.Target) : IO Scope :=
+  match grouped, source with
+  | false, reader => do
+    let (trigger, registration) ← Managed.observeSingleTrigger reader project jobset token placement
+    let some (_, some (item, call)) ← Successor.Observation.inspect reader trigger
+      | throw (IO.userError "missing scheduled managed realization")
+    let some receipt ← readResult (fun h b => Agent.NativeResult.read h b .named)
+        reader.results item call 0
+      | throw (IO.userError "missing successful managed terminal receipt")
+    let q ← IO.ofExcept (Publication.Managed.query reader.evaluator.config.origin.evaluation
+      project jobset token target.receiver reader.route registration item receipt)
+    return Scope.ofQuery q target receipt.result.artifact
+  | true, (link, render, id, mkRender) =>
+    scheduledGroup link render project jobset token placement id target mkRender
 
 end Hydra.Controller.NamedDelivery.Postgres.Journal

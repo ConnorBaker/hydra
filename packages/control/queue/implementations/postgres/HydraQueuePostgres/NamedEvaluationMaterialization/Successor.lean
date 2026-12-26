@@ -446,18 +446,15 @@ public def discoverWith (l : Transfer grouped) (scope : String) (placement : Eva
       unless g.call = call ∧ producer = work ∧ next.request.descriptor = descriptor do
         OptionT.lift (throw (IO.userError "crossed successor grant"))
       let receipt := Receipt.mk g (← OptionT.lift (frozenPage link i g)) next
-      let matched ← if ← OptionT.lift (recorded link i receipt) then pure true else do
-        let curPolHex := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)
-        let entries ← OptionT.lift <|
-          GroupExpansion.historicalChain (link.evaluator.readTx · true) (link.destination.writer · true) curPolHex
-        let mut found := false
-        for hist in entries do
-          let histLink : ManagedWarm.GroupLink := {link with
-            destination := {link.destination with config := {link.destination.config with limits := hist.oldLimits}}
-            rule := hist.oldRule}
-          if ← OptionT.lift (recordedWith link histLink i receipt) then
-            found := true; break
-        pure found
+      let matched ← if ← OptionT.lift (recorded link i receipt) then pure true else
+        OptionT.lift <|
+          try
+            GroupExpansion.tryHistoricalLinks link link.policyBytes
+              (fun histLink _ => do
+                if ← recordedWith link histLink i receipt then return .ok true
+                else return .error (IO.userError "unmatched historical transfer"))
+              (IO.userError "missing successor transfer")
+          catch _ => pure false
       unless matched do OptionT.lift (throw (IO.userError "missing successor transfer"))
       let c := link.evaluator.config
       let view ← OptionT.lift (ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits next)
