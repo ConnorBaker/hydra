@@ -718,6 +718,13 @@ let
       ${pkgs.python3}/bin/python3 ${./compute/PostgresPromotion.py} routed-publication \
       ${leanLibrary}/bin/hydra-lean ${./gateways/JobsetGateway.lean} \
       ${leanLibrary}/bin/hydra-postgres-promote ${pkgs.postgresql}/bin ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin
+    echo "Checking automatic fencing and dynamic-epoch promotion guards"
+    mkdir "$TMPDIR/auto-promote-fencing"
+    check_lean --run ${./storage/AutoPromoteFencing.lean} \
+      ${leanLibrary}/bin/hydra-postgres-promote ${pkgs.postgresql}/bin/psql \
+      ${pkgs.postgresql}/bin/pg_basebackup ${pkgs.postgresql}/bin/pg_ctl \
+      ${pkgs.postgresql}/bin/initdb ${pkgs.sqlite.bin}/bin/sqlite3 \
+      "$TMPDIR/auto-promote-fencing"
     echo "Checking promotion through independent fencing after PostgreSQL endpoint loss"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
       ${pkgs.python3}/bin/python3 ${./control/PostgresPartition.py} ${./compute/PostgresPromotion.py} \

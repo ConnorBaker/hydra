@@ -373,5 +373,3 @@ def run : List String → IO Unit
     "expected serve, produce, interrupt, resume, finish, capture-iets, verify-iets, seed-page-budget, verify-page-budget, or seed-contradiction")
 
 end HydraEvaluatorJournalTest
-
-def main := HydraEvaluatorJournalTest.run

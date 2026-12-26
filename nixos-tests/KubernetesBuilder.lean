@@ -3,6 +3,8 @@ import HydraWorker.LaunchDescriptor.Core
 import HydraCompletionSQLite.Reserved
 import HydraTransport.Grpc.Connection
 
+namespace HydraKubernetesBuilderTest
+
 open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra Agent.Grpc Completion
@@ -77,7 +79,7 @@ private def exercise (mode host : String) (port : UInt16) (drv output : String) 
       | throw (IO.userError "the managed worker did not settle the exact reservation")
     expect "replay released grant" (← call .start) (.start .unavailable)
 
-def main : List String → IO Unit
+def run : List String → IO Unit
   | ["descriptor", drv, output] => do
     IO.print (← request drv output).dispatch.descriptor
   | ["seed", sqlite, path, pool, drv, output] => seed sqlite path pool drv output
@@ -86,3 +88,5 @@ def main : List String → IO Unit
     let some port := port.toNat? | throw (IO.userError "expected the worker TCP port")
     exercise mode host port.toUInt16 drv output
   | _ => throw (IO.userError "expected a local seed or remote worker command")
+
+end HydraKubernetesBuilderTest

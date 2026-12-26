@@ -599,7 +599,7 @@ in
         ]), timeout=timeout).strip()
         assert json.loads(positive)["drvPath"] == drv, positive
         evaluator.succeed(shlex.join([
-            "${pkgs.lib.getExe leanPrograms.hydra-check-evaluator-journal}", "seed-contradiction", sqlite,
+            "${pkgs.lib.getExe leanPrograms.hydra-check-suite}", "evaluator-journal", "seed-contradiction", sqlite,
             "${state}/reports.sqlite", str(run), binding, positive,
         ]), timeout=timeout)
         evaluator.succeed("systemctl start hydra-test-evaluator.service", timeout=timeout)

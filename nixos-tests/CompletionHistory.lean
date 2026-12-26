@@ -7,6 +7,8 @@ import HydraEvaluationPostgres.Journal
 public import HydraCompletionPostgresLaws.Store
 public import HydraCompletionSQLiteLaws.Store
 
+namespace HydraCompletionHistoryTest
+
 open Hydra.Completion
 
 -- Both fields in this key exceed a database's signed 64-bit range.
@@ -441,7 +443,7 @@ private def resumeReportJournal (executable : System.FilePath) : IO Unit := do
 private def pgTx (executable : System.FilePath) : Hydra.Sql.Postgres.Transaction :=
   Hydra.Sql.Postgres.transactionOn { cmd := executable.toString }
 
-public def main : List String → IO Unit
+public def run : List String → IO Unit
   | ["prepare", "postgres", executable, marker, gate] => do
     prepare (← Postgres.openStoreWith (pgTx ⟨executable⟩ · false)) ⟨marker⟩ ⟨gate⟩
   | ["prepare", "sqlite", executable, database, marker, gate] => do
@@ -484,3 +486,5 @@ public def main : List String → IO Unit
   | ["report-journal", "postgres", executable, "resume"] => resumeReportJournal ⟨executable⟩
   | _ =>
     throw (IO.userError "expected a completion history or evaluator journal test command")
+
+end HydraCompletionHistoryTest

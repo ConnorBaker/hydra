@@ -70,7 +70,7 @@ in
   nodes.controller.virtualisation = {
     memorySize = 2048;
     additionalPaths = [
-      leanPrograms.hydra-check-completion-history
+      leanPrograms.hydra-check-suite
       postgresql
     ];
   };
@@ -104,7 +104,7 @@ in
         return [
             "${pkgs.coreutils}/bin/env", f"PGHOST={host}", "PGDATABASE=${databaseName}",
             "PGUSER=${databaseName}", "PGCONNECT_TIMEOUT=5",
-            "${pkgs.lib.getExe leanPrograms.hydra-check-completion-history}", subject, "postgres", client or f"{pg}/psql", *args,
+            "${pkgs.lib.getExe leanPrograms.hydra-check-suite}", "completion-history", subject, "postgres", client or f"{pg}/psql", *args,
         ]
 
     with subtest("Start an independent named synchronous standby"):

@@ -65,7 +65,9 @@ let
         workerBin
         ;
       nixbin = "${pkgs.nix}/bin";
-      driver = pkgs.lib.getExe leanPrograms.hydra-check-kubernetes-builder;
+      driver = pkgs.writeShellScript "hydra-check-kubernetes-builder" ''
+        exec ${pkgs.lib.getExe leanPrograms.hydra-check-suite} kubernetes-builder "$@"
+      '';
       sqlite = "${pkgs.sqlite}/bin/sqlite3";
       collector = lib.getExe leanPrograms.hydra-phase-collect;
       systemctl = "${pkgs.systemd}/bin/systemctl";

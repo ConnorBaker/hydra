@@ -126,7 +126,9 @@ in
           cacheAddress = nodes.kube2.networking.primaryIPAddress;
           sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
           instantiate = "${pkgs.nix}/bin/nix-instantiate";
-          driver = pkgs.lib.getExe leanPrograms.hydra-check-kubernetes-builder;
+          driver = pkgs.writeShellScript "hydra-check-kubernetes-builder" ''
+            exec ${pkgs.lib.getExe leanPrograms.hydra-check-suite} kubernetes-builder "$@"
+          '';
           health = lib.getExe pkgs.grpc-health-probe;
           jobs = toString jobs;
           probeManifest = (pkgs.formats.json { }).generate "${name}-probe.json" probePod;

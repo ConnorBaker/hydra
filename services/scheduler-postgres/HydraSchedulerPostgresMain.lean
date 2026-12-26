@@ -143,18 +143,14 @@ private inductive SchedulerPostgresCommand where
   | replanLost (psql file triggerId : String) (claimant : UInt64) (actor : String)
       (spec : LostEvidenceSpec) (fallback : Option UInt64)
 
-private def parseClaimant (label text : String) : Except String UInt64 :=
-  match text.toNat? with
-  | some n =>
-    if h : n < UInt64.size ∧ toString n == text then .ok (UInt64.ofNatLT n h.1)
-    else .error s!"invalid {label} claimant"
+private def parseClaimant (label text : String) : Except String UInt64 := do
+  let n ← Hydra.Sql.parseNat s!"invalid {label} claimant" text
+  match Hydra.Sql.parseUInt64 (toString n) with
+  | some value => .ok value
   | none => .error s!"invalid {label} claimant"
 
 private def parseStrictNat (label text : String) : Except String Nat :=
-  match text.toNat? with
-  | some n =>
-    if toString n == text then .ok n else .error s!"invalid {label}"
-  | none => .error s!"invalid {label}"
+  Hydra.Sql.parseNat s!"invalid {label}" text
 
 private def parseLostTail : List String → Except String (LostEvidenceSpec × Option UInt64)
   | [] => .ok (.podDefault, none)
@@ -179,30 +175,24 @@ private def parseArgs : List String → Except String SchedulerPostgresCommand
     | "inspect-managed-host", [file] => .ok (.inspectHost file)
     | "inspect-managed-host-group", [file] => .ok (.inspectHostGroup psql file)
     | "reconcile-managed-host-group", [file, "--once"] => .ok (.reconcileHostGroup psql file)
-    | "register-managed-host-group", [file, claimant, actor] =>
-      (.registerHostGroup psql file · actor true) <$> parseClaimant "member" claimant
-    | "register-managed-host-group", [file, claimant, actor, "--once"] =>
-      (.registerHostGroup psql file · actor true) <$> parseClaimant "member" claimant
-    | "register-managed-host-group", [file, claimant, actor, "--no-advertise"] =>
+    | "register-managed-host-group", file :: claimant :: actor :: "--no-advertise" :: tail => do
+      discard <| optOnce tail
       (.registerHostGroup psql file · actor false) <$> parseClaimant "member" claimant
-    | "register-managed-host-group", [file, claimant, actor, "--no-advertise", "--once"] =>
-      (.registerHostGroup psql file · actor false) <$> parseClaimant "member" claimant
-    | "activate-managed-host-group", [file, "--binding", bindingFile] =>
-      .ok (.activateHostGroupFile psql file bindingFile)
-    | "activate-managed-host-group", [file, "--binding", bindingFile, "--once"] =>
-      .ok (.activateHostGroupFile psql file bindingFile)
-    | "activate-managed-host-group", file :: claimant :: actor :: host :: port :: gen :: rev :: tok :: tail =>
-      match tail with
-      | [] | ["--once"] => do
-        let c ← parseClaimant "member" claimant
-        let p ← parseStrictNat "port" port
-        let g ← parseStrictNat "generation" gen
-        let r ← parseStrictNat "directoryRevision" rev
-        return .activateHostGroupInline psql file c actor host p g r tok
-      | _ => Hydra.Cli.failUsage usage
-    | "drain-managed-host-group", [file, claimant] =>
-      (.drainHostGroup psql file ·) <$> parseClaimant "member" claimant
-    | "drain-managed-host-group", [file, claimant, "--once"] =>
+    | "register-managed-host-group", file :: claimant :: actor :: tail => do
+      discard <| optOnce tail
+      (.registerHostGroup psql file · actor true) <$> parseClaimant "member" claimant
+    | "activate-managed-host-group", file :: "--binding" :: bindingFile :: tail => do
+      discard <| optOnce tail
+      return .activateHostGroupFile psql file bindingFile
+    | "activate-managed-host-group", file :: claimant :: actor :: host :: port :: gen :: rev :: tok :: tail => do
+      discard <| optOnce tail
+      let c ← parseClaimant "member" claimant
+      let p ← parseStrictNat "port" port
+      let g ← parseStrictNat "generation" gen
+      let r ← parseStrictNat "directoryRevision" rev
+      return .activateHostGroupInline psql file c actor host p g r tok
+    | "drain-managed-host-group", file :: claimant :: tail => do
+      discard <| optOnce tail
       (.drainHostGroup psql file ·) <$> parseClaimant "member" claimant
     | "recover-prejoin-managed-host", [file, claimant, "--never-admitted"] =>
       (fun c => .recoverPrejoinHost psql file c "never-admitted" "never-admitted" true none) <$>

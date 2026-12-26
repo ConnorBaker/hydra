@@ -135,7 +135,7 @@ in
       ++ (
         if evidenced then
           [
-            leanPrograms.hydra-check-managed-nix-evidence
+            leanPrograms.hydra-check-suite
             leanPrograms.hydra-scheduler
           ]
         else

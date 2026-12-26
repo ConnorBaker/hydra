@@ -7,8 +7,8 @@
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
-  check = pkgs.lib.getExe leanPrograms.hydra-check-evaluator-registration;
-  server = pkgs.lib.getExe leanPrograms.hydra-check-evaluator-journal;
+  check = "${pkgs.lib.getExe leanPrograms.hydra-check-suite} evaluator-registration";
+  server = "${pkgs.lib.getExe leanPrograms.hydra-check-suite} evaluator-journal";
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   nix = "${pkgs.nix}/bin/nix";
   nixStore = "${pkgs.nix}/bin/nix-store";
@@ -93,7 +93,7 @@ in
     systemd_run = "${pkgs.systemd}/bin/systemd-run"
 
     def coordinator(phase, *args):
-        return ["${check}", phase, host, port, "${sqlite}", "${completion}", *args]
+        return [*shlex.split("${check}"), phase, host, port, "${sqlite}", "${completion}", *args]
 
     evaluation_env = [env, *options, "NIX_CONFIG=substitute = false\nbuilders =",
                       "IETS_NIX_FALLBACK=never", "IETS_CACHE=false"]
@@ -109,12 +109,12 @@ in
             systemd_run, f"--unit={producer}", "--property=Type=exec",
             "--property=RuntimeMaxSec=150s", "--property=RemainAfterExit=yes",
             *evaluation_env,
-            "${check}", "capture", "${sqlite}", "${journal}", "${producerReady}",
+            *shlex.split("${check}"), "capture", "${sqlite}", "${journal}", "${producerReady}",
             "${pkgs.lib.getExe iets}", *${builtins.toJSON producerArgs},
         ]))
         evaluator.wait_until_succeeds("test -s ${producerReady}", timeout=timeout)
         controller.wait_until_succeeds(shlex.join([
-            "${pkgs.coreutils}/bin/timeout", "--kill-after=1s", "5s", "${check}", "ready", host, port,
+            "${pkgs.coreutils}/bin/timeout", "--kill-after=1s", "5s", *shlex.split("${check}"), "ready", host, port,
         ]), timeout=timeout)
         controller.succeed(shlex.join([
             systemd_run, f"--unit={interrupted}", "--property=Type=exec", "--property=RuntimeMaxSec=60s",
@@ -184,7 +184,7 @@ in
 
         def realization_command(public_key, target_root):
             return shlex.join([
-                *worker_env(public_key), "${check}", "realize", "${nix}", "${nixStore}", cache,
+                *worker_env(public_key), *shlex.split("${check}"), "realize", "${nix}", "${nixStore}", cache,
                 target_root, capsules,
             ])
 
@@ -220,7 +220,7 @@ in
                 shlex.join(coordinator("complete", json.dumps(mismatched))) + " 2>&1", timeout=timeout,
             )
             assert status != 0 and "returned path differs from the admitted output" in diagnostic, diagnostic
-            controller.succeed(shlex.join(["${check}", "pending", "${sqlite}", "${completion}"]), timeout=timeout)
+            controller.succeed(shlex.join([*shlex.split("${check}"), "pending", "${sqlite}", "${completion}"]), timeout=timeout)
 
         controller.succeed(shlex.join(coordinator("complete", built)), timeout=timeout)
 

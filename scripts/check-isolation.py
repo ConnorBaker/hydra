@@ -927,7 +927,7 @@ def check(base):
     cases = {name: (path, {name}) for name, path in roots.items()}
     # The evidence verifier starts a joint build through the same packaged helper.
     cases["hydra-managed-build"][1].update({
-        "hydra-check-managed-nix-evidence", "hydra-worker",
+        "hydra-check-suite", "hydra-worker",
         "hydra-managed-warm-executor", "hydra-managed-warm-worker-postgres",
     })
     forecast = "hydra-phase-forecast"
@@ -962,12 +962,12 @@ def check(base):
                                {"hydra-worker"}),
         "worker-recovery-sqlite": (
             module_path(graph, "HydraWorkerRecoverySQLite.Recovery.WarmSQLite"),
-            {"hydra-check-managed-nix-evidence", "hydra-check-nixpkgs-release-journal",
+            {"hydra-check-suite",
              "hydra-headless-register", "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
         ),
         "registry-sqlite": (
             module_path(graph, "HydraRegistrySQLite.JobsetRunRegistry"),
-            {"hydra-check-managed-nix-evidence", "hydra-check-nixpkgs-release-journal",
+            {"hydra-check-suite",
              "hydra-headless-register", "hydra-scheduler",
              "hydra-trigger-registry", "hydra-web-gateway", "hydra-worker"},
         ),

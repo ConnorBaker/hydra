@@ -6,7 +6,7 @@
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
-  verifier = pkgs.lib.getExe leanPrograms.hydra-check-worker-admission;
+  verifier = "${pkgs.lib.getExe leanPrograms.hydra-check-suite} worker-admission";
   name = "hydra-worker-admission";
   directory = "/run/${name}";
   marker = "${directory}/admitted";
@@ -60,13 +60,13 @@ in
         node.succeed("install -d ${directory}")
 
     def run(node, phase, *args):
-        return node.succeed(shlex.join(["${verifier}", phase, *address, *args]), timeout=timeout).strip()
+        return node.succeed(shlex.join([*shlex.split("${verifier}"), phase, *address, *args]), timeout=timeout).strip()
 
     def launch(node, unit, reply, phase, *args):
         node.succeed(shlex.join([
             "${pkgs.systemd}/bin/systemd-run", f"--unit={unit}", "--property=Type=exec",
             "--property=RuntimeMaxSec=60s", f"--property=StandardOutput=append:{reply}",
-            "${verifier}", phase, *address, *args,
+            *shlex.split("${verifier}"), phase, *address, *args,
         ]))
 
     def begin_interruption(phase, marker):

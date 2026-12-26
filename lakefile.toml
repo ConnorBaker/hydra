@@ -843,58 +843,25 @@ name   = "hydra-check-nix-store"
 root   = "NixStoreObservations"
 srcDir = "nixos-tests"
 
-[[lean_exe]]
-moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3" ]
-name         = "hydra-check-completion-history"
-root         = "CompletionHistory"
-srcDir       = "nixos-tests"
-
-[[lean_exe]]
-moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
-name         = "hydra-check-evaluator-journal"
-root         = "EvaluatorJournal"
-srcDir       = "nixos-tests"
-
-[[lean_exe]]
-moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
-name         = "hydra-check-evaluator-registration"
-root         = "EvaluatorRegistration"
-srcDir       = "nixos-tests"
+[[lean_lib]]
+name   = "HydraCheckSuiteLib"
+roots  = [
+  "CompletionHistory",
+  "EvaluatorJournal",
+  "EvaluatorRegistration",
+  "NixpkgsReleaseJournal",
+  "ReservedGrants",
+  "SchedulerGrantComposition",
+  "WorkerAdmission",
+  "KubernetesBuilder",
+  "ManagedNixEvidence",
+]
+srcDir = "nixos-tests"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3" ]
-name         = "hydra-check-nixpkgs-release-journal"
-root         = "NixpkgsReleaseJournal"
-srcDir       = "nixos-tests"
-
-[[lean_exe]]
-moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3" ]
-name         = "hydra-check-reserved-grants"
-root         = "ReservedGrants"
-srcDir       = "nixos-tests"
-
-[[lean_exe]]
-moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
-name         = "hydra-check-scheduler-composition"
-root         = "SchedulerGrantComposition"
-srcDir       = "nixos-tests"
-
-[[lean_exe]]
-moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
-name         = "hydra-check-worker-admission"
-root         = "WorkerAdmission"
-srcDir       = "nixos-tests"
-
-[[lean_exe]]
-moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
-name         = "hydra-check-kubernetes-builder"
-root         = "KubernetesBuilder"
-srcDir       = "nixos-tests"
-
-[[lean_exe]]
-moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3" ]
-name         = "hydra-check-managed-nix-evidence"
-root         = "ManagedNixEvidence"
+name         = "hydra-check-suite"
+root         = "CheckSuite"
 srcDir       = "nixos-tests"
 
 [[lean_exe]]
