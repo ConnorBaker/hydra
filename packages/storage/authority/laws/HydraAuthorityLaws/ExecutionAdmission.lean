@@ -198,9 +198,3 @@ public theorem quiet_of_closed_routes (history : ℕ → Inventory Occurrence)
   exact ⟨inScope, h⟩
 
 end Hydra.WorkerRecovery.RoutedQuiescence
-
-namespace Hydra.WorkerRecovery
-
-open Hydra.Semantics.FencedCell (Cell)
-
-end Hydra.WorkerRecovery

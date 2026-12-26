@@ -142,11 +142,6 @@ public theorem interrupted {cause : IO.Error} (run : reattach reader attempt sou
   apply Triple.of_error run; unfold reattach Remote.pollFresh
   simp only [show (1 == (0 : Nat)) = false from rfl, Bool.false_eq_true, ↓reduceIte]; vcgen; subst_vars; assumption
 
-section History
-open Remote.PageHistory
-variable {state : Hydra.AuthorityPromotion.State Entry} {opening : Profiles.Opening}
-end History
-
 end
 end Hydra.Web.Jobsets.Sharded
 
@@ -179,15 +174,3 @@ public theorem observer_connected {authority endpoint winner encode reconstructi
   exact ⟨_, _, ⟨_, ‹EvaluationAdmission.endpointFor _ _ _ _ = _›⟩,
     _, ‹DurableEvaluator.session _ _ = attached›.symm, rfl, rfl⟩
 end Hydra.Web.Jobsets.IetsDurableEvaluator
-
-namespace Hydra.Web.Jobsets.NativeWorker
-open Lean Hydra.Completion Hydra.Controller.WorkerDispatch Hydra.Evaluator Hydra.Agent Hydra.Controller
-end Hydra.Web.Jobsets.NativeWorker
-
-namespace Hydra.Web.Jobsets.NativeAdmission
-open Hydra.Controller
-end Hydra.Web.Jobsets.NativeAdmission
-
-namespace Hydra.Web.Jobsets.NativeWorker
-open Hydra.Controller Hydra.Completion Hydra.Evaluator Hydra.Controller.WorkerDispatch
-end Hydra.Web.Jobsets.NativeWorker

@@ -357,20 +357,4 @@ public theorem confirmed {first : Ledger}
       t.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) = (.alreadyCommitted, t) :=
   confirmed_from_grant pending (grants prefixSteps) positive suffix
 
-local notation "Store" => EvidenceStore UInt64 UInt64 String ByteArray
-
-/-- Adapter premise for three ordered calls in one protected history.
-Intervening transitions may include comparison attempts and lost replies.
-The store must explain the actual guard invoked by the worker. -/
-public def Explains (store : Store) (handle : DispatchHandle) (bytes : ByteArray)
-    (result : Authorized.ResolveResult) (answer : Evidenced.Observation ByteArray) (a b c d e f : World) (after : Ledger) : Prop :=
-  store.dispatch handle.key a = .ok (some handle.dispatch) b →
-  store.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment (.succeeded bytes) c = .ok result d →
-  store.read handle.key e = .ok answer f →
-  ∃ first before : Ledger, first.authority.pendingDispatch handle.key = some handle.dispatch ∧
-    Relation.ReflTransGen Step first before ∧
-    (before.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment (.succeeded bytes)).1 = result ∧
-    Relation.ReflTransGen Step (before.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment (.succeeded bytes)).2 after ∧
-    after.read handle.key = answer
-
 end Hydra.Agent.ExecutionAuthority.CompletionHistory

@@ -116,13 +116,3 @@ public theorem observe_exact {sources : Array Source} {read : Reader} {verify : 
   subst h; apply Triple.of_ok (IOBridge.tryCatch_ok_of_fallback_none stamp)
   set_option experimental.vcgen true in (vcgen; grind)
 end Hydra.Web.Jobsets.RouteLoad
-
-namespace Hydra.Web.Jobsets.NamedQueue
-open Lean Hydra.Jobset Hydra.Controller Hydra.Completion Hydra.WP Std.WP
-open Hydra.Controller.RealizationHandoff (SelectedIntent)
-
-section
-set_option experimental.vcgen true
-end
-
-end Hydra.Web.Jobsets.NamedQueue

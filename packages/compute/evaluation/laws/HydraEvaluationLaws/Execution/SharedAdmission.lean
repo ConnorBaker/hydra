@@ -155,24 +155,4 @@ public theorem interrupt_iff {Work : Type} (policy : Policy O Work)
 
 end Interruption
 
-section Withdrawals
-
-open RequestResolution (Request)
-
-variable {Intent Time : Type*} [DecidableEq P] [DecidableEq I] [DecidableEq W] [DecidableEq D]
-
-end Withdrawals
-
-section SubscriberReplay
-
-/-- At a fixed cut of recorded occurrences, distinguish an authenticated
-withdrawal attempt from a verified receipt for one particular occurrence. -/
-public inductive Change (P O : Type) where
-  /-- Ask to remove demand for one generation under its recorded owner. -/
-  | withdraw (key : Key) (principal : P)
-  /-- Present evidence of the required effect for this generation and occurrence. -/
-  | acknowledge (key : Key) (occurrence : O)
-
-end SubscriberReplay
-
 end Hydra.SharedAdmission.Ledger

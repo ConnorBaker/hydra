@@ -60,24 +60,6 @@ public noncomputable def ConnState.dateSecond {β : Type} (s : ConnState β) : O
 public noncomputable def ConnState.requestEnded {β : Type} (s : ConnState β) : Bool :=
   Connection.ConnectionState.requestEnded s
 
-public noncomputable def ConnPollSources (α β : Type) : Type := Connection.PollSources α β
-
-public noncomputable def ConnPollSources.mk {α β : Type}
-    (socket : Option α) (timer : Option ConnTimer) (expect : Option Nat)
-    (response : Option (Std.Channel (Except IO.Error (Response β))))
-    (responseBody : Option β) (requestBody : Option Body.Stream)
-    (connectionContext : CancellationContext) : ConnPollSources α β :=
-  Connection.PollSources.mk socket timer expect response responseBody requestBody connectionContext
-
-public noncomputable def ConnRecv (β : Type) : Type := Connection.Recv β
-public noncomputable def ConnRecv.responseBody {β : Type} (chunk : Option Chunk) : ConnRecv β :=
-  Connection.Recv.responseBody chunk
-public noncomputable def ConnRecv.response {β : Type} (res : Except IO.Error (Response β)) : ConnRecv β :=
-  Connection.Recv.response res
-public noncomputable def ConnRecv.timeout {β : Type} : ConnRecv β := Connection.Recv.timeout
-public noncomputable def ConnRecv.shutdown {β : Type} : ConnRecv β := Connection.Recv.shutdown
-public noncomputable def ConnRecv.close {β : Type} : ConnRecv β := Connection.Recv.close
-
 public noncomputable def processH1Events {σ β : Type} [Handler σ] [Body β]
     (handler : σ) (config : Std.Http.Config) (ctx : CancellationContext)
     (events : Array (H1.Event .receiving)) (state : ConnState β) : Async (ConnState β) :=
@@ -103,26 +85,5 @@ public noncomputable def needsWrittenOutput (event : H1.Event .receiving) : Bool
 public noncomputable def reportWriteFailure {σ α : Type} [Handler σ]
     (handler : σ) (outbox : Outbox α) : Async Unit :=
   Connection.reportWriteFailure handler outbox
-
-public noncomputable def reportFailure {σ : Type} [Handler σ]
-    (handler : σ) (err : IO.Error) : Async Unit :=
-  Connection.reportFailure handler err
-
-private noncomputable def pollNextEvent {α σ β : Type} [Transport α] [Handler σ] [Body β]
-    (config : Std.Http.Config) (handler : σ) (sources : ConnPollSources α β) : Async (ConnRecv β) :=
-  Connection.pollNextEvent config handler sources
-
-private noncomputable def buildPollSources {α β : Type} [Transport α]
-    (socket : α) (ctx : CancellationContext) (state : ConnState β)
-    (wanted : Option (Option Nat)) (limit : Nat) : Async (ConnPollSources α β) :=
-  Connection.buildPollSources socket ctx state wanted limit
-
-private noncomputable def endRequestStream {β : Type} (state : ConnState β) (reason : String) : Async Unit :=
-  Connection.endRequestStream state reason
-
-private noncomputable def handleRecvEvent {σ β : Type} [Handler σ] [Body β]
-    (handler : σ) (config : Std.Http.Config) (event : ConnRecv β)
-    (state : ConnState β) : Async (ConnState β × Bool) :=
-  Connection.handleRecvEvent handler config event state
 
 end Hydra.Web.Http.StdHttpBridge

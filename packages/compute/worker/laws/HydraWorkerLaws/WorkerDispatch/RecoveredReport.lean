@@ -121,13 +121,6 @@ open Completion.GrantRecovery (Dispatch State)
 open Authorized.State (assignmentCount)
 local notation "Ledger" => State UInt64 UInt64 String
 
-section
-variable {Context Principal Worker_ Work Resource : Type*} {p : Policy Context Principal Worker_ Work Resource}
-  {first middle last s t : Ledger} {x y z : ExecutionAuthority.State Context}
-  {call : GrantProposal.Call UInt64 UInt64 String} {g : Grant}
-
-end
-
 variable {s t : Ledger} {call : GrantProposal.Call UInt64 UInt64 String} {g : Grant}
 
 /-- Interpret a successful read-only recovery at a supplied reachable cut.
@@ -191,8 +184,3 @@ public theorem recovered_report {Decision Read : Type}
   exact ⟨replay t later, committed_iff issued (rest.trans later) report, Worker.Report.stale_iff_replaced issued (rest.trans later) report⟩
 
 end Hydra.Controller.WorkerDispatch
-
-namespace Hydra.Agent.ExecutionAuthority.CompletionHistory
-open Hydra.Completion Hydra.Controller.WorkerDispatch Relation Hydra.WP
-
-end Hydra.Agent.ExecutionAuthority.CompletionHistory

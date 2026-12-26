@@ -292,10 +292,3 @@ public theorem separate {gate : Gate} {version : Nat → String} {read close com
     rw [bound, stamp]; exact fresh_after change zero i late before.le live j prior⟩
 
 end Hydra.Controller.WarmPool.Incarnation
-
-namespace Hydra.Controller.WarmPool.Lifecycle
-
-open Hydra.Agent (WorkerInstance)
-open Hydra.Semantics.FencedCell
-
-end Hydra.Controller.WarmPool.Lifecycle

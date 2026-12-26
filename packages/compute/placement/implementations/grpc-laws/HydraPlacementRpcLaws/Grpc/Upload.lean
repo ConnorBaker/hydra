@@ -164,19 +164,6 @@ public theorem advances {n m : UInt64} (next : successor n = some m) : m.toNat =
   unfold successor at next; split at next <;> try contradiction
   cases next; rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt ‹_›
 
-private theorem width (k n : Nat) : (prefixBytes k n).length = k := by
-  induction k generalizing n <;> simp_all [prefixBytes]
-
-/-- Serial reservation history of one registration's generation mutex. -/
-public inductive Reservations : Option UInt64 → List ByteArray → Prop where
-  /-- Empty reservation suffix at a cursor state. -/
-  | done (cursor) : Reservations cursor []
-  /-- A failed issuance that advanced the cursor without returning a token. -/
-  | skip {n bytes} (later : Reservations (successor n) bytes) : Reservations (some n) bytes
-  /-- A successful reservation at generation `n` with random `suffix`. -/
-  | keep {n bytes} (suffix : ByteArray) (later : Reservations (successor n) bytes) :
-      Reservations (some n) (handleBytes n suffix :: bytes)
-
 /-- A successful atomic edit runs its operation on the swept table. -/
 private theorem commit_ok {policy : Policy} {op : Edit α} {reply : α} {table : Entries}
     (ok : op.commit policy now table = (.ok reply, next)) :

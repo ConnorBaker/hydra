@@ -125,12 +125,6 @@ public theorem grant_prefixes {Model Call : Type*} {Reply : Type}
 
 end Hydra.Service
 
-namespace Hydra.BackendSubstitution
-
-open Cslib ConcurrentGrants ConcurrentGrants.LastSlot
-
-end Hydra.BackendSubstitution
-
 namespace Hydra.Completion.DispatchDiscovery
 
 open GrantRecovery (Receipt Request State)

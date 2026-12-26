@@ -367,49 +367,6 @@ private theorem caller_trace (ok : readPlan call token snapshot extent before = 
     (Placement.caller snapshot).MTr .ready [.request snapshot, .response plan] (.accepted plan) :=
   Response.caller_trace (readPlan_trace ok).choose_spec.2
 
-/-- Errors that can only originate from a unary invocation. -/
-public inductive Interrupted : PlanError → Prop where
-  /-- The call returned a transport error. -/
-  | transport (cause : IO.Error) : Interrupted (.transport cause)
-  /-- The call returned a status error. -/
-  | status (status : _root_.Grpc.Status) : Interrupted (.status status)
-
-/-- One failed Read and the pages accepted before it. -/
-public inductive Stopped (call : Call) (token : String) (snapshot : Snapshot) (extent : Nat)
-    (err : PlanError) : Response.Rows → World → World → Prop where
-  /-- The Read at the current cursor returned the error. -/
-  | failed {selected : Response.Rows} {before after}
-      (pending : selected.size ≠ extent)
-      (failed : call "Read" (UploadPosition.encode ⟨token, toString selected.size⟩) before =
-        .ok (.error err) after) :
-      Stopped call token snapshot extent err selected before after
-  /-- The client accepted the page and the remaining reads later failed. -/
-  | next {selected : Response.Rows} {before middle after payload range bytes next}
-      (received : call "Read" (UploadPosition.encode ⟨token, toString selected.size⟩) before =
-        .ok (.ok payload) middle)
-      (decoded : decode payload = .ok (range, bytes))
-      (accepted : Response.push token snapshot extent selected range
-        (fun _ => Grpc.decodeSelectionBatch snapshot bytes) = .ok next)
-      (rest : Stopped call token snapshot extent err next middle after) :
-      Stopped call token snapshot extent err selected before after
-
-variable {err : PlanError}
-
-/-- Within the Read loop only a unary invocation can supply these errors.
-The adapter may reject its own request before making a network call. -/
-public inductive CallError : PlanError → Prop where
-  /-- The transport returned an error. -/
-  | transport (cause : IO.Error) : CallError (.transport cause)
-  /-- The call returned a status error. -/
-  | status (status : _root_.Grpc.Status) : CallError (.status status)
-  /-- The adapter rejected its input. -/
-  | invalidRequest (cause : String) : CallError (.invalidRequest cause)
-
-section
-set_option experimental.vcgen true
-
-end
-
 end Hydra.Scheduler.Grpc.Upload.Read
 
 namespace Hydra.Scheduler.Grpc.Upload.Delivery

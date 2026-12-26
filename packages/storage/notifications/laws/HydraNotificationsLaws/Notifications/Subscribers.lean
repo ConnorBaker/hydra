@@ -330,13 +330,6 @@ public theorem acknowledgement_error_iff
 end
 end Acknowledgement
 
-section Publishers
-
-variable {Origin Event Subscriber Payload : Type}
-  [DecidableEq Event] [DecidableEq Subscriber] [DecidableEq Payload]
-
-end Publishers
-
 section Projection
 
 variable {Event Subscriber Payload Evidence : Type}

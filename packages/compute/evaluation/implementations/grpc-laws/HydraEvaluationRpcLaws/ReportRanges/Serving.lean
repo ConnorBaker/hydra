@@ -158,11 +158,6 @@ public theorem associated_blob {endpoint : Endpoint} {deadline : Nat} {server id
   erw [requestOk] at answer; dsimp only at answer
   cases query <;> [cases h : handlers.report?; cases h : handlers.terminal?; cases h : handlers.record?; cases h : handlers.openSource?] <;>
     (rw [h] at answer; first | cases congrArg (·.2.code) (EIO.pure_ok answer).1 | (obtain ⟨c, _, inv, hchk, chk, rfl⟩ := serveBlobResult_ok answer; cases hchk; cases unique _ chk rfl; exact ⟨same, valid, chk, _, c, _, _, h, rfl, inv⟩))
-/-- Observable non-OK outcomes of `serveBlobResult` for a given `notFound` message. -/
-public inductive BlobRefusal {Header Seal : Type} (notFound : String) (op : IO (Journal.BlobChunkResult Header Seal)) (before after : World) : _root_.Grpc.Status → Prop where
-  /-- The reader reported no slice at the requested position. -/ | absent (observed : op before = .ok .absent after) : BlobRefusal notFound op before after { code := .notFound, message := notFound }
-  /-- The reader declined the slice under its reconstruction budget. -/ | tooLarge (observed : op before = .ok .tooLarge after) : BlobRefusal notFound op before after (.resourceExhausted "blob range exceeds budget")
-  /-- The reader threw an IO exception. -/ | failed (e : IO.Error) (observed : op before = .error e after) : BlobRefusal notFound op before after (.unavailable "blob range read failed")
 private theorem callBlobM_run_eq {endpoint : Endpoint} {deadline : Nat} {authority : Option JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} :
     (callBlobM attempt query offset budget).run ⟨endpoint, deadline, authority⟩ =
       (callRead endpoint deadline .blob authority (encodeBlobRequest attempt query offset maxChunkBytes) >>=
@@ -308,9 +303,6 @@ public def Paired (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.
 /-- Every successful terminal callback serves the split and slice of the retained bytes. -/
 public def Slices (reader : Journal.BlobChunks Journal.TerminalHeader Empty) (attempt : Journal.Attempt) (count serverBudget : Nat) (source outcome : ByteArray) : Prop :=
   ∀ offset a c b, Returns (reader attempt count offset maxChunkBytes serverBudget) a (.chunk c) b → c.header.sourceSize = source.size ∧ c.header.outcomeSize = outcome.size ∧ c.bytes = (source ++ outcome).extract offset (offset + maxChunkBytes)
-/-- Observable refusals produced by the terminal reader, before transport. -/
-public abbrev Refusal (op : IO (Journal.BlobChunkResult Journal.TerminalHeader Empty)) (before after : World) (rpc : _root_.Grpc.Status) : Prop := Qualified.BlobRefusal "no retained terminal at this report count" op before after rpc
-
 section
 variable {endpoint : Endpoint} {deadline count clientBudget : Nat} {attempt : Journal.Attempt} {id : JournalAuthority.Id}
 
@@ -324,14 +316,6 @@ public theorem associated {serverBudget offset : Nat} {server : JournalAuthority
     (decoded : Decoded endpoint deadline id attempt count offset clientBudget s t echo c) :
     server = id ∧ c.header.sourceSize + c.header.outcomeSize ≤ clientBudget ∧ c.header.sourceSize + c.header.outcomeSize ≤ serverBudget ∧ ∃ a b, Returns (reader attempt count offset maxChunkBytes serverBudget) a (.chunk c) b := by
   obtain ⟨same, vc, vs, _, _, a, b, hterm, hpay, invoked⟩ := Qualified.associated_blob (paired.2 offset) decoded; cases hpay; rw [paired.1] at hterm; cases hterm; exact ⟨same, fits vc, fits vs, a, b, invoked⟩
-/-- A chain of qualified terminal calls ending in a unary error at a positive byte offset. -/
-public inductive Interrupted (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count budget : Nat) (failure : ReadError) (t : World) : State id attempt count → Option Nat → World → Nat → Prop where
-  /-- The exact request at the retained offset fails on the qualified route. -/ | stop {prior : State id attempt count} {boundary s} (later : prior.bytes.size ≠ 0) (small : (encodeBlobRequest attempt (.terminal count) prior.bytes.size maxChunkBytes).size ≤ maxRequestBytes)
-      (unary : Returns (readUnary endpoint deadline ReadMethod.blob.qualified (ReadMethod.wrap .blob id.val (encodeBlobRequest attempt (.terminal count) prior.bytes.size maxChunkBytes)) (maxPageBytes + ReadMethod.blob.allowance)) s (.error failure) t) :
-      Interrupted endpoint deadline id attempt count budget failure t prior boundary s 1
-  /-- Advance only after decoding and accepting an incomplete slice with the same split. -/ | more {prior next : State id attempt count} {boundary : Option Nat} {s u echo c n} (read : Decoded endpoint deadline id attempt count prior.bytes.size budget s u echo c)
-      (same : boundary.any (· != c.header.sourceSize) = false) (accepted : prior.accept (frag echo c) = some next) (partialRead : next.bytes.size ≠ c.header.sourceSize + c.header.outcomeSize)
-      (tail : Interrupted endpoint deadline id attempt count budget failure t next (some c.header.sourceSize) u n) : Interrupted endpoint deadline id attempt count budget failure t prior boundary s (n + 1)
 
 end
 end Hydra.Evaluator.Grpc.TerminalRange

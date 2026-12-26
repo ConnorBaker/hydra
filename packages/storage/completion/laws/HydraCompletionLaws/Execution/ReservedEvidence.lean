@@ -55,19 +55,5 @@ public theorem settle_resolve_commute [DecidableEq Allocation] [DecidableEq Clai
     let finishAfter := settled.2.resolve key claimant assignment decision
     settleAfter.2 = finishAfter.2 ∧ settleAfter.1 = settled.1 ∧ finishAfter.1 = finished.1 := ⟨rfl, rfl, rfl⟩
 
-section Succession
-
-variable {Resource Quantity : Type*}
-variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Claim] [DecidableEq Descriptor] [DecidableEq Reference]
-variable [AddCommMonoid Quantity] [LE Quantity] [Fintype Resource] [DecidableLE Quantity]
-variable (limit : Context → Resource → Quantity) (charge : Context → Key × Authorized.Assignment → Resource → Quantity)
-variable (authorized eligible : Reservation.State (Key × Authorized.Assignment) Context →
-  Reservation.Proposal (Key × Authorized.Assignment) (Key × Claimant × Claim) → Prop)
-variable [DecidableRel authorized] [DecidableRel eligible]
-variable (state : State (Key × Authorized.Assignment) Context OperationId Claimant Claim Descriptor Reference)
-variable (key : Key) (old : Authorized.Assignment) (operation : OperationId)
-variable (next : GrantRecovery.Request Claimant (ReservedGrant.Placement (Key × Authorized.Assignment) Claim Descriptor))
-
-end Succession
 end State
 end Hydra.ReservedEvidence

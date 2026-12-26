@@ -222,46 +222,6 @@ open Hydra.Transport.Grpc (AddressResolver)
 open Hydra.WP Std.WP
 open scoped Hydra.WP
 
-/-- Exact causes of non-OK status after faithful request decoding and
-successful client validation. An oversized request precedes dispatch.
-An oversized reply follows a successful and validated planner answer. -/
-public inductive Refusal (planner : Planner) (limits : Limits) (s : Snapshot)
-    (u v : World) : Status → Prop where
-  /-- Encoded request exceeded the server's `requestBytes` budget before planning. -/
-  | requestTooLarge (large : (encodeRequest s).size > limits.requestBytes) (unchanged : u = v) :
-      Refusal planner limits s u v (.resourceExhausted "scheduler request is too large")
-  /-- Planner returned an explicit non-OK refusal status. -/
-  | rejected (fits : (encodeRequest s).size ≤ limits.requestBytes)
-      (status : Status) (denied : planner s u = .ok (.error status) v)
-      (bad : (status.code == .ok) = false) : Refusal planner limits s u v status
-  /-- Planner returned an error carrying OK, sanitized to `INTERNAL`. -/
-  | invalidStatus (fits : (encodeRequest s).size ≤ limits.requestBytes)
-      (status : Status) (denied : planner s u = .ok (.error status) v)
-      (bad : (status.code == .ok) = true) :
-      Refusal planner limits s u v (.internal "planner returned OK as an error")
-  /-- Planner returned an advice plan rejected by `Snapshot.validate`. -/
-  | invalidPlan (fits : (encodeRequest s).size ≤ limits.requestBytes)
-      (p : Snapshot.Plan) (cause : String) (done : planner s u = .ok (.ok p) v)
-      (invalid : s.validate p = .error cause) : Refusal planner limits s u v (.internal cause)
-  /-- Validated advice exceeded the server's `replyBytes` budget after encoding. -/
-  | replyTooLarge (fits : (encodeRequest s).size ≤ limits.requestBytes)
-      (p : Snapshot.Plan) (done : planner s u = .ok (.ok p) v)
-      (valid : s.validate p = .ok ()) (large : (encodeReply p).size > limits.replyBytes) :
-      Refusal planner limits s u v (.resourceExhausted "scheduler reply is too large")
-
-variable {planner : Planner} {serverLimits limits : Limits} {s : Snapshot}
-  {u v before after : World} {body : ByteArray} {status : Status}
-
-section
-set_option experimental.vcgen true
-
-end
-
-section
-set_option experimental.vcgen true
-
-end
-
 end Hydra.Scheduler.Grpc.Unary
 
 namespace Hydra.Scheduler.Grpc.Channel

@@ -172,12 +172,4 @@ public theorem recover_after_cut {first last : Ledger} {winner : Authorized.Assi
   change History.read last.authority.history h.key = .terminal decision at equal
   rw [equal] at trace cell; rw [value]; exact ⟨final, trace, cell, done⟩
 
-/-- A shared order of observations, allowing arbitrarily many intervening
-ledger steps and cuts at which the decision projection does not change. -/
-public structure Timeline where
-  /-- Grant and decision state at each observation point. -/
-  state : Nat → Ledger
-  /-- The protected order continues through writer changes. -/
-  ordered : ∀ i j, i ≤ j → Steps (state i) (state j)
-
 end Hydra.Agent.ExecutionAuthority.CompletionExchange

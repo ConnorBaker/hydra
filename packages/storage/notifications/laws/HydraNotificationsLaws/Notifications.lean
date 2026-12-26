@@ -328,27 +328,6 @@ section Observation
 variable {Id Destination Payload View : Type} [BEq Id]
 local notation "Row" => Occurrence Id Destination Payload
 
-section Order
-variable [LawfulBEq Id]
-
-end Order
-
-local notation "Result" => Except IO.Error AttemptResult
-variable {Receipt Report : Type} [DecidableEq Destination] [DecidableEq Payload]
-  {store : Store Id Destination Payload Receipt} {receiver : Receiver Id Destination Payload Receipt}
-  {s t u : World} {rows : List (Occurrence Id Destination Payload)} {results : List (Id × Result)}
-
-omit [BEq Id] in
-private theorem Walk.reports (walk : Walk store receiver s rows results t)
-    (publish : Id × Result → Report) (report : Row → Report)
-    (fixed : ∀ row ∈ rows, ∀ result, (row.id, result) ∈ results → publish (row.id, result) = report row) :
-    results.map publish = rows.map report := by
-  induction walk with
-  | nil => rfl
-  | cons _ _ ih =>
-    rw [List.map_cons, List.map_cons, fixed _ (.head _) _ (.head _)]
-    exact congrArg (_ :: ·) (ih fun row mem result found => fixed row (.tail _ mem) result (.tail _ found))
-
 end Observation
 
 end Runtime

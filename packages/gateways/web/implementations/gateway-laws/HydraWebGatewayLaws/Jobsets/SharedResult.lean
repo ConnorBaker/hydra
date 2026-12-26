@@ -23,29 +23,6 @@ import all HydraWebGatewayLaws.Jobsets.Remote
 /-! Calls made by the shared gateway when recording a checked realization,
 plus verdict, unreserved-resolution, decision-status, and scoped-lane laws. -/
 
-namespace Hydra.Controller.SharedRealization
-open Hydra.Completion Hydra.WP Hydra.Web.Jobsets
-
-section Interrupt
-open Hydra.SharedAdmission Hydra.WorkerExecution Hydra.StandingObligation
-variable {Principal Occurrence Decision Read : Type} {pool : Pool Decision Read}
-    {lease : Lease Decision Read} {key : Key} {descriptor : String} {s t : World}
-    (acquired : pool.acquire key descriptor s = .ok (.acquired lease) t)
-    (group : Ledger Principal Occurrence UInt64 UInt64 String)
-
-end Interrupt
-end Hydra.Controller.SharedRealization
-
-namespace Hydra.Web.Jobsets.SharedResult
-open Hydra.Controller.SharedRealization Hydra.WP
-
-open Hydra.Completion Hydra.Controller
-local notation "Dispatch" => GrantRecovery.Dispatch UInt64 UInt64 String
-variable {pool : Pool} {key : Key} {expected : PublicationDispatch.Description}
-  {s t : World} {dispatch : Dispatch} {bytes : ByteArray} {result : Realized}
-
-end Hydra.Web.Jobsets.SharedResult
-
 namespace Hydra.Web.Jobsets.DecisionStatus
 open Hydra.Completion Hydra.Jobset Hydra.WP
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
@@ -214,6 +191,3 @@ public theorem displayRun_succeeded_iff (receipt : DurableReceipt) (evaluation :
     · exact iff_of_true rfl h
     · rw [iff_false_intro h]; split_ifs <;> simp
 end Hydra.Web.Jobsets
-
-namespace Hydra.Web.Jobsets.Scoped
-end Hydra.Web.Jobsets.Scoped

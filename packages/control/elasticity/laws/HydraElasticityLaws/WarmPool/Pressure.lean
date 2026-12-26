@@ -124,18 +124,3 @@ public theorem warm {v : Nat}
 end
 
 end Hydra.Controller.WarmPool.Pressure
-
-namespace Hydra.Controller.WarmPool
-
-open Pressure Hydra.Protocol.WarmPool Hydra.WP Std.WP
-
-variable {worker : Worker} {ledger : Ledger} {provider : Provider} {graceMs : Nat}
-  {clock : IO Nat} {since idle : Option Idle} {s u t : World}
-  {input : IO (Option Planning.Baseline.Pair)} {rule : Rule} {started : Option Nat} {seen mark value : Nat}
-
-section
-set_option experimental.vcgen true
-
-end
-
-end Hydra.Controller.WarmPool

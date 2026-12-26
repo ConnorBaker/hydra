@@ -113,19 +113,4 @@ public theorem connection_pipeline_safe_and_buffered {α σ : Type} [Handler σ]
   obtain ⟨_, hrem, _, hsecond⟩ := Pipeline.pair pipelined
   exact ⟨hloop, hsafe, hrem, hsecond⟩
 
-/-- Discovery capability probes report the mounted reader presence directly,
-independent of any individual stream existence or historical state. -/
-public theorem attempt_capability_refines (service : Hydra.Jobset.Service)
-    (reader : Option Hydra.Jobset.AttemptLogs.Reader) (ctx : CancellationContext) (s : Token)
-    {req : Request Body.Stream} {path : URI.Path} {query : Option URI.Query}
-    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
-    (parts : path.segments.mapM URI.EncodedSegment.decode = some #["api", "v2", "jobsets", "attempt-logs"]) :
-    ∃ response t,
-      Server.Handler.onRequest (Attempt.attemptGateway service reader) req ctx s =
-        ⟨.pure (.ok response), t⟩ ∧
-      response.line.status = .ok ∧
-      StdHttpBridge.bodyData response.body =
-        (Json.mkObj [("enabled", toJson reader.isSome)]).compress.toUTF8 :=
-  Attempt.capability service reader ctx s target method parts
-
 end Hydra.Web.Http.TransportRefinement

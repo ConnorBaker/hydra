@@ -137,15 +137,4 @@ public theorem Effects.proposed (effects : Effects opened actor boundary supervi
 
 end Supervisor
 
-section Completion
-
-variable {Output : Type} {route : Route} {actor : WorkerInstance} {opened : ScopedPool route}
-    {boundary : ManagedExecution UInt64 UInt64 String Output}
-    {supervisor : Supervisor route Output} {pool : Pool} {release check : DispatchHandle → IO Bool}
-    {h : DispatchHandle} {s t : World} {cause : IO.Error} {bytes : ByteArray}
-
-variable {classify : Except IO.Error Output → IO (Option Decision)}
-
-end Completion
-
 end Hydra.Controller.WarmPool.Postgres.Managed

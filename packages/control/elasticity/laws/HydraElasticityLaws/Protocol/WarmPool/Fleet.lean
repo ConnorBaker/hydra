@@ -16,10 +16,6 @@ open Cslib
 
 variable {Lane : Type} [DecidableEq Lane]
 
-/-- Retain just the communications attributable to one serial lane. -/
-@[expose] public def inLane (i : Lane) (events : List (Lane × Label)) : List Label :=
-  events.filterMap fun (j, label) => if i = j then some label else none
-
 /-- One tagged rendezvous advances just that lane's projected roles. -/
 @[expose] public def parallel (Lane : Type) : LTS (Lane → Configuration) (Lane × Label) where
   Tr x event y := network.Tr (x event.1) event.2 (y event.1) ∧
@@ -79,14 +75,5 @@ public theorem turn_result {ledger : Ledger} {grace : Nat}
   · exact ⟨rfl, u, observed, rfl, ‹reconcile _ _ _ _ _ _ _ = EST.Out.error _ _›⟩
 
 end
-
-/-- One projected turn finishes with every other lane still at its
-initial program. This asserts no scheduler or provider progress. -/
-@[expose] public def Alone (messages : Lane → List Message) (stores : Lane → Store)
-    (i : Lane) (turn : List Message) : Prop :=
-  ∃ final, (parallel Lane).MTr (initial (Function.update messages i turn) stores)
-      (turn.map fun m => (i, m.label)) final ∧
-    (∀ role, (final i).net role = .nil) ∧
-    ∀ j, j ≠ i → final j = initial messages stores j
 
 end Hydra.Protocol.WarmPool.Fleet

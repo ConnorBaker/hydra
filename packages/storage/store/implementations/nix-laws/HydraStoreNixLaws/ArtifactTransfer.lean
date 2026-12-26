@@ -79,11 +79,6 @@ public theorem Receipt.confirms {bundle : Realization.Bundle} {name : String}
   refine ⟨hrep (name, root) (by simp), ?_⟩
   simpa only [Array.map_singleton, Array.mem_singleton, Set.ofPred_eq_eq_singleton] using husable
 
-section
-set_option experimental.vcgen true
-
-end
-
 end Hydra.Store.VerifiedTransfer
 
 namespace Hydra.Store.Nix

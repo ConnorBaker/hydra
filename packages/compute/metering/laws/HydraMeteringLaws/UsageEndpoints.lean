@@ -11,13 +11,6 @@ import Mathlib.Algebra.Order.BigOperators.Group.Finset
 
 namespace Hydra.UsageWindow
 
-section Attribution
-
-variable {Key Atom : Type*} [DecidableEq Atom] {records : Finset Key}
-  {scope : Key → Finset Atom} {physical : Finset Atom}
-
-end Attribution
-
 open Hydra.Usage Hydra.Usage.PhaseProfile Hydra.Usage.PhaseSampler
 
 /-- One revision can correct prior readings and assignments. Keys, their
@@ -513,9 +506,3 @@ public theorem owner (ok : b.combine = some paid) (entitled : Epoch → Nat → 
 end Settlement
 end CpuHistory
 end Hydra.UsageWindow
-
-namespace Hydra.Usage.PhaseProfile
-
-open UsageWindow PhaseAccounting PhaseSampler
-
-end Hydra.Usage.PhaseProfile
