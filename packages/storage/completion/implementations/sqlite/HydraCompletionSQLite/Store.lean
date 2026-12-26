@@ -149,12 +149,8 @@ public def resolutionBatch (key : Key) (claimant : UInt64) (assignment : Authori
   SQLiteHistory.resolutionBatch tablePrefix key claimant assignment outcome none "1"
 
 /-- Text required for each guarded result from SQLite. -/
-public def resolutionToken : Authorized.ResolveResult → String
-  | .committed => "committed"
-  | .alreadyCommitted => "already-committed"
-  | .conflict => "conflict"
-  | .stale => "stale"
-  | .unknown => "unknown"
+public def resolutionToken : Authorized.ResolveResult → String :=
+  Sql.authorizedResolutionToken
 
 /-- Observe an initialized recoverable history in a SQLite file. `none` selects
 the whole history. `some request` selects that request's generations. -/

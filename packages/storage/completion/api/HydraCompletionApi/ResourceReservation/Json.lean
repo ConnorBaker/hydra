@@ -16,6 +16,28 @@ public section
 
 deriving instance FromJson, ToJson for Limit, Charge, Binding, NamedBlockingReason
 
+instance : ToJson CanonicalLimits where
+  toJson limits := toJson limits.entries
+
+instance : FromJson CanonicalLimits where
+  fromJson? json := do
+    let raw : Array Limit ← fromJson? json
+    let canonical ← CanonicalLimits.ofArray raw
+    unless canonical.entries == raw do
+      throw "noncanonical resource limits"
+    return canonical
+
+instance : ToJson CanonicalCharges where
+  toJson charges := toJson charges.entries
+
+instance : FromJson CanonicalCharges where
+  fromJson? json := do
+    let raw : Array Charge ← fromJson? json
+    let canonical ← CanonicalCharges.ofArray raw
+    unless canonical.entries == raw do
+      throw "noncanonical resource demand"
+    return canonical
+
 /-- Encode a deterministic proposal descriptor for the existing exact
 grant and caller-journal ports. Names are unique within one demand. -/
 def Binding.encode (binding : Binding) : Except String String := do

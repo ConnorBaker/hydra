@@ -104,13 +104,8 @@ private def permission (tables : Tables) (exact : String) : String :=
 private def readSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) : IO Permission := do
   let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
-  match ← queryPinned lineage executable database (permission tables exact ++ ";") with
-  | "unknown" => return .unknown
-  | "unrecorded" => return .unrecorded
-  | "claimed" => return .claimed
-  | "retired-unused" => return .retiredUnused
-  | "retired-claimed" => return .retiredClaimed
-  | _ => throw (IO.userError "unexpected worker launch permission from SQLite")
+  Sql.parsePermission (IO.userError "unexpected worker launch permission from SQLite")
+    (← queryPinned lineage executable database (permission tables exact ++ ";"))
 
 private def encodeIdentityPart (part : String) : IO String :=
   Sql.encodeLaunchPartHex part
@@ -132,15 +127,7 @@ private def readManagedSQLite (tables : Tables) (lineage : LedgerLineage) (execu
     FROM {tables.pool}_grants AS g
     JOIN {tables.worker}_executions AS e USING (request_id, generation, assignment)
     WHERE {exact};"
-  if answer.isEmpty then return none
-  let invalid := IO.userError "unexpected managed worker execution from SQLite"
-  let [boundary, occurrence, receipt] := answer.splitOn ":" | throw invalid
-  let some boundary := decodeIdentityPart boundary | throw invalid
-  let some occurrence := decodeIdentityPart occurrence | throw invalid
-  let identity : ExecutionIdentity := ⟨boundary, occurrence⟩
-  if receipt.isEmpty then return some ⟨identity, none⟩
-  let some receipt := decodeIdentityPart receipt | throw invalid
-  return some ⟨identity, some receipt⟩
+  Sql.parseManagedPermission (IO.userError "unexpected managed worker execution from SQLite") answer
 
 /-- A detached executor checks the persisted origin in the same snapshot as
 the managed claim. Never provision a missing journal while reading a claim. -/
@@ -178,11 +165,7 @@ private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable 
     ON CONFLICT (request_id, generation, assignment) DO NOTHING;",
     s!"SELECT CASE WHEN changes() = 1 THEN 'acquired' ELSE ({permission tables authorized}) END;"] ++
     bindExecution)
-  match result with
-  | "acquired" => return .acquired
-  | "claimed" => return .alreadyClaimed
-  | "unknown" | "unrecorded" | "retired-unused" | "retired-claimed" => return .refused
-  | _ => throw (IO.userError "unexpected worker launch claim from SQLite")
+  Sql.parseClaim (IO.userError "unexpected worker launch claim from SQLite") result
 
 private def retireSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath)
     (retirementScope : Option String) (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : IO Retirement := do
@@ -208,11 +191,7 @@ private def retireSQLite (tables : Tables) (lineage : LedgerLineage) (executable
       ELSE {tables.worker}_launches.state END;
     {permission tables exact};
     COMMIT;"
-  match result with
-  | "retired-unused" => return .unused
-  | "claimed" | "retired-claimed" => return .claimed
-  | "unknown" | "unrecorded" => return .unavailable
-  | _ => throw (IO.userError "unexpected worker launch retirement from SQLite")
+  Sql.parseRetirement (IO.userError "unexpected worker launch retirement from SQLite") result
 
 private def recordQuietSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) (receipt : Quiescence) : IO Bool := do
@@ -234,10 +213,7 @@ private def recordQuietSQLite (tables : Tables) (lineage : LedgerLineage) (execu
       WHERE {exact} AND {matchExecution} AND e.quiet_evidence = X'{evidence}'
     );
     COMMIT;"
-  match result with
-  | "1" => return true
-  | "0" => return false
-  | _ => throw (IO.userError "unexpected managed worker quiescence result from SQLite")
+  Sql.parseBoolIO "1" "0" "unexpected managed worker quiescence result from SQLite" result
 
 private def unsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (scope : String)
     (scan : ManagedScan) :
@@ -257,14 +233,8 @@ private def unsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executa
     WHERE e.boundary = X'{boundary}' AND g.slot_held = 1
       AND l.state IN ('claimed', 'retired-claimed') {after}
     ORDER BY g.request_id, g.generation, g.assignment {limit};"
-  if answer.isEmpty then return #[]
-  let invalid := IO.userError "unexpected unsettled managed launch binding from SQLite"
-  (answer.splitOn "\n").toArray.mapM fun row => do
-    let [key, dispatch, occurrence] := row.splitOn "|" | throw invalid
-    let #[key] ← Sql.parseDispatchKeys key | throw invalid
-    let some dispatch ← Sql.parseDispatch dispatch | throw invalid
-    let some occurrence := decodeIdentityPart occurrence | throw invalid
-    return ⟨key, dispatch, occurrence⟩
+  Sql.parseManagedBindings
+    (IO.userError "unexpected unsettled managed launch binding from SQLite") answer
 
 private def retireUnsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) (identity : ExecutionIdentity) : IO Bool := do
@@ -289,10 +259,7 @@ private def retireUnsettledSQLite (tables : Tables) (lineage : LedgerLineage) (e
         AND (g.slot_held = 1 OR e.quiet_evidence IS NOT NULL)
     );
     COMMIT;"
-  match result with
-  | "1" => return true
-  | "0" => return false
-  | _ => throw (IO.userError "unexpected managed worker retirement result from SQLite")
+  Sql.parseBoolIO "1" "0" "unexpected managed worker retirement result from SQLite" result
 
 private def bindLedger (tables : Tables) (executable database : System.FilePath)
     (expected : Option LedgerLineage) : IO LedgerLineage := do

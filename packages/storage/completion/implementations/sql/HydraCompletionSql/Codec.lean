@@ -3,7 +3,9 @@ module
 public import HydraCompletionApi.Completion
 public import HydraCompletionApi.Evidence
 public import HydraCompletionApi.GrantRecovery
+public import HydraCompletionApi.LaunchRecovery
 public import HydraCompletionApi.Reserved
+public import HydraCompletionApi.ResourceReservation
 public import HydraSqlApi.Batch
 public import HydraSqlApi.Reply
 import HydraSqlApi.Identifier
@@ -49,6 +51,14 @@ public def resolutionToken : ResolveResult → String
   | .committed => "committed"
   | .alreadyCommitted => "already-committed"
   | .conflict => "conflict"
+
+/-- Text required for each guarded resolution result from SQL adapters. -/
+public def authorizedResolutionToken : Authorized.ResolveResult → String
+  | .committed => "committed"
+  | .alreadyCommitted => "already-committed"
+  | .conflict => "conflict"
+  | .stale => "stale"
+  | .unknown => "unknown"
 
 /-- Decode a committed authority entry, including a settled assignment. -/
 public def parseAuthorityEntry (answer : String) : IO Authorized.Entry := do
@@ -192,6 +202,67 @@ public def parseLaunchPermission (msg : String) : String → IO String
   | "retired-unused" => pure "retired-unused"
   | "retired-claimed" => pure "retired-claimed"
   | _ => throw (IO.userError msg)
+
+/-- Decode a launch permission observation from SQLite or PostgreSQL. -/
+public def parsePermission (err : IO.Error) : String → IO Hydra.Agent.Recovery.Permission
+  | "unknown" => pure .unknown
+  | "unrecorded" => pure .unrecorded
+  | "claimed" => pure .claimed
+  | "retired-unused" => pure .retiredUnused
+  | "retired-claimed" => pure .retiredClaimed
+  | _ => throw err
+
+/-- Decode a launch claim outcome from SQLite or PostgreSQL. -/
+public def parseClaim (err : IO.Error) : String → IO Hydra.Agent.Recovery.Claim
+  | "acquired" => pure .acquired
+  | "claimed" => pure .alreadyClaimed
+  | "unknown" | "unrecorded" | "retired-unused" | "retired-claimed" => pure .refused
+  | _ => throw err
+
+/-- Decode a launch retirement outcome from SQLite or PostgreSQL. -/
+public def parseRetirement (err : IO.Error) : String → IO Hydra.Agent.Recovery.Retirement
+  | "retired-unused" => pure .unused
+  | "claimed" | "retired-claimed" => pure .claimed
+  | "unknown" | "unrecorded" => pure .unavailable
+  | _ => throw err
+
+/-- Decode a `boundary:occurrence:quiet_evidence` managed permission row. -/
+public def parseManagedPermission (err : IO.Error) (answer : String) :
+    IO (Option Hydra.Agent.Recovery.ManagedPermission) := do
+  if answer.isEmpty then return none
+  let [boundary, occurrence, evidence] := answer.splitOn ":" | throw err
+  let identity : Hydra.Agent.Recovery.ExecutionIdentity :=
+    ⟨← decodeLaunchPartIO err boundary, ← decodeLaunchPartIO err occurrence⟩
+  let quiet ← if evidence.isEmpty then pure none else some <$> decodeLaunchPartIO err evidence
+  return some ⟨identity, quiet⟩
+
+/-- Decode newline-separated `request:generation|dispatch|occurrence` managed binding rows. -/
+public def parseManagedBindings (err : IO.Error) (answer : String) :
+    IO (Array (Hydra.Agent.Recovery.ManagedBinding UInt64 UInt64 String)) :=
+  Hydra.Sql.parseLines answer fun row => do
+    let [key, dispatch, occurrence] := row.splitOn "|" | throw err
+    let #[key] ← parseDispatchKeys key | throw err
+    let some dispatch ← parseDispatch dispatch | throw err
+    return ⟨key, dispatch, ← decodeLaunchPartIO err occurrence⟩
+
+/-- Validate a named reservation pool and its limits, returning canonical sorted
+limits whose maxima fit within `maximum` (default signed 64-bit max). -/
+public def validateLimits (pool : String) (limits : Array ResourceReservation.Limit)
+    (maximum : Nat := 9223372036854775807) : Except String ResourceReservation.CanonicalLimits := do
+  unless !pool.trimAscii.isEmpty do
+    throw "configure a named pool with distinct resources and signed 64-bit limits"
+  let canonical ← ResourceReservation.CanonicalLimits.ofArray limits
+  unless canonical.entries.all (·.maximum ≤ maximum) do
+    throw "configure a named pool with distinct resources and signed 64-bit limits"
+  return canonical
+
+/-- Shared precondition comparing a charged grant and its proposed successor
+for an exact same-claimant assignment turnover. -/
+public def turnoverComparison (oldKey nextKey : Key) (oldOp nextOp : UInt64)
+    (oldClaimant nextClaimant : UInt64) (nextExpected : Option Authorized.Assignment)
+    (assignment : Authorized.Assignment) : Bool :=
+  oldKey == nextKey && oldOp != nextOp && oldClaimant == nextClaimant &&
+    nextExpected == some assignment
 
 end Sql
 

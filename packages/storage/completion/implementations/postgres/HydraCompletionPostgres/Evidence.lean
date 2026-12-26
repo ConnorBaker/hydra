@@ -96,7 +96,8 @@ private def Settlement.check : Settlement → String
 
 private def Settlement.binding (mode : Settlement) (encoded : String) (slots : UInt64)
     (route provider : String) : String :=
-  s!"singleton AND name = decode('{encoded}', 'hex') AND slots = {slots}
+  let encodedSql := (Hydra.Sql.Postgres.sqlHex? encoded).toOption.getD "NULL::bytea"
+  s!"singleton AND name = {encodedSql} AND slots = {slots}
     AND route_scope IS NOT DISTINCT FROM {route} AND route_authority IS NOT DISTINCT FROM {provider}{mode.check}"
 
 private def modeBinding (mode : Settlement) (authority : LaunchAuthority) (name : String)
@@ -106,9 +107,10 @@ private def modeBinding (mode : Settlement) (authority : LaunchAuthority) (name 
   return (encoded, mode.binding encoded slots route provider)
 
 private def pinned (authority : LaunchAuthority) (binding identity : String) : Transaction :=
+  let identitySql := (Hydra.Sql.Postgres.sqlHex? identity).toOption.getD "NULL::bytea"
   fun sql _ => authority.transaction s!"
     DO $pin$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM {table}.slot_pool WHERE {binding} AND uuid_send(lineage) = decode('{identity}', 'hex')) THEN
+      IF NOT EXISTS (SELECT 1 FROM {table}.slot_pool WHERE {binding} AND uuid_send(lineage) = {identitySql}) THEN
         RAISE EXCEPTION 'PostgreSQL evidenced ledger changed';
       END IF;
     END $pin$;
@@ -136,7 +138,7 @@ private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
         ALTER TABLE {table}.slot_pool ADD COLUMN lineage uuid NOT NULL DEFAULT gen_random_uuid(),
           ADD COLUMN route_scope text, ADD COLUMN route_authority text;
         INSERT INTO {table}.slot_pool (singleton, name, slots, route_scope, route_authority)
-        VALUES (true, decode('{encoded}', 'hex'), {slots}, {route}, {provider});
+        VALUES (true, {(Hydra.Sql.Postgres.sqlHex? encoded).toOption.getD "NULL::bytea"}, {slots}, {route}, {provider});
         {launches}
         CREATE TABLE {table}.publication_policy (singleton boolean PRIMARY KEY CHECK (singleton), binding bytea);
         INSERT INTO {table}.publication_policy VALUES (true, NULL);
@@ -211,9 +213,10 @@ Workers may start earlier, but cannot accept a scoped command until that
 transaction commits on the same managed reservation history. -/
 public def ManagedPool.readActivation (managed : ManagedPool) : IO String := do
   let adapter := managed.pool.adapter
+  let identitySql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? adapter.lineage.identity)
   let token ← adapter.execute s!"
     SELECT encode(identity, 'hex') FROM {table}.worker_scope
-    WHERE singleton AND uuid_send(lineage) = decode('{adapter.lineage.identity}', 'hex')" true
+    WHERE singleton AND uuid_send(lineage) = {identitySql}" true
   unless token.length == 64 && (Sql.decodeBlob token).isSome do
     throw (IO.userError "missing or invalid PostgreSQL evidenced worker scope")
   return token
@@ -287,13 +290,13 @@ private def Pool.terminal (pool : Pool) (target : Target) : IO String := do
   unless target.lineage.domain == lineage.domain && target.lineage.identity == lineage.identity do
     throw (IO.userError "native publication belongs to another completion ledger")
   let d := target.dispatch
-  let descriptor ← Sql.encodeDispatchDescriptor d.descriptor
+  let _ ← Sql.encodeDispatchDescriptor d.descriptor
   return s!"SELECT r.request_id, r.generation, r.success_reference
     FROM {table}.recoverable_requests AS r {winningGrantJoin scope}
     WHERE (r.request_id, r.generation) = ({target.key.request}, {target.key.generation})
       AND r.state = 'succeeded' AND r.success_reference = {Hydra.Sql.Postgres.sqlBytes target.result}
       AND g.operation = {d.operation} AND g.claimant = {d.claimant}
-      AND g.assignment::text = '{d.assignment}' AND g.descriptor = decode('{descriptor}', 'hex')"
+      AND g.assignment::text = '{d.assignment}' AND g.descriptor = {Hydra.Sql.Postgres.sqlUtf8Bytes d.descriptor}"
 
 /-- Check the original winner, terminal bytes and pinned destination before
 observing a retained link. A missing matching terminal is an error. -/
@@ -338,7 +341,9 @@ private def Activation.values (a : Activation) (pool : ManagedPool) : IO String 
   unless pool.pool.adapter.lineage.identity == a.history &&
       Hydra.Hex.isLowerHex 64 a.token && !a.binding.isEmpty do
     throw (IO.userError "invalid managed destination activation")
-  return s!"decode('{a.history}', 'hex'), decode('{a.token}', 'hex'), {Hydra.Sql.Postgres.sqlBytes a.binding}"
+  let historySql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? a.history)
+  let tokenSql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? a.token)
+  return s!"{historySql}, {tokenSql}, {Hydra.Sql.Postgres.sqlBytes a.binding}"
 
 /-- Install once on a dedicated, unused managed destination. Reading or
 reopening a destination never creates this activation. -/

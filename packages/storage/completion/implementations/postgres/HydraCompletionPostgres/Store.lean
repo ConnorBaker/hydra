@@ -385,9 +385,10 @@ public def reserveRecoverable (scope : RecoverableNamespace) (execute : Transact
 public def grantQuery (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
   let expectedSql := Sql.assignmentLiteral request.expected
+  let descriptorSql := (Hydra.Sql.Postgres.sqlHex? descriptor).toOption.getD "NULL::bytea"
   s!"SELECT hydra_completion.record_grant_request(
     {key.request}, {key.generation}, {operation}, {request.claimant},
-    {expectedSql}, decode('{descriptor}', 'hex'))"
+    {expectedSql}, {descriptorSql})"
 
 private def grantRecoverable (execute : Transaction) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :

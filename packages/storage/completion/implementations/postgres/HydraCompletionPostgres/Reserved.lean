@@ -85,11 +85,11 @@ $release_slot$;
 
 private def grant (schemaName : String) (execute : Transaction) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
-  let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
+  let _ ← Sql.encodeDispatchDescriptor request.descriptor
   let expected := Sql.assignmentLiteral request.expected
   let command := s!"SELECT {schemaName}.reserve_slot_grant(
     {key.request}, {key.generation}, {operation}, {request.claimant},
-    {expected}, decode('{descriptor}', 'hex'))"
+    {expected}, {Hydra.Sql.Postgres.sqlUtf8Bytes request.descriptor})"
   let answer ← execute command false
   if answer == "reservation-refused" then return .reservationRefused
   return .grant (← Sql.parseGrantResult answer)
@@ -97,10 +97,10 @@ private def grant (schemaName : String) (execute : Transaction) (key : Key) (ope
 public def lookupGrantReceipt (schemaName : String) (execute : Transaction)
     (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) : IO (Option GrantRecovery.Result) := do
-  let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
+  let _ ← Sql.encodeDispatchDescriptor request.descriptor
   let expected := Sql.assignmentLiteral request.expected
   let classify := Postgres.classifyGrantReceipt "g" (toString request.claimant) expected
-    s!"decode('{descriptor}', 'hex')"
+    (Hydra.Sql.Postgres.sqlUtf8Bytes request.descriptor)
   let command := s!"SELECT COALESCE((
     SELECT {classify} FROM {schemaName}.recoverable_grants AS g
     WHERE (g.request_id, g.generation, g.operation) = ({key.request}, {key.generation}, {operation})
@@ -183,12 +183,13 @@ private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transactio
     (pool : String) (slots : UInt64) (extension := "") : IO ReservedStore := do
   let schemaName := scope.sqlName
   let name ← Sql.encodeDispatchDescriptor pool
+  let nameSql := Hydra.Sql.Postgres.sqlUtf8Bytes pool
   let configure := s!"
     INSERT INTO {schemaName}.slot_pool (singleton, name, slots)
-    VALUES (true, decode('{name}', 'hex'), {slots}) ON CONFLICT (singleton) DO NOTHING;
+    VALUES (true, {nameSql}, {slots}) ON CONFLICT (singleton) DO NOTHING;
     DO $check_pool$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM {schemaName}.slot_pool
-          WHERE singleton AND name = decode('{name}', 'hex') AND slots = {slots}) THEN
+          WHERE singleton AND name = {nameSql} AND slots = {slots}) THEN
         RAISE EXCEPTION 'PostgreSQL completion ledger already owns a different slot pool';
       END IF;
     END $check_pool$;

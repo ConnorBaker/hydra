@@ -231,10 +231,8 @@ public def decisionPage (sqlite database : System.FilePath) (lineage : LedgerLin
 stores each quantity exactly in its nonnegative signed integer range. A
 deployment retains this scope and the file it designates. Trusted callers
 authenticate requests and establish quiescence before releasing an attempt. -/
-public def validateLimits (pool : String) (limits : Array Limit) : Except String Unit := do
-  unless !pool.trimAscii.isEmpty && limits.allDistinctBy (·.name) &&
-      limits.all (fun limit => !limit.name.trimAscii.isEmpty && limit.maximum ≤ integerMax) do
-    throw "configure a named pool with distinct resources and signed 64-bit limits"
+public def validateLimits (pool : String) (limits : Array Limit) : Except String Unit :=
+  discard <| Sql.validateLimits pool limits integerMax
 
 /-- Check the original exact hold and read its generation's winner in
 one snapshot, including after the winner's own release. The immutable
@@ -288,19 +286,11 @@ public def openPinnedStore (executable database : System.FilePath) (pool : Strin
   -- the store's own path even when it names an alias of that observation.
   let lineage := atIdentity lineage.domain lineage.identity executable database
   configure execute pool limits
-  return ⟨{
-      lineage := some lineage
-      reserve := reserveRecoverableUsing execute tablePrefix
-      grant := grant execute (Std.HashSet.ofList names.toList)
-      lookupGrantReceipt := ReservedSQLite.lookupGrantReceipt execute tablePrefix
-      dispatch := fun key => dispatchRecoverableUsing execute tablePrefix key " AND g.slot_held = 1"
-      discover := ReservedSQLite.discover execute tablePrefix
-      authority := ReservedSQLite.authority execute tablePrefix
-      resolve := resolveRecoverableUsing execute tablePrefix
-      read := readFromUsing execute s!"{tablePrefix}_requests"
-      release := ReservedSQLite.release execute tablePrefix
-      held := ReservedSQLite.held execute tablePrefix
-    }, capacity execute, winnerWhileHeldUsing execute⟩
+  return ⟨ReservedSQLite.mkStore tablePrefix lineage execute
+      (grant execute (Std.HashSet.ofList names.toList))
+      (resolveRecoverableUsing execute tablePrefix)
+      (readFromUsing execute s!"{tablePrefix}_requests"),
+    capacity execute, winnerWhileHeldUsing execute⟩
 
 /-- Open the local writer for one immutable configuration of named limits. -/
 public def openStore (executable database : System.FilePath) (pool : String) (limits : Array Limit) :
@@ -457,8 +447,9 @@ a trusted SQL condition evaluated under the pinned writer lock. -/
 public def turnoverWhen (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
     (old : Hydra.GrantProposal.Call UInt64 UInt64 String) (assignment : Authorized.Assignment)
     (next : Hydra.GrantProposal.Call UInt64 UInt64 String) (condition : String) : IO Bool := do
-  unless lineage.domain == tablePrefix && old.key == next.key && old.operation != next.operation &&
-      old.request.claimant == next.request.claimant && next.request.expected == some assignment do
+  unless lineage.domain == tablePrefix &&
+      Sql.turnoverComparison old.key next.key old.operation next.operation
+        old.request.claimant next.request.claimant next.request.expected assignment do
     return false
   let before ← IO.ofExcept (ResourceReservation.Binding.decode old.request.descriptor)
   let after ← IO.ofExcept (ResourceReservation.Binding.decode next.request.descriptor)
