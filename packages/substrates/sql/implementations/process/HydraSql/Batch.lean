@@ -2,19 +2,16 @@ module
 
 public import Init.System.IO
 public import HydraSqlApi.Batch
+import HydraFoundationIo.Process
 
 /-! SQL batch subprocess execution shared by PostgreSQL and SQLite adapters. -/
 
 namespace Hydra.Sql
 
 private def runBatch (args : IO.Process.SpawnArgs)
-    (input : Option String) (rejectStderr : Bool) : IO String := do
-  let result ← IO.Process.output args input
-  if result.exitCode != 0 then
-    throw (IO.userError s!"{args.cmd} exited with status {result.exitCode}\n{result.stderr}")
-  if rejectStderr && !result.stderr.trimAscii.isEmpty then
-    throw (IO.userError s!"{args.cmd} reported an uncertain SQL operation\n{result.stderr}")
-  return result.stdout.trimAscii.toString
+    (input : Option String) (rejectStderr : Bool) : IO String :=
+  Hydra.Process.runChecked args.cmd args (input? := input)
+    (includeOutput := true) (rejectStderr := rejectStderr) (trimStdout := true)
 
 /-- Run a batch client with an explicit process configuration. -/
 public def runConfigured (args : IO.Process.SpawnArgs) (rejectStderr : Bool := false) :
