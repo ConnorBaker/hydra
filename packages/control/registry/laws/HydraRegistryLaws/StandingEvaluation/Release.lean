@@ -162,14 +162,6 @@ public structure Contribution where
   /-- Successful receipts in the declared registry scope. -/
   batch : Batch
 
-/-- Merge an arbitrary list of receipt sets over `View.merge`, starting from
-the base view `empty`. -/
-@[expose] public def mergeBatchViews {α : Type} (empty : Hydra.Release.View (fun _ : Path => α))
-    (project : Batch → Hydra.Release.View (fun _ : Path => α)) :
-    List Batch → Hydra.Release.View (fun _ : Path => α)
-  | [] => empty
-  | b :: rest => (project b).merge (mergeBatchViews empty project rest)
-
 /-- Combine all receipt sets from a list of `Contribution` entries. -/
 @[expose] public def Contribution.allReceipts (contributions : List Contribution) : List Receipt :=
   contributions.flatMap (·.batch.successes)

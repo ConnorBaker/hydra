@@ -177,20 +177,4 @@ public theorem ensure_preserves_valid (state : State Attempt Name Selection Evid
 
 end State
 
-/-- Two selected outputs of one report and a differently segmented name in
-the same attempt get distinct keys. Changing the canonical ordinal conflicts.
-The exact earlier receipt survives all subsequent registrations. -/
-public theorem distinct_jobs_and_selections :
-    let initial : State Unit (List String) String String := .empty 0
-    let output : Intent Unit (List String) String String := ⟨⟨(), ["ci", "job"], "out"⟩, 0, "report A"⟩
-    let headers : Intent Unit (List String) String String := ⟨⟨(), ["ci", "job"], "dev"⟩, 0, "report A"⟩
-    let other : Intent Unit (List String) String String := ⟨⟨(), ["ci.job"], "out"⟩, 1, "report B"⟩
-    let first := initial.ensure 3 output
-    let second := first.2.ensure 3 headers
-    let third := second.2.ensure 3 other
-    first.1 = .registered ⟨0, 0⟩ ∧ second.1 = .registered ⟨1, 0⟩ ∧
-      third.1 = .registered ⟨2, 0⟩ ∧ (third.2.ensure 3 { output with ordinal := 2 }).1 = .conflict ∧
-      (third.2.ensure 3 output).1 = .registered ⟨0, 0⟩ := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-
 end Hydra.Realization.Registration

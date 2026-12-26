@@ -590,46 +590,6 @@ public theorem Registered.receipts (done : Registered registry limits rules gran
   obtain ⟨fold, rounds⟩ := Runtime.registerRows_returns _ _ _ _ _ _ _ _ _ _ _ loop
   dsimp only; rw [← Classified.exact ⟨after, fold⟩]; exact (positive rounds).parentRounds
 
-/-- After a failed checkpoint append, a retry from the same frontier can
-extend the page. Its returned parent intents and keys start with all the
-original receipts in order, including repeats. Both prior reads must answer
-against the same prefix. The caller establishes that the registry retained
-its bindings through the append error and the next prior read. -/
-private theorem Registered.retry {sqlite ledger : System.FilePath}
-    {old journal : SQLite.Journal} {other : Writer} {a b x y : World}
-    {pos : SQLite.Position} {page retry : Batch} {prefixRows : List Row}
-    {view nextView : World → Model → Prop} {initial : Model}
-    (history : Replay sqlite ledger other limits rules grant work prefixRows pos)
-    (opened : Opened sqlite ledger old) (lookup : Lookup sqlite ledger old.scope grant prefixRows pos.next page.reports a)
-    (read : old.prior grant page.reports a = .ok prior s) (bounds : ∀ row ∈ prior, row.ordinal < pos.next)
-    (done : Registered registry limits rules grant work prior page.reports s t)
-    (failed : AppendResult old grant pos page.reports page.terminal t (.error cause b))
-    (reopened : Opened sqlite ledger journal) (again : Lookup sqlite ledger journal.scope grant prefixRows pos.next retry.reports x)
-    (appended : Appended journal other limits rules grant work pos retry x y)
-    (through : page.reports.toList <+: retry.reports.toList)
-    (start : view s initial) (sound : Runtime.Reflects view registry (fun _ _ => pure ())) (resumed : Runtime.Reflects nextView other (fun _ _ => pure ()))
-    (keep : ∀ final seen v, view t final → AppendResult old grant pos page.reports page.terminal t (.error cause b) →
-      journal.prior grant retry.reports x = .ok seen v → ∃ next, nextView v next ∧ Runtime.Keeps final next) :
-    Replay sqlite ledger other limits rules grant work (prefixRows ++ retry.reports.toList) ⟨pos.next + retry.reports.size, retry.terminal⟩ ∧
-    ∃ pairs seen v w more, Runtime.Rounds registry (fun _ _ => pure ()) s pairs t ∧
-      pairs.length = (due limits rules grant work (prefixRows.map (·.report.1.name)) page.reports.toList).length ∧
-      pairs.map Prod.fst = (due limits rules grant work (prefixRows.map (·.report.1.name)) page.reports.toList).filterMap (fun i => i.evidence.toOption.map (rekey grant i)) ∧
-      journal.prior grant retry.reports x = .ok seen v ∧ Runtime.Rounds other (fun _ _ => pure ()) v (pairs ++ more) w ∧
-      AppendResult journal grant pos retry.reports retry.terminal w (.ok () y) := by
-  obtain ⟨pairs, oldCalls, count, exactOld⟩ := done.receipts
-  rw [due_congr (fun row asked _ => lookup.agrees opened read bounds row asked)] at count exactOld
-  obtain ⟨seen, v, w, newRead, confirmed, write⟩ := appended.replayed reopened again
-  obtain ⟨_, newCalls, _, exactNew⟩ := confirmed.parentRounds
-  obtain ⟨_, longer⟩ := through
-  rw [← longer, due_append, List.filterMap_append, ← exactOld] at exactNew
-  obtain ⟨first, more, split, eq, _⟩ := List.map_eq_append_iff.mp exactNew
-  obtain ⟨before, atEnd, _, known⟩ := oldCalls.retained start sound
-  obtain ⟨next, nextStart, kept⟩ := keep before seen v atEnd failed newRead
-  obtain ⟨last, _, retained, recorded⟩ := newCalls.retained nextStart resumed
-  rw [split, Runtime.same_pairs last first pairs eq (fun p h => recorded p (split ▸ List.mem_append_left more h))
-    (fun p h => retained _ _ (kept _ _ (known p h)))] at newCalls
-  exact ⟨.append history reopened again appended, pairs, seen, v, w, more, oldCalls, count, exactOld, newRead, newCalls, write⟩
-
 /-- A returned page error other than a registration IO failure. -/
 public def Rejected (registry : Writer) (limits : Array Limit) (rules : Array Rule)
     (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows) (s t : World) (reason : Error) : Prop :=

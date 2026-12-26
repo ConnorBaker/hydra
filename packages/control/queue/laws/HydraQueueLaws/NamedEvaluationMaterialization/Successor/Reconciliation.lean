@@ -108,14 +108,6 @@ public theorem retained {a : Actions α} {s u v t : World} {d : α}
     run a s = .ok true t := by
   apply Triple.ok_of; unfold run runM; set_option experimental.vcgen true in vcgen <;> simp_all
 
-/-- Pure trace events for `Reconciliation.runM`. -/
-public inductive TraceEvent (α : Type) where
-  | discover | ordinary | selected (transfer : α) | accept (transfer : α) | repair (transfer : α)
-  deriving DecidableEq, Repr
-
-/-- Pure execution trace for `Reconciliation.runM`. -/
-public abbrev Trace (α : Type) := List (TraceEvent α)
-
 end Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation
 
 /-! ### Visit and poll laws -/

@@ -674,15 +674,6 @@ public theorem observedGroup {read c history scope rule expected k o u v}
 
 end PlacementSet
 
-section Result
-
-open NamedEvaluationMaterialization
-
-variable {Evidence : DispatchHandle → Type} {rule : Rule} {limits : Array ResourceReservation.Limit}
-  {item : SelectedIntent} {key : Key}
-
-end Result
-
 end ManagedObservation
 
 end Hydra.Controller.NamedRealizationConsumer.Postgres

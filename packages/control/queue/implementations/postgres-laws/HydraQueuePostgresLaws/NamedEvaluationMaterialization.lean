@@ -658,14 +658,6 @@ public theorem attempted {c visit result} {s t : World}
     obtain ⟨_, _⟩ := Scheduled.lookedUp hlook2
     subst_vars; exact ⟨_, _, _, _, _, _, by assumption, hlook1, hvisit, hver, hlook2, rfl, hadv⟩
 
-/-- The actual callback on the selected token returned or raised an error.
-Neither outcome establishes that the transfer completed. -/
-public def Visited (visit : ByteArray → IO Bool) (token : ByteArray) (b d : World)
-    (outcome : Except IO.Error Bool) : Prop :=
-  match outcome with
-  | .ok value => visit token b = .ok value d
-  | .error cause => visit token b = .error cause d
-
 end Roster
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres

@@ -20,12 +20,6 @@ import all HydraAuthorityLaws.Execution.RequestResolution
 
 namespace Hydra.Controller.NamedEvaluationConsumer
 
-section Direct
-open Hydra.Evaluator Hydra.Completion RemoteEvaluationWork Hydra.WP Std.WP
-set_option experimental.vcgen true
-
-end Direct
-
 namespace JoinedRetry
 
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator Hydra.WP Std.WP
@@ -129,14 +123,6 @@ A postulated empty list does not establish coverage of any writer. -/
     (inventory : World → World → List (GrantCall × Descriptor)) : Prop :=
   ∀ old assignment next u v, transfer old assignment next u = .ok true v →
     ∃ work, NamedCapacity.interpret next.request.descriptor = .ok work ∧ available (inventory u v) next work = true
-
-/-- Pure trace events for `JoinedRetry.runM`. -/
-public inductive TraceEvent where
-  | confirm | lookupReceipt | authority | observeSeal | quiescent | unused | transfer
-  deriving DecidableEq, Repr
-
-/-- Pure execution trace for `JoinedRetry.runM`. -/
-public abbrev Trace := List TraceEvent
 
 end JoinedRetry
 

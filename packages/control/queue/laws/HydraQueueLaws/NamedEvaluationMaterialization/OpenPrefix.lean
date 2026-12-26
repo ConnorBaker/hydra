@@ -193,21 +193,3 @@ public theorem offered_iff_required {Source : Type} (rules : Array Rule)
 end OpenPrefix
 
 end Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
-
-namespace Hydra.Controller.ReportMaterialization.Runtime
-
-section Runtime
-
-open Hydra.Evaluator
-open Hydra.Evaluator.Journal (Attempt ReportAt)
-open Hydra.Realization.Registration (Intent)
-open Hydra.Controller.NamedEvaluationMaterialization (Rule selectedOutputs Answer First)
-open Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix (Offers offers_after_prefix_iff)
-
-variable {Evidence : Type} (attempt : Attempt)
-variable {JId JInput JProvenance Outcome : Type}
-local notation "IetsTable" => Ingestion.ReportTable JId JInput JProvenance Iets.Job Iets.Diagnostic Outcome
-
-end Runtime
-
-end Hydra.Controller.ReportMaterialization.Runtime

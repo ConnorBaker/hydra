@@ -151,21 +151,6 @@ public theorem page_at_cut (before later : View) (scope : Scope) (after : UInt64
   simp only [observe, List.toList_toArray, ← extended]
   exact KeysetScan.page_at_cut invocation after.toNat (invocation cut) limit _ _ below
     ((List.pairwise_append.mp ordered).2.2 cut (List.mem_of_getLast? latest))
-/-- A previously found run is stable when the queried scope appends
-registrations. The statement does not extend to an absent lookup. -/
-public theorem lookup_retained (before later : View) (scope : Scope) (trigger : Trigger)
-    (run : Run Request Binding) (found : observe before (.lookup scope trigger) = some run)
-    (retained : before.rows scope <+: later.rows scope) : observe later (.lookup scope trigger) = some run := by
-  rw [observe, find_iff _ (before.unique scope)] at found
-  rw [observe, find_iff _ (later.unique scope)]; exact retained.subset found
-
-end
-
-section
-open AuthorityCall
-variable {Scope Trigger Request Binding Key : Type} [DecidableEq Trigger]
-local notation "Query" => Command Scope Trigger
-local notation "Response" => Σ q : Query, Reply Request Binding q
 
 end
 

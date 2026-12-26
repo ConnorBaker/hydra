@@ -705,17 +705,6 @@ public theorem observed {calls order : List (Invocation (Call R) (Reply R))}
 
 end EvidencedHistory
 
-open EvidencedHistory (Rows Call Reply)
-
-local notation "Dispatch64" => Dispatch UInt64 UInt64 String
-
-variable {R E Owner Intent Time Provenance Failure : Type}
-  [DecidableEq R] [Preorder Time]
-  {original provider : Hydra.RequestResolution.Request Owner Intent Time}
-  {policy rules : Policy Owner Intent UInt64 Provenance Time R Failure}
-  {authentic : Hydra.RequestResolution.Request Owner Intent Time → Dispatch64 → E → Prop}
-  {decode : E → Report UInt64 Provenance Time R Failure}
-
 end
 end Guarded
 end Hydra.Controller.DecisionRecovery

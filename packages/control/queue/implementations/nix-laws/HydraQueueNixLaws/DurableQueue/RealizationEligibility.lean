@@ -90,9 +90,4 @@ public theorem Managed.granted {m : Managed} {port : RegistrationAdmission.Port}
     (m.policy.allows_iff (call := call) (first := 0) (by simp [UInt64.lt_iff_toNat_lt]) u v).mp allowed
   exact ⟨u, v, selected, prepared, checked, found, observed, grant⟩
 
-section
-set_option experimental.vcgen true
-
-end
-
 end Hydra.Controller.DurableQueue.RealizationEligibility

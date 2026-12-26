@@ -212,17 +212,6 @@ public theorem Exchange.retained {calls : List Invocation} (cuts : ∀ sc, Promo
   rw [next_after_prefix (Promotion.snapshot cuts) scope prior row kept] at served
   exact ⟨(EST.Out.ok.inj ((exchange.provider got).symm.trans served)).1, (cuts scope).origin (kept.subset (by simp))⟩
 
-private def history (scope a b binding : ByteArray) (apart : a ≠ b) : View :=
-  let first : Entry := (a, ⟨a, binding, ⟨1, 0⟩⟩)
-  let last : Entry := (b, ⟨b, b, ⟨2, 0⟩⟩)
-  let rows := fun sc => if sc = scope then [first, last] else []
-  { rows
-    positive := by intro sc row mem; by_cases eq : sc = scope <;> simp [rows, eq] at mem; rcases mem with rfl | rfl <;> simp [first, last, invocation]
-    ordered := by intro sc; by_cases eq : sc = scope <;> simp [rows, eq, first, last, invocation]
-    unique := by intro sc; by_cases eq : sc = scope <;> simp [rows, eq, first, last, apart]
-    listing := fun sc => (rows sc).toArray
-    complete := by simp }
-
 end
 
 end Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page

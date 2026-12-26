@@ -25,41 +25,10 @@ import all HydraCompletionSQLite.History
 import all HydraQueueSQLite.NamedRealizationConsumer
 import all HydraQueueLaws.WorkerDispatch.Projected
 
-namespace Hydra.Controller.DurableQueue.HeldRound.SQLite
-
-open Hydra.Completion Hydra.WP Std.WP
-
-section
-set_option experimental.vcgen true
-
-end
-
-end Hydra.Controller.DurableQueue.HeldRound.SQLite
-
 namespace Hydra.Controller.NamedRealizationConsumer
 
 open Hydra.WP Std.WP Hydra.Completion Hydra.Agent
 open Lean (FromJson Json fromJson?)
-
-/-- The successful answers of an IO operation at every initial world
-token under a fixed snapshot.
-Error details and the identity of the final token are outside this comparison. -/
-private def Answers {α : Type} (action : IO α) (p : α → Prop) : Prop :=
-  ∀ (s : World) a, (∃ t, action s = .ok a t) ↔ p a
-
-section
-set_option experimental.vcgen true
-
-private theorem checked (id : Identity) {read : IO (String × Option String)}
-    {p : (String × Option String) → Prop} (obs : Answers read p) :
-    Answers (verifyObserved id read) (fun _ => p (id.history, some id.scope) ∧ ReservationScope.valid id.scope) := fun s u =>
-  ⟨fun ⟨_, run⟩ => by
-    have ⟨x, v, ax, valid⟩ : ∃ x v, read s = .ok x v ∧ x = (id.history, some id.scope) ∧ ReservationScope.valid id.scope := by
-      apply Triple.of_ok run; unfold verifyObserved; vcgen; grind
-    exact ⟨(obs s _).mp ⟨v, valid.1 ▸ ax⟩, valid.2⟩,
-   fun ⟨px, valid⟩ => let ⟨v, ax⟩ := (obs s _).mpr px; ⟨v, by apply Triple.ok_of; unfold verifyObserved; cases u; vcgen <;> grind⟩⟩
-
-end
 
 private theorem client_keys (connect : Route → α) (routes : List Route)
     (start finish : Std.HashMap UInt64 α) (ok : routes.foldlM (addClient connect) start = .ok finish) :

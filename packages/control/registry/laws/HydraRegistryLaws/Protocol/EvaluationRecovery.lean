@@ -216,23 +216,4 @@ public theorem confirmed_successor (trace : (session p o).MTr s events t)
   exact ⟨heard.1.2.2.2.1.trans profile, heard.1.2.2.1 ▸ inv, heard.1.2.2.1 ▸ higher,
     fun same => token (Option.some.inj (heard.1.2.2.2.2.symm.trans same)), heard⟩
 
-/-- If the profile key forgot the logical authority, the wrong responder
-could pass every remaining correlation check on a live call. In the protected
-session this envelope can be discarded and can never be confirmed. -/
-public theorem wrong_authority (p : Plan) (o : Observation) (call : Nat)
-    (other : String) (different : other ≠ p.next.authority) :
-    let target := request p.next
-    let wrong := { target.profile with authority := other }
-    let reply := AsyncEvaluationStart.Envelope.forStart
-      { target with profile := wrong } call .existing
-    let erase := fun key : Profile => (key.name, key.binding)
-    { reply with profile := erase reply.profile }.matches call
-      { target with profile := erase target.profile } ∧
-    (session p o).Tr (.pending call) (.inr (.discard reply)) (.pending call) ∧
-    ∀ {s t events}, (session p o).MTr s events t → .inr (.confirm reply) ∉ events := by
-  intro target wrong reply erase
-  have mismatch : reply.profile ≠ target.profile := fun same => different (congrArg Profile.authority same)
-  exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨.discard call reply (fun corr => mismatch corr.2.2.2.1), rfl⟩,
-    fun trace seen => mismatch (confirmed_successor trace seen).2.2.2.2.1.2.2.2.1⟩
-
 end Hydra.Protocol.EvaluationRecovery
