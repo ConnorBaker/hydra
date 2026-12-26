@@ -256,11 +256,7 @@ private def probeMember
   return (none, true)
 
 private def classifyGateError (attemptedGateWrite : Bool) (err : IO.Error) : String :=
-  let msg := err.toString
-  if attemptedGateWrite || msg.contains "uncertain warm gate write" then
-    s!"[uncertain_gate_write] {msg}"
-  else
-    s!"[known_refusal] {msg}"
+  (classifyHostGroupError attemptedGateWrite err).toUserError.toString
 
 private def memberFields (allowReopen allowDrain : Bool) (m : HostMember) (demand : WarmPool.Demand)
     (live : Option WorkerInstance) (routeReachable : Bool)
@@ -297,13 +293,13 @@ private def memberFields (allowReopen allowDrain : Bool) (m : HostMember) (deman
   , ("action", toJson action.label)
   ] ++ actFields
 
-private def readDemandSnapshot (tx : Hydra.Sql.Postgres.Transaction) : IO (Option Json × Option Nat) := do
-  let pulseStr ← tx "SELECT COALESCE((SELECT pulse::text FROM hydra_resource_reserved.warm_fleet WHERE singleton), '')" true
+private def readDemandSnapshotRo (tx : Hydra.Sql.ReadOnlyTx) : IO (Option Json × Option Nat) := do
+  let pulseStr ← tx.query "SELECT COALESCE((SELECT pulse::text FROM hydra_resource_reserved.warm_fleet WHERE singleton), '')"
   let pulse := pulseStr.toNat?
-  let hasBindings ← tx "SELECT to_regclass('hydra_realization_registration.bindings') IS NOT NULL" true
+  let hasBindings ← tx.query "SELECT to_regclass('hydra_realization_registration.bindings') IS NOT NULL"
   if hasBindings != "t" then
     return (none, pulse)
-  let raw ← tx "SELECT json_build_object(
+  let raw ← tx.query "SELECT json_build_object(
     'selected', (SELECT count(*) FROM hydra_realization_registration.bindings),
     'pending', (SELECT count(*) FROM hydra_realization_registration.bindings b
       LEFT JOIN hydra_resource_reserved.recoverable_requests r
@@ -314,7 +310,7 @@ private def readDemandSnapshot (tx : Hydra.Sql.Postgres.Transaction) : IO (Optio
         ON r.request_id = b.request_id AND r.generation = 0
       WHERE r.state IS NULL OR r.state = 'unknown'),
     'charged', (SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held),
-    'singleStatementSnapshot', true)::text" true
+    'singleStatementSnapshot', true)::text"
   let parsed ← IO.ofExcept (Json.parse raw)
   return (some parsed, pulse)
 
@@ -349,14 +345,16 @@ single-statement demand counts (including unreserved selected requests), and
 worker `RouteCheck` probes without writing PostgreSQL or advancing the epoch. -/
 public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Json := do
   IO.ofExcept cfg.validate
-  let tx := (cfg.postgres.connection psql).transaction
+  let svc := cfg.postgres.connection psql
+  let tx := svc.transaction
+  let roTx := svc.readTx
   let fleet := cfg.toWarmFleet
-  let hasBarrier ← checkBarrierCompat tx cfg.workerActivationBarrier
-  let actRows ← if hasBarrier then readActivationRows tx cfg.claimants else pure {}
+  let hasBarrier ← checkBarrierCompatRo roTx cfg.workerActivationBarrier
+  let actRows ← if hasBarrier then readActivationRowsRo roTx cfg.claimants else pure {}
   let observations ← WarmPool.Postgres.Managed.inspect tx fleet
   let directory ← openDirectory tx cfg
   let snapshot ← directory.read
-  let (demandJson, pulse) ← readDemandSnapshot tx
+  let (demandJson, pulse) ← readDemandSnapshotRo roTx
   let preProbes ← collectProbes cfg fleet observations snapshot
   let mut memberReports : Array Json := #[]
   for pre in preProbes do
@@ -483,9 +481,9 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
         (memberFields cfg.allowReopen cfg.allowDrain m postDemand live routeReachable
           postRevision postEntry address postDirectoryMatches action hasBarrier postAct (some fleet) ++ extraWithClass))
     catch err =>
-      let classified := classifyGateError attemptedWrite err
-      let errClass := if attemptedWrite || err.toString.contains "uncertain warm gate write"
-        then "uncertain_gate_write" else "known_refusal"
+      let hgErr := classifyHostGroupError attemptedWrite err
+      let errClass := hgErr.tag
+      let classified := hgErr.toUserError.toString
       failures := failures.push s!"claimant {m.claimant}: {classified}"
       memberReports := memberReports.push (memberErrorJson m errClass classified)
       try
@@ -731,18 +729,17 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
   let tx := (cfg.postgres.connection psql).transaction
   let table := Hydra.Completion.ResourceReservedPostgres.table
   let fleet := cfg.toWarmFleet
+  discard <| checkBarrierCompat tx cfg.workerActivationBarrier
   let some scaler ← WarmPool.Postgres.Managed.Election.acquire tx fleet cfg.quietMs
-    | throw (IO.userError "[election_missed] scaler election contested or superseded")
+    | throwHostGroup (.electionMissed "scaler election contested or superseded")
   scaler.checkUsable
   if neverAdmitted then
     let hasAdmTable ← tx s!"SELECT to_regclass('{table}.warm_worker_admissions') IS NOT NULL" true
     unless hasAdmTable == "t" do
-      throw (IO.userError "[known_refusal] cannot apply --never-admitted: warm_worker_admissions history is missing")
+      throwHostGroup (.knownRefusal "cannot apply --never-admitted: warm_worker_admissions history is missing")
   let modeSql := Hydra.Sql.Postgres.sqlUtf8Text mode
   let evSql := Hydra.Sql.Postgres.sqlUtf8Bytes evidence
-  let historySql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? cfg.history)
-  let wireHistorySql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? cfg.wireHistory)
-  let scopeSql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? cfg.scope)
+  let b ← WarmPool.Postgres.bind fleet .managedWarm
   let neverBool := if neverAdmitted then "true" else "false"
   let allowDrainBool := if cfg.allowDrain then "true" else "false"
   -- Atomically lock, check immutable `prejoin_incidents` for exact replay
@@ -751,7 +748,7 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
   -- for `--never-admitted`, retire all pending unclaimed held grants for
   -- `claimant`, record `prejoin_recoveries` and `prejoin_incidents`, optionally
   -- close the observed idle gate, and release holds in ONE transaction.
-  let retiredJson ← tx s!"{Hydra.Completion.ResourceReservedPostgres.lock}
+  let retiredJson ← tx s!"{WarmPool.Postgres.guardFleet b (some scaler.epoch)}
     CREATE TABLE IF NOT EXISTS {table}.prejoin_recoveries (
       request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
       operation numeric(20,0) NOT NULL, claimant numeric(20,0) NOT NULL,
@@ -780,13 +777,8 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
       ev_bytes bytea := {evSql};
     BEGIN
       IF NOT EXISTS (SELECT 1 FROM {table}.warm_fleet f
-          JOIN {table}.pool p USING (singleton, lineage, binding)
-          WHERE p.singleton
-            AND uuid_send(p.lineage) = {historySql}
-            AND f.wire_history = {wireHistorySql}
-            AND f.scope = {scopeSql}
-            AND f.epoch = {scaler.epoch} AND f.elected) THEN
-        RAISE EXCEPTION 'missing, changed or superseded warm fleet';
+          WHERE f.epoch = {scaler.epoch} AND f.elected) THEN
+        {Hydra.Sql.Postgres.raiseAppCode .fleetMismatch "missing, changed or superseded warm fleet"}
       END IF;
       SELECT w.instance INTO STRICT w_instance FROM {table}.warm_workers w
         WHERE w.claimant = {claimant} FOR UPDATE;

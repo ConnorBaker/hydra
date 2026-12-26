@@ -112,24 +112,18 @@ def parseGroupRouteStatusRow (r : Route)
     else return (.disabled, some actor)
 
 /-- Read the warm-gate and executor-directory status for all supplied routes in
-one read-only PostgreSQL query. -/
-def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+one read-only PostgreSQL query using a capability-typed `ReadOnlyTx`. -/
+def queryGroupRouteStatusesRo (tx : Hydra.Sql.ReadOnlyTx) (fleet : WarmPool.Postgres.Config)
     (routes : Array Route) : IO (Std.HashMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance)) := do
   if routes.isEmpty then return {}
-  unless fleet.wireHistory.utf8ByteSize == 64 && (Hydra.Hex.decode fleet.wireHistory).isSome &&
-      fleet.scope.utf8ByteSize == 64 && (Hydra.Hex.decode fleet.scope).isSome &&
-      fleet.history.length == 32 && (Hydra.Hex.decode fleet.history).isSome &&
-      !fleet.claimants.isEmpty && fleet.claimants.allDistinct do
-    throw (IO.userError "invalid PostgreSQL warm pool identity, scope or roster")
+  let b ← WarmPool.Postgres.bind fleet .managedWarm
+  let pinPred ← IO.ofExcept
+    (ExecutorDirectory.Postgres.pinMatchSql ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩)
   for r in routes do
     unless fleet.claimants.contains r.claimant do
       throw (IO.userError "worker outside managed fleet")
-  let w : ResourceReservedPostgres.HeldPage.Window :=
-    ⟨fleet.history, fleet.pool, fleet.limits.qsort (fun a b => a.name < b.name), 0, 0, .managedWarm⟩
-  let roster := String.intercalate "," ((fleet.claimants.qsort (· < ·)).toList.map toString)
-  let bindHex := Hydra.Hex.encode w.binding
   let wanted := String.intercalate "," (routes.toList.map (fun r => toString r.claimant))
-  let hasBarrier ← WarmPool.Postgres.Managed.hasActivationBarrier tx
+  let hasBarrier ← WarmPool.Postgres.Managed.hasActivationBarrierRo tx
   let actExpr :=
     if hasBarrier then
       "CASE WHEN EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a WHERE a.claimant = w.claimant AND a.activated AND a.activated_instance = w.instance) THEN '1' ELSE '0' END"
@@ -139,17 +133,11 @@ def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmP
         EXISTS (
           SELECT 1 FROM hydra_resource_reserved.pool p
           JOIN hydra_resource_reserved.warm_fleet f USING (singleton, lineage, binding)
-          WHERE p.singleton AND uuid_send(p.lineage) = decode('{fleet.history}', 'hex')
-            AND p.binding = decode('{bindHex}', 'hex')
-            AND to_regclass('hydra_resource_reserved.launches') IS NOT NULL
-            AND f.wire_history = decode('{fleet.wireHistory}', 'hex')
-            AND f.scope = decode('{fleet.scope}', 'hex')
-            AND f.claimants = ARRAY[{roster}]::numeric[]
-            AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)
+          WHERE {b.poolMatch} AND {WarmPool.Postgres.fleetMatch b.toFleet}
         ) AS fleet_ok,
         EXISTS (
           SELECT 1 FROM hydra_executor_directory.pin
-          WHERE history = decode('{fleet.wireHistory}', 'hex') AND activation = decode('{fleet.scope}', 'hex')
+          WHERE {pinPred}
         ) AS pin_ok
     )
     SELECT concat_ws(':',
@@ -169,7 +157,7 @@ def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmP
       ON d.claimant = w.claimant AND d.journal = ''::bytea
     WHERE w.claimant = ANY(ARRAY[{wanted}]::numeric[])
     ORDER BY w.claimant"
-  let reply ← tx sql true
+  let reply ← tx.query sql
   if reply.isEmpty then
     throw (IO.userError "missing or inconsistent managed route status")
   let routeByClaimant : Std.HashMap UInt64 Route :=
@@ -193,6 +181,12 @@ def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmP
     unless result.contains r.claimant do
       throw (IO.userError "missing or inconsistent managed route status")
   return result
+
+/-- Read the warm-gate and executor-directory status for all supplied routes in
+one read-only PostgreSQL query. -/
+def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+    (routes : Array Route) : IO (Std.HashMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance)) :=
+  queryGroupRouteStatusesRo tx.toReadOnly fleet routes
 
 def queryGroupRouteStatus (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (r : Route) : IO (RouteState × Option Hydra.Agent.WorkerInstance) := do

@@ -48,8 +48,13 @@ private def provisionWith (tx : Transaction) (c : Config) (extra : String) : IO 
 
 /-- Check whether this managed warm fleet was provisioned with the fenced
 worker activation barrier (`hydra_resource_reserved.warm_worker_activations`). -/
-public def hasActivationBarrier (tx : Transaction) : IO Bool := do
-  return (← tx "SELECT to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL" true) == "t"
+public def hasActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
+  return (← tx.query "SELECT to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL") == "t"
+
+/-- Check whether this managed warm fleet was provisioned with the fenced
+worker activation barrier (`hydra_resource_reserved.warm_worker_activations`). -/
+public def hasActivationBarrier (tx : Transaction) : IO Bool :=
+  hasActivationBarrierRo tx.toReadOnly
 
 /-- Create the named history and initially closed gates together. Supply
 an empty native history and retain the newly returned UUID independently.
@@ -214,6 +219,7 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
     if ro then tx (guardRead ++ sql) true else tx (guard ++ sql) false
   let lineage : LedgerLineage := ⟨"hydra_resource_reserved", c.history, discard (execute "SELECT 1" true)⟩
   lineage.verify
+  let hasBarrier ← hasActivationBarrierRo (Hydra.Sql.ReadOnlyTx.ofReader (execute · true))
   let checkRoute := fun (submitted : Agent.NamedAuthority.Route) (d : Contract) => do
     unless submitted == c.route claimant && d.claimant == claimant do
       throw (IO.userError "unexpected managed warm route")
@@ -230,36 +236,14 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
     {
       store := {store with grant := fun key op request => do
         checkClaimant c request.claimant "worker outside warm fleet"
-        let fenced : Transaction := fun sql readOnly =>
-          if readOnly then supervised sql true
-          else
-            let actFence := s!"
-              DO $act_fence$
-              DECLARE
-                act_ok boolean;
-              BEGIN
-                IF to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL
-                  AND NOT EXISTS (SELECT 1 FROM hydra_resource_reserved.slot_grants
-                    WHERE (request_id, generation, operation) = ({key.request}, {key.generation}, {op})) THEN
-                  EXECUTE 'SELECT EXISTS (
-                    SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a
-                    JOIN hydra_resource_reserved.warm_workers w USING (claimant)
-                    WHERE a.claimant = $1 AND a.activated
-                      AND w.instance IS NOT NULL AND a.activated_instance = w.instance)'
-                    INTO act_ok USING {request.claimant}::numeric;
-                  IF NOT act_ok THEN
-                    RAISE EXCEPTION 'hydra_activation_barrier_refused';
-                  END IF;
-                END IF;
-              END $act_fence$;"
-            supervised (actFence ++ sql) false
-        try
-          ResourceReservedPostgres.grant fenced limits key op request
-        catch err =>
-          if err.toString.contains "hydra_activation_barrier_refused" then
-            return .reservationRefused
-          else
-            throw err}
+        let extraEligibility :=
+          if hasBarrier then
+            s!"EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a
+              JOIN hydra_resource_reserved.warm_workers w USING (claimant)
+              WHERE a.claimant = {request.claimant}::numeric AND a.activated
+                AND w.instance IS NOT NULL AND a.activated_instance = w.instance)"
+          else "true"
+        ResourceReservedPostgres.grant supervised limits key op request extraEligibility}
       capacity := pool.capacity
       journal := {journal with managed}
       readInstance := fun key d id => do
@@ -443,7 +427,7 @@ public def activationBarrierDdl : String := "
       JOIN hydra_resource_reserved.warm_workers w USING (claimant)
       WHERE a.claimant = NEW.claimant AND a.activated
         AND w.instance IS NOT NULL AND a.activated_instance = w.instance) THEN
-      RAISE EXCEPTION 'hydra_activation_barrier_refused' USING ERRCODE = 'P0001';
+      " ++ Hydra.Sql.Postgres.raiseAppCode .activationBarrierRefused "hydra_activation_barrier_refused" ++ "
     END IF;
     RETURN NEW;
   END $act_grant$;

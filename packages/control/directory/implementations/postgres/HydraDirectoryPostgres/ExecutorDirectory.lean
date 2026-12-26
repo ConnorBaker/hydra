@@ -41,12 +41,21 @@ CREATE TABLE IF NOT EXISTS hydra_executor_directory.roles (
 );
 "#
 
+/-- SQL predicate matching the singleton `hydra_executor_directory.pin` row
+against `id`'s validated 32-byte history and activation scope. -/
+public def pinMatchSql (id : Identity) : Except String String := do
+  unless id.domain == "hydra_resource_reserved" do
+    throw "expected a named reservation history and activation"
+  let hist ← Hydra.Sql.Postgres.PgHex.parse id.history (some 32)
+  let scope ← Hydra.Sql.Postgres.PgHex.parse id.scope (some 32)
+  return s!"history = {hist.sqlBytea} AND activation = {scope.sqlBytea}"
+
 private def checkPin (id : Identity) : IO String := do
-  unless id.domain == "hydra_resource_reserved" && valid id.history && valid id.scope do
-    throw (IO.userError "expected a named reservation history and activation")
+  let pred ← IO.ofExcept <| (pinMatchSql id).mapError fun _ =>
+    "expected a named reservation history and activation"
   return s!"DO $$ BEGIN
     PERFORM 1 FROM hydra_executor_directory.pin
-      WHERE history = decode('{id.history}', 'hex') AND activation = decode('{id.scope}', 'hex') FOR SHARE;
+      WHERE {pred} FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Wrong executor directory history or activation'; END IF;
     END $$;"
 
@@ -54,8 +63,10 @@ private def checkPin (id : Identity) : IO String := do
 provisioning with the same pin preserves all roles and withdrawn revisions. -/
 public def provision (execute : Transaction) (id : Identity) : IO Unit := do
   let verify ← checkPin id
+  let hist ← IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse id.history (some 32))
+  let scope ← IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse id.scope (some 32))
   let insert := s!"INSERT INTO hydra_executor_directory.pin VALUES
-    (true, decode('{id.history}', 'hex'), decode('{id.scope}', 'hex')) ON CONFLICT DO NOTHING;"
+    (true, {hist.sqlBytea}, {scope.sqlBytea}) ON CONFLICT DO NOTHING;"
   unless (← execute (schema ++ insert ++ verify) false).isEmpty do
     throw (IO.userError "unexpected executor directory provisioning result")
 
