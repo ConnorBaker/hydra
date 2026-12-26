@@ -3,6 +3,7 @@ module
 public import HydraPlacementApi.Snapshot.Basic
 public import HydraPlacement.Placement
 public import HydraFoundation.Distinct
+import HydraFoundationProof.Distinct
 import all HydraPlacement.Placement
 import HydraCompletionApi.Capacity
 import HydraCompletionApi.Reservation
@@ -262,32 +263,6 @@ public theorem validate_capacity (snapshot : Snapshot) (result : Plan)
   rw [finalContext, feasible_load snapshot dimension result.selected.toList valid.feasible] at within
   simpa [Capacity.load, initial, limit, charge] using within
 
-/-- `Snapshot.unique` agrees definitionally with `HydraFoundation.Distinct`'s
-linear-time `List.allDistinctByGo _root_.id`. -/
-public theorem unique_eq_allDistinctByGo (xs : List String) (seen : Std.HashSet String) :
-    unique xs seen = List.allDistinctByGo _root_.id xs seen := by
-  induction xs generalizing seen with
-  | nil => rfl
-  | cons y ys ih =>
-    simp only [unique, List.allDistinctByGo, _root_.id]
-    cases seen.contains y <;> simp [ih]
-
-private theorem unique_iff (xs : List String) (seen : Std.HashSet String) :
-    unique xs seen = true ↔ xs.Nodup ∧ ∀ x ∈ xs, x ∉ seen := by
-  induction xs generalizing seen with
-  | nil => simp [unique]
-  | cons y ys ih =>
-    simp only [unique, Bool.and_eq_true, Bool.not_eq_true', ih, List.nodup_cons,
-      List.forall_mem_cons, Std.HashSet.mem_insert, beq_iff_eq]
-    have disj : seen.contains y = false ↔ y ∉ seen := by
-      rw [← Std.HashSet.contains_iff_mem, Bool.eq_false_iff]
-    rw [disj]
-    constructor
-    · rintro ⟨hy, hn, h⟩
-      exact ⟨⟨fun m => h y m (.inl rfl), hn⟩, hy, fun x m g => h x m (.inr g)⟩
-    · rintro ⟨⟨fresh, hn⟩, hy, h⟩
-      exact ⟨hy, hn, fun x m h' => h'.elim (fun eq => fresh (eq.symm ▸ m)) (h x m)⟩
-
 private theorem offers_iff (s : Snapshot) (x : Selection) :
     (offers s).contains x = true ↔ ∃ r ∈ s.requests.toList,
       r.id = x.requestId ∧ r.kind = x.kind ∧ x.alternative ∈ r.alternatives.toList := by
@@ -337,9 +312,9 @@ private theorem fits_iff (s : Snapshot) (p : Plan) (schema : check s = .ok ())
         x.alternative ∈ r.alternatives.toList := by
     intro xs
     cases xs <;> simp [offers_iff, List.all_eq_true, -Std.HashSet.contains_iff_mem]
-  simp only [fits, Bool.and_eq_true, unique_iff, offeredList, bounded, List.all_eq_true, decide_eq_true_eq]
+  simp only [fits, Bool.and_eq_true, List.allDistinct_eq_true_iff_nodup, offeredList, bounded, List.all_eq_true, decide_eq_true_eq]
   constructor
-  · rintro ⟨⟨⟨nodup, _⟩, offeredAll⟩, capacity⟩
+  · rintro ⟨⟨nodup, offeredAll⟩, capacity⟩
     obtain ⟨final, trace⟩ := feasible_of_sum s p.selected.toList {none} nodup
       (by simp) (fun i => by simpa [Capacity.load, charge, limit] using capacity i (List.mem_finRange i))
     refine (validate_iff s p).mpr ⟨schema, identity, final, trace, ?_, ?_⟩
@@ -351,7 +326,7 @@ private theorem fits_iff (s : Snapshot) (p : Plan) (schema : check s = .ok ())
         List.mem_map.mpr ⟨_, ha, by simp [hid, hk]⟩⟩
   · intro ok
     obtain ⟨_, n, o⟩ := validate_selections s p ok
-    exact ⟨⟨⟨n, by simp⟩, o⟩, fun i _ => validate_capacity s p ok i⟩
+    exact ⟨⟨n, o⟩, fun i _ => validate_capacity s p ok i⟩
 
 /-- Compiled calls can replace reservation replay by the indexed check.
 The two functions agree on every result, including errors. -/

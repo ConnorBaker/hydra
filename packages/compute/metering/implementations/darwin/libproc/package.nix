@@ -21,12 +21,13 @@ runCommandCC "hydra-darwin-process-telemetry"
     '';
   }
   ''
-    mkdir -p "$out/bin" HydraFoundationProof HydraMetering HydraMeteringDarwin HydraMeteringDarwinLaws HydraPlacementApi/Snapshot HydraPlanning/PhaseTelemetry
+    mkdir -p "$out/bin" HydraFoundation HydraFoundationProof HydraMetering HydraMeteringDarwin HydraMeteringDarwinLaws HydraPlacementApi/Snapshot HydraPlanning/PhaseTelemetry
     flags=(-std=c17 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror)
     "$CC" "''${flags[@]}" ${./read.c} -o "$out/bin/hydra-libproc"
     "$CC" "''${flags[@]}" ${./test-worker.c} -o test-worker
 
     export LEAN_PATH="$PWD"
+    cp ${../../../../../foundation/core/HydraFoundation/Distinct.lean} HydraFoundation/Distinct.lean
     cp ${../../../../../foundation/proof/HydraFoundationProof/WP.lean} HydraFoundationProof/WP.lean
     cp ${../../../core/HydraMetering/PhaseProfile.lean} HydraMetering/PhaseProfile.lean
     cp ${../../../core/HydraMetering/PhaseSampler.lean} HydraMetering/PhaseSampler.lean
@@ -37,7 +38,7 @@ runCommandCC "hydra-darwin-process-telemetry"
     cp ${../../../../planning/core/HydraPlanning/ForecastGuard.lean} HydraPlanning/ForecastGuard.lean
     cp ${../../../../planning/core/HydraPlanning/PhaseTelemetry/Metric.lean} HydraPlanning/PhaseTelemetry/Metric.lean
     cp ${../../../../planning/core/HydraPlanning/PhaseTelemetry/Projection.lean} HydraPlanning/PhaseTelemetry/Projection.lean
-    for name in HydraFoundationProof/WP HydraMetering/{PhaseProfile,PhaseSampler,PhaseRecording} \
+    for name in HydraFoundation/Distinct HydraFoundationProof/WP HydraMetering/{PhaseProfile,PhaseSampler,PhaseRecording} \
         HydraMeteringDarwin/ProcessTelemetry HydraMeteringDarwinLaws/ProcessTelemetry \
         HydraPlacementApi/Snapshot/Basic HydraPlanning/ForecastGuard HydraPlanning/PhaseTelemetry/{Metric,Projection}; do
       ${leanToolchain}/bin/lean -DwarningAsError=true -o "$name.olean" "$name.lean"

@@ -17,6 +17,10 @@ name = "hydra-lib-foundation-algebras"
 path = "../../../foundation/core-algebras"
 
 [[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../foundation/proof"
+
+[[require]]
 name = "hydra-lib-placement-api"
 path = "../api"
 

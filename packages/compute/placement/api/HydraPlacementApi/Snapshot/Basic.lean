@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.Distinct
 public import Std.Data.HashSet.Basic
 
 /-! Plan both evaluation and realization requests from one supplied observation.
@@ -120,10 +121,6 @@ public abbrev Allocation := Option Selection
 -- select a bucket, and a hash collision cannot certify membership.
 public instance : Hashable Selection := ⟨fun s => hash (s.requestId, s.alternative.id)⟩
 
-@[expose] public def unique : List String → Std.HashSet String → Bool
-  | [], _ => true
-  | x :: xs, seen => !seen.contains x && unique xs (seen.insert x)
-
 @[expose] public def offers (s : Snapshot) : Std.HashSet Selection :=
   Std.HashSet.ofList (s.requests.toList.flatMap fun r =>
     r.alternatives.toList.map fun a => ⟨r.id, r.kind, a⟩)
@@ -135,7 +132,7 @@ public instance : Hashable Selection := ⟨fun s => hash (s.requestId, s.alterna
 
 @[expose] public def fits (s : Snapshot) (p : Plan) : Bool :=
   let xs := p.selected.toList
-  unique (xs.map Selection.requestId) ∅ &&
+  (xs.map Selection.requestId).allDistinct &&
     (xs.isEmpty || xs.all (offers s).contains) && bounded s xs
 
 /-- Validate with an index of exact offers and one total per resource.

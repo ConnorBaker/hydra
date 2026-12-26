@@ -82,7 +82,7 @@ def exercise(scaler, profile):
     assert before["charged"] and before["admitted"] == "replacement", before
     assert json.loads(path.read_text())["metadata"] == metadata
     (state / "lose").touch()
-    run("--once", "Kubernetes command failed with exit code 3")
+    run("--once", "Kubernetes command exited with status 3")
     interrupted = run("--inspect")
     assert interrupted["epoch"] == before["epoch"] + 1
     assert json.loads(path.read_text())["metadata"]["labels"]["hydra.io/scaler-owner"] == str(interrupted["epoch"])

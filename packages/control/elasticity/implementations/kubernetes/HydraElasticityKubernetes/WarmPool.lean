@@ -5,6 +5,7 @@ public import HydraWorkerRecovery.WorkerInstance
 public import Lean.Data.Json
 import HydraFoundation.Config
 import HydraFoundation.Hex
+import HydraFoundationIo.Process
 
 /-! One pinned Deployment per claimant. The operator provides a trusted
 kubectl or K3s executable and kubeconfig. Only this controller writes scale.
@@ -272,10 +273,9 @@ private def patch (target : Target) (version revision : String) (desired rotate 
       if rotate then [("template", template)] else []))]
 
 private def invoke (exe : System.FilePath) (args command : Array String) : IO Json := do
-  let result ← IO.Process.output { cmd := exe.toString, args := args ++ command ++ #["-o", "json"] }
-  unless result.exitCode == 0 do
-    throw (IO.userError s!"Kubernetes command failed with exit code {result.exitCode}")
-  IO.ofExcept (Json.parse result.stdout)
+  let stdout ← Hydra.Process.runChecked "Kubernetes command"
+    { cmd := exe.toString, args := args ++ command ++ #["-o", "json"] } (includeOutput := false)
+  IO.ofExcept (Json.parse stdout)
 
 private def selected (exe : System.FilePath) (args : Array String) (target : Target)
     (kinds : String) : IO Json :=
