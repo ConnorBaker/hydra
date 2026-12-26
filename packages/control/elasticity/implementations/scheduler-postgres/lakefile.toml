@@ -61,6 +61,10 @@ name = "hydra-lib-queue-postgres"
 path = "../../../queue/implementations/postgres"
 
 [[require]]
+name = "hydra-lib-sql-api"
+path = "../../../../substrates/sql/api"
+
+[[require]]
 name = "hydra-lib-sql-postgres"
 path = "../../../../substrates/sql/implementations/postgres"
 
