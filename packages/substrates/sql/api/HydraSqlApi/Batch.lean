@@ -11,6 +11,54 @@ namespace Hydra.Sql
 read-only transaction. -/
 public abbrev Transaction := String → Bool → IO String
 
+/-- Access mode for a capability-typed SQL transaction handle. -/
+public inductive TxAccess where
+  /-- Read-only transaction (`BEGIN ... READ ONLY`). -/
+  | readOnly
+  /-- Read-write transaction (`BEGIN ... READ WRITE`). -/
+  | readWrite
+  deriving DecidableEq, BEq, Repr
+
+/-- Capability-typed SQL transaction handle parameterized by its access mode. -/
+public structure Tx (mode : TxAccess) where
+  private mk ::
+  runSql : String → IO String
+
+/-- Capability handle for a read-only SQL transaction. -/
+public abbrev ReadOnlyTx := Tx .readOnly
+
+/-- Capability handle for a read-write SQL transaction. -/
+public abbrev WriteTx := Tx .readWrite
+
+/-- Execute a SQL query against a transaction handle of either access mode. -/
+public def Tx.query {mode : TxAccess} (tx : Tx mode) (sql : String) : IO String :=
+  tx.runSql sql
+
+/-- Execute a mutating SQL statement against a read-write transaction handle. -/
+public def WriteTx.exec (tx : WriteTx) (sql : String) : IO String :=
+  tx.runSql sql
+
+/-- Project a legacy boolean-flagged `Transaction` to a read-only handle. -/
+public def Transaction.toReadOnly (tx : Transaction) : ReadOnlyTx :=
+  ⟨(tx · true)⟩
+
+/-- Project a legacy boolean-flagged `Transaction` to a read-write handle. -/
+public def Transaction.toWrite (tx : Transaction) : WriteTx :=
+  ⟨(tx · false)⟩
+
+/-- Wrap a raw read-only SQL runner as a `ReadOnlyTx`. -/
+public def ReadOnlyTx.ofReader (read : String → IO String) : ReadOnlyTx :=
+  ⟨read⟩
+
+/-- Adapt a `ReadOnlyTx` back to a legacy `Transaction`, rejecting write calls
+(`ro = false`) with an `IO.userError`. -/
+public def ReadOnlyTx.asTransaction (r : ReadOnlyTx)
+    (role : String := "read-only transaction") : Transaction :=
+  fun sql ro => do
+    unless ro do
+      throw (IO.userError s!"write rejected on {role}")
+    r.runSql sql
+
 /-- Standard durability and search-path prelude for a PostgreSQL transaction. -/
 public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false) : String :=
   let level := if repeatableRead then "REPEATABLE READ" else "READ COMMITTED"

@@ -1,6 +1,7 @@
 module
 
 public import Init.System.IO
+public import HydraSqlApi.Batch
 
 /-! Persistent libpq C FFI connection adapter.
 Parses an explicit `pg_service.conf` directly and connects via
@@ -302,6 +303,14 @@ public def transaction (conn : Connection) (statement : String)
     (readOnly : Bool := false) (repeatableRead : Bool := false) : IO String :=
   conn.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
     c.queryLines statement
+
+/-- Supply a capability-typed read-only transaction handle for `conn`. -/
+public def readTx (conn : Connection) : Hydra.Sql.ReadOnlyTx :=
+  Hydra.Sql.Transaction.toReadOnly (fun sql ro => conn.transaction sql ro)
+
+/-- Supply a capability-typed read-write transaction handle for `conn`. -/
+public def writeTx (conn : Connection) : Hydra.Sql.WriteTx :=
+  Hydra.Sql.Transaction.toWrite (fun sql ro => conn.transaction sql ro)
 
 /-- Execute a parameterized read-only query inside a `READ ONLY` transaction with
 an optional local `statement_timeout` (in milliseconds). -/

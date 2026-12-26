@@ -175,4 +175,59 @@ public def isLockNotAvailable (message : String) : Bool :=
 public def isUniqueViolation (message : String) : Bool :=
   classifyContentionMessage message == some .uniqueViolation
 
+/-- Application-level PostgreSQL SQLSTATE codes (`P0401`–`P0409`) raised by
+control-plane triggers and guards for structured classification. -/
+public inductive SqlAppCode where
+  /-- `P0401`: activation barrier refused transition. -/
+  | activationBarrierRefused
+  /-- `P0402`: plain fleet required. -/
+  | plainFleetRequired
+  /-- `P0403`: fleet mismatch. -/
+  | fleetMismatch
+  /-- `P0404`: directory pin mismatch. -/
+  | directoryPinMismatch
+  /-- `P0405`: worker gate closed. -/
+  | workerGateClosed
+  /-- `P0406`: worker actor mismatch. -/
+  | workerActorMismatch
+  /-- `P0407`: directory role invalid. -/
+  | directoryRoleInvalid
+  /-- `P0408`: stale activation token. -/
+  | staleActivationToken
+  /-- `P0409`: grant generation mismatch. -/
+  | grantGenerationMismatch
+  deriving DecidableEq, BEq, Repr
+
+/-- Canonical 5-character PostgreSQL SQLSTATE string for an application code. -/
+public def SqlAppCode.code : SqlAppCode → String
+  | .activationBarrierRefused => "P0401"
+  | .plainFleetRequired => "P0402"
+  | .fleetMismatch => "P0403"
+  | .directoryPinMismatch => "P0404"
+  | .workerGateClosed => "P0405"
+  | .workerActorMismatch => "P0406"
+  | .directoryRoleInvalid => "P0407"
+  | .staleActivationToken => "P0408"
+  | .grantGenerationMismatch => "P0409"
+
+/-- Parse a 5-character PostgreSQL SQLSTATE string (case-insensitively) into a
+`SqlAppCode` if it matches one of `P0401`–`P0409`. -/
+public def SqlAppCode.ofCode? (code : String) : Option SqlAppCode :=
+  match code.map Char.toUpper with
+  | "P0401" => some .activationBarrierRefused
+  | "P0402" => some .plainFleetRequired
+  | "P0403" => some .fleetMismatch
+  | "P0404" => some .directoryPinMismatch
+  | "P0405" => some .workerGateClosed
+  | "P0406" => some .workerActorMismatch
+  | "P0407" => some .directoryRoleInvalid
+  | "P0408" => some .staleActivationToken
+  | "P0409" => some .grantGenerationMismatch
+  | _ => none
+
+/-- Extract a structured `SqlAppCode` from an error message containing a
+`SQLSTATE` tag, reusing `extractSqlState`. -/
+public def extractAppCode (message : String) : Option SqlAppCode :=
+  extractSqlState message >>= SqlAppCode.ofCode?
+
 end Hydra.Sql

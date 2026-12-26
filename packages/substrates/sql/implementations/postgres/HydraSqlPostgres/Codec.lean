@@ -2,6 +2,7 @@ module
 
 public import HydraFoundation.Hex
 public import HydraSqlApi.Batch
+public import HydraSqlApi.Contention
 public import HydraSqlApi.Reply
 
 /-! PostgreSQL literal encoding and immutability trigger DDL helpers. -/
@@ -30,13 +31,62 @@ public def dollarQuoteTag (body : String) (stem : String := "hydra") : String :=
 @[expose] public def sqlUtf8Text (text : String) : String :=
   s!"pg_catalog.convert_from({sqlUtf8Bytes text}, 'UTF8')"
 
+/-- Proof-carrying canonical lowercase hexadecimal byte literal for PostgreSQL
+`pg_catalog.decode(..., 'hex')`. -/
+public structure PgHex where
+  private mk ::
+  /-- Underlying even-length lowercase hexadecimal string. -/
+  raw : String
+  /-- Proof that `raw` has even length (whole bytes). -/
+  even : raw.length % 2 = 0
+  /-- Proof that every character in `raw` is a lowercase hexadecimal digit. -/
+  lower : raw.toList.all Hydra.Hex.isLowerHexDigit = true
+  deriving DecidableEq, Repr
+
+/-- Parse a canonical lowercase hexadecimal string into a `PgHex`, optionally
+requiring an exact byte count. -/
+public def PgHex.parse (s : String) (exactBytes? : Option Nat := none) : Except String PgHex :=
+  if hEven : s.length % 2 = 0 then
+    if hLower : s.toList.all Hydra.Hex.isLowerHexDigit = true then
+      match exactBytes? with
+      | some n =>
+        if s.length == 2 * n then .ok ⟨s, hEven, hLower⟩
+        else .error s!"expected {2 * n} lowercase hex digits ({n} bytes), got {s.length}"
+      | none => .ok ⟨s, hEven, hLower⟩
+    else .error "expected even-length lowercase hex string"
+  else .error "expected even-length lowercase hex string"
+
+/-- Encode raw bytes into a proof-carrying `PgHex`. -/
+public def PgHex.ofBytes (b : ByteArray) : PgHex :=
+  match PgHex.parse (Hydra.Sql.encodeBlob b) with
+  | .ok h => h
+  | .error _ => ⟨"", by decide, rfl⟩
+
+/-- Encode UTF-8 text bytes into a proof-carrying `PgHex`. -/
+public def PgHex.ofUtf8 (s : String) : PgHex :=
+  PgHex.ofBytes s.toUTF8
+
+/-- Convert a validated `Hydra.Hex.HexDigest n` into a proof-carrying `PgHex`. -/
+public def PgHex.ofDigest {n : Nat} (d : Hydra.Hex.HexDigest n) : PgHex :=
+  match PgHex.parse d.1 (some n) with
+  | .ok h => h
+  | .error _ => ⟨"", by decide, rfl⟩
+
+/-- Format a proof-carrying `PgHex` as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
+@[expose] public def PgHex.sqlBytea (h : PgHex) : String :=
+  s!"pg_catalog.decode('{h.raw}', 'hex')"
+
+/-- Format a PL/pgSQL `RAISE EXCEPTION` statement tagged with an application
+`SqlAppCode` (`P0401`–`P0409`). Uses `'%,'` format parameterization so `%` in
+`detail` is emitted verbatim. -/
+public def raiseAppCode (code : Hydra.Sql.SqlAppCode) (detail : String) : String :=
+  let safe := Hydra.Sql.sqlQuote (detail.replace "\x00" "")
+  s!"RAISE EXCEPTION '%', '{safe}' USING ERRCODE = '{code.code}';"
+
 /-- Validate an even-length lowercase hexadecimal string and format it as a
 PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
 public def sqlHex? (hex : String) : Except String String :=
-  if hex.length % 2 == 0 && hex.toList.all Hydra.Hex.isLowerHexDigit then
-    .ok s!"pg_catalog.decode('{hex}', 'hex')"
-  else
-    .error "expected even-length lowercase hex string"
+  PgHex.sqlBytea <$> PgHex.parse hex
 
 /-- Format a `HexBytes` value as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
 @[expose] public def sqlHexBytes (value : Hydra.Hex.HexBytes) : String :=
