@@ -422,6 +422,37 @@ def main (args : List String) : IO Unit := do
         let b19Live : ActivationBinding ← IO.ofExcept (fromJson? (← IO.ofExcept (m19Live.getObjVal? "activationBinding")))
         discard <| activateGroupMember psql cfgLive b19Live
         testH16Case1Replan psql tx fleet limits cfgLive actor20
-    IO.println "HostGroupFencedActivation: H16 barrier fences, mintActivationToken SHA-256 parity, close+reopen token invalidation, Case 1 replan race, fresh activation, lost-reply readback, and grant-receipt replay verified"
+      -- H16 Request #3a: Adding a new claimant row to warm_workers seeds warm_worker_activations
+      -- unactivated (opening_seq = 0, activated = false) via seed_warm_worker_activation_barrier
+      -- while preserving existing holds and fencing grants for the new claimant.
+      let heldPreSeed ← tx "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true
+      discard <| tx "INSERT INTO hydra_resource_reserved.warm_workers (claimant) VALUES (21) ON CONFLICT (claimant) DO NOTHING; SELECT 'seeded'" false
+      let seedRow ← tx "SELECT opening_seq::text || ':' || activated::text FROM hydra_resource_reserved.warm_worker_activations WHERE claimant = 21" true
+      check (seedRow == "0:false")
+        s!"expected newly inserted claimant 21 seeded unactivated (0:false), got {seedRow}"
+      let heldPostSeed ← tx "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true
+      check (heldPostSeed == heldPreSeed)
+        s!"expected existing holds preserved on claimant seed: before={heldPreSeed} after={heldPostSeed}"
+      pool19.store.reserve ⟨firstRealization + 9, 0⟩
+      rejectContaining
+        (tx s!"SELECT hydra_resource_reserved.record_grant_request({firstRealization + 9}, 0, 909, 21, NULL, decode('{Sql.encodeBlob desc1.toUTF8}', 'hex'))" false)
+        "hydra_activation_barrier_refused"
+        "direct record_grant_request on unactivated added claimant 21 must be refused by trigger"
+      -- H16 Request #3b: Dropping guard_activation_barrier makes the barrier schema incomplete;
+      -- hasActivationBarrierRo, inspectGroup, and activateGroupMember must refuse explicitly.
+      discard <| tx "DROP TRIGGER guard_activation_barrier ON hydra_resource_reserved.recoverable_grants; SELECT 'dropped'" false
+      rejectContaining
+        (WarmPool.Postgres.Managed.hasActivationBarrierRo tx.toReadOnly)
+        "incomplete workerActivationBarrier schema"
+        "hasActivationBarrierRo must reject incomplete barrier schema"
+      rejectContaining
+        (inspectGroup psql cfg)
+        "incomplete workerActivationBarrier schema"
+        "inspectGroup must reject incomplete barrier schema"
+      rejectContaining
+        (activateGroupMember psql cfg binding2)
+        "incomplete workerActivationBarrier schema"
+        "activateGroupMember must reject incomplete barrier schema"
+    IO.println "HostGroupFencedActivation: H16 barrier fences, mintActivationToken SHA-256 parity, close+reopen token invalidation, Case 1 replan race, expansion seeding, incomplete schema refusal, fresh activation, lost-reply readback, and grant-receipt replay verified"
   finally
     Hydra.Sql.Postgres.closePool
