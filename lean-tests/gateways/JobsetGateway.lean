@@ -970,7 +970,7 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
     let .error cause ← start.toBaseIO | throw (IO.userError "accepted mismatched role")
     unless cause.toString.contains reason do throw cause
   reject "requires headlessReconciliation" <|
-    withRemoteService config { legacy with plannedRealization := true } (fun _ => pure ())
+    IO.ofExcept (parse (settings.setObjVal! policy (toJson true)) *> .ok ())
   reject "only on the planned --reconcile" <|
     withRemoteService controller planned (fun _ => pure ())
   for (mode, file, callback) in [(planned, config, none), (planned, controller, none),
@@ -984,7 +984,7 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
       "writers":[{"writer":"primary","service":"data","serviceFile":"/service"}]}}"#)
   let split ← IO.ofExcept (parse ((settings.setObjVal! flag (toJson true)).setObjVal! "registry" registry))
   IO.ofExcept split.checkHeadless
-  let .postgres _ none (some route) := split.registry
+  let .postgres _ (.routed route) := split.registry
     | throw (IO.userError "lost the routed headless registry")
   let some authority := route.postgres | throw (IO.userError "lost the route authority")
   let resolve := fun external => { route with postgres := some external }.resolve "/psql" "unused"
@@ -999,32 +999,43 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
     if pin (some (← resolve changed)) == original then
       throw (IO.userError "routed headless policy ignored a changed authority")
   reject "independent of the data writer" (discard <| resolve { authority with dataSystemId := 11 })
-  let some fixed := split.realizationWorker | throw (IO.userError "lost the worker")
-  let dynamic := { fixed with profiles := #[], dynamicScope := some ⟨"key", "local", "local", #["linux"]⟩ }
-  let retained := { dynamic with publication := some ⟨"local", "receiver", "local", "/roots", 81⟩ }
-  let routedWorker := fun worker => { split with realizationWorker := some worker }
+  let .headless splitEval splitRet splitEvalAdm splitRes fixed splitPlanned := split.mode
+    | throw (IO.userError "lost the split headless mode")
+  let .headless activeEval activeRet activeEvalAdm activeRes _ activePlanned := active.mode
+    | throw (IO.userError "lost the active headless mode")
+  let dynamic : NativeWorker.Config := { fixed with scope := .dynamic ⟨"key", "local", "local", #["linux"]⟩ none }
+  let retained : NativeWorker.Config :=
+    { fixed with scope := .dynamic ⟨"key", "local", "local", #["linux"]⟩ (some ⟨"local", "receiver", "local", "/roots", 81⟩) }
+  let routedWorker := fun worker => { split with mode := .headless splitEval splitRet splitEvalAdm splitRes worker splitPlanned }
   let published := routedWorker retained
   IO.ofExcept published.checkHeadless
-  IO.ofExcept ({ active with realizationWorker := some dynamic } : RemoteConfig).checkHeadless
-  for invalid in [{ published with plannedRealization := true }, { published with evaluationAdmission := none },
-      { published with reservations := none },
-      { published with registry := .postgres none none (some { route with postgres := none, database := some "/route" }) },
-      routedWorker { retained with profiles := fixed.profiles },
-      routedWorker { fixed with publication := retained.publication },
-      routedWorker { retained with movableEndpoint := some true },
-      routedWorker { retained with previousEndpoint := some ⟨"127.0.0.1", 4⟩ },
-      { split with plannedRealization := true }, { split with realizationWorker := some dynamic },
-      { split with registry := .postgres none none (some { route with database := some "/route" }) },
-      { split with registry := .postgres none none (some { route with postgres := none, database := some "/route" }) }] do
+  IO.ofExcept ({ active with mode := .headless activeEval activeRet activeEvalAdm activeRes dynamic activePlanned } : RemoteConfig).checkHeadless
+  -- Invalid NativeWorker.Config combinations are now rejected at JSON decode time (unrepresentable in Lean types).
+  let fixedJson := toJson fixed
+  let retJson := toJson retained
+  let retPub ← IO.ofExcept (retJson.getObjVal? "publication")
+  for badWorker in [
+      retJson.setObjVal! "profiles" (toJson fixed.profiles),
+      fixedJson.setObjVal! "publication" retPub,
+      retJson.setObjVal! "movableEndpoint" (toJson true),
+      retJson.setObjVal! "previousEndpoint" (Json.mkObj [("host", toJson "127.0.0.1"), ("port", toJson 4)])] do
+    if (fromJson? (α := NativeWorker.Config) badWorker).isOk then
+      throw (IO.userError "accepted an invalid NativeWorker.Config JSON combination")
+  for invalid in [
+      { published with mode := .headless splitEval splitRet splitEvalAdm splitRes retained true },
+      { published with mode := .ordinary (.single (some splitEval)) (.nativeWorker splitRes retained) },
+      { published with registry := .postgres none (.routed { route with postgres := none, database := some "/route" }) },
+      { split with mode := .headless splitEval splitRet splitEvalAdm splitRes fixed true },
+      { split with mode := .headless splitEval splitRet splitEvalAdm splitRes dynamic splitPlanned },
+      { split with registry := .postgres none (.routed { route with database := some "/route" }) },
+      { split with registry := .postgres none (.routed { route with postgres := none, database := some "/route" }) }] do
     if invalid.checkHeadless.isOk then throw (IO.userError "accepted an unsupported split route")
   let routed : Hydra.Agent.RecoveryPostgres.Routing.Config :=
     { database := some "/route", scope := "scope", writers := #[] }
   IO.ofExcept ({ planned with registry := .sqlite "/local" none } : RemoteConfig).checkHeadless
   for config in [legacy,
-      { active with registry := .postgres none none none },
-      { active with registry := .postgres none none (some routed) },
-      { active with evaluator := none }, { active with evaluationAdmission := none },
-      { active with reservations := none }, { active with realizationWorker := none }] do
+      { active with registry := .postgres none .unspecified },
+      { active with registry := .postgres none (.routed routed) }] do
     if config.checkHeadless.isOk then
       throw (IO.userError "accepted an incomplete split controller")
 
@@ -1733,15 +1744,24 @@ private def checkRoutedPublication (phase file : String) : IO Unit := do
   unless phase == "register" || phase == "replay" do
     throw (IO.userError "expected controller, register or replay")
   let reject := fun (reason : String) (changed : NativeWorker.Config) => do
-    let .error cause ← (withReconciliation config { remote with realizationWorker := some changed }
+    let updatedMode := match remote.mode with
+      | .headless e r a res _ p => .headless e r a res changed p
+      | .ordinary ev (.nativeWorker res _) => .ordinary ev (.nativeWorker res changed)
+      | other => other
+    let .error cause ← (withReconciliation config { remote with mode := updatedMode }
       (pure ())).toBaseIO | throw (IO.userError "accepted a different routed controller")
     unless cause.toString.contains reason do throw cause
-  reject "requires local stores" { worker with
-    dynamicScope := worker.dynamicScope.map fun scope => { scope with targetStore := "other" } }
-  reject "local retention requires" { worker with
-    publication := worker.publication.map fun pub => { pub with store := "daemon" } }
-  reject "native-worker: different" { worker with
-    publication := worker.publication.map fun pub => { pub with authority := 82 } }
+  let withScope := fun (fn : NativeWorker.WorkerScope → NativeWorker.WorkerScope) =>
+    { worker with scope := fn worker.scope }
+  reject "requires local stores" <| withScope fun
+    | .dynamic scope pub => .dynamic { scope with targetStore := "other" } pub
+    | other => other
+  reject "local retention requires" <| withScope fun
+    | .dynamic scope pub => .dynamic scope (pub.map fun p => { p with store := "daemon" })
+    | other => other
+  reject "native-worker: different" <| withScope fun
+    | .dynamic scope pub => .dynamic scope (pub.map fun p => { p with authority := 82 })
+    | other => other
   withRemoteService config remote fun service => do
     let .registered id replay _ ← service.trigger "fixture" "build" true (some "key")
       | throw (IO.userError "missing routed trigger receipt")

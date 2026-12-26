@@ -343,8 +343,9 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
 
 @[expose] public def RemoteService.build (service : RemoteService) (run : DurableReceipt)
     (intent : SelectedIntent) (key : Key) : IO Bool := do
-  if service.stores.worker.isSome then
-    let some driver := service.stores.driver
+  match service.stores.realization with
+  | .native _ driver =>
+    let some driver := driver
       | throw (IO.userError "native realization requires the reconciliation controller")
     let evidence ← WorkEvidence.decode intent
     if ← IO.checkCanceled then return false
@@ -352,13 +353,13 @@ recovering a direct shared grant. A work descriptor alone omits the parent. -/
       driver.advance key ⟨evidence.derivationPath, evidence.outputs⟩ intent.origin.selection
       return none
     return true
-  if let some publication := service.stores.reservedPublication then
-    return ← service.buildReservedPublication publication run intent key
-  match service.stores.shared with
-  | none =>
+  | .reservedRetained publication =>
+    service.buildReservedPublication publication run intent key
+  | .shared pool =>
+    service.buildShared pool run intent key
+  | .ordinary | .retained _ =>
     service.buildUnreserved run intent key
     return true
-  | some pool => service.buildShared pool run intent key
 
 @[expose] public def awaitBuilds (tasks : Array (Task (Except IO.Error Bool))) (evaluation : Except IO.Error Unit) : IO Bool := do
   let mut failure := evaluation

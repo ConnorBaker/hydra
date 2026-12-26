@@ -4,6 +4,7 @@ public import HydraJobsetApi.AttemptLogs
 public import HydraJobsetApi.Service
 import HydraFoundation.Hex
 import HydraSqlApi.Batch
+import HydraSqlApi.Reply
 import HydraSqlSQLite.Client
 
 /-! A protected local SQLite archive. The operator owns a private directory,
@@ -12,6 +13,37 @@ the binary and the sole history. Copies of the database inherit its identity. -/
 namespace Hydra.Jobset.SQLite.AttemptLogs
 
 open Lean Hydra.Jobset.AttemptLogs
+
+/-- Non-live terminal command outcome persisted in the attempt archive. -/
+public inductive TerminalStatus where
+  | succeeded
+  | failed
+  | cancelled
+  | unconfirmed
+  deriving DecidableEq, Repr
+
+public def TerminalStatus.toStatus : TerminalStatus → Status
+  | .succeeded => .succeeded
+  | .failed => .failed
+  | .cancelled => .cancelled
+  | .unconfirmed => .unconfirmed
+
+public def TerminalStatus.ofStatus? : Status → Option TerminalStatus
+  | .succeeded => some .succeeded
+  | .failed => some .failed
+  | .cancelled => some .cancelled
+  | .unconfirmed => some .unconfirmed
+  | .running | .pending => none
+
+public instance : ToJson TerminalStatus where
+  toJson s := toJson s.toStatus
+
+public instance : FromJson TerminalStatus where
+  fromJson? j :=
+    match ([.succeeded, .failed, .cancelled, .unconfirmed] : List TerminalStatus).find?
+        (fun value => toJson value == j) with
+    | some t => .ok t
+    | none => .error "expected terminal attempt status"
 
 /-- Provision once, then retain the configuration separately from the archive. -/
 public structure Config where
@@ -62,15 +94,17 @@ public def validate (c : Config) : IO Unit := do
     throw (IO.userError "unexpected attempt archive history")
 
 private def append (c : Config) (b : LogBinding) (code : UInt32) (status : Status) (text : String) : IO Unit := do
+  let some terminal := TerminalStatus.ofStatus? status
+    | throw (IO.userError "invalid attempt log")
   unless b.identity.authority == c.authority && !b.identity.attempt.trimAscii.isEmpty &&
       !b.identity.stream.trimAscii.isEmpty && !b.key.epoch.trimAscii.isEmpty &&
       b.key.step.any (·.subject == b.derivationPath) && !b.derivationPath.isEmpty &&
-      status != .running && status != .pending && !text.isEmpty && text.utf8ByteSize ≤ 65536 do
+      !text.isEmpty && text.utf8ByteSize ≤ 65536 do
     throw (IO.userError "invalid attempt log")
   let attempt := blob b.identity.attempt
   let key := blob (toJson b.key).compress
   let binding := blob (bindingJson b).compress
-  let outcome := blob (toJson status).compress
+  let outcome := blob (toJson terminal).compress
   let bytes := blob text
   -- A replay must find both matching rows. A partial archive cannot be
   -- repaired using the bytes supplied by a later call.
@@ -132,13 +166,14 @@ private def result (c : Config) (requested : LogBinding) : IO (Option CommandRes
   let #[row] := rows | throw (IO.userError "ambiguous attempt result")
   let [receipt, code, status] := row.splitOn "|" | throw (IO.userError "invalid attempt result")
   let b ← checkedBinding c requested.key receipt
-  let some n := code.toNat? | throw (IO.userError "invalid command exit")
+  let n ← Hydra.Sql.parseNatIO "invalid command exit" code
   unless n < UInt32.size do throw (IO.userError "invalid command exit")
   let encoded ← decode status
-  let some assessment := [Status.succeeded, .failed, .cancelled, .unconfirmed].find?
-      (fun value => (toJson value).compress == encoded)
+  let .ok (assessment : TerminalStatus) := Json.parse encoded >>= fromJson?
     | throw (IO.userError "invalid recorded assessment")
-  return some ⟨b, n.toUInt32, assessment⟩
+  unless (toJson assessment).compress == encoded do
+    throw (IO.userError "invalid recorded assessment")
+  return some ⟨b, n.toUInt32, assessment.toStatus⟩
 
 public def reader (c : Config) : IO Reader := do
   validate c

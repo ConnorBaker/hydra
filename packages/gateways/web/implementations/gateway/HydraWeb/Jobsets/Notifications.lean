@@ -265,7 +265,7 @@ public def postgresSource (publisher : Postgres.Publisher)
     DO $policy$
     BEGIN
       PERFORM FROM hydra_web_gateway.completion_mode
-        WHERE singleton AND mode = 'ordinary' AND binding = decode('{binding}', 'hex') FOR SHARE;
+        WHERE singleton AND mode = 'ordinary' AND binding = {binding.sqlBytea} FOR SHARE;
       IF NOT FOUND THEN RAISE EXCEPTION 'PostgreSQL notification authority changed'; END IF;
       {policy.checkMode}
     END;

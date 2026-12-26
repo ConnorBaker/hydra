@@ -45,19 +45,49 @@ structure NativeDriver where
   advance : Key → Iets.Job → String → IO Unit
   admission : Option NativeAdmission.Controller
 
+/-- Mutually exclusive realization backend held by `Stores`.
+Makes overlapping combinations (e.g. `shared` alongside `worker` or `publication`) unrepresentable. -/
+inductive RealizationBackend where
+  /-- Process-local guarded completion only. -/
+  | ordinary
+  /-- Shared realization pool retaining observed results without publication. -/
+  | shared (pool : SharedResult.Pool)
+  /-- Guarded completion with retained publication gateway. -/
+  | retained (gateway : Publication.Gateway)
+  /-- Shared realization pool with retained publication destination. -/
+  | reservedRetained (publication : ReservedPublication)
+  /-- Dedicated native worker observer and optional reconciliation driver. -/
+  | native (observer : NativeWorker.Observer) (driver : Option NativeDriver)
+
 structure Stores where
   private mk ::
   triggers : TriggerRegistry
   intents : IntentRegistry
   completion : GuardedStore
-  shared : Option SharedResult.Pool
-  publication : Option Publication.Gateway
-  reservedPublication : Option ReservedPublication
+  realization : RealizationBackend
   evaluation : Option EvaluationAdmission.Pool
-  worker : Option NativeWorker.Observer
-  driver : Option NativeDriver
   catalog : Option (Array Jobset → String → CatalogQuery → IO CatalogResult) := none
   notifications : Option (BuildNotifications.PostgresAccess × EvaluationAdmission.PostgresPolicy) := none
+
+/-- Projection: shared realization pool, if active. -/
+@[expose] public def Stores.shared (stores : Stores) : Option SharedResult.Pool :=
+  match stores.realization with | .shared pool => some pool | _ => none
+
+/-- Projection: retained publication gateway, if active. -/
+@[expose] public def Stores.publication (stores : Stores) : Option Publication.Gateway :=
+  match stores.realization with | .retained gateway => some gateway | _ => none
+
+/-- Projection: reserved retained publication backend, if active. -/
+@[expose] public def Stores.reservedPublication (stores : Stores) : Option ReservedPublication :=
+  match stores.realization with | .reservedRetained pub => some pub | _ => none
+
+/-- Projection: native worker observer, if active. -/
+@[expose] public def Stores.worker (stores : Stores) : Option NativeWorker.Observer :=
+  match stores.realization with | .native obs _ => some obs | _ => none
+
+/-- Projection: native worker reconciliation driver, if active. -/
+@[expose] public def Stores.driver (stores : Stores) : Option NativeDriver :=
+  match stores.realization with | .native _ driver => driver | _ => none
 
 def Stores.withTriggers (stores : Stores) (triggers : TriggerRegistry) : Stores :=
   { stores with triggers }
@@ -101,39 +131,40 @@ private def openSQLiteStores (database : System.FilePath) (executable : Option S
   let intents ← SQLiteRealizationRegistration.openRegistration sqlite database first last
   let completion ← Hydra.Completion.SQLite.openGuardedStore sqlite database
   if scheduled then
-    return ⟨triggers, intents, completion, none, none, none, none, none, none, none, none⟩
+    return ⟨triggers, intents, completion, .ordinary, none, none, none⟩
   let gateway ← requireSome direct "missing direct execution tools"
   let tools := gateway.tools
   if let some worker := worker then
     let declared ← requireSome reservations "native worker dispatch requires a reservation pool"
-    unless worker.movableEndpoint == some true || worker.dynamicScope.isSome do
+    match worker.scope with
+    | .staticProfiles _ .fixed =>
       SQLiteMode.bind sqlite database (.nativeWorker (policy.binding (worker.binding tools)))
+    | .staticProfiles _ (.movable _) | .dynamic .. => pure ()
     let native ← NativeWorker.openSQLite sqlite database declared.pool declared.slots.toUInt64 worker tools policy
     let driver ← openDriver role reservations (some native)
       (SQLiteGrantProposalJournal.openJournal sqlite database)
-    return ⟨triggers, intents, completion, none, none, none, evaluation, some native.observer, driver, none, none⟩
+    return ⟨triggers, intents, completion, .native native.observer driver, evaluation, none, none⟩
   match reservations, publication with
   | some declared, some configuration =>
     let destination ← Publication.openDestination tools configuration
     let pool ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
     let binding ← IO.ofExcept (SharedResult.reservedBinding gateway destination.binding)
     SQLiteMode.bind sqlite database (.reservedRetained binding)
-    return ⟨triggers, intents, completion, none, none, some ⟨destination, pool⟩, evaluation, none, none, none, none⟩
+    return ⟨triggers, intents, completion, .reservedRetained ⟨destination, pool⟩, evaluation, none, none⟩
   | some declared, none =>
     SQLiteMode.bind sqlite database (.sharedResult (← IO.ofExcept (SharedResult.binding gateway)))
     let shared ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
-    return ⟨triggers, intents, completion, some shared, none, none, evaluation, none, none, none, none⟩
+    return ⟨triggers, intents, completion, .shared shared, evaluation, none, none⟩
   | none, some configuration =>
     let gateway ← Publication.openGateway sqlite database tools configuration
     SQLiteMode.bind sqlite database (.retained gateway.binding)
-    return ⟨triggers, intents, completion, none, some gateway, none, evaluation, none, none, none, none⟩
+    return ⟨triggers, intents, completion, .retained gateway, evaluation, none, none⟩
   | none, none =>
     SQLiteMode.bind sqlite database .ordinary
-    return ⟨triggers, intents, completion, none, none, none, evaluation, none, none, none, none⟩
+    return ⟨triggers, intents, completion, .ordinary, evaluation, none, none⟩
 
 private def openPostgresStores (executable : Option System.FilePath)
-    (target : Option Hydra.Agent.RecoveryPostgres.Target)
-    (routed : Option Hydra.Agent.RecoveryPostgres.Routing.Config)
+    (source : PostgresRegistrySource)
     (direct : Option Config) (reservations : Option RemoteReservations)
     (publication : Option Publication.Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
@@ -143,6 +174,10 @@ private def openPostgresStores (executable : Option System.FilePath)
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   let gateway ← requireSome direct "missing direct execution tools"
   let tools := gateway.tools
+  let (target, routed) := match source with
+    | .unspecified => (none, none)
+    | .target t => (some t, none)
+    | .routed r => (none, some r)
   require (!(worker.isSome && target.isNone && routed.isNone))
     "native PostgreSQL realization requires an explicit registry service"
   require (!(routed.isSome && worker.isNone))
@@ -180,7 +215,7 @@ private def openPostgresStores (executable : Option System.FilePath)
     let catalog := PostgresCatalog.read execute native binding route evaluationPolicy.poolBinding
       evidence.pool evidence.slots.toNat (readGrants := readGrants) (evidence := some evidence)
     let driver ← openDriver role reservations (some native) (PostgresGrantProposalJournal.openWith execute)
-    return ⟨triggers, intents, completion, none, none, none, evaluation, some native.observer, driver, some catalog, none⟩
+    return ⟨triggers, intents, completion, .native native.observer driver, evaluation, some catalog, none⟩
   let native ← worker.mapM fun worker => do
     let declared ← requireSome reservations "native worker dispatch requires a reservation pool"
     if let some route := route then
@@ -198,7 +233,10 @@ private def openPostgresStores (executable : Option System.FilePath)
     let policy ← binding
     return PostgresCatalog.read execute worker policy route evaluationPolicy.poolBinding
       declared.pool declared.slots (readGrants := readGrants)
-  return ⟨triggers, intents, completion, none, none, none, evaluation, native.map (·.observer), driver, catalog,
+  let realization : RealizationBackend := match native with
+    | some pool => .native pool.observer driver
+    | none => .ordinary
+  return ⟨triggers, intents, completion, realization, evaluation, catalog,
     access.map (·, evaluationPolicy)⟩
 
 def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Config)
@@ -212,8 +250,8 @@ def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Config)
   | .sqlite database executable =>
     openSQLiteStores database executable direct reservations publication evaluation worker
       managedEvaluation scheduled policy role independent
-  | .postgres executable target routed =>
-    openPostgresStores executable target routed direct reservations publication evaluation worker
+  | .postgres executable source =>
+    openPostgresStores executable source direct reservations publication evaluation worker
       managedEvaluation policy readGrants role notifications
 
 end Hydra.Web.Jobsets

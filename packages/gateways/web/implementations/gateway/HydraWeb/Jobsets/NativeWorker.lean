@@ -55,20 +55,76 @@ structure DynamicScope where
   systems : Array String
   deriving FromJson, ToJson
 
+/-- Endpoint mobility policy for a static-profile native worker. -/
+inductive StaticEndpoint where
+  /-- Fixed endpoint; address is bound into the registry policy. -/
+  | fixed
+  /-- Movable endpoint with an optional legacy previous address for migration. -/
+  | movable (previous : Option Endpoint := none)
+
+/-- Mutually exclusive worker scope: either static profiles (optionally movable)
+or a dynamic scope with optional retained publication. -/
+inductive WorkerScope where
+  | staticProfiles (profiles : Array Profile) (endpoint : StaticEndpoint := .fixed)
+  | dynamic (scope : DynamicScope) (publication : Option NativePublication.Config := none)
+
 structure Config where
   name : String
   host : String
   port : Nat
-  profiles : Array Profile
-  movableEndpoint : Option Bool := none
-  previousEndpoint : Option Endpoint := none
-  dynamicScope : Option DynamicScope := none
-  publication : Option NativePublication.Config := none
-  deriving ToJson
+  scope : WorkerScope
+
+/-- Projection: configured static profiles (empty for dynamic-scope workers). -/
+@[expose] public def Config.profiles (config : Config) : Array Profile :=
+  match config.scope with
+  | .staticProfiles profiles _ => profiles
+  | .dynamic .. => #[]
+
+/-- Projection: dynamic scope configuration, if enabled. -/
+@[expose] public def Config.dynamicScope (config : Config) : Option DynamicScope :=
+  match config.scope with
+  | .dynamic scope _ => some scope
+  | .staticProfiles .. => none
+
+/-- Projection: native retained publication configuration, if enabled. -/
+@[expose] public def Config.publication (config : Config) : Option NativePublication.Config :=
+  match config.scope with
+  | .dynamic _ publication => publication
+  | .staticProfiles .. => none
+
+/-- Projection: whether a static-profile worker allows a movable endpoint. -/
+@[expose] public def Config.movableEndpoint (config : Config) : Option Bool :=
+  match config.scope with
+  | .staticProfiles _ (.movable _) => some true
+  | _ => none
+
+/-- Projection: previous endpoint recorded for a movable static-profile worker. -/
+@[expose] public def Config.previousEndpoint (config : Config) : Option Endpoint :=
+  match config.scope with
+  | .staticProfiles _ (.movable prev) => prev
+  | _ => none
+
+instance : ToJson Config where
+  toJson config :=
+    let base := [
+      ("name", toJson config.name),
+      ("host", toJson config.host),
+      ("port", toJson config.port),
+      ("profiles", toJson config.profiles)]
+    let scopeFields := match config.scope with
+      | .staticProfiles _ .fixed => []
+      | .staticProfiles _ (.movable prev) =>
+        [("movableEndpoint", toJson true)] ++
+          (prev.map fun p => ("previousEndpoint", toJson p)).toList
+      | .dynamic scope pub =>
+        [("dynamicScope", toJson scope)] ++
+          (pub.map fun p => ("publication", toJson p)).toList
+    Json.mkObj (base ++ scopeFields)
 
 instance : FromJson Config where
   fromJson? json := Hydra.Config.decodeObj json fun fields =>
-    Config.mk <$>
+    ((fun name host port profiles movable prev dynamic pub =>
+        (name, host, port, profiles, movable, prev, dynamic, pub)) <$>
       Hydra.Config.field fields "name" <*>
       Hydra.Config.field fields "host" <*>
       Hydra.Config.field fields "port" <*>
@@ -76,7 +132,24 @@ instance : FromJson Config where
       Hydra.Config.optField fields "movableEndpoint" <*>
       Hydra.Config.optField fields "previousEndpoint" <*>
       Hydra.Config.optField fields "dynamicScope" <*>
-      Hydra.Config.optField fields "publication"
+      Hydra.Config.optField fields "publication").andThen fun
+      | (name, host, port, profiles, movable, prev, some dyn, pub) =>
+        if !profiles.isEmpty || movable == some true || prev.isSome then
+          .fail "dynamicScope requires a fixed endpoint without legacy profiles"
+        else
+          .ok ⟨name, host, port, .dynamic dyn pub⟩
+      | (name, host, port, profiles, movable, prev, none, pub) =>
+        if pub.isSome then
+          .fail "native retained publication requires dynamicScope"
+        else if let some previous := prev then
+          if movable != some true then
+            .fail "previousEndpoint requires a valid IPv4 endpoint and movableEndpoint"
+          else
+            .ok ⟨name, host, port, .staticProfiles profiles (.movable (some previous))⟩
+        else if movable == some true then
+          .ok ⟨name, host, port, .staticProfiles profiles (.movable none)⟩
+        else
+          .ok ⟨name, host, port, .staticProfiles profiles .fixed⟩
 
 private def Config.orderedProfiles (config : Config) : Array Profile :=
   config.profiles.qsort (fun left right => left.key < right.key)
@@ -148,36 +221,33 @@ def Profile.expected (profile : Profile) (tools : Tools) : LaunchDescriptor.Expe
 def Config.validate (config : Config) (tools : Tools) : IO Unit := do
   unless !config.name.trimAscii.isEmpty && Endpoint.valid ⟨config.host, config.port⟩ do
     throw (IO.userError "configure a named realization worker and IPv4 or DNS endpoint")
-  if let some scope := config.dynamicScope then
-    unless config.profiles.isEmpty && config.movableEndpoint != some true && config.previousEndpoint.isNone do
-      throw (IO.userError "dynamicScope requires a fixed endpoint without legacy profiles")
+  match config.scope with
+  | .dynamic scope _ =>
     unless LaunchDescriptor.validProfile scope.key && scope.originStore == tools.store &&
         !scope.targetStore.trimAscii.isEmpty && !scope.originStore.trimAscii.isEmpty &&
         tools.storeDir.isAbsolute && !scope.systems.isEmpty &&
         scope.systems.all (fun system => !system.trimAscii.isEmpty) do
       throw (IO.userError "configure a valid dynamicScope key, evaluation store, target store, and supported systems")
-    return ()
-  unless config.publication.isNone do
-    throw (IO.userError "native retained publication requires dynamicScope")
-  if config.profiles.isEmpty then throw (IO.userError "configure realization worker profiles or dynamicScope")
-  if let some previous := config.previousEndpoint then
-    unless config.movableEndpoint == some true && previous.valid do
-      throw (IO.userError "previousEndpoint requires a valid IPv4 endpoint and movableEndpoint")
-  let mut keys : Std.HashSet String := {}
-  let mut outputs : Std.HashSet (String × String) := {}
-  for profile in config.profiles do
-    discard <| IO.ofExcept (LaunchDescriptor.encode (profile.expected tools))
-    let output := (profile.derivationPath, profile.outputName)
-    if keys.contains profile.key || outputs.contains output then
-      throw (IO.userError "duplicate native realization worker profile or output")
-    keys := keys.insert profile.key
-    outputs := outputs.insert output
-    let report : Iets.Job := ⟨profile.derivationPath, #[(profile.outputName, some profile.outputPath)]⟩
-    discard <| Hydra.Agent.selectedInstallable tools.storeDir report profile.outputName
-    let some basename := (System.FilePath.mk profile.outputPath).fileName
-      | throw (IO.userError "native realization output path missing")
-    unless basename != "." && basename != ".." && (tools.storeDir / basename).toString == profile.outputPath do
-      throw (IO.userError "the configured native realization output must be in the store directory")
+  | .staticProfiles profiles endpoint =>
+    if profiles.isEmpty then throw (IO.userError "configure realization worker profiles or dynamicScope")
+    if let .movable (some previous) := endpoint then
+      unless previous.valid do
+        throw (IO.userError "previousEndpoint requires a valid IPv4 endpoint and movableEndpoint")
+    let mut keys : Std.HashSet String := {}
+    let mut outputs : Std.HashSet (String × String) := {}
+    for profile in profiles do
+      discard <| IO.ofExcept (LaunchDescriptor.encode (profile.expected tools))
+      let output := (profile.derivationPath, profile.outputName)
+      if keys.contains profile.key || outputs.contains output then
+        throw (IO.userError "duplicate native realization worker profile or output")
+      keys := keys.insert profile.key
+      outputs := outputs.insert output
+      let report : Iets.Job := ⟨profile.derivationPath, #[(profile.outputName, some profile.outputPath)]⟩
+      discard <| Hydra.Agent.selectedInstallable tools.storeDir report profile.outputName
+      let some basename := (System.FilePath.mk profile.outputPath).fileName
+        | throw (IO.userError "native realization output path missing")
+      unless basename != "." && basename != ".." && (tools.storeDir / basename).toString == profile.outputPath do
+        throw (IO.userError "the configured native realization output must be in the store directory")
 
 private def Config.profileFor (config : Config) (job : Iets.Job) (output : String) : Except String Profile := do
   let some profile := config.profiles.find? fun profile =>
@@ -248,23 +318,28 @@ admission. The configured worker uses this same protected database. -/
 def openSQLite (sqlite database : System.FilePath) (pool : String) (slots : UInt64)
     (config : Config) (tools : Tools) (policy : Policy := .direct) : IO Pool := do
   config.validate tools
-  if config.dynamicScope.isSome then
+  match config.scope with
+  | .dynamic _ pub =>
     let store ← ReservedSQLite.openEvidenceStore sqlite database pool slots
     discard <| Hydra.Agent.Recovery.openEvidenceSQLite sqlite database
-    let destination ← config.publication.mapM (NativePublication.openDestination tools.nix tools.nixStore tools.storeDir)
+    let destination ← pub.mapM (NativePublication.openDestination tools.nix tools.nixStore tools.storeDir)
     let scope ← SQLiteMode.bindEvidencedWorker sqlite database
       (policy.binding (config.evidenceBinding tools pool slots (destination.map NativePublication.Destination.binding)))
     let publication ← destination.mapM fun receiving => do
       return (⟨← NativePublication.SQLite.openJournal sqlite database, receiving⟩ : Publication)
     return ⟨.inr store, config, tools, clientFor config (some scope), publication⟩
-  let store ← ReservedSQLite.openStore sqlite database pool slots
-  discard <| Hydra.Agent.Recovery.openSQLite sqlite database
-  if config.movableEndpoint == some true then
-    let legacy := config.previousEndpoint.map fun previous =>
-      { config with host := previous.host, port := previous.port }.binding tools
+  | .staticProfiles profiles (.movable previousEndpoint) =>
+    let store ← ReservedSQLite.openStore sqlite database pool slots
+    discard <| Hydra.Agent.Recovery.openSQLite sqlite database
+    let legacy := previousEndpoint.map fun previous =>
+      ({ config with host := previous.host, port := previous.port,
+                     scope := .staticProfiles profiles .fixed } : Config).binding tools
     let scope ← SQLiteMode.bindMovableWorker sqlite database (config.movableBinding tools pool slots) legacy
-    return ← openWith store config tools (some scope)
-  openWith store config tools
+    openWith store config tools (some scope)
+  | .staticProfiles _ .fixed =>
+    let store ← ReservedSQLite.openStore sqlite database pool slots
+    discard <| Hydra.Agent.Recovery.openSQLite sqlite database
+    openWith store config tools
 
 /-- Enter the same fixed PostgreSQL launch authority as the managed worker.
 The scoped libpq service selects the database, role, and transport. The
@@ -303,7 +378,8 @@ def prepareEvidencePostgres (service : Option RecoveryPostgres.Service)
       pure (← RecoveryPostgres.Routing.openEvidencePool target pool slots, target.transaction)
     | _, _ => throw (IO.userError "dynamicScope requires one PostgreSQL service or route")
   let some lineage := managed.pool.store.lineage | throw (IO.userError "missing managed PostgreSQL ledger")
-  let policy : PostgresMode.Evidence := ⟨pool, slots, lineage.identity, destination.map (·.binding),
+  let identity ← IO.ofExcept (PostgresMode.parseIdentity lineage.identity)
+  let policy : PostgresMode.Evidence := ⟨pool, slots, identity, destination.map (·.binding),
     route.map (·.scope), PostgresMode.authority route⟩
   let route := config.evidenceBinding tools policy.pool policy.slots policy.destination
   let binding := (Json.mkObj [

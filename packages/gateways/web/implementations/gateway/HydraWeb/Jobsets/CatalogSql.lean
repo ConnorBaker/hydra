@@ -42,15 +42,12 @@ public def matchesGrant (entry : Authorized.Entry) (g : GrantObservation) : Bool
   | .pending (some n) | .terminal n _ => n == g.assignment
   | _ => false
 
-private def invalid := IO.userError "inconsistent grant observation"
+private def invalidMsg : String := "inconsistent grant observation"
 
-private def natural (text : String) : IO Nat := do
-  let some n := text.toNat? | throw invalid
-  unless toString n == text do throw invalid
-  return n
+private def invalid := IO.userError invalidMsg
 
 private def identifier (text : String) : IO UInt64 := do
-  let n ← natural text
+  let n ← Hydra.Sql.parseNatIO invalidMsg text
   if h : n < UInt64.size then return UInt64.ofNatLT n h
   throw invalid
 
@@ -64,9 +61,9 @@ public def observe (key : Key) (entry : Authorized.Entry) (row : String) : IO Wo
     | .unknown | .pending none => return observed
     | _ => throw invalid
   let [op, claimant, assignment, held] := row.splitOn ":" | throw invalid
-  unless held == "0" || held == "1" do throw invalid
+  let isHeld ← Hydra.Completion.Sql.parseBoolIO "1" "0" invalidMsg held
   let g : GrantObservation :=
-    ⟨← identifier op, ← identifier claimant, ← natural assignment, held == "1"⟩
+    ⟨← identifier op, ← identifier claimant, ← Hydra.Sql.parseNatIO invalidMsg assignment, isHeld⟩
   unless matchesGrant entry g do throw invalid
   return { observed with grant := some g }
 

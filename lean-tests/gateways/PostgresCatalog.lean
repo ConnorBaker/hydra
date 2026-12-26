@@ -11,7 +11,7 @@ private def drv := "/nix/store/00000000000000000000000000000000-job.drv"
 private def out := "/nix/store/11111111111111111111111111111111-job"
 private def config : NativeWorker.Config := {
   name := "server", host := "127.0.0.1", port := 20070
-  profiles := #[{key := "one", derivationPath := drv, outputName := "out", outputPath := out}] }
+  scope := .staticProfiles #[{key := "one", derivationPath := drv, outputName := "out", outputPath := out}] }
 private def tools : Tools := ⟨"unused", "/unused", "/unused", "daemon", "/nix/store"⟩
 
 def main (args : List String) : IO Unit := do
