@@ -209,13 +209,14 @@ public def Reader.heldCounts (r : Reader) : IO (Array (UInt64 × Nat)) := do
       Agent.ReservationScope.valid route.scope do throw (IO.userError "invalid managed hold route")
   let guard ← IO.ofExcept (PostgresCursor.guardScope r.link.target.cursor)
   let table := ResourceReservedPostgres.table
+  let fleetMatch ← IO.ofExcept (PostgresSql.warmFleetMatch? table route.history route.scope (toString route.claimant))
   let answer ← r.destination.ledger s!"SELECT json_build_array(w.claimant::text, (
       SELECT count(*) FROM {table}.slot_grants s JOIN {table}.recoverable_grants g USING (request_id, generation, operation)
       WHERE s.held AND g.assignment IS NOT NULL AND g.claimant = w.claimant
         AND g.request_id BETWEEN {firstRealization} AND {lastRealization}))
     FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding)
     CROSS JOIN {table}.registration_cursor c CROSS JOIN {table}.warm_workers w
-    WHERE {guard} AND c.source_bound AND {PostgresSql.warmFleetMatch table route.history route.scope (toString route.claimant)}"
+    WHERE {guard} AND c.source_bound AND {fleetMatch}"
   return #[← IO.ofExcept (PostgresSql.parseJsonAs (α := UInt64 × Nat) answer)]
 
 private abbrev ObsM := ReaderT Reader IO
@@ -270,6 +271,55 @@ citation and managed enrollment before it can be shown. -/
 public def inspect (r : Reader) (trigger : Scheduled.Trigger) :
     IO (Option (Grant × Option (SelectedIntent × Call))) := (inspectM trigger).run r
 
+/-- Shared read-only live transfer observer for both single-worker and grouped
+transfers. Handles the READ COMMITTED race between `inventory`, `selectionStatus`,
+and `pendingSelection` so in-flight transfers stay provisional rather than
+failing concurrent GET requests. -/
+public def observeLiveTransfer {α : Type} (l : ManagedWarm.Transfer grouped)
+    (tx : Hydra.Sql.Postgres.Transaction) (g : Grant) (work : Descriptor)
+    (loadRows : IO (Array (SelectedIntent × Key)))
+    (ambiguousMsg missingPendingMsg missingCommittedMsg : String)
+    (checkPending : SelectedIntent → Page → ByteArray → IO Unit)
+    (checkFinished : SelectedIntent → Key → Snapshot → IO (Option (Grant × Option (SelectedIntent × α)))) :
+    IO (Option (Grant × Option (SelectedIntent × α))) := do
+  let checkRows (rows : Array (SelectedIntent × Key)) (pending : Bool) (snap : Snapshot) :
+      IO (Option (Grant × Option (SelectedIntent × α))) := do
+    if rows.isEmpty then
+      unless (← IO.ofExcept (ManagedWarm.resume l work snap)) == snap.position.next do
+        throw (IO.userError missingCommittedMsg)
+      return some (g, none)
+    let [(item, key)] := rows.toList | throw (IO.userError ambiguousMsg)
+    if pending then
+      match ← pendingSelection tx l.policy g with
+      | some (r, citation) =>
+        checkPending item r.page citation
+        return some (g, none)
+      | none =>
+        let (pending2, snap2) ← selectionStatus tx l.policy g
+        if pending2 then
+          throw (IO.userError missingPendingMsg)
+        checkFinished item key snap2
+    else
+      checkFinished item key snap
+  let rows ← loadRows
+  let (pending, snap) ← selectionStatus tx l.policy g
+  if rows.isEmpty && pending then
+    match ← pendingSelection tx l.policy g with
+    | some _ => return some (g, none)
+    | none =>
+      let rows2 ← loadRows
+      let (pending2, snap2) ← selectionStatus tx l.policy g
+      if rows2.isEmpty && pending2 then
+        throw (IO.userError missingPendingMsg)
+      checkRows rows2 pending2 snap2
+  else if rows.isEmpty && !pending &&
+      (← IO.ofExcept (ManagedWarm.resume l work snap)) != snap.position.next then
+    let rows2 ← loadRows
+    let (pending2, snap2) ← selectionStatus tx l.policy g
+    checkRows rows2 pending2 snap2
+  else
+    checkRows rows pending snap
+
 /-- Live read-only single-worker observation for gateway historical GETs.
 Treats an in-flight ticketed transfer (between `accept`/`confirm` and
 `finish`/enrollment) as provisional (`some (g, none)`) rather than failing
@@ -278,16 +328,16 @@ public def observeLive (r : Reader) (trigger : Scheduled.Trigger) :
     IO (Option (Grant × Option (SelectedIntent × Call))) := do
   let some g ← evaluation r trigger | return none
   r.link.target.binding.verify
-  let rows ← r.children trigger
-  let (pending, snapshot) ← selectionStatus r.tx r.link.policy g
   let work ← IO.ofExcept g.work
-  let checkFinished (snap : Snapshot) : IO (Option (Grant × Option (SelectedIntent × Call))) := do
-    match rows.toList with
-    | [] =>
-      unless (← IO.ofExcept (ManagedWarm.resume r.link work snap)) == snap.position.next do
-        throw (IO.userError "missing committed scheduled registration")
-      return some (g, none)
-    | [(item, key)] =>
+  observeLiveTransfer r.link r.tx g work (r.children trigger)
+    "ambiguous scheduled realization"
+    "inconsistent pending scheduled selection"
+    "missing committed scheduled registration"
+    (fun item page citation => do
+      unless (← IO.ofExcept (ManagedWarm.classify r.link r.render g page)) = item &&
+          citation = item.evidence do
+        throw (IO.userError "changed pending scheduled selection"))
+    (fun item key snap => do
       let page ← IO.ofExcept (ManagedWarm.lastPage work snap)
       unless (← IO.ofExcept (ManagedWarm.classify r.link r.render g page)) = item do
         throw (IO.userError "changed scheduled child attribution")
@@ -303,54 +353,7 @@ public def observeLive (r : Reader) (trigger : Scheduled.Trigger) :
           throw (IO.userError "scheduled realization granted without enrollment")
         return some (g, none)
       let _ ← ManagedObservation.progress r.results item call
-      return some (g, some (item, call))
-    | _ => throw (IO.userError "ambiguous scheduled realization")
-  if pending then
-    match ← pendingSelection r.tx r.link.policy g with
-    | some (pendingRange, citation) =>
-      match rows.toList with
-      | [] => return some (g, none)
-      | [(item, _)] =>
-        unless (← IO.ofExcept (ManagedWarm.classify r.link r.render g pendingRange.page)) = item &&
-            citation = item.evidence do
-          throw (IO.userError "changed pending scheduled selection")
-        return some (g, none)
-      | _ => throw (IO.userError "ambiguous scheduled realization")
-    | none =>
-      let (pending2, snapshot2) ← selectionStatus r.tx r.link.policy g
-      if pending2 then
-        throw (IO.userError "inconsistent pending scheduled selection")
-      checkFinished snapshot2
-  else if rows.isEmpty && !pending &&
-      (← IO.ofExcept (ManagedWarm.resume r.link work snapshot)) != snapshot.position.next then
-    -- A concurrent transfer may have inserted the child and cleared pending between reads.
-    let rows2 ← r.children trigger
-    let (_, snapshot2) ← selectionStatus r.tx r.link.policy g
-    match rows2.toList with
-    | [] =>
-      unless (← IO.ofExcept (ManagedWarm.resume r.link work snapshot2)) == snapshot2.position.next do
-        throw (IO.userError "missing committed scheduled registration")
-      return some (g, none)
-    | [(item, key)] =>
-      let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot2)
-      unless (← IO.ofExcept (ManagedWarm.classify r.link r.render g page)) = item do
-        throw (IO.userError "changed scheduled child attribution")
-      let offer ← Early.validateOffer r.destination.config r.rule item
-      let call := ManagedWarm.proposal key offer
-      let orig := ManagedObservation.originalCall call
-      let enrolled ← PostgresAdmission.Identity.observeEnrollment r.destination.bound.source
-        r.destination.bound.writer r.destination.config .managedWarm orig
-      if enrolled.isNone then
-        let view ← ResourceReservedPostgres.Decision.read r.results.ledger r.destination.config.pin
-          r.destination.config.pool r.destination.config.limits orig .managedWarm
-        unless view.winner.isNone do
-          throw (IO.userError "scheduled realization granted without enrollment")
-        return some (g, none)
-      let _ ← ManagedObservation.progress r.results item call
-      return some (g, some (item, call))
-    | _ => throw (IO.userError "ambiguous scheduled realization")
-  else
-    checkFinished snapshot
+      return some (g, some (item, call)))
 
 end ScheduledObservation
 

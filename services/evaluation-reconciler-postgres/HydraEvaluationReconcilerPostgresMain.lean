@@ -232,7 +232,8 @@ private def parseEvidenceSpec (env : ReconcileEnv) (spec : PredecessorEvidenceSp
 private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileEnv IO Unit := fun env => do
   let c := env.cfg.managedWarmQueue
   let link : ManagedWarm.GroupLink := ⟨env.e, env.d, ⟨c.wireHistory, c.scope⟩, c.rule⟩
-  let roster : Roster.Group.Config := ⟨link, env.scope, c.evaluationPlacement, env.trust⟩
+  let roster : Roster.Group.Config :=
+    { link, scope := env.scope, placement := c.evaluationPlacement, trustDirectSuccess := env.trust }
   GroupEvaluationBudget.Postgres.verifySetupLane (fun sql _ => env.d.writer sql true)
     c.wireHistory c.scope c.evaluationGroupBudget env.cfg.project env.cfg.jobset
     env.e.config.pin.identity env.e.config.origin.evaluation env.e.config.allocation

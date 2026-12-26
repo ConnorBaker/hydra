@@ -231,14 +231,17 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
       pure (NamedDelivery.Grpc.client ⟨endpoint.host, endpoint.port.toUInt16, endpoint.deadlineMs⟩ endpoint.maxBytes)
   let target : NamedDelivery.Issue.Target := ⟨p.receiver, p.directory⟩
   let historyEnv : HistoryEnv := ⟨psql, c, p.project, p.jobset⟩
-  let selected ← if grouped then do
-    let (authority, _, _, link) ← (openReadOnlyGroupLinkM "write during grouped publication observation").run historyEnv
-    NamedDelivery.Postgres.Journal.scheduledGroup link (NamedPlacement.encodeOffer c.destination.resourceLimits)
-      p.project p.jobset token c.evaluationPlacement authority target (some NamedPlacement.encodeOffer)
-  else do
-    let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
-    let reader ← (openReaderM offer.claimant).run historyEnv
-    NamedDelivery.Postgres.Journal.scheduled reader p.project p.jobset token c.evaluationPlacement target
+  let selected ← match grouped with
+    | true => do
+      let (authority, _, _, link) ← (openReadOnlyGroupLinkM "write during grouped publication observation").run historyEnv
+      NamedDelivery.Postgres.Journal.scheduledFor true
+        (link, NamedPlacement.encodeOffer c.destination.resourceLimits, authority, some NamedPlacement.encodeOffer)
+        p.project p.jobset token c.evaluationPlacement target
+    | false => do
+      let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
+      let reader ← (openReaderM offer.claimant).run historyEnv
+      NamedDelivery.Postgres.Journal.scheduledFor false reader
+        p.project p.jobset token c.evaluationPlacement target
   let j : NamedDelivery.Postgres.Journal := ⟨(p.postgres.connection psql).transaction, p.identity⟩
   match action with
   | .reserve order => j.reserveFile selected order
@@ -287,30 +290,18 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
       ⟨tx, tx, d.config⟩, ⟨c.wireHistory, c.scope⟩, c.rule⟩
   let resolve := fun key descriptor => do (← resolveWork w client key) descriptor
   let (worker, _) ← Store.Retention.openLocal nix client policy.registry "local" "/nix/store"
-  NamedDelivery.Postgres.Managed.issueGroup link (NamedPlacement.encodeOffer c.destination.resourceLimits)
-    c.evaluationPlacement authority policy.project policy.jobset token w.claimants w.claimant assigned
-    resolve w.directory worker policy.destination order (some NamedPlacement.encodeOffer)
+  NamedDelivery.Postgres.Managed.issueFor true
+    (link, NamedPlacement.encodeOffer c.destination.resourceLimits, authority, w.claimants, w.claimant,
+      resolve, some NamedPlacement.encodeOffer)
+    c.evaluationPlacement policy.project policy.jobset token assigned
+    w.directory worker policy.destination order
 
 
-private def recoverPublished (psql nix nixStore file : System.FilePath) (token : String) : IO Unit := do
-  let json ← Hydra.Cli.parseJsonFile file
-  let (grouped, p) ← IO.ofExcept <| Hydra.Config.decodeStrictObj json
-    #["groupedManaged", "reserveWhileCold", "scalerElection", "workerActivationBarrier", "project", "jobset",
-      "managedWarmQueue", "receiver", "directory", "trustedPublicKey", "cache", "privateS3Cache"]
-    (fun fields =>
-      Prod.mk <$>
-        Hydra.Config.fieldD fields "groupedManaged" false <*>
-        Hydra.Config.Validate.ofExcept (fromJson? (α := PublishedRecovery) json))
-    (s!"unsupported grouped issuer field: {·}")
-  let c := p.managedWarmQueue
-  unless validPublicationPolicy token p.project p.jobset p.receiver p.directory c do
-    throw (IO.userError "invalid published cache recovery policy")
-  let cacheSel ← IO.ofExcept (receivingCache json)
-  unless (← IO.FS.realPath p.directory).toString == p.directory do
-    throw (IO.userError "expected canonical receiving registry directory")
-  let scopeStr := (toJson (p.project, p.jobset)).compress
-  let historyEnv : HistoryEnv := ⟨psql, c, p.project, p.jobset⟩
-  let (req, gen, assignment, artifact, expectedSha256) ← if grouped then do
+private def readPublishedFor (grouped : Bool) (historyEnv : HistoryEnv) (c : ScheduledConfig.Config)
+    (json : Json) (scopeStr token : String) :
+    IO (UInt64 × UInt64 × Authorized.Assignment × Store.PublicationEvidence.Artifact × String) :=
+  match grouped with
+  | true => do
     unless 0 < c.rule.placements.size && c.destination.registry == c.destination.ledger do
       throw (IO.userError "expected a grouped placement configuration")
     IO.ofExcept (Hydra.Config.decodeObj json (checkGroupQueue · c))
@@ -328,9 +319,9 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
         d.config c.wireHistory c.scope effRule item key (some (c.rule.placements.map (·.claimant)))
       | throw (IO.userError "missing successful grouped realization receipt")
     let row := result.grant.row
-    pure (row.call.key.request, row.call.key.generation, row.assignment,
+    return (row.call.key.request, row.call.key.generation, row.assignment,
       result.evidence.result.artifact, result.evidence.closureSha256)
-  else do
+  | false => do
     let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
     let reader ← (openReaderM offer.claimant).run historyEnv
     reader.verifyPolicy
@@ -350,8 +341,29 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
     let some receipt ← NamedRealizationConsumer.Postgres.ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
         reader.results item call 0
       | throw (IO.userError "missing successful managed terminal receipt")
-    pure (call.key.request, call.key.generation, (0 : Authorized.Assignment),
+    return (call.key.request, call.key.generation, (0 : Authorized.Assignment),
       receipt.result.artifact, receipt.closureSha256)
+
+private def recoverPublished (psql nix nixStore file : System.FilePath) (token : String) : IO Unit := do
+  let json ← Hydra.Cli.parseJsonFile file
+  let (grouped, p) ← IO.ofExcept <| Hydra.Config.decodeStrictObj json
+    #["groupedManaged", "reserveWhileCold", "scalerElection", "workerActivationBarrier", "project", "jobset",
+      "managedWarmQueue", "receiver", "directory", "trustedPublicKey", "cache", "privateS3Cache"]
+    (fun fields =>
+      Prod.mk <$>
+        Hydra.Config.fieldD fields "groupedManaged" false <*>
+        Hydra.Config.Validate.ofExcept (fromJson? (α := PublishedRecovery) json))
+    (s!"unsupported grouped issuer field: {·}")
+  let c := p.managedWarmQueue
+  unless validPublicationPolicy token p.project p.jobset p.receiver p.directory c do
+    throw (IO.userError "invalid published cache recovery policy")
+  let cacheSel ← IO.ofExcept (receivingCache json)
+  unless (← IO.FS.realPath p.directory).toString == p.directory do
+    throw (IO.userError "expected canonical receiving registry directory")
+  let scopeStr := (toJson (p.project, p.jobset)).compress
+  let historyEnv : HistoryEnv := ⟨psql, c, p.project, p.jobset⟩
+  let (req, gen, assignment, artifact, expectedSha256) ←
+    readPublishedFor grouped historyEnv c json scopeStr token
   let key := s!"published-{c.wireHistory}-{req}-{gen}-{assignment}"
   let localClient : Store.Nix.Client := ⟨nixStore, "local"⟩
   let verifyOpts ← Store.DurablePublication.verifyTrustOptions p.trustedPublicKey
@@ -447,8 +459,9 @@ private def execute : IssuerCommand → IO Unit
     -- above are read through their distinct read-only service targets.
     let pool ← WarmPool.Postgres.Managed.reopen (w.postgres.connection psql).transaction fleet w.claimant
     let (worker, _) ← Store.Retention.openLocal nix client policy.registry "local" "/nix/store"
-    NamedDelivery.Postgres.Managed.issue reader pool assigned resolve w.directory worker policy.destination
-      policy.project policy.jobset token c.evaluationPlacement order
+    NamedDelivery.Postgres.Managed.issueFor false (reader, pool, resolve)
+      c.evaluationPlacement policy.project policy.jobset token assigned
+      w.directory worker policy.destination order
 
 public def main : List String → IO Unit :=
   Hydra.Cli.dispatchWrappedUnitAt 3 usage parseArgs fun cmd =>

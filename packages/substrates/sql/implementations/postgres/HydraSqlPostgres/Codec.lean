@@ -58,9 +58,14 @@ public def PgHex.parse (s : String) (exactBytes? : Option Nat := none) : Except 
 
 /-- Encode raw bytes into a proof-carrying `PgHex`. -/
 public def PgHex.ofBytes (b : ByteArray) : PgHex :=
-  match PgHex.parse (Hydra.Sql.encodeBlob b) with
-  | .ok h => h
-  | .error _ => ⟨"", by decide, rfl⟩
+  ⟨Hydra.Sql.encodeBlob b, Hydra.Hex.encode_length_even b, Hydra.Hex.encode_all_isLowerHexDigit b⟩
+
+/-- Parsing the canonical lowercase hexadecimal encoding of `b` always succeeds
+and yields `PgHex.ofBytes b`. -/
+public theorem PgHex.parse_ofBytes (b : ByteArray) :
+    PgHex.parse (Hydra.Sql.encodeBlob b) = .ok (PgHex.ofBytes b) := by
+  unfold PgHex.parse PgHex.ofBytes Hydra.Sql.encodeBlob
+  rw [dite_eq_left (Hydra.Hex.encode_length_even b), dite_eq_left (Hydra.Hex.encode_all_isLowerHexDigit b)]
 
 /-- Encode UTF-8 text bytes into a proof-carrying `PgHex`. -/
 public def PgHex.ofUtf8 (s : String) : PgHex :=
@@ -68,9 +73,7 @@ public def PgHex.ofUtf8 (s : String) : PgHex :=
 
 /-- Convert a validated `Hydra.Hex.HexDigest n` into a proof-carrying `PgHex`. -/
 public def PgHex.ofDigest {n : Nat} (d : Hydra.Hex.HexDigest n) : PgHex :=
-  match PgHex.parse d.1 (some n) with
-  | .ok h => h
-  | .error _ => ⟨"", by decide, rfl⟩
+  ⟨d.1, by have h := Hydra.Hex.isLowerHex_length d.2; omega, Hydra.Hex.isLowerHex_all d.2⟩
 
 /-- Format a proof-carrying `PgHex` as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
 @[expose] public def PgHex.sqlBytea (h : PgHex) : String :=

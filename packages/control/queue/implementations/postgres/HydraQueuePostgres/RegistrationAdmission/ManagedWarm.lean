@@ -170,11 +170,13 @@ public def authenticateTransfer (link : Postgres.ManagedWarm.GroupLink)
 /-- Extract the hexadecimal report policy bytes embedded by `ManagedWarm.classify`
 in `item.evidence`'s `managedEvaluation` tuple. -/
 public def policyHex (item : SelectedIntent) : Except String String :=
-  NamedEvaluationMaterialization.Postgres.GroupExpansion.extractPolicyHex item
+  (·.raw) <$> NamedEvaluationMaterialization.Postgres.GroupExpansion.extractPolicyHex item
 
 /-- Select the configured lane for `item`. A single-lane group selects its sole
-lane directly; a shared fleet matches `item.evidence`'s embedded report policy
-bytes uniquely across `lanes`. -/
+lane directly because both `GroupFleet/Runtime.lean` and the law theorem
+`Delivered.scheduled` intentionally permit `policyBytes := none` for single-lane
+groups; a shared fleet matches `item.evidence`'s embedded report policy bytes
+uniquely across `lanes`. -/
 public def selectLane (lanes : Array Lane) (item : SelectedIntent) : Except String Lane := do
   match lanes.toList with
   | [lane] => pure lane
@@ -530,6 +532,51 @@ private def pendingHeldLocksSql (parent : String) (targetOp targetClaimant : UIn
         AND assignment = {assignment} AND descriptor = {targetDesc.sqlBytea};
     IF NOT FOUND THEN RAISE EXCEPTION 'target grant descriptor mismatch'; END IF;"
 
+/-- Shared PL/pgSQL body for atomic fallback activation check, occupancy check,
+quota-demand check (optionally excluding `excludeOp?`), optional pre-grant
+release statements, `record_grant_request`, `slot_grants` insert, and
+`set_config('hydra.replan_outcome', 'replanned', true)`. -/
+private def fallbackReplacementSql (key : Key) (nextOp nextClaimant : UInt64)
+    (prevAssign nextAssign : Authorized.Assignment) (nextDesc : Hydra.Sql.Postgres.PgHex)
+    (excludeOp? : Option UInt64) (releaseBeforeGrant : String := "") : String :=
+  let table := ResourceReservedPostgres.table
+  let parent := PostgresSql.parentKey key
+  let heldFilter := match excludeOp? with
+    | some targetOp =>
+      s!"s.held AND NOT (s.request_id = {key.request} AND s.generation = {key.generation} AND s.operation = {targetOp})"
+    | none => "s.held"
+  s!"IF to_regclass('{table}.warm_worker_activations') IS NOT NULL THEN
+        EXECUTE 'SELECT EXISTS (
+          SELECT 1 FROM {table}.warm_worker_activations a
+          JOIN {table}.warm_workers w USING (claimant)
+          WHERE a.claimant = $1 AND a.activated
+            AND w.instance IS NOT NULL AND a.activated_instance = w.instance)'
+          INTO act_ok USING {nextClaimant}::numeric;
+        IF NOT act_ok THEN
+          PERFORM set_config('hydra.replan_outcome', 'fallback-unavailable', true);
+          RETURN;
+        END IF;
+      END IF;
+      IF EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextOp}) THEN
+        PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
+        RETURN;
+      END IF;
+      IF EXISTS (SELECT 1 FROM generate_subscripts(quota, 1) AS i
+          WHERE demand[i] > quota[i] - (
+            SELECT COALESCE(sum(s.charges[i]), 0) FROM {table}.slot_grants s WHERE {heldFilter}
+          )) THEN
+        PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
+        RETURN;
+      END IF;{releaseBeforeGrant}
+      res := {table}.record_grant_request({key.request}, {key.generation}, {nextOp},
+        {nextClaimant}, '{prevAssign}', {nextDesc.sqlBytea});
+      IF res IS DISTINCT FROM '{nextAssign}' THEN
+        RAISE EXCEPTION 'unexpected replacement assignment result: %', res;
+      END IF;
+      INSERT INTO {table}.slot_grants (request_id, generation, operation, held, charges)
+        VALUES ({key.request}, {key.generation}, {nextOp}, true, demand);
+      PERFORM set_config('hydra.replan_outcome', 'replanned', true);"
+
 /-- Retire an unused held assignment, unconditionally preserving `claimed`
 launches without fencing them. With `requireReplacement = true`, performs
 replacement or no-change atomically. -/
@@ -546,8 +593,7 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
       grant.row.call.request.claimant == targetClaimant do
     throw (IO.userError "grant is not a pending held assignment on the target claimant")
   let targetOp := grant.row.call.operation
-  let targetDesc ← IO.ofExcept <| Hydra.Sql.Postgres.PgHex.parse
-    (← Sql.encodeDispatchDescriptor grant.row.call.request.descriptor)
+  let targetDesc ← ResourceReservedPostgres.encodeDispatchDescriptorPg grant.row.call.request.descriptor
   let table := ResourceReservedPostgres.table
   let parent := PostgresSql.parentKey key
   let locks := pendingHeldLocksSql parent targetOp targetClaimant a targetDesc
@@ -562,9 +608,15 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
     let limits ← ResourceReservedPostgres.ordered config.pool config.limits
     let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextInput.request.descriptor)
     let quota := ResourceReservedPostgres.vector (limits.map fun l => toString l.maximum)
-    let nextDesc ← IO.ofExcept <| Hydra.Sql.Postgres.PgHex.parse
-      (← Sql.encodeDispatchDescriptor nextInput.request.descriptor)
+    let nextDesc ← ResourceReservedPostgres.encodeDispatchDescriptorPg nextInput.request.descriptor
     let nextAssign := a + 1
+    let releaseBefore := s!"
+      INSERT INTO {table}.launches (request_id, generation, assignment, state)
+        VALUES ({key.request}, {key.generation}, {a}, 'retired-unused')
+        ON CONFLICT (request_id, generation, assignment) DO NOTHING;
+      UPDATE {table}.slot_grants SET held = false
+        WHERE {parent} AND operation = {targetOp} AND held;
+      IF NOT FOUND THEN RAISE EXCEPTION 'failed to release retired-unused slot'; END IF;"
     let sql := s!"{ResourceReservedPostgres.lock}
       DO $replan_atomic$
       DECLARE
@@ -584,45 +636,7 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
         IF lstate IS NOT NULL AND lstate <> 'retired-unused' THEN
           RAISE EXCEPTION 'unexpected launch state during unused retirement';
         END IF;
-        IF to_regclass('{table}.warm_worker_activations') IS NOT NULL THEN
-          EXECUTE 'SELECT EXISTS (
-            SELECT 1 FROM {table}.warm_worker_activations a
-            JOIN {table}.warm_workers w USING (claimant)
-            WHERE a.claimant = $1 AND a.activated
-              AND w.instance IS NOT NULL AND a.activated_instance = w.instance)'
-            INTO act_ok USING {nextClaimant}::numeric;
-          IF NOT act_ok THEN
-            PERFORM set_config('hydra.replan_outcome', 'fallback-unavailable', true);
-            RETURN;
-          END IF;
-        END IF;
-        -- Check fallback eligibility and capacity (excluding the target slot's own hold) BEFORE mutating.
-        IF EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextInput.operation}) THEN
-          PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
-          RETURN;
-        END IF;
-        IF EXISTS (SELECT 1 FROM generate_subscripts(quota, 1) AS i
-            WHERE demand[i] > quota[i] - (
-              SELECT COALESCE(sum(s.charges[i]), 0) FROM {table}.slot_grants s
-              WHERE s.held AND NOT (s.request_id = {key.request} AND s.generation = {key.generation} AND s.operation = {targetOp})
-            )) THEN
-          PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
-          RETURN;
-        END IF;
-        INSERT INTO {table}.launches (request_id, generation, assignment, state)
-          VALUES ({key.request}, {key.generation}, {a}, 'retired-unused')
-          ON CONFLICT (request_id, generation, assignment) DO NOTHING;
-        UPDATE {table}.slot_grants SET held = false
-          WHERE {parent} AND operation = {targetOp} AND held;
-        IF NOT FOUND THEN RAISE EXCEPTION 'failed to release retired-unused slot'; END IF;
-        res := {table}.record_grant_request({key.request}, {key.generation}, {nextInput.operation},
-          {nextClaimant}, '{a}', {nextDesc.sqlBytea});
-        IF res IS DISTINCT FROM '{nextAssign}' THEN
-          RAISE EXCEPTION 'unexpected replacement assignment result: %', res;
-        END IF;
-        INSERT INTO {table}.slot_grants (request_id, generation, operation, held, charges)
-          VALUES ({key.request}, {key.generation}, {nextInput.operation}, true, demand);
-        PERFORM set_config('hydra.replan_outcome', 'replanned', true);
+        {fallbackReplacementSql key nextInput.operation nextClaimant a nextAssign nextDesc (some targetOp) releaseBefore}
       END $replan_atomic$;
       SELECT current_setting('hydra.replan_outcome');"
     match ← writer sql false with
@@ -699,8 +713,7 @@ public def replanQuiesced (writer : Tx) (config : Identity.Config) (history scop
   let limits ← ResourceReservedPostgres.ordered config.pool config.limits
   let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextInput.request.descriptor)
   let quota := ResourceReservedPostgres.vector (limits.map fun l => toString l.maximum)
-  let nextDesc ← IO.ofExcept <| Hydra.Sql.Postgres.PgHex.parse
-    (← Sql.encodeDispatchDescriptor nextInput.request.descriptor)
+  let nextDesc ← ResourceReservedPostgres.encodeDispatchDescriptorPg nextInput.request.descriptor
   let nextAssign := a + 1
   let sql := s!"{ResourceReservedPostgres.lock}
     DO $replan_quiesced$
@@ -722,37 +735,7 @@ public def replanQuiesced (writer : Tx) (config : Identity.Config) (history scop
             AND (state = 'retired-unused' OR (state = 'retired-claimed' AND quiet_evidence IS NOT NULL))) THEN
         RAISE EXCEPTION 'released assignment lacks authoritative launch closure evidence';
       END IF;
-      IF to_regclass('{table}.warm_worker_activations') IS NOT NULL THEN
-        EXECUTE 'SELECT EXISTS (
-          SELECT 1 FROM {table}.warm_worker_activations a
-          JOIN {table}.warm_workers w USING (claimant)
-          WHERE a.claimant = $1 AND a.activated
-            AND w.instance IS NOT NULL AND a.activated_instance = w.instance)'
-          INTO act_ok USING {fallbackClaimant}::numeric;
-        IF NOT act_ok THEN
-          PERFORM set_config('hydra.replan_outcome', 'fallback-unavailable', true);
-          RETURN;
-        END IF;
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextInput.operation}) THEN
-        PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
-        RETURN;
-      END IF;
-      IF EXISTS (SELECT 1 FROM generate_subscripts(quota, 1) AS i
-          WHERE demand[i] > quota[i] - (
-            SELECT COALESCE(sum(s.charges[i]), 0) FROM {table}.slot_grants s WHERE s.held
-          )) THEN
-        PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
-        RETURN;
-      END IF;
-      res := {table}.record_grant_request({key.request}, {key.generation}, {nextInput.operation},
-        {fallbackClaimant}, '{a}', {nextDesc.sqlBytea});
-      IF res IS DISTINCT FROM '{nextAssign}' THEN
-        RAISE EXCEPTION 'unexpected replacement assignment result: %', res;
-      END IF;
-      INSERT INTO {table}.slot_grants (request_id, generation, operation, held, charges)
-        VALUES ({key.request}, {key.generation}, {nextInput.operation}, true, demand);
-      PERFORM set_config('hydra.replan_outcome', 'replanned', true);
+      {fallbackReplacementSql key nextInput.operation fallbackClaimant a nextAssign nextDesc none}
     END $replan_quiesced$;
     SELECT current_setting('hydra.replan_outcome');"
   match ← writer sql false with

@@ -160,21 +160,21 @@ public theorem recovered {tx : Tx} {s : Scope} {call : Call} {a b item}
     ∃ reply text, ledger tx s (statement s call) true a = .ok reply b ∧
       (Sql.decodeBlob reply >>= String.fromUTF8?) = some text ∧ decode s call text = .ok item := by
   apply Triple.of_ok ok; unfold recover; vcgen; subst_vars
-  rename_i _ hread h; unfold parse PostgresSql.decodeHexUtf8 at h; rw [Hydra.Hex.decodeUtf8_eq] at h
+  rename_i _ hread h; unfold parse PostgresSql.decodeHexUtf8 Hydra.Sql.decodeHexUtf8 at h; rw [Hydra.Hex.decodeUtf8_eq] at h
   split at h
   · cases h
   · cases h1 : Hydra.Hex.decode ‹_› with
-    | none => simp [h1, throw, bind, Except.bind] at h
+    | none => simp [h1, bind, Except.bind] at h
     | some bs =>
       simp [h1] at h
       cases h2 : String.fromUTF8? bs with
-      | none => simp [h2, throw, bind, Except.bind] at h
+      | none => simp [h2, bind, Except.bind] at h
       | some txt =>
         simp [h2] at h
         cases h3 : decode s call txt with
-        | error _ => simp [h3] at h
+        | error _ => simp [h3, bind, Except.bind] at h
         | ok val =>
-          simp [h3] at h; cases h
+          simp [h3, bind, Except.bind] at h; cases h
           exact ⟨_, txt, hread, by simp [Sql.decodeBlob, h1, h2], h3⟩
 
 /-- Given a faithful read of the bytes protected at insertion, even a

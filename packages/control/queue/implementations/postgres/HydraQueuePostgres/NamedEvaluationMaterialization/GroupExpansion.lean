@@ -356,33 +356,7 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
   let wireHistorySql ← pgHexSql wireHistory
   let scopeSql ← pgHexSql scope
   -- Preflight read-only check: reject incomplete workerActivationBarrier schema before any writes.
-  let barrierStatus ← tx s!"SELECT CASE
-      WHEN to_regclass('{table}.warm_worker_activations') IS NOT NULL
-        AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
-          WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
-            AND t.tgname = 'guard_activation_barrier'
-            AND NOT t.tgisinternal
-            AND t.tgenabled IN ('O', 'A')) THEN 'complete'
-      WHEN to_regclass('{table}.warm_worker_activations') IS NULL
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
-          WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
-            AND t.tgname = 'guard_activation_barrier'
-            AND NOT t.tgisinternal) THEN 'absent'
-      WHEN to_regclass('{table}.warm_worker_activations') IS NULL THEN 'missing_table'
-      WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
-          WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
-            AND t.tgname = 'guard_activation_barrier'
-            AND NOT t.tgisinternal) THEN 'missing_trigger'
-      ELSE 'disabled_trigger'
-    END" true
-  match barrierStatus with
-  | "missing_table" =>
-    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing warm_worker_activations table; provision a fresh fleet")
-  | "missing_trigger" =>
-    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing guard_activation_barrier trigger on recoverable_grants; provision a fresh fleet")
-  | "disabled_trigger" =>
-    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: guard_activation_barrier trigger on recoverable_grants is disabled; provision a fresh fleet")
-  | _ => pure ()
+  discard <| ResourceReservedPostgres.readActivationBarrierRo (Hydra.Sql.ReadOnlyTx.ofReader (tx · true))
   -- Step 1: lock pool and record migration in upfront-provisioned group_migrations.
   let ensureSql := s!"
     DO $lock_pool$ BEGIN
@@ -544,7 +518,7 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
       INSERT INTO {table}.proposal_enrollment (scope, request_id, generation, operation, evidence)
       SELECT (SELECT id FROM hydra_grant_proposals.scopes WHERE name = {PostgresSql.sqlUtf8Bytes newCaller}),
         r.\"requestId\"::numeric, r.\"generation\"::numeric, r.\"operation\"::numeric,
-        decode(r.\"evidenceHex\", 'hex')
+        pg_catalog.decode(r.\"evidenceHex\", 'hex')
       FROM jsonb_to_recordset({PostgresSql.sqlUtf8Text batchJson}::jsonb)
         AS r(\"requestId\" text, \"generation\" text, \"operation\" text, \"evidenceHex\" text)
       ON CONFLICT DO NOTHING;
@@ -553,11 +527,13 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
 private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceReservation.Limit)
     (lane : ParsedLane) : IO Unit := do
   let tx := (lane.queue.evaluator.ledger.connection psql).primaryTransaction
-  let oldHex := Sql.encodeBlob lane.oldPolicyBytes
-  let newHex := Sql.encodeBlob lane.newPolicyBytes
+  let oldPolicyPg := PgHex.ofBytes lane.oldPolicyBytes
+  let newPolicyPg := PgHex.ofBytes lane.newPolicyBytes
+  let oldHex := oldPolicyPg.raw
+  let newHex := newPolicyPg.raw
   let evalLineageSql ← pgHexSql lane.queue.evaluator.ledgerHistory (some 16)
-  let oldPolicySql ← pgHexSql oldHex
-  let newPolicySql ← pgHexSql newHex
+  let oldPolicySql := oldPolicyPg.sqlBytea
+  let newPolicySql := newPolicyPg.sqlBytea
   let oldRuleBytes := (toJson lane.oldRule).compress.toUTF8
   let oldLimitsBytes := (toJson oldLimits).compress.toUTF8
   let sql := s!"
@@ -659,17 +635,18 @@ public def lookupHistorical? (read : String → IO String) (policyHex : String) 
   if reply == "null" || reply.isEmpty then return none
   return some (← IO.ofExcept (PostgresSql.parseJsonAs reply))
 
-/-- Extract the hexadecimal report policy bytes embedded by `ManagedWarm.classify`
-in a citation JSON payload's `managedEvaluation` tuple. -/
-public def extractCitationPolicyHex (citation : ByteArray) : Except String String := do
+/-- Extract the proof-carrying hexadecimal report policy bytes embedded by
+`ManagedWarm.classify` in a citation JSON payload's `managedEvaluation` tuple. -/
+public def extractCitationPolicyHex (citation : ByteArray) : Except String PgHex := do
   let json : Json ← PostgresSql.parseUtf8Json "invalid managed citation UTF-8" citation
   let some first := (← json.getObjValAs? (Array Json) "managedEvaluation")[0]?
     | throw "missing managedEvaluation policy"
-  first.getStr?
+  let raw ← first.getStr?
+  (PgHex.parse raw).mapError fun _ => "invalid historical report policy hex"
 
-/-- Extract the hexadecimal report policy bytes embedded by `ManagedWarm.classify`
-in `item.evidence`'s `managedEvaluation` tuple. -/
-public def extractPolicyHex (item : RealizationHandoff.SelectedIntent) : Except String String :=
+/-- Extract the proof-carrying hexadecimal report policy bytes embedded by
+`ManagedWarm.classify` in `item.evidence`'s `managedEvaluation` tuple. -/
+public def extractPolicyHex (item : RealizationHandoff.SelectedIntent) : Except String PgHex :=
   extractCitationPolicyHex item.evidence
 
 /-- Attempt to resolve the effective `(rule, destinationLimits, policyHex)` for an
@@ -682,12 +659,10 @@ public def resolveRuleForItem? (eRead dRead : String → IO String)
     (currentLimits : Array ResourceReservation.Limit)
     (item : RealizationHandoff.SelectedIntent) :
     IO (Option (NamedEvaluationMaterialization.Rule × Array ResourceReservation.Limit × String)) := do
-  let itemHex ← IO.ofExcept (extractPolicyHex item)
+  let itemPgHex ← IO.ofExcept (extractPolicyHex item)
+  let itemHex := itemPgHex.raw
   if itemHex == currentPolicyHex then
     return some (currentRule, currentLimits, currentPolicyHex)
-  let itemPgHex ← match PgHex.parse itemHex with
-    | .ok h => pure h
-    | .error _ => throw (IO.userError "invalid historical report policy hex")
   let histOk ← eRead s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
     WHERE policy = {itemPgHex.sqlBytea}), 'no')"
   unless histOk == "ok" do
@@ -760,6 +735,23 @@ public def historicalChain (eRead dRead : String → IO String)
     unless histOk == "ok" do continue
     verified := verified.push hist
   return verified
+
+/-- Try `attempt` across verified historical `(histLink, oldLimits)` snapshots
+from `historicalChain` in newest-to-oldest order, falling back to throwing
+`currentErr` when none succeeds. -/
+public def tryHistoricalLinks {α : Type}
+    (link : ManagedWarm.GroupLink) (currentPolicyBytes : ByteArray)
+    (attempt : ManagedWarm.GroupLink → Array ResourceReservation.Limit → IO (Except IO.Error α))
+    (currentErr : IO.Error) : IO α := do
+  let curPolHex := Sql.encodeBlob currentPolicyBytes
+  let entries ← historicalChain (link.evaluator.readTx · true) (link.destination.writer · true) curPolHex
+  for hist in entries do
+    let histLink : ManagedWarm.GroupLink := { link with
+      destination := { link.destination with config := { link.destination.config with limits := hist.oldLimits } }
+      rule := hist.oldRule }
+    if let .ok res ← attempt histLink hist.oldLimits then
+      return res
+  throw currentErr
 
 /-- Verify that a committed report `page` classifies to `item` under either the
 current group policy or a verified historical predecessor recorded in

@@ -11,19 +11,24 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster
 open Hydra.Evaluator DurableQueue
 open Lean (toJson fromJson? Json)
 
-/-- Roles and immutable policy of one supervised traversal. -/
-public structure Config where
+/-- Roles and immutable policy of one supervised traversal, parameterized by
+whether the installed evaluation transfer targets a single worker (`false`) or
+an ordered group (`true`). -/
+public structure TransferConfig (grouped : Bool) where
   /-- Installed evaluator and managed destination. -/
-  link : ManagedWarm.Link
+  link : ManagedWarm.Transfer grouped
   /-- Exact encoded project and jobset. -/
   scope : String
   /-- Accepted evaluator enrollment. -/
   placement : EvaluationEnrollment.Placement
   /-- Whether a direct successful command proves quiescence. -/
   trustDirectSuccess : Bool
-  /-- When enabled, pin the replacement authority and permission to repair
-  previously accepted tickets. The transport address may change. -/
+  /-- When enabled (single-worker transfers), pin the replacement authority and
+  permission to repair previously accepted tickets. -/
   successor : Option (JournalAuthority.Id × Bool) := none
+
+/-- Single-worker supervised traversal configuration. -/
+public abbrev Config := TransferConfig false
 
 /-- Keep the original scope, both ledger and registration identities, worker
 audience and report policy, even when the caller or client endpoint changes. -/
@@ -160,15 +165,7 @@ namespace Group
 
 /-- Poll one scheduled evaluator with a fixed ordered group of managed offers.
 This cursor has no successor journal or replacement policy. -/
-public structure Config where
-  /-- Installed evaluator and dedicated managed fleet. -/
-  link : ManagedWarm.GroupLink
-  /-- Encoded project and jobset. -/
-  scope : String
-  /-- Original evaluator enrollment. -/
-  placement : EvaluationEnrollment.Placement
-  /-- Whether a direct successful command proves quiescence. -/
-  trustDirectSuccess : Bool
+public abbrev Config := TransferConfig true
 
 /-- Check both histories, the shared fleet and the complete ordered rule
 before reading even an empty roster and again before advancing. -/

@@ -199,24 +199,14 @@ private def inspectGroupFetched (link : GroupLink) (render : Render)
           return key).toBaseIO with
       | .ok res => return res
       | .error currentErr =>
-        let curPolicyHex := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)
-        let entries ← OptionT.lift <|
-          GroupExpansion.historicalChain (e.readTx · true) (dest.writer · true) curPolicyHex
-        let mut found? : Option (Producer × Option (SelectedIntent × Key)) := none
-        for hist in entries do
-          let histLink : GroupLink := {link with
-            destination := {dest with config := {dest.config with limits := hist.oldLimits}}
-            rule := hist.oldRule}
-          match ← (observeDeliveredWith (reader link) (some link.policy) histLink (mk hist.oldLimits) trigger g winner.row.call bytes (some target)
-            fun item key => do
-              let _ ← ManagedObservation.observe (dest.writer · true) dest.config link.route.history
-                link.route.scope hist.oldRule item key (some fleetClaimants)
-              return key).toBaseIO with
-          | .ok res => found? := some res; break
-          | .error _ => continue
-        match found? with
-        | some res => return res
-        | none => OptionT.lift (throw currentErr)
+        OptionT.lift <| GroupExpansion.tryHistoricalLinks link link.policyBytes
+          (fun histLink oldLimits =>
+            (observeDeliveredWith (reader link) (some link.policy) histLink (mk oldLimits) trigger g winner.row.call bytes (some target)
+              fun item key => do
+                let _ ← ManagedObservation.observe (dest.writer · true) dest.config link.route.history
+                  link.route.scope histLink.rule item key (some fleetClaimants)
+                return key).toBaseIO)
+          currentErr
 
 /-- Read only the original trigger's assignment-one history. No ticket
 returns none. A checked ticket awaiting delivery exposes its producer but

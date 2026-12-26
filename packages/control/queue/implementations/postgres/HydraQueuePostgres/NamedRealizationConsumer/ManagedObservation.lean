@@ -168,12 +168,13 @@ private def statement (c : Identity.Config) (s : Scope) (w : HeldPage.Window)
   let address := PostgresSql.parentKey k
   let claimants := (fleetClaimants.getD (inputs.map (·.call.request.claimant))).qsort (· < ·)
   let roster := String.intercalate "," (claimants.map toString).toList
+  let fleetMatch ← IO.ofExcept (PostgresSql.warmFleetMatch? table history scope roster)
   return s!"WITH expected(idx, operation, evidence, charges, decision) AS (VALUES {values}),
     matched AS (
       SELECT (SELECT json_agg(json_build_array(idx, decision) ORDER BY idx) FROM expected) AS decisions
       FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding)
       CROSS JOIN {table}.registration_cursor c
-      WHERE {guard} AND c.source_bound AND {PostgresSql.warmFleetMatch table history scope roster}
+      WHERE {guard} AND c.source_bound AND {fleetMatch}
         AND EXISTS (SELECT FROM hydra_jobset_run_registry.queue_origin WHERE singleton AND (evaluation, realization, ledger) = {origins})
         AND EXISTS (SELECT FROM hydra_realization_registration.allocator WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization})
         AND EXISTS (SELECT FROM hydra_realization_registration.bindings WHERE {Enrollment.child expected k})
@@ -188,7 +189,7 @@ private def statement (c : Identity.Config) (s : Scope) (w : HeldPage.Window)
       (SELECT decisions::text FROM matched LIMIT 1),
       (SELECT json_build_object(
         'diagnostic', true,
-        'poolMatched', EXISTS (SELECT FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding) WHERE {PostgresSql.warmFleetMatch table history scope roster}),
+        'poolMatched', EXISTS (SELECT FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding) WHERE {fleetMatch}),
         'cursorBound', EXISTS (SELECT FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding) CROSS JOIN {table}.registration_cursor c WHERE {guard} AND c.source_bound),
         'originMatched', EXISTS (SELECT FROM hydra_jobset_run_registry.queue_origin WHERE singleton AND (evaluation, realization, ledger) = {origins}),
         'allocatorMatched', EXISTS (SELECT FROM hydra_realization_registration.allocator WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization}),
@@ -320,7 +321,7 @@ public structure PlacementResult (Evidence : DispatchHandle → Type)
 /-- Both registration and receipt reads must use the same read-only port.
 A write request fails before reaching the supplied reader. -/
 public def resultReader (read : String → IO String) (c : Identity.Config) : Reader :=
-  let tx := PostgresSql.readOnlyTx "write during placement observation" read
+  let tx := Hydra.Sql.Postgres.readOnlyTx "write during placement observation" read
   ⟨tx, tx, c⟩
 
 /-- Preserve unassigned, refused and unsuccessful comparisons. After an

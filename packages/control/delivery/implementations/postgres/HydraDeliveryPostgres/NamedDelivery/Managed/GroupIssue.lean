@@ -101,4 +101,26 @@ public def issueGroup (link : ManagedWarm.GroupLink) (render : Render)
     sel.registration launch
     directory worker destination file
 
+/-- Mode-parameterized inputs for `issueFor`. -/
+public abbrev IssueSource : Bool → Type
+  | false => ScheduledObservation.Reader × WarmPool.Postgres.Managed.Pool ×
+      (String → IO ExecutionAuthority.NixSelection)
+  | true => ManagedWarm.GroupLink × Render × Evaluator.JournalAuthority.Id ×
+      Array UInt64 × UInt64 × (String → String → IO ExecutionAuthority.NixSelection) ×
+      Option (Array ResourceReservation.Limit → Render)
+
+/-- Issue a scheduled delivery uniformly for single-worker (`grouped = false`)
+and grouped (`grouped = true`) managed transfers. -/
+public def issueFor (grouped : Bool) (source : IssueSource grouped)
+    (placement : EvaluationEnrollment.Placement)
+    (project jobset token : String) (assigned : WorkerInstance)
+    (directory : System.FilePath) (worker : Retention.Registry)
+    (destination : Issue.Target) (file : System.FilePath) : IO Unit :=
+  match grouped, source with
+  | false, (reader, pool, resolve) =>
+    issue reader pool assigned resolve directory worker destination project jobset token placement file
+  | true, (link, render, id, claimants, claimant, resolve, mkRender) =>
+    issueGroup link render placement id project jobset token claimants claimant assigned
+      resolve directory worker destination file mkRender
+
 end Hydra.Controller.NamedDelivery.Postgres.Managed

@@ -192,14 +192,14 @@ END; $claim_launch$;
 
 public abbrev Contract := Dispatch UInt64 UInt64 String
 
-private def bytea (hex : String) : String :=
-  (Hydra.Sql.Postgres.sqlHex? hex).toOption.getD "NULL::bytea"
+private def bytea (hex : String) : IO String :=
+  (·.sqlBytea) <$> IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse hex)
 
 public def exactGrant (key : Key) (dispatch : Contract) : IO String := do
-  let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
+  let descriptor ← bytea (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   return s!"(g.request_id, g.generation, g.operation, g.claimant) =
     ({key.request}, {key.generation}, {dispatch.operation}, {dispatch.claimant})
-    AND g.assignment::text = '{dispatch.assignment}' AND g.descriptor = {bytea descriptor}"
+    AND g.assignment::text = '{dispatch.assignment}' AND g.descriptor = {descriptor}"
 
 public def lockGeneration (history : LaunchHistory) (key : Key) : String := s!"
   DO $$ BEGIN PERFORM 1 FROM {history.table}.recoverable_requests
@@ -233,7 +233,7 @@ private def readPermissionM (key : Key) (dispatch : Contract) : LaunchM Permissi
   Sql.parsePermission invalid (← env.execute (permission env.history exact) true)
 
 public def encodePart (value : String) : IO String :=
-  bytea <$> Sql.encodeLaunchPartHex value
+  Sql.encodeLaunchPartHex value >>= bytea
 
 private def decodePart (encoded : String) : IO String :=
   Sql.decodeLaunchPartIO invalid encoded
@@ -245,13 +245,13 @@ public def exactIdentity (identity : ExecutionIdentity) : IO String := do
 
 private def claimM (key : Key) (dispatch : Contract) (identity : ExecutionIdentity) : LaunchM Claim := do
   let env ← read
-  let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
+  let descriptor ← bytea (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   let boundary ← encodePart identity.boundary
   let occurrence ← encodePart identity.occurrence
   -- Grant allocation and logical resolution acquire the same generation lock.
   let answer ← env.execute s!"
     SELECT {env.history.table}.claim_launch({key.request}, {key.generation}, {dispatch.operation}, {dispatch.claimant},
-      '{dispatch.assignment}', {bytea descriptor}, {boundary}, {occurrence});" false
+      '{dispatch.assignment}', {descriptor}, {boundary}, {occurrence});" false
   Sql.parseClaim invalid answer
 
 private def retireM (key : Key) (dispatch : Contract) : LaunchM Retirement := do
@@ -358,14 +358,14 @@ private def modeLiterals : AuthorityMode → IO (String × String)
     return (← scopeLiteral scope, textLiteral (toJson identity).compress)
 
 private def bindPoolMode (pool : String) (slots : UInt64) (mode : AuthorityMode) : IO String := do
-  let name ← Sql.encodeDispatchDescriptor pool
+  let name ← bytea (← Sql.encodeDispatchDescriptor pool)
   let (scope, identity) ← modeLiterals mode
   -- The surrounding schema transaction serializes first provisioning.
   -- An existing row without a route scope belongs to the fixed authority.
   return s!"ALTER TABLE {table}.slot_pool ADD COLUMN IF NOT EXISTS launch_route_scope text,
       ADD COLUMN IF NOT EXISTS launch_route_authority text;
     INSERT INTO {table}.slot_pool (singleton, name, slots, launch_route_scope, launch_route_authority)
-    VALUES (true, {bytea name}, {slots}, {scope}, {identity}) ON CONFLICT (singleton) DO NOTHING;
+    VALUES (true, {name}, {slots}, {scope}, {identity}) ON CONFLICT (singleton) DO NOTHING;
     DO $bind_launch_authority$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM {table}.slot_pool WHERE singleton
           AND launch_route_scope IS NOT DISTINCT FROM {scope}
@@ -385,11 +385,11 @@ public def openWith (authority : LaunchAuthority) (pool : String) (slots : UInt6
   return (store, launchJournal .status execute none)
 
 private def poolCondition (pool : String) (slots : UInt64) (mode : AuthorityMode) : IO String := do
-  let name ← Sql.encodeDispatchDescriptor pool
+  let name ← bytea (← Sql.encodeDispatchDescriptor pool)
   let (scope, identity) ← modeLiterals mode
   -- A pre-mode fixed pool can serve this detached read without schema setup.
   return s!"EXISTS (SELECT 1 FROM {table}.slot_pool AS pool
-    WHERE singleton AND name = {bytea name} AND slots = {slots}
+    WHERE singleton AND name = {name} AND slots = {slots}
       AND (to_jsonb(pool) ->> 'launch_route_scope') IS NOT DISTINCT FROM {scope}
       AND (to_jsonb(pool) ->> 'launch_route_authority') IS NOT DISTINCT FROM {identity})"
 

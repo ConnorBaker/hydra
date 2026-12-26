@@ -98,15 +98,49 @@ public def Returned (pool : Pool) (sql reply : String) (s t : World) : Prop :=
 of its execution identity. -/
 public def ClaimReply (pool : Pool) (key : Key) (d : GrantRecovery.Dispatch UInt64 UInt64 String)
     (id : ExecutionIdentity) (s t : World) : Prop :=
-  let descriptor := bytea (Sql.encodeBlob d.descriptor.toUTF8)
-  let boundary := bytea (Sql.encodeBlob id.boundary.toUTF8)
-  let occurrence := bytea (Sql.encodeBlob id.occurrence.toUTF8)
+  let descriptor := (Hydra.Sql.Postgres.PgHex.ofBytes d.descriptor.toUTF8).sqlBytea
+  let boundary := (Hydra.Sql.Postgres.PgHex.ofBytes id.boundary.toUTF8).sqlBytea
+  let occurrence := (Hydra.Sql.Postgres.PgHex.ofBytes id.occurrence.toUTF8).sqlBytea
   Returned pool s!"
     SELECT {LaunchHistory.named.table}.claim_launch({key.request}, {key.generation}, {d.operation}, {d.claimant},
       '{d.assignment}', {descriptor}, {boundary}, {occurrence});" "acquired" s t
 
 section
 set_option experimental.vcgen true
+
+private theorem bytea_encode_ok {b : ByteArray} {out : String} {s t : World}
+    (h : bytea (Sql.encodeBlob b) s = .ok out t) :
+    out = (Hydra.Sql.Postgres.PgHex.ofBytes b).sqlBytea ∧ s = t := by
+  unfold bytea at h
+  rw [Hydra.Sql.Postgres.PgHex.parse_ofBytes, IO.ofExcept_ok_eq (ε := String)] at h
+  rw [map_eq_pure_bind] at h
+  obtain ⟨v, _, hv, hp⟩ := EIO.bind_ok h
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok hv
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok hp
+  exact ⟨rfl, rfl⟩
+
+private theorem encode_descriptor_ok {x : String} {out : String} {s t : World}
+    (h : Sql.encodeDispatchDescriptor x s = .ok out t) :
+    out = Sql.encodeBlob x.toUTF8 ∧ s = t := by
+  apply Triple.of_ok h
+  unfold Sql.encodeDispatchDescriptor
+  vcgen
+  · simp_all; subst_vars; rfl
+  · assumption
+
+private theorem part_ok {x : String} {out : String} {s t : World}
+    (h : encodePart x s = .ok out t) :
+    out = (Hydra.Sql.Postgres.PgHex.ofBytes x.toUTF8).sqlBytea ∧ s = t := by
+  unfold encodePart at h
+  obtain ⟨hex, u, h1, h2⟩ := EIO.bind_ok h
+  have ⟨hhex, hu⟩ : hex = Sql.encodeBlob x.toUTF8 ∧ s = u := by
+    apply Triple.of_ok h1
+    unfold Sql.encodeLaunchPartHex
+    vcgen
+    · simp_all; subst_vars; rfl
+    · assumption
+  subst hhex hu
+  exact bytea_encode_ok h2
 
 /-- A fresh permission requires the acquisition reply to this exact
 occurrence and dispatch in the pool's guarded transaction. -/
@@ -115,8 +149,25 @@ public theorem acquired {j : ManagedJournal UInt64 UInt64 String} {id : Executio
     (ok : j.claim key d id s = .ok .acquired t) :
     ClaimReply pool key d id s t := by
   simp only [Pool.journal, launchJournal, Option.some.injEq] at exposed; subst j; dsimp only at ok
-  apply Triple.of_ReaderT_ok ok; unfold claimM Sql.encodeDispatchDescriptor encodePart Sql.encodeLaunchPartHex Sql.parseClaim
-  (vcgen <;> simp_all [ClaimReply, Returned]); assumption
+  change (claimM key d id).run ⟨.named, pool.adapter.execute⟩ s = .ok .acquired t at ok
+  unfold claimM ReaderT.run at ok
+  dsimp only [bind, ReaderT.bind, read, readThe, MonadReaderOf.read, liftM, monadLift, MonadLift.monadLift, pure, ReaderT.pure] at ok
+  obtain ⟨env, s0, henv, ok⟩ := EIO.bind_ok ok
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok henv
+  obtain ⟨raw, s1, hraw, ok⟩ := EIO.bind_ok ok
+  obtain ⟨rfl, rfl⟩ := encode_descriptor_ok hraw
+  obtain ⟨desc, s2, hdesc, ok⟩ := EIO.bind_ok ok
+  obtain ⟨rfl, rfl⟩ := bytea_encode_ok hdesc
+  obtain ⟨bnd, s3, hbnd, ok⟩ := EIO.bind_ok ok
+  obtain ⟨rfl, rfl⟩ := part_ok hbnd
+  obtain ⟨occ, s4, hocc, ok⟩ := EIO.bind_ok ok
+  obtain ⟨rfl, rfl⟩ := part_ok hocc
+  obtain ⟨ans, s5, hans, hparse⟩ := EIO.bind_ok ok
+  unfold Sql.parseClaim at hparse
+  split at hparse <;> first
+    | (obtain ⟨_, rfl⟩ := EIO.pure_ok hparse; exact hans)
+    | (obtain ⟨h, _⟩ := EIO.pure_ok hparse; cases h)
+    | (rw [EIO.throw_eq] at hparse; cases hparse)
 
 /-- The exact replay call received the retained success reply
 for the supplied claimant, assignment and unmodified reference bytes. -/

@@ -32,6 +32,60 @@ open ResourceReservation (Binding Limit Load)
 
 @[expose] public def bytes (value : String) := Hydra.Sql.Postgres.sqlUtf8Bytes value
 
+/-- Validate PostgreSQL dispatch descriptor bounds (≤ 16384 UTF-8 bytes) and return
+a proof-carrying `PgHex` without a `PgHex.parse` round-trip. -/
+public def encodeDispatchDescriptorPg (descriptor : String) : IO Hydra.Sql.Postgres.PgHex := do
+  let raw := descriptor.toUTF8
+  if raw.size > 16384 then
+    throw (IO.userError "SQL dispatch descriptor exceeds 16384 UTF-8 bytes")
+  return Hydra.Sql.Postgres.PgHex.ofBytes raw
+
+/-- Observed state of the fenced worker activation barrier schema on `hydra_resource_reserved`. -/
+public inductive ActivationBarrierSchema where
+  /-- Both `warm_worker_activations` table and enabled `guard_activation_barrier` trigger exist. -/
+  | complete
+  /-- Neither table nor trigger exists (legacy fleet without barrier). -/
+  | absent
+  /-- Trigger exists without `warm_worker_activations`. -/
+  | missingTable
+  /-- Table exists without `guard_activation_barrier`. -/
+  | missingTrigger
+  /-- Both exist, but `guard_activation_barrier` is disabled. -/
+  | disabledTrigger
+  deriving DecidableEq, Repr
+
+/-- Read the activation barrier schema state on a read-only transaction, raising
+a `[known_refusal]` error when the table or trigger is partially provisioned or disabled. -/
+public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
+  let status ← tx.query s!"SELECT CASE
+      WHEN to_regclass('{table}.warm_worker_activations') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
+            AND t.tgname = 'guard_activation_barrier'
+            AND NOT t.tgisinternal
+            AND t.tgenabled IN ('O', 'A')) THEN 'complete'
+      WHEN to_regclass('{table}.warm_worker_activations') IS NULL
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
+            AND t.tgname = 'guard_activation_barrier'
+            AND NOT t.tgisinternal) THEN 'absent'
+      WHEN to_regclass('{table}.warm_worker_activations') IS NULL THEN 'missing_table'
+      WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
+            AND t.tgname = 'guard_activation_barrier'
+            AND NOT t.tgisinternal) THEN 'missing_trigger'
+      ELSE 'disabled_trigger'
+    END"
+  match status with
+  | "complete" => return true
+  | "absent" => return false
+  | "missing_table" =>
+    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing warm_worker_activations table; provision a fresh fleet")
+  | "missing_trigger" =>
+    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing guard_activation_barrier trigger on recoverable_grants; provision a fresh fleet")
+  | _ =>
+    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: guard_activation_barrier trigger on recoverable_grants is disabled; provision a fresh fleet")
+
 @[expose] public def vector (values : Array String) :=
   s!"ARRAY[{String.intercalate "," values.toList}]::bigint[]"
 
