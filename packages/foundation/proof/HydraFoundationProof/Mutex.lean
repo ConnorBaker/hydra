@@ -48,6 +48,36 @@ private theorem Mutex.atomically_eq {ε α β : Type} (m : Std.Mutex α)
   cases m.mutex.lock s
   cases body m.ref _ <;> simp <;> cases m.mutex.unlock _ <;> rfl
 
+/-- Invert a successful `EIO` `Std.Mutex.atomically` call. -/
+public theorem Mutex.atomically_ok_iff {ε α β : Type} (m : Std.Mutex α)
+    (body : Std.AtomicT α (EIO ε) β) (r : β) (s t : World) :
+    m.atomically body s = .ok r t ↔
+      ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .ok r u ∧ (m.mutex.unlock u).state = t := by
+  rw [Mutex.atomically_eq]
+  cases h : body (Mutex.ref m) (m.mutex.lock s).state with
+  | ok r' u =>
+    simp only [EST.Out.ok.injEq]
+    constructor
+    · rintro ⟨rfl, rfl⟩; exact ⟨u, ⟨rfl, rfl⟩, rfl⟩
+    · rintro ⟨u', ⟨rfl, rfl⟩, hu⟩; exact ⟨rfl, hu⟩
+  | error e u =>
+    simp
+
+/-- Invert a failing `EIO` `Std.Mutex.atomically` call. -/
+public theorem Mutex.atomically_error_iff {ε α β : Type} (m : Std.Mutex α)
+    (body : Std.AtomicT α (EIO ε) β) (e : ε) (s t : World) :
+    m.atomically body s = .error e t ↔
+      ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .error e u ∧ (m.mutex.unlock u).state = t := by
+  rw [Mutex.atomically_eq]
+  cases h : body (Mutex.ref m) (m.mutex.lock s).state with
+  | ok r u =>
+    simp
+  | error e' u =>
+    simp only [EST.Out.error.injEq]
+    constructor
+    · rintro ⟨rfl, rfl⟩; exact ⟨u, ⟨rfl, rfl⟩, rfl⟩
+    · rintro ⟨u', ⟨rfl, rfl⟩, hu⟩; exact ⟨rfl, hu⟩
+
 /-- Exact `BaseIO` transition of `Std.Mutex.tryAtomically`. -/
 private theorem Mutex.tryAtomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
     (body : Std.AtomicT α BaseIO β) (s : World) :
