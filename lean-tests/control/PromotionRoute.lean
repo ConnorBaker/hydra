@@ -24,7 +24,7 @@ private def second : Request :=
   ⟨"promote:two", scope, middleRoute, newRoute, position 120⟩
 
 private def evidence (request : Request) (offset : Nat) : Receipt :=
-  let applied := fun offset => { request.watermark with offset }
+  let applied := fun offset => { request.watermark with pos := offset }
   ⟨request, ⟨request, applied offset⟩, ⟨request, .standby, applied (offset + 1)⟩,
     ⟨request, .writer, applied (offset + 2)⟩⟩
 

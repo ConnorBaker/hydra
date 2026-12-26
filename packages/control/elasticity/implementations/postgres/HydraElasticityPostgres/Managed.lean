@@ -416,6 +416,9 @@ public def activationBarrierDdl : String := "
             activated_generation = NULL, activated_revision = NULL,
             activated_host = NULL, activated_port = NULL
         WHERE claimant = NEW.claimant;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'missing warm worker activation row for claimant %', NEW.claimant;
+      END IF;
     ELSIF OLD.instance IS DISTINCT FROM NEW.instance THEN
       UPDATE hydra_resource_reserved.warm_worker_activations
         SET opening_seq = opening_seq + 1,
@@ -432,7 +435,20 @@ public def activationBarrierDdl : String := "
     RETURN NEW;
   END $act$;
   CREATE TRIGGER track_warm_worker_activation_barrier BEFORE UPDATE OF instance ON hydra_resource_reserved.warm_workers
-    FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.track_warm_worker_activation_barrier();"
+    FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.track_warm_worker_activation_barrier();
+  CREATE FUNCTION hydra_resource_reserved.guard_activation_barrier() RETURNS trigger LANGUAGE plpgsql AS $act_grant$
+  BEGIN
+    IF NEW.assignment IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a
+      JOIN hydra_resource_reserved.warm_workers w USING (claimant)
+      WHERE a.claimant = NEW.claimant AND a.activated
+        AND w.instance IS NOT NULL AND a.activated_instance = w.instance) THEN
+      RAISE EXCEPTION 'hydra_activation_barrier_refused' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN NEW;
+  END $act_grant$;
+  CREATE TRIGGER guard_activation_barrier BEFORE INSERT ON hydra_resource_reserved.recoverable_grants
+    FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.guard_activation_barrier();"
 
 /-- Install only on a fresh managed namespace, optionally enabling the fenced
 worker activation barrier. -/

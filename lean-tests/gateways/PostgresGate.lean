@@ -163,7 +163,7 @@ private def check (root : System.FilePath) (cluster : String) (db : Connection)
   let fresh : Writer := ⟨scope, standby, (root / standby.writer).toString⟩
   let fence := receipt.fence.watermark
   let applied := receipt.activated.applied
-  let protectedAt := { applied with offset := retained.flush }
+  let protectedAt := { applied with pos := retained.flush }
   assertThat (boundary < release ∧ fence.offset ≤ closed.flush ∧ applied.offset ≤ activated.flush ∧
     activated.flush ≤ retained.flush ∧ retained.flush ≤ reopened.flush) "completion cut exceeds observed flush"
   let image := fun (pin : Writer) pos (s : Snapshot) =>
@@ -457,7 +457,7 @@ private def checkCached (routes : PromotionRoute.Store) (plan : Plan)
   let guarded ← Postgres.openGuardedWith fun statement _ =>
     Postgres.Gate.transaction endpoint scope primary statement
   let observer := { guarded with read := fun k => readGuarded routes plan k }
-  let changed := { plan.request with watermark := { plan.request.watermark with offset := 1 } }
+  let changed := { plan.request with watermark := { plan.request.watermark with pos := 1 } }
   requireGateError "guarded read route unavailable"
     (readGuarded routes { plan with request := changed } exposed)
   assertThat ((← observer.read exposed) = .unknown) "missing guarded generation was not unknown"

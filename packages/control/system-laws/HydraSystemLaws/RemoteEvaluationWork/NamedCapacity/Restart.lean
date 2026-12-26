@@ -14,6 +14,8 @@ import all HydraAdmission.RemoteEvaluationWork.Descriptor
 import all HydraEvaluationApi.Profiles.Binding
 import all HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import all HydraSystemLaws.EvaluationRpc.Start.Observation
+import all HydraSystemLaws.EvaluationRpc.Start.Observation.Legacy
+import all HydraSystemLaws.EvaluationRpc.Start.Observation.Authority
 import all HydraSystemLaws.Profiles.ManagedObservation
 import all HydraEvaluationRpcLaws.ReportRanges.Fallback
 

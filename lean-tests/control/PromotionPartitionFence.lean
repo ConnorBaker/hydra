@@ -171,7 +171,7 @@ def main : IO Unit := do
   excluded.set (stopped.confirm request)
   expect (.refused .replay) #[.close, .exclude, .replay]
 
-  let crossed := { cut.watermark with lineage := "another timeline", offset := 99 }
+  let crossed := { cut.watermark with lineage := "another timeline", pos := 99 }
   applied.set crossed
   expect (.refused .replay) #[.close, .exclude, .replay]
   applied.set cut.watermark

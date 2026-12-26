@@ -5,6 +5,7 @@ public import HydraTransport.Proto.Canonical
 public import Proto.Wire
 public import HydraTransportLaws.Grpc.Gzip
 public import HydraTransportLaws.Proto.WireRoundtrip
+public import HydraTransportLaws.Proto.StrictRoundtrip
 import all HydraTransport.Proto.Strict
 import all HydraTransport.Proto.Canonical
 import all Proto.Wire

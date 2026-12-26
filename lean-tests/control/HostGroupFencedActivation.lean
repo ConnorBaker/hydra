@@ -213,6 +213,11 @@ def main (args : List String) : IO Unit := do
       let gRefused ← pool19.store.grant ⟨firstRealization, 0⟩ 101 ⟨19, none, desc1⟩
       check (gRefused == .reservationRefused)
         s!"expected .reservationRefused before activation, got {repr gRefused}"
+      -- Direct SQL grant bypass (e.g., replan / successor path) must also be blocked by trigger.
+      rejectContaining
+        (tx s!"SELECT hydra_resource_reserved.record_grant_request({firstRealization}, 0, 102, 19, NULL, decode('{Sql.encodeBlob desc1.toUTF8}', 'hex'))" false)
+        "hydra_activation_barrier_refused"
+        "direct record_grant_request bypass on unactivated worker must be refused by trigger"
       -- Direct Start/claim fence check runs after Case 5 so claimant 19 remains at generation=0 for Case 4.
       let _ := pool20
 
@@ -275,23 +280,21 @@ def main (args : List String) : IO Unit := do
              (actReplay.getObjValAs? Nat "activatedGeneration").toOption == some 0 &&
              (actReplay.getObjValAs? Nat "currentGeneration").toOption == some 1)
         s!"unexpected lost-reply readback after generation advance: {actReplay.compress}"
-      -- Verify held charge is preserved and grant-receipt replay still works after unactivating.
+      -- Seed a second granted-but-unclaimed slot while 19 is activated, then unactivate 19
+      -- to verify both grant-receipt replay AND the Start/claim fence on a pre-existing grant.
+      pool19.store.reserve ⟨firstRealization + 1, 0⟩
+      let descFence ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"fence", #[⟨"cpu", 1⟩]⟩)
+      let gFenceOk ← pool19.store.grant ⟨firstRealization + 1, 0⟩ 201 ⟨19, none, descFence⟩
+      check (gFenceOk == .grant (.recorded (.granted 0)))
+        s!"expected grant 201 to succeed while activated, got {repr gFenceOk}"
+      -- Verify held charges are preserved and grant-receipt replay still works after unactivating.
       let heldBefore ← tx "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true
-      check (heldBefore == "1") s!"expected 1 held charge preserved, got {heldBefore}"
+      check (heldBefore == "2") s!"expected 2 held charges preserved, got {heldBefore}"
       discard <| tx "UPDATE hydra_resource_reserved.warm_worker_activations SET activated = false, activated_instance = NULL, activated_generation = NULL, activated_revision = NULL, activated_host = NULL, activated_port = NULL WHERE claimant = 19; SELECT 'reset'" false
       let gReplay ← pool19.store.grant ⟨firstRealization, 0⟩ 101 ⟨19, none, desc1⟩
       check (gReplay == .grant (.recorded (.granted 0)))
         s!"expected existing grant-receipt replay to remain preserved even when unactivated, got {repr gReplay}"
-      -- Direct Start/claim fence check on an unactivated worker with a pre-existing grant row (using fresh request + SQL bypass).
-      pool19.store.reserve ⟨firstRealization + 1, 0⟩
-      let descFence ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"fence", #[⟨"cpu", 1⟩]⟩)
-      discard <| tx s!"
-        SELECT hydra_resource_reserved.record_grant_request({firstRealization + 1}, 0, 201, 19, NULL, decode('{Sql.encodeBlob descFence.toUTF8}', 'hex'));
-        INSERT INTO hydra_resource_reserved.slot_grants (request_id, generation, operation, held, charges)
-          SELECT request_id, generation, operation, assignment IS NOT NULL, ARRAY[1]::bigint[]
-          FROM hydra_resource_reserved.recoverable_grants
-          WHERE (request_id, generation, operation) = ({firstRealization + 1}, 0, 201);
-        SELECT 'ok'" false
+      -- Direct Start/claim fence check on the unactivated worker with pre-existing unclaimed grant 201.
       let cRefused ← pool19.claimAt route19 actor19 ⟨firstRealization + 1, 0⟩
         ⟨201, 19, 0, descFence⟩ ⟨"b1", "o1"⟩
       check (cRefused == .refused)

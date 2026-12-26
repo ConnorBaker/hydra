@@ -3,7 +3,6 @@ module
 public import HydraPlacementApi.Snapshot.Basic
 public import HydraPlacement.Placement
 public import HydraFoundation.Distinct
-import HydraFoundationProof.Distinct
 import all HydraPlacement.Placement
 import HydraCompletionApi.Capacity
 import HydraCompletionApi.Reservation
@@ -305,6 +304,39 @@ private theorem feasible_of_sum (s : Snapshot) (xs : List Selection)
     refine ⟨final, .cons ?_ trace⟩
     exact ⟨by simp [proposal], apart, trivial, trivial, fun i => Nat.le_trans (Nat.le_add_right _ _) (remaining i)⟩
 
+private theorem allDistinctByGo_eq_true_iff {α : Type} {β : Type}
+    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    (key : α → β) (xs : List α) (seen : Std.HashSet β) :
+    List.allDistinctByGo key xs seen = true ↔
+      (xs.map key).Nodup ∧ ∀ x ∈ xs.map key, x ∉ seen := by
+  fun_induction List.allDistinctByGo key xs seen with
+  | case1 seen => simp
+  | case2 x rest seen k hmem =>
+    constructor
+    · intro hfalse; cases hfalse
+    · rintro ⟨_, hnotmem⟩
+      exact absurd (Std.HashSet.mem_iff_contains.mpr hmem) (hnotmem k (by simp [k]))
+  | case3 x rest seen k hmem ih =>
+    rw [ih, List.map_cons, List.nodup_cons]
+    simp only [List.mem_cons, forall_eq_or_imp, Std.HashSet.mem_insert, beq_iff_eq, not_or]
+    have hk : k ∉ seen := by
+      intro hm
+      have hc := Std.HashSet.mem_iff_contains.mp hm
+      simp [hmem] at hc
+    constructor
+    · rintro ⟨hnodup, hnotmem⟩
+      refine ⟨⟨fun hm => (hnotmem k hm).1 rfl, hnodup⟩, hk, fun y hy => (hnotmem y hy).2⟩
+    · rintro ⟨⟨hkm, hnodup⟩, _, hnotmem⟩
+      refine ⟨hnodup, fun y hy => ⟨fun heq => hkm ?_, hnotmem y hy⟩⟩
+      rw [← heq] at hy
+      exact hy
+
+private theorem allDistinct_eq_true_iff_nodup (xs : List String) :
+    xs.allDistinct = true ↔ xs.Nodup := by
+  unfold List.allDistinct List.allDistinctBy
+  rw [allDistinctByGo_eq_true_iff]
+  simp [Std.HashSet.mem_iff_contains, Std.HashSet.contains_emptyWithCapacity]
+
 private theorem fits_iff (s : Snapshot) (p : Plan) (schema : check s = .ok ())
     (identity : p.snapshotId = s.id) : fits s p = true ↔ validate s p = .ok () := by
   have offeredList : ∀ xs : List Selection, (xs.isEmpty || xs.all (offers s).contains) = true ↔
@@ -312,7 +344,7 @@ private theorem fits_iff (s : Snapshot) (p : Plan) (schema : check s = .ok ())
         x.alternative ∈ r.alternatives.toList := by
     intro xs
     cases xs <;> simp [offers_iff, List.all_eq_true, -Std.HashSet.contains_iff_mem]
-  simp only [fits, Bool.and_eq_true, List.allDistinct_eq_true_iff_nodup, offeredList, bounded, List.all_eq_true, decide_eq_true_eq]
+  simp only [fits, Bool.and_eq_true, allDistinct_eq_true_iff_nodup, offeredList, bounded, List.all_eq_true, decide_eq_true_eq]
   constructor
   · rintro ⟨⟨nodup, offeredAll⟩, capacity⟩
     obtain ⟨final, trace⟩ := feasible_of_sum s p.selected.toList {none} nodup
