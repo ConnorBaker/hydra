@@ -102,8 +102,33 @@ structure LaneObservation where
   ledgerHistory : String
   heldCount : Nat
   usedUnits : Array Charge
-  queuedRegistrations : Nat
-  deriving BEq, DecidableEq, FromJson, ToJson
+  queuedRegistrations : Option Nat
+  deriving BEq, DecidableEq
+
+instance : ToJson LaneObservation where
+  toJson o := Lean.Json.mkObj [
+    ("project", Lean.toJson o.project),
+    ("jobset", Lean.toJson o.jobset),
+    ("ledgerHistory", Lean.toJson o.ledgerHistory),
+    ("heldCount", Lean.toJson o.heldCount),
+    ("usedUnits", Lean.toJson o.usedUnits),
+    ("queuedRegistrations", match o.queuedRegistrations with
+      | some n => Lean.toJson n
+      | none => Lean.Json.null)
+  ]
+
+instance : FromJson LaneObservation where
+  fromJson? j := do
+    let project ← j.getObjValAs? String "project"
+    let jobset ← j.getObjValAs? String "jobset"
+    let ledgerHistory ← j.getObjValAs? String "ledgerHistory"
+    let heldCount ← j.getObjValAs? Nat "heldCount"
+    let usedUnits ← j.getObjValAs? (Array Charge) "usedUnits"
+    let queuedVal ← j.getObjVal? "queuedRegistrations"
+    let queuedRegistrations ← match queuedVal with
+      | .null => pure none
+      | v => some <$> Lean.fromJson? (α := Nat) v
+    pure ⟨project, jobset, ledgerHistory, heldCount, usedUnits, queuedRegistrations⟩
 
 /-- Complete operator inspection snapshot of a shared evaluation budget. -/
 structure Snapshot where

@@ -117,12 +117,12 @@ private def usage := String.intercalate "\n" [
   "       hydra-evaluation-reconciler-postgres --retire-grouped-predecessor CONFIG TRIGGER (--predecessor-quiescent | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
   "       hydra-evaluation-reconciler-postgres --dispose-abandoned-evaluation CONFIG TRIGGER (--journal-fenced | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
   "       hydra-evaluation-reconciler-postgres --takeover-grouped-evaluation CONFIG TRIGGER (--journal-fenced | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
-  "       hydra-evaluation-reconciler-postgres --inspect-group-evaluation-budget CONFIG",
+  "       hydra-evaluation-reconciler-postgres --inspect-group-evaluation-budget CONFIG [PEER_CONFIG ...]",
   "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
 
 private inductive ReconcilerCommand where
   | retry (psql config request : System.FilePath) (action : RetryAction)
-  | inspectGroupBudget (psql path : String)
+  | inspectGroupBudget (psql path : String) (peerPaths : List String)
   | reconcile (psql path : String) (command : Reconciler.Command)
 
 private def parseArgs (args : List String) : Except String ReconcilerCommand :=
@@ -171,7 +171,8 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
   | [psql, "--takeover-grouped-evaluation", path, token, "--termination-evidence", raw] =>
     withToken psql path token (.successors <| .takeoverGroup · (.raw raw))
   | [psql, "--recover-selection", path, token] => withToken psql path token .recover
-  | [psql, "--inspect-group-evaluation-budget", path] => .ok (.inspectGroupBudget psql path)
+  | psql :: "--inspect-group-evaluation-budget" :: path :: peerPaths =>
+    .ok (.inspectGroupBudget psql path peerPaths)
   | [psql, "--install-roster", path] => .ok (.reconcile psql path .install)
   | [psql, "--poll-roster", path] => .ok (.reconcile psql path (.visit .poll))
   | [psql, "--visit-roster", path] => .ok (.reconcile psql path (.visit .scan))
@@ -416,32 +417,47 @@ private def reconcile (psql path : String) (command : Reconciler.Command) : IO U
   if grouped then (reconcileGrouped command).run env
   else (reconcileSingle command).run env
 
-private def inspectGroupBudget (psql path : String) : IO Unit := do
-  let json ← Hydra.Cli.parseJsonFile path
-  let cfg : ReconcilerConfig ← IO.ofExcept (fromJson? json)
-  let c := cfg.managedWarmQueue
-  let scope := (toJson (cfg.project, cfg.jobset)).compress
-  let e ← openLedger psql c.evaluator #[scope] .ordinary
-  let d ← openLedger psql c.destination #[] .managedWarm
-  let dro : Hydra.Sql.Postgres.Transaction := fun sql _ => d.writer sql true
-  let ero : Hydra.Sql.Postgres.Transaction := fun sql _ => e.writer sql true
-  let sro : Hydra.Sql.Postgres.Transaction := fun sql _ => e.source sql true
-  let laneReaders : Array (GroupEvaluationBudget.LaneSpec × Hydra.Sql.Postgres.Transaction ×
-      Option Hydra.Sql.Postgres.Transaction) :=
-    match e.config.allocation with
-    | none => #[]
-    | some alloc =>
+private def inspectGroupBudget (psql path : String) (peerPaths : List String) : IO Unit := do
+  let paths := path :: peerPaths
+  let mut refKey? : Option (String × String) := none
+  let mut seenHistories : Array String := #[]
+  let mut primaryDro? : Option Hydra.Sql.Postgres.Transaction := none
+  let mut laneReaders : Array (GroupEvaluationBudget.LaneSpec × Hydra.Sql.Postgres.Transaction ×
+      Option Hydra.Sql.Postgres.Transaction) := #[]
+  for cfgPath in paths do
+    let json ← Hydra.Cli.parseJsonFile cfgPath
+    let cfg : ReconcilerConfig ← IO.ofExcept (fromJson? json)
+    let c := cfg.managedWarmQueue
+    let poolKey := (c.wireHistory, c.scope)
+    match refKey? with
+    | none => refKey? := some poolKey
+    | some expected =>
+      unless poolKey == expected do
+        throw (IO.userError s!"group evaluation budget config {cfgPath} has mismatched (wireHistory, scope)")
+    let scope := (toJson (cfg.project, cfg.jobset)).compress
+    let e ← openLedger psql c.evaluator #[scope] .ordinary
+    if seenHistories.contains e.config.pin.identity then
+      throw (IO.userError s!"duplicate evaluator ledger history in --inspect-group-evaluation-budget: {e.config.pin.identity}")
+    seenHistories := seenHistories.push e.config.pin.identity
+    if primaryDro?.isNone then
+      let d ← openLedger psql c.destination #[] .managedWarm
+      primaryDro? := some (fun sql _ => d.writer sql true)
+    let ero : Hydra.Sql.Postgres.Transaction := fun sql _ => e.writer sql true
+    let sro : Hydra.Sql.Postgres.Transaction := fun sql _ => e.source sql true
+    if let some alloc := e.config.allocation then
       if 0 < alloc.allocation.first && alloc.allocation.first ≤ alloc.allocation.last &&
           alloc.allocation.last < UInt64.size then
-        #[⟨⟨cfg.project, cfg.jobset, e.config.pin.identity, e.config.origin.evaluation,
-            alloc.allocation.first.toUInt64, alloc.allocation.last.toUInt64⟩, ero, some sro⟩]
-      else #[]
+        laneReaders := laneReaders.push
+          ⟨⟨cfg.project, cfg.jobset, e.config.pin.identity, e.config.origin.evaluation,
+            alloc.allocation.first.toUInt64, alloc.allocation.last.toUInt64⟩, ero, some sro⟩
+  let some dro := primaryDro?
+    | throw (IO.userError "missing group evaluation budget configuration")
   let snap ← GroupEvaluationBudget.Postgres.inspect dro laneReaders
   IO.println snap.compress
 
 private def execute : ReconcilerCommand → IO Unit
   | .retry psql config request action => EvaluationRetry.run psql config request action
-  | .inspectGroupBudget psql path => inspectGroupBudget psql path
+  | .inspectGroupBudget psql path peerPaths => inspectGroupBudget psql path peerPaths
   | .reconcile psql path command => reconcile psql path command
 
 public def main : List String → IO Unit :=

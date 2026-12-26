@@ -32,7 +32,7 @@ private def readOnlyLedgerTx (e : ManagedWarm.Ledger) : Hydra.Sql.Postgres.Trans
   fun sql _ => e.writer sql true
 
 private def admitWithGroupBudget (l : ManagedWarm.Transfer grouped)
-    (policy : GroupEvaluationBudget.Policy) (call : Call) : IO AdmissionLoop.Exit := do
+    (policy : GroupEvaluationBudget.Policy) : IO AdmissionLoop.Exit := do
   let e := l.evaluator
   let c := e.config
   let gtx := l.destination.writer
@@ -51,11 +51,9 @@ private def admitWithGroupBudget (l : ManagedWarm.Transfer grouped)
   let budgetPort : RegistrationAdmission.Port := { basePort with check := checkWithBudget }
   let journal ← PostgresGrantProposalJournal.recoverWith guarded (PostgresAdmission.journalName s)
   let store ← ResourceReservedPostgres.reopen guarded c.pool c.limits c.pin.identity
-  let targetReqId := Planning.requestId call.key
-  let planner (frame : Hydra.Scheduler.Snapshot) : IO (Except String Hydra.Scheduler.Snapshot.Plan) :=
-    return frame.plan.map fun p => { p with selected := p.selected.filter (·.requestId == targetReqId) }
-  let outcome ← (RegistrationAdmission.runOnce budgetPort journal store "evaluation" planner fun events => do
-    for event in events do if let some cause := event.unavailable then throw cause).toBaseIO
+  let outcome ← (RegistrationAdmission.runOnce budgetPort journal store "evaluation"
+    (fun frame => pure frame.plan) fun events => do
+      for event in events do if let some cause := event.unavailable then throw cause).toBaseIO
   match outcome with
   | .ok exit => return exit
   | .error err =>
@@ -66,7 +64,7 @@ private def admitAndObserve (l : ManagedWarm.Transfer grouped) (trigger : Schedu
     {id : JournalAuthority.Id} (route : Protected ε id) (held : IO Unit)
     (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO (Option Grant) := do
   let e := l.evaluator
-  let call ← Scheduled.enroll l trigger route
+  discard <| Scheduled.enroll l trigger route
   let lro := readOnlyLedgerTx e
   if groupBudget.isSome then
     discard <| GroupEvaluationBudget.Postgres.reconcileLane l.destination.writer lro e.config.pin.identity
@@ -75,7 +73,7 @@ private def admitAndObserve (l : ManagedWarm.Transfer grouped) (trigger : Schedu
         PostgresAdmission.Identity.runOnce e.source e.writer e.config 8 "evaluation"
           (fun frame => pure frame.plan) (fun events => do
             for event in events do if let some cause := event.unavailable then throw cause)
-      | some policy => admitWithGroupBudget l policy call
+      | some policy => admitWithGroupBudget l policy
     | throw (IO.userError "interrupted evaluator admission")
   held
   let obs ← Scheduled.observe l trigger route
