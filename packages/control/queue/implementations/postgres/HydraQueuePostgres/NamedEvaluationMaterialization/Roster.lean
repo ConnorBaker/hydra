@@ -23,12 +23,21 @@ public structure TransferConfig (grouped : Bool) where
   placement : EvaluationEnrollment.Placement
   /-- Whether a direct successful command proves quiescence. -/
   trustDirectSuccess : Bool
-  /-- When enabled (single-worker transfers), pin the replacement authority and
-  permission to repair previously accepted tickets. -/
-  successor : Option (JournalAuthority.Id × Bool) := none
 
-/-- Single-worker supervised traversal configuration. -/
-public abbrev Config := TransferConfig false
+/-- Single-worker supervised traversal configuration with optional successor
+authority policy. -/
+public structure Config where
+  /-- Installed evaluator and managed destination. -/
+  link : ManagedWarm.Link
+  /-- Exact encoded project and jobset. -/
+  scope : String
+  /-- Accepted evaluator enrollment. -/
+  placement : EvaluationEnrollment.Placement
+  /-- Whether a direct successful command proves quiescence. -/
+  trustDirectSuccess : Bool
+  /-- When enabled, pin the replacement authority and permission to repair
+  previously accepted tickets. -/
+  successor : Option (JournalAuthority.Id × Bool) := none
 
 /-- Keep the original scope, both ledger and registration identities, worker
 audience and report policy, even when the caller or client endpoint changes. -/
