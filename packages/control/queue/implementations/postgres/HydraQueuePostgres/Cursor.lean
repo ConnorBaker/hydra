@@ -17,8 +17,13 @@ public def sqlBytes (b : ByteArray) : String := Hydra.Sql.Postgres.sqlBytes b
 public def sqlUtf8Bytes (s : String) : String := Hydra.Sql.Postgres.sqlUtf8Bytes s
 /-- Format UTF-8 text as a PostgreSQL `text` expression via `pg_catalog.convert_from(pg_catalog.decode('...', 'hex'), 'UTF8')`. -/
 public def sqlUtf8Text (s : String) : String := Hydra.Sql.Postgres.sqlUtf8Text s
-/-- Format a pre-encoded hex string as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
-public def sqlHex (h : String) : String := s!"pg_catalog.decode('{h}', 'hex')"
+/-- Format an even-length lowercase hex string as a PostgreSQL
+`pg_catalog.decode('...', 'hex')` literal, failing safe to `NULL::bytea` on
+invalid hex so unvalidated strings are never interpolated into SQL. -/
+private def sqlHexOrNull (h : String) : String :=
+  match Hydra.Sql.Postgres.PgHex.parse h with
+  | .ok valid => valid.sqlBytea
+  | .error _ => "NULL::bytea"
 /-- Validate an even-length lowercase hex string and format it as a PostgreSQL
 `pg_catalog.decode('...', 'hex')` literal. -/
 public def sqlHex? (h : String) : Except String String :=
@@ -59,10 +64,11 @@ public def parseCanonicalNat (invalid noncanonical text : String) : Except Strin
 /-- Execute `sql` and require the exact reply `expected`, else throw `msg`. -/
 public def checkReply (tx : Tx) (sql expected msg : String) (ro : Bool := false) : IO Unit := do
   unless (← tx sql ro) == expected do throw (IO.userError msg)
-/-- Wrap a read-only SQL callback so accidental writes fail before reaching `read`. -/
-public def readOnlyTx (msg : String) (read : String → IO String) : Tx := fun sql ro => do
-  unless ro do throw (IO.userError msg)
-  read sql
+/-- Wrap a read-only SQL callback so accidental writes fail before reaching `read`.
+Kept as a compatibility alias for `Hydra.Sql.Postgres.readOnlyTx` while external
+callers migrate. -/
+public def readOnlyTx (msg : String) (read : String → IO String) : Tx :=
+  Hydra.Sql.Postgres.readOnlyTx msg read
 /-- Validate a 16-byte canonical ledger lineage in `table` and return its raw bytes. -/
 public def verifyLineage (pin : LedgerLineage) (table msg : String) : Except String ByteArray := do
   let bytes ← decodeHexExact msg pin.identity (some 16)
@@ -75,9 +81,17 @@ public def parentKey (k : Key) : String :=
 public def warmClaimantsMatch (table claimants : String) : String :=
   s!"f.claimants = ARRAY[{claimants}]::numeric[]
     AND f.claimants = ARRAY(SELECT claimant FROM {table}.warm_workers ORDER BY claimant)"
-/-- SQL predicate pinning `warm_fleet` wire history, scope, and ordered claimants. -/
+/-- SQL predicate pinning `warm_fleet` wire history, scope, and ordered claimants,
+validating both hex arguments with `PgHex.parse`. -/
+public def warmFleetMatch? (table history scope claimants : String) : Except String String := do
+  let h ← Hydra.Sql.Postgres.PgHex.parse history
+  let s ← Hydra.Sql.Postgres.PgHex.parse scope
+  return s!"f.wire_history = {h.sqlBytea} AND f.scope = {s.sqlBytea}
+    AND {warmClaimantsMatch table claimants}"
+/-- SQL predicate pinning `warm_fleet` wire history, scope, and ordered claimants.
+Invalid hex arguments fail safe to `NULL::bytea` (non-matching). -/
 public def warmFleetMatch (table history scope claimants : String) : String :=
-  s!"f.wire_history = {sqlHex history} AND f.scope = {sqlHex scope}
+  s!"f.wire_history = {sqlHexOrNull history} AND f.scope = {sqlHexOrNull scope}
     AND {warmClaimantsMatch table claimants}"
 
 end Hydra.Controller.DurableQueue.PostgresSql

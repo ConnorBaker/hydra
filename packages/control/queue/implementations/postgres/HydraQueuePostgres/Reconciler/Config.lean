@@ -249,7 +249,12 @@ def groupedConfig (command : Command) (json : Json) (c : ScheduledConfig.Config)
       (Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) value)).andThen fun isGrouped =>
         if !isGrouped then .ok false
         else
-          let unsupported := (s!"unsupported grouped field: {·}")
+          let style : ScheduledConfig.RefusalStyle := {
+            unsupportedKey := (s!"unsupported grouped field: {·}")
+            incompatibleKey := (s!"incompatible grouped field: {·}")
+            noncanonicalPlacement := "expected a canonical grouped rule and co-located destination"
+            noncanonicalBudget := "expected canonical grouped evaluation budget"
+          }
           let extraCheck : Hydra.Config.Validate String (Array String) :=
             if obj.contains "managedSuccessorPolling" then
               .fail "managedSuccessorPolling has been removed; use managedSuccessorPolicy: { repair, autoSelect, autoSettle }"
@@ -263,47 +268,15 @@ def groupedConfig (command : Command) (json : Json) (c : ScheduledConfig.Config)
                   .ok #["managedSuccessorPolicy", "managedSuccessor"]
             | _ => .ok #[]
           extraCheck.andThen fun extra =>
-            let topFields := Hydra.Config.checkFields obj (extra ++ #["project", "jobset", "host", "port",
-              "deadlineMs", "reportReconstructionBytes", "interval", "trustDirectSuccess",
-              "managedWarmQueue", "groupedManaged", "scalerElection", "controlledIntake",
-              "reserveWhileCold", "workerActivationBarrier"]) unsupported
-            let compatCheck := #["controlledIntake", "reserveWhileCold", "scalerElection",
-                "workerActivationBarrier"].foldl
-              (init := .ok ()) fun acc key =>
-                match obj.get? key with
-                | none => acc
-                | some v =>
-                  acc *> (Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) v)).andThen fun b =>
-                    if b && key == "controlledIntake" then .fail s!"incompatible grouped field: {key}"
-                    else .ok ()
-            let queueCheck := Hydra.Config.fieldWith obj "managedWarmQueue" fun queueJson =>
-              match queueJson.getObj? with
-              | .error err => .fail err
-              | .ok queue =>
-                let qFields := Hydra.Config.checkFields queue #["evaluator", "destination", "scope",
-                  "wireHistory", "evaluationPlacement", "rule", "evaluationGroupBudget"] unsupported
-                let histCheck (key : String) :=
-                  let extraHist := if key == "evaluator" then #["invocationRange"] else #[]
-                  Hydra.Config.fieldWith queue key fun histJson =>
-                    match histJson.getObj? with
-                    | .error err => .fail err
-                    | .ok hist =>
-                      Hydra.Config.checkFields hist (extraHist ++ #["registry", "ledger",
-                        "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool",
-                        "resourceLimits"]) unsupported *>
-                      Hydra.Config.fieldWith hist "registry"
-                        (Hydra.Config.onlyFieldsJson · #["service", "serviceFile"] unsupported) *>
-                      Hydra.Config.fieldWith hist "ledger"
-                        (Hydra.Config.onlyFieldsJson · #["service", "serviceFile"] unsupported)
-                let canonCheck :=
-                  ((fun r p => 0 < c.rule.placements.size &&
-                      toJson c.destination.registry == toJson c.destination.ledger &&
-                      r == toJson c.rule && p == toJson c.evaluationPlacement) <$>
-                    Hydra.Config.field (α := Json) queue "rule" <*>
-                    Hydra.Config.field (α := Json) queue "evaluationPlacement").andThen fun ok =>
-                      Hydra.Config.Validate.guard ok
-                        "expected a canonical grouped rule and co-located destination"
-                qFields *> histCheck "evaluator" *> histCheck "destination" *> canonCheck
-            topFields *> compatCheck *> queueCheck *> .ok true
+            let schema : Hydra.Config.SchemaObj Unit :=
+              Hydra.Config.SchemaObj.allow (extra ++ #["project", "jobset", "host", "port",
+                "deadlineMs", "reportReconstructionBytes", "interval", "trustDirectSuccess",
+                "groupedManaged"]) *>
+              ScheduledConfig.groupedModeFlagsSchema style *>
+              Hydra.Config.SchemaObj.nestedObj "managedWarmQueue"
+                (ScheduledConfig.Config.groupedSchema style (expected? := some c)
+                  (allowNull := false) (requireColocatedDestination := true))
+                style.unsupportedKey (allowNull := false)
+            schema.checkObj obj style.unsupportedKey *> .ok true
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconciler

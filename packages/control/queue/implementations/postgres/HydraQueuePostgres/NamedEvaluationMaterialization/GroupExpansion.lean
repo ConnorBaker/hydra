@@ -15,6 +15,7 @@ import all HydraQueuePostgres.HeldRound
 import all HydraQueuePostgres.RegistrationAdmission
 import HydraCompletionPostgres.ResourceReserved
 import HydraQueuePostgres.Cursor
+import HydraSqlPostgres.Codec
 
 /-!
 End-to-end fenced, resumable expansion of a shared grouped managed warm pool.
@@ -32,7 +33,10 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansio
 open Lean (Json FromJson ToJson fromJson? toJson)
 open Hydra.Completion Hydra.Completion.ResourceReservedPostgres
 open Hydra.Controller.DurableQueue
-open Hydra.Sql.Postgres (ServiceTarget Transaction)
+open Hydra.Sql.Postgres (ServiceTarget Transaction PgHex)
+
+private def pgHexSql (s : String) (bytes? : Option Nat := none) : IO String := do
+  return (← IO.ofExcept (PgHex.parse s bytes?)).sqlBytea
 
 /-- Input entry for one jobset lane participating in a shared group expansion. -/
 public structure LaneInput where
@@ -346,10 +350,15 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
     newCallerScope := newCaller
   }
   let policiesJson := (toJson policies).compress
+  let destLineageSql ← pgHexSql dest.ledgerHistory (some 16)
+  let oldBindSql ← pgHexSql oldBindHex
+  let newBindSql ← pgHexSql newBindHex
+  let wireHistorySql ← pgHexSql wireHistory
+  let scopeSql ← pgHexSql scope
   -- Step 1: lock pool and record migration in upfront-provisioned group_migrations.
   let ensureSql := s!"
     DO $lock_pool$ BEGIN
-      PERFORM 1 FROM {table}.pool WHERE singleton AND uuid_send(lineage) = decode('{dest.ledgerHistory}', 'hex') FOR UPDATE;
+      PERFORM 1 FROM {table}.pool WHERE singleton AND uuid_send(lineage) = {destLineageSql} FOR UPDATE;
       IF NOT FOUND THEN RAISE EXCEPTION 'missing managed destination pool'; END IF;
       IF to_regclass('{table}.warm_intake') IS NOT NULL OR to_regclass('{table}.warm_lease') IS NOT NULL THEN
         RAISE EXCEPTION 'group expansion requires a plain managed fleet (not intake/leased)';
@@ -357,14 +366,14 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
     END $lock_pool$;
     INSERT INTO {table}.group_migrations
       (from_binding, to_binding, from_claimants, to_claimants, old_caller_scope, new_caller_scope, lane_policies)
-    VALUES (decode('{oldBindHex}', 'hex'), decode('{newBindHex}', 'hex'),
+    VALUES ({oldBindSql}, {newBindSql},
       {oldRoster}, {newRoster}, {PostgresSql.sqlUtf8Text oldCaller}, {PostgresSql.sqlUtf8Text newCaller},
       {PostgresSql.sqlUtf8Text policiesJson}::jsonb)
     ON CONFLICT (to_binding, to_claimants) DO NOTHING;
     DO $check_mig$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM {table}.group_migrations
-        WHERE from_binding = decode('{oldBindHex}', 'hex')
-          AND to_binding = decode('{newBindHex}', 'hex')
+        WHERE from_binding = {oldBindSql}
+          AND to_binding = {newBindSql}
           AND from_claimants = {oldRoster}
           AND to_claimants = {newRoster}
           AND old_caller_scope = {PostgresSql.sqlUtf8Text oldCaller}
@@ -390,7 +399,7 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
       COALESCE((SELECT encode(marker, 'hex') FROM {table}.registration_cursor
         WHERE scope IN ({PostgresSql.sqlBytes oldReg.cursor.key}, {PostgresSql.sqlBytes newReg.cursor.key}) LIMIT 1), ''))
     FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton)
-    WHERE p.singleton AND f.wire_history = decode('{wireHistory}', 'hex') AND f.scope = decode('{scope}', 'hex')"
+    WHERE p.singleton AND f.wire_history = {wireHistorySql} AND f.scope = {scopeSql}"
   let reply ← tx ensureSql false
   let #[curBindHex, isOldRoster, isNewRoster, heldIdHex, heldRevJson, heldMarkerHex, regIdHex, regRevJson, regMarkerHex] ←
     Hydra.Sql.decodeJsonArr "unexpected managed pool state during group expansion" reply
@@ -414,20 +423,24 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
   let newRegMarker ← if regMHex.isEmpty then pure "NULL" else do
     let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid registration_cursor marker" regMHex)
     pure (PostgresSql.sqlUtf8Bytes (← IO.ofExcept (rewrapRegMarker oldReg newReg text)))
-  let heldUpdate := if heldId.isEmpty then "" else s!"
+  let heldUpdate ← if heldId.isEmpty then pure "" else do
+    let heldIdSql ← pgHexSql heldId
+    pure s!"
     DO $upd_held$ BEGIN
-      UPDATE {table}.held_cursor SET binding = decode('{newBindHex}', 'hex'),
+      UPDATE {table}.held_cursor SET binding = {newBindSql},
         scope = {PostgresSql.sqlBytes newHeld.cursor.key},
         marker = CASE WHEN revision = 0 THEN NULL::bytea ELSE {newHeldMarker} END
-      WHERE id = decode('{heldId}', 'hex') AND revision = {heldRev};
+      WHERE id = {heldIdSql} AND revision = {heldRev};
       IF NOT FOUND THEN RAISE EXCEPTION 'held_cursor advanced concurrently; retry group expansion'; END IF;
     END $upd_held$;"
-  let regUpdate := if regId.isEmpty then "" else s!"
+  let regUpdate ← if regId.isEmpty then pure "" else do
+    let regIdSql ← pgHexSql regId
+    pure s!"
     DO $upd_reg$ BEGIN
-      UPDATE {table}.registration_cursor SET binding = decode('{newBindHex}', 'hex'),
+      UPDATE {table}.registration_cursor SET binding = {newBindSql},
         scope = {PostgresSql.sqlBytes newReg.cursor.key},
         marker = CASE WHEN revision = 0 THEN NULL::bytea ELSE {newRegMarker} END
-      WHERE id = decode('{regId}', 'hex') AND revision = {regRev};
+      WHERE id = {regIdSql} AND revision = {regRev};
       IF NOT FOUND THEN RAISE EXCEPTION 'registration_cursor advanced concurrently; retry group expansion'; END IF;
     END $upd_reg$;"
   let reindexSql := if oldLimits.size < newLimits.size then
@@ -446,9 +459,9 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
   let poolUpdate := if needPoolUpdate then s!"
     DO $check_new$ BEGIN
       PERFORM 1 FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton)
-        WHERE p.singleton AND uuid_send(p.lineage) = decode('{dest.ledgerHistory}', 'hex')
-          AND p.binding = decode('{oldBindHex}', 'hex')
-          AND f.wire_history = decode('{wireHistory}', 'hex') AND f.scope = decode('{scope}', 'hex')
+        WHERE p.singleton AND uuid_send(p.lineage) = {destLineageSql}
+          AND p.binding = {oldBindSql}
+          AND f.wire_history = {wireHistorySql} AND f.scope = {scopeSql}
           AND (f.claimants = {oldRoster} OR f.claimants = {newRoster}) FOR UPDATE OF p, f;
       IF NOT FOUND THEN RAISE EXCEPTION 'managed pool changed concurrently during group expansion'; END IF;
       IF EXISTS (SELECT 1 FROM {table}.recoverable_grants g
@@ -458,9 +471,9 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
       END IF;
     END $check_new$;
     {reindexSql}INSERT INTO {table}.warm_workers (claimant) SELECT unnest({addRoster}) ON CONFLICT (claimant) DO NOTHING;
-    UPDATE {table}.pool SET binding = decode('{newBindHex}', 'hex') WHERE singleton;
+    UPDATE {table}.pool SET binding = {newBindSql} WHERE singleton;
     UPDATE {table}.warm_fleet
-      SET binding = decode('{newBindHex}', 'hex'), claimants = {newRoster}, epoch = epoch + 1, pulse = pulse + 1;" else ""
+      SET binding = {newBindSql}, claimants = {newRoster}, epoch = epoch + 1, pulse = pulse + 1;" else ""
   let applySql := s!"{poolUpdate}{heldUpdate}{regUpdate}
     INSERT INTO hydra_grant_proposals.scopes (name) VALUES ({PostgresSql.sqlUtf8Bytes newCaller})
       ON CONFLICT (name) DO NOTHING;
@@ -508,23 +521,26 @@ private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceRese
   let tx := (lane.queue.evaluator.ledger.connection psql).primaryTransaction
   let oldHex := Sql.encodeBlob lane.oldPolicyBytes
   let newHex := Sql.encodeBlob lane.newPolicyBytes
+  let evalLineageSql ← pgHexSql lane.queue.evaluator.ledgerHistory (some 16)
+  let oldPolicySql ← pgHexSql oldHex
+  let newPolicySql ← pgHexSql newHex
   let oldRuleBytes := (toJson lane.oldRule).compress.toUTF8
   let oldLimitsBytes := (toJson oldLimits).compress.toUTF8
   let sql := s!"
     DO $lock_eval$ BEGIN
       PERFORM 1 FROM {table}.pool WHERE singleton
-        AND uuid_send(lineage) = decode('{lane.queue.evaluator.ledgerHistory}', 'hex') FOR UPDATE;
+        AND uuid_send(lineage) = {evalLineageSql} FOR UPDATE;
       IF NOT FOUND THEN
         RAISE EXCEPTION 'missing evaluator pool for lane %/%', {PostgresSql.sqlUtf8Text lane.project}, {PostgresSql.sqlUtf8Text lane.jobset};
       END IF;
     END $lock_eval$;
     INSERT INTO {table}.report_policy_history (policy, rule_json, destination_limits)
-      VALUES (decode('{oldHex}', 'hex'), {PostgresSql.sqlBytes oldRuleBytes}, {PostgresSql.sqlBytes oldLimitsBytes})
+      VALUES ({oldPolicySql}, {PostgresSql.sqlBytes oldRuleBytes}, {PostgresSql.sqlBytes oldLimitsBytes})
       ON CONFLICT (policy) DO NOTHING;
     DO $swap_policy$ BEGIN
-      IF EXISTS (SELECT 1 FROM {table}.report_policy WHERE singleton AND policy = decode('{oldHex}', 'hex')) THEN
-        UPDATE {table}.report_policy SET policy = decode('{newHex}', 'hex') WHERE singleton;
-      ELSIF NOT EXISTS (SELECT 1 FROM {table}.report_policy WHERE singleton AND policy = decode('{newHex}', 'hex')) THEN
+      IF EXISTS (SELECT 1 FROM {table}.report_policy WHERE singleton AND policy = {oldPolicySql}) THEN
+        UPDATE {table}.report_policy SET policy = {newPolicySql} WHERE singleton;
+      ELSIF NOT EXISTS (SELECT 1 FROM {table}.report_policy WHERE singleton AND policy = {newPolicySql}) THEN
         RAISE EXCEPTION 'unexpected report policy for lane %/%', {PostgresSql.sqlUtf8Text lane.project}, {PostgresSql.sqlUtf8Text lane.jobset};
       END IF;
     END $swap_policy$;
@@ -557,12 +573,13 @@ private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceRese
         throw (IO.userError "trigger_cursor marker scope disagrees with row scope")
       let updated := (toJson (newScopeText, pos)).compress
       pure (PostgresSql.sqlUtf8Bytes updated)
+    let rowIdSql ← pgHexSql row.id
     updates := updates.push s!"
       DO $upd_trig$ BEGIN
         UPDATE {table}.trigger_cursor SET
           scope = {PostgresSql.sqlUtf8Bytes newScopeText},
           marker = CASE WHEN revision = 0 THEN NULL::bytea ELSE {newMarkerSql} END
-        WHERE id = decode('{row.id}', 'hex') AND revision = {row.revision};
+        WHERE id = {rowIdSql} AND revision = {row.revision};
         IF NOT FOUND THEN RAISE EXCEPTION 'trigger_cursor advanced concurrently; retry group expansion'; END IF;
       END $upd_trig$;"
   if !updates.isEmpty then
@@ -582,10 +599,10 @@ public def expandGroup (psql : System.FilePath) (cfg : Config)
     migrateLane psql oldLimits lane
   let newW := HeldPage.window ⟨"hydra_resource_reserved", dest.ledgerHistory, pure ()⟩
     dest.pool newLimits 0 0 .managedWarm
-  let newBindHex := Sql.encodeBlob newW.binding
+  let newBindSql ← pgHexSql (Sql.encodeBlob newW.binding)
   PostgresSql.checkReply managedTx s!"
     UPDATE {table}.group_migrations SET completed = true
-      WHERE to_binding = decode('{newBindHex}', 'hex') AND to_claimants = {rosterSql newClaimants};
+      WHERE to_binding = {newBindSql} AND to_claimants = {rosterSql newClaimants};
     SELECT 'done'" "done" "failed to finalize group migration"
   let updatedReceipts := lanes.map fun lane =>
     let updatedDest := (toJson dest).setObjVal! "resourceLimits" (toJson newLimits)
@@ -634,10 +651,11 @@ public def resolveRuleForItem? (eRead dRead : String → IO String)
   let itemHex ← IO.ofExcept (extractPolicyHex item)
   if itemHex == currentPolicyHex then
     return some (currentRule, currentLimits, currentPolicyHex)
-  unless (Hydra.Sql.decodeBlob itemHex).isSome do
-    throw (IO.userError "invalid historical report policy hex")
+  let itemPgHex ← match PgHex.parse itemHex with
+    | .ok h => pure h
+    | .error _ => throw (IO.userError "invalid historical report policy hex")
   let histOk ← eRead s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
-    WHERE policy = decode('{itemHex}', 'hex')), 'no')"
+    WHERE policy = {itemPgHex.sqlBytea}), 'no')"
   unless histOk == "ok" do
     return none
   let itemLit := PostgresSql.sqlUtf8Text itemHex
@@ -702,9 +720,9 @@ public def historicalChain (eRead dRead : String → IO String)
   let entries : Array HistoricalPolicy ← IO.ofExcept (PostgresSql.parseJsonAs chainReply)
   let mut verified : Array HistoricalPolicy := #[]
   for hist in entries do
-    unless (Hydra.Sql.decodeBlob hist.oldPolicy).isSome do continue
+    let .ok histPgHex := PgHex.parse hist.oldPolicy | continue
     let histOk ← eRead s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
-      WHERE policy = decode('{hist.oldPolicy}', 'hex')), 'no')"
+      WHERE policy = {histPgHex.sqlBytea}), 'no')"
     unless histOk == "ok" do continue
     verified := verified.push hist
   return verified

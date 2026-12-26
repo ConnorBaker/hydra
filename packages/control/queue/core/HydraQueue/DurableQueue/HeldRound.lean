@@ -29,28 +29,38 @@ private def Role.name : Role → String
   | .evaluation .. => "evaluation"
   | .realization .. => "realization"
 
-/-- A wake observation for this role and ledger. The original comparison
-and its assignment travel together. Dispatch still needs authorization. -/
-structure Grant (role : Role) (pin : LedgerLineage) where
+/-- A wake observation for this role and ledger, polymorphic over operation,
+claimant, and descriptor types. The original comparison and its assignment
+travel together. Dispatch still needs authorization. -/
+structure GrantOf (role : Role) (pin : LedgerLineage)
+    (Op : Type := UInt64) (Claimant : Type := UInt64) (Descriptor : Type := String) where
   /-- The full request, operation and comparison inputs. -/
-  call : Hydra.GrantProposal.Call UInt64 UInt64 String
+  call : Hydra.GrantProposal.Call Op Claimant Descriptor
   /-- The assignment retained by that exact comparison. -/
   assignment : Authorized.Assignment
 
+/-- Concrete wake observation specialized to `UInt64` operations/claimants and `String` descriptors. -/
+abbrev Grant (role : Role) (pin : LedgerLineage) := GrantOf role pin
+
 variable {role : Role} {pin : LedgerLineage}
 
-/-- Read one page at the saved revision. The provider owns the opaque
-marker, fixed upper bound, wrap policy and compare-and-set. -/
-structure Source (role : Role) (pin : LedgerLineage) where
+/-- Polymorphic source reading one page at the saved revision. The provider
+owns the opaque marker, fixed upper bound, wrap policy and compare-and-set. -/
+structure SourceOf (role : Role) (pin : LedgerLineage)
+    (Op : Type := UInt64) (Claimant : Type := UInt64) (Descriptor : Type := String) where
   /-- Observe the cursor and its revision-specific advance operation. -/
   observe : IO WindowCursor
   /-- Read from the observed marker, returning the next marker when available. -/
-  read : Option String → IO (Array (Grant role pin) × Option String)
+  read : Option String → IO (Array (GrantOf role pin Op Claimant Descriptor) × Option String)
 
-/-- Start every visit before joining using a configurable log sink. An
-unavailable worker does not prevent another grant on this page from being considered. -/
-def considerWithLog (log : String → IO Unit) (visit : Grant role pin → IO Unit)
-    (rows : Array (Grant role pin)) : IO Bool := do
+/-- Concrete wake source specialized to `UInt64` operations/claimants and `String` descriptors. -/
+abbrev Source (role : Role) (pin : LedgerLineage) := SourceOf role pin
+
+/-- Polymorphic variant of `considerWithLog`: start every visit before joining
+using a configurable log sink. -/
+def considerWithLogOf {Op Claimant Descriptor : Type} [ToString Op]
+    (log : String → IO Unit) (visit : GrantOf role pin Op Claimant Descriptor → IO Unit)
+    (rows : Array (GrantOf role pin Op Claimant Descriptor)) : IO Bool := do
   let tasks ← rows.mapM fun row => IO.asTask (prio := .dedicated) (visit row)
   let mut failed := false
   for (row, task) in rows.zip tasks do
@@ -61,21 +71,34 @@ def considerWithLog (log : String → IO Unit) (visit : Grant role pin → IO Un
       log s!"hydra-scheduler: held {role.name} {anchor}: {cause}"
   return failed
 
+/-- Start every visit before joining using a configurable log sink. An
+unavailable worker does not prevent another grant on this page from being considered. -/
+def considerWithLog (log : String → IO Unit) (visit : Grant role pin → IO Unit)
+    (rows : Array (Grant role pin)) : IO Bool :=
+  considerWithLogOf log visit rows
+
 /-- Start every visit before joining. An unavailable worker does not
 prevent another grant on this page from being considered. -/
 def consider (visit : Grant role pin → IO Unit) (rows : Array (Grant role pin)) : IO Bool :=
   considerWithLog IO.eprintln visit rows
 
-/-- Recheck any additional role-specific binding after all joins, before
-attempting to save the marker, using a configurable log sink. -/
-def runWithLog (log : String → IO Unit) (source : Source role pin)
-    (visit : Grant role pin → IO Unit) (verify : IO Unit) (once : Bool) : IO Unit :=
+/-- Polymorphic variant of `runWithLog`. -/
+def runWithLogOf {Op Claimant Descriptor : Type} [ToString Op]
+    (log : String → IO Unit) (source : SourceOf role pin Op Claimant Descriptor)
+    (visit : GrantOf role pin Op Claimant Descriptor → IO Unit)
+    (verify : IO Unit) (once : Bool) : IO Unit :=
   WindowCursor.withPage source.observe source.read fun rows finish => do
-    let failed ← considerWithLog log visit rows
+    let failed ← considerWithLogOf log visit rows
     verify
     finish do
       if failed && once then
         throw (IO.userError s!"the {role.name} pass had unavailable observations")
+
+/-- Recheck any additional role-specific binding after all joins, before
+attempting to save the marker, using a configurable log sink. -/
+def runWithLog (log : String → IO Unit) (source : Source role pin)
+    (visit : Grant role pin → IO Unit) (verify : IO Unit) (once : Bool) : IO Unit :=
+  runWithLogOf log source visit verify once
 
 /-- Recheck any additional role-specific binding after all joins, before
 attempting to save the marker. Report a one-shot failure after that attempt. -/

@@ -13,6 +13,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import all HydraQueuePostgres.NamedEvaluationConsumer
 import HydraCompletionPostgres.ResourceReserved
 import HydraQueuePostgres.Cursor
+import HydraFoundation.Hex
 
 /-!
 Fenced settlement of completed assignment-1 grouped evaluator successors and
@@ -691,16 +692,17 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
   let lro : Hydra.Sql.Postgres.Transaction := fun sql _ => link.evaluator.writer sql true
   let predGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity g.call
   let succGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity nextCall
-  let groupDemand? ← match groupBudget with
+  let stageToken? ← match groupBudget with
     | none => pure none
     | some policy =>
+      let tok ← Hydra.Hex.randomHex 32
       discard <| GroupEvaluationBudget.Postgres.reconcileLane gtx lro c.pin.identity
       let gd ← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand nextCall)
       let staged ← GroupEvaluationBudget.Postgres.beginTakeoverSwap gtx policy predGid succGid 1
-        nextCall.request.claimant gd
+        nextCall.request.claimant gd tok
       unless staged do
         throw (IO.userError "group evaluation budget saturated for takeover swap")
-      pure (some (policy, gd))
+      pure (some (policy, gd, tok))
   let seededReply ← try
     link.tx s!"{ResourceReservedPostgres.lock}
     DO $takeover$
@@ -788,10 +790,10 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     END $takeover$;
     SELECT current_setting('hydra.takeover_seeded')" false
   catch err =>
-    if groupBudget.isSome then
-      discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap gtx lro predGid succGid).toBaseIO
+    if let some (_, _, tok) := stageToken? then
+      discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap gtx lro predGid succGid tok).toBaseIO
     throw err
-  if let some (policy, groupDemand) := groupDemand? then
+  if let some (policy, groupDemand, _) := stageToken? then
     GroupEvaluationBudget.Postgres.completeTakeoverSwapWith gtx policy predGid succGid 1
       nextCall.request.claimant groupDemand
   let seeded ← match seededReply with

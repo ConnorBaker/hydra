@@ -83,7 +83,25 @@ structure HoldEntry where
   /-- When `some predOp`, this entry is staged for an atomic takeover swap
   replacing the held grant `(id.ledgerHistory, id.request, id.generation, predOp)`. -/
   swappingFrom : Option UInt64 := none
-  deriving BEq, DecidableEq, FromJson, ToJson
+  /-- Caller-scoped lease tokens keeping a staged takeover swap protected while
+  multiple concurrent callers share it. Empty once settled or released. -/
+  stageTokens : Array String := #[]
+  deriving BEq, DecidableEq, ToJson
+
+instance : FromJson HoldEntry where
+  fromJson? j := do
+    let id ← j.getObjValAs? GrantId "id"
+    let assignment ← j.getObjValAs? Nat "assignment"
+    let claimant ← j.getObjValAs? UInt64 "claimant"
+    let demand ← j.getObjValAs? (Array Charge) "demand"
+    let held ← j.getObjValAs? Bool "held"
+    let swappingFrom ← match j.getObjVal? "swappingFrom" with
+      | .error _ | .ok .null => pure none
+      | .ok v => some <$> Lean.fromJson? (α := UInt64) v
+    let stageTokens ← match j.getObjVal? "stageTokens" with
+      | .error _ | .ok .null => pure #[]
+      | .ok v => Lean.fromJson? (α := Array String) v
+    pure ⟨id, assignment, claimant, demand, held, swappingFrom, stageTokens⟩
 
 /-- Pure group-budget state across all enrolled lanes. -/
 structure State where
@@ -293,20 +311,35 @@ inductive SwapResult where
   | conflicting
   deriving BEq, DecidableEq
 
+/-- Append `token` to `tokens` if non-empty and not already present. -/
+def addStageToken (tokens : Array String) (token : String) : Array String :=
+  if token.isEmpty || tokens.contains token then tokens else tokens.push token
+
 /-- Stage a successor grant `succ` with `swappingFrom = some predOp` replacing
 the currently held `predOp` on the same `(ledgerHistory, request, generation)`.
 Rejects swap chains (`pred.swappingFrom.isSome`) and multiple active swaps
-targeting the same predecessor. -/
-def State.beginSwap (s : State) (succ : HoldEntry) (predOp : UInt64) : SwapResult :=
+targeting the same predecessor. Records caller `stageToken` (deduplicated)
+when non-empty so concurrent callers cannot prematurely cancel each other's
+staged swap. -/
+def State.beginSwap (s : State) (succ : HoldEntry) (predOp : UInt64)
+    (stageToken : String := "") : SwapResult :=
   let predId : GrantId := { succ.id with operation := predOp }
-  let stagedEntry : HoldEntry := { succ with held := true, swappingFrom := some predOp }
+  let initialTokens : Array String := addStageToken #[] stageToken
+  let stagedEntry : HoldEntry :=
+    { succ with held := true, swappingFrom := some predOp, stageTokens := initialTokens }
   match s.findGrant? succ.id with
   | some existing =>
     if existing.held && existing.swappingFrom == some predOp &&
         existing.assignment == succ.assignment &&
         existing.claimant == succ.claimant &&
         existing.demand == succ.demand then
-      .staged s true
+      let updatedTokens := addStageToken existing.stageTokens stageToken
+      if updatedTokens == existing.stageTokens then
+        .staged s true
+      else
+        let next := s.grants.map fun e =>
+          if e.id == succ.id then { e with stageTokens := updatedTokens } else e
+        .staged { s with grants := next } true
     else .conflicting
   | none =>
     match s.grants.find? (fun p => p.id == predId && p.held) with
@@ -320,7 +353,8 @@ def State.beginSwap (s : State) (succ : HoldEntry) (predOp : UInt64) : SwapResul
         if candidate.fitsPolicy then .staged candidate false else .saturated
 
 /-- Finalize a staged takeover swap after the source ledger confirms `predOp` is
-no longer held and `succId` is held: marks `predOp` unheld and clears `swappingFrom`. -/
+no longer held and `succId` is held: marks `predOp` unheld and clears
+`swappingFrom` and `stageTokens`. -/
 def State.completeSwap (s : State) (succId : GrantId) : State :=
   match s.findGrant? succId with
   | none => s
@@ -329,23 +363,34 @@ def State.completeSwap (s : State) (succId : GrantId) : State :=
     | none => s
     | some predId =>
       let next := s.grants.map fun e =>
-        if e.id == predId then { e with held := false }
-        else if e.id == succId then { e with swappingFrom := none }
+        if e.id == predId then { e with held := false, swappingFrom := none, stageTokens := #[] }
+        else if e.id == succId then { e with swappingFrom := none, stageTokens := #[] }
         else e
       { s with grants := next }
 
-/-- Cancel a staged takeover swap when the local takeover transaction did not commit:
-marks `succId` unheld and clears `swappingFrom`, leaving `predOp` held. -/
-def State.cancelSwap (s : State) (succId : GrantId) : State :=
+/-- Cancel a caller's lease on a staged takeover swap when its local takeover
+transaction did not commit. When `stageToken` is non-empty, removes only that
+token and leaves `succId` held/protected while any other caller's token remains.
+When `stageToken` is empty (or the last token is removed), marks `succId` unheld
+and clears `swappingFrom` and `stageTokens`, leaving `predOp` held. -/
+def State.cancelSwap (s : State) (succId : GrantId) (stageToken : String := "") : State :=
   let next := s.grants.map fun e =>
-    if e.id == succId && e.swappingFrom.isSome then { e with held := false, swappingFrom := none }
+    if e.id == succId && e.swappingFrom.isSome then
+      if stageToken.isEmpty then
+        { e with held := false, swappingFrom := none, stageTokens := #[] }
+      else
+        let remaining := e.stageTokens.filter (· != stageToken)
+        if remaining.isEmpty then
+          { e with held := false, swappingFrom := none, stageTokens := #[] }
+        else
+          { e with stageTokens := remaining }
     else e
   { s with grants := next }
 
 /-- Release a single grant hold after the source ledger confirms `NOT held`. -/
 def State.release (s : State) (id : GrantId) : State :=
   let next := s.grants.map fun e =>
-    if e.id == id then { e with held := false, swappingFrom := none }
+    if e.id == id then { e with held := false, swappingFrom := none, stageTokens := #[] }
     else e
   { s with grants := next }
 

@@ -19,6 +19,7 @@ import Lean.Data.Json
 import HydraQueuePostgres.Cursor
 import Std.Data.HashMap
 import Std.Sync.Mutex
+import HydraSqlPostgres.Codec
 
 namespace Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm
 
@@ -516,7 +517,7 @@ public inductive ConditionalOutcome where
   deriving DecidableEq, Repr
 
 private def pendingHeldLocksSql (parent : String) (targetOp targetClaimant : UInt64)
-    (assignment : Authorized.Assignment) (targetDesc : String) : String :=
+    (assignment : Authorized.Assignment) (targetDesc : Hydra.Sql.Postgres.PgHex) : String :=
   let table := ResourceReservedPostgres.table
   s!"PERFORM 1 FROM {table}.recoverable_requests
       WHERE {parent} AND state = 'pending' AND winning_operation = {targetOp} FOR UPDATE;
@@ -526,8 +527,19 @@ private def pendingHeldLocksSql (parent : String) (targetOp targetClaimant : UIn
     IF NOT FOUND THEN RAISE EXCEPTION 'grant is not a pending held assignment on the target claimant'; END IF;
     PERFORM 1 FROM {table}.recoverable_grants
       WHERE {parent} AND operation = {targetOp} AND claimant = {targetClaimant}
-        AND assignment = {assignment} AND descriptor = decode('{targetDesc}', 'hex');
+        AND assignment = {assignment} AND descriptor = {targetDesc.sqlBytea};
     IF NOT FOUND THEN RAISE EXCEPTION 'target grant descriptor mismatch'; END IF;"
+
+private def checkFallbackActivation (read : String → IO String) (claimant : UInt64) : IO Bool := do
+  let table := ResourceReservedPostgres.table
+  let hasTable ← read s!"SELECT to_regclass('{table}.warm_worker_activations') IS NOT NULL"
+  if hasTable != "t" then return true
+  let active ← read s!"SELECT EXISTS (
+    SELECT 1 FROM {table}.warm_worker_activations a
+    JOIN {table}.warm_workers w USING (claimant)
+    WHERE a.claimant = {claimant} AND a.activated
+      AND w.instance IS NOT NULL AND a.activated_instance = w.instance)"
+  return active == "t"
 
 /-- Retire an unused held assignment, unconditionally preserving `claimed`
 launches without fencing them. With `requireReplacement = true`, performs
@@ -545,7 +557,8 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
       grant.row.call.request.claimant == targetClaimant do
     throw (IO.userError "grant is not a pending held assignment on the target claimant")
   let targetOp := grant.row.call.operation
-  let targetDesc ← Sql.encodeDispatchDescriptor grant.row.call.request.descriptor
+  let targetDesc ← IO.ofExcept <| Hydra.Sql.Postgres.PgHex.parse
+    (← Sql.encodeDispatchDescriptor grant.row.call.request.descriptor)
   let table := ResourceReservedPostgres.table
   let parent := PostgresSql.parentKey key
   let locks := pendingHeldLocksSql parent targetOp targetClaimant a targetDesc
@@ -560,12 +573,14 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
     let limits ← ResourceReservedPostgres.ordered config.pool config.limits
     let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextInput.request.descriptor)
     let quota := ResourceReservedPostgres.vector (limits.map fun l => toString l.maximum)
-    let nextDesc ← Sql.encodeDispatchDescriptor nextInput.request.descriptor
+    let nextDesc ← IO.ofExcept <| Hydra.Sql.Postgres.PgHex.parse
+      (← Sql.encodeDispatchDescriptor nextInput.request.descriptor)
     let nextAssign := a + 1
     let sql := s!"{ResourceReservedPostgres.lock}
       DO $replan_atomic$
       DECLARE
         lstate text;
+        act_ok boolean;
         demand bigint[] := {demand};
         quota bigint[] := {quota};
         res text;
@@ -579,6 +594,18 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
         END IF;
         IF lstate IS NOT NULL AND lstate <> 'retired-unused' THEN
           RAISE EXCEPTION 'unexpected launch state during unused retirement';
+        END IF;
+        IF to_regclass('{table}.warm_worker_activations') IS NOT NULL THEN
+          EXECUTE 'SELECT EXISTS (
+            SELECT 1 FROM {table}.warm_worker_activations a
+            JOIN {table}.warm_workers w USING (claimant)
+            WHERE a.claimant = $1 AND a.activated
+              AND w.instance IS NOT NULL AND a.activated_instance = w.instance)'
+            INTO act_ok USING {nextClaimant}::numeric;
+          IF NOT act_ok THEN
+            PERFORM set_config('hydra.replan_outcome', 'fallback-unavailable', true);
+            RETURN;
+          END IF;
         END IF;
         -- Check fallback eligibility and capacity (excluding the target slot's own hold) BEFORE mutating.
         IF EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextInput.operation}) THEN
@@ -600,7 +627,7 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
           WHERE {parent} AND operation = {targetOp} AND held;
         IF NOT FOUND THEN RAISE EXCEPTION 'failed to release retired-unused slot'; END IF;
         res := {table}.record_grant_request({key.request}, {key.generation}, {nextInput.operation},
-          {nextClaimant}, '{a}', decode('{nextDesc}', 'hex'));
+          {nextClaimant}, '{a}', {nextDesc.sqlBytea});
         IF res IS DISTINCT FROM '{nextAssign}' THEN
           RAISE EXCEPTION 'unexpected replacement assignment result: %', res;
         END IF;
@@ -611,6 +638,7 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
       SELECT current_setting('hydra.replan_outcome');"
     match ← writer sql false with
     | "claimed" => return .claimed
+    | "fallback-unavailable" => return .fallbackUnavailable
     | "fallback-occupied" => return .fallbackOccupied
     | "replanned" => return .replanned nextClaimant nextInput.operation nextAssign
     | other => throw (IO.userError s!"unexpected atomic replan outcome: {other}")
@@ -677,6 +705,8 @@ public def replanQuiesced (writer : Tx) (config : Identity.Config) (history scop
       decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = fallbackClaimant))
     | throw (IO.userError "fallback claimant is not another enrolled alternative")
   unless ← admissible fallbackClaimant do return .fallbackUnavailable
+  unless ← checkFallbackActivation (writer · true) fallbackClaimant do
+    return .fallbackUnavailable
   let nextInput := (o.inputs nextIdx).call
   let (_, store) ← openPool targetClaimant
   match ← store.grant key nextInput.operation {nextInput.request with expected := some a} with

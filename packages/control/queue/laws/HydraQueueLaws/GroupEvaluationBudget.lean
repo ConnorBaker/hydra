@@ -127,8 +127,9 @@ public theorem acquire_idempotent_held {s : State} {entry e : HoldEntry}
   unfold State.acquire
   simp [henrolled, hfind, hheld, hassign, hclaim, hdemand, hswap]
 
-/-- `beginSwap` leaves the state unchanged on exact replay and guarantees
-`fitsPolicy = true` on any newly staged atomic takeover swap. -/
+/-- `beginSwap` leaves the state unchanged on exact replay (without a new
+stage token) and guarantees `fitsPolicy = true` on any newly staged atomic
+takeover swap. -/
 public theorem beginSwap_preserves_fitsPolicy {s t : State} {succ : HoldEntry}
     {predOp : UInt64} {replayed : Bool}
     (h : s.beginSwap succ predOp = .staged t replayed) :
@@ -136,7 +137,8 @@ public theorem beginSwap_preserves_fitsPolicy {s t : State} {succ : HoldEntry}
   unfold State.beginSwap at h
   cases hfind : s.findGrant? succ.id with
   | some existing =>
-    simp only [hfind] at h
+    simp only [hfind, addStageToken, show ("" : String).isEmpty = true by rfl, Bool.true_or,
+      ↓reduceIte, beq_self_eq_true] at h
     split at h
     · cases h; exact ⟨fun _ => rfl, by simp⟩
     · cases h
@@ -149,6 +151,99 @@ public theorem beginSwap_preserves_fitsPolicy {s t : State} {succ : HoldEntry}
       · split at h
         · cases h; exact ⟨by simp, fun _ => by assumption⟩
         · cases h
+
+/-- With an arbitrary caller `stageToken`, `beginSwap` always preserves
+`policy` and `lanes`, guarantees `fitsPolicy = true` on a fresh stage, and on
+replay only updates `stageTokens` on `succ.id` without changing any demand,
+hold, or swap pairing. -/
+public theorem beginSwap_token_preserves_policy {s t : State} {succ : HoldEntry}
+    {predOp : UInt64} {stageToken : String} {replayed : Bool}
+    (h : s.beginSwap succ predOp stageToken = .staged t replayed) :
+    t.policy = s.policy ∧ t.lanes = s.lanes ∧
+      (replayed = false → t.fitsPolicy = true) := by
+  unfold State.beginSwap at h
+  cases hfind : s.findGrant? succ.id with
+  | some existing =>
+    simp only [hfind] at h
+    split at h
+    · split at h
+      · cases h; exact ⟨rfl, rfl, by simp⟩
+      · cases h; exact ⟨rfl, rfl, by simp⟩
+    · cases h
+  | none =>
+    simp only [hfind] at h
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · split at h
+        · cases h; exact ⟨rfl, rfl, fun _ => by assumption⟩
+        · cases h
+
+private theorem grantId_beq_self (g : GrantId) : (g == g) = true := by
+  cases g
+  simp [BEq.beq, instBEqGrantId.beq]
+
+/-- Multi-caller staging safety: when `e` is actively staged under
+`swappingFrom = some predOp` and holds a distinct caller's token `t2` alongside
+`t1` (`t1 ≠ t2`), cancelling with `t1` leaves `e` held, keeps
+`swappingFrom = some predOp`, and retains `t2` in `stageTokens`. -/
+public theorem cancelSwap_preserves_other_caller {s : State} {e : HoldEntry}
+    {succId : GrantId} {predOp : UInt64} {t1 t2 : String}
+    (hmem : e ∈ s.grants.toList)
+    (hid : e.id = succId)
+    (hswap : e.swappingFrom = some predOp)
+    (ht1ne : t1 ≠ "")
+    (htne : t2 ≠ t1)
+    (ht2 : t2 ∈ e.stageTokens.toList) :
+    ∃ e' ∈ (s.cancelSwap succId t1).grants.toList,
+      e'.id = succId ∧
+      e'.held = e.held ∧
+      e'.swappingFrom = some predOp ∧
+      t2 ∈ e'.stageTokens.toList := by
+  unfold State.cancelSwap
+  have hnotempty : (e.stageTokens.filter (· != t1)).isEmpty = false := by
+    rw [Array.isEmpty_eq_false_iff_exists_mem]
+    refine ⟨t2, ?_⟩
+    rw [Array.mem_filter]
+    exact ⟨by simpa using ht2, bne_iff_ne.mpr htne⟩
+  have ht1empty : t1.isEmpty = false := by
+    cases h : t1.isEmpty
+    · rfl
+    · exact absurd (String.isEmpty_iff.mp h) ht1ne
+  refine ⟨{ e with stageTokens := e.stageTokens.filter (· != t1) }, ?_, hid, rfl, hswap, ?_⟩
+  · rw [Array.toList_map]
+    refine List.mem_map.mpr ⟨e, hmem, ?_⟩
+    have hbeq : (e.id == succId) = true := by
+      rw [hid]
+      exact grantId_beq_self succId
+    simp [hbeq, hswap, ht1empty, hnotempty]
+  · rw [Array.toList_filter]
+    exact List.mem_filter.mpr ⟨ht2, bne_iff_ne.mpr htne⟩
+
+/-- Once every other token has been removed (leaving only `t`), cancelling with
+`t` unholds `succId`, clears `swappingFrom`, and empties `stageTokens`. -/
+public theorem cancelSwap_last_caller_releases {s : State} {e : HoldEntry}
+    {succId : GrantId} {predOp : UInt64} {t : String}
+    (hmem : e ∈ s.grants.toList)
+    (hid : e.id = succId)
+    (hswap : e.swappingFrom = some predOp)
+    (htokens : e.stageTokens = #[t]) :
+    ∃ e' ∈ (s.cancelSwap succId t).grants.toList,
+      e'.id = succId ∧
+      e'.held = false ∧
+      e'.swappingFrom = none ∧
+      e'.stageTokens = #[] := by
+  unfold State.cancelSwap
+  refine ⟨{ e with held := false, swappingFrom := none, stageTokens := #[] }, ?_, hid, rfl, rfl, rfl⟩
+  rw [Array.toList_map]
+  refine List.mem_map.mpr ⟨e, hmem, ?_⟩
+  have hbeq : (e.id == succId) = true := by
+    rw [hid]
+    exact grantId_beq_self succId
+  by_cases hempty : t.isEmpty = true
+  · simp [hbeq, hswap, hempty]
+  · simp [hbeq, hswap, hempty, htokens]
 
 /-- Releasing a hold never modifies the group policy or enrolled lanes. -/
 public theorem release_preserves_policy (s : State) (id : GrantId) :
