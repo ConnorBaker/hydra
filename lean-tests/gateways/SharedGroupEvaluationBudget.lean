@@ -331,23 +331,23 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   -- Atomic takeover swap at 4/4 saturation: b/1002 op 0 -> op 1 (cpu:1 -> max(1,1) = 1).
   let predId : GrantId := ⟨histB, 1002, 0, 0⟩
   let succId : GrantId := ⟨histB, 1002, 0, 1⟩
-  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1)) "expected takeover swap staged at 4/4"
+  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1) "stage-1") "expected takeover swap staged at 4/4"
   -- Idempotent replay of staged swap.
-  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1)) "expected staged swap replay"
+  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1) "stage-1") "expected staged swap replay"
   -- Effective demand MUST stay 4/4 (not 5!).
   let snapSwap ← inspect managedRo readers
   check ((← readUsedCpu snapSwap) == 4 && (← readAvailableCpu snapSwap) == 0)
     "expected effective demand 4/4 during swap"
   -- Cancel when local takeover did NOT commit -> leaves pred held, clears succ.
-  cancelTakeoverSwap managed roLedgerB predId succId
+  cancelTakeoverSwap managed roLedgerB predId succId "stage-1"
   check ((← readUsedCpu (← inspect managedRo readers)) == 4) "expected 4/4 after swap cancel"
   -- Oversized swap (cpu: 2 replacing cpu: 1 at 4/4) must saturate without changing DB.
-  check (!(← beginTakeoverSwap managed policy predId succId 1 3 (cpu 2))) "expected oversized swap saturated"
+  check (!(← beginTakeoverSwap managed policy predId succId 1 3 (cpu 2) "stage-oversize")) "expected oversized swap saturated"
   -- Concurrent takeover cancel race 1: stage twice, cancel deletes succId before
   -- Caller 2 commits locally, then recover via completeTakeoverSwapWith.
-  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1)) "expected takeover swap re-staged"
-  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1)) "expected takeover swap re-staged replay"
-  cancelTakeoverSwap managed roLedgerB predId succId
+  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1) "race1-tok") "expected takeover swap re-staged"
+  check (← beginTakeoverSwap managed policy predId succId 1 3 (cpu 1) "race1-tok") "expected takeover swap re-staged replay"
+  cancelTakeoverSwap managed roLedgerB predId succId "race1-tok"
   atomicLocalSwap ledgerB limits 1002 0 0 1 3 1
   completeTakeoverSwapWith managed policy predId succId 1 3 (cpu 1)
   -- Complete takeover swap with mismatched tuple must fail.
@@ -370,9 +370,9 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   -- commits locally, recover via reconcileLane (must upsert succId and release predId).
   let cPred : GrantId := ⟨histC, 2001, 0, 0⟩
   let cSucc : GrantId := ⟨histC, 2001, 0, 1⟩
-  check (← beginTakeoverSwap managed policy cPred cSucc 1 3 (cpu 1)) "expected c/2001 swap staged"
-  check (← beginTakeoverSwap managed policy cPred cSucc 1 3 (cpu 1)) "expected c/2001 swap staged replay"
-  cancelTakeoverSwap managed roLedgerC cPred cSucc
+  check (← beginTakeoverSwap managed policy cPred cSucc 1 3 (cpu 1) "race2-tok") "expected c/2001 swap staged"
+  check (← beginTakeoverSwap managed policy cPred cSucc 1 3 (cpu 1) "race2-tok") "expected c/2001 swap staged replay"
+  cancelTakeoverSwap managed roLedgerC cPred cSucc "race2-tok"
   atomicLocalSwap ledgerC limits 2001 0 0 1 3 1
   discard <| reconcileLane managed roLedgerC histC
   let parsedRace2 : Snapshot ← IO.ofExcept (fromJson? (← inspect managedRo readers))
@@ -391,8 +391,8 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   let bSucc5 : GrantId := ⟨histB, 1005, 0, 1⟩
   check (← acquireHold managed policy bPred5 0 3 (cpu 1)) "expected b/1005/0 acquire"
   grantLocal ledgerB limits 1005 0 0 3 1
-  check (← beginTakeoverSwap managed policy bPred5 bSucc5 1 3 (cpu 1)) "expected b/1005 swap staged"
-  cancelTakeoverSwap managed roLedgerB bPred5 bSucc5
+  check (← beginTakeoverSwap managed policy bPred5 bSucc5 1 3 (cpu 1) "race3-tok") "expected b/1005 swap staged"
+  cancelTakeoverSwap managed roLedgerB bPred5 bSucc5 "race3-tok"
   atomicLocalSwap ledgerB limits 1005 0 0 1 3 1
   releaseHold managed roLedgerB bPred5
   let parsedRace3 : Snapshot ← IO.ofExcept (fromJson? (← inspect managedRo readers))
@@ -427,6 +427,66 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
       chargeFor parsedFinal.availableUnits "cpu" == 4 &&
       parsedFinal.heldGrants.isEmpty)
     s!"expected 0 residual holds, got {snapFinal.compress}"
+
+  -- H15 Concurrent Takeover: two callers stage the same (pred, succ) exchange
+  -- with distinct stage tokens at full 4/4 saturation. Caller 1 cancels before
+  -- Caller 2 commits locally; succ stays held, competing work is refused, and
+  -- Caller 2's crash before completeTakeoverSwapWith recovers cleanly via reconcileLane.
+  for inv in [10, 11, 12, 13] do
+    let gid : GrantId := ⟨histA, inv.toUInt64, 0, 0⟩
+    check (← acquireHold managed policy gid 0 3 (cpu 1)) s!"h15 acquire a/{inv}"
+    grantLocal ledgerA limits inv.toUInt64 0 0 3 1
+  let h15Pred : GrantId := ⟨histA, 10, 0, 0⟩
+  let h15Succ : GrantId := ⟨histA, 10, 0, 1⟩
+  check (← beginTakeoverSwap managed policy h15Pred h15Succ 1 3 (cpu 1) "caller-1") "h15 caller-1 staged"
+  check (← beginTakeoverSwap managed policy h15Pred h15Succ 1 3 (cpu 1) "caller-2") "h15 caller-2 staged"
+  let tokCountBoth ← managedRo s!"SELECT COALESCE(array_length(stage_tokens, 1), 0)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 10 AND generation = 0 AND operation = 1" true
+  check (tokCountBoth == "2") s!"h15 expected 2 distinct stage_tokens, got {tokCountBoth}"
+  -- Caller 1 fails locally and cancels its lease before Caller 2 commits locally.
+  cancelTakeoverSwap managed roLedgerA h15Pred h15Succ "caller-1"
+  let succStateAfterC1 ← managedRo s!"SELECT json_build_object('held', held, 'swappingFrom', swapping_from, 'tokens', stage_tokens)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 10 AND generation = 0 AND operation = 1" true
+  let succObj ← IO.ofExcept (Json.parse succStateAfterC1)
+  check ((succObj.getObjValAs? Bool "held").toOption == some true &&
+         (succObj.getObjValAs? UInt64 "swappingFrom").toOption == some 0 &&
+         (succObj.getObjValAs? (Array String) "tokens").toOption == some #["caller-2"])
+    s!"h15 expected succ held under caller-2 after caller-1 cancel, got {succStateAfterC1}"
+  -- Competing work at 4/4 saturation MUST stay refused!
+  check (!(← acquireHold managed policy ⟨histA, 14, 0, 0⟩ 0 3 (cpu 1))) "h15 expected a/14 saturated"
+  check (!(← acquireHold managed policy ⟨histB, 1006, 0, 0⟩ 0 3 (cpu 1))) "h15 expected b/1006 saturated"
+  -- Caller 2 commits locally and crashes/restarts before completeTakeoverSwapWith.
+  atomicLocalSwap ledgerA limits 10 0 0 1 3 1
+  discard <| reconcileLane managed roLedgerA histA
+  let parsedH15 : Snapshot ← IO.ofExcept (fromJson? (← inspect managedRo readers))
+  check (chargeFor parsedH15.usedUnits "cpu" == 4 &&
+      chargeFor parsedH15.availableUnits "cpu" == 0 &&
+      parsedH15.heldGrants.size == 4 &&
+      parsedH15.heldGrants.all (·.swappingFrom.isNone) &&
+      parsedH15.heldGrants.any (fun e => e.id == h15Succ && e.held) &&
+      !parsedH15.heldGrants.any (fun e => e.id == h15Pred && e.held))
+    s!"h15 expected exact 4/4 coverage with h15Succ held after reconcileLane"
+  let leftTokens ← managedRo s!"SELECT COALESCE(array_length(stage_tokens, 1), 0)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 10 AND generation = 0 AND operation = 1" true
+  check (leftTokens == "0") s!"h15 expected cleared stage_tokens after reconcileLane, got {leftTokens}"
+  check (!(← acquireHold managed policy ⟨histA, 14, 0, 0⟩ 0 3 (cpu 1))) "h15 expected a/14 still saturated"
+  -- Verify final release when last caller cancels with no local commit.
+  let h15Pred2 : GrantId := ⟨histA, 11, 0, 0⟩
+  let h15Succ2 : GrantId := ⟨histA, 11, 0, 1⟩
+  check (← beginTakeoverSwap managed policy h15Pred2 h15Succ2 1 3 (cpu 1) "solo-1") "h15 solo-1 staged"
+  check (← beginTakeoverSwap managed policy h15Pred2 h15Succ2 1 3 (cpu 1) "solo-2") "h15 solo-2 staged"
+  cancelTakeoverSwap managed roLedgerA h15Pred2 h15Succ2 "solo-1"
+  check ((← managedRo s!"SELECT count(*)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 11 AND generation = 0 AND operation = 1 AND held" true) == "1")
+    "h15 expected solo-2 to keep succ2 held"
+  cancelTakeoverSwap managed roLedgerA h15Pred2 h15Succ2 "solo-2"
+  check ((← managedRo s!"SELECT count(*)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 11 AND generation = 0 AND operation = 1" true) == "0")
+    "h15 expected succ2 deleted after last stage token cancelled"
+  -- Settle H15 grants cleanly.
+  releaseLocal ledgerA 10 0 1
+  releaseLocal ledgerA 11 0 0
+  releaseLocal ledgerA 12 0 0
+  releaseLocal ledgerA 13 0 0
+  discard <| reconcileLane managed roLedgerA histA
+  let parsedH15Final : Snapshot ← IO.ofExcept (fromJson? (← inspect managedRo readers))
+  check (chargeFor parsedH15Final.usedUnits "cpu" == 0 && parsedH15Final.heldGrants.isEmpty)
+    "h15 expected 0 residual holds after cleanup"
 
   -- Pure Policy.equiv check (limit reordering invariant).
   let p1 : Policy := { pool := "p", resourceLimits := #[⟨"mem", 2⟩, ⟨"cpu", 4⟩], maxPerLane := some 2 }

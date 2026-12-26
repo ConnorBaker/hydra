@@ -49,6 +49,10 @@ name = "hydra-lib-registry-postgres"
 path = "../../packages/control/registry/implementations/storage-postgres"
 
 [[require]]
+name = "hydra-lib-sql-api"
+path = "../../packages/substrates/sql/api"
+
+[[require]]
 name = "hydra-lib-sql-postgres"
 path = "../../packages/substrates/sql/implementations/postgres"
 

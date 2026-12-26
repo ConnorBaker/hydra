@@ -2,7 +2,12 @@ import HydraCompletionApi.ResourceReservation.Json
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed
 import HydraElasticitySchedulerPostgres.GroupFleet.Runtime
+import HydraElasticitySchedulerPostgres.WarmPool.HostGroupActivation
 import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
+import HydraQueue.NamedEvaluationMaterialization.Codec
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
+import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraWorkerRpc.Grpc.RouteCheck
 
@@ -84,6 +89,106 @@ private def hasBlockingKind (member : Json) (kind : String) : Bool :=
   | .ok arr => arr.any fun r => (r.getObjValAs? String "kind").toOption == some kind
 
 private def firstRealization : UInt64 := 9223372036854775808
+
+private def snapshotReplanTables (tx : Sql.Postgres.Transaction) : IO String :=
+  tx "SELECT json_build_object(
+    'launches', COALESCE((SELECT json_agg(row_to_json(l) ORDER BY request_id, generation, assignment) FROM hydra_resource_reserved.launches l), '[]'::json),
+    'grants', COALESCE((SELECT json_agg(row_to_json(g) ORDER BY request_id, generation, operation) FROM hydra_resource_reserved.slot_grants g), '[]'::json),
+    'recoverable', COALESCE((SELECT json_agg(row_to_json(r) ORDER BY request_id, generation, operation) FROM hydra_resource_reserved.recoverable_grants r), '[]'::json))::text" true
+
+private def testH16Case1Replan (psql : String) (tx : Sql.Postgres.Transaction)
+    (fleet : WarmPool.Postgres.Config) (limits : Array ResourceReservation.Limit)
+    (cfg : GroupHostConfig) (actor20 : WorkerInstance) : IO Unit := do
+  let pool19 ← Managed.reopen tx fleet 19
+  let some pin := pool19.store.lineage | throw (IO.userError "h16 case 1: missing lineage")
+  let rule : NamedEvaluationMaterialization.Rule := {
+    authority := "journal", profile := "consumer", name := ["ci", "h16-replan"], output := "out"
+    originStore := "local", placements := #[
+      ⟨"left", "builder-a", 81, 19, "ci", "local", #[⟨"cpu", 1⟩]⟩,
+      ⟨"right", "builder-b", 82, 20, "ci", "local", #[⟨"cpu", 1⟩]⟩] }
+  let c : DurableQueue.PostgresAdmission.Identity.Config :=
+    ⟨pin, ← DurableQueue.PostgresAdmission.Identity.freshOrigin, fleet.pool, limits, #[], none, none⟩
+  discard <| PostgresJobsetRunRegistry.openWith tx
+  let registry ← PostgresRealizationRegistration.openWith tx firstRealization (firstRealization + 1000)
+  DurableQueue.PostgresAdmission.Identity.provisionSource tx c
+  DurableQueue.PostgresAdmission.Identity.provisionLedger tx tx c .managedWarm
+  DurableQueue.PostgresAdmission.Identity.provisionCaller tx tx c .managedWarm
+  DurableQueue.PostgresAdmission.Identity.provisionEnrollment tx tx c .managedWarm
+  -- Seed item on claimant 19 (already activated).
+  let report : ReportMaterialization.AcceptedReport RemoteEvaluationWork.GrantCall ByteArray String :=
+    ⟨⟨500, 0⟩, ⟨⟨⟨500, 0⟩, 3, ⟨4, none, "producer"⟩⟩, "h16-input".toUTF8, rule.authority⟩,
+      2, rule.name, ⟨"/nix/store/h16.drv", #[(rule.output, some "/nix/store/h16-out")]⟩⟩
+  let bytes ← IO.ofExcept (NamedEvaluationMaterialization.renderEvidence
+    (NamedPlacement.encodeOffer limits) #[rule] 3 0 report rule.output)
+  let item := report.intent (fun _ _ => bytes) rule.output
+  let .registered key ← registry.ensure item | throw (IO.userError "h16 case 1: missing child key")
+  discard <| DurableQueue.PostgresAdmission.Enrollment.retainRegistered tx c rule item key
+  let obs ← NamedRealizationConsumer.Postgres.ManagedObservation.observe
+    (tx · true) c fleet.wireHistory fleet.scope rule item key (some fleet.claimants)
+  let input0 := (obs.inputs ⟨0, by decide⟩).call
+  let input1 := (obs.inputs ⟨1, by decide⟩).call
+  pool19.store.reserve key
+  let g19 ← pool19.store.grant key input0.operation input0.request
+  check (g19 == .grant (.recorded (.granted 0))) s!"h16 case 1: expected grant on 19, got {repr g19}"
+  -- Register and activate fallback claimant 20.
+  let r20 ← registerGroupMember psql cfg 20 actor20 true
+  check ((r20.getObjValAs? String "outcomeClass").toOption == some "pending_activation")
+    s!"h16 case 1: expected pending_activation for 20: {r20.compress}"
+  let m20Before ← findMember (← inspectGroup psql cfg) 20
+  let bind20Before : ActivationBinding ← IO.ofExcept (fromJson? (← IO.ofExcept (m20Before.getObjVal? "activationBinding")))
+  let act20Before ← activateGroupMember psql cfg bind20Before
+  check ((act20Before.getObjValAs? Bool "replayed").toOption == some false)
+    s!"h16 case 1: expected fresh activation of 20: {act20Before.compress}"
+  let openPool (who : UInt64) := do
+    let p ← Managed.reopen tx fleet who
+    return (p.journal, p.store)
+  let beforeSnap ← snapshotReplanTables tx
+  -- Simulate race: fallback 20 is closed & reopened between eligibility check and writer transaction!
+  let raceRes ← DurableQueue.PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
+    tx c fleet.wireHistory fleet.scope rule item key 19 (some 20)
+    (fun next => do
+      check (next == 20) s!"h16 case 1: expected fallback 20, got {next}"
+      discard <| drainGroupMember psql cfg 20
+      let reopened ← registerGroupMember psql cfg 20 actor20 true
+      check ((reopened.getObjValAs? String "outcomeClass").toOption == some "pending_activation")
+        s!"h16 case 1: expected pending_activation on race reopen: {reopened.compress}"
+      return true)
+    openPool (requireReplacement := true) (some fleet.claimants)
+  check (raceRes == .fallbackUnavailable)
+    s!"h16 case 1: expected .fallbackUnavailable when fallback closed & reopened before writer tx, got {repr raceRes}"
+  let afterSnap ← snapshotReplanTables tx
+  check (beforeSnap == afterSnap)
+    s!"h16 case 1: expected zero DB writes on .fallbackUnavailable"
+  -- Sub-case (b): drain, reopen fallback 20 as a DIFFERENT actor/opening, and activate
+  -- that new opening -> replan succeeds (.replanned 20 82 1), and the new actor claims assignment 1!
+  let actor20Next ← IO.ofExcept (WorkerInstance.parse "worker-20-boot-2")
+  serve (mkRouteServer fleet 20 actor20Next) fun port20Next => do
+    let cfgNext : GroupHostConfig := {
+      cfg with members := cfg.members.map fun m =>
+        if m.claimant == 20 then { m with port := port20Next.toNat } else m }
+    let drainedNext ← drainGroupMember psql cfgNext 20
+    check ((drainedNext.getObjValAs? Bool "closed").toOption == some true)
+      s!"h16 case 1b: expected closed peer 20: {drainedNext.compress}"
+    let reopenedNext ← registerGroupMember psql cfgNext 20 actor20Next true
+    check ((reopenedNext.getObjValAs? String "outcomeClass").toOption == some "pending_activation")
+      s!"h16 case 1b: expected pending_activation for new actor: {reopenedNext.compress}"
+    let m20Next ← findMember (← inspectGroup psql cfgNext) 20
+    let bind20Next : ActivationBinding ← IO.ofExcept (fromJson? (← IO.ofExcept (m20Next.getObjVal? "activationBinding")))
+    check (bind20Next.actor == actor20Next && bind20Next.activationToken != bind20Before.activationToken)
+      "h16 case 1b: expected fresh activation binding for new actor"
+    let act20Next ← activateGroupMember psql cfgNext bind20Next
+    check ((act20Next.getObjValAs? Bool "replayed").toOption == some false)
+      s!"h16 case 1b: expected fresh activation of new actor: {act20Next.compress}"
+    let okRes ← DurableQueue.PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
+      tx c fleet.wireHistory fleet.scope rule item key 19 (some 20)
+      (fun _ => pure true) openPool (requireReplacement := true) (some fleet.claimants)
+    check (okRes == .replanned 20 82 1)
+      s!"h16 case 1b: expected .replanned 20 82 1 after activating new fallback opening, got {repr okRes}"
+    let pool20 ← Managed.reopen tx fleet 20
+    let claimed ← pool20.claimAt (fleet.route 20) actor20Next key
+      ⟨input1.operation, 20, 1, input1.request.descriptor⟩ ⟨"h16-b2", "h16-o2"⟩
+    check (claimed == .acquired)
+      s!"h16 case 1b: expected newly activated actor to claim assignment 1, got {repr claimed}"
 
 def main (args : List String) : IO Unit := do
   let [psql, services, _dir] := args
@@ -195,6 +300,10 @@ def main (args : List String) : IO Unit := do
         s!"expected affirmative stored route on cold peer 20: {m20Cold.compress}"
       let binding1Json ← IO.ofExcept (m19First.getObjVal? "activationBinding")
       let binding1 : ActivationBinding ← IO.ofExcept (fromJson? binding1Json)
+      let seq1Str ← tx "SELECT opening_seq::text FROM hydra_resource_reserved.warm_worker_activations WHERE claimant = 19" true
+      let some seq1 := seq1Str.toNat? | throw (IO.userError s!"invalid opening_seq: {seq1Str}")
+      check (binding1.activationToken == mintActivationToken 19 seq1 actor19)
+        s!"mintActivationToken mismatch on opening 1: lean={mintActivationToken 19 seq1 actor19} pg={binding1.activationToken}"
       check (binding1.claimant == 19 && binding1.actor == actor19 &&
              binding1.generation == 0 && binding1.directoryRevision == 1 &&
              binding1.host == "127.0.0.1" && binding1.port == port19.toNat)
@@ -246,6 +355,10 @@ def main (args : List String) : IO Unit := do
       let m19Second ← findMember insp2 19
       let binding2Json ← IO.ofExcept (m19Second.getObjVal? "activationBinding")
       let binding2 : ActivationBinding ← IO.ofExcept (fromJson? binding2Json)
+      let seq2Str ← tx "SELECT opening_seq::text FROM hydra_resource_reserved.warm_worker_activations WHERE claimant = 19" true
+      let some seq2 := seq2Str.toNat? | throw (IO.userError s!"invalid opening_seq: {seq2Str}")
+      check (binding2.activationToken == mintActivationToken 19 seq2 actor19)
+        s!"mintActivationToken mismatch on opening 2: lean={mintActivationToken 19 seq2 actor19} pg={binding2.activationToken}"
       check (binding2.activationToken != binding1.activationToken &&
              binding2.generation == 0 && binding2.directoryRevision == 1)
         s!"expected fresh distinct activation token on second opening"
@@ -299,6 +412,16 @@ def main (args : List String) : IO Unit := do
         ⟨201, 19, 0, descFence⟩ ⟨"b1", "o1"⟩
       check (cRefused == .refused)
         s!"expected pool.claimAt .refused before activation, got {repr cRefused}"
-    IO.println "HostGroupFencedActivation: H16 barrier fences, close+reopen token invalidation, fresh activation, lost-reply readback after generation advance, and grant-receipt replay verified"
+      -- H16 Case 1: replan-unused --require-replacement where fallback 20 is closed & reopened
+      -- between eligibility check and writer transaction -> .fallbackUnavailable, zero writes;
+      -- then activate fallback 20 -> .replanned 20 82 1.
+      serve (mkRouteServer fleet 20 actor20) fun port20Live => do
+        let cfgLive := mkCfg port20Live.toNat
+        let inspLive ← inspectGroup psql cfgLive
+        let m19Live ← findMember inspLive 19
+        let b19Live : ActivationBinding ← IO.ofExcept (fromJson? (← IO.ofExcept (m19Live.getObjVal? "activationBinding")))
+        discard <| activateGroupMember psql cfgLive b19Live
+        testH16Case1Replan psql tx fleet limits cfgLive actor20
+    IO.println "HostGroupFencedActivation: H16 barrier fences, mintActivationToken SHA-256 parity, close+reopen token invalidation, Case 1 replan race, fresh activation, lost-reply readback, and grant-receipt replay verified"
   finally
     Hydra.Sql.Postgres.closePool
