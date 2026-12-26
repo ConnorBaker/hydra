@@ -255,8 +255,7 @@ private theorem identified {l : Transfer grouped} {scope placement original targ
     (ok : discover l scope placement original target token s = .ok (some d) t) :
     Identified l scope placement original target token d s t := by
   unfold discover at ok; apply Triple.of_OptionT_some ok; vcgen
-  all_goals simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
-  all_goals try (exfalso; grind)
+  all_goals simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq, reduceCtorEq] at *
   obtain ⟨hwork, rfl⟩ := (by assumption : NamedCapacity.interpret _ = .ok _ ∧ _)
   obtain ⟨hcand, rfl⟩ := (by assumption : candidate _ _ _ = .ok _ ∧ _)
   subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
@@ -573,8 +572,8 @@ private theorem inspectedAnyGroup {l render scope token placement original p ite
     (ok : inspectAnyGroup l render scope token placement original none s = .ok (some (p, some (item, key))) t) :
     AnyGroupAssociated l render scope token placement original p item key s t := by
   unfold inspectAnyGroup at ok; apply Triple.of_OptionT_some ok; vcgen
-  all_goals simp only [OptionT.lift_some_iff, OptionT.pure_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
-  all_goals try (exfalso; grind)
+  all_goals simp only [OptionT.lift_some_iff, OptionT.pure_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq,
+    reduceCtorEq] at *
   all_goals
     obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _)
     obtain ⟨hwork, rfl⟩ := (by assumption : _ = Except.ok _ ∧ _)

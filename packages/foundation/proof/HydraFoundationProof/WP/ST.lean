@@ -406,7 +406,6 @@ public theorem EST.map_of_ok {ε σ α β : Type} (f : α → β) {x : EST ε σ
   rw [map_eq_pure_bind, EST.bind_of_ok _ h, EST.pure_eq]
 
 /-- Characterization of `discard x` in `EST` returning `.ok () t`. -/
-@[grind =]
 public theorem EST.discard_ok_iff {ε σ α : Type} {x : EST ε σ α} {s t : WorldToken σ} :
     (discard x : EST ε σ Unit) s = .ok () t ↔ ∃ a, x s = .ok a t := by
   rw [Functor.discard, LawfulFunctor.map_const]
@@ -478,7 +477,6 @@ public theorem ST.Returns.bind_iff {σ α β : Type} {x : ST σ α} {f : α → 
 /-! ## Transformer (`OptionT` / `ExceptT` / `ReaderT`) bridge lemmas over `EST` -/
 
 /-- Characterization of `(x >>= k).run s = .ok (some v) t` in `OptionT (EST ε σ)`. -/
-@[grind =]
 public theorem OptionT.bind_some_iff_EST {ε σ α β : Type} {x : OptionT (EST ε σ) α}
     {k : α → OptionT (EST ε σ) β} {v : β} {s t : WorldToken σ} :
     (x >>= k).run s = .ok (some v) t ↔
@@ -491,7 +489,6 @@ public theorem OptionT.bind_some_iff_EST {ε σ α β : Type} {x : OptionT (EST 
     rwa [EST.bind_of_ok _ hx]
 
 /-- Characterization of `(OptionT.lift x).run s = .ok (some a) t` in `EST ε σ`. -/
-@[grind =]
 public theorem OptionT.lift_some_iff_EST {ε σ α : Type} {x : EST ε σ α} {a : α} {s t : WorldToken σ} :
     (OptionT.lift x).run s = .ok (some a) t ↔ x s = .ok a t := by
   constructor
@@ -499,7 +496,6 @@ public theorem OptionT.lift_some_iff_EST {ε σ α : Type} {x : EST ε σ α} {a
   · intro hx; change (x >>= fun a => pure (some a)) s = .ok (some a) t; rw [EST.bind_of_ok _ hx, EST.pure_eq]
 
 /-- Characterization of `(guard p : OptionT (EST ε σ) Unit).run s = .ok (some ()) t`. -/
-@[grind =]
 public theorem OptionT.guard_some_iff_EST {ε σ : Type} {p : Prop} [Decidable p] {s t : WorldToken σ} :
     (guard p : OptionT (EST ε σ) Unit).run s = .ok (some ()) t ↔ p ∧ s = t := by
   by_cases hp : p <;> simp [guard, hp, pure, OptionT.pure, OptionT.mk, OptionT.run, failure, OptionT.fail, EST.pure]
@@ -515,7 +511,6 @@ public theorem OptionT.lift_throw_EST_some_absurd {ε σ α : Type} {e : ε} {x 
   obtain ⟨_, _, ht, _⟩ := EST.bind_ok h; exact EST.throw_ok_absurd ht
 
 /-- Characterization of `(x >>= k).run s = .ok (.ok b) t` in `ExceptT ε' (EST ε σ)`. -/
-@[grind =]
 public theorem ExceptT.bind_ok_iff_EST {ε ε' σ α β : Type} {x : ExceptT ε' (EST ε σ) α}
     {k : α → ExceptT ε' (EST ε σ) β} {b : β} {s t : WorldToken σ} :
     (x >>= k).run s = .ok (.ok b) t ↔
@@ -528,7 +523,6 @@ public theorem ExceptT.bind_ok_iff_EST {ε ε' σ α β : Type} {x : ExceptT ε'
     rwa [EST.bind_of_ok _ hx]
 
 /-- Characterization of `(ExceptT.lift x).run s = .ok (.ok a) t` in `EST ε σ`. -/
-@[grind =]
 public theorem ExceptT.lift_ok_iff_EST {ε ε' σ α : Type} {x : EST ε σ α} {a : α} {s t : WorldToken σ} :
     (ExceptT.lift x : ExceptT ε' (EST ε σ) α).run s = .ok (.ok a) t ↔ x s = .ok a t := by
   constructor

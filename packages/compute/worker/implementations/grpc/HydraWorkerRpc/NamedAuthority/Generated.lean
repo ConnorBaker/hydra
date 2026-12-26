@@ -48,13 +48,7 @@ def AuthorityReply.iso : MessageIso AuthorityReply.schema AuthorityReply where
   toValues m := (m.echo, m.result, ())
   ofValues v := ⟨v.1, v.2.1⟩
 
--- Keep `Id.run` body until integrator updates `HydraWorkerRpcLaws/NamedAuthority/Resolve.lean:102`.
-def AuthorityReply.encode (m : AuthorityReply) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.echo.isEmpty then acc := Proto.Wire.encodeBytes acc 1 m.echo
-    if m.result != 0 then acc := Proto.Wire.encodeUInt32 acc 2 m.result
-    return acc
+def AuthorityReply.encode (m : AuthorityReply) : ByteArray := AuthorityReply.iso.encode m
 def AuthorityReply.decode (b : ByteArray) : Except String AuthorityReply := AuthorityReply.iso.decode b
 
 structure WorkerRouteReceipt where

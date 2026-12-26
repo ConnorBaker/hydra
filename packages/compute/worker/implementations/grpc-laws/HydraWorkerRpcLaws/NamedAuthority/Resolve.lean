@@ -97,10 +97,19 @@ private theorem last_tag (q : ByteArray) (r : Authorized.ResolveResult) :
     (encodeReply q (.resolve r)).data.back? = some (resolveTag r) := by
   have tag : (results.findIdx (· == Reply.resolve r) + 1).toUInt32 = (resolveTag r).toUInt32 := by cases r <;> decide +kernel
   have small : (resolveTag r).toUInt32.toUInt64 < 128 := by cases r <;> decide
-  have nz : ((resolveTag r).toUInt32 != 0) = true := by cases r <;> decide
+  have nz : ((resolveTag r).toUInt32 == 0) = false := by cases r <;> decide
   have same : (resolveTag r).toUInt32.toUInt64.toUInt8 = resolveTag r := by cases r <;> rfl
-  simp only [encodeReply, tag, hydra_authority_v1.AuthorityReply.encode, Id.run, nz, ↓reduceIte]
-  split <;> simp only [pure, Hydra.Transport.Proto.Size.encodeUInt32_back? _ 2 _ small, same]
+  simp only [encodeReply, tag, hydra_authority_v1.AuthorityReply.encode,
+    hydra_authority_v1.AuthorityReply.iso, hydra_authority_v1.AuthorityReply.schema,
+    Hydra.Transport.Proto.ProtoSchema.MessageIso.encode,
+    Hydra.Transport.Proto.ProtoSchema.encodeSchema,
+    Hydra.Transport.Proto.ProtoSchema.encodeSchemaAux,
+    Hydra.Transport.Proto.ProtoSchema.encodeField,
+    Hydra.Transport.Proto.ProtoSchema.shouldEmit,
+    Hydra.Transport.Proto.ProtoSchema.ScalarKind.isDefault,
+    Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne,
+    Bool.false_or, nz, Bool.not_false, ↓reduceIte]
+  rw [Hydra.Transport.Proto.Size.encodeUInt32_back? _ 2 _ small, same]
 
 /-- Last-byte discrimination is enough even for conflict, stale and unknown.
 The authority may have emitted any of the five resolution receipts. -/

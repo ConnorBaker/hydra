@@ -7,6 +7,7 @@ public import HydraWorkerRpc.Grpc.Footprint.Group
 public import HydraWorkerRpc.Grpc.Joint
 public import HydraTransport.Proto.Strict
 public import HydraTransportLaws.Proto.ProtoSchema
+public import HydraTransportLaws.Proto.ProtoSchema.MessageIso
 public import HydraTransportLaws.Proto.StrictRoundtrip
 public import HydraTransportLaws.Proto.WireRoundtrip
 import all HydraWorker.ReservationScope.Core

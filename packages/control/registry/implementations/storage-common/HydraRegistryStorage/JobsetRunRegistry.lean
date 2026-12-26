@@ -126,7 +126,7 @@ public def RegistrySqlDialect.latestInvocationUsing (d : RegistrySqlDialect)
   Hydra.Sql.parseOptionalLine (← read (d.latestInvocationSql scope)) Hydra.Sql.decodeUInt64
 
 /-- Execute a lookup-by-invocation query using a shared `RegistrySqlDialect`. -/
-public def RegistrySqlDialect.byInvocationUsing (d : RegistrySqlDialect)
+@[expose] public def RegistrySqlDialect.byInvocationUsing (d : RegistrySqlDialect)
     (read : String → IO String) (invocation : UInt64) : IO (Option (ByteArray × Run ByteArray ByteArray)) := do
   parseLatest (← read (d.byInvocationSql invocation))
 

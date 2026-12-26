@@ -302,10 +302,18 @@ private theorem field_size (acc : ByteArray) (field : Nat) (bytes : ByteArray) :
 private theorem append_size (token : String) (offset : Nat) (packed : ByteArray) :
     (UploadInputPage.encode ⟨token, toString offset, packed⟩).size =
       overhead token offset + (if packed.isEmpty then 0 else Grpc.fieldBytes 3 packed.size) := by
-  simp only [overhead, UploadInputPage.encode, Nat.toString_eq_repr,
-    String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Bool.not_false, ite_true, Id.run,
+  simp only [overhead, UploadInputPage.encode, UploadInputPage.iso, UploadInputPage.schema,
+    Hydra.Transport.Proto.ProtoSchema.MessageIso.encode,
+    Hydra.Transport.Proto.ProtoSchema.encodeSchema,
+    Hydra.Transport.Proto.ProtoSchema.encodeSchemaAux,
+    Hydra.Transport.Proto.ProtoSchema.encodeField,
+    Hydra.Transport.Proto.ProtoSchema.shouldEmit,
+    Hydra.Transport.Proto.ProtoSchema.ScalarKind.isDefault,
+    Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne,
+    Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty,
+    Bool.false_or, Bool.not_false, ite_true,
     show ByteArray.empty.isEmpty = true from rfl, Bool.not_true, Bool.false_eq_true, ite_false]
-  split <;> cases packed.isEmpty <;> simp [pure, field_size]
+  cases packed.isEmpty <;> simp [field_size]
 
 section
 set_option experimental.vcgen true

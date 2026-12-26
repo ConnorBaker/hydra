@@ -4,6 +4,7 @@ public import HydraTransport.Proto.Strict
 public import Proto.Wire
 public import HydraTransportLaws.Proto.WireRoundtrip
 public import HydraTransportLaws.Proto.ProtoSchema
+public import HydraTransportLaws.Proto.ProtoSchema.MessageIso
 import all HydraTransport.Proto.Strict
 import all Proto.Wire
 import Std.Data.String.ToNat

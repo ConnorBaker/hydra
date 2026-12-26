@@ -229,8 +229,10 @@ public theorem point {source : Tx} {c : Config} {call : Call} {a row b}
   · have eval : isEvaluationRequest call.key.request = true := by assumption
     obtain ⟨_, _, hby⟩ : ∃ res u, PostgresJobsetRunRegistry.byInvocationUsing (atKey (read source c) call)
         call.key.request c.allocation a = .ok res u := ⟨_, _, by assumption⟩
-    apply Triple.of_ok hby; unfold PostgresJobsetRunRegistry.byInvocationUsing; vcgen
-    rename_i answer u hran _ _ _ _ _
+    unfold PostgresJobsetRunRegistry.byInvocationUsing PostgresJobsetRunRegistry.dialect
+      JobsetRunRegistrySql.RegistrySqlDialect.byInvocationUsing
+      PostgresJobsetRunRegistry.readGuarded at hby
+    obtain ⟨answer, u, hran, _⟩ := EIO.bind_ok hby
     simp only [atKey, eval, ↓reduceIte] at hran
     obtain ⟨guarded, formed, done⟩ := executed hran; exact ⟨_, guarded, answer, u, formed, done⟩
   · have sel : ¬isEvaluationRequest call.key.request = true := by assumption

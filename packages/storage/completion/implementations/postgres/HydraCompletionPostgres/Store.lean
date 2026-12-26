@@ -254,10 +254,6 @@ public def basicResolution (key : Key) (outcome : Outcome) : String :=
   s!"SELECT hydra_completion.resolve_request(
     {key.request}, {key.generation}, '{Sql.outcomeName outcome}')"
 
-private def resolve (execute : String → IO String) (key : Key) (outcome : Outcome) :
-    IO ResolveResult :=
-  Sql.resolveBasicUsing execute (basicResolution key outcome)
-
 private def readQuery (table : String) (key : Key) : String :=
   s!"SELECT COALESCE((
     SELECT state FROM {table} WHERE {keyPredicate key}

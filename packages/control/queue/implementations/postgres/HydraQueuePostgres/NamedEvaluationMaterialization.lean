@@ -240,12 +240,21 @@ public def statement (scope : Scope) (g : Grant) (start stop : Nat) : Except Str
 This query also works on older checkpoints without a name index. -/
 public def latestStatement (scope : Scope) (g : Grant) : Except String String :=
   snapshotQuery scope g "r.ordinal = c.frontier - 1"
-/-- Select the earliest retained occurrence by exact encoded name.
+/-- Select the earliest retained occurrence for each exact encoded name.
 The digest only narrows the index search. -/
+public def priorNamesStatement (scope : Scope) (g : Grant) (names : Array (List String)) : Except String String :=
+  let values := String.intercalate "," (names.toList.map fun name =>
+    s!"({blob (Lean.toJson name).compress.toUTF8})")
+  snapshotQuery scope g s!"r.ordinal IN (
+      SELECT sub.ordinal FROM (VALUES {values}) AS w(name)
+      CROSS JOIN LATERAL (
+        SELECT i.ordinal FROM {table}.report_rows i WHERE {atKey g "i"}
+          AND sha256(i.name) = sha256(w.name) AND i.name = w.name AND i.ordinal < c.frontier
+        ORDER BY i.ordinal LIMIT 1) sub)"
+
+/-- Select the earliest retained occurrence by exact encoded name. -/
 public def priorStatement (scope : Scope) (g : Grant) (name : List String) : Except String String :=
-  let encoded := blob (Lean.toJson name).compress.toUTF8
-  snapshotQuery scope g s!"r.ordinal = (SELECT i.ordinal FROM {table}.report_rows i WHERE {atKey g "i"}
-      AND sha256(i.name) = sha256({encoded}) AND i.name = {encoded} AND i.ordinal < c.frontier ORDER BY i.ordinal LIMIT 1)"
+  priorNamesStatement scope g #[name]
 
 private def number (text : String) : Except String Nat :=
   PostgresSql.parseCanonicalNat "invalid checkpoint ordinal" "noncanonical checkpoint ordinal" text

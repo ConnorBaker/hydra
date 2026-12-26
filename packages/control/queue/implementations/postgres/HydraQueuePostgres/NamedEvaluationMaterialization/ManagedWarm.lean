@@ -204,62 +204,27 @@ public def registeredSelection (l : Transfer grouped) (render : Render) (g : Gra
   unless saved = item do throw (IO.userError changedMsg)
   return (item, key)
 
-private def priorBatchStatement (scope : Scope) (g : Grant) (names : Array (List String)) : Except String String := do
-  let table := ResourceReservedPostgres.table
-  let identity ← PostgresSql.verifyLineage scope.lineage table "invalid report ledger"
-  let w := ResourceReservedPostgres.HeldPage.window scope.lineage scope.pool scope.limits 0 0 scope.mode
-  let _ ← g.work
-  let keyExpr := s!"{g.call.key.request}, {g.call.key.generation}, {g.call.operation}"
-  let atKeyExpr (q : String) := s!"({q}.request_id, {q}.generation, {q}.operation) = ({keyExpr})"
-  let guard := s!"EXISTS (SELECT 1 FROM {table}.pool p JOIN {table}.report_policy b
-      ON b.singleton AND b.lineage = p.lineage AND b.binding = p.binding
-      CROSS JOIN {table}.recoverable_grants g
-      WHERE p.singleton AND uuid_send(p.lineage) = {PostgresSql.sqlBytes identity} AND p.binding = {PostgresSql.sqlBytes w.binding}
-        AND b.policy = {PostgresSql.sqlBytes scope.policy} AND {atKeyExpr "g"}
-        AND g.claimant = {g.call.request.claimant} AND g.expected IS NULL
-        AND g.descriptor = {PostgresSql.sqlBytes g.call.request.descriptor.toUTF8} AND g.assignment = {g.assignment})"
-  let values := String.intercalate "," (names.toList.mapIdx fun i name =>
-    s!"({i}, {PostgresSql.sqlBytes (Lean.toJson name).compress.toUTF8})")
-  return s!"WITH wanted(idx, name) AS (VALUES {values})
-    SELECT json_build_array(
-      json_build_array(coalesce(c.frontier::text,'0'), c.total::text, encode(c.outcome,'hex'), '[]'::json),
-      coalesce((SELECT json_agg(json_build_array(w.idx, r.ordinal::text, encode(r.report,'hex')) ORDER BY w.idx)
-        FROM wanted w
-        JOIN LATERAL (
-          SELECT i.ordinal, i.report FROM {table}.report_rows i
-          WHERE {atKeyExpr "i"} AND sha256(i.name) = sha256(w.name) AND i.name = w.name AND i.ordinal < c.frontier
-          ORDER BY i.ordinal LIMIT 1) r ON true), '[]'::json))
-    FROM (SELECT 1) singleton LEFT JOIN {table}.report_cursor c ON {atKeyExpr "c"} WHERE {guard}"
-
-private def priorBatch (l : Transfer grouped) (g : Grant) (p : Position) (names : Array (List String)) :
+private def priorBatch (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position)
+    (names : Array (List String)) (verifyEach : Bool := false) :
     IO (Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String))) := do
   if p.next == 0 || names.isEmpty then return {}
-  let sql ← IO.ofExcept (priorBatchStatement l.policy g names)
-  let #[cursorJson, rowsJson] ← Hydra.Sql.decodeJsonArr "missing prior report batch" (← l.tx sql true)
-    | throw (IO.userError "missing prior report batch")
-  let snapshot ← IO.ofExcept (parse cursorJson.compress)
+  let snapshot ← IO.ofExcept (parse (← l.tx (← IO.ofExcept (priorNamesStatement l.policy g names)) true))
   unless snapshot.position = p do throw (IO.userError "changed report frontier")
   let mut result : Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String)) := {}
-  for entry in ← IO.ofExcept rowsJson.getArr? do
-    let #[idxJson, ordinalJson, reportJson] ← IO.ofExcept entry.getArr?
-      | throw (IO.userError "invalid prior report entry")
-    let idx ← IO.ofExcept (Lean.fromJson? (α := Nat) idxJson)
-    let some name := names[idx]? | throw (IO.userError "crossed prior report index")
-    if result.contains name then throw (IO.userError "ambiguous prior report")
-    let ordinal ← IO.ofExcept (PostgresSql.parseCanonicalNat "invalid checkpoint ordinal"
-      "noncanonical checkpoint ordinal" (← IO.ofExcept (Lean.fromJson? ordinalJson)))
-    let bytes ← IO.ofExcept (PostgresSql.decodeHex "invalid report bytes" (← IO.ofExcept (Lean.fromJson? reportJson)))
+  for (ordinal, bytes) in snapshot.rows do
     let event ← IO.ofExcept (IetsJournal.decodeReport bytes)
-    unless ordinal < p.next && event.1.name == name do throw (IO.userError "crossed report index")
-    result := result.insert name (Journal.ReportAt.mk ordinal event)
+    if result.contains event.1.name then throw (IO.userError "ambiguous prior report")
+    unless ordinal < p.next && names.contains event.1.name do throw (IO.userError "crossed report index")
+    let row := Journal.ReportAt.mk ordinal event
+    if verifyEach then
+      unless (← readback l.tx l.policy g ⟨⟨ordinal, none⟩, ⟨work.attempt, work.source, ordinal, #[row], none⟩⟩) = some p do
+        throw (IO.userError "changed prior report")
+    result := result.insert event.1.name row
   return result
 
 private def prior (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position) (name : List String) :
     IO (Option (Journal.ReportAt (Iets.Report × String))) := do
-  let some row := (← priorBatch l g p #[name])[name]? | return none
-  unless (← readback l.tx l.policy g ⟨⟨row.ordinal, none⟩, ⟨work.attempt, work.source, row.ordinal, #[row], none⟩⟩) = some p do
-    throw (IO.userError "changed prior report")
-  return some row
+  return (← priorBatch l g work p #[name] true)[name]?
 
 private def compatibleBatch (g : Grant) (work : Descriptor)
     (priors : Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String)))
@@ -319,8 +284,9 @@ public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent)
   return none
 
 private def advancePrefix (l : Transfer grouped) (g : Grant) (work : Descriptor)
-    (before : Position) (page : Page) : IO Unit := do
+    (before : Position) (page : Page) (singleStep : Bool := false) : IO Unit := do
   unless !page.reports.isEmpty && page.reports.size ≤ 256 &&
+      (!singleStep || page.reports.size == 1) &&
       page.reports.all (fun row => row.report.1.name != l.rule.name) &&
       page.start == before.next && (← inventory l work).isEmpty do
     throw (IO.userError "cannot skip a managed selection")
@@ -331,7 +297,7 @@ private def advancePrefix (l : Transfer grouped) (g : Grant) (work : Descriptor)
     unless seen.contains name do
       seen := seen.insert name
       distinctNames := distinctNames.push name
-  let priors ← priorBatch l g before distinctNames
+  let priors ← priorBatch l g work before distinctNames singleStep
   IO.ofExcept (compatibleBatch g work priors page.reports)
   preflight l.tx l.policy g true
   append l.tx l.policy g ⟨before, page⟩
@@ -367,9 +333,11 @@ private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Gran
       let some selected := page.reports[idx]? | throw (IO.userError "missing selected report")
       if idx > 0 then
         advancePrefix l g work before ⟨page.attempt, page.source, page.start, page.reports.extract 0 idx, before.terminal⟩
+      unless !singleStep || selected.ordinal == page.start do
+        throw (IO.userError "missing selected report")
       return some ⟨page.attempt, page.source, selected.ordinal, #[selected], page.terminal⟩
     | none =>
-      advancePrefix l g work before page
+      advancePrefix l g work before page singleStep
       let nextPos : Position := ⟨before.next + page.reports.size, page.terminal⟩
       if singleStep || page.reports.size < pageLimit || nextPos.exhausted then return none
       before := nextPos

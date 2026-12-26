@@ -4,6 +4,7 @@ public import HydraTransportLaws.Grpc.Unary
 public import HydraTransportLaws.Proto.WireRoundtrip
 public import HydraTransportLaws.Proto.StrictRoundtrip
 public import HydraTransportLaws.Proto.ProtoSchema
+public import HydraTransportLaws.Proto.ProtoSchema.MessageIso
 public import HydraTransportLaws.Proto.Strict
 public import HydraEvaluationRpc.Grpc.Start
 public import HydraFoundationProof.WP
