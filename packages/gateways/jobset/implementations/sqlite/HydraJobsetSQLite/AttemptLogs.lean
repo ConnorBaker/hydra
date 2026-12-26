@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.Config.Derive
 public import HydraJobsetApi.AttemptLogs
 public import HydraJobsetApi.Service
 import HydraFoundation.Hex
@@ -20,7 +21,7 @@ public inductive TerminalStatus where
   | failed
   | cancelled
   | unconfirmed
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hydra.Config.JsonEnum
 
 public def TerminalStatus.toStatus : TerminalStatus → Status
   | .succeeded => .succeeded
@@ -35,22 +36,12 @@ public def TerminalStatus.ofStatus? : Status → Option TerminalStatus
   | .unconfirmed => some .unconfirmed
   | .running | .pending => none
 
-public instance : ToJson TerminalStatus where
-  toJson s := toJson s.toStatus
-
-public instance : FromJson TerminalStatus where
-  fromJson? j :=
-    match ([.succeeded, .failed, .cancelled, .unconfirmed] : List TerminalStatus).find?
-        (fun value => toJson value == j) with
-    | some t => .ok t
-    | none => .error "expected terminal attempt status"
-
 /-- Provision once, then retain the configuration separately from the archive. -/
 public structure Config where
   sqlite : System.FilePath
   database : System.FilePath
   authority : String
-  deriving FromJson, ToJson
+  deriving FromJson, ToJson, Hydra.Config.StrictFromJson
 
 private def paths (sqlite database : System.FilePath) : IO Unit := do
   unless sqlite.isAbsolute && database.isAbsolute do

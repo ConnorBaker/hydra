@@ -3,13 +3,14 @@ module
 import HydraCompletionApi.ResourceReservation.Json
 import HydraElasticityPostgres.Managed
 import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 
 /-! Standalone managed admission for one claimant in a protected warm pool. -/
 
-open Lean (FromJson Json)
+open Cli Lean Hydra.ServiceCli
 open Hydra.Completion.ResourceReservation (Limit)
 
 private structure Config where
@@ -39,7 +40,8 @@ private def Config.read (path : System.FilePath) : IO Config :=
       "resourceLimits", "claimants", "claimant", "host", "port"]
     fun _ => Hydra.Config.Validate.ofExcept (Lean.fromJson? json)
 
-private def serve (psql path : System.FilePath) : IO Unit := do
+private def runServe (psql : System.FilePath) (p : Parsed) : IO UInt32 := do
+  let path := p.positionalArg! "config" |>.as! System.FilePath
   let config ← Config.read path
   unless 0 < config.port && config.port < UInt16.size do
     throw (IO.userError "expected a managed admission port in 1 through 65535")
@@ -50,22 +52,22 @@ private def serve (psql path : System.FilePath) : IO Unit := do
   let admission ← Hydra.Controller.WarmPool.Postgres.Managed.reopenAdmission tx config.fleet config.claimant
   let listener := Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.register Grpc.Server.empty admission
   Hydra.Transport.Grpc.listenH2c { host := config.host, port } listener.handlerFor
+  return 0
 
-private def usage : String :=
-  "Usage: hydra-managed-admission-postgres CONFIG\n" ++
+private def mkCmd (psql : System.FilePath) : Cmd :=
+  let base := `[Cli|
+    "hydra-managed-admission-postgres" NOOP;
     "Serve managed claim and launchable readback for one claimant in an existing PostgreSQL warm pool."
 
-private def parseArgs : List String → Except String (System.FilePath × System.FilePath)
-  | [psql, config] => .ok (psql, config)
-  | _ => Hydra.Cli.failUsage usage
+    ARGS:
+      config : System.FilePath; "Path to strict JSON managed admission configuration."
+  ]
+  .init base.meta (runServe psql) #[] base.extension?
 
-public def main (args : List String) : IO UInt32 :=
-  match Hydra.Cli.parseWrappedHelpAt 1 usage usage parseArgs args with
-  | .ok (.help text) => IO.println text *> pure 0
-  | .ok (.parsed (psql, config)) =>
-    try
-      serve psql config
-      pure 0
-    finally
-      Hydra.Sql.Postgres.closePool
-  | .error err => Hydra.Cli.exitError err
+public def main (args : List String) : IO UInt32 := do
+  let envPsql ← IO.getEnv "HYDRA_PSQL"
+  let (pfx, rest) :=
+    if args.length > 1 then normalizeLegacyToolPrefix 1 false args
+    else (#[], args)
+  let psql : System.FilePath := System.FilePath.mk (pfx[0]?.getD (envPsql.getD "psql"))
+  runWithCleanup Hydra.Sql.Postgres.closePool (mkCmd psql) rest

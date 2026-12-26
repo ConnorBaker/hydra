@@ -71,55 +71,6 @@ private theorem observerAt_connected_successor
   exact ⟨_, _, ⟨_, ‹EvaluationAdmission.endpointFor _ _ _ _ = _›⟩,
     _, ‹DurableEvaluator.sessionAt _ _ _ = attached›.symm, rfl, rfl⟩
 
-private theorem sessionAt_pull {run : DurableReceipt} {succAttempt : Journal.Attempt}
-    {marker : Journal.Terminal EvaluationOutcome}
-    {ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray}
-    {s t : Token}
-    (observed : (DurableEvaluator.sessionAt run succAttempt ev).observe s = .ok (.ok (.sealed marker)) t) :
-    ScheduledRead.Pull ev.reader succAttempt ev.source marker s t := by
-  unfold DurableEvaluator.sessionAt DurableEvaluator.observeAt at observed
-  obtain ⟨_, _, lifted, last⟩ := ExceptT.bind_ok observed
-  obtain ⟨answer, _, pulled, done⟩ := EIO.bind_ok (ExceptT.lift_ok_iff.mp lifted)
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-  cases answer with
-  | error err => cases err <;> cases (EIO.pure_ok last).1
-  | ok p =>
-    cases retained : p.terminal <;> simp only [Except.map, retained] at last
-    · cases (EIO.pure_ok last).1
-    · obtain ⟨hseal, rfl⟩ := EIO.pure_ok last; cases hseal
-      let cursor : EvaluationPages.Cursor ByteArray EvaluationOutcome := .initial succAttempt ev.source
-      obtain ⟨_, page, call, accepted, rfl⟩ := Remote.Poll.fresh (before := cursor) pulled
-      unfold ScheduledRead.Pull
-      refine ⟨page, call, retained, accepted, ?_, EvaluationPages.exchange_trace cursor 1 (.page page)⟩
-      by_cases drained : (cursor.advance page).Drained
-      · exact ⟨_, .finish _ _ _ accepted drained, rfl⟩
-      · exact ⟨_, .more _ _ _ accepted drained, rfl⟩
-
-private theorem unique_openAt {α : Type} {resolve : α → DurableEvaluator.Resolver ByteArray}
-    {xs : Array α} {run : DurableReceipt} {expectedSource : Option ByteArray}
-    {session : DurableEvaluator.Session ByteArray} {s t : Token}
-    (opened : (DurableEvaluator.Resolver.combine (xs.map resolve)).openAt run expectedSource s =
-      .ok session t) :
-    ∃ x, xs.filter (fun x => (resolve x).available run) = #[x] ∧
-      (resolve x).available run ∧ (resolve x).connect run s = .ok session t := by
-  unfold DurableEvaluator.Resolver.openAt DurableEvaluator.Resolver.combine at opened
-  dsimp only at opened
-  split at opened
-  case isFalse => exact (EIO.throw_bind_ok_absurd opened).elim
-  rename_i count
-  have size := beq_iff_eq.mp count
-  rw [Array.filter_map, Array.size_map] at size
-  obtain ⟨x, one⟩ := Array.size_eq_one_iff.mp size
-  rw [Array.filter_map, one] at opened
-  obtain ⟨_, _, call, done⟩ := EIO.bind_ok opened
-  split at done
-  · obtain ⟨⟨_⟩, rfl⟩ := EIO.pure_ok done
-    simp only [Function.comp_def] at one
-    rw [show #[x].map resolve = #[resolve x] by simp] at call
-    exact ⟨x, one, (Array.mem_filter.mp (show x ∈ xs.filter (fun x => (resolve x).available run) by
-      rw [one]; simp)).2, call⟩
-  · exact (EIO.throw_bind_ok_absurd done).elim
-
 /-- A sealed successor session pulls from the unique matching successor route
 at the resolved successor attempt and expected report source. -/
 public def ServedSuccessor (session : DurableEvaluator.Session ByteArray) (routes : Array RemoteEvaluator)
@@ -151,7 +102,7 @@ private theorem servedAt_successor {routes : Array RemoteEvaluator} {winner : St
     session.receipt = run ∧ session.source = expectedSource.getD run.binding.producer.reportSource ∧
       ServedSuccessor session routes winner succAttempt expectedSource run marker s t
         reconstructionBytes := by
-  obtain ⟨route, one, available, call⟩ := unique_openAt opened
+  obtain ⟨route, one, available, call⟩ := ScheduledRead.unique_openAt opened
   obtain ⟨shards, rfl, valid, distinct, op⟩ :=
     (observerAt_available_successor route.authority route.endpoint winner (some succAttempt)
       expectedSource encode run reconstructionBytes).mp available
@@ -161,7 +112,7 @@ private theorem servedAt_successor {routes : Array RemoteEvaluator} {winner : St
   simp only [markerPrefix, ite_true, JournalAuthority.parse, valid, dite_true,
     EIO.bind_ok_iff, IO.ofExcept_ok_iff, EIO.pure_ok_iff] at served
   obtain ⟨_, _, ⟨⟨_⟩, rfl⟩, rfl, rfl⟩ := served
-  have pull := sessionAt_pull observed
+  have pull := ScheduledRead.sessionAt_pull observed
   rw [src, reader] at pull
   refine ⟨rfl, src, route, ?_, valid, distinct, ⟨_, valid⟩, rfl, encode, _, call, observed, provider, pull⟩
   convert one using 2; funext r; apply Bool.eq_iff_iff.mpr

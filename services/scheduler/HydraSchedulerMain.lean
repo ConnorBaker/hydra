@@ -1,6 +1,7 @@
 module
 
 import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraPlacementRpc.Grpc
 import HydraPlacementRpc.Grpc.Upload
 import HydraQueueSQLite.DurableQueue
@@ -82,22 +83,24 @@ private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => d
         sent.set (some ids)
       return advice
 
+private def usage :=
+  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once | --joint --once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | retry-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once | --joint --once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect] | directory QUEUE_JSON COMMAND | directory QUEUE_JSON refresh-kubernetes POOL_JSON CLAIMANT"
+
 private def serve (address : String) (options : List String) : IO UInt32 := do
-  let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort address)
+  let some ep := Cli.ParseableType.parse? (τ := Hydra.ServiceCli.EndpointAddr) address
+    | throw (IO.userError usage)
+  let (host, port) := (ep.host, ep.port.val)
   let (limits, remainder) ← IO.ofExcept (Limits.parseOptions options)
   let uploadBytes? ← match remainder with
     | [] => pure none
     | ["--upload-bytes", value] =>
-      let some retainedBytes := value.toNat?
+      let some retainedBytes := Hydra.ServiceCli.parseCanonicalNat? value
         | throw (IO.userError "expected a decimal byte count after --upload-bytes")
       pure (some retainedBytes)
     | _ => throw (IO.userError s!"unexpected server options: {remainder}")
   Hydra.Scheduler.Grpc.Upload.serveCommand host port limits uploadBytes?
     Hydra.Scheduler.Grpc.firstFitPlanner
   return 0
-
-private def usage :=
-  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once | --joint --once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | retry-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once | --joint --once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect] | directory QUEUE_JSON COMMAND | directory QUEUE_JSON refresh-kubernetes POOL_JSON CLAIMANT"
 
 private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)

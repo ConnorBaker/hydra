@@ -4,6 +4,7 @@ import Grpc.Health
 import HydraCompletionApi.ResourceReservation.Json
 import HydraElasticityPostgres.Managed
 import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraNixExecution.LaunchScope.InputRetention
 import HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraSqlPostgres.Service
@@ -250,8 +251,8 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
       lock.unlock
 
 private def coordinate (text : String) : IO Nat := do
-  let some n := text.toNat? | throw (IO.userError "expected a decimal occurrence coordinate")
-  unless toString n == text do throw (IO.userError "expected a canonical occurrence coordinate")
+  let some n := Hydra.ServiceCli.parseCanonicalNat? text
+    | throw (IO.userError "expected a canonical occurrence coordinate")
   return n
 
 -- A maintenance read can run alongside a supervisor. Never enroll a

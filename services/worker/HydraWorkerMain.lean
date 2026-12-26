@@ -11,6 +11,7 @@ import HydraDeliverySQLite.NamedDelivery.Direct
 import HydraDeliverySQLite.NamedDelivery.Registration
 import HydraDeliverySQLite.NamedDelivery.Worker
 import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraNixExecution.NamedAuthority
 import HydraNixExecutionRecovery.Boundary
 import HydraNixExecutionRecovery.LedgerBootstrap
@@ -128,12 +129,11 @@ private def usage (program : String) : String := s!"usage: {program} CONFIG [HOS
   s!"       {program} --recheck-received DIRECTORY RECEIPT.json SOURCE_REFERENCE SAVED.json"
 
 private def listenAddress (bind : String) : IO (String × UInt16) := do
-  let [host, portText] := bind.splitOn ":" | throw (IO.userError "expected IPv4 HOST:PORT")
-  let some _ := Std.Net.IPv4Addr.ofString host | throw (IO.userError "expected an IPv4 bind address")
-  let some port := portText.toNat? | throw (IO.userError "expected a decimal port")
-  unless 0 < port && port < UInt16.size do
-    throw (IO.userError "expected a port in 1 through 65535")
-  return (host, port.toUInt16)
+  if bind.startsWith "[" then throw (IO.userError "expected IPv4 HOST:PORT")
+  let some ep := Cli.ParseableType.parse? (τ := Hydra.ServiceCli.EndpointAddr) bind
+    | throw (IO.userError "expected IPv4 HOST:PORT")
+  let some _ := Std.Net.IPv4Addr.ofString ep.host | throw (IO.userError "expected an IPv4 bind address")
+  return (ep.host, ep.port.val)
 
 private def endpointFields (fields : Hydra.Config.JsonObj) (defaultTimeout : Option Nat := none)
     (maxTimeout : Option Nat := none) (msg : String) :

@@ -7,6 +7,7 @@ import HydraPlanning.Planning.Baseline.Producer
 import HydraElasticityRpc.Planning.Baseline.Grpc
 import HydraElasticityRpc.Planning.Baseline.Relay
 import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 
 open Hydra.Controller.Planning
 
@@ -81,7 +82,9 @@ private def baseline (file : String) (allowMemoryOnly : Bool := false) : IO UInt
 
 private def serveBaseline (file address : String) : IO UInt32 := do
   if address.startsWith "[" then throw (IO.userError "expected IPv4:PORT")
-  let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort address)
+  let some ep := Cli.ParseableType.parse? (τ := Hydra.ServiceCli.EndpointAddr) address
+    | throw (IO.userError "expected numeric IPv4 address and port in 1 through 65535")
+  let (host, port) := (ep.host, ep.port.val)
   unless (Std.Net.IPv4Addr.ofString host).isSome do
     throw (IO.userError "expected numeric IPv4 address and port in 1 through 65535")
   let sample ← openSampler file

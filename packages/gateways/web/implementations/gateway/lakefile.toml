@@ -49,6 +49,10 @@ name = "hydra-lib-delivery-postgres"
 path = "../../../../control/delivery/implementations/postgres"
 
 [[require]]
+name = "hydra-lib-delivery-rpc"
+path = "../../../../control/delivery/implementations/grpc"
+
+[[require]]
 name = "hydra-lib-delivery-sqlite"
 path = "../../../../control/delivery/implementations/sqlite"
 
@@ -109,12 +113,24 @@ name = "hydra-lib-notifications-sqlite"
 path = "../../../../storage/notifications/implementations/sqlite"
 
 [[require]]
+name = "hydra-lib-placement-rpc"
+path = "../../../../compute/placement/implementations/grpc"
+
+[[require]]
 name = "hydra-lib-planning"
 path = "../../../../compute/planning/core"
 
 [[require]]
 name = "hydra-lib-queue"
 path = "../../../../control/queue/core"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../../../../control/queue/implementations/nix"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../../../../control/queue/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-queue-sqlite"

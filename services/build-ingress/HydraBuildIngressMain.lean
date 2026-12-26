@@ -1,28 +1,33 @@
 module
 
-import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraQueueSQLite.BuildIngress
 import HydraQueueRpc.BuildIngress
 import HydraSqlSQLite.Client
 
-open Hydra.Controller.BuildIngress
+open Cli Hydra.ServiceCli Hydra.Controller.BuildIngress
 
-private def listen (file : String) (port : UInt16) : IO Unit := do
-  let json ← Hydra.Cli.parseJsonFile file
+private def runServe (p : Parsed) : IO UInt32 := do
+  let some file := (p.positionalArg? "config").map (·.as! System.FilePath)
+    | throw (IO.userError "usage: hydra-build-ingress CONFIG 127.0.0.1:PORT")
+  let some bind := (p.positionalArg? "bind").bind (fun a => ParseableType.parse? (τ := EndpointAddr) a.value)
+    | throw (IO.userError "usage: hydra-build-ingress CONFIG 127.0.0.1:PORT")
+  unless bind.host == "127.0.0.1" do
+    throw (IO.userError "usage: hydra-build-ingress CONFIG 127.0.0.1:PORT")
+  let raw ← IO.FS.readFile file
+  let json ← IO.ofExcept (Lean.Json.parse raw)
   let (scope, service) ← SQLite.openService json
-  Native.listen scope service port
+  Native.listen scope service bind.port.val
+  return 0
 
-private def usage := "usage: hydra-build-ingress CONFIG 127.0.0.1:PORT"
+private def cmd : Cmd := `[Cli|
+  "hydra-build-ingress" VIA runServe;
+  "Serve the build ingress gRPC listener over SQLite."
 
-private def parseArgs : List String → Except String (String × UInt16)
-  | [file, bind] => do
-    if bind.startsWith "[" then Hydra.Cli.failUsage usage
-    let ("127.0.0.1", port) ← (Hydra.Config.parseHostPort bind).mapError (fun _ => usage)
-      | Hydra.Cli.failUsage usage
-    return (file, port)
-  | _ => Hydra.Cli.failUsage usage
+  ARGS:
+    config : System.FilePath; "Path to JSON ingress configuration."
+    bind : EndpointAddr; "Loopback listen address (127.0.0.1:PORT)."
+]
 
-public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchUnit usage parseArgs fun (file, port) =>
-    try listen file port
-    finally Hydra.Sql.SQLite.closePool
+public def main (args : List String) : IO UInt32 :=
+  runWithCleanup Hydra.Sql.SQLite.closePool cmd args

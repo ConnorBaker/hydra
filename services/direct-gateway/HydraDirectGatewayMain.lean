@@ -1,6 +1,7 @@
 module
 
 import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraJobsetApi.AttemptLogs
 import HydraJobsetSQLite.AttemptLogs
 import HydraSqlSQLite.Client
@@ -54,7 +55,14 @@ private def parseArgs : List String → Except String DirectCommand
   | "--serve-attempt-logs" :: archive :: args => .ok (.serveAttemptLogs archive args)
   | "--record-attempt-logs" :: archive :: args => .ok (.recordAttemptLogs archive args)
   | "--reconcile" :: _ => .ok .reconcile
-  | args => .ok (.listen args)
+  | args =>
+    let rest := match args with
+      | [cfg, port] =>
+        match Cli.ParseableType.parse? (τ := Hydra.ServiceCli.NonZeroPort) port with
+        | some p => [cfg, toString p.val]
+        | none => args
+      | _ => args
+    .ok (.listen rest)
 
 private def withArchiveReader (archive file : String) (decode : Json → Except String α)
     (act : AttemptLogs.Reader → α → IO Json) : IO Unit := do

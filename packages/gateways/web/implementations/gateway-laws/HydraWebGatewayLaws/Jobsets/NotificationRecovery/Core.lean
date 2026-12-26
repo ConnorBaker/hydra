@@ -358,16 +358,21 @@ public structure Format : Prop where
 public inductive Client where
   | sqlite (handle : SQLite.History)
   | postgres (handle : Postgres.History)
+/-- Fold a `Client` over its concrete SQLite or PostgreSQL branch. -/
+private def Client.dispatch {α : Sort u} (client : Client)
+    (onSQLite : SQLite.History → α) (onPostgres : Postgres.History → α) : α :=
+  match client with | .sqlite h => onSQLite h | .postgres h => onPostgres h
 /-- Select the production store at the scope used by the gateway. -/
 public def Client.store (client : Client) (scope : String) : Ledger :=
-  match client with | .sqlite h => h.publisher scope | .postgres h => h.publisher scope
+  client.dispatch (·.publisher scope) (·.publisher scope)
 /-- A configured journal returned by the production gateway. -/
 public def Configured (access : JournalAccess) : Prop :=
   ∃ journal sqlite s t, Journal.access journal sqlite s = .ok access t
 /-- The concrete resume call at this pin, including its exact IO states. -/
-public def Resumed (pin : String) (s t : World) : Client → Prop
-  | .sqlite h => ∃ exe path, SQLite.resume exe path pin s = .ok h t
-  | .postgres h => ∃ service, Postgres.resume service pin s = .ok h t
+public def Resumed (pin : String) (s t : World) (client : Client) : Prop :=
+  client.dispatch
+    (fun h => ∃ exe path, SQLite.resume exe path pin s = .ok h t)
+    (fun h => ∃ service, Postgres.resume service pin s = .ok h t)
 
 /-- A configured gateway can only reopen an actual adapter at the configured pin. -/
 public theorem reopened {access : JournalAccess} {s t : World} {stores : String → Ledger}
@@ -399,18 +404,18 @@ public theorem reopened {access : JournalAccess} {s t : World} {stores : String 
 
 /-- Raw SQL evidence for the actual Pending call. -/
 public def Pending (client : Client) (scope : String) (raw : Raw) (state : History) (s t : World) : Prop :=
-  match client with | .sqlite h => SQLite.Pending h scope raw state s t | .postgres h => Postgres.Pending h scope raw state s t
+  client.dispatch (SQLite.Pending · scope raw state s t) (Postgres.Pending · scope raw state s t)
 /-- Raw SQL evidence for the actual Lookup call. -/
 public def Lookup (client : Client) (scope : String) (raw : Raw) (state : History) (key : Event × Subscriber) (s t : World) : Prop :=
-  match client with | .sqlite h => SQLite.Lookup h scope raw state key s t | .postgres h => Postgres.Lookup h scope raw state key s t
+  client.dispatch (SQLite.Lookup · scope raw state key s t) (Postgres.Lookup · scope raw state key s t)
 /-- Raw SQL evidence for the actual Record call. -/
 public def Record (client : Client) (scope : String) (raw after : Raw) (state : History) (r : Row) (s t : World) : Prop :=
-  match client with | .sqlite h => SQLite.Record h scope raw after state r s t | .postgres h => Postgres.Record h scope raw after state r s t
+  client.dispatch (SQLite.Record · scope raw after state r s t) (Postgres.Record · scope raw after state r s t)
 /-- Raw SQL evidence for the actual Acknowledge call. -/
 public def Acknowledge (client : Client) (scope : String) (raw after : Raw) (state : History) (r : Row) (s t : World) : Prop :=
-  match client with | .sqlite h => SQLite.Acknowledge h scope raw after state r r s t | .postgres h => Postgres.Acknowledge h scope raw after state r r s t
+  client.dispatch (SQLite.Acknowledge · scope raw after state r r s t) (Postgres.Acknowledge · scope raw after state r r s t)
 private def Lost (client : Client) (scope : String) (raw after : Raw) (state : History) (r : Row) (cause : IO.Error) (s t : World) : Prop :=
-  match client with | .sqlite h => SQLite.LostAcknowledge h scope raw after state r r cause s t | .postgres h => Postgres.LostAcknowledge h scope raw after state r r cause s t
+  client.dispatch (SQLite.LostAcknowledge · scope raw after state r r cause s t) (Postgres.LostAcknowledge · scope raw after state r r cause s t)
 
 private theorem Pending.answer {client : Client} {scope : String} {raw : Raw} {state : History} {s t : World}
     (call : Pending client scope raw state s t) :
