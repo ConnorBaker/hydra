@@ -145,37 +145,6 @@ public structure Journal (TriggerId Request Id InputKey : Type) where
   sources at one committed state. Failure propagates through I/O. -/
   observe : IO (Snapshot (TriggerId × Request) Id InputKey)
 
-/-- The durable receipt indexed by the same input that was registered. -/
-public inductive RegistrationResult {Input : Type} (input : Input) where
-  /-- The original registration, whether committed now or recovered. -/
-  | registered (key : Hydra.Completion.Key) (attempt : Attempt)
-  /-- The identity already has a different input binding. -/
-  | conflict
-  /-- This scope cannot allocate a fresh binding. -/
-  | exhausted
-  deriving DecidableEq, Repr
-
-/-- Register a resolved input independently of dispatch and evaluation.
-The original source observation identity identifies the binding within the
-configured scope. The operation retains the effective input key, provenance,
-and specification. A change at that identity conflicts. An exact retry
-recovers the same completion key and initial attempt. The authority supplies
-distinct identities for fresh bindings. -/
-public structure Registration (Id InputKey Provenance Specification : Type) where
-  /-- Bind this input or recover the original receipt atomically. A failed
-  I/O acknowledgement can leave the allocation committed. -/
-  ensure : (input : ResolvedInput Id InputKey Provenance Specification) → IO (RegistrationResult input)
-
-/-- Form the evaluator's descriptor from the original input and the
-authority's explicit attempt identity. A later reassignment can select a new
-attempt through completion authority. -/
-public def RegistrationResult.descriptor {Input : Type} {input : Input}
-    (receipt : RegistrationResult input) :
-    Option (Hydra.Completion.Key × EvaluationWork.Descriptor Input) :=
-  match receipt with
-  | .registered key attempt => some (key, ⟨attempt, input⟩)
-  | .conflict | .exhausted => none
-
 /-- A dedicated trigger can legitimately replay an older binding when
 resolution changes. A caller requiring a particular pin must check both
 the returned submission and the complete input binding before dispatch. -/

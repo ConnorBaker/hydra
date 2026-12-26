@@ -65,13 +65,4 @@ public theorem retire_paired (linked : DispatchHandle → Bool → World → Wor
   have call := interpreted_settlement handled
   exact ⟨u, a, b, prior, sent, matched, call, Worker.settlement_effect call⟩
 
-section Managed
-
-local notation "Named" => Worker UInt64 UInt64 String Store.Realization.Bundle
-local notation "Winner" => String → Key → IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String))
-
-variable {named : Named} {winner : Winner} {scope : String}
-
-end Managed
-
 end Hydra.Controller.WorkerDispatch.GrpcHistory

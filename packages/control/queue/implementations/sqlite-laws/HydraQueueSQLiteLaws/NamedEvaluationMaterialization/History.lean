@@ -63,12 +63,6 @@ private theorem due_selected (limits : Array Limit) (grant : RecordedGrant) (wor
   rw [← found, due_append, due]; refine List.mem_append_right _ (List.mem_append_left _ ?_)
   simp only [demand, fresh, ↓reduceIte]; exact List.mem_map.mpr ⟨rule.output, Array.mem_toList_iff.mpr selected, rfl⟩
 
-section Delivery
-
-variable {u v : World}
-
-end Delivery
-
 variable {prior rows : SQLite.Rows} {n : Nat} {cause : IO.Error}
     {pairs : Pairs} {items : List Pending} {lost : Option (Item ByteArray)}
 
@@ -645,64 +639,6 @@ private theorem SubmittedAs.snapshot {evidence : SQLite.Coverage}
   cases Except.ok.inj (built.symm.trans encoded)
   exact ⟨_, _, _, calls, source, selected, encoded, saved,
     seen.imp_right fun ⟨observed, w, read, covered⟩ => ⟨observed, w, inventory _ _ _ read, covered⟩⟩
-
-/-- A sequence of acknowledged submissions at one pinned scope. Each
-saved array must read back the preceding accumulated payload at the
-actual append state. No hypothesis specifies which rows were selected. -/
-public inductive ReceiptReplay (sqlite ledger : System.FilePath) (scope : SQLite.Scope)
-    (registrations : RegistrationSource) (registry : Registry) (limits : Array Limit) (rules : Array Rule)
-    (grant : RecordedGrant) (work : Descriptor) : Rows → SQLite.Position → Array SQLite.Receipt → Prop where
-  /-- No demands or receipts precede the initial frontier. -/
-  | empty : ReceiptReplay sqlite ledger scope registrations registry limits rules grant work [] ⟨0, none⟩ #[]
-  /-- Read first answers, register the page, append its actual payload and
-  continue the previous receipt array through this write. -/
-  | append {xs : Rows} {before : SQLite.Position} {retained fresh : Array SQLite.Receipt}
-      {journal : SQLite.Journal} {prior : SQLite.Rows}
-      {page : Batch} {a s t u v : World} {evidence : SQLite.Coverage}
-      (history : ReceiptReplay sqlite ledger scope registrations registry limits rules grant work xs before retained)
-      (opened : Opened sqlite ledger journal) (pinned : journal.scope = scope)
-      (lookup : Lookup sqlite ledger journal.scope grant xs before.next page.reports a)
-      (read : journal.prior grant page.reports a = .ok prior s)
-      (bounds : ∀ row ∈ prior, row.ordinal < before.next)
-      (submitted : SubmittedAs sqlite registrations journal registry limits rules grant work prior before page
-        s t (.ok () u) evidence)
-      (saved : Saved sqlite ledger scope grant before retained t v)
-      (built : evidence.fresh = .ok fresh) :
-      ReceiptReplay sqlite ledger scope registrations registry limits rules grant work
-        (xs ++ page.reports.toList) ⟨before.next + page.reports.size, page.terminal⟩ (retained ++ fresh)
-
-/-- Forget the checkpoint receipts to recover the ordinary page replay. -/
-public theorem ReceiptReplay.replay {xs : Rows} {items : Array SQLite.Receipt}
-    (history : ReceiptReplay sqlite ledger scope registrations registry limits rules grant work xs before items) :
-    Replay sqlite ledger registry limits rules grant work xs before := by
-  induction history with
-  | empty => exact .empty
-  | append _ opened _ lookup read bounds submitted _ _ ih =>
-    exact .append ih opened lookup (Accepted.appended ⟨_, _, _, read, bounds, _, submitted⟩)
-
-/-- The ordered receipt frontier agrees with an uninterrupted classification.
-Each contributing pair came from an actual registration, and one snapshot
-covers the entire nonempty frontier, including on a marker-only visit. -/
-public theorem ReceiptReplay.covered {xs : Rows} {items : Array SQLite.Receipt}
-    (history : ReceiptReplay sqlite ledger scope registrations registry limits rules grant work xs before items) :
-    ∃ parents : ParentPairs,
-      (∀ p ∈ parents, p.1.origin.attempt = parent grant ∧ ∃ a b, registry.ensure p.1 a = .ok (.registered p.2) b) ∧
-      (parents.map (producerPair work.attempt)).map Prod.fst = due limits rules grant work [] xs ∧
-      items = (parents.map encodeReceipt).toArray ∧
-      (items = #[] ∨ ∃ observed v w, Inventory sqlite registrations grant observed v w ∧ ∀ r ∈ items, r ∈ observed) := by
-  induction history with
-  | empty => exact ⟨[], by simp, rfl, rfl, .inl rfl⟩
-  | @append xs before _ _ journal prior page _ _ _ _ _ _ _ opened pinned lookup read bounds submitted saved built ih =>
-    obtain ⟨old, attributed, earlier, oldBytes, _⟩ := ih
-    obtain ⟨parents, _, _, calls, source, selected, encoded, observed, seen⟩ := submitted.snapshot opened
-    rw [pinned] at observed; unfold Saved at observed saved; rw [saved] at observed
-    obtain ⟨hret, hworld⟩ := EST.Out.ok.inj observed
-    have eq := Except.ok.inj (built.symm.trans encoded)
-    rw [← hret, ← hworld, ← eq] at seen
-    exact ⟨old ++ parents, List.forall_mem_append.mpr ⟨attributed, fun p mem => ⟨source p mem, returned_call calls mem⟩⟩,
-      by rw [List.map_append, List.map_append, earlier, selected, due_append, List.nil_append,
-        due_congr (fun row asked _ => lookup.agrees opened read bounds row asked)],
-      by simp [oldBytes, eq], seen.imp_right fun ⟨observed, w, read, covered⟩ => ⟨_, _, _, read, covered⟩⟩
 
 end Readback
 

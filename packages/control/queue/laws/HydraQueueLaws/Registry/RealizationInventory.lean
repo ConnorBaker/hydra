@@ -103,43 +103,6 @@ must already carry the attributed ordinal and evidence. Neither a trigger
 receipt nor a realization key asserts that work has started.
 -/
 
-namespace Hydra.Protocol.JobsetRegistration.Realization
-
-open Hydra.Controller.JobsetRunRegistry (Allocation InvocationRange Run)
-open Hydra.Controller.ReportMaterialization.Runtime (history hidden_receipt)
-open Hydra.Evaluator.Journal (Attempt)
-open Hydra.Completion (Key)
-open Hydra.Realization.Registration (Origin State)
-open Hydra.Protocol.ReportMaterialization (Obligation recorded)
-open AllocationHistory (recover register)
-
-section
-variable {Scope Trigger Request Binding Selection Evidence : Type}
-  [DecidableEq Scope] [DecidableEq Trigger] [DecidableEq Request]
-local notation "Input" => Service.Command (Scope × Trigger) Request Binding
-local notation "Item" => Obligation (List String) Selection Evidence
-local notation "Table" => State Attempt (List String) Selection Evidence
-
-/-- The two retained bindings for a selected output. The parent belongs to
-the original trigger. The evidence may identify a different producer. -/
-public structure Receipt (a : Allocation) (log : List Input) (table : Table)
-    (address : Scope × Trigger) (run : Run Request Binding) (item : Item) (key : Key) : Prop where
-  /-- The occurrence with its immutable submission and input binding. -/
-  registered : (recover a log).history address = some run
-  /-- The realization belongs to this registration's logical attempt. -/
-  parent : item.origin.attempt = run.attempt
-  /-- The completion generation records this exact ordinal and evidence. -/
-  selected : recorded table item key
-
-variable {a : Allocation} {log : List (Service.Command (Scope × Trigger) Request Binding)}
-  {table : State Attempt (List String) Selection Evidence}
-  {address : Scope × Trigger} {run : Run Request Binding} {item : Obligation (List String) Selection Evidence} {key : Key}
-
-variable [DecidableEq (Origin Attempt (List String) Selection)] [DecidableEq Evidence]
-
-end
-end Hydra.Protocol.JobsetRegistration.Realization
-
 /-! Relate a confirmed producer receipt to a later realization alternative.
 The authorities may use independent histories and generation numbers. -/
 

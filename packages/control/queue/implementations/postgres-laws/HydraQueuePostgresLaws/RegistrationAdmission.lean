@@ -457,21 +457,6 @@ and ends with the transport of its exact winning handle. -/
     view.receipt = some (.recorded (.granted row.assignment)) ∧ view.charged = some true ∧
     (owner.transport.send owner.scope h cmd).toIO z = .ok (.ok reply) b
 
-/-- Connection does not authorize later commands. Each answered command
-requires its own original transfer, grouped decision and live verification. -/
-private theorem command_checked
-    (connected : (g.checkedOwner owner none).connect g.config.pin row handle s = .ok client t)
-    (sent : WorkerDispatch.Sent client h cmd reply a b) :
-    h = handle ∧ g.Delivered owner row h cmd reply a b := by
-  obtain ⟨_, rfl, same, address, y, z, view, checked, decided, pending, won, recorded, held, out⟩ :=
-    NamedRealizationConsumer.Postgres.ManagedWarm.Owner.command_checked connected sent
-  obtain ⟨x, current, accepted⟩ : ∃ x, g.current row none a = .ok () x ∧ owner.verify row x = .ok () y := by
-    change (g.current row none >>= fun _ => owner.verify row) a = .ok () y at checked
-    apply Triple.of_ok checked; vcgen; subst_vars; exact ⟨_, ‹_›, ‹_›⟩
-  change row.call.request.claimant = owner.claimant at same
-  refine ⟨rfl, ?_, same, x, y, z, view, winner current, accepted, decided, pending, won, recorded, held, out⟩
-  rw [same]; exact address
-
 open NamedEvaluationMaterialization.Postgres in
 /-- With the scheduled callback installed on a single-lane group, the evaluator
 inspection returned this placement's intent and child key. The actual dispatch

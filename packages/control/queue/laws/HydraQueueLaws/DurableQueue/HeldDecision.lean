@@ -106,19 +106,6 @@ public theorem decision {s : Snapshot} {p : Snapshot.Plan} {x : Snapshot.Selecti
   rw [hit] at commit; simp [contact] at hit
   exact ⟨known, first, early, admitted, held, t, o, hit.1, hit.2, evidence, ok, live, commit, final⟩
 
-private def pair : Sweep Nat where
-  possible := {1, 2}; visible := fun _ => [1, 2]; cursor := fun n => min n 2; limit := fun _ => 1
-  bounded := (by simp); ordered := (by simp); positive := (by simp)
-  step := by rintro (_ | _ | n) h <;> first | rfl | exact absurd rfl (by simp at h; exact h)
-
-private def remaining : Sweep Nat :=
-  { pair with cursor := fun n => pair.cursor (n+1), step := fun n => pair.step (n+1) }
-
-private def exhausted : Sweep Nat where
-  possible := {1, 2}; visible := fun _ => [1, 2]; cursor := fun _ => 2; limit := fun _ => 1
-  bounded := (by simp); ordered := (by simp); positive := (by simp)
-  step := fun _ h => (h rfl).elim
-
 end Top
 
 /-! ### Persistence across recovery batches -/

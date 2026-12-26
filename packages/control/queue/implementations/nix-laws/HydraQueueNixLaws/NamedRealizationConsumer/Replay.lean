@@ -42,12 +42,6 @@ public def report (snapshot : Control.Snapshot) : WorkerObservation Control.Evid
   | some (.ok e) => .success e
   | _ => .unconfirmed
 
-local notation "Accepted" => Request BuildIngress.Identity BuildIngress.Build Nat
-local notation "Issued" => Attempt UInt64 Control.DispatchHandle Nat
-
-variable {r : Accepted} {a : Issued} {h : Control.DispatchHandle} {work : LaunchDescriptor.Expected}
-  {approved : BuildIngress.Identity → BuildIngress.Build → Control.DispatchHandle → Prop}
-
 end Replay
 
 namespace Service

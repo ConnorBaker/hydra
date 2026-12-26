@@ -70,17 +70,6 @@ the report receipt boundary. -/
 public noncomputable abbrev Contract.network (contract : Contract) (submitted : Report) :=
   AuthorityCall.network contract.perform submitted contract.replacement
 
-/-- A successfully delivered report receipt in the projected CSLib endpoints
-carries the parent's result for the exact submitted citation. -/
-private theorem exchange_trace (contract : Contract) (ledger : Ledger) (submitted : Report)
-    (initial : AuthorityCall.Value Report Reply) :
-    ∃ final, AuthorityCall.endpointLts.MTr
-        (AuthorityCall.initial (fun q answer => (contract.perform ledger q).1 = answer) submitted initial)
-        [.com .client .service (.request submitted : AuthorityCall.Value Report Reply),
-         .com .service .client (.response submitted (contract.perform ledger submitted).1 : AuthorityCall.Value Report Reply)] final ∧
-      final.store .client () = .response submitted (contract.perform ledger submitted).1 ∧ ∀ role, final.net role = .nil :=
-  AuthorityCall.exchange_trace (perform := contract.perform) ledger submitted initial
-
 /-- The paired observations in the two sides of the cut. In both cases the
 caller retries the fixed report and then observes the reported outcome. -/
 public def Recovers (contract : Contract) (submitted : Report) (before after : Ledger) (result : ReportResult) : Prop :=

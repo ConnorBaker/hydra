@@ -157,13 +157,6 @@ public theorem Manifest.certify_requires_positive {manifest : Manifest}
 
 end Hydra.Controller.ShardAuthority.IetsCoverage
 
-namespace Hydra.Controller.ShardAuthority.IetsRun
-
-open Hydra.Evaluator
-open Hydra.Evaluator.ShardPlanner (Geometry)
-
-end Hydra.Controller.ShardAuthority.IetsRun
-
 namespace Hydra.Controller.ShardAuthority.Refinement
 
 open Hydra.Evaluator Hydra.Evaluation Hydra.WP Std.WP

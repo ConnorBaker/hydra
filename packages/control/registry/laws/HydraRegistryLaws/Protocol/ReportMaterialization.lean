@@ -132,12 +132,6 @@ public theorem Path.checkpoint_recoverable {secured : Set Item}
   have securedSound := support path
   cases path with | tail _ last => obtain ⟨message⟩ := last; cases message with | checkpoint covered => exact covered.trans securedSound
 
-/-- An uncovered selected intent rules out a reachable consumer checkpoint. -/
-public theorem no_checkpoint_of_unrecoverable {intent : Item} {secured : Set Item}
-    (chosen : intent ∈ selected) (missing : intent ∉ recoverable Recorded Retained) :
-    ¬ Path selected Recorded Retained .ready (.checkpointed secured) :=
-  fun path => missing (path.checkpoint_recoverable chosen)
-
 /-- The exact registry observation that warrants an accepted registration reply. -/
 public def recorded (state : State Attempt Name Selection Evidence)
     (intent : Obligation Name Selection Evidence) (key : Key) : Prop :=
@@ -493,32 +487,6 @@ public theorem checkpoint_iff (p : Prefix items []) (events : List (Event Item))
     · simp only [ite_eq_right (show ¬ p.returned.isEmpty = true by simpa using empty)]
       exact .stepL (.notified p empty) (.stepL (.checkpoint p empty accepted) .refl)
 
-/-- Losing a second reply for the same intent yields a projected trace
-that can checkpoint in the set protocol. No extension of the ordered
-pass can checkpoint. A fresh pass can recover both occurrences. -/
-public theorem duplicate_loss (batch : BatchPage) {recorded : Intent → Key → Prop}
-    {x : Intent} {key : Key} (twice : batch.intents = [x, x])
-    (receipt : recorded x key) (accepted : Guard) :
-    let events : List (Event Intent) :=
-      [.page, .request x, .receipt x key, .returned x key, .request x, .lost x]
-    let ordered := session batch.intents recorded Guard
-    let first : Set Intent := insert x ∅
-    ordered.MTr .ready events (.stopped (insert x first) first) ∧
-      (batch.session recorded (fun _ => False)).MTr .ready
-        (labels batch events ++ [some (.checkpoint batch.next)]) (.checkpointed first) ∧
-      (∀ more p, ¬ ordered.MTr .ready (events ++ more) (.checkpointed p)) ∧
-      ∃ p, ordered.MTr .ready (success [(x, key), (x, key)]) (.checkpointed p) := by
-  intro events ordered first
-  have stopped : ordered.MTr .ready events (.stopped (insert x first) first) := by
-    unfold ordered; rw [twice]; let begin : Prefix [x, x] [x, x] := ⟨[], rfl⟩
-    rw [← show (begin.advance key).seen = first by rw [Prefix.seen_advance, show begin.seen = ∅ by ext; simp [Prefix.seen, begin]]]
-    exact .stepL .receive (.stepL (.request begin) (.stepL (.receipt begin receipt)
-      (.stepL (.returned begin key) (.stepL (.request _) (.stepL (.lost _) .refl)))))
-  refine ⟨stopped, LTS.MTr.stepR _ (project_trace batch stopped)
-    ⟨.checkpoint fun y h => by simpa [Batch.selected, twice, first] using h, rfl⟩,
-    fun more p trace => by have lost : Event.lost x ∈ events ++ more := by simp [events]
-                           rw [((checkpoint_iff p _).mp trace).1] at lost; simp [success, List.mem_flatMap, round] at lost,
-    ⟨⟨[(x, key), (x, key)], twice.symm⟩, (checkpoint_iff _ _).mpr ⟨rfl, accepted, fun _ h => by cases (by simpa using h : _ = (x, key)); exact receipt⟩⟩⟩
 end Ordered
 end Hydra.Protocol.ReportMaterialization
 
@@ -571,18 +539,5 @@ public theorem Checkpoint.project {batch : Batch Source (Name × Except Diagnost
     Path batch.selected recorded retained .ready (.checkpointed secured) :=
   working.tail ⟨.checkpoint checked.covered⟩
 end Checkpoint
-
-private def testIntent : Intent Attempt Unit Unit Bool := ⟨⟨⟨1, 0⟩, (), ()⟩, 0, true⟩
-private def batch : Batch Unit (Unit × Except Unit Bool) Unit Unit Unit Bool where
-  cursor := .initial ⟨1, 0⟩ (); limit := 2; positive := by decide
-  page := ⟨⟨1, 0⟩, (), 0, #[⟨0, ((), .ok true)⟩, ⟨1, ((), .ok false)⟩], some ⟨2, ()⟩⟩
-  accepted := {
-    sameAttempt := rfl, sameSource := rfl, sameStart := rfl, withinLimit := by decide
-    contiguous := by intro index; match index with | ⟨0, _⟩ | ⟨1, _⟩ => rfl
-    sameTerminal := by simp [Cursor.initial], withinTerminal := by intro _ known; cases known; decide
-    includesUnread := by intros; decide }
-  intents := [testIntent]
-  justifies := fun _ answer requested => answer = (requested.origin.name, .ok requested.evidence)
-  attributed := by intro _ member; cases List.mem_singleton.mp member; exact ⟨rfl, ⟨⟨0, by decide⟩, rfl, rfl⟩⟩
 
 end Hydra.Controller.ReportMaterialization

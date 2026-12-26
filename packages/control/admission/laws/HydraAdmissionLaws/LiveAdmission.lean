@@ -265,13 +265,7 @@ section
 namespace Hydra.Controller.SharedSubscribers
 open Completion SharedAdmission Protocol
 open AuthorityCall (Projected projected_iff Value)
-variable {Credential Receipt Evidence : Type}
-variable (policy : Policy Credential Receipt) (scope : Scope)
-
-section
-set_option experimental.vcgen true
-
-end
+variable {Credential Receipt : Type}
 
 namespace Handoff
 open Evaluation.Prelaunch
@@ -289,8 +283,6 @@ public theorem exclusive {attempt : Attempt} {state next : Handoff} {live permit
   obtain ⟨_, alternatives⟩ := (choose_iff ..).mp won
   rw [Bool.eq_false_iff, Ne, choose_iff]; rcases alternatives with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp
 end Handoff
-
-variable {Evidence : Type}
 
 end Hydra.Controller.SharedSubscribers
 end

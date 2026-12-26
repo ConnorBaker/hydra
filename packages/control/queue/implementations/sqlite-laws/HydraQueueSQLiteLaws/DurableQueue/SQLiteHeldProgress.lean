@@ -693,6 +693,31 @@ private theorem alternating_pair {gap : Nat} (odd : gap % 2 = 1)
   rw [show start+gap+d = start+d+(2*(gap/2)+1) by omega, flip]; cases available (start+d) <;> simp
 
 /-- Under alternating service, arbitrarily late matching windows an odd
+number of winning reads apart yield repeated target rows on available steps. -/
+private theorem Scan.recurring_pairs_raw (auth : s.Authentic target) (alternates : ∀ t, available (t+1) = !available t)
+    (windows : ∃ᶠ i in atTop, ∃ gap left right, gap % 2 = 1 ∧ s.Wins target i left ∧
+      s.Wins target (i+gap) right ∧ s.Matching target i gap left right) :
+    ∃ᶠ t in atTop, s.Read t ∧ target ∈ s.rows t ∧ available t = true := by
+  refine frequently_atTop.mpr fun n => ?_
+  obtain ⟨i, later, gap, left, right, odd, seen, again, same⟩ := frequently_atTop.mp windows n
+  obtain ⟨a, ha, readA, memA, beforeA⟩ := seen.first_row auth
+  obtain ⟨b, hb, readB, memB, beforeB⟩ := again.first_row auth
+  have keys := same (min a b) (min_le_min ha hb)
+    (fun _ h => beforeA _ (lt_of_lt_of_le h (min_le_left ..)))
+    (fun _ h => beforeB _ (lt_of_lt_of_le h (min_le_right ..)))
+  dsimp only at keys
+  have eq : a = b := by
+    rcases lt_trichotomy a b with lt | rfl | gt
+    · rw [min_eq_left lt.le] at keys
+      exact (beforeB a lt (keys ▸ List.mem_map.mpr ⟨_, Array.mem_toList_iff.mpr memA, rfl⟩)).elim
+    · rfl
+    · rw [min_eq_right gt.le] at keys
+      exact (beforeA b gt (keys.symm ▸ List.mem_map.mpr ⟨_, Array.mem_toList_iff.mpr memB, rfl⟩)).elim
+  subst b
+  exact (alternating_pair odd alternates i a).elim
+    (fun h => ⟨i+a, by omega, readA, memA, h⟩) (fun h => ⟨i+gap+a, by omega, readB, memB, h⟩)
+
+/-- Under alternating service, arbitrarily late matching windows an odd
 number of winning reads apart give repeated contacts. No report or release
 is assumed or concluded. -/
 public theorem Scan.recurring_pairs (auth : s.Authentic target) (opened : s.config.clients connect = .ok clients)
@@ -928,29 +953,7 @@ public def sqlitePreparedRowVisit (K : Type) [LinearOrder K] :
   Matching := Scan.Matching
   Authentic := Scan.Authentic
   exact_row := fun win auth => win.exact_row auth
-  recurring_pairs := fun {_} {_} {_} {_} {available} auth _ _ alternates windows => by
-    refine Filter.frequently_atTop.mpr fun n => ?_
-    obtain ⟨i, later, gap, left, right, odd, seen, again, same⟩ :=
-      Filter.frequently_atTop.mp windows n
-    obtain ⟨a, ha, readA, memA, beforeA⟩ := seen.first_row auth
-    obtain ⟨b, hb, readB, memB, beforeB⟩ := again.first_row auth
-    have keys := same (min a b) (min_le_min ha hb)
-      (fun _ h => beforeA _ (lt_of_lt_of_le h (min_le_left ..)))
-      (fun _ h => beforeB _ (lt_of_lt_of_le h (min_le_right ..)))
-    dsimp only at keys
-    have eq : a = b := by
-      rcases lt_trichotomy a b with lt | rfl | gt
-      · rw [min_eq_left lt.le] at keys
-        exact (beforeB a lt (keys ▸ List.mem_map.mpr ⟨_, Array.mem_toList_iff.mpr memA, rfl⟩)).elim
-      · rfl
-      · rw [min_eq_right gt.le] at keys
-        exact (beforeA b gt (keys.symm ▸ List.mem_map.mpr ⟨_, Array.mem_toList_iff.mpr memB, rfl⟩)).elim
-    subst b
-    have halt : available (i + a) = true ∨ available (i + gap + a) = true :=
-      alternating_pair (available := ⟨available⟩) odd alternates i a
-    rcases halt with h1 | h2
-    · exact ⟨i + a, by omega, readA, memA, h1⟩
-    · exact ⟨i + gap + a, by omega, readB, memB, h2⟩
+  recurring_pairs := fun auth _ _ alternates windows => Scan.recurring_pairs_raw auth alternates windows
 
 /-- Concrete SQLite conformance instance for the backend-neutral
 `NamedRealizationConsumer.Dispatch.ColdScan` port, verified against
