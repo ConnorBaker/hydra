@@ -166,4 +166,25 @@ public structure WithLineage (Lineage : Type u) (Pos : Type v) where
   pos : Pos
   deriving DecidableEq, Repr
 
+/-- Alias for the position field, matching promotion-position terminology. -/
+public abbrev WithLineage.offset {Lineage : Type u} {Pos : Type v}
+    (w : WithLineage Lineage Pos) : Pos :=
+  w.pos
+
+/-- `a` covers `b` when both lie on the same lineage and `b.pos ≤ a.pos`. -/
+@[expose] public def WithLineage.Covers {Lineage : Type u} {Pos : Type v} [LE Pos]
+    (a b : WithLineage Lineage Pos) : Prop :=
+  a.lineage = b.lineage ∧ b.pos ≤ a.pos
+
+public instance {Lineage : Type u} {Pos : Type v} [DecidableEq Lineage] [LE Pos]
+    [DecidableRel (α := Pos) (· ≤ ·)] (a b : WithLineage Lineage Pos) :
+    Decidable (a.Covers b) :=
+  inferInstanceAs (Decidable (a.lineage = b.lineage ∧ b.pos ≤ a.pos))
+
+/-- Coverage on `Nat` positions is transitive within a lineage. -/
+public theorem WithLineage.Covers.trans_nat {Lineage : Type u}
+    {a b c : WithLineage Lineage Nat} (ab : a.Covers b) (bc : b.Covers c) :
+    a.Covers c :=
+  ⟨ab.1.trans bc.1, Nat.le_trans bc.2 ab.2⟩
+
 end Hydra.Semantics.FencedCell

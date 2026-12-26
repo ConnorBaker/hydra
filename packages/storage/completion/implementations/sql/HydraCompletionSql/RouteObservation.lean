@@ -18,7 +18,16 @@ open Lean (FromJson ToJson)
 
 public section
 
-deriving instance FromJson, ToJson for Position, Route, Request, Fence, Role, Observation, Receipt
+public instance : ToJson Position where
+  toJson p := Lean.Json.mkObj [("lineage", Lean.toJson p.lineage), ("offset", Lean.toJson p.offset)]
+
+public instance : FromJson Position where
+  fromJson? json := do
+    let lineage ← json.getObjValAs? String "lineage"
+    let offset ← json.getObjValAs? Nat "offset"
+    return ⟨lineage, offset⟩
+
+deriving instance FromJson, ToJson for Route, Request, Fence, Role, Observation, Receipt
 
 end
 
