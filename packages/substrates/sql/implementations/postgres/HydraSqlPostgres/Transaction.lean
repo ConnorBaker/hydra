@@ -4,6 +4,7 @@ public import Init.System.IO
 public import HydraSqlApi.Batch
 public import HydraSqlApi.Reply
 public import HydraSqlPostgres.Codec
+import HydraFoundationIo.Process
 import HydraSql.Batch
 
 /-! PostgreSQL transactions against one configured client. The caller selects
@@ -99,35 +100,21 @@ public def readUntilOn (client : IO.Process.SpawnArgs) (deadline : Nat) (sql : S
   let budget := deadline - (← IO.monoMsNow)
   if budget == 0 then throw expired
   let (args, input) := batch client s!"SET LOCAL statement_timeout = {min budget 2147483647};\n{sql}" true
-  if (← IO.monoMsNow) ≥ deadline then throw expired
-  let (stdin, child) ← (← IO.Process.spawn { args with
-    stdin := .piped, stdout := .piped, stderr := .piped, setsid := false }).takeStdin
-  try
-    -- As in IO.Process.binOutput, the writer owns the last stdin handle.
-    -- Read both streams concurrently even while a large request is blocked.
-    let written ← IO.asTask (prio := .dedicated) do
-      stdin.write input.toUTF8
-      stdin.flush
-    let out ← IO.asTask child.stdout.readToEnd (prio := .dedicated)
-    let err ← IO.asTask child.stderr.readToEnd (prio := .dedicated)
-    repeat
-      let remaining := deadline - (← IO.monoMsNow)
-      if remaining == 0 then throw expired
-      if let some code ← child.tryWait then
-        if code != 0 then throw (IO.userError s!"PostgreSQL read exited with status {code}")
-        if (← IO.hasFinished written) && (← IO.hasFinished out) && (← IO.hasFinished err) then
-          IO.ofExcept (← IO.wait written)
-          unless (← IO.ofExcept (← IO.wait err)).trimAscii.isEmpty do
-            throw (IO.userError "uncertain PostgreSQL read")
-          let result := (← IO.ofExcept (← IO.wait out)).trimAscii.toString
-          if (← IO.monoMsNow) ≥ deadline then throw expired
-          return result
-      IO.sleep (min remaining 5).toUInt32
-    throw expired
-  finally
-    -- No-op after exit. Killing the single client closes the other pipe ends.
-    -- Lean's event loop reaps it without an unbounded wait on this request.
-    child.kill
+  -- Kill without blocking wait/joins in `finally` so latency-bounded reads stay bounded.
+  let res ← Hydra.Process.runChildUntil
+    { args with setsid := false }
+    (fun h => h.readToEnd)
+    (fun h => h.readToEnd)
+    (deadline? := some deadline)
+    (stdin? := some input.toUTF8)
+    (pollMs := 5)
+    (expired := expired)
+    (teardown := .killNoWait)
+  if res.exitCode != 0 then
+    throw (IO.userError s!"PostgreSQL read exited with status {res.exitCode}")
+  unless res.stderr.trimAscii.isEmpty do
+    throw (IO.userError "uncertain PostgreSQL read")
+  return res.stdout.trimAscii.toString
 
 /-- Wrap a read-only SQL callback so accidental write calls fail before reaching `read`. -/
 public def readOnlyTx (message : String) (read : String → IO String) : Transaction :=

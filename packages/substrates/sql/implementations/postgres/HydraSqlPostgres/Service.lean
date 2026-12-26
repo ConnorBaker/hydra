@@ -92,6 +92,14 @@ public def Service.transaction (service : Service) : Postgres.Transaction := fun
   else
     Postgres.transactionOn (← service.client) command readOnly
 
+/-- Supply a capability-typed read-only transaction handle for `service`. -/
+public def Service.readTx (service : Service) : Hydra.Sql.ReadOnlyTx :=
+  Hydra.Sql.Transaction.toReadOnly service.transaction
+
+/-- Supply a capability-typed read-write transaction handle for `service`. -/
+public def Service.writeTx (service : Service) : Hydra.Sql.WriteTx :=
+  Hydra.Sql.Transaction.toWrite service.transaction
+
 /-- Supply one fixed-writer transaction runner whose read-only calls run at
 `REPEATABLE READ READ ONLY` so multi-statement reads observe one consistent
 snapshot without read-tear. Uses the persistent `libpq` C-FFI pool for stock
