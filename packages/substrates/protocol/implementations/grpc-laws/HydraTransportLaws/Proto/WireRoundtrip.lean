@@ -14,7 +14,7 @@ over the total recursive definitions in `Proto.Wire`. -/
 namespace Hydra.Transport.Proto.WireRoundtrip
 
 open Proto.Wire (Field WireType decodeFields decodeFieldsAux decodeVarint decodeVarintGo
-  encodeBytes encodeKey encodeString encodeUInt32 encodeVarint fieldBytes? fieldString? fieldUInt32?)
+  encodeBool encodeBytes encodeKey encodeString encodeUInt32 encodeVarint fieldBytes? fieldString? fieldUInt32?)
 
 /-! ### `ByteArray` and `Bytes.Slice` helpers -/
 
@@ -119,6 +119,10 @@ public theorem encodeUInt32_eq_append (acc : ByteArray) (field : Nat) (v : UInt3
     _ = acc ++ encodeVarint k v.toUInt64 := by rw [← encodeVarint_eq_append k v.toUInt64]
     _ = acc ++ encodeUInt32 ByteArray.empty field v := rfl
 
+public theorem encodeBool_eq_append (acc : ByteArray) (field : Nat) (v : Bool) :
+    encodeBool acc field v = acc ++ encodeBool ByteArray.empty field v :=
+  encodeUInt32_eq_append acc field (if v then 1 else 0)
+
 public theorem encodeBytes_size (acc : ByteArray) (field : Nat) (b : ByteArray) :
     (encodeBytes acc field b).size =
       acc.size + (encodeKey ByteArray.empty field .lengthDelimited).size +
@@ -138,6 +142,13 @@ public theorem encodeUInt32_size (acc : ByteArray) (field : Nat) (v : UInt32) :
       (encodeVarint ByteArray.empty v.toUInt64).size := by
   unfold encodeUInt32
   rw [encodeVarint_size, encodeKey_eq_append, ByteArray.size_append]
+
+public theorem encodeBool_size (acc : ByteArray) (field : Nat) (v : Bool) :
+    (encodeBool acc field v).size =
+      acc.size + (encodeKey ByteArray.empty field .varint).size + 1 := by
+  rw [show encodeBool acc field v = encodeUInt32 acc field (if v then 1 else 0) from rfl,
+    encodeUInt32_size]
+  cases v <;> simp [encodeVarint]
 
 private theorem slice_get?_mid (pre : ByteArray) (b : UInt8) (post : ByteArray) :
     (Bytes.Slice.ofByteArray (pre.push b ++ post)).get? pre.size = some b := by
@@ -585,6 +596,18 @@ public theorem decodeFieldsAux_step_string (field : Nat) (hf : field < 2 ^ 29)
       (pre.size + (encodeString ByteArray.empty field s).size)
       (out.push ⟨field, .lengthDelimited, s.toUTF8⟩) :=
   decodeFieldsAux_step_bytes field hf s.toUTF8 hs pre post out
+
+/-- One `decodeFieldsAux` step across an `encodeBool` field. -/
+public theorem decodeFieldsAux_step_bool (field : Nat) (hf : field < 2 ^ 29)
+    (v : Bool) (pre post : ByteArray) (out : Array Field) :
+    decodeFieldsAux
+      (Bytes.Slice.ofByteArray (pre ++ encodeBool ByteArray.empty field v ++ post))
+      pre.size out =
+    decodeFieldsAux
+      (Bytes.Slice.ofByteArray (pre ++ encodeBool ByteArray.empty field v ++ post))
+      (pre.size + (encodeBool ByteArray.empty field v).size)
+      (out.push ⟨field, .varint, encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64⟩) :=
+  decodeFieldsAux_step_uint32 field hf (if v then 1 else 0) pre post out
 
 /-! ### Field-lookup characterizations -/
 

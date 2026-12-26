@@ -36,22 +36,14 @@ def maxReportBytes : Nat := 16 * 1024 * 1024
 def maxChunkBytes : Nat := 1024 * 1024
 
 /-- Failures that supply no journal page or terminal observation. -/
-inductive ReadError where
-  /-- Local request validation failed before sending a gRPC call. -/
-  | invalidRequest (message : String)
-  /-- Socket or HTTP/2 transport error during the RPC. -/
-  | transport (cause : IO.Error)
-  /-- Non-OK gRPC status returned by the evaluator peer. -/
-  | status (status : _root_.Grpc.Status)
-  /-- Malformed or noncanonical reply from the evaluator peer. -/
-  | invalidReply (message : String)
+abbrev ReadError := Hydra.Transport.Grpc.CallError
+@[match_pattern] abbrev ReadError.invalidRequest : String → ReadError := Hydra.Transport.Grpc.CallError.invalidRequest
+@[match_pattern] abbrev ReadError.transport : IO.Error → ReadError := Hydra.Transport.Grpc.CallError.transport
+@[match_pattern] abbrev ReadError.status : _root_.Grpc.Status → ReadError := Hydra.Transport.Grpc.CallError.status
+@[match_pattern] abbrev ReadError.invalidReply : String → ReadError := Hydra.Transport.Grpc.CallError.invalidReply
 
 /-- Describe a failed call without discarding its classification at the interface. -/
-def ReadError.message : ReadError → String
-  | .invalidRequest message => message
-  | .transport cause => cause.toString
-  | .status rpc => s!"gRPC status {rpc.code.toUInt32}: {rpc.message}"
-  | .invalidReply message => message
+abbrev ReadError.message : ReadError → String := Hydra.Transport.Grpc.CallError.message
 
 namespace PageWire
 

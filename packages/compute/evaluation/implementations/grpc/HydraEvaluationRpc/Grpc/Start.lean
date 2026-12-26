@@ -97,6 +97,11 @@ def Authority.handle (worker : Service) (id : JournalAuthority.Id) :
     _root_.Grpc.Stream.ClientStreamHandler :=
   Hydra.Transport.Grpc.oneRequest (Authority.handleOne worker id)
 
+/-- Unified unary Start handler parameterized by optional journal authority. -/
+def handleModeOne (worker : Service) : Option JournalAuthority.Id → _root_.Grpc.UnaryHandler
+  | none => Legacy.handleOne worker
+  | some id => Authority.handleOne worker id
+
 private def handleListenerControl (worker : Service) (authority : Option String)
     (ctx : ListenerContext) (drain : Bool) : _root_.Grpc.UnaryHandler :=
   let spec : Hydra.Transport.Grpc.UnaryHandlerSpec

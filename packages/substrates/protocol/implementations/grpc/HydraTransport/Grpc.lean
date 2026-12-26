@@ -1,6 +1,7 @@
 module
 
 public import HydraProtocolApi.AuthorityCall.Unary
+public import HydraProtocolApi.RequestReply
 import HydraFoundation.Distinct
 public import Grpc.Client
 public import Grpc.Server
@@ -384,6 +385,57 @@ def UnaryEndpoint.callCheckedAddressBefore (spec : UnaryEndpoint) (host : String
     (maxReceivedWireBytes := some spec.maxReceivedWireBytes)
     (checkedUnary spec host request)
   return checked.map Subtype.val
+
+/-- Canonical 4-constructor error classification for unary gRPC client calls. -/
+inductive CallError where
+  /-- Local request validation failed before sending a gRPC call. -/
+  | invalidRequest (message : String)
+  /-- Socket, HTTP/2, or deadline transport error during the RPC. -/
+  | transport (cause : IO.Error)
+  /-- Non-OK gRPC status returned by the peer. -/
+  | status (status : _root_.Grpc.Status)
+  /-- Framing, header/trailer, echo, or protobuf reply validation failed. -/
+  | invalidReply (message : String)
+
+/-- Render a human-readable diagnostic for a `CallError`. -/
+def CallError.message : CallError → String
+  | .invalidRequest message => message
+  | .transport cause => cause.toString
+  | .status errStatus => s!"gRPC status {errStatus.code.toUInt32}: {errStatus.message}"
+  | .invalidReply message => message
+
+/-- Map a non-transport `CallError` to the pure request/reply failure cause.
+Transport errors represent a cut (no failure observation of the call). -/
+def CallError.toFailure? : CallError → Option Hydra.Protocol.RequestReply.Failure
+  | .invalidRequest _ => some .invalidRequest
+  | .transport _ => none
+  | .status _ => some .rejected
+  | .invalidReply _ => some .invalidReply
+
+/-- Execute a checked unary call action and classify transport errors,
+non-OK gRPC statuses, and framing or payload decoding failures using `CallError`. -/
+def receiveChecked {α : Type}
+    (call : IO (Except String _root_.Grpc.CallResult))
+    (decode : ByteArray → Except String α) : IO (Except CallError α) := do
+  match ← call.toBaseIO with
+  | .error cause => return .error (.transport cause)
+  | .ok (.error cause) => return .error (.invalidReply cause)
+  | .ok (.ok result) =>
+    unless result.status.code == .ok do return .error (.status result.status)
+    return (decode result.message).mapError .invalidReply
+
+/-- Send a deadline-bounded unary request carrying a fresh 32-byte invocation
+nonce via `UnaryEndpoint.callBodyBefore`, then check and decode the reply
+against the exact encoded request bytes. -/
+def callInvokedUnary {α : Type} (spec : UnaryEndpoint) (endpoint : Endpoint)
+    (encodeRequest : ByteArray → ByteArray)
+    (decodeReply : ByteArray → ByteArray → Except String α) : IO (Except CallError α) := do
+  let deadline ← endpoint.deadline
+  let nonce ← IO.getRandomBytes 32
+  let request := encodeRequest nonce
+  match ← (spec.callBodyBefore endpoint deadline request).toBaseIO with
+  | .error cause => return .error (.transport cause)
+  | .ok bytes => return (decodeReply request bytes).mapError .invalidReply
 
 /-- Classified error returned by a checked unary gRPC client call. -/
 inductive UnaryError where
