@@ -109,7 +109,9 @@ private def testH16Case1Replan (psql : String) (tx : Sql.Postgres.Transaction)
   let c : DurableQueue.PostgresAdmission.Identity.Config :=
     ⟨pin, ← DurableQueue.PostgresAdmission.Identity.freshOrigin, fleet.pool, limits, #[], none, none⟩
   discard <| PostgresJobsetRunRegistry.openWith tx
-  let registry ← PostgresRealizationRegistration.openWith tx firstRealization (firstRealization + 1000)
+  let registry ← PostgresRealizationRegistration.openWith tx
+    DurableQueue.firstRealization
+    DurableQueue.lastRealization
   DurableQueue.PostgresAdmission.Identity.provisionSource tx c
   DurableQueue.PostgresAdmission.Identity.provisionLedger tx tx c .managedWarm
   DurableQueue.PostgresAdmission.Identity.provisionCaller tx tx c .managedWarm
@@ -318,13 +320,13 @@ def main (args : List String) : IO Unit := do
       check ((statuses[(19 : UInt64)]?).map (·.1) == some .disabled && (statuses[(20 : UInt64)]?).map (·.1) == some .disabled)
         s!"expected both unactivated members .disabled in queryGroupRouteStatuses"
       let desc1 ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"d1", #[⟨"cpu", 1⟩]⟩)
-      pool19.store.reserve ⟨firstRealization, 0⟩
-      let gRefused ← pool19.store.grant ⟨firstRealization, 0⟩ 101 ⟨19, none, desc1⟩
+      pool19.store.reserve ⟨firstRealization + 10, 0⟩
+      let gRefused ← pool19.store.grant ⟨firstRealization + 10, 0⟩ 101 ⟨19, none, desc1⟩
       check (gRefused == .reservationRefused)
         s!"expected .reservationRefused before activation, got {repr gRefused}"
       -- Direct SQL grant bypass (e.g., replan / successor path) must also be blocked by trigger.
       rejectContaining
-        (tx s!"SELECT hydra_resource_reserved.record_grant_request({firstRealization}, 0, 102, 19, NULL, decode('{Sql.encodeBlob desc1.toUTF8}', 'hex'))" false)
+        (tx s!"SELECT hydra_resource_reserved.record_grant_request({firstRealization + 10}, 0, 102, 19, NULL, decode('{Sql.encodeBlob desc1.toUTF8}', 'hex'))" false)
         "hydra_activation_barrier_refused"
         "direct record_grant_request bypass on unactivated worker must be refused by trigger"
       -- Direct Start/claim fence check runs after Case 5 so claimant 19 remains at generation=0 for Case 4.
@@ -378,10 +380,10 @@ def main (args : List String) : IO Unit := do
       check ((m19Ready.getObjValAs? Bool "readyForLaunch").toOption == some true &&
              (m19Ready.getObjValAs? Bool "activated").toOption == some true)
         s!"expected 19 readyForLaunch=true after activation: {m19Ready.compress}"
-      let gOk ← pool19.store.grant ⟨firstRealization, 0⟩ 101 ⟨19, none, desc1⟩
+      let gOk ← pool19.store.grant ⟨firstRealization + 10, 0⟩ 101 ⟨19, none, desc1⟩
       check (gOk == .grant (.recorded (.granted 0)))
         s!"expected grant to succeed after activation, got {repr gOk}"
-      let cOk ← pool19.claimAt route19 actor19 ⟨firstRealization, 0⟩
+      let cOk ← pool19.claimAt route19 actor19 ⟨firstRealization + 10, 0⟩
         ⟨101, 19, 0, desc1⟩ ⟨"b2", "o2"⟩
       check (cOk == .acquired)
         s!"expected Start claim to succeed after activation, got {repr cOk}"
@@ -395,20 +397,20 @@ def main (args : List String) : IO Unit := do
         s!"unexpected lost-reply readback after generation advance: {actReplay.compress}"
       -- Seed a second granted-but-unclaimed slot while 19 is activated, then unactivate 19
       -- to verify both grant-receipt replay AND the Start/claim fence on a pre-existing grant.
-      pool19.store.reserve ⟨firstRealization + 1, 0⟩
+      pool19.store.reserve ⟨firstRealization + 11, 0⟩
       let descFence ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"fence", #[⟨"cpu", 1⟩]⟩)
-      let gFenceOk ← pool19.store.grant ⟨firstRealization + 1, 0⟩ 201 ⟨19, none, descFence⟩
+      let gFenceOk ← pool19.store.grant ⟨firstRealization + 11, 0⟩ 201 ⟨19, none, descFence⟩
       check (gFenceOk == .grant (.recorded (.granted 0)))
         s!"expected grant 201 to succeed while activated, got {repr gFenceOk}"
       -- Verify held charges are preserved and grant-receipt replay still works after unactivating.
       let heldBefore ← tx "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true
       check (heldBefore == "2") s!"expected 2 held charges preserved, got {heldBefore}"
       discard <| tx "UPDATE hydra_resource_reserved.warm_worker_activations SET activated = false, activated_instance = NULL, activated_generation = NULL, activated_revision = NULL, activated_host = NULL, activated_port = NULL WHERE claimant = 19; SELECT 'reset'" false
-      let gReplay ← pool19.store.grant ⟨firstRealization, 0⟩ 101 ⟨19, none, desc1⟩
+      let gReplay ← pool19.store.grant ⟨firstRealization + 10, 0⟩ 101 ⟨19, none, desc1⟩
       check (gReplay == .grant (.recorded (.granted 0)))
         s!"expected existing grant-receipt replay to remain preserved even when unactivated, got {repr gReplay}"
       -- Direct Start/claim fence check on the unactivated worker with pre-existing unclaimed grant 201.
-      let cRefused ← pool19.claimAt route19 actor19 ⟨firstRealization + 1, 0⟩
+      let cRefused ← pool19.claimAt route19 actor19 ⟨firstRealization + 11, 0⟩
         ⟨201, 19, 0, descFence⟩ ⟨"b1", "o1"⟩
       check (cRefused == .refused)
         s!"expected pool.claimAt .refused before activation, got {repr cRefused}"
@@ -433,9 +435,9 @@ def main (args : List String) : IO Unit := do
       let heldPostSeed ← tx "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true
       check (heldPostSeed == heldPreSeed)
         s!"expected existing holds preserved on claimant seed: before={heldPreSeed} after={heldPostSeed}"
-      pool19.store.reserve ⟨firstRealization + 9, 0⟩
+      pool19.store.reserve ⟨firstRealization + 19, 0⟩
       rejectContaining
-        (tx s!"SELECT hydra_resource_reserved.record_grant_request({firstRealization + 9}, 0, 909, 21, NULL, decode('{Sql.encodeBlob desc1.toUTF8}', 'hex'))" false)
+        (tx s!"SELECT hydra_resource_reserved.record_grant_request({firstRealization + 19}, 0, 909, 21, NULL, decode('{Sql.encodeBlob desc1.toUTF8}', 'hex'))" false)
         "hydra_activation_barrier_refused"
         "direct record_grant_request on unactivated added claimant 21 must be refused by trigger"
       -- H16 Request #3b: Dropping guard_activation_barrier makes the barrier schema incomplete;
