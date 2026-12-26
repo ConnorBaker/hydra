@@ -86,7 +86,20 @@ structure HoldEntry where
   /-- Caller-scoped lease tokens keeping a staged takeover swap protected while
   multiple concurrent callers share it. Empty once settled or released. -/
   stageTokens : Array String := #[]
-  deriving BEq, DecidableEq, ToJson
+  deriving BEq, DecidableEq
+
+instance : ToJson HoldEntry where
+  toJson e :=
+    let base := [
+      ("id", Lean.toJson e.id),
+      ("assignment", Lean.toJson e.assignment),
+      ("claimant", Lean.toJson e.claimant),
+      ("demand", Lean.toJson e.demand),
+      ("held", Lean.toJson e.held),
+      ("swappingFrom", Lean.toJson e.swappingFrom)
+    ]
+    let fields := if e.stageTokens.isEmpty then base else base ++ [("stageTokens", Lean.toJson e.stageTokens)]
+    Lean.Json.mkObj fields
 
 instance : FromJson HoldEntry where
   fromJson? j := do

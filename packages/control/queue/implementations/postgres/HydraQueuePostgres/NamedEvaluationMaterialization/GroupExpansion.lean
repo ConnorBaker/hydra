@@ -355,6 +355,23 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
   let newBindSql ← pgHexSql newBindHex
   let wireHistorySql ← pgHexSql wireHistory
   let scopeSql ← pgHexSql scope
+  -- Preflight read-only check: reject incomplete workerActivationBarrier schema before any writes.
+  let barrierStatus ← tx s!"SELECT CASE
+      WHEN to_regclass('{table}.warm_worker_activations') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
+            AND t.tgname = 'guard_activation_barrier'
+            AND NOT t.tgisinternal
+            AND t.tgenabled IN ('O', 'A')) THEN 'complete'
+      WHEN to_regclass('{table}.warm_worker_activations') IS NULL
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
+            AND t.tgname = 'guard_activation_barrier'
+            AND NOT t.tgisinternal) THEN 'absent'
+      ELSE 'incomplete'
+    END" true
+  if barrierStatus == "incomplete" then
+    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing guard_activation_barrier trigger on recoverable_grants; provision a fresh fleet")
   -- Step 1: lock pool and record migration in upfront-provisioned group_migrations.
   let ensureSql := s!"
     DO $lock_pool$ BEGIN
@@ -471,6 +488,12 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
       END IF;
     END $check_new$;
     {reindexSql}INSERT INTO {table}.warm_workers (claimant) SELECT unnest({addRoster}) ON CONFLICT (claimant) DO NOTHING;
+    DO $seed_act$ BEGIN
+      IF to_regclass('{table}.warm_worker_activations') IS NOT NULL THEN
+        EXECUTE 'INSERT INTO {table}.warm_worker_activations (claimant) SELECT unnest($1) ON CONFLICT (claimant) DO NOTHING'
+          USING {addRoster};
+      END IF;
+    END $seed_act$;
     UPDATE {table}.pool SET binding = {newBindSql} WHERE singleton;
     UPDATE {table}.warm_fleet
       SET binding = {newBindSql}, claimants = {newRoster}, epoch = epoch + 1, pulse = pulse + 1;" else ""

@@ -46,10 +46,30 @@ private def provisionWith (tx : Transaction) (c : Config) (extra : String) : IO 
   let id ← configure tx (bytes (poolBinding c.pool limits .managedWarm)) (some ddl)
   return {c with history := id}
 
-/-- Check whether this managed warm fleet was provisioned with the fenced
-worker activation barrier (`hydra_resource_reserved.warm_worker_activations`). -/
+/-- Check whether this managed warm fleet was provisioned with the complete fenced
+worker activation barrier (`hydra_resource_reserved.warm_worker_activations` and
+enabled `guard_activation_barrier` trigger on `recoverable_grants`). Throws on
+a partial/incomplete barrier schema instead of silently treating it as disabled. -/
 public def hasActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
-  return (← tx.query "SELECT to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL") == "t"
+  let status ← tx.query "SELECT CASE
+      WHEN to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid = to_regclass('hydra_resource_reserved.recoverable_grants')
+            AND t.tgname = 'guard_activation_barrier'
+            AND NOT t.tgisinternal
+            AND t.tgenabled IN ('O', 'A')) THEN 'complete'
+      WHEN to_regclass('hydra_resource_reserved.warm_worker_activations') IS NULL
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid = to_regclass('hydra_resource_reserved.recoverable_grants')
+            AND t.tgname = 'guard_activation_barrier'
+            AND NOT t.tgisinternal) THEN 'absent'
+      ELSE 'incomplete'
+    END"
+  match status with
+  | "complete" => return true
+  | "absent" => return false
+  | _ =>
+    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing guard_activation_barrier trigger on recoverable_grants; provision a fresh fleet")
 
 /-- Check whether this managed warm fleet was provisioned with the fenced
 worker activation barrier (`hydra_resource_reserved.warm_worker_activations`). -/
@@ -420,6 +440,14 @@ public def activationBarrierDdl : String := "
   END $act$;
   CREATE TRIGGER track_warm_worker_activation_barrier BEFORE UPDATE OF instance ON hydra_resource_reserved.warm_workers
     FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.track_warm_worker_activation_barrier();
+  CREATE FUNCTION hydra_resource_reserved.seed_warm_worker_activation_barrier() RETURNS trigger LANGUAGE plpgsql AS $act_seed$
+  BEGIN
+    INSERT INTO hydra_resource_reserved.warm_worker_activations (claimant)
+      VALUES (NEW.claimant) ON CONFLICT (claimant) DO NOTHING;
+    RETURN NEW;
+  END $act_seed$;
+  CREATE TRIGGER seed_warm_worker_activation_barrier AFTER INSERT ON hydra_resource_reserved.warm_workers
+    FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.seed_warm_worker_activation_barrier();
   CREATE FUNCTION hydra_resource_reserved.guard_activation_barrier() RETURNS trigger LANGUAGE plpgsql AS $act_grant$
   BEGIN
     IF NEW.assignment IS NOT NULL AND NOT EXISTS (
