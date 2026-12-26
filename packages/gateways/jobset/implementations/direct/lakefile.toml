@@ -13,8 +13,16 @@ name = "hydra-lib-evaluation-nix-cache"
 path = "../../../../compute/evaluation/implementations/nix-cache"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-ingestion"
 path = "../../../../compute/evaluation/core-ingestion"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "../../api"
 
 [[require]]
 name = "hydra-lib-nix"
@@ -25,8 +33,16 @@ name = "hydra-lib-nix-api"
 path = "../../../../substrates/nix/api"
 
 [[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../../compute/worker/implementations/nix-execution"
+
+[[require]]
 name = "hydra-lib-placement-api"
 path = "../../../../compute/placement/api"
+
+[[require]]
+name = "hydra-lib-store-replica-sqlite"
+path = "../../../../storage/store/implementations/replica-sqlite"
 
 [[require]]
 git = "https://github.com/leanprover-community/batteries"

@@ -5,6 +5,7 @@ import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionRouting.Provider
 import HydraCompletionSql.RouteObservation
 import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraSqlSQLite.Client
 
 open Lean (FromJson toJson)
@@ -52,9 +53,9 @@ private def usage := "usage: hydra-postgres-promote " ++ arguments
 private def fullUsage := "usage: hydra-postgres-promote PSQL SQLITE " ++ arguments
 
 private def parseInterval (text : String) : Except String Nat :=
-  match text.toNat? with
+  match Cli.ParseableType.parse? (τ := Hydra.ServiceCli.PositiveNat) text with
   | some n =>
-    if 0 < n && n < UInt32.size then .ok n
+    if n.val < UInt32.size then .ok n.val
     else .error "expected a positive uint32 --interval value in milliseconds"
   | none => .error "invalid --interval value"
 

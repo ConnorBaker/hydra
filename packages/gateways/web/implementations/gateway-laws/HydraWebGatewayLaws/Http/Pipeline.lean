@@ -50,7 +50,7 @@ public theorem capability (service : Hydra.Jobset.Service) (reader : Option Read
       StdHttpBridge.bodyData response.body = (Json.mkObj [("enabled", toJson reader.isSome)]).compress.toUTF8 := by
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
   cases reader <;> exact Observation.handle_route_json
-    (by delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, getPostSpec]; rfl)
+    (by delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, dispatchEndpoints, v2Endpoints, endpoint, PathPrism.exact, List.findSome?, beq_self_eq_true, ↓reduceIte, Option.map_some, getPostSpec]; rfl)
 
 /-- Both the default and opt-in listeners select the same typed operation.
 The stream read remains in the server's asynchronous context. -/
@@ -62,7 +62,7 @@ public theorem routed (service : Hydra.Jobset.Service) (reader : Option Reader)
       try let body ← req.body.readAll (α := ByteArray); respond reader body
       catch error => discard (reportFailure error).toBaseIO; unavailable) := by
   have selected : route service req reader = request reader req := by
-    delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, getPostSpec]; rfl
+    delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, dispatchEndpoints, v2Endpoints, endpoint, PathPrism.exact, List.findSome?, beq_self_eq_true, ↓reduceIte, Option.map_some, getPostSpec]
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
   cases reader <;> change tryCatch (route service req _) _ = _ <;> rw [selected] <;> unfold request <;> rw [media] <;> rfl
 
@@ -144,8 +144,7 @@ public theorem routed (service : Hydra.Jobset.Service) (reader : Option Reader)
       try respondBindings reader key
       catch error => discard (reportFailure error).toBaseIO; unavailable) := by
   have selected : route service req reader = respondBindings reader key := by
-    delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, getSpec]
-    change bindingsRequest reader p n epoch id selection step = _; rw [bindingsRequest, decoded]
+    delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, dispatchEndpoints, v2Endpoints, endpoint, PathPrism.exact, List.findSome?, beq_iff_eq, List.cons.injEq, and_false, ↓reduceIte, reduceCtorEq, Option.map_none, getSpec]; rw [bindingsRequest, decoded]
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
   cases reader <;> change tryCatch (route service req _) _ = _ <;> rw [selected]
 
@@ -379,94 +378,11 @@ end AttemptBindings
 
 end Connection
 
-section Response
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-local notation "State" => StdHttpBridge.ConnState Body.Full
-
-variable {s t u v : World} {r : Response Body.Full} {m : Machine}
-
-private def sent (m : Machine) (r : Response Body.Full) : Machine :=
-  (m.setKnownSize (.fixed (Std.Http.Body.Full.data r.body).size)).send r.line
-
-variable {σ : Type} [Handler σ] {handler : σ} {config : Std.Http.Config} {st dated : State}
-
-local notation "machineOf" => StdHttpBridge.ConnState.machine
-
-private noncomputable def withConnState (st : State) (machine := machineOf st)
-    (respStream := StdHttpBridge.ConnState.respStream st) (handler := StdHttpBridge.ConnState.handler st) : State :=
-  StdHttpBridge.ConnState.mk machine (StdHttpBridge.ConnState.requestStream st)
-    (StdHttpBridge.ConnState.timer st) (StdHttpBridge.ConnState.response st) respStream
-    (StdHttpBridge.ConnState.inputWanted st) handler (StdHttpBridge.ConnState.pendingHead st)
-    (StdHttpBridge.ConnState.dateSecond st) (StdHttpBridge.ConnState.requestEnded st)
-
-/-- The handler is idle before the selected final response is applied. -/
-public noncomputable def idle (st : State) : State := withConnState st (handler := StdHttpBridge.ConnHandlerState.idle)
-
-end Response
-
 end Hydra.Web.Http.Observation.Serial
 
 namespace Hydra.Web.Http.Observation.Pipeline
 
-open Std Async Std.Http Std.Http.Protocol Std.Http.Server Std.Http.Internal Hydra.Web.Http.AsyncBridge
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-variable {α σ : Type} [Handler σ]
-local notation "State" => StdHttpBridge.ConnState (Handler.ResponseBody σ)
-
-/-- Decision after pushing a step’s output and before processing its events. -/
-public noncomputable def gate (handler : σ) (outbox : Outbox α) (events : Array (H1.Event .receiving))
-    (state : State) (resume : Unit → Async (ForInStep State)) : Async (ForInStep State) := do
-  if events.any StdHttpBridge.needsWrittenOutput then
-    if ← outbox.awaitWritten then resume ()
-    else StdHttpBridge.reportWriteFailure handler outbox; return .done state
-  else resume ()
-
-/-- Exact factorization of the installed loop. The later poll and cleanup
-continuations are abstracted, with the ordering through dispatch exposed. -/
-public theorem installed [Transport α] (connection : Connection α) (config : Std.Http.Config)
-    (ctx : CancellationContext) (handler : σ) :
-    let _ : Body (Handler.ResponseBody σ) := Handler.responseBodyInstance
-    ∃ (poll : Outbox α → State → Async (ForInStep State)) (cleanup : Outbox α → State → Async Unit),
-      StdHttpBridge.connectionHandle connection config ctx handler = (do
-        let stream ← Body.mkStream
-        let channel ← Std.Channel.new
-        let initial : State := StdHttpBridge.ConnState.mk connection.machine stream
-          (StdHttpBridge.ConnTimer.keepAlive config.keepAliveTimeout.val) channel none none StdHttpBridge.ConnHandlerState.idle none none true
-        let outbox ← Outbox.new connection.socket config.writeTimeout.toInt.toNat
-        let last ← forIn Lean.Loop.mk initial fun _ st => do
-          if ¬(StdHttpBridge.ConnState.machine st).halted then
-            let dated ← StdHttpBridge.refreshDate config st
-            let (m, step) := (StdHttpBridge.ConnState.machine dated).step
-            let state := StdHttpBridge.ConnState.mk m (StdHttpBridge.ConnState.requestStream dated)
-              (StdHttpBridge.ConnState.timer dated) (StdHttpBridge.ConnState.response dated)
-              (StdHttpBridge.ConnState.respStream dated) (StdHttpBridge.ConnState.inputWanted dated)
-              (StdHttpBridge.ConnState.handler dated) (StdHttpBridge.ConnState.pendingHead dated)
-              (StdHttpBridge.ConnState.dateSecond dated) (StdHttpBridge.ConnState.requestEnded dated)
-            if ← outbox.push step.output then
-              gate handler outbox step.events state fun _ => do
-                let pending ← StdHttpBridge.processH1Events handler config ctx step.events state
-                let active ← StdHttpBridge.dispatchPendingRequest handler connection.extensions ctx pending
-                poll outbox active
-            else StdHttpBridge.reportWriteFailure handler outbox; return .done state
-          else return .done st
-        cleanup outbox last) := by
-  unfold StdHttpBridge.connectionHandle Connection.handle gate; with_reducible exact ⟨_, _, rfl⟩
-
-variable (handler : σ) {head : Request.Head}
-
-/-- A safe head alone followed by needAnswer bypasses the write wait. -/
-public theorem safe (outbox : Outbox α) (state : State) (resume : Unit → Async (ForInStep State))
-    (method : head.method.isSafe = true) :
-    gate handler outbox #[.endHeaders head, .needAnswer] state resume = resume () := by
-  have clear : (#[.endHeaders head, .needAnswer] : Array (H1.Event .receiving)).any
-      StdHttpBridge.needsWrittenOutput = false := by simp [StdHttpBridge.needsWrittenOutput, Connection.needsWrittenOutput, method]
-  unfold gate; rw [clear]; rfl
-
-local notation "FullState" => StdHttpBridge.ConnState Body.Full
-
-open Serial
+open Std.Http Std.Http.Protocol Std.Http.Server Std.Http.Internal Serial
 
 /-- Replay two request heads from one input, with a response in between. -/
 public def buffered (bytes : ByteArray) (response : Response Body.Full) (date : Option Header.Value) :

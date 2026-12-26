@@ -1,6 +1,7 @@
 module
 
 import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraWorkerFilesystem.ExecutionBoundary
@@ -30,7 +31,11 @@ private def parseArgs : List String → Except String ExecutorCommand
 
 private def execute : ExecutorCommand → IO UInt32
   | .initManagedNix directory => do
-    discard <| ExecutionBoundary.Boundary.openNew directory
+    let path : System.FilePath :=
+      match Cli.ParseableType.parse? (τ := Hydra.ServiceCli.SafeAbsPath) directory with
+      | some p => p.path
+      | none => directory
+    discard <| ExecutionBoundary.Boundary.openNew path
     return 0
   | .executeWarm manager request => do
     match ← NixExecutionBoundary.Admitted.execute request (fun host port timeoutMs =>

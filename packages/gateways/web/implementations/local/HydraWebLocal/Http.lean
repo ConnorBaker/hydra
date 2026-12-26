@@ -5,6 +5,7 @@ public import HydraJobsetApi.Protocol.JobsetGateway.Core
 public import HydraJobsetApi.Service
 public import Std.Http
 import HydraFoundation.Config
+import HydraFoundation.Config.Derive
 
 /-! The local JSON API used by the Perl web application. -/
 
@@ -567,24 +568,37 @@ private def validNarHash (hash : String) : Bool :=
 
 private structure PauseField where
   paused : Bool
-  deriving FromJson
+  deriving FromJson, Hydra.Config.StrictFromJson
 
 private structure SubscriberRegisterBody where
   subscriberId : String
   owner : String
   occurrence : String
-  deriving FromJson
+  deriving FromJson, Hydra.Config.StrictFromJson
 
 private structure SubscriberWithdrawBody where
   subscriberId : String
   owner : String
-  deriving FromJson
+  deriving FromJson, Hydra.Config.StrictFromJson
 
 private structure SubscriberAckBody where
   subscriberId : String
   occurrence : String
   receipt : String
-  deriving FromJson
+  deriving FromJson, Hydra.Config.StrictFromJson
+
+private def withDecodedStrictJson {α : Type} [Hydra.Config.StrictFromJson α]
+    (req : Request Body.Stream) (k : α → ContextAsync (Response Body.Full)) :
+    ContextAsync (Response Body.Full) := do
+  unless hasJsonBody req do
+    return ← unsupportedMediaType
+  let bytes ← req.body.readAll (α := ByteArray)
+  let some text := String.fromUTF8? bytes
+    | return ← errorResponse .badRequest "expected UTF-8 JSON" (code := some "invalid_request")
+  match Hydra.Config.parseStrict (α := α) text with
+  | .ok value => k value
+  | .error errs =>
+    errorResponse .badRequest (String.intercalate "; " errs.toList) (code := some "invalid_request")
 
 private def withRunId (id epoch : String) (invalidMsg : String) (code : String)
     (k : Nat → ContextAsync (Response Body.Full)) : ContextAsync (Response Body.Full) :=
@@ -605,6 +619,27 @@ private def withRunSelection (id epoch encodedSel invalidMsg : String)
     else k runId sel
   | _, _ => errorResponse .badRequest invalidMsg (code := some "invalid_request")
 
+/-- Reversible path-segment prism mapping URL segment lists to typed captures. -/
+private structure PathPrism (α : Type) where
+  decode : List String → Option α
+  encode : α → List String
+
+namespace PathPrism
+
+private def exact (segs : List String) : PathPrism Unit where
+  decode xs := if xs == segs then some () else none
+  encode _ := segs
+
+private def seg1 (pre : List String) (post : List String := []) : PathPrism String where
+  decode xs :=
+    if xs.length == pre.length + 1 + post.length &&
+        xs.take pre.length == pre && xs.drop (pre.length + 1) == post then
+      xs[pre.length]?
+    else none
+  encode a := pre ++ [a] ++ post
+
+end PathPrism
+
 /-- Single declarative specification for an HTTP route: allowed methods,
 portfolio jobset scoping, and handler dispatch. -/
 private structure RouteSpec where
@@ -613,6 +648,16 @@ private structure RouteSpec where
   scopedJobset : Option (String × String) := none
   handle : Method → Jobset.Service → Request Body.Stream →
     Option Jobset.AttemptLogs.Reader → ContextAsync (Response Body.Full)
+
+/-- Declarative table entry binding a reversible `PathPrism` to a `RouteSpec` builder. -/
+private structure EndpointSpec where
+  tryMatch : List String → Option RouteSpec
+
+private def endpoint {α : Type} (prism : PathPrism α) (mk : α → RouteSpec) : EndpointSpec where
+  tryMatch parts := (prism.decode parts).map mk
+
+private def dispatchEndpoints (table : List EndpointSpec) (parts : List String) : Option RouteSpec :=
+  table.findSome? (·.tryMatch parts)
 
 private def getSpec (scopedJobset : Option (String × String) := none)
     (h : Jobset.Service → Request Body.Stream → Option Jobset.AttemptLogs.Reader →
@@ -629,6 +674,11 @@ private def postJsonSpec {α : Type} [FromJson α]
     (h : Jobset.Service → α → ContextAsync (Response Body.Full)) : RouteSpec :=
   postSpec scopedJobset (h := fun s req _ => withDecodedJson req (h s))
 
+private def postStrictJsonSpec {α : Type} [Hydra.Config.StrictFromJson α]
+    (scopedJobset : Option (String × String) := none)
+    (h : Jobset.Service → α → ContextAsync (Response Body.Full)) : RouteSpec :=
+  postSpec scopedJobset (h := fun s req _ => withDecodedStrictJson req (h s))
+
 private def getPostSpec (scopedJobset : Option (String × String) := none)
     (get : Jobset.Service → Request Body.Stream → Option Jobset.AttemptLogs.Reader →
       ContextAsync (Response Body.Full))
@@ -641,16 +691,18 @@ private def methodNotAllowed (allow : String) : ContextAsync (Response Body.Full
   let msg := if allow == "GET, POST" then "expected GET or POST" else s!"expected {allow}"
   errorResponse .methodNotAllowed msg (some allow)
 
-private def matchV2 : List String → Option RouteSpec
-  | ["jobsets", "attempt-logs"] =>
-    some <| getPostSpec
+private def v2Endpoints : List EndpointSpec := [
+  endpoint (PathPrism.exact ["jobsets", "attempt-logs"]) fun _ =>
+    getPostSpec
       (get := fun _ _ attempts => jsonResponse .ok (Json.mkObj [("enabled", toJson attempts.isSome)]))
-      (post := fun _ req attempts => Attempt.request attempts req)
-  | ["jobsets", p, n, "attempt-logs", epoch, id, selection, step] =>
-    some <| getSpec (h := fun _ _ attempts => Attempt.bindingsRequest attempts p n epoch id selection step)
-  | ["jobsets", "attempt-result"] =>
-    some <| postSpec (h := fun _ req attempts => Attempt.resultRequest attempts req)
-  | _ => none
+      (post := fun _ req attempts => Attempt.request attempts req),
+  ⟨fun
+    | ["jobsets", p, n, "attempt-logs", epoch, id, selection, step] =>
+      some <| getSpec (h := fun _ _ attempts => Attempt.bindingsRequest attempts p n epoch id selection step)
+    | _ => none⟩,
+  endpoint (PathPrism.exact ["jobsets", "attempt-result"]) fun _ =>
+    postSpec (h := fun _ req attempts => Attempt.resultRequest attempts req)]
+private def matchV2 (parts : List String) : Option RouteSpec := dispatchEndpoints v2Endpoints parts
 
 private def matchHistoryPageCursor :
     List String → Option (String × Option (String × String × Option String))
@@ -659,180 +711,183 @@ private def matchHistoryPageCursor :
   | [width, after, bound, epoch] => some (width, some (after, bound, some epoch))
   | _ => none
 
-private def matchV1Jobset (p n : String) : List String → Option RouteSpec
-  | [] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => do
-      let answer ← EAsync.lift (dispatch s (.read p n))
-      let (status, payload) := detailReply answer
-      jsonResponse status payload)
-  | ["runs", epoch, id] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => do
-      -- The IO read has already finished when its JSON body is built.
-      -- Lift directly without scheduling another task for that value.
-      let (status, payload) ← EAsync.lift (Historical.read s p n epoch id)
-      jsonResponse status payload)
-  | ["runs"] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => do
-      let .observed answer ← dispatch s (.history p n) | unavailable
-      match answer with
-      | some history => jsonResponse .ok (toJson history.val)
-      | none => unknownJobset)
-  | "jobs" :: job :: "page" :: rest =>
-    (matchHistoryPageCursor rest).map fun (width, cursor) =>
-      getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width cursor (some job))
-  | "runs" :: "page" :: rest =>
-    (matchHistoryPageCursor rest).map fun (width, cursor) =>
-      getSpec (some (p, n)) (h := fun s _ _ => historyPage s p n width cursor)
-  | ["inputs", epoch, id, selection] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => do
-      let (status, payload) ← EAsync.lift (Historical.inputs s p n epoch id selection)
-      jsonResponse status payload)
-  | ["logs", epoch, id, selection] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => logRequest s p n epoch id selection none)
-  | ["logs", epoch, id, selection, step] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => logRequest s p n epoch id selection (some step))
-  | ["trigger"] =>
-    some <| postSpec (some (p, n)) (h := fun s req _ => trigger s p n false req)
-  | ["trigger", "lookup"] =>
-    some <| postSpec (some (p, n)) (h := fun s req _ => do
-      unless hasJsonBody req do return ← unsupportedMediaType
-      let body ← req.body.readAll (α := ByteArray)
-      Trigger.respondLookup s p n body)
-  | ["restart"] =>
-    some <| postSpec (some (p, n)) (h := fun s req _ => trigger s p n true req)
-  | ["config"] =>
-    some <| getPostSpec (some (p, n))
-      (get := fun s _ _ => parityQueryResponse s (.jobsetConfig p n))
-      (post := fun s req _ => withDecodedJson req fun (cfg : Jobset.JobsetConfig) =>
-        if cfg.project == p && cfg.name == n then parityControlResponse s (.updateJobset cfg)
-        else errorResponse .badRequest "jobset config identity mismatch" (code := some "invalid_request"))
-  | ["clone"] =>
-    some <| postJsonSpec (some (p, n)) fun s (r : Jobset.JobsetCloneRequest) =>
-      if r.project == p && r.sourceName == n then parityControlResponse s (.cloneJobset r)
-      else errorResponse .badRequest "clone source identity mismatch" (code := some "invalid_request")
-  | ["delete"] =>
-    some <| postSpec (some (p, n)) (h := fun s _ _ => parityControlResponse s (.deleteJobset p n))
-  | ["runs", epoch, id, "diagnostics"] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ =>
-      withRunId id epoch "invalid run ID" "invalid_run" fun runId =>
-        parityQueryResponse s (.runDiagnostics p n epoch runId))
-  | ["evaluated-jobs"] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => parityQueryResponse s (.evaluatedJobs p n))
-  | ["jobs", job, "constituents"] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ =>
-      match parseJobSegments? job with
-      | some segs => parityQueryResponse s (.aggregateConstituents p n segs)
-      | none => errorResponse .badRequest "invalid job name" (code := some "invalid_job"))
-  | ["jobs", job, "analytics"] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ =>
-      match parseJobSegments? job with
-      | some segs => parityQueryResponse s (.jobAnalytics p n segs)
-      | none => errorResponse .badRequest "invalid job name" (code := some "invalid_job"))
-  | ["steps", epoch, id, encodedSel] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ =>
-      withRunSelection id epoch encodedSel "invalid step progress request" fun runId sel =>
-        parityQueryResponse s (.stepProgress p n epoch runId sel))
-  | ["dependencies", epoch, id, encodedSel] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ =>
-      withRunSelection id epoch encodedSel "invalid dependencies request" fun runId sel =>
-        parityQueryResponse s (.dependencies p n epoch runId sel))
-  | ["reproduction", epoch, id, encodedSel] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ =>
-      withRunSelection id epoch encodedSel "invalid reproduction request" fun runId sel =>
-        parityQueryResponse s (.reproduction p n epoch runId sel))
-  | ["builds", epoch, id, encodedSel, "control"] =>
-    some <| postSpec (some (p, n)) (h := fun s req _ =>
-      withRunSelection id epoch encodedSel "invalid build control request" fun runId sel =>
-        withDecodedJson req fun (action : Jobset.BuildControlAction) =>
-          parityControlResponse s (.buildControl p n epoch runId sel action))
-  | ["builds", epoch, id, encodedSel, "subscribers"] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ =>
-      withRunSelection id epoch encodedSel "invalid subscribers request" fun runId sel =>
-        parityQueryResponse s (.readSubscribers p n epoch runId sel))
-  | ["builds", epoch, id, encodedSel, "subscribers", "register"] =>
-    some <| postSpec (some (p, n)) (h := fun s req _ =>
-      withRunSelection id epoch encodedSel "invalid subscriber registration" fun runId sel =>
-        withDecodedJson req fun (body : SubscriberRegisterBody) =>
-          parityControlResponse s (.registerSubscriber p n epoch runId sel
-            body.subscriberId body.owner body.occurrence))
-  | ["builds", epoch, id, encodedSel, "subscribers", "withdraw"] =>
-    some <| postSpec (some (p, n)) (h := fun s req _ =>
-      withRunSelection id epoch encodedSel "invalid subscriber withdrawal" fun runId sel =>
-        withDecodedJson req fun (body : SubscriberWithdrawBody) =>
-          parityControlResponse s (.withdrawSubscriberReason p n epoch runId sel
-            body.subscriberId body.owner))
-  | ["builds", epoch, id, encodedSel, "subscribers", "acknowledge"] =>
-    some <| postSpec (some (p, n)) (h := fun s req _ =>
-      withRunSelection id epoch encodedSel "invalid subscriber acknowledgement" fun runId sel =>
-        withDecodedJson req fun (body : SubscriberAckBody) =>
-          parityControlResponse s (.acknowledgeSubscriberDelivery p n epoch runId sel
-            body.subscriberId body.occurrence body.receipt))
-  | ["products", epoch, id, encodedSel] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ =>
-      withRunSelection id epoch encodedSel "invalid products request" fun runId sel =>
-        parityQueryResponse s (.products p n epoch runId sel))
-  | ["channels"] =>
-    some <| getSpec (some (p, n)) (h := fun s _ _ => parityQueryResponse s (.channels p (some n)))
-  | _ => none
+private def v1JobsetEndpoints (p n : String) : List EndpointSpec :=
+  let scope := some (p, n)
+  let selGet (tag : String) (suffix : List String) (invalidMsg : String)
+      (mk : String → Nat → Jobset.Selection → Jobset.ParityQuery) : EndpointSpec :=
+    ⟨fun xs => match xs with
+      | t :: epoch :: id :: encodedSel :: rest =>
+        if t == tag && rest == suffix then
+          some <| getSpec scope (h := fun s _ _ =>
+            withRunSelection id epoch encodedSel invalidMsg fun runId sel =>
+              parityQueryResponse s (mk epoch runId sel))
+        else none
+      | _ => none⟩
+  let selPost {α : Type} (decode : Request Body.Stream → (α → ContextAsync (Response Body.Full)) → ContextAsync (Response Body.Full))
+      (tag : String) (suffix : List String) (invalidMsg : String)
+      (mk : String → Nat → Jobset.Selection → α → Jobset.ParityControl) : EndpointSpec :=
+    ⟨fun xs => match xs with
+      | t :: epoch :: id :: encodedSel :: rest =>
+        if t == tag && rest == suffix then
+          some <| postSpec scope (h := fun s req _ =>
+            withRunSelection id epoch encodedSel invalidMsg fun runId sel =>
+              decode req fun body => parityControlResponse s (mk epoch runId sel body))
+        else none
+      | _ => none⟩
+  [
+    endpoint (PathPrism.exact []) fun _ =>
+      getSpec scope (h := fun s _ _ => do
+        let answer ← EAsync.lift (dispatch s (.read p n))
+        let (status, payload) := detailReply answer
+        jsonResponse status payload),
+    ⟨fun
+      | ["runs", epoch, id] =>
+        some <| getSpec scope (h := fun s _ _ => do
+          let (status, payload) ← EAsync.lift (Historical.read s p n epoch id)
+          jsonResponse status payload)
+      | _ => none⟩,
+    endpoint (PathPrism.exact ["runs"]) fun _ =>
+      getSpec scope (h := fun s _ _ => do
+        let .observed answer ← dispatch s (.history p n) | unavailable
+        match answer with
+        | some history => jsonResponse .ok (toJson history.val)
+        | none => unknownJobset),
+    ⟨fun
+      | "jobs" :: job :: "page" :: rest =>
+        (matchHistoryPageCursor rest).map fun (width, cursor) =>
+          getSpec scope (h := fun s _ _ => historyPage s p n width cursor (some job))
+      | "runs" :: "page" :: rest =>
+        (matchHistoryPageCursor rest).map fun (width, cursor) =>
+          getSpec scope (h := fun s _ _ => historyPage s p n width cursor)
+      | ["inputs", epoch, id, selection] =>
+        some <| getSpec scope (h := fun s _ _ => do
+          let (status, payload) ← EAsync.lift (Historical.inputs s p n epoch id selection)
+          jsonResponse status payload)
+      | ["logs", epoch, id, selection] =>
+        some <| getSpec scope (h := fun s _ _ => logRequest s p n epoch id selection none)
+      | ["logs", epoch, id, selection, step] =>
+        some <| getSpec scope (h := fun s _ _ => logRequest s p n epoch id selection (some step))
+      | ["runs", epoch, id, "diagnostics"] =>
+        some <| getSpec scope (h := fun s _ _ =>
+          withRunId id epoch "invalid run ID" "invalid_run" fun runId =>
+            parityQueryResponse s (.runDiagnostics p n epoch runId))
+      | ["jobs", job, "constituents"] =>
+        some <| getSpec scope (h := fun s _ _ =>
+          match parseJobSegments? job with
+          | some segs => parityQueryResponse s (.aggregateConstituents p n segs)
+          | none => errorResponse .badRequest "invalid job name" (code := some "invalid_job"))
+      | ["jobs", job, "analytics"] =>
+        some <| getSpec scope (h := fun s _ _ =>
+          match parseJobSegments? job with
+          | some segs => parityQueryResponse s (.jobAnalytics p n segs)
+          | none => errorResponse .badRequest "invalid job name" (code := some "invalid_job"))
+      | _ => none⟩,
+    selGet "steps" [] "invalid step progress request" (.stepProgress p n),
+    selGet "dependencies" [] "invalid dependencies request" (.dependencies p n),
+    selGet "reproduction" [] "invalid reproduction request" (.reproduction p n),
+    selGet "products" [] "invalid products request" (.products p n),
+    selGet "builds" ["subscribers"] "invalid subscribers request" (.readSubscribers p n),
+    selPost withDecodedJson "builds" ["control"] "invalid build control request"
+      (fun epoch runId sel action => .buildControl p n epoch runId sel action),
+    selPost withDecodedStrictJson "builds" ["subscribers", "register"] "invalid subscriber registration"
+      (fun epoch runId sel (b : SubscriberRegisterBody) => .registerSubscriber p n epoch runId sel b.subscriberId b.owner b.occurrence),
+    selPost withDecodedStrictJson "builds" ["subscribers", "withdraw"] "invalid subscriber withdrawal"
+      (fun epoch runId sel (b : SubscriberWithdrawBody) => .withdrawSubscriberReason p n epoch runId sel b.subscriberId b.owner),
+    selPost withDecodedStrictJson "builds" ["subscribers", "acknowledge"] "invalid subscriber acknowledgement"
+      (fun epoch runId sel (b : SubscriberAckBody) => .acknowledgeSubscriberDelivery p n epoch runId sel b.subscriberId b.occurrence b.receipt),
+    endpoint (PathPrism.exact ["trigger"]) fun _ =>
+      postSpec scope (h := fun s req _ => trigger s p n false req),
+    endpoint (PathPrism.exact ["trigger", "lookup"]) fun _ =>
+      postSpec scope (h := fun s req _ => do
+        unless hasJsonBody req do return ← unsupportedMediaType
+        let body ← req.body.readAll (α := ByteArray)
+        Trigger.respondLookup s p n body),
+    endpoint (PathPrism.exact ["restart"]) fun _ =>
+      postSpec scope (h := fun s req _ => trigger s p n true req),
+    endpoint (PathPrism.exact ["config"]) fun _ =>
+      getPostSpec scope
+        (get := fun s _ _ => parityQueryResponse s (.jobsetConfig p n))
+        (post := fun s req _ => withDecodedJson req fun (cfg : Jobset.JobsetConfig) =>
+          if cfg.project == p && cfg.name == n then parityControlResponse s (.updateJobset cfg)
+          else errorResponse .badRequest "jobset config identity mismatch" (code := some "invalid_request")),
+    endpoint (PathPrism.exact ["clone"]) fun _ =>
+      postJsonSpec scope fun s (r : Jobset.JobsetCloneRequest) =>
+        if r.project == p && r.sourceName == n then parityControlResponse s (.cloneJobset r)
+        else errorResponse .badRequest "clone source identity mismatch" (code := some "invalid_request"),
+    endpoint (PathPrism.exact ["delete"]) fun _ =>
+      postSpec scope (h := fun s _ _ => parityControlResponse s (.deleteJobset p n)),
+    endpoint (PathPrism.exact ["evaluated-jobs"]) fun _ =>
+      getSpec scope (h := fun s _ _ => parityQueryResponse s (.evaluatedJobs p n)),
+    endpoint (PathPrism.exact ["channels"]) fun _ =>
+      getSpec scope (h := fun s _ _ => parityQueryResponse s (.channels p (some n)))
+  ]
 
-private def matchV1Global : List String → Option RouteSpec
-  | ["catalog", "page", width, "first"] =>
-    some <| getSpec (h := fun s _ _ => catalog s width none)
-  | ["catalog", "page", width, before, scope] =>
-    some <| getSpec (h := fun s _ _ => catalog s width (some (before, scope)))
-  | ["ready"] =>
-    some <| getSpec (h := fun s _ _ => do
+private def matchV1Jobset (p n : String) (parts : List String) : Option RouteSpec :=
+  dispatchEndpoints (v1JobsetEndpoints p n) parts
+
+private def v1GlobalEndpoints : List EndpointSpec := [
+  endpoint (PathPrism.exact ["ready"]) fun _ =>
+    getSpec (h := fun s _ _ => do
       let .observed _ ← dispatch s .list | readiness false
-      readiness true)
-  | ["operations"] => some <| getSpec (h := fun s _ _ => dispatchField s .operations "operations")
-  | ["steps"] => some <| getSpec (h := fun s _ _ => dispatchField s .steps "steps")
-  | ["jobsets"] => some <| getSpec (h := fun s _ _ => dispatchField s .list "jobsets")
-  | ["projects"] => some <| getSpec (h := fun s _ _ => parityQueryResponse s .projects)
-  | ["projects", p] =>
-    some <| getPostSpec
+      readiness true),
+  endpoint (PathPrism.exact ["operations"]) fun _ => getSpec (h := fun s _ _ => dispatchField s .operations "operations"),
+  endpoint (PathPrism.exact ["steps"]) fun _ => getSpec (h := fun s _ _ => dispatchField s .steps "steps"),
+  endpoint (PathPrism.exact ["jobsets"]) fun _ => getSpec (h := fun s _ _ => dispatchField s .list "jobsets"),
+  endpoint (PathPrism.exact ["projects"]) fun _ => getSpec (h := fun s _ _ => parityQueryResponse s .projects),
+  endpoint (PathPrism.seg1 ["projects"]) fun p =>
+    getPostSpec
       (get := fun s _ _ => parityQueryResponse s (.project p))
       (post := fun s req _ => withDecodedJson req fun (body : Jobset.ProjectUpsert) =>
         if body.name == p then parityControlResponse s (.upsertProject body)
-        else errorResponse .badRequest "project name mismatch" (code := some "invalid_request"))
-  | ["projects", p, "delete"] =>
-    some <| postSpec (h := fun s _ _ => parityControlResponse s (.deleteProject p))
-  | ["projects", p, "channels"] =>
-    some <| getSpec (h := fun s _ _ => parityQueryResponse s (.channels p none))
-  | ["compare", "runs", bp, bn, be, bi, tp, tn, te, ti] =>
-    some <| getSpec (h := fun s _ _ =>
-      match decimal? bi, decimal? ti with
-      | some bId, some tId =>
-        if be.trimAscii.isEmpty || te.trimAscii.isEmpty then
-          errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
-        else parityQueryResponse s (.compareRuns bp bn be bId tp tn te tId)
-      | _, _ => errorResponse .badRequest "invalid run ID" (code := some "invalid_run"))
-  | ["compare", "steps", bp, bn, be, bi, bs, tp, tn, te, ti, ts] =>
-    some <| getSpec (h := fun s _ _ =>
-      match decimal? bi, decimal? ti, parseSelection? bs, parseSelection? ts with
-      | some bId, some tId, some bSel, some tSel =>
-        if be.trimAscii.isEmpty || te.trimAscii.isEmpty then
-          errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
-        else parityQueryResponse s (.compareSteps bp bn be bId bSel tp tn te tId tSel)
-      | _, _, _, _ => errorResponse .badRequest "invalid step comparison request" (code := some "invalid_request"))
-  | ["queue"] => some <| getSpec (h := fun s _ _ => parityQueryResponse s .globalQueue)
-  | ["cache", "nix-cache-info"] => some <| getSpec (h := fun s _ _ => parityQueryResponse s .cacheInfo)
-  | ["cache", "narinfo", hash] =>
-    some <| getSpec (h := fun s _ _ =>
+        else errorResponse .badRequest "project name mismatch" (code := some "invalid_request")),
+  endpoint (PathPrism.seg1 ["projects"] ["delete"]) fun p =>
+    postSpec (h := fun s _ _ => parityControlResponse s (.deleteProject p)),
+  endpoint (PathPrism.seg1 ["projects"] ["channels"]) fun p =>
+    getSpec (h := fun s _ _ => parityQueryResponse s (.channels p none)),
+  endpoint (PathPrism.exact ["queue"]) fun _ => getSpec (h := fun s _ _ => parityQueryResponse s .globalQueue),
+  endpoint (PathPrism.exact ["cache", "nix-cache-info"]) fun _ => getSpec (h := fun s _ _ => parityQueryResponse s .cacheInfo),
+  endpoint (PathPrism.seg1 ["cache", "narinfo"]) fun hash =>
+    getSpec (h := fun s _ _ =>
       if validNarHash hash then parityQueryResponse s (.narInfo hash)
-      else errorResponse .badRequest "invalid store hash" (code := some "invalid_request"))
-  | ["admin"] => some <| getSpec (h := fun s _ _ => parityQueryResponse s .adminStatus)
-  | ["admin", "accounts", u] =>
-    some <| postJsonSpec (h := fun s (acc : Jobset.AdminAccount) =>
+      else errorResponse .badRequest "invalid store hash" (code := some "invalid_request")),
+  endpoint (PathPrism.exact ["admin"]) fun _ => getSpec (h := fun s _ _ => parityQueryResponse s .adminStatus),
+  endpoint (PathPrism.seg1 ["admin", "accounts"]) fun u =>
+    postJsonSpec (h := fun s (acc : Jobset.AdminAccount) =>
       if acc.username == u then parityControlResponse s (.upsertAccount acc)
-      else errorResponse .badRequest "account username mismatch" (code := some "invalid_request"))
-  | ["admin", "accounts", u, "delete"] =>
-    some <| postSpec (h := fun s _ _ => parityControlResponse s (.deleteAccount u))
-  | ["admin", "pause"] =>
-    some <| postJsonSpec (h := fun s (field : PauseField) =>
-      parityControlResponse s (.setEvaluationsPaused field.paused))
-  | ["admin", "clear-queue"] =>
-    some <| postSpec (h := fun s _ _ => parityControlResponse s .clearNonCurrentQueue)
-  | _ => none
+      else errorResponse .badRequest "account username mismatch" (code := some "invalid_request")),
+  endpoint (PathPrism.seg1 ["admin", "accounts"] ["delete"]) fun u =>
+    postSpec (h := fun s _ _ => parityControlResponse s (.deleteAccount u)),
+  endpoint (PathPrism.exact ["admin", "pause"]) fun _ =>
+    postStrictJsonSpec (h := fun s (field : PauseField) =>
+      parityControlResponse s (.setEvaluationsPaused field.paused)),
+  endpoint (PathPrism.exact ["admin", "clear-queue"]) fun _ =>
+    postSpec (h := fun s _ _ => parityControlResponse s .clearNonCurrentQueue),
+  ⟨fun
+    | ["catalog", "page", width, "first"] =>
+      some <| getSpec (h := fun s _ _ => catalog s width none)
+    | ["catalog", "page", width, before, scope] =>
+      some <| getSpec (h := fun s _ _ => catalog s width (some (before, scope)))
+    | ["compare", "runs", bp, bn, be, bi, tp, tn, te, ti] =>
+      some <| getSpec (h := fun s _ _ =>
+        match decimal? bi, decimal? ti with
+        | some bId, some tId =>
+          if be.trimAscii.isEmpty || te.trimAscii.isEmpty then
+            errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+          else parityQueryResponse s (.compareRuns bp bn be bId tp tn te tId)
+        | _, _ => errorResponse .badRequest "invalid run ID" (code := some "invalid_run"))
+    | ["compare", "steps", bp, bn, be, bi, bs, tp, tn, te, ti, ts] =>
+      some <| getSpec (h := fun s _ _ =>
+        match decimal? bi, decimal? ti, parseSelection? bs, parseSelection? ts with
+        | some bId, some tId, some bSel, some tSel =>
+          if be.trimAscii.isEmpty || te.trimAscii.isEmpty then
+            errorResponse .badRequest "invalid epoch" (code := some "invalid_run")
+          else parityQueryResponse s (.compareSteps bp bn be bId bSel tp tn te tId tSel)
+        | _, _, _, _ => errorResponse .badRequest "invalid step comparison request" (code := some "invalid_request"))
+    | _ => none⟩
+]
+
+private def matchV1Global (parts : List String) : Option RouteSpec :=
+  dispatchEndpoints v1GlobalEndpoints parts
 
 private def matchRoute (parts : Array String) : Option RouteSpec :=
   match parts.toList with

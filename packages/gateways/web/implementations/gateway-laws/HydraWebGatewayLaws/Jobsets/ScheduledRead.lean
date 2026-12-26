@@ -92,11 +92,11 @@ public def Pull (reader : Reader) (attempt : Journal.Attempt) (source : ByteArra
          .com .journal .consumer (.reply (.page page) : Payload ByteArray Event EvaluationOutcome)] final ∧
       final.store .consumer () = .reply (.page page) ∧ ∀ role, final.net role = .nil
 
-private theorem session_pull {marker : Journal.Terminal EvaluationOutcome}
+public theorem sessionAt_pull {attempt : Journal.Attempt} {marker : Journal.Terminal EvaluationOutcome}
     {ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray}
-    (observed : (DurableEvaluator.session run ev).observe s = .ok (.ok (.sealed marker)) t) :
-    Pull ev.reader run.attempt ev.source marker s t := by
-  unfold DurableEvaluator.session DurableEvaluator.sessionAt DurableEvaluator.observeAt at observed
+    (observed : (DurableEvaluator.sessionAt run attempt ev).observe s = .ok (.ok (.sealed marker)) t) :
+    Pull ev.reader attempt ev.source marker s t := by
+  unfold DurableEvaluator.sessionAt DurableEvaluator.observeAt at observed
   obtain ⟨_, _, lifted, last⟩ := ExceptT.bind_ok observed
   obtain ⟨answer, _, pulled, done⟩ := EIO.bind_ok (ExceptT.lift_ok_iff.mp lifted)
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
@@ -106,20 +106,27 @@ private theorem session_pull {marker : Journal.Terminal EvaluationOutcome}
     cases retained : p.terminal <;> simp only [Except.map, retained] at last
     · cases (EIO.pure_ok last).1
     · obtain ⟨hseal, rfl⟩ := EIO.pure_ok last; cases hseal
-      let cursor : EvaluationPages.Cursor ByteArray EvaluationOutcome := .initial run.attempt ev.source
+      let cursor : EvaluationPages.Cursor ByteArray EvaluationOutcome := .initial attempt ev.source
       obtain ⟨_, page, call, accepted, rfl⟩ := Remote.Poll.fresh (before := cursor) pulled
       refine ⟨page, call, retained, accepted, ?_, EvaluationPages.exchange_trace cursor 1 (.page page)⟩
       by_cases drained : (cursor.advance page).Drained
       · exact ⟨_, .finish _ _ _ accepted drained, rfl⟩
       · exact ⟨_, .more _ _ _ accepted drained, rfl⟩
 
+private theorem session_pull {marker : Journal.Terminal EvaluationOutcome}
+    {ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray}
+    (observed : (DurableEvaluator.session run ev).observe s = .ok (.ok (.sealed marker)) t) :
+    Pull ev.reader run.attempt ev.source marker s t :=
+  sessionAt_pull observed
+
 variable {session : DurableEvaluator.Session ByteArray} {marker : Journal.Terminal EvaluationOutcome}
 
-private theorem unique {α : Type} {resolve : α → DurableEvaluator.Resolver ByteArray} {xs : Array α}
-    (opened : (DurableEvaluator.Resolver.combine (xs.map resolve)).open run s = .ok session t) :
+public theorem unique_openAt {α : Type} {resolve : α → DurableEvaluator.Resolver ByteArray} {xs : Array α}
+    {expectedSource : Option ByteArray}
+    (opened : (DurableEvaluator.Resolver.combine (xs.map resolve)).openAt run expectedSource s = .ok session t) :
     ∃ x, xs.filter (fun x => (resolve x).available run) = #[x] ∧
       (resolve x).available run ∧ (resolve x).connect run s = .ok session t := by
-  unfold DurableEvaluator.Resolver.open DurableEvaluator.Resolver.openAt DurableEvaluator.Resolver.combine at opened; dsimp only at opened
+  unfold DurableEvaluator.Resolver.openAt DurableEvaluator.Resolver.combine at opened; dsimp only at opened
   split at opened; case isFalse => exact (EIO.throw_bind_ok_absurd opened).elim
   rename_i count; have size := beq_iff_eq.mp count; rw [Array.filter_map, Array.size_map] at size
   obtain ⟨x, one⟩ := Array.size_eq_one_iff.mp size; rw [Array.filter_map, one] at opened
@@ -129,6 +136,12 @@ private theorem unique {α : Type} {resolve : α → DurableEvaluator.Resolver B
     rw [show #[x].map resolve = #[resolve x] by simp] at call
     exact ⟨x, one, (Array.mem_filter.mp (show x ∈ xs.filter (fun x => (resolve x).available run) by rw [one]; simp)).2, call⟩
   · exact (EIO.throw_bind_ok_absurd done).elim
+
+private theorem unique {α : Type} {resolve : α → DurableEvaluator.Resolver ByteArray} {xs : Array α}
+    (opened : (DurableEvaluator.Resolver.combine (xs.map resolve)).open run s = .ok session t) :
+    ∃ x, xs.filter (fun x => (resolve x).available run) = #[x] ∧
+      (resolve x).available run ∧ (resolve x).connect run s = .ok session t :=
+  unique_openAt (expectedSource := none) opened
 
 /-- The connection starts in the report callback’s final state. The pull
 uses the selected endpoint and retains the original attempt and source. -/

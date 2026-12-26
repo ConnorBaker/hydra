@@ -1,15 +1,16 @@
 module
 
-import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraPlanningFiles.RecordingForecast
 import HydraPlanningFiles.PhaseTelemetry
 import HydraPlanning.RecordingForecast.Coverage
 
-open Hydra.Scheduler.PhaseTelemetry
+open Cli Hydra.ServiceCli Hydra.Scheduler.PhaseTelemetry
 open Lean
 
-private def run (file : String) : IO UInt32 := do
-  let json ← Hydra.Cli.parseJsonFile file
+private def runForecast (p : Parsed) : IO UInt32 := do
+  let file := p.positionalArg! "config" |>.as! System.FilePath
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   let coverage ← IO.ofExcept (Hydra.Scheduler.RecordingForecast.Coverage.parse json)
   if (← IO.ofExcept json.getObj?).contains "recordings" then
     let config ← IO.ofExcept (fromJson? json)
@@ -24,7 +25,13 @@ private def run (file : String) : IO UInt32 := do
   IO.println (toJson (← generate sqlite config)).compress
   return 0
 
-private def usage := "usage: hydra-phase-forecast CONFIG"
+private def cmd : Cmd := `[Cli|
+  "hydra-phase-forecast" VIA runForecast;
+  "Generate a scheduling phase forecast from telemetry or recordings."
 
-public def main : List String → IO UInt32 :=
-  Hydra.Cli.dispatch usage (Hydra.Cli.parseSingleArg usage) run
+  ARGS:
+    config : System.FilePath; "Path to JSON forecast configuration."
+]
+
+public def main (args : List String) : IO UInt32 :=
+  runWithCleanup (pure ()) cmd args

@@ -9,6 +9,7 @@ import HydraDeliveryPostgres.NamedDelivery.Managed.GroupIssue
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraElasticityPostgres.Managed
 import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraNixExecution.LaunchScope.Preparation
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.GroupEvaluationBudget
@@ -475,6 +476,8 @@ private def execute : IssuerCommand → IO Unit
       c.evaluationPlacement policy.project policy.jobset token assigned
       w.directory worker policy.destination order
 
-public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchWrappedUnitAt 3 usage parseArgs fun cmd =>
-    try execute cmd finally Hydra.Sql.Postgres.closePool
+public def main (args : List String) : IO Unit := do
+  let (pfx, rest) := if args.length > 3 then Hydra.ServiceCli.normalizeLegacyToolPrefix 3 false args else (#[], args)
+  let dispatched := if pfx.isEmpty then args else pfx.toList ++ rest
+  Hydra.Cli.dispatchWrappedUnitAt 3 usage parseArgs (fun cmd =>
+    try execute cmd finally Hydra.Sql.Postgres.closePool) dispatched

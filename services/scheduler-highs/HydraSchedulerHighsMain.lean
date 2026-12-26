@@ -1,12 +1,12 @@
 module
 
-import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import HydraPlacementRpc.Envelope
 import HydraPlacementRpc.Grpc
 import HydraPlacementRpc.Grpc.Upload
 import HydraPlacementHighs.Highs
 
-open Hydra.Scheduler
+open Cli Hydra.ServiceCli Hydra.Scheduler
 open Lean (Json toJson)
 
 private def propose (config : Highs.Config) (snapshot : Snapshot) :
@@ -33,35 +33,44 @@ private def propose (config : Highs.Config) (snapshot : Snapshot) :
   | .error (.invalidSolution reason) => return .error (.internal reason)
   | .error (.processFailure reason) => return .error (.unavailable reason)
 
-private def usage :=
-  "usage: hydra-scheduler-highs HOST:PORT [--time-limit-ms MILLISECONDS] [--request-bytes N] [--reply-bytes N] [--upload-bytes N]"
-
-private def serve (solver timeout address : String) (options : List String) : IO UInt32 := do
-  let (limits, remaining) ← IO.ofExcept (Envelope.Limits.parseOptions options)
-  let rec parseExtras (solveTimeMs : Nat) (uploadBytes? : Option Nat) :
-      List String → Except String (Nat × Option Nat)
-    | [] => .ok (solveTimeMs, uploadBytes?)
-    | "--time-limit-ms" :: budget :: rest => do
-      let some ms := budget.toNat? | throw usage
-      parseExtras ms uploadBytes? rest
-    | "--upload-bytes" :: value :: rest => do
-      let some retained := value.toNat?
-        | throw "expected a decimal byte count after --upload-bytes"
-      parseExtras solveTimeMs (some retained) rest
-    | _ => .error usage
-  let (solveTimeMs, uploadBytes?) ← IO.ofExcept (parseExtras 1000 none remaining)
-  let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort address)
+private def runServe (solver timeout : String) (p : Parsed) : IO UInt32 := do
+  let some addr := (p.positionalArg? "address").bind (fun a => ParseableType.parse? (τ := EndpointAddr) a.value)
+    | throw (IO.userError "usage: hydra-scheduler-highs HOST:PORT")
+  let solveTimeMs := (p.flag? "time-limit-ms").map (·.as! PositiveNat |>.val) |>.getD 1000
+  let reqBytes := (p.flag? "request-bytes").map (·.as! PositiveNat |>.val) |>.getD Envelope.defaultBytes
+  let replyBytes := (p.flag? "reply-bytes").map (·.as! PositiveNat |>.val) |>.getD Envelope.defaultBytes
+  let uploadBytes? := (p.flag? "upload-bytes").map (·.as! PositiveNat |>.val)
+  let limits ← IO.ofExcept (Envelope.Limits.checked reqBytes replyBytes)
   let config : Highs.Config := ⟨solver, timeout, solveTimeMs⟩
   unless Hydra.Config.isSafeAbsolutePath config.solver &&
       Hydra.Config.isSafeAbsolutePath config.timeout && solveTimeMs > 0 do
     throw (IO.userError "expected absolute executable paths and a positive HiGHS time limit")
-  Hydra.Scheduler.Grpc.Upload.serveCommand host port limits uploadBytes? (propose config)
+  Hydra.Scheduler.Grpc.Upload.serveCommand addr.host addr.port.val limits uploadBytes? (propose config)
   return 0
 
-private def parseArgs : List String → Except String (String × String × String × List String)
-  | solver :: timeout :: address :: options => .ok (solver, timeout, address, options)
-  | _ => Hydra.Cli.failUsage usage
+private def mkCmd (solver timeout : String) : Cmd :=
+  let base := `[Cli|
+    "hydra-scheduler-highs" NOOP;
+    "Serve the HiGHS placement planner over gRPC."
 
-public def main : List String → IO UInt32 :=
-  Hydra.Cli.dispatchWrappedAt 2 usage parseArgs fun (solver, timeout, address, options) =>
-    serve solver timeout address options
+    FLAGS:
+      "time-limit-ms" : PositiveNat; "HiGHS solver time limit in milliseconds."
+      "request-bytes" : PositiveNat; "Maximum serialized request payload in bytes."
+      "reply-bytes" : PositiveNat; "Maximum serialized reply payload in bytes."
+      "upload-bytes" : PositiveNat; "Retained upload buffer ceiling in bytes."
+
+    ARGS:
+      address : EndpointAddr; "Listen address (HOST:PORT)."
+  ]
+  .init base.meta (runServe solver timeout) #[] base.extension?
+
+public def main (args : List String) : IO UInt32 := do
+  let envHighs ← IO.getEnv "HYDRA_HIGHS"
+  let envTimeout ← IO.getEnv "HYDRA_TIMEOUT"
+  let (pfx, rest) :=
+    if args.length > 2 then
+      normalizeLegacyToolPrefix 2 false args
+    else (#[], args)
+  let solver := pfx[0]?.getD (envHighs.getD "highs")
+  let timeout := pfx[1]?.getD (envTimeout.getD "timeout")
+  runWithCleanup (pure ()) (mkCmd solver timeout) rest

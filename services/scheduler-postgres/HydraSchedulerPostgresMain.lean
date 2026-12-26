@@ -8,6 +8,7 @@ import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 import HydraElasticitySystemd.WarmPool
 import HydraFoundation.Cli
 import HydraFoundation.Config
+import HydraFoundationIo.ServiceCli
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraSqlApi.Contention
 import HydraSqlPostgres.Service
@@ -144,12 +145,14 @@ private inductive SchedulerPostgresCommand where
       (spec : LostEvidenceSpec) (fallback : Option UInt64)
 
 private def parseClaimant (label text : String) : Except String UInt64 :=
-  match Hydra.Sql.parseCanonicalUInt64 text with
+  match Cli.ParseableType.parse? (τ := UInt64) text with
   | some value => .ok value
   | none => .error s!"invalid {label} claimant"
 
 private def parseStrictNat (label text : String) : Except String Nat :=
-  Hydra.Sql.parseNat s!"invalid {label}" text
+  match Hydra.ServiceCli.parseCanonicalNat? text with
+  | some n => .ok n
+  | none => .error s!"invalid {label}"
 
 private def parseLostTail : List String → Except String (LostEvidenceSpec × Option UInt64)
   | [] => .ok (.podDefault, none)
@@ -348,8 +351,10 @@ private def execute : SchedulerPostgresCommand → IO Unit
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
     (replanLostGroupM triggerId who actor spec fb).run ⟨c, psql⟩
 
-public def main : List String → IO UInt32 :=
-  Hydra.Cli.dispatchWrappedAt 3 usage parseArgs fun cmd =>
+public def main (args : List String) : IO UInt32 := do
+  let (pfx, rest) := if args.length > 3 then Hydra.ServiceCli.normalizeLegacyToolPrefix 3 false args else (#[], args)
+  let dispatched := if pfx.isEmpty then args else pfx.toList ++ rest
+  Hydra.Cli.dispatchWrappedAt 3 usage parseArgs (fun cmd =>
     try
       execute cmd
       pure 0
@@ -360,4 +365,4 @@ public def main : List String → IO UInt32 :=
       else
         throw cause
     finally
-      Hydra.Sql.Postgres.closePool
+      Hydra.Sql.Postgres.closePool) dispatched

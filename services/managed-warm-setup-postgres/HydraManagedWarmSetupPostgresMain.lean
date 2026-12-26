@@ -3,6 +3,7 @@ module
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraFoundation.Cli
 import HydraFoundation.Distinct
+import HydraFoundationIo.ServiceCli
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraSqlApi.Batch
 import HydraSqlPostgres.Codec
@@ -892,6 +893,8 @@ private def execute : SetupCommand → IO Unit
     let (raw, c) ← loadSetup path
     IO.println (← runFreshSetup psql c raw false verifyJournal).compress
 
-public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs fun cmd =>
-    try execute cmd finally Hydra.Sql.Postgres.closePool
+public def main (args : List String) : IO Unit := do
+  let (pfx, rest) := if args.length > 1 then Hydra.ServiceCli.normalizeLegacyToolPrefix 1 false args else (#[], args)
+  let dispatched := if pfx.isEmpty then args else pfx.toList ++ rest
+  Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs (fun cmd =>
+    try execute cmd finally Hydra.Sql.Postgres.closePool) dispatched

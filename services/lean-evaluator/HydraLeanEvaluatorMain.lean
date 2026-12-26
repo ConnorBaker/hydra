@@ -2,6 +2,7 @@ module
 
 import HydraFoundation.Cli
 import HydraFoundation.Hex
+import HydraFoundationIo.ServiceCli
 import HydraFoundationIo.Time
 import HydraEvaluationNixCache.Profiles
 import HydraEvaluationPostgres.Protected
@@ -62,7 +63,9 @@ private def tool (configured : Option String) (envName : String) : IO String := 
 
 private def address (value : String) : IO (String × UInt16) := do
   if value.startsWith "[" then throw (IO.userError "expected IPv4 HOST:PORT")
-  let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort value)
+  let some ep := Cli.ParseableType.parse? (τ := Hydra.ServiceCli.EndpointAddr) value
+    | throw (IO.userError "expected IPv4 HOST:PORT")
+  let (host, port) := (ep.host, ep.port.val)
   unless (Std.Net.IPv4Addr.ofString host).isSome do
     throw (IO.userError "expected an IPv4 bind address")
   return (host, port)
@@ -393,7 +396,7 @@ private def parseDrainFlags (usageText : String) (expected : Option String) (wai
     if expected.isSome || id.isEmpty then Hydra.Cli.failUsage usageText
     else parseDrainFlags usageText (some id) waitMs rest
   | "--wait-ms" :: raw :: rest =>
-    match raw.toNat? with
+    match Hydra.ServiceCli.parseCanonicalNat? raw with
     | some n => parseDrainFlags usageText expected n rest
     | none => Hydra.Cli.failUsage usageText
   | _ => Hydra.Cli.failUsage usageText

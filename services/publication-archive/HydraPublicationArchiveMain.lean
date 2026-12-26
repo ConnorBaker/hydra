@@ -3,14 +3,14 @@ module
 import HydraDeliveryFiles.NamedDelivery.Acknowledgement
 import HydraDeliveryFiles.NamedDelivery.Files
 import HydraDeliveryRpc.NamedDelivery.Archive
-import HydraFoundation.Cli
+import HydraFoundationIo.ServiceCli
 import Std.Data.HashMap.Basic
 
 /-! Serve one protected receiver's historical issuance and first confirmation.
 The operator authorizes the full selection and path together. Keep the
 listener behind a separately authenticated channel to trusted readers. -/
 
-open Lean Hydra.Controller.NamedDelivery
+open Cli Lean Hydra.ServiceCli Hydra.Controller.NamedDelivery
 
 private structure Location where
   selection : Issuance.Selection
@@ -24,14 +24,13 @@ private structure Config where
   acknowledgements : Array Location
   deriving FromJson, ToJson
 
-private def usage := "usage: hydra-publication-archive CONFIG"
-
-private def serveArchive (file : String) : IO Unit := do
+private def runArchive (p : Parsed) : IO UInt32 := do
+  let file := p.positionalArg! "config" |>.as! System.FilePath
   let c : Config ← Command.readExact file
   unless !c.receiver.trimAscii.isEmpty && !c.receiver.contains '\x00' &&
       0 < c.port && c.port < UInt16.size && !c.acknowledgements.isEmpty do
     throw (IO.userError "invalid publication archive receiver, port or index")
-  Command.checkAckPaths (c.acknowledgements.map (·.path)) #[file]
+  Command.checkAckPaths (c.acknowledgements.map (·.path)) #[file.toString]
   let mut paths : Std.HashMap String System.FilePath := {}
   for row in c.acknowledgements do
     let id := row.selection.invocation
@@ -42,6 +41,15 @@ private def serveArchive (file : String) : IO Unit := do
     paths := paths.insert key row.path
   Archive.serve "127.0.0.1" c.port.toUInt16 c.maxBytes fun selection receiver =>
     if receiver == c.receiver then paths[(toJson selection).compress]? else none
+  return 0
 
-public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchUnit usage (Hydra.Cli.parseSingleArg usage) serveArchive
+private def cmd : Cmd := `[Cli|
+  "hydra-publication-archive" VIA runArchive;
+  "Serve historical publication issuance and first confirmations."
+
+  ARGS:
+    config : System.FilePath; "Path to canonical JSON archive configuration."
+]
+
+public def main (args : List String) : IO UInt32 :=
+  runWithCleanup (pure ()) cmd args
