@@ -172,6 +172,17 @@ public theorem incomparable_of_ne [DecidableEq Lineage] [Preorder Pos]
     ¬ a ≤ b ∧ ¬ b ≤ a :=
   ⟨fun h => hne h.1, fun h => hne h.1.symm⟩
 
+/-- Coverage is the converse of the fibered preorder on `WithLineage`. -/
+@[simp]
+public theorem covers_iff_le [Preorder Pos] {a b : WithLineage Lineage Pos} :
+    a.Covers b ↔ b ≤ a :=
+  ⟨fun ⟨h1, h2⟩ => ⟨h1.symm, h2⟩, fun ⟨h1, h2⟩ => ⟨h1.symm, h2⟩⟩
+
+/-- Coverage is transitive on any preorder within a lineage. -/
+public theorem Covers.trans [Preorder Pos] {a b c : WithLineage Lineage Pos}
+    (ab : a.Covers b) (bc : b.Covers c) : a.Covers c :=
+  ⟨ab.1.trans bc.1, le_trans bc.2 ab.2⟩
+
 end WithLineage
 
 end Hydra.Semantics.FencedCell

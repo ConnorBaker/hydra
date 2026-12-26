@@ -214,7 +214,7 @@ public theorem history_preserves {before after : State}
   induction history with
   | refl => exact ⟨Nat.le_refl _, ⟨rfl, Nat.le_refl _⟩, fun _ _ h => h⟩
   | tail _ step ih => cases step with
-    | begin _ => exact ih.trans (by clear * -; grind [begin, Preserves, Position.Covers])
+    | begin _ => exact ih.trans (by clear * -; grind [begin, Preserves, Hydra.Semantics.FencedCell.WithLineage.Covers])
     | install p => exact ih.trans (install_preserves _ p)
 
 /-- A retained reservation can only stay pending or pass to the first
