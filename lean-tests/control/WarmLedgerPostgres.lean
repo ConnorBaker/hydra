@@ -591,7 +591,7 @@ private def runScaler (tx : Transaction) (c : Config) (actor : WorkerInstance) :
   check ((← storage.inspect) == before) "inspection or failed binding changed the fleet"
   let fail : Transaction := fun sql ro => do
     let result ← tx sql ro
-    if sql.contains "SET instance = decode" then throw (IO.userError "lost activation reply")
+    if sql.contains "SET instance = pg_catalog.decode" then throw (IO.userError "lost activation reply")
     return result
   let owner ← (Managed.storage fail c).openScaler
   let observations ← IO.mkRef 0
@@ -651,7 +651,7 @@ private def uncertainGate (tx : Transaction) (c : Config) (actor : WorkerInstanc
   let fresh ← Managed.openLedger tx c
   check (← fresh.closeIdle 19 0) "replacement could not close"
   let delayed ← pending.get
-  check (delayed.contains "SET instance = decode") "wrong delayed statement"
+  check (delayed.contains "SET instance = pg_catalog.decode") "wrong delayed statement"
   reject (tx delayed false) "old activation overtook the replacement close"
   demand fresh false none 0
   -- A committed close with a malformed reply is uncertain too.
