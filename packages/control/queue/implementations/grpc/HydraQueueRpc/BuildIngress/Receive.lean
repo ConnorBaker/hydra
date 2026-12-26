@@ -7,6 +7,7 @@ public import HydraQueueRpc.BuildIngress.Wire
 public import HydraTransport.Grpc
 public import HydraTransport.Grpc.Varint
 public import HydraTransport.Proto.Canonical
+public import HydraTransport.Proto.Schema
 
 /-! Exact Submit and Observe replies for the retained request bytes. -/
 
@@ -49,6 +50,29 @@ def acceptReceipt (input : ByteArray) (reply : Grpc.CallResult) : Option Result 
 
 namespace Observe
 
+open Hydra.Transport.Proto.ProtoSchema
+
+structure WireKey where
+  request : UInt64 := 0
+  generation : UInt64 := 0
+  deriving Inhabited, ProtoMessage
+
+structure WireBuild where
+  source : String := ""
+  digest : ByteArray := ByteArray.empty
+  store_dir : String := ""
+  derivation_path : String := ""
+  output_name : String := ""
+  expected_path : String := ""
+  policy : String := ""
+  deriving Inhabited, ProtoMessage
+
+structure WireGrant where
+  operation : UInt64 := 0
+  assignment : String := ""
+  charge_held : Bool := false
+  deriving Inhabited, ProtoMessage
+
 private abbrev Bytes := List UInt8
 
 private def takeBlob (tag : Nat) (bytes : Bytes) : Option (ByteArray × Bytes) := do
@@ -64,34 +88,42 @@ private def takeScalar (tag : UInt64) (bytes : Bytes) : Option (UInt64 × Bytes)
   guard (t = tag)
   Varint.read bytes
 
-private def key? (bytes : ByteArray) : Option Key := do
-  let (request, tail) ← takeScalar 8 bytes.data.toList
-  let (generation, []) ← takeScalar 16 tail | none
-  return ⟨request, generation⟩
+/-- Validate singular field numbers, wire types, UTF-8 text fields, and absence
+of duplicates over `Proto.Wire.decodeFields` (supports payloads up to `2^64`). -/
+private def checkShapeList (expected : Array Hydra.Transport.Proto.Strict.FieldKind)
+    (seen : Array Nat) : List Field → Option Unit
+  | [] => some ()
+  | f :: rest => do
+    guard (0 < f.number && !seen.contains f.number)
+    let some k := expected[f.number - 1]? | none
+    guard (f.wireType == k.wireType)
+    if k == .text then guard (String.fromUTF8? f.payload).isSome
+    checkShapeList expected (seen.push f.number) rest
 
-private def takeText (tag : Nat) (bytes : Bytes) : Option (String × Bytes) := do
-  let (value, rest) ← takeBlob tag bytes
-  return (← String.fromUTF8? value, rest)
+private def checkShape (bytes : ByteArray) (expected : Array Hydra.Transport.Proto.Strict.FieldKind) :
+    Option (Array Field) := do
+  let fields ← (decodeFields (Bytes.Slice.ofByteArray bytes)).toOption
+  checkShapeList expected #[] fields.toList
+  return fields
+
+private def key? (bytes : ByteArray) : Option Key := do
+  discard <| checkShape bytes #[.uint64, .uint64]
+  let wk ← (WireKey.decode bytes).toOption
+  return ⟨wk.request, wk.generation⟩
 
 private def build? (bytes : ByteArray) : Option Build := do
-  let (source, bs) ← takeText 1 bytes.data.toList
-  let (digest, bs) ← takeBlob 2 bs
-  let (store, bs) ← takeText 3 bs
-  let (drv, bs) ← takeText 4 bs
-  let (output, bs) ← takeText 5 bs
-  let (path, bs) := match takeText 6 bs with
-    | some (path, rest) => (some path, rest)
-    | none => (none, bs)
-  let (policy, []) ← takeText 7 bs | none
-  return ⟨source, Hydra.Hex.encode digest, store, drv, output, path, policy, none⟩
+  let fs ← checkShape bytes #[.text, .bytes, .text, .text, .text, .text, .text]
+  let wb ← (WireBuild.decode bytes).toOption
+  let expected := Proto.Wire.fieldString? fs 6
+  return ⟨wb.source, Hydra.Hex.encode wb.digest, wb.store_dir, wb.derivation_path,
+    wb.output_name, expected, wb.policy, none⟩
 
 private def grant? (bytes : ByteArray) : Option Grant := do
-  let (operation, bs) ← takeScalar 8 bytes.data.toList
-  let (assignment, bs) ← takeText 2 bs
-  let (held, []) ← takeScalar 24 bs | none
-  let .ok n := Hydra.Transport.Proto.Strict.canonicalNat assignment "assignment" | none
-  guard (held ≤ 1)
-  return ⟨operation, n, held == 1⟩
+  let fs ← checkShape bytes #[.uint64, .text, .uint32]
+  guard ((Proto.Wire.fieldUInt32? fs 3).all (· ≤ 1))
+  let wg ← (WireGrant.decode bytes).toOption
+  let .ok n := Hydra.Transport.Proto.Strict.canonicalNat wg.assignment "assignment" | none
+  return ⟨wg.operation, n, wg.charge_held⟩
 
 private def decision? : UInt64 → Option Hydra.Completion.Observation
   | 0 => some .unknown

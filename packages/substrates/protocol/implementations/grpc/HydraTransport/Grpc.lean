@@ -112,7 +112,7 @@ def limitUnaryRequest (payloadBytes : Nat) (handle : H2.StreamHandler) : H2.Stre
       return { headers := _root_.Grpc.Metadata.trailersOnly status }
     handle stream headers data ended headersSent
 
-private def headerValues (headers : Array Hpack.HeaderField) (name : String) : Array ByteArray :=
+def headerValues (headers : Array Hpack.HeaderField) (name : String) : Array ByteArray :=
   let name := _root_.Grpc.Metadata.ascii name
   headers.filterMap fun field => if field.name == name then some field.value else none
 
@@ -581,5 +581,43 @@ return `UNAVAILABLE`, `.error` statuses with code `.ok` are sanitized to
         if payload.size > limit then
           return (ByteArray.empty, .resourceExhausted "unary reply exceeds its size limit")
       return (payload, .ok)
+
+/-- Specification for a canonical challenge-echo unary RPC: every outgoing
+request attaches a fresh 32-byte random nonce and verifies the echoed reply
+against the exact sent request bytes. -/
+structure ChallengeEchoSpec (α : Type) where
+  /-- Wire-level endpoint metadata and size limits. -/
+  endpoint : UnaryEndpoint
+  /-- Maximum accepted encoded request payload size in bytes. -/
+  maxRequestBytes : Nat
+  /-- Encode the command together with a fresh 32-byte challenge nonce. -/
+  encodeRequest : ByteArray → ByteArray
+  /-- Pure check that the outgoing request fits domain and size invariants. -/
+  validRequest : ByteArray → Bool := fun bytes => bytes.size ≤ maxRequestBytes
+  /-- Verify the echoed reply against the exact outgoing request bytes. -/
+  decodeReply : ByteArray → ByteArray → Except String α
+
+/-- Send a fresh 32-byte challenge-echo unary RPC within `deadline` (defaulting
+to `endpoint.deadline`) and decode/verify the echoed reply. -/
+def ChallengeEchoSpec.call {α : Type} (spec : ChallengeEchoSpec α)
+    (endpoint : Endpoint) (deadline? : Option Nat := none)
+    (resolve : AddressResolver := systemResolve) : IO α := do
+  let nonce ← IO.getRandomBytes 32
+  let request := spec.encodeRequest nonce
+  unless nonce.size == 32 && request.size ≤ spec.maxRequestBytes && spec.validRequest request do
+    throw (IO.userError s!"invalid {spec.endpoint.label} request")
+  let deadline ← match deadline? with
+    | some d => pure d
+    | none => endpoint.deadline
+  let bytes ← spec.endpoint.callBodyBefore endpoint deadline request resolve
+  IO.ofExcept (spec.decodeReply request bytes)
+
+/-- Wrap a unary handler with `serveSingleFrame` on a fresh server capped at
+`maxRequestBytes`. -/
+def serveSingleFrameUnary (service method : String) (maxRequestBytes : Nat)
+    (errorMessage : String) (run : _root_.Grpc.UnaryHandler) : H2.StreamHandler :=
+  let server := registerUnary { _root_.Grpc.Server.empty with maxMsgSize := maxRequestBytes }
+    service method run
+  serveSingleFrame maxRequestBytes errorMessage server.handlerFor
 
 end Hydra.Transport.Grpc

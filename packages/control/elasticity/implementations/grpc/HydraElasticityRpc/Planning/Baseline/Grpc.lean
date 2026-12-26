@@ -117,13 +117,18 @@ def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat)
 /-- A transport failure or a malformed reply leaves the sample unavailable.
 A fresh challenge can receive the same old measurement. -/
 def read (endpoint : Hydra.Transport.Grpc.Endpoint) : IO (Option Pair) := do
-  let attempt : OptionT IO Pair := do
-    let deadline ← OptionT.lift endpoint.deadline
-    let nonce ← OptionT.lift (IO.getRandomBytes 32)
-    let bytes ← OptionT.lift (fetch endpoint deadline (encodeRequest nonce))
-    let pair := decodeReply nonce bytes
-    guard ((← OptionT.lift IO.monoMsNow) < deadline)
-    OptionT.mk (pure pair)
-  try attempt.run catch _ => pure none
+  try
+    let deadline ← endpoint.deadline
+    let pair ← Hydra.Transport.Grpc.ChallengeEchoSpec.call
+      { endpoint := ⟨service, method, "baseline", maxReply, maxReceived⟩
+        maxRequestBytes := challengeSize
+        encodeRequest
+        decodeReply := fun request bytes =>
+          match decodeRequest request >>= fun nonce => decodeReply nonce bytes with
+          | some pair => .ok pair
+          | none => .error "invalid baseline reply" }
+      endpoint (some deadline)
+    if (← IO.monoMsNow) < deadline then return some pair else return none
+  catch _ => pure none
 
 end Hydra.Controller.Planning.Baseline.Grpc

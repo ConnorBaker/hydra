@@ -76,24 +76,13 @@ public theorem encodeUInt32_back? (acc : ByteArray) (field : Nat) (n : UInt32)
     (encodeUInt32 acc field n).data.back? = some n.toUInt64.toUInt8 := by
   simp [encodeUInt32, encodeVarint, small]
 
-private theorem digitChar_utf8Size (n : Nat) (h : n < 10) : n.digitChar.utf8Size = 1 := by
-  match n with | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => rfl | _ + 10 => omega
-
-/-- Every ASCII digit in `Nat.repr` occupies one UTF-8 byte. -/
-private theorem decimal_bytes (n : Nat) : n.repr.utf8ByteSize = n.repr.length := by
-  by_cases small : n < 10
-  · rw [Nat.repr_of_lt small]; simpa using digitChar_utf8Size n small
-  · rw [Nat.repr_of_ge (Nat.le_of_not_gt small)]
-    have one : (n % 10).digitChar.utf8Size = 1 := digitChar_utf8Size _ (Nat.mod_lt n (by decide))
-    simp [one, decimal_bytes (n / 10)]
-termination_by n
-decreasing_by omega
-
 /-- Decimal string UTF-8 byte size is monotone for natural numbers. -/
 public theorem decimal_bytes_mono {x y : Nat} (le : x ≤ y) :
     x.repr.toUTF8.size ≤ y.repr.toUTF8.size := by
   change x.repr.utf8ByteSize ≤ y.repr.utf8ByteSize
-  rw [decimal_bytes, decimal_bytes, Nat.length_repr_le_iff Nat.length_repr_pos]
+  rw [Hydra.Transport.Proto.WireRoundtrip.decimal_utf8ByteSize_eq_length,
+      Hydra.Transport.Proto.WireRoundtrip.decimal_utf8ByteSize_eq_length,
+      Nat.length_repr_le_iff Nat.length_repr_pos]
   exact Nat.lt_of_le_of_lt le ((Nat.length_repr_le_iff Nat.length_repr_pos).mp (Nat.le_refl _))
 
 end Hydra.Transport.Proto.Size

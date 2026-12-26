@@ -305,9 +305,7 @@ abbrev PlanError := Hydra.Transport.Grpc.CallError
 @[match_pattern] abbrev PlanError.status : _root_.Grpc.Status → PlanError := Hydra.Transport.Grpc.CallError.status
 @[match_pattern] abbrev PlanError.invalidReply : String → PlanError := Hydra.Transport.Grpc.CallError.invalidReply
 
-def headerValues (headers : Array Hpack.HeaderField) (name : String) : Array ByteArray :=
-  let encoded := _root_.Grpc.Metadata.ascii name
-  headers.filterMap fun field => if field.name == encoded then some field.value else none
+abbrev headerValues := Hydra.Transport.Grpc.headerValues
 
 def confirmedSuccess (trailers : Array Hpack.HeaderField) : Bool :=
   headerValues trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"]

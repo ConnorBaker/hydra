@@ -3,6 +3,7 @@ module
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraTransport.Grpc
 public import HydraTransport.Proto.Canonical
+public import HydraTransport.Proto.Schema
 public import Proto
 public import Std.Data.HashSet.Basic
 
@@ -121,11 +122,19 @@ def Result.read : UInt64 → Except String Result
   | _ => throw "unknown trigger registry result"
 
 private def putVarint (bytes : ByteArray) (number : Nat) (value : UInt64) : ByteArray :=
-  Proto.Wire.encodeVarint (Proto.Wire.encodeKey bytes number .varint) value
+  Hydra.Transport.Proto.ProtoSchema.encodeUInt64 bytes number value
 
-private def readUInt64Field (fields : Array Field) (number : Nat) : Except String UInt64 := do
-  let some field := fields.find? (·.number == number) | return 0
-  return (← Proto.Wire.decodeVarint (Bytes.Slice.ofByteArray field.payload) 0).1
+private def readUInt64Field (fields : Array Field) (number : Nat) : Except String UInt64 :=
+  pure ((Hydra.Transport.Proto.ProtoSchema.fieldUInt64? fields number).getD 0)
+
+/-- Wire representation of a single trigger-registry entry (proto3 implicit zero). -/
+structure WireEntry where
+  trigger : ByteArray := ByteArray.empty
+  request : ByteArray := ByteArray.empty
+  binding : ByteArray := ByteArray.empty
+  invocation : UInt64 := 0
+  number : UInt64 := 0
+  deriving Inhabited, Hydra.Transport.Proto.ProtoSchema.ProtoMessage
 
 private abbrev Shape := Array (Nat × WireType)
 
@@ -173,17 +182,14 @@ def Method.decode (method : Method) (bytes : ByteArray) : Except String (ByteArr
 
 private def encodeEntry (entry : Entry) : ByteArray :=
   let (trigger, run) := entry
-  let bytes := fieldBytes 1 trigger ++ fieldBytes 2 run.request ++ fieldBytes 3 run.binding
-  putVarint (putVarint bytes 4 run.attempt.invocation) 5 run.attempt.number
+  WireEntry.encode ⟨trigger, run.request, run.binding, run.attempt.invocation, run.attempt.number⟩
 
 private def decodeEntry (bytes : ByteArray) : Except String Entry := do
-  let fields ← decodeShape bytes
-    #[(1, .lengthDelimited), (2, .lengthDelimited), (3, .lengthDelimited), (4, .varint), (5, .varint)]
-  let invocation ← readUInt64Field fields 4
-  if invocation == 0 then throw "trigger receipt has no allocated invocation"
-  let fieldBytesOrEmpty n := (Proto.Wire.fieldBytes? fields n).getD ByteArray.empty
-  return ⟨fieldBytesOrEmpty 1,
-    ⟨fieldBytesOrEmpty 2, fieldBytesOrEmpty 3, ⟨invocation, ← readUInt64Field fields 5⟩⟩⟩
+  discard <| Hydra.Transport.Proto.Strict.decodeStrict bytes
+    #[.bytes, .bytes, .bytes, .uint64, .uint64] (fun _ => false) (label := "trigger receipt")
+  let e ← WireEntry.decode bytes
+  if e.invocation == 0 then throw "trigger receipt has no allocated invocation"
+  return ⟨e.trigger, ⟨e.request, e.binding, ⟨e.invocation, e.number⟩⟩⟩
 
 def encodeReply (authority scope : ByteArray) (result : Result) (entries : Array Entry) :
     Except String ByteArray := do

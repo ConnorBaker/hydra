@@ -161,10 +161,10 @@ private theorem Framed.dispatch (scope : Scope) (service : Service) (stream : UI
     (headers : Array Hpack.HeaderField) (frame : Framed data input s a) :
     streamHandler scope service stream headers data true false =
       (Grpc.Server.handlerFor (register scope service) : H2.StreamHandler) stream headers data true false := by
-  obtain ⟨n, headerSize, length⟩ := frame.length; unfold streamHandler limitUnaryRequest
+  obtain ⟨n, headerSize, length⟩ := frame.length; unfold streamHandler serveSingleFrame limitUnaryRequest
   simp only [headerSize, Option.any_some, length, decide_eq_false (Nat.not_lt.mpr frame.bounded),
     decide_eq_false (Nat.not_lt.mpr (Nat.add_le_add_right frame.bounded 5)), Bool.false_or, Bool.false_eq_true, ite_false,
-    frame.flag, beq_self_eq_true, Bool.and_true, frame.size, ite_true]
+    frame.flag, beq_self_eq_true, Bool.and_true, frame.size, Nat.le_add_left, decide_true, ite_true]
 
 private theorem served {method route : String} (stream : UInt32) (frame : Framed data input s a)
     (path : headerAscii (Grpc.Metadata.path "hydra.adhoc.v1.BuildIngress" method) = (":path", route))

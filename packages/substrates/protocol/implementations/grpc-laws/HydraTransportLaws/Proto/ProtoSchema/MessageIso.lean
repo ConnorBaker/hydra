@@ -36,6 +36,7 @@ public theorem encodeField_size_le_of_emit (f : FieldSpec) (v : f.kind.TypeOf)
     | .bytes, b => b.size ≤ (encodeField ByteArray.empty f v).size
     | .nonEmptyMessage, b => b.size ≤ (encodeField ByteArray.empty f v).size
     | .uint32, _ => True
+    | .uint64, _ => True
     | .bool, _ => True := by
   rcases f with ⟨num, kind, emitDefault⟩
   unfold encodeField
@@ -45,6 +46,7 @@ public theorem encodeField_size_le_of_emit (f : FieldSpec) (v : f.kind.TypeOf)
   | bytes => exact encodeBytes_payload_le num v
   | nonEmptyMessage => exact encodeBytes_payload_le num v
   | uint32 => trivial
+  | uint64 => trivial
   | bool => trivial
 
 public theorem encodeField_default_size (f : FieldSpec) (v : f.kind.TypeOf)
@@ -54,6 +56,7 @@ public theorem encodeField_default_size (f : FieldSpec) (v : f.kind.TypeOf)
     | .bytes, b => b.size = 0
     | .nonEmptyMessage, b => b.size = 0
     | .uint32, _ => True
+    | .uint64, _ => True
     | .bool, _ => True := by
   unfold shouldEmit at he
   simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at he
@@ -65,6 +68,7 @@ public theorem encodeField_default_size (f : FieldSpec) (v : f.kind.TypeOf)
   | bytes => simpa [ScalarKind.isDefault, ByteArray.isEmpty] using he.2
   | nonEmptyMessage => simpa [ScalarKind.isDefault, ByteArray.isEmpty] using he.2
   | uint32 => trivial
+  | uint64 => trivial
   | bool => trivial
 
 public theorem encodeField_size_mono (acc : ByteArray) (f : FieldSpec) (v : f.kind.TypeOf) :
@@ -95,13 +99,13 @@ public theorem fits64_all (s : ProtoSchema) (vs : HValues s)
       rcases f with ⟨num, kind, ed⟩
       cases kind with
       | text | bytes | nonEmptyMessage => dsimp only [Fits64Field]; omega
-      | uint32 | bool => trivial
+      | uint32 | uint64 | bool => trivial
     | true =>
       have hp := encodeField_size_le_of_emit f v he
       rcases f with ⟨num, kind, ed⟩
       cases kind with
       | text | bytes | nonEmptyMessage => dsimp only [Fits64Field]; omega
-      | uint32 | bool => trivial
+      | uint32 | uint64 | bool => trivial
 
 public theorem fitsStrictField_of_le (f : FieldSpec) (v : f.kind.TypeOf) (bound : Nat)
     (hbound : bound < UInt32.size)
@@ -117,14 +121,14 @@ public theorem fitsStrictField_of_le (f : FieldSpec) (v : f.kind.TypeOf) (bound 
     cases kind with
     | text | bytes => dsimp only [FitsStrictField]; omega
     | nonEmptyMessage => exact ⟨fun h => absurd (he.symm.trans h) Bool.false_ne_true, by omega⟩
-    | uint32 | bool => trivial
+    | uint32 | uint64 | bool => trivial
   | true =>
     have hle := encodeField_size_le_of_emit f v he
     rcases f with ⟨num, kind, ed⟩
     cases kind with
     | text | bytes => dsimp only [FitsStrictField]; omega
     | nonEmptyMessage => exact ⟨fun _ => hne he, by omega⟩
-    | uint32 | bool => trivial
+    | uint32 | uint64 | bool => trivial
 
 public theorem fitsStrict_cons_of_le {f : FieldSpec} {fs : ProtoSchema}
     {v : f.kind.TypeOf} {vs : HValues fs} {bound : Nat}
@@ -153,7 +157,7 @@ public theorem fitsStrict_all_of_le (s : ProtoSchema) (vs : HValues s) (bound : 
     rcases f with ⟨num, kind, ed⟩
     cases kind with
     | nonEmptyMessage => exact absurd rfl (hne _ (List.mem_cons_self ..))
-    | text | bytes | uint32 | bool => trivial
+    | text | bytes | uint32 | uint64 | bool => trivial
 
 public theorem shouldEmit_text {num : Nat} {s : String} (h : s.isEmpty = false) :
     shouldEmit ⟨num, .text, false⟩ s = true := by
@@ -211,6 +215,14 @@ public theorem MessageIso.decodeStrict_encode {s : ProtoSchema} {α : Type}
       .ok (rawFields s (iso.toValues m)).toArray :=
   decodeStrict_encodeSchema fieldsSpec required maxBytes label s (iso.toValues m)
     hv hspec hreq hreqCov hfits hsize
+
+/-- Universal round-trip law for any derived `ProtoMessage`. -/
+public theorem ProtoMessage.decode_encode {α : Type} [ProtoMessage α] (m : α)
+    (hv : ValidFieldNums (ProtoMessage.schema (α := α)))
+    (hsize : (ProtoMessage.encode m).size < UInt64.size) :
+    ProtoMessage.decode (ProtoMessage.encode m) = .ok m :=
+  MessageIso.decode_encode (ProtoMessage.iso (α := α)) m
+    (ProtoMessage.left_inv (α := α)) hv hsize
 
 /-- Universal prefix-required check for any `MessageIso`. -/
 public theorem MessageIso.checkPrefixRequired_encode {s : ProtoSchema} {α : Type}
