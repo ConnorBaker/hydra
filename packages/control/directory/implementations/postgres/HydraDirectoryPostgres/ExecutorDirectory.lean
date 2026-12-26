@@ -146,7 +146,7 @@ private def read (execute : Transaction) (id : Identity) (verify : String) : IO 
       COALESCE(encode(worker,'hex'), ''), COALESCE(encode(host,'hex'), ''),
       COALESCE(port,0), draining::int) FROM hydra_executor_directory.roles;") false
   if rows.isEmpty then return .empty id
-  let mut entries : Std.HashMap Role (Nat × Option (Entry Address)) := {}
+  let mut entries : Std.ExtTreeMap Role (PosVersioned Address) := ∅
   for row in rows.splitOn "\n" do
     let [claim, journal, rev, worker, host, port, drain] := row.splitOn ":" | throw invalid
     let claimant ← Hydra.Sql.decodeUInt64 claim
@@ -165,7 +165,7 @@ private def read (execute : Transaction) (id : Identity) (verify : String) : IO 
         let some validAddr := ServiceAddress.ofAddress? ⟨← text host, port⟩ | throw invalid
         pure (some (⟨worker, validAddr.toAddress, draining⟩ : Entry Address))
     if entries.contains role then throw invalid
-    entries := entries.insert role (revision.val, entry)
+    entries := entries.insert role ⟨revision, entry⟩
   return ⟨id, entries⟩
 
 /-- Open a provisioned directory using committed snapshots on the fenced

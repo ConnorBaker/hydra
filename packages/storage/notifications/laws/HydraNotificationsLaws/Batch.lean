@@ -22,12 +22,8 @@ variable {Id Destination Payload Receipt : Type}
     (st : State Id Destination Payload Receipt)
     (rows : List (Occurrence Id Destination Payload)) :
     List WriteResult × State Id Destination Payload Receipt :=
-  match rows with
-  | [] => ([], st)
-  | r :: rs =>
-    let (res, next) := st.record r.id r.binding
-    let (rest, final) := recordBatch next rs
-    (res :: rest, final)
+  (rows.mapM (m := StateM (State Id Destination Payload Receipt))
+    (fun r => modifyGet (fun s => s.record r.id r.binding))).run st
 
 /-- Execute a batch of `acknowledge` operations over a keyed ledger state. -/
 @[expose] public def acknowledgeBatch
@@ -35,12 +31,34 @@ variable {Id Destination Payload Receipt : Type}
     (st : State Id Destination Payload Receipt)
     (rows : List (Occurrence Id Destination Payload × Receipt)) :
     List WriteResult × State Id Destination Payload Receipt :=
-  match rows with
-  | [] => ([], st)
-  | (r, rc) :: rs =>
-    let (res, next) := st.acknowledge r.id r.binding rc
-    let (rest, final) := acknowledgeBatch next rs
-    (res :: rest, final)
+  (rows.mapM (m := StateM (State Id Destination Payload Receipt))
+    (fun (r, rc) => modifyGet (fun s => s.acknowledge r.id r.binding rc))).run st
+
+private theorem mapM_state_append {α β σ : Type} (f : α → StateM σ β)
+    (st : σ) (xs ys : List α) :
+    ((xs ++ ys).mapM f).run st =
+      let (r1, mid) := (xs.mapM f).run st
+      let (r2, final) := (ys.mapM f).run mid
+      (r1 ++ r2, final) := by
+  induction xs generalizing st with
+  | nil =>
+    simp only [List.nil_append, List.mapM_nil, StateT.run, pure, StateT.pure]
+    cases ys.mapM f st; rfl
+  | cons x xs ih =>
+    simp only [List.cons_append, List.mapM_cons, StateT.run_bind]
+    change (let (a, st') := (f x).run st; let (as, st'') := ((xs ++ ys).mapM f).run st'; (a :: as, st'')) =
+      let (a, st') := (f x).run st
+      let (r1, mid) := (xs.mapM f).run st'
+      let (r2, final) := (ys.mapM f).run mid
+      (a :: r1 ++ r2, final)
+    cases (f x).run st with
+    | mk a st' =>
+      dsimp only
+      rw [ih st']
+      cases (xs.mapM f).run st' with
+      | mk r1 mid =>
+        cases (ys.mapM f).run mid with
+        | mk r2 final => rfl
 
 /-- Concatenating two `recordBatch` inputs equals executing them sequentially. -/
 public theorem recordBatch_append
@@ -51,10 +69,8 @@ public theorem recordBatch_append
       let (r1, mid) := recordBatch st xs
       let (r2, final) := recordBatch mid ys
       (r1 ++ r2, final) := by
-  induction xs generalizing st with
-  | nil => simp [recordBatch]
-  | cons x xs ih =>
-    simp [recordBatch, ih]
+  unfold recordBatch
+  exact mapM_state_append _ st xs ys
 
 /-- Concatenating two `acknowledgeBatch` inputs equals executing them sequentially. -/
 public theorem acknowledgeBatch_append
@@ -65,10 +81,7 @@ public theorem acknowledgeBatch_append
       let (r1, mid) := acknowledgeBatch st xs
       let (r2, final) := acknowledgeBatch mid ys
       (r1 ++ r2, final) := by
-  induction xs generalizing st with
-  | nil => simp [acknowledgeBatch]
-  | cons x xs ih =>
-    cases x
-    simp [acknowledgeBatch, ih]
+  unfold acknowledgeBatch
+  exact mapM_state_append _ st xs ys
 
 end Hydra.Controller.Notifications.Batch

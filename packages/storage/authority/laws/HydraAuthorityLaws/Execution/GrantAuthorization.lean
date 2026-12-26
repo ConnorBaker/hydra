@@ -117,16 +117,6 @@ private theorem append_epoch (before : State Entry) (epoch : Nat) (batch : List 
     (before.authority.append epoch batch).writer.epoch = before.authority.writer.epoch := by
   simp [AuthorityPromotion.State.append, Cell.publish, allowed.2]
 
-/-- The epoch changes only in a publication from a fenced state. A
-candidate does not acquire authority during private preparation. -/
-public theorem Step.epoch_change_requires_publish {before after : State Entry} (step : Step before after)
-    (changed : after.authority.writer.epoch ≠ before.authority.writer.epoch) :
-    before.admission = .fenced ∧ after.route = some after.authority.writer.epoch := by
-  cases step with
-  | append epoch batch allowed => exact (changed (append_epoch before epoch batch allowed)).elim
-  | publish closed => exact ⟨closed, rfl⟩
-  | _ => exact (changed rfl).elim
-
 /-- Forgetting routing admission gives a `MonotoneProjection` onto `AuthorityPromotion.State`. -/
 public def projection : AuthorityPromotion.MonotoneProjection (State Entry) Entry where
   project := State.authority

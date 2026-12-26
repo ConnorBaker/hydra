@@ -82,35 +82,6 @@ public theorem terminal_read_survives
   have settled := (completion_observations_survive oldRead history served).2
   exact settled (a := (key, outcome)) observed
 
-/-- A receiver may have durably received the deciding command while its read
-snapshot still shows the generation pending. The stale snapshot cannot serve,
-even if a router supplies the expected epoch, or activate a newer writer. -/
-public theorem received_does_not_mean_applied :
-    let key : Key := ⟨0, 0⟩
-    let request : GrantRecovery.Request Unit Unit := ⟨(), none, ()⟩
-    let pending : Journal Unit Unit Unit := [.reserve key, .grant key () request]
-    let decided := (pending.commit (.resolve key () 0 .succeeded)).2
-    let active : State (Journal.Command Unit Unit Unit) :=
-      ⟨⟨1, decided⟩, decided, List.prefix_rfl⟩
-    active.CanServe 1 decided ∧ pending <+: decided ∧
-      decided.recover.authority.read key = .terminal .succeeded ∧
-      pending.recover.authority.read key = .pending ∧
-      ¬ active.CanServe 1 pending ∧ ¬ active.CanPromote ⟨2, pending⟩ := by
-  intro key request pending decided active
-  have longer : ¬ decided <+: pending := fun h => by
-    have := h.length_le
-    simp [decided, Journal.commit, JournalOf.commit] at this
-    omega
-  refine ⟨⟨rfl, List.prefix_rfl, List.prefix_rfl⟩, List.prefix_append _ _, ?_, ?_, fun s => longer s.2.1, fun e => longer e.2⟩ <;>
-    simp [decided, pending, request, key, Journal.commit, JournalOf.commit, Journal.recover,
-      JournalOf.recover, JournalOf.replayFrom,
-      Journal.CommandOf.run, GrantRecovery.StateOf.resolve, GrantRecovery.StateOf.grant,
-      GrantRecovery.StateOf.remember, GrantRecovery.StateOf.reserve, GrantRecovery.StateOf.empty,
-      GrantRecovery.StateOf.currentRecord, Authorized.StateOf.resolve, Authorized.StateOf.assign,
-      Authorized.StateOf.reserve, Authorized.StateOf.empty, Authorized.StateOf.read,
-      Authorized.StateOf.history, Authorized.EntryOf.observe, Completion.HistoryOf.read,
-      Hydra.Semantics.WithReceipts.updateKey]
-
 end Hydra.AuthorityPromotion
 
 namespace Hydra.BackendSubstitution

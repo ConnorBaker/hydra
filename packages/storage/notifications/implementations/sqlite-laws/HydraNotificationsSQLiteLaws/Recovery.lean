@@ -45,12 +45,11 @@ private theorem literal_ok {α : Type} [ToJson α] [FromJson α] [DecidableEq α
     (h : Canonical α) (a : α) : literal a = pure (blob (encode a)) := by
   simp [literal, h a invalid, blob]
 
-private theorem decodeWriteResult_eq : decodeWriteResult = RawSql.decodeTag invalid := by
-  funext a; unfold decodeWriteResult RawSql.decodeTag; split <;> first | rfl | (split <;> simp_all)
+private theorem decodeWriteResult_eq : decodeWriteResult = RawSql.decodeTag invalid :=
+  RawSql.decodeTag_eq (fun a => by unfold decodeWriteResult; rfl)
 
-private theorem decodeTag_ok (w : World) (result : WriteResult) :
-    RawSql.decodeTag invalid (tag result) w = .ok result w :=
-  RawSql.decodeTag_ok (by intro r; cases r <;> rfl) w result
+private theorem tag_eq_encodeTag (r : WriteResult) : tag r = RawSql.encodeTag r := by
+  cases r <;> rfl
 
 section
 variable {I D P R : Type}
@@ -59,6 +58,10 @@ variable {I D P R : Type}
 
 local notation "Ledger" => State I D P R
 local notation "Row" => Occurrence I D P
+
+private theorem toJournalSpec {raw : Raw} {state : Ledger} (s : Snapshot raw state) :
+    RawSql.JournalSpec raw state :=
+  ⟨s.rep, s.key, s.dest, s.payload, s.evidence⟩
 
 public def Record (history : History) (scope : String) (raw after : Raw) (state : Ledger)
     (row : Row) (s t : World) : Prop :=
@@ -108,37 +111,46 @@ private theorem acknowledge_eq (snap : Snapshot raw state) :
   simp only [History.store, literal_ok snap.key, literal_ok snap.dest, literal_ok snap.payload,
     literal_ok snap.evidence, pure_bind, write, decodeWriteResult_eq]; rfl
 
-public theorem Record.result (h : Record history scope raw after state row s t) :
-    (history.store scope : Store I D P R).record row s = .ok (state.record row.id row.binding).1 t := by
-  have run := h.2.2; rw [effect_record] at run
-  exact RawSql.record_result h.1.rep h.1.key h.1.dest h.1.payload (record_eq h.1) run decodeTag_ok
+section
+omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
+private theorem Record.toSpec (h : Record history scope raw after state row s t) :
+    RawSql.RecordSpec raw after state row (history.run (mutation (encodeScope scope) (encodeRow row) none)) s t :=
+  ⟨toJournalSpec h.1, by rw [h.2.1, effect_record]; rfl, by simpa [effect_record, tag_eq_encodeTag] using h.2.2⟩
+private theorem LostRecord.toSpec {cause : IO.Error} (h : LostRecord history scope raw after state row cause s t) :
+    RawSql.LostRecordSpec raw after state row (history.run (mutation (encodeScope scope) (encodeRow row) none)) cause s t :=
+  ⟨toJournalSpec h.1, by rw [h.2.1, effect_record]; rfl, h.2.2⟩
+private theorem Acknowledge.toSpec (h : Acknowledge history scope raw after state row receipt s t) :
+    RawSql.AcknowledgeSpec raw after state row receipt (history.run (mutation (encodeScope scope) (encodeRow row) (some (encode receipt)))) s t :=
+  ⟨toJournalSpec h.1, by rw [h.2.1, effect_acknowledge]; rfl, by simpa [effect_acknowledge, tag_eq_encodeTag] using h.2.2⟩
+private theorem LostAcknowledge.toSpec {cause : IO.Error} (h : LostAcknowledge history scope raw after state row receipt cause s t) :
+    RawSql.LostAcknowledgeSpec raw after state row receipt (history.run (mutation (encodeScope scope) (encodeRow row) (some (encode receipt)))) cause s t :=
+  ⟨toJournalSpec h.1, by rw [h.2.1, effect_acknowledge]; rfl, h.2.2⟩
+end
 
+public theorem Record.result (h : Record history scope raw after state row s t) :
+    (history.store scope : Store I D P R).record row s = .ok (state.record row.id row.binding).1 t :=
+  h.toSpec.result (record_eq h.1)
 public theorem LostRecord.result {cause : IO.Error} (h : LostRecord history scope raw after state row cause s t) :
     (history.store scope : Store I D P R).record row s = .error cause t :=
-  RawSql.lost_result (record_eq h.1) h.2.2
-
+  h.toSpec.result (record_eq h.1)
 public theorem Acknowledge.result (h : Acknowledge history scope raw after state row receipt s t) :
     (history.store scope : Store I D P R).acknowledge row receipt s =
-      .ok (state.acknowledge row.id row.binding receipt).1 t := by
-  have run := h.2.2; rw [effect_acknowledge] at run
-  exact RawSql.acknowledge_result h.1.rep h.1.key h.1.dest h.1.payload h.1.evidence
-    (acknowledge_eq h.1) run decodeTag_ok
-
-public theorem Lookup.result {key : I} (h : Lookup history scope raw state key s t) :
-    (history.store scope : Store I D P R).lookup key s = .ok (state key) t := by
-  obtain ⟨snap, _, run, frame⟩ := h; unfold selectEntry encodeScope at run
-  exact RawSql.lookup_result (invalid := invalid) snap.rep snap.dest snap.payload snap.evidence
-    (by simp only [History.store, literal_ok snap.key, Hydra.Sql.encodeBlob, pure_bind]) run frame
-
+      .ok (state.acknowledge row.id row.binding receipt).1 t :=
+  h.toSpec.result (acknowledge_eq h.1)
 public theorem LostAcknowledge.result {cause : IO.Error}
     (h : LostAcknowledge history scope raw after state row receipt cause s t) :
     (history.store scope : Store I D P R).acknowledge row receipt s = .error cause t :=
-  RawSql.lost_result (acknowledge_eq h.1) h.2.2
-
+  h.toSpec.result (acknowledge_eq h.1)
+public theorem Lookup.result {key : I} (h : Lookup history scope raw state key s t) :
+    (history.store scope : Store I D P R).lookup key s = .ok (state key) t :=
+  let ⟨snap, _, run, frame⟩ := h
+  RawSql.LookupSpec.result (invalid := invalid)
+    ⟨toJournalSpec snap, ⟨_, frame, by unfold selectEntry encodeScope at run; exact run⟩⟩
+    (by simp only [History.store, literal_ok snap.key, Hydra.Sql.encodeBlob, pure_bind])
 public theorem Pending.inventory (h : Pending history scope raw state s t) :
     ∃ rows, (history.store scope : Store I D P R).pending s = .ok rows t ∧
       (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup :=
-  RawSql.pending_inventory h.1.rep h.1.key h.1.dest h.1.payload rfl h.2
+  RawSql.PendingSpec.inventory (invalid := invalid) ⟨toJournalSpec h.1, h.2⟩ rfl
 
 section
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
@@ -155,19 +167,15 @@ end
 section
 omit [DecidableEq R]
 public theorem Record.committed (h : Record history scope raw after state row s t) :
-    Represents after (state.record row.id row.binding).2 :=
-  RawSql.record_committed h.1.rep h.1.key h.1.dest h.1.payload h.effect
+    Represents after (state.record row.id row.binding).2 := h.toSpec.committed
 public theorem LostRecord.committed {cause : IO.Error} (h : LostRecord history scope raw after state row cause s t) :
-    Represents after (state.record row.id row.binding).2 :=
-  RawSql.record_committed h.1.rep h.1.key h.1.dest h.1.payload h.effect
+    Represents after (state.record row.id row.binding).2 := h.toSpec.committed
 end
 
 public theorem Acknowledge.committed (h : Acknowledge history scope raw after state row receipt s t) :
-    Represents after (state.acknowledge row.id row.binding receipt).2 :=
-  RawSql.acknowledge_committed h.1.rep h.1.key h.1.dest h.1.payload h.1.evidence h.effect
+    Represents after (state.acknowledge row.id row.binding receipt).2 := h.toSpec.committed
 public theorem LostAcknowledge.committed {cause : IO.Error} (h : LostAcknowledge history scope raw after state row receipt cause s t) :
-    Represents after (state.acknowledge row.id row.binding receipt).2 :=
-  RawSql.acknowledge_committed h.1.rep h.1.key h.1.dest h.1.payload h.1.evidence h.effect
+    Represents after (state.acknowledge row.id row.binding receipt).2 := h.toSpec.committed
 
 end
 
