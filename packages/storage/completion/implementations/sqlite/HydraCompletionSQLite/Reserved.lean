@@ -125,6 +125,25 @@ private def held (execute : String → IO String) (tablePrefix : String) :
     FROM {tablePrefix}_grants WHERE slot_held = 1;"
   Sql.parseHeldSlots "invalid held slot from SQLite" (← execute sql)
 
+/-- Shared `ReservedStore` assembly for SQLite unit-slot and named-vector pools. -/
+public def mkStore {Decision Read : Type}
+    (tablePrefix : String) (lineage : LedgerLineage) (execute : String → IO String)
+    (grant : Key → UInt64 → GrantRecovery.Request UInt64 String → IO ReservedGrant.Result)
+    (resolve : Key → UInt64 → Authorized.Assignment → Decision → IO Authorized.ResolveResult)
+    (read : Key → IO Read) :
+    ReservedStore UInt64 UInt64 String Decision Read :=
+  { lineage := some lineage
+    reserve := reserveRecoverableUsing execute tablePrefix
+    grant
+    lookupGrantReceipt := lookupGrantReceipt execute tablePrefix
+    dispatch := fun key => dispatchRecoverableUsing execute tablePrefix key " AND g.slot_held = 1"
+    discover := discover execute tablePrefix
+    authority := authority execute tablePrefix
+    resolve
+    read
+    release := release execute tablePrefix
+    held := held execute tablePrefix }
+
 private def openAt (executable database : System.FilePath) (pool tablePrefix : String)
     (slots : UInt64) (requestColumns : String)
     (resolve : (String → IO String) → Key → UInt64 → Authorized.Assignment → Decision →
@@ -135,19 +154,7 @@ private def openAt (executable database : System.FilePath) (pool tablePrefix : S
   let lineage ← pin executable database tablePrefix
   let execute := queryPinned lineage executable database
   checkPool execute tablePrefix pool slots
-  return {
-    lineage := some lineage
-    reserve := reserveRecoverableUsing execute tablePrefix
-    grant := grant execute tablePrefix
-    lookupGrantReceipt := lookupGrantReceipt execute tablePrefix
-    dispatch := fun key => dispatchRecoverableUsing execute tablePrefix key " AND g.slot_held = 1"
-    discover := discover execute tablePrefix
-    authority := authority execute tablePrefix
-    resolve := resolve execute
-    read := read execute
-    release := release execute tablePrefix
-    held := held execute tablePrefix
-  }
+  return mkStore tablePrefix lineage execute (grant execute tablePrefix) (resolve execute) (read execute)
 
 private def openStatusAt (executable database : System.FilePath) (pool tablePrefix : String)
     (slots : UInt64) : IO ReservedStore :=

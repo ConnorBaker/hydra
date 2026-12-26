@@ -115,7 +115,7 @@ public theorem acquired {j : ManagedJournal UInt64 UInt64 String} {id : Executio
     (ok : j.claim key d id s = .ok .acquired t) :
     ClaimReply pool key d id s t := by
   simp only [Pool.journal, launchJournal, Option.some.injEq] at exposed; subst j; dsimp only at ok
-  apply Triple.of_ReaderT_ok ok; unfold claimM Sql.encodeDispatchDescriptor encodePart Sql.encodeLaunchPartHex
+  apply Triple.of_ReaderT_ok ok; unfold claimM Sql.encodeDispatchDescriptor encodePart Sql.encodeLaunchPartHex Sql.parseClaim
   (vcgen <;> simp_all [ClaimReply, Returned]); assumption
 
 /-- The exact replay call received the retained success reply

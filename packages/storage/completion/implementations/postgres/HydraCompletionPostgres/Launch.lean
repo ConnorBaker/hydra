@@ -192,7 +192,8 @@ END; $claim_launch$;
 
 public abbrev Contract := Dispatch UInt64 UInt64 String
 
-private def bytea (hex : String) : String := s!"decode('{hex}', 'hex')"
+private def bytea (hex : String) : String :=
+  (Hydra.Sql.Postgres.sqlHex? hex).toOption.getD "NULL::bytea"
 
 public def exactGrant (key : Key) (dispatch : Contract) : IO String := do
   let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
@@ -229,13 +230,7 @@ private abbrev LaunchM := ReaderT LaunchEnv IO
 private def readPermissionM (key : Key) (dispatch : Contract) : LaunchM Permission := do
   let env ← read
   let exact ← exactGrant key dispatch
-  match ← env.execute (permission env.history exact) true with
-  | "unknown" => return .unknown
-  | "unrecorded" => return .unrecorded
-  | "claimed" => return .claimed
-  | "retired-unused" => return .retiredUnused
-  | "retired-claimed" => return .retiredClaimed
-  | _ => throw invalid
+  Sql.parsePermission invalid (← env.execute (permission env.history exact) true)
 
 public def encodePart (value : String) : IO String :=
   bytea <$> Sql.encodeLaunchPartHex value
@@ -257,11 +252,7 @@ private def claimM (key : Key) (dispatch : Contract) (identity : ExecutionIdenti
   let answer ← env.execute s!"
     SELECT {env.history.table}.claim_launch({key.request}, {key.generation}, {dispatch.operation}, {dispatch.claimant},
       '{dispatch.assignment}', {bytea descriptor}, {boundary}, {occurrence});" false
-  match answer with
-  | "acquired" => return .acquired
-  | "claimed" => return .alreadyClaimed
-  | "unknown" | "unrecorded" | "retired-unused" | "retired-claimed" => return .refused
-  | _ => throw invalid
+  Sql.parseClaim invalid answer
 
 private def retireM (key : Key) (dispatch : Contract) : LaunchM Retirement := do
   let env ← read
@@ -273,11 +264,7 @@ private def retireM (key : Key) (dispatch : Contract) : LaunchM Retirement := do
     ON CONFLICT (request_id, generation, assignment) DO UPDATE SET state = CASE
       WHEN l.state = 'claimed' THEN 'retired-claimed' ELSE l.state END;
     {permission env.history exact};" false
-  match answer with
-  | "retired-unused" => return .unused
-  | "claimed" | "retired-claimed" => return .claimed
-  | "unknown" | "unrecorded" => return .unavailable
-  | _ => throw invalid
+  Sql.parseRetirement invalid answer
 
 private def readManagedM (key : Key) (dispatch : Contract) (pool := "true") :
     LaunchM (Option ManagedPermission) := do
@@ -288,11 +275,7 @@ private def readManagedM (key : Key) (dispatch : Contract) (pool := "true") :
     FROM {env.history.table}.recoverable_grants AS g JOIN {env.history.table}.launches AS l
       ON (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
     WHERE {exact} AND l.boundary IS NOT NULL AND {pool}" true
-  if answer.isEmpty then return none
-  let [boundary, occurrence, evidence] := answer.splitOn ":" | throw invalid
-  let identity : ExecutionIdentity := ⟨← decodePart boundary, ← decodePart occurrence⟩
-  let quiet ← if evidence.isEmpty then pure none else some <$> decodePart evidence
-  return some ⟨identity, quiet⟩
+  Sql.parseManagedPermission invalid answer
 
 private def readManaged (history : LaunchHistory) (execute : Transaction) (key : Key) (dispatch : Contract)
     (pool := "true") :
@@ -327,11 +310,7 @@ private def unsettledM (boundary : String) (scan : ManagedScan) :
     JOIN {env.history.table}.launches AS l
       ON (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
     WHERE l.boundary = {boundary} {after} ORDER BY g.request_id, g.generation, g.assignment {limit}" true
-  Hydra.Sql.parseLines answer fun row => do
-    let [key, dispatch, occurrence] := row.splitOn "|" | throw invalid
-    let #[key] ← Sql.parseDispatchKeys key | throw invalid
-    let some dispatch ← Sql.parseDispatch dispatch | throw invalid
-    return ⟨key, dispatch, ← decodePart occurrence⟩
+  Sql.parseManagedBindings invalid answer
 
 private def retireUnsettledM (key : Key) (dispatch : Contract) (execution : ExecutionIdentity) : LaunchM Bool := do
   let env ← read

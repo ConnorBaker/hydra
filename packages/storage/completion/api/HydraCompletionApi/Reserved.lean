@@ -5,16 +5,20 @@ public import HydraCompletionApi.Execution
 
 namespace Hydra.Completion
 
-/-- The history to which a reservation handle is bound. A reopened handle
-can share this identity only while it serves the same protected history.
-Verifying the handle alone cannot authorize a later effect. -/
-public structure LedgerLineage where
+/-- The history to which a reservation handle is bound, parameterized over the
+effect monad `m`. A reopened handle can share this identity only while it serves
+the same protected history. Verifying the handle alone cannot authorize a later
+effect. -/
+public structure LedgerLineageM (m : Type → Type) where
   /-- The reservation namespace in this authority. -/
   domain : String
   /-- The stable identity of this instance of that namespace. -/
   identity : String
   /-- Refuse an observation if the handle now reaches another history. -/
-  verify : IO Unit
+  verify : m Unit
+
+/-- IO-specialized reservation ledger lineage handle. -/
+public abbrev LedgerLineage := LedgerLineageM IO
 
 /-- Completion and dispatch in one configured pool in which each accepted
 grant holds one slot, parameterized over the effect monad `m`. The calling
@@ -58,7 +62,7 @@ public structure ReservedStoreM (m : Type → Type) (OperationId : Type := UInt6
   held : m (Array (Key × Authorized.Assignment))
   /-- Optional stable handle identity shared with the launch journal. When
   present the adapter rechecks it in each operation's own transaction. -/
-  lineage : Option LedgerLineage := none
+  lineage : Option (LedgerLineageM m) := none
 
 /-- IO-specialized unit-slot reserved completion store. -/
 public abbrev ReservedStore (OperationId : Type := UInt64) (Claimant : Type := UInt64)
@@ -66,9 +70,17 @@ public abbrev ReservedStore (OperationId : Type := UInt64) (Claimant : Type := U
   ReservedStoreM IO OperationId Claimant Descriptor Decision Read
 
 /-- Run the held-filtered dispatch and guarded resolution through the common
+effect-parameterized execution interface. Physical settlement remains a
+separate operation. -/
+public def ReservedStoreM.execution {m : Type → Type}
+    (store : ReservedStoreM m OperationId Claimant Descriptor Decision Read) :
+    ExecutionM m OperationId Claimant Descriptor Decision :=
+  ⟨store.dispatch, store.resolve⟩
+
+/-- Run the held-filtered dispatch and guarded resolution through the common
 execution interface. Physical settlement remains a separate operation. -/
 public def ReservedStore.execution (store : ReservedStore OperationId Claimant Descriptor Decision Read) :
     Execution OperationId Claimant Descriptor Decision :=
-  ⟨store.dispatch, store.resolve⟩
+  ReservedStoreM.execution store
 
 end Hydra.Completion

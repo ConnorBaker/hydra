@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionApi.Reserved
+import Init.Data.List.Sort
 
 /-! A named-capacity authority binds each grant to its exact demand and work.
 The current capacity observation informs planning. Every fresh grant still
@@ -23,6 +24,250 @@ public structure Charge where
   /-- The exact nonnegative number of units requested. -/
   units : Nat
   deriving DecidableEq
+
+private theorem string_lt_trans {a b c : String} (hab : a < b) (hbc : b < c) : a < c := by
+  exact List.lt_trans hab hbc
+
+private theorem string_ne_of_lt {a b : String} (h : a < b) : a ≠ b := by
+  intro heq; subst heq; exact List.lt_irrefl _ h
+
+private theorem string_ne_of_gt {a b : String} (h : a < b) : b ≠ a :=
+  Ne.symm (string_ne_of_lt h)
+
+private def checkStrictPairwise {α : Type} (key : α → String) :
+    (xs : List α) → Option (PLift (xs.Pairwise (fun a b => key a < key b)))
+  | [] => some ⟨.nil⟩
+  | [_] => some ⟨.cons (by simp) .nil⟩
+  | a :: b :: rest =>
+    if hab : key a < key b then
+      match checkStrictPairwise key (b :: rest) with
+      | some ⟨hrest⟩ =>
+        some ⟨.cons (by
+          intro c hc
+          rcases List.mem_cons.mp hc with rfl | hcre
+          · exact hab
+          · exact string_lt_trans hab ((List.pairwise_cons.mp hrest).1 c hcre)) hrest⟩
+      | none => none
+    else none
+
+private def checkNonblank {α : Type} (key : α → String) (xs : Array α) :
+    Option (PLift (∀ x ∈ xs, (!((key x).trimAscii.isEmpty)) = true)) :=
+  if h : ∀ x ∈ xs, (!((key x).trimAscii.isEmpty)) = true then some ⟨h⟩ else none
+
+/-- Canonical, strictly name-sorted, nonblank resource limits. -/
+public structure CanonicalLimits where
+  private mk ::
+  /-- Resource limits in strictly ascending resource-name order. -/
+  entries : Array Limit
+  /-- Strict ascending order of resource names (implies uniqueness). -/
+  sorted : entries.toList.Pairwise (fun a b => a.name < b.name)
+  /-- Every resource name is nonblank after ASCII trimming. -/
+  nonblank : ∀ l ∈ entries, (!l.name.trimAscii.isEmpty) = true
+  deriving DecidableEq
+
+/-- Canonical, strictly name-sorted, nonblank resource charges. -/
+public structure CanonicalCharges where
+  private mk ::
+  /-- Resource charges in strictly ascending resource-name order. -/
+  entries : Array Charge
+  /-- Strict ascending order of resource names (implies uniqueness). -/
+  sorted : entries.toList.Pairwise (fun a b => a.name < b.name)
+  /-- Every resource name is nonblank after ASCII trimming. -/
+  nonblank : ∀ c ∈ entries, (!c.name.trimAscii.isEmpty) = true
+  deriving DecidableEq
+
+/-- Sort and validate resource limits into canonical form. Rejects blank or
+duplicate resource names. -/
+public def CanonicalLimits.ofArray (raw : Array Limit) : Except String CanonicalLimits :=
+  let sortedList := raw.toList.mergeSort (fun a b => decide (a.name ≤ b.name))
+  let entries := sortedList.toArray
+  match checkStrictPairwise (·.name) entries.toList with
+  | none => .error "resource limits require distinct names"
+  | some ⟨hsorted⟩ =>
+    match checkNonblank (·.name) entries with
+    | none => .error "resource limits require nonblank names"
+    | some ⟨hnonblank⟩ => .ok ⟨entries, hsorted, hnonblank⟩
+
+/-- Sort and validate resource charges into canonical form. Rejects blank or
+duplicate resource names. -/
+public def CanonicalCharges.ofArray (raw : Array Charge) : Except String CanonicalCharges :=
+  let sortedList := raw.toList.mergeSort (fun a b => decide (a.name ≤ b.name))
+  let entries := sortedList.toArray
+  match checkStrictPairwise (·.name) entries.toList with
+  | none => .error "resource demand requires distinct names"
+  | some ⟨hsorted⟩ =>
+    match checkNonblank (·.name) entries with
+    | none => .error "resource demand requires nonblank names"
+    | some ⟨hnonblank⟩ => .ok ⟨entries, hsorted, hnonblank⟩
+
+/-- Strict sorting implies all resource limits have distinct names. -/
+public theorem CanonicalLimits.names_nodup (limits : CanonicalLimits) :
+    (limits.entries.toList.map (·.name)).Nodup :=
+  List.pairwise_map.mpr (limits.sorted.imp string_ne_of_lt)
+
+/-- Strict sorting implies all resource limit entries are distinct. -/
+public theorem CanonicalLimits.nodup (limits : CanonicalLimits) :
+    limits.entries.toList.Nodup :=
+  limits.sorted.imp fun h heq => string_ne_of_lt h (congrArg Limit.name heq)
+
+/-- Strict sorting implies all resource charges have distinct names. -/
+public theorem CanonicalCharges.names_nodup (charges : CanonicalCharges) :
+    (charges.entries.toList.map (·.name)).Nodup :=
+  List.pairwise_map.mpr (charges.sorted.imp string_ne_of_lt)
+
+/-- Strict sorting implies all resource charge entries are distinct. -/
+public theorem CanonicalCharges.nodup (charges : CanonicalCharges) :
+    charges.entries.toList.Nodup :=
+  charges.sorted.imp fun h heq => string_ne_of_lt h (congrArg Charge.name heq)
+
+private def alignGo : List Limit → List Charge → Array (Option Nat) →
+    Except String (Array (Option Nat))
+  | [], [], acc => .ok acc
+  | [], _ :: _, _ => .error "resource demand references unconfigured resource"
+  | _ :: ls, [], acc => alignGo ls [] (acc.push none)
+  | l :: ls, c :: cs, acc =>
+    if l.name < c.name then alignGo ls (c :: cs) (acc.push none)
+    else if l.name == c.name then alignGo ls cs (acc.push (some c.units))
+    else .error "resource demand references unconfigured resource"
+
+/-- Linear-time `O(|limits| + |charges|)` merge-walk aligning canonical charges
+to canonical limits. Missing resources produce `none` (distinct from `some 0`).
+Returns an error if any charge references a resource absent from `limits`. -/
+public def CanonicalCharges.alignTo (charges : CanonicalCharges) (limits : CanonicalLimits) :
+    Except String (Array (Option Nat)) :=
+  alignGo limits.entries.toList charges.entries.toList
+    (Array.emptyWithCapacity limits.entries.size)
+
+private theorem alignGo_size (ls : List Limit) (cs : List Charge) (acc : Array (Option Nat))
+    {out : Array (Option Nat)} (h : alignGo ls cs acc = .ok out) :
+    out.size = acc.size + ls.length := by
+  induction ls generalizing cs acc with
+  | nil =>
+    cases cs with
+    | nil =>
+      simp [alignGo] at h
+      subst h
+      simp
+    | cons _ _ => simp [alignGo] at h
+  | cons l ls ih =>
+    cases cs with
+    | nil =>
+      simp only [alignGo] at h
+      have := ih [] (acc.push none) h
+      simp only [Array.size_push, List.length_cons] at this ⊢
+      omega
+    | cons c cs =>
+      simp only [alignGo] at h
+      split at h
+      · have := ih (c :: cs) (acc.push none) h
+        simp only [Array.size_push, List.length_cons] at this ⊢
+        omega
+      · split at h
+        · have := ih cs (acc.push (some c.units)) h
+          simp only [Array.size_push, List.length_cons] at this ⊢
+          omega
+        · simp at h
+
+/-- `alignTo` always produces one slot per configured limit. -/
+public theorem CanonicalCharges.alignTo_size (charges : CanonicalCharges) (limits : CanonicalLimits)
+    {out : Array (Option Nat)} (h : charges.alignTo limits = .ok out) :
+    out.size = limits.entries.size := by
+  have hsz := alignGo_size limits.entries.toList charges.entries.toList
+    (Array.emptyWithCapacity limits.entries.size) h
+  simpa using hsz
+
+private theorem find?_eq_none_of_lt {l : Limit} {cs : List Charge}
+    (hsorted : cs.Pairwise (fun a b => a.name < b.name))
+    (hlt : ∀ c ∈ cs, l.name < c.name) :
+    cs.find? (fun c => c.name == l.name) = none := by
+  induction cs with
+  | nil => rfl
+  | cons c cs ih =>
+    have hlc : l.name < c.name := hlt c (List.mem_cons_self ..)
+    have hne : (c.name == l.name) = false := beq_false_of_ne (string_ne_of_gt hlc)
+    simp only [List.find?_cons, hne]
+    exact ih (List.pairwise_cons.mp hsorted).2 (fun x hx => hlt x (List.mem_cons_of_mem c hx))
+
+private theorem alignGo_spec (ls : List Limit) (cs : List Charge) (acc : Array (Option Nat))
+    (hls : ls.Pairwise (fun a b => a.name < b.name))
+    (hcs : cs.Pairwise (fun a b => a.name < b.name))
+    {out : Array (Option Nat)} (h : alignGo ls cs acc = .ok out) :
+    out.toList = acc.toList ++ ls.map (fun l => (cs.find? (fun c => c.name == l.name)).map (·.units)) ∧
+      ∀ c ∈ cs, ∃ l ∈ ls, l.name = c.name := by
+  induction ls generalizing cs acc with
+  | nil =>
+    cases cs with
+    | nil =>
+      simp [alignGo] at h
+      subst h
+      simp
+    | cons _ _ => simp [alignGo] at h
+  | cons l ls ih =>
+    have hls_head := (List.pairwise_cons.mp hls).1
+    have hls_tail := (List.pairwise_cons.mp hls).2
+    cases cs with
+    | nil =>
+      simp only [alignGo] at h
+      obtain ⟨hlist, hmem⟩ := ih [] (acc.push none) hls_tail .nil h
+      refine ⟨?_, fun _ hc => nomatch hc⟩
+      simpa [Array.toList_push, List.append_assoc] using hlist
+    | cons c cs =>
+      have hcs_head := (List.pairwise_cons.mp hcs).1
+      have hcs_tail := (List.pairwise_cons.mp hcs).2
+      simp only [alignGo] at h
+      by_cases hlt : l.name < c.name
+      · rw [ite_eq_left hlt] at h
+        obtain ⟨hlist, hmem⟩ := ih (c :: cs) (acc.push none) hls_tail hcs h
+        have hfind : (c :: cs).find? (fun x => x.name == l.name) = none :=
+          find?_eq_none_of_lt hcs fun x hx => by
+            rcases List.mem_cons.mp hx with rfl | hxt
+            · exact hlt
+            · exact string_lt_trans hlt (hcs_head x hxt)
+        refine ⟨?_, fun x hx => ?_⟩
+        · simp only [Array.toList_push, List.append_assoc, List.singleton_append] at hlist
+          simp only [List.map_cons, hfind, Option.map_none, hlist]
+        · obtain ⟨l', hl', heq⟩ := hmem x hx
+          exact ⟨l', List.mem_cons_of_mem l hl', heq⟩
+      · rw [ite_eq_right hlt] at h
+        by_cases heq : l.name == c.name
+        · rw [ite_eq_left heq] at h
+          have hname : l.name = c.name := eq_of_beq heq
+          obtain ⟨hlist, hmem⟩ := ih cs (acc.push (some c.units)) hls_tail hcs_tail h
+          have htail_none : ∀ l' ∈ ls,
+              (c :: cs).find? (fun x => x.name == l'.name) =
+                cs.find? (fun x => x.name == l'.name) := by
+            intro l' hl'
+            have hlt' : c.name < l'.name := hname ▸ hls_head l' hl'
+            have hne' : (c.name == l'.name) = false := beq_false_of_ne (string_ne_of_lt hlt')
+            simp only [List.find?_cons, hne']
+          refine ⟨?_, fun x hx => ?_⟩
+          · simp only [Array.toList_push, List.append_assoc, List.singleton_append] at hlist
+            rw [List.map_cons]
+            have hhead : ((c :: cs).find? (fun x => x.name == l.name)).map (·.units) = some c.units := by
+              simp [beq_iff_eq.mpr hname.symm]
+            rw [hhead]
+            have hmap : ls.map (fun l' => ((c :: cs).find? (fun x => x.name == l'.name)).map (·.units)) =
+                ls.map (fun l' => (cs.find? (fun x => x.name == l'.name)).map (·.units)) :=
+              List.map_congr_left fun l' hl' => by rw [htail_none l' hl']
+            rw [hmap, hlist]
+          · rcases List.mem_cons.mp hx with rfl | hxt
+            · exact ⟨l, List.mem_cons_self .., hname⟩
+            · obtain ⟨l', hl', heq'⟩ := hmem x hxt
+              exact ⟨l', List.mem_cons_of_mem l hl', heq'⟩
+        · rw [ite_eq_right heq] at h
+          simp at h
+
+/-- Soundness specification for `CanonicalCharges.alignTo`: the returned array
+matches a name-keyed lookup over `charges` for every limit in `limits`, and
+every charge names a configured limit. -/
+public theorem CanonicalCharges.alignTo_spec (charges : CanonicalCharges) (limits : CanonicalLimits)
+    {out : Array (Option Nat)} (h : charges.alignTo limits = .ok out) :
+    out.toList = limits.entries.toList.map
+        (fun l => (charges.entries.toList.find? (fun c => c.name == l.name)).map (·.units)) ∧
+      ∀ c ∈ charges.entries.toList, ∃ l ∈ limits.entries.toList, l.name = c.name := by
+  have := alignGo_spec limits.entries.toList charges.entries.toList
+    (Array.emptyWithCapacity limits.entries.size) limits.sorted charges.sorted h
+  simpa using this
 
 /-- The named capacity and currently charged load in an authority observation. -/
 public structure Load where
