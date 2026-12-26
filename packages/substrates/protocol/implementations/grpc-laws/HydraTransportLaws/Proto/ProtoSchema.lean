@@ -1,5 +1,6 @@
 module
 
+public import HydraTransport.Proto.Schema
 public import HydraTransport.Proto.Strict
 public import Proto.Wire
 public import HydraTransportLaws.Proto.WireRoundtrip
@@ -7,11 +8,13 @@ import all HydraTransport.Proto.Strict
 import all Proto.Wire
 import all Init.Data.String.Basic
 
-/-! Dependent `ProtoSchema` / `HValues` round-trip engine over `Proto.Wire` and
-`Hydra.Transport.Proto.Strict`. Proves once by induction:
+/-! Round-trip and strict-validation laws for the executable `ProtoSchema` /
+`HValues` / `MessageIso` codec engine in `HydraTransport.Proto.Schema`.
+Proves once by induction:
 - `decodeFields_encodeSchema`: raw wire-field decoding recovers `rawFields`.
 - `projectSchema_rawFields`: field projection recovers `vs` (including omitted defaults).
-- `decodeStrict_encodeSchema`: strict singular-field validation recovers `rawFields`. -/
+- `decodeStrict_encodeSchema`: strict singular-field validation recovers `rawFields`.
+- `MessageIso.decode_encode`: derived `.decode` inverts derived `.encode`. -/
 
 namespace Hydra.Transport.Proto.ProtoSchema
 
@@ -19,118 +22,7 @@ open Proto.Wire (Field WireType decodeFields decodeFieldsAux encodeBool encodeBy
   encodeKey encodeString encodeUInt32 encodeVarint fieldBytes? fieldString? fieldUInt32?)
 open Hydra.Transport.Proto.WireRoundtrip
 
-/-! ### Schema definitions -/
-
-/-- Supported singular protobuf scalar/payload kinds. -/
-public inductive ScalarKind where
-  /-- Unsigned 32-bit varint. -/
-  | uint32
-  /-- Boolean encoded as varint `0` or `1`. -/
-  | bool
-  /-- Valid UTF-8 length-delimited string. -/
-  | text
-  /-- Arbitrary length-delimited byte string. -/
-  | bytes
-  /-- Non-empty length-delimited nested message payload. -/
-  | nonEmptyMessage
-  deriving BEq, DecidableEq, Inhabited
-
-/-- Lean representation type for a `ScalarKind`. -/
-public abbrev ScalarKind.TypeOf : ScalarKind → Type
-  | .uint32 => UInt32
-  | .bool => Bool
-  | .text => String
-  | .bytes => ByteArray
-  | .nonEmptyMessage => ByteArray
-
-/-- Corresponding `Strict.FieldKind` shape validator. -/
-@[expose] public def ScalarKind.toStrict? : ScalarKind → Option Strict.FieldKind
-  | .uint32 | .bool => some .uint32
-  | .text => some .text
-  | .bytes => some .bytes
-  | .nonEmptyMessage => some .nonEmptyMessage
-
-/-- Protobuf wire type used by a `ScalarKind`. -/
-@[expose] public def ScalarKind.wireType : ScalarKind → WireType
-  | .uint32 | .bool => .varint
-  | .text | .bytes | .nonEmptyMessage => .lengthDelimited
-
-/-- Proto3 default value for a `ScalarKind`. -/
-@[expose] public def ScalarKind.default : (k : ScalarKind) → k.TypeOf
-  | .uint32 => 0
-  | .bool => false
-  | .text => ""
-  | .bytes => ByteArray.empty
-  | .nonEmptyMessage => ByteArray.empty
-
-/-- Whether a value equals its proto3 default and is omitted when `emitDefault = false`. -/
-@[expose] public def ScalarKind.isDefault : (k : ScalarKind) → k.TypeOf → Bool
-  | .uint32, v => v == 0
-  | .bool, v => !v
-  | .text, v => v.isEmpty
-  | .bytes, v => v.isEmpty
-  | .nonEmptyMessage, v => v.isEmpty
-
-/-- Encode a single field occurrence onto `acc`. -/
-@[expose] public def ScalarKind.encodeOne (acc : ByteArray) (num : Nat) :
-    (k : ScalarKind) → k.TypeOf → ByteArray
-  | .uint32, v => encodeUInt32 acc num v
-  | .bool, v => encodeBool acc num v
-  | .text, v => encodeString acc num v
-  | .bytes, v => encodeBytes acc num v
-  | .nonEmptyMessage, v => encodeBytes acc num v
-
-/-- Expected `Field.payload` produced by `decodeFields` and `Strict.decodeStrict`. -/
-@[expose] public def ScalarKind.fieldPayload : (k : ScalarKind) → k.TypeOf → ByteArray
-  | .uint32, v => encodeVarint ByteArray.empty v.toUInt64
-  | .bool, v => encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64
-  | .text, v => v.toUTF8
-  | .bytes, v => v
-  | .nonEmptyMessage, v => v
-
-/-- Look up a singular field value in a decoded field array. -/
-@[expose] public def ScalarKind.lookupField (fields : Array Field) (num : Nat) :
-    (k : ScalarKind) → Option k.TypeOf
-  | .uint32 => fieldUInt32? fields num
-  | .bool => (fieldUInt32? fields num).map (· != 0)
-  | .text => fieldString? fields num
-  | .bytes => fieldBytes? fields num
-  | .nonEmptyMessage => fieldBytes? fields num
-
-/-- Specification of one singular field in wire order. -/
-public structure FieldSpec where
-  /-- 1-based protobuf field number. -/
-  num : Nat
-  /-- Scalar or payload kind. -/
-  kind : ScalarKind
-  /-- Whether to emit the field even when holding its proto3 default value. -/
-  emitDefault : Bool := false
-  deriving BEq, Inhabited
-
-/-- Ordered list of singular protobuf fields. -/
-public abbrev ProtoSchema := List FieldSpec
-
-/-- Heterogeneous tuple of field values indexed by a `ProtoSchema`. -/
-@[expose] public def HValues : ProtoSchema → Type
-  | [] => PUnit
-  | f :: fs => f.kind.TypeOf × HValues fs
-
-/-- Whether `f` emits bytes on the wire for value `v`. -/
-@[expose] public def shouldEmit (f : FieldSpec) (v : f.kind.TypeOf) : Bool :=
-  f.emitDefault || !f.kind.isDefault v
-
-/-- Encode one schema field into `acc`, omitting proto3 defaults unless `emitDefault = true`. -/
-@[expose] public def encodeField (acc : ByteArray) (f : FieldSpec) (v : f.kind.TypeOf) : ByteArray :=
-  if shouldEmit f v then f.kind.encodeOne acc f.num v else acc
-
-/-- Accumulator-style schema encoder. -/
-@[expose] public def encodeSchemaAux (acc : ByteArray) : (s : ProtoSchema) → HValues s → ByteArray
-  | [], _ => acc
-  | f :: fs, (v, vs) => encodeSchemaAux (encodeField acc f v) fs vs
-
-/-- Encode a heterogeneous value tuple according to `s`. -/
-@[expose] public def encodeSchema (s : ProtoSchema) (vs : HValues s) : ByteArray :=
-  encodeSchemaAux ByteArray.empty s vs
+/-! ### Schema proof predicates -/
 
 /-- Expected sequence of decoded `Proto.Wire.Field` records for `(s, vs)`. -/
 @[expose] public def rawFields : (s : ProtoSchema) → HValues s → List Field
@@ -140,11 +32,6 @@ public abbrev ProtoSchema := List FieldSpec
       ⟨f.num, f.kind.wireType, f.kind.fieldPayload v⟩ :: rawFields fs vs
     else
       rawFields fs vs
-
-/-- Project a decoded `Array Field` back to `HValues s`, substituting proto3 defaults. -/
-@[expose] public def projectSchema (fields : Array Field) : (s : ProtoSchema) → HValues s
-  | [] => PUnit.unit
-  | f :: fs => ((f.kind.lookupField fields f.num).getD f.kind.default, projectSchema fields fs)
 
 /-- All field numbers are valid 29-bit positive protobuf tags and pairwise distinct. -/
 @[expose] public def ValidFieldNums (s : ProtoSchema) : Prop :=
@@ -995,5 +882,225 @@ public theorem decodeStrict_encodeSchema (fieldsSpec : Array Strict.FieldKind)
         exact ih (fun j hj => hxs j (List.mem_cons_of_mem idx hj))
   rw [hcheck]
   rfl
+
+/-! ### 4. Size bounds & universal `MessageIso` round-trip combinators -/
+
+public theorem encodeBytes_payload_le (num : Nat) (b : ByteArray) :
+    b.size ≤ (encodeBytes ByteArray.empty num b).size := by
+  simp only [encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append]
+  omega
+
+public theorem encodeString_payload_le (num : Nat) (s : String) :
+    s.toUTF8.size ≤ (encodeString ByteArray.empty num s).size :=
+  encodeBytes_payload_le num s.toUTF8
+
+public theorem encodeBytes_pos (num : Nat) (b : ByteArray) :
+    0 < (encodeBytes ByteArray.empty num b).size := by
+  have hg := varint_grows (encodeKey ByteArray.empty num .lengthDelimited) b.size.toUInt64
+  simp only [encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append]
+  omega
+
+public theorem encodeField_size_le_of_emit (f : FieldSpec) (v : f.kind.TypeOf)
+    (he : shouldEmit f v = true) :
+    match f.kind, v with
+    | .text, t => t.toUTF8.size ≤ (encodeField ByteArray.empty f v).size
+    | .bytes, b => b.size ≤ (encodeField ByteArray.empty f v).size
+    | .nonEmptyMessage, b => b.size ≤ (encodeField ByteArray.empty f v).size
+    | .uint32, _ => True
+    | .bool, _ => True := by
+  rcases f with ⟨num, kind, emitDefault⟩
+  unfold encodeField
+  rw [ite_eq_left he]
+  cases kind with
+  | text => exact encodeString_payload_le num v
+  | bytes => exact encodeBytes_payload_le num v
+  | nonEmptyMessage => exact encodeBytes_payload_le num v
+  | uint32 => trivial
+  | bool => trivial
+
+public theorem encodeField_default_size (f : FieldSpec) (v : f.kind.TypeOf)
+    (he : shouldEmit f v = false) :
+    match f.kind, v with
+    | .text, t => t.toUTF8.size = 0
+    | .bytes, b => b.size = 0
+    | .nonEmptyMessage, b => b.size = 0
+    | .uint32, _ => True
+    | .bool, _ => True := by
+  unfold shouldEmit at he
+  simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at he
+  rcases f with ⟨num, kind, _⟩
+  cases kind with
+  | text =>
+    have : v = "" := String.isEmpty_iff.mp he.2
+    subst this; rfl
+  | bytes => simpa [ScalarKind.isDefault, ByteArray.isEmpty] using he.2
+  | nonEmptyMessage => simpa [ScalarKind.isDefault, ByteArray.isEmpty] using he.2
+  | uint32 => trivial
+  | bool => trivial
+
+public theorem encodeField_size_mono (acc : ByteArray) (f : FieldSpec) (v : f.kind.TypeOf) :
+    acc.size ≤ (encodeField acc f v).size := by
+  rw [encodeField_eq_append, ByteArray.size_append]; omega
+
+public theorem encodeSchema_head_le (f : FieldSpec) (fs : ProtoSchema)
+    (v : f.kind.TypeOf) (vs : HValues fs) :
+    (encodeField ByteArray.empty f v).size ≤ (encodeSchema (f :: fs) (v, vs)).size := by
+  rw [encodeSchema_cons, ByteArray.size_append]; omega
+
+public theorem encodeSchema_tail_le (f : FieldSpec) (fs : ProtoSchema)
+    (v : f.kind.TypeOf) (vs : HValues fs) :
+    (encodeSchema fs vs).size ≤ (encodeSchema (f :: fs) (v, vs)).size := by
+  rw [encodeSchema_cons, ByteArray.size_append]; omega
+
+public theorem fits64_all (s : ProtoSchema) (vs : HValues s)
+    (hsz : (encodeSchema s vs).size < UInt64.size) : Fits64Schema s vs := by
+  induction s with
+  | nil => trivial
+  | cons f fs ih =>
+    rcases vs with ⟨v, vs⟩
+    refine ⟨?_, ih vs (Nat.lt_of_le_of_lt (encodeSchema_tail_le f fs v vs) hsz)⟩
+    have hle := encodeSchema_head_le f fs v vs
+    cases he : shouldEmit f v with
+    | false =>
+      have hz := encodeField_default_size f v he
+      rcases f with ⟨num, kind, ed⟩
+      cases kind with
+      | text | bytes | nonEmptyMessage => dsimp only [Fits64Field]; omega
+      | uint32 | bool => trivial
+    | true =>
+      have hp := encodeField_size_le_of_emit f v he
+      rcases f with ⟨num, kind, ed⟩
+      cases kind with
+      | text | bytes | nonEmptyMessage => dsimp only [Fits64Field]; omega
+      | uint32 | bool => trivial
+
+public theorem fitsStrictField_of_le (f : FieldSpec) (v : f.kind.TypeOf) (bound : Nat)
+    (hbound : bound < UInt32.size)
+    (hfield : (encodeField ByteArray.empty f v).size ≤ bound)
+    (hne : match f.kind, v with
+      | .nonEmptyMessage, b => shouldEmit f v = true → 0 < b.size
+      | _, _ => True) :
+    FitsStrictField f v := by
+  cases he : shouldEmit f v with
+  | false =>
+    have hz := encodeField_default_size f v he
+    rcases f with ⟨num, kind, ed⟩
+    cases kind with
+    | text | bytes => dsimp only [FitsStrictField]; omega
+    | nonEmptyMessage => exact ⟨fun h => absurd (he.symm.trans h) Bool.false_ne_true, by omega⟩
+    | uint32 | bool => trivial
+  | true =>
+    have hle := encodeField_size_le_of_emit f v he
+    rcases f with ⟨num, kind, ed⟩
+    cases kind with
+    | text | bytes => dsimp only [FitsStrictField]; omega
+    | nonEmptyMessage => exact ⟨fun _ => hne he, by omega⟩
+    | uint32 | bool => trivial
+
+public theorem fitsStrict_cons_of_le {f : FieldSpec} {fs : ProtoSchema}
+    {v : f.kind.TypeOf} {vs : HValues fs} {bound : Nat}
+    (hb : bound < UInt32.size) (hsz : (encodeSchema (f :: fs) (v, vs)).size ≤ bound)
+    (hne : match f.kind, v with
+      | .nonEmptyMessage, b => shouldEmit f v = true → 0 < b.size
+      | _, _ => True)
+    (hrest : FitsStrictSchema fs vs) :
+    FitsStrictSchema (f :: fs) (v, vs) :=
+  ⟨fitsStrictField_of_le f v bound hb (Nat.le_trans (encodeSchema_head_le f fs v vs) hsz) hne, hrest⟩
+
+/-- Every payload in a schema bounded by `bound < UInt32.size` fits `UInt32`
+(for schemas without `nonEmptyMessage`, or when all emitted `nonEmptyMessage` fields
+are non-empty). -/
+public theorem fitsStrict_all_of_le (s : ProtoSchema) (vs : HValues s) (bound : Nat)
+    (hb : bound < UInt32.size) (hsz : (encodeSchema s vs).size ≤ bound)
+    (hne : ∀ f ∈ s, f.kind ≠ .nonEmptyMessage) :
+    FitsStrictSchema s vs := by
+  induction s with
+  | nil => trivial
+  | cons f fs ih =>
+    rcases vs with ⟨v, vs⟩
+    refine fitsStrict_cons_of_le hb hsz ?_
+      (ih vs (Nat.le_trans (encodeSchema_tail_le f fs v vs) hsz)
+        (fun g hg => hne g (List.mem_cons_of_mem f hg)))
+    rcases f with ⟨num, kind, ed⟩
+    cases kind with
+    | nonEmptyMessage => exact absurd rfl (hne _ (List.mem_cons_self ..))
+    | text | bytes | uint32 | bool => trivial
+
+public theorem shouldEmit_text {num : Nat} {s : String} (h : s.isEmpty = false) :
+    shouldEmit ⟨num, .text, false⟩ s = true := by
+  simp [shouldEmit, ScalarKind.isDefault, h]
+
+public theorem shouldEmit_bytes {num : Nat} {b : ByteArray} (h : b.isEmpty = false) :
+    shouldEmit ⟨num, .bytes, false⟩ b = true := by
+  simp [shouldEmit, ScalarKind.isDefault, h]
+
+public theorem shouldEmit_nonEmpty {num : Nat} {b : ByteArray} (h : b.isEmpty = false) :
+    shouldEmit ⟨num, .nonEmptyMessage, false⟩ b = true := by
+  simp [shouldEmit, ScalarKind.isDefault, h]
+
+public theorem shouldEmit_uint32 {num : Nat} {v : UInt32} (h : v ≠ 0) :
+    shouldEmit ⟨num, .uint32, false⟩ v = true := by
+  simp [shouldEmit, ScalarKind.isDefault, h]
+
+public theorem bytearray_isEmpty_false_of_pos {b : ByteArray} (h : 0 < b.size) :
+    b.isEmpty = false := by
+  rw [Bool.eq_false_iff]; intro he
+  have : b.size = 0 := by simpa [ByteArray.isEmpty] using he
+  omega
+
+public theorem size_pos_of_isEmpty_false {b : ByteArray} (h : b.isEmpty = false) :
+    0 < b.size := by
+  cases hb : b.size with
+  | zero => simp [ByteArray.isEmpty, hb] at h
+  | succ n => omega
+
+/-- Universal round-trip law for any `MessageIso` whose `ofValues` inverts `toValues`. -/
+public theorem MessageIso.decode_encode {s : ProtoSchema} {α : Type}
+    (iso : MessageIso s α) (m : α)
+    (hlaw : ∀ x, iso.ofValues (iso.toValues x) = x)
+    (hv : ValidFieldNums s)
+    (hsize : (iso.encode m).size < UInt64.size) :
+    iso.decode (iso.encode m) = .ok m := by
+  unfold MessageIso.encode at hsize ⊢
+  unfold MessageIso.decode
+  rw [decodeFields_encodeSchema s (iso.toValues m) hv.1 (fits64_all s (iso.toValues m) hsize)]
+  simp only [bind, Except.bind, pure, Except.pure,
+    projectSchema_rawFields s (iso.toValues m) hv.2, hlaw m]
+
+/-- Universal strict validation law for any `MessageIso`. -/
+public theorem MessageIso.decodeStrict_encode {s : ProtoSchema} {α : Type}
+    (iso : MessageIso s α) (m : α)
+    (fieldsSpec : Array Strict.FieldKind) (required : Nat → Bool)
+    (maxBytes : Nat) (label : String)
+    (hv : ValidFieldNums s)
+    (hspec : StrictSpecOk fieldsSpec s)
+    (hreq : AllRequiredEmitted required s (iso.toValues m))
+    (hreqCov : ∀ idx < fieldsSpec.size, required (idx + 1) = true → ∃ f ∈ s, f.num = idx + 1)
+    (hfits : FitsStrictSchema s (iso.toValues m))
+    (hsize : (iso.encode m).size ≤ maxBytes) :
+    Strict.decodeStrict (iso.encode m) fieldsSpec required (some maxBytes) label =
+      .ok (rawFields s (iso.toValues m)).toArray :=
+  decodeStrict_encodeSchema fieldsSpec required maxBytes label s (iso.toValues m)
+    hv hspec hreq hreqCov hfits hsize
+
+/-- Universal prefix-required check for any `MessageIso`. -/
+public theorem MessageIso.checkPrefixRequired_encode {s : ProtoSchema} {α : Type}
+    (iso : MessageIso s α) (m : α) (requiredCount : Nat)
+    (fieldsSpec : Array Strict.FieldKind) (maxBytes : Nat) (label : String)
+    (hv : ValidFieldNums s)
+    (hspec : StrictSpecOk fieldsSpec s)
+    (hreq : AllRequiredEmitted (· ≤ requiredCount) s (iso.toValues m))
+    (hreqCov : ∀ idx < fieldsSpec.size, decide (idx + 1 ≤ requiredCount) = true → ∃ f ∈ s, f.num = idx + 1)
+    (hfits : FitsStrictSchema s (iso.toValues m))
+    (hsize : (iso.encode m).size ≤ maxBytes) :
+    Strict.checkPrefixRequired (iso.encode m) requiredCount fieldsSpec (some maxBytes) label = .ok () := by
+  unfold Strict.checkPrefixRequired
+  rw [iso.decodeStrict_encode m fieldsSpec (· ≤ requiredCount) maxBytes label hv hspec hreq hreqCov hfits hsize]
+  rfl
+
+public theorem encodeSchema_size_le_self_cons {f : FieldSpec} {fs : ProtoSchema}
+    (v : f.kind.TypeOf) (vs : HValues fs) :
+    (encodeField ByteArray.empty f v).size ≤ (encodeSchema (f :: fs) (v, vs)).size :=
+  encodeSchema_head_le f fs v vs
 
 end Hydra.Transport.Proto.ProtoSchema

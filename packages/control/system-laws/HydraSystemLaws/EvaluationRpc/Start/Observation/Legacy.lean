@@ -57,25 +57,16 @@ private theorem encodeReply_size_le {q : Submission} (a : Admission)
   have hs2NE := toString_uint64_isEmpty q.request.attempt.number
   have hs1Sz := toString_uint64_utf8ByteSize_le q.request.attempt.invocation
   have hs2Sz := toString_uint64_utf8ByteSize_le q.request.attempt.number
-  have hcode : (match a with | .admitted => (1 : UInt32) | .existing => 2) ≠ 0 := by
-    cases a <;> decide
-  have hl1 : (Proto.Wire.encodeVarint ByteArray.empty
-      (toString q.request.attempt.invocation).toUTF8.size.toUInt64).size ≤ 1 := by
-    apply encodeVarint_empty_size_le_of_lt 1 _ _ (by decide)
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
-  have hl2 : (Proto.Wire.encodeVarint ByteArray.empty
-      (toString q.request.attempt.number).toUTF8.size.toUInt64).size ≤ 1 := by
-    apply encodeVarint_empty_size_le_of_lt 1 _ _ (by decide)
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
-  have hl3 : (Proto.Wire.encodeVarint ByteArray.empty q.request.profile.toUTF8.size.toUInt64).size ≤ 2 := by
-    apply encodeVarint_empty_size_le_of_lt 2 _ _ (by decide)
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
-  have hl5' : (Proto.Wire.encodeVarint ByteArray.empty (Nat.toUInt64 32)).size ≤ 1 :=
-    encodeVarint_empty_size_le_of_lt 1 _ (by decide) (by decide)
-  have h1s : (Proto.Wire.encodeVarint ByteArray.empty (1 : UInt32).toUInt64).size ≤ 1 :=
-    encodeVarint_empty_size_le_of_lt 1 _ (by decide) (by decide)
-  have h2s : (Proto.Wire.encodeVarint ByteArray.empty (2 : UInt32).toUInt64).size ≤ 1 :=
-    encodeVarint_empty_size_le_of_lt 1 _ (by decide) (by decide)
+  have hcode : (match a with | .admitted => (1 : UInt32) | .existing => 2) ≠ 0 := by cases a <;> decide
+  have hl1 := varint_size_le_1 (toString q.request.attempt.invocation).toUTF8.size.toUInt64
+    (by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega)
+  have hl2 := varint_size_le_1 (toString q.request.attempt.number).toUTF8.size.toUInt64
+    (by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega)
+  have hl3 := varint_size_le_2 q.request.profile.toUTF8.size.toUInt64
+    (by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega)
+  have hl5' := varint_size_le_1 (Nat.toUInt64 32) (by decide)
+  have h1s := varint_size_le_1 (1 : UInt32).toUInt64 (by decide)
+  have h2s := varint_size_le_1 (2 : UInt32).toUInt64 (by decide)
   unfold encodeReply
   rw [startReply_encode_active_eq _ hs1NE hs2NE hkeyNE hcode hopNE]
   simp only [Option.getD_some, ByteArray.size_append, encodeString_size, encodeUInt32_size,
@@ -102,7 +93,6 @@ private theorem Submission.codec_of_valid {q : Submission}
   have hs1Sz := toString_uint64_utf8ByteSize_le q.request.attempt.invocation
   have hs2Sz := toString_uint64_utf8ByteSize_le q.request.attempt.number
   have hu32 : UInt32.size = 4294967296 := rfl
-  have hu64 : UInt64.size = 18446744073709551616 := rfl
   have hmax : maxRequestBytes = 65536 := rfl
   have hreqEq : q.bytes =
       Proto.Wire.encodeString ByteArray.empty 1 (toString q.request.attempt.invocation) ++
@@ -124,9 +114,7 @@ private theorem Submission.codec_of_valid {q : Submission}
     have hwire := startRequest_decode_encode
       ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
         q.request.profile, q.binding, q.operation⟩
-      (by
-        refine ⟨?_, ?_, ?_, ?_, ?_, trivial⟩ <;>
-          dsimp only [Hydra.Transport.Proto.ProtoSchema.Fits64Field] <;> omega)
+      (Nat.lt_of_le_of_lt hsize (by decide))
     unfold decodeRequest
     rw [hreqEq, hstrict]
     simp only [bind, Except.bind, pure, Except.pure]
@@ -134,8 +122,6 @@ private theorem Submission.codec_of_valid {q : Submission}
         ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
           q.request.profile, q.binding, q.operation⟩ := rfl
     rw [← hreqEq, hqbytes, hwire]
-    have hinv := canonicalUInt64_toString q.request.attempt.invocation "start identifier"
-    have hatt := canonicalUInt64_toString q.request.attempt.number "start identifier"
     have hf4 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, (toString q.request.attempt.invocation).toUTF8⟩,
         ⟨2, .lengthDelimited, (toString q.request.attempt.number).toUTF8⟩,
         ⟨3, .lengthDelimited, q.request.profile.toUTF8⟩,
@@ -153,8 +139,10 @@ private theorem Submission.codec_of_valid {q : Submission}
         fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
         fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h))]
       exact fieldBytes?_cons_match _ _ 5 rfl rfl
-    simp only [hkey, ↓reduceIte, identifier, hinv, hatt, hf4, hf5, hop,
-      Option.any_some, Bool.not_false, hbind, Bool.and_self]
+    simp only [hkey, ↓reduceIte, identifier,
+      canonicalUInt64_toString q.request.attempt.invocation "start identifier",
+      canonicalUInt64_toString q.request.attempt.number "start identifier",
+      hf4, hf5, hop, Option.any_some, Bool.not_false, hbind, Bool.and_self]
   · intro a
     let code : UInt32 := match a with | .admitted => 1 | .existing => 2
     have hcodeNE : code ≠ 0 := by cases a <;> decide
@@ -174,9 +162,7 @@ private theorem Submission.codec_of_valid {q : Submission}
     have hwire := startReply_decode_encode
       ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
         q.request.profile, code, q.operation⟩
-      (by
-        refine ⟨?_, ?_, ?_, trivial, ?_, trivial⟩ <;>
-          dsimp only [Hydra.Transport.Proto.ProtoSchema.Fits64Field] <;> omega)
+      (Nat.lt_of_le_of_lt hrepSz (by decide))
     unfold decodeReply
     rw [hrepEq, hstrict]
     simp only [bind, Except.bind, pure, Except.pure]
