@@ -17,8 +17,8 @@ import HydraSemantics.TwoStageLedger
 import HydraNotificationsLaws.Notifications.Subscribers
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
-import HydraSystemLaws.Queue.ReportMaterializationRuntime
-import HydraSystemLaws.Worker.GuardedOutcome
+import HydraQueueSQLiteLaws.ReportMaterializationRuntime
+import HydraWorkerLaws.GuardedOutcome
 import HydraSystemLaws.Execution.BackendSubstitution
 import HydraRegistryLaws.Protocol.ReportMaterialization
 import HydraRegistryLaws.StandingEvaluation

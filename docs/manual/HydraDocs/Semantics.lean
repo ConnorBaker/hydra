@@ -1,7 +1,7 @@
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryShardSQLiteLaws.ShardAuthority.Recovery
 import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement
-import HydraSystemLaws.Evaluation.DistributedRefinement
+import HydraRegistryShardSQLiteLaws.DistributedRefinement
 import HydraSystemLaws.Delivery.NativePublication
 import HydraSystemLaws.Delivery.NamedDelivery.Publication
 import HydraSystemLaws.Delivery.NamedDelivery.Grpc

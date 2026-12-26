@@ -3,7 +3,7 @@ module
 public import HydraSystemLaws.Web.Jobsets.NamedPublication.History
 public import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
 public import HydraSystemLaws.Web.Jobsets.PublicationReads
-public import HydraSystemLaws.Web.Jobsets.InvocationAllocation
+public import HydraWebGatewayLaws.Jobsets.InvocationAllocationRefinement
 public import HydraSystemLaws.Execution.BackendSubstitution
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 

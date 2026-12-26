@@ -1,28 +1,16 @@
 module
 
 public import HydraElasticityLaws.WarmPool.Contraction
-public import HydraElasticityLaws.HostCapacity
-public import HydraElasticityKubernetesLaws.WarmPool.Readiness
-public import HydraElasticitySystemdLaws.WarmPool
-public import HydraElasticityFilesLaws.Elasticity.Planning.Baseline.Relay.Publication
-public import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
-public import HydraElasticitySchedulerPostgresLaws.WarmPool.PostgresHostGroup
 
 /-!
 # Warm-pool correspondence
 
-Compose warm-pool contraction fences, Kubernetes rebind/readmission checks,
-fixed-host systemd comparisons, elastic host-capacity intent superseding,
-multi-host PostgreSQL group safety, managed supervisor settlement/proposal
-effects, and baseline relay publication proofs.
+Compose warm-pool contraction fences against non-reusing version histories
+and guarded gate moves.
 -/
 
 namespace Hydra.Controller.WarmPool.Correspondence
 
-open Hydra.Agent (WorkerInstance)
-open Hydra.Controller.HostCapacity (State)
-open Hydra.Controller.SchedulerPostgresHost.Group
-  (decideMemberAction)
 open Hydra.Controller.WarmPool.Contraction
   (Closing GateMove Separated SlotMove quiet separated_iff)
 open Hydra.Controller.WarmPool.History (Gate NoABA)

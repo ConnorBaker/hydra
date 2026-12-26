@@ -17,7 +17,7 @@ import all HydraPlanningFiles.Planning.Baseline.File
 import all HydraPlanning.HeldLoad
 import all HydraPlanningFiles.Planning.RecordingFile
 import all Init.Data.Stream
-import HydraSystemLaws.Placement.RecordingForecast.Selection
+import HydraSystemLaws.Placement.RecordingForecast.Rate
 import all HydraSystemLaws.Placement.RecordingForecast.Rate
 
 /-! Changed placements from live observations and recording files: trace the

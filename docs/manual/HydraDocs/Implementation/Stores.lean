@@ -20,7 +20,8 @@ import HydraStoreNixLaws.PublicationEvidence
 import HydraNix.Realization
 import HydraStoreNixLaws.RealizationRefinement
 import HydraStoreNixLaws.RealizationRefinement.Invocation
-import HydraSystemLaws.Store.RealizationRefinement
+import HydraSystemLaws.Store.PublicationRefinement
+import HydraNixExecutionLaws.NixExecutionBoundary.JointFence
 import HydraNixExecutionLaws.NixExecutionBoundary.JointFence
 import HydraStore.Retention
 import HydraStoreNixLaws.Retention

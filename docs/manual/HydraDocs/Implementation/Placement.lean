@@ -25,7 +25,7 @@ import HydraPlacementRpcLaws.Grpc.Upload
 import HydraPlanningLaws.Forecast.PhaseCollection
 import HydraPlacementHighs.Highs
 import HydraPlanning.PhaseAdvice
-import HydraSystemLaws.Placement.RecordingForecast.Selection
+import HydraSystemLaws.Placement.RecordingForecast.Rate
 import HydraPlacement.Snapshot
 import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Telemetry.Report
 import HydraMetering.PhaseRecording

@@ -1,7 +1,7 @@
 module
 
 public import HydraSystemLaws.Placement.Planning.RecordingFile.Trace
-public import HydraSystemLaws.Placement.RecordingForecast.Selection
+public import HydraSystemLaws.Placement.RecordingForecast.Rate
 public import HydraSystemLaws.Placement.Pause
 public import HydraMeteringLaws.UsageEndpoints
 public import HydraFoundationProof.WP

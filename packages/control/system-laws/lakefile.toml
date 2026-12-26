@@ -37,10 +37,6 @@ name = "hydra-lib-completion-promotion"
 path = "../../storage/completion/core"
 
 [[require]]
-name = "hydra-lib-completion-sqlite"
-path = "../../storage/completion/implementations/sqlite"
-
-[[require]]
 name = "hydra-lib-delivery"
 path = "../delivery/core"
 
@@ -89,14 +85,6 @@ name = "hydra-lib-delivery-session"
 path = "../delivery/session"
 
 [[require]]
-name = "hydra-lib-delivery-sqlite"
-path = "../delivery/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-delivery-sqlite-laws"
-path = "../delivery/implementations/sqlite-laws"
-
-[[require]]
 name = "hydra-lib-elasticity-files-laws"
 path = "../elasticity/implementations/files-laws"
 
@@ -119,10 +107,6 @@ path = "../elasticity/implementations/scheduler-postgres-laws"
 [[require]]
 name = "hydra-lib-elasticity-session"
 path = "../elasticity/session"
-
-[[require]]
-name = "hydra-lib-elasticity-sqlite"
-path = "../elasticity/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-elasticity-systemd-laws"
@@ -257,14 +241,6 @@ name = "hydra-lib-queue-rpc-laws"
 path = "../queue/implementations/grpc-laws"
 
 [[require]]
-name = "hydra-lib-queue-sqlite"
-path = "../queue/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-queue-sqlite-laws"
-path = "../queue/implementations/sqlite-laws"
-
-[[require]]
 name = "hydra-lib-registry-laws"
 path = "../registry/laws"
 
@@ -275,10 +251,6 @@ path = "../registry/api-realizations"
 [[require]]
 name = "hydra-lib-registry-rpc-laws"
 path = "../registry/implementations/grpc-laws"
-
-[[require]]
-name = "hydra-lib-registry-shard-sqlite-laws"
-path = "../registry/implementations/shard-sqlite-laws"
 
 [[require]]
 name = "hydra-lib-registry-storage-laws"
@@ -335,10 +307,6 @@ path = "../../compute/worker/core"
 [[require]]
 name = "hydra-lib-worker-laws"
 path = "../../compute/worker/laws"
-
-[[require]]
-name = "hydra-lib-worker-recovery-sqlite"
-path = "../../compute/worker/implementations/recovery-sqlite"
 
 [[require]]
 name = "hydra-lib-worker-rpc-laws"

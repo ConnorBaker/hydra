@@ -14,7 +14,6 @@ public import HydraQueueRpcLaws.BuildIngress
 public import HydraQueueRpcLaws.BuildIngress.Default
 public import HydraQueueRpcLaws.BuildIngress.Grpc
 public import HydraQueueRpcLaws.BuildIngress.Served
-public import HydraQueueSQLite.BuildIngress
 public import HydraSystemLaws.Queue.BuildIngress.Binding
 public import HydraTransport.Grpc.Gzip
 public import HydraTransport.Grpc.Replay
@@ -31,7 +30,7 @@ import all HydraTransport.Grpc.Gzip
 import all HydraTransport.Grpc.Replay
 
 /-! Native BuildIngress client correlation, socket replay attribution, and
-acknowledgment laws connecting SQLite bindings and grant pages. -/
+acknowledgment laws connecting backend-neutral `Storage` bindings and grant pages. -/
 
 namespace Hydra.Controller.BuildIngress.Native
 
@@ -139,16 +138,16 @@ public theorem Received.tagged_submit (got : Received client .submit input limit
   obtain ⟨id, build, mid, parsed, called⟩ := got.invoked_submit framed actual faithful ok
   exact ⟨⟨id, build⟩, mid, parsed, (owned_iff _ (.request ⟨id, build⟩)).mpr ⟨same, submit_answered called _⟩⟩
 
-private theorem observe_representable {config : Lean.Json} {u v : World} {result : Observation} {id : Identity} {expected : Option Key}
-    (configured : SQLite.openService config u = .ok (scope, service) v) (called : Invoked scope service.observe id expected result a b) :
+private theorem observe_representable {S : Storage} {config : S.Config} {u v : World} {result : Observation} {id : Identity} {expected : Option Key}
+    (configured : S.openService config u = .ok (scope, service) v) (called : Invoked scope service.observe id expected result a b) :
     Observe.Representable result := by
-  cases result <;> [trivial; trivial; (obtain ⟨a, b, c, _, d⟩ := registered_local configured called; exact ⟨a, b, c, d⟩)]
+  cases result <;> [trivial; trivial; (obtain ⟨a, b, c, _, d⟩ := registered_local S configured called; exact ⟨a, b, c, d⟩)]
 
-/-- The configured SQLite reader supplies the representation and request
+/-- The configured storage reader supplies the representation and request
 checks for a tagged Observe, including absence and key mismatch. -/
 public theorem Received.tagged_observe (got : Received client .observe input limit)
-    {config : Lean.Json} {u v : World}
-    (configured : SQLite.openService config u = .ok (scope, service) v)
+    {S : Storage} {config : S.Config} {u v : World}
+    (configured : S.openService config u = .ok (scope, service) v)
     (framed : Framed data input s a) (delivered : got.Tagged source scope service data s c)
     (faithful : GzipFaithful limit c) (native : limit < 2^64)
     {result : Observation} (ok : got.outcome = .ok result) :
@@ -159,7 +158,7 @@ public theorem Received.tagged_observe (got : Received client .observe input lim
         [(source, request, result)] (source, request, result) := by
   obtain ⟨same, actual⟩ := got.owner delivered
   obtain ⟨id, expected, mid, parsed, called⟩ := got.invoked_observe framed actual faithful native (fun _ => observe_representable configured) ok
-  exact ⟨⟨id, expected⟩, mid, parsed, (owned_iff _ (.request ⟨id, expected⟩)).mpr ⟨same, observe_answered configured called _⟩⟩
+  exact ⟨⟨id, expected⟩, mid, parsed, (owned_iff _ (.request ⟨id, expected⟩)).mpr ⟨same, observe_answered S configured called _⟩⟩
 
 /-- Require a valid request challenge read from the server recording,
 exact native headers and request frame, and both directions of h2c replay.
@@ -240,8 +239,8 @@ private theorem decoded_unary {limit : Nat} {response : H2.Response} {p q : Worl
     Decoded limit response reply.message p q :=
   ((unaryResult_session received).resolve_right fun h => h.1 good).2
 
-private theorem observed_trace {result : Observation} {limit : Nat} {msg : ByteArray} {status : Grpc.Status}
-    (configured : SQLite.openService config u = .ok (scope, service) v)
+private theorem observed_trace {S : Storage} {config : S.Config} {result : Observation} {limit : Nat} {msg : ByteArray} {status : Grpc.Status}
+    (configured : S.openService config u = .ok (scope, service) v)
     (sent : messages[0]? = some input)
     (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" messages msg status a b)
     (good : status.code = .ok)
@@ -348,10 +347,10 @@ public theorem Delivered.submit {outcome : Result}
 
 /-- Observe has its own physical invocation, including when the original
 Submit had no reply. This covers absence and key mismatch as well. -/
-public theorem Delivered.observe {outcome : Observation}
+public theorem Delivered.observe {outcome : Observation} {S : Storage} {config : S.Config}
     (delivery : Delivered routes i h source response)
     (method : i.method = .observe)
-    (configured : SQLite.openService config u = .ok (i.scope, i.service) v)
+    (configured : S.openService config u = .ok (i.scope, i.service) v)
     (received : (Pending.mk h .observe i.input).receive source limit response p =
       .ok (some outcome) q)
     (native : limit < 2^64) :
@@ -363,9 +362,9 @@ public theorem Delivered.observe {outcome : Observation}
   have bounded : reply.message.size ≤ limit := by
     change Observe.decodeAnswer limit _ reply.message = some outcome at decoded; unfold Observe.decodeAnswer at decoded; by_contra bad; simp [bad] at decoded
   obtain ⟨id, expected, mid, parsed, called⟩ := observed_trace configured rfl ran rfl bounded native decoded
-  exact ⟨same, ⟨id, expected⟩, mid, parsed, observe_answered configured called _⟩
+  exact ⟨same, ⟨id, expected⟩, mid, parsed, observe_answered S configured called _⟩
 
-variable {cut : World → Snapshot} {allows : Key → Identity → Lean.Json → Prop}
+variable {S : Storage} {config : S.Config} {cut : World → Snapshot} {allows : Key → Identity → S.Config → Prop}
 
 /-- Bind a delivered receipt to the checked prefix at callback return.
 Permission concerns this writer when its ensure succeeds. An indexed
@@ -373,19 +372,19 @@ winner needs the original policy, which can predate this listener. -/
 public theorem Delivered.registered {saved : Submission}
     (delivery : Delivered routes i h source response)
     (method : i.method = .submit)
-    (configured : SQLite.openService config u = .ok (i.scope, i.service) v)
+    (configured : S.openService config u = .ok (i.scope, i.service) v)
     (request : decodeRequest submission i.input = .ok (saved.id, saved.build))
     (received : (Pending.mk h .submit i.input).receive source limit response p =
       .ok (some (.registered key)) q)
-    (sql : Transactions config i.scope i.service saved.id cut)
-    (permitted : MayRegister allows config i.scope i.service saved.id i.before i.after)
-    (prior : Protected allows (cut i.after)) :
+    (sql : Transactions S config i.scope i.service saved.id cut)
+    (permitted : MayRegister S allows config i.scope i.service saved.id i.before i.after)
+    (prior : Protected S allows (cut i.after)) :
     source = h ∧ (cut i.before).Extends (cut i.after) ∧
-      ∃ bytes, RegistrationSource allows config i.scope i.service saved.id saved.build key bytes
-        i.before i.after ∧ Approved allows saved.id bytes key ∧
+      ∃ bytes, RegistrationSource S allows config i.scope i.service saved.id saved.build key bytes
+        i.before i.after ∧ Approved S allows saved.id bytes key ∧
         recorded (cut i.after).model (directIntent saved.id bytes) key := by
   obtain ⟨same, ⟨_, _⟩, decoded, answered⟩ := delivery.submit method received; cases request.symm.trans decoded
-  obtain ⟨bytes, trace⟩ := submit_origin configured (answered_iff.mp answered).2.2; obtain ⟨later, registered⟩ := trace.retained sql
+  obtain ⟨bytes, trace⟩ := submit_origin S configured (answered_iff.mp answered).2.2; obtain ⟨later, registered⟩ := trace.retained sql
   exact ⟨same, later, bytes, trace.source permitted,
     prior _ _ _ ((ReportMaterialization.Inventory.check_exact (cut i.after).checked _ _).mp registered), registered⟩
 
@@ -396,26 +395,26 @@ public theorem Delivered.recovered {saved : Submission} {expected : Option Key} 
     {bytes : ByteArray} {found : Key} {build : Build} {decision g}
     (delivery : Delivered routes i h source response)
     (method : i.method = .observe)
-    (configured : SQLite.openService config u = .ok (i.scope, i.service) v)
+    (configured : S.openService config u = .ok (i.scope, i.service) v)
     (request : decodeRequest query i.input = .ok (saved.id, expected))
     (received : (Pending.mk h .observe i.input).receive source limit response p =
       .ok (some (.registered found build decision g)) q)
     (native : limit < 2^64)
     (committed : recorded early.model (directIntent saved.id bytes) key)
     (linked : early.Extends (cut i.before))
-    (sql : Transactions config i.scope i.service saved.id cut)
-    (policies : ∀ t, Protected allows (cut t)) :
+    (sql : Transactions S config i.scope i.service saved.id cut)
+    (policies : ∀ t, Protected S allows (cut t)) :
     let ask : Query := ⟨saved.id, expected⟩
     let answer := (ask, Observation.registered found build decision g)
-    source = h ∧ found = key ∧ Approved allows saved.id bytes key ∧
+    source = h ∧ found = key ∧ Approved S allows saved.id bytes key ∧
       (Recovers saved ask answer key ↔ build = saved.build) ∧
       (∃ t, (cut t).model.Valid ∧ ∀ upper,
         (cut t).model.ensure upper (directIntent saved.id bytes) = (.registered key, (cut t).model)) ∧
       ∃ mid, Invoked i.scope i.service.observe saved.id expected answer.2 i.before mid ∧
-        ObservedBy config i.scope i.service saved.id build found bytes i.before := by
+        ObservedBy S config i.scope i.service saved.id build found bytes i.before := by
   intro ask answer; obtain ⟨same, ⟨_, _⟩, mid, decoded, answered⟩ := delivery.observe method configured received native
   cases request.symm.trans decoded; have called := (answered_iff.mp answered).2.2
-  obtain ⟨matchesKey, _, trace⟩ := observe_origin configured called; obtain ⟨t, extendsRead, seen⟩ := trace.retained sql
+  obtain ⟨matchesKey, _, trace⟩ := observe_origin S configured called; obtain ⟨t, extendsRead, seen⟩ := trace.retained sql
   have continued := linked.trans extendsRead; obtain ⟨valid, approval, replayed⟩ := Snapshot.confirmed (policies t) committed continued
   obtain ⟨rfl, rfl⟩ := recorded_eq (continued.keeps committed) seen
   exact ⟨same, rfl, approval, recovers_iff matchesKey, ⟨t, valid, replayed⟩, mid, called, trace⟩
@@ -423,16 +422,16 @@ public theorem Delivered.recovered {saved : Submission} {expected : Option Key} 
 private theorem registered_trace {id : Identity} {expected : Option Key} {bytes : ByteArray} {early : Snapshot}
     {found : Key} {build : Build} {g : Grant} {cut : World → Snapshot}
     {point : GrantCut} {worker : Hydra.Agent.ExecutionAuthority.CompletionHistory.Ledger}
-    (configured : SQLite.openService config u = .ok (scope, service) v)
+    (configured : S.openService config u = .ok (scope, service) v)
     (invoked : Invoked scope service.observe id expected (.registered found build (.terminal .succeeded) (some g)) a b)
     (committed : recorded early.model (directIntent id bytes) key) (linked : early.Extends (cut a))
-    (sql : Transactions config scope service id cut)
+    (sql : Transactions S config scope service id cut)
     (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
-    (projection : worker.authority = point.ledger) (rows : PageRows config scope service id found point b) :
-    found = key ∧ point.held key g.operation = g.chargeHeld ∧ ObservedBy config scope service id build key bytes a ∧
-      ∃ entry offer, Compared config scope service id build key bytes entry g offer a b ∧
+    (projection : worker.authority = point.ledger) (rows : PageRows S config scope service id found point b) :
+    found = key ∧ point.held key g.operation = g.chargeHeld ∧ ObservedBy S config scope service id build key bytes a ∧
+      ∃ entry offer, Compared S config scope service id build key bytes entry g offer a b ∧
         offer.operation = g.operation ∧ SuccessfulOffer point.ledger key g offer := by
-  obtain ⟨_, entry, offer, looked, checked, op, assignment, terminal⟩ := grant_read configured invoked
+  obtain ⟨_, entry, offer, looked, checked, op, assignment, terminal⟩ := grant_read S configured invoked
   obtain ⟨_, later, seen⟩ := looked.retained sql
   obtain ⟨rfl, rfl⟩ := recorded_eq ((linked.trans later).keeps committed) seen; obtain ⟨_, _, page, _, _⟩ := checked.claimant op
   exact ⟨rfl, (DecisionPage.exact page rows).2.1 g rfl, looked, entry, offer, checked, op,
@@ -445,7 +444,7 @@ private theorem Delivered.decision {id : Identity} {expected : Option Key} {buil
     {point : GrantCut} {worker : Hydra.Agent.ExecutionAuthority.CompletionHistory.Ledger}
     (delivery : Delivered routes i h source response)
     (method : i.method = .observe)
-    (configured : SQLite.openService config u = .ok (i.scope, i.service) v)
+    (configured : S.openService config u = .ok (i.scope, i.service) v)
     (request : decodeRequest query i.input = .ok (id, expected))
     (received : (Pending.mk h .observe i.input).receive source limit response p =
       .ok (some (.registered key build decision g)) q)
@@ -454,18 +453,18 @@ private theorem Delivered.decision {id : Identity} {expected : Option Key} {buil
     (projection : worker.authority = point.ledger)
     (rows : ∀ mid, Invoked i.scope i.service.observe id expected
       (.registered key build decision g) i.before mid →
-      PageRows config i.scope i.service id key point mid) :
+      PageRows S config i.scope i.service id key point mid) :
     source = h ∧ Relation.ReflTransGen Hydra.Completion.GrantRecovery.State.Step .empty point.ledger ∧
     (point.ledger.authority key).observe = decision ∧
     (∀ grant, g = some grant → point.held key grant.operation = grant.chargeHeld) ∧
     ∃ mid bytes entry offers reads,
-      DecisionPage config i.scope i.service id build key bytes entry g offers reads i.before mid ∧
+      DecisionPage S config i.scope i.service id build key bytes entry g offers reads i.before mid ∧
       reads = offers.toList.map fun offer =>
         ((), offer.operation, point.ledger.lookupGrantReceipt key offer.operation
           ⟨offer.claimant, none, offer.descriptor⟩) := by
   obtain ⟨same, ⟨_, _⟩, mid, decoded, answered⟩ := delivery.observe method configured received native
   cases request.symm.trans decoded; have called := (answered_iff.mp answered).2.2
-  obtain ⟨bytes, entry, offers, reads, page, status, _⟩ := decision_read configured called
+  obtain ⟨bytes, entry, offers, reads, page, status, _⟩ := decision_read S configured called
   obtain ⟨authority, charged, allReads⟩ := page.exact (rows mid called)
   exact ⟨same, GrantCut.reachable history projection,
     (congrArg Hydra.Completion.Authorized.Entry.observe authority).trans status, charged, mid, bytes, entry, offers, reads, page, allReads⟩
@@ -475,42 +474,42 @@ different approvals. The registration history connects the two transactions.
 The decision page is read at one cut of a reachable worker history. Neither
 the returned build nor the returned key is assumed to match the receipt. -/
 public theorem Received.success_after_submit {saved : Submission} {expected : Option Key}
-    {found : Key} {reported : Build} {g : Grant} {next : Lean.Json} {other : Service}
+    {found : Key} {reported : Build} {g : Grant} {next : S.Config} {other : Service}
     {first second : Client} {bound : Nat} {ask data page token nonce : ByteArray}
     {s c d e x y z : World} {later : World → Snapshot}
     {point : GrantCut} {worker : Hydra.Agent.ExecutionAuthority.CompletionHistory.Ledger}
     (sent : Received first .submit input bound) (read : Received second .observe ask limit)
-    (opened : SQLite.openService config u = .ok (scope, service) v)
+    (opened : S.openService config u = .ok (scope, service) v)
     (request : decodeRequest submission input = .ok (saved.id, saved.build))
     (framed : Framed data input s a) (delivered : sent.Tagged token scope service data s c)
     (compressed : GzipFaithful bound c) (receipt : sent.outcome = .ok (.registered key))
-    (reopened : SQLite.openService next x = .ok (scope, other) y)
+    (reopened : S.openService next x = .ok (scope, other) y)
     (asked : decodeRequest query ask = .ok (saved.id, expected))
     (framedRead : Framed page ask d e) (deliveredRead : read.Tagged nonce scope other page d z)
     (compressedRead : GzipFaithful limit z) (native : limit < 2^64)
     (answer : read.outcome =
       .ok (.registered found reported (.terminal .succeeded) (some g)))
-    (writes : Transactions config scope service saved.id cut)
+    (writes : Transactions S config scope service saved.id cut)
     (replacement : ∀ mid, Invoked scope service.submit saved.id saved.build (.registered key) a mid →
-      MayRegister allows config scope service saved.id a mid ∧
-      Protected allows (cut mid) ∧ (cut mid).Extends (later e))
-    (reads : Transactions next scope other saved.id later)
+      MayRegister S allows config scope service saved.id a mid ∧
+      Protected S allows (cut mid) ∧ (cut mid).Extends (later e))
+    (reads : Transactions S next scope other saved.id later)
     (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
     (projection : worker.authority = point.ledger)
     (rows : ∀ mid, Invoked scope other.observe saved.id expected
       (.registered found reported (.terminal .succeeded) (some g)) e mid →
-      PageRows next scope other saved.id found point mid) :
+      PageRows S next scope other saved.id found point mid) :
     token = sent.challenge ∧ nonce = read.challenge ∧
       found = key ∧ reported = saved.build ∧ point.held key g.operation = g.chargeHeld ∧
       ∃ before after bytes entry offer,
-        RegistrationSource allows config scope service saved.id saved.build key bytes a before ∧
-        Approved allows saved.id bytes key ∧
+        RegistrationSource S allows config scope service saved.id saved.build key bytes a before ∧
+        Approved S allows saved.id bytes key ∧
         recorded (cut before).model (directIntent saved.id bytes) key ∧
-        Compared next scope other saved.id saved.build key bytes entry g offer e after ∧
+        Compared S next scope other saved.id saved.build key bytes entry g offer e after ∧
         offer.operation = g.operation ∧ SuccessfulOffer point.ledger key g offer := by
   obtain ⟨⟨_, _⟩, before, decoded, submitted⟩ := sent.tagged_submit framed delivered compressed receipt
   cases request.symm.trans decoded; have issued := (answered_iff.mp submitted).2.2.2
-  obtain ⟨bytes, original⟩ := submit_origin opened issued; obtain ⟨_, committed⟩ := original.retained writes
+  obtain ⟨bytes, original⟩ := submit_origin S opened issued; obtain ⟨_, committed⟩ := original.retained writes
   obtain ⟨permit, protectedRows, linked⟩ := replacement before issued
   obtain ⟨⟨_, _⟩, after, parsed, observed⟩ := read.tagged_observe reopened framedRead deliveredRead compressedRead native answer
   cases asked.symm.trans parsed; have invoked := (answered_iff.mp observed).2.2.2
@@ -524,3 +523,121 @@ public theorem Received.success_after_submit {saved : Submission} {expected : Op
 end Acknowledgment
 
 end Hydra.Controller.BuildIngress.Native
+
+/-! System-level build-ingress transport refinement laws composing socket frame
+replay correlation, native tagged Submit/Observe exchanges, gzip round trips,
+and cross-listener success recovery over protected SQLite/grant histories. -/
+
+namespace Hydra.SystemLaws.Queue.BuildIngress.TransportRefinement
+
+open Hydra.Completion (Key)
+open Hydra.Controller.BuildIngress
+open Hydra.Controller.BuildIngress.Native
+open Hydra.Controller.BuildIngress.Session (Owned Submission Query SubmittedAt ObservedAt)
+open Hydra.Protocol.AuthorityCall
+open Hydra.Protocol.ReportMaterialization (recorded)
+open Hydra.Transport.Grpc
+open Hydra.WP
+
+/-- Socket frame replay paired with a captured handler invocation binds the
+accepted `Submit` reply to the caller's exact challenge, stream, request
+bytes, and scoped `BuildIngress.submit` exchange. -/
+public theorem replayed_submit_refines_callback
+    {client : Client} {input data token : ByteArray} {limit peer : Nat}
+    {scope : Scope} {service : Service} {record : Replay.Capture}
+    {s a c : World} {result : Result}
+    (got : Received client .submit input limit)
+    (logged : Captured record scope service s c)
+    (replayed : got.replay peer record = some token)
+    (framed : Framed data input s a)
+    (sameData : data = _root_.Grpc.Message.encodeId input)
+    (faithful : GzipFaithful limit c)
+    (ok : got.outcome = .ok result) :
+    record.peer = peer ∧
+      record.request.stream = got.handle.stream ∧
+      token = got.challenge ∧
+      ∃ request : Submission, ∃ mid,
+        decodeRequest submission input = .ok (request.id, request.build) ∧
+        Answered (Owned (SubmittedAt scope service a mid))
+          (got.challenge, request) (.request (got.challenge, request))
+          [(token, request, result)] (token, request, result) := by
+  obtain ⟨samePeer, _, _, _, _, sameStream, _, _, tagged, sameToken, _⟩ := got.replayed logged replayed
+  rw [← sameData] at tagged
+  exact ⟨samePeer, sameStream, sameToken, got.tagged_submit framed tagged faithful ok⟩
+
+/-- Socket frame replay paired with a captured handler invocation binds the
+accepted `Observe` reply to the caller's exact challenge, stream, and scoped
+storage `BuildIngress.observe` exchange. -/
+public theorem replayed_observe_refines_callback
+    {S : Session.Storage}
+    {client : Client} {input data token : ByteArray} {limit peer : Nat}
+    {scope : Scope} {service : Service} {config : S.Config} {record : Replay.Capture}
+    {u v s a c : World} {result : Observation}
+    (got : Received client .observe input limit)
+    (configured : S.openService config u = .ok (scope, service) v)
+    (logged : Captured record scope service s c)
+    (replayed : got.replay peer record = some token)
+    (framed : Framed data input s a)
+    (sameData : data = _root_.Grpc.Message.encodeId input)
+    (faithful : GzipFaithful limit c)
+    (native : limit < 2^64)
+    (ok : got.outcome = .ok result) :
+    record.peer = peer ∧
+      record.request.stream = got.handle.stream ∧
+      token = got.challenge ∧
+      ∃ request : Query, ∃ mid,
+        decodeRequest query input = .ok (request.id, request.expected) ∧
+        Answered (Owned (ObservedAt scope service a mid))
+          (got.challenge, request) (.request (got.challenge, request))
+          [(token, request, result)] (token, request, result) := by
+  obtain ⟨samePeer, _, _, _, _, sameStream, _, _, tagged, sameToken, _⟩ := got.replayed logged replayed
+  rw [← sameData] at tagged
+  exact ⟨samePeer, sameStream, sameToken, got.tagged_observe configured framed tagged faithful native ok⟩
+
+/-- Pairing a replayed tagged `Submit` receipt with a subsequent tagged
+`Observe` success across a replacement listener and protected storage/grant
+histories recovers the exact build, key, approval, and winning offer. -/
+public theorem cross_listener_success_after_submit
+    {S : Session.Storage}
+    {scope : Scope} {service other : Service} {config next : S.Config}
+    {key found : Key} {saved : Submission} {expected : Option Key}
+    {reported : Build} {g : Grant} {first second : Client}
+    {input ask data page token nonce : ByteArray} {bound limit : Nat}
+    {u v a s c d e x y z : World}
+    {cut later : World → Session.Snapshot}
+    {allows : Key → Identity → S.Config → Prop}
+    {point : Session.GrantCut} {worker : Hydra.Agent.ExecutionAuthority.CompletionHistory.Ledger}
+    (sent : Received first .submit input bound) (read : Received second .observe ask limit)
+    (opened : S.openService config u = .ok (scope, service) v)
+    (request : decodeRequest submission input = .ok (saved.id, saved.build))
+    (framed : Framed data input s a) (delivered : sent.Tagged token scope service data s c)
+    (compressed : GzipFaithful bound c) (receipt : sent.outcome = .ok (.registered key))
+    (reopened : S.openService next x = .ok (scope, other) y)
+    (asked : decodeRequest query ask = .ok (saved.id, expected))
+    (framedRead : Framed page ask d e) (deliveredRead : read.Tagged nonce scope other page d z)
+    (compressedRead : GzipFaithful limit z) (native : limit < 2^64)
+    (answer : read.outcome =
+      .ok (.registered found reported (.terminal .succeeded) (some g)))
+    (writes : Session.Transactions S config scope service saved.id cut)
+    (replacement : ∀ mid, Invoked scope service.submit saved.id saved.build (.registered key) a mid →
+      Session.MayRegister S allows config scope service saved.id a mid ∧
+      Session.Protected S allows (cut mid) ∧ (cut mid).Extends (later e))
+    (reads : Session.Transactions S next scope other saved.id later)
+    (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
+    (projection : worker.authority = point.ledger)
+    (rows : ∀ mid, Invoked scope other.observe saved.id expected
+      (.registered found reported (.terminal .succeeded) (some g)) e mid →
+      Session.PageRows S next scope other saved.id found point mid) :
+    token = sent.challenge ∧ nonce = read.challenge ∧
+      found = key ∧ reported = saved.build ∧ point.held key g.operation = g.chargeHeld ∧
+      ∃ before after bytes entry offer,
+        Session.RegistrationSource S allows config scope service saved.id saved.build key bytes a before ∧
+        Session.Approved S allows saved.id bytes key ∧
+        recorded (cut before).model (Session.directIntent saved.id bytes) key ∧
+        Session.Compared S next scope other saved.id saved.build key bytes entry g offer e after ∧
+        offer.operation = g.operation ∧ Session.SuccessfulOffer point.ledger key g offer :=
+  Received.success_after_submit sent read opened request framed delivered compressed receipt
+    reopened asked framedRead deliveredRead compressedRead native answer writes replacement
+    reads history projection rows
+
+end Hydra.SystemLaws.Queue.BuildIngress.TransportRefinement
