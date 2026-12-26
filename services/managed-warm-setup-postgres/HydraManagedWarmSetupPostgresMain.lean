@@ -298,16 +298,31 @@ private structure PlannedPins where
   srcIdentity : Option DbIdentity := none
   ledIdentity : Option DbIdentity := none
   manIdentity : Option DbIdentity := none
+  srcOid : Option Nat := none
+  ledOid : Option Nat := none
+  manOid : Option Nat := none
   deriving DecidableEq, Lean.FromJson, Lean.ToJson
 
-private def verifyPlannedIdentities (planned : PlannedPins) (srcId ledId manId : DbIdentity) : IO Unit := do
-  let checkOne (role : String) (expected : Option DbIdentity) (actual : DbIdentity) : IO Unit := do
+private def verifyPlannedIdentities (planned : PlannedPins)
+    (srcInfo ledInfo manInfo : DbIdentity × Nat) : IO Unit := do
+  let checkOne (role : String) (expected : Option DbIdentity) (expOid : Option Nat)
+      (actual : DbIdentity × Nat) : IO Unit := do
     if let some exp := expected then
-      unless exp == actual do
-        throw (IO.userError s!"{role} database identity changed since precommit: expected {toJson exp.db} ({exp.sysId}), got {toJson actual.db} ({actual.sysId})")
-  checkOne "source" planned.srcIdentity srcId
-  checkOne "ledger" planned.ledIdentity ledId
-  checkOne "managed" planned.manIdentity manId
+      unless exp == actual.1 do
+        throw (IO.userError s!"{role} database identity changed since precommit: expected {toJson exp.db} ({exp.sysId}), got {toJson actual.1.db} ({actual.1.sysId})")
+    if let some eOid := expOid then
+      unless eOid == actual.2 do
+        throw (IO.userError s!"{role} database OID changed since precommit for {toJson actual.1.db} ({actual.1.sysId}): expected OID {eOid}, got OID {actual.2}")
+  checkOne "source" planned.srcIdentity planned.srcOid srcInfo
+  checkOne "ledger" planned.ledIdentity planned.ledOid ledInfo
+  checkOne "managed" planned.manIdentity planned.manOid manInfo
+
+private def requireLegacyPrecommitted (kind : String) (planned : PlannedPins)
+    (srcPre ledPre : Option (Bool × Option PlannedPins)) : IO Unit := do
+  if planned.srcOid.isNone && srcPre.isNone then
+    throw (IO.userError s!"cannot continue {kind}: legacy precommitted intent lacks source database OID for uninitialized target")
+  if planned.ledOid.isNone && ledPre.isNone then
+    throw (IO.userError s!"cannot continue {kind}: legacy precommitted intent lacks ledger database OID for uninitialized target")
 
 private def precommittedMatches (expected : PlannedPins) : Option (Bool × Option PlannedPins) → Bool
   | none => true
@@ -370,14 +385,15 @@ private def readPrecommitted (tx : Tx) (kind : String) (raw : Json) :
   return some (hasApp == "t", some planned)
 
 private def resumePrecommitted (source ledger managed : Tx) (kind : String) (raw : Json)
-    (srcId ledId manId : DbIdentity) : IO PlannedPins := do
+    (srcInfo ledInfo manInfo : DbIdentity × Nat) : IO PlannedPins := do
   let some (_, some p) ← readPrecommitted managed kind raw
     | throw (IO.userError s!"cannot continue {kind}: missing matching precommitted installation intent on managed")
-  verifyPlannedIdentities p srcId ledId manId
+  verifyPlannedIdentities p srcInfo ledInfo manInfo
   let srcPre ← readPrecommitted source kind raw
   let ledPre ← readPrecommitted ledger kind raw
   unless precommittedMatches p srcPre && precommittedMatches p ledPre do
     throw (IO.userError s!"cannot continue {kind}: conflicting or unrecorded partial schemas on source or ledger")
+  requireLegacyPrecommitted kind p srcPre ledPre
   if srcPre.isNone then precommitIntent source kind raw p
   if ledPre.isNone then precommitIntent ledger kind raw p
   return p
@@ -435,11 +451,16 @@ private def inspectReadOnly (role : String) (tx : Tx) : IO (String × String × 
     throw (IO.userError s!"{role} database {toJson db} is missing Hydra schemas")
   return (db, sysId, present)
 
-private def inspectIdentity (tx : Tx) : IO DbIdentity := do
+private def inspectIdentity (tx : Tx) : IO (DbIdentity × Nat) := do
   let result ← tx "SELECT json_build_object(
     'db', current_database(),
-    'sysId', (SELECT system_identifier::text FROM pg_control_system()))" true
-  IO.ofExcept ((Json.parse result).bind Lean.fromJson?)
+    'sysId', (SELECT system_identifier::text FROM pg_control_system()),
+    'oid', (SELECT oid FROM pg_database WHERE datname = current_database()))" true
+  let obj ← IO.ofExcept (Json.parse result)
+  let db ← IO.ofExcept (obj.getObjValAs? String "db")
+  let sysId ← IO.ofExcept (obj.getObjValAs? String "sysId")
+  let oid ← IO.ofExcept (obj.getObjValAs? Nat "oid")
+  return (⟨db, sysId⟩, oid)
 
 private def verifyLiveJournal (c : Setup) (authority : Hydra.Evaluator.JournalAuthority.Id) : IO Unit := do
   let endpoint : Hydra.Evaluator.Grpc.Endpoint := ⟨c.host, c.port.toUInt16, 5000⟩
@@ -539,13 +560,14 @@ private def recoverReceipt (psql path : System.FilePath) (kind : String) (verify
   verifyRecoveredReceipt psql c savedReceipt verifyJournal
   IO.println savedReceipt
 
-private def checkDistinctThree (srcTx ledTx manTx : Tx) : IO (DbIdentity × DbIdentity × DbIdentity) := do
-  let srcId ← inspectIdentity srcTx
-  let ledId ← inspectIdentity ledTx
-  let manId ← inspectIdentity manTx
-  unless [(srcId.sysId, srcId.db), (ledId.sysId, ledId.db), (manId.sysId, manId.db)].allDistinct do
+private def checkDistinctThree (srcTx ledTx manTx : Tx) :
+    IO ((DbIdentity × Nat) × (DbIdentity × Nat) × (DbIdentity × Nat)) := do
+  let srcInfo ← inspectIdentity srcTx
+  let ledInfo ← inspectIdentity ledTx
+  let manInfo ← inspectIdentity manTx
+  unless [(srcInfo.1.sysId, srcInfo.1.db), (ledInfo.1.sysId, ledInfo.1.db), (manInfo.1.sysId, manInfo.1.db)].allDistinct do
     throw (IO.userError "source, ledger, and managed must refer to three distinct databases")
-  return (srcId, ledId, manId)
+  return (srcInfo, ledInfo, manInfo)
 
 private def inspectInstallation (psql path : System.FilePath) (kind : String) (verifyJournal : Bool := false) : IO Unit := do
   let raw ← Hydra.Cli.parseJsonFile path
@@ -553,7 +575,7 @@ private def inspectInstallation (psql path : System.FilePath) (kind : String) (v
   let srcTx := readOnlyTx "source" (c.source.connection psql).transaction
   let ledTx := readOnlyTx "ledger" (c.ledger.connection psql).transaction
   let manTx := readOnlyTx "managed" (c.managed.connection psql).transaction
-  let (srcId, ledId, manId) ← checkDistinctThree srcTx ledTx manTx
+  let (srcInfo, ledInfo, manInfo) ← checkDistinctThree srcTx ledTx manTx
   if let some savedReceipt ← lookupSavedReceipt manTx kind raw then
     verifyRecoveredReceipt psql c savedReceipt verifyJournal
     IO.println (Json.mkObj [
@@ -571,9 +593,10 @@ private def inspectInstallation (psql path : System.FilePath) (kind : String) (v
   let manPre ← readPrecommitted manTx kind raw
   match manPre with
   | some (_, some planned) =>
-    verifyPlannedIdentities planned srcId ledId manId
+    verifyPlannedIdentities planned srcInfo ledInfo manInfo
     unless precommittedMatches planned srcPre && precommittedMatches planned ledPre do
       throw (IO.userError s!"foreign, conflicting, or unrecorded partial Hydra schemas without matching precommitted intent for {kind}")
+    requireLegacyPrecommitted kind planned srcPre ledPre
     if verifyJournal then
       verifyLiveJournal c (← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority))
     IO.println (Json.mkObj [
@@ -613,9 +636,9 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
     raw offer.worker offer.claimant offer.profile)
   let routes ← evaluatorRoutes c
   return fun source ledger managed => do
-    let (srcId, ledId, manId) ← checkDistinctThree source ledger managed
+    let (srcInfo, ledInfo, manInfo) ← checkDistinctThree source ledger managed
     let planned ← if continuing then
-        resumePrecommitted source ledger managed "setup" raw srcId ledId manId
+        resumePrecommitted source ledger managed "setup" raw srcInfo ledInfo manInfo
       else do
         let databases ← [source, ledger, managed].mapM inspect
         unless (databases.map Prod.fst).allDistinct && databases.all (!·.2) do
@@ -625,9 +648,12 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
           destOrigin := some (OriginPair.ofOrigin (← freshOrigin))
           wireHistory := some (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32))
           scope := some (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32))
-          srcIdentity := some srcId
-          ledIdentity := some ledId
-          manIdentity := some manId }
+          srcIdentity := some srcInfo.1
+          ledIdentity := some ledInfo.1
+          manIdentity := some manInfo.1
+          srcOid := some srcInfo.2
+          ledOid := some ledInfo.2
+          manOid := some manInfo.2 }
         -- Write precommitted intent to managed FIRST, then source, then ledger.
         precommitIntent managed "setup" raw p
         precommitIntent source "setup" raw p
@@ -759,7 +785,7 @@ private def attachGroup (psql path : System.FilePath) (continuing : Bool := fals
   let (source, ledger, managed) := (tx c.source, tx c.ledger, tx c.managed)
   if let some budget := c.evaluationGroupBudget then
     discard <| GroupEvaluationBudget.Postgres.validatePolicy budget
-  let (srcId, ledId, manId) ← checkDistinctThree source ledger managed
+  let (srcInfo, ledInfo, manInfo) ← checkDistinctThree source ledger managed
   if !continuing then
     let hasPool ← GroupEvaluationBudget.Postgres.hasGroupPool managed
     match hasPool, c.evaluationGroupBudget with
@@ -775,7 +801,7 @@ private def attachGroup (psql path : System.FilePath) (continuing : Bool := fals
     if verifyJournal then
       verifyLiveJournal c (← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority))
   let planned ← if continuing then
-      resumePrecommitted source ledger managed "attach-group" raw srcId ledId manId
+      resumePrecommitted source ledger managed "attach-group" raw srcInfo ledInfo manInfo
     else do
       let databases ← [source, ledger, managed].mapM inspect
       let validDatabases := (databases.map Prod.fst).allDistinct &&
@@ -784,9 +810,12 @@ private def attachGroup (psql path : System.FilePath) (continuing : Bool := fals
         throw (IO.userError "expected two fresh evaluator databases and one existing managed fleet database")
       let p : PlannedPins := {
         evalOrigin := OriginPair.ofOrigin (← freshOrigin)
-        srcIdentity := some srcId
-        ledIdentity := some ledId
-        manIdentity := some manId }
+        srcIdentity := some srcInfo.1
+        ledIdentity := some ledInfo.1
+        manIdentity := some manInfo.1
+        srcOid := some srcInfo.2
+        ledOid := some ledInfo.2
+        manOid := some manInfo.2 }
       precommitIntent managed "attach-group" raw p
       precommitIntent source "attach-group" raw p
       precommitIntent ledger "attach-group" raw p

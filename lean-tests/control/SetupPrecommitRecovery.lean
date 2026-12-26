@@ -119,6 +119,165 @@ private def writePrecommit (tx : Hydra.Sql.Postgres.Transaction) (kind : String)
       convert_from(decode('{plannedHex}', 'hex'), 'UTF8'));
     SELECT 'ok'" false
 
+private def hasSubstr (haystack needle : String) : Bool :=
+  (haystack.splitOn needle).length > 1
+
+private def psqlExec (psql services db sql : String) : IO String := do
+  let out ← IO.Process.output {
+    cmd := psql
+    args := #["-X", "-v", "ON_ERROR_STOP=1", "-At", "-d", s!"service={db}", "-c", sql]
+    env := #[("PGSERVICEFILE", some services)]
+  }
+  unless out.exitCode == 0 do
+    throw (IO.userError s!"psql failed on {db} ({out.exitCode}): {out.stderr}")
+  return out.stdout.trimAscii.toString
+
+private def parseServiceConn (services targetSvc : String) : IO (String × String × String) := do
+  let text ← IO.FS.readFile services
+  let mut inTarget := false
+  let mut host := ""
+  let mut port := ""
+  let mut user := ""
+  for rawLine in text.splitOn "\n" do
+    let line := rawLine.trimAscii.toString
+    if line.startsWith "[" && line.endsWith "]" then
+      inTarget := line == s!"[{targetSvc}]"
+    else if inTarget then
+      match line.splitOn "=" with
+      | ["host", v] => host := v
+      | ["port", v] => port := v
+      | ["user", v] => user := v
+      | _ => pure ()
+  check (!host.isEmpty && !port.isEmpty && !user.isEmpty)
+    s!"incomplete [{targetSvc}] stanza in {services}"
+  return (host, port, user)
+
+private def writeServiceFile (path : System.FilePath) (host port user : String)
+    (mapping : List (String × String)) : IO Unit := do
+  let lines := mapping.map fun (svc, db) =>
+    s!"[{svc}]\nhost={host}\nport={port}\ndbname={db}\nuser={user}\n"
+  IO.FS.writeFile path (String.intercalate "\n" lines)
+
+private def installStopTrigger (psql services db targetTable : String) : IO Unit := do
+  discard <| psqlExec psql services db s!"
+    CREATE OR REPLACE FUNCTION stop_ddl_for_test() RETURNS event_trigger LANGUAGE plpgsql AS $$
+    DECLARE obj record;
+    BEGIN
+      FOR obj IN SELECT * FROM pg_event_trigger_ddl_commands() LOOP
+        IF obj.object_identity = '{targetTable}' THEN
+          RAISE EXCEPTION 'injected stop on %', obj.object_identity;
+        END IF;
+      END LOOP;
+    END $$;
+    DROP EVENT TRIGGER IF EXISTS stop_ddl_for_test_trg;
+    CREATE EVENT TRIGGER stop_ddl_for_test_trg ON ddl_command_end
+      EXECUTE FUNCTION stop_ddl_for_test();"
+
+private def removeStopTrigger (psql services db : String) : IO Unit := do
+  discard <| psqlExec psql services db "
+    DROP EVENT TRIGGER IF EXISTS stop_ddl_for_test_trg;
+    DROP FUNCTION IF EXISTS stop_ddl_for_test();"
+
+private def querySysIdOid (psql services db : String) : IO (String × Nat) := do
+  let raw ← psqlExec psql services db
+    "SELECT json_build_object('sysId', (SELECT system_identifier::text FROM pg_control_system()), 'oid', (SELECT oid FROM pg_database WHERE datname = current_database()))"
+  let obj ← IO.ofExcept (Json.parse raw)
+  return (← IO.ofExcept (obj.getObjValAs? String "sysId"), ← IO.ofExcept (obj.getObjValAs? Nat "oid"))
+
+private def hasAnyHydraSchema (psql services db : String) : IO Bool := do
+  return (← psqlExec psql services db
+    "SELECT EXISTS (SELECT FROM pg_namespace WHERE starts_with(nspname, 'hydra_'))") == "t"
+
+private def receiptCount (psql services db : String) : IO Nat := do
+  let raw ← psqlExec psql services db
+    "SELECT CASE WHEN to_regclass('hydra_resource_reserved.installation_receipts') IS NULL THEN '0' ELSE (SELECT count(*)::text FROM hydra_resource_reserved.installation_receipts) END"
+  match raw.toNat? with
+  | some n => return n
+  | none => throw (IO.userError s!"invalid receipt count on {db}: {raw}")
+
+private def existingManagedFrom (receipt : Json) : IO Json := do
+  let queue ← IO.ofExcept (receipt.getObjVal? "managedWarmQueue")
+  let dest ← IO.ofExcept (queue.getObjVal? "destination")
+  return Json.mkObj [
+    ("evaluationOrigin", ← IO.ofExcept (dest.getObjVal? "evaluationOrigin")),
+    ("realizationOrigin", ← IO.ofExcept (dest.getObjVal? "realizationOrigin")),
+    ("ledgerHistory", ← IO.ofExcept (dest.getObjVal? "ledgerHistory")),
+    ("pool", ← IO.ofExcept (dest.getObjVal? "pool")),
+    ("resourceLimits", ← IO.ofExcept (dest.getObjVal? "resourceLimits")),
+    ("wireHistory", ← IO.ofExcept (queue.getObjVal? "wireHistory")),
+    ("scope", ← IO.ofExcept (queue.getObjVal? "scope"))]
+
+private def testSameNameReplacement (setupBin psql adminServices dir host port user label : String)
+    (auth : JournalAuthority.Id) (livePort : UInt16)
+    (srcDb ledDb manDb : String) (replaceLedger : Bool)
+    (existing : Option Json := none) : IO Json := do
+  let targetDb := if replaceLedger then ledDb else srcDb
+  let spareDb := s!"{targetDb}_orig"
+  let createList := if existing.isNone then [srcDb, ledDb, manDb] else [srcDb, ledDb]
+  for db in createList do
+    discard <| psqlExec psql adminServices "sp_part_man" s!"CREATE DATABASE {db}"
+  let svcFile := System.FilePath.mk dir / s!"{label}.conf"
+  let entries := ("sp_part_man", "sp_part_man") ::
+    [(srcDb, srcDb), (ledDb, ledDb), (manDb, manDb)]
+  writeServiceFile svcFile host port user entries
+  let svcPath := svcFile.toString
+  let jobset := if existing.isSome then "b" else "a"
+  let range := mkRange (if existing.isSome then "reg-b" else "reg-a")
+  let baseCfg := mkSetupConfig svcPath srcDb ledDb manDb jobset auth.val livePort.toNat range
+  let cfg := match existing with
+    | some ex => baseCfg.setObjVal! "existingManaged" ex
+    | none => baseCfg
+  let cfgPath := System.FilePath.mk dir / s!"{label}.json"
+  IO.FS.writeFile cfgPath cfg.compress
+  let (startArgs, inspFlag, contFlag, recFlag) := match existing with
+    | none => (#[cfgPath.toString], "--inspect-installation", "--continue-setup", "--recover-receipt")
+    | some _ => (#["--attach-group", cfgPath.toString], "--inspect-attach-installation", "--continue-attach-group", "--recover-attach-receipt")
+  -- Interrupt setup/attach at precommitted intent creation on the target DB.
+  installStopTrigger psql svcPath targetDb "hydra_installation_intent.precommitted"
+  let stopped ← runSetup setupBin psql startArgs
+  check (stopped.exitCode != 0) s!"{label}: unexpectedly passed precommit stop trigger on {targetDb}"
+  removeStopTrigger psql svcPath targetDb
+  let beforeReceipts ← receiptCount psql svcPath manDb
+  let (origSysId, origOid) ← querySysIdOid psql svcPath targetDb
+  check (!(← hasAnyHydraSchema psql svcPath targetDb)) s!"{label}: expected {targetDb} empty after stop"
+  -- Rename original DB aside and createdb an empty namesake on the same cluster.
+  Hydra.Sql.Postgres.closePool
+  discard <| psqlExec psql adminServices "sp_part_man" s!"ALTER DATABASE {targetDb} RENAME TO {spareDb}"
+  discard <| psqlExec psql adminServices "sp_part_man" s!"CREATE DATABASE {targetDb}"
+  let (newSysId, newOid) ← querySysIdOid psql svcPath targetDb
+  check (newSysId == origSysId && newOid != origOid)
+    s!"{label}: expected same sysId and distinct OID after recreate: ({origSysId}, {origOid}) vs ({newSysId}, {newOid})"
+  -- Both --inspect-* and --continue-* must refuse with exit 1 and leave target empty & receipts unchanged.
+  let inspRef ← runSetup setupBin psql #[inspFlag, cfgPath.toString]
+  check (inspRef.exitCode == 1 && inspRef.stdout.isEmpty &&
+         hasSubstr inspRef.stderr "database OID changed since precommit")
+    s!"{label}: {inspFlag} did not refuse recreated {targetDb}: code={inspRef.exitCode} out={inspRef.stdout} err={inspRef.stderr}"
+  let contRef ← runSetup setupBin psql #[contFlag, cfgPath.toString]
+  check (contRef.exitCode == 1 && contRef.stdout.isEmpty &&
+         hasSubstr contRef.stderr "database OID changed since precommit")
+    s!"{label}: {contFlag} did not refuse recreated {targetDb}: code={contRef.exitCode} out={contRef.stdout} err={contRef.stderr}"
+  check (!(← hasAnyHydraSchema psql svcPath targetDb))
+    s!"{label}: recreated empty {targetDb} was mutated"
+  check ((← receiptCount psql svcPath manDb) == beforeReceipts)
+    s!"{label}: receipt count changed on {manDb} after OID mismatch refusal"
+  -- Restore original DB name, confirm resumable inspection, continue once, and replay byte-identically.
+  Hydra.Sql.Postgres.closePool
+  discard <| psqlExec psql adminServices "sp_part_man" s!"DROP DATABASE {targetDb}"
+  discard <| psqlExec psql adminServices "sp_part_man" s!"ALTER DATABASE {spareDb} RENAME TO {targetDb}"
+  let inspOk ← runSetup setupBin psql #[inspFlag, cfgPath.toString, "--verify-journal"]
+  check (inspOk.exitCode == 0) s!"{label}: {inspFlag} failed after restore: {inspOk.stderr}"
+  let inspOkJson ← IO.ofExcept (Json.parse inspOk.stdout)
+  check ((inspOkJson.getObjValAs? String "status").toOption == some "interrupted_precommit" &&
+         (inspOkJson.getObjValAs? Bool "resumable").toOption == some true)
+    s!"{label}: unexpected inspect output after restore: {inspOk.stdout}"
+  let contOk ← runSetup setupBin psql #[contFlag, cfgPath.toString, "--verify-journal"]
+  check (contOk.exitCode == 0) s!"{label}: {contFlag} failed after restore: {contOk.stderr}"
+  let contText := contOk.stdout.trimAscii.toString
+  let recOk ← runSetup setupBin psql #[recFlag, cfgPath.toString, "--verify-journal"]
+  check (recOk.exitCode == 0 && recOk.stdout.trimAscii.toString == contText)
+    s!"{label}: {recFlag} mismatch after restore: {recOk.stderr}"
+  IO.ofExcept (Json.parse contText)
+
 private def mkAuthorityHandler (id : JournalAuthority.Id) : H2.StreamHandler :=
   let reader : Journal.Reader ByteArray ByteArray ByteArray := ⟨fun _ _ _ => pure .unknown⟩
   (Hydra.Evaluator.Grpc.registerBounded Grpc.Server.empty
@@ -183,6 +342,19 @@ def main (args : List String) : IO Unit := do
       ("wireHistory", toJson (String.ofList (List.replicate 64 '5'))),
       ("scope", toJson (String.ofList (List.replicate 64 '6')))]
     writePrecommit (tx "sp_man") "setup" cfgA plannedA
+    -- Legacy intent lacking OIDs MUST refuse uninitialized source/ledger before writes.
+    let legInspA ← runSetup setupBin psql #["--inspect-installation", cfgAPath.toString]
+    check (legInspA.exitCode != 0 && hasSubstr legInspA.stderr "legacy precommitted intent lacks")
+      s!"legacy setup intent unexpectedly passed --inspect-installation: {legInspA.stderr}"
+    let legContA ← runSetup setupBin psql #["--continue-setup", cfgAPath.toString]
+    check (legContA.exitCode != 0 && hasSubstr legContA.stderr "legacy precommitted intent lacks")
+      s!"legacy setup intent unexpectedly passed --continue-setup: {legContA.stderr}"
+    check (!(← hasAnyHydraSchema psql services "sp_src_a") &&
+           !(← hasAnyHydraSchema psql services "sp_led_a"))
+      "legacy setup intent mutated uninitialized source or ledger"
+    -- Once matching precommitted rows exist on all three legacy DBs, resume succeeds.
+    writePrecommit (tx "sp_src_a") "setup" cfgA plannedA
+    writePrecommit (tx "sp_led_a") "setup" cfgA plannedA
     -- Plain setup and --recover-receipt MUST refuse.
     check ((← runSetup setupBin psql #[cfgAPath.toString]).exitCode != 0)
       "plain setup unexpectedly adopted precommitted intent"
@@ -234,6 +406,17 @@ def main (args : List String) : IO Unit := do
         ("evaluation", toJson (String.ofList (List.replicate 64 '7'))),
         ("realization", toJson (String.ofList (List.replicate 64 '8')))])]
     writePrecommit (tx "sp_man") "attach-group" cfgB plannedB
+    let legInspB ← runSetup setupBin psql #["--inspect-attach-installation", cfgBPath.toString]
+    check (legInspB.exitCode != 0 && hasSubstr legInspB.stderr "legacy precommitted intent lacks")
+      s!"legacy attach intent unexpectedly passed --inspect-attach-installation: {legInspB.stderr}"
+    let legContB ← runSetup setupBin psql #["--continue-attach-group", cfgBPath.toString]
+    check (legContB.exitCode != 0 && hasSubstr legContB.stderr "legacy precommitted intent lacks")
+      s!"legacy attach intent unexpectedly passed --continue-attach-group: {legContB.stderr}"
+    check (!(← hasAnyHydraSchema psql services "sp_src_b") &&
+           !(← hasAnyHydraSchema psql services "sp_led_b"))
+      "legacy attach intent mutated uninitialized source or ledger"
+    writePrecommit (tx "sp_src_b") "attach-group" cfgB plannedB
+    writePrecommit (tx "sp_led_b") "attach-group" cfgB plannedB
     check ((← runSetup setupBin psql #["--recover-attach-receipt", cfgBPath.toString]).exitCode != 0)
       "--recover-attach-receipt unexpectedly succeeded before receipt persistence"
     let inspB ← runSetup setupBin psql #["--inspect-attach-installation", cfgBPath.toString]
@@ -264,10 +447,20 @@ def main (args : List String) : IO Unit := do
       "lookup returned mismatched run handle"
     let .some .triggerConflict ← durable.lookupTrigger "demo" "a" "tok-a" (some false)
       | throw (IO.userError "expected force conflict on opposite bit")
+    -- 5. Same-name database replacement refusal for setup and attach-group (src & led).
+    let (host, port, user) ← parseServiceConn services "sp_part_man"
+    let rcAs ← testSameNameReplacement setupBin psql services dir host port user "a_recreate_src"
+      authA portA "sp_rc_as_src" "sp_rc_as_led" "sp_rc_as_man" false
+    let rcAl ← testSameNameReplacement setupBin psql services dir host port user "a_recreate_led"
+      authA portA "sp_rc_al_src" "sp_rc_al_led" "sp_rc_al_man" true
+    discard <| testSameNameReplacement setupBin psql services dir host port user "b_recreate_src"
+      authB portB "sp_rc_bs_src" "sp_rc_bs_led" "sp_rc_as_man" false (some (← existingManagedFrom rcAs))
+    discard <| testSameNameReplacement setupBin psql services dir host port user "b_recreate_led"
+      authB portB "sp_rc_bl_src" "sp_rc_bl_led" "sp_rc_al_man" true (some (← existingManagedFrom rcAl))
   -- With both listeners stopped, --verify-journal MUST refuse --recover-receipt.
   let cfgAPath := System.FilePath.mk dir / "setup-a.json"
   let offline ← runSetup setupBin psql #["--recover-receipt", cfgAPath.toString, "--verify-journal"]
   check (offline.exitCode != 0 && offline.stdout.isEmpty)
     s!"--verify-journal unexpectedly succeeded offline: {offline.stdout}"
   Hydra.Sql.Postgres.closePool
-  IO.println "SetupPrecommitRecovery: precommitted continuation, live journal verification, and trigger lookup verified"
+  IO.println "SetupPrecommitRecovery: precommitted continuation, OID pinning, legacy refusal, live journal verification, and trigger lookup verified"
