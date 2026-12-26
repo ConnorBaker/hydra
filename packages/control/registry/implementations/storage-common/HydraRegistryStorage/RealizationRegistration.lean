@@ -1,8 +1,8 @@
 module
 
 public import HydraRegistryRealizationApi.RealizationRegistration
+public import HydraSqlApi.Batch
 public import HydraSqlApi.Identifier
-import HydraSqlApi.Batch
 import HydraSqlApi.Reply
 import Lean.Data.Json
 
@@ -15,21 +15,15 @@ open Hydra.Realization.Registration
 public abbrev SelectedIntent := RealizationHandoff.SelectedIntent
 
 /-- Encode an arbitrary payload as lowercase hexadecimal for a SQL byte literal. -/
-public def encodeHex (bytes : ByteArray) : String :=
-  Hydra.Sql.encodeBlob bytes
+public abbrev encodeHex := Hydra.Sql.encodeBlob
+
+/-- Canonical JSON UTF-8 bytes preserving job-name segmentation. -/
+public def nameJsonBytes (name : List String) : ByteArray :=
+  (Lean.toJson name).compress.toUTF8
 
 /-- Preserve job-name segments using their Lean JSON representation. -/
 public def encodeName (name : List String) : String :=
-  encodeHex (Lean.toJson name).compress.toUTF8
-
-private def decodeHex (text : String) : IO ByteArray :=
-  Hydra.Sql.decodeBlobIO "invalid blob from SQL realization registry" text
-
-private def decodeText (encoded : String) : IO String :=
-  Hydra.Sql.decodeTextBlobIO "invalid UTF-8 from SQL realization registry" encoded
-
-private def decodeNat (digits : String) : IO Nat :=
-  Hydra.Sql.parseNatIO "invalid unsigned integer from SQL realization registry" digits
+  Hydra.Sql.encodeBlob (nameJsonBytes name)
 
 export Hydra.Sql (decodeUInt64)
 
@@ -50,9 +44,13 @@ public def decodeInventory (decodeRequest : String → IO UInt64) (answer : Stri
     let [invocation, number, encodedName, selection, ordinal, evidence, request] := row.splitOn ":"
       | throw (IO.userError "invalid inventory row from SQL realization registry")
     let attempt : Hydra.Evaluator.Journal.Attempt := ⟨← decodeUInt64 invocation, ← decodeUInt64 number⟩
-    let name ← IO.ofExcept (Lean.Json.parse (← decodeText encodedName) >>= Lean.fromJson?)
-    let origin := ⟨attempt, name, ← decodeText selection⟩
-    let intent : SelectedIntent := ⟨origin, ← decodeNat ordinal, ← decodeHex evidence⟩
+    let name ← IO.ofExcept (Lean.Json.parse
+      (← Hydra.Sql.decodeTextBlobIO "invalid UTF-8 from SQL realization registry" encodedName) >>= Lean.fromJson?)
+    let origin := ⟨attempt, name, ← Hydra.Sql.decodeTextBlobIO "invalid UTF-8 from SQL realization registry" selection⟩
+    let intent : SelectedIntent :=
+      ⟨origin,
+       ← Hydra.Sql.parseNatIO "invalid unsigned integer from SQL realization registry" ordinal,
+       ← Hydra.Sql.decodeBlobIO "invalid blob from SQL realization registry" evidence⟩
     return (intent, ⟨← decodeRequest request, 0⟩)
 
 /-- Validate a single-key realization lookup reply, rejecting ambiguous

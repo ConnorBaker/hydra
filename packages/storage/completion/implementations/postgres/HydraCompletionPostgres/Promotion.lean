@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionPostgres.Gate
+import HydraFoundation.Hex
 import Lean.Data.Json
 
 /-!
@@ -33,17 +34,10 @@ public structure Plan where
   systemId : Nat
   sourceTimeline : Nat
 
-private def hex (text : String) : Option Nat := do
-  if text.isEmpty || text.length > 8 then none else
-  text.toLower.toList.foldlM (fun result digit =>
-    if '0' ≤ digit && digit ≤ '9' then some (16 * result + (digit.toNat - '0'.toNat))
-    else if 'a' ≤ digit && digit ≤ 'f' then some (16 * result + (digit.toNat - 'a'.toNat + 10))
-    else none) 0
-
 /-- Interpret PostgreSQL's two unsigned 32-bit hex halves as a byte position. -/
 public def lsn? (encoded : String) : Option Nat := do
   let [high, low] := encoded.splitOn "/" | none
-  return (← hex high) * UInt32.size + (← hex low)
+  return (← Hydra.Hex.parseUInt32Hex? high) * UInt32.size + (← Hydra.Hex.parseUInt32Hex? low)
 
 private def fields (line : String) : List String :=
   (line.replace "\t" " " |>.splitOn " ").filter (!·.isEmpty)
@@ -71,12 +65,26 @@ private def systemIdQuery := "(SELECT system_identifier::text FROM pg_catalog.pg
 
 private def sourceCheckpoint := "(SELECT timeline_id FROM pg_catalog.pg_control_checkpoint())"
 
-private def Plan.valid (plan : Plan) : Bool :=
+/-- Validate that a promotion plan has distinct endpoints, valid system ID/timeline,
+and a matching `postgres:<systemId>` lineage watermark. -/
+public def Plan.valid (plan : Plan) : Bool :=
   plan.request.valid && plan.request.expected.writer != plan.request.candidate.writer &&
     plan.old.database != plan.candidate.database && plan.systemId > 0 &&
     plan.sourceTimeline > 0 && plan.sourceTimeline < UInt32.size &&
     plan.request.watermark.lineage == s!"postgres:{plan.systemId}" &&
     plan.request.watermark.offset < UInt64.size
+
+/-- A promotion plan validated against `Plan.valid`. -/
+public structure VerifiedPlan where
+  private mk ::
+  /-- Underlying promotion plan. -/
+  plan : Plan
+  /-- Proof that the plan passed `Plan.valid`. -/
+  isValid : plan.valid = true
+
+/-- Validate a `Plan`, returning a proof-carrying `VerifiedPlan` on success. -/
+public def VerifiedPlan.ofPlan? (plan : Plan) : Option VerifiedPlan :=
+  if h : plan.valid = true then some ⟨plan, h⟩ else none
 
 private def writerAssertion (plan : Plan) (timeline : Nat) : String :=
   s!"DO $$ BEGIN
@@ -128,11 +136,12 @@ retained canonical directory of its distinct standby. Each retry checks the
 latter on the replay connection. No answer is published here. -/
 public def Plan.captureRead (plan : Plan) (statement : String)
     (pin : Option Gate.WriterPin := none) (standbyDirectory : Option String := none) : IO ReadCut := do
-  if plan.valid && standbyDirectory.all (fun path =>
+  if h : plan.valid && standbyDirectory.all (fun path =>
       path.startsWith "/" && pin.any (fun writer => writer.directory != path)) then
-    let result ← plan.readTransaction pin
-      (readBatch plan statement)
-    let some cut := decodeRead plan statement result standbyDirectory
+    let verified : VerifiedPlan := ⟨plan, (Bool.and_eq_true _ _ |>.mp h).1⟩
+    let result ← verified.plan.readTransaction pin
+      (readBatch verified.plan statement)
+    let some cut := decodeRead verified.plan statement result standbyDirectory
       | throw (IO.userError "missing or invalid PostgreSQL read or insertion bound")
     return cut
   else throw (IO.userError "invalid PostgreSQL read plan")
@@ -229,7 +238,7 @@ private def checkCandidate (plan : Plan) (candidate : Candidate) : Option Checke
       some ⟨applied, none, gate⟩
     else none
   else do
-    let timeline ← candidate.timeline >>= hex
+    let timeline ← candidate.timeline >>= Hydra.Hex.parseUInt32Hex?
     let history ← candidate.history
     let fork ← directFork? history plan.sourceTimeline timeline
     let flushed ← candidate.flushed >>= lsn?
@@ -266,28 +275,33 @@ private def promote (plan : Plan) (ready : Ready) : IO Bool := do
 
 /-- Initialize the sole gate scope on the verified source database. -/
 public def provision (plan : Plan) : IO Bool := do
-  if !plan.valid then return false
-  Gate.provisionDedicated plan.old plan.request.scope plan.request.expected (writerAssertion plan plan.sourceTimeline)
+  let some verified := VerifiedPlan.ofPlan? plan | return false
+  Gate.provisionDedicated verified.plan.old verified.plan.request.scope
+    verified.plan.request.expected (writerAssertion verified.plan verified.plan.sourceTimeline)
+
+private def requirePlanM (request : Request) : PlanM VerifiedPlan := do
+  let plan ← read
+  let some verified := VerifiedPlan.ofPlan? plan | failure
+  guard (request == verified.plan.request)
+  return verified
 
 private def fenceM (request : Request) : PlanM Fence := do
-  let plan ← read
-  guard (plan.valid && request == plan.request)
+  let verified ← requirePlanM request
   recoverFenceM <|> do
-    let verify := writerAssertion plan plan.sourceTimeline ++ "; " ++
+    let verify := writerAssertion verified.plan verified.plan.sourceTimeline ++ "; " ++
       Gate.dedicateStatement request.scope request.expected
-    let cutoff ← OptionT.mk (fun _ => Gate.close plan.old request verify)
+    let cutoff ← OptionT.mk (fun _ => Gate.close verified.plan.old request verify)
     let offset ← liftOption (lsn? cutoff)
     return ⟨request, ⟨request.watermark.lineage, offset⟩⟩
 
 private def replayM (request : Request) : PlanM Hydra.Completion.Promotion.Observation := do
-  let plan ← read
-  guard (plan.valid && request == plan.request)
-  let checked ← liftOption (checkCandidate plan (← observe plan))
-  return report plan checked
+  let verified ← requirePlanM request
+  let checked ← liftOption (checkCandidate verified.plan (← observe verified.plan))
+  return report verified.plan checked
 
 private def activateM (ready : Ready) : PlanM Hydra.Completion.Promotion.Observation := do
-  let plan ← read
-  guard (plan.valid && ready.request == plan.request)
+  let verified ← requirePlanM ready.request
+  let plan := verified.plan
   let required := ready.replayed.applied.offset
   let before ← liftOption (checkCandidate plan (← observe plan))
   guard (before.applied ≥ required)
@@ -313,8 +327,8 @@ public def backend (plan : Plan) : Backend where
   activate ready := (activateM ready).run.run plan
 
 private def releaseM (receipt : Receipt) : PlanM Unit := do
-  let plan ← read
-  guard (plan.valid && receipt.request == plan.request)
+  let verified ← requirePlanM receipt.request
+  let plan := verified.plan
   let checked ← liftOption (verify receipt)
   let candidate ← liftOption (checkCandidate plan (← observe plan))
   let timeline ← liftOption candidate.writerTimeline
@@ -432,16 +446,22 @@ private def promoteFenced (plan : Plan) (ready : Ready) : IO Bool := do
 private def checkFencedPromoted (plan : Plan) (candidate : FencedCandidate) :
     Option (Nat × Nat × Gate.Applied) := do
   guard (!candidate.inRecovery && candidate.systemId == toString plan.systemId)
-  let timeline ← candidate.timeline >>= hex
+  let timeline ← candidate.timeline >>= Hydra.Hex.parseUInt32Hex?
   let history ← candidate.history
   let fork ← directFork? history plan.sourceTimeline timeline
   let flushed ← candidate.flushed >>= lsn?
   let gate ← candidate.gate >>= Gate.parseState
   return (min flushed fork, timeline, gate)
 
+private def checkFencedRequest (plan : Plan) (fenceEvidence : String) (request : Request) :
+    Option VerifiedPlan := do
+  let verified ← VerifiedPlan.ofPlan? plan
+  guard (request == verified.plan.request && validFenceEvidence fenceEvidence)
+  return verified
+
 private def fencedFence (plan : Plan) (fenceEvidence : String) (request : Request) : IO (Option Fence) := do
-  unless plan.valid && request == plan.request && validFenceEvidence fenceEvidence do
-    return none
+  let some verified := checkFencedRequest plan fenceEvidence request | return none
+  let plan := verified.plan
   let candidate ← observeFenced plan
   if candidate.inRecovery then
     match checkFencedStandby plan (some fenceEvidence) candidate with
@@ -457,8 +477,8 @@ private def fencedFence (plan : Plan) (fenceEvidence : String) (request : Reques
 
 private def fencedReplay (plan : Plan) (fenceEvidence : String) (request : Request) :
     IO (Option Hydra.Completion.Promotion.Observation) := do
-  unless plan.valid && request == plan.request && validFenceEvidence fenceEvidence do
-    return none
+  let some verified := checkFencedRequest plan fenceEvidence request | return none
+  let plan := verified.plan
   let candidate ← observeFenced plan
   if candidate.inRecovery then
     match checkFencedStandby plan (some fenceEvidence) candidate with
@@ -472,8 +492,8 @@ private def fencedReplay (plan : Plan) (fenceEvidence : String) (request : Reque
 
 private def fencedActivate (plan : Plan) (fenceEvidence : String) (ready : Ready) :
     IO (Option Hydra.Completion.Promotion.Observation) := do
-  unless plan.valid && ready.request == plan.request && validFenceEvidence fenceEvidence do
-    return none
+  let some verified := checkFencedRequest plan fenceEvidence ready.request | return none
+  let plan := verified.plan
   let required := ready.replayed.applied.offset
   let before ← observeFenced plan
   if before.inRecovery then

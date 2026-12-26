@@ -208,7 +208,7 @@ public theorem Exchange.retained {calls : List Invocation} (cuts : ∀ sc, Promo
     (got : (Grpc.client authority endpoint resolve).page scope (cursor prior) 1 s = .ok rows t)
     (served : registry.page scope (cursor prior) 1 u = .ok (observe (Promotion.snapshot cuts) (.page scope (cursor prior) 1)) v) :
     rows = #[row] ∧ Issued authority calls ⟨⟨(scope, row.1), row.2.request⟩, row.2.binding⟩ row.2.attempt := by
-  have kept := protectedRow.trans (AuthorityPromotion.State.served_prefix_of_steps (Promotion.history steps) (cuts scope).served)
+  have kept := protectedRow.trans ((Promotion.projection (Issued authority calls) scope).served_prefix_of_steps steps (cuts scope).served)
   rw [next_after_prefix (Promotion.snapshot cuts) scope prior row kept] at served
   exact ⟨(EST.Out.ok.inj ((exchange.provider got).symm.trans served)).1, (cuts scope).origin (kept.subset (by simp))⟩
 

@@ -164,10 +164,14 @@ public theorem committed_offer_recovers_after_withdrawal (state : Authority) (of
     have closed := congrArg Prod.fst (retires false)
     change (ProposalRetirement.retire committed offer false).1 =
       .observed (.comparison (.recorded (.granted assignment))) at closed
-    unfold ProposalRetirement.retire at closed
     cases lookup : ProposalRetirement.lookup committed offer with
-    | some decision => simpa [lookup] using closed
-    | none => simp [lookup] at closed
+    | some decision =>
+      have := ProposalRetirement.retire_of_lookup_some committed offer false lookup
+      rw [this] at closed
+      exact congrArg some (by injection closed)
+    | none =>
+      rw [ProposalRetirement.retirement_declined committed offer lookup] at closed
+      cases closed
   exact ⟨by simp [recovered, localCaller, Caller.observe, recover, same, found],
     same ▸ held, same ▸ dispatch⟩
 

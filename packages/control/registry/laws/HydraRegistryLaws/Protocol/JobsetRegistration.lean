@@ -445,6 +445,21 @@ public inductive Provision (a : Allocation) :
   /-- Advance the active promotion state while preserving the installed policy binding. -/
   | advance {pin : ByteArray} {before after : AuthorityPromotion.State Input}
       (step : AuthorityPromotion.State.Step before after) : Provision a (some (pin, before)) (some (pin, after))
+/-- For a fixed installed policy binding `pin`, `Provision a` restricts
+`AuthorityPromotion.State.Step` via `ConstrainedStep`. -/
+@[expose] public def pinProjection (a : Allocation) (pin : ByteArray) :
+    AuthorityPromotion.MonotoneProjection (AuthorityPromotion.State Input) Input where
+  project := id
+  step := fun before after => Provision a (some (pin, before)) (some (pin, after))
+  refines := fun step => by cases step with | advance h => exact .single h
+
+omit [DecidableEq Scope] [DecidableEq Trigger] [DecidableEq Request] in
+/-- Any `Provision` step from an installed binding is a `ConstrainedStep` preserving that binding. -/
+public theorem Provision.toConstrained {pin : ByteArray} {before after : AuthorityPromotion.State Input}
+    (step : Provision a (some (pin, before)) (some (pin, after))) :
+    AuthorityPromotion.ConstrainedStep (fun _ _ => True) before after :=
+  by cases step with | advance h => exact ⟨h, trivial⟩
+
 @[expose] public def Authorized (a : Allocation) (gateway listener pin : ByteArray) : Prop :=
   (Assignment.mk a (some gateway)).binding = (Assignment.mk a (some listener)).binding ∧ (Assignment.mk a (some listener)).binding = pin
 public theorem authorized_retry {before after : AuthorityPromotion.State Input} {epoch : Nat} {view : List Input}
@@ -455,13 +470,16 @@ public theorem authorized_retry {before after : AuthorityPromotion.State Input} 
     gateway = original ∧ listener = original ∧ (recover a view).history address = some run ∧
       register a (recover a after.writer.observation) cmd = (.replayed run, recover a after.writer.observation) := by
   have retained {next} (path : Relation.ReflTransGen (Provision a) (some ((Assignment.mk a (some original)).binding, before)) next) :
-      ∃ current, next = some ((Assignment.mk a (some original)).binding, current) ∧ Relation.ReflTransGen AuthorityPromotion.State.Step before current := by
+      ∃ current, next = some ((Assignment.mk a (some original)).binding, current) ∧
+        Relation.ReflTransGen (AuthorityPromotion.ConstrainedStep (fun _ _ => True)) before current := by
     induction path with
     | refl => exact ⟨before, rfl, .refl⟩
-    | tail _ step ih => obtain ⟨_, rfl, prior⟩ := ih; cases step with | advance h => exact ⟨_, rfl, prior.tail h⟩
+    | tail _ step ih =>
+      obtain ⟨_, rfl, prior⟩ := ih
+      cases step with | advance h => exact ⟨_, rfl, prior.tail ⟨h, trivial⟩⟩
   obtain ⟨_, equal, history⟩ := retained steps; cases equal
   exact ⟨Assignment.policy_eq (authorized.1.trans authorized.2), Assignment.policy_eq authorized.2,
-    protected_retry stored covered history served candidate⟩
+    protected_retry stored covered (AuthorityPromotion.ConstrainedStep.toSteps history) served candidate⟩
 
 end
 end AllocationHistory

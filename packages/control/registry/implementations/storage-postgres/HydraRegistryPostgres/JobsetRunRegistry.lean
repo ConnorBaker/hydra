@@ -7,6 +7,7 @@ import HydraRegistryStorage.JobsetRunRegistry
 import HydraSqlApi.Batch
 import HydraSqlApi.Identifier
 import HydraSqlApi.Reply
+import HydraSqlPostgres.Codec
 
 /-!
 # Jobset run registration in PostgreSQL
@@ -86,7 +87,7 @@ CREATE OR REPLACE FUNCTION hydra_jobset_run_registry.register_run(
 $legacy$;
 "#
 
-private def blob (value : ByteArray) : String := s!"decode('{Hydra.Sql.encodeBlob value}', 'hex')"
+private def blob (value : ByteArray) : String := Hydra.Sql.Postgres.sqlBytes value
 
 private def equalBytes (column : String) (value : ByteArray) : String :=
   let literal := blob value

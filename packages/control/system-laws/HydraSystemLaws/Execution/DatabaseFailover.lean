@@ -70,9 +70,9 @@ public theorem history {before closed after : AuthorityHandoff.State Call} {old 
       InvocationHistory.Explains step History.empty (calls ++ more) snapshot ∧ Retains (calls ++ more) := by
   have kept := AuthorityHandoff.State.authorized_reply_survives allowed (drain.trans transfer) served
   have excluded := AuthorityHandoff.State.cached_route_fenced fenced transfer
-  have older := (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines drain)).1
+  have older := (AuthorityHandoff.State.projection.preserves_of_steps drain).1
   have advance : closed.authority.writer.epoch < fresh := Nat.lt_of_le_of_ne
-    ((AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines transfer)).1.trans_eq served.1.2.symm)
+    ((AuthorityHandoff.State.projection.preserves_of_steps transfer).1.trans_eq served.1.2.symm)
     fun eq => excluded (eq.symm ▸ served.1)
   have lt := Nat.lt_of_le_of_lt (allowed.1.2.trans_le older) advance
   refine ⟨lt, fun stale => lt.ne (stale.2.trans served.1.2.symm), kept, ?_⟩

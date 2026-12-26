@@ -158,8 +158,8 @@ public def Serves (issued : Input → Evaluator.Journal.Attempt → Prop)
 private theorem member (served : Serves issued before scope view)
     (saved : row ∈ before.protectedLog) : row ∈ view.rows scope := by
   obtain ⟨cut, steps, eq⟩ := served; rw [eq]
-  exact (AuthorityPromotion.State.served_prefix_of_steps
-    (Protocol.JobsetRegistration.Promotion.history steps) cut.served).subset saved
+  exact (Protocol.JobsetRegistration.Promotion.projection issued scope).served_prefix_of_steps
+    steps cut.served |>.subset saved
 
 /-- A later successful latest read names the protected row itself or
 a strictly newer invocation. Every such row has an invocation witness. -/

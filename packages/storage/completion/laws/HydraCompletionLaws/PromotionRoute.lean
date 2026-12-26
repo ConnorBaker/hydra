@@ -269,8 +269,8 @@ private theorem handoff_recovery {before closed after : AuthorityHandoff.State �
     (fenced : closed.admission = .fenced) (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after) (later : after.CanAuthorize laterEpoch laterLog) :
     ¬ after.CanUse epoch ∧ log <+: laterLog :=
   ⟨fun stale => AuthorityHandoff.State.cached_route_fenced fenced history
-    ((Nat.le_antisymm (Nat.le_trans (Nat.le_of_eq authorized.1.2) (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines drain)).1)
-      (Nat.le_trans (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines history)).1 (Nat.le_of_eq stale.2.symm))) ▸ stale),
+    ((Nat.le_antisymm (Nat.le_trans (Nat.le_of_eq authorized.1.2) (AuthorityHandoff.State.projection.preserves_of_steps drain).1)
+      (Nat.le_trans (AuthorityHandoff.State.projection.preserves_of_steps history).1 (Nat.le_of_eq stale.2.symm))) ▸ stale),
     AuthorityHandoff.State.authorized_reply_survives authorized (drain.trans history) later⟩
 
 /-- After the route service closes, a cached client loses admission. Every
@@ -313,7 +313,7 @@ private theorem replay_after_install_handoff {before closed after : AuthorityHan
 private theorem run_completed {routes : Routes} {s t : World} {promotion : VerifiedPromotion}
     (observed : routes.begin promotion.ready.request s = .ok (.completed promotion.receipt) t) (backend : Backend) :
     Promotion.run routes backend promotion.ready.request s = .ok (.published promotion.receipt) t := by
-  simp only [Promotion.run, promotion.ready.valid, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+  simp only [Promotion.run, Promotion.runM, promotion.ready.valid, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
     EIO.bind_of_ok _ observed, replayReceipt, verify_receipt, Option.isSome_some, and_true,
     show promotion.receipt.request = promotion.ready.request from rfl]
   exact EIO.pure_eq _ t

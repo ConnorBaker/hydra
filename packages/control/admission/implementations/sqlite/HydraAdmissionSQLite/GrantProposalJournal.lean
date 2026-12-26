@@ -4,6 +4,7 @@ public import HydraAdmission.GrantProposalJournal
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
+import HydraSqlApi.Reply
 import Lean.Data.Json
 
 /-! Exact caller-side preparation and receipt recovery in a dedicated SQLite
@@ -51,21 +52,21 @@ private def parseEntry (row : String) : IO State := do
   let #[request, generation, operation, claimant, expected, descriptor, receipt] := fields
     | throw (IO.userError "invalid row from SQLite grant proposal journal")
   let expected : Option String ← IO.ofExcept (fromJson? expected)
-  let expected ← expected.mapM fun digits => do
-    let some stamp := digits.toNat?
-      | throw (IO.userError "invalid expected assignment from SQLite grant proposal journal")
-    return stamp
+  let expected ← expected.mapM fun digits =>
+    IO.ofExcept (Sql.parseNat "invalid expected assignment from SQLite grant proposal journal" digits)
   let descriptor : String ← IO.ofExcept (fromJson? descriptor)
-  let call : Call :=
-    ⟨⟨← decodeJsonUInt64 request, ← decodeJsonUInt64 generation⟩,
-      ← decodeJsonUInt64 operation, ⟨← decodeJsonUInt64 claimant, expected, descriptor⟩⟩
   let receipt : Option String ← IO.ofExcept (fromJson? receipt)
-  match receipt with
-  | none => return .pending call
-  | some encoded =>
-    let .recorded result ← Sql.parseGrantResult encoded
-      | throw (IO.userError "invalid receipt from SQLite grant proposal journal")
-    return .settled call result
+  buildState
+    (key := ⟨← decodeJsonUInt64 request, ← decodeJsonUInt64 generation⟩)
+    (operation := ← decodeJsonUInt64 operation)
+    (claimant := ← decodeJsonUInt64 claimant)
+    (expected := expected)
+    (descriptor := descriptor)
+    (receipt := receipt)
+    (parseReceipt := fun encoded => do
+      let .recorded result ← Sql.parseGrantResult encoded
+        | throw (IO.userError "invalid receipt from SQLite grant proposal journal")
+      return result)
 
 private structure SQLiteCtx where
   executable : System.FilePath

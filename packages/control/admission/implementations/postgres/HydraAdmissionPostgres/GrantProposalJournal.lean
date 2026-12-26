@@ -4,6 +4,7 @@ public import HydraAdmission.GrantProposalJournal
 public import HydraSqlPostgres.Transaction
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
+import HydraSqlApi.Reply
 import HydraSqlPostgres.Codec
 
 /-! Exact preparation and receipt recovery for callers sharing one PostgreSQL
@@ -54,16 +55,20 @@ private def parseEntry (row : String) : IO State := do
   let invalid := IO.userError "invalid row from PostgreSQL grant proposal journal"
   let [request, generation, operation, claimant, stamp, hex, receipt] := row.splitOn ":"
     | throw invalid
-  let expected ← if stamp.isEmpty then pure none else do
-    let some value := stamp.toNat? | throw invalid
-    pure (some value)
+  let expected ← if stamp.isEmpty then pure none else
+    some <$> IO.ofExcept (Sql.parseNat "invalid row from PostgreSQL grant proposal journal" stamp)
   let some descriptor := Sql.decodeBlob hex >>= String.fromUTF8? | throw invalid
   let decode := Sql.decodeUInt64
-  let call : Call := ⟨⟨← decode request, ← decode generation⟩, ← decode operation,
-    ⟨← decode claimant, expected, descriptor⟩⟩
-  if receipt.isEmpty then return .pending call
-  let .recorded result ← Sql.parseGrantResult receipt | throw invalid
-  return .settled call result
+  buildState
+    (key := ⟨← decode request, ← decode generation⟩)
+    (operation := ← decode operation)
+    (claimant := ← decode claimant)
+    (expected := expected)
+    (descriptor := descriptor)
+    (receipt := if receipt.isEmpty then none else some receipt)
+    (parseReceipt := fun encoded => do
+      let .recorded result ← Sql.parseGrantResult encoded | throw invalid
+      return result)
 
 private structure ScopeCtx where
   execute : Transaction

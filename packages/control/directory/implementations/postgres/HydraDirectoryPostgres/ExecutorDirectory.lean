@@ -3,8 +3,8 @@ module
 public import HydraDirectoryApi.ExecutorDirectory
 public import HydraSqlPostgres.Transaction
 import HydraWorker.ReservationScope.Core
-import HydraFoundation.Hex
 import HydraSqlApi.Identifier
+import HydraSqlApi.Reply
 
 /-! Persistent executor routes for a named reservation history. Provision a
 dedicated directory once. Every operation checks the pin in its transaction.
@@ -70,7 +70,42 @@ public def provision (execute : Transaction) (id : Identity) : IO Unit := do
   unless (← execute (schema ++ insert ++ verify) false).isEmpty do
     throw (IO.userError "unexpected executor directory provisioning result")
 
-private def blob (text : String) : String := s!"decode('{Hex.encode text.toUTF8}', 'hex')"
+/-- Validated executor service endpoint with a nonblank host and nonzero 16-bit port. -/
+public structure ServiceAddress where
+  private mk ::
+  /-- Nonblank host name or address accepted by the caller's transport. -/
+  host : String
+  /-- Service port in the range `1..65535`. -/
+  port : Nat
+  /-- Proof that `host` is nonblank after ASCII trimming. -/
+  hostNonblank : (!host.trimAscii.isEmpty) = true
+  /-- Proof that `port` is strictly positive. -/
+  portPos : 0 < port
+  /-- Proof that `port` fits in `UInt16`. -/
+  portBound : port < UInt16.size
+  deriving DecidableEq
+
+/-- Validate an `Address` into a proof-carrying `ServiceAddress`. -/
+public def ServiceAddress.ofAddress? (address : Address) : Option ServiceAddress :=
+  if hHost : (!address.host.trimAscii.isEmpty) = true then
+    if hPos : 0 < address.port then
+      if hBound : address.port < UInt16.size then
+        some ⟨address.host, address.port, hHost, hPos, hBound⟩
+      else none
+    else none
+  else none
+
+/-- Project a validated `ServiceAddress` back to an `Address`. -/
+@[expose] public def ServiceAddress.toAddress (address : ServiceAddress) : Address :=
+  ⟨address.host, address.port⟩
+
+private abbrev parseBoolIO (trueTok falseTok message reply : String) : IO Bool :=
+  if reply == trueTok then pure true
+  else if reply == falseTok then pure false
+  else throw (IO.userError message)
+
+private def blob (text : String) : String :=
+  (Hydra.Sql.Postgres.PgHex.ofUtf8 text).sqlBytea
 
 -- The empty byte string is reserved for realization.
 private def key : Role → IO (UInt64 × String)
@@ -85,30 +120,27 @@ private def write (execute : Transaction) (verify : String) (role : Role) (expec
   let prior := s!"claimant = {claimant} AND journal = {blob journal} AND revision = {expected}"
   let command ← match change with
     | .register worker address => do
-      unless !address.host.trimAscii.isEmpty && address.port > 0 && address.port < UInt16.size do
-        throw (IO.userError "expected a host and a nonzero service port")
+      let some validAddr := ServiceAddress.ofAddress? address
+        | throw (IO.userError "expected a host and a nonzero service port")
       if expected == 0 then
         pure s!"INSERT INTO hydra_executor_directory.roles
-          VALUES ({claimant}, {blob journal}, 1, {blob worker.text}, {blob address.host}, {address.port}, false)
+          VALUES ({claimant}, {blob journal}, 1, {blob worker.text}, {blob validAddr.host}, {validAddr.port}, false)
           ON CONFLICT DO NOTHING"
       else
         pure s!"UPDATE hydra_executor_directory.roles SET revision = revision + 1,
-          worker = {blob worker.text}, host = {blob address.host}, port = {address.port}, draining = false
+          worker = {blob worker.text}, host = {blob validAddr.host}, port = {validAddr.port}, draining = false
           WHERE {prior}"
     | .drain => pure s!"UPDATE hydra_executor_directory.roles SET revision = revision + 1,
         draining = true WHERE {prior} AND worker IS NOT NULL"
     | .withdraw => pure s!"UPDATE hydra_executor_directory.roles SET revision = revision + 1,
         worker = NULL, host = NULL, port = NULL, draining = false WHERE {prior} AND worker IS NOT NULL"
-  match ← execute (verify ++ s!"WITH changed AS ({command} RETURNING 1) SELECT EXISTS (SELECT FROM changed)") false with
-  | "t" => return true
-  | "f" => return false
-  | _ => throw (IO.userError "unexpected executor directory comparison result")
+  parseBoolIO "t" "f" "unexpected executor directory comparison result"
+    (← execute (verify ++ s!"WITH changed AS ({command} RETURNING 1) SELECT EXISTS (SELECT FROM changed)") false)
 
 private def invalid := IO.userError "invalid executor directory row"
 
-private def text (encoded : String) : IO String := do
-  let some value := Hex.decode encoded >>= String.fromUTF8? | throw invalid
-  return value
+private def text (encoded : String) : IO String :=
+  Hydra.Sql.decodeTextBlobIO "invalid executor directory row" encoded
 
 private def read (execute : Transaction) (id : Identity) (verify : String) : IO (Snapshot Address) := do
   let rows ← execute (verify ++ "
@@ -120,21 +152,22 @@ private def read (execute : Transaction) (id : Identity) (verify : String) : IO 
   for row in rows.splitOn "\n" do
     let [claim, journal, rev, worker, host, port, drain] := row.splitOn ":" | throw invalid
     let claimant ← Hydra.Sql.decodeUInt64 claim
-    let some revision := rev.toNat? | throw invalid
+    let rawRev ← Hydra.Sql.parseNatIO "invalid executor directory row" rev
+    let revision : { r : Nat // 0 < r } ←
+      if h : 0 < rawRev then pure ⟨rawRev, h⟩ else throw invalid
     let role ← if journal.isEmpty then pure (.realization claimant : Role)
       else pure (.evaluation claimant (← text journal))
-    let some port := port.toNat? | throw invalid
+    let port ← Hydra.Sql.parseNatIO "invalid executor directory row" port
+    let draining ← parseBoolIO "1" "0" "invalid executor directory row" drain
     let entry ← if worker.isEmpty then do
-        unless port == 0 && host.isEmpty && drain == "0" do throw invalid
+        unless port == 0 && host.isEmpty && !draining do throw invalid
         pure none
       else do
         let worker ← IO.ofExcept (WorkerInstance.parse (← text worker))
-        let address : Address := ⟨← text host, port⟩
-        unless !address.host.trimAscii.isEmpty && 0 < port && port < UInt16.size &&
-            (drain == "1" || drain == "0") do throw invalid
-        pure (some (⟨worker, address, drain == "1"⟩ : Entry Address))
-    if revision == 0 || entries.contains role then throw invalid
-    entries := entries.insert role (revision, entry)
+        let some validAddr := ServiceAddress.ofAddress? ⟨← text host, port⟩ | throw invalid
+        pure (some (⟨worker, validAddr.toAddress, draining⟩ : Entry Address))
+    if entries.contains role then throw invalid
+    entries := entries.insert role (revision.val, entry)
   return ⟨id, entries⟩
 
 /-- Open a provisioned directory using committed snapshots on the fenced

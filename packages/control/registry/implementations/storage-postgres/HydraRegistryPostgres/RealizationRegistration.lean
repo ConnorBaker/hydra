@@ -5,6 +5,7 @@ public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraEvaluationApi.Journal
 import HydraRegistryStorage.RealizationRegistration
 import HydraSqlApi.Reply
+import HydraSqlPostgres.Codec
 
 /-! A PostgreSQL registry for attributed realization intents. The database
 retains one owned request interval and a durable origin-to-generation binding.
@@ -108,38 +109,44 @@ BEGIN
   UPDATE hydra_realization_registration.allocator SET next_request = allocation.next_request WHERE singleton;
 END; $registration_batch$;"#
 
+private def nameBytea (name : List String) : String :=
+  (Hydra.Sql.Postgres.PgHex.ofBytes (RegistrationSql.nameJsonBytes name)).sqlBytea
+
 /-- Register through an already initialized, guarded writer. The caller
 must check its original source and allocator in this same transaction. -/
 public def ensureUsing (execute : Transaction)
     (intent : Intent Attempt (List String) String ByteArray) : IO Result := do
   let origin := intent.origin
   let command := s!"SELECT hydra_realization_registration.register_intent(
-    {origin.attempt.invocation}, {origin.attempt.number}, decode('{RegistrationSql.encodeName origin.name}', 'hex'),
-    decode('{RegistrationSql.encodeHex origin.selection.toUTF8}', 'hex'),
-    '{intent.ordinal}', decode('{RegistrationSql.encodeHex intent.evidence}', 'hex'));"
+    {origin.attempt.invocation}, {origin.attempt.number}, {nameBytea origin.name},
+    {(Hydra.Sql.Postgres.PgHex.ofUtf8 origin.selection).sqlBytea},
+    '{intent.ordinal}', {Hydra.Sql.Postgres.sqlBytes intent.evidence});"
   RegistrationSql.decodeResult RegistrationSql.decodeUInt64 (← execute command false)
 
 /-- Register a batch of intents under a single transaction and allocator lock,
 returning one `Result` per input intent in positional order. -/
 public def ensureBatchUsing (execute : Transaction)
-    (intents : Array (Intent Attempt (List String) String ByteArray)) : IO (Array Result) := do
-  if intents.isEmpty then return #[]
+    (intents : Array (Intent Attempt (List String) String ByteArray)) :
+    IO { out : Array Result // out.size = intents.size } := do
+  if hEmpty : intents.isEmpty then
+    return ⟨#[], by rw [Array.isEmpty_iff.mp hEmpty]; rfl⟩
   let invs := String.intercalate ", " (intents.toList.map fun i => toString i.origin.attempt.invocation)
   let nums := String.intercalate ", " (intents.toList.map fun i => toString i.origin.attempt.number)
-  let names := String.intercalate ", " (intents.toList.map fun i =>
-    s!"decode('{RegistrationSql.encodeName i.origin.name}', 'hex')")
+  let names := String.intercalate ", " (intents.toList.map fun i => nameBytea i.origin.name)
   let sels := String.intercalate ", " (intents.toList.map fun i =>
-    s!"decode('{RegistrationSql.encodeHex i.origin.selection.toUTF8}', 'hex')")
+    (Hydra.Sql.Postgres.PgHex.ofUtf8 i.origin.selection).sqlBytea)
   let ords := String.intercalate ", " (intents.toList.map fun i => s!"'{i.ordinal}'")
   let evs := String.intercalate ", " (intents.toList.map fun i =>
-    s!"decode('{RegistrationSql.encodeHex i.evidence}', 'hex')")
+    Hydra.Sql.Postgres.sqlBytes i.evidence)
   let command := s!"SELECT hydra_realization_registration.register_intents_batch(
     ARRAY[{invs}]::numeric[], ARRAY[{nums}]::numeric[], ARRAY[{names}]::bytea[],
     ARRAY[{sels}]::bytea[], ARRAY[{ords}]::text[], ARRAY[{evs}]::bytea[]);"
   let lines := (← execute command false).splitOn "\n"
-  unless lines.length == intents.size do
+  let results ← lines.toArray.mapM (RegistrationSql.decodeResult RegistrationSql.decodeUInt64)
+  if hSize : results.size = intents.size then
+    return ⟨results, hSize⟩
+  else
     throw (IO.userError "unexpected batch registration reply count from PostgreSQL")
-  lines.toArray.mapM (RegistrationSql.decodeResult RegistrationSql.decodeUInt64)
 
 private def selections := "SELECT concat(invocation, ':', attempt, ':', encode(name, 'hex'), ':',
       encode(selection, 'hex'), ':', ordinal, ':', encode(evidence, 'hex'), ':', request_id)
@@ -212,7 +219,7 @@ public def openWith (execute : Transaction) (firstRequest lastRequest : UInt64) 
     throw (IO.userError "PostgreSQL realization registry already owns a different request interval")
   return {
     ensure := ensureUsing execute
-    ensureBatch? := some (ensureBatchUsing execute)
+    ensureBatch? := some (fun intents => Subtype.val <$> ensureBatchUsing execute intents)
     observe := observe execute
   }
 

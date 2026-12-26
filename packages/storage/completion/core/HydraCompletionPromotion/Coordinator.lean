@@ -250,37 +250,45 @@ public inductive Install where
   | conflict
   deriving DecidableEq, Repr
 
-/-- Durable routing authority for each scope. `begin` atomically compares the
-expected route and protected position and reserves an exclusive operation. It
-replays historical receipts before comparing the current route. A scope
-with a pending operation cannot issue new route observations or admit a
-different candidate. `install` compares that exact reservation, publishes
-the new route and protected watermark, and retains the receipt in one commit.
-An uncertain reply must permit an exact retry through either operation. -/
-public structure Routes where
+/-- Durable routing authority for each scope, parameterized over the effect
+monad `m`. `begin` atomically compares the expected route and protected
+position and reserves an exclusive operation. It replays historical receipts
+before comparing the current route. A scope with a pending operation cannot
+issue new route observations or admit a different candidate. `install` compares
+that exact reservation, publishes the new route and protected watermark, and
+retains the receipt in one commit. An uncertain reply must permit an exact
+retry through either operation. -/
+public structure RoutesM (m : Type → Type) where
   /-- Reserve this request or observe its already recorded receipt. -/
-  begin : Request → IO Begin
+  begin : Request → m Begin
   /-- Install only the exact checked candidate for the reservation. -/
-  install : VerifiedPromotion → IO Install
+  install : VerifiedPromotion → m Install
 
-/-- The operational capabilities trusted by a promotion. Each effect is
-idempotent under the immutable request identity, and the coordinator never
-adopts effects belonging to a different operation. -/
-public structure Backend where
+/-- IO-specialized durable routing authority. -/
+public abbrev Routes := RoutesM IO
+
+/-- The operational capabilities trusted by a promotion, parameterized over
+the effect monad `m`. Each effect is idempotent under the immutable request
+identity, and the coordinator never adopts effects belonging to a different
+operation. -/
+public structure BackendM (m : Type → Type) where
   /-- Durably exclude the former incarnation from commits and authoritative
 observations, and recover the final protected watermark. The fence stays in
 force through promotion and writer restart. -/
-  fence : Request → IO (Option Fence)
+  fence : Request → m (Option Fence)
   /-- Read the candidate's applied prefix. A writer observation here must
 confirm an activation belonging to this same reserved operation. Merely
 receiving or flushing journal bytes supplies no applied observation. -/
-  replay : Request → IO (Option Observation)
+  replay : Request → m (Option Observation)
   /-- Activate or recover the activation of this exact candidate. The
 operation checks candidate identity and history at the effect, and confirms
   the applied writer role before returning an observation. Ordinary operations
   on the candidate require admission through the published route. A delayed
   or repeated activation cannot reopen an incarnation excluded by a later fence. -/
-  activate : Ready → IO (Option Observation)
+  activate : Ready → m (Option Observation)
+
+/-- IO-specialized operational promotion capabilities. -/
+public abbrev Backend := BackendM IO
 
 /-- The boundary where a promotion was refused or awaits another observation. -/
 public inductive Stage where
@@ -313,11 +321,12 @@ private def replayReceipt (request : Request) (receipt : Receipt) (stage : Stage
   if receipt.request = request ∧ (verify receipt).isSome then .published receipt
   else .refused stage
 
-/-- Drive the exact promotion. A refusal leaves any successful reservation
-pending. An I/O error can leave an effect uncertain. Retrying the same
-request observes the durable receipt or re-observes the same fence and
-candidate. Route installation happens only after all guards pass. -/
-public def run (routes : Routes) (backend : Backend) (request : Request) : IO Result := do
+/-- Drive the exact promotion in any effect monad `m`. A refusal leaves any
+successful reservation pending. An error can leave an effect uncertain.
+Retrying the same request observes the durable receipt or re-observes the same
+fence and candidate. Route installation happens only after all guards pass. -/
+public def runM {m : Type → Type} [Monad m] (routes : RoutesM m) (backend : BackendM m)
+    (request : Request) : m Result := do
   if !request.valid then
     return .invalidRequest
   match ← routes.begin request with
@@ -336,5 +345,9 @@ public def run (routes : Routes) (backend : Backend) (request : Request) : IO Re
     | .published receipt => return replayReceipt request receipt .install
     | .refused => return .refused .install
     | .conflict => return .conflict
+
+/-- IO-specialized promotion coordinator. -/
+public abbrev run (routes : Routes) (backend : Backend) (request : Request) : IO Result :=
+  runM routes backend request
 
 end Hydra.Completion.Promotion

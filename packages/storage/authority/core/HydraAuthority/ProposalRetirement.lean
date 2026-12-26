@@ -117,11 +117,6 @@ public def lookup (state : S) (call : Call) : Option Observation :=
   | none => (state.authority.completion.lookupGrantReceipt
       call.key call.operation call.request).map .comparison
 
-/-- A retirement and a grant comparison cannot both occupy one operation key.
-With a single `WithReceipts.Map`, this holds unconditionally by construction. -/
-public def Coherent (state : S) : Prop :=
-  ∀ key, (state.retirements key).isSome → state.authority.completion.records key = none
-
 variable [DecidableEq Operation]
 
 /-- Start with the supplied authority and an empty retirement history. This
@@ -140,13 +135,16 @@ public def State.initial (authority : ReservedGrant.State Allocation Context Ope
 for a known decision before testing permission to make a fresh retirement.
 The caller identity in the request is assumed established by the interface. -/
 public def retire (state : S) (call : Call) (permitted : Bool) : Retirement × S :=
-  match lookup state call with
-  | some seen => (.observed seen, state)
-  | none =>
-    if permitted then
-      (.observed .retired,
-        { state with decisions := updateKey state.decisions (address call) (some ⟨call.request, .inl ()⟩) })
-    else (.declined, state)
+  let (outcome, decisions) :=
+    Hydra.Semantics.WithReceipts.replayOrGuard state.decisions (address call) call.request
+      (permitted = true) (fun _ => .inl ())
+  match outcome with
+  | .fresh _ => (.observed .retired, { state with decisions })
+  | .rejected => (.declined, state)
+  | .replay _ | .conflict =>
+    match lookup state call with
+    | some seen => (.observed seen, state)
+    | none => (.declined, state)
 
 omit [DecidableEq Operation] in
 private theorem lookup_missing (state : S) (call : Call) :
@@ -166,20 +164,32 @@ private theorem lookup_missing (state : S) (call : Call) :
 private theorem fresh_retirement_state (state : S) (call : Call) (missing : lookup state call = none) :
     retire state call true = (.observed .retired,
       { state with decisions := updateKey state.decisions (address call) (some ⟨call.request, .inl ()⟩) }) := by
-  simp [retire, missing]
+  have absent : state.decisions (address call) = none := (lookup_missing state call).mp missing
+  simp [retire, Hydra.Semantics.WithReceipts.replayOrGuard, absent]
 
 /-- Recording or replaying retirement leaves the whole reservation and
 assignment authority intact, including every hold. -/
 public theorem retire_preserves_authority (state : S) (call : Call) (permitted : Bool) :
     (retire state call permitted).2.authority = state.authority := by
   cases seen : lookup state call with
-  | some _ => simp [retire, seen]
+  | some _ =>
+    have hne : state.decisions (address call) ≠ none := by
+      intro absent
+      have := (lookup_missing state call).mpr absent
+      rw [this] at seen
+      cases seen
+    cases hd : state.decisions (address call) with
+    | none => exact absurd hd hne
+    | some entry =>
+      rcases entry with ⟨req, receipt⟩
+      by_cases heq : req = call.request <;>
+        simp [retire, Hydra.Semantics.WithReceipts.replayOrGuard, hd, heq, seen]
   | none =>
+    have absent : state.decisions (address call) = none := (lookup_missing state call).mp seen
     cases permitted with
-    | false => simp [retire, seen]
+    | false => simp [retire, Hydra.Semantics.WithReceipts.replayOrGuard, absent]
     | true =>
       rw [fresh_retirement_state state call seen]
-      have absent : state.decisions (address call) = none := (lookup_missing state call).mp seen
       cases state with
       | mk reservation assigned latest decisions =>
         change ReservedGrant.State.mk reservation
@@ -202,7 +212,22 @@ public theorem retire_preserves_authority (state : S) (call : Call) (permitted :
 /-- Declining a fresh retirement supplies no evidence that submission is fenced. -/
 public theorem retirement_declined (state : S) (call : Call) (missing : lookup state call = none) :
     retire state call false = (.declined, state) := by
-  simp [retire, missing]
+  have absent : state.decisions (address call) = none := (lookup_missing state call).mp missing
+  simp [retire, Hydra.Semantics.WithReceipts.replayOrGuard, absent]
+
+/-- If `lookup` already finds a decision, `retire` observes it without changing state. -/
+public theorem retire_of_lookup_some (state : S) (call : Call) (permitted : Bool) {seen : Observation}
+    (found : lookup state call = some seen) :
+    retire state call permitted = (.observed seen, state) := by
+  cases hd : state.decisions (address call) with
+  | none =>
+    have := (lookup_missing state call).mpr hd
+    rw [this] at found
+    cases found
+  | some entry =>
+    rcases entry with ⟨req, receipt⟩
+    by_cases heq : req = call.request <;>
+      simp [retire, Hydra.Semantics.WithReceipts.replayOrGuard, hd, heq, found]
 
 /-- A fresh authorized retirement records the exact binding. An exact retry
 observes the same retirement even if permission for a fresh retirement changes. -/
@@ -215,7 +240,7 @@ public theorem retire_fresh (state : S) (call : Call) (missing : lookup state ca
     rw [fresh_retirement_state state call missing]
     simp [lookup, State.retirements, updateKey]
   exact ⟨congrArg Prod.fst (fresh_retirement_state state call missing), seen,
-    fun permitted => by rw [retire, seen]⟩
+    fun permitted => retire_of_lookup_some _ _ permitted seen⟩
 
 /-- A later retirement action preserves every previously bound retirement. -/
 public theorem retire_preserves_existing (state : S) (call : Call) (permitted : Bool)
@@ -224,10 +249,10 @@ public theorem retire_preserves_existing (state : S) (call : Call) (permitted : 
     (recorded : state.retirements key = some binding) :
     (retire state call permitted).2.retirements key = some binding := by
   cases seen : lookup state call with
-  | some _ => simpa [retire, seen] using recorded
+  | some obs => simpa [retire_of_lookup_some state call permitted seen] using recorded
   | none =>
     cases permitted with
-    | false => simpa [retire, seen] using recorded
+    | false => simpa [retirement_declined state call seen] using recorded
     | true =>
       rw [fresh_retirement_state state call seen]
       have different : key ≠ address call := by
@@ -281,33 +306,6 @@ public theorem changed_retirement_conflicts (state : S) (call changed : Call)
       submit limit charge authorize eligible state changed = (.conflict, state) := by
   simp [lookup, submit, sameKey, stored, different]
 
-omit [DecidableEq Claimant] [DecidableEq Allocation] [DecidableEq Claim] [DecidableEq Work]
-  [DecidableEq Operation] in
-/-- Every state backed by a single `WithReceipts.Map` is unconditionally coherent. -/
-public theorem state_coherent (state : S) : Coherent state := by
-  intro key present
-  unfold State.retirements at present
-  unfold State.authority State.completionSlice
-  cases h : state.decisions key with
-  | none => simp [h] at present
-  | some entry =>
-    rcases entry with ⟨req, receipt | receipt⟩
-    · simp [h]
-    · simp [h] at present
-
-omit [DecidableEq Claimant] [DecidableEq Allocation] [DecidableEq Claim] [DecidableEq Work]
-  [DecidableEq Operation] in
-/-- An initial state has no contradictory retirement records. -/
-public theorem initial_coherent
-    (authority : ReservedGrant.State Allocation Context Operation Claimant Claim Work) :
-    Coherent (State.initial authority) :=
-  state_coherent _
-
-/-- An authorized fresh retirement fills a key that has no comparison record. -/
-public theorem retire_preserves_coherence (state : S) (call : Call) (permitted : Bool)
-    (_coherent : Coherent state) : Coherent (retire state call permitted).2 :=
-  state_coherent _
-
 /-- Grant operations do not change the retirement map. -/
 public theorem submit_preserves_retirements (state : S) (call : Call) :
     (submit limit charge authorize eligible state call).2.retirements = state.retirements := by
@@ -335,12 +333,6 @@ public theorem submit_preserves_retirements (state : S) (call : Call) :
         dsimp only
         rw [show updateKey state.decisions (address call) (some ⟨req, .inr receipt⟩) key = state.decisions key
           by dsimp only [updateKey]; exact ite_eq_right eq]
-
-/-- Ordinary granting preserves every retirement and cannot introduce a
-comparison at a retired key. -/
-public theorem submit_preserves_coherence (state : S) (call : Call) (_coherent : Coherent state) :
-    Coherent (submit limit charge authorize eligible state call).2 :=
-  state_coherent _
 
 private theorem submit_authority_of_not_retired (state : S) (call : Call)
     (notRetired : state.retirements (address call) = none) :
@@ -474,7 +466,7 @@ public theorem grant_then_retire (state : S) (call : Call) (assignment : Authori
   obtain ⟨held, dispatch⟩ := state.authority.fresh_grant_installs limit charge authorize eligible
     call.key call.operation call.request assignment fresh accepted
   exact ⟨by simpa [submit, notRetired] using congrArg Submission.grant accepted,
-    by simp [retire, seen],
+    fun permitted => retire_of_lookup_some _ _ permitted seen,
     by rw [authEq]; exact congrArg Reservation.State.held held,
     by rw [authEq]; exact dispatch⟩
 

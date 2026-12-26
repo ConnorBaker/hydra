@@ -100,16 +100,35 @@ public theorem Commit.origin (c : Commit issued scope before epoch row) :
     refine ⟨sent, fun mem => ?_⟩
     obtain ⟨⟨_, r⟩, known, rfl⟩ := List.mem_map.mp mem
     cases absent.symm.trans ((active _ r).mpr known)
+/-- `Step issued scope` projects monotonically onto `AuthorityPromotion.State.Step`. -/
+@[expose] public def projection (issued : Input → Attempt → Prop) (scope : Scope) :
+    AuthorityPromotion.MonotoneProjection Log Entry where
+  project := id
+  step := Step issued scope
+  refines := fun step => by
+    cases step with
+    | append => exact .single (.append _ _ _)
+    | protect h => exact .single (.protect _ _ _ h)
+    | promote h => exact .single (.promote _ _ h)
+
+/-- `Step issued scope` is a `ConstrainedStep` restricting `AuthorityPromotion.State.Step`
+to authorized scoped registrations and replicated promotions. -/
+public theorem Step.toConstrained {before after : Log} (step : Step issued scope before after) :
+    AuthorityPromotion.ConstrainedStep (fun b a =>
+      (∃ epoch row, Commit issued scope b epoch row ∧ a = b.append epoch [row]) ∨
+      (∃ epoch rows, ∃ allowed : b.CanServe epoch rows, a = b.protect epoch rows allowed) ∨
+      (∃ candidate, ∃ allowed : b.CanPromote candidate,
+        candidate.observation <+: b.writer.observation ∧ a = b.promote candidate allowed)) before after :=
+  match step with
+  | .append c => ⟨.append _ _ _, .inl ⟨_, _, c, rfl⟩⟩
+  | .protect h => ⟨.protect _ _ _ h, .inr (.inl ⟨_, _, h, rfl⟩)⟩
+  | .promote h rep => ⟨.promote _ _ h, .inr (.inr ⟨_, h, rep, rfl⟩)⟩
+
 /-- Forget the invocation and replication restrictions to use the general
 authority watermark and fencing theorems. -/
 public theorem history (steps : Relation.ReflTransGen (Step issued scope) before after) :
-    Relation.ReflTransGen AuthorityPromotion.State.Step before after := by
-  induction steps with
-  | refl => exact .refl
-  | tail _ step ih => cases step with
-    | append => exact ih.tail (.append _ _ _)
-    | protect h => exact ih.tail (.protect _ _ _ h)
-    | promote h => exact ih.tail (.promote _ _ h)
+    Relation.ReflTransGen AuthorityPromotion.State.Step before after :=
+  (projection issued scope).project_steps steps
 private structure Valid (issued : Input → Attempt → Prop) (scope : Scope) (rows : List Entry) : Prop where
   origin : ∀ r ∈ rows, issued ⟨⟨(scope, r.1), r.2.request⟩, r.2.binding⟩ r.2.attempt
   positive : ∀ r ∈ rows, 0 < invocation r
@@ -191,7 +210,7 @@ public theorem protected_replay (commit : Commit issued scope before epoch row) 
       observe (snapshot cuts) (.page scope (cursor before.writer.observation) 1) = #[row] ∧
       Service.perform replacement retry = (.replayed row.2, replacement) ∧ Service.Delivered replacement retry (.replayed row.2) := by
   intro retry
-  have seen := AuthorityPromotion.State.served_prefix_of_steps (history steps) (cuts scope).served
+  have seen := (projection issued scope).served_prefix_of_steps steps (cuts scope).served
   change (before.append epoch [row]).writer.observation <+: (cuts scope).rows at seen
   rw [appended commit] at seen
   have mem : row ∈ (cuts scope).rows := seen.subset (by simp)
