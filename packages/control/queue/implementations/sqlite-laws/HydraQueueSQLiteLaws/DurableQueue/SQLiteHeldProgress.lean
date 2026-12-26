@@ -4,6 +4,7 @@ public import HydraCompletionSQLite.ResourceReserved
 public import HydraSemantics.KeysetScan
 public import HydraQueue.DurableQueue.Cursor
 public import HydraQueueLaws.DurableQueue.HeldDecision
+public import HydraQueueLaws.NamedRealizationConsumer.Port
 public import HydraPlacementLaws.Admission.Dispatch
 public import HydraQueueSQLite.NamedRealizationConsumer
 public import HydraQueueSQLiteLaws.NamedRealizationConsumer
@@ -900,6 +901,69 @@ public theorem Scan.Window.visit (window : s.Window target start possible)
   unfold Scan.delay Scan.toHeldScan HeldScan.delay at le space; dsimp only at le space; exact ⟨d, le, by omega, by omega, read, mem, (saves d le prior).2.2.2⟩
 
 end Window
+
+/-- Concrete SQLite conformance instance for the backend-neutral
+`NamedRealizationConsumer.PreparedRowVisit` port, verified against
+`Config.client_keys`, `Config.client_at`, `Scan.Wins.exact_row`, and
+`Scan.Wins.first_row`. -/
+public def sqlitePreparedRowVisit (K : Type) [LinearOrder K] :
+    Hydra.Controller.NamedRealizationConsumer.PreparedRowVisit K where
+  Row := RecordedGrant
+  call := RecordedGrant.call
+  assignment := RecordedGrant.assignment
+  anchor := RecordedGrant.anchor
+  Config := Config
+  realizationWorkers := Config.realizationWorkers
+  openClients := Config.clients
+  client_keys := fun ok => Config.client_keys ok
+  client_at := fun ok mem => (Config.client_at ok mem).1
+  Scan := Scan K
+  scanConfig := Scan.config
+  verify := fun s id => verifySQLite id s.exe s.config.ledger
+  Read := Scan.Read
+  rows := Scan.rows
+  delay := Scan.delay
+  Wins := Scan.Wins
+  key := Scan.key
+  Matching := Scan.Matching
+  Authentic := Scan.Authentic
+  exact_row := fun win auth => win.exact_row auth
+  recurring_pairs := fun {_} {_} {_} {_} {available} auth _ _ alternates windows => by
+    refine Filter.frequently_atTop.mpr fun n => ?_
+    obtain ⟨i, later, gap, left, right, odd, seen, again, same⟩ :=
+      Filter.frequently_atTop.mp windows n
+    obtain ⟨a, ha, readA, memA, beforeA⟩ := seen.first_row auth
+    obtain ⟨b, hb, readB, memB, beforeB⟩ := again.first_row auth
+    have keys := same (min a b) (min_le_min ha hb)
+      (fun _ h => beforeA _ (lt_of_lt_of_le h (min_le_left ..)))
+      (fun _ h => beforeB _ (lt_of_lt_of_le h (min_le_right ..)))
+    dsimp only at keys
+    have eq : a = b := by
+      rcases lt_trichotomy a b with lt | rfl | gt
+      · rw [min_eq_left lt.le] at keys
+        exact (beforeB a lt (keys ▸ List.mem_map.mpr ⟨_, Array.mem_toList_iff.mpr memA, rfl⟩)).elim
+      · rfl
+      · rw [min_eq_right gt.le] at keys
+        exact (beforeA b gt (keys.symm ▸ List.mem_map.mpr ⟨_, Array.mem_toList_iff.mpr memB, rfl⟩)).elim
+    subst b
+    have halt : available (i + a) = true ∨ available (i + gap + a) = true :=
+      alternating_pair (available := ⟨available⟩) odd alternates i a
+    rcases halt with h1 | h2
+    · exact ⟨i + a, by omega, readA, memA, h1⟩
+    · exact ⟨i + gap + a, by omega, readB, memB, h2⟩
+
+/-- Concrete SQLite conformance instance for the backend-neutral
+`NamedRealizationConsumer.Dispatch.ColdScan` port, verified against
+`Cold.Stable.first`. -/
+public def sqliteColdScan (K : Type) [LinearOrder K] (c : Cold) :
+    Hydra.Controller.NamedRealizationConsumer.Dispatch.ColdScan (sqlitePreparedRowVisit K) where
+  lo := c.lo
+  hi := c.hi
+  size := c.size
+  roster := c.roster
+  windowRows := fun i => (c.window i).rows
+  Stable := c.Stable
+  first := fun hk hs => Cold.Stable.first _ hs hk
 
 end Service
 

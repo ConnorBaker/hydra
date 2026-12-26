@@ -2,7 +2,7 @@ module
 
 public import HydraQueueSQLite.NamedEvaluationMaterialization
 public import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
-public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
+public import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraEvaluation.IetsInventoryProfile.Binding
@@ -14,7 +14,7 @@ public import Mathlib.Order.Filter.AtTopBot.Basic
 import HydraFoundationProof.Distinct
 import all HydraEvaluationApi.Journal
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
-import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
+import all HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import all HydraIngestion.Ingestion
 import all HydraIngestion.EvaluationIngestion
 import all HydraQueue.ReportMaterialization.Core

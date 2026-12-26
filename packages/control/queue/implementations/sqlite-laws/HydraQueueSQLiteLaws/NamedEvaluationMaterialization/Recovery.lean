@@ -1,6 +1,7 @@
 module
 
 public import HydraFoundationProof.WP
+public import HydraQueueLaws.NamedEvaluationMaterialization.Port
 public import HydraQueueSQLiteLaws.ReportMaterialization.Streaming
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.History
 import all HydraEvaluationApi.Remote
@@ -575,5 +576,64 @@ public theorem Ready.acknowledged {s t u : World} {prior : SQLite.Rows}
   all_goals first | grind | (refine ⟨_, Array.mem_toList_iff.mp ?_, ‹_›⟩; simp_all)
 
 end OpenRange
+
+/-- Concrete SQLite checkpoint-journal descriptor inhabiting `CheckpointJournal`. -/
+@[expose] public def sqliteCheckpointJournal (sqlite ledger : System.FilePath) : CheckpointJournal where
+  Position := SQLite.Position
+  next := SQLite.Position.next
+  terminal := SQLite.Position.terminal
+  Scope := SQLite.Scope
+  Handle := SQLite.Journal
+  Grant := RecordedGrant
+  grantCall := RecordedGrant.call
+  Opened := Opened sqlite ledger
+  scopeOf := SQLite.Journal.scope
+
+/-- Concrete SQLite adapter conformance instance for the backend-neutral
+checkpoint-journal `Port`, mechanically verified against `History.saved_iff`,
+`History.admitted_origin`, `History.drained`, and `OpenRun.selected`. -/
+public def sqlitePort (sqlite ledger : System.FilePath) :
+    Port (sqliteCheckpointJournal sqlite ledger) where
+  requests := fun limits rules grant work xs =>
+    Visit.requests limits rules grant work xs
+  buildEvidence := build
+  parentAttempt := parent
+  History := fun scope limits rules grant work stream outcome xs pos state all saved =>
+    Visit.History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved
+  AdmittedOrigin := fun scope limits rules grant work stream intent key =>
+    ∃ (ε : Type) (endpoint : Endpoint ε) (journal : SQLite.Journal) (before : SQLite.Position)
+      (limit : Nat) (s t : World) (page input : Batch) (row : Row) (index : Nat),
+      Opened sqlite ledger journal ∧ journal.scope = scope ∧
+      PollAdmission endpoint journal grant work before limit s t input page ∧
+      CitedPass journal limits rules grant work page.reports t intent key ∧
+      input.reports.toList[index]? = some row ∧ stream[intent.ordinal]? = some row ∧
+      intent.ordinal = before.next + index ∧
+      (∃ earlier later, stream = earlier ++ row :: later ∧ earlier.length = intent.ordinal ∧
+        intent.origin.name ∉ earlier.map (·.report.1.name)) ∧
+      SuppliesIntent limits rules grant work row intent
+  saved_iff := fun h p => h.saved_iff p
+  admitted_origin := fun h p => h.admitted_origin p
+  drained := fun h hm hn => h.drained hm hn
+  OpenRun := fun scope limits rules grant work source raw xs state attempts =>
+    Visit.OpenRun sqlite ledger scope limits rules grant work source raw xs state attempts
+  Aligned := Aligned
+  savedCalls := Visit.savedCalls
+  DispatchedWrite := fun scope grant item key =>
+    ∃ (limits : Array Limit) (rules : Array Rule) (work : Descriptor)
+      (journal : SQLite.Journal) (registry : Writer) (prior : SQLite.Rows)
+      (before : SQLite.Position) (page : Batch) (s t u v : World) (calls : Pairs),
+      Opened sqlite ledger journal ∧ journal.scope = scope ∧
+      Registered registry limits rules grant work prior page.reports s t ∧
+      Runtime.Rounds registry (fun _ _ => pure ()) s calls t ∧ (item, key) ∈ calls ∧
+      registry.ensure item u = .ok (.registered key) v ∧
+      CheckpointWrite journal grant before page t true true
+  open_selected := fun run aligned found fresh chosen output => by
+    obtain ⟨hord, bytes, key, hbuild, hsaved, hrec, hrep,
+      journal, registry, prior, before, page, s, t, u, v, calls,
+      hopen, hscope, hreg, hrounds, hmem, hensure, hwrite⟩ :=
+      run.selected aligned found fresh chosen output
+    exact ⟨hord, bytes, key, hbuild, hsaved, hrec, hrep,
+      _, _, _, journal, registry, prior, before, page, s, t, u, v, calls,
+      hopen, hscope, hreg, hrounds, hmem, hensure, hwrite⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

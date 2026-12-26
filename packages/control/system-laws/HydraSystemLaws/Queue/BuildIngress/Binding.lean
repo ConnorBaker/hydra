@@ -1,13 +1,11 @@
 module
 
-public import HydraAdmission.LiveAdmission.Placement
 public import HydraAdmissionLaws.LiveAdmission
 public import HydraAuthorityLaws.Execution.ExecutionAuthority
-public import HydraCompletionApi.AuthorizedCompletion
-public import HydraFoundation.Hex
 public import HydraFoundationProof.WP
 public import HydraQueue.DurableQueue.RequestRange
 public import HydraQueueLaws.BuildIngress
+public import HydraQueueLaws.BuildIngress.Storage
 public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 public import HydraQueueRpcLaws.BuildIngress
@@ -36,111 +34,6 @@ open Hydra.Protocol.AuthorityCall
 open Hydra.WP Std.WP
 open Lean (Json)
 
-public abbrev Input := Unit × UInt64 × GrantRecovery.Request UInt64 String
-public abbrev Output := Unit × UInt64 × Option GrantRecovery.Result
-public abbrev Offer := LiveAdmission.Placement UInt64 UInt64 String
-public abbrev Ledger := GrantRecovery.State UInt64 UInt64 String
-
-/-- A local realization with a canonically represented SHA-256 manifest. -/
-public def LocalBuild (build : Build) : Prop :=
-  build.destination = none ∧ ∃ digest, Hex.decode build.inputManifestSha256 = some digest ∧
-    digest.size = 32 ∧ Hex.encode digest = build.inputManifestSha256
-
-/-- Request payload corresponding to one placement offer. -/
-@[expose] public def requestFor (p : Offer) : Input :=
-  ((), p.operation, ⟨p.claimant, none, p.descriptor⟩)
-
-/-- The direct origin retains the full scoped token. The policy evidence is
-the frozen target, including its selected placement offers. -/
-@[expose] public def directIntent (id : Identity) (bytes : ByteArray) : SelectedIntent :=
-  ⟨⟨⟨0, 0⟩, ["hydra.adhoc.v1", id.authority, id.history, id.scope, id.token], ""⟩, 0, bytes⟩
-
-/-- Backend-neutral storage adapter contract for scoped BuildIngress
-`Submit`/`Observe` invocations, registration transactions, and grant pages.
-Concrete adapters (SQLite, PostgreSQL, etc.) instantiate this structure in
-their own `*-laws` packages. -/
-public structure Storage where
-  /-- Backend configuration type. -/
-  Config : Type
-  /-- Opened backend handle type. -/
-  Backend : Type
-  /-- Open a scoped BuildIngress service from configuration. -/
-  openService : Config → IO (Scope × Service)
-  /-- Configuration relation tying `(config, scope, service)` to `(db, targets)`. -/
-  Configured : Config → Scope → Service → Backend → Array (Build × ByteArray) → Prop
-  /-- Every successful `openService` establishes `Configured`. -/
-  selected : ∀ {config scope service u v},
-    openService config u = .ok (scope, service) v →
-    ∃ db targets, Configured config scope service db targets
-  /-- Lookup a stored `(build, key, metadata)` row by identity. -/
-  lookup : Backend → Identity → IO (Option (Build × Key × Json))
-  /-- Direct backend registration call for `directIntent`. -/
-  ensured : Backend → Identity → ByteArray →
-    Hydra.Realization.Registration.Result → World → World → Prop
-  /-- Stored target evidence witness. -/
-  Stored : Backend → Build → Json → ByteArray → Prop
-  /-- Every lookup hit carries a `Stored` evidence witness. -/
-  stored_lookup : ∀ {db id build key json a b},
-    lookup db id a = .ok (some (build, key, json)) b →
-    ∃ bytes, Stored db build json bytes
-  /-- Every stored target is a local build with canonical SHA-256 hex. -/
-  local_stored : ∀ {db build json bytes},
-    Stored db build json bytes → LocalBuild build
-  /-- Extract the frozen build from evidence bytes. -/
-  frozenBuild? : ByteArray → Option Build
-  /-- Stored evidence bytes decode to their indexed build. -/
-  stored_frozen : ∀ {db build json bytes},
-    Stored db build json bytes → frozenBuild? bytes = some build
-  /-- Configured approval entries decode to their configured build. -/
-  configured_frozen : ∀ {config scope service db targets build bytes},
-    Configured config scope service db targets →
-    targets.find? (·.1 == build) = some (build, bytes) →
-    frozenBuild? bytes = some build
-  /-- Backend `submit` inversion on a configured handle. -/
-  submit_ok : ∀ {config scope service db targets id build result a b},
-    Configured config scope service db targets →
-    service.submit id build a = .ok result b →
-    (∃ saved k json, lookup db id a = .ok (some (saved, k, json)) b ∧
-      replay saved build k = result) ∨
-    ∃ mid, lookup db id a = .ok none mid ∧
-      ((targets.find? (·.1 == build) = none ∧ result = .rejected ∧ mid = b) ∨
-       ∃ bytes, targets.find? (·.1 == build) = some (build, bytes) ∧
-         ((result = .exhausted ∧ ensured db id bytes .exhausted mid b) ∨
-          (∃ k, result = .registered k ∧ ensured db id bytes (.registered k) mid b) ∨
-          (∃ cut saved k json, ensured db id bytes .conflict mid cut ∧
-            lookup db id cut = .ok (some (saved, k, json)) b ∧
-            replay saved build k = result)))
-  /-- Backend placement decoding predicate. -/
-  DecodedPlacements : Backend → Json → Array Offer → Prop
-  /-- Backend decision-page execution predicate. -/
-  RunDecisionPage : Backend → Identity → Key → Array Offer →
-    Authorized.Entry → Option Grant → List Output → World → World → Prop
-  /-- Backend winner row check predicate. -/
-  WinnerRow : Array Offer → Key → Authorized.Entry → Grant → Offer → Prop
-  /-- Every decision page with a winning grant checks its assignment and aligns operations. -/
-  singleton_page_some : ∀ {db id key offers entry g reads a b},
-    RunDecisionPage db id key offers entry (some g) reads a b →
-    entry.assignment = some g.assignment ∧
-      reads.map (fun x => x.2.1) = (offers.map requestFor).toList.map (fun x => x.2.1) ∧
-      ∀ p ∈ offers, p.operation = g.operation → WinnerRow offers key entry g p
-  /-- Every decision page (with or without a winning grant) aligns operations. -/
-  singleton_page_ops : ∀ {db id key offers entry g reads a b},
-    RunDecisionPage db id key offers entry g reads a b →
-    reads.map (fun x => x.2.1) = (offers.map requestFor).toList.map (fun x => x.2.1)
-  /-- Backend `observe` inversion on a configured handle. -/
-  observe_ok : ∀ {config scope service db targets q result a b},
-    Configured config scope service db targets →
-    service.observe q.id q.expected a = .ok result b →
-    observed q (q, result) ∧
-      ∀ key build decision g, result = .registered key build decision g →
-        ∃ mid json offers entry reads,
-          lookup db q.id a = .ok (some (build, key, json)) mid ∧
-          DecodedPlacements db json offers ∧
-          RunDecisionPage db q.id key offers entry g reads mid b ∧
-          entry.observe = decision ∧
-          ∀ grant, g = some grant →
-            ((), grant.operation, some (GrantRecovery.Result.recorded (.granted grant.assignment))) ∈ reads
-
 section Laws
 
 variable (S : Storage) {scope : Scope} {service : Service} {a b u v : World}
@@ -154,7 +47,7 @@ public theorem observe_answered {q : Query} {result : Observation}
     (called : Invoked scope service.observe q.id q.expected result a b) (old) :
     Answered (ObservedAt scope service a b) q old [(q, result)] (q, result) := by
   obtain ⟨_, _, hcfg⟩ := S.selected configured
-  exact answered_iff.mpr ⟨rfl, (S.observe_ok hcfg called.2).1, called⟩
+  exact answered_iff.mpr ⟨rfl, ⟨rfl, (S.observe_ok hcfg called.2).1⟩, called⟩
 
 /-- Registration reads use the stored target after checking its evidence,
 even when the current approval list has changed. -/
@@ -164,7 +57,7 @@ public theorem registered_local {expected : Option Key} {decision grant}
     LocalBuild build := by
   obtain ⟨_, _, hcfg⟩ := S.selected configured
   obtain ⟨_, _, _, _, _, lookup, _⟩ :=
-    (S.observe_ok hcfg (q := ⟨id, expected⟩) called.2).2 key build decision grant rfl
+    (S.observe_ok hcfg called.2).2 key build decision grant rfl
   obtain ⟨_, stored⟩ := S.stored_lookup lookup
   exact S.local_stored stored
 
@@ -233,9 +126,9 @@ public theorem observe_origin {expected : Option Key} {decision grant}
     (∀ k, expected = some k → k = key) ∧
       ∃ bytes, ObservedBy S config scope service id build key bytes a := by
   obtain ⟨db, targets, opened⟩ := S.selected configured
-  have obs := S.observe_ok opened (q := ⟨id, expected⟩) invoked.2
+  have obs := S.observe_ok opened invoked.2
   obtain ⟨mid, json, _, _, _, lookup, _⟩ := obs.2 key build decision grant rfl
-  exact ⟨obs.1.2, _, db, targets, mid, opened, json, lookup, (S.stored_lookup lookup).choose_spec⟩
+  exact ⟨obs.1, _, db, targets, mid, opened, json, lookup, (S.stored_lookup lookup).choose_spec⟩
 
 open RealizationInventory ReportMaterialization
 open DurableQueue (firstRealization lastRealization)
@@ -449,7 +342,7 @@ public theorem decision_read {config : S.Config} {scope : Scope} {service : Serv
         ((), grant.operation, some (GrantRecovery.Result.recorded (.granted grant.assignment))) ∈ reads := by
   obtain ⟨db, targets, opened⟩ := S.selected configured
   obtain ⟨mid, json, offers, entry, reads, hlook, hdec, hpage, hobs, hgrant⟩ :=
-    (S.observe_ok opened (q := ⟨id, expected⟩) invoked.2).2 key build decision g rfl
+    (S.observe_ok opened invoked.2).2 key build decision g rfl
   exact ⟨_, entry, offers, reads,
     ⟨db, targets, mid, json, opened, hlook, (S.stored_lookup hlook).choose_spec, hdec, hpage⟩,
     hobs, hgrant⟩

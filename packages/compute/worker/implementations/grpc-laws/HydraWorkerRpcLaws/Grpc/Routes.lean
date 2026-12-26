@@ -39,10 +39,6 @@ import all HydraTransport.Grpc.Routes
 /-! Worker listener registration, route check laws, footprint/joint/activity
 exchange laws, and evidenced Revoke projection. -/
 
-private theorem toBaseIO_ok {α : Type} {act : IO α} {a : α} {s t : Hydra.WP.World}
-    (h1 : (EIO.toBaseIO act s).1 = .ok a) (h2 : (EIO.toBaseIO act s).2 = t) : act s = .ok a t :=
-  Hydra.WP.EIO.toBaseIO_eq_ok.mp (by cases heq : EIO.toBaseIO act s; simp_all)
-
 namespace Hydra.Agent.Grpc.Footprint
 
 end Hydra.Agent.Grpc.Footprint
@@ -120,7 +116,7 @@ private theorem handleAuthorized_ok {pinned authority route q body} {s t : World
   simp only [OptionT.guard_some_iff, OptionT.lift_some_iff, EIO.lift_BaseIO_eq, EST.Out.ok.injEq] at *
   subst_vars; rename_i hmatch hpin hread; rw [← hpin.2] at hread
   obtain ⟨pin, claimant, hpair⟩ := matchesRoute_iff.mp hmatch.1; cases hpair
-  exact ⟨pin, claimant, toBaseIO_ok hread.1 (hread.2.trans hmatch.2), rfl⟩
+  exact ⟨pin, claimant, Hydra.WP.EIO.toBaseIO_ok hread.1 (hread.2.trans hmatch.2), rfl⟩
 
 private theorem observed (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
     (answer : Answers pinned authority s t q bytes) :
@@ -504,8 +500,8 @@ private theorem handleAuthorized_ok {identity authority allowed q body} (cache :
   simp only [OptionT.guard_some_iff, OptionT.lift_some_iff, EIO.lift_BaseIO_eq, EST.Out.ok.injEq] at *
   subst_vars; rename_i hlim henc hperm hraw hcall; rw [← hperm.2] at hcall
   have hval := Bool.and_eq_true_iff.mp hperm.1
-  exact ⟨_, _, _, _, (ReservationScope.permitsWorker_iff.mp hval.1).1, toBaseIO_ok hraw.1 hraw.2, hval.1, hval.2,
-    hlim.2 ▸ henc.2 ▸ toBaseIO_ok hcall.1 hcall.2, rfl, (Bool.and_eq_true_iff.mp henc.1).2⟩
+  exact ⟨_, _, _, _, (ReservationScope.permitsWorker_iff.mp hval.1).1, Hydra.WP.EIO.toBaseIO_ok hraw.1 hraw.2, hval.1, hval.2,
+    hlim.2 ▸ henc.2 ▸ Hydra.WP.EIO.toBaseIO_ok hcall.1 hcall.2, rfl, (Bool.and_eq_true_iff.mp henc.1).2⟩
 
 private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
     (handled : handle identity authority allowed cache.lookup request s = .ok (bytes, status) t)

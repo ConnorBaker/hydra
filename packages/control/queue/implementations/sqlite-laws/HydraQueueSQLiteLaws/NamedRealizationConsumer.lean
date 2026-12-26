@@ -13,6 +13,7 @@ public import HydraQueue.DurableQueue.HeldRound
 public import HydraQueueSQLite.DurableQueue.Cursor
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import Std.Data.HashMap
+public import HydraQueueLaws.NamedRealizationConsumer.Port
 public import HydraQueueLaws.WorkerDispatch.Projected
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraFoundationProof.WP
@@ -184,5 +185,17 @@ public theorem sqlite_recovered_send {id : Identity} {ledger : Ledger id}
   obtain ⟨assignment, lookup, handle⟩ := (recover_iff _ _ _).mp receipt
   obtain ⟨valid, u, checked, transport⟩ := sqlite_observed_scope _ _ _ _ _ _ _ via sent
   exact ⟨route, member, assignment, u, same, rfl, lookup, by rw [same, handle], valid, checked, transport⟩
+
+/-- Concrete SQLite conformance instance for the backend-neutral
+`Projected.VerifiedClient` port. -/
+public def sqliteVerifiedClient {id : Identity} {ledger : Ledger id}
+    {sqlite database : System.FilePath} {tr : ScopedTransport} {client : Client}
+    (via : SQLiteClient ledger sqlite database tr client) :
+    VerifiedClient ledger (fun id => verifySQLite id sqlite database) tr client where
+  pinnedRead := pinnedRead id sqlite database
+  checked := via.2.2
+  route_ok := fun h => by
+    unfold verifySQLite at h
+    exact route_ok h
 
 end Hydra.Controller.WorkerDispatch.Projected

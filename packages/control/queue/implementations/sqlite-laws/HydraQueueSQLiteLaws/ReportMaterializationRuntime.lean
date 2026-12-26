@@ -25,7 +25,7 @@ local notation "Writer" => Hydra.Controller.RealizationHandoff.Registry Journal.
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
 local notation "Row" => ReportAt (Iets.Report × String)
-local notation "Pairs" => List (Item ByteArray × Key)
+local notation "Pairs" => List (Visit.Item ByteArray × Key)
 local notation "Attempts" => List (Bool × Pairs)
 
 /-- Across an open-range durable run, the committed prefix matches the
@@ -47,7 +47,7 @@ public theorem open_run_selected_and_frontier
       (savedCalls attempts).map Prod.fst = Visit.requests limits rules grant work xs ∧
       (∀ p ∈ attempts.flatMap Prod.snd, recorded state p.1 p.2) ∧
       ordinal = earlier.length ∧ ∃ bytes key,
-        let item : Item ByteArray := ⟨⟨parent grant, rule.name, rule.output⟩, ordinal, bytes⟩
+        let item : Visit.Item ByteArray := ⟨⟨parent grant, rule.name, rule.output⟩, ordinal, bytes⟩
         build limits rules grant ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩,
           ordinal, rule.name, job⟩ rule.output = .ok bytes ∧
         (item, key) ∈ savedCalls attempts ∧ recorded state item key ∧
@@ -86,8 +86,8 @@ public theorem pass_readback_common_continuation
     {before after : SQLite.Position} {state final current : Model}
     {all saved more receipts pairs hidden : Pairs}
     {page : Batch} {prior : SQLite.Rows} {s t u r z : World}
-    {complete : Bool} {lost : Option (Item ByteArray)}
-    {left right : List (Nat × Item ByteArray)}
+    {complete : Bool} {lost : Option (Visit.Item ByteArray)}
+    {left right : List (Nat × Visit.Item ByteArray)}
     (pass : Pass registry limits rules grant work prior page.reports s t complete pairs lost)
     (effect : Hidden lost hidden)
     (earlier : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)

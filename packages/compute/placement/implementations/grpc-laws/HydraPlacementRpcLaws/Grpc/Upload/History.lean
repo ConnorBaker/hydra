@@ -643,11 +643,6 @@ private theorem call_Except {ε α : Type} (x : Except ε α) (post : α → Pro
   simp only [WP.wp, WP.trans, PredTrans.apply_mk, pushExcept]
   cases hx : x with | ok a => exact hok a hx | error e => exact herr e hx
 
-private theorem of_except_ok {ε α : Type} {x : Except ε α} {a : α} {P : Prop}
-    (h : x = .ok a) (ht : Triple x True (fun r => r = a → P) (fun _ => True)) : P := by
-  have hwp := ht.le_wp trivial; rw [h] at hwp
-  simp only [WP.wp, WP.trans, PredTrans.apply_mk, pushExcept] at hwp; exact hwp trivial
-
 section
 set_option experimental.vcgen true
 

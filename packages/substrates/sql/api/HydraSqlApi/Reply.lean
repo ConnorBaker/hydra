@@ -37,6 +37,16 @@ namespace Hydra.Sql
 @[expose] public def parseOptionalNatIO (message digits : String) : IO (Option Nat) :=
   IO.ofExcept (parseOptionalNat message digits)
 
+/-- Parse a boolean SQL reply field matching `trueTok` or `falseTok`, or return `message`. -/
+@[expose] public def parseBool (trueTok falseTok message reply : String) : Except String Bool :=
+  if reply == trueTok then .ok true
+  else if reply == falseTok then .ok false
+  else .error message
+
+/-- Parse a boolean SQL reply field matching `trueTok` or `falseTok`, or raise `message`. -/
+@[expose] public def parseBoolIO (trueTok falseTok message reply : String) : IO Bool :=
+  IO.ofExcept (parseBool trueTok falseTok message reply)
+
 /-- Decode lowercase hexadecimal bytes or return `message`. -/
 public abbrev decodeHex := decodeBlobPure
 
