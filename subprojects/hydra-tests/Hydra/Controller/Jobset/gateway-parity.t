@@ -251,4 +251,27 @@ is(post_json('/gateway/admin', { action => 'clear_queue' })->code, 200, 'clear q
 is(post_json('/gateway/admin', { action => 'upsert_account', account => { username => 'alice', roles => ['admin'] } })->code, 200, 'upsert account');
 is(post_json('/gateway/admin', { action => 'delete_account', username => 'alice' })->code, 200, 'delete account');
 
+# Public-origin deployments require HYDRA_GATEWAY_ADMIN_TOKEN for mutating /gateway/* POSTs
+{
+    local $ENV{HYDRA_WEB_PUBLIC_ORIGIN} = 'http://localhost';
+    local $ENV{HYDRA_GATEWAY_ADMIN_TOKEN} = 'secret-admin-token-42';
+    is(request(POST('http://localhost/gateway/admin',
+        Referer => 'http://localhost/',
+        Content_Type => 'application/json',
+        Content => encode_json({ action => 'pause', paused => JSON::MaybeXS::true }),
+    ))->code, 403, 'public-origin parity POST rejects missing admin token');
+    is(request(POST('http://localhost/gateway/admin',
+        Referer => 'http://localhost/',
+        'X-Hydra-Admin-Token' => 'wrong-token',
+        Content_Type => 'application/json',
+        Content => encode_json({ action => 'pause', paused => JSON::MaybeXS::true }),
+    ))->code, 403, 'public-origin parity POST rejects wrong admin token');
+    is(request(POST('http://localhost/gateway/admin',
+        Referer => 'http://localhost/',
+        'X-Hydra-Admin-Token' => 'secret-admin-token-42',
+        Content_Type => 'application/json',
+        Content => encode_json({ action => 'pause', paused => JSON::MaybeXS::true }),
+    ))->code, 200, 'public-origin parity POST accepts matching admin token');
+}
+
 done_testing;

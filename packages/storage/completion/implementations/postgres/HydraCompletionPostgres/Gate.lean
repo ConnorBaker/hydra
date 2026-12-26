@@ -267,6 +267,11 @@ public def cutoffQuery (request : Request) : String :=
         WHEN 'activated' THEN pg_catalog.to_jsonb(gate) ->> 'activated_cutoff' ELSE NULL END
       FROM hydra_authority_gate.routes AS gate WHERE scope = {textLiteral request.scope})"
 
+/-- Observe any previously persisted `fence_evidence` attestation for `scope`. -/
+public def fenceEvidenceQuery (scope : String) : String :=
+  s!"(SELECT pg_catalog.to_jsonb(gate) ->> 'fence_evidence'
+      FROM hydra_authority_gate.routes AS gate WHERE scope = {textLiteral scope})"
+
 /-- Decode an exact applied marker. Other scope states supply no evidence. -/
 public def parseState (output : String) : Option Applied :=
   match output with

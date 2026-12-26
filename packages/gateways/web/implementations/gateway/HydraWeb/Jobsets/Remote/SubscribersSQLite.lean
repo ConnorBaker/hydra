@@ -1,9 +1,8 @@
 module
 
 public import HydraJobsetApi.Service
-import HydraSqlApi.Reply
+import HydraSqlApi.ReplyPlain
 import HydraSqlSQLite.Client
-import Lean.Data.Json
 import Std.Sync.Mutex
 
 /-! Durable SQLite-backed subscriber parity wrapper for gateway `Service`s.
@@ -25,10 +24,10 @@ private def subscriberSchema : String := r#"
     receipt BLOB,
     PRIMARY KEY (build_key, subscriber_id)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS hydra_gateway_subscriber_cancels (
+    build_key BLOB PRIMARY KEY
+  ) STRICT;
 "#
-
-private def subscriberBuildKey (p n e : String) (id : Nat) (sel : Selection) : String :=
-  (Lean.toJson (p, n, e, id, sel.name, sel.output)).compress
 
 private def decodeSubscriberRow (row : String) : Except String SubscriberEntry := do
   let parts := row.splitOn ":"
@@ -60,10 +59,7 @@ private def loadSubscribers (sqlite database : System.FilePath)
   let out ← Hydra.Sql.SQLite.query sqlite database sql
   let rows := Hydra.Sql.nonEmptyLines out
   let entries ← rows.toArray.mapM fun line => IO.ofExcept (decodeSubscriberRow line)
-  return {
-    project := p, name := n, epoch := e, runId := id, selection := sel
-    activeCount := (entries.filter (·.state == .active)).size
-    subscribers := entries }
+  return BuildSubscribers.mkCanonical p n e id sel entries
 
 private def querySingle (sqlite database : System.FilePath) (sql : String) : IO String :=
   Hydra.Sql.SQLite.query sqlite database ("BEGIN IMMEDIATE;\n" ++ sql ++ "\nCOMMIT;")
@@ -105,16 +101,21 @@ public def attachSubscribersSQLite (sqlite database : System.FilePath) (service 
           let occB := Hydra.Sql.SQLite.sqlUtf8Blob occ
           let sql := s!"
             INSERT INTO hydra_gateway_subscribers (build_key, subscriber_id, owner, occurrence, withdrawn, receipt)
-              VALUES ({keyB}, {subB}, {ownB}, {occB}, 0, NULL)
+              SELECT {keyB}, {subB}, {ownB}, {occB}, 0, NULL
+              WHERE NOT EXISTS (SELECT 1 FROM hydra_gateway_subscriber_cancels WHERE build_key = {keyB})
               ON CONFLICT (build_key, subscriber_id) DO NOTHING;
-            {Hydra.Sql.casClassifySql
-              "changes() = 1"
-              "hydra_gateway_subscribers"
-              s!"build_key = {keyB} AND subscriber_id = {subB}"
-              s!"owner = {ownB} AND occurrence = {occB} AND withdrawn = 0"};"
+            SELECT CASE
+              WHEN changes() = 1 THEN 'recorded'
+              WHEN EXISTS (SELECT 1 FROM hydra_gateway_subscriber_cancels WHERE build_key = {keyB}) THEN 'cancelling'
+              ELSE COALESCE((
+                SELECT CASE WHEN owner = {ownB} AND occurrence = {occB} AND withdrawn = 0
+                  THEN 'replayed' ELSE 'conflict' END
+                FROM hydra_gateway_subscribers
+                WHERE build_key = {keyB} AND subscriber_id = {subB}), 'unknown') END;"
           match (← querySingle sqlite database sql) with
           | "recorded" => return .ok s!"subscriber {sub} registered" 1
           | "replayed" => return .ok s!"subscriber {sub} replayed" 0
+          | "cancelling" => return .conflict s!"build cancellation in progress for subscriber {sub}"
           | "conflict" => return .conflict s!"subscriber {sub} conflicts with existing registration"
           | other => throw (IO.userError s!"unexpected subscriber register reply: {other}")
       | .withdrawSubscriberReason p n e id sel sub owner =>
@@ -128,27 +129,37 @@ public def attachSubscribersSQLite (sqlite database : System.FilePath) (service 
             UPDATE hydra_gateway_subscribers
               SET withdrawn = 1
               WHERE build_key = {keyB} AND subscriber_id = {subB} AND owner = {ownB} AND withdrawn = 0;
-            SELECT CASE
-              WHEN changes() = 1 THEN
-                CASE WHEN (SELECT COUNT(*) FROM hydra_gateway_subscribers
-                  WHERE build_key = {keyB} AND withdrawn = 0) = 0
-                THEN 'withdrawn-empty' ELSE 'withdrawn-held' END
-              ELSE COALESCE((SELECT CASE
-                WHEN owner <> {ownB} THEN 'conflict'
-                ELSE 'replayed' END
-                FROM hydra_gateway_subscribers
-                WHERE build_key = {keyB} AND subscriber_id = {subB}), 'missing') END;"
+            CREATE TEMP TABLE withdraw_outcome AS
+              SELECT CASE
+                WHEN changes() = 1 THEN
+                  CASE WHEN (SELECT COUNT(*) FROM hydra_gateway_subscribers
+                    WHERE build_key = {keyB} AND withdrawn = 0) = 0
+                  THEN 'withdrawn-empty' ELSE 'withdrawn-held' END
+                ELSE COALESCE((SELECT CASE
+                  WHEN owner <> {ownB} THEN 'conflict'
+                  ELSE 'replayed' END
+                  FROM hydra_gateway_subscribers
+                  WHERE build_key = {keyB} AND subscriber_id = {subB}), 'missing') END AS status;
+            INSERT OR IGNORE INTO hydra_gateway_subscriber_cancels (build_key)
+              SELECT {keyB} WHERE (SELECT status FROM withdraw_outcome) = 'withdrawn-empty';
+            SELECT status FROM withdraw_outcome;"
           match (← querySingle sqlite database sql) with
           | "withdrawn-empty" =>
-            -- Re-read build status under `gate` after SQLite commits withdrawal so
-            -- no concurrent `registerSubscriber` or finalization can race cancellation.
-            if let some dNow ← service.run p n e id then
-              if let some buildNow := findBuild? dNow sel then
-                if buildNow.status == .pending then
-                  match ← service.parityControl (.buildControl p n e id sel .cancel) with
-                  | .invalid reason => return .invalid reason
-                  | _ => pure ()
-            return .ok s!"subscriber {sub} withdrawn" 1
+            -- Durable cancel marker blocks cross-process `registerSubscriber`
+            -- until re-read + cancellation completes.
+            try
+              if let some dNow ← service.run p n e id then
+                if let some buildNow := findBuild? dNow sel then
+                  if buildNow.status == .pending then
+                    match ← service.parityControl (.buildControl p n e id sel .cancel) with
+                    | .invalid reason => return .invalid reason
+                    | .conflict reason => return .conflict reason
+                    | .unsupported => return .unsupported
+                    | .ok _ _ | .notFound => pure ()
+              return .ok s!"subscriber {sub} withdrawn" 1
+            finally
+              discard <| querySingle sqlite database
+                s!"DELETE FROM hydra_gateway_subscriber_cancels WHERE build_key = {keyB};"
           | "withdrawn-held" =>
             return .ok s!"subscriber {sub} withdrawn" 1
           | "replayed" =>

@@ -7,7 +7,7 @@ public import HydraCompletionApi.LaunchRecovery
 public import HydraCompletionApi.Reserved
 public import HydraCompletionApi.ResourceReservation
 public import HydraSqlApi.Batch
-public import HydraSqlApi.Reply
+public import HydraSqlApi.ReplyPlain
 import HydraSqlApi.Identifier
 
 /-! Completion and grant codecs shared by the local SQL CLI adapters. -/
@@ -173,10 +173,7 @@ public def encodeBoundedBlob (limit : Nat) (message : String) (bytes : ByteArray
   return encodeBlob bytes
 
 /-- Parse a two-token boolean SQL reply or raise `message`. -/
-public def parseBoolIO (trueTok falseTok message reply : String) : IO Bool :=
-  if reply == trueTok then pure true
-  else if reply == falseTok then pure false
-  else throw (IO.userError message)
+public abbrev parseBoolIO := Hydra.Sql.parseBoolIO
 
 /-- Encode a nonempty UTF-8 worker identity or evidence string (1–4096 bytes) as lowercase hex. -/
 public def encodeLaunchPartHex (value : String) : IO String := do

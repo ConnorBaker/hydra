@@ -16,7 +16,7 @@ connection by itself supplies no proof of exclusion.
 
 namespace Hydra.Completion.Postgres.Promotion
 
-open Lean (FromJson fromJson? Json)
+open Lean (FromJson ToJson fromJson? toJson Json)
 
 open Hydra.Completion.Promotion
 
@@ -351,15 +351,58 @@ tails, H7). Requires recovery mode, unpaused replay, and both `replayLsn` and
     | _, _ => false
 
 /-- Pure check that an independent supervisor/fence confirmation token is
-present, bounded, and not merely whitespace or a timeout/liveness/healthcheck signal. -/
+present, bounded, NUL-free, and not merely whitespace or a timeout/liveness/healthcheck signal. -/
 @[expose] public def validFenceEvidence (evidence : String) : Bool :=
-  !evidence.isEmpty &&
+  !evidence.isEmpty && !evidence.contains '\x00' &&
   let trimmed := evidence.trimAscii.toString
   let lower := trimmed.toLower
   !trimmed.isEmpty && trimmed.utf8ByteSize ≤ 4096 &&
-    !lower.contains "timeout" && !lower.contains "unreachable" &&
+    !lower.contains "timeout" && !lower.contains "timed out" &&
+    !lower.contains "unreachable" && !lower.contains "connection refused" &&
     !lower.contains "healthcheck" && !lower.contains "heartbeat" &&
     !lower.contains "liveness" && !lower.contains "readiness"
+
+/-- Structured independent fencing attestation bound to one exact PostgreSQL
+cluster, former writer incarnation, and promotion operation. -/
+public structure FencePayload where
+  systemId : Nat
+  writer : String
+  epoch : Nat
+  operation : String
+  authority : String
+  confirmation : String
+  deriving DecidableEq, Repr, FromJson, ToJson
+
+/-- Pure binding check tying a `FencePayload` to a promotion `Plan`. -/
+@[expose] public def FencePayload.matchesPlan (payload : FencePayload) (plan : Plan) : Bool :=
+  payload.systemId == plan.systemId &&
+    payload.writer == plan.request.expected.writer &&
+    payload.epoch == plan.request.expected.epoch &&
+    payload.operation == plan.request.operation &&
+    !payload.authority.trimAscii.toString.isEmpty &&
+    !payload.authority.contains '\x00' &&
+    validFenceEvidence payload.confirmation
+
+/-- Proof-carrying structured fencing attestation validated against a specific `Plan`. -/
+public structure FenceAttestation (plan : Plan) where
+  private mk ::
+  /-- Parsed structured payload emitted by the fencing authority. -/
+  payload : FencePayload
+  /-- Canonical compressed JSON representation stored in `fence_evidence`. -/
+  canonicalJson : String
+  /-- Proof that the payload matches `plan` and passes termination checks. -/
+  isValid : (payload.matchesPlan plan && validFenceEvidence canonicalJson) = true
+
+/-- Parse and validate a JSON `FenceAttestation` against `plan`. -/
+public def FenceAttestation.parse (plan : Plan) (raw : String) :
+    Except String (FenceAttestation plan) := do
+  let json ← Json.parse raw.trimAscii.toString
+  let payload : FencePayload ← fromJson? json
+  let canonical := (toJson payload).compress
+  if h : (payload.matchesPlan plan && validFenceEvidence canonical) = true then
+    return ⟨payload, canonical, h⟩
+  else
+    throw "fence attestation does not match expected PostgreSQL writer, epoch, systemId, or termination rules"
 
 /-- Pure admission predicate for non-cooperative fenced PostgreSQL promotion:
 requires both valid independent fence confirmation AND a complete standby WAL
@@ -384,6 +427,7 @@ private structure FencedCandidate where
   gate : Option String
   active : Bool
   cutoff : Option String
+  fenceEvidence : Option String
   deriving FromJson
 
 private def observeFenced (plan : Plan) : IO FencedCandidate := do
@@ -403,17 +447,14 @@ private def observeFenced (plan : Plan) : IO FencedCandidate := do
           THEN pg_catalog.pg_read_file('pg_wal/' || timeline || '.history') END,
       'gate', CASE WHEN {Gate.dedicated} THEN {Gate.stateQuery plan.request} END,
       'active', {Gate.dedicated} AND {Gate.activeQuery plan.request.scope plan.request.expected},
-      'cutoff', {Gate.cutoffQuery plan.request}) FROM server"]
+      'cutoff', {Gate.cutoffQuery plan.request},
+      'fenceEvidence', {Gate.fenceEvidenceQuery plan.request.scope}) FROM server"]
   match Json.parse result >>= fromJson? with
   | .ok found => return found
   | .error _ => throw (IO.userError "invalid fenced PostgreSQL promotion observation")
 
-private def checkFencedStandby (plan : Plan) (fenceEvidence : Option String)
-    (candidate : FencedCandidate) : Except String Nat := do
-  let some ev := fenceEvidence
-    | throw "fenced promotion requires explicit independent fence confirmation"
-  unless validFenceEvidence ev do
-    throw "invalid or non-termination fence confirmation"
+private def checkFencedStandbyCore (plan : Plan) (candidate : FencedCandidate) :
+    Except String Nat := do
   unless candidate.systemId == toString plan.systemId do
     throw s!"fenced standby system identifier mismatch: {candidate.systemId}"
   let replayOpt := candidate.replay >>= lsn?
@@ -431,6 +472,12 @@ private def checkFencedStandby (plan : Plan) (fenceEvidence : Option String)
     throw s!"fenced standby replay LSN {replayOffset} precedes required watermark {plan.request.watermark.offset}"
   return replayOffset
 
+private def checkFencedStandby (plan : Plan) (attestation : FenceAttestation plan)
+    (candidate : FencedCandidate) : Except String Nat := do
+  unless candidate.fenceEvidence.all (· == attestation.canonicalJson) do
+    throw "fenced standby already records conflicting fence evidence"
+  checkFencedStandbyCore plan candidate
+
 private def promoteFenced (plan : Plan) (ready : Ready) : IO Bool := do
   let output ← plan.candidate.batch #[s!"SELECT CASE WHEN pg_catalog.pg_is_in_recovery()
         AND NOT pg_catalog.pg_is_wal_replay_paused()
@@ -443,88 +490,112 @@ private def promoteFenced (plan : Plan) (ready : Ready) : IO Bool := do
       THEN pg_catalog.pg_promote(true, 10) ELSE false END"]
   return output == "t"
 
-private def checkFencedPromoted (plan : Plan) (candidate : FencedCandidate) :
-    Option (Nat × Nat × Option Gate.Applied) := do
+private inductive PromotedGate where
+  | activeUnstaged
+  | staged (gate : Gate.Applied)
+  deriving DecidableEq
+
+private def checkFencedPromoted (plan : Plan) (expectedEvidence? : Option String)
+    (candidate : FencedCandidate) : Option (Nat × Nat × PromotedGate) := do
   guard (!candidate.inRecovery && candidate.systemId == toString plan.systemId)
   let timeline ← candidate.timeline >>= Hydra.Hex.parseUInt32Hex?
   let history ← candidate.history
   let fork ← directFork? history plan.sourceTimeline timeline
   let flushed ← candidate.flushed >>= lsn?
-  let gate := candidate.gate >>= Gate.parseState
-  guard (gate.isSome || candidate.active)
-  return (min flushed fork, timeline, gate)
+  guard (candidate.fenceEvidence.all fun existing => expectedEvidence?.all (· == existing))
+  let pgate ←
+    match candidate.gate >>= Gate.parseState with
+    | some gate => some (.staged gate)
+    | none => if candidate.active then some .activeUnstaged else none
+  return (min flushed fork, timeline, pgate)
 
-private def checkFencedRequest (plan : Plan) (fenceEvidence : String) (request : Request) :
-    Option VerifiedPlan := do
+/-- Preflight a standby (or already-promoted recovery candidate when
+`allowPromoted = true`) before invoking any destructive external fencing program. -/
+public def preflightFencedStandby (plan : Plan) (allowPromoted : Bool := false) :
+    IO (Except String Unit) := do
+  if (VerifiedPlan.ofPlan? plan).isNone then
+    return .error "invalid PostgreSQL promotion plan"
+  let candidate ← observeFenced plan
+  if !candidate.inRecovery && allowPromoted then
+    if (checkFencedPromoted plan none candidate).isSome then
+      return .ok ()
+    else
+      return .error "promoted PostgreSQL candidate failed lineage or gate preflight"
+  match checkFencedStandbyCore plan candidate with
+  | .ok _ => return .ok ()
+  | .error err => return .error err
+
+private def checkFencedRequest (plan : Plan) (request : Request) : Option VerifiedPlan := do
   let verified ← VerifiedPlan.ofPlan? plan
-  guard (request == verified.plan.request && validFenceEvidence fenceEvidence)
+  guard (request == verified.plan.request)
   return verified
 
-private def fencedFence (plan : Plan) (fenceEvidence : String) (request : Request) : IO (Option Fence) := do
-  let some verified := checkFencedRequest plan fenceEvidence request | return none
-  let plan := verified.plan
+private def fencedFence (plan : Plan) (attestation : FenceAttestation plan) (request : Request) :
+    IO (Option Fence) := do
+  if (checkFencedRequest plan request).isNone then return none
   let candidate ← observeFenced plan
   if candidate.inRecovery then
-    match checkFencedStandby plan (some fenceEvidence) candidate with
+    match checkFencedStandby plan attestation candidate with
     | .ok offset => return some ⟨request, ⟨request.watermark.lineage, offset⟩⟩
     | .error err => throw (IO.userError err)
   else
-    let some (applied, _, gate) := checkFencedPromoted plan candidate
+    let some (applied, _, pgate) := checkFencedPromoted plan (some attestation.canonicalJson) candidate
       | return none
     let some offset :=
-      (match gate with
-       | some .activated | some .closed => candidate.cutoff >>= lsn?
-       | none => if candidate.active then some applied else none)
+      (match pgate with
+       | .staged .activated | .staged .closed => candidate.cutoff >>= lsn?
+       | .activeUnstaged => some applied)
       | return none
     unless plan.request.watermark.offset ≤ offset && offset ≤ applied do return none
     return some ⟨request, ⟨request.watermark.lineage, offset⟩⟩
 
-private def fencedReplay (plan : Plan) (fenceEvidence : String) (request : Request) :
+private def fencedReplay (plan : Plan) (attestation : FenceAttestation plan) (request : Request) :
     IO (Option Hydra.Completion.Promotion.Observation) := do
-  let some verified := checkFencedRequest plan fenceEvidence request | return none
-  let plan := verified.plan
+  if (checkFencedRequest plan request).isNone then return none
   let candidate ← observeFenced plan
   if candidate.inRecovery then
-    match checkFencedStandby plan (some fenceEvidence) candidate with
+    match checkFencedStandby plan attestation candidate with
     | .ok offset => return some ⟨request, .standby, ⟨request.watermark.lineage, offset⟩⟩
     | .error err => throw (IO.userError err)
   else
-    let some (applied, _, gate) := checkFencedPromoted plan candidate
+    let some (applied, _, pgate) := checkFencedPromoted plan (some attestation.canonicalJson) candidate
       | return none
-    let role : Role := if gate == some .activated then .writer else .standby
+    let role : Role := if pgate == .staged .activated then .writer else .standby
     return some ⟨request, role, ⟨request.watermark.lineage, applied⟩⟩
 
-private def fencedActivate (plan : Plan) (fenceEvidence : String) (ready : Ready) :
+private def fencedActivate (plan : Plan) (attestation : FenceAttestation plan) (ready : Ready) :
     IO (Option Hydra.Completion.Promotion.Observation) := do
-  let some verified := checkFencedRequest plan fenceEvidence ready.request | return none
-  let plan := verified.plan
+  if (checkFencedRequest plan ready.request).isNone then return none
   let required := ready.replayed.applied.offset
   let before ← observeFenced plan
   if before.inRecovery then
-    match checkFencedStandby plan (some fenceEvidence) before with
+    match checkFencedStandby plan attestation before with
     | .ok offset =>
       unless offset ≥ required do return none
       unless ← promoteFenced plan ready do return none
     | .error err => throw (IO.userError err)
   let after ← observeFenced plan
-  let some (applied, timeline, _) := checkFencedPromoted plan after
+  let some (applied, timeline, _) := checkFencedPromoted plan (some attestation.canonicalJson) after
     | return none
   unless applied ≥ required do return none
-  unless ← Gate.stageFencedCandidate plan.candidate ready fenceEvidence (writerAssertion plan timeline) do
+  unless ← Gate.stageFencedCandidate plan.candidate ready attestation.canonicalJson
+      (writerAssertion plan timeline) do
     return none
   let opened ← observeFenced plan
-  let some (openApplied, openTimeline, openGate) := checkFencedPromoted plan opened
+  let some (openApplied, openTimeline, openGate) :=
+      checkFencedPromoted plan (some attestation.canonicalJson) opened
     | return none
-  unless openTimeline == timeline && openGate == some .activated do return none
+  unless openTimeline == timeline && openGate == .staged .activated do return none
   return some ⟨plan.request, .writer, ⟨plan.request.watermark.lineage, openApplied⟩⟩
 
 /-- Non-cooperative fenced promotion backend. Never contacts the unreachable
-former writer; instead requires explicit independent supervisor fence
-confirmation AND complete standby WAL replay (`replay_lsn = receive_lsn`,
-never bypassing partial WAL tails per H7). -/
-public def fencedBackend (plan : Plan) (fenceEvidence : String) : Backend where
-  fence := fencedFence plan fenceEvidence
-  replay := fencedReplay plan fenceEvidence
-  activate := fencedActivate plan fenceEvidence
+former writer; instead requires a proof-carrying structured `FenceAttestation`
+bound to `(systemId, expected.writer, expected.epoch, operation)` AND complete
+standby WAL replay (`replay_lsn = receive_lsn`, never bypassing partial WAL
+tails per H7). -/
+public def fencedBackend (plan : Plan) (attestation : FenceAttestation plan) : Backend where
+  fence := fencedFence plan attestation
+  replay := fencedReplay plan attestation
+  activate := fencedActivate plan attestation
 
 end Hydra.Completion.Postgres.Promotion

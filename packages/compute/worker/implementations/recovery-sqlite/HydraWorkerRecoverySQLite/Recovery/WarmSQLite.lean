@@ -120,13 +120,14 @@ public def previous := "
 -- Enrollment is atomic across the supplied fleet. Never silently close
 -- a charged identity or reset an existing gate on controller restart.
 public def enroll (scope : String) (claimants : Array UInt64) (prior : Nat) : String :=
-  let rows := String.intercalate ", " (claimants.toList.map fun x => s!"('{x}')")
+  let insertFleet :=
+    if claimants.isEmpty then ""
+    else s!"INSERT INTO fleet VALUES {String.intercalate ", " (claimants.toList.map fun x => s!"('{x}')")};\n    "
   s!"BEGIN IMMEDIATE;
     CREATE INDEX IF NOT EXISTS hydra_resource_grants_claimant ON
       hydra_resource_reserved_grants(claimant, slot_held) WHERE assignment IS NOT NULL;
     CREATE TEMP TABLE fleet (id TEXT PRIMARY KEY NOT NULL) STRICT;
-    INSERT INTO fleet VALUES {rows};
-    CREATE TEMP TABLE ready AS
+    {insertFleet}CREATE TEMP TABLE ready AS
     SELECT {active scope}
       AND EXISTS (SELECT 1 FROM hydra_resource_worker_scaler
         WHERE claimant = '' AND epoch = {prior} AND epoch < 9223372036854775807)

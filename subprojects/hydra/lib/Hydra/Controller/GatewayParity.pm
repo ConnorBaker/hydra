@@ -193,7 +193,7 @@ sub run_diagnostics_GET {
     badRequest($c, 'Invalid run reference.') unless _valid_run_query($project, $name, $epoch, $id);
     my $diag = $self->_gw_supported($c, sub { $_[0]->run_diagnostics($project, $name, $epoch, $id) }, 'Diagnostics unavailable.');
     notFound($c, 'Unknown run.') unless defined $diag;
-    my @reason_labels = map { ref($_) ? JSON::MaybeXS::encode_json($_) : "$_" }
+    my @reason_labels = map { ref($_) ? JSON::MaybeXS->new(canonical => 1)->encode($_) : "$_" }
         @{$diag->{pendingReasons} || []};
     return $self->_render($c, "Run diagnostics $project/$name/$epoch/$id", {
         diagnostics => $diag, pendingReasonLabels => \@reason_labels,

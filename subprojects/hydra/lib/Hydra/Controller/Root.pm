@@ -67,6 +67,16 @@ sub noLoginNeeded {
 }
 
 
+sub _constant_time_eq {
+    my ($a, $b) = @_;
+    return 0 unless defined($a) && defined($b) && length($a) == length($b);
+    my $diff = 0;
+    for (my $i = 0; $i < length($a); $i++) {
+        $diff |= ord(substr($a, $i, 1)) ^ ord(substr($b, $i, 1));
+    }
+    return $diff == 0;
+}
+
 sub checkPostOrigin {
     my ($c) = @_;
     return unless $c->req->method eq 'POST';
@@ -153,6 +163,12 @@ sub begin :Private {
             || $path =~ m{\Ajobset/[^/]+/[^/]+/(?:runs|run/[0-9]+/[0-9]+)\z}
             || $path =~ m{\Ajobset/[^/]+/[^/]+/build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+(?:/inputs|/log|/step/[1-9][0-9]*(?:/log/[A-Za-z0-9_-]+)?)?\z};
         checkPostOrigin($c);
+        if (defined $origin && $gateway_post && $c->req->method eq 'POST') {
+            my $expected = $ENV{HYDRA_GATEWAY_ADMIN_TOKEN} // '';
+            my $supplied = $c->req->header('X-Hydra-Admin-Token') // '';
+            accessDenied($c, 'Gateway administrative mutations require HYDRA_GATEWAY_ADMIN_TOKEN when HYDRA_WEB_PUBLIC_ORIGIN is set.')
+                unless length($expected) > 0 && _constant_time_eq($expected, $supplied);
+        }
         if (!$jobset && !$gateway_post && $c->req->method ne 'GET' && ($attempt || $c->req->method ne 'HEAD')) {
             $c->response->header('Allow', $attempt ? 'GET' : 'GET, HEAD');
             error($c, 'This page is read-only.', 405);

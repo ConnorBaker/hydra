@@ -3,7 +3,6 @@ module
 public import HydraJobsetApi.Service
 public import HydraWebLocal.Jobsets.Definition
 import HydraNixApi.Nix.Path
-import Lean.Data.Json
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Sync.Mutex
@@ -28,7 +27,7 @@ public structure DerivationEdges where
 public abbrev BuildKey := String
 
 private def buildKey (project name epoch : String) (runId : Nat) (sel : Selection) : BuildKey :=
-  (Lean.toJson (project, name, epoch, runId, sel.name, sel.output)).compress
+  subscriberBuildKey project name epoch runId sel
 
 /-- Mutable overlay synchronized with `LocalService`. -/
 public structure ParityStore where
@@ -43,6 +42,7 @@ public structure ParityStore where
   derivationEdges : Std.HashMap String DerivationEdges := {}
   attemptBindings : Std.HashMap BuildKey (Array LogAttempt) := {}
   subscribers : Std.HashMap BuildKey (Array SubscriberEntry) := {}
+  cancellingSubscribers : Std.HashSet BuildKey := {}
   storeDir : String := "/nix/store"
 
 /-- Initialize parity metadata from the initial configured jobsets and store directory. -/
@@ -258,10 +258,7 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
         clearedQueueCount := st.clearedQueueCount }
     subscribers? := some fun p n e id sel _ _ => do
       let entries := (← store.atomically get).subscribers.getD (buildKey p n e id sel) #[]
-      return {
-        project := p, name := n, epoch := e, runId := id, selection := sel
-        activeCount := (entries.filter (·.state == .active)).size
-        subscribers := entries }
+      return BuildSubscribers.mkCanonical p n e id sel entries
   }
   defaultParityQuery src overlay query
 
@@ -359,6 +356,8 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
     let key := buildKey p n e id sel
     store.atomically do
       let st ← get
+      if st.cancellingSubscribers.contains key then
+        return .conflict "build cancellation in progress"
       let cur := st.subscribers.getD key #[]
       match cur.find? (·.subscriberId == sub) with
       | some existing =>
@@ -370,26 +369,35 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
         set { st with subscribers := st.subscribers.insert key (cur.push entry) }
         return .ok s!"subscriber {sub} registered" 1
   | .withdrawSubscriberReason p n e id sel sub owner =>
+    let some detail ← hooks.run p n e id | return .notFound
+    let some build := findBuild? detail sel | return .notFound
     let key := buildKey p n e id sel
-    store.atomically do
-      let some detail ← hooks.run p n e id | return .notFound
-      let some build := findBuild? detail sel | return .notFound
+    let (result, shouldCancel) ← store.atomically do
       let st ← get
       let cur := st.subscribers.getD key #[]
       match cur.findIdx? (·.subscriberId == sub) with
-      | none => return .notFound
+      | none => return (ParityControlResult.notFound, false)
       | some idx =>
-        let some existing := cur[idx]? | return .notFound
+        let some existing := cur[idx]? | return (.notFound, false)
         if existing.owner != owner then
-          return .conflict s!"subscriber {sub} owner mismatch"
+          return (.conflict s!"subscriber {sub} owner mismatch", false)
         if existing.state == .withdrawn then
-          return .ok s!"subscriber {sub} already withdrawn" 0
+          return (.ok s!"subscriber {sub} already withdrawn" 0, false)
         let updated := cur.setIfInBounds idx { existing with state := .withdrawn }
-        set { st with subscribers := st.subscribers.insert key updated }
         let noActive := (updated.filter (·.state == .active)).isEmpty
-        if build.status == .pending && noActive then
-          discard <| hooks.cancelBuildEntry p n e id sel
-        return .ok s!"subscriber {sub} withdrawn" 1
+        let doCancel := build.status == .pending && noActive
+        let cancelling := if doCancel then st.cancellingSubscribers.insert key else st.cancellingSubscribers
+        set { st with
+          subscribers := st.subscribers.insert key updated
+          cancellingSubscribers := cancelling }
+        return (.ok s!"subscriber {sub} withdrawn" 1, doCancel)
+    if shouldCancel then
+      try
+        discard <| hooks.cancelBuildEntry p n e id sel
+      finally
+        store.atomically do
+          modify fun st => { st with cancellingSubscribers := st.cancellingSubscribers.erase key }
+    return result
   | .acknowledgeSubscriberDelivery p n e id sel sub occ receipt =>
     let some detail ← hooks.run p n e id | return .notFound
     let some _ := findBuild? detail sel | return .notFound

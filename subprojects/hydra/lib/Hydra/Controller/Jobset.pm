@@ -360,7 +360,7 @@ sub gateway_run :Chained('jobsetChain') :PathPart('run') :Args(2) {
     if ($diag && !$@) {
         $c->stash->{gatewayRunDiagnostics} = $diag;
         $c->stash->{gatewayPendingReasonLabels} = [
-            map { ref($_) ? JSON::MaybeXS::encode_json($_) : "$_" }
+            map { ref($_) ? JSON::MaybeXS->new(canonical => 1)->encode($_) : "$_" }
                 @{$diag->{pendingReasons} || []}
         ];
         $c->stash->{gatewayDiagnosticsUrl} = $c->uri_for(

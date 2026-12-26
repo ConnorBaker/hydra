@@ -172,4 +172,26 @@ public theorem fenced_admits_complete_wal_and_fence (ev : String) (pos : Nat)
     fencedPromotionAdmissible (some ev) true false (some pos) (some pos) = true := by
   simp [fencedPromotionAdmissible, walTailComplete, hv]
 
+/-- Any validated `FenceAttestation` binds the cluster `systemId` to `plan`. -/
+public theorem FenceAttestation.systemId_eq {plan : Plan} (att : FenceAttestation plan) :
+    att.payload.systemId = plan.systemId := by
+  have h := att.isValid
+  simp only [FencePayload.matchesPlan, Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1.1.1.1.1.1.1
+
+/-- Any validated `FenceAttestation` binds the fenced writer and epoch to `plan.request.expected`. -/
+public theorem FenceAttestation.expected_route_eq {plan : Plan} (att : FenceAttestation plan) :
+    att.payload.writer = plan.request.expected.writer ∧
+      att.payload.epoch = plan.request.expected.epoch := by
+  have h := att.isValid
+  simp only [FencePayload.matchesPlan, Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.1.1.1.1.1.1.2, h.1.1.1.1.1.2⟩
+
+/-- Any validated `FenceAttestation` binds the fenced operation identifier to `plan.request.operation`. -/
+public theorem FenceAttestation.operation_eq {plan : Plan} (att : FenceAttestation plan) :
+    att.payload.operation = plan.request.operation := by
+  have h := att.isValid
+  simp only [FencePayload.matchesPlan, Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1.1.1.1.2
+
 end Hydra.Completion.Postgres.Promotion

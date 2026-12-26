@@ -51,6 +51,15 @@ private def writeConfig (path : System.FilePath) (systemId : Nat) (oldConn candC
   ]
   IO.FS.writeFile path cfg.compress
 
+private def writeExecScript (path : System.FilePath) (body : String) : IO System.FilePath := do
+  IO.FS.writeFile path s!"#!/bin/sh\n{body}\n"
+  IO.setAccessRights path {
+    user := { read := true, write := true, execution := true }
+    group := { read := true, execution := true }
+    other := { read := true, execution := true }
+  }
+  return path
+
 private def waitFor (label : String) (attempts : Nat) (check : IO Bool) : IO Unit := do
   for _ in [0:attempts] do
     if ← check then return
@@ -144,7 +153,19 @@ def main (args : List String) : IO Unit := do
         "SELECT pg_is_in_recovery() AND pg_last_wal_replay_lsn() = pg_last_wal_receive_lsn() AND pg_last_wal_replay_lsn() IS NOT NULL"
       return caught == "t"
 
+    let fenceOk ← writeExecScript (root / "fence-ok.sh")
+      "printf '{\"systemId\":%s,\"writer\":\"%s\",\"epoch\":%s,\"operation\":\"%s\",\"authority\":\"supervisor-test\",\"confirmation\":\"supervisor-fenced-confirmed\"}\\n' \"$HYDRA_FENCE_SYSTEM_ID\" \"$HYDRA_FENCE_EXPECTED_WRITER\" \"$HYDRA_FENCE_EXPECTED_EPOCH\" \"$HYDRA_FENCE_OPERATION\""
+    let fenceFail ← writeExecScript (root / "fence-fail.sh") "exit 1"
+    let fenceBad ← writeExecScript (root / "fence-bad.sh")
+      "printf '{\"systemId\":%s,\"writer\":\"%s\",\"epoch\":%s,\"operation\":\"%s\",\"authority\":\"supervisor-test\",\"confirmation\":\"primary-timeout-unreachable\"}\\n' \"$HYDRA_FENCE_SYSTEM_ID\" \"$HYDRA_FENCE_EXPECTED_WRITER\" \"$HYDRA_FENCE_EXPECTED_EPOCH\" \"$HYDRA_FENCE_OPERATION\""
+    let fenceWrongEpoch ← writeExecScript (root / "fence-wrong-epoch.sh")
+      "printf '{\"systemId\":%s,\"writer\":\"%s\",\"epoch\":99,\"operation\":\"%s\",\"authority\":\"supervisor-test\",\"confirmation\":\"supervisor-fenced-confirmed\"}\\n' \"$HYDRA_FENCE_SYSTEM_ID\" \"$HYDRA_FENCE_EXPECTED_WRITER\" \"$HYDRA_FENCE_OPERATION\""
+    let fenceShouldNotRun := root / "fence-should-not-run"
+    let fenceMarker ← writeExecScript (root / "fence-marker.sh")
+      s!"touch '{fenceShouldNotRun}'\nexit 1"
+
     -- Case 1: pause replay and advance primary WAL so replay_lsn < receive_lsn.
+    -- Preflight must refuse BEFORE invoking --fence-command.
     discard <| psqlQuery psql standbySock.toString standbyPort "postgres"
       "SELECT pg_wal_replay_pause()"
     discard <| psqlQuery psql primarySock.toString primaryPort "postgres"
@@ -156,12 +177,14 @@ def main (args : List String) : IO Unit := do
 
     let lagRes ← runCmd promoter #[
       psql, sqlite, "promote", "--auto-promote",
-      "--fence-command", "echo supervisor-fenced-primary-a",
+      "--fence-command", fenceMarker.toString,
       routeDb.toString, cfgPath.toString
     ]
     require (lagRes.exitCode != 0) "auto-promote must refuse when replay_lsn != receive_lsn"
     require (lagRes.stderr.contains "refusing auto-promotion")
       s!"expected lagging refusal message, got: {lagRes.stderr}"
+    require (!(← fenceShouldNotRun.pathExists))
+      "auto-promote must not invoke --fence-command when standby preflight fails"
     let stillStandby1 ← psqlQuery psql standbySock.toString standbyPort "postgres"
       "SELECT pg_is_in_recovery()"
     require (stillStandby1 == "t") "standby must remain in recovery after lagging refusal"
@@ -181,7 +204,7 @@ def main (args : List String) : IO Unit := do
     -- Case 2: failing fence command (exit 1) must refuse promotion.
     let failRes ← runCmd promoter #[
       psql, sqlite, "promote", "--auto-promote",
-      "--fence-command", "exit 1",
+      "--fence-command", fenceFail.toString,
       routeDb.toString, cfgPath.toString
     ]
     require (failRes.exitCode != 0) "auto-promote must refuse when fence command fails"
@@ -190,17 +213,29 @@ def main (args : List String) : IO Unit := do
     require ((← psqlQuery psql standbySock.toString standbyPort "postgres" "SELECT pg_is_in_recovery()") == "t")
       "standby must remain in recovery after failed fence command"
 
-    -- Case 3: invalid fence evidence ("timeout") must refuse promotion.
+    -- Case 3: invalid fence confirmation ("timeout") must refuse promotion.
     let badEvRes ← runCmd promoter #[
       psql, sqlite, "promote", "--auto-promote",
-      "--fence-command", "echo primary-timeout-unreachable",
+      "--fence-command", fenceBad.toString,
       routeDb.toString, cfgPath.toString
     ]
     require (badEvRes.exitCode != 0) "auto-promote must refuse on invalid fence evidence"
-    require (badEvRes.stderr.contains "invalid or non-termination fence evidence")
-      s!"expected invalid fence evidence message, got: {badEvRes.stderr}"
+    require (badEvRes.stderr.contains "invalid attestation")
+      s!"expected invalid attestation message, got: {badEvRes.stderr}"
     require ((← psqlQuery psql standbySock.toString standbyPort "postgres" "SELECT pg_is_in_recovery()") == "t")
       "standby must remain in recovery after invalid fence evidence"
+
+    -- Case 3b: well-formed JSON attestation with mismatched epoch must refuse promotion.
+    let wrongEpochRes ← runCmd promoter #[
+      psql, sqlite, "promote", "--auto-promote",
+      "--fence-command", fenceWrongEpoch.toString,
+      routeDb.toString, cfgPath.toString
+    ]
+    require (wrongEpochRes.exitCode != 0) "auto-promote must refuse attestation with mismatched epoch"
+    require (wrongEpochRes.stderr.contains "invalid attestation")
+      s!"expected mismatched epoch attestation error, got: {wrongEpochRes.stderr}"
+    require ((← psqlQuery psql standbySock.toString standbyPort "postgres" "SELECT pg_is_in_recovery()") == "t")
+      "standby must remain in recovery after mismatched epoch attestation"
 
     -- Stop primary to simulate fencing; ensure standby stays caught up.
     stopCluster primaryData
@@ -212,7 +247,7 @@ def main (args : List String) : IO Unit := do
     -- Case 4: clean --watch --auto-promote --fence-command promotes epoch 0 -> 1.
     let okOut ← mustRun "clean auto-promote" promoter #[
       psql, sqlite, "promote", "--watch", "--interval", "100", "--auto-promote",
-      "--fence-command", "echo supervisor-fenced-primary-a-confirmed",
+      "--fence-command", fenceOk.toString,
       routeDb.toString, cfgPath.toString
     ]
     let receiptJson ← IO.ofExcept (Json.parse okOut)

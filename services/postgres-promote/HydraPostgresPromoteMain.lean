@@ -7,10 +7,10 @@ import HydraCompletionSql.RouteObservation
 import HydraFoundation.Cli
 import HydraSqlSQLite.Client
 
-open Lean (FromJson Json fromJson? toJson)
+open Lean (FromJson toJson)
 open Hydra.Completion.Promotion (Request run)
 open Hydra.Completion.Postgres.Promotion
-  (Plan backend fencedBackend lsn? provision release validFenceEvidence walTailComplete)
+  (FenceAttestation Plan backend fencedBackend preflightFencedStandby provision release)
 open Hydra.Completion.PromotionRoute.Postgres (isPromotableView)
 open Hydra.Agent.RecoveryPostgres.Routing (Provider ExternalConfig discoverPromotionRequest?)
 
@@ -22,7 +22,6 @@ private structure Config where
   sourceTimeline : Nat
   routeAuthority : Option ExternalConfig := none
   fenceEvidence : Option String := none
-  fenceCommand : Option String := none
   intervalMs : Option Nat := none
   deriving FromJson
 
@@ -48,7 +47,7 @@ private structure CliArgs where
   flags : FlagState
 
 private def arguments :=
-  "(provision | promote | --promote-fenced) [--fence-evidence EVID] [--fence-command CMD] [--auto-promote] [--watch] [--interval MS] [ROUTE_DB] CONFIG_JSON"
+  "(provision | promote | --promote-fenced) [--fence-evidence ATTESTATION_JSON] [--fence-command PROG] [--auto-promote] [--watch] [--interval MS] [ROUTE_DB] CONFIG_JSON"
 private def usage := "usage: hydra-postgres-promote " ++ arguments
 private def fullUsage := "usage: hydra-postgres-promote PSQL SQLITE " ++ arguments
 
@@ -68,9 +67,11 @@ private partial def parseFlagsAndPos (psql sqlite : String) (mode : PromoteMode)
     if flags.fenceCommand.isSome then .error "duplicate --fence-command"
     else parseFlagsAndPos psql sqlite mode { flags with fenceCommand := some cmd } positionals rest
   | "--auto-promote" :: rest =>
-    parseFlagsAndPos psql sqlite mode { flags with autoPromote := true } positionals rest
+    if flags.autoPromote then .error "duplicate --auto-promote"
+    else parseFlagsAndPos psql sqlite mode { flags with autoPromote := true } positionals rest
   | "--watch" :: rest =>
-    parseFlagsAndPos psql sqlite mode { flags with watch := true } positionals rest
+    if flags.watch then .error "duplicate --watch"
+    else parseFlagsAndPos psql sqlite mode { flags with watch := true } positionals rest
   | "--interval" :: msStr :: rest => do
     if flags.intervalMs.isSome then .error "duplicate --interval"
     else
@@ -94,70 +95,37 @@ private def parseArgs : List String → Except String CliArgs
     parseFlagsAndPos psql sqlite .promoteFenced {} [] rest
   | _ => Hydra.Cli.failUsage usage
 
-private structure WalTailStatus where
-  systemId : String
-  inRecovery : Bool
-  paused : Bool
-  replay : Option String
-  receive : Option String
-  deriving FromJson
+private def validateFenceProgram (prog : String) : IO String := do
+  let trimmed := prog.trimAscii.toString
+  if trimmed.isEmpty || prog.contains '\x00' then
+    throw (IO.userError "invalid empty or malformed --fence-command executable path")
+  return trimmed
 
-private def observeWalTail (plan : Plan) : IO WalTailStatus := do
-  let sql :=
-    "SELECT json_build_object(" ++
-    "'systemId', (SELECT system_identifier::text FROM pg_catalog.pg_control_system()), " ++
-    "'inRecovery', pg_catalog.pg_is_in_recovery(), " ++
-    "'paused', CASE WHEN pg_catalog.pg_is_in_recovery() THEN pg_catalog.pg_is_wal_replay_paused() ELSE false END, " ++
-    "'replay', pg_catalog.pg_last_wal_replay_lsn()::text, " ++
-    "'receive', pg_catalog.pg_last_wal_receive_lsn()::text)"
-  let result ← plan.candidate.batch #[sql]
-  match Json.parse result >>= fromJson? with
-  | .ok status => return status
-  | .error _ => throw (IO.userError "invalid PostgreSQL WAL tail observation")
-
-private def requireCaughtUpStandby (plan : Plan) (allowPromoted : Bool) : IO Bool := do
-  let status ← observeWalTail plan
-  unless status.systemId == toString plan.systemId do
-    IO.eprintln s!"hydra-postgres-promote: refusing auto-promotion due to system identifier mismatch ({status.systemId} != {plan.systemId})"
-    return false
-  if !status.inRecovery then
-    if allowPromoted then return true
-    IO.eprintln "hydra-postgres-promote: refusing auto-promotion because candidate is not in recovery"
-    return false
-  let replayOpt := status.replay >>= lsn?
-  let receiveOpt := status.receive >>= lsn?
-  unless walTailComplete status.inRecovery status.paused replayOpt receiveOpt do
-    IO.eprintln s!"hydra-postgres-promote: refusing auto-promotion (paused={status.paused}, replay={status.replay.getD "null"}, receive={status.receive.getD "null"})"
-    return false
-  return true
-
-private def runFenceCommand (cmd : String) : IO String := do
-  let trimmed := cmd.trimAscii.toString
-  if trimmed.isEmpty || trimmed.contains '\x00' then
-    throw (IO.userError "invalid empty or malformed --fence-command")
-  let output ← IO.Process.output { cmd := "/bin/sh", args := #["-c", trimmed] }
+private def runFenceProgram (prog : String) (plan : Plan) : IO (FenceAttestation plan) := do
+  let output ← IO.Process.output {
+    cmd := prog
+    args := #[]
+    env := #[
+      ("HYDRA_FENCE_SYSTEM_ID", some (toString plan.systemId)),
+      ("HYDRA_FENCE_SCOPE", some plan.request.scope),
+      ("HYDRA_FENCE_OPERATION", some plan.request.operation),
+      ("HYDRA_FENCE_EXPECTED_WRITER", some plan.request.expected.writer),
+      ("HYDRA_FENCE_EXPECTED_EPOCH", some (toString plan.request.expected.epoch)),
+      ("HYDRA_FENCE_CANDIDATE_WRITER", some plan.request.candidate.writer),
+      ("HYDRA_FENCE_CANDIDATE_EPOCH", some (toString plan.request.candidate.epoch))
+    ]
+  }
   if output.exitCode != 0 then
     let detail := output.stderr.trimAscii.toString
     throw (IO.userError (s!"fence command failed with exit code {output.exitCode}" ++
       (if detail.isEmpty then "" else s!": {detail}")))
-  let evidence := output.stdout.trimAscii.toString
-  unless validFenceEvidence evidence do
-    throw (IO.userError "fence command returned invalid or non-termination fence evidence")
-  return evidence
+  match FenceAttestation.parse plan output.stdout with
+  | .ok attestation => return attestation
+  | .error err => throw (IO.userError s!"fence command returned invalid attestation: {err}")
 
-private def runPromotionOnce (store : Hydra.Completion.PromotionRoute.Store) (plan : Plan)
-    (mode : PromoteMode) (fenceEvidence? : Option String) : IO Bool := do
-  let request := plan.request
-  let promBackend ← match mode with
-    | .promote => pure (backend plan)
-    | .promoteFenced =>
-      let some ev := fenceEvidence?
-        | throw (IO.userError "fenced promotion requires explicit --fence-evidence or config.fenceEvidence")
-      unless validFenceEvidence ev do
-        throw (IO.userError "invalid or non-termination fence evidence for --promote-fenced")
-      pure (fencedBackend plan ev)
-    | .provision => throw (IO.userError "unexpected provision mode")
-  match ← run store.routes promBackend request with
+private def executePromotion (store : Hydra.Completion.PromotionRoute.Store) (plan : Plan)
+    (promBackend : Hydra.Completion.Promotion.Backend) : IO Bool := do
+  match ← run store.routes promBackend plan.request with
   | .published receipt =>
     match ← store.releaseIfCurrent receipt (release plan) with
     | some true => pure ()
@@ -171,8 +139,20 @@ private def runPromotionOnce (store : Hydra.Completion.PromotionRoute.Store) (pl
     IO.eprintln s!"PostgreSQL promotion unobserved: {repr other}"
     return false
 
+private def runPromotionOnce (store : Hydra.Completion.PromotionRoute.Store) (plan : Plan)
+    (mode : PromoteMode) (fenceEvidence? : Option String) : IO Bool := do
+  let promBackend ← match mode with
+    | .promote => pure (backend plan)
+    | .promoteFenced =>
+      let some ev := fenceEvidence?
+        | throw (IO.userError "fenced promotion requires explicit --fence-evidence or config.fenceEvidence")
+      let attestation ← IO.ofExcept (FenceAttestation.parse plan ev)
+      pure (fencedBackend plan attestation)
+    | .provision => throw (IO.userError "unexpected provision mode")
+  executePromotion store plan promBackend
+
 private def runAutoPromotionOnce (store : Hydra.Completion.PromotionRoute.Store) (plan : Plan)
-    (fenceCmd : String) : IO Bool := do
+    (fenceProg : String) : IO Bool := do
   let view ← store.observe plan.request.scope
   let some dynamicReq := discoverPromotionRequest? plan.request.scope plan.request.candidate.writer view
     | do
@@ -183,10 +163,14 @@ private def runAutoPromotionOnce (store : Hydra.Completion.PromotionRoute.Store)
     IO.eprintln s!"hydra-postgres-promote: refusing auto-promotion for pending route targeting {dynamicReq.candidate.writer} (configured {plan.request.candidate.writer})"
     return false
   let effectivePlan := { plan with request := dynamicReq }
-  unless ← requireCaughtUpStandby effectivePlan isPending do
+  -- Verify standby lineage, gate, timeline, WAL tail, and watermark BEFORE fencing.
+  match ← preflightFencedStandby effectivePlan isPending with
+  | .error err =>
+    IO.eprintln s!"hydra-postgres-promote: refusing auto-promotion ({err})"
     return false
-  let ev ← runFenceCommand fenceCmd
-  runPromotionOnce store effectivePlan .promoteFenced (some ev)
+  | .ok () => pure ()
+  let attestation ← runFenceProgram fenceProg effectivePlan
+  executePromotion store effectivePlan (fencedBackend effectivePlan attestation)
 
 private def watchPromotion (interval : Nat) (attempt : IO Bool) : IO UInt32 := do
   let done ← Hydra.Cli.pollWithSignals interval attempt
@@ -197,21 +181,6 @@ private def watchPromotion (interval : Nat) (attempt : IO Bool) : IO UInt32 := d
 private def execute (cli : CliArgs) : IO UInt32 := do
   let config : Config ← Hydra.Cli.readJsonFile cli.configPath "invalid PostgreSQL promotion plan"
   let fenceEvidence? := cli.flags.fenceEvidence <|> config.fenceEvidence
-  let fenceCommand? := cli.flags.fenceCommand <|> config.fenceCommand
-  if cli.flags.autoPromote then
-    if cli.mode == .provision then
-      throw (IO.userError "--auto-promote is only supported with promote or --promote-fenced")
-    if cli.flags.fenceEvidence.isSome then
-      throw (IO.userError "--auto-promote cannot be combined with --fence-evidence")
-    let some cmd := fenceCommand?
-      | throw (IO.userError "--auto-promote requires --fence-command or config.fenceCommand")
-    if cmd.trimAscii.toString.isEmpty then
-      throw (IO.userError "--auto-promote requires a non-empty --fence-command")
-  else if cli.mode == .promoteFenced then
-    let some ev := fenceEvidence?
-      | throw (IO.userError "fenced promotion requires explicit --fence-evidence or config.fenceEvidence")
-    unless validFenceEvidence ev do
-      throw (IO.userError "invalid or non-termination fence evidence for --promote-fenced")
   let plan : Plan := {
     request := config.request
     old := ⟨cli.psql, config.old⟩
@@ -219,6 +188,22 @@ private def execute (cli : CliArgs) : IO UInt32 := do
     systemId := config.systemId
     sourceTimeline := config.sourceTimeline
   }
+  let fenceProg? ←
+    if cli.flags.autoPromote then
+      if cli.mode == .provision then
+        throw (IO.userError "--auto-promote is only supported with promote or --promote-fenced")
+      if fenceEvidence?.isSome then
+        throw (IO.userError "--auto-promote cannot be combined with --fence-evidence or config.fenceEvidence")
+      let some prog := cli.flags.fenceCommand
+        | throw (IO.userError "--auto-promote requires --fence-command PROG")
+      some <$> validateFenceProgram prog
+    else if cli.mode == .promoteFenced then
+      let some ev := fenceEvidence?
+        | throw (IO.userError "fenced promotion requires explicit --fence-evidence or config.fenceEvidence")
+      discard <| IO.ofExcept (FenceAttestation.parse plan ev)
+      pure none
+    else
+      pure none
   let provider ← match cli.database, config.routeAuthority with
     | some file, none => do
       let path := System.FilePath.mk file
@@ -243,12 +228,9 @@ private def execute (cli : CliArgs) : IO UInt32 := do
     | other => throw (IO.userError s!"route provision failed: {repr other}")
   | .promote | .promoteFenced =>
     let attempt : IO Bool :=
-      if cli.flags.autoPromote then
-        match fenceCommand? with
-        | some cmd => runAutoPromotionOnce store plan cmd
-        | none => throw (IO.userError "--auto-promote requires --fence-command")
-      else
-        runPromotionOnce store plan cli.mode fenceEvidence?
+      match fenceProg? with
+      | some prog => runAutoPromotionOnce store plan prog
+      | none => runPromotionOnce store plan cli.mode fenceEvidence?
     if cli.flags.watch then
       let interval := cli.flags.intervalMs.getD (config.intervalMs.getD 1000)
       watchPromotion interval do

@@ -501,6 +501,22 @@ public structure BuildSubscribers where
   subscribers : Array SubscriberEntry
   deriving BEq, DecidableEq, Repr
 
+/-- Construct a `BuildSubscribers` snapshot with `activeCount` derived from `subscribers`. -/
+public def BuildSubscribers.mkCanonical (project name epoch : String) (runId : Nat)
+    (selection : Selection) (subscribers : Array SubscriberEntry) : BuildSubscribers :=
+  { project, name, epoch, runId, selection
+    activeCount := (subscribers.filter (·.state == .active)).size
+    subscribers }
+
+private def lpEncode (s : String) : String :=
+  s!"{s.utf8ByteSize}:{s}"
+
+/-- Canonical, collision-free, JSON-free key identifying one build selection
+within a run across in-memory and durable subscriber stores. -/
+public def subscriberBuildKey (p n e : String) (id : Nat) (sel : Selection) : String :=
+  String.intercalate "|" (lpEncode p :: lpEncode n :: lpEncode e :: toString id ::
+    toString sel.name.length :: lpEncode sel.output :: sel.name.map lpEncode)
+
 /-- Nonblank printable identifier (`≤ 256` UTF-8 bytes) without ASCII or C1 control characters. -/
 @[expose] public def validSubscriberToken (text : String) : Bool :=
   !text.trimAscii.isEmpty && text.utf8ByteSize ≤ 256 &&
@@ -667,7 +683,7 @@ public theorem ParityQuery.narInfo_matches_iff (hash : String) (info : NarInfoOb
   | .deleteProject name => validScopeSegment name
   | .updateJobset c =>
     validScopeSegment c.project && validScopeSegment c.name &&
-      !c.source.trimAscii.isEmpty && !c.source.startsWith "-" &&
+      !c.source.trimAscii.isEmpty && !c.source.trimAscii.toString.startsWith "-" &&
       !c.selections.isEmpty &&
       c.selections.all (fun s => validJob s.name && validOutput s.output) &&
       (c.selections.map fun s => (s.name, s.output)).allDistinct
@@ -690,8 +706,8 @@ public theorem ParityQuery.narInfo_matches_iff (hash : String) (info : NarInfoOb
     validScopeSegment p && validScopeSegment n && !e.trimAscii.isEmpty &&
       validJob sel.name && validOutput sel.output &&
       validSubscriberToken sub && validSubscriberToken occ && validSubscriberToken receipt
-  | .upsertAccount a => !a.username.trimAscii.isEmpty && !a.username.contains '/'
-  | .deleteAccount u => !u.trimAscii.isEmpty && !u.contains '/'
+  | .upsertAccount a => validScopeSegment a.username
+  | .deleteAccount u => validScopeSegment u
   | .setEvaluationsPaused _ => true
   | .clearNonCurrentQueue => true
 

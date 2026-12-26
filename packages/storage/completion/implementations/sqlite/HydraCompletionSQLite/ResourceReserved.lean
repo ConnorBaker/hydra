@@ -6,6 +6,7 @@ import all HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
+import HydraSqlApi.Reply
 import HydraFoundation.Config
 import HydraFoundation.Distinct
 import Std.Data.HashSet.Basic
