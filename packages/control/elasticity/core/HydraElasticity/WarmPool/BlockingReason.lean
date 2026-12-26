@@ -46,6 +46,8 @@ public inductive HostBlockingReason where
   | telemetryUnavailable (detail : String)
   /-- A measured metric exceeded its exact integer threshold. -/
   | resourceThresholdExceeded (metric : String) (observed threshold : Nat) (unit : String)
+  /-- The worker gate is open under a fenced activation barrier and awaits operator activation. -/
+  | activationPending
   deriving DecidableEq, Repr
 
 public instance : ToJson HostBlockingReason where
@@ -80,6 +82,7 @@ public instance : ToJson HostBlockingReason where
         ("threshold", toJson thr),
         ("unit", Json.str unit)
       ]
+    | .activationPending => Json.mkObj [("kind", Json.str "activationPending")]
 
 /-- Pure host-member diagnostic over the observed launch gate, live probe, and
 directory state. Empty iff the host is ready to serve new launches immediately. -/
@@ -88,7 +91,8 @@ directory state. Empty iff the host is ready to serve new launches immediately. 
     (live : Option WorkerInstance) (routeReachable : Bool)
     (directoryPresent directoryDraining directoryRouteMatches : Bool)
     (directoryWorker : Option WorkerInstance)
-    (expectedWorker : Option WorkerInstance := none) : List HostBlockingReason :=
+    (expectedWorker : Option WorkerInstance := none)
+    (activationPending : Bool := false) : List HostBlockingReason :=
   let holdReasons := if held then [.slotHeld generation] else []
   let drainReasons := if drainRequested then [.drainRequested allowDrain] else []
   let routeReasons := if routeReachable then [] else [.routeUnreachable]
@@ -114,25 +118,28 @@ directory state. Empty iff the host is ready to serve new launches immediately. 
        | some a, some dw => if a == dw then [] else [.directoryInstanceMismatch dw]
        | some _, none => [.directoryMissing]
        | none, _ => [])
-  holdReasons ++ drainReasons ++ routeReasons ++ expectedReasons ++ gateReasons ++ dirReasons
+  let actReasons := if activationPending then [.activationPending] else []
+  holdReasons ++ drainReasons ++ routeReasons ++ expectedReasons ++ gateReasons ++ dirReasons ++ actReasons
 
 /-- `diagnoseHostMember` returns no blocking reasons exactly when the host is
 unheld, not draining, reachable, confirms any configured `expectedWorker`,
-is admitted with the matching live instance, and is advertised under a matching
-non-draining directory entry. -/
+is admitted with the matching live instance, is advertised under a matching
+non-draining directory entry, and has no pending activation barrier. -/
 public theorem diagnoseHostMember_isEmpty_iff (allowReopen allowDrain drainRequested : Bool)
     (admitted : Option WorkerInstance) (held : Bool) (generation : Nat)
     (live : Option WorkerInstance) (routeReachable : Bool)
     (directoryPresent directoryDraining directoryRouteMatches : Bool)
     (directoryWorker : Option WorkerInstance)
-    (expectedWorker : Option WorkerInstance := none) :
+    (expectedWorker : Option WorkerInstance := none)
+    (activationPending : Bool := false) :
     (diagnoseHostMember allowReopen allowDrain drainRequested admitted held generation
         live routeReachable directoryPresent directoryDraining directoryRouteMatches
-        directoryWorker expectedWorker).isEmpty = true ↔
+        directoryWorker expectedWorker activationPending).isEmpty = true ↔
       held = false ∧ drainRequested = false ∧ routeReachable = true ∧
       (∀ expected, expectedWorker = some expected → live = some expected) ∧
       (∃ a, admitted = some a ∧ live = some a ∧ directoryWorker = some a) ∧
-      directoryPresent = true ∧ directoryDraining = false ∧ directoryRouteMatches = true := by
+      directoryPresent = true ∧ directoryDraining = false ∧ directoryRouteMatches = true ∧
+      activationPending = false := by
   unfold diagnoseHostMember
   dsimp only
   have hHold : (if held then [HostBlockingReason.slotHeld generation] else []) = [] ↔ held = false := by
@@ -141,6 +148,8 @@ public theorem diagnoseHostMember_isEmpty_iff (allowReopen allowDrain drainReque
     cases drainRequested <;> simp
   have hRoute : (if routeReachable then [] else [HostBlockingReason.routeUnreachable]) = [] ↔ routeReachable = true := by
     cases routeReachable <;> simp
+  have hAct : (if activationPending then [HostBlockingReason.activationPending] else []) = [] ↔ activationPending = false := by
+    cases activationPending <;> simp
   have hExp : (match expectedWorker with
       | none => []
       | some expected =>
@@ -205,15 +214,16 @@ public theorem diagnoseHostMember_isEmpty_iff (allowReopen allowDrain drainReque
           simp [hf, Ne.symm hne]
   rw [List.isEmpty_iff,
     List.append_eq_nil_iff, List.append_eq_nil_iff, List.append_eq_nil_iff,
-    List.append_eq_nil_iff, List.append_eq_nil_iff]
+    List.append_eq_nil_iff, List.append_eq_nil_iff, List.append_eq_nil_iff]
   exact ⟨
-    fun ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ =>
+    fun ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ =>
       let ⟨a, ha, hl⟩ := hGate.mp h5
       let ⟨hdp, hdd, hdm, hdw⟩ := (hDir admitted directoryWorker).mp h6
-      ⟨hHold.mp h1, hDrain.mp h2, hRoute.mp h3, hExp.mp h4, ⟨a, ha, hl, hdw a ha⟩, hdp, hdd, hdm⟩,
-    fun ⟨hh, hd, hr, he, ⟨a, ha, hl, hdw⟩, hdp, hdd, hdm⟩ =>
-      ⟨⟨⟨⟨⟨hHold.mpr hh, hDrain.mpr hd⟩, hRoute.mpr hr⟩, hExp.mpr he⟩,
+      ⟨hHold.mp h1, hDrain.mp h2, hRoute.mp h3, hExp.mp h4, ⟨a, ha, hl, hdw a ha⟩, hdp, hdd, hdm, hAct.mp h7⟩,
+    fun ⟨hh, hd, hr, he, ⟨a, ha, hl, hdw⟩, hdp, hdd, hdm, hact⟩ =>
+      ⟨⟨⟨⟨⟨⟨hHold.mpr hh, hDrain.mpr hd⟩, hRoute.mpr hr⟩, hExp.mpr he⟩,
         hGate.mpr ⟨a, ha, hl⟩⟩,
-        (hDir admitted directoryWorker).mpr ⟨hdp, hdd, hdm, fun a' ha' => by cases ha.symm.trans ha'; exact hdw⟩⟩⟩
+        (hDir admitted directoryWorker).mpr ⟨hdp, hdd, hdm, fun a' ha' => by cases ha.symm.trans ha'; exact hdw⟩⟩,
+        hAct.mpr hact⟩⟩
 
 end Hydra.Controller.WarmPool

@@ -51,6 +51,7 @@ private structure Setup where
   evaluationPlacement : EvaluationEnrollment.Placement
   rule : NamedEvaluationMaterialization.Rule
   reserveWhileCold : Option Bool := none
+  workerActivationBarrier : Option Bool := none
   controlledIntake : Option Bool := none
   controllerTerm : Option Json := none
   issue : Option WarmPool.Postgres.Managed.Intake.Lease.Issue := none
@@ -61,7 +62,7 @@ private structure Setup where
 private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
 
 private inductive Mode where
-  | elastic (election : Bool)
+  | elastic (election : Bool) (workerBarrier : Bool := false)
   | controlled (issue : Option WarmPool.Postgres.Managed.Intake.Lease.Issue)
 
 -- Do not reinterpret a singleton registration policy or a previous receipt.
@@ -73,8 +74,8 @@ private def groupedSetup (c : Setup) (raw : Json) : Except String Bool := do
     match key with
     | "source" | "ledger" | "managed" | "project" | "jobset" | "host" | "port"
     | "evaluationPlacement" | "evaluationResourceLimits" | "realizationResourceLimits"
-    | "rule" | "groupedManaged" | "reserveWhileCold" | "scalerElection" | "invocationRange"
-    | "evaluationGroupBudget" => pure ()
+    | "rule" | "groupedManaged" | "reserveWhileCold" | "scalerElection" | "workerActivationBarrier"
+    | "invocationRange" | "evaluationGroupBudget" => pure ()
     | "controlledIntake" =>
       if ← Lean.fromJson? (α := Bool) v then throw s!"incompatible grouped setup field: {key}"
     | _ => throw s!"unsupported grouped setup field: {key}"
@@ -90,14 +91,17 @@ private def mode (c : Setup) (election grouped : Bool) : IO Mode := do
   if c.controllerTerm.isSome then
     throw (IO.userError "fresh setup cannot accept an existing controllerTerm")
   let elastic := grouped || c.reserveWhileCold.getD false
+  let workerBarrier := c.workerActivationBarrier.getD false
   if election && !elastic then
     throw (IO.userError "scalerElection requires reserveWhileCold")
+  if workerBarrier && !(grouped && election) then
+    throw (IO.userError "workerActivationBarrier requires groupedManaged and scalerElection")
   if elastic && c.issue.isSome then
     throw (IO.userError "issue conflicts with reserveWhileCold")
   unless c.controlledIntake.all (· == !elastic) do
     throw (IO.userError "controlledIntake must agree with the chosen setup mode")
   unless c.issue.all (·.valid) do throw (IO.userError "invalid initial controller identity")
-  return if elastic then .elastic election else .controlled c.issue
+  return if elastic then .elastic election workerBarrier else .controlled c.issue
 
 private def decodeSortedLimits (poolLabel : String) (value : Json) (errMsg : String) :
     IO (Array ResourceReservation.Limit) := do
@@ -201,7 +205,8 @@ private def installHistory (source writer : Tx) (c : Config)
 
 private def setupResult (c : Setup) (grouped : Bool) (fleet : WarmPool.Postgres.Config)
     (e d : Config) (elastic election : Bool)
-    (term : Option WarmPool.Postgres.Managed.Intake.Lease.Term := none) : Json :=
+    (term : Option WarmPool.Postgres.Managed.Intake.Lease.Term := none)
+    (workerBarrier : Bool := false) : Json :=
   let receipt config registry writer range :=
     if grouped then ((history config range).setObjVal! "registry" (toJson (registry : ServiceTarget))).setObjVal!
       "ledger" (toJson (writer : ServiceTarget))
@@ -221,7 +226,8 @@ private def setupResult (c : Setup) (grouped : Bool) (fleet : WarmPool.Postgres.
         let g := result.setObjVal! "groupedManaged" true
         if c.reserveWhileCold.getD false then g.setObjVal! "reserveWhileCold" true else g
       else result.setObjVal! "reserveWhileCold" true
-    if election then pins.setObjVal! "scalerElection" true else pins
+    let base := if election then pins.setObjVal! "scalerElection" true else pins
+    if workerBarrier then base.setObjVal! "workerActivationBarrier" true else base
   else term.elim result (fun t => result.setObjVal! "controllerTerm" (toJson t))
 
 private def evaluatorRoutes (c : Setup) :
@@ -301,6 +307,7 @@ private structure PlannedPins where
   srcOid : Option Nat := none
   ledOid : Option Nat := none
   manOid : Option Nat := none
+  workerActivationBarrier : Option Bool := none
   deriving DecidableEq, Lean.FromJson, Lean.ToJson
 
 private def verifyPlannedIdentities (planned : PlannedPins)
@@ -524,6 +531,9 @@ private def verifyRecoveredReceipt (psql : System.FilePath) (c : Setup) (savedRe
     NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyTransfer link
   if verifyJournal then
     verifyLiveJournal c authority
+  let expectBarrier := (receiptJson.getObjValAs? Bool "workerActivationBarrier").toOption == some true
+  unless (← WarmPool.Postgres.Managed.hasActivationBarrier manTx) == expectBarrier do
+    throw (IO.userError "recovered receipt workerActivationBarrier disagrees with database state")
 
 private def lookupSavedReceipt (tx : Tx) (kind : String) (raw : Json) : IO (Option String) := do
   let table := ResourceReservedPostgres.table
@@ -653,7 +663,8 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
           manIdentity := some manInfo.1
           srcOid := some srcInfo.2
           ledOid := some ledInfo.2
-          manOid := some manInfo.2 }
+          manOid := some manInfo.2
+          workerActivationBarrier := if grouped && c.workerActivationBarrier.getD false then some true else none }
         -- Write precommitted intent to managed FIRST, then source, then ledger.
         precommitIntent managed "setup" raw p
         precommitIntent source "setup" raw p
@@ -679,8 +690,8 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
         let f : WarmPool.Postgres.Config := { fresh with history := rawLin }
         pure (f, none)
       else match policy with
-      | .elastic true => pure (← WarmPool.Postgres.Managed.Election.provision managed fresh, none)
-      | .elastic false => pure (← WarmPool.Postgres.Managed.provision managed fresh, none)
+      | .elastic true wb => pure (← WarmPool.Postgres.Managed.Election.provisionWith managed fresh wb, none)
+      | .elastic false _ => pure (← WarmPool.Postgres.Managed.provision managed fresh, none)
       | .controlled none => pure (← WarmPool.Postgres.Managed.Intake.provision managed fresh, none)
       | .controlled (some i) => do
         let (f, t) ← WarmPool.Postgres.Managed.Intake.Lease.provision managed fresh i.installation i.holder
@@ -728,7 +739,7 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
       unless view.revision (.realization claimant) == 0 && (view.lookup (.realization claimant)).isNone do
         throw (IO.userError "expected an unregistered worker")
     match policy with
-    | .elastic _ =>
+    | .elastic _ _ =>
       -- Leave the first scaler epoch to the controller.
       unless (← pool.store.held).isEmpty do throw (IO.userError "expected no holds")
       for claimant in claimants do
@@ -741,10 +752,10 @@ private def prepare (c : Setup) (raw : Json) (continuing : Bool := false) :
       let demand ← owner.ledger.observe who
       unless !demand.charged && !demand.openForLaunch && (← owner.read who) == ⟨0, none⟩ do
         throw (IO.userError "expected a closed, suspended and uncharged worker")
-    let (elastic, election) := match policy with
-      | .elastic el => (true, el)
-      | .controlled _ => (false, false)
-    let receipt := setupResult c grouped fleet e d elastic election term
+    let (elastic, election, wb) := match policy with
+      | .elastic el wb => (true, el, wb)
+      | .controlled _ => (false, false, false)
+    let receipt := setupResult c grouped fleet e d elastic election term wb
     recordInstallationReceipt managed "setup" raw receipt
     return receipt
 
@@ -841,7 +852,10 @@ private def attachGroup (psql path : System.FilePath) (continuing : Bool := fals
     c.evaluationGroupBudget c.project c.jobset e.pin.identity e.origin.evaluation (some alloc)
   NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
   finishEvaluatorProvision source ledger e routes continuing
-  let receipt := setupResult c true fleet e d true election
+  let hasBarrier ← WarmPool.Postgres.Managed.hasActivationBarrier managed
+  if c.workerActivationBarrier.any (· != hasBarrier) then
+    throw (IO.userError "workerActivationBarrier mismatch on existing managed fleet")
+  let receipt := setupResult c true fleet e d true election none hasBarrier
   recordInstallationReceipt managed "attach-group" raw receipt
   if verifyJournal then
     verifyRecoveredReceipt psql c receipt.compress true

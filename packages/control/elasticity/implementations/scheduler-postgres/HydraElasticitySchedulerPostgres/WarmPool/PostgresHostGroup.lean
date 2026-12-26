@@ -6,6 +6,7 @@ public import HydraElasticity.WarmPool
 public import HydraElasticity.WarmPool.BlockingReason
 public import HydraElasticity.WarmPool.Storage
 public import HydraElasticityPostgres.Managed
+public import HydraElasticitySchedulerPostgres.WarmPool.HostGroupActivation
 public import HydraFoundation.Config
 public import HydraFoundation.Distinct
 public import HydraSqlPostgres.Service
@@ -93,6 +94,7 @@ public structure GroupHostConfig where
   quietMs : Nat := 1000
   allowDrain : Bool := true
   allowReopen : Bool := true
+  workerActivationBarrier : Option Bool := none
 
 public def decodeIndexedMembers (json : Json) : Hydra.Config.Validate String (Array HostMember) :=
   match json.getArr? with
@@ -123,7 +125,8 @@ public instance : FromJson GroupHostConfig where
           | none => .fail "missing required field 'members'"⟩ <*>
         Hydra.Config.SchemaObj.fieldD "quietMs" 1000 <*>
         Hydra.Config.SchemaObj.fieldD "allowDrain" true <*>
-        Hydra.Config.SchemaObj.fieldD "allowReopen" true
+        Hydra.Config.SchemaObj.fieldD "allowReopen" true <*>
+        Hydra.Config.SchemaObj.optField "workerActivationBarrier"
     schema.decode json
 
 /-- Project the shared PostgreSQL warm-fleet binding from group configuration. -/
@@ -262,13 +265,17 @@ private def classifyGateError (attemptedGateWrite : Bool) (err : IO.Error) : Str
 private def memberFields (allowReopen allowDrain : Bool) (m : HostMember) (demand : WarmPool.Demand)
     (live : Option WorkerInstance) (routeReachable : Bool)
     (revision : Nat) (entry : Option (ExecutorDirectory.Entry ExecutorDirectory.Address))
-    (address : ExecutorDirectory.Address) (directoryMatches : Bool) (action : MemberAction) :
+    (address : ExecutorDirectory.Address) (directoryMatches : Bool) (action : MemberAction)
+    (hasBarrier : Bool := false) (actRow : Option ActivationRow := none)
+    (fleet : Option WarmPool.Postgres.Config := none) :
     List (String × Json) :=
+  let (activated, actFields) := activationMemberFields hasBarrier actRow fleet
+    m.claimant m.host m.port demand.generation revision demand.admitted directoryMatches
   let reasons := WarmPool.diagnoseHostMember allowReopen allowDrain m.drainRequested
     demand.admitted demand.charged demand.generation live routeReachable
     entry.isSome (entry.map (·.draining) |>.getD false)
     (entry.map (·.route == address) |>.getD false) (entry.map (·.worker))
-    m.expectedWorker
+    m.expectedWorker (hasBarrier && demand.admitted.isSome && !activated)
   [ ("claimant", toJson m.claimant)
   , ("host", toJson m.host)
   , ("port", toJson m.port)
@@ -288,7 +295,7 @@ private def memberFields (allowReopen allowDrain : Bool) (m : HostMember) (deman
   , ("readyForLaunch", toJson reasons.isEmpty)
   , ("blockingReasons", toJson reasons)
   , ("action", toJson action.label)
-  ]
+  ] ++ actFields
 
 private def readDemandSnapshot (tx : Hydra.Sql.Postgres.Transaction) : IO (Option Json × Option Nat) := do
   let pulseStr ← tx "SELECT COALESCE((SELECT pulse::text FROM hydra_resource_reserved.warm_fleet WHERE singleton), '')" true
@@ -344,6 +351,8 @@ public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Js
   IO.ofExcept cfg.validate
   let tx := (cfg.postgres.connection psql).transaction
   let fleet := cfg.toWarmFleet
+  let hasBarrier ← checkBarrierCompat tx cfg.workerActivationBarrier
+  let actRows ← if hasBarrier then readActivationRows tx cfg.claimants else pure {}
   let observations ← WarmPool.Postgres.Managed.inspect tx fleet
   let directory ← openDirectory tx cfg
   let snapshot ← directory.read
@@ -362,10 +371,11 @@ public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Js
     let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested
       demand.admitted demand.charged live directoryMatches
     memberReports := memberReports.push (Json.mkObj
-      (memberFields cfg.allowReopen cfg.allowDrain m demand live routeReachable pre.revision entry address directoryMatches action))
+      (memberFields cfg.allowReopen cfg.allowDrain m demand live routeReachable pre.revision entry address directoryMatches action hasBarrier actRows[m.claimant]? (some fleet)))
   let observedEpoch := observations[0]? |>.map (·.2.1)
   return Json.mkObj
     ([ ("status", Json.str "ok"), ("mode", Json.str "inspect") ] ++ fleetMeta cfg ++
+    (if hasBarrier then [("workerActivationBarrier", toJson true)] else []) ++
     [ ("wireHistory", Json.str cfg.wireHistory), ("scope", Json.str cfg.scope)
     , ("epoch", observedEpoch.elim Json.null toJson), ("pulse", pulse.elim Json.null toJson)
     , ("demand", demandJson.getD Json.null), ("members", Json.arr memberReports) ])
@@ -378,6 +388,8 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
   IO.ofExcept cfg.validate
   scaler.checkUsable
   let fleet := cfg.toWarmFleet
+  let hasBarrier ← checkBarrierCompat tx cfg.workerActivationBarrier
+  let actRows ← if hasBarrier then readActivationRows tx cfg.claimants else pure {}
   let directory ← openDirectory tx cfg
   let snapshot ← directory.read
   let sortedMembers := cfg.members.qsort (fun a b => a.claimant < b.claimant)
@@ -464,9 +476,12 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
       let extraWithClass := extra ++ (if unadvertised then
         [("outcomeClass", Json.str "unadvertised_open_gate"), ("gateOpenedUnadvertised", toJson true)]
         else [("outcomeClass", Json.str "ok"), ("gateOpenedUnadvertised", toJson false)])
+      let postAct ← if hasBarrier && mutatedGate then
+        (·[m.claimant]?) <$> readActivationRows tx #[m.claimant]
+        else pure actRows[m.claimant]?
       memberReports := memberReports.push (Json.mkObj
         (memberFields cfg.allowReopen cfg.allowDrain m postDemand live routeReachable
-          postRevision postEntry address postDirectoryMatches action ++ extraWithClass))
+          postRevision postEntry address postDirectoryMatches action hasBarrier postAct (some fleet) ++ extraWithClass))
     catch err =>
       let classified := classifyGateError attemptedWrite err
       let errClass := if attemptedWrite || err.toString.contains "uncertain warm gate write"
@@ -485,6 +500,7 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
     , ("outcomeClass", Json.str (if anyUnadvertised then "unadvertised_open_gate" else "reconciled"))
     , ("gateOpenedUnadvertised", toJson anyUnadvertised)
     , ("elected", toJson true), ("epoch", toJson scaler.epoch) ] ++ fleetMeta cfg ++
+    (if hasBarrier then [("workerActivationBarrier", toJson true)] else []) ++
     [ ("wireHistory", Json.str cfg.wireHistory), ("scope", Json.str cfg.scope)
     , ("members", Json.arr memberReports) ])
 
@@ -508,6 +524,7 @@ public def runGroupElection (psql : System.FilePath) (cfg : GroupHostConfig) : I
   IO.ofExcept cfg.validate
   let tx := (cfg.postgres.connection psql).transaction
   let fleet := cfg.toWarmFleet
+  discard <| checkBarrierCompat tx cfg.workerActivationBarrier
   let observations ← WarmPool.Postgres.Managed.inspect tx fleet
   let directory ← openDirectory tx cfg
   let preProbes ← collectProbes cfg fleet observations (← directory.read)
@@ -530,6 +547,7 @@ public def drainGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
     throw (IO.userError "[known_refusal] cannot drain idle gate while allowDrain is disabled")
   let tx := (cfg.postgres.connection psql).transaction
   let fleet := cfg.toWarmFleet
+  discard <| checkBarrierCompat tx cfg.workerActivationBarrier
   let some scaler ← WarmPool.Postgres.Managed.Election.acquire tx fleet cfg.quietMs
     | throw (IO.userError "[election_missed] scaler election contested or superseded")
   scaler.checkUsable
@@ -586,6 +604,7 @@ public def registerGroupMemberWithHook (psql : System.FilePath) (cfg : GroupHost
     throw (IO.userError "[known_refusal] requested worker invocation conflicts with configured expectedWorker")
   let fleet := cfg.toWarmFleet
   let tx := (cfg.postgres.connection psql).transaction
+  let hasBarrier ← checkBarrierCompat tx cfg.workerActivationBarrier
   let directory ← openDirectory tx cfg
   let role := ExecutorDirectory.Role.realization claimant
   let preObservations ← WarmPool.Postgres.Managed.inspect tx fleet
@@ -650,10 +669,16 @@ public def registerGroupMemberWithHook (psql : System.FilePath) (cfg : GroupHost
   let postRevision := if needsRefresh then postSnapshot.revision role else revision
   let postDirectoryMatches := directoryMatchesEntry postEntry postDemand.admitted address
   let unadvertised := postDemand.admitted.isSome && !postDirectoryMatches
+  let postAct : Option ActivationRow ← if hasBarrier then
+    (·[claimant]?) <$> readActivationRows tx #[claimant] else pure none
+  let postActivated := !hasBarrier || match postAct, postDemand.admitted with
+    | some r, some a => r.activated && r.activatedInstance == some a | _, _ => false
+  let outcomeClass := if unadvertised then "unadvertised_open_gate"
+    else if hasBarrier && !postActivated then "pending_activation" else "registered"
   scaler.checkUsable
   return Json.mkObj
     ([ ("status", Json.str "registered")
-    , ("outcomeClass", Json.str (if unadvertised then "unadvertised_open_gate" else "registered"))
+    , ("outcomeClass", Json.str outcomeClass)
     , ("gateOpenedUnadvertised", toJson unadvertised), ("elected", toJson true)
     , ("epoch", toJson scaler.epoch) ] ++ fleetMeta cfg ++
     [ ("claimant", toJson claimant), ("held", toJson postDemand.charged)
@@ -672,6 +697,16 @@ or if the directory role cannot be refreshed when advertisement is requested. -/
 public def registerGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
     (claimant : UInt64) (actor : WorkerInstance) (advertiseDirectory : Bool := true) : IO Json :=
   registerGroupMemberWithHook psql cfg claimant actor advertiseDirectory (pure ())
+
+/-- Atomically activate a barrier-protected group member matching `binding`,
+or replay an already-activated exact binding even after `generation` advances. -/
+public def activateGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
+    (binding : ActivationBinding) : IO Json := do
+  IO.ofExcept cfg.validate
+  let some m := cfg.members.find? (·.claimant == binding.claimant)
+    | throw (IO.userError "[known_refusal] group host member claimant is not configured")
+  activateGroupMemberCore (cfg.postgres.connection psql).transaction cfg.toWarmFleet
+    cfg.workerActivationBarrier m.host m.port m.drainRequested m.expectedWorker binding
 
 /-- Recover pre-join, unclaimed, or never-admitted holds for `claimant` under
 `WarmPool.Postgres.Managed.Election`. Refuses to fence or retire any

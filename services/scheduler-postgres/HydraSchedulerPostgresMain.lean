@@ -109,7 +109,7 @@ private def usage :=
   "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | inspect-assignment-managed-warm-group CONFIG TRIGGER_ID | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] [--require-replacement] | replan-quiesced-managed-warm-group CONFIG TRIGGER_ID CLAIMANT FALLBACK_CLAIMANT | replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] [--host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "advertise-managed-warm-group CONFIG [--once] | " ++
-  "(install-managed-host | inspect-managed-host | inspect-managed-host-group) CONFIG | (reconcile-managed-host-group CONFIG --once) | (register-managed-host-group CONFIG CLAIMANT INVOCATION [--no-advertise] [--once]) | (drain-managed-host-group CONFIG CLAIMANT [--once]) | (recover-prejoin-managed-host CONFIG CLAIMANT (--host-termination PROVIDER INSTANCE PROOF | --never-admitted) [FALLBACK_CLAIMANT]) | reconcile-managed-host CONFIG VERSION --once | " ++
+  "(install-managed-host | inspect-managed-host | inspect-managed-host-group) CONFIG | (reconcile-managed-host-group CONFIG --once) | (register-managed-host-group CONFIG CLAIMANT INVOCATION [--no-advertise] [--once]) | (activate-managed-host-group CONFIG (--binding BINDING_FILE | CLAIMANT INVOCATION HOST PORT GENERATION DIRECTORY_REVISION ACTIVATION_TOKEN) [--once]) | (drain-managed-host-group CONFIG CLAIMANT [--once]) | (recover-prejoin-managed-host CONFIG CLAIMANT (--host-termination PROVIDER INSTANCE PROOF | --never-admitted) [FALLBACK_CLAIMANT]) | reconcile-managed-host CONFIG VERSION --once | " ++
   "(transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
 
 private inductive SchedulerPostgresCommand where
@@ -119,6 +119,9 @@ private inductive SchedulerPostgresCommand where
   | reconcileHostGroup (psql : String) (file : System.FilePath)
   | registerHostGroup (psql : String) (file : System.FilePath) (claimant : UInt64)
       (actor : String) (advertiseDirectory : Bool)
+  | activateHostGroupFile (psql : String) (file bindingFile : System.FilePath)
+  | activateHostGroupInline (psql : String) (file : System.FilePath) (claimant : UInt64)
+      (actor host : String) (port generation directoryRevision : Nat) (activationToken : String)
   | drainHostGroup (psql : String) (file : System.FilePath) (claimant : UInt64)
   | recoverPrejoinHost (psql : String) (file : System.FilePath) (claimant : UInt64)
       (mode evidence : String) (neverAdmitted : Bool) (fallback : Option UInt64)
@@ -146,6 +149,12 @@ private def parseClaimant (label text : String) : Except String UInt64 :=
     if h : n < UInt64.size ∧ toString n == text then .ok (UInt64.ofNatLT n h.1)
     else .error s!"invalid {label} claimant"
   | none => .error s!"invalid {label} claimant"
+
+private def parseStrictNat (label text : String) : Except String Nat :=
+  match text.toNat? with
+  | some n =>
+    if toString n == text then .ok n else .error s!"invalid {label}"
+  | none => .error s!"invalid {label}"
 
 private def parseLostTail : List String → Except String (LostEvidenceSpec × Option UInt64)
   | [] => .ok (.podDefault, none)
@@ -178,6 +187,19 @@ private def parseArgs : List String → Except String SchedulerPostgresCommand
       (.registerHostGroup psql file · actor false) <$> parseClaimant "member" claimant
     | "register-managed-host-group", [file, claimant, actor, "--no-advertise", "--once"] =>
       (.registerHostGroup psql file · actor false) <$> parseClaimant "member" claimant
+    | "activate-managed-host-group", [file, "--binding", bindingFile] =>
+      .ok (.activateHostGroupFile psql file bindingFile)
+    | "activate-managed-host-group", [file, "--binding", bindingFile, "--once"] =>
+      .ok (.activateHostGroupFile psql file bindingFile)
+    | "activate-managed-host-group", file :: claimant :: actor :: host :: port :: gen :: rev :: tok :: tail =>
+      match tail with
+      | [] | ["--once"] => do
+        let c ← parseClaimant "member" claimant
+        let p ← parseStrictNat "port" port
+        let g ← parseStrictNat "generation" gen
+        let r ← parseStrictNat "directoryRevision" rev
+        return .activateHostGroupInline psql file c actor host p g r tok
+      | _ => Hydra.Cli.failUsage usage
     | "drain-managed-host-group", [file, claimant] =>
       (.drainHostGroup psql file ·) <$> parseClaimant "member" claimant
     | "drain-managed-host-group", [file, claimant, "--once"] =>
@@ -263,6 +285,17 @@ private def execute : SchedulerPostgresCommand → IO Unit
     let parsed ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
     let cfg ← Hydra.Cli.readJsonFile file
     IO.println (← SchedulerPostgresHost.Group.registerGroupMember psql cfg claimant parsed advertiseDirectory)
+  | .activateHostGroupFile psql file bindingFile => do
+    let cfg : SchedulerPostgresHost.Group.GroupHostConfig ← Hydra.Cli.readJsonFile file
+    let binding : SchedulerPostgresHost.Group.ActivationBinding ← Hydra.Cli.readJsonFile bindingFile
+    IO.println (← SchedulerPostgresHost.Group.activateGroupMember psql cfg binding)
+  | .activateHostGroupInline psql file claimant actor host port generation directoryRevision activationToken => do
+    let parsed ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
+    let cfg : SchedulerPostgresHost.Group.GroupHostConfig ← Hydra.Cli.readJsonFile file
+    let binding : SchedulerPostgresHost.Group.ActivationBinding := {
+      pool := cfg.pool, history := cfg.history, wireHistory := cfg.wireHistory, scope := cfg.scope
+      claimant, actor := parsed, host, port, generation, directoryRevision, activationToken }
+    IO.println (← SchedulerPostgresHost.Group.activateGroupMember psql cfg binding)
   | .drainHostGroup psql file claimant => do
     let cfg ← Hydra.Cli.readJsonFile file
     IO.println (← SchedulerPostgresHost.Group.drainGroupMember psql cfg claimant)
@@ -293,11 +326,13 @@ private def execute : SchedulerPostgresCommand → IO Unit
     runMode "managed group" c.interval once <|
       runGroupFleet psql nixStore #[⟨c.project, c.jobset, c.managedWarmQueue⟩]
         c.routes (c.reserveWhileCold.getD false) c.admissionBatch c.realizationBatch c.remotePlanner
+        c.workerActivationBarrier
   | .scheduleSharedGroup psql nixStore file once => do
     let c ← Hydra.Cli.readJsonWith file SharedGroupConfig.read
     runMode "managed shared group" c.interval once <|
       runGroupFleet psql nixStore c.lanes c.routes
         (c.reserveWhileCold.getD false) c.admissionBatch c.realizationBatch c.remotePlanner
+        c.workerActivationBarrier
   | .scheduleWarm psql nix nixStore file once => do
     let json ← Hydra.Cli.parseJsonFile file
     let c : WarmConfig ← IO.ofExcept (fromJson? json)
