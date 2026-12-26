@@ -422,10 +422,11 @@ private def checkManagedStatuses (sqlite : System.FilePath) : IO Unit := IO.FS.w
   let expected := profile.binding "/bin/iets"
   let changed := operation.set! 31 255
   let bytes := Grpc.Start.Legacy.encode request (some expected) (some operation)
-  unless Grpc.Start.Legacy.checkAttributed request expected operation bytes &&
-      !Grpc.Start.Legacy.checkAttributed request expected changed bytes &&
-      !Grpc.Start.Legacy.checkAttributed request binding operation bytes do
-    throw (IO.userError "local Start check ignored a changed field")
+  let decoded := Grpc.Start.Legacy.decodeRequest bytes
+  unless decide (decoded = .ok (request, some expected, some operation)) &&
+      decide (decoded ≠ .ok (request, some expected, some changed)) &&
+      decide (decoded ≠ .ok (request, some binding, some operation)) do
+    throw (IO.userError "local Start decode ignored a changed field")
   for committed in [false, true] do
     let req := { request with attempt.number := if committed then 9 else 8 }
     let submit := fun (token : ByteArray) (cut : Bool) => withListener fun listener port => do
