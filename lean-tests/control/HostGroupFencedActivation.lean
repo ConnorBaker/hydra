@@ -431,6 +431,7 @@ def main (args : List String) : IO Unit := do
         -- H16 Request #3a: Adding a new claimant row to warm_workers seeds warm_worker_activations
         -- unactivated (opening_seq = 0, activated = false) via seed_warm_worker_activation_barrier
         -- while preserving existing holds and fencing grants for the new claimant.
+        pool19.store.reserve ⟨firstRealization + 19, 0⟩
         let heldPreSeed ← tx "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true
         discard <| tx "INSERT INTO hydra_resource_reserved.warm_workers (claimant) VALUES (21) ON CONFLICT (claimant) DO NOTHING; SELECT 'seeded'" false
         let seedRow ← tx "SELECT opening_seq::text || ':' || activated::text FROM hydra_resource_reserved.warm_worker_activations WHERE claimant = 21" true
@@ -439,11 +440,11 @@ def main (args : List String) : IO Unit := do
         let heldPostSeed ← tx "SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held" true
         check (heldPostSeed == heldPreSeed)
           s!"expected existing holds preserved on claimant seed: before={heldPreSeed} after={heldPostSeed}"
-        pool19.store.reserve ⟨firstRealization + 19, 0⟩
         rejectContaining
           (tx s!"SELECT hydra_resource_reserved.record_grant_request({firstRealization + 19}, 0, 909, 21, NULL, decode('{Sql.encodeBlob desc1.toUTF8}', 'hex'))" false)
           "hydra_activation_barrier_refused"
           "direct record_grant_request on unactivated added claimant 21 must be refused by trigger"
+        discard <| tx "DELETE FROM hydra_resource_reserved.warm_worker_activations WHERE claimant = 21; DELETE FROM hydra_resource_reserved.warm_workers WHERE claimant = 21; SELECT 'cleaned'" false
         -- H16 Request #3b: Dropping guard_activation_barrier makes the barrier schema incomplete;
         -- hasActivationBarrierRo, inspectGroup, and activateGroupMember must refuse explicitly.
         discard <| tx "DROP TRIGGER guard_activation_barrier ON hydra_resource_reserved.recoverable_grants; SELECT 'dropped'" false
