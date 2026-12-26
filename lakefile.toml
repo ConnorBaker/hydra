@@ -160,10 +160,6 @@ name = "hydra-lib-planning-systemd"
 path = "packages/compute/planning/implementations/systemd"
 
 [[require]]
-name = "hydra-lib-planning-systemd-laws"
-path = "packages/compute/planning/implementations/systemd-laws"
-
-[[require]]
 name = "hydra-lib-planning-laws"
 path = "packages/compute/planning/laws"
 
@@ -260,16 +256,8 @@ name = "hydra-lib-delivery-files"
 path = "packages/control/delivery/implementations/files"
 
 [[require]]
-name = "hydra-lib-delivery-files-laws"
-path = "packages/control/delivery/implementations/files-laws"
-
-[[require]]
 name = "hydra-lib-delivery-rpc"
 path = "packages/control/delivery/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-delivery-rpc-laws"
-path = "packages/control/delivery/implementations/grpc-laws"
 
 [[require]]
 name = "hydra-lib-delivery-nix"
@@ -292,10 +280,6 @@ name = "hydra-lib-delivery-sqlite"
 path = "packages/control/delivery/implementations/sqlite"
 
 [[require]]
-name = "hydra-lib-delivery-sqlite-laws"
-path = "packages/control/delivery/implementations/sqlite-laws"
-
-[[require]]
 name = "hydra-lib-delivery-laws"
 path = "packages/control/delivery/laws"
 
@@ -314,10 +298,6 @@ path = "packages/control/directory/implementations/memory"
 [[require]]
 name = "hydra-lib-directory-postgres"
 path = "packages/control/directory/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-directory-postgres-laws"
-path = "packages/control/directory/implementations/postgres-laws"
 
 [[require]]
 name = "hydra-lib-directory-scheduler"

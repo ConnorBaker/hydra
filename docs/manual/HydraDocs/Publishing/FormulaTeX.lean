@@ -89,8 +89,7 @@ private def symbol (fn : Expr) : MetaM String := do
       `Hydra.BackendSubstitution.observations, `Hydra.Service.denotation, `Hydra.Service.Refines,
       `Hydra.Service.prefixes, `Set, `List, `Nat, `Finset, `List.filterMap, `List.length, `Sum, `Option, `Set.range,
       `Set.image, `Stream'.Seq, `Stream'.Seq.take, `Option.some, `Option.none,
-      `Except.ok, `Except.error, `True, `False, `ClosureOperator, `OrderHom, `MonoidHom,
-      `GaloisConnection, `WithTop, `WithBot, `Std.ExtTreeMap, `Std.ExtTreeSet, `Fin, `Subtype].contains n do
+      `Except.ok, `True, `False, `Finset].contains n do
     throwError "Unsupported formula symbol {n}"
   checkFresh (.mkSimple n.getString!)
   return ← identifier n
@@ -182,10 +181,15 @@ partial def formulaTeX (type : Expr) : MetaM String := do
   let rec statement (e : Expr) : MetaM String := do
     let .forallE n ty body bi := e.consumeMData | return ← render e
     if ← isProp ty then return ← render e
+    if ty.isAppOf `Subtype || ty.isAppOf `Fin then
+      throwError "Restricted formula parameter {n} needs its domain"
     if bi.isInstImplicit then
       let head := ty.getAppFn.constName?.getD .anonymous
-      unless allowedClasses.contains head do
+      unless ty.isApp && ty.appArg!.isFVar && allowedClasses.contains head do
         throwError "Unsupported formula instance {ty}"
+    for d in ← getLCtx do
+      if ty.containsFVar d.fvarId && !typeFamily d.type then
+        throwError "Dependent formula parameter {n}"
     unless body.hasLooseBVar 0 do throwError "Unused formula parameter {n}"
     if !bi.isInstImplicit then checkFresh n
     withLocalDecl n bi ty fun x => statement (body.instantiate1 x)

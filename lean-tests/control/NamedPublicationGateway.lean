@@ -1,7 +1,6 @@
 import HydraDeliveryFiles.NamedDelivery.Command
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDeliverySQLite.NamedDelivery.Registration
-import HydraDeliveryFilesLaws.NamedDelivery.Command
 
 /-! Consumer-side fixture. Recover the gateway's real SQLite selection and
 registration. Supply synthetic retention metadata and a first confirmation

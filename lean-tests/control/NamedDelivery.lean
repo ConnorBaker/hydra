@@ -4,7 +4,6 @@ import HydraDeliveryNix.Store.NamedReceipt.Receiver
 import HydraDeliveryFiles.NamedDelivery.Command
 import HydraDeliveryFiles.NamedDelivery.Issuance
 import HydraCompletionApi.ResourceReservation.Json
-import HydraDeliveryFilesLaws.NamedDelivery.Command
 
 /- Exercise the production worker receipt and receiver against isolated local
 stores. The driver controls the cache and daemon sockets and authenticates the fixture input. -/

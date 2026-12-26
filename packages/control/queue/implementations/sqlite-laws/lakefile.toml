@@ -57,10 +57,6 @@ name = "hydra-lib-placement-laws"
 path = "../../../../compute/placement/laws"
 
 [[require]]
-name = "hydra-lib-planning"
-path = "../../../../compute/planning/core"
-
-[[require]]
 name = "hydra-lib-queue"
 path = "../../core"
 

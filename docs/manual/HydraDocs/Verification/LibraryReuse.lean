@@ -231,7 +231,7 @@ The codebase targets the pinned Lean toolchain (`lean-toolchain`), `lean-beam` (
 * * Boundary placement & library reuse
   * `Mathlib`, `Batteries`, `Cslib`, and `Std.TreeMap` available in both specification and runtime packages; `ResourceReservation` and `Snapshot` are eligible to replace sorted-array invariants with `Std.TreeMap`
 * * Monadic effects & codecs
-  * `[Monad m]` + `Cslib.FreeM`/`IsMonadHom` used across `ReportRanges.Reader`, `HydraNotifications`, and `HydraQueue`; runtime JSON decoders migrate onto `HydraFoundation.Config` / `deriving StrictJson` (no exemption for `Baseline.generate`, `RecordingFile`, or `BuildIngress`)
+  * `[Monad m]` + `Cslib.FreeM`/`IsMonadHom` used across `ReportRanges.Reader`, `HydraNotifications`, and `HydraQueue`; runtime JSON decoders migrate onto `HydraFoundation.Config` / `deriving StrictFromJson` (no exemption for `Baseline.generate`, `RecordingFile`, or `BuildIngress`)
 * * SQL C-FFI & protocols
   * Persistent `HydraSqlPostgresFfi` (`libpq`) and `HydraSqlSQLiteFfi` (`libsqlite3`) pools active; `HydraTransport.Grpc` and `HydraSessions` templates shared across services
 :::

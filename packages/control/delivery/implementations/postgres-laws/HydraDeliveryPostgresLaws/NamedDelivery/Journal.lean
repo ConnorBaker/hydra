@@ -13,7 +13,6 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observ
 public import HydraFoundationProof.WP
 import all HydraDeliveryPostgres.NamedDelivery.Journal
 import HydraDeliveryNixLaws.NamedDelivery.Listener
-public import HydraDeliveryFilesLaws.NamedDelivery.Command
 public import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor

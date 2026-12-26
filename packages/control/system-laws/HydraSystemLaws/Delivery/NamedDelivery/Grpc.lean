@@ -5,7 +5,6 @@ public import HydraDeliveryFiles.NamedDelivery.Direct.Command
 public import HydraDelivery.NamedDelivery.Issue
 public import HydraDeliveryRpc.NamedDelivery.Grpc
 public import HydraDeliveryRpc.NamedDelivery.Archive
-public import HydraDeliveryRpcLaws.NamedDelivery.Grpc
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.ManagedPublication.Reclaim
 public import HydraSystemLaws.Store.PublicationRefinement
@@ -19,7 +18,6 @@ public import HydraDeliverySession.Protocol.NamedDelivery
 public import HydraDeliveryLaws.Protocol.NamedDelivery
 public import HydraStore.PublicationEvidence
 public import HydraEvaluationLaws.Execution.JobPublication
-public import HydraDeliveryFilesLaws.NamedDelivery.Command
 public import HydraFoundationProof.WP
 import HydraTransportLaws.Grpc.Unary
 import all HydraDeliveryFiles.NamedDelivery.Command
@@ -260,6 +258,13 @@ namespace Hydra.Controller.NamedDelivery.Grpc
 
 open Store.NamedReceipt
 
+private theorem decodeReply_exact {maxBytes : Nat} {q : Request} {bytes : ByteArray} {r : Reply}
+    (accepted : decodeReply maxBytes q bytes = some r) :
+    r.request = q ∧ bytes = encodeReply r ∧ (q.accept r).isOk = true := by
+  obtain ⟨mapped, checked⟩ := Option.filter_eq_some_iff.mp accepted
+  obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp mapped
+  exact ⟨rfl, by simpa using Bool.and_eq_true_iff.mp checked⟩
+
 variable {limit : Nat} {call : Call} {input output : ByteArray} {q : Request}
   {s t : World} {report : Lean.Json}
 
@@ -411,6 +416,13 @@ end Hydra.Controller.NamedDelivery.Grpc
 
 namespace Hydra.Controller.NamedDelivery.Archive
 open Hydra.Controller.NamedDelivery.Publication
+
+private theorem decodeReply_exact {limit q payload e}
+    (accepted : decodeReply limit q payload = some (some e)) :
+    payload = encodeReply q (some e) ∧ e.issued.request.selection = q.selection ∧
+      e.issued.request.receiver = q.receiver := by
+  obtain ⟨_, checked⟩ := Option.filter_eq_some_iff.mp accepted
+  simpa [matchesRequest, Option.all] using checked
 
 /-- A paired lookup returning an entry used the original sender lock,
 issuance and first confirmation. The caller separately authenticates this

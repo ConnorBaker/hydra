@@ -11,8 +11,6 @@ import HydraNixExecution.NixExecutionBoundary.Result
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 import HydraStore.ArtifactTransfer
 import HydraSystemLaws.Store.PublicationRefinement
-import HydraDeliveryFilesLaws.NamedDelivery.Command
-import HydraDeliverySQLiteLaws.NamedDelivery.Worker
 import HydraTestSupport.Assertions
 
 /-! A protected, synthetic joined report in a real named SQLite history.

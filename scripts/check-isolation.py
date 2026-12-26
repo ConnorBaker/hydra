@@ -666,12 +666,6 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-sqlite",
             "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
         ),
-        "HydraDirectoryPostgresLaws.ExecutorDirectory.Refresh": (
-            "hydra-lib-queue-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
-        ),
-        "hydra-lib-directory-postgres-laws": (
-            "hydra-lib-queue-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
-        ),
         "hydra-lib-elasticity-postgres-laws": (
             "hydra-lib-queue-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
         ),
@@ -932,12 +926,11 @@ def check(base):
     })
     forecast = "hydra-phase-forecast"
     direct = "hydra-direct-gateway"
-    # An existing import with one reader must not become a shared external
-    # cache input solely because a second reader starts to import it.
+    # Ensure the chosen shared Mathlib import is read by at least one non-direct program.
     readers = {name for name in programs
                if any(shared_mathlib in graph[f]["external"] for f in closure(graph, [roots[name]]))}
     if len(readers) < 1 or direct in readers:
-        raise SystemExit(f"Choose a single-reader import for this case instead of {shared_mathlib}")
+        raise SystemExit(f"Choose a non-direct Mathlib import read by a service instead of {shared_mathlib}")
     placement = libraries["hydra-lib-placement"]
     placement_users = {name for name, root in roots.items()
                        if any(Path(f).is_relative_to(placement) for f in closure(graph, [root]))}

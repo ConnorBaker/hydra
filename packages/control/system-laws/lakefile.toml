@@ -49,10 +49,6 @@ name = "hydra-lib-delivery-files"
 path = "../delivery/implementations/files"
 
 [[require]]
-name = "hydra-lib-delivery-files-laws"
-path = "../delivery/implementations/files-laws"
-
-[[require]]
 name = "hydra-lib-delivery-laws"
 path = "../delivery/laws"
 
@@ -75,10 +71,6 @@ path = "../delivery/implementations/postgres-laws"
 [[require]]
 name = "hydra-lib-delivery-rpc"
 path = "../delivery/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-delivery-rpc-laws"
-path = "../delivery/implementations/grpc-laws"
 
 [[require]]
 name = "hydra-lib-delivery-session"
@@ -227,14 +219,6 @@ path = "../registry/laws"
 [[require]]
 name = "hydra-lib-registry-realization-api"
 path = "../registry/api-realizations"
-
-[[require]]
-name = "hydra-lib-registry-rpc-laws"
-path = "../registry/implementations/grpc-laws"
-
-[[require]]
-name = "hydra-lib-registry-storage-laws"
-path = "../registry/implementations/storage-laws"
 
 [[require]]
 name = "hydra-lib-semantics"

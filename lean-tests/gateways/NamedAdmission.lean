@@ -42,7 +42,6 @@ import HydraQueuePostgres.Enrollment
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
-import HydraDeliveryFilesLaws.NamedDelivery.Command
 import HydraDeliveryPostgresLaws.NamedDelivery.Journal
 import HydraQueuePostgresLaws.Enrollment
 import HydraQueuePostgresLaws.JointRealizationConsumer

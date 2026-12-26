@@ -12,12 +12,12 @@ public import HydraWorkerRecovery.WorkerInstance
 public import HydraWorker.ReservationScope.Core
 public import HydraSqlPostgres.Transaction
 public import HydraSqlApi.Batch
-public import HydraDirectoryPostgresLaws.ExecutorDirectory.Refresh
 public import HydraFoundationProof.WP
 public import Lean.Data.Json
 import all HydraElasticityPostgres.Managed
 import all HydraElasticityPostgres.WarmPool
 import all HydraElasticityPostgres.Managed.Intake
+import all HydraDirectoryPostgres.ExecutorDirectory.Refresh
 
 /-! Registration, intake attachment, and lease-handoff laws for Postgres-backed
 managed warm pools. -/
@@ -41,7 +41,13 @@ private theorem refreshedWith {mode tx c claimant expected worker address s t}
       tx (guard ++ mode ++ sql) false v = .ok "t" t := by
   unfold refreshWith at ok
   obtain ⟨guard, u, guarded, ok⟩ := EIO.bind_ok ok
-  obtain ⟨sql, v, formed, sent⟩ := ExecutorDirectory.Postgres.refreshed ok
+  have okDir : ∃ sql v,
+      ExecutorDirectory.Postgres.refreshStatement ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+        claimant expected worker address u = .ok sql v ∧
+      tx (guard ++ mode ++ sql) false v = .ok "t" t := by
+    apply Triple.of_ok ok; unfold ExecutorDirectory.Postgres.refresh; vcgen
+    unfold Hydra.Sql.parseBoolIO Hydra.Sql.parseBool at *; simp_all; grind
+  obtain ⟨sql, v, formed, sent⟩ := okDir
   exact ⟨guard, sql, u, v, guarded, formed, sent⟩
 
 /-- Success uses one writer invocation with the fleet and actor guard before

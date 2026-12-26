@@ -334,7 +334,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 
 `compute/worker/laws` supplies the dispatch and authority proofs. `compute/worker/implementations/grpc-laws` checks routing, dispatch, revocation and observation against the wire implementation. `compute/worker/implementations/nix-execution-laws` checks Nix execution decisions and retained execution evidence.
 
-`control/delivery/session` proves how the sender checks a reply against the original order and how its calls project onto the receipt handoff. `control/delivery/implementations/nix-laws`, `files-laws`, `postgres-laws`, and `sqlite-laws` check native transfer, publication and worker handover. `storage/store/laws` and `storage/store/implementations/nix-laws` contain the proofs about Nix capture and retention.
+`control/delivery/session` proves how the sender checks a reply against the original order and how its calls project onto the receipt handoff. `control/delivery/implementations/nix-laws` and `postgres-laws` check native transfer, publication and worker handover. `storage/store/laws` and `storage/store/implementations/nix-laws` contain the proofs about Nix capture and retention.
 
 The gateway supplies a SQLite reader to `HydraWorkerRpc.NamedObservation` to check a saved observation. A missing observation permits a live query. A ledger or decoding failure leaves the result unavailable. The worker selects the storage adapter when it records observations.
 

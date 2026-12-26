@@ -26,7 +26,13 @@ public structure TransitionTable where
 /-- Validate a value-level finite transition table before rendering. -/
 public def fromTable (table : TransitionTable) : Except String (Array String × Array (String × Nat × Nat)) := do
   if table.states.isEmpty then throw "session diagram: empty state table"
+  let mut seen : Array String := #[]
+  for st in table.states do
+    if st.isEmpty then throw "session diagram: empty state name"
+    if seen.contains st then throw s!"session diagram: duplicate state '{st}'"
+    seen := seen.push st
   let edges ← table.edges.mapM fun (src, dst, label) => do
+    if label.isEmpty then throw "session diagram: empty edge label"
     let some s := table.states.idxOf? src
       | throw s!"session diagram: unknown source state '{src}'"
     let some t := table.states.idxOf? dst

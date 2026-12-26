@@ -2,7 +2,6 @@ module
 
 public import HydraDeliveryLaws.Protocol.NamedDelivery
 public import HydraDeliveryFiles.NamedDelivery.Command
-public import HydraDeliveryFilesLaws.NamedDelivery.Command
 public import HydraDeliveryNix.Store.NamedReceipt.Receiver
 public import HydraDeliveryNix.NamedDelivery.Publication.Managed
 public import HydraDeliveryNix.NativePublication

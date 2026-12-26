@@ -66,6 +66,54 @@ class StrictFromJson (α : Type u) where
   /-- Decode a `Lean.Json` value strictly, collecting all diagnostics. -/
   fromJsonStrict : Lean.Json → Except (Array String) α
 
+/-- Lift a leaf `Lean.FromJson` instance into `StrictFromJson` (for scalars or external leaf types). -/
+@[instance_reducible]
+def StrictFromJson.ofFromJson {α : Type u} [Lean.FromJson α] : StrictFromJson α where
+  fromJsonStrict j :=
+    match Lean.FromJson.fromJson? (α := α) j with
+    | .ok a => .ok a
+    | .error e => .error #[e]
+
+instance : StrictFromJson Bool := StrictFromJson.ofFromJson
+instance : StrictFromJson Nat := StrictFromJson.ofFromJson
+instance : StrictFromJson Int := StrictFromJson.ofFromJson
+instance : StrictFromJson Float := StrictFromJson.ofFromJson
+instance : StrictFromJson String := StrictFromJson.ofFromJson
+instance : StrictFromJson Lean.Json := ⟨fun j => .ok j⟩
+instance : StrictFromJson UInt16 where
+  fromJsonStrict j := do
+    let n ← StrictFromJson.fromJsonStrict (α := Nat) j
+    if n < UInt16.size then .ok (UInt16.ofNat n)
+    else .error #[s!"value {n} out of range for UInt16"]
+instance : StrictFromJson UInt32 where
+  fromJsonStrict j := do
+    let n ← StrictFromJson.fromJsonStrict (α := Nat) j
+    if n < UInt32.size then .ok (UInt32.ofNat n)
+    else .error #[s!"value {n} out of range for UInt32"]
+instance : StrictFromJson UInt64 := StrictFromJson.ofFromJson
+instance : StrictFromJson System.FilePath := StrictFromJson.ofFromJson
+
+instance {α : Type u} [StrictFromJson α] : StrictFromJson (Option α) where
+  fromJsonStrict
+    | .null => .ok none
+    | j => StrictFromJson.fromJsonStrict j |>.map some
+
+instance {α : Type u} [StrictFromJson α] : StrictFromJson (Array α) where
+  fromJsonStrict j :=
+    match j.getArr? with
+    | .error e => .error #[e]
+    | .ok arr => Id.run do
+      let mut out : Array α := Array.mkEmpty arr.size
+      let mut errs : Array String := #[]
+      for i in [:arr.size] do
+        match StrictFromJson.fromJsonStrict (α := α) arr[i]! with
+        | .ok v => out := out.push v
+        | .error es => errs := errs ++ es.map (s!"[{i}]: {·}")
+      if errs.isEmpty then .ok out else .error errs
+
+instance {α : Type u} [StrictFromJson α] : StrictFromJson (List α) where
+  fromJsonStrict j := StrictFromJson.fromJsonStrict (α := Array α) j |>.map Array.toList
+
 /-- Parse raw JSON text (rejecting duplicate object keys) and run `StrictFromJson.fromJsonStrict`. -/
 def parseStrict {α : Type u} [StrictFromJson α] (raw : String) :
     Except (Array String) α :=
@@ -73,19 +121,35 @@ def parseStrict {α : Type u} [StrictFromJson α] (raw : String) :
   | .error e => .error #[e]
   | .ok j => StrictFromJson.fromJsonStrict j
 
-/-- Decode a single required JSON object field via `Lean.FromJson`.
-When absent, types whose `FromJson` accepts `null` (such as `Option α`) succeed with that value. -/
+/-- Field-level decoding policy separating optional (`Option α`) from required fields
+(so required `Lean.Json` fields still fail when omitted). -/
+class StrictJsonField (α : Type) where
+  /-- Decode field `k` from object `obj`. -/
+  decodeAt : Std.TreeMap.Raw String Lean.Json compare → String → Except (Array String) α
+
+instance (priority := high) {α : Type} [StrictFromJson α] : StrictJsonField (Option α) where
+  decodeAt obj k :=
+    match obj.get? k with
+    | none => .ok none
+    | some .null => .ok none
+    | some v =>
+      match StrictFromJson.fromJsonStrict (α := α) v with
+      | .ok a => .ok (some a)
+      | .error es => .error (es.map (s!"field `{k}`: {·}"))
+
+instance (priority := default) {α : Type} [StrictFromJson α] : StrictJsonField α where
+  decodeAt obj k :=
+    match obj.get? k with
+    | none => .error #[s!"missing required field `{k}`"]
+    | some v =>
+      match StrictFromJson.fromJsonStrict (α := α) v with
+      | .ok a => .ok a
+      | .error es => .error (es.map (s!"field `{k}`: {·}"))
+
+/-- Decode a single JSON object field strictly, recursing into nested `StrictFromJson` values. -/
 def decodeField (obj : Std.TreeMap.Raw String Lean.Json compare) (k : String)
-    (α : Type) [Lean.FromJson α] : Except (Array String) α :=
-  match obj.get? k with
-  | none =>
-    match Lean.FromJson.fromJson? (α := α) Lean.Json.null with
-    | .ok v => .ok v
-    | .error _ => .error #[s!"missing required field `{k}`"]
-  | some v =>
-    match Lean.FromJson.fromJson? (α := α) v with
-    | .ok a => .ok a
-    | .error e => .error #[s!"field `{k}`: {e}"]
+    (α : Type) [StrictJsonField α] : Except (Array String) α :=
+  StrictJsonField.decodeAt obj k
 
 /-- Collect diagnostics for every key in `obj` not listed in `allowed`. -/
 def checkOnlyKeys (obj : Std.TreeMap.Raw String Lean.Json compare) (allowed : Array String) :
@@ -196,13 +260,39 @@ end Hydra.Config
 meta section
 
 open Lean Elab Command Meta Hydra.Config in
+/-- Validate that `declName` is a monomorphic, non-`extends`, non-dependent, non-`Prop` structure
+with accessible projections. -/
+private def checkDerivableStructure (handler : String) (declName : Name) :
+    CommandElabM (Option (StructureInfo × ConstructorVal)) := do
+  let env ← getEnv
+  let some info := getStructureInfo? env declName | return none
+  let indInfo ← getConstInfoInduct declName
+  if indInfo.numParams != 0 then
+    throwError "cannot derive {handler} for parameterized structure `{declName}`"
+  if info.fieldNames.any (fun fn => (isSubobjectField? env declName fn).isSome) then
+    throwError "cannot derive {handler} for `extends` structure `{declName}` (flatten or derive manually)"
+  let ctor := getStructureCtor env declName
+  liftTermElabM do
+    forallTelescopeReducing ctor.type fun xs _ => do
+      for i in [:xs.size] do
+        let ty ← inferType xs[i]!
+        if ← isProp ty then
+          throwError "cannot derive {handler} for structure `{declName}` with `Prop` field `{info.fieldNames[i]!}`"
+        for j in [:i] do
+          if ty.containsFVar xs[j]!.fvarId! then
+            throwError "cannot derive {handler} for structure `{declName}` with dependent field `{info.fieldNames[i]!}`"
+  for fn in info.fieldNames do
+    if !env.contains (declName ++ fn) then
+      throwError "cannot derive {handler} for structure `{declName}` with inaccessible/private field `{fn}`"
+  return some (info, ctor)
+
+open Lean Elab Command Meta Hydra.Config in
 /-- Deriving handler for `Hydra.Config.StrictFromJson` on single-constructor structures. -/
 private def Hydra.Config.mkStrictFromJsonHandler (typeNames : Array Name) : CommandElabM Bool := do
   if h : typeNames.size = 1 then
     let declName := typeNames[0]
-    let env ← getEnv
-    let some info := getStructureInfo? env declName | return false
-    let ctorName := (getStructureCtor env declName).name
+    let some (info, ctor) ← checkDerivableStructure "StrictFromJson" declName | return false
+    let ctorName := ctor.name
     let allowedTerms : Array Term := info.fieldNames.map (Syntax.mkStrLit ·.toString)
     let objIdent := mkIdent `obj
     let mut appTerm : Term ← `(Except.ok $(mkIdent ctorName))
@@ -247,9 +337,8 @@ open Lean Elab Command Meta Hydra.Config in
 private def Hydra.Config.mkHasTupleIsoHandler (typeNames : Array Name) : CommandElabM Bool := do
   if h : typeNames.size = 1 then
     let declName := typeNames[0]
-    let env ← getEnv
-    let some info := getStructureInfo? env declName | return false
-    let ctorName := (getStructureCtor env declName).name
+    let some (info, ctor) ← checkDerivableStructure "HasTupleIso" declName | return false
+    let ctorName := ctor.name
     let fieldNames := info.fieldNames.toList
     let fieldTypes ← liftTermElabM <| fieldNames.mapM fun fn => do
       let (_, _, retTy) ← forallMetaTelescope (← getConstInfo (declName ++ fn)).type

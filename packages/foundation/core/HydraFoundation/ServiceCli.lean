@@ -62,12 +62,15 @@ instance : ParseableType PositiveNat where
     let n ← parseCanonicalNat? s
     if h : 0 < n then some ⟨n, h⟩ else none
 
-/-- Absolute, NUL-free filesystem path parsed from CLI input. -/
+/-- Absolute, traversal-free (`..`-free), control-character-free filesystem path parsed from CLI input. -/
 structure SafeAbsPath where
   /-- Underlying `System.FilePath`. -/
   path : System.FilePath
-  /-- Proof that the path is absolute and contains no NUL byte. -/
-  safe : path.isAbsolute = true ∧ path.toString.contains '\x00' = false
+  /-- Proof that the path is absolute, has no `..` component, and contains no ASCII control character. -/
+  safe :
+    path.isAbsolute = true ∧
+    !(path.components.contains "..") = true ∧
+    !(path.toString.any fun c => c.toNat < 0x20 || c.toNat == 0x7f) = true
   deriving DecidableEq, Repr
 
 instance : ToString SafeAbsPath where
@@ -77,7 +80,10 @@ instance : ParseableType SafeAbsPath where
   name := "AbsPath"
   parse? s :=
     let fp : System.FilePath := ⟨s⟩
-    if h : fp.isAbsolute = true ∧ fp.toString.contains '\x00' = false then
+    if h :
+        fp.isAbsolute = true ∧
+        !(fp.components.contains "..") = true ∧
+        !(fp.toString.any fun c => c.toNat < 0x20 || c.toNat == 0x7f) = true then
       some ⟨fp, h⟩
     else none
 
@@ -141,6 +147,8 @@ def mkRootCmd (name version description : String) (subcommands : Array Cmd) : Cm
 #guard ParseableType.parse? (τ := UInt16) "65535" == some 65535
 #guard (ParseableType.parse? (τ := UInt16) "65536").isNone
 #guard (ParseableType.parse? (τ := SafeAbsPath) "relative/path").isNone
+#guard (ParseableType.parse? (τ := SafeAbsPath) "/etc/../etc/shadow").isNone
+#guard (ParseableType.parse? (τ := SafeAbsPath) "/etc/hydra/cfg.json\n").isNone
 #guard (ParseableType.parse? (τ := SafeAbsPath) "/etc/hydra/cfg.json").map (·.path.toString) ==
     some "/etc/hydra/cfg.json"
 

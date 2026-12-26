@@ -9,10 +9,6 @@ name = "hydra-lib-delivery-files"
 path = "../files"
 
 [[require]]
-name = "hydra-lib-delivery-files-laws"
-path = "../files-laws"
-
-[[require]]
 name = "hydra-lib-delivery-nix"
 path = "../nix"
 

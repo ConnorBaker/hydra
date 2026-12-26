@@ -13,10 +13,6 @@ name = "hydra-lib-directory-postgres"
 path = "../../../directory/implementations/postgres"
 
 [[require]]
-name = "hydra-lib-directory-postgres-laws"
-path = "../../../directory/implementations/postgres-laws"
-
-[[require]]
 name = "hydra-lib-elasticity"
 path = "../../core"
 

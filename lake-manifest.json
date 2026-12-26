@@ -1245,16 +1245,6 @@
   {
    "type": "path",
    "scope": "",
-   "name": "\u00abhydra-lib-directory-postgres-laws\u00bb",
-   "manifestFile": "lake-manifest.json",
-   "inherited": false,
-   "dir": "packages/control/directory/implementations/postgres-laws",
-   "copy": false,
-   "configFile": "lakefile.toml"
-  },
-  {
-   "type": "path",
-   "scope": "",
    "name": "\u00abhydra-lib-directory-postgres\u00bb",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
@@ -1299,16 +1289,6 @@
    "manifestFile": "lake-manifest.json",
    "inherited": false,
    "dir": "packages/control/delivery/laws",
-   "copy": false,
-   "configFile": "lakefile.toml"
-  },
-  {
-   "type": "path",
-   "scope": "",
-   "name": "\u00abhydra-lib-delivery-sqlite-laws\u00bb",
-   "manifestFile": "lake-manifest.json",
-   "inherited": false,
-   "dir": "packages/control/delivery/implementations/sqlite-laws",
    "copy": false,
    "configFile": "lakefile.toml"
   },
@@ -1365,30 +1345,10 @@
   {
    "type": "path",
    "scope": "",
-   "name": "\u00abhydra-lib-delivery-rpc-laws\u00bb",
-   "manifestFile": "lake-manifest.json",
-   "inherited": false,
-   "dir": "packages/control/delivery/implementations/grpc-laws",
-   "copy": false,
-   "configFile": "lakefile.toml"
-  },
-  {
-   "type": "path",
-   "scope": "",
    "name": "\u00abhydra-lib-delivery-rpc\u00bb",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
    "dir": "packages/control/delivery/implementations/grpc",
-   "copy": false,
-   "configFile": "lakefile.toml"
-  },
-  {
-   "type": "path",
-   "scope": "",
-   "name": "\u00abhydra-lib-delivery-files-laws\u00bb",
-   "manifestFile": "lake-manifest.json",
-   "inherited": false,
-   "dir": "packages/control/delivery/implementations/files-laws",
    "copy": false,
    "configFile": "lakefile.toml"
   },
@@ -1629,16 +1589,6 @@
    "manifestFile": "lake-manifest.json",
    "inherited": false,
    "dir": "packages/compute/planning/laws",
-   "copy": false,
-   "configFile": "lakefile.toml"
-  },
-  {
-   "type": "path",
-   "scope": "",
-   "name": "\u00abhydra-lib-planning-systemd-laws\u00bb",
-   "manifestFile": "lake-manifest.json",
-   "inherited": false,
-   "dir": "packages/compute/planning/implementations/systemd-laws",
    "copy": false,
    "configFile": "lakefile.toml"
   },

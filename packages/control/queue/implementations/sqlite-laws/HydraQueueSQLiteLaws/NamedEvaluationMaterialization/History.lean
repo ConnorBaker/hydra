@@ -3,7 +3,7 @@ module
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraFoundationProof.WP
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
-public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
+public import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
 import all HydraCompletionApi.Completion
 import all HydraEvaluationSession.Protocol.EvaluationPages
