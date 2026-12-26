@@ -1,0 +1,175 @@
+diff --git a/Proto/Wire.lean b/Proto/Wire.lean
+index 92ecbf4..7a9a35a 100644
+--- a/Proto/Wire.lean
++++ b/Proto/Wire.lean
+@@ -36,17 +36,37 @@ decreasing_by
+   rw [hs]
+   exact Nat.div_lt_self (Nat.lt_of_lt_of_le (by decide : 0 < 128) h128) (by decide)
+ 
+-def decodeVarint (s : Bytes.Slice) (off : Nat) : Except String (UInt64 × Nat) := do
+-  let mut result : UInt64 := 0
+-  let mut shift : UInt64 := 0
+-  let mut pos := off
+-  for _ in [:10] do
+-    let b ← s.get? pos |>.elim (throw "trunc varint") pure
+-    pos := pos + 1
+-    result := result ||| ((b.toUInt64 &&& 0x7f) <<< shift)
+-    if (b &&& 0x80) == 0 then return (result, pos)
+-    shift := shift + 7
+-  throw "varint overflow"
++def decodeVarintGo (fuel : Nat) (s : Bytes.Slice) (pos : Nat) (shift result : UInt64) :
++    Except String (UInt64 × Nat) :=
++  match fuel with
++  | 0 => .error "varint overflow"
++  | fuel' + 1 =>
++    match s.get? pos with
++    | none => .error "trunc varint"
++    | some b =>
++      let result' := result ||| ((b.toUInt64 &&& 0x7f) <<< shift)
++      if (b &&& 0x80) == 0 then .ok (result', pos + 1)
++      else decodeVarintGo fuel' s (pos + 1) (shift + 7) result'
++
++theorem decodeVarintGo_lt : ∀ (fuel : Nat) {s : Bytes.Slice} {pos : Nat} {shift result v : UInt64} {next : Nat},
++    decodeVarintGo fuel s pos shift result = .ok (v, next) → pos < next
++  | 0, _, _, _, _, _, _, h => by simp [decodeVarintGo] at h
++  | fuel' + 1, s, pos, shift, result, v, next, h => by
++    unfold decodeVarintGo at h
++    cases hg : s.get? pos with
++    | none => simp [hg] at h
++    | some b =>
++      simp only [hg] at h
++      split at h
++      · cases h; omega
++      · exact Nat.lt_trans (Nat.lt_succ_self pos) (decodeVarintGo_lt fuel' h)
++
++def decodeVarint (s : Bytes.Slice) (off : Nat) : Except String (UInt64 × Nat) :=
++  decodeVarintGo 10 s off 0 0
++
++theorem decodeVarint_lt {s : Bytes.Slice} {off : Nat} {v : UInt64} {next : Nat}
++    (h : decodeVarint s off = .ok (v, next)) : off < next :=
++  decodeVarintGo_lt 10 h
+ 
+ def encodeKey (acc : ByteArray) (field : Nat) (wt : WireType) : ByteArray :=
+   encodeVarint acc (((field <<< 3) + wt.toNat).toUInt64)
+@@ -88,41 +108,55 @@ structure Field where
+   payload : ByteArray
+   deriving Inhabited
+ 
+-def decodeFields (s : Bytes.Slice) : Except String (Array Field) := do
+-  let mut pos : Nat := 0
+-  let mut out : Array Field := #[]
+-  while pos < s.size do
+-    let (key, pos1) ← decodeVarint s pos
+-    pos := pos1
+-    let fn := (key >>> 3).toNat
+-    let wtNat := (key &&& 7).toNat
+-    if wtNat > 5 then throw s!"unknown protobuf wire type {wtNat}"
+-    let wt := match wtNat with
+-      | 0 => WireType.varint | 1 => .fixed64 | 2 => .lengthDelimited
+-      | 3 => .startGroup | 4 => .endGroup | 5 => .fixed32 | _ => .varint
+-    match wt with
+-    | .varint =>
+-      let (v, pos2) ← decodeVarint s pos
+-      pos := pos2
+-      out := out.push ⟨fn, wt, encodeVarint ByteArray.empty v⟩
+-    | .fixed64 =>
+-      if pos + 8 > s.size then throw "trunc f64"
+-      out := out.push ⟨fn, wt, (s.sub pos 8).toByteArray⟩
+-      pos := pos + 8
+-    | .fixed32 =>
+-      if pos + 4 > s.size then throw "trunc f32"
+-      out := out.push ⟨fn, wt, (s.sub pos 4).toByteArray⟩
+-      pos := pos + 4
+-    | .lengthDelimited =>
+-      let (len, pos2) ← decodeVarint s pos
+-      pos := pos2
+-      let n := len.toNat
+-      if pos + n > s.size then throw "trunc ld"
+-      out := out.push ⟨fn, wt, (s.sub pos n).toByteArray⟩
+-      pos := pos + n
+-    | .startGroup | .endGroup =>
+-      throw "groups not supported in minimal codec"
+-  return out
++def decodeFieldsAux (s : Bytes.Slice) (pos : Nat) (out : Array Field) :
++    Except String (Array Field) :=
++  if h : pos < s.size then
++    match h1 : decodeVarint s pos with
++    | .error e => .error e
++    | .ok (key, pos1) =>
++      let fn := (key >>> 3).toNat
++      let wtNat := (key &&& 7).toNat
++      if wtNat > 5 then .error s!"unknown protobuf wire type {wtNat}"
++      else
++        let wt := match wtNat with
++          | 0 => WireType.varint | 1 => .fixed64 | 2 => .lengthDelimited
++          | 3 => .startGroup | 4 => .endGroup | 5 => .fixed32 | _ => .varint
++        match wt with
++        | .varint =>
++          match h2 : decodeVarint s pos1 with
++          | .error e => .error e
++          | .ok (v, pos2) =>
++            have _ := decodeVarint_lt h1
++            have _ := decodeVarint_lt h2
++            decodeFieldsAux s pos2 (out.push ⟨fn, wt, encodeVarint ByteArray.empty v⟩)
++        | .fixed64 =>
++          if pos1 + 8 > s.size then .error "trunc f64"
++          else
++            have _ := decodeVarint_lt h1
++            decodeFieldsAux s (pos1 + 8) (out.push ⟨fn, wt, (s.sub pos1 8).toByteArray⟩)
++        | .fixed32 =>
++          if pos1 + 4 > s.size then .error "trunc f32"
++          else
++            have _ := decodeVarint_lt h1
++            decodeFieldsAux s (pos1 + 4) (out.push ⟨fn, wt, (s.sub pos1 4).toByteArray⟩)
++        | .lengthDelimited =>
++          match h2 : decodeVarint s pos1 with
++          | .error e => .error e
++          | .ok (len, pos2) =>
++            let n := len.toNat
++            if pos2 + n > s.size then .error "trunc ld"
++            else
++              have _ := decodeVarint_lt h1
++              have _ := decodeVarint_lt h2
++              decodeFieldsAux s (pos2 + n) (out.push ⟨fn, wt, (s.sub pos2 n).toByteArray⟩)
++        | .startGroup | .endGroup =>
++          .error "groups not supported in minimal codec"
++  else .ok out
++termination_by s.size - pos
++decreasing_by all_goals omega
++
++def decodeFields (s : Bytes.Slice) : Except String (Array Field) :=
++  decodeFieldsAux s 0 #[]
+ 
+ def fieldString? (fields : Array Field) (n : Nat) : Option String :=
+   Id.run do
+@@ -161,18 +195,19 @@ def fieldBytes? (fields : Array Field) (n : Nat) : Option ByteArray :=
+         return some f.payload
+     return none
+ 
++def decodePackedUInt32Aux (s : Bytes.Slice) (pos : Nat) (out : Array UInt32) : Array UInt32 :=
++  if h : pos < s.size then
++    match h1 : decodeVarint s pos with
++    | .error _ => out
++    | .ok (v, pos2) =>
++      have _ := decodeVarint_lt h1
++      decodePackedUInt32Aux s pos2 (out.push v.toUInt32)
++  else out
++termination_by s.size - pos
++decreasing_by omega
++
+ def decodePackedUInt32 (payload : ByteArray) : Array UInt32 :=
+-  Id.run do
+-    let s := Bytes.Slice.ofByteArray payload
+-    let mut pos : Nat := 0
+-    let mut out : Array UInt32 := #[]
+-    while pos < s.size do
+-      match decodeVarint s pos with
+-      | .error _ => break
+-      | .ok (v, pos2) =>
+-        out := out.push v.toUInt32
+-        pos := pos2
+-    return out
++  decodePackedUInt32Aux (Bytes.Slice.ofByteArray payload) 0 #[]
+ 
+ /-- All varint values for a repeated field (unpacked + packed). -/
+ def fieldUInt32s (fields : Array Field) (n : Nat) : Array UInt32 :=

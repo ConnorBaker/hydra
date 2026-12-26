@@ -129,6 +129,8 @@ let
         < ${../patches/lean-grpc-unary-encodings.patch}
       ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
         < ${../patches/lean-grpc-module-system.patch}
+      ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
+        < ${../patches/lean-grpc-total-decode.patch}
     ''
     # Only the native runtime imports Vir.Hash directly. Building its owner's
     # shared library would put the builder's link order in downstream module
