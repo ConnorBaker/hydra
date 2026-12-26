@@ -87,6 +87,7 @@ import HydraWorkerSession.Protocol.WorkerControl.Exchange
 import HydraWorkerSession.Protocol.WorkerControl.Scoped
 import HydraDocs.Diagrams.RangeData
 import HydraDocs.Diagrams.Render
+import HydraDocs.Diagrams.SessionData
 import HydraSessions.AuthorityCall.Reply
 import VersoBlueprint
 import VersoManual
@@ -103,10 +104,7 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "protocols"
 file := "Protocols"
 %%%
-
-A *choreography* specifies communication among roles. *Endpoint projection* derives each role’s program. A *local session* specifies legal transitions and their evidence for one participant. Hydra also defines sessions directly.
-
-The {ref "protocol-guide"}[matrix] distinguishes projected endpoints, local sessions and checks on adapter calls. The {ref "lean-grpc-endpoints"}[deployed RPCs] cover selected exchanges. Matching a trace alone cannot establish delivery or commitment.
+A *choreography* specifies communication among roles; *endpoint projection* derives each role’s program; a *local session* specifies legal transitions and evidence for one participant. The {ref "protocol-guide"}[matrix] distinguishes projected endpoints, local sessions, and adapter checks. Matching a trace alone cannot establish delivery or commitment.
 
 # Which exchanges are checked?
 %%%
@@ -166,9 +164,9 @@ tag := "protocol-guide"
 
 ## Reading a proof and its diagram
 
-* *Trace.* Sequence diagrams show selected communications. The {bpref "named-delivery-session"}[sender] orders three separate calls on one installation path. The {bpref "projected-dialogue"}[range and upload projections] assume a shared transcript. Acceptance also requires the application’s payload checks.
-* *State.* Phase diagrams omit state arguments and guards. {bpref "placement-upload-session"}[Finish] requires every input row. A {bpref "worker-scoped-trace"}[route projection] assumes aligned routing and a legal global trace.
-* *Effect.* A transport acknowledgment can leave commitment uncertain. Adapters must correlate calls, replies and recovered state across interruptions. {ref "protocol-progress"}[Progress] requires separate service assumptions.
+* *Trace.* Sequence diagrams show selected communications ({bpref "named-delivery-session"}[sender] orders three calls; {bpref "projected-dialogue"}[range and upload projections] assume a shared transcript); acceptance requires payload checks.
+* *State.* Phase diagrams omit state arguments and guards ({bpref "placement-upload-session"}[Finish] requires every input row; {bpref "worker-scoped-trace"}[route projection] assumes aligned routing).
+* *Effect.* Acknowledgments can leave commitment uncertain; {ref "protocol-progress"}[progress] requires separate service assumptions.
 
 # Choreography model
 
@@ -179,17 +177,10 @@ Choreography and endpoint sessions
 :::definition "mech-syntax" (parent := "protocols") (lean := "Cslib.Languages.Mech.Choreography, Hydra.Protocol.Dialogue.exchange, Hydra.Protocol.Dialogue.network")
 CSLib Mech specifies local computations, messages and branch selections in one global program.
 :::
-
-The pinned module lacks asynchronous communication and recursive procedure semantics. CSLib also supplies labelled transition systems and trace equivalence. The Mech paper proves projection for its model. Nyarlathotep treats asynchronous projection and nondeterministic choice.
-[CSLib Mech](https://api.cslib.io/docs/Cslib/Languages/Mech/Choreography/Basic.html) [CSLib TraceEq](https://api.cslib.io/docs/Cslib/Foundations/Semantics/LTS/TraceEq.html) [Mech](https://arxiv.org/html/2607.15174v1) [Nyarlathotep](https://arxiv.org/html/2611.24649v1)
-
+The pinned module lacks asynchronous communication and recursive procedures ([CSLib Mech](https://api.cslib.io/docs/Cslib/Languages/Mech/Choreography/Basic.html), [TraceEq](https://api.cslib.io/docs/Cslib/Foundations/Semantics/LTS/TraceEq.html), [Mech](https://arxiv.org/html/2607.15174v1), [Nyarlathotep](https://arxiv.org/html/2611.24649v1)).
 :::theorem "projected-dialogue" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Protocol.Dialogue.endpoint_projection, Hydra.Protocol.Dialogue.trace, Hydra.Protocol.Dialogue.completed_trace")
-Project one finite transcript of messages and senders onto both roles. From arbitrary stores, the synchronous network can deliver the whole transcript in order and terminate.
-
-Every finite run delivers a prefix and leaves both programs at the remaining suffix. A prefix may end between request and reply. Joint termination requires exactly the prescribed communications.
+Projecting a finite transcript onto both roles delivers the whole transcript in order from arbitrary stores; every finite run delivers a prefix, and joint termination requires exactly the prescribed communications (receive stores values without comparison, so {bpref "evaluation-report-before-start-reply"}[separate transcripts] can disagree).
 :::
-
-Even an invalid transcript admits this exchange. Receive stores a value without comparing it. {bpref "evaluation-report-before-start-reply"}[Different endpoint transcripts] can therefore disagree on the expected value.
 
 ## What survives a lost reply?
 
@@ -198,27 +189,17 @@ Global request–reply choreography and projected service and endpoint labelled 
 :::
 
 :::theorem "authority-call-exchange" (parent := "protocols") (uses := "mech-syntax, authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.service_completed_trace, Hydra.Protocol.AuthorityCall.exchange_trace, Hydra.Protocol.AuthorityCall.completed_trace")
-For any initial service cell, each permitted reply admits a terminating synchronous exchange. Every terminating exchange sends the original request and a permitted reply citing it. The client retains the reply and the service retains the request.
-
-A deterministic operation and fixed authority state determine the reply. The service cell cannot attest commitment of the successor state.
+From any service cell, each permitted reply admits a terminating synchronous exchange retaining request and reply; deterministic operations fix the reply, though the service cell cannot attest successor commitment.
 :::
-
 :::theorem "unary-caller-projection" (parent := "protocols") (uses := "authority-call-exchange, snapshot-placement-service") (lean := "Hydra.Protocol.AuthorityCall.projected_iff, Hydra.Protocol.AuthorityCall.answered_iff, Hydra.Protocol.AuthorityCall.acceptsBy_sound_iff")
-Fix the request and reply relation. Project each terminating synchronous exchange to the submission and returned payload. These traces are exactly the accepted traces of the local caller using that relation, where the projected service admits only the single retained request (`no_second_request`), the caller accepts a single reply (`answered_iff`), and checking by key is sound iff equal keys imply identical permitted reply sets (`acceptsBy_sound_iff`). The submission still identifies the request even though the response event omits it.
+Projecting terminating synchronous exchanges yields exactly the local caller's accepted traces (`no_second_request`, `answered_iff`); checking by key is sound iff equal keys imply identical reply sets (`acceptsBy_sound_iff`).
 :::
-
-The {bpref "placement-caller-session"}[caller diagram] has the same phases for either check. The type enforces the chosen relation. A matching exchange shows what is possible. The adapter must still justify which call produced the reply.
-
 :::definition "authority-call-network" (parent := "protocols") (uses := "authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.caller, Hydra.Protocol.AuthorityCall.network")
 Local unary caller session and asynchronous cut-and-retry network transition system over an authority cell.
 :::
-
 :::theorem "authority-call-retry" (parent := "protocols") (uses := "authority-call-network") (lean := "Hydra.Protocol.AuthorityCall.trace_projection, Hydra.Protocol.AuthorityCall.cut_hides_application, Hydra.Protocol.AuthorityCall.recovered_reply_trace")
-The caller retains the request across a cut. Hiding applications and permitted authority changes during disconnection projects every finite network trace to a legal caller trace. Cuts before and after application look identical. After recovery, a state-preserving retry can deliver its own reply. Agreement with the lost reply needs a replay law.
-
-From a ready or uncertain connection, each delivered answer and final state result from applying the request to some reachable state. Reachability allows finitely many applications of that same request and permitted authority changes. It does not identify which calls took effect.
+Retaining the request across cuts, every finite network trace projects to a legal caller trace; cuts before and after application match, and delivered answers reflect applying the request to some reachable state.
 :::
-
 :::definition "dependent-authority-call-session" (parent := "protocols") (uses := "authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.Dep.exchange, Hydra.Protocol.AuthorityCall.Dep.serviceLts, Hydra.Protocol.AuthorityCall.Dep.caller")
 Request-indexed authority choreography, projected endpoint service transition system and local caller session where the reply type depends on the submitted request.
 :::
@@ -249,21 +230,10 @@ Jobset gateway exchanges
 The gateway checks command and reply correlation. Durable replay requires the registry to preserve the trigger binding across retries, including {ref "scheduled-cross-host-checks"}[gateway restart after a lost HTTP reply].
 
 :::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "standing-policy-reconciliation, dependent-authority-call-session") (lean := "Hydra.Protocol.JobsetGateway.caller, Hydra.Protocol.JobsetGateway.exchange, Hydra.Protocol.JobsetGateway.endpointLts")
-* *List* returns the configured jobsets, possibly none.
-* *Operations* returns a jobset listing, configured roles and any reported limits, usage and scheduler worker routes. Capacity and usage can be sampled separately from the listing.
-* *Steps* reports the latest visible run per configured jobset. A registration alone supplies no build list. A missing activity trace differs from an observed empty trace.
-* *Read* distinguishes an unknown jobset, a jobset with no run and a latest run. Evaluation and build outcomes are separate.
-* *Catalog* asks for visible invocations across jobsets. Each page identifies its evidence source. Scheduled rows can disclose a winning grant with its reservation state. A continuation fixes the scope and excludes the previous boundary.
-* *History* lists retained run handles for the project and jobset. A known jobset can have an empty history.
-* *History page* asks for a bounded list of handles. A continuation carries the last run number seen and the original upper handle. The gateway distinguishes an unknown jobset, an expired continuation and a page.
-* *Job page* selects an ordered list of name segments within one jobset. Each run keeps its own selected outputs, even when the current configuration differs.
-* *Run* looks up one invocation by project, jobset, epoch and run number. A later invocation can change the latest detail without changing this key.
-* *Log* requests optional diagnostics for one run, segmented job name and output. A step also specifies its position and expected subject. A missing log and an empty log are distinct.
-* *Trigger* supplies a name, force flag and optional occurrence identity. Local acceptance starts or reuses an active run. Durable acceptance reports registration and replay status. Other results distinguish unknown or disabled jobsets, missing or conflicting identities and exhaustion.
-* *Restart* supplies a scoped parent run handle, force flag and an occurrence identity. A checked durable reply carries a greater run number and a different epoch. Replay returns the same child handle. Scheduling and the parent’s retained obligations are separate from this exchange.
+Read commands cover `List`, `Operations` (listing, roles, limits/usage), `Steps` (latest visible run per jobset), `Read` (unknown/empty/latest), `Catalog` (paged visible invocations with winning grant), `History` / `History page` (bounded handles), `Job page` (segmented names per run), `Run` (project/jobset/epoch/run lookup), and `Log` (optional step/build diagnostics). Mutating commands cover `Trigger` (name, force, optional occurrence ID; durable replay vs conflict/exhaustion) and `Restart` (scoped parent handle, force, occurrence ID; child has strictly greater run number and distinct epoch).
 :::
 
-{session_fsm Hydra.Protocol.JobsetGateway.Phase Hydra.Protocol.JobsetGateway.Message "Each gateway command starts a separate caller session. Operations and Steps can observe different runs."}
+{session_table HydraDocs.SessionDiagramData.jobsetGatewayTable "Each gateway command starts a separate caller session. Operations and Steps can observe different runs."}
 
 :::theorem "jobset-gateway-exchange" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-session, mech-syntax") (lean := "Hydra.Protocol.JobsetGateway.exchange_trace, Hydra.Protocol.JobsetGateway.detail_matches, Hydra.Protocol.JobsetGateway.cut_ends")
 For a command and observation satisfying the supplied relation, the projected CSLib endpoints can exchange both synchronously and terminate. A typed read fixes the project and jobset of every present detail; a delivered reply completes the two-event session, while a cut ends it after the request alone and can leave a trigger’s effect unknown.
@@ -285,8 +255,6 @@ Fix one decoded command. Both caller sessions permit waiting and a cut without a
 
 Force authorization and a {bpref "jobset-registration-protected-replay"}[retained submission] require separate evidence.
 
-In the HTTP/1 gateway (`JobsetGateway.lean`, `Historical.lean`, `JobsetHttpResponse.lean`), the mounted callbacks parse origin-form targets, route trigger POSTs (202 JSON on durable registration, 400 on invalid JSON), historical run and detail GETs, v1 build/step log GETs, and `POST /api/v2/jobsets/attempt-logs` (enabled via `nix run .#hydra-direct-gateway -- --init-attempt-logs DATABASE > ARCHIVE.json` and `--serve-attempt-logs ARCHIVE.json CONFIG` for trusted loopback clients, with `GET /api/v2/jobsets/attempt-logs` reporting `enabled`), dispatching each pending head onto a per-connection task and channel and gating unsafe methods on outbox writes.
-
 :::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, http-gateway-dispatch, typed-gateway-registration, jobset-registration-protected-replay") (lean := "Hydra.Web.Http.Observation.Serial.detail, Hydra.Web.Http.Observation.Serial.attemptBindings, Hydra.Web.Http.Attempt.capability")
 Under the stated connection, dispatch, codec, and authentication premises, HTTP gateway reads refine captured jobset details and ordered attempt bindings (`Serial.detail`, `Serial.attemptBindings`), and discovery capability probes report the mounted reader presence directly (`Attempt.capability`).
 :::
@@ -294,14 +262,7 @@ Under the stated connection, dispatch, codec, and authentication premises, HTTP 
 ## Registering a trigger and retrying it
 
 :::theorem "jobset-registration-service" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, authority-call-exchange") (lean := "Hydra.Protocol.JobsetRegistration.Service.exchange_iff")
-The command contains a scoped trigger, exact submission and candidate input binding. Every completed synchronous exchange leaves the command at the registry and its correlated reply at the caller.
-
-For every initial message cell, delivery and the separately computed registry transition give four cases.
-
-* *New trigger.* Successful allocation records the submission, current candidate and attempt. Allocation failure reports exhaustion.
-* *Known trigger.* A changed submission conflicts. An exact submission replays the original run even if the candidate changed.
-
-Only fresh acceptance changes the binding map.
+Every completed synchronous exchange leaves the scoped trigger, submission and candidate input binding at the registry and its correlated reply at the caller: fresh triggers allocate and record (or report exhaustion); known triggers conflict on changed submissions or replay the original run unchanged even if the candidate changed.
 :::
 
 The reply cites the current candidate even on replay. Endpoint stores cannot establish durable commitment, allocation freshness or invocation order.
@@ -384,9 +345,7 @@ Every first dispatch identifies a delivered positive report, its source and a se
 :::
 
 :::proof "discovery-session-refinement" (uses := "report-delivery-refinement, report-inbox-exact-retention, causal-admission-safety")
-Flatten the accepted pages of each prefix. {bpref "report-inbox-exact-retention"}[Exact retention] identifies the delivered ordinal behind each positive lookup. Apply {bpref "report-delivery-refinement"}[receiver refinement] from the actual checkpoint for a suffix. At a grant, replace the followed invocation’s report map with this projection and apply {bpref "causal-admission-safety"}[first admission] to the current ledger. Each successful attempt adds a hold. Policy changes preserve holds and may revoke eligibility.
-
-In the checked example another invocation with the same inputs cannot authorize the job. Position one from the right invocation suffices after a cut, even before position zero arrives. Adapters must establish page authenticity, journal and checkpoint continuity across replacement, current policy and shared transactions. Worker execution and scheduling progress need separate evidence.
+Flatten each prefix's accepted pages; {bpref "report-inbox-exact-retention"}[exact retention] locates the delivered ordinal per positive lookup, {bpref "report-delivery-refinement"}[receiver refinement] extends from the checkpoint, and {bpref "causal-admission-safety"}[first admission] charges shared capacity once per generation (policy changes preserve holds). Adapters must justify page authenticity, journal/checkpoint continuity, current policy, and shared transactions.
 :::
 
 {ref "admission-interface"}[Admission] may precede staging. Execution needs each input when consumed, through prior staging, realization on demand or remote reads. A closure requirement needs evidence in the worker’s reading context. Policy may accept a cached result.
@@ -401,14 +360,10 @@ Evaluation start and replay
 :::
 
 :::definition "evaluation-start-session" (parent := "evaluation-start-protocol") (uses := "durable-evaluation-journal") (lean := "Hydra.Protocol.EvaluationStart.caller, Hydra.Protocol.EvaluationStart.exchange, Hydra.Protocol.EvaluationStart.endpointLts")
-Start fixes the attempt, invocation and configured profile. Optional fields constrain the binding and identify the operation.
-
-* Admission reports a new or existing exact journal binding.
-* Refusal identifies an unknown profile, failed precondition or occupied attempt with another binding.
-* Unavailability or a cut permits exact retry. Commitment remains unknown.
+Start fixes attempt, invocation and configured profile (optional fields constrain binding and operation): admission reports a new or existing binding, refusal marks unknown profile/precondition/conflict, and cuts permit exact retry.
 :::
 
-{session_fsm Hydra.Protocol.EvaluationStart.Phase Hydra.Protocol.EvaluationStart.Message "Evaluation start phases generated from the Lean message constructors"}
+{session_table HydraDocs.SessionDiagramData.evaluationStartTable "Evaluation start caller transitions (value-level TransitionTable)"}
 
 :::theorem "evaluation-start-binding" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session, configuration-edit-composition") (lean := "Hydra.Protocol.EvaluationStart.recorded_journal_binding, Hydra.Protocol.EvaluationStart.replay_after_cut_with, Hydra.Protocol.EvaluationStart.exchange_trace")
 A fresh begin records the result of applying the journal’s binding function to the configured profile bytes and optional operation, and both projected endpoints complete the synchronous exchange; an existing reply observes that prior binding, while refusal preserves the attempt even for an unknown profile. An inventory edit before Start preserves acceptance iff the selected profile still supplies the expected binding; after a cut, an attributed retry replays `existing` when the journal retains the matching token and profile. A cursor for the confirmed attempt and derived binding accepts only pages citing both.
@@ -424,7 +379,7 @@ Finite asynchronous caller traces project to Start. Each retry keeps the request
 Relabeling a retired reply cannot transfer evidence of a fresh admission to a retry. But if both calls observe one existing binding, relabeling yields the identical retry value. {bpref "evaluation-start-transport-refinement"}[Transport correspondence] must establish physical attribution.
 :::
 
-{session_fsm Hydra.Protocol.AsyncEvaluationStart.State Hydra.Protocol.AsyncEvaluationStart.Step "Start transport steps. A cut permits retry. An authoritative refusal ends the call. Discard leaves the current state intact."}
+{session_table HydraDocs.SessionDiagramData.asyncEvaluationStartTable "Start transport steps. A cut permits retry. An authoritative refusal ends the call. Discard leaves the current state intact."}
 
 {bpref "durable-jobset-evaluator-adapter"}[Operation identity] must distinguish invocations sharing an attempt key. Allocation and encoding belong to the gateway adapter.
 
@@ -437,15 +392,12 @@ Prelaunch and replacement validate grant data using shared profile, token and te
 An unused attempt can still admit an in-flight Start after grant replacement. Exclusion requires a decision at the producer admission authority.
 
 :::definition "evaluation-prelaunch-session" (parent := "evaluation-start-protocol") (uses := "prelaunch-authority, evaluation-start-session") (lean := "Hydra.Protocol.EvaluationPrelaunch.perform, Hydra.Protocol.EvaluationPrelaunch.caller, Hydra.Protocol.EvaluationPrelaunch.network")
-After authorization and profile validation, prelaunch binds and seals one unused attempt. The request fixes attempt, profile key, expected binding and token. Only creation or replay confirms exclusion. Occupation identifies an ordinary begin for this source. Conflict identifies an incompatible binding or outcome. A cut permits exact retry.
+After authorization and profile validation, prelaunch binds and seals one unused attempt; creation/replay confirms exclusion, `occupied` marks an ordinary begin, `conflict` marks incompatible bindings, and cuts permit exact retry.
 :::
-
-{session_fsm Hydra.Protocol.EvaluationPrelaunch.Phase Hydra.Protocol.EvaluationPrelaunch.Message "Prelaunch caller phases generated from the Lean message constructors. The arrows omit the retained request."}
-
+{session_table HydraDocs.SessionDiagramData.evaluationPrelaunchTable "Prelaunch caller phases (omitting the retained request)"}
 :::theorem "evaluation-prelaunch-race" (parent := "evaluation-start-protocol") (uses := "evaluation-prelaunch-session, authority-call-retry, prelaunch-winner") (lean := "Hydra.Protocol.EvaluationPrelaunch.project_trace, Hydra.Protocol.EvaluationPrelaunch.confirmed_fences_start, Hydra.Protocol.EvaluationPrelaunch.exchange_trace")
-Hiding authority steps projects every finite network trace to the caller session, and every answered trace admits synchronous endpoint termination. For an unused attempt, identical caller observations admit two outcomes: a cut before application permits a delayed Start to win (`occupied` on retry), whereas a cut after commit yields `replayed` and excludes all fresh launches for the attempt.
+Hiding authority steps projects every finite network trace to the caller session and terminating synchronous exchange; cuts before/after application look identical until retry distinguishes `occupied` from `replayed`.
 :::
-
 {choreography_sequence HydraDocs.ChoreographyDiagramData.prelaunch "One delivered prelaunch exchange generated from the CSLib choreography"}
 
 {bpref "prelaunch-winner"}[A zero-report terminal] can follow an ordinary begin. A Start refusal can leave an attempt unused. Refusal before prelaunch arbitration supplies no exclusion. Deployment must serialize racing and delayed calls, correlate replies and preserve winners across replacement. An ordinary winner needs its own {bpref "evaluation-settlement-evidence"}[settlement evidence].
@@ -459,17 +411,12 @@ Start replay recovers a retained binding even after producer loss. Received repo
 A {bpref "evaluation-replacement-grant"}[new grant] overlaps the earlier charge. Capacity for only one evaluation can block replacement until the earlier producer has {bpref "evaluation-settlement-evidence"}[settlement evidence].
 
 :::definition "evaluation-recovery-session" (parent := "evaluation-start-protocol") (uses := "evaluation-replacement-grant, reserved-grant-planner-session, evaluation-start-session") (lean := "Hydra.Protocol.EvaluationRecovery.Plan, Hydra.Protocol.EvaluationRecovery.Observation, Hydra.Protocol.EvaluationRecovery.session")
-Replacement compares the designated assignment, preserves completion key, claimant and decoded demand, changes grant operation and checks the predecessor’s provisioned journal identity. Start uses the successor attempt and token at that authority.
-
-The session covers one controller’s admission path and its finite prefixes. Refusals and concurrent callers are outside its scope.
+Replacement compares the designated assignment, preserves completion key, claimant and demand, rotates the grant operation, and checks the predecessor’s journal identity before starting the successor attempt and token.
 :::
-
-{session_fsm Hydra.Protocol.EvaluationRecovery.Phase Hydra.Protocol.EvaluationRecovery.Message "Recovery phases from the Lean message constructors. The diagram omits call numbers and evidence carried by each transition."}
-
+{session_table HydraDocs.SessionDiagramData.evaluationRecoveryTable "Recovery phases (omitting call numbers and evidence carried by each transition)"}
 :::theorem "evaluation-recovery-confirmation" (parent := "evaluation-start-protocol") (uses := "evaluation-recovery-session, reserved-grant-cut-replay, async-evaluation-start-projection") (lean := "Hydra.Protocol.EvaluationRecovery.project_trace, Hydra.Protocol.EvaluationRecovery.submission_requires_grant, Hydra.Protocol.EvaluationRecovery.confirmed_successor")
-Grant events project to a planner trace and Start events to an asynchronous successor trace, with each Start requiring a successor grant response and dispatch observation. Confirmation matches the successor, witnesses begin, preserves authority, profile name, binding and invocation, increases the attempt number, changes the token, and requires the validated authority identifier to match the planned journal identifier.
+Grant events project to a planner trace and Start events to an asynchronous successor trace; confirmation witnesses begin, preserves authority/profile/binding/invocation, advances attempt, rotates token, and matches the planned journal identifier.
 :::
-
 {choreography_sequence HydraDocs.ChoreographyDiagramData.recovery "Two separate CSLib exchanges on a recovery path without cuts. The controller acts first as planner, then as Start caller."}
 
 Recovery orders grant before Start with an intervening dispatch check omitted here. Commits are independent.
@@ -483,18 +430,13 @@ Evaluation shard session
 :::
 
 :::definition "evaluation-shard-session" (parent := "evaluation-shard-protocol") (uses := "evaluation-start-session, remote-evaluation-page-session") (lean := "Hydra.Protocol.EvaluationShard.Assignment, Hydra.Protocol.EvaluationShard.Phase, Hydra.Protocol.EvaluationShard.exchange")
-A shard binds attempt, parent, exact input and scope. Begin and replay agree on assignment. The reader accepts attributed pages within scope.
+A shard binds attempt, parent, exact input and scope; begin and replay agree on assignment, and the reader accepts attributed pages within scope.
 :::
-
-{session_fsm Hydra.Protocol.EvaluationShard.Phase Hydra.Protocol.EvaluationShard.Message "Evaluation shard phases generated from the Lean message constructors"}
-
-The outer phases use the {bpref "evaluation-start-session"}[Start] and {bpref "remote-evaluation-page-session"}[page] sessions. Publication sends a scope claim to the parent.
-
+{session_table HydraDocs.SessionDiagramData.evaluationShardTable "Evaluation shard caller transitions"}
 :::theorem "evaluation-shard-publication" (parent := "evaluation-shard-protocol") (uses := "evaluation-shard-session, mech-syntax, scoped-shard-frontier, authority-call-retry") (lean := "Hydra.Protocol.EvaluationShard.Path.publication, Hydra.Protocol.EvaluationShard.publication_trace, Hydra.Protocol.ShardDelegation.exact_receipt_after_cut")
-Publication requires a journal drained at the cited successful terminal count and valid scope evidence; projected endpoints deliver the claim synchronously, while settlement cuts before and after commit yield identical caller traces and exact receipt replay when the operation record survives. Asynchronous delivery, durable settlement and replacement authority remain open.
+Publication requires a drained journal at the cited terminal count and valid scope evidence; settlement cuts before/after commit match at the caller and replay the exact receipt when retained.
 :::
-
-{session_fsm Hydra.Protocol.AuthorityCall.Phase Hydra.Protocol.AuthorityCall.Message "The shard settlement caller uses the shared authority session. After a cut, the caller cannot tell whether settlement took effect."}
+{session_table HydraDocs.SessionDiagramData.authorityCallTable "The shard settlement caller uses the shared authority session. After a cut, the caller cannot tell whether settlement took effect."}
 
 ### Report receipts across shard replacement
 
@@ -512,17 +454,14 @@ Remote evaluation report pages
 The {bpref "durable-evaluation-journal"}[journal] serves bounded pages per attempt. An open page can be empty. A terminal count fixes the sequence extent even before the reader drains it. {bpref "absence-requires-coverage"}[Name absence] requires independent coverage.
 
 :::definition "remote-evaluation-page-session" (parent := "remote-evaluation-protocol") (uses := "durable-evaluation-journal") (lean := "Hydra.Protocol.EvaluationPages.Cursor, Hydra.Protocol.EvaluationPages.exchange, Hydra.Protocol.EvaluationPages.endpointLts")
-Pull requests a positive limit at the current position. Acceptance checks attempt, attributed source, position and consecutive reports within the limit. A repeated marker must agree with the first. The reader cannot advance beyond a known count or accept an empty page below it, even if the page omits the marker. Unknown attempt, offset ahead of prefix and retention expiry are distinct. Transport failure permits retry at the same cursor.
+Pull requests a positive limit at the current cursor; acceptance checks attempt, source, position, consecutive reports, and marker agreement (unknown attempt, offset ahead of prefix, and retention expiry stay distinct; cuts permit retry at the same cursor).
 :::
-
-{session_fsm Hydra.Protocol.EvaluationPages.Phase Hydra.Protocol.EvaluationPages.Message "Remote report reader phases generated from the Lean message constructors"}
-
+{session_table HydraDocs.SessionDiagramData.evaluationPagesTable "Remote report reader transitions"}
 :::definition "paged-report-delivery-transport" (parent := "remote-evaluation-protocol") (uses := "remote-evaluation-page-session") (lean := "Hydra.Protocol.PagedReportDelivery.inbox, Hydra.Protocol.PagedReportDelivery.transport")
 Local report-page inbox and bounded-limit retry transport transition systems for one attributed evaluation attempt.
 :::
-
 :::theorem "bounded-page-delivery-refinement" (parent := "remote-evaluation-protocol") (uses := "remote-evaluation-page-session, paged-report-delivery-transport, report-delivery-refinement") (lean := "Hydra.Protocol.EvaluationPages.exchange_trace, Hydra.Protocol.PagedReportDelivery.resource_retry_same_cursor, Hydra.Protocol.PagedReportDelivery.trace_refines_prefix")
-Every finite path preserves attempt and source and advances the cursor by the number of accepted reports, while each pull–reply pair admits a synchronous exchange (with the reader checking attempt and source). For one bound producer, exhaustion retry preserves the cursor and halves the positive limit; accepted pages deliver ordered rows and a terminal on draining its count, refining the local inbox without establishing name coverage.
+Every finite path preserves attempt/source and advances the cursor by accepted report count; exhaustion retry preserves the cursor and halves the positive limit, refining the local inbox without establishing name coverage.
 :::
 
 A deadline or size failure at limit one can stop the reader. Progress needs responsive calls, readable retained pages and polling after idle pages. The producer can remain open without appending.
@@ -548,11 +487,10 @@ A shard callback can fail after partial delivery but before cursor advance. Dura
 The {ref "evaluation-start-protocol"}[Start caller] and {ref "remote-evaluation-protocol"}[reader] observe different sessions. Either may receive the first reply. Later sweeps can resume at retained checkpoints.
 
 :::definition "evaluation-sweep-sessions" (parent := "remote-evaluation-protocol") (uses := "async-evaluation-start-projection, remote-evaluation-page-session") (lean := "Hydra.Protocol.EvaluationSweeps.Plan, Hydra.Protocol.EvaluationSweeps.State, Hydra.Protocol.EvaluationSweeps.sweeps")
-Fix a Start request, expected and configured profile binding and token-to-binding function. Aligned checkpoints identify the same attempt and journal binding. Equal bindings can hide distinct tokens. Sweeps interleave Start replies and cuts, pending settlement and accepted reads. State records next session number, admission confirmation and cursor. Durable progress requires secured registrations.
+Aligned checkpoints identify the same attempt and journal binding; sweeps interleave Start retries/cuts, pending settlement, and accepted reads while tracking session number, admission confirmation, and cursor.
 :::
-
 :::theorem "evaluation-report-before-start-reply" (parent := "remote-evaluation-protocol") (uses := "evaluation-sweep-sessions, async-evaluation-start-projection, prelaunch-winner") (lean := "Hydra.Protocol.EvaluationSweeps.retained, Hydra.Protocol.EvaluationSweeps.checkpoint, Hydra.Protocol.EvaluationSweeps.Causality.early")
-Finite aligned sweeps preserve attempt, attributed binding and retained marker across Start retries, unknown-attempt replies, and cuts, advancing the ordinal by accepted row counts. A reader can accept a first report before Start admission reaches the caller; a nonempty accepted page aligned with a protected first-use history and its marker implies an ordinary begin won, so later confirmation reports an existing attempt even across cuts.
+Aligned sweeps preserve attempt, binding, and marker across Start retries and cuts; a nonempty accepted page aligned with a protected first-use history implies an ordinary begin won before the Start reply arrived.
 :::
 
 Delivery order cannot establish this prefix relation. Deployment must justify journal observations for the page and each physical call, report contents and retention. Common history requires {bpref "evaluation-start-transport-refinement"}[Start correspondence] and a durable {bpref "report-registration-checkpoint"}[registration checkpoint].
@@ -567,14 +505,10 @@ Evaluation observations and reservation settlement
 :::
 
 :::definition "evaluation-settlement-session" (parent := "evaluation-settlement-protocol") (uses := "bounded-page-delivery-refinement, managed-worker-recovery-session") (lean := "Hydra.Protocol.EvaluationSettlement.Observation, Hydra.Protocol.EvaluationSettlement.session")
-For one consumed grant, interleave reader and reservation sessions. The reader observes a marker and delivery through its count. Command exit covers the supervised process. Transport uncertainty adds no authority evidence. Only the reservation session can retain whole-attempt evidence and release this grant.
+Interleaves reader and reservation sessions for one consumed grant; only verified whole-attempt evidence in the reservation session releases the grant.
 :::
-
-* The {ref "remote-evaluation-protocol"}[reader] keeps its transitions. {bpref "bounded-page-delivery-refinement"}[Bounded delivery] adds the terminal to the inbox on draining its count.
-* The {bpref "managed-worker-recovery-traces"}[managed trace] projects to {ref "worker-control-protocol"}[worker phases]. Consumed permission starts `active`. Verified evidence gates `quiescent` and `settled`. Reattachment and busy replies preserve phase.
-
 :::theorem "evaluation-settlement-evidence" (parent := "evaluation-settlement-protocol") (uses := "evaluation-settlement-session, managed-worker-recovery-traces") (lean := "Hydra.Protocol.EvaluationSettlement.project_trace, Hydra.Protocol.EvaluationSettlement.release_requires_whole_attempt, Hydra.Protocol.EvaluationSettlement.reported_exit_can_leave_hold_busy")
-Projection preserves both traces. Reports, command receipts and cuts alone leave the reservation unchanged. Even drained reports, successful exit and exact attachment permit a busy reply. Release requires retained whole-attempt evidence for the same grant, occurrence and epoch. Without it, queries and retries preserve the charge.
+Projection preserves both traces; reports, command receipts, and cuts alone leave the reservation charged, while release requires retained whole-attempt evidence matching grant, occurrence, and epoch.
 :::
 
 {bpref "managed-evaluator-execution-boundary"}[Managed settlement] must connect grant and assignment to journal attempt, source and execution unit. Iets can retain command outcome without manager confirmation. The unit must cover every charged occurrence and keep permission closed across delayed starts and replacement. Remote or daemon work outside the unit needs separate evidence.
@@ -591,13 +525,11 @@ Evaluation-to-registration checkpoint
 A positive first report can justify selection before seal. {bpref "selection-registration-interface"}[Registration] preserves attempt, exact name, selection and canonical evidence. Its receipt names a completion generation. Scheduling policy governs grants separately.
 
 :::definition "report-registration-session" (parent := "report-registration-protocol") (uses := "bounded-page-delivery-refinement, selection-registration-interface") (lean := "Hydra.Protocol.ReportMaterialization.Batch.session, Hydra.Protocol.ReportMaterialization.exchange, Hydra.Protocol.ReportMaterialization.endpointLts")
-Each intent cites a positioned report and selection justification. Requests form a set. A receipt requires a generation recording the exact intent and can be observed repeatedly. Reply loss leaves commitment uncertain. Checkpointing requires each intent secured by registration or retained evidence reconstructing it exactly.
+Set-based registration session: each intent cites a positioned report and justification, receipts record the matching generation, and checkpointing requires every intent secured by receipt or exact reconstruction evidence.
 :::
-
-{session_fsm Hydra.Protocol.ReportMaterialization.Phase Hydra.Protocol.ReportMaterialization.Message "Report registration phases generated from the Lean message constructors"}
-
+{session_table HydraDocs.SessionDiagramData.reportMaterializationTable "Report registration caller transitions"}
 :::theorem "report-registration-checkpoint" (parent := "report-registration-protocol") (uses := "report-registration-session, realization-registration-replay, mech-syntax") (lean := "Hydra.Protocol.ReportMaterialization.Path.checkpoint_recoverable, Hydra.Protocol.ReportMaterialization.lost_reply_then_replay, Hydra.Protocol.ReportMaterialization.Batch.exchange_trace")
-Every finite path from initial state to checkpoint supplies a registration receipt or reconstruction evidence per selected intent, inducing a terminating synchronous choreography exchange (with lost replies silent); losing a reply without reconstruction blocks checkpointing until exact retry recovers the generation.
+Reaching checkpoint supplies a receipt or reconstruction evidence per selected intent and induces a terminating synchronous exchange; lost replies block checkpointing until exact retry recovers the generation.
 :::
 
 Changing only the receipt intent can leave the projected consumer unchanged. Deployment must correlate receipt and request and justify the registry binding for the returned generation. An empty intent list passes even if the page introduces a selected job; {bpref "sqlite-report-admission"}[selector coverage] derives the list from the accepted prefix, page, rules and evidence function.
@@ -610,15 +542,11 @@ tag := "ordered-report-session"
 One receipt can secure a repeated intent in the set session. Ordered registration also requires one callback return per occurrence.
 
 :::definition "ordered-report-session" (parent := "report-registration-protocol") (uses := "report-registration-session") (lean := "Hydra.Protocol.ReportMaterialization.Ordered.Prefix, Hydra.Protocol.ReportMaterialization.Ordered.State, Hydra.Protocol.ReportMaterialization.Ordered.session")
-The consumer traverses a fixed list. Each occurrence requires a request, a receipt justifying the exact intent and key, and normal callback return. Reply loss, refusal or callback failure ends the pass. A receipt preceding callback failure remains secured in the set session. Retry starts another pass.
+Traverses a fixed list requiring request, justified receipt, and normal callback return per occurrence; reply loss, refusal, or callback failure ends the pass while leaving prior receipts secured.
 :::
-
-{session_fsm Hydra.Protocol.ReportMaterialization.Ordered.State Hydra.Protocol.ReportMaterialization.Ordered.Move "One ordered pass. Arrows use the Lean Move constructor names. The diagram hides the selected list, keys and guard proofs."}
-
-Both checkpoint transitions require report acceptance. `empty` skips notification. `guarded` requires successful notification.
-
+{session_table HydraDocs.SessionDiagramData.reportMaterializationOrderedTable "One ordered pass (omitting the selected list, keys and guard proofs)"}
 :::theorem "ordered-report-checkpoint" (parent := "report-registration-protocol") (uses := "ordered-report-session, report-registration-checkpoint") (lean := "Hydra.Protocol.ReportMaterialization.Ordered.checkpoint_iff, Hydra.Protocol.ReportMaterialization.Ordered.project_trace, Hydra.Protocol.ReportMaterialization.Ordered.exchange_trace")
-A trace from the initial state reaches the specified checkpoint iff page delivery precedes one request, receipt and callback return per occurrence in order, then one notification return for a nonempty list and finally the checkpoint; every finite ordered trace projects to the set session without reconstruction, and duplicate reply loss blocks only the interrupted ordered pass while permitting a fresh replay pass.
+Reaches checkpoint iff delivery precedes ordered request/receipt/callback per occurrence, optional nonempty notification, and checkpoint; ordered traces project to the set session without reconstruction.
 :::
 
 ## From rows and open pages to a checkpoint
@@ -632,9 +560,7 @@ Chain successful single-report steps from ordinal zero by checkpoint, under {bpr
 :::
 
 :::theorem "open-report-membership" (parent := "report-registration-protocol") (uses := "open-report-pass, qualified-acknowledged-range, absence-requires-coverage") (lean := "Hydra.Controller.ReportMaterialization.Streaming.Run.positive, Hydra.Controller.ReportMaterialization.Streaming.crossed, Hydra.Controller.ReportMaterialization.Streaming.Run.replay_membership")
-Apply an {bpref "qualified-acknowledged-range"}[unmarked relay] to the next protected row of an open pass. A decodable row from another attempt or source at that ordinal returns a remote error before registration. For a first positive answer at an unseen name, require the actual step and notification gate to succeed. The new checkpoint remains open, cites the original line and establishes membership under the original input. Every output selected by the supplied rules has a receipt in this page and a successful callback. The producer may have sealed by the time the callback returns.
-
-For replay from zero, require both passes’ serving snapshots to extend one protected payload cut long enough to cover the source and cited ordinal. The last applied page of the first pass establishes agreement with that cut through the cited row. Replay recovers membership, the same line and the same accepted report exactly when it passes that ordinal. A name missing from the decoded prefix remains unknown even if the table is finished with a producer outcome alone.
+Applying an {bpref "qualified-acknowledged-range"}[unmarked relay] to the next protected row rejects mismatched attempt/source before registration; a first positive answer at an unseen name records the line and receipt when the step and notification gate succeed (leaving the checkpoint open). Replaying from zero across snapshots extending the protected payload cut recovers membership, line, and accepted report exactly when passing that ordinal; names absent from the decoded prefix stay unknown.
 :::
 
 ## Replaying the named queue’s journal
@@ -661,17 +587,15 @@ A new exchange may use any request.
 :::table +header
 * * Caller observation
   * Consequence
-* * Decline
-  * No planner call
-* * Transport cut
-  * No observed reply
+* * Decline / cut
+  * No planner call / no observed reply
 * * Unsuccessful status or invalid reply
   * No accepted plan
 * * Accepted plan
   * Satisfies the relation for this snapshot
 :::
 
-{session_fsm Hydra.Protocol.RequestReply.Phase Hydra.Protocol.RequestReply.Message "The request and reply session used for a placement call or a single range read"}
+{session_table HydraDocs.SessionDiagramData.requestReplyTable "The request and reply session used for a placement call or a single range read"}
 
 ## Checking a proposal against its snapshot
 
@@ -690,11 +614,7 @@ Challenge-tagged placement caller session requiring the reply to echo the full a
 :::
 
 :::theorem "scoped-load-exchange" (parent := "placement-protocol") (uses := "scoped-placement-caller, snapshot-placement-service, validated-placement-candidates") (lean := "Hydra.Protocol.Placement.Scope.check_iff_trace, Hydra.Protocol.Placement.Scope.accepted_unique, Hydra.Protocol.Placement.Scope.changed_trace")
-The caller retains offers and local grant calls. Its check returns the payload exactly when the caller admits the two-event trace for that request and reply. The reply must echo the entire request tag.
-
-* The tag contains nonblank authority, ledger and capacity pool names and a 32-byte challenge.
-* One echo cannot match distinct tags. A mismatch preserves the first plan under every comparison policy.
-* A different plan requires an accepted trace and a `changed` comparison on that payload.
+The caller accepts a payload iff it matches the two-event trace echoing the full nonblank authority, ledger, pool and 32-byte challenge tag; mismatches preserve the incumbent plan, and a changed plan requires an accepted trace and `changed` comparison.
 :::
 
 The {bpref "queue-recording-forecast"}[adapter] needs a fresh challenge on every comparison. Identical snapshots can refer to different grant calls. Authentication, current demand and live trace correspondence require separate evidence. The {bpref "snapshot-placement-validation"}[grant decision] checks actual availability.
@@ -704,25 +624,17 @@ The {bpref "queue-recording-forecast"}[adapter] needs a fresh challenge on every
 :::definition "placement-upload-exchange" (parent := "placement-protocol") (uses := "placement-caller-session") (lean := "Hydra.Protocol.Placement.Upload.Session.caller, Hydra.Protocol.Placement.Upload.Global.service, Hydra.Protocol.Placement.Upload.Global.exchange")
 Paged placement upload caller session, listener service transition system and global upload choreography.
 :::
-
 :::theorem "placement-upload-session" (parent := "placement-protocol") (uses := "placement-upload-exchange, placement-snapshot-interface, snapshot-placement-service, projected-dialogue") (lean := "Hydra.Protocol.Placement.Upload.assemble_exact, Hydra.Protocol.Placement.Upload.Session.accepted, Hydra.Protocol.Placement.Upload.Global.exchange_trace")
-Every finite upload projects to a caller trace, assembling pages into the exact header, resources and ordered request list; Begin exposes the snapshot, Append and Read advance ordered prefixes, and Finish requires all declared requests before returning a validated plan. Both roles terminate synchronously on any finite service path from ready, while Release carries only the handle and provides no deletion guarantee across independent listener histories (`PlacementUpload.lean`).
+Finite uploads assemble pages into the exact header, resources, and ordered requests (`Begin`, `Append`, `Finish` requiring all requests, `Read`, `Release`), terminating synchronously on finite service paths.
 :::
-
-{session_fsm Hydra.Protocol.Placement.Upload.Session.Phase Hydra.Protocol.Placement.Upload.Session.Message "A successful placement upload as seen by the caller. Append and Read advance their respective prefixes within a phase. Release is an attempt."}
+{session_table HydraDocs.SessionDiagramData.placementUploadTable "A successful placement upload as seen by the caller. Append and Read advance their respective prefixes within a phase. Release is an attempt."}
 
 Finish requires all requests. Zero declared selections skip Read. Release needs no acknowledgement. The {bpref "placement-upload-page-origins"}[service] may expire idle inputs or results. Active planning survives the idle check.
 
 In the native gRPC upload client (`PlacementUpload.lean`), transport/status failures or local packing-size refusals after Begin preserve the acknowledged Append prefix and attempt Release, while server-side Release removes only the matching listener allocation (`NOT_FOUND` on a replacement or already-removed upload).
 
 :::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "placement-upload-page-origins, native-grpc-endpoints, snapshot-placement-service, placement-upload-session") (lean := "Hydra.Scheduler.Grpc.Upload.Refinement.input_prefix_survives, Hydra.Scheduler.Grpc.Upload.Refinement.finished_plan_immutable, Hydra.Scheduler.Grpc.Upload.Refinement.read_delivers_retained")
-Under the stated listener, connection, mutex-order, and codec premises for gRPC placement upload histories:
-
-* Accepted input prefixes survive permitted concurrent table edits (`input_prefix_survives`).
-* Once finalized, the planned result for an upload remains immutable (`finished_plan_immutable`).
-* Accepted Read calls deliver the retained plan (`read_delivers_retained`), including after intervening edit histories (`read_after_edit_history`).
-
-The {bpref "reserved-grant-planner-session"}[grant exchange] separately checks eligibility, assignment, and capacity.
+Under the stated listener, connection, mutex-order, and codec premises for gRPC placement upload histories, accepted input prefixes survive permitted concurrent table edits (`input_prefix_survives`), finalized plans remain immutable (`finished_plan_immutable`), and accepted Read calls deliver the retained plan (`read_delivers_retained`, `read_after_edit_history`). The {bpref "reserved-grant-planner-session"}[grant exchange] separately checks eligibility, assignment, and capacity.
 :::
 
 # Planner reservation and grant
@@ -735,17 +647,12 @@ Reservation and grant session
 :::
 
 :::definition "reserved-grant-planner-session" (parent := "reservation-grant-protocol") (uses := "atomic-reservation-and-grant") (lean := "Hydra.Protocol.ReservationGrant.planner, Hydra.Protocol.ReservationGrant.exchange, Hydra.Protocol.ReservationGrant.endpointLts")
-A proposal fixes generation, operation, expected assignment, claimant and placement. Reservation refusal leaves the comparison unrecorded. A cut leaves its effect uncertain. Both permit an exact retry. An observed grant result ends the session.
-
-Settling the caller’s proposal journal requires the recorded comparison receipt. Releasing capacity separately requires evidence that use ended. Conflict and claimant mismatch signal recovery errors.
+Fixes generation, operation, expected assignment, claimant, and placement; reservation refusal and cuts permit exact retry, while an observed grant result ends the session.
 :::
-
-{session_fsm Hydra.Protocol.ReservationGrant.Phase Hydra.Protocol.ReservationGrant.Message "Planner reservation and grant phases generated from the Lean message constructors"}
-
+{session_table HydraDocs.SessionDiagramData.reservationGrantTable "Planner reservation and grant transitions"}
 :::theorem "reserved-grant-cut-replay" (parent := "reservation-grant-protocol") (uses := "reserved-grant-planner-session, atomic-reservation-and-grant, mech-syntax, unit-reserved-completion-store") (lean := "Hydra.Protocol.ReservationGrant.replay_after_cut, Hydra.Protocol.ReservationGrant.exchange_trace, Hydra.Controller.ReservationGrantTrace.Run.plannerTrace")
-Every phase and event retains the proposal, and any valid reply admits a terminating synchronous endpoint exchange. If the authority retains the comparison across a cut, an exact retry returns the recorded receipt without changing authority state, while a proposal-indexed runtime `Run` tracks reservation refusals and uncertain calls across retries.
+Every phase and event retains the proposal and admits a synchronous exchange; when the authority retains the comparison across a cut, exact retry returns the recorded receipt unchanged.
 :::
-
 {choreography_sequence HydraDocs.ChoreographyDiagramData.reservationGrant "The controller acts as planner. It sends one proposal and receives the grant authority’s result for that proposal. The local session above shows uncertainty and exact retry."}
 
 A pending proposal permits receipt lookup and local settlement. One saved run permits repeated retries. Adapters must relate concurrent replies and promotions to one advancing history. Process recovery requires the proposal and authority scope specified by the {bpref "grant-proposal-journal-interface"}[journal contract].
@@ -753,28 +660,19 @@ A pending proposal permits receipt lookup and local settlement. One saved run pe
 # Completion and worker sessions
 
 :::definition "completion-exchange" (parent := "protocols") (uses := "mech-syntax, sequential-completion-history") (lean := "Hydra.Protocol.CompletionRecovery.exchange, Hydra.Protocol.CompletionRecovery.endpoints, Hydra.Protocol.CompletionRecovery.endpointLts")
-The caller reads one generation directly or after an advisory wake-up. Projection gives local programs for caller, authority and optional notifier.
+Reads one generation directly or after an advisory wake-up; projection yields caller, authority, and optional notifier endpoints.
 :::
-
 {choreography_sequence HydraDocs.ChoreographyDiagramData.completionOnDemand "Completion read initiated by the caller"}
-
 {choreography_sequence HydraDocs.ChoreographyDiagramData.completionAfterWake "Completion read after an advisory wake-up"}
-
 :::definition "completion-waiter" (parent := "protocols") (uses := "persistence-contract, notification-contract") (lean := "Hydra.Protocol.CompletionRecovery.Exposed, Hydra.Protocol.CompletionRecovery.Waiter, Hydra.Protocol.CompletionRecovery.Waiter.Reconciles")
-A commit receipt, agreeing replay receipt or terminal read exposes a decision. The waiter tracks one generation.
-
-* Coverage requires a finite history containing the exposure, read and reply for each answered read begun strictly after exposure.
-* Timers and hints can trigger reads. Responsiveness requires a definitive reply in finite time for each read submitted while connected. It leaves the value unspecified.
+Tracks one generation under a covered history containing exposure and every post-exposure read; timers/hints prompt reads while responsiveness supplies finite-time replies when connected.
 :::
-
 :::theorem "recover-committed-completion" (parent := "protocols") (uses := "completion-waiter, completion-exchange, persistent-terminal-visibility, completion-preserves-decisions") (lean := "Hydra.Protocol.CompletionRecovery.recovered_read, Hydra.Protocol.CompletionRecovery.recovered_conflict, Hydra.Protocol.CompletionRecovery.Waiter.eventual")
-*Safety.* Both projected networks admit complete synchronous reads returning the history’s answer; in a covered linearizable history, every answered authoritative read begun strictly after exposure returns the decision, and a later conflicting retry returns conflict without mutating history.
-
-*Progress.* Arbitrarily late timer opportunities, eventual continuous connectivity and responsiveness imply eventual receipt of the decision, even with zero or duplicate hints.
+*Safety.* Projected networks return the history’s answer; post-exposure reads return the decision and conflicting retries fail without mutation. *Progress.* Recurring timer opportunities, eventual connectivity, and responsiveness deliver the decision even without hints.
 :::
 
 :::proof "recover-committed-completion" (uses := "persistent-terminal-visibility, completion-preserves-decisions")
-Response precedence puts the exposure before the later call. Preserve the decision up to that position and apply the sequential read or conflict law. Pick a timer opportunity after exposure and connectivity. Either a qualifying reply already arrived or the waiter submits a read and receives an answer. Terminal visibility fixes its value in both cases. An overlapping read may still return pending after a commit. A waiter relying solely on a missed wake-up can wait forever even with continuous connectivity and a responsive service. The model assumes the polling and service conditions and does not verify a running listener.
+Response precedence places exposure before any later call; terminal visibility fixes its value for reads and conflicts, and a timer opportunity after exposure and connectivity forces either an already-arrived reply or a new answered read. A waiter relying solely on missed wake-ups can wait forever.
 :::
 
 ## Which assignment can report completion?
@@ -783,7 +681,7 @@ Response precedence puts the exposure before the later call. Preserve the decisi
 A local session issues one identity and accepts its matching terminal report. Messages index both phases. Identity can include generation and assignment. The enclosing protocol handles queries and exact retries.
 :::
 
-{session_fsm Hydra.Protocol.CompletionSession.Phase Hydra.Protocol.CompletionSession.Message "Worker completion session generated from the Lean phase and message constructors"}
+{session_table HydraDocs.SessionDiagramData.completionSessionTable "Worker completion session transitions"}
 
 Message indices constrain the {bpref "worker-completion-paths"}[assignment paths].
 
@@ -802,9 +700,7 @@ The first commit requires that exact pending dispatch; a newer assignment makes 
 :::
 
 :::proof "named-worker-completion-exchange" (uses := "recover-committed-completion, named-authority-exchange, completion-waiter")
-Invert the worker’s completion call and the projected named exchange. Recover the original issue from the receipt, then compare the assignment at the guard. Place a hidden commit at the server effect even without a client receipt. Extend that cut to the lookup and read and project the read to both endpoints. For progress, choose a retry after connectivity returns. A fresh timer poll suffices unless a post-cut reply has arrived already.
-
-The same stale reply occurs while the replacement is pending and after it fails. An old receipt identifies neither the winner nor a live hold. Adapters must justify authentication, routing, the protected order of effects and coverage through writer changes. Bind supplies no evidence of launch, quiescence or release.
+Invert the completion call and projected exchange to recover the issue from the receipt, compare the assignment at the guard, place any hidden commit at the server effect, and extend that cut through lookup and read (retrying after connectivity returns for progress). Stale replies hold while a replacement is pending or failed; old receipts identify neither winner nor live hold.
 :::
 
 Wire and ledger recovery fixtures (`NamedNativeResult.lean`, `WarmLedgerPostgres.lean`) check failed worker proposals, HTTP/2 half-close dispatcher pairing, recovered commit retries after client cuts or gRPC `UNAVAILABLE` errors, and unanswered PostgreSQL completion commits against the protected grant history.
@@ -823,23 +719,14 @@ Worker control and settlement
 :::
 
 :::definition "worker-control-session" (parent := "worker-control-protocol") (uses := "worker-execution-authority") (lean := "Hydra.Protocol.WorkerControl.session, Hydra.Protocol.WorkerControl.Exchange.exchange, Hydra.Protocol.WorkerControl.Exchange.network")
-The interpreter fixes one dispatch outside the phase and command indices. For one cache and confirmation premise, local traces coincide with CSLib multi-step transitions on the same commands and phase endpoints.
-
-Observation and completion proposals preserve phase. Even conflicting proposals after settlement form a legal trace. The completion authority decides acceptance. Start from pending can remain pending or become active. Execution and delivery evidence distinguish those cases.
+Fixes one dispatch outside the phase/command indices; local traces coincide with CSLib transitions on the same commands and endpoints (`[verified]` transitions require positive whole-attempt quiescence evidence).
 :::
-
 {worker_control_fsm "Phase-changing commands of the typed worker execution session"}
-
-The diagram covers every phase-changing `WorkerControl.Step`. Exact rebind, active Start replay and failed launch checks can leave phase unchanged. Each `[verified]` transition requires positive whole-attempt quiescence evidence.
-
-From pending, Revoke can fence unused permission. A rival supervisor may already have claimed it while the cache still reports pending. Revoke can then leave it pending. Independent confirmation can establish quiescence.
-
 :::definition "worker-pending-start" (parent := "worker-control-protocol") (uses := "worker-control-session") (lean := "Hydra.Protocol.WorkerControl.pendingStart")
-Refusal can precede any claim or follow a competing claim. Positive Start includes launch authorization. Neither a cut nor unavailability locates the stopping point.
+Refusal can precede any claim or follow a competing claim; positive Start includes launch authorization, and cuts leave the stopping point unknown.
 :::
-
 :::theorem "worker-rebind-retry" (parent := "worker-control-protocol") (uses := "worker-pending-start, worker-start-replay, worker-execution-authority") (lean := "Hydra.Protocol.WorkerControl.trace_iff_mtr, Hydra.Protocol.WorkerControl.bind_iff, Hydra.Protocol.WorkerControl.pending_start_iff")
-Exact live rebind preserves phase, charge and the modeled `Phase.start` result. A recovered worker may lack the action. Preflight refusal leaves it pending and charged, and every finite local trace has an execution-model path with the same endpoints that never rearms Start after active execution or recorded retirement.
+Exact live rebind preserves phase, charge, and `Phase.start`; preflight refusal stays pending and charged, and no trace rearms Start after active execution or recorded retirement.
 :::
 
 The same commands (Bind, Observe, Start, Observe) admit two endpoints if their observations are omitted: pending allows retrying unused permission, while active allows recovering only the existing execution. The native SQLite fixture checks an unclaimed permission and hold after refusal, loses the retry reply, then checks one claimed launch, a conflicting claimant and disabled Start after settlement.
@@ -853,17 +740,13 @@ Positive whole-attempt quiescence gates the verified settlement path from held d
 Two ledgers can issue the same dispatch handle. An earlier SQLite worker could revoke unused permission in A, cache quiescence, then follow a redirected database path to B. B’s route token passed. A’s cached answer released B’s hold while B’s action was blocked.
 
 :::definition "worker-scoped-session" (parent := "worker-control-protocol") (uses := "worker-control-session") (lean := "Hydra.Protocol.WorkerControl.Scoped.Route, Hydra.Protocol.WorkerControl.Scoped.State, Hydra.Protocol.WorkerControl.Scoped.session")
-An origin pairs ledger lineage with dispatch handle. Each interleaved step can update only its cache origin’s phase. Destination names the history using the observation or effect. A policy is aligned exactly when each accepted delivery has identical origin and destination. Multiple caches sharing an origin require a continuity argument.
+Pairs ledger lineage with dispatch handle (`origin`) and target history (`destination`); aligned policies accept deliveries only when origin matches destination.
 :::
-
 :::theorem "worker-scoped-trace" (parent := "worker-control-protocol") (uses := "worker-scoped-session, worker-control-live-without-quiescence") (lean := "Hydra.Protocol.WorkerControl.Scoped.project_trace, Hydra.Protocol.WorkerControl.Scoped.aligned_iff_no_false_release, Hydra.Protocol.WorkerControl.Scoped.aligned_iff_stable")
-Under alignment, filtering by destination yields a legal local trace reporting that origin’s actual model phases; an initially live origin without positive evidence remains charged, and a route-only policy is aligned iff no unattested state settles an active destination, which the cache-lineage guard enforces when substitution is excluded.
+Under alignment, filtering by destination yields a legal local trace preserving live charges absent positive evidence; route-only policies stay aligned iff no unattested state settles an active destination.
 :::
-
-The {bpref "grpc-worker-control"}[interpreter] must preserve cache origin, effect destination, trusted responder and a single writable history per lineage across restart. Route tokens are optional within a lineage. Copying an identity to independent writers breaks continuity.
-
 :::theorem "worker-instance-check-exchange" (parent := "worker-control-protocol") (uses := "grpc-worker-control, unary-caller-projection") (lean := "Hydra.Agent.Grpc.RouteCheck.paired_iff, Hydra.Agent.Grpc.RouteCheck.instance_trace, Hydra.Agent.Grpc.RouteCheck.instance_observed")
-A positive `WorkerRoute.Check` result yields the drawn challenge, exact unary exchange and monotonic reading before the deadline, pairing with the worker projection iff the worker pins the requested history, claimant and any expected instance and reads the exact active scope within the adapter’s size limit (`WorkerRouteCheck.lean`). Each retry needs a fresh challenge, and the channel and listener must be authenticated for their lifetime.
+Positive `WorkerRoute.Check` results yield the fresh challenge, unary exchange, and monotonic pre-deadline reading paired with the pinned history, claimant, and expected instance.
 :::
 
 ## Exchanging commands with one worker
@@ -872,13 +755,7 @@ A positive `WorkerRoute.Check` result yields the drawn challenge, exact unary ex
 Fix origin, initial phase, quiescence predicate and finite commands. Legal local traces admit terminating synchronous executions of the projected endpoints, and every terminating execution follows the local steps in order; different origins prevent completion, and until Start replies, identical labels permit pending or active at the worker while the controller records pending.
 :::
 
-The {bpref "grpc-worker-control"}[native reply body] carries dispatch, operation, reservation scope and status. It omits internal lineage and the phase pair.
-
-* Only `FOUND` on Observe, Revoke or ConfirmQuiescence reports a phase.
-* Every `COMPLETE` result echoes proposal evidence, even on rejection.
-* A preliminary gRPC refusal can arrive as a status alone. It carries no dispatch, operation or scope to match.
-
-The {bpref "controller-worker-trace-refinement"}[correspondence obligation] connects statuses, cuts and retries to one history.
+The native reply body carries dispatch, operation, scope, and status (omitting internal lineage and phase pair): only `FOUND` on Observe/Revoke/ConfirmQuiescence reports a phase, `COMPLETE` echoes proposal evidence, and preliminary gRPC refusals may carry status alone. The {bpref "controller-worker-trace-refinement"}[correspondence obligation] connects statuses, cuts, and retries to one history.
 
 ## Applying the session to a named realization
 
@@ -898,13 +775,13 @@ The {bpref "headless-named-realization-consumer"}[consumer] needs a trusted stor
 * * Effect
   * Required evidence
 * * Fresh launch
-  * Current held assignment, matching charges and single-use claim. A recovered receipt alone is insufficient.
+  * Current held assignment, matching charges and single-use claim
 * * Logical success
-  * Checked output. Execution may remain active.
+  * Checked output (execution may remain active)
 * * Charge release
-  * Fence unused permission or establish quiescence including delegated work.
-* * Remove provisional Nix root
-  * Check registry protection of the selected output.
+  * Fence unused permission or whole-attempt quiescence
+* * Remove provisional root
+  * Registry protection of the selected output
 :::
 
 Revocation can leave work stopping with {bpref "worker-control-live-without-quiescence"}[all charges held]. A lost claim reply may leave a replacement unable to release them safely.
@@ -920,23 +797,20 @@ The open {bpref "controller-worker-trace-refinement"}[native correspondence] mus
 :::definition "named-authority-network" (parent := "worker-control-protocol") (uses := "authority-call-session") (lean := "Hydra.Protocol.NamedAuthority.network")
 Projected synchronous network transition system for direct worker claim, completion, release and staged-start calls to the reservation authority.
 :::
-
 :::theorem "named-authority-exchange" (parent := "worker-control-protocol") (uses := "named-authority-network, authority-call-exchange, authority-call-retry, worker-settlement-quiescence") (lean := "Hydra.Protocol.NamedAuthority.exchange_iff, Hydra.Protocol.NamedAuthority.served_claim, Hydra.Protocol.NamedAuthority.served_resolve")
-Every terminating projection delivers the exact history, scope, claimant and command with a matching reply, pairing answered claim, completion, release and instance-bound staged starts with the configured ledger scope and dispatch checks (while unused retirement and claim consumption exclude one another in one protected history, and consumption followed by reply loss yields `alreadyClaimed` on exact retry). An IO error or cut leaves commitment unknown and requires authenticated routing and fresh tokens across hosts.
+Terminating projections deliver exact history, scope, claimant, and command (unused retirement excludes claim consumption; lost claim replies replay `alreadyClaimed`); cuts leave commitment unknown.
 :::
 
 :::table +header
 * * Observation
   * Bind result
 * * Exact hit
-  * Bound in existing phase without permission or current lookup
-* * Miss, unrecorded and current
-  * Pending
-* * Miss, unrecorded and no longer current
+  * Bound in existing phase without permission or lookup
+* * Miss (unrecorded, current / not current)
+  * Pending / Unavailable
+* * Miss (unknown, claimed, or retired after claim)
   * Unavailable
-* * Miss, unknown, claimed or retired after claim
-  * Unavailable
-* * Miss, retired unused
+* * Miss (retired unused)
   * Quiescent
 :::
 
@@ -947,23 +821,17 @@ The {bpref "headless-named-realization-consumer"}[authority adapter] checks the 
 ## Recovering a managed launch
 
 :::definition "managed-worker-recovery-session" (parent := "worker-control-protocol") (uses := "worker-control-session") (lean := "Hydra.Protocol.WorkerControl.Managed.Binding, Hydra.Protocol.WorkerControl.Managed.session, Hydra.Protocol.WorkerControl.Managed.Stale.session")
-Recovery starts with consumed permission. A replacement may attach to the recorded attempt and occurrence without changing claim or physical phase. Unconfirmed work stays charged. Evidence retention is independent of reply delivery, so a replacement can recover it after attachment loss.
+Starts with consumed permission; replacements reattach without changing claim or physical phase, and unconfirmed work stays charged.
 :::
-
 :::theorem "managed-worker-recovery-traces" (parent := "worker-control-protocol") (uses := "managed-worker-recovery-session, worker-rebind-retry") (lean := "Hydra.Protocol.WorkerControl.Managed.consumed_never_rearms, Hydra.Protocol.WorkerControl.Managed.settlement_requires_exact_evidence, Hydra.Protocol.WorkerControl.Managed.served_iff")
-No finite recovery trace rearms Start (including from a stale pending cache after a rival consumes the claim). Release retains exact quiescence evidence for the attempt, occurrence, epoch, declared scope and closed launch boundary, and arbitrarily late attached confirmations and settlement attempts characterize eventual settlement under boundary and service progress.
+No recovery trace rearms Start (even from stale caches); release requires exact quiescence evidence for attempt, occurrence, epoch, scope, and closed launch boundary.
 :::
-
 :::definition "cold-worker-result-observation" (parent := "worker-control-protocol") (uses := "managed-worker-recovery-session") (lean := "Hydra.Protocol.WorkerControl.ColdResult.Readback, Hydra.Protocol.WorkerControl.ColdResult.Terminal, Hydra.Protocol.WorkerControl.ColdResult.Readback.observe")
-A replacement reads local attachment phase, managed claim and terminal boundary record. A joined result yields evidence only for matching dispatch, occurrence and selected work. Submitting that evidence proposes logical success to the guard.
+Reads local attachment phase, managed claim, and terminal boundary record; joined results yield evidence only for matching dispatch, occurrence, and selection.
 :::
 
 :::theorem "cold-worker-result-correspondence" (parent := "worker-control-protocol") (uses := "cold-worker-result-observation, managed-worker-recovery-traces") (lean := "Hydra.Protocol.WorkerControl.ColdResult.Request.checkTranscript_exact, Hydra.Protocol.WorkerControl.ColdResult.Readback.observed_success_iff, Hydra.Protocol.WorkerControl.ColdResult.Readback.result_and_phase_cuts")
-Successful observation returns interpreted evidence for the exact claim and work. Further projection preserves the local phase read and agrees with composing both interpretations before observation.
-
-* A joined record without result permits quiescence without success.
-* Historical evidence may coexist with an active local hold.
-* Changed binding or selection rejects the record even at quiescence.
+Successful observation returns interpreted evidence for the exact claim and work and commutes with projection; a joined record without result permits quiescence without success, historical evidence can coexist with an active hold, and changed binding or selection rejects the record even at quiescence.
 :::
 
 *Correspondence note.* The {bpref "worker-execution-refinement"}[execution refinement law] relates {bpref "grpc-worker-control"}[native] and {bpref "managed-worker-recovery"}[managed] replies to typed steps under its stated boundary and quiescence premises. The {bpref "managed-nix-lifetime"}[Nix adapter] supplies one result projection.
@@ -980,26 +848,16 @@ Worker pool sessions
 :::definition "warm-pool-session" (parent := "warm-pool-sessions") (uses := "mech-syntax") (lean := "Hydra.Protocol.WarmPool.exchange, Hydra.Protocol.WarmPool.network, Hydra.Protocol.WarmPool.Fleet.parallel")
 Global choreography and projected endpoint/fleet networks for resizing a named worker pool.
 :::
-
 {choreography_sequence HydraDocs.ChoreographyDiagramData.contractWorker "Worker 7 has no charge. Grant count 3 guards closure and provider version v5 guards the write. The local clock read is hidden."}
-
 {choreography_sequence HydraDocs.ChoreographyDiagramData.activateWorker "A fourth grant needs worker 7. The scaler requests one replica, observes a changed version with instance B ready and reopens launches for B."}
-
 ## Interleaving scaling decisions
-
 :::theorem "warm-pool-fleet-turn" (parent := "warm-pool-sessions") (uses := "warm-pool-session, warm-pool-pressure-evidence") (lean := "Hydra.Protocol.WarmPool.endpoint_projection, Hydra.Protocol.WarmPool.activated_trace, Hydra.Protocol.WarmPool.Fleet.turn_result")
-The scaler participates in every ledger or provider exchange, interleaving serial lane transcripts independently across the fleet. A `scaledDown` return closes the ledger against the observed grant count and updates the provider against its observed version; an `activated` return (on demand or verified pressure telemetry) observes a changed provider version, one desired replica and serving instance before reopening launches for that exact instance, while an IO error in a pressure check falls back cleanly to no signal.
+The scaler interleaves serial lane transcripts independently: `scaledDown` closes against observed grant count and provider version; `activated` observes changed version, one desired replica, and serving instance before reopening.
 :::
-
-A provider ignoring writes but changing versions can pass these IO checks. Physical interpretation requires exclusive worker control, atomic exclusion of competing launches, version checks on stable identity and accurate readiness reflecting completed writes, including delayed writes and lost replies.
-
 ## Does an inspection establish readiness?
-
 :::theorem "warm-pool-inspection-match" (parent := "warm-pool-sessions") (uses := "warm-pool-fleet-turn") (lean := "Hydra.Protocol.WarmPool.Inspection.matched_iff, Hydra.Protocol.WarmPool.Inspection.running_iff, Hydra.Protocol.WarmPool.Inspection.signal_iff")
-A successful read projects to `inspect` then `inspected`, matching a gate iff one replica is desired and both observations name the same non-absent instance. Reconciliation returns `running` without idle sample iff the gate matches and the worker has effective baseline or charge, while pressure signals a rate iff inspection identifies that candidate and the last sample exceeds the watermark.
+Successful reads match a gate iff `desired = 1` and both observations name the same non-absent instance; reconciliation returns `running` without idle sample iff matched with baseline or charge.
 :::
-
-An admitted Pod is absent from service. Later it serves with the gate closed. Combining the earlier gate with later service gives a match absent from both states.
 
 ## Polling the latest baseline
 
@@ -1021,27 +879,18 @@ The {bpref "recoverable-completion-store"}[inventory] lists eligible generations
 The {bpref "recoverable-completion-store"}[dispatch lookup] may find a replacement assignment or no dispatch. An exact grant retry by the original claimant returns the {bpref "grant-receipt-replay"}[committed receipt] without changing the {bpref "current-dispatch-keys"}[current inventory].
 
 :::definition "dispatch-reconciliation-session" (parent := "reconciliation-protocol") (uses := "recoverable-completion-store, worker-completion-session") (lean := "Hydra.Protocol.Reconciliation.Cycle.exchange, Hydra.Protocol.Reconciliation.endpointLts, Hydra.Protocol.Reconciliation.payloadChoreography")
-The session binds each lookup to a listed generation and each worker report to its dispatch. Inventory, lookup and guarded resolution use separately supplied authority states. The synchronous choreography starts with a successful inventory and may stop there. The local session also admits read failure and uncertain resolution.
+Binds each lookup to a listed generation and each worker report to its dispatch; local sessions also admit read failure and uncertain resolution.
 :::
-
-{session_fsm Hydra.Protocol.Reconciliation.Phase Hydra.Protocol.Reconciliation.Message "Reconciliation phases generated from the Lean message constructors"}
-
+{session_table HydraDocs.SessionDiagramData.reconciliationTable "Reconciliation cycle transitions"}
 :::theorem "dispatch-reconciliation-paths" (parent := "reconciliation-protocol") (uses := "dispatch-reconciliation-session, current-dispatch-recovery") (lean := "Hydra.Protocol.Reconciliation.Cycle.sessionPath, Hydra.Protocol.Reconciliation.Cycle.exchangeTrace, Hydra.Completion.GrantRecovery.State.resolve_success_iff")
-Each cycle requests keys first (each with a dispatch when listed); read failure or an absent dispatch ends the path, while worker messages preserve generation and assignment and resolution returns the exact decision (agreeing with the winning full dispatch in the grant history). Each synchronous branch from a successful inventory projects to terminating endpoints.
+Each cycle reads keys first (stopping on read failure or absent dispatch), preserves generation and assignment on worker messages, and returns the exact decision matching the grant history.
 :::
-
 ## Correspondence with an observed sweep
-
 :::definition "dispatch-reconciliation-observations" (parent := "reconciliation-protocol") (uses := "dispatch-reconciliation-session, recoverable-generation-runner") (lean := "Hydra.Controller.ReconciliationTrace.Observation, Hydra.Controller.ReconciliationTrace.run, Hydra.Controller.ReconciliationTrace.Witness")
-The sweep records inventory, lookup and resolution calls and replies, callback entry and evidence acceptance. Generations may interleave. The scope check distinguishes empty success from failure. Per generation, the checker verifies order and arguments from the ready phase. Each message fixes the next phase and appended payloads.
-
-* A callback can stop at assignment. The sweep retains worker and evidence errors.
-* Accepted evidence supplies a success report for that assignment.
-* Resolution returns a receipt or leaves the effect uncertain on I/O failure.
+Records interleaved inventory, lookup, callback, evidence and resolution observations per generation; scope checks distinguish empty success from failure, accepted evidence supplies a success report for that assignment, and resolution returns a receipt or marks uncertainty on I/O failure.
 :::
-
 :::theorem "dispatch-reconciliation-observed-trace" (parent := "reconciliation-protocol") (uses := "dispatch-reconciliation-observations") (lean := "Hydra.Controller.ReconciliationTrace.Witness.path, Hydra.Controller.ReconciliationTrace.Recorded.resolved, Hydra.Controller.ReconciliationTrace.Witness.exchangeTrace")
-Every witness begins with an inventory request. A lone commit receipt admits synchronous delivery but cannot witness a sweep. Submission fixes the key, claimant, assignment and outcome. Resolution appends that key’s receipt. Uncertainty retains the submission without a reply. The projected endpoints admit the recorded payloads in order and terminate along this trace.
+Every witness begins with an inventory request, appends receipts on resolution, retains submissions on uncertainty, and projects to terminating endpoints in order.
 :::
 
 The {ref "verification"}[bounded sweep fixture] checks stale and committed receipts, missing dispatch and empty inventory.
@@ -1089,12 +938,9 @@ Each operation starts in the indicated phase. Receive and observe assume matchin
 * * Phase
   * Reference lookup
   * Receive / observe
-* * Absent
-  * None
-  * Install / refuse
-* * Pending
-  * Bound reference
-  * Complete or repair / refuse
+* * Absent / Pending
+  * None / bound reference
+  * Install or repair / refuse
 * * Active
   * Bound reference
   * Replay / confirm
@@ -1127,29 +973,20 @@ Two {bpref "receipt-handoff-retry"}[single handoffs] can succeed under the same 
 :::definition "joint-observation-session" (parent := "protocols") (uses := "authority-call-session") (lean := "Hydra.Protocol.JointObservation.exchange")
 Global request–reply choreography for observing an entire registered output selection at a single receiving-store view.
 :::
-
 :::theorem "joint-observation-exchange" (parent := "protocols") (uses := "joint-observation-session, authority-call-exchange, placement-caller-session") (lean := "Hydra.Protocol.JointObservation.delivered_iff, Hydra.Protocol.JointObservation.caller_iff, Hydra.Protocol.JointObservation.exchange_iff")
-Endpoint termination with caller acceptance holds exactly when both traces carry the retained request and corresponding reply in order, the service permits that reply and the caller accepts its certificate. Even an unrestricted service cannot bypass the checker. With an exact coverage check, accepted roots equal requested roots.
+Endpoint termination with caller acceptance holds iff both traces carry the retained request and permitted reply in order and the caller accepts the certificate.
 :::
-
 {choreography_sequence HydraDocs.ChoreographyDiagramData.jointObservation "One joint exchange. Here the recipient requires the whole selection at one cited receiving observation. The arrows omit the recipient’s evidence checks."}
-
-The {bpref "retained-selection-transfer"}[store checker] compares the selection and closure against one receiving view. Its origin and coherence require independent evidence. A stale certificate can pass after deletion. The exchange assumes successful communication and leaves progress open.
-
 # Progress
 %%%
 tag := "protocol-progress"
 %%%
-
-Trace inclusion constrains visible behavior. Progress quantifies over maximal executions, including deadlock and divergence, under stated transport and fairness assumptions.
-[Lynch and Tuttle, Input/Output Automata](https://groups.csail.mit.edu/tds/i-o-automata.html)
-
+Trace inclusion constrains visible behavior; progress quantifies over maximal executions under stated transport and fairness assumptions ([Lynch and Tuttle](https://groups.csail.mit.edu/tds/i-o-automata.html)).
 :::definition "progress-exchange" (parent := "protocols") (lean := "Hydra.Protocol.Progress.exchange")
 Two-initial-state request–reply transition system witnessing trace equivalence with and without request deadlock.
 :::
-
 :::theorem "trace-equivalence-allows-deadlock" (parent := "protocols") (uses := "progress-exchange") (lean := "Hydra.Protocol.Progress.traceEq_with_request_deadlock")
-Two initial states admit identical finite traces. In one, every request enables a reply. In the other, a request can deadlock before any reply.
+Two initial states admit identical finite traces, yet one replies to every request while the other can deadlock before replying.
 :::
 
 The {bpref "scheduler-progress"}[scheduler progress theorem] connects eligibility and capacity to service for outstanding work.

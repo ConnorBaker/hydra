@@ -64,13 +64,4 @@ public theorem changed_trace (c : Capture offers) (echo : Tag) (payload : α)
     obtain ⟨_, _, rfl⟩ := (c.check_eq_some_iff ..).mp checked
     exact ⟨(check_iff_trace ..).mp checked, (Advice.changed_iff _).mpr (by simpa [checked] using changed)⟩
 
-/-- A reply for another authority, pool or challenge cannot change
-placement, regardless of the downstream comparison policy. -/
-public theorem unchanged_of_mismatch (c : Capture offers) (echo : Tag) (payload : α)
-    {incumbent : Snapshot.Plan} (compare : α → Advice offers.snapshot incumbent)
-    (different : echo ≠ c.tag) :
-    (advise c echo payload compare).result.1 = incumbent := by
-  by_contra changed
-  exact different (RequestReply.accepted_trace (changed_trace c echo payload compare changed).1).2.2
-
 end Hydra.Protocol.Placement.Scope

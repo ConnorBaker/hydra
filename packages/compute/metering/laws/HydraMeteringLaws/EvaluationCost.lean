@@ -91,12 +91,6 @@ public theorem sampledPeak_split [DecidableEq Time] (left right : Finset Time)
     sampledPeak (left ∪ right) bytes = max (sampledPeak left bytes) (sampledPeak right bytes) :=
   Finset.sup_union
 
-/-- At aligned times a sum of individual peaks bounds the peak of the
-combined gauge. The charges themselves must be additive at each time. -/
-public theorem sampledPeak_add_le (times : Finset Time) (left right : Time → ℕ) :
-    sampledPeak times (left + right) ≤ sampledPeak times left + sampledPeak times right :=
-  Finset.sup_le fun _ member => Nat.add_le_add (Finset.le_sup member) (Finset.le_sup member)
-
 end Hydra.EvaluationCost
 
 /-!

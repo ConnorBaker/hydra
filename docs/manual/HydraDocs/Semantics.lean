@@ -433,23 +433,22 @@ Adapter receipts (`NamedDeliveryGrpc.lean`, `NativePublication.lean`, `NativeWor
 Under the stated journal, destination, and capture premises, command success establishes one-time publication for the selected work, destination, and coherent receiving view (`NativePublication.publish_exact`, `NamedDelivery.Publication.Subscriber.published`), and recovered receipts preserve destination usability across collection checks when the closure avoids removed objects (`PublicationRecovery.checkRecovery_destination`, `PublicationRecovery.usable_after_collection_iff`).
 :::
 
-:::proof "publication-acknowledgment-refinement" (uses := "named-sender-delivery, managed-warm-scheduled-publication")
-The Nix recovery check compares a later observation with the original selection. A paired Observe identifies work retained at the receiver’s capture. The named recovery law needs the original successful worker read, an independently provisioned subscriber mapping and a protected pair of files. The deployment must prevent substitution of a different issuance beside identical public acknowledgment bytes and justify coherence across calls.
+::::proof "publication-acknowledgment-refinement" (uses := "named-sender-delivery, managed-warm-scheduled-publication")
+Each positive check binds the observed capture to one allowed realization in its own receiving view (the gateway's retention note checks individual outputs; joint publication claims require a common coherent view in `Hydra.Store.PublicationRefinement.Joint` covering every intervening change through the capture).
 
-The {bpref "managed-warm-scheduled-publication"}[indexed gateway] and {bpref "named-sender-delivery"}[sender restart] can independently recover one output at the same protected reference. With the original worker read, paired receiver executions and a faithful interpretation of each capture, each check establishes one-time publication at its own receiving observation exactly when an allowed realization supplies the artifact. The indexed read also binds the winning assignment and the full issued table. Identifying the live authorities and the time of each capture remains external. The gateway’s “Current retention verified for this read” describes the {bpref "managed-warm-scheduled-publication"}[individual output check]. Two checks can succeed on the same page even when the receiver never holds both roots together. A joint publication claim needs a common receiving view, and use after the read needs retention through that use or a check at the point of use.
-
-The {bpref "named-sender-delivery"}[grouped PostgreSQL reader] recovers the registered work, exact order and first receiving reference from a positive read. A paired Observe ties the issued worker table to that receiving capture. The deployment still needs a continuous protected history and an authenticated exchange for this invocation. A historical confirmation alone cannot supply that capture.
-
-The {bpref "named-sender-delivery"}[direct sender] needs the original approved export and its protected confirmation history. Match the sender’s order to that export. Distinct registrations can produce identical orders and acknowledgments.
-
-Native results and {bpref "managed-warm-scheduled-publication"}[scheduled named rows] use the joint family criterion (`Hydra.Store.PublicationRefinement.Joint`): locate each query in the history of one physical receiver and cover every intervening change through one common observation. The named destination labels vary with the source references. A logical receiver name alone cannot identify that history. Require one allowed realization for the full selection.
-
-The {bpref "retained-selection-transfer"}[local family operation] verifies the full selection together and pins its roots independently. The {bpref "retained-selection-transfer"}[local scheduled adapter] checks approved orders against both histories before this capture. The {bpref "retained-selection-transfer"}[worker command] takes those rows from a locked receiver policy. For a recovered independent hold, the {bpref "retained-selection-transfer"}[SQLite issuance result] derives the ordered answer from the checked rows under per-dispatch admission and the stated extension condition. Authenticate the requested selection and producer evidence, interpret the receiving observation and show that the deployed reader used it.
-
-A {bpref "retained-selection-transfer"}[checked joint registry read] identifies the recursive queries and verification input for the selected roots. Transfer requires a coherent origin and the final registrations and verified objects to describe one accepted receiving view. For the {bpref "native-http-historical-publication"}[reserved gateway], match the requested names to the returned builds of one derivation. One allowed realization must supply all the artifacts resolved from those paths at the joint capture.
-
-The {bpref "native-http-historical-publication"}[native recheck] recovers the same closure at two observations when the journal preserves the accepted link and the registry preserves its binding. For acknowledged direct outputs, establish the protected insertion history behind each recorded link, the actual work and receiver identities, the order of the observations and any protection needed to combine them. A receiver can release the root between capture and reply, so availability at a later use needs its own evidence.
+:::table +header
+* * Adapter
+  * Required external binding
+* * Indexed gateway / sender restart
+  * Original worker read, paired receiver execution, and protected file pair; no issuance substitution
+* * Grouped PostgreSQL reader / direct sender
+  * Approved export, continuous protected history, and authenticated exchange for the invocation
+* * Joint family / reserved gateway
+  * Single physical receiver history, recursive + verify queries, and matching builds of one derivation
+* * Native recheck / release
+  * Protected insertion history and explicit retention through any later use
 :::
+::::
 
 ## Retention through use
 
@@ -479,25 +478,7 @@ For {bpref "named-sender-delivery"}[SQLite recovery], reopened commands share th
 :::
 
 :::proof "retention-release-authority-refinement" (uses := "named-sender-delivery, retained-selection-transfer, web-native-worker-realization, managed-warm-input-retention")
-The {bpref "named-sender-delivery"}[worker handover] concerns a provisional root. The {bpref "web-native-worker-realization"}[native gateway] has no operation to release the retained publication. Reclamation requires separate authority.
-
-For {bpref "managed-warm-input-retention"}[advertised worker inputs], match the protected attachment to the exact execution occurrence. A busy registry can leave the input root in place after the worker confirms quiescence. To retry cleanup, preserve the original binding and prove that no further use can start. Returning capacity alone cannot justify removing the root.
-
-The {bpref "named-sender-delivery"}[managed consumer] checks a durable hold and the exact physical binding before running a synchronous action. Show that every use follows an appropriate guard, that all releasers cooperate and that no use outlives its protection. A durable hold alone can survive the loss of its root in an omitted history.
-
-The {bpref "named-sender-delivery"}[coordinated call] checks retirement in each listed history. Establish that every history able to admit a use or commit the reference participates in that fence, including across recovery. An omitted history can still commit after collection.
-
-The {bpref "named-sender-delivery"}[surviving pin] supplies a fresh registration report for one guarded output after another namespace releases its pin. Establish that this registration protects the closure through collection.
-
-To apply the {bpref "retained-selection-transfer"}[closure criterion], identify every active binding at collection time and supply one coherent observation for them all.
-
-The {bpref "named-sender-delivery"}[cache publisher] uses the worker’s key lock through synchronous process completion, including a nonzero exit. A competing release can succeed after the lock drops even when the sender has no confirmation. Establish who protects the source through retries and who may end that protection.
-
-The {bpref "named-sender-delivery"}[handoff after sender restart] rechecks the saved receiving reference and guards its registered root while releasing the issued worker handle. The worker binding must match the provisioned store selector. The caller still needs permission to end that hold and evidence that the selector continues to name the same physical store.
-
-The {bpref "named-sender-delivery"}[release retry] can finish retiring names after an interruption. A marker observed by a later resume prevents reinstalling the roots through that call. Neither observation establishes when other holders stopped using the closure.
-
-The file adapter exposes the checks and writes between locking and unlocking. A deployment must establish shared lock identity and exclusion and connect the authorized ends of use to collection.
+Reclamation requires every history able to admit a use or commit the reference to participate in the same lock and retirement fence: worker handover and the native gateway do not release retained publications, advertised input pins clear only after confirmed quiescence and no-new-start proof, and cache-publisher locks cover synchronous subprocess exit (competing releases can run after unlock). See {ref "managed-publication-checks"}[managed publication checks] for fixture evidence.
 :::
 
 # Request decisions and assignment authority
@@ -638,33 +619,7 @@ Under the stated independent-inventory, source, history, and destination-view pr
 :::
 
 :::proof "release-policy-correspondence"
-Connecting versioned replay to an installed release still requires independent authority for the manifest and current epoch, complete references and evidence that each direct output interpretation describes the actual derivation.
-
-The registered policy takes its selection, candidate attempts, source and rank from the caller. Providers must authenticate the completed scan, history and coverage, the common registry scope, canonical citation function, completion receipts, realization evidence and destination view. The citation uses the original report position even when the scan order changes. Key uniqueness alone cannot establish that position or completion. In the finite fixture, consistently renumbering a report in the scan, registration, receipt and retained copy passes validation. Keeping the original history rejects the change.
-
-The Nixpkgs release journal fixture installs a version 1 source policy on both guests independently of the submitted binding. It assigns the two fixed-output source roots and full Git revisions to invocations one and two in order. From this policy the verifier reconstructs the release file, system, single supported system, full and short revisions, fixed revision count of one, three segmented names, selection expression, Iets executable and ordered arguments after `eval-jobs`, including the GC root directory. Capture and receipt checks require the exact binding. Even a consistent later source and command under the earlier invocation and root directory must fail.
-
-Before capture the driver compares Iets and `nix-eval-jobs` previews. Before opening either SQLite history the verifier uses stock `nix-instantiate --eval` with import from derivation disabled to read the three attributes directly from the pinned release file. It checks the system, derivation and every named output by segmented name. Substituting only the earlier tarball in the later preview must fail without creating a run registry, journal or capture roots, or instantiating the absent derivation. This test assumes trusted installed policy, fixed-output sources, tools and evaluation environment. Agreement on three jobs gives no coverage guarantee for other names. It requires no second evaluation in a production service.
-
-Immediately after capture the driver retains SQLite’s segmented names in numeric report order, checking the stored ordinals from zero. On each full inventory replay, `nixos-tests/NixpkgsReleaseJournal.lean` checks the system on both sides, the diagnostic status, every ordinal and a fresh closed tail for this attempt and offset. It compares the complete output maps with the independent preview. Before emitting a receipt or counting the source toward standing demand, it uses the ordered projection to check the name, derivation and declared `out` path at each recorded position for `hello`, `coreutils` and `tarball`. After listener restart, reversing the preview preserves the receipt. Changing an output map or swapping the first two claimed positions with the preview fixed fails. Relabeling the earlier preview with the later binding fails here because the tarball derivation changed. Equal inventories would leave that substitution undetected.
-
-The two-guest `nixpkgs-release-journal` check passed through cleanup in 56.59 seconds. Both revisions cited `coreutils`, `hello` and `tarball` in that order. Only `hello` was realized and rebuilt. Each signed transfer left a verified five-path closure in a separate receiver store, where the greeting ran after the cache stopped.
-
-The extended fixture fixes `hello.out` before either preview. After each cache stops, `verify-copy` replays all three citations and checks the original ordinal and build result against the selected declaration. It applies the same table comparison to independently verified origin and receiver paths, NAR hashes, sizes and sorted references. Both pins produce the same output. Substituting the other command binding, changing the supplied rank, receiver epoch or a received size, or dropping a referenced row from both tables must fail. The driver supplies the producer identity, command history, preference order and first cut at each separate receiver. The two single-output checks make no ranking decision across those stores.
-
-The joint extension of this fixture requires a protected journal provisioned by `hydra-lean-evaluator`. After the stock check the verifier opens the protected journal under its provisioned identity and requires the requested attempt to be unused. It recovers the two-invocation allocation. The first capture requires both slots to be vacant across all scopes. The second requires a vacant second slot and the first trigger under this authority, with its exact attempt, binding and successful three-report seal. Requesting the second pin first or presenting a wrong journal identity with the first preview must leave both SQLite dumps unchanged. The driver serializes captures and protects both histories. These checks do not make registration and journal attempt creation atomic or recover an interrupted capture.
-
-Before starting Iets the verifier registers a version 2 request holding the effective input and command binding, the ordered job and output selection and the full stock preview. It checks the issued attempt against the requested invocation. After listener restart the verifier must recover both original registrations and read both seals through authority-checked gRPC. It keeps the tarball in discovery and selects `hello.out` and `coreutils.out` for publication. The full replay rechecks all three names and declarations against the bound system and inventory on each enrollment, dispatch and release. Before enrollment the driver crosses only the later tarball with the earlier preview, then changes only its recorded name. Both must fail with no realization registrations. Reversed preview rows must preserve the selected ordinals.
-
-Enrollment, dispatch and family release also require the accepted inventory. With current reports and preview unchanged, separate offline copies of the run registry substitute the earlier tarball, shorten the selection, downgrade to version 1 without the stock check or restore a source-only legacy request. Each must fail enrollment. Standalone preview and copy checks do not recover the registration.
-
-Both pins must qualify at a third, shared receiver. The assembly must return only the later family with its two original keys and ordinals. Crossing the two pins’ equal-content receipts, reversing the ranks, advancing only the claimed receiving epoch or presenting the separate greeting-only closure must fail.
-
-The fixture binds a direct realization worker before registering any runs. Each selected job keeps its invocation, retry, ordinal and output in the registration history. After worker shutdown, assembly requires the original grant and a matching terminal success for each of the four keys. The exact worker path, NAR hash and size must agree with the joint receiver. The unmanaged launches keep their charges. The driver supplies the policy revision, ranks and cut, authenticates the store reads and excludes competing writes and collection during the joint observation. It must protect one unforked history per database. The named scheduler and later release of charges remain separate obligations.
-
-The two-guest run captured and replayed both revisions and registered all four intents. The first `hello` dispatch reached the 120-second command timeout without a verified worker receipt. The later dispatches and the joint signed receiver check remain pending.
-
-The driver still has to choose the right release expression, arguments, environment and independent list of jobs. Evaluation citations alone establish no receiver availability. The separate {ref "check-report-backlog"}[archived inventory and stock Nix comparison] checks producer coverage of the configured names at two pins. Joint destination availability for the full selection and complete discovery remain open.
+`Validator.Joint.mem_validate` checks the caller-supplied selection, candidate attempts, source, rank, and destination view against the independent policy inventory, coverage, and canonical original-ordinal citations. `Assembly.complete` and `Replay.delivered` connect versioned replay to the pinned preview and manifest; providers must separately authenticate the manifest, current epoch, complete references, and actual derivation interpretations. Detailed NixOS VM release-journal fixture results live in {ref "check-report-backlog"}[Verification → Releases].
 :::
 
 ## Reconciliation and shared work

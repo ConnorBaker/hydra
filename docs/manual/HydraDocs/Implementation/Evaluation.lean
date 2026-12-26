@@ -246,8 +246,8 @@ For controlled v2 launches (`IetsContext`), verifying source and evaluator NAR h
 `IetsInventoryJournal.unrestricted_discovery_coverage` extends closed-partition discovery coverage to unrestricted evaluations under one effective input, accounting for retained same-run inventories, resolved inputs, ancestors, skipped nodes, and aggregate membership when certified by the journal inventory evidence.
 :::
 
-:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, sqlite-static-shard-recovery") (lean := "Hydra.Controller.ShardAuthority.ReportRefinement.replacement_across_cut, Hydra.Controller.ShardAuthority.Delegation.Joint.protected_recovery, Hydra.Controller.ShardAuthority.Delegation.Joint.runtime_discovery_refinement")
-Durable shard runtime refinement preserves report identity across compatible replacements and epoch cuts (`replacement_across_cut`), reuses existing registrations on compatible replays (`compatible_reuses_registration`), recovers protected joint delegations across restarts and lost replies (`protected_recovery`), and refines concurrent SQLite acceptance, settlement, and sealing to guarded discovery (`runtime_discovery_refinement`).
+:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, sqlite-static-shard-recovery") (lean := "Hydra.Controller.ShardAuthority.ReportRefinement.replacement_across_cut, Hydra.Controller.ShardAuthority.Delegation.Joint.runtime_discovery_refinement")
+Durable shard runtime refinement preserves report identity across compatible replacements and epoch cuts (`replacement_across_cut`), reuses existing registrations on compatible replays (`compatible_reuses_registration`), recovers protected joint delegations across restarts and lost replies ({bpref "durable-shard-delegation"}[`protected_recovery`]), and refines concurrent SQLite acceptance, settlement, and sealing to guarded discovery (`runtime_discovery_refinement`).
 :::
 
 ## Resuming shards through the gateway
@@ -259,8 +259,8 @@ Static partitions reuse durable triggers and realization registration (`Sharded.
 * *Mixed orchestration & read-only audit.* Setting `inventoryRowLimit` enables mixed-profile shard replay and structural inventory checks on seal; `hydra-web --audit-shard-inventory` (`auditShardInventory`) verifies existing triggers read-only against provisioned journal authorities without allocating work or mutating seals (see {ref "check-open-producer"}[guest checks]).
 :::
 
-:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, detached-managed-evaluator-capture, durable-shard-runtime-refinement") (lean := "Hydra.Web.Jobsets.Sharded.resolved, Hydra.Web.Jobsets.Sharded.observed, Hydra.Controller.ShardAuthority.Delegation.Joint.protected_recovery")
-Web shard runtime refinement ties gateway shard resolution (`Sharded.resolved`) and page/terminal observations (`Sharded.observed`) back to fixed per-run parent and child journal histories, and preserves shared admission accounting across delegated protected recovery (`Delegation.Joint.protected_recovery`).
+:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, detached-managed-evaluator-capture, durable-shard-runtime-refinement") (lean := "Hydra.Web.Jobsets.Sharded.resolved, Hydra.Web.Jobsets.Sharded.observed")
+Web shard runtime refinement ties gateway shard resolution (`Sharded.resolved`) and page/terminal observations (`Sharded.observed`) back to fixed per-run parent and child journal histories, relying on {bpref "durable-shard-delegation"}[`Delegation.Joint.protected_recovery`] for shared admission accounting across delegated recovery.
 :::
 
 # Evaluator admission and report processing
@@ -303,8 +303,8 @@ An explicit retry inspection proposes a successor only on a sealed, quiesced, jo
 * *Operator commands.* `nix run .#hydra-evaluation-reconciler-postgres --` exposes `--retry-evaluation`, `--visit-retry-successor`, and `--cancel-retry-successor` (with `reportReconstructionBytes` defaulting to 16 MiB); exercised in `JoinedEvaluationRetry.lean`, `PostgresEvaluationTurnover.lean`, and the {ref "managed-iets-retry-check"}[stock Iets Linux guest].
 :::
 
-:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-replacement-settlement, postgres-evaluation-turnover, worker-settlement-quiescence") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Sent.command, Hydra.Evaluator.ManagedIets.Detached.Authority.two_owners, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.transferred")
-Named-capacity execution boundary refinement binds each sent command to its exact grant and launch permission (`Sent.command`), enforces authority exclusivity across concurrent owners (`two_owners`), and preserves charged vectors and immutable paired citations across PostgreSQL evaluation turnover (`Retry.transferred`).
+:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-replacement-settlement, postgres-evaluation-turnover, worker-settlement-quiescence") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Sent.command")
+Named-capacity execution boundary refinement binds each sent command to its exact grant and launch permission (`Sent.command`), composing with {bpref "managed-replacement-settlement"}[`Authority.two_owners`] for authority exclusivity across concurrent owners and {bpref "postgres-evaluation-turnover"}[`Retry.transferred`] for charged vectors and paired citations across PostgreSQL evaluation turnover.
 :::
 
 ## Realization registration from reports
