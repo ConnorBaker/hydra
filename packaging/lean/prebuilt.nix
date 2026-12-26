@@ -77,24 +77,27 @@ let
     {
       name = "mathlib";
       roots = [
+        "Aesop"
         "Batteries"
+        "Cli"
         "Cslib"
         "Mathlib"
         "Plausible"
+        "Qq"
       ];
       require = [
         "mathlib"
         "cslib"
+        "Cli"
+        "Qq"
+        "aesop"
       ];
       inherited = [
         "plausible"
         "LeanSearchClient"
         "importGraph"
         "proofwidgets"
-        "aesop"
-        "Qq"
         "batteries"
-        "Cli"
       ];
     }
   ];

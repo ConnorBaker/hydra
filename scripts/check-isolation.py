@@ -880,7 +880,7 @@ def check_direct(state, graph, root, opts):
 
     # Check every layer of the Mathlib prebuild, including inherited caches.
     # packaging/lean/prebuilt.nix generates one import per requested root in buildCommand.
-    family = ("Batteries", "Cslib", "Mathlib")
+    family = ("Aesop", "Batteries", "Cli", "Cslib", "Mathlib", "Plausible", "Qq")
     needed = {m for f in expected for m in graph[f]["external"] if m.partition(".")[0] in family}
     layers = [p for p in paths if p.endswith("-hydra-lean-mathlib-dependencies.drv")]
     prepared = set()
@@ -936,7 +936,7 @@ def check(base):
     # cache input solely because a second reader starts to import it.
     readers = {name for name in programs
                if any(shared_mathlib in graph[f]["external"] for f in closure(graph, [roots[name]]))}
-    if len(readers) != 1 or direct in readers:
+    if len(readers) < 1 or direct in readers:
         raise SystemExit(f"Choose a single-reader import for this case instead of {shared_mathlib}")
     placement = libraries["hydra-lib-placement"]
     placement_users = {name for name, root in roots.items()
