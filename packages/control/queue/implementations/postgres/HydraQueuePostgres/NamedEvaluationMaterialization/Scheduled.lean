@@ -162,7 +162,7 @@ public structure Reader where
   render : Render
 
 private def readOnly (read : String → IO String) : Hydra.Sql.Postgres.Transaction :=
-  PostgresSql.readOnlyTx "write during scheduled observation" read
+  Hydra.Sql.Postgres.readOnlyTx "write during scheduled observation" read
 private def History.bound (h : History) : ManagedWarm.Ledger := ⟨readOnly h.source, readOnly h.ledger, h.config⟩
 private def Reader.link (r : Reader) : ManagedWarm.Link := ⟨r.evaluator.bound, r.destination.bound, r.route, r.rule⟩
 private def History.tx (h : History) :=
@@ -390,6 +390,111 @@ public structure Config where
   rule : NamedEvaluationMaterialization.Rule
   evaluationGroupBudget : Option Hydra.Controller.GroupEvaluationBudget.Policy := none
   deriving FromJson, ToJson
+
+/-- Caller-supplied diagnostic phrasing for grouped `ScheduledConfig` schema validation. -/
+public structure RefusalStyle where
+  /-- Format an unknown or disallowed (or disallowed `null`) key error. -/
+  unsupportedKey : String → String
+  /-- Format an incompatible boolean mode flag error (e.g. `controlledIntake: true`). -/
+  incompatibleKey : String → String
+  /-- Diagnostic when `rule` or `evaluationPlacement` (or co-location) is non-canonical. -/
+  noncanonicalPlacement : String := "expected canonical grouped issuer placement"
+  /-- Diagnostic when `evaluationGroupBudget` is non-canonical. -/
+  noncanonicalBudget : String := "expected canonical grouped evaluation budget"
+
+/-- Boolean mode flags accepted on grouped service configurations. -/
+public structure GroupedModeFlags where
+  reserveWhileCold : Bool := false
+  controlledIntake : Bool := false
+  scalerElection : Bool := false
+  workerActivationBarrier : Bool := false
+  deriving BEq, DecidableEq, Repr
+
+/-- Schema allowing only PostgreSQL `ServiceTarget` keys (`service`, `serviceFile`). -/
+public def serviceTargetSchema : Hydra.Config.SchemaObj Unit :=
+  Hydra.Config.SchemaObj.allow #["service", "serviceFile"]
+
+/-- Schema validating grouped mode boolean flags (`reserveWhileCold`,
+`scalerElection`, `workerActivationBarrier`, and optionally `controlledIntake`,
+which is rejected when `true` using `style.incompatibleKey`). -/
+public def groupedModeFlagsSchema (style : RefusalStyle)
+    (allowControlledIntake : Bool := true) : Hydra.Config.SchemaObj GroupedModeFlags :=
+  let optFlag (key : String) (rejectTrue : Bool := false) : Hydra.Config.SchemaObj Bool :=
+    ⟨#[key], fun obj =>
+      match obj.get? key with
+      | none => .ok false
+      | some raw =>
+        if raw.isNull then .fail (style.unsupportedKey key)
+        else
+          (Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) raw)).andThen fun b =>
+            if rejectTrue && b then .fail (style.incompatibleKey key)
+            else .ok b⟩
+  let controlledSchema : Hydra.Config.SchemaObj Bool :=
+    if allowControlledIntake then optFlag "controlledIntake" (rejectTrue := true)
+    else ⟨#[], fun _ => .ok false⟩
+  GroupedModeFlags.mk <$>
+    optFlag "reserveWhileCold" <*>
+    controlledSchema <*>
+    optFlag "scalerElection" <*>
+    optFlag "workerActivationBarrier"
+
+/-- Schema validating a grouped `ScheduledConfig.History` object, rejecting
+unknown keys (and `null` when `allowNull := false`). -/
+public def History.groupedSchema (style : RefusalStyle)
+    (allowInvocationRange : Bool := false) (allowNull : Bool := false) :
+    Hydra.Config.SchemaObj Unit :=
+  let base : Hydra.Config.SchemaObj Unit :=
+    Hydra.Config.SchemaObj.nestedObj "registry" serviceTargetSchema style.unsupportedKey allowNull *>
+    Hydra.Config.SchemaObj.nestedObj "ledger" serviceTargetSchema style.unsupportedKey allowNull *>
+    Hydra.Config.SchemaObj.allow #["evaluationOrigin", "realizationOrigin",
+      "ledgerHistory", "pool", "resourceLimits"]
+  if allowInvocationRange then base *> Hydra.Config.SchemaObj.allow #["invocationRange"]
+  else base
+
+/-- Schema validating a grouped `ScheduledConfig.Config` object, reusing
+`SchemaObj.nestedObj` and `SchemaObj.optCanonicalField`. When `expected?` is
+`some c`, also checks canonical equality for `rule`, `evaluationPlacement`,
+and (when present) `evaluationGroupBudget`. -/
+public def Config.groupedSchema (style : RefusalStyle)
+    (expected? : Option Config := none) (allowNull : Bool := false)
+    (requireColocatedDestination : Bool := false) : Hydra.Config.SchemaObj Unit :=
+  let base : Hydra.Config.SchemaObj Unit :=
+    Hydra.Config.SchemaObj.nestedObj "evaluator"
+      (History.groupedSchema style (allowInvocationRange := true) allowNull)
+      style.unsupportedKey allowNull *>
+    Hydra.Config.SchemaObj.nestedObj "destination"
+      (History.groupedSchema style (allowInvocationRange := false) allowNull)
+      style.unsupportedKey allowNull *>
+    Hydra.Config.SchemaObj.allow #["scope", "wireHistory"]
+  match expected? with
+  | none =>
+    base *> Hydra.Config.SchemaObj.allow #["rule", "evaluationPlacement", "evaluationGroupBudget"]
+  | some c =>
+    let canonCheck : Hydra.Config.SchemaObj Unit :=
+      ⟨#["rule", "evaluationPlacement"], fun obj =>
+        ((fun r p =>
+            let baseOk := r == toJson c.rule && p == toJson c.evaluationPlacement
+            if requireColocatedDestination then
+              0 < c.rule.placements.size &&
+              toJson c.destination.registry == toJson c.destination.ledger && baseOk
+            else baseOk) <$>
+          Hydra.Config.field (α := Json) obj "rule" <*>
+          Hydra.Config.field (α := Json) obj "evaluationPlacement").andThen fun ok =>
+            Hydra.Config.Validate.guard ok style.noncanonicalPlacement⟩
+    let budgetCheck : Hydra.Config.SchemaObj Unit :=
+      let optJson := Hydra.Config.SchemaObj.optCanonicalField (α := Json)
+        "evaluationGroupBudget" style.noncanonicalBudget
+      ⟨optJson.keys, fun obj =>
+        match obj.get? "evaluationGroupBudget" with
+        | none => .ok ()
+        | some budgetJson =>
+          if budgetJson.isNull then .fail (style.unsupportedKey "evaluationGroupBudget")
+          else
+            (optJson.run obj).andThen fun _ =>
+              Hydra.Config.Validate.guard
+                (c.evaluationGroupBudget.isSome && (toJson <$> c.evaluationGroupBudget) == some budgetJson)
+                style.noncanonicalBudget⟩
+    base *> canonCheck *> budgetCheck
 
 public def History.open (h : History) (psql : System.FilePath) (scopes : Array String)
     (mode : ResourceReservedPostgres.Mode) : IO ScheduledObservation.History := do

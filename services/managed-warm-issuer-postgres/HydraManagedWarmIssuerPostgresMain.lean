@@ -98,40 +98,18 @@ private inductive Action where
   | observe
   | recover (nix nixStore : System.FilePath)
 
+private def issuerRefusalStyle : ScheduledConfig.RefusalStyle := {
+  unsupportedKey := (s!"unsupported grouped issuer field: {·}")
+  incompatibleKey := (s!"incompatible grouped issuer field: {·}")
+  noncanonicalPlacement := "expected canonical grouped issuer placement"
+  noncanonicalBudget := "expected canonical grouped evaluation budget"
+}
+
 private def checkGroupQueue (fields : Hydra.Config.JsonObj) (c : ScheduledConfig.Config) :
     Hydra.Config.Validate String Unit :=
-  let unsupported := (s!"unsupported grouped issuer field: {·}")
-  Hydra.Config.fieldWith fields "managedWarmQueue" fun queueJson =>
-    match queueJson.getObj? with
-    | .error err => .fail err
-    | .ok queue =>
-      let topCheck := Hydra.Config.checkFields queue #["evaluator", "destination", "scope", "wireHistory",
-        "evaluationPlacement", "rule", "evaluationGroupBudget"] unsupported
-      let histCheck (key : String) :=
-        let extraHist := if key == "evaluator" then #["invocationRange"] else #[]
-        Hydra.Config.fieldWith queue key fun histJson =>
-          match histJson.getObj? with
-          | .error err => .fail err
-          | .ok hist =>
-            Hydra.Config.checkFields hist (extraHist ++ #["registry", "ledger", "evaluationOrigin",
-              "realizationOrigin", "ledgerHistory", "pool", "resourceLimits"]) unsupported *>
-            Hydra.Config.fieldWith hist "registry"
-              (Hydra.Config.onlyFieldsJson · #["service", "serviceFile"] unsupported) *>
-            Hydra.Config.fieldWith hist "ledger"
-              (Hydra.Config.onlyFieldsJson · #["service", "serviceFile"] unsupported)
-      let canonCheck :=
-        ((fun r p => r == toJson c.rule && p == toJson c.evaluationPlacement) <$>
-          Hydra.Config.field (α := Json) queue "rule" <*>
-          Hydra.Config.field (α := Json) queue "evaluationPlacement").andThen fun ok =>
-            Hydra.Config.Validate.guard ok "expected canonical grouped issuer placement"
-      let budgetCheck :=
-        match queue.get? "evaluationGroupBudget" with
-        | none => .ok ()
-        | some budgetJson =>
-          Hydra.Config.Validate.guard
-            (c.evaluationGroupBudget.isSome && (toJson <$> c.evaluationGroupBudget) == some budgetJson)
-            "expected canonical grouped evaluation budget"
-      topCheck *> histCheck "evaluator" *> histCheck "destination" *> canonCheck *> budgetCheck
+  (Hydra.Config.SchemaObj.nestedObj "managedWarmQueue"
+    (ScheduledConfig.Config.groupedSchema issuerRefusalStyle (expected? := some c) (allowNull := false))
+    issuerRefusalStyle.unsupportedKey (allowNull := false)).run fields
 
 private def grouped (json : Json) (policy : Policy) : Except String Bool :=
   Hydra.Config.decodeObj json fun fields =>
@@ -141,20 +119,19 @@ private def grouped (json : Json) (policy : Policy) : Except String Bool :=
       (Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) value)).andThen fun isGrouped =>
         if !isGrouped then .ok false
         else
-          let fieldChecks := fields.foldl (init := .ok ()) fun acc key v =>
-            acc *> match key with
-            | "worker" | "workerInstance" | "project" | "jobset" | "managedWarmQueue"
-            | "registry" | "destination" | "groupedManaged" | "host" | "port" => .ok ()
-            | "reserveWhileCold" | "controlledIntake" | "scalerElection" | "workerActivationBarrier" =>
-              (Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) v)).andThen fun b =>
-                if b && key == "controlledIntake" then
-                  .fail s!"incompatible grouped issuer field: {key}"
-                else .ok ()
-            | _ => .fail s!"unsupported grouped issuer field: {key}"
+          let schema : Hydra.Config.SchemaObj Unit :=
+            Hydra.Config.SchemaObj.allow #["worker", "workerInstance", "project", "jobset",
+              "registry", "destination", "groupedManaged", "host", "port"] *>
+            ScheduledConfig.groupedModeFlagsSchema issuerRefusalStyle *>
+            Hydra.Config.SchemaObj.nestedObj "managedWarmQueue"
+              (ScheduledConfig.Config.groupedSchema issuerRefusalStyle
+                (expected? := some policy.managedWarmQueue) (allowNull := false))
+              issuerRefusalStyle.unsupportedKey (allowNull := false)
           let destCheck := (Hydra.Config.field (α := Json) fields "destination").andThen fun d =>
             Hydra.Config.Validate.guard (d == toJson policy.destination)
               "expected canonical grouped issuer placement and receiver"
-          fieldChecks *> checkGroupQueue fields policy.managedWarmQueue *> destCheck *> .ok true
+          schema.checkObj fields issuerRefusalStyle.unsupportedKey (allowNull := false) *>
+            destCheck *> .ok true
 
 private structure HistoryEnv where
   psql : System.FilePath
@@ -231,15 +208,16 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
     let route := match action with
       | .recover .. => #["cache", "privateS3Cache"]
       | _ => #["host", "port", "maxBytes", "deadlineMs"]
-    IO.ofExcept <| Hydra.Config.decodeStrictObj json
-      (#["groupedManaged", "reserveWhileCold", "workerActivationBarrier", "postgres", "identity", "project",
-        "jobset", "managedWarmQueue", "receiver", "directory"] ++ route)
-      (fun fields =>
-        Hydra.Config.fieldWith fields "postgres"
-          (Hydra.Config.onlyFieldsJson · #["service", "serviceFile"]
-            (s!"unsupported grouped issuer field: {·}")) *>
-        checkGroupQueue fields c)
-      (s!"unsupported grouped issuer field: {·}")
+    let sharedSchema : Hydra.Config.SchemaObj Unit :=
+      Hydra.Config.SchemaObj.allow (#["groupedManaged", "identity", "project",
+        "jobset", "receiver", "directory"] ++ route) *>
+      ScheduledConfig.groupedModeFlagsSchema issuerRefusalStyle (allowControlledIntake := false) *>
+      Hydra.Config.SchemaObj.nestedObj "postgres" ScheduledConfig.serviceTargetSchema
+        issuerRefusalStyle.unsupportedKey (allowNull := false) *>
+      Hydra.Config.SchemaObj.nestedObj "managedWarmQueue"
+        (ScheduledConfig.Config.groupedSchema issuerRefusalStyle (expected? := some c) (allowNull := false))
+        issuerRefusalStyle.unsupportedKey (allowNull := false)
+    IO.ofExcept <| sharedSchema.decode json issuerRefusalStyle.unsupportedKey (allowNull := false)
   let call ← match action with
     | .recover nix nixStore => do
       let cache ← IO.ofExcept (receivingCache json)

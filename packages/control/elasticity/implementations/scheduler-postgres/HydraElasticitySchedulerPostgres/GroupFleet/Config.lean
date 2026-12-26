@@ -212,38 +212,57 @@ def validateSharedGroupCore (c : SharedGroupConfig) (minLanes : Nat) : Except St
         | _, _ =>
           throw "shared grouped lanes with evaluationGroupBudget require disjoint invocation ranges"
 
+def routeArraySchema (unsupported : String → String) : Hydra.Config.SchemaObj Unit :=
+  Hydra.Config.SchemaObj.fieldWith "routes"
+    (fun json =>
+      (Hydra.Config.decodeArray json
+        (Hydra.Config.onlyFieldsJson · #["claimant", "host", "port", "timeoutMs"]
+          unsupported (allowNull := false))).map (fun _ => ()))
+
 def GroupConfig.read (raw : Json) : Except String GroupConfig :=
-  let only := fun j allowed =>
-    Hydra.Config.onlyFieldsJson j allowed (s!"unsupported managed group field: {·}") (allowNull := false)
+  let style : NamedEvaluationMaterialization.Postgres.ScheduledConfig.RefusalStyle := {
+    unsupportedKey := (s!"unsupported managed group field: {·}")
+    incompatibleKey := (s!"incompatible managed group field: {·}")
+  }
+  let schema : Hydra.Config.SchemaObj Unit :=
+    Hydra.Config.SchemaObj.allow #["groupedManaged", "project", "jobset", "host", "port",
+      "admissionBatch", "realizationBatch", "interval", "remotePlanner"] *>
+    NamedEvaluationMaterialization.Postgres.ScheduledConfig.groupedModeFlagsSchema style (allowControlledIntake := false) *>
+    Hydra.Config.SchemaObj.nestedObj "managedWarmQueue"
+      (NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config.groupedSchema style (allowNull := false))
+      style.unsupportedKey (allowNull := false) *>
+    routeArraySchema style.unsupportedKey
   Hydra.Config.decodeObj raw fun fields =>
-    let topFields := only raw #["groupedManaged", "reserveWhileCold", "workerActivationBarrier", "project",
-      "jobset", "host", "port", "scalerElection", "managedWarmQueue", "routes",
-      "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
-    let queueCheck := Hydra.Config.fieldWith fields "managedWarmQueue" fun queueJson =>
-      match queueJson.getObj? with
-      | .error err => .fail err
-      | .ok queue =>
-        only queueJson #["evaluator", "destination", "wireHistory", "scope",
-          "evaluationPlacement", "rule", "evaluationGroupBudget"] *>
-        Hydra.Config.fieldWith queue "evaluator" (only · #["registry", "ledger",
-          "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits",
-          "invocationRange"]) *>
-        Hydra.Config.fieldWith queue "destination" (only · #["registry", "ledger",
-          "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits"])
-    let routesCheck := Hydra.Config.fieldWith fields "routes"
-      (Hydra.Config.decodeArray · (only · #["claimant", "host", "port", "timeoutMs"]))
     ((Hydra.Config.Validate.ofExcept (fromJson? (α := GroupConfig) raw)) <*
-        topFields <* queueCheck <* routesCheck).andThen fun c =>
+        schema.checkObj fields style.unsupportedKey (allowNull := false)).andThen fun c =>
       (Hydra.Config.Validate.ofExcept
         (validateSharedGroupCore (SharedGroupConfig.ofSingle c) 1)).map fun _ => c
 
-def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig := do
-  let c ← Hydra.Config.decodeStrictObj raw #["groupedManaged", "reserveWhileCold", "workerActivationBarrier", "lanes", "routes",
-    "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
-    (fun _ => Hydra.Config.Validate.ofExcept (fromJson? (α := SharedGroupConfig) raw))
-    (s!"unsupported shared managed group field: {·}") (allowNull := false)
-  validateSharedGroupCore c 2
-  return c
+def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig :=
+  let style : NamedEvaluationMaterialization.Postgres.ScheduledConfig.RefusalStyle := {
+    unsupportedKey := (s!"unsupported shared managed group field: {·}")
+    incompatibleKey := (s!"incompatible shared managed group field: {·}")
+  }
+  let laneSchema : Hydra.Config.SchemaObj Unit :=
+    Hydra.Config.SchemaObj.allow #["project", "jobset"] *>
+    Hydra.Config.SchemaObj.nestedObj "managedWarmQueue"
+      (NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config.groupedSchema style (allowNull := false))
+      style.unsupportedKey (allowNull := false)
+  let schema : Hydra.Config.SchemaObj Unit :=
+    Hydra.Config.SchemaObj.allow #["groupedManaged", "admissionBatch", "realizationBatch",
+      "interval", "remotePlanner"] *>
+    NamedEvaluationMaterialization.Postgres.ScheduledConfig.groupedModeFlagsSchema style (allowControlledIntake := false) *>
+    Hydra.Config.SchemaObj.fieldWith "lanes"
+      (fun json =>
+        (Hydra.Config.decodeArray json (fun item =>
+          match item.getObj? with
+          | .ok obj => laneSchema.checkObj obj style.unsupportedKey (allowNull := false)
+          | .error err => .fail err)).map (fun _ => ())) *>
+    routeArraySchema style.unsupportedKey
+  Hydra.Config.decodeObj raw fun fields =>
+    ((Hydra.Config.Validate.ofExcept (fromJson? (α := SharedGroupConfig) raw)) <*
+        schema.checkObj fields style.unsupportedKey (allowNull := false)).andThen fun c =>
+      (Hydra.Config.Validate.ofExcept (validateSharedGroupCore c 2)).map fun _ => c
 
 def findRoute (routes : Array Route) (claimant : UInt64) : IO Route := do
   let some r := routes.find? (·.claimant == claimant)

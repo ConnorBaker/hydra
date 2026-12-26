@@ -48,6 +48,17 @@ structure Port where
   /-- Verify the original enrollment and current authorization. -/
   check : Call → IO Bool
 
+/-- Polymorphic authorization helper parameterized over operation, claimant,
+and descriptor types. Withholds preparation unless the exact original first
+grant is allowed. -/
+def authorizeUsingOf {Op Claimant Descriptor : Type}
+    (check : Hydra.GrantProposal.Call Op Claimant Descriptor → IO Bool) :
+    AdmissionLoop.Authorize Op Claimant Descriptor :=
+  fun call submit => do
+    if call.request.expected.isSome then return none
+    unless ← check call do return none
+    some <$> submit
+
 /-- Withhold preparation unless the exact original first grant is allowed. -/
 def authorizeUsing (check : Call → IO Bool) : AdmissionLoop.Authorize UInt64 UInt64 String :=
   fun call submit => do
@@ -74,6 +85,17 @@ def classifyContention (err : IO.Error) : Option ContentionReason :=
   if (err.toString.splitOn optimisticContentionMessage).length > 1 then
     some .authorizationChanged
   else none
+
+/-- Polymorphic grant guard parameterized over operation, claimant, descriptor,
+decision, and read types. Rechecks authorization between reservation and grant. -/
+def guardGrantOf {Op Claimant Descriptor Decision Read : Type}
+    (check : Hydra.GrantProposal.Call Op Claimant Descriptor → IO Bool)
+    (store : ReservedStore Op Claimant Descriptor Decision Read) :
+    ReservedStore Op Claimant Descriptor Decision Read :=
+  { store with grant := fun key operation request => do
+      unless ← check ⟨key, operation, request⟩ do
+        throw (IO.userError optimisticContentionMessage)
+      store.grant key operation request }
 
 /-- Live admission reserves after preparing. Recheck between that reserve
 and the actual grant. A failed check leaves the preparation pending.
