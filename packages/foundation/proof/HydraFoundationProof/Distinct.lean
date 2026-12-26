@@ -144,18 +144,20 @@ namespace StrictSortedBy
 /-- Membership in a `StrictSortedBy` produced by `ofArray` coincides with membership in `xs`. -/
 theorem ofArray_mem_iff {α : Type u} {β : Type v} {key : α → β}
     [LT β] [LE β] [DecidableLT β] [DecidableLE β]
-    {lt_trans : ∀ {x y z : β}, x < y → y < z → x < z} {errMsg : String}
+    {lt_trans : ∀ {x y z : β}, x < y → y < z → x < z}
+    {lt_irrefl : ∀ x : β, ¬ (x < x)} {errMsg : String}
     {xs : Array α} {r : StrictSortedBy key}
-    (h : StrictSortedBy.ofArray key lt_trans errMsg xs = .ok r) (x : α) :
+    (h : StrictSortedBy.ofArray key lt_trans lt_irrefl errMsg xs = .ok r) (x : α) :
     x ∈ r.entries ↔ x ∈ xs := by
   simpa only [Array.mem_toList_iff] using (StrictSortedBy.ofArray_perm h).mem_iff
 
 /-- A `StrictSortedBy` produced by `ofArray` preserves element count. -/
 theorem ofArray_size_eq {α : Type u} {β : Type v} {key : α → β}
     [LT β] [LE β] [DecidableLT β] [DecidableLE β]
-    {lt_trans : ∀ {x y z : β}, x < y → y < z → x < z} {errMsg : String}
+    {lt_trans : ∀ {x y z : β}, x < y → y < z → x < z}
+    {lt_irrefl : ∀ x : β, ¬ (x < x)} {errMsg : String}
     {xs : Array α} {r : StrictSortedBy key}
-    (h : StrictSortedBy.ofArray key lt_trans errMsg xs = .ok r) :
+    (h : StrictSortedBy.ofArray key lt_trans lt_irrefl errMsg xs = .ok r) :
     r.size = xs.size := by
   have hp := (StrictSortedBy.ofArray_perm h).length_eq
   simpa [StrictSortedBy.size] using hp

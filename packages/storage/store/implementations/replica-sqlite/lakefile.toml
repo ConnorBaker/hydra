@@ -5,6 +5,10 @@ name = "hydra-lib-store-replica-sqlite"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../../foundation/core"
+
+[[require]]
 name = "hydra-lib-sql-api"
 path = "../../../../substrates/sql/api"
 

@@ -105,11 +105,23 @@ def checkStrictPairwise {α : Type u} {β : Type v} (key : α → β) [LT β] [D
 
 namespace StrictSortedBy
 
+/-- Check in linear time that `xs` is already in strictly ascending order of `key`,
+without re-sorting, returning `errMsg` if out-of-order or duplicate keys appear. -/
+def checkArray {α : Type u} {β : Type v} (key : α → β)
+    [LT β] [DecidableLT β]
+    (lt_trans : ∀ {x y z : β}, x < y → y < z → x < z)
+    (_lt_irrefl : ∀ x : β, ¬ (x < x))
+    (errMsg : String) (xs : Array α) : Except String (StrictSortedBy key) :=
+  match checkStrictPairwise key lt_trans xs.toList with
+  | some ⟨hsorted⟩ => .ok ⟨xs, hsorted⟩
+  | none => .error errMsg
+
 /-- Sort `xs` by `key` using `mergeSort` and verify strict ascending key order,
 returning `errMsg` if duplicate (or incomparable) keys remain. -/
 def ofArray {α : Type u} {β : Type v} (key : α → β)
     [LT β] [LE β] [DecidableLT β] [DecidableLE β]
     (lt_trans : ∀ {x y z : β}, x < y → y < z → x < z)
+    (_lt_irrefl : ∀ x : β, ¬ (x < x))
     (errMsg : String) (xs : Array α) : Except String (StrictSortedBy key) :=
   let sortedList := xs.toList.mergeSort (fun a b => decide (key a ≤ key b))
   let entries := sortedList.toArray
@@ -120,9 +132,10 @@ def ofArray {α : Type u} {β : Type v} (key : α → β)
 /-- An array produced by `ofArray` is a permutation of its input. -/
 theorem ofArray_perm {α : Type u} {β : Type v} {key : α → β}
     [LT β] [LE β] [DecidableLT β] [DecidableLE β]
-    {lt_trans : ∀ {x y z : β}, x < y → y < z → x < z} {errMsg : String}
+    {lt_trans : ∀ {x y z : β}, x < y → y < z → x < z}
+    {lt_irrefl : ∀ x : β, ¬ (x < x)} {errMsg : String}
     {xs : Array α} {r : StrictSortedBy key}
-    (h : ofArray key lt_trans errMsg xs = .ok r) :
+    (h : ofArray key lt_trans lt_irrefl errMsg xs = .ok r) :
     r.entries.toList.Perm xs.toList := by
   unfold ofArray at h
   dsimp only at h
@@ -188,7 +201,7 @@ instance : Repr CanonicalRoster where
 rejecting empty arrays and duplicate claimant IDs. -/
 def ofArray (xs : Array UInt64) : Except String CanonicalRoster :=
   if _hne : 0 < xs.size then
-    match StrictSortedBy.ofArray id uint64_lt_trans "roster contains duplicate claimants" xs with
+    match StrictSortedBy.ofArray id uint64_lt_trans uint64_lt_irrefl "roster contains duplicate claimants" xs with
     | .error msg => .error msg
     | .ok inner =>
       if hne' : 0 < inner.entries.size then

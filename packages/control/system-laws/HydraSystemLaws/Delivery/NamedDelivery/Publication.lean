@@ -660,26 +660,11 @@ public abbrev DispatchReadPort :=
   Completion.LedgerLineage → String → Completion.Key → World →
     Option (Completion.GrantRecovery.Dispatch UInt64 UInt64 String) → World → Prop
 
-/-- Backend-neutral witness for the protected issuance read at the selected
+/-- Shared witness for the protected issuance and dispatch read at a selected
 successful grant, parameterized by the authority's `successfulDispatch` read
 predicate. -/
-public def Issued (successfulDispatch : DispatchReadPort) (q : Query) (e : Entry) : Prop :=
-  ∃ (id : NamedRealizationConsumer.Identity) (ledger : NamedRealizationConsumer.Ledger id)
-    (boundary : _) (registry : _) (lineage : _) (identity : _) (built : _) (a b c : World)
-    (dispatch : Completion.GrantRecovery.Dispatch UInt64 UInt64 String),
-    id.history = q.citation.history ∧ id.scope = q.citation.scope ∧
-    ledger.store.authority.lineage = some lineage ∧
-    dispatch = q.winner.dispatch ∧
-    successfulDispatch lineage id.scope q.winner.key a (some dispatch) b ∧
-    NamedRetention.selection ledger boundary registry
-      ⟨q.winner.key, dispatch.operation, ⟨dispatch.claimant, none, dispatch.descriptor⟩⟩ b =
-      .ok (identity, dispatch.assignment, built) c ∧
-    built.outputPath = e.winner.path ∧ built.outputName = q.selection.output
-
-/-- The two worker reads at the successful assignment for a bound
-publication query, parameterized by the authority's `successfulDispatch` read
-predicate. Subscriber state is irrelevant here. -/
-public abbrev DispatchRead (successfulDispatch : DispatchReadPort) (q : Query) (path : String) : Prop :=
+public abbrev WorkerDispatchWitness (successfulDispatch : DispatchReadPort)
+    (q : Query) (path : String) : Prop :=
   ∃ (id : NamedRealizationConsumer.Identity) (ledger : NamedRealizationConsumer.Ledger id)
     (boundary : _) (registry : _) (lineage : _) (identity : _) (built : _) (a b c : World),
     id.history = q.citation.history ∧ id.scope = q.citation.scope ∧
@@ -691,18 +676,26 @@ public abbrev DispatchRead (successfulDispatch : DispatchReadPort) (q : Query) (
       .ok (identity, q.winner.dispatch.assignment, built) c ∧
     built.outputPath = path ∧ built.outputName = q.selection.output
 
+/-- Backend-neutral witness for the protected issuance read at the selected
+successful grant, parameterized by the authority's `successfulDispatch` read
+predicate. -/
+public abbrev Issued (successfulDispatch : DispatchReadPort) (q : Query) (e : Entry) : Prop :=
+  WorkerDispatchWitness successfulDispatch q e.winner.path
+
+/-- The two worker reads at the successful assignment for a bound
+publication query, parameterized by the authority's `successfulDispatch` read
+predicate. Subscriber state is irrelevant here. -/
+public abbrev DispatchRead (successfulDispatch : DispatchReadPort) (q : Query) (path : String) : Prop :=
+  WorkerDispatchWitness successfulDispatch q path
+
 /-- Reconstruct the dispatch from the stored worker read and the exact
 entry comparison shared by the gateway and subscriber. -/
 public theorem Issued.dispatch {successfulDispatch : DispatchReadPort} {q : Query} {reference path : String}
     (issued : Issued successfulDispatch q event) (matched : bindEntry q event = some (order, reference))
     (pickedPath : q.workerPath = some path) : DispatchRead successfulDispatch q path := by
-  obtain ⟨id, ledger, boundary, registry, lineage, identity, built, a, b, c, dispatch,
-    history, scope, pin, hdisp, success, checked, outPath, outName⟩ := issued
-  subst hdisp
   obtain ⟨_, _, _, _, _, _, wp, _⟩ := bindEntry_iff.mp matched
   rw [pickedPath] at wp
-  exact ⟨id, ledger, boundary, registry, lineage, identity, built, a, b, c,
-    history, scope, pin, success, checked, outPath.trans (eq_of_beq wp).symm, outName⟩
+  exact (eq_of_beq wp).symm ▸ issued
 
 open PublicationEvidence
 

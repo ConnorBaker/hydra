@@ -89,9 +89,6 @@ structure Reply where
 private def parseDecimalNat (text : String) : Option Nat :=
   (Hydra.Sql.parseNat "invalid" text).toOption
 
-private def parseDecimal64 (text : String) : Option UInt64 :=
-  if (Hydra.Sql.parseNat "invalid" text).isOk then Hydra.Sql.parseUInt64 text else none
-
 /-- Validated delivery order with parsed numeric identifiers, exact launch
 selection and decoded source retention claim. -/
 public structure CheckedOrder where
@@ -115,8 +112,8 @@ public def Order.validate (order : Order) : Except String CheckedOrder := do
   if h : Hydra.Hex.isLowerHex 64 order.history = true ∧
       Hydra.Hex.isLowerHex 64 order.scope = true then
     let (some request, some generation, some operation, some claimant, some assignment) :=
-        (parseDecimal64 order.request, parseDecimal64 order.generation,
-         parseDecimal64 order.operation, parseDecimal64 order.claimant,
+        (Hydra.Sql.parseCanonicalUInt64 order.request, Hydra.Sql.parseCanonicalUInt64 order.generation,
+         Hydra.Sql.parseCanonicalUInt64 order.operation, Hydra.Sql.parseCanonicalUInt64 order.claimant,
          parseDecimalNat order.assignment)
       | throw "invalid named delivery identity"
     let claim ← decode order.receipt order.source

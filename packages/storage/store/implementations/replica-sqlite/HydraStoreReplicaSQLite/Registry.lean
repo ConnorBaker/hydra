@@ -1,6 +1,7 @@
 module
 
 public import HydraStore.DerivationReplica
+import HydraFoundation.Distinct
 import HydraSqlSQLite.Client
 import HydraSqlApi.Batch
 import HydraSqlApi.Reply
@@ -79,19 +80,18 @@ private def selectionBlob (job : Iets.Job) (name : String) : String :=
 private def conditions (key : String) : String :=
   s!"witness_key = {blob key.toUTF8}"
 
--- Local strict-order check; integration can swap to `StrictSortedBy` from `HydraFoundation.Distinct` (C14-A).
-private def isStrictSortedBy {α β : Type} [Ord β] (key : α → β) (xs : Array α) : Bool :=
-  let rec go (i : Nat) : Bool :=
-    if h : i + 1 < xs.size then
-      compare (key xs[i]) (key xs[i + 1]) == .lt && go (i + 1)
-    else true
-  go 0
+private theorem string_lt_trans {a b c : String} (hab : a < b) (hbc : b < c) : a < c :=
+  List.lt_trans hab hbc
+
+private theorem string_lt_irrefl (a : String) : ¬ (a < a) :=
+  List.lt_irrefl _
 
 private def decodeTable (raw : String) : Except String Table := do
   let text ← Sql.decodeTextBlob "invalid origin metadata bytes" raw
   let rows : Array (String × Metadata) ← fromJson? (← Json.parse text)
-  unless isStrictSortedBy Prod.fst rows do
-    throw "the origin metadata contains duplicated or unordered rows"
+  let _ ← StrictSortedBy.checkArray (Prod.fst : String × Metadata → String)
+    string_lt_trans string_lt_irrefl
+    "the origin metadata contains duplicated or unordered rows" rows
   let table : Table := rows.foldl (fun table (path, metadata) => table.insert path metadata) {}
   unless table.toArray == rows do
     throw "the origin metadata contains duplicated or unordered rows"

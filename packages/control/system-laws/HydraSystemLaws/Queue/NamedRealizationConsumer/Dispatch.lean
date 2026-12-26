@@ -88,25 +88,6 @@ public theorem Issued.recover (won : Issued P row before after) :
   exact ⟨dispatch, fun last path =>
     keep last (Relation.ReflTransGen.mono (fun _ _ => Hydra.GrantProposal.Recorded.Step.ofStateStep) after last path)⟩
 
-/-- Backend-neutral cold first-pass scan contract for `Issued.first`. -/
-public structure ColdScan (P : PreparedRowVisit K) where
-  /-- Lower inclusive request bound. -/
-  lo : UInt64
-  /-- Upper inclusive request bound. -/
-  hi : UInt64
-  /-- Batch size. -/
-  size : Nat
-  /-- Ordered roster of held grant rows. -/
-  roster : List P.Row
-  /-- Rows observed at window `i`. -/
-  windowRows : Nat → Array P.Row
-  /-- Stability witness through window `n`. -/
-  Stable : Nat → Prop
-  /-- First-occurrence guarantee for an in-bounds roster index. -/
-  first : ∀ {k : Nat} (hk : k < roster.length),
-    Stable (k / size) →
-    roster[k] ∈ windowRows (k / size) ∧ ∀ i < k / size, roster[k] ∉ windowRows i
-
 /-- With no saved cursor, exact inventory and a retained slot locate
 the *first* task page even after the original grant reply disappeared. -/
 public theorem Issued.first (won : Issued P row before after) {last : State} (history : Path after last)

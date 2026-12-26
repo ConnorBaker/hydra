@@ -8,6 +8,7 @@ public import HydraFoundationProof.WP
 public import HydraQueue.BuildIngress
 public import HydraQueue.DurableQueue.RequestRange
 public import HydraQueueLaws.BuildIngress
+public import HydraQueueLaws.BuildIngress.Storage
 public import HydraQueueSQLite.BuildIngress
 public import HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraCompletionApi.AuthorizedCompletion
@@ -29,16 +30,9 @@ and `ResourceReservedSQLite.decisionPage`.
 
 namespace Hydra.Controller.BuildIngress.SQLiteLaws
 
-open Hydra.Completion Hydra.Controller.BuildIngress
+open Hydra.Completion Hydra.Controller.BuildIngress Hydra.Controller.BuildIngress.Session
 open Hydra.WP Std.WP
 open Lean (Json)
-
-public abbrev Input := Unit × UInt64 × GrantRecovery.Request UInt64 String
-public abbrev Output := Unit × UInt64 × Option GrantRecovery.Result
-public abbrev Offer := LiveAdmission.Placement UInt64 UInt64 String
-
-@[expose] public def requestFor (p : Offer) : Input :=
-  ((), p.operation, ⟨p.claimant, none, p.descriptor⟩)
 
 /-- A configured SQLite `BuildIngress` service binding. -/
 private def Configured (config : Json) (scope : Scope) (service : Service)
@@ -258,5 +252,63 @@ private theorem submit_ok {db : SQLite.Backend} {targets : Array (Build × ByteA
   · rename_i hno _ _ hf _ _ _ _ _ hl he hl2; rw [h3 hno] at hl; have hb := Array.find?_some hf; cases eq_of_beq hb
     exact .inr ⟨_, hl, .inr ⟨_, hf, .inr (.inr ⟨_, _, _, _, he, hl2, rfl⟩)⟩⟩
   · rename_i hno hl hnf; rw [h3 hno] at hl; exact .inr ⟨_, hl, .inl ⟨Option.eq_none_iff_forall_ne_some.mpr fun ⟨a, b⟩ => hnf a b, rfl, rfl⟩⟩
+
+/-- Concrete SQLite conformance instance for the backend-neutral
+`BuildIngress.Session.Storage` port, mechanically verifying the real
+`SQLite.openService`, `SQLite.lookup`, `SQLite.submit`, `SQLite.observe`,
+`SQLite.evidence`, `SQLite.winner`, `SQLite.frozenBuild?`, and
+`ResourceReservedSQLite.decisionPage` adapter functions. -/
+public def sqliteStorage : Hydra.Controller.BuildIngress.Session.Storage where
+  Config := Json
+  Backend := SQLite.Backend
+  openService := SQLite.openService
+  Configured := Configured
+  selected := selected
+  lookup := SQLite.lookup
+  ensured := Ensured
+  Stored := Stored
+  stored_lookup := stored_lookup
+  local_stored := fun ⟨_, hbuild, _, hev, _⟩ => hbuild ▸ local_target hev
+  frozenBuild? := SQLite.frozenBuild?
+  stored_frozen := stored_frozen
+  configured_frozen := configured_frozen
+  submit_ok := fun ⟨_, hsvc, _⟩ h => by
+    subst hsvc
+    exact submit_ok h
+  DecodedPlacements := fun db json offers =>
+    (DurableQueue.Capacity.Mode.named db.limits).decodePlacements json = .ok offers
+  RunDecisionPage := fun db id key offers entry g reads a b =>
+    ∃ evaluation realization suffix,
+      db.source.splitOn ":" = [evaluation, realization, suffix] ∧
+      ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger
+        (SQLiteHistory.atIdentity "hydra_resource_reserved" id.history db.sqlite db.queue.ledger)
+        id.scope (evaluation ++ ":" ++ realization) #[(key, offers.map requestFor)]
+        (some (SQLite.winner offers)) a = .ok [(key, entry, some g, reads)] b
+  WinnerRow := fun _ _ entry g p =>
+    entry.assignment = some g.assignment ∧
+      ∃ (op who row : String) (s t : World),
+        row.splitOn ":" = [op, who, toString g.assignment, if g.chargeHeld then "1" else "0"] ∧
+        RegistrationSql.decodeUInt64 op s = .ok g.operation t ∧
+        who = toString p.claimant
+  singleton_page_some := fun ⟨_, _, _, _, hpage⟩ => by
+    obtain ⟨_, ⟨row, a, b, hwin⟩, hops⟩ := singleton_page hpage
+    obtain ⟨hassign, op, who, hsplit, hdec, hmatch⟩ := winner_fields hwin
+    exact ⟨hassign, hops, fun p hp hop => ⟨hassign, op, who, row, a, b, hsplit, hdec, hmatch p hp hop⟩⟩
+  singleton_page_ops := fun ⟨_, _, _, _, hpage⟩ =>
+    (singleton_page hpage).2.2
+  observe_ok := fun {_ _ _ _ _ _ expected result _ _} ⟨_, hsvc, _⟩ h => by
+    subst hsvc
+    obtain ⟨hobs, hreg⟩ := observe_ok h
+    refine ⟨?_, fun key build decision g hres => ?_⟩
+    · cases result with
+      | absent => trivial
+      | keyMismatch => exact hobs
+      | registered k _ _ _ =>
+        intro exp hexp
+        exact hobs exp hexp
+    · obtain ⟨mid, json, offers, evaluation, realization, suffix, entry, reads,
+        hlook, hdec, hsrc, hpage, hobs', hgrant⟩ := hreg key build decision g hres
+      exact ⟨mid, json, offers, entry, reads, hlook, hdec,
+        ⟨evaluation, realization, suffix, hsrc, hpage⟩, hobs', hgrant⟩
 
 end Hydra.Controller.BuildIngress.SQLiteLaws

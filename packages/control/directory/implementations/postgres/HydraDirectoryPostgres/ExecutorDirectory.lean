@@ -100,10 +100,7 @@ public def ServiceAddress.ofAddress? (address : Address) : Option ServiceAddress
 @[expose] public def ServiceAddress.toAddress (address : ServiceAddress) : Address :=
   ⟨address.host, address.port⟩
 
-private abbrev parseBoolIO (trueTok falseTok message reply : String) : IO Bool :=
-  if reply == trueTok then pure true
-  else if reply == falseTok then pure false
-  else throw (IO.userError message)
+export Hydra.Sql (parseBoolIO)
 
 private def blob (text : String) : String :=
   (Hydra.Sql.Postgres.PgHex.ofUtf8 text).sqlBytea

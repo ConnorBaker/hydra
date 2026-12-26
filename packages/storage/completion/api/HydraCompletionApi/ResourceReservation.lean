@@ -80,7 +80,7 @@ public theorem CanonicalCharges.sorted (charges : CanonicalCharges) :
 /-- Sort and validate resource limits into canonical form. Rejects blank or
 duplicate resource names. -/
 public def CanonicalLimits.ofArray (raw : Array Limit) : Except String CanonicalLimits := do
-  let inner ← StrictSortedBy.ofArray (fun l : Limit => l.name) string_lt_trans
+  let inner ← StrictSortedBy.ofArray (fun l : Limit => l.name) string_lt_trans string_lt_irrefl
     "resource limits require distinct names" raw
   match checkNonblank (·.name) inner.entries with
   | none => .error "resource limits require nonblank names"
@@ -89,7 +89,7 @@ public def CanonicalLimits.ofArray (raw : Array Limit) : Except String Canonical
 /-- Sort and validate resource charges into canonical form. Rejects blank or
 duplicate resource names. -/
 public def CanonicalCharges.ofArray (raw : Array Charge) : Except String CanonicalCharges := do
-  let inner ← StrictSortedBy.ofArray (fun c : Charge => c.name) string_lt_trans
+  let inner ← StrictSortedBy.ofArray (fun c : Charge => c.name) string_lt_trans string_lt_irrefl
     "resource demand requires distinct names" raw
   match checkNonblank (·.name) inner.entries with
   | none => .error "resource demand requires nonblank names"
