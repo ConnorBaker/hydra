@@ -63,6 +63,22 @@ def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (untilMs : Nat)
     (request : ByteArray) : IO ByteArray :=
   fetchMethod method endpoint untilMs request
 
+private def validCall (claimant : UInt64) (call : Call) : Bool :=
+  call.request.claimant == claimant &&
+    call.request.descriptor.utf8ByteSize ≤ 16384 &&
+    (LaunchDescriptor.NamedCapacity.interpret call.request.descriptor).isOk
+
+private def validCalls (claimant : UInt64) (scope : String) (calls : Array Call) : Bool :=
+  Footprint.validScope scope && 2 ≤ calls.size && calls.size ≤ 256 &&
+    Id.run do
+      let mut seen : Std.HashSet (UInt64 × UInt64) := {}
+      for call in calls do
+        if !validCall claimant call then return false
+        let key := (call.key.request, call.key.generation)
+        if seen.contains key then return false
+        seen := seen.insert key
+      return true
+
 /-- Reuse the scalar response budget and the original comparison deadline.
 A missing method or a failed observation yields no group estimate. -/
 def client (endpoint : Hydra.Transport.Grpc.Endpoint) (claimant : UInt64)
@@ -70,17 +86,14 @@ def client (endpoint : Hydra.Transport.Grpc.Endpoint) (claimant : UInt64)
   try
     let untilMs := min deadline (← endpoint.deadline)
     let now ← IO.monoMsNow
-    if 2 ≤ calls.size ∧ calls.size ≤ 256 ∧ now < untilMs ∧
-        calls.all (fun c => c.request.claimant == claimant) then
-      let request := encodeRequest (← IO.getRandomBytes 32) scope calls
-      match decodeRequest claimant scope request with
-      | .ok decoded =>
-        if decoded = calls then
-          let bytes ← fetch endpoint untilMs request
-          let missing := decodeReply request bytes
-          if (← IO.monoMsNow) < untilMs then pure missing else pure none
-        else pure none
-      | .error _ => pure none
+    if now < untilMs && validCalls claimant scope calls then
+      let token ← IO.getRandomBytes 32
+      let request := encodeRequest token scope calls
+      if token.size == 32 && request.size ≤ maxRequest then
+        let bytes ← fetch endpoint untilMs request
+        let missing := decodeReply request bytes
+        if (← IO.monoMsNow) < untilMs then pure missing else pure none
+      else pure none
     else pure none
   catch _ => pure none
 

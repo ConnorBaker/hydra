@@ -127,21 +127,34 @@ def parseReply (wire : ManagedAdmissionReply) : (command : Command) → Except S
       throw "managed launchable reply changed occurrence"
     | _ => throw "expected a managed launchable read"
 
-local instance {ε α : Type _} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α)
-  | .ok a, .ok b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.ok.inj e)
-  | .error a, .error b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.error.inj e)
-  | .ok _, .error _ => .isFalse nofun
-  | .error _, .ok _ => .isFalse nofun
+private def validIdentity (value : String) : Bool :=
+  !value.isEmpty && value.utf8ByteSize ≤ Hydra.Agent.Grpc.maxIdentityBytes
 
-def decodeReply (nonce : ByteArray) (route : Route) (command : Command)
+/-- Pure domain check guaranteeing `decodeRequest route (encodeRequest nonce route command) = .ok (nonce, command)`
+whenever `nonce.size = 32` and the encoded request fits in `maxRequest`. -/
+def validRequest (route : Route) (command : Command) : Bool :=
+  ReservationScope.valid route.history && ReservationScope.valid route.scope &&
+    command.handle.dispatch.claimant == route.claimant &&
+    Hydra.Agent.Grpc.validHandle command.handle &&
+    validIdentity command.occurrence.boundary && validIdentity command.occurrence.occurrence
+
+/-- Validate a reply against the caller's exact encoded request bytes and
+command without re-decoding or re-encoding the request. -/
+def decodeReplyFor (request : ByteArray) (command : Command)
     (bytes : ByteArray) : Except String (Response command) :=
-  let request := encodeRequest nonce route command
-  if decodeRequest route request = .ok (nonce, command) ∧ bytes.size ≤ maxReply then
+  if bytes.size ≤ maxReply then
     match (ManagedAdmissionReply.decode bytes).bind (parseReply · command) with
     | .ok result =>
       if bytes = encodeReply request command result then .ok result
       else .error "managed admission reply did not match invocation"
     | .error cause => .error cause
+  else .error "invalid managed admission request or oversized reply"
+
+def decodeReply (nonce : ByteArray) (route : Route) (command : Command)
+    (bytes : ByteArray) : Except String (Response command) :=
+  let request := encodeRequest nonce route command
+  if nonce.size = 32 ∧ validRequest route command = true ∧ request.size ≤ maxRequest then
+    decodeReplyFor request command bytes
   else .error "invalid managed admission request or oversized reply"
 
 end Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc

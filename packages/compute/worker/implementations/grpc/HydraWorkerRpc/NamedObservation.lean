@@ -23,13 +23,12 @@ private def pack (q : Query) (rows : Rows) : Option ByteArray := do
   return bytes
 
 /-- Reuse the activity protocol's canonical scoped result and optional
-reply. Require exact recovery of the dispatch and output before storage. -/
+reply. Require valid domain bounds and wire size before storage. -/
 def encode (scope : String) (handle : DispatchHandle) (evidence : Evidence)
     (rows : Option Rows) : Option (ByteArray × Option ByteArray) := do
   let q : Query := ⟨scope, handle, evidence⟩
-  let request := encodeRequest q
-  guard (decodeRequest request = some q)
-  return (request, rows.bind (pack q))
+  guard (validQuery q)
+  return (encodeRequest q, rows.bind (pack q))
 
 /-- A present reply must match this exact dispatch and its evidence.
 Malformed or mismatched replies invalidate the read. -/

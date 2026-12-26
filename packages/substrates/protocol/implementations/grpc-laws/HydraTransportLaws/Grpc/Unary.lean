@@ -590,6 +590,60 @@ public theorem UnaryEndpoint.receiveCheckedBefore_observed {α : Type}
   receiveChecked_observed UnaryEndpoint.callCheckedBefore_framed rest
     onOk onStatus onTransport onInvalidReply
 
+/-- Decompose a `Hydra.Transport.Grpc.receiveChecked` call (returning `CallError`)
+into its transport error, framing/decoding error, non-OK gRPC status, or framed OK reply. -/
+public theorem CallError.receiveChecked_observed {α : Type} {limit : Nat}
+    {call : IO (Except String _root_.Grpc.CallResult)}
+    (framed_of : ∀ {result u v}, call u = .ok (.ok result) v → Framed limit result)
+    {decode : ByteArray → Except String α} {answer : Except CallError α} {u t : Token}
+    {R : Except CallError α → Prop}
+    (rest : receiveChecked call decode u = .ok answer t)
+    (onOk : ∀ {a result}, answer = .ok a → call u = .ok (.ok result) t →
+      Framed limit result → result.status.code = .ok → decode result.message = .ok a → R answer)
+    (onStatus : ∀ {status result}, answer = .error (.status status) →
+      call u = .ok (.ok result) t → Framed limit result →
+      result.status = status → status.code ≠ .ok → R answer)
+    (onTransport : ∀ {cause}, answer = .error (.transport cause) →
+      call u = .error cause t → R answer)
+    (onInvalidReply : ∀ {msg}, answer = .error (.invalidReply msg) →
+      (call u = .ok (.error msg) t ∨
+        ∃ result, call u = .ok (.ok result) t ∧ Framed limit result ∧
+          result.status.code = .ok ∧ decode result.message = .error msg) → R answer) :
+    R answer := by
+  unfold receiveChecked at rest
+  obtain ⟨view, _, seen, last⟩ := EIO.bind_ok rest
+  have hraw := EIO.lift_BaseIO_ok seen
+  cases view with
+  | error cause =>
+    have herr : call u = .error cause _ := EIO.toBaseIO_eq_error.mp hraw
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
+    exact onTransport rfl herr
+  | ok checked =>
+    have hok : call u = .ok checked _ := EIO.toBaseIO_eq_ok.mp hraw
+    cases checked with
+    | error msg =>
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
+      exact onInvalidReply rfl (.inl hok)
+    | ok result =>
+      have framed := framed_of hok
+      dsimp only at last
+      split at last
+      · rename_i hgood
+        have code : result.status.code = .ok := (status_ok_iff _).mp hgood
+        cases hdec : decode result.message with
+        | error msg =>
+          rw [hdec] at last
+          obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
+          exact onInvalidReply rfl (.inr ⟨result, hok, framed, code, hdec⟩)
+        | ok a =>
+          rw [hdec] at last
+          obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
+          exact onOk rfl hok framed code hdec
+      · rename_i hbad
+        have codeNe : result.status.code ≠ .ok := fun h => hbad ((status_ok_iff _).mpr h)
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
+        exact onStatus rfl hok framed rfl codeNe
+
 end Hydra.Transport.Grpc
 
 namespace Hydra.Transport.Grpc.Channel

@@ -27,11 +27,12 @@ private def maxRequestBytes : Nat := 64 * 1024
 private def maxReplyBytes : Nat := 512
 
 /-- A failed call supplies no successful begin observation. -/
-inductive Error where
-  | invalidRequest (message : String)
-  | transport (cause : IO.Error)
-  | status (status : _root_.Grpc.Status)
-  | invalidReply (message : String)
+abbrev Error := Hydra.Transport.Grpc.CallError
+@[match_pattern] abbrev Error.invalidRequest : String → Error := Hydra.Transport.Grpc.CallError.invalidRequest
+@[match_pattern] abbrev Error.transport : IO.Error → Error := Hydra.Transport.Grpc.CallError.transport
+@[match_pattern] abbrev Error.status : _root_.Grpc.Status → Error := Hydra.Transport.Grpc.CallError.status
+@[match_pattern] abbrev Error.invalidReply : String → Error := Hydra.Transport.Grpc.CallError.invalidReply
+abbrev Error.message : Error → String := Hydra.Transport.Grpc.CallError.message
 
 private def identifier (value : String) : Except String UInt64 :=
   Strict.canonicalUInt64 value "start identifier"
@@ -85,14 +86,8 @@ def Legacy.receive (endpoint : Endpoint) (deadline : Nat) (bytes : ByteArray) :
     IO (Except String _root_.Grpc.CallResult) :=
   endpoint.callCheckedBefore legacySpec deadline bytes
 
-private def receiveChecked (call : IO (Except String _root_.Grpc.CallResult))
-    (decode : ByteArray → Except String α) : IO (Except Error α) := do
-  match ← call.toBaseIO with
-  | .error cause => return .error (.transport cause)
-  | .ok (.error cause) => return .error (.invalidReply cause)
-  | .ok (.ok result) =>
-    unless result.status.code == .ok do return .error (.status result.status)
-    return (decode result.message).mapError .invalidReply
+private abbrev receiveChecked {α : Type} :=
+  @Hydra.Transport.Grpc.receiveChecked α
 
 private def send (endpoint : Endpoint) (request : Request)
     (bytes : ByteArray) (operation : Option ByteArray) :
@@ -123,7 +118,7 @@ def startBoundOn (endpoint : Endpoint) (request : Request) (expectedBinding : By
 /-- Request the exact attempt retained by a durable registration. A successful
 reply must echo its operation token. The worker separately verifies the
 expected profile against its execution configuration. -/
-def startAttributedOn (endpoint : Endpoint) (request : Request)
+private def startAttributedImpl (endpoint : Endpoint) (request : Request)
     (expectedBinding operation : ByteArray) : IO (Except Error Admission) := do
   unless !expectedBinding.isEmpty && Profiles.validOperation operation do
     return .error (.invalidRequest "attributed start requires the retained profile binding and operation token")
@@ -221,7 +216,7 @@ def Authority.encode (id : JournalAuthority.Id) (q : Prelaunch.Request) : ByteAr
 
 /-- Start only at the selected journal, requiring the full attributed request
 and authority in the receipt. A missing method never triggers legacy Start. -/
-def startAtAuthorityOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request : Request)
+private def startAtAuthorityImpl (endpoint : Endpoint) (authority : JournalAuthority.Id) (request : Request)
     (expectedBinding operation : ByteArray) : IO (Except Error (JournalAuthority.Receipt authority Admission)) :=
   let identity : Prelaunch.Request := ⟨request.attempt, request.profile, expectedBinding, operation⟩
   callMutation endpoint authority Wire.authorityMethod identity (Authority.encode authority identity) Authority.decodeReply
@@ -234,6 +229,75 @@ def prelaunchOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request
   let bytes := PrelaunchRequest.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
     request.profile, request.profileBinding, request.operation, authority.val⟩
   callMutation endpoint authority Wire.prelaunchMethod request bytes decodePrelaunchReply
+
+/-- Reply type indexed by whether the Start call targets a named authority. -/
+@[expose] def ModeReply : Option JournalAuthority.Id → Type
+  | none => Admission
+  | some id => JournalAuthority.Receipt id Admission
+
+/-- Select the unary wire specification for legacy (`none`) or authority-qualified (`some id`) Start. -/
+def specFor : Option JournalAuthority.Id → Hydra.Transport.Grpc.UnaryEndpoint
+  | none => legacySpec
+  | some _ => mutationSpec Wire.authorityMethod
+
+/-- Encode a Start request for either legacy (`none`) or authority-qualified (`some id`) mode. -/
+def encodeFor (mode : Option JournalAuthority.Id) (request : Request)
+    (expectedBinding operation : Option ByteArray) : ByteArray :=
+  match mode with
+  | none => Legacy.encode request expectedBinding operation
+  | some id =>
+    Authority.encode id ⟨request.attempt, request.profile,
+      expectedBinding.getD ByteArray.empty, operation.getD ByteArray.empty⟩
+
+/-- Decode a Start request for either legacy (`none`) or authority-qualified (`some id`) mode. -/
+def decodeRequestFor : (mode : Option JournalAuthority.Id) → ByteArray →
+    Except String (Option String × Request × Option ByteArray × Option ByteArray)
+  | none, bytes =>
+    (Legacy.decodeRequest bytes).map fun (req, binding, op) => (none, req, binding, op)
+  | some _, bytes =>
+    (Authority.decodeRequest bytes).map fun (auth, req) =>
+      (some auth, ⟨req.attempt, req.profile⟩, some req.profileBinding, some req.operation)
+
+/-- Encode a Start reply for either legacy (`none`) or authority-qualified (`some id`) mode. -/
+def encodeReplyFor (mode : Option JournalAuthority.Id) (request : Request)
+    (expectedBinding operation : Option ByteArray) (admission : Admission) : ByteArray :=
+  match mode with
+  | none => Legacy.encodeReply request admission operation
+  | some id =>
+    Authority.encodeReply id.val ⟨request.attempt, request.profile,
+      expectedBinding.getD ByteArray.empty, operation.getD ByteArray.empty⟩ admission
+
+/-- Decode and validate a Start reply for either legacy (`none`) or authority-qualified (`some id`) mode. -/
+def decodeReplyFor (mode : Option JournalAuthority.Id) (request : Request)
+    (expectedBinding operation : Option ByteArray) (bytes : ByteArray) :
+    Except String (ModeReply mode) :=
+  match mode with
+  | none => Legacy.decodeReply request operation bytes
+  | some id =>
+    Authority.decodeReply id ⟨request.attempt, request.profile,
+      expectedBinding.getD ByteArray.empty, operation.getD ByteArray.empty⟩ bytes
+
+/-- Send an attributed Start request in either legacy (`none`) or
+authority-qualified (`some id`) mode. -/
+def startModeOn (endpoint : Endpoint) (mode : Option JournalAuthority.Id)
+    (request : Request) (expectedBinding operation : ByteArray) :
+    IO (Except Error (ModeReply mode)) :=
+  match mode with
+  | none => startAttributedImpl endpoint request expectedBinding operation
+  | some id => startAtAuthorityImpl endpoint id request expectedBinding operation
+
+/-- Request the exact attempt retained by a durable registration. A successful
+reply must echo its operation token. The worker separately verifies the
+expected profile against its execution configuration. -/
+def startAttributedOn (endpoint : Endpoint) (request : Request)
+    (expectedBinding operation : ByteArray) : IO (Except Error Admission) :=
+  startModeOn endpoint none request expectedBinding operation
+
+/-- Start only at the selected journal, requiring the full attributed request
+and authority in the receipt. A missing method never triggers legacy Start. -/
+def startAtAuthorityOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request : Request)
+    (expectedBinding operation : ByteArray) : IO (Except Error (JournalAuthority.Receipt authority Admission)) :=
+  startModeOn endpoint (some authority) request expectedBinding operation
 
 def Wire.inspectListenerMethod := "InspectListener"
 def Wire.drainListenerMethod := "DrainListener"

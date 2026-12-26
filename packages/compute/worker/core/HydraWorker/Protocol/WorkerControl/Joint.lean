@@ -1,5 +1,6 @@
 module
 
+public import HydraWorker.NamedAuthority
 public import HydraWorker.WorkerDispatch.Grant
 
 /-! One checked request for the entire selection of an existing grant.
@@ -14,11 +15,8 @@ open Hydra.Controller.WorkerDispatch (Grant)
 
 /-- The caller and worker must agree on this authority independently of
 the address of the listener. -/
-public structure Route where
-  history : String
-  scope : String
+public structure Route extends Hydra.Agent.NamedAuthority.Route where
   boundary : String
-  claimant : UInt64
   deriving DecidableEq
 
 /-- Each mutation after launch names the same original evidence. -/

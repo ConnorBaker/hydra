@@ -280,11 +280,43 @@ def Command.accepts (command : Command) (route : Route) (result : Result) : Bool
   | .scan _ cursor limit, .scan page => page.size ≤ limit && advances route cursor page
   | _, _ => false
 
-def decodeReply (route : Route) (request bytes : ByteArray) : Except String Result :=
-  match decodeRequest route request, parseReply route bytes with
-  | .ok command, .ok result =>
+private def validDispatch (route : Route) (d : Dispatch) : Bool :=
+  d.claimant == route.claimant &&
+    Hydra.Agent.Grpc.validHandle ⟨⟨d.request, d.generation⟩, d.operation, d.claimant, d.assignment, d.descriptor⟩
+
+private def validIdentity (s : String) : Bool :=
+  !s.isEmpty && s.utf8ByteSize ≤ maxIdentityBytes
+
+private def validCommand (route : Route) : Command → Bool
+  | .read d => validDispatch route d
+  | .claim d b o => validDispatch route d && validIdentity b && validIdentity o
+  | .quiet d b o e => validDispatch route d && validIdentity b && validIdentity o && validIdentity e
+  | .retire d b o => validDispatch route d && validIdentity b && validIdentity o
+  | .scan b _ limit => validIdentity b && 0 < limit && limit ≤ 32
+  | .winner (.dispatch ..) => true
+  | .winner (.retired g) => (assignment g.assignment).isOk
+  | .winner (.approved g a t b r d) =>
+    (assignment g.assignment).isOk && [a, t, b, r, d].all (!·.isEmpty)
+
+/-- Pure domain check guaranteeing `decodeRequest route (encodeRequest nonce route command) = .ok command`
+whenever `nonce.size = 32` and the encoded request fits in `maxRequest`. -/
+def validRequest (route : Route) (command : Command) : Bool :=
+  ReservationScope.valid route.history && ReservationScope.valid route.scope &&
+    validCommand route command
+
+/-- Validate a reply against the caller's already-validated command and exact
+encoded request bytes without re-decoding the request. -/
+def decodeReplyFor (route : Route) (command : Command) (request bytes : ByteArray) :
+    Except String Result :=
+  match parseReply route bytes with
+  | .ok result =>
     if command.accepts route result = true ∧ bytes = encodeReply request result then .ok result
     else .error "managed receipt did not match invocation or operation"
-  | _, _ => .error "invalid managed exchange"
+  | .error _ => .error "invalid managed exchange"
+
+def decodeReply (route : Route) (request bytes : ByteArray) : Except String Result :=
+  match decodeRequest route request with
+  | .ok command => decodeReplyFor route command request bytes
+  | .error _ => .error "invalid managed exchange"
 
 end Hydra.Agent.NamedAuthority.Managed

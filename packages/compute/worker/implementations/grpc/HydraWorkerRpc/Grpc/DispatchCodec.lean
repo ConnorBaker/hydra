@@ -62,6 +62,11 @@ def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
       ← Strict.canonicalUInt64 wire.claimant "worker identifier",
       ← Strict.canonicalNat wire.assignment "worker identifier", wire.profile⟩⟩
 
+/-- Pure domain and wire-size check guaranteeing `decodeHandle (encodeHandle h) = .ok h`. -/
+def validHandle (handle : DispatchHandle) : Bool :=
+  !handle.dispatch.descriptor.isEmpty && validDescriptor handle.dispatch.descriptor &&
+    (encodeHandle handle).size ≤ maxDispatchBytes
+
 /-- Serve a unary gRPC server over H2C, rejecting compressed or non-singleton
 request frames before invoking the server dispatcher. -/
 def serveUncompressedUnary (host : String) (port : UInt16) (maxRequestBytes : Nat)

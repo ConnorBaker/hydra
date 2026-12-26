@@ -29,6 +29,11 @@ private def method := "Read"
 def encodeRequest (q : Query) : ByteArray :=
   ActivityQuery.encode ⟨q.scope, encodeHandle q.handle, encodeEvidence q.evidence⟩
 
+/-- Pure domain and wire-size check guaranteeing `decodeRequest (encodeRequest q) = some q`. -/
+def validQuery (q : Query) : Bool :=
+  ReservationScope.valid q.scope && validHandle q.handle && validEvidence q.evidence &&
+    (encodeRequest q).size ≤ 32768
+
 def decodeRequest (bytes : ByteArray) : Option Query := do
   guard (bytes.size ≤ 32768)
   let wire ← (ActivityQuery.decode bytes).toOption

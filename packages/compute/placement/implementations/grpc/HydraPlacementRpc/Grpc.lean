@@ -299,15 +299,11 @@ def decodeReply (snapshot : Snapshot) (bytes : ByteArray) : Except String Snapsh
   return result
 
 /-- Failures of the native scheduler client. -/
-inductive PlanError where
-  /-- The supplied snapshot or request envelope is invalid. -/
-  | invalidRequest (message : String)
-  /-- The channel call raised an I/O error. -/
-  | transport (cause : IO.Error)
-  /-- The peer returned an unsuccessful gRPC status. -/
-  | status (status : _root_.Grpc.Status)
-  /-- The response could not be accepted as a plan for the original snapshot. -/
-  | invalidReply (message : String)
+abbrev PlanError := Hydra.Transport.Grpc.CallError
+@[match_pattern] abbrev PlanError.invalidRequest : String → PlanError := Hydra.Transport.Grpc.CallError.invalidRequest
+@[match_pattern] abbrev PlanError.transport : IO.Error → PlanError := Hydra.Transport.Grpc.CallError.transport
+@[match_pattern] abbrev PlanError.status : _root_.Grpc.Status → PlanError := Hydra.Transport.Grpc.CallError.status
+@[match_pattern] abbrev PlanError.invalidReply : String → PlanError := Hydra.Transport.Grpc.CallError.invalidReply
 
 def headerValues (headers : Array Hpack.HeaderField) (name : String) : Array ByteArray :=
   let encoded := _root_.Grpc.Metadata.ascii name
@@ -394,10 +390,7 @@ def planEndpointBefore (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapsh
   planWith limits (callEndpointBefore endpoint deadline limits resolve) snapshot
 
 /-- Provide the diagnostic associated with unavailable or rejected advice. -/
-def PlanError.message : PlanError → String
-  | .transport cause => cause.toString
-  | .status responseStatus => s!"gRPC status {responseStatus.code.toUInt32}: {responseStatus.message}"
-  | .invalidRequest message | .invalidReply message => message
+abbrev PlanError.message : PlanError → String := Hydra.Transport.Grpc.CallError.message
 
 /-- Plan one queue window, restoring the parent's correlation identity.
 An empty window needs no connection. -/

@@ -49,7 +49,9 @@ def decode (bytes : ByteArray) : Option Request := do
   guard (wire.invocation.size == 32 && ReservationScope.valid wire.history &&
     ReservationScope.valid wire.scope && !wire.boundary.isEmpty && wire.boundary.utf8ByteSize ≤ 128)
   let h ← (decodeHandle wire.dispatch).toOption
-  let route : Route := ⟨wire.history, wire.scope, wire.boundary, h.dispatch.claimant⟩
+  let route : Route := {
+    history := wire.history, scope := wire.scope,
+    claimant := h.dispatch.claimant, boundary := wire.boundary }
   let command : Hydra.Protocol.WorkerControl.Joint.Command ByteArray ← match wire.command with
     | "advance" => some .advance
     | "read" => some .read
@@ -93,13 +95,27 @@ private def candidate (bytes : ByteArray) : Option Reply := do
   | "already-settled" => return .settlement r (.settled false)
   | _ => none
 
-/-- Require a canonical reply to the entire invocation and the expected result kind. -/
-def check (policy : Policy) (q : Request) (sent bytes : ByteArray) : Option Reply :=
+/-- Pure domain check guaranteeing `decode (encode token q) = some q`
+whenever `token.size = 32` and the encoded request fits in `maxRequest`. -/
+def validRequest (q : Request) : Bool :=
+  ReservationScope.valid q.route.history && ReservationScope.valid q.route.scope &&
+    !q.route.boundary.isEmpty && q.route.boundary.utf8ByteSize ≤ 128 &&
+    validHandle q.handle && q.handle.dispatch.claimant == q.route.claimant &&
+    match q.command with
+    | .advance | .read => true
+    | .commit r | .retain r | .settle r => fits r
+
+/-- Require a canonical reply to the already-validated invocation and the expected result kind. -/
+def checkReply (policy : Policy) (q : Request) (sent bytes : ByteArray) : Option Reply :=
   match candidate bytes with
   | none => none
   | some reply =>
-    if bytes = answer sent reply ∧ decode sent = some q ∧
+    if bytes = answer sent reply ∧
         accepts (fun req r => fits r && policy.valid req r) policy.retained q reply = true then some reply else none
+
+/-- Require a canonical reply to the entire invocation and the expected result kind. -/
+def check (policy : Policy) (q : Request) (sent bytes : ByteArray) : Option Reply :=
+  if decode sent = some q then checkReply policy q sent bytes else none
 
 def handle (policy : Policy) (perform : Request → IO Reply) :
     _root_.Grpc.UnaryHandler := fun bytes => do
@@ -108,7 +124,7 @@ def handle (policy : Policy) (perform : Request → IO Reply) :
   let unknown := (ByteArray.empty, _root_.Grpc.Status.unavailable "joint action unconfirmed")
   let .ok reply ← (perform request).toBaseIO | return unknown
   let out := answer bytes reply
-  unless check policy request bytes out = some reply do return unknown
+  unless checkReply policy request bytes out = some reply do return unknown
   return (out, .ok)
 
 /-- Install only the distinct version-two joint control method. -/
@@ -127,12 +143,14 @@ def client (endpoint : Transport.Grpc.Endpoint) (policy : Policy) :
     let .ok token ← (IO.getRandomBytes 32).toBaseIO
       | return .error (.invalidRequest "missing invocation")
     let sent := encode token q
+    unless token.size == 32 && validRequest q && sent.size ≤ maxRequest do
+      return .error (.invalidRequest "invalid joint request")
     let deadline ← endpoint.deadline
     let result ← (unaryEndpoint.callBodyBefore endpoint deadline sent).toBaseIO
     match result with
     | .error cause => return .error (.unobserved cause)
     | .ok bytes =>
-      let some reply := check policy q sent bytes
+      let some reply := checkReply policy q sent bytes
         | return .error (.unobserved (IO.userError "invalid joint response"))
       unless (← IO.monoMsNow) < deadline do
         return .error (.unobserved (IO.userError "late joint response"))

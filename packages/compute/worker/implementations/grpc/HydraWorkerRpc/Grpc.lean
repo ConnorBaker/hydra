@@ -39,15 +39,11 @@ abbrev CompletionReply := Control.CompletionReply
 abbrev Reply := Control.Reply
 
 /-- Failed observations, including ambiguous transport or server errors. -/
-inductive Error where
-  /-- Request encoding or round-trip validation failed before sending. -/
-  | invalidRequest (message : String)
-  /-- Transport or socket failure before receiving a gRPC response. -/
-  | transport (cause : IO.Error)
-  /-- Peer returned a non-OK gRPC status. -/
-  | status (status : _root_.Grpc.Status)
-  /-- Reply trailers or protobuf body validation failed. -/
-  | invalidReply (message : String)
+abbrev Error := Hydra.Transport.Grpc.CallError
+@[match_pattern] abbrev Error.invalidRequest : String → Error := Hydra.Transport.Grpc.CallError.invalidRequest
+@[match_pattern] abbrev Error.transport : IO.Error → Error := Hydra.Transport.Grpc.CallError.transport
+@[match_pattern] abbrev Error.status : _root_.Grpc.Status → Error := Hydra.Transport.Grpc.CallError.status
+@[match_pattern] abbrev Error.invalidReply : String → Error := Hydra.Transport.Grpc.CallError.invalidReply
 
 def serviceName := "hydra.worker.v1.RealizationWorker"
 def methodName := "Control"
@@ -259,16 +255,25 @@ private def hasSuccessfulTrailers (result : _root_.Grpc.CallResult) : Bool :=
   let status := result.trailers.filterMap fun field => if field.name == name then some field.value else none
   status == #[_root_.Grpc.Metadata.ascii "0"]
 
+/-- Pure domain and wire-size check guaranteeing `decodeEvidence (encodeEvidence e) = .ok e`. -/
+def validEvidence (observed : Evidence) : Bool :=
+  !observed.derivationPath.isEmpty && !observed.outputName.isEmpty &&
+    !observed.outputPath.isEmpty && (encodeEvidence observed).size ≤ maxMessageBytes
+
+/-- Pure domain and wire-size check guaranteeing `decodeRequest (encodeRequest request scope) = .ok (request, scope)`. -/
+def validRequest (request : Request) (scope : String) : Bool :=
+  (scope.isEmpty || ReservationScope.valid scope) &&
+    validHandle request.handle &&
+    (match request.command with | .complete e => validEvidence e | _ => true) &&
+    (encodeRequest request scope).size ≤ maxMessageBytes
+
 /-- Encode and validate one worker exchange through the supplied unary
 transport. In particular, a timeout is an unobserved outcome. -/
 def callVia (call : String → String → ByteArray → IO _root_.Grpc.CallResult)
     (request : Request) (scope := "") : IO (Except Error Reply) := do
+  unless validRequest request scope do
+    return .error (.invalidRequest "invalid worker control request")
   let encoded := encodeRequest request scope
-  match decodeRequest encoded with
-  | .error reason => return .error (.invalidRequest reason)
-  | .ok decoded =>
-    unless decoded = (request, scope) do
-      return .error (.invalidRequest "worker control request changed during encoding")
   match ← (call serviceName methodName encoded).toBaseIO with
   | .error cause => return .error (.transport cause)
   | .ok result =>
