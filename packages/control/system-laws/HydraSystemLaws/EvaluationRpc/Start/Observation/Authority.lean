@@ -37,11 +37,7 @@ public theorem submission_codec {result}
   all_goals first
     | (subst_vars; exact .inr ⟨_, rfl⟩)
     | (have hle : (encode id (Authority.identity q)).size ≤ Wire.maxAuthorityRequestBytes := Nat.le_of_not_lt ‹_›
-       have hval : (Authority.identity q).validate = .ok () := by
-         cases eq : (Authority.identity q).validate with
-         | ok => rfl
-         | error cause => dsimp only [identity] at *; simp_all [Authority.identity]
-       exact .inl (decodeAuthorityRequest_encode_of_valid hval hle))
+       exact .inl (decodeAuthorityRequest_encode_of_valid hle))
 
 private theorem submitted_input {answer}
     (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok answer t)
@@ -132,8 +128,13 @@ private theorem last (answer : Admission) (name request) :
   have push (n : UInt32) (small : n.toUInt64 < 128) (x : ByteArray) :
       (Proto.Wire.encodeUInt32 x 9 n).data.back? = some n.toUInt8 := by
     rw [Proto.Wire.encodeUInt32, Proto.Wire.encodeVarint]; split <;> [simp [ByteArray.push]; contradiction]
-  cases answer <;> unfold encodeReply StartAtAuthorityReply.encode <;>
-    simp [apply_ite (fun x : _root_.Id ByteArray => x.run.data.back?), push]
+  cases answer <;>
+    simp [encodeReply, StartAtAuthorityReply.encode, Hydra.Transport.Proto.ProtoSchema.MessageIso.encode,
+      StartAtAuthorityReply.iso, StartAtAuthorityReply.schema,
+      Hydra.Transport.Proto.ProtoSchema.encodeSchema, Hydra.Transport.Proto.ProtoSchema.encodeSchemaAux,
+      Hydra.Transport.Proto.ProtoSchema.encodeField, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
+      Hydra.Transport.Proto.ProtoSchema.ScalarKind.isDefault,
+      Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne, push]
 
 private theorem unique {a b : Admission} {name request}
     (same : encodeReply name request a = encodeReply name request b) : a = b := by
@@ -187,11 +188,7 @@ private theorem startAtAuthority_send {answer}
   all_goals first
     | exact .inl ⟨_, rfl⟩
     | (have hle : (encode id (Authority.identity q)).size ≤ Wire.maxAuthorityRequestBytes := Nat.le_of_not_lt ‹_›
-       have hval : (Authority.identity q).validate = .ok () := by
-         cases eq : (Authority.identity q).validate with
-         | ok => rfl
-         | error cause => exact (‹∀ cause, identity.validate = Except.error cause → False› cause eq).elim
-       exact .inr ⟨decodeAuthorityRequest_encode_of_valid hval hle, _, _, ‹_›, ‹_›⟩)
+       exact .inr ⟨decodeAuthorityRequest_encode_of_valid hle, _, _, ‹_›, ‹_›⟩)
 
 /-- Invert the qualified client. No round-trip law for reply bytes is needed. -/
 public theorem observed {answer}

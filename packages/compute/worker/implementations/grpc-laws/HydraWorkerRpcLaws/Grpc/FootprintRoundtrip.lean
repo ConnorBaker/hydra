@@ -8,98 +8,16 @@ import all HydraWorkerRpc.Grpc.Footprint.Generated
 import all HydraWorkerRpc.Grpc.Footprint.Group
 import all Proto.Wire
 
-/-! `ProtoSchema`-backed request round-trip laws for `FootprintRequest` and
+/-! `MessageIso`-backed request round-trip laws for `FootprintRequest` and
 repeated-field `GroupRequest` batches. -/
 
 namespace Hydra.WorkerRpcLaws.Roundtrip
 
-open Proto.Wire (Field WireType decodeFields decodeFieldsAux encodeBytes encodeString
-  fieldBytesMany)
+open Proto.Wire (Field WireType decodeFields decodeFieldsAux encodeBytes fieldBytesMany)
 open Hydra.Transport.Proto.ProtoSchema
 open Hydra.Transport.Proto.WireRoundtrip
 
 open hydra_footprint_v1 (FootprintRequest GroupRequest)
-
-private def footprintRequestSchema : ProtoSchema :=
-  [⟨1, .bytes, false⟩, ⟨2, .text, false⟩, ⟨3, .text, false⟩, ⟨4, .text, false⟩,
-   ⟨5, .text, false⟩, ⟨6, .text, false⟩, ⟨7, .text, false⟩, ⟨8, .text, false⟩]
-
-private theorem footprintRequest_encode_eq (m : FootprintRequest) :
-    FootprintRequest.encode m = encodeSchema footprintRequestSchema
-      (m.invocation, m.store_scope, m.claimant, m.descriptor,
-       m.request, m.generation, m.operation, m.expected, PUnit.unit) := by
-  let f1 a := encodeField a ⟨1, .bytes, false⟩ m.invocation
-  let f2 a := encodeField a ⟨2, .text, false⟩ m.store_scope
-  let f3 a := encodeField a ⟨3, .text, false⟩ m.claimant
-  let f4 a := encodeField a ⟨4, .text, false⟩ m.descriptor
-  let f5 a := encodeField a ⟨5, .text, false⟩ m.request
-  let f6 a := encodeField a ⟨6, .text, false⟩ m.generation
-  let f7 a := encodeField a ⟨7, .text, false⟩ m.operation
-  let f8 a := encodeField a ⟨8, .text, false⟩ m.expected
-  show (Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := encodeBytes acc 1 m.invocation
-    if !m.store_scope.isEmpty then acc := encodeString acc 2 m.store_scope
-    if !m.claimant.isEmpty then acc := encodeString acc 3 m.claimant
-    if !m.descriptor.isEmpty then acc := encodeString acc 4 m.descriptor
-    if !m.request.isEmpty then acc := encodeString acc 5 m.request
-    if !m.generation.isEmpty then acc := encodeString acc 6 m.generation
-    if !m.operation.isEmpty then acc := encodeString acc 7 m.operation
-    if !m.expected.isEmpty then acc := encodeString acc 8 m.expected
-    return acc) = f8 (f7 (f6 (f5 (f4 (f3 (f2 (f1 ByteArray.empty)))))))
-  have s8 : ∀ a, (if (!m.expected.isEmpty) = true then encodeString a 8 m.expected else a) = f8 a :=
-    fun a => encode_step_str a 8 m.expected
-  have s7 : ∀ a, (if (!m.operation.isEmpty) = true then f8 (encodeString a 7 m.operation) else f8 a) = f8 (f7 a) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg f8 (encode_step_str a 7 m.operation)
-  have s6 : ∀ a, (if (!m.generation.isEmpty) = true then f8 (f7 (encodeString a 6 m.generation)) else f8 (f7 a)) = f8 (f7 (f6 a)) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f7 x)) (encode_step_str a 6 m.generation)
-  have s5 : ∀ a, (if (!m.request.isEmpty) = true then f8 (f7 (f6 (encodeString a 5 m.request))) else f8 (f7 (f6 a))) = f8 (f7 (f6 (f5 a))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f7 (f6 x))) (encode_step_str a 5 m.request)
-  have s4 : ∀ a, (if (!m.descriptor.isEmpty) = true then f8 (f7 (f6 (f5 (encodeString a 4 m.descriptor)))) else f8 (f7 (f6 (f5 a)))) = f8 (f7 (f6 (f5 (f4 a)))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f7 (f6 (f5 x)))) (encode_step_str a 4 m.descriptor)
-  have s3 : ∀ a, (if (!m.claimant.isEmpty) = true then f8 (f7 (f6 (f5 (f4 (encodeString a 3 m.claimant))))) else f8 (f7 (f6 (f5 (f4 a))))) = f8 (f7 (f6 (f5 (f4 (f3 a))))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f7 (f6 (f5 (f4 x))))) (encode_step_str a 3 m.claimant)
-  have s2 : ∀ a, (if (!m.store_scope.isEmpty) = true then f8 (f7 (f6 (f5 (f4 (f3 (encodeString a 2 m.store_scope)))))) else f8 (f7 (f6 (f5 (f4 (f3 a)))))) = f8 (f7 (f6 (f5 (f4 (f3 (f2 a)))))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f7 (f6 (f5 (f4 (f3 x)))))) (encode_step_str a 2 m.store_scope)
-  have s1 : ∀ a, (if (!m.invocation.isEmpty) = true then f8 (f7 (f6 (f5 (f4 (f3 (f2 (encodeBytes a 1 m.invocation))))))) else f8 (f7 (f6 (f5 (f4 (f3 (f2 a))))))) = f8 (f7 (f6 (f5 (f4 (f3 (f2 (f1 a))))))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f7 (f6 (f5 (f4 (f3 (f2 x))))))) (encode_step_bytes a 1 m.invocation)
-  dsimp only [Id.run, pure]
-  simp only [s8, s7, s6, s5, s4, s3, s2, s1]
-
-private theorem footprintRequest_decode_encode (m : FootprintRequest)
-    (hsize : (FootprintRequest.encode m).size < UInt64.size) :
-    FootprintRequest.decode (FootprintRequest.encode m) = .ok m := by
-  rw [footprintRequest_encode_eq] at hsize ⊢
-  let vs : HValues footprintRequestSchema :=
-    (m.invocation, m.store_scope, m.claimant, m.descriptor,
-     m.request, m.generation, m.operation, m.expected, PUnit.unit)
-  unfold FootprintRequest.decode
-  rw [decodeFields_encodeSchema footprintRequestSchema vs (by decide) (fits64_all _ _ hsize)]
-  have hp := projectSchema_rawFields footprintRequestSchema vs (by decide)
-  dsimp only [projectSchema, ScalarKind.lookupField, ScalarKind.default,
-    footprintRequestSchema, HValues, vs] at hp
-  have h1 := congrArg Prod.fst hp
-  have h2 := congrArg (fun x => x.2.1) hp
-  have h3 := congrArg (fun x => x.2.2.1) hp
-  have h4 := congrArg (fun x => x.2.2.2.1) hp
-  have h5 := congrArg (fun x => x.2.2.2.2.1) hp
-  have h6 := congrArg (fun x => x.2.2.2.2.2.1) hp
-  have h7 := congrArg (fun x => x.2.2.2.2.2.2.1) hp
-  have h8 := congrArg (fun x => x.2.2.2.2.2.2.2.1) hp
-  dsimp only at h1 h2 h3 h4 h5 h6 h7 h8
-  show (Except.ok ({
-    invocation := (Proto.Wire.fieldBytes? (rawFields footprintRequestSchema vs).toArray 1).getD ByteArray.empty
-    store_scope := (Proto.Wire.fieldString? (rawFields footprintRequestSchema vs).toArray 2).getD ""
-    claimant := (Proto.Wire.fieldString? (rawFields footprintRequestSchema vs).toArray 3).getD ""
-    descriptor := (Proto.Wire.fieldString? (rawFields footprintRequestSchema vs).toArray 4).getD ""
-    request := (Proto.Wire.fieldString? (rawFields footprintRequestSchema vs).toArray 5).getD ""
-    generation := (Proto.Wire.fieldString? (rawFields footprintRequestSchema vs).toArray 6).getD ""
-    operation := (Proto.Wire.fieldString? (rawFields footprintRequestSchema vs).toArray 7).getD ""
-    expected := (Proto.Wire.fieldString? (rawFields footprintRequestSchema vs).toArray 8).getD ""
-  } : FootprintRequest)) = .ok m
-  dsimp only [footprintRequestSchema, vs]
-  cases m; congr 1
-  exact congr (congr (congr (congr (congr (congr (congr (congrArg FootprintRequest.mk h1) h2) h3) h4) h5) h6) h7) h8
 
 public theorem footprint_decodeRequest_encodeRequest
     {token : ByteArray} {claimant : UInt64} {scope : String}
@@ -113,7 +31,9 @@ public theorem footprint_decodeRequest_encodeRequest
       Hydra.Agent.Grpc.Footprint.maxRequest) :
     Hydra.Agent.Grpc.Footprint.decodeRequest claimant scope
       (Hydra.Agent.Grpc.Footprint.encodeRequest token scope call) = .ok call := by
-  have hdec := footprintRequest_decode_encode _ (Nat.lt_of_le_of_lt hsize (by decide))
+  have hdec : FootprintRequest.decode (FootprintRequest.encode _) = .ok _ :=
+    FootprintRequest.iso.decode_encode _ (fun _ => rfl) ⟨by decide, by decide⟩
+      (Nat.lt_of_le_of_lt hsize (by decide))
   unfold Hydra.Agent.Grpc.Footprint.decodeRequest
   rcases call with ⟨⟨kr, kg⟩, op, ⟨cc, exp, desc⟩⟩
   simp only at hclaim hdescLen hdescOk hsize
@@ -126,34 +46,10 @@ public theorem footprint_decodeRequest_encodeRequest
       canonicalUInt64_toString, toNat?_option_elim,
       bind, Except.bind, pure, Except.pure, discard, Functor.mapConst, Except.map]
 
-private def groupRequestSchema : ProtoSchema := [⟨1, .bytes, false⟩]
-
-private theorem groupRequest_encode_eq (m : GroupRequest) :
-    GroupRequest.encode m = encodeSchema groupRequestSchema (m.batch, PUnit.unit) := by
-  show (Id.run do
-    let mut acc := ByteArray.empty
-    if !m.batch.isEmpty then acc := encodeBytes acc 1 m.batch
-    return acc) = encodeField ByteArray.empty ⟨1, .bytes, false⟩ m.batch
-  dsimp only [Id.run, pure]
-  exact encode_step_bytes ByteArray.empty 1 m.batch
-
 public theorem groupRequest_decode_encode (m : GroupRequest)
     (hsize : (GroupRequest.encode m).size < UInt64.size) :
-    GroupRequest.decode (GroupRequest.encode m) = .ok m := by
-  rw [groupRequest_encode_eq] at hsize ⊢
-  unfold GroupRequest.decode
-  rw [decodeFields_encodeSchema groupRequestSchema (m.batch, PUnit.unit) (by decide)
-    (fits64_all _ _ hsize)]
-  have hp := projectSchema_rawFields groupRequestSchema (m.batch, PUnit.unit) (by decide)
-  dsimp only [projectSchema, ScalarKind.lookupField, ScalarKind.default, groupRequestSchema, HValues] at hp
-  have h1 := congrArg Prod.fst hp
-  dsimp only at h1
-  show (Except.ok ({
-    batch := (Proto.Wire.fieldBytes? (rawFields groupRequestSchema (m.batch, PUnit.unit)).toArray 1).getD ByteArray.empty
-  } : GroupRequest)) = .ok m
-  dsimp only [groupRequestSchema]
-  cases m; congr 1
-  exact congrArg GroupRequest.mk h1
+    GroupRequest.decode (GroupRequest.encode m) = .ok m :=
+  GroupRequest.iso.decode_encode m (fun _ => rfl) ⟨by decide, by decide⟩ hsize
 
 private theorem decodeFieldsAux_repeatedBytes (items : List ByteArray)
     (hfits : ∀ b ∈ items, b.size < UInt64.size)
@@ -361,7 +257,7 @@ public theorem group_decodeRequest_encodeRequest
         .ok ⟨token, scope, toString calls[0].request.claimant, calls[0].request.descriptor,
           toString calls[0].key.request, toString calls[0].key.generation,
           toString calls[0].operation, calls[0].request.expected.elim "" toString⟩ :=
-      footprintRequest_decode_encode _ hfirstFit
+      FootprintRequest.iso.decode_encode _ (fun _ => rfl) ⟨by decide, by decide⟩ hfirstFit
     have hloop := group_loop_roundtrip htok hscope calls.toList
       (fun c hc => hcalls c (Array.mem_def.mpr hc)) hnodup {}
       (fun _ _ h => by simp at h) #[]

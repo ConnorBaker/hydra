@@ -120,221 +120,23 @@ theorem encodeKey_size_eq_one (field : Nat) (wt : Proto.Wire.WireType)
   rw [Proto.Wire.encodeVarint, dite_eq_left hlt]
   rfl
 
-/-! ### Schema-driven wire round-trips for Start and StartAtAuthority -/
-
-private def startReqSchema : ProtoSchema :=
-  [⟨1, .text, false⟩, ⟨2, .text, false⟩, ⟨3, .text, false⟩, ⟨4, .bytes, false⟩, ⟨5, .bytes, false⟩]
-
-private def startReplySchema : ProtoSchema :=
-  [⟨1, .text, false⟩, ⟨2, .text, false⟩, ⟨3, .text, false⟩, ⟨4, .uint32, false⟩, ⟨5, .bytes, false⟩]
-
-private def authReqSchema : ProtoSchema :=
-  [⟨1, .text, false⟩, ⟨2, .text, false⟩, ⟨3, .text, false⟩, ⟨4, .bytes, false⟩,
-   ⟨5, .bytes, false⟩, ⟨8, .text, false⟩]
-
-private theorem encode_step_str (acc : ByteArray) (f : Nat) (s : String) :
-    (if (!s.isEmpty) = true then Proto.Wire.encodeString acc f s else acc) =
-      encodeField acc ⟨f, .text, false⟩ s := by
-  simp [encodeField, shouldEmit, ScalarKind.isDefault, ScalarKind.encodeOne]
-
-private theorem encode_step_bytes (acc : ByteArray) (f : Nat) (b : ByteArray) :
-    (if (!b.isEmpty) = true then Proto.Wire.encodeBytes acc f b else acc) =
-      encodeField acc ⟨f, .bytes, false⟩ b := by
-  simp [encodeField, shouldEmit, ScalarKind.isDefault, ScalarKind.encodeOne]
-
-private theorem encode_step_uint32 (acc : ByteArray) (f : Nat) (v : UInt32) :
-    (if (v != 0) = true then Proto.Wire.encodeUInt32 acc f v else acc) =
-      encodeField acc ⟨f, .uint32, false⟩ v := by
-  simp [encodeField, shouldEmit, ScalarKind.isDefault, ScalarKind.encodeOne, bne]
-
-private theorem encode_if_seq {α β : Type} (c : Bool) (t e : α) (k : α → β) :
-    (if c = true then k t else k e) = k (if c = true then t else e) := by
-  cases c <;> rfl
-
-private theorem startReq_encode_eq (m : hydra_evaluator_v1.StartRequest) :
-    hydra_evaluator_v1.StartRequest.encode m =
-      encodeSchema startReqSchema
-        (m.invocation, m.attempt, m.profile, m.expected_binding, m.operation, PUnit.unit) := by
-  let f1 a := encodeField a ⟨1, .text, false⟩ m.invocation
-  let f2 a := encodeField a ⟨2, .text, false⟩ m.attempt
-  let f3 a := encodeField a ⟨3, .text, false⟩ m.profile
-  let f4 a := encodeField a ⟨4, .bytes, false⟩ m.expected_binding
-  let f5 a := encodeField a ⟨5, .bytes, false⟩ m.operation
-  show (Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.profile.isEmpty then acc := Proto.Wire.encodeString acc 3 m.profile
-    if !m.expected_binding.isEmpty then acc := Proto.Wire.encodeBytes acc 4 m.expected_binding
-    if !m.operation.isEmpty then acc := Proto.Wire.encodeBytes acc 5 m.operation
-    return acc) = f5 (f4 (f3 (f2 (f1 ByteArray.empty))))
-  have step1 : ∀ (a : ByteArray), (if (!m.operation.isEmpty) = true then Proto.Wire.encodeBytes a 5 m.operation else a) = f5 a :=
-    fun a => encode_step_bytes a 5 m.operation
-  have step2 : ∀ (a : ByteArray), (if (!m.expected_binding.isEmpty) = true then f5 (Proto.Wire.encodeBytes a 4 m.expected_binding) else f5 a) = f5 (f4 a) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg f5 (encode_step_bytes a 4 m.expected_binding)
-  have step3 : ∀ (a : ByteArray), (if (!m.profile.isEmpty) = true then f5 (f4 (Proto.Wire.encodeString a 3 m.profile)) else f5 (f4 a)) = f5 (f4 (f3 a)) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f5 (f4 x)) (encode_step_str a 3 m.profile)
-  have step4 : ∀ (a : ByteArray), (if (!m.attempt.isEmpty) = true then f5 (f4 (f3 (Proto.Wire.encodeString a 2 m.attempt))) else f5 (f4 (f3 a))) = f5 (f4 (f3 (f2 a))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f5 (f4 (f3 x))) (encode_step_str a 2 m.attempt)
-  have step5 : ∀ (a : ByteArray), (if (!m.invocation.isEmpty) = true then f5 (f4 (f3 (f2 (Proto.Wire.encodeString a 1 m.invocation)))) else f5 (f4 (f3 (f2 a)))) = f5 (f4 (f3 (f2 (f1 a)))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f5 (f4 (f3 (f2 x)))) (encode_step_str a 1 m.invocation)
-  dsimp only [Id.run, pure]
-  simp only [step1, step2, step3, step4, step5]
-
-private theorem startReply_encode_eq (m : hydra_evaluator_v1.StartReply) :
-    hydra_evaluator_v1.StartReply.encode m =
-      encodeSchema startReplySchema
-        (m.invocation, m.attempt, m.profile, m.admission, m.operation, PUnit.unit) := by
-  let f1 a := encodeField a ⟨1, .text, false⟩ m.invocation
-  let f2 a := encodeField a ⟨2, .text, false⟩ m.attempt
-  let f3 a := encodeField a ⟨3, .text, false⟩ m.profile
-  let f4 a := encodeField a ⟨4, .uint32, false⟩ m.admission
-  let f5 a := encodeField a ⟨5, .bytes, false⟩ m.operation
-  show (Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.profile.isEmpty then acc := Proto.Wire.encodeString acc 3 m.profile
-    if m.admission != 0 then acc := Proto.Wire.encodeUInt32 acc 4 m.admission
-    if !m.operation.isEmpty then acc := Proto.Wire.encodeBytes acc 5 m.operation
-    return acc) = f5 (f4 (f3 (f2 (f1 ByteArray.empty))))
-  have step1 : ∀ (a : ByteArray), (if (!m.operation.isEmpty) = true then Proto.Wire.encodeBytes a 5 m.operation else a) = f5 a :=
-    fun a => encode_step_bytes a 5 m.operation
-  have step2 : ∀ (a : ByteArray), (if (m.admission != 0) = true then f5 (Proto.Wire.encodeUInt32 a 4 m.admission) else f5 a) = f5 (f4 a) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg f5 (encode_step_uint32 a 4 m.admission)
-  have step3 : ∀ (a : ByteArray), (if (!m.profile.isEmpty) = true then f5 (f4 (Proto.Wire.encodeString a 3 m.profile)) else f5 (f4 a)) = f5 (f4 (f3 a)) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f5 (f4 x)) (encode_step_str a 3 m.profile)
-  have step4 : ∀ (a : ByteArray), (if (!m.attempt.isEmpty) = true then f5 (f4 (f3 (Proto.Wire.encodeString a 2 m.attempt))) else f5 (f4 (f3 a))) = f5 (f4 (f3 (f2 a))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f5 (f4 (f3 x))) (encode_step_str a 2 m.attempt)
-  have step5 : ∀ (a : ByteArray), (if (!m.invocation.isEmpty) = true then f5 (f4 (f3 (f2 (Proto.Wire.encodeString a 1 m.invocation)))) else f5 (f4 (f3 (f2 a)))) = f5 (f4 (f3 (f2 (f1 a)))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f5 (f4 (f3 (f2 x)))) (encode_step_str a 1 m.invocation)
-  dsimp only [Id.run, pure]
-  simp only [step1, step2, step3, step4, step5]
-
-private theorem authReq_encode_eq (m : hydra_evaluator_v1.StartAtAuthorityRequest) :
-    hydra_evaluator_v1.StartAtAuthorityRequest.encode m =
-      encodeSchema authReqSchema
-        (m.invocation, m.attempt, m.profile, m.expected_binding, m.operation, m.authority, PUnit.unit) := by
-  let f1 a := encodeField a ⟨1, .text, false⟩ m.invocation
-  let f2 a := encodeField a ⟨2, .text, false⟩ m.attempt
-  let f3 a := encodeField a ⟨3, .text, false⟩ m.profile
-  let f4 a := encodeField a ⟨4, .bytes, false⟩ m.expected_binding
-  let f5 a := encodeField a ⟨5, .bytes, false⟩ m.operation
-  let f8 a := encodeField a ⟨8, .text, false⟩ m.authority
-  show (Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.profile.isEmpty then acc := Proto.Wire.encodeString acc 3 m.profile
-    if !m.expected_binding.isEmpty then acc := Proto.Wire.encodeBytes acc 4 m.expected_binding
-    if !m.operation.isEmpty then acc := Proto.Wire.encodeBytes acc 5 m.operation
-    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 8 m.authority
-    return acc) = f8 (f5 (f4 (f3 (f2 (f1 ByteArray.empty)))))
-  have step1 : ∀ (a : ByteArray), (if (!m.authority.isEmpty) = true then Proto.Wire.encodeString a 8 m.authority else a) = f8 a :=
-    fun a => encode_step_str a 8 m.authority
-  have step2 : ∀ (a : ByteArray), (if (!m.operation.isEmpty) = true then f8 (Proto.Wire.encodeBytes a 5 m.operation) else f8 a) = f8 (f5 a) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg f8 (encode_step_bytes a 5 m.operation)
-  have step3 : ∀ (a : ByteArray), (if (!m.expected_binding.isEmpty) = true then f8 (f5 (Proto.Wire.encodeBytes a 4 m.expected_binding)) else f8 (f5 a)) = f8 (f5 (f4 a)) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f5 x)) (encode_step_bytes a 4 m.expected_binding)
-  have step4 : ∀ (a : ByteArray), (if (!m.profile.isEmpty) = true then f8 (f5 (f4 (Proto.Wire.encodeString a 3 m.profile))) else f8 (f5 (f4 a))) = f8 (f5 (f4 (f3 a))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f5 (f4 x))) (encode_step_str a 3 m.profile)
-  have step5 : ∀ (a : ByteArray), (if (!m.attempt.isEmpty) = true then f8 (f5 (f4 (f3 (Proto.Wire.encodeString a 2 m.attempt)))) else f8 (f5 (f4 (f3 a)))) = f8 (f5 (f4 (f3 (f2 a)))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f5 (f4 (f3 x)))) (encode_step_str a 2 m.attempt)
-  have step6 : ∀ (a : ByteArray), (if (!m.invocation.isEmpty) = true then f8 (f5 (f4 (f3 (f2 (Proto.Wire.encodeString a 1 m.invocation))))) else f8 (f5 (f4 (f3 (f2 a))))) = f8 (f5 (f4 (f3 (f2 (f1 a))))) :=
-    fun a => by simp only [encode_if_seq]; exact congrArg (fun x => f8 (f5 (f4 (f3 (f2 x))))) (encode_step_str a 1 m.invocation)
-  dsimp only [Id.run, pure]
-  simp only [step1, step2, step3, step4, step5, step6]
+/-! ### `MessageIso`-driven wire round-trips for Start and StartAtAuthority -/
 
 theorem startRequest_decode_encode (m : hydra_evaluator_v1.StartRequest)
-    (hfits : Fits64Schema startReqSchema
-      (m.invocation, m.attempt, m.profile, m.expected_binding, m.operation, PUnit.unit)) :
-    hydra_evaluator_v1.StartRequest.decode (hydra_evaluator_v1.StartRequest.encode m) = .ok m := by
-  let vs : HValues startReqSchema :=
-    (m.invocation, m.attempt, m.profile, m.expected_binding, m.operation, PUnit.unit)
-  rw [startReq_encode_eq]
-  unfold hydra_evaluator_v1.StartRequest.decode
-  rw [decodeFields_encodeSchema startReqSchema vs (by decide) hfits]
-  have hp := projectSchema_rawFields startReqSchema vs (by decide)
-  have h1 : (Proto.Wire.fieldString? (rawFields startReqSchema vs).toArray 1).getD "" = m.invocation :=
-    congrArg (fun (t : HValues startReqSchema) => t.1) hp
-  have h2 : (Proto.Wire.fieldString? (rawFields startReqSchema vs).toArray 2).getD "" = m.attempt :=
-    congrArg (fun (t : HValues startReqSchema) => t.2.1) hp
-  have h3 : (Proto.Wire.fieldString? (rawFields startReqSchema vs).toArray 3).getD "" = m.profile :=
-    congrArg (fun (t : HValues startReqSchema) => t.2.2.1) hp
-  have h4 : (Proto.Wire.fieldBytes? (rawFields startReqSchema vs).toArray 4).getD ByteArray.empty = m.expected_binding :=
-    congrArg (fun (t : HValues startReqSchema) => t.2.2.2.1) hp
-  have h5 : (Proto.Wire.fieldBytes? (rawFields startReqSchema vs).toArray 5).getD ByteArray.empty = m.operation :=
-    congrArg (fun (t : HValues startReqSchema) => t.2.2.2.2.1) hp
-  simp only [bind, Except.bind, pure, Except.pure]
-  change Except.ok (⟨(Proto.Wire.fieldString? (rawFields startReqSchema vs).toArray 1).getD "",
-    (Proto.Wire.fieldString? (rawFields startReqSchema vs).toArray 2).getD "",
-    (Proto.Wire.fieldString? (rawFields startReqSchema vs).toArray 3).getD "",
-    (Proto.Wire.fieldBytes? (rawFields startReqSchema vs).toArray 4).getD ByteArray.empty,
-    (Proto.Wire.fieldBytes? (rawFields startReqSchema vs).toArray 5).getD ByteArray.empty⟩ :
-      hydra_evaluator_v1.StartRequest) = .ok m
-  rw [h1, h2, h3, h4, h5]
+    (hsize : (hydra_evaluator_v1.StartRequest.encode m).size < UInt64.size) :
+    hydra_evaluator_v1.StartRequest.decode (hydra_evaluator_v1.StartRequest.encode m) = .ok m :=
+  hydra_evaluator_v1.StartRequest.iso.decode_encode m (fun _ => rfl) ⟨by decide, by decide⟩ hsize
 
 theorem startReply_decode_encode (m : hydra_evaluator_v1.StartReply)
-    (hfits : Fits64Schema startReplySchema
-      (m.invocation, m.attempt, m.profile, m.admission, m.operation, PUnit.unit)) :
-    hydra_evaluator_v1.StartReply.decode (hydra_evaluator_v1.StartReply.encode m) = .ok m := by
-  let vs : HValues startReplySchema :=
-    (m.invocation, m.attempt, m.profile, m.admission, m.operation, PUnit.unit)
-  rw [startReply_encode_eq]
-  unfold hydra_evaluator_v1.StartReply.decode
-  rw [decodeFields_encodeSchema startReplySchema vs (by decide) hfits]
-  have hp := projectSchema_rawFields startReplySchema vs (by decide)
-  have h1 : (Proto.Wire.fieldString? (rawFields startReplySchema vs).toArray 1).getD "" = m.invocation :=
-    congrArg (fun (t : HValues startReplySchema) => t.1) hp
-  have h2 : (Proto.Wire.fieldString? (rawFields startReplySchema vs).toArray 2).getD "" = m.attempt :=
-    congrArg (fun (t : HValues startReplySchema) => t.2.1) hp
-  have h3 : (Proto.Wire.fieldString? (rawFields startReplySchema vs).toArray 3).getD "" = m.profile :=
-    congrArg (fun (t : HValues startReplySchema) => t.2.2.1) hp
-  have h4 : (Proto.Wire.fieldUInt32? (rawFields startReplySchema vs).toArray 4).getD 0 = m.admission :=
-    congrArg (fun (t : HValues startReplySchema) => t.2.2.2.1) hp
-  have h5 : (Proto.Wire.fieldBytes? (rawFields startReplySchema vs).toArray 5).getD ByteArray.empty = m.operation :=
-    congrArg (fun (t : HValues startReplySchema) => t.2.2.2.2.1) hp
-  simp only [bind, Except.bind, pure, Except.pure]
-  change Except.ok (⟨(Proto.Wire.fieldString? (rawFields startReplySchema vs).toArray 1).getD "",
-    (Proto.Wire.fieldString? (rawFields startReplySchema vs).toArray 2).getD "",
-    (Proto.Wire.fieldString? (rawFields startReplySchema vs).toArray 3).getD "",
-    (Proto.Wire.fieldUInt32? (rawFields startReplySchema vs).toArray 4).getD 0,
-    (Proto.Wire.fieldBytes? (rawFields startReplySchema vs).toArray 5).getD ByteArray.empty⟩ :
-      hydra_evaluator_v1.StartReply) = .ok m
-  rw [h1, h2, h3, h4, h5]
+    (hsize : (hydra_evaluator_v1.StartReply.encode m).size < UInt64.size) :
+    hydra_evaluator_v1.StartReply.decode (hydra_evaluator_v1.StartReply.encode m) = .ok m :=
+  hydra_evaluator_v1.StartReply.iso.decode_encode m (fun _ => rfl) ⟨by decide, by decide⟩ hsize
 
 theorem startAtAuthorityRequest_decode_encode (m : hydra_evaluator_v1.StartAtAuthorityRequest)
-    (hfits : Fits64Schema authReqSchema
-      (m.invocation, m.attempt, m.profile, m.expected_binding, m.operation, m.authority, PUnit.unit)) :
+    (hsize : (hydra_evaluator_v1.StartAtAuthorityRequest.encode m).size < UInt64.size) :
     hydra_evaluator_v1.StartAtAuthorityRequest.decode
-      (hydra_evaluator_v1.StartAtAuthorityRequest.encode m) = .ok m := by
-  let vs : HValues authReqSchema :=
-    (m.invocation, m.attempt, m.profile, m.expected_binding, m.operation, m.authority, PUnit.unit)
-  rw [authReq_encode_eq]
-  unfold hydra_evaluator_v1.StartAtAuthorityRequest.decode
-  rw [decodeFields_encodeSchema authReqSchema vs (by decide) hfits]
-  have hp := projectSchema_rawFields authReqSchema vs (by decide)
-  have h1 : (Proto.Wire.fieldString? (rawFields authReqSchema vs).toArray 1).getD "" = m.invocation :=
-    congrArg (fun (t : HValues authReqSchema) => t.1) hp
-  have h2 : (Proto.Wire.fieldString? (rawFields authReqSchema vs).toArray 2).getD "" = m.attempt :=
-    congrArg (fun (t : HValues authReqSchema) => t.2.1) hp
-  have h3 : (Proto.Wire.fieldString? (rawFields authReqSchema vs).toArray 3).getD "" = m.profile :=
-    congrArg (fun (t : HValues authReqSchema) => t.2.2.1) hp
-  have h4 : (Proto.Wire.fieldBytes? (rawFields authReqSchema vs).toArray 4).getD ByteArray.empty = m.expected_binding :=
-    congrArg (fun (t : HValues authReqSchema) => t.2.2.2.1) hp
-  have h5 : (Proto.Wire.fieldBytes? (rawFields authReqSchema vs).toArray 5).getD ByteArray.empty = m.operation :=
-    congrArg (fun (t : HValues authReqSchema) => t.2.2.2.2.1) hp
-  have h8 : (Proto.Wire.fieldString? (rawFields authReqSchema vs).toArray 8).getD "" = m.authority :=
-    congrArg (fun (t : HValues authReqSchema) => t.2.2.2.2.2.1) hp
-  simp only [bind, Except.bind, pure, Except.pure]
-  change Except.ok (⟨(Proto.Wire.fieldString? (rawFields authReqSchema vs).toArray 1).getD "",
-    (Proto.Wire.fieldString? (rawFields authReqSchema vs).toArray 2).getD "",
-    (Proto.Wire.fieldString? (rawFields authReqSchema vs).toArray 3).getD "",
-    (Proto.Wire.fieldBytes? (rawFields authReqSchema vs).toArray 4).getD ByteArray.empty,
-    (Proto.Wire.fieldBytes? (rawFields authReqSchema vs).toArray 5).getD ByteArray.empty,
-    (Proto.Wire.fieldString? (rawFields authReqSchema vs).toArray 8).getD ""⟩ :
-      hydra_evaluator_v1.StartAtAuthorityRequest) = .ok m
-  rw [h1, h2, h3, h4, h5, h8]
+      (hydra_evaluator_v1.StartAtAuthorityRequest.encode m) = .ok m :=
+  hydra_evaluator_v1.StartAtAuthorityRequest.iso.decode_encode m (fun _ => rfl) ⟨by decide, by decide⟩ hsize
 
 theorem startRequest_encode_active_eq (m : hydra_evaluator_v1.StartRequest)
     (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
@@ -346,10 +148,10 @@ theorem startRequest_encode_active_eq (m : hydra_evaluator_v1.StartRequest)
       Proto.Wire.encodeString ByteArray.empty 3 m.profile ++
       Proto.Wire.encodeBytes ByteArray.empty 4 m.expected_binding ++
       Proto.Wire.encodeBytes ByteArray.empty 5 m.operation := by
-  rw [startReq_encode_eq]
-  simp only [encodeSchema, encodeSchemaAux, startReqSchema, encodeField, shouldEmit,
-    Bool.false_or, ScalarKind.isDefault, ScalarKind.encodeOne, h1, h2, h3, h4, h5,
-    Bool.not_false, ↓reduceIte]
+  simp only [hydra_evaluator_v1.StartRequest.encode, MessageIso.encode,
+    hydra_evaluator_v1.StartRequest.iso, hydra_evaluator_v1.StartRequest.schema,
+    encodeSchema, encodeSchemaAux, encodeField, shouldEmit, Bool.false_or,
+    ScalarKind.isDefault, ScalarKind.encodeOne, h1, h2, h3, h4, h5, Bool.not_false, ↓reduceIte]
   rw [encodeBytes_eq_append _ 5, encodeBytes_eq_append _ 4,
     encodeString_eq_append _ 3, encodeString_eq_append _ 2]
 
@@ -364,79 +166,22 @@ theorem startReply_encode_active_eq (m : hydra_evaluator_v1.StartReply)
       Proto.Wire.encodeUInt32 ByteArray.empty 4 m.admission ++
       Proto.Wire.encodeBytes ByteArray.empty 5 m.operation := by
   have hbeq : (m.admission == 0) = false := beq_false_of_ne h4
-  rw [startReply_encode_eq]
-  simp only [encodeSchema, encodeSchemaAux, startReplySchema, encodeField, shouldEmit,
-    Bool.false_or, ScalarKind.isDefault, ScalarKind.encodeOne, h1, h2, h3, hbeq, h5,
-    Bool.not_false, ↓reduceIte]
+  simp only [hydra_evaluator_v1.StartReply.encode, MessageIso.encode,
+    hydra_evaluator_v1.StartReply.iso, hydra_evaluator_v1.StartReply.schema,
+    encodeSchema, encodeSchemaAux, encodeField, shouldEmit, Bool.false_or,
+    ScalarKind.isDefault, ScalarKind.encodeOne, h1, h2, h3, hbeq, h5, Bool.not_false, ↓reduceIte]
   rw [encodeBytes_eq_append _ 5, encodeUInt32_eq_append _ 4,
     encodeString_eq_append _ 3, encodeString_eq_append _ 2]
 
-private theorem authReq_field_size_le (m : hydra_evaluator_v1.StartAtAuthorityRequest) :
-    m.expected_binding.size ≤ (hydra_evaluator_v1.StartAtAuthorityRequest.encode m).size ∧
-    m.authority.toUTF8.size ≤ (hydra_evaluator_v1.StartAtAuthorityRequest.encode m).size := by
-  rw [authReq_encode_eq]
-  dsimp only [encodeSchema, encodeSchemaAux, authReqSchema]
-  have hstep_str : ∀ (acc : ByteArray) (f : Nat) (s : String),
-      acc.size ≤ (encodeField acc ⟨f, .text, false⟩ s).size := by
-    intro acc f s; unfold encodeField; split
-    · dsimp only [ScalarKind.encodeOne]; rw [encodeString_size]; omega
-    · exact Nat.le_refl _
-  have hstep_bytes : ∀ (acc : ByteArray) (f : Nat) (b : ByteArray),
-      acc.size ≤ (encodeField acc ⟨f, .bytes, false⟩ b).size := by
-    intro acc f b; unfold encodeField; split
-    · dsimp only [ScalarKind.encodeOne]; rw [encodeBytes_size]; omega
-    · exact Nat.le_refl _
-  have hself_bytes : ∀ (acc : ByteArray) (f : Nat) (b : ByteArray),
-      b.size ≤ (encodeField acc ⟨f, .bytes, false⟩ b).size := by
-    intro acc f b; unfold encodeField; split
-    · dsimp only [ScalarKind.encodeOne]; rw [encodeBytes_size]; omega
-    · rename_i h
-      have h0 : b.size = 0 := by
-        simpa [shouldEmit, ScalarKind.isDefault, ByteArray.isEmpty] using h
-      omega
-  have hself_str : ∀ (acc : ByteArray) (f : Nat) (s : String),
-      s.toUTF8.size ≤ (encodeField acc ⟨f, .text, false⟩ s).size := by
-    intro acc f s; unfold encodeField; split
-    · dsimp only [ScalarKind.encodeOne]; rw [encodeString_size]; omega
-    · rename_i h
-      have h0 : s = "" := String.isEmpty_iff.mp (by simpa [shouldEmit, ScalarKind.isDefault] using h)
-      simp [h0]
-  exact ⟨Nat.le_trans (hself_bytes _ 4 _)
-    (Nat.le_trans (hstep_bytes _ 5 _) (hstep_str _ 8 _)), hself_str _ 8 _⟩
-
-theorem startAtAuthorityRequest_size_bound (m : hydra_evaluator_v1.StartAtAuthorityRequest)
-    (hmax : (hydra_evaluator_v1.StartAtAuthorityRequest.encode m).size ≤ Wire.maxAuthorityRequestBytes) :
-    m.expected_binding.size < UInt64.size ∧ m.authority.toUTF8.size < UInt64.size := by
-  have ⟨hb, ha⟩ := authReq_field_size_le m
-  have hu64 : UInt64.size = 18446744073709551616 := rfl
-  have hm : Wire.maxAuthorityRequestBytes = 65536 + 1024 + 3 := rfl
-  exact ⟨by omega, by omega⟩
-
 theorem decodeAuthorityRequest_encode_of_valid {id : JournalAuthority.Id}
     {attempt : Journal.Attempt} {profile : String} {binding operation : ByteArray}
-    (hvalid : (Prelaunch.Request.mk attempt profile binding operation).validate = .ok ())
     (hsize : (Authority.encode id ⟨attempt, profile, binding, operation⟩).size ≤
       Wire.maxAuthorityRequestBytes) :
     Authority.decodeRequest (Authority.encode id ⟨attempt, profile, binding, operation⟩) =
       .ok (id.val, ⟨attempt, profile, binding, operation⟩) := by
-  have hfields : Profiles.validKey profile = true ∧ Profiles.validOperation operation = true := by
-    unfold Prelaunch.Request.validate at hvalid
-    split at hvalid
-    · rename_i good; simp only [Bool.and_eq_true, beq_iff_eq] at good; exact ⟨good.1.1, good.1.2⟩
-    · cases hvalid
-  obtain ⟨hkey, hop⟩ := hfields
-  obtain ⟨_, hkeySz⟩ := validKey_props hkey
-  obtain ⟨hopSz, _⟩ := validOperation_props hop
   let msg : hydra_evaluator_v1.StartAtAuthorityRequest :=
     ⟨toString attempt.invocation, toString attempt.number, profile, binding, operation, id.val⟩
-  obtain ⟨hbindSz, hauthSz⟩ := startAtAuthorityRequest_size_bound msg hsize
-  have hs1Sz := toString_uint64_utf8ByteSize_le attempt.invocation
-  have hs2Sz := toString_uint64_utf8ByteSize_le attempt.number
-  have hu64 : UInt64.size = 18446744073709551616 := rfl
-  have hrt := startAtAuthorityRequest_decode_encode msg
-    (by
-      refine ⟨?_, ?_, ?_, hbindSz, ?_, hauthSz, trivial⟩ <;>
-        dsimp only [Fits64Field, msg] <;> omega)
+  have hrt := startAtAuthorityRequest_decode_encode msg (Nat.lt_of_le_of_lt hsize (by decide))
   have hcanon := Hydra.Transport.Proto.Strict.decodeCanonical_encode
     (message := "noncanonical authority start request") hrt
   unfold Authority.decodeRequest Authority.encode
@@ -453,6 +198,14 @@ theorem decodeAuthorityRequest_encode_of_valid {id : JournalAuthority.Id}
   simp only [bind, Except.bind, pure, Except.pure, identifier, msg,
     canonicalUInt64_toString attempt.invocation "start identifier",
     canonicalUInt64_toString attempt.number "start identifier"]
+
+theorem varint_size_le_1 (v : UInt64) (hv : v.toNat < 128) :
+    (Proto.Wire.encodeVarint ByteArray.empty v).size ≤ 1 :=
+  encodeVarint_empty_size_le_of_lt 1 v (by simpa using hv) (by decide)
+
+theorem varint_size_le_2 (v : UInt64) (hv : v.toNat < 16384) :
+    (Proto.Wire.encodeVarint ByteArray.empty v).size ≤ 2 :=
+  encodeVarint_empty_size_le_of_lt 2 v (by simpa using hv) (by decide)
 
 /-! ### Shared server inversion & receiveChecked observation -/
 
