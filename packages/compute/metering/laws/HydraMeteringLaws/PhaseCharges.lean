@@ -113,11 +113,6 @@ the two-segment window below. -/
   else if key = next.recording.offsetUsec then next.share owner
   else 0
 
-/-- Finite-support view of an allocation's owner shares over `owners`. -/
-@[expose] public def finShare [DecidableEq Owner] (owners : Finset Owner)
-    (r : Allocation Owner) : Owner →₀ Nat :=
-  r.share ↾₀ owners
-
 /-- The cache reconstructed from the single retained allocation. -/
 @[expose] public def initial (prior : Allocation Owner) : UsageWindow.Cache Nat Nat Owner Nat :=
   UsageWindow.rebuild id (charges prior prior) prior.batch
@@ -375,19 +370,6 @@ public theorem reconcile {Atom : Type*} [DecidableEq Atom]
     intro id h
     obtain ⟨value, measured⟩ := Option.isSome_iff_exists.mp (available id h)
     exact measured.trans (congrArg some (faithful id h value measured))
-
-/-- `WithTop Nat` view of a single member's CPU charge (`⊤` when absent). -/
-@[expose] public def chargeTop (w : CpuWindow) (id : String) (scope : Scope)
-    (recording : Option Recording) : WithTop Nat :=
-  match w.charge id scope recording with
-  | some n => (n : WithTop Nat)
-  | none => ⊤
-
-/-- Total CPU microseconds across a nonempty roster in `WithTop Nat`.
-An empty roster or any missing member yields `⊤`. -/
-@[expose] public def totalTop (w : CpuWindow) (members : Finset String) (scope : String → Scope)
-    (recording : String → Option Recording) : WithTop Nat :=
-  if members.Nonempty then ∑ id ∈ members, w.chargeTop id (scope id) (recording id) else ⊤
 
 end CpuWindow
 end Hydra.Usage.PhaseRecording

@@ -8,20 +8,6 @@ import all HydraEvaluationSession.Protocol.EvaluationStart
 import all HydraEvaluationLaws.Prelaunch
 import all HydraEvaluationSession.Protocol.EvaluationPages
 
-/-! Compare a retained Start across two immutable profile inventories.
-The journal transition and request stay fixed, including the operation. -/
-
-namespace Hydra.Protocol.EvaluationStart
-
-open Hydra.Evaluator.Journal (Attempt)
-open Hydra.Configuration (Edit)
-
-variable {Profile Binding : Type} (attributeBinding : Binding → Option ByteArray → Binding)
-  (old current : Profile → Option Binding) (before after : Attempt → Option Binding)
-  (r : Request Profile Binding) {expected : Binding}
-
-end Hydra.Protocol.EvaluationStart
-
 /-! A page and a Start can be observed by different callers. Relate their
 authority cuts, keeping response delivery independent of that order. -/
 

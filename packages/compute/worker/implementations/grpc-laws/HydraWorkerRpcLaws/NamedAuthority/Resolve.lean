@@ -49,43 +49,6 @@ private theorem decodeReply_exact {request bytes : ByteArray} {reply : Reply}
     exact ⟨pair.1, pair.2, rfl, decodeReplyFor_exact h⟩
 end Hydra.Agent.NamedAuthority.Grpc
 
-namespace Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc
-open Hydra.Transport.Grpc Hydra.WP Std.WP
-open Hydra.Protocol.AuthorityCall
-open hydra_authority_v1 (ManagedAdmissionReply)
-
-end Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc
-
-namespace Hydra.Agent.NamedAuthority.Managed
-open hydra_worker_v1 (HeldDispatch)
-open hydra_authority_v1 (ManagedRequest ManagedReply ManagedRow ManagedOffer)
-open Hydra.Protocol.AuthorityCall
-private theorem decodeRequest_exact {route : Route} {bytes : ByteArray} {command : Command}
-    (h : decodeRequest route bytes = .ok command) : ∃ nonce, nonce.size = 32 ∧ bytes = encodeRequest nonce route command := by
-  unfold decodeRequest at h; repeat' (split at h <;> try contradiction)
-  cases h; exact ⟨_, by assumption⟩
-/-- The echoed invocation includes the full route and dispatch, even on retry. -/
-private theorem decodeReply_exact {route : Route} {request bytes : ByteArray} {result : Result}
-    (h : decodeReply route request bytes = .ok result) :
-    ∃ nonce command, nonce.size = 32 ∧ request = encodeRequest nonce route command ∧
-      decodeRequest route request = .ok command ∧ command.accepts route result = true ∧ bytes = encodeReply request result := by
-  unfold decodeReply at h
-  cases hd : decodeRequest route request with
-  | error _ => rw [hd] at h; cases h
-  | ok cmd =>
-    rw [hd] at h
-    unfold decodeReplyFor at h
-    split at h <;> try contradiction
-    rename_i command heq1
-    cases heq1
-    split at h <;> try contradiction
-    split at h <;> try contradiction
-    rename_i hcond
-    cases h
-    obtain ⟨nonce, size, encoded⟩ := decodeRequest_exact hd
-    exact ⟨nonce, cmd, size, encoded, rfl, hcond.1, hcond.2⟩
-end Hydra.Agent.NamedAuthority.Managed
-
 namespace Hydra.Agent.NamedAuthority.Grpc
 open Hydra.Completion Hydra.Protocol.NamedAuthority
 open Hydra.Agent.Control (DispatchHandle)

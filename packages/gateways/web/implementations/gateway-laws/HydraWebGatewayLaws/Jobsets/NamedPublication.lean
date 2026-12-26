@@ -96,11 +96,3 @@ public theorem matchesBundle_iff (name : List String) (job : Iets.Job)
   rw [matchesBundle, List.all_eq_true]
   exact forall_congr' fun b => forall_congr' fun _ => by cases b.outputPath <;> simp [OutputPath.agrees_iff, and_assoc]
 end Hydra.Web.Jobsets.PublicationReads
-
-namespace Hydra.Web.Jobsets.NamedCatalog
-open Hydra.Controller Hydra.Completion Hydra.Jobset EvaluationEnrollment
-end Hydra.Web.Jobsets.NamedCatalog
-
-namespace Hydra.Web.Jobsets.CatalogSql
-open Hydra.Jobset Hydra.Completion
-end Hydra.Web.Jobsets.CatalogSql

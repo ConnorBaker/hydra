@@ -242,30 +242,4 @@ public theorem recurring
   have : t ≤ t * (n+1) := Nat.le_mul_of_pos_right t (Nat.succ_pos n)
   exact ⟨slot i t, by unfold slot; omega, t, rfl, hit, chosen⟩
 
-/-- One unit on the sole dimension. -/
-@[expose] public def unitOffer : Alternative := ⟨"local", "worker", #[1]⟩
-/-- The eligible request in the example. -/
-@[expose] public def row (kind : Kind) : Request := ⟨"wanted", kind, #[unitOffer]⟩
-/-- Alternating valid samples, occupied on visits and empty otherwise. -/
-@[expose] public def batch (kind : Kind) (t : Nat) : Snapshot :=
-  if t % 2 = 0 then ⟨"full", #[⟨"pool", 1, 1⟩], #[row kind]⟩
-  else ⟨"space", #[⟨"pool", 1, 0⟩], #[]⟩
-
-private def alternating (kind : Kind) : Watch (n := 0) 0 (batch kind) :=
-  ⟨0, "wanted", kind, fun t => ⟨t%2, t%2+1, 2⟩, fun _ => #[unitOffer], fun _ _ => 0⟩
-
-/-- Schema premise on the two snapshots in the counterexample. -/
-@[expose] public def Checked (kind : Kind) : Prop :=
-  (batch kind 0).validate ⟨"full", #[]⟩ = .ok () ∧
-  (batch kind 1).validate ⟨"space", #[]⟩ = .ok ()
-
-#guard [Kind.evaluation, Kind.realization].all fun k =>
-  [0,1].all fun t => ((batch k t).validate ⟨(batch k t).id, #[]⟩).toOption.isSome
-
-private theorem spare (kind : Kind) :
-    Room (batch kind 1) #[unitOffer] (fun _ => 0) :=
-  ⟨unitOffer, by simp, fun i => by
-    have zero : i.val = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt)
-    simp [cost, batch, zero, unitOffer]⟩
-
 end Hydra.Scheduler.Visits

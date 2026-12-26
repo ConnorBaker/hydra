@@ -13,11 +13,6 @@ namespace Hydra.Usage.PhaseAccounting
 
 open PhaseSampler PhaseProfile Hydra.WP Std.WP
 
-section
-set_option experimental.vcgen true
-
-end
-
 variable {first next last : Reading} {tail : List Reading} {points : List Point}
 
 /-- Concatenating prefixes shares the complete boundary reading. -/

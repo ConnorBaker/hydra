@@ -165,17 +165,6 @@ private theorem observed {claimant : UInt64} {view : View}
 
 end Readiness
 
-section Incarnation
-
-end Incarnation
-
-section Launch
-
-open Hydra.Agent.Control (DispatchHandle)
-open Hydra.Agent.NamedAuthority Hydra.Protocol.NamedAuthority
-
-end Launch
-
 section Rebind
 
 /-- In a serialized hot turn the Deployment observation consumed by the

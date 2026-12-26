@@ -137,15 +137,6 @@ public theorem expired {batch : Set (Key × Occurrence)}
     obtain ⟨_, x, _, _, _, before, cover⟩ := reason_iff.mp r
     exact before.not_ge (lapsed _ x cover)⟩
 
-section Discovery
-
-variable {Id Input Provenance Name Job Diagnostic Output Destination : Type*}
-  {wants : Key → Id × Input → Name → Output → Destination → Prop} {outputs : Job → Set Output}
-  {results : Set (Evaluation.Result Id Input Provenance Name Job Diagnostic)}
-  {citation : Citation Id Input Name Job Output Destination}
-
-end Discovery
-
 /-- Live reasons for this execution are indexed by subscriber and
 occurrence. Several such reasons can belong to one generation. -/
 public def liveReasons (policy : Policy Occurrence Work)
@@ -201,13 +192,6 @@ public theorem MatchesUnpaid.replay {E : Type*} {original recovered : Journal E}
     | record => exact fun u => have ⟨a, r⟩ := same u; ⟨a, or_congr r .rfl⟩
     | acknowledge => exact fun u => have ⟨a, r⟩ := same (u ∘ .inl);
         ⟨fun h => h.elim a fun g => u (.inr ⟨g.1, r.mpr g.2⟩), r⟩
-
-/-- A narrower contract permits an acknowledgment batch only after all
-its occurrences have been recorded in the original journal. -/
-@[expose] public def KnownReceipts {E : Type*} (journal : Journal E) : List (Change E) → Prop
-  | [] => True
-  | .record entries :: rest => KnownReceipts (journal.record entries) rest
-  | .acknowledge receipts :: rest => receipts ⊆ journal.occurred ∧ KnownReceipts (journal.acknowledge receipts) rest
 
 end Replay
 

@@ -223,10 +223,4 @@ public theorem Shared.unique_start (history : Shared workers o events)
   · obtain ⟨u, v, acquired, posted⟩ := Event.handoff other again
     exact (history.excludes (.inl (history.reflects j q u v again other acquired posted).2) gt ran p fresh).elim
 
-/-- Exact local actions while the cache remains stale. -/
-@[expose] public def StaleReply (event : Event) : Prop :=
-  event.action = .bind false .pending ∨
-  event.action = .start .pending .unavailable ∨
-  event.action = .observe .pending
-
 end Hydra.Agent.ExecutionAuthority.Caches

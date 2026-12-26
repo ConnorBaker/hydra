@@ -14,32 +14,6 @@ import all HydraDeliveryNix.NamedDelivery.Publication.Managed
 import all HydraDeliveryNix.NativePublication
 import all HydraStoreNixLaws.NamedReceipt
 
-namespace Hydra.Controller.NamedDelivery.Command
-
-open Lean Store NamedReceipt
-open Hydra.WP Std.WP
-variable {order : Order} {registry : Retention.Registry} {a b s t : World}
-
-section
-set_option experimental.vcgen true
-
-end
-
-end Hydra.Controller.NamedDelivery.Command
-
-namespace Hydra.Store.NamedReceipt.Receiver
-
-open Lean Retention Controller.NamedDelivery
-open Hydra.WP Std.WP
-variable {order : Order} {claim : Claim} {registry : Registry} {a b s t : World}
-
-section
-set_option experimental.vcgen true
-
-end
-
-end Hydra.Store.NamedReceipt.Receiver
-
 namespace Hydra.Controller.NamedDelivery.Publication.Managed
 
 /-- The authorized root includes path, NAR hash and NAR size. -/

@@ -1,0 +1,234 @@
+module
+
+public import HydraCompletionApi.ManagedRetention
+import HydraCompletionSQLite.Evidence
+public import HydraCompletionSQLite.History
+import HydraCompletionSql.Codec
+import HydraFoundation.Hex
+
+/-!
+The reference lifetime and guarded completion share one SQLite history.
+Physical reclamation runs after the authoritative fence commits.
+-/
+
+namespace Hydra.Completion.SQLiteManagedRetention
+
+open ManagedRetention SQLiteHistory
+
+private def tablePrefix := "hydra_retained"
+
+-- A normal admission refusal must leave the request pending. Use the same
+-- condition in the transaction and in the database's defensive trigger.
+private def confirmedReference (row reference : String) : String := s!"EXISTS (
+    SELECT 1 FROM {tablePrefix}_references AS p
+    WHERE (p.request_id, p.generation, p.operation) =
+      ({row}.request_id, {row}.generation, {row}.winning_operation)
+      AND p.reference = {reference} AND p.closed = 0 AND p.confirmed = 1
+  )"
+
+private def schema : String := SQLiteEvidence.History.schemaAt tablePrefix ++ s!"
+  BEGIN IMMEDIATE;
+  CREATE TABLE IF NOT EXISTS {tablePrefix}_references (
+    reference BLOB PRIMARY KEY CHECK (length(reference) <= 16384),
+    request_id TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1)),
+    confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1)),
+    UNIQUE (request_id, generation, operation),
+    FOREIGN KEY (request_id, generation, operation)
+      REFERENCES {tablePrefix}_grants (request_id, generation, operation)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS {tablePrefix}_holds (
+    reference BLOB NOT NULL REFERENCES {tablePrefix}_references,
+    consumer TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    active INTEGER NOT NULL CHECK (active IN (0, 1)),
+    PRIMARY KEY (reference, consumer, operation)
+  ) STRICT;
+  CREATE TRIGGER IF NOT EXISTS {tablePrefix}_require_open_reference
+  BEFORE UPDATE OF state, success_reference ON {tablePrefix}_requests
+  WHEN OLD.state = 'pending' AND NEW.state = 'succeeded' AND NOT {confirmedReference "NEW" "NEW.success_reference"}
+  BEGIN SELECT RAISE(IGNORE); END;
+  COMMIT;"
+
+private def replyOr {α : Type} (kind : String) (table : List (String × α)) (raw : String) : IO α :=
+  match table.lookup raw with
+  | some a => pure a
+  | none => throw (IO.userError s!"invalid SQLite retention {kind} reply")
+
+private def referenceLiteral (reference : ByteArray) : IO String := do
+  if reference.size > 16384 then throw (IO.userError "SQLite retention reference exceeds 16384 bytes")
+  return Hydra.Sql.SQLite.sqlBlob reference
+
+private def tx (execute : String → IO String) (body : String) : IO String :=
+  execute s!"BEGIN IMMEDIATE; {body} COMMIT;"
+
+private def stage (execute : String → IO String) (key : Key)
+    (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) (reference : ByteArray) : IO Staging := do
+  let literal ← referenceLiteral reference
+  let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
+  let matchingGrant := s!"{keyCondition key "g."} AND g.operation = '{dispatch.operation}'
+      AND g.claimant = '{dispatch.claimant}' AND g.assignment = '{dispatch.assignment}' AND g.descriptor = X'{descriptor}'"
+  let answer ← tx execute s!"INSERT INTO {tablePrefix}_references (reference, request_id, generation, operation)
+    SELECT {literal}, g.request_id, g.generation, g.operation FROM {tablePrefix}_grants AS g WHERE {matchingGrant}
+      ON CONFLICT DO NOTHING;
+    SELECT COALESCE((SELECT CASE WHEN p.closed = 0 THEN 'staged' ELSE 'closed' END
+      FROM {tablePrefix}_references AS p JOIN {tablePrefix}_grants AS g USING (request_id, generation, operation)
+      WHERE p.reference = {literal} AND {matchingGrant}), 'conflict');"
+  replyOr "staging" [("staged", .staged), ("closed", .closed), ("conflict", .conflict)] answer
+
+private def confirm (execute : String → IO String) (reference : ByteArray) : IO Bool := do
+  let literal ← referenceLiteral reference
+  let answer ← tx execute s!"UPDATE {tablePrefix}_references SET confirmed = 1 WHERE reference = {literal} AND closed = 0; SELECT changes();"
+  replyOr "confirmation" [("1", true), ("0", false)] answer
+
+private def acquire (execute : String → IO String) (reference : ByteArray) (id : HoldId) : IO Holding := do
+  let literal ← referenceLiteral reference
+  let answer ← tx execute s!"INSERT INTO {tablePrefix}_holds (reference, consumer, operation, active)
+    SELECT p.reference, '{id.consumer}', '{id.operation}', 1
+      FROM {tablePrefix}_references AS p JOIN {tablePrefix}_requests AS r USING (request_id, generation)
+      WHERE p.reference = {literal} AND p.closed = 0
+        AND r.state = 'succeeded' AND r.winning_operation = p.operation AND r.success_reference = p.reference
+      ON CONFLICT (reference, consumer, operation) DO NOTHING;
+    SELECT COALESCE((SELECT CASE WHEN active = 1 THEN 'held' ELSE 'ended' END FROM {tablePrefix}_holds
+      WHERE reference = {literal} AND consumer = '{id.consumer}' AND operation = '{id.operation}'), 'unavailable');"
+  replyOr "hold" [("held", .held), ("ended", .ended), ("unavailable", .unavailable)] answer
+
+private def endUse (execute : String → IO String) (reference : ByteArray) (id : HoldId) : IO Bool := do
+  let literal ← referenceLiteral reference
+  let answer ← tx execute s!"INSERT INTO {tablePrefix}_holds (reference, consumer, operation, active)
+    SELECT reference, '{id.consumer}', '{id.operation}', 0 FROM {tablePrefix}_references WHERE reference = {literal}
+      ON CONFLICT (reference, consumer, operation) DO UPDATE SET active = 0;
+    SELECT EXISTS (SELECT 1 FROM {tablePrefix}_references WHERE reference = {literal});"
+  replyOr "end-use" [("1", true), ("0", false)] answer
+
+private def decodeId (raw : String) : IO UInt64 := do
+  let some value := raw.toNat? | throw (IO.userError "invalid SQLite retention owner")
+  unless value < UInt64.size do throw (IO.userError "invalid SQLite retention owner")
+  return value.toUInt64
+
+private def retire (execute : String → IO String) (reference : ByteArray) : IO (Retirement UInt64) := do
+  let literal ← referenceLiteral reference
+  let answer ← tx execute s!"UPDATE {tablePrefix}_references AS p SET closed = 1
+    WHERE p.reference = {literal} AND p.closed = 0 AND NOT EXISTS (
+      SELECT 1 FROM {tablePrefix}_requests AS r
+      WHERE (r.request_id, r.generation, r.winning_operation) = (p.request_id, p.generation, p.operation)
+        AND r.state = 'pending');
+    SELECT COALESCE((SELECT CASE WHEN p.closed = 0 THEN 'pending'
+      WHEN EXISTS (SELECT 1 FROM {tablePrefix}_holds h WHERE h.reference = p.reference AND h.active = 1) THEN 'held'
+      ELSE p.request_id || ':' || p.generation || ':' || p.operation END
+      FROM {tablePrefix}_references AS p WHERE p.reference = {literal}), 'unknown');"
+  match answer.splitOn ":" with
+  | ["unknown"] => return .unknown
+  | ["pending"] => return .completionPending
+  | ["held"] => return .consumersActive
+  | [request, generation, operation] => return .ready ⟨⟨← decodeId request, ← decodeId generation⟩, ← decodeId operation⟩
+  | _ => throw (IO.userError "invalid SQLite retention retirement reply")
+
+/-- Build the retention authority from a transactional executor for the fixed schema. -/
+public def commands (execute : String → IO String) : Authority UInt64 UInt64 String ByteArray :=
+  {
+    completion := {
+      reserve := reserveCheckedUsing execute tablePrefix
+      grant := grantRecoverableUsing execute tablePrefix
+      dispatch := dispatchRecoverableUsing execute tablePrefix
+      resolve := fun key claimant assignment decision =>
+        resolveUsing execute tablePrefix key claimant assignment
+          (.inr decision) (confirmedReference "r")
+      read := SQLiteEvidence.History.readAtUsing execute tablePrefix
+    }
+    stage := stage execute
+    confirm := confirm execute
+    acquire := acquire execute
+    endUse := endUse execute
+    retire := retire execute
+  }
+
+/-- Retain this value for one roster entry across restarts. The path is
+resolved independently and may change when moving the same history. -/
+public structure Identity where
+  /-- The persisted SQLite lineage, encoded as hexadecimal. -/
+  value : String
+  deriving DecidableEq
+
+/-- The fixed executor for all completion and retention commands in one
+history. Each transaction checks the saved identity before its work. -/
+public def executeAt (sqlite database : System.FilePath) (identity : Identity) : String → IO String :=
+  queryPinnedLines (atIdentity tablePrefix identity.value sqlite database) sqlite database
+
+/-- Recover a saved roster entry. A missing database or identity fails
+without creating a new history. Keep writable copies mutually exclusive. -/
+public def reopenStore (sqlite database : System.FilePath) (identity : Identity) :
+    IO (Authority UInt64 UInt64 String ByteArray) := do
+  let path ← absoluteDatabasePath database
+  let execute := executeAt sqlite path identity
+  if (← execute "SELECT 1;") = "1" then return commands execute
+  else throw (IO.userError "missing SQLite retention history")
+
+/-- Provision or enroll a history at a trusted path. Retain the identity
+with the roster for recovery. Enrollment cannot authenticate an earlier
+history that lacked an identity. -/
+public def openPinned (sqlite database : System.FilePath) :
+    IO (Identity × Authority UInt64 UInt64 String ByteArray) := do
+  let path ← Hydra.Sql.SQLite.initializeStoreLines sqlite database schema
+  let lineage ← pinLines sqlite path tablePrefix
+  let identity : Identity := ⟨lineage.identity⟩
+  return (identity, commands (executeAt sqlite path identity))
+
+/-- Open the history currently provisioned here, creating it if needed.
+Use reopenStore with a retained identity for restart continuity. -/
+public def openStore (sqlite database : System.FilePath) :
+    IO (Authority UInt64 UInt64 String ByteArray) := do
+  return (← openPinned sqlite database).2
+
+/-- One nonempty, ordered roster of enrolled histories for one binding.
+Keep this value through retries. The caller owns roster completeness,
+custody of the plan and the choice of physical release capability. -/
+public structure ReleasePlan where
+  private mk ::
+  /-- First history to retire. -/
+  first : Identity
+  /-- Subsequent histories, in retirement order. -/
+  others : List Identity
+  /-- Dispatch expected in every history. -/
+  owner : Owner UInt64
+  /-- Exact shared registration bytes. -/
+  reference : ByteArray
+
+namespace ReleasePlan
+
+/-- The lowercase, 32-byte encoding returned by enrollment. This rejects
+case variants that SQLite would otherwise read as the same identity. -/
+public def canonical (id : Identity) : Bool :=
+  Hydra.Hex.isLowerHex 64 id.value
+
+/-- Capture identities independently of their current filesystem routes. -/
+public def capture (members : List Identity) (owner : Owner UInt64) (reference : ByteArray) :
+    Option ReleasePlan := do
+  let first :: others := members | none
+  guard (members.all canonical && decide members.Nodup)
+  return ⟨first, others, owner, reference⟩
+
+local notation "Member" => Authority UInt64 UInt64 String ByteArray
+
+private def reopenMembers (sqlite : System.FilePath) (locate : Identity → Option System.FilePath) :
+    List Identity → IO (List Member)
+  | [] => pure []
+  | id :: ids => do
+    let some path := locate id | throw (IO.userError "missing retention roster route")
+    return (← reopenStore sqlite path id) :: (← reopenMembers sqlite locate ids)
+
+/-- Reopen the entire saved roster before fencing its first member.
+Location changes require the same saved identities. A blocked retirement
+can still leave earlier histories closed. -/
+public def reclaim (plan : ReleasePlan) (sqlite : System.FilePath)
+    (locate : Identity → Option System.FilePath) (backend : Releaser UInt64 ByteArray) :
+    IO (Retirement UInt64) := do
+  let first :: others ← reopenMembers sqlite locate (plan.first :: plan.others)
+    | throw (IO.userError "empty retention roster")
+  reclaimTogether first others backend plan.owner plan.reference
+
+end ReleasePlan
+
+end Hydra.Completion.SQLiteManagedRetention

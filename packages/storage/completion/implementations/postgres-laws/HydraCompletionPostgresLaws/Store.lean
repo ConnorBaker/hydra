@@ -239,90 +239,13 @@ membership test is independent of the current logical winner. -/
 public def inventory (w : Window) (held : Row → Bool) (grants : List Row) : List Row :=
   grants.filter fun r => held r && w.contains none r
 
-/-- Lexicographic key tuple matching the SQLite/PostgreSQL cursor order for `Position.before`. -/
-@[expose] public def Position.lexKey (p : Position) : UInt64 × String × String :=
-  (p.key.request, toString p.key.generation, toString p.operation)
-
-/-- Lexicographic comparator underlying `Position.before` (left-associated to match `|>.then`). -/
-@[expose] public def Position.compareKey (x y : Position) : Ordering :=
-  ((compare x.key.request y.key.request).then
-    (compare (toString x.key.generation) (toString y.key.generation))).then
-    (compare (toString x.operation) (toString y.operation))
-
-private theorem cmp_then_eq_lt {a b : Ordering} : a.then b = .lt ↔ a = .lt ∨ (a = .eq ∧ b = .lt) := by
-  cases a <;> cases b <;> decide
-
-private theorem cmp_then_eq_eq {a b : Ordering} : a.then b = .eq ↔ a = .eq ∧ b = .eq := by
-  cases a <;> cases b <;> decide
-
-private theorem cmp_then_swap {a b : Ordering} : (a.then b).swap = a.swap.then b.swap := by
-  cases a <;> cases b <;> rfl
-
 private theorem cmp_lt_self {α : Type} [Ord α] [Std.OrientedOrd α] (x : α) : compare x x = .eq := by
   have h : (compare x x).swap = compare x x := (Std.OrientedCmp.eq_swap (cmp := compare (α := α))).symm
   cases hc : compare x x <;> simp_all
 
-private theorem cmp_trans_lt {α : Type} [Ord α] [Std.TransOrd α] {a b c : α}
-    (h1 : compare a b = .lt) (h2 : compare b c = .lt) : compare a c = .lt :=
-  Std.TransCmp.lt_trans h1 h2
-
-private theorem cmp_eq_of_eq {α : Type} [Ord α] [Std.OrientedOrd α] [Std.LawfulEqOrd α]
-    {a b : α} (h : compare a b = .eq) : a = b :=
-  Std.LawfulEqCmp.eq_of_compare h
-
-/-- `Position.compareKey` is a strict oriented comparator (matches `compare` on `lexKey`). -/
-public theorem Position.compareKey_swap (x y : Position) :
-    (Position.compareKey x y).swap = Position.compareKey y x := by
-  rw [Position.compareKey, Position.compareKey, cmp_then_swap, cmp_then_swap,
-    ← Std.OrientedCmp.eq_swap (cmp := compare (α := UInt64)),
-    ← Std.OrientedCmp.eq_swap (cmp := compare (α := String)),
-    ← Std.OrientedCmp.eq_swap (cmp := compare (α := String))]
-
-/-- `Position.before` coincides with the strict lexicographic ordering on `lexKey`. -/
-public theorem Position.before_iff_lex (x y : Position) :
-    x.before y = true ↔
-      compare x.key.request y.key.request = .lt ∨
-      (compare x.key.request y.key.request = .eq ∧
-        (compare (toString x.key.generation) (toString y.key.generation) = .lt ∨
-          (compare (toString x.key.generation) (toString y.key.generation) = .eq ∧
-            compare (toString x.operation) (toString y.operation) = .lt))) := by
-  simp only [Position.before, beq_iff_eq, cmp_then_eq_lt, cmp_then_eq_eq]
-  constructor
-  · rintro ((h | ⟨h1, h2⟩) | ⟨⟨h1, h2⟩, h3⟩)
-    · exact .inl h
-    · exact .inr ⟨h1, .inl h2⟩
-    · exact .inr ⟨h1, .inr ⟨h2, h3⟩⟩
-  · rintro (h | ⟨h1, h2 | ⟨h2, h3⟩⟩)
-    · exact .inl (.inl h)
-    · exact .inl (.inr ⟨h1, h2⟩)
-    · exact .inr ⟨⟨h1, h2⟩, h3⟩
-
 /-- Irreflexivity of `Position.before` derived from `Std.OrientedOrd`. -/
-public theorem Position.before_irrefl (x : Position) : x.before x = false := by
+private theorem Position.before_irrefl (x : Position) : x.before x = false := by
   rw [Position.before, cmp_lt_self, cmp_lt_self, cmp_lt_self]; rfl
-
-/-- Asymmetry of `Position.before` derived from `Std.OrientedOrd`. -/
-public theorem Position.before_asymm {x y : Position} (xy : x.before y = true) : y.before x = false := by
-  change (Position.compareKey x y == .lt) = true at xy; simp only [beq_iff_eq] at xy
-  have h : Position.compareKey y x = .gt := by rw [← Position.compareKey_swap x y, xy]; rfl
-  change (Position.compareKey y x == .lt) = false; simp [h]
-
-/-- Transitivity of `Position.before` derived from `Std.OrientedOrd`, `Std.TransOrd`, and `Std.LawfulEqOrd`. -/
-public theorem Position.before_trans {x y z : Position}
-    (xy : x.before y = true) (yz : y.before z = true) : x.before z = true := by
-  rw [Position.before_iff_lex] at xy yz ⊢
-  rcases xy with h1 | ⟨e1, h2 | ⟨e2, h3⟩⟩
-  · rcases yz with g1 | ⟨f1, _⟩
-    · exact .inl (cmp_trans_lt h1 g1)
-    · exact .inl (by rwa [← cmp_eq_of_eq f1])
-  · rcases yz with g1 | ⟨f1, g2 | ⟨f2, _⟩⟩
-    · exact .inl (by rwa [cmp_eq_of_eq e1])
-    · exact .inr ⟨by rwa [cmp_eq_of_eq e1], .inl (cmp_trans_lt h2 g2)⟩
-    · exact .inr ⟨by rwa [cmp_eq_of_eq e1], .inl (by rwa [← cmp_eq_of_eq f2])⟩
-  · rcases yz with g1 | ⟨f1, g2 | ⟨f2, g3⟩⟩
-    · exact .inl (by rwa [cmp_eq_of_eq e1])
-    · exact .inr ⟨by rwa [cmp_eq_of_eq e1], .inl (by rwa [cmp_eq_of_eq e2])⟩
-    · exact .inr ⟨by rwa [cmp_eq_of_eq e1], .inr ⟨by rwa [cmp_eq_of_eq e2], cmp_trans_lt h3 g3⟩⟩
 
 /-- Pagination on a single ordered inventory neither skips nor duplicates a
 grant. The provider must show its statement returns the indicated prefix.

@@ -187,47 +187,6 @@ private theorem fresh_proposal_in {decision : Evidenced.Decision ByteArray}
 
 open CompletionHistory
 
-/-- The observed read and the installed guard are interpreted at points
-whose decision histories extend to one common cut. A storage adapter must
-establish these operation equations, including correlation with this call.
-Resolving under a supplied assignment does not authenticate arbitrary bytes
-placed there by other writers. -/
-@[expose] public def Aligned (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
-    (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
-    (result : Authorized.ResolveResult) (s t : World) (cut : Ledger) : Prop :=
-  (∀ bytes, read handle.key s = .ok (.terminal (.succeeded bytes)) t →
-    ∃ atRead : Ledger, atRead.read handle.key = .terminal (.succeeded bytes) ∧
-      Relation.ReflTransGen Step atRead cut) ∧
-  ∃ authority, worker.UsesExecution authority ∧
-    ∀ history u phase bundle v (receipt : NativeResult.Receipt handle) w,
-      read handle.key s = .ok history u →
-      (history = .unknown ∨ history = .pending ∨ history = .terminal .cancelled) →
-      worker.observe handle u = .ok (some ⟨phase, some (.ok bundle)⟩) v →
-      NativeResult.capture nix handle echo bundle v = .ok (some receipt) w →
-      authority.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment
-        (.succeeded receipt.encode) w = .ok result t →
-      ∃ before : Ledger,
-        let resolved := before.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment
-          (.succeeded receipt.encode)
-        resolved.1 = result ∧ Relation.ReflTransGen Step resolved.2 cut
-
-/-- Fresh completion with durable publication custody: observation, exact
-closure capture, successful publication of that exact closure, and only then
-the guarded resolve call, in strict sequential order. -/
-@[expose] public def PublishedFresh (worker : Native) (nix : System.FilePath)
-    {mode : NativeResult.DescriptorMode} (publish : PublicationGate mode)
-    (handle : DispatchHandle) (echo : Evidence) (receipt : NativeResult.Receipt handle mode)
-    (result : Authorized.ResolveResult) (s t : World) : Prop :=
-  ∃ phase bundle captured u v w,
-    worker.observe handle s = .ok (some ⟨phase, some (.ok bundle)⟩) u ∧
-    (∃ rows, worker.CacheRead s rows ∧ (handle, phase) ∈ rows) ∧
-    NativeResult.evidenceOf bundle = some echo ∧
-    NativeResult.captureWithClosureIn mode nix handle echo bundle u =
-      .ok (some (receipt, captured)) v ∧
-    receipt.closureSha256 = Store.PublicationEvidence.closureSha256 captured.table ∧
-    publish handle bundle receipt captured v = .ok () w ∧
-    worker.Guard handle (.succeeded receipt.encode) result w t
-
 end Hydra.Agent.Grpc.Completion
 
 namespace Hydra.Agent.Grpc
@@ -363,15 +322,6 @@ public theorem interpreted_completion {worker : Native}
     exact ⟨_, same, .inr ⟨_, _, ‹_›, obs_branch ‹_› ‹_›, fresh⟩⟩
 
 end Hydra.Agent.Grpc.Completion
-
-namespace Hydra.Agent.Grpc
-
-open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WorkerExecution Hydra.WP Std.WP
-
-local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
-  (Evidenced.Decision ByteArray)
-
-end Hydra.Agent.Grpc
 
 namespace Hydra.Agent.Grpc.Joint
 

@@ -315,17 +315,7 @@ private theorem append_size (token : String) (offset : Nat) (packed : ByteArray)
     show ByteArray.empty.isEmpty = true from rfl, Bool.not_true, Bool.false_eq_true, ite_false]
   cases packed.isEmpty <;> simp [field_size]
 
-section
-set_option experimental.vcgen true
-
-/-! ### Client totality and cleanup preservation -/
-
-private abbrev Checked (call : Call) : Prop :=
-  ∀ m b e s t, call m b s = .error e t → False
-
-end
-
-/-! ### Client session, protocol refinement, and error classification -/
+/-! ### Client session and protocol refinement -/
 
 /-- Matching producer, codec, and same-generation Read evidence for a submission. -/
 public def Matches (produces : Placement.Service.Producer) (call : Call) (snapshot : Snapshot)
@@ -346,116 +336,6 @@ public theorem delivered {produces : Placement.Service.Producer}
   obtain ⟨_, token, extent, startRead, _, submitted, read, _⟩ := run_success ok
   obtain ⟨_, _, produced, id, codec, matched, empty⟩ := source token extent startRead submitted
   exact (Delivery.delivered read produced id codec matched empty).2
-
-variable {err : PlanError}
-
-section
-set_option experimental.vcgen true
-
-end
-
-/-- A prefix of the unsent input ending with a failed nonempty page. -/
-public inductive AppendStopped (call : Call) (token : String) (snapshot : Snapshot) (err : PlanError) :
-    Nat → List Snapshot.Request → World → World → Prop where
-  /-- Appending the next nonempty page returned the error. -/
-  | failed {offset before after rows tail}
-      (positive : 0 < rows.length)
-      (failed : call "Append"
-        (UploadInputPage.encode ⟨token, toString offset, encode snapshot rows⟩) before =
-        .ok (.error err) after) :
-      AppendStopped call token snapshot err offset (rows ++ tail) before after
-  /-- The client checked a page acknowledgement before a later error. -/
-  | next {offset before mid after rows tail}
-      (positive : 0 < rows.length)
-      (accepted : Acknowledged call "Append"
-        (UploadInputPage.encode ⟨token, toString offset, encode snapshot rows⟩) before
-        ⟨token, snapshot.id, toString (offset + rows.length), toString snapshot.requests.size⟩ mid)
-      (rest : AppendStopped call token snapshot err (offset + rows.length) tail mid after) :
-      AppendStopped call token snapshot err offset (rows ++ tail) before after
-
-/-- The first unsent row cannot fit even in a fresh buffer at its actual decimal offset. -/
-public def PackingRefusal (call : Call) (limits : Limits) (token : String) (snapshot : Snapshot)
-    (err : PlanError) (start : Nat) (rows : List Snapshot.Request) (before after : World) : Prop :=
-  err = .invalidRequest "one complete placement request exceeds the upload page envelope" ∧
-  ∃ pages row tail, Appends call token snapshot start before pages after ∧
-    rows = pages.flatten ++ row :: tail ∧
-    limits.requestBytes < overhead token (start + pages.flatten.length) +
-      Grpc.fieldBytes 3 (Grpc.encodeRequestEntry snapshot.resources row).size
-
-/-- The first refused request, even alone at its new offset, exceeds the generated protobuf limit. -/
-public theorem PackingRefusal.encoded {rows : List Snapshot.Request}
-    (refused : PackingRefusal call limits token snapshot err start rows before after) :
-    ∃ pages row tail, Appends call token snapshot start before pages after ∧
-      rows = pages.flatten ++ row :: tail ∧
-      limits.requestBytes < (UploadInputPage.encode
-        ⟨token, toString (start + pages.flatten.length), Grpc.encodeRequestEntry snapshot.resources row⟩).size := by
-  obtain ⟨_, pages, row, tail, calls, order, large⟩ := refused
-  have pos : 0 < (Grpc.encodeRequestEntry snapshot.resources row).size := by
-    change 0 < (Proto.Wire.encodeBytes ByteArray.empty 1
-      (Grpc.encodePlanningRequest (snapshot.resources.map (·.name)) row)).size
-    simp only [Proto.Wire.encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append]
-    exact Nat.lt_of_le_of_lt (Nat.zero_le _) ((varint_grows _ _).trans_le (Nat.le_add_right _ _))
-  exact ⟨pages, row, tail, calls, order, by rw [append_size, ite_eq_right (by simp [ByteArray.isEmpty, Nat.ne_of_gt pos])]; exact large⟩
-
-private theorem PackingRefusal.cons {rows tail : List Snapshot.Request} {mid : World}
-    (positive : 0 < rows.length)
-    (accepted : Acknowledged call "Append"
-      (UploadInputPage.encode ⟨token, toString start, encode snapshot rows⟩) before
-      ⟨token, snapshot.id, toString (start + rows.length), toString snapshot.requests.size⟩ mid)
-    (rest : PackingRefusal call limits token snapshot err (start + rows.length) tail mid after) :
-    PackingRefusal call limits token snapshot err start (rows ++ tail) before after := by
-  obtain ⟨cause, pages, row, suffix, calls, rfl, large⟩ := rest
-  exact ⟨cause, rows :: pages, row, suffix, .cons positive accepted calls, by simp, by simpa [Nat.add_assoc] using large⟩
-
-/-- The failing call after a checked Begin. -/
-public inductive ExchangeStopped (call : Call) (token : String) (snapshot : Snapshot)
-    (err : PlanError) (before after : World) : Prop where
-  /-- Stopped while sending the requests. -/
-  | append (failed : AppendStopped call token snapshot err 0 snapshot.requests.toList before after)
-  /-- Finish failed after the full acknowledged input. -/
-  | finish {pages sealed}
-      (sent : Appends call token snapshot 0 before pages sealed)
-      (assembled : Placement.Upload.assemble ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩
-        (Placement.Upload.position pages) = some snapshot)
-      (failed : call "Finish" (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩)
-        sealed = .ok (.error err) after)
-  /-- Finish supplied an accepted result count before a Read failure. -/
-  | read {pages sealed startRead extent}
-      (sent : Appends call token snapshot 0 before pages sealed)
-      (assembled : Placement.Upload.assemble ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩
-        (Placement.Upload.position pages) = some snapshot)
-      (closed : Acknowledged call "Finish"
-        (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sealed
-        ⟨token, snapshot.id, toString 0, toString extent⟩ startRead)
-      (bound : extent ≤ snapshot.requests.size)
-      (failed : Read.Stopped call token snapshot extent err #[] startRead after)
-
-section
-set_option experimental.vcgen true
-
-end
-
-/-- A failure at Begin stops there; after a checked Begin, cleanup still runs for that handle. -/
-public inductive Interruption (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot)
-    (err : PlanError) (before after : World) : Prop where
-  /-- Begin returned the error before the client obtained a checked handle. -/
-  | beginCall (failed : endpoint deadline "Begin" (header snapshot).encode before =
-      .ok (.error err) after)
-  /-- After a checked Begin the client attempted cleanup for the same handle. -/
-  | opened {opened : Opened snapshot} {mid last}
-      (recvd : Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before
-        opened.wire mid)
-      (body : ExchangeStopped (endpoint deadline) opened.wire.upload_id snapshot err mid last)
-      (cleanup : Cleanup endpoint deadline opened.wire.upload_id last after)
-
-/-- After a checked Begin, the packing loop can refuse the next row without a network call. -/
-public def Refusal (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits)
-    (err : PlanError) (before after : World) : Prop :=
-  ∃ (opened : Opened snapshot) (mid last : World),
-    Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before opened.wire mid ∧
-    PackingRefusal (endpoint deadline) limits opened.wire.upload_id snapshot err 0
-      snapshot.requests.toList mid last ∧
-    Cleanup endpoint deadline opened.wire.upload_id last after
 
 /-! ### Finish retry semantics -/
 

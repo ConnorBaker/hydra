@@ -181,14 +181,6 @@ private theorem served_prefix_of_handoff {Entry : Type*} {before after : State E
 
 open Completion GrantRecovery Filter
 
-section Replay
-
-variable {Operation Claimant Descriptor : Type*} [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
-local notation "Writer" => State (Journal.Command Operation Claimant Descriptor)
-local notation "Log" => Journal Operation Claimant Descriptor
-variable (key : Key) (operation : Operation) (request : Request Claimant Descriptor) (receipt : Receipt)
-
-end Replay
 end Hydra.AuthorityHandoff
 
 namespace Hydra.GrantAuthorization
@@ -307,43 +299,6 @@ public noncomputable def start (s : S) (call : Call) (assignment : Authorized.As
 open SchedulerProgress (Contact Follows Ready cycle)
 
 end StepLaws
-
-section History
-
-open ConcurrentGrants
-
-/-- Equal policy context and charges by allocation identity throughout the pool,
-and equal current entries and grant lookup answers on the tested generations. -/
-public structure Matches (scope : Set Key) (s t : S) : Prop where
-  /-- Includes all held allocations, even those of other generations. -/
-  pool : s.reservation = t.reservation
-  /-- The current completion entry includes the assignment stamp. -/
-  entries : ∀ k ∈ scope, s.completion.authority k = t.completion.authority k
-  /-- Every supplied request must recover the same answer, including absence. -/
-  receipts : ∀ k ∈ scope, ∀ op req, s.completion.lookupGrantReceipt k op req = t.completion.lookupGrantReceipt k op req
-
-variable [Fintype Resource] [AddCommMonoid Quantity] [LE Quantity] [DecidableLE Quantity]
-  (limit : Context → Resource → Quantity) (charge : Context → Allocation → Resource → Quantity)
-  (authorized eligible : Reservation.State Allocation Context → Reservation.Proposal Allocation (Key × Claimant × Claim) → Prop)
-  [DecidableRel authorized] [DecidableRel eligible]
-
-/-- A grant uses the atomic comparison and reservation. A settlement releases
-exactly one allocation, reporting whether it was held. The caller is responsible
-for establishing quiescence before a release. -/
-@[expose] public def effect (s : S) : Call ⊕ Allocation → (Result ⊕ Bool) × S
-  | .inl call => (grant limit charge authorized eligible s call).map Sum.inl id
-  | .inr a => (.inr (decide (a ∈ s.reservation.held)), step limit charge authorized eligible s (.release {a}))
-
-/-- Restrict grant attempts to the covered generations. Settlement always
-addresses the common pool by allocation identity. -/
-@[expose] public def covered (scope : Set Key) : Call ⊕ Allocation → Prop
-  | .inl call => call.key ∈ scope
-  | .inr _ => True
-
-local notation "execute" => effect limit charge authorized eligible
-local notation "Trace" => List (Invocation (Call ⊕ Allocation) (Result ⊕ Bool))
-
-end History
 
 section ReleaseAndHandoff
 
@@ -759,105 +714,5 @@ public theorem unanswered :
   refine ⟨⟨[register], ⟨?_, ?_, ⟨fun _ => false, ?_⟩, ?_⟩, ?_, rfl⟩,
     ⟨[register, request], ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩, rfl, rfl, rfl, ?_, ?_, rfl⟩
   all_goals first | decide +revert | simp [register, request, Agrees, step]
-
-section ReservedGrantBridge
-
-variable {Op WorkerId Descriptor : Type}
-
-/-- Unit-slot reservation state backing a `Pool` via `ReservedGrant.State`. -/
-public abbrev UnitReservedState (Op WorkerId Descriptor : Type) :=
-  ReservedGrant.State (Key × Authorized.Assignment) Nat Op WorkerId Unit Descriptor
-
-/-- Constant slot limit for a unit-slot pool. -/
-@[expose] public def unitLimit (slots : Nat) (_ : Unit) : Nat := slots
-
-/-- Unit charge per held `(key, assignment)` allocation. -/
-@[expose] public def unitCharge (_ : Nat) (_ : Key × Authorized.Assignment) (_ : Unit) : Nat := 1
-
-/-- Unconditional unit-slot authorization/eligibility predicate. -/
-@[expose] public def unitAllowed {WorkerId : Type*}
-    (_ : Reservation.State (Key × Authorized.Assignment) Nat)
-    (_ : Reservation.Proposal (Key × Authorized.Assignment) (Key × WorkerId × Unit)) : Prop := True
-
-public instance {WorkerId : Type*} : DecidableRel (@unitAllowed WorkerId) := fun _ _ => isTrue trivial
-
-/-- Lift a pool grant request into a unit-slot `ReservedGrant.Placement` whose
-allocation identity is the next assignment stamp implied by `req.expected`. -/
-@[expose] public def liftRequest {WorkerId Descriptor : Type*} (key : Key)
-    (req : GrantRecovery.Request WorkerId Descriptor) :
-    GrantRecovery.Request WorkerId (ReservedGrant.Placement (Key × Authorized.Assignment) Unit Descriptor) :=
-  ⟨req.claimant, req.expected, ⟨(), [(key, req.expected.elim 0 Nat.succ)], req.descriptor⟩⟩
-
-/-- Direct projection of a `Pool` into `UnitReservedState` at quota `slots`. -/
-@[expose] public def Pool.toUnitReservedState (slots : Nat) (s : Pool Op WorkerId Descriptor) :
-    UnitReservedState Op WorkerId Descriptor where
-  reservation := ⟨s.held, slots⟩
-  completion :=
-    { authority := s.ledger.authority
-      records := fun key =>
-        (s.ledger.records key).map fun rec => ⟨liftRequest key.1 rec.request, rec.receipt⟩
-      latest := s.ledger.latest }
-
-/-- Embed a `Pool` into `ReservedGrant.State` at quota `slots`. -/
-public abbrev Pool.toReservedGrant := @Pool.toUnitReservedState
-
-/-- `Pool.held` respects the configured slot quota across every reachable command log. -/
-public theorem held_card_le_slots [DecidableEq Op] [DecidableEq WorkerId] [DecidableEq Descriptor]
-    (slots : Nat) (log : List (Command Op WorkerId Descriptor)) :
-    (run slots log).held.card ≤ slots := by
-  induction log using List.reverseRecOn with
-  | nil => simp [run, empty]
-  | append_singleton xs cmd ih =>
-    simpa only [run, List.foldl_append, List.foldl_cons, List.foldl_nil] using
-      (show ((step slots (run slots xs) cmd).2).held.card ≤ slots by
-        cases cmd with
-        | reserve _ | lookup _ | dispatch _ | resolve _ _ _ _ => exact ih
-        | release k a =>
-          exact (Finset.card_erase_le (s := (run slots xs).held) (a := (k, a))).trans ih
-        | grant c =>
-          simp only [step, submit]
-          split
-          · exact ih
-          · split
-            · next room =>
-              split
-              · next a => exact (Finset.card_insert_le _ _).trans (Nat.succ_le_of_lt room)
-              · exact ih
-            · exact ih)
-
-/-- Capacity check on `Pool.toReservedGrant` agrees with `held.card ≤ slots`. -/
-public theorem toReservedGrant_withinCapacity_iff (slots : Nat) (s : Pool Op WorkerId Descriptor) :
-    Capacity.withinCapacity (unitLimit slots) (unitCharge slots) s.held ↔ s.held.card ≤ slots := by
-  simp [Capacity.withinCapacity, Capacity.load, unitLimit, unitCharge]
-
-/-- Any `ReservedGrant.State.reserveGrant` step preserves `Pool.toReservedGrant` capacity. -/
-public theorem reserveGrant_step_preserves_capacity [DecidableEq Op] [DecidableEq WorkerId] [DecidableEq Descriptor]
-    (slots : Nat) (s : Pool Op WorkerId Descriptor) (c : Call Op WorkerId Descriptor)
-    (within : s.held.card ≤ slots) :
-    ((s.toReservedGrant slots).reserveGrant unitLimit unitCharge unitAllowed unitAllowed
-      c.key c.operation (liftRequest c.key c.request)).2.reservation.held.card ≤ slots := by
-  have h := ReservedGrant.State.reserveGrant_preserves_capacity
-    unitLimit unitCharge unitAllowed unitAllowed
-    (s.toReservedGrant slots) c.key c.operation (liftRequest c.key c.request)
-    ((toReservedGrant_withinCapacity_iff slots s).mpr within)
-  have hctx :
-      ((s.toReservedGrant slots).reserveGrant unitLimit unitCharge unitAllowed unitAllowed
-        c.key c.operation (liftRequest c.key c.request)).2.reservation.context = slots := by
-    unfold ReservedGrant.State.reserveGrant
-    split
-    · rfl
-    · dsimp only
-      split
-      · next hacc =>
-        have hres := Reservation.State.reserve_state_of_success unitLimit unitCharge unitAllowed
-          unitAllowed (s.toReservedGrant slots).reservation _ hacc
-        dsimp only [Pool.toReservedGrant, Pool.toUnitReservedState] at hres
-        split <;> first | exact congrArg Reservation.State.context hres | rfl
-      · rfl
-  dsimp only at h
-  rw [hctx] at h
-  simpa [Capacity.withinCapacity, Capacity.load, unitLimit, unitCharge] using h
-
-end ReservedGrantBridge
 
 end Hydra.GrantAuthorization.Recovery

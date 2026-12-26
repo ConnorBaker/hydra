@@ -41,21 +41,6 @@ public theorem retire_sent {result : Settlement}
     obtain ⟨_, rfl⟩ := Option.isSome_iff_exists.mp ‹_›
     refine ⟨_, ⟨_, _, _, _, call_ok ‹_›, call_ok ‹_›, call_ok ‹_›, by first | exact .inl rfl | exact .inr rfl⟩, call_ok ‹_›⟩
 
-private theorem followed {α β : Type} {x : ExceptT Error IO α}
-    {f : α → ExceptT Error IO β} {a b} {u : World}
-    (first : Succeeds x a s u) (second : Succeeds (f a) b u t) :
-    Succeeds (x >>= f) b s t := by
-  unfold Succeeds at *; rw [ExceptT.run_bind, EIO.bind_of_ok _ first]; exact second
-
-private theorem call_error {cmd : Command} {cause : Failure} {s t : World}
-    (h : (Client.call client grant cmd).run s = .ok (.error (.command .settle cause)) t) :
-    cmd = .settle ∧ (client.send grant.handle cmd).toIO s = .ok (.error cause) t := by
-  unfold Client.call at h
-  obtain ⟨_ | _, _, sent, lost⟩ := EIO.bind_ok h
-  · obtain ⟨heq, rfl⟩ := EIO.pure_ok lost; cases Except.error.inj heq
-    exact ⟨rfl, BaseIO.toIO_eq_ok.mpr (EIO.lift_BaseIO_ok sent)⟩
-  · cases (EIO.pure_ok lost).1
-
 end
 
 end Hydra.Controller.WorkerDispatch.GrpcHistory

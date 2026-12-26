@@ -39,16 +39,6 @@ import all HydraTransport.Grpc.Routes
 /-! Worker listener registration, route check laws, footprint/joint/activity
 exchange laws, and evidenced Revoke projection. -/
 
-namespace Hydra.Agent.Grpc.Footprint
-
-end Hydra.Agent.Grpc.Footprint
-
-namespace Hydra.Agent.Grpc.Joint
-
-open Hydra.Protocol.WorkerControl.Joint (accepts)
-
-end Hydra.Agent.Grpc.Joint
-
 namespace Hydra.Agent.Grpc
 
 open Hydra.Completion

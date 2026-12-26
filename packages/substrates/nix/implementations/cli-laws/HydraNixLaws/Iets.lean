@@ -17,7 +17,3 @@ public theorem controlled_spawn (launch : IetsContext.Launch) (prepared : Array 
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end Hydra.Evaluator.Iets
-
-namespace Hydra.Evaluator.IetsContext
-
-end Hydra.Evaluator.IetsContext

@@ -14,26 +14,6 @@ import all HydraEvaluationNixCache.DerivationPublication.Repair
 import all HydraEvaluationNixCache.IetsJournal
 import all HydraEvaluationNixCache.IetsInventoryProfile.Manifest
 
-namespace Hydra.Evaluator.ManagedIets.JoinReceipt
-
-open Lean (Json toJson)
-open Hydra.WP
-
-section
-set_option experimental.vcgen true
-
-end
-
-end Hydra.Evaluator.ManagedIets.JoinReceipt
-
-namespace Hydra.Evaluator.DerivationPublication.Repair
-
-end Hydra.Evaluator.DerivationPublication.Repair
-
-namespace Hydra.Evaluator.IetsJournal
-
-end Hydra.Evaluator.IetsJournal
-
 namespace Hydra.Evaluator.IetsInventoryProfile.Manifest
 
 open Lean IetsInventoryJournal

@@ -133,26 +133,4 @@ public theorem capture_result (h : capture nix client scope roots expected s = .
   obtain ⟨a, b, c, _⟩ := capture_calls h
   exact ⟨a, b, c⟩
 
-open Lean
-
-/-- A decoded row preserves the reported NAR identity and every declared
-direct reference, including unresolved references. -/
-@[expose] public def Reported (dir : System.FilePath) (raw : Json) (row : Metadata) : Prop :=
-  raw.getObjValAs? String "storeDir" = .ok dir.toString ∧
-  raw.getObjValAs? Nat "version" = .ok 2 ∧
-  raw.getObjValAs? String "narHash" = .ok row.narHash ∧
-  raw.getObjValAs? Nat "narSize" = .ok row.narSize ∧
-  ∃ refs : Array String, raw.getObjValAs? (Array String) "references" = .ok refs ∧
-    ∀ path, path ∈ row.references ↔ ∃ name ∈ refs, (dir / name).toString = path
-
-/-- Which row the decoder uses at each address, relative to the parsed
-object. A last match specifies insertion semantics without assuming that
-different basenames necessarily expand to different addresses. -/
-@[expose] public def Decoded (dir : System.FilePath) (raw : String) (table : Table) : Prop :=
-  ∃ doc obj info, Json.parse raw = .ok doc ∧ doc.getObjVal? "info" = .ok obj ∧
-    obj.getObj? = .ok info ∧ ∀ path : String,
-      match info.toArray.toList.reverse.find? (fun x => (dir / x.1).toString == path) with
-      | none => table[path]? = none
-      | some x => ∃ row, table[path]? = some row ∧ Reported dir x.2 row
-
 end Hydra.Store.PublicationEvidence

@@ -836,15 +836,3 @@ end Poll
 end History
 
 end Hydra.Evaluator.ReportRanges
-
-namespace Hydra.Evaluator.IetsJournal
-
-open Journal
-open Hydra.WP Std.WP
-
-section
-set_option experimental.vcgen true
-
-end
-
-end Hydra.Evaluator.IetsJournal

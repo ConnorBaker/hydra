@@ -563,18 +563,3 @@ open WorkerExecution
 open Evaluator.ReportStream (Reports)
 
 end Hydra.Evaluation.Recovery
-
-namespace Hydra.AuthorityPromotion
-
-section Evaluation
-
-open Hydra.Evaluation
-open Hydra.Evaluator.ReportDelivery (Event)
-open Hydra.Evaluator.ReportStream (EndMarker)
-
-variable {Invocation Id Key Provenance Name Job Diagnostic Terminal : Type*}
-  [DecidableEq Invocation] [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
-
-end Evaluation
-
-end Hydra.AuthorityPromotion

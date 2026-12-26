@@ -6,16 +6,6 @@ public import HydraPlacementSession.Protocol.Placement.Service
 public import HydraSessions.RequestReply
 import all HydraPlacementSession.Protocol.Placement.Service
 
-/-! Placement service cardinality objective and scoped request-reply gate. -/
-
-namespace Hydra.Protocol.Placement.Service
-
-open Hydra.Scheduler
-
-variable {s : Snapshot} {p : Snapshot.Plan}
-
-end Hydra.Protocol.Placement.Service
-
 /-! A caller asks for observations under one comparison tag. This models
 the local reply check and its pure continuation. The caller must allocate
 different tags to different comparisons and verify the source separately. -/

@@ -106,50 +106,7 @@ private theorem retained_iff (history incoming : Finset Key)
 
 end OrderedSub
 
-/-- One finite observation. Only values on the supplied keys contribute.
-Revision notices concern the transition into this observation. -/
-public structure Snapshot (Key Owner Weight Cost : Type*) where
-  /-- Distinct charge identities in the window. -/
-  keys : Finset Key
-  /-- Measured cost at this cut. -/
-  used : Key → Cost
-  /-- Allocation at this cut. -/
-  weight : Owner → Key → Weight
-  /-- Keys to reconsider even if they remain in the window. -/
-  revised : Finset Key
-
 variable [Semiring Weight] [Module Weight Cost]
-
-/-- One owner's assigned part of one charge. -/
-public def Snapshot.charge (s : Snapshot Key Owner Weight Cost) (o : Owner) (k : Key) : Cost :=
-  s.weight o k • s.used k
-
-/-- Reconstruct every owner's bill directly from this observation. -/
-public def Snapshot.totals (s : Snapshot Key Owner Weight Cost) (o : Owner) : Cost :=
-  ∑ k ∈ s.keys, s.charge o k
-
-/-- Each change to a continuing key's attributed cost is announced.
-This sufficient condition permits changes to both cost and ownership.
-It is stronger than aggregate stability when individual changes cancel. -/
-public def Snapshot.Covers (a b : Snapshot Key Owner Weight Cost) : Prop :=
-  ∀ k ∈ (a.keys ∩ b.keys) \ b.revised, ∀ o, a.charge o k = b.charge o k
-
-/-- Update the owner caches along a sequence of observations. The initial
-cache may itself have been reconstructed after a restart. -/
-private def replayUpdates [Sub Cost] (start : Snapshot Key Owner Weight Cost)
-    (steps : List (Snapshot Key Owner Weight Cost)) (cached : Owner → Cost) : Owner → Cost :=
-  match steps with
-  | [] => cached
-  | next :: tail => replayUpdates next tail fun o =>
-      refresh (start.charge o) (next.charge o) start.keys next.keys next.revised (cached o)
-
-variable {start : Snapshot Key Owner Weight Cost} {steps : List (Snapshot Key Owner Weight Cost)}
-    {cached : Owner → Cost}
-
-section RefreshChain
-variable [PartialOrder Cost] [Sub Cost] [OrderedSub Cost] [AddLeftReflectLE Cost]
-
-end RefreshChain
 
 /-! # From deliveries to physical charges and provider partitioning -/
 
