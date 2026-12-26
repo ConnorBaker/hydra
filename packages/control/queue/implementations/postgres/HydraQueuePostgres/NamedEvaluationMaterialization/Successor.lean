@@ -454,7 +454,9 @@ public def discoverWith (l : Transfer grouped) (scope : String) (placement : Eva
                 if ← recordedWith link histLink i receipt then return .ok true
                 else return .error (IO.userError "unmatched historical transfer"))
               (IO.userError "missing successor transfer")
-          catch _ => pure false
+          catch e =>
+            if e.toString == "missing successor transfer" then pure false
+            else throw e
       unless matched do OptionT.lift (throw (IO.userError "missing successor transfer"))
       let c := link.evaluator.config
       let view ← OptionT.lift (ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits next)

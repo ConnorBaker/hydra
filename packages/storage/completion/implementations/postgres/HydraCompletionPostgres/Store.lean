@@ -383,18 +383,18 @@ public def reserveRecoverable (scope : RecoverableNamespace) (execute : Transact
 
 /-- Call the ordinary grant function with a validated hexadecimal descriptor. -/
 public def grantQuery (key : Key) (operation : UInt64)
-    (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
+    (request : GrantRecovery.Request UInt64 String)
+    (descriptor : Hydra.Sql.Postgres.PgHex) : String :=
   let expectedSql := Sql.assignmentLiteral request.expected
-  let descriptorSql := (Hydra.Sql.Postgres.sqlHex? descriptor).toOption.getD "NULL::bytea"
   s!"SELECT hydra_completion.record_grant_request(
     {key.request}, {key.generation}, {operation}, {request.claimant},
-    {expectedSql}, {descriptorSql})"
+    {expectedSql}, {descriptor.sqlBytea})"
 
 private def grantRecoverable (execute : Transaction) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO GrantRecovery.Result := do
-  let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
-  let command := grantQuery key operation request descriptor
+  let _ ← Sql.encodeDispatchDescriptor request.descriptor
+  let command := grantQuery key operation request (Hydra.Sql.Postgres.PgHex.ofUtf8 request.descriptor)
   Sql.parseGrantResult (← execute command false)
 
 public def winningGrantJoin (scope : RecoverableNamespace) : String := s!"

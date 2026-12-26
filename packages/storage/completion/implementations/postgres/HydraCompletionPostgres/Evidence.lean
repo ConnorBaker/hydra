@@ -77,11 +77,11 @@ private inductive Settlement where
 -- Existing names are exact UTF-8 bytes. A leading FF cannot occur in
 -- that encoding, even for names containing NUL. Pin the mode in the
 -- original immutable key so an old standalone opener also rejects it.
-private def Settlement.encode (mode : Settlement) (name : String) : IO String := do
-  let encoded ← Sql.encodeDispatchDescriptor name
+private def Settlement.encode (mode : Settlement) (name : String) : IO Hydra.Sql.Postgres.PgHex := do
+  let _ ← Sql.encodeDispatchDescriptor name
   return match mode with
-    | .standalone => encoded
-    | .managed => "ff" ++ encoded
+    | .standalone => Hydra.Sql.Postgres.PgHex.ofUtf8 name
+    | .managed => Hydra.Sql.Postgres.PgHex.ofBytes (ByteArray.mk #[0xff] ++ name.toUTF8)
 
 -- Require the original journal and an enabled guard even for a cached
 -- client. Reopening a partially restored pool cannot mint new permissions.
@@ -94,21 +94,21 @@ private def Settlement.check : Settlement → String
       WHERE tgrelid = '{table}.slot_grants'::regclass AND tgname = 'require_launch_settlement'
         AND tgfoid = to_regprocedure('{table}.require_launch_settlement()') AND tgenabled IN ('O', 'A'))"
 
-private def Settlement.binding (mode : Settlement) (encoded : String) (slots : UInt64)
+private def Settlement.binding (mode : Settlement) (encoded : Hydra.Sql.Postgres.PgHex) (slots : UInt64)
     (route provider : String) : String :=
-  let encodedSql := (Hydra.Sql.Postgres.sqlHex? encoded).toOption.getD "NULL::bytea"
-  s!"singleton AND name = {encodedSql} AND slots = {slots}
+  s!"singleton AND name = {encoded.sqlBytea} AND slots = {slots}
     AND route_scope IS NOT DISTINCT FROM {route} AND route_authority IS NOT DISTINCT FROM {provider}{mode.check}"
 
 private def modeBinding (mode : Settlement) (authority : LaunchAuthority) (name : String)
-    (slots : UInt64) : IO (String × String) := do
+    (slots : UInt64) : IO (Hydra.Sql.Postgres.PgHex × String) := do
   let encoded ← mode.encode name
   let (route, provider) ← modeLiterals authority.mode
   return (encoded, mode.binding encoded slots route provider)
 
 private def pinned (authority : LaunchAuthority) (binding identity : String) : Transaction :=
-  let identitySql := (Hydra.Sql.Postgres.sqlHex? identity).toOption.getD "NULL::bytea"
-  fun sql _ => authority.transaction s!"
+  fun sql _ => do
+    let identitySql := (← IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse identity)).sqlBytea
+    authority.transaction s!"
     DO $pin$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM {table}.slot_pool WHERE {binding} AND uuid_send(lineage) = {identitySql}) THEN
         RAISE EXCEPTION 'PostgreSQL evidenced ledger changed';
@@ -138,7 +138,7 @@ private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
         ALTER TABLE {table}.slot_pool ADD COLUMN lineage uuid NOT NULL DEFAULT gen_random_uuid(),
           ADD COLUMN route_scope text, ADD COLUMN route_authority text;
         INSERT INTO {table}.slot_pool (singleton, name, slots, route_scope, route_authority)
-        VALUES (true, {(Hydra.Sql.Postgres.sqlHex? encoded).toOption.getD "NULL::bytea"}, {slots}, {route}, {provider});
+        VALUES (true, {encoded.sqlBytea}, {slots}, {route}, {provider});
         {launches}
         CREATE TABLE {table}.publication_policy (singleton boolean PRIMARY KEY CHECK (singleton), binding bytea);
         INSERT INTO {table}.publication_policy VALUES (true, NULL);

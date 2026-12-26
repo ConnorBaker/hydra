@@ -273,9 +273,12 @@ def decodeReplyFor (mode : Option JournalAuthority.Id) (request : Request)
     Except String (ModeReply mode) :=
   match mode with
   | none => Legacy.decodeReply request operation bytes
-  | some id =>
-    Authority.decodeReply id ⟨request.attempt, request.profile,
-      expectedBinding.getD ByteArray.empty, operation.getD ByteArray.empty⟩ bytes
+  | some id => do
+    let some binding := expectedBinding
+      | .error "missing expectedBinding for authority-qualified Start"
+    let some op := operation
+      | .error "missing operation for authority-qualified Start"
+    Authority.decodeReply id ⟨request.attempt, request.profile, binding, op⟩ bytes
 
 /-- Send an attributed Start request in either legacy (`none`) or
 authority-qualified (`some id`) mode. -/

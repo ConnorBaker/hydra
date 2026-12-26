@@ -40,20 +40,6 @@ public def encodeDispatchDescriptorPg (descriptor : String) : IO Hydra.Sql.Postg
     throw (IO.userError "SQL dispatch descriptor exceeds 16384 UTF-8 bytes")
   return Hydra.Sql.Postgres.PgHex.ofBytes raw
 
-/-- Observed state of the fenced worker activation barrier schema on `hydra_resource_reserved`. -/
-public inductive ActivationBarrierSchema where
-  /-- Both `warm_worker_activations` table and enabled `guard_activation_barrier` trigger exist. -/
-  | complete
-  /-- Neither table nor trigger exists (legacy fleet without barrier). -/
-  | absent
-  /-- Trigger exists without `warm_worker_activations`. -/
-  | missingTable
-  /-- Table exists without `guard_activation_barrier`. -/
-  | missingTrigger
-  /-- Both exist, but `guard_activation_barrier` is disabled. -/
-  | disabledTrigger
-  deriving DecidableEq, Repr
-
 /-- Read the activation barrier schema state on a read-only transaction, raising
 a `[known_refusal]` error when the table or trigger is partially provisioned or disabled. -/
 public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
@@ -264,8 +250,9 @@ public def validateLimits (pool : String) (limits : Array Limit) : IO Unit :=
 
 @[expose] public def pinned (transaction : Transaction) (binding id : String) (managed : Bool) :
     LedgerLineage × Transaction :=
-  let idSql := (Hydra.Sql.Postgres.sqlHex? id).toOption.getD "NULL::bytea"
-  let execute : Transaction := fun sql readOnly => transaction s!"DO $pin$ BEGIN
+  let execute : Transaction := fun sql readOnly => do
+    let idSql := (← IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse id)).sqlBytea
+    transaction s!"DO $pin$ BEGIN
       IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding}
           AND (to_regclass('{table}.launches') IS NOT NULL) = {if managed then "TRUE" else "FALSE"}
           AND uuid_send(lineage) = {idSql}) THEN
@@ -418,11 +405,11 @@ private def grantRow (g slot : String) :=
     CASE WHEN cardinality({slot}.charges) = 0 OR (array_ndims({slot}.charges) = 1 AND array_lower({slot}.charges, 1) = 1)
       THEN {slot}.charges END)"
 
-private def statement (w : Window) (after : Option Position) (limit : Nat) :=
+private def statement (w : Window) (after : Option Position) (limit : Nat) : IO String := do
   let lower := after.elim "" fun p =>
     s!"AND ({columns "s"}) > ({p.key.request}, '{p.key.generation}', '{p.operation}')"
-  let historySql := (Hydra.Sql.Postgres.sqlHex? w.history).toOption.getD "NULL::bytea"
-  s!"SELECT json_build_array(encode(uuid_send(p.lineage), 'hex'), encode(p.binding, 'hex'),
+  let historySql := (← IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse w.history)).sqlBytea
+  return s!"SELECT json_build_array(encode(uuid_send(p.lineage), 'hex'), encode(p.binding, 'hex'),
       COALESCE((SELECT json_agg({grantRow "g" "g"} ORDER BY {columns "g"})
         FROM (SELECT r.*, s.charges FROM {table}.slot_grants s
           JOIN {table}.recoverable_grants r USING (request_id, generation, operation)
@@ -455,7 +442,7 @@ public def query (execute : Transaction) (w : Window)
       after.all (fun c => decide (c.window = w ∧ w.minimum ≤ c.position.key.request ∧
         c.position.key.request ≤ w.maximum)) do
     throw (IO.userError "invalid held grant window or cursor")
-  IO.ofExcept (parse (← execute (statement w (after.map Cursor.position) limit) true))
+  IO.ofExcept (parse (← execute (← statement w (after.map Cursor.position) limit) true))
 
 /-- Construct a window from an opened authority and its configured limits. -/
 public def window (lineage : LedgerLineage) (pool : String)
@@ -550,13 +537,13 @@ public def parse (w : HeldPage.Window) (call : Call) (answer : String) : IO View
     | _ => pure none
   return ⟨entry, winner, receipt, charged⟩
 
-public def statement (w : HeldPage.Window) (call : Call) (descriptor : String) :=
+public def statement (w : HeldPage.Window) (call : Call)
+    (descriptor : Hydra.Sql.Postgres.PgHex) : IO String := do
   let key := call.key
-  let descriptorSql := (Hydra.Sql.Postgres.sqlHex? descriptor).toOption.getD "NULL::bytea"
-  let historySql := (Hydra.Sql.Postgres.sqlHex? w.history).toOption.getD "NULL::bytea"
+  let historySql := (← IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse w.history)).sqlBytea
   let compare := Postgres.classifyGrantReceipt "c" (toString call.request.claimant)
-    (Sql.assignmentLiteral call.request.expected) descriptorSql
-  s!"SELECT json_build_array(
+    (Sql.assignmentLiteral call.request.expected) descriptor.sqlBytea
+  return s!"SELECT json_build_array(
       CASE WHEN r.winning_operation IS NULL THEN coalesce(r.state, 'unknown')
         WHEN g.assignment IS NOT NULL THEN concat(r.state, ':', g.assignment) ELSE 'invalid' END,
       CASE WHEN r.winning_operation IS NOT NULL THEN json_build_array({HeldPage.grantRow "g" "s"}, s.held) END,
@@ -576,8 +563,8 @@ private def query (execute : Transaction) (lineage : LedgerLineage)
   unless lineage.domain == table do throw (IO.userError "expected the named reservation ledger")
   Postgres.requireHexIdentity "expected the named reservation ledger" lineage.identity
   let w := HeldPage.window lineage pool limits call.key.request call.key.request mode
-  let encoded ← Sql.encodeDispatchDescriptor call.request.descriptor
-  parse w call (← execute (statement w call encoded) true)
+  let encoded ← encodeDispatchDescriptorPg call.request.descriptor
+  parse w call (← execute (← statement w call encoded) true)
 
 /-- Observe only the original named ledger, canonical pool and selected mode. The caller
 separately establishes enrollment and registration history correspondence. -/
@@ -664,12 +651,11 @@ private def turnoverAddress (row : String) (call : Hydra.GrantProposal.Call UInt
   s!"({row}.request_id, {row}.generation, {row}.operation) = " ++
     s!"({call.key.request}, {call.key.generation}, {call.operation})"
 
-private def turnoverReceipt (row : String) (call : Hydra.GrantProposal.Call UInt64 UInt64 String) (descriptor : String)
-    (assignment : Nat) : String :=
-  let descriptorSql := (Hydra.Sql.Postgres.sqlHex? descriptor).toOption.getD "NULL::bytea"
+private def turnoverReceipt (row : String) (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
+    (descriptor : Hydra.Sql.Postgres.PgHex) (assignment : Nat) : String :=
   s!"{turnoverAddress row call} AND {row}.claimant = {call.request.claimant}
     AND {row}.expected IS NOT DISTINCT FROM {Sql.assignmentLiteral call.request.expected}
-    AND {row}.descriptor = {descriptorSql} AND {row}.assignment = {assignment}"
+    AND {row}.descriptor = {descriptor.sqlBytea} AND {row}.assignment = {assignment}"
 
 private def turnoverComparison (old next : Hydra.GrantProposal.Call UInt64 UInt64 String) (assignment : Authorized.Assignment) : Bool :=
   Sql.turnoverComparison old.key next.key old.operation next.operation
@@ -683,9 +669,7 @@ private def turnoverWriter (transaction : Transaction) (pool : String) (limits :
   return (limits, execute)
 
 private def turnoverStatement (guard : TurnoverGuard) (old next : Hydra.GrantProposal.Call UInt64 UInt64 String) (assignment : Nat)
-    (before after demand evidence : String) : String :=
-  let afterSql := (Hydra.Sql.Postgres.sqlHex? after).toOption.getD "NULL::bytea"
-  let evidenceSql := (Hydra.Sql.Postgres.sqlHex? evidence).toOption.getD "NULL::bytea"
+    (before after : Hydra.Sql.Postgres.PgHex) (demand : String) (evidence : Hydra.Sql.Postgres.PgHex) : String :=
   let key := s!"r.request_id = {old.key.request} AND r.generation = {old.key.generation}"
   let source := turnoverReceipt "g" old before assignment
   let target := turnoverReceipt "g" next after assignment.succ
@@ -704,20 +688,20 @@ private def turnoverStatement (guard : TurnoverGuard) (old next : Hydra.GrantPro
       OR EXISTS (SELECT 1 FROM {table}.recoverable_grants g WHERE {turnoverAddress "g" next})
       OR ({guard.condition}) IS NOT TRUE THEN RETURN; END IF;
     result := {table}.record_grant_request({next.key.request}, {next.key.generation}, {next.operation},
-      {next.request.claimant}, {Sql.assignmentLiteral next.request.expected}, {afterSql});
+      {next.request.claimant}, {Sql.assignmentLiteral next.request.expected}, {after.sqlBytea});
     IF result IS DISTINCT FROM '{assignment.succ}' THEN RAISE EXCEPTION 'unexpected PostgreSQL turnover receipt'; END IF;
     UPDATE {table}.slot_grants s SET held = false WHERE {turnoverAddress "s" old} AND s.held;
     IF NOT FOUND THEN RAISE EXCEPTION 'missing PostgreSQL turnover release'; END IF;
     INSERT INTO {table}.slot_grants(request_id, generation, operation, held, charges)
       VALUES ({next.key.request}, {next.key.generation}, {next.operation}, true, charge);
     INSERT INTO {table}.turnover_receipts(request_id, generation, operation, predecessor, evidence)
-      VALUES ({next.key.request}, {next.key.generation}, {next.operation}, {old.operation}, {evidenceSql});
+      VALUES ({next.key.request}, {next.key.generation}, {next.operation}, {old.operation}, {evidence.sqlBytea});
     IF NOT EXISTS ({original} AND NOT s.held AND s.charges IS NOT DISTINCT FROM charge)
       OR NOT EXISTS ({successor} AND s.held AND s.charges IS NOT DISTINCT FROM charge)
       OR NOT EXISTS (SELECT FROM {table}.recoverable_requests r WHERE {key}
           AND r.state = 'pending' AND r.winning_operation = {next.operation})
       OR NOT EXISTS (SELECT FROM {table}.turnover_receipts p WHERE {turnoverAddress "p" next}
-          AND p.predecessor = {old.operation} AND p.evidence = {evidenceSql}) THEN
+          AND p.predecessor = {old.operation} AND p.evidence = {evidence.sqlBytea}) THEN
       RAISE EXCEPTION 'missing PostgreSQL turnover charges, winner or receipt';
     END IF;
     PERFORM set_config('hydra.turnover_applied', 'true', true);
@@ -759,10 +743,10 @@ public def turnoverWhen (transaction : Transaction) (pool : String) (limits : Ar
   let prior ← IO.ofExcept (chargeVector limits old.request.descriptor)
   let demand ← IO.ofExcept (chargeVector limits next.request.descriptor)
   unless prior == demand do return false
-  let before ← Sql.encodeDispatchDescriptor old.request.descriptor
-  let after ← Sql.encodeDispatchDescriptor next.request.descriptor
+  let before ← encodeDispatchDescriptorPg old.request.descriptor
+  let after ← encodeDispatchDescriptorPg next.request.descriptor
   let demand := vector (demand.map fun n => n.elim "NULL" toString)
-  let answer ← execute (turnoverStatement guard old next assignment before after demand (Sql.encodeBlob evidence)) false
+  let answer ← execute (turnoverStatement guard old next assignment before after demand (Hydra.Sql.Postgres.PgHex.ofBytes evidence)) false
   Sql.parseBoolIO "true" "false" "unconfirmed PostgreSQL turnover" answer
 
 /-- Recover the evidence from the same transaction as this exact grant pair's
@@ -774,8 +758,8 @@ public def readTurnoverReceipt (transaction : Transaction) (pool : String) (limi
     IO (Option ByteArray) := do
   unless turnoverComparison old next assignment do return none
   let (_, execute) ← turnoverWriter transaction pool limits identity
-  let before ← Sql.encodeDispatchDescriptor old.request.descriptor
-  let after ← Sql.encodeDispatchDescriptor next.request.descriptor
+  let before ← encodeDispatchDescriptorPg old.request.descriptor
+  let after ← encodeDispatchDescriptorPg next.request.descriptor
   let result ← execute s!"SELECT COALESCE((SELECT encode(p.evidence, 'hex') FROM {table}.turnover_receipts p
       JOIN {table}.recoverable_grants o ON (p.request_id, p.generation, p.predecessor) = (o.request_id, o.generation, o.operation)
       JOIN {table}.recoverable_grants n ON (p.request_id, p.generation, p.operation) = (n.request_id, n.generation, n.operation)

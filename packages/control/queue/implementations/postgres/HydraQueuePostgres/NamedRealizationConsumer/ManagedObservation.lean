@@ -152,10 +152,10 @@ private def classify (d : PlacementSet.Discovery r limits item item)
 
 private def comparison (s : Scope) (w : HeldPage.Window) (index : Nat) (input : Input) : IO String := do
   let call := input.call
-  let encoded ← Sql.encodeDispatchDescriptor call.request.descriptor
+  let encoded ← ResourceReservedPostgres.encodeDispatchDescriptorPg call.request.descriptor
   let demand ← IO.ofExcept (charges w.limits call.request.descriptor)
   let original := Enrollment.encode s call ⟨.realization input.intent, input.id, input.worker⟩
-  return s!"({index}, {call.operation}::numeric, {PostgresSql.sqlUtf8Bytes original}, {demand}, ({Decision.statement w call encoded})::text)"
+  return s!"({index}, {call.operation}::numeric, {PostgresSql.sqlUtf8Bytes original}, {demand}, ({← Decision.statement w call encoded})::text)"
 
 private def statement (c : Identity.Config) (s : Scope) (w : HeldPage.Window)
     (history scope : String) (expected : SelectedIntent) (k : Key) (inputs : Array Input)
