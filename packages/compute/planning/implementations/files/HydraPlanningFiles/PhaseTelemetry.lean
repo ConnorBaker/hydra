@@ -2,7 +2,9 @@ module
 
 public import HydraPlanning.PhaseTelemetry.Projection
 public import HydraFoundation.Config
+public import HydraFoundationAlgebras.NonEmpty
 import HydraSql.Batch
+import HydraSqlSQLite.Client
 import Std.Time
 
 /-! Acquire historical profiles from native files or a Tribuchet archive
@@ -12,6 +14,34 @@ namespace Hydra.Scheduler.PhaseTelemetry
 
 open Lean
 open Hydra.Usage.PhaseProfile
+
+/-- Source of historical profiles for `generate`. Replaces two parallel
+optional file paths so invalid combinations are unrepresentable. -/
+public inductive Source where
+  /-- Native JSON profile file. -/
+  | native (file : System.FilePath)
+  /-- Existing Tribuchet SQLite archive database. -/
+  | tribuchet (database : System.FilePath)
+  deriving DecidableEq, Repr
+
+/-- Length-indexed aligned profile vectors guaranteeing nonemptiness and
+equal length across all four columns before constructing `Point`s. -/
+private structure ProfileColumns where
+  count : Nat
+  nonEmpty : 0 < count
+  running : Vector Nat count
+  cpu : Vector Nat count
+  runnable : Vector Nat count
+  memory : Vector Nat count
+
+private def ProfileColumns.toNonEmpty (cols : ProfileColumns) :
+    Hydra.NonEmpty Point :=
+  let sampled (value : Nat) : Option Nat := if value == 0 then none else some value
+  let pointAt (i : Fin cols.count) : Point :=
+    ⟨cols.running[i], some cols.cpu[i], sampled cols.runnable[i], sampled cols.memory[i]⟩
+  let head := pointAt ⟨0, cols.nonEmpty⟩
+  let tail := (List.finRange cols.count).tail.map pointAt
+  ⟨head, tail⟩
 
 private structure ArchiveRow where
   resultRow : Nat
@@ -26,25 +56,33 @@ private structure ArchiveRow where
 
 private def readArray (json : String) : Except String (Array Nat) := Json.parse json >>= fromJson?
 
+private def decodeColumns (row : ArchiveRow) : Except String ProfileColumns := do
+  let running ← readArray row.running
+  let cpu ← readArray row.cpu
+  let runnable ← readArray row.runnable
+  let memory ← readArray row.memory
+  if hpos : 0 < running.size then
+    if hcpu : cpu.size = running.size then
+      if hrun : runnable.size = running.size then
+        if hmem : memory.size = running.size then
+          return ⟨running.size, hpos,
+            ⟨running, rfl⟩, ⟨cpu, hcpu⟩, ⟨runnable, hrun⟩, ⟨memory, hmem⟩⟩
+        else throw "profile arrays are empty or have unequal lengths"
+      else throw "profile arrays are empty or have unequal lengths"
+    else throw "profile arrays are empty or have unequal lengths"
+  else throw "profile arrays are empty or have unequal lengths"
+
 private def ArchiveRow.profile (row : ArchiveRow) (citation : Citation) (acquiredAtMs : Nat) :
     Except String Profile := do
   unless row.worker == some citation.worker && row.workKey == some citation.key do
     throw "archived result has a different worker or work key"
   unless row.exitCode == 0 do throw "historical build was unsuccessful"
-  let running ← readArray row.running
-  let cpu ← readArray row.cpu
-  let runnable ← readArray row.runnable
-  let memory ← readArray row.memory
-  unless !running.isEmpty && running.size == cpu.size && cpu.size == runnable.size &&
-      runnable.size == memory.size do
-    throw "profile arrays are empty or have unequal lengths"
-  let sampled (value : Nat) := if value == 0 then none else some value
-  let points : Array Point := running.mapIdx fun index usec =>
-    ⟨usec, cpu[index]?, runnable[index]?.bind sampled, memory[index]?.bind sampled⟩
+  let cols ← decodeColumns row
+  let points := cols.toNonEmpty.toArray
   return ⟨citation, some row.resultRow, none, acquiredAtMs, points, some .running, none, .realization⟩
 
 private def literal (value : String) : String :=
-  s!"CAST(X'{Hydra.Sql.encodeBlob value.toUTF8}' AS TEXT)"
+  s!"CAST({Hydra.Sql.SQLite.sqlUtf8Blob value} AS TEXT)"
 
 /-- Read a committed Tribuchet integration-branch profile by exact archive
 binder. The join rejects ambiguous records and requires the observed worker and
@@ -78,6 +116,13 @@ public structure Config where
   snapshotId : Option String := none
   /-- Exclusive end of the optional validity interval starting at grid.originMs. -/
   validUntilMs : Option Nat := none
+
+/-- Resolve the mutually exclusive profile source declared in `config`. -/
+public def Config.source (config : Config) : Except String Source :=
+  match config.database, config.profiles with
+  | none, some file => .ok (.native file)
+  | some database, none => .ok (.tribuchet database)
+  | _, _ => .error "configure either a native profiles file or an archive database"
 
 public instance : FromJson Config where
   fromJson? json := Hydra.Config.decodeObj json fun obj =>
@@ -118,14 +163,13 @@ can be regenerated even after their validity interval has ended. -/
 public def generate (sqlite : Option System.FilePath) (config : Config) : IO Report := do
   let declared : ForecastGuard := ⟨config.snapshotId, some config.grid.originMs, config.validUntilMs⟩
   IO.ofExcept declared.validate
-  let offers ← match config.database, config.profiles with
-    | none, some file => readProfiles file config.offers
-    | some database, none => do
+  let offers ← match ← IO.ofExcept config.source with
+    | .native file => readProfiles file config.offers
+    | .tribuchet database => do
       let some sqlite := sqlite | throw (IO.userError "configure SQLite for archive import")
       config.offers.mapM fun offer => do
         let result ← (readTribuchet sqlite database offer.profile).toBaseIO
         return (offer, result.mapError IO.Error.toString)
-    | _, _ => throw (IO.userError "configure either a native profiles file or an archive database")
   let report ← IO.ofExcept (project config.history config.grid offers)
   return { report with snapshotId := declared.snapshotId, validUntilMs := declared.validUntilMs }
 

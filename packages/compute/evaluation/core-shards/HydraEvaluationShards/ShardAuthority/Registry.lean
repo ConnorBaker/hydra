@@ -1,6 +1,7 @@
 module
 
 public import Lean.Data.Json
+public import HydraEvaluationShards.ShardAuthority.Types
 import Init.Data.Array.QSort
 import Init.Data.List.Sort
 
@@ -101,31 +102,34 @@ public theorem initialPartition_perm {left right : Array Obligation}
   · simp only [initialPartition, ite_eq_right valid, ite_eq_right ((not_congr sameShape).mp valid)]
 
 /-- Current execution authority for one scope. Epoch zero means unassigned. -/
-public structure Assignment where
-  /-- Stamp incremented by each successful comparison for this obligation. -/
-  epoch : Nat
-  /-- Identity of the worker execution established by the calling protocol.
-  For positive reports it identifies the exact producer journal, including its
-  authority and attempt. -/
-  worker : String
-  deriving DecidableEq, Repr, FromJson, ToJson
+public abbrev Assignment := Hydra.Evaluation.ShardAuthority.Assignment String
+
+deriving instance FromJson, ToJson for Hydra.Evaluation.ShardAuthority.Assignment
 
 /-- Mutations compare one current scope. A settlement carries its certified
 part and the exact description of every deferred successor. -/
-public inductive Command where
-  | claim (id : String) (expectedEpoch : Nat) (worker : String)
-  | settle (id : String) (assignment : Assignment) (covered evidence : String)
-      (successors : Array Obligation)
-  | abandon (id : String) (assignment : Assignment)
-  deriving DecidableEq, Repr, FromJson, ToJson
+public abbrev Command :=
+  Hydra.Evaluation.ShardAuthority.CommandOf String String String String (Array Obligation)
+
+deriving instance FromJson, ToJson for Hydra.Evaluation.ShardAuthority.CommandOf
+
+-- Compatibility aliases so downstream `export Ledger (Command.claim ...)` stays intact.
+public abbrev Command.claim :=
+  @Hydra.Evaluation.ShardAuthority.CommandOf.claim String String String String (Array Obligation)
+public abbrev Command.settle :=
+  @Hydra.Evaluation.ShardAuthority.CommandOf.settle String String String String (Array Obligation)
+public abbrev Command.abandon :=
+  @Hydra.Evaluation.ShardAuthority.CommandOf.abandon String String String String (Array Obligation)
+public abbrev Command.settle.inj :=
+  @Hydra.Evaluation.ShardAuthority.CommandOf.settle.inj String String String String (Array Obligation)
 
 /-- Classification retained for one command identity under a known parent. -/
-public inductive Receipt where
-  | assigned (assignment : Assignment)
-  | settled
-  | abandoned
-  | refused
-  deriving DecidableEq, Repr
+public abbrev Receipt := Hydra.Evaluation.ShardAuthority.Receipt String
+
+public abbrev Receipt.assigned := @Hydra.Evaluation.ShardAuthority.Receipt.assigned String
+public abbrev Receipt.settled := @Hydra.Evaluation.ShardAuthority.Receipt.settled String
+public abbrev Receipt.abandoned := @Hydra.Evaluation.ShardAuthority.Receipt.abandoned String
+public abbrev Receipt.refused := @Hydra.Evaluation.ShardAuthority.Receipt.refused String
 
 /-- An exact retry recovers the historical receipt even after assignment changes. -/
 public inductive Result where

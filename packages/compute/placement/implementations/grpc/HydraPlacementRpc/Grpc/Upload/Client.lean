@@ -74,11 +74,13 @@ def sendPages (call : Read.Call) (limits : Limits) (token : String) (snapshot : 
   (sendPagesM { call, limits, token, snapshot }).run
 
 def finishExtent (closed : UploadAck) (token : String) (snapshot : Snapshot) :
-    Except PlanError Nat := do
+    Except PlanError { extent : Nat // extent ≤ snapshot.requests.size } := do
   let some extent := closed.total.toNat? | throw (.invalidReply "invalid placement result extent")
-  unless extent ≤ snapshot.requests.size do throw (.invalidReply "placement result exceeds the request count")
-  check closed token snapshot 0 extent
-  return extent
+  if h : extent ≤ snapshot.requests.size then
+    check closed token snapshot 0 extent
+    return ⟨extent, h⟩
+  else
+    throw (.invalidReply "placement result exceeds the request count")
 
 /-- A decoded Begin acknowledgment matching this snapshot's identifier,
 zero starting position and request count. The reply cannot establish
@@ -87,29 +89,37 @@ structure Opened (snapshot : Snapshot) where
   private mk ::
   /-- Decoded response to Begin. -/
   wire : UploadAck
-  /-- The upload identifier has the required representation. -/
-  shape : tokenShape wire.upload_id = true
+  /-- Refined 32-byte lowercase hexadecimal upload handle. -/
+  token : Hydra.Hex.HexDigest 32
+  /-- The refined token matches the wire acknowledgment's `upload_id`. -/
+  token_eq : token.val = wire.upload_id
   /-- The acknowledgment names this snapshot at offset zero with its full request count. -/
   matched : check wire wire.upload_id snapshot 0 snapshot.requests.size = .ok ()
 
+/-- Recover the legacy boolean shape witness from `Opened.token`. -/
+theorem Opened.shape {snapshot : Snapshot} (opened : Opened snapshot) :
+    tokenShape opened.wire.upload_id = true := by
+  rw [← opened.token_eq]
+  exact opened.token.property
+
 def acceptBegin (snapshot : Snapshot) (wire : UploadAck) : Except PlanError (Opened snapshot) :=
-  if good : tokenShape wire.upload_id then
+  if good : Hydra.Hex.isLowerHex (2 * 32) wire.upload_id = true then
     match confirmed : check wire wire.upload_id snapshot 0 snapshot.requests.size with
     | .error cause => .error cause
-    | .ok () => .ok ⟨wire, good, confirmed⟩
+    | .ok () => .ok ⟨wire, ⟨wire.upload_id, good⟩, rfl, confirmed⟩
   else .error (.invalidReply "invalid placement upload token")
 
 private def exchangeM {snapshot : Snapshot} (opened : Opened snapshot) :
     Read.UploadM Snapshot.Plan := do
   sendPagesM
-  let request : UploadPosition := ⟨opened.wire.upload_id, toString snapshot.requests.size⟩
+  let request : UploadPosition := ⟨opened.token.val, toString snapshot.requests.size⟩
   let closed ← ack "Finish" request.encode
-  let extent ← MonadExcept.ofExcept (finishExtent closed opened.wire.upload_id snapshot)
-  fun env => ExceptT.mk (Read.readPlan env.call opened.wire.upload_id snapshot extent)
+  let extent ← MonadExcept.ofExcept (finishExtent closed opened.token.val snapshot)
+  fun env => ExceptT.mk (Read.readPlan env.call opened.token.val snapshot extent.val)
 
 def exchange (call : Read.Call) (limits : Limits) {snapshot : Snapshot} (opened : Opened snapshot) :
     IO (Except PlanError Snapshot.Plan) :=
-  (exchangeM opened { call, limits, token := opened.wire.upload_id, snapshot }).run
+  (exchangeM opened { call, limits, token := opened.token.val, snapshot }).run
 
 def header (snapshot : Snapshot) : UploadHeader :=
   ⟨Grpc.encodeRequest { snapshot with requests := #[] }, toString snapshot.requests.size⟩
@@ -117,7 +127,7 @@ def header (snapshot : Snapshot) : UploadHeader :=
 abbrev Endpoint := Nat → Read.Call
 
 private def release (call : Read.Call) {snapshot : Snapshot} (opened : Opened snapshot) :=
-  call "Release" (UploadId.encode ⟨opened.wire.upload_id⟩)
+  call "Release" (UploadId.encode ⟨opened.token.val⟩)
 
 /-- Ordinary Release errors are discarded. A thrown IO exception still
 propagates as in the underlying unary adapter. -/

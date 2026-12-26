@@ -196,31 +196,11 @@ The gRPC adapter applies its own envelope bound after this raw byte check. -/
 public def readBounded (h : Protected id) (budget : Nat) (attempt : Attempt) (start maxCount : Nat) :
     IO (Option (ReadResult ByteArray ByteArray ByteArray)) := do
   let limit ← boundedLimit maxCount
-  let invalid := IO.userError "invalid PostgreSQL bounded evaluation page"
-  let header :: rows := (← h.read (boundedQuery attempt start limit budget)).splitOn "\n" | throw invalid
-  if header == "unknown" && rows.isEmpty then return some .unknown
-  let count :: fields := header.splitOn ":" | throw invalid
-  let next ← parseOrdinal count
-  if next < start then
-    unless fields == ["ahead"] && rows.isEmpty do throw invalid
-    return some (.offsetAhead next)
-  unless rows.length == min limit (next - start) do throw invalid
-  let (kept, omitted) := rows.span (fun row => !row.endsWith ":!")
-  for row in omitted, i in [start + kept.length : next] do
-    unless row == s!"{i}:!" do throw invalid
-  let reports ← parsePageRows kept start kept.length
-  let (source, terminal) ← match fields with
-    | ["large"] =>
-      unless kept.isEmpty do throw invalid
-      return none
-    | ["running", source] => pure (source, none)
-    | ["sealed", source, outcome] => pure (source, some (⟨next, ← parseHex outcome⟩ : Terminal ByteArray))
-    | _ => throw invalid
-  if kept.isEmpty && !omitted.isEmpty then throw invalid
-  let binding ← parseHex source
-  let fixed := binding.size + terminal.elim 0 (·.outcome.size)
-  unless reports.foldl (fun total row => total + row.report.size) fixed ≤ budget do throw invalid
-  return some (.page ⟨attempt, binding, start, reports, terminal⟩)
+  let invalidMsg := "invalid PostgreSQL bounded evaluation page"
+  let header :: rows := (← h.read (boundedQuery attempt start limit budget)).splitOn "\n"
+    | throw (IO.userError invalidMsg)
+  IO.ofExcept <| Journal.parseBoundedReply parseOrdinalPure parseHexPure
+    budget attempt start limit header rows invalidMsg
 
 -- PostgreSQL substr(bytea, int, int) uses one-based signed int4 positions.
 -- A bytea value is smaller than 1 GiB. Saturate only the slice arguments,
@@ -234,10 +214,9 @@ private def checkRequest (offset limit : Nat) : IO Unit := do
 
 /-- Check the exact offset and length of a returned component, including
 the empty range at the end and an empty component at zero. -/
-public def fits (size offset limit : Nat) (bytes : ByteArray) : Bool :=
-  decide (offset ≤ size ∧ bytes.size = min limit (size - offset))
+public abbrev fits := Journal.fits
 
-private def invalidRange := IO.userError "invalid PostgreSQL evaluation range"
+private def invalidRangeMsg := "invalid PostgreSQL evaluation range"
 
 -- Join from the attempt to distinguish a missing committed report from a
 -- position beyond the end. Only a selected slice crosses the SQL boundary.
@@ -248,17 +227,15 @@ private def reportQuery (attempt : Attempt) (ordinal : Nat) (body : String) : St
       WHERE {key attempt}), 'absent')"
 
 private def runRangeQuery {Header Seal : Type} (h : Protected id) (offset limit : Nat)
-    (query : String) (decode : List String → IO (BlobChunkResult Header Seal)) :
+    (query : String) (decode : List String → Except String (BlobChunkResult Header Seal)) :
     IO (BlobChunkResult Header Seal) := do
   checkRequest offset limit
-  match (← h.read query).splitOn ":" with
-  | ["absent"] => return .absent
-  | ["large"] => return .tooLarge
-  | fields => decode fields
+  let row ← h.read query
+  IO.ofExcept <| Journal.parseRangeReply row decode
 
-private def parseNext (ordinal : Nat) (count : String) : IO Nat := do
-  let next ← parseOrdinal count
-  unless ordinal < next do throw invalidRange
+private def parseNextPure (ordinal : Nat) (count : String) : Except String Nat := do
+  let next ← parseOrdinalPure count
+  unless ordinal < next do throw invalidRangeMsg
   return next
 
 /-- Slice a report, repeating the full binding and marker only when the
@@ -272,14 +249,15 @@ public def reportChunks (h : Protected id) : BlobChunks (ReportHeader ByteArray)
   | source :: size :: payload :: rest => do
     let terminal ← match rest with
       | ["open"] => pure none
-      | [count, outcome] => pure (some ⟨← parseNext ordinal count, ← parseHex outcome⟩)
-      | _ => throw invalidRange
-    let binding ← parseHex source
-    let size ← parseOrdinal size
-    let bytes ← parseHex payload
-    unless binding.size + terminal.elim 0 (·.outcome.size) ≤ budget && fits size offset limit bytes do throw invalidRange
+      | [count, outcome] => pure (some ⟨← parseNextPure ordinal count, ← parseHexPure outcome⟩)
+      | _ => throw invalidRangeMsg
+    let binding ← parseHexPure source
+    let size ← parseOrdinalPure size
+    let bytes ← parseHexPure payload
+    unless binding.size + terminal.elim 0 (·.outcome.size) ≤ budget && fits size offset limit bytes do
+      throw invalidRangeMsg
     return .chunk ⟨attempt, ordinal, offset, ⟨size, binding⟩, terminal, bytes⟩
-  | _ => throw invalidRange
+  | _ => throw invalidRangeMsg
 
 /-- The source and report have one stable label. A seal adds a count and
 separate outcome label, keeping an empty outcome distinct from an open row.
@@ -299,18 +277,21 @@ public def recordChunks (h : Protected id) :
     let terminal ← match rest with
       | ["open"] => pure none
       | [count, size, hash] => do
-        let next ← parseNext ordinal count
-        let digest ← parseHex hash
-        unless digest.size == 32 do throw invalidRange
-        pure (some (⟨next, ← parseOrdinal size, digest⟩ : RecordSeal))
-      | _ => throw invalidRange
+        let next ← parseNextPure ordinal count
+        let digest : { b : ByteArray // b.size = 32 } ←
+          Journal.parseExactBytes 32 parseHexPure hash invalidRangeMsg
+        pure (some (⟨next, ← parseOrdinalPure size, digest.val⟩ : RecordSeal))
+      | _ => throw invalidRangeMsg
+    let snapshot : { b : ByteArray // b.size = 64 } ←
+      Journal.parseExactBytes 64 parseHexPure token invalidRangeMsg
     let c : RecordChunk := ⟨attempt, ordinal, offset,
-      ⟨field, ← parseOrdinal s, ← parseOrdinal r, ← parseHex token⟩, terminal, ← parseHex payload⟩
-    let some size := c.size? | throw invalidRange
-    unless c.header.snapshot.size == 64 && c.header.reportSize ≤ budget &&
-        c.header.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget && fits size offset limit c.bytes do throw invalidRange
+      ⟨field, ← parseOrdinalPure s, ← parseOrdinalPure r, snapshot.val⟩, terminal, ← parseHexPure payload⟩
+    let some size := c.size? | throw invalidRangeMsg
+    unless c.header.reportSize ≤ budget &&
+        c.header.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget &&
+        fits size offset limit c.bytes do throw invalidRangeMsg
     return .chunk c
-  | _ => throw invalidRange
+  | _ => throw invalidRangeMsg
 
 -- At a sealed frontier, join the two *slices*, never the complete bytea
 -- values. The outcome starts at max(offset - sourceSize, 0) and receives
@@ -334,26 +315,28 @@ public def terminalChunks (h : Protected id) : BlobChunks TerminalHeader Empty :
     fun attempt count offset limit budget =>
   runRangeQuery h offset limit (frontierQuery attempt count offset limit budget true) fun
   | [s, o, token, payload] => do
-    let source ← parseOrdinal s
-    let outcome ← parseOrdinal o
-    let snapshot ← parseHex token
-    let bytes ← parseHex payload
-    unless snapshot.size == 64 && source + outcome ≤ budget &&
-        fits (source + outcome) offset limit bytes do throw invalidRange
-    return .chunk ⟨attempt, count, offset, ⟨source, outcome, snapshot⟩, none, bytes⟩
-  | _ => throw invalidRange
+    let source ← parseOrdinalPure s
+    let outcome ← parseOrdinalPure o
+    let snapshot : { b : ByteArray // b.size = 64 } ←
+      Journal.parseExactBytes 64 parseHexPure token invalidRangeMsg
+    let bytes ← parseHexPure payload
+    unless source + outcome ≤ budget && fits (source + outcome) offset limit bytes do
+      throw invalidRangeMsg
+    return .chunk ⟨attempt, count, offset, ⟨source, outcome, snapshot.val⟩, none, bytes⟩
+  | _ => throw invalidRangeMsg
 
 /-- An append or seal makes the old open frontier ineligible. -/
 public def openSourceChunks (h : Protected id) : BlobChunks OpenSourceHeader Empty :=
     fun attempt next offset limit budget =>
   runRangeQuery h offset limit (frontierQuery attempt next offset limit budget false) fun
   | [s, token, payload] => do
-    let size ← parseOrdinal s
-    let snapshot ← parseHex token
-    let bytes ← parseHex payload
-    unless snapshot.size == 32 && size ≤ budget && fits size offset limit bytes do throw invalidRange
-    return .chunk ⟨attempt, next, offset, ⟨size, snapshot⟩, none, bytes⟩
-  | _ => throw invalidRange
+    let size ← parseOrdinalPure s
+    let snapshot : { b : ByteArray // b.size = 32 } ←
+      Journal.parseExactBytes 32 parseHexPure token invalidRangeMsg
+    let bytes ← parseHexPure payload
+    unless size ≤ budget && fits size offset limit bytes do throw invalidRangeMsg
+    return .chunk ⟨attempt, next, offset, ⟨size, snapshot.val⟩, none, bytes⟩
+  | _ => throw invalidRangeMsg
 
 end Protected
 

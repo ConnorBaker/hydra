@@ -3,6 +3,7 @@ module
 public import HydraSemantics.WithReceipts
 public import HydraStoreApi.Evaluation
 public import HydraEvaluation.ShardAuthority.Replacement
+public import HydraEvaluationShards.ShardAuthority.Types
 public import Mathlib.Data.Set.Finite.Basic
 public import Mathlib.Order.Directed
 import all HydraEvaluation.ShardAuthority.Replacement
@@ -25,32 +26,6 @@ namespace Hydra.Evaluation.ShardAuthority
 
 open Hydra.Semantics
 
-/-- One child may act for one epoch of an obligation. -/
-public structure Assignment (Worker : Type*) where
-  /-- The fence that the child must present. -/
-  epoch : Nat
-  /-- The child named by the authority. -/
-  worker : Worker
-  deriving DecidableEq, Repr
-
-/-- An unresolved scope, including before any child is assigned. -/
-public structure Obligation (Scope Worker : Type*) where
-  /-- The scope this obligation still accounts for. -/
-  scope : Scope
-  /-- The latest assignment fence, initially zero. -/
-  epoch : Nat
-  /-- The child holding authority, if assigned. -/
-  worker : Option Worker
-
-/-- The initial unresolved obligation has no assigned child. -/
-public def Obligation.waiting (scope : Scope) : Obligation Scope Worker :=
-  ⟨scope, 0, none⟩
-
-/-- The obligation currently grants this exact authority. -/
-public def Obligation.holds (obligation : Obligation Scope Worker)
-    (assignment : Assignment Worker) : Prop :=
-  obligation.epoch = assignment.epoch ∧ obligation.worker = some assignment.worker
-
 /-- A proposal maps successor identities to scopes. The authority requires a
 finite domain. Runtime representations may serialize or queue entries in any order. -/
 public abbrev Successors (Id Scope : Type*) := Id → Option Scope
@@ -67,25 +42,8 @@ public def Successors.names {Id Scope Name : Type*} (successors : Successors Id 
 
 /-- The exact request bound to an operation identity. A claim names the epoch
 it can replace. A settlement carries the scope certificate and all successors. -/
-public inductive Command (Id Worker Scope Evidence : Type*) where
-  | claim (id : Id) (expectedEpoch : Nat) (worker : Worker)
-  | settle (id : Id) (assignment : Assignment Worker) (covered : Scope) (evidence : Evidence)
-      (successors : Successors Id Scope)
-  | abandon (id : Id) (assignment : Assignment Worker)
-
-/-- The result retained for the first exact request, including refusal. -/
-public inductive Receipt (Worker : Type*) where
-  | assigned (assignment : Assignment Worker)
-  | settled
-  | abandoned
-  | refused
-  deriving DecidableEq, Repr
-
-/-- A response either gives the historical receipt or reports conflicting reuse. -/
-public inductive Reply (Worker : Type*) where
-  | recorded (receipt : Receipt Worker)
-  | conflict
-  deriving DecidableEq, Repr
+public abbrev Command (Id Worker Scope Evidence : Type*) :=
+  CommandOf Id Worker Scope Evidence (Successors Id Scope)
 
 /-- The immutable request and reply under one operation identity. -/
 public abbrev Record (Id Worker Scope Evidence : Type*) :=

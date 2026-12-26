@@ -174,8 +174,11 @@ private def guardedTx (tx : Execute) (install := false) : Execute := fun sql ro 
 private def bytea (bytes : ByteArray) : String :=
   Hydra.Sql.Postgres.sqlBytes bytes
 
+private def parseHexPure (encoded : String) : Except String ByteArray :=
+  Hydra.Sql.decodeBlobPure "invalid bytea from PostgreSQL evaluation journal" encoded
+
 private def parseHex (encoded : String) : IO ByteArray :=
-  Hydra.Sql.decodeBlobIO "invalid bytea from PostgreSQL evaluation journal" encoded
+  IO.ofExcept (parseHexPure encoded)
 
 private def parseOrdinalPure (decimal : String) : Except String Nat :=
   Hydra.Sql.parseNat "invalid PostgreSQL journal ordinal" decimal
