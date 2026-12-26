@@ -8,6 +8,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observ
 import HydraDeliveryFiles.NamedDelivery.Files
 import HydraDeliveryFiles.NamedDelivery.Command
 import HydraDeliveryFiles.NamedDelivery.Issuance
+import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import HydraStore.NamedReceipt
 
 /-! Issue one scheduled delivery on the assigned warm worker. The worker
@@ -109,18 +110,6 @@ private def exportOriginal (o : Original) (q : Publication.Query) (offer : Issue
         return ⟨c.history, c.scope, key.request, key.generation, q.winner.dispatch.assignment, offer,
           c.derivation, c.output, o.receipt.result.path, ← IO.ofExcept (NamedReceipt.encode live)⟩ }
 
-/-- Authenticate the configured policy and look up the single-lane trigger
-and registration for `(project, jobset, token, placement)`. -/
-public def observeSingleTrigger (reader : ScheduledObservation.Reader)
-    (project jobset token : String) (placement : EvaluationEnrollment.Placement) :
-    IO (Scheduled.Trigger × Json) := do
-  reader.verifyPolicy
-  let scope := (toJson (project, jobset)).compress
-  let e := reader.evaluator
-  let (run, registration) ← Scheduled.lookupPlacement
-    ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩ scope token.toUTF8 placement
-  return (⟨scope, token.toUTF8, run⟩, registration)
-
 /-- Reopen a protected trigger, transfer provisional protection to its
 worker retention registry and export the scheduled delivery. Replays
 preserve the issuer's first report and check active protection again.
@@ -130,7 +119,7 @@ public def issue (reader : ScheduledObservation.Reader) (pool : WarmPool.Postgre
     (directory : System.FilePath) (worker : Retention.Registry) (destination : Issue.Target)
     (project jobset token : String) (placement : EvaluationEnrollment.Placement)
     (file : System.FilePath) : IO Unit := do
-  let (trigger, registration) ← observeSingleTrigger reader project jobset token placement
+  let (trigger, registration) ← Journal.observeSingleTrigger reader project jobset token placement
   let o ← original reader trigger pool
   unless o.actor == assigned do throw (IO.userError "different assigned worker instance")
   let q ← IO.ofExcept (Publication.Managed.query reader.evaluator.config.origin.evaluation project jobset token

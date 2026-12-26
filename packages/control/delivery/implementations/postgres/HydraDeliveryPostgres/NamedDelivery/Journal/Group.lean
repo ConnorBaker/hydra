@@ -4,7 +4,6 @@ public import HydraDeliveryPostgres.NamedDelivery.Journal.Read
 public import HydraDeliveryPostgres.NamedDelivery.Managed.PlacementQuery
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
-import HydraDeliveryPostgres.NamedDelivery.Managed
 
 namespace Hydra.Controller.NamedDelivery.Postgres.Journal
 
@@ -90,6 +89,18 @@ public def scheduledGroup (link : ManagedWarm.GroupLink) (render : Render)
   IO.ofExcept (ofPlacement link.evaluator.config.origin.evaluation project jobset token
     link.route.history link.route.scope target obs.registration result)
 
+/-- Authenticate the configured policy and look up the single-lane trigger
+and registration for `(project, jobset, token, placement)`. -/
+public def observeSingleTrigger (reader : ScheduledObservation.Reader)
+    (project jobset token : String) (placement : EvaluationEnrollment.Placement) :
+    IO (Scheduled.Trigger × Json) := do
+  reader.verifyPolicy
+  let scope := (toJson (project, jobset)).compress
+  let e := reader.evaluator
+  let (run, registration) ← Scheduled.lookupPlacement
+    ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩ scope token.toUTF8 placement
+  return (⟨scope, token.toUTF8, run⟩, registration)
+
 /-- Mode-parameterized publication input for `scheduledFor`. -/
 public abbrev ScheduledSource : Bool → Type
   | false => ScheduledObservation.Reader
@@ -103,7 +114,7 @@ public def scheduledFor (grouped : Bool) (source : ScheduledSource grouped)
     (target : Issue.Target) : IO Scope :=
   match grouped, source with
   | false, reader => do
-    let (trigger, registration) ← Managed.observeSingleTrigger reader project jobset token placement
+    let (trigger, registration) ← observeSingleTrigger reader project jobset token placement
     let some (_, some (item, call)) ← Successor.Observation.inspect reader trigger
       | throw (IO.userError "missing scheduled managed realization")
     let some receipt ← readResult (fun h b => Agent.NativeResult.read h b .named)
