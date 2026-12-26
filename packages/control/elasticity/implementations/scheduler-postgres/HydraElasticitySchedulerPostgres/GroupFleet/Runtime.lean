@@ -78,12 +78,15 @@ def advertiseRoute (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postg
     (Hydra.Agent.Grpc.RouteCheck.clientInstance (routeEndpoint r) (fleet.route r.claimant))
 
 def parseGroupRouteStatusRow (r : Route)
-    (fleetOk pinOk gateHex revText workerHex hostHex portText drainText : String) :
+    (fleetOk pinOk gateHex revText workerHex hostHex portText drainText : String)
+    (activationAllowed : String := "1") :
     IO (RouteState × Option Hydra.Agent.WorkerInstance) := do
   unless fleetOk == "1" do
     throw (IO.userError "missing, changed or superseded warm fleet")
   unless pinOk == "1" do
     throw (IO.userError "Wrong executor directory history or activation")
+  unless activationAllowed == "1" || activationAllowed == "0" do
+    throw (IO.userError "invalid warm worker activation status")
   let gate ← if gateHex == "-" then pure none else do
     let text ← decodeHexTextIO "invalid warm worker identity" gateHex
     pure (some (← IO.ofExcept (Hydra.Agent.WorkerInstance.parse text)))
@@ -92,14 +95,15 @@ def parseGroupRouteStatusRow (r : Route)
   if workerHex.isEmpty then
     unless port == 0 && hostHex.isEmpty && drainText == "0" do
       throw (IO.userError "invalid executor directory row")
-    let state := if gate.isNone && revision == 0 then RouteState.dormant else RouteState.disabled
+    let state := if activationAllowed != "1" then RouteState.disabled
+      else if gate.isNone && revision == 0 then RouteState.dormant else RouteState.disabled
     return (state, gate)
   let worker ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse (← decodeHexTextIO "invalid executor directory worker" workerHex))
   let host ← decodeHexTextIO "invalid executor directory host" hostHex
   unless revision > 0 && !host.trimAscii.isEmpty && 0 < port && port < UInt16.size &&
       (drainText == "1" || drainText == "0") do
     throw (IO.userError "invalid executor directory row")
-  if drainText == "1" || host != r.host || port != r.port then
+  if drainText == "1" || host != r.host || port != r.port || activationAllowed != "1" then
     return (.disabled, gate)
   match gate with
   | none => return (.dormant, none)
@@ -125,6 +129,11 @@ def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmP
   let roster := String.intercalate "," ((fleet.claimants.qsort (· < ·)).toList.map toString)
   let bindHex := Hydra.Hex.encode w.binding
   let wanted := String.intercalate "," (routes.toList.map (fun r => toString r.claimant))
+  let hasBarrier ← WarmPool.Postgres.Managed.hasActivationBarrier tx
+  let actExpr :=
+    if hasBarrier then
+      "CASE WHEN EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a WHERE a.claimant = w.claimant AND a.activated AND a.activated_instance = w.instance) THEN '1' ELSE '0' END"
+    else "'1'"
   let sql := s!"WITH checks AS (
       SELECT
         EXISTS (
@@ -152,7 +161,8 @@ def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmP
         COALESCE(encode(d.worker, 'hex'), ''),
         COALESCE(encode(d.host, 'hex'), ''),
         COALESCE(d.port::text, '0'),
-        COALESCE(d.draining::int::text, '0'))
+        COALESCE(d.draining::int::text, '0'),
+        {actExpr})
     FROM checks c
     CROSS JOIN hydra_resource_reserved.warm_workers w
     LEFT JOIN hydra_executor_directory.roles d
@@ -166,7 +176,7 @@ def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmP
     routes.foldl (fun m r => m.insert r.claimant r) {}
   let mut result : Std.HashMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance) := {}
   for row in reply.splitOn "\n" do
-    let [claimantText, fleetOk, pinOk, gateHex, revText, workerHex, hostHex, portText, drainText] :=
+    let [claimantText, fleetOk, pinOk, gateHex, revText, workerHex, hostHex, portText, drainText, actOk] :=
         row.splitOn ":"
       | throw (IO.userError "missing or inconsistent managed route status")
     let some claimantNat := claimantText.toNat?
@@ -175,7 +185,7 @@ def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmP
       let claimant := UInt64.ofNatLT claimantNat h
       let some r := routeByClaimant[claimant]?
         | throw (IO.userError "unexpected managed route status row")
-      let parsed ← parseGroupRouteStatusRow r fleetOk pinOk gateHex revText workerHex hostHex portText drainText
+      let parsed ← parseGroupRouteStatusRow r fleetOk pinOk gateHex revText workerHex hostHex portText drainText actOk
       result := result.insert claimant parsed
     else
       throw (IO.userError "invalid managed route claimant")
@@ -230,6 +240,13 @@ structure GroupEnv where
   config : GroupConfig
   psql : System.FilePath
 
+def checkActivationBarrierCompat (tx : Hydra.Sql.Postgres.Transaction)
+    (configured : Option Bool) : IO Unit := do
+  if let some expected := configured then
+    let actual ← WarmPool.Postgres.Managed.hasActivationBarrier tx
+    unless actual == expected do
+      throw (IO.userError s!"[known_refusal] workerActivationBarrier mismatch: config expects {expected}, database has {actual}")
+
 def openGroupContext (env : GroupEnv) (guarded : Bool) :
     IO (NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink × WarmPool.Postgres.Config) := do
   let c := env.config
@@ -243,6 +260,7 @@ def openGroupContext (env : GroupEnv) (guarded : Bool) :
       let writer := (q.destination.ledger.connection env.psql).primaryTransaction
       fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
     else (q.destination.ledger.connection env.psql).transaction
+  checkActivationBarrierCompat tx c.workerActivationBarrier
   let roWrap (read : String → IO String) : Hydra.Sql.Postgres.Transaction :=
     if guarded then fun sql _ => read sql
     else Hydra.Sql.Postgres.readOnlyTx "write during claimed-loss replanning observation" read
@@ -330,13 +348,15 @@ def groupColdHooks (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postg
 
 def runGroupFleet (psql nixStore : System.FilePath)
     (lanes : Array SharedLaneConfig) (routes : Array Route) (cold : Bool)
-    (admissionBatch realizationBatch : Nat) (remotePlanner : Option Hydra.Scheduler.RemotePlanner) : IO Unit := do
+    (admissionBatch realizationBatch : Nat) (remotePlanner : Option Hydra.Scheduler.RemotePlanner)
+    (workerActivationBarrier : Option Bool := none) : IO Unit := do
   ManagedWarm.validateInventoryBatch realizationBatch
   let some firstLane := lanes[0]? | throw (IO.userError "missing group lane")
   let fq := firstLane.managedWarmQueue
   let dHist ← fq.destination.open psql #[] .managedWarm
   let writer := (fq.destination.ledger.connection psql).primaryTransaction
   let tx : Hydra.Sql.Postgres.Transaction := fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
+  checkActivationBarrierCompat tx workerActivationBarrier
   let claimants := routes.map (·.claimant)
   let fleet : WarmPool.Postgres.Config :=
     ⟨dHist.config.pin.identity, fq.wireHistory, dHist.config.pool, dHist.config.limits, fq.scope, claimants⟩

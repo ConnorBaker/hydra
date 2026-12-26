@@ -94,6 +94,7 @@ def Config.policy (c : Config) (nix nixStore : System.FilePath) : NamedRealizati
 structure GroupConfig where
   groupedManaged : Bool
   reserveWhileCold : Option Bool := none
+  workerActivationBarrier : Option Bool := none
   project : String
   jobset : String
   managedWarmQueue : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config
@@ -136,6 +137,7 @@ structure SharedLaneConfig where
 structure SharedGroupConfig where
   groupedManaged : Bool
   reserveWhileCold : Option Bool := none
+  workerActivationBarrier : Option Bool := none
   lanes : Array SharedLaneConfig
   routes : Array Route
   admissionBatch : Nat
@@ -147,6 +149,7 @@ structure SharedGroupConfig where
 def SharedGroupConfig.ofSingle (c : GroupConfig) : SharedGroupConfig :=
   { groupedManaged := c.groupedManaged
     reserveWhileCold := c.reserveWhileCold
+    workerActivationBarrier := c.workerActivationBarrier
     lanes := #[⟨c.project, c.jobset, c.managedWarmQueue⟩]
     routes := c.routes
     admissionBatch := c.admissionBatch
@@ -213,7 +216,7 @@ def GroupConfig.read (raw : Json) : Except String GroupConfig :=
   let only := fun j allowed =>
     Hydra.Config.onlyFieldsJson j allowed (s!"unsupported managed group field: {·}") (allowNull := false)
   Hydra.Config.decodeObj raw fun fields =>
-    let topFields := only raw #["groupedManaged", "reserveWhileCold", "project",
+    let topFields := only raw #["groupedManaged", "reserveWhileCold", "workerActivationBarrier", "project",
       "jobset", "host", "port", "scalerElection", "managedWarmQueue", "routes",
       "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
     let queueCheck := Hydra.Config.fieldWith fields "managedWarmQueue" fun queueJson =>
@@ -235,7 +238,7 @@ def GroupConfig.read (raw : Json) : Except String GroupConfig :=
         (validateSharedGroupCore (SharedGroupConfig.ofSingle c) 1)).map fun _ => c
 
 def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig := do
-  let c ← Hydra.Config.decodeStrictObj raw #["groupedManaged", "reserveWhileCold", "lanes", "routes",
+  let c ← Hydra.Config.decodeStrictObj raw #["groupedManaged", "reserveWhileCold", "workerActivationBarrier", "lanes", "routes",
     "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
     (fun _ => Hydra.Config.Validate.ofExcept (fromJson? (α := SharedGroupConfig) raw))
     (s!"unsupported shared managed group field: {·}") (allowNull := false)

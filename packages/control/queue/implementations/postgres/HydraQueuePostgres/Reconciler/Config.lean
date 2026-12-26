@@ -266,8 +266,9 @@ def groupedConfig (command : Command) (json : Json) (c : ScheduledConfig.Config)
             let topFields := Hydra.Config.checkFields obj (extra ++ #["project", "jobset", "host", "port",
               "deadlineMs", "reportReconstructionBytes", "interval", "trustDirectSuccess",
               "managedWarmQueue", "groupedManaged", "scalerElection", "controlledIntake",
-              "reserveWhileCold"]) unsupported
-            let compatCheck := #["controlledIntake", "reserveWhileCold", "scalerElection"].foldl
+              "reserveWhileCold", "workerActivationBarrier"]) unsupported
+            let compatCheck := #["controlledIntake", "reserveWhileCold", "scalerElection",
+                "workerActivationBarrier"].foldl
               (init := .ok ()) fun acc key =>
                 match obj.get? key with
                 | none => acc

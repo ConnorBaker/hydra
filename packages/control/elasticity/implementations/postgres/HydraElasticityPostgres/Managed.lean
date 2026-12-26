@@ -46,6 +46,11 @@ private def provisionWith (tx : Transaction) (c : Config) (extra : String) : IO 
   let id ← configure tx (bytes (poolBinding c.pool limits .managedWarm)) (some ddl)
   return {c with history := id}
 
+/-- Check whether this managed warm fleet was provisioned with the fenced
+worker activation barrier (`hydra_resource_reserved.warm_worker_activations`). -/
+public def hasActivationBarrier (tx : Transaction) : IO Bool := do
+  return (← tx "SELECT to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL" true) == "t"
+
 /-- Create the named history and initially closed gates together. Supply
 an empty native history and retain the newly returned UUID independently.
 Never upgrade or repair an existing namespace by provisioning. -/
@@ -156,6 +161,21 @@ private def acquire (execute : Transaction) (actor : WorkerInstance) (key : Key)
   -- also needs the generation lock. Recheck all mutable state after
   -- waiting and return the UID from INSERT, never from a replay.
   let answer ← execute s!"{lockGeneration .named key} {lockSlot .named key d}
+    DO $claim_act_fence$
+    DECLARE
+      act_ok boolean := true;
+    BEGIN
+      IF to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL THEN
+        EXECUTE 'SELECT EXISTS (
+          SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a
+          JOIN hydra_resource_reserved.warm_workers w USING (claimant)
+          WHERE a.claimant = $1 AND a.activated
+            AND w.instance IS NOT NULL AND a.activated_instance = w.instance
+            AND w.instance = $2)'
+          INTO act_ok USING {d.claimant}::numeric, {instanceId};
+      END IF;
+      PERFORM set_config('hydra.claim_act_ok', CASE WHEN act_ok THEN '1' ELSE '0' END, true);
+    END $claim_act_fence$;
     WITH fresh AS (
       INSERT INTO hydra_resource_reserved.launches (request_id, generation, assignment, state, boundary, occurrence, instance)
       SELECT g.request_id, g.generation, g.assignment, 'claimed', {boundary}, {occurrence}, w.instance
@@ -164,6 +184,7 @@ private def acquire (execute : Transaction) (actor : WorkerInstance) (key : Key)
         ON (r.request_id, r.generation, r.winning_operation) = (g.request_id, g.generation, g.operation)
       JOIN hydra_resource_reserved.warm_workers w ON w.claimant = g.claimant
       WHERE {exact} AND r.state = 'pending' AND w.instance = {instanceId}
+        AND current_setting('hydra.claim_act_ok', true) = '1'
       ON CONFLICT (request_id, generation, assignment) DO NOTHING RETURNING instance)
     SELECT COALESCE((SELECT encode(instance, 'hex') FROM fresh), ({permission .named exact}))" false
   let answer : Admission ← match answer with
@@ -208,7 +229,37 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
       {methods with claim := fun _ _ _ => pure .refused}
     {
       store := {store with grant := fun key op request => do
-        checkClaimant c request.claimant "worker outside warm fleet"; store.grant key op request}
+        checkClaimant c request.claimant "worker outside warm fleet"
+        let fenced : Transaction := fun sql readOnly =>
+          if readOnly then supervised sql true
+          else
+            let actFence := s!"
+              DO $act_fence$
+              DECLARE
+                act_ok boolean;
+              BEGIN
+                IF to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM hydra_resource_reserved.slot_grants
+                    WHERE (request_id, generation, operation) = ({key.request}, {key.generation}, {op})) THEN
+                  EXECUTE 'SELECT EXISTS (
+                    SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a
+                    JOIN hydra_resource_reserved.warm_workers w USING (claimant)
+                    WHERE a.claimant = $1 AND a.activated
+                      AND w.instance IS NOT NULL AND a.activated_instance = w.instance)'
+                    INTO act_ok USING {request.claimant}::numeric;
+                  IF NOT act_ok THEN
+                    RAISE EXCEPTION 'hydra_activation_barrier_refused';
+                  END IF;
+                END IF;
+              END $act_fence$;"
+            supervised (actFence ++ sql) false
+        try
+          ResourceReservedPostgres.grant fenced limits key op request
+        catch err =>
+          if err.toString.contains "hydra_activation_barrier_refused" then
+            return .reservationRefused
+          else
+            throw err}
       capacity := pool.capacity
       journal := {journal with managed}
       readInstance := fun key d id => do
@@ -341,10 +392,57 @@ private def install := "
     FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.record_warm_worker_admission();
   UPDATE hydra_resource_reserved.warm_fleet SET elected = true;"
 
+/-- DDL installing the fenced worker activation barrier table, initial rows,
+and invalidation trigger on a fresh managed warm fleet. -/
+public def activationBarrierDdl : String := "
+  CREATE TABLE hydra_resource_reserved.warm_worker_activations (
+    claimant numeric(20,0) PRIMARY KEY REFERENCES hydra_resource_reserved.warm_workers (claimant),
+    opening_seq bigint NOT NULL DEFAULT 0 CHECK (opening_seq >= 0),
+    activation_token text,
+    activated boolean NOT NULL DEFAULT false,
+    activated_instance bytea,
+    activated_generation bigint,
+    activated_revision bigint,
+    activated_host text,
+    activated_port integer,
+    CHECK (NOT activated OR (activation_token IS NOT NULL AND activated_instance IS NOT NULL)));
+  INSERT INTO hydra_resource_reserved.warm_worker_activations (claimant)
+    SELECT claimant FROM hydra_resource_reserved.warm_workers;
+  CREATE FUNCTION hydra_resource_reserved.track_warm_worker_activation_barrier() RETURNS trigger LANGUAGE plpgsql AS $act$
+  BEGIN
+    IF NEW.instance IS NULL THEN
+      UPDATE hydra_resource_reserved.warm_worker_activations
+        SET activation_token = NULL, activated = false, activated_instance = NULL,
+            activated_generation = NULL, activated_revision = NULL,
+            activated_host = NULL, activated_port = NULL
+        WHERE claimant = NEW.claimant;
+    ELSIF OLD.instance IS DISTINCT FROM NEW.instance THEN
+      UPDATE hydra_resource_reserved.warm_worker_activations
+        SET opening_seq = opening_seq + 1,
+            activation_token = 'act-' || NEW.claimant::text || '-' || (opening_seq + 1)::text || '-' ||
+              encode(sha256(NEW.instance || ':'::bytea || convert_to((opening_seq + 1)::text, 'UTF8')), 'hex'),
+            activated = false, activated_instance = NULL,
+            activated_generation = NULL, activated_revision = NULL,
+            activated_host = NULL, activated_port = NULL
+        WHERE claimant = NEW.claimant;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'missing warm worker activation row for claimant %', NEW.claimant;
+      END IF;
+    END IF;
+    RETURN NEW;
+  END $act$;
+  CREATE TRIGGER track_warm_worker_activation_barrier BEFORE UPDATE OF instance ON hydra_resource_reserved.warm_workers
+    FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.track_warm_worker_activation_barrier();"
+
+/-- Install only on a fresh managed namespace, optionally enabling the fenced
+worker activation barrier. -/
+public def provisionWith (tx : Transaction) (c : Config) (activationBarrier : Bool := false) : IO Config :=
+  Managed.provisionWith tx c (if activationBarrier then install ++ activationBarrierDdl else install)
+
 /-- Install only on a fresh managed namespace. No in-place adoption
 of an existing scaler, controlled intake or leased host. -/
 public def provision (tx : Transaction) (c : Config) : IO Config :=
-  provisionWith tx c install
+  provisionWith tx c false
 
 private def pause (ms : Nat) : IO Unit := do
   let completed ← Hydra.Time.sleepCancelable ms 100

@@ -4,6 +4,8 @@ public import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 public meta import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 public import HydraWorkerRecovery.WorkerInstance
 import HydraFoundationProof.Distinct
+import all Init.Data.Repr
+import all Init.Data.ToString.Basic
 
 /-! Pure safety and configuration validation laws for the multi-host
 PostgreSQL warm-pool group lifecycle controller (`PostgresHostGroup`). -/
@@ -263,5 +265,212 @@ public theorem legacy_distinct_evidence_proceeds
   match (Lean.fromJson? json : Except String GroupHostConfig) with
   | .error msg => Nat.blt 1 (msg.splitOn "members[0]: drainRequested").length
   | .ok _ => false
+
+private theorem digitChar_inj {a b : Nat} (ha : a < 10) (hb : b < 10)
+    (h : Nat.digitChar a = Nat.digitChar b) : a = b := by
+  have : ∀ x < 10, ∀ y < 10, Nat.digitChar x = Nat.digitChar y → x = y := by decide
+  exact this a ha b hb h
+
+private theorem toDigitsCore_append_eq (base fuel n : Nat) (ds : List Char) :
+    Nat.toDigitsCore base fuel n ds = Nat.toDigitsCore base fuel n [] ++ ds := by
+  induction fuel generalizing n ds with
+  | zero => simp [Nat.toDigitsCore]
+  | succ f ih =>
+    unfold Nat.toDigitsCore
+    dsimp only
+    split
+    · simp
+    · rw [ih (n / base) (Nat.digitChar (n % base) :: ds), ih (n / base) [Nat.digitChar (n % base)]]
+      simp [List.append_assoc]
+
+private theorem toDigitsCore_eq_nil_iff (base fuel n : Nat) :
+    Nat.toDigitsCore base fuel n [] = [] ↔ fuel = 0 := by
+  cases fuel with
+  | zero => simp [Nat.toDigitsCore]
+  | succ f =>
+    unfold Nat.toDigitsCore
+    dsimp only
+    split
+    · simp
+    · rw [toDigitsCore_append_eq]
+      simp
+
+private theorem toDigitsCore_10_fuel_irrel {f1 f2 n : Nat} (h1 : n < f1) (h2 : n < f2) :
+    Nat.toDigitsCore 10 f1 n [] = Nat.toDigitsCore 10 f2 n [] := by
+  induction f1 generalizing f2 n with
+  | zero => omega
+  | succ f1 ih =>
+    cases f2 with
+    | zero => omega
+    | succ f2 =>
+      unfold Nat.toDigitsCore
+      dsimp only
+      split
+      · rfl
+      · rw [toDigitsCore_append_eq 10 f1 (n / 10) [Nat.digitChar (n % 10)],
+            toDigitsCore_append_eq 10 f2 (n / 10) [Nat.digitChar (n % 10)]]
+        congr 1
+        exact ih (by omega) (by omega)
+
+private theorem toDigits_10_inj_aux (f : Nat) : ∀ {a b : Nat},
+    a < f → b < f → Nat.toDigitsCore 10 f a [] = Nat.toDigitsCore 10 f b [] → a = b := by
+  induction f with
+  | zero => intro a _ ha; omega
+  | succ f ih =>
+    intro a b ha hb h
+    unfold Nat.toDigitsCore at h
+    dsimp only at h
+    split at h <;> split at h
+    · rename_i ha0 hb0
+      simp only [List.cons.injEq, and_true] at h
+      have hda := digitChar_inj (Nat.mod_lt a (by decide)) (Nat.mod_lt b (by decide)) h
+      omega
+    · rename_i ha0 hb0
+      rw [toDigitsCore_append_eq] at h
+      have hne : Nat.toDigitsCore 10 f (b / 10) [] ≠ [] := by
+        intro he
+        have := (toDigitsCore_eq_nil_iff 10 f (b / 10)).mp he
+        subst this
+        omega
+      cases hd : Nat.toDigitsCore 10 f (b / 10) [] with
+      | nil => exact absurd hd hne
+      | cons x xs =>
+        rw [hd] at h
+        simp only [List.cons_append, List.cons.injEq] at h
+        cases xs <;> simp at h
+    · rename_i ha0 hb0
+      rw [toDigitsCore_append_eq] at h
+      have hne : Nat.toDigitsCore 10 f (a / 10) [] ≠ [] := by
+        intro he
+        have := (toDigitsCore_eq_nil_iff 10 f (a / 10)).mp he
+        subst this
+        omega
+      cases hd : Nat.toDigitsCore 10 f (a / 10) [] with
+      | nil => exact absurd hd hne
+      | cons x xs =>
+        rw [hd] at h
+        simp only [List.cons_append, List.cons.injEq] at h
+        cases xs <;> simp at h
+    · rename_i ha0 hb0
+      rw [toDigitsCore_append_eq 10 f (a / 10) [Nat.digitChar (a % 10)],
+          toDigitsCore_append_eq 10 f (b / 10) [Nat.digitChar (b % 10)]] at h
+      have hinit : Nat.toDigitsCore 10 f (a / 10) [] = Nat.toDigitsCore 10 f (b / 10) [] :=
+        List.append_inj_left' h (by simp)
+      have hlast : [Nat.digitChar (a % 10)] = [Nat.digitChar (b % 10)] :=
+        List.append_inj_right' h (by simp)
+      have hlast' : Nat.digitChar (a % 10) = Nat.digitChar (b % 10) := by
+        simpa using hlast
+      have hmod := digitChar_inj (Nat.mod_lt a (by decide)) (Nat.mod_lt b (by decide)) hlast'
+      have hdiv := ih (by omega) (by omega) hinit
+      omega
+
+private theorem nat_repr_inj {a b : Nat} (h : toString a = toString b) : a = b := by
+  have hl : Nat.toDigits 10 a = Nat.toDigits 10 b := by
+    have := congrArg String.toList h
+    change (String.ofList (Nat.toDigits 10 a)).toList = (String.ofList (Nat.toDigits 10 b)).toList at this
+    simpa [String.toList_ofList] using this
+  change Nat.toDigitsCore 10 (a + 1) a [] = Nat.toDigitsCore 10 (b + 1) b [] at hl
+  let f := max a b + 1
+  have ha : Nat.toDigitsCore 10 (a + 1) a [] = Nat.toDigitsCore 10 f a [] :=
+    toDigitsCore_10_fuel_irrel (by omega) (by omega)
+  have hb : Nat.toDigitsCore 10 (b + 1) b [] = Nat.toDigitsCore 10 f b [] :=
+    toDigitsCore_10_fuel_irrel (by omega) (by omega)
+  rw [ha, hb] at hl
+  exact toDigits_10_inj_aux f (by omega) (by omega) hl
+
+private theorem mintActivationToken_seq_inj (claimant : UInt64) (actor : WorkerInstance)
+    {n₁ n₂ : Nat}
+    (h : mintActivationToken claimant n₁ actor = mintActivationToken claimant n₂ actor) :
+    n₁ = n₂ := by
+  unfold mintActivationToken at h
+  have hlist :
+      ("act-" ++ toString claimant ++ "-" ++ toString n₁ ++ "-" ++ actor.text).toList =
+      ("act-" ++ toString claimant ++ "-" ++ toString n₂ ++ "-" ++ actor.text).toList :=
+    congrArg String.toList h
+  simp only [String.toList_append, List.append_assoc] at hlist
+  have h1 := List.append_cancel_left hlist
+  have h2 := List.append_cancel_left h1
+  have h3 := List.append_cancel_left h2
+  have h4 := List.append_cancel_right h3
+  exact nat_repr_inj (String.toList_inj.mp h4)
+
+/-- Closing and reopening a gate (even with the same actor, zero grants, and
+unchanged directory revision) strictly advances `openingSeq`, clears `activated`,
+and invalidates every prior opening's activation token. -/
+public theorem close_reopen_advances_seq_and_invalidates_token
+    (s : ActivationState) (claimant : UInt64) (actor : WorkerInstance) :
+    let s' := s.close.reopen claimant actor
+    s'.openingSeq = s.openingSeq + 1 ∧
+      s'.activated = false ∧
+      s'.admitted = some actor ∧
+      ∀ oldSeq, oldSeq ≤ s.openingSeq →
+        s'.activationToken ≠ some (mintActivationToken claimant oldSeq actor) := by
+  unfold ActivationState.close ActivationState.reopen
+  simp only [reduceCtorEq, beq_iff_eq, ↓reduceIte, true_and]
+  intro oldSeq hle heq
+  have hseq : s.openingSeq + 1 = oldSeq :=
+    mintActivationToken_seq_inj claimant actor (Option.some.inj heq)
+  omega
+
+/-- Fresh activation succeeds iff the gate is open to `actor`, not yet activated,
+and `(activationToken, currentGeneration, currentRevision)` match exactly. -/
+public theorem activateFresh_isSome_iff
+    (s : ActivationState) (actor : WorkerInstance)
+    (host : String) (port generation revision : Nat) (token : String)
+    (currentGeneration currentRevision : Nat) :
+    (s.activateFresh actor host port generation revision token
+        currentGeneration currentRevision).isSome = true ↔
+      s.admitted = some actor ∧
+      s.activated = false ∧
+      s.activationToken = some token ∧
+      currentGeneration = generation ∧
+      currentRevision = revision := by
+  unfold ActivationState.activateFresh
+  by_cases h :
+      (s.admitted == some actor && !s.activated && s.activationToken == some token &&
+        currentGeneration == generation && currentRevision == revision) = true
+  · simp only [h, ↓reduceIte, Option.isSome_some, true_iff]
+    simpa [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, and_assoc] using h
+  · simp only [h, Bool.false_eq_true, ↓reduceIte, Option.isSome_none, false_iff]
+    simpa [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, and_assoc] using h
+
+/-- After a fresh activation succeeds, authoritative lost-reply readback succeeds
+for that exact binding even when `currentGeneration` has subsequently advanced. -/
+public theorem replayActivated_after_generation_advance
+    (s s' : ActivationState) (actor : WorkerInstance)
+    (host : String) (port generation revision : Nat) (token : String)
+    (currentGeneration currentRevision : Nat)
+    (hAct : s.activateFresh actor host port generation revision token
+        generation currentRevision = some s')
+    (hRev : currentRevision = revision)
+    (hGen : generation ≤ currentGeneration) :
+    s'.replayActivated actor host port generation revision token
+        currentGeneration currentRevision = true := by
+  unfold ActivationState.activateFresh at hAct
+  split at hAct
+  · rename_i hCond
+    cases hAct
+    have hParts :
+        s.admitted = some actor ∧
+        s.activated = false ∧
+        s.activationToken = some token ∧
+        generation = generation ∧
+        currentRevision = revision := by
+      simpa [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, and_assoc] using hCond
+    unfold ActivationState.replayActivated
+    simp [hParts.1, hParts.2.2.1, hRev, hGen]
+  · cases hAct
+
+/-- Authoritative lost-reply readback fails after `close` or `close`+`reopen`. -/
+public theorem replayActivated_false_after_close_reopen
+    (s : ActivationState) (claimant : UInt64) (actor : WorkerInstance)
+    (host : String) (port generation revision : Nat) (token : String)
+    (currentGeneration currentRevision : Nat) :
+    s.close.replayActivated actor host port generation revision token
+        currentGeneration currentRevision = false ∧
+      (s.close.reopen claimant actor).replayActivated actor host port generation revision token
+        currentGeneration currentRevision = false := by
+  unfold ActivationState.replayActivated ActivationState.close ActivationState.reopen
+  simp
 
 end Hydra.Controller.SchedulerPostgresHost.Group

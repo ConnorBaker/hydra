@@ -145,7 +145,7 @@ private def grouped (json : Json) (policy : Policy) : Except String Bool :=
             acc *> match key with
             | "worker" | "workerInstance" | "project" | "jobset" | "managedWarmQueue"
             | "registry" | "destination" | "groupedManaged" | "host" | "port" => .ok ()
-            | "reserveWhileCold" | "controlledIntake" | "scalerElection" =>
+            | "reserveWhileCold" | "controlledIntake" | "scalerElection" | "workerActivationBarrier" =>
               (Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) v)).andThen fun b =>
                 if b && key == "controlledIntake" then
                   .fail s!"incompatible grouped issuer field: {key}"
@@ -232,7 +232,7 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
       | .recover .. => #["cache", "privateS3Cache"]
       | _ => #["host", "port", "maxBytes", "deadlineMs"]
     IO.ofExcept <| Hydra.Config.decodeStrictObj json
-      (#["groupedManaged", "reserveWhileCold", "postgres", "identity", "project",
+      (#["groupedManaged", "reserveWhileCold", "workerActivationBarrier", "postgres", "identity", "project",
         "jobset", "managedWarmQueue", "receiver", "directory"] ++ route)
       (fun fields =>
         Hydra.Config.fieldWith fields "postgres"
@@ -317,7 +317,7 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
 private def recoverPublished (psql nix nixStore file : System.FilePath) (token : String) : IO Unit := do
   let json ← Hydra.Cli.parseJsonFile file
   let (grouped, p) ← IO.ofExcept <| Hydra.Config.decodeStrictObj json
-    #["groupedManaged", "reserveWhileCold", "project", "jobset",
+    #["groupedManaged", "reserveWhileCold", "workerActivationBarrier", "project", "jobset",
       "managedWarmQueue", "receiver", "directory", "trustedPublicKey", "cache", "privateS3Cache"]
     (fun fields =>
       Prod.mk <$>

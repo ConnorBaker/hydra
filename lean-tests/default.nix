@@ -120,7 +120,7 @@ let
     if [[ "''${file#*-}" == EvaluatorReportChunks.lean || "''${file#*-}" == EvaluatorOpenSource.lean ]]; then duration=300s; fi
     if [[ "''${file#*-}" == PostgresEvaluationRanges.lean ]]; then duration=300s; fi
     # Multi-process Nix/PostgreSQL fixtures can exceed 60s under remote builder load.
-    if [[ "''${file#*-}" == SharedRealization.lean || "''${file#*-}" == EvaluatorOutageProgress.lean || "''${file#*-}" == SetupReceiptRecovery.lean || "''${file#*-}" == SetupPrecommitRecovery.lean || "''${file#*-}" == SetupPartialInterruption.lean || "''${file#*-}" == SealedMultiPageRecovery.lean || "''${file#*-}" == PrejoinCrossVersionReplay.lean || "''${file#*-}" == SharedGroupEvaluationBudget.lean || "''${file#*-}" == HostGroupElection.lean || "''${file#*-}" == PostgresEvaluator.lean ]]; then duration=180s; fi
+    if [[ "''${file#*-}" == SharedRealization.lean || "''${file#*-}" == EvaluatorOutageProgress.lean || "''${file#*-}" == SetupReceiptRecovery.lean || "''${file#*-}" == SetupPrecommitRecovery.lean || "''${file#*-}" == SetupPartialInterruption.lean || "''${file#*-}" == SealedMultiPageRecovery.lean || "''${file#*-}" == PrejoinCrossVersionReplay.lean || "''${file#*-}" == SharedGroupEvaluationBudget.lean || "''${file#*-}" == HostGroupElection.lean || "''${file#*-}" == HostGroupFencedActivation.lean || "''${file#*-}" == PostgresEvaluator.lean ]]; then duration=180s; fi
     # Stock Nix collection can scan the outer process table in some builders.
     if [[ "''${file#*-}" == ManagedNixHandover.lean || "''${file#*-}" == StoreRetention.lean ]]; then duration=120s; fi
     ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
@@ -930,6 +930,12 @@ let
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/host-group-services.conf"
     check_lean --run ${./control/HostGroupElection.lean} \
       "$pg_bin/psql" "$TMPDIR/host-group-services.conf" "$TMPDIR/host-group"
+    "$pg_bin/createdb" h16_plain
+    "$pg_bin/createdb" h16_barrier
+    printf '[h16_plain]\nhost=%s\nport=%s\ndbname=h16_plain\nuser=%s\n[h16_barrier]\nhost=%s\nport=%s\ndbname=h16_barrier\nuser=%s\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/host-group-h16-services.conf"
+    check_lean --run ${./control/HostGroupFencedActivation.lean} \
+      "$pg_bin/psql" "$TMPDIR/host-group-h16-services.conf" "$TMPDIR/host-group-h16"
     for out_db in outage_managed outage_eval_a outage_eval_b; do
       "$pg_bin/createdb" "$out_db"
       printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\n' \
