@@ -295,7 +295,7 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
 private def recoverPublished (psql nix nixStore file : System.FilePath) (token : String) : IO Unit := do
   let json ← Hydra.Cli.parseJsonFile file
   let (grouped, p) ← IO.ofExcept <| Hydra.Config.decodeStrictObj json
-    #["groupedManaged", "reserveWhileCold", "workerActivationBarrier", "project", "jobset",
+    #["groupedManaged", "reserveWhileCold", "scalerElection", "workerActivationBarrier", "project", "jobset",
       "managedWarmQueue", "receiver", "directory", "trustedPublicKey", "cache", "privateS3Cache"]
     (fun fields =>
       Prod.mk <$>

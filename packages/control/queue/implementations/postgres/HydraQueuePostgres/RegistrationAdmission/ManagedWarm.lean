@@ -530,17 +530,6 @@ private def pendingHeldLocksSql (parent : String) (targetOp targetClaimant : UIn
         AND assignment = {assignment} AND descriptor = {targetDesc.sqlBytea};
     IF NOT FOUND THEN RAISE EXCEPTION 'target grant descriptor mismatch'; END IF;"
 
-private def checkFallbackActivation (read : String → IO String) (claimant : UInt64) : IO Bool := do
-  let table := ResourceReservedPostgres.table
-  let hasTable ← read s!"SELECT to_regclass('{table}.warm_worker_activations') IS NOT NULL"
-  if hasTable != "t" then return true
-  let active ← read s!"SELECT EXISTS (
-    SELECT 1 FROM {table}.warm_worker_activations a
-    JOIN {table}.warm_workers w USING (claimant)
-    WHERE a.claimant = {claimant} AND a.activated
-      AND w.instance IS NOT NULL AND a.activated_instance = w.instance)"
-  return active == "t"
-
 /-- Retire an unused held assignment, unconditionally preserving `claimed`
 launches without fencing them. With `requireReplacement = true`, performs
 replacement or no-change atomically. -/
@@ -705,16 +694,72 @@ public def replanQuiesced (writer : Tx) (config : Identity.Config) (history scop
       decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = fallbackClaimant))
     | throw (IO.userError "fallback claimant is not another enrolled alternative")
   unless ← admissible fallbackClaimant do return .fallbackUnavailable
-  unless ← checkFallbackActivation (writer · true) fallbackClaimant do
-    return .fallbackUnavailable
+  let _ := openPool
   let nextInput := (o.inputs nextIdx).call
-  let (_, store) ← openPool targetClaimant
-  match ← store.grant key nextInput.operation {nextInput.request with expected := some a} with
-  | .grant (.recorded (.granted nextAssign)) =>
-    unless nextAssign == a + 1 do throw (IO.userError "unexpected replacement assignment number")
-    return .replanned fallbackClaimant nextInput.operation nextAssign
-  | .reservationRefused => return .fallbackOccupied
-  | .grant _ => return .fallbackOccupied
+  let limits ← ResourceReservedPostgres.ordered config.pool config.limits
+  let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextInput.request.descriptor)
+  let quota := ResourceReservedPostgres.vector (limits.map fun l => toString l.maximum)
+  let nextDesc ← IO.ofExcept <| Hydra.Sql.Postgres.PgHex.parse
+    (← Sql.encodeDispatchDescriptor nextInput.request.descriptor)
+  let nextAssign := a + 1
+  let sql := s!"{ResourceReservedPostgres.lock}
+    DO $replan_quiesced$
+    DECLARE
+      demand bigint[] := {demand};
+      quota bigint[] := {quota};
+      act_ok boolean := true;
+      res text;
+    BEGIN
+      PERFORM set_config('hydra.replan_outcome', 'error', true);
+      PERFORM 1 FROM {table}.recoverable_requests
+        WHERE {parent} AND state = 'pending' AND winning_operation = {grant.row.call.operation} FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'grant is not a pending released assignment on the target claimant'; END IF;
+      PERFORM 1 FROM {table}.slot_grants
+        WHERE {parent} AND operation = {grant.row.call.operation} AND NOT held FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'grant is not a pending released assignment on the target claimant'; END IF;
+      IF NOT EXISTS (SELECT 1 FROM {table}.launches
+          WHERE {parent} AND assignment = {a}
+            AND (state = 'retired-unused' OR (state = 'retired-claimed' AND quiet_evidence IS NOT NULL))) THEN
+        RAISE EXCEPTION 'released assignment lacks authoritative launch closure evidence';
+      END IF;
+      IF to_regclass('{table}.warm_worker_activations') IS NOT NULL THEN
+        EXECUTE 'SELECT EXISTS (
+          SELECT 1 FROM {table}.warm_worker_activations a
+          JOIN {table}.warm_workers w USING (claimant)
+          WHERE a.claimant = $1 AND a.activated
+            AND w.instance IS NOT NULL AND a.activated_instance = w.instance)'
+          INTO act_ok USING {fallbackClaimant}::numeric;
+        IF NOT act_ok THEN
+          PERFORM set_config('hydra.replan_outcome', 'fallback-unavailable', true);
+          RETURN;
+        END IF;
+      END IF;
+      IF EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextInput.operation}) THEN
+        PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
+        RETURN;
+      END IF;
+      IF EXISTS (SELECT 1 FROM generate_subscripts(quota, 1) AS i
+          WHERE demand[i] > quota[i] - (
+            SELECT COALESCE(sum(s.charges[i]), 0) FROM {table}.slot_grants s WHERE s.held
+          )) THEN
+        PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
+        RETURN;
+      END IF;
+      res := {table}.record_grant_request({key.request}, {key.generation}, {nextInput.operation},
+        {fallbackClaimant}, '{a}', {nextDesc.sqlBytea});
+      IF res IS DISTINCT FROM '{nextAssign}' THEN
+        RAISE EXCEPTION 'unexpected replacement assignment result: %', res;
+      END IF;
+      INSERT INTO {table}.slot_grants (request_id, generation, operation, held, charges)
+        VALUES ({key.request}, {key.generation}, {nextInput.operation}, true, demand);
+      PERFORM set_config('hydra.replan_outcome', 'replanned', true);
+    END $replan_quiesced$;
+    SELECT current_setting('hydra.replan_outcome');"
+  match ← writer sql false with
+  | "fallback-unavailable" => return .fallbackUnavailable
+  | "fallback-occupied" => return .fallbackOccupied
+  | "replanned" => return .replanned fallbackClaimant nextInput.operation nextAssign
+  | other => throw (IO.userError s!"unexpected quiesced replan outcome: {other}")
 
 end Replan
 end Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm

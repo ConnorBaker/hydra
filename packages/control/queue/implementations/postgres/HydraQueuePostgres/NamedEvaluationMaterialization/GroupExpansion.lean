@@ -368,10 +368,21 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
           WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
             AND t.tgname = 'guard_activation_barrier'
             AND NOT t.tgisinternal) THEN 'absent'
-      ELSE 'incomplete'
+      WHEN to_regclass('{table}.warm_worker_activations') IS NULL THEN 'missing_table'
+      WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid = to_regclass('{table}.recoverable_grants')
+            AND t.tgname = 'guard_activation_barrier'
+            AND NOT t.tgisinternal) THEN 'missing_trigger'
+      ELSE 'disabled_trigger'
     END" true
-  if barrierStatus == "incomplete" then
+  match barrierStatus with
+  | "missing_table" =>
+    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing warm_worker_activations table; provision a fresh fleet")
+  | "missing_trigger" =>
     throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing guard_activation_barrier trigger on recoverable_grants; provision a fresh fleet")
+  | "disabled_trigger" =>
+    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: guard_activation_barrier trigger on recoverable_grants is disabled; provision a fresh fleet")
+  | _ => pure ()
   -- Step 1: lock pool and record migration in upfront-provisioned group_migrations.
   let ensureSql := s!"
     DO $lock_pool$ BEGIN

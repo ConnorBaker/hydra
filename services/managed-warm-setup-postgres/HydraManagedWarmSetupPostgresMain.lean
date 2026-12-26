@@ -838,7 +838,10 @@ private def runFreshSetup (psql : System.FilePath) (c : Setup) (raw : Json) (con
 private def runAttachGroup (psql path : System.FilePath) (continuing verifyJournal : Bool) : IO Unit := do
   let raw ← Hydra.Cli.parseJsonFile path
   let (c, grouped, existing, evalLimits, election) ← IO.ofExcept <| Hydra.Config.decodeObj raw fun fields =>
-    (fun c g ex el => (c, g, ex, fields.get? "evaluationResourceLimits", el)) <$>
+    (fun _ c g ex el => (c, g, ex, fields.get? "evaluationResourceLimits", el)) <$>
+      (match fields.get? "workerActivationBarrier" with
+       | some .null => .fail (setupRefusalStyle.unsupportedKey "workerActivationBarrier")
+       | _ => .ok ()) <*>
       Hydra.Config.Validate.ofExcept (Lean.fromJson? (α := Setup) raw) <*>
       Hydra.Config.fieldD fields "groupedManaged" false <*>
       Hydra.Config.field (α := ExistingManaged) fields "existingManaged" <*>

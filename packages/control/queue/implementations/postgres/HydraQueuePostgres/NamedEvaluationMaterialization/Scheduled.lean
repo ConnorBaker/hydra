@@ -418,7 +418,8 @@ public def serviceTargetSchema : Hydra.Config.SchemaObj Unit :=
 `scalerElection`, `workerActivationBarrier`, and optionally `controlledIntake`,
 which is rejected when `true` using `style.incompatibleKey`). -/
 public def groupedModeFlagsSchema (style : RefusalStyle)
-    (allowControlledIntake : Bool := true) : Hydra.Config.SchemaObj GroupedModeFlags :=
+    (allowControlledIntake : Bool := true) (allowScalerElection : Bool := true) :
+    Hydra.Config.SchemaObj GroupedModeFlags :=
   let optFlag (key : String) (rejectTrue : Bool := false) : Hydra.Config.SchemaObj Bool :=
     ⟨#[key], fun obj =>
       match obj.get? key with
@@ -432,10 +433,13 @@ public def groupedModeFlagsSchema (style : RefusalStyle)
   let controlledSchema : Hydra.Config.SchemaObj Bool :=
     if allowControlledIntake then optFlag "controlledIntake" (rejectTrue := true)
     else ⟨#[], fun _ => .ok false⟩
+  let electionSchema : Hydra.Config.SchemaObj Bool :=
+    if allowScalerElection then optFlag "scalerElection"
+    else ⟨#[], fun _ => .ok false⟩
   GroupedModeFlags.mk <$>
     optFlag "reserveWhileCold" <*>
     controlledSchema <*>
-    optFlag "scalerElection" <*>
+    electionSchema <*>
     optFlag "workerActivationBarrier"
 
 /-- Schema validating a grouped `ScheduledConfig.History` object, rejecting

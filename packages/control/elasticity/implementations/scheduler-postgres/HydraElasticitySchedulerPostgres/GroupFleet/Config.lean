@@ -227,7 +227,8 @@ def GroupConfig.read (raw : Json) : Except String GroupConfig :=
   let schema : Hydra.Config.SchemaObj Unit :=
     Hydra.Config.SchemaObj.allow #["groupedManaged", "project", "jobset", "host", "port",
       "admissionBatch", "realizationBatch", "interval", "remotePlanner"] *>
-    NamedEvaluationMaterialization.Postgres.ScheduledConfig.groupedModeFlagsSchema style (allowControlledIntake := false) *>
+    NamedEvaluationMaterialization.Postgres.ScheduledConfig.groupedModeFlagsSchema style
+      (allowControlledIntake := false) (allowScalerElection := true) *>
     Hydra.Config.SchemaObj.nestedObj "managedWarmQueue"
       (NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config.groupedSchema style (allowNull := false))
       style.unsupportedKey (allowNull := false) *>
@@ -251,7 +252,8 @@ def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig :=
   let schema : Hydra.Config.SchemaObj Unit :=
     Hydra.Config.SchemaObj.allow #["groupedManaged", "admissionBatch", "realizationBatch",
       "interval", "remotePlanner"] *>
-    NamedEvaluationMaterialization.Postgres.ScheduledConfig.groupedModeFlagsSchema style (allowControlledIntake := false) *>
+    NamedEvaluationMaterialization.Postgres.ScheduledConfig.groupedModeFlagsSchema style
+      (allowControlledIntake := false) (allowScalerElection := false) *>
     Hydra.Config.SchemaObj.fieldWith "lanes"
       (fun json =>
         (Hydra.Config.decodeArray json (fun item =>

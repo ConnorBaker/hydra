@@ -63,13 +63,22 @@ public def hasActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
           WHERE t.tgrelid = to_regclass('hydra_resource_reserved.recoverable_grants')
             AND t.tgname = 'guard_activation_barrier'
             AND NOT t.tgisinternal) THEN 'absent'
-      ELSE 'incomplete'
+      WHEN to_regclass('hydra_resource_reserved.warm_worker_activations') IS NULL THEN 'missing_table'
+      WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+          WHERE t.tgrelid = to_regclass('hydra_resource_reserved.recoverable_grants')
+            AND t.tgname = 'guard_activation_barrier'
+            AND NOT t.tgisinternal) THEN 'missing_trigger'
+      ELSE 'disabled_trigger'
     END"
   match status with
   | "complete" => return true
   | "absent" => return false
-  | _ =>
+  | "missing_table" =>
+    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing warm_worker_activations table; provision a fresh fleet")
+  | "missing_trigger" =>
     throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: missing guard_activation_barrier trigger on recoverable_grants; provision a fresh fleet")
+  | _ =>
+    throw (IO.userError "[known_refusal] incomplete workerActivationBarrier schema: guard_activation_barrier trigger on recoverable_grants is disabled; provision a fresh fleet")
 
 /-- Check whether this managed warm fleet was provisioned with the fenced
 worker activation barrier (`hydra_resource_reserved.warm_worker_activations`). -/

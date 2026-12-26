@@ -719,7 +719,7 @@ public def reconcileLane (managedTx ledgerReadTx : Tx) (ledgerHistory : String)
   for c in snap.checks do
     let isTerminal := c.reqState == "succeeded" || c.reqState == "failed" || c.reqState == "cancelled"
     if c.slotStatus == "released" || (isTerminal && c.slotStatus != "held") ||
-        (releaseIfAbsent && c.slotStatus == "absent") then
+        (releaseIfAbsent && c.slotStatus == "absent" && c.swappingFrom.isNone) then
       toRelease := toRelease.push (c.request, c.generation, c.operation)
     else if let some predOp := c.swappingFrom then
       if c.slotStatus == "held" && !c.predHeld then

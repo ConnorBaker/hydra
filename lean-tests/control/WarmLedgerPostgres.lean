@@ -500,7 +500,7 @@ def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
   reject (owner.ledger.reopen 19 foreign) "rebound an unclaimed held grant"
   let .grant (.recorded (.granted 0)) ← old.grant key 1 request
     | throw (IO.userError "term change prevented historical replay")
-  let binding : Binding := ⟨key, d⟩
+  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨key, d⟩
   let occurrence := scope.identity binding
   check ((← raw.claimAt (route c) worker key d occurrence) == .acquired) "preclaim charge lost"
   check (← owner.publish 19 3 (some worker)) "successor admission refused"
@@ -782,7 +782,7 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   let b ← IO.ofExcept (WorkerInstance.parse "actor-B")
   let older ← IO.ofExcept (WorkerInstance.parse "legacy-current")
   let d ← assignment
-  let binding : Binding := ⟨key, d⟩
+  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨key, d⟩
   let original := scope.identity binding
   demand ledger true (some older) 1
   check ((← pool.readInstance key d original) == some b) "claimant lifetime changed on replacement"
@@ -812,7 +812,7 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   check (!(← pool.store.release key 0)) "released twice"
 
   let fresh : Key := ⟨42, 0⟩
-  let freshBinding : Binding := ⟨fresh, d⟩
+  let freshBinding : Hydra.Agent.ExecutionBoundary.Binding := ⟨fresh, d⟩
   let freshIdentity := scope.identity freshBinding
   pool.store.reserve fresh
   discard <| pool.store.grant fresh 1 ⟨19, none, d.descriptor⟩
@@ -823,7 +823,7 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   let readFresh := pool.admission.readLaunchableAt (route c) a ⟨fresh, d⟩ freshIdentity
   check (← readFresh).isSome "failed to observe the current retained admission"
   let sibling : Key := ⟨44, 0⟩
-  let siblingBinding : Binding := ⟨sibling, d⟩
+  let siblingBinding : Hydra.Agent.ExecutionBoundary.Binding := ⟨sibling, d⟩
   let siblingIdentity := scope.identity siblingBinding
   pool.store.reserve sibling
   discard <| pool.store.grant sibling 1 ⟨19, none, d.descriptor⟩
