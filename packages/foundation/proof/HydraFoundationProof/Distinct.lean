@@ -137,6 +137,35 @@ theorem List.mem_distinct {α : Type} [BEq α] [LawfulBEq α] [Hashable α] [Law
   simp only [List.distinct, Array.distinct, Array.distinctBy, Array.mem_toList_iff, mem_distinctByGo]
   simp [Std.HashSet.mem_iff_contains, Std.HashSet.contains_emptyWithCapacity]
 
+/-! ## `StrictSortedBy` laws -/
+
+namespace StrictSortedBy
+
+/-- Membership in a `StrictSortedBy` produced by `ofArray` coincides with membership in `xs`. -/
+theorem ofArray_mem_iff {α : Type u} {β : Type v} {key : α → β}
+    [LT β] [LE β] [DecidableLT β] [DecidableLE β]
+    {lt_trans : ∀ {x y z : β}, x < y → y < z → x < z} {errMsg : String}
+    {xs : Array α} {r : StrictSortedBy key}
+    (h : StrictSortedBy.ofArray key lt_trans errMsg xs = .ok r) (x : α) :
+    x ∈ r.entries ↔ x ∈ xs := by
+  simpa only [Array.mem_toList_iff] using (StrictSortedBy.ofArray_perm h).mem_iff
+
+/-- A `StrictSortedBy` produced by `ofArray` preserves element count. -/
+theorem ofArray_size_eq {α : Type u} {β : Type v} {key : α → β}
+    [LT β] [LE β] [DecidableLT β] [DecidableLE β]
+    {lt_trans : ∀ {x y z : β}, x < y → y < z → x < z} {errMsg : String}
+    {xs : Array α} {r : StrictSortedBy key}
+    (h : StrictSortedBy.ofArray key lt_trans errMsg xs = .ok r) :
+    r.size = xs.size := by
+  have hp := (StrictSortedBy.ofArray_perm h).length_eq
+  simpa [StrictSortedBy.size] using hp
+
+/-- `r.size` equals `r.entries.size`. -/
+theorem size_eq {α : Type u} {β : Type v} {key : α → β} [LT β]
+    (r : StrictSortedBy key) : r.size = r.entries.size := rfl
+
+end StrictSortedBy
+
 /-! ## `CanonicalRoster` laws -/
 
 namespace CanonicalRoster
@@ -160,7 +189,7 @@ theorem ofArray_size_eq {xs : Array UInt64} {r : CanonicalRoster}
     (h : CanonicalRoster.ofArray xs = .ok r) :
     r.size = xs.size := by
   have hp := (ofArray_perm h).length_eq
-  simpa [CanonicalRoster.size] using hp
+  simpa [CanonicalRoster.size, StrictSortedBy.size, CanonicalRoster.claimants] using hp
 
 /-- Membership in `expand existing additions` is the union of both rosters. -/
 theorem expand_mem_iff {existing additions r : CanonicalRoster}
@@ -172,7 +201,8 @@ theorem expand_mem_iff {existing additions r : CanonicalRoster}
 theorem expand_size_eq {existing additions r : CanonicalRoster}
     (h : CanonicalRoster.expand existing additions = .ok r) :
     r.size = existing.size + additions.size := by
-  simpa [CanonicalRoster.size, Array.size_append] using ofArray_size_eq h
+  simpa [CanonicalRoster.size, StrictSortedBy.size, CanonicalRoster.claimants, Array.size_append]
+    using ofArray_size_eq h
 
 /-- A roster produced by `expand` has no duplicate claimants. -/
 theorem expand_nodup {existing additions r : CanonicalRoster}

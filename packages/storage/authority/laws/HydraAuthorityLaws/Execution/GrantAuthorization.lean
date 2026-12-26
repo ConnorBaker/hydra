@@ -127,11 +127,17 @@ public theorem Step.epoch_change_requires_publish {before after : State Entry} (
   | publish closed => exact ⟨closed, rfl⟩
   | _ => exact (changed rfl).elim
 
+/-- Forgetting routing admission gives a `MonotoneProjection` onto `AuthorityPromotion.State`. -/
+public def projection : AuthorityPromotion.MonotoneProjection (State Entry) Entry where
+  project := State.authority
+  step := Step
+  refines := Step.refines
+
 /-- Forgetting routing admission gives an allowed history of the existing
 journal authority. Withdrawal alone leaves that authority unchanged. -/
 public theorem refines {before after : State Entry} (history : Relation.ReflTransGen Step before after) :
     Relation.ReflTransGen AuthorityPromotion.State.Step before.authority after.authority :=
-  history.trans_induction_on (fun _ => .refl) (fun step => step.refines) (fun _ _ first last => first.trans last)
+  projection.project_steps history
 
 private theorem Step.prior_admission {before after : State Entry} (step : Step before after)
     {epoch : Nat} (old : epoch ≤ before.authority.writer.epoch) (admitted : after.CanUse epoch) : before.CanUse epoch := by
@@ -148,7 +154,7 @@ public theorem cached_route_fenced {before after : State Entry} (closed : before
     (history : Relation.ReflTransGen Step before after) : ¬ after.CanUse before.authority.writer.epoch := by
   induction history with
   | refl => exact fun admitted => admitted.1 closed
-  | tail preceding step ih => exact fun admitted => ih (step.prior_admission (AuthorityPromotion.State.preserves_of_steps (refines preceding)).1 admitted)
+  | tail preceding step ih => exact fun admitted => ih (step.prior_admission (projection.preserves_of_steps preceding).1 admitted)
 
 /-- If each entry up to the served snapshot projects to zero or more
 legal transitions, so does the interval between any two of its prefixes. -/
@@ -165,13 +171,13 @@ authoritative snapshot extends the observation authorized by that reply. -/
 public theorem authorized_reply_survives {before after : State Entry} {epoch : Nat} {snapshot : List Entry}
     (allowed : before.CanAuthorize epoch snapshot) (history : Relation.ReflTransGen Step (before.authorize epoch snapshot allowed) after)
     {laterEpoch : Nat} {laterSnapshot : List Entry} (later : after.CanAuthorize laterEpoch laterSnapshot) : snapshot <+: laterSnapshot :=
-  AuthorityPromotion.State.served_prefix_of_steps (refines history) later.2
+  projection.served_prefix_of_steps history later.2
 
 end State
 
 private theorem served_prefix_of_handoff {Entry : Type*} {before after : State Entry} {epoch : Nat} {snapshot : List Entry}
     (path : Relation.ReflTransGen State.Step before after) (auth : after.CanAuthorize epoch snapshot) : before.authority.protectedLog <+: snapshot :=
-  AuthorityPromotion.State.served_prefix_of_steps (State.refines path) auth.2
+  State.projection.served_prefix_of_steps path auth.2
 
 open Completion GrantRecovery Filter
 

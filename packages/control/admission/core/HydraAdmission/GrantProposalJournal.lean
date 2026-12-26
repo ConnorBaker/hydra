@@ -113,6 +113,18 @@ public def parsePendingRows {OperationId Claimant Descriptor : Type}
     let .pending call ← parseEntry row | throw (IO.userError unexpected)
     return call
 
+/-- Assemble a `GrantProposal.State` from decoded SQL fields and an optional receipt string. -/
+public def buildState {OperationId Claimant Descriptor : Type}
+    (key : Key) (operation : OperationId) (claimant : Claimant)
+    (expected : Option Nat) (descriptor : Descriptor)
+    (receipt : Option String) (parseReceipt : String → IO GrantRecovery.Receipt) :
+    IO (GrantProposal.State OperationId Claimant Descriptor) := do
+  let call : GrantProposal.Call OperationId Claimant Descriptor :=
+    ⟨key, operation, ⟨claimant, expected, descriptor⟩⟩
+  match receipt with
+  | none => return .pending call
+  | some encoded => return .settled call (← parseReceipt encoded)
+
 /-- A caller journal for exact grant recovery. The scope and operation
 identities are supplied by the caller. Write errors can leave the local
 commit uncertain, and an exact retry recovers the committed observation.

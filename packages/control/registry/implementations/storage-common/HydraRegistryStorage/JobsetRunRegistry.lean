@@ -73,15 +73,14 @@ public def RegistrySqlDialect.inventoryScopesSql (d : RegistrySqlDialect) (scope
   let proj := if d.unionScopeOrder == "scope_hex" then "scope_hex" else s!"{d.scopeHexExpr}"
   s!"SELECT {proj} || ' ' || entry FROM ({unionSql}){alias} ORDER BY {d.unionScopeOrder}, invocation;"
 
-private def parseHex (encoded : String) : IO ByteArray :=
-  Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" encoded
-
 private def invalidRun : IO.Error := IO.userError "invalid reply from SQL jobset run registry"
 
 private def parseRun : List String → IO (Run ByteArray ByteArray)
   | [invocation, submission, binding] => do
     let attempt := ⟨← Hydra.Sql.decodeUInt64 invocation, 0⟩
-    return ⟨← parseHex submission, ← parseHex binding, attempt⟩
+    return ⟨← Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" submission,
+            ← Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" binding,
+            attempt⟩
   | _ => throw invalidRun
 
 /-- Recover the accepted request, original input binding, and assigned attempt. -/
@@ -100,7 +99,7 @@ public def parseLookup (answer : String) : IO (Option (Run ByteArray ByteArray))
 
 private def parseEntry (row : String) : IO (ByteArray × Run ByteArray ByteArray) := do
   let trigger :: fields := row.splitOn ":" | throw invalidRun
-  return (← parseHex trigger, ← parseRun fields)
+  return (← Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" trigger, ← parseRun fields)
 
 /-- Decode the last fresh registration seen for one scope. -/
 public def parseLatest (answer : String) : IO (Option (ByteArray × Run ByteArray ByteArray)) :=

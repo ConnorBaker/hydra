@@ -403,8 +403,9 @@ public def winningGrantJoin (scope : RecoverableNamespace) : String := s!"
 
 /-- Validate a 16-byte lowercase-hex UUID identity string or raise `message`. -/
 public def requireHexIdentity (message identity : String) : IO Unit := do
-  unless identity.length == 32 && (Sql.decodeBlob identity).isSome do
-    throw (IO.userError message)
+  match Hydra.Sql.Postgres.PgHex.parse identity (some 16) with
+  | .ok _ => pure ()
+  | .error _ => throw (IO.userError message)
 
 /-- Project `operation:claimant:assignment:hex(descriptor)` from a grant alias. -/
 public def dispatchSelect (qualifier : String) : String :=

@@ -44,37 +44,6 @@ public scoped instance instPartialOrderMap : PartialOrder (Map Key Request Recei
     | some record =>
       exact (ab k record ha).symm
 
-/-- Outcome of a receipt-backed transition that checks replay before evaluating a guard. -/
-public inductive GuardOutcome (Receipt : Type*) where
-  /-- No entry existed and the guard accepted; `receipt` was freshly frozen at the key. -/
-  | fresh (receipt : Receipt)
-  /-- The key already held this exact request; its retained receipt was replayed without checking the guard. -/
-  | replay (receipt : Receipt)
-  /-- The key already held a different request. -/
-  | conflict
-  /-- No entry existed and the guard rejected; the map is unchanged. -/
-  | rejected
-  deriving DecidableEq, BEq, Repr
-
-/-- Check an existing receipt at `key` before evaluating `guard`.
-If `key` already holds `request`, replay its receipt even if `guard` is false.
-If `key` holds a different request, return `.conflict`.
-If `key` is fresh and `guard` holds, freeze the candidate `mkReceipt h` into `map`.
-If `key` is fresh and `guard` fails, leave `map` unchanged and return `.rejected`. -/
-@[expose] public def replayOrGuard [DecidableEq Key] [DecidableEq Request]
-    (map : Map Key Request Receipt) (key : Key) (request : Request)
-    (guard : Prop) [Decidable guard] (mkReceipt : guard → Receipt) :
-    GuardOutcome Receipt × Map Key Request Receipt :=
-  match map key with
-  | some record =>
-    if record.request = request then (.replay record.receipt, map)
-    else (.conflict, map)
-  | none =>
-    if h : guard then
-      let receipt := mkReceipt h
-      (.fresh receipt, updateKey map key (some ⟨request, receipt⟩))
-    else (.rejected, map)
-
 /-- Every `replayOrGuard` step preserves all previously recorded entries. -/
 public theorem replayOrGuard_preserves [DecidableEq Key] [DecidableEq Request]
     (map : Map Key Request Receipt) (key : Key) (request : Request)

@@ -26,6 +26,18 @@ public inductive ReplayResult (Receipt : Type u) where
   | conflict
   deriving DecidableEq, BEq, Repr
 
+/-- Outcome of a receipt-backed transition that checks replay before evaluating a guard. -/
+public inductive GuardOutcome (Receipt : Type u) where
+  /-- No entry existed and the guard accepted; `receipt` was freshly frozen at the key. -/
+  | fresh (receipt : Receipt)
+  /-- The key already held this exact request; its retained receipt was replayed without checking the guard. -/
+  | replay (receipt : Receipt)
+  /-- The key already held a different request. -/
+  | conflict
+  /-- No entry existed and the guard rejected; the map is unchanged. -/
+  | rejected
+  deriving DecidableEq, BEq, Repr
+
 /-- An immutable request-and-receipt pair retained at a key. -/
 @[ext]
 public structure Record (Request : Type u) (Receipt : Type v) where
@@ -84,6 +96,25 @@ is fresh, or return `.conflict` if `key` holds a different request. -/
   | some record =>
     if record.request = request then (.recorded record.receipt, map)
     else (.conflict, map)
+
+/-- Check an existing receipt at `key` before evaluating `guard`.
+If `key` already holds `request`, replay its receipt even if `guard` is false.
+If `key` holds a different request, return `.conflict`.
+If `key` is fresh and `guard` holds, freeze the candidate `mkReceipt h` into `map`.
+If `key` is fresh and `guard` fails, leave `map` unchanged and return `.rejected`. -/
+@[expose] public def replayOrGuard [DecidableEq Key] [DecidableEq Request]
+    (map : Map Key Request Receipt) (key : Key) (request : Request)
+    (guard : Prop) [Decidable guard] (mkReceipt : guard → Receipt) :
+    GuardOutcome Receipt × Map Key Request Receipt :=
+  match map key with
+  | some record =>
+    if record.request = request then (.replay record.receipt, map)
+    else (.conflict, map)
+  | none =>
+    if h : guard then
+      let receipt := mkReceipt h
+      (.fresh receipt, updateKey map key (some ⟨request, receipt⟩))
+    else (.rejected, map)
 
 /-- A map transition preserves every previously recorded `(request, receipt)` entry. -/
 @[expose] public def Preserves (before after : Map Key Request Receipt) : Prop :=

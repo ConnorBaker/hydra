@@ -44,7 +44,8 @@ private def Fields (values : List String) (run : Stored) : Prop :=
   ∃ invocation submission binding,
     values = [invocation, submission, binding] ∧
     Hydra.Sql.decodeUInt64 invocation = pure run.attempt.invocation ∧
-    parseHex submission = pure run.request ∧ parseHex binding = pure run.binding
+    Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" submission = pure run.request ∧
+    Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" binding = pure run.binding
 
 /-- Raw response from a committed registration transaction. The match is
 against the prior row and remaining capacity in the supplied owner order. -/
@@ -198,7 +199,8 @@ public def pageQuery (pin : Assignment) (scope : ByteArray) (after : UInt64) (li
 
 /-- The four SQL fields, before the registry constructs a run. -/
 private def EntryFields (line : String) (row : Entry) : Prop :=
-  ∃ trigger fields, line.splitOn ":" = trigger :: fields ∧ parseHex trigger = pure row.1 ∧
+  ∃ trigger fields, line.splitOn ":" = trigger :: fields ∧
+    Hydra.Sql.decodeBlobIO "invalid blob from SQL jobset run registry" trigger = pure row.1 ∧
     Fields fields row.2
 
 /-- Provider obligation at one owner prefix. Require every line in order,

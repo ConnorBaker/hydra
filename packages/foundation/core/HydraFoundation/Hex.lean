@@ -136,6 +136,15 @@ public def decodeExact (encoded : String) (size? : Option Nat := none) : Option 
 @[expose] public def bytesToNat (bytes : ByteArray) : Nat :=
   bytes.foldl (fun acc b => acc * 256 + b.toNat) 0
 
+/-- Parse a non-empty hexadecimal string of at most 8 digits (case-insensitive)
+as an unsigned 32-bit natural number. -/
+public def parseUInt32Hex? (text : String) : Option Nat :=
+  if text.isEmpty || text.length > 8 then none
+  else
+    text.toLower.toList.foldlM (fun result digit => do
+      let value ← readHexDigit digit
+      return 16 * result + value) 0
+
 /-- Byte sequence represented externally as canonical lowercase hexadecimal text.
 JSON instances live in `HydraFoundation.Config` to keep this module JSON-free. -/
 public structure HexBytes where

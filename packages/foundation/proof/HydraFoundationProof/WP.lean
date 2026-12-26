@@ -833,4 +833,18 @@ public theorem Array.forIn_EIO_inv {ε α β : Type} {xs : Array α} {init out :
   rw [← Array.forIn_toList] at run
   exact inv xs.toList init s hinit run
 
+/-- Extract a postcondition on a known `Except.ok a` outcome from a Hoare triple. -/
+public theorem of_except_ok {ε α : Type} {x : Except ε α} {a : α} {P : Prop}
+    (h : x = .ok a) (ht : Triple x True (fun r => r = a → P) (fun _ => True)) : P := by
+  have hwp := ht.le_wp trivial
+  rw [h] at hwp
+  simp only [WP.wp, WP.trans, PredTrans.apply_mk, pushExcept] at hwp
+  exact hwp trivial
+
+/-- Recover `act s = .ok a t` from projections of `EIO.toBaseIO act s`. -/
+public theorem EIO.toBaseIO_ok {ε α : Type} {act : EIO ε α} {a : α} {s t : World}
+    (h1 : (EIO.toBaseIO act s).1 = .ok a) (h2 : (EIO.toBaseIO act s).2 = t) :
+    act s = .ok a t :=
+  EIO.toBaseIO_eq_ok.mp (by cases heq : EIO.toBaseIO act s; simp_all)
+
 end Hydra.WP

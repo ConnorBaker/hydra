@@ -84,7 +84,7 @@ public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
   -- Preserve caller limit ordering when `limits` is already canonical; otherwise
   -- fall back to name-keyed lookup so uncanonical `limits` keep exact behavior.
   if canonicalLimits.entries == limits then
-    canonicalDemand.alignTo canonicalLimits |>.mapError fun _ =>
+    (canonicalDemand.alignTo canonicalLimits).map Subtype.val |>.mapError fun _ =>
       "PostgreSQL resource demand requires configured names and signed 64-bit quantities"
   else
     let amounts := Std.HashMap.ofList (binding.demand.toList.map fun c => (c.name, c.units))

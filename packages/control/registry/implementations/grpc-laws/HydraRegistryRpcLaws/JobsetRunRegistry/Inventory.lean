@@ -190,7 +190,7 @@ public theorem Exchange.retained {run : Run ByteArray ByteArray} {before}
     (steps : Relation.ReflTransGen (Promotion.Step (Issued authority calls) scope) before cut.active)
     (protectedRow : (trigger, run) ∈ before.protectedLog) :
     (Grpc.client authority endpoint resolve).lookup scope trigger s = .ok (some run) t :=
-  ((exchange.observation served).2 run).1.mpr ((AuthorityPromotion.State.served_prefix_of_steps (Promotion.history steps) cut.served).subset protectedRow)
+  ((exchange.observation served).2 run).1.mpr (((Promotion.projection (Issued authority calls) scope).served_prefix_of_steps steps cut.served).subset protectedRow)
 
 end Lookup
 
