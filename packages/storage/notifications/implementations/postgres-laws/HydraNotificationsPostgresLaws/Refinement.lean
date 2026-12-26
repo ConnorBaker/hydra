@@ -71,16 +71,19 @@ private theorem literal_ok {α : Type} [DecidableEq α] [ToJson α] [FromJson α
     (valid : Canonical α) (value : α) : literal value = pure (blob (encode value)) := by
   simp [literal, valid value invalid, blob]
 
-private theorem decodeWriteResult_eq : decodeWriteResult = RawSql.decodeTag invalid := by
-  funext a; unfold decodeWriteResult RawSql.decodeTag; split <;> first | rfl | (split <;> simp_all)
+private theorem decodeWriteResult_eq : decodeWriteResult = RawSql.decodeTag invalid :=
+  RawSql.decodeTag_eq (fun a => by unfold decodeWriteResult; rfl)
 
-private theorem decodeTag_ok (w : World) (result : WriteResult) :
-    RawSql.decodeTag invalid (tag result) w = .ok result w :=
-  RawSql.decodeTag_ok (by intro r; cases r <;> rfl) w result
+private theorem tag_eq_encodeTag (r : WriteResult) : tag r = RawSql.encodeTag r := by
+  cases r <;> rfl
 
 variable {I D P R : Type}
   [ToJson I] [FromJson I] [ToJson D] [FromJson D]
   [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+
+private theorem toJournalSpec {raw : Raw} {state : State I D P R} (j : Journal raw state) :
+    RawSql.JournalSpec raw state :=
+  ⟨j.represents, j.key, j.destination, j.payload, j.evidence⟩
 
 public def Returned (history : History) (scope : String) (raw after : Raw) (op : Mutation) (s t : World) : Prop :=
   ∃ answer, Committed op raw after answer ∧ history.run (op.sql scope) s = .ok answer t
@@ -124,16 +127,34 @@ private theorem acknowledge_sql (journal : Journal raw state) (history : History
   simp only [History.store, literal_ok journal.key, literal_ok journal.destination,
     literal_ok journal.payload, literal_ok journal.evidence, pure_bind, write, decodeWriteResult_eq]; rfl
 
-public theorem Lookup.result (h : Lookup history scope raw state id s t) :
-    (history.store scope : Store I D P R).lookup id s = .ok (state id) t := by
-  obtain ⟨_, frame, run⟩ := h.run
-  exact RawSql.lookup_result (invalid := invalid) h.represents h.destination h.payload h.evidence
-    (by simp only [History.store, literal_ok h.key, pure_bind]; rfl) run frame
+section
+omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
+private theorem Record.toSpec (h : Record history scope raw after state row s t) :
+    RawSql.RecordSpec raw after state row (history.run (Mutation.sql ⟨encodeRow row, none⟩ scope)) s t :=
+  let ⟨_, done, run⟩ := h.run
+  ⟨toJournalSpec h.toJournal, done.effect.2, (tag_eq_encodeTag _).symm ▸ done.effect.1 ▸ run⟩
+private theorem LostRecord.toSpec (h : LostRecord history scope raw after state row error s t) :
+    RawSql.LostRecordSpec raw after state row (history.run (Mutation.sql ⟨encodeRow row, none⟩ scope)) error s t :=
+  let ⟨_, done, run⟩ := h.run
+  ⟨toJournalSpec h.toJournal, done.effect.2, run⟩
+private theorem Acknowledge.toSpec (h : Acknowledge history scope raw after state row receipt s t) :
+    RawSql.AcknowledgeSpec raw after state row receipt (history.run (Mutation.sql ⟨encodeRow row, some (encode receipt)⟩ scope)) s t :=
+  let ⟨_, done, run⟩ := h.run
+  ⟨toJournalSpec h.toJournal, done.effect.2, (tag_eq_encodeTag _).symm ▸ done.effect.1 ▸ run⟩
+private theorem LostAcknowledge.toSpec (h : LostAcknowledge history scope raw after state row receipt error s t) :
+    RawSql.LostAcknowledgeSpec raw after state row receipt (history.run (Mutation.sql ⟨encodeRow row, some (encode receipt)⟩ scope)) error s t :=
+  let ⟨_, done, run⟩ := h.run
+  ⟨toJournalSpec h.toJournal, done.effect.2, run⟩
+end
 
+public theorem Lookup.result (h : Lookup history scope raw state id s t) :
+    (history.store scope : Store I D P R).lookup id s = .ok (state id) t :=
+  RawSql.LookupSpec.result (invalid := invalid) ⟨toJournalSpec h.toJournal, h.run⟩
+    (by simp only [History.store, literal_ok h.key, pure_bind]; rfl)
 public theorem Pending.inventory (h : Pending history scope raw state s t) :
     ∃ rows, (history.store scope : Store I D P R).pending s = .ok rows t ∧
       (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup :=
-  RawSql.pending_inventory h.represents h.key h.destination h.payload rfl h.run
+  RawSql.PendingSpec.inventory (invalid := invalid) ⟨toJournalSpec h.toJournal, h.run⟩ rfl
 
 section
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
@@ -148,41 +169,29 @@ public theorem LostAcknowledge.effect (h : LostAcknowledge history scope raw aft
 end
 
 public theorem Record.result (h : Record history scope raw after state row s t) :
-    (history.store scope : Store I D P R).record row s = .ok (state.record row.id row.binding).1 t := by
-  obtain ⟨_, done, run⟩ := h.run; rw [done.effect.1] at run
-  exact RawSql.record_result h.represents h.key h.destination h.payload (record_sql h.toJournal history scope row) run decodeTag_ok
-
+    (history.store scope : Store I D P R).record row s = .ok (state.record row.id row.binding).1 t :=
+  h.toSpec.result (record_sql h.toJournal history scope row)
 public theorem Acknowledge.result (h : Acknowledge history scope raw after state row receipt s t) :
     (history.store scope : Store I D P R).acknowledge row receipt s =
-      .ok (state.acknowledge row.id row.binding receipt).1 t := by
-  obtain ⟨_, done, run⟩ := h.run; rw [done.effect.1] at run
-  exact RawSql.acknowledge_result h.represents h.key h.destination h.payload h.evidence
-    (acknowledge_sql h.toJournal history scope row receipt) run decodeTag_ok
-
+      .ok (state.acknowledge row.id row.binding receipt).1 t :=
+  h.toSpec.result (acknowledge_sql h.toJournal history scope row receipt)
 public theorem LostRecord.result (h : LostRecord history scope raw after state row error s t) :
     (history.store scope : Store I D P R).record row s = .error error t :=
-  RawSql.lost_result (record_sql h.toJournal history scope row) h.run.choose_spec.2
-
+  h.toSpec.result (record_sql h.toJournal history scope row)
 public theorem LostAcknowledge.result (h : LostAcknowledge history scope raw after state row receipt error s t) :
     (history.store scope : Store I D P R).acknowledge row receipt s = .error error t :=
-  RawSql.lost_result (acknowledge_sql h.toJournal history scope row receipt) h.run.choose_spec.2
-
+  h.toSpec.result (acknowledge_sql h.toJournal history scope row receipt)
 section
 omit [DecidableEq R]
 public theorem Record.committed (h : Record history scope raw after state row s t) :
-    Represents after (state.record row.id row.binding).2 :=
-  RawSql.record_committed h.represents h.key h.destination h.payload h.effect
+    Represents after (state.record row.id row.binding).2 := h.toSpec.committed
 public theorem LostRecord.committed (h : LostRecord history scope raw after state row error s t) :
-    Represents after (state.record row.id row.binding).2 :=
-  RawSql.record_committed h.represents h.key h.destination h.payload h.effect
+    Represents after (state.record row.id row.binding).2 := h.toSpec.committed
 end
-
 public theorem Acknowledge.committed (h : Acknowledge history scope raw after state row receipt s t) :
-    Represents after (state.acknowledge row.id row.binding receipt).2 :=
-  RawSql.acknowledge_committed h.represents h.key h.destination h.payload h.evidence h.effect
+    Represents after (state.acknowledge row.id row.binding receipt).2 := h.toSpec.committed
 public theorem LostAcknowledge.committed (h : LostAcknowledge history scope raw after state row receipt error s t) :
-    Represents after (state.acknowledge row.id row.binding receipt).2 :=
-  RawSql.acknowledge_committed h.represents h.key h.destination h.payload h.evidence h.effect
+    Represents after (state.acknowledge row.id row.binding receipt).2 := h.toSpec.committed
 
 /-- After a lost first receipt commit, a retry can only replay it or conflict. -/
 public theorem LostAcknowledge.retry

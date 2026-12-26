@@ -323,13 +323,6 @@ end Preservation
 
 end Execution
 
-section Observation
-
-variable {Id Destination Payload View : Type} [BEq Id]
-local notation "Row" => Occurrence Id Destination Payload
-
-end Observation
-
 end Runtime
 
 end Hydra.Controller.Notifications
