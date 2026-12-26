@@ -11,6 +11,7 @@ import HydraElasticityPostgres.Managed
 import HydraFoundation.Cli
 import HydraNixExecution.LaunchScope.Preparation
 import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.GroupEvaluationBudget
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import HydraSqlPostgres.Service
@@ -105,7 +106,7 @@ private def checkGroupQueue (fields : Hydra.Config.JsonObj) (c : ScheduledConfig
     | .error err => .fail err
     | .ok queue =>
       let topCheck := Hydra.Config.checkFields queue #["evaluator", "destination", "scope", "wireHistory",
-        "evaluationPlacement", "rule"] unsupported
+        "evaluationPlacement", "rule", "evaluationGroupBudget"] unsupported
       let histCheck (key : String) :=
         let extraHist := if key == "evaluator" then #["invocationRange"] else #[]
         Hydra.Config.fieldWith queue key fun histJson =>
@@ -123,7 +124,14 @@ private def checkGroupQueue (fields : Hydra.Config.JsonObj) (c : ScheduledConfig
           Hydra.Config.field (α := Json) queue "rule" <*>
           Hydra.Config.field (α := Json) queue "evaluationPlacement").andThen fun ok =>
             Hydra.Config.Validate.guard ok "expected canonical grouped issuer placement"
-      topCheck *> histCheck "evaluator" *> histCheck "destination" *> canonCheck
+      let budgetCheck :=
+        match queue.get? "evaluationGroupBudget" with
+        | none => .ok ()
+        | some budgetJson =>
+          Hydra.Config.Validate.guard
+            (c.evaluationGroupBudget.isSome && (toJson <$> c.evaluationGroupBudget) == some budgetJson)
+            "expected canonical grouped evaluation budget"
+      topCheck *> histCheck "evaluator" *> histCheck "destination" *> canonCheck *> budgetCheck
 
 private def grouped (json : Json) (policy : Policy) : Except String Bool :=
   Hydra.Config.decodeObj json fun fields =>
@@ -179,6 +187,9 @@ private def openReadOnlyGroupLinkM (message : String) :
   let c := env.queue
   let (authority, e, d) ← openHistoriesM.run env
   let tx := Hydra.Sql.Postgres.readOnlyTx message
+  GroupEvaluationBudget.Postgres.verifySetupLane (tx d.ledger) c.wireHistory c.scope
+    c.evaluationGroupBudget env.project env.jobset e.config.pin.identity
+    e.config.origin.evaluation e.config.allocation
   let link : ManagedWarm.GroupLink :=
     ⟨⟨tx e.source, tx e.ledger, e.config⟩, ⟨tx d.ledger, tx d.ledger, d.config⟩,
       ⟨c.wireHistory, c.scope⟩, c.rule⟩
@@ -289,6 +300,10 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
     throw (IO.userError "invalid grouped issuer roster")
   let (authority, e, d) ← openHistoriesM.run ⟨psql, c, policy.project, policy.jobset⟩
   let tx := (w.postgres.connection psql).transaction
+  GroupEvaluationBudget.Postgres.verifySetupLane
+    (Hydra.Sql.Postgres.readOnlyTx "write during grouped issuance budget check" (tx · true))
+    c.wireHistory c.scope c.evaluationGroupBudget policy.project policy.jobset
+    e.config.pin.identity e.config.origin.evaluation e.config.allocation
   let link : ManagedWarm.GroupLink :=
     ⟨⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩,
       ⟨tx, tx, d.config⟩, ⟨c.wireHistory, c.scope⟩, c.rule⟩
