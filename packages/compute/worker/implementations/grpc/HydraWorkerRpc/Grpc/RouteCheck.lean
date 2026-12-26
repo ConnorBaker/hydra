@@ -64,31 +64,31 @@ def register (server : _root_.Grpc.Server) (pinned : Option String)
     (authority : RouteAuthority) : _root_.Grpc.Server :=
   Hydra.Transport.Grpc.registerUnary server service method (handle pinned authority)
 
-private def callUnary (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat)
-    (label : String) (limit : Nat) (request : ByteArray) : IO ByteArray :=
-  Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
-    ⟨service, method, label, limit, maxReceived⟩ endpoint deadline request
-
 private def runBoolCheck (action : OptionT IO Unit) : IO Bool :=
   tryCatch (do return (← action.run).isSome) (fun _ => pure false)
 
-private def checkChallenge (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat)
-    (label : String) (limit : Nat) (request : ByteArray) (accept : ByteArray → Bool) :
-    OptionT IO Unit := do
-  let bytes ← OptionT.lift (callUnary endpoint deadline label limit request)
-  guard (accept bytes)
-  guard ((← OptionT.lift IO.monoMsNow) < deadline)
+private def challengeCheck (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuthority.Route)
+    (label : String) (limit : Nat) (encode : ByteArray → ByteArray)
+    (accept : ByteArray → ByteArray → Bool) : IO Bool :=
+  runBoolCheck do
+    let deadline ← OptionT.lift endpoint.deadline
+    OptionT.lift <| Hydra.Transport.Grpc.ChallengeEchoSpec.call
+      { endpoint := ⟨service, method, label, limit, maxReceived⟩
+        maxRequestBytes := limit
+        encodeRequest := encode
+        validRequest := fun request =>
+          ReservationScope.valid route.history && ReservationScope.valid route.scope && request.size ≤ limit
+        decodeReply := fun request bytes =>
+          if accept request bytes then .ok () else .error s!"invalid {label} receipt" }
+      endpoint (some deadline)
+    guard ((← OptionT.lift IO.monoMsNow) < deadline)
 
 /-- Use a fresh challenge for each physical call. A missing, malformed or
 late reply yields no positive observation. -/
 def client (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuthority.Route) : IO Bool :=
-  runBoolCheck do
-    let deadline ← OptionT.lift endpoint.deadline
-    let nonce ← OptionT.lift (IO.getRandomBytes 32)
-    let request := NamedAuthority.Grpc.encodeRequest nonce route .verify
-    guard (nonce.size == 32 && ReservationScope.valid route.history &&
-      ReservationScope.valid route.scope && request.size ≤ maxMessage)
-    checkChallenge endpoint deadline "worker route" maxMessage request (acceptsBody request)
+  challengeCheck endpoint route "worker route" maxMessage
+    (fun nonce => NamedAuthority.Grpc.encodeRequest nonce route .verify)
+    acceptsBody
 
 open hydra_authority_v1 (AuthorityRequest)
 
@@ -131,12 +131,8 @@ def registerInstance (server : _root_.Grpc.Server) (pinned : Option String)
 method or late response supplies no evidence for automatic advertisement. -/
 def clientInstance (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuthority.Route)
     (actor : WorkerInstance) : IO Bool :=
-  runBoolCheck do
-    let deadline ← OptionT.lift endpoint.deadline
-    let nonce ← OptionT.lift (IO.getRandomBytes 32)
-    let request := instanceRequest nonce route actor
-    guard (nonce.size == 32 && ReservationScope.valid route.history &&
-      ReservationScope.valid route.scope && request.size ≤ instanceLimit)
-    checkChallenge endpoint deadline "worker instance" instanceLimit request (· == receipt request)
+  challengeCheck endpoint route "worker instance" instanceLimit
+    (fun nonce => instanceRequest nonce route actor)
+    (fun request bytes => bytes == receipt request)
 
 end Hydra.Agent.Grpc.RouteCheck

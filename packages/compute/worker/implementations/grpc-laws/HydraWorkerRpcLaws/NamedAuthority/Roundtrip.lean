@@ -30,7 +30,7 @@ open hydra_authority_v1 (AuthorityRequest ManagedAdmissionRequest ManagedRequest
 private theorem authorityRequest_decode_encode (m : AuthorityRequest)
     (hsize : (AuthorityRequest.encode m).size < UInt64.size) :
     AuthorityRequest.decode (AuthorityRequest.encode m) = .ok m :=
-  AuthorityRequest.iso.decode_encode m (fun _ => rfl) ⟨by decide, by decide⟩ hsize
+  protoMessage_decode_encode m ⟨by decide, by decide⟩ hsize
 
 public theorem namedAuthority_decodeRequest_encodeRequest
     {token : ByteArray} {route : Hydra.Agent.NamedAuthority.Route}
@@ -218,8 +218,7 @@ public theorem managedAdmission_decodeRequest_encodeRequest
       Hydra.Agent.Grpc.nonEmptyBounded Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.validIdentity at *
     simp [hocc, pure, Except.pure]
   have hdec : ManagedAdmissionRequest.decode (ManagedAdmissionRequest.encode _) = .ok _ :=
-    ManagedAdmissionRequest.iso.decode_encode _ (fun _ => rfl) ⟨by decide, by decide⟩
-      (Nat.lt_of_le_of_lt hsize (by decide))
+    protoMessage_decode_encode _ ⟨by decide, by decide⟩ (Nat.lt_of_le_of_lt hsize (by decide))
   unfold Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.decodeRequest
     Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.decodeAt
     Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.parseCommand
@@ -236,7 +235,7 @@ public theorem managedAdmission_decodeRequest_encodeRequest
 private theorem managedRequest_decode_encode (m : ManagedRequest)
     (hsize : (ManagedRequest.encode m).size < UInt64.size) :
     ManagedRequest.decode (ManagedRequest.encode m) = .ok m :=
-  ManagedRequest.iso.decode_encode m (fun _ => rfl) ⟨by decide, by decide⟩ hsize
+  protoMessage_decode_encode m ⟨by decide, by decide⟩ hsize
 
 private theorem managed_identityPart_ok {s : String}
     (hs : Hydra.Agent.NamedAuthority.Managed.validIdentity s = true) :

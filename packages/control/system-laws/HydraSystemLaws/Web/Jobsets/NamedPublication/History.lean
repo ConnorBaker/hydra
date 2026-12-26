@@ -4,7 +4,6 @@ public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.NamedPublication
 public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraWebGatewayLaws.Http.Historical
-public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.NamedDelivery.Grpc
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
@@ -484,6 +483,7 @@ open Hydra.Protocol.JobsetRegistryRead (observe)
 open Std.Http (URI)
 open Std.Async (ContextAsync EAsync)
 open Hydra.Web.Http.Observation (registered_reply)
+
 /-- Pair the ordinary POST continuation from `browser_start` with the
 historical response for its returned invocation. A published row fixes
 both the assigned enrollment and the receiving observation at that index.
@@ -516,7 +516,7 @@ public theorem trigger_publication {first front : Jobset.Service} {initial : Dur
       some #["api", "v1", "jobsets", p, n, "runs", epoch, segment])
     (parsed : segment.toNat? = some id)
     (ok : ∃ response u, handleRequest front req get g = ⟨.pure (.ok response), u⟩ ∧
-      response.line.status = .ok ∧ Hydra.Web.Http.StdHttpBridge.bodyData response.body = bytes) :
+      response.line.status = .ok ∧ bodyData response.body = bytes) :
     ∃ (run : Matched (p, n) token false), ∃ raw x detail t u, ∃ shown : Displayed run.val,
       initial.register (p, n) token false s = .ok (.accepted run.val replayed) x ∧
       initial.Recorded old (p, n) token false replayed raw s x ∧

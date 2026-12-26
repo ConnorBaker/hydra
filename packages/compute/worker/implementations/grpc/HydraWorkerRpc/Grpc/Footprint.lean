@@ -22,8 +22,8 @@ abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
 def service := "hydra.footprint.v1.WorkerFootprint"
 private def method := "Observe"
 def maxRequest := 32768
-private def maxReply := 132
-private def maxReceived := 32768
+def maxReply := 132
+def maxReceived := 32768
 
 def validScope (value : String) : Bool :=
   !value.trimAscii.isEmpty && value.utf8ByteSize ≤ 256 && !value.contains '\x00'

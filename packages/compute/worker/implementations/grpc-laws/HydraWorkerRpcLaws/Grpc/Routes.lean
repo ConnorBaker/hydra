@@ -14,6 +14,7 @@ public import HydraSessions.AuthorityCall.Projection
 public import HydraSessions.JointObservation
 public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
+public import HydraTransportLaws.Grpc.TypedUnary
 public import Grpc.Health
 public import HydraFoundationProof.WP
 import all HydraNixExecution.ActivityCache
@@ -165,22 +166,40 @@ private theorem runBoolCheck_ok {action : OptionT IO Unit} (ok : runBoolCheck ac
 section
 set_option experimental.vcgen true
 
-private theorem checkChallenge_ok {endpoint : Transport.Grpc.Endpoint} {deadline : Nat}
-    {label : String} {limit : Nat}
-    {request : ByteArray} {accept : ByteArray → Bool} {v t : World}
-    (run : (checkChallenge endpoint deadline label limit request accept).run v = .ok (some ()) t) :
-    ∃ bytes w now,
+private theorem challengeCheck_ok {endpoint : Transport.Grpc.Endpoint} {route : NamedAuthority.Route}
+    {label : String} {limit : Nat} {encode : ByteArray → ByteArray}
+    {accept : ByteArray → ByteArray → Bool} {s t : World}
+    (ok : challengeCheck endpoint route label limit encode accept s = .ok true t) :
+    ∃ deadline u nonce v bytes w now,
+      (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
+      IO.getRandomBytes 32 u = .ok nonce v ∧
+      nonce.size = 32 ∧
+      ReservationScope.valid route.history = true ∧
+      ReservationScope.valid route.scope = true ∧
+      (encode nonce).size ≤ limit ∧
       (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some 32768)
         fun connection => do
-          let response ← Transport.Grpc.boundedUnaryResponse connection 32768 service method endpoint.authority request
+          let response ← Transport.Grpc.boundedUnaryResponse connection 32768 service method endpoint.authority (encode nonce)
           Transport.Grpc.unaryBody label limit response) v = .ok bytes w ∧
-      accept bytes = true ∧ (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline := by
-  change id _; apply Triple.of_OptionT_some run; unfold checkChallenge callUnary
-  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]
-  vcgen; repeat cases ‹Unit›
-  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
-  obtain ⟨hacc, rfl⟩ := ‹accept _ = true ∧ _›
-  obtain ⟨htim, rfl⟩ := ‹_ < deadline ∧ _›; exact ⟨_, _, _, ‹_›, hacc, ‹_›, htim⟩
+      accept (encode nonce) bytes = true ∧
+      (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline := by
+  have hrun := runBoolCheck_ok ok
+  obtain ⟨dl, u, hdl, rest⟩ := OptionT.bind_some hrun
+  obtain ⟨_, w, hcall, rest⟩ := OptionT.bind_some rest
+  obtain ⟨now, _, hclk, htim⟩ := OptionT.bind_some rest
+  obtain ⟨hlt, hw⟩ := OptionT.guard_some_iff.mp htim
+  subst hw
+  have hdl' := OptionT.lift_some hdl
+  have hcall' := OptionT.lift_some hcall
+  have hclk' := OptionT.lift_some hclk
+  obtain ⟨nonce, d, bytes, v, v', w', hrand, htok, hsz, hval, ⟨rfl, rfl⟩, hbody, hdec, rfl⟩ :=
+    Transport.Grpc.ChallengeEchoSpec.call_ok _ hcall'
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hval
+  obtain ⟨⟨hhist, hscope⟩, _⟩ := hval
+  have hacc : accept (encode nonce) bytes = true := by
+    dsimp only at hdec; split at hdec <;> cases hdec; assumption
+  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hbody
+  exact ⟨dl, u, nonce, v, bytes, w', now, hdl', hrand, htok, hhist, hscope, hsz, hbody, hacc, hclk', hlt⟩
 
 /-- A positive check retained this challenge throughout the call and
 accepted its exact response before the deadline. The draw need not be
@@ -196,19 +215,15 @@ private theorem client_trace {endpoint : Transport.Grpc.Endpoint} (ok : client e
           Transport.Grpc.unaryBody "worker route" 256 response) v = .ok bytes w ∧
       (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline ∧
       (RequestReply.caller request (fun q b => accepts q b = true)).MTr .ready [.request request, .response bytes] (.accepted bytes) := by
-  apply Triple.of_OptionT_some (runBoolCheck_ok ok); vcgen; repeat cases ‹Unit›
-  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
-  obtain ⟨hcond, rfl⟩ := ‹_ ∧ _›
-  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
-  obtain ⟨⟨⟨htok, hhist⟩, hscope⟩, hsz⟩ := hcond
+  obtain ⟨dl, u, nonce, v, bytes, w, now, hdl, hrand, htok, hhist, hscope, hsz, hbody, hacc, hclk, hlt⟩ :=
+    challengeCheck_ok ok
   have hszMax : (NamedAuthority.Grpc.encodeRequest nonce route .verify).size ≤ 32768 := by
-    dsimp only [request] at hsz; unfold maxMessage at hsz; omega
+    unfold maxMessage at hsz; omega
   have checked := Hydra.WorkerRpcLaws.Roundtrip.namedAuthority_decodeRequest_encodeRequest htok
     (by simp [NamedAuthority.Grpc.validRequest, NamedAuthority.Grpc.validCommand, hhist, hscope]) hszMax
-  obtain ⟨bytes, w, now, sent, acceptedBody, clock, timely⟩ := checkChallenge_ok ‹_›
   have accepted : accepts (NamedAuthority.Grpc.encodeRequest nonce route .verify) bytes = true := by
-    unfold accepts validCheck; rw [checked]; simpa using acceptedBody
-  exact ⟨_, _, _, _, _, _, _, ‹_›, ‹_›, checked, sent, clock, timely, RequestReply.response_trace accepted⟩
+    unfold accepts validCheck; rw [checked]; simpa using hacc
+  exact ⟨dl, u, nonce, v, bytes, w, now, hdl, hrand, checked, hbody, hclk, hlt, RequestReply.response_trace accepted⟩
 
 end
 
@@ -278,22 +293,17 @@ public theorem instance_trace {endpoint : Transport.Grpc.Endpoint} {expected : W
           Transport.Grpc.unaryBody "worker instance" 400 response) v = .ok bytes w ∧
       (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline ∧
       (RequestReply.caller request (fun q b => b = receipt q)).MTr .ready [.request request, .response bytes] (.accepted bytes) := by
-  apply Triple.of_OptionT_some (runBoolCheck_ok ok); vcgen; repeat cases ‹Unit›
-  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
-  obtain ⟨hcond, rfl⟩ := ‹_ ∧ _›
-  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
-  obtain ⟨⟨⟨htok, hhist⟩, hscope⟩, hsz⟩ := hcond
+  obtain ⟨dl, u, nonce, v, bytes, w, now, hdl, hrand, htok, hhist, hscope, hsz, hbody, echo, hclk, hlt⟩ :=
+    challengeCheck_ok ok
   have hvalid := Hydra.WorkerRpcLaws.Roundtrip.validCheck_instanceRequest_false hsz
   have hinst := Hydra.WorkerRpcLaws.Roundtrip.instanceCheck_instanceRequest htok hhist hscope hsz
   have hle : (NamedAuthority.Grpc.encodeRequest nonce route .verify).size ≤ 32768 := by
     have h1 := Hydra.WorkerRpcLaws.Roundtrip.authorityRequest_plain_size_le_instance nonce route expected
-    dsimp only [request] at hsz
     unfold instanceLimit at hsz
     exact Nat.le_trans h1 (by omega)
   have checkedPlainDec := Hydra.WorkerRpcLaws.Roundtrip.namedAuthority_decodeRequest_encodeRequest htok
     (by simp [NamedAuthority.Grpc.validRequest, NamedAuthority.Grpc.validCommand, hhist, hscope]) hle
-  obtain ⟨bytes, w, now, sent, echo, clock, timely⟩ := checkChallenge_ok ‹_›
-  exact ⟨_, _, _, _, _, _, _, ‹_›, ‹_›, hvalid, hinst, checkedPlainDec, sent, clock, timely, RequestReply.response_trace (eq_of_beq echo)⟩
+  exact ⟨dl, u, nonce, v, bytes, w, now, hdl, hrand, hvalid, hinst, checkedPlainDec, hbody, hclk, hlt, RequestReply.response_trace (eq_of_beq echo)⟩
 
 end
 

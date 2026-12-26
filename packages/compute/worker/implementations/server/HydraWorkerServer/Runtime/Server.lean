@@ -2,6 +2,7 @@ module
 
 public import HydraNixExecution.ActivityCache
 public import HydraNixExecution.ExecutionAuthority
+public import HydraNixExecution.ManagedWarm.Config
 public import HydraNixExecution.LaunchScope.Footprint
 public import HydraNixExecution.LaunchScope.Preparation
 public import HydraStore.DerivationReplica
@@ -114,18 +115,8 @@ def launchScopes (configured : Array ScopeSpec) (nixStore : System.FilePath)
   return scopes
 
 def reconcileManaged
-    (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision) : IO Unit := do
-  let mut after := none
-  while !(← IO.checkCanceled) do
-    try
-      let (next, outcomes) ← worker.reconcileManagedPage after 32
-      after := next
-      for (handle, result) in outcomes do
-        if let .error error := result then
-          IO.eprintln s!"managed reconciliation for {handle.key.request}/{handle.key.generation}: {error}"
-    catch error =>
-      IO.eprintln s!"managed reconciliation: {error}"
-    IO.sleep 1500
+    (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision) : IO Unit :=
+  Hydra.Agent.ManagedWarmWorker.reconcileManaged worker
 
 -- Use the exact journal and lineage opened for direct named launches.
 -- Named scope preparation precedes this read. The writer checks that

@@ -159,13 +159,13 @@ public theorem Pending.inventory (h : Pending history scope raw state s t) :
 section
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
 public theorem Record.effect (h : Record history scope raw after state row s t) :
-    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := h.run.choose_spec.1.effect.2
+    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := h.toSpec.effect
 public theorem LostRecord.effect (h : LostRecord history scope raw after state row error s t) :
-    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := h.run.choose_spec.1.effect.2
+    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := h.toSpec.effect
 public theorem Acknowledge.effect (h : Acknowledge history scope raw after state row receipt s t) :
-    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := h.run.choose_spec.1.effect.2
+    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := h.toSpec.effect
 public theorem LostAcknowledge.effect (h : LostAcknowledge history scope raw after state row receipt error s t) :
-    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := h.run.choose_spec.1.effect.2
+    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := h.toSpec.effect
 end
 
 public theorem Record.result (h : Record history scope raw after state row s t) :

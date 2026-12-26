@@ -51,6 +51,7 @@ structure PrelaunchReply where
   authority : String := ""
   deriving Inhabited, ProtoMessage
 
+@[proto_tags 1 2 3 4 5 8]
 structure StartAtAuthorityRequest where
   invocation : String := ""
   attempt : String := ""
@@ -58,19 +59,9 @@ structure StartAtAuthorityRequest where
   expected_binding : ByteArray := ByteArray.empty
   operation : ByteArray := ByteArray.empty
   authority : String := ""
-  deriving Inhabited
+  deriving Inhabited, ProtoMessage
 
-def StartAtAuthorityRequest.schema : ProtoSchema :=
-  [⟨1, .text, false⟩, ⟨2, .text, false⟩, ⟨3, .text, false⟩,
-   ⟨4, .bytes, false⟩, ⟨5, .bytes, false⟩, ⟨8, .text, false⟩]
-
-def StartAtAuthorityRequest.iso : MessageIso StartAtAuthorityRequest.schema StartAtAuthorityRequest where
-  toValues m := (m.invocation, m.attempt, m.profile, m.expected_binding, m.operation, m.authority, ())
-  ofValues v := ⟨v.1, v.2.1, v.2.2.1, v.2.2.2.1, v.2.2.2.2.1, v.2.2.2.2.2.1⟩
-
-def StartAtAuthorityRequest.encode (m : StartAtAuthorityRequest) : ByteArray := StartAtAuthorityRequest.iso.encode m
-def StartAtAuthorityRequest.decode (b : ByteArray) : Except String StartAtAuthorityRequest := StartAtAuthorityRequest.iso.decode b
-
+@[proto_tags 1 2 3 4 5 8 9]
 structure StartAtAuthorityReply where
   invocation : String := ""
   attempt : String := ""
@@ -79,18 +70,7 @@ structure StartAtAuthorityReply where
   operation : ByteArray := ByteArray.empty
   authority : String := ""
   admission : UInt32 := 0
-  deriving Inhabited
-
-def StartAtAuthorityReply.schema : ProtoSchema :=
-  [⟨1, .text, false⟩, ⟨2, .text, false⟩, ⟨3, .text, false⟩, ⟨4, .bytes, false⟩,
-   ⟨5, .bytes, false⟩, ⟨8, .text, false⟩, ⟨9, .uint32, false⟩]
-
-def StartAtAuthorityReply.iso : MessageIso StartAtAuthorityReply.schema StartAtAuthorityReply where
-  toValues m := (m.invocation, m.attempt, m.profile, m.expected_binding, m.operation, m.authority, m.admission, ())
-  ofValues v := ⟨v.1, v.2.1, v.2.2.1, v.2.2.2.1, v.2.2.2.2.1, v.2.2.2.2.2.1, v.2.2.2.2.2.2.1⟩
-
-def StartAtAuthorityReply.encode (m : StartAtAuthorityReply) : ByteArray := StartAtAuthorityReply.iso.encode m
-def StartAtAuthorityReply.decode (b : ByteArray) : Except String StartAtAuthorityReply := StartAtAuthorityReply.iso.decode b
+  deriving Inhabited, ProtoMessage
 
 structure ListenerControlRequest where
   authority : String := ""

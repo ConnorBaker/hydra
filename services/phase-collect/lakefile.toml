@@ -21,10 +21,6 @@ name = "hydra-lib-nix-execution"
 path = "../../packages/compute/worker/implementations/nix-execution"
 
 [[require]]
-name = "hydra-lib-planning"
-path = "../../packages/compute/planning/core"
-
-[[require]]
 name = "hydra-lib-planning-systemd"
 path = "../../packages/compute/planning/implementations/systemd"
 

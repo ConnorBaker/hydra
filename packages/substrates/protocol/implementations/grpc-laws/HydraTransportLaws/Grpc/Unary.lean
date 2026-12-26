@@ -408,15 +408,6 @@ public theorem PairedUnaryBody.delivered {Req Resp : Type}
   obtain ⟨_, ran, okStatus⟩ := paired.handler_ok called
   exact delivered_of_handler_ok ran okStatus reqRoundtrip respRoundtrip decoded
 
-/-- Bundles a bounded unary endpoint specification with canonical request and reply codecs. -/
-public structure TypedUnaryRpc (Req Resp : Type) where
-  /-- Wire-level endpoint metadata and size limits. -/
-  endpoint : UnaryEndpoint
-  /-- Canonical codec for outgoing requests. -/
-  requestCodec : CanonicalCodec Req
-  /-- Canonical codec for incoming replies. -/
-  replyCodec : CanonicalCodec Resp
-
 /-- Decompose a `UnaryEndpoint.receiveChecked` invocation into its transport
 error, framing/decoding error, non-OK gRPC status, or framed OK decoded reply. -/
 public theorem receiveChecked_observed {α : Type} {limit : Nat}

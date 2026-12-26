@@ -165,7 +165,7 @@ private theorem Submission.codec_of_valid {q : Submission}
       (Nat.lt_of_le_of_lt hrepSz (by decide))
     unfold decodeReply
     rw [hrepEq, hstrict]
-    simp only [bind, Except.bind, pure, Except.pure]
+    simp only [bind, Except.bind]
     have hrepEnc : encodeReply q.request a (some q.operation) =
         hydra_evaluator_v1.StartReply.encode
           ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,

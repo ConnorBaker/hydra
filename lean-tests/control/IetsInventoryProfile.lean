@@ -5,7 +5,6 @@ import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 import HydraEvaluationNixCache.Profiles
 import HydraEvaluationSQLite.Journal
-import HydraEvaluationNixCacheLaws.Profiles
 import HydraTestSupport.Assertions
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)

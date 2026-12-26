@@ -29,13 +29,13 @@ Hydra derives work from changes to a jobset’s inputs and from explicit request
 
 To {ref "component-guide"}[follow a request], start with a lost browser reply and trace one output through delivery. To {ref "operator-guide"}[run Hydra], choose a deployment. The {ref "conformance"}[conformance record] separates checked laws, tests and open obligations.
 
-The {ref "design"}[denotational design] specifies the allowed observations. Every finite history a replacement exposes must be permitted by the policy. The {bpref "finite-backend-substitution"}[substitution law] preserves that inclusion for a fixed client. {ref "design-progress"}[Eventual service] requires additional assumptions.
+The {ref "design"}[denotational design] specifies the allowed observations. Every finite history a replacement exposes must be permitted by the policy. The {bpref "backend-substitution"}[substitution law] preserves that inclusion for a fixed client. {ref "design-admission"}[Eventual service] requires additional assumptions.
 
 {flow_chart HydraDocs.JobsetFlow.diagram "Evidence for one selected output. Arrows show what each role contributes. The planner can propose a build while evaluation continues."}
 
-The grant authority can accept or refuse a proposal. The {bpref "worker-start-replay"}[worker’s start rule] checks the live grant. For {bpref "proposal-attribution"}[cited publication], the citation must match the reported job. The output must satisfy policy and be usable with its references at the destination.
+The grant authority can accept or refuse a proposal. The {bpref "worker-settlement-quiescence"}[worker’s start rule] checks the live grant. For {bpref "attributed-job-publication"}[cited publication], the citation must match the reported job. The output must satisfy policy and be usable with its references at the destination.
 
-When the {bpref "current-dispatch-recovery"}[dispatch journal] tracks exactly the successful grants, a controller can identify current assignments still awaiting acknowledgement. The gateway’s optional {bpref "build-decision-notification-projection"}[build notifications] report terminal decisions.
+When the {bpref "grant-receipt-replay"}[dispatch journal] tracks exactly the successful grants, a controller can identify current assignments still awaiting acknowledgement. The gateway’s optional {bpref "notification-backend-refinement"}[build notifications] report terminal decisions.
 
 See the {ref "system-architecture"}[deployment diagrams] for one host, remote evaluators and builders, and replicated databases. The {ref "semantics"}[publication diagram] traces the evidence behind an answer.
 
@@ -46,29 +46,29 @@ See the {ref "system-architecture"}[deployment diagrams] for one host, remote ev
   * {ref "protocols"}[Exchange]
   * {ref "implementations"}[Implementation]
 * * Jobsets
-  * {bpref "standing-evaluation-evidence"}[Standing demand]
+  * {bpref "standing-policy-reconciliation"}[Standing demand]
   * {bpref "scoped-jobset-registration"}[Registration]
   * {ref "jobset-gateway-protocol"}[Trigger and retry]
   * {bpref "jobset-web-gateway"}[Web gateway]
 * * Transport
   * {ref "design-traces"}[Public traces]
-  * {bpref "backend-contract"}[Backend contract]
+  * {bpref "backend-substitution"}[Backend contract]
   * {ref "protocol-guide"}[Sessions]
   * {ref "transport-implementations"}[gRPC, HTTP and direct calls]
 * * Evaluation
   * {ref "design-evaluation"}[Discovery]
-  * {ref "evaluation-journal-interface"}[Journal]
+  * {ref "evaluation-interface"}[Journal]
   * {ref "remote-evaluation-protocol"}[Report stream]
   * {ref "evaluation-implementations"}[Evaluators]
 * * Scheduling
-  * {ref "design-placement"}[Feasibility]
-  * {ref "placement-snapshots"}[Snapshot]
+  * {ref "design-admission"}[Feasibility]
+  * {ref "admission-interface"}[Snapshot]
   * {ref "placement-protocol"}[Proposal]
   * {ref "placement-implementations"}[Planners]
 * * Admission
   * {ref "design-admission"}[Capacity]
   * {ref "admission-interface"}[Reservation]
-  * {ref "reservation-grant-protocol"}[Grant]
+  * {ref "placement-protocol"}[Grant]
   * {ref "queue-admission-adapters"}[Queue]
 * * Realization
   * {ref "design-realization"}[Outputs]
@@ -78,18 +78,18 @@ See the {ref "system-architecture"}[deployment diagrams] for one host, remote ev
 * * Completion
   * {ref "design-completion"}[Decisions]
   * {ref "completion-interfaces"}[History]
-  * {bpref "completion-exchange"}[Decision]
+  * {bpref "recover-committed-completion"}[Decision]
   * {ref "sql-completion-adapter"}[Persistence]
 * * Publication
   * {ref "design-publication"}[Availability]
-  * {ref "artifact-store-interface"}[Store]
-  * {ref "joint-observation-protocol"}[Joint check]
+  * {ref "realization-interface"}[Store]
+  * {ref "receipt-handoff"}[Joint check]
   * {ref "nix-store-adapter"}[Stores] and {ref "transport-artifacts"}[transfers]
 * * Notifications
-  * {bpref "dispatch-obligation"}[Obligations]
+  * {bpref "recoverable-dispatch"}[Obligations]
   * {ref "delivery-interfaces"}[Delivery]
-  * {bpref "delivery-record-refinement"}[Acknowledgement]
-  * {bpref "build-decision-notification-projection"}[Reconciliation]
+  * {bpref "named-delivery-session"}[Acknowledgement]
+  * {bpref "notification-backend-refinement"}[Reconciliation]
 :::
 
 {ref "design-measurements"}[Measurements] inform placement. {ref "design-accounting"}[Accounting] assigns costs to actual work.

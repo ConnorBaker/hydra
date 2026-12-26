@@ -105,10 +105,6 @@ name = "hydra-lib-evaluation-nix-cache"
 path = "../../compute/evaluation/implementations/nix-cache"
 
 [[require]]
-name = "hydra-lib-evaluation-nix-cache-laws"
-path = "../../compute/evaluation/implementations/nix-cache-laws"
-
-[[require]]
 name = "hydra-lib-evaluation-rpc"
 path = "../../compute/evaluation/implementations/grpc"
 

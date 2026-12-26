@@ -183,6 +183,37 @@ instance {α : Type u} [StrictFromJson α] : StrictFromJson (Array α) where
 instance {α : Type u} [StrictFromJson α] : StrictFromJson (List α) where
   fromJsonStrict j := StrictFromJson.fromJsonStrict (α := Array α) j |>.map Array.toList
 
+/-- Field-level JSON encoding policy matching `StrictJsonField`:
+- `Option (Option α)`: `none` omits the key, `some none` emits `null`, `some (some v)` emits `v`.
+  *(Note: for `Option (Option Lean.Json)`, `some (some .null)` encodes to `null` and decodes as `some none`.)*
+- `Option α`: `none` omits the key, `some v` emits `v`.
+- Required `α`: always emits `(k, toJson v)`. -/
+class StrictJsonFieldEnc (α : Type) where
+  /-- Append zero or one encoded `(key, value)` pair for field `k`. -/
+  encodeAt : List (String × Lean.Json) → String → α → List (String × Lean.Json)
+
+instance (priority := high + 10) {α : Type} [Lean.ToJson α] :
+    StrictJsonFieldEnc (Option (Option α)) where
+  encodeAt acc k
+    | none => acc
+    | some none => (k, .null) :: acc
+    | some (some v) => (k, Lean.toJson v) :: acc
+
+instance (priority := high) {α : Type} [Lean.ToJson α] :
+    StrictJsonFieldEnc (Option α) where
+  encodeAt acc k
+    | none => acc
+    | some v => (k, Lean.toJson v) :: acc
+
+instance (priority := default) {α : Type} [Lean.ToJson α] :
+    StrictJsonFieldEnc α where
+  encodeAt acc k v := (k, Lean.toJson v) :: acc
+
+/-- Deriving marker for `Lean.ToJson` matching `StrictFromJson` optional-key omission. -/
+class StrictToJson (α : Type) where
+  /-- Encode `α` to `Lean.Json`, omitting absent `Option` fields. -/
+  toJsonStrict : α → Lean.Json
+
 /-- Parse raw JSON text (rejecting duplicate object keys) and run `StrictFromJson.fromJsonStrict`. -/
 def parseStrict {α : Type u} [StrictFromJson α] (raw : String) :
     Except (Array String) α :=
@@ -306,6 +337,9 @@ class JsonEnum (α : Type) where
   /-- Proven bijection between `α` and canonical lowercase/kebab-case JSON tags. -/
   bijection : EnumBijection α String
 
+/-- Canonical string-tag bijection class for camelCase nullary enum inductives. -/
+class JsonEnumCamel (α : Type) extends JsonEnum α
+
 end Hydra.Config
 
 meta section
@@ -383,16 +417,40 @@ private def Hydra.Config.mkStrictFromJsonHandler (typeNames : Array Name) : Comm
 initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.StrictFromJson Hydra.Config.mkStrictFromJsonHandler
 
 open Lean Elab Command Meta Hydra.Config in
-/-- Convert a camelCase, acronym, or snake_case constructor name to canonical lowercase kebab-case
-(e.g. `fooBar` → `"foo-bar"`, `HTTPSProxy` → `"https-proxy"`, `foo_bar` → `"foo-bar"`). -/
-private def toKebabCase (s : String) : String := Id.run do
+/-- Deriving handler for `Hydra.Config.StrictToJson`: emits `Lean.ToJson` using
+`StrictJsonFieldEnc` (omitting `none` for `Option α` and preserving `Option (Option α)`),
+plus `StrictToJson` delegating to it. -/
+private def Hydra.Config.mkStrictToJsonHandler (typeNames : Array Name) : CommandElabM Bool := do
+  if typeNames.isEmpty then return false
+  for declName in typeNames do
+    let some (info, _) ← checkDerivableStructure "StrictToJson" declName | return false
+    let xIdent := mkIdent `x
+    let mut accTerm : Term ← `(([] : List (String × Lean.Json)))
+    for fn in info.fieldNames do
+      let projTerm ← `($(mkIdent (declName ++ fn)) $xIdent)
+      accTerm ← `(StrictJsonFieldEnc.encodeAt $accTerm $(Syntax.mkStrLit fn.toString) $projTerm)
+    let tyId := mkIdent declName
+    elabCommand <| ← `(
+      instance : Lean.ToJson $tyId where
+        toJson := fun $xIdent => Lean.Json.mkObj ($accTerm).reverse)
+    elabCommand <| ← `(
+      instance : StrictToJson $tyId where
+        toJsonStrict := fun $xIdent => Lean.toJson $xIdent)
+  return true
+
+initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.StrictToJson Hydra.Config.mkStrictToJsonHandler
+
+open Lean Elab Command Meta Hydra.Config in
+/-- Convert a camelCase, acronym, or snake_case constructor name to separated lowercase
+(e.g. `sep = '-'` gives kebab-case, `sep = '_'` gives snake_case). -/
+private def toSeparatedLower (sep : Char) (s : String) : String := Id.run do
   let cs := s.toList.toArray
   let mut out := ""
   for i in [:cs.size] do
     let c := cs[i]!
-    if c == '_' then
-      if !out.isEmpty && !out.endsWith "-" then
-        out := out.push '-'
+    if c == '_' || c == '-' then
+      if !out.isEmpty && !out.endsWith sep.toString then
+        out := out.push sep
     else if c.isUpper then
       if i > 0 then
         let prev := cs[i - 1]!
@@ -401,32 +459,43 @@ private def toKebabCase (s : String) : String := Id.run do
           | some n => n.isLower
           | none => false
         if prev != '_' && prev != '-' && (prev.isLower || prev.isDigit || (prev.isUpper && nextIsLower)) then
-          if !out.isEmpty && !out.endsWith "-" then
-            out := out.push '-'
+          if !out.isEmpty && !out.endsWith sep.toString then
+            out := out.push sep
       out := out.push c.toLower
     else
       out := out.push c
   return out
 
 open Lean Elab Command Meta Hydra.Config in
-/-- Deriving handler for `Hydra.Config.JsonEnum` on nullary inductive types.
+private def toKebabCase (s : String) : String := toSeparatedLower '-' s
+
+open Lean Elab Command Meta Hydra.Config in
+/-- Lowercase only the leading character (no acronym normalization; intended for standard camelCase/PascalCase constructors). -/
+private def toCamelCase (s : String) : String :=
+  match s.toList with
+  | [] => ""
+  | c :: cs => String.ofList (c.toLower :: cs)
+
+open Lean Elab Command Meta Hydra.Config in
+/-- Deriving handler for nullary enum inductives parameterized by tag conversion `tagOf`.
 Emits `JsonEnum`, `Lean.ToJson`, `Lean.FromJson`, and `StrictFromJson` with proved round-trips. -/
-private def Hydra.Config.mkJsonEnumHandler (typeNames : Array Name) : CommandElabM Bool := do
+private def Hydra.Config.mkJsonEnumHandlerWith (handlerName : String) (tagOf : String → String)
+    (extraClass? : Option Name := none) (typeNames : Array Name) : CommandElabM Bool := do
   if typeNames.isEmpty then return false
   for declName in typeNames do
     let indInfo ← getConstInfoInduct declName
     if indInfo.numParams != 0 || indInfo.numIndices != 0 then
-      throwError "cannot derive JsonEnum for parameterized/indexed inductive `{declName}`"
+      throwError "cannot derive {handlerName} for parameterized/indexed inductive `{declName}`"
     if indInfo.ctors.isEmpty then
-      throwError "cannot derive JsonEnum for empty inductive `{declName}`"
+      throwError "cannot derive {handlerName} for empty inductive `{declName}`"
     let mut tags : Array (Name × String) := #[]
     for ctor in indInfo.ctors do
       let cinfo ← getConstInfoCtor ctor
       if cinfo.numFields != 0 then
-        throwError "cannot derive JsonEnum for `{declName}`: constructor `{ctor}` has fields"
-      let tag := toKebabCase ctor.getString!
+        throwError "cannot derive {handlerName} for `{declName}`: constructor `{ctor}` has fields"
+      let tag := tagOf ctor.getString!
       if tags.any (·.2 == tag) then
-        throwError "cannot derive JsonEnum for `{declName}`: duplicate kebab-case tag `{tag}`"
+        throwError "cannot derive {handlerName} for `{declName}`: duplicate tag `{tag}`"
       tags := tags.push (ctor, tag)
     let toAlts ← tags.mapM fun (ctor, tag) =>
       `(Lean.Parser.Term.matchAltExpr| | .$(mkIdent (.mkSimple ctor.getString!)) => $(Syntax.mkStrLit tag))
@@ -446,6 +515,10 @@ private def Hydra.Config.mkJsonEnumHandler (typeNames : Array Name) : CommandEla
             intro t a ha
             split at ha <;> cases ha <;> rfl
         })
+    if let some extraCls := extraClass? then
+      elabCommand <| ← `(
+        instance : $(mkIdent extraCls) $tyId where
+          bijection := (JsonEnum.bijection (α := $tyId)))
     elabCommand <| ← `(
       instance : Lean.ToJson $tyId where
         toJson a := (JsonEnum.bijection (α := $tyId)).toJson a)
@@ -457,6 +530,15 @@ private def Hydra.Config.mkJsonEnumHandler (typeNames : Array Name) : CommandEla
         (JsonEnum.bijection (α := $tyId)).strictFromJson $label)
   return true
 
-initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.JsonEnum Hydra.Config.mkJsonEnumHandler
+open Lean Elab Command Meta Hydra.Config in
+private def Hydra.Config.mkJsonEnumKebabHandler (typeNames : Array Name) : CommandElabM Bool :=
+  Hydra.Config.mkJsonEnumHandlerWith "JsonEnum" toKebabCase none typeNames
+
+open Lean Elab Command Meta Hydra.Config in
+private def Hydra.Config.mkJsonEnumCamelHandler (typeNames : Array Name) : CommandElabM Bool :=
+  Hydra.Config.mkJsonEnumHandlerWith "JsonEnumCamel" toCamelCase (some ``Hydra.Config.JsonEnumCamel) typeNames
+
+initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.JsonEnum Hydra.Config.mkJsonEnumKebabHandler
+initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.JsonEnumCamel Hydra.Config.mkJsonEnumCamelHandler
 
 end

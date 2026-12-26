@@ -87,14 +87,20 @@ share the caller's absolute deadline and authenticate a separate peer. -/
 def lookup (endpoint : Hydra.Transport.Grpc.Endpoint) (limit deadline : Nat)
     (query : Query) : IO (Option Entry) := do
   let stop := min deadline (← endpoint.deadline)
-  let q : Request := ⟨query.selection, query.receiver, ← IO.getRandomBytes 32⟩
-  let request := encodeRequest q
-  unless limit < UInt32.size && decide (decodeRequest limit request = some q) do
-    throw (IO.userError "invalid or oversized archive request")
-  let result ← Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
-    ⟨service, method, "publication archive", limit, 2 * limit + 65536⟩ endpoint stop request
-  let some event := decodeReply limit q result
-    | throw (IO.userError "unconfirmed archive reply")
+  let event ← Hydra.Transport.Grpc.ChallengeEchoSpec.call
+    { endpoint := ⟨service, method, "publication archive", limit, 2 * limit + 65536⟩
+      maxRequestBytes := limit
+      encodeRequest := fun challenge => encodeRequest ⟨query.selection, query.receiver, challenge⟩
+      validRequest := fun request =>
+        limit < UInt32.size &&
+          (match decodeRequest limit request with
+            | some q => decide (q.selection = query.selection ∧ q.receiver = query.receiver)
+            | none => false)
+      decodeReply := fun request bytes =>
+        match decodeRequest limit request >>= (decodeReply limit · bytes) with
+        | some ev => .ok ev
+        | none => .error "unconfirmed archive reply" }
+    endpoint (some stop)
   if (← IO.monoMsNow) ≥ stop then throw (IO.userError "publication deadline expired")
   return event
 

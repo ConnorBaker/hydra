@@ -26,13 +26,13 @@ sentinels = {
 }
 orders = {}
 for line in Path(sys.argv[2]).read_text().splitlines():
-    directive = re.match(r'\{(session_fsm|worker_control_fsm|session_sequence|choreography_sequence)\s+', line.strip())
+    directive = re.match(r'\{(session_table|worker_control_fsm|session_sequence|choreography_sequence)\s+', line.strip())
     if directive:
         args, quote, tail = line.strip()[directive.end():].partition('"')
         if not quote or not tail.endswith('"}'):
             sys.exit(f"Unsupported protocol directive: {line}")
         caption = tail[:-2]
-        kind = "session" if directive[1].endswith("_fsm") else "sequence"
+        kind = "session" if directive[1].endswith(("_fsm", "_table")) else "sequence"
         expected[kind, caption] += 1
         if args.strip() in sentinels:
             orders[caption] = sentinels[args.strip()]
@@ -242,7 +242,7 @@ with sync_playwright() as playwright:
                 for (const math of document.querySelectorAll("main .bp_math")) {
                     const link = math.closest("a[href]");
                     const box = math.classList.contains("display") ? link : math.closest("p,li,main");
-                    const parts = math.querySelectorAll(".katex-html > .base");
+                    const parts = math.querySelectorAll(".katex-html > .base, .katex-html > .katex-base");
                     if (!link || !box || !parts.length) {
                         errors.push("missing link or rendering: " + math.innerText);
                         continue;

@@ -13,18 +13,18 @@ private inductive Node where
   deriving DecidableEq
 
 private def box : Node → Flow.Box
-  | .invocation => ⟨"Invocation", "input-does-not-identify-membership", 90, 30, 130⟩
-  | .membership => ⟨"Membership", "job-membership", 320, 30, 124⟩
-  | .jobName => ⟨"Job name", "job-membership", 550, 30, 130⟩
+  | .invocation => ⟨"Invocation", "discovery-observation", 90, 30, 130⟩
+  | .membership => ⟨"Membership", "membership-history", 320, 30, 124⟩
+  | .jobName => ⟨"Job name", "membership-history", 550, 30, 130⟩
   | .source => ⟨"Source input", "discovery-observation", 90, 130, 148⟩
   | .demand => ⟨"Demand", "evidence-demand", 320, 130, 124⟩
   | .job => ⟨"Reported job", "membership-history", 550, 130, 148⟩
   | .outputs => ⟨"Output names", "realization-witness", 90, 230, 148⟩
   | .answer => ⟨"Output map", "attributed-job-publication", 320, 230, 124⟩
-  | .witness => ⟨"Interpretation", "dynamic-output-lookup", 550, 230, 148⟩
-  | .destination => ⟨"Destination view", "artifact-publication", 90, 330, 160⟩
-  | .certificate => ⟨"Certificate", "addressed-closure-certificate", 320, 330, 124⟩
-  | .roots => ⟨"Root artifacts", "addressed-reference-closure", 550, 330, 148⟩
+  | .witness => ⟨"Interpretation", "realization-witness", 550, 230, 148⟩
+  | .destination => ⟨"Destination view", "publication-establishes-usability", 90, 330, 160⟩
+  | .certificate => ⟨"Certificate", "reference-closure-certificate", 320, 330, 124⟩
+  | .roots => ⟨"Root artifacts", "reference-closure", 550, 330, 148⟩
 
 private def nodes : List Node :=
   [Node.invocation, .membership, .jobName, .source, .demand, .job,

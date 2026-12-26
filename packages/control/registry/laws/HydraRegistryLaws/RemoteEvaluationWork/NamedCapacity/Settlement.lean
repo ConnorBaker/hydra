@@ -217,17 +217,16 @@ private theorem managed (profileRead : Lean.Json.parse work.profileBinding = .ok
     unfold ManagedIets.enabled at policy; unfold ExecutionPolicy.requiresJoin at policy ⊢
     cases profile with
     | obj profObj =>
-      simp only [Lean.Json.getObjVal?] at policy
       cases hDesc : profObj.get? "bindingDescriptor" with
-      | none => simp [hDesc, Pure.pure, Except.pure, Except.toOption] at policy
+      | none => simp [Lean.Json.getObjVal?, hDesc, Pure.pure, Except.pure, Except.toOption] at policy
       | some desc =>
         cases desc with
         | obj dObj =>
-          refine ⟨.obj dObj, ?_, by simpa [hDesc, Pure.pure, Except.pure, Except.toOption] using policy⟩
+          refine ⟨.obj dObj, ?_, by simpa [Lean.Json.getObjVal?, hDesc, Pure.pure, Except.pure, Except.toOption] using policy⟩
           simp [Hydra.Config.decodeObj, Lean.Json.getObj?, Hydra.Config.optField, hDesc, Hydra.Config.Validate.ofExcept,
             Lean.fromJson?, Lean.FromJson.fromJson?, Lean.Option.fromJson?, Bind.bind, Except.bind, Pure.pure,
             Except.pure, Hydra.Config.Validate.mapErrors, Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept]
-        | _ => simp [hDesc, Pure.pure, Except.pure, Except.toOption, Lean.Json.getObj?] at policy
+        | _ => simp [Lean.Json.getObjVal?, hDesc, Pure.pure, Except.pure, Except.toOption, Lean.Json.getObj?] at policy
     | _ => simp [Lean.Json.getObjVal?, Pure.pure, Except.pure, Except.toOption] at policy
   obtain ⟨desc, parsedDesc, enabledDesc⟩ := descEq
   unfold Seal.quiescent

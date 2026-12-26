@@ -4,6 +4,7 @@ public import HydraWorker.Control
 public import HydraWorkerRecovery.Recovery.Core
 public import HydraCompletionApi.Reserved
 public import HydraAuthority.WorkerExecution
+public import HydraFoundation.PureStep
 import Std.Sync.Mutex
 
 /-!
@@ -375,6 +376,16 @@ private def recordManagedQuiescence (worker : Worker OperationId Claimant Descri
     guard (evidence.identity = managed.identity)
     guard (← OptionT.lift (journal.recordQuiet handle.key handle.dispatch evidence))
 
+private def stepPhase (update : Phase → Phase)
+    (entries : Array (Entry OperationId Claimant Descriptor Output))
+    (handle : Handle OperationId Claimant Descriptor) :
+    Except String (Option Phase × Array (Entry OperationId Claimant Descriptor Output)) :=
+  match findExact entries handle with
+  | none => .ok (none, entries)
+  | some (index, row) =>
+    let next := update row.phase
+    .ok (some next, entries.setIfInBounds index { row with phase := next })
+
 private def confirmManaged (worker : Worker OperationId Claimant Descriptor Output Decision)
     (handle : Handle OperationId Claimant Descriptor)
     (journal : Recovery.ManagedJournal OperationId Claimant Descriptor)
@@ -383,12 +394,8 @@ private def confirmManaged (worker : Worker OperationId Claimant Descriptor Outp
   if previous = .settled || previous = .quiescent then return some previous
   if (← (recordManagedQuiescence worker handle journal boundary).run).isNone then
     return some previous
-  worker.entries.atomically do
-    let entries ← get
-    let some (index, row) := findExact entries handle | return none
-    if row.phase = .settled then return some .settled
-    set (entries.setIfInBounds index { row with phase := .quiescent })
-    return some .quiescent
+  Hydra.mutexRunPureStep (stepPhase fun p => if p = .settled then .settled else .quiescent)
+    worker.entries handle
 
 /-- Seek positive whole-attempt evidence. Ordinary workers observe the
 boundary only after a local action returns. Managed workers can recover
@@ -403,12 +410,8 @@ public def confirmQuiescence (worker : Worker OperationId Claimant Descriptor Ou
   match observed.phase, observed.reply with
   | .active, some result | .stopping, some result =>
     unless ← worker.attestQuiescence handle result.isOk do return some observed.phase
-    worker.entries.atomically do
-      let entries ← get
-      let some (index, row) := findExact entries handle | return none
-      let next := row.phase.advance (.confirmQuiescence : Event Unit)
-      set (entries.setIfInBounds index { row with phase := next })
-      return some next
+    Hydra.mutexRunPureStep (stepPhase fun p => p.advance (.confirmQuiescence : Event Unit))
+      worker.entries handle
   | _, _ => return some observed.phase
 
 /-- Interpret the returned local evidence and propose the policy's decision

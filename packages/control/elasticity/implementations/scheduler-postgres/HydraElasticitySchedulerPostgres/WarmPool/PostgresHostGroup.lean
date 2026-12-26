@@ -8,6 +8,7 @@ public import HydraElasticity.WarmPool.Storage
 public import HydraElasticityPostgres.Managed
 public import HydraElasticitySchedulerPostgres.WarmPool.HostGroupActivation
 public import HydraFoundation.Config
+public import HydraFoundation.Config.Derive
 public import HydraFoundation.Distinct
 public import HydraSqlPostgres.Service
 public import HydraTransport.Grpc
@@ -162,16 +163,11 @@ public inductive MemberAction where
   | closeIdle
   | keepHeld
   | waitClosed
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hydra.Config.JsonEnumCamel
 
 /-- Stable label for JSON reporting of a `MemberAction`. -/
-@[expose] public def MemberAction.label : MemberAction → String
-  | .keepServing => "keepServing"
-  | .advertise => "advertise"
-  | .reopen => "reopen"
-  | .closeIdle => "closeIdle"
-  | .keepHeld => "keepHeld"
-  | .waitClosed => "waitClosed"
+@[expose] public def MemberAction.label (a : MemberAction) : String :=
+  (Hydra.Config.JsonEnum.bijection (α := MemberAction)).toTag a
 
 /-- Decide the lifecycle action for one host member from its policy flags,
 launch-gate observation, live `RouteCheck` instance probe, and directory match.

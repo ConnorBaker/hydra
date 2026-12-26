@@ -2,7 +2,6 @@ import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationNixCache.Profiles
 import HydraEvaluationApi.Prelaunch
 import HydraEvaluationSQLite.Journal
-import HydraEvaluationNixCacheLaws.Profiles
 
 open Hydra.Evaluator Hydra.Evaluator.Journal
 

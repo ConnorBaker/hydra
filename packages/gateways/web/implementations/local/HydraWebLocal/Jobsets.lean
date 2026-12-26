@@ -13,6 +13,7 @@ public import HydraWebLocal.Parity
 public import Std.Data.TreeMap
 import HydraFoundation.Config
 import HydraFoundation.Hex
+import HydraFoundation.PureStep
 import HydraNix.Nix.Log
 import Std.Sync.Mutex
 import Std.Time.DateTime.Timestamp
@@ -679,6 +680,37 @@ private def LocalService.upsertJobsetEntry (service : LocalService) (cfg : Jobse
       set { st with entries := st.entries.push { jobset } }
       return .ok ()
 
+private def State.insertClonedJobset (st : State) (jobset : Jobset) :
+    Except String (Unit × State) := do
+  if (st.findActiveIdx? jobset.project jobset.name).isSome then
+    throw "target jobset already exists"
+  return ((), { st with entries := st.entries.push { jobset } })
+
+private def State.deleteJobset (st : State) (key : String × String) :
+    Except String (Unit × State) := do
+  let (project, name) := key
+  let some idx := st.findActiveIdx? project name | throw "jobset not found"
+  let some entry := st.entries[idx]? | throw "jobset not found"
+  if entry.latest.any (·.status == .running) then
+    throw "jobset has an active run"
+  -- Never shift `state.entries`, preserving `state.owners` indices for catalog traversal.
+  return ((), { st with entries := st.entries.setIfInBounds idx { entry with deleted := true } })
+
+private def State.deleteProject (st : State) (project : String) :
+    Except String (Nat × State) := do
+  for entry in st.entries do
+    if !entry.deleted && entry.jobset.project == project && entry.latest.any (·.status == .running) then
+      throw s!"jobset {project}/{entry.jobset.name} has an active run"
+  let mut removed := 0
+  let mut nextEntries := #[]
+  for entry in st.entries do
+    if !entry.deleted && entry.jobset.project == project then
+      removed := removed + 1
+      nextEntries := nextEntries.push { entry with deleted := true }
+    else
+      nextEntries := nextEntries.push entry
+  return (removed, { st with entries := nextEntries })
+
 private def LocalService.cloneJobsetEntry (service : LocalService) (req : JobsetCloneRequest) :
     IO (Except String Unit) := do
   let cloned : Option Jobset ← service.state.atomically do
@@ -689,43 +721,15 @@ private def LocalService.cloneJobsetEntry (service : LocalService) (req : Jobset
   let some jobset := cloned | return .error "source jobset not found"
   let valid ← (validateJobsets #[jobset]).toBaseIO
   if let .error err := valid then return .error err.toString
-  service.state.atomically do
-    let st ← get
-    if (st.findActiveIdx? req.project req.targetName).isSome then
-      return .error "target jobset already exists"
-    set { st with entries := st.entries.push { jobset } }
-    return .ok ()
+  (Hydra.mutexRunPureStepEIO id State.insertClonedJobset service.state jobset).toBaseIO
 
 private def LocalService.deleteJobsetEntry (service : LocalService) (project name : String) :
     IO (Except String Unit) :=
-  service.state.atomically do
-    let st ← get
-    let some idx := st.findActiveIdx? project name
-      | return .error "jobset not found"
-    let some entry := st.entries[idx]? | return .error "jobset not found"
-    if entry.latest.any (·.status == .running) then
-      return .error "jobset has an active run"
-    -- Never shift `state.entries`, preserving `state.owners` indices for catalog traversal.
-    set { st with entries := st.entries.setIfInBounds idx { entry with deleted := true } }
-    return .ok ()
+  (Hydra.mutexRunPureStepEIO id State.deleteJobset service.state (project, name)).toBaseIO
 
 private def LocalService.deleteProjectEntries (service : LocalService) (project : String) :
     IO (Except String Nat) :=
-  service.state.atomically do
-    let st ← get
-    for entry in st.entries do
-      if !entry.deleted && entry.jobset.project == project && entry.latest.any (·.status == .running) then
-        return .error s!"jobset {project}/{entry.jobset.name} has an active run"
-    let mut removed := 0
-    let mut nextEntries := #[]
-    for entry in st.entries do
-      if !entry.deleted && entry.jobset.project == project then
-        removed := removed + 1
-        nextEntries := nextEntries.push { entry with deleted := true }
-      else
-        nextEntries := nextEntries.push entry
-    set { st with entries := nextEntries }
-    return .ok removed
+  (Hydra.mutexRunPureStepEIO id State.deleteProject service.state project).toBaseIO
 
 private def LocalService.clearNonCurrentEntries (service : LocalService) : IO Nat :=
   service.state.atomically do

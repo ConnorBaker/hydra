@@ -1,12 +1,11 @@
 module
 
 public import HydraWebGatewayLaws.Http.Endpoint
-public import HydraWebGatewayLaws.Http.StdHttpBridge
 import HydraFoundationProof.Mutex
 import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraWebGatewayLaws.Http.Endpoint
-import all HydraWebGatewayLaws.Http.StdHttpBridge
 import all HydraWebLocal.Http
+import all Std.Http.Data.Body.Full
 import all Std.Http.Data.Body.Stream
 import all Std.Http.Data.Response
 
@@ -15,6 +14,11 @@ import all Std.Http.Data.Response
 namespace Hydra.Web.Http.Observation
 
 open Lean Std Async Std.Http Hydra.Protocol.JobsetGateway Hydra.Web.Http.AsyncBridge
+
+/-- Non-exposed wrapper around private `Std.Http.Body.Full.data` so gateway
+and system law signatures keep `bodyData` computable without leaking private
+`Std.Http` constants across module interfaces. -/
+@[noinline] public def bodyData (b : Body.Full) : ByteArray := Body.Full.data b
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
@@ -32,7 +36,7 @@ private theorem dispatch_returns (service : Jobset.Service) (c : Jobset.Command)
 
 public theorem jsonDone (status : Status) (payload : Json) (ctx : CancellationContext) (s : Token) :
     ∃ response t, jsonResponse status payload none ctx s = ⟨.pure (.ok response), t⟩ ∧
-      response.line.status = status ∧ StdHttpBridge.bodyData response.body = payload.compress.toUTF8 := by
+      response.line.status = status ∧ Observation.bodyData response.body = payload.compress.toUTF8 := by
   unfold jsonResponse Body.Full.ofString
   dsimp only [MonadLift.monadLift, monadLift, liftM, Bind.bind, ReaderT.bind, Pure.pure, ReaderT.pure]
   change ∃ response t, (((liftM (Std.Mutex.new Body.Full.State.ready) : Async _) >>= _) >>= _) s = _ ∧ _
@@ -46,7 +50,7 @@ private theorem handle_route_io {α : Type} {action : IO α} {a : α} {t : Token
     ∃ response u,
       (tryCatch body fun error => do discard (reportFailure error).toBaseIO; unavailable) ctx s =
         ⟨.pure (.ok response), u⟩ ∧
-      response.line.status = (f a).1 ∧ StdHttpBridge.bodyData response.body = (f a).2.compress.toUTF8 := by
+      response.line.status = (f a).1 ∧ Observation.bodyData response.body = (f a).2.compress.toUTF8 := by
   obtain ⟨response, u, rendered, code, data⟩ := jsonDone (f a).1 (f a).2 ctx t
   exact ⟨response, u, catchOk (by rw [sel]; exact (bindIO done _ _).trans rendered) _, code, data⟩
 
@@ -57,7 +61,7 @@ public theorem handle_route_json {status : Status} {payload : Json} {ctx : Cance
     ∃ response u,
       (tryCatch action fun error => do discard (reportFailure error).toBaseIO; unavailable) ctx s =
         ⟨.pure (.ok response), u⟩ ∧
-      response.line.status = status ∧ StdHttpBridge.bodyData response.body = payload.compress.toUTF8 := by
+      response.line.status = status ∧ Observation.bodyData response.body = payload.compress.toUTF8 := by
   obtain ⟨response, u, rendered, result⟩ := jsonDone status payload ctx s
   exact ⟨response, u, catchOk (sel ▸ rendered) _, result⟩
 
@@ -78,7 +82,7 @@ private theorem routed_reply (service : Jobset.Service) (ctx : CancellationConte
     ∃ answer t response u,
       dispatch service c s = .ok answer t ∧ handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = (reply answer).1 ∧
-      StdHttpBridge.bodyData response.body = (reply answer).2.compress.toUTF8 ∧
+      Observation.bodyData response.body = (reply answer).2.compress.toUTF8 ∧
       ∃ final, (endpointLts (dispatched service s)).MTr (initial c old)
         [.com .caller .gateway (Value.command c), .com .gateway .caller (Value.result c answer)] final ∧
         final.store .caller () = .result c answer ∧ ∀ role, final.net role = .nil := by
@@ -94,7 +98,7 @@ private theorem routed_history (service : Jobset.Service) (ctx : CancellationCon
     ∃ status payload t response u,
       Historical.read service p n epoch segment s = .ok (status, payload) t ∧
       handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
-      response.line.status = status ∧ StdHttpBridge.bodyData response.body = payload.compress.toUTF8 := by
+      response.line.status = status ∧ Observation.bodyData response.body = payload.compress.toUTF8 := by
   obtain ⟨status, payload, t, done⟩ := readReturns service p n epoch segment s
   obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (body := route service req) (f := id)
     (by delta route; rw [target]; dsimp only; rw [parts, method]; simp [matchRoute, matchV1Jobset, v1JobsetEndpoints, dispatchEndpoints, PathPrism.exact, endpoint, getSpec]) done
@@ -109,7 +113,7 @@ public theorem historical_body_iff (service : Jobset.Service) (ctx : Cancellatio
       some #["api", "v1", "jobsets", p, n, "runs", epoch, segment])
     {id : Nat} (parsed : segment.toNat? = some id) (bytes : ByteArray) :
     (∃ response u, handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
-      response.line.status = .ok ∧ StdHttpBridge.bodyData response.body = bytes) ↔
+      response.line.status = .ok ∧ Observation.bodyData response.body = bytes) ↔
     toString id = segment ∧ ¬epoch.trimAscii.isEmpty = true ∧
       ∃ answer t, dispatch service (.run p n epoch id) s =
           .ok (.observed (some (answer, service.logsEnabled))) t ∧
@@ -133,7 +137,7 @@ public theorem routed_detail (service : Jobset.Service) (ctx : CancellationConte
     ∃ answer t response u,
       dispatch service (.read p n) s = .ok answer t ∧ handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = (detailReply answer).1 ∧
-      StdHttpBridge.bodyData response.body = (detailReply answer).2.compress.toUTF8 ∧
+      Observation.bodyData response.body = (detailReply answer).2.compress.toUTF8 ∧
       ∃ final, (endpointLts (dispatched service s)).MTr (initial (.read p n) old)
         [.com .caller .gateway (Value.command (.read p n)), .com .gateway .caller (Value.result (.read p n) answer)] final ∧
         final.store .caller () = .result (.read p n) answer ∧ ∀ role, final.net role = .nil :=

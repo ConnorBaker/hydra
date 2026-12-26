@@ -155,13 +155,13 @@ public theorem Pending.inventory (h : Pending history scope raw state s t) :
 section
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
 public theorem Record.effect (h : Record history scope raw after state row s t) :
-    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := by rw [h.2.1, effect_record]; rfl
+    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := h.toSpec.effect
 public theorem LostRecord.effect {cause : IO.Error} (h : LostRecord history scope raw after state row cause s t) :
-    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := by rw [h.2.1, effect_record]; rfl
+    after = (raw.record (encodeRow row).id (encodeRow row).binding).2 := h.toSpec.effect
 public theorem Acknowledge.effect (h : Acknowledge history scope raw after state row receipt s t) :
-    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := by rw [h.2.1, effect_acknowledge]; rfl
+    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := h.toSpec.effect
 public theorem LostAcknowledge.effect {cause : IO.Error} (h : LostAcknowledge history scope raw after state row receipt cause s t) :
-    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := by rw [h.2.1, effect_acknowledge]; rfl
+    after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2 := h.toSpec.effect
 end
 
 section

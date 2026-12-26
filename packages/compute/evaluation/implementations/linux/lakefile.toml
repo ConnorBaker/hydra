@@ -36,6 +36,10 @@ path = "../../../metering/core"
 name = "hydra-lib-metering-linux"
 path = "../../../metering/implementations/linux"
 
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
+
 [[lean_lib]]
 globs = [ "HydraEvaluationLinux.+" ]
 name = "HydraEvaluationLinux"

@@ -7,7 +7,6 @@ import HydraWebGatewayLaws.Http.AsyncBridge
 import all HydraJobsetApi.AttemptLogs
 import all HydraSessions.AuthorityCall
 import all HydraWebGatewayLaws.Http.Historical
-import all HydraWebGatewayLaws.Http.StdHttpBridge
 import all HydraWebLocal.Http
 import all Std.Http.Data.Body.Full
 import all Std.Http.Protocol.H1
@@ -46,7 +45,7 @@ public theorem capability (service : Hydra.Jobset.Service) (reader : Option Read
     (parts : path.segments.mapM URI.EncodedSegment.decode = some #["api", "v2", "jobsets", "attempt-logs"]) :
     ∃ response t, Server.Handler.onRequest (attemptGateway service reader) req ctx s =
         ⟨.pure (.ok response), t⟩ ∧ response.line.status = .ok ∧
-      StdHttpBridge.bodyData response.body = (Json.mkObj [("enabled", toJson reader.isSome)]).compress.toUTF8 := by
+      Observation.bodyData response.body = (Json.mkObj [("enabled", toJson reader.isSome)]).compress.toUTF8 := by
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
   cases reader <;> exact Observation.handle_route_json
     (by delta route; rw [target]; dsimp only; rw [parts, method]; simp only [matchRoute, matchV2, dispatchEndpoints, v2Endpoints, endpoint, PathPrism.exact, List.findSome?, beq_self_eq_true, ↓reduceIte, Option.map_some, getPostSpec]; rfl)
@@ -105,7 +104,7 @@ private theorem exchange_of {Req : Type} {Rep : Type} {req : Req} {rep : Rep}
     {action : IO (Std.Http.Status × Json)} {out : Std.Http.Status × Json} (done : action s = .ok out t)
     (perm : allowed req rep) :
     (∃ response u, (liftM (EAsync.lift action) >>= fun (st, pl) => jsonResponse st pl : ContextAsync (Response Body.Full)) ctx s =
-        ⟨.pure (.ok response), u⟩ ∧ response.line.status = out.1 ∧ StdHttpBridge.bodyData response.body = out.2.compress.toUTF8) ∧
+        ⟨.pure (.ok response), u⟩ ∧ response.line.status = out.1 ∧ Observation.bodyData response.body = out.2.compress.toUTF8) ∧
     (caller req (allowed req)).MTr .ready [.call req, .response req rep] (.answered rep) ∧
     ∃ final, serviceLts.MTr (initial allowed req old)
         [.com .client .service (.request req : Value Req Rep), .com .service .client (.response req rep : Value Req Rep)] final ∧
@@ -119,7 +118,7 @@ Socket delivery remains a separate obligation. -/
 private theorem exchange (ctx : CancellationContext) (old : Value LogBinding AttemptLogs.Observation)
     (decoded : decode bytes = some binding) (seen : observe reader binding s = .ok answer t) :
     (∃ response u, respond reader bytes ctx s = ⟨.pure (.ok response), u⟩ ∧
-      response.line.status = (reply answer).1 ∧ StdHttpBridge.bodyData response.body = (reply answer).2.compress.toUTF8) ∧
+      response.line.status = (reply answer).1 ∧ Observation.bodyData response.body = (reply answer).2.compress.toUTF8) ∧
     (caller binding (answers reader binding)).MTr .ready [.call binding, .response binding answer] (.answered answer) ∧
     ∃ final, serviceLts.MTr (initial (answers reader) binding old)
         [.com .client .service (.request binding : Value LogBinding AttemptLogs.Observation),
@@ -170,7 +169,7 @@ projected continuations. Reaching the client over HTTP is a separate step. -/
 private theorem exchange (ctx : CancellationContext) (old : Value Discovery.StepKey (Discovery.Result key))
     (seen : Discovery.observe reader key s = .ok answer t) :
     (∃ response u, respondBindings reader key ctx s = ⟨.pure (.ok response), u⟩ ∧
-      response.line.status = (bindingsReply answer).1 ∧ StdHttpBridge.bodyData response.body = (bindingsReply answer).2.compress.toUTF8) ∧
+      response.line.status = (bindingsReply answer).1 ∧ Observation.bodyData response.body = (bindingsReply answer).2.compress.toUTF8) ∧
     (caller key (answers reader key)).MTr .ready [.call key, .response key answer] (.answered answer) ∧
     ∃ final, serviceLts.MTr (initial (answers reader) key old)
         [.com .client .service (.request key : Value Discovery.StepKey (Discovery.Result key)),
@@ -226,7 +225,7 @@ public theorem received (got : receive m chunks = some (before, head)) :
 by the connection. The response must still have been fresh at the drain. -/
 public def emit (machine : Machine) (response : Response Body.Full) (date : Option Header.Value) :
     Option (ByteArray × Machine) := do
-  let data := StdHttpBridge.bodyData response.body
+  let data := Observation.bodyData response.body
   guard (!data.isEmpty)
   let sent := (machine.setKnownSize (.fixed data.size)).send response.line
   guard (!sent.writer.omitBody)
@@ -302,7 +301,7 @@ public theorem detail (ok : check m index #["api", "v1", "jobsets", p, n] c = so
     ∃ answer t,
       dispatch service (.read p n) s = .ok answer t ∧
       c.prepared.line.status = (detailReply answer).1 ∧
-      StdHttpBridge.bodyData c.prepared.body = (detailReply answer).2.compress.toUTF8 ∧
+      Observation.bodyData c.prepared.body = (detailReply answer).2.compress.toUTF8 ∧
       let arrival : Occurrence.Answer (fun _ : Nat => .read p n) := ⟨c.position, answer⟩
       Occurrence.project index arrival = [.request, .response answer] ∧
       Occurrence.project index arrival ∈ callerTraces (dispatched service s) (.read p n) ∧
@@ -354,7 +353,7 @@ public theorem attemptBindings {reader : Option Reader} {id selection step : Str
     c.position = index ∧ ∃ answer t,
       Discovery.observe reader key s = .ok answer t ∧
       c.prepared.line.status = (Attempt.bindingsReply answer).1 ∧
-      StdHttpBridge.bodyData c.prepared.body = (Attempt.bindingsReply answer).2.compress.toUTF8 ∧
+      Observation.bodyData c.prepared.body = (Attempt.bindingsReply answer).2.compress.toUTF8 ∧
       join c.written = join c.observed ∧
       (c.prepared.line.status = .ok → ∃ rows port, reader = some port ∧ answer = .found rows ∧
         port.bindings key.val s = .ok rows.val t) ∧

@@ -50,7 +50,7 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "placement-implementations"
 %%%
 
-A planner selects offers from one {ref "placement-snapshots"}[snapshot]. Validation establishes feasibility for its stated limits and charges. The {ref "check-planner"}[planner checks] exercise this boundary.
+A planner selects offers from one {ref "admission-interface"}[snapshot]. Validation establishes feasibility for its stated limits and charges. The {ref "check-planner"}[planner checks] exercise this boundary.
 
 :::table +header
 * * Operation
@@ -60,7 +60,7 @@ A planner selects offers from one {ref "placement-snapshots"}[snapshot]. Validat
   * {bpref "snapshot-placement-validation"}[Snapshot validator]
   * Supplied inventory
 * * Choose offers
-  * {bpref "direct-gateway-placement"}[HiGHS] or {bpref "placement-feasibility"}[first fit]
+  * {bpref "direct-gateway-placement"}[HiGHS] or {bpref "snapshot-placement-validation"}[first fit]
   * Advisory only
 * * Exchange a plan
   * {ref "planner-rpc-adapters"}[Unary `Plan`] on both servers
@@ -73,7 +73,7 @@ A planner selects offers from one {ref "placement-snapshots"}[snapshot]. Validat
   * Estimated NAR bytes
 :::
 
-The {bpref "remote-queue-placement"}[remote queue client] sends bounded windows through `Plan`. Only the reference server offers positional uploads, enabled by `--upload-bytes`. The placement API supplies snapshots and plans. The `placement-rpc-config` package owns the adapter’s endpoint configuration and byte limits.
+The {bpref "durable-queue-admission"}[remote queue client] sends bounded windows through `Plan`. Only the reference server offers positional uploads, enabled by `--upload-bytes`. The placement API supplies snapshots and plans. The `placement-rpc-config` package owns the adapter’s endpoint configuration and byte limits.
 
 # Build placement and worker supervision
 %%%
@@ -94,7 +94,7 @@ Placement gateways, planners, and executor directories coordinate offer selectio
 * *Operator and Kubernetes directory commands.* `ExecutorDirectory.Command.runFile` checks `named-pins` identities before revision-compared updates; `Kubernetes.Command.runFile` (`refresh-kubernetes`) binds a claimant’s Pod UID to its enrolled realization address when ready without creating routes or granting launch permission.
 :::
 
-:::theorem "validated-placement-candidates" (parent := "placement-implementation") (uses := "direct-gateway-placement, snapshot-placement-validation, snapshot-placement-service, aligned-memory-samples") (lean := "Hydra.Scheduler.Snapshot.validate_eq_fast, Hydra.Scheduler.PhaseAdvice.Advice.result_refines, Hydra.Controller.Planning.candidates_bound")
+:::theorem "validated-placement-candidates" (parent := "placement-implementation") (uses := "direct-gateway-placement, snapshot-placement-validation, snapshot-placement-service, scoped-cpu-accounting") (lean := "Hydra.Scheduler.Snapshot.validate_eq_fast, Hydra.Scheduler.PhaseAdvice.Advice.result_refines, Hydra.Controller.Planning.candidates_bound")
 Indexed snapshot planning, phase advice, HiGHS interpretation, and candidate recovery preserve hard feasibility and ordered request identities against the reference validator:
 
 * *Indexed equivalence and order sensitivity.* `validate_eq_fast` and `plan_eq_fast` establish compiler-level equality with reservation replay (preserving greedy order dependence and subset restriction `validate_of_restriction`); validated singletons supply the placement premise for fresh grants (`fresh_grant_of_validated_choice`).
@@ -148,7 +148,7 @@ Planner RPCs and uploads
   * Remove a receiving or finished upload. Refuse removal during planning.
 :::
 
-:::theorem "placement-upload-page-origins" (parent := "planner-rpc-implementation") (uses := "snapshot-placement-service, placement-caller-session, placement-upload-session, unary-reply-observation, native-grpc-endpoints") (lean := "Hydra.Scheduler.Grpc.Unary.success_iff, Hydra.Scheduler.Grpc.Channel.checked, Hydra.Scheduler.Grpc.Upload.plan_correspondence")
+:::theorem "placement-upload-page-origins" (parent := "planner-rpc-implementation") (uses := "snapshot-placement-service, placement-caller-session, unary-reply-observation, native-grpc-endpoints") (lean := "Hydra.Scheduler.Grpc.Unary.success_iff, Hydra.Scheduler.Grpc.Channel.checked, Hydra.Scheduler.Grpc.Upload.plan_correspondence")
 Unary `Plan` calls, channel-reused `planOn` invocations, and paged `SnapshotUpload` exchanges (`planBefore` / `planWithFinishRetryBefore`) preserve snapshot validation, ordered request/selection assembly, and service-session refinement under codec and registration correspondence:
 
 * *Unary and window calls.* `Unary.success_iff` and `Channel.checked` verify local preflight, single-message framing (`unaryBody_decoded`), valid snapshot decoding, stream-number advancement on `planOn`, and refusal classification (`paired-placement-refusal` / `window_success`).
@@ -167,7 +167,7 @@ Worker measurements and forecasts
 
 ## Measuring one execution
 
-:::definition "queue-recording-forecast" (parent := "forecast-implementation") (uses := "validated-placement-candidates, phase-measurement-source, scoped-load-exchange") (lean := "Hydra.Usage.PhaseRecording.collectFrom, Hydra.Scheduler.RecordingForecast.project, Hydra.Controller.Planning.RecordingFile.refine")
+:::definition "queue-recording-forecast" (parent := "forecast-implementation") (uses := "validated-placement-candidates, placement-snapshot-interface, snapshot-placement-service") (lean := "Hydra.Usage.PhaseRecording.collectFrom, Hydra.Scheduler.RecordingForecast.project, Hydra.Controller.Planning.RecordingFile.refine")
 Worker telemetry adapters, phase collectors, and queue forecast feeders measure elapsed execution intervals and project comparable resource grids for advisory replanning:
 
 * *Platform meters and collectors.* `PhaseTelemetry.source` and `PhaseRecording.collectFrom` collect monotonic elapsed chains (`validateAttribution`, `ManagedIets` marker/binding handoff, `RealizationTelemetry` unit pinning). Linux (`SystemdTelemetry.attachPinned`) reads descendant-inclusive cgroup v2 counters with optional boot/device/inode pinning; macOS (`Darwin.source`) polls `RUSAGE_INFO_V0` with birth-token and Mach timebase checks.
@@ -175,26 +175,11 @@ Worker telemetry adapters, phase collectors, and queue forecast feeders measure 
 * *Live and file-backed queue refinement.* `Measured.refineWithCoverage` and `RecordingFile.refine` (plus `Baseline.FilePolicy.generate` for metered held-load cuts) check lineage, `originMs ≤ now < validUntilMs` expiry guards, and `"common"` vs `"complete"` grid coverage before invoking the second planner.
 :::
 
-:::theorem "recording-settled-cpu" (parent := "forecast-implementation") (uses := "queue-recording-forecast, snapshot-placement-validation") (lean := "Hydra.Usage.PhaseAccounting.collected, Hydra.Scheduler.RecordingForecast.Offer.cpu_bound, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.checked")
-Monotonic sampler chains, resumed collector allocations, projected recording grids, and settled-CPU audits enforce endpoint counter conservation and capacity bounds across measurement, planning, and execution:
+:::theorem "recording-settled-cpu" (parent := "forecast-implementation") (uses := "queue-recording-forecast, snapshot-placement-validation") (lean := "Hydra.Usage.PhaseAccounting.collected, Hydra.Controller.Planning.RecordingFile.SettledCpu.forecast_correspondence, Hydra.Usage.Darwin.process_telemetry_refinement")
+Monotonic sampler chains, pinned Linux/macOS meters, projected recording grids, and settled-CPU audits enforce endpoint counter conservation and capacity bounds across measurement, planning, and execution:
 
-* *Sampler chains and resumed billing.* `PhaseAccounting.collected` and `Allocation.resume_totals` preserve elapsed spans and telescope CPU deltas across shared complete boundary readings (rejecting missing/decreasing counters, clock stalls, or replaced incarnations); Linux/macOS reading laws (`ManagedIets.Telemetry.Segment.verified`, `Pin.collect_cpu`, `CpuWindow.total_iff`, `Darwin.checkedReading_iff`) bind retained samples to markers, scopes, and epochs.
-* *Forecast slots and held load.* `RecordingForecast.Offer.cpu_bound` and `HeldLoad.cpu_cell_iff` bound recorded CPU microseconds by `∑ rate × width`, track paused/frozen intervals (`Pause.slot_bound`), and reject expired or incomplete projections (`complete` requires all configured slots).
-* *File-backed planner and settlement audits.* `RecordingFile.changed_manifest`, `changed_rates`, `auditCpu_iff`, `Run.fits_selected`, and `SettledCpu.Observation.checked` tie changed placements back to ordered file reads, verify `1000 × recorded_cpu ≤ ∑ rate × width ≤ ∑ spare × width` across every alternative and slot, and check post-run settled rosters against the planned capacity limits.
-:::
-
-:::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "queue-recording-forecast, recording-settled-cpu") (lean := "Hydra.Usage.SystemdTelemetry.pinned, Hydra.Evaluator.ManagedIets.Telemetry.Segment.reopened")
-Pinned systemd telemetry attachment (`SystemdTelemetry.pinned`) binds each sampled interval to its invocation and cgroup identity, preventing replacement directories or path-only scopes from reopening an existing interval. Across restarts, `Segment.reopened` preserves checked interval replay under the original scope.
-
-In `ManagedEvalJobs.lean` a replacement directory presents the same invocation and path with CPU increasing from 71 to 106; the additional directory check stops the original reader while historical replay under the original scope remains unaffected. In the {ref "managed-iets-recording-check"}[Linux guest] and {ref "managed-iets-recording-check"}[extended Linux check], listener replacement preserved the capture owner, command invocation, meter epoch, and original grant through drain. Physical marker durability, manager identity, clock/counter semantics, and delegated Nix daemon work remain outside the cgroup reading itself.
-:::
-
-:::theorem "macos-realization-telemetry" (parent := "forecast-implementation") (uses := "queue-recording-forecast, recording-settled-cpu") (lean := "Hydra.Usage.Darwin.source_metadata, Hydra.Usage.Darwin.source_read_iff, Hydra.Usage.Darwin.process_telemetry_refinement")
-Darwin process telemetry (`process_telemetry_refinement`) preserves source attribution metadata (`source_metadata`), characterizes live reads against the underlying `RUSAGE_INFO_V0` source and birth-token checks (`source_read_iff`), and retires reads cleanly once the tracked process has exited (`source_read_exited`). The single-process meter excludes descendants, delegated builds, and unmonitored peers; population accounting requires separate tracking of departed members rather than terminal `wait4` totals or largest-process RSS.
-:::
-
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "queue-recording-forecast, recording-settled-cpu, managed-evaluation-phase-attachment") (lean := "Hydra.Controller.Planning.RecordingFile.SettledCpu.forecast_correspondence")
-`SettledCpu.forecast_correspondence` links projected recording grids, replay of projected alternatives, aligned start windows, and post-run settled-CPU audits against the planned capacity limits, ensuring recorded consumption stays bounded by the offered rate-times-width envelope without double counting held and proposed work when inputs, comparable scopes, and physical roster evidence satisfy the model premises.
+* *Sampler chains & platform meters.* `PhaseAccounting.collected` and `Allocation.resume_totals` preserve elapsed spans and telescope CPU deltas across shared readings; `SystemdTelemetry.pinned` binds intervals to invocation and cgroup identity (`Segment.reopened` replays under the original scope), while Darwin `process_telemetry_refinement` checks `RUSAGE_INFO_V0` birth tokens and retires exited processes.
+* *Forecast slots & settled audits.* `RecordingForecast.Offer.cpu_bound`, `Pause.slot_bound`, and `SettledCpu.forecast_correspondence` bind recorded consumption by `∑ rate × width ≤ ∑ spare × width` across aligned windows and post-run settled rosters without double counting held and proposed work.
 :::
 
 # Comparing worker stores
@@ -216,14 +201,6 @@ Queue locality adapters compare missing uncompressed NAR bytes across candidate 
 * *Joint roster minimum.* `WorkerLocality.Roster.refine` checks an assignment budget, queries missing path sets under a scoped observation window (optionally enforcing `commonSource`), and selects a hard-valid plan minimizing joint missing NAR bytes per receiving store.
 :::
 
-:::theorem "worker-locality-roster-execution" (parent := "worker-locality-implementation") (uses := "queue-worker-locality, validated-placement-candidates, durable-jobset-evaluator-adapter, named-realization-eligibility") (lean := "Hydra.Controller.Planning.LocalityFile.changed_manifest, Hydra.Controller.Planning.WorkerLocality.Roster.candidates_trace, Hydra.Controller.Planning.WorkerLocality.movements_balance")
-File-backed locality comparison, live scalar/grouped worker footprint probes, joint roster minimization, and pre-copy inventory tracking preserve hard feasibility and account for logical NAR additions across retries:
-
-* *Strict cost improvement and hard preservation.* `Locality.prefer_spec`, `LocalityFile.changed_manifest`, and `WorkerLocality.refine_changed` preserve ordered request IDs and hard validity while strictly lowering the summed missing bytes within the half-open `originMs ≤ now < validUntilMs` window.
-* *Challenged gRPC probes and grouped/roster minimization.* `Footprint.decodeReply_exact`, `Grpc.Exchange.observed`, and `Grpc.Group.measured` bind 32-byte challenged requests to bounded counts (`estimateGroup_trace` deduplicating shared dependencies per store); `Grouped.moved_cost` and `Roster.candidates_trace` (`commonSource`, `minimum_checked`) minimize joint missing bytes across all hard-valid placements under a coherent inventory.
-* *Staging and evaluator-input accounting.* `Target.Measured.staged_start`, `registration_balance`, `movements_balance`, `Target.retained_inventory`, and `InputQuote.measure_trace` relate opening quotes and store inventory losses/additions through retries and managed preflight retention.
-:::
-
-:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "queue-worker-locality, worker-locality-roster-execution, named-realization-eligibility-correspondence, nix-store-refinement") (lean := "Hydra.Controller.Planning.WorkerLocality.correspondence")
-`WorkerLocality.correspondence` relates file-backed and live worker locality observations to consistent store derivations and distinct claimant destinations across admission and launch, preserving hard feasibility and accounting for logical missing NAR additions. Physical transport overheads—including verification, compression, metadata exchange, and retries—remain separate from logical NAR byte counts; the {ref "warm-transfer-checks"}[paired test] counts completed response bodies.
+:::theorem "worker-locality-roster-execution" (parent := "worker-locality-implementation") (uses := "queue-worker-locality, validated-placement-candidates, durable-jobset-evaluator-adapter, fresh-admission-after-error") (lean := "Hydra.Controller.Planning.LocalityFile.changed_manifest, Hydra.Controller.Planning.WorkerLocality.Roster.candidates_trace, Hydra.Controller.Planning.WorkerLocality.correspondence")
+File-backed locality comparison, challenged gRPC footprint probes, joint roster minimization, and pre-copy inventory tracking preserve hard feasibility and account for logical NAR additions across retries (`changed_manifest`, `candidates_trace`, `correspondence`). Physical transport overheads remain separate from logical NAR byte counts; the {ref "warm-transfer-checks"}[paired test] counts completed response bodies.
 :::

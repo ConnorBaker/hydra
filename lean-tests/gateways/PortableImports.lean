@@ -8,7 +8,6 @@ import HydraEvaluation.Usage
 import HydraPlanning.HeldLoad
 import HydraPlanningFiles.PhaseTelemetry
 import HydraPlanningFiles.RecordingForecast
-import HydraEvaluationNixCacheLaws.Profiles
 
 /- Check the full import closure, including private dependencies. Importing
 the Hydra umbrella here would also load the concrete execution adapters. -/

@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.Config.Derive
 public import HydraJobsetApi.Service.Types
 public import HydraJobsetApi.Store.Realization.Activity
 public import Lean.Data.Json
@@ -14,13 +15,7 @@ public section
 
 deriving instance FromJson, ToJson for Selection
 
-instance : ToJson Status := ⟨fun status => toJson (match status with
-  | .pending => "pending"
-  | .running => "running"
-  | .succeeded => "succeeded"
-  | .failed => "failed"
-  | .unconfirmed => "unconfirmed"
-  | .cancelled => "cancelled")⟩
+deriving instance Hydra.Config.JsonEnumCamel for Status, OperationMode, MachineRole, SubscriberState
 
 deriving instance ToJson for EvaluationStatus
 
@@ -97,15 +92,7 @@ instance : ToJson LogScope := ⟨fun
 
 deriving instance ToJson for LogObservation
 
-instance : ToJson OperationMode := ⟨fun mode => toJson (match mode with
-  | .local => "local"
-  | .remote => "remote"
-  | .headless => "headless"
-  | .scheduled => "scheduled")⟩
 
-instance : ToJson MachineRole := ⟨fun role => toJson (match role with
-  | .evaluation => "evaluation"
-  | .realization => "realization")⟩
 
 deriving instance ToJson for Machine
 
@@ -238,15 +225,7 @@ deriving instance ToJson for NarInfoObservation
 deriving instance FromJson, ToJson for AdminAccount
 deriving instance ToJson for AdminStatus
 
-instance : ToJson SubscriberState := ⟨fun
-  | .active => toJson "active"
-  | .withdrawn => toJson "withdrawn"⟩
 
-instance : FromJson SubscriberState := ⟨fun json => do
-  match ← json.getStr? with
-  | "active" => return .active
-  | "withdrawn" => return .withdrawn
-  | other => throw s!"unknown subscriber state: {other}"⟩
 
 deriving instance FromJson, ToJson for SubscriberEntry
 deriving instance FromJson, ToJson for BuildSubscribers

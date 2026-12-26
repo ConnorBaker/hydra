@@ -207,6 +207,26 @@ public theorem routed :
       attempt sender (Inbox.receiver (route sub)) (occurrence event sub payload) := by
   simp only [attempt, receiver, occurrence, ↓reduceIte]; rfl
 
+private theorem sweep_ack_row {Id Destination Payload : Type} [BEq Id]
+    [DecidableEq Destination] [DecidableEq Payload]
+    {sender : Store Id Destination Payload (Occurrence Id Destination Payload)}
+    {recipient : Receiver Id Destination Payload (Occurrence Id Destination Payload)}
+    {hints : List Id} {id : Id} {reply : WriteResult}
+    {results : List (Id × Except IO.Error AttemptResult)} {s t : World}
+    (sweep : reconcile sender recipient hints s = ⟨.ok results, t⟩)
+    (member : (id, .ok (.acknowledgement reply)) ∈ results) :
+    ∃ inventory start row u a b c v receipt,
+      sender.pending s = .ok inventory start ∧ row ∈ inventory ∧ row.id = id ∧
+      sender.lookup row.id u = .ok (some ⟨row.binding, none⟩) a ∧ recipient.deliver row a = .ok (some receipt) b ∧
+      recipient.verify row receipt b = .ok true c ∧ sender.acknowledge row receipt c = .ok reply v := by
+  have trace := Runtime.reconcile_trace sender recipient hints s
+  cases read : sender.pending s with
+  | error => rw [read] at trace; cases trace.symm.trans sweep
+  | ok inventory start =>
+    rw [read] at trace; obtain ⟨_, _, eq, walk⟩ := trace; cases eq.symm.trans sweep
+    obtain ⟨row, fromRead, same, u, a, b, c, v, receipt, calls⟩ := walk.acknowledged id reply member
+    exact ⟨inventory, start, row, u, a, b, c, v, receipt, rfl, (prioritize_perm ..).mem_iff.mp fromRead, same, calls⟩
+
 /-- Recover the exact operations behind an acknowledgement result in a
 returned sweep. The typed exchange covers inbox admission even when
 the sender refused the proposed receipt. -/
@@ -222,23 +242,17 @@ public theorem acknowledged {reply : WriteResult}
       sender.acknowledge row row c = .ok reply v ∧
       (RequestReply.caller row (Inbox.Accepts (some ⟨row.binding, downstream⟩))).MTr
         .ready [.request row, .response row] (.accepted row) := by
-  have trace := Runtime.reconcile_trace sender (receiver route) hints s
-  cases read : sender.pending s with
-  | error => rw [read] at trace; cases trace.symm.trans sweep
-  | ok inventory start =>
-    rw [read] at trace; obtain ⟨_, _, eq, walk⟩ := trace; cases eq.symm.trans sweep
-    obtain ⟨⟨id, dest, body⟩, fromRead, same, u, a, b, c, v, receipt, found, sent, checked, ack⟩ :=
-      walk.acknowledged _ _ member
-    change id = (event, sub) at same; subst id
-    simp only [receiver] at sent checked
-    split at sent
-    · subst dest; simp only [ite_true] at checked
-      obtain ⟨i, j, k, status, downstream, lookup, deposited, success, seen, offered⟩ :=
-        Inbox.attempt_iff.mp ((Runtime.acknowledgement_iff ..).mpr ⟨_, _, _, _, found, sent, checked, ack⟩)
-      exact ⟨inventory, start, body, u, i, j, k, v, status, downstream, rfl,
-        (prioritize_perm ..).mem_iff.mp fromRead, lookup, deposited, success, seen, offered,
-        RequestReply.response_trace ⟨rfl, downstream, rfl⟩⟩
-    · exfalso; set_option experimental.vcgen true in apply Triple.of_ok sent; vcgen; simp_all
+  obtain ⟨inventory, start, ⟨id, dest, body⟩, u, a, b, c, v, receipt, read, fromRead, same, found, sent, checked, ack⟩ :=
+    sweep_ack_row sweep member
+  change id = (event, sub) at same; subst id
+  simp only [receiver] at sent checked
+  split at sent
+  · subst dest; simp only [ite_true] at checked
+    obtain ⟨i, j, k, status, downstream, lookup, deposited, success, seen, offered⟩ :=
+      Inbox.attempt_iff.mp ((Runtime.acknowledgement_iff ..).mpr ⟨_, _, _, _, found, sent, checked, ack⟩)
+    exact ⟨inventory, start, body, u, i, j, k, v, status, downstream, read, fromRead, lookup,
+      deposited, success, seen, offered, RequestReply.response_trace ⟨rfl, downstream, rfl⟩⟩
+  · exfalso; set_option experimental.vcgen true in apply Triple.of_ok sent; vcgen; simp_all
 
 /-- Two subscribers are owed the same payload. If the sender commits one
 acknowledgement (possibly losing the reply), the next complete sweep skips
@@ -395,19 +409,13 @@ public theorem acknowledged
       inbox.record row a = .ok status b ∧ (status = .recorded ∨ status = .replayed) ∧
       inbox.lookup row.id b = .ok (some ⟨row.binding, downstream⟩) c ∧
       sender.acknowledge row row c = .ok reply v := by
-  have trace := Runtime.reconcile_trace sender (receiver history subscriber inbox) hints s
-  cases read : sender.pending s with
-  | error => rw [read] at trace; cases trace.symm.trans sweep
-  | ok inventory start =>
-    rw [read] at trace; obtain ⟨_, _, eq, walk⟩ := trace; cases eq.symm.trans sweep
-    obtain ⟨⟨id, dest, body⟩, fromRead, same, u, a, b, c, v, receipt, found, sent, checked, ack⟩ :=
-      walk.acknowledged _ _ member
-    change id = (event, sub) at same; subst id
-    obtain ⟨source, route, target, i, j, k, status, downstream, calls⟩ := acknowledgement_iff.mp
-      ((Runtime.acknowledgement_iff ..).mpr ⟨_, _, _, _, found, sent, checked, ack⟩)
-    change dest = subscriber at target; change sub = subscriber at route; subst dest subscriber
-    exact ⟨source, rfl, inventory, start, body, u, i, j, k, v, status, downstream, rfl,
-      (prioritize_perm ..).mem_iff.mp fromRead, calls⟩
+  obtain ⟨inventory, start, ⟨id, dest, body⟩, u, a, b, c, v, receipt, read, fromRead, same, found, sent, checked, ack⟩ :=
+    Subscribers.sweep_ack_row sweep member
+  change id = (event, sub) at same; subst id
+  obtain ⟨source, route, target, i, j, k, status, downstream, calls⟩ := acknowledgement_iff.mp
+    ((Runtime.acknowledgement_iff ..).mpr ⟨_, _, _, _, found, sent, checked, ack⟩)
+  change dest = subscriber at target; change sub = subscriber at route; subst dest subscriber
+  exact ⟨source, rfl, inventory, start, body, u, i, j, k, v, status, downstream, read, fromRead, calls⟩
 
 /-- The sender retained this exact acknowledgement and the guarded inbox
 subsequently reported the same admission. These reads need not be atomic.

@@ -6,7 +6,6 @@ import HydraEvaluationNixCache.Profiles
 import HydraNix.IetsContext
 import HydraAdmission.RemoteEvaluationWork
 import HydraEvaluationSQLite.Journal
-import HydraEvaluationNixCacheLaws.Profiles
 import HydraTestSupport.Assertions
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)

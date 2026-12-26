@@ -78,7 +78,7 @@ Upstream alternatives include Foreman scripts and launchd. See `Procfile` and `d
 
 *Lean recovery.* The {ref "verification"}[Lean VM fixtures] supervise test producers, journal servers and controllers with systemd. Declarative NixOS modules for the Lean control-plane roles and umbrella fleet live in `nixos-modules/lean-*.nix` and are documented under {ref "lean-nixos-modules"}[Lean NixOS modules].
 
-* Restore attributed prefixes from the {bpref "durable-evaluation-journal"}[evaluation journal]. Preserve registrations, receipts, outstanding dispatches, held allocations, exposed decisions and retained artifacts across {bpref "assignment-grant-recovery"}[grant recovery] and {bpref "recoverable-dispatch-refinement"}[dispatch recovery].
+* Restore attributed prefixes from the {bpref "scoped-jobset-registration"}[evaluation journal]. Preserve registrations, receipts, outstanding dispatches, held allocations, exposed decisions and retained artifacts across {bpref "assignment-grant-recovery"}[grant recovery] and {bpref "recoverable-dispatch-refinement"}[dispatch recovery].
 * Establish current authority at every guarded effect. Progress after missed timers or notifications requires available authority, a willing worker and fair reconciliation of durable obligations.
 
 ## Legacy store transfers
@@ -92,14 +92,14 @@ tag := "legacy-store-transfers"
 4. *Transfer.* `FetchPaths` and `BuildResult` carry metadata then compressed Nix archives (NARs). Sequential daemon import permits partial transfer. The runner can publish from its own store. See `subprojects/proto/v1/streaming.proto`, `subprojects/crates/store-transfer/src/import.rs`, and `subprojects/hydra-manual/src/architecture.md` in [NixOS/hydra](https://github.com/NixOS/hydra).
 5. *Presigned S3.* The builder uploads NARs directly. The runner issues URLs, completes multipart uploads and publishes cache metadata. Logs and `CompleteBuild` remain on gRPC. See `subprojects/hydra-builder/src/state.rs` and `subprojects/hydra-queue-runner/src/server/grpc.rs` in [NixOS/hydra](https://github.com/NixOS/hydra).
 
-Worker roots (`subprojects/hydra-builder/src/state.rs`) cover inputs and outputs through a build-time daemon connection. Replacements need usable closures at consumption and at the {bpref "resolved-store-observation"}[destination observation]. Later use requires the {bpref "store-retention-versus-closure"}[retention law].
+Worker roots (`subprojects/hydra-builder/src/state.rs`) cover inputs and outputs through a build-time daemon connection. Replacements need usable closures at consumption and at the {bpref "publication-observation"}[destination observation]. Later use requires the {bpref "publication-establishes-usability"}[retention law].
 
 # Candidate evaluator stores and realization services
 %%%
 tag := "candidate-nix-backends"
 %%%
 
-Evaluator, worker and caller may use three stores. Even a stable root address can resolve to different artifacts. Each handoff must establish selected identities and references together. See {bpref "resolved-store-observation"}[the destination model] and {bpref "job-output-to-store"}[the end-to-end theorem]. Packaged clients, supported paths and farm configuration appear under {ref "nix-grpc-store-deployment"}[nix-grpc-store].
+Evaluator, worker and caller may use three stores. Even a stable root address can resolve to different artifacts. Each handoff must establish selected identities and references together. See {bpref "publication-observation"}[the destination model] and {bpref "job-output-to-store"}[the end-to-end theorem]. Packaged clients, supported paths and farm configuration appear under {ref "nix-grpc-store-deployment"}[nix-grpc-store].
 
 ## nix-tarmac and iets
 

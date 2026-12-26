@@ -45,10 +45,7 @@ anchor or beyond the current cut requires finishing the suffix first. -/
 /-- Appending new rows, even at every turn, cannot reset the distance to k. -/
 public theorem decrease {p q : Page} {k : Nat} (step : Step k p q)
     (miss : ¬ p.visits k) : q.delay k < p.delay k := by
-  unfold Page.delay
-  unfold Page.visits at miss
-  unfold Step at step
-  split at step <;> split_ifs <;> omega
+  unfold Page.delay Page.visits Step at *; split at step <;> split_ifs <;> omega
 
 /-- The page covering any retained row is reached within the initial bound. -/
 public theorem bounded {pages : Nat → Page} {k : Nat}
@@ -56,22 +53,18 @@ public theorem bounded {pages : Nat → Page} {k : Nat}
       Step k (pages t) (pages (t+1))) :
     ∃ t, start ≤ t ∧ t ≤ start + (pages start).delay k ∧ (pages t).visits k := by
   suffices ∀ fuel s, start ≤ s → s + fuel ≤ start + (pages start).delay k →
-      (pages s).delay k ≤ fuel →
-      ∃ t, s ≤ t ∧ t ≤ s + fuel ∧ (pages t).visits k from this _ start le_rfl le_rfl le_rfl
-  intro fuel
-  induction fuel with
+      (pages s).delay k ≤ fuel → ∃ t, s ≤ t ∧ t ≤ s + fuel ∧ (pages t).visits k from
+    this _ start le_rfl le_rfl le_rfl
+  intro fuel; induction fuel with
   | zero =>
-    intro s lo hi h
-    refine ⟨s, le_rfl, le_rfl, Classical.byContradiction fun missing => ?_⟩
-    have := decrease (next s lo (by omega)) missing
-    omega
+    intro s lo hi h; refine ⟨s, le_rfl, le_rfl, Classical.byContradiction fun miss => ?_⟩
+    have := decrease (next s lo (by omega)) miss; omega
   | succ n ih =>
     intro s lo hi h
-    by_cases hit : (pages s).visits k
-    · exact ⟨s, le_rfl, by omega, hit⟩
+    by_cases hit : (pages s).visits k; · exact ⟨s, le_rfl, by omega, hit⟩
     have := decrease (next s lo (by omega)) hit
-    obtain ⟨t, left, right, visit⟩ := ih (s+1) (by omega) (by omega) (by omega)
-    exact ⟨t, by omega, by omega, visit⟩
+    obtain ⟨t, l, r, v⟩ := ih (s+1) (by omega) (by omega) (by omega)
+    exact ⟨t, by omega, by omega, v⟩
 
 /-- Cost of a selected option on one schema-checked dimension. -/
 @[expose] public def cost (s : Snapshot) (i : Fin s.resources.size) (a : Alternative) : Nat :=
@@ -90,8 +83,7 @@ private theorem below_peak {s : Snapshot} (i : Fin s.resources.size)
   induction xs with
   | nil => contradiction
   | cons x xs ih =>
-    rw [List.foldr_cons]
-    exact (List.mem_cons.mp present).elim (· ▸ le_max_left _ _) fun h => (ih h).trans (le_max_right _ _)
+    rw [List.foldr_cons]; exact (List.mem_cons.mp present).elim (· ▸ le_max_left _ _) fun h => (ih h).trans (le_max_right _ _)
 
 private theorem persists {s : Snapshot} (loads : Loads s) (seen : Std.HashSet String)
     (out : Array Selection) (rest : List Request) (x : Selection) (found : x ∈ out) :
@@ -99,12 +91,9 @@ private theorem persists {s : Snapshot} (loads : Loads s) (seen : Std.HashSet St
   induction rest generalizing loads seen out with
   | nil => exact found
   | cons r rs ih =>
-    rw [scan]
-    split
-    · exact ih _ _ _ found
-    · split
-      · exact ih _ _ _ found
-      · exact ih _ _ _ (Array.mem_push.mpr (.inl found))
+    rw [scan]; split; · exact ih _ _ _ found
+    split; · exact ih _ _ _ found
+    exact ih _ _ _ (Array.mem_push.mpr (.inl found))
 
 private theorem reaches {s : Snapshot} (loads : Loads s) (seen : Std.HashSet String)
     (out : Array Selection) (pre post : List Request) (target : Request)

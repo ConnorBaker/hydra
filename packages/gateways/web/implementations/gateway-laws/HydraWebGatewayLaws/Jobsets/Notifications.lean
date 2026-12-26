@@ -40,12 +40,6 @@ public theorem Subscription.opened {route : Subscription} {history : String}
       let ⟨h1, h2⟩ := Hydra.WP.EIO.pure_ok d; ⟨inbox, h2 ▸ r, h1.symm⟩,
     fun ⟨_, r, h⟩ => h ▸ Hydra.WP.EIO.bind_of_ok _ r ▸ Hydra.WP.EIO.pure_eq _ _⟩
 
-namespace Source
-
-open Hydra.WP
-
-end Source
-
 namespace Subscription
 
 open Filter Hydra.Controller.Notifications Hydra.Semantics

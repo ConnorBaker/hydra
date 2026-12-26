@@ -21,7 +21,7 @@ def box : Role → Flow.Box
   | .controllers => ⟨"2 controllers", "deployed-multi-service-conformance", 556, 30, 154⟩
   | .evaluator => ⟨"Evaluator", "managed-start-recovery", 94, 132, 154⟩
   | .web => ⟨"2 web Pods", "jobset-web-gateway", 325, 132, 180⟩
-  | .builders => ⟨"2 builders", "managed-local-nix-execution", 556, 132, 154⟩
+  | .builders => ⟨"2 builders", "managed-nix-lifetime", 556, 132, 154⟩
   | .journal => ⟨"SQLite journal", "durable-jobset-evaluator-adapter", 94, 234, 154⟩
   | .service => ⟨"Writer Service", "managed-worker-recovery", 325, 234, 180⟩
   | .writer => ⟨"PostgreSQL writer", "shared-writer-deployment-refinement", 325, 338, 180⟩

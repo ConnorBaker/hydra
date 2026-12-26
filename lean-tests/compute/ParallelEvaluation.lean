@@ -1,7 +1,6 @@
 import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationNixCache.Profiles
 import Std.Sync.Mutex
-import HydraEvaluationNixCacheLaws.Profiles
 import HydraTestSupport.Assertions
 
 /- Run with lake env lean --run lean-tests/compute/ParallelEvaluation.lean. -/

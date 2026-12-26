@@ -3,6 +3,7 @@ module
 import Init.Internal.Order.While
 public import HydraFoundationProof.WP
 public import HydraEvaluationRpc.Grpc
+public import HydraEvaluationRpcLaws.ReportRanges.Serving
 public import HydraEvaluationLaws.Remote.Poll
 import all HydraEvaluationRpc.Grpc
 import all HydraEvaluationRpc.Grpc.Client
@@ -36,15 +37,6 @@ public def First (endpoint : Endpoint) (id : JournalAuthority.Id) (attempt : Jou
   ∃ deadline t, (liftM endpoint.deadline : IO Nat) s = .ok deadline t ∧
     readUnary endpoint deadline ReadMethod.page.qualified (request id attempt start limit)
       (maxPageBytes + ReadMethod.page.allowance) t = .ok (.ok bytes) u
-
-private theorem extracted {echo body} (ok : ReadMethod.extract .page id bytes = .ok (echo, body)) :
-    bytes = ReadMethod.page.echo id.val body ∧ body.size ≤ maxPageBytes := by
-  unfold ReadMethod.extract at ok
-  cases h : hydra_evaluator_v1.AuthorityPageReply.decode bytes <;> rw [h] at ok
-  · cases ok
-  · simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at ok
-    split at ok <;> [rename_i bound; cases ok]; cases ok
-    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at bound; exact ⟨bound.2.symm, bound.1⟩
 
 private theorem readPageAtAuthority_ok
     (accepted : readPageAtAuthority endpoint id attempt start limit budget s = .ok (.ok receipt) v) :
@@ -130,7 +122,7 @@ private theorem ordinary {echo result}
         · rw [EIO.bind_of_ok _ (EIO.pure_eq _ u), EIO.bind_of_ok _ (EIO.pure_eq _ u)] at call
           obtain ⟨hp, rfl⟩ := EIO.pure_ok call; cases hp
           have heq : encodeReply attempt start result = payload := by simpa [bne_iff_ne] using hcan
-          obtain ⟨same, bound⟩ := extracted h; exact ⟨rfl, heq.symm ▸ same, heq.symm ▸ bound, by unfold parse; rw [h]; exact dec⟩
+          obtain ⟨same, bound⟩ := Qualified.extracted h; exact ⟨rfl, heq.symm ▸ same, heq.symm ▸ bound, by unfold parse; rw [h]; exact dec⟩
 
 /-- For a fixed attempt and start ordinal, when the first unary request
 succeeds, the accepted receipt fixes the

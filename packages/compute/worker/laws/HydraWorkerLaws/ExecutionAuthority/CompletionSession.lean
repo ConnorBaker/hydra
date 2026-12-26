@@ -110,22 +110,17 @@ private theorem committed_authority {s : Ledger} {h : DispatchHandle} {d : Outco
       (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2.authority h.key =
         .terminal h.dispatch.assignment d ∧
       winner (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2 h := by
-  have won : winner s h := by
-    by_contra absent; unfold winner at absent
-    cases known : s.authority h.key <;> simp [GrantRecovery.StateOf.resolve, known, absent] at ok
-  have active : s.authority h.key = .pending (some h.dispatch.assignment) := by
-    unfold winner at won
-    cases known : s.authority h.key with
-    | unknown => simp [GrantRecovery.StateOf.resolve, known] at ok
-    | pending assigned =>
-      by_cases same : some h.dispatch.assignment = assigned
-      · exact same ▸ rfl
-      · simp [GrantRecovery.StateOf.resolve, known, won, Authorized.StateOf.resolve, same] at ok
-    | terminal _ _ => simp [GrantRecovery.StateOf.resolve, known, won, Authorized.StateOf.resolve] at ok; split_ifs at ok
-  have eqRes : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2 =
-      { s with authority := Function.update s.authority h.key (.terminal h.dispatch.assignment d) } := by
-    unfold winner at won; simp [GrantRecovery.StateOf.resolve, active, won, Authorized.StateOf.resolve]
-  exact ⟨active, won, by simp [eqRes], by rw [eqRes]; exact won⟩
+  unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve at ok ⊢; unfold winner at *
+  cases known : s.authority h.key <;> simp [known] at ok ⊢
+  · split at ok
+    · rename_i won; simp only [won, ↓reduceIte, Authorized.StateOf.resolve, known] at ok ⊢
+      split at ok
+      · subst_vars; simp [GrantRecovery.StateOf.currentRecord] at *
+        exact won
+      · cases ok
+    · cases ok
+  · split at ok <;> simp_all [Authorized.StateOf.resolve]
+    split at ok <;> simp_all; split_ifs at ok
 
 private theorem pending (first : worker.Report h d .committed s) :
     s.authority h.key = .pending (some h.dispatch.assignment) ∧ winner s h :=
@@ -278,43 +273,14 @@ private theorem accepted
     (positive : (s.resolve k who a (.succeeded bytes)).1 = .committed ∨
       (s.resolve k who a (.succeeded bytes)).1 = .alreadyCommitted) :
     (s.resolve k who a (.succeeded bytes)).2.authority.authority k = .terminal a .succeeded := by
-  cases e : s.raw.authority k with
-  | unknown =>
-    simp [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, e] at positive
-  | pending current =>
-    by_cases eligible :
-        (s.raw.currentRecord k).map (fun (_, r) => (r.request.claimant, r.receipt)) =
-          some (who, .granted a)
-    · have hcomm : (s.raw.resolve k who a (.succeeded bytes)).1 = .committed ∨
-          (s.raw.resolve k who a (.succeeded bytes)).1 = .alreadyCommitted := positive
-      simp only [GrantRecovery.StateOf.resolve, e, eligible, ↓reduceIte, Prod.map, id_eq,
-        Authorized.StateOf.resolve] at hcomm
-      by_cases auth : some a = current
-      · simp [Evidenced.State.resolve, GrantRecovery.StateOf.resolve,
-          Evidenced.State.authority, GrantRecovery.StateOf.map, Authorized.StateOf.map,
-          Authorized.StateOf.resolve, e, eligible, auth, Authorized.EntryOf.map,
-          Evidenced.Decision.status]
-      · simp [auth] at hcomm
-    · simp [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, e, eligible] at positive
-  | terminal assigned recorded =>
-    by_cases eligible :
-        (s.raw.currentRecord k).map (fun (_, r) => (r.request.claimant, r.receipt)) =
-          some (who, .granted a)
-    · have hcomm : (s.raw.resolve k who a (.succeeded bytes)).1 = .committed ∨
-          (s.raw.resolve k who a (.succeeded bytes)).1 = .alreadyCommitted := positive
-      simp only [GrantRecovery.StateOf.resolve, e, eligible, ↓reduceIte, Prod.map, id_eq,
-        Authorized.StateOf.resolve] at hcomm
-      by_cases auth : a = assigned
-      · subst a
-        by_cases same : Evidenced.Decision.succeeded bytes = recorded
-        · subst recorded
-          simp [Evidenced.State.resolve, GrantRecovery.StateOf.resolve,
-            Evidenced.State.authority, GrantRecovery.StateOf.map, Authorized.StateOf.map,
-            Authorized.StateOf.resolve, e, eligible, Authorized.EntryOf.map,
-            Evidenced.Decision.status]
-        · simp [same] at hcomm
-      · simp [auth] at hcomm
-    · simp [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, e, eligible] at positive
+  simp only [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, Evidenced.State.authority,
+    GrantRecovery.StateOf.map, Authorized.StateOf.map, Authorized.StateOf.resolve, Prod.map, id_eq] at positive ⊢
+  cases e : s.raw.authority k <;> simp only [e] at positive ⊢
+  · simp at positive
+  · split at positive <;> simp_all [Authorized.EntryOf.map, Evidenced.Decision.status]
+    split at positive <;> simp_all
+  · split at positive <;> simp_all [Authorized.EntryOf.map, Evidenced.Decision.status]
+    split at positive <;> simp_all; split at positive <;> simp_all; subst_vars; rfl
 
 /-- Recover the terminal session from the authority's winning grant and
 decision. Physical retention and execution are outside this projection. -/

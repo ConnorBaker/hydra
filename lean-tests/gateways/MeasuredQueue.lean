@@ -15,7 +15,6 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.ResourceReserved
-import HydraEvaluationNixCacheLaws.Profiles
 import HydraMeteringLinuxLaws.SystemdTelemetry
 import HydraTestSupport.Assertions
 

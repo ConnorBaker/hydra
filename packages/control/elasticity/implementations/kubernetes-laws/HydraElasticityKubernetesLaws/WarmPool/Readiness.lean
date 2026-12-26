@@ -176,15 +176,22 @@ public def HotCache (allocated consumed : World) (version : String) : Prop :=
     (do last.swap none : IO (Option Observation)) consumed = .ok (some before) v →
     before.view.version = version → before.view.desired = true
 
+/-- Pure specification of `planPatch`: a hot refresh preserves activation and
+never rotates the Pod template; a cold activation from zero rotates it. -/
+public theorem planPatch_spec (target : Target) (version revision : String)
+    (wasDesired desired : Bool) (currentActivation : Option String) :
+    let p := planPatch target version wasDesired desired currentActivation revision
+    p.body = patchBody target version revision desired (desired && !wasDesired) ∧
+    p.rotate = (desired && !wasDesired) ∧
+    p.expectedActivation = (if desired && !wasDesired then some revision else currentActivation) :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- The merge patch requests exactly one replica and carries the Deployment
 UID and read version. No template is supplied. -/
 private def Refresh (config : Config) (target : Target) (version revision : String)
     (reply : Json) (s t : World) : Prop :=
   ∃ exe args, config.client = .ok (exe, args) ∧
-    let body := Json.mkObj [
-      ("metadata", Json.mkObj [("uid", toJson target.uid), ("resourceVersion", toJson version),
-        ("labels", Json.mkObj [("hydra.io/scale-revision", toJson revision)])]),
-      ("spec", Json.mkObj [("replicas", toJson (1 : Nat))])]
+    let body := patchBody target version revision true false
     ∃ output, IO.Process.output { cmd := exe.toString, args := args ++ #["patch", "deployment/" ++ target.name, "--type=merge", "-p",
       body.compress] ++ #["-o", "json"] } none s = .ok output t ∧
       output.exitCode = 0 ∧ Json.parse output.stdout = .ok reply
@@ -249,14 +256,13 @@ private theorem provider_ok {config : Config} {history scope : String} {target :
         else do
           let nonce := Hydra.Hex.encode (← IO.getRandomBytes 16)
           pure (if before.activation.isSome then activePrefix ++ nonce else nonce)
-        let body := patch target version revision desired rotate
-        let json ← invoke exe args #["patch", "deployment/" ++ target.name, "--type=merge", "-p", body.compress]
-        let ack ← IO.ofExcept (inspect config history scope target json (some revision) none)
-        let expected := nextActivation before.activation before.view.desired desired revision
-        unless ack.view.version != version && ack.view.desired == desired && ack.activation == expected &&
-            ack.generation ≥ before.generation do
+        let planned := planPatch target version before.view.desired desired before.activation revision
+        let json ← invoke exe args #["patch", "deployment/" ++ target.name, "--type=merge", "-p", planned.body.compress]
+        let ack ← IO.ofExcept (inspect config history scope target json (some planned.revision) none)
+        unless ack.view.version != version && ack.view.desired == desired &&
+            ack.activation == planned.expectedActivation && ack.generation ≥ before.generation do
           throw (IO.userError "unconfirmed worker Deployment change")
-        if desired then pending.set (some (revision, ack))) := by
+        if desired then pending.set (some (planned.revision, ack))) := by
   apply Triple.of_ok created; unfold provider providerFor; vcgen; subst_vars
   exact ⟨exe, args, last, pending, _, ‹_›,
     BaseIO.toEIO_eq_ok.mpr ‹IO.mkRef none a = _›,

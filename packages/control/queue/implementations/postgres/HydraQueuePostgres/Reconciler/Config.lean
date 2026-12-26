@@ -3,6 +3,7 @@ module
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraFoundation.Cli
 public import HydraFoundation.Config
+public import HydraFoundation.Config.Derive
 public import HydraFoundation.Distinct
 public import HydraQueuePostgres.NamedEvaluationConsumer.Retry
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
@@ -39,11 +40,10 @@ inductive RetryAction where
   | retry
   | visit
   | cancel
+  deriving Hydra.Config.JsonEnumCamel
 
-def RetryAction.field : RetryAction → String
-  | .retry => "retry"
-  | .visit => "visit"
-  | .cancel => "cancel"
+def RetryAction.field (a : RetryAction) : String :=
+  (Hydra.Config.JsonEnum.bijection (α := RetryAction)).toTag a
 
 structure RetryConfig extends Route where
   evaluator : ScheduledConfig.History
@@ -200,17 +200,11 @@ structure SuccessorPolicy where
   repair : Bool := true
   autoSelect : Bool := false
   autoSettle : Bool := false
-  deriving DecidableEq
+  deriving DecidableEq, Hydra.Config.StrictFromJson
 
 instance : FromJson SuccessorPolicy where
   fromJson? json :=
-    Hydra.Config.decodeStrictObj json #["repair", "autoSelect", "autoSettle"]
-      (fun obj =>
-        SuccessorPolicy.mk <$>
-          Hydra.Config.fieldD obj "repair" true <*>
-          Hydra.Config.fieldD obj "autoSelect" false <*>
-          Hydra.Config.fieldD obj "autoSettle" false)
-      (formatKey := (s!"unexpected managedSuccessorPolicy field: {·}"))
+    (Hydra.Config.StrictFromJson.fromJsonStrict json).mapError (String.intercalate "; " ·.toList)
 
 def decodeSuccessorPolicy (json : Json) : Except String (Option SuccessorPolicy) := do
   let obj ← json.getObj?

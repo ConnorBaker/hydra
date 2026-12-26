@@ -60,10 +60,10 @@ private def checkLabels (metadata : Json) (target : Target) : Except String Unit
   unless worker == target.name && claimant == toString target.claimant && autoscale == "true" do
     throw "unexpected worker identity or unmanaged Deployment"
 
-private def ownerKey := "hydra.io/scaler-owner"
+@[expose] public def ownerKey := "hydra.io/scaler-owner"
 
-private def revisionKey := "hydra.io/scale-revision"
-private def activationKey := "hydra.io/activation"
+@[expose] public def revisionKey := "hydra.io/scale-revision"
+@[expose] public def activationKey := "hydra.io/activation"
 private def activePrefix := "active-"
 
 /-- Use the pre-activation generation within the pinned Deployment UID. -/
@@ -262,7 +262,15 @@ public def decode (config : Config) (history scope : String) (target : Target) (
     (revision : Option String := none) (resources : Option Json := none) : Except String View := do
   (← inspect config history scope target deployment revision).resolve config target resources
 
-private def patch (target : Target) (version revision : String) (desired rotate : Bool) : Json :=
+/-- Pure merge-patch plan separating Kubernetes patch construction from I/O. -/
+public structure PatchPlan where
+  body : Json
+  revision : String
+  rotate : Bool
+  expectedActivation : Option String
+
+/-- Build a Kubernetes Deployment merge patch body. -/
+@[expose] public def patchBody (target : Target) (version revision : String) (desired rotate : Bool) : Json :=
   let marker := [(activationKey, toJson revision)]
   let template := Json.mkObj [("metadata", Json.mkObj [("labels", Json.mkObj marker)])]
   Json.mkObj [
@@ -271,6 +279,20 @@ private def patch (target : Target) (version revision : String) (desired rotate 
       ("labels", Json.mkObj ((revisionKey, toJson revision) :: if rotate then marker else []))]),
     ("spec", Json.mkObj (("replicas", toJson (if desired then 1 else 0 : Nat)) ::
       if rotate then [("template", template)] else []))]
+
+/-- Compute the pure merge patch and expected post-patch activation metadata. -/
+@[expose] public def planPatch (target : Target) (version : String)
+    (wasDesired desired : Bool) (currentActivation : Option String)
+    (revision : String) : PatchPlan :=
+  let rotate := desired && !wasDesired
+  ⟨patchBody target version revision desired rotate, revision, rotate,
+    nextActivation currentActivation wasDesired desired revision⟩
+
+/-- Pure owner-takeover merge patch pinning the scaler epoch on a Deployment. -/
+@[expose] public def ownerPatch (target : Target) (version : String) (epoch : Nat) : Json :=
+  Json.mkObj [("metadata", Json.mkObj [
+    ("uid", toJson target.uid), ("resourceVersion", toJson version),
+    ("labels", Json.mkObj [(ownerKey, toJson (toString epoch))])])]
 
 private def invoke (exe : System.FilePath) (args command : Array String) : IO Json := do
   let stdout ← Hydra.Process.runChecked "Kubernetes command"
@@ -328,14 +350,13 @@ private def providerFor (epoch : Option Nat) (config : Config) (history scope : 
       else do
         let nonce := Hydra.Hex.encode (← IO.getRandomBytes 16)
         pure (if before.activation.isSome then activePrefix ++ nonce else nonce)
-      let body := patch target version revision desired rotate
-      let json ← invoke exe args #["patch", resource, "--type=merge", "-p", body.compress]
-      let ack ← IO.ofExcept (inspect config history scope target json (some revision) epoch)
-      let expected := nextActivation before.activation before.view.desired desired revision
-      unless ack.view.version != version && ack.view.desired == desired && ack.activation == expected &&
-          ack.generation ≥ before.generation do
+      let planned := planPatch target version before.view.desired desired before.activation revision
+      let json ← invoke exe args #["patch", resource, "--type=merge", "-p", planned.body.compress]
+      let ack ← IO.ofExcept (inspect config history scope target json (some planned.revision) epoch)
+      unless ack.view.version != version && ack.view.desired == desired &&
+          ack.activation == planned.expectedActivation && ack.generation ≥ before.generation do
         throw (IO.userError "unconfirmed worker Deployment change")
-      if desired then pending.set (some (revision, ack)) }
+      if desired then pending.set (some (planned.revision, ack)) }
 
 /-- A single externally serialized writer. Stop it before switching to takeover. -/
 public def provider (config : Config) (history scope : String) (target : Target) : IO Provider :=
@@ -360,9 +381,7 @@ private def install (epoch : Nat) (ledger : Ledger) (config : Config) (history s
   -- Test the issuing ledger after acquiring the version, including for
   -- installation itself. Do not refresh the version on conflict.
   discard <| ledger.observe target.claimant
-  let body := Json.mkObj [("metadata", Json.mkObj [
-    ("uid", toJson target.uid), ("resourceVersion", toJson before.view.version),
-    ("labels", Json.mkObj [(ownerKey, toJson (toString epoch))])])]
+  let body := ownerPatch target before.view.version epoch
   let reply ← invoke exe args #["patch", resource, "--type=merge", "-p", body.compress]
   let ack ← IO.ofExcept (inspect config history scope target reply none (some epoch))
   unless ack.view.version != before.view.version && ack.generation == before.generation &&

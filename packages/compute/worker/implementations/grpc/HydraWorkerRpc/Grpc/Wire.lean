@@ -47,6 +47,11 @@ def ControlRequest.iso : MessageIso ControlRequest.schema ControlRequest where
 def ControlRequest.encode (m : ControlRequest) : ByteArray := ControlRequest.iso.encode m
 def ControlRequest.decode (b : ByteArray) : Except String ControlRequest := ControlRequest.iso.decode b
 
+public instance : ProtoMessage ControlRequest where
+  schema := ControlRequest.schema
+  iso := ControlRequest.iso
+  left_inv := by intro x; cases x; rfl
+
 structure ControlReply where
   dispatch : ByteArray := ByteArray.empty
   operation : UInt32 := 0

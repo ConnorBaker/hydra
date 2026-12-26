@@ -20,10 +20,6 @@ path = "../nix-cache"
 name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
 
-[[require]]
-name = "hydra-lib-store"
-path = "../../../../storage/store/implementations/nix"
-
 [[lean_lib]]
 globs = [ "HydraEvaluationNixCacheLaws.+" ]
 name = "HydraEvaluationNixCacheLaws"

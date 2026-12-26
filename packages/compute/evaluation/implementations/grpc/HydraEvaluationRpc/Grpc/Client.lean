@@ -240,7 +240,7 @@ def ReadMethod.echo (kind : ReadMethod) (authority : String) (reply : ByteArray)
   | .page => AuthorityPageReply.encode ⟨authority, reply⟩
   | .blob => AuthorityBlobChunkReply.encode ⟨authority, reply⟩
 
-private def ReadMethod.extract (kind : ReadMethod) (id : JournalAuthority.Id) (bytes : ByteArray) :
+def ReadMethod.extract (kind : ReadMethod) (id : JournalAuthority.Id) (bytes : ByteArray) :
     Except String (Option String × ByteArray) := do
   let (echo, reply) ← match kind with
     | .page => do

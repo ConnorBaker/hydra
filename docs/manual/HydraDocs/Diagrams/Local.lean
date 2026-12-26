@@ -15,7 +15,7 @@ def diagram : Flow.Graph :=
     [Edge.submit, .read, .register, .select, .plan, .dispatch, .poll, .launch, .settle, .record, .instantiate, .build]
     (fun
       | .site => ⟨"Perl UI · 3002", "jobset-web-gateway", 548, 32, 156⟩
-      | .gateway => ⟨"Lean gateway · 8091", "web-named-queue", 300, 32, 196⟩
+      | .gateway => ⟨"Lean gateway · 8091", "jobset-web-gateway", 300, 32, 196⟩
       | .queue => ⟨"Registry and ledger", "postgres-named-capacity-ledger", 325, 132, 220⟩
       | .evaluations => ⟨"Evaluation loop", "headless-named-evaluation-consumer", 125, 232, 166⟩
       | .reconcile => ⟨"Reconcile + plan", "durable-queue-admission", 325, 232, 176⟩

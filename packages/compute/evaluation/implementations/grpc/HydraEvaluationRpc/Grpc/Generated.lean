@@ -42,35 +42,17 @@ structure Terminal where
   outcome : ByteArray := ByteArray.empty
   deriving Inhabited, ProtoMessage
 
+@[proto_tags 9 10]
 structure AuthorityPageRequest where
   authority : String := ""
   request : ByteArray := ByteArray.empty
-  deriving Inhabited
+  deriving Inhabited, ProtoMessage
 
-def AuthorityPageRequest.schema : ProtoSchema :=
-  [⟨9, .text, false⟩, ⟨10, .bytes, false⟩]
-
-def AuthorityPageRequest.iso : MessageIso AuthorityPageRequest.schema AuthorityPageRequest where
-  toValues m := (m.authority, m.request, ())
-  ofValues v := ⟨v.1, v.2.1⟩
-
-def AuthorityPageRequest.encode (m : AuthorityPageRequest) : ByteArray := AuthorityPageRequest.iso.encode m
-def AuthorityPageRequest.decode (b : ByteArray) : Except String AuthorityPageRequest := AuthorityPageRequest.iso.decode b
-
+@[proto_tags 9 11]
 structure AuthorityPageReply where
   authority : String := ""
   reply : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def AuthorityPageReply.schema : ProtoSchema :=
-  [⟨9, .text, false⟩, ⟨11, .bytes, false⟩]
-
-def AuthorityPageReply.iso : MessageIso AuthorityPageReply.schema AuthorityPageReply where
-  toValues m := (m.authority, m.reply, ())
-  ofValues v := ⟨v.1, v.2.1⟩
-
-def AuthorityPageReply.encode (m : AuthorityPageReply) : ByteArray := AuthorityPageReply.iso.encode m
-def AuthorityPageReply.decode (b : ByteArray) : Except String AuthorityPageReply := AuthorityPageReply.iso.decode b
+  deriving Inhabited, ProtoMessage
 
 structure BlobChunkRequest where
   kind : UInt32 := 0
@@ -97,34 +79,16 @@ structure BlobChunkReply where
   payload : ByteArray := ByteArray.empty
   deriving Inhabited, ProtoMessage
 
+@[proto_tags 9 12]
 structure AuthorityBlobChunkRequest where
   authority : String := ""
   request : ByteArray := ByteArray.empty
-  deriving Inhabited
+  deriving Inhabited, ProtoMessage
 
-def AuthorityBlobChunkRequest.schema : ProtoSchema :=
-  [⟨9, .text, false⟩, ⟨12, .bytes, false⟩]
-
-def AuthorityBlobChunkRequest.iso : MessageIso AuthorityBlobChunkRequest.schema AuthorityBlobChunkRequest where
-  toValues m := (m.authority, m.request, ())
-  ofValues v := ⟨v.1, v.2.1⟩
-
-def AuthorityBlobChunkRequest.encode (m : AuthorityBlobChunkRequest) : ByteArray := AuthorityBlobChunkRequest.iso.encode m
-def AuthorityBlobChunkRequest.decode (b : ByteArray) : Except String AuthorityBlobChunkRequest := AuthorityBlobChunkRequest.iso.decode b
-
+@[proto_tags 9 13]
 structure AuthorityBlobChunkReply where
   authority : String := ""
   reply : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def AuthorityBlobChunkReply.schema : ProtoSchema :=
-  [⟨9, .text, false⟩, ⟨13, .bytes, false⟩]
-
-def AuthorityBlobChunkReply.iso : MessageIso AuthorityBlobChunkReply.schema AuthorityBlobChunkReply where
-  toValues m := (m.authority, m.reply, ())
-  ofValues v := ⟨v.1, v.2.1⟩
-
-def AuthorityBlobChunkReply.encode (m : AuthorityBlobChunkReply) : ByteArray := AuthorityBlobChunkReply.iso.encode m
-def AuthorityBlobChunkReply.decode (b : ByteArray) : Except String AuthorityBlobChunkReply := AuthorityBlobChunkReply.iso.decode b
+  deriving Inhabited, ProtoMessage
 
 end hydra_evaluator_v1

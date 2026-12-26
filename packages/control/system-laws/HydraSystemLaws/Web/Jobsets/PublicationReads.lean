@@ -7,7 +7,6 @@ public import HydraWebGatewayLaws.Jobsets.SharedResult
 public import HydraWebGatewayLaws.Jobsets.NamedPublication
 public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraWebGatewayLaws.Http.Historical
-public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraWebGatewayLaws.Jobsets.NamedQueue
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 public import HydraWebGatewayLaws.Jobsets.Remote
@@ -26,7 +25,6 @@ import all HydraWeb.Jobsets.Remote.Journal
 import all HydraWeb.Jobsets.Remote.Scheduled
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 import all HydraWebGatewayLaws.Http.Endpoint
-import all Std.Http.Data.Body.Full
 import all HydraStore.Retention
 import HydraStoreNixLaws.Retention
 
@@ -290,7 +288,7 @@ public theorem reserved_get {front : Jobset.Service} {service : RemoteService} {
     (parts : path.segments.mapM URI.EncodedSegment.decode = some #["api", "v1", "jobsets", p, n, "runs", epoch, segment])
     (parsed : segment.toNat? = some id)
     (ok : ∃ response u, handleRequest front req ctx s = ⟨.pure (.ok response), u⟩ ∧
-      response.line.status = .ok ∧ Hydra.Web.Http.StdHttpBridge.bodyData response.body = bytes) :
+      response.line.status = .ok ∧ bodyData response.body = bytes) :
     ∃ (detail : Jobset.RunDetail), ∃ t rows r receipt requests c d,
       front.run p n epoch id s = .ok (some detail) t ∧
       bytes = (if front.logsEnabled then (toJson detail).setObjVal! "logsEnabled" true

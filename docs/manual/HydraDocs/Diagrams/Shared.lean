@@ -30,11 +30,11 @@ example (n : Node) : n ∈ nodes := by
 example : nodes.Nodup ∧ edges.Nodup := by decide
 
 private def box : Node → Flow.Box
-  | .inl .compiler => ⟨"Compiler", "finite-evidence-supports", 170, 32, 140⟩
-  | .inl .library  => ⟨"Library", "finite-evidence-supports", 350, 32, 140⟩
-  | .inr .a => ⟨"Package A", "finite-evidence-supports", 80, 152, 140⟩
-  | .inr .b => ⟨"Package B", "finite-evidence-supports", 260, 152, 140⟩
-  | .inr .c => ⟨"Package C", "finite-evidence-supports", 440, 152, 140⟩
+  | .inl .compiler => ⟨"Compiler", "finite-support-characterization", 170, 32, 140⟩
+  | .inl .library  => ⟨"Library", "finite-support-characterization", 350, 32, 140⟩
+  | .inr .a => ⟨"Package A", "finite-support-characterization", 80, 152, 140⟩
+  | .inr .b => ⟨"Package B", "finite-support-characterization", 260, 152, 140⟩
+  | .inr .c => ⟨"Package C", "finite-support-characterization", 440, 152, 140⟩
 
 private def arrow (i : Input) (p : Package) : Flow.Route :=
   let source := (box (.inl i)).x

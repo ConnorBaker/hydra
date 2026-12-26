@@ -42,7 +42,7 @@ open ReportRanges (World Returns)
 
 private theorem bind_ok {α β : Type} {x : Except String α} {k : α → Except String β} {y} (ok : (x >>= k) = .ok y) : ∃ a, x = .ok a ∧ k a = .ok y := by cases x with | error => cases ok | ok a => exact ⟨a, rfl, ok⟩
 
-private theorem extracted {kind : ReadMethod} {id : JournalAuthority.Id} {bytes echo body} (ok : ReadMethod.extract kind id bytes = .ok (echo, body)) : bytes = kind.echo id.val body ∧ body.size ≤ maxPageBytes := by
+public theorem extracted {kind : ReadMethod} {id : JournalAuthority.Id} {bytes echo body} (ok : ReadMethod.extract kind id bytes = .ok (echo, body)) : bytes = kind.echo id.val body ∧ body.size ≤ maxPageBytes := by
   unfold ReadMethod.extract at ok; cases kind <;> repeat obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok
   all_goals simp only at ok; split at ok <;> [rename_i b; cases ok]; cases ok; simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at b; exact ⟨b.2.symm, b.1⟩
 

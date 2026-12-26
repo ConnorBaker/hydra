@@ -131,13 +131,9 @@ public theorem reopen_suffix {ledger : Ledger} {provider : Provider} {worker : W
           (ledger.reopen worker.claimant i >>= fun _ => pure (none, Action.activated) : IO _) q
         else .ok (none, .warming) q := by
   unfold reconcile
-  refine (EIO.bind_of_ok _ observed).trans ?_
-  refine (EIO.bind_of_ok _ tick).trans ?_
-  refine (EIO.bind_of_ok _ read).trans ?_
-  simp only [needed, activateWorker, ↓reduceIte]
-  unfold activate
-  refine (EIO.bind_of_ok _ patch).trans ?_
-  refine (EIO.bind_of_ok _ next).trans ?_
+  refine (EIO.bind_of_ok _ observed).trans <| (EIO.bind_of_ok _ tick).trans <| (EIO.bind_of_ok _ read).trans ?_
+  simp only [needed, activateWorker, ↓reduceIte]; unfold activate
+  refine (EIO.bind_of_ok _ patch).trans <| (EIO.bind_of_ok _ next).trans ?_
   cases fresh.serving <;> first | exact EIO.pure_eq .. | split <;> first | rfl | exact EIO.pure_eq ..
 
 /-- A different serving executor cannot take the steady-state shortcut,
@@ -280,15 +276,12 @@ public theorem separate {gate : Gate} {version : Nat → String} {read close com
   have quiet := safe ordered closed idle cas unique opens
     (fun i lo hi => steps i lo (hi.trans_le delay)) commit span le_rfl
   obtain ⟨i, first, before, enabled, issue⟩ :=
-    issue_of_outstanding (gate := gate) delay quiet
-      (fun i lo hi => steps i (span.trans lo) hi) p current outstanding
+    issue_of_outstanding (gate := gate) delay quiet (fun i lo hi => steps i (span.trans lo) hi) p current outstanding
   have late : commit < i := by
     obtain rfl | lt := first.eq_or_lt
     · rw [closed_until ordered closed cas unique opens _ span le_rfl] at enabled; contradiction
     · exact lt
-  obtain ⟨live, bound⟩ := routed i late before issue
-  obtain ⟨j, prior, stamp⟩ := old
-  exact ⟨⟨i, late, before, enabled, issue⟩, by
-    rw [bound, stamp]; exact fresh_after change zero i late before.le live j prior⟩
+  obtain ⟨live, bound⟩ := routed i late before issue; obtain ⟨j, prior, stamp⟩ := old
+  exact ⟨⟨i, late, before, enabled, issue⟩, by rw [bound, stamp]; exact fresh_after change zero i late before.le live j prior⟩
 
 end Hydra.Controller.WarmPool.Incarnation

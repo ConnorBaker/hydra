@@ -2,7 +2,6 @@ import HydraEvaluationPostgres.Protected
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationNixCache.Profiles
-import HydraEvaluationNixCacheLaws.Profiles
 import HydraTransport.Grpc.Connection
 import HydraTestSupport.Assertions
 import HydraTestSupport.Net

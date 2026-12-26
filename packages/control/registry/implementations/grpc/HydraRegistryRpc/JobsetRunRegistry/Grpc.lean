@@ -129,24 +129,14 @@ private def readUInt64Field (fields : Array Field) (number : Nat) : Except Strin
 
 /-- Wire representation of a single trigger-registry entry. Emits all 5 fields
 explicitly (including `number = 0`), matching `TriggerRegistryGateway.py`. -/
+@[proto_emit_defaults 1 2 3 4 5]
 structure WireEntry where
   trigger : ByteArray := ByteArray.empty
   request : ByteArray := ByteArray.empty
   binding : ByteArray := ByteArray.empty
   invocation : UInt64 := 0
   number : UInt64 := 0
-  deriving Inhabited
-
-@[expose] def WireEntry.schema : Hydra.Transport.Proto.ProtoSchema.ProtoSchema :=
-  [⟨1, .bytes, true⟩, ⟨2, .bytes, true⟩, ⟨3, .bytes, true⟩, ⟨4, .uint64, true⟩, ⟨5, .uint64, true⟩]
-
-@[expose] def WireEntry.iso :
-    Hydra.Transport.Proto.ProtoSchema.MessageIso WireEntry.schema WireEntry where
-  toValues m := (m.trigger, m.request, m.binding, m.invocation, m.number, ())
-  ofValues v := ⟨v.1, v.2.1, v.2.2.1, v.2.2.2.1, v.2.2.2.2.1⟩
-
-def WireEntry.encode (m : WireEntry) : ByteArray := WireEntry.iso.encode m
-def WireEntry.decode (b : ByteArray) : Except String WireEntry := WireEntry.iso.decode b
+  deriving Inhabited, Hydra.Transport.Proto.ProtoSchema.ProtoMessage
 
 private abbrev Shape := Array (Nat × WireType)
 

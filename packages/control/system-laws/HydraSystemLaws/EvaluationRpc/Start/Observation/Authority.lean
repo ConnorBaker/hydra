@@ -118,10 +118,10 @@ public theorem decoded {request : Prelaunch.Request} (ok : decodeReply id reques
   cases d : StartAtAuthorityReply.decode bytes with
   | error => simp [d, Bind.bind, Except.bind] at ok
   | ok wire =>
-    simp only [d, Bind.bind, Except.bind, Pure.pure, Except.pure] at ok
+    simp only [d, Bind.bind, Except.bind] at ok
     split at ok; all_goals repeat' first | split at ok | cases ok
     all_goals try contradiction
-    all_goals rw [(Wire.checked_value ok).2]; exact beq_iff_eq.mp (by assumption)
+    rw [(Wire.checked_value ok).2]; exact beq_iff_eq.mp (by assumption)
 
 private theorem last (answer : Admission) (name request) :
     (encodeReply name request answer).data.back? = some (match answer with | .admitted => 1 | .existing => 2) := by

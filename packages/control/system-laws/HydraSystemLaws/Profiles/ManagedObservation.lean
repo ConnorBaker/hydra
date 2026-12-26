@@ -4,7 +4,6 @@ public import HydraEvaluationNixCache.Profiles
 public import HydraFoundationProof.WP
 import all HydraEvaluationNixCache.Profiles
 import all HydraEvaluation.Profiles.LaunchBinding
-public import HydraEvaluationNixCacheLaws.Profiles
 
 /-! Attribute a positive Start to the configured managed begin callback.
 An exact begin observation is independent of a producer being alive. -/

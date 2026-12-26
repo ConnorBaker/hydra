@@ -13,10 +13,6 @@ name = "hydra-lib-admission-rpc"
 path = "../../packages/control/admission/implementations/grpc"
 
 [[require]]
-name = "hydra-lib-completion-postgres"
-path = "../../packages/storage/completion/implementations/postgres"
-
-[[require]]
 name = "hydra-lib-directory-postgres"
 path = "../../packages/control/directory/implementations/postgres"
 
@@ -33,28 +29,12 @@ name = "hydra-lib-jobset-api"
 path = "../../packages/gateways/jobset/api"
 
 [[require]]
-name = "hydra-lib-queue"
-path = "../../packages/control/queue/core"
-
-[[require]]
 name = "hydra-lib-queue-nix"
 path = "../../packages/control/queue/implementations/nix"
 
 [[require]]
 name = "hydra-lib-queue-postgres"
 path = "../../packages/control/queue/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-registry-postgres"
-path = "../../packages/control/registry/implementations/storage-postgres"
-
-[[require]]
-name = "hydra-lib-sql-api"
-path = "../../packages/substrates/sql/api"
-
-[[require]]
-name = "hydra-lib-sql-postgres"
-path = "../../packages/substrates/sql/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-transport"

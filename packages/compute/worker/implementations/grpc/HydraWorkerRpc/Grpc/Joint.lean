@@ -140,18 +140,21 @@ or a malformed success leaves the effect unobserved. -/
 def client (endpoint : Transport.Grpc.Endpoint) (policy : Policy) :
     Port ByteArray ByteArray where
   send q := do
-    let .ok token ← (IO.getRandomBytes 32).toBaseIO
-      | return .error (.invalidRequest "missing invocation")
-    let sent := encode token q
-    unless token.size == 32 && validRequest q && sent.size ≤ maxRequest do
+    unless validRequest q && (encode (ByteArray.mk (Array.replicate 32 0)) q).size ≤ maxRequest do
       return .error (.invalidRequest "invalid joint request")
     let deadline ← endpoint.deadline
-    let result ← (unaryEndpoint.callBodyBefore endpoint deadline sent).toBaseIO
+    let result ← (Transport.Grpc.ChallengeEchoSpec.call
+      { endpoint := unaryEndpoint
+        maxRequestBytes := maxRequest
+        encodeRequest := fun token => encode token q
+        decodeReply := fun sent bytes =>
+          match checkReply policy q sent bytes with
+          | some reply => .ok reply
+          | none => .error "invalid joint response" }
+      endpoint (some deadline)).toBaseIO
     match result with
     | .error cause => return .error (.unobserved cause)
-    | .ok bytes =>
-      let some reply := checkReply policy q sent bytes
-        | return .error (.unobserved (IO.userError "invalid joint response"))
+    | .ok reply =>
       unless (← IO.monoMsNow) < deadline do
         return .error (.unobserved (IO.userError "late joint response"))
       return .ok reply

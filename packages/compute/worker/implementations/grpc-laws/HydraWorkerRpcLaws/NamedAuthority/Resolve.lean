@@ -15,6 +15,7 @@ public import HydraWorkerRpc.Grpc
 public import HydraWorkerRpc.NamedAuthority.ManagedAdmission.Generated
 public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
+public import HydraTransportLaws.Grpc.TypedUnary
 public import HydraTransportLaws.Proto.Strict
 public import HydraFoundationProof.WP
 public import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
@@ -120,30 +121,17 @@ then decodes the body against the request made with this challenge. -/
 private theorem client_received {cmd : Command} {reply : Reply}
     (ok : client endpoint route cmd s = .ok reply t) :
     ∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok reply := by
-  unfold client Transport.Grpc.ChallengeEchoSpec.call at ok
-  obtain ⟨token, u, hrand, rest1⟩ := EIO.bind_ok ok
-  dsimp only at rest1
-  by_cases hcond : ((token.size == 32 && (encodeRequest token route cmd).size ≤ maxRequest) &&
-      validRequest route cmd) = true
-  · simp only [hcond, ↓reduceIte] at rest1
-    obtain ⟨dl, v, hdl, rest2⟩ := EIO.bind_ok rest1
-    obtain ⟨bytes, w, hcall, rest3⟩ := EIO.bind_ok rest2
-    have ⟨hrep', hwt⟩ : decodeReplyFor cmd (encodeRequest token route cmd) bytes = .ok reply ∧ w = t := by
-      obtain ⟨hx, hwt⟩ := IO.ofExcept_ok_iff.mp rest3
-      exact ⟨hx, hwt⟩
-    subst hwt
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
-    obtain ⟨⟨htok, hsz⟩, hv⟩ := hcond
-    have hdec := Hydra.WorkerRpcLaws.Roundtrip.namedAuthority_decodeRequest_encodeRequest htok hv hsz
-    rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hcall
-    have hrep : decodeReply (encodeRequest token route cmd) bytes = .ok reply := by
-      unfold decodeReply; rw [hdec]; exact hrep'
-    exact ⟨encodeRequest token route cmd, bytes,
-      ⟨token, u, dl, v, hrand, rfl, hdec, hdl, hcall⟩,
-      hrep⟩
-  · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at rest1
-    obtain ⟨_, _, hbad, _⟩ := EIO.bind_ok rest1
-    exact (EIO.throw_ok_absurd hbad).elim
+  unfold client at ok
+  obtain ⟨token, d, bytes, u, v, w, hrand, htok, hsz, hval, hdl, hcall, hdec', hw⟩ :=
+    Transport.Grpc.ChallengeEchoSpec.call_ok _ ok
+  subst hw
+  have hdec := Hydra.WorkerRpcLaws.Roundtrip.namedAuthority_decodeRequest_encodeRequest htok hval hsz
+  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hcall
+  have hrep : decodeReply (encodeRequest token route cmd) bytes = .ok reply := by
+    unfold decodeReply; rw [hdec]; exact hdec'
+  exact ⟨encodeRequest token route cmd, bytes,
+    ⟨token, u, d, v, hrand, rfl, hdec, by rw [EIO.lift_BaseIO_eq, hdl], hcall⟩,
+    hrep⟩
 
 /-- A transport binds the body to this invocation of the installed handler.
 It need not know the semantic resolution result. -/

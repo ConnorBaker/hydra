@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.Config.Derive
 public import HydraQueue.ReportMaterialization
 public import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraFoundation.Hex
@@ -39,12 +40,7 @@ structure Target where
 structure Policy where
   joint : Array Rule
   target : Option Target := none
-  deriving DecidableEq, FromJson
-
-/-- Preserve the original read-only policy bytes in the absence of a target. -/
-instance : ToJson Policy where
-  toJson policy := Json.mkObj <| [("joint", toJson policy.joint)] ++
-    policy.target.toList.map fun target => ("target", toJson target)
+  deriving DecidableEq, FromJson, Hydra.Config.StrictToJson
 
 def Policy.bytes (policy : Policy) : ByteArray := (toJson policy).compress.toUTF8
 

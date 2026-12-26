@@ -37,12 +37,11 @@ def nonEmptyBounded (maxBytes : Nat) (label value : String) : Except String Stri
 
 /-- Encode an array of items as repeated length-delimited field 1 entries. -/
 def encodeRepeatedBytes {α : Type _} (entries : Array α) (encode : α → ByteArray) : ByteArray :=
-  entries.foldl (init := ByteArray.empty) fun acc entry =>
-    Proto.Wire.encodeBytes acc 1 (encode entry)
+  Strict.encodeRepeatedBytes ByteArray.empty 1 (entries.map encode)
 
 /-- Decode repeated length-delimited field 1 entries from raw protobuf bytes. -/
 def decodeRepeatedBytes (bytes : ByteArray) : Except String (Array ByteArray) := do
-  return Proto.Wire.fieldBytesMany (← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)) 1
+  Strict.decodeRepeatedBytes (← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)) 1
 
 /-- Encode a dispatch shared by worker control, authority, and activity protocols. -/
 def encodeHandle (handle : DispatchHandle) : ByteArray :=

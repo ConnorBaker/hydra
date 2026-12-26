@@ -43,8 +43,8 @@ public theorem RunDetail.activity_iff (detail : RunDetail) (key : ActivityKey) (
       detail.epoch.trimAscii.isEmpty = false ∧ detail.project = key.project ∧
       detail.name = key.name ∧ some detail.epoch = key.handle.epoch ∧ detail.run.id = key.handle.id ∧
       detail.selections.contains key.selection = true ∧
-      ∃ build trace, detail.run.builds.toList.filter key.matches = [build] ∧
-        build.activities = some trace ∧ trace[key.ordinal]? = some activity := by
+      ∃ build events, detail.run.builds.toList.filter key.matches = [build] ∧
+        build.activities = some events ∧ events[key.ordinal]? = some activity := by
   unfold activity?
   cases h : detail.run.builds.toList.filter key.matches with
   | nil => simp
@@ -60,9 +60,9 @@ public theorem LogKey.resolve_step_iff (key : LogKey) (detail : RunDetail) (step
       detail.epoch.trimAscii.isEmpty = false ∧ detail.project = key.project ∧
       detail.name = key.name ∧ detail.epoch = key.epoch ∧ detail.run.id = key.id ∧
       detail.selections.toList.filter (· == key.selection) = [key.selection] ∧
-      ∃ build trace activity,
+      ∃ build events activity,
         detail.run.builds.toList.filter (·.selection == key.selection) = [build] ∧
-        build.activities = some trace ∧ trace[step.ordinal]? = some activity ∧
+        build.activities = some events ∧ events[step.ordinal]? = some activity ∧
         activity.kind = .build ∧ activity.subject.isEmpty = false ∧
         activity.subject = step.subject ∧ activity.subject = path := by
   have kind (k : ActivityKind) : (k == .build) = true ↔ k = .build := by

@@ -57,6 +57,12 @@ def Legacy.encodeReply (request : Request) (admission : Admission) (operation : 
   StartReply.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
     request.profile, code, operation.getD ByteArray.empty⟩
 
+private def decodeAdmission (code : UInt32) (label : String) : Except String Admission :=
+  match code with
+  | 1 => pure .admitted
+  | 2 => pure .existing
+  | _ => throw s!"unknown {label} admission"
+
 /-- Check an admission against the original request and operation. -/
 def Legacy.decodeReply (request : Request) (operation : Option ByteArray) (bytes : ByteArray) :
     Except String Admission := do
@@ -67,10 +73,7 @@ def Legacy.decodeReply (request : Request) (operation : Option ByteArray) (bytes
       wire.attempt == toString request.attempt.number && wire.profile == request.profile &&
       (Proto.Wire.fieldBytes? fields 5).map (·.data) == operation.map (·.data) do
     throw "reply identity differs from evaluation start request"
-  match wire.admission with
-  | 1 => return .admitted
-  | 2 => return .existing
-  | _ => throw "unknown start admission"
+  decodeAdmission wire.admission "start"
 
 /-- The original protobuf encoding, including the optional binding and token. -/
 def Legacy.encode (request : Request) (binding operation : Option ByteArray) : ByteArray :=
@@ -157,10 +160,7 @@ def Authority.encodeReply (authority : String) (request : Prelaunch.Request)
 def Authority.decodeReply (authority : JournalAuthority.Id) (request : Prelaunch.Request)
     (bytes : ByteArray) : Except String (JournalAuthority.Receipt authority Admission) := do
   let wire ← StartAtAuthorityReply.decode bytes
-  let answer ← match wire.admission with
-    | 1 => pure Admission.admitted
-    | 2 => pure Admission.existing
-    | _ => throw "unknown authority start admission"
+  let answer ← decodeAdmission wire.admission "authority start"
   unless Authority.encodeReply authority.val request answer == bytes do
     throw "authority start reply does not match the exact request and canonical encoding"
   JournalAuthority.Wire.checked authority wire.authority answer
@@ -360,20 +360,25 @@ def Wire.encodeListenerControl (authority : Option String) (epoch : Option UInt6
     epoch := epoch.elim "" toString
     expected_instance := expectedInstance.getD "" }
 
+private def parseListenerScope (authority : String) (hasEpoch : UInt32) (epoch : String)
+    (suffix : String := "") : Except String (Option String × Option UInt64) := do
+  let auth ← if authority.isEmpty then pure none else do
+    unless validAuthority authority do throw s!"invalid listener authority{suffix}"
+    pure (some authority)
+  let ep ← match hasEpoch with
+    | 0 =>
+      unless epoch.isEmpty do throw s!"unexpected listener epoch{suffix}"
+      pure none
+    | 1 => pure (some (← identifier epoch))
+    | _ => throw s!"invalid listener epoch flag{suffix}"
+  return (auth, ep)
+
 /-- Decode and canonically validate a listener control request. -/
 def Wire.decodeListenerControl (bytes : ByteArray) :
     Except String (Option String × Option UInt64 × Option String) := do
   let wire ← Strict.decodeCanonical ListenerControlRequest.decode ListenerControlRequest.encode bytes
     "noncanonical listener control request"
-  let authority ← if wire.authority.isEmpty then pure none else do
-    unless validAuthority wire.authority do throw "invalid listener authority"
-    pure (some wire.authority)
-  let epoch ← match wire.has_epoch with
-    | 0 =>
-      unless wire.epoch.isEmpty do throw "unexpected listener epoch"
-      pure none
-    | 1 => pure (some (← identifier wire.epoch))
-    | _ => throw "invalid listener epoch flag"
+  let (authority, epoch) ← parseListenerScope wire.authority wire.has_epoch wire.epoch
   let expectedInstance ← if wire.expected_instance.isEmpty then pure none else do
     unless validListenerInstance wire.expected_instance do throw "invalid expected listener instance"
     pure (some wire.expected_instance)
@@ -398,15 +403,7 @@ def Wire.decodeListenerStatus (expectedAuthority : Option String) (expectedEpoch
     Except String ListenerReport := do
   let wire ← Strict.decodeCanonical ListenerStatusReply.decode ListenerStatusReply.encode bytes
     "noncanonical listener status reply"
-  let authority ← if wire.authority.isEmpty then pure none else do
-    unless validAuthority wire.authority do throw "invalid listener authority in reply"
-    pure (some wire.authority)
-  let epoch ← match wire.has_epoch with
-    | 0 =>
-      unless wire.epoch.isEmpty do throw "unexpected listener epoch in reply"
-      pure none
-    | 1 => pure (some (← identifier wire.epoch))
-    | _ => throw "invalid listener epoch flag in reply"
+  let (authority, epoch) ← parseListenerScope wire.authority wire.has_epoch wire.epoch " in reply"
   unless validListenerInstance wire.listener_instance do throw "invalid listener instance in reply"
   let draining ← match wire.draining with
     | 0 => pure false

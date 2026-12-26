@@ -15,16 +15,16 @@ public def roles : List Role :=
    .realization, .history, .publication, .destination, .journal]
 
 public def role : Role → String × String
-  | .request => ("Jobset request", "standing-evaluation-evidence")
-  | .input => ("Inputs", "input-does-not-identify-membership")
-  | .evaluation => ("Evaluation", "job-membership")
-  | .scheduling => ("Planner", "causal-policy")
+  | .request => ("Jobset request", "discovery-observation")
+  | .input => ("Inputs", "discovery-observation")
+  | .evaluation => ("Evaluation", "membership-history")
+  | .scheduling => ("Planner", "causal-admission-safety")
   | .grant => ("Grant authority", "causal-admission-safety")
-  | .realization => ("Worker", "worker-start-replay")
+  | .realization => ("Worker", "worker-control-session")
   | .history => ("Job history", "membership-history")
   | .publication => ("Cited publication", "attributed-job-publication")
-  | .destination => ("Destination", "addressed-closure-certificate")
-  | .journal => ("Dispatch journal", "current-dispatch-recovery")
+  | .destination => ("Destination", "reference-closure-certificate")
+  | .journal => ("Dispatch journal", "recoverable-dispatch")
 
 public inductive Contribution where
   | policy | snapshot | job | proposal | liveGrant

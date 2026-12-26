@@ -1,6 +1,7 @@
 module
 
 public import HydraAdmission.GrantProposalJournal
+public import HydraFoundation.Config.Derive
 public import HydraQueueNix.DurableQueue.RealizationEligibility.Config
 public import HydraQueue.Planning.WorkerLocality.Config
 public import HydraPlacementRpc.RemotePlanner
@@ -41,6 +42,7 @@ public inductive Accounting where
   | perOffer
   /-- Additionally require a strict improvement counting shared inputs once per receiving store. -/
   | perStore
+  deriving Hydra.Config.JsonEnumCamel
 
 /-- Worker comparison limits and the queue's choice of accounting. -/
 public structure WorkerComparison extends Planning.WorkerLocality.Config where
@@ -52,9 +54,11 @@ public instance : FromJson WorkerComparison where
     let limits ← fromJson? (α := Planning.WorkerLocality.Config) json
     let fields ← json.getObj?
     let accounting ← match fields.get? "accounting" with
-      | none | some (.str "perOffer") => pure Accounting.perOffer
-      | some (.str "perStore") => pure Accounting.perStore
-      | _ => throw "workerLocality.accounting must be perOffer or perStore"
+      | none => pure Accounting.perOffer
+      | some v =>
+        match fromJson? (α := Accounting) v with
+        | .ok a => pure a
+        | .error _ => throw "workerLocality.accounting must be perOffer or perStore"
     unless fields.size == (if fields.contains "accounting" then 3 else 2) do throw "unexpected fields in workerLocality"
     return ⟨limits, accounting⟩
 

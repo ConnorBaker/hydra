@@ -84,6 +84,7 @@ public structure Receipt where
   job : Job
   /-- Artifact returned by the realization. -/
   artifact : String
+  deriving DecidableEq
 
 /-- Successful receipts collected under a single registry scope. -/
 public structure Batch where

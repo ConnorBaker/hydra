@@ -16,11 +16,11 @@ def roles : List Role :=
 
 def box : Role → Flow.Box
   | .site => ⟨"Perl web UI", "jobset-web-gateway", 325, 28, 146⟩
-  | .gateway => ⟨"Jobset gateway", "web-named-queue", 325, 112, 174⟩
+  | .gateway => ⟨"Jobset gateway", "jobset-web-gateway", 325, 112, 174⟩
   | .registry => ⟨"Run registry", "typed-gateway-registration", 130, 192, 166⟩
   | .ledger => ⟨"Grant ledger", "postgres-named-capacity-ledger", 520, 192, 172⟩
   | .scheduler => ⟨"hydra-scheduler", "durable-queue-admission", 325, 276, 166⟩
-  | .planner => ⟨"Inline planner", "placement-feasibility", 325, 376, 148⟩
+  | .planner => ⟨"Inline planner", "snapshot-placement-validation", 325, 376, 148⟩
   | .authorities => ⟨"Worker authorities", "headless-named-realization-consumer", 520, 276, 182⟩
   | .evaluators => ⟨"Evaluators + Iets", "managed-start-recovery", 130, 376, 174⟩
   | .workers => ⟨"Build workers", "grpc-worker-control", 520, 376, 168⟩

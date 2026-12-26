@@ -38,13 +38,11 @@ Hydra derives work from jobset policies and explicit requests. For a given histo
 Service histories and refinement
 :::
 
-:::definition "service-denotation" (parent := "service") (lean := "Hydra.Service.denotation")
 A policy determines the set `admitted` of service histories that satisfy its contracts for evidence, effects and failures. Keep histories whose `inputs` match the given input history `u`. A caller family’s `view` projects each remaining history to one ordered stream of visible events, finite or infinite.
 
 {formula}`Hydra.Service.denotation`
-:::
 
-Either of two callers could receive the {bpref "last-slot-history"}[last slot]. No permitted history grants it to the second while the first still holds it.
+Either of two callers could receive the {bpref "atomic-reservation-and-grant"}[last slot]. No permitted history grants it to the second while the first still holds it.
 
 Select any formula to open its Lean declaration. The text fixes the context, and the declaration gives the full parameter types and assumptions.
 
@@ -86,7 +84,7 @@ These observations assume fixed policy and evidence.
 * * {ref "design-publication"}[Usability]
   * Roots and store view
   * Proposition
-* * {bpref "dispatch-obligation"}[Pending deliveries]
+* * {bpref "recoverable-dispatch"}[Pending deliveries]
   * Occurrences and acknowledgements
   * Set of events
 * * {ref "design-accounting"}[Usage]
@@ -109,7 +107,7 @@ The continuation `next` selects a demand based on the first answer. The same fac
 
 {formula}`Hydra.Demand.mem_bind`
 
-{bpref "reuse-accepted-evidence"}[Supplying facts early] gives {inlineFormula}`Hydra.Demand.residual_apply`. {bpref "finite-support-characterization"}[Finite positive supports] imply monotonicity while the acceptance context stays fixed.
+{bpref "finite-support-characterization"}[Supplying facts early] gives `Hydra.Demand.residual_apply`. {bpref "finite-support-characterization"}[Finite positive supports] imply monotonicity while the acceptance context stays fixed.
 
 {flow_chart HydraDocs.Shared.diagram "An arrow points from a required input to a package that needs it."}
 
@@ -125,9 +123,7 @@ tag := "design-lookup"
 
 For one invocation, look up a segmented {tech}[job] name in the current discovery state. A report gives a job or diagnostic.
 
-{formula}`Hydra.Evaluation.Discovery.lookup_present_iff`
-
-{formula}`Hydra.Evaluation.Discovery.lookup_error_iff`
+`Hydra.Evaluation.Discovery.lookup_present_iff` and `Hydra.Evaluation.Discovery.lookup_error_iff` characterize positive and diagnostic reports.
 
 When there is no report, certified coverage distinguishes absence from uncertainty.
 
@@ -135,9 +131,9 @@ When there is no report, certified coverage distinguishes absence from uncertain
 
 {formula}`Hydra.Evaluation.Discovery.lookup_unknown_iff`
 
-A positive job report can enable {bpref "early-job-admission"}[early admission] while other names remain unknown. A terminal marker can arrive before all reports. {bpref "absence-requires-coverage"}[Absence needs coverage], and a {bpref "report-inbox-exact-retention"}[checkpoint] must retain enough evidence to recover it. When {bpref "shard-assembly-with-history"}[combining shards], each new answer and each covered omission needs a witness.
+A positive job report can enable {bpref "causal-admission-safety"}[early admission] while other names remain unknown. A terminal marker can arrive before all reports. {bpref "absence-requires-coverage"}[Absence needs coverage], and a {bpref "report-inbox-exact-retention"}[checkpoint] must retain enough evidence to recover it. When {bpref "distributed-evaluator-refinement"}[combining shards], each new answer and each covered omission needs a witness.
 
-{bpref "evaluation-reuse"}[Discovery reuse] preserves the original citation. Equal effective inputs can belong to {bpref "input-does-not-identify-membership"}[different invocations].
+{bpref "absence-requires-coverage"}[Discovery reuse] preserves the original citation. Equal effective inputs can belong to {bpref "membership-history"}[different invocations].
 
 ## Realization and publication
 %%%
@@ -148,15 +144,13 @@ An {bpref "attributed-job-publication"}[attributed publication] assigns an artif
 
 1. Historical lookup returns the cited source and job.
 2. One interpretation admitted for that source, job and evidence resolves the chain from the job’s derivation, even for an empty selection. Every selected output of the resulting derivation gives the artifact in the answer.
-3. One {bpref "addressed-closure-certificate"}[certificate] of accepted artifacts contains the entire answer. Every address declared by a member resolves in the destination view to a member of the same certificate.
+3. One {bpref "reference-closure-certificate"}[certificate] of accepted artifacts contains the entire answer. Every address declared by a member resolves in the destination view to a member of the same certificate.
 
 {bpref "realization-witness"}[Restricting a selection] preserves its witness. Extending it requires checking all outputs together. Combining outputs from two admissible realizations can produce a {bpref "mixed-output-counterexample"}[pair that neither permits].
 
-Fix one interpretation of the derivation, a reference relation and a view of available artifacts at the destination. A selection is published when every selected output is defined and usable there. Under those same conditions, {bpref "publication-establishes-usability"}[publication distributes over union].
+Fix one interpretation of the derivation, a reference relation and a view of available artifacts at the destination. A selection is published when every selected output is defined and usable there. Under those same conditions, {bpref "publication-establishes-usability"}[publication distributes over union] (`Hydra.Publication.published_union`).
 
-{formula}`Hydra.Publication.published_union`
-
-Two {bpref "replay-unacknowledged-delivery"}[receipts] can each match its request while the first root disappears before the second arrives. {bpref "retained-selection-transfer"}[Joint verification] needs one coherent view. {bpref "publication-retention-contract"}[Retention] requires a permitted route supplying *all* roots at each promised observation. The route may vary over time.
+Two {bpref "named-delivery-session"}[receipts] can each match its request while the first root disappears before the second arrives. {bpref "retained-selection-transfer"}[Joint verification] needs one coherent view. {bpref "store-retention-release"}[Retention] requires a permitted route supplying *all* roots at each promised observation. The route may vary over time.
 
 ## Jobsets and subscribers
 %%%
@@ -167,19 +161,15 @@ Under the {bpref "finite-jobset-verdict"}[finite all-required policy], success h
 
 {formula}`Hydra.JobsetObservation.allRequired_succeeded_iff`
 
-The facts can also support failure. A {bpref "aggregate-judgments"}[published release] must cover the exact declared inventory, exclude fatal diagnostics and supply one admissible answer per required job in a common destination view.
+The facts can also support failure. A {bpref "finite-jobset-verdict"}[published release] must cover the exact declared inventory, exclude fatal diagnostics and supply one admissible answer per required job in a common destination view.
 
-Standing policies map input changes to requests. For each request, a permitted source pairs an occurrence with its effective inputs. The {bpref "standing-policy-reconciliation"}[outstanding requests] are the accepted requests without a result from a permitted source.
+Standing policies map input changes to requests. For each request, a permitted source pairs an occurrence with its effective inputs. The {bpref "standing-policy-reconciliation"}[outstanding requests] (`Hydra.StandingDemand.outstanding`) are the accepted requests without a result from a permitted source.
 
-{formula}`Hydra.StandingDemand.outstanding`
+If publication is required, an accepted request needs {bpref "standing-policy-reconciliation"}[one invocation] supplying both the permitted source and the release. A later fatal report can {bpref "finite-jobset-verdict"}[invalidate the selection].
 
-If publication is required, an accepted request needs {bpref "standing-policy-reconciliation"}[one invocation] supplying both the permitted source and the release. A later fatal report can {bpref "aggregate-judgments"}[invalidate the selection].
+Shared work remains due while any {bpref "standing-policy-reconciliation"}[reason] survives. Here each delivery event identifies a subscriber generation and an occurrence (`Hydra.Semantics.TwoStageLedger.Journal.pending`).
 
-Shared work remains due while any {bpref "authorized-demand-withdrawal"}[reason] survives. Here each delivery event identifies a subscriber generation and an occurrence.
-
-{formula}`Hydra.Semantics.TwoStageLedger.Journal.pending`
-
-One {bpref "standing-delivery-recovery"}[subscriber’s receipt] leaves the others’ obligations intact. Withdrawal alone gives no authority to stop active work.
+One {bpref "standing-policy-reconciliation"}[subscriber’s receipt] leaves the others’ obligations intact. Withdrawal alone gives no authority to stop active work.
 
 # Recovery and substitution
 %%%
@@ -188,22 +178,22 @@ tag := "design-recovery"
 
 ## Effects
 
-A configuration pairs the current state with the ordered results so far. For a state type `C` and result bundle type `B`, {inlineFormula}`Hydra.Joint.Frame`. The relation `run` connects the initial and final configurations of a plan.
+A configuration pairs the current state with the ordered results so far (`Hydra.Joint.Frame`). The relation `run` connects the initial and final configurations of a plan.
 
 {formula}`Hydra.Joint.run_append`
 
-The {bpref "plan-execution-refinement"}[composition] on the right runs `p` first, then `q`, through one shared intermediate configuration. After the first plan emits a result, a second plan requiring an empty history cannot start.
+The {bpref "causal-admission-safety"}[composition] on the right runs `p` first, then `q`, through one shared intermediate configuration. After the first plan emits a result, a second plan requiring an empty history cannot start.
 
 ## Admission and accounting
 %%%
 tag := "design-charges"
 %%%
 
-To check a {bpref "scoped-reservation"}[reservation], let `holds` be the finite set of all allocations that would be held after the grant, including those awaiting launch. For each {bpref "scoped-capacity"}[resource], charges add in a commutative monoid with a comparison operation.
+To check a {bpref "atomic-reservation-and-grant"}[reservation], let `holds` be the finite set of all allocations that would be held after the grant, including those awaiting launch. For each {bpref "scoped-capacity-composition"}[resource], charges add in a commutative monoid with a comparison operation.
 
 {formula}`Hydra.Capacity.withinCapacity_iff`
 
-A new reservation also requires authorization, eligibility and fresh, distinct allocation identities. Two proposals can each fit the {bpref "last-slot-history"}[last slot]. Their grants must agree on one allocation history even when a reply is lost. Independent pools need no common queue. Releasing a hold requires {bpref "settlement-covers-pending-starts"}[evidence covering delayed starts] as well as active executions.
+A new reservation also requires authorization, eligibility and fresh, distinct allocation identities. Two proposals can each fit the {bpref "atomic-reservation-and-grant"}[last slot]. Their grants must agree on one allocation history even when a reply is lost. Independent pools need no common queue. Releasing a hold requires {bpref "worker-settlement-quiescence"}[evidence covering delayed starts] as well as active executions.
 
 {ref "design-measurements"}[Measured usage] counts physical events. Take two finite sets `left` and `right` of charge identities with decidable equality. Fix the CPU microseconds `used` per identity across both sets.
 
@@ -213,7 +203,7 @@ The {bpref "scoped-cpu-accounting"}[intersection] corrects double counting. Repl
 
 ## Decisions and retries
 
-A guarded commit requires both a {bpref "request-evidence-guard"}[policy-admitted proposal] and current authority for its claimant and assignment. A definitive refusal can justify failure before launch. An unconfirmed observation supplies no decision. {bpref "completion-preserves-decisions"}[Terminal outcomes persist] for a generation even when the {bpref "store-retention-versus-closure"}[outputs disappear].
+A guarded commit requires both a {bpref "request-evidence-guard"}[policy-admitted proposal] and current authority for its claimant and assignment. A definitive refusal can justify failure before launch. An unconfirmed observation supplies no decision. {bpref "completion-preserves-decisions"}[Terminal outcomes persist] for a generation even when the {bpref "publication-establishes-usability"}[outputs disappear].
 
 An {bpref "receipt-handoff-retry"}[interrupted exchange] can hide either a lost call or a committed effect. Recovery must preserve the identities, receipts and outstanding obligations the interface promises. A {ref "protocols"}[projected session] constrains messages. Its provider must justify the corresponding effects.
 
@@ -222,57 +212,27 @@ An {bpref "receipt-handoff-retry"}[interrupted exchange] can hide either a lost 
 tag := "design-traces"
 %%%
 
-:::definition "service-prefixes" (parent := "service") (uses := "service-denotation") (lean := "Hydra.Service.prefixes")
-Take finite prefixes of the joint stream before projecting individual callers’ views.
+:::definition "service-denotation" (parent := "service") (lean := "Hydra.Service.denotation, Hydra.Service.prefixes, Hydra.Service.Refines")
+A policy determines `admitted` service histories matching input `u`, projected by `view` to ordered visible streams. `prefixes` takes finite cuts before projection, and `Refines` requires every implementation public trace to be a prefix of a permitted stream.
 
+{formula}`Hydra.Service.denotation`
 {formula}`Hydra.Service.prefixes`
-:::
-
-:::definition "service-refinement" (parent := "service") (uses := "service-denotation, service-prefixes") (lean := "Hydra.Service.Refines")
-Fix the input history `u`. Here `view` assigns each family `c` its joint projection. The implementation’s finite public traces for that family must be prefixes of permitted streams.
-
 {formula}`Hydra.Service.Refines`
 :::
 
-:::theorem "service-cuts" (parent := "service") (uses := "service-prefixes, service-denotation") (lean := "Hydra.Service.mem_prefixes_iff")
-A finite trace is permitted exactly when one admitted history with the given input explains every cut of that trace. Different traces can have different witnesses.
+:::theorem "service-cuts" (parent := "service") (uses := "service-denotation") (lean := "Hydra.Service.mem_prefixes_iff, Hydra.Service.grant_prefixes")
+A finite trace is permitted iff one admitted history with input `u` explains every cut (`mem_prefixes_iff`). Hiding effect order on concurrent grants yields exactly the finite lists of reports admitted together by one valid order (`grant_prefixes`).
 :::
 
-Equality of the trace sets gives equivalence for finite observations.
-
-The {bpref "finite-backend-substitution"}[substitution theorem] lifts finite trace inclusion through a fixed synchronized client and observation map. Each finite public trace has a matching specification run. At every prefix, some prefix of that same run explains all callers’ views together.
-
-Fix the policy and caller family. For each input, `legal` gives the finite prefixes of the permitted joint public histories and `spec` gives the synchronized specification’s public traces. Applying the specification requires showing each trace extends to the public projection of a permitted history for its input.
-
-`RefinesBy` accepts each trace of `actual` if some input with the same {bpref "observation-key-soundness"}[key] admits that whole trace in `spec`. The witness may vary by trace. When does this check suffice for every implementation language?
-
-{formula}`Hydra.BackendSubstitution.refinesBy_sound_iff`
-
-A request number alone can {bpref "completion-context-substitution"}[confuse two generations].
-
-## Deriving a backend contract
-
-Fix one input and let `legal` be its set of permitted public prefixes. From `start`, the `client` can perform finite traces of shared and local events. On a trace, `filterMap` with `getLeft?` keeps the shared actions and with `publish` produces the public view.
-
-The {bpref "backend-contract"}[greatest safe prefix-closed backend language] checks every client trace whose shared actions form a prefix of `t`. Even with no shared actions, the client may publish local events.
-
-{formula}`Hydra.BackendSubstitution.contract`
-
-A backend from a fixed state meets all configured clients’ constraints exactly when its traces belong to every client’s contract. Include callers sharing authority in a joint client. {bpref "finite-backend-substitution"}[Separate checks] can miss a violation.
-
-:::theorem "service-backend" (parent := "service") (uses := "service-cuts, service-refinement, backend-contract") (lean := "Hydra.Service.refines_connect_iff")
-The connected systems refine the service exactly when every client trace that can synchronize with a backend prefix has an admitted history with this input that explains every cut of its public projection.
-:::
-
-:::theorem "service-grant-prefixes" (parent := "service") (uses := "service-prefixes, service-denotation, concurrent-grant-history") (lean := "Hydra.Service.grant_prefixes")
-Fix the calls and the permitted reports for each final state. Hiding the order of effects gives exactly the finite lists of reports admitted together by one valid order. For the {bpref "finite-backend-substitution"}[charge checks], these reports name held allocations at one cut. Reports can repeat.
+:::theorem "service-backend" (parent := "service") (uses := "service-cuts, service-denotation") (lean := "Hydra.Service.refines_connect_iff")
+Connected systems refine the service iff every client trace synchronized with a backend prefix has an admitted history with input `u` explaining every cut of its public projection.
 :::
 
 A build and an import may give the {bpref "accepted-realization-substitution"}[same selected artifacts] under the same policy. A client observing provenance or cost can distinguish them. Earlier discovery can change admission even when final job lists agree.
 
 ## Progress
 
-:::theorem "finite-prefixes-without-stream" (parent := "service") (uses := "service-prefixes") (lean := "Hydra.Service.finite_prefixes_without_stream")
+:::theorem "finite-prefixes-without-stream" (parent := "service") (uses := "service-denotation") (lean := "Hydra.Service.finite_prefixes_without_stream")
 A policy allowing only finite repetitions of one event can explain each finite cut of an infinite repetition. The infinite stream itself is outside that policy.
 :::
 

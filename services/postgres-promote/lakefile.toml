@@ -13,10 +13,6 @@ name = "hydra-lib-completion-routing"
 path = "../../packages/storage/completion/implementations/routing"
 
 [[require]]
-name = "hydra-lib-completion-sql"
-path = "../../packages/storage/completion/implementations/sql"
-
-[[require]]
 name = "hydra-lib-foundation"
 path = "../../packages/foundation/core"
 

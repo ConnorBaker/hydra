@@ -1,6 +1,5 @@
 import HydraEvaluationPostgres.Journal
 import HydraEvaluationNixCache.Profiles
-import HydraEvaluationNixCacheLaws.Profiles
 import HydraTestSupport.Assertions
 
 open Hydra.Evaluator Hydra.Evaluator.Journal

@@ -15,7 +15,6 @@ public import HydraWorkerServer.Grpc
 public import HydraWorkerServerLaws.Grpc
 public import HydraWebGatewayLaws.Http.Endpoint
 public import HydraWebGatewayLaws.Http.Historical
-public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraAuthorityLaws.Execution.RequestResolution
 import HydraDeliveryNixLaws.NamedDelivery.Listener
@@ -350,7 +349,6 @@ section Caller
 open DurableService Hydra.Web.Http.ReadRecovery Hydra.Agent.ExecutionAuthority.CompletionHistory
 open Hydra.Store.PublicationEvidence Hydra.Store.PublicationRefinement
 open Hydra.Controller.RealizationInventory (Reflects Registered)
-open Hydra.Web.Http.StdHttpBridge (bodyData)
 open Hydra.Web.Http.Observation (callerTraces_eq submit_registered_iff historical_ok_iff
   handleRequest dispatched historical_body_iff)
 open Hydra.Protocol.JobsetGateway (callerTraces replies endpointLts exchange_trace)

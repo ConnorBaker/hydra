@@ -390,20 +390,31 @@ private theorem rawFields_valid_go (s full : ProtoSchema) (vs : HValues s) (seen
       rw [hsub f (List.mem_cons_self ..)]
       have hns : seen.contains f.num = false := by
         rw [List.contains_eq_mem]; exact decide_eq_false (hnot f (List.mem_cons_self ..))
-      have hutf : (f.kind == .text && f.kind.wireType == .lengthDelimited &&
-          (String.fromUTF8? (f.kind.fieldPayload v)).isNone) = false := by
-        rcases f with ⟨num, kind, ed⟩
-        cases kind with
-        | text => simp [ScalarKind.fieldPayload, String.fromUTF8?, String.fromUTF8, v.isValidUTF8]
-        | uint32 | uint64 | bool | bytes | nonEmptyMessage =>
-          simp [BEq.beq, instBEqScalarKind.beq]; intro h; cases h
-      simp only [hns, Bool.false_eq_true, ↓reduceIte, hutf]
-      exact ih vs (f.num :: seen) hsub'
+      have htail := ih vs (f.num :: seen) hsub'
         (fun g hg hmem => by
           rcases List.mem_cons.mp hmem with hfg | ht
           · exact hdist.1 g.num (List.mem_map.mpr ⟨g, hg, rfl⟩) hfg.symm
           · exact hnot g (List.mem_cons_of_mem f hg) ht)
         hdist.2
+      rcases f with ⟨num, kind, ed⟩
+      cases kind with
+      | uint32 =>
+        have hdec := decodeVarint_encodeVarint_empty v.toUInt64
+        rw [ByteArray.append_empty] at hdec
+        have hlt : decide (v.toUInt64.toNat < UInt32.size) = true := decide_eq_true v.toBitVec.isLt
+        dsimp only [ScalarKind.fieldPayload, ScalarKind.wireType] at *
+        simp only [hns, hdec, hlt, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+        exact htail
+      | text =>
+        dsimp only [ScalarKind.fieldPayload, ScalarKind.wireType] at *
+        have hutf : (String.fromUTF8? v.toUTF8).isNone = false := by
+          simp [String.fromUTF8?, String.fromUTF8, v.isValidUTF8]
+        simp only [hns, hutf, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+        exact htail
+      | uint64 | bool | bytes | nonEmptyMessage =>
+        dsimp only [ScalarKind.fieldPayload, ScalarKind.wireType] at *
+        simp only [hns, Bool.false_eq_true, ↓reduceIte]
+        exact htail
     · exact ih vs seen hsub' (fun g hg => hnot g (List.mem_cons_of_mem f hg)) hdist.2
 
 private theorem find?_of_pairwise {s : ProtoSchema}

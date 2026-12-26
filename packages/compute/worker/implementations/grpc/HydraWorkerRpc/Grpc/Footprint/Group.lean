@@ -85,16 +85,17 @@ def client (endpoint : Hydra.Transport.Grpc.Endpoint) (claimant : UInt64)
     (scope : String) (calls : Array Call) (deadline : Nat) : IO (Option Nat) := do
   try
     let untilMs := min deadline (← endpoint.deadline)
-    let now ← IO.monoMsNow
-    if now < untilMs && validCalls claimant scope calls then
-      let token ← IO.getRandomBytes 32
-      let request := encodeRequest token scope calls
-      if token.size == 32 && request.size ≤ maxRequest then
-        let bytes ← fetch endpoint untilMs request
-        let missing := decodeReply request bytes
-        if (← IO.monoMsNow) < untilMs then pure missing else pure none
-      else pure none
-    else pure none
+    unless (← IO.monoMsNow) < untilMs && validCalls claimant scope calls do return none
+    let missing ← Hydra.Transport.Grpc.ChallengeEchoSpec.call
+      { endpoint := ⟨service, method, "worker footprint", maxReply, maxReceived⟩
+        maxRequestBytes := maxRequest
+        encodeRequest := fun token => encodeRequest token scope calls
+        decodeReply := fun request bytes =>
+          match decodeReply request bytes with
+          | some n => .ok n
+          | none => .error "invalid group footprint reply" }
+      endpoint (some untilMs)
+    if (← IO.monoMsNow) < untilMs then pure (some missing) else pure none
   catch _ => pure none
 
 end Hydra.Agent.Grpc.Footprint.Group

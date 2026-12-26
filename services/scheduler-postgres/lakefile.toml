@@ -5,16 +5,8 @@ name           = "hydra-scheduler-postgres"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-elasticity-postgres"
-path = "../../packages/control/elasticity/implementations/postgres"
-
-[[require]]
 name = "hydra-lib-elasticity-scheduler-postgres"
 path = "../../packages/control/elasticity/implementations/scheduler-postgres"
-
-[[require]]
-name = "hydra-lib-elasticity-systemd"
-path = "../../packages/control/elasticity/implementations/systemd"
 
 [[require]]
 name = "hydra-lib-foundation"
@@ -23,22 +15,6 @@ path = "../../packages/foundation/core"
 [[require]]
 name = "hydra-lib-foundation-io"
 path = "../../packages/foundation/core-io"
-
-[[require]]
-name = "hydra-lib-queue-postgres"
-path = "../../packages/control/queue/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-sql-api"
-path = "../../packages/substrates/sql/api"
-
-[[require]]
-name = "hydra-lib-sql-postgres"
-path = "../../packages/substrates/sql/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-worker-recovery"
-path = "../../packages/compute/worker/api-recovery"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

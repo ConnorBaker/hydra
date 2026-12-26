@@ -186,11 +186,6 @@ public structure Assembly where
 namespace Assembly
 variable (revision : String × Nat) (input : Assembly)
 
-private def contains (xs : List Receipt) (r : Receipt) : Prop :=
-  ∃ x ∈ xs, x.key = r.key ∧ x.job = r.job ∧ x.artifact = r.artifact
-private theorem contains_iff (xs : List Receipt) (r : Receipt) : contains xs r ↔ r ∈ xs :=
-  ⟨fun ⟨⟨_, _, _⟩, mem, rfl, rfl, rfl⟩ => mem, fun h => ⟨r, h, rfl, rfl, rfl⟩⟩
-
 /-- All delivered receipts, independently of retries or batch boundaries. -/
 @[expose] public def receipts := Contribution.allReceipts input.batches
 
@@ -212,11 +207,11 @@ public def Agrees : Prop :=
   input.manifest.registry = m.registry ∧ input.journal = cut ∧
   input.manifest.destination = m.destination ∧ input.receiver.cut = m.destination ∧
   o.destination.cut = m.destination ∧ input.receiver.objects.Perm o.destination.objects ∧
-  (∀ r ∈ input.receipts, contains (o.batches.flatMap Batch.successes) r) ∧
-  (∀ r ∈ o.batches.flatMap Batch.successes, contains input.receipts r) ∧
+  (∀ r ∈ input.receipts, r ∈ o.batches.flatMap Batch.successes) ∧
+  (∀ r ∈ o.batches.flatMap Batch.successes, r ∈ input.receipts) ∧
   coherent m o = true ∧ ∀ row ∈ Joint.candidates m o check, (citations o cut read row.1 row.2).isSome
 
-private instance : Decidable (Agrees m o check cut read revision input) := by unfold Agrees contains; infer_instance
+private instance : Decidable (Agrees m o check cut read revision input) := by unfold Agrees; infer_instance
 /-- Rank in the protected manifest order. A failed reconstruction is
 unavailable, distinct from a complete observation with no winners. -/
 public def validate : Option (List (Attempt × List (Path × Receipt))) :=
@@ -253,13 +248,13 @@ public theorem complete (ok : validate m o check cut read revision input = some 
       obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hentry
       obtain ⟨r, hr, rfl⟩ := hw
       have hmem : r ∈ input.receipts := List.mem_flatMap.mpr ⟨c, hc, hr⟩
-      obtain ⟨b, hb, hrb⟩ := List.mem_flatMap.mp ((contains_iff ..).mp (issued r hmem))
+      obtain ⟨b, hb, hrb⟩ := List.mem_flatMap.mp (issued r hmem)
       exact ⟨_, List.mem_map_of_mem hb, ⟨r, hrb, rfl⟩⟩
     · rintro ⟨s, hs, hw⟩
       obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hs
       obtain ⟨r, hr, rfl⟩ := hw
       have hmem : r ∈ o.batches.flatMap Batch.successes := List.mem_flatMap.mpr ⟨b, hb, hr⟩
-      obtain ⟨c, hc, hrc⟩ := List.mem_flatMap.mp ((contains_iff ..).mp (all r hmem))
+      obtain ⟨c, hc, hrc⟩ := List.mem_flatMap.mp (all r hmem)
       exact ⟨_, List.mem_map_of_mem hc, ⟨r, hrc, rfl⟩⟩
   have support : p.Compatible input.delivery revision := by
     refine ⟨?_, fun a r _ entry hentry => ?_⟩
@@ -307,7 +302,7 @@ public theorem received (ok : validate m o check cut read revision input = some 
   obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hs
   obtain ⟨r, hr, eq⟩ := hmem
   change Receipt.mk (family n).key (family n).job (family n).artifact ∈ input.receipts
-  rw [← eq]; exact (contains_iff ..).mp (all r (List.mem_flatMap.mpr ⟨b, hb, hr⟩))
+  rw [← eq]; exact all r (List.mem_flatMap.mpr ⟨b, hb, hr⟩)
 
 private theorem lookup_member {α β : Type} [BEq α] [LawfulBEq α] {xs : List (α × β)}
     {key : α} {value : β} (unique : (xs.map Prod.fst).Nodup) (member : (key, value) ∈ xs) :
@@ -318,7 +313,7 @@ private theorem lookup_member {α β : Type} [BEq α] [LawfulBEq α] {xs : List 
     obtain ⟨absent, distinct⟩ := List.nodup_cons.mp unique
     rcases List.mem_cons.mp member with rfl | later
     · simp [List.lookup]
-    · simp [List.lookup, beq_eq_false_iff_ne.mpr (fun eq => absent (List.mem_map.mpr ⟨_, later, eq⟩)), ih distinct later]
+    · simp [List.lookup, beq_eq_false_iff_ne.mpr fun eq => absent (List.mem_map.mpr ⟨_, later, eq⟩), ih distinct later]
 
 public def Usable (d : Destination) (rows : List (Path × Receipt)) : Prop :=
   AddressedClosure.usable (fun x => {y | y ∈ (d.objects.lookup x).getD []}) some
