@@ -147,12 +147,13 @@ private def unaryEndpoint : Hydra.Transport.Grpc.UnaryEndpoint :=
 
 /-- Connection failures may try other addresses only before sending. The
 endpoint must serve the pinned history without caching. -/
-def client (endpoint : Hydra.Transport.Grpc.Endpoint) : Call := fun route command => do
-  let token ← IO.getRandomBytes 32
-  let request := encodeRequest token route command
-  unless token.size == 32 && validRequest route command && request.size ≤ maxRequest do
-    throw (IO.userError "invalid named authority request")
-  let bytes ← unaryEndpoint.callBodyBefore endpoint (← endpoint.deadline) request
-  IO.ofExcept (decodeReplyFor command request bytes)
+def client (endpoint : Hydra.Transport.Grpc.Endpoint) : Call := fun route command =>
+  Hydra.Transport.Grpc.ChallengeEchoSpec.call
+    { endpoint := unaryEndpoint
+      maxRequestBytes := maxRequest
+      encodeRequest := fun token => encodeRequest token route command
+      validRequest := fun _ => validRequest route command
+      decodeReply := decodeReplyFor command }
+    endpoint
 
 end Hydra.Agent.NamedAuthority.Grpc

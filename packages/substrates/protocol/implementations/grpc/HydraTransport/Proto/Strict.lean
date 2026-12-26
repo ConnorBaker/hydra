@@ -17,16 +17,18 @@ open Proto.Wire (Field WireType)
 inductive FieldKind where
   /-- Unsigned 32-bit varint field. -/
   | uint32
+  /-- Unsigned 64-bit varint field. -/
+  | uint64
   /-- Valid UTF-8 length-delimited string field. -/
   | text
   /-- Arbitrary length-delimited bytes field. -/
   | bytes
   /-- Non-empty length-delimited nested message field. -/
   | nonEmptyMessage
-  deriving BEq, Inhabited
+  deriving BEq, DecidableEq, Inhabited
 
 def FieldKind.wireType : FieldKind → WireType
-  | .uint32 => .varint
+  | .uint32 | .uint64 => .varint
   | .text | .bytes | .nonEmptyMessage => .lengthDelimited
 
 /-- Decode one base-128 varint and verify it fits in `UInt32` without
@@ -91,12 +93,17 @@ def decodeStrict (bytes : ByteArray) (fieldsSpec : Array FieldKind)
       let wire := expected.wireType
       unless key % 8 == wire.toNat && !(seen.getD index false) do
         throw s!"wrong wire type or repeated {label} field"
-      let (value, next) ← readUInt32 source start label
-      pos := next
-      let payload ← match wire with
-        | .varint =>
+      let payload ← match expected, wire with
+        | .uint64, .varint =>
+          let (v64, next) ← Proto.Wire.decodeVarint source start
+          pos := next
+          pure (Proto.Wire.encodeVarint ByteArray.empty v64)
+        | _, .varint =>
+          let (value, next) ← readUInt32 source start label
+          pos := next
           pure (Proto.Wire.encodeVarint ByteArray.empty value.toUInt64)
-        | .lengthDelimited =>
+        | _, .lengthDelimited =>
+          let (value, next) ← readUInt32 source start label
           let finish := next + value
           unless finish ≤ bytes.size do throw s!"truncated {label} field"
           pos := finish
@@ -106,9 +113,9 @@ def decodeStrict (bytes : ByteArray) (fieldsSpec : Array FieldKind)
             unless (String.fromUTF8? slice).isSome do throw s!"invalid {label} text"
           | .nonEmptyMessage =>
             if value == 0 then throw s!"empty {label} submessage"
-          | .bytes | .uint32 => pure ()
+          | .bytes | .uint32 | .uint64 => pure ()
           pure slice
-        | .fixed64 | .fixed32 | .startGroup | .endGroup =>
+        | _, .fixed64 | _, .fixed32 | _, .startGroup | _, .endGroup =>
           throw s!"unsupported {label} wire type"
       out := out.push ⟨index + 1, wire, payload⟩
       seen := seen.setIfInBounds index true

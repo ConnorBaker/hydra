@@ -47,7 +47,7 @@ public theorem toString_uint64_isEmpty (n : UInt64) : (toString n).isEmpty = fal
   rw [hempty] at hpos
   simp at hpos
 
-private theorem decimal_utf8ByteSize_eq_length (m : Nat) :
+public theorem decimal_utf8ByteSize_eq_length (m : Nat) :
     m.repr.utf8ByteSize = m.repr.length := by
   have hdigit : ∀ k < 10, (Nat.digitChar k).utf8Size = 1 := by
     intro k hk; match k with | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => rfl
@@ -119,15 +119,7 @@ public theorem decodeStrict_req5 (s1 s2 s3 : String) (b4 b5 : ByteArray)
     decodeStrict_encodeSchema #[.text, .text, .text, .bytes, .bytes] (· ≤ 3) maxBytes label
       req5Schema vs
       ⟨by decide, by decide⟩
-      (by
-        intro f hf
-        simp only [req5Schema, List.mem_cons, List.not_mem_nil, or_false] at hf
-        rcases hf with rfl | rfl | rfl | rfl | rfl
-        · exact ⟨.text, rfl, rfl⟩
-        · exact ⟨.text, rfl, rfl⟩
-        · exact ⟨.text, rfl, rfl⟩
-        · exact ⟨.bytes, rfl, rfl⟩
-        · exact ⟨.bytes, rfl, rfl⟩)
+      (by decide)
       (by simp [req5Schema, vs, AllRequiredEmitted, shouldEmit])
       (by intro idx _ hreq; match idx with
           | 0 => exact ⟨⟨1, .text, true⟩, by simp [req5Schema], rfl⟩
@@ -177,15 +169,7 @@ public theorem decodeStrict_reply5 (s1 s2 s3 : String) (v4 : UInt32) (b5 : ByteA
     decodeStrict_encodeSchema #[.text, .text, .text, .uint32, .bytes] (· ≤ 4) maxBytes label
       reply5Schema vs
       ⟨by decide, by decide⟩
-      (by
-        intro f hf
-        simp only [reply5Schema, List.mem_cons, List.not_mem_nil, or_false] at hf
-        rcases hf with rfl | rfl | rfl | rfl | rfl
-        · exact ⟨.text, rfl, rfl⟩
-        · exact ⟨.text, rfl, rfl⟩
-        · exact ⟨.text, rfl, rfl⟩
-        · exact ⟨.uint32, rfl, rfl⟩
-        · exact ⟨.bytes, rfl, rfl⟩)
+      (by decide)
       (by simp [reply5Schema, vs, AllRequiredEmitted, shouldEmit])
       (by intro idx _ hreq; match idx with
           | 0 => exact ⟨⟨1, .text, true⟩, by simp [reply5Schema], rfl⟩

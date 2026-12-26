@@ -98,11 +98,17 @@ def client (endpoint : Hydra.Transport.Grpc.Endpoint) (claimant : UInt64)
   try
     let untilMs := min deadline (← endpoint.deadline)
     unless call.request.claimant == claimant && (← IO.monoMsNow) < untilMs do return none
-    let request := encodeRequest (← IO.getRandomBytes 32) scope call
-    let bytes ← fetch endpoint untilMs request
-    let missing := decodeReply request bytes
+    let missing ← Hydra.Transport.Grpc.ChallengeEchoSpec.call
+      { endpoint := ⟨service, method, "worker footprint", maxReply, maxReceived⟩
+        maxRequestBytes := maxRequest
+        encodeRequest := fun token => encodeRequest token scope call
+        decodeReply := fun request bytes =>
+          match decodeReply request bytes with
+          | some n => .ok n
+          | none => .error "invalid worker footprint reply" }
+      endpoint (some untilMs)
     if (← IO.monoMsNow) ≥ untilMs then return none
-    return missing
+    return some missing
   catch _ => return none
 
 end Hydra.Agent.Grpc.Footprint

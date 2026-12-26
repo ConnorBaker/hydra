@@ -597,6 +597,61 @@ public theorem decodeFieldsAux_step_string (field : Nat) (hf : field < 2 ^ 29)
       (out.push ⟨field, .lengthDelimited, s.toUTF8⟩) :=
   decodeFieldsAux_step_bytes field hf s.toUTF8 hs pre post out
 
+/-- One `decodeFieldsAux` step across an `encodeUInt64` field. -/
+public theorem decodeFieldsAux_step_uint64 (field : Nat) (hf : field < 2 ^ 29)
+    (v : UInt64) (pre post : ByteArray) (out : Array Field) :
+    decodeFieldsAux
+      (Bytes.Slice.ofByteArray (pre ++ encodeVarint (encodeKey ByteArray.empty field .varint) v ++ post))
+      pre.size out =
+    decodeFieldsAux
+      (Bytes.Slice.ofByteArray (pre ++ encodeVarint (encodeKey ByteArray.empty field .varint) v ++ post))
+      (pre.size + (encodeVarint (encodeKey ByteArray.empty field .varint) v).size)
+      (out.push ⟨field, .varint, encodeVarint ByteArray.empty v⟩) := by
+  let key := ((field <<< 3) + WireType.varint.toNat).toUInt64
+  let keyBytes := encodeKey ByteArray.empty field .varint
+  let valBytes := encodeVarint ByteArray.empty v
+  have henc : encodeVarint keyBytes v = keyBytes ++ valBytes := encodeVarint_eq_append keyBytes v
+  have hkpos : 0 < keyBytes.size := varint_grows ByteArray.empty _
+  have hbuf1 : pre ++ encodeVarint keyBytes v ++ post = pre ++ keyBytes ++ (valBytes ++ post) := by
+    rw [henc]; simp only [ByteArray.append_assoc]
+  have hbuf2 : pre ++ encodeVarint keyBytes v ++ post = (pre ++ keyBytes) ++ valBytes ++ post := by
+    rw [henc]; simp only [ByteArray.append_assoc]
+  have hlt : pre.size < (Bytes.Slice.ofByteArray (pre ++ encodeVarint keyBytes v ++ post)).size := by
+    rw [slice_size_ofByteArray, hbuf1]; simp only [ByteArray.size_append]; omega
+  have hdec1 : decodeVarint (Bytes.Slice.ofByteArray (pre ++ encodeVarint keyBytes v ++ post)) pre.size =
+      .ok (key, pre.size + keyBytes.size) := by
+    rw [hbuf1]; exact decodeVarint_append key pre (valBytes ++ post)
+  have hdec2 : decodeVarint (Bytes.Slice.ofByteArray (pre ++ encodeVarint keyBytes v ++ post))
+      (pre.size + keyBytes.size) = .ok (v, pre.size + keyBytes.size + valBytes.size) := by
+    rw [hbuf2]
+    have h := decodeVarint_append v (pre ++ keyBytes) post
+    simp only [ByteArray.size_append] at h
+    exact h
+  obtain ⟨hfn, hwt, _⟩ := key_decode_parts field hf .varint
+  have hwt0 : WireType.varint.toNat = 0 := rfl
+  have hsz : pre.size + (encodeVarint keyBytes v).size = pre.size + keyBytes.size + valBytes.size := by
+    rw [henc, ByteArray.size_append]; omega
+  rw [decodeFieldsAux, dite_eq_left hlt]
+  split
+  · rename_i e hbad; rw [hdec1] at hbad; cases hbad
+  · rename_i key' pos1 hok1
+    rw [hdec1] at hok1; cases hok1
+    dsimp only
+    rw [hfn, hwt, hwt0]
+    simp only [show ¬(0 > 5) by decide, ↓reduceIte]
+    split
+    · rename_i e hbad; rw [hdec2] at hbad; cases hbad
+    · rename_i v' pos2 hok2
+      rw [hdec2] at hok2; cases hok2
+      rw [hsz]
+
+/-- `encodeUInt64`-style varint field splits cleanly off an accumulator. -/
+public theorem encodeUInt64_eq_append (acc : ByteArray) (field : Nat) (v : UInt64) :
+    encodeVarint (encodeKey acc field .varint) v =
+      acc ++ encodeVarint (encodeKey ByteArray.empty field .varint) v := by
+  rw [encodeVarint_eq_append, encodeKey_eq_append,
+    encodeVarint_eq_append (encodeKey ByteArray.empty field .varint), ByteArray.append_assoc]
+
 /-- One `decodeFieldsAux` step across an `encodeBool` field. -/
 public theorem decodeFieldsAux_step_bool (field : Nat) (hf : field < 2 ^ 29)
     (v : Bool) (pre post : ByteArray) (out : Array Field) :

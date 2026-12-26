@@ -2,20 +2,38 @@ module
 
 public import HydraTransport.Proto.Strict
 public import Proto.Wire
+public meta import Lean.Elab.Deriving.Basic
 
 /-! Executable dependent `ProtoSchema` / `HValues` / `MessageIso` runtime codec
-interpreter over `Proto.Wire` and `Hydra.Transport.Proto.Strict`.
+interpreter over `Proto.Wire` and `Hydra.Transport.Proto.Strict`, plus the
+`ProtoMessage` typeclass and `deriving ProtoMessage` handler for sequential
+scalar/bytes structures (preserving proto3 implicit-zero decoding).
 Zero Mathlib, zero JSON. -/
 
 namespace Hydra.Transport.Proto.ProtoSchema
 
-open Proto.Wire (Field WireType decodeFields encodeBool encodeBytes encodeString
-  encodeUInt32 encodeVarint fieldBytes? fieldString? fieldUInt32?)
+open Proto.Wire (Field WireType decodeFields decodeVarint encodeBool encodeBytes encodeKey
+  encodeString encodeUInt32 encodeVarint fieldBytes? fieldBytesMany fieldString? fieldUInt32?)
+
+/-- Encode a single unsigned 64-bit varint field onto `acc`. -/
+@[expose] public def encodeUInt64 (acc : ByteArray) (num : Nat) (v : UInt64) : ByteArray :=
+  encodeVarint (encodeKey acc num .varint) v
+
+/-- Look up the first varint `UInt64` value matching `num` in a decoded field array. -/
+@[expose] public def fieldUInt64? (fields : Array Field) (num : Nat) : Option UInt64 := Id.run do
+  for f in fields do
+    if f.number == num && f.wireType == .varint then
+      match decodeVarint (Bytes.Slice.ofByteArray f.payload) 0 with
+      | .ok (v, _) => return some v
+      | .error _ => return none
+  return none
 
 /-- Supported singular protobuf scalar/payload kinds. -/
 public inductive ScalarKind where
   /-- Unsigned 32-bit varint. -/
   | uint32
+  /-- Unsigned 64-bit varint. -/
+  | uint64
   /-- Boolean encoded as varint `0` or `1`. -/
   | bool
   /-- Valid UTF-8 length-delimited string. -/
@@ -29,26 +47,33 @@ public inductive ScalarKind where
 /-- Lean representation type for a `ScalarKind`. -/
 public abbrev ScalarKind.TypeOf : ScalarKind → Type
   | .uint32 => UInt32
+  | .uint64 => UInt64
   | .bool => Bool
   | .text => String
   | .bytes => ByteArray
   | .nonEmptyMessage => ByteArray
 
-/-- Corresponding `Strict.FieldKind` shape validator. -/
-@[expose] public def ScalarKind.toStrict? : ScalarKind → Option Strict.FieldKind
-  | .uint32 | .bool => some .uint32
-  | .text => some .text
-  | .bytes => some .bytes
-  | .nonEmptyMessage => some .nonEmptyMessage
+/-- Total mapping to the corresponding `Strict.FieldKind` shape validator. -/
+@[expose] public def ScalarKind.toStrict : ScalarKind → Strict.FieldKind
+  | .uint32 | .bool => .uint32
+  | .uint64 => .uint64
+  | .text => .text
+  | .bytes => .bytes
+  | .nonEmptyMessage => .nonEmptyMessage
+
+/-- Backward-compatible `Option` projection of `ScalarKind.toStrict`. -/
+public abbrev ScalarKind.toStrict? (k : ScalarKind) : Option Strict.FieldKind :=
+  some k.toStrict
 
 /-- Protobuf wire type used by a `ScalarKind`. -/
 @[expose] public def ScalarKind.wireType : ScalarKind → WireType
-  | .uint32 | .bool => .varint
+  | .uint32 | .uint64 | .bool => .varint
   | .text | .bytes | .nonEmptyMessage => .lengthDelimited
 
 /-- Proto3 default value for a `ScalarKind`. -/
 @[expose] public def ScalarKind.default : (k : ScalarKind) → k.TypeOf
   | .uint32 => 0
+  | .uint64 => 0
   | .bool => false
   | .text => ""
   | .bytes => ByteArray.empty
@@ -57,6 +82,7 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
 /-- Whether a value equals its proto3 default and is omitted when `emitDefault = false`. -/
 @[expose] public def ScalarKind.isDefault : (k : ScalarKind) → k.TypeOf → Bool
   | .uint32, v => v == 0
+  | .uint64, v => v == 0
   | .bool, v => !v
   | .text, v => v.isEmpty
   | .bytes, v => v.isEmpty
@@ -66,6 +92,7 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
 @[expose] public def ScalarKind.encodeOne (acc : ByteArray) (num : Nat) :
     (k : ScalarKind) → k.TypeOf → ByteArray
   | .uint32, v => encodeUInt32 acc num v
+  | .uint64, v => encodeUInt64 acc num v
   | .bool, v => encodeBool acc num v
   | .text, v => encodeString acc num v
   | .bytes, v => encodeBytes acc num v
@@ -74,6 +101,7 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
 /-- Expected `Field.payload` produced by `decodeFields` and `Strict.decodeStrict`. -/
 @[expose] public def ScalarKind.fieldPayload : (k : ScalarKind) → k.TypeOf → ByteArray
   | .uint32, v => encodeVarint ByteArray.empty v.toUInt64
+  | .uint64, v => encodeVarint ByteArray.empty v
   | .bool, v => encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64
   | .text, v => v.toUTF8
   | .bytes, v => v
@@ -83,6 +111,7 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
 @[expose] public def ScalarKind.lookupField (fields : Array Field) (num : Nat) :
     (k : ScalarKind) → Option k.TypeOf
   | .uint32 => fieldUInt32? fields num
+  | .uint64 => fieldUInt64? fields num
   | .bool => (fieldUInt32? fields num).map (· != 0)
   | .text => fieldString? fields num
   | .bytes => fieldBytes? fields num
@@ -141,10 +170,138 @@ public structure MessageIso (s : ProtoSchema) (α : Type) where
     (iso : MessageIso s α) (m : α) : ByteArray :=
   encodeSchema s (iso.toValues m)
 
-/-- Derive a protobuf decoder from a `MessageIso`. -/
+/-- Derive a protobuf decoder from a `MessageIso`. Omitted scalar fields decode to
+their proto3 implicit zero/default values. -/
 @[expose] public def MessageIso.decode {s : ProtoSchema} {α : Type}
     (iso : MessageIso s α) (b : ByteArray) : Except String α := do
   let fields ← decodeFields (Bytes.Slice.ofByteArray b)
   return iso.ofValues (projectSchema fields s)
 
+/-- Unpacked repeated length-delimited encoder helper for nested submessages or byte arrays. -/
+@[expose] public def encodeRepeated {α : Type} (field : Nat) (items : Array α)
+    (encode : α → ByteArray) : ByteArray :=
+  items.foldl (init := ByteArray.empty) fun acc item => encodeBytes acc field (encode item)
+
+/-- Unpacked repeated length-delimited decoder helper for nested submessages or byte arrays. -/
+@[expose] public def decodeRepeated {α : Type} (field : Nat) (bytes : ByteArray)
+    (decode : ByteArray → Except String α) : Except String (Array α) := do
+  let fields ← decodeFields (Bytes.Slice.ofByteArray bytes)
+  (fieldBytesMany fields field).mapM decode
+
+/-- Typeclass associating a Lean message structure with its canonical `ProtoSchema`,
+`MessageIso`, and left-inverse proof (synthesized by `deriving ProtoMessage`). -/
+public class ProtoMessage (α : Type) where
+  /-- Wire-ordered protobuf field specification. -/
+  schema : ProtoSchema
+  /-- Bijection between `α` and `HValues schema`. -/
+  iso : MessageIso schema α
+  /-- Reconstructing from extracted values recovers the original message. -/
+  left_inv : ∀ x : α, iso.ofValues (iso.toValues x) = x
+
+/-- Encode a `ProtoMessage` to canonical proto3 wire bytes. -/
+@[expose] public def ProtoMessage.encode {α : Type} [ProtoMessage α] (m : α) : ByteArray :=
+  (ProtoMessage.iso (α := α)).encode m
+
+/-- Decode a `ProtoMessage` from proto3 wire bytes (implicit-zero defaults). -/
+@[expose] public def ProtoMessage.decode {α : Type} [ProtoMessage α]
+    (b : ByteArray) : Except String α :=
+  (ProtoMessage.iso (α := α)).decode b
+
+/-- Decode a `ProtoMessage` and require canonical re-encoding equality. -/
+@[expose] public def ProtoMessage.decodeCanonical {α : Type} [ProtoMessage α]
+    (bytes : ByteArray) (message : String := "noncanonical protobuf message") : Except String α :=
+  Strict.decodeCanonical (ProtoMessage.decode (α := α)) (ProtoMessage.encode (α := α)) bytes message
+
 end Hydra.Transport.Proto.ProtoSchema
+
+meta section
+
+open Lean Elab Command Meta Hydra.Transport.Proto.ProtoSchema in
+private def protoScalarKind? (ty : Expr) : MetaM (Option Name) := do
+  let ty ← whnf ty
+  match ty with
+  | .const ``UInt32 _ => return some ``ScalarKind.uint32
+  | .const ``UInt64 _ => return some ``ScalarKind.uint64
+  | .const ``Bool _ => return some ``ScalarKind.bool
+  | .const ``String _ => return some ``ScalarKind.text
+  | .const ``ByteArray _ => return some ``ScalarKind.bytes
+  | _ => return none
+
+open Lean Elab Command Meta in
+private partial def protoTupleVal : List Term → MacroM Term
+  | [] => `(PUnit.unit)
+  | v :: vs => do `(($v, $(← protoTupleVal vs)))
+
+open Lean Elab Command Meta in
+private def protoTupleProj (root : Term) (idx : Nat) : MacroM Term := do
+  let mut cur := root
+  for _ in [:idx] do cur ← `($(cur).2)
+  `($(cur).1)
+
+open Lean Elab Command Meta Hydra.Transport.Proto.ProtoSchema in
+/-- Deriving handler for `Hydra.Transport.Proto.ProtoSchema.ProtoMessage` on
+single-constructor structures whose fields are `UInt32`, `UInt64`, `Bool`,
+`String`, or `ByteArray` in sequential wire order `1..N`. Emits
+`<T>.schema`, `<T>.iso`, `<T>.encode`, `<T>.decode`, and `instance : ProtoMessage <T>`. -/
+private def Hydra.Transport.Proto.ProtoSchema.mkProtoMessageHandler
+    (typeNames : Array Name) : CommandElabM Bool := do
+  if h : typeNames.size = 1 then
+    let declName := typeNames[0]
+    let env ← getEnv
+    let some info := getStructureInfo? env declName | return false
+    let indInfo ← getConstInfoInduct declName
+    if indInfo.numParams != 0 then
+      throwError "cannot derive ProtoMessage for parameterized structure `{declName}`"
+    if info.fieldNames.any (fun fn => (isSubobjectField? env declName fn).isSome) then
+      throwError "cannot derive ProtoMessage for `extends` structure `{declName}`"
+    let ctor := getStructureCtor env declName
+    let fieldNames := info.fieldNames.toList
+    let fieldKinds ← liftTermElabM <| fieldNames.mapM fun fn => do
+      let (_, _, retTy) ← forallMetaTelescope (← getConstInfo (declName ++ fn)).type
+      let some k ← protoScalarKind? retTy
+        | throwError "cannot derive ProtoMessage for `{declName}`: unsupported field `{fn}` type `{retTy}`"
+      return k
+    let mut schemaItems : Array Term := #[]
+    for (idx, k) in fieldKinds.toArray.mapIdx (fun i k => (i + 1, k)) do
+      let numLit := Syntax.mkNatLit idx
+      schemaItems := schemaItems.push (← `(⟨$numLit, $(mkIdent k), false⟩))
+    let mIdent := mkIdent `m
+    let vIdent := mkIdent `v
+    let bIdent := mkIdent `b
+    let toVals ← fieldNames.mapM fun fn =>
+      liftMacroM `($(mkIdent (declName ++ fn)) $mIdent)
+    let toTupleBody ← liftMacroM <| protoTupleVal toVals
+    let ofArgs ← (List.range fieldNames.length).toArray.mapM fun i =>
+      liftMacroM <| protoTupleProj vIdent i
+    let ofBody := Syntax.mkApp (mkIdent ctor.name) ofArgs
+    let tyId := mkIdent declName
+    let short := Name.mkSimple declName.getString!
+    let schemaId := mkIdent (Name.str short "schema")
+    let isoId := mkIdent (Name.str short "iso")
+    let encodeId := mkIdent (Name.str short "encode")
+    let decodeId := mkIdent (Name.str short "decode")
+    elabCommand <| ← `(
+      @[expose] public def $schemaId : Hydra.Transport.Proto.ProtoSchema.ProtoSchema :=
+        [$schemaItems,*])
+    elabCommand <| ← `(
+      @[expose] public def $isoId :
+          Hydra.Transport.Proto.ProtoSchema.MessageIso $schemaId $tyId where
+        toValues := fun $mIdent => $toTupleBody
+        ofValues := fun $vIdent => $ofBody)
+    elabCommand <| ← `(
+      @[expose] public def $encodeId ($mIdent : $tyId) : ByteArray :=
+        ($isoId).encode $mIdent)
+    elabCommand <| ← `(
+      @[expose] public def $decodeId ($bIdent : ByteArray) : Except String $tyId :=
+        ($isoId).decode $bIdent)
+    elabCommand <| ← `(
+      public instance : Hydra.Transport.Proto.ProtoSchema.ProtoMessage $tyId where
+        schema := $schemaId
+        iso := $isoId
+        left_inv := by intro x; cases x; rfl)
+    return true
+  else return false
+
+initialize Lean.Elab.registerDerivingHandler ``Hydra.Transport.Proto.ProtoSchema.ProtoMessage Hydra.Transport.Proto.ProtoSchema.mkProtoMessageHandler
+
+end

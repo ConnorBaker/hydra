@@ -26,15 +26,14 @@ private def service := "hydra.authority.v1.ManagedAuthority"
 
 private def mismatch := IO.userError "unexpected managed authority reply"
 
-private def call (endpoint : Endpoint) (route : Route) (command : Command) : IO Result := do
-  let nonce ← IO.getRandomBytes 32
-  let request := encodeRequest nonce route command
-  unless nonce.size == 32 && validRequest route command && request.size ≤ maxRequest do
-    throw (IO.userError "invalid managed authority request")
-  let bytes ← UnaryEndpoint.callBodyBefore
-    ⟨service, "Invoke", "managed authority", maxReply, 2 * maxReply⟩
-    endpoint (← endpoint.deadline) request
-  IO.ofExcept (decodeReplyFor route command request bytes)
+private def call (endpoint : Endpoint) (route : Route) (command : Command) : IO Result :=
+  ChallengeEchoSpec.call
+    { endpoint := ⟨service, "Invoke", "managed authority", maxReply, 2 * maxReply⟩
+      maxRequestBytes := maxRequest
+      encodeRequest := fun nonce => encodeRequest nonce route command
+      validRequest := fun _ => validRequest route command
+      decodeReply := decodeReplyFor route command }
+    endpoint
 
 /-- Load the protected grant, retirement and any requested registration. -/
 def winner (endpoint : Endpoint) (route : Route) (request : Query) : IO Answer := do

@@ -112,8 +112,7 @@ public theorem decodeHandle_encodeHandle {h : DispatchHandle}
     HeldDispatch.iso.checkPrefixRequired_encode m 6 (Array.replicate 6 .text)
       Hydra.Agent.Grpc.maxDispatchBytes "worker control"
       ⟨by decide, by decide⟩
-      (by intro f hf; simp only [HeldDispatch.schema, List.mem_cons, List.not_mem_nil, or_false] at hf
-          rcases hf with rfl | rfl | rfl | rfl | rfl | rfl <;> exact ⟨.text, rfl, rfl⟩)
+      (by decide)
       ⟨fun _ => shouldEmit_text (toString_uint64_isEmpty _),
        fun _ => shouldEmit_text (toString_uint64_isEmpty _),
        fun _ => shouldEmit_text (toString_uint64_isEmpty _),
@@ -153,8 +152,7 @@ public theorem decodeEvidence_encodeEvidence {e : Evidence}
     hydra_worker_v1.Evidence.iso.checkPrefixRequired_encode m 3 (Array.replicate 3 .text)
       32768 "worker control"
       ⟨by decide, by decide⟩
-      (by intro f hf; simp only [hydra_worker_v1.Evidence.schema, List.mem_cons, List.not_mem_nil, or_false] at hf
-          rcases hf with rfl | rfl | rfl <;> exact ⟨.text, rfl, rfl⟩)
+      (by decide)
       (by simp [hydra_worker_v1.Evidence.schema, hydra_worker_v1.Evidence.iso, AllRequiredEmitted, m,
             shouldEmit_text h1, shouldEmit_text h2, shouldEmit_text h3])
       (by intro idx hlt _; simp only [Array.size_replicate] at hlt
@@ -209,12 +207,7 @@ public theorem decodeRequest_encodeRequest {request : Hydra.Agent.Grpc.Request} 
     ControlRequest.iso.checkPrefixRequired_encode m 2
       #[.nonEmptyMessage, .uint32, .nonEmptyMessage, .text] 32768 "worker control"
       ⟨by decide, by decide⟩
-      (by intro f hf; simp only [ControlRequest.schema, List.mem_cons, List.not_mem_nil, or_false] at hf
-          rcases hf with rfl | rfl | rfl | rfl
-          · exact ⟨.nonEmptyMessage, rfl, rfl⟩
-          · exact ⟨.uint32, rfl, rfl⟩
-          · exact ⟨.nonEmptyMessage, rfl, rfl⟩
-          · exact ⟨.text, rfl, rfl⟩)
+      (by decide)
       (by simp [ControlRequest.schema, ControlRequest.iso, AllRequiredEmitted, m,
             shouldEmit_nonEmpty hdispNe, shouldEmit_uint32 hopNe])
       (by intro idx hlt hreq
