@@ -268,7 +268,7 @@ def classifyMode
       throw "namedQueue requires SQLite and exclusive scheduler control of evaluation and realization"
     return .scheduled evaluator retainedEvaluators queue triggerRegistry
   if notifications.isSome &&
-      (reservations.isSome || publication.isSome || realizationWorker.isSome) then
+      (reservations.isSome || publication.isSome || realizationWorker.isSome || !shards.isEmpty) then
     throw "remote.notifications requires ordinary unscheduled realization"
   let realization : DirectRealization ← match realizationWorker, reservations, publication with
     | some worker, some res, none =>

@@ -47,9 +47,8 @@ private def invalidMsg : String := "inconsistent grant observation"
 private def invalid := IO.userError invalidMsg
 
 private def identifier (text : String) : IO UInt64 := do
-  let n ← Hydra.Sql.parseNatIO invalidMsg text
-  if h : n < UInt64.size then return UInt64.ofNatLT n h
-  throw invalid
+  let some value := Hydra.Sql.parseCanonicalUInt64 text | throw invalid
+  return value
 
 /-- Decode the winning operation, claimant, assignment and reservation
 flag from the authority observation. A missing winner must agree with
@@ -61,7 +60,7 @@ public def observe (key : Key) (entry : Authorized.Entry) (row : String) : IO Wo
     | .unknown | .pending none => return observed
     | _ => throw invalid
   let [op, claimant, assignment, held] := row.splitOn ":" | throw invalid
-  let isHeld ← Hydra.Completion.Sql.parseBoolIO "1" "0" invalidMsg held
+  let isHeld ← Hydra.Sql.parseBoolIO "1" "0" invalidMsg held
   let g : GrantObservation :=
     ⟨← identifier op, ← identifier claimant, ← Hydra.Sql.parseNatIO invalidMsg assignment, isHeld⟩
   unless matchesGrant entry g do throw invalid

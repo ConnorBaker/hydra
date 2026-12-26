@@ -287,7 +287,7 @@ htmlSplit := .never
 ## Make the local workflow repeatable
 
 * *Tested.* Fresh accounts on {ref "alpine-scheduled-replay"}[separately booted Alpine and NixOS guests] ran the {ref "local-scheduled-comparison"}[scheduled greeting] with preloaded Nix stores. Replay kept the accepted provider across restart. A new trigger used the replacement and returned the same derivation and output paths.
-* Expose diagnostics, pending reasons and publication evidence per run through the Perl UI’s commands. Extend the {ref "check-shared-subscribers"}[typed withdrawal and recovery fixture] to the gateway. Track {bpref "notification-subscriber-recovery"}[subscriber effects] separately from inbox acknowledgements.
+* *Tested.* The Perl gateway run and diagnostics views expose per-run status, pending reasons (`runPendingReasons?`), and publication evidence while keeping historical run pages resilient when diagnostics are unsupported. The HTTP gateway exposes `registerSubscriber`, `withdrawSubscriberReason`, `acknowledgeSubscriberDelivery`, and `readSubscribers` (with durable SQLite persistence via `attachSubscribersSQLite`) so withdrawing one subscriber while another remains active preserves the build and independent delivery acknowledgements across restart (`GatewaySharedSubscribers.lean`). Track {bpref "notification-subscriber-recovery"}[subscriber effects] separately from inbox acknowledgements.
 * Release availability requires {bpref "release-policy-correspondence"}[complete inventory and a joint destination observation].
 
 ## Survive loss of a host

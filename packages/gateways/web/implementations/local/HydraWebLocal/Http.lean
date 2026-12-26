@@ -527,6 +527,7 @@ private def parityQueryPayload : Jobset.ParityResponse → Option (Status × Jso
   | .cacheInfo item => some (.ok, Json.mkObj [("cacheInfo", toJson item)])
   | .narInfo item => some (.ok, Json.mkObj [("narInfo", toJson item)])
   | .adminStatus item => some (.ok, Json.mkObj [("admin", toJson item)])
+  | .subscribers item => some (.ok, Json.mkObj [("subscribers", toJson item)])
 
 private def parityQueryResponse (service : Jobset.Service) (query : Jobset.ParityQuery) :
     ContextAsync (Response Body.Full) := do
@@ -566,6 +567,23 @@ private def validNarHash (hash : String) : Bool :=
 
 private structure PauseField where
   paused : Bool
+  deriving FromJson
+
+private structure SubscriberRegisterBody where
+  subscriberId : String
+  owner : String
+  occurrence : String
+  deriving FromJson
+
+private structure SubscriberWithdrawBody where
+  subscriberId : String
+  owner : String
+  deriving FromJson
+
+private structure SubscriberAckBody where
+  subscriberId : String
+  occurrence : String
+  receipt : String
   deriving FromJson
 
 private def withRunId (id epoch : String) (invalidMsg : String) (code : String)
@@ -727,6 +745,28 @@ private def matchV1Jobset (p n : String) : List String → Option RouteSpec
       withRunSelection id epoch encodedSel "invalid build control request" fun runId sel =>
         withDecodedJson req fun (action : Jobset.BuildControlAction) =>
           parityControlResponse s (.buildControl p n epoch runId sel action))
+  | ["builds", epoch, id, encodedSel, "subscribers"] =>
+    some <| getSpec (some (p, n)) (h := fun s _ _ =>
+      withRunSelection id epoch encodedSel "invalid subscribers request" fun runId sel =>
+        parityQueryResponse s (.readSubscribers p n epoch runId sel))
+  | ["builds", epoch, id, encodedSel, "subscribers", "register"] =>
+    some <| postSpec (some (p, n)) (h := fun s req _ =>
+      withRunSelection id epoch encodedSel "invalid subscriber registration" fun runId sel =>
+        withDecodedJson req fun (body : SubscriberRegisterBody) =>
+          parityControlResponse s (.registerSubscriber p n epoch runId sel
+            body.subscriberId body.owner body.occurrence))
+  | ["builds", epoch, id, encodedSel, "subscribers", "withdraw"] =>
+    some <| postSpec (some (p, n)) (h := fun s req _ =>
+      withRunSelection id epoch encodedSel "invalid subscriber withdrawal" fun runId sel =>
+        withDecodedJson req fun (body : SubscriberWithdrawBody) =>
+          parityControlResponse s (.withdrawSubscriberReason p n epoch runId sel
+            body.subscriberId body.owner))
+  | ["builds", epoch, id, encodedSel, "subscribers", "acknowledge"] =>
+    some <| postSpec (some (p, n)) (h := fun s req _ =>
+      withRunSelection id epoch encodedSel "invalid subscriber acknowledgement" fun runId sel =>
+        withDecodedJson req fun (body : SubscriberAckBody) =>
+          parityControlResponse s (.acknowledgeSubscriberDelivery p n epoch runId sel
+            body.subscriberId body.occurrence body.receipt))
   | ["products", epoch, id, encodedSel] =>
     some <| getSpec (some (p, n)) (h := fun s _ _ =>
       withRunSelection id epoch encodedSel "invalid products request" fun runId sel =>

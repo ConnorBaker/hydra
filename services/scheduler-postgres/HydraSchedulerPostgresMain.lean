@@ -143,9 +143,8 @@ private inductive SchedulerPostgresCommand where
   | replanLost (psql file triggerId : String) (claimant : UInt64) (actor : String)
       (spec : LostEvidenceSpec) (fallback : Option UInt64)
 
-private def parseClaimant (label text : String) : Except String UInt64 := do
-  let n ← Hydra.Sql.parseNat s!"invalid {label} claimant" text
-  match Hydra.Sql.parseUInt64 (toString n) with
+private def parseClaimant (label text : String) : Except String UInt64 :=
+  match Hydra.Sql.parseCanonicalUInt64 text with
   | some value => .ok value
   | none => .error s!"invalid {label} claimant"
 

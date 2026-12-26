@@ -237,6 +237,19 @@ deriving instance ToJson for NixCacheInfo
 deriving instance ToJson for NarInfoObservation
 deriving instance FromJson, ToJson for AdminAccount
 deriving instance ToJson for AdminStatus
+
+instance : ToJson SubscriberState := ⟨fun
+  | .active => toJson "active"
+  | .withdrawn => toJson "withdrawn"⟩
+
+instance : FromJson SubscriberState := ⟨fun json => do
+  match ← json.getStr? with
+  | "active" => return .active
+  | "withdrawn" => return .withdrawn
+  | other => throw s!"unknown subscriber state: {other}"⟩
+
+deriving instance FromJson, ToJson for SubscriberEntry
+deriving instance FromJson, ToJson for BuildSubscribers
 deriving instance ToJson for ParityResponse
 deriving instance ToJson for ParityControlResult
 

@@ -27,9 +27,8 @@ def main (args : List String) : IO Unit := do
   let service := fun json => do
     let queue ← IO.ofExcept (parse json)
     openScheduledService #[] {
-      evaluator := some ⟨"origin", "127.0.0.1", 50060, none⟩
       registry := .sqlite (ledger.addExtension "registry") (some sqlite)
-      namedQueue := some queue } (some tool)
+      mode := .scheduled (some ⟨"origin", "127.0.0.1", 50060, none⟩) #[] queue none } (some tool)
   -- Result lookups do not advertise the scheduler's execution roster.
   let route := fun (id : String) => Json.mkObj [
     ("claimant", toJson id), ("host", toJson "127.0.0.1"), ("port", toJson 50061)]

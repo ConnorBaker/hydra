@@ -474,11 +474,43 @@ public structure AdminStatus where
   clearedQueueCount : Nat := 0
   deriving BEq, DecidableEq, Repr
 
+/-- Demand-reason state for a build subscriber. Orthogonal to inbox delivery acknowledgement. -/
+public inductive SubscriberState where
+  | active
+  | withdrawn
+  deriving BEq, DecidableEq, Repr
+
+/-- One subscriber attached to a build. `state` tracks live demand while
+`acknowledgedReceipt` independently tracks confirmed inbox delivery. -/
+public structure SubscriberEntry where
+  subscriberId : String
+  owner : String
+  occurrence : String
+  state : SubscriberState := .active
+  acknowledgedReceipt : Option String := none
+  deriving BEq, DecidableEq, Repr
+
+/-- Complete subscriber view for one build selection in one run. -/
+public structure BuildSubscribers where
+  project : String
+  name : String
+  epoch : String
+  runId : Nat
+  selection : Selection
+  activeCount : Nat
+  subscribers : Array SubscriberEntry
+  deriving BEq, DecidableEq, Repr
+
+/-- Nonblank printable identifier (`≤ 256` UTF-8 bytes) without ASCII or C1 control characters. -/
+@[expose] public def validSubscriberToken (text : String) : Bool :=
+  !text.trimAscii.isEmpty && text.utf8ByteSize ≤ 256 &&
+    !text.toList.any (fun c => c.toNat < 32 || c.toNat == 127 || (0x80 ≤ c.toNat && c.toNat ≤ 0x9F))
+
 -- ============================================================================
 -- Command-indexed ParityQuery / ParityControl and correlation checks
 -- ============================================================================
 
-/-- Read-only parity query covering all 10 feature domains. -/
+/-- Read-only parity query covering all 11 feature domains. -/
 public inductive ParityQuery where
   | projects
   | project (name : String)
@@ -500,9 +532,10 @@ public inductive ParityQuery where
   | cacheInfo
   | narInfo (storeHash : String)
   | adminStatus
+  | readSubscribers (project name epoch : String) (runId : Nat) (selection : Selection)
   deriving BEq, DecidableEq, Repr
 
-/-- Mutating parity control covering project/jobset CRUD, build controls, and admin operations. -/
+/-- Mutating parity control covering project/jobset CRUD, build controls, subscribers, and admin operations. -/
 public inductive ParityControl where
   | upsertProject (project : ProjectUpsert)
   | deleteProject (name : String)
@@ -511,6 +544,12 @@ public inductive ParityControl where
   | deleteJobset (project name : String)
   | buildControl (project name epoch : String) (runId : Nat) (selection : Selection)
       (action : BuildControlAction)
+  | registerSubscriber (project name epoch : String) (runId : Nat) (selection : Selection)
+      (subscriberId owner occurrence : String)
+  | withdrawSubscriberReason (project name epoch : String) (runId : Nat) (selection : Selection)
+      (subscriberId owner : String)
+  | acknowledgeSubscriberDelivery (project name epoch : String) (runId : Nat) (selection : Selection)
+      (subscriberId occurrence receipt : String)
   | upsertAccount (account : AdminAccount)
   | deleteAccount (username : String)
   | setEvaluationsPaused (paused : Bool)
@@ -539,6 +578,7 @@ public inductive ParityResponse where
   | cacheInfo (item : NixCacheInfo)
   | narInfo (item : NarInfoObservation)
   | adminStatus (item : AdminStatus)
+  | subscribers (item : BuildSubscribers)
   deriving Repr
 
 /-- Outcome returned by `Service.parityControl`. -/
@@ -585,6 +625,9 @@ and its key fields (preventing cross-project, cross-run, or wrong-hash confusion
     validNixStoreHash hash && info.storeHash == hash &&
       !info.storePath.trimAscii.isEmpty && info.storePath.startsWith "/"
   | .adminStatus, .adminStatus _ => true
+  | .readSubscribers p n e id sel, .subscribers b =>
+    b.project == p && b.name == n && b.epoch == e && b.runId == id && b.selection == sel &&
+      b.activeCount == (b.subscribers.filter (·.state == .active)).size
   | _, _ => false
 
 /-- Adding a selection in `target` not present in `base` appears as `.added` in `compareRunDetails`. -/
@@ -635,6 +678,18 @@ public theorem ParityQuery.narInfo_matches_iff (hash : String) (info : NarInfoOb
   | .buildControl p n e _ sel _ =>
     validScopeSegment p && validScopeSegment n && !e.trimAscii.isEmpty &&
       validJob sel.name && validOutput sel.output
+  | .registerSubscriber p n e _ sel sub owner occ =>
+    validScopeSegment p && validScopeSegment n && !e.trimAscii.isEmpty &&
+      validJob sel.name && validOutput sel.output &&
+      validSubscriberToken sub && validSubscriberToken owner && validSubscriberToken occ
+  | .withdrawSubscriberReason p n e _ sel sub owner =>
+    validScopeSegment p && validScopeSegment n && !e.trimAscii.isEmpty &&
+      validJob sel.name && validOutput sel.output &&
+      validSubscriberToken sub && validSubscriberToken owner
+  | .acknowledgeSubscriberDelivery p n e _ sel sub occ receipt =>
+    validScopeSegment p && validScopeSegment n && !e.trimAscii.isEmpty &&
+      validJob sel.name && validOutput sel.output &&
+      validSubscriberToken sub && validSubscriberToken occ && validSubscriberToken receipt
   | .upsertAccount a => !a.username.trimAscii.isEmpty && !a.username.contains '/'
   | .deleteAccount u => !u.trimAscii.isEmpty && !u.contains '/'
   | .setEvaluationsPaused _ => true

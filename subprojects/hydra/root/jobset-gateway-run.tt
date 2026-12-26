@@ -14,7 +14,36 @@
     [% ELSIF gatewayParent %]
       <p>Restart of <a [% HTML.attributes(href => gatewayParent.url) %]>run [% HTML.escape(gatewayParent.id) %]</a></p>
     [% END %]
-    <p><a [% HTML.attributes(href => gatewayHistoryUrl) %]>Evaluation history</a></p>
+    <p><a [% HTML.attributes(href => gatewayHistoryUrl) %]>Evaluation history</a>[% IF gatewayDiagnosticsUrl %] · <a [% HTML.attributes(href => gatewayDiagnosticsUrl) %]>Run diagnostics</a>[% END %]</p>
+    [% IF gatewayRunDiagnostics %]
+      [% IF gatewayPendingReasonLabels.size %]
+        <div class="alert alert-info">
+          <strong>Pending reasons:</strong>
+          <ul>
+            [% FOREACH reason IN gatewayPendingReasonLabels %]
+              <li><code>[% HTML.escape(reason) %]</code></li>
+            [% END %]
+          </ul>
+        </div>
+      [% END %]
+      [% IF gatewayRunDiagnostics.publications.size %]
+        <h3>Publications</h3>
+        <table class="table table-striped table-sm">
+          <thead><tr><th>Job</th><th>Output</th><th>Destination</th><th>Retained</th><th>Message</th></tr></thead>
+          <tbody>
+            [% FOREACH pub IN gatewayRunDiagnostics.publications %]
+              <tr>
+                <td>[% HTML.escape(pub.0.name.join('.')) %]</td>
+                <td>[% HTML.escape(pub.0.output) %]</td>
+                <td><code>[% HTML.escape(pub.1.destination) %]</code></td>
+                <td>[% pub.1.retained ? 'yes' : 'no' %]</td>
+                <td>[% IF pub.1.message.defined %][% HTML.escape(pub.1.message) %][% ELSE %]—[% END %]</td>
+              </tr>
+            [% END %]
+          </tbody>
+        </table>
+      [% END %]
+    [% END %]
     [% INCLUDE "jobset-gateway-restart.tt" %]
     [% INCLUDE "jobset-gateway-results.tt" showSource=1 %]
     [% IF gatewaySelections.size %]

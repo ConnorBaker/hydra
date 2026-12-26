@@ -19,6 +19,21 @@ public def readParity (service : Service) (storeDir : String := "/nix/store") :
   let overlay : ParityReadOverlay := {
     storeDir
     includeBuildPendingReasons := false
+    runPendingReasons? := some fun p n e id _ => do
+      let mut reasons : Array PendingReason := #[]
+      if let .page cat ← service.catalog ⟨none, 64⟩ then
+        for run in cat.runs do
+          if run.project == p && run.name == n && run.handle.epoch == some e && run.handle.id == id then
+            for b in run.builds do
+              match b.work.status with
+              | some .pending | some .running =>
+                match b.work.grant with
+                | some g => reasons := reasons.push (.heldGrant g.claimant g.assignment)
+                | none =>
+                  if b.work.status == some .pending then
+                    reasons := reasons.push .awaitingEvaluator
+              | _ => pure ()
+      return reasons
     globalQueue? := some fun ops => do
       let mut entries := activeJobsetQueueEntries ops
       if let .page cat ← service.catalog ⟨none, 64⟩ then

@@ -352,6 +352,21 @@ sub gateway_run :Chained('jobsetChain') :PathPart('run') :Args(2) {
     # Only this page pairs the original selections with builds from the same read.
     my %statuses = map { _selectionToken($_->{selection}) => $_->{status} } @{$run->{builds}};
     $c->stash->{gatewayRunBuildStatus} = sub { $statuses{_selectionToken($_[0])} };
+    my $diag = eval {
+        Hydra::Helper::JobsetGateway::for_config($c->config)->run_diagnostics(
+            @{$c->stash->{gatewayJobsetName}}, $epoch, $id
+        )
+    };
+    if ($diag && !$@) {
+        $c->stash->{gatewayRunDiagnostics} = $diag;
+        $c->stash->{gatewayPendingReasonLabels} = [
+            map { ref($_) ? JSON::MaybeXS::encode_json($_) : "$_" }
+                @{$diag->{pendingReasons} || []}
+        ];
+        $c->stash->{gatewayDiagnosticsUrl} = $c->uri_for(
+            '/gateway/runs', @{$c->stash->{gatewayJobsetName}}, $epoch, $id, 'diagnostics'
+        );
+    }
     $c->stash->{template} = 'jobset-gateway-run.tt';
     $self->status_ok($c, entity => $run);
 }

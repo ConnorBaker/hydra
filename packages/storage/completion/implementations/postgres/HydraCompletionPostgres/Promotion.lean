@@ -444,13 +444,14 @@ private def promoteFenced (plan : Plan) (ready : Ready) : IO Bool := do
   return output == "t"
 
 private def checkFencedPromoted (plan : Plan) (candidate : FencedCandidate) :
-    Option (Nat × Nat × Gate.Applied) := do
+    Option (Nat × Nat × Option Gate.Applied) := do
   guard (!candidate.inRecovery && candidate.systemId == toString plan.systemId)
   let timeline ← candidate.timeline >>= Hydra.Hex.parseUInt32Hex?
   let history ← candidate.history
   let fork ← directFork? history plan.sourceTimeline timeline
   let flushed ← candidate.flushed >>= lsn?
-  let gate ← candidate.gate >>= Gate.parseState
+  let gate := candidate.gate >>= Gate.parseState
+  guard (gate.isSome || candidate.active)
   return (min flushed fork, timeline, gate)
 
 private def checkFencedRequest (plan : Plan) (fenceEvidence : String) (request : Request) :
@@ -470,8 +471,11 @@ private def fencedFence (plan : Plan) (fenceEvidence : String) (request : Reques
   else
     let some (applied, _, gate) := checkFencedPromoted plan candidate
       | return none
-    unless gate == .activated do return none
-    let some offset := candidate.cutoff >>= lsn? | return none
+    let some offset :=
+      (match gate with
+       | some .activated | some .closed => candidate.cutoff >>= lsn?
+       | none => if candidate.active then some applied else none)
+      | return none
     unless plan.request.watermark.offset ≤ offset && offset ≤ applied do return none
     return some ⟨request, ⟨request.watermark.lineage, offset⟩⟩
 
@@ -487,7 +491,7 @@ private def fencedReplay (plan : Plan) (fenceEvidence : String) (request : Reque
   else
     let some (applied, _, gate) := checkFencedPromoted plan candidate
       | return none
-    let role : Role := if gate == .activated then .writer else .standby
+    let role : Role := if gate == some .activated then .writer else .standby
     return some ⟨request, role, ⟨request.watermark.lineage, applied⟩⟩
 
 private def fencedActivate (plan : Plan) (fenceEvidence : String) (ready : Ready) :
@@ -511,7 +515,7 @@ private def fencedActivate (plan : Plan) (fenceEvidence : String) (ready : Ready
   let opened ← observeFenced plan
   let some (openApplied, openTimeline, openGate) := checkFencedPromoted plan opened
     | return none
-  unless openTimeline == timeline && openGate == .activated do return none
+  unless openTimeline == timeline && openGate == some .activated do return none
   return some ⟨plan.request, .writer, ⟨plan.request.watermark.lineage, openApplied⟩⟩
 
 /-- Non-cooperative fenced promotion backend. Never contacts the unreachable

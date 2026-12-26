@@ -42,6 +42,7 @@ public structure ParityStore where
   evaluatedByJobset : Std.HashMap (String × String) (Array (List String × Array String)) := {}
   derivationEdges : Std.HashMap String DerivationEdges := {}
   attemptBindings : Std.HashMap BuildKey (Array LogAttempt) := {}
+  subscribers : Std.HashMap BuildKey (Array SubscriberEntry) := {}
   storeDir : String := "/nix/store"
 
 /-- Initialize parity metadata from the initial configured jobsets and store directory. -/
@@ -255,6 +256,12 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
       return .adminStatus {
         evaluationsPaused := st.evaluationsPaused, accounts
         clearedQueueCount := st.clearedQueueCount }
+    subscribers? := some fun p n e id sel _ _ => do
+      let entries := (← store.atomically get).subscribers.getD (buildKey p n e id sel) #[]
+      return {
+        project := p, name := n, epoch := e, runId := id, selection := sel
+        activeCount := (entries.filter (·.state == .active)).size
+        subscribers := entries }
   }
   defaultParityQuery src overlay query
 
@@ -346,6 +353,65 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
       | .identityRequired => return .conflict "trigger identity required"
       | .triggerConflict => return .conflict "trigger conflict"
       | .exhausted => return .conflict "run identities exhausted"
+  | .registerSubscriber p n e id sel sub owner occ =>
+    let some detail ← hooks.run p n e id | return .notFound
+    let some _ := findBuild? detail sel | return .notFound
+    let key := buildKey p n e id sel
+    store.atomically do
+      let st ← get
+      let cur := st.subscribers.getD key #[]
+      match cur.find? (·.subscriberId == sub) with
+      | some existing =>
+        if existing.state == .active && existing.owner == owner && existing.occurrence == occ then
+          return .ok s!"subscriber {sub} replayed" 0
+        return .conflict s!"subscriber {sub} conflicts with existing registration"
+      | none =>
+        let entry : SubscriberEntry := { subscriberId := sub, owner, occurrence := occ }
+        set { st with subscribers := st.subscribers.insert key (cur.push entry) }
+        return .ok s!"subscriber {sub} registered" 1
+  | .withdrawSubscriberReason p n e id sel sub owner =>
+    let key := buildKey p n e id sel
+    store.atomically do
+      let some detail ← hooks.run p n e id | return .notFound
+      let some build := findBuild? detail sel | return .notFound
+      let st ← get
+      let cur := st.subscribers.getD key #[]
+      match cur.findIdx? (·.subscriberId == sub) with
+      | none => return .notFound
+      | some idx =>
+        let some existing := cur[idx]? | return .notFound
+        if existing.owner != owner then
+          return .conflict s!"subscriber {sub} owner mismatch"
+        if existing.state == .withdrawn then
+          return .ok s!"subscriber {sub} already withdrawn" 0
+        let updated := cur.setIfInBounds idx { existing with state := .withdrawn }
+        set { st with subscribers := st.subscribers.insert key updated }
+        let noActive := (updated.filter (·.state == .active)).isEmpty
+        if build.status == .pending && noActive then
+          discard <| hooks.cancelBuildEntry p n e id sel
+        return .ok s!"subscriber {sub} withdrawn" 1
+  | .acknowledgeSubscriberDelivery p n e id sel sub occ receipt =>
+    let some detail ← hooks.run p n e id | return .notFound
+    let some _ := findBuild? detail sel | return .notFound
+    let key := buildKey p n e id sel
+    store.atomically do
+      let st ← get
+      let cur := st.subscribers.getD key #[]
+      match cur.findIdx? (·.subscriberId == sub) with
+      | none => return .notFound
+      | some idx =>
+        let some existing := cur[idx]? | return .notFound
+        if existing.occurrence != occ then
+          return .conflict s!"subscriber {sub} occurrence mismatch"
+        match existing.acknowledgedReceipt with
+        | some saved =>
+          if saved == receipt then
+            return .ok s!"subscriber {sub} delivery replayed" 0
+          return .conflict s!"subscriber {sub} delivery receipt conflict"
+        | none =>
+          let updated := cur.setIfInBounds idx { existing with acknowledgedReceipt := some receipt }
+          set { st with subscribers := st.subscribers.insert key updated }
+          return .ok s!"subscriber {sub} delivery acknowledged" 1
   | .upsertAccount acc =>
     store.atomically do
       modify fun st => { st with accounts := st.accounts.insert acc.username acc }

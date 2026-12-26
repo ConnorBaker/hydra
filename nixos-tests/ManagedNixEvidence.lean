@@ -45,8 +45,7 @@ private def setup (sqlite database : System.FilePath) (pool system : String) (po
     name := pool
     host := "127.0.0.1"
     port := port.toNat
-    profiles := #[]
-    dynamicScope := some ⟨profile, "local", "local", #[system]⟩
+    scope := .dynamic ⟨profile, "local", "local", #[system]⟩
   }
   let tools : Hydra.Web.Jobsets.Tools := ⟨"unused-evaluator", nix, nixStore, "local", "/nix/store"⟩
   discard <| Hydra.Web.Jobsets.NativeWorker.openSQLite sqlite database pool 1 route tools

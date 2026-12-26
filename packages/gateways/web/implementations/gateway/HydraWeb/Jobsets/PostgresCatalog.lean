@@ -170,7 +170,7 @@ def read (execute : Hydra.Sql.Postgres.Transaction) (worker : NativeWorker.Pool)
       let item ← build worker run encoded answer descriptor grant
       runs := runs.pop.push { previous with builds := previous.builds.push item }
     else
-      let some scope := kind.toNat?.bind (scopes[·]?) | throw invalid
+      let some scope := (Hydra.Sql.parseNat "invalid scope index" kind).toOption.bind (scopes[·]?) | throw invalid
       let (run, _) ← CatalogSql.parseRun scope encoded
       let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
       let entry ← check answer descriptor (producer run)

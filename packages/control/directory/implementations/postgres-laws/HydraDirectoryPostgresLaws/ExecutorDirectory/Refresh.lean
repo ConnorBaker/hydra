@@ -21,7 +21,8 @@ public theorem refreshed {execute id claimant expected worker address s t}
     (ok : refresh execute id claimant expected worker address s = .ok true t) :
     ∃ sql u, refreshStatement id claimant expected worker address s = .ok sql u ∧
       execute sql false u = .ok "t" t := by
-  apply Triple.of_ok ok; unfold refresh; vcgen; grind
+  apply Triple.of_ok ok; unfold refresh; vcgen
+  unfold Hydra.Sql.parseBoolIO Hydra.Sql.parseBool at *; simp_all; grind
 
 end
 

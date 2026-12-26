@@ -135,7 +135,7 @@ def main (args : List String) : IO Unit := do
     ]
     let standbyConf ← IO.FS.readFile (standbyData / "postgresql.conf")
     IO.FS.writeFile (standbyData / "postgresql.conf") <|
-      standbyConf ++ s!"\nlisten_addresses = ''\nunix_socket_directories = '{standbySock}'\nport = {standbyPort}\nhot_standby = on\nfsync = on\n"
+      standbyConf ++ s!"\nlisten_addresses = ''\nunix_socket_directories = '{standbySock}'\nport = {standbyPort}\nhot_standby = on\nfsync = on\nrecovery_target_timeline = 'current'\n"
     discard <| mustRun "start standby" pgCtl #[
       "-D", standbyData.toString, "-w", "-l", standbyLog.toString, "start"
     ]
@@ -160,6 +160,8 @@ def main (args : List String) : IO Unit := do
       routeDb.toString, cfgPath.toString
     ]
     require (lagRes.exitCode != 0) "auto-promote must refuse when replay_lsn != receive_lsn"
+    require (lagRes.stderr.contains "refusing auto-promotion")
+      s!"expected lagging refusal message, got: {lagRes.stderr}"
     let stillStandby1 ← psqlQuery psql standbySock.toString standbyPort "postgres"
       "SELECT pg_is_in_recovery()"
     require (stillStandby1 == "t") "standby must remain in recovery after lagging refusal"
@@ -183,6 +185,8 @@ def main (args : List String) : IO Unit := do
       routeDb.toString, cfgPath.toString
     ]
     require (failRes.exitCode != 0) "auto-promote must refuse when fence command fails"
+    require (failRes.stderr.contains "fence command failed")
+      s!"expected fence failure message, got: {failRes.stderr}"
     require ((← psqlQuery psql standbySock.toString standbyPort "postgres" "SELECT pg_is_in_recovery()") == "t")
       "standby must remain in recovery after failed fence command"
 
@@ -193,6 +197,8 @@ def main (args : List String) : IO Unit := do
       routeDb.toString, cfgPath.toString
     ]
     require (badEvRes.exitCode != 0) "auto-promote must refuse on invalid fence evidence"
+    require (badEvRes.stderr.contains "invalid or non-termination fence evidence")
+      s!"expected invalid fence evidence message, got: {badEvRes.stderr}"
     require ((← psqlQuery psql standbySock.toString standbyPort "postgres" "SELECT pg_is_in_recovery()") == "t")
       "standby must remain in recovery after invalid fence evidence"
 
@@ -223,6 +229,10 @@ def main (args : List String) : IO Unit := do
     | .active route _ =>
       require (route == ⟨"standby-b", 1⟩) s!"expected active standby-b epoch 1, got {repr route}"
     | other => throw (IO.userError s!"expected active route after promotion, got {repr other}")
+    let gateReleased ← psqlQuery psql standbySock.toString standbyPort "postgres"
+      "SELECT EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE writer = 'standby-b' AND epoch = 1 AND accepting)"
+    require (gateReleased == "t")
+      s!"expected promoted standby gate released for standby-b epoch 1, got {gateReleased}"
     let some nextReq := discoverPromotionRequest? "auto-fence-scope" "standby-c" afterView
       | throw (IO.userError "expected next epoch request after promotion")
     require (nextReq.expected.epoch == 1 && nextReq.candidate.epoch == 2 &&

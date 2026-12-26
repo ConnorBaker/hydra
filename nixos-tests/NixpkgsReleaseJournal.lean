@@ -409,8 +409,8 @@ private structure Route where
 private def Route.openPool (route : Route) (sqlite runs : System.FilePath) :
     IO Hydra.Web.Jobsets.NativeWorker.Pool :=
   Hydra.Web.Jobsets.NativeWorker.openSQLite sqlite runs "release" 4 {
-    name := "release", host := "127.0.0.1", port := route.port, profiles := #[]
-    dynamicScope := some ⟨"release", route.tools.store, route.tools.store, #[route.system]⟩
+    name := "release", host := "127.0.0.1", port := route.port
+    scope := .dynamic ⟨"release", route.tools.store, route.tools.store, #[route.system]⟩
   } route.tools
 
 private def authority (sqlite runs : System.FilePath) : IO (String × String) := do

@@ -65,7 +65,7 @@ private def Evidence.publication (policy : Evidence) : String :=
   blob (policy.destination.getD "")
 
 private def Evidence.ledger (policy : Evidence) : String :=
-  s!"p.singleton AND p.name = decode('ff', 'hex') || {blob policy.pool}
+  s!"p.singleton AND p.name = pg_catalog.decode('ff', 'hex') || {blob policy.pool}
     AND p.slots = {policy.slots}
     AND p.route_scope IS NOT DISTINCT FROM {nullable policy.scope}
     AND p.route_authority IS NOT DISTINCT FROM {nullable policy.authority}

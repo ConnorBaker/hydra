@@ -62,16 +62,20 @@ private def parseInterval (text : String) : Except String Nat :=
 private partial def parseFlagsAndPos (psql sqlite : String) (mode : PromoteMode)
     (flags : FlagState) (positionals : List String) : List String → Except String CliArgs
   | "--fence-evidence" :: ev :: rest =>
-    parseFlagsAndPos psql sqlite mode { flags with fenceEvidence := some ev } positionals rest
+    if flags.fenceEvidence.isSome then .error "duplicate --fence-evidence"
+    else parseFlagsAndPos psql sqlite mode { flags with fenceEvidence := some ev } positionals rest
   | "--fence-command" :: cmd :: rest =>
-    parseFlagsAndPos psql sqlite mode { flags with fenceCommand := some cmd } positionals rest
+    if flags.fenceCommand.isSome then .error "duplicate --fence-command"
+    else parseFlagsAndPos psql sqlite mode { flags with fenceCommand := some cmd } positionals rest
   | "--auto-promote" :: rest =>
     parseFlagsAndPos psql sqlite mode { flags with autoPromote := true } positionals rest
   | "--watch" :: rest =>
     parseFlagsAndPos psql sqlite mode { flags with watch := true } positionals rest
   | "--interval" :: msStr :: rest => do
-    let ms ← parseInterval msStr
-    parseFlagsAndPos psql sqlite mode { flags with intervalMs := some ms } positionals rest
+    if flags.intervalMs.isSome then .error "duplicate --interval"
+    else
+      let ms ← parseInterval msStr
+      parseFlagsAndPos psql sqlite mode { flags with intervalMs := some ms } positionals rest
   | tok :: rest =>
     if tok.startsWith "--" then Hydra.Cli.failUsage usage
     else parseFlagsAndPos psql sqlite mode flags (positionals ++ [tok]) rest
@@ -91,6 +95,7 @@ private def parseArgs : List String → Except String CliArgs
   | _ => Hydra.Cli.failUsage usage
 
 private structure WalTailStatus where
+  systemId : String
   inRecovery : Bool
   paused : Bool
   replay : Option String
@@ -100,6 +105,7 @@ private structure WalTailStatus where
 private def observeWalTail (plan : Plan) : IO WalTailStatus := do
   let sql :=
     "SELECT json_build_object(" ++
+    "'systemId', (SELECT system_identifier::text FROM pg_catalog.pg_control_system()), " ++
     "'inRecovery', pg_catalog.pg_is_in_recovery(), " ++
     "'paused', CASE WHEN pg_catalog.pg_is_in_recovery() THEN pg_catalog.pg_is_wal_replay_paused() ELSE false END, " ++
     "'replay', pg_catalog.pg_last_wal_replay_lsn()::text, " ++
@@ -111,6 +117,9 @@ private def observeWalTail (plan : Plan) : IO WalTailStatus := do
 
 private def requireCaughtUpStandby (plan : Plan) (allowPromoted : Bool) : IO Bool := do
   let status ← observeWalTail plan
+  unless status.systemId == toString plan.systemId do
+    IO.eprintln s!"hydra-postgres-promote: refusing auto-promotion due to system identifier mismatch ({status.systemId} != {plan.systemId})"
+    return false
   if !status.inRecovery then
     if allowPromoted then return true
     IO.eprintln "hydra-postgres-promote: refusing auto-promotion because candidate is not in recovery"
@@ -170,6 +179,9 @@ private def runAutoPromotionOnce (store : Hydra.Completion.PromotionRoute.Store)
       IO.eprintln s!"hydra-postgres-promote: waiting (route view={repr view})"
       return false
   let isPending := match view with | .pending _ => true | _ => false
+  if isPending && dynamicReq.candidate.writer != plan.request.candidate.writer then
+    IO.eprintln s!"hydra-postgres-promote: refusing auto-promotion for pending route targeting {dynamicReq.candidate.writer} (configured {plan.request.candidate.writer})"
+    return false
   let effectivePlan := { plan with request := dynamicReq }
   unless ← requireCaughtUpStandby effectivePlan isPending do
     return false
@@ -189,6 +201,8 @@ private def execute (cli : CliArgs) : IO UInt32 := do
   if cli.flags.autoPromote then
     if cli.mode == .provision then
       throw (IO.userError "--auto-promote is only supported with promote or --promote-fenced")
+    if cli.flags.fenceEvidence.isSome then
+      throw (IO.userError "--auto-promote cannot be combined with --fence-evidence")
     let some cmd := fenceCommand?
       | throw (IO.userError "--auto-promote requires --fence-command or config.fenceCommand")
     if cmd.trimAscii.toString.isEmpty then

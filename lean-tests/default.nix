@@ -120,7 +120,7 @@ let
     if [[ "''${file#*-}" == EvaluatorReportChunks.lean || "''${file#*-}" == EvaluatorOpenSource.lean ]]; then duration=300s; fi
     if [[ "''${file#*-}" == PostgresEvaluationRanges.lean ]]; then duration=300s; fi
     # Multi-process Nix/PostgreSQL fixtures can exceed 60s under remote builder load.
-    if [[ "''${file#*-}" == SharedRealization.lean || "''${file#*-}" == EvaluatorOutageProgress.lean || "''${file#*-}" == SetupReceiptRecovery.lean || "''${file#*-}" == SetupPrecommitRecovery.lean || "''${file#*-}" == SetupPartialInterruption.lean || "''${file#*-}" == SealedMultiPageRecovery.lean || "''${file#*-}" == PrejoinCrossVersionReplay.lean || "''${file#*-}" == SharedGroupEvaluationBudget.lean || "''${file#*-}" == HostGroupElection.lean || "''${file#*-}" == HostGroupFencedActivation.lean || "''${file#*-}" == PostgresEvaluator.lean ]]; then duration=180s; fi
+    if [[ "''${file#*-}" == SharedRealization.lean || "''${file#*-}" == EvaluatorOutageProgress.lean || "''${file#*-}" == SetupReceiptRecovery.lean || "''${file#*-}" == SetupPrecommitRecovery.lean || "''${file#*-}" == SetupPartialInterruption.lean || "''${file#*-}" == SealedMultiPageRecovery.lean || "''${file#*-}" == PrejoinCrossVersionReplay.lean || "''${file#*-}" == SharedGroupEvaluationBudget.lean || "''${file#*-}" == HostGroupElection.lean || "''${file#*-}" == HostGroupFencedActivation.lean || "''${file#*-}" == PostgresEvaluator.lean || "''${file#*-}" == AutoPromoteFencing.lean ]]; then duration=180s; fi
     # Stock Nix collection can scan the outer process table in some builders.
     if [[ "''${file#*-}" == ManagedNixHandover.lean || "''${file#*-}" == StoreRetention.lean ]]; then duration=120s; fi
     ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
@@ -605,6 +605,9 @@ let
     poolDir="$TMPDIR/shared-$kind" check_lean --run ${./gateways/SharedRealization.lean} replace "$kind" \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${replaceSharedPool} "$TMPDIR/shared-$kind"
   done
+  mkdir "$TMPDIR/gateway-shared-subscribers"
+  check_lean --run ${./gateways/GatewaySharedSubscribers.lean} \
+    ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe pkgs.curl} "$TMPDIR/gateway-shared-subscribers"
   check_lean --run ${./control/EvaluatorProfileConfig.lean}
   check_lean --run ${./control/IetsContext.lean} quota ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/iets-context.sqlite3"
   check_lean --run ${./control/IetsCoverage.lean}

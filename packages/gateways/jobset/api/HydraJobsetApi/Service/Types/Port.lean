@@ -163,6 +163,8 @@ public structure ParityReadOverlay where
   globalQueue? : Option (Operations → IO GlobalQueueStatus) := none
   narInfo : String → IO ParityResponse := fun _ => pure .unsupported
   adminStatus : IO ParityResponse := pure .unsupported
+  runPendingReasons? : Option (String → String → String → Nat → RunDetail → IO (Array PendingReason)) := none
+  subscribers? : Option (String → String → String → Nat → Selection → RunDetail → Build → IO BuildSubscribers) := none
 
 /-- Find the build row matching `sel` within a run detail. -/
 public def findBuild? (d : RunDetail) (sel : Selection) : Option Build :=
@@ -253,6 +255,8 @@ public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOver
           if let some w := b.worker then
             reasons := reasons.push (.awaitingWorker w)
         | _ => pure ()
+    if let some extra := overlay.runPendingReasons? then
+      reasons := reasons ++ (← extra p n e id d)
     let pubs := d.run.builds.filterMap fun b => b.publication.map (b.selection, ·)
     return .runDiagnostics {
       project := d.project, name := d.name, epoch := d.epoch, id := d.run.id
@@ -356,5 +360,14 @@ public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOver
   | .cacheInfo => return .cacheInfo { storeDir := overlay.storeDir, wantMassQuery := true, priority := 30 }
   | .narInfo hash => overlay.narInfo hash
   | .adminStatus => overlay.adminStatus
+  | .readSubscribers p n e id sel => do
+    let some d ← src.run p n e id | return .notFound
+    let some b := findBuild? d sel | return .notFound
+    match overlay.subscribers? with
+    | some load => return .subscribers (← load p n e id sel d b)
+    | none =>
+      return .subscribers {
+        project := p, name := n, epoch := e, runId := id, selection := sel
+        activeCount := 0, subscribers := #[] }
 
 end Hydra.Web.Jobsets
