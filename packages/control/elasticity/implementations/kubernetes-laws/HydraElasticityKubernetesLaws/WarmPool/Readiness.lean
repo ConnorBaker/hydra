@@ -9,6 +9,7 @@ public import HydraElasticityLaws.WarmPool.History
 public import HydraElasticityLaws.WarmPool.Contraction
 public import HydraWorkerLaws.Protocol.NamedAuthority
 import all HydraElasticityKubernetes.WarmPool
+import all HydraFoundationIo.Process
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
 import Std.Data.String.ToNat
@@ -288,7 +289,7 @@ private theorem refresh {claimant : UInt64} {version : String}
   simp only [Bool.and_eq_true, beq_iff_eq] at hsame
   have desired := hot last before _ _ allocated pop hsame.2
   simp only [desired, Bool.not_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte] at rest
-  apply Triple.of_ok rest; unfold invoke; vcgen
+  apply Triple.of_ok rest; unfold invoke Hydra.Process.runChecked; vcgen
   all_goals try grind
   subst_vars
   have valid := ‹(_ && _) = true›
@@ -296,7 +297,7 @@ private theorem refresh {claimant : UInt64} {version : String}
   rename_i bytes _ hnonce _ hran hzero hparsed hchecked _ _ hsetP
   exact ⟨_, valid.1.1.1, last, pending, before, ack, bytes, _, json, r, _, _, _,
     allocated, saved, pop, hsame.2, desired, hnonce, rfl,
-    ⟨exe, args, configured, result, hran, beq_iff_eq.mp hzero, hparsed⟩,
+    ⟨exe, args, configured, result, hran, by simpa using hzero, hparsed⟩,
     hchecked, rfl, valid.1.1.2, valid.1.2, valid.2,
     by rw [ST.Ref.set_IO_eq]; exact BaseIO.toIO_eq_ok.mpr hsetP⟩
 

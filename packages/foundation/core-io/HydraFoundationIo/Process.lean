@@ -6,15 +6,19 @@ processes with concurrent stdin writing and stdout/stderr draining. JSON-free. -
 namespace Hydra.Process
 
 /-- Run a command via `IO.Process.output`, throwing a descriptive `IO.userError`
-when its exit code is non-zero, and return its stdout. -/
+when its exit code is non-zero, and return its stdout. When `includeOutput` is
+`false`, raw stdout and stderr are omitted from the error message. -/
 public def runChecked (label : String) (args : IO.Process.SpawnArgs)
-    (input? : Option String := none) : IO String := do
+    (input? : Option String := none) (includeOutput : Bool := true) : IO String := do
   let result ← IO.Process.output args input?
   if result.exitCode != 0 then
-    let stderr := result.stderr.trimAscii.toString
-    let stdout := result.stdout.trimAscii.toString
-    let detail := if !stderr.isEmpty then stderr else stdout
-    let suffix := if detail.isEmpty then "" else s!": {detail}"
+    let suffix :=
+      if includeOutput then
+        let stderr := result.stderr.trimAscii.toString
+        let stdout := result.stdout.trimAscii.toString
+        let detail := if !stderr.isEmpty then stderr else stdout
+        if detail.isEmpty then "" else s!": {detail}"
+      else ""
     throw (IO.userError s!"{label} exited with status {result.exitCode}{suffix}")
   return result.stdout
 

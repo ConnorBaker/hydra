@@ -321,7 +321,7 @@ def lost_contraction(directory, scheduler, data):
                 while line.startswith(b"{") and json.loads(line) == running:
                     line = next(lines)
                 if expected == "error":
-                    assert line == b"hydra-scheduler: warm-pool builder-b: Kubernetes command failed with exit code 3", line
+                    assert line == b"hydra-scheduler: warm-pool builder-b: Kubernetes command exited with status 3", line
                 else:
                     assert json.loads(line) == dict(name="builder-b", claimant="20", action=expected), line
             # The same scaler continues serving both lanes after B's error.

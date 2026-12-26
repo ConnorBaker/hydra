@@ -4,6 +4,10 @@ name = "hydra-lib-placement-api"
 [leanOptions]
 warningAsError = true
 
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation/core"
+
 [[lean_lib]]
 globs = [ "HydraPlacementApi.+" ]
 name = "HydraPlacementApi"
