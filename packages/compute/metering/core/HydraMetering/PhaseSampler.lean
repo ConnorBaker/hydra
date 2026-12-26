@@ -43,8 +43,9 @@ public structure MeterSpec where
   kind : Kind := .realization
   deriving DecidableEq, BEq
 
-/-- A read-only provider attached to one physical execution incarnation. -/
-public structure Source where
+/-- A read-only provider attached to one physical execution incarnation,
+parameterized over its effect constructor `m`. -/
+public structure SourceM (m : Type → Type) where
   /-- The exact authority and execution occurrence the provider observes. -/
   execution : Execution
   /-- Identity of the observed physical incarnation within that provider. -/
@@ -57,15 +58,22 @@ public structure Source where
   scope : Scope
   /-- Clock used for successive readings. -/
   clock : Clock
-  /-- A missing reading or an I/O error ends observation of this incarnation. -/
-  read : IO (Option Reading)
+  /-- A missing reading or provider failure ends observation of this incarnation. -/
+  read : m (Option Reading)
   /-- Which work is being measured, fixed for the lifetime of the attachment. -/
   kind : Kind := .realization
 
-/-- Extract the pure measurement contract from a live `Source`. -/
-@[expose] public def Source.spec (source : Source) : MeterSpec :=
+/-- `IO`-specialized live telemetry source. -/
+public abbrev Source := SourceM IO
+
+/-- Extract the pure measurement contract from a live `SourceM`. -/
+@[expose] public def SourceM.spec {m : Type → Type} (source : SourceM m) : MeterSpec :=
   ⟨source.execution, source.incarnation, source.worker, source.workKey,
     source.scope, source.clock, source.kind⟩
+
+/-- Extract the pure measurement contract from a live `Source`. -/
+@[expose] public def Source.spec (source : Source) : MeterSpec :=
+  SourceM.spec source
 
 /-- Form an interval from observations of the same incarnation with advancing
 time. A missing or decreasing CPU counter leaves CPU unavailable. -/
@@ -92,31 +100,42 @@ public structure Capture where
   /-- Why no more observations were made. -/
   stopped : Stop
 
-private def Source.readBound (source : Source) : IO (Option Reading) := do
-  let .ok reading ← source.read.toBaseIO | return none
-  return reading.filter (·.incarnation == source.incarnation)
-
-private def finish (source : Source) (points : Array Point) (stopped : Stop) : IO Capture := do
+private def finishM {m : Type → Type} [Monad m] (nowMs : m Nat) (source : SourceM m)
+    (points : Array Point) (stopped : Stop) : m Capture := do
   if points.isEmpty then return ⟨none, stopped⟩
-  let recordedAtMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  let recordedAtMs ← nowMs
   return ⟨some ⟨⟨source.incarnation, source.worker, source.workKey, recordedAtMs⟩,
     source.execution, points, some source.clock, some source.scope, source.kind⟩, stopped⟩
 
-/-- Sample a finite prefix. Source loss preserves only complete intervals.
-Errors from the caller's wait action propagate to the caller. -/
-public def collect (source : Source) (limit : Nat) (wait : IO Unit) : IO Capture := do
+/-- Sample a finite prefix over an arbitrary monad `m`, injecting the clock
+(`nowMs`) and bounded source read (`readBound`). -/
+public def collectM {m : Type → Type} [Monad m] (nowMs : m Nat)
+    (readBound : m (Option Reading)) (source : SourceM m) (limit : Nat) (wait : m Unit) :
+    m Capture := do
   if limit == 0 then return ⟨none, .sampleLimit⟩
   if let .error _ := validateAttribution source.execution source.incarnation source.worker
       source.workKey (some source.scope) then return ⟨none, .sourceUnavailable⟩
-  let some initial ← source.readBound | return ⟨none, .sourceUnavailable⟩
+  let some initial ← readBound | return ⟨none, .sourceUnavailable⟩
   let mut previous := initial
   let mut points := #[]
   for _ in [:limit] do
     wait
-    let some current ← source.readBound | return ← finish source points .sourceUnavailable
-    let some observed := interval previous current | return ← finish source points .clockStalled
+    let some current ← readBound | return ← finishM nowMs source points .sourceUnavailable
+    let some observed := interval previous current | return ← finishM nowMs source points .clockStalled
     points := points.push observed
     previous := current
-  finish source points .sampleLimit
+  finishM nowMs source points .sampleLimit
+
+private def Source.readBound (source : Source) : IO (Option Reading) := do
+  let .ok reading ← source.read.toBaseIO | return none
+  return reading.filter (·.incarnation == source.incarnation)
+
+/-- Sample a finite prefix. Source loss preserves only complete intervals.
+Errors from the caller's wait action propagate to the caller. -/
+public def collect (source : Source) (limit : Nat) (wait : IO Unit) : IO Capture :=
+  collectM
+    (return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat)
+    source.readBound
+    source limit wait
 
 end Hydra.Usage.PhaseSampler

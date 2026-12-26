@@ -29,6 +29,10 @@ name = "hydra-lib-evaluation-session"
 path = "../session"
 
 [[require]]
+name = "hydra-lib-evaluation-shards"
+path = "../core-shards"
+
+[[require]]
 name = "hydra-lib-foundation"
 path = "../../../foundation/core"
 

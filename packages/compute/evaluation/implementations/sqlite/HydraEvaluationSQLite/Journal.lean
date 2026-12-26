@@ -22,8 +22,11 @@ private def attemptCondition (attempt : Attempt) (qualifier := "") : String :=
 private def hexLiteral (bytes : ByteArray) : String :=
   Hydra.Sql.SQLite.sqlBlob bytes
 
+private def parseHexPure (encoded : String) : Except String ByteArray :=
+  Hydra.Sql.decodeBlobPure "invalid blob from SQLite evaluation journal" encoded
+
 private def parseHex (encoded : String) : IO ByteArray :=
-  Hydra.Sql.decodeBlobIO "invalid blob from SQLite evaluation journal" encoded
+  IO.ofExcept (parseHexPure encoded)
 
 private def parseOrdinalPure (digits : String) : Except String Nat :=
   Hydra.Sql.parseNat "invalid ordinal from SQLite evaluation journal" digits
@@ -322,43 +325,21 @@ cannot fit. One guarded transaction covers lengths, payloads and the seal. -/
 public def readBounded (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (maxBytes : Nat) (attempt : Attempt) (start maxCount : Nat) :
     IO (Option (ReadResult ByteArray ByteArray ByteArray)) := do
-  let invalid := IO.userError "invalid bounded snapshot from SQLite evaluation journal"
-  let (header, rows) ← runPage executable database authority maxCount false invalid (boundedQuery attempt start · maxBytes)
-  if header == "unknown" && rows.isEmpty then return some .unknown
-  let count :: fields := header.splitOn ":" | throw invalid
-  let next ← parseOrdinal count
-  if next < start then
-    unless fields == ["ahead"] && rows.isEmpty do throw invalid
-    return some (.offsetAhead next)
+  let invalidMsg := "invalid bounded snapshot from SQLite evaluation journal"
+  let (header, rows) ← runPage executable database authority maxCount false (IO.userError invalidMsg)
+    (boundedQuery attempt start · maxBytes)
   let limit := min maxCount 9223372036854775807
-  unless rows.length == min limit (next - start) do throw invalid
-  let (kept, omitted) := rows.span (!·.endsWith ":!")
-  for row in omitted, i in [start + kept.length : next] do
-    unless row == s!"{i}:!" do throw invalid
-  let reports ← parsePageRows kept start limit
-  let (source, terminal) ← match fields with
-    | ["large"] =>
-      unless kept.isEmpty do throw invalid
-      return none
-    | ["running", source] => pure (source, none)
-    | ["sealed", source, outcome] => pure (source, some (⟨next, ← parseHex outcome⟩ : Terminal ByteArray))
-    | _ => throw invalid
-  if kept.isEmpty && !omitted.isEmpty then throw invalid
-  let binding ← parseHex source
-  let metadata := binding.size + terminal.elim 0 (·.outcome.size)
-  if reports.foldl (fun total row => total + row.report.size) metadata > maxBytes then throw invalid
-  return some (.page ⟨attempt, binding, start, reports, terminal⟩)
+  IO.ofExcept <| Journal.parseBoundedReply parseOrdinalPure parseHexPure
+    maxBytes attempt start limit header rows invalidMsg
 
 private def runRangeQuery {Header Seal : Type} (executable database : System.FilePath)
     (authority : Option JournalAuthority.Id) (offset limit : Nat)
-    (query : String) (invalid : IO.Error)
-    (decode : List String → IO (BlobChunkResult Header Seal)) : IO (BlobChunkResult Header Seal) := do
-  unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
+    (query : String) (invalid : String)
+    (decode : List String → Except String (BlobChunkResult Header Seal)) :
+    IO (BlobChunkResult Header Seal) := do
+  unless 0 < limit && offset + limit < 9223372036854775807 do throw (IO.userError invalid)
   let row ← JournalAuthority.SQLite.transaction executable database authority query
-  match row.splitOn ":" with
-  | ["absent"] => return .absent
-  | ["large"] | ["metadata-too-large"] => return .tooLarge
-  | fields => decode fields
+  IO.ofExcept <| Journal.parseRangeReply row decode
 
 private def rangeQuery (attempt : Attempt) (ordinal offset limit metadataLimit : Nat) : String :=
   s!"
@@ -370,17 +351,17 @@ private def rangeQuery (attempt : Attempt) (ordinal offset limit metadataLimit :
       WHERE {attemptCondition attempt "a."} AND r.ordinal = '{ordinal}' AND {offset} <= length(r.report)), 'absent');"
 
 private def rangeReply (attempt : Attempt) (ordinal offset limit : Nat) (fields : List String) :
-    IO (BlobChunkResult (ReportHeader ByteArray) (Terminal ByteArray)) := do
-  let invalid := IO.userError "invalid report chunk from SQLite evaluation journal"
+    Except String (BlobChunkResult (ReportHeader ByteArray) (Terminal ByteArray)) := do
+  let invalid := "invalid report chunk from SQLite evaluation journal"
   let makeChunk := fun (source digits encoded : String) terminal => do
-    let size ← parseOrdinal digits
-    let bytes ← parseHex encoded
-    unless offset ≤ size && bytes.size == min limit (size - offset) do throw invalid
-    return .chunk ⟨attempt, ordinal, offset, ⟨size, ← parseHex source⟩, terminal, bytes⟩
+    let size ← parseOrdinalPure digits
+    let bytes ← parseHexPure encoded
+    unless Journal.fits size offset limit bytes do throw invalid
+    return .chunk ⟨attempt, ordinal, offset, ⟨size, ← parseHexPure source⟩, terminal, bytes⟩
   match fields with
   | [source, size, bytes, "running"] => makeChunk source size bytes none
   | [source, size, bytes, "sealed", count, outcome] =>
-    makeChunk source size bytes (some ⟨← parseOrdinal count, ← parseHex outcome⟩)
+    makeChunk source size bytes (some ⟨← parseOrdinalPure count, ← parseHexPure outcome⟩)
   | _ => throw invalid
 
 /-- Read one immutable report range and its metadata from a single SQLite
@@ -388,7 +369,7 @@ statement. Slice the BLOB before encoding it for the process boundary. -/
 private def reportChunksAt (executable database : System.FilePath) (authority : Option JournalAuthority.Id) :
     BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) := fun attempt ordinal offset limit metadataLimit =>
   runRangeQuery executable database authority offset limit (rangeQuery attempt ordinal offset limit metadataLimit)
-    (IO.userError "invalid report chunk from SQLite evaluation journal") (rangeReply attempt ordinal offset limit)
+    "invalid report chunk from SQLite evaluation journal" (rangeReply attempt ordinal offset limit)
 
 /-- Report ranges for an unqualified local journal. -/
 public def reportChunks (executable database : System.FilePath) :
@@ -402,7 +383,7 @@ Hex-encode each slice before concatenation to preserve arbitrary BLOBs. -/
 public def terminalChunks (executable database : System.FilePath)
     (authority : Option JournalAuthority.Id) : BlobChunks TerminalHeader Empty :=
     fun attempt count offset limit budget =>
-  let invalid := IO.userError "invalid terminal range from SQLite evaluation journal"
+  let invalid := "invalid terminal range from SQLite evaluation journal"
   runRangeQuery executable database authority offset limit s!"
     SELECT coalesce((SELECT CASE
         WHEN length(source) + length(outcome) > {budget} THEN 'large'
@@ -414,13 +395,13 @@ public def terminalChunks (executable database : System.FilePath)
       FROM hydra_eval_attempts WHERE {attemptCondition attempt} AND next_ordinal = '{count}' AND outcome IS NOT NULL), 'absent');"
     invalid fun
   | [s, o, token, payload] => do
-    let sourceSize ← parseOrdinal s
-    let outcomeSize ← parseOrdinal o
-    let snapshot ← parseHex token
-    let bytes ← parseHex payload
+    let sourceSize ← parseOrdinalPure s
+    let outcomeSize ← parseOrdinalPure o
+    let snapshot : { b : ByteArray // b.size = 64 } ← Journal.parseExactBytes 64 parseHexPure token invalid
+    let bytes ← parseHexPure payload
     let total := sourceSize + outcomeSize
-    unless snapshot.size == 64 && total ≤ budget && offset ≤ total && bytes.size == min limit (total - offset) do throw invalid
-    return .chunk ⟨attempt, count, offset, ⟨sourceSize, outcomeSize, snapshot⟩, none, bytes⟩
+    unless total ≤ budget && Journal.fits total offset limit bytes do throw invalid
+    return .chunk ⟨attempt, count, offset, ⟨sourceSize, outcomeSize, snapshot.val⟩, none, bytes⟩
   | _ => throw invalid
 
 private def recordQuery (attempt : Attempt) (ordinal : Nat) (field : RecordField)
@@ -442,24 +423,25 @@ public def recordChunks (executable database : System.FilePath)
     (authority : Option JournalAuthority.Id) :
     Attempt → Nat → RecordField → Nat → Nat → Nat → IO (BlobChunkResult RecordBlobHeader RecordSeal) :=
     fun attempt ordinal field offset limit budget =>
-  let invalid := IO.userError "invalid record range from SQLite evaluation journal"
+  let invalid := "invalid record range from SQLite evaluation journal"
   runRangeQuery executable database authority offset limit
     (recordQuery attempt ordinal field offset limit budget) invalid fun
   | s :: r :: token :: payload :: rest => do
     let terminal ← match rest with
       | ["open"] => pure none
       | [count, size, digest] => do
-        let n ← parseOrdinal count
-        let hash ← parseHex digest
-        unless ordinal < n && hash.size == 32 do throw invalid
-        pure (some (⟨n, ← parseOrdinal size, hash⟩ : RecordSeal))
+        let n ← parseOrdinalPure count
+        let hash : { b : ByteArray // b.size = 32 } ← Journal.parseExactBytes 32 parseHexPure digest invalid
+        unless ordinal < n do throw invalid
+        pure (some (⟨n, ← parseOrdinalPure size, hash.val⟩ : RecordSeal))
       | _ => throw invalid
+    let snapshot : { b : ByteArray // b.size = 64 } ← Journal.parseExactBytes 64 parseHexPure token invalid
     let c : RecordChunk := ⟨attempt, ordinal, offset,
-      ⟨field, ← parseOrdinal s, ← parseOrdinal r, ← parseHex token⟩, terminal, ← parseHex payload⟩
+      ⟨field, ← parseOrdinalPure s, ← parseOrdinalPure r, snapshot.val⟩, terminal, ← parseHexPure payload⟩
     let some size := c.size? | throw invalid
-    unless c.header.snapshot.size == 64 && c.header.reportSize ≤ budget &&
+    unless c.header.reportSize ≤ budget &&
         c.header.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget &&
-        offset ≤ size && c.bytes.size == min limit (size - offset) do throw invalid
+        Journal.fits size offset limit c.bytes do throw invalid
     return .chunk c
   | _ => throw invalid
 
@@ -469,7 +451,7 @@ on a trusted journal and collision resistance of the fingerprint. -/
 public def openSourceChunks (executable database : System.FilePath)
     (authority : Option JournalAuthority.Id) : BlobChunks OpenSourceHeader Empty :=
     fun attempt next offset limit budget =>
-  let invalid := IO.userError "invalid source range from open SQLite evaluation journal"
+  let invalid := "invalid source range from open SQLite evaluation journal"
   runRangeQuery executable database authority offset limit s!"
     SELECT coalesce((
       SELECT CASE WHEN length(source) > {budget} THEN 'large'
@@ -480,12 +462,11 @@ public def openSourceChunks (executable database : System.FilePath)
         AND next_ordinal = '{next}' AND outcome IS NULL AND {offset} <= length(source)
     ), 'absent');" invalid fun
   | [s, token, payload] => do
-    let size ← parseOrdinal s
-    let snapshot ← parseHex token
-    let bytes ← parseHex payload
-    unless snapshot.size == 32 && size ≤ budget && offset ≤ size &&
-        bytes.size == min limit (size - offset) do throw invalid
-    return .chunk ⟨attempt, next, offset, ⟨size, snapshot⟩, none, bytes⟩
+    let size ← parseOrdinalPure s
+    let snapshot : { b : ByteArray // b.size = 32 } ← Journal.parseExactBytes 32 parseHexPure token invalid
+    let bytes ← parseHexPure payload
+    unless size ≤ budget && Journal.fits size offset limit bytes do throw invalid
+    return .chunk ⟨attempt, next, offset, ⟨size, snapshot.val⟩, none, bytes⟩
   | _ => throw invalid
 
 /-- Reopen a protected evaluator history for observation only. Both the

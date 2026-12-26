@@ -213,4 +213,88 @@ public theorem sweep_eq_map (points : Array Point) (value : Point → Option Nat
     rw [show (fun _ : Nat => (none : Option Nat)) = Function.const Nat none from rfl,
       Array.map_const, Array.size_range]
 
+/-! ### Series projection with zero-duration points and per-cell errors -/
+
+/-- Whether a point starting at `left` intersects half-open slot `[start, stop)`.
+Zero-duration points belong to the slot containing `left`. -/
+@[expose] public def pointIntersects (start stop left : Nat) (p : Point) : Bool :=
+  if p.runningUsec == 0 then start ≤ left && left < stop
+  else left < stop && start < left + p.runningUsec
+
+/-- Fold a point's metric value into the running maximum, preserving the first error. -/
+@[expose] public def stepMax (value : Point → Option Nat) (missingError : String)
+    (acc : Except String Nat) (p : Point) : Except String Nat :=
+  match acc with
+  | .error err => .error err
+  | .ok m =>
+    match value p with
+    | some v => .ok (max m v)
+    | none => .error missingError
+
+/-- Fold all points intersecting `[start, stop)` starting from `left`. -/
+public def collectSeries (value : Point → Option Nat) (missingError : String)
+    (start stop : Nat) : List Point → Nat → Except String Nat → Except String Nat
+  | [], _, acc => acc
+  | p :: ps, left, acc =>
+    let next := if pointIntersects start stop left p then stepMax value missingError acc p else acc
+    collectSeries value missingError start stop ps (left + p.runningUsec) next
+
+/-- Single-slot series projection matching `PhaseTelemetry.estimate`. Returns
+`.ok 0` when no point intersects the slot, and fails per cell when a slot
+extends past the tracked profile (unless `assumeFinished` is true) or when an
+intersecting point lacks a usable metric value. -/
+public def estimateSeries (points : Array Point) (value : Point → Option Nat)
+    (width start : Nat) (assumeFinished : Bool)
+    (pastEndError : String := "slot extends past the tracked profile")
+    (missingError : String := "profile point has no usable reading") :
+    Except String Nat :=
+  let ps := points.toList
+  let profileEnd := (ps.map Point.runningUsec).sum
+  if start + width ≤ profileEnd || assumeFinished then
+    collectSeries value missingError start (start + width) ps 0 (.ok 0)
+  else .error pastEndError
+
+-- Consume every point that cannot intersect any slot starting at or after `stop`.
+-- A zero-duration point sitting exactly at `stop` is kept so the next slot sees it.
+-- A positive-duration point crossing `stop` is folded here and kept at `left` for later slots.
+public def splitSeriesAt (value : Point → Option Nat) (missingError : String)
+    (start stop : Nat) : List Point → Nat → Except String Nat →
+    Except String Nat × Nat × List Point
+  | [], left, acc => (acc, left, [])
+  | p :: ps, left, acc =>
+    let right := left + p.runningUsec
+    if right < stop || (0 < p.runningUsec && right == stop) then
+      let next := if pointIntersects start stop left p then stepMax value missingError acc p else acc
+      splitSeriesAt value missingError start stop ps right next
+    else if left < stop then
+      let next := if pointIntersects start stop left p then stepMax value missingError acc p else acc
+      (next, left, p :: ps)
+    else
+      (acc, left, p :: ps)
+
+public def scanSeries (value : Point → Option Nat) (profileEnd width : Nat)
+    (assumeFinished : Bool) (pastEndError missingError : String) :
+    Nat → Nat → Nat → List Point → Array (Except String Nat) → Array (Except String Nat)
+  | 0, _, _, _, acc => acc
+  | count + 1, i, left, ps, acc =>
+    let start := i * width
+    let stop := start + width
+    let r := splitSeriesAt value missingError start stop ps left (.ok 0)
+    let cell := if stop ≤ profileEnd || assumeFinished then r.1 else .error pastEndError
+    scanSeries value profileEnd width assumeFinished pastEndError missingError
+      count (i + 1) r.2.1 r.2.2 (acc.push cell)
+
+/-- Two-pointer `O(slots + points)` sweep producing per-slot `Except String Nat`
+projections. Unifies `assumeFinished`, zero-duration points (including at slot
+boundaries), and per-cell errors. -/
+public def sweepSeries (points : Array Point) (value : Point → Option Nat)
+    (width slots : Nat) (assumeFinished : Bool)
+    (pastEndError : String := "slot extends past the tracked profile")
+    (missingError : String := "profile point has no usable reading") :
+    Array (Except String Nat) :=
+  let ps := points.toList
+  let profileEnd := (ps.map Point.runningUsec).sum
+  scanSeries value profileEnd width assumeFinished pastEndError missingError
+    slots 0 0 ps #[]
+
 end Hydra.Usage.PhaseAlignment

@@ -175,16 +175,17 @@ private theorem sendPages_trace
       (envelope := overhead token 0) rfl (by simp) ok
   exact ⟨pages, calls, Placement.Upload.assemble_position snapshot pages (by simp [ordered])⟩
 
-private theorem finish_ok {closed : UploadAck} {extent : Nat}
+private theorem finish_ok {closed : UploadAck}
+    {extent : { n : Nat // n ≤ snapshot.requests.size }}
     (ok : finishExtent closed token snapshot = .ok extent) :
-    extent ≤ snapshot.requests.size ∧
-      closed = ⟨token, snapshot.id, toString 0, toString extent⟩ := by
+    extent.val ≤ snapshot.requests.size ∧
+      closed = ⟨token, snapshot.id, toString 0, toString extent.val⟩ := by
   unfold finishExtent at ok; cases parsed : closed.total.toNat? with
   | none => simp [parsed] at ok
   | some n =>
     by_cases le : n ≤ snapshot.requests.size
     · cases h : check closed token snapshot 0 n <;> simp [parsed, le, h] at ok; cases ok; exact ⟨le, check_ok h⟩
-    · simp [parsed, le] at ok; cases ok
+    · simp [parsed, le] at ok
 
 /-- A successfully acknowledged input and Finish leading to the first Read world. -/
 private def Submitted (call : Call) (snapshot : Snapshot) (before : World)
@@ -250,7 +251,8 @@ private theorem run_return (ok : run endpoint deadline snapshot limits before = 
   vcgen <;> cases h : snapshot.validate ⟨snapshot.id, #[]⟩ <;> simp_all +zetaDelta [Except.mapError, EIO.pure_eq] <;> subst_vars
   all_goals first
     | exact .invalid ‹_› | exact .failed ‹_› ‹_› | exact .rejected ‹_› (ack_ok ‹_›) ‹_›
-    | exact .attempted (opened := ‹_›) ‹_› (by rw [acceptBegin_ok ‹_›]; exact ack_ok ‹_›) ‹_› ⟨_, _, _, by rw [Hydra.WP.EIO.lift_BaseIO_eq, ‹IO.monoMsNow _ = _›], ‹_›⟩
+    | exact .attempted (opened := ‹_›) ‹_› (by rw [acceptBegin_ok ‹_›]; exact ack_ok ‹_›) ‹_›
+        ⟨_, _, _, by rw [Hydra.WP.EIO.lift_BaseIO_eq, ‹IO.monoMsNow _ = _›], by simpa only [release, Opened.token_eq] using ‹release _ _ _ = _›⟩
 
 /-- A successful caller has the entire input exchange, read loop, and cleanup attempt. -/
 private theorem run_success (ok : run endpoint deadline snapshot limits before = .ok (.ok plan) after) :
@@ -266,10 +268,10 @@ private theorem run_success (ok : run endpoint deadline snapshot limits before =
         Read.readPlan (endpoint deadline) opened.wire.upload_id snapshot extent startRead = .ok (.ok plan) last := by
       unfold exchange at body; apply Triple.of_ExceptT_ok body
       show Triple (ReaderT.run (do
-        sendPagesM; let closed ← ack "Finish" (UploadPosition.mk opened.wire.upload_id (toString snapshot.requests.size)).encode
-        let extent ← MonadExcept.ofExcept (finishExtent closed opened.wire.upload_id snapshot)
-        monadLift (ExceptT.mk (Read.readPlan (endpoint deadline) opened.wire.upload_id snapshot extent))) _) _ _ _
-      vcgen; simp_all
+        sendPagesM; let closed ← ack "Finish" (UploadPosition.mk opened.token.val (toString snapshot.requests.size)).encode
+        let extent ← MonadExcept.ofExcept (finishExtent closed opened.token.val snapshot)
+        monadLift (ExceptT.mk (Read.readPlan (endpoint deadline) opened.token.val snapshot extent.val))) _) _ _ _
+      vcgen; simp_all [opened.token_eq]
       obtain ⟨bound, echoed⟩ := finish_ok ‹finishExtent _ opened.wire.upload_id snapshot = .ok _›
       obtain ⟨pages, calls, assembled⟩ := sendPages_trace (call := endpoint deadline) (limits := limits) (token := opened.wire.upload_id) (snapshot := snapshot) ‹_›
       exact ⟨_, _, ⟨opened.shape, bound, mid, _, pages, by rw [← check_ok opened.matched]; exact recvd, calls, assembled,

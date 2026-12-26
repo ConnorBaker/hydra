@@ -145,7 +145,15 @@ private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable 
   let charged := if tables.pool == namedTables.pool then
     ResourceReservedSQLite.exactCharges dispatch.descriptor else "1"
   let permitted := if tables.pool == namedTables.pool then
-    WarmSQLite.permits tables.directScope tables.warmClaimant presented else "1"
+    match tables.warmClaimant, presented, tables.directScope with
+    | none, none, _ => WarmSQLite.permits .unmanaged
+    | some claimant, some worker, some bytes =>
+      let encoded := Hydra.Hex.encode bytes
+      if h : Hydra.Hex.isLowerHex 64 encoded = true then
+        WarmSQLite.permits (.managed ⟨encoded, h⟩ claimant worker)
+      else "0"
+    | _, _, _ => "0"
+  else "1"
   let authorized := s!"{exact} AND {permitted}"
   let bindExecution ← match identity with
     | none => pure #[]

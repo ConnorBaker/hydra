@@ -3,6 +3,7 @@ module
 public import HydraPlanning.ForecastGuard
 public import HydraPlanning.PhaseTelemetry.Metric
 public import HydraPlacementApi.Snapshot.Basic
+import HydraMetering.PhaseAlignment
 import Std.Data.HashSet.Basic
 
 /-! Project observed evaluation and realization profiles onto a caller-supplied planning grid.
@@ -167,29 +168,6 @@ public instance : ToJson Report where
       ("name", toJson resource.name), ("limit", toJson resource.limit), ("held", toJson resource.held)])),
     ("offers", toJson report.offers), ("observed", toJson report.observed), ("issues", toJson report.issues)]
 
-private structure Window where
-  start : Nat
-  stop : Nat
-  point : Point
-
-private def windows (profile : Profile) : Array Window × Nat :=
-  profile.points.foldl (fun (windows, start) point =>
-    let stop := start + point.runningUsec
-    (windows.push ⟨start, stop, point⟩, stop)) (#[], 0)
-
-private def estimate (offer : Offer) (metric : Metric) (beginUsec endUsec profileEnd : Nat)
-    (history : Array Window) : Except String Nat := do
-  unless endUsec ≤ profileEnd || offer.assumeFinished do throw "slot extends past the tracked profile"
-  let mut maximum := 0
-  for window in history do
-    let intersects := if window.start == window.stop then
-      beginUsec ≤ window.start && window.start < endUsec
-      else window.start < endUsec && beginUsec < window.stop
-    if intersects then
-      let some value := pointValue window.point metric | throw "profile point has no usable reading"
-      maximum := max maximum value
-  return maximum
-
 private def issue (offer : Offer) (dimension : Option String) (reason : String) : Issue :=
   ⟨some offer.request, some offer.alternative, dimension, reason⟩
 
@@ -273,7 +251,7 @@ public def project (history : String) (grid : Grid)
     if !grid.series.any (·.worker == offer.profile.worker) then
       issues := issues.push (issue offer none "no destination worker metrics")
       continue
-    let (span, profileEnd) := windows profile
+    let profileEnd := profile.points.foldl (fun total point => total + point.runningUsec) 0
     if profileEnd == 0 then
       issues := issues.push (issue offer none "profile has no measured time span")
       continue
@@ -282,14 +260,19 @@ public def project (history : String) (grid : Grid)
         profile.clock, profile.scope⟩
     let mut charges := #[]
     for series in grid.series do
-      let compatibility := checkMeasurement grid.clock series offer profile
-      for index in Array.range grid.slots do
-        let start := grid.slotUsec * index
-        let estimated := if series.worker != offer.profile.worker then .ok 0
-          else compatibility *> estimate offer series.metric start (start + grid.slotUsec) profileEnd span
-        match estimated with
-        | .ok value => charges := charges.push value
-        | .error reason => issues := issues.push (issue offer (some (name series.worker series.metric index)) reason)
+      if series.worker != offer.profile.worker then
+        charges := charges ++ Array.replicate grid.slots 0
+      else if let .error reason := checkMeasurement grid.clock series offer profile then
+        for index in Array.range grid.slots do
+          issues := issues.push (issue offer (some (name series.worker series.metric index)) reason)
+      else
+        let cells := Hydra.Usage.PhaseAlignment.sweepSeries profile.points
+          (fun point => pointValue point series.metric)
+          grid.slotUsec grid.slots offer.assumeFinished
+        for (estimated, index) in cells.zipIdx do
+          match estimated with
+          | .ok value => charges := charges.push value
+          | .error reason => issues := issues.push (issue offer (some (name series.worker series.metric index)) reason)
     if baselineComplete && charges.size == resources.size then
       complete := complete.push {
         request := offer.request

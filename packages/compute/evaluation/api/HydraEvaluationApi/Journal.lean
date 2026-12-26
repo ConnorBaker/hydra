@@ -352,4 +352,57 @@ public def parsePageRows (parseOrdinal : String → Except String Nat)
     reports := reports.push ⟨ordinal, ← parseBlob encoded⟩
   return reports
 
+/-- Check the exact offset and length of a returned component, including
+the empty range at the end and an empty component at zero. -/
+@[expose] public def fits (size offset limit : Nat) (bytes : ByteArray) : Bool :=
+  decide (offset ≤ size ∧ bytes.size = min limit (size - offset))
+
+/-- Decode an encoded blob and refine its exact byte size. -/
+public def parseExactBytes (n : Nat) (parseBlob : String → Except String ByteArray)
+    (encoded invalid : String) : Except String { b : ByteArray // b.size = n } := do
+  let bytes ← parseBlob encoded
+  if h : bytes.size = n then return ⟨bytes, h⟩
+  else throw invalid
+
+/-- Dispatch the canonical colon-delimited prefix of a SQL range reply. -/
+public def parseRangeReply {Header Seal : Type} (row : String)
+    (decode : List String → Except String (BlobChunkResult Header Seal)) :
+    Except String (BlobChunkResult Header Seal) :=
+  match row.splitOn ":" with
+  | ["absent"] => .ok .absent
+  | ["large"] | ["metadata-too-large"] => .ok .tooLarge
+  | fields => decode fields
+
+/-- Parse the shared header/rows format returned by SQLite and PostgreSQL
+`readBounded` queries. Returns `.ok none` only when metadata or the first
+report exceeds `budget`. -/
+public def parseBoundedReply (parseOrdinal : String → Except String Nat)
+    (parseBlob : String → Except String ByteArray)
+    (budget : Nat) (attempt : Attempt) (start limit : Nat)
+    (header : String) (rows : List String) (invalid : String) :
+    Except String (Option (ReadResult ByteArray ByteArray ByteArray)) := do
+  if header == "unknown" && rows.isEmpty then return some .unknown
+  let count :: fields := header.splitOn ":" | throw invalid
+  let next ← parseOrdinal count
+  if next < start then
+    unless fields == ["ahead"] && rows.isEmpty do throw invalid
+    return some (.offsetAhead next)
+  unless rows.length == min limit (next - start) do throw invalid
+  let (kept, omitted) := rows.span (!·.endsWith ":!")
+  for row in omitted, i in [start + kept.length : next] do
+    unless row == s!"{i}:!" do throw invalid
+  let reports ← parsePageRows parseOrdinal parseBlob kept start invalid
+  let (source, terminal) ← match fields with
+    | ["large"] =>
+      unless kept.isEmpty do throw invalid
+      return none
+    | ["running", source] => pure (source, none)
+    | ["sealed", source, outcome] => pure (source, some (⟨next, ← parseBlob outcome⟩ : Terminal ByteArray))
+    | _ => throw invalid
+  if kept.isEmpty && !omitted.isEmpty then throw invalid
+  let binding ← parseBlob source
+  let fixed := binding.size + terminal.elim 0 (·.outcome.size)
+  unless reports.foldl (fun total row => total + row.report.size) fixed ≤ budget do throw invalid
+  return some (.page ⟨attempt, binding, start, reports, terminal⟩)
+
 end Hydra.Evaluator.Journal

@@ -9,12 +9,20 @@ name = "hydra-lib-foundation"
 path = "../../../../foundation/core"
 
 [[require]]
+name = "hydra-lib-foundation-algebras"
+path = "../../../../foundation/core-algebras"
+
+[[require]]
 name = "hydra-lib-planning"
 path = "../../core"
 
 [[require]]
 name = "hydra-lib-sql"
 path = "../../../../substrates/sql/implementations/process"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../../../substrates/sql/implementations/sqlite"
 
 [[lean_lib]]
 globs = [ "HydraPlanningFiles.+" ]

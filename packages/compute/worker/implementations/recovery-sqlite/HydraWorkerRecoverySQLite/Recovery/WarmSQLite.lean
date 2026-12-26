@@ -2,6 +2,7 @@ module
 
 import HydraCompletionSql.Codec
 import HydraSqlSQLite.Client
+public import HydraFoundation.Hex
 public import HydraWorkerRecovery.WorkerInstance
 
 /-! SQLite predicates shared by the launch journal and replica controller.
@@ -74,20 +75,26 @@ public def enrolled (who : String) := s!"EXISTS (
     WHERE s.claimant = {who} AND typeof(s.epoch) = 'integer'
       AND typeof(counter.epoch) = 'integer' AND s.epoch BETWEEN 1 AND counter.epoch)"
 
+/-- Explicit gate authorization mode replacing three parallel `Option` fields.
+Impossible mixed combinations are unrepresentable. -/
+public inductive GateMode where
+  /-- Unenrolled claimant: neither a gate nor a scaler row may exist. -/
+  | unmanaged
+  /-- Enrolled warm claimant presenting an admitted worker instance for `scope`. -/
+  | managed (scope : Hydra.Hex.HexDigest 32) (claimant : UInt64) (worker : WorkerInstance)
+
 -- Both the INSERT and the classification of a prior claim require the
 -- presented lifetime. A plain journal never acts for an enrolled claimant.
-public def permits (scope : Option ByteArray) (required : Option UInt64)
-    (presented : Option WorkerInstance) : String :=
-  match required, presented, scope with
-  | none, none, _ => "NOT EXISTS (
+public def permits (mode : GateMode) : String :=
+  match mode with
+  | .unmanaged => "NOT EXISTS (
       SELECT 1 FROM hydra_resource_worker_gate WHERE claimant = g.claimant)
     AND NOT EXISTS (SELECT 1 FROM hydra_resource_worker_scaler WHERE claimant = g.claimant)"
-  | some claimant, some worker, some bytes => s!"g.claimant = '{claimant}'
+  | .managed scope claimant worker => s!"g.claimant = '{claimant}'
     AND {enrolled "g.claimant"} AND EXISTS (
       SELECT 1 FROM hydra_resource_worker_gate
-      WHERE claimant = g.claimant AND scope = {Hydra.Sql.SQLite.sqlBlob bytes}
+      WHERE claimant = g.claimant AND scope = X'{scope.val}'
         AND instance = {Hydra.Sql.SQLite.sqlUtf8Blob worker.text})"
-  | _, _, _ => "0"
 
 public def active (scope : String) : String := s!"
   EXISTS (SELECT 1 FROM hydra_resource_worker_scope
