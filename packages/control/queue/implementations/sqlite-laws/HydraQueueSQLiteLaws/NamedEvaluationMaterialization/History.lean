@@ -4,7 +4,6 @@ public import HydraEvaluationLaws.Remote.Poll
 public import HydraFoundationProof.WP
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
-public import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
 import all HydraCompletionApi.Completion
 import all HydraEvaluationSession.Protocol.EvaluationPages
@@ -13,7 +12,6 @@ import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import all HydraRegistryLaws.Execution.RealizationRegistration
 import all HydraRegistryLaws.Protocol.ReportMaterialization
-import all HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
 
 /-! Named grant visits, finite history, readback, and receipt origin attribution
 at the named report consumer. -/

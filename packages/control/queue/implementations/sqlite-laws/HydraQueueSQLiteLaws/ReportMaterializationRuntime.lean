@@ -1,6 +1,6 @@
 module
 
-public import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Recovery
+public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Recovery
 
 /-! System-level report-materialization runtime refinement laws composing
 open-range durable runs, partial-page recovery across competing writers,

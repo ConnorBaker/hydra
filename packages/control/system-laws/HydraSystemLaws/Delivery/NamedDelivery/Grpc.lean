@@ -3,7 +3,6 @@ module
 public import HydraDeliveryFiles.NamedDelivery.Command
 public import HydraDeliveryFiles.NamedDelivery.Direct.Command
 public import HydraDelivery.NamedDelivery.Issue
-public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraDeliveryRpc.NamedDelivery.Grpc
 public import HydraDeliveryRpc.NamedDelivery.Archive
 public import HydraDeliveryRpcLaws.NamedDelivery.Grpc
@@ -21,7 +20,6 @@ public import HydraDeliveryLaws.Protocol.NamedDelivery
 public import HydraStore.PublicationEvidence
 public import HydraEvaluationLaws.Execution.JobPublication
 public import HydraDeliveryFilesLaws.NamedDelivery.Command
-public import HydraDeliverySQLiteLaws.NamedDelivery.Worker
 public import HydraFoundationProof.WP
 import HydraTransportLaws.Grpc.Unary
 import all HydraDeliveryFiles.NamedDelivery.Command

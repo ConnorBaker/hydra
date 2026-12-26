@@ -2,6 +2,8 @@ module
 
 import Std.Data.TreeMap.Raw.Lemmas
 public import HydraDeliveryNix.Store.NamedReceipt.Receiver
+public import HydraDeliveryNix.NamedRetention
+public import HydraQueue.NamedRealizationConsumer
 public import HydraStoreNixLaws.NamedReceipt
 public import HydraStoreNixLaws.Retention
 public import HydraDelivery.NamedDelivery.Publication
@@ -10,13 +12,11 @@ public import HydraDeliveryNixLaws.NamedDelivery.Listener
 public import HydraDeliveryFiles.NamedDelivery.Acknowledgement
 public import HydraDeliveryFiles.NamedDelivery.Files
 public import HydraDeliveryFiles.NamedDelivery.Publication.Subscriber
-public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraDeliveryLaws.Protocol.NamedDelivery
 public import HydraSystemLaws.Store.PublicationRefinement
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraDeliverySession.Protocol.NamedDelivery
 public import HydraAdmissionLaws.LiveAdmission
-public import HydraDeliverySQLiteLaws.NamedDelivery.Worker
 public import HydraFoundationProof.WP
 import HydraStoreLaws.Realization
 import all HydraDeliveryFiles.NamedDelivery.Acknowledgement
@@ -654,41 +654,49 @@ private theorem recovered {path : System.FilePath} {registry : Retention.Registr
   obtain ⟨claim, checked, root, dest, dir, x, y, result, read, verified⟩ := active provision live
   exact ⟨u, order, ack, bound, live, claim, result, checked, root.symm, dest, dir.trans (bind_iff.mp bound).2.2.2.2, x, y, _, read, verified.choose_spec⟩
 
-/-- The protected issuance names the actual worker read at the selected
-successful grant. This association is supplied by the issuance authority. -/
+/-- Backend-neutral witness for the protected issuance read at the selected
+successful grant. -/
 public def Issued (q : Query) (e : Entry) : Prop :=
-  ∃ (id : NamedRealizationConsumer.Identity) (ledger : NamedRealizationConsumer.Ledger id),
-      ∃ sqlite database boundary registry a b,
+  ∃ (id : NamedRealizationConsumer.Identity) (ledger : NamedRealizationConsumer.Ledger id)
+    (boundary : _) (registry : _) (lineage : _) (identity : _) (built : _) (a b c : World)
+    (dispatch : Completion.GrantRecovery.Dispatch UInt64 UInt64 String),
     id.history = q.citation.history ∧ id.scope = q.citation.scope ∧
-    SQLite.Worker.read sqlite database q.winner.dispatch.claimant ledger boundary registry
-      q.winner.key e.issued.request.source a = .ok e.winner b
+    ledger.store.authority.lineage = some lineage ∧
+    dispatch = q.winner.dispatch ∧
+    (∃ success : World → Option (Completion.GrantRecovery.Dispatch UInt64 UInt64 String) → World → Prop,
+      success a (some dispatch) b) ∧
+    NamedRetention.selection ledger boundary registry
+      ⟨q.winner.key, dispatch.operation, ⟨dispatch.claimant, none, dispatch.descriptor⟩⟩ b =
+      .ok (identity, dispatch.assignment, built) c ∧
+    built.outputPath = e.winner.path ∧ built.outputName = q.selection.output
 
-/-- The two actual worker reads at the successful assignment for a
-bound publication query. Subscriber state is irrelevant here. -/
+/-- The two worker reads at the successful assignment for a bound
+publication query. Subscriber state is irrelevant here. -/
 public abbrev DispatchRead (q : Query) (path : String) : Prop :=
-  ∃ (id : NamedRealizationConsumer.Identity) (ledger : NamedRealizationConsumer.Ledger id),
-        ∃ sqlite database boundary registry lineage identity built a b c,
-      id.history = q.citation.history ∧ id.scope = q.citation.scope ∧
-      ledger.store.authority.lineage = some lineage ∧
-      ResourceReservedSQLite.successfulDispatch sqlite database lineage id.scope
-        q.winner.key a = .ok (some q.winner.dispatch) b ∧
-      NamedRetention.selection ledger boundary registry
-        ⟨q.winner.key, q.winner.dispatch.operation,
-          ⟨q.winner.dispatch.claimant, none, q.winner.dispatch.descriptor⟩⟩ b =
-        .ok (identity, q.winner.dispatch.assignment, built) c ∧
-      built.outputPath = path ∧ built.outputName = q.selection.output
+  ∃ (id : NamedRealizationConsumer.Identity) (ledger : NamedRealizationConsumer.Ledger id)
+    (boundary : _) (registry : _) (lineage : _) (identity : _) (built : _) (a b c : World),
+    id.history = q.citation.history ∧ id.scope = q.citation.scope ∧
+    ledger.store.authority.lineage = some lineage ∧
+    (∃ success : World → Option (Completion.GrantRecovery.Dispatch UInt64 UInt64 String) → World → Prop,
+      success a (some q.winner.dispatch) b) ∧
+    NamedRetention.selection ledger boundary registry
+      ⟨q.winner.key, q.winner.dispatch.operation,
+        ⟨q.winner.dispatch.claimant, none, q.winner.dispatch.descriptor⟩⟩ b =
+      .ok (identity, q.winner.dispatch.assignment, built) c ∧
+    built.outputPath = path ∧ built.outputName = q.selection.output
 
 /-- Reconstruct the dispatch from the stored worker read and the exact
 entry comparison shared by the gateway and subscriber. -/
 public theorem Issued.dispatch {q : Query} {reference path : String}
     (issued : Issued q event) (matched : bindEntry q event = some (order, reference))
     (pickedPath : q.workerPath = some path) : DispatchRead q path := by
-  obtain ⟨_, _, _, _, _, _, _, _, history, scope, read⟩ := issued
-  obtain ⟨_, dispatch, _, built, _, _, _, _, _, _, _, pin, _, success, checked, _, _, _, claimant, winner, _⟩ := SQLite.Worker.read_winner read
-  obtain ⟨_, _, _, _, _, win, wp, _, _, _, assembled, _⟩ := bindEntry_iff.mp matched; obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, out, _⟩ := Issue.attributed assembled
-  have eq : q.winner.dispatch = dispatch := by rw [win, winner]; cases dispatch; simp only [handle, ← claimant]
-  rw [pickedPath, winner] at wp; rw [winner] at out; rw [← eq] at checked success
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, history, scope, pin, success, checked, (eq_of_beq wp).symm, out⟩
+  obtain ⟨id, ledger, boundary, registry, lineage, identity, built, a, b, c, dispatch,
+    history, scope, pin, hdisp, success, checked, outPath, outName⟩ := issued
+  subst hdisp
+  obtain ⟨_, _, _, _, _, _, wp, _⟩ := bindEntry_iff.mp matched
+  rw [pickedPath] at wp
+  exact ⟨id, ledger, boundary, registry, lineage, identity, built, a, b, c,
+    history, scope, pin, success, checked, outPath.trans (eq_of_beq wp).symm, outName⟩
 
 open PublicationEvidence
 

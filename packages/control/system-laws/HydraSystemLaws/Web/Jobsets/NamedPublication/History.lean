@@ -8,7 +8,6 @@ public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.NamedDelivery.Grpc
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
-public import HydraQueueSQLiteLaws.NamedEvaluationConsumer.Service
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 public import HydraWebGatewayLaws.Jobsets.ScheduledRead
 public import HydraRegistryLaws.Protocol.JobsetRegistration
@@ -262,13 +261,54 @@ private theorem Assigned.recorded {cut : Ledger} (chosen : Assigned cfg store re
   have member : (grant.authority, grant.operation, some (.recorded (.granted grant.assignment))) ∈ answers := by rw [split]; simp
   obtain ⟨candidate, offered, _, _, hit⟩ := ScheduledRead.Scan.positive scan member
   exact ⟨roster, candidate, decode, offered, reflected historical hit⟩
-open NamedEvaluationConsumer
+/-- Backend-neutral contract for matching a held grant record to a protected
+evaluator target, its issuance check, and its dispatch task result. -/
+public structure HistoricalRunRead (e : Type) (id : Hydra.Evaluator.JournalAuthority.Id) where
+  /-- Stored grant record type. -/
+  Grant : Type
+  /-- Full grant proposal call. -/
+  call : Grant → Hydra.GrantProposal.Call UInt64 UInt64 String
+  /-- Assigned generation number. -/
+  assignment : Grant → Authorized.Assignment
+  /-- Target descriptor binding. -/
+  Target : Type
+  /-- Grant carried by the target. -/
+  grant : Target → Grant
+  /-- Decoded evaluation work descriptor. -/
+  work : Target → RemoteEvaluationWork.Descriptor
+  /-- Bound evaluator client. -/
+  remote : Target → RemoteEvaluationWork.Protected e id
+  /-- Descriptor interpretation witness. -/
+  decoded : ∀ x : Target,
+    RemoteEvaluationWork.NamedCapacity.interpret (call (grant x)).request.descriptor = .ok (work x)
+  /-- Journal authority witness. -/
+  authority : ∀ x : Target, (work x).authority = id.val
+  /-- Opportunity precondition for issuing the target. -/
+  Opportunity : Target → GrantRecovery.State UInt64 UInt64 String →
+    GrantRecovery.State UInt64 UInt64 String → GrantRecovery.State UInt64 UInt64 String → World → Prop
+  /-- Issuance witness produced from an opportunity and stored grant receipt. -/
+  TargetIssued : Target → World → Prop
+  /-- Dispatch task runner for a held grant. -/
+  task : Grant → IO Unit
+  /-- Outcome projection for a typed admission reply. -/
+  finish : Except e Hydra.Evaluator.Profiles.Admission → IO Unit
+  /-- An opportunity together with a stored grant receipt implies issuance
+  and ties the task result to the evaluator's `start` reply. -/
+  opportunity_issued : ∀ {x history receipts dispatch a},
+    Opportunity x history receipts dispatch a →
+    history.records ((call (grant x)).key, (call (grant x)).operation) =
+      some ⟨(call (grant x)).request, .granted (assignment (grant x))⟩ →
+    TargetIssued x a ∧ ∃ u v answer,
+      (remote x).start ⟨(work x).attempt, (work x).profile⟩
+        (work x).profileBinding.toUTF8 (work x).operation u = .ok answer v ∧
+      task (grant x) a = finish (answer.map Hydra.Evaluator.JournalAuthority.Receipt.value) v
+
 /-- Match a held row to the gateway by key and numeric grant operation.
 The grant histories must extend to a common cut. Equality of the request,
-assignment and protected journal follows from that comparison. The queue
-opportunity includes open settlement and a fresh dispatch check. -/
-public theorem Assigned.issued {e : Type} {id : JournalAuthority.Id} {x : Target e id}
-    {exe table} {writer : ResourceReservation.Store} {history receipts dispatch cut : Ledger}
+assignment and protected journal follows from that comparison. -/
+public theorem Assigned.issued {e : Type} {id : Hydra.Evaluator.JournalAuthority.Id}
+    (port : HistoricalRunRead e id) {x : port.Target}
+    {history receipts dispatch cut : Ledger}
     {a : World} {scope : Scope} {trigger : String} {token : ByteArray}
     (decoded : Decodes scope trigger raw run)
     (chosen : Assigned cfg store reports run raw grant selected s t)
@@ -279,33 +319,34 @@ public theorem Assigned.issued {e : Type} {id : JournalAuthority.Id} {x : Target
     (historical : Faithful store (attemptKey run)
       (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut))
     (later : Relation.ReflTransGen GrantRecovery.State.Step history cut)
-    (record : history.records (x.grant.call.key, x.grant.call.operation) =
-      some ⟨x.grant.call.request, .granted x.grant.assignment⟩)
-    (key : x.grant.call.key = attemptKey run)
-    (op : x.grant.call.operation = grant.operation)
-    (ready : x.Opportunity exe writer table history receipts dispatch a) :
-    x.Issued exe writer table a ∧
+    (record : history.records ((port.call (port.grant x)).key, (port.call (port.grant x)).operation) =
+      some ⟨(port.call (port.grant x)).request, .granted (port.assignment (port.grant x))⟩)
+    (key : (port.call (port.grant x)).key = attemptKey run)
+    (op : (port.call (port.grant x)).operation = grant.operation)
+    (ready : port.Opportunity x history receipts dispatch a) :
+    port.TargetIssued x a ∧
     cut.records (attemptKey run, grant.operation) =
-      some ⟨x.grant.call.request, .granted grant.assignment⟩ ∧
-    x.grant.assignment = grant.assignment ∧ grant.authority = id.val ∧
-    x.work.attempt = raw.attempt ∧ x.work.operation = token ∧
-    x.work.source = run.binding.producer.reportSource ∧
-    ∃ u v answer, x.remote.start ⟨raw.attempt, run.binding.producer.profile⟩
+      some ⟨(port.call (port.grant x)).request, .granted grant.assignment⟩ ∧
+    port.assignment (port.grant x) = grant.assignment ∧ grant.authority = id.val ∧
+    (port.work x).attempt = raw.attempt ∧ (port.work x).operation = token ∧
+    (port.work x).source = run.binding.producer.reportSource ∧
+    ∃ u v answer, (port.remote x).start ⟨raw.attempt, run.binding.producer.profile⟩
       run.binding.producer.journalSource token u = .ok answer v ∧
-      task exe writer table x.grant a = finish (answer.map JournalAuthority.Receipt.value) v := by
-  have issued := ready.issued record
+      port.task (port.grant x) a = port.finish (answer.map Hydra.Evaluator.JournalAuthority.Receipt.value) v := by
+  obtain ⟨issued, u, v, answer, start, done⟩ := port.opportunity_issued ready record
   have held := GrantRecovery.State.records_survive_steps later record; rw [key, op] at held
   obtain ⟨roster, _, decode, offered, stored⟩ := chosen.recorded historical
   have eq := Option.some.inj (stored.symm.trans held)
   injection eq with same assigned; injection assigned with number; rw [same] at offered
   obtain ⟨_, _, work, made, interpreted⟩ := compatible roster decode _ offered
-  have h : work = x.work := Except.ok.inj (interpreted.symm.trans x.decoded); subst work
-  obtain ⟨attempt, authority, profile, bytes, original, source, _⟩ := created made
+  have h : work = port.work x := Except.ok.inj (interpreted.symm.trans (port.decoded x))
+  subst work
+  obtain ⟨attempt, authority, profile, bytes, original, source, _⟩ := EvaluationEnrollment.created made
   have routed := attempt.trans decoded.attempt
-  refine ⟨issued, by rwa [← same], number.symm, authority.symm.trans x.authority,
+  refine ⟨issued, by rwa [← same], number.symm, authority.symm.trans (port.authority x),
     routed, original, by rw [ProducerBinding.reportSource, operation]; exact source, ?_⟩
-  obtain ⟨_, _, _, v, answer, _, _, ⟨_, _, _, u, _, _, start⟩, _, _, _, done⟩ := issued
-  rw [routed, profile, bytes, original] at start; exact ⟨u, v, answer, start, done⟩
+  rw [routed, profile, bytes, original] at start
+  exact ⟨u, v, answer, start, done⟩
 open Hydra.Protocol.JobsetRegistration
 local notation "Command" => Hydra.Protocol.JobsetRegistration.Service.Command
   (ByteArray × ByteArray) ByteArray ByteArray

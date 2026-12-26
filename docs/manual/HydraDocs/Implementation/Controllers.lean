@@ -15,10 +15,9 @@ import HydraNotifications.Notifications
 import HydraNotificationsPostgres.Postgres
 import HydraNotificationsSQLite.SQLite
 import HydraSystemLaws.Queue.BuildIngress.Acknowledgment
-import HydraSystemLaws.Queue.BuildIngress.TransportRefinement
 import HydraSystemLaws.Registry.NativeTriggerRegistry
-import HydraSystemLaws.Registry.SeparateAuthority
-import HydraSystemLaws.Web.Jobsets.InvocationAllocation
+import HydraRegistryRpcLaws.SeparateAuthority
+import HydraWebGatewayLaws.Jobsets.InvocationAllocationRefinement
 import HydraWebGatewayLaws.Jobsets.InvocationAllocation
 import HydraAdmission.PreparedGrant
 import HydraRegistryLaws.ReconciliationTrace

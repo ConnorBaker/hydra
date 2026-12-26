@@ -1,6 +1,7 @@
 module
 
-public import HydraSystemLaws.Store.RealizationRefinement
+public import HydraSystemLaws.Store.PublicationRefinement
+public import HydraNixExecutionLaws.NixExecutionBoundary.JointFence
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraSystemLaws.Web.Jobsets.PublicationReads
 public import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
