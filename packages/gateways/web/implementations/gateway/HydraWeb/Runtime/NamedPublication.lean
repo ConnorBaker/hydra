@@ -109,7 +109,7 @@ def openConfigWith (json : Json) (managed : Option Jobsets.RemoteConfig)
     pure (timedReader fun _ => lookup)
   | none, none, some journal =>
     let some remote := managed | throw (IO.userError "publication journal requires managedWarmQueue")
-    let .postgres (some psql) _ _ := remote.registry
+    let .postgres (some psql) _ := remote.registry
       | throw (IO.userError "publication journal requires an explicit PostgreSQL client")
     unless !journal.identity.trimAscii.isEmpty && journal.directory.startsWith "/" do
       throw (IO.userError "invalid publication history or receiving directory")

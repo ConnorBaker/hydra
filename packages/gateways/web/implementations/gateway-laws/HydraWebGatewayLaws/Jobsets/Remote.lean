@@ -35,7 +35,7 @@ public theorem RemoteConfig.headless_gateway {remote : RemoteConfig}
     (use : Hydra.Jobset.Service → IO α) :
     remote.withGateway durable list read wake poll use =
       use (durable.gateway list read (fun _ => pure false)) := by
-  simp [withGateway, separate]
+  cases h : remote.mode <;> simp_all [withGateway, headlessReconciliation]
 
 /-- Without an external result source the completion read contributes
 only status. The local observation is selected by the same work key. -/

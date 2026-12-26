@@ -2,8 +2,8 @@ module
 
 public import HydraCompletionPostgres.Store
 public import HydraWorkerRecoveryPostgres.Routing
-import HydraFoundation.Hex
-import HydraSqlPostgres.Codec
+public import HydraSqlPostgres.Codec
+public import HydraFoundation.Hex
 
 /-! Persist the gateway's admission and completion policy in its PostgreSQL registration
 authority. Every gateway sharing the request allocator uses this binding
@@ -11,20 +11,30 @@ before interpreting registered work. -/
 
 namespace Hydra.Web.Jobsets.PostgresMode
 
-open Hydra.Sql.Postgres (Transaction)
+open Hydra.Sql.Postgres (PgHex Transaction)
 open Lean (Json toJson)
 
 /-- The same byte comparison guards provisioning and later catalog reads. -/
 public def bindingHex (workerRoute : Option ByteArray) (scope : Option String)
-    (evaluationPolicy : Option ByteArray) : String :=
+    (evaluationPolicy : Option ByteArray) : PgHex :=
   let encode := Hydra.Hex.encode
   let binding := encode (workerRoute.getD .empty)
-  let completionBinding := scope.elim binding fun name =>
-    encode (Json.mkObj [
-      ("scope", toJson name), ("workerBinding", toJson binding)]).compress.toUTF8
-  evaluationPolicy.elim completionBinding fun policy =>
-    encode (Json.mkObj [
-      ("completion", toJson completionBinding), ("evaluation", toJson (encode policy))]).compress.toUTF8
+  let completionBytes := match scope with
+    | none => workerRoute.getD .empty
+    | some name => (Json.mkObj [
+        ("scope", toJson name), ("workerBinding", toJson binding)]).compress.toUTF8
+  match evaluationPolicy with
+  | none => PgHex.ofBytes completionBytes
+  | some policy => PgHex.ofUtf8 (Json.mkObj [
+      ("completion", toJson (encode completionBytes)), ("evaluation", toJson (encode policy))]).compress
+
+/-- Validate a 16-byte lowercase hexadecimal ledger identity via `PgHex.parse`. -/
+public def parseIdentity (raw : String) : Except String (Hydra.Hex.HexDigest 16) := do
+  let parsed ← PgHex.parse raw (some 16)
+  if h : Hydra.Hex.isLowerHex 32 parsed.raw = true then
+    return ⟨parsed.raw, h⟩
+  else
+    throw "expected 32 lowercase hex digits (16 bytes)"
 
 /-- The durable route authority identifies the external route database
 independently of the current data writer and libpq service names. -/
@@ -38,7 +48,7 @@ of the opened receiving adapter, including its retention directory. -/
 public structure Evidence where
   pool : String
   slots : UInt64
-  identity : String
+  identity : Hydra.Hex.HexDigest 16
   destination : Option String
   scope : Option String
   authority : Option String
@@ -59,7 +69,7 @@ private def Evidence.ledger (policy : Evidence) : String :=
     AND p.slots = {policy.slots}
     AND p.route_scope IS NOT DISTINCT FROM {nullable policy.scope}
     AND p.route_authority IS NOT DISTINCT FROM {nullable policy.authority}
-    AND convert_to(encode(uuid_send(p.lineage), 'hex'), 'UTF8') = {blob policy.identity}"
+    AND convert_to(encode(uuid_send(p.lineage), 'hex'), 'UTF8') = {blob policy.identity.1}"
 
 /-- Registration and evaluator operations must follow the original managed
 history through promotion. The underlying transaction resolves and fences
@@ -75,11 +85,11 @@ public def Evidence.transaction (policy : Evidence) (execute : Transaction) : Tr
 
 /-- Catalog and bootstrap compare the activation against both the original
 ledger and the full gateway policy in one snapshot. -/
-private def Evidence.pinned (policy : Evidence) (binding : String) : String :=
+private def Evidence.pinned (policy : Evidence) (binding : PgHex) : String :=
   s!"EXISTS (SELECT 1 FROM hydra_reserved_evidenced.slot_pool p
     JOIN hydra_reserved_evidenced.worker_scope w USING (singleton, lineage)
     JOIN hydra_reserved_evidenced.publication_policy d USING (singleton)
-    WHERE {policy.ledger} AND w.binding = decode('{binding}', 'hex')
+    WHERE {policy.ledger} AND w.binding = {binding.sqlBytea}
       AND d.binding = {policy.publication})"
 
 /-- Check the exact worker and evaluator policy of the original service. -/
@@ -88,7 +98,7 @@ public def Evidence.pins (policy : Evidence) (worker : ByteArray) (evaluation : 
 
 -- Only the transaction which inserted the gateway policy may create the
 -- activation. An existing gateway with a missing scope must fail closed.
-private def Evidence.activate (policy : Evidence) (binding : String) : String :=
+private def Evidence.activate (policy : Evidence) (binding : PgHex) : String :=
   s!"
       PERFORM pg_advisory_xact_lock(hashtext('hydra_reserved_evidenced.publications'));
       IF fresh THEN
@@ -98,7 +108,7 @@ private def Evidence.activate (policy : Evidence) (binding : String) : String :=
         );
         INSERT INTO hydra_reserved_evidenced.worker_scope
         SELECT true, p.lineage, uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()),
-          decode('{binding}', 'hex') FROM hydra_reserved_evidenced.slot_pool p WHERE {policy.ledger};
+          {binding.sqlBytea} FROM hydra_reserved_evidenced.slot_pool p WHERE {policy.ledger};
         UPDATE hydra_reserved_evidenced.publication_policy SET binding = {policy.publication}
           WHERE singleton AND binding IS NULL AND NOT EXISTS (SELECT 1 FROM hydra_reserved_evidenced.publications);
         IF NOT FOUND THEN
@@ -133,7 +143,7 @@ public def statement (workerRoute : Option ByteArray) (scope : Option String := 
         binding bytea NOT NULL
       );
       INSERT INTO hydra_web_gateway.completion_mode
-      SELECT true, '{mode}', decode('{binding}', 'hex')
+      SELECT true, '{mode}', {binding.sqlBytea}
       WHERE {permitsHistory} OR (
         NOT EXISTS (SELECT 1 FROM hydra_jobset_run_registry.runs)
         AND NOT EXISTS (SELECT 1 FROM hydra_realization_registration.bindings)
@@ -144,7 +154,7 @@ public def statement (workerRoute : Option ByteArray) (scope : Option String := 
       IF fresh AND to_regclass('hydra_reserved_evidenced.worker_scope') IS NOT NULL THEN
         RAISE EXCEPTION 'PostgreSQL worker activation without its original gateway policy';
       END IF;
-      verdict := COALESCE((SELECT CASE WHEN mode = '{mode}' AND binding = decode('{binding}', 'hex')
+      verdict := COALESCE((SELECT CASE WHEN mode = '{mode}' AND binding = {binding.sqlBytea}
         THEN 'ready' ELSE 'different' END FROM hydra_web_gateway.completion_mode WHERE singleton), 'used');
       IF verdict <> 'ready' THEN
         RAISE EXCEPTION 'the PostgreSQL jobset registry cannot use completion mode %: %', '{mode}', verdict;

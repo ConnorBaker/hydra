@@ -81,13 +81,20 @@ def main (args : List String) : IO Unit := do
   let gateway : Hydra.Web.Jobsets.Config :=
     {tools := ⟨"/iets", "/nix", "/nix-store", "daemon", "/nix/store"⟩, jobsets := #[]}
   let remote : RemoteConfig := {
-    evaluator := none, registry := .postgres (some psql) (some target) none, notifications := some cfg }
+    registry := .postgres (some psql) (.target target)
+    mode := .ordinary (.single none) (.ordinary (some cfg)) }
   let policy ← IO.ofExcept (EvaluationAdmission.postgresPolicy none)
   let zero : Key := ⟨0, 0⟩
   let tail : Key := ⟨32, 0⟩
   match mode with
   | "seed" =>
-    reject ({remote with headlessReconciliation := true}.provisionNotificationSource)
+    reject <| IO.ofExcept <| fromJson? (α := RemoteConfig) (Json.mkObj [
+      ("registry", Json.mkObj [("backend", toJson "postgres"),
+        ("postgres", Json.mkObj [("service", toJson target.service), ("serviceFile", toJson target.serviceFile)])]),
+      ("notifications", Json.mkObj [
+        ("sender", Json.mkObj [("database", toJson sender.database), ("identity", toJson sender.identity)]),
+        ("subscribers", Json.arr #[])]),
+      ("headlessReconciliation", toJson true)])
     reject (withRemoteService gateway remote fun _ => pure ())
     let first ← remote.provisionNotificationSource
     IO.FS.writeFile historyFile first
@@ -98,7 +105,7 @@ def main (args : List String) : IO Unit := do
     IO.FS.writeFile file foreign
     let second ← remote.provisionNotificationSource
     let b ← {cfg with sourceIdentity := some second}.postgres service
-    reject (withRemoteService gateway {remote with notifications := some config} fun _ => pure ())
+    reject (withRemoteService gateway {remote with mode := .ordinary (.single none) (.ordinary (some config))} fun _ => pure ())
     reject (PostgresJobsetRunRegistry.openWith a.publisher.transaction)
     require ((← b.publisher.transaction
       "SELECT to_regclass('hydra_jobset_run_registry.runs') IS NULL" true) == "t") "foreign bootstrap"
@@ -143,6 +150,6 @@ def main (args : List String) : IO Unit := do
       let .committed ← store.resolve zero 0 .failed | throw (IO.userError "local failure")
       waitFor (retained sent received first 0 "failure")
     let .unknown ← source.completion ⟨0, 1⟩ | throw (IO.userError "generation mismatch")
-    withRemoteService gateway {remote with notifications := some config} fun _ => do
+    withRemoteService gateway {remote with mode := .ordinary (.single none) (.ordinary (some config))} fun _ => do
       require (← retained sent received first 0 "failure") "gateway lost the retained decision"
   | _ => throw (IO.userError "expected seed or recover")

@@ -19,7 +19,7 @@ private def out := "/nix/store/11111111111111111111111111111111-job"
 private def profile : NativeWorker.Profile :=
   { key := "one", derivationPath := drv, outputName := "out", outputPath := out }
 private def config : NativeWorker.Config :=
-  { name := "server", host := "127.0.0.1", port := 20070, profiles := #[profile] }
+  { name := "server", host := "127.0.0.1", port := 20070, scope := .staticProfiles #[profile] }
 private def tools : Tools := ⟨"unused", "/unused", "/unused", "daemon", "/nix/store"⟩
 private def pool := "shared"
 private def scope : Scope := ("project", "main")

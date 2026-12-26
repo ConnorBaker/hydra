@@ -32,16 +32,17 @@ private def profileBinding (profile : Profiles.Profile) (route : RemoteEvaluator
     "expected an absolute evaluator executable for the remote evaluator binding"
   IetsDurableEvaluator.binding profile executable
 
-private def validateRemoteModes (jobsets : Array Jobset) (remote : RemoteConfig)
+private def validateRuntimeModes (jobsets : Array Jobset) (remote : RemoteConfig)
     (direct : Option Config) (routes : Array RemoteEvaluator) (fallback : Option String)
     (shardDatabase : Option (System.FilePath × System.FilePath)) : IO Unit := do
   let workers := direct.bind (·.workers)
-  if remote.plannedRealization && !remote.headlessReconciliation then
-    throw (IO.userError "plannedRealization requires headlessReconciliation")
-  if remote.headlessReconciliation then
+  match remote.mode with
+  | .headless .. =>
     IO.ofExcept remote.checkHeadless
     require (!jobsets.isEmpty) "headlessReconciliation requires a configured jobset"
-  require (!(remote.namedQueue.isNone && direct.isNone)) "a gateway without local tools requires namedQueue"
+  | .scheduled .. => pure ()
+  | .ordinary .. =>
+    require direct.isSome "a gateway without local tools requires namedQueue"
   require (!direct.any (·.realizationPlanner.isSome))
     "a remote realizationPlanner belongs only on the planned --reconcile controller"
   validateJobsets jobsets
@@ -49,7 +50,11 @@ private def validateRemoteModes (jobsets : Array Jobset) (remote : RemoteConfig)
   for evaluator in routes do
     require (validEvaluatorRoute evaluator)
       "configure a remote evaluator authority, IPv4 or DNS host, and valid port"
-  if remote.namedQueue.isNone then
+  match remote.mode with
+  | .scheduled .. =>
+    require (shardDatabase.isSome && workers.isNone)
+      "namedQueue requires SQLite and exclusive scheduler control of evaluation and realization"
+  | _ =>
     if let some evaluator := remote.evaluator then
       let executable ← requireSome (evaluator.iets <|> fallback)
         "missing Iets executable for the remote evaluator binding"
@@ -59,29 +64,20 @@ private def validateRemoteModes (jobsets : Array Jobset) (remote : RemoteConfig)
   require (remote.triggerRegistry.isNone || shardDatabase.isSome)
     "remote.triggerRegistry requires the gateway's colocated SQLite registry"
   if remote.independentRegistry.isSome then
-    require (shardDatabase.isSome && remote.triggerRegistry.isNone && remote.evaluationAdmission.isSome &&
-        remote.namedQueue.isNone && remote.notifications.isNone && remote.shards.isEmpty &&
-        !remote.headlessReconciliation && remote.realizationWorker.isNone)
+    require shardDatabase.isSome
       "independentRegistry requires direct pooled evaluation with SQLite admission"
   if let some notifications := remote.notifications then
-    remote.checkNotificationMode
     match remote.registry with
     | .sqlite .. =>
       if notifications.sourceIdentity.isSome then throw (IO.userError "sourceIdentity requires PostgreSQL")
-    | .postgres _ (some _) none => pure ()
-    | _ => throw (IO.userError "remote.notifications requires SQLite or a fixed PostgreSQL service")
-  if remote.namedQueue.isSome then
-    require (shardDatabase.isSome && remote.shards.isEmpty && remote.reservations.isNone &&
-        remote.publication.isNone && remote.evaluationAdmission.isNone &&
-        remote.realizationWorker.isNone && workers.isNone)
-      "namedQueue requires SQLite and exclusive scheduler control of evaluation and realization"
+    | .postgres _ (.target _) => pure ()
+    | .postgres _ _ => throw (IO.userError "remote.notifications requires SQLite or a fixed PostgreSQL service")
   if let some worker := remote.realizationWorker then
-    require (remote.reservations.isSome && remote.publication.isNone &&
-        remote.shards.isEmpty && workers.isNone)
+    require workers.isNone
       "native realization requires reservations and a dedicated worker route"
     let config ← requireSome direct "native worker requires direct configuration"
     worker.validate config.tools
-    if worker.movableEndpoint == some true then
+    if let .staticProfiles _ (.movable _) := worker.scope then
       require shardDatabase.isSome "movableEndpoint requires a SQLite jobset registry"
   if let some reservations := remote.reservations then
     require (!reservations.pool.trimAscii.isEmpty && 0 < reservations.slots &&
@@ -99,7 +95,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     | .sqlite database executable =>
       pure <| some (← pinnedTool executable "HYDRA_WEB_SQLITE", database)
     | .postgres .. => pure none
-  validateRemoteModes jobsets remote direct routes fallback shardDatabase
+  validateRuntimeModes jobsets remote direct routes fallback shardDatabase
   let mut plans : Std.HashMap Scope ShardConfig.Plan := {}
   for policy in remote.shards do
     let scopeId := (policy.project, policy.jobset)
@@ -190,15 +186,20 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
 def RemoteService.operations (service : RemoteService) (evaluators : Array Machine) :
     IO Operations := do
   let remote := service.remote
-  let mode := if service.scheduled.isSome then OperationMode.scheduled
-    else if remote.headlessReconciliation then .headless else .remote
+  let mode := match remote.mode with
+    | .scheduled .. => OperationMode.scheduled
+    | .headless .. => .headless
+    | .ordinary .. => .remote
   -- Scheduled result routes support historical reads only.
   let (topology, workers) ← match remote.realizationWorker, service.direct with
     | some worker, _ =>
       let placement := if remote.plannedRealization then Placement.advisory else .direct
+      let systems := match worker.scope with
+        | .dynamic scope _ => scope.systems
+        | .staticProfiles .. => #[]
       pure (some (⟨.service, .worker, placement⟩ : Topology),
         #[{ role := .realization, name := worker.name, profiles := some worker.profiles.size
-            systems := (worker.dynamicScope.map (·.systems)).getD #[] : Machine }])
+            systems : Machine }])
     | none, some (runtime, _) =>
       pure (runtime.topology.map (fun t => { t with evaluation := .service }), ← runtime.machines)
     | none, none =>
@@ -258,12 +259,12 @@ gateway attempts to open any of its protected histories. -/
 def validateScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig) : IO RemoteEvaluator := do
   validateJobsets jobsets
   let route ← requireSome remote.evaluator "missing scheduled evaluator"
-  require (validEvaluatorRoute route && remote.retainedEvaluators.isEmpty &&
-      remote.shards.isEmpty && remote.triggerRegistry.isNone && remote.independentRegistry.isNone &&
-      remote.reservations.isNone && remote.publication.isNone && remote.notifications.isNone &&
-      remote.namedQueue.isNone && remote.realizationWorker.isNone && remote.evaluationAdmission.isNone &&
-      !remote.headlessReconciliation && !remote.plannedRealization && !remote.readGrants)
+  require (validEvaluatorRoute route && remote.retainedEvaluators.isEmpty && !remote.readGrants)
     "expected one exclusive scheduled gateway and IPv4 or DNS evaluator"
+  match remote.mode with
+  | .ordinary (.single (some _) #[] none none) (.ordinary none) => pure ()
+  | _ =>
+    throw (IO.userError "expected one exclusive scheduled gateway and IPv4 or DNS evaluator")
   for job in jobsets do
     discard <| profileBinding (← configuredProfile remote job) route none
   return route

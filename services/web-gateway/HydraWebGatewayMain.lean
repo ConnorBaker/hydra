@@ -476,7 +476,7 @@ protected transfer policy before serving any command for this jobset. -/
 def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRouteHolds : Bool)
     (publication : Option HydraWebGateway.NamedPublication.Receiver) (grouped := false)
     (target : Option ManagedSuccessor := none) : IO (IO Hydra.Jobset.Service) := do
-  let .postgres (some psql) (some writable) none := remote.registry
+  let .postgres (some psql) (.target writable) := remote.registry
     | throw (IO.userError "managedWarmQueue needs an explicit PostgreSQL client and trigger service")
   let #[job] := jobs | throw (IO.userError "expected one managed jobset")
   let #[profile] := remote.profiles | throw (IO.userError "expected one managed profile")
@@ -551,31 +551,26 @@ def Member.read (json : Json) : IO Member := do
     incompatibleKey := fun _ => "unexpected managed jobset route field"
   }
   let (project, jobset, remote, queueJson, namedPub, grouped, successor) ←
-    IO.ofExcept <| Hydra.Config.decodeObj json fun top =>
-      let flagsSchema := ScheduledConfig.groupedModeFlagsSchema memberStyle
-        (allowControlledIntake := false)
-      let topKeys := Hydra.Config.SchemaObj.allow
-        #["project", "jobset", "remote", "groupedManaged", "managedSuccessor"]
-      let remoteCheck := Hydra.Config.fieldWith top "remote" fun value =>
-        match value.getObj? with
-        | .error err => .fail err
-        | .ok fields =>
-          let remoteAllowed := Hydra.Config.checkFields fields
-            #["registry", "profiles", "evaluator", "managedWarmQueue",
-              "namedPublication", "reportReconstructionBytes"]
-            (fun _ => "expected one exclusive managed PostgreSQL route per jobset")
-          (fun r q => (r, q, fields.get? "namedPublication")) <$>
-            (remoteAllowed *> Hydra.Config.Validate.ofExcept (fromJson? (α := RemoteConfig) value)) <*>
-            Hydra.Config.field (α := Json) fields "managedWarmQueue"
-      let keysCheck := Hydra.Config.checkFields top (topKeys.keys ++ flagsSchema.keys)
-        (fun _ => "unexpected managed jobset route field")
-      keysCheck *> flagsSchema.run top *>
-        ((fun p j (r, q, np) g s => (p, j, r, q, np, g, s)) <$>
-          Hydra.Config.field top "project" <*>
-          Hydra.Config.field top "jobset" <*>
-          remoteCheck <*>
-          Hydra.Config.fieldD top "groupedManaged" false <*>
-          parseManagedSuccessor top)
+    IO.ofExcept <|
+      let schema : Hydra.Config.SchemaObj _ :=
+        (fun _ p j (r, q, np) g s => (p, j, r, q, np, g, s)) <$>
+          ScheduledConfig.groupedModeFlagsSchema memberStyle (allowControlledIntake := false) <*>
+          Hydra.Config.SchemaObj.field "project" <*>
+          Hydra.Config.SchemaObj.field "jobset" <*>
+          Hydra.Config.SchemaObj.fieldWith "remote" (fun value =>
+            match value.getObj? with
+            | .error err => .fail err
+            | .ok fields =>
+              let remoteAllowed := Hydra.Config.checkFields fields
+                #["registry", "profiles", "evaluator", "managedWarmQueue",
+                  "namedPublication", "reportReconstructionBytes"]
+                (fun _ => "expected one exclusive managed PostgreSQL route per jobset")
+              (fun r q => (r, q, fields.get? "namedPublication")) <$>
+                (remoteAllowed *> Hydra.Config.Validate.ofExcept (fromJson? (α := RemoteConfig) value)) <*>
+                Hydra.Config.field (α := Json) fields "managedWarmQueue") <*>
+          Hydra.Config.SchemaObj.fieldD "groupedManaged" false <*>
+          ⟨#["managedSuccessor"], parseManagedSuccessor⟩
+      schema.decode json (formatKey := fun _ => "unexpected managed jobset route field")
   let (config, holds) ← readQueue queueJson
   if grouped then
     let pubOk := journalBackedPub namedPub

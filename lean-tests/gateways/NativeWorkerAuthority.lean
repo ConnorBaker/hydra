@@ -11,7 +11,7 @@ open Hydra.TestSupport (require)
 private def key : Key := ⟨12, 3⟩
 private def worker : NativeWorker.Config :=
   { name := "native", host := "127.0.0.1", port := 1
-    profiles := #[⟨"fixture", "/nix/store/fixture.drv", "out", "/nix/store/result", none, none⟩] }
+    scope := .staticProfiles #[⟨"fixture", "/nix/store/fixture.drv", "out", "/nix/store/result", none, none⟩] }
 private def tools : Tools := ⟨"/fixture/iets", "/fixture/nix", "/fixture/nix-store", "local", "/nix/store"⟩
 private def job : Hydra.Evaluator.Iets.Job := ⟨"/nix/store/fixture.drv", #[("out", some "/nix/store/result")]⟩
 private def result : Evidence := ⟨job.drvPath, "out", "/nix/store/result"⟩
@@ -30,8 +30,7 @@ private def checkLegacyBinding : IO Unit := do
     ("originStore", Lean.toJson tools.store), ("storeDir", Lean.toJson tools.storeDir.toString)]
   let moved := { worker with
     port := 42
-    movableEndpoint := some true
-    previousEndpoint := some ⟨worker.host, worker.port⟩ }
+    scope := .staticProfiles worker.profiles (.movable (some ⟨worker.host, worker.port⟩)) }
   require ((worker.binding tools).data == expected.compress.toUTF8.data) "the legacy binding bytes changed"
   require ((worker.binding tools).data != (moved.binding tools).data) "the legacy route discarded the endpoint"
   require ((worker.movableBinding tools "fixture" 1).data ==
@@ -78,10 +77,9 @@ private def checkOutputs (sqlite : System.FilePath) : IO Unit := IO.FS.withTempD
 private def failedPublication (sqlite : System.FilePath) (planned : Bool) : IO Unit :=
     IO.FS.withTempDir fun root => do
   let db := root / "ledger"
-  let configured := { worker with
-      profiles := #[]
-      dynamicScope := some ⟨"key", "local", "local", #["linux"]⟩
-      publication := some ⟨"local", "receiver", "local", root / "roots", 81⟩ }
+  let configured : NativeWorker.Config := { worker with
+      scope := .dynamic ⟨"key", "local", "local", #["linux"]⟩
+        (some ⟨"local", "receiver", "local", root / "roots", 81⟩) }
   discard <| Hydra.Controller.SQLiteJobsetRunRegistry.openRegistry sqlite db
   discard <| Hydra.Controller.SQLiteRealizationRegistration.openRegistration sqlite db 0 255
   discard <| Hydra.Completion.SQLite.openGuardedStore sqlite db
@@ -95,8 +93,12 @@ private def failedPublication (sqlite : System.FilePath) (planned : Bool) : IO U
     | throw (IO.userError "the worker fixture could not record its grant")
   let .committed ← authority.resolve key 0 0 .failed | throw (IO.userError "the worker fixture could not record failure")
   unless ← authority.release key 0 do throw (IO.userError "the failed hold was still charged")
-  let config : RemoteConfig := { evaluator := none, registry := .sqlite db (some sqlite)
-                                 realizationWorker := some configured, plannedRealization := planned }
+  let evalDummy : RemoteEvaluator := ⟨"fixture", "127.0.0.1", 1, none⟩
+  let mode : ExecutionMode := if planned then
+      .headless evalDummy #[] ⟨"evaluation", 1⟩ ⟨"evidence", 1⟩ configured true
+    else
+      .ordinary (.single none) (.nativeWorker ⟨"evidence", 1⟩ configured)
+  let config : RemoteConfig := { registry := .sqlite db (some sqlite), mode }
   config.advanceWorker pool key job "out"
   let (.terminal .failed, none, none) ← pool.observePublication key job "out"
     | throw (IO.userError "published failed result")

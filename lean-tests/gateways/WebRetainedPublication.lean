@@ -146,11 +146,11 @@ private def registerWork (sqlite database : System.FilePath) (jobset : Jobset) (
 
 private def remote (sqlite directory : System.FilePath) (config : Publication.Config)
     (jobset : Jobset) : RemoteConfig := {
-    evaluator := some { authority := "fixture", host := "127.0.0.1", port := 1, iets := none }
     profiles := #[{ project := jobset.project, jobset := jobset.name, profile := "fixture" }]
     registry := .sqlite (directory / "gateway.sqlite") (some sqlite)
-    reservations := some { pool := "realization", slots := 1 }
-    publication := some config
+    mode := .ordinary
+      (.single (some { authority := "fixture", host := "127.0.0.1", port := 1, iets := none }))
+      (.reservedRetained { pool := "realization", slots := 1 } config)
   }
 
 open Hydra.Web.Jobsets (openDirect)

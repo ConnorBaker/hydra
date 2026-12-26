@@ -41,7 +41,7 @@ private def pins (binding : ByteArray) (route : Option Routing.Target)
         AND launch_route_scope IS NOT DISTINCT FROM {nullable scope}
         AND launch_route_authority IS NOT DISTINCT FROM {nullable identity})"
   s!"EXISTS (SELECT 1 FROM hydra_web_gateway.completion_mode
-      WHERE singleton AND mode = 'native-worker' AND binding = decode('{policy}', 'hex'))
+      WHERE singleton AND mode = 'native-worker' AND binding = {policy.sqlBytea})
     AND {realization}
     AND NOT EXISTS (SELECT 1 FROM hydra_jobset_run_registry.allocation)
     {evaluator}"
@@ -158,7 +158,7 @@ def read (execute : Hydra.Sql.Postgres.Transaction) (worker : NativeWorker.Pool)
   let schema := if evidence.isSome then "hydra_reserved_evidenced" else "hydra_reserved_launch_completion"
   let reply ← execute (statement guard schema evaluation.isSome readGrants scopes query) true
   let count :: rows := reply.splitOn "\n" | throw invalid
-  let some total := count.toNat? | throw invalid
+  let total ← Sql.parseNatIO "inconsistent PostgreSQL catalog observation" count
   let mut runs : Array CatalogRun := #[]
   let mut current : Option DurableReceipt := none
   for row in rows do
