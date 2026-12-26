@@ -447,7 +447,7 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
   let succStateAfterC1 ← managedRo s!"SELECT json_build_object('held', held, 'swappingFrom', swapping_from, 'tokens', stage_tokens)::text FROM {ResourceReservedPostgres.table}.group_evaluation_grants WHERE request_id = 10 AND generation = 0 AND operation = 1" true
   let succObj ← IO.ofExcept (Json.parse succStateAfterC1)
   check ((succObj.getObjValAs? Bool "held").toOption == some true &&
-         (succObj.getObjValAs? UInt64 "swappingFrom").toOption == some 0 &&
+         (succObj.getObjValAs? Nat "swappingFrom").toOption == some 0 &&
          (succObj.getObjValAs? (Array String) "tokens").toOption == some #["caller-2"])
     s!"h15 expected succ held under caller-2 after caller-1 cancel, got {succStateAfterC1}"
   -- Competing work at 4/4 saturation MUST stay refused!
