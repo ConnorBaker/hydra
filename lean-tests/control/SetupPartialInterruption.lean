@@ -316,6 +316,137 @@ private def testPolicyHistoryAndExpansion (setupBin psql host port user dir : St
   let expOut ← runSetup setupBin psql #["--expand-group", expandPath.toString]
   check (expOut.exitCode == 0) s!"--expand-group failed after recovery: {expOut.stderr}"
 
+private def psqlAdmin (psql host port user sql : String) : IO Unit := do
+  let out ← IO.Process.output {
+    cmd := psql
+    args := #["-X", "-v", "ON_ERROR_STOP=1", "-h", host, "-p", port, "-U", user, "-d", "postgres", "-c", sql]
+  }
+  unless out.exitCode == 0 do
+    throw (IO.userError s!"psql admin failed ({out.exitCode}): {out.stderr}")
+
+private def snapshotDbState (tx : Hydra.Sql.Postgres.Transaction) : IO String := do
+  tx "SELECT json_build_object(
+    'schemas', (SELECT COALESCE(array_agg(nspname ORDER BY nspname), ARRAY[]::text[]) FROM pg_namespace WHERE starts_with(nspname, 'hydra_')),
+    'precommitted', CASE WHEN to_regclass('hydra_installation_intent.precommitted') IS NULL THEN 0
+      ELSE (xpath('/row/cnt/text()', query_to_xml('SELECT count(*) AS cnt FROM hydra_installation_intent.precommitted', false, true, '')))[1]::text::bigint END,
+    'receipts', CASE WHEN to_regclass('hydra_resource_reserved.installation_receipts') IS NULL THEN 0
+      ELSE (xpath('/row/cnt/text()', query_to_xml('SELECT count(*) AS cnt FROM hydra_resource_reserved.installation_receipts', false, true, '')))[1]::text::bigint END,
+    'epoch', CASE WHEN to_regclass('hydra_resource_reserved.warm_fleet') IS NULL THEN -1
+      ELSE (xpath('/row/ep/text()', query_to_xml('SELECT COALESCE(epoch, 0) AS ep FROM hydra_resource_reserved.warm_fleet WHERE singleton', false, true, '')))[1]::text::bigint END)::text" true
+
+private def hasSubstr (haystack needle : String) : Bool :=
+  (haystack.splitOn needle).length > 1
+
+private def testAttachBarrierMismatch (setupBin psql host port user dir : String)
+    (authA authB : JournalAuthority.Id) (portA portB : UInt16) : IO Unit := do
+  let dbs := ["pi_b_src_a", "pi_b_led_a", "pi_b_man", "pi_b_src_b", "pi_b_led_b",
+              "pi_b_src_c", "pi_b_led_c",
+              "pi_bp_src_a", "pi_bp_led_a", "pi_bp_man", "pi_bp_src_b", "pi_bp_led_b"]
+  for db in dbs do
+    psqlAdmin psql host port user s!"DROP DATABASE IF EXISTS {db}"
+    psqlAdmin psql host port user s!"CREATE DATABASE {db}"
+  let svcFile := System.FilePath.mk dir / "barrier.conf"
+  writeServiceFile svcFile host port user (dbs.map fun db => (db, db))
+  let tx (db : String) :=
+    (({ service := db, serviceFile := svcFile.toString } : Hydra.Sql.Postgres.ServiceTarget).connection psql).transaction
+  let expectRefusal (label : String) (args : Array String) (needle : String) (checkDbs : List String) : IO Unit := do
+    let before ← checkDbs.mapM (fun db => snapshotDbState (tx db))
+    let out ← runSetup setupBin psql args
+    check (out.exitCode != 0 && hasSubstr out.stderr needle)
+      s!"{label}: expected failure containing '{needle}', got exit={out.exitCode} stderr='{out.stderr}'"
+    let after ← checkDbs.mapM (fun db => snapshotDbState (tx db))
+    check (before == after) s!"{label}: database state changed on refused attach-group: before={before} after={after}"
+
+  -- 1. Barrier-enabled fleet (existing=true).
+  let cfgBA := (mkSetupConfig svcFile.toString "pi_b_src_a" "pi_b_led_a" "pi_b_man" "a" authA.val portA.toNat (mkRange "reg-a")).setObjVal! "workerActivationBarrier" true
+  let cfgBAPath := System.FilePath.mk dir / "barrier-a.json"
+  IO.FS.writeFile cfgBAPath cfgBA.compress
+  let outBA ← runSetup setupBin psql #[cfgBAPath.toString]
+  check (outBA.exitCode == 0) s!"barrier setup A failed: {outBA.stderr}"
+  let receiptBA ← IO.ofExcept (Json.parse outBA.stdout)
+  check ((receiptBA.getObjValAs? Bool "workerActivationBarrier").toOption == some true)
+    s!"expected workerActivationBarrier=true on setup receipt: {outBA.stdout}"
+  let existingB ← existingManagedFrom receiptBA
+  let baseBB := (mkSetupConfig svcFile.toString "pi_b_src_b" "pi_b_led_b" "pi_b_man" "b" authB.val portB.toNat (mkRange "reg-b")).setObjVal! "existingManaged" existingB
+  let bbDbs := ["pi_b_src_b", "pi_b_led_b", "pi_b_man"]
+  -- existing=true, attach=some false -> refuse before any write
+  let cfgBBFalse := System.FilePath.mk dir / "barrier-b-false.json"
+  IO.FS.writeFile cfgBBFalse (baseBB.setObjVal! "workerActivationBarrier" false).compress
+  expectRefusal "existing=true attach=false" #["--attach-group", cfgBBFalse.toString]
+    "workerActivationBarrier mismatch on existing managed fleet" bbDbs
+  -- existing=true, attach=omitted, scalerElection=false -> refuse before any write
+  let cfgBBOmitNoEl := System.FilePath.mk dir / "barrier-b-omit-no-el.json"
+  IO.FS.writeFile cfgBBOmitNoEl (baseBB.setObjVal! "scalerElection" false).compress
+  expectRefusal "existing=true attach=omitted scalerElection=false" #["--attach-group", cfgBBOmitNoEl.toString]
+    "workerActivationBarrier requires groupedManaged and scalerElection" bbDbs
+  -- existing=true, attach=true, scalerElection=false -> refuse before any write
+  let cfgBBNoEl := System.FilePath.mk dir / "barrier-b-no-el.json"
+  IO.FS.writeFile cfgBBNoEl ((baseBB.setObjVal! "workerActivationBarrier" true).setObjVal! "scalerElection" false).compress
+  expectRefusal "existing=true attach=true scalerElection=false" #["--attach-group", cfgBBNoEl.toString]
+    "workerActivationBarrier requires groupedManaged and scalerElection" bbDbs
+  -- --inspect-attach-installation must report "uninitialized" cleanly (not throw on lane A's "setup" precommit).
+  let cfgBBTrue := System.FilePath.mk dir / "barrier-b-true.json"
+  IO.FS.writeFile cfgBBTrue (baseBB.setObjVal! "workerActivationBarrier" true).compress
+  let inspBB ← runSetup setupBin psql #["--inspect-attach-installation", cfgBBTrue.toString]
+  check (inspBB.exitCode == 0) s!"inspect-attach on barrier fleet failed: {inspBB.stderr}"
+  let inspBBJson ← IO.ofExcept (Json.parse inspBB.stdout)
+  check ((inspBBJson.getObjValAs? String "status").toOption == some "uninitialized" &&
+         (inspBBJson.getObjValAs? String "kind").toOption == some "attach-group" &&
+         (inspBBJson.getObjValAs? Bool "resumable").toOption == some false)
+    s!"unexpected inspect-attach output on barrier fleet: {inspBB.stdout}"
+  -- Compatible retry with explicit workerActivationBarrier=true succeeds once.
+  let outBB ← runSetup setupBin psql #["--attach-group", cfgBBTrue.toString]
+  check (outBB.exitCode == 0) s!"compatible barrier attach-group failed: {outBB.stderr}"
+  let receiptBB ← IO.ofExcept (Json.parse outBB.stdout)
+  check ((receiptBB.getObjValAs? Bool "workerActivationBarrier").toOption == some true)
+    s!"expected workerActivationBarrier=true on attach receipt: {outBB.stdout}"
+  -- existing=true, attach=omitted (with scalerElection=true) inherits workerActivationBarrier=true!
+  let rangeC := Json.mkObj [
+    ("owner", toJson "reg-c"),
+    ("ranges", toJson #[
+      Json.mkObj [("authority", toJson "reg-a"), ("first", toJson (1 : Nat)), ("last", toJson (1000 : Nat))],
+      Json.mkObj [("authority", toJson "reg-b"), ("first", toJson (1001 : Nat)), ("last", toJson (2000 : Nat))],
+      Json.mkObj [("authority", toJson "reg-c"), ("first", toJson (2001 : Nat)), ("last", toJson (3000 : Nat))]
+    ])]
+  let cfgBCOmit := (mkSetupConfig svcFile.toString "pi_b_src_c" "pi_b_led_c" "pi_b_man" "c" authB.val portB.toNat rangeC).setObjVal! "existingManaged" existingB
+  let cfgBCOmitPath := System.FilePath.mk dir / "barrier-c-omit.json"
+  IO.FS.writeFile cfgBCOmitPath cfgBCOmit.compress
+  let outBC ← runSetup setupBin psql #["--attach-group", cfgBCOmitPath.toString]
+  check (outBC.exitCode == 0) s!"omitted-barrier attach-group failed: {outBC.stderr}"
+  let receiptBC ← IO.ofExcept (Json.parse outBC.stdout)
+  check ((receiptBC.getObjValAs? Bool "workerActivationBarrier").toOption == some true)
+    s!"expected omitted attach-group to inherit workerActivationBarrier=true: {outBC.stdout}"
+
+  -- 2. Plain fleet (existing=false).
+  let cfgPA := mkSetupConfig svcFile.toString "pi_bp_src_a" "pi_bp_led_a" "pi_bp_man" "a" authA.val portA.toNat (mkRange "reg-a")
+  let cfgPAPath := System.FilePath.mk dir / "plain-a.json"
+  IO.FS.writeFile cfgPAPath cfgPA.compress
+  let outPA ← runSetup setupBin psql #[cfgPAPath.toString]
+  check (outPA.exitCode == 0) s!"plain setup A failed: {outPA.stderr}"
+  let receiptPA ← IO.ofExcept (Json.parse outPA.stdout)
+  let existingP ← existingManagedFrom receiptPA
+  let basePB := (mkSetupConfig svcFile.toString "pi_bp_src_b" "pi_bp_led_b" "pi_bp_man" "b" authB.val portB.toNat (mkRange "reg-b")).setObjVal! "existingManaged" existingP
+  let pbDbs := ["pi_bp_src_b", "pi_bp_led_b", "pi_bp_man"]
+  -- existing=false, attach=true
+  let cfgPBTrue := System.FilePath.mk dir / "plain-b-true.json"
+  IO.FS.writeFile cfgPBTrue (basePB.setObjVal! "workerActivationBarrier" true).compress
+  expectRefusal "existing=false attach=true" #["--attach-group", cfgPBTrue.toString]
+    "workerActivationBarrier mismatch on existing managed fleet" pbDbs
+  -- --inspect-attach-installation must report "uninitialized" cleanly.
+  let cfgPBFalse := System.FilePath.mk dir / "plain-b-false.json"
+  IO.FS.writeFile cfgPBFalse (basePB.setObjVal! "workerActivationBarrier" false).compress
+  let inspPB ← runSetup setupBin psql #["--inspect-attach-installation", cfgPBFalse.toString]
+  check (inspPB.exitCode == 0) s!"inspect-attach on plain fleet failed: {inspPB.stderr}"
+  let inspPBJson ← IO.ofExcept (Json.parse inspPB.stdout)
+  check ((inspPBJson.getObjValAs? String "status").toOption == some "uninitialized")
+    s!"unexpected inspect-attach output on plain fleet: {inspPB.stdout}"
+  -- Compatible retry succeeds.
+  let outPB ← runSetup setupBin psql #["--attach-group", cfgPBFalse.toString]
+  check (outPB.exitCode == 0) s!"compatible plain attach-group failed: {outPB.stderr}"
+  let receiptPB ← IO.ofExcept (Json.parse outPB.stdout)
+  check ((receiptPB.getObjValAs? Bool "workerActivationBarrier").toOption != some true)
+    s!"expected no workerActivationBarrier=true on plain attach receipt: {outPB.stdout}"
+
 def main (args : List String) : IO Unit := do
   let [setupBin, psql, host, port, user, dir] := args
     | throw (IO.userError "expected setup-bin psql host port user dir")
@@ -329,5 +460,6 @@ def main (args : List String) : IO Unit := do
       "pi_o_src" "pi_o_led" "pi_o_man"
     testPolicyHistoryAndExpansion setupBin psql host port user dir authA authB portA portB
       "pi_p_src_a" "pi_p_src_b" "pi_p_led_a" "pi_p_led_b" "pi_p_man" "pi_p_spare"
+    testAttachBarrierMismatch setupBin psql host port user dir authA authB portA portB
   Hydra.Sql.Postgres.closePool
-  IO.println "SetupPartialInterruption: target identity persistence, policy history, expansion, and predictive verify-journal verified"
+  IO.println "SetupPartialInterruption: target identity persistence, policy history, expansion, predictive verify-journal, and H16 Case 2 barrier attach checks verified"
