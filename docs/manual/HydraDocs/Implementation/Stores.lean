@@ -119,10 +119,6 @@ Store adapters query references/requisites (`Hydra.Store.Nix.Client`), stage der
 * *Exact selection.* `exactView`, `select`, and `checkDestination` resolve build paths to exact origin NAR identities and require the receiver to match scope, selector, selected roots, and per-address metadata and direct references (intermediate derivations may remain at the origin).
 :::
 
-## What does the destination check establish?
-## Estimating and staging build inputs
-## Transferring selected outputs
-
 :::theorem "nix-cited-publication-bridge" (parent := "end-to-end") (uses := "nix-exact-publication-selection, attributed-job-publication") (lean := "Hydra.Store.PublicationEvidence.capture_result, Hydra.Store.DerivationReplica.Receipt.confirms, Hydra.Store.PublicationRefinement.Selected.cited_publication")
 Verified captures, derivation footprint estimates, replica staging, and output transfers certify matching metadata and destination usability under a coherent view:
 

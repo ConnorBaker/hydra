@@ -1,5 +1,3 @@
-import HydraAuthorityLaws.Execution.BackendSubstitution
-import HydraSystemLaws.Store.PublicationRefinement.Joint
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraSystemLaws.Execution.DatabaseFailover
@@ -173,7 +171,7 @@ The release instructions below use `examples/` relative to `deploy/helm/hydra`. 
 
 Only the primary starts by default. The failover test scales replicas and changes Service selectors explicitly. For `web.concurrent=true` verify both frontend rollouts on separate hosts. Use synthetic data with the test’s logging proxies. Neither mode autoscales or adds builder capacity.
 
-Keep one writer per SQLite evaluator journal. The backend example requests one evaluator replica with `Recreate` to avoid overlap during managed rollouts. Allow for downtime and fence stale writers independently. To scale evaluation, provision separate authorities and journals. Tests preserve the original journal disk. PostgreSQL trigger recovery alone cannot restore reports after {bpref "replicated-jobset-service"}[host loss].
+Keep one writer per SQLite evaluator journal. The backend example requests one evaluator replica with `Recreate` to avoid overlap during managed rollouts. Allow for downtime and fence stale writers independently. To scale evaluation, provision separate authorities and journals. Tests preserve the original journal disk. PostgreSQL trigger recovery alone cannot restore reports after {bpref "deployed-multi-service-conformance"}[host loss].
 
 For a fresh release, `examples/evaluator-postgres.yaml` runs two evaluator Pods on separate hosts behind one Service. Supply a Secret with `evaluator.json` and `pg_service.conf` for the same {ref "journal-provisioning"}[provisioned journal]. The chart uses `--serve-postgres` and Pod-local temporary storage. Prepare the same host store closures and daemon access on every eligible node. This profile covers direct evaluation. The offline render check cannot establish cluster failover or recovery of a lost producer.
 
@@ -254,7 +252,7 @@ Withdrawal stops new route issuance. Cached or delayed routes can still authoriz
 
 To coordinate promotion, reserve the route, fence the old writer, verify application of the final watermark on the same lineage and confirm activation. An endpoint can persist across epochs if watermark comparison implies journal prefix and the fence covers exposed observations.
 
-:::definition "promotion-route-authority" (parent := "authority-promotion") (uses := "sqlite-promotion-route-refinement") (lean := "Hydra.Completion.PromotionRoute.Store")
+:::definition "promotion-route-authority" (parent := "authority-promotion") (lean := "Hydra.Completion.PromotionRoute.Store")
 One conditional authority per scope compares predecessor and watermark, then withholds the reserved route. Publication changes the view and records the first exact receipt atomically. An active route still requires writer admission. Unavailable authority yields no new routing observation.
 :::
 
@@ -444,30 +442,14 @@ One destination stores an authorized epoch and visible value. Trusted installati
 A delayed same-epoch publication can overwrite a newer release. Monotone release order requires a release comparison at pointer update: publishing under an older epoch preserves destination state, an old assignment passing a precheck cannot overwrite after successor installation, and guarding name, history, installed epoch, incumbent and strict rank increase ensures delayed writes never regress the visible release.
 :::
 
-:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, nix-store-interval") (lean := "Hydra.Store.MutablePublication.Change.Occurs.refines, Hydra.Store.MutablePublication.Commit.at_rename")
-Consider one provisioned local name. Authenticate installers, publishers and release ranks. Require a single protected registry lock, stable paths and selector, unambiguous records and no rollback. Account for every installation and publication through successful rename, including an unlock failure or lost reply. Serialize those occurrences at rename. Each locked read must see the preceding head and each atomic rename must install the bytes staged by that call.
-
-Each such rename contributes an ordered monotonic update (`StoreRetention.lean`). Installation takes the maximum epoch and preserves the entire incumbent. Publication checks the name and history, installed epoch, entire incumbent and strict rank increase for an occupied name. It replaces the release with the requested rank, retention reference and ordered roots. A positive return acknowledges that historical update even if an artifact became unusable before rename.
-
-For usability, require the final query to describe the actual registrations and all direct references at one destination observation. Require acceptance of the verified objects at that same observation. Require active protection covering the roots from that observation to rename, preserving the exact registration and direct references of every protected object. At rename the selected roots are usable exactly when every object reachable in the captured graph is still accepted. This is also the exact condition for transfer of that graph.
-:::
-
-:::proof "mutable-publication-refinement"
-Factor the finalizer out of both adapter calls. A successful return includes the prefix through rename. Invert that prefix independently of unlock. Publication checks the exact active binding and registered roots under the same lock as comparison, capture and replacement. Apply the {bpref "nix-store-interval"}[protection law] to the final query and the rename view. The reachable sets agree, so usability requires acceptance of the entire recorded closure. Acceptance suffices by transfer.
-
-In `StoreRetention.lean`, a mock provider snapshots the last metadata reply, drops a direct dependency and observes the old head before returning the snapshot. The pointer advances. The root still names that dependency, but fresh capture fails until the missing registration returns.
-
-No deployed jobset service uses this pointer. {bpref "native-http-historical-publication"}[Native publication] records a retained reference for a request and generation. Its {bpref "publication-acknowledgment-refinement"}[publication evidence] has a separate interpretation. Service integration would need to establish the authority, history and store premises above. Replacing the lock directory can defeat exclusion even with exact handles. Crash durability and availability throughout later serving require separate guarantees.
-:::
-
 ### Check the combined recovery argument
 
-:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, completion-session-refinement, mutable-publication-refinement") (lean := "Hydra.Store.MutablePublication.Installed.fences, Hydra.Controller.Replicated.safety_refinement, Hydra.Controller.Replicated.progress_under_failover")
-Under the stated scope, authority, destination-fencing, and failover premises, replicated controllers refine legal request histories and destination observations (`safety_refinement`): installed epochs fence stale publications and delayed updates never regress visible releases (`Installed.fences`, `Update.delayed`), and under available authorities, destinations, reconnection, and fair retry or polling, outstanding work progresses across failover (`progress_under_failover`).
+:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, completion-session-refinement, destination-publication-authority") (lean := "Hydra.Controller.Replicated.safety_refinement, Hydra.Controller.Replicated.progress_under_failover")
+Under the stated scope, authority, destination-fencing, and failover premises, replicated controllers refine legal request histories and destination observations (`safety_refinement`), and under available authorities, destinations, reconnection, and fair retry or polling, outstanding work progresses across failover (`progress_under_failover`).
 :::
 
 :::proof "replicated-controller-refinement" (uses := "destination-publication-authority, guarded-completion-preserves-decisions")
-`Hydra.Store.MutablePublication.Installed.fences` enforces monotonic destination fencing against stale and delayed writes. `Hydra.Controller.Replicated.safety_refinement` combines these destination guards with guarded completion preservation across replicas and replacements, and `progress_under_failover` derives progress under the stated availability and fair-retry assumptions.
+`Hydra.Controller.Replicated.safety_refinement` combines destination guards with guarded completion preservation across replicas and replacements, and `progress_under_failover` derives progress under the stated availability and fair-retry assumptions.
 :::
 
 :::table +header

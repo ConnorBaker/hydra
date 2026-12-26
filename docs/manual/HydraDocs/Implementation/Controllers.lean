@@ -15,9 +15,7 @@ import HydraNotifications.Notifications
 import HydraNotificationsPostgres.Postgres
 import HydraNotificationsSQLite.SQLite
 import HydraSystemLaws.Queue.BuildIngress.Acknowledgment
-import HydraSystemLaws.Registry.NativeTriggerRegistry
-import HydraRegistryRpcLaws.SeparateAuthority
-import HydraWebGatewayLaws.Jobsets.InvocationAllocationRefinement
+import HydraRegistryRpcLaws.JobsetRunRegistry.History
 import HydraWebGatewayLaws.Jobsets.InvocationAllocation
 import HydraAdmission.PreparedGrant
 import HydraRegistryLaws.ReconciliationTrace
@@ -34,7 +32,7 @@ import HydraWeb.Jobsets.DurableEvaluator
 import HydraWebGatewayLaws.Jobsets.ReadObservation
 import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
 import HydraWeb.Jobsets.NamedQueue
-import HydraWebGatewayLaws.Jobsets.NotificationRecovery
+import HydraWebGatewayLaws.Jobsets.NotificationRecovery.Core
 import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.Remote
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
@@ -207,16 +205,16 @@ See {ref "native-unary-transport"}[unary dispatch and routing] for the shared cl
 Native gRPC supports registration, point and latest reads, pages and single-snapshot inventory over SQLite or PostgreSQL, preserving opaque scope, trigger, submission and binding bytes while rejecting oversized replies whole. Colocated SQLite routes bind authority and attachment identity in every transaction; independent pooled registries bind `scopeOwners` and canonical inclusive `UInt64` invocation ranges (`registry-invocation-ranges`) at provisioning so foreign scopes are refused before storage and exhaustion permits replay only.
 :::
 
-:::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-registration-transfer") (lean := "Hydra.SystemLaws.Registry.NativeTriggerRegistry.protected_transfer_recovers_origin, Hydra.SystemLaws.Registry.NativeTriggerRegistry.postgres_write_and_lookup_refine, Hydra.SystemLaws.Registry.NativeTriggerRegistry.postgres_page_refines_cut")
-Native trigger registry refinement recovers the original registration across protected authority transfers (`protected_transfer_recovers_origin`), refines PostgreSQL writes and point lookups (`postgres_write_and_lookup_refine`), and refines paged scans to the exact snapshot cut (`postgres_page_refines_cut`).
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-registration-transfer") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.transfer, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.lookup, Hydra.Controller.JobsetRunRegistry.GrpcObservation.History.Cut.page")
+Native trigger registry refinement recovers the original registration across protected authority transfers (`History.Cut.transfer`), refines point lookups to the exact applied cut (`History.Cut.lookup`), and refines paged scans to the exact snapshot cut (`History.Cut.page`).
 :::
 
 ## Protected replay and identifying runs across registries
 
 In the PostgreSQL and SQLite adapters, `ensure` preserves attempt-zero replay under writer promotion when protected prefixes extend continuously, while native gRPC Page (capped at 256 rows), Lookup and Inventory calls enforce unique triggers/invocations, refuse width/budget violations (`Unavailable` / `ResourceExhausted`), and reject mismatched attachment identities (`FailedPrecondition`). Independent registry owners under disjoint `Allocation` ranges prevent cross-scope key collisions, while shard attempts preserve the parent invocation under distinct chunk indices.
 
-:::theorem "separate-trigger-registry-authority" (parent := "jobset-web-implementation") (uses := "native-registration-transfer, native-trigger-registry, durable-journal-invocation-allocation, scoped-jobset-registration") (lean := "Hydra.SystemLaws.Registry.SeparateAuthority.scope_owner_delegation_or_refusal, Hydra.SystemLaws.Registry.SeparateAuthority.scoped_register_delegates_exact_call, Hydra.SystemLaws.Registry.SeparateAuthority.authorized_owner_replay_across_promotion")
-Separate trigger registry authority enforces scope-owner delegation or refusal (`scope_owner_delegation_or_refusal`), delegates the exact scoped registration call (`scoped_register_delegates_exact_call`), ensures the serving listener's policy matches the admitted request (`listener_policy_matches_admitted_request`), and preserves authorized owner replay across writer promotion (`authorized_owner_replay_across_promotion`).
+:::theorem "separate-trigger-registry-authority" (parent := "jobset-web-implementation") (uses := "native-registration-transfer, native-trigger-registry, durable-journal-invocation-allocation, scoped-jobset-registration") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.Scoped.delegated, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Scoped.register, Hydra.Protocol.JobsetRegistration.AllocationHistory.authorized_retry")
+Separate trigger registry authority enforces scope-owner delegation (`Scoped.delegated`), delegates the exact scoped registration call (`Scoped.register`), and preserves authorized owner replay across writer promotion (`authorized_retry`).
 :::
 
 :::theorem "native-registration-transfer" (parent := "jobset-web-implementation") (uses := "native-trigger-registry") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.RegisterExchange.protected_retry, Hydra.Protocol.JobsetRegistration.AllocationHistory.protected_retry, Hydra.Web.Jobsets.EvaluationAdmission.Scoped.replay")
@@ -225,8 +223,8 @@ Protect an owner's prefix across scopes under a checked allocation and `scopeOwn
 For scoped evaluation admission (`Scoped.replay`) and scheduled enrollment (`protected_first`), a replacement's lookup recovers the original registration receipt and reconstructs the exact grant request and held evaluator assignment without resolving a new producer, routing Start calls to the matching journal authority, attempt, profile and binding.
 :::
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "native-registration-transfer, managed-warm-scheduled-publication, remote-jobset-registration-recovery, journal-invocation-namespace, durable-jobset-evaluator-adapter, scheduled-successor-evaluation") (lean := "Hydra.Web.Jobsets.EvaluationAdmission.independent_reopen, Hydra.SystemLaws.Web.Jobsets.InvocationAllocation.forRun_and_open_journal_bind_grant, Hydra.SystemLaws.Web.Jobsets.InvocationAllocation.authorized_provision_replays_invocation")
-Durable journal invocation allocation preserves the bound grant across `forRun` and journal open (`forRun_and_open_journal_bind_grant`), keeps allocation identities intact across independent reopen (`EvaluationAdmission.independent_reopen`, `independent_reopen_preserves_allocation`), and replays the original invocation on authorized provisioning (`authorized_provision_replays_invocation`), distinguishing recovered invocations from new allocations after lost replies.
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "native-registration-transfer, managed-warm-scheduled-publication, remote-jobset-registration-recovery, journal-invocation-namespace, durable-jobset-evaluator-adapter, scheduled-successor-evaluation") (lean := "Hydra.Web.Jobsets.EvaluationAdmission.forRun_exact, Hydra.Web.Jobsets.EvaluationAdmission.journal_grant, Hydra.Web.Jobsets.EvaluationAdmission.independent_reopen")
+Durable journal invocation allocation matches bound grants on `forRun` (`forRun_exact`), records journal grants (`journal_grant`), and keeps allocation identities intact across independent reopen (`independent_reopen`), distinguishing recovered invocations from new allocations after lost replies.
 :::
 
 ## Reading a scheduled evaluation and its builds
@@ -234,7 +232,7 @@ Durable journal invocation allocation preserves the bound grant across `forRun` 
 :::definition "web-named-queue" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, durable-jobset-evaluator-adapter, durable-queue-admission, named-report-checkpoint, headless-named-realization-consumer") (lean := "Hydra.Web.Jobsets.NamedQueue.enroll, Hydra.Web.Jobsets.NamedQueue.openSQLite, Hydra.Web.Jobsets.openRemoteService")
 With `remote.namedQueue`, the gateway registers and observes while scheduler consumers drive evaluation and workers. Fresh bindings pin `evaluationPlacement` or an ordered `evaluationPlacements` roster alongside SQLite pool limits and ledger identity; `scheduled-linked-restart` verifies parent grant and matching inputs while excluding the parent's journal.
 
-The queue also exposes `ProposalFile` observations of the last planner batch (`scheduled-proposal-view`), pool capacity units (`scheduled-pool-resources`), PostgreSQL native catalog joins (`postgres-native-catalog`), bounded worker route challenges (`scheduled-route-observation`), `Scoped.Portfolio` composition across independent jobsets (`scoped-scheduled-jobsets`), ordered report reading (`scheduled-report-reader`), and retained SQLite worker observations (`named-sqlite-observation`).
+The queue also exposes `ProposalFile` observations of the last planner batch, pool capacity units, PostgreSQL native catalog joins, bounded worker route challenges, `Scoped.Portfolio` composition across independent jobsets, ordered report reading, and retained SQLite worker observations.
 :::
 
 :::theorem "scheduled-evaluator-selection" (parent := "jobset-web-implementation") (uses := "web-named-queue, headless-named-evaluation-consumer, grant-receipt") (lean := "Hydra.Controller.EvaluationEnrollment.selectGrant_some, Hydra.Web.Jobsets.ScheduledRead.winner_iff, Hydra.Web.Jobsets.displayRun_succeeded_iff")
@@ -258,7 +256,7 @@ The {ref "named-queue-deployment"}[scheduled queue] uses a different completion 
 :::definition "web-native-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, grpc-worker-control, sql-completion-adapters") (lean := "Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.openPostgres, Hydra.Controller.NativePublication.openDestination")
 Native worker realization maps derivations and outputs to fixed or dynamic worker routes over SQLite (including movable endpoints) or fixed/routed PostgreSQL, pinning route version, effective source, pool quota and optional receiving destination at activation while discarding release authority when opening the destination. Dynamic evidenced mode (`NativePublication`) checks versioned closure digests on fresh copy, prepared recovery and historical reads.
 
-Shared SQLite gateways (`shared-gateway-realization`) charge one slot per generation/dispatch and verify grant bindings before release, while PostgreSQL evidenced pools split off an opaque `PublicationAuthority` capability (`postgres-native-publication`) and guarded launch journal (`postgres-evidenced-launch-authority`). SQLite reserved-publication gateways (`gateway-retained-publication`) bind completion policy and colocated Nix destination together at initialization.
+Shared SQLite gateways charge one slot per generation/dispatch and verify grant bindings before release, while PostgreSQL evidenced pools split off an opaque `PublicationAuthority` capability and guarded launch journal. SQLite reserved-publication gateways bind completion policy and colocated Nix destination together at initialization.
 :::
 
 :::theorem "native-http-historical-publication" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, nix-cited-publication-bridge, retained-selection-transfer") (lean := "Hydra.Web.Jobsets.NativeAttribution.historical_publication, Hydra.Web.Jobsets.Publication.reserved_get, Hydra.Web.Jobsets.PublicationReads.run_eligible_iff")
@@ -284,7 +282,7 @@ Recoverable dispatch runner
 :::definition "recoverable-generation-runner" (parent := "recoverable-dispatch-implementation") (uses := "recoverable-completion-store, unit-reserved-completion-store, current-dispatch-recovery") (lean := "Hydra.Controller.Recoverable.runWith, Hydra.Controller.Recoverable.runOne, Hydra.Controller.PreparedGrant.run")
 `PreparedGrant.run` prepares the exact dispatch call before submission and recovers settled receipts on replacement without new launches. `Recoverable.runWith` and `runOne` run the recorded claimant's action for a known generation against `Execution` views (`completion-execution-view`), guarding resolution on the original claimant and assignment while `RetainedPublication` prepares durable retention prior to proposing success.
 
-`Reconcile.runWith` executes bounded-concurrency sweeps over generation keys in first-seen order (`bounded-dispatch-reconciliation`), and `EvaluationWork` (`evaluation-dispatch-work`) binds immutable descriptors to attempts while reading bounded report pages up to a committed seal.
+`Reconcile.runWith` executes bounded-concurrency sweeps over generation keys in first-seen order, and `EvaluationWork` binds immutable descriptors to attempts while reading bounded report pages up to a committed seal.
 :::
 
 ## Recovering notification acknowledgements
@@ -316,8 +314,8 @@ The SQLite service checks the protected queue scope and approval list. It implem
 Under the loopback HTTP/2 and gzip unary profile with fresh socket/stream handles and `x-hydra-ingress-call` correlation identifiers, an accepted Submit or Observe response projects to the stream's exact scoped service invocation (`Delivered.submit`, `Delivered.observe`) and socket frame replay (`Replay.checked`). Refusals (`rejected`, `exhausted`, `conflict`), absence, key mismatches and racing registration conflicts trace to serialized SQLite inventory transactions and approval checks; pairing a tagged Submit with a subsequent Observe reporting success recovers the exact build, key and originally issued dispatch across every finite continuation of the worker ledger (`Received.success_after_submit`).
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-adapter") (uses := "build-ingress-native-handle-refinement, build-ingress-receipt-recovery, selection-registration-interface") (lean := "Hydra.SystemLaws.Queue.BuildIngress.TransportRefinement.replayed_submit_refines_callback, Hydra.SystemLaws.Queue.BuildIngress.TransportRefinement.replayed_observe_refines_callback, Hydra.SystemLaws.Queue.BuildIngress.TransportRefinement.cross_listener_success_after_submit")
-Build ingress transport refinement relates replayed `Submit` and `Observe` streams to their exact listener callbacks (`replayed_submit_refines_callback`, `replayed_observe_refines_callback`), refines the gzip-compressed `Submit` round trip (`gzip_submit_roundtrip_refines`), and preserves tagged `Observe` success recovery across listener replacement (`cross_listener_success_after_submit`).
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-adapter") (uses := "build-ingress-native-handle-refinement, build-ingress-receipt-recovery, selection-registration-interface") (lean := "Hydra.Controller.BuildIngress.Native.Received.replayed, Hydra.Controller.BuildIngress.Native.Delivered.submit, Hydra.Controller.BuildIngress.Native.Delivered.observe")
+Build ingress transport refinement relates replayed `Submit` and `Observe` streams to their exact listener callbacks (`Received.replayed`, `Delivered.submit`, `Delivered.observe`).
 :::
 
 ## Bounded reconciliation

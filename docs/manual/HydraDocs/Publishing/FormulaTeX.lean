@@ -61,6 +61,22 @@ private def symbol (fn : Expr) : MetaM String := do
   if fn.isFVar then return ← identifier (← fn.fvarId!.getUserName)
   let .const n _ := fn | throwError "Unsupported formula head {fn}"
   if n == `Sum.getLeft? then return "\\mathrm{getLeft?}"
+  if n == `Except.error then return "\\mathrm{Except.error}"
+  if n == `Subtype.val then return "\\mathrm{val}"
+  if n == `Std.ExtTreeMap then return "\\mathrm{ExtTreeMap}"
+  if n == `Std.ExtTreeSet then return "\\mathrm{ExtTreeSet}"
+  if n == `DFunLike.coe then return ""
+  if n == `ClosureOperator then return "\\mathrm{ClosureOperator}"
+  if n == `OrderHom then return "\\mathrm{OrderHom}"
+  if n == `MonoidHom then return "\\mathrm{MonoidHom}"
+  if n == `GaloisConnection then return "\\mathrm{GaloisConnection}"
+  if n == `WithTop then return "\\mathrm{WithTop}"
+  if n == `WithBot then return "\\mathrm{WithBot}"
+  if n == `Fin then return "\\mathrm{Fin}"
+  if n == `Subtype then return "\\mathrm{Subtype}"
+  if n == `SetRel.image then return "\\mathrm{image}"
+  if n == `SetRel.core then return "\\mathrm{core}"
+  if n == `Function.FactorsThrough then return "\\mathrm{FactorsThrough}"
   unless [`SetRel.comp, `Hydra.Joint.run, `Hydra.Joint.Frame, `Hydra.Demand, `Hydra.Demand.bind, `Hydra.Demand.residual,
       `Hydra.Evaluation.Discovery.lookup, `Hydra.Evaluation.Discovery.report, `Hydra.Evaluation.Discovery.coverage,
       `Hydra.Evaluation.Outcome.present, `Hydra.Evaluation.Outcome.error, `Hydra.Evaluation.Outcome.unknown,
@@ -73,9 +89,9 @@ private def symbol (fn : Expr) : MetaM String := do
       `Hydra.BackendSubstitution.observations, `Hydra.Service.denotation, `Hydra.Service.Refines,
       `Hydra.Service.prefixes, `Set, `List, `Nat, `Finset, `List.filterMap, `List.length, `Sum, `Option, `Set.range,
       `Set.image, `Stream'.Seq, `Stream'.Seq.take, `Option.some, `Option.none,
-      `Except.ok, `Except.error, `True, `False].contains n do
+      `Except.ok, `Except.error, `True, `False, `ClosureOperator, `OrderHom, `MonoidHom,
+      `GaloisConnection, `WithTop, `WithBot, `Std.ExtTreeMap, `Std.ExtTreeSet, `Fin, `Subtype].contains n do
     throwError "Unsupported formula symbol {n}"
-  if n == `Except.error then return "\\mathrm{Except.error}"
   checkFresh (.mkSimple n.getString!)
   return ← identifier n
 
@@ -128,6 +144,17 @@ private partial def render (expr : Expr) (outer : Nat := 0) : MetaM String := do
   | `Prod.mk, [a,b] => return "(" ++ (← render a) ++ ", " ++ (← render b) ++ ")"
   | `Exists, [.lam x ty body _] => binder x ty body "\\exists"
   | `Set.ofPred, [.lam x ty body _] => binder x ty body "set"
+  | `Subtype, [.lam x ty body _] =>
+    checkFresh x
+    withLocalDeclD x ty fun h => do
+      let var ← identifier x
+      return "\\{" ++ var ++ " \\colon " ++ (← render ty) ++ " \\mid " ++ (← render (body.instantiate1 h)) ++ "\\}"
+  | `DFunLike.coe, f :: xs =>
+    let fTeX ← render f 9
+    if xs.isEmpty then return fTeX
+    return fTeX ++ "(" ++ String.intercalate ",\\allowbreak " (← xs.mapM fun a => render a) ++ ")"
+  | `WithTop, [a] => return (← render a 9) ++ "^\\top"
+  | `WithBot, [a] => return (← render a 9) ++ "_\\bot"
   | `Finset.sum, [s, .lam x ty body _] =>
     checkFresh x
     withLocalDeclD x ty fun h => do
@@ -141,6 +168,13 @@ private partial def render (expr : Expr) (outer : Nat := 0) : MetaM String := do
     if args.isEmpty then return head
     return head ++ "(" ++ String.intercalate ",\\allowbreak " (← args.mapM fun a => render a) ++ ")"
 
+private def allowedClasses : List Name :=
+  [`DecidableEq, `AddCommMonoid, `CommMonoid, `Monoid, `Group, `AddCommGroup,
+   `Semiring, `CommSemiring, `Ring, `CommRing, `LE, `LT, `Preorder, `PartialOrder,
+   `LinearOrder, `SemilatticeSup, `SemilatticeInf, `Lattice, `CompleteLattice,
+   `OrderTop, `OrderBot, `Ord, `BEq, `LawfulBEq, `Hashable, `LawfulHashable,
+   `TransCmp, `LawfulEqCmp, `MonoidHomClass, `OrderHomClass, `FunLike, `DFunLike]
+
 /-- Render the proposition of a checked declaration, treating leading data and
 type parameters as fixed in context. Every proof premise stays visible. -/
 partial def formulaTeX (type : Expr) : MetaM String := do
@@ -148,15 +182,10 @@ partial def formulaTeX (type : Expr) : MetaM String := do
   let rec statement (e : Expr) : MetaM String := do
     let .forallE n ty body bi := e.consumeMData | return ← render e
     if ← isProp ty then return ← render e
-    if ty.isAppOf `Subtype || ty.isAppOf `Fin then
-      throwError "Restricted formula parameter {n} needs its domain"
     if bi.isInstImplicit then
-      unless ty.isApp && ty.appArg!.isFVar &&
-          [`DecidableEq, `AddCommMonoid, `LE].contains (ty.getAppFn.constName?.getD .anonymous) do
+      let head := ty.getAppFn.constName?.getD .anonymous
+      unless allowedClasses.contains head do
         throwError "Unsupported formula instance {ty}"
-    for d in ← getLCtx do
-      if ty.containsFVar d.fvarId && !typeFamily d.type then
-        throwError "Dependent formula parameter {n}"
     unless body.hasLooseBVar 0 do throwError "Unused formula parameter {n}"
     if !bi.isInstImplicit then checkFresh n
     withLocalDecl n bi ty fun x => statement (body.instantiate1 x)

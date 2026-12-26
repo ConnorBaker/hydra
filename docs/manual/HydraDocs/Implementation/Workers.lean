@@ -6,15 +6,11 @@ import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Core
 import HydraWorkerLaws.ExecutionAuthority.Launch
 import HydraWorkerLaws.ExecutionAuthority.Settlement
-import HydraWorkerLaws.TerminationEvidence
 import HydraElasticityPostgresLaws.Managed.RosterExpansion
 import HydraElasticitySchedulerPostgresLaws.WarmPool.PostgresHostGroup
 import HydraElasticity.WarmPool.BlockingReason
 import HydraCompletionApi.BlockingReason
-import HydraEvaluationLaws.BatchAppend
 import HydraEvaluationLaws.IetsStats
-import HydraRegistryLaws.BatchEnsure
-import HydraNotificationsLaws.Batch
 import HydraNixExecutionLaws.InputRetention
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc
@@ -42,17 +38,15 @@ import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 import HydraQueueSQLiteLaws.NamedEvaluationConsumer.Service
 import HydraAdmission.LiveAdmission
 import HydraQueueSQLite.NamedRealizationConsumer
-import HydraSystemLaws.Execution.PostgresWorkerLaunch
+import HydraCompletionPostgresLaws.Store
 import HydraSystemLaws.Placement.Pause
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Service
-import HydraElasticityLaws.WarmPool.Correspondence
 import HydraElasticityLaws.WarmPool.Contraction
 import HydraElasticityLaws.HostCapacity
 import HydraElasticityKubernetesLaws.WarmPool.Readiness
 import HydraElasticitySystemdLaws.WarmPool
 import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
-import HydraWorkerLaws.RemoteExecutor
 import HydraElasticityFilesLaws.Elasticity.Planning.Baseline.Relay.Publication
 import HydraAdmission.SweepWake
 import HydraElasticity.WarmPool
@@ -69,7 +63,6 @@ import HydraPlacementRpc.Grpc
 import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 import VersoBlueprint
 import VersoManual
-import HydraPlanningSystemdLaws.SystemdBaseline
 import HydraWorkerLaws.ExecutionAuthority.Observation
 import HydraWorkerServerLaws.Grpc
 import HydraAdmissionLaws.LiveAdmission
@@ -169,7 +162,7 @@ Guarded PostgreSQL enrollment and admission verify the pinned source pair, roste
 ## Revisiting held grants
 
 * *Bounded held-grant scans.* Held rounds (`heldRound`) scan each role's held requests numerically up to the highest held request ID observed at round start, sorting `(request, generation, operation)` and saving the cursor marker and upper bound under optimistic revision comparison even if individual visits fail (`HeldPage.lean`). Empty suffixes wrap to a fresh upper bound so later arrivals cannot starve earlier grants.
-* *Evaluation and realization held service.* Both `NamedEvaluationConsumer` (`held-evaluation-start`, `held-evaluation-service`) and `NamedRealizationConsumer` (`sqlite-held-first-page`, `sqlite-held-submission`, `sqlite-held-service`, `sqlite-held-roster`, `sqlite-held-pairs`) revisit held rows in bounded batches (`1..32` in SQLite; `1..1024` in PostgreSQL). Under faithful cursor advances, recurring winning windows with worker service on odd-separated rounds guarantee worker contact (`check-paired-held-visits`), while {bpref "scheduler-progress"}[progress under churn] remains subject to provider and scheduling assumptions.
+* *Evaluation and realization held service.* Both `NamedEvaluationConsumer` and `NamedRealizationConsumer` revisit held rows in bounded batches (`1..32` in SQLite; `1..1024` in PostgreSQL). Under faithful cursor advances, recurring winning windows with worker service on odd-separated rounds guarantee worker contact ({ref "check-paired-held-visits"}[paired held visits]), while {bpref "scheduler-progress"}[progress under churn] remains subject to provider and scheduling assumptions.
 * *Direct, managed and diagnostic adapters.* `hydra-scheduler execute-realizations` (`runFile`) pins SQLite lineage and active scope, verifies routes (`named-route-verification`, `named-queue-pin-observation`), settles retired-unused holds offline (`settleUnusedNamedSQLite`), and optionally records build/copy/substitution diagnostics in a bounded 32-entry cache (`worker-activity-read`). On PostgreSQL, `hydra-scheduler-postgres execute-realizations` (`postgres-realization-command`) visits held realization pages against a pinned route (`postgres-named-child*` guest checks). Direct workers serve `NamedAuthority.Invoke` without managed claims (`DirectJournal`, rejecting `CLAIM_AT` or accepting bound claims via operation 8 with 32-byte challenges in `NamedAuthorityGrpc.lean`); managed listeners route claims through `ManagedAuthority.Invoke` or `ManagedAdmission.Invoke` (`ManagedAdmissionGrpc.lean`, `hydra-managed-admission-postgres`).
 
 :::definition "headless-named-realization-consumer" (parent := "queue-admission-implementation") (uses := "durable-queue-admission, remote-queue-placement, jobset-recovery-no-skip, postgres-named-capacity-ledger, named-authority-exchange, authority-history-safety, named-authority-port, grpc-method-lookup") (lean := "Hydra.Completion.ResourceReservedSQLite.heldRound, Hydra.Controller.NamedRealizationConsumer.runFile, Hydra.Agent.ExecutionAuthority.openManagedWorkerAt")
@@ -256,16 +249,12 @@ Paired controller-worker traces attribute each `Start`, `Observe`, and `Settle` 
 Managed recovery (`ManagedExecution`, `ManagedJournal`) atomically binds each consumed launch permission to a unique occurrence, refuses duplicate Starts across replacements, settles holds only on retired-unused permission or retained whole-attempt quiescence, and sweeps unsettled rows at startup. Supervised, remote and PostgreSQL routed adapters (`Executor.managed`, `RemoteExecution.History`, `LaunchAuthority.routed`) require closing admission and verifying drained inventories before release.
 :::
 
-:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "worker-retirement-calls, managed-nix-lifetime, fixed-executor-admission") (lean := "Hydra.Agent.RemoteExecution.Correspondence.grant_and_enrollment_before_start, Hydra.Agent.RemoteExecution.Correspondence.drain_covers_settlement, Hydra.Agent.RemoteExecution.Correspondence.reconnection_adopts_live_work")
-Remote execution correspondence enforces pre-Start grant and enrollment ordering (`grant_and_enrollment_before_start`), requires closed admission and drained observations to cover settlement (`drain_covers_settlement`), and adopts live work across reconnects by full scope, epoch, and binding (`reconnection_adopts_live_work`).
+:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "worker-retirement-calls, managed-nix-lifetime, fixed-executor-admission") (lean := "Hydra.Agent.RemoteExecution.Launch.before_start, Hydra.Agent.RemoteExecution.History.quiet, Hydra.Agent.RemoteExecution.adopts_iff")
+Remote execution correspondence enforces pre-Start grant and enrollment ordering (`Launch.before_start`), requires closed admission and drained observations to cover settlement (`History.quiet`), and adopts live work across reconnects by full scope, epoch, and binding (`adopts_iff`).
 :::
 
-:::theorem "worker-termination-evidence" (parent := "worker-control-implementation") (uses := "managed-worker-recovery") (lean := "Hydra.Agent.TerminationEvidence.parse_render, Hydra.Agent.TerminationEvidence.parseFor_boundActor, Hydra.Agent.TerminationEvidence.parse_rejects_nonTermination")
-Typed termination evidence (`Hydra.Agent.TerminationEvidence`) restricts automatic replacement of vanished workers to explicit Pod- or host-termination proofs bound to the expected `WorkerInstance`, with injective bijective wire serialization (`parse_render`, `render_injective`, `parseFor_boundActor`). Timeout, health-check, readiness, liveness, and unreachable tokens fail validation (`parse_rejects_nonTermination`) before consulting or mutating PostgreSQL launch state.
-:::
-
-:::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "managed-worker-recovery, managed-nix-lifetime, postgres-named-grant-decision, fenced-route-refinement, worker-execution-refinement, worker-termination-evidence") (lean := "Hydra.Execution.PostgresWorkerLaunch.grant_claim_replay_settlement, Hydra.Execution.PostgresWorkerLaunch.managed_start_and_settlement")
-PostgreSQL worker launch refinement binds grants, single-use claims, replay, and settlement to one authoritative history with threaded IO states (`grant_claim_replay_settlement`) and pairs managed start with settlement over shared post-start state (`managed_start_and_settlement`). Replacement gating on verified instance-bound termination proofs lives in {bpref "worker-termination-evidence"}[worker termination evidence].
+:::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "managed-worker-recovery, managed-nix-lifetime, postgres-named-grant-decision, fenced-route-refinement, worker-execution-refinement") (lean := "Hydra.Completion.ResourceReservedPostgres.Decision.granted, Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.started, Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.settled")
+PostgreSQL worker launch refinement binds granted receipts to current or superseded assignments (`Decision.granted`), requires fresh rechecks before scoped `Start` sends (`Execution.started`), and pairs settlement with destination closure and source release (`Execution.settled`).
 :::
 
 ## Running Nix under local supervision
@@ -304,7 +293,7 @@ Worker pool scaling
 Scheduling assigns work to stable worker identities, including workers with no Pod. Scaling follows grants. Optional pressure rules can start a standby before assignment.
 
 * *Warm launch gates, PostgreSQL scalers and election.* `WarmPool` serializes turns per worker, keeps baseline and charged workers at one replica, and closes idle nonbaseline workers only at an observed cumulative grant count with zero holds (`warm-worker-launch-gate`, `WarmLedgerPostgres.lean`). Plain managed scalers (`hydra-managed-warm-scaler-postgres`, `ManagedWarmScaler.py`, `kubernetes-warm-postgres-scaler`) advance a writer epoch, refuse to displace controlled-intake or leased fleets, and coordinate failover via `scalerElection` (`electionQuietMs > intervalMs` in `ManagedWarmScalerTakeover`). Kubernetes scaling (`kubernetes-warm-worker-scaling`) pins Deployment UID, sets `hydra.io/activation` on zero-to-one growth, sets `hydra.io/scale-revision` on keep-one/contraction, and checks `Pod -> ReplicaSet -> Deployment` ownership (`Running`, `Ready=True`).
-* *Versioned contraction, rebind and readmission.* To exclude delayed contractions (`warm-pool-history`, `warm-pool-commit-safety`, `warm-pool-zero-commit`, `warm-pool-zero-fence`, `warm-pool-deployment-takeover`), every Kubernetes patch carries observed `resourceVersion` and UID (`WarmPool.py`), advancing the version on every change so an earlier zero write fails commit comparison once a successor writes one. Under `TwoPhaseCAS` (`Systemd.install`, `managed-warm-actuator`), a fixed-host systemd actuator holds a permanent `.lock` file across intent observation, PostgreSQL enrollment (`install-managed-host`, `reconcile-managed-host`), synchronous `systemctl` Start/Stop (`managed-warm-host-stop`), and explicit lease handoff (`transfer-managed-host`, `confirm-managed-host` in `managed-warm-lease`).
+* *Versioned contraction, rebind and readmission.* To exclude delayed contractions, every Kubernetes patch carries observed `resourceVersion` and UID (`WarmPool.py`), advancing the version on every change so an earlier zero write fails commit comparison once a successor writes one. Under `TwoPhaseCAS` (`Systemd.install`), a fixed-host systemd actuator holds a permanent `.lock` file across intent observation, PostgreSQL enrollment (`install-managed-host`, `reconcile-managed-host`), synchronous `systemctl` Start/Stop, and explicit lease handoff (`transfer-managed-host`, `confirm-managed-host`).
 
 :::definition "warm-pool-controller" (parent := "warm-pool-implementation") (uses := "headless-named-realization-consumer, postgres-named-capacity-ledger, warm-pool-fleet-turn, warm-pool-inspection-match, destination-publication-authority, worker-execution-authority") (lean := "Hydra.Controller.WarmPool.reconcile, Hydra.Controller.WarmPool.Postgres.Managed.openLedger, Hydra.Controller.WarmPool.Kubernetes.provider")
 The warm-pool controller (`WarmPool.reconcile`) reconciles desired worker replicas per claimant from baseline policy, held charges and pressure signals while enforcing instance-bound launch gates (`WarmPool.Postgres.Managed.openLedger`) and optional controlled intake (`Intake.provision`). Kubernetes and systemd actuators serialize writes with epoch-fenced ledger updates, Deployment UID/version preconditions or locked actuator journals, and read-only inspection (`inspectPrepared`).
@@ -330,19 +319,15 @@ Fresh Start on an advertised profile roots the staged derivation inputs in the l
 
 ## Metering, baseline relay and warm-pool correspondence
 
-* *Systemd baseline export and pressure lanes.* `SystemdBaseline` samples one unit's cgroup (`--allow-memory-only` fallback on missing CPU counters, calibrated Unix millisecond endpoint and cgroup epoch pinning in `RealizationTelemetry.lean`). `WarmPool.Pressure` partitions the fleet into balanced lanes (`lanes_balanced`), evaluates minimum-duration positive rate rules above the elapsed watermark (`accepted_iff`), and resets idle grace on extra-target turns.
+* *Pressure lanes.* `WarmPool.Pressure` partitions the fleet into balanced lanes (`lanes_balanced`), evaluates minimum-duration positive rate rules above the elapsed watermark (`accepted_iff`), and resets idle grace on extra-target turns.
 * *gRPC sampling and atomic file relay.* A dedicated `Baseline.Producer` samples outside the lock and serves 32-byte challenged `Baseline.Grpc` replies (<= 16 KiB protobuf). `Baseline.Relay` (`relayOnce`) verifies monotonic CPU counters, nondecreasing UTC, strictly advancing elapsed end and <= 65,536-byte atomic file rename before the scheduler reads the published pair (`Relay.publication`).
 
-:::theorem "warm-pool-pressure-evidence" (parent := "warm-pool-implementation") (uses := "queue-recording-forecast, phase-measurement-source, authority-call-exchange") (lean := "Hydra.Controller.Planning.SystemdBaseline.accepts_iff, Hydra.Controller.WarmPool.Pressure.accepted_iff, Hydra.Controller.Planning.Baseline.Relay.publication")
-Baseline export accepts only matching cgroup epochs with advancing elapsed time and nondecreasing CPU counters (`SystemdBaseline.accepts_iff`). Fleet pressure partitions workers into balanced lanes (`lanes_balanced`), triggers an uncharged standby only when a relay-published baseline pair (`Relay.publication`) meets duration, rate, age and watermark bounds against active source demand (`Pressure.accepted_iff`), and prevents replay of consumed intervals via the retained elapsed watermark.
+:::theorem "warm-pool-pressure-evidence" (parent := "warm-pool-implementation") (uses := "queue-recording-forecast, phase-measurement-source, authority-call-exchange") (lean := "Hydra.Controller.WarmPool.Pressure.accepted_iff, Hydra.Controller.Planning.Baseline.Relay.publication")
+Fleet pressure partitions workers into balanced lanes (`lanes_balanced`), triggers an uncharged standby only when a relay-published baseline pair (`Relay.publication`) meets duration, rate, age and watermark bounds against active source demand (`Pressure.accepted_iff`), and prevents replay of consumed intervals via the retained elapsed watermark.
 :::
 
 :::theorem "warm-pool-roster-and-host-group" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, managed-warm-worker-service") (lean := "Hydra.Controller.WarmPool.Postgres.expandClaimants_rejects_overlap, Hydra.Controller.SchedulerPostgresHost.Group.held_never_closed, Hydra.Controller.SchedulerPostgresHost.Group.duplicate_member_claimants_rejected")
 Online logical-slot expansion validation (`WarmPool.Postgres.expandClaimants`, invoked by the sole fleet expansion command `hydra-managed-warm-setup-postgres --expand-group`) rejects overlapping, duplicate, or empty claimant additions (`expandClaimants_rejects_overlap`) and preserves all existing fleet members (`expandClaimants_mem_left`) and admitted holders while bumping the warm fleet epoch. The legacy `expandRoster` / `--expand-roster` path has been removed. The elected multi-host lifecycle controller (`PostgresHostGroup`) rejects duplicate member claimants (`duplicate_member_claimants_rejected`) and never closes a currently held claimant (`held_never_closed`), updating idle or closed gates only under an active elected epoch.
-:::
-
-:::theorem "batched-sql-equivalence" (parent := "warm-pool-implementation") (uses := "durable-queue-admission, sql-completion-adapters") (lean := "Hydra.Evaluator.Journal.Batch.appendBatch_eq_appendSeq, Hydra.Realization.Registration.Batch.ensureBatch_append, Hydra.Controller.Notifications.Batch.recordBatch_append")
-These theorems prove abstract list-append homomorphism laws, not SQL adapter execution: the abstract batch specification for evaluation report journals matches sequential appends (`appendBatch_eq_appendSeq`), and the abstract batch specifications for realization intent registration (`ensureBatch_append`) and notification journal recording and acknowledgement (`recordBatch_append`, `acknowledgeBatch_append`) decompose over list append matching chunked execution.
 :::
 
 :::theorem "blocking-reason-completeness" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, sql-completion-adapters") (lean := "Hydra.Reservation.State.reserve_succeeds_iff_diagnose_isEmpty, Hydra.Completion.ResourceReservation.diagnoseNamedDemand_isEmpty_iff, Hydra.Controller.WarmPool.diagnoseHostMember_isEmpty_iff")
@@ -357,6 +342,6 @@ Local input retention pins `expected.derivationPath` through physical quiescence
 Under `PostgresHostGroup`, reconciliation reopens an unheld, non-draining gate only for a route-confirmed live `WorkerInstance` (`reopen_admits_verified_worker`) and never reopens when liveness is unconfirmed (`unconfirmed_live_never_reopens`). Under deterministic `iets` report canonicalization, removing volatile `stats` leaves canonical report bytes independent of producer telemetry (`canonicalizeReportJson_ignores_stats`) and preserves the decoded `Iets.Report` (`decodeReport_canonicalizeReportJson`).
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, warm-pool-turns, managed-warm-worker-service, managed-warm-input-retention, warm-pool-pressure-evidence, warm-pool-inspection-match, warm-pool-fleet-turn, named-authority-exchange, worker-execution-refinement, host-capacity-intent, warm-pool-roster-and-host-group") (lean := "Hydra.Controller.WarmPool.Correspondence.contraction_fences_delayed_zero, Hydra.Controller.WarmPool.Kubernetes.charged_rebind, Hydra.Controller.WarmPool.Systemd.Comparison.version")
-Warm-pool correspondence establishes that versioned contraction fences delayed zero-replica writes against subsequent holds at the matching `view.version` (`contraction_fences_delayed_zero`), preserves charged slots across Kubernetes Pod rebind (`Kubernetes.charged_rebind`), and tracks fixed-host systemd stop versions (`Systemd.Comparison.version`).
+:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, warm-pool-turns, managed-warm-worker-service, managed-warm-input-retention, warm-pool-pressure-evidence, warm-pool-inspection-match, warm-pool-fleet-turn, named-authority-exchange, worker-execution-refinement, host-capacity-intent, warm-pool-roster-and-host-group") (lean := "Hydra.Controller.WarmPool.Contraction.quiet, Hydra.Controller.WarmPool.Contraction.Closing.fenced, Hydra.Controller.WarmPool.Kubernetes.charged_rebind")
+Warm-pool correspondence establishes that closed idle gates stay quiet until commit under non-reusing version histories (`Contraction.quiet`), versioned contraction fences delayed zero-replica writes against subsequent holds (`Closing.fenced`), and charged slots persist across Kubernetes Pod rebind (`Kubernetes.charged_rebind`).
 :::

@@ -1,12 +1,5 @@
 module
 
-import HydraEvaluationLaws.Execution.CausalAdmission
-import HydraCompletionApi.GrantRecovery
-import HydraAuthorityLaws.Execution.GrantRecovery
-import HydraEvaluationLaws.Execution.JobPublication
-import HydraAuthorityLaws.Execution.RequestResolution
-import HydraSystemLaws.Execution.Denotation
-
 /-! How to read the evidence for one selected job. The order of the
 edges here controls presentation only. -/
 
@@ -42,23 +35,21 @@ public def overview : List Contribution :=
   [.policy, .snapshot, .job, .proposal, .liveGrant,
    .dispatchId, .membership, .citation, .outputs, .availability]
 
-/-- Each contribution cites the contract or theorem behind its caption. -/
-private def entry : Contribution → Role × Role × String × Lean.Name
-  | .policy => (.request, .evaluation, "permitted source", ``Hydra.StandingDemand.discharged)
-  | .snapshot => (.input, .evaluation, "input observation", ``Hydra.Evaluation.Result.membership_iff_lookup)
-  | .job => (.evaluation, .scheduling, "reported job", ``Hydra.CausalAdmission.Work.present_iff)
-  | .proposal => (.scheduling, .grant, "proposal", ``Hydra.CausalAdmission.proposed_safe)
-  | .liveGrant => (.grant, .realization, "live grant", ``Hydra.JobsetFlow.proposal_attribution)
-  | .dispatchId => (.grant, .journal, "dispatch ID",
-      ``Hydra.Completion.GrantRecovery.State.pending_dispatch_candidate_iff)
-  | .membership => (.evaluation, .history, "membership", ``Hydra.Evaluation.MembershipHistory.lookup_record_of_accepts)
-  | .citation => (.history, .publication, "citation", ``Hydra.JobPublication.citedResults_of_lookup)
-  | .outputs => (.realization, .publication, "outputs", ``Hydra.JobPublication.mem_directResults_iff)
-  | .availability => (.destination, .publication, "availability", ``Hydra.JobPublication.mem_cited_publication_iff)
+private def entry : Contribution → Role × Role × String
+  | .policy => (.request, .evaluation, "permitted source")
+  | .snapshot => (.input, .evaluation, "input observation")
+  | .job => (.evaluation, .scheduling, "reported job")
+  | .proposal => (.scheduling, .grant, "proposal")
+  | .liveGrant => (.grant, .realization, "live grant")
+  | .dispatchId => (.grant, .journal, "dispatch ID")
+  | .membership => (.evaluation, .history, "membership")
+  | .citation => (.history, .publication, "citation")
+  | .outputs => (.realization, .publication, "outputs")
+  | .availability => (.destination, .publication, "availability")
 
 public def Contribution.source (c : Contribution) : Role := (entry c).1
 public def Contribution.target (c : Contribution) : Role := (entry c).2.1
-public def contribution (c : Contribution) : String := (entry c).2.2.1
+public def contribution (c : Contribution) : String := (entry c).2.2
 
 example : roles.Nodup := by decide
 example : overview.Nodup := by decide

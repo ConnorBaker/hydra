@@ -14,7 +14,7 @@ This survey compares Hydra’s {ref "semantics"}[observations], {ref "interfaces
 
 # Scope and findings
 
-The historical source census (pre-split baseline; run `lean --run packaging/LeanImports.lean --targets` for current package and service targets) covers 878 package modules in 108 libraries and 13 service roots, across 21 responsibility families. The corresponding compiled census reports the defining libraries of imports and kernel references in types and available bodies. Individual comparisons use scoped proofs and counterexamples. The repository's `docs/manual/library-reuse-evidence.md` records which checks ran at each stage.
+Run `lean --run packaging/LeanImports.lean --targets` for the current package and service targets. The corresponding compiled census reports the defining libraries of imports and kernel references in types and available bodies. Individual comparisons use scoped proofs and counterexamples. The repository's `docs/manual/library-reuse-evidence.md` records which checks ran at each stage.
 
 :::table +header
 * * Responsibility
@@ -221,21 +221,19 @@ The codebase targets the pinned Lean toolchain (`lean-toolchain`), `lean-beam` (
 
 ## Completed Waves 3–6 changes and follow-up queues
 
-Phase 2 Waves 1–3 landed `HydraSemantics` shared algebras, `BlobChunk`/`PullSession`, `HydraSessions` EPP templates, `UnaryEndpoint`/`Framed`/`PairedUnary*`, `Cslib.FinFun`/`ClosureOperator`, `OrderWire`/`CheckedOrder`, `HydraWeb.Jobsets.Remote`, polymorphic `[Monad m]` + `Cslib.FreeM`/`IsMonadHom` (`Reader`, `Notifications`, `HydraQueue`), persistent SQL FFI drivers, and `HydraFoundationProof.{WP,Mutex}` (`EST.lean` retired; zero `import all Init.System.*` or `Std.Sync.Mutex` outside `packages/foundation/proof/`). Phase 3 Waves 4–5 completed `HydraWebGatewayLaws.Http.AsyncBridge` (isolating `import all Std.Async.Basic` across gateway and system laws), rolled `HydraFoundation.Config` out to `HydraPlanningFiles.PhaseTelemetry`, `HydraElasticityScheduler{,Postgres}`, `HydraDirectoryScheduler`, `HydraDeliveryNix.Store.NamedReceipt.Receiver`, and `HydraWorkerMain`, migrated `ReservationGrant`, `CompletionRecovery`, `Reconciliation`, `JobsetGateway`, `WorkerControl/Exchange.realizes_log`, `DeliveryRpc`, `RegistryRpc`, and `EvaluationRpc/Start`, added `PQsendQuery` multi-`SELECT` drain in `postgres_ffi.c` + `Hydra.Sql.decodeUInt64` deduplication, flattened remaining `ExceptT`/`OptionT` flows, adopted single-pass `Order.validate` in `NamedDelivery`, and completed the workspace-wide `Hydra.WP.*` overflow sweep. As a verified negative boundary, `HydraCompletionApi/ResourceReservation` and `HydraPlacementApi/Snapshot` intentionally keep discrete sorted arrays rather than `Cslib.FinFun`/`Std.HashMap` because `isRuntime = true` packages prohibit `Cslib`, omitted keys (`NULL` / `limit + 1`) differ from `0`, and `HydraPlacementLaws` relies on `[DecidableEq]`.
+`HydraFoundation.Config` and `Std.TreeMap`/`Std.TreeSet` are preferred over bespoke sorted-array set/map invariants and raw `getObjVal*` decoders. Pinned `Mathlib`, `Batteries`, `Cslib`, and `Std` libraries are available where their algebraic or data-structure abstractions simplify the specification or runtime code.
 
 :::table +header
-* * Queue
-  * Phase 3 final status (`packages/` and `services/`)
-* * Queue A (`HydraFoundationProof.{WP,Mutex}`)
-  * *Completed.* Retired `EST.lean`, isolated `import all Init.System.*` and `Std.Sync.Mutex` inside `packages/foundation/proof/`, and swept compute and non-compute `-laws` modules onto `Hydra.WP.*` (preserving intentional `Except`/`Status` helpers)
-* * Queue B (boundary placement & `Mathlib` isolation)
-  * *Completed.* Moved `apply_validated` to `HydraEvaluationLaws`, split `Subscribers`/`SubscriberController` into `HydraAdmissionSQLite`, replaced `LaunchScope.resolve_expected` with `Hydra.Agent.LaunchScope.resolve_exact` (`HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging`) over `resolveExact`, and kept zero `Mathlib`/`Cslib` imports in runtime `implementations/` and `services/`
-* * Queue C (`ExceptT`/`OptionT`/`ReaderT`, `[Monad m]`, `FreeM`)
-  * *Completed (within intentional atomic/`unfold` boundaries).* Lifted `ReportRanges.Reader`, `HydraNotifications`, and `HydraQueue` onto `[Monad m]` + `Cslib.FreeM`/`IsMonadHom` and flattened remaining `IO (Except/Option ...)` flows across control, compute, storage, and web packages
-* * Queue D (JSON decoders & CLI)
-  * *Completed across runtime decoders.* Migrated remaining runtime `getObjVal*` decoders onto `HydraFoundation.Config` and `HydraWorkerMain` onto `rejectUnknownFields` (keeping `Baseline.generate`, `RecordingFile`, and `BuildIngress` `getObjValAs?` where `HydraSystemLaws` signatures expose them; all non-specialized service binaries use `HydraFoundation.Cli`)
-* * Queue E (shared algebras, protocols & SQL FFI)
-  * *Landed (persistent SQL C-FFI pools live).* Delivered shared algebras, EPP templates, `UnaryEndpoint`, `AsyncBridge`, `Order.validate` in `NamedDelivery/{Issue,Direct}`, `PQsendQuery` multi-`SELECT` + `decodeUInt64` deduplication, `Hydra.WP` sweeps, and live production cutover to statically linked persistent in-process `HydraSqlPostgresFfi` (`libpq`, 1 writer + 3 round-robin readers opened outside the global cache mutex) and `HydraSqlSQLiteFfi` (`libsqlite3`, `Keccak-f[1600]` `sha3`, `clear_temp_objects`, inode tracking) pools with `0600` inline-password `pg_service.conf` permission enforcement
+* * Area
+  * Current status
+* * Weakest-precondition proofs (`HydraFoundationProof.{WP,Mutex}`)
+  * Built on `Std.WP`/`vcgen`; `import all Init.System.*` and `Std.Sync.Mutex` isolated inside `packages/foundation/proof/`
+* * Boundary placement & library reuse
+  * `Mathlib`, `Batteries`, `Cslib`, and `Std.TreeMap` available in both specification and runtime packages; `ResourceReservation` and `Snapshot` are eligible to replace sorted-array invariants with `Std.TreeMap`
+* * Monadic effects & codecs
+  * `[Monad m]` + `Cslib.FreeM`/`IsMonadHom` used across `ReportRanges.Reader`, `HydraNotifications`, and `HydraQueue`; runtime JSON decoders migrate onto `HydraFoundation.Config` / `deriving StrictJson` (no exemption for `Baseline.generate`, `RecordingFile`, or `BuildIngress`)
+* * SQL C-FFI & protocols
+  * Persistent `HydraSqlPostgresFfi` (`libpq`) and `HydraSqlSQLiteFfi` (`libsqlite3`) pools active; `HydraTransport.Grpc` and `HydraSessions` templates shared across services
 :::
 
 # Verify a candidate

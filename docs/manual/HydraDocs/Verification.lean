@@ -234,7 +234,7 @@ The registry has two caller contracts. `api` binds a trigger to its original eva
 * Use the responsibility for the family directory, then the role of the leaf. Use `api` for caller contracts, `session` for interaction models, and `laws` for proofs. Under `implementations/`, name a concrete adapter for its technology or role, such as `grpc`, `storage-postgres`, or `sqlite-loopback`.
 * Use hyphenated `hydra-lib-*` names for libraries and `hydra-<role>` for service targets under `services/<role>/`. A service entry module uses `Hydra<Role>Main`. Each library owns a distinct Lean module root. Declaration namespaces follow the concept they define, which can span modules and providers.
 * Show the public command in its help and examples. Reserve `-unwrapped` selectors for the underlying service build. When a wrapper selects a backend or provisions tools, describe that choice at the selector and keep the service's wire identity available to its callers.
-* Treat existing imports, declarations, JSON keys, and protobuf names as compatibility boundaries. Add a canonical name when the owning responsibility changes and migrate callers that use the new name. Keep Blueprint anchors stable and make the visible titles and diagram captions describe the observations established by their evidence.
+* Prefer one canonical name per responsibility; when refactoring internal Lean declarations or imports, migrate callers directly and remove obsolete aliases. Keep external wire formats (JSON keys and protobuf names) explicit, keep Blueprint anchors stable, and make visible titles and diagram captions describe the observations established by their evidence.
 
 ### Trace a placement proposal
 %%%

@@ -16,6 +16,24 @@ public structure Transition where
   target : Name
   deriving Repr, DecidableEq
 
+/-- Value-level finite transition table for parametric session diagrams,
+avoiding the need for bespoke GADT `Phase`/`Message` inductives per RPC. -/
+public structure TransitionTable where
+  states : Array String
+  edges : Array (String × String × String)
+  deriving Repr, DecidableEq
+
+/-- Validate a value-level finite transition table before rendering. -/
+public def fromTable (table : TransitionTable) : Except String (Array String × Array (String × Nat × Nat)) := do
+  if table.states.isEmpty then throw "session diagram: empty state table"
+  let edges ← table.edges.mapM fun (src, dst, label) => do
+    let some s := table.states.idxOf? src
+      | throw s!"session diagram: unknown source state '{src}'"
+    let some t := table.states.idxOf? dst
+      | throw s!"session diagram: unknown target state '{dst}'"
+    pure (label, s, t)
+  pure (table.states, edges)
+
 private def phaseOf (states : Array Name) (messageCtor : Name) (index : Expr) : MetaM Name := do
   let index ← whnf index
   if let some head := index.getAppFn.constName? then
