@@ -341,5 +341,3 @@ def run : List String → IO Unit
   | _ => throw (IO.userError "expected a worker-admission test phase")
 
 end HydraWorkerAdmissionTest
-
-def main := HydraWorkerAdmissionTest.run

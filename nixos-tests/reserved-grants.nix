@@ -51,14 +51,14 @@ in
     start_all()
     timeout = timedelta(seconds=30)
     directory = "/var/lib/hydra-reserved-grants"
-    verifier = "${pkgs.lib.getExe leanPrograms.hydra-check-reserved-grants}"
+    verifier = "${pkgs.lib.getExe leanPrograms.hydra-check-suite}"
     env = "${pkgs.coreutils}/bin/env"
     psql = "${postgresql}/bin/psql"
     single = ["PGHOST=database", "PGDATABASE=${oneSlot}", "PGUSER=${oneSlot}"]
     larger = ["PGHOST=database", "PGDATABASE=${twoSlots}", "PGUSER=${twoSlots}"]
     visibility = ["PGHOST=database", "PGDATABASE=${visibility}", "PGUSER=${visibility}"]
-    postgres = [verifier, "postgres", psql]
-    sqlite = [verifier, "sqlite", "${pkgs.sqlite}/bin/sqlite3"]
+    postgres = [verifier, "reserved-grants", "postgres", psql]
+    sqlite = [verifier, "reserved-grants", "sqlite", "${pkgs.sqlite}/bin/sqlite3"]
 
     database.wait_for_unit("postgresql-setup.service")
     database.wait_for_open_port(5432)

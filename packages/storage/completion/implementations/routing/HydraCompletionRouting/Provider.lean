@@ -40,6 +40,34 @@ public def Provider.observe (provider : Provider) (scope : String) : IO Promotio
   | .sqlite executable database => PromotionRoute.SQLite.observe executable database scope
   | .postgres service identity _ => PromotionRoute.Postgres.observeNamed service.transaction identity scope
 
+/-- Derive the next promotion `Request` from a committed `PromotionRoute.View`.
+For an `.active` route, advances `epoch` by 1 using operation
+`auto-promote-epoch-<next>` and preserves the active watermark.
+For a `.pending` route matching `scope`, returns that exact request for
+idempotent recovery. Returns `none` when `scope` is `.unknown` or empty. -/
+public def discoverPromotionRequest? (scope candidateWriter : String)
+    (view : PromotionRoute.View) : Option Promotion.Request :=
+  if scope.isEmpty || candidateWriter.isEmpty then none
+  else match view with
+    | .unknown => none
+    | .pending request =>
+      if request.scope == scope then some request else none
+    | .active route watermark =>
+      let nextEpoch := route.epoch + 1
+      some {
+        operation := s!"auto-promote-epoch-{nextEpoch}"
+        scope
+        expected := route
+        candidate := ⟨candidateWriter, nextEpoch⟩
+        watermark
+      }
+
+/-- Observe the route authority for `scope` and derive the next promotion
+`Request` dynamically from its committed epoch. -/
+public def Provider.discoverRequest (provider : Provider) (scope candidateWriter : String) :
+    IO (Option Promotion.Request) := do
+  return discoverPromotionRequest? scope candidateWriter (← provider.observe scope)
+
 /-- Open an exact route authority for provisioning or promotion. SQL checks
 identity at each authoritative operation on the external backend. -/
 public def Provider.openStore (provider : Provider) : IO PromotionRoute.Store := do

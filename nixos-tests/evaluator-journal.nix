@@ -7,7 +7,7 @@
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
-  verifier = pkgs.lib.getExe leanPrograms.hydra-check-evaluator-journal;
+  verifier = "${pkgs.lib.getExe leanPrograms.hydra-check-suite} evaluator-journal";
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   port = 50053;
   addressFor = node: "${node.networking.primaryIPAddress}:${toString port}";
@@ -146,7 +146,7 @@ in
         )
         evaluator.succeed(shlex.join([
             *nix_environment, "IETS_NIX_FALLBACK=never", "IETS_CACHE=false",
-            "${verifier}", "capture-iets", "${sqlite}", "${reports}", "${pkgs.lib.getExe iets}",
+            *shlex.split("${verifier}"), "capture-iets", "${sqlite}", "${reports}", "${pkgs.lib.getExe iets}",
             *${builtins.toJSON evalArgs}, "${jobset}",
         ]), timeout=timeout)
         controller.succeed(f"${verifier} verify-iets {evaluator_address}", timeout=timeout)

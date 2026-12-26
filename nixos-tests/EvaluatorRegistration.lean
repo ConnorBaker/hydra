@@ -324,5 +324,3 @@ def run : List String → IO Unit
   | _ => throw (IO.userError "expected capture, ready, register, resume, realize, complete, pending, or history")
 
 end HydraEvaluatorRegistrationTest
-
-def main := HydraEvaluatorRegistrationTest.run

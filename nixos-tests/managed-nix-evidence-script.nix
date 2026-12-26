@@ -73,7 +73,7 @@ in
 
   def control(mode, output=""):
       machine.succeed(shlex.join([
-          "${pkgs.lib.getExe leanPrograms.hydra-check-managed-nix-evidence}", mode, str(port),
+          "${pkgs.lib.getExe leanPrograms.hydra-check-suite}", "managed-nix-evidence", mode, str(port),
           "${sqlite}", database, name, drv, output, receipt_path, "${system}",
           "${nix}", "${pkgs.nix}/bin/nix-store",
       ]), timeout=timeout)
@@ -140,7 +140,7 @@ in
       root = f"{state}/joint-{stage}"
       machine.succeed(f"install -d -m 0700 {root}")
       result = machine.succeed(shlex.join([
-          "${pkgs.lib.getExe leanPrograms.hydra-check-managed-nix-evidence}", "--joint",
+          "${pkgs.lib.getExe leanPrograms.hydra-check-suite}", "managed-nix-evidence", "--joint",
           action, "${sqlite}", root, joint_drv, "${nix}", "${pkgs.nix}/bin/nix-store",
           "${systemdRun}", "${workerBin}",
       ]), timeout=timeout)
@@ -185,7 +185,7 @@ in
 
   def joint_rpc(mode):
       machine.succeed(shlex.join([
-          "${pkgs.lib.getExe leanPrograms.hydra-check-managed-nix-evidence}", "--joint-rpc",
+          "${pkgs.lib.getExe leanPrograms.hydra-check-suite}", "managed-nix-evidence", "--joint-rpc",
           mode, str(joint_port), "${sqlite}", rpc, joint_drv, "${system}",
           "${nix}", "${pkgs.nix}/bin/nix-store",
       ]), timeout=timeout)

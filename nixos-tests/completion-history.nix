@@ -20,7 +20,7 @@ in
   nodes.controller.virtualisation = {
     memorySize = 2048;
     additionalPaths = [
-      leanPrograms.hydra-check-completion-history
+      leanPrograms.hydra-check-suite
       postgresql
       pkgs.sqlite
     ];
@@ -29,7 +29,7 @@ in
   nodes.contender.virtualisation = {
     memorySize = 2048;
     additionalPaths = [
-      leanPrograms.hydra-check-completion-history
+      leanPrograms.hydra-check-suite
       postgresql
     ];
   };
@@ -64,7 +64,7 @@ in
     readiness_deadline = timedelta(seconds=20)
     command_deadline = timedelta(seconds=45)
     barrier_deadline = timedelta(seconds=30)
-    verifier = "${pkgs.lib.getExe leanPrograms.hydra-check-completion-history}"
+    verifier = "${pkgs.lib.getExe leanPrograms.hydra-check-suite} completion-history"
     directory = "/var/lib/hydra-completion-test"
     env = "${pkgs.coreutils}/bin/env"
     psql = "${postgresql}/bin/psql"
@@ -125,10 +125,10 @@ in
         controller.succeed(f"test ! -s {reply}", timeout=readiness_deadline)
 
     def check_recovery(engine, adapter_args, environment):
-        crash_before_reply(engine, [verifier, "prepare", engine, *adapter_args], environment)
+        crash_before_reply(engine, [*verifier.split(), "prepare", engine, *adapter_args], environment)
         run(controller, [
             env, *environment,
-            verifier, "recover", engine, *adapter_args,
+            *verifier.split(), "recover", engine, *adapter_args,
         ])
 
     with subtest("Recover from controller failure using remote PostgreSQL"):
@@ -138,7 +138,7 @@ in
         check_recovery("sqlite", ["${pkgs.sqlite}/bin/sqlite3", f"{directory}/history.sqlite"], [])
 
     def guarded(operation, *args):
-        return [env, *postgres_environment, verifier, operation, psql, *args]
+        return [env, *postgres_environment, *verifier.split(), operation, psql, *args]
 
     sql_client = [env, *postgres_environment, psql, *psql_options]
     assignment_query = "WITH granted AS"
@@ -252,7 +252,7 @@ in
         run(contender, guarded("guarded-race-recover"))
 
     def recoverable(engine, adapter_args, *command):
-        return [verifier, "recoverable", engine, *adapter_args, *command]
+        return [*verifier.split(), "recoverable", engine, *adapter_args, *command]
 
     def verify_reopened_grant(engine, adapter_args, environment):
         crash_before_reply(f"recoverable-{engine}", recoverable(engine, adapter_args, "prepare"), environment)
@@ -283,7 +283,7 @@ in
         run(controller, recoverable("sqlite", args, "finish", reply.removesuffix("\n")))
 
     def check_dispatch_discovery(engine, adapter_args, environment, reader):
-        command = [verifier, "discovery", engine, *adapter_args]
+        command = [*verifier.split(), "discovery", engine, *adapter_args]
         crash_before_reply(f"discovery-{engine}", [*command, "prepare"], environment)
         run(reader, [env, *environment, *command, "reopen"])
 

@@ -15,6 +15,8 @@ import Lean.Data.Json
 import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import HydraCompletionSQLiteLaws.Store
 
+namespace HydraNixpkgsReleaseJournalTest
+
 open Lean Hydra.Controller Hydra.Evaluator
 
 private abbrev RawReader := Journal.Reader ByteArray ByteArray ByteArray
@@ -696,6 +698,8 @@ private def command (id : JournalAuthority.Id) : List String → IO Unit
       pure ()
   | _ => throw (IO.userError "expected capture, ready, verify, verify-copy, verify-standing, reject-source, provision, enroll, dispatch or release")
 
-def main (args : List String) : IO Unit := do
+def run (args : List String) : IO Unit := do
   let authority :: rest := args | throw (IO.userError "expected protected journal authority")
   command (← IO.ofExcept (JournalAuthority.parse authority)) rest
+
+end HydraNixpkgsReleaseJournalTest

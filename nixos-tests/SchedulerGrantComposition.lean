@@ -8,6 +8,8 @@ import HydraTransport.Grpc.Connection
 import HydraPlacementRpcLaws.Grpc
 import HydraAdmissionLaws.LiveAdmission
 
+namespace HydraSchedulerGrantCompositionTest
+
 open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra.Scheduler (Snapshot)
@@ -185,7 +187,7 @@ private def portNumber (value : String) : IO UInt16 := do
   expect (port > 0 && port < UInt16.size) "port number out of range"
   return port.toUInt16
 
-def main : List String → IO Unit
+def run : List String → IO Unit
   | ["check-bindings"] => checkBindings
   | ["race", host, port, sqlite, journal, authority] => do
     checkBindings
@@ -195,3 +197,5 @@ def main : List String → IO Unit
   | ["serve-no-status", host, port] => do
     serveWithoutStatus host (← portNumber port)
   | _ => throw (IO.userError "expected check-bindings, race, check-peer, or serve-no-status")
+
+end HydraSchedulerGrantCompositionTest

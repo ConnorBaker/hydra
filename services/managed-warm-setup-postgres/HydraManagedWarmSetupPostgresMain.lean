@@ -205,8 +205,7 @@ private def hasTableRo (tx : ReadOnlyTx) (rel : String) : IO Bool := do
 
 private def hasGroupPoolRo (tx : ReadOnlyTx) : IO Bool := do
   match ← tx.query s!"SELECT to_regclass('{ResourceReservedPostgres.table}.group_evaluation_pool') IS NOT NULL" with
-  | "t" => return true
-  | "f" => return false
+  | "t" => return true | "f" => return false
   | _ => throw (IO.userError "unconfirmed group evaluation pool check")
 
 private def reportRo (role : String) (tx : ReadOnlyTx) : IO Unit := do
@@ -313,6 +312,46 @@ private structure DbIdentity where
   sysId : String
   deriving DecidableEq, Lean.FromJson, Lean.ToJson
 
+private structure DbPresenceRow extends DbIdentity where
+  present : Bool
+  deriving Lean.FromJson
+
+private structure DbOidRow extends DbIdentity where
+  oid : Nat
+  deriving Lean.FromJson
+
+private structure HashedLookupRow where
+  kindMatch : Bool
+  intentMatch : Bool
+  payload : String
+  deriving Lean.FromJson
+
+private def recordHashedRecord (tx : WriteTx) (schema tableName payloadCol triggerName triggerMsg
+    kind : String) (raw : Json) (payload conflictMsg : String) (createSchema : Bool := false) : IO Unit := do
+  let (intentSql, kindSql, payloadSql, full) :=
+    ((PgHex.ofBytes (canonicalIntentBytes kind raw)).sqlBytea, sqlText kind, sqlText payload, s!"{schema}.{tableName}")
+  let schemaDdl := if createSchema then s!"CREATE SCHEMA IF NOT EXISTS {schema};\n" else ""
+  let sql := s!"{schemaDdl}CREATE TABLE IF NOT EXISTS {full} (
+      intent_hash text PRIMARY KEY, kind text NOT NULL, intent_json bytea NOT NULL, {payloadCol} text NOT NULL);
+    {Hydra.Sql.Postgres.immutableTableTriggerSql schema triggerName triggerName tableName triggerMsg (ifMissing := true)}
+    INSERT INTO {full} (intent_hash, kind, intent_json, {payloadCol})
+    VALUES (encode(sha256({intentSql}), 'hex'), {kindSql}, {intentSql}, {payloadSql}) ON CONFLICT (intent_hash) DO NOTHING;
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM {full} WHERE intent_hash = encode(sha256({intentSql}), 'hex')
+      AND kind = {kindSql} AND intent_json = {intentSql} AND {payloadCol} = {payloadSql})
+    THEN 'recorded' ELSE 'conflict' END"
+  unless (← tx.exec sql) == "recorded" do throw (IO.userError conflictMsg)
+
+private def lookupHashedRecordRo (tx : ReadOnlyTx) (fullName payloadCol kind : String)
+    (raw : Json) (mismatchMsg : String) : IO (Option String) := do
+  let intentSql := (PgHex.ofBytes (canonicalIntentBytes kind raw)).sqlBytea
+  let reply ← tx.query s!"SELECT COALESCE((SELECT json_build_object(
+    'kindMatch', kind = {sqlText kind}, 'intentMatch', intent_json = {intentSql}, 'payload', {payloadCol})::text
+    FROM {fullName} WHERE intent_hash = encode(sha256({intentSql}), 'hex')), 'missing')"
+  if reply == "missing" || reply.isEmpty then return none
+  let row : HashedLookupRow ← IO.ofExcept ((Json.parse reply).bind Lean.fromJson?)
+  unless row.kindMatch && row.intentMatch do throw (IO.userError mismatchMsg)
+  return some row.payload
+
 private structure PlannedPins where
   evalOrigin : OriginPair
   destOrigin : Option OriginPair := none
@@ -349,108 +388,65 @@ private def precommittedMatches (expected : PlannedPins) : Option (Bool × Optio
   | some (_, some q) => q == expected
   | some (_, none) => false
 
-private def precommitIntent (tx : WriteTx) (kind : String) (raw : Json) (planned : PlannedPins) : IO Unit := do
-  let intentSql := (PgHex.ofBytes (canonicalIntentBytes kind raw)).sqlBytea
-  let kindSql := sqlText kind
-  let plannedSql := sqlText (toJson planned).compress
-  let sql := s!"
-    CREATE SCHEMA IF NOT EXISTS hydra_installation_intent;
-    CREATE TABLE IF NOT EXISTS hydra_installation_intent.precommitted (
-      intent_hash text PRIMARY KEY, kind text NOT NULL, intent_json bytea NOT NULL, planned_pins text NOT NULL);
-    {Hydra.Sql.Postgres.immutableTableTriggerSql "hydra_installation_intent" "retain_precommitted_intents" "retain_precommitted_intents" "precommitted" "immutable precommitted installation intent" (ifMissing := true)}
-    INSERT INTO hydra_installation_intent.precommitted (intent_hash, kind, intent_json, planned_pins)
-    VALUES (encode(sha256({intentSql}), 'hex'), {kindSql}, {intentSql}, {plannedSql})
-    ON CONFLICT (intent_hash) DO NOTHING;
-    SELECT CASE WHEN EXISTS (
-      SELECT 1 FROM hydra_installation_intent.precommitted
-      WHERE intent_hash = encode(sha256({intentSql}), 'hex')
-        AND kind = {kindSql} AND intent_json = {intentSql} AND planned_pins = {plannedSql})
-    THEN 'recorded' ELSE 'conflict' END"
-  unless (← tx.exec sql) == "recorded" do
-    throw (IO.userError s!"conflicting precommitted installation intent for {kind}")
+private def precommitIntent (tx : WriteTx) (kind : String) (raw : Json) (planned : PlannedPins) : IO Unit :=
+  recordHashedRecord tx "hydra_installation_intent" "precommitted" "planned_pins"
+    "retain_precommitted_intents" "immutable precommitted installation intent"
+    kind raw (toJson planned).compress s!"conflicting precommitted installation intent for {kind}" (createSchema := true)
 
 private def readPrecommittedRo (tx : ReadOnlyTx) (kind : InstallKind) (raw : Json)
     (allowExistingApp : Bool := false) : IO (Option (Bool × Option PlannedPins)) := do
   let hasApp := (← tx.query "SELECT EXISTS (SELECT FROM pg_namespace WHERE starts_with(nspname,'hydra_') AND nspname <> 'hydra_installation_intent')") == "t"
   unless ← hasTableRo tx "hydra_installation_intent.precommitted" do
     return if hasApp && !allowExistingApp then some (true, none) else none
-  let intentSql := (PgHex.ofBytes (canonicalIntentBytes kind.label raw)).sqlBytea
-  let reply ← tx.query s!"
-    SELECT COALESCE((
-      SELECT json_build_object(
-        'kindMatch', kind = {sqlText kind.label},
-        'intentMatch', intent_json = {intentSql},
-        'planned', planned_pins)::text
-      FROM hydra_installation_intent.precommitted
-      WHERE intent_hash = encode(sha256({intentSql}), 'hex')), 'missing')"
-  if reply == "missing" || reply.isEmpty then
+  let some plannedRaw ← lookupHashedRecordRo tx "hydra_installation_intent.precommitted" "planned_pins" kind.label raw
+      s!"precommitted installation intent mismatch for {kind.label}" | do
     if allowExistingApp then return none
-    let total ← tx.query "SELECT count(*) FROM hydra_installation_intent.precommitted"
-    if total != "0" || hasApp then
+    if (← tx.query "SELECT count(*) FROM hydra_installation_intent.precommitted") != "0" || hasApp then
       throw (IO.userError s!"foreign or conflicting precommitted installation intent for {kind.label}")
     return none
-  let obj ← IO.ofExcept (Json.parse reply)
-  unless (← IO.ofExcept (obj.getObjValAs? Bool "kindMatch")) &&
-         (← IO.ofExcept (obj.getObjValAs? Bool "intentMatch")) do
-    throw (IO.userError s!"precommitted installation intent mismatch for {kind.label}")
-  let planned : PlannedPins ← IO.ofExcept ((Json.parse (← IO.ofExcept (obj.getObjValAs? String "planned"))).bind Lean.fromJson?)
-  return some (hasApp, some planned)
+  return some (hasApp, some (← IO.ofExcept ((Json.parse plannedRaw).bind Lean.fromJson?)))
 
-private def resumePrecommitted (w : TripleWrite) (kind : InstallKind) (raw : Json)
-    (srcInfo ledInfo manInfo : DbIdentity × Nat) : IO PlannedPins := do
-  let ro := w.toReadOnly
+private def verifyPrecommittedRo (ro : TripleReadOnly) (kind : InstallKind) (raw : Json)
+    (srcInfo ledInfo manInfo : DbIdentity × Nat) :
+    IO (PlannedPins × Option (Bool × Option PlannedPins) × Option (Bool × Option PlannedPins)) := do
   let some (_, some p) ← readPrecommittedRo ro.managed kind raw (allowExistingApp := kind == .attachGroup)
     | throw (IO.userError s!"cannot continue {kind.label}: missing matching precommitted installation intent on managed")
   verifyPlannedIdentities p srcInfo ledInfo manInfo
-  let srcPre ← readPrecommittedRo ro.source kind raw
-  let ledPre ← readPrecommittedRo ro.ledger kind raw
+  let (srcPre, ledPre) := (← readPrecommittedRo ro.source kind raw, ← readPrecommittedRo ro.ledger kind raw)
   unless precommittedMatches p srcPre && precommittedMatches p ledPre do
     throw (IO.userError s!"cannot continue {kind.label}: conflicting or unrecorded partial schemas on source or ledger")
   requireLegacyPrecommitted kind.label p srcPre ledPre
+  return (p, srcPre, ledPre)
+
+private def resumePrecommitted (w : TripleWrite) (kind : InstallKind) (raw : Json)
+    (srcInfo ledInfo manInfo : DbIdentity × Nat) : IO PlannedPins := do
+  let (p, srcPre, ledPre) ← verifyPrecommittedRo w.toReadOnly kind raw srcInfo ledInfo manInfo
   if srcPre.isNone then precommitIntent w.source kind.label raw p
   if ledPre.isNone then precommitIntent w.ledger kind.label raw p
   return p
 
-private def recordInstallationReceipt (tx : WriteTx) (kind : String) (raw receipt : Json) : IO Unit := do
-  let table := ResourceReservedPostgres.table
-  let ddl := s!"
-    CREATE TABLE IF NOT EXISTS {table}.installation_receipts (
-      intent_hash text PRIMARY KEY, kind text NOT NULL, intent_json bytea NOT NULL, receipt_json text NOT NULL);
-    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_installation_receipts" "retain_installation_receipts" "installation_receipts" "immutable installation receipt" (ifMissing := true)}
-    SELECT 'installed'"
-  unless (← tx.exec ddl) == "installed" do throw (IO.userError "unconfirmed installation_receipts installation")
-  let intentSql := (PgHex.ofBytes (canonicalIntentBytes kind raw)).sqlBytea
-  let kindSql := sqlText kind
-  let receiptSql := sqlText receipt.compress
-  let sql := s!"
-    INSERT INTO {table}.installation_receipts (intent_hash, kind, intent_json, receipt_json)
-    VALUES (encode(sha256({intentSql}), 'hex'), {kindSql}, {intentSql}, {receiptSql})
-    ON CONFLICT (intent_hash) DO NOTHING;
-    SELECT CASE WHEN EXISTS (
-      SELECT 1 FROM {table}.installation_receipts
-      WHERE intent_hash = encode(sha256({intentSql}), 'hex')
-        AND kind = {kindSql} AND intent_json = {intentSql} AND receipt_json = {receiptSql})
-    THEN 'recorded' ELSE 'conflict' END"
-  unless (← tx.exec sql) == "recorded" do
-    throw (IO.userError s!"conflicting installation receipt for {kind} intent")
+private def recordInstallationReceipt (tx : WriteTx) (kind : String) (raw receipt : Json) : IO Unit :=
+  recordHashedRecord tx ResourceReservedPostgres.table "installation_receipts" "receipt_json"
+    "retain_installation_receipts" "immutable installation receipt"
+    kind raw receipt.compress s!"conflicting installation receipt for {kind} intent"
 
-private def inspectPresentRo (role : String) (tx : ReadOnlyTx) : IO (String × String × Bool) := do
-  let obj ← IO.ofExcept <| Json.parse (← tx.query "SELECT json_build_object(
+private def queryDbRowRo {α : Type} [Lean.FromJson α] (tx : ReadOnlyTx) (extraCol : String) : IO α := do
+  let raw ← tx.query s!"SELECT json_build_object(
     'db', current_database(),
     'sysId', (SELECT system_identifier::text FROM pg_control_system()),
-    'present', EXISTS (SELECT FROM pg_namespace WHERE starts_with(nspname,'hydra_') AND nspname <> 'hydra_installation_intent'))")
-  let db ← IO.ofExcept (obj.getObjValAs? String "db")
-  let present ← IO.ofExcept (obj.getObjValAs? Bool "present")
-  unless present do throw (IO.userError s!"{role} database {toJson db} is missing Hydra schemas")
-  return (db, ← IO.ofExcept (obj.getObjValAs? String "sysId"), present)
+    {extraCol})"
+  IO.ofExcept ((Json.parse raw).bind Lean.fromJson?)
+
+private def inspectPresentRo (role : String) (tx : ReadOnlyTx) : IO DbIdentity := do
+  let row : DbPresenceRow ← queryDbRowRo tx
+    "'present', EXISTS (SELECT FROM pg_namespace WHERE starts_with(nspname,'hydra_') AND nspname <> 'hydra_installation_intent')"
+  unless row.present do throw (IO.userError s!"{role} database {toJson row.db} is missing Hydra schemas")
+  return row.toDbIdentity
 
 private def inspectIdentityRo (tx : ReadOnlyTx) : IO (DbIdentity × Nat) := do
-  let obj ← IO.ofExcept <| Json.parse (← tx.query "SELECT json_build_object(
-    'db', current_database(),
-    'sysId', (SELECT system_identifier::text FROM pg_control_system()),
-    'oid', (SELECT oid::bigint FROM pg_database WHERE datname = current_database()))")
-  return (⟨← IO.ofExcept (obj.getObjValAs? String "db"), ← IO.ofExcept (obj.getObjValAs? String "sysId")⟩,
-          ← IO.ofExcept (obj.getObjValAs? Nat "oid"))
+  let row : DbOidRow ← queryDbRowRo tx
+    "'oid', (SELECT oid::bigint FROM pg_database WHERE datname = current_database())"
+  return (row.toDbIdentity, row.oid)
 
 private def distinctIdentities (s l m : DbIdentity × Nat) : Bool :=
   [(s.1.sysId, s.1.db), (l.1.sysId, l.1.db), (m.1.sysId, m.1.db)].allDistinct
@@ -461,6 +457,9 @@ private def checkDistinctThreeRo (ro : TripleReadOnly) : IO ((DbIdentity × Nat)
     throw (IO.userError "source, ledger, and managed must refer to three distinct databases")
   return (s, l, m)
 
+private def strictBoolFlag (json : Json) (key : String) : IO Bool :=
+  IO.ofExcept <| Hydra.Config.decodeObj json fun f => Hydra.Config.fieldD f key false
+
 private def verifyLiveJournal (c : Setup) (authority : Hydra.Evaluator.JournalAuthority.Id) : IO Unit := do
   let endpoint : Hydra.Evaluator.Grpc.Endpoint := ⟨c.host, c.port.toUInt16, 5000⟩
   match ← ((Hydra.Evaluator.Grpc.readerAtAuthority endpoint authority).reader.readPage ⟨0, 0⟩ 0 1).toBaseIO with
@@ -470,11 +469,11 @@ private def verifyLiveJournal (c : Setup) (authority : Hydra.Evaluator.JournalAu
 private def verifyRecoveredReceiptRo (psql : System.FilePath) (ro : TripleReadOnly) (c : Setup)
     (savedReceipt : String) (verifyJournal : Bool := false) : IO Unit := do
   let receiptJson ← IO.ofExcept (Json.parse savedReceipt)
-  let grouped := (receiptJson.getObjValAs? Bool "groupedManaged").toOption == some true
-  let (srcDb, srcSys, _) ← inspectPresentRo "source" ro.source
-  let (ledDb, ledSys, _) ← inspectPresentRo "ledger" ro.ledger
-  let (manDb, manSys, _) ← inspectPresentRo "managed" ro.managed
-  unless [(srcSys, srcDb), (ledSys, ledDb), (manSys, manDb)].allDistinct do
+  let (grouped, expectBarrier) ← IO.ofExcept <| Hydra.Config.decodeObj receiptJson fun f =>
+    Prod.mk <$> Hydra.Config.fieldD f "groupedManaged" false <*>
+      Hydra.Config.fieldD f "workerActivationBarrier" false
+  let (srcId, ledId, manId) := (← inspectPresentRo "source" ro.source, ← inspectPresentRo "ledger" ro.ledger, ← inspectPresentRo "managed" ro.managed)
+  unless [(srcId.sysId, srcId.db), (ledId.sysId, ledId.db), (manId.sysId, manId.db)].allDistinct do
     throw (IO.userError "source, ledger, and managed must refer to three distinct databases")
   let queueJson ← IO.ofExcept (receiptJson.getObjVal? "managedWarmQueue")
   let evalJson ← IO.ofExcept (queueJson.getObjVal? "evaluator")
@@ -512,28 +511,13 @@ private def verifyRecoveredReceiptRo (psql : System.FilePath) (ro : TripleReadOn
     NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyTransfer
       ⟨eLed, dLed, ⟨scheduledCfg.wireHistory, scheduledCfg.scope, placement.claimant⟩, scheduledCfg.rule⟩
   if verifyJournal then verifyLiveJournal c authority
-  let expectBarrier := (receiptJson.getObjValAs? Bool "workerActivationBarrier").toOption == some true
   unless (← WarmPool.Postgres.Managed.hasActivationBarrierRo ro.managed) == expectBarrier do
     throw (IO.userError "recovered receipt workerActivationBarrier disagrees with database state")
 
 private def lookupSavedReceiptRo (tx : ReadOnlyTx) (kind : String) (raw : Json) : IO (Option String) := do
-  let table := ResourceReservedPostgres.table
-  unless ← hasTableRo tx s!"{table}.installation_receipts" do return none
-  let intentSql := (PgHex.ofBytes (canonicalIntentBytes kind raw)).sqlBytea
-  let rowReply ← tx.query s!"
-    SELECT COALESCE((
-      SELECT json_build_object(
-        'kindMatch', kind = {sqlText kind},
-        'intentMatch', intent_json = {intentSql},
-        'receipt', receipt_json)::text
-      FROM {table}.installation_receipts
-      WHERE intent_hash = encode(sha256({intentSql}), 'hex')), 'missing')"
-  if rowReply == "missing" || rowReply.isEmpty then return none
-  let row ← IO.ofExcept (Json.parse rowReply)
-  unless (← IO.ofExcept (row.getObjValAs? Bool "kindMatch")) &&
-         (← IO.ofExcept (row.getObjValAs? Bool "intentMatch")) do
-    throw (IO.userError s!"installation receipt mismatch for {kind} intent")
-  return some (← IO.ofExcept (row.getObjValAs? String "receipt"))
+  let full := s!"{ResourceReservedPostgres.table}.installation_receipts"
+  unless ← hasTableRo tx full do return none
+  lookupHashedRecordRo tx full "receipt_json" kind raw s!"installation receipt mismatch for {kind} intent"
 
 private def checkAttachBarrierRo (ro : TripleReadOnly) (c : Setup) (election : Bool) : IO Bool := do
   let hasBarrier ← WarmPool.Postgres.Managed.hasActivationBarrierRo ro.managed
@@ -544,9 +528,12 @@ private def checkAttachBarrierRo (ro : TripleReadOnly) (c : Setup) (election : B
     throw (IO.userError "workerActivationBarrier requires groupedManaged and scalerElection")
   return effectiveBarrier
 
-private def recoverReceipt (psql path : System.FilePath) (kind : String) (verifyJournal : Bool := false) : IO Unit := do
+private def loadSetup (path : System.FilePath) : IO (Json × Setup) := do
   let raw ← Hydra.Cli.parseJsonFile path
-  let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
+  return (raw, ← IO.ofExcept (Lean.fromJson? raw))
+
+private def recoverReceipt (psql path : System.FilePath) (kind : String) (verifyJournal : Bool := false) : IO Unit := do
+  let (raw, c) ← loadSetup path
   let ro := TripleReadOnly.ofTargets psql c
   unless ← hasTableRo ro.managed s!"{ResourceReservedPostgres.table}.installation_receipts" do
     throw (IO.userError s!"installation receipt table missing for {kind} recovery")
@@ -556,8 +543,7 @@ private def recoverReceipt (psql path : System.FilePath) (kind : String) (verify
   IO.println savedReceipt
 
 private def inspectInstallation (psql path : System.FilePath) (kind : InstallKind) (verifyJournal : Bool := false) : IO Unit := do
-  let raw ← Hydra.Cli.parseJsonFile path
-  let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
+  let (raw, c) ← loadSetup path
   let ro := TripleReadOnly.ofTargets psql c
   let (srcInfo, ledInfo, manInfo) ← checkDistinctThreeRo ro
   if let some savedReceipt ← lookupSavedReceiptRo ro.managed kind.label raw then
@@ -566,27 +552,21 @@ private def inspectInstallation (psql path : System.FilePath) (kind : InstallKin
       ("resumable", toJson false), ("receipt", ← IO.ofExcept (Json.parse savedReceipt))]).compress
     return
   if kind == .attachGroup then
-    let election ← IO.ofExcept <| Hydra.Config.decodeObj raw fun f => Hydra.Config.fieldD f "scalerElection" false
-    discard <| checkAttachBarrierRo ro c election
-  if kind == .setup && c.issue.isSome && !(c.reserveWhileCold.getD false) &&
-      (raw.getObjValAs? Bool "groupedManaged").toOption != some true then
+    discard <| checkAttachBarrierRo ro c (← strictBoolFlag raw "scalerElection")
+  if kind == .setup && c.issue.isSome && !(c.reserveWhileCold.getD false) && !(← strictBoolFlag raw "groupedManaged") then
     throw (IO.userError "cannot continue setup for leased controlled intake; controllerTerm is not persisted in precommitted intent")
-  let srcPre ← readPrecommittedRo ro.source kind raw
-  let ledPre ← readPrecommittedRo ro.ledger kind raw
-  let manPre ← readPrecommittedRo ro.managed kind raw (allowExistingApp := kind == .attachGroup)
-  match manPre with
+  let (srcPre, ledPre) := (← readPrecommittedRo ro.source kind raw, ← readPrecommittedRo ro.ledger kind raw)
+  let foreignMsg := s!"foreign, conflicting, or unrecorded partial Hydra schemas without matching precommitted intent for {kind.label}"
+  match ← readPrecommittedRo ro.managed kind raw (allowExistingApp := kind == .attachGroup) with
   | some (_, some planned) =>
     verifyPlannedIdentities planned srcInfo ledInfo manInfo
-    unless precommittedMatches planned srcPre && precommittedMatches planned ledPre do
-      throw (IO.userError s!"foreign, conflicting, or unrecorded partial Hydra schemas without matching precommitted intent for {kind.label}")
+    unless precommittedMatches planned srcPre && precommittedMatches planned ledPre do throw (IO.userError foreignMsg)
     requireLegacyPrecommitted kind.label planned srcPre ledPre
     if verifyJournal then verifyLiveJournal c (← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority))
     IO.println (Json.mkObj [("status", Json.str "interrupted_precommit"), ("kind", Json.str kind.label), ("resumable", toJson true)]).compress
-  | some (_, none) =>
-    throw (IO.userError s!"foreign, conflicting, or unrecorded partial Hydra schemas without matching precommitted intent for {kind.label}")
+  | some (_, none) => throw (IO.userError foreignMsg)
   | none =>
-    if srcPre.isSome || ledPre.isSome then
-      throw (IO.userError s!"foreign, conflicting, or unrecorded partial Hydra schemas without matching precommitted intent for {kind.label}")
+    if srcPre.isSome || ledPre.isSome then throw (IO.userError foreignMsg)
     IO.println (Json.mkObj [("status", Json.str "uninitialized"), ("kind", Json.str kind.label), ("resumable", toJson false)]).compress
 
 private structure PreflightedInstall (kind : InstallKind) where
@@ -605,19 +585,24 @@ private structure PreflightedInstall (kind : InstallKind) where
   savedReceipt? : Option String
   workerBarrier : Bool
 
-private def verifyAttachExistingRo (ro : TripleReadOnly) (c : Setup)
-    (existing : ExistingManaged) (destLimits : Array ResourceReservation.Limit) : IO Unit := do
+private def reopenExistingManaged (manTx : Tx) (c : Setup) (existing : ExistingManaged)
+    (destLimits : Array ResourceReservation.Limit) :
+    IO (WarmPool.Postgres.Config × Config × HeldRound.Role) := do
   let claimants := c.rule.placements.map (·.claimant)
   let fleet : WarmPool.Postgres.Config :=
     ⟨existing.ledgerHistory, existing.wireHistory, existing.pool, destLimits, existing.scope, claimants⟩
   let some firstClaimant := claimants[0]? | throw (IO.userError "missing grouped claimant")
-  let manTx := ro.managed.asTransaction "managed"
   let pool ← WarmPool.Postgres.Managed.reopen manTx fleet firstClaimant
   let some destPin := pool.store.lineage | throw (IO.userError "missing destination pin")
   let d : Config := ⟨destPin, ⟨existing.evaluationOrigin, existing.realizationOrigin⟩, existing.pool, destLimits, #[], none, none⟩
   (PostgresAdmission.Identity.scope manTx manTx d .managedWarm).binding.verify
   let role := HeldRound.Role.realization firstRealization lastRealization claimants
   discard <| HeldRound.Postgres.Cursor.openSource manTx ⟨role, d.pin, d.pool, destLimits, .managedWarm⟩ 1
+  return (fleet, d, role)
+
+private def verifyAttachExistingRo (ro : TripleReadOnly) (c : Setup)
+    (existing : ExistingManaged) (destLimits : Array ResourceReservation.Limit) : IO Unit := do
+  let (fleet, _, _) ← reopenExistingManaged (ro.managed.asTransaction "managed") c existing destLimits
   let pred ← IO.ofExcept (ExecutorDirectory.Postgres.pinMatchSql ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩)
   unless (← ro.managed.query s!"SELECT EXISTS (SELECT 1 FROM hydra_executor_directory.pin WHERE {pred})") == "t" do
     throw (IO.userError "Wrong executor directory history or activation")
@@ -641,20 +626,11 @@ private def preflightDb {kind : InstallKind} (psql : System.FilePath) (ro : Trip
       return ⟨c, raw, continuing, verifyJournal, grouped, destLimits, offer, capacity, routes, alloc,
         destination, (srcInfo, ledInfo, manInfo), some savedReceipt, false⟩
   if verifyJournal then verifyLiveJournal c (← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse c.rule.authority))
-  let checkPrecommittedRo : IO PlannedPins := do
-    let some (_, some p) ← readPrecommittedRo ro.managed kind raw (allowExistingApp := kind == .attachGroup)
-      | throw (IO.userError s!"cannot continue {kind.label}: missing matching precommitted installation intent on managed")
-    verifyPlannedIdentities p srcInfo ledInfo manInfo
-    let (srcPre, ledPre) := (← readPrecommittedRo ro.source kind raw, ← readPrecommittedRo ro.ledger kind raw)
-    unless precommittedMatches p srcPre && precommittedMatches p ledPre do
-      throw (IO.userError s!"cannot continue {kind.label}: conflicting or unrecorded partial schemas on source or ledger")
-    requireLegacyPrecommitted kind.label p srcPre ledPre
-    return p
   let workerBarrier ← match kind, destination with
   | .setup, .fresh policy _ =>
     let wb := match policy with | .elastic _ b => b | .controlled _ => false
     if continuing then
-      let planned ← checkPrecommittedRo
+      let (planned, _, _) ← verifyPrecommittedRo ro kind raw srcInfo ledInfo manInfo
       unless planned.workerActivationBarrier.getD false == wb do
         throw (IO.userError "workerActivationBarrier mismatch with precommitted setup intent")
       if ← hasTableRo ro.managed s!"{ResourceReservedPostgres.table}.pool" then
@@ -671,7 +647,7 @@ private def preflightDb {kind : InstallKind} (psql : System.FilePath) (ro : Trip
     | true, none => throw (IO.userError "managed fleet has a shared evaluation group budget; evaluationGroupBudget is required")
     | false, some _ => throw (IO.userError "managed fleet does not have a shared evaluation group budget pool")
     let effectiveBarrier ← checkAttachBarrierRo ro c election
-    if continuing then discard checkPrecommittedRo
+    if continuing then discard <| verifyPrecommittedRo ro kind raw srcInfo ledInfo manInfo
     else
       let databases ← [ro.source, ro.ledger, ro.managed].mapM inspectRo
       unless (databases.map Prod.fst).allDistinct &&
@@ -689,22 +665,19 @@ private def applyInstall {kind : InstallKind} (psql : System.FilePath) (w : Trip
   let (srcInfo, ledInfo, manInfo) := pf.identities
   let planned ← if pf.continuing then resumePrecommitted w kind pf.raw srcInfo ledInfo manInfo else do
     let evalOrigin ← freshOrigin
+    let base : PlannedPins := {
+      evalOrigin := ⟨evalOrigin.evaluation, evalOrigin.realization⟩
+      srcIdentity := some srcInfo.1, ledIdentity := some ledInfo.1, manIdentity := some manInfo.1
+      srcOid := some srcInfo.2, ledOid := some ledInfo.2, manOid := some manInfo.2 }
     let p : PlannedPins ← match kind with
       | .setup =>
         let destOrigin ← freshOrigin
-        let wireHistory := Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)
-        let scope := Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)
-        pure {
-          evalOrigin := ⟨evalOrigin.evaluation, evalOrigin.realization⟩
+        pure { base with
           destOrigin := some ⟨destOrigin.evaluation, destOrigin.realization⟩
-          wireHistory := some wireHistory, scope := some scope
-          srcIdentity := some srcInfo.1, ledIdentity := some ledInfo.1, manIdentity := some manInfo.1
-          srcOid := some srcInfo.2, ledOid := some ledInfo.2, manOid := some manInfo.2
+          wireHistory := some (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32))
+          scope := some (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32))
           workerActivationBarrier := if pf.grouped && pf.workerBarrier then some true else none }
-      | .attachGroup => pure {
-          evalOrigin := ⟨evalOrigin.evaluation, evalOrigin.realization⟩
-          srcIdentity := some srcInfo.1, ledIdentity := some ledInfo.1, manIdentity := some manInfo.1
-          srcOid := some srcInfo.2, ledOid := some ledInfo.2, manOid := some manInfo.2 }
+      | .attachGroup => pure base
     precommitIntent w.managed kind.label pf.raw p
     precommitIntent w.source kind.label pf.raw p
     precommitIntent w.ledger kind.label pf.raw p
@@ -780,15 +753,7 @@ private def applyInstall {kind : InstallKind} (psql : System.FilePath) (w : Trip
       | .elastic el wb => (true, el, wb) | .controlled _ => (false, false, false)
     pure (setupResult c pf.grouped fleet e d elastic election term wb)
   | .attachGroup, .existing existing election =>
-    let fleet : WarmPool.Postgres.Config :=
-      ⟨existing.ledgerHistory, existing.wireHistory, existing.pool, pf.destLimits, existing.scope, claimants⟩
-    let some firstClaimant := claimants[0]? | throw (IO.userError "missing grouped claimant")
-    let pool ← WarmPool.Postgres.Managed.reopen managed fleet firstClaimant
-    let some destPin := pool.store.lineage | throw (IO.userError "missing destination pin")
-    let d : Config := ⟨destPin, ⟨existing.evaluationOrigin, existing.realizationOrigin⟩, existing.pool, pf.destLimits, #[], none, none⟩
-    (PostgresAdmission.Identity.scope managed managed d .managedWarm).binding.verify
-    let role := HeldRound.Role.realization firstRealization lastRealization claimants
-    discard <| HeldRound.Postgres.Cursor.openSource managed ⟨role, d.pin, d.pool, pf.destLimits, .managedWarm⟩ 1
+    let (fleet, d, _) ← reopenExistingManaged managed c existing pf.destLimits
     discard <| (← ExecutorDirectory.Postgres.openWith managed ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩).read
     let e ← installEvaluatorHistory source ledger c pf.capacity pf.alloc planned.evalOrigin pf.continuing
     let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
@@ -914,8 +879,7 @@ private def execute : SetupCommand → IO Unit
   | .inspectInstallation psql path kind verifyJournal => inspectInstallation psql path kind verifyJournal
   | .continueSetup psql path .attachGroup verifyJournal => runAttachGroup psql path true verifyJournal
   | .continueSetup psql path .setup verifyJournal => do
-    let raw ← Hydra.Cli.parseJsonFile path
-    let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
+    let (raw, c) ← loadSetup path
     let ro := TripleReadOnly.ofTargets psql c
     discard <| checkDistinctThreeRo ro
     if let some savedReceipt ← lookupSavedReceiptRo ro.managed "setup" raw then
@@ -925,8 +889,7 @@ private def execute : SetupCommand → IO Unit
     IO.println (← runFreshSetup psql c raw true verifyJournal).compress
   | .expandGroup psql path allowNew => runExpandGroup psql path allowNew
   | .setup psql path verifyJournal => do
-    let raw ← Hydra.Cli.parseJsonFile path
-    let c : Setup ← IO.ofExcept (Lean.fromJson? raw)
+    let (raw, c) ← loadSetup path
     IO.println (← runFreshSetup psql c raw false verifyJournal).compress
 
 public def main : List String → IO Unit :=

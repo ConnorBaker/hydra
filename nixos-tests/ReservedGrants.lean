@@ -3,6 +3,8 @@ module
 import HydraCompletionPostgres.Reserved
 import HydraCompletionSQLite.Reserved
 
+namespace HydraReservedGrantsTest
+
 open Hydra.Completion
 open Hydra.ReservedGrant (Result)
 
@@ -257,7 +259,9 @@ private def phases (pool : OpenPool) : List String → IO Unit
   | ["reopen-settled"] => do reopenSettled (← pool takeoverName 2)
   | _ => throw (IO.userError "expected a reserved-grant fixture phase")
 
-public def main : List String → IO Unit
+public def run : List String → IO Unit
   | "postgres" :: executable :: args => phases (ReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn { cmd := executable })) args
   | "sqlite" :: executable :: database :: args => phases (ReservedSQLite.openStore ⟨executable⟩ ⟨database⟩) args
   | _ => throw (IO.userError "expected postgres EXECUTABLE or sqlite EXECUTABLE DATABASE")
+
+end HydraReservedGrantsTest

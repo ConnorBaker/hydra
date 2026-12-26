@@ -19,6 +19,8 @@ import HydraWorkerServerLaws.Grpc
 import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import HydraCompletionSQLiteLaws.Store
 
+namespace HydraManagedNixEvidenceTest
+
 open Hydra Hydra.Agent
 open Hydra.Agent.Grpc
 open Hydra.Completion
@@ -337,7 +339,7 @@ private def jointRpc (mode : String) (port : UInt16) (sqlite state : System.File
     let .refused ← call q.command | throw (IO.userError "reinstalled released roots")
   | _ => throw (IO.userError "unknown joint RPC action")
 
-def main (args : List String) : IO Unit := do
+def run (args : List String) : IO Unit := do
   if let ["--joint-rpc", mode, port, sqlite, state, drv, system, nix, nixStore] := args then
     let some p := port.toNat? | throw (IO.userError "expected port")
     return ← jointRpc mode p.toUInt16 sqlite state drv system nix nixStore
@@ -409,3 +411,5 @@ def main (args : List String) : IO Unit := do
       (.grant (.recorded (.granted 0)))
     held ledger waiting
   | _ => throw (IO.userError "expected an evidenced managed worker fixture mode")
+
+end HydraManagedNixEvidenceTest

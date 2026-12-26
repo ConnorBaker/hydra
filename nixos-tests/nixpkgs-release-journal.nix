@@ -9,7 +9,7 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   pins = import ./nixpkgs-release-inputs.nix { inherit pkgs; };
-  verifier = pkgs.lib.getExe leanPrograms.hydra-check-nixpkgs-release-journal;
+  verifier = pkgs.lib.getExe leanPrograms.hydra-check-suite;
   server = pkgs.lib.getExe leanPrograms.hydra-lean-evaluator;
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   port = 50055;
@@ -102,7 +102,7 @@ in
       pins.later.source
       iets
       nix-eval-jobs
-      leanPrograms.hydra-check-nixpkgs-release-journal
+      leanPrograms.hydra-check-suite
     ];
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
     networking.firewall.allowedTCPPorts = [
@@ -144,7 +144,7 @@ in
     nix.settings.experimental-features = [ "nix-command" ];
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
     virtualisation.additionalPaths = [
-      leanPrograms.hydra-check-nixpkgs-release-journal
+      leanPrograms.hydra-check-suite
     ];
   };
 
@@ -207,7 +207,7 @@ in
         "${server}", "--provision-journal", write_config("new.json", config),
     ]), timeout=rpc_timeout).strip()
     write_config("active.json", dict(config, prelaunchAuthority=authority))
-    verifier = ["${verifier}", authority]
+    verifier = ["${verifier}", "nixpkgs-release-journal", authority]
 
     def wait_for_journal():
         evaluator.wait_for_open_port(${toString port}, timeout=rpc_timeout)
@@ -401,7 +401,7 @@ in
         ]:
             assert isinstance(run["invocation"], str) and isinstance(run["roots"], str)
             status, message = evaluator.execute(shlex.join([
-                *evaluation_env, verifier[0], identity, "capture", "${sqlite}", "${database}", iets,
+                *evaluation_env, verifier[0], verifier[1], identity, "capture", "${sqlite}", "${database}", iets,
                 run["invocation"], binding_for(run), json.dumps(offers[run["invocation"]]["jobs"]),
                 "--", *capture_args(run),
             ]) + " 2>&1", timeout=timeout)
@@ -434,7 +434,7 @@ in
     with subtest("A fresh remote reader recovers both original bindings after service restart"):
         evaluator.succeed(f"systemctl restart {rpc}", timeout=rpc_timeout)
         wait_for_journal()
-        status, reason = controller.execute(shlex.join([verifier[0], wrong, "ready", endpoint]) + " 2>&1",
+        status, reason = controller.execute(shlex.join([verifier[0], verifier[1], wrong, "ready", endpoint]) + " 2>&1",
                                              timeout=rpc_timeout)
         assert status != 0 and "wrong evaluator authority" in reason, reason
         assert observe(earlier) == first

@@ -10,7 +10,7 @@ let
   oraclePort = 50057;
   noStatusPort = 50058;
   scheduler = pkgs.lib.getExe leanPrograms.hydra-scheduler;
-  composition = pkgs.lib.getExe leanPrograms.hydra-check-scheduler-composition;
+  composition = "${pkgs.lib.getExe leanPrograms.hydra-check-suite} scheduler-composition";
   runtime = pkgs.python3.withPackages (python: [
     python.grpcio
     python.protobuf
