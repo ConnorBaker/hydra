@@ -9,14 +9,7 @@ import HydraSqlApi.Identifier
 import HydraSqlApi.Reply
 import HydraSqlPostgres.Codec
 
-/-!
-# Jobset run registration in PostgreSQL
-
-Registration compares an existing trigger and inserts a fresh binding under
-one transaction scoped to the jobset. A dedicated registry uses a sequence.
-A partitioned registry locks its allocation for fresh identities across scopes.
-Readers observe committed bindings in one snapshot.
--/
+/-! Jobset run registration in PostgreSQL. -/
 
 namespace Hydra.Controller.PostgresJobsetRunRegistry
 
@@ -53,7 +46,6 @@ DECLARE
   original hydra_jobset_run_registry.runs%ROWTYPE; next_run bigint; assigned hydra_jobset_run_registry.allocation%ROWTYPE;
 BEGIN
   PERFORM hydra_jobset_run_registry.check_allocation(expected);
-  -- A collision only serializes independent jobsets. All comparisons use the original bytes.
   PERFORM pg_advisory_xact_lock(874258192, hashtext(encode(input_scope, 'hex')));
   SELECT * INTO original FROM hydra_jobset_run_registry.runs
   WHERE md5(scope) = md5(input_scope) AND scope = input_scope
@@ -68,8 +60,6 @@ BEGIN
     INSERT INTO hydra_jobset_run_registry.runs (invocation, scope, trigger_id, submission, binding)
     VALUES (next_run, input_scope, input_trigger, input_submission, input_binding);
   ELSE
-    -- Only fresh registrations need the allocation lock. The following
-    -- statement sees the preceding holder's commit at READ COMMITTED.
     SELECT * INTO STRICT assigned FROM hydra_jobset_run_registry.allocation FOR UPDATE;
     SELECT max(invocation) INTO next_run FROM hydra_jobset_run_registry.runs;
     IF next_run >= assigned.upper_bound THEN RETURN 'exhausted'; END IF;
@@ -115,27 +105,6 @@ private def ensure (execute : Transaction) (expected : String) (scope trigger su
     {blob scope}, {blob trigger}, {blob submission}, {blob binding}, {expected});"
   parseRegistration (← execute sql false)
 
-private def lookup (execute : Transaction) (scope trigger : ByteArray) : IO (Option (Run ByteArray ByteArray)) := do
-  parseLookup (← execute (dialect.lookupSql scope trigger) true)
-
-private def latest (execute : Transaction) (scope : ByteArray) : IO (Option (ByteArray × Run ByteArray ByteArray)) := do
-  parseLatest (← execute (dialect.scopeQuerySql scope "ORDER BY invocation DESC LIMIT 1") true)
-
-private def inventory (execute : Transaction) (scope : ByteArray) : IO (Array (ByteArray × Run ByteArray ByteArray)) := do
-  parseInventory (← execute (dialect.scopeQuerySql scope "ORDER BY invocation") true)
-
-private def inventoryScopes (execute : Transaction) (scopes : Array ByteArray) :
-    IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) :=
-  dialect.inventoryScopesUsing (fun sql => execute sql true) scopes
-
-private def page (execute : Transaction) (scope : ByteArray) (after : UInt64) (limit : Nat) :
-    IO (Array (ByteArray × Run ByteArray ByteArray)) := do
-  if limit == 0 || after ≥ JobsetRunRegistrySql.maxSignedInvocation then return #[]
-  parseInventory (← execute (dialect.scopeQuerySql scope
-    s!"AND invocation > {after} ORDER BY invocation LIMIT {min limit maxPageSize}") true)
-
--- The schema lock serializes initializers. The table lock also orders the
--- migration against an older writer that does not yet take the shared lock.
 private def pin (assignment : Assignment) : String := s!"
 DO $pin$ BEGIN
   IF NOT EXISTS (SELECT FROM hydra_jobset_run_registry.allocation) THEN
@@ -145,7 +114,6 @@ DO $pin$ BEGIN
     END IF;
     INSERT INTO hydra_jobset_run_registry.allocation VALUES
       (true, {blob assignment.binding}, {assignment.allocation.first}, {assignment.allocation.last});
-    -- No default: a legacy INSERT omitting the allocation cannot bypass the pin.
     ALTER TABLE hydra_jobset_run_registry.runs
       ADD COLUMN allocated boolean NOT NULL REFERENCES hydra_jobset_run_registry.allocation (singleton),
       ADD CHECK (invocation BETWEEN {assignment.allocation.first} AND {assignment.allocation.last});
@@ -158,29 +126,21 @@ private def checkAllocation (expected : String) : String :=
 private def expectedAllocation (allocation : Option Assignment) : String :=
   (allocation.map fun a => blob a.binding).getD "NULL"
 
-private def readGuarded (read : String → IO String) (allocation : Option Assignment) (sql : String) : IO String :=
-  read (checkAllocation (expectedAllocation allocation) ++ sql)
+private def readGuarded (read : String → IO String) (allocation : Option Assignment) : String → IO String :=
+  fun sql => read (checkAllocation (expectedAllocation allocation) ++ sql)
 
-/-- Read only the high water mark of a dedicated scope. The caller
-guards the original registration history in each read transaction. -/
+/-- Read only the high water mark of a dedicated scope. -/
 public def latestInvocationUsing (read : String → IO String) (scope : ByteArray)
-    (allocation : Option Assignment := none) : IO (Option UInt64) := do
-  let reply ← readGuarded read allocation (dialect.latestInvocationSql scope)
-  Hydra.Sql.parseOptionalLine reply Hydra.Sql.decodeUInt64
+    (allocation : Option Assignment := none) : IO (Option UInt64) :=
+  dialect.latestInvocationUsing (readGuarded read allocation) scope
 
-/-- Read the bounded suffix of one dedicated scope without decoding
-registrations made above the retained cut. -/
+/-- Read the bounded suffix of one dedicated scope without decoding registrations above `through`. -/
 public def pageThroughUsing (read : String → IO String) (scope : ByteArray)
     (after through : UInt64) (limit : Nat) (allocation : Option Assignment := none) :
-    IO (Array (ByteArray × Run ByteArray ByteArray)) := do
-  parseInventory (← readGuarded read allocation
-    (dialect.scopeQuerySql scope
-      s!"AND invocation > {after} AND invocation <= {through} ORDER BY invocation LIMIT {min limit maxPageSize}"))
+    IO (Array (ByteArray × Run ByteArray ByteArray)) :=
+  dialect.pageThroughUsing (readGuarded read allocation) scope after through limit
 
-/-- Observe a candidate and the least eligible invocation independently
-in one statement on a dedicated scope. The inclusive cut must still
-exist, so a missing row cannot stand for exhaustion. The caller pins
-the original history and compares the witness with the decoded row. -/
+/-- Observe a candidate and the least eligible invocation independently in one statement. -/
 public def firstThroughUsing (read : String → IO String) (scope : ByteArray)
     (after through : UInt64) (allocation : Option Assignment := none) :
     IO (UInt64 × Array (ByteArray × Run ByteArray ByteArray)) := do
@@ -195,20 +155,30 @@ public def firstThroughUsing (read : String → IO String) (scope : ByteArray)
     | throw (IO.userError "missing scheduled registration witness")
   return (← Hydra.Sql.decodeUInt64 least, ← parseInventory payload)
 
-/-- Recover the exact scope and original launch in a dedicated invocation
-namespace. The caller checks the source history in this transaction. -/
+/-- Recover the exact scope and original launch in a dedicated invocation namespace. -/
 public def byInvocationUsing (read : String → IO String) (invocation : UInt64)
     (allocation : Option Assignment := none) :
-    IO (Option (ByteArray × Run ByteArray ByteArray)) := do
-  parseLatest (← readGuarded read allocation (dialect.byInvocationSql invocation))
+    IO (Option (ByteArray × Run ByteArray ByteArray)) :=
+  dialect.byInvocationUsing (readGuarded read allocation) invocation
+
+private def lookup (execute : Transaction) (scope trigger : ByteArray) : IO (Option (Run ByteArray ByteArray)) := do
+  parseLookup (← execute (dialect.lookupSql scope trigger) true)
+private def latest (execute : Transaction) (scope : ByteArray) :=
+  dialect.scopeReadUsing (execute · true) parseLatest scope "ORDER BY invocation DESC LIMIT 1"
+private def inventory (execute : Transaction) (scope : ByteArray) :=
+  dialect.scopeReadUsing (execute · true) parseInventory scope "ORDER BY invocation"
+private def inventoryScopes (execute : Transaction) (scopes : Array ByteArray) :=
+  dialect.inventoryScopesUsing (execute · true) scopes
+private def page (execute : Transaction) (scope : ByteArray) (after : UInt64) (limit : Nat) :=
+  if limit == 0 || after ≥ JobsetRunRegistrySql.maxSignedInvocation then return #[]
+  else dialect.scopeReadUsing (execute · true) parseInventory scope
+    s!"AND invocation > {after} ORDER BY invocation LIMIT {min limit maxPageSize}"
 
 private def openConfigured (execute : Transaction) (allocation : Option Assignment) (bootstrap := true) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
-  let expected := (allocation.map fun a => blob a.binding).getD "NULL"
+  let expected := expectedAllocation allocation
   let verify := checkAllocation expected
   let setup := if bootstrap then schema ++ (allocation.map pin).getD "" else ""
-  -- Recovery takes only the shared advisory lock in check_allocation.
-  -- Bootstrap installs the schema and any range pin in a writable transaction.
   unless (← execute (setup ++ verify) (!bootstrap)).isEmpty do
     throw (IO.userError "invalid schema reply from PostgreSQL jobset run registry")
   let checked : Transaction := fun sql readOnly => execute (verify ++ sql) readOnly
@@ -222,29 +192,20 @@ private def openConfigured (execute : Transaction) (allocation : Option Assignme
     page := page checked
   }
 
-/-- Open a dedicated invocation namespace through the PostgreSQL transaction
-port. The registry role initializes its schema. Deployment supplies fenced
-writers, durable commits, and one retained append-only history. -/
+/-- Open a dedicated invocation namespace through the PostgreSQL transaction port. -/
 public def openWith (execute : Transaction) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
   openConfigured execute none
 
-/-- Serve a previously installed dedicated namespace. Verify the allocation
-without installing tables or substituting a fresh registration history.
-The transaction port must authenticate the original writer. -/
+/-- Serve a previously installed dedicated namespace without installing tables. -/
 public def recoverWith (execute : Transaction) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
   openConfigured execute none false
 
-/-- Pin a checked invocation assignment on an empty registry with an unused
-sequence. Reopening requires the original owner and manifest. Independent
-registries sharing a journal must use the same assignment with one retained,
-append-only history per owner. The transaction port must supply READ COMMITTED
-on the fenced writer and acknowledge only after commit. -/
+/-- Pin a checked invocation assignment on an empty registry with an unused sequence. -/
 public def openAssigned (execute : Transaction) (assignment : Assignment) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
   openConfigured execute (some assignment)
 
-/-- A serving listener verifies the installed assignment without
-provisioning an empty history on the selected writer. -/
+/-- Verify the installed assignment without provisioning an empty history. -/
 public def recoverAssigned (execute : Transaction) (assignment : Assignment) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
   openConfigured execute (some assignment) false

@@ -17,16 +17,11 @@ open JobsetRunRegistry JobsetRunRegistrySql
 
 private abbrev ByteRegistry := Registry ByteArray ByteArray ByteArray ByteArray
 
-/-- A retained correlation identity for one configured SQLite registry. The
-protected path and the exclusion of concurrent writable copies belong to the
-deployment. The identity does not allocate invocation keys. -/
+/-- A retained correlation identity for one configured SQLite registry. -/
 public structure Attachment where
   private mk ::
-  /-- The canonical path used by the colocated listener and caller. -/
   database : System.FilePath
-  /-- The operator's logical authority name, retained with the identity. -/
   authority : ByteArray
-  /-- The original correlation token from this registry. -/
   identity : ByteArray
 
 private def schema : String := r#"
@@ -73,7 +68,6 @@ private def transaction (executable database : System.FilePath) (access : Access
   query executable database ("PRAGMA temp_store = MEMORY;" ++ (if write then "BEGIN IMMEDIATE;" else "BEGIN;") ++ guard ++ sql ++ "COMMIT;")
 
 private def runColumns : String := "invocation || ':' || lower(hex(submission)) || ':' || lower(hex(binding))"
-private def entryColumns : String := "lower(hex(trigger)) || ':' || " ++ runColumns
 
 private def dialect : RegistrySqlDialect where
   engine := "SQLite"
@@ -82,9 +76,9 @@ private def dialect : RegistrySqlDialect where
   blob := blob
   equalBytes := fun col val => s!"{col} = {blob val}"
   runColumns := runColumns
-  entryColumns := entryColumns
+  entryColumns := "lower(hex(trigger)) || ':' || " ++ runColumns
   scopeHexExpr := "lower(hex(scope))"
-  unionScopeSelect := fun _scope => "lower(hex(scope)) AS scope_hex"
+  unionScopeSelect := fun _ => "lower(hex(scope)) AS scope_hex"
 
 private def ensure (executable database : System.FilePath) (access : Access)
     (scope trigger submission binding : ByteArray) : IO (Registration ByteArray ByteArray) := do
@@ -102,65 +96,32 @@ private def ensure (executable database : System.FilePath) (access : Access)
       FROM hydra_jobset_runs WHERE scope = {blob scope} AND trigger = {blob trigger}), 'exhausted'); {leave}"
   parseRegistration (← transaction executable database access true sql)
 
-private def lookupSql (scope trigger : ByteArray) (ordinary : Bool := false) : String :=
-  dialect.lookupSql scope trigger (if ordinary then s!" AND {unreserved}" else "")
-
-/-- Read a trigger from an ordinary registry through a read-only SQLite
-connection without initializing the database. A retained range assignment
-withholds the result, even when the trigger exists. -/
+/-- Read a trigger from an ordinary registry through a read-only SQLite connection. -/
 public def lookupReadOnly (executable database : System.FilePath) (scope trigger : ByteArray) :
-    IO (Option (Run ByteArray ByteArray)) := do
-  parseLookup (← query executable database (lookupSql scope trigger (ordinary := true)) (readOnly := true))
+    IO (Option (Run ByteArray ByteArray)) :=
+  dialect.lookupUsing (query executable database · (readOnly := true)) scope trigger s!" AND {unreserved}"
 
-private def lookup (executable database : System.FilePath) (access : Access) (scope trigger : ByteArray) :
-    IO (Option (Run ByteArray ByteArray)) := do
-  parseLookup (← transaction executable database access false (lookupSql scope trigger))
-
-/-- Observe a trigger in an already provisioned history without initializing
-the database or schema. A missing trigger returns none. An unavailable
-history or a failed query raises an I/O error. -/
+/-- Observe a trigger in an already provisioned history without initializing the database. -/
 public def lookupExisting (executable database : System.FilePath) (scope trigger : ByteArray) :
     IO (Option (Run ByteArray ByteArray)) :=
-  lookup executable database .reader scope trigger
-
-private def scopeRead {α : Type} (executable database : System.FilePath) (access : Access)
-    (parse : String → IO α) (scope : ByteArray) (tail : String) : IO α := do
-  parse (← transaction executable database access false (dialect.scopeQuerySql scope tail))
+  dialect.lookupUsing (transaction executable database .reader false) scope trigger
 
 /-- The last invocation in the scope without loading its binding or submission. -/
-public def latestInvocation (executable database : System.FilePath) (scope : ByteArray) : IO (Option UInt64) := do
-  let row ← query executable database (dialect.latestInvocationSql scope)
-  Hydra.Sql.parseOptionalLine row Hydra.Sql.decodeUInt64
+public def latestInvocation (executable database : System.FilePath) (scope : ByteArray) : IO (Option UInt64) :=
+  dialect.latestInvocationUsing (query executable database ·) scope
 
 /-- Recover a binding using the caller's SQLite snapshot checks. -/
 public def byInvocationUsing (execute : String → IO String) (invocation : UInt64) :
-    IO (Option (ByteArray × Run ByteArray ByteArray)) := do
-  parseLatest (← execute (dialect.byInvocationSql invocation))
+    IO (Option (ByteArray × Run ByteArray ByteArray)) :=
+  dialect.byInvocationUsing execute invocation
 
-/-- Look up the retained scope and binding of one invocation by its durable
-key. This lets proposal recovery identify the original enrollment even when
-its occurrence lies outside the fresh planning page. -/
+/-- Look up the retained scope and binding of one invocation by its durable key. -/
 public def byInvocation (executable database : System.FilePath) (invocation : UInt64) :
     IO (Option (ByteArray × Run ByteArray ByteArray)) :=
   byInvocationUsing (query executable database ·) invocation
 
-private def inventoryScopes (executable database : System.FilePath) (access : Access)
-    (scopes : Array ByteArray) :
-    IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) :=
-  dialect.inventoryScopesUsing (transaction executable database access false) scopes
-
-private def opened (executable database : System.FilePath) (access : Access) : ByteRegistry := {
-  ensure := ensure executable database access
-  lookup := lookup executable database access
-  latest := (scopeRead executable database access parseLatest · "ORDER BY invocation DESC LIMIT 1")
-  inventory := (scopeRead executable database access parseInventory · "ORDER BY invocation")
-  inventoryScopes? := some (inventoryScopes executable database access)
-  pageCeiling := some ⟨maxPageSize, by decide⟩
-  page := fun scope after limit =>
-    if limit == 0 || after ≥ JobsetRunRegistrySql.maxSignedInvocation then return #[]
-    else scopeRead executable database access parseInventory scope
-      s!"AND invocation > {after} ORDER BY invocation LIMIT {min limit maxPageSize}"
-}
+private def opened (executable database : System.FilePath) (access : Access) : ByteRegistry :=
+  dialect.mkRegistry (transaction executable database access false) (ensure executable database access)
 
 private def initializeDatabase (executable database : System.FilePath) : IO System.FilePath := do
   let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
@@ -169,12 +130,7 @@ private def initializeDatabase (executable database : System.FilePath) : IO Syst
     (create := true) (foreignKeys := true)
   return database
 
-/-- Open a registry retained on a local filesystem with SQLite rollback
-journaling and EXTRA synchronization. One database allocates a distinct
-invocation namespace across its scopes. Other registrations that use the
-same evaluator journal must coordinate invocation allocation. Scope, trigger,
-request, and source binding are compared as exact bytes. The caller supplies
-stable encodings and retains the original database across process restarts. -/
+/-- Open a registry retained on a local filesystem with DELETE journaling and EXTRA sync. -/
 public def openRegistry (executable database : System.FilePath) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
   let database ← initializeDatabase executable database
@@ -182,18 +138,12 @@ public def openRegistry (executable database : System.FilePath) :
     throw (IO.userError "this registry requires its retained invocation range assignment")
   return opened executable database .ordinary
 
-/-- Bootstrap or read a queue's registrations without giving the scheduler
-permission to allocate keys, including when a separate registry owns a range. -/
+/-- Bootstrap or read a queue's registrations without allocation permission. -/
 public def openReader (executable database : System.FilePath) :
-    IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
+    IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
   return opened executable (← initializeDatabase executable database) .reader
 
-/-- Bind an empty registry to one checked interval. A restart must present
-the same complete assignment. A transaction-local change to the issuing
-flag lets the trigger exclude old writers that omit the range check, even
-if their implicit row ID would happen to fall inside the interval.
-The deployment must preserve a single history per owner and distribute
-the same assignment to all owners sharing a journal. -/
+/-- Bind an empty registry to one checked interval. -/
 public def openAssigned (executable database : System.FilePath) (assignment : Assignment) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
   let database ← initializeDatabase executable database
@@ -211,8 +161,7 @@ public def openAssigned (executable database : System.FilePath) (assignment : As
     throw (IO.userError "expected an empty standalone registry or its exact retained invocation range assignment")
   return opened executable database (.reserved assignment)
 
-/-- A serving listener may only recover the previously provisioned
-assignment. Never bootstrap a missing history on restart. -/
+/-- Recover a previously provisioned assignment without bootstrapping a missing history. -/
 public def recoverAssigned (executable database : System.FilePath) (assignment : Assignment) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
   unless (← query executable database s!"PRAGMA journal_mode; SELECT {matchesAllocation assignment};") == "delete\n1" do
@@ -224,9 +173,7 @@ public def openWithRange (executable database : System.FilePath) (allocation : A
     IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
   openAssigned executable database ⟨allocation, none⟩
 
-/-- Provision or recover a stable listener binding without allocating a run.
-Require that same attachment in the transaction that serves each request.
-Reopening a different file at the old pathname supplies no confirmed effect. -/
+/-- Provision or recover a stable listener binding without allocating a run. -/
 public def openAttachedRegistry (executable database : System.FilePath) (authority : ByteArray) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray × Attachment) := do
   let database ← IO.FS.realPath (← initializeDatabase executable database)

@@ -37,14 +37,14 @@ public def resolveAt (executable database : System.FilePath) (tablePrefix : Stri
 
 /-- Read history including an exact success reference under the adapter's fixed prefix. -/
 public def readAtUsing (execute : String → IO String) (tablePrefix : String) (key : Key) :
-    IO (Evidenced.Observation ByteArray) := do
+    IO (Evidenced.Observation ByteArray) :=
   let invalid := "unexpected evidenced completion observation from SQLite"
-  Sql.parseEvidencedObservation invalid invalid (← execute s!"
+  Sql.readEvidencedUsing invalid invalid execute s!"
     SELECT COALESCE((
       SELECT CASE WHEN state = 'succeeded' AND success_reference IS NOT NULL
         THEN state || ':' || lower(hex(success_reference)) ELSE state END
       FROM {tablePrefix}_requests WHERE {keyCondition key}
-    ), 'unknown');")
+    ), 'unknown');"
 
 public def readAt (executable database : System.FilePath) (tablePrefix : String) (key : Key) :
     IO (Evidenced.Observation ByteArray) :=

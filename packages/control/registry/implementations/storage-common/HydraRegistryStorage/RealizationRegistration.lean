@@ -25,6 +25,10 @@ public def nameJsonBytes (name : List String) : ByteArray :=
 public def encodeName (name : List String) : String :=
   Hydra.Sql.encodeBlob (nameJsonBytes name)
 
+/-- Hex-encoded `(name, selection, evidence)` triple for SQL templates. -/
+public def encodeIntentParts (intent : SelectedIntent) : String × String × String :=
+  (encodeName intent.origin.name, encodeHex intent.origin.selection.toUTF8, encodeHex intent.evidence)
+
 export Hydra.Sql (decodeUInt64)
 
 /-- The SQL engines return a stable request, conflict, or exhausted namespace. -/
@@ -35,8 +39,14 @@ public def decodeResult (decodeRequest : String → IO UInt64) (answer : String)
   | ["exhausted"] => return .exhausted
   | _ => throw (IO.userError "invalid receipt from SQL realization registry")
 
-/-- Recover each immutable intent and its assigned generation from one SQL
-snapshot. Hexadecimal payloads keep the row and field separators unambiguous. -/
+/-- Decode a newline-delimited batch registration reply and verify exact positional cardinality. -/
+public def decodeBatchResults (decodeRequest : String → IO UInt64) (expected : Nat)
+    (errMsg : String) (raw : String) : IO { out : Array Result // out.size = expected } := do
+  let results ← (raw.splitOn "\n").toArray.mapM (decodeResult decodeRequest)
+  if h : results.size = expected then return ⟨results, h⟩
+  else throw (IO.userError errMsg)
+
+/-- Recover each immutable intent and its assigned generation from one SQL snapshot. -/
 public def decodeInventory (decodeRequest : String → IO UInt64) (answer : String) :
     IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
   if answer.isEmpty then return #[]
@@ -53,8 +63,7 @@ public def decodeInventory (decodeRequest : String → IO UInt64) (answer : Stri
        ← Hydra.Sql.decodeBlobIO "invalid blob from SQL realization registry" evidence⟩
     return (intent, ⟨← decodeRequest request, 0⟩)
 
-/-- Validate a single-key realization lookup reply, rejecting ambiguous
-duplicate rows or mismatched keys instead of silently picking `rows[0]?`. -/
+/-- Validate a single-key realization lookup reply, rejecting ambiguous duplicates or mismatched keys. -/
 public def decodeSingleByKey (key : Hydra.Completion.Key)
     (rows : Array (SelectedIntent × Hydra.Completion.Key)) : IO (Option SelectedIntent) := do
   if rows.isEmpty then return none
@@ -64,27 +73,19 @@ public def decodeSingleByKey (key : Hydra.Completion.Key)
 
 /-- Engine-specific SQL fragments for realization registration reads. -/
 public structure RealizationSqlDialect where
-  /-- Qualified bindings table name. -/
   table : String
-  /-- `SELECT ... FROM <table>` projection compatible with `decodeInventory`. -/
   selectionRows : String
-  /-- Attempt-number column name (`attempt_number` in SQLite, `attempt` in PostgreSQL). -/
   attemptCol : String
-  /-- Decode the engine's numeric `request_id` representation. -/
   decodeRequest : String → IO UInt64
-  /-- Format a `UInt64` request ID for SQL comparison. -/
   requestExpr : UInt64 → String
-  /-- Format a numeric `UInt64` attempt/invocation field for SQL comparison. -/
   numExpr : UInt64 → String := toString
 
-/-- Recover one immutable selection by its assigned completion key.
-This registry allocates generation zero and rejects ambiguous or mismatched rows. -/
+/-- Recover one immutable selection by its assigned completion key (generation zero only). -/
 @[expose] public def RealizationSqlDialect.byKeyUsing (d : RealizationSqlDialect)
     (read : String → IO String) (key : Hydra.Completion.Key) : IO (Option SelectedIntent) := do
   if key.generation != 0 then return none
-  let rows ← decodeInventory d.decodeRequest
+  decodeSingleByKey key <| ← decodeInventory d.decodeRequest
     (← read (d.selectionRows ++ s!" WHERE request_id = {d.requestExpr key.request};"))
-  decodeSingleByKey key rows
 
 /-- Read one attempt's registrations in request-ID order. -/
 public def RealizationSqlDialect.byAttemptUsing (d : RealizationSqlDialect)

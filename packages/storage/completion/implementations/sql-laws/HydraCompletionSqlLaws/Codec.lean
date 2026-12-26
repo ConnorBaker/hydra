@@ -47,6 +47,14 @@ public theorem basic_store_queries
       (∀ k d, resolveFn k d = (resolveRun k d >>= parseResolveResult)) :=
   ⟨hread, hresolve⟩
 
+/-- `Sql.mkBasicStore` satisfies the observation and resolution decoder equations directly. -/
+public theorem mkBasicStore_queries (reserve : Key → IO Unit)
+    (resolveRun : Key → Outcome → IO String) (readRun : Key → IO String) :
+    let store := mkBasicStore reserve resolveRun readRun
+    (∀ k, store.read k = (readRun k >>= parseObservation)) ∧
+      (∀ k d, store.resolve k d = (resolveRun k d >>= parseResolveResult)) :=
+  ⟨fun _ => rfl, fun _ _ => rfl⟩
+
 end
 
 end Hydra.Completion.Sql

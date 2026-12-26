@@ -31,8 +31,7 @@ private structure Adapter where
 
 private opaque representation : Σ carrier : Type, Adapter ≃ carrier := ⟨Adapter, Equiv.refl _⟩
 
-/-- One pinned evidence authority. Its secondary journals use the same
-transaction checks as its reservation and completion operations. -/
+/-- One pinned evidence authority whose secondary journals share its transaction checks. -/
 public def Pool := representation.1
 
 private def Pool.adapter (pool : Pool) : Adapter := representation.2.symm pool
@@ -45,22 +44,19 @@ private def resolve (table : String) (execute : Transaction) (key : Key) (claima
       if bytes.size > 16384 then throw (IO.userError "PostgreSQL success reference exceeds 16384 bytes")
       pure (Hydra.Sql.Postgres.sqlBytes bytes)
     | .failed | .cancelled => pure "NULL"
-  Sql.parseAuthorizedResolveResult (← execute s!"
+  Sql.resolveAuthorizedUsing (execute · false) s!"
     SELECT {table}.resolve_recoverable_request({key.request}, {key.generation}, {claimant},
-      '{assignment}', '{Sql.outcomeName decision.status}', {reference})" false)
+      '{assignment}', '{Sql.outcomeName decision.status}', {reference})"
 
-public def read (table : String) (execute : Transaction) (key : Key) : IO (Evidenced.Observation ByteArray) := do
-  let answer ← execute s!"
+public def read (table : String) (execute : Transaction) (key : Key) : IO (Evidenced.Observation ByteArray) :=
+  Sql.readEvidencedUsing "invalid evidenced PostgreSQL observation" "invalid PostgreSQL success reference"
+    (execute · true) s!"
     SELECT COALESCE((
       SELECT CASE WHEN state = 'succeeded' THEN state || ':' || encode(success_reference, 'hex')
         ELSE state END FROM {table}.recoverable_requests WHERE {keyPredicate key}
-    ), 'unknown')" true
-  Sql.parseEvidencedObservation "invalid evidenced PostgreSQL observation"
-    "invalid PostgreSQL success reference" answer
+    ), 'unknown')"
 
-/-- Current assignment, slot and exact terminal reference on this authority.
-The caller authenticates the claimant, validates success evidence and
-supplies independent physical settlement evidence before releasing a slot. -/
+/-- Current assignment, slot and exact terminal reference on this authority. -/
 public def Pool.store (pool : Pool) : ReservedEvidenceStore UInt64 UInt64 String ByteArray :=
   let execute := pool.adapter.execute
   ReservedPostgres.mkStore scope execute
@@ -70,21 +66,14 @@ public def Pool.store (pool : Pool) : ReservedEvidenceStore UInt64 UInt64 String
     (ReservedPostgres.release table execute)
     (lineage := some pool.adapter.lineage)
 
-private inductive Settlement where
-  | standalone
-  | managed
+private inductive Settlement where | standalone | managed
 
--- Existing names are exact UTF-8 bytes. A leading FF cannot occur in
--- that encoding, even for names containing NUL. Pin the mode in the
--- original immutable key so an old standalone opener also rejects it.
 private def Settlement.encode (mode : Settlement) (name : String) : IO Hydra.Sql.Postgres.PgHex := do
   let _ ← Sql.encodeDispatchDescriptor name
   return match mode with
     | .standalone => Hydra.Sql.Postgres.PgHex.ofUtf8 name
     | .managed => Hydra.Sql.Postgres.PgHex.ofBytes (ByteArray.mk #[0xff] ++ name.toUTF8)
 
--- Require the original journal and an enabled guard even for a cached
--- client. Reopening a partially restored pool cannot mint new permissions.
 private def Settlement.check : Settlement → String
   | .standalone => ""
   | .managed => s!" AND to_regclass('{table}.launches') IS NOT NULL
@@ -123,8 +112,6 @@ private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
     | .standalone => ""
     | .managed => s!"EXECUTE $managed${Hydra.Agent.RecoveryPostgres.schema .evidenced}$managed$;"
   let (route, provider) ← modeLiterals authority.mode
-  -- Capture freshness under the schema lock before issuing any DDL. A
-  -- partial restore must not rebind existing grants to a new authority.
   let provision := s!"DO $provision$ BEGIN
       PERFORM pg_advisory_xact_lock(hashtext('{table}.schema'));
       IF to_regnamespace('{table}') IS NOT NULL AND (
@@ -159,20 +146,13 @@ private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
 
 private opaque publicationRepresentation : Σ carrier : Type, Pool ≃ carrier := ⟨Pool, Equiv.refl _⟩
 
-/-- Separate capability for binding a destination policy and reading or
-committing native publication checkpoints on this pinned history.
-Provision this only to the verified publication adapter. A caller
-holding only `Pool` or `ManagedPool` cannot obtain this capability. -/
+/-- Capability for binding a destination policy and committing native publication checkpoints. -/
 public def PublicationAuthority := publicationRepresentation.1
 
 private def PublicationAuthority.pool (authority : PublicationAuthority) : Pool :=
   publicationRepresentation.2.symm authority
 
-/-- Provision the immutable pool binding and return its identity in the
-same transaction. Every subsequent operation requires a writable primary
-and checks that binding and identity inside the selected transaction.
-A fixed client must still exclude divergent writable copies of the history.
-An explicitly routed client also checks its selected writer epoch. -/
+/-- Provision the immutable pool binding and return its identity in the same transaction. -/
 public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt64) :
     IO (Pool × PublicationAuthority) := do
   let pool ← provisionPool .standalone authority name slots
@@ -180,12 +160,10 @@ public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt6
 
 private opaque managedRepresentation : Σ carrier : Type, Pool ≃ carrier := ⟨Pool, Equiv.refl _⟩
 
-/-- One evidenced reservation authority with managed physical settlement.
-A standalone pool cannot supply this capability. -/
+/-- One evidenced reservation authority with managed physical settlement. -/
 public def ManagedPool := managedRepresentation.1
 
-/-- Provision the journal and settlement guard only on a new history.
-A reopen requires the same mode, route, pool and quota. -/
+/-- Provision the journal and settlement guard only on a new history. -/
 public def openManagedPool (authority : LaunchAuthority) (name : String) (slots : UInt64) :
     IO (ManagedPool × PublicationAuthority) := do
   let pool ← provisionPool .managed authority name slots
@@ -194,23 +172,18 @@ public def openManagedPool (authority : LaunchAuthority) (name : String) (slots 
 /-- The same pinned pool for grants and exact terminal decisions. -/
 public def ManagedPool.pool (managed : ManagedPool) : Pool := managedRepresentation.2.symm managed
 
-/-- The worker is trusted to attest actual whole-occurrence quiescence.
-The database checks the identity and rejects release without that retained
-attestation or an unused permission closed against future claims. -/
+/-- Managed launch journal verifying whole-occurrence quiescence before release. -/
 public def ManagedPool.journal (managed : ManagedPool) : Hydra.Agent.Recovery.Journal UInt64 UInt64 String :=
   let adapter := managed.pool.adapter
   launchJournal .evidenced adapter.execute (some adapter.lineage)
 
-/-- Observe a pending, held, unretired claim on this history before
-entering the independent local execution gate. -/
+/-- Observe a pending, held, unretired claim before entering local execution. -/
 public def ManagedPool.readLaunchable (managed : ManagedPool) (key : Key)
     (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) :
     IO (Option Hydra.Agent.Recovery.ManagedPermission) :=
   readLaunchableIn .evidenced managed.pool.adapter.execute key dispatch "true"
 
-/-- The gateway creates this route token once, in its policy transaction.
-Workers may start earlier, but cannot accept a scoped command until that
-transaction commits on the same managed reservation history. -/
+/-- Read the gateway route token created once in its policy transaction. -/
 public def ManagedPool.readActivation (managed : ManagedPool) : IO String := do
   let adapter := managed.pool.adapter
   let identitySql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? adapter.lineage.identity)
@@ -221,17 +194,11 @@ public def ManagedPool.readActivation (managed : ManagedPool) : IO String := do
     throw (IO.userError "missing or invalid PostgreSQL evidenced worker scope")
   return token
 
-/-- Observations available to a detached executor. Each operation checks the
-original managed authority inside its own transaction without provisioning. -/
+/-- Observations available to a detached executor under the original managed authority. -/
 public structure Detached where
-  /-- Check the configured service before binding a local execution directory. -/
   verify : IO Unit
-  /-- A retained occurrence, even after retirement or resolution. -/
-  readClaim : Key → GrantRecovery.Dispatch UInt64 UInt64 String →
-    IO (Option Hydra.Agent.Recovery.ManagedPermission)
-  /-- Only a current, pending and held claim, before local admission. -/
-  readLaunchable : Key → GrantRecovery.Dispatch UInt64 UInt64 String →
-    IO (Option Hydra.Agent.Recovery.ManagedPermission)
+  readClaim : Key → GrantRecovery.Dispatch UInt64 UInt64 String → IO (Option Hydra.Agent.Recovery.ManagedPermission)
+  readLaunchable : Key → GrantRecovery.Dispatch UInt64 UInt64 String → IO (Option Hydra.Agent.Recovery.ManagedPermission)
 
 private def managedTransaction (authority : LaunchAuthority) (name : String) (slots : UInt64)
     (identity : String) : IO Transaction := do
@@ -239,8 +206,7 @@ private def managedTransaction (authority : LaunchAuthority) (name : String) (sl
   let (_, binding) ← modeBinding .managed authority name slots
   return pinned authority binding identity
 
-/-- Recover only the specified managed history. No installation, repair or
-discovery of a different lineage is allowed on this path. -/
+/-- Recover only the specified managed history without installing or discovering another lineage. -/
 public def reopenManagedPool (authority : LaunchAuthority) (name : String) (slots : UInt64)
     (identity : String) : IO ManagedPool := do
   let execute ← managedTransaction authority name slots identity
@@ -248,8 +214,7 @@ public def reopenManagedPool (authority : LaunchAuthority) (name : String) (slot
   lineage.verify
   return managedRepresentation.2 (representation.2 ⟨lineage, execute⟩)
 
-/-- Use the worker's original lineage. Never discover or adopt a new identity
-from the selected writer. A fixed writer still requires exclusive history. -/
+/-- Bind a detached observer to the worker's original lineage. -/
 public def detached (authority : LaunchAuthority) (name : String) (slots : UInt64)
     (domain identity : String) : IO Detached := do
   unless domain == table do throw (IO.userError "invalid PostgreSQL evidenced ledger binding")
@@ -271,10 +236,7 @@ private def checkPolicy (destination : String) : String := s!"DO $policy$ BEGIN
       END IF;
     END $policy$;"
 
-/-- Bind the destination once. Only a fresh pool provisions the unbound
-singleton and empty journal. Existing initialized journals reopen unchanged.
-An older pool without these tables is indistinguishable from a partial
-restore and can still serve completion, but cannot open publication. -/
+/-- Bind the destination once on a fresh pool; existing journals reopen unchanged. -/
 public def PublicationAuthority.openPublication (authority : PublicationAuthority) (destination : String) :
     IO LedgerLineage := do
   let pool := authority.pool
@@ -298,8 +260,7 @@ private def Pool.terminal (pool : Pool) (target : Target) : IO String := do
       AND g.operation = {d.operation} AND g.claimant = {d.claimant}
       AND g.assignment::text = '{d.assignment}' AND g.descriptor = {Hydra.Sql.Postgres.sqlUtf8Bytes d.descriptor}"
 
-/-- Check the original winner, terminal bytes and pinned destination before
-observing a retained link. A missing matching terminal is an error. -/
+/-- Check the original winner, terminal bytes and pinned destination before reading a link. -/
 public def PublicationAuthority.readPublication (authority : PublicationAuthority) (target : Target) :
     IO (Option ByteArray) := do
   let success ← authority.pool.terminal target
@@ -313,8 +274,7 @@ public def PublicationAuthority.readPublication (authority : PublicationAuthorit
     | throw (IO.userError "the retained publication belongs to a different native result")
   return some reference
 
-/-- Recheck the same target under the live writer gate in the insert
-transaction. Only the exact retained link may replay a committed entry. -/
+/-- Recheck the target under the live writer gate in the insert transaction. -/
 public def PublicationAuthority.commitPublication (authority : PublicationAuthority) (link : Link) :
     IO Bool := do
   let success ← authority.pool.terminal link.target
@@ -327,26 +287,19 @@ public def PublicationAuthority.commitPublication (authority : PublicationAuthor
       WHERE p.native_result = r.success_reference AND p.retention_reference = {linkBytes})" false
   return answer == "t"
 
-/-- Independent pins for the destination and the permitted issuer.
-Persist all three fields before allowing a grant. -/
+/-- Independent pins for the destination and the permitted issuer. -/
 public structure Activation where
-  /-- UUID of the original managed slot pool. -/
   history : String
-  /-- Fresh 32-byte worker routing identity in lower-case hexadecimal. -/
   token : String
-  /-- The issuer's immutable source and worker policy. -/
   binding : ByteArray
 
 private def Activation.values (a : Activation) (pool : ManagedPool) : IO String := do
   unless pool.pool.adapter.lineage.identity == a.history &&
       Hydra.Hex.isLowerHex 64 a.token && !a.binding.isEmpty do
     throw (IO.userError "invalid managed destination activation")
-  let historySql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? a.history)
-  let tokenSql ← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? a.token)
-  return s!"{historySql}, {tokenSql}, {Hydra.Sql.Postgres.sqlBytes a.binding}"
+  return s!"{← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? a.history)}, {← IO.ofExcept (Hydra.Sql.Postgres.sqlHex? a.token)}, {Hydra.Sql.Postgres.sqlBytes a.binding}"
 
-/-- Install once on a dedicated, unused managed destination. Reading or
-reopening a destination never creates this activation. -/
+/-- Install once on a dedicated, unused managed destination. -/
 public def Activation.install (a : Activation) (pool : ManagedPool) : IO Unit := do
   let values ← a.values pool
   let immutInputs := Hydra.Sql.Postgres.immutableTableTriggerSql
@@ -382,26 +335,18 @@ public def Input.store {call : Call} (i : Input call) :=
 
 /-- Reserve this generation. -/
 public def Input.reserve {call : Call} (i : Input call) := i.store.reserve call.key
-
 /-- Submit the bound comparison exactly. -/
-public def Input.grant {call : Call} (i : Input call) :=
-  i.store.grant call.key call.operation call.request
-
+public def Input.grant {call : Call} (i : Input call) := i.store.grant call.key call.operation call.request
 /-- Observe the original comparison receipt. -/
-public def Input.receipt {call : Call} (i : Input call) :=
-  i.store.lookupGrantReceipt call.key call.operation call.request
-
+public def Input.receipt {call : Call} (i : Input call) := i.store.lookupGrantReceipt call.key call.operation call.request
 /-- Observe the dispatch for this generation. -/
 public def Input.dispatch {call : Call} (i : Input call) := i.store.dispatch call.key
-
 /-- The winner or terminal assignment of this input's generation. -/
 public def Input.authority {call : Call} (i : Input call) := i.store.authority call.key
-
 /-- The historical decision bytes at this input's generation. -/
 public def Input.read {call : Call} (i : Input call) := i.store.read call.key
-
 /-- Membership of this generation and assignment in the charged slots. -/
-public def Input.held {call : Call} (i : Input call) (assignment : Authorized.Assignment) : IO Bool := do
+public def Input.held {call : Call} (i : Input call) (assignment : Authorized.Assignment) : IO Bool :=
   return (← i.store.held).contains (call.key, assignment)
 
 private def Activation.guards (a : Activation) (pool : ManagedPool) (call : Call)
@@ -416,8 +361,7 @@ private def Activation.guards (a : Activation) (pool : ManagedPool) (call : Call
     call.request.expected, call.request.descriptor, Sql.encodeBlob input)).compress.toUTF8
   return (check, row, Hydra.Sql.Postgres.sqlBytes input)
 
-/-- Guard every operation by the exact original input and worker activation.
-Use only for this key under the exclusive issuer's comparison protocol. -/
+/-- Guard every operation by the exact original input and worker activation. -/
 public def Activation.reopen (a : Activation) (pool : ManagedPool) (call : Call)
     (input : ByteArray) : IO (Input call) := do
   let (check, row, evidence) ← a.guards pool call input
@@ -430,9 +374,7 @@ public def Activation.reopen (a : Activation) (pool : ManagedPool) (call : Call)
     END $input$; {sql}" ro
   return (inputRepresentation call).2 <| representation.2 ⟨adapter.lineage, execute⟩
 
-/-- Retain a single canonical input per destination generation before
-reservation. A missing record for an existing request fails closed.
-The issuer supplies the source evidence. The adapter adds the exact call. -/
+/-- Retain a single canonical input per destination generation before reservation. -/
 public def Activation.retain (a : Activation) (pool : ManagedPool) (call : Call)
     (input : ByteArray) : IO (Input call) := do
   let (check, row, evidence) ← a.guards pool call input

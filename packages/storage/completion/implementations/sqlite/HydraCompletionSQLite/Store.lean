@@ -50,8 +50,8 @@ commits on storage that honors SQLite's filesystem durability assumptions.
 It stores key components as decimal text to cover the full unsigned range. -/
 public def openStore (executable database : System.FilePath) : IO Store := do
   let database ← initializeStoreLines executable database basicSchema
-  return {
-    reserve := fun key => do
+  return Sql.mkBasicStore
+    (fun key => do
       let postCheck := tempCheckUpdate "reservation" s!"changes() = 1 AND EXISTS (
           SELECT 1 FROM hydra_completion WHERE {keyCondition key} AND state = 'pending')"
       discard <| queryLines executable database s!"
@@ -63,12 +63,9 @@ public def openStore (executable database : System.FilePath) : IO Store := do
         VALUES ('{key.request}', '{key.generation}', 'pending')
         ON CONFLICT (request_id, generation) DO NOTHING;
         {postCheck}
-        COMMIT;"
-    resolve := fun key outcome => do
-      let line ← queryLines executable database (basicResolution key outcome)
-      Sql.parseResolveResult line
-    read := readFrom executable database "hydra_completion"
-  }
+        COMMIT;")
+    (fun key outcome => queryLines executable database (basicResolution key outcome))
+    (fun key => query executable database (readStatement key))
 
 private def guardedTable := "hydra_authorized_requests"
 
@@ -90,12 +87,10 @@ private def assignGuarded (executable database : System.FilePath) (key : Key)
   unless result == toString next do throw (IO.userError "invalid assignment from SQLite completion store")
   return some next
 
-private def resolveGuarded (executable database : System.FilePath) (key : Key)
-    (assignment : Authorized.Assignment) (outcome : Outcome) : IO Authorized.ResolveResult := do
+private def resolveGuardedSql (key : Key) (assignment : Authorized.Assignment) (outcome : Outcome) : String :=
   let condition := keyCondition key
   let outcome := Sql.outcomeName outcome
-  let result ← query executable database s!"
-    BEGIN IMMEDIATE;
+  s!"BEGIN IMMEDIATE;
     UPDATE {guardedTable} SET state = '{outcome}'
     WHERE {condition} AND state = 'pending' AND assignment IS '{assignment}';
     SELECT CASE WHEN changes() = 1 THEN 'committed' ELSE COALESCE((
@@ -104,12 +99,8 @@ private def resolveGuarded (executable database : System.FilePath) (key : Key)
       FROM {guardedTable} WHERE {condition}
     ), 'unknown') END;
     COMMIT;"
-  Sql.parseAuthorizedResolveResult result
 
-/-- Open guarded completion on a local SQLite file. Assignment changes use
-canonical decimal text, with the successor computed by Lean. Successful
-assignment replies identify a fresh comparison and commit. A caller that loses
-such a reply cannot infer ownership from a subsequent refused comparison. -/
+/-- Open guarded completion on a local SQLite file. -/
 public def openGuardedStore (executable database : System.FilePath) : IO GuardedStore := do
   let database ← initializeStore executable database s!"
     CREATE TABLE IF NOT EXISTS {guardedTable} (
@@ -117,14 +108,15 @@ public def openGuardedStore (executable database : System.FilePath) : IO Guarded
       state TEXT NOT NULL CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled')),
       assignment TEXT, CHECK (state = 'pending' OR assignment IS NOT NULL),
       PRIMARY KEY (request_id, generation)) STRICT;"
-  return {
-    reserve := fun key => discard <| query executable database s!"
+  return Sql.mkGuardedStore
+    (fun key => discard <| query executable database s!"
         INSERT INTO {guardedTable} (request_id, generation, state)
         VALUES ('{key.request}', '{key.generation}', 'pending')
-        ON CONFLICT (request_id, generation) DO NOTHING;"
-    assign := assignGuarded executable database
-    resolve := resolveGuarded executable database
-    read := readFrom executable database guardedTable }
+        ON CONFLICT (request_id, generation) DO NOTHING;")
+    (assignGuarded executable database)
+    (fun key assignment outcome => query executable database (resolveGuardedSql key assignment outcome))
+    (fun key => query executable database s!"
+      SELECT COALESCE((SELECT state FROM {guardedTable} WHERE {keyCondition key}), 'unknown');")
 
 private def tablePrefix := "hydra_recoverable"
 

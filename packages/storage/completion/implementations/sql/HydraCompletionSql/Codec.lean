@@ -6,6 +6,7 @@ public import HydraCompletionApi.GrantRecovery
 public import HydraCompletionApi.LaunchRecovery
 public import HydraCompletionApi.Reserved
 public import HydraCompletionApi.ResourceReservation
+public import HydraCompletionApi.Store
 public import HydraSqlApi.Batch
 public import HydraSqlApi.ReplyPlain
 import HydraSqlApi.Identifier
@@ -260,6 +261,43 @@ public def turnoverComparison (oldKey nextKey : Key) (oldOp nextOp : UInt64)
     (assignment : Authorized.Assignment) : Bool :=
   oldKey == nextKey && oldOp != nextOp && oldClaimant == nextClaimant &&
     nextExpected == some assignment
+
+/-- Execute a basic observation query and decode its reply (JSON-free). -/
+public def readObservationUsing (run : String → IO String) (query : String) : IO Observation :=
+  run query >>= parseObservation
+
+/-- Execute a basic resolution statement and decode its reply (JSON-free). -/
+public def resolveBasicUsing (run : String → IO String) (query : String) : IO ResolveResult :=
+  run query >>= parseResolveResult
+
+/-- Execute an authorized resolution statement and decode its reply (JSON-free). -/
+public def resolveAuthorizedUsing (run : String → IO String) (query : String) :
+    IO Authorized.ResolveResult :=
+  run query >>= parseAuthorizedResolveResult
+
+/-- Execute an evidenced observation query and decode its reply (JSON-free). -/
+public def readEvidencedUsing (invalidMsg invalidRefMsg : String)
+    (run : String → IO String) (query : String) : IO (Evidenced.Observation ByteArray) :=
+  run query >>= parseEvidencedObservation invalidMsg invalidRefMsg
+
+/-- Build a basic `Store` from an engine's reserve hook and raw SQL runners (JSON-free). -/
+@[expose] public def mkBasicStore (reserve : Key → IO Unit)
+    (resolveRun : Key → Outcome → IO String) (readRun : Key → IO String) : Store := {
+  reserve := reserve
+  resolve := fun k d => resolveRun k d >>= parseResolveResult
+  read := fun k => readRun k >>= parseObservation
+}
+
+/-- Build a `GuardedStore` from an engine's reserve/assign hooks and raw SQL runners (JSON-free). -/
+@[expose] public def mkGuardedStore (reserve : Key → IO Unit)
+    (assign : Key → Option Authorized.Assignment → IO (Option Authorized.Assignment))
+    (resolveRun : Key → Authorized.Assignment → Outcome → IO String)
+    (readRun : Key → IO String) : GuardedStore := {
+  reserve := reserve
+  assign := assign
+  resolve := fun k a d => resolveRun k a d >>= parseAuthorizedResolveResult
+  read := fun k => readRun k >>= parseObservation
+}
 
 end Sql
 
