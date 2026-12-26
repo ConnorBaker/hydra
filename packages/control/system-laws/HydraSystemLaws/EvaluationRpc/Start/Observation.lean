@@ -1,6 +1,8 @@
 module
 
 public import HydraTransportLaws.Grpc.Unary
+public import HydraTransportLaws.Proto.WireRoundtrip
+public import HydraTransportLaws.Proto.Strict
 public import HydraEvaluationRpc.Grpc.Start
 public import HydraFoundationProof.WP
 public import HydraEvaluationLaws.Prelaunch
@@ -11,7 +13,13 @@ public import HydraAdmissionRpc.Shard.Calls
 public import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 public import HydraEvaluationLaws.Remote.Poll
 import all HydraEvaluationApi.Prelaunch
+import all HydraEvaluationApi.Profiles.Binding
+import all HydraEvaluationApi.JournalAuthority
 import all HydraEvaluationLaws.Prelaunch
+import all Init.Data.String.TakeDrop
+import all Init.Data.String.Defs
+import all Init.Data.String.Slice.Pattern
+import all Init.Data.String.Basic
 import all HydraEvaluationRpc.Grpc.Endpoint
 import all HydraEvaluationRpc.Grpc.Start
 import all HydraEvaluationRpc.Grpc.Start.Client
@@ -74,12 +82,494 @@ private theorem of_some {α : Type} {x : Except String α} {a : α}
     (ok : x.toOption = some a) : x = .ok a := by
   cases x <;> cases ok; rfl
 
-/-- A successful local check covers the submitted request and every
-admission the original handler can encode for this operation. -/
-public theorem Submission.checked {q : Submission}
-    (checked : checkAttributed q.request q.binding q.operation q.bytes = true) : q.Codec := by
-  simp only [checkAttributed, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at checked
-  exact ⟨of_some checked.1, fun a => of_some (checked.2 a (by cases a <;> simp))⟩
+private theorem validKey_props {key : String} (h : Profiles.validKey key = true) :
+    key.isEmpty = false ∧ key.toUTF8.size ≤ 256 := by
+  unfold Profiles.validKey at h
+  simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
+  refine ⟨?_, h.2⟩
+  rw [Bool.eq_false_iff]
+  intro he
+  have hk : key = "" := String.isEmpty_iff.mp he
+  subst hk
+  have htrim : ("".trimAscii).isEmpty = true := by
+    have h1 : "".trimAscii.str = "" := by
+      simp [String.trimAscii, String.Slice.trimAscii, String.Slice.trimAsciiStart,
+        String.Slice.trimAsciiEnd, String.Slice.dropWhile, String.Slice.dropEndWhile]
+    have h2 : "".trimAscii.endExclusive.offset.byteIdx ≤ "".trimAscii.str.utf8ByteSize :=
+      "".trimAscii.endExclusive.offset_le_rawEndPos
+    have h3 : "".trimAscii.str.utf8ByteSize = 0 := by
+      have := congrArg String.utf8ByteSize h1
+      simpa using this
+    have hle : "".trimAscii.endExclusive.offset.byteIdx ≤ 0 := by omega
+    simp [String.Slice.isEmpty, String.Slice.utf8ByteSize, String.Pos.Raw.byteDistance]
+    omega
+  rw [htrim] at h
+  cases h.1
+
+private theorem validOperation_props {op : ByteArray} (h : Profiles.validOperation op = true) :
+    op.size = 32 ∧ op.isEmpty = false := by
+  have hs : op.size = 32 := by simpa [Profiles.validOperation] using h
+  refine ⟨hs, ?_⟩
+  rw [Bool.eq_false_iff]
+  intro he
+  have h0 : op.size = 0 := by simpa [ByteArray.isEmpty] using he
+  omega
+
+private theorem validAuthority_isEmpty {auth : String} (h : JournalAuthority.valid auth = true) :
+    auth.isEmpty = false := by
+  unfold JournalAuthority.valid at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  rw [Bool.eq_false_iff]
+  intro he
+  have ha : auth = "" := String.isEmpty_iff.mp he
+  subst ha
+  have hlen : (0 : Nat) = JournalAuthority.marker.length + 64 := h.1.2
+  omega
+
+private theorem encodeKey_size_eq_one (field : Nat) (wt : Proto.Wire.WireType)
+    (h : ((field <<< 3) + wt.toNat) < 128) :
+    (Proto.Wire.encodeKey ByteArray.empty field wt).size = 1 := by
+  unfold Proto.Wire.encodeKey
+  have hlt : (((field <<< 3) + wt.toNat).toUInt64) < 0x80 := by
+    apply UInt64.lt_iff_toNat_lt.mpr
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_trans h (by decide))]
+    exact h
+  rw [Proto.Wire.encodeVarint, dite_eq_left hlt]
+  rfl
+
+private theorem startRequest_encode_eq (m : hydra_evaluator_v1.StartRequest)
+    (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
+    (h3 : m.profile.isEmpty = false) (h4 : m.expected_binding.isEmpty = false)
+    (h5 : m.operation.isEmpty = false) :
+    hydra_evaluator_v1.StartRequest.encode m =
+      Proto.Wire.encodeString ByteArray.empty 1 m.invocation ++
+      Proto.Wire.encodeString ByteArray.empty 2 m.attempt ++
+      Proto.Wire.encodeString ByteArray.empty 3 m.profile ++
+      Proto.Wire.encodeBytes ByteArray.empty 4 m.expected_binding ++
+      Proto.Wire.encodeBytes ByteArray.empty 5 m.operation := by
+  unfold hydra_evaluator_v1.StartRequest.encode
+  simp only [Id.run, h1, h2, h3, h4, h5, Bool.not_false, ↓reduceIte]
+  rw [Hydra.Transport.Proto.WireRoundtrip.encodeBytes_eq_append _ 5,
+    Hydra.Transport.Proto.WireRoundtrip.encodeBytes_eq_append _ 4,
+    Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 3,
+    Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 2]
+  simp only [ByteArray.append_assoc]
+  rfl
+
+private theorem startReply_encode_eq (m : hydra_evaluator_v1.StartReply)
+    (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
+    (h3 : m.profile.isEmpty = false) (h4 : m.admission ≠ 0)
+    (h5 : m.operation.isEmpty = false) :
+    hydra_evaluator_v1.StartReply.encode m =
+      Proto.Wire.encodeString ByteArray.empty 1 m.invocation ++
+      Proto.Wire.encodeString ByteArray.empty 2 m.attempt ++
+      Proto.Wire.encodeString ByteArray.empty 3 m.profile ++
+      Proto.Wire.encodeUInt32 ByteArray.empty 4 m.admission ++
+      Proto.Wire.encodeBytes ByteArray.empty 5 m.operation := by
+  have hne : (m.admission != 0) = true := by simp [bne_iff_ne, h4]
+  unfold hydra_evaluator_v1.StartReply.encode
+  simp only [Id.run, h1, h2, h3, hne, h5, Bool.not_false, ↓reduceIte]
+  rw [Hydra.Transport.Proto.WireRoundtrip.encodeBytes_eq_append _ 5,
+    Hydra.Transport.Proto.WireRoundtrip.encodeUInt32_eq_append _ 4,
+    Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 3,
+    Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 2]
+  simp only [ByteArray.append_assoc]
+  rfl
+
+private theorem startRequest_decode_encode (m : hydra_evaluator_v1.StartRequest)
+    (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
+    (h3 : m.profile.isEmpty = false) (h4 : m.expected_binding.isEmpty = false)
+    (h5 : m.operation.isEmpty = false)
+    (hs1 : m.invocation.toUTF8.size < UInt64.size) (hs2 : m.attempt.toUTF8.size < UInt64.size)
+    (hs3 : m.profile.toUTF8.size < UInt64.size) (hs4 : m.expected_binding.size < UInt64.size)
+    (hs5 : m.operation.size < UInt64.size) :
+    hydra_evaluator_v1.StartRequest.decode (hydra_evaluator_v1.StartRequest.encode m) = .ok m := by
+  open Hydra.Transport.Proto.WireRoundtrip in
+  let f1 := Proto.Wire.encodeString ByteArray.empty 1 m.invocation
+  let f2 := Proto.Wire.encodeString ByteArray.empty 2 m.attempt
+  let f3 := Proto.Wire.encodeString ByteArray.empty 3 m.profile
+  let f4 := Proto.Wire.encodeBytes ByteArray.empty 4 m.expected_binding
+  let f5 := Proto.Wire.encodeBytes ByteArray.empty 5 m.operation
+  let buf := f1 ++ f2 ++ f3 ++ f4 ++ f5
+  have henc : hydra_evaluator_v1.StartRequest.encode m = buf :=
+    startRequest_encode_eq m h1 h2 h3 h4 h5
+  have hdec : Proto.Wire.decodeFields (Bytes.Slice.ofByteArray buf) =
+      .ok #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+            ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+            ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+            ⟨4, .lengthDelimited, m.expected_binding⟩,
+            ⟨5, .lengthDelimited, m.operation⟩] := by
+    unfold Proto.Wire.decodeFields
+    have e1 : buf = ByteArray.empty ++ f1 ++ (f2 ++ f3 ++ f4 ++ f5) := by
+      simp only [buf, ByteArray.empty_append, ByteArray.append_assoc]
+    have e2 : buf = f1 ++ f2 ++ (f3 ++ f4 ++ f5) := by simp only [buf, ByteArray.append_assoc]
+    have e3 : buf = (f1 ++ f2) ++ f3 ++ (f4 ++ f5) := by simp only [buf, ByteArray.append_assoc]
+    have e4 : buf = (f1 ++ f2 ++ f3) ++ f4 ++ f5 := by simp only [buf, ByteArray.append_assoc]
+    have e5 : buf = (f1 ++ f2 ++ f3 ++ f4) ++ f5 ++ ByteArray.empty := by
+      simp only [buf, ByteArray.append_empty, ByteArray.append_assoc]
+    have s1 := decodeFieldsAux_step_string 1 (by decide) m.invocation hs1
+      ByteArray.empty (f2 ++ f3 ++ f4 ++ f5) #[]
+    rw [← e1, show ByteArray.empty.size = 0 from rfl, Nat.zero_add,
+      show (#[] : Array Proto.Wire.Field).push ⟨1, .lengthDelimited, m.invocation.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩] from rfl] at s1
+    have s2 := decodeFieldsAux_step_string 2 (by decide) m.attempt hs2 f1 (f3 ++ f4 ++ f5)
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩]
+    rw [← e2,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨2, .lengthDelimited, m.attempt.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩] from rfl] at s2
+    have s3 := decodeFieldsAux_step_string 3 (by decide) m.profile hs3 (f1 ++ f2) (f4 ++ f5)
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩]
+    rw [← e3, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+        ⟨2, .lengthDelimited, m.attempt.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩] from rfl] at s3
+    have s4 := decodeFieldsAux_step_bytes 4 (by decide) m.expected_binding hs4 (f1 ++ f2 ++ f3) f5
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩]
+    rw [← e4, ByteArray.size_append, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨4, .lengthDelimited, m.expected_binding⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .lengthDelimited, m.expected_binding⟩] from rfl] at s4
+    have s5 := decodeFieldsAux_step_bytes 5 (by decide) m.operation hs5 (f1 ++ f2 ++ f3 ++ f4)
+      ByteArray.empty
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .lengthDelimited, m.expected_binding⟩]
+    rw [← e5, ByteArray.size_append, ByteArray.size_append, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+        ⟨4, .lengthDelimited, m.expected_binding⟩] : Array Proto.Wire.Field).push
+        ⟨5, .lengthDelimited, m.operation⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .lengthDelimited, m.expected_binding⟩,
+          ⟨5, .lengthDelimited, m.operation⟩] from rfl] at s5
+    rw [s1, s2, s3, s4, s5,
+      show f1.size + f2.size + f3.size + f4.size +
+        (Proto.Wire.encodeBytes ByteArray.empty 5 m.operation).size = buf.size by
+          simp only [buf, ByteArray.size_append]; rfl]
+    exact decodeFieldsAux_end buf _
+  rw [henc]
+  unfold hydra_evaluator_v1.StartRequest.decode
+  rw [hdec]
+  simp only [bind, Except.bind, pure, Except.pure]
+  have hf1 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩] 1 =
+      some m.invocation :=
+    fieldString?_cons_match_utf8 _ _ 1 m.invocation rfl rfl rfl
+  have hf2 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩] 2 =
+      some m.attempt := by
+    rw [fieldString?_cons_skip _ _ 2 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 2 m.attempt rfl rfl rfl
+  have hf3 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩] 3 =
+      some m.profile := by
+    rw [fieldString?_cons_skip _ _ 3 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 3 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 3 m.profile rfl rfl rfl
+  have hf4 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩] 4 =
+      some m.expected_binding := by
+    rw [fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h))]
+    exact fieldBytes?_cons_match _ _ 4 rfl rfl
+  have hf5 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩] 5 =
+      some m.operation := by
+    rw [fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h))]
+    exact fieldBytes?_cons_match _ _ 5 rfl rfl
+  rw [hf1, hf2, hf3, hf4, hf5]
+  rfl
+
+private theorem startReply_decode_encode (m : hydra_evaluator_v1.StartReply)
+    (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
+    (h3 : m.profile.isEmpty = false) (h4 : m.admission ≠ 0)
+    (h5 : m.operation.isEmpty = false)
+    (hs1 : m.invocation.toUTF8.size < UInt64.size) (hs2 : m.attempt.toUTF8.size < UInt64.size)
+    (hs3 : m.profile.toUTF8.size < UInt64.size) (hs5 : m.operation.size < UInt64.size) :
+    hydra_evaluator_v1.StartReply.decode (hydra_evaluator_v1.StartReply.encode m) = .ok m := by
+  open Hydra.Transport.Proto.WireRoundtrip in
+  let f1 := Proto.Wire.encodeString ByteArray.empty 1 m.invocation
+  let f2 := Proto.Wire.encodeString ByteArray.empty 2 m.attempt
+  let f3 := Proto.Wire.encodeString ByteArray.empty 3 m.profile
+  let f4 := Proto.Wire.encodeUInt32 ByteArray.empty 4 m.admission
+  let f5 := Proto.Wire.encodeBytes ByteArray.empty 5 m.operation
+  let buf := f1 ++ f2 ++ f3 ++ f4 ++ f5
+  have henc : hydra_evaluator_v1.StartReply.encode m = buf :=
+    startReply_encode_eq m h1 h2 h3 h4 h5
+  let val4 := Proto.Wire.encodeVarint ByteArray.empty m.admission.toUInt64
+  have hdec : Proto.Wire.decodeFields (Bytes.Slice.ofByteArray buf) =
+      .ok #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+            ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+            ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+            ⟨4, .varint, val4⟩,
+            ⟨5, .lengthDelimited, m.operation⟩] := by
+    unfold Proto.Wire.decodeFields
+    have e1 : buf = ByteArray.empty ++ f1 ++ (f2 ++ f3 ++ f4 ++ f5) := by
+      simp only [buf, ByteArray.empty_append, ByteArray.append_assoc]
+    have e2 : buf = f1 ++ f2 ++ (f3 ++ f4 ++ f5) := by simp only [buf, ByteArray.append_assoc]
+    have e3 : buf = (f1 ++ f2) ++ f3 ++ (f4 ++ f5) := by simp only [buf, ByteArray.append_assoc]
+    have e4 : buf = (f1 ++ f2 ++ f3) ++ f4 ++ f5 := by simp only [buf, ByteArray.append_assoc]
+    have e5 : buf = (f1 ++ f2 ++ f3 ++ f4) ++ f5 ++ ByteArray.empty := by
+      simp only [buf, ByteArray.append_empty, ByteArray.append_assoc]
+    have s1 := decodeFieldsAux_step_string 1 (by decide) m.invocation hs1
+      ByteArray.empty (f2 ++ f3 ++ f4 ++ f5) #[]
+    rw [← e1, show ByteArray.empty.size = 0 from rfl, Nat.zero_add,
+      show (#[] : Array Proto.Wire.Field).push ⟨1, .lengthDelimited, m.invocation.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩] from rfl] at s1
+    have s2 := decodeFieldsAux_step_string 2 (by decide) m.attempt hs2 f1 (f3 ++ f4 ++ f5)
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩]
+    rw [← e2,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨2, .lengthDelimited, m.attempt.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩] from rfl] at s2
+    have s3 := decodeFieldsAux_step_string 3 (by decide) m.profile hs3 (f1 ++ f2) (f4 ++ f5)
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩]
+    rw [← e3, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+        ⟨2, .lengthDelimited, m.attempt.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩] from rfl] at s3
+    have s4 := decodeFieldsAux_step_uint32 4 (by decide) m.admission (f1 ++ f2 ++ f3) f5
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩]
+    rw [← e4, ByteArray.size_append, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨4, .varint, val4⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .varint, val4⟩] from rfl] at s4
+    have s5 := decodeFieldsAux_step_bytes 5 (by decide) m.operation hs5 (f1 ++ f2 ++ f3 ++ f4)
+      ByteArray.empty
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .varint, val4⟩]
+    rw [← e5, ByteArray.size_append, ByteArray.size_append, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .varint, val4⟩] : Array Proto.Wire.Field).push
+        ⟨5, .lengthDelimited, m.operation⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .varint, val4⟩,
+          ⟨5, .lengthDelimited, m.operation⟩] from rfl] at s5
+    rw [s1, s2, s3, s4, s5,
+      show f1.size + f2.size + f3.size + f4.size +
+        (Proto.Wire.encodeBytes ByteArray.empty 5 m.operation).size = buf.size by
+          simp only [buf, ByteArray.size_append]; rfl]
+    exact decodeFieldsAux_end buf _
+  rw [henc]
+  unfold hydra_evaluator_v1.StartReply.decode
+  rw [hdec]
+  simp only [bind, Except.bind, pure, Except.pure]
+  have hf1 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .varint, val4⟩, ⟨5, .lengthDelimited, m.operation⟩] 1 = some m.invocation :=
+    fieldString?_cons_match_utf8 _ _ 1 m.invocation rfl rfl rfl
+  have hf2 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .varint, val4⟩, ⟨5, .lengthDelimited, m.operation⟩] 2 = some m.attempt := by
+    rw [fieldString?_cons_skip _ _ 2 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 2 m.attempt rfl rfl rfl
+  have hf3 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .varint, val4⟩, ⟨5, .lengthDelimited, m.operation⟩] 3 = some m.profile := by
+    rw [fieldString?_cons_skip _ _ 3 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 3 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 3 m.profile rfl rfl rfl
+  have hf4 : Proto.Wire.fieldUInt32? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .varint, val4⟩, ⟨5, .lengthDelimited, m.operation⟩] 4 = some m.admission := by
+    rw [fieldUInt32?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldUInt32?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldUInt32?_cons_skip _ _ 4 (.inl (by intro h; cases h))]
+    exact fieldUInt32?_cons_match_encoded _ _ 4 m.admission rfl rfl rfl
+  have hf5 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .varint, val4⟩, ⟨5, .lengthDelimited, m.operation⟩] 5 = some m.operation := by
+    rw [fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h))]
+    exact fieldBytes?_cons_match _ _ 5 rfl rfl
+  rw [hf1, hf2, hf3, hf4, hf5]
+  rfl
+
+private theorem encodeReply_size_le {q : Submission} (a : Admission)
+    (hkey : Profiles.validKey q.request.profile = true)
+    (hop : Profiles.validOperation q.operation = true) :
+    (encodeReply q.request a (some q.operation)).size ≤ maxReplyBytes := by
+  open Hydra.Transport.Proto.WireRoundtrip in
+  obtain ⟨hkeyNE, hkeySz⟩ := validKey_props hkey
+  obtain ⟨hopSz, hopNE⟩ := validOperation_props hop
+  have hs1NE := toString_uint64_isEmpty q.request.attempt.invocation
+  have hs2NE := toString_uint64_isEmpty q.request.attempt.number
+  have hs1Sz := toString_uint64_utf8ByteSize_le q.request.attempt.invocation
+  have hs2Sz := toString_uint64_utf8ByteSize_le q.request.attempt.number
+  have hcode : (match a with | .admitted => (1 : UInt32) | .existing => 2) ≠ 0 := by
+    cases a <;> decide
+  have hcodeSz : (Proto.Wire.encodeVarint ByteArray.empty
+      (match a with | .admitted => (1 : UInt32) | .existing => 2).toUInt64).size ≤ 1 := by
+    apply encodeVarint_empty_size_le_of_lt 1 _ _ (by decide)
+    cases a <;> decide
+  have hl1 : (Proto.Wire.encodeVarint ByteArray.empty
+      (toString q.request.attempt.invocation).toUTF8.size.toUInt64).size ≤ 1 := by
+    apply encodeVarint_empty_size_le_of_lt 1 _ _ (by decide)
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
+  have hl2 : (Proto.Wire.encodeVarint ByteArray.empty
+      (toString q.request.attempt.number).toUTF8.size.toUInt64).size ≤ 1 := by
+    apply encodeVarint_empty_size_le_of_lt 1 _ _ (by decide)
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
+  have hl3 : (Proto.Wire.encodeVarint ByteArray.empty q.request.profile.toUTF8.size.toUInt64).size ≤ 2 := by
+    apply encodeVarint_empty_size_le_of_lt 2 _ _ (by decide)
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
+  have hl5 : (Proto.Wire.encodeVarint ByteArray.empty q.operation.size.toUInt64).size ≤ 1 := by
+    apply encodeVarint_empty_size_le_of_lt 1 _ _ (by decide)
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
+  have hl5' : (Proto.Wire.encodeVarint ByteArray.empty (Nat.toUInt64 32)).size ≤ 1 :=
+    encodeVarint_empty_size_le_of_lt 1 _ (by decide) (by decide)
+  have h1s : (Proto.Wire.encodeVarint ByteArray.empty (1 : UInt32).toUInt64).size ≤ 1 :=
+    encodeVarint_empty_size_le_of_lt 1 _ (by decide) (by decide)
+  have h2s : (Proto.Wire.encodeVarint ByteArray.empty (2 : UInt32).toUInt64).size ≤ 1 :=
+    encodeVarint_empty_size_le_of_lt 1 _ (by decide) (by decide)
+  unfold encodeReply
+  rw [startReply_encode_eq _ hs1NE hs2NE hkeyNE hcode hopNE]
+  simp only [Option.getD_some, ByteArray.size_append, encodeString_size, encodeUInt32_size,
+    encodeBytes_size, ByteArray.size_empty, Nat.zero_add,
+    encodeKey_size_eq_one 1 .lengthDelimited (by decide),
+    encodeKey_size_eq_one 2 .lengthDelimited (by decide),
+    encodeKey_size_eq_one 3 .lengthDelimited (by decide),
+    encodeKey_size_eq_one 4 .varint (by decide),
+    encodeKey_size_eq_one 5 .lengthDelimited (by decide), hopSz]
+  change _ ≤ 512
+  cases a <;> dsimp only <;> omega
+
+/-- Validated attributed Start inputs and both possible replies round trip
+through the pinned protobuf and strict wire codecs without a runtime self-decode. -/
+private theorem Submission.codec_of_valid {q : Submission}
+    (hbind : q.binding.isEmpty = false)
+    (hop : Profiles.validOperation q.operation = true)
+    (hkey : Profiles.validKey q.request.profile = true)
+    (hsize : q.bytes.size ≤ maxRequestBytes) : q.Codec := by
+  open Hydra.Transport.Proto.WireRoundtrip in
+  obtain ⟨hkeyNE, hkeySz⟩ := validKey_props hkey
+  obtain ⟨hopSz, hopNE⟩ := validOperation_props hop
+  have hs1NE := toString_uint64_isEmpty q.request.attempt.invocation
+  have hs2NE := toString_uint64_isEmpty q.request.attempt.number
+  have hs1Sz := toString_uint64_utf8ByteSize_le q.request.attempt.invocation
+  have hs2Sz := toString_uint64_utf8ByteSize_le q.request.attempt.number
+  have hu32 : UInt32.size = 4294967296 := rfl
+  have hu64 : UInt64.size = 18446744073709551616 := rfl
+  have hmax : maxRequestBytes = 65536 := rfl
+  have hreqEq : q.bytes =
+      Proto.Wire.encodeString ByteArray.empty 1 (toString q.request.attempt.invocation) ++
+      Proto.Wire.encodeString ByteArray.empty 2 (toString q.request.attempt.number) ++
+      Proto.Wire.encodeString ByteArray.empty 3 q.request.profile ++
+      Proto.Wire.encodeBytes ByteArray.empty 4 q.binding ++
+      Proto.Wire.encodeBytes ByteArray.empty 5 q.operation :=
+    startRequest_encode_eq _ hs1NE hs2NE hkeyNE hbind hopNE
+  have hbindSz32 : q.binding.size < UInt32.size := by
+    have : q.binding.size ≤ q.bytes.size := by
+      rw [hreqEq]; simp only [ByteArray.size_append, encodeBytes_size]; omega
+    omega
+  constructor
+  · have hu32 : UInt32.size = 4294967296 := rfl
+    have hu64 : UInt64.size = 18446744073709551616 := rfl
+    have hstrict := decodeStrict_req5
+      (toString q.request.attempt.invocation) (toString q.request.attempt.number)
+      q.request.profile q.binding q.operation maxRequestBytes "evaluation start"
+      (by rw [hu32]; omega) (by rw [hu32]; omega) (by rw [hu32]; omega) hbindSz32 (by rw [hu32]; omega)
+      (by rwa [← hreqEq])
+    have hwire := startRequest_decode_encode
+      ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
+        q.request.profile, q.binding, q.operation⟩
+      hs1NE hs2NE hkeyNE hbind hopNE
+      (by dsimp only; rw [hu64]; omega) (by dsimp only; rw [hu64]; omega)
+      (by dsimp only; rw [hu64]; omega)
+      (by dsimp only; rw [hu64]; rw [hu32] at hbindSz32; omega) (by dsimp only; rw [hu64]; omega)
+    unfold decodeRequest
+    rw [hreqEq, hstrict]
+    simp only [bind, Except.bind, pure, Except.pure]
+    have hqbytes : q.bytes = hydra_evaluator_v1.StartRequest.encode
+        ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
+          q.request.profile, q.binding, q.operation⟩ := rfl
+    rw [← hreqEq, hqbytes, hwire]
+    have hinv := canonicalUInt64_toString q.request.attempt.invocation "start identifier"
+    have hatt := canonicalUInt64_toString q.request.attempt.number "start identifier"
+    have hf4 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, (toString q.request.attempt.invocation).toUTF8⟩,
+        ⟨2, .lengthDelimited, (toString q.request.attempt.number).toUTF8⟩,
+        ⟨3, .lengthDelimited, q.request.profile.toUTF8⟩,
+        ⟨4, .lengthDelimited, q.binding⟩, ⟨5, .lengthDelimited, q.operation⟩] 4 = some q.binding := by
+      rw [fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+        fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+        fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h))]
+      exact fieldBytes?_cons_match _ _ 4 rfl rfl
+    have hf5 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, (toString q.request.attempt.invocation).toUTF8⟩,
+        ⟨2, .lengthDelimited, (toString q.request.attempt.number).toUTF8⟩,
+        ⟨3, .lengthDelimited, q.request.profile.toUTF8⟩,
+        ⟨4, .lengthDelimited, q.binding⟩, ⟨5, .lengthDelimited, q.operation⟩] 5 = some q.operation := by
+      rw [fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h))]
+      exact fieldBytes?_cons_match _ _ 5 rfl rfl
+    simp only [hkey, ↓reduceIte, identifier, hinv, hatt, hf4, hf5, hop,
+      Option.any_some, Bool.not_false, hbind, Bool.and_self]
+  · intro a
+    let code : UInt32 := match a with | .admitted => 1 | .existing => 2
+    have hcodeNE : code ≠ 0 := by cases a <;> decide
+    have hrepEq : encodeReply q.request a (some q.operation) =
+        Proto.Wire.encodeString ByteArray.empty 1 (toString q.request.attempt.invocation) ++
+        Proto.Wire.encodeString ByteArray.empty 2 (toString q.request.attempt.number) ++
+        Proto.Wire.encodeString ByteArray.empty 3 q.request.profile ++
+        Proto.Wire.encodeUInt32 ByteArray.empty 4 code ++
+        Proto.Wire.encodeBytes ByteArray.empty 5 q.operation :=
+      startReply_encode_eq _ hs1NE hs2NE hkeyNE hcodeNE hopNE
+    have hrepSz := encodeReply_size_le a hkey hop
+    have hu32 : UInt32.size = 4294967296 := rfl
+    have hu64 : UInt64.size = 18446744073709551616 := rfl
+    have hstrict := decodeStrict_reply5
+      (toString q.request.attempt.invocation) (toString q.request.attempt.number)
+      q.request.profile code q.operation maxReplyBytes "evaluation start"
+      (by rw [hu32]; omega) (by rw [hu32]; omega) (by rw [hu32]; omega) (by rw [hu32]; omega)
+      (by rwa [← hrepEq])
+    have hwire := startReply_decode_encode
+      ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
+        q.request.profile, code, q.operation⟩
+      hs1NE hs2NE hkeyNE hcodeNE hopNE
+      (by dsimp only; rw [hu64]; omega) (by dsimp only; rw [hu64]; omega)
+      (by dsimp only; rw [hu64]; omega) (by dsimp only; rw [hu64]; omega)
+    unfold decodeReply
+    rw [hrepEq, hstrict]
+    simp only [bind, Except.bind, pure, Except.pure]
+    have hrepEnc : encodeReply q.request a (some q.operation) =
+        hydra_evaluator_v1.StartReply.encode
+          ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
+            q.request.profile, code, q.operation⟩ := by cases a <;> rfl
+    rw [← hrepEq, hrepEnc, hwire]
+    have hf5 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, (toString q.request.attempt.invocation).toUTF8⟩,
+        ⟨2, .lengthDelimited, (toString q.request.attempt.number).toUTF8⟩,
+        ⟨3, .lengthDelimited, q.request.profile.toUTF8⟩,
+        ⟨4, .varint, Proto.Wire.encodeVarint ByteArray.empty code.toUInt64⟩,
+        ⟨5, .lengthDelimited, q.operation⟩] 5 = some q.operation := by
+      rw [fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h))]
+      exact fieldBytes?_cons_match _ _ 5 rfl rfl
+    simp only [hf5, beq_self_eq_true, Bool.and_self, ↓reduceIte]
+    cases a <;> rfl
 
 /-- Either this client rejected its own input or this particular request
 and both possible replies round trip through the pinned codecs. -/
@@ -87,8 +577,11 @@ public theorem submission_codec {q : Submission} {result}
     (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok result t) :
     q.Codec ∨ ∃ message, result = .error (.invalidRequest message) := by
   apply Triple.of_ok run; unfold startAttributedOn
-  set_option experimental.vcgen true in vcgen <;> simp_all
-  all_goals first | (subst_vars; exact .inr ⟨_, rfl⟩) | exact .inl (Submission.checked ‹_›)
+  set_option experimental.vcgen true in vcgen
+  all_goals first
+    | (subst_vars; exact .inr ⟨_, rfl⟩)
+    | (exact .inl (Submission.codec_of_valid (by simp_all) (by simp_all) (by simp_all)
+        (Nat.le_of_not_lt ‹_›)))
 
 /-- One complete server invocation, associated externally with its corresponding caller. -/
 public structure Invocation where
@@ -206,8 +699,12 @@ private theorem startAttributed_send {result : Except Error Admission}
     (∃ msg, result = .error (.invalidRequest msg)) ∨
     q.Codec ∧ ∃ deadline u, endpoint.deadline s = .mk deadline u ∧
       receiveChecked (receive endpoint deadline q.bytes) (decodeReply q.request (some q.operation)) u = .ok result t := by
-  apply Triple.of_ok run; unfold startAttributedOn send; set_option experimental.vcgen true in vcgen <;> subst_vars
-  all_goals first | exact .inl ⟨_, rfl⟩ | exact .inr ⟨Submission.checked ‹_›, _, _, ‹_›, ‹_›⟩
+  apply Triple.of_ok run; unfold startAttributedOn send; set_option experimental.vcgen true in vcgen
+  all_goals first
+    | (subst_vars; exact .inl ⟨_, rfl⟩)
+    | (subst_vars
+       exact .inr ⟨Submission.codec_of_valid (by simp_all) (by simp_all) (by simp_all)
+         (Nat.le_of_not_lt ‹_›), _, _, ‹_›, ‹_›⟩)
 
 /-- A transport error witnesses the attempted call without certifying any effect.
 A matched checked response traces back to the service on the original input. -/
@@ -375,15 +872,422 @@ public def identity (q : Submission) : Prelaunch.Request :=
 variable {id server : Id} {q : Submission} {i : Invocation} {bytes : ByteArray}
   {receipt : Receipt id Admission} {s t : World} {endpoint : Endpoint}
 
+private theorem startAtAuthorityRequest_encode_eq_empty_binding
+    (m : hydra_evaluator_v1.StartAtAuthorityRequest)
+    (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
+    (h3 : m.profile.isEmpty = false) (h4 : m.expected_binding.isEmpty = true)
+    (h5 : m.operation.isEmpty = false) (h8 : m.authority.isEmpty = false) :
+    hydra_evaluator_v1.StartAtAuthorityRequest.encode m =
+      Proto.Wire.encodeString ByteArray.empty 1 m.invocation ++
+      Proto.Wire.encodeString ByteArray.empty 2 m.attempt ++
+      Proto.Wire.encodeString ByteArray.empty 3 m.profile ++
+      Proto.Wire.encodeBytes ByteArray.empty 5 m.operation ++
+      Proto.Wire.encodeString ByteArray.empty 8 m.authority := by
+  unfold hydra_evaluator_v1.StartAtAuthorityRequest.encode
+  simp only [Id.run, pure, h1, h2, h3, h4, h5, h8, Bool.not_false, Bool.not_true, ↓reduceIte,
+    Bool.false_eq_true]
+  rw [Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 8,
+    Hydra.Transport.Proto.WireRoundtrip.encodeBytes_eq_append _ 5,
+    Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 3,
+    Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 2]
+
+private theorem startAtAuthorityRequest_encode_eq (m : hydra_evaluator_v1.StartAtAuthorityRequest)
+    (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
+    (h3 : m.profile.isEmpty = false) (h4 : m.expected_binding.isEmpty = false)
+    (h5 : m.operation.isEmpty = false) (h8 : m.authority.isEmpty = false) :
+    hydra_evaluator_v1.StartAtAuthorityRequest.encode m =
+      Proto.Wire.encodeString ByteArray.empty 1 m.invocation ++
+      Proto.Wire.encodeString ByteArray.empty 2 m.attempt ++
+      Proto.Wire.encodeString ByteArray.empty 3 m.profile ++
+      Proto.Wire.encodeBytes ByteArray.empty 4 m.expected_binding ++
+      Proto.Wire.encodeBytes ByteArray.empty 5 m.operation ++
+      Proto.Wire.encodeString ByteArray.empty 8 m.authority := by
+  unfold hydra_evaluator_v1.StartAtAuthorityRequest.encode
+  simp only [Id.run, h1, h2, h3, h4, h5, h8, Bool.not_false, ↓reduceIte]
+  rw [Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 8,
+    Hydra.Transport.Proto.WireRoundtrip.encodeBytes_eq_append _ 5,
+    Hydra.Transport.Proto.WireRoundtrip.encodeBytes_eq_append _ 4,
+    Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 3,
+    Hydra.Transport.Proto.WireRoundtrip.encodeString_eq_append _ 2]
+  simp only [ByteArray.append_assoc]
+  rfl
+
+private theorem startAtAuthorityRequest_decode_encode
+    (m : hydra_evaluator_v1.StartAtAuthorityRequest)
+    (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
+    (h3 : m.profile.isEmpty = false) (h4 : m.expected_binding.isEmpty = false)
+    (h5 : m.operation.isEmpty = false) (h8 : m.authority.isEmpty = false)
+    (hs1 : m.invocation.toUTF8.size < UInt64.size) (hs2 : m.attempt.toUTF8.size < UInt64.size)
+    (hs3 : m.profile.toUTF8.size < UInt64.size) (hs4 : m.expected_binding.size < UInt64.size)
+    (hs5 : m.operation.size < UInt64.size) (hs8 : m.authority.toUTF8.size < UInt64.size) :
+    hydra_evaluator_v1.StartAtAuthorityRequest.decode
+      (hydra_evaluator_v1.StartAtAuthorityRequest.encode m) = .ok m := by
+  open Hydra.Transport.Proto.WireRoundtrip in
+  let f1 := Proto.Wire.encodeString ByteArray.empty 1 m.invocation
+  let f2 := Proto.Wire.encodeString ByteArray.empty 2 m.attempt
+  let f3 := Proto.Wire.encodeString ByteArray.empty 3 m.profile
+  let f4 := Proto.Wire.encodeBytes ByteArray.empty 4 m.expected_binding
+  let f5 := Proto.Wire.encodeBytes ByteArray.empty 5 m.operation
+  let f8 := Proto.Wire.encodeString ByteArray.empty 8 m.authority
+  let buf := f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f8
+  have henc : hydra_evaluator_v1.StartAtAuthorityRequest.encode m = buf :=
+    startAtAuthorityRequest_encode_eq m h1 h2 h3 h4 h5 h8
+  have hdec : Proto.Wire.decodeFields (Bytes.Slice.ofByteArray buf) =
+      .ok #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+            ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+            ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+            ⟨4, .lengthDelimited, m.expected_binding⟩,
+            ⟨5, .lengthDelimited, m.operation⟩,
+            ⟨8, .lengthDelimited, m.authority.toUTF8⟩] := by
+    unfold Proto.Wire.decodeFields
+    have e1 : buf = ByteArray.empty ++ f1 ++ (f2 ++ f3 ++ f4 ++ f5 ++ f8) := by
+      simp only [buf, ByteArray.empty_append, ByteArray.append_assoc]
+    have e2 : buf = f1 ++ f2 ++ (f3 ++ f4 ++ f5 ++ f8) := by simp only [buf, ByteArray.append_assoc]
+    have e3 : buf = (f1 ++ f2) ++ f3 ++ (f4 ++ f5 ++ f8) := by simp only [buf, ByteArray.append_assoc]
+    have e4 : buf = (f1 ++ f2 ++ f3) ++ f4 ++ (f5 ++ f8) := by simp only [buf, ByteArray.append_assoc]
+    have e5 : buf = (f1 ++ f2 ++ f3 ++ f4) ++ f5 ++ f8 := by simp only [buf, ByteArray.append_assoc]
+    have e8 : buf = (f1 ++ f2 ++ f3 ++ f4 ++ f5) ++ f8 ++ ByteArray.empty := by
+      simp only [buf, ByteArray.append_empty, ByteArray.append_assoc]
+    have s1 := decodeFieldsAux_step_string 1 (by decide) m.invocation hs1
+      ByteArray.empty (f2 ++ f3 ++ f4 ++ f5 ++ f8) #[]
+    rw [← e1, show ByteArray.empty.size = 0 from rfl, Nat.zero_add,
+      show (#[] : Array Proto.Wire.Field).push ⟨1, .lengthDelimited, m.invocation.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩] from rfl] at s1
+    have s2 := decodeFieldsAux_step_string 2 (by decide) m.attempt hs2 f1 (f3 ++ f4 ++ f5 ++ f8)
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩]
+    rw [← e2,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨2, .lengthDelimited, m.attempt.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩] from rfl] at s2
+    have s3 := decodeFieldsAux_step_string 3 (by decide) m.profile hs3 (f1 ++ f2) (f4 ++ f5 ++ f8)
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩]
+    rw [← e3, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+        ⟨2, .lengthDelimited, m.attempt.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩] from rfl] at s3
+    have s4 := decodeFieldsAux_step_bytes 4 (by decide) m.expected_binding hs4 (f1 ++ f2 ++ f3)
+      (f5 ++ f8) #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+        ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩]
+    rw [← e4, ByteArray.size_append, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨4, .lengthDelimited, m.expected_binding⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .lengthDelimited, m.expected_binding⟩] from rfl] at s4
+    have s5 := decodeFieldsAux_step_bytes 5 (by decide) m.operation hs5 (f1 ++ f2 ++ f3 ++ f4) f8
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .lengthDelimited, m.expected_binding⟩]
+    rw [← e5, ByteArray.size_append, ByteArray.size_append, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+        ⟨4, .lengthDelimited, m.expected_binding⟩] : Array Proto.Wire.Field).push
+        ⟨5, .lengthDelimited, m.operation⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .lengthDelimited, m.expected_binding⟩,
+          ⟨5, .lengthDelimited, m.operation⟩] from rfl] at s5
+    have s8 := decodeFieldsAux_step_string 8 (by decide) m.authority hs8 (f1 ++ f2 ++ f3 ++ f4 ++ f5)
+      ByteArray.empty
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .lengthDelimited, m.expected_binding⟩,
+        ⟨5, .lengthDelimited, m.operation⟩]
+    rw [← e8, ByteArray.size_append, ByteArray.size_append, ByteArray.size_append,
+      ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .lengthDelimited, m.expected_binding⟩,
+        ⟨5, .lengthDelimited, m.operation⟩] : Array Proto.Wire.Field).push
+        ⟨8, .lengthDelimited, m.authority.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨4, .lengthDelimited, m.expected_binding⟩,
+          ⟨5, .lengthDelimited, m.operation⟩, ⟨8, .lengthDelimited, m.authority.toUTF8⟩] from rfl] at s8
+    rw [s1, s2, s3, s4, s5, s8,
+      show f1.size + f2.size + f3.size + f4.size + f5.size +
+        (Proto.Wire.encodeString ByteArray.empty 8 m.authority).size = buf.size by
+          simp only [buf, ByteArray.size_append]; rfl]
+    exact decodeFieldsAux_end buf _
+  rw [henc]
+  unfold hydra_evaluator_v1.StartAtAuthorityRequest.decode
+  rw [hdec]
+  simp only [bind, Except.bind, pure, Except.pure]
+  have hf1 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩,
+      ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 1 = some m.invocation :=
+    fieldString?_cons_match_utf8 _ _ 1 m.invocation rfl rfl rfl
+  have hf2 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩,
+      ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 2 = some m.attempt := by
+    rw [fieldString?_cons_skip _ _ 2 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 2 m.attempt rfl rfl rfl
+  have hf3 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩,
+      ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 3 = some m.profile := by
+    rw [fieldString?_cons_skip _ _ 3 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 3 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 3 m.profile rfl rfl rfl
+  have hf4 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩,
+      ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 4 = some m.expected_binding := by
+    rw [fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h))]
+    exact fieldBytes?_cons_match _ _ 4 rfl rfl
+  have hf5 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩,
+      ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 5 = some m.operation := by
+    rw [fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h))]
+    exact fieldBytes?_cons_match _ _ 5 rfl rfl
+  have hf8 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨4, .lengthDelimited, m.expected_binding⟩, ⟨5, .lengthDelimited, m.operation⟩,
+      ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 8 = some m.authority := by
+    rw [fieldString?_cons_skip _ _ 8 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 8 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 8 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 8 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 8 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 8 m.authority rfl rfl rfl
+  rw [hf1, hf2, hf3, hf4, hf5, hf8]
+  rfl
+
+private theorem startAtAuthorityRequest_decode_encode_empty_binding
+    (m : hydra_evaluator_v1.StartAtAuthorityRequest)
+    (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
+    (h3 : m.profile.isEmpty = false) (h4 : m.expected_binding.isEmpty = true)
+    (h5 : m.operation.isEmpty = false) (h8 : m.authority.isEmpty = false)
+    (hs1 : m.invocation.toUTF8.size < UInt64.size) (hs2 : m.attempt.toUTF8.size < UInt64.size)
+    (hs3 : m.profile.toUTF8.size < UInt64.size)
+    (hs5 : m.operation.size < UInt64.size) (hs8 : m.authority.toUTF8.size < UInt64.size) :
+    hydra_evaluator_v1.StartAtAuthorityRequest.decode
+      (hydra_evaluator_v1.StartAtAuthorityRequest.encode m) = .ok m := by
+  open Hydra.Transport.Proto.WireRoundtrip in
+  have hbEmpty : m.expected_binding = ByteArray.empty :=
+    ByteArray.ext (Array.eq_empty_of_size_eq_zero (by simpa [ByteArray.isEmpty] using h4))
+  let f1 := Proto.Wire.encodeString ByteArray.empty 1 m.invocation
+  let f2 := Proto.Wire.encodeString ByteArray.empty 2 m.attempt
+  let f3 := Proto.Wire.encodeString ByteArray.empty 3 m.profile
+  let f5 := Proto.Wire.encodeBytes ByteArray.empty 5 m.operation
+  let f8 := Proto.Wire.encodeString ByteArray.empty 8 m.authority
+  let buf := f1 ++ f2 ++ f3 ++ f5 ++ f8
+  have henc : hydra_evaluator_v1.StartAtAuthorityRequest.encode m = buf :=
+    startAtAuthorityRequest_encode_eq_empty_binding m h1 h2 h3 h4 h5 h8
+  have hdec : Proto.Wire.decodeFields (Bytes.Slice.ofByteArray buf) =
+      .ok #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+            ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+            ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+            ⟨5, .lengthDelimited, m.operation⟩,
+            ⟨8, .lengthDelimited, m.authority.toUTF8⟩] := by
+    unfold Proto.Wire.decodeFields
+    have e1 : buf = ByteArray.empty ++ f1 ++ (f2 ++ f3 ++ f5 ++ f8) := by
+      simp only [buf, ByteArray.empty_append, ByteArray.append_assoc]
+    have e2 : buf = f1 ++ f2 ++ (f3 ++ f5 ++ f8) := by simp only [buf, ByteArray.append_assoc]
+    have e3 : buf = (f1 ++ f2) ++ f3 ++ (f5 ++ f8) := by simp only [buf, ByteArray.append_assoc]
+    have e5 : buf = (f1 ++ f2 ++ f3) ++ f5 ++ f8 := by simp only [buf, ByteArray.append_assoc]
+    have e8 : buf = (f1 ++ f2 ++ f3 ++ f5) ++ f8 ++ ByteArray.empty := by
+      simp only [buf, ByteArray.append_empty, ByteArray.append_assoc]
+    have s1 := decodeFieldsAux_step_string 1 (by decide) m.invocation hs1
+      ByteArray.empty (f2 ++ f3 ++ f5 ++ f8) #[]
+    rw [← e1, show ByteArray.empty.size = 0 from rfl, Nat.zero_add,
+      show (#[] : Array Proto.Wire.Field).push ⟨1, .lengthDelimited, m.invocation.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩] from rfl] at s1
+    have s2 := decodeFieldsAux_step_string 2 (by decide) m.attempt hs2 f1 (f3 ++ f5 ++ f8)
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩]
+    rw [← e2,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨2, .lengthDelimited, m.attempt.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩] from rfl] at s2
+    have s3 := decodeFieldsAux_step_string 3 (by decide) m.profile hs3 (f1 ++ f2) (f5 ++ f8)
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩]
+    rw [← e3, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+        ⟨2, .lengthDelimited, m.attempt.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩] from rfl] at s3
+    have s5 := decodeFieldsAux_step_bytes 5 (by decide) m.operation hs5 (f1 ++ f2 ++ f3) f8
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩]
+    rw [← e5, ByteArray.size_append, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩] : Array Proto.Wire.Field).push
+        ⟨5, .lengthDelimited, m.operation⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨5, .lengthDelimited, m.operation⟩] from rfl] at s5
+    have s8 := decodeFieldsAux_step_string 8 (by decide) m.authority hs8 (f1 ++ f2 ++ f3 ++ f5)
+      ByteArray.empty
+      #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨5, .lengthDelimited, m.operation⟩]
+    rw [← e8, ByteArray.size_append, ByteArray.size_append, ByteArray.size_append,
+      show (#[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+        ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨5, .lengthDelimited, m.operation⟩] : Array Proto.Wire.Field).push
+        ⟨8, .lengthDelimited, m.authority.toUTF8⟩ =
+        #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩, ⟨2, .lengthDelimited, m.attempt.toUTF8⟩,
+          ⟨3, .lengthDelimited, m.profile.toUTF8⟩, ⟨5, .lengthDelimited, m.operation⟩,
+          ⟨8, .lengthDelimited, m.authority.toUTF8⟩] from rfl] at s8
+    rw [s1, s2, s3, s5, s8,
+      show f1.size + f2.size + f3.size + f5.size +
+        (Proto.Wire.encodeString ByteArray.empty 8 m.authority).size = buf.size by
+          simp only [buf, ByteArray.size_append]; rfl]
+    exact decodeFieldsAux_end buf _
+  rw [henc]
+  unfold hydra_evaluator_v1.StartAtAuthorityRequest.decode
+  rw [hdec]
+  simp only [bind, Except.bind, pure, Except.pure]
+  have hf1 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨5, .lengthDelimited, m.operation⟩, ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 1 =
+      some m.invocation :=
+    fieldString?_cons_match_utf8 _ _ 1 m.invocation rfl rfl rfl
+  have hf2 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨5, .lengthDelimited, m.operation⟩, ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 2 =
+      some m.attempt := by
+    rw [fieldString?_cons_skip _ _ 2 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 2 m.attempt rfl rfl rfl
+  have hf3 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨5, .lengthDelimited, m.operation⟩, ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 3 =
+      some m.profile := by
+    rw [fieldString?_cons_skip _ _ 3 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 3 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 3 m.profile rfl rfl rfl
+  have hf4 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨5, .lengthDelimited, m.operation⟩, ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 4 = none := by
+    rw [fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h))]
+    exact fieldBytes?_nil 4
+  have hf5 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨5, .lengthDelimited, m.operation⟩, ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 5 =
+      some m.operation := by
+    rw [fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
+      fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h))]
+    exact fieldBytes?_cons_match _ _ 5 rfl rfl
+  have hf8 : Proto.Wire.fieldString? #[⟨1, .lengthDelimited, m.invocation.toUTF8⟩,
+      ⟨2, .lengthDelimited, m.attempt.toUTF8⟩, ⟨3, .lengthDelimited, m.profile.toUTF8⟩,
+      ⟨5, .lengthDelimited, m.operation⟩, ⟨8, .lengthDelimited, m.authority.toUTF8⟩] 8 =
+      some m.authority := by
+    rw [fieldString?_cons_skip _ _ 8 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 8 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 8 (.inl (by intro h; cases h)),
+      fieldString?_cons_skip _ _ 8 (.inl (by intro h; cases h))]
+    exact fieldString?_cons_match_utf8 _ _ 8 m.authority rfl rfl rfl
+  rw [hf1, hf2, hf3, hf4, hf5, hf8]
+  cases m
+  simp_all
+
+private theorem decodeRequest_encode_of_valid {id : Id} {q : Submission}
+    (hvalid : (identity q).validate = .ok ())
+    (hsize : (encode id (identity q)).size ≤ Wire.maxAuthorityRequestBytes) :
+    decodeRequest (encode id (identity q)) = .ok (id.val, identity q) := by
+  open Hydra.Transport.Proto.WireRoundtrip in
+  have hfields : Profiles.validKey q.request.profile = true ∧
+      Profiles.validOperation q.operation = true := by
+    unfold Prelaunch.Request.validate at hvalid
+    split at hvalid
+    · rename_i good
+      simp only [Bool.and_eq_true, beq_iff_eq] at good
+      exact ⟨good.1.1, good.1.2⟩
+    · cases hvalid
+  obtain ⟨hkey, hop⟩ := hfields
+  obtain ⟨hkeyNE, hkeySz⟩ := Legacy.validKey_props hkey
+  obtain ⟨hopSz, hopNE⟩ := Legacy.validOperation_props hop
+  have hauthNE := Legacy.validAuthority_isEmpty id.property
+  have hs1NE := toString_uint64_isEmpty q.request.attempt.invocation
+  have hs2NE := toString_uint64_isEmpty q.request.attempt.number
+  have hs1Sz := toString_uint64_utf8ByteSize_le q.request.attempt.invocation
+  have hs2Sz := toString_uint64_utf8ByteSize_le q.request.attempt.number
+  let msg : hydra_evaluator_v1.StartAtAuthorityRequest :=
+    ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
+      q.request.profile, q.binding, q.operation, id.val⟩
+  have hu64 : UInt64.size = 18446744073709551616 := rfl
+  have hmax : Wire.maxAuthorityRequestBytes = 65536 + 1024 + 3 := rfl
+  have hrt : hydra_evaluator_v1.StartAtAuthorityRequest.decode
+      (hydra_evaluator_v1.StartAtAuthorityRequest.encode msg) = .ok msg := by
+    cases hbind : q.binding.isEmpty
+    · have hreqEq : encode id (identity q) =
+          Proto.Wire.encodeString ByteArray.empty 1 msg.invocation ++
+          Proto.Wire.encodeString ByteArray.empty 2 msg.attempt ++
+          Proto.Wire.encodeString ByteArray.empty 3 msg.profile ++
+          Proto.Wire.encodeBytes ByteArray.empty 4 msg.expected_binding ++
+          Proto.Wire.encodeBytes ByteArray.empty 5 msg.operation ++
+          Proto.Wire.encodeString ByteArray.empty 8 msg.authority :=
+        startAtAuthorityRequest_encode_eq msg hs1NE hs2NE hkeyNE hbind hopNE hauthNE
+      have hbindSz : q.binding.size < UInt64.size := by
+        have hle : q.binding.size ≤ (encode id (identity q)).size := by
+          rw [hreqEq]; simp only [ByteArray.size_append, encodeBytes_size, msg]; omega
+        rw [hu64]; omega
+      have hauthSz : id.val.toUTF8.size < UInt64.size := by
+        have hle : id.val.toUTF8.size ≤ (encode id (identity q)).size := by
+          rw [hreqEq]; simp only [ByteArray.size_append, encodeString_size, msg]; omega
+        rw [hu64]; omega
+      exact startAtAuthorityRequest_decode_encode msg hs1NE hs2NE hkeyNE hbind hopNE hauthNE
+        (by dsimp only [msg]; rw [hu64]; omega) (by dsimp only [msg]; rw [hu64]; omega)
+        (by dsimp only [msg]; rw [hu64]; omega)
+        hbindSz (by dsimp only [msg]; rw [hu64]; omega) hauthSz
+    · have hreqEq : encode id (identity q) =
+          Proto.Wire.encodeString ByteArray.empty 1 msg.invocation ++
+          Proto.Wire.encodeString ByteArray.empty 2 msg.attempt ++
+          Proto.Wire.encodeString ByteArray.empty 3 msg.profile ++
+          Proto.Wire.encodeBytes ByteArray.empty 5 msg.operation ++
+          Proto.Wire.encodeString ByteArray.empty 8 msg.authority :=
+        startAtAuthorityRequest_encode_eq_empty_binding msg hs1NE hs2NE hkeyNE hbind hopNE hauthNE
+      have hauthSz : id.val.toUTF8.size < UInt64.size := by
+        have hle : id.val.toUTF8.size ≤ (encode id (identity q)).size := by
+          rw [hreqEq]; simp only [ByteArray.size_append, encodeString_size, msg]; omega
+        rw [hu64]; omega
+      exact startAtAuthorityRequest_decode_encode_empty_binding msg hs1NE hs2NE hkeyNE hbind hopNE hauthNE
+        (by dsimp only [msg]; rw [hu64]; omega) (by dsimp only [msg]; rw [hu64]; omega)
+        (by dsimp only [msg]; rw [hu64]; omega)
+        (by dsimp only [msg]; rw [hu64]; omega) hauthSz
+  have hcanon := Hydra.Transport.Proto.Strict.decodeCanonical_encode
+    (message := "noncanonical authority start request") hrt
+  unfold decodeRequest encode
+  change (do
+    let wire ← Hydra.Transport.Proto.Strict.decodeCanonical
+      hydra_evaluator_v1.StartAtAuthorityRequest.decode
+      hydra_evaluator_v1.StartAtAuthorityRequest.encode
+      (hydra_evaluator_v1.StartAtAuthorityRequest.encode msg)
+      "noncanonical authority start request"
+    return (wire.authority, Prelaunch.Request.mk (Journal.Attempt.mk (← identifier wire.invocation) (← identifier wire.attempt))
+      wire.profile wire.expected_binding wire.operation)) = _
+  rw [hcanon]
+  simp only [bind, Except.bind, pure, Except.pure, identifier, msg,
+    canonicalUInt64_toString q.request.attempt.invocation "start identifier",
+    canonicalUInt64_toString q.request.attempt.number "start identifier"]
+  rfl
+
 /-- Before a qualified call can receive any response or encounter
-transport failure, the exact encoded request has decoded locally. -/
+transport failure, the exact encoded request satisfies canonical decoding. -/
 public theorem submission_codec {result}
     (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok result t) :
     decodeRequest (encode id (identity q)) = .ok (id.val, identity q) ∨
       ∃ message, result = .error (.invalidRequest message) := by
-  apply Triple.of_ok run; unfold startAtAuthorityOn
-  set_option experimental.vcgen true in vcgen <;> simp_all
-  all_goals first | exact .inl (Legacy.of_some ‹_›) | exact .inr ⟨_, ‹Except.error _ = result›.symm⟩
+  apply Triple.of_ok run; unfold startAtAuthorityOn callMutation
+  set_option experimental.vcgen true in vcgen
+  all_goals first
+    | (subst_vars; exact .inr ⟨_, rfl⟩)
+    | (have hle : (encode id (Authority.identity q)).size ≤ Wire.maxAuthorityRequestBytes := Nat.le_of_not_lt ‹_›
+       have hval : (Authority.identity q).validate = .ok () := by
+         cases eq : (Authority.identity q).validate with
+         | ok => rfl
+         | error cause =>
+           dsimp only [identity] at *
+           simp_all [Authority.identity]
+       exact .inl (decodeRequest_encode_of_valid hval hle))
 
 /-- Every nonlocal response or transport failure passed the client validation shared with
 Prelaunch, including the token width and the profile key in the binding. -/
@@ -527,7 +1431,14 @@ private theorem startAtAuthority_send {answer}
       ∃ deadline u, endpoint.deadline s = .mk deadline u ∧
         receiveChecked (receive endpoint deadline (encode id (identity q))) (decodeReply id (identity q)) u = .ok answer t := by
   apply Triple.of_ok run; unfold startAtAuthorityOn callMutation receive; set_option experimental.vcgen true in vcgen <;> subst_vars
-  all_goals first | exact .inl ⟨_, rfl⟩ | exact .inr ⟨Legacy.of_some ‹_›, _, _, ‹_›, ‹_›⟩
+  all_goals first
+    | exact .inl ⟨_, rfl⟩
+    | (have hle : (encode id (Authority.identity q)).size ≤ Wire.maxAuthorityRequestBytes := Nat.le_of_not_lt ‹_›
+       have hval : (Authority.identity q).validate = .ok () := by
+         cases eq : (Authority.identity q).validate with
+         | ok => rfl
+         | error cause => exact (‹∀ cause, identity.validate = Except.error cause → False› cause eq).elim
+       exact .inr ⟨decodeRequest_encode_of_valid hval hle, _, _, ‹_›, ‹_›⟩)
 
 /-- Invert the qualified client. No round-trip law for reply bytes is needed. -/
 public theorem observed {answer} (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok answer t) :
