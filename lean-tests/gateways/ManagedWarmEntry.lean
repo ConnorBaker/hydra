@@ -112,7 +112,7 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
 
     scaler.reopen 19 actor
     let first ← grant pool ⟨1, 1⟩
-    let firstBinding : Binding := ⟨first.key, first.dispatch⟩
+    let firstBinding : Hydra.Agent.ExecutionBoundary.Binding := ⟨first.key, first.dispatch⟩
     let firstId := scope.identity firstBinding
     let .acquired ← admission.claimAt route actor first firstId
       | throw (IO.userError "missing first fresh comparison")
@@ -152,7 +152,7 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
       "route change lost the original held charge"
 
     let second ← grant pool ⟨2, 1⟩
-    let secondBinding : Binding := ⟨second.key, second.dispatch⟩
+    let secondBinding : Hydra.Agent.ExecutionBoundary.Binding := ⟨second.key, second.dispatch⟩
     let secondId := scope.identity secondBinding
     let .acquired ← admission.claimAt route replacement second secondId
       | throw (IO.userError "missing replacement fresh comparison")

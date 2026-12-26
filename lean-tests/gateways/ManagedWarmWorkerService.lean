@@ -109,7 +109,7 @@ private def readReply (endpoint : Hydra.Transport.Grpc.Endpoint) (scope : String
 private def completeHeld (pool : Managed.Pool) (boundary : Boundary) (handle : DispatchHandle)
     (call : Command → IO Reply) (echo : Evidence) (complete : Option (IO Unit) := none) :
     IO (ByteArray × NativeResult.Receipt handle .named) := do
-  let binding : Binding := ⟨handle.key, handle.dispatch⟩
+  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨handle.key, handle.dispatch⟩
   let identity := boundary.identity binding
   let some journal := pool.journal.managed | throw (IO.userError "missing warm journal")
   await (do
@@ -435,7 +435,7 @@ private def exercise (psql service profile directory : System.FilePath)
       let (handle, origin, _) ← enroll tx pool fleet
       pure (handle, some origin)
     else do pure (← proposal pool ⟨9223372036854775808, 1⟩ echo, none)
-  let binding : Binding := ⟨handle.key, handle.dispatch⟩
+  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨handle.key, handle.dispatch⟩
   let identity := boundary.identity binding
   let some journal := pool.journal.managed | throw (IO.userError "missing warm journal")
   let file := directory / "worker.json"
@@ -973,7 +973,7 @@ private def stock (file : System.FilePath) (manager : StockManager := .systemd) 
   let route := fleet.route 19
   let echo : Evidence := ⟨config.derivation, "out", config.output⟩
   let handle ← proposal pool ⟨9223372036854775808, 1⟩ echo
-  let binding : Binding := ⟨handle.key, handle.dispatch⟩
+  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨handle.key, handle.dispatch⟩
   let identity := boundary.identity binding
   let some journal := pool.journal.managed | throw (IO.userError "missing stock warm journal")
   let executor := NixExecutionBoundary.executorUnitName identity
@@ -1181,7 +1181,7 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   let role := Controller.ExecutorDirectory.Role.realization 19
   let port := c.port.toUInt16
   let (handle, origin, _) ← enroll tx pool fleet c.derivation c.output
-  let binding : Binding := ⟨handle.key, handle.dispatch⟩
+  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨handle.key, handle.dispatch⟩
   let identity := boundary.identity binding
   let executor := NixExecutionBoundary.executorUnitName identity
   let build := NixExecutionBoundary.buildUnitName identity
