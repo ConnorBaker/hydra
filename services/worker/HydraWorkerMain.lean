@@ -686,7 +686,8 @@ private def serveJoint (file bind : String) : IO Unit := do
   let launches ← Agent.Recovery.openEvidenceSQLite sqlite config.database ledger.lineage
   let session ← Agent.NixExecutionBoundary.NamedDemand.openSession target ledger launches
   let installed : Agent.Grpc.Joint.Installed := ⟨session, registry,
-    ⟨config.history, config.scope, config.boundary, config.claimant⟩, inspect, descriptors⟩
+    { history := config.history, scope := config.scope, claimant := config.claimant, boundary := config.boundary },
+    inspect, descriptors⟩
   installed.verify
   let server := Agent.Grpc.Joint.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
     (Agent.Grpc.Joint.policy registry.destination registry.directory.toString) installed.perform
