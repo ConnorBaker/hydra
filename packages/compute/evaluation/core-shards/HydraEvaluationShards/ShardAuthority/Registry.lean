@@ -1,7 +1,7 @@
 module
 
 public import Lean.Data.Json
-public import HydraEvaluationShards.ShardAuthority.Types
+public import HydraEvaluationApi.ShardAuthority.Types
 import Init.Data.Array.QSort
 import Init.Data.List.Sort
 

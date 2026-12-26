@@ -14,7 +14,6 @@ public import HydraRegistryLaws.Protocol.JobsetRegistration
 public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraFoundationProof.WP
-public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraWeb.Jobsets.Remote.Destination
 import all HydraWeb.Jobsets.Remote.Journal
 import all HydraWeb.Jobsets.Remote.Scheduled

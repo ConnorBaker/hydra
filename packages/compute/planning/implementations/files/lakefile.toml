@@ -20,10 +20,6 @@ path = "../../core"
 name = "hydra-lib-sql"
 path = "../../../../substrates/sql/implementations/process"
 
-[[require]]
-name = "hydra-lib-sql-sqlite"
-path = "../../../../substrates/sql/implementations/sqlite"
-
 [[lean_lib]]
 globs = [ "HydraPlanningFiles.+" ]
 name = "HydraPlanningFiles"

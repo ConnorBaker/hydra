@@ -3,8 +3,8 @@ module
 public import HydraPlanning.PhaseTelemetry.Projection
 public import HydraFoundation.Config
 public import HydraFoundationAlgebras.NonEmpty
+import HydraFoundation.Hex
 import HydraSql.Batch
-import HydraSqlSQLite.Client
 import Std.Time
 
 /-! Acquire historical profiles from native files or a Tribuchet archive
@@ -82,7 +82,7 @@ private def ArchiveRow.profile (row : ArchiveRow) (citation : Citation) (acquire
   return ⟨citation, some row.resultRow, none, acquiredAtMs, points, some .running, none, .realization⟩
 
 private def literal (value : String) : String :=
-  s!"CAST({Hydra.Sql.SQLite.sqlUtf8Blob value} AS TEXT)"
+  s!"CAST(X'{Hydra.Hex.encode value.toUTF8}' AS TEXT)"
 
 /-- Read a committed Tribuchet integration-branch profile by exact archive
 binder. The join rejects ambiguous records and requires the observed worker and

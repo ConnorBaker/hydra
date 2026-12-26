@@ -130,12 +130,15 @@ private def Source.readBound (source : Source) : IO (Option Reading) := do
   let .ok reading ← source.read.toBaseIO | return none
   return reading.filter (·.incarnation == source.incarnation)
 
+private def nowMs : IO Nat :=
+  return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+
+private def finish (source : Source) (points : Array Point) (stopped : Stop) : IO Capture :=
+  finishM nowMs source points stopped
+
 /-- Sample a finite prefix. Source loss preserves only complete intervals.
 Errors from the caller's wait action propagate to the caller. -/
 public def collect (source : Source) (limit : Nat) (wait : IO Unit) : IO Capture :=
-  collectM
-    (return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat)
-    source.readBound
-    source limit wait
+  collectM nowMs source.readBound source limit wait
 
 end Hydra.Usage.PhaseSampler

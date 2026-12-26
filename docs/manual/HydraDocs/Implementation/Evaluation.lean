@@ -27,10 +27,8 @@ import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 import HydraSystemLaws.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import HydraRegistryShardSQLiteLaws.ShardAuthority.Recovery
-import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 import HydraQueue.ReportMaterialization.Core
 import HydraRegistrySQLite.RealizationRegistration
-import HydraRegistryShardSQLiteLaws.ShardAuthority.Recovery
 import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement
 import HydraRegistryShardSQLiteLaws.ShardAuthority.SQLite
 import HydraNixApi.DerivationEvidence
@@ -61,7 +59,6 @@ import HydraWeb.Jobsets.DurableEvaluator
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraWeb.Jobsets.Sharded
 import HydraWeb.Jobsets.Remote
-import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import VersoBlueprint
 import VersoManual
 import HydraQueuePostgresLaws.NamedEvaluationConsumer

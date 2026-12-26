@@ -3,7 +3,7 @@ module
 public import HydraSemantics.WithReceipts
 public import HydraStoreApi.Evaluation
 public import HydraEvaluation.ShardAuthority.Replacement
-public import HydraEvaluationShards.ShardAuthority.Types
+public import HydraEvaluationApi.ShardAuthority.Types
 public import Mathlib.Data.Set.Finite.Basic
 public import Mathlib.Order.Directed
 import all HydraEvaluation.ShardAuthority.Replacement

@@ -84,7 +84,7 @@ private def scan (src : Source) (wait : IO Unit) (ticks : List Nat) (r : Reading
 
 private theorem finished {src : Source} {ps : Array Point} {reason out} {s t : World}
     (run : finish src ps reason s = .ok out t) : out.stopped = reason := by
-  apply Triple.of_ok run; unfold finish; vcgen; all_goals grind
+  apply Triple.of_ok run; unfold finish finishM nowMs; vcgen; all_goals grind
 
 private theorem scanned {src : Source} {wait : IO Unit} {ticks : List Nat} {r : Reading}
     {ps : Array Point} {s t : World} {out : Capture} (bound : r.incarnation = src.incarnation)
@@ -147,7 +147,7 @@ public theorem collected {src : Source} {limit : Nat} {wait : IO Unit} {s t : Wo
       src.read s = .ok (some first) u ∧ first.incarnation = src.incarnation ∧
       scan src wait (List.range' [:limit].start [:limit].size [:limit].step) first #[] u =
         .ok ⟨some p, stop⟩ t := by
-    unfold collect at run
+    unfold collect collectM at run
     split at run; · cases (EIO.pure_ok run).1
     cases hval : validateAttribution src.execution src.incarnation src.worker src.workKey (some src.scope) with
     | error => rw [hval] at run; dsimp only at run; cases (EIO.pure_ok run).1
@@ -172,9 +172,8 @@ public theorem collected {src : Source} {limit : Nat} {wait : IO Unit} {s t : Wo
       (⟨some p, stop⟩ : Capture) =
         ⟨some ⟨⟨src.incarnation, src.worker, src.workKey, stamp.toMillisecondsSinceUnixEpoch.val.toNat⟩,
           src.execution, more.toArray, some src.clock, some src.scope, src.kind⟩, stop⟩ := by
-    apply Triple.of_ok result; unfold finish; vcgen
+    apply Triple.of_ok result; unfold finish finishM nowMs; vcgen
     all_goals simp_all
-    grind
   obtain ⟨nonempty, stamp, clock, hcap⟩ := hfin; cases hcap
   exact ⟨first, tail, last, valid, by simpa using nonempty, by simpa using chain,
     same, u, v, stamp, got, polls, clock, rfl⟩

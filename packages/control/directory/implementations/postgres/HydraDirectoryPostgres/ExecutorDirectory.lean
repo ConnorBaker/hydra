@@ -70,15 +70,15 @@ public def provision (execute : Transaction) (id : Identity) : IO Unit := do
   unless (← execute (schema ++ insert ++ verify) false).isEmpty do
     throw (IO.userError "unexpected executor directory provisioning result")
 
-/-- Validated executor service endpoint with a nonblank host and nonzero 16-bit port. -/
+/-- Validated executor service endpoint with a nonblank, printable host and nonzero 16-bit port. -/
 public structure ServiceAddress where
   private mk ::
   /-- Nonblank host name or address accepted by the caller's transport. -/
   host : String
   /-- Service port in the range `1..65535`. -/
   port : Nat
-  /-- Proof that `host` is nonblank after ASCII trimming. -/
-  hostNonblank : (!host.trimAscii.isEmpty) = true
+  /-- Proof that `host` is nonblank and contains no whitespace or control characters. -/
+  hostValid : (!host.isEmpty && !host.toList.any (fun c => c.isWhitespace || c.toNat < 32 || c.toNat == 127)) = true
   /-- Proof that `port` is strictly positive. -/
   portPos : 0 < port
   /-- Proof that `port` fits in `UInt16`. -/
@@ -87,7 +87,8 @@ public structure ServiceAddress where
 
 /-- Validate an `Address` into a proof-carrying `ServiceAddress`. -/
 public def ServiceAddress.ofAddress? (address : Address) : Option ServiceAddress :=
-  if hHost : (!address.host.trimAscii.isEmpty) = true then
+  if hHost : (!address.host.isEmpty &&
+      !address.host.toList.any (fun c => c.isWhitespace || c.toNat < 32 || c.toNat == 127)) = true then
     if hPos : 0 < address.port then
       if hBound : address.port < UInt16.size then
         some ⟨address.host, address.port, hHost, hPos, hBound⟩

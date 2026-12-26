@@ -516,7 +516,9 @@ private theorem sender_confirmed_call {stage : Command.Sender → Publish}
 /-- Fresh and resumed deliveries select a terminal call under the ACK lock.
 Publication additionally requires the protected event actually loaded by
 this command, the original worker read and the paired receiving handler. -/
-public theorem delivered_sender {Fact : Type*} (allowed : Demand Fact (Realization.Interpretation String String Artifact))
+public theorem delivered_sender {Fact : Type*}
+    (successfulDispatch : Publication.Subscriber.DispatchReadPort)
+    (allowed : Demand Fact (Realization.Interpretation String String Artifact))
     (facts : Set Fact) (classify : Artifact → Option String)
     (done : Command.runSender file orderFile state false configured stage s = .ok report t) :
     ∃ a b cfg o x y route event first expected u v w, (∀ saved, event = some saved → Companion state saved) ∧
@@ -524,8 +526,9 @@ public theorem delivered_sender {Fact : Type*} (allowed : Demand Fact (Realizati
         SenderConfirm state stage report a b cfg o x y route event first expected u v w action nonce k ∧
         (event ≠ none → ∃ e : Publication.Entry, event = some ⟨e.issued, some e.winner, e.registration?⟩ ∧ first = e.first ∧
           e.registration?.isSome = true ∧ ∀ (q : Publication.Query) (reference : String),
-          Publication.Subscriber.Issued q e → q.workerPath = some e.winner.path → Publication.bindEntry q e = some (o, reference) →
-          Publication.Subscriber.DispatchRead q e.winner.path ∧ o.checkReport report = .ok reference ∧
+          Publication.Subscriber.Issued successfulDispatch q e → q.workerPath = some e.winner.path →
+          Publication.bindEntry q e = some (o, reference) →
+          Publication.Subscriber.DispatchRead successfulDispatch q e.winner.path ∧ o.checkReport report = .ok reference ∧
           ((expected = none ∧ report = e.first) ∨ expected = some reference) ∧
           PairedPublication allowed facts classify cfg.maxBytes o req report
             e.winner.retained e.issued.request.source e.issued.request.directory q.citation.derivation q.selection.output e.winner.path) := by

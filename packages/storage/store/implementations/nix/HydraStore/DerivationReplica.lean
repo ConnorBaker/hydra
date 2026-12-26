@@ -53,7 +53,9 @@ public def Origin.restoreRoots {storeDir : System.FilePath} {job : Iets.Job} {na
   match resolved : resolve table job.drvPath with
   | none => throw "the origin table does not contain the reported derivation"
   | some root =>
-    let extras ← extraPaths.mapM fun path =>
+    let deduped := extraPaths.foldl (init := #[]) fun acc path =>
+      if path == job.drvPath || acc.contains path then acc else acc.push path
+    let extras ← deduped.mapM fun path =>
       match resolve table path with
       | some extra => .ok extra
       | none => .error s!"the origin table does not contain the extra root {path}"

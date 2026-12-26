@@ -654,31 +654,37 @@ private theorem recovered {path : System.FilePath} {registry : Retention.Registr
   obtain ⟨claim, checked, root, dest, dir, x, y, result, read, verified⟩ := active provision live
   exact ⟨u, order, ack, bound, live, claim, result, checked, root.symm, dest, dir.trans (bind_iff.mp bound).2.2.2.2, x, y, _, read, verified.choose_spec⟩
 
+/-- Backend-neutral authority predicate for reading a committed winning grant
+dispatch from the protected reservation ledger. -/
+public abbrev DispatchReadPort :=
+  Completion.LedgerLineage → String → Completion.Key → World →
+    Option (Completion.GrantRecovery.Dispatch UInt64 UInt64 String) → World → Prop
+
 /-- Backend-neutral witness for the protected issuance read at the selected
-successful grant. -/
-public def Issued (q : Query) (e : Entry) : Prop :=
+successful grant, parameterized by the authority's `successfulDispatch` read
+predicate. -/
+public def Issued (successfulDispatch : DispatchReadPort) (q : Query) (e : Entry) : Prop :=
   ∃ (id : NamedRealizationConsumer.Identity) (ledger : NamedRealizationConsumer.Ledger id)
     (boundary : _) (registry : _) (lineage : _) (identity : _) (built : _) (a b c : World)
     (dispatch : Completion.GrantRecovery.Dispatch UInt64 UInt64 String),
     id.history = q.citation.history ∧ id.scope = q.citation.scope ∧
     ledger.store.authority.lineage = some lineage ∧
     dispatch = q.winner.dispatch ∧
-    (∃ success : World → Option (Completion.GrantRecovery.Dispatch UInt64 UInt64 String) → World → Prop,
-      success a (some dispatch) b) ∧
+    successfulDispatch lineage id.scope q.winner.key a (some dispatch) b ∧
     NamedRetention.selection ledger boundary registry
       ⟨q.winner.key, dispatch.operation, ⟨dispatch.claimant, none, dispatch.descriptor⟩⟩ b =
       .ok (identity, dispatch.assignment, built) c ∧
     built.outputPath = e.winner.path ∧ built.outputName = q.selection.output
 
 /-- The two worker reads at the successful assignment for a bound
-publication query. Subscriber state is irrelevant here. -/
-public abbrev DispatchRead (q : Query) (path : String) : Prop :=
+publication query, parameterized by the authority's `successfulDispatch` read
+predicate. Subscriber state is irrelevant here. -/
+public abbrev DispatchRead (successfulDispatch : DispatchReadPort) (q : Query) (path : String) : Prop :=
   ∃ (id : NamedRealizationConsumer.Identity) (ledger : NamedRealizationConsumer.Ledger id)
     (boundary : _) (registry : _) (lineage : _) (identity : _) (built : _) (a b c : World),
     id.history = q.citation.history ∧ id.scope = q.citation.scope ∧
     ledger.store.authority.lineage = some lineage ∧
-    (∃ success : World → Option (Completion.GrantRecovery.Dispatch UInt64 UInt64 String) → World → Prop,
-      success a (some q.winner.dispatch) b) ∧
+    successfulDispatch lineage id.scope q.winner.key a (some q.winner.dispatch) b ∧
     NamedRetention.selection ledger boundary registry
       ⟨q.winner.key, q.winner.dispatch.operation,
         ⟨q.winner.dispatch.claimant, none, q.winner.dispatch.descriptor⟩⟩ b =
@@ -687,9 +693,9 @@ public abbrev DispatchRead (q : Query) (path : String) : Prop :=
 
 /-- Reconstruct the dispatch from the stored worker read and the exact
 entry comparison shared by the gateway and subscriber. -/
-public theorem Issued.dispatch {q : Query} {reference path : String}
-    (issued : Issued q event) (matched : bindEntry q event = some (order, reference))
-    (pickedPath : q.workerPath = some path) : DispatchRead q path := by
+public theorem Issued.dispatch {successfulDispatch : DispatchReadPort} {q : Query} {reference path : String}
+    (issued : Issued successfulDispatch q event) (matched : bindEntry q event = some (order, reference))
+    (pickedPath : q.workerPath = some path) : DispatchRead successfulDispatch q path := by
   obtain ⟨id, ledger, boundary, registry, lineage, identity, built, a, b, c, dispatch,
     history, scope, pin, hdisp, success, checked, outPath, outName⟩ := issued
   subst hdisp
@@ -705,6 +711,7 @@ For each selected name supply the authenticated association with its exact
 output, the protected event and the receiving observation. The same worker
 and receiver views must account for every participating table. -/
 public theorem published {Fact Id InputKey Provenance Job Diagnostic : Type*}
+    (successfulDispatch : DispatchReadPort)
     {request : Capabilities.Request String String} {transcript : Realization.ChainObservation}
     {origin : PublicationEvidence.Receipt} (selected : Selected request transcript origin)
     (history : Evaluation.MembershipHistory UInt64 Id InputKey Provenance (List String) Job Diagnostic)
@@ -720,14 +727,14 @@ public theorem published {Fact Id InputKey Provenance Job Diagnostic : Type*}
     (selectedName : ∀ i, (targets i).query.selection = ⟨registrations, project, jobset, trigger, toString invocation, name, i.val⟩ ∧
       (targets i).query.citation.derivation = selected.result.terminal ∧ (targets i).root = selected.result.output i ∧ (targets i).query.receiver = destination)
     (deliveredAll : ∀ i, ∃ path call receipt s t registry transfer,
-      recover (targets i) path call s = .ok (some receipt) t ∧ Issued (targets i).query receipt.event ∧
+      recover (targets i) path call s = .ok (some receipt) t ∧ Issued successfulDispatch (targets i).query receipt.event ∧
       (∀ order, (targets i).bind receipt.event = some order → ∃ a b, Receiver.openCallWith order registry transfer a = .ok call b) ∧
       ∀ claim result, CapturedAt (targets i) registry claim result →
         Coherent claim.table worker.references worker.resolve worker.accepted ∧ Coherent result.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
     (source, selected.result.output) ∈ JobPublication.citedResults history invocation name
       (fun source job => JobPublication.directResults (allowed source job) classify (root job) request.chain request.names receiver) facts ∧
     ∀ i, ∃ (event : Entry) (order : Order),
-      Issued (targets i).query event ∧ (targets i).bind event = some order ∧
+      Issued successfulDispatch (targets i).query event ∧ (targets i).bind event = some order ∧
       event.issued.request.selection = ⟨registrations, project, jobset, trigger, toString invocation, name, i.val⟩ ∧
       event.winner.derivation = selected.result.terminal ∧ handle event.winner = (targets i).query.winner ∧ event.issued.request.receiver = destination := by
   constructor
@@ -760,7 +767,9 @@ public def ScheduledMember (row : FamilyRow) (item : Publication.Entry × Family
     row.registry.directory.toString = order.directory ∧ row.registry.destination = claim.destination ∧
     item.2.registry = row.registry ∧ item.2.root = claim.root ∧ item.2.handle.key = claim.key ∧
     item.2.handle.reference = reference.toUTF8 ∧ row.query.workerPath = some item.2.root.path ∧
-    (Publication.Subscriber.Issued row.query item.1 → Publication.Subscriber.DispatchRead row.query item.2.root.path)
+    ∀ successfulDispatch,
+      Publication.Subscriber.Issued successfulDispatch row.query item.1 →
+      Publication.Subscriber.DispatchRead successfulDispatch row.query item.2.root.path
 
 private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMember row item := by
   apply Triple.of_ok ok; unfold readRow; set_option experimental.vcgen true in vcgen
@@ -768,7 +777,7 @@ private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMe
   subst hEvent; rw [hSaved] at prior; rw [← hItem]
   obtain ⟨issuer, original, wp, dir, dest, key, exactRef⟩ := valid
   exact ⟨s, _, order, reference, claim, Publication.loadAck_read loaded, hBound, issuer, original, hChk,
-    prior, dir, dest, rfl, rfl, key, exactRef, wp, fun iss => iss.dispatch hBound wp⟩
+    prior, dir, dest, rfl, rfl, key, exactRef, wp, fun _ iss => iss.dispatch hBound wp⟩
 
 private theorem scheduled_rows {rows : List FamilyRow} {result : List (Publication.Entry × FamilyMember)}
     (ok : rows.mapM readRow s = .ok result t) : List.Forall₂ ScheduledMember rows result :=
@@ -807,16 +816,19 @@ open PublicationEvidence JobPublication in
 the exact artifacts returned at capture. With provenance for each original
 worker read, recover its dispatch. At the interpreted receiving view the
 remaining publication test is one interpretation covering all outputs. -/
-public theorem retainScheduled_direct {registry : Registry} {key tag : String}
+public theorem retainScheduled_direct (successfulDispatch : Publication.Subscriber.DispatchReadPort)
+    {registry : Registry} {key tag : String}
     {family : FamilySelection} {rows : List FamilyRow} {pin : Retained} {source : FamilySource}
     (ok : retainScheduled registry key family rows tag s = .ok (some (pin, source)) t)
-    (authorized : ∀ row ∈ rows, ∀ event a b, Publication.ReadAck row.ack event a b → Publication.Subscriber.Issued row.query event)
+    (authorized : ∀ row ∈ rows, ∀ event a b, Publication.ReadAck row.ack event a b →
+      Publication.Subscriber.Issued successfulDispatch row.query event)
     {Fact : Type*} (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
     (facts : Set Fact) (names : Set String) (answer : names → Artifact) (order : Array names) (covered : ∀ i, i ∈ order)
     (selected : (order.map Subtype.val).toList = family.first.output :: family.remaining)
     (aligned : pin.observation.roots = order.map answer) :
     rows.map (·.query.selection.output) = (order.map Subtype.val).toList ∧
-    (∀ row ∈ rows, ∃ path, row.query.workerPath = some path ∧ Publication.Subscriber.DispatchRead row.query path) ∧
+    (∀ row ∈ rows, ∃ path, row.query.workerPath = some path ∧
+      Publication.Subscriber.DispatchRead successfulDispatch row.query path) ∧
     ∃ b, VerifiedRead registry tag pin b ∧
       ∀ receiver, Interprets registry tag pin b receiver →
         (answer ∈ directResults allowed (fun _ => none) family.derivation [] names receiver facts ↔
@@ -829,7 +841,7 @@ public theorem retainScheduled_direct {registry : Registry} {key tag : String}
     | nil => cases member
     | cons head _ ih => rcases List.mem_cons.mp member with rfl | tail; exact ⟨_, head⟩; exact ih tail
   obtain ⟨item, a, b, _, _, _, loaded, _, _, _, _, _, _, _, _, _, _, _, wp, dispatch⟩ := found
-  exact ⟨_, wp, dispatch (authorized row member _ _ _ loaded)⟩
+  exact ⟨_, wp, dispatch successfulDispatch (authorized row member _ _ _ loaded)⟩
 
 open PublicationEvidence JobPublication
 open Hydra.Realization (Interpretation)

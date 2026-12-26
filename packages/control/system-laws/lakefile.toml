@@ -85,10 +85,6 @@ name = "hydra-lib-delivery-session"
 path = "../delivery/session"
 
 [[require]]
-name = "hydra-lib-elasticity-files-laws"
-path = "../elasticity/implementations/files-laws"
-
-[[require]]
 name = "hydra-lib-elasticity-kubernetes-laws"
 path = "../elasticity/implementations/kubernetes-laws"
 
@@ -97,20 +93,8 @@ name = "hydra-lib-elasticity-laws"
 path = "../elasticity/laws"
 
 [[require]]
-name = "hydra-lib-elasticity-postgres-laws"
-path = "../elasticity/implementations/postgres-laws"
-
-[[require]]
-name = "hydra-lib-elasticity-scheduler-postgres-laws"
-path = "../elasticity/implementations/scheduler-postgres-laws"
-
-[[require]]
 name = "hydra-lib-elasticity-session"
 path = "../elasticity/session"
-
-[[require]]
-name = "hydra-lib-elasticity-systemd-laws"
-path = "../elasticity/implementations/systemd-laws"
 
 [[require]]
 name = "hydra-lib-evaluation"
@@ -123,10 +107,6 @@ path = "../../compute/evaluation/api"
 [[require]]
 name = "hydra-lib-evaluation-laws"
 path = "../../compute/evaluation/laws"
-
-[[require]]
-name = "hydra-lib-evaluation-linux-laws"
-path = "../../compute/evaluation/implementations/linux-laws"
 
 [[require]]
 name = "hydra-lib-evaluation-nix-cache"
@@ -263,10 +243,6 @@ path = "../../foundation/semantics"
 [[require]]
 name = "hydra-lib-sessions"
 path = "../../substrates/protocol/sessions"
-
-[[require]]
-name = "hydra-lib-sql-api"
-path = "../../substrates/sql/api"
 
 [[require]]
 name = "hydra-lib-store"

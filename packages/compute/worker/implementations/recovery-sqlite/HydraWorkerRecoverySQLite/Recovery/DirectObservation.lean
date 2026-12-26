@@ -21,6 +21,7 @@ private def invalid := IO.userError "inconsistent named worker observation"
 
 /-- Validated named-reservation lineage and 32-byte lowercase hexadecimal scope. -/
 public structure ReservedScope where
+  private mk ::
   /-- Lineage pinned to the `hydra_resource_reserved` domain. -/
   lineage : LedgerLineage
   /-- Canonical lowercase hexadecimal representation of the 32-byte scope. -/
@@ -29,6 +30,8 @@ public structure ReservedScope where
   bytes : ByteArray
   /-- Lineage belongs to the named reservation domain. -/
   domainValid : lineage.domain = "hydra_resource_reserved"
+  /-- Decoded scope matches the canonical hex digest. -/
+  bytesDecoded : Hydra.Hex.decode scope.val = some bytes
   /-- Decoded scope has exact 32-byte length. -/
   bytesValid : bytes.size = 32
 
@@ -36,10 +39,12 @@ public structure ReservedScope where
 public def ReservedScope.validate (lineage : LedgerLineage) (scope : String) : IO ReservedScope := do
   if hdom : lineage.domain = "hydra_resource_reserved" then
     if hhex : Hydra.Hex.isLowerHex 64 scope = true then
-      let some bytes := Hydra.Hex.decode scope | throw invalid
-      if hlen : bytes.size = 32 then
-        return ⟨lineage, ⟨scope, hhex⟩, bytes, hdom, hlen⟩
-      else throw invalid
+      match hdec : Hydra.Hex.decode scope with
+      | none => throw invalid
+      | some bytes =>
+        if hlen : bytes.size = 32 then
+          return ⟨lineage, ⟨scope, hhex⟩, bytes, hdom, hdec, hlen⟩
+        else throw invalid
     else throw invalid
   else throw invalid
 

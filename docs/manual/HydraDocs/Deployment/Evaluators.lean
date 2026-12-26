@@ -2,7 +2,6 @@ import HydraEvaluationLaws.ReportReordering
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.History
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Recovery
 import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Recovery
-import HydraEvaluationLaws.ReportReordering
 import HydraStoreNixLaws.Retention
 import VersoBlueprint
 import VersoManual
