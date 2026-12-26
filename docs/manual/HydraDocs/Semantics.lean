@@ -12,7 +12,6 @@ import HydraRegistryLaws.Execution.ReleaseValidator
 import HydraRegistryLaws.StandingEvaluation.Release
 import HydraSystemLaws.Queue.SharedWorkCancellation
 import HydraWorkerLaws.RemoteExecution
-import HydraSystemLaws.Execution.AuthorityHistory
 import HydraMeteringLaws.UsageEndpoints
 import HydraEvaluationLaws.Execution.CausalAdmission
 import HydraAuthorityLaws.Execution.BackendSubstitution
@@ -874,8 +873,8 @@ Decisions use the assignment guard. Pre-start revocation gives quiescence. Activ
 Starting from holds matching charged phases within limits, every finite authority history preserves both invariants, keeping distinct active attempts and outstanding starts bounded and gating every use on current checks. Replacement preserves prior holds while fencing stale assignments, and losing an active hold requires prior quiescence confirmation followed by settlement that decreases load and removes quiescent pending dispatches from the held inventory.
 :::
 
-:::theorem "authority-history-correspondence" (parent := "launch-and-settlement") (uses := "authority-history-safety, concurrent-grant-history, scoped-completion-substitution, worker-execution-refinement") (lean := "Hydra.ExecutionAuthority.Correspondence.scoped_history_safe, Hydra.ExecutionAuthority.Correspondence.silent_worker_release_requires_quiet, Hydra.ExecutionAuthority.Correspondence.writer_recovery_preserves_explained_grants")
-For each shared scope, one history covering grants, policy changes, decisions, worker steps, and writer recovery preserves safety (`scoped_history_safe`), keeps distinct physical attempts within capacity (`distinct_attempts_within_capacity`), preserves explained grants across writer recovery (`writer_recovery_preserves_explained_grants`), and requires confirmed quiescence before releasing a silent worker's hold (`silent_worker_release_requires_quiet`).
+:::theorem "authority-history-correspondence" (parent := "launch-and-settlement") (uses := "authority-history-safety, concurrent-grant-history, scoped-completion-substitution, worker-execution-refinement") (lean := "Hydra.ExecutionAuthority.safe_history, Hydra.ExecutionAuthority.release_after_start, Hydra.InvocationHistory.Explains.served")
+For each shared scope, one history covering grants, policy changes, decisions, worker steps, and writer recovery preserves safety (`safe_history`), preserves explained grants across writer recovery (`Explains.served`), and requires confirmed quiescence before releasing a live hold (`release_after_start`).
 :::
 
 ## Planning from partial evidence

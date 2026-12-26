@@ -86,10 +86,6 @@ Placement advice and validation
 
 The {ref "queue-admission-adapters"}[queue] reserves capacity. A grant may precede {ref "pool-scaling-adapters"}[activation]. The {bpref "named-authority-exchange"}[worker] still needs launch permission.
 
-## Snapshot planning service
-## When may advice change a plan?
-## Choosing and checking a planner
-
 :::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation, executor-directory") (lean := "Hydra.Controller.JobsetDispatch.Planner, Hydra.Scheduler.Highs.solve, Hydra.Controller.ExecutorDirectory.Provider.localMemory")
 Placement gateways, planners, and executor directories coordinate offer selection and route eligibility before admission rechecks holds under authority locks:
 
@@ -152,9 +148,6 @@ Planner RPCs and uploads
   * Remove a receiving or finished upload. Refuse removal during planning.
 :::
 
-## Recovering an interrupted upload
-## Validating inputs and finishing the upload
-
 :::theorem "placement-upload-page-origins" (parent := "planner-rpc-implementation") (uses := "snapshot-placement-service, placement-caller-session, placement-upload-session, unary-reply-observation, native-grpc-endpoints") (lean := "Hydra.Scheduler.Grpc.Unary.success_iff, Hydra.Scheduler.Grpc.Channel.checked, Hydra.Scheduler.Grpc.Upload.plan_correspondence")
 Unary `Plan` calls, channel-reused `planOn` invocations, and paged `SnapshotUpload` exchanges (`planBefore` / `planWithFinishRetryBefore`) preserve snapshot validation, ordered request/selection assembly, and service-session refinement under codec and registration correspondence:
 
@@ -182,11 +175,6 @@ Worker telemetry adapters, phase collectors, and queue forecast feeders measure 
 * *Live and file-backed queue refinement.* `Measured.refineWithCoverage` and `RecordingFile.refine` (plus `Baseline.FilePolicy.generate` for metered held-load cuts) check lineage, `originMs ≤ now < validUntilMs` expiry guards, and `"common"` vs `"complete"` grid coverage before invoking the second planner.
 :::
 
-## Projecting historical demand
-## Aligning partial recordings
-## What can recorded CPU usage establish?
-## Checking live readings and historical forecasts
-
 :::theorem "recording-settled-cpu" (parent := "forecast-implementation") (uses := "queue-recording-forecast, snapshot-placement-validation") (lean := "Hydra.Usage.PhaseAccounting.collected, Hydra.Scheduler.RecordingForecast.Offer.cpu_bound, Hydra.Controller.Planning.RecordingFile.SettledCpu.Observation.checked")
 Monotonic sampler chains, resumed collector allocations, projected recording grids, and settled-CPU audits enforce endpoint counter conservation and capacity bounds across measurement, planning, and execution:
 
@@ -195,8 +183,8 @@ Monotonic sampler chains, resumed collector allocations, projected recording gri
 * *File-backed planner and settlement audits.* `RecordingFile.changed_manifest`, `changed_rates`, `auditCpu_iff`, `Run.fits_selected`, and `SettledCpu.Observation.checked` tie changed placements back to ordered file reads, verify `1000 × recorded_cpu ≤ ∑ rate × width ≤ ∑ spare × width` across every alternative and slot, and check post-run settled rosters against the planned capacity limits.
 :::
 
-:::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "queue-recording-forecast, recording-settled-cpu") (lean := "Hydra.Usage.SystemdTelemetry.pinned, Hydra.Evaluator.ManagedIets.Telemetry.Segment.reopened, Hydra.Evaluator.ManagedIets.Telemetry.Segment.reopenCpu_audited")
-Pinned systemd telemetry attachment (`SystemdTelemetry.pinned`) binds each sampled interval to its invocation and cgroup identity, preventing replacement directories or path-only scopes from reopening an existing interval. Across restarts, `Segment.reopened` preserves checked interval replay under the original scope, `ExitClaim.sampled` ties sampled exit claims to the recorded execution, and `Segment.reopenCpu_audited` audits reopened CPU totals against the bracketed readings of the retained prefix.
+:::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "queue-recording-forecast, recording-settled-cpu") (lean := "Hydra.Usage.SystemdTelemetry.pinned, Hydra.Evaluator.ManagedIets.Telemetry.Segment.reopened")
+Pinned systemd telemetry attachment (`SystemdTelemetry.pinned`) binds each sampled interval to its invocation and cgroup identity, preventing replacement directories or path-only scopes from reopening an existing interval. Across restarts, `Segment.reopened` preserves checked interval replay under the original scope.
 
 In `ManagedEvalJobs.lean` a replacement directory presents the same invocation and path with CPU increasing from 71 to 106; the additional directory check stops the original reader while historical replay under the original scope remains unaffected. In the {ref "managed-iets-recording-check"}[Linux guest] and {ref "managed-iets-recording-check"}[extended Linux check], listener replacement preserved the capture owner, command invocation, meter epoch, and original grant through drain. Physical marker durability, manager identity, clock/counter semantics, and delegated Nix daemon work remain outside the cgroup reading itself.
 :::
@@ -227,11 +215,6 @@ Queue locality adapters compare missing uncompressed NAR bytes across candidate 
 * *Live worker gRPC probes.* `WorkerLocality.refine` (`perOffer` default) queries realization endpoints over gRPC for per-offer missing NAR bytes; `WorkerLocality.Grouped.refine` (`perStore`) checks grouped destination probes when distinct claimant store pins are present.
 * *Joint roster minimum.* `WorkerLocality.Roster.refine` checks an assignment budget, queries missing path sets under a scoped observation window (optionally enforcing `commonSource`), and selects a hard-valid plan minimizing joint missing NAR bytes per receiving store.
 :::
-
-## Comparing individual offers
-## What does a worker measure?
-## Counting shared inputs once per store
-## Relating an estimate to staging
 
 :::theorem "worker-locality-roster-execution" (parent := "worker-locality-implementation") (uses := "queue-worker-locality, validated-placement-candidates, durable-jobset-evaluator-adapter, named-realization-eligibility") (lean := "Hydra.Controller.Planning.LocalityFile.changed_manifest, Hydra.Controller.Planning.WorkerLocality.Roster.candidates_trace, Hydra.Controller.Planning.WorkerLocality.movements_balance")
 File-backed locality comparison, live scalar/grouped worker footprint probes, joint roster minimization, and pre-copy inventory tracking preserve hard feasibility and account for logical NAR additions across retries:

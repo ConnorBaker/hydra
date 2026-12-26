@@ -126,8 +126,13 @@ private def writeSources (doc : Verso.Doc.Part Manual)
             unless packages.isPrefixOf root.components && (← (root / "lakefile.toml").pathExists) &&
                 source == modToFilePath root moduleName "lean" do
               throw <| IO.userError s!"Source path {source} disagrees with module {moduleName}"
-          else unless source.extension == some "lean" && external.isPrefixOf source.components do
-            throw <| IO.userError s!"Source for {declaration.canonical} is outside the Lean source roots"
+          else
+            let inExternal := external.isPrefixOf source.components || (← do
+              let some dir ← srcPath.findRootWithExt "lean" moduleName | pure false
+              let root ← IO.FS.realPath dir
+              pure (source == modToFilePath root moduleName "lean"))
+            unless source.extension == some "lean" && inExternal do
+              throw <| IO.userError s!"Source for {declaration.canonical} is outside the Lean source roots"
           let lines := ((← IO.FS.readFile source).splitOn "\n").toArray
           let output := site / page
           if let some parent := output.parent then

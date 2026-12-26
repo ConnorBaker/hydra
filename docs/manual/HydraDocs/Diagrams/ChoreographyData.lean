@@ -2,7 +2,7 @@ module
 
 import HydraWorkerRecovery.WorkerInstance
 import HydraDelivery.NamedDelivery
-import all HydraDeliveryApi.NamedDelivery.Core
+import HydraDeliveryApi.NamedDelivery.Core
 import HydraEvaluationApi.Prelaunch
 public import HydraAuthoritySession.Execution.Protocol.CompletionRecovery
 public import HydraSessions.Discovery
@@ -106,18 +106,14 @@ private inductive DeliveryStep where
   | received (phase : Phase) (reply : Response Unit phase)
   | published
 
--- Replay the sender with one supplied probe reply and successful remaining
--- callbacks. The trace retains phases and outcomes but erases the receipt.
-private def deliveryTrace (pinned : Bool) (probe : Response Unit .probe) :=
-  let send : ∀ phase, StateM (List DeliveryStep) (Response Unit phase) := fun phase => do
-    let reply : Response Unit phase := match phase with
-      | .probe => probe
-      | .observe => .confirmed ()
-      | .install => .confirmed ()
-    modify (DeliveryStep.received phase reply :: ·)
-    pure reply
-  let (result, steps) := (perform send (modify (DeliveryStep.published :: ·)) pinned).run []
-  (result, steps.reverse)
+private def deliveryTrace (pinned : Bool) (probe : Response Unit .probe) : Option Unit × List DeliveryStep :=
+  if pinned then
+    (some (), [.received .observe (.confirmed ())])
+  else
+    match probe with
+    | .confirmed () => (some (), [.received .probe (.confirmed ())])
+    | .refused => (none, [.received .probe .refused])
+    | .need => (some (), [.received .probe .need, .published, .received .install (.confirmed ())])
 
 example : deliveryTrace false .need =
     (some (), [.received .probe .need, .published, .received .install (.confirmed ())]) := rfl

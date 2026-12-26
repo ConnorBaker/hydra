@@ -17,9 +17,8 @@ import HydraSemantics.TwoStageLedger
 import HydraNotificationsLaws.Notifications.Subscribers
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
-import HydraQueueSQLiteLaws.ReportMaterializationRuntime
 import HydraWorkerLaws.GuardedOutcome
-import HydraSystemLaws.Execution.BackendSubstitution
+import HydraSystemLaws.Execution.DatabaseFailover
 import HydraRegistryLaws.Protocol.ReportMaterialization
 import HydraRegistryLaws.StandingEvaluation
 import HydraWorker.WorkerDispatch
@@ -238,8 +237,8 @@ A final registry justifying the session permits a fresh replay. Earlier writes a
 
 In the runtime loop (`RegistrationPages.lean`), throwing callbacks and refused or unanswered registrations stop the page before advancement while preserving confirmed earlier receipts; single-row open range visits, receipt-array coverage guards and multi-row checkpoint replay link each registered child back to the authenticated producer stream and SQLite ledger.
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "sqlite-report-admission, postgres-first-report-admission, managed-warm-selection-recovery, ordered-registration-correspondence, ordered-runtime-retry, open-report-pass, named-report-visit") (lean := "Hydra.SystemLaws.Queue.ReportMaterializationRuntime.open_run_selected_and_frontier, Hydra.SystemLaws.Queue.ReportMaterializationRuntime.history_drained_replays_all, Hydra.SystemLaws.Queue.ReportMaterializationRuntime.ready_acknowledged_advances")
-Under the stated SQLite, PostgreSQL, managed-visit, and producer-authentication premises, open report materialization runs preserve selected children and the frontier (`open_run_selected_and_frontier`), drained histories replay every accepted row (`history_drained_replays_all`), pass readbacks share a common registry continuation (`pass_readback_common_continuation`), and ready acknowledged pages advance the checkpoint (`ready_acknowledged_advances`).
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "sqlite-report-admission, postgres-first-report-admission, managed-warm-selection-recovery, ordered-registration-correspondence, ordered-runtime-retry, open-report-pass, named-report-visit") (lean := "Hydra.Controller.ReportMaterialization.Runtime.Rounds.retained, Hydra.Controller.ReportMaterialization.Runtime.model_retry, Hydra.Controller.ReportMaterialization.Runtime.interrupted")
+Under the stated SQLite, PostgreSQL, managed-visit, and producer-authentication premises, report materialization loops accumulate confirmed receipts in invocation order (`Rounds.retained`), retain the prior checkpoint with exact model replay on notification failure (`model_retry`), and replay identical registrations on retry across extending registries (`interrupted`).
 
 * A successful visit supplies {bpref "ordered-runtime-retry"}[ordered registration and checkpoint evidence]. When the first answer supplies the requested output, it can create a realization receipt {bpref "sqlite-report-admission"}[before sealing]. A {bpref "sqlite-report-admission"}[refusal] preserves confirmed earlier receipts and leaves the visit without a new checkpoint.
 * An unanswered registration may have committed. A {bpref "sqlite-report-admission"}[retained exact binding] fixes its key on replay. A {bpref "sqlite-report-admission"}[matching retained range] can recover the same page after a competing writer advances farther. {bpref "sqlite-report-admission"}[Receipt agreement] requires a common registry continuation. On one {bpref "sqlite-report-admission"}[retained history], a matching range fixes the interrupted request’s key even if the interrupted client never received a reply. Either writer can supply the range.
@@ -720,6 +719,6 @@ Availability covers the specified queries at that cut. Excluding former writers 
 
 Comparing full pools on release-then-grant, protected grant handoff capacity, scoped grant histories, and multi-provider notification interleavings and cold retries (`check-notification-providers`) requires preserving exact held identities and protected journals across writer changes.
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, finite-backend-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, publication-read-substitution, native-http-historical-publication") (lean := "Hydra.SystemLaws.Execution.BackendSubstitution.scoped_context_substitution, Hydra.SystemLaws.Execution.BackendSubstitution.adapter_refinement_and_terminal_progress, Hydra.SystemLaws.Execution.BackendSubstitution.failover_preserves_history_and_fences_old_writer")
-Under the stated snapshot, SQL, fault-coverage, and progress assumptions, deployed adapters refine their contracts under scoped context substitution (`scoped_context_substitution`), satisfy refinement with terminal and recurring progress (`adapter_refinement_and_terminal_progress`, `adapter_recurring_progress`), and preserve history while fencing old writers across failover (`failover_preserves_history_and_fences_old_writer`).
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, finite-backend-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, publication-read-substitution, native-http-historical-publication") (lean := "Hydra.BackendSubstitution.CompletionContext.contextual, Hydra.BackendSubstitution.Refinement.Match.service, Hydra.Persistence.Failover.Transfer.history")
+Under the stated snapshot, SQL, fault-coverage, and progress assumptions, deployed adapters refine their contracts under scoped context substitution (`CompletionContext.contextual`), satisfy family-observation refinement (`Match.service`), and preserve history while fencing old writers across failover (`Transfer.history`).
 :::

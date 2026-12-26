@@ -5,10 +5,9 @@ import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.History
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
-import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
-import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Recovery
+import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
+import HydraQueueLaws.Registry.PositiveDiscovery
 import HydraEvaluationNixCacheLaws.ManagedIets.JoinReceipt
-import HydraSystemLaws.EvaluationRpc.Start.Observation
 import HydraEvaluationRpcLaws.Page.Observation
 import HydraEvaluationRpcLaws.ReportRanges.Fallback
 import HydraEvaluationRpcLaws.ReportRanges.Origin
@@ -20,7 +19,6 @@ import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraEvaluationLaws.IetsDiscovery
 import HydraSystemLaws.Evaluation.UnrestrictedDiscovery
-import HydraEvaluationRpcLaws.LargeRecordTransport
 import HydraSystemLaws.Profiles.ManagedObservation
 import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
@@ -40,14 +38,12 @@ import HydraEvaluation.IetsInventoryJournal.Partition
 import HydraEvaluationNixCache.IetsJournal
 import HydraEvaluationLaws.IetsStats
 import HydraIngestion.Ingestion
-import HydraEvaluationNixCache.InputStaging
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationLinux.ManagedIets
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Replay
 import HydraEvaluationPostgres.Protected
 import HydraEvaluationApi.Prelaunch
-import HydraEvaluationNixCache.Profiles
 import HydraEvaluationApi.Profiles.Binding
 import HydraIngestion.Remote
 import HydraEvaluationLaws.Remote.Poll
@@ -215,8 +211,8 @@ Across bounded page polls and ranged fallbacks (including one `UNAVAILABLE` retr
 * *Counterexamples (`EvaluatorReportChunks.lean`, `EvaluatorOpenSource.lean`).* Unprotected writable copies with matching authority, seal, and length can splice `[x, y]` from `[x, x]` and `[y, y]` or serve altered bytes under matching fingerprints; record-component SHA3-256 checks catch mid-report copy switches, while single-history continuity remains a deployment obligation.
 :::
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "qualified-acknowledged-range, managed-start-recovery") (lean := "Hydra.Evaluator.Grpc.Page.paired, Hydra.Evaluator.Grpc.Qualified.associated_blob, Hydra.Evaluator.Grpc.RecordRange.Pull.assembled_protected")
-Large-record gRPC transport refinement pairs page replies with their originating requests (`Page.paired`), associates qualified blob ranges with their retained journal history (`Qualified.associated_blob`), and connects ranged component assembly with protected journal log prefixes over the shared pull session (`RecordRange.Pull.assembled_protected`).
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "qualified-acknowledged-range, managed-start-recovery") (lean := "Hydra.Evaluator.Grpc.Page.paired, Hydra.Evaluator.Grpc.Qualified.associated_blob")
+Large-record gRPC transport refinement pairs page replies with their originating requests (`Page.paired`) and associates qualified blob ranges with their retained journal history (`Qualified.associated_blob`).
 :::
 
 ## Publishing an evaluator's derivations
@@ -322,7 +318,7 @@ SQLite and PostgreSQL realization registries (`openRegistration`, `RealizationHa
 
 ### Selecting and checkpointing named reports
 
-:::theorem "sqlite-report-admission" (parent := "evaluation-admission-implementation") (uses := "named-report-checkpoint, qualified-acknowledged-range, report-registration-checkpoint, accepted-report-prefix, named-report-visit, ordered-runtime-retry, ordered-registration-correspondence, postgres-named-capacity-ledger, recoverable-generation-runner") (lean := "Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix.offered_iff_required, Hydra.Controller.NamedEvaluationMaterialization.Visit.poll_admission, Hydra.Controller.NamedEvaluationMaterialization.Visit.eventually_complete")
+:::theorem "sqlite-report-admission" (parent := "evaluation-admission-implementation") (uses := "named-report-checkpoint, qualified-acknowledged-range, report-registration-checkpoint, accepted-report-prefix, named-report-visit, ordered-runtime-retry, ordered-registration-correspondence, postgres-named-capacity-ledger, recoverable-generation-runner") (lean := "Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix.offered_iff_required, Hydra.Controller.NamedEvaluationMaterialization.Visit.eventually_complete")
 Open-prefix classification offers exactly one registration intent per newly seen segmented name carrying a requested output—even with unresolved paths—and preserves earlier diagnostics (`OpenPrefix.offered_iff_required`). On each SQLite consumer visit (`Visit.poll_admission`), an active page either replays a pending admitted page or commits a fresh bounded prefix against the reservation ledger before running registrations, rejecting partitioned profiles from ordinary checkpoints.
 
 * *Crash recovery, readback & drain.* Across registration I/O errors, lost replies, and checkpoint append failures, linearized visit histories preserve exact ordinals, evidence, and allocated keys (`Visit.History.recovered`), distinguishing commit from rollback via position readback (`RegistrationPages.lean`, {ref "check-report-backlog"}[released-grant fixture]); persistent non-decreasing visits with a retained seal eventually reach the exact terminal count (`Visit.eventually_complete`).

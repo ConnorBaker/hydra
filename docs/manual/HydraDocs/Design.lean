@@ -48,7 +48,7 @@ Either of two callers could receive the {bpref "last-slot-history"}[last slot]. 
 
 Select any formula to open its Lean declaration. The text fixes the context, and the declaration gives the full parameter types and assumptions.
 
-The histories, policy and projections are parameters. The {bpref "web-jobset-publication"}[end-to-end correspondence] and {bpref "replicated-jobset-service"}[continued service after failure] are proved in Lean under their stated hypotheses.
+The histories, policy and projections are parameters. The {bpref "web-jobset-publication"}[end-to-end correspondence] and {bpref "deployed-multi-service-conformance"}[continued service after failure] are proved in Lean under their stated hypotheses.
 
 # Scope
 %%%
@@ -112,10 +112,6 @@ The continuation `next` selects a demand based on the first answer. The same fac
 {bpref "reuse-accepted-evidence"}[Supplying facts early] gives {inlineFormula}`Hydra.Demand.residual_apply`. {bpref "finite-support-characterization"}[Finite positive supports] imply monotonicity while the acceptance context stays fixed.
 
 {flow_chart HydraDocs.Shared.diagram "An arrow points from a required input to a package that needs it."}
-
-:::theorem "shared-prerequisites" (parent := "demand") (uses := "finite-evidence-supports, reuse-accepted-evidence") (lean := "Hydra.Demand.Shared.edge_iff, Hydra.Demand.Shared.after_compiler, Hydra.Demand.Shared.library_only")
-In this example a package is ready when every incoming arrow has an accepted input. With just the compiler, A is ready. The same compiler evidence counts toward B, so B and C now need only the library. With just the library, only C is ready. Readiness says nothing about how many builds run.
-:::
 
 # When two answers belong together
 %%%

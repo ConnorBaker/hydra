@@ -13,7 +13,7 @@ import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import HydraNotificationsLaws.Notifications.Subscribers
 import HydraRegistryLaws.ReconciliationTrace
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
-import HydraQueueSQLiteLaws.ReportMaterialization.Streaming
+import HydraQueueLaws.ReportMaterialization.Streaming
 import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
 import HydraQueueLaws.WorkerDispatch.Projected
@@ -54,10 +54,8 @@ import HydraWebLocal.Http
 import HydraWebGatewayLaws.Http.Endpoint
 import HydraWebGatewayLaws.Http.Pipeline
 import HydraWebGatewayLaws.Http.Historical
-import HydraWebGatewayLaws.Http.TransportRefinement
 import HydraPlacementRpcLaws.Grpc.Upload.History
-import HydraSystemLaws.Worker.CompletionSessionRefinement
-import HydraWebGatewayLaws.Jobsets.NotificationRecovery
+import HydraWebGatewayLaws.Jobsets.NotificationRecovery.Core
 import HydraRegistryLaws.Protocol.JobsetRegistration
 import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import HydraRegistryLaws.Protocol.JobsetRegistryRead
@@ -289,8 +287,8 @@ Force authorization and a {bpref "jobset-registration-protected-replay"}[retaine
 
 In the HTTP/1 gateway (`JobsetGateway.lean`, `Historical.lean`, `JobsetHttpResponse.lean`), the mounted callbacks parse origin-form targets, route trigger POSTs (202 JSON on durable registration, 400 on invalid JSON), historical run and detail GETs, v1 build/step log GETs, and `POST /api/v2/jobsets/attempt-logs` (enabled via `nix run .#hydra-direct-gateway -- --init-attempt-logs DATABASE > ARCHIVE.json` and `--serve-attempt-logs ARCHIVE.json CONFIG` for trusted loopback clients, with `GET /api/v2/jobsets/attempt-logs` reporting `enabled`), dispatching each pending head onto a per-connection task and channel and gating unsafe methods on outbox writes.
 
-:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, http-gateway-dispatch, typed-gateway-registration, jobset-registration-protected-replay") (lean := "Hydra.Web.Http.TransportRefinement.detail_captured_refines, Hydra.Web.Http.TransportRefinement.attempt_bindings_captured_refines, Hydra.Web.Http.TransportRefinement.connection_pipeline_safe_and_buffered")
-Under the stated connection, dispatch, codec, and authentication premises, HTTP gateway reads refine captured jobset details and ordered attempt bindings (`detail_captured_refines`, `attempt_bindings_captured_refines`), the per-connection pipeline safely delivers buffered keep-alive responses (`connection_pipeline_safe_and_buffered`), and capability-gated attempt discovery preserves the full diagnostic key and pairing through delivery (`attempt_capability_refines`).
+:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, http-gateway-dispatch, typed-gateway-registration, jobset-registration-protected-replay") (lean := "Hydra.Web.Http.Observation.Serial.detail, Hydra.Web.Http.Observation.Serial.attemptBindings, Hydra.Web.Http.Attempt.capability")
+Under the stated connection, dispatch, codec, and authentication premises, HTTP gateway reads refine captured jobset details and ordered attempt bindings (`Serial.detail`, `Serial.attemptBindings`), and discovery capability probes report the mounted reader presence directly (`Attempt.capability`).
 :::
 
 ## Registering a trigger and retrying it
@@ -811,8 +809,8 @@ The same stale reply occurs while the replacement is pending and after it fails.
 
 Wire and ledger recovery fixtures (`NamedNativeResult.lean`, `WarmLedgerPostgres.lean`) check failed worker proposals, HTTP/2 half-close dispatcher pairing, recovered commit retries after client cuts or gRPC `UNAVAILABLE` errors, and unanswered PostgreSQL completion commits against the protected grant history.
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "named-worker-completion-exchange, recover-committed-completion, worker-completion-paths, worker-report-replay, guarded-outcome-refinement, worker-native-completion") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.Paired.interpreted, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.recovered_retry, Hydra.Protocol.CompletionSession.route_history_refines")
-Under the stated authenticated-pairing and protected-history premises, paired worker completion calls interpret cleanly and recover retries across cuts (`Paired.interpreted`, `Paired.recovered_retry`), routed replacements refine the completion session history across grant lookup, installed guard, and reads including unanswered effects (`route_history_refines`), and recurring retry and service opportunities yield eventual response (`eventual_response`).
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "named-worker-completion-exchange, recover-committed-completion, worker-completion-paths, worker-report-replay, guarded-outcome-refinement, worker-native-completion") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.Paired.interpreted, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.recovered_retry, Hydra.Agent.ExecutionAuthority.CompletionExchange.paired")
+Under the stated authenticated-pairing and protected-history premises, paired worker completion calls interpret cleanly and recover retries across cuts (`Paired.interpreted`, `Paired.recovered_retry`), and routed replacements pair with the protected grant and decision history (`CompletionExchange.paired`).
 :::
 
 # Worker execution control

@@ -17,8 +17,8 @@ def roles : List Role :=
 
 def box : Role → Flow.Box
   | .browser => ⟨"Browser", "http-gateway-dispatch", 94, 30, 154⟩
-  | .proxies => ⟨"2 Envoy proxies", "replicated-jobset-service", 325, 30, 180⟩
-  | .controllers => ⟨"2 controllers", "replicated-jobset-service", 556, 30, 154⟩
+  | .proxies => ⟨"2 Envoy proxies", "deployed-multi-service-conformance", 325, 30, 180⟩
+  | .controllers => ⟨"2 controllers", "deployed-multi-service-conformance", 556, 30, 154⟩
   | .evaluator => ⟨"Evaluator", "managed-start-recovery", 94, 132, 154⟩
   | .web => ⟨"2 web Pods", "jobset-web-gateway", 325, 132, 180⟩
   | .builders => ⟨"2 builders", "managed-local-nix-execution", 556, 132, 154⟩
