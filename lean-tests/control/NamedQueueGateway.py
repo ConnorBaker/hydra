@@ -214,7 +214,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                     print("Latest", request(web), file=sys.stderr)
                 raise
             state = "SELECT next_ordinal, outcome IS NULL FROM hydra_eval_attempts"
-            assert rows(journal, state) == [("1", 1)]
+            assert rows(journal, state) == [(1, 1)]
             wait_for(lambda: request(web)["jobset"]["latest"]["builds"][0]["status"] == "pending",
                      "first native advance returned without a result")
             wait_for(lambda: release(build), "native build released")
@@ -225,7 +225,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                 return latest["builds"][0]["status"] == "succeeded"
 
             wait_for(complete, "native decision during open evaluation", seconds=12)
-            assert rows(journal, state) == [("1", 1)]
+            assert rows(journal, state) == [(1, 1)]
             # Scalar direct execution has no whole-attempt attestation.
             # Retirement fences another launch but cannot release this hold.
             retirement = """SELECT l.state, g.slot_held FROM hydra_worker_launches l
@@ -366,7 +366,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         once("reconcile")
         once("execute-evaluations")
         state = "SELECT next_ordinal, outcome IS NULL FROM hydra_eval_attempts WHERE invocation='1' AND number='0'"
-        wait_for(lambda: rows(journal, state) == [("1", 1)], "early Iets report")
+        wait_for(lambda: rows(journal, state) == [(1, 1)], "early Iets report")
         once("execute-evaluations")
         check_holds(replacement, 0)
         early = latest()
@@ -396,19 +396,19 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         assert rows(journal, "SELECT invocation, number, source FROM hydra_eval_attempts") == [(run, "0", attributed)]
         reports = "SELECT invocation, number, ordinal, report FROM hydra_eval_reports"
         ((parent, number, ordinal, line),) = rows(journal, reports)
-        assert (parent, number, ordinal) == (run, "0", "0")
+        assert (parent, number, ordinal) == (run, "0", 0)
         report = json.loads(line)
         assert report["attrPath"] == selection["name"] and report["drvPath"] == drv
         assert report["outputs"] == {"out": str(output)}
         intents = """SELECT request_id, invocation, attempt_number, job_name, selection, ordinal, evidence
                      FROM hydra_realization_intents"""
         ((key, parent, number, name, selected, position, evidence),) = rows(registrations, intents)
-        assert (parent, number, json.loads(name), selected.decode(), position) == (run, "0", ["job"], "out", ordinal)
+        assert (parent, number, json.loads(name), selected.decode(), position) == (run, "0", ["job"], "out", str(ordinal))
         recorded = "SELECT request_id, generation, operation, ordinal, name, report FROM hydra_queue_report_rows"
-        assert rows(ledger, recorded) == [(run, "0", placement["operation"], ordinal, name, line)]
+        assert rows(ledger, recorded) == [(run, "0", placement["operation"], str(ordinal), name, line)]
         registered = json.loads(evidence)
         assert registered["headlessReport"] == selection | {
-            "invocation": run, "attempt": "0", "ordinal": ordinal, "operation": placement["operation"],
+            "invocation": run, "attempt": "0", "ordinal": str(ordinal), "operation": placement["operation"],
             "assignment": "0", "authority": authority, "binding": attributed.hex(), "originStore": store,
             "derivation": drv, "outputs": [["out", str(output)]],
         }
@@ -449,7 +449,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
 
         wait_for(succeeded, "charged worker completed the early output")
         assert output.read_text() == "realized"
-        assert rows(journal, state) == [("1", 1)] and rows(ledger, claims) == [("17", 1), ("29", 0)]
+        assert rows(journal, state) == [(1, 1)] and rows(ledger, claims) == [("17", 1), ("29", 0)]
 
         check_holds(replacement, 0)  # The evaluator still has its separate hold.
 
@@ -584,7 +584,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             wait_for(lambda: release(tail), "successor Iets sibling released")
             sealed = "SELECT invocation,number,source,next_ordinal,outcome FROM hydra_eval_attempts"
             binding = b"\0hydra.jobset-operation.v1" + bytes(fresh_producer["operation"] + fresh_producer["journalSource"])
-            wait_for(lambda: rows(new_journal, sealed) == [("2", "0", binding, "2", b'"completed"')], "successor sealed")
+            wait_for(lambda: rows(new_journal, sealed) == [("2", "0", binding, 2, b'"completed"')], "successor sealed")
             advance()
             cursor = "SELECT next_ordinal,report_count FROM hydra_queue_report_cursor WHERE request_id='2'"
             if rows(ledger, cursor) != [("2", "2")]:
@@ -626,7 +626,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             advance()
             once("execute-realizations")
             assert snapshot() == final
-            assert rows(new_journal, sealed) == [("2", "0", binding, "2", b'"completed"')]
+            assert rows(new_journal, sealed) == [("2", "0", binding, 2, b'"completed"')]
             assert request(web)["jobset"]["latest"] == result
 
             # The preceding run is a sibling, so linking to the last row would be wrong.
@@ -640,7 +640,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             return restart_after_loss()
 
         wait_for(lambda: release(tail), "Iets sibling released")
-        wait_for(lambda: rows(journal, state) == [("2", 0)], "sealed Iets journal")
+        wait_for(lambda: rows(journal, state) == [(2, 0)], "sealed Iets journal")
         # Change only the listener behind the gateway's existing address.
         # Both replacements have the identical sealed attempt and reports,
         # including the original source and operation. Neither owns the route.
@@ -655,7 +655,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                 target.execute("ATTACH DATABASE ? AS original", (str(journal),))
                 for table in ("hydra_eval_attempts", "hydra_eval_reports"):
                     target.execute(f"INSERT INTO main.{table} SELECT * FROM original.{table}")
-            assert rows(database, state) == [("2", 0)]
+            assert rows(database, state) == [(2, 0)]
             observed = latest()["evaluation"]
             assert observed["status"] == "pending" and reason in observed["message"], observed
             assert rows(ledger, claims) == [("17", 1), ("29", 0)]

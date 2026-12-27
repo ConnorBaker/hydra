@@ -160,7 +160,7 @@ private def provisionWith (single : Bool) (connection : Connection) (scope : Str
   let matching := activeQuery scope route
   let scope := textLiteral scope
   let commands := #[beginTxn, verifyWriter,
-    "DO $$ BEGIN PERFORM pg_catalog.pg_advisory_xact_lock(1650657654, 45754901); END $$", schema,
+    Hydra.Sql.Postgres.withSchemaLockSql "hydra_authority_gate.schema" schema,
     s!"INSERT INTO hydra_authority_gate.routes (scope, writer, epoch)
        VALUES ({scope}, {textLiteral route.writer}, {route.epoch}) ON CONFLICT DO NOTHING"]
   let commands := (if single then commands.push dedicate else commands) ++ #[s!"SELECT {matching}", "COMMIT"]

@@ -179,7 +179,8 @@ private def guarded (l : Transfer grouped) (i : Intent) (r : Receipt) (guard : S
 open NamedEvaluationConsumer.Postgres.Retry in
 private def ensure (l bound : Transfer grouped) (i : Intent) (r : Receipt) (work : Descriptor)
     {id : JournalAuthority.Id} (route : Protected ε id)
-    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO Unit := do
+    (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO Unit := do
   if ← recorded l i r then return
   unless (← ManagedWarm.inventory bound work).isEmpty do throw (IO.userError "existing successor child")
   let .unknown ← route.reader.reader.readPage work.attempt 0 1 | throw (IO.userError "successor attempt already used")
@@ -190,12 +191,12 @@ private def ensure (l bound : Transfer grouped) (i : Intent) (r : Receipt) (work
     throw (IO.userError "successor identity already allocated")
   let c := l.evaluator.config
   if let some policy := groupBudget then
-    let gtx := bound.destination.writer
+    let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
     let lro : Tx := fun sql _ => l.evaluator.writer sql true
-    discard <| GroupEvaluationBudget.Postgres.reconcileLane gtx lro c.pin.identity
+    discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session lro c.pin.identity
     let demand ← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand call)
     let gid := GroupEvaluationBudget.Postgres.grantId c.pin.identity call
-    let acquired ← GroupEvaluationBudget.Postgres.acquireHold gtx policy gid 1 call.request.claimant demand
+    let acquired ← GroupEvaluationBudget.Postgres.acquireHold gSvc.session policy gid 1 call.request.claimant demand
     unless acquired do
       throw (IO.userError "group evaluation budget saturated for successor reservation")
   let limits ← ResourceReservedPostgres.ordered c.pool c.limits
@@ -208,12 +209,13 @@ producer. The protected destination checks freshness on first use. Exact
 retry recovers historical evidence even after dispatch has changed. -/
 public def reserve (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id}
     (route : Protected ε id)
-    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO Receipt := do
+    (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO Receipt := do
   let bound ← verified l
   let g ← Reconcile.originalGrant l i.trigger i.original route.claimant
   let (work, call) ← IO.ofExcept (candidate i g id)
   let r := Receipt.mk g (← retainedPage l bound i g) call
-  ensure l bound i r work route groupBudget
+  ensure l bound i r work route groupBudget groupService
   unless ← recorded l i r do throw (IO.userError "missing successor receipt")
   let c := l.evaluator.config
   let view ← ResourceReservedPostgres.Decision.read l.tx c.pin c.pool c.limits call
@@ -347,12 +349,13 @@ reservation writer. Require the returned historical receipt to cite the
 same original call. -/
 public def reserveScheduled (l : Transfer grouped) (scope : String) (placement : EvaluationEnrollment.Placement)
     (original : JournalAuthority.Id) {id : JournalAuthority.Id} (route : Protected ε id)
-    (r : Request) (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO Receipt := do
+    (r : Request) (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO Receipt := do
   let trigger ← checkedTrigger l scope r.trigger placement
   let (call, _) ← Scheduled.proposalAt l trigger original route.claimant
   unless call.key.request = r.request ∧ call.key.generation = r.generation ∧ call.operation = r.operation do
     throw (IO.userError "changed scheduled reservation")
-  let receipt ← reserve l (r.intent trigger original) route groupBudget
+  let receipt ← reserve l (r.intent trigger original) route groupBudget groupService
   unless receipt.original.call = call do throw (IO.userError "changed predecessor receipt")
   return receipt
 
@@ -523,14 +526,15 @@ existing open `report_cursor` row with `0 ≤ frontier ≤ 256`). Allocates
 public def reserveInFlight (l : Transfer grouped) (scope : String)
     (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)
     {id : JournalAuthority.Id} (route : Protected ε id) (token : ByteArray)
-    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO Outcome := do
+    (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO Outcome := do
   if let some d ← discover l scope placement original id token then return .existing d
   let trigger ← checkedTrigger l scope token placement
   let (call, _) ← Scheduled.proposalAt l trigger original route.claimant
   let some (frontier, nextOp, nextToken) ← openPrefix l scope token call id | return .ineligible
   return .reserved (← reserveScheduled l scope placement original route
     ⟨token, call.key.request, call.key.generation, call.operation, frontier, 1, nextOp, nextToken⟩
-    groupBudget)
+    groupBudget groupService)
 
 end AutoRoute
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

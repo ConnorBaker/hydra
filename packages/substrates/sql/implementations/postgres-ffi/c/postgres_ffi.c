@@ -781,6 +781,33 @@ static lean_obj_res format_pg_row_array(const PGresult *res) {
   return lean_io_result_mk_ok(arr);
 }
 
+static lean_obj_res format_pg_cell_array(const PGresult *res) {
+  int nrows = PQntuples(res);
+  int ncols = PQnfields(res);
+  lean_obj_res rows = lean_alloc_array(0, (size_t)nrows);
+  for (int r = 0; r < nrows; ++r) {
+    lean_obj_res row = lean_alloc_array(0, (size_t)ncols);
+    for (int col = 0; col < ncols; ++col) {
+      lean_obj_res cell;
+      if (PQgetisnull(res, r, col)) {
+        cell = lean_box(0);
+      } else {
+        const char *val = PQgetvalue(res, r, col);
+        int len = PQgetlength(res, r, col);
+        lean_obj_res s = (val && len > 0)
+          ? lean_mk_string_from_bytes(val, (size_t)len)
+          : lean_mk_string("");
+        lean_obj_res opt = lean_alloc_ctor(1, 1, 0);
+        lean_ctor_set(opt, 0, s);
+        cell = opt;
+      }
+      row = lean_array_push(row, cell);
+    }
+    rows = lean_array_push(rows, row);
+  }
+  return lean_io_result_mk_ok(rows);
+}
+
 static void free_binary_params(Oid *param_oids, const char **param_values,
                                int *param_lengths, int *param_formats,
                                char **owned_text, size_t nparams) {
@@ -1110,7 +1137,13 @@ static lean_obj_res run_pg_binary_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg s
   }
   lean_obj_res out;
   if (status == PGRES_TUPLES_OK) {
-    out = as_array ? format_pg_row_array(res) : format_pg_tuples(res);
+    if (as_array == 2) {
+      out = format_pg_cell_array(res);
+    } else if (as_array == 1) {
+      out = format_pg_row_array(res);
+    } else {
+      out = format_pg_tuples(res);
+    }
   } else {
     out = as_array
       ? lean_io_result_mk_ok(lean_alloc_array(0, 0))
@@ -1501,6 +1534,13 @@ lean_obj_res hydra_pg_query_rows_prepared(b_lean_obj_arg conn_obj, b_lean_obj_ar
                                           b_lean_obj_arg values_obj, lean_obj_arg w) {
   (void)w;
   return run_pg_binary_impl(conn_obj, sql_obj, oids_obj, formats_obj, values_obj, 1, 1);
+}
+
+lean_obj_res hydra_pg_query_cells_prepared(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
+                                           b_lean_obj_arg oids_obj, b_lean_obj_arg formats_obj,
+                                           b_lean_obj_arg values_obj, lean_obj_arg w) {
+  (void)w;
+  return run_pg_binary_impl(conn_obj, sql_obj, oids_obj, formats_obj, values_obj, 1, 2);
 }
 
 static int poll_pg_socket(int sock, short events, uint64_t deadline_ns) {

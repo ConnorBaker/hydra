@@ -343,15 +343,17 @@ def callNativeBefore (host : String) (address : Std.Net.SocketAddressV4)
     ⟨service, method, "unary", limits.replyBytes, limits.receiveWireBytes⟩
     host address deadline request
 
+/-- Keep the established IPv4 meaning of `localhost` when resolving a planner endpoint. -/
+def resolvePlanner (resolve : AddressResolver) : AddressResolver := fun host port =>
+  if host == "localhost" then pure #[.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, port⟩]
+  else resolve host port
+
 private def callEndpointBefore (endpoint : Endpoint) (deadline : Nat) (limits : Limits)
     (resolve : AddressResolver) (request : ByteArray) : IO (Except String _root_.Grpc.CallResult) :=
   -- Keep the established IPv4 meaning of `localhost` and the host-only HTTP authority.
-  let resolvePlanner : AddressResolver := fun host port =>
-    if host == "localhost" then pure #[.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, port⟩]
-    else resolve host port
   Hydra.Transport.Grpc.UnaryEndpoint.callCheckedBefore
     ⟨service, method, "unary", limits.replyBytes, limits.receiveWireBytes⟩
-    endpoint deadline request endpoint.host resolvePlanner
+    endpoint deadline request endpoint.host (resolvePlanner resolve)
 
 /-- Send a bounded unary protobuf payload across one owned native connection.
 Only its complete checked success envelope supplies a received payload. -/

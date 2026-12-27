@@ -5,6 +5,7 @@ public import HydraSqlPostgres.Transaction
 import HydraWorker.ReservationScope.Core
 import HydraSqlApi.Identifier
 import HydraSqlApi.Reply
+import HydraSqlPostgres.Codec
 
 /-! Persistent executor routes for a named reservation history. Provision a
 dedicated directory once. Every operation checks the pin in its transaction.
@@ -19,8 +20,7 @@ open Hydra.Sql.Postgres (Transaction transactionOn)
 open Hydra.Agent (WorkerInstance)
 open Hydra.Agent.ReservationScope (valid)
 
-private def schema := r#"
-SELECT pg_advisory_xact_lock(hashtext('hydra_executor_directory.schema'));
+private def schema : String := Hydra.Sql.Postgres.withSchemaLockSql "hydra_executor_directory.schema" r#"
 CREATE SCHEMA IF NOT EXISTS hydra_executor_directory;
 CREATE TABLE IF NOT EXISTS hydra_executor_directory.pin (
   singleton boolean PRIMARY KEY CHECK (singleton),

@@ -132,7 +132,7 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
         original = grant(0)
         request = {"request": 91, "generation": 0, "operation": 41, "claimant": 17,
                    "expected": None, "descriptor": original, "assignment": 0,
-                   "nextAttempt": 2, "nextOperation": 42, "nextToken": [12] * 32}
+                   "nextAttempt": 2, "nextOperation": 42, "nextToken": bytes([12] * 32).hex()}
         valid = work / "replace.json"
         valid.write_text(json.dumps(request))
         replace(valid, accepted=False, reason="original open attributed journal")
@@ -140,7 +140,7 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
 
         wait(lambda: len(reports(1)) == 1, "first commit before evaluator loss")
         prior = attempt(1), reports(1)
-        assert prior[0][0][1:] == ("1", None) and prior[1][0][0] == "0"
+        assert prior[0][0][1:] == (1, None) and prior[1][0][0] == 0
         first = launches.read_text().splitlines()
         assert len(first) == 1
         advance()
@@ -178,7 +178,7 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
                                     "ORDER BY operation") == [("41", b"cpu", 2), ("42", b"cpu", 2)]
                 assert (attempt(1), reports(1)) == prior and checkpoint() == saved
                 common["unblock"](old_gate)
-                wait(lambda: attempt(1)[0][1:] == ("2", b'"completed"'), "delayed predecessor success")
+                wait(lambda: attempt(1)[0][1:] == (2, b'"completed"'), "delayed predecessor success")
                 advance(unreachable=True)
                 assert rows(ledger, slots) == [("41", "0", 1), ("42", "1", 1)]
                 assert checkpoint() == saved
@@ -189,9 +189,9 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
             advance()
             assert rows(ledger, state) == [("pending", "42")]
             assert rows(ledger, slots) == [("41", "0", int(not trust_old)), ("42", "1", 1)]
-            assert attempt(2, other)[0][1:] == ("1", None)
+            assert attempt(2, other)[0][1:] == (1, None)
             common["unblock"](gate)
-            wait(lambda: attempt(2, other)[0][1:] == ("2", b'"completed"'), "successor success")
+            wait(lambda: attempt(2, other)[0][1:] == (2, b'"completed"'), "successor success")
             advance()
             replace(valid)
             advance()
@@ -276,7 +276,7 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
         refuse(expected=0)
         refuse(assignment=1)
         refuse(attempt=1)
-        refuse(nextToken=[11] * 32)
+        refuse(nextToken=bytes([11] * 32).hex())
         refuse(nextOperation=41)
         state = "SELECT state,winning_operation FROM hydra_resource_reserved_requests"
         assert rows(ledger, state) == [("pending", "41")]
@@ -299,8 +299,8 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
         (work / "replacement").write_text(fresh)
         assert json.loads(fresh)["demand"] == json.loads(original)["demand"]
         assert not attempt(2) and launches.read_text().splitlines() == first
-        refuse(nextToken=[13] * 32)
-        refuse(attempt=3, nextOperation=43, nextToken=[13] * 32)
+        refuse(nextToken=bytes([13] * 32).hex())
+        refuse(attempt=3, nextOperation=43, nextToken=bytes([13] * 32).hex())
         advance(suffix_only=True)
         wait(lambda: len(reports(2)) == 1, "fresh work before successor completion")
         replace(valid)
@@ -313,7 +313,7 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
         if not lose_journal:
             stop_old()
         common["unblock"](gate)
-        wait(lambda: attempt(2)[0][1:] == ("2", b'"completed"'), "successful fresh completion")
+        wait(lambda: attempt(2)[0][1:] == (2, b'"completed"'), "successful fresh completion")
         advance()
         replace(valid)
         phase("done")

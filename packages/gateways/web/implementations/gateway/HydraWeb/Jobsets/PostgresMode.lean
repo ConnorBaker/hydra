@@ -131,11 +131,9 @@ public def statement (workerRoute : Option ByteArray) (scope : Option String := 
   let unusedPool := if workerRoute.isSome then
     s!"AND NOT EXISTS (SELECT 1 FROM {schema}.recoverable_requests)"
     else ""
-  s!"
-    DO $bind_gateway_mode$
+  Hydra.Sql.Postgres.withSchemaLockSql "hydra_web_gateway.completion_mode" s!"
     DECLARE verdict text; fresh boolean;
     BEGIN
-      PERFORM pg_advisory_xact_lock(hashtext('hydra_web_gateway.completion_mode'));
       CREATE SCHEMA IF NOT EXISTS hydra_web_gateway;
       CREATE TABLE IF NOT EXISTS hydra_web_gateway.completion_mode (
         singleton boolean PRIMARY KEY CHECK (singleton),
@@ -160,8 +158,7 @@ public def statement (workerRoute : Option ByteArray) (scope : Option String := 
         RAISE EXCEPTION 'the PostgreSQL jobset registry cannot use completion mode %: %', '{mode}', verdict;
       END IF;
       {evidence.elim "" (·.activate binding)}
-    END;
-    $bind_gateway_mode$;"
+    END;"
 
 /-- Bind the completion policy of a gateway without a shared evaluation quota. -/
 public def bind (execute : Transaction) (workerRoute : Option ByteArray)

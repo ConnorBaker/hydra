@@ -45,7 +45,7 @@ def release_gate(machine, gate):
 def reports_at(machine, attempt, source, sealed):
     status = ("SELECT invocation, number, next_ordinal, outcome IS NULL, CAST(outcome AS TEXT), lower(hex(source)) "
               f"FROM hydra_eval_attempts WHERE {attempt}")
-    ready = "outcome IS NOT NULL" if sealed else "next_ordinal != '0'"
+    ready = "outcome IS NOT NULL" if sealed else "next_ordinal != 0"
     machine.wait_until_succeeds(query(journal, status + " AND " + ready) + " | grep -q .", timeout=timeout)
     invocation, number, count, is_open, outcome, actual = read(machine, journal, status).split("|", 5)
     assert actual == source

@@ -19,8 +19,7 @@ open Hydra.Sql.Postgres (Transaction)
 open Hydra.Evaluator.Journal (Attempt)
 open Hydra.Realization.Registration (Intent Result)
 
-private def schema : String := r#"
-SELECT pg_advisory_xact_lock(hashtext('hydra_realization_registration.schema'));
+private def schema : String := Hydra.Sql.Postgres.withSchemaLockSql "hydra_realization_registration.schema" r#"
 CREATE SCHEMA IF NOT EXISTS hydra_realization_registration;
 CREATE TABLE IF NOT EXISTS hydra_realization_registration.allocator (
   singleton boolean PRIMARY KEY CHECK (singleton),

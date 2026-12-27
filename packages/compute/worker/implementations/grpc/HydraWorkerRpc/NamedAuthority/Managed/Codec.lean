@@ -251,17 +251,17 @@ private def parseReply (route : Route) (bytes : ByteArray) : Except String Resul
     return .winner (.approved (← assignment w.assignment) w.held offers w.registration)
   | _ => throw "unknown managed result"
 
--- The named SQLite authority orders each column by its canonical decimal text.
+-- The named SQLite authority orders each column numerically (UInt64 request/generation, Nat assignment).
 
-private def position (p : UInt64 × UInt64 × Nat) :=
-  [toString p.1, toString p.2.1, toString p.2.2]
+private def positionLt (a b : UInt64 × UInt64 × Nat) : Bool :=
+  (compare a.1 b.1 |>.then (compare a.2.1 b.2.1) |>.then (compare a.2.2 b.2.2)) == .lt
 
 private def advances (route : Route) (cursor : Option (UInt64 × UInt64 × Nat))
     (page : Array (Dispatch × String)) : Bool := Id.run do
-  let mut previous := cursor.map position
+  let mut previous := cursor
   for (d, _) in page do
-    let current := position (d.request, d.generation, d.assignment)
-    unless d.claimant == route.claimant && previous.all (fun p => compare p current == .lt) do
+    let current := (d.request, d.generation, d.assignment)
+    unless d.claimant == route.claimant && previous.all (fun p => positionLt p current) do
       return false
     previous := some current
   return true

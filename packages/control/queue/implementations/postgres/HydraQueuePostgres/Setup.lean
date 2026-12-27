@@ -129,11 +129,13 @@ private structure TripleWrite where
   sourceTx : Tx
   ledgerTx : Tx
   managedTx : Tx
+  managedService : Hydra.Sql.Postgres.Service
 
 private def TripleWrite.ofTargets {Issue : Type} (psql : System.FilePath) (c : Config Issue) :
     TripleWrite :=
+  let managedSvc := c.managed.connection psql
   ⟨(c.source.connection psql).transaction, (c.ledger.connection psql).transaction,
-    (c.managed.connection psql).transaction⟩
+    managedSvc.transaction, managedSvc⟩
 
 private def TripleWrite.toReadOnly (w : TripleWrite) : TripleReadOnly :=
   ⟨w.sourceTx.toReadOnly, w.ledgerTx.toReadOnly, w.managedTx.toReadOnly⟩
@@ -679,7 +681,7 @@ private def applyInstall {ε Issue Term : Type} {kind : InstallKind} (hooks : Se
       let link : ManagedWarm.GroupLink := ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, c.rule⟩
       ManagedWarm.installGroup link (idempotent := pf.continuing)
       if let some budget := c.evaluationGroupBudget then
-        GroupEvaluationBudget.Postgres.setupProvision managed fleet.wireHistory fleet.scope budget
+        GroupEvaluationBudget.Postgres.setupProvision w.managedService.session fleet.wireHistory fleet.scope budget
           c.project c.jobset e.pin.identity e.origin.evaluation pf.alloc
       pure (ScheduledObservation.verifyGroup link)
     else do
@@ -713,7 +715,7 @@ private def applyInstall {ε Issue Term : Type} {kind : InstallKind} (hooks : Se
     let e ← installEvaluatorHistory source ledger c pf.capacity pf.alloc planned.evalOrigin pf.continuing
     let link : ManagedWarm.GroupLink := ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, c.rule⟩
     ManagedWarm.installGroup link (idempotent := pf.continuing)
-    GroupEvaluationBudget.Postgres.attachEnroll managed fleet.wireHistory fleet.scope
+    GroupEvaluationBudget.Postgres.attachEnroll managed w.managedService.session fleet.wireHistory fleet.scope
       c.evaluationGroupBudget c.project c.jobset e.pin.identity e.origin.evaluation pf.alloc
     ScheduledObservation.verifyGroup link
     finishEvaluatorProvision source ledger e pf.routes pf.continuing

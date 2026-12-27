@@ -100,6 +100,16 @@ public def pooledQueryLinesParams (database : System.FilePath) (sql : String)
   withPooled database create readOnly busyMs foreignKeys requireDeleteMode fun client =>
     client.queryLinesParams sql params (allowCreate := create && !readOnly)
 
+/-- Execute an interactive transaction exposing null-preserving prepared queries
+and raw DDL execution over the cached persistent `libsqlite3` connection pool. -/
+public def pooledWithTransactionCells {α : Type} (database : System.FilePath)
+    (run : (String → Array Param → IO (Array (Array (Option String)))) → (String → IO Unit) → IO α)
+    (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
+    (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO α :=
+  withPooled database create readOnly busyMs foreignKeys requireDeleteMode fun client =>
+    client.withTransaction (readOnly := readOnly) fun c =>
+      run (fun sql params => c.queryCellsParams sql params) (fun sql => c.exec sql)
+
 /-- Execute a single parameterized SQL statement across `rows` through the cached
 persistent `libsqlite3` client under one lock acquisition, optionally bracketed by
 `beginSql` and `commitSql`. -/

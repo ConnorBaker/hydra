@@ -1,6 +1,7 @@
 module
 
 public import Init.System.IO
+public import HydraSqlApi.Session
 public import HydraSql.Batch
 public import HydraSqlSQLiteFfi.Pool
 
@@ -9,15 +10,58 @@ public import HydraSqlSQLiteFfi.Pool
 namespace Hydra.Sql.SQLite
 
 /-- Whether a configured SQLite executable should use the persistent in-process
-`libsqlite3` C-FFI connection pool. Custom wrapper scripts (such as fault
-injection hooks), `HYDRA_TEST_SHARD_CUT_SQLITE`, and `HYDRA_SQL_DISABLE_FFI`
-transparently fall back to spawning `sqlite3`. -/
+`libsqlite3` C-FFI connection pool. `HYDRA_TEST_SHARD_CUT_SQLITE` and
+`HYDRA_SQL_DISABLE_FFI` fall back to spawning `sqlite3`; fault-injection tests
+use `HYDRA_TEST_SQLITE_FAULT` directly around the FFI pool. -/
 public def useFfi (executable : System.FilePath) : IO Bool := do
-  unless executable.fileName == some "sqlite3" do
+  if executable.fileName != some "sqlite3" then
     return false
   if (← IO.getEnv "HYDRA_TEST_SHARD_CUT_SQLITE").isSome then
     return false
   return (← IO.getEnv "HYDRA_SQL_DISABLE_FFI").isNone
+
+private inductive SqliteFault where
+  | redirect (fromDb toDb : String)
+  | replace (oldStr newStr : String)
+  | delay (needle missedFile resumeFile rereadFile : String)
+
+private def readSqliteFault : IO (Option SqliteFault) := do
+  let some spec ← IO.getEnv "HYDRA_TEST_SQLITE_FAULT" | return none
+  match spec.splitOn "\t" with
+  | ["redirect", fromDb, toDb] => return some (.redirect fromDb toDb)
+  | ["replace", oldStr, newStr] => return some (.replace oldStr newStr)
+  | ["delay", needle, missedFile, resumeFile, rereadFile] =>
+    return some (.delay needle missedFile resumeFile rereadFile)
+  | _ => throw (IO.userError s!"invalid HYDRA_TEST_SQLITE_FAULT: {spec}")
+
+private def faultRedirect (database : System.FilePath) (readOnly : Bool) : IO System.FilePath := do
+  if readOnly then return database
+  let some (.redirect fromDb toDb) ← readSqliteFault | return database
+  let toPath := System.FilePath.mk toDb
+  if database.toString == fromDb && (← toPath.pathExists) then
+    let marker ← IO.FS.Handle.mk (toDb ++ ".used") .writeNew
+    marker.flush
+    return toPath
+  return database
+
+private def faultTransformOutput (sql output : String) (readOnly : Bool) : IO String := do
+  match ← readSqliteFault with
+  | some (.replace oldStr newStr) =>
+    return output.replace oldStr newStr
+  | some (.delay needle missedFile resumeFile rereadFile) =>
+    if readOnly && sql.contains needle then
+      if !output.trimAscii.isEmpty then
+        IO.FS.writeFile rereadFile ""
+      else
+        IO.FS.writeFile missedFile ""
+        let deadline := (← IO.monoMsNow) + 20000
+        let resumePath := System.FilePath.mk resumeFile
+        while !(← resumePath.pathExists) do
+          if (← IO.monoMsNow) ≥ deadline then
+            throw (IO.userError "competing registration")
+          IO.sleep 20
+    return output
+  | _ => return output
 
 /-- Format raw bytes as a SQLite hexadecimal blob literal `X'...'`. -/
 public def sqlBlob (bytes : ByteArray) : String :=
@@ -93,9 +137,11 @@ public def queryStrictPooled (executable database : System.FilePath)
     (sql errorPrefix : String) (create : Bool := false) (readOnly : Bool := false)
     (busyMs : Nat := 5000) (foreignKeys : Bool := true) : IO String := do
   if ← useFfi executable then
-    Hydra.Sql.SQLiteFfi.Pool.pooledQueryStrict database sql errorPrefix
+    let target ← faultRedirect database readOnly
+    let out ← Hydra.Sql.SQLiteFfi.Pool.pooledQueryStrict target sql errorPrefix
       (create := create) (readOnly := readOnly)
       (busyMs := (min busyMs 2147483647).toUInt32) (foreignKeys := foreignKeys)
+    faultTransformOutput sql out readOnly
   else
     runStrictInput executable database (durabilityPragmas foreignKeys ++ "\n" ++ sql ++ "\n")
       errorPrefix create readOnly busyMs
@@ -116,9 +162,10 @@ namespace Hydra.Sql
 user's startup file and reject warnings as well as unsuccessful exits. -/
 public def readOnlySQLite (sqlite file : System.FilePath) (sql : String) : IO String := do
   if ← SQLite.useFfi sqlite then
-    SQLiteFfi.Pool.pooledQueryLines file sql
+    let out ← SQLiteFfi.Pool.pooledQueryLines file sql
       (create := false) (readOnly := true) (busyMs := 5000)
       (foreignKeys := false) (requireDeleteMode := false)
+    SQLite.faultTransformOutput sql out true
   else
     Sql.runInput sqlite (SQLite.batchArgs file (readOnly := true)) sql (rejectStderr := true)
 
@@ -150,9 +197,11 @@ transports. Send large batches over standard input to fit OS argument limits. -/
 public def query (executable database : System.FilePath) (sql : String)
     (create := false) : IO String := do
   if ← useFfi executable then
-    Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database sql
+    let target ← faultRedirect database false
+    let out ← Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines target sql
       (create := create) (readOnly := false) (busyMs := 5000)
       (foreignKeys := true) (requireDeleteMode := false)
+    faultTransformOutput sql out false
   else
     run executable database #[sql] create
 
@@ -209,9 +258,11 @@ the subprocess completion marker). -/
 public def queryLinesPooled (executable database : System.FilePath) (sql : String)
     (create := false) : IO String := do
   if ← useFfi executable then
-    Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database sql
+    let target ← faultRedirect database false
+    let out ← Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines target sql
       (create := create) (readOnly := false) (busyMs := 5000)
       (foreignKeys := true) (requireDeleteMode := false)
+    faultTransformOutput sql out false
   else
     queryLines executable database sql create
 
@@ -230,6 +281,26 @@ public def initializeStoreLinesPooled (executable database : System.FilePath) (s
 process so pollers and services release database handles cleanly on shutdown. -/
 public def closePool : IO Unit :=
   Hydra.Sql.SQLiteFfi.Pool.closeAll
+
+private def toSQLiteParam : Hydra.Sql.SqlParam → IO Hydra.Sql.SQLiteFfi.Param
+  | .null => pure .null
+  | .int64 v => pure (.int v)
+  | .text v => pure (.text v)
+  | .bytes v => pure (.blob v)
+  | .textArray _ => throw (IO.userError "SQLite does not support array bind parameters")
+
+/-- Supply an interactive capability-typed `Hydra.Sql.Session` backed by the
+persistent `libsqlite3` pool. -/
+public def session (executable database : System.FilePath) (create : Bool := false) :
+    Hydra.Sql.Session :=
+  ⟨fun readOnly _ act => do
+    unless ← useFfi executable do
+      throw (IO.userError "SQLite.session requires libsqlite3 FFI (sqlite3 executable without FFI-disable flags)")
+    let target ← faultRedirect database readOnly
+    Hydra.Sql.SQLiteFfi.Pool.pooledWithTransactionCells target
+      (fun q exec => act ⟨fun sql ps => do q sql (← ps.mapM toSQLiteParam), exec⟩)
+      (create := create && !readOnly) (readOnly := readOnly) (busyMs := 5000)
+      (foreignKeys := true) (requireDeleteMode := false)⟩
 
 end Hydra.Sql.SQLite
 

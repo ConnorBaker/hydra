@@ -16,8 +16,7 @@ namespace Hydra.Controller.PostgresJobsetRunRegistry
 open JobsetRunRegistry JobsetRunRegistrySql
 open Hydra.Sql.Postgres (Transaction)
 
-private def schema : String := r#"
-SELECT pg_advisory_xact_lock(hashtext('hydra_jobset_run_registry.schema'));
+private def schema : String := Hydra.Sql.Postgres.withSchemaLockSql "hydra_jobset_run_registry.schema" r#"
 CREATE SCHEMA IF NOT EXISTS hydra_jobset_run_registry;
 CREATE SEQUENCE IF NOT EXISTS hydra_jobset_run_registry.invocations AS bigint MINVALUE 1 NO CYCLE CACHE 1;
 CREATE TABLE IF NOT EXISTS hydra_jobset_run_registry.runs (

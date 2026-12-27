@@ -3,7 +3,9 @@ module
 public import HydraQueue.GroupEvaluationBudget
 public import HydraCompletionPostgres.ResourceReserved
 public import HydraRegistry.JobsetRunRegistry.Allocation
+public import HydraSqlApi.Session
 public import HydraSqlPostgres.Codec
+public import HydraSqlPostgres.Service
 public import HydraSqlPostgres.Transaction
 import HydraFoundation.Distinct
 import Lean.Data.Json
@@ -11,17 +13,21 @@ import Lean.Data.Json
 /-! PostgreSQL adapter for opt-in durable group evaluation admission budgets
 shared across independent jobset lanes on the `managed` database.
 
-Every mutation locks the singleton `{table}.group_evaluation_pool` row
-`FOR UPDATE` so concurrent reconcilers serialize cleanly. The monotone
-invariant `[group_held >= local_held]` is preserved by consulting the source
-evaluator ledger read-only before releasing any group hold. -/
+Every mutation runs inside an interactive `Hydra.Sql.Session` transaction
+locking the singleton `{table}.group_evaluation_pool` row `FOR UPDATE`, loading
+state into Lean, applying the verified pure transitions from
+`Hydra.Controller.GroupEvaluationBudget.State`, and writing parameterized
+`INSERT`/`UPDATE`/`DELETE` statements. The monotone invariant
+`[group_held >= local_held]` is preserved by consulting the source evaluator
+ledger read-only before releasing any group hold. -/
 
 namespace Hydra.Controller.GroupEvaluationBudget.Postgres
 
 open Lean (Json ToJson FromJson toJson fromJson?)
 open Hydra.Completion
 open Hydra.Completion.ResourceReservation (Charge Limit)
-open Hydra.Sql.Postgres (Transaction sqlBytes sqlUtf8Text sqlHex? immutableTableTriggerSql)
+open Hydra.Sql (ConnTx Session SqlParam)
+open Hydra.Sql.Postgres (Transaction sqlBytes sqlUtf8Text sqlHex? immutableTableTriggerSql withSchemaLockSql)
 open Hydra.Controller.GroupEvaluationBudget
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
@@ -73,13 +79,19 @@ public def grantId (ledgerHistory : String) (call : Hydra.GrantProposal.Call UIn
     GrantId :=
   ⟨ledgerHistory, call.key.request, call.key.generation, call.operation⟩
 
-private def sqlOptBigint (v : Option Nat) : String :=
-  match v with
+private def optBigintParam : Option Nat → SqlParam
+  | none => .null
+  | some n => .text (toString n)
+
+private def optUInt64Param : Option UInt64 → SqlParam
+  | none => .null
+  | some n => .text (toString n)
+
+private def sqlOptBigint : Option Nat → String
   | none => "NULL"
   | some n => toString n
 
-private def sqlOptUInt64 (v : Option UInt64) : String :=
-  match v with
+private def sqlOptUInt64 : Option UInt64 → String
   | none => "NULL"
   | some n => toString n
 
@@ -89,26 +101,17 @@ private def sqlJsonb (j : Json) : String :=
 private def sqlCanonicalPolicyLimits (p : Policy) : String :=
   sqlJsonb (toJson p.canonicalLimits)
 
-private def sqlCanonicalDemand (d : Array Charge) : String :=
-  sqlJsonb (toJson d)
+private def policyMatchCond (tblAlias : String) (wireHistory scope : String) (policy : Policy) : String :=
+  s!"{tblAlias}.singleton
+     AND {tblAlias}.wire_history = {sqlUtf8Text wireHistory}
+     AND {tblAlias}.scope = {sqlUtf8Text scope}
+     AND {tblAlias}.pool = {sqlUtf8Text policy.pool}
+     AND {tblAlias}.resource_limits = {sqlCanonicalPolicyLimits policy}
+     AND {tblAlias}.max_per_lane IS NOT DISTINCT FROM {sqlOptBigint policy.maxPerLane}"
 
-private def grantWhere (tbl : String) (id : GrantId) : String :=
-  s!"{tbl}ledger_history = {sqlUtf8Text id.ledgerHistory} AND {tbl}request_id = {id.request} AND {tbl}generation = {id.generation} AND {tbl}operation = {id.operation}"
-
-private def checkStageToken (stageToken : String) : IO String := do
+private def checkStageToken (stageToken : String) : IO Unit := do
   unless !stageToken.trimAscii.isEmpty do
     throw (IO.userError "takeover swap stageToken must be non-empty")
-  return sqlUtf8Text stageToken
-
-private def emptyTextArr : String := "'{}'::text[]"
-
-private def ensureStageTokensColumnSql : String := s!"
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns
-          WHERE table_schema = '{table}' AND table_name = 'group_evaluation_grants'
-            AND column_name = 'stage_tokens') THEN
-        ALTER TABLE {table}.group_evaluation_grants
-          ADD COLUMN IF NOT EXISTS stage_tokens text[] NOT NULL DEFAULT {emptyTextArr};
-      END IF;"
 
 private def checkSwapPair (predId succId : GrantId) : IO Unit := do
   unless predId.ledgerHistory == succId.ledgerHistory &&
@@ -120,79 +123,150 @@ private def checkSwapPair (predId succId : GrantId) : IO Unit := do
 private def sqlValues (rows : List String) : String :=
   String.intercalate "," rows
 
-private def policyMatchCond (tblAlias : String) (wireHistory scope : String) (policy : Policy) : String :=
-  s!"{tblAlias}.singleton
-     AND {tblAlias}.wire_history = {sqlUtf8Text wireHistory}
-     AND {tblAlias}.scope = {sqlUtf8Text scope}
-     AND {tblAlias}.pool = {sqlUtf8Text policy.pool}
-     AND {tblAlias}.resource_limits = {sqlCanonicalPolicyLimits policy}
-     AND {tblAlias}.max_per_lane IS NOT DISTINCT FROM {sqlOptBigint policy.maxPerLane}"
+private def emptyTextArr : String := "'{}'::text[]"
 
-private def policyOnlyMatchCond (tblAlias : String) (policy : Policy) : String :=
-  s!"{tblAlias}.singleton
-     AND {tblAlias}.pool = {sqlUtf8Text policy.pool}
-     AND {tblAlias}.resource_limits = {sqlCanonicalPolicyLimits policy}
-     AND {tblAlias}.max_per_lane IS NOT DISTINCT FROM {sqlOptBigint policy.maxPerLane}"
+private def ensureStageTokensColumn (tx : ConnTx) : IO Unit := do
+  let existing ← tx.queryOneRow? s!"
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = '{table}' AND table_name = 'group_evaluation_grants'
+      AND column_name = 'stage_tokens'"
+  if existing.isNone then
+    tx.execSql s!"ALTER TABLE {table}.group_evaluation_grants
+      ADD COLUMN IF NOT EXISTS stage_tokens text[] NOT NULL DEFAULT {emptyTextArr};"
 
-private def lockPoolAndCheck (policy : Policy) : String := s!"
-  PERFORM 1 FROM {table}.group_evaluation_pool WHERE singleton FOR UPDATE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'missing group evaluation budget pool';
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_pool gp WHERE {policyOnlyMatchCond "gp" policy}) THEN
-    RAISE EXCEPTION 'group evaluation budget policy mismatch';
-  END IF;"
+private def parseRequiredCell (row : Array (Option String)) (idx : Nat) (label : String) : IO String :=
+  match row[idx]? with
+  | some (some v) => pure v
+  | _ => throw (IO.userError s!"missing group evaluation budget column: {label}")
 
-private def effectiveDemandViolationSql : String := s!"
-  EXISTS (
-    SELECT 1
-    FROM jsonb_array_elements(v_limits) AS lim
-    WHERE (
-      SELECT COALESCE(sum(
-        CASE
-          WHEN e.swapping_from IS NOT NULL AND p.operation IS NOT NULL THEN
-            GREATEST(
-              COALESCE((SELECT sum((c->>'units')::numeric) FROM jsonb_array_elements(p.demand) c WHERE c->>'name' = lim->>'name'), 0),
-              COALESCE((SELECT sum((c->>'units')::numeric) FROM jsonb_array_elements(e.demand) c WHERE c->>'name' = lim->>'name'), 0)
-            )
-          ELSE
-            COALESCE((SELECT sum((c->>'units')::numeric) FROM jsonb_array_elements(e.demand) c WHERE c->>'name' = lim->>'name'), 0)
-        END
-      ), 0)
-      FROM {table}.group_evaluation_grants e
-      LEFT JOIN {table}.group_evaluation_grants p
-        ON p.held
-        AND p.ledger_history = e.ledger_history
-        AND p.request_id = e.request_id
-        AND p.generation = e.generation
-        AND p.operation = e.swapping_from
-      WHERE e.held
-        AND NOT EXISTS (
-          SELECT 1 FROM {table}.group_evaluation_grants s
-          WHERE s.held
-            AND s.ledger_history = e.ledger_history
-            AND s.request_id = e.request_id
-            AND s.generation = e.generation
-            AND s.swapping_from = e.operation
-        )
-    ) > (lim->>'maximum')::numeric
-  ) OR (
-    v_max_per_lane IS NOT NULL AND EXISTS (
-      SELECT 1
-      FROM {table}.group_evaluation_grants g
-      WHERE g.held
-        AND NOT EXISTS (
-          SELECT 1 FROM {table}.group_evaluation_grants s
-          WHERE s.held
-            AND s.ledger_history = g.ledger_history
-            AND s.request_id = g.request_id
-            AND s.generation = g.generation
-            AND s.swapping_from = g.operation
-        )
-      GROUP BY g.ledger_history
-      HAVING count(*) > v_max_per_lane
-    )
-  )"
+private def parseOptCell (row : Array (Option String)) (idx : Nat) : Option String :=
+  match row[idx]? with
+  | some v => v
+  | none => none
+
+private def parseUInt64Cell (row : Array (Option String)) (idx : Nat) (label : String) : IO UInt64 := do
+  let raw ← parseRequiredCell row idx label
+  let some n := Hydra.Sql.parseUInt64 raw
+    | throw (IO.userError s!"invalid uint64 in group evaluation budget column {label}: {raw}")
+  return n
+
+private def parseNatCell (row : Array (Option String)) (idx : Nat) (label : String) : IO Nat := do
+  Hydra.Sql.parseNatIO s!"invalid nat in group evaluation budget column {label}"
+    (← parseRequiredCell row idx label)
+
+private def parseBoolCell (row : Array (Option String)) (idx : Nat) (label : String) : IO Bool := do
+  match ← parseRequiredCell row idx label with
+  | "t" | "true" => return true
+  | "f" | "false" => return false
+  | other => throw (IO.userError s!"invalid bool in group evaluation budget column {label}: {other}")
+
+private def parseJsonCell {α : Type} [FromJson α] (row : Array (Option String)) (idx : Nat)
+    (label : String) : IO α := do
+  let raw ← parseRequiredCell row idx label
+  IO.ofExcept ((Json.parse raw).bind fromJson?)
+
+private def lockPoolRow (tx : ConnTx) : IO (Array (Option String)) := do
+  let some row ← tx.queryOneRow? s!"
+    SELECT wire_history, scope, pool, resource_limits::text, max_per_lane::text
+    FROM {table}.group_evaluation_pool WHERE singleton FOR UPDATE"
+    | throw (IO.userError "missing group evaluation budget pool")
+  return row
+
+private def lockPoolAndCheck (tx : ConnTx) (policy : Policy)
+    (binding? : Option (String × String) := none) : IO Unit := do
+  let row ← lockPoolRow tx
+  let dbPool ← parseRequiredCell row 2 "pool"
+  let dbLimits : Array Limit ← parseJsonCell row 3 "resource_limits"
+  let dbMaxLane : Option Nat ← match parseOptCell row 4 with
+    | none => pure none
+    | some s => some <$> Hydra.Sql.parseNatIO "invalid max_per_lane" s
+  let dbPolicy : Policy := ⟨dbPool, dbLimits, dbMaxLane⟩
+  match binding? with
+  | some (wireHistory, scope) =>
+    let dbWire ← parseRequiredCell row 0 "wire_history"
+    let dbScope ← parseRequiredCell row 1 "scope"
+    unless dbWire == wireHistory && dbScope == scope && dbPolicy.equiv policy do
+      throw (IO.userError "group evaluation budget pool binding or policy mismatch")
+  | none =>
+    unless dbPolicy.equiv policy do
+      throw (IO.userError "group evaluation budget policy mismatch")
+
+private def loadLanes (tx : ConnTx) : IO (Array LaneSpec) := do
+  let rows ← tx.queryCells s!"
+    SELECT project, jobset, ledger_history, evaluation_origin,
+      first_invocation::text, last_invocation::text
+    FROM {table}.group_evaluation_lanes
+    ORDER BY first_invocation" #[]
+  rows.mapM fun r => do
+    return ⟨← parseRequiredCell r 0 "project",
+      ← parseRequiredCell r 1 "jobset",
+      ← parseRequiredCell r 2 "ledger_history",
+      ← parseRequiredCell r 3 "evaluation_origin",
+      ← parseUInt64Cell r 4 "first_invocation",
+      ← parseUInt64Cell r 5 "last_invocation"⟩
+
+private def decodeHoldRow (r : Array (Option String)) : IO HoldEntry := do
+  let id : GrantId := ⟨← parseRequiredCell r 0 "ledger_history",
+    ← parseUInt64Cell r 1 "request_id",
+    ← parseUInt64Cell r 2 "generation",
+    ← parseUInt64Cell r 3 "operation"⟩
+  let assignment ← parseNatCell r 4 "assignment"
+  let claimant ← parseUInt64Cell r 5 "claimant"
+  let demand : Array Charge ← parseJsonCell r 6 "demand"
+  let held ← parseBoolCell r 7 "held"
+  let swappingFrom : Option UInt64 ← match parseOptCell r 8 with
+    | none => pure none
+    | some s =>
+      let some n := Hydra.Sql.parseUInt64 s
+        | throw (IO.userError s!"invalid swapping_from: {s}")
+      pure (some n)
+  let stageTokens : Array String ← parseJsonCell r 9 "stage_tokens"
+  return ⟨id, assignment, claimant, demand, held, swappingFrom, stageTokens⟩
+
+private def grantSelectCols : String :=
+  "ledger_history, request_id::text, generation::text, operation::text,
+   assignment::text, claimant::text, demand::text, held, swapping_from::text,
+   COALESCE(to_json(stage_tokens), '[]'::json)::text"
+
+private def grantKeyWhere : String :=
+  "ledger_history = $1 AND request_id = $2::numeric AND generation = $3::numeric AND operation = $4::numeric"
+
+private def grantKeyParams (id : GrantId) : Array SqlParam :=
+  #[.text id.ledgerHistory, .text (toString id.request),
+    .text (toString id.generation), .text (toString id.operation)]
+
+private def loadHeldAndTarget (tx : ConnTx) (targets : Array GrantId) : IO (Array HoldEntry) := do
+  let mut rows ← tx.queryCells s!"
+    SELECT {grantSelectCols} FROM {table}.group_evaluation_grants WHERE held" #[]
+  for target in targets do
+    let extra ← tx.queryCells s!"
+      SELECT {grantSelectCols} FROM {table}.group_evaluation_grants WHERE NOT held AND {grantKeyWhere}"
+      (grantKeyParams target)
+    rows := rows ++ extra
+  rows.mapM decodeHoldRow
+
+private def loadGrant? (tx : ConnTx) (id : GrantId) : IO (Option HoldEntry) := do
+  let some row ← tx.queryOneRow? s!"
+    SELECT {grantSelectCols} FROM {table}.group_evaluation_grants WHERE {grantKeyWhere}"
+    (grantKeyParams id) | return none
+  return some (← decodeHoldRow row)
+
+private def upsertGrant (tx : ConnTx) (id : GrantId) (assignment : Nat) (claimant : UInt64)
+    (demand : Array Charge) (swappingFrom : Option UInt64) (stageTokens : Array String)
+    (onlyIfUnheld : Bool := false) : IO Unit := do
+  let cond := if onlyIfUnheld then s!"WHERE NOT {table}.group_evaluation_grants.held" else ""
+  tx.execParams s!"
+    INSERT INTO {table}.group_evaluation_grants
+      (ledger_history, request_id, generation, operation, assignment, claimant, demand, held, swapping_from, stage_tokens)
+    VALUES ($1, $2::numeric, $3::numeric, $4::numeric, $5::bigint, $6::numeric, $7::jsonb, true, $8::numeric, $9)
+    ON CONFLICT (ledger_history, request_id, generation, operation) DO UPDATE
+      SET assignment = EXCLUDED.assignment, claimant = EXCLUDED.claimant,
+          demand = EXCLUDED.demand, held = true, swapping_from = EXCLUDED.swapping_from,
+          stage_tokens = EXCLUDED.stage_tokens
+      {cond}"
+    #[.text id.ledgerHistory, .text (toString id.request), .text (toString id.generation),
+      .text (toString id.operation), .text (toString assignment), .text (toString claimant),
+      .text (toJson demand).compress, optUInt64Param swappingFrom, .textArray stageTokens]
 
 /-- Check whether the shared group evaluation budget pool schema exists on `managed`. -/
 public def hasGroupPool (managedTx : Tx) : IO Bool := do
@@ -205,119 +279,85 @@ public def hasGroupPool (managedTx : Tx) : IO Bool := do
 /-- Provision the singleton group evaluation budget pool and its lane/grant
 tables on `managed`. Idempotent when `(wireHistory, scope, policy)` match
 exactly; throws on any mismatch. -/
-public def provisionPool (managedTx : Tx) (wireHistory scope : String) (policy : Policy) : IO Unit := do
+public def provisionPool (managedSession : Session) (wireHistory scope : String) (policy : Policy) :
+    IO Unit := do
   let policy ← validatePolicy policy
-  let limitsSql := sqlCanonicalPolicyLimits policy
-  let sql := s!"
-    DO $gep_init$
-    BEGIN
-      PERFORM pg_advisory_xact_lock(hashtext('{table}.group_evaluation_pool'));
-      CREATE TABLE IF NOT EXISTS {table}.group_evaluation_pool (
-        singleton boolean PRIMARY KEY CHECK (singleton),
-        wire_history text NOT NULL,
-        scope text NOT NULL,
-        pool text NOT NULL,
-        resource_limits jsonb NOT NULL,
-        max_per_lane bigint CHECK (max_per_lane IS NULL OR max_per_lane > 0)
-      );
-      CREATE TABLE IF NOT EXISTS {table}.group_evaluation_lanes (
-        project text NOT NULL,
-        jobset text NOT NULL,
-        ledger_history text NOT NULL UNIQUE,
-        evaluation_origin text NOT NULL UNIQUE,
-        first_invocation numeric(20,0) NOT NULL CHECK (first_invocation > 0),
-        last_invocation numeric(20,0) NOT NULL CHECK (last_invocation >= first_invocation),
-        PRIMARY KEY (project, jobset)
-      );
-      CREATE TABLE IF NOT EXISTS {table}.group_evaluation_grants (
-        ledger_history text NOT NULL REFERENCES {table}.group_evaluation_lanes(ledger_history),
-        request_id numeric(20,0) NOT NULL,
-        generation numeric(20,0) NOT NULL,
-        operation numeric(20,0) NOT NULL,
-        assignment bigint NOT NULL CHECK (assignment >= 0),
-        claimant numeric(20,0) NOT NULL,
-        demand jsonb NOT NULL,
-        held boolean NOT NULL,
-        swapping_from numeric(20,0),
-        stage_tokens text[] NOT NULL DEFAULT {emptyTextArr},
-        PRIMARY KEY (ledger_history, request_id, generation, operation)
-      );
-      {ensureStageTokensColumnSql}
-      CREATE INDEX IF NOT EXISTS group_evaluation_grants_held_idx
-        ON {table}.group_evaluation_grants (held) WHERE held;
-      CREATE UNIQUE INDEX IF NOT EXISTS group_evaluation_grants_active_swap_idx
-        ON {table}.group_evaluation_grants (ledger_history, request_id, generation, swapping_from)
-        WHERE held AND swapping_from IS NOT NULL;
+  let ddl := withSchemaLockSql s!"{table}.group_evaluation_pool" s!"
+    CREATE TABLE IF NOT EXISTS {table}.group_evaluation_pool (
+      singleton boolean PRIMARY KEY CHECK (singleton),
+      wire_history text NOT NULL,
+      scope text NOT NULL,
+      pool text NOT NULL,
+      resource_limits jsonb NOT NULL,
+      max_per_lane bigint CHECK (max_per_lane IS NULL OR max_per_lane > 0)
+    );
+    CREATE TABLE IF NOT EXISTS {table}.group_evaluation_lanes (
+      project text NOT NULL,
+      jobset text NOT NULL,
+      ledger_history text NOT NULL UNIQUE,
+      evaluation_origin text NOT NULL UNIQUE,
+      first_invocation numeric(20,0) NOT NULL CHECK (first_invocation > 0),
+      last_invocation numeric(20,0) NOT NULL CHECK (last_invocation >= first_invocation),
+      PRIMARY KEY (project, jobset)
+    );
+    CREATE TABLE IF NOT EXISTS {table}.group_evaluation_grants (
+      ledger_history text NOT NULL REFERENCES {table}.group_evaluation_lanes(ledger_history),
+      request_id numeric(20,0) NOT NULL,
+      generation numeric(20,0) NOT NULL,
+      operation numeric(20,0) NOT NULL,
+      assignment bigint NOT NULL CHECK (assignment >= 0),
+      claimant numeric(20,0) NOT NULL,
+      demand jsonb NOT NULL,
+      held boolean NOT NULL,
+      swapping_from numeric(20,0),
+      stage_tokens text[] NOT NULL DEFAULT {emptyTextArr},
+      PRIMARY KEY (ledger_history, request_id, generation, operation)
+    );
+    CREATE INDEX IF NOT EXISTS group_evaluation_grants_held_idx
+      ON {table}.group_evaluation_grants (held) WHERE held;
+    CREATE UNIQUE INDEX IF NOT EXISTS group_evaluation_grants_active_swap_idx
+      ON {table}.group_evaluation_grants (ledger_history, request_id, generation, swapping_from)
+      WHERE held AND swapping_from IS NOT NULL;"
+  managedSession.withWrite fun tx => do
+    tx.execSql ddl
+    ensureStageTokensColumn tx
+    tx.execParams s!"
       INSERT INTO {table}.group_evaluation_pool (singleton, wire_history, scope, pool, resource_limits, max_per_lane)
-        VALUES (true, {sqlUtf8Text wireHistory}, {sqlUtf8Text scope}, {sqlUtf8Text policy.pool}, {limitsSql}, {sqlOptBigint policy.maxPerLane})
-        ON CONFLICT (singleton) DO NOTHING;
-      IF NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_pool gp WHERE {policyMatchCond "gp" wireHistory scope policy}) THEN
-        RAISE EXCEPTION 'group evaluation budget pool binding or policy mismatch';
-      END IF;
-    END $gep_init$;
-    {immutableTableTriggerSql table "retain_group_eval_pool" "retain_group_eval_pool" "group_evaluation_pool" "immutable group evaluation pool" (ifMissing := true)}
-    {immutableTableTriggerSql table "retain_group_eval_pool" "retain_group_eval_lanes" "group_evaluation_lanes" "immutable group evaluation lane" (ifMissing := true) (createFunction := false)}
-    SELECT 'provisioned'"
-  unless (← managedTx sql false) == "provisioned" do
-    throw (IO.userError "unconfirmed group evaluation budget pool provisioning")
+      VALUES (true, $1, $2, $3, $4::jsonb, $5::bigint)
+      ON CONFLICT (singleton) DO NOTHING"
+      #[.text wireHistory, .text scope, .text policy.pool,
+        .text (toJson policy.canonicalLimits).compress, optBigintParam policy.maxPerLane]
+    lockPoolAndCheck tx policy (some (wireHistory, scope))
+    tx.execSql <|
+      immutableTableTriggerSql table "retain_group_eval_pool" "retain_group_eval_pool"
+        "group_evaluation_pool" "immutable group evaluation pool" (ifMissing := true)
+      ++ "\n" ++
+      immutableTableTriggerSql table "retain_group_eval_pool" "retain_group_eval_lanes"
+        "group_evaluation_lanes" "immutable group evaluation lane" (ifMissing := true)
+        (createFunction := false)
 
 /-- Enroll one jobset lane into the existing group evaluation budget pool.
 Checks exact pool binding, distinct `(project, jobset)`, distinct
 `ledgerHistory`, distinct `evaluationOrigin`, and disjoint inclusive
-`[firstInvocation, lastInvocation]` against all enrolled lanes. Idempotent on
-exact matching `LaneSpec`. Never adds capacity units or creates another journal. -/
-public def enrollLane (managedTx : Tx) (wireHistory scope : String) (policy : Policy)
+`[firstInvocation, lastInvocation]` against all enrolled lanes via pure
+`State.enrollLane`. Idempotent on exact matching `LaneSpec`. -/
+public def enrollLane (managedSession : Session) (wireHistory scope : String) (policy : Policy)
     (lane : LaneSpec) : IO Unit := do
   let policy ← validatePolicy policy
   validateLaneSpec lane
-  let sql := s!"
-    DO $gep_enroll$
-    BEGIN
-      PERFORM 1 FROM {table}.group_evaluation_pool WHERE singleton FOR UPDATE;
-      IF NOT FOUND THEN
-        RAISE EXCEPTION 'missing group evaluation budget pool';
-      END IF;
-      {ensureStageTokensColumnSql}
-      IF NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_pool gp WHERE {policyMatchCond "gp" wireHistory scope policy}) THEN
-        RAISE EXCEPTION 'group evaluation budget pool binding or policy mismatch';
-      END IF;
-      IF EXISTS (
-        SELECT 1 FROM {table}.group_evaluation_lanes
-        WHERE project = {sqlUtf8Text lane.project}
-          AND jobset = {sqlUtf8Text lane.jobset}
-          AND ledger_history = {sqlUtf8Text lane.ledgerHistory}
-          AND evaluation_origin = {sqlUtf8Text lane.evaluationOrigin}
-          AND first_invocation = {lane.firstInvocation}
-          AND last_invocation = {lane.lastInvocation}
-      ) THEN
-        RETURN;
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.group_evaluation_lanes WHERE project = {sqlUtf8Text lane.project} AND jobset = {sqlUtf8Text lane.jobset}) THEN
-        RAISE EXCEPTION 'duplicate jobset lane in group evaluation budget';
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.group_evaluation_lanes WHERE ledger_history = {sqlUtf8Text lane.ledgerHistory}) THEN
-        RAISE EXCEPTION 'duplicate evaluator ledger history in group evaluation budget';
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.group_evaluation_lanes WHERE evaluation_origin = {sqlUtf8Text lane.evaluationOrigin}) THEN
-        RAISE EXCEPTION 'duplicate evaluator origin in group evaluation budget';
-      END IF;
-      IF EXISTS (
-        SELECT 1 FROM {table}.group_evaluation_lanes
-        WHERE NOT (last_invocation < {lane.firstInvocation} OR {lane.lastInvocation} < first_invocation)
-      ) THEN
-        RAISE EXCEPTION 'overlapping invocation range in group evaluation budget';
-      END IF;
-      INSERT INTO {table}.group_evaluation_lanes
-        (project, jobset, ledger_history, evaluation_origin, first_invocation, last_invocation)
-      VALUES (
-        {sqlUtf8Text lane.project}, {sqlUtf8Text lane.jobset},
-        {sqlUtf8Text lane.ledgerHistory}, {sqlUtf8Text lane.evaluationOrigin},
-        {lane.firstInvocation}, {lane.lastInvocation}
-      );
-    END $gep_enroll$;
-    SELECT 'enrolled'"
-  unless (← managedTx sql false) == "enrolled" do
-    throw (IO.userError "unconfirmed group evaluation lane enrollment")
+  managedSession.withWrite fun tx => do
+    lockPoolAndCheck tx policy (some (wireHistory, scope))
+    ensureStageTokensColumn tx
+    let lanes ← loadLanes tx
+    let next ← IO.ofExcept (State.enrollLane ⟨policy, lanes, #[]⟩ lane)
+    if next.lanes.size > lanes.size then
+      tx.execParams s!"
+        INSERT INTO {table}.group_evaluation_lanes
+          (project, jobset, ledger_history, evaluation_origin, first_invocation, last_invocation)
+        VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric)"
+        #[.text lane.project, .text lane.jobset, .text lane.ledgerHistory,
+          .text lane.evaluationOrigin, .text (toString lane.firstInvocation),
+          .text (toString lane.lastInvocation)]
 
 /-- Read-only check verifying the group evaluation budget pool matches
 `(wireHistory, scope, policy)` and `lane` is enrolled identically. -/
@@ -361,17 +401,17 @@ private def buildLaneSpec (project jobset ledgerHistory evaluationOrigin : Strin
     a.allocation.first.toUInt64, a.allocation.last.toUInt64⟩
 
 /-- Setup helper: provision pool (idempotent) and enroll the initial lane. -/
-public def setupProvision (managedTx : Tx) (wireHistory scope : String) (policy : Policy)
+public def setupProvision (managedSession : Session) (wireHistory scope : String) (policy : Policy)
     (project jobset ledgerHistory evaluationOrigin : String)
     (alloc : Option JobsetRunRegistry.Assignment) : IO Unit := do
   let lane ← buildLaneSpec project jobset ledgerHistory evaluationOrigin alloc
-  provisionPool managedTx wireHistory scope policy
-  enrollLane managedTx wireHistory scope policy lane
+  provisionPool managedSession wireHistory scope policy
+  enrollLane managedSession wireHistory scope policy lane
 
 /-- Attach helper: enforce that both pool and config specify the group budget
 together (or neither does), then idempotently enroll the lane. -/
-public def attachEnroll (managedTx : Tx) (wireHistory scope : String) (policy? : Option Policy)
-    (project jobset ledgerHistory evaluationOrigin : String)
+public def attachEnroll (managedTx : Tx) (managedSession : Session) (wireHistory scope : String)
+    (policy? : Option Policy) (project jobset ledgerHistory evaluationOrigin : String)
     (alloc : Option JobsetRunRegistry.Assignment) : IO Unit := do
   let hasPool ← hasGroupPool managedTx
   match hasPool, policy? with
@@ -382,7 +422,7 @@ public def attachEnroll (managedTx : Tx) (wireHistory scope : String) (policy? :
     throw (IO.userError "managed fleet does not have a shared evaluation group budget pool")
   | true, some policy =>
     let lane ← buildLaneSpec project jobset ledgerHistory evaluationOrigin alloc
-    enrollLane managedTx wireHistory scope policy lane
+    enrollLane managedSession wireHistory scope policy lane
 
 /-- Read-only receipt/gateway verification helper matching `attachEnroll`. -/
 public def verifySetupLane (managedReadTx : Tx) (wireHistory scope : String) (policy? : Option Policy)
@@ -399,206 +439,155 @@ public def verifySetupLane (managedReadTx : Tx) (wireHistory scope : String) (po
     let lane ← buildLaneSpec project jobset ledgerHistory evaluationOrigin alloc
     verifyEnrolledLane managedReadTx wireHistory scope policy lane
 
-/-- Acquire a hold in the shared group budget. Returns `true` if granted or
-idempotently replayed; returns `false` if saturated (leaving DB untouched).
-Throws on unknown lane, mismatched pool policy, or conflicting existing row. -/
-public def acquireHold (managedTx : Tx) (policy : Policy) (id : GrantId)
+/-- Require a PostgreSQL service (yielding an interactive `Hydra.Sql.Session`)
+when a group evaluation budget policy is active. -/
+public def requireService (service? : Option Hydra.Sql.Postgres.Service) : IO Hydra.Sql.Postgres.Service :=
+  match service? with
+  | some s => pure s
+  | none => throw (IO.userError "group evaluation budget requires an interactive SQL session")
+
+/-- Acquire a hold in the shared group budget via pure `State.acquire`.
+Returns `true` if granted or idempotently replayed; returns `false` if
+saturated (leaving DB untouched). Throws on unknown lane, mismatched pool
+policy, or conflicting existing row. -/
+public def acquireHold (managedSession : Session) (policy : Policy) (id : GrantId)
     (assignment : Nat) (claimant : UInt64) (demand : Array Charge) : IO Bool := do
   let policy ← validatePolicy policy
   let demand ← IO.ofExcept (checkDemandFitsPolicy policy demand)
   discard <| IO.ofExcept (sqlHex? id.ledgerHistory)
-  let demandSql := sqlCanonicalDemand demand
-  let limitsSql := sqlCanonicalPolicyLimits policy
-  let sql := s!"
-    DO $gep_acq$
-    DECLARE
-      v_limits jsonb := {limitsSql};
-      v_max_per_lane bigint := {sqlOptBigint policy.maxPerLane};
-      v_existing record;
-      v_result text := 'saturated';
-    BEGIN
-      {lockPoolAndCheck policy}
-      IF NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_lanes WHERE ledger_history = {sqlUtf8Text id.ledgerHistory}) THEN
-        RAISE EXCEPTION 'unknown lane in group evaluation budget';
-      END IF;
-      SELECT assignment, claimant, demand, held, swapping_from
-        INTO v_existing FROM {table}.group_evaluation_grants WHERE {grantWhere "" id};
-      IF FOUND AND v_existing.held THEN
-        IF v_existing.assignment = {assignment} AND v_existing.claimant = {claimant}
-          AND v_existing.demand = {demandSql} AND v_existing.swapping_from IS NULL THEN
-          PERFORM set_config('hydra.gep_acq_result', 'granted_replay', true);
-          RETURN;
-        ELSE
-          RAISE EXCEPTION 'conflicting group evaluation hold';
-        END IF;
-      END IF;
-      BEGIN
-        IF FOUND THEN
-          UPDATE {table}.group_evaluation_grants
-            SET assignment = {assignment}, claimant = {claimant}, demand = {demandSql},
-                held = true, swapping_from = NULL, stage_tokens = {emptyTextArr}
-            WHERE {grantWhere "" id};
-        ELSE
-          INSERT INTO {table}.group_evaluation_grants
-            (ledger_history, request_id, generation, operation, assignment, claimant, demand, held, swapping_from, stage_tokens)
-          VALUES ({sqlUtf8Text id.ledgerHistory}, {id.request}, {id.generation}, {id.operation},
-            {assignment}, {claimant}, {demandSql}, true, NULL, {emptyTextArr});
-        END IF;
-        IF {effectiveDemandViolationSql} THEN
-          RAISE EXCEPTION 'hydra_group_budget_saturated';
-        END IF;
-        v_result := 'granted';
-      EXCEPTION
-        WHEN OTHERS THEN
-          IF SQLERRM = 'hydra_group_budget_saturated' THEN
-            v_result := 'saturated';
-          ELSE
-            RAISE;
-          END IF;
-      END;
-      PERFORM set_config('hydra.gep_acq_result', v_result, true);
-    END $gep_acq$;
-    SELECT current_setting('hydra.gep_acq_result')"
-  match ← managedTx sql false with
-  | "granted" | "granted_replay" => return true
-  | "saturated" => return false
-  | other => throw (IO.userError s!"unexpected group evaluation acquire result: {other}")
+  managedSession.withWrite fun tx => do
+    lockPoolAndCheck tx policy
+    let lanes ← loadLanes tx
+    let grants ← loadHeldAndTarget tx #[id]
+    let entry : HoldEntry := ⟨id, assignment, claimant, demand, true, none, #[]⟩
+    match (⟨policy, lanes, grants⟩ : State).acquire entry with
+    | .unknownLane => throw (IO.userError "unknown lane in group evaluation budget")
+    | .conflicting => throw (IO.userError "conflicting group evaluation hold")
+    | .saturated => return false
+    | .granted _ true => return true
+    | .granted _ false =>
+      upsertGrant tx id assignment claimant demand none #[]
+      return true
 
 /-- Stage an atomic takeover swap replacing held `predId` with `succId` on the
-same `(ledgerHistory, request, generation)`, recording caller `stageToken`
-(deduplicated) so concurrent callers cannot prematurely cancel each other's
-staged swap. Charges `max(pred, succ)` once across the swapping pair. -/
-public def beginTakeoverSwap (managedTx : Tx) (policy : Policy) (predId succId : GrantId)
-    (assignment : Nat) (claimant : UInt64) (demand : Array Charge) (stageToken : String) : IO Bool := do
+same `(ledgerHistory, request, generation)` via pure `State.beginSwap`,
+recording caller `stageToken` (deduplicated). Charges `max(pred, succ)` once
+across the swapping pair. -/
+public def beginTakeoverSwap (managedSession : Session) (policy : Policy)
+    (predId succId : GrantId) (assignment : Nat) (claimant : UInt64)
+    (demand : Array Charge) (stageToken : String) : IO Bool := do
   checkSwapPair predId succId
-  let tokSql ← checkStageToken stageToken
+  checkStageToken stageToken
   let policy ← validatePolicy policy
   let demand ← IO.ofExcept (checkDemandFitsPolicy policy demand)
   discard <| IO.ofExcept (sqlHex? succId.ledgerHistory)
-  let demandSql := sqlCanonicalDemand demand
-  let limitsSql := sqlCanonicalPolicyLimits policy
-  let sql := s!"
-    DO $gep_swap$
-    DECLARE v_limits jsonb := {limitsSql}; v_max_per_lane bigint := {sqlOptBigint policy.maxPerLane}; v_existing record; v_result text := 'saturated';
-    BEGIN
-      {lockPoolAndCheck policy}
-      SELECT assignment, claimant, demand, held, swapping_from INTO v_existing FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId};
-      IF FOUND THEN
-        IF v_existing.held AND v_existing.swapping_from = {predId.operation}
-          AND v_existing.assignment = {assignment} AND v_existing.claimant = {claimant} AND v_existing.demand = {demandSql} THEN
+  managedSession.withWrite fun tx => do
+    lockPoolAndCheck tx policy
+    let lanes ← loadLanes tx
+    let grants ← loadHeldAndTarget tx #[succId]
+    let entry : HoldEntry := ⟨succId, assignment, claimant, demand, true, some predId.operation, #[stageToken]⟩
+    match (⟨policy, lanes, grants⟩ : State).beginSwap entry predId.operation stageToken with
+    | .missingPredecessor =>
+      throw (IO.userError "missing held predecessor for group evaluation takeover swap")
+    | .conflicting =>
+      throw (IO.userError "conflicting group evaluation takeover swap")
+    | .saturated => return false
+    | .staged next true =>
+      let prevTokens := (grants.find? (·.id == succId)).map (·.stageTokens) |>.getD #[]
+      let nextTokens := (next.findGrant? succId).map (·.stageTokens) |>.getD #[]
+      if nextTokens != prevTokens then
+        tx.execParams s!"
           UPDATE {table}.group_evaluation_grants
-            SET stage_tokens = CASE WHEN NOT ({tokSql} = ANY(stage_tokens)) THEN array_append(stage_tokens, {tokSql}) ELSE stage_tokens END
-            WHERE {grantWhere "" succId};
-          PERFORM set_config('hydra.gep_swap_result', 'staged_replay', true);
-          RETURN;
-        ELSE RAISE EXCEPTION 'conflicting group evaluation takeover swap'; END IF;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" predId} AND held) THEN
-        RAISE EXCEPTION 'missing held predecessor for group evaluation takeover swap';
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" predId} AND held AND swapping_from IS NOT NULL)
-        OR EXISTS (SELECT 1 FROM {table}.group_evaluation_grants
-          WHERE ledger_history = {sqlUtf8Text predId.ledgerHistory} AND request_id = {predId.request}
-            AND generation = {predId.generation} AND held AND swapping_from = {predId.operation}) THEN
-        RAISE EXCEPTION 'conflicting group evaluation takeover swap';
-      END IF;
-      BEGIN
-        INSERT INTO {table}.group_evaluation_grants
-          (ledger_history, request_id, generation, operation, assignment, claimant, demand, held, swapping_from, stage_tokens)
-        VALUES ({sqlUtf8Text succId.ledgerHistory}, {succId.request}, {succId.generation}, {succId.operation},
-          {assignment}, {claimant}, {demandSql}, true, {predId.operation}, ARRAY[{tokSql}]::text[]);
-        IF {effectiveDemandViolationSql} THEN RAISE EXCEPTION 'hydra_group_budget_saturated'; END IF;
-        v_result := 'staged';
-      EXCEPTION WHEN OTHERS THEN
-        IF SQLERRM = 'hydra_group_budget_saturated' THEN v_result := 'saturated'; ELSE RAISE; END IF;
-      END;
-      PERFORM set_config('hydra.gep_swap_result', v_result, true);
-    END $gep_swap$;
-    SELECT current_setting('hydra.gep_swap_result')"
-  match ← managedTx sql false with
-  | "staged" | "staged_replay" => return true
-  | "saturated" => return false
-  | other => throw (IO.userError s!"unexpected group evaluation swap result: {other}")
+          SET stage_tokens = $5
+          WHERE ledger_history = $1 AND request_id = $2::numeric
+            AND generation = $3::numeric AND operation = $4::numeric"
+          (grantKeyParams succId ++ #[.textArray nextTokens])
+      return true
+    | .staged _ false =>
+      upsertGrant tx succId assignment claimant demand (some predId.operation) #[stageToken]
+      return true
+
+private def clearStageTokens (tx : ConnTx) (succId : GrantId) : IO Unit :=
+  tx.execParams s!"
+    UPDATE {table}.group_evaluation_grants SET stage_tokens = {emptyTextArr}
+    WHERE {grantKeyWhere} AND cardinality(stage_tokens) > 0"
+    (grantKeyParams succId)
+
+private def finalizeSwapRows (tx : ConnTx) (predId succId : GrantId) : IO Unit := do
+  tx.execParams s!"
+    UPDATE {table}.group_evaluation_grants
+    SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
+    WHERE {grantKeyWhere}" (grantKeyParams predId)
+  tx.execParams s!"
+    UPDATE {table}.group_evaluation_grants
+    SET swapping_from = NULL, stage_tokens = {emptyTextArr}
+    WHERE {grantKeyWhere} AND swapping_from = $5::numeric"
+    (grantKeyParams succId ++ #[.text (toString predId.operation)])
 
 /-- Finalize a staged takeover swap after the source ledger confirms `predId`
 is released and `succId` is held: marks `predId` unheld and clears
 `swapping_from` and `stage_tokens`. Idempotent on replay. -/
-public def completeTakeoverSwap (managedTx : Tx) (predId succId : GrantId) : IO Unit := do
+public def completeTakeoverSwap (managedSession : Session) (predId succId : GrantId) : IO Unit := do
   checkSwapPair predId succId
-  let sql := s!"
-    DO $gep_swap_done$
-    BEGIN
-      PERFORM 1 FROM {table}.group_evaluation_pool WHERE singleton FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'missing group evaluation budget pool'; END IF;
-      IF EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId} AND held AND swapping_from IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" predId} AND held) THEN
-        UPDATE {table}.group_evaluation_grants SET stage_tokens = {emptyTextArr} WHERE {grantWhere "" succId} AND cardinality(stage_tokens) > 0;
-        RETURN;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId} AND held AND swapping_from = {predId.operation}) THEN
-        RAISE EXCEPTION 'missing staged group evaluation takeover swap';
-      END IF;
-      UPDATE {table}.group_evaluation_grants SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr} WHERE {grantWhere "" predId};
-      UPDATE {table}.group_evaluation_grants SET swapping_from = NULL, stage_tokens = {emptyTextArr} WHERE {grantWhere "" succId} AND swapping_from = {predId.operation};
-    END $gep_swap_done$;
-    SELECT 'completed'"
-  unless (← managedTx sql false) == "completed" do
-    throw (IO.userError "unconfirmed group evaluation takeover swap completion")
+  managedSession.withWrite fun tx => do
+    discard <| lockPoolRow tx
+    let pred? ← loadGrant? tx predId
+    let succ? ← loadGrant? tx succId
+    let predHeld := pred?.any (·.held)
+    match succ? with
+    | some succ =>
+      if succ.held && succ.swappingFrom.isNone && !predHeld then
+        if !succ.stageTokens.isEmpty then clearStageTokens tx succId
+        return
+      if succ.held && succ.swappingFrom == some predId.operation then
+        finalizeSwapRows tx predId succId
+        return
+    | none => pure ()
+    throw (IO.userError "missing staged group evaluation takeover swap")
 
 /-- Finalize a takeover swap after the source ledger confirms `predId` is
 released and `succId` is held. Checks `(assignment, claimant, demand)` on any
 existing held `succId` row, clears `stage_tokens`, and restores `succId` if
 cancelled earlier while `predId` is still held. -/
-public def completeTakeoverSwapWith (managedTx : Tx) (policy : Policy) (predId succId : GrantId)
-    (assignment : Nat) (claimant : UInt64) (demand : Array Charge) : IO Unit := do
+public def completeTakeoverSwapWith (managedSession : Session) (policy : Policy)
+    (predId succId : GrantId) (assignment : Nat) (claimant : UInt64)
+    (demand : Array Charge) : IO Unit := do
   checkSwapPair predId succId
   let policy ← validatePolicy policy
   let demand ← IO.ofExcept (checkDemandFitsPolicy policy demand)
   discard <| IO.ofExcept (sqlHex? succId.ledgerHistory)
-  let demandSql := sqlCanonicalDemand demand
-  let limitsSql := sqlCanonicalPolicyLimits policy
-  let tupleMatch := s!"assignment = {assignment} AND claimant = {claimant} AND demand = {demandSql}"
-  let sql := s!"
-    DO $gep_swap_done$
-    DECLARE v_limits jsonb := {limitsSql}; v_max_per_lane bigint := {sqlOptBigint policy.maxPerLane}; v_existing record;
-    BEGIN
-      {lockPoolAndCheck policy}
-      SELECT assignment, claimant, demand, held, swapping_from INTO v_existing
-        FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId};
-      IF FOUND AND v_existing.held THEN
-        IF v_existing.assignment = {assignment} AND v_existing.claimant = {claimant} AND v_existing.demand = {demandSql} THEN
-          IF v_existing.swapping_from IS NULL AND NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" predId} AND held) THEN
-            UPDATE {table}.group_evaluation_grants SET stage_tokens = {emptyTextArr} WHERE {grantWhere "" succId} AND cardinality(stage_tokens) > 0;
-            RETURN;
-          ELSIF v_existing.swapping_from = {predId.operation} THEN
-            UPDATE {table}.group_evaluation_grants SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr} WHERE {grantWhere "" predId};
-            UPDATE {table}.group_evaluation_grants SET swapping_from = NULL, stage_tokens = {emptyTextArr} WHERE {grantWhere "" succId} AND swapping_from = {predId.operation};
-            RETURN;
-          END IF;
-        END IF;
-        RAISE EXCEPTION 'conflicting group evaluation takeover swap';
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" predId} AND held) THEN
-        UPDATE {table}.group_evaluation_grants SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr} WHERE {grantWhere "" predId};
-        INSERT INTO {table}.group_evaluation_grants
-          (ledger_history, request_id, generation, operation, assignment, claimant, demand, held, swapping_from, stage_tokens)
-        VALUES ({sqlUtf8Text succId.ledgerHistory}, {succId.request}, {succId.generation}, {succId.operation},
-          {assignment}, {claimant}, {demandSql}, true, NULL, {emptyTextArr})
-        ON CONFLICT (ledger_history, request_id, generation, operation) DO UPDATE
-          SET assignment = EXCLUDED.assignment, claimant = EXCLUDED.claimant,
-              demand = EXCLUDED.demand, held = true, swapping_from = NULL, stage_tokens = {emptyTextArr}
-          WHERE NOT {table}.group_evaluation_grants.held;
-        IF NOT EXISTS (SELECT 1 FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId} AND held AND {tupleMatch}) THEN
-          RAISE EXCEPTION 'conflicting group evaluation takeover swap';
-        END IF;
-        IF {effectiveDemandViolationSql} THEN RAISE EXCEPTION 'hydra_group_budget_saturated'; END IF;
-        RETURN;
-      END IF;
-      RAISE EXCEPTION 'missing staged group evaluation takeover swap';
-    END $gep_swap_done$;
-    SELECT 'completed'"
-  unless (← managedTx sql false) == "completed" do
-    throw (IO.userError "unconfirmed group evaluation takeover swap completion")
+  managedSession.withWrite fun tx => do
+    lockPoolAndCheck tx policy
+    let lanes ← loadLanes tx
+    let grants ← loadHeldAndTarget tx #[predId, succId]
+    let predHeld := grants.any (fun e => e.id == predId && e.held)
+    match grants.find? (·.id == succId) with
+    | some succ =>
+      if succ.held then
+        if succ.assignment == assignment && succ.claimant == claimant && succ.demand == demand then
+          if succ.swappingFrom.isNone && !predHeld then
+            if !succ.stageTokens.isEmpty then clearStageTokens tx succId
+            return
+          if succ.swappingFrom == some predId.operation then
+            finalizeSwapRows tx predId succId
+            return
+        throw (IO.userError "conflicting group evaluation takeover swap")
+    | none => pure ()
+    if predHeld then
+      let swapped := upsertEntry
+        (grants.map fun e =>
+          if e.id == predId then { e with held := false, swappingFrom := none, stageTokens := #[] } else e)
+        ⟨succId, assignment, claimant, demand, true, none, #[]⟩
+      let candidate : State := ⟨policy, lanes, swapped⟩
+      unless candidate.fitsPolicy do
+        throw (IO.userError "hydra_group_budget_saturated")
+      tx.execParams s!"
+        UPDATE {table}.group_evaluation_grants
+        SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
+        WHERE {grantKeyWhere}" (grantKeyParams predId)
+      upsertGrant tx succId assignment claimant demand none #[] (onlyIfUnheld := true)
+      return
+    throw (IO.userError "missing staged group evaluation takeover swap")
 
 private def readLocalGrantStatus (ledgerReadTx : Tx) (id : GrantId) : IO String := do
   ledgerReadTx s!"
@@ -608,37 +597,44 @@ private def readLocalGrantStatus (ledgerReadTx : Tx) (id : GrantId) : IO String 
     ), 'absent')" true
 
 /-- Cancel this caller's `stageToken` lease on a staged takeover swap after
-checking `ledgerReadTx` first:
-- If `succId` committed (`held`) and `predId` is no longer held, finalizes the swap.
-- If `succId` is not locally held, removes only `stageToken` from `stage_tokens`,
-  and deletes (when absent) or unholds (when released) `succId` only when no
-  other caller's token remains (`cardinality(stage_tokens) = 0`). -/
-public def cancelTakeoverSwap (managedTx ledgerReadTx : Tx) (predId succId : GrantId)
-    (stageToken : String) : IO Unit := do
-  let tokSql ← checkStageToken stageToken
+checking `ledgerReadTx` first via pure `State.cancelSwap`. -/
+public def cancelTakeoverSwap (managedSession : Session) (ledgerReadTx : Tx)
+    (predId succId : GrantId) (stageToken : String) : IO Unit := do
+  checkStageToken stageToken
   let succStatus ← readLocalGrantStatus ledgerReadTx succId
   if succStatus == "held" then
     if (← readLocalGrantStatus ledgerReadTx predId) != "held" then
-      completeTakeoverSwap managedTx predId succId
+      completeTakeoverSwap managedSession predId succId
     return
-  let dropStmt :=
-    if succStatus == "absent" then
-      s!"DELETE FROM {table}.group_evaluation_grants WHERE {grantWhere "" succId} AND swapping_from = {predId.operation} AND cardinality(stage_tokens) = 0;"
+  managedSession.withWrite fun tx => do
+    discard <| lockPoolRow tx
+    let some succ ← loadGrant? tx succId | return
+    unless succ.swappingFrom == some predId.operation do return
+    let next := (⟨⟨"", #[], none⟩, #[], #[succ]⟩ : State).cancelSwap succId stageToken
+    let some updated := next.findGrant? succId | return
+    if updated.held then
+      tx.execParams s!"
+        UPDATE {table}.group_evaluation_grants
+        SET stage_tokens = $5
+        WHERE ledger_history = $1 AND request_id = $2::numeric
+          AND generation = $3::numeric AND operation = $4::numeric
+          AND swapping_from = $6::numeric"
+        (grantKeyParams succId ++ #[.textArray updated.stageTokens, .text (toString predId.operation)])
+    else if succStatus == "absent" then
+      tx.execParams s!"
+        DELETE FROM {table}.group_evaluation_grants
+        WHERE ledger_history = $1 AND request_id = $2::numeric
+          AND generation = $3::numeric AND operation = $4::numeric
+          AND swapping_from = $5::numeric"
+        (grantKeyParams succId ++ #[.text (toString predId.operation)])
     else
-      s!"UPDATE {table}.group_evaluation_grants SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr} WHERE {grantWhere "" succId} AND swapping_from = {predId.operation} AND cardinality(stage_tokens) = 0;"
-  let sql := s!"
-    DO $gep_swap_cancel$
-    BEGIN
-      PERFORM 1 FROM {table}.group_evaluation_pool WHERE singleton FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'missing group evaluation budget pool'; END IF;
-      UPDATE {table}.group_evaluation_grants
-        SET stage_tokens = array_remove(stage_tokens, {tokSql})
-        WHERE {grantWhere "" succId} AND swapping_from = {predId.operation};
-      {dropStmt}
-    END $gep_swap_cancel$;
-    SELECT 'cancelled'"
-  unless (← managedTx sql false) == "cancelled" do
-    throw (IO.userError "unconfirmed group evaluation takeover swap cancellation")
+      tx.execParams s!"
+        UPDATE {table}.group_evaluation_grants
+        SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
+        WHERE ledger_history = $1 AND request_id = $2::numeric
+          AND generation = $3::numeric AND operation = $4::numeric
+          AND swapping_from = $5::numeric"
+        (grantKeyParams succId ++ #[.text (toString predId.operation)])
 
 private structure HeldRow where
   request : UInt64
@@ -675,16 +671,25 @@ private structure LedgerSnapshot where
 consistent PostgreSQL snapshot read from `ledgerReadTx`. Upserts missing or
 unheld locally-held rows (`WHERE NOT held`), finalizes swaps whose predecessor
 is released locally, and releases rows confirmed unheld locally. -/
-public def reconcileLane (managedTx ledgerReadTx : Tx) (ledgerHistory : String)
+public def reconcileLane (managedSession : Session) (ledgerReadTx : Tx) (ledgerHistory : String)
     (releaseIfAbsent : Bool := false) : IO Nat := do
-  let rawHeld ← managedTx s!"
-    SELECT COALESCE(json_agg(json_build_object(
-      'request', request_id::text, 'generation', generation::text,
-      'operation', operation::text, 'swappingFrom', swapping_from::text
-    )), '[]'::json)::text
-    FROM {table}.group_evaluation_grants
-    WHERE ledger_history = {sqlUtf8Text ledgerHistory} AND held" true
-  let heldRows : Array HeldRow ← IO.ofExcept ((Json.parse rawHeld).bind fromJson?)
+  let heldRows ← managedSession.withRead fun tx => do
+    let rows ← tx.queryCells s!"
+      SELECT request_id::text, generation::text, operation::text, swapping_from::text
+      FROM {table}.group_evaluation_grants
+      WHERE ledger_history = $1 AND held" #[.text ledgerHistory]
+    rows.mapM fun r => do
+      let swappingFrom : Option UInt64 ← match parseOptCell r 3 with
+        | none => pure none
+        | some s =>
+          let some n := Hydra.Sql.parseUInt64 s
+            | throw (IO.userError s!"invalid swapping_from: {s}")
+          pure (some n)
+      return ({
+        request := ← parseUInt64Cell r 0 "request_id"
+        generation := ← parseUInt64Cell r 1 "generation"
+        operation := ← parseUInt64Cell r 2 "operation"
+        swappingFrom } : HeldRow)
   let checksExpr :=
     if heldRows.isEmpty then "'[]'::json"
     else
@@ -725,57 +730,42 @@ public def reconcileLane (managedTx ledgerReadTx : Tx) (ledgerHistory : String)
       if c.slotStatus == "held" && !c.predHeld then
         toFinalize := toFinalize.push (c.request, c.generation, c.operation, predOp)
   if !missingLocal && toRelease.isEmpty && toFinalize.isEmpty then return 0
-  let upsertSql ← if localHeld.isEmpty then pure "" else do
-    let rows ← localHeld.toList.mapM fun lr => do
-      let d ← IO.ofExcept do
-        let decoded ← ResourceReservation.Binding.decode lr.descriptor
-        canonicalDemand decoded.demand
-      pure s!"({lr.request}::numeric, {lr.generation}::numeric, {lr.operation}::numeric, {lr.assignment}::bigint, {lr.claimant}::numeric, {sqlCanonicalDemand d})"
-    pure s!"
-      INSERT INTO {table}.group_evaluation_grants
-        (ledger_history, request_id, generation, operation, assignment, claimant, demand, held, swapping_from, stage_tokens)
-      SELECT {sqlUtf8Text ledgerHistory}, v.request_id, v.generation, v.operation,
-        v.assignment, v.claimant, v.demand, true, NULL, {emptyTextArr}
-      FROM (VALUES {sqlValues rows}) AS v(request_id, generation, operation, assignment, claimant, demand)
-      ON CONFLICT (ledger_history, request_id, generation, operation) DO UPDATE
-        SET assignment = EXCLUDED.assignment, claimant = EXCLUDED.claimant,
-            demand = EXCLUDED.demand, held = true, swapping_from = NULL, stage_tokens = {emptyTextArr}
-        WHERE NOT {table}.group_evaluation_grants.held;"
-  let finalizeSql := if toFinalize.isEmpty then "" else
-    let vals := sqlValues (toFinalize.toList.map fun (r, g, o, p) =>
-      s!"({r}::numeric, {g}::numeric, {o}::numeric, {p}::numeric)")
-    s!"UPDATE {table}.group_evaluation_grants ge SET swapping_from = NULL, stage_tokens = {emptyTextArr}
-       FROM (VALUES {vals}) AS v(request_id, generation, operation, pred_op)
-       WHERE ge.ledger_history = {sqlUtf8Text ledgerHistory} AND ge.request_id = v.request_id
-         AND ge.generation = v.generation AND ge.operation = v.operation
-         AND ge.swapping_from = v.pred_op AND ge.held;"
-  let releaseSql := if toRelease.isEmpty then "" else
-    let vals := sqlValues (toRelease.toList.map fun (r, g, o) =>
-      s!"({r}::numeric, {g}::numeric, {o}::numeric)")
-    s!"UPDATE {table}.group_evaluation_grants ge SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
-       FROM (VALUES {vals}) AS v(request_id, generation, operation)
-       WHERE ge.ledger_history = {sqlUtf8Text ledgerHistory} AND ge.request_id = v.request_id
-         AND ge.generation = v.generation AND ge.operation = v.operation AND ge.held;
-       GET DIAGNOSTICS v_rel = ROW_COUNT;"
-  let reply ← managedTx s!"
-    DO $gep_reconcile$
-    DECLARE v_rel bigint := 0;
-    BEGIN
-      PERFORM 1 FROM {table}.group_evaluation_pool WHERE singleton FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'missing group evaluation budget pool'; END IF;
-      {upsertSql}
-      {finalizeSql}
-      {releaseSql}
-      PERFORM set_config('hydra.gep_reconcile_count', v_rel::text, true);
-    END $gep_reconcile$;
-    SELECT current_setting('hydra.gep_reconcile_count')" false
-  Hydra.Sql.parseNatIO "invalid group evaluation reconcile count" reply
+  let decodedLocal ← localHeld.mapM fun lr => do
+    let d ← IO.ofExcept do
+      let decoded ← ResourceReservation.Binding.decode lr.descriptor
+      canonicalDemand decoded.demand
+    pure (lr, d)
+  managedSession.withWrite fun tx => do
+    discard <| lockPoolRow tx
+    for (lr, d) in decodedLocal do
+      upsertGrant tx ⟨ledgerHistory, lr.request, lr.generation, lr.operation⟩
+        lr.assignment lr.claimant d none #[] (onlyIfUnheld := true)
+    for (r, g, o, p) in toFinalize do
+      tx.execParams s!"
+        UPDATE {table}.group_evaluation_grants
+        SET swapping_from = NULL, stage_tokens = {emptyTextArr}
+        WHERE ledger_history = $1 AND request_id = $2::numeric
+          AND generation = $3::numeric AND operation = $4::numeric
+          AND swapping_from = $5::numeric AND held"
+        #[.text ledgerHistory, .text (toString r), .text (toString g),
+          .text (toString o), .text (toString p)]
+    let mut released : Nat := 0
+    for (r, g, o) in toRelease do
+      let rows ← tx.queryCells s!"
+        UPDATE {table}.group_evaluation_grants
+        SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
+        WHERE ledger_history = $1 AND request_id = $2::numeric
+          AND generation = $3::numeric AND operation = $4::numeric AND held
+        RETURNING 1"
+        #[.text ledgerHistory, .text (toString r), .text (toString g), .text (toString o)]
+      released := released + rows.size
+    return released
 
 /-- Release a single group hold only after querying `ledgerReadTx` first to
 confirm it is NOT held locally (preserving `[group_held >= local_held]`).
 If another operation on `(id.request, id.generation)` is locally held,
 delegates to `reconcileLane` so a cancelled staged swap cannot drop coverage. -/
-public def releaseHold (managedTx ledgerReadTx : Tx) (id : GrantId)
+public def releaseHold (managedSession : Session) (ledgerReadTx : Tx) (id : GrantId)
     (releaseIfAbsent : Bool := false) : IO Unit := do
   let status ← readLocalGrantStatus ledgerReadTx id
   match status with
@@ -790,24 +780,18 @@ public def releaseHold (managedTx ledgerReadTx : Tx) (id : GrantId)
         AND operation <> {id.operation} AND held
     )" true with
   | "t" =>
-    discard <| reconcileLane managedTx ledgerReadTx id.ledgerHistory
+    discard <| reconcileLane managedSession ledgerReadTx id.ledgerHistory
     return
   | "f" => pure ()
   | other => throw (IO.userError s!"unexpected peer local grant status: {other}")
-  let sql := s!"
-    DO $gep_rel$
-    BEGIN
-      PERFORM 1 FROM {table}.group_evaluation_pool WHERE singleton FOR UPDATE;
-      IF NOT FOUND THEN
-        RAISE EXCEPTION 'missing group evaluation budget pool';
-      END IF;
+  managedSession.withWrite fun tx => do
+    discard <| lockPoolRow tx
+    tx.execParams s!"
       UPDATE {table}.group_evaluation_grants
-        SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
-        WHERE {grantWhere "" id} AND held;
-    END $gep_rel$;
-    SELECT 'released'"
-  unless (← managedTx sql false) == "released" do
-    throw (IO.userError "unconfirmed group evaluation hold release")
+      SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
+      WHERE ledger_history = $1 AND request_id = $2::numeric
+        AND generation = $3::numeric AND operation = $4::numeric AND held"
+      (grantKeyParams id)
 
 private structure RawPoolRow where
   pool : String

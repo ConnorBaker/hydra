@@ -2570,7 +2570,7 @@ private def SuccessorTools.provision (tools : SuccessorTools) (directory : Syste
     s!"failed reply-loss injection: {lost.stdout}{lost.stderr}"
   let both ← tools.stable
   for changed in #[a.setObjVal! "nextOperation" "12",
-      a.setObjVal! "nextToken" (toJson (Array.replicate 32 (1 : Nat)))] do
+      a.setObjVal! "nextToken" (toJson (Hydra.Hex.HexBytes.mk ⟨Array.replicate 32 1⟩))] do
     let wrong ← reserve config (requests.setObjVal! "entries" (.arr #[changed]))
     check (wrong.exitCode != 0 && wrong.stdout == "invocation 1 unconfirmed\n") "recovered a different successor"
   tools.replay directory offline requests both
@@ -2612,7 +2612,7 @@ private def successorService (tools : SuccessorTools) (link : Link) (first last 
       return Json.mkObj [("trigger", toJson (String.fromUTF8! trigger.token)),
         ("request", toJson trigger.run.attempt.invocation), ("generation", toJson trigger.run.attempt.number),
         ("frontier", toJson (2 : Nat)), ("nextAttempt", "1"),
-        ("nextOperation", toJson op), ("nextToken", toJson (token.data.map UInt8.toNat))]
+        ("nextOperation", toJson op), ("nextToken", toJson (Hydra.Hex.HexBytes.mk token))]
     let a ← entry first 11
     let b ← entry last 12
     let config ← tools.config link placement id address.port.toNat "visit"
@@ -2654,7 +2654,7 @@ private def successorService (tools : SuccessorTools) (link : Link) (first last 
       denied config (manifest.setObjVal! "entries" (.arr #[a, wrong]))
     let crossed ← run config (manifest.setObjVal! "entries" (.arr #[a.setObjVal! "nextOperation" "12"]))
     check (crossed.exitCode != 0 && crossed.stdout == "invocation 1 skipped\n") "crossed operation reached Start"
-    let someToken := a.setObjVal! "nextToken" (toJson (Array.replicate 32 (1 : Nat)))
+    let someToken := a.setObjVal! "nextToken" (toJson (Hydra.Hex.HexBytes.mk ⟨Array.replicate 32 1⟩))
     let absent ← run config (manifest.setObjVal! "entries" (.arr #[someToken]))
     check (absent.exitCode != 0 && absent.stdout == "invocation 1 skipped\n") "changed token reached Start"
     IO.FS.writeFile instructions (manifest.setObjVal! "entries" (.arr #[a])).compress

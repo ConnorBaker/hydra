@@ -96,8 +96,7 @@ public def Binding.verify (b : Binding) : IO Unit := do
 
 public def Binding.open (c : Config) (admit : Bool) : IO Binding := do
   let some target := c.policy.target | throw (IO.userError "no joint worker was enrolled")
-  let nonce : Array Nat ← IO.ofExcept ((Json.parse target.boundary).bind fromJson?)
-  DurableQueue.ensure (nonce.size == 16 && nonce.all (· < 256) && (toJson nonce).compress == target.boundary &&
+  DurableQueue.ensure (Hydra.Hex.isLowerHex 32 target.boundary &&
     ReservationScope.valid target.history && ReservationScope.valid target.scope && !target.destination.isEmpty &&
     (System.FilePath.mk target.directory).isAbsolute &&
     Hydra.Config.isSafeAbsolutePath c.database &&

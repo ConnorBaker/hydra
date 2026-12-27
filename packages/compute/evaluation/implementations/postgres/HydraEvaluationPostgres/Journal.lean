@@ -1,16 +1,29 @@
 module
 
 public import HydraEvaluationApi.Journal
+public import HydraSqlApi.Session
+public import HydraSqlPostgres.Codec
 public import HydraSqlPostgres.Transaction
 import HydraSqlApi.Batch
 
 /-! An evaluator journal on a PostgreSQL writer. Each mutation locks the
 attempt it updates. A page reads the source, report prefix, and terminal marker
-from a repeatable-read snapshot. Connections use the configured libpq settings. -/
+from a repeatable-read snapshot.
+
+`Protected` uses the pure Lean interactive `Hydra.Sql.Session` mutation helpers
+(`beginAttemptConn`, `prelaunchAttemptConn`, `appendReportConn`,
+`appendReportsBatchConn`, `sealAttemptConn`) under `SELECT ... FOR UPDATE` with
+binary `bytea` bind parameters when connected via the persistent `libpq` pool.
+The five PL/pgSQL functions in `schema` remain only as a thin fallback for
+raw-`Transaction` callers without a `pg_service.conf` (`openWith`,
+`prelaunchWith` — e.g. `nixos-tests/CompletionHistory.lean`,
+`lean-tests/compute/PostgresPrelaunch.lean`, and
+`lean-tests/gateways/SealedMultiPageRecovery.lean`) and custom `psql` wrapper scripts. -/
 
 namespace Hydra.Evaluator.PostgresJournal
 
 open Journal
+open Hydra.Sql (ConnTx SqlParam)
 
 private def schema : String := r#"
 CREATE SCHEMA IF NOT EXISTS hydra_evaluation_journal;
@@ -60,14 +73,10 @@ CREATE OR REPLACE FUNCTION hydra_evaluation_journal.prelaunch_attempt(
 ) RETURNS text LANGUAGE plpgsql VOLATILE AS $prelaunch$
 DECLARE bound hydra_evaluation_journal.attempts%ROWTYPE;
 BEGIN
-  -- Compete on the same unique key as begin_attempt. Only a fresh insert
-  -- can establish prelaunch provenance.
   INSERT INTO hydra_evaluation_journal.attempts (invocation, number, source, outcome, prelaunch)
   VALUES (input_invocation, input_number, input_source, input_outcome, true)
   ON CONFLICT (invocation, number) DO NOTHING;
   IF FOUND THEN RETURN 'created'; END IF;
-  -- A separate READ COMMITTED statement sees a concurrent winner even
-  -- if it committed after our INSERT acquired its snapshot.
   SELECT * INTO STRICT bound FROM hydra_evaluation_journal.attempts
   WHERE invocation = input_invocation AND number = input_number FOR UPDATE;
   RETURN CASE
@@ -158,12 +167,17 @@ END; $seal$;
 private abbrev Execute := Hydra.Sql.Postgres.Transaction
 
 private def requireInitialized (install : Bool) : String :=
-  let lock := if install then "pg_advisory_xact_lock" else "pg_advisory_xact_lock_shared"
-  let missing := if install then "false" else
-    "to_regclass('hydra_evaluation_journal.attempts') IS NULL OR to_regclass('hydra_evaluation_journal.reports') IS NULL"
-  s!"DO $lock$ BEGIN PERFORM {lock}(hashtext('hydra_evaluation_journal.schema')); END $lock$;
+  if install then
+    Hydra.Sql.Postgres.withSchemaLockSql "hydra_evaluation_journal.schema" s!"
+      IF to_regclass('hydra_evaluation_journal.authority') IS NOT NULL THEN
+        RAISE EXCEPTION 'protected journal requires an explicit authority';
+      END IF;"
+  else
+    "DO $lock$ BEGIN PERFORM pg_advisory_xact_lock_shared(pg_catalog.hashtext('hydra_evaluation_journal.schema')); END $lock$;
     DO $legacy$ BEGIN
-      IF {missing} OR to_regclass('hydra_evaluation_journal.authority') IS NOT NULL THEN
+      IF to_regclass('hydra_evaluation_journal.attempts') IS NULL
+          OR to_regclass('hydra_evaluation_journal.reports') IS NULL
+          OR to_regclass('hydra_evaluation_journal.authority') IS NOT NULL THEN
         RAISE EXCEPTION 'protected journal requires an explicit authority';
       END IF;
     END $legacy$;"
@@ -188,6 +202,151 @@ private def parseOrdinal (decimal : String) : IO Nat :=
 
 private def attemptWhere (attempt : Attempt) : String :=
   s!"invocation = {attempt.invocation} AND number = {attempt.number}"
+
+private def attemptParams (attempt : Attempt) : Array SqlParam :=
+  #[.text (toString attempt.invocation), .text (toString attempt.number)]
+
+private def lockAttemptRow (tx : ConnTx) (attempt : Attempt) :
+    IO (Option (Nat × Option ByteArray)) := do
+  let some row ← tx.queryOneRow?
+    "SELECT next_ordinal::text, encode(outcome, 'hex')
+     FROM hydra_evaluation_journal.attempts
+     WHERE invocation = $1::numeric AND number = $2::numeric FOR UPDATE"
+    (attemptParams attempt) | return none
+  let some (some nextStr) := row[0]?
+    | throw (IO.userError "missing next_ordinal in PostgreSQL evaluation journal")
+  let next ← parseOrdinal nextStr
+  let outcome ← match row[1]? with
+    | some (some hex) => some <$> parseHex hex
+    | _ => pure none
+  return some (next, outcome)
+
+/-- Pure Lean `begin_attempt` executed interactively inside `tx` with binary
+`bytea` parameter binding. -/
+private def beginAttemptConn (tx : ConnTx) (attempt : Attempt) (source : ByteArray) :
+    IO BeginResult := do
+  let inserted ← tx.queryOneRow?
+    "INSERT INTO hydra_evaluation_journal.attempts (invocation, number, source)
+     VALUES ($1::numeric, $2::numeric, $3)
+     ON CONFLICT (invocation, number) DO NOTHING RETURNING 1"
+    (attemptParams attempt ++ #[.bytes source])
+  if inserted.isSome then return .created
+  let some row ← tx.queryOneRow?
+    "SELECT encode(source, 'hex') FROM hydra_evaluation_journal.attempts
+     WHERE invocation = $1::numeric AND number = $2::numeric FOR UPDATE"
+    (attemptParams attempt)
+    | throw (IO.userError "missing attempt row after conflict in PostgreSQL evaluation journal")
+  let some (some hex) := row[0]?
+    | throw (IO.userError "missing source in PostgreSQL evaluation journal")
+  return if (← parseHex hex) == source then .replayed else .conflict
+
+/-- Pure Lean `prelaunch_attempt` executed interactively inside `tx` with binary
+`bytea` parameter binding. -/
+private def prelaunchAttemptConn (tx : ConnTx) (attempt : Attempt)
+    (source outcome : ByteArray) : IO PrelaunchResult := do
+  let inserted ← tx.queryOneRow?
+    "INSERT INTO hydra_evaluation_journal.attempts (invocation, number, source, outcome, prelaunch)
+     VALUES ($1::numeric, $2::numeric, $3, $4, true)
+     ON CONFLICT (invocation, number) DO NOTHING RETURNING 1"
+    (attemptParams attempt ++ #[.bytes source, .bytes outcome])
+  if inserted.isSome then return .created
+  let some row ← tx.queryOneRow?
+    "SELECT encode(source, 'hex'), prelaunch, encode(outcome, 'hex')
+     FROM hydra_evaluation_journal.attempts
+     WHERE invocation = $1::numeric AND number = $2::numeric FOR UPDATE"
+    (attemptParams attempt)
+    | throw (IO.userError "missing attempt row after prelaunch conflict")
+  let (some (some srcHex), some (some preStr)) := (row[0]?, row[1]?)
+    | throw (IO.userError "invalid prelaunch row in PostgreSQL evaluation journal")
+  if (← parseHex srcHex) != source then return .conflict
+  if preStr != "t" && preStr != "true" then return .occupied
+  match row[2]? with
+  | some (some outHex) => return if (← parseHex outHex) == outcome then .replayed else .conflict
+  | _ => return .conflict
+
+/-- Pure Lean `append_report` executed interactively inside `tx` under
+`SELECT ... FOR UPDATE` with binary `bytea` parameter binding. -/
+private def appendReportConn (tx : ConnTx) (attempt : Attempt)
+    (ordinal : Nat) (report : ByteArray) : IO AppendResult := do
+  let some (currentNext, currentOutcome) ← lockAttemptRow tx attempt | return .unknown
+  if ordinal < currentNext then
+    let some row ← tx.queryOneRow?
+      "SELECT encode(report, 'hex') FROM hydra_evaluation_journal.reports
+       WHERE invocation = $1::numeric AND number = $2::numeric AND ordinal = $3::numeric"
+      (attemptParams attempt ++ #[.text (toString ordinal)])
+      | throw (IO.userError "missing committed report in PostgreSQL evaluation journal")
+    let some (some hex) := row[0]?
+      | throw (IO.userError "invalid committed report in PostgreSQL evaluation journal")
+    return if (← parseHex hex) == report then .replayed else .conflict
+  if currentOutcome.isSome then return .closed
+  if ordinal > currentNext then return .offsetAhead currentNext
+  tx.execParams
+    "INSERT INTO hydra_evaluation_journal.reports (invocation, number, ordinal, report)
+     VALUES ($1::numeric, $2::numeric, $3::numeric, $4)"
+    (attemptParams attempt ++ #[.text (toString ordinal), .bytes report])
+  tx.execParams
+    "UPDATE hydra_evaluation_journal.attempts SET next_ordinal = $3::numeric
+     WHERE invocation = $1::numeric AND number = $2::numeric"
+    (attemptParams attempt ++ #[.text (toString (currentNext + 1))])
+  return .appended
+
+/-- Pure Lean `append_reports_batch` executed interactively inside `tx` under
+`SELECT ... FOR UPDATE` with binary `bytea` parameter binding. -/
+private def appendReportsBatchConn (tx : ConnTx) (attempt : Attempt)
+    (start : Nat) (reports : Array ByteArray) : IO AppendResult := do
+  let some (currentNext, currentOutcome) ← lockAttemptRow tx attempt | return .unknown
+  if reports.isEmpty then
+    if start < currentNext then return .replayed
+    if currentOutcome.isSome then return .closed
+    if start > currentNext then return .offsetAhead currentNext
+    return .appended
+  let endOrd := start + reports.size
+  if start < currentNext then
+    let overlapEnd := min endOrd currentNext
+    let rows ← tx.queryCells
+      "SELECT ordinal::text, encode(report, 'hex') FROM hydra_evaluation_journal.reports
+       WHERE invocation = $1::numeric AND number = $2::numeric
+         AND ordinal >= $3::numeric AND ordinal < $4::numeric
+       ORDER BY ordinal"
+      (attemptParams attempt ++ #[.text (toString start), .text (toString overlapEnd)])
+    if rows.size != overlapEnd - start then return .conflict
+    for idx in [:rows.size] do
+      let some row := rows[idx]? | return .conflict
+      let (some (some ordStr), some (some hex)) := (row[0]?, row[1]?)
+        | return .conflict
+      let ord ← parseOrdinal ordStr
+      if ord != start + idx then return .conflict
+      let some expected := reports[idx]? | return .conflict
+      if (← parseHex hex) != expected then return .conflict
+  if endOrd ≤ currentNext then return .replayed
+  if currentOutcome.isSome then return .closed
+  if start > currentNext then return .offsetAhead currentNext
+  for idx in [currentNext - start : reports.size] do
+    let some rep := reports[idx]? | continue
+    tx.execParams
+      "INSERT INTO hydra_evaluation_journal.reports (invocation, number, ordinal, report)
+       VALUES ($1::numeric, $2::numeric, $3::numeric, $4)"
+      (attemptParams attempt ++ #[.text (toString (start + idx)), .bytes rep])
+  tx.execParams
+    "UPDATE hydra_evaluation_journal.attempts SET next_ordinal = $3::numeric
+     WHERE invocation = $1::numeric AND number = $2::numeric"
+    (attemptParams attempt ++ #[.text (toString endOrd)])
+  return .appended
+
+/-- Pure Lean `seal_attempt` executed interactively inside `tx` under
+`SELECT ... FOR UPDATE` with binary `bytea` parameter binding. -/
+private def sealAttemptConn (tx : ConnTx) (attempt : Attempt)
+    (terminal : Terminal ByteArray) : IO SealResult := do
+  let some (currentNext, currentOutcome) ← lockAttemptRow tx attempt | return .unknown
+  if let some existing := currentOutcome then
+    return if currentNext == terminal.reportCount && existing == terminal.outcome
+      then .replayed else .conflict
+  if terminal.reportCount != currentNext then return .countMismatch currentNext
+  tx.execParams
+    "UPDATE hydra_evaluation_journal.attempts SET outcome = $3
+     WHERE invocation = $1::numeric AND number = $2::numeric"
+    (attemptParams attempt ++ #[.bytes terminal.outcome])
+  return .sealed
 
 private def callAttempt (tx : Execute) (fn : String) (attempt : Attempt) (extra : String) : IO String :=
   tx s!"SELECT hydra_evaluation_journal.{fn}({attempt.invocation}, {attempt.number}, {extra});" false

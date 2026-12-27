@@ -9,7 +9,6 @@ import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.RemotePlanner
 import all HydraPlacementRpc.Grpc.Upload
 import all HydraPlacementRpc.Grpc.Upload.Client
-import all HydraPlacementRpc.Grpc.Upload.Server
 import all HydraPlacementRpcLaws.Grpc
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Callback

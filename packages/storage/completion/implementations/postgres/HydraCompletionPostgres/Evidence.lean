@@ -112,14 +112,11 @@ private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
     | .standalone => ""
     | .managed => s!"EXECUTE $managed${Hydra.Agent.RecoveryPostgres.schema .evidenced}$managed$;"
   let (route, provider) ← modeLiterals authority.mode
-  let provision := s!"DO $provision$ BEGIN
-      PERFORM pg_advisory_xact_lock(hashtext('{table}.schema'));
-      IF to_regnamespace('{table}') IS NOT NULL AND (
-        to_regclass('{table}.recoverable_requests') IS NULL OR to_regclass('{table}.recoverable_grants') IS NULL OR
-        to_regclass('{table}.slot_pool') IS NULL OR to_regclass('{table}.slot_grants') IS NULL
-      ) THEN RAISE EXCEPTION 'incomplete PostgreSQL evidenced pool'; END IF;
-      PERFORM set_config('hydra.new_evidence_pool', (to_regnamespace('{table}') IS NULL)::text, true);
-    END $provision$;"
+  let provision := Hydra.Sql.Postgres.withSchemaLockSql s!"{table}.schema" s!"  IF to_regnamespace('{table}') IS NOT NULL AND (
+    to_regclass('{table}.recoverable_requests') IS NULL OR to_regclass('{table}.recoverable_grants') IS NULL OR
+    to_regclass('{table}.slot_pool') IS NULL OR to_regclass('{table}.slot_grants') IS NULL
+  ) THEN RAISE EXCEPTION 'incomplete PostgreSQL evidenced pool'; END IF;
+  PERFORM set_config('hydra.new_evidence_pool', (to_regnamespace('{table}') IS NULL)::text, true);"
   let configure := s!"DO $configure$ BEGIN
       IF current_setting('hydra.new_evidence_pool')::boolean THEN
         ALTER TABLE {table}.slot_pool ADD COLUMN lineage uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -240,11 +237,13 @@ private def checkPolicy (destination : String) : String := s!"DO $policy$ BEGIN
 public def PublicationAuthority.openPublication (authority : PublicationAuthority) (destination : String) :
     IO LedgerLineage := do
   let pool := authority.pool
-  discard <| pool.adapter.execute s!"
-    SELECT pg_advisory_xact_lock(hashtext('{table}.publications'));
-    UPDATE {table}.publication_policy SET binding = {policyBytes destination}
-      WHERE singleton AND binding IS NULL AND NOT EXISTS (SELECT 1 FROM {table}.publications);
-    {checkPolicy destination}" false
+  discard <| pool.adapter.execute (Hydra.Sql.Postgres.withSchemaLockSql s!"{table}.publications" s!"
+  UPDATE {table}.publication_policy SET binding = {policyBytes destination}
+    WHERE singleton AND binding IS NULL AND NOT EXISTS (SELECT 1 FROM {table}.publications);
+  IF NOT EXISTS (SELECT 1 FROM {table}.publication_policy
+      WHERE singleton AND binding = {policyBytes destination}) THEN
+    RAISE EXCEPTION 'PostgreSQL native publication destination policy changed';
+  END IF;") false
   return pool.adapter.lineage
 
 private def Pool.terminal (pool : Pool) (target : Target) : IO String := do

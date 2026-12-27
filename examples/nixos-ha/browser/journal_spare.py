@@ -98,10 +98,10 @@ def check_capture(host, receipt, token, paths, index):
         SELECT invocation, number, next_ordinal, hex(source) AS source, CAST(outcome AS TEXT) AS outcome
         FROM hydra_eval_attempts
     """)
-    assert attempt == {"invocation": invocation, "number": "0", "next_ordinal": "1", "source": source.hex().upper(),
+    assert attempt == {"invocation": invocation, "number": "0", "next_ordinal": 1, "source": source.hex().upper(),
                        "outcome": '"completed"' if index else None}, attempt
     report, = history(host, "SELECT invocation, number, ordinal, CAST(report AS TEXT) AS job FROM hydra_eval_reports")
-    assert report["invocation"] == invocation and report["number"] == report["ordinal"] == "0"
+    assert report["invocation"] == invocation and report["number"] == "0" and report["ordinal"] == 0
     job = json.loads(report["job"])
     assert job["attrPath"] == ["greeting"] and (job["drvPath"], job["outputs"]["out"]) == paths
 

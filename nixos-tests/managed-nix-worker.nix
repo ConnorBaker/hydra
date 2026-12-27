@@ -252,7 +252,7 @@ in
             return int(machine.succeed(f"systemctl show --property=MainPID --value {name}.service").strip())
 
         def unit_scope(directory):
-            return "-".join(str(byte) for byte in json.loads(machine.succeed(f"cat {directory}/boundary.json")))
+            return machine.succeed(f"cat {directory}/boundary.json").strip()
 
         scope = unit_scope(boundary)
         executor = f"hydra-executor-{scope}-11-0-0.service"

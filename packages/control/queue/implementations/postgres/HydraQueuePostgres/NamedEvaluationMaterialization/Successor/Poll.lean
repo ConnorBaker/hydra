@@ -54,7 +54,8 @@ and attempts optional journal-quiescent predecessor retirement. -/
 public def poll (c : Roster.Config) (render : Render) (original : JournalAuthority.Id)
     {id : JournalAuthority.Id} (route : Protected ε id) (token : ByteArray)
     (settle : Option (ExecutionDecoder × (Seal → IO Bool)) := none)
-    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO Poll := do
+    (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO Poll := do
   let some (target, repair) := c.successor | throw (IO.userError "missing successor policy")
   unless target = id ∧ route.claimant = c.placement.claimant do throw (IO.userError "crossed successor route")
   let ops : NamedEvaluationMaterialization.Successor.PollOps IO Discovery Visit := {
@@ -75,7 +76,8 @@ public def poll (c : Roster.Config) (render : Render) (original : JournalAuthori
         else if view.winner.any (fun w => w.row.assignment == 1 && w.held) then
           discard <| store.authority.release d.receipt.successor.key 1
         if groupBudget.isSome then
-          discard <| GroupEvaluationBudget.Postgres.reconcileLane c.link.destination.writer
+          let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
+          discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session
             (fun sql _ => e.writer sql true) cfg.pin.identity
     active := Discovery.active
     visit := fun d => visitScheduled c.link c.scope c.placement original route d.request }
@@ -166,7 +168,8 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
     (source : Protected ε original) (replacement : Protected ε target)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none)
-    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO (Option Roster.Result) := do
+    (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO (Option Roster.Result) := do
   let (g, l) := (c.group, c.group.link)
   unless original.val == l.rule.authority && target == c.target &&
       source.claimant == g.placement.claimant && replacement.claimant == g.placement.claimant do
@@ -176,7 +179,7 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
     let runReconcile := Reconciliation.run {
       discover := discoverWith l g.scope g.placement original target token mkRender
       ordinary := Reconcile.visitGroupUsing l render g.scope token g.placement source
-        (originals l source decode quiescent (some sawUnreachable)) mkRender groupBudget
+        (originals l source decode quiescent (some sawUnreachable)) mkRender groupBudget groupService
       selected := fun d => ticket l true d.receipt
       active := Discovery.canSelect
       accept := selectGroup l render replacement
@@ -184,7 +187,8 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
         discard <| Selection.repairGroup l render d.intent target replacement.claimant mkRender
         if c.autoSettle then
           discard <| Settlement.settleSuccessorGroup l render g.scope g.placement
-            (original := original) (target := target) replacement decode quiescent token mkRender groupBudget
+            (original := original) (target := target) replacement decode quiescent token mkRender
+            groupBudget groupService
         else
           let cfg := l.evaluator.config
           let view ← ResourceReservedPostgres.Decision.read l.tx cfg.pin cfg.pool cfg.limits d.receipt.successor
@@ -194,14 +198,15 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
               let store ← ResourceReservedPostgres.reopen l.tx cfg.pool cfg.limits cfg.pin.identity
               discard <| store.authority.release d.receipt.successor.key 1
             if groupBudget.isSome then
-              discard <| GroupEvaluationBudget.Postgres.reconcileLane l.destination.writer
+              let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
+              discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session
                 (fun sql _ => l.evaluator.writer sql true) cfg.pin.identity
           | _ => pure () }
     if !c.autoRoute then runReconcile
     else try runReconcile catch originalErr =>
       let unreachable := isOriginalUnreachable originalErr || (← sawUnreachable.get)
       unless unreachable do throw originalErr
-      match ← AutoRoute.reserveInFlight l g.scope g.placement original replacement token groupBudget with
+      match ← AutoRoute.reserveInFlight l g.scope g.placement original replacement token groupBudget groupService with
       | .ineligible => throw originalErr
       | .existing _ | .reserved _ => runReconcile
 

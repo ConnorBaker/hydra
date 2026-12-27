@@ -38,7 +38,7 @@ with subtest("Only the browser enrolls the invocation, only the queue starts the
     source = producer.succeed(query(journal, "SELECT lower(hex(source)) FROM hydra_eval_attempts")).strip()
     assert source == citation["binding"]
     first = json.loads(producer.succeed(query(
-        journal, "SELECT CAST(report AS TEXT) FROM hydra_eval_reports WHERE ordinal='0'")))
+        journal, "SELECT CAST(report AS TEXT) FROM hydra_eval_reports WHERE ordinal=0")))
     assert first["drvPath"] == drv and first["attrPath"] == selection["name"] and first["outputs"] == {"out": output}
     if release_pin:
         assert release_oracle() == [drv, output]

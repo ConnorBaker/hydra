@@ -171,7 +171,8 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
     (token : ByteArray)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none)
-    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO SuccessorOutcome := do
+    (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO SuccessorOutcome := do
   let link ← verifiedGroup l
   let some d ← discoverWith link scope placement original target token mkRender
     | throw (IO.userError "missing grouped successor transfer")
@@ -196,7 +197,8 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
   let c := link.evaluator.config
   let syncGroupBudget : IO Unit := do
     if groupBudget.isSome then
-      discard <| GroupEvaluationBudget.Postgres.reconcileLane link.destination.writer
+      let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
+      discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session
         (fun sql _ => link.evaluator.writer sql true) c.pin.identity
   let view ← ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits d.receipt.successor
   let some winner := view.winner | throw (IO.userError "missing grouped successor winner")
@@ -339,7 +341,8 @@ public def retirePredecessorGroup (l : GroupLink) (scope : String)
     (source : Option (Protected ε original))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
     (token : ByteArray) (ev : PredecessorEvidence)
-    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO PredecessorResult := do
+    (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO PredecessorResult := do
   let link ← verifiedGroup l
   let some d ← discover link scope placement original target token
     | throw (IO.userError "missing grouped successor transfer")
@@ -350,7 +353,8 @@ public def retirePredecessorGroup (l : GroupLink) (scope : String)
   let pred := d.receipt.original.call.operation
   let syncGroupBudget : IO Unit := do
     if groupBudget.isSome then
-      discard <| GroupEvaluationBudget.Postgres.reconcileLane link.destination.writer
+      let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
+      discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session
         (fun sql _ => link.evaluator.writer sql true) link.evaluator.config.pin.identity
   -- Idempotent replay checks existing immutable retirement before contacting any producer.
   if let some (savedMode, savedBytes, stillHeld) ← readExistingRetirement link key then
@@ -474,7 +478,8 @@ public def disposeAbandonedPredecessor (l : GroupLink) (scope : String)
     (source : Option (Protected ε original))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
     (token : ByteArray) (ev : PredecessorEvidence)
-    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO AbandonedResult := do
+    (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO AbandonedResult := do
   let link ← verifiedGroup l
   let trigger ← Reconcile.groupTrigger link scope token placement
   let g ← Reconcile.originalGrant link trigger original placement.claimant
@@ -484,7 +489,8 @@ public def disposeAbandonedPredecessor (l : GroupLink) (scope : String)
   let c := link.evaluator.config
   let syncGroupBudget : IO Unit := do
     if groupBudget.isSome then
-      discard <| GroupEvaluationBudget.Postgres.reconcileLane link.destination.writer
+      let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
+      discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session
         (fun sql _ => link.evaluator.writer sql true) c.pin.identity
   let view ← ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits g.call
   unless view.receipt = some (.recorded (.granted 0)) do
@@ -610,7 +616,8 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
     (token : ByteArray) (ev : PredecessorEvidence)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none)
-    (groupBudget : Option GroupEvaluationBudget.Policy := none) : IO TakeoverResult := do
+    (groupBudget : Option GroupEvaluationBudget.Policy := none)
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO TakeoverResult := do
   let link ← verifiedGroup l
   unless original.val != target.val && replacement.claimant == placement.claimant do
     throw (IO.userError "invalid replacement authority for takeover")
@@ -622,7 +629,8 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
   let parent := PostgresSql.parentKey key
   let syncGroupBudget : IO Unit := do
     if groupBudget.isSome then
-      discard <| GroupEvaluationBudget.Postgres.reconcileLane link.destination.writer
+      let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
+      discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session
         (fun sql _ => link.evaluator.writer sql true) link.evaluator.config.pin.identity
   -- Idempotent replay: verify the saved transfer and requested replacement
   -- authority before checking or committing predecessor retirement.
@@ -688,21 +696,21 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
   let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextCall.request.descriptor)
   let quota := ResourceReservedPostgres.vector (limits.map fun lim => toString lim.maximum)
   let nextDescSql := blob nextCall.request.descriptor.toUTF8
-  let gtx := link.destination.writer
   let lro : Hydra.Sql.Postgres.Transaction := fun sql _ => link.evaluator.writer sql true
   let predGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity g.call
   let succGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity nextCall
   let stageToken? ← match groupBudget with
     | none => pure none
     | some policy =>
+      let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
       let tok ← Hydra.Hex.randomHex 32
-      discard <| GroupEvaluationBudget.Postgres.reconcileLane gtx lro c.pin.identity
+      discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session lro c.pin.identity
       let gd ← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand nextCall)
-      let staged ← GroupEvaluationBudget.Postgres.beginTakeoverSwap gtx policy predGid succGid 1
+      let staged ← GroupEvaluationBudget.Postgres.beginTakeoverSwap gSvc.session policy predGid succGid 1
         nextCall.request.claimant gd tok
       unless staged do
         throw (IO.userError "group evaluation budget saturated for takeover swap")
-      pure (some (policy, gd, tok))
+      pure (some (gSvc, policy, gd, tok))
   let seededReply ← try
     link.tx s!"{ResourceReservedPostgres.lock}
     DO $takeover$
@@ -790,11 +798,11 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     END $takeover$;
     SELECT current_setting('hydra.takeover_seeded')" false
   catch err =>
-    if let some (_, _, tok) := stageToken? then
-      discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap gtx lro predGid succGid tok).toBaseIO
+    if let some (gSvc, _, _, tok) := stageToken? then
+      discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap gSvc.session lro predGid succGid tok).toBaseIO
     throw err
-  if let some (policy, groupDemand, _) := stageToken? then
-    GroupEvaluationBudget.Postgres.completeTakeoverSwapWith gtx policy predGid succGid 1
+  if let some (gSvc, policy, groupDemand, _) := stageToken? then
+    GroupEvaluationBudget.Postgres.completeTakeoverSwapWith gSvc.session policy predGid succGid 1
       nextCall.request.claimant groupDemand
   let seeded ← match seededReply with
     | "true" | "t" => pure true

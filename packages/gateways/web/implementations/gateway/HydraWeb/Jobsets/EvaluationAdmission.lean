@@ -158,28 +158,24 @@ def PostgresPolicy.checkMode (policy : PostgresPolicy) : String :=
 private def bindPostgres (policy : PostgresPolicy) : String :=
   let binding := Hydra.Sql.Postgres.sqlUtf8Bytes policy.binding
   let pooled := if policy.pool.isSome then "true" else "false"
-  s!"
-    SELECT pg_advisory_xact_lock(hashtext('hydra_web_gateway.completion_mode'));
+  Hydra.Sql.Postgres.withSchemaLockSql "hydra_web_gateway.completion_mode" s!"
     CREATE SCHEMA IF NOT EXISTS hydra_web_gateway;
     CREATE TABLE IF NOT EXISTS hydra_web_gateway.evaluation_mode (
       singleton boolean PRIMARY KEY CHECK (singleton),
       binding bytea NOT NULL
     );
-    DO $bind_evaluation$
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM hydra_web_gateway.evaluation_mode) THEN
-        IF {pooled} THEN
-          LOCK TABLE hydra_jobset_run_registry.runs IN SHARE MODE;
-          IF EXISTS (SELECT 1 FROM hydra_jobset_run_registry.runs) THEN
-            RAISE EXCEPTION 'PostgreSQL evaluator admission requires an unused jobset registry';
-          END IF;
+    IF NOT EXISTS (SELECT 1 FROM hydra_web_gateway.evaluation_mode) THEN
+      IF {pooled} THEN
+        LOCK TABLE hydra_jobset_run_registry.runs IN SHARE MODE;
+        IF EXISTS (SELECT 1 FROM hydra_jobset_run_registry.runs) THEN
+          RAISE EXCEPTION 'PostgreSQL evaluator admission requires an unused jobset registry';
         END IF;
-        INSERT INTO hydra_web_gateway.evaluation_mode VALUES (true, {binding});
-      ELSIF NOT EXISTS (SELECT 1 FROM hydra_web_gateway.evaluation_mode
-          WHERE singleton AND binding = {binding}) THEN
-        RAISE EXCEPTION 'PostgreSQL jobset registry uses a different evaluator admission policy';
       END IF;
-    END $bind_evaluation$;"
+      INSERT INTO hydra_web_gateway.evaluation_mode VALUES (true, {binding});
+    ELSIF NOT EXISTS (SELECT 1 FROM hydra_web_gateway.evaluation_mode
+        WHERE singleton AND binding = {binding}) THEN
+      RAISE EXCEPTION 'PostgreSQL jobset registry uses a different evaluator admission policy';
+    END IF;"
 
 /-- Compare the immutable gateway policy and provision a dedicated evaluation
 pool in one transaction. The trigger registry is already provisioned. A

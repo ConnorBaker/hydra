@@ -5,6 +5,7 @@ public import HydraCompletionApi.Store
 public import HydraCompletionPostgres.Gate
 public import HydraSqlPostgres.Transaction
 public import HydraCompletionSql.Codec
+import HydraSqlPostgres.Codec
 
 /-! A PostgreSQL completion store executing transactions over an injected
 in-process `libpq` `Transaction` pool (`HydraSqlPostgresFfi`). The configured
@@ -15,8 +16,7 @@ namespace Hydra.Completion.Postgres
 
 open Hydra.Sql.Postgres (Transaction transactionOn)
 
-private def schema : String := r#"
-SELECT pg_advisory_xact_lock(hashtext('hydra_completion.schema'));
+private def schema : String := Hydra.Sql.Postgres.withSchemaLockSql "hydra_completion.schema" r#"
 CREATE SCHEMA IF NOT EXISTS hydra_completion;
 CREATE TABLE IF NOT EXISTS hydra_completion.requests (
   request_id numeric(20, 0) NOT NULL CHECK (request_id BETWEEN 0 AND 18446744073709551615),
@@ -51,8 +51,7 @@ END;
 $resolve$;
 "#
 
-private def guardedSchema : String := r#"
-SELECT pg_advisory_xact_lock(hashtext('hydra_completion.schema'));
+private def guardedSchema : String := Hydra.Sql.Postgres.withSchemaLockSql "hydra_completion.schema" r#"
 CREATE SCHEMA IF NOT EXISTS hydra_completion;
 CREATE TABLE IF NOT EXISTS hydra_completion.authorized_requests (
   request_id numeric(20, 0) NOT NULL CHECK (request_id BETWEEN 0 AND 18446744073709551615),
@@ -120,8 +119,7 @@ public def recoverableSchema (scope : RecoverableNamespace) : String :=
   let evidence := fun (sql : String) => match scope with
     | .reservedEvidence | .resourceLaunch => sql
     | _ => ""
-  s!"
-SELECT pg_advisory_xact_lock(hashtext('{schemaName}.schema'));
+  Hydra.Sql.Postgres.withSchemaLockSql s!"{schemaName}.schema" s!"
 CREATE SCHEMA IF NOT EXISTS {schemaName};
 CREATE TABLE IF NOT EXISTS {schemaName}.recoverable_requests (
   request_id numeric(20, 0) NOT NULL CHECK (request_id BETWEEN 0 AND 18446744073709551615),

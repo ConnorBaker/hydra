@@ -142,6 +142,7 @@ structure SuccessorEnv (ε : Type) (grouped : Bool) (id : JournalAuthority.Id) w
   placement : EvaluationEnrollment.Placement
   original : JournalAuthority.Id
   groupBudget : Option GroupEvaluationBudget.Policy := none
+  groupService : Option Hydra.Sql.Postgres.Service := none
 
 def readSuccessorRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
     (file : System.FilePath) (name : String) :
@@ -157,7 +158,7 @@ def runReserveRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
   let mut failed := false
   for request in requests do
     let result ← (Successor.reserveScheduled env.link env.scope env.placement env.original env.route request
-      (groupBudget := env.groupBudget)).toBaseIO
+      (groupBudget := env.groupBudget) (groupService := env.groupService)).toBaseIO
     let status := if result.isOk then "recorded" else "unconfirmed"
     failed := failed || !result.isOk
     IO.println s!"invocation {request.request} {status}"
@@ -232,7 +233,7 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
   | .visit file => (runVisitRequests file).run env
   | .autoRoute token =>
     match ← Successor.AutoRoute.reserveInFlight env.link env.scope env.placement env.original env.route token.toUTF8
-        (groupBudget := env.groupBudget) with
+        (groupBudget := env.groupBudget) (groupService := env.groupService) with
     | .existing _ => IO.println "existing"
     | .ineligible => IO.println "ineligible"
     | .reserved r =>

@@ -342,7 +342,7 @@ def interrupt_poller(binary, config, work, sql, wait_for, public, replay, row, t
             profile=producer["profile"], operation=producer["operation"], profileBinding=source.decode())
         opened = journal()
         assert int(opened["invocation"]) == invocation and int(opened["number"]) == int(opened["ordinal"]) == 0
-        assert opened["next_ordinal"] == "1" and opened["outcome"] is None and opened["prelaunch"] == 0
+        assert opened["next_ordinal"] == 1 and opened["outcome"] is None and opened["prelaunch"] == 0
         assert bytes.fromhex(opened["source"]) == b"\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + source
         job = json.loads(bytes.fromhex(opened["report"]))
         assert job["attrPath"] == json.loads(blob(intent["name"])) == ["greeting"]

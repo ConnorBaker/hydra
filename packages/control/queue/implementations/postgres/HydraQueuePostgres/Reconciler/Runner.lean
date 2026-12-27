@@ -87,6 +87,7 @@ private structure ReconcileEnv (ε : Type) where
   e : ManagedWarm.Ledger
   d : ManagedWarm.Ledger
   trust : Bool
+  groupService : Hydra.Sql.Postgres.Service
 
 private def ReconcileEnv.render {ε : Type} (env : ReconcileEnv ε) :=
   env.hooks.encodeOffer env.d.config.limits
@@ -104,7 +105,7 @@ private def runSuccessors {ε : Type} {grouped : Bool} (env : ReconcileEnv ε)
   let route := env.hooks.makeProtected id placement.claimant host port deadline budget
   runSuccessorAction env.render action
     ⟨env.cfg, destination, route, link, env.scope, placement, env.id,
-      env.cfg.managedWarmQueue.evaluationGroupBudget⟩
+      env.cfg.managedWarmQueue.evaluationGroupBudget, some env.groupService⟩
     (if grouped then some env.hooks.encodeOffer else none)
 
 private def parseEvidenceSpec {ε : Type} (env : ReconcileEnv ε) (spec : PredecessorEvidenceSpec) :
@@ -144,7 +145,7 @@ private def reconcileGrouped {ε : Type} (command : Command) (env : ReconcileEnv
     let replacement := env.hooks.makeProtected target c.evaluationPlacement.claimant host port deadline limit
     match ← Successor.Settlement.settleSuccessorGroup link env.render env.scope
         c.evaluationPlacement (original := env.id) (target := target) replacement
-        env.hooks.executionDecoder quiescent token.toUTF8 mkRender c.evaluationGroupBudget with
+        env.hooks.executionDecoder quiescent token.toUTF8 mkRender c.evaluationGroupBudget (some env.groupService) with
     | .open => IO.println (Json.mkObj [("status", .str "open")]).compress
     | .awaitingQuiescence => IO.println (Json.mkObj [("status", .str "awaiting-quiescence")]).compress
     | .settled key op decision released =>
@@ -156,7 +157,7 @@ private def reconcileGrouped {ε : Type} (command : Command) (env : ReconcileEnv
     let (source?, ev) ← parseEvidenceSpec env spec
     let res ← Successor.Settlement.retirePredecessorGroup link env.scope c.evaluationPlacement
       (original := env.id) (target := target) source? env.hooks.executionDecoder
-      quiescent token.toUTF8 ev c.evaluationGroupBudget
+      quiescent token.toUTF8 ev c.evaluationGroupBudget (some env.groupService)
     IO.println (Json.mkObj <| [("status", .str "retired")] ++ keyFields res.key ++
       [("operation", toJson (toString res.predecessor)), ("mode", toJson res.mode), ("released", toJson res.released)]).compress
     return
@@ -164,7 +165,7 @@ private def reconcileGrouped {ε : Type} (command : Command) (env : ReconcileEnv
     let (source?, ev) ← parseEvidenceSpec env spec
     let res ← Successor.Settlement.disposeAbandonedPredecessor link env.scope c.evaluationPlacement
       (original := env.id) source? env.hooks.executionDecoder
-      quiescent token.toUTF8 ev c.evaluationGroupBudget
+      quiescent token.toUTF8 ev c.evaluationGroupBudget (some env.groupService)
     IO.println (Json.mkObj <| [("status", .str "abandoned")] ++ keyFields res.key ++
       [("operation", toJson (toString res.operation)), ("mode", toJson res.mode), ("released", toJson res.released)]).compress
     return
@@ -174,7 +175,7 @@ private def reconcileGrouped {ε : Type} (command : Command) (env : ReconcileEnv
     let (source?, ev) ← parseEvidenceSpec env spec
     let res ← Successor.Settlement.fenceAndRouteSuccessor link env.scope c.evaluationPlacement
       (original := env.id) (target := target) source? replacement
-      env.hooks.executionDecoder quiescent token.toUTF8 ev mkRender c.evaluationGroupBudget
+      env.hooks.executionDecoder quiescent token.toUTF8 ev mkRender c.evaluationGroupBudget (some env.groupService)
     IO.println (Json.mkObj <| [("status", .str "taken-over")] ++ keyFields res.key ++
       [("predecessor", toJson (toString res.predecessor)), ("successor", toJson (toString res.successor)),
        ("frontier", toJson res.frontier), ("seededCursor", toJson res.seededCursor),
@@ -191,7 +192,7 @@ private def reconcileGrouped {ε : Type} (command : Command) (env : ReconcileEnv
       let original ← env.route
       let replacement := env.hooks.makeProtected target c.evaluationPlacement.claimant host port deadline limit
       let scan := Successor.GroupPoll.runOnce policy env.render original replacement
-        env.hooks.executionDecoder quiescent mkRender c.evaluationGroupBudget
+        env.hooks.executionDecoder quiescent mkRender c.evaluationGroupBudget (some env.groupService)
       runVisit env.json action (Successor.GroupPoll.reopen policy) pollRoster scan
         (fun _ => throw (IO.userError "group successor selection requires the installed roster"))
         (verifiedCommittedChild? link env.render env.scope c.evaluationPlacement env.id mkRender)
@@ -206,7 +207,7 @@ private def reconcileGrouped {ε : Type} (command : Command) (env : ReconcileEnv
   | .visit action =>
     let route ← env.route
     let visit := fun bytes => Reconcile.visitGroup link env.render env.scope bytes
-      c.evaluationPlacement route env.hooks.executionDecoder quiescent mkRender c.evaluationGroupBudget
+      c.evaluationPlacement route env.hooks.executionDecoder quiescent mkRender c.evaluationGroupBudget (some env.groupService)
     let verify := do
       Roster.Group.verify roster
       discard <| DurableQueue.PostgresCursor.observe env.e.writer (Roster.Group.cursor roster)
@@ -273,7 +274,8 @@ def runReconcile {ε : Type} (hooks : RunnerHooks ε) (psql path : String) (comm
   let scope := (toJson (cfg.project, cfg.jobset)).compress
   let e ← openLedger psql c.evaluator #[scope] .ordinary
   let d ← openLedger psql c.destination #[] .managedWarm
-  let env : ReconcileEnv ε := ⟨hooks, json, cfg, scope, id, e, d, cfg.trustDirectSuccess.getD false⟩
+  let groupService := c.destination.ledger.connection psql
+  let env : ReconcileEnv ε := ⟨hooks, json, cfg, scope, id, e, d, cfg.trustDirectSuccess.getD false, groupService⟩
   if grouped then reconcileGrouped command env
   else reconcileSingle command env
 

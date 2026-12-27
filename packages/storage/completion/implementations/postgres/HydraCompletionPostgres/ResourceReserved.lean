@@ -102,25 +102,22 @@ public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
     (launch : Option String) : IO String := do
   let managed := if launch.isSome then "TRUE" else "FALSE"
   let history := if launch.isSome then Postgres.RecoverableNamespace.resourceLaunch else scope
-  let prepare := s!"DO $prepare$ BEGIN
-      PERFORM pg_advisory_xact_lock(hashtext('{table}.schema'));
-      IF to_regnamespace('{table}') IS NOT NULL AND (
-          to_regclass('{table}.recoverable_requests') IS NULL OR to_regclass('{table}.recoverable_grants') IS NULL OR
-          to_regclass('{table}.pool') IS NULL OR to_regclass('{table}.slot_grants') IS NULL) THEN
-        RAISE EXCEPTION 'incomplete PostgreSQL named reservation history';
-      END IF;
-      -- PostgreSQL resolves relation names before evaluating AND. On first
-      -- install the pool does not exist yet, so plan this query only on reopen.
-      IF to_regnamespace('{table}') IS NOT NULL THEN
-        IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding})
-            OR (to_regclass('{table}.launches') IS NOT NULL) <> {managed}
-            OR EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.recoverable_requests'::regclass
-                 AND attname = 'success_reference' AND NOT attisdropped) <> {managed} THEN
-          RAISE EXCEPTION 'PostgreSQL named pool, limits or launch mode changed';
-        END IF;
-      END IF;
-      PERFORM set_config('hydra.fresh_pool', (to_regnamespace('{table}') IS NULL)::text, true);
-    END $prepare$;"
+  let prepare := Hydra.Sql.Postgres.withSchemaLockSql s!"{table}.schema" s!"  IF to_regnamespace('{table}') IS NOT NULL AND (
+      to_regclass('{table}.recoverable_requests') IS NULL OR to_regclass('{table}.recoverable_grants') IS NULL OR
+      to_regclass('{table}.pool') IS NULL OR to_regclass('{table}.slot_grants') IS NULL) THEN
+    RAISE EXCEPTION 'incomplete PostgreSQL named reservation history';
+  END IF;
+  -- PostgreSQL resolves relation names before evaluating AND. On first
+  -- install the pool does not exist yet, so plan this query only on reopen.
+  IF to_regnamespace('{table}') IS NOT NULL THEN
+    IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding})
+        OR (to_regclass('{table}.launches') IS NOT NULL) <> {managed}
+        OR EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.recoverable_requests'::regclass
+             AND attname = 'success_reference' AND NOT attisdropped) <> {managed} THEN
+      RAISE EXCEPTION 'PostgreSQL named pool, limits or launch mode changed';
+    END IF;
+  END IF;
+  PERFORM set_config('hydra.fresh_pool', (to_regnamespace('{table}') IS NULL)::text, true);"
   let install := s!"DO $install$ BEGIN
       IF current_setting('hydra.fresh_pool')::boolean THEN
         CREATE TABLE {table}.pool (singleton boolean PRIMARY KEY CHECK (singleton),
@@ -353,8 +350,8 @@ public def Row.position (row : Row) : Position := ⟨row.call.key, row.call.oper
 /-- The strict lexicographic order shared by both reservation inventories. -/
 public def Position.before (x y : Position) : Bool :=
   (compare x.key.request y.key.request
-    |>.then (compare (toString x.key.generation) (toString y.key.generation))
-    |>.then (compare (toString x.operation) (toString y.operation))) == .lt
+    |>.then (compare x.key.generation y.key.generation)
+    |>.then (compare x.operation y.operation)) == .lt
 
 /-- Apply the request bounds and optional exclusive cursor. -/
 public def Window.contains (w : Window) (after : Option Position) (r : Row) : Bool :=
@@ -395,7 +392,7 @@ private def decodeRow (json : Json) : Except String Row := do
     ← number (← fromJson? assignment), ← fromJson? charges⟩
 
 private def columns (qualifier : String) :=
-  s!"{qualifier}.request_id, {qualifier}.generation::text COLLATE \"C\", {qualifier}.operation::text COLLATE \"C\""
+  s!"{qualifier}.request_id, {qualifier}.generation, {qualifier}.operation"
 
 -- Successful comparison projection shared by held inventory and point reads.
 -- JSON drops PostgreSQL array bounds, so validate the index origin first.
@@ -407,7 +404,7 @@ private def grantRow (g slot : String) :=
 
 private def statement (w : Window) (after : Option Position) (limit : Nat) : IO String := do
   let lower := after.elim "" fun p =>
-    s!"AND ({columns "s"}) > ({p.key.request}, '{p.key.generation}', '{p.operation}')"
+    s!"AND ({columns "s"}) > ({p.key.request}, {p.key.generation}, {p.operation})"
   let historySql := (← IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse w.history)).sqlBytea
   return s!"SELECT json_build_array(encode(uuid_send(p.lineage), 'hex'), encode(p.binding, 'hex'),
       COALESCE((SELECT json_agg({grantRow "g" "g"} ORDER BY {columns "g"})

@@ -11,6 +11,7 @@ import HydraFoundation.Distinct
 import HydraFoundationIo.Async
 import HydraNixExecution.NativeResult
 import HydraPlacementRpc.Grpc
+import HydraPlacementRpc.Grpc.Upload.Client
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
@@ -743,7 +744,7 @@ private def readConfig (config : Json) : IO Gateway := do
 private def reconcile (terminate interrupt : Signal.Waiter) (gateway : Gateway) : IO Bool := do
   let .direct config (some remote) := gateway
     | throw (IO.userError "--reconcile requires a direct remote configuration")
-  let planner ← config.realizationPlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
+  let planner ← config.realizationPlanner.mapM Hydra.Scheduler.Grpc.Upload.configuredPlanner
   Jobsets.withReconciliation config remote (planner := planner) do
     IO.eprintln "Hydra reconciliation started"
     (Selectable.one #[
@@ -764,7 +765,7 @@ private def withService (gateway : Gateway) (serve : Jobsets.Service → IO Bool
       deadlineMs := publication.deadlineMs
       reader := publication.reader none })
   | .direct config none =>
-    let planner ← config.realizationPlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
+    let planner ← config.realizationPlanner.mapM Hydra.Scheduler.Grpc.Upload.configuredPlanner
     Jobsets.withLocalService config serve planner
   | .direct config (some remote) =>
     Jobsets.withRemoteService config remote serve

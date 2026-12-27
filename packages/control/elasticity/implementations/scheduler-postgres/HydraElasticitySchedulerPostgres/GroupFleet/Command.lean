@@ -3,7 +3,6 @@ module
 public import HydraElasticityPostgres.Managed.Intake
 public import HydraElasticitySchedulerPostgres.GroupFleet.Config
 public import HydraElasticitySchedulerPostgres.GroupFleet.Runtime
-public import HydraElasticitySchedulerPostgres.WarmPool.PostgresHost
 public import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 public import HydraElasticitySystemd.WarmPool
 public import HydraFoundation.Cli

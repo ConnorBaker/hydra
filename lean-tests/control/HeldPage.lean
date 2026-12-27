@@ -74,7 +74,7 @@ private def heldScope (pin : LedgerLineage) : Cursor.Scope :=
   {role := .realization 2 20 #[9, 11], pin, pool := "test", limits, mode := .ordinary}
 
 private def rounds (tx : Hydra.Sql.Postgres.Transaction) (pin : LedgerLineage) (phase db : String)
-    (newer old : Call) : IO Unit := do
+    (firstCall secondCall : Call) : IO Unit := do
   let s := heldScope pin
   let other := {s with role := .realization 2 20 #[17]}
   let empty := {s with role := .evaluation 1 #[("eval", "9")]}
@@ -101,7 +101,7 @@ private def rounds (tx : Hydra.Sql.Postgres.Transaction) (pin : LedgerLineage) (
     let crossed := {s with mode}
     reject (Cursor.openSource tx crossed 1)
     reject (IO.ofExcept (Cursor.decode crossed a))
-  unless decide (first.call = newer) && first.assignment == 1 do throw (IO.userError "wrong first grant")
+  unless decide (first.call = firstCall) && first.assignment == 0 do throw (IO.userError "wrong first grant")
   let alternate ← Cursor.openSource tx other 1
   reject (alternate.read (some a))
   reject ((← alternate.observe).advance a)
@@ -122,7 +122,7 @@ private def rounds (tx : Hydra.Sql.Postgres.Transaction) (pin : LedgerLineage) (
   let atA ← reopened.observe
   unless atA.after == some a do throw (IO.userError "roster order changed cursor")
   let (#[second], some b) ← reopened.read atA.after | throw (IO.userError "missing held suffix")
-  unless decide (second.call = old) && second.assignment == 0 do throw (IO.userError "wrong held suffix")
+  unless decide (second.call = secondCall) && second.assignment == 0 do throw (IO.userError "wrong held suffix")
   if phase == "seed" then
     -- A suppressed write at the original revision is no evidence of a competitor.
     discard <| tx s!"CREATE FUNCTION {pin.domain}.suppress_cursor() RETURNS trigger LANGUAGE plpgsql
@@ -169,7 +169,7 @@ def main (args : List String) : IO Unit := do
       let .committed ← authority.resolve newer.key newer.request.claimant 1 .succeeded
         | throw (IO.userError "missing terminal result")
   else unless phase == "recover" do throw (IO.userError "invalid phase")
-  rounds tx pin phase db newer old
+  rounds tx pin phase db other old
   let compare := fun expected => do
     let (rows, _) ← page 0 top none 16
     let localRows ← ResourceReservedSQLite.heldPage sqlite db top none 16 0 localPool.authority.lineage
@@ -181,13 +181,13 @@ def main (args : List String) : IO Unit := do
     unless decide (actual = expected) &&
         decide (actual = localRows.toList.map fun r => (r.call, r.assignment)) do
       throw (IO.userError "wrong order, comparison or assignment")
-  compare [(newer, 1), (old, 0), (other, 0), (next, 0), (high, 0)]
+  compare [(other, 0), (old, 0), (newer, 1), (next, 0), (high, 0)]
   let role := HeldRound.Role.realization 2 10 #[9, 11]
   let projected := HeldRound.Postgres.read tx role pin "test" limits
   let (grants, some resume) ← projected none 1 | throw (IO.userError "missing projected cursor")
   let (suffix, _) ← projected (some resume) 3
   unless decide (((grants ++ suffix).toList.map fun g => (g.call, g.assignment)) =
-      [(newer, 1), (old, 0), (other, 0), (next, 0)]) do
+      [(other, 0), (old, 0), (newer, 1), (next, 0)]) do
     throw (IO.userError "changed ordinary grant projection")
   reject (HeldRound.Postgres.read tx (.realization 2 top #[9, 11]) pin "test" limits (some resume) 3)
   let some localPin := localPool.authority.lineage | throw (IO.userError "missing SQLite lineage")
@@ -196,8 +196,8 @@ def main (args : List String) : IO Unit := do
     discard <| IO.Process.run { cmd := sqlite, args := #[db,
       "CREATE TABLE hydra_queue_registration_binding(singleton INTEGER PRIMARY KEY);
        INSERT INTO hydra_queue_registration_binding VALUES(1);"] }
-    joinedPage sqlite db localPin (.realization 2 10 #[9, 11, 17]) newer old
-    joinedPage sqlite db localPin (.evaluation 10 #[("gated", "9")]) newer old
+    joinedPage sqlite db localPin (.realization 2 10 #[9, 11, 17]) other old
+    joinedPage sqlite db localPin (.evaluation 10 #[("gated", "9")]) other old
   let source ← HeldRound.SQLite.openSource sqlite db role localPin 1
   let observed ← source.observe
   if phase == "seed" then
@@ -213,14 +213,14 @@ def main (args : List String) : IO Unit := do
       | throw (IO.userError "missing resumed held page")
     unless decide (resumed.call = old) && resumed.assignment == 0 do
       throw (IO.userError "ignored saved cursor while first grant was still held")
-    reject (source.read (some "2:10:10"))
+    reject (source.read (some "2:2:2"))
   let evaluation ← HeldRound.SQLite.openSource sqlite db (.evaluation 10 #[("test", "9")]) localPin 1
   unless (← evaluation.observe).after.isNone do throw (IO.userError "crossed role cursors")
   let ([a], some cursor) ← page 2 10 none 1 | throw (IO.userError "missing first page")
   let ([b, c], some last) ← page 2 10 (some cursor) 2 | throw (IO.userError "missing resumed page")
   let ([d], _) ← page 2 10 (some last) 2 | throw (IO.userError "wrong end of range")
-  unless decide ([a.call, b.call, c.call, d.call] = [newer, old, other, next]) &&
-      a.charges == #[some 1, some 0] && b.charges == #[some 1, none] do
+  unless decide ([a.call, b.call, c.call, d.call] = [other, old, newer, next]) &&
+      b.charges == #[some 1, none] && c.charges == #[some 1, some 0] do
     throw (IO.userError "changed page or lost explicit zero")
   let ([], none) ← page 3 9 none 2 | throw (IO.userError "expected empty interval")
   reject (page 2 top (some cursor) 2)
@@ -238,11 +238,11 @@ def main (args : List String) : IO Unit := do
       s!"UPDATE {pin.domain}.recoverable_grants SET expected = '{text}'
          WHERE request_id = 2 AND generation = 10 AND operation = 10" false
     setExpected "00"
-    reject (page 2 10 none 1)
+    reject (page 2 10 none 3)
     setExpected "0"
     for authority in [pg.authority, localPool.authority] do
       unless ← authority.release newer.key 1 do throw (IO.userError "release failed")
-    compare [(old, 0), (other, 0), (next, 0), (high, 0)]
+    compare [(other, 0), (old, 0), (next, 0), (high, 0)]
     -- A saved position still determines the suffix after the row itself settles.
     let ([row], _) ← page 2 10 (some cursor) 1 | throw (IO.userError "lost continuation")
     unless decide (row.call = old) do throw (IO.userError "skipped superseded grant")
@@ -258,17 +258,17 @@ def main (args : List String) : IO Unit := do
     let resumed ← Cursor.openSource tx (heldScope pin) 16
     let atMarker ← resumed.observe
     let (rows, some endMarker) ← resumed.read atMarker.after | throw (IO.userError "lost upper bound")
-    unless decide (rows.toList.map (·.call) = [old, other, next]) do
+    unless decide (rows.toList.map (·.call) = [old, next]) do
       throw (IO.userError "early wrap or crossed upper bound")
     let (fresh, _) ← resumed.read (some endMarker)
-    unless decide (fresh.toList.map (·.call) = [old, other, next, late]) do
+    unless decide (fresh.toList.map (·.call) = [other, old, next, late]) do
       throw (IO.userError "missing fresh upper bound")
     -- JSON alone would discard the array lower bound.
     for changed in ["'{1,0}'", "'[0:1]={1,NULL}'"] do
       discard <| tx s!"UPDATE {pin.domain}.slot_grants SET charges = {changed}::bigint[]
         WHERE request_id = 2 AND generation = 10 AND operation = 2" false
-      reject (page 2 10 none 1)
-      reject (projected none 1)
+      reject (page 2 10 none 2)
+      reject (projected none 2)
       reject (resumed.read atMarker.after)
     discard <| tx s!"DELETE FROM {pin.domain}.held_cursor" false
     reject (atMarker.advance endMarker)

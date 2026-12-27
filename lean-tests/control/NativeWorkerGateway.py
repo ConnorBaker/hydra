@@ -712,7 +712,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 "SELECT invocation, number, next_ordinal, ordinal, source, report, outcome "
                 "FROM hydra_eval_attempts JOIN hydra_eval_reports USING (invocation, number)"
             )
-        assert row[:5] == (str(run_id), "0", "1", "0", expected), row
+        assert row[:5] == (str(run_id), "0", 1, 0, expected), row
         report = json.loads(row[5])
         assert report["attrPath"] == ["job"] and report["system"] == system
         assert invocations.read_text().splitlines() == ["launch"]
@@ -734,7 +734,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 "SELECT invocation, number, next_ordinal, outcome IS NOT NULL, ordinal, report "
                 "FROM hydra_eval_attempts LEFT JOIN hydra_eval_reports USING (invocation, number)"
             ).fetchall()
-        assert rows == [(str(run_id), "0", "1", sealed, "0", source.read_bytes())], rows
+        assert rows == [(str(run_id), "0", 1, sealed, 0, source.read_bytes())], rows
         assert invocations.read_bytes() == source.read_bytes()
 
     def citation_and_grant():
@@ -1054,7 +1054,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                                       assignment=0, descriptor=descriptor.decode())
                 (report,), = journal.execute(
                     "SELECT report FROM hydra_eval_attempts JOIN hydra_eval_reports USING (invocation, number) "
-                    "WHERE invocation = ? AND number = '0' AND ordinal = '0' AND next_ordinal = '1' AND outcome = ?",
+                    "WHERE invocation = ? AND number = '0' AND ordinal = 0 AND next_ordinal = 1 AND outcome = ?",
                     (str(run_id), b'"completed"'))
                 reports.append(report)
         assert invocations.read_bytes() == b"".join(reports)

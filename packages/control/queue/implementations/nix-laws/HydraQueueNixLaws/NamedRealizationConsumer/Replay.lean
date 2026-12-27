@@ -34,7 +34,7 @@ open Hydra.Agent Hydra.RequestResolution Hydra.Controller.WorkerDispatch
 
 /-- The exact pure comparison passed to the worker dispatch client. -/
 public def matchesOutput (work : LaunchDescriptor.Expected) (e : Control.Evidence) : Bool :=
-  agrees work e
+  work.acceptsEvidence e
 
 /-- Only a local success offers application evidence. -/
 public def report (snapshot : Control.Snapshot) : WorkerObservation Control.Evidence Unit :=

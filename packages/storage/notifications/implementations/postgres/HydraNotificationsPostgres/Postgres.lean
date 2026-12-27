@@ -153,6 +153,17 @@ private def key (scope id : String) : String := s!"scope = {scope} AND id = {id}
 private def binding (dest payload : String) : String :=
   s!"destination = {dest} AND payload = {payload}"
 
+private def insertStmt (scope id dest payload : String) : String :=
+  s!"WITH written AS (INSERT INTO hydra_notifications.entries (scope, id, destination, payload)
+      VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING RETURNING 1)
+    {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" (key scope id) (binding dest payload)}"
+
+private def acknowledgeStmt (scope id dest payload evidence : String) : String :=
+  let matchesBinding := binding dest payload
+  s!"WITH written AS (UPDATE hydra_notifications.entries SET receipt = {evidence}
+      WHERE {key scope id} AND {matchesBinding} AND receipt IS NULL RETURNING 1)
+    {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" (key scope id) s!"{matchesBinding} AND receipt = {evidence}"}"
+
 private def insertSQL (scope id dest payload : String) : String :=
   mutation scope id s!"INSERT INTO hydra_notifications.entries (scope, id, destination, payload)
     VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING" (binding dest payload)
@@ -191,6 +202,19 @@ private def sortedAdvisoryLockSQL (scope : String) (ids : Array String) : String
       ) sorted
     ) locked;"
 
+private def runBatch (history : History) (scope : String) (entries : Array (String × String)) :
+    IO (Array WriteResult) := do
+  if entries.isEmpty then return #[]
+  let ids := entries.map Prod.fst
+  let stmts := entries.map fun (_, stmt) => stmt ++ ";"
+  let lockSql := sortedAdvisoryLockSQL scope ids
+  let body := lockSql ++ "\n" ++ String.intercalate "\n" stmts.toList
+  let lines := (← history.run body).splitOn "\n"
+  -- Drop the single lock-count line emitted by sortedAdvisoryLockSQL.
+  let resultLines := lines.drop 1
+  unless resultLines.length == entries.size do throw invalid
+  resultLines.toArray.mapM decodeWriteResult
+
 /-- Keep the scope, field types and canonical JSON codecs fixed for the life
 of each journal. Use distinct scopes for independent journals. Shared inbox
 IDs must include the publisher namespace. Pending rows follow binary order
@@ -212,44 +236,20 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
       let evidence ← literal receipt
       write history (acknowledgeSQL scope id dest payload evidence)
     recordBatch? := some fun rows => do
-      if rows.isEmpty then return #[]
-      let mut ids : Array String := #[]
-      let mut stmts : Array String := #[]
-      for row in rows do
+      let entries ← rows.mapM fun row => do
         let id ← literal row.id
         let dest ← literal row.binding.destination
         let payload ← literal row.binding.payload
-        ids := ids.push id
-        stmts := stmts.push s!"WITH written AS (INSERT INTO hydra_notifications.entries (scope, id, destination, payload)
-          VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING RETURNING 1)
-          {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" (key scope id) (binding dest payload)};"
-      let lockSql := sortedAdvisoryLockSQL scope ids
-      let body := lockSql ++ "\n" ++ String.intercalate "\n" stmts.toList
-      let lines := (← history.run body).splitOn "\n"
-      -- Drop the single lock-count line emitted by sortedAdvisoryLockSQL.
-      let resultLines := lines.drop 1
-      unless resultLines.length == rows.size do throw invalid
-      resultLines.toArray.mapM decodeWriteResult
+        return (id, insertStmt scope id dest payload)
+      runBatch history scope entries
     acknowledgeBatch? := some fun rows => do
-      if rows.isEmpty then return #[]
-      let mut ids : Array String := #[]
-      let mut stmts : Array String := #[]
-      for (row, receipt) in rows do
+      let entries ← rows.mapM fun (row, receipt) => do
         let id ← literal row.id
         let dest ← literal row.binding.destination
         let payload ← literal row.binding.payload
         let evidence ← literal receipt
-        let matchesBinding := binding dest payload
-        ids := ids.push id
-        stmts := stmts.push s!"WITH written AS (UPDATE hydra_notifications.entries SET receipt = {evidence}
-          WHERE {key scope id} AND {matchesBinding} AND receipt IS NULL RETURNING 1)
-          {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" (key scope id) s!"{matchesBinding} AND receipt = {evidence}"};"
-      let lockSql := sortedAdvisoryLockSQL scope ids
-      let body := lockSql ++ "\n" ++ String.intercalate "\n" stmts.toList
-      let lines := (← history.run body).splitOn "\n"
-      let resultLines := lines.drop 1
-      unless resultLines.length == rows.size do throw invalid
-      resultLines.toArray.mapM decodeWriteResult
+        return (id, acknowledgeStmt scope id dest payload evidence)
+      runBatch history scope entries
     lookup := fun id => do
       let answer ← history.run (lookupSQL scope (← literal id))
       JournalJson.lookup invalid answer

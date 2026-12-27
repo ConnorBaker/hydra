@@ -463,9 +463,4 @@ def readCanonicalJson {α : Type} [FromJson α] [ToJson α]
       throw (IO.userError s!"noncanonical {label}")
   return value
 
-/-- Sample `n` random bytes and encode them as a compact JSON array of byte integers. -/
-def randomByteArrayJson (n : Nat := 16) : IO String := do
-  let bytes ← IO.getRandomBytes n.toUSize
-  return (toJson (bytes.data.map UInt8.toNat)).compress
-
 end Hydra.Config

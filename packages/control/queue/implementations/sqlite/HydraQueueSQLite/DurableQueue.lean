@@ -182,7 +182,7 @@ private def selectRemote (config : Config) (openRemote : Option OpenRemotePlanne
     IO (Option (IO WindowCursor → PlannerSweep)) := do
   let some remote := config.remotePlanner | do ensure config.plannerWindowBytes.isNone "plannerWindowBytes requires remotePlanner"; return none
   let some openPlanner := openRemote | throw (IO.userError "no remote planner adapter supplied")
-  let windowBytes := config.plannerWindowBytes.getD (min remote.limits.requestBytes Hydra.Scheduler.Envelope.defaultBytes)
+  let windowBytes := config.plannerWindowBytes.getD remote.limits.plannerWindowBytes
   ensure (0 < windowBytes && windowBytes ≤ remote.limits.requestBytes) "plannerWindowBytes must be positive and within the client request limit"
   some <$> openPlanner remote windowBytes
 

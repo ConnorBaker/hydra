@@ -111,7 +111,7 @@ private def prelaunchAt (executable database : System.FilePath) (authority : Opt
     INSERT INTO hydra_eval_prelaunch (invocation, number) SELECT '{attempt.invocation}', '{attempt.number}' WHERE changes() = 1;
     SELECT CASE WHEN source <> {source} THEN 'conflict'
       WHEN NOT EXISTS (SELECT 1 FROM hydra_eval_prelaunch WHERE {attemptCondition attempt}) THEN 'occupied'
-      WHEN next_ordinal <> '0' OR outcome IS NOT {outcome} THEN 'conflict'
+      WHEN next_ordinal <> 0 OR outcome IS NOT {outcome} THEN 'conflict'
       WHEN changes() = 1 THEN 'created' ELSE 'replayed' END
     FROM hydra_eval_attempts WHERE {attemptCondition attempt};"
   match ← transaction executable database authority sql (write := true) with
@@ -133,7 +133,7 @@ public def readPrelaunch? (executable database : System.FilePath) (id : JournalA
   let key := attemptCondition request.attempt
   let sql := s!"CASE WHEN NOT EXISTS (SELECT 1 FROM hydra_eval_prelaunch WHERE {key}) THEN 'absent'
     WHEN EXISTS (SELECT 1 FROM hydra_eval_attempts WHERE {key}
-      AND source = {hexLiteral request.source} AND next_ordinal = '0' AND outcome = {hexLiteral Prelaunch.encodedOutcome})
+      AND source = {hexLiteral request.source} AND next_ordinal = 0 AND outcome = {hexLiteral Prelaunch.encodedOutcome})
       AND NOT EXISTS (SELECT 1 FROM hydra_eval_reports WHERE {key}) THEN 'replayed'
     ELSE 'conflict' END"
   match ← JournalAuthority.SQLite.observe? executable database id sql with
@@ -145,22 +145,27 @@ private def parseAppendReceipt (reply : String) : IO AppendResult :=
   IO.ofExcept <| (Journal.parseAppendReceipt parseOrdinalPure reply).mapError fun _ =>
     "invalid append receipt from SQLite evaluation journal"
 
+private def checkOrdinal (n : Nat) : IO Unit := do
+  unless n ≤ 9223372036854775807 do
+    throw (IO.userError "SQLite evaluation journal ordinal exceeds signed 64-bit bound")
+
 private def appendReport (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (attempt : Attempt) (ordinal : Nat) (report : ByteArray) : IO AppendResult := do
+  checkOrdinal (ordinal + 1)
   let report := hexLiteral report
   let sql := s!"
     INSERT INTO hydra_eval_reports (invocation, number, ordinal, report)
-    SELECT invocation, number, '{ordinal}', {report} FROM hydra_eval_attempts
-    WHERE {attemptCondition attempt} AND outcome IS NULL AND next_ordinal = '{ordinal}'
+    SELECT invocation, number, {ordinal}, {report} FROM hydra_eval_attempts
+    WHERE {attemptCondition attempt} AND outcome IS NULL AND next_ordinal = {ordinal}
     ON CONFLICT (invocation, number, ordinal) DO NOTHING;
-    UPDATE hydra_eval_attempts SET next_ordinal = '{ordinal + 1}' WHERE {attemptCondition attempt} AND changes() = 1;
+    UPDATE hydra_eval_attempts SET next_ordinal = {ordinal + 1} WHERE {attemptCondition attempt} AND changes() = 1;
     SELECT CASE WHEN changes() = 1 THEN 'appended' ELSE COALESCE((
       SELECT CASE WHEN r.report IS NOT NULL THEN CASE WHEN r.report = {report} THEN 'replayed' ELSE 'conflict' END
         WHEN a.outcome IS NOT NULL THEN 'closed'
-        WHEN (length(a.next_ordinal), a.next_ordinal) < (length('{ordinal}'), '{ordinal}') THEN 'ahead:' || a.next_ordinal
+        WHEN a.next_ordinal < {ordinal} THEN 'ahead:' || a.next_ordinal
         ELSE 'invalid' END
       FROM hydra_eval_attempts AS a LEFT JOIN hydra_eval_reports AS r
-        ON (r.invocation, r.number, r.ordinal) = (a.invocation, a.number, '{ordinal}')
+        ON (r.invocation, r.number, r.ordinal) = (a.invocation, a.number, {ordinal})
       WHERE {attemptCondition attempt "a."}
     ), 'unknown') END;"
   parseAppendReceipt (← transaction executable database authority sql (write := true))
@@ -168,61 +173,62 @@ private def appendReport (executable database : System.FilePath) (authority : Op
 private def appendReportsBatch (executable database : System.FilePath)
     (authority : Option JournalAuthority.Id) (attempt : Attempt) (start : Nat)
     (reports : Array ByteArray) : IO AppendResult := do
+  let endOrd := start + reports.size
+  checkOrdinal endOrd
   if reports.isEmpty then
     let sql := s!"
       SELECT COALESCE((
         SELECT CASE
-          WHEN (length('{start}'), '{start}') < (length(next_ordinal), next_ordinal) THEN 'replayed'
+          WHEN {start} < next_ordinal THEN 'replayed'
           WHEN outcome IS NOT NULL THEN 'closed'
-          WHEN (length(next_ordinal), next_ordinal) < (length('{start}'), '{start}') THEN 'ahead:' || next_ordinal
+          WHEN next_ordinal < {start} THEN 'ahead:' || next_ordinal
           ELSE 'appended' END
         FROM hydra_eval_attempts
         WHERE {attemptCondition attempt}
       ), 'unknown');"
     return ← parseAppendReceipt (← transaction executable database authority sql (write := true))
-  let endOrd := start + reports.size
   let mut values : Array String := #[]
   for i in [:reports.size] do
-    values := values.push s!"({i}, '{start + i}', {hexLiteral reports[i]!})"
+    values := values.push s!"({i}, {start + i}, {hexLiteral reports[i]!})"
   let valueList := String.intercalate ", " values.toList
   let sql := s!"
-    CREATE TEMP TABLE batch_reports (idx INTEGER PRIMARY KEY, ordinal TEXT NOT NULL, report BLOB NOT NULL) STRICT;
+    CREATE TEMP TABLE batch_reports (idx INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL, report BLOB NOT NULL) STRICT;
     INSERT INTO batch_reports (idx, ordinal, report) VALUES {valueList};
     INSERT INTO hydra_eval_reports (invocation, number, ordinal, report)
     SELECT a.invocation, a.number, b.ordinal, b.report
     FROM hydra_eval_attempts AS a JOIN batch_reports AS b
     WHERE {attemptCondition attempt "a."}
       AND a.outcome IS NULL
-      AND (length('{start}'), '{start}') <= (length(a.next_ordinal), a.next_ordinal)
-      AND (length(b.ordinal), b.ordinal) >= (length(a.next_ordinal), a.next_ordinal)
+      AND {start} <= a.next_ordinal
+      AND b.ordinal >= a.next_ordinal
       AND NOT EXISTS (
         SELECT 1 FROM batch_reports AS p
         LEFT JOIN hydra_eval_reports AS r
           ON (r.invocation, r.number, r.ordinal) = (a.invocation, a.number, p.ordinal)
-        WHERE (length(p.ordinal), p.ordinal) < (length(a.next_ordinal), a.next_ordinal)
+        WHERE p.ordinal < a.next_ordinal
           AND (r.report IS NULL OR r.report <> p.report)
       )
     ORDER BY b.idx
     ON CONFLICT (invocation, number, ordinal) DO NOTHING;
     CREATE TEMP TABLE batch_written (cnt INTEGER NOT NULL) STRICT;
     INSERT INTO batch_written VALUES (changes());
-    UPDATE hydra_eval_attempts SET next_ordinal = '{endOrd}'
+    UPDATE hydra_eval_attempts SET next_ordinal = {endOrd}
     WHERE {attemptCondition attempt}
       AND (SELECT cnt FROM batch_written) > 0
-      AND (length(next_ordinal), next_ordinal) < (length('{endOrd}'), '{endOrd}');
+      AND next_ordinal < {endOrd};
     SELECT COALESCE((
       SELECT CASE
         WHEN EXISTS (
           SELECT 1 FROM batch_reports AS p
           LEFT JOIN hydra_eval_reports AS r
             ON (r.invocation, r.number, r.ordinal) = (a.invocation, a.number, p.ordinal)
-          WHERE (length(p.ordinal), p.ordinal) < (length(a.next_ordinal), a.next_ordinal)
+          WHERE p.ordinal < a.next_ordinal
             AND (r.report IS NULL OR r.report <> p.report)
         ) THEN 'conflict'
         WHEN (SELECT cnt FROM batch_written) > 0 THEN 'appended'
-        WHEN (length('{endOrd}'), '{endOrd}') <= (length(a.next_ordinal), a.next_ordinal) THEN 'replayed'
+        WHEN {endOrd} <= a.next_ordinal THEN 'replayed'
         WHEN a.outcome IS NOT NULL THEN 'closed'
-        WHEN (length(a.next_ordinal), a.next_ordinal) < (length('{start}'), '{start}') THEN 'ahead:' || a.next_ordinal
+        WHEN a.next_ordinal < {start} THEN 'ahead:' || a.next_ordinal
         ELSE 'invalid' END
       FROM hydra_eval_attempts AS a
       WHERE {attemptCondition attempt "a."}
@@ -231,14 +237,15 @@ private def appendReportsBatch (executable database : System.FilePath)
 
 private def sealAttempt (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (attempt : Attempt) (terminal : Terminal ByteArray) : IO SealResult := do
+  checkOrdinal terminal.reportCount
   let outcome := hexLiteral terminal.outcome
   let count := terminal.reportCount
   let sql := s!"
     UPDATE hydra_eval_attempts SET outcome = {outcome}
-    WHERE {attemptCondition attempt} AND outcome IS NULL AND next_ordinal = '{count}';
+    WHERE {attemptCondition attempt} AND outcome IS NULL AND next_ordinal = {count};
     SELECT CASE WHEN changes() = 1 THEN 'sealed' ELSE COALESCE((
       SELECT CASE WHEN outcome IS NOT NULL THEN
-        CASE WHEN outcome = {outcome} AND next_ordinal = '{count}' THEN 'replayed' ELSE 'conflict' END
+        CASE WHEN outcome = {outcome} AND next_ordinal = {count} THEN 'replayed' ELSE 'conflict' END
         ELSE 'count-mismatch:' || next_ordinal END
       FROM hydra_eval_attempts WHERE {attemptCondition attempt}
     ), 'unknown') END;"
@@ -265,15 +272,16 @@ private def runPage (executable database : System.FilePath) (authority : Option 
 private def readPage (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (readOnly : Bool) (attempt : Attempt) (start maxCount : Nat) :
     IO (ReadResult ByteArray ByteArray ByteArray) := do
+  checkOrdinal start
   let invalid := IO.userError "invalid snapshot from SQLite evaluation journal"
   let (header, rows) ← runPage executable database authority maxCount readOnly invalid fun limit => s!"
-    SELECT COALESCE((SELECT CASE WHEN (length(next_ordinal), next_ordinal) < (length('{start}'), '{start}') THEN 'ahead:' || next_ordinal
+    SELECT COALESCE((SELECT CASE WHEN next_ordinal < {start} THEN 'ahead:' || next_ordinal
         WHEN outcome IS NULL THEN 'running:' || lower(hex(source))
         ELSE 'sealed:' || lower(hex(source)) || ':' || next_ordinal || ':' || lower(hex(outcome)) END
       FROM hydra_eval_attempts WHERE {attemptCondition attempt}), 'unknown');
     SELECT ordinal || ':' || lower(hex(report)) FROM hydra_eval_reports
-    WHERE {attemptCondition attempt} AND (length(ordinal), ordinal) >= (length('{start}'), '{start}')
-    ORDER BY length(ordinal), ordinal LIMIT {limit};"
+    WHERE {attemptCondition attempt} AND ordinal >= {start}
+    ORDER BY ordinal LIMIT {limit};"
   match header.splitOn ":", rows with
   | ["unknown"], [] => return .unknown
   | ["ahead", next], [] => return .offsetAhead (← parseOrdinal next)
@@ -301,23 +309,18 @@ private def boundedQuery (attempt : Attempt) (start limit budget : Nat) : String
   let key := attemptCondition attempt
   s!"
     SELECT coalesce((SELECT next_ordinal || ':' || CASE
-        WHEN (length(next_ordinal), next_ordinal) < (length('{start}'), '{start}') THEN 'ahead'
-        WHEN {metadata} + coalesce((SELECT length(report) FROM hydra_eval_reports WHERE {key} AND ordinal = '{start}'), 0) > {budget} THEN 'large'
+        WHEN next_ordinal < {start} THEN 'ahead'
+        WHEN {metadata} + coalesce((SELECT length(report) FROM hydra_eval_reports WHERE {key} AND ordinal = {start}), 0) > {budget} THEN 'large'
         WHEN outcome IS NULL THEN 'running:' || lower(hex(source))
         ELSE 'sealed:' || lower(hex(source)) || ':' || lower(hex(outcome)) END
       FROM hydra_eval_attempts WHERE {key}), 'unknown');
-    WITH current_width AS MATERIALIZED (
+    WITH requested AS MATERIALIZED (
       SELECT rowid AS k, ordinal, length(report) AS bytes FROM hydra_eval_reports
-      WHERE {key} AND length(ordinal) = length('{start}') AND ordinal >= '{start}' ORDER BY ordinal LIMIT {limit}),
-    longer AS (
-      SELECT rowid AS k, ordinal, length(report) AS bytes FROM hydra_eval_reports
-      WHERE {key} AND length(ordinal) > length('{start}')
-      ORDER BY length(ordinal), ordinal LIMIT ({limit} - (SELECT count(*) FROM current_width))),
-    sized AS (SELECT k, ordinal, sum(bytes) OVER (ORDER BY length(ordinal), ordinal) AS used
-      FROM (SELECT * FROM current_width UNION ALL SELECT * FROM longer))
+      WHERE {key} AND ordinal >= {start} ORDER BY ordinal LIMIT {limit}),
+    sized AS (SELECT k, ordinal, sum(bytes) OVER (ORDER BY ordinal) AS used FROM requested)
     SELECT ordinal || CASE WHEN used + (SELECT {metadata} FROM hydra_eval_attempts WHERE {key}) <= {budget}
       THEN ':' || lower(hex((SELECT report FROM hydra_eval_reports WHERE rowid = k))) ELSE ':!' END
-    FROM sized ORDER BY length(ordinal), ordinal;"
+    FROM sized ORDER BY ordinal;"
 
 /-- Read the longest whole prefix within a raw byte budget, counting the
 source and outcome once. Return none only when metadata or the first report
@@ -325,6 +328,7 @@ cannot fit. One guarded transaction covers lengths, payloads and the seal. -/
 public def readBounded (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (maxBytes : Nat) (attempt : Attempt) (start maxCount : Nat) :
     IO (Option (ReadResult ByteArray ByteArray ByteArray)) := do
+  checkOrdinal start
   let invalidMsg := "invalid bounded snapshot from SQLite evaluation journal"
   let (header, rows) ← runPage executable database authority maxCount false (IO.userError invalidMsg)
     (boundedQuery attempt start · maxBytes)
@@ -348,7 +352,7 @@ private def rangeQuery (attempt : Attempt) (ordinal offset limit metadataLimit :
         ELSE lower(hex(a.source)) || ':' || length(r.report) || ':' || lower(hex(substr(r.report, {offset + 1}, {limit}))) || ':' ||
           CASE WHEN a.outcome IS NULL THEN 'running' ELSE 'sealed:' || a.next_ordinal || ':' || lower(hex(a.outcome)) END END
       FROM hydra_eval_attempts AS a INNER JOIN hydra_eval_reports AS r ON (r.invocation, r.number) = (a.invocation, a.number)
-      WHERE {attemptCondition attempt "a."} AND r.ordinal = '{ordinal}' AND {offset} <= length(r.report)), 'absent');"
+      WHERE {attemptCondition attempt "a."} AND r.ordinal = {ordinal} AND {offset} <= length(r.report)), 'absent');"
 
 private def rangeReply (attempt : Attempt) (ordinal offset limit : Nat) (fields : List String) :
     Except String (BlobChunkResult (ReportHeader ByteArray) (Terminal ByteArray)) := do
@@ -367,7 +371,8 @@ private def rangeReply (attempt : Attempt) (ordinal offset limit : Nat) (fields 
 /-- Read one immutable report range and its metadata from a single SQLite
 statement. Slice the BLOB before encoding it for the process boundary. -/
 private def reportChunksAt (executable database : System.FilePath) (authority : Option JournalAuthority.Id) :
-    BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) := fun attempt ordinal offset limit metadataLimit =>
+    BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) := fun attempt ordinal offset limit metadataLimit => do
+  checkOrdinal ordinal
   runRangeQuery executable database authority offset limit (rangeQuery attempt ordinal offset limit metadataLimit)
     "invalid report chunk from SQLite evaluation journal" (rangeReply attempt ordinal offset limit)
 
@@ -382,7 +387,8 @@ resistance. The configured journal remains trusted for the bytes it returns.
 Hex-encode each slice before concatenation to preserve arbitrary BLOBs. -/
 public def terminalChunks (executable database : System.FilePath)
     (authority : Option JournalAuthority.Id) : BlobChunks TerminalHeader Empty :=
-    fun attempt count offset limit budget =>
+    fun attempt count offset limit budget => do
+  checkOrdinal count
   let invalid := "invalid terminal range from SQLite evaluation journal"
   runRangeQuery executable database authority offset limit s!"
     SELECT coalesce((SELECT CASE
@@ -392,7 +398,7 @@ public def terminalChunks (executable database : System.FilePath)
           lower(hex(sha3(source,256)) || hex(sha3(outcome,256))) || ':' ||
           lower(hex(substr(source, {offset + 1}, {limit})) ||
             hex(substr(outcome, max(0, {offset} - length(source)) + 1, min({limit}, max(0, {offset + limit} - length(source)))))) END
-      FROM hydra_eval_attempts WHERE {attemptCondition attempt} AND next_ordinal = '{count}' AND outcome IS NOT NULL), 'absent');"
+      FROM hydra_eval_attempts WHERE {attemptCondition attempt} AND next_ordinal = {count} AND outcome IS NOT NULL), 'absent');"
     invalid fun
   | [s, o, token, payload] => do
     let sourceSize ← parseOrdinalPure s
@@ -414,7 +420,7 @@ private def recordQuery (attempt : Attempt) (ordinal : Nat) (field : RecordField
           lower(hex(sha3(a.source,256)) || hex(sha3(r.report,256))) || ':' || lower(hex(substr({column}, {offset + 1}, {limit}))) || ':' ||
           CASE WHEN a.outcome IS NULL THEN 'open' ELSE a.next_ordinal || ':' || length(a.outcome) || ':' || lower(hex(sha3(a.outcome,256))) END END
       FROM hydra_eval_attempts AS a INNER JOIN hydra_eval_reports AS r ON (r.invocation, r.number) = (a.invocation, a.number)
-      WHERE {attemptCondition attempt "a."} AND r.ordinal = '{ordinal}' AND {offset} <= length({column})), 'absent');"
+      WHERE {attemptCondition attempt "a."} AND r.ordinal = {ordinal} AND {offset} <= length({column})), 'absent');"
 
 /-- Slice one BLOB per statement. Identify the immutable source and report
 independently of a later seal. As for terminal ranges, comparison relies on
@@ -422,7 +428,8 @@ trusted queries and collision resistance of each SHA3-256 fingerprint. -/
 public def recordChunks (executable database : System.FilePath)
     (authority : Option JournalAuthority.Id) :
     Attempt → Nat → RecordField → Nat → Nat → Nat → IO (BlobChunkResult RecordBlobHeader RecordSeal) :=
-    fun attempt ordinal field offset limit budget =>
+    fun attempt ordinal field offset limit budget => do
+  checkOrdinal ordinal
   let invalid := "invalid record range from SQLite evaluation journal"
   runRangeQuery executable database authority offset limit
     (recordQuery attempt ordinal field offset limit budget) invalid fun
@@ -450,7 +457,8 @@ authority-guarded statement. As for a sealed page, consistency relies
 on a trusted journal and collision resistance of the fingerprint. -/
 public def openSourceChunks (executable database : System.FilePath)
     (authority : Option JournalAuthority.Id) : BlobChunks OpenSourceHeader Empty :=
-    fun attempt next offset limit budget =>
+    fun attempt next offset limit budget => do
+  checkOrdinal next
   let invalid := "invalid source range from open SQLite evaluation journal"
   runRangeQuery executable database authority offset limit s!"
     SELECT coalesce((
@@ -459,7 +467,7 @@ public def openSourceChunks (executable database : System.FilePath)
           lower(hex(substr(source, {offset + 1}, {limit})))
         END
       FROM hydra_eval_attempts WHERE {attemptCondition attempt}
-        AND next_ordinal = '{next}' AND outcome IS NULL AND {offset} <= length(source)
+        AND next_ordinal = {next} AND outcome IS NULL AND {offset} <= length(source)
     ), 'absent');" invalid fun
   | [s, token, payload] => do
     let size ← parseOrdinalPure s

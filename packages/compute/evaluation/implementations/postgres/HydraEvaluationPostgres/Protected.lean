@@ -61,10 +61,7 @@ public def provision (psql : System.FilePath) (config : Config) (cap : Option Na
         CHECK (octet_length(source)::bigint + coalesce(octet_length(outcome), 0) <= {n});
       ALTER TABLE hydra_evaluation_journal.reports ADD CONSTRAINT report_budget
         CHECK (octet_length(report) <= {n});"
-  let reply ← tx s!"DO $install$ BEGIN
-      PERFORM pg_advisory_xact_lock(hashtext('hydra_evaluation_journal.schema'));
-      IF to_regnamespace('hydra_evaluation_journal') IS NOT NULL THEN RAISE EXCEPTION 'existing PostgreSQL evaluator history'; END IF;
-    END $install$;
+  let reply ← tx s!"{Hydra.Sql.Postgres.withSchemaLockSql "hydra_evaluation_journal.schema" "IF to_regnamespace('hydra_evaluation_journal') IS NOT NULL THEN RAISE EXCEPTION 'existing PostgreSQL evaluator history'; END IF;"}
     {schema} {budget}
     CREATE TABLE hydra_evaluation_journal.authority (
       singleton boolean PRIMARY KEY CHECK (singleton), identity bytea NOT NULL,
@@ -105,24 +102,44 @@ private def guarded (tx : Execute) (config : Config)
     END $verify$;
     {sql}" ro
 
+private def verifyAuthorityConn (tx : Hydra.Sql.ConnTx) (config : Config)
+    (id : JournalAuthority.Id) (cap : Option Nat) (readOnly : Bool) : IO Unit := do
+  let lock := if readOnly then "" else "FOR SHARE"
+  let capParam : Hydra.Sql.SqlParam := cap.elim .null (fun n => .text (toString n))
+  let targetBytes := (toJson (config.service, config.serviceFile.toString)).compress.toUTF8
+  let row ← tx.queryOneRow? s!"
+    SELECT 1 FROM hydra_evaluation_journal.authority
+    WHERE singleton AND identity = $1 AND target = $2 AND epoch = $3::numeric
+      AND cap IS NOT DISTINCT FROM $4::numeric AND NOT pg_is_in_recovery()
+      AND to_regclass('hydra_evaluation_journal.attempts') IS NOT NULL
+      AND to_regclass('hydra_evaluation_journal.reports') IS NOT NULL
+    {lock}"
+    #[.bytes id.val.toUTF8, .bytes targetBytes, .text (toString config.epoch), capParam]
+  unless row.isSome do
+    throw (IO.userError "wrong or stale PostgreSQL evaluator history")
+
 /-- Retain a checked, non-rebindable history for both producer and reader. -/
 public structure Protected (id : JournalAuthority.Id) where
   private mk ::
   private tx : String → Bool → IO String
+  private storeImpl : Store ByteArray ByteArray ByteArray
+  private prelaunchImpl : Prelaunch ByteArray ByteArray
 
 variable {id : JournalAuthority.Id}
 
 private def Protected.read (h : Protected id) (sql : String) : IO String :=
   h.tx sql true
 
-/-- Every invocation checks the pinned authority again. The provisioned
-constraints enforce the report and combined source/outcome admission caps. -/
+/-- Every invocation checks the pinned authority again. Uses the pure Lean
+interactive `Hydra.Sql.Session` implementation under `SELECT ... FOR UPDATE`
+when running against stock `psql` (`libpq` pool), falling back to the legacy
+PL/pgSQL functions for custom wrapper scripts. -/
 @[noinline] public def Protected.store (h : Protected id) : Store ByteArray ByteArray ByteArray :=
-  PostgresJournal.store h.tx
+  h.storeImpl
 
 /-- Compete with Begin on the very same attempt and epoch. -/
 @[noinline] public def Protected.prelaunch (h : Protected id) : Prelaunch ByteArray ByteArray :=
-  prelaunchAt h.tx
+  h.prelaunchImpl
 
 /-- A qualified read distinguishes absent history from a missing attempt. -/
 public def Protected.reader (h : Protected id) : JournalAuthority.Reader id :=
@@ -147,7 +164,29 @@ policy. Provisioning and epoch changes require separate operations. -/
 public def openProtected (psql : System.FilePath) (config : Config) (id : JournalAuthority.Id)
     (serverBytes : Nat) (cap : Option Nat) : IO (Protected id) := do
   if cap.any (· > serverBytes) then throw (IO.userError "evaluation admission exceeds server reconstruction budget")
-  let h : Protected id := ⟨guarded (← config.executor psql) config id cap⟩
+  let tx := guarded (← config.executor psql) config id cap
+  let useFfi ← Hydra.Sql.Postgres.useFfiClient psql
+  let service := (⟨config.service, config.serviceFile⟩ : Sql.Postgres.ServiceTarget).connection psql
+  let withAuthWrite {α : Type} (connFn : Hydra.Sql.ConnTx → IO α) : IO α :=
+    service.session.withWrite fun conn => do
+      verifyAuthorityConn conn config id cap false
+      connFn conn
+  let storeImpl : Store ByteArray ByteArray ByteArray :=
+    if useFfi then
+      { «begin» := fun attempt source => withAuthWrite (beginAttemptConn · attempt source)
+        append := fun attempt ordinal report => withAuthWrite (appendReportConn · attempt ordinal report)
+        appendBatch? := some fun attempt start reports =>
+          withAuthWrite (appendReportsBatchConn · attempt start reports)
+        «seal» := fun attempt terminal => withAuthWrite (sealAttemptConn · attempt terminal)
+        reader := ⟨readPage tx⟩ }
+    else
+      PostgresJournal.store tx
+  let prelaunchImpl : Prelaunch ByteArray ByteArray :=
+    if useFfi then
+      fun attempt source outcome => withAuthWrite (prelaunchAttemptConn · attempt source outcome)
+    else
+      prelaunchAt tx
+  let h : Protected id := ⟨tx, storeImpl, prelaunchImpl⟩
   h.verify
   return h
 

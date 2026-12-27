@@ -7,34 +7,18 @@ public import HydraTransportLaws.Grpc.Unary
 public import HydraPlacementRpcLaws.Grpc.Upload.History
 public import HydraPlacementLaws.Protocol.PlacementUpload
 public import HydraFoundationProof.WP
-public import HydraFoundationProof.Mutex
-import HydraTransportLaws.Proto.Strict
-import Std.Data.HashMap.Lemmas
 import all HydraPlacement.Snapshot
 import all HydraPlacement.Upload
-import all HydraPlacementLaws.Protocol.PlacementUpload
-import all HydraPlacementRpc.Envelope
 import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.RemotePlanner
 import all HydraPlacementRpc.Grpc.Upload
 import all HydraPlacementRpc.Grpc.Upload.Client
 import all HydraPlacementRpc.Grpc.Upload.Read
-import all HydraPlacementRpc.Grpc.Upload.Delivery
 import all HydraPlacementRpc.Grpc.Upload.Lifetime
 import all HydraPlacementRpc.Grpc.Upload.Response
-import all HydraPlacementRpc.Grpc.Upload.Server
-import all HydraPlacementRpc.Grpc.Upload.Table
-import all HydraPlacementRpc.Grpc.Upload.Transaction
-import all HydraPlacementRpcLaws.Grpc
-import all HydraPlacementRpcLaws.Grpc.Routes
 import all HydraPlacementRpcLaws.Grpc.Upload.History
 import all HydraTransport.Grpc
-import all HydraTransport.Grpc.Routes
 import all HydraTransportLaws.Grpc.Unary
-import all Grpc.Health
-import all HydraSessions.RequestReply
-import all Grpc.Server
-import all Init.Control.Except
 import all Init.Data.Nat.ToString
 
 /-! Direct refinement and safety proofs for positional placement upload:
@@ -58,10 +42,7 @@ open _root_.Grpc (Status)
 
 namespace Client
 
-open Hydra.Scheduler.Grpc (callNativeBefore headerValues)
-open Hydra.Scheduler.Grpc.Unary (received)
-open Proto.Wire (encodeVarint encodeString)
-open Hydra.Transport.Proto.Size (varint_grows)
+open Hydra.Scheduler.Grpc (callNativeBefore)
 open Hydra.WP hiding World
 open Std.WP
 open scoped Hydra.WP
@@ -279,63 +260,6 @@ private theorem run_success (ok : run endpoint deadline snapshot limits before =
     exact ⟨valid, opened.wire.upload_id, extent, startRead, last, sub, read, cleanup⟩
 
 end
-
-/-! ### Wire size bounds and Finish field checks -/
-
-private theorem varint_size (a b : ByteArray) (n : UInt64) :
-    (encodeVarint a n).size + b.size = a.size + (encodeVarint b n).size := by
-  fun_induction encodeVarint a n generalizing b
-  · rename_i _ _ small; rw [encodeVarint, dite_eq_left small]; simp [Nat.add_comm, Nat.add_left_comm]
-  · rename_i _ v _ large ih
-    conv_rhs => rw [encodeVarint, dite_eq_right large]
-    have h := ih (b.push ((v.toUInt8 &&& 0x7f) ||| 0x80)); simp only [ByteArray.size_push] at h ⊢; omega
-
-private theorem field_size (acc : ByteArray) (field : Nat) (bytes : ByteArray) :
-    (Proto.Wire.encodeBytes acc field bytes).size = acc.size + Grpc.fieldBytes field bytes.size := by
-  have key := varint_size acc ByteArray.empty ((field <<< 3) + Proto.Wire.WireType.lengthDelimited.toNat).toUInt64
-  have len := varint_size (Proto.Wire.encodeKey acc field .lengthDelimited)
-    (Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited) bytes.size.toUInt64
-  simp only [Proto.Wire.encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append, Grpc.fieldBytes,
-    Proto.Wire.encodeKey, ByteArray.size_empty] at *; omega
-
-/-- Generated Append encoder omits an empty requests field; nonempty batches add `fieldBytes 3`. -/
-private theorem append_size (token : String) (offset : Nat) (packed : ByteArray) :
-    (UploadInputPage.encode ⟨token, toString offset, packed⟩).size =
-      overhead token offset + (if packed.isEmpty then 0 else Grpc.fieldBytes 3 packed.size) := by
-  simp only [overhead, UploadInputPage.encode, UploadInputPage.iso, UploadInputPage.schema,
-    Hydra.Transport.Proto.ProtoSchema.MessageIso.encode,
-    Hydra.Transport.Proto.ProtoSchema.encodeSchema,
-    Hydra.Transport.Proto.ProtoSchema.encodeSchemaAux,
-    Hydra.Transport.Proto.ProtoSchema.encodeField,
-    Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-    Hydra.Transport.Proto.ProtoSchema.ScalarKind.isDefault,
-    Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne,
-    Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty,
-    Bool.false_or, Bool.not_false, ite_true,
-    show ByteArray.empty.isEmpty = true from rfl, Bool.not_true, Bool.false_eq_true, ite_false]
-  cases packed.isEmpty <;> simp [field_size]
-
-/-! ### Client session and protocol refinement -/
-
-/-- Matching producer, codec, and same-generation Read evidence for a submission. -/
-public def Matches (produces : Placement.Service.Producer) (call : Call) (snapshot : Snapshot)
-    (before : World) : Prop :=
-  ∀ token extent startRead, Submitted call snapshot before token extent startRead →
-    ∃ retained time, produces snapshot retained ∧ retained.snapshotId = snapshot.id ∧
-      Delivery.Codec snapshot retained ∧
-      Delivery.Matched call token snapshot startRead extent
-        ⟨⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩, time,
-          .finished (.ok (Delivery.encodeRows retained))⟩ ∧
-      (extent = 0 → retained.selected.size = 0)
-
-/-- With producer and delivery evidence, the returned plan realizes the service exchange. -/
-public theorem delivered {produces : Placement.Service.Producer}
-    (ok : run endpoint deadline snapshot limits before = .ok (.ok plan) after)
-    (source : Matches produces (endpoint deadline) snapshot before) :
-    Placement.Service.Delivered produces snapshot plan := by
-  obtain ⟨_, token, extent, startRead, _, submitted, read, _⟩ := run_success ok
-  obtain ⟨_, _, produced, id, codec, matched, empty⟩ := source token extent startRead submitted
-  exact (Delivery.delivered read produced id codec matched empty).2
 
 /-! ### Finish retry semantics -/
 

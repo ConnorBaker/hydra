@@ -29,7 +29,8 @@ private def observe (execute : String → IO String) (scope : String) : IO Windo
   let row ← execute s!"SELECT revision || ':' || lower(hex(anchor)) FROM hydra_queue_window_cursor WHERE scope = {scope};"
   let invalid := "unexpected SQLite selection cursor observation"
   let [revision, anchor] := row.splitOn ":" | throw (IO.userError invalid)
-  let revision ← Hydra.Sql.parseNatIO invalid revision
+  let revision ← IO.ofExcept (Hydra.Sql.parseCanonicalNat invalid invalid revision)
+  unless (revision == 0) == anchor.isEmpty do throw (IO.userError invalid)
   let after ← if anchor.isEmpty then pure none else some <$> Hydra.Sql.decodeTextBlobIO invalid anchor
   return { after, advance := advance execute scope revision }
 

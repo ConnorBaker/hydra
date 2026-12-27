@@ -34,8 +34,7 @@ public def Identity.valid (identity : Identity) : Bool :=
   identity.systemId > 0 && identity.systemId < UInt64.size && !identity.database.isEmpty &&
     !identity.database.contains '\x00'
 
-public def schema : String := r#"
-DO $$ BEGIN PERFORM pg_advisory_xact_lock(218913221, 0); END $$;
+public def schema : String := Hydra.Sql.Postgres.withSchemaLockSql "hydra_promotion_route.schema" r#"
 CREATE SCHEMA IF NOT EXISTS hydra_promotion_route;
 CREATE TABLE IF NOT EXISTS hydra_promotion_route.routes (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, scope bytea NOT NULL,

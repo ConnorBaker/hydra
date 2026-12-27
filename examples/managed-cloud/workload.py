@@ -132,7 +132,7 @@ with subtest("Register once while the poller is offline"):
     entry, = journal()
     assert int(entry["invocation"]) == intent["invocation"] == invocation
     assert int(entry["number"]) == int(entry["ordinal"]) == int(intent["ordinal"]) == int(intent["attempt"]) == 0
-    assert entry["next_ordinal"] == "1" and entry["outcome"] == '"completed"'
+    assert entry["next_ordinal"] == 1 and entry["outcome"] == '"completed"'
     binding = json.loads(decode(run["binding"]))["producer"]
     source = bytes(binding["journalSource"])
     assert json.loads(decode(producer["descriptor"])) == dict(

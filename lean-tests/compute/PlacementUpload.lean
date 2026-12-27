@@ -888,20 +888,21 @@ private def withServer (expected : Snapshot)
       fun _ => Hydra.Scheduler.Grpc.firstFitPlanner)
     (accepted : TCP.Socket.Client → IO Unit := fun _ => pure ())
     (record : UInt32 → Array Hpack.HeaderField → ByteArray → H2.StreamResponse → IO Unit :=
-      fun _ _ _ _ => pure ()) : IO Unit := do
+      fun _ _ _ _ => pure ())
+    (limits : Hydra.Scheduler.Envelope.Limits := .default) : IO Unit := do
   let calls ← IO.mkRef (0 : Nat)
   let planner : Snapshot → IO (Except Grpc.Status Snapshot.Plan) := fun snapshot => do
       expect (decide (snapshot = expected)) "the planner received a different logical snapshot"
       let index ← calls.modifyGet fun n => (n, n + 1)
       solve index snapshot
-  let base := Hydra.Scheduler.Grpc.nativeServer planner .default
+  let base := Hydra.Scheduler.Grpc.nativeServer planner limits
   let next : H2.StreamHandler ← if standalone then
-      pure (Hydra.Transport.Grpc.limitUnaryRequest Hydra.Scheduler.Envelope.Limits.default.requestWireBytes
+      pure (Hydra.Transport.Grpc.limitUnaryRequest limits.requestWireBytes
         (decorate base).handlerFor)
     else do
       let server ← Hydra.Scheduler.Grpc.Upload.register base
-        { active, retainedBytes := 1024 * 1024 } .default planner
-      pure (Hydra.Scheduler.Grpc.Upload.handler (decorate server) .default)
+        { active, retainedBytes := 1024 * 1024 } limits planner
+      pure (Hydra.Scheduler.Grpc.Upload.handler (decorate server) limits)
   let handler : H2.StreamHandler := fun stream headers body ended sent => do
     if ended then observe stream
     let reply ← next stream headers body ended sent
@@ -1550,6 +1551,69 @@ private def checkPageConnections : IO Unit := do
     submit
     next
 
+private def checkConfiguredPlanner : IO Unit := do
+  -- (a) A snapshot between defaultBytes (256 KiB) and requestBytes succeeds on a unary-only server.
+  let baseReqs := largePlacement.1.requests
+  let bigSnap : Snapshot := ⟨"configured-planner", #[⟨"cpu", 6144, 2⟩, ⟨"io", 9, 2⟩],
+    baseReqs ++ baseReqs.map (fun r => { r with id := r.id ++ "a" }) ++
+      baseReqs.map (fun r => { r with id := r.id ++ "b" })⟩
+  let bigPlan ← IO.ofExcept bigSnap.plan
+  let bigEncoded := Hydra.Scheduler.Grpc.encodeRequest bigSnap
+  expect (bigEncoded.size > Hydra.Scheduler.Envelope.defaultBytes && bigEncoded.size ≤ 1024 * 1024)
+    s!"expected configured-planner snapshot between 256 KiB and 1 MiB, got {bigEncoded.size}"
+  let unaryLimits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked (1024 * 1024) (1024 * 1024))
+  let plannerSnap : Snapshot := bigSnap
+  withServer (standalone := true) (limits := unaryLimits) plannerSnap fun addr calls => do
+    let lookups ← IO.mkRef 0
+    let resolve : Hydra.Transport.Grpc.AddressResolver := fun _ _ => do
+      lookups.modify (· + 1)
+      return #[.v4 addr]
+    let remote : Hydra.Scheduler.RemotePlanner :=
+      { host := "planner.test", port := addr.port.toNat, limits := unaryLimits, timeoutMs := 15000 }
+    let adviser ← Hydra.Scheduler.Grpc.Upload.configuredPlanner remote resolve
+    let plan ← IO.ofExcept (← adviser plannerSnap)
+    expect (decide (plan = bigPlan) && (← calls.get) == 1 && (← lookups.get) == 1)
+      "configuredPlanner failed to keep a >256KiB <=requestBytes snapshot on unary Plan"
+  -- (b) Oversized snapshot falls back to session-pinned upload: DNS resolves once even when rotating.
+  let small := bigSnap
+  let uploadLimit := bigEncoded.size - 1
+  expect (Hydra.Scheduler.Grpc.Upload.Client.finishBytes small.requests.size ≤ uploadLimit)
+    "expected Finish to fit within uploadLimit"
+  let uploadLimits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked uploadLimit (1024 * 1024))
+  let rawA := Hydra.Scheduler.Grpc.nativeServer (Hydra.Scheduler.Grpc.firstFitPlanner) uploadLimits
+  let srvA ← Hydra.Scheduler.Grpc.Upload.register rawA { active := 2, retainedBytes := 1024 * 1024 }
+    uploadLimits (fun s => do
+      expect (decide (s = small)) "unexpected snapshot on A"
+      Hydra.Scheduler.Grpc.firstFitPlanner s)
+  let callsB ← IO.mkRef 0
+  let rawB := Hydra.Scheduler.Grpc.nativeServer (Hydra.Scheduler.Grpc.firstFitPlanner) uploadLimits
+  let srvB ← Hydra.Scheduler.Grpc.Upload.register rawB { active := 2, retainedBytes := 1024 * 1024 }
+    uploadLimits (fun _ => do
+      callsB.modify (· + 1)
+      throw (IO.userError "upload split to backend B"))
+  let listenSrv := fun srv (k : SocketAddressV4 → IO Unit) => do
+    let listener ← TCP.Socket.Server.mk
+    try
+      listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+      listener.listen 8
+      let .v4 addr ← listener.getSockName | throw (IO.userError "expected IPv4")
+      let flag ← IO.mkRef false
+      let peer ← IO.asTask (prio := .dedicated)
+        (serve listener (Hydra.Scheduler.Grpc.Upload.handler srv uploadLimits) flag (fun _ => pure ()))
+      try k addr finally IO.cancel peer
+    finally listener.close
+  listenSrv srvA fun addrA => listenSrv srvB fun addrB => do
+    let lookups ← IO.mkRef 0
+    let resolve : Hydra.Transport.Grpc.AddressResolver := fun _ _ => do
+      let n ← lookups.modifyGet fun k => (k, k + 1)
+      return #[.v4 (if n == 0 then addrA else addrB)]
+    let remote : Hydra.Scheduler.RemotePlanner :=
+      { host := "planner.test", port := addrA.port.toNat, limits := uploadLimits, timeoutMs := 15000 }
+    let adviser ← Hydra.Scheduler.Grpc.Upload.configuredPlanner remote resolve
+    let plan ← IO.ofExcept (← adviser small)
+    expect (decide (plan = bigPlan) && (← lookups.get) == 1 && (← callsB.get) == 0)
+      s!"configuredPlanner did not pin upload session to single resolved peer (lookups={← lookups.get}, callsB={← callsB.get})"
+
 def main : IO Unit := do
   checkPageConnections
   checkRefusal
@@ -1581,5 +1645,6 @@ def main : IO Unit := do
   checkRetryRoute false
   checkRetryRoute true
   checkRetryStops
+  checkConfiguredPlanner
   withServer largePlacement.1 checkLargeUpload
   IO.println "positional native placement upload passed"

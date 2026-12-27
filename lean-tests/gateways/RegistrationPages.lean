@@ -978,7 +978,7 @@ private def jointPages (sqlite dir : System.FilePath) (missing := false) : IO Un
     "INSERT INTO hydra_native_worker_evidenced_scope VALUES (1, randomblob(32));"
   let (_, some active) ← Hydra.Agent.ReservationScope.observePinnedSQLite sqlite database .evidenced pin
     | throw (IO.userError "missing unit scope")
-  let target : Joint.Target := ⟨pin.identity, active, (toJson (Array.range 16)).compress, 13, 27, "local", (dir / "roots").toString⟩
+  let target : Joint.Target := ⟨pin.identity, active, "000102030405060708090a0b0c0d0e0f", 13, 27, "local", (dir / "roots").toString⟩
   let policy : Joint.Policy := ⟨#[rule], some target⟩
   let legacy : Joint.Policy := ⟨#[rule], none⟩
   expect (legacy.bytes == (Json.mkObj [("joint", toJson #[rule])]).compress.toUTF8) "changed old policy bytes"

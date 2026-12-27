@@ -209,7 +209,7 @@ def main(helpers, lean, test, evaluator, sqlite, bash, scheduler):
                             ("41", 1), ("42", 1)]
         common["unblock"](gate)
         wait(lambda: rows(journal, "SELECT next_ordinal,outcome IS NOT NULL FROM hydra_eval_attempts "
-                                   "WHERE invocation='62' AND number='1'") == [("1", 1)],
+                                   "WHERE invocation='62' AND number='1'") == [(1, 1)],
              "control producer completion")
         phase("finish")
         assert len(launches.read_text().splitlines()) == 3, "expected one launch per listener"

@@ -1,23 +1,177 @@
 module
 
 public import HydraCompletionApi.ResourceReservation.Json
-public import HydraElasticitySchedulerPostgres.WarmPool.PostgresHost
+public import HydraDirectoryPostgres.ExecutorDirectory
+public import HydraElasticity.WarmPool.Host
+public import HydraElasticityPostgres.Managed.Intake
+public import HydraElasticitySystemd.WarmPool
 public import HydraFoundation.Config
 public import HydraFoundation.Distinct
 public import HydraFoundation.Hex
 public import HydraNixExecution.LaunchScope
 public import HydraNixExecution.NativeResult
+public import HydraPlacement.Snapshot
+public import HydraPlacementRpc.Grpc
+public import HydraPlacementRpc.Grpc.Upload.Client
 public import HydraPlacementRpc.RemotePlanner
+public import HydraQueue.Directory.ExecutorDirectory
+public import HydraQueue.NamedRealizationConsumer.Route
+public import HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraQueueNix.NamedPlacement.Offer
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 public import HydraQueuePostgres.NamedRealizationConsumer
+public import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 public import HydraSqlPostgres.Service
 public import HydraTransport.Grpc
+public import HydraWorker.Control
 
 /-! Configuration types, strict JSON decoders, and route/policy helpers for
 PostgreSQL-backed scheduled realization and grouped managed warm fleets. -/
 
 @[expose] public section
+
+namespace Hydra.Controller.SchedulerPostgresHost
+
+open Hydra.Completion Hydra.Controller Hydra.Controller.NamedRealizationConsumer
+open Hydra.Controller.NamedRealizationConsumer.Postgres
+open Lean (FromJson Json fromJson?)
+
+-- A managed warm fleet has one named ledger, with independently pinned native
+-- and wire histories. Never translate a claim into an ordinary slot here.
+structure WarmConfig where
+  postgres : Hydra.Sql.Postgres.ServiceTarget
+  history : String
+  wireHistory : String
+  scope : String
+  pool : String
+  resourceLimits : Array ResourceReservation.Limit
+  claimants : Array UInt64
+  route : Route
+  profile : String
+  realizationBatch : Nat
+  controllerTerm : Option WarmPool.Postgres.Managed.Intake.Lease.Term := none
+  deriving FromJson
+
+structure AdmissionSource where
+  registry : Hydra.Sql.Postgres.ServiceTarget
+  evaluationOrigin : String
+  realizationOrigin : String
+  worker : String
+  admissionBatch : Nat
+
+structure AdmissionFields extends AdmissionSource where
+  controlledIntake : Option Bool := none
+  reserveWhileCold : Option Bool := none
+  remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
+  deriving FromJson
+
+inductive IntakeMode where
+  | live
+  | cold
+  | controlled
+  deriving BEq
+
+structure AdmissionConfig extends AdmissionSource where
+  mode : IntakeMode
+  eligibility : Option DurableQueue.RegistrationAdmission.Eligibility
+  planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan)
+
+-- The cursor advances over the whole considered page. Send every offer
+-- to the configured adviser or fail before that advancement.
+def AdmissionConfig.read (c : WarmConfig) (json : Json) (nix nixStore : System.FilePath) :
+    IO AdmissionConfig := do
+  let fields : AdmissionFields ← IO.ofExcept (fromJson? json)
+  let policy ← IO.ofExcept (DurableQueue.RealizationEligibility.readManagedWarm
+    json c.route fields.worker c.profile nix nixStore)
+  unless 0 < fields.admissionBatch && fields.admissionBatch ≤ 256 &&
+      !fields.worker.trimAscii.isEmpty do
+    throw (IO.userError "invalid managed warm admission scope")
+  let mode : IntakeMode ← match fields.controlledIntake.getD false, fields.reserveWhileCold.getD false with
+    | false, false => pure .live
+    | false, true => pure .cold
+    | true, false => pure .controlled
+    | true, true => throw (IO.userError "controlledIntake conflicts with reserveWhileCold")
+  if c.controllerTerm.isSome && mode != .controlled then
+    throw (IO.userError "expected controlled intake for a managed holder")
+  let adviser ← fields.remotePlanner.mapM Hydra.Scheduler.Grpc.Upload.configuredPlanner
+  return { fields.toAdmissionSource with
+    mode
+    eligibility := policy.map (·.eligibility)
+    planner := fun snapshot => do
+      if let some request := adviser then
+        unless snapshot.requests.isEmpty do return ← request snapshot
+      return snapshot.plan }
+
+def WarmConfig.validate (c : WarmConfig) : IO Unit := do
+  unless Hydra.Agent.LaunchDescriptor.validProfile c.profile do throw (IO.userError "invalid warm profile")
+  let r := c.route
+  if let some t := c.controllerTerm then
+    unless c.claimants == #[t.claimant] && t.claimant == r.claimant && t.history == c.history do
+      throw (IO.userError "crossed managed holder assignment")
+  unless r.valid && Hydra.Transport.Grpc.validClientHost r.host do
+    throw (IO.userError "expected a managed warm IPv4 or DNS endpoint")
+
+-- A configured reservation can wake a worker. A closed gate conveys
+-- no dispatch permission. Contraction retains the Service, withdrawal
+-- leaves a nonzero revision. The admission port also checks the pinned
+-- registration, worker enrollment, claimant and launch policy.
+inductive RouteState where
+  | disabled
+  | dormant
+  | serving
+  deriving BEq
+
+def routeState (id : ExecutorDirectory.Identity) (r : Route)
+    (gate : Option Hydra.Agent.WorkerInstance)
+    (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address) : RouteState := Id.run do
+  if snapshot.identity != id then return .disabled
+  let role := ExecutorDirectory.Role.realization r.claimant
+  match snapshot.lookup role with
+  | none =>
+    return if gate.isNone && snapshot.revision role == 0 then .dormant else .disabled
+  | some entry =>
+    if entry.draining || entry.route != ⟨r.host, r.port⟩ then return .disabled
+    let some actor := gate | return .dormant
+    return if entry.worker == actor then .serving else .disabled
+
+-- One fixed unit owns the entire one-claimant fleet and its directory.
+-- Keep operator intent separate from the immutable installation. Change
+-- the protected intent file only while every reconciler is fenced.
+structure HostConfig extends WarmConfig where
+  actuator : WarmPool.Systemd.Config
+  ss : System.FilePath
+  deriving FromJson
+
+def HostConfig.read (path : System.FilePath) : IO HostConfig := do
+  let c : HostConfig ← IO.ofExcept ((Json.parse (← IO.FS.readFile path)).bind fromJson?)
+  c.validate
+  ManagedWarm.validateInventoryBatch c.realizationBatch
+  unless c.claimants == #[c.route.claimant] && c.actuator.claimant == c.route.claimant &&
+      c.controllerTerm.all (fun t => t.installation == c.actuator.installation) &&
+      !c.actuator.installation.isEmpty && c.ss.isAbsolute do
+    throw (IO.userError "expected one fixed managed host and claimant")
+  let identity := (Lean.toJson [c.actuator.installation, c.history, c.wireHistory,
+    c.scope, c.pool, c.route.host, toString c.route.port, c.profile]).compress
+  return {c with actuator.installation := identity}
+
+def HostConfig.intent (c : HostConfig) : IO String := do
+  let path := System.FilePath.mk (c.actuator.journal.toString ++ ".desired")
+  unless (← path.symlinkMetadata).type == .file do throw (IO.userError "expected protected host intent")
+  return (← IO.FS.readFile path).trimAscii.toString
+
+def HostConfig.desired (c : HostConfig) : IO Bool := do
+  match ← c.intent with
+  | "running" => return true
+  | "stopped" => return false
+  | _ => throw (IO.userError "expected running or stopped")
+
+def HostConfig.fleet (c : HostConfig) : WarmPool.Postgres.Config :=
+  ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+
+def HostConfig.directoryId (c : HostConfig) : ExecutorDirectory.Identity :=
+  ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+
+end Hydra.Controller.SchedulerPostgresHost
 
 namespace Hydra.Controller.SchedulerPostgresHost.GroupFleet
 

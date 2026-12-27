@@ -282,7 +282,7 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
             [early_citation] = rows(work / "gateway.sqlite", reports)
             assert early_citation["name"] == ["left", "job"] and early_citation["ordinal"] > 0, early_citation
             [first_row] = rows(work / "journal-0.sqlite",
-                               "SELECT CAST(report AS TEXT) FROM hydra_eval_reports WHERE ordinal = '0'")
+                               "SELECT CAST(report AS TEXT) FROM hydra_eval_reports WHERE ordinal = 0")
             assert first_row["kind"] == "branchInventory", first_row
         wait_for(lambda: sorted(launches.read_text().splitlines()) == ["0", "1"], "both shards did not start")
         if protected:

@@ -16,6 +16,7 @@ import all HydraQueueSQLite.DurableQueue.Pins.Core
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraEvaluationApi.JournalAuthority
 import HydraEvaluationSQLite.Journal
+import HydraFoundation.Config
 import Lean.Data.Json
 
 /-! Consume existing named-capacity evaluator grants from a headless queue.
@@ -183,7 +184,7 @@ private structure Replacement where
   nextAttempt : Option Nat := none
   nextAt : Option Destination := none
   nextOperation : Nat
-  nextToken : Array Nat
+  nextToken : Hydra.Hex.HexBytes
   deriving FromJson
 
 private def Replacement.original (intent : Replacement) (maximumEvaluation : UInt64) :
@@ -192,9 +193,8 @@ private def Replacement.original (intent : Replacement) (maximumEvaluation : UIn
     | some attempt, none => pure (attempt, none) | none, some target => pure (target.attempt, some target.authority)
     | _, _ => throw "provide exactly one of nextAttempt or nextAt"
   unless intent.request ≤ maximumEvaluation.toNat &&
-      [intent.generation, intent.operation, intent.claimant, attempt, intent.nextOperation].all (· < UInt64.size) &&
-      intent.nextToken.all (· < 256) do
-    throw "invalid replacement request range, grant identifier, attempt or token"
+      [intent.generation, intent.operation, intent.claimant, attempt, intent.nextOperation].all (· < UInt64.size) do
+    throw "invalid replacement request range, grant identifier or attempt"
   return (⟨⟨intent.request.toUInt64, intent.generation.toUInt64⟩, intent.operation.toUInt64,
     ⟨intent.claimant.toUInt64, intent.expected, intent.descriptor⟩⟩, attempt.toUInt64, authority)
 
@@ -241,7 +241,7 @@ public def replaceFile (decode : ExecutionDecoder) (file request : System.FilePa
   DurableQueue.ensure (route.enablePrelaunch.getD false) "replacement requires a protected evaluator route"
   let (sqlite, store) ← openQueue config; checkHeadless config sqlite old.key
   let destination ← authority.mapM fun auth => Prod.snd <$> lookupBoundRoute configured auth "missing successor evaluator route" "missing protected successor evaluator route"
-  replace decode store protectedRoute old intent.assignment attempt intent.nextOperation.toUInt64 ⟨intent.nextToken.map UInt8.ofNat⟩ destination
+  replace decode store protectedRoute old intent.assignment attempt intent.nextOperation.toUInt64 intent.nextToken.bytes destination
 
 -- Nest the full replacement so the existing open-attempt command cannot
 -- interpret a sealed-attempt retry. The authority retains only the exact
@@ -300,7 +300,7 @@ public def retryFile (decode : ExecutionDecoder) (file request : System.FilePath
   let lineage := SQLiteHistory.atIdentity "hydra_resource_reserved" command.ledgerIdentity sqlite config.ledger
   checkHeadless config sqlite old.key (some lineage)
   let store ← ResourceReservedSQLite.openPinnedStore sqlite config.ledger config.pool config.resourceLimits lineage
-  let intent : JoinedRetry.Intent := ⟨old, replacement.assignment, attempt, replacement.nextOperation.toUInt64, ⟨replacement.nextToken.map UInt8.ofNat⟩⟩
+  let intent : JoinedRetry.Intent := ⟨old, replacement.assignment, attempt, replacement.nextOperation.toUInt64, replacement.nextToken.bytes⟩
   JoinedRetry.run decode store remote (·.quiescent false) intent (fun _ => command.matchesSeal) (fun previous assignment next => do
     checkHeadless config sqlite previous.key (some lineage)
     let work ← IO.ofExcept (NamedCapacity.interpret next.request.descriptor)

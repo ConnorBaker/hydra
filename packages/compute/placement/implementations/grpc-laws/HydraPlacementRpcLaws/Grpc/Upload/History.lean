@@ -1,21 +1,15 @@
 module
 
-public import HydraPlacementRpc.Grpc.Upload.Response
-public import HydraPlacementRpc.Grpc.Upload.Lifetime
-public import HydraPlacementRpc.Grpc.Upload.Read
-public import HydraPlacementRpc.Grpc.Upload.Delivery
-public import HydraPlacementRpc.Grpc.Upload.Table
+public import HydraPlacementRpc.Grpc.Upload
 public import HydraPlacementSession.Protocol.Placement.Service
 public import HydraPlacementSession.Protocol.PlacementUpload
 public import HydraPlacementRpcLaws.Grpc
 public import HydraFoundationProof.WP
-import Std.Data.HashMap.Lemmas
+import Std.Data.ExtTreeMap.Lemmas
 import all HydraPlacementRpc.Grpc.Upload.Response
 import all HydraPlacementRpc.Grpc.Upload.Lifetime
 import all HydraPlacementRpc.Grpc.Upload.Read
-import all HydraPlacementRpc.Grpc.Upload.Delivery
-import all HydraPlacementRpc.Grpc.Upload.Server
-import all HydraPlacementRpc.Grpc.Upload.Table
+import all HydraPlacementRpc.Grpc.Upload
 
 /-! Consolidated upload response reconstruction, entry lifetime, read trace,
 delivery provenance, and serialized table history proofs. -/
@@ -154,7 +148,7 @@ open _root_.Grpc (Status)
 /-- A sweep tests each entry independently of every other handle. -/
 public theorem lookup_sweep (entries : Entries) (key : String) (now idle : Nat) :
     (sweep entries now idle)[key]? = entries[key]?.filter (retain now idle) := by
-  simp only [sweep, Std.HashMap.getElem?_filter]
+  simp only [sweep, Std.ExtTreeMap.getElem?_filter]
   cases entries[key]? <;> simp [Option.pfilter, Option.filter]
 
 /-- The only computation permit consumes a complete receiving entry. -/
@@ -590,8 +584,8 @@ private theorem inserted {key : String} {old updated : Entry}
     ReflTransGen Step table[token]? (table.insert key updated)[token]? ∧
       Edit.Extends table[token]? (table.insert key updated)[token]? := by
   by_cases equal : token = key
-  · subst token; rw [Std.HashMap.getElem?_insert_self, found]; exact ⟨.single step, keeps⟩
-  · simp [Std.HashMap.getElem?_insert, Ne.symm equal]; exact ⟨.refl, same_entry⟩
+  · subst token; rw [Std.ExtTreeMap.getElem?_insert_self, found]; exact ⟨.single step, keeps⟩
+  · simp [Std.ExtTreeMap.getElem?_insert, Ne.symm equal]; exact ⟨.refl, same_entry⟩
 
 @[local spec low]
 private theorem call_Except {ε α : Type} (x : Except ε α) (post : α → Prop) (eposts : ε → Prop) :
@@ -663,14 +657,14 @@ private theorem accepted_step {op : Edit α} {result : α}
   cases op with
   | begin key _ _ =>
     change token ≠ key at same; obtain ⟨_, rfl⟩ := begin_run_ok ok
-    simp [Std.HashMap.getElem?_insert, Ne.symm same]; exact ⟨.refl, same_entry⟩
+    simp [Std.ExtTreeMap.getElem?_insert, Ne.symm same]; exact ⟨.refl, same_entry⟩
   | close _ => obtain ⟨_, _, _, found, _, close, _, rfl⟩ := close_run_ok ok; exact inserted found (.close close) (close_keeps close)
   | publish _ _ => obtain ⟨_, _, found, complete, _, rfl⟩ := publish_run_ok ok; exact inserted found (.returned complete) (return_keeps complete)
   | release key =>
     obtain ⟨_, found, released, _, rfl⟩ := release_run_ok ok
     by_cases eq : token = key
-    · subst token; rw [found, Std.HashMap.getElem?_erase_self]; exact ⟨.single (.released released), by simp [Edit.Extends]⟩
-    · simp [Std.HashMap.getElem?_erase, Ne.symm eq]; exact ⟨.refl, same_entry⟩
+    · subst token; rw [found, Std.ExtTreeMap.getElem?_erase_self]; exact ⟨.single (.released released), by simp [Edit.Extends]⟩
+    · simp [Std.ExtTreeMap.getElem?_erase, Ne.symm eq]; exact ⟨.refl, same_entry⟩
   | read _ => obtain ⟨_, _, _, _, found, _, _, _, rfl⟩ := read_run_ok ok; exact inserted found .read (by simp [Edit.Extends])
   | append _ _ =>
     obtain ⟨_, _, _, _, _, _, _, found, _, _, nonempty, hbr⟩ := append_run_ok ok

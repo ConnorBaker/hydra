@@ -117,7 +117,7 @@ def exercise(config, queue, journals, drv, output, rows, once, wait_for, request
         assert not rows(journals[1 - winner], f"SELECT 1 FROM hydra_eval_attempts {attempt}")
         (row,) = rows(journals[winner], f"""SELECT number,source,next_ordinal,outcome IS NOT NULL,ordinal,report
             FROM hydra_eval_attempts JOIN hydra_eval_reports USING(invocation,number) {attempt}""")
-        assert row[:5] == ("0", source, "1", 1, "0")
+        assert row[:5] == ("0", source, 1, 1, 0)
         report = json.loads(row[5])
         assert report["attrPath"] == ["job"] and report["drvPath"] == drv and report["outputs"] == {"out": str(output)}
         ((encoded, evidence),) = rows(registry, f"SELECT request_id,evidence FROM hydra_realization_intents {attempt}")

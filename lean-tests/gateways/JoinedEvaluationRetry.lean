@@ -172,7 +172,7 @@ private def retryReplacement (call : GrantCall) : Json :=
   Json.mkObj [("request", toJson 91), ("generation", toJson 0), ("operation", toJson 41),
     ("claimant", toJson 17), ("expected", Json.null), ("descriptor", toJson call.request.descriptor),
     ("assignment", toJson 0), ("nextAttempt", toJson 2), ("nextOperation", toJson 42),
-    ("nextToken", toJson (Array.replicate 32 12))]
+    ("nextToken", toJson (Hydra.Hex.HexBytes.mk ⟨Array.replicate 32 12⟩))]
 
 private def writeInstruction (file : System.FilePath) (identity service diagnostic : String)
     (payload : Json) : IO Unit :=
@@ -261,7 +261,7 @@ private def command {id : JournalAuthority.Id} (scheduler evaluator : String) (s
   let .refused ← invoke | throw (IO.userError "wrong diagnostic")
   let unrelated ← reservations sqlite dir store route call work fun number op => do
     let payload := (replacement.setObjVal! "nextAttempt" (toJson number.toNat)).setObjVal!
-      "nextToken" (toJson (Array.replicate 32 op.toNat))
+      "nextToken" (toJson (Hydra.Hex.HexBytes.mk ⟨Array.replicate 32 op.toNat.toUInt8⟩))
     write pin.identity unit "diagnostic" payload
     invoke
   write pin.identity unit "diagnostic" replacement

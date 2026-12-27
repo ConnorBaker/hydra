@@ -41,9 +41,13 @@ private theorem effect_acknowledge (raw : Raw) (row : RawRow) (receipt : String)
       | some r => by_cases eq : r = receipt <;> simp [effect, TwoStageLedger.Keyed.State.acknowledge, found, eq, tag]
     · simp [effect, TwoStageLedger.Keyed.State.acknowledge, found, same, tag]
 
+private theorem encodeLiteral_ok {α : Type} [ToJson α] [FromJson α] [DecidableEq α]
+    (h : Canonical α) (a : α) : encodeLiteral a = pure (encode a) := by
+  simp [encodeLiteral, h a invalid]
+
 private theorem literal_ok {α : Type} [ToJson α] [FromJson α] [DecidableEq α]
     (h : Canonical α) (a : α) : literal a = pure (blob (encode a)) := by
-  simp [literal, h a invalid, blob]
+  simp [literal, encodeLiteral_ok h a]
 
 private theorem decodeWriteResult_eq : decodeWriteResult = RawSql.decodeTag invalid :=
   RawSql.decodeTag_eq (fun a => by unfold decodeWriteResult; rfl)
@@ -146,7 +150,7 @@ public theorem Lookup.result {key : I} (h : Lookup history scope raw state key s
   let ⟨snap, _, run, frame⟩ := h
   RawSql.LookupSpec.result (invalid := invalid)
     ⟨toJournalSpec snap, ⟨_, frame, by unfold selectEntry encodeScope at run; exact run⟩⟩
-    (by simp only [History.store, literal_ok snap.key, Hydra.Sql.encodeBlob, pure_bind])
+    (by simp only [History.store, encodeLiteral_ok snap.key, Hydra.Sql.encodeBlob, pure_bind]; rfl)
 public theorem Pending.inventory (h : Pending history scope raw state s t) :
     ∃ rows, (history.store scope : Store I D P R).pending s = .ok rows t ∧
       (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup :=

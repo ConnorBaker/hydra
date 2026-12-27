@@ -235,6 +235,11 @@ private opaque queryRowsPreparedRaw (conn : @& Connection) (sql : @& String)
     (oids : @& ByteArray) (formats : @& ByteArray)
     (values : @& Array (Option ByteArray)) : IO (Array String)
 
+@[extern "hydra_pg_query_cells_prepared"]
+private opaque queryCellsPreparedRaw (conn : @& Connection) (sql : @& String)
+    (oids : @& ByteArray) (formats : @& ByteArray)
+    (values : @& Array (Option ByteArray)) : IO (Array (Array (Option String)))
+
 /-- Execute a single parameterized SQL query via uncached `PQexecParams` with
 typed binary/text parameter encoding and return trimmed `|`-delimited rows. -/
 public def queryLinesBinary (conn : Connection) (sql : String)
@@ -257,6 +262,13 @@ public def queryRowsPrepared (conn : Connection) (sql : String)
     (params : Array Param) : IO (Array String) := do
   let (oids, formats, values) ← encodeParams params
   queryRowsPreparedRaw conn sql oids formats values
+
+/-- Execute a single parameterized SQL query via the per-connection 64-slot LRU
+prepared statement cache and return null-preserving cell arrays (`none` for SQL `NULL`). -/
+public def queryCellsPrepared (conn : Connection) (sql : String)
+    (params : Array Param) : IO (Array (Array (Option String))) := do
+  let (oids, formats, values) ← encodeParams params
+  queryCellsPreparedRaw conn sql oids formats values
 
 /-- Check whether the connection currently has an active or aborted transaction. -/
 @[extern "hydra_pg_in_transaction"]

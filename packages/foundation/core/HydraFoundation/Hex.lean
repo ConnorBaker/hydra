@@ -152,6 +152,9 @@ public structure HexBytes where
   bytes : ByteArray
   deriving DecidableEq, BEq, Inhabited
 
+public instance : Hashable HexBytes where
+  hash value := hash value.bytes.data
+
 namespace HexBytes
 
 /-- Encode raw bytes as canonical lowercase hexadecimal text. -/

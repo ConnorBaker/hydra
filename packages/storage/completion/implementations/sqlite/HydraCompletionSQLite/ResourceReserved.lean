@@ -43,7 +43,7 @@ private def schema : String :=
       REFERENCES {tablePrefix}_grants (request_id, generation, operation)) STRICT;
   CREATE INDEX IF NOT EXISTS {tablePrefix}_charges_resource ON {tablePrefix}_charges (resource);
   CREATE INDEX IF NOT EXISTS {tablePrefix}_held_cursor ON
-    {tablePrefix}_grants(length(request_id), request_id, generation, operation) WHERE slot_held = 1;
+    {tablePrefix}_grants(length(request_id), request_id, length(generation), generation, length(operation), operation) WHERE slot_held = 1;
   COMMIT;"
 
 public def pairs (rows : Array (String × Nat)) : String :=
@@ -317,7 +317,7 @@ public def RecordedGrant.anchor (grant : RecordedGrant) : String :=
   s!"{grant.call.key.request}:{grant.call.key.generation}:{grant.call.operation}"
 
 private def tuple (key : Key) (operation : UInt64) : String :=
-  s!"({(toString key.request).length}, '{key.request}', '{key.generation}', '{operation}')"
+  s!"({(toString key.request).length}, '{key.request}', {(toString key.generation).length}, '{key.generation}', {(toString operation).length}, '{operation}')"
 
 private def decodeAnchor (anchor : String) : IO (Key × UInt64) := do
   let [request, generation, operation] := anchor.splitOn ":"
@@ -329,7 +329,7 @@ private def decodeAnchor (anchor : String) : IO (Key × UInt64) := do
 public def afterCondition (after : Option String) : IO String := do
   let some anchor := after | return ""
   let (key, operation) ← decodeAnchor anchor
-  return s!"AND (length(request_id), request_id, generation, operation) > {tuple key operation}"
+  return s!"AND (length(request_id), request_id, length(generation), generation, length(operation), operation) > {tuple key operation}"
 
 public def decodeRecordedGrant (line : String) : IO RecordedGrant := do
   let invalid := "unexpected named reservation inventory row"
@@ -367,8 +367,8 @@ private def checkLimit (limit : Nat) : IO Unit := do
 
 /-- Read one ordered, bounded page of still-charged allocations in the
 supplied request range. Include superseded and logically terminal holds.
-The cursor orders request identities numerically, then generation and
-operation text. A consumer rechecks each exact grant before acting. -/
+The cursor orders request identities, generations, and operations numerically.
+A consumer rechecks each exact grant before acting. -/
 public def heldPage (executable database : System.FilePath) (maximumRequest : UInt64)
     (after : Option String) (limit : Nat) (minimumRequest : UInt64 := 0)
     (lineage : Option LedgerLineage := none) : IO (Array HeldGrant) := do
@@ -381,7 +381,7 @@ public def heldPage (executable database : System.FilePath) (maximumRequest : UI
     FROM {tablePrefix}_grants WHERE slot_held = 1
       AND (length(request_id), request_id) <= ({maximum.length}, '{maximum}')
       AND (length(request_id), request_id) >= ({minimum.length}, '{minimum}') {after}
-    ORDER BY length(request_id), request_id, generation, operation LIMIT {limit};"
+    ORDER BY length(request_id), request_id, length(generation), generation, length(operation), operation LIMIT {limit};"
   Hydra.Sql.parseLines rows decodeRecordedGrant
 
 private structure Round where

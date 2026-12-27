@@ -126,12 +126,32 @@ interruption. -/
 public def isTransientTransportError (err : IO.Error) : Bool :=
   isTransientTransportMessage err.toString
 
+/-- Extract the numeric extended SQLite error code from `[SQLITE_ERRCODE N]`. -/
+public def extractSqliteErrcode (message : String) : Option Nat :=
+  match (message.splitOn "[SQLITE_ERRCODE ").drop 1 |>.getLast? with
+  | some rest =>
+    match rest.splitOn "]" with
+    | code :: _ => code.toNat?
+    | [] => none
+  | none => none
+
+/-- Classify a SQLite extended error code (`SQLITE_BUSY` = 5, `SQLITE_LOCKED` = 6,
+`SQLITE_CONSTRAINT_PRIMARYKEY` = 1555, `SQLITE_CONSTRAINT_UNIQUE` = 2067). -/
+public def classifySqliteErrcode (code : Nat) : Option SqlContentionKind :=
+  let primary := code &&& 0xff
+  if primary == 5 || primary == 6 then some .sqliteBusy
+  else if code == 1555 || code == 2067 then some .uniqueViolation
+  else none
+
 /-- Classify an error message into a structured `SqlContentionKind`.
-When an explicit SQLSTATE code is present, only `classifySqlState` is consulted
-so permanent schema errors (e.g. `42P01`) never fall through to substring matching. -/
+When an explicit SQLSTATE code or SQLite extended errcode is present, only the
+structured classifier is consulted so permanent schema errors never fall through
+to substring matching. -/
 public def classifyContentionMessage (message : String) : Option SqlContentionKind :=
   if let some code := extractSqlState message then
     classifySqlState code
+  else if let some errcode := extractSqliteErrcode message then
+    classifySqliteErrcode errcode
   else
     let lower := message.map Char.toLower
     if lower.contains "could not serialize access" then

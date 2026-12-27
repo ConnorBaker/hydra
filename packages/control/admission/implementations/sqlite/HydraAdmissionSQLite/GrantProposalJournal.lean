@@ -43,10 +43,6 @@ private def selectEntries : String := "
 SELECT json_array(request_id, generation, operation, claimant, expected,
   CAST(descriptor AS TEXT), receipt) FROM hydra_grant_proposals"
 
-private def decodeJsonUInt64 (json : Json) : IO UInt64 := do
-  let digits : String ← IO.ofExcept (fromJson? json)
-  Sql.decodeUInt64 digits
-
 private def parseEntry (row : String) : IO State := do
   let fields ← IO.ofExcept (Json.parse row >>= Json.getArr?)
   let #[request, generation, operation, claimant, expected, descriptor, receipt] := fields
@@ -57,9 +53,9 @@ private def parseEntry (row : String) : IO State := do
   let descriptor : String ← IO.ofExcept (fromJson? descriptor)
   let receipt : Option String ← IO.ofExcept (fromJson? receipt)
   buildState
-    (key := ⟨← decodeJsonUInt64 request, ← decodeJsonUInt64 generation⟩)
-    (operation := ← decodeJsonUInt64 operation)
-    (claimant := ← decodeJsonUInt64 claimant)
+    (key := ⟨← Hydra.Sql.decodeJsonUInt64 request, ← Hydra.Sql.decodeJsonUInt64 generation⟩)
+    (operation := ← Hydra.Sql.decodeJsonUInt64 operation)
+    (claimant := ← Hydra.Sql.decodeJsonUInt64 claimant)
     (expected := expected)
     (descriptor := descriptor)
     (receipt := receipt)

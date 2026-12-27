@@ -3,6 +3,7 @@ module
 public import HydraFoundation.Cli
 public import HydraFoundation.Config
 public import HydraFoundationIo.ServiceCli
+public import HydraNixApi.StoreUri
 public import HydraNixExecution.LaunchScope.InputRetention
 public import HydraNixExecution.NixExecutionBoundary.Admitted
 public import HydraStore.DerivationReplica
@@ -58,7 +59,7 @@ def loadScopes (launchScopes : Array LocalScope) (advertisedDerivationCaches : J
     let some scope := scopes[key]?
       | throw (IO.userError s!"no managed warm launch scope for advertised cache {repr key}")
     let selector ← IO.ofExcept url.getStr?
-    unless binaryCacheSelector selector do
+    unless Hydra.Store.Nix.binaryCacheSelector selector do
       throw (IO.userError s!"invalid advertised derivation cache for {repr key}")
     scopes := scopes.insert key { scope with cache := .direct ⟨nixStore, selector⟩ }
   return scopes

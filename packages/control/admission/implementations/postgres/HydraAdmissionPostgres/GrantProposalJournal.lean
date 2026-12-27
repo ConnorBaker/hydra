@@ -21,8 +21,8 @@ private abbrev State := GrantProposal.State UInt64 UInt64 String
 
 -- Provision scopes under the schema lock. The surrogate keeps arbitrary
 -- scope bytes out of the bounded PostgreSQL primary key index.
-private def initializeScope (nameSql : String) : String := s!"
-SELECT pg_advisory_xact_lock(hashtext('hydra_grant_proposals.schema'));
+private def initializeScope (nameSql : String) : String :=
+  Hydra.Sql.Postgres.withSchemaLockSql "hydra_grant_proposals.schema" r#"
 CREATE SCHEMA IF NOT EXISTS hydra_grant_proposals;
 CREATE TABLE IF NOT EXISTS hydra_grant_proposals.scopes (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -34,11 +34,11 @@ CREATE TABLE IF NOT EXISTS hydra_grant_proposals.calls (
   generation numeric(20,0) NOT NULL,
   operation numeric(20,0) NOT NULL,
   claimant numeric(20,0) NOT NULL,
-  expected text COLLATE \"C\",
+  expected text COLLATE "C",
   descriptor bytea NOT NULL CHECK (octet_length(descriptor) <= 16384),
-  receipt text COLLATE \"C\",
+  receipt text COLLATE "C",
   PRIMARY KEY (scope, request_id, generation, operation)
-);
+);"# ++ s!"
 INSERT INTO hydra_grant_proposals.scopes (name) VALUES ({nameSql})
   ON CONFLICT (name) DO NOTHING;
 SELECT id FROM hydra_grant_proposals.scopes WHERE name = {nameSql};"
@@ -80,10 +80,13 @@ private def exec (sql : String) (readOnly : Bool) : JournalM String := do
   let ctx ← read
   ctx.execute sql readOnly
 
+private def encodeDescriptorSql (text : String) : IO String := do
+  discard <| Sql.encodeDispatchDescriptor text
+  return Hydra.Sql.Postgres.sqlBytes text.toUTF8
+
 private def prepare (call : Call) : JournalM Preparation := do
   let ctx ← read
-  discard <| Sql.encodeDispatchDescriptor call.request.descriptor
-  let descSql := Hydra.Sql.Postgres.sqlBytes call.request.descriptor.toUTF8
+  let descSql ← encodeDescriptorSql call.request.descriptor
   -- A conflicting insert may commit after INSERT takes its snapshot. Read
   -- the winner in the next statement of this READ COMMITTED transaction.
   let answer ← exec s!"
@@ -111,8 +114,7 @@ private def settle (call : Call) (result : ReservedGrant.Result) : JournalM Sett
   let ctx ← read
   let .grant (.recorded receipt) := result | return .notRecorded
   let encoded := encodeReceipt receipt
-  discard <| Sql.encodeDispatchDescriptor call.request.descriptor
-  let descSql := Hydra.Sql.Postgres.sqlBytes call.request.descriptor.toUTF8
+  let descSql ← encodeDescriptorSql call.request.descriptor
   let key := condition ctx.scope call.key call.operation
   -- Test existence at the UPDATE snapshot. A preparation committed later
   -- must not turn an unknown call into a spurious conflict.

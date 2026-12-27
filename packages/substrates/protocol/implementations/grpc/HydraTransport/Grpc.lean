@@ -223,7 +223,7 @@ private def before [Inhabited α] (deadline : Nat) (action : Async α) : Async �
   return result
 
 private def withAddressesBefore [Inhabited α] (addresses : Array SocketAddress) (deadline : Nat)
-    (action : H2.ClientConn → Async α) (maxReceivedWireBytes : Option Nat) : Async α := do
+    (action : SocketAddress → H2.ClientConn → Async α) (maxReceivedWireBytes : Option Nat) : Async α := do
   let mut failure := IO.userError "the endpoint resolver returned no addresses"
   for address in addresses do
     if deadline ≤ (← IO.monoMsNow) then throw deadlineExpired
@@ -243,7 +243,7 @@ private def withAddressesBefore [Inhabited α] (addresses : Array SocketAddress)
             | none => pure transport
             | some limit => limitReceive transport limit
           let connection ← H2.Client.connectTransportAsync transport
-          action connection
+          action address connection
     finally
       socket.close
   throw failure
@@ -260,7 +260,7 @@ def Endpoint.withConnectionBefore [Inhabited α] (endpoint : Endpoint) (deadline
     throw (IO.userError "expected a gRPC host and nonzero port")
   (do
     let addresses ← before deadline (resolve endpoint.host endpoint.port)
-    withAddressesBefore addresses deadline action maxReceivedWireBytes : Async α).block
+    withAddressesBefore addresses deadline (fun _ connection => action connection) maxReceivedWireBytes : Async α).block
 
 /-- Allow one default-sized message plus the same amount for handshake,
 framing and control traffic. The message decoder still checks its own limit. -/
@@ -318,7 +318,7 @@ def Endpoint.callBefore (endpoint : Endpoint) (deadline : Nat) (service method :
 deadline policy. -/
 def withConnectionBefore [Inhabited α] (address : SocketAddressV4) (deadline : Nat)
     (action : H2.ClientConn → Async α) (maxReceivedWireBytes : Option Nat := none) : IO α :=
-  (withAddressesBefore #[.v4 address] deadline action maxReceivedWireBytes).block
+  (withAddressesBefore #[.v4 address] deadline (fun _ connection => action connection) maxReceivedWireBytes).block
 
 /-- Make a checked unary call before the same absolute connection deadline.
 The receive budget defaults to 8 MiB including all HTTP/2 traffic. -/
@@ -384,6 +384,33 @@ def UnaryEndpoint.callCheckedAddressBefore (spec : UnaryEndpoint) (host : String
   let checked ← withConnectionBefore address deadline
     (maxReceivedWireBytes := some spec.maxReceivedWireBytes)
     (checkedUnary spec host request)
+  return checked.map Subtype.val
+
+/-- Resolve `endpoint` once, connect with TCP-connect fallback, send one unary
+request, and return both the connected `SocketAddress` and the checked result
+so stateful multi-RPC sessions can pin subsequent calls to the same peer. -/
+def UnaryEndpoint.callCheckedSelectingBefore (spec : UnaryEndpoint) (endpoint : Endpoint)
+    (deadline : Nat) (request : ByteArray) (authority : String := endpoint.authority)
+    (resolve : AddressResolver := systemResolve) :
+    IO (Except String (SocketAddress × _root_.Grpc.CallResult)) := do
+  if endpoint.host.isEmpty || endpoint.host.contains '\x00' || endpoint.port == 0 then
+    throw (IO.userError "expected a gRPC host and nonzero port")
+  (do
+    let addresses ← before deadline (resolve endpoint.host endpoint.port)
+    let (addr, checked) ← withAddressesBefore addresses deadline
+      (fun addr connection => do
+        return (addr, ← checkedUnary spec authority request connection))
+      (maxReceivedWireBytes := some spec.maxReceivedWireBytes)
+    return checked.map fun r => (addr, r.val) : Async _).block
+
+/-- Send one unary request on an owned connection to an already-selected
+`SocketAddress` without invoking DNS resolution. -/
+def UnaryEndpoint.callCheckedSocketBefore (spec : UnaryEndpoint) (authority : String)
+    (address : SocketAddress) (deadline : Nat) (request : ByteArray) :
+    IO (Except String _root_.Grpc.CallResult) := do
+  let checked ← (withAddressesBefore #[address] deadline
+    (fun _ connection => checkedUnary spec authority request connection)
+    (maxReceivedWireBytes := some spec.maxReceivedWireBytes)).block
   return checked.map Subtype.val
 
 /-- Canonical 4-constructor error classification for unary gRPC client calls. -/

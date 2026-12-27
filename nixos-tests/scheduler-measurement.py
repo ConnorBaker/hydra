@@ -234,10 +234,10 @@ def trial(stack, tools, profile, root, advised, forecast):
     assert work["authority"] == worker
     source = b"\0hydra.jobset-operation.v1" + bytes(work["operation"]) + work["profileBinding"].encode()
     assert rows(journal, "SELECT invocation,number,source,next_ordinal,outcome FROM hydra_eval_attempts") == [
-        ("1", "0", source, "1", b'"completed"')]
+        ("1", "0", source, 1, b'"completed"')]
     [(ordinal, raw)] = rows(journal, "SELECT ordinal,report FROM hydra_eval_reports")
     result = json.loads(raw)
-    assert ordinal == "0" and result["attrPath"] == ["job"] and result["system"] == tools["system"]
+    assert ordinal == 0 and result["attrPath"] == ["job"] and result["system"] == tools["system"]
     assert result["drvPath"] and result["outputs"]["out"]
     return binding, {key: result[key] for key in ("attrPath", "name", "system", "drvPath", "outputs")}, {
         "trial": root.name, "forecast": advised, "worker": worker, "operation": chosen["operation"],

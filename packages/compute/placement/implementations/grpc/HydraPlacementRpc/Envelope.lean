@@ -36,6 +36,10 @@ public def Limits.checked (requestBytes replyBytes : Nat) : Except String Limits
 
 public def Limits.default : Limits := ⟨defaultBytes, defaultBytes⟩
 
+/-- Default unary `Plan` payload window ceiling before falling back to positional upload. -/
+public def Limits.plannerWindowBytes (limits : Limits) : Nat :=
+  min limits.requestBytes defaultBytes
+
 /-- Compressed request payload budget before the message frame. The wire
 budget includes an allowance for compression overhead. -/
 public def Limits.requestWireBytes (limits : Limits) : Nat :=

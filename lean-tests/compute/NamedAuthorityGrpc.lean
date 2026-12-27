@@ -126,16 +126,16 @@ private def checkManaged : IO Unit := do
   let approved : Managed.Command :=
     .winner (.approved grant "authority" "token" "{}" "receiver" "/registry")
   let scan : Managed.Command := .scan "scope" (some (1, 3, 1)) 2
-  -- The SQLite inventory compares canonical decimal text. "10" precedes "9".
-  let ten := ({d with request := 10}, "first")
-  let nine := ({d with request := 9}, "second")
+  -- The SQLite inventory compares numerically. 9 precedes 10.
+  let ten := ({d with request := 10}, "second")
+  let nine := ({d with request := 9}, "first")
   let claim : Managed.Command := .claim d "scope" "occurrence"
   let exchanges : List (Managed.Command × Managed.Result) := [
     (.read d, .read none), (.read d, .read (some ("scope", "occurrence", none))),
     (.read d, .read (some ("scope", "occurrence", some "evidence"))),
     (claim, .acquired), (claim, .alreadyClaimed), (claim, .refused),
     (.quiet d "scope" "occurrence" "evidence", .quiet true),
-    (.retire d "scope" "occurrence", .retire false), (scan, .scan #[ten, nine]),
+    (.retire d "scope" "occurrence", .retire false), (scan, .scan #[nine, ten]),
     (.winner (.dispatch 2 3), .winner .absent),
     (.winner (.dispatch 2 3), .winner (.dispatch 4 d.assignment d.descriptor)),
     (.winner (.retired grant), .winner (.retired d.descriptor d.assignment "scope" "occurrence" "evidence")),
@@ -160,7 +160,7 @@ private def checkManaged : IO Unit := do
     (claim, .quiet true), (approved, .winner (.dispatch 4 d.assignment d.descriptor)),
     (approved, .winner (.approved d.assignment false #[(4, 6, d.descriptor)] "{}")),
     (approved, .winner (.approved 1 false #[(4, 5, d.descriptor)] "{}")),
-    (scan, .scan #[nine, ten]), (scan, .scan #[ten, ten]),
+    (scan, .scan #[ten, nine]), (scan, .scan #[ten, ten]),
     (scan, .scan #[({d with request := 1, assignment := 1}, "cursor")]),
     (scan, .scan #[({d with claimant := 6}, "other")])]
   for (cmd, result) in bad do

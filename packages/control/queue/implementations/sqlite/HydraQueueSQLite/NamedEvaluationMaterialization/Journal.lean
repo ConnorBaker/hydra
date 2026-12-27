@@ -131,7 +131,7 @@ private def page (maximumRequest : UInt64) (after : Option String) (limit : Nat)
     FROM {tablePrefix}_grants AS grant_history WHERE assignment IS NOT NULL AND expected IS NULL AND {eligible}
       AND (length(request_id), request_id) <= ({maximum.length}, '{maximum}')
       AND NOT EXISTS (SELECT 1 FROM hydra_queue_materialized_grants AS completed WHERE (completed.request_id, completed.generation, completed.operation) = (grant_history.request_id, grant_history.generation, grant_history.operation))
-      {after} ORDER BY length(request_id), request_id, generation, operation LIMIT {limit};"
+      {after} ORDER BY length(request_id), request_id, length(generation), generation, length(operation), operation LIMIT {limit};"
   liftM (m := IO) (Hydra.Sql.parseLines rows decodeRecordedGrant)
 
 -- Include completed grants so that finishing the last one cannot lower the

@@ -44,7 +44,7 @@ def evaluation_history(receipts, unfinished=None):
     """)
     reports = read("""
         SELECT invocation, number, ordinal, hex(report) AS report
-        FROM hydra_eval_reports ORDER BY length(invocation), invocation, length(ordinal), ordinal
+        FROM hydra_eval_reports ORDER BY length(invocation), invocation, ordinal
     """)
     operations = set()
     for row, attempt, report in zip(receipts, attempts, reports, strict=True):
@@ -59,8 +59,8 @@ def evaluation_history(receipts, unfinished=None):
         else:
             assert bytes.fromhex(attempt["outcome"]) == b'"completed"'
         assert attempt["invocation"] == str(row["invocation"]) and attempt["number"] == "0"
-        assert attempt["next_ordinal"] == "1" and report["invocation"] == attempt["invocation"]
-        assert report["ordinal"] == report["number"] == "0"
+        assert attempt["next_ordinal"] == 1 and report["invocation"] == attempt["invocation"]
+        assert report["ordinal"] == 0 and report["number"] == "0"
         job = json.loads(bytes.fromhex(report["report"]))
         assert job["attrPath"] == ["greeting"] and job["drvPath"] == paths[0]
         assert job["outputs"] == {"out": paths[1]}

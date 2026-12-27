@@ -80,7 +80,7 @@ def selections (profiles : Array ProfileSpec) (nixStore : System.FilePath) :
 
 def binaryCache (nixStore : System.FilePath) (field selector : String) :
     IO Store.Nix.Client := do
-  unless binaryCacheSelector selector do
+  unless Hydra.Store.Nix.binaryCacheSelector selector do
     throw (IO.userError s!"expected a binary cache URL without store options in {field}")
   return ⟨nixStore, selector⟩
 

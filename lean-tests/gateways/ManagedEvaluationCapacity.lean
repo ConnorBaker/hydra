@@ -312,7 +312,7 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
   let invocation := trigger.attempt.invocation
   let entry := Json.mkObj [("trigger", "ready"), ("request", toJson invocation), ("generation", "0"),
     ("frontier", toJson 1), ("nextAttempt", "1"), ("nextOperation", "9"),
-    ("nextToken", toJson ((← IO.getRandomBytes 32).data.map UInt8.toNat))]
+    ("nextToken", toJson (Hydra.Hex.HexBytes.mk (← IO.getRandomBytes 32)))]
   let manifest := Json.mkObj [("action", "reserve-managed-successors"), ("project", "demo"),
     ("jobset", "ci"), ("evaluatorHistory", toJson c.evaluator.ledgerHistory),
     ("destinationHistory", toJson c.destination.ledgerHistory), ("originalAuthority", toJson old.authority.val),

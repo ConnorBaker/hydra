@@ -78,7 +78,7 @@ public structure Gateway where
   private completion : SQLiteEvidence.FreshStore
 
 private def observation : IO String :=
-  Hydra.Config.randomByteArrayJson 16
+  Hydra.Hex.randomHex 16
 
 private def Config.client (config : Config) (tools : Tools) : Nix.Client :=
   ⟨tools.nixStore, config.store⟩

@@ -1,43 +1,19 @@
 module
 
-public import HydraPlacementRpc.Grpc.Upload
-public import HydraPlacementRpcLaws.Grpc
-public import HydraPlacementRpcLaws.Grpc.Routes
-public import HydraTransportLaws.Grpc.Unary
-public import HydraPlacementRpcLaws.Grpc.Upload.History
-public import HydraPlacementLaws.Protocol.PlacementUpload
-public import HydraFoundationProof.WP
-public import HydraFoundationProof.Mutex
-import HydraTransportLaws.Proto.Strict
-import Std.Data.HashMap.Lemmas
-import all HydraPlacement.Snapshot
-import all HydraPlacement.Upload
-import all HydraPlacementLaws.Protocol.PlacementUpload
-import all HydraPlacementRpc.Envelope
-import all HydraPlacementRpc.Grpc
-import all HydraPlacementRpc.RemotePlanner
-import all HydraPlacementRpc.Grpc.Upload
-import all HydraPlacementRpc.Grpc.Upload.Client
-import all HydraPlacementRpc.Grpc.Upload.Read
-import all HydraPlacementRpc.Grpc.Upload.Delivery
-import all HydraPlacementRpc.Grpc.Upload.Lifetime
-import all HydraPlacementRpc.Grpc.Upload.Response
-import all HydraPlacementRpc.Grpc.Upload.Server
-import all HydraPlacementRpc.Grpc.Upload.Table
-import all HydraPlacementRpc.Grpc.Upload.Transaction
-import all HydraPlacementRpcLaws.Grpc
-import all HydraPlacementRpcLaws.Grpc.Routes
-import all HydraPlacementRpcLaws.Grpc.Upload.History
-import all HydraTransport.Grpc
-import all HydraTransport.Grpc.Routes
-import all HydraTransportLaws.Grpc.Unary
-import all Grpc.Health
-import all HydraSessions.RequestReply
-import all Grpc.Server
-import all Init.Control.Except
-import all Init.Data.Nat.ToString
 public import HydraPlacementRpcLaws.Grpc.Upload.Core
+public import HydraFoundationProof.PureStep
+import Std.Data.ExtTreeMap.Lemmas
+import all HydraPlacementLaws.Protocol.PlacementUpload
+import all HydraPlacementRpc.Grpc.Upload
+import all HydraPlacementRpc.Grpc.Upload.Lifetime
+import all HydraPlacementRpc.Grpc.Upload.Read
+import all HydraPlacementRpc.Grpc.Upload.Client
+import all HydraPlacementRpc.Grpc.Upload.Response
+import all HydraPlacementRpcLaws.Grpc.Routes
 import all HydraPlacementRpcLaws.Grpc.Upload.Core
+import all HydraPlacementRpcLaws.Grpc.Upload.History
+import all HydraTransport.Grpc.Routes
+import all Init.Data.Nat.ToString
 
 /-! Direct refinement and safety proofs for positional placement upload:
 client trace and session correspondence, interruption and budget bounds,
@@ -47,13 +23,13 @@ provenance, and cleanup/release ownership. -/
 namespace Hydra.Scheduler.Grpc.Upload
 
 open Hydra.Protocol
-open Hydra.Protocol.Placement.Upload (Header Page assemble assemble_position positioned positioned_unique)
+open Hydra.Protocol.Placement.Upload (Header Page assemble positioned positioned_unique)
 open Hydra.Scheduler.Envelope (Limits)
-open hydra_scheduler_v1 (UploadHeader UploadInputPage UploadPosition UploadAck UploadOutputPage UploadId UploadRead)
+open hydra_scheduler_v1 (UploadInputPage UploadPosition UploadAck UploadOutputPage)
 open Read (World Call)
 open Lifetime (Entries Entry Outcome Step)
 open Relation (ReflTransGen)
-open Hydra.WP.EIO (bind_ok bind_of_ok bind_of_error bind_ok_iff pure_ok pure_eq)
+open Hydra.WP.EIO (pure_ok)
 open _root_.Grpc (Status)
 
 /-! ## Client trace, session refinement, budgets, and interruptions -/
@@ -62,12 +38,8 @@ open _root_.Grpc (Status)
 
 namespace Server
 
-open _root_.Grpc (Status ServiceMethod)
-open _root_.Grpc.Server (findHandler)
-open Hydra.Transport.Grpc (oneRequest oneRequest_singleton)
-open Hydra.Transport.Grpc.Routes (Ran Ran.of_unique registerUnaryList)
-open Hydra.Transport.Proto.Size (varint_mono decimal_bytes_mono varint_grows)
-open Proto.Wire (encodeString)
+open _root_.Grpc (Status)
+open Hydra.Transport.Grpc.Routes (Ran)
 
 variable {planner : Planner} {header : Header} {pages : Array Page}
   {snapshot : Snapshot} {plan : Snapshot.Plan} {rows : Array ByteArray}
@@ -109,7 +81,7 @@ private theorem lookup_stable
       next[token]? = some ⟨header, now, .finished (.ok rows)⟩ := by
   obtain ⟨h, _, _, found, bound, copied, rfl⟩ := lookup_ok ok
   have steps := history.trans (Lifetime.sweep_steps entries token now idle); rw [found] at steps
-  obtain ⟨same, equal⟩ := Lifetime.finished_stable steps; change h = header at same; subst h; cases equal; exact ⟨copied, bound, Std.HashMap.getElem?_insert_self⟩
+  obtain ⟨same, equal⟩ := Lifetime.finished_stable steps; change h = header at same; subst h; cases equal; exact ⟨copied, bound, Std.ExtTreeMap.getElem?_insert_self⟩
 
 /-- Rendering the copy packs from the copied rows and is independent of later table edits. -/
 private theorem render_ok
@@ -157,13 +129,6 @@ private theorem recovery_iff {first last : World} {extent : Nat}
     exact (Delivery.delivered (produces := fun s p => planner s first = .ok (.ok p) last)
       read ran valid.2.1 (codec retained ran valid) (served_matched served) (fun empty => by simpa [Delivery.encodeRows] using zero empty)).1.symm ▸ ran
 
-/-! ### Generation allocation uniqueness and Release semantics -/
-
-/-- A live successor advances strictly without wraparound. -/
-public theorem advances {n m : UInt64} (next : successor n = some m) : m.toNat = n.toNat + 1 := by
-  unfold successor at next; split at next <;> try contradiction
-  cases next; rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt ‹_›
-
 /-- A successful atomic edit runs its operation on the swept table. -/
 private theorem commit_ok {policy : Policy} {op : Edit α} {reply : α} {table : Entries}
     (ok : op.commit policy now table = (.ok reply, next)) :
@@ -190,7 +155,7 @@ private theorem stored_append {policy : Policy} {table : Entries} {reply : Uploa
   obtain ⟨_, _, _, _, _, _, _, _, hpos, data, _, hbr⟩ := append_run_ok (commit_ok ok)
   obtain rfl := position_ok hpos
   rcases hbr with ⟨_, rfl, replay⟩ | ⟨rfl, _, rfl⟩ <;>
-    (dsimp only [batch] at found data; rw [Std.HashMap.getElem?_insert_self] at found
+    (dsimp only [batch] at found data; rw [Std.ExtTreeMap.getElem?_insert_self] at found
      cases found; rw [codec] at data; cases data)
   · obtain ⟨p, fnd, equal⟩ := (Option.any_eq_true _ _).mp replay
     simpa [of_decide_eq_true equal] using Array.mem_of_find?_eq_some fnd
@@ -206,6 +171,11 @@ public def Appended (policy : Policy) (token : String) (snapshot : Snapshot) :
       ReflTransGen (Edit.Change policy token) first prior ∧
       (Edit.append wire wire.encode.size).commit policy now prior = (.ok reply, next) ∧
       Appended policy token snapshot (offset + rows.length) next rest last
+
+/-- A live successor advances strictly without wraparound. -/
+public theorem advances {n m : UInt64} (next : successor n = some m) : m.toNat = n.toNat + 1 := by
+  unfold successor at next; split at next <;> try contradiction
+  cases next; rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt ‹_›
 
 /-- Matched input operations form an edit history without reallocating `token`. -/
 public theorem Appended.changes {policy : Policy} {table : Entries}
@@ -244,7 +214,7 @@ private theorem allocated_at {policy : Policy} {opened chargedAtBegin : Nat} {re
     {start table : Entries}
     (issued : (Edit.begin token header chargedAtBegin).commit policy opened start = (.ok reply, table)) :
     table[token]? = some ⟨header, opened, .receiving chargedAtBegin 0 #[]⟩ := by
-  obtain ⟨_, rfl⟩ := begin_run_ok (commit_ok issued); exact Std.HashMap.getElem?_insert_self
+  obtain ⟨_, rfl⟩ := begin_run_ok (commit_ok issued); exact Std.ExtTreeMap.getElem?_insert_self
 
 /-- A Begin commit followed by paired Appends and a computing Close assembles back to `snapshot`. -/
 public theorem Appended.assembled {policy : Policy} {opened chargedAtBegin : Nat} {reply : UploadAck}
@@ -277,13 +247,13 @@ public theorem published {policy : Policy} {started completed : Nat}
   obtain ⟨_, _, _, _, _, close, rfl, rfl⟩ := close_run_ok permit
   obtain ⟨_, _, rfl⟩ := Lifetime.finish_compute_iff.mp close
   have steps := (Edit.history_steps edits).trans (Lifetime.sweep_steps next token completed policy.idleMs)
-  rw [Std.HashMap.getElem?_insert_self] at steps
+  rw [Std.ExtTreeMap.getElem?_insert_self] at steps
   obtain ⟨⟨_, _, phase⟩, _, get, complete, _, rfl⟩ := publish_run_ok committed; rw [get] at steps
   cases phase with
   | receiving | finished => simp [Lifetime.complete] at complete
   | planning =>
     rcases steps.cases_head with eq | ⟨_, firstStep, rest⟩
-    · cases eq; cases complete; exact Std.HashMap.getElem?_insert_self
+    · cases eq; cases complete; exact Std.ExtTreeMap.getElem?_insert_self
     · obtain ⟨_, _, rfl⟩ := Lifetime.planning_step firstStep; cases (Lifetime.finished_stable rest).2
 
 /-! ### Registered handler receipts, refusals, and release ownership -/

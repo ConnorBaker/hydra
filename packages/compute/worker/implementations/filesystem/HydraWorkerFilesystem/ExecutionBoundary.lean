@@ -74,7 +74,7 @@ private def writeRecord (file : System.FilePath) (contents : String) : IO Unit :
   Hydra.Fs.writeAtomic file contents (file.withExtension "pending")
 
 private def freshNonce : IO String :=
-  Hydra.Config.randomByteArrayJson 16
+  Hydra.Hex.randomHex 16
 
 /-- Open an authority provisioned earlier. An absent or malformed scope record
 cannot supply authority over permits. -/
@@ -85,9 +85,7 @@ public def Boundary.reopen (directory : System.FilePath) : IO Boundary := do
   let bytes ← IO.FS.readBinFile (directory / "boundary.json")
   let some name := String.fromUTF8? bytes
     | throw (IO.userError "invalid execution boundary scope record")
-  let parsed : Except String (Array Nat) := (Json.parse name).bind fromJson?
-  unless parsed.toOption.any (fun nonce =>
-      nonce.size == 16 && nonce.all (· < 256) && (toJson nonce).compress == name) do
+  unless Hydra.Hex.isLowerHex 32 name do
     throw (IO.userError "invalid execution boundary scope record")
   return ⟨directory, name, ← IO.mkRef none⟩
 

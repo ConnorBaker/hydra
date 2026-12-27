@@ -116,7 +116,7 @@ def check_receipts(example, run, token, expected):
             raise RuntimeError("journal attempt does not match the registered operation")
         report = one(journal, "SELECT invocation, number, ordinal, report FROM hydra_eval_reports")
         job = json.loads(report[3])
-        if (report[:3] != (*key, "0") or job["attrPath"] != ["greeting"]
+        if (report[:3] != (*key, 0) or job["attrPath"] != ["greeting"]
                 or job["drvPath"] != drv or job["outputs"] != {"out": output}):
             raise RuntimeError("unexpected evaluator report")
         intent = one(db, "SELECT request_id, invocation, attempt_number, job_name, selection, ordinal, evidence "

@@ -237,7 +237,7 @@ private def observeWith (read : String → IO String) (roster : Option Ledger.Ro
   let answer ← read s!"WITH frontier(value) AS ({SQLite.snapshotSql parent})
     SELECT CASE WHEN {SQLite.matchesRoster parent roster} THEN json_object(
       'frontier', json(frontier.value), 'canonical', json(({SQLite.reportInventorySql parent})),
-      'physical', json((SELECT json_group_array(json(CAST(report AS TEXT)) ORDER BY shard, epoch, worker, ordinal)
+      'physical', json((SELECT json_group_array(json(CAST(report AS TEXT)) ORDER BY shard, length(epoch), epoch, worker, length(ordinal), ordinal)
         FROM hydra_shard_report_receipts WHERE parent = {key})),
       'receipt', json((SELECT CAST(receipt AS TEXT) FROM hydra_shard_seals WHERE parent = {key})))
     ELSE 'mismatch' END FROM frontier;"

@@ -174,6 +174,31 @@ def defaultEndpoint (host : String) (address : Std.Net.SocketAddressV4) (limits 
     Endpoint :=
   fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service
 
+/-- Open a session-scoped unary RPC endpoint for one `SnapshotUpload` exchange.
+The first RPC (`Begin`) resolves `endpoint` once via `Grpc.resolvePlanner` and
+pins the connected `SocketAddress` so `Append`, `Finish`, `Read`, and `Release`
+never re-resolve DNS or split across backend replicas. -/
+def openSessionEndpoint (endpoint : Hydra.Transport.Grpc.Endpoint) (limits : Limits)
+    (resolve : Hydra.Transport.Grpc.AddressResolver := Hydra.Transport.Grpc.systemResolve) :
+    IO Endpoint := do
+  let pinned ← IO.mkRef (none : Option Std.Net.SocketAddress)
+  return fun untilMs method bytes => do
+    if bytes.size > limits.requestBytes then
+      return .error (.invalidRequest "scheduler request is too large")
+    let spec : Hydra.Transport.Grpc.UnaryEndpoint :=
+      ⟨service, method, "unary", limits.replyBytes, limits.receiveWireBytes⟩
+    match ← pinned.get with
+    | none =>
+      Grpc.receive limits do
+        match ← spec.callCheckedSelectingBefore endpoint untilMs bytes endpoint.host
+            (Grpc.resolvePlanner resolve) with
+        | .error msg => return .error msg
+        | .ok (addr, res) =>
+          pinned.set (some addr)
+          return .ok res
+    | some addr =>
+      Grpc.receive limits (spec.callCheckedSocketBefore endpoint.host addr untilMs bytes)
+
 end Client
 
 private def runChecked (endpoint : Client.Endpoint) (deadline : Nat) (snapshot : Snapshot)
@@ -206,6 +231,36 @@ def planWithReadBudgetBefore (host : String) (address : Std.Net.SocketAddressV4)
   planWithEndpointBefore
     (fun untilMs => Client.withReadBudget limits (Client.defaultEndpoint host address limits untilMs))
     deadline snapshot limits
+
+/-- Ask the server to pack Read pages within the local response ceiling,
+resolving `endpoint` once before `Begin` and pinning all RPCs of this upload
+session to that connected address before `deadline`. -/
+def planWithReadBudgetEndpointBefore (endpoint : Hydra.Transport.Grpc.Endpoint)
+    (deadline : Nat) (snapshot : Snapshot) (limits : Limits := .default)
+    (resolve : Hydra.Transport.Grpc.AddressResolver := Hydra.Transport.Grpc.systemResolve) :
+    IO (Except PlanError Snapshot.Plan) := do
+  let sessionEndpoint ← Client.openSessionEndpoint endpoint limits resolve
+  planWithEndpointBefore
+    (fun untilMs => Client.withReadBudget limits (sessionEndpoint untilMs))
+    deadline snapshot limits
+
+/-- Configure a bounded native planner that sends unary `Plan` whenever the
+encoded request fits within `remote.limits.requestBytes`, and automatically
+falls back to session-pinned positional upload with read-budget packing only
+when the snapshot exceeds `remote.limits.requestBytes` and `Finish` fits. -/
+def configuredPlanner (remote : RemotePlanner)
+    (resolve : Hydra.Transport.Grpc.AddressResolver := Hydra.Transport.Grpc.systemResolve) :
+    IO (Snapshot → IO (Except String Snapshot.Plan)) := do
+  let endpoint ← IO.ofExcept (Grpc.plannerEndpoint remote)
+  return fun observation => do
+    let deadline ← endpoint.deadline
+    let advice ←
+      if (Grpc.encodeRequest observation).size ≤ remote.limits.requestBytes ||
+          Client.finishBytes observation.requests.size > remote.limits.requestBytes then
+        Grpc.planEndpointBefore endpoint deadline observation remote.limits resolve
+      else
+        planWithReadBudgetEndpointBefore endpoint deadline observation remote.limits resolve
+    return advice.mapError fun cause => s!"remote planner: {cause.message}"
 
 /-- Opt in to a single Finish retry on transport failure. The caller must
 route all connections to one registration with the original upload still

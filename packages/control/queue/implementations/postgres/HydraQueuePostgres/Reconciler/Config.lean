@@ -5,6 +5,7 @@ public import HydraFoundation.Cli
 public import HydraFoundation.Config
 public import HydraFoundation.Config.Derive
 public import HydraFoundation.Distinct
+public import HydraFoundation.Hex
 public import HydraQueuePostgres.NamedEvaluationConsumer.Retry
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
@@ -64,7 +65,7 @@ structure RetryInstruction where
   assignment : Nat
   nextAttempt : UInt64
   nextOperation : UInt64
-  nextToken : Array Nat
+  nextToken : Hydra.Hex.HexBytes
   unit : String
   reportCount : Nat
   exitCode : Nat
@@ -80,7 +81,7 @@ def RetryInstruction.intent (command : RetryInstruction) (config : RetryConfig) 
   unless command.action == action.field && command.ledgerHistory == config.evaluator.ledgerHistory &&
       command.claimant == config.claimant && 0 < command.request && command.request ≤ DurableQueue.lastEvaluation &&
       command.generation == 0 && command.assignment == 0 && command.nextAttempt > 0 &&
-      command.nextToken.size == 32 && command.nextToken.all (· < 256) &&
+      command.nextToken.bytes.size == 32 &&
       (IetsJournal.commandNonce? command.unit).isSome && 0 < command.exitCode && command.exitCode < UInt32.size do
     throw "invalid evaluator retry instruction or deployment pin"
   let original : GrantCall := ⟨⟨command.request, 0⟩, command.operation, ⟨command.claimant, none, command.descriptor⟩⟩
@@ -88,7 +89,7 @@ def RetryInstruction.intent (command : RetryInstruction) (config : RetryConfig) 
   unless prior.authority == config.authority && prior.attempt == ⟨command.request, 0⟩ && prior.requiresAuthority do
     throw "retry instruction does not match the selected protected evaluator"
   return ⟨original, command.assignment, command.nextAttempt, command.nextOperation,
-    ⟨command.nextToken.map UInt8.ofNat⟩⟩
+    command.nextToken.bytes⟩
 
 def RetryInstruction.matches (command : RetryInstruction) (evidence : Seal) : Bool :=
   match evidence.terminal.outcome, evidence.joined with
@@ -139,7 +140,7 @@ structure SuccessorEntry where
   frontier : Nat
   nextAttempt : UInt64
   nextOperation : UInt64
-  nextToken : Array Nat
+  nextToken : Hydra.Hex.HexBytes
   deriving FromJson, ToJson
 
 structure SuccessorRequests where
@@ -177,10 +178,10 @@ def validateSuccessorRequests (cfg : ReconcilerConfig) (destination : SuccessorD
     unless !entry.trigger.isEmpty && 0 < entry.request && entry.request ≤ DurableQueue.lastEvaluation &&
         entry.generation == 0 && entry.frontier ≤ 256 &&
         0 < entry.nextAttempt && entry.nextOperation != requests.operation &&
-        entry.nextToken.size == 32 && entry.nextToken.all (· < 256) do
+        entry.nextToken.bytes.size == 32 do
       throw "invalid managed successor instruction"
     return ⟨entry.trigger.toUTF8, entry.request, entry.generation, requests.operation, entry.frontier, entry.nextAttempt,
-      entry.nextOperation, ⟨entry.nextToken.map UInt8.ofNat⟩⟩
+      entry.nextOperation, entry.nextToken.bytes⟩
 
 def decodeSuccessorEndpoint (validHost : String → Bool) (defaultMaxBytes : Nat)
     (json : Json) (original : JournalAuthority.Id) :

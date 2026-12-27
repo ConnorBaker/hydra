@@ -14,16 +14,17 @@ namespace Hydra.Evaluator.JournalAuthority.SQLite
 private def schema : String := r#"
 CREATE TABLE IF NOT EXISTS hydra_eval_attempts (
   invocation TEXT NOT NULL, number TEXT NOT NULL, source BLOB NOT NULL,
-  next_ordinal TEXT NOT NULL DEFAULT '0', outcome BLOB, PRIMARY KEY (invocation, number)) STRICT;
+  next_ordinal INTEGER NOT NULL DEFAULT 0 CHECK (next_ordinal >= 0), outcome BLOB,
+  PRIMARY KEY (invocation, number)) STRICT;
 CREATE TABLE IF NOT EXISTS hydra_eval_prelaunch (
   invocation TEXT NOT NULL, number TEXT NOT NULL, PRIMARY KEY (invocation, number),
   FOREIGN KEY (invocation, number) REFERENCES hydra_eval_attempts (invocation, number)) STRICT;
 CREATE TABLE IF NOT EXISTS hydra_eval_reports (
-  invocation TEXT NOT NULL, number TEXT NOT NULL, ordinal TEXT NOT NULL, report BLOB NOT NULL,
+  invocation TEXT NOT NULL, number TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK (ordinal >= 0), report BLOB NOT NULL,
   PRIMARY KEY (invocation, number, ordinal),
   FOREIGN KEY (invocation, number) REFERENCES hydra_eval_attempts (invocation, number)) STRICT;
 CREATE INDEX IF NOT EXISTS hydra_eval_reports_page
-  ON hydra_eval_reports (invocation, number, length(ordinal), ordinal);"#
+  ON hydra_eval_reports (invocation, number, ordinal);"#
 
 private def query (executable database : System.FilePath) (sql : String)
     (create := false) (readOnly := false) : IO String :=
@@ -46,14 +47,21 @@ private def requireCondition (condition : String) : String := s!"
   CREATE TEMP TABLE require_evaluator_authority (verified INTEGER NOT NULL CONSTRAINT journal_authority_mismatch CHECK (verified = 1));
   INSERT INTO require_evaluator_authority VALUES ({condition});"
 
+private def matchesIntegerOrdinals : String :=
+  "(NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'hydra_eval_attempts')
+      OR EXISTS (SELECT 1 FROM pragma_table_info('hydra_eval_attempts') WHERE name = 'next_ordinal' AND upper(type) = 'INTEGER'))
+    AND (NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'hydra_eval_reports')
+      OR EXISTS (SELECT 1 FROM pragma_table_info('hydra_eval_reports') WHERE name = 'ordinal' AND upper(type) = 'INTEGER'))"
+
 private def matchesHistory (expected : JournalAuthority.Id) : String :=
   s!"(SELECT count(*) FROM {identityTable}) = 1
       AND EXISTS (SELECT 1 FROM {identityTable} WHERE singleton = 1 AND authority = {Hydra.Sql.sqlTextLiteral expected.val})
       AND (SELECT count(*) FROM sqlite_schema WHERE type = 'table'
-        AND name IN ('hydra_eval_attempts', 'hydra_eval_reports', 'hydra_eval_prelaunch')) = 3"
+        AND name IN ('hydra_eval_attempts', 'hydra_eval_reports', 'hydra_eval_prelaunch')) = 3
+      AND {matchesIntegerOrdinals}"
 
 private def guardHistory : Option JournalAuthority.Id → String
-  | none => requireCondition s!"NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = '{identityTable}')"
+  | none => requireCondition s!"NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = '{identityTable}') AND {matchesIntegerOrdinals}"
   | some expected => requireCondition (matchesHistory expected)
 
 /-- An optional local observation may be unavailable. Distinguish a positive
@@ -66,7 +74,8 @@ public def observe? (executable database : System.FilePath) (expected : JournalA
   let guardSql := s!"(SELECT count(*) FROM {identityTable}) = 1
       AND EXISTS (SELECT 1 FROM {identityTable} WHERE singleton = 1 AND authority = {expectedLit})
       AND (SELECT count(*) FROM sqlite_schema WHERE type = 'table'
-        AND name IN ('hydra_eval_attempts', 'hydra_eval_reports', 'hydra_eval_prelaunch')) = 3"
+        AND name IN ('hydra_eval_attempts', 'hydra_eval_reports', 'hydra_eval_prelaunch')) = 3
+      AND {matchesIntegerOrdinals}"
   let sql := s!"BEGIN; SELECT CASE WHEN {guardSql} AND (SELECT journal_mode FROM pragma_journal_mode) = 'delete'
     THEN CASE WHEN ({expression}) IS NULL THEN 'ok:' ELSE 'ok:' || ({expression}) END ELSE 'mismatch' END; COMMIT;"
   let .ok answer ← (query executable database sql (readOnly := true)).toBaseIO | return none

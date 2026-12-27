@@ -768,7 +768,7 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
     let instruction := Json.mkObj [("ledgerHistory", toJson c.pin.identity), ("request", toJson old.key.request),
       ("generation", toJson old.key.generation), ("operation", toJson old.operation), ("claimant", toJson old.request.claimant),
       ("assignment", toJson i.assignment), ("descriptor", toJson old.request.descriptor), ("nextAttempt", toJson i.nextAttempt),
-      ("nextOperation", toJson i.nextOperation), ("nextToken", toJson (i.nextToken.data.map UInt8.toNat)),
+      ("nextOperation", toJson i.nextOperation), ("nextToken", toJson (Hydra.Hex.HexBytes.mk i.nextToken)),
       ("unit", toJson joined.unit), ("reportCount", toJson terminal.reportCount), ("exitCode", toJson code.toNat),
       ("stderr", toJson diagnostic)]
     let size := match observed.reports with

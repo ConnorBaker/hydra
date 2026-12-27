@@ -147,7 +147,7 @@ def selection(work, grant, run, intent, evaluator, profile, sealed, *, paired=Fa
         assert len(rows) == (2 if paired else 1)
         row, = [r for r in rows if r[0] == evaluator["request"]]
     assert row[:4] == (evaluator["request"], "0", b"\0hydra.jobset-operation.v1" +
-                       bytes(producer["operation"]) + source, "0")
+                       bytes(producer["operation"]) + source, 0)
     if sealed:
         outcome = json.loads(row[5])
         assert outcome["managedIets"] == 1 and outcome["outcome"] == "completed"

@@ -149,4 +149,12 @@ END {fnGuard};
     else
       s!"{drop}{createTrigger}"
 
+/-- Wrap idempotent PostgreSQL DDL inside a `DO $tag$` block guarded by
+`pg_advisory_xact_lock(hashtext(lockKey))`. -/
+public def withSchemaLockSql (lockKey ddl : String) : String :=
+  let keyLit := sqlUtf8Text lockKey
+  let body := s!"  PERFORM pg_advisory_xact_lock(pg_catalog.hashtext({keyLit}));\n{ddl}"
+  let tag := dollarQuoteTag body "schema_lock"
+  s!"DO {tag}\nBEGIN\n{body}\nEND {tag};"
+
 end Hydra.Sql.Postgres

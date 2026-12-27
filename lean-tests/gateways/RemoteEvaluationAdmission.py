@@ -686,7 +686,7 @@ sys.stdout.buffer.write(answer.stdout)
     frontiers = sql(ledger, "SELECT next FROM fixture_pages ORDER BY rowid")
     assert list(map(int, frontiers.splitlines())) == list(range(36, 485, 32)), frontiers
     sql(journal, change.format(f"X'{original_marker}'"))
-    retained = sql(ledger, "SELECT ordinal, hex(report) FROM hydra_queue_report_rows ORDER BY ordinal")
+    retained = sql(ledger, "SELECT ordinal, hex(report) FROM hydra_queue_report_rows ORDER BY CAST(ordinal AS INTEGER)")
     assert retained == sql(journal, "SELECT ordinal, hex(report) FROM hydra_eval_reports "
                                    "WHERE invocation = '57' AND number = '1' ORDER BY ordinal")
     once("execute-evaluations")

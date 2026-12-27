@@ -90,7 +90,7 @@ def check_run(receipt, grant, attempt, token, number, pending):
                                         profile="jobs", operation=list(op), profileBinding=profile.decode())
     assert grant[7:] == ([1, "pending", "0"] if pending else [0, "succeeded", "0"])
     bound = (b"\x00hydra.jobset-operation.v1" + op + profile).hex()
-    assert attempt == [str(number), "0", bound, "0" if pending else "1", None if pending else '"completed"']
+    assert attempt == [str(number), "0", bound, 0 if pending else 1, None if pending else '"completed"']
     return info
 
 

@@ -78,9 +78,9 @@ private def Ledger.client {id : Identity} (ledger : Ledger id)
     (transport : WorkerDispatch.ScopedTransport) : WorkerDispatch.Client :=
   checkedClient id ledger.verify transport
 
-def agrees (work : LaunchDescriptor.Expected) (evidence : Control.Evidence) : Bool :=
-  evidence.derivationPath == work.derivationPath && evidence.outputName == work.outputName &&
-    work.outputPath.all (· == evidence.outputPath)
+/-- Re-export `Expected.acceptsEvidence` for downstream consumers. -/
+abbrev agrees (work : LaunchDescriptor.Expected) (evidence : Control.Evidence) : Bool :=
+  work.acceptsEvidence evidence
 
 -- The generic entry point below checks each handle separately. Only the
 -- SQLite adapter that opens both handles together can use a joint check.
@@ -105,7 +105,7 @@ def advanceWith {id : Identity} (ledger : Ledger id) (verify : IO Unit)
   verify
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret handle.dispatch.descriptor)
   if (← store.dispatch handle.key) = some handle.dispatch then
-    let .ok progress ← (← client).advance grant (pure <| agrees work ·)
+    let .ok progress ← (← client).advance grant (pure <| work.acceptsEvidence ·)
       | throw (IO.userError "unconfirmed realization worker command")
     match progress with
     | .unbound _ => throw (IO.userError "worker could not recover realization binding")

@@ -228,8 +228,11 @@ private def unsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executa
     IO (Array (ManagedBinding UInt64 UInt64 String)) := do
   let boundary ← encodeIdentityPart scope
   let after := scan.after.elim "" fun cursor =>
-    s!"AND (g.request_id, g.generation, g.assignment) >
-      ('{cursor.key.request}', '{cursor.key.generation}', '{cursor.assignment}')"
+    let req := toString cursor.key.request
+    let gen := toString cursor.key.generation
+    let asgn := toString cursor.assignment
+    s!"AND (length(g.request_id), g.request_id, length(g.generation), g.generation, length(g.assignment), g.assignment) >
+      ({req.length}, '{req}', {gen.length}, '{gen}', {asgn.length}, '{asgn}')"
   let limit := scan.limit.elim "" fun count => s!"LIMIT {count}"
   let answer ← queryPinned lineage executable database s!"
     SELECT g.request_id || ':' || g.generation || '|' ||
@@ -240,7 +243,7 @@ private def unsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executa
     JOIN {tables.worker}_launches AS l USING (request_id, generation, assignment)
     WHERE e.boundary = X'{boundary}' AND g.slot_held = 1
       AND l.state IN ('claimed', 'retired-claimed') {after}
-    ORDER BY g.request_id, g.generation, g.assignment {limit};"
+    ORDER BY length(g.request_id), g.request_id, length(g.generation), g.generation, length(g.assignment), g.assignment {limit};"
   Sql.parseManagedBindings
     (IO.userError "unexpected unsettled managed launch binding from SQLite") answer
 

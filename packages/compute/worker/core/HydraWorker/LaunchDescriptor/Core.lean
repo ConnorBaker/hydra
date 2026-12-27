@@ -1,5 +1,6 @@
 module
 
+public import HydraWorker.Control
 public import Lean.Data.Json
 import HydraFoundation.Config
 
@@ -59,5 +60,12 @@ public def decode (value : String) : Except String Expected := do
     (fun raw => (Json.parse (raw.drop versionOne.length).toString).bind fromJson?)
     (fun expected => (encode expected).toOption.getD "")
     value "noncanonical worker launch descriptor"
+
+/-- Verify that worker-reported realization evidence satisfies this expected launch descriptor. -/
+@[expose] public def Expected.acceptsEvidence (expected : Expected)
+    (evidence : Hydra.Agent.Control.Evidence) : Bool :=
+  evidence.derivationPath == expected.derivationPath &&
+    evidence.outputName == expected.outputName &&
+    expected.outputPath.all (· == evidence.outputPath)
 
 end Hydra.Agent.LaunchDescriptor

@@ -152,8 +152,8 @@ Planner RPCs and uploads
 Unary `Plan` calls, channel-reused `planOn` invocations, and paged `SnapshotUpload` exchanges (`planBefore` / `planWithFinishRetryBefore`) preserve snapshot validation, ordered request/selection assembly, and service-session refinement under codec and registration correspondence:
 
 * *Unary and window calls.* `Unary.success_iff` and `Channel.checked` verify local preflight, single-message framing (`unaryBody_decoded`), valid snapshot decoding, stream-number advancement on `planOn`, and refusal classification (`paired-placement-refusal` / `window_success`).
-* *Upload lifecycle and budgets.* `Upload.Lifetime` enforces idle sweeps, at-most-once solving per handle, 64-hex monotonic handle generation, `Control`/`Read` byte budgets (`withReadBudget_request`), and `FAILED_PRECONDITION`/`NOT_FOUND` guards on incomplete or released handles.
-* *Registered upload correspondence.* `Upload.registered_correspondence` and `Upload.plan_correspondence` pair `Begin`, ordered `Append`, optional `Finish` retry (`retryFinish_ok`), contiguous `Read` pages, and `Release` cleanup (`cleanup_after_publish`) with one non-reallocating `(server, table)` history to establish planner conformance (`Placement.Service.Delivered` under first fit) and global/role session projections. Attribution of physical connections and codecs remains a deployment obligation.
+* *Upload lifecycle and budgets.* `Upload.Lifetime` enforces idle sweeps, at-most-once solving per handle, 64-hex monotonic handle generation, `Control`/`Read` byte budgets, and `FAILED_PRECONDITION`/`NOT_FOUND` guards on incomplete or released handles.
+* *Registered upload correspondence.* `Upload.registered_correspondence` and `Upload.plan_correspondence` pair `Begin`, ordered `Append`, optional `Finish` retry (`retryFinish_ok`), contiguous `Read` pages, and `Release` cleanup with one non-reallocating `(server, table)` history to establish planner conformance (`Placement.Service.Delivered` under first fit) and global/role session projections. Attribution of physical connections and codecs remains a deployment obligation.
 :::
 
 # Measuring and forecasting worker load

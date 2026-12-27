@@ -65,6 +65,12 @@ public opaque execParams (conn : @& Connection) (sql : @& String)
 public opaque queryLinesParams (conn : @& Connection) (sql : @& String)
     (params : @& Array Param) : IO String
 
+/-- Execute a single parameterized SQL query and return null-preserving cell rows
+(`none` for SQL `NULL`, lowercase hex for `BLOB`, text otherwise). -/
+@[extern "hydra_sqlite_query_cells_params"]
+public opaque queryCellsParams (conn : @& Connection) (sql : @& String)
+    (params : @& Array Param) : IO (Array (Array (Option String)))
+
 /-- Execute a single parameterized SQL statement across `rows` under one connection
 lock, optionally bracketed by `beginSql` and `commitSql`. Returns trimmed
 `|`-delimited result rows matching `queryLinesParams`, and rolls back if an

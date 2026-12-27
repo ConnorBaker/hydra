@@ -67,7 +67,7 @@ in
                         "targetStore": "local", "systems": ["${system}"]}],
   }
   machine.succeed(f"printf '%s\n' {shlex.quote(json.dumps(config))} > {state}/worker.json")
-  scope = "-".join(str(byte) for byte in json.loads(machine.succeed(f"cat {boundary}/boundary.json")))
+  scope = machine.succeed(f"cat {boundary}/boundary.json").strip()
   build_unit = f"hydra-build-{scope}-11-0-0.service"
   executor_unit = f"hydra-executor-{scope}-11-0-0.service"
 

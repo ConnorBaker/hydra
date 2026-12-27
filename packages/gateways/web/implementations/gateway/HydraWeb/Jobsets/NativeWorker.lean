@@ -431,10 +431,6 @@ def Pool.offer (pool : Pool) (job : Iets.Job) (output : String) :
     Except String (LiveAdmission.Placement UInt64 UInt64 String) := do
   return (← pool.launchOffer job output).2
 
-private def acceptsResult (expected : LaunchDescriptor.Expected) (reported : Hydra.Agent.Control.Evidence) : Bool :=
-  reported.derivationPath == expected.derivationPath && reported.outputName == expected.outputName &&
-    expected.outputPath.all (· == reported.outputPath)
-
 private def currentGrant (store : ReservedStore UInt64 UInt64 String Decision Read) (grant : Grant) : IO Bool := do
   return (← current store grant.handle.key).any fun actual =>
     decide (actual.handle = grant.handle)
@@ -527,7 +523,7 @@ private def advanceHeld (pool : Pool) (store : ReservedStore UInt64 UInt64 Strin
   let key := grant.handle.key
   if ← currentGrant store grant then
     let observed ← pool.client.advance grant fun evidence =>
-      if acceptsResult expected evidence then currentGrant store grant else pure false
+      if expected.acceptsEvidence evidence then currentGrant store grant else pure false
     let rejection := match observed with
       | .error (.command .bind .launchRejected) => some "The native worker rejected the exact launch descriptor"
       | .error (.command .bind .scopeRejected) => some "The native worker rejected the reservation scope or claimant"

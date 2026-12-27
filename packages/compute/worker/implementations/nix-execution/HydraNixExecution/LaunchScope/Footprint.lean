@@ -19,9 +19,9 @@ cache. Local scopes may also use their own provisioned origin. -/
   let s := route.launch
   s.storeDir.toString == "/nix/store" && match route.cache with
   | .direct cache =>
-    directStores s.origin.store s.target.store && binaryCacheSelector cache.store
+    directStores s.origin.store s.target.store && Hydra.Store.Nix.binaryCacheSelector cache.store
   | .managed cache =>
-    localStore s.origin.store && localStore s.target.store && binaryCacheSelector cache.store
+    localStore s.origin.store && localStore s.target.store && Hydra.Store.Nix.binaryCacheSelector cache.store
   | .none => localStore s.origin.store && localStore s.target.store
 
 /-- Derive the exact job from the charged descriptor and check the complete

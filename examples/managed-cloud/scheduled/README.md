@@ -228,8 +228,8 @@ Save an operator-approved JSON file REQUESTS before issuing the reservation.
   The prefix must be open, contain no selected job and have no pending
   transfer. Keep the original held grant.
 - Allocate a higher `nextAttempt` in that invocation, a fresh grant
-  `nextOperation` and a fresh producer `nextToken` as an array of 32 byte
-  values. Use decimal strings for claimant, request, generation, attempts
+  `nextOperation` and a fresh producer `nextToken` as a 64-character
+  lowercase hexadecimal string. Use decimal strings for claimant, request, generation, attempts
   and operations. Keep tokens and both files private.
 
 Run `hydra-evaluation-reconciler-postgres --reserve-managed-successors CONFIG REQUESTS`.

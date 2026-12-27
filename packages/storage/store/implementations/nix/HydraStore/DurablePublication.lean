@@ -1,9 +1,9 @@
 module
 
 public import HydraStore.PublicationEvidence
+public import HydraNixApi.StoreUri
 import Lean.Data.Json.FromToJson.Basic
 import Lean.Data.Json.Parser
-import Std.Http.Data.URI
 import HydraFoundation.Config
 
 /-!
@@ -29,26 +29,7 @@ private def freshCacheArgs : Array String :=
 private def lowerAlphaNum (c : Char) : Bool :=
   ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9')
 
-private def validComponent (decoded : Option String) : Bool :=
-  decoded.any fun value => value.all (fun c => c.toNat ≥ 32 && c.toNat != 127)
-
-/-- A provisioned HTTP(S) or absolute file binary cache selector without
-inline query parameters or fragments. -/
-public def binaryCacheSelector (selector : String) : Bool := Id.run do
-  let some uri := Std.Http.URI.parse? selector | return false
-  let some authority := uri.authority | return false
-  if uri.query.isSome || uri.fragment.isSome ||
-      !uri.path.segments.all (fun part => validComponent part.decode) then return false
-  if selector.startsWith "file:///" then return true
-  unless selector.startsWith "https://" || selector.startsWith "http://" do return false
-  if let some info := authority.userInfo then
-    unless validComponent info.username.decode &&
-        info.password.all (fun part => validComponent part.decode) do return false
-  if let .empty := authority.host then return false
-  return match authority.port with
-    | .omitted => true
-    | .value n => n > 0
-    | .empty => false
+export Hydra.Store.Nix (binaryCacheSelector)
 
 private def validSigningKeyPath (path : System.FilePath) : Bool :=
   let text := path.toString

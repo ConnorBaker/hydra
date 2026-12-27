@@ -1,10 +1,10 @@
 module
 
+public import HydraNixApi.StoreUri
 public import HydraNixExecution.LaunchScope
 public import HydraStore.DerivationReplica
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import Std.Data.HashMap
-import Std.Http.Data.URI
 
 /-! Worker-side preparation of exact work selected under a dynamic scope.
 An operator provisions each route. No descriptor chooses a cache. -/
@@ -48,26 +48,9 @@ public def selectWork (profiles : Std.HashMap String NixSelection)
   else
     Agent.LaunchDescriptor.resolve (fun profile => profiles[profile]?) descriptor
 
-private def validComponent (decoded : Option String) : Bool :=
-  decoded.any fun value => value.all (fun c => c.toNat ≥ 32 && c.toNat != 127)
-
 /-- A provisioned HTTP(S) or absolute file cache. Validate the complete
 URI without rewriting the selector passed to Nix. No store options or fragments. -/
-public def binaryCacheSelector (selector : String) : Bool := Id.run do
-  let some uri := Std.Http.URI.parse? selector | return false
-  let some authority := uri.authority | return false
-  if uri.query.isSome || uri.fragment.isSome ||
-      !uri.path.segments.all (fun part => validComponent part.decode) then return false
-  if selector.startsWith "file:///" then return true
-  unless selector.startsWith "https://" || selector.startsWith "http://" do return false
-  if let some info := authority.userInfo then
-    unless validComponent info.username.decode &&
-        info.password.all (fun part => validComponent part.decode) do return false
-  if let .empty := authority.host then return false
-  return match authority.port with
-    | .omitted => true
-    | .value n => n > 0
-    | .empty => false
+public abbrev binaryCacheSelector := Hydra.Store.Nix.binaryCacheSelector
 
 private def storePathOption (selector option : String) : Bool :=
   selector.startsWith option && !selector.toList.any fun c =>

@@ -92,18 +92,40 @@ static lean_obj_res mk_user_error(const char *msg) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg ? msg : "SQLite error")));
 }
 
+static char *strdup_sqlite_err(sqlite3 *db, const char *fallback) {
+  const char *detail = db ? sqlite3_errmsg(db) : NULL;
+  const char *msg = (detail && detail[0] != '\0') ? detail : (fallback ? fallback : "SQLite error");
+  if (!db) return strdup(msg);
+  int code = sqlite3_extended_errcode(db);
+  size_t mlen = strlen(msg);
+  char tag[48];
+  int tlen = snprintf(tag, sizeof(tag), " [SQLITE_ERRCODE %d]", code);
+  if (tlen <= 0) return strdup(msg);
+  char *buf = (char *)malloc(mlen + (size_t)tlen + 1);
+  if (!buf) return strdup(msg);
+  memcpy(buf, msg, mlen);
+  memcpy(buf + mlen, tag, (size_t)tlen);
+  buf[mlen + (size_t)tlen] = '\0';
+  return buf;
+}
+
 static lean_obj_res mk_sqlite_error(const char *prefix, sqlite3 *db) {
-  const char *detail = db ? sqlite3_errmsg(db) : "no database handle";
+  char *detail = db ? strdup_sqlite_err(db, "SQLite error") : strdup("no database handle");
+  if (!detail) return mk_user_error(prefix);
   size_t plen = strlen(prefix);
-  size_t dlen = detail ? strlen(detail) : 0;
+  size_t dlen = strlen(detail);
   char *buf = (char *)malloc(plen + 2 + dlen + 1);
-  if (!buf) return mk_user_error(prefix);
+  if (!buf) {
+    free(detail);
+    return mk_user_error(prefix);
+  }
   memcpy(buf, prefix, plen);
   buf[plen] = ':';
   buf[plen + 1] = ' ';
-  if (dlen > 0) memcpy(buf + plen + 2, detail, dlen);
+  memcpy(buf + plen + 2, detail, dlen);
   buf[plen + 2 + dlen] = '\0';
   lean_obj_res err = mk_user_error(buf);
+  free(detail);
   free(buf);
   return err;
 }
@@ -341,8 +363,7 @@ static int bind_params(sqlite3 *db, sqlite3_stmt *stmt, b_lean_obj_arg params_ob
       }
     }
     if (rc != SQLITE_OK) {
-      const char *msg = sqlite3_errmsg(db);
-      *err_out = strdup(msg ? msg : "SQLite bind failed");
+      *err_out = strdup_sqlite_err(db, "SQLite bind failed");
       return 0;
     }
   }
@@ -404,8 +425,75 @@ static int step_stmt(sqlite3 *db, sqlite3_stmt *stmt, int collect_rows,
     }
   }
   if (rc != SQLITE_DONE) {
-    const char *msg = sqlite3_errmsg(db);
-    *err_out = strdup(msg ? msg : "sqlite3_step failed");
+    *err_out = strdup_sqlite_err(db, "sqlite3_step failed");
+    return 0;
+  }
+  return 1;
+}
+
+static int step_stmt_cells(sqlite3 *db, sqlite3_stmt *stmt, lean_obj_res *rows_out, char **err_out) {
+  static const char hex[] = "0123456789abcdef";
+  int ncols = sqlite3_column_count(stmt);
+  lean_obj_res rows = *rows_out;
+  int rc;
+  while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    lean_obj_res row = lean_alloc_array(0, (size_t)ncols);
+    for (int c = 0; c < ncols; ++c) {
+      int ctype = sqlite3_column_type(stmt, c);
+      lean_obj_res cell;
+      if (ctype == SQLITE_NULL) {
+        cell = lean_box(0);
+      } else if (ctype == SQLITE_BLOB) {
+        const uint8_t *blob = (const uint8_t *)sqlite3_column_blob(stmt, c);
+        int blen = sqlite3_column_bytes(stmt, c);
+        if (!blob && blen > 0) {
+          lean_dec_ref(row);
+          lean_dec_ref(rows);
+          *rows_out = lean_alloc_array(0, 0);
+          *err_out = strdup("out of memory");
+          return 0;
+        }
+        char *hbuf = (blen > 0) ? (char *)malloc((size_t)blen * 2) : NULL;
+        if (blen > 0 && !hbuf) {
+          lean_dec_ref(row);
+          lean_dec_ref(rows);
+          *rows_out = lean_alloc_array(0, 0);
+          *err_out = strdup("out of memory");
+          return 0;
+        }
+        for (int k = 0; k < blen; ++k) {
+          hbuf[k * 2] = hex[(blob[k] >> 4) & 0xF];
+          hbuf[k * 2 + 1] = hex[blob[k] & 0xF];
+        }
+        lean_obj_res s = (blen > 0) ? lean_mk_string_from_bytes(hbuf, (size_t)blen * 2) : lean_mk_string("");
+        free(hbuf);
+        lean_obj_res opt = lean_alloc_ctor(1, 1, 0);
+        lean_ctor_set(opt, 0, s);
+        cell = opt;
+      } else {
+        const unsigned char *txt = sqlite3_column_text(stmt, c);
+        int tlen = sqlite3_column_bytes(stmt, c);
+        if (!txt && sqlite3_errcode(db) == SQLITE_NOMEM) {
+          lean_dec_ref(row);
+          lean_dec_ref(rows);
+          *rows_out = lean_alloc_array(0, 0);
+          *err_out = strdup("out of memory");
+          return 0;
+        }
+        lean_obj_res s = (txt && tlen > 0)
+          ? lean_mk_string_from_bytes((const char *)txt, (size_t)tlen)
+          : lean_mk_string("");
+        lean_obj_res opt = lean_alloc_ctor(1, 1, 0);
+        lean_ctor_set(opt, 0, s);
+        cell = opt;
+      }
+      row = lean_array_push(row, cell);
+    }
+    rows = lean_array_push(rows, row);
+  }
+  *rows_out = rows;
+  if (rc != SQLITE_DONE) {
+    *err_out = strdup_sqlite_err(db, "sqlite3_step failed");
     return 0;
   }
   return 1;
@@ -418,8 +506,7 @@ static int verify_no_extra_stmt(sqlite3 *db, const char *tail, char **err_out) {
     const char *next_rem = NULL;
     int rc = sqlite3_prepare_v2(db, rem, -1, &extra, &next_rem);
     if (rc != SQLITE_OK) {
-      const char *msg = sqlite3_errmsg(db);
-      *err_out = strdup(msg ? msg : "sqlite3_prepare_v2 failed");
+      *err_out = strdup_sqlite_err(db, "sqlite3_prepare_v2 failed");
       return 0;
     }
     if (extra) {
@@ -449,8 +536,7 @@ static int acquire_single_stmt(hydra_sqlite_conn *c, const char *sql, size_t sql
     const char *tail = NULL;
     int rc = sqlite3_prepare_v3(c->db, sql, (int)sql_len, SQLITE_PREPARE_PERSISTENT, &stmt, &tail);
     if (rc != SQLITE_OK) {
-      const char *msg = sqlite3_errmsg(c->db);
-      *err_out = strdup(msg ? msg : "sqlite3_prepare_v3 failed");
+      *err_out = strdup_sqlite_err(c->db, "sqlite3_prepare_v3 failed");
       return 0;
     }
     if (!stmt) {
@@ -478,8 +564,7 @@ static int acquire_single_stmt(hydra_sqlite_conn *c, const char *sql, size_t sql
     const char *next_tail = NULL;
     int rc = sqlite3_prepare_v2(c->db, tail, -1, &stmt, &next_tail);
     if (rc != SQLITE_OK) {
-      const char *msg = sqlite3_errmsg(c->db);
-      *err_out = strdup(msg ? msg : "sqlite3_prepare_v2 failed");
+      *err_out = strdup_sqlite_err(c->db, "sqlite3_prepare_v2 failed");
       if (found) sqlite3_finalize(found);
       return 0;
     }
@@ -513,8 +598,7 @@ static int run_sql_impl(sqlite3 *db, const char *sql, int collect_rows,
     const char *next_tail = NULL;
     int rc = sqlite3_prepare_v2(db, tail, -1, &stmt, &next_tail);
     if (rc != SQLITE_OK) {
-      const char *msg = sqlite3_errmsg(db);
-      *err_out = strdup(msg ? msg : "sqlite3_prepare_v2 failed");
+      *err_out = strdup_sqlite_err(db, "sqlite3_prepare_v2 failed");
       return 0;
     }
     if (!stmt) {
@@ -901,6 +985,54 @@ lean_obj_res hydra_sqlite_query_lines_params(b_lean_obj_arg conn_obj, b_lean_obj
                                              b_lean_obj_arg params_obj, lean_obj_arg w) {
   (void)w;
   return run_conn_sql(conn_obj, sql_obj, params_obj, 1);
+}
+
+lean_obj_res hydra_sqlite_query_cells_params(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
+                                             b_lean_obj_arg params_obj, lean_obj_arg w) {
+  (void)w;
+  if (cstr_has_embedded_nul(sql_obj)) {
+    return mk_user_error("SQLite query contains embedded NUL byte");
+  }
+  hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
+  pthread_mutex_lock(&c->mu);
+  if (c->closed || !c->db) {
+    pthread_mutex_unlock(&c->mu);
+    return mk_user_error("SQLite connection is closed");
+  }
+  const char *sql = lean_string_cstr(sql_obj);
+  size_t sql_len = lean_string_size(sql_obj) - 1;
+  sqlite3_stmt *stmt = NULL;
+  int cached = 0;
+  char *err_msg = NULL;
+  lean_obj_res rows = lean_alloc_array(0, 0);
+  int ok = acquire_single_stmt(c, sql, sql_len, &stmt, &cached, &err_msg);
+  if (ok) {
+    if (lean_array_size(params_obj) > 0 || sqlite3_bind_parameter_count(stmt) > 0) {
+      ok = bind_params(c->db, stmt, params_obj, &err_msg);
+    }
+    if (ok) {
+      ok = step_stmt_cells(c->db, stmt, &rows, &err_msg);
+    }
+    if (cached) {
+      sqlite3_reset(stmt);
+      sqlite3_clear_bindings(stmt);
+    } else {
+      sqlite3_finalize(stmt);
+    }
+  }
+  if (sqlite3_get_autocommit(c->db)) {
+    clear_temp_objects(c->db);
+    sqlite3_db_release_memory(c->db);
+    refresh_sqlite_stat_locked(c);
+  }
+  pthread_mutex_unlock(&c->mu);
+  if (!ok) {
+    lean_dec_ref(rows);
+    lean_obj_res err = mk_user_error(err_msg);
+    free(err_msg);
+    return err;
+  }
+  return lean_io_result_mk_ok(rows);
 }
 
 lean_obj_res hydra_sqlite_exec_batch_params(b_lean_obj_arg conn_obj,

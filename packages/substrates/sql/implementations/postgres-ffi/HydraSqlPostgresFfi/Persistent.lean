@@ -179,6 +179,14 @@ public def transactionPrepared {α : Type} (client : PersistentClient)
   client.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
     run (fun sql params => c.queryRowsPrepared sql params)
 
+/-- Execute multiple null-preserving prepared-statement queries and DDL/lock
+statements inside one serialized persistent transaction. -/
+public def transactionCells {α : Type} (client : PersistentClient)
+    (run : (String → Array Param → IO (Array (Array (Option String)))) → (String → IO Unit) → IO α)
+    (readOnly : Bool := false) (repeatableRead : Bool := false) : IO α :=
+  client.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
+    run (fun sql params => c.queryCellsPrepared sql params) (fun sql => c.exec sql)
+
 /-- Execute a parameterized `READ ONLY` query with an optional local `statement_timeout`. -/
 public def readOnlyQuery (client : PersistentClient) (sql : String)
     (params : Array (Option String) := #[]) (timeoutMs : Nat := 0) : IO String :=

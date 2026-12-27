@@ -100,6 +100,19 @@ public def pooledTransactionPrepared {α : Type} (serviceFile : System.FilePath)
       (readOnly := readOnly)
       (repeatableRead := readOnly && repeatableReadOnReadOnly)
 
+/-- Execute an interactive null-preserving prepared-statement transaction
+through the cached persistent `libpq` pool. -/
+public def pooledTransactionCells {α : Type} (serviceFile : System.FilePath)
+    (service : String)
+    (run : (String → Array Param → IO (Array (Array (Option String)))) → (String → IO Unit) → IO α)
+    (readOnly : Bool := false)
+    (repeatableReadOnReadOnly : Bool := false) : IO α := do
+  let entry ← getOrOpenEntry serviceFile service
+  withClient entry readOnly fun client =>
+    client.transactionCells run
+      (readOnly := readOnly)
+      (repeatableRead := readOnly && repeatableReadOnReadOnly)
+
 /-- Execute trusted read-only SQL before `deadline` (`IO.monoMsNow`) through
 the cached persistent `libpq` reader pool for `(serviceFile, service)`. -/
 public def pooledReadUntil (serviceFile : System.FilePath) (service : String)

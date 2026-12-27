@@ -74,7 +74,16 @@ public def provision (executable database : System.FilePath) : IO History := do
 
 private def blob (hex : String) := s!"X'{hex}'"
 
-private def slot (scope id : String) := s!"scope = {blob scope} AND id = {blob id}"
+private def slot (scope id : String) := s!"scope = {scope} AND id = {id}"
+
+private def bindingSql (dest payload : String) :=
+  s!"destination = {dest} AND payload = {payload}"
+
+private def insertCmd (scope id dest payload : String) :=
+  s!"INSERT INTO hydra_notifications (scope, id, destination, payload) VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING"
+
+private def acknowledgeCmd (scope id dest payload evidence : String) :=
+  s!"UPDATE hydra_notifications SET receipt = {evidence} WHERE {slot scope id} AND {bindingSql dest payload} AND receipt IS NULL"
 
 private def transaction (command key exact : String) := s!"BEGIN IMMEDIATE; {command};
   {casClassifySql "changes() = 1" "hydra_notifications" key exact};
@@ -82,14 +91,14 @@ private def transaction (command key exact : String) := s!"BEGIN IMMEDIATE; {com
 
 private def mutation (scope : String) (row : Occurrence String String String)
     (receipt : Option String) : String :=
-  let key := slot scope row.id
-  let binding := s!"destination = {blob row.binding.destination} AND payload = {blob row.binding.payload}"
+  let key := slot (blob scope) (blob row.id)
+  let binding := bindingSql (blob row.binding.destination) (blob row.binding.payload)
   match receipt with
-  | none => transaction s!"INSERT INTO hydra_notifications (scope, id, destination, payload) VALUES ({blob scope}, {blob row.id}, {blob row.binding.destination}, {blob row.binding.payload}) ON CONFLICT (scope, id) DO NOTHING" key binding
-  | some evidence => transaction s!"UPDATE hydra_notifications SET receipt = {blob evidence} WHERE {key} AND {binding} AND receipt IS NULL" key s!"{binding} AND receipt = {blob evidence}"
+  | none => transaction (insertCmd (blob scope) (blob row.id) (blob row.binding.destination) (blob row.binding.payload)) key binding
+  | some evidence => transaction (acknowledgeCmd (blob scope) (blob row.id) (blob row.binding.destination) (blob row.binding.payload) (blob evidence)) key s!"{binding} AND receipt = {blob evidence}"
 
 private def selectEntry (scope id : String) :=
-  s!"SELECT COALESCE((SELECT lower(hex(destination)) || ':' || lower(hex(payload)) || ':' || CASE WHEN receipt IS NULL THEN '-' ELSE lower(hex(receipt)) END FROM hydra_notifications WHERE scope = {blob scope} AND id = {blob id}), 'absent');"
+  s!"SELECT COALESCE((SELECT lower(hex(destination)) || ':' || lower(hex(payload)) || ':' || CASE WHEN receipt IS NULL THEN '-' ELSE lower(hex(receipt)) END FROM hydra_notifications WHERE {slot (blob scope) (blob id)}), 'absent');"
 
 private def selectPending (scope : String) :=
   let pending := s!"scope = {blob scope} AND receipt IS NULL"
@@ -97,11 +106,14 @@ private def selectPending (scope : String) :=
 
 private def invalid := IO.userError "invalid SQLite notification journal observation"
 
-private def literal {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (value : α) : IO String := do
+private def encodeLiteral {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (value : α) : IO String := do
   let field := JournalJson.encode value
   unless (← JournalJson.decode invalid field) = value do
     throw (IO.userError "lossy SQLite notification encoding")
-  return blob field
+  return field
+
+private def literal {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (value : α) : IO String :=
+  blob <$> encodeLiteral value
 
 private def decodeWriteResult (reply : String) : IO WriteResult := do
   match reply with
@@ -111,6 +123,16 @@ private def decodeWriteResult (reply : String) : IO WriteResult := do
 
 private def write (history : History) (command key exact : String) : IO WriteResult :=
   history.run (transaction command key exact) >>= decodeWriteResult
+
+private def runBatch (history : History) (stmts : Array String) : IO (Array WriteResult) := do
+  if stmts.isEmpty then return #[]
+  let body := "BEGIN IMMEDIATE;\n" ++ String.intercalate "\n" stmts.toList ++ "\nCOMMIT;"
+  let lines := (← history.run body).splitOn "\n"
+  unless lines.length == stmts.size do throw invalid
+  lines.toArray.mapM decodeWriteResult
+
+private def batchStmt (command key exact : String) : String :=
+  s!"{command};\n  {casClassifySql "changes() = 1" "hydra_notifications" key exact};"
 
 variable {Id Destination Payload Receipt : Type}
   [DecidableEq Id] [ToJson Id] [FromJson Id]
@@ -123,54 +145,44 @@ IDs must include the publisher namespace. Pending rows follow binary order
 of encoded IDs in one read transaction. -/
 public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receipt]
     (history : History) (scope : String) : Store Id Destination Payload Receipt :=
-  let scope := blob (encodeBlob scope.toUTF8)
+  let scopeHex := encodeBlob scope.toUTF8
+  let scope := blob scopeHex
   {
     record := fun row => do
       let id ← literal row.id
       let dest ← literal row.binding.destination
       let payload ← literal row.binding.payload
-      write history
-        s!"INSERT INTO hydra_notifications (scope, id, destination, payload) VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING"
-        s!"scope = {scope} AND id = {id}" s!"destination = {dest} AND payload = {payload}"
+      write history (insertCmd scope id dest payload) (slot scope id) (bindingSql dest payload)
     acknowledge := fun row receipt => do
-      let key := s!"scope = {scope} AND id = {← literal row.id}"
-      let matchesBinding := s!"destination = {← literal row.binding.destination} AND payload = {← literal row.binding.payload}"
+      let id ← literal row.id
+      let dest ← literal row.binding.destination
+      let payload ← literal row.binding.payload
       let evidence ← literal receipt
-      write history
-        s!"UPDATE hydra_notifications SET receipt = {evidence} WHERE {key} AND {matchesBinding} AND receipt IS NULL"
-        key s!"{matchesBinding} AND receipt = {evidence}"
+      let matchesBinding := bindingSql dest payload
+      write history (acknowledgeCmd scope id dest payload evidence)
+        (slot scope id) s!"{matchesBinding} AND receipt = {evidence}"
     recordBatch? := some fun rows => do
-      if rows.isEmpty then return #[]
-      let mut stmts : Array String := #[]
-      for row in rows do
+      let stmts ← rows.mapM fun row => do
         let id ← literal row.id
         let dest ← literal row.binding.destination
         let payload ← literal row.binding.payload
-        stmts := stmts.push s!"INSERT INTO hydra_notifications (scope, id, destination, payload) VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING;
-          {casClassifySql "changes() = 1" "hydra_notifications" s!"scope = {scope} AND id = {id}" s!"destination = {dest} AND payload = {payload}"};"
-      let body := "BEGIN IMMEDIATE;\n" ++ String.intercalate "\n" stmts.toList ++ "\nCOMMIT;"
-      let lines := (← history.run body).splitOn "\n"
-      unless lines.length == rows.size do throw invalid
-      lines.toArray.mapM decodeWriteResult
+        return batchStmt (insertCmd scope id dest payload) (slot scope id) (bindingSql dest payload)
+      runBatch history stmts
     acknowledgeBatch? := some fun rows => do
-      if rows.isEmpty then return #[]
-      let mut stmts : Array String := #[]
-      for (row, receipt) in rows do
-        let key := s!"scope = {scope} AND id = {← literal row.id}"
-        let matchesBinding := s!"destination = {← literal row.binding.destination} AND payload = {← literal row.binding.payload}"
+      let stmts ← rows.mapM fun (row, receipt) => do
+        let id ← literal row.id
+        let dest ← literal row.binding.destination
+        let payload ← literal row.binding.payload
         let evidence ← literal receipt
-        stmts := stmts.push s!"UPDATE hydra_notifications SET receipt = {evidence} WHERE {key} AND {matchesBinding} AND receipt IS NULL;
-          {casClassifySql "changes() = 1" "hydra_notifications" key s!"{matchesBinding} AND receipt = {evidence}"};"
-      let body := "BEGIN IMMEDIATE;\n" ++ String.intercalate "\n" stmts.toList ++ "\nCOMMIT;"
-      let lines := (← history.run body).splitOn "\n"
-      unless lines.length == rows.size do throw invalid
-      lines.toArray.mapM decodeWriteResult
+        let matchesBinding := bindingSql dest payload
+        return batchStmt (acknowledgeCmd scope id dest payload evidence)
+          (slot scope id) s!"{matchesBinding} AND receipt = {evidence}"
+      runBatch history stmts
     lookup := fun id => do
-      let answer ← history.run s!"SELECT COALESCE((SELECT lower(hex(destination)) || ':' || lower(hex(payload)) || ':' || CASE WHEN receipt IS NULL THEN '-' ELSE lower(hex(receipt)) END FROM hydra_notifications WHERE scope = {scope} AND id = {← literal id}), 'absent');"
+      let answer ← history.run (selectEntry scopeHex (← encodeLiteral id))
       JournalJson.lookup invalid answer
     pending := do
-      let pending := s!"scope = {scope} AND receipt IS NULL"
-      let answer ← history.run s!"BEGIN; SELECT count(*) FROM hydra_notifications WHERE {pending}; SELECT lower(hex(id)), lower(hex(destination)), lower(hex(payload)) FROM hydra_notifications WHERE {pending} ORDER BY id; COMMIT;"
+      let answer ← history.run (selectPending scopeHex)
       JournalJson.pending invalid "|" answer
   }
 

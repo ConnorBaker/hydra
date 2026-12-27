@@ -1,5 +1,6 @@
 module
 
+public import HydraSqlApi.Session
 public import HydraSqlPostgres.Transaction
 public import HydraSqlPostgresFfi.Pool
 public import Lean.Data.Json.FromToJson.Basic
@@ -135,5 +136,21 @@ public def Service.readUntil (service : Service) (deadline : Nat) (sql : String)
 process so pollers release database sessions cleanly on shutdown. -/
 public def closePool : IO Unit :=
   Hydra.Sql.PostgresFfi.Pool.closeAll
+
+private def toPgParam : Hydra.Sql.SqlParam → Hydra.Sql.PostgresFfi.Param
+  | .null => .null 0
+  | .int64 v => .int8 v
+  | .text v => .text v
+  | .bytes v => .bytea v
+  | .textArray vs => .textArray vs
+
+/-- Supply an interactive capability-typed `Hydra.Sql.Session` backed by the
+persistent `libpq` prepared-statement pool for `service`. -/
+public def Service.session (service : Service) : Hydra.Sql.Session :=
+  ⟨fun readOnly repeatableRead act => do
+    service.validate
+    Hydra.Sql.PostgresFfi.Pool.pooledTransactionCells service.serviceFile service.name
+      (fun q exec => act ⟨fun sql ps => q sql (ps.map toPgParam), exec⟩)
+      (readOnly := readOnly) (repeatableReadOnReadOnly := repeatableRead)⟩
 
 end Hydra.Sql.Postgres

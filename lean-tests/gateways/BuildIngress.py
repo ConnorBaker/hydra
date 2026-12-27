@@ -3,6 +3,7 @@
 from contextlib import ExitStack, chdir, contextmanager
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from runpy import run_path
 from shutil import copyfile
@@ -39,10 +40,25 @@ def exercise(headless, tools, executable, stack):
         return headless.config("ingress", **scope, queue=queue, targets=allowed)
 
     @contextmanager
-    def start(allowed, sqlite=tools.sqlite):
-        config = configuration(allowed, sqlite)
+    def fault_env(spec):
+        previous = os.environ.get("HYDRA_TEST_SQLITE_FAULT")
+        if spec is None:
+            os.environ.pop("HYDRA_TEST_SQLITE_FAULT", None)
+        else:
+            os.environ["HYDRA_TEST_SQLITE_FAULT"] = spec
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop("HYDRA_TEST_SQLITE_FAULT", None)
+            else:
+                os.environ["HYDRA_TEST_SQLITE_FAULT"] = previous
+
+    @contextmanager
+    def start(allowed, fault=None):
+        config = configuration(allowed, tools.sqlite)
         port = headless.free_port()
-        with headless.serve(port, executable, config), grpc.insecure_channel(f"{headless.HOST}:{port}") as channel:
+        with fault_env(fault), headless.serve(port, executable, config), grpc.insecure_channel(f"{headless.HOST}:{port}") as channel:
             yield BuildIngressStub(channel)
 
     registry_path = json.loads(job.queue.read_text())["registrations"]
@@ -69,19 +85,7 @@ def exercise(headless, tools, executable, stack):
     # Redirect just the registration writer. Keep all read-only checks on
     # the original queue, including the indexed miss before allocation.
     substitute = Path.cwd() / "substitute.sqlite"
-    wrapper = Path.cwd() / "switch-sqlite"
-    wrapper.write_text(f"""#!{sys.executable}
-import os
-import sys
-
-args = sys.argv[1:]
-db = args.index("--") + 1
-if "-readonly" not in args and args[db] == {registry_path!r} and os.path.exists({str(substitute)!r}):
-    args[db] = {str(substitute)!r}
-    open(args[db] + ".used", "x").close()
-os.execv({tools.sqlite!r}, [{tools.sqlite!r}, *args])
-""")
-    wrapper.chmod(0o700)
+    redirect_spec = f"redirect\t{registry_path}\t{substitute}"
     changed_source = "UPDATE hydra_queue_registration_identity SET evaluation = randomblob(32)"
     redirected = Path(str(substitute) + ".used")
     for change in (
@@ -91,9 +95,10 @@ os.execv({tools.sqlite!r}, [{tools.sqlite!r}, *args])
     ):
         copyfile(registry_path, substitute)
         headless.command(tools.sqlite, substitute, "DELETE FROM hydra_queue_ledger_pin; " + change)
-        setup = configuration(targets, str(wrapper))
-        result = subprocess.run([executable, setup, f"{headless.HOST}:{headless.free_port()}"],
-                                capture_output=True, text=True, timeout=15)
+        setup = configuration(targets, tools.sqlite)
+        with fault_env(redirect_spec):
+            result = subprocess.run([executable, setup, f"{headless.HOST}:{headless.free_port()}"],
+                                    capture_output=True, text=True, timeout=15)
         assert result.returncode != 0, result
         redirected.unlink()
         assert headless.command(tools.sqlite, substitute, "SELECT count(*) FROM hydra_queue_ledger_pin") == "0"
@@ -101,7 +106,7 @@ os.execv({tools.sqlite!r}, [{tools.sqlite!r}, *args])
             assert headless.command(tools.sqlite, substitute, "PRAGMA journal_mode") == "wal"
         substitute.unlink()
 
-    with start(targets, str(wrapper)) as client:
+    with start(targets, fault=redirect_spec) as client:
         before = registrations()
         for change in (
             changed_source,
@@ -171,19 +176,8 @@ os.execv({tools.sqlite!r}, [{tools.sqlite!r}, *args])
 
     # Corrupt just the winner's claimant in the returned page. The indexed
     # receipt for the unmodified request still matches the same assignment.
-    altered = Path.cwd() / "alter-winner"
-    altered.write_text(f"""#!{sys.executable}
-import subprocess
-import sys
-
-result = subprocess.run([{tools.sqlite!r}, *sys.argv[1:]], stdout=subprocess.PIPE)
-old = b"42:19:{receipt['assignment']}:1"
-changed = b"42:20:{receipt['assignment']}:1"
-sys.stdout.buffer.write(result.stdout.replace(old, changed))
-sys.exit(result.returncode)
-""")
-    altered.chmod(0o700)
-    with start(revised, str(altered)) as client:
+    alter_spec = f"replace\t42:19:{receipt['assignment']}:1\t42:20:{receipt['assignment']}:1"
+    with start(revised, fault=alter_spec) as client:
         try:
             client.Observe(query, timeout=10)
         except grpc.RpcError as error:
@@ -247,34 +241,11 @@ sys.exit(result.returncode)
     # Let SQLite finish an empty indexed lookup, then hold its output until
     # another listener commits the same build with different placement bytes.
     # Both listeners are authorized. Only the first commit chooses the offers.
-    delay = Path.cwd() / "delay-lookup"
     missed = Path.cwd() / "missed"
     resume = Path.cwd() / "resume"
     reread = Path.cwd() / "reread"
-    delay.write_text(f"""#!{sys.executable}
-from pathlib import Path
-import subprocess
-import sys
-import time
-
-args = sys.argv[1:]
-sql = sys.stdin.buffer.read() if "-readonly" in args else None
-result = subprocess.run([{tools.sqlite!r}, *args], input=sql, stdout=subprocess.PIPE)
-if result.returncode == 0 and sql and b"WHERE invocation = '0' AND attempt_number = '0'" in sql:
-    if result.stdout.strip():
-        Path({str(reread)!r}).touch()
-    else:
-        Path({str(missed)!r}).touch()
-        deadline = time.monotonic() + 20
-        while not Path({str(resume)!r}).exists():
-            if time.monotonic() > deadline:
-                raise TimeoutError("competing registration")
-            time.sleep(0.02)
-sys.stdout.buffer.write(result.stdout)
-sys.exit(result.returncode)
-""")
-    delay.chmod(0o700)
-    with start(revised, str(delay)) as slow, start(targets) as client:
+    delay_spec = f"delay\tWHERE invocation = '0' AND attempt_number = '0'\t{missed}\t{resume}\t{reread}"
+    with start(revised, fault=delay_spec) as slow, start(targets) as client:
         pending = slow.Submit.future(second, timeout=35)
         try:
             deadline = time.monotonic() + 10

@@ -392,7 +392,7 @@ def main (args : List String) : IO Unit := do
   let some tools := (System.FilePath.mk chmod).parent | throw (IO.userError "missing tools directory")
   if System.Platform.isLinux then checkPin manager root (tools / "stat")
   IO.FS.createDir (root / "boundary")
-  IO.FS.writeFile (root / "boundary" / "boundary.json") "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255]"
+  IO.FS.writeFile (root / "boundary" / "boundary.json") "000102030405060708090a0b0c0d0eff"
   let boundary ← Boundary.reopen (root / "boundary")
   let binding : Binding := ⟨⟨7, 1⟩, ⟨3, 2, 4, "exact descriptor"⟩⟩
   let early ← (Target.openAdmitted boundary binding "worker-a" "recipe").toBaseIO
@@ -404,9 +404,9 @@ def main (args : List String) : IO Unit := do
     let target ← Target.openAdmitted boundary binding "worker-a" "recipe"
     expect (target.identity.occurrence == "7-1-4" && target.attempt == "7/1")
       "the reader must retain the exact attempt and assignment occurrence"
-    expect (target.unit == "hydra-build-0-1-2-3-4-5-6-7-8-9-10-11-12-13-14-255-7-1-4.service" &&
+    expect (target.unit == "hydra-build-000102030405060708090a0b0c0d0eff-7-1-4.service" &&
       Hydra.Agent.NixExecutionBoundary.executorUnitName target.identity ==
-        "hydra-executor-0-1-2-3-4-5-6-7-8-9-10-11-12-13-14-255-7-1-4.service")
+        "hydra-executor-000102030405060708090a0b0c0d0eff-7-1-4.service")
       "the observer must select the managed build unit for this scope and occurrence"
     let meter := root / "cgroup" / "system.slice" / target.unit
     IO.FS.createDirAll meter

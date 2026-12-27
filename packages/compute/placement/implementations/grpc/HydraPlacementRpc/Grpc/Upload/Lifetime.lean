@@ -2,7 +2,7 @@ module
 
 public import HydraPlacement.Upload
 public import Grpc.Status
-public import Std.Data.HashMap
+public import Std.Data.ExtTreeMap
 
 /-!
 The in-memory upload handler serializes edits, but runs the planner outside
@@ -47,7 +47,7 @@ def retain (now idle : Nat) (upload : Entry) : Bool :=
   | _ => now - upload.touched < idle
 
 /-- Live handles of one in-memory endpoint. -/
-abbrev Entries := Std.HashMap String Entry
+abbrev Entries := Std.ExtTreeMap String Entry
 
 /-- The server commits this filter even when the following operation fails. -/
 def sweep (entries : Entries) (now idle : Nat) : Entries :=
