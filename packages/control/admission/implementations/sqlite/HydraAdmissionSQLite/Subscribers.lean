@@ -7,6 +7,7 @@ public import HydraAuthority.SharedAdmission
 import HydraAdmission.SharedRealization
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
+import HydraFoundation.Config
 import HydraSqlApi.Batch
 import HydraSqlApi.Reply
 import Lean.Data.Json
@@ -103,7 +104,7 @@ namespace Group
 
 private def read (group : Group) : IO Snapshot := do
   let hex ← group.query #[s!"SELECT lower(hex(snapshot)) FROM hydra_shared_groups WHERE {group.condition};"]
-  IO.ofExcept (Hydra.Sql.decodeCanonicalJsonHex
+  IO.ofExcept (Hydra.Config.decodeCanonicalJsonHex
     "invalid subscriber journal" "noncanonical subscriber journal" hex)
 
 private def update (group : Group) (before after : Snapshot) : Array String :=

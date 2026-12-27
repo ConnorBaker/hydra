@@ -389,9 +389,6 @@ public theorem pending_dispatch_authority (state : State OperationId Claimant De
 
 variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
 
-public abbrev remember (state : State OperationId Claimant Descriptor) (key : Key)
-    (operation : OperationId) (request : Request Claimant Descriptor) :
-    Receipt × State OperationId Claimant Descriptor := StateOf.remember state key operation request
 public abbrev lookupGrantReceipt (state : State OperationId Claimant Descriptor)
     (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) : Option Result :=
   StateOf.lookupGrantReceipt state key operation request
@@ -413,12 +410,6 @@ public theorem lookupGrantReceipt_recorded (state : State OperationId Claimant D
     state.lookupGrantReceipt key operation request = some (.recorded receipt) :=
   StateOf.lookupGrantReceipt_recorded state key operation request receipt stored
 
-public theorem lookupGrantReceipt_agrees_with_replay (state : State OperationId Claimant Descriptor)
-    (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) {result : Result}
-    (observed : state.lookupGrantReceipt key operation request = some result) :
-    state.grant key operation request = (result, state) :=
-  StateOf.lookupGrantReceipt_agrees_with_replay state key operation request observed
-
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 public abbrev resolve (state : State OperationId Claimant Descriptor) (key : Key)
     (claimant : Claimant) (assignment : Assignment) (outcome : Outcome) :
@@ -433,41 +424,11 @@ public theorem fresh_grant_refines (state : State OperationId Claimant Descripto
     (granted.1, granted.2.authority) = (.recorded (assigned.1.elim .rejected .granted), assigned.2) :=
   StateOf.fresh_grant_refines state key operation request fresh
 
-public theorem fresh_grant_record (state : State OperationId Claimant Descriptor) (key : Key)
-    (operation : OperationId) (request : Request Claimant Descriptor)
-    (fresh : state.records (key, operation) = none) :
-    (state.grant key operation request).2.records (key, operation) =
-      some ⟨request, (state.authority.assign key request.expected).1.elim .rejected .granted⟩ :=
-  StateOf.fresh_grant_record state key operation request fresh
-
-public theorem lookupGrantReceipt_new_grant (state : State OperationId Claimant Descriptor)
-    (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) (assignment : Assignment)
-    (missing : state.lookupGrantReceipt key operation request = none)
-    (assigned : (state.authority.assign key request.expected).1 = some assignment) :
-    let committed := state.grant key operation request
-    committed.1 = .recorded (.granted assignment) ∧
-      committed.2.lookupGrantReceipt key operation request = some (.recorded (.granted assignment)) :=
-  StateOf.lookupGrantReceipt_new_grant state key operation request assignment missing assigned
-
 public theorem replay (state : State OperationId Claimant Descriptor) (key : Key)
     (operation : OperationId) (request : Request Claimant Descriptor) (receipt : Receipt)
     (recorded : state.records (key, operation) = some ⟨request, receipt⟩) :
     state.grant key operation request = (.recorded receipt, state) :=
   StateOf.replay state key operation request receipt recorded
-
-public theorem conflict (state : State OperationId Claimant Descriptor) (key : Key)
-    (operation : OperationId) {request : Request Claimant Descriptor} {record : Record Claimant Descriptor}
-    (recorded : state.records (key, operation) = some record)
-    (sameClaimant : request.claimant = record.request.claimant) (different : request ≠ record.request) :
-    state.grant key operation request = (.conflict, state) :=
-  StateOf.conflict state key operation recorded sameClaimant different
-
-public theorem claimant_mismatch (state : State OperationId Claimant Descriptor) (key : Key)
-    (operation : OperationId) {request : Request Claimant Descriptor} {record : Record Claimant Descriptor}
-    (recorded : state.records (key, operation) = some record)
-    (different : request.claimant ≠ record.request.claimant) :
-    state.grant key operation request = (.claimantMismatch, state) :=
-  StateOf.claimant_mismatch state key operation recorded different
 
 public theorem authority_assign_entry (authority : Authorized.State) (key other : Key)
     (expected : Option Assignment) :
@@ -476,14 +437,6 @@ public theorem authority_assign_entry (authority : Authorized.State) (key other 
       decision.1.elim (authority other) (fun assignment => .pending (some assignment))
       else authority other :=
   StateOf.authority_assign_entry authority key other expected
-
-public theorem fresh_grant_dispatch (state : State OperationId Claimant Descriptor) (key : Key)
-    (operation : OperationId) (request : Request Claimant Descriptor) (assignment : Assignment)
-    (fresh : state.records (key, operation) = none)
-    (granted : (state.authority.assign key request.expected).1 = some assignment) :
-    (state.grant key operation request).2.pendingDispatch key =
-      some ⟨operation, request.claimant, assignment, request.descriptor⟩ :=
-  StateOf.fresh_grant_dispatch state key operation request assignment fresh granted
 
 end State
 

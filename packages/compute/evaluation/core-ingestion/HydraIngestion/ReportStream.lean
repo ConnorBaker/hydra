@@ -15,6 +15,12 @@ namespace Hydra.Evaluator.ReportStream
 
 open Hydra.Evaluation
 
+public scoped instance {ε α : Type*} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α)
+  | .ok a, .ok b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.ok.inj e)
+  | .error a, .error b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.error.inj e)
+  | .ok _, .error _ => .isFalse nofun
+  | .error _, .ok _ => .isFalse nofun
+
 /-- The terminal observation and exclusive upper bound on the producer's report positions. -/
 public structure EndMarker (Name Terminal : Type*) where
   /-- The exclusive upper bound on report positions in this invocation. -/
@@ -37,12 +43,6 @@ public structure Reports (Name Job Diagnostic : Type*) where
 namespace Reports
 
 variable {Id Key Provenance Name Job Diagnostic Terminal : Type*}
-
-local instance {ε α : Type*} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α)
-  | .ok a, .ok b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.ok.inj e)
-  | .error a, .error b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.error.inj e)
-  | .ok _, .error _ => .isFalse nofun
-  | .error _, .ok _ => .isFalse nofun
 
 /-- The inbox before receiving any reports. -/
 @[expose] public def empty : Reports Name Job Diagnostic where

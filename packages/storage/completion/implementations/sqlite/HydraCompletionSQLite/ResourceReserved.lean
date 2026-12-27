@@ -127,7 +127,7 @@ private def capacity (execute : String → IO String) : IO (Array Load) := do
     FROM {tablePrefix}_limits AS l ORDER BY l.name;"
   let invalid := "unexpected SQLite resource capacity observation"
   Hydra.Sql.parseLines answer fun row => do
-    let #[name, capacity, used] ← Hydra.Sql.decodeJsonArr invalid row | throw (IO.userError invalid)
+    let #[name, capacity, used] ← Hydra.Config.decodeJsonArr invalid row | throw (IO.userError invalid)
     let name : String ← IO.ofExcept (fromJson? name)
     let limit ← Hydra.Sql.parseNatIO invalid (← IO.ofExcept (fromJson? capacity))
     let held ← Hydra.Sql.parseNatIO invalid (← IO.ofExcept (fromJson? used))
@@ -334,14 +334,14 @@ public def afterCondition (after : Option String) : IO String := do
 public def decodeRecordedGrant (line : String) : IO RecordedGrant := do
   let invalid := "unexpected named reservation inventory row"
   let #[request, generation, operation, claimant, expected, descriptor, assignment] ←
-    Hydra.Sql.decodeJsonArr invalid line | throw (IO.userError invalid)
-  let key : Key := ⟨← Hydra.Sql.decodeJsonUInt64 request, ← Hydra.Sql.decodeJsonUInt64 generation⟩
+    Hydra.Config.decodeJsonArr invalid line | throw (IO.userError invalid)
+  let key : Key := ⟨← Hydra.Config.decodeJsonUInt64 request, ← Hydra.Config.decodeJsonUInt64 generation⟩
   let expected ← (← IO.ofExcept (fromJson? (α := Option String) expected)).mapM
     (Hydra.Sql.parseNatIO invalid)
   let descriptor ← Hydra.Sql.decodeTextBlobIO invalid (← IO.ofExcept (fromJson? descriptor))
   let assignment ← Hydra.Sql.parseNatIO invalid (← IO.ofExcept (fromJson? assignment))
-  return ⟨⟨key, ← Hydra.Sql.decodeJsonUInt64 operation,
-    ⟨← Hydra.Sql.decodeJsonUInt64 claimant, expected, descriptor⟩⟩, assignment⟩
+  return ⟨⟨key, ← Hydra.Config.decodeJsonUInt64 operation,
+    ⟨← Hydra.Config.decodeJsonUInt64 claimant, expected, descriptor⟩⟩, assignment⟩
 
 /-- Recover a successful grant in one pinned history, including after
 physical settlement. The caller still has to check the terminal assignment

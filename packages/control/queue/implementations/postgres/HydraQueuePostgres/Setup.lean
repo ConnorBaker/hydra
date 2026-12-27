@@ -684,13 +684,19 @@ private def applyInstall {ε Issue Term : Type} {kind : InstallKind} (hooks : Se
 private def preflightAndApply {ε Issue Term : Type} {kind : InstallKind} (hooks : SetupHooks ε Issue Term)
     (psql : System.FilePath) (c : Config Issue) (raw : Json) (continuing verifyJournal grouped : Bool)
     (destLimits : Array ResourceReservation.Limit) (offer : NamedEvaluationMaterialization.Placement)
-    (evalLimits : Option Json) (alloc : Option JobsetRunRegistry.Assignment) (dest : DestinationMode Issue kind) :
-    IO (TripleReadOnly × Json) := do
+    (evalLimits : Option Json) (alloc : Option JobsetRunRegistry.Assignment) (dest : DestinationMode Issue kind)
+    (reportUnconfirmed : Bool := false) : IO (TripleReadOnly × Json) := do
   let capacity ← evaluatorLimits c evalLimits
   let routes ← hooks.evaluatorRoutes c.rule.authority c.evaluationPlacement.claimant c.host c.port.toUInt16
   let ro := TripleReadOnly.ofTargets psql c
-  let pf ← preflightDb (kind := kind) hooks psql ro c raw continuing verifyJournal grouped destLimits offer capacity routes alloc dest
-  return (ro, ← applyInstall hooks psql (TripleWrite.ofTargets psql c) pf)
+  let act := do
+    let pf ← preflightDb (kind := kind) hooks psql ro c raw continuing verifyJournal grouped destLimits offer capacity routes alloc dest
+    return (ro, ← applyInstall hooks psql (TripleWrite.ofTargets psql c) pf)
+  if reportUnconfirmed then
+    try act catch error =>
+      reportRo "source" ro.source; reportRo "ledger" ro.ledger; reportRo "managed" ro.managed
+      throw (IO.userError s!"Installation unconfirmed. Inspect all three databases before recovery. {error}")
+  else act
 
 private def runFreshSetup {ε Issue Term : Type} (hooks : SetupHooks ε Issue Term)
     (psql : System.FilePath) (c : Config Issue) (raw : Json) (continuing verifyJournal : Bool) : IO Json := do
@@ -709,13 +715,8 @@ private def runFreshSetup {ε Issue Term : Type} (hooks : SetupHooks ε Issue Te
   let offer ← validateSetup hooks c grouped destLimits
   let admission ← IO.ofExcept (hooks.provisionManagedAdmission raw offer.worker offer.claimant offer.profile)
   let alloc ← IO.ofExcept (c.invocationRange.mapM (·.assignment))
-  let ro := TripleReadOnly.ofTargets psql c
-  let run := Prod.snd <$> preflightAndApply (kind := .setup) hooks psql c raw continuing verifyJournal grouped
-    destLimits offer evalLimits alloc (.fresh policy admission)
-  if continuing then run else
-    try run catch error =>
-      reportRo "source" ro.source; reportRo "ledger" ro.ledger; reportRo "managed" ro.managed
-      throw (IO.userError s!"Installation unconfirmed. Inspect all three databases before recovery. {error}")
+  Prod.snd <$> preflightAndApply (kind := .setup) hooks psql c raw continuing verifyJournal grouped
+    destLimits offer evalLimits alloc (.fresh policy admission) (reportUnconfirmed := !continuing)
 
 private def runAttachGroup {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHooks ε Issue Term)
     (psql path : System.FilePath) (continuing verifyJournal : Bool) : IO Unit := do

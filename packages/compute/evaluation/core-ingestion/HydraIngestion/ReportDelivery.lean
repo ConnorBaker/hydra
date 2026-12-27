@@ -18,12 +18,6 @@ open Hydra.Evaluator.ReportStream
 
 variable {Id Key Provenance Name Job Diagnostic Terminal : Type*}
 
-local instance {ε α : Type*} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α)
-  | .ok a, .ok b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.ok.inj e)
-  | .error a, .error b => if h : a = b then .isTrue (h ▸ rfl) else .isFalse fun e => h (Except.error.inj e)
-  | .ok _, .error _ => .isFalse nofun
-  | .error _, .ok _ => .isFalse nofun
-
 /-- An indexed report or terminal marker delivered by the producer. -/
 public inductive Event (Name Job Diagnostic Terminal : Type*) where
   /-- Receive the answer sent at a report position. -/

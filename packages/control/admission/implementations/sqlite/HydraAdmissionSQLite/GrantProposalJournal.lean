@@ -3,6 +3,7 @@ module
 public import HydraAdmission.GrantProposalJournal
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
+import HydraFoundation.Config
 import HydraSqlApi.Identifier
 import HydraSqlApi.Reply
 import Lean.Data.Json
@@ -52,9 +53,9 @@ private def parseEntry (row : String) : IO State := do
   let descriptor : String ← IO.ofExcept (fromJson? descriptor)
   let receipt : Option String ← IO.ofExcept (fromJson? receipt)
   buildState
-    (key := ⟨← Hydra.Sql.decodeJsonUInt64 request, ← Hydra.Sql.decodeJsonUInt64 generation⟩)
-    (operation := ← Hydra.Sql.decodeJsonUInt64 operation)
-    (claimant := ← Hydra.Sql.decodeJsonUInt64 claimant)
+    (key := ⟨← Hydra.Config.decodeJsonUInt64 request, ← Hydra.Config.decodeJsonUInt64 generation⟩)
+    (operation := ← Hydra.Config.decodeJsonUInt64 operation)
+    (claimant := ← Hydra.Config.decodeJsonUInt64 claimant)
     (expected := expected)
     (descriptor := descriptor)
     (receipt := receipt)

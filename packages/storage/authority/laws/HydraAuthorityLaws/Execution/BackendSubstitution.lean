@@ -43,7 +43,9 @@ public theorem acknowledged_observations_survive
       acknowledged.recover.authority.history.decisions ⊆ served.recover.authority.history.decisions := by
   have covered := protects.trans (promotion.trans serving)
   refine ⟨?_, Authorized.State.decisions_subset_steps (State.authority_steps (steps_of_prefix covered))⟩
-  obtain ⟨suffix, rfl⟩ := covered; rw [repliesFrom_append]; exact List.prefix_append _ _
+  obtain ⟨suffix, rfl⟩ := covered
+  simp only [repliesFrom, JournalOf.repliesFrom_append]
+  exact List.prefix_append _ _
 
 end Hydra.Completion.Journal.Failover
 

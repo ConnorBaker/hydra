@@ -336,4 +336,57 @@ def parseJson {α : Type} [FromJson α] (raw : String) : Except String α :=
 def parseJsonIO {α : Type} [FromJson α] (raw : String) : IO α :=
   IO.ofExcept (parseJson raw)
 
+/-- Decode a canonical lowercase hexadecimal blob containing UTF-8 JSON for `α`,
+verifying that re-encoding `(toJson value).compress` yields the exact same
+hexadecimal text (rejecting whitespace, field reordering, uppercase hex, or
+dropped unknown fields). -/
+def decodeCanonicalJsonHex {α : Type} [FromJson α] [ToJson α]
+    (invalidMessage noncanonicalMessage encoded : String) : Except String α := do
+  let some raw := Hydra.Hex.decodeUtf8 encoded | throw invalidMessage
+  let value : α ← match Json.parse raw >>= fromJson? with
+    | .ok parsed => .ok parsed
+    | .error err => .error err
+  unless Hydra.Hex.encode (toJson value).compress.toUTF8 == encoded do
+    throw noncanonicalMessage
+  return value
+
+/-- Parse JSON from `text` and decode as `α`, reporting byte length without echoing payloads. -/
+def parseJsonAs {α : Type} [FromJson α] (text : String) : Except String α :=
+  if text.isEmpty then .error "empty JSON input (bytes=0)"
+  else
+    match Json.parse text with
+    | .error err => .error s!"JSON parse error (bytes={text.utf8ByteSize}): {err}"
+    | .ok json =>
+      (fromJson? json).mapError fun _ =>
+        s!"JSON decode error (bytes={text.utf8ByteSize})"
+
+/-- Decode UTF-8 bytes and parse JSON as `α`. -/
+def parseUtf8Json {α : Type} [FromJson α] (message : String) (bytes : ByteArray) :
+    Except String α :=
+  match String.fromUTF8? bytes with
+  | some text => parseJsonAs text
+  | none => .error message
+
+/-- Decode a JSON array row returned by a SQL query or return `message`. -/
+def decodeJsonArrPure (message row : String) : Except String (Array Json) :=
+  match Json.parse row >>= Json.getArr? with
+  | .ok fields => .ok fields
+  | .error _ => .error s!"{message} (bytes={row.utf8ByteSize})"
+
+/-- Decode a JSON array row returned by a SQL query or raise `message`. -/
+def decodeJsonArr (message row : String) : IO (Array Json) :=
+  IO.ofExcept (decodeJsonArrPure message row)
+
+/-- Decode a string-encoded `UInt64` identifier from a JSON value. -/
+def decodeJsonUInt64Pure (json : Json) : Except String UInt64 := do
+  let digits : String ← fromJson? json
+  let some value := digits.toNat?
+    | throw "invalid unsigned integer from SQL realization registry"
+  if fits : value < UInt64.size then return UInt64.ofNatLT value fits
+  throw "identifier exceeds UInt64 in SQL realization registry"
+
+/-- Decode a string-encoded `UInt64` identifier from a JSON value. -/
+def decodeJsonUInt64 (json : Json) : IO UInt64 :=
+  IO.ofExcept (decodeJsonUInt64Pure json)
+
 end Hydra.Config

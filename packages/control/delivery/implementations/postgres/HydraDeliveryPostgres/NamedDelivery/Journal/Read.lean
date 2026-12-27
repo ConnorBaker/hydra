@@ -3,6 +3,7 @@ module
 public import HydraDeliveryNix.NamedDelivery.Publication.Managed
 public import HydraSqlPostgres.Transaction
 import HydraDeliveryFiles.NamedDelivery.Acknowledgement
+import HydraFoundation.Config
 import HydraSqlApi.Batch
 import HydraSqlApi.Reply
 import HydraSqlPostgres.Codec
@@ -43,7 +44,7 @@ private def history (j : Journal) :=
 private def slot (q : Query) := s!"sha256({bytes (toJson (q.selection, q.receiver)).compress})"
 
 private def decode [FromJson α] [ToJson α] (s : String) : IO α :=
-  IO.ofExcept (Sql.decodeCanonicalJsonHex
+  IO.ofExcept (Hydra.Config.decodeCanonicalJsonHex
     "invalid named publication bytes" "noncanonical named publication" s)
 
 /-- The occurrence and protected result needed by both writer and reader.

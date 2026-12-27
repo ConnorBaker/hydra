@@ -8,7 +8,7 @@ public import HydraCompletionApi.Reserved
 public import HydraCompletionApi.ResourceReservation
 public import HydraCompletionApi.Store
 public import HydraSqlApi.Batch
-public import HydraSqlApi.ReplyPlain
+public import HydraSqlApi.Reply
 import HydraSqlApi.Identifier
 
 /-! Completion and grant codecs shared by the local SQL CLI adapters. -/

@@ -92,11 +92,13 @@ variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descripto
       Journal.Reply :=
   ⟨.empty, Journal.CommandOf.run⟩
 
+/-- Replay `commands` starting from an arbitrary authority `state`. -/
 public abbrev replayFrom (state : StateOf OperationId Claimant Descriptor Outcome')
     (commands : List (Journal.CommandOf OperationId Claimant Descriptor Outcome')) :
     StateOf OperationId Claimant Descriptor Outcome' :=
   Hydra.Semantics.MealyLog.replayFrom Journal.CommandOf.run state commands
 
+/-- Collect replies emitted while replaying `commands` starting from `state`. -/
 public abbrev repliesFrom (state : StateOf OperationId Claimant Descriptor Outcome')
     (commands : List (Journal.CommandOf OperationId Claimant Descriptor Outcome')) : List Journal.Reply :=
   Hydra.Semantics.MealyLog.repliesFrom Journal.CommandOf.run state commands
@@ -148,17 +150,6 @@ public abbrev replayFrom (state : State OperationId Claimant Descriptor)
 public abbrev repliesFrom (state : State OperationId Claimant Descriptor)
     (commands : List (Command OperationId Claimant Descriptor)) : List Reply :=
   JournalOf.repliesFrom state commands
-
-public theorem replayFrom_append (state : State OperationId Claimant Descriptor)
-    (earlier later : List (Command OperationId Claimant Descriptor)) :
-    replayFrom state (earlier ++ later) = replayFrom (replayFrom state earlier) later :=
-  JournalOf.replayFrom_append state earlier later
-
-public theorem repliesFrom_append (state : State OperationId Claimant Descriptor)
-    (earlier later : List (Command OperationId Claimant Descriptor)) :
-    repliesFrom state (earlier ++ later) =
-      repliesFrom state earlier ++ repliesFrom (replayFrom state earlier) later :=
-  JournalOf.repliesFrom_append state earlier later
 
 public abbrev recover (journal : Journal OperationId Claimant Descriptor) :
     State OperationId Claimant Descriptor :=

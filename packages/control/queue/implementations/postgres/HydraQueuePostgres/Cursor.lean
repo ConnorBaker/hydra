@@ -2,6 +2,7 @@ module
 
 public import HydraQueue.DurableQueue.Cursor
 public import HydraCompletionPostgres.ResourceReserved
+public import HydraFoundation.Config
 public import HydraSqlApi.Reply
 public import HydraSqlPostgres.Codec
 public import HydraFoundation.Hex
@@ -31,9 +32,9 @@ public abbrev decodeUtf8 := Hydra.Sql.decodeUtf8
 /-- Decode a lowercase hexadecimal blob into UTF-8 text or throw `msg`. -/
 public abbrev decodeHexUtf8 := Hydra.Sql.decodeHexUtf8
 /-- Parse JSON from `text` and decode as `α`, reporting byte length without echoing payloads. -/
-public abbrev parseJsonAs := @Hydra.Sql.parseJsonAs
+public abbrev parseJsonAs := @Hydra.Config.parseJsonAs
 /-- Decode UTF-8 bytes and parse JSON as `α`. -/
-public abbrev parseUtf8Json := @Hydra.Sql.parseUtf8Json
+public abbrev parseUtf8Json := @Hydra.Config.parseUtf8Json
 /-- Parse a canonical decimal natural number (no leading zeros). -/
 public abbrev parseCanonicalNat := Hydra.Sql.parseCanonicalNat
 /-- Execute `sql` and require the exact reply `expected`, else throw `msg`. -/

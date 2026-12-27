@@ -3,6 +3,7 @@ module
 public import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 public import HydraCompletionPostgres.ResourceReserved
 import HydraEvaluation.IetsJournal.Reader
+import HydraFoundation.Config
 import HydraSqlApi.Batch
 import HydraQueuePostgres.Cursor
 
@@ -277,7 +278,7 @@ Old read-only cursors have no pending column. A missing grant or
 malformed reply is an error, even for a zero frontier. -/
 public def selectionStatus (tx : Tx) (scope : Scope) (g : Grant) : IO (Bool × Snapshot) := do
   let sql ← IO.ofExcept (snapshotQuery scope g "r.ordinal = c.frontier - 1" true)
-  let #[pending, snapshot] ← Hydra.Sql.decodeJsonArr "missing scheduled checkpoint status" (← tx sql true)
+  let #[pending, snapshot] ← Hydra.Config.decodeJsonArr "missing scheduled checkpoint status" (← tx sql true)
     | throw (IO.userError "missing scheduled checkpoint status")
   IO.ofExcept do return (← fromJson? pending, ← parse snapshot.compress)
 
@@ -302,7 +303,7 @@ public def pendingSelection (tx : Tx) (scope : Scope) (g : Grant) : IO (Option (
   let guard ← IO.ofExcept (exact scope g)
   let reply ← tx s!"SELECT json_build_array(json_build_array(c.frontier::text, c.total::text, encode(c.outcome,'hex'), '[]'::json),
       encode(c.pending,'hex')) FROM {table}.report_cursor c WHERE {atKey g "c"} AND {guard}" true
-  let #[cursor, value] ← Hydra.Sql.decodeJsonArr "missing selection cursor" reply | throw (IO.userError "missing selection cursor")
+  let #[cursor, value] ← Hydra.Config.decodeJsonArr "missing selection cursor" reply | throw (IO.userError "missing selection cursor")
   let snapshot ← IO.ofExcept (parse cursor.compress)
   if value == .null then return none
   let bytes ← Hydra.Sql.decodeBlobIO "invalid pending bytes" (← IO.ofExcept (fromJson? value))

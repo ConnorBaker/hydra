@@ -199,46 +199,11 @@ public abbrev resolve (history : History) (key : Key) (outcome : Outcome) :
     ResolveResult × History := HistoryOf.resolve history key outcome
 public abbrev decisions (history : History) : Set (Key × Outcome) := HistoryOf.decisions history
 
-public theorem read_reserve (history : History) (key : Key) :
-    (history.reserve key).read key =
-      match history.read key with | .unknown => .pending | observation => observation := by
-  cases h : history.read key <;>
-    simpa [History.read, History.reserve, h] using HistoryOf.read_reserve history key
-
-public theorem read_reserve_of_ne (history : History) {key other : Key} (different : other ≠ key) :
-    (history.reserve key).read other = history.read other :=
-  HistoryOf.read_reserve_of_ne history different
-
-public theorem read_resolve (history : History) (key : Key) (outcome : Outcome) :
-    (history.resolve key outcome).2.read key =
-      match history.read key with | .pending => .terminal outcome | observation => observation := by
-  cases h : history.read key <;>
-    simpa [History.read, History.resolve, h] using HistoryOf.read_resolve history key outcome
-
-public theorem read_resolve_of_ne (history : History) {key other : Key} (different : other ≠ key)
-    (outcome : Outcome) : (history.resolve key outcome).2.read other = history.read other :=
-  HistoryOf.read_resolve_of_ne history different outcome
-
 public theorem resolve_commits (history : History) (key : Key) (outcome : Outcome)
     (pending : history.read key = .pending) :
     (history.resolve key outcome).1 = .committed ∧
       (history.resolve key outcome).2.read key = .terminal outcome :=
   HistoryOf.resolve_commits history key outcome pending
-
-public theorem resolve_unknown (history : History) (key : Key) (outcome : Outcome)
-    (unknown : history.read key = .unknown) :
-    history.resolve key outcome = (.unknown, history) :=
-  HistoryOf.resolve_unknown history key outcome unknown
-
-public theorem resolve_replay (history : History) (key : Key) (outcome : Outcome)
-    (recorded : history.read key = .terminal outcome) :
-    history.resolve key outcome = (.alreadyCommitted, history) :=
-  HistoryOf.resolve_replay history key outcome recorded
-
-public theorem resolve_conflict (history : History) (key : Key) {outcome recorded : Outcome}
-    (known : history.read key = .terminal recorded) (different : outcome ≠ recorded) :
-    history.resolve key outcome = (.conflict, history) :=
-  HistoryOf.resolve_conflict history key known different
 
 public theorem decisions_subset_reserve (history : History) (key : Key) :
     history.decisions ⊆ (history.reserve key).decisions :=

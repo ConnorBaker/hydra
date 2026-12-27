@@ -176,7 +176,9 @@ end MonotoneProjection
 /-- A transition of `State Entry` additionally constrained by a step guard `allowed`. -/
 public structure ConstrainedStep {Entry : Type*}
     (allowed : State Entry → State Entry → Prop) (before after : State Entry) : Prop where
+  /-- The underlying transition of `State Entry`. -/
   step : State.Step before after
+  /-- The additional protocol guard satisfied by this transition. -/
   ok : allowed before after
 
 namespace ConstrainedStep
@@ -188,16 +190,19 @@ variable {Entry : Type*} {allowed : State Entry → State Entry → Prop}
     MonotoneProjection (State Entry) Entry :=
   ⟨id, ConstrainedStep allowed, fun h => .single h.step⟩
 
+/-- Forget the guard along a sequence of constrained steps. -/
 public theorem toSteps {before after : State Entry}
     (history : Relation.ReflTransGen (ConstrainedStep allowed) before after) :
     Relation.ReflTransGen State.Step before after :=
   (projection allowed).project_steps history
 
+/-- Constrained steps preserve epoch monotonicity and protected-log prefixes. -/
 public theorem preserves_of_steps {before after : State Entry}
     (history : Relation.ReflTransGen (ConstrainedStep allowed) before after) :
     before.writer.epoch ≤ after.writer.epoch ∧ before.protectedLog <+: after.protectedLog :=
   (projection allowed).preserves_of_steps history
 
+/-- Any snapshot servable after constrained steps extends the earlier protected log. -/
 public theorem served_prefix_of_steps {before after : State Entry}
     (history : Relation.ReflTransGen (ConstrainedStep allowed) before after)
     {epoch : Nat} {snapshot : List Entry} (served : after.CanServe epoch snapshot) :

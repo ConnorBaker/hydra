@@ -232,7 +232,7 @@ public theorem routed_correct {Shard : Type*} [DecidableEq Shard] (owner : Key �
   · simpa only [routed, ← show owner (key c) = i from rfl, atOwner, Function.update_self] using (next.trans after) ⟨hq, atOwner⟩
   · have ne : q ≠ key c := fun h => atOwner (congrArg owner h)
     change a.view (Function.update states i (a.apply (states i) c).2 (owner q)) q = _; rw [Function.update_of_ne atOwner]
-    cases c <;> symm <;> first | rfl | exact History.read_reserve_of_ne _ ne | exact History.read_resolve_of_ne _ ne _
+    cases c <;> symm <;> first | rfl | exact HistoryOf.read_reserve_of_ne _ ne | exact HistoryOf.read_resolve_of_ne _ ne _
 
 /-- A serial attempt exposes its exact request and either its reply or
 the absence of one. Loss before execution is always possible. Loss after
@@ -257,7 +257,7 @@ public theorem lost_resolution_read (history : History) (q : Key) (d : Outcome) 
     events ∈ observations (attempts direct Set.univ true) history ∧
       events ∉ observations (attempts direct Set.univ false) history := by
   let updated := (history.resolve q d).2
-  have terminal : updated.read q = .terminal d := by simp only [updated, History.read_resolve, pending]
+  have terminal : updated.read q = .terminal d := by simp only [updated, HistoryOf.read_resolve, pending]
   refine ⟨⟨updated, .stepL (.single ⟨Set.mem_univ _, .inr ⟨.inr ⟨rfl, rfl⟩, rfl⟩⟩)
     (.stepL (.single ⟨Set.mem_univ _, .inr ⟨.inl (congrArg (fun o => some (Reply.observed o)) terminal.symm), rfl⟩⟩) (.refl _ _))⟩, ?_⟩
   rintro ⟨_, tr⟩

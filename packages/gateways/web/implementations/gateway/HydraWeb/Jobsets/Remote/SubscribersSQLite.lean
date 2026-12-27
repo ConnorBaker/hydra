@@ -1,7 +1,7 @@
 module
 
 public import HydraJobsetApi.Service
-import HydraSqlApi.ReplyPlain
+import HydraSqlApi.Reply
 import HydraSqlSQLite.Client
 import Std.Sync.Mutex
 

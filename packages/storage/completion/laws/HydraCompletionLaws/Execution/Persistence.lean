@@ -102,7 +102,7 @@ private theorem established (s : History) {c : Call} {r : Reply} {k d}
   change (step s c).2.read k = .terminal d; cases exposure with
   | read => exact Reply.observed.inj ok
   | commit | replay =>
-    change (s.resolve k d).2.read k = _; rw [History.read_resolve]
+    change HistoryOf.read (HistoryOf.resolve s k d).2 k = _; rw [HistoryOf.read_resolve]
     cases h : s.read k <;> simp [h, step, HistoryOf.resolve] at ok ⊢; first | exact ok.symm | split at ok <;> contradiction
 
 variable {s : History} {order calls : List (Invocation Call Reply)}
@@ -408,7 +408,7 @@ public theorem recovered_conflict (provider : Linearizable step initialState cov
       Schedule run.calls order ∧ Agrees step initialState order ∧
       atRetry.resolve key other = (.conflict, atRetry) :=
   let ⟨pre, post, order, ok, recorded, returned⟩ := after_exposure provider possible applies seen later retry
-  let refused := History.resolve_conflict _ _ recorded different
+  let refused := HistoryOf.resolve_conflict _ _ recorded different
   ⟨returned.symm.trans (by simp [step, refused]), pre, post, order, ok, refused⟩
 
 /-- Observations for one waiter watching one generation. Start positions

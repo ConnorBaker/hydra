@@ -25,7 +25,12 @@ public def Overlaps (points : List Point) (offset start width : Nat) (p : Point)
 Zero-duration points belong to the slot containing `left`. -/
 @[expose] public def pointIntersects (start stop left : Nat) (p : Point) : Bool :=
   if p.runningUsec == 0 then start ≤ left && left < stop
-  else left < stop && start < left + p.runningUsec
+  else start < stop && left < stop && start < left + p.runningUsec
+
+/-- No point intersects an empty half-open slot `[start, start)`. -/
+public theorem pointIntersects_empty (start left : Nat) (p : Point) :
+    pointIntersects start start left p = false := by
+  unfold pointIntersects; split <;> simp <;> omega
 
 /-- Parametric fold over all points intersecting `[start, stop)` starting at `left`. -/
 public def collectWith {α : Type} (step : α → Point → α) (start stop : Nat) :
@@ -179,7 +184,7 @@ private theorem overlaps_cons (p q : Point) (ps : List Point) (offset start widt
         by simpa [Nat.add_assoc] using r⟩
 
 private theorem mem_collect (p : Point) (ps : List Point) (offset start width : Nat)
-    (acc : List Point) (pos : ∀ q ∈ ps, 0 < q.runningUsec) :
+    (acc : List Point) (hwidth : 0 < width) (pos : ∀ q ∈ ps, 0 < q.runningUsec) :
     p ∈ collectWith (fun a q => q :: a) start (start + width) ps offset acc ↔
       p ∈ acc ∨ Overlaps ps offset start width p := by
   induction ps generalizing offset acc with
@@ -187,7 +192,8 @@ private theorem mem_collect (p : Point) (ps : List Point) (offset start width : 
   | cons q ps ih =>
     have hq : pointIntersects start (start + width) offset q =
         decide (offset < start + width ∧ start < offset + q.runningUsec) := by
-      unfold pointIntersects; simp [Nat.ne_of_gt (pos q (.head _))]
+      unfold pointIntersects
+      simp [Nat.ne_of_gt (pos q (.head _)), show start < start + width by omega]
     rw [collectWith, hq, overlaps_cons]
     simp only [decide_eq_true_eq, ih _ _ (fun r hr => pos r (.tail _ hr))]
     split <;> grind
@@ -227,7 +233,7 @@ public theorem estimate_eq_some_iff (points : Array Point) (value : Point → Op
     rw [and_iff_right h.1, and_iff_right h.2.1, and_iff_right h.2.2.1, and_iff_right h.2.2.2]
     have hpos : ∀ q ∈ points.toList, 0 < q.runningUsec :=
       fun q hq => h.2.2.1 q (Array.mem_toList_iff.mp hq)
-    simp [peak_eq_some_iff, mem_collect _ _ _ _ _ _ hpos]
+    simp [peak_eq_some_iff, mem_collect _ _ _ _ _ _ h.1 hpos]
   · next h =>
     exact ⟨by simp, fun ⟨pos, left, valid, right, _⟩ =>
       (h ⟨pos, left, valid, right⟩).elim⟩

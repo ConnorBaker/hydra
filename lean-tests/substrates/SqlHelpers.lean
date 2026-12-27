@@ -1,7 +1,9 @@
+import HydraFoundation.Config
 import HydraSqlApi.Reply
 import HydraSqlPostgres.Transaction
 import HydraTestSupport.Assertions
 
+open Hydra.Config (decodeJsonArr decodeJsonUInt64)
 open Hydra.Sql
 open Hydra.Sql.Postgres
 open Hydra.TestSupport (require requireFailure)

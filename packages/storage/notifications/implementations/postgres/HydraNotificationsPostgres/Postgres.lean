@@ -147,12 +147,13 @@ private def mutationSql (lock : Bool) (scope id dest payload : String)
     (receipt : Option String) : String :=
   let keySql := key scope id
   let binding := s!"destination = {dest} AND payload = {payload}"
+  let pad := if lock then "\n    " else "\n      "
   let (cmd, exact) := match receipt with
     | none =>
-      (s!"INSERT INTO hydra_notifications.entries (scope, id, destination, payload) VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING",
+      (s!"INSERT INTO hydra_notifications.entries (scope, id, destination, payload){pad}VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING",
        binding)
     | some evidence =>
-      (s!"UPDATE hydra_notifications.entries SET receipt = {evidence} WHERE {keySql} AND {binding} AND receipt IS NULL",
+      (s!"UPDATE hydra_notifications.entries SET receipt = {evidence}{pad}WHERE {keySql} AND {binding} AND receipt IS NULL",
        s!"{binding} AND receipt = {evidence}")
   let stmt := s!"WITH written AS ({cmd} RETURNING 1)
     {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" keySql exact}"
