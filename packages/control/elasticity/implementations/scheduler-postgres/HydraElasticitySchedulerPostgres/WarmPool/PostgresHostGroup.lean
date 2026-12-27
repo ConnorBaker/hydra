@@ -699,7 +699,7 @@ public def activateGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
   IO.ofExcept cfg.validate
   let some m := cfg.members.find? (·.claimant == binding.claimant)
     | throw (IO.userError "[known_refusal] group host member claimant is not configured")
-  activateGroupMemberCore (cfg.postgres.connection psql).transaction cfg.toWarmFleet
+  activateGroupMemberCore (cfg.postgres.connection psql) cfg.toWarmFleet
     cfg.workerActivationBarrier m.host m.port m.drainRequested m.expectedWorker binding
 
 /-- Recover pre-join, unclaimed, or never-admitted holds for `claimant` under
@@ -722,7 +722,8 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
       throw (IO.userError "[known_refusal] fallback claimant must be a distinct configured claimant")
   unless !evidence.trimAscii.isEmpty && evidence.utf8ByteSize ≤ 4096 do
     throw (IO.userError "[known_refusal] pre-join recovery requires non-empty bounded evidence")
-  let tx := (cfg.postgres.connection psql).transaction
+  let svc := cfg.postgres.connection psql
+  let tx := svc.transaction
   let table := Hydra.Completion.ResourceReservedPostgres.table
   let fleet := cfg.toWarmFleet
   discard <| checkBarrierCompat tx cfg.workerActivationBarrier
@@ -733,210 +734,77 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
     let hasAdmTable ← tx s!"SELECT to_regclass('{table}.warm_worker_admissions') IS NOT NULL" true
     unless hasAdmTable == "t" do
       throwHostGroup (.knownRefusal "cannot apply --never-admitted: warm_worker_admissions history is missing")
-  let modeSql := Hydra.Sql.Postgres.sqlUtf8Text mode
-  let evSql := Hydra.Sql.Postgres.sqlUtf8Bytes evidence
-  let b ← WarmPool.Postgres.bind fleet .managedWarm
-  let neverBool := if neverAdmitted then "true" else "false"
-  let allowDrainBool := if cfg.allowDrain then "true" else "false"
-  -- Atomically lock, check immutable `prejoin_incidents` for exact replay
-  -- BEFORE touching any live worker gate or operation, or for a new incident:
-  -- verify ZERO claimed launches (H11), enforce mandatory `warm_worker_admissions`
-  -- for `--never-admitted`, retire all pending unclaimed held grants for
-  -- `claimant`, record `prejoin_recoveries` and `prejoin_incidents`, optionally
-  -- close the observed idle gate, and release holds in ONE transaction.
-  let retiredJson ← tx s!"{WarmPool.Postgres.guardFleet b (some scaler.epoch)}
-    CREATE TABLE IF NOT EXISTS {table}.prejoin_recoveries (
-      request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
-      operation numeric(20,0) NOT NULL, claimant numeric(20,0) NOT NULL,
-      mode text NOT NULL, evidence bytea NOT NULL,
-      PRIMARY KEY (request_id, generation, operation));
-    CREATE TABLE IF NOT EXISTS {table}.prejoin_incidents (
-      incident_id bigserial PRIMARY KEY, claimant numeric(20,0) NOT NULL,
-      mode text NOT NULL, evidence bytea NOT NULL, never_admitted boolean NOT NULL,
-      observed_worker bytea, closed_idle_gate boolean NOT NULL, retired_json jsonb NOT NULL,
-      UNIQUE (claimant, mode, evidence));
-    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_prejoin_recoveries" "retain_prejoin_recoveries" "prejoin_recoveries" "immutable prejoin recovery record" (ifMissing := true)}
-    {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_prejoin_incidents" "retain_prejoin_incidents" "prejoin_incidents" "immutable prejoin incident record" (ifMissing := true)}
-    DO $prejoin_atomic$
-    DECLARE
-      rec record;
-      lstate text;
-      w_instance bytea;
-      prior_adm boolean := false;
-      saved_retired jsonb;
-      retired_acc jsonb := '[]'::jsonb;
-      reconciled_acc jsonb := '[]'::jsonb;
-      found_any boolean := false;
-      any_held boolean := false;
-      closed_gate boolean := false;
-      mode_txt text := {modeSql};
-      ev_bytes bytea := {evSql};
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM {table}.warm_fleet f
-          WHERE f.epoch = {scaler.epoch} AND f.elected) THEN
-        {Hydra.Sql.Postgres.raiseAppCode .fleetMismatch "missing, changed or superseded warm fleet"}
-      END IF;
-      SELECT w.instance INTO STRICT w_instance FROM {table}.warm_workers w
-        WHERE w.claimant = {claimant} FOR UPDATE;
-      -- Step A: Check for an existing incident bound to this exact (claimant, evidence).
-      IF EXISTS (SELECT 1 FROM {table}.prejoin_incidents
-          WHERE claimant = {claimant} AND evidence = ev_bytes
-            AND (mode <> mode_txt OR never_admitted <> {neverBool})) THEN
-        RAISE EXCEPTION 'conflicting prejoin recovery evidence';
-      END IF;
-      SELECT retired_json INTO saved_retired FROM {table}.prejoin_incidents
-        WHERE claimant = {claimant} AND mode = mode_txt
-          AND evidence = ev_bytes AND never_admitted = {neverBool};
-      IF FOUND THEN
-        SELECT COALESCE(jsonb_agg(jsonb_build_object(
-          'request', elem->>'request',
-          'generation', elem->>'generation',
-          'operation', elem->>'operation',
-          'claimant', {claimant}::text,
-          'mode', mode_txt)), '[]'::jsonb)
-        INTO reconciled_acc
-        FROM jsonb_array_elements(saved_retired) AS elem;
-        PERFORM set_config('hydra.prejoin_retired',
-          jsonb_build_object(
-            'retired', '[]'::jsonb,
-            'reconciled', reconciled_acc,
-            'replayed', true,
-            'closedIdleGate', false)::text, true);
-        RETURN;
-      END IF;
-      -- Step A2: Legacy replay guard for prejoin_recoveries rows created before
-      -- prejoin_incidents existed. Refuse conflicting modes, or migrate an exact
-      -- match into prejoin_incidents and return immediately without closing any
-      -- live gate or touching later slot_grants.
-      IF EXISTS (SELECT 1 FROM {table}.prejoin_recoveries
-          WHERE claimant = {claimant} AND evidence = ev_bytes AND mode <> mode_txt) THEN
-        RAISE EXCEPTION 'conflicting prejoin recovery evidence';
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.prejoin_recoveries
-          WHERE claimant = {claimant} AND mode = mode_txt AND evidence = ev_bytes) THEN
-        SELECT COALESCE(jsonb_agg(jsonb_build_object(
-          'request', p.request_id::text,
-          'generation', p.generation::text,
-          'operation', p.operation::text,
-          'claimant', {claimant}::text,
-          'mode', mode_txt) ORDER BY p.request_id, p.generation, p.operation), '[]'::jsonb)
-        INTO reconciled_acc
-        FROM {table}.prejoin_recoveries p
-        WHERE p.claimant = {claimant} AND p.mode = mode_txt AND p.evidence = ev_bytes;
-        INSERT INTO {table}.prejoin_incidents
-          (claimant, mode, evidence, never_admitted, observed_worker, closed_idle_gate, retired_json)
-        VALUES ({claimant}, mode_txt, ev_bytes, {neverBool}, NULL, false, reconciled_acc)
-          ON CONFLICT (claimant, mode, evidence) DO NOTHING;
-        PERFORM set_config('hydra.prejoin_retired',
-          jsonb_build_object(
-            'retired', '[]'::jsonb,
-            'reconciled', reconciled_acc,
-            'replayed', true,
-            'closedIdleGate', false)::text, true);
-        RETURN;
-      END IF;
-      -- Step B: New incident. Enforce mandatory never-admitted history checks.
-      IF {neverBool} THEN
-        IF w_instance IS NOT NULL THEN
-          RAISE EXCEPTION 'cannot apply --never-admitted: claimant has an admitted worker instance';
-        END IF;
-        IF to_regclass('{table}.warm_worker_admissions') IS NULL THEN
-          RAISE EXCEPTION 'cannot apply --never-admitted: warm_worker_admissions history is missing';
-        END IF;
-        IF EXISTS (SELECT 1 FROM hydra_executor_directory.roles
-            WHERE claimant = {claimant} AND journal = ''::bytea) THEN
-          RAISE EXCEPTION 'cannot apply --never-admitted: claimant already has an executor directory history';
-        END IF;
-        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.warm_worker_admissions WHERE claimant = %s)',
-          '{table}', {claimant}) INTO prior_adm;
-        IF prior_adm THEN
-          RAISE EXCEPTION 'cannot apply --never-admitted: claimant was previously admitted';
-        END IF;
-        IF EXISTS (SELECT 1 FROM {table}.launches l
-            JOIN {table}.recoverable_grants g USING (request_id, generation, assignment)
-            WHERE g.claimant = {claimant} AND l.state IN ('claimed', 'retired-claimed')) THEN
-          RAISE EXCEPTION 'cannot apply --never-admitted: claimant has prior claimed launches';
-        END IF;
-      END IF;
-      FOR rec IN
-        SELECT g.request_id, g.generation, g.operation, g.assignment
-        FROM {table}.slot_grants s
-        JOIN {table}.recoverable_grants g USING (request_id, generation, operation)
-        JOIN {table}.recoverable_requests r USING (request_id, generation)
-        WHERE s.held AND g.claimant = {claimant} AND r.state = 'pending' AND r.winning_operation = g.operation
-        ORDER BY g.request_id, g.generation, g.operation
-        FOR UPDATE OF r, s
-      LOOP
-        found_any := true;
-        SELECT state INTO lstate FROM {table}.launches
-          WHERE request_id = rec.request_id AND generation = rec.generation AND assignment = rec.assignment;
-        IF lstate = 'claimed' OR lstate = 'retired-claimed' THEN
-          RAISE EXCEPTION 'refusing pre-join recovery: held launch %:%:% is already % (use replan-lost-managed-warm-group with vanished actor evidence)',
-            rec.request_id, rec.generation, rec.assignment, lstate;
-        END IF;
-        INSERT INTO {table}.launches (request_id, generation, assignment, state)
-          VALUES (rec.request_id, rec.generation, rec.assignment, 'retired-unused')
-          ON CONFLICT (request_id, generation, assignment) DO NOTHING;
-        SELECT state INTO lstate FROM {table}.launches
-          WHERE request_id = rec.request_id AND generation = rec.generation AND assignment = rec.assignment;
-        IF lstate = 'claimed' OR lstate = 'retired-claimed' THEN
-          RAISE EXCEPTION 'claimed launch encountered during pre-join recovery';
-        END IF;
-        IF lstate IS DISTINCT FROM 'retired-unused' THEN
-          RAISE EXCEPTION 'unexpected launch state during pre-join recovery: %', lstate;
-        END IF;
-        INSERT INTO {table}.prejoin_recoveries (request_id, generation, operation, claimant, mode, evidence)
-          VALUES (rec.request_id, rec.generation, rec.operation, {claimant}, mode_txt, ev_bytes)
-          ON CONFLICT (request_id, generation, operation) DO NOTHING;
-        IF NOT EXISTS (SELECT 1 FROM {table}.prejoin_recoveries
-            WHERE request_id = rec.request_id AND generation = rec.generation AND operation = rec.operation
-              AND claimant = {claimant} AND mode = mode_txt AND evidence = ev_bytes) THEN
-          RAISE EXCEPTION 'conflicting prejoin recovery evidence';
-        END IF;
-        UPDATE {table}.slot_grants SET held = false
-          WHERE request_id = rec.request_id AND generation = rec.generation AND operation = rec.operation AND held;
-        IF NOT FOUND THEN
-          RAISE EXCEPTION 'failed to release pre-join hold';
-        END IF;
-        retired_acc := retired_acc || jsonb_build_array(jsonb_build_object(
-          'request', rec.request_id::text,
-          'generation', rec.generation::text,
-          'operation', rec.operation::text,
-          'assignment', rec.assignment::text,
-          'state', 'retired-unused'));
-      END LOOP;
-      SELECT EXISTS (SELECT 1 FROM {table}.slot_grants s
-        JOIN {table}.recoverable_grants g USING (request_id, generation, operation)
-        WHERE s.held AND g.claimant = {claimant}) INTO any_held;
-      IF NOT found_any AND any_held THEN
-        RAISE EXCEPTION 'claimant slot is charged without matching pending held launches; refusing blind release';
-      END IF;
-      IF NOT found_any AND ({neverBool} OR w_instance IS NULL) AND (
-          EXISTS (SELECT 1 FROM {table}.prejoin_incidents WHERE claimant = {claimant}) OR
-          EXISTS (SELECT 1 FROM {table}.prejoin_recoveries WHERE claimant = {claimant})) THEN
-        RAISE EXCEPTION 'conflicting prejoin recovery evidence';
-      END IF;
-      IF NOT {neverBool} AND {allowDrainBool} AND w_instance IS NOT NULL AND NOT any_held THEN
-        UPDATE {table}.warm_workers SET instance = NULL
-          WHERE claimant = {claimant} AND instance IS NOT DISTINCT FROM w_instance;
-        closed_gate := FOUND;
-      END IF;
-      INSERT INTO {table}.prejoin_incidents
-        (claimant, mode, evidence, never_admitted, observed_worker, closed_idle_gate, retired_json)
-      VALUES ({claimant}, mode_txt, ev_bytes, {neverBool}, w_instance, closed_gate, retired_acc);
-      PERFORM set_config('hydra.prejoin_retired',
-        jsonb_build_object(
-          'retired', retired_acc,
-          'reconciled', '[]'::jsonb,
-          'replayed', false,
-          'closedIdleGate', closed_gate)::text, true);
-    END $prejoin_atomic$;
-    SELECT current_setting('hydra.prejoin_retired')" false
-  let retiredObj ← IO.ofExcept (Json.parse retiredJson)
-  let retired ← IO.ofExcept (retiredObj.getObjValAs? (Array Json) "retired")
-  let reconciled ← IO.ofExcept (retiredObj.getObjValAs? (Array Json) "reconciled")
-  let replayed ← IO.ofExcept (retiredObj.getObjValAs? Bool "replayed")
-  let closedIdle ← IO.ofExcept (retiredObj.getObjValAs? Bool "closedIdleGate")
+  let (b, cStr, evBytes, neverStr) := (← WarmPool.Postgres.bind fleet .managedWarm, toString claimant, evidence.toUTF8, if neverAdmitted then "true" else "false")
+  let mkRec (req gen op : Json) := Json.mkObj [("request", req), ("generation", gen), ("operation", op), ("claimant", Json.str cStr), ("mode", Json.str mode)]
+  let prejoinDdl := Hydra.Sql.Postgres.withSchemaLockSql s!"{table}.prejoin_schema" s!"
+    CREATE TABLE IF NOT EXISTS {table}.prejoin_recoveries (request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL, operation numeric(20,0) NOT NULL, claimant numeric(20,0) NOT NULL, mode text NOT NULL, evidence bytea NOT NULL, PRIMARY KEY (request_id, generation, operation));
+    CREATE TABLE IF NOT EXISTS {table}.prejoin_incidents (incident_id bigserial PRIMARY KEY, claimant numeric(20,0) NOT NULL, mode text NOT NULL, evidence bytea NOT NULL, never_admitted boolean NOT NULL, observed_worker bytea, closed_idle_gate boolean NOT NULL, retired_json jsonb NOT NULL, UNIQUE (claimant, mode, evidence));"
+  -- Atomically lock, check immutable `prejoin_incidents` (and legacy `prejoin_recoveries`),
+  -- verify ZERO claimed launches (H11) and mandatory admissions for `--never-admitted`,
+  -- retire unclaimed holds, record both tables, and optionally close the idle gate.
+  let (retired, reconciled, replayed, closedIdle) ← svc.session.withWrite fun conn => do
+    let has (sql : String) (ps : Array Hydra.Sql.SqlParam := #[]) : IO Bool := do
+      match ← conn.queryScalar sql ps with
+      | "t" | "true" => return true
+      | "f" | "false" => return false
+      | other => throw (IO.userError s!"unexpected boolean SQL value: {other}")
+    conn.execSql s!"{WarmPool.Postgres.guardFleet b (some scaler.epoch)}\n{prejoinDdl}
+      {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_prejoin_recoveries" "retain_prejoin_recoveries" "prejoin_recoveries" "immutable prejoin recovery record" (ifMissing := true)}
+      {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_prejoin_incidents" "retain_prejoin_incidents" "prejoin_incidents" "immutable prejoin incident record" (ifMissing := true)}"
+    unless ← has s!"SELECT EXISTS (SELECT 1 FROM {table}.warm_fleet f WHERE f.epoch = $1::text::numeric AND f.elected)::text" #[.text (toString scaler.epoch)] do
+      throwHostGroup (.knownRefusal s!"(SQLSTATE {Hydra.Sql.SqlAppCode.fleetMismatch.code}) missing, changed or superseded warm fleet")
+    let some wRow ← conn.queryOneRow? s!"SELECT encode(w.instance, 'hex') FROM {table}.warm_workers w WHERE w.claimant = $1::text::numeric FOR UPDATE" #[.text cStr]
+      | throwHostGroup (.knownRefusal s!"missing warm worker row for claimant {claimant}")
+    let wInstance? ← match wRow[0]? |>.join with
+      | none => pure none
+      | some hex => some <$> Hydra.Sql.decodeBlobIO "invalid warm worker instance bytes" hex
+    -- Step A: existing immutable incident bound to (claimant, evidence).
+    if ← has s!"SELECT EXISTS (SELECT 1 FROM {table}.prejoin_incidents WHERE claimant = $1::text::numeric AND evidence = $2 AND (mode <> $3 OR never_admitted <> $4::text::boolean))::text" #[.text cStr, .bytes evBytes, .text mode, .text neverStr] then
+      throw (IO.userError "conflicting prejoin recovery evidence")
+    if let some incRow ← conn.queryOneRow? s!"SELECT retired_json::text FROM {table}.prejoin_incidents WHERE claimant = $1::text::numeric AND mode = $2 AND evidence = $3 AND never_admitted = $4::text::boolean" #[.text cStr, .text mode, .bytes evBytes, .text neverStr] then
+      let some savedRaw := incRow[0]? |>.join | throw (IO.userError "missing retired_json in prejoin_incidents")
+      let savedItems ← IO.ofExcept ((Json.parse savedRaw).bind (fromJson? (α := Array Json)))
+      return (#[], savedItems.map fun e => mkRec ((e.getObjVal? "request").toOption.getD Json.null) ((e.getObjVal? "generation").toOption.getD Json.null) ((e.getObjVal? "operation").toOption.getD Json.null), true, false)
+    -- Step A2: legacy replay guard for prejoin_recoveries rows predating prejoin_incidents.
+    if ← has s!"SELECT EXISTS (SELECT 1 FROM {table}.prejoin_recoveries WHERE claimant = $1::text::numeric AND evidence = $2 AND mode <> $3)::text" #[.text cStr, .bytes evBytes, .text mode] then
+      throw (IO.userError "conflicting prejoin recovery evidence")
+    let legRows ← conn.queryCells s!"SELECT p.request_id::text, p.generation::text, p.operation::text FROM {table}.prejoin_recoveries p WHERE p.claimant = $1::text::numeric AND p.mode = $2 AND p.evidence = $3 ORDER BY p.request_id, p.generation, p.operation" #[.text cStr, .text mode, .bytes evBytes]
+    if !legRows.isEmpty then
+      let recAcc := legRows.map fun r => mkRec (Json.str ((r[0]? |>.join).getD "")) (Json.str ((r[1]? |>.join).getD "")) (Json.str ((r[2]? |>.join).getD ""))
+      conn.execParams s!"INSERT INTO {table}.prejoin_incidents (claimant, mode, evidence, never_admitted, observed_worker, closed_idle_gate, retired_json) VALUES ($1::text::numeric, $2, $3, $4::text::boolean, NULL, false, $5::jsonb) ON CONFLICT (claimant, mode, evidence) DO NOTHING" #[.text cStr, .text mode, .bytes evBytes, .text neverStr, .text (Json.arr recAcc).compress]
+      return (#[], recAcc, true, false)
+    -- Step B: new incident; enforce mandatory never-admitted history checks.
+    if neverAdmitted then
+      if wInstance?.isSome then throw (IO.userError "cannot apply --never-admitted: claimant has an admitted worker instance")
+      unless ← has s!"SELECT (to_regclass('{table}.warm_worker_admissions') IS NOT NULL)::text" do throw (IO.userError "cannot apply --never-admitted: warm_worker_admissions history is missing")
+      if ← has "SELECT EXISTS (SELECT 1 FROM hydra_executor_directory.roles WHERE claimant = $1::text::numeric AND journal = ''::bytea)::text" #[.text cStr] then throw (IO.userError "cannot apply --never-admitted: claimant already has an executor directory history")
+      if ← has s!"SELECT EXISTS (SELECT 1 FROM {table}.warm_worker_admissions WHERE claimant = $1::text::numeric)::text" #[.text cStr] then throw (IO.userError "cannot apply --never-admitted: claimant was previously admitted")
+      if ← has s!"SELECT EXISTS (SELECT 1 FROM {table}.launches l JOIN {table}.recoverable_grants g USING (request_id, generation, assignment) WHERE g.claimant = $1::text::numeric AND l.state IN ('claimed', 'retired-claimed'))::text" #[.text cStr] then throw (IO.userError "cannot apply --never-admitted: claimant has prior claimed launches")
+    let heldRows ← conn.queryCells s!"SELECT g.request_id::text, g.generation::text, g.operation::text, g.assignment::text FROM {table}.slot_grants s JOIN {table}.recoverable_grants g USING (request_id, generation, operation) JOIN {table}.recoverable_requests r USING (request_id, generation) WHERE s.held AND g.claimant = $1::text::numeric AND r.state = 'pending' AND r.winning_operation = g.operation ORDER BY g.request_id, g.generation, g.operation FOR UPDATE OF r, s" #[.text cStr]
+    let mut retiredAcc : Array Json := #[]
+    for r in heldRows do
+      let (some reqId, some gen, some op, some asgn) := (r[0]? |>.join, r[1]? |>.join, r[2]? |>.join, r[3]? |>.join) | throw (IO.userError "missing held grant column")
+      let lp := #[.text reqId, .text gen, .text asgn]
+      if let some lRow ← conn.queryOneRow? s!"SELECT state FROM {table}.launches WHERE request_id = $1::text::numeric AND generation = $2::text::numeric AND assignment = $3::text::numeric" lp then
+        let ls := (lRow[0]? |>.join).getD ""
+        if ls == "claimed" || ls == "retired-claimed" then throw (IO.userError s!"refusing pre-join recovery: held launch {reqId}:{gen}:{asgn} is already {ls} (use replan-lost-managed-warm-group with vanished actor evidence)")
+      conn.execParams s!"INSERT INTO {table}.launches (request_id, generation, assignment, state) VALUES ($1::text::numeric, $2::text::numeric, $3::text::numeric, 'retired-unused') ON CONFLICT (request_id, generation, assignment) DO NOTHING" lp
+      let lsAfter ← conn.queryScalar s!"SELECT state FROM {table}.launches WHERE request_id = $1::text::numeric AND generation = $2::text::numeric AND assignment = $3::text::numeric" lp
+      if lsAfter == "claimed" || lsAfter == "retired-claimed" then throw (IO.userError "claimed launch encountered during pre-join recovery")
+      unless lsAfter == "retired-unused" do throw (IO.userError s!"unexpected launch state during pre-join recovery: {lsAfter}")
+      conn.execParams s!"INSERT INTO {table}.prejoin_recoveries (request_id, generation, operation, claimant, mode, evidence) VALUES ($1::text::numeric, $2::text::numeric, $3::text::numeric, $4::text::numeric, $5, $6) ON CONFLICT (request_id, generation, operation) DO NOTHING" #[.text reqId, .text gen, .text op, .text cStr, .text mode, .bytes evBytes]
+      unless ← has s!"SELECT EXISTS (SELECT 1 FROM {table}.prejoin_recoveries WHERE request_id = $1::text::numeric AND generation = $2::text::numeric AND operation = $3::text::numeric AND claimant = $4::text::numeric AND mode = $5 AND evidence = $6)::text" #[.text reqId, .text gen, .text op, .text cStr, .text mode, .bytes evBytes] do throw (IO.userError "conflicting prejoin recovery evidence")
+      let some _ ← conn.queryOneRow? s!"UPDATE {table}.slot_grants SET held = false WHERE request_id = $1::text::numeric AND generation = $2::text::numeric AND operation = $3::text::numeric AND held RETURNING 1" #[.text reqId, .text gen, .text op] | throw (IO.userError "failed to release pre-join hold")
+      retiredAcc := retiredAcc.push (Json.mkObj [("request", Json.str reqId), ("generation", Json.str gen), ("operation", Json.str op), ("assignment", Json.str asgn), ("state", Json.str "retired-unused")])
+    let anyHeld ← has s!"SELECT EXISTS (SELECT 1 FROM {table}.slot_grants s JOIN {table}.recoverable_grants g USING (request_id, generation, operation) WHERE s.held AND g.claimant = $1::text::numeric)::text" #[.text cStr]
+    if heldRows.isEmpty && anyHeld then throw (IO.userError "claimant slot is charged without matching pending held launches; refusing blind release")
+    if heldRows.isEmpty && (neverAdmitted || wInstance?.isNone) && (← has s!"SELECT (EXISTS (SELECT 1 FROM {table}.prejoin_incidents WHERE claimant = $1::text::numeric) OR EXISTS (SELECT 1 FROM {table}.prejoin_recoveries WHERE claimant = $1::text::numeric))::text" #[.text cStr]) then throw (IO.userError "conflicting prejoin recovery evidence")
+    let closedGate ← match wInstance? with
+      | some wBytes => if !neverAdmitted && cfg.allowDrain && !anyHeld then (·.isSome) <$> conn.queryOneRow? s!"UPDATE {table}.warm_workers SET instance = NULL WHERE claimant = $1::text::numeric AND instance = $2 RETURNING 1" #[.text cStr, .bytes wBytes] else pure false
+      | none => pure false
+    let obsWorker : Hydra.Sql.SqlParam := wInstance?.elim .null .bytes
+    conn.execParams s!"INSERT INTO {table}.prejoin_incidents (claimant, mode, evidence, never_admitted, observed_worker, closed_idle_gate, retired_json) VALUES ($1::text::numeric, $2, $3, $4::text::boolean, $5::bytea, $6::text::boolean, $7::jsonb)" #[.text cStr, .text mode, .bytes evBytes, .text neverStr, obsWorker, .text (if closedGate then "true" else "false"), .text (Json.arr retiredAcc).compress]
+    return (retiredAcc, #[], false, closedGate)
   let postDemand ← scaler.ledger.observe claimant
   let fbDemandOpt ← match fallback with
     | none => pure none

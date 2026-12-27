@@ -36,10 +36,6 @@ private def effectName : Hydra.Scheduler.PhaseAdvice.Effect → String
   | .preserved => "preserved"
   | .changed => "changed"
 
-private def kindName : Snapshot.Kind → String
-  | .evaluation => "evaluation"
-  | .realization => "realization"
-
 private def callFields (call : Call) : Fields := [
   ("request", toJson (toString call.key.request)),
   ("generation", toJson (toString call.key.generation)),
@@ -142,7 +138,7 @@ private def Session.event (session : Session) (sweep : Nat) (kind : String) (fie
 
 private def selectionRow (bound : Planning.BoundSelection UInt64 UInt64 String) : Json :=
   let selection := bound.selection
-  Json.mkObj (callFields bound.call ++ [("kind", toJson (kindName selection.kind)),
+  Json.mkObj (callFields bound.call ++ [("kind", toJson selection.kind),
     ("alternative", toJson selection.alternative.id), ("machine", toJson selection.alternative.machine),
     ("charges", toJson (selection.alternative.charges.map toString))])
 

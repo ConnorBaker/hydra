@@ -13,7 +13,6 @@ import HydraAuthority.CompletionJournal
 import HydraCompletionLaws.Execution.Persistence
 import VersoBlueprint
 import VersoManual
-import HydraCompletionSQLiteLaws.Store
 
 open Verso.Genre Manual
 open Informal

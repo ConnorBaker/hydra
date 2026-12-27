@@ -5,8 +5,6 @@ import Cslib.Languages.Mech.Choreography.Basic
 import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
-import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
-import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerRpcLaws.Grpc.Routes
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
@@ -51,7 +49,6 @@ import HydraJobsetSession.Protocol.JobsetGateway
 import HydraJobsetLaws.Protocol.JobsetGateway.Handler
 import HydraJobsetSession.Protocol.JobsetGateway.Service
 import HydraWebLocal.Http
-import HydraWebGatewayLaws.Http.Endpoint
 import HydraWebGatewayLaws.Http.Pipeline
 import HydraWebGatewayLaws.Http.Historical
 import HydraPlacementRpcLaws.Grpc.Upload.History
@@ -91,7 +88,6 @@ import HydraDocs.Diagrams.SessionData
 import HydraSessions.AuthorityCall.Reply
 import VersoBlueprint
 import VersoManual
-import HydraDirectoryLaws.ExecutorDirectory
 
 open Verso.Genre Manual
 open Informal

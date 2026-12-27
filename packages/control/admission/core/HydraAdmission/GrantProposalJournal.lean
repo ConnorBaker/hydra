@@ -83,6 +83,16 @@ public abbrev Model (OperationId Claimant Descriptor : Type) :=
   | .granted assignment => toString assignment
   | .rejected => "rejected"
 
+/-- Decode a canonical SQL receipt string written by `encodeReceipt`
+(`"rejected"` or a canonical decimal assignment ID). -/
+public def decodeReceipt (invalidMessage : String) (encoded : String) : IO GrantRecovery.Receipt := do
+  if encoded == "rejected" then return .rejected
+  match encoded.toNat? with
+  | some assignment =>
+    if toString assignment == encoded then return .granted assignment
+    else throw (IO.userError invalidMessage)
+  | none => throw (IO.userError invalidMessage)
+
 /-- Classify a stored row read back after `INSERT ... ON CONFLICT DO NOTHING`. -/
 @[expose] public def classifyPrepared {OperationId Claimant Descriptor : Type}
     [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
@@ -144,5 +154,51 @@ public structure Journal (OperationId Claimant Descriptor : Type) where
   leave the journal unchanged. -/
   settle : GrantProposal.Call OperationId Claimant Descriptor → ReservedGrant.Result →
     IO Settlement
+
+/-- Backend-specific SQL execution callbacks for a `Journal` whose rows are
+serialized as single-line strings and parsed by `parseEntry`. -/
+public structure SqlBackend (OperationId Claimant Descriptor : Type) where
+  /-- Execute `prepare` (`INSERT ... ON CONFLICT DO NOTHING; SELECT ...`)
+  and return the resulting serialized row. -/
+  prepareSql : GrantProposal.Call OperationId Claimant Descriptor → IO String
+  /-- Execute `lookup` and return the serialized row, or `""` when absent. -/
+  lookupSql : Key → OperationId → IO String
+  /-- Execute `pending` and return newline-delimited serialized rows. -/
+  pendingSql : IO String
+  /-- Execute `settle` for a recorded receipt (already encoded with
+  `encodeReceipt`) and return the observed `Settlement`. -/
+  settleSql : GrantProposal.Call OperationId Claimant Descriptor → GrantRecovery.Receipt →
+    String → IO Settlement
+  /-- Decode one serialized row returned by `prepareSql`, `lookupSql`, or `pendingSql`. -/
+  parseEntry : String → IO (GrantProposal.State OperationId Claimant Descriptor)
+  /-- Error message thrown when `pendingSql` returns a settled row. -/
+  unexpectedPendingMessage : String := "settled call returned by pending-proposal query"
+  /-- Whether an empty `prepareSql` reply maps to `.unprepared` (triggering
+  `classifyPrepared`'s missing-row error) or is passed to `parseEntry`. -/
+  emptyPrepareIsUnprepared : Bool := true
+
+/-- Build a `Journal` from backend-specific SQL callbacks, sharing `prepare`
+classification, empty-or-parse `lookup`, `pending` row decoding, and `settle`
+`.notRecorded` short-circuiting and receipt encoding. -/
+public def fromSqlBackend {OperationId Claimant Descriptor : Type}
+    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (backend : SqlBackend OperationId Claimant Descriptor) :
+    Journal OperationId Claimant Descriptor where
+  prepare call := do
+    let answer ← backend.prepareSql call
+    let state ← if backend.emptyPrepareIsUnprepared && answer.isEmpty
+      then pure .unprepared
+      else backend.parseEntry answer
+    classifyPrepared call state
+  lookup key operation := do
+    let answer ← backend.lookupSql key operation
+    if answer.isEmpty then return .unprepared
+    backend.parseEntry answer
+  pending := do
+    let answer ← backend.pendingSql
+    parsePendingRows answer backend.parseEntry backend.unexpectedPendingMessage
+  settle call result := do
+    let .grant (.recorded receipt) := result | return .notRecorded
+    backend.settleSql call receipt (encodeReceipt receipt)
 
 end Hydra.Controller.GrantProposalJournal

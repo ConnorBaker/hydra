@@ -230,11 +230,11 @@ compatibility, and field bounds, and bound both the warm fleet and executor
 directory pin before executing one write transaction whose returned metadata
 matches the binding. -/
 public theorem activateGroupMemberOutcome_refines
-    {tx : Hydra.Sql.Postgres.Transaction} {fleet : WarmPool.Postgres.Config}
+    {svc : Hydra.Sql.Postgres.Service} {fleet : WarmPool.Postgres.Config}
     {configuredBarrier : Option Bool} {memberHost : String} {memberPort : Nat}
     {memberDrainRequested : Bool} {memberExpectedWorker : Option WorkerInstance}
     {binding : ActivationBinding} {out : ActivationOutcome} {s t : World}
-    (ok : activateGroupMemberOutcome tx fleet configuredBarrier memberHost memberPort
+    (ok : activateGroupMemberOutcome svc fleet configuredBarrier memberHost memberPort
       memberDrainRequested memberExpectedWorker binding s = .ok out t) :
     binding.pool = fleet.pool ∧
     binding.history = fleet.history ∧
@@ -259,7 +259,7 @@ public theorem activateGroupMemberOutcome_refines
     out.directoryRevision = binding.directoryRevision ∧
     out.activationToken = binding.activationToken ∧
     ∃ u1 u2 b pinPred,
-      checkBarrierCompat tx configuredBarrier s = .ok true u1 ∧
+      checkBarrierCompat svc.transaction configuredBarrier s = .ok true u1 ∧
       WarmPool.Postgres.bind fleet .managedWarm u1 = .ok b u2 ∧
       ExecutorDirectory.Postgres.pinMatchSql
         ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩ = .ok pinPred := by
@@ -280,14 +280,14 @@ public theorem activateGroupMemberOutcome_refines
 /-- JSON wrapper corollary: successful `activateGroupMemberCore` produces the
 exact `Lean.toJson` encoding of a refined `ActivationOutcome`. -/
 public theorem activateGroupMemberCore_refines
-    {tx : Hydra.Sql.Postgres.Transaction} {fleet : WarmPool.Postgres.Config}
+    {svc : Hydra.Sql.Postgres.Service} {fleet : WarmPool.Postgres.Config}
     {configuredBarrier : Option Bool} {memberHost : String} {memberPort : Nat}
     {memberDrainRequested : Bool} {memberExpectedWorker : Option WorkerInstance}
     {binding : ActivationBinding} {json : Lean.Json} {s t : World}
-    (ok : activateGroupMemberCore tx fleet configuredBarrier memberHost memberPort
+    (ok : activateGroupMemberCore svc fleet configuredBarrier memberHost memberPort
       memberDrainRequested memberExpectedWorker binding s = .ok json t) :
     ∃ out : ActivationOutcome,
-      activateGroupMemberOutcome tx fleet configuredBarrier memberHost memberPort
+      activateGroupMemberOutcome svc fleet configuredBarrier memberHost memberPort
         memberDrainRequested memberExpectedWorker binding s = .ok out t ∧
       json = Lean.toJson out := by
   unfold activateGroupMemberCore at ok

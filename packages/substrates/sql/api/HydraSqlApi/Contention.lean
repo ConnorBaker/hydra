@@ -250,4 +250,14 @@ public def SqlAppCode.ofCode? (code : String) : Option SqlAppCode :=
 public def extractAppCode (message : String) : Option SqlAppCode :=
   extractSqlState message >>= SqlAppCode.ofCode?
 
+/-- Whether an error message carries a SQL backend marker: a structured
+`SQLSTATE` code, a `[SQLITE_ERRCODE N]` tag, or a PostgreSQL/libpq/SQLite
+client label. Used to avoid misclassifying database failures as remote
+evaluator transport errors. -/
+public def hasSqlBackendMarker (message : String) : Bool :=
+  (extractSqlState message).isSome ||
+  (extractSqliteErrcode message).isSome ||
+  let lower := message.map Char.toLower
+  lower.contains "postgresql" || lower.contains "libpq" || lower.contains "sqlite"
+
 end Hydra.Sql

@@ -16,7 +16,6 @@ open Hydra.Completion
 open Hydra.Controller.GrantProposalJournal
 open Lean (Json fromJson?)
 
-private abbrev Call := GrantProposal.Call UInt64 UInt64 String
 private abbrev State := GrantProposal.State UInt64 UInt64 String
 
 private def schema : String := "
@@ -59,67 +58,7 @@ private def parseEntry (row : String) : IO State := do
     (expected := expected)
     (descriptor := descriptor)
     (receipt := receipt)
-    (parseReceipt := fun encoded => do
-      let .recorded result ← Sql.parseGrantResult encoded
-        | throw (IO.userError "invalid receipt from SQLite grant proposal journal")
-      return result)
-
-private structure SQLiteCtx where
-  executable : System.FilePath
-  database : System.FilePath
-  scope : String
-
-private abbrev JournalM := ReaderT SQLiteCtx IO
-
-private def querySQLite (sql : String) : JournalM String := do
-  let ctx ← read
-  SQLiteHistory.query ctx.executable ctx.database sql
-
-private def queryEntry (sql : String) : JournalM State := do
-  let answer ← querySQLite sql
-  if answer.isEmpty then return .unprepared
-  parseEntry answer
-
-private def prepare (call : Call) : JournalM Preparation := do
-  let ctx ← read
-  let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
-  let expected := Sql.assignmentLiteral call.request.expected
-  let sql := s!"
-    BEGIN IMMEDIATE;
-    INSERT INTO hydra_grant_proposals
-      (scope, request_id, generation, operation, claimant, expected, descriptor)
-    VALUES ({ctx.scope}, '{call.key.request}', '{call.key.generation}', '{call.operation}',
-      '{call.request.claimant}', {expected}, X'{descriptor}')
-    ON CONFLICT (scope, request_id, generation, operation) DO NOTHING;
-    {selectEntries} WHERE {condition ctx.scope call.key call.operation};
-    COMMIT;"
-  classifyPrepared call (← queryEntry sql)
-
-private def lookup (key : Key) (operation : UInt64) : JournalM State := do
-  let ctx ← read
-  queryEntry s!"{selectEntries} WHERE {condition ctx.scope key operation};"
-
-private def pending : JournalM (Array Call) := do
-  let ctx ← read
-  let answer ← querySQLite s!"
-    {selectEntries} WHERE scope = {ctx.scope} AND receipt IS NULL;"
-  parsePendingRows answer parseEntry "settled call returned by SQLite pending-proposal query"
-
-private def settle (call : Call) (result : ReservedGrant.Result) : JournalM Settlement := do
-  let ctx ← read
-  let .grant (.recorded receipt) := result | return .notRecorded
-  let encoded := encodeReceipt receipt
-  let expected := Sql.assignmentLiteral call.request.expected
-  let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
-  let filter := condition ctx.scope call.key call.operation
-  let sql := s!"
-    BEGIN IMMEDIATE;
-    UPDATE hydra_grant_proposals SET receipt = '{encoded}'
-    WHERE {filter} AND receipt IS NULL AND claimant = '{call.request.claimant}'
-      AND expected IS {expected} AND descriptor = X'{descriptor}';
-    {selectEntries} WHERE {filter};
-    COMMIT;"
-  return classifySettled call receipt (← queryEntry sql)
+    (parseReceipt := decodeReceipt "invalid receipt from SQLite grant proposal journal")
 
 /-- Open a named caller scope in a SQLite file. Use the same file and scope
 after restart, and associate the scope with the same authority. The scope
@@ -131,12 +70,39 @@ public def openJournal (executable database : System.FilePath) (scope : String) 
   let scope ← Sql.encodeDispatchDescriptor scope
   let scope := s!"X'{scope}'"
   let database ← SQLiteHistory.initializeStore executable database schema
-  let ctx : SQLiteCtx := ⟨executable, database, scope⟩
-  return {
-    prepare := fun call => (prepare call).run ctx
-    lookup := fun key operation => (lookup key operation).run ctx
-    pending := pending.run ctx
-    settle := fun call result => (settle call result).run ctx
+  let query := SQLiteHistory.query executable database
+  return fromSqlBackend {
+    prepareSql := fun call => do
+      let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
+      let expected := Sql.assignmentLiteral call.request.expected
+      query s!"
+        BEGIN IMMEDIATE;
+        INSERT INTO hydra_grant_proposals
+          (scope, request_id, generation, operation, claimant, expected, descriptor)
+        VALUES ({scope}, '{call.key.request}', '{call.key.generation}', '{call.operation}',
+          '{call.request.claimant}', {expected}, X'{descriptor}')
+        ON CONFLICT (scope, request_id, generation, operation) DO NOTHING;
+        {selectEntries} WHERE {condition scope call.key call.operation};
+        COMMIT;"
+    lookupSql := fun key operation =>
+      query s!"{selectEntries} WHERE {condition scope key operation};"
+    pendingSql :=
+      query s!"{selectEntries} WHERE scope = {scope} AND receipt IS NULL;"
+    settleSql := fun call receipt encoded => do
+      let expected := Sql.assignmentLiteral call.request.expected
+      let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
+      let filter := condition scope call.key call.operation
+      let answer ← query s!"
+        BEGIN IMMEDIATE;
+        UPDATE hydra_grant_proposals SET receipt = '{encoded}'
+        WHERE {filter} AND receipt IS NULL AND claimant = '{call.request.claimant}'
+          AND expected IS {expected} AND descriptor = X'{descriptor}';
+        {selectEntries} WHERE {filter};
+        COMMIT;"
+      let state ← if answer.isEmpty then pure .unprepared else parseEntry answer
+      return classifySettled call receipt state
+    parseEntry := parseEntry
+    unexpectedPendingMessage := "settled call returned by SQLite pending-proposal query"
   }
 
 end Hydra.Controller.SQLiteGrantProposalJournal

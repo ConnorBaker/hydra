@@ -129,20 +129,6 @@ public theorem AtomicT.bind_apply {α β γ : Type} {m : Type → Type} [Monad m
     (x : Std.AtomicT α m β) (f : β → Std.AtomicT α m γ) (r : IO.Ref α) :
     (x >>= f) r = x r >>= fun b => f b r := rfl
 
-/-- Evaluate a `Std.AtomicT α (EIO ε)` bind after the first step returns `.ok b u`. -/
-public theorem AtomicT.bind_of_ok {ε α β γ : Type} {r : IO.Ref α}
-    {x : Std.AtomicT α (EIO ε) β} {b : β} {s u : World}
-    (f : β → Std.AtomicT α (EIO ε) γ) (h : x r s = .ok b u) :
-    (x >>= f) r s = f b r u :=
-  EIO.bind_of_ok (fun i => f i r) h
-
-/-- Evaluate a `Std.AtomicT α (EIO ε)` bind after the first step returns `.error e u`. -/
-public theorem AtomicT.bind_of_error {ε α β γ : Type} {r : IO.Ref α}
-    {x : Std.AtomicT α (EIO ε) β} {e : ε} {s u : World}
-    (f : β → Std.AtomicT α (EIO ε) γ) (h : x r s = .error e u) :
-    (x >>= f) r s = .error e u :=
-  EIO.bind_of_error (fun i => f i r) h
-
 /-- Invert a successful `Std.AtomicT α (EIO ε)` bind. -/
 public theorem AtomicT.bind_ok {ε α β γ : Type} {r : IO.Ref α}
     {x : Std.AtomicT α (EIO ε) β} {f : β → Std.AtomicT α (EIO ε) γ}
@@ -182,11 +168,6 @@ public theorem AtomicT.pure_ok {ε α β : Type} {a b : β} {r : IO.Ref α} {s t
     (h : (pure a : Std.AtomicT α (EIO ε) β) r s = .ok b t) : a = b ∧ s = t := by
   rw [AtomicT.pure_eq] at h
   exact EST.Out.ok.inj h
-
-/-- Invert `(liftM x : Std.AtomicT α BaseIO β) r s = .mk b t`. -/
-public theorem AtomicT.lift_BaseIO_ok {α β : Type} {x : BaseIO β} {r : IO.Ref α} {b : β}
-    {s t : World} (h : (liftM x : Std.AtomicT α BaseIO β) r s = .mk b t) : x s = .mk b t :=
-  h
 
 /-- Invert `(Option.mapM (fun x' => liftM x') (some x) : Std.AtomicT α (EIO ε) (Option β)) r s = .ok (some b) t`. -/
 public theorem AtomicT.some_mapM_lift_EIO_ok {ε α β : Type} {x : EIO ε β} {r : IO.Ref α}

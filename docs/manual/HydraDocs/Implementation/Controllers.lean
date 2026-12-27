@@ -1,5 +1,3 @@
-import HydraWebGatewayLaws.Jobsets.NamedQueue
-import HydraWebGatewayLaws.Jobsets.SuccessorEvaluation
 import HydraSystemLaws.Web.Jobsets.NamedPublication.History
 import HydraWebGatewayLaws.Jobsets.ScopedRegistration
 import HydraDirect.Controller
@@ -41,7 +39,6 @@ import HydraWebGatewayLaws.Jobsets.ScheduledRead
 import HydraSystemLaws.Web.Jobsets.PublicationReads
 import VersoBlueprint
 import VersoManual
-import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
 
 open Verso.Genre Manual

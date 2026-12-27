@@ -12,11 +12,14 @@ open Lean.Order Std.WP
 attribute [scoped instance] Std.Internal.Order.instPartialOrderProp
   Std.Internal.Order.instCompleteLatticeProp Lean.Order.instCCPOOfCompleteLattice
 
-public theorem EIO.discard_ok {ε α : Type} {x : EIO ε α} {s t : World}
-    (h : discard x s = .ok () t) : ∃ a, x s = .ok a t := EST.discard_ok h
-
 @[grind =] public theorem EIO.discard_ok_iff {ε α : Type} {x : EIO ε α} {s t : World} :
-    (discard x : EIO ε Unit) s = .ok () t ↔ ∃ a, x s = .ok a t := EST.discard_ok_iff
+    (discard x : EIO ε Unit) s = .ok () t ↔ ∃ a, x s = .ok a t := by
+  rw [Functor.discard, LawfulFunctor.map_const]
+  change (Function.const α PUnit.unit <$> x) s = .ok () t ↔ _
+  rw [map_eq_pure_bind, EIO.bind_ok_iff]; simp [EIO.pure_ok_iff]
+
+public theorem EIO.discard_ok {ε α : Type} {x : EIO ε α} {s t : World}
+    (h : discard x s = .ok () t) : ∃ a, x s = .ok a t := EIO.discard_ok_iff.mp h
 
 @[spec]
 public theorem Spec.tryFinally_EIO {ε α β : Type} (x : EIO ε α) (cleanup : EIO ε β)
@@ -31,15 +34,28 @@ public theorem Spec.tryFinally_EIO {ε α β : Type} (x : EIO ε α) (cleanup : 
 
 public theorem EIO.tryFinally_ok {ε α : Type} {x : EIO ε α} {cleanup : EIO ε Unit}
     {a : α} {s t : World} (h : tryFinally x cleanup s = .ok a t) :
-    ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := EST.tryFinally_ok h
+    ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := by
+  have hwp := (Spec.tryFinally_EIO x cleanup
+    (fun r v => r = a → v = t → ∃ u, x s = .ok a u ∧ cleanup u = .ok () t) (fun _ _ => True)).le_wp s (by
+    rw [EIO.wp_apply_eq]; cases hxs : x s with
+    | error _ u => dsimp only; rw [EIO.wp_apply_eq]; cases cleanup u <;> trivial
+    | ok _ u => dsimp only; rw [EIO.wp_apply_eq]; cases hcu : cleanup u with
+      | error _ _ => trivial | ok u' _ => cases u'; intro hr hv; subst hr hv; exact ⟨u, rfl, hcu⟩)
+  rw [EIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
 
 public theorem EIO.tryFinally_ok_of {ε α β : Type} {x : EIO ε α} {cleanup : EIO ε β}
     {a : α} {b : β} {s u t : World} (hx : x s = .ok a u) (hc : cleanup u = .ok b t) :
-    tryFinally x cleanup s = .ok a t := EST.tryFinally_ok_of hx hc
+    tryFinally x cleanup s = .ok a t := by
+  refine Triple.ok_of (Triple.intro fun w hw => ?_); cases hw
+  refine (Spec.tryFinally_EIO x cleanup (fun r v => r = a ∧ v = t) (fun _ _ => False)).le_wp s ?_
+  rw [EIO.wp_apply_eq, hx]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
 
 public theorem EIO.tryFinally_error_of {ε α β : Type} {x : EIO ε α} {cleanup : EIO ε β}
     {e : ε} {b : β} {s u t : World} (hx : x s = .error e u) (hc : cleanup u = .ok b t) :
-    tryFinally x cleanup s = .error e t := EST.tryFinally_error_of hx hc
+    tryFinally x cleanup s = .error e t := by
+  refine Triple.error_of (Triple.intro fun w hw => ?_); cases hw
+  refine (Spec.tryFinally_EIO x cleanup (fun _ _ => False) (fun err v => err = e ∧ v = t)).le_wp s ?_
+  rw [EIO.wp_apply_eq, hx]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
 
 public theorem IO.ofExcept_eq {ε α : Type} [ToString ε] (e : Except ε α) :
     IO.ofExcept e = match e with | .ok a => pure a | .error err => throw (IO.userError (toString err)) := by
@@ -180,26 +196,39 @@ private theorem Triple.of_BaseIO_lift {ε α : Type} (x : BaseIO α)
       (fun s => ∀ r u, (IO.mkRef a : BaseIO (IO.Ref α)) s = .mk r u → post r u) post eposts :=
   Triple.of_BaseIO_lift _ (Spec.io_mkRef_BaseIO a post estack⟨⟩)
 
-public theorem OptionT.bind_some {ε α β : Type} {x : OptionT (EIO ε) α} {k : α → OptionT (EIO ε) β}
-    {v : β} {s t : World} (ok : (x >>= k).run s = .ok (some v) t) :
-    ∃ a m, x.run s = .ok (some a) m ∧ (k a).run m = .ok (some v) t := OptionT.bind_some_iff_EST.mp ok
-
 @[grind =] public theorem OptionT.bind_some_iff {ε α β : Type} {x : OptionT (EIO ε) α}
     {k : α → OptionT (EIO ε) β} {v : β} {s t : World} :
-    (x >>= k).run s = .ok (some v) t ↔ ∃ a m, x.run s = .ok (some a) m ∧ (k a).run m = .ok (some v) t :=
-  OptionT.bind_some_iff_EST
+    (x >>= k).run s = .ok (some v) t ↔ ∃ a m, x.run s = .ok (some a) m ∧ (k a).run m = .ok (some v) t := by
+  constructor
+  · intro ok; obtain ⟨res, m, hx, hk⟩ := EIO.bind_ok ok
+    cases res with | none => cases (EIO.pure_ok hk).1 | some a => exact ⟨a, m, hx, hk⟩
+  · rintro ⟨a, m, hx, hk⟩
+    change (x.run >>= fun | some a => (k a).run | none => pure none) s = .ok (some v) t
+    rwa [EIO.bind_of_ok _ hx]
 
-public theorem OptionT.lift_some {ε α : Type} {x : EIO ε α} {a : α} {s t : World}
-    (ok : (OptionT.lift x).run s = .ok (some a) t) : x s = .ok a t := OptionT.lift_some_iff_EST.mp ok
+public theorem OptionT.bind_some {ε α β : Type} {x : OptionT (EIO ε) α} {k : α → OptionT (EIO ε) β}
+    {v : β} {s t : World} (ok : (x >>= k).run s = .ok (some v) t) :
+    ∃ a m, x.run s = .ok (some a) m ∧ (k a).run m = .ok (some v) t := OptionT.bind_some_iff.mp ok
 
 @[grind =] public theorem OptionT.lift_some_iff {ε α : Type} {x : EIO ε α} {a : α} {s t : World} :
-    (OptionT.lift x).run s = .ok (some a) t ↔ x s = .ok a t := OptionT.lift_some_iff_EST
+    (OptionT.lift x).run s = .ok (some a) t ↔ x s = .ok a t := by
+  constructor
+  · intro ok; obtain ⟨_, _, hx, hp⟩ := EIO.bind_ok ok; obtain ⟨hs, rfl⟩ := EIO.pure_ok hp; cases hs; exact hx
+  · intro hx; change (x >>= fun a => pure (some a)) s = .ok (some a) t; rw [EIO.bind_of_ok _ hx, EIO.pure_eq]
 
-public theorem OptionT.guard_some {ε : Type} {p : Prop} [Decidable p] {s t : World}
-    (ok : (guard p : OptionT (EIO ε) Unit).run s = .ok (some ()) t) : p ∧ s = t := OptionT.guard_some_iff_EST.mp ok
+public theorem OptionT.lift_some {ε α : Type} {x : EIO ε α} {a : α} {s t : World}
+    (ok : (OptionT.lift x).run s = .ok (some a) t) : x s = .ok a t := OptionT.lift_some_iff.mp ok
 
 @[grind =] public theorem OptionT.guard_some_iff {ε : Type} {p : Prop} [Decidable p] {s t : World} :
-    (guard p : OptionT (EIO ε) Unit).run s = .ok (some ()) t ↔ p ∧ s = t := OptionT.guard_some_iff_EST
+    (guard p : OptionT (EIO ε) Unit).run s = .ok (some ()) t ↔ p ∧ s = t := by
+  by_cases hp : p
+  · simp only [guard, hp, ↓reduceIte, OptionT.run, true_and]
+    exact EIO.pure_ok_iff.trans (by simp)
+  · simp only [guard, hp, ↓reduceIte, failure, OptionT.fail, OptionT.mk, OptionT.run, false_and, iff_false]
+    intro h; cases (EIO.pure_ok (h := h)).1
+
+public theorem OptionT.guard_some {ε : Type} {p : Prop} [Decidable p] {s t : World}
+    (ok : (guard p : OptionT (EIO ε) Unit).run s = .ok (some ()) t) : p ∧ s = t := OptionT.guard_some_iff.mp ok
 
 public theorem OptionT.pure_some {ε α : Type} {o : Option α} {a : α} {s t : World}
     (ok : (OptionT.mk (pure o) : OptionT (EIO ε) α).run s = .ok (some a) t) : o = some a ∧ s = t := EIO.pure_ok ok
@@ -207,22 +236,27 @@ public theorem OptionT.pure_some {ε α : Type} {o : Option α} {a : α} {s t : 
 @[grind =] public theorem OptionT.pure_some_iff {ε α : Type} {o : Option α} {a : α} {s t : World} :
     (OptionT.mk (pure o) : OptionT (EIO ε) α).run s = .ok (some a) t ↔ o = some a ∧ s = t := EIO.pure_ok_iff
 
+@[grind =] public theorem ExceptT.bind_ok_iff {ε ε' α β : Type} {x : ExceptT ε' (EIO ε) α}
+    {k : α → ExceptT ε' (EIO ε) β} {b : β} {s t : World} :
+    (x >>= k).run s = .ok (.ok b) t ↔ ∃ a m, x.run s = .ok (.ok a) m ∧ (k a).run m = .ok (.ok b) t := by
+  constructor
+  · intro ok; obtain ⟨res, m, hx, hk⟩ := EIO.bind_ok ok
+    cases res with | error => cases (EIO.pure_ok hk).1 | ok a => exact ⟨a, m, hx, hk⟩
+  · rintro ⟨a, m, hx, hk⟩
+    change (x.run >>= fun | Except.ok a => (k a).run | Except.error e => pure (.error e)) s = .ok (.ok b) t
+    rwa [EIO.bind_of_ok _ hx]
+
 public theorem ExceptT.bind_ok {ε ε' α β : Type} {x : ExceptT ε' (EIO ε) α}
     {k : α → ExceptT ε' (EIO ε) β} {b : β} {s t : World}
     (ok : (x >>= k).run s = .ok (.ok b) t) :
-    ∃ a m, x.run s = .ok (.ok a) m ∧ (k a).run m = .ok (.ok b) t := ExceptT.bind_ok_iff_EST.mp ok
-
-@[grind =] public theorem ExceptT.bind_ok_iff {ε ε' α β : Type} {x : ExceptT ε' (EIO ε) α}
-    {k : α → ExceptT ε' (EIO ε) β} {b : β} {s t : World} :
-    (x >>= k).run s = .ok (.ok b) t ↔ ∃ a m, x.run s = .ok (.ok a) m ∧ (k a).run m = .ok (.ok b) t :=
-  ExceptT.bind_ok_iff_EST
+    ∃ a m, x.run s = .ok (.ok a) m ∧ (k a).run m = .ok (.ok b) t := ExceptT.bind_ok_iff.mp ok
 
 @[grind =] public theorem ExceptT.lift_ok_iff {ε ε' α : Type} {x : EIO ε α} {a : α} {s t : World} :
-    (ExceptT.lift x : ExceptT ε' (EIO ε) α).run s = .ok (.ok a) t ↔ x s = .ok a t := ExceptT.lift_ok_iff_EST
-
-public theorem ReaderT.bind_ok {ρ ε α β : Type} {x : ReaderT ρ (EIO ε) α}
-    {k : α → ReaderT ρ (EIO ε) β} {r : ρ} {b : β} {s t : World}
-    (ok : (x >>= k).run r s = .ok b t) : ∃ a m, x.run r s = .ok a m ∧ (k a).run r m = .ok b t := EIO.bind_ok ok
+    (ExceptT.lift x : ExceptT ε' (EIO ε) α).run s = .ok (.ok a) t ↔ x s = .ok a t := by
+  constructor
+  · intro ok; obtain ⟨_, _, hx, hp⟩ := EIO.bind_ok ok; obtain ⟨ho, rfl⟩ := EIO.pure_ok hp; cases ho; exact hx
+  · intro hx; change (x >>= fun a => pure (Except.ok a)) s = EST.Out.ok (Except.ok a) t
+    rw [EIO.bind_of_ok _ hx, EIO.pure_eq]
 
 @[grind =] public theorem ReaderT.bind_ok_iff {ρ ε α β : Type} {x : ReaderT ρ (EIO ε) α}
     {k : α → ReaderT ρ (EIO ε) β} {r : ρ} {b : β} {s t : World} :
@@ -231,15 +265,8 @@ public theorem ReaderT.bind_ok {ρ ε α β : Type} {x : ReaderT ρ (EIO ε) α}
 @[grind =] public theorem ReaderT.lift_ok_iff {ρ ε α : Type} {x : EIO ε α} {r : ρ} {a : α} {s t : World} :
     (MonadLift.monadLift x : ReaderT ρ (EIO ε) α).run r s = .ok a t ↔ x s = .ok a t := Iff.rfl
 
-public theorem OptionT.run_bind {m : Type → Type} [Monad m] {α β : Type} (x : OptionT m α) (k : α → OptionT m β) :
-    (x >>= k).run = (x.run >>= fun | none => pure none | some a => (k a).run) :=
-  congrArg (x.run >>= ·) (funext fun | none => rfl | some _ => rfl)
-
 public theorem OptionT.run_pure {m : Type → Type} [Monad m] {α : Type} (a : α) :
     (Pure.pure a : OptionT m α).run = pure (some a) := rfl
-
-public theorem OptionT.run_failure {m : Type → Type} [Monad m] {α : Type} :
-    (failure : OptionT m α).run = pure none := rfl
 
 public theorem OptionT.readerT_monadLift_io_run {ρ α : Type} (x : IO α) (r : ρ) :
     (liftM x : OptionT (ReaderT ρ IO) α).run.run r = (x >>= fun a => pure (some a)) := rfl
@@ -275,42 +302,53 @@ public theorem ReaderT.exceptT_throw_bind_error {ρ ε α β : Type} {r : ρ} {e
   rw [ReaderT.run_bind, ReaderT.run_throw, ExceptT.run_bind, ExceptT.run_throw, pure_bind] at h
   dsimp only at h; exact ⟨e, (EIO.pure_ok h).1.symm⟩
 
-public theorem OptionT.readerT_read_bind {ρ α : Type} (r : ρ) (k : ρ → OptionT (ReaderT ρ IO) α) :
-    ((MonadReader.read : OptionT (ReaderT ρ IO) ρ) >>= k).run.run r = (k r).run.run r := by
-  rw [OptionT.run_bind, ReaderT.run_bind]
-  change (((Pure.pure r : IO ρ) >>= fun a => pure (some a)) >>= _) = _; rw [pure_bind, pure_bind]
-
-public theorem OptionT.readerT_mk_some_bind {ρ α β : Type} (r : ρ) (a : α) (k : α → OptionT (ReaderT ρ IO) β) :
-    (OptionT.mk (pure (some a)) >>= k).run.run r = (k a).run.run r := by
-  rw [OptionT.run_bind, ReaderT.run_bind]
-  dsimp only [OptionT.run, ReaderT.run, OptionT.mk, ReaderT.pure]; exact pure_bind (m := IO) (some a) _
-
 public theorem EIO.throw_bind_ok_absurd {ε α β : Type} {e : ε} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (throw e >>= f) s = .ok b t) : False := EST.throw_bind_ok_absurd h
-
-public theorem OptionT.fail_EIO_some_absurd {ε α : Type} {x : α} {s t : World}
-    (h : (failure : OptionT (EIO ε) α).run s = .ok (some x) t) : False := OptionT.fail_EST_some_absurd h
+    {b : β} {s t : World} (h : (throw e >>= f) s = .ok b t) : False := by
+  obtain ⟨_, _, ht, _⟩ := EIO.bind_ok h; exact EIO.throw_ok_absurd ht
 
 public theorem OptionT.lift_throw_EIO_some_absurd {ε α : Type} {e : ε} {x : α} {s t : World}
-    (h : (OptionT.lift (throw e : EIO ε α)).run s = .ok (some x) t) : False := OptionT.lift_throw_EST_some_absurd h
+    (h : (OptionT.lift (throw e : EIO ε α)).run s = .ok (some x) t) : False := by
+  obtain ⟨_, _, ht, _⟩ := EIO.bind_ok h; exact EIO.throw_ok_absurd ht
 
 public theorem OptionT.ofExcept_IO_some_ok {ε α : Type} [ToString ε] {x : Except ε (Option α)}
     {y : α} {s t : World} (h : OptionT.run (IO.ofExcept x) s = .ok (some y) t) :
     x = .ok (some y) ∧ s = t := IO.ofExcept_ok h
 
-public theorem List.mapM_EIO_ok {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
-    {s t : World} (R : α → β → Prop)
-    (step : ∀ x y (u v : World), f x u = .ok y v → R x y ∧ u = v)
-    (run : xs.mapM f s = .ok ys t) :
-    xs.length = ys.length ∧ (∀ i (hx : i < xs.length) (hy : i < ys.length), R xs[i] ys[i]) ∧ s = t :=
-  List.mapM_EST_ok R step run
+public theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
+    {s t : World} (Inv : List α → List β → World → Prop)
+    (hstep : ∀ pref cur suff acc u y v,
+      xs = pref ++ cur :: suff → Inv pref acc u → f cur u = .ok y v → Inv (pref ++ [cur]) (acc ++ [y]) v)
+    (hinit : Inv [] [] s) (run : xs.mapM f s = .ok ys t) : Inv xs ys t := by
+  induction xs generalizing s ys Inv with
+  | nil =>
+    rw [List.mapM_nil] at run; obtain ⟨hm, rfl⟩ := EIO.pure_ok run; cases hm; exact hinit
+  | cons x xs ih =>
+    rw [List.mapM_cons] at run
+    obtain ⟨y, u, first, rest⟩ := EIO.bind_ok run
+    obtain ⟨ys', v, tail, done⟩ := EIO.bind_ok rest
+    obtain ⟨hd, rfl⟩ := EIO.pure_ok done; cases hd
+    exact ih (fun pref acc w => Inv (x :: pref) (y :: acc) w)
+      (fun pref cur suff acc w z v' hxs => hstep (x :: pref) cur suff (y :: acc) w z v' (by simpa using hxs))
+      (hstep [] x xs [] s y u rfl hinit first) tail
 
 public theorem Array.mapM_EIO_ok {ε α β : Type} {f : α → EIO ε β} {xs : Array α} {ys : Array β}
     {s t : World} (R : α → β → Prop)
     (step : ∀ x y (u v : World), f x u = .ok y v → R x y ∧ u = v)
     (run : xs.mapM f s = .ok ys t) :
-    xs.size = ys.size ∧ (∀ i (hx : i < xs.size) (hy : i < ys.size), R xs[i] ys[i]) ∧ s = t :=
-  Array.mapM_EST_ok R step run
+    xs.size = ys.size ∧ (∀ i (hx : i < xs.size) (hy : i < ys.size), R xs[i] ys[i]) ∧ s = t := by
+  have mapped : xs.toList.mapM f s = .ok ys.toList t := by
+    rw [← Array.toList_mapM, ← bind_pure_comp]; exact EIO.bind_ok_iff.mpr ⟨ys, t, run, EIO.pure_eq _ _⟩
+  exact List.mapM_EIO_inv
+    (fun pref acc w => pref.length = acc.length ∧
+      (∀ i (hx : i < pref.length) (hy : i < acc.length), R pref[i] acc[i]) ∧ s = w)
+    (fun pref cur _ acc u y v _ ⟨hlen, hi, hsu⟩ hf => by
+      obtain ⟨hR, huv⟩ := step _ _ _ _ hf
+      refine ⟨by simp [hlen], fun i hx hy => ?_, hsu.trans huv⟩
+      by_cases hlt : i < pref.length
+      · simpa [List.getElem_append_left hlt, List.getElem_append_left (by omega : i < acc.length)] using hi i hlt (by omega)
+      · have heq : i = pref.length := by simp at hx; omega
+        subst heq; simpa [hlen] using hR)
+    ⟨rfl, fun _ hx => absurd hx (by simp), rfl⟩ mapped
 
 @[spec]
 public theorem Spec.ofExcept_ExceptT {ε ε' α : Type} (e : Except ε α)
@@ -337,16 +375,6 @@ public theorem Spec.ofExcept_ExceptT_WP {m : Type → Type} {Pred EPosts : Type}
     Triple (MonadExcept.ofExcept e : ExceptT ε m α)
       (match e with | .ok a => post a | .error err => eposts.1 err) post eposts := by
   cases e with | ok a => exact Triple.pure a PartialOrder.rel_refl | error err => exact Spec.throw_ExceptT err post eposts
-
-public theorem Spec.mk_ExceptT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
-    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
-    {ε α : Type} (x : m (Except ε α)) (post : α → Pred) (eposts : (ε → Pred) × EPosts) :
-    Triple (ExceptT.mk x : ExceptT ε m α)
-      (wp x (fun r => match r with | .ok a => post a | .error err => eposts.1 err) eposts.2) post eposts := by
-  refine Triple.intro ?_
-  rw [show (fun r => match r with | .ok a => post a | .error err => eposts.1 err) = pushExcept post eposts.1
-    from funext fun r => by cases r <;> rfl]
-  simp only [WP.wp, WP.trans, PredTrans.pushExceptT, PredTrans.apply_mk]; exact PartialOrder.rel_refl
 
 @[spec low]
 public theorem Spec.mk_OptionT_WP {m : Type → Type} {Pred EPosts : Type} [Monad m]
@@ -381,31 +409,59 @@ public theorem Spec.mk_ReaderT_WP {m : Type → Type} {Pred EPosts : Type} [Mona
     Triple (ReaderT.mk f : ReaderT ρ m α) (fun r => wp (f r) (fun a => post a r) eposts) post eposts :=
   Triple.intro fun _ => by simp only [WP.wp, WP.trans, PredTrans.apply_mk]; exact PartialOrder.rel_refl
 
-public theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
-    {s t : World} (Inv : List α → List β → World → Prop)
-    (hstep : ∀ pref cur suff acc u y v,
-      xs = pref ++ cur :: suff → Inv pref acc u → f cur u = .ok y v → Inv (pref ++ [cur]) (acc ++ [y]) v)
-    (hinit : Inv [] [] s) (run : xs.mapM f s = .ok ys t) : Inv xs ys t :=
-  List.mapM_EST_inv Inv hstep hinit run
-
 public theorem Array.mapIdxM_BaseIO_getElem? {α β : Type} {xs : Array α} {ys : Array β}
     {f : Nat → α → BaseIO β} {s t : World} (done : xs.mapIdxM f s = ⟨ys, t⟩) :
     ys.size = xs.size ∧
-      ∀ (index : Nat) y, ys[index]? = some y → ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ :=
-  Array.mapIdxM_ST_getElem? done
+      ∀ (index : Nat) y, ys[index]? = some y → ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
+  have loop (n j : Nat) (h : n + j = xs.size) (acc : Array β) (len : acc.size = j) (u : World)
+      (out : Array.mapFinIdxM.map xs (fun i x _ => f i x) n j h acc u = ⟨ys, t⟩) :
+      ys.size = xs.size ∧ ∀ (index : Nat) y, ys[index]? = some y →
+        acc[index]? = some y ∨ ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
+    induction n generalizing j acc u with
+    | zero => rw [Array.mapFinIdxM.map.eq_1, BaseIO.pure_eq] at out; cases out; exact ⟨by omega, fun _ _ => .inl⟩
+    | succ n ih =>
+      rw [Array.mapFinIdxM.map.eq_2, BaseIO.bind_eq] at out
+      obtain ⟨size, entries⟩ := ih (j + 1) (by omega)
+        (acc.push (f j xs[j] u).val) (by simp [len]) (f j xs[j] u).state out
+      refine ⟨size, fun index y row => (entries index y row).elim (fun first => ?_) .inr⟩
+      rw [Array.getElem?_push, len] at first
+      split at first
+      · cases first; subst index; exact .inr ⟨_, u, _, Array.getElem?_eq_getElem (by omega), rfl⟩
+      · exact .inl first
+  exact ⟨(loop xs.size 0 rfl _ rfl s done).1,
+    fun i y row => ((loop xs.size 0 rfl _ rfl s done).2 i y row).resolve_left (by simp)⟩
 
 public theorem Array.mapM_EIO_getElem? {ε α β : Type} {xs : Array α} {ys : Array β}
     {f : α → EIO ε β} {s t : World} {index : Nat} {y : β}
     (done : xs.mapM f s = .ok ys t) (row : ys[index]? = some y) :
-    ∃ x a b, xs[index]? = some x ∧ f x a = .ok y b :=
-  Array.mapM_EST_getElem? done row
+    ∃ x a b, xs[index]? = some x ∧ f x a = .ok y b := by
+  have mapped : xs.toList.mapM f s = .ok ys.toList t := by
+    rw [← Array.toList_mapM, ← bind_pure_comp]; exact EIO.bind_ok_iff.mpr ⟨ys, t, done, EIO.pure_eq _ _⟩
+  have inv := List.mapM_EIO_inv (f := f) (xs := xs.toList) (ys := ys.toList)
+    (fun pref acc _ => acc.length = pref.length ∧
+      ∀ (i : Nat) (y' : β), acc[i]? = some y' → ∃ x a b, pref[i]? = some x ∧ f x a = .ok y' b)
+    (fun pref cur _ acc u y' v _ ⟨hlen, hacc⟩ hf => ⟨by simp [hlen], fun i z hz => by
+      rw [List.getElem?_append] at hz; split at hz
+      · obtain ⟨x, a, b, hx, hfx⟩ := hacc i z hz
+        have hlt : i < pref.length := by cases Nat.lt_or_ge i pref.length with | inl h => exact h | inr hge => simp [List.getElem?_eq_none hge] at hx
+        exact ⟨x, a, b, by rw [List.getElem?_append_left hlt]; exact hx, hfx⟩
+      · have hidx : i = pref.length := by
+          cases Nat.lt_or_ge (i - acc.length) 1 with | inl _ => omega | inr hgt => simp [List.getElem?_eq_none (by simpa using hgt : [y'].length ≤ i - acc.length)] at hz
+        subst hidx; simp only [hlen, Nat.sub_self, List.getElem?_cons_zero, Option.some.injEq] at hz; subst hz
+        exact ⟨cur, u, v, by rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]; rfl, hf⟩⟩)
+    ⟨rfl, fun _ _ h => by simp at h⟩ mapped
+  obtain ⟨x, a, b, hx, hfx⟩ := inv.2 index y (by simpa using row)
+  exact ⟨x, a, b, by simpa using hx, hfx⟩
 
 public theorem Array.forIn_EIO_inv {ε α β : Type} {xs : Array α} {init out : β}
     {step : α → β → EIO ε (ForInStep β)} {s t : World}
     (P : β → Prop) (hinit : P init)
     (hstep : ∀ x b u y v, P b → step x b u = .ok y v → P y.value)
     (run : forIn xs init step s = .ok out t) : P out :=
-  Array.forIn_EST_inv P hinit hstep run
+  Array.forIn_EIO_ok_inv xs init step (fun b _ => P b) (fun b _ => P b) hinit
+    (fun x _ b n u v hb h => hstep x b u (.yield n) v hb h)
+    (fun x _ b n u v hb h => hstep x b u (.done n) v hb h)
+    (fun _ _ h => h) run
 
 public theorem of_except_ok {ε α : Type} {x : Except ε α} {a : α} {P : Prop}
     (h : x = .ok a) (ht : Triple x True (fun r => r = a → P) (fun _ => True)) : P := by

@@ -7,7 +7,6 @@ import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.History
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import HydraQueueLaws.Registry.PositiveDiscovery
-import HydraEvaluationNixCacheLaws.ManagedIets.JoinReceipt
 import HydraEvaluationRpcLaws.Page.Observation
 import HydraEvaluationRpcLaws.ReportRanges.Fallback
 import HydraEvaluationRpcLaws.ReportRanges.Origin
@@ -31,7 +30,6 @@ import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement
 import HydraRegistryShardSQLiteLaws.ShardAuthority.SQLite
 import HydraNixApi.DerivationEvidence
 import HydraNixApi.Outputs
-import HydraNixLaws.Iets
 import HydraEvaluationLaws.ReportRanges.Reader
 import HydraEvaluationNixCache.IetsBackend
 import HydraEvaluation.IetsInventoryJournal.Partition

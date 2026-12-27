@@ -3,12 +3,12 @@ module
 public import Std.WP
 public import Init.System.IO
 public import Init.System.ST
-public import HydraFoundationProof.WP.ST
 import all Init.System.IO
 import all Init.System.ST
 
-/-! Weakest-precondition (`Std.WP`) support for `EIO` and `BaseIO`,
-derived directly as `σ := IO.RealWorld` specializations of `HydraFoundationProof.WP.ST`. -/
+/-! Weakest-precondition (`Std.WP`) support for `EIO` and `BaseIO` over opaque
+`World` tokens, enabling `vcgen`-based proofs without exposing private
+`Init.System.ST` internals. Mathlib-free. -/
 
 namespace Hydra.WP
 
@@ -18,13 +18,23 @@ attribute [scoped instance] Std.Internal.Order.instPartialOrderProp
   Std.Internal.Order.instCompleteLatticeProp Lean.Order.instCCPOOfCompleteLattice
 
 /-- Opaque world token for `IO`, `EIO`, and `BaseIO`. -/
-public abbrev World := WorldToken IO.RealWorld
+public abbrev World := ST.Internal.Void IO.RealWorld
 
-public instance {ε : Type} : LawfulMonad (EIO ε) :=
-  inferInstanceAs (LawfulMonad (EST ε IO.RealWorld))
+public instance {ε : Type} : LawfulMonad (EIO ε) := by
+  refine LawfulMonad.mk' (EIO ε) ?_ ?_ ?_
+  · intro α x; funext s; show EST.bind x EST.pure s = x s; unfold EST.bind EST.pure; cases x s <;> rfl
+  · intro α β a f; funext s; rfl
+  · intro α β γ x f g; funext s
+    show EST.bind (EST.bind x f) g s = EST.bind x (fun a => EST.bind (f a) g) s
+    unfold EST.bind; cases x s <;> rfl
 
-public instance : LawfulMonad BaseIO :=
-  inferInstanceAs (LawfulMonad (ST IO.RealWorld))
+public instance : LawfulMonad BaseIO := by
+  refine LawfulMonad.mk' BaseIO ?_ ?_ ?_
+  · intro α x; funext s; show ST.bind x ST.pure s = x s; unfold ST.bind ST.pure; cases x s; rfl
+  · intro α β a f; funext s; rfl
+  · intro α β γ x f g; funext s
+    show ST.bind (ST.bind x f) g s = ST.bind x (fun a => ST.bind (f a) g) s
+    unfold ST.bind; cases x s; rfl
 
 public instance EIO.wpInst {ε α : Type} : WP (EIO ε α) α (World → Prop) (ε → World → Prop) where
   trans x := PredTrans.mk (fun post eposts s => match x s with
@@ -152,8 +162,8 @@ public theorem Spec.ofExcept_IO {ε α : Type} [ToString ε] (e : Except ε α)
       post eposts :=
   Triple.intro fun s ⟨hok, herr⟩ => by
     rw [EIO.wp_apply_eq]; cases he : e with
-    | ok a => rw [show IO.ofExcept (Except.ok a : Except ε α) s = .ok a s from EST.pure_eq a s]; exact hok a he
-    | error err => rw [show IO.ofExcept (Except.error err : Except ε α) s = .error (IO.userError (toString err)) s from EST.throw_eq _ s]; exact herr err he
+    | ok a => rw [show IO.ofExcept (Except.ok a : Except ε α) s = .ok a s from rfl]; exact hok a he
+    | error err => rw [show IO.ofExcept (Except.error err : Except ε α) s = .error (IO.userError (toString err)) s from rfl]; exact herr err he
 
 @[spec]
 public theorem Spec.monadLift_BaseIO_EIO {ε α : Type} (x : BaseIO α)
@@ -289,10 +299,12 @@ public theorem Spec.read_MonadReader_ReaderT {m : Type u → Type v} {Pred EPost
 -- `Mutex.atomically` specs live in `HydraFoundationProof.Mutex` to keep `Mutex` internals isolated.
 
 public theorem EIO.bind_of_ok {ε α β : Type} {x : EIO ε α} {a : α} {s t : World}
-    (f : α → EIO ε β) (h : x s = .ok a t) : (x >>= f) s = f a t := EST.bind_of_ok f h
+    (f : α → EIO ε β) (h : x s = .ok a t) : (x >>= f) s = f a t := by
+  change EST.bind x f s = f a t; unfold EST.bind; rw [h]
 
 public theorem EIO.bind_of_error {ε α β : Type} {x : EIO ε α} {e : ε} {s t : World}
-    (f : α → EIO ε β) (h : x s = .error e t) : (x >>= f) s = .error e t := EST.bind_of_error f h
+    (f : α → EIO ε β) (h : x s = .error e t) : (x >>= f) s = .error e t := by
+  change EST.bind x f s = .error e t; unfold EST.bind; rw [h]
 
 public theorem BaseIO.toIO_eq_ok {α : Type} {x : BaseIO α} {a : α} {s t : World} :
     x.toIO s = .ok a t ↔ x s = .mk a t := by
@@ -355,52 +367,72 @@ public theorem Triple.of_ReaderT_ok {ρ ε α : Type} {x : ReaderT ρ (EIO ε) �
 
 /-! ## `Returns` and operational bridge lemmas -/
 
-@[expose] public def EIO.Returns {ε α : Type} (x : EIO ε α) (a : α) (s t : World) : Prop := x s = .ok a t
 @[expose] public def BaseIO.Returns {α : Type} (x : BaseIO α) (a : α) (s t : World) : Prop := x s = .mk a t
 
-public theorem EIO.pure_eq {ε α : Type} (a : α) (s : World) : (pure a : EIO ε α) s = .ok a s := EST.pure_eq a s
-public theorem EIO.pure_ok {ε α : Type} {a b : α} {s t : World} (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := EST.pure_ok h
-@[grind =] public theorem EIO.pure_ok_iff {ε α : Type} {a b : α} {s t : World} : (pure a : EIO ε α) s = .ok b t ↔ a = b ∧ s = t := EST.pure_ok_iff
-public theorem EIO.pure_error_absurd {ε α : Type} {a : α} {e : ε} {s t : World} (h : (pure a : EIO ε α) s = .error e t) : False := EST.pure_error_absurd h
+public theorem EIO.pure_eq {ε α : Type} (a : α) (s : World) : (pure a : EIO ε α) s = .ok a s := by
+  change EST.pure a s = _; rfl
+public theorem EIO.pure_ok {ε α : Type} {a b : α} {s t : World} (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
+  rw [EIO.pure_eq] at h; exact EST.Out.ok.inj h
+@[grind =] public theorem EIO.pure_ok_iff {ε α : Type} {a b : α} {s t : World} : (pure a : EIO ε α) s = .ok b t ↔ a = b ∧ s = t :=
+  ⟨EIO.pure_ok, fun ⟨h1, h2⟩ => h1 ▸ h2 ▸ EIO.pure_eq a s⟩
+public theorem EIO.pure_error_absurd {ε α : Type} {a : α} {e : ε} {s t : World} (h : (pure a : EIO ε α) s = .error e t) : False := by
+  rw [EIO.pure_eq] at h; cases h
 
-public theorem BaseIO.pure_eq {α : Type} (a : α) (s : World) : (pure a : BaseIO α) s = .mk a s := ST.pure_eq a s
-@[grind =] public theorem BaseIO.pure_mk_iff {α : Type} {a b : α} {s t : World} : (pure a : BaseIO α) s = .mk b t ↔ a = b ∧ s = t := ST.pure_mk_iff
+public theorem BaseIO.pure_eq {α : Type} (a : α) (s : World) : (pure a : BaseIO α) s = .mk a s := by
+  change ST.pure a s = _; rfl
+@[grind =] public theorem BaseIO.pure_mk_iff {α : Type} {a b : α} {s t : World} : (pure a : BaseIO α) s = .mk b t ↔ a = b ∧ s = t := by
+  rw [BaseIO.pure_eq]; simp [ST.Out.mk.injEq]
 
-public theorem EIO.throw_eq {ε α : Type} (e : ε) (s : World) : (throw e : EIO ε α) s = .error e s := EST.throw_eq e s
-public theorem EIO.throw_ok_absurd {ε α : Type} {e : ε} {a : α} {s t : World} (h : (throw e : EIO ε α) s = .ok a t) : False := EST.throw_ok_absurd h
-@[grind =] public theorem EIO.throw_error_iff {ε α : Type} {e e' : ε} {s t : World} : (throw e : EIO ε α) s = .error e' t ↔ e = e' ∧ s = t := EST.throw_error_iff
+public theorem EIO.throw_eq {ε α : Type} (e : ε) (s : World) : (throw e : EIO ε α) s = .error e s := by
+  change EST.throw e s = _; rfl
+public theorem EIO.throw_ok_absurd {ε α : Type} {e : ε} {a : α} {s t : World} (h : (throw e : EIO ε α) s = .ok a t) : False := by
+  rw [EIO.throw_eq] at h; cases h
+@[grind =] public theorem EIO.throw_error_iff {ε α : Type} {e e' : ε} {s t : World} : (throw e : EIO ε α) s = .error e' t ↔ e = e' ∧ s = t := by
+  rw [EIO.throw_eq]; simp [EST.Out.error.injEq]
 
 public theorem EIO.bind_eq {ε α β : Type} (x : EIO ε α) (f : α → EIO ε β) (s : World) :
     (x >>= f) s = match x s with | .ok a u => f a u | .error e u => .error e u := by
-  cases hx : x s with | ok _ _ => exact EST.bind_of_ok f hx | error _ _ => exact EST.bind_of_error f hx
+  cases hx : x s with | ok _ _ => exact EIO.bind_of_ok f hx | error _ _ => exact EIO.bind_of_error f hx
 public theorem EIO.bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : World}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := EST.bind_ok h
+    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
+  rw [EIO.bind_eq] at h
+  cases hx : x s with | ok a u => rw [hx] at h; exact ⟨a, u, rfl, h⟩ | error _ _ => rw [hx] at h; cases h
 @[grind =] public theorem EIO.bind_ok_iff {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : World} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := EST.bind_ok_iff
+    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  ⟨EIO.bind_ok, fun ⟨_, _, hx, hf⟩ => (EIO.bind_of_ok f hx).trans hf⟩
 public theorem EIO.bind_error {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {e : ε} {s t : World}
-    (h : (x >>= f) s = .error e t) : x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := EST.bind_error h
+    (h : (x >>= f) s = .error e t) : x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := by
+  rw [EIO.bind_eq] at h
+  cases hx : x s with
+  | ok a u => rw [hx] at h; exact .inr ⟨a, u, rfl, h⟩
+  | error _ _ => rw [hx] at h; dsimp only at h; obtain ⟨rfl, rfl⟩ := EST.Out.error.inj h; exact .inl rfl
 @[grind =] public theorem EIO.bind_error_iff {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {e : ε} {s t : World} :
-    (x >>= f) s = .error e t ↔ x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := EST.bind_error_iff
+    (x >>= f) s = .error e t ↔ x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t :=
+  ⟨EIO.bind_error, fun h => h.elim (EIO.bind_of_error f) fun ⟨_, _, hx, hf⟩ => (EIO.bind_of_ok f hx).trans hf⟩
 public theorem EIO.bind_throw_eq {ε α β : Type} (e : ε) (f : α → EIO ε β) (s : World) :
-    ((throw e : EIO ε α) >>= f) s = .error e s := EST.bind_throw_eq e f s
+    ((throw e : EIO ε α) >>= f) s = .error e s := EIO.bind_of_error f (EIO.throw_eq e s)
 public theorem EIO.map_of_ok {ε α β : Type} (f : α → β) {x : EIO ε α} {a : α} {s t : World}
-    (h : x s = .ok a t) : (f <$> x) s = .ok (f a) t := EST.map_of_ok f h
+    (h : x s = .ok a t) : (f <$> x) s = .ok (f a) t := by
+  rw [map_eq_pure_bind, EIO.bind_of_ok _ h, EIO.pure_eq]
 
 public theorem BaseIO.bind_eq {α β : Type} (x : BaseIO α) (f : α → BaseIO β) (s : World) :
-    (x >>= f) s = f (x s).val (x s).state := ST.bind_eq x f s
+    (x >>= f) s = f (x s).val (x s).state := by
+  change ST.bind x f s = f (x s).val (x s).state; unfold ST.bind; cases x s; rfl
 public theorem BaseIO.bind_of_mk {α β : Type} {x : BaseIO α} {a : α} {s t : World}
-    (f : α → BaseIO β) (h : x s = .mk a t) : (x >>= f) s = f a t := ST.bind_of_mk f h
+    (f : α → BaseIO β) (h : x s = .mk a t) : (x >>= f) s = f a t := by rw [BaseIO.bind_eq, h]
 @[grind =] public theorem BaseIO.bind_mk_iff {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {b : β} {s t : World} :
-    (x >>= f) s = .mk b t ↔ f (x s).val (x s).state = .mk b t := ST.bind_mk_iff
+    (x >>= f) s = .mk b t ↔ f (x s).val (x s).state = .mk b t := by rw [BaseIO.bind_eq]
 public theorem BaseIO.map_eq {α β : Type} (f : α → β) (x : BaseIO α) (s : World) :
-    (f <$> x) s = .mk (f (x s).val) (x s).state := ST.map_eq f x s
+    (f <$> x) s = .mk (f (x s).val) (x s).state := by rw [map_eq_pure_bind, BaseIO.bind_eq, BaseIO.pure_eq]
 
 @[simp, grind =] public theorem BaseIO.Returns.pure_iff {α : Type} {a b : α} {s t : World} :
-    BaseIO.Returns (pure a : BaseIO α) b s t ↔ a = b ∧ s = t := ST.Returns.pure_iff
+    BaseIO.Returns (pure a : BaseIO α) b s t ↔ a = b ∧ s = t := BaseIO.pure_mk_iff
 @[simp, grind =] public theorem BaseIO.Returns.bind_iff {α β : Type} {x : BaseIO α} {f : α → BaseIO β}
     {b : β} {s t : World} :
-    BaseIO.Returns (x >>= f) b s t ↔ ∃ a u, BaseIO.Returns x a s u ∧ BaseIO.Returns (f a) b u t :=
-  ST.Returns.bind_iff
+    BaseIO.Returns (x >>= f) b s t ↔ ∃ a u, BaseIO.Returns x a s u ∧ BaseIO.Returns (f a) b u t := by
+  constructor
+  · intro h; rw [BaseIO.Returns, BaseIO.bind_eq] at h; exact ⟨(x s).val, (x s).state, rfl, h⟩
+  · rintro ⟨_, _, hx, hf⟩; rw [BaseIO.Returns, BaseIO.bind_eq, hx]; exact hf
 
 @[grind =] public theorem BaseIO.toEIO_eq {ε α : Type} (x : BaseIO α) (s : World) :
     (x.toEIO : EIO ε α) s = EST.Out.ok (x s).val (x s).state := by

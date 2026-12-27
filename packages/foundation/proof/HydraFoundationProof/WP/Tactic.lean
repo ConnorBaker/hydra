@@ -70,16 +70,6 @@ public theorem List.forIn_except_ok_inv {ε α β : Type}
     | done _ => simp only [pure, Except.pure, Except.ok.injEq] at hnext; subst out; exact hdone x List.mem_cons_self _ _ hinit hstep
     | yield next => exact ih next (hyield x List.mem_cons_self _ _ hinit hstep) (fun y hy => hyield y (List.mem_cons_of_mem x hy)) (fun y hy => hdone y (List.mem_cons_of_mem x hy)) hnext
 
-/-- Loop-invariant induction for `Array.forIn` over `Except`. -/
-public theorem Array.forIn_except_ok_inv {ε α β : Type}
-    (xs : Array α) (init : β) (f : α → β → Except ε (ForInStep β)) (inv doneInv : β → Prop)
-    (hinit : inv init) (hyield : ∀ x ∈ xs, ∀ acc next, inv acc → f x acc = .ok (.yield next) → inv next)
-    (hdone : ∀ x ∈ xs, ∀ acc next, inv acc → f x acc = .ok (.done next) → doneInv next)
-    (hfinish : ∀ acc, inv acc → doneInv acc) {out : β} (run : forIn xs init f = .ok out) : doneInv out := by
-  rw [← Array.forIn_toList] at run
-  exact List.forIn_except_ok_inv xs.toList init f inv doneInv hinit
-    (fun x hx => hyield x (Array.mem_toList_iff.mp hx)) (fun x hx => hdone x (Array.mem_toList_iff.mp hx)) hfinish run
-
 /-- General `EST.Out` loop-invariant induction for `List.forIn` over `EIO`. -/
 public theorem List.forIn_EIO_inv {ε α β : Type}
     (xs : List α) (init : β) (f : α → β → EIO ε (ForInStep β))
@@ -114,8 +104,10 @@ public theorem List.forIn_EIO_ok_inv {ε α β : Type}
     (hyield : ∀ x ∈ xs, ∀ acc next u v, inv acc u → f x acc u = .ok (.yield next) v → inv next v)
     (hdone : ∀ x ∈ xs, ∀ acc next u v, inv acc u → f x acc u = .ok (.done next) v → doneInv next v)
     (hfinish : ∀ acc u, inv acc u → doneInv acc u)
-    {out : β} (run : forIn xs init f s = .ok out t) : doneInv out t :=
-  List.forIn_EST_ok_inv xs init f inv doneInv hinit hyield hdone hfinish run
+    {out : β} (run : forIn xs init f s = .ok out t) : doneInv out t := by
+  have h := List.forIn_EIO_inv xs init f inv doneInv (fun _ _ => True) hinit hyield hdone
+    (fun _ _ _ _ _ _ _ _ => trivial) hfinish
+  rwa [run] at h
 
 /-- Stateful loop-invariant induction for `Array.forIn` over `EIO` (success case). -/
 public theorem Array.forIn_EIO_ok_inv {ε α β : Type}
@@ -125,29 +117,11 @@ public theorem Array.forIn_EIO_ok_inv {ε α β : Type}
     (hyield : ∀ x ∈ xs, ∀ acc next u v, inv acc u → f x acc u = .ok (.yield next) v → inv next v)
     (hdone : ∀ x ∈ xs, ∀ acc next u v, inv acc u → f x acc u = .ok (.done next) v → doneInv next v)
     (hfinish : ∀ acc u, inv acc u → doneInv acc u)
-    {out : β} (run : forIn xs init f s = .ok out t) : doneInv out t :=
-  Array.forIn_EST_ok_inv xs init f inv doneInv hinit hyield hdone hfinish run
-
-/-- Every element in `xs.mapM f = .ok ys` (over `Except`) comes from applying `f` successfully. -/
-public theorem Array.mapM_except_ok_mem {ε α β : Type} {f : α → Except ε β}
-    {xs : Array α} {ys : Array β} (h : xs.mapM f = .ok ys) :
-    xs.size = ys.size ∧ ∀ i (hx : i < xs.size) (hy : i < ys.size), f xs[i] = .ok ys[i] := by
-  have hlist : xs.toList.mapM f = .ok ys.toList := by
-    rw [← Array.toList_mapM, ← bind_pure_comp]; exact Except.bind_ok_iff.mpr ⟨ys, h, rfl⟩
-  have go : ∀ (as : List α) (bs : List β), as.mapM f = .ok bs →
-      as.length = bs.length ∧ ∀ i (ha : i < as.length) (hb : i < bs.length), f as[i] = .ok bs[i] := by
-    intro as; induction as with
-    | nil =>
-      intro bs hm; simp only [List.mapM_nil, pure, Except.pure, Except.ok.injEq] at hm; subst bs
-      exact ⟨rfl, fun _ ha => absurd ha (by simp)⟩
-    | cons a rest ih =>
-      intro bs hm; simp only [List.mapM_cons, Except.bind_ok_iff] at hm
-      obtain ⟨b, hb, bs', hbs', heq⟩ := hm
-      simp only [pure, Except.pure, Except.ok.injEq] at heq; subst bs
-      obtain ⟨hlen, hi⟩ := ih bs' hbs'
-      exact ⟨by simp [hlen], fun i ha hbp => by
-        cases i with | zero => exact hb | succ j => exact hi j (by simpa using ha) (by simpa using hbp)⟩
-  simpa using go xs.toList ys.toList hlist
+    {out : β} (run : forIn xs init f s = .ok out t) : doneInv out t := by
+  rw [← Array.forIn_toList] at run
+  exact List.forIn_EIO_ok_inv xs.toList init f inv doneInv hinit
+    (fun x hx => hyield x (Array.mem_toList_iff.mp hx))
+    (fun x hx => hdone x (Array.mem_toList_iff.mp hx)) hfinish run
 
 /-! ## `peel_eio` tactic -/
 

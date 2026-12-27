@@ -126,8 +126,7 @@ private def checkHistory (solver : Highs.Config) : IO Unit := do
   let offers := hard.requests.flatMap fun r => r.alternatives.map fun alt =>
     let w := alt.machine
     let id := r.id ++ "-" ++ w
-    let kind : Hydra.Usage.PhaseProfile.Kind := if r.kind == .evaluation then .evaluation else .realization
-    (⟨r.id, alt.id, 0, ⟨w, r.id, kind, ⟨id, w, r.id, 9⟩,
+    (⟨r.id, alt.id, 0, ⟨w, r.id, r.kind, ⟨id, w, r.id, 9⟩,
       ⟨"producer", r.id, id⟩, .launch, 1⟩⟩ : RecordingForecast.Offer)
   let config : Config := ⟨"history", ⟨hard.id, 10, 10, 12, bindings⟩, 500, 2, budgets, offers⟩
   let replay := fun history => do

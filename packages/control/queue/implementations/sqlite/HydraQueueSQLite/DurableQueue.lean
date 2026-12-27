@@ -97,8 +97,7 @@ private def readForecast (file : System.FilePath) (snapshot : Snapshot)
     dimensions := forecast.resources.map fun r => ⟨r.name, r.limit, r.held⟩
     charge := fun request offer => do
       let supplied ← charges[(request.id, offer.id)]?
-      let kind : Hydra.Usage.PhaseProfile.Kind := match request.kind with | .evaluation => .evaluation | .realization => .realization
-      guard (!supplied.machine.any (· != offer.machine) && supplied.kind == kind)
+      guard (!supplied.machine.any (· != offer.machine) && supplied.kind == request.kind)
       return supplied.charges })
 
 /-- A placement advisory backend, checked against the offered snapshot before any grant. -/

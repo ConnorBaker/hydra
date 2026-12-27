@@ -16,8 +16,10 @@ open Hydra.Completion
 open Hydra.Sql.Postgres (Transaction)
 open Hydra.Controller.GrantProposalJournal
 
-private abbrev Call := GrantProposal.Call UInt64 UInt64 String
 private abbrev State := GrantProposal.State UInt64 UInt64 String
+
+private def invalidMessage : String :=
+  "invalid row from PostgreSQL grant proposal journal"
 
 -- Provision scopes under the schema lock. The surrogate keeps arbitrary
 -- scope bytes out of the bounded PostgreSQL primary key index.
@@ -52,11 +54,11 @@ private def entries := "SELECT concat(request_id, ':', generation, ':', operatio
   FROM hydra_grant_proposals.calls"
 
 private def parseEntry (row : String) : IO State := do
-  let invalid := IO.userError "invalid row from PostgreSQL grant proposal journal"
+  let invalid := IO.userError invalidMessage
   let [request, generation, operation, claimant, stamp, hex, receipt] := row.splitOn ":"
     | throw invalid
   let expected ← if stamp.isEmpty then pure none else
-    some <$> IO.ofExcept (Sql.parseNat "invalid row from PostgreSQL grant proposal journal" stamp)
+    some <$> IO.ofExcept (Sql.parseNat invalidMessage stamp)
   let some descriptor := Sql.decodeBlob hex >>= String.fromUTF8? | throw invalid
   let decode := Sql.decodeUInt64
   buildState
@@ -66,83 +68,55 @@ private def parseEntry (row : String) : IO State := do
     (expected := expected)
     (descriptor := descriptor)
     (receipt := if receipt.isEmpty then none else some receipt)
-    (parseReceipt := fun encoded => do
-      let .recorded result ← Sql.parseGrantResult encoded | throw invalid
-      return result)
-
-private structure ScopeCtx where
-  execute : Transaction
-  scope : UInt64
-
-private abbrev JournalM := ReaderT ScopeCtx IO
-
-private def exec (sql : String) (readOnly : Bool) : JournalM String := do
-  let ctx ← read
-  ctx.execute sql readOnly
+    (parseReceipt := decodeReceipt invalidMessage)
 
 private def encodeDescriptorSql (text : String) : IO String := do
   discard <| Sql.encodeDispatchDescriptor text
   return Hydra.Sql.Postgres.sqlBytes text.toUTF8
 
-private def prepare (call : Call) : JournalM Preparation := do
-  let ctx ← read
-  let descSql ← encodeDescriptorSql call.request.descriptor
-  -- A conflicting insert may commit after INSERT takes its snapshot. Read
-  -- the winner in the next statement of this READ COMMITTED transaction.
-  let answer ← exec s!"
-    INSERT INTO hydra_grant_proposals.calls
-      (scope, request_id, generation, operation, claimant, expected, descriptor)
-    VALUES ({ctx.scope}, {call.key.request}, {call.key.generation}, {call.operation},
-      {call.request.claimant}, {Sql.assignmentLiteral call.request.expected},
-      {descSql})
-    ON CONFLICT (scope, request_id, generation, operation) DO NOTHING;
-    {entries} WHERE {condition ctx.scope call.key call.operation};" false
-  classifyPrepared call (← parseEntry answer)
-
-private def lookup (key : Key) (operation : UInt64) : JournalM State := do
-  let ctx ← read
-  let answer ← exec s!"{entries} WHERE {condition ctx.scope key operation};" true
-  if answer.isEmpty then return .unprepared
-  parseEntry answer
-
-private def pending : JournalM (Array Call) := do
-  let ctx ← read
-  let answer ← exec s!"{entries} WHERE scope = {ctx.scope} AND receipt IS NULL;" true
-  parsePendingRows answer parseEntry "unexpected settled PostgreSQL grant proposal"
-
-private def settle (call : Call) (result : ReservedGrant.Result) : JournalM Settlement := do
-  let ctx ← read
-  let .grant (.recorded receipt) := result | return .notRecorded
-  let encoded := encodeReceipt receipt
-  let descSql ← encodeDescriptorSql call.request.descriptor
-  let key := condition ctx.scope call.key call.operation
-  -- Test existence at the UPDATE snapshot. A preparation committed later
-  -- must not turn an unknown call into a spurious conflict.
-  let answer ← exec s!"
-    WITH accepted AS (
-      UPDATE hydra_grant_proposals.calls SET receipt = '{encoded}'
-      WHERE {key} AND claimant = {call.request.claimant}
-        AND expected IS NOT DISTINCT FROM {Sql.assignmentLiteral call.request.expected}
-        AND descriptor = {descSql}
-        AND (receipt IS NULL OR receipt = '{encoded}') RETURNING 1
-    ) SELECT CASE
-      WHEN EXISTS (SELECT 1 FROM accepted) THEN 'settled'
-      WHEN EXISTS (SELECT 1 FROM hydra_grant_proposals.calls WHERE {key}) THEN 'conflict'
-      ELSE 'unknown' END;" false
-  match answer with
-  | "settled" => return .settled
-  | "conflict" => return .conflict
-  | "unknown" => return .unknown
-  | _ => throw (IO.userError "invalid PostgreSQL grant settlement")
-
 private def operations (execute : Transaction) (id : UInt64) :
     GrantProposalJournal.Journal UInt64 UInt64 String :=
-  let ctx : ScopeCtx := ⟨execute, id⟩
-  {
-    prepare := fun call => (prepare call).run ctx
-    lookup := fun key operation => (lookup key operation).run ctx
-    pending := pending.run ctx
-    settle := fun call result => (settle call result).run ctx
+  fromSqlBackend {
+    prepareSql := fun call => do
+      let descSql ← encodeDescriptorSql call.request.descriptor
+      -- A conflicting insert may commit after INSERT takes its snapshot. Read
+      -- the winner in the next statement of this READ COMMITTED transaction.
+      execute s!"
+        INSERT INTO hydra_grant_proposals.calls
+          (scope, request_id, generation, operation, claimant, expected, descriptor)
+        VALUES ({id}, {call.key.request}, {call.key.generation}, {call.operation},
+          {call.request.claimant}, {Sql.assignmentLiteral call.request.expected},
+          {descSql})
+        ON CONFLICT (scope, request_id, generation, operation) DO NOTHING;
+        {entries} WHERE {condition id call.key call.operation};" false
+    lookupSql := fun key operation =>
+      execute s!"{entries} WHERE {condition id key operation};" true
+    pendingSql :=
+      execute s!"{entries} WHERE scope = {id} AND receipt IS NULL;" true
+    settleSql := fun call _ encoded => do
+      let descSql ← encodeDescriptorSql call.request.descriptor
+      let key := condition id call.key call.operation
+      -- Test existence at the UPDATE snapshot. A preparation committed later
+      -- must not turn an unknown call into a spurious conflict.
+      let answer ← execute s!"
+        WITH accepted AS (
+          UPDATE hydra_grant_proposals.calls SET receipt = '{encoded}'
+          WHERE {key} AND claimant = {call.request.claimant}
+            AND expected IS NOT DISTINCT FROM {Sql.assignmentLiteral call.request.expected}
+            AND descriptor = {descSql}
+            AND (receipt IS NULL OR receipt = '{encoded}') RETURNING 1
+        ) SELECT CASE
+          WHEN EXISTS (SELECT 1 FROM accepted) THEN 'settled'
+          WHEN EXISTS (SELECT 1 FROM hydra_grant_proposals.calls WHERE {key}) THEN 'conflict'
+          ELSE 'unknown' END;" false
+      match answer with
+      | "settled" => return .settled
+      | "conflict" => return .conflict
+      | "unknown" => return .unknown
+      | _ => throw (IO.userError "invalid PostgreSQL grant settlement")
+    parseEntry := parseEntry
+    unexpectedPendingMessage := "unexpected settled PostgreSQL grant proposal"
+    emptyPrepareIsUnprepared := false
   }
 
 /-- Reopen one caller scope on the same protected writer and history. Route

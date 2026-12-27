@@ -486,8 +486,7 @@ public theorem retainedCpu_source
       r.hardDimensions = snapshot.resources.size ∧
       r.offer ∈ cfg.offers ∧ r.offer.request = request ∧ r.offer.alternative = alternative ∧
       r.offer.selection.worker = r.alternative.machine ∧
-      r.offer.selection.kind =
-        (match job.kind with | .realization => .realization | .evaluation => .evaluation) ∧
+      r.offer.selection.kind = job.kind ∧
       r.offer.selection.select history cfg.cutMs = .ok r.recording ∧
       r.series ∈ cfg.grid.series ∧ r.series.worker = r.offer.selection.worker ∧
       r.series.metric = .cpuMilli ∧ r.offer.offsetUsec + r.recording.offsetUsec = 0 ∧

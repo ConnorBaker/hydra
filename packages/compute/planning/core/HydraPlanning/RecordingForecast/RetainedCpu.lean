@@ -49,11 +49,8 @@ public def retainedCpu? (cfg : Config) (history : Array Recording) (historyReadA
   let projection ← comparison.projection
   let job ← projection.requests.find? (·.id == request)
   let alt ← job.alternatives.find? (·.id == alternative)
-  let kind : Hydra.Usage.PhaseProfile.Kind := match job.kind with
-    | .realization => .realization
-    | .evaluation => .evaluation
   let offer ← cfg.offers.find? (fun o => o.request == request && o.alternative == alternative &&
-    o.selection.worker == alt.machine && decide (o.selection.kind = kind))
+    o.selection.worker == alt.machine && decide (o.selection.kind = job.kind))
   let recording ← (offer.selection.select history cfg.cutMs).toOption
   let series ← cfg.grid.series.find? fun s =>
     s.worker == offer.selection.worker && s.metric == .cpuMilli

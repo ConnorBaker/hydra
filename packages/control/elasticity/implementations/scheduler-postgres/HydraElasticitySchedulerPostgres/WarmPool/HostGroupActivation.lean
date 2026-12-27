@@ -13,7 +13,6 @@ public import Lean.Data.Json
 public import Std.Data.HashMap.Basic
 public import Vir.Hash
 import HydraCompletionPostgres.ResourceReserved
-import HydraSqlPostgres.Codec
 
 /-!
 # Fenced grouped worker activation barrier
@@ -382,15 +381,132 @@ public def activationMemberFields (hasBarrier : Bool) (actRow : Option Activatio
       ("activationBinding", bindingJson)
     ])
 
+private def parsePgBool (label s : String) : IO Bool :=
+  match s with
+  | "t" | "true" => return true
+  | "f" | "false" => return false
+  | other => throwHostGroup (.knownRefusal s!"invalid boolean in {label}: {other}")
+
+private def parseRequiredCell (row : Array (Option String)) (idx : Nat) (label : String) : IO String :=
+  match row[idx]? |>.join with
+  | some v => return v
+  | none => throwHostGroup (.knownRefusal s!"missing required column {label}")
+
+private def parseOptNatCell (label : String) : Option String → IO (Option Nat)
+  | none => return none
+  | some raw => some <$> Hydra.Sql.parseNatIO s!"invalid nat in {label}" raw
+
+private def parseOptWorkerHexCell : Option String → IO (Option WorkerInstance)
+  | none => return none
+  | some hex => do
+    let bytes ← Hydra.Sql.decodeBlobIO "invalid activated worker instance bytes" hex
+    return String.fromUTF8? bytes >>= fun txt => (WorkerInstance.parse txt).toOption
+
+private def activateGroupMemberTx (svc : Hydra.Sql.Postgres.Service)
+    (b : WarmPool.Postgres.Binding) (pinPred : String) (binding : ActivationBinding) :
+    IO (Bool × Nat) := do
+  let claimantStr := toString binding.claimant
+  let actorBytes := binding.actor.text.toUTF8
+  let hostBytes := binding.host.toUTF8
+  svc.session.withWrite fun conn => do
+    conn.execSql (WarmPool.Postgres.guardFleet b none)
+    if ← parsePgBool "warm_intake_or_lease" (← conn.queryScalar
+        "SELECT (to_regclass('hydra_resource_reserved.warm_intake') IS NOT NULL OR to_regclass('hydra_resource_reserved.warm_lease') IS NOT NULL)::text") then
+      throwHostGroup (.knownRefusal "managed activation requires a plain fleet")
+    unless ← parsePgBool "directory_pin" (← conn.queryScalar
+        s!"SELECT EXISTS (SELECT 1 FROM hydra_executor_directory.pin WHERE {pinPred})::text") do
+      throwHostGroup (.knownRefusal "Wrong executor directory history or activation")
+    unless ← parsePgBool "warm_worker_activations" (← conn.queryScalar
+        "SELECT (to_regclass('hydra_resource_reserved.warm_worker_activations') IS NOT NULL)::text") do
+      throwHostGroup (.knownRefusal
+        "managed warm fleet lacks workerActivationBarrier; provision a fresh fleet with workerActivationBarrier enabled")
+    let some wRow ← conn.queryOneRow?
+        "SELECT encode(w.instance, 'hex') FROM hydra_resource_reserved.warm_workers w WHERE w.claimant = $1::text::numeric FOR UPDATE"
+        #[.text claimantStr]
+      | throwHostGroup (.knownRefusal s!"missing warm worker row for claimant {binding.claimant}")
+    let some aRow ← conn.queryOneRow?
+        "SELECT opening_seq::text, activation_token, activated::text, encode(activated_instance, 'hex'), activated_generation::text, activated_revision::text, activated_host, activated_port::text FROM hydra_resource_reserved.warm_worker_activations WHERE claimant = $1::text::numeric FOR UPDATE"
+        #[.text claimantStr]
+      | throwHostGroup (.knownRefusal s!"missing warm worker activation row for claimant {binding.claimant}")
+    let curGen ← Hydra.Sql.parseNatIO "invalid grant generation count" (← conn.queryScalar
+        "SELECT count(*)::text FROM hydra_resource_reserved.recoverable_grants g JOIN hydra_resource_reserved.slot_grants s USING (request_id, generation, operation) WHERE g.assignment IS NOT NULL AND g.claimant = $1::text::numeric"
+        #[.text claimantStr])
+    let wInstanceBytes ← match wRow[0]? |>.join with
+      | none =>
+        throwHostGroup (.knownRefusal s!"worker gate is closed for claimant {binding.claimant}")
+      | some hex => Hydra.Sql.decodeBlobIO "invalid warm worker instance bytes" hex
+    unless wInstanceBytes == actorBytes do
+      throwHostGroup (.knownRefusal
+        s!"admitted worker instance does not match activation binding for claimant {binding.claimant}")
+    let some dRow ← conn.queryOneRow?
+        "SELECT d.revision::text, encode(d.worker, 'hex'), encode(d.host, 'hex'), d.port::text, d.draining::text FROM hydra_executor_directory.roles d WHERE d.claimant = $1::text::numeric AND d.journal = ''::bytea"
+        #[.text claimantStr]
+      | throwHostGroup (.knownRefusal s!"executor directory role is missing for claimant {binding.claimant}")
+    let dRev ← Hydra.Sql.parseNatIO "invalid roles.revision" (← parseRequiredCell dRow 0 "roles.revision")
+    let dWorker ← Hydra.Sql.decodeBlobIO "invalid roles.worker" (← parseRequiredCell dRow 1 "roles.worker")
+    let dHost ← Hydra.Sql.decodeBlobIO "invalid roles.host" (← parseRequiredCell dRow 2 "roles.host")
+    let dPort ← Hydra.Sql.parseNatIO "invalid roles.port" (← parseRequiredCell dRow 3 "roles.port")
+    if ← parsePgBool "roles.draining" (← parseRequiredCell dRow 4 "roles.draining") then
+      throwHostGroup (.knownRefusal s!"executor directory role is draining for claimant {binding.claimant}")
+    unless dWorker == actorBytes && dHost == hostBytes &&
+        dPort == binding.port && dRev == binding.directoryRevision do
+      throwHostGroup (.knownRefusal
+        s!"executor directory role does not match activation binding for claimant {binding.claimant}")
+    let st : ActivationState := {
+      openingSeq := ← Hydra.Sql.parseNatIO "invalid opening_seq" (← parseRequiredCell aRow 0 "opening_seq")
+      admitted := some binding.actor
+      activationToken := aRow[1]? |>.join
+      activated := ← parsePgBool "activated" (← parseRequiredCell aRow 2 "activated")
+      activatedInstance := ← parseOptWorkerHexCell (aRow[3]? |>.join)
+      activatedGeneration := ← parseOptNatCell "activated_generation" (aRow[4]? |>.join)
+      activatedRevision := ← parseOptNatCell "activated_revision" (aRow[5]? |>.join)
+      activatedHost := aRow[6]? |>.join
+      activatedPort := ← parseOptNatCell "activated_port" (aRow[7]? |>.join)
+    }
+    if st.activated then
+      if st.replayActivated binding.actor binding.host binding.port
+          binding.generation binding.directoryRevision binding.activationToken
+          curGen binding.directoryRevision then
+        return (true, curGen)
+      throwHostGroup (.knownRefusal
+        s!"activation binding does not match active opening for claimant {binding.claimant}")
+    if st.activationToken != some binding.activationToken then
+      throwHostGroup (.knownRefusal
+        s!"stale or invalidated activation token for claimant {binding.claimant}")
+    if curGen != binding.generation then
+      throwHostGroup (.knownRefusal
+        s!"grant generation does not match activation binding generation {binding.generation}")
+    let some _ := st.activateFresh binding.actor binding.host binding.port
+        binding.generation binding.directoryRevision binding.activationToken
+        curGen binding.directoryRevision
+      | throwHostGroup (.knownRefusal
+          s!"activation binding does not match active opening for claimant {binding.claimant}")
+    conn.execParams
+      "UPDATE hydra_resource_reserved.warm_worker_activations
+         SET activated = true,
+             activated_instance = $2,
+             activated_generation = $3,
+             activated_revision = $4,
+             activated_host = $5,
+             activated_port = $6::integer
+       WHERE claimant = $1::text::numeric"
+      #[.text claimantStr,
+        .bytes actorBytes,
+        .int64 binding.generation.toInt64,
+        .int64 binding.directoryRevision.toInt64,
+        .text binding.host,
+        .int64 binding.port.toInt64]
+    return (false, curGen)
+
 /-- Atomically activate a barrier-protected worker member matching `binding`,
 or perform authoritative lost-reply readback (`replayed = true`) when that exact
 opening is already activated even after `generation` has subsequently advanced. -/
-public def activateGroupMemberOutcome (tx : Hydra.Sql.Postgres.Transaction)
+public def activateGroupMemberOutcome (svc : Hydra.Sql.Postgres.Service)
     (fleet : WarmPool.Postgres.Config) (configuredBarrier : Option Bool)
     (memberHost : String) (memberPort : Nat) (memberDrainRequested : Bool)
     (memberExpectedWorker : Option WorkerInstance) (binding : ActivationBinding) :
     IO ActivationOutcome := do
-  let hasBarrier ← checkBarrierCompat tx configuredBarrier
+  let hasBarrier ← checkBarrierCompat svc.transaction configuredBarrier
   unless hasBarrier do
     throwHostGroup (.knownRefusal
       "managed warm fleet lacks workerActivationBarrier; provision a fresh fleet with workerActivationBarrier enabled")
@@ -412,116 +528,7 @@ public def activateGroupMemberOutcome (tx : Hydra.Sql.Postgres.Transaction)
   let b ← WarmPool.Postgres.bind fleet .managedWarm
   let pinPred ← IO.ofExcept
     (ExecutorDirectory.Postgres.pinMatchSql ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩)
-  let actorSql := Hydra.Sql.Postgres.sqlUtf8Bytes binding.actor.text
-  let hostBytesSql := Hydra.Sql.Postgres.sqlUtf8Bytes binding.host
-  let hostTextSql := Hydra.Sql.Postgres.sqlUtf8Text binding.host
-  let tokTextSql := Hydra.Sql.Postgres.sqlUtf8Text binding.activationToken
-  let raise := Hydra.Sql.Postgres.raiseAppCode
-  let replyRaw ← tx s!"
-    {WarmPool.Postgres.guardFleet b none}
-    DO $activate$
-    DECLARE
-      w_instance bytea;
-      a_row hydra_resource_reserved.warm_worker_activations%ROWTYPE;
-      d_rev numeric;
-      d_worker bytea;
-      d_host bytea;
-      d_port integer;
-      d_draining boolean;
-      cur_gen bigint;
-      actor_bytes bytea := {actorSql};
-      host_bytes bytea := {hostBytesSql};
-      host_text text := {hostTextSql};
-      tok_text text := {tokTextSql};
-    BEGIN
-      IF to_regclass('hydra_resource_reserved.warm_intake') IS NOT NULL
-          OR to_regclass('hydra_resource_reserved.warm_lease') IS NOT NULL THEN
-        {raise .plainFleetRequired "[known_refusal] managed activation requires a plain fleet"}
-      END IF;
-      IF NOT EXISTS (
-        SELECT 1 FROM hydra_executor_directory.pin
-        WHERE {pinPred}
-      ) THEN
-        {raise .directoryPinMismatch "[known_refusal] Wrong executor directory history or activation"}
-      END IF;
-      IF to_regclass('hydra_resource_reserved.warm_worker_activations') IS NULL THEN
-        {raise .activationBarrierRefused "[known_refusal] managed warm fleet lacks workerActivationBarrier; provision a fresh fleet with workerActivationBarrier enabled"}
-      END IF;
-      SELECT w.instance INTO STRICT w_instance FROM hydra_resource_reserved.warm_workers w
-        WHERE w.claimant = {binding.claimant} FOR UPDATE;
-      SELECT * INTO STRICT a_row FROM hydra_resource_reserved.warm_worker_activations a
-        WHERE a.claimant = {binding.claimant} FOR UPDATE;
-      SELECT count(*)::bigint INTO cur_gen
-        FROM hydra_resource_reserved.recoverable_grants g
-        JOIN hydra_resource_reserved.slot_grants s USING (request_id, generation, operation)
-        WHERE g.assignment IS NOT NULL AND g.claimant = {binding.claimant};
-      IF w_instance IS NULL THEN
-        {raise .workerGateClosed s!"[known_refusal] worker gate is closed for claimant {binding.claimant}"}
-      END IF;
-      IF w_instance IS DISTINCT FROM actor_bytes THEN
-        {raise .workerActorMismatch s!"[known_refusal] admitted worker instance does not match activation binding for claimant {binding.claimant}"}
-      END IF;
-      SELECT d.revision, d.worker, d.host, d.port, d.draining
-        INTO d_rev, d_worker, d_host, d_port, d_draining
-        FROM hydra_executor_directory.roles d
-        WHERE d.claimant = {binding.claimant} AND d.journal = ''::bytea;
-      IF NOT FOUND THEN
-        {raise .directoryRoleInvalid s!"[known_refusal] executor directory role is missing for claimant {binding.claimant}"}
-      END IF;
-      IF d_draining THEN
-        {raise .directoryRoleInvalid s!"[known_refusal] executor directory role is draining for claimant {binding.claimant}"}
-      END IF;
-      IF d_worker IS DISTINCT FROM actor_bytes
-          OR d_host IS DISTINCT FROM host_bytes
-          OR d_port IS DISTINCT FROM {binding.port}
-          OR d_rev IS DISTINCT FROM {binding.directoryRevision}::numeric THEN
-        {raise .directoryRoleInvalid s!"[known_refusal] executor directory role does not match activation binding for claimant {binding.claimant}"}
-      END IF;
-      IF a_row.activated THEN
-        IF a_row.activation_token IS NOT DISTINCT FROM tok_text
-            AND a_row.activated_instance IS NOT DISTINCT FROM actor_bytes
-            AND a_row.activated_generation IS NOT DISTINCT FROM {binding.generation}::bigint
-            AND a_row.activated_revision IS NOT DISTINCT FROM {binding.directoryRevision}::bigint
-            AND a_row.activated_host IS NOT DISTINCT FROM host_text
-            AND a_row.activated_port IS NOT DISTINCT FROM {binding.port}::integer
-            AND cur_gen >= {binding.generation}::bigint THEN
-          PERFORM set_config('hydra.act_reply',
-            json_build_object(
-              'status', 'activated',
-              'outcomeClass', 'activated',
-              'replayed', true,
-              'activatedGeneration', {binding.generation}::bigint,
-              'currentGeneration', cur_gen)::text, true);
-          RETURN;
-        END IF;
-        {raise .staleActivationToken s!"[known_refusal] activation binding does not match active opening for claimant {binding.claimant}"}
-      END IF;
-      IF a_row.activation_token IS NULL OR a_row.activation_token IS DISTINCT FROM tok_text THEN
-        {raise .staleActivationToken s!"[known_refusal] stale or invalidated activation token for claimant {binding.claimant}"}
-      END IF;
-      IF cur_gen <> {binding.generation}::bigint THEN
-        {raise .grantGenerationMismatch s!"[known_refusal] grant generation does not match activation binding generation {binding.generation}"}
-      END IF;
-      UPDATE hydra_resource_reserved.warm_worker_activations
-        SET activated = true,
-            activated_instance = actor_bytes,
-            activated_generation = {binding.generation}::bigint,
-            activated_revision = {binding.directoryRevision}::bigint,
-            activated_host = host_text,
-            activated_port = {binding.port}::integer
-        WHERE claimant = {binding.claimant};
-      PERFORM set_config('hydra.act_reply',
-        json_build_object(
-          'status', 'activated',
-          'outcomeClass', 'activated',
-          'replayed', false,
-          'activatedGeneration', {binding.generation}::bigint,
-          'currentGeneration', cur_gen)::text, true);
-    END $activate$;
-    SELECT current_setting('hydra.act_reply')" false
-  let obj ← IO.ofExcept (Json.parse replyRaw)
-  let replayed ← IO.ofExcept (obj.getObjValAs? Bool "replayed")
-  let currentGeneration ← IO.ofExcept (obj.getObjValAs? Nat "currentGeneration")
+  let (replayed, currentGeneration) ← activateGroupMemberTx svc b pinPred binding
   return {
     replayed
     pool := fleet.pool
@@ -539,11 +546,11 @@ public def activateGroupMemberOutcome (tx : Hydra.Sql.Postgres.Transaction)
   }
 
 /-- JSON-rendering wrapper around `activateGroupMemberOutcome`. -/
-public def activateGroupMemberCore (tx : Hydra.Sql.Postgres.Transaction)
+public def activateGroupMemberCore (svc : Hydra.Sql.Postgres.Service)
     (fleet : WarmPool.Postgres.Config) (configuredBarrier : Option Bool)
     (memberHost : String) (memberPort : Nat) (memberDrainRequested : Bool)
     (memberExpectedWorker : Option WorkerInstance) (binding : ActivationBinding) : IO Json :=
-  toJson <$> activateGroupMemberOutcome tx fleet configuredBarrier
+  toJson <$> activateGroupMemberOutcome svc fleet configuredBarrier
     memberHost memberPort memberDrainRequested memberExpectedWorker binding
 
 end Hydra.Controller.SchedulerPostgresHost.Group

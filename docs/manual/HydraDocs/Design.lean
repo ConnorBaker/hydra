@@ -3,7 +3,6 @@ import HydraCompletionApi.Capacity
 import HydraCompletionLaws.Capacity
 import HydraSemantics.TwoStageLedger
 import HydraFoundation.Demand
-import HydraFoundationProof.Demand
 import HydraStoreApi.Evaluation
 import HydraMetering.EvaluationCost
 import HydraMeteringLaws.EvaluationCost

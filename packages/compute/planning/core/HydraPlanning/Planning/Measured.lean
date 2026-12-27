@@ -42,14 +42,11 @@ private def targets (policy : Policy OperationId Claimant Descriptor)
   let mut selected := #[]
   for choice in incumbent.selected do
     let some request := offers.snapshot.requests.find? (·.id == choice.requestId) | failure
-    let kind : Hydra.Usage.PhaseProfile.Kind := match request.kind with
-      | .evaluation => .evaluation
-      | .realization => .realization
     for alternative in request.alternatives do
       let some call := offers.callFor request.id alternative.id | failure
       let target ← OptionT.mk (policy.select request alternative call.val)
       unless target.request == request.id && target.alternative == alternative.id &&
-          target.selection.worker == alternative.machine && target.selection.kind == kind do
+          target.selection.worker == alternative.machine && target.selection.kind == request.kind do
         failure
       selected := selected.push target
   return selected

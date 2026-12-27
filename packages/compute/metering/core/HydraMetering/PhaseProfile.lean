@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.WorkKind
 public import Lean.Data.Json
 
 /-! Portable observations of measured phases from one execution. The profile
@@ -10,24 +11,11 @@ namespace Hydra.Usage.PhaseProfile
 open Lean
 
 /-- The work whose execution was metered. The same worker can host both kinds. -/
-public inductive Kind where
-  /-- Producing selected outputs of a derivation. -/
-  | realization
-  /-- Discovering work by evaluating inputs. -/
-  | evaluation
-  deriving DecidableEq, BEq, Repr, ToJson
-
-public instance : FromJson Kind where
-  fromJson?
-    | .str "realization" => .ok .realization
-    | .str "evaluation" => .ok .evaluation
-    | _ => .error "expected work kind realization or evaluation"
+public abbrev Kind := Hydra.WorkKind
 
 /-- Earlier profiles and offers described realizations only. A present but
 invalid kind, including an explicit null, fails decoding. -/
-public def Kind.fromObject (json : Json) : Except String Kind := do
-  let some value := (← json.getObj?).get? "kind" | return .realization
-  fromJson? value
+public abbrev Kind.fromObject := Hydra.WorkKind.fromObject
 
 /-- Which time the measured intervals count. -/
 public inductive Clock where

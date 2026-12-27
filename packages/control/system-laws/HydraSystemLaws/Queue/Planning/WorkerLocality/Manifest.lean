@@ -137,9 +137,6 @@ private theorem cost_fields {row : Json} {cost : Cost} (ok : fromJson? row = .ok
 whose operation, claimant and descriptor agree with the local capture. -/
 @[expose] public def Listed (input : Option InputReader) (offers : Capture) (rows : Array Json)
     (origin ready : Nat) (choice : Snapshot.Selection) (bytes : Nat) : Prop :=
-  let kind : Hydra.Usage.PhaseProfile.Kind := match choice.kind with
-    | .evaluation => .evaluation
-    | .realization => .realization
   ∃ row ∈ rows, ∃ entry : RecordingFile.Expected, ∃ call,
     fromJson? row = .ok entry ∧ entry.request = choice.requestId ∧
     entry.alternative = choice.alternative.id ∧
@@ -147,14 +144,11 @@ whose operation, claimant and descriptor agree with the local capture. -/
     toString call.val.operation = entry.operation ∧ toString call.val.request.claimant = entry.claimant ∧
     call.val.request.descriptor = entry.descriptor ∧
     row.getObjValAs? String "machine" = .ok choice.alternative.machine ∧
-    row.getObjValAs? Hydra.Usage.PhaseProfile.Kind "kind" = .ok kind ∧
-    Price input origin ready entry.descriptor row kind bytes
+    row.getObjValAs? Hydra.Usage.PhaseProfile.Kind "kind" = .ok choice.kind ∧
+    Price input origin ready entry.descriptor row choice.kind bytes
 
 variable {input : Option InputReader} {offers : Capture} {pool : String}
     {authority : LedgerLineage} {raw : Json} {validity : ForecastGuard} {estimate : Locality.Estimate}
-
-private theorem sameKind {a b : Hydra.Usage.PhaseProfile.Kind} (eq : (a == b) = true) : a = b := by
-  cases a <;> cases b <;> first | rfl | cases eq
 
 private theorem read_spec
     (readOk : read input raw authority pool offers = .ok (validity, estimate)) :
@@ -204,7 +198,8 @@ private theorem read_spec
       split at step; case isFalse => cases step
       rename_i ordered; simp only [Bool.and_eq_true, decide_eq_true_eq] at ordered; cases step
       exact ⟨_, _, _, le_max_left _ _, parsedCost, ⟨_, obj, .inr ⟨_, _, _, ev, tr, rfl,
-        sameKind evaluation, resolved, ordered.1, ordered.2, le_max_right _ _, rfl⟩⟩, rfl⟩
+        by cases h : cost.kind <;> first | rfl | (rw [h] at evaluation; cases evaluation),
+        resolved, ordered.1, ordered.2, le_max_right _ _, rfl⟩⟩, rfl⟩
     · cases step
   refine ⟨_, _, _, _, _, parsed, snapshot, start, expires, named, identity, configured, listed, rfl, priced.1, ?_⟩
   intro choice bytes hit
@@ -216,7 +211,7 @@ private theorem read_spec
   obtain ⟨grant, capture, fresh, operation, claimant, descriptor⟩ :=
     (RecordingFile.matchesCalls_iff _ _).mp bound call (by simpa using mem)
   obtain ⟨machine, kind⟩ := cost_fields decodedCost
-  rw [accepted.1] at machine; rw [sameKind accepted.2] at kind price
+  rw [accepted.1] at machine; rw [accepted.2] at kind price
   exact ⟨row, by simpa using belongs, call, grant, decodedCall, (congrArg Prod.fst eq).symm,
     (congrArg Prod.snd eq).symm, capture, fresh, operation, claimant, descriptor, machine, kind, price⟩
 

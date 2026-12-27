@@ -1,6 +1,7 @@
 module
 
 public import HydraFoundation.Distinct
+public import HydraFoundation.WorkKind
 public import Std.Data.HashSet.Basic
 
 /-! Plan both evaluation and realization requests from one supplied observation.
@@ -24,10 +25,13 @@ public structure Resource where
   deriving DecidableEq, Repr
 
 /-- Evaluation and realization use the same placement rule. -/
-public inductive Kind where
-  | evaluation
-  | realization
-  deriving DecidableEq, Repr
+public abbrev Kind := Hydra.WorkKind
+
+/-- Qualified constructor alias for `Snapshot.Kind.evaluation`. -/
+public abbrev Kind.evaluation : Kind := Hydra.WorkKind.evaluation
+
+/-- Qualified constructor alias for `Snapshot.Kind.realization`. -/
+public abbrev Kind.realization : Kind := Hydra.WorkKind.realization
 
 /-- An eligible option offered by the caller for one request. -/
 public structure Alternative where

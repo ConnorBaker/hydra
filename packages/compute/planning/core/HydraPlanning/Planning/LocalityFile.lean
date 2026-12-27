@@ -65,10 +65,7 @@ public def read (input : Option InputReader) (raw : Json) (authority : LedgerLin
     costs := costs.insert key (cost, bytes)
   return ({ validity with originMs := some ready }, fun choice => do
     let (cost, bytes) ← costs[(choice.requestId, choice.alternative.id)]?
-    let kind : Hydra.Usage.PhaseProfile.Kind := match choice.kind with
-      | .evaluation => .evaluation
-      | .realization => .realization
-    guard (cost.machine == choice.alternative.machine && cost.kind == kind)
+    guard (cost.machine == choice.alternative.machine && cost.kind == choice.kind)
     return bytes)
 
 

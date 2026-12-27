@@ -35,7 +35,6 @@ import HydraRegistryLaws.Execution.ReleasePolicy
 import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 import HydraStoreApi.AdmissibleRealization
 import HydraStoreLaws.Capabilities
-import HydraFoundationProof.Demand
 import HydraSemantics.TwoStageLedger
 import HydraSemantics.KeysetScan
 import HydraCompletionLaws.Capacity
@@ -50,7 +49,6 @@ import HydraPlacementLaws.Admission
 import HydraQueueLaws.DurableQueue.HeldDecision
 import HydraSystemLaws.Queue.DurableQueue.HeldService
 import HydraPlacement.Snapshot
-import HydraPlacementLaws.BudgetSelection
 import HydraSystemLaws.Placement.Pause
 import HydraDocs.Diagrams.Identity
 import VersoBlueprint

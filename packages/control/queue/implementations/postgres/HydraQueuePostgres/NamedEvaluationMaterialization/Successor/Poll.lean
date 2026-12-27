@@ -128,7 +128,7 @@ public def reopen (c : Config) : IO Unit := do
 
 private def isOriginalUnreachable (err : IO.Error) : Bool :=
   let lower := err.toString.map Char.toLower
-  !lower.contains "postgresql" && (
+  !Hydra.Sql.hasSqlBackendMarker err.toString && (
     Hydra.Sql.isTransientTransportError err ||
     lower.contains "failed managed report lookup" ||
     lower.contains "could not obtain the original evaluator start observation" ||
