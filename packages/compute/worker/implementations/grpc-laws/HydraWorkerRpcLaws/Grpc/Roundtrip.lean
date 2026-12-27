@@ -48,32 +48,12 @@ public theorem canonicalNat_toString (n : Nat) (label : String) :
   simp only [toString, beq_self_eq_true, ↓reduceIte]
   rfl
 
-public theorem canonicalNat_ok_toString {s label : String} {n : Nat}
-    (h : Strict.canonicalNat s label = .ok n) : toString n = s := by
-  unfold Strict.canonicalNat at h
-  cases hn : s.toNat? with
-  | none => simp [hn, throw, throwThe, MonadExceptOf.throw] at h
-  | some val =>
-    simp only [hn, bind, Except.bind, pure, Except.pure, throw, throwThe,
-      MonadExceptOf.throw] at h
-    split at h
-    · rename_i heq; cases h; exact eq_of_beq heq
-    · cases h
-
 public theorem toString_nat_isEmpty (n : Nat) : (toString n).isEmpty = false := by
   have hpos : 0 < n.repr.length := Nat.length_repr_pos
   rw [Bool.eq_false_iff]
   intro h
   have hempty : n.repr = "" := String.isEmpty_iff.mp h
   rw [hempty] at hpos; simp at hpos
-
-public theorem toNat?_option_elim (o : Option Nat) : (o.elim "" toString).toNat? = o := by
-  cases o with
-  | none =>
-    exact String.toNat?_eq_none_iff.mpr (by
-      rw [← String.isNat_toSlice, Bool.eq_false_iff]; intro h
-      have := (String.Slice.isNat_iff.mp h).1; simp at this)
-  | some n => exact Nat.toNat?_repr n
 
 /-- Universal `ProtoMessage` round-trip shorthand backed by `CanonicalCodec.ofProtoMessage_roundtrip`. -/
 public theorem protoMessage_decode_encode {α : Type} [ProtoMessage α] (m : α)

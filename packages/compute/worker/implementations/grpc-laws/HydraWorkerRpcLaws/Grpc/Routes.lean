@@ -40,26 +40,6 @@ import all HydraTransport.Grpc.Routes
 /-! Worker listener registration, route check laws, footprint/joint/activity
 exchange laws, and evidenced Revoke projection. -/
 
-namespace Hydra.Agent.Grpc
-
-open Hydra.Completion
-open Hydra.Agent.ExecutionAuthority (Worker)
-open Hydra.Agent.Control (DispatchHandle Reply)
-open Hydra.WP Std.WP
-
-/-- Project one evidenced Revoke to this exact worker invocation, even if
-the server's reply never arrives. Delivery and scope checks are separate. -/
-public theorem InterpretedCommand.revoke
-    {worker : Worker UInt64 UInt64 String Store.Realization.Bundle (Evidenced.Decision ByteArray)}
-    {read : Key → IO (Evidenced.Observation ByteArray)} {nix : System.FilePath}
-    {handle : DispatchHandle} {s t : World} {result}
-    (call : InterpretedCommand worker read nix handle .revoke (.phase result) s t) :
-    worker.revoke handle s = .ok result t := by
-  unfold InterpretedCommand at call; apply Triple.of_ok call; unfold interpret
-  set_option experimental.vcgen true in (vcgen; simp_all)
-
-end Hydra.Agent.Grpc
-
 namespace Hydra.Agent.Grpc.RouteCheck
 
 open Hydra.Protocol
@@ -98,11 +78,23 @@ private theorem observed (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (r
     (answer : Answers pinned authority s t q bytes) :
     q.size ≤ 256 ∧ pinned = some route.history ∧ authority.claimant = route.claimant ∧
     authority.read s = .ok (route.history, some route.scope) t ∧ bytes = receipt q := by
-  obtain ⟨_, handled, ok⟩ := answer; unfold handle at handled; split at handled
-  case isFalse => cases (EIO.pure_ok handled).1; cases ok
-  rw [decoded] at handled; obtain ⟨_ | _, _, hAuth, rest⟩ := EIO.bind_ok handled
-  · cases (EIO.pure_ok rest).1; cases ok
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok rest; cases heq; exact ⟨by assumption, handleAuthorized_ok hAuth⟩
+  obtain ⟨_, handled, ok⟩ := answer
+  obtain ⟨_, ⟨req, r⟩, resp, hmsg, hdec, hact, hbytes, _⟩ :=
+    Transport.Grpc.UnaryHandlerSpec.handler_ok (spec := handlerSpec pinned authority)
+      (messages := #[q]) (by rw [Transport.Grpc.oneRequest_singleton]; exact handled) ok
+  cases hmsg
+  dsimp only [handlerSpec] at hdec hact hbytes
+  by_cases hle : q.size ≤ maxMessage
+  · simp only [hle, ↓reduceIte, decoded, pure, Except.pure,
+      Except.ok.injEq, Prod.mk.injEq] at hdec
+    obtain ⟨rfl, rfl⟩ := hdec
+    obtain ⟨_ | body, _, hAuth, rest⟩ := EIO.bind_ok hact
+    · cases (EIO.pure_ok rest).1
+    obtain ⟨hresp, rfl⟩ := EIO.pure_ok rest; cases hresp
+    subst hbytes
+    exact ⟨hle, handleAuthorized_ok hAuth⟩
+  · simp only [hle, ↓reduceIte, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at hdec
+    cases hdec
 
 end
 
@@ -123,15 +115,24 @@ private theorem projected_read (decoded : NamedAuthority.Grpc.decodeRequest q = 
   obtain ⟨eq, answer⟩ := RequestReply.accepted_trace trace; cases eq
   exact ⟨rfl, accepted, (observed decoded answer).2⟩
 
-private theorem runBoolCheck_ok {action : OptionT IO Unit} (ok : runBoolCheck action s = .ok true t) :
-    action.run s = .ok (some ()) t := by
-  unfold runBoolCheck at ok
-  have hwp := (Spec.tryCatch_MonadExcept_EIO (action.run >>= fun r => pure r.isSome) (fun _ => pure false)
-    (fun r v => r = true → v = t → action.run s = .ok (some ()) t) (fun _ _ => True)).le_wp s (by
-      rw [EIO.wp_apply_eq]; cases ha : action.run s with
-      | error => rw [EIO.bind_of_error _ ha]; simp [EIO.wp_apply_eq, EIO.pure_eq]
-      | ok res => cases res <;> simp [EIO.bind_of_ok _ ha, EIO.pure_eq])
-  rw [EIO.wp_apply_eq, ok] at hwp; exact hwp rfl rfl
+private theorem tryCall_ok {α : Type} (spec : Transport.Grpc.ChallengeEchoSpec α)
+    {endpoint : Transport.Grpc.Endpoint} {deadline? : Option Nat}
+    {answer : α} {s t : World}
+    (ok : spec.tryCall endpoint deadline? Transport.Grpc.systemResolve s = .ok (some answer) t) :
+    spec.call endpoint deadline? Transport.Grpc.systemResolve s = .ok answer t := by
+  unfold Transport.Grpc.ChallengeEchoSpec.tryCall at ok
+  apply Triple.of_ok ok
+  set_option experimental.vcgen true in vcgen
+  · rename_i hcall _ _ hth _ _ hrec heq ht
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok (show (pure (Except.error (some _)) : IO _) _ = .ok _ _ from hth)
+    obtain ⟨h1, h2⟩ := EIO.pure_ok (show (pure (some _) : IO _) _ = .ok _ _ from hrec)
+    rw [← Option.some.inj (h1.trans heq), ← h2.trans ht]; exact hcall
+  · rename_i hth _ _ _ _ _ _ _ _
+    change (pure (Except.error (some _)) : IO _) _ = EST.Out.error _ _ at hth
+    rw [EIO.pure_eq] at hth; cases hth
+  · rename_i _ _ _ hth _ _ hrec heq _
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok (show (pure (Except.error none) : IO _) _ = .ok _ _ from hth)
+    exact absurd ((EIO.pure_ok (show (pure none : IO _) _ = .ok _ _ from hrec)).1.trans heq) (by simp)
 
 section
 set_option experimental.vcgen true
@@ -153,23 +154,23 @@ private theorem challengeCheck_ok {endpoint : Transport.Grpc.Endpoint} {route : 
           Transport.Grpc.unaryBody label limit response) v = .ok bytes w ∧
       accept (encode nonce) bytes = true ∧
       (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline := by
-  have hrun := runBoolCheck_ok ok
-  obtain ⟨dl, u, hdl, rest⟩ := OptionT.bind_some hrun
-  obtain ⟨_, w, hcall, rest⟩ := OptionT.bind_some rest
-  obtain ⟨now, _, hclk, htim⟩ := OptionT.bind_some rest
-  obtain ⟨hlt, hw⟩ := OptionT.guard_some_iff.mp htim
+  unfold challengeCheck at ok
+  obtain ⟨dl, u, hdl, rest⟩ := EIO.bind_ok ok
+  obtain ⟨_ | ⟨⟩, w, htry, rest⟩ := EIO.bind_ok rest
+  · cases (EIO.pure_ok rest).1
+  have hcall := tryCall_ok _ htry
+  obtain ⟨now, _, hclk, hret⟩ := EIO.bind_ok rest
+  obtain ⟨hlt, hw⟩ := EIO.pure_ok hret
   subst hw
-  have hdl' := OptionT.lift_some hdl
-  have hcall' := OptionT.lift_some hcall
-  have hclk' := OptionT.lift_some hclk
+  have hlt' : now < dl := of_decide_eq_true hlt
   obtain ⟨nonce, d, bytes, v, v', w', hrand, htok, hsz, hval, ⟨rfl, rfl⟩, hbody, hdec, rfl⟩ :=
-    Transport.Grpc.ChallengeEchoSpec.call_ok _ hcall'
+    Transport.Grpc.ChallengeEchoSpec.call_ok _ hcall
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hval
   obtain ⟨⟨hhist, hscope⟩, _⟩ := hval
   have hacc : accept (encode nonce) bytes = true := by
     dsimp only at hdec; split at hdec <;> cases hdec; assumption
   rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hbody
-  exact ⟨dl, u, nonce, v, bytes, w', now, hdl', hrand, htok, hhist, hscope, hsz, hbody, hacc, hclk', hlt⟩
+  exact ⟨dl, u, nonce, v, bytes, w', now, hdl, hrand, htok, hhist, hscope, hsz, hbody, hacc, hclk, hlt'⟩
 
 /-- A positive check retained this challenge throughout the call and
 accepted its exact response before the deadline. The draw need not be
@@ -196,11 +197,6 @@ private theorem client_trace {endpoint : Transport.Grpc.Endpoint} (ok : client e
   exact ⟨dl, u, nonce, v, bytes, w, now, hdl, hrand, checked, hbody, hclk, hlt, RequestReply.response_trace accepted⟩
 
 end
-
-/-- The registered instance-aware service, including the original route-only requests. -/
-public def InstanceAnswers (pinned : Option String) (authority : RouteAuthority)
-    (actor : WorkerInstance) (s t : World) (request reply : ByteArray) : Prop :=
-  ∃ status, handleInstance pinned authority actor request s = .ok (reply, status) t ∧ status.code = .ok
 
 end Hydra.Agent.Grpc.RouteCheck
 
@@ -234,7 +230,8 @@ local macro "unique_routes" : tactic =>
     simp only [Hydra.Transport.Grpc.Routes.Unique, path, register, registerEvidenced,
       registerControl, registerScopedControl, Activities.register, RouteCheck.register,
       Footprint.register, Footprint.Group.register, base, _root_.Grpc.Health.register,
-      Transport.Grpc.registerUnary, _root_.Grpc.Server.registerClientStream,
+      Transport.Grpc.registerUnary, Transport.Grpc.UnaryHandlerSpec.register,
+      _root_.Grpc.Server.registerClientStream,
       _root_.Grpc.Server.register, _root_.Grpc.Server.registerWithContext,
       _root_.Grpc.Server.empty, Array.toList_push, Array.toList_empty, List.map_append,
       List.map_cons, List.map_nil, List.nil_append, List.cons_append, Bool.false_eq_true,
@@ -404,11 +401,18 @@ private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
     ∃ q items, Answers identity authority allowed cache s t q items ∧ bytes = encodeReply q items ∧
       items.all (fun row => row.provider.isNone && row.status.isNone &&
         row.elapsedMs.isNone && row.observedElapsedMs.isNone && !row.subject.isEmpty) = true := by
-  unfold handle at handled; cases decoded : decodeRequest request <;> rw [decoded] at handled
-  case none => cases (EIO.pure_ok handled).1; cases ok
-  rename_i q; obtain ⟨_ | body, _, hAuth, rest⟩ := EIO.bind_ok handled
-  · cases (EIO.pure_ok rest).1; cases ok
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok rest; cases heq
+  obtain ⟨_, q, resp, hmsg, hdec, hact, hbytes, _⟩ :=
+    Transport.Grpc.UnaryHandlerSpec.handler_ok (spec := handlerSpec identity authority allowed cache.lookup)
+      (messages := #[request]) (by rw [Transport.Grpc.oneRequest_singleton]; exact handled) ok
+  cases hmsg
+  dsimp only [handlerSpec] at hdec hact hbytes
+  cases decoded : decodeRequest request <;> rw [decoded] at hdec
+  case none => cases hdec
+  cases hdec
+  obtain ⟨_ | body, _, hAuth, rest⟩ := EIO.bind_ok hact
+  · cases (EIO.pure_ok rest).1
+  obtain ⟨hresp, rfl⟩ := EIO.pure_ok rest; cases hresp
+  subst hbytes
   obtain ⟨_, activation, u, items, pin, hraw, permit, profile, hcall, rfl, valid⟩ := handleAuthorized_ok cache hAuth
   have access := (ReservationScope.permitsWorker_iff.mp permit).2
   cases activation with

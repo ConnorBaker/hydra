@@ -117,20 +117,25 @@ def checkReply (policy : Policy) (q : Request) (sent bytes : ByteArray) : Option
 def check (policy : Policy) (q : Request) (sent bytes : ByteArray) : Option Reply :=
   if decode sent = some q then checkReply policy q sent bytes else none
 
-def handle (policy : Policy) (perform : Request → IO Reply) :
-    _root_.Grpc.UnaryHandler := fun bytes => do
-  let some request := decode bytes
-    | return (ByteArray.empty, .invalidArgument "invalid joint request")
-  let unknown := (ByteArray.empty, _root_.Grpc.Status.unavailable "joint action unconfirmed")
-  let .ok reply ← (perform request).toBaseIO | return unknown
-  let out := answer bytes reply
-  unless checkReply policy request bytes out = some reply do return unknown
-  return (out, .ok)
+private def handlerSpec (policy : Policy) (perform : Request → IO Reply) :
+    Transport.Grpc.UnaryHandlerSpec (ByteArray × Request) ByteArray where
+  decode bytes := (decode bytes).elim (.error "invalid joint request") fun req => .ok (bytes, req)
+  action | (bytes, request) => do
+    let .ok reply ← (perform request).toBaseIO
+      | return .error (.unavailable "joint action unconfirmed")
+    let out := answer bytes reply
+    unless checkReply policy request bytes out = some reply do
+      return .error (.unavailable "joint action unconfirmed")
+    return .ok out
+  encode := id
+
+def handle (policy : Policy) (perform : Request → IO Reply) : _root_.Grpc.UnaryHandler :=
+  (handlerSpec policy perform).handler
 
 /-- Install only the distinct version-two joint control method. -/
 def register (server : _root_.Grpc.Server) (policy : Policy)
     (perform : Request → IO Reply) : _root_.Grpc.Server :=
-  Transport.Grpc.registerUnary server service method (handle policy perform)
+  (handlerSpec policy perform).register server service method
 
 private def unaryEndpoint : Transport.Grpc.UnaryEndpoint :=
   ⟨service, method, "joint worker", maxReply, maxReceived⟩

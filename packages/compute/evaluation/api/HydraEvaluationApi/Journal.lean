@@ -405,4 +405,67 @@ public def parseBoundedReply (parseOrdinal : String → Except String Nat)
   unless reports.foldl (fun total row => total + row.report.size) fixed ≤ budget do throw invalid
   return some (.page ⟨attempt, binding, start, reports, terminal⟩)
 
+/-- Reject zero page sizes and clamp positive counts to signed 64-bit SQL limits. -/
+public def boundedLimit (backend : String) (maxCount : Nat) : IO Nat := do
+  if maxCount == 0 then throw (IO.userError s!"{backend} evaluation page size must be positive")
+  return min maxCount 9223372036854775807
+
+/-- Validate a positive bounded range request fitting within signed 64-bit SQL limits. -/
+public def checkRangeRequest (offset limit : Nat) (invalid : String) : IO Unit := do
+  unless 0 < limit && offset + limit < 9223372036854775807 do
+    throw (IO.userError invalid)
+
+/-- Decode a canonical `terminalChunks` SQL range reply shared by SQLite and PostgreSQL. -/
+public def parseTerminalChunkReply (parseOrdinal : String → Except String Nat)
+    (parseBlob : String → Except String ByteArray)
+    (attempt : Attempt) (count offset limit budget : Nat) (invalid : String) :
+    List String → Except String (BlobChunkResult TerminalHeader Empty)
+  | [s, o, token, payload] => do
+    let sourceSize ← parseOrdinal s
+    let outcomeSize ← parseOrdinal o
+    let snapshot : { b : ByteArray // b.size = 64 } ← parseExactBytes 64 parseBlob token invalid
+    let bytes ← parseBlob payload
+    let total := sourceSize + outcomeSize
+    unless total ≤ budget && fits total offset limit bytes do throw invalid
+    return .chunk ⟨attempt, count, offset, ⟨sourceSize, outcomeSize, snapshot.val⟩, none, bytes⟩
+  | _ => throw invalid
+
+/-- Decode a canonical `recordChunks` SQL range reply shared by SQLite and PostgreSQL. -/
+public def parseRecordChunkReply (parseOrdinal : String → Except String Nat)
+    (parseBlob : String → Except String ByteArray)
+    (attempt : Attempt) (ordinal : Nat) (field : RecordField)
+    (offset limit budget : Nat) (invalid : String) :
+    List String → Except String (BlobChunkResult RecordBlobHeader RecordSeal)
+  | s :: r :: token :: payload :: rest => do
+    let terminal ← match rest with
+      | ["open"] => pure none
+      | [count, size, digest] => do
+        let next ← parseOrdinal count
+        unless ordinal < next do throw invalid
+        let hash : { b : ByteArray // b.size = 32 } ← parseExactBytes 32 parseBlob digest invalid
+        pure (some (⟨next, ← parseOrdinal size, hash.val⟩ : RecordSeal))
+      | _ => throw invalid
+    let snapshot : { b : ByteArray // b.size = 64 } ← parseExactBytes 64 parseBlob token invalid
+    let c : RecordChunk := ⟨attempt, ordinal, offset,
+      ⟨field, ← parseOrdinal s, ← parseOrdinal r, snapshot.val⟩, terminal, ← parseBlob payload⟩
+    let some size := c.size? | throw invalid
+    unless c.header.reportSize ≤ budget &&
+        c.header.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget &&
+        fits size offset limit c.bytes do throw invalid
+    return .chunk c
+  | _ => throw invalid
+
+/-- Decode a canonical `openSourceChunks` SQL range reply shared by SQLite and PostgreSQL. -/
+public def parseOpenSourceChunkReply (parseOrdinal : String → Except String Nat)
+    (parseBlob : String → Except String ByteArray)
+    (attempt : Attempt) (next offset limit budget : Nat) (invalid : String) :
+    List String → Except String (BlobChunkResult OpenSourceHeader Empty)
+  | [s, token, payload] => do
+    let size ← parseOrdinal s
+    let snapshot : { b : ByteArray // b.size = 32 } ← parseExactBytes 32 parseBlob token invalid
+    let bytes ← parseBlob payload
+    unless size ≤ budget && fits size offset limit bytes do throw invalid
+    return .chunk ⟨attempt, next, offset, ⟨size, snapshot.val⟩, none, bytes⟩
+  | _ => throw invalid
+
 end Hydra.Evaluator.Journal

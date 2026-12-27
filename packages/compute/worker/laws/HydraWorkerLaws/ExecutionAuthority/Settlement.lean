@@ -28,18 +28,6 @@ variable {OperationId Claimant Descriptor Output Decision : Type}
   {worker : Worker OperationId Claimant Descriptor Output Decision}
   {handle h : Handle OperationId Claimant Descriptor} {s t : World}
 
-/-- A pending retirement reply reads this pending cache entry under lock
-and observes a claimed dispatch at the configured managed worker. -/
-public def DeferredRevoke (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (handle : Handle OperationId Claimant Descriptor) (s t : World) : Prop :=
-  ∃ a rows u i row launches v,
-    worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
-    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, u⟩ ∧
-    findExact rows handle = some (i, row) ∧ row.phase = .pending ∧
-    worker.launches = some launches ∧ worker.managed.isSome ∧
-    launches.retire handle.key handle.dispatch u = .ok .claimed v ∧
-    (worker.entries.mutex.unlock v).state = t
-
 section
 set_option experimental.vcgen true
 
@@ -177,14 +165,6 @@ public theorem RetirementRoute.opened {Read : Type}
   obtain ⟨journal, found, installed, route, _⟩ := ManagedLaunch.opened ok
   exact ⟨journal, found, installed, route⟩
 
-/-- Project the retirement call to the configured journal. A reported
-claim alone does not identify a managed occurrence. -/
-public theorem DeferredRevoke.claimed (deferred : worker.DeferredRevoke handle s t)
-    {launches journal boundary} (route : worker.RetirementRoute launches journal boundary) :
-    ∃ u v, launches.retire handle.key handle.dispatch u = .ok .claimed v := by
-  obtain ⟨_, _, u, _, _, _, v, _, _, _, _, configured, _, call, _⟩ := deferred
-  cases Option.some.inj (configured.symm.trans route.1); exact ⟨u, v, call⟩
-
 /-- Apply the positive observation to this worker's own route. In particular,
 an absent or differently identified claim cannot suffice. -/
 public theorem RetirementRoute.quiet {launches journal boundary v}
@@ -250,111 +230,6 @@ public theorem settlement_effect {released : Bool} (ok : worker.settle h s = .ok
       exact (‹∀ (c : Claimant) (d : Decision), worker.terminalFailure = some (c, d) → False› p.1 p.2 htf).elim, rfl⟩
 end
 
-variable {Read : Type} {ledger : Hydra.Completion.ReservedStore OperationId Claimant Descriptor Decision Read}
-
-/-- Identify the adapter that projects a full handle to the reservation
-key and assignment. Its provider must protect the grant history. -/
-public def ReleasesTo (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (ledger : Hydra.Completion.ReservedStore OperationId Claimant Descriptor Decision Read) : Prop :=
-  worker.release = fun h => ledger.release h.key h.dispatch.assignment
-
-omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
-/-- A direct worker opened on a reserved ledger delegates its release. -/
-public theorem ReleasesTo.opened {execute trust launches}
-    (opened : openWorker ledger execute trust launches s = .ok worker t) : worker.ReleasesTo ledger := by
-  obtain ⟨_, rfl⟩ := openDirectWorker_eq opened; rfl
-
-omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
-/-- The managed constructor delegates to the same ledger operation. -/
-public theorem ReleasesTo.managed {launches boundary}
-    (opened : openManagedWorker ledger launches boundary s = .ok worker t) : worker.ReleasesTo ledger := by
-  obtain ⟨_, _, _, rfl⟩ := openManagedWorkerAt_eq opened; rfl
-
-omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
-/-- Adding launch preflight leaves release unchanged. -/
-public theorem ReleasesTo.withLaunchCheck (route : worker.ReleasesTo ledger) (check) :
-    (worker.withLaunchCheck check).ReleasesTo ledger := route
-
-/-- The verified Bind read had no entry for this key and assignment.
-The launch journal is consulted at the resulting token. -/
-public def BindMiss (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (h : Handle OperationId Claimant Descriptor) (s b : World) : Prop :=
-  ∃ a rows, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
-    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ findEntry rows h = none
-
-/-- The phase selected by the launch and managed reads on a cold cache.
-A claimed permission needs the same execution identity, even on replay. -/
-@[expose] public def Restore (h : Handle OperationId Claimant Descriptor)
-    (launches : Journal OperationId Claimant Descriptor) (journal : ManagedJournal OperationId Claimant Descriptor)
-    (boundary : ManagedExecution OperationId Claimant Descriptor Output) (b : World) (phase : Phase) : Prop :=
-  ∃ kind u, launches.read h.key h.dispatch b = .ok kind u ∧
-    match kind with
-    | .unknown => False
-    | .unrecorded => phase = .pending
-    | .retiredUnused => phase = .quiescent
-    | .claimed | .retiredClaimed => ∃ permission v,
-      journal.read h.key h.dispatch u = .ok (some permission) v ∧
-      permission.identity = boundary.identity h ∧
-      phase = if permission.quiescence.isSome then .quiescent else .active
-
-variable {launches : Journal OperationId Claimant Descriptor}
-  {journal : ManagedJournal OperationId Claimant Descriptor}
-  {boundary : ManagedExecution OperationId Claimant Descriptor Output} {b : World}
-
-omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
-private theorem attach_miss {a u z : World} {rows : Array (Entry OperationId Claimant Descriptor Output)} {p : Phase}
-    (verified : worker.verify (worker.entries.mutex.lock s).state = .ok () a)
-    (fetched : ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩)
-    (miss : findEntry rows h = none) (hp : p = .pending ∨ p = .active ∨ p = .quiescent)
-    (written : ST.Ref.set (m := BaseIO) (Mutex.ref worker.entries) (rows.push ⟨h, p, none⟩) u = ⟨(), z⟩) :
-    worker.Attachment h s (worker.entries.mutex.unlock z).state true p :=
-  ⟨a, rows, b, _, verified, fetched, rfl, by
-    rw [miss]; refine ⟨rfl, hp, u, ?_⟩
-    rw [AtomicT.set_EIO_eq]; exact congrArg (fun x : ST.Out IO.RealWorld Unit => EST.Out.ok () x.state) written⟩
-
-section
-set_option experimental.vcgen true
-
-/-- A cold managed Bind installs the phase selected by its own reads. -/
-public theorem RetirementRoute.restored
-    (route : worker.RetirementRoute launches journal boundary)
-    (cold : worker.BindMiss h s b) (bound : worker.bind h s = .ok .bound t) :
-    ∃ phase, worker.Attachment h s t true phase ∧ Restore h launches journal boundary b phase := by
-  obtain ⟨a, rows, verified, fetched, miss⟩ := cold
-  change id _; apply Triple.of_ok bound; unfold bind; vcgen; all_goals try contradiction
-  all_goals
-    cases verified.symm.trans ‹worker.verify _ = .ok () _›
-    cases fetched.symm.trans ‹((Mutex.ref worker.entries).get : BaseIO _) _ = _›
-    try (rw [miss] at *; contradiction)
-  all_goals
-    simp only [route.1, route.2, Option.map_eq_some_iff, Option.some.injEq, Prod.mk.injEq] at *
-    try obtain ⟨_, rfl, _⟩ := ‹∃ a, _ = some a ∧ _›
-    try obtain ⟨rfl, rfl⟩ := ‹journal = _ ∧ boundary = _›
-    subst_vars
-    obtain ⟨_, hreq, hread⟩ := AtomicT.some_mapM_lift_EIO_ok (x := launches.read h.key h.dispatch)
-      (‹ReaderT.run (Option.mapM (fun journal : Journal OperationId Claimant Descriptor =>
-        (monadLift (journal.read h.key h.dispatch) : Std.AtomicT _ IO _)) (some launches)) (Mutex.ref worker.entries) b = _›)
-    cases hreq
-  · exact ⟨_, attach_miss verified fetched miss (.inr (.inr rfl)) ‹_›, _, _, hread, rfl⟩
-  · have hif := ‹(if current = some h.dispatch then some Phase.pending else none) = some _›
-    split at hif <;> cases hif; exact ⟨_, attach_miss verified fetched miss (.inl rfl) ‹_›, _, _, hread, rfl⟩
-  all_goals
-    have facts := permission_read (journal := journal) (boundary := boundary) (handle := h) ‹_›
-    exact ⟨_, attach_miss verified fetched miss (.inr (by split <;> simp)) ‹_›, _, _, hread, _, _, facts.1, facts.2, rfl⟩
-end
-
-omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
-/-- An insertion witness fixes the verified miss, without assuming that
-arbitrary insertion witnesses identify the same phase. -/
-public theorem Attachment.miss {phase} (installed : worker.Attachment h s t true phase) : ∃ b, worker.BindMiss h s b := by
-  obtain ⟨a, rows, b, _, ok, got, _, fresh⟩ := installed; refine ⟨b, a, rows, ok, got, ?_⟩
-  cases found : findEntry rows h <;> simp_all
-
-section
-variable {plain : Worker OperationId Claimant Descriptor Output}
-  {binding : ManagedBinding OperationId Claimant Descriptor}
-  {claimant : Claimant} {released : Bool}
-
 /-- Failure policy returned a guarded receipt for the exact claim and launch occurrence. -/
 public def FailureReceipt (worker : Worker OperationId Claimant Descriptor Output)
     (journal : ManagedJournal OperationId Claimant Descriptor)
@@ -368,80 +243,4 @@ public def FailureReceipt (worker : Worker OperationId Claimant Descriptor Outpu
     (worker.execution h).resolve h.key h.dispatch.claimant h.dispatch.assignment .failed b =
       .ok receipt t ∧ (receipt = .committed ∨ receipt = .alreadyCommitted)
 
-end
-
-section
-variable {binding : ManagedBinding OperationId Claimant Descriptor} {u v : World}
-  {release : Handle OperationId Claimant Descriptor → IO Bool}
-
-/-- A positive sweep row on the worker without a terminal failure policy.
-The callback starts at the cache read's successor token under the lock.
-The confirmation result itself need not establish whole-attempt closure. -/
-public def Reconciled (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (release : Handle OperationId Claimant Descriptor → IO Bool) (journal : ManagedJournal OperationId Claimant Descriptor)
-    (boundary : ManagedExecution OperationId Claimant Descriptor Output)
-    (binding : ManagedBinding OperationId Claimant Descriptor) (h : Handle OperationId Claimant Descriptor) (s t u v : World) : Prop :=
-  h = ⟨binding.key, binding.dispatch⟩ ∧ binding.occurrence = (boundary.identity h).occurrence ∧
-  release h u = .ok true v ∧
-  ∃ ready attached phase confirm verified rows,
-    (journal.retireUnsettled h.key h.dispatch (boundary.identity h) s = .ok true ready ∨
-      ∃ earlier recover,
-        journal.retireUnsettled h.key h.dispatch (boundary.identity h) s = .ok false earlier ∧
-        boundary.recoverJoinedFailure = some recover ∧
-        recover (boundary.identity h) h earlier = .ok true ready) ∧
-    worker.bind h ready = .ok .bound attached ∧
-    worker.confirmQuiescence h attached = .ok phase confirm ∧
-    worker.settle h confirm = .ok (.settled true) t ∧
-    worker.SettlementEffect h true confirm t ∧
-    worker.verify (worker.entries.mutex.lock confirm).state = .ok () verified ∧
-    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) verified = ⟨rows, u⟩
-
-/-- A row's position in this successful page. The scan consumes the inventory
-in order, including the calls before and after the reported release. -/
-public def PagePosition (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (journal : ManagedJournal OperationId Claimant Descriptor)
-    (boundary : ManagedExecution OperationId Claimant Descriptor Output)
-    (bindings : Array (ManagedBinding OperationId Claimant Descriptor))
-    (results : Array (Handle OperationId Claimant Descriptor × Except IO.Error Settlement))
-    (member : ManagedBinding OperationId Claimant Descriptor) (h : Handle OperationId Claimant Descriptor)
-    (read a b t : World) : Prop :=
-  let visit := fun row => worker.recoverBinding journal boundary row true
-  visit member a = .ok (h, .ok (.settled true)) b ∧
-    ∃ left right prior later, bindings.toList = left ++ member :: right ∧
-      results.toList = prior ++ (h, .ok (.settled true)) :: later ∧
-      left.mapM visit read = .ok prior a ∧ right.mapM visit b = .ok later t
-
-open Hydra.Protocol.WorkerControl.Managed
-
-private theorem retained_suffix {A O : Type} {owner : Binding A O}
-    {required : Set O} {closed : Quiescence A O → Prop} {first last : State A O} {labels} {e : Quiescence A O}
-    (tail : (session owner required closed).MTr first labels last) (settled : first.retained = .settled e) :
-    last.retained = .settled e ∧ .settlement (.settled true) ∉ labels := by
-  induction tail with
-  | refl => exact ⟨settled, by simp⟩
-  | @stepL _ label middle _ _ step _ ih =>
-    have one : middle.retained = .settled e ∧ label ≠ .settlement (.settled true) := by cases step <;> simp_all
-    exact ⟨(ih one.1).1, by simp [(ih one.1).2, Ne.symm one.2]⟩
-
-/-- Match the extracted callback to the receipt of this invocation in the
-ordered recovery session. Every subsequent finite trace keeps its exact
-evidence, even through attachment loss, and excludes a fresh start or release. -/
-public theorem Reconciled.retained
-    {epoch : Nat} {required : Set ExecutionIdentity}
-    {closed : Quiescence (Handle OperationId Claimant Descriptor) ExecutionIdentity → Prop}
-    {before after last : State (Handle OperationId Claimant Descriptor) ExecutionIdentity} {earlier later}
-    (row : worker.Reconciled release journal boundary binding h s t u v)
-    (history : (session ⟨h, boundary.identity h, epoch⟩ required closed).MTr .initial earlier before)
-    (paired : ∀ released, release h u = .ok released v →
-      (session ⟨h, boundary.identity h, epoch⟩ required closed).Tr before (.settlement (.settled released)) after)
-    (suffix : (session ⟨h, boundary.identity h, epoch⟩ required closed).MTr after later last) :
-    ∃ e : Quiescence (Handle OperationId Claimant Descriptor) ExecutionIdentity,
-      e.Exact ⟨h, boundary.identity h, epoch⟩ required (closed e) ∧
-      last.retained = .settled e ∧ .settlement (.settled true) ∉ later ∧ .start .started ∉ later := by
-  have actual := paired true row.2.2.1; have through := Cslib.LTS.MTr.stepR _ history actual
-  cases actual
-  obtain ⟨e, found, eligible⟩ := settlement_requires_exact_evidence through (by simp [Retained.phase, Hydra.WorkerExecution.Phase.holds])
-  cases Option.some.inj found; obtain ⟨kept, once⟩ := retained_suffix suffix rfl
-  exact ⟨_, eligible, kept, once, (consumed_never_rearms suffix).2⟩
-end
 end Hydra.Agent.ExecutionAuthority.Worker

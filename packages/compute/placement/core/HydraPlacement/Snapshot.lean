@@ -113,24 +113,22 @@ public def Valid (snapshot : Snapshot) (result : Plan) : Prop :=
 the snapshot's placement contract. -/
 public theorem validate_iff (snapshot : Snapshot) (result : Plan) :
     validate snapshot result = .ok () ↔ Valid snapshot result := by
-  constructor
-  · intro accepted
-    cases schema : check snapshot with
-    | error message => simp [validate, schema, Bind.bind, Except.bind] at accepted
-    | ok response =>
-      cases response
-      by_cases identity : result.snapshotId = snapshot.id
-      · cases replay : Placement.validate (limit snapshot) (charge snapshot) offered offered initial
-            (items snapshot) (choices result) with
-        | none => simp [validate, schema, identity, replay, Bind.bind, Except.bind, throw] at accepted
-        | some final =>
-          exact ⟨schema, identity, final, (Placement.validate_iff (limit snapshot) (charge snapshot)
-            offered offered initial final (items snapshot) (choices result)).mp replay⟩
-      · simp [validate, schema, identity, Bind.bind, Except.bind, throw] at accepted
-  · rintro ⟨schema, identity, final, valid⟩
-    have replay := (Placement.validate_iff (limit snapshot) (charge snapshot) offered offered initial
-      final (items snapshot) (choices result)).mpr valid
-    simp [validate, schema, identity, replay]
+  cases schema : check snapshot with
+  | error _ => simp [validate, Valid, schema, Bind.bind, Except.bind]
+  | ok u =>
+    cases u
+    by_cases identity : result.snapshotId = snapshot.id
+    · cases replay : Placement.validate (limit snapshot) (charge snapshot) offered offered initial
+          (items snapshot) (choices result) with
+      | none =>
+        constructor
+        · intro h; simp [validate, schema, identity, replay, Bind.bind, Except.bind, throw] at h
+        · rintro ⟨_, _, final, valid⟩
+          have := (Placement.validate_iff ..).mpr valid
+          rw [replay] at this; cases this
+      | some final =>
+        simp [validate, Valid, schema, identity, replay, ← Placement.validate_iff]
+    · simp [validate, Valid, schema, identity, Bind.bind, Except.bind, throw]
 
 /-- A valid placement for a subset of the original requests can be lifted to
 the original snapshot. Each retained request includes all its original offers,
@@ -218,28 +216,15 @@ private theorem limits_of_resource_check (resources : List Resource) (message : 
 private theorem checked_baseline (snapshot : Snapshot) (checked : check snapshot = .ok ()) :
     ∀ dimension : Fin snapshot.resources.size, (snapshot.resources[dimension.val]).held ≤
       (snapshot.resources[dimension.val]).limit := by
-  by_cases blank : snapshot.id.trimAscii.isEmpty
-  · simp [check, blank, Bind.bind, Except.bind, throw] at checked
-  · cases namedResources : requireNames "resource" (snapshot.resources.map (·.name)) with
-    | error message => simp [check, blank, namedResources, Bind.bind, Except.bind] at checked
-    | ok resourcesAccepted =>
-      cases namedRequests : requireNames "request" (snapshot.requests.map (·.id)) with
-      | error message =>
-        simp [check, blank, namedResources, namedRequests, Bind.bind, Except.bind] at checked
-      | ok requestsAccepted =>
-        simp only [check, ite_eq_right blank, namedResources, namedRequests] at checked
-        rw [← Array.forIn_toList (xs := snapshot.resources)] at checked
-        generalize replay : (forIn snapshot.resources.toList () (fun (resource : Resource) _ => do
-          if resource.limit < resource.held then
-            throw s!"resource {repr resource.name} already holds {resource.held}, above limit {resource.limit}"
-          return .yield ()) : Except String Unit) = baseline at checked
-        cases checkResult : baseline with
-        | error message => simp [checkResult, Bind.bind, Except.bind] at checked
-        | ok baselineAccepted =>
-          cases baselineAccepted
-          intro dimension
-          exact limits_of_resource_check snapshot.resources.toList _ (replay.trans checkResult)
-            _ (Array.getElem_mem_toList dimension.isLt)
+  unfold check at checked
+  split at checked; · cases checked
+  simp only [Bind.bind, Except.bind] at checked
+  split at checked; · cases checked
+  split at checked; · cases checked
+  rw [← Array.forIn_toList] at checked
+  split at checked; · cases checked
+  intro dimension
+  exact limits_of_resource_check snapshot.resources.toList _ ‹_› _ (Array.getElem_mem_toList dimension.isLt)
 
 /-- The validator bounds the held load plus the selected charges on every
 declared dimension. Natural-number sums retain every selected charge. A
@@ -304,32 +289,22 @@ private theorem feasible_of_sum (s : Snapshot) (xs : List Selection)
     refine ⟨final, .cons ?_ trace⟩
     exact ⟨by simp [proposal], apart, trivial, trivial, fun i => Nat.le_trans (Nat.le_add_right _ _) (remaining i)⟩
 
-private theorem allDistinctByGo_eq_true_iff {α : Type} {β : Type}
+private theorem allDistinctByGo_eq_true_iff {α β : Type}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
     (key : α → β) (xs : List α) (seen : Std.HashSet β) :
     List.allDistinctByGo key xs seen = true ↔
       (xs.map key).Nodup ∧ ∀ x ∈ xs.map key, x ∉ seen := by
   fun_induction List.allDistinctByGo key xs seen with
-  | case1 seen => simp
+  | case1 => simp
   | case2 x rest seen k hmem =>
-    constructor
-    · intro hfalse; cases hfalse
-    · rintro ⟨_, hnotmem⟩
-      exact absurd (Std.HashSet.mem_iff_contains.mpr hmem) (hnotmem k (by simp [k]))
+    exact iff_of_false (by simp) fun ⟨_, h⟩ => h k (by simp [k]) (Std.HashSet.mem_iff_contains.mpr hmem)
   | case3 x rest seen k hmem ih =>
     rw [ih, List.map_cons, List.nodup_cons]
     simp only [List.mem_cons, forall_eq_or_imp, Std.HashSet.mem_insert, beq_iff_eq, not_or]
-    have hk : k ∉ seen := by
-      intro hm
-      have hc := Std.HashSet.mem_iff_contains.mp hm
-      simp [hmem] at hc
-    constructor
-    · rintro ⟨hnodup, hnotmem⟩
-      refine ⟨⟨fun hm => (hnotmem k hm).1 rfl, hnodup⟩, hk, fun y hy => (hnotmem y hy).2⟩
-    · rintro ⟨⟨hkm, hnodup⟩, _, hnotmem⟩
-      refine ⟨hnodup, fun y hy => ⟨fun heq => hkm ?_, hnotmem y hy⟩⟩
-      rw [← heq] at hy
-      exact hy
+    have hk : k ∉ seen := fun hm => by
+      have hc := Std.HashSet.mem_iff_contains.mp hm; simp [hmem] at hc
+    exact ⟨fun ⟨hn, h⟩ => ⟨⟨fun hm => (h k hm).1 rfl, hn⟩, hk, fun y hy => (h y hy).2⟩,
+      fun ⟨⟨hkm, hn⟩, _, h⟩ => ⟨hn, fun y hy => ⟨fun heq => hkm (by rwa [← heq] at hy), h y hy⟩⟩⟩
 
 private theorem allDistinct_eq_true_iff_nodup (xs : List String) :
     xs.allDistinct = true ↔ xs.Nodup := by

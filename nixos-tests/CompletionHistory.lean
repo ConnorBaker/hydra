@@ -4,6 +4,7 @@ import HydraCompletionPostgres.Store
 import HydraSqlPostgres.Transaction
 import HydraCompletionSQLite.Store
 import HydraEvaluationPostgres.Journal
+import HydraSqlPostgres.Service
 public import HydraCompletionPostgresLaws.Store
 public import HydraCompletionSQLiteLaws.Store
 
@@ -379,28 +380,43 @@ open Hydra.Evaluator in
 private def promotedSeal : Journal.Terminal ByteArray := ⟨1, ⟨#[109, 0, 255]⟩⟩
 
 open Hydra.Evaluator in
-private def journalTx (executable : System.FilePath) : Hydra.Sql.Postgres.Transaction :=
-  Hydra.Sql.Postgres.transactionOnRepeatableRead { cmd := executable.toString }
+private def withJournalSession {α : Type} (executable : System.FilePath)
+    (act : Hydra.Sql.Session → IO α) : IO α := IO.FS.withTempDir fun dir => do
+  let host ← IO.getEnv "PGHOST" >>= fun
+    | some h => pure h | none => throw (IO.userError "missing PGHOST")
+  let port := (← IO.getEnv "PGPORT").getD "5432"
+  let db ← IO.getEnv "PGDATABASE" >>= fun
+    | some d => pure d | none => throw (IO.userError "missing PGDATABASE")
+  let user ← IO.getEnv "PGUSER" >>= fun
+    | some u => pure u | none => throw (IO.userError "missing PGUSER")
+  let services := (← IO.FS.realPath dir) / "services.conf"
+  IO.FS.writeFile services s!"[journal]\nhost={host}\nport={port}\ndbname={db}\nuser={user}\n"
+  try
+    act (⟨executable, services, "journal"⟩ : Hydra.Sql.Postgres.Service).session
+  finally
+    Hydra.Sql.Postgres.closePool
 
 open Hydra.Evaluator in
-private def prepareReportJournal (executable : System.FilePath) : IO Unit := do
-  let journal ← PostgresJournal.openWith (journalTx executable)
-  expect "bind evaluation source on first writer" (← journal.begin reportAttempt reportSource) .created
-  expect "commit the first report on first writer" (← journal.append reportAttempt 0 firstReport) .appended
-  expect "bind a separate attempt to seal on the first writer"
-    (← journal.begin sealedAttempt sealedSource) .created
-  expect "commit the report for the attempt to seal"
-    (← journal.append sealedAttempt 0 secondReport) .appended
-  IO.println "evaluator journal fixture ready"
+private def prepareReportJournal (executable : System.FilePath) : IO Unit :=
+  withJournalSession executable fun session => do
+    let journal ← PostgresJournal.openSession session
+    expect "bind evaluation source on first writer" (← journal.begin reportAttempt reportSource) .created
+    expect "commit the first report on first writer" (← journal.append reportAttempt 0 firstReport) .appended
+    expect "bind a separate attempt to seal on the first writer"
+      (← journal.begin sealedAttempt sealedSource) .created
+    expect "commit the report for the attempt to seal"
+      (← journal.append sealedAttempt 0 secondReport) .appended
+    IO.println "evaluator journal fixture ready"
 
 open Hydra.Evaluator in
-private def sealBeforePromotion (executable ready gate : System.FilePath) : IO Unit := do
-  let journal ← PostgresJournal.openWith (journalTx executable)
-  IO.FS.writeFile ready "ready to seal\n"
-  IO.FS.withFile gate .read fun signal => do
-    expect "release the tagged seal transaction" (← signal.getLine) "seal\n"
-  expect "seal the prepared attempt" (← journal.seal sealedAttempt promotedSeal) .sealed
-  IO.println "evaluator journal seal acknowledged"
+private def sealBeforePromotion (executable ready gate : System.FilePath) : IO Unit :=
+  withJournalSession executable fun session => do
+    let journal ← PostgresJournal.openSession session
+    IO.FS.writeFile ready "ready to seal\n"
+    IO.FS.withFile gate .read fun signal => do
+      expect "release the tagged seal transaction" (← signal.getLine) "seal\n"
+    expect "seal the prepared attempt" (← journal.seal sealedAttempt promotedSeal) .sealed
+    IO.println "evaluator journal seal acknowledged"
 
 open Hydra.Evaluator in
 private def expectReportPage (reader : Journal.Reader ByteArray ByteArray ByteArray)
@@ -418,27 +434,28 @@ private def expectReportPage (reader : Journal.Reader ByteArray ByteArray ByteAr
     terminal
 
 open Hydra.Evaluator in
-private def resumeReportJournal (executable : System.FilePath) : IO Unit := do
-  let reader := PostgresJournal.readerWith (journalTx executable)
-  expectReportPage reader reportAttempt reportSource 0 2 #[(0, firstReport.data)] none
-  let expectedSeal := some (promotedSeal.reportCount, promotedSeal.outcome.data)
-  expectReportPage reader sealedAttempt sealedSource 0 2 #[(0, secondReport.data)] expectedSeal
-  expectReportPage reader sealedAttempt sealedSource 1 2 #[] expectedSeal
-  let journal ← PostgresJournal.openWith (journalTx executable)
-  expect "retry the acknowledged seal" (← journal.seal sealedAttempt promotedSeal) .replayed
-  expect "a different outcome cannot replace the promoted seal"
-    (← journal.seal sealedAttempt { promotedSeal with outcome := "different".toUTF8 }) .conflict
-  expect "a sealed attempt cannot acquire a new report"
-    (← journal.append sealedAttempt 1 firstReport) .closed
-  expect "replay the original evaluation source binding" (← journal.begin reportAttempt reportSource) .replayed
-  expect "reject a changed source binding" (← journal.begin reportAttempt "different source".toUTF8) .conflict
-  expect "replay the original report" (← journal.append reportAttempt 0 firstReport) .replayed
-  expect "reject changes to the original report" (← journal.append reportAttempt 0 secondReport) .conflict
-  expect "append the next report on the promoted writer" (← journal.append reportAttempt 1 secondReport) .appended
-  let marker : Journal.Terminal ByteArray := ⟨2, "complete".toUTF8⟩
-  expect "seal on the promoted writer" (← journal.seal reportAttempt marker) .sealed
-  expectReportPage reader reportAttempt reportSource 0 2 #[(0, firstReport.data), (1, secondReport.data)]
-    (some (2, marker.outcome.data))
+private def resumeReportJournal (executable : System.FilePath) : IO Unit :=
+  withJournalSession executable fun session => do
+    let reader := PostgresJournal.readerSession session
+    expectReportPage reader reportAttempt reportSource 0 2 #[(0, firstReport.data)] none
+    let expectedSeal := some (promotedSeal.reportCount, promotedSeal.outcome.data)
+    expectReportPage reader sealedAttempt sealedSource 0 2 #[(0, secondReport.data)] expectedSeal
+    expectReportPage reader sealedAttempt sealedSource 1 2 #[] expectedSeal
+    let journal ← PostgresJournal.openSession session
+    expect "retry the acknowledged seal" (← journal.seal sealedAttempt promotedSeal) .replayed
+    expect "a different outcome cannot replace the promoted seal"
+      (← journal.seal sealedAttempt { promotedSeal with outcome := "different".toUTF8 }) .conflict
+    expect "a sealed attempt cannot acquire a new report"
+      (← journal.append sealedAttempt 1 firstReport) .closed
+    expect "replay the original evaluation source binding" (← journal.begin reportAttempt reportSource) .replayed
+    expect "reject a changed source binding" (← journal.begin reportAttempt "different source".toUTF8) .conflict
+    expect "replay the original report" (← journal.append reportAttempt 0 firstReport) .replayed
+    expect "reject changes to the original report" (← journal.append reportAttempt 0 secondReport) .conflict
+    expect "append the next report on the promoted writer" (← journal.append reportAttempt 1 secondReport) .appended
+    let marker : Journal.Terminal ByteArray := ⟨2, "complete".toUTF8⟩
+    expect "seal on the promoted writer" (← journal.seal reportAttempt marker) .sealed
+    expectReportPage reader reportAttempt reportSource 0 2 #[(0, firstReport.data), (1, secondReport.data)]
+      (some (2, marker.outcome.data))
 
 private def pgTx (executable : System.FilePath) : Hydra.Sql.Postgres.Transaction :=
   Hydra.Sql.Postgres.transactionOn { cmd := executable.toString }

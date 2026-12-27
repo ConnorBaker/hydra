@@ -135,9 +135,7 @@ private theorem project_spec (indices : Array Nat) (row : Row) :
       | none => ¬xs.all (fun i => (f i).isSome) := by
     induction xs with
     | nil => rfl
-    | cons x xs ih =>
-      cases h : f x <;> cases k : xs.mapM f <;>
-        simp_all [List.mapM_cons]
+    | cons x xs ih => cases h : f x <;> cases k : xs.mapM f <;> simp_all [List.mapM_cons]
   rw [project?, Array.mapM_eq_mapM_toList]
   have h := spec indices.toList
   cases k : indices.toList.mapM f <;> simp [k, ← Array.toList_inj, f] at h ⊢
@@ -157,9 +155,7 @@ public theorem project_keep (workers : Array String) (row : Row)
     · obtain ⟨n, h⟩ := cells row included
       simp [h]
   have spec := project_spec (keep workers dimensions charges) row
-  cases h : project? (keep workers dimensions charges) row with
-  | some values => exact ⟨values, rfl⟩
-  | none => simp [h, known] at spec
+  cases h : project? (keep workers dimensions charges) row <;> simp_all
 
 /-- Every projected position carries exactly the known value in its
 original cell. Zero must already have been present in the input. -/

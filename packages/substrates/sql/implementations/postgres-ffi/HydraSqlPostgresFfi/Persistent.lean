@@ -1,5 +1,6 @@
 module
 
+import HydraFoundationIo.Time
 public import HydraSqlApi.Batch
 public import HydraSqlApi.SlotTracker
 public import HydraSqlPostgresFfi.Connection
@@ -153,22 +154,15 @@ public def readOnlyQuery (client : PersistentClient) (sql : String)
     else
       c.queryLinesParams sql params
 
-private def remainingMs (deadline : Nat) (expired : IO.Error) : IO Nat := do
-  let now ← IO.monoMsNow
-  if now ≥ deadline then throw expired
-  return deadline - now
-
 private def runReadAttempt (config : ClientConfig) (deadline : Nat)
     (sql : String) (expired : IO.Error) :
     Std.AtomicT (Hydra.Sql.SlotState Connection) IO (Connection × Except IO.Error String) := do
-  let rem ← remainingMs deadline expired
-  let connTimeoutMs := (max 1 (min rem 2147483647)).toUInt32
-  let conn ← acquire config (some connTimeoutMs)
-  let budget ← remainingMs deadline expired
+  let rem ← Hydra.Time.remainingMs deadline expired
+  let conn ← acquire config (some (Hydra.Time.clampPollMs rem))
+  let budget ← Hydra.Time.remainingMs deadline expired
   let fullSql :=
     s!"{beginTransactionSql true false}\nSET LOCAL statement_timeout = {min budget 2147483647};\n{sql};\nCOMMIT;"
-  let timeoutMs := (min (budget + 1) 2147483647).toUInt32
-  let result ← (conn.queryLinesTimeout fullSql timeoutMs).toBaseIO
+  let result ← (conn.queryLinesTimeout fullSql (Hydra.Time.clampPollMs (budget + 1))).toBaseIO
   return (conn, result)
 
 /-- Read trusted SQL before the absolute `IO.monoMsNow` deadline using a single
@@ -178,7 +172,7 @@ the underlying connection is dropped immediately without retrying the read. -/
 public def readUntil (client : PersistentClient) (deadline : Nat) (sql : String) :
     IO String := do
   let expired := IO.userError "PostgreSQL read deadline expired"
-  discard <| remainingMs deadline expired
+  discard <| Hydra.Time.remainingMs deadline expired
   let attempt : IO String := client.state.atomically do
     let (conn, res) ← runReadAttempt client.config deadline sql expired
     match res with

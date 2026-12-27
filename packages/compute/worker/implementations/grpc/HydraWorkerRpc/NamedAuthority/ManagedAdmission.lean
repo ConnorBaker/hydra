@@ -24,21 +24,28 @@ def dispatch {route : Route} (authority : At route) :
   | ⟨⟨.readLaunchable, actor, handle, occurrence⟩, assigned⟩ =>
     authority.readLaunchable actor ⟨handle, assigned⟩ occurrence
 
+private def handlerSpec {route : Route} (authority : At route) :
+    UnaryHandlerSpec (ByteArray × RoutedCommand route) ByteArray where
+  decode request :=
+    ((decodeAt route request).mapError fun _ => "invalid managed admission request").map
+      fun (_, command) => (request, command)
+  action | (request, command) => do
+    let .ok reply ← (dispatch authority command).toBaseIO
+      | return .error (.unavailable "managed admission outcome unobserved")
+    let bytes := encodeReply request command.val reply
+    unless bytes.size ≤ maxReply do
+      return .error (.unavailable "oversized managed admission reply")
+    return .ok bytes
+  encode := id
+
 /-- Interpret the complete canonical request against the selected
 protected authority port. An IO error leaves the outcome unobserved. -/
-def handle {route : Route} (authority : At route) (request : ByteArray) :
-    IO (ByteArray × _root_.Grpc.Status) := do
-  let .ok (_, command) := decodeAt route request
-    | return (ByteArray.empty, .invalidArgument "invalid managed admission request")
-  let .ok reply ← (dispatch authority command).toBaseIO
-    | return (ByteArray.empty, .unavailable "managed admission outcome unobserved")
-  let bytes := encodeReply request command.val reply
-  if bytes.size ≤ maxReply then return (bytes, .ok)
-  return (ByteArray.empty, .unavailable "oversized managed admission reply")
+def handle {route : Route} (authority : At route) : _root_.Grpc.UnaryHandler :=
+  (handlerSpec authority).handler
 
 /-- Register only the managed admission method on the supplied listener. -/
 def register (server : _root_.Grpc.Server) {route : Route} (authority : At route) : _root_.Grpc.Server :=
-  registerUnary server service method (handle authority)
+  (handlerSpec authority).register server service method
 
 private def invoke (endpoint : Endpoint) (route : Route) (command : Command) : IO (Response command) :=
   ChallengeEchoSpec.call

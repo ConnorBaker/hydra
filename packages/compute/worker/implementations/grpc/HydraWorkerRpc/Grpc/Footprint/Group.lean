@@ -42,22 +42,28 @@ def decodeRequest (claimant : UInt64) (scope : String) (bytes : ByteArray) :
   unless encodeRequest token scope calls == bytes do throw "noncanonical footprint group"
   return calls
 
+private def handlerSpec (claimant : UInt64) (scope : String)
+    (observe : Array String → IO (Option Nat)) :
+    Hydra.Transport.Grpc.UnaryHandlerSpec (ByteArray × Array Call) (ByteArray × Nat) where
+  decode bytes :=
+    ((decodeRequest claimant scope bytes).mapError fun _ => "invalid footprint group").map (bytes, ·)
+  action | (bytes, calls) => do
+    let .ok (some missing) ← (observe (calls.map (·.request.descriptor))).toBaseIO
+      | return .error (.unavailable "group footprint unavailable")
+    unless (toString missing).utf8ByteSize ≤ 64 do
+      return .error (.unavailable "group footprint exceeds reply limit")
+    return .ok (bytes, missing)
+  encode | (bytes, missing) => encodeReply bytes missing
+
 def handle (claimant : UInt64) (scope : String)
-    (observe : Array String → IO (Option Nat)) : _root_.Grpc.UnaryHandler := fun bytes => do
-  match decodeRequest claimant scope bytes with
-  | .error _ => pure (ByteArray.empty, .invalidArgument "invalid footprint group")
-  | .ok calls =>
-    match ← (observe (calls.map (·.request.descriptor))).toBaseIO with
-    | .ok (some missing) =>
-      if (toString missing).utf8ByteSize ≤ 64 then pure (encodeReply bytes missing, .ok)
-      else pure (ByteArray.empty, .unavailable "group footprint exceeds reply limit")
-    | _ => pure (ByteArray.empty, .unavailable "group footprint unavailable")
+    (observe : Array String → IO (Option Nat)) : _root_.Grpc.UnaryHandler :=
+  (handlerSpec claimant scope observe).handler
 
 /-- The trusted observer must resolve the entire group to one provisioned
 profile before reading its source and destination metadata. -/
 def register (server : _root_.Grpc.Server) (claimant : UInt64) (scope : String)
     (observe : Array String → IO (Option Nat)) : _root_.Grpc.Server :=
-  Hydra.Transport.Grpc.registerUnary server service method (handle claimant scope observe)
+  (handlerSpec claimant scope observe).register server service method
 
 def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (untilMs : Nat)
     (request : ByteArray) : IO ByteArray :=
@@ -83,19 +89,16 @@ private def validCalls (claimant : UInt64) (scope : String) (calls : Array Call)
 A missing method or a failed observation yields no group estimate. -/
 def client (endpoint : Hydra.Transport.Grpc.Endpoint) (claimant : UInt64)
     (scope : String) (calls : Array Call) (deadline : Nat) : IO (Option Nat) := do
-  try
-    let untilMs := min deadline (← endpoint.deadline)
-    unless (← IO.monoMsNow) < untilMs && validCalls claimant scope calls do return none
-    let missing ← Hydra.Transport.Grpc.ChallengeEchoSpec.call
-      { endpoint := ⟨service, method, "worker footprint", maxReply, maxReceived⟩
-        maxRequestBytes := maxRequest
-        encodeRequest := fun token => encodeRequest token scope calls
-        decodeReply := fun request bytes =>
-          match decodeReply request bytes with
-          | some n => .ok n
-          | none => .error "invalid group footprint reply" }
-      endpoint (some untilMs)
-    if (← IO.monoMsNow) < untilMs then pure (some missing) else pure none
-  catch _ => pure none
+  let untilMs := min deadline (← endpoint.deadline)
+  unless (← IO.monoMsNow) < untilMs && validCalls claimant scope calls do return none
+  let some missing ← Hydra.Transport.Grpc.ChallengeEchoSpec.tryCall
+    { endpoint := ⟨service, method, "worker footprint", maxReply, maxReceived⟩
+      maxRequestBytes := maxRequest
+      encodeRequest := fun token => encodeRequest token scope calls
+      decodeReply := fun request bytes =>
+        (decodeReply request bytes).elim (.error "invalid group footprint reply") .ok }
+    endpoint (some untilMs)
+    | return none
+  return if (← IO.monoMsNow) < untilMs then some missing else none
 
 end Hydra.Agent.Grpc.Footprint.Group

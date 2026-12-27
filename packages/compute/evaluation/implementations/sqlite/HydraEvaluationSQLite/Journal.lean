@@ -263,9 +263,8 @@ private def parsePageRows (rows : List String) (start maxCount : Nat) : IO (Arra
 private def runPage (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (maxCount : Nat) (readOnly : Bool) (invalid : IO.Error) (build : Nat → String) :
     IO (String × List String) := do
-  if maxCount == 0 then throw (IO.userError "SQLite evaluation page size must be positive")
-  let result ← transaction executable database authority (build (min maxCount 9223372036854775807))
-    (readOnly := readOnly)
+  let limit ← Journal.boundedLimit "SQLite" maxCount
+  let result ← transaction executable database authority (build limit) (readOnly := readOnly)
   let header :: rows := result.splitOn "\n" | throw invalid
   return (header, rows)
 
@@ -341,7 +340,7 @@ private def runRangeQuery {Header Seal : Type} (executable database : System.Fil
     (query : String) (invalid : String)
     (decode : List String → Except String (BlobChunkResult Header Seal)) :
     IO (BlobChunkResult Header Seal) := do
-  unless 0 < limit && offset + limit < 9223372036854775807 do throw (IO.userError invalid)
+  Journal.checkRangeRequest offset limit invalid
   let row ← JournalAuthority.SQLite.transaction executable database authority query
   IO.ofExcept <| Journal.parseRangeReply row decode
 
@@ -399,16 +398,7 @@ public def terminalChunks (executable database : System.FilePath)
           lower(hex(substr(source, {offset + 1}, {limit})) ||
             hex(substr(outcome, max(0, {offset} - length(source)) + 1, min({limit}, max(0, {offset + limit} - length(source)))))) END
       FROM hydra_eval_attempts WHERE {attemptCondition attempt} AND next_ordinal = {count} AND outcome IS NOT NULL), 'absent');"
-    invalid fun
-  | [s, o, token, payload] => do
-    let sourceSize ← parseOrdinalPure s
-    let outcomeSize ← parseOrdinalPure o
-    let snapshot : { b : ByteArray // b.size = 64 } ← Journal.parseExactBytes 64 parseHexPure token invalid
-    let bytes ← parseHexPure payload
-    let total := sourceSize + outcomeSize
-    unless total ≤ budget && Journal.fits total offset limit bytes do throw invalid
-    return .chunk ⟨attempt, count, offset, ⟨sourceSize, outcomeSize, snapshot.val⟩, none, bytes⟩
-  | _ => throw invalid
+    invalid (Journal.parseTerminalChunkReply parseOrdinalPure parseHexPure attempt count offset limit budget invalid)
 
 private def recordQuery (attempt : Attempt) (ordinal : Nat) (field : RecordField)
     (offset limit budget : Nat) : String :=
@@ -432,25 +422,8 @@ public def recordChunks (executable database : System.FilePath)
   checkOrdinal ordinal
   let invalid := "invalid record range from SQLite evaluation journal"
   runRangeQuery executable database authority offset limit
-    (recordQuery attempt ordinal field offset limit budget) invalid fun
-  | s :: r :: token :: payload :: rest => do
-    let terminal ← match rest with
-      | ["open"] => pure none
-      | [count, size, digest] => do
-        let n ← parseOrdinalPure count
-        let hash : { b : ByteArray // b.size = 32 } ← Journal.parseExactBytes 32 parseHexPure digest invalid
-        unless ordinal < n do throw invalid
-        pure (some (⟨n, ← parseOrdinalPure size, hash.val⟩ : RecordSeal))
-      | _ => throw invalid
-    let snapshot : { b : ByteArray // b.size = 64 } ← Journal.parseExactBytes 64 parseHexPure token invalid
-    let c : RecordChunk := ⟨attempt, ordinal, offset,
-      ⟨field, ← parseOrdinalPure s, ← parseOrdinalPure r, snapshot.val⟩, terminal, ← parseHexPure payload⟩
-    let some size := c.size? | throw invalid
-    unless c.header.reportSize ≤ budget &&
-        c.header.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget &&
-        Journal.fits size offset limit c.bytes do throw invalid
-    return .chunk c
-  | _ => throw invalid
+    (recordQuery attempt ordinal field offset limit budget) invalid
+    (Journal.parseRecordChunkReply parseOrdinalPure parseHexPure attempt ordinal field offset limit budget invalid)
 
 /-- Check the open frontier, size, source fingerprint and slice in one
 authority-guarded statement. As for a sealed page, consistency relies
@@ -468,14 +441,8 @@ public def openSourceChunks (executable database : System.FilePath)
         END
       FROM hydra_eval_attempts WHERE {attemptCondition attempt}
         AND next_ordinal = {next} AND outcome IS NULL AND {offset} <= length(source)
-    ), 'absent');" invalid fun
-  | [s, token, payload] => do
-    let size ← parseOrdinalPure s
-    let snapshot : { b : ByteArray // b.size = 32 } ← Journal.parseExactBytes 32 parseHexPure token invalid
-    let bytes ← parseHexPure payload
-    unless size ≤ budget && Journal.fits size offset limit bytes do throw invalid
-    return .chunk ⟨attempt, next, offset, ⟨size, snapshot.val⟩, none, bytes⟩
-  | _ => throw invalid
+    ), 'absent');" invalid
+    (Journal.parseOpenSourceChunkReply parseOrdinalPure parseHexPure attempt next offset limit budget invalid)
 
 /-- Reopen a protected evaluator history for observation only. Both the
 initial check and each subsequent page use a read-only SQLite connection. -/

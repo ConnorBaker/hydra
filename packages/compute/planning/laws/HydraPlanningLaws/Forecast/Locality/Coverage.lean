@@ -7,12 +7,7 @@ public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 public import Mathlib.Data.Finset.Union
 import all HydraPlanning.Locality
 import all HydraPlanning.PhaseAdvice
-import Mathlib.Data.List.MinMax
-import Mathlib.Data.List.Sections
 import Mathlib.Algebra.BigOperators.Group.List.Basic
-meta import HydraPlanning.Locality
-meta import Mathlib.Data.List.MinMax
-meta import Mathlib.Data.List.Sections
 
 /-! Forecast locality coverage, grouped cost reduction, and exhaustive minimum
 reference laws. -/
@@ -257,15 +252,6 @@ public structure Observation where
   destination : Selection → UInt64 × String
   /-- Whether the corresponding store and root were actually measured. -/
   measured : UInt64 → String → Bool
-
-/-- A known empty set of missing paths costs zero. Reject unknown roots,
-blank addresses and zero lengths on reported missing paths. -/
-public def Observation.covers (o : Observation) (plan : Plan) : Bool :=
-  plan.selected.all fun selection =>
-    let (store, root) := o.destination selection
-    !root.trimAscii.isEmpty && o.measured store root &&
-      decide (∀ p ∈ o.inventory.missing store root,
-        p.trimAscii.isEmpty = false ∧ o.inventory.size p > 0)
 
 end Minimum
 

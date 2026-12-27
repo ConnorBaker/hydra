@@ -11,6 +11,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 public import HydraSqlPostgres.Service
 public import HydraWorker.ReservationScope.Core
+public import HydraWorkerRecovery.TerminationEvidence
 
 /-! Configuration types and strict JSON validation for the PostgreSQL
 evaluation reconciler, joined retry commands, and managed successors. -/
@@ -109,11 +110,6 @@ inductive SuccessorDelivery where
   | select
   | repair
 
-inductive PredecessorEvidenceSpec where
-  | journalQuiescent
-  | host (provider instanceId proof : String)
-  | raw (evidence : String)
-
 inductive SuccessorAction where
   | delivery (action : SuccessorDelivery) (token : String)
   | resumeGroup (token : String)
@@ -124,9 +120,9 @@ inductive SuccessorAction where
   | visit (file : System.FilePath)
   | autoRoute (token : String)
   | settleGroup (token : String)
-  | retirePredecessor (token : String) (evidence : PredecessorEvidenceSpec)
-  | disposeAbandoned (token : String) (evidence : PredecessorEvidenceSpec)
-  | takeoverGroup (token : String) (evidence : PredecessorEvidenceSpec)
+  | retirePredecessor (token : String) (evidence : Option Hydra.Agent.TerminationEvidence.Spec)
+  | disposeAbandoned (token : String) (evidence : Option Hydra.Agent.TerminationEvidence.Spec)
+  | takeoverGroup (token : String) (evidence : Option Hydra.Agent.TerminationEvidence.Spec)
 
 structure SuccessorDestination extends Route where
   authority : String

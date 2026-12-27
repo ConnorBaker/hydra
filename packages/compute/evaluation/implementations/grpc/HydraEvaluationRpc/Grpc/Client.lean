@@ -468,24 +468,11 @@ private def liftReadIO (act : IO (Except ReadError α)) : ReadM α :=
 private def liftInvalidReply (x : Except String α) : ReadM α :=
   liftReadIO (pure (x.mapError ReadError.invalidReply))
 
-private def mapTransportError (act : IO (Except ReadError α)) : IO (Except ReadError α) := do
-  match ← act.toBaseIO with
-  | .error cause => return .error (.transport cause)
-  | .ok result => return result
-
 private def readUnaryM (rpc : String) (request : ByteArray) (maxReplyBytes : Nat) : ReadM ByteArray := do
   let env ← read
-  let wireBytes := maxReplyBytes + 65536
-  let call : IO (Except ReadError ByteArray) :=
-    env.endpoint.withResponseBefore env.deadline service rpc request wireBytes fun response =>
-      ExceptT.run do
-        let result ← ExceptT.mk (do
-          match ← (Hydra.Transport.Grpc.unaryResult maxReplyBytes response).toBaseIO with
-          | .error cause => return .error (.invalidReply cause.toString)
-          | .ok result => return .ok result)
-        unless result.status.code == .ok do throw (.status result.status)
-        return result.message
-  liftReadIO (mapTransportError call)
+  let spec : Hydra.Transport.Grpc.UnaryEndpoint := ⟨service, rpc, "journal", maxReplyBytes, maxReplyBytes + 65536⟩
+  liftReadIO <| Hydra.Transport.Grpc.receiveChecked
+    (env.endpoint.callCheckedBefore spec env.deadline request) pure
 
 def readUnary (endpoint : Endpoint) (deadline : Nat) (rpc : String)
     (request : ByteArray) (maxReplyBytes : Nat) : IO (Except ReadError ByteArray) :=

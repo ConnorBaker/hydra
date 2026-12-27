@@ -9,11 +9,9 @@ public import HydraStoreNixLaws.Retention
 public import HydraStoreLaws.Execution.RetentionRelease
 public import HydraStore.DestinationReader
 public import HydraStoreNixLaws.ArtifactTransfer
-public import HydraStore.MutablePublication
 import HydraEvaluationLaws.Execution.JobPublication.Reads
 import all HydraSystemLaws.Store.PublicationRefinement
 import all HydraStore.DestinationReader
-import all HydraStore.MutablePublication
 
 /-!
 # Checking the destination for one complete selection

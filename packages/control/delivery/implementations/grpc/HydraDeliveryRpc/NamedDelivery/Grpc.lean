@@ -76,26 +76,24 @@ def decodeReply (maxBytes : Nat) (q : Request) (bytes : ByteArray) : Option Repl
 
 /-- An unavailable action or an unencodable response may follow a commit.
 Neither authorizes upload. Never retry inside the transport. -/
-def handle (maxBytes : Nat) (call : Call) : _root_.Grpc.UnaryHandler := fun bytes => do
-  let some q := decodeRequest maxBytes bytes
-    | return (ByteArray.empty, .invalidArgument "invalid delivery request")
-  let .ok reply ← (call q).toBaseIO
-    | return (ByteArray.empty, .unavailable "delivery unconfirmed")
-  let response := encodeReply reply
-  if response.size > maxBytes then
-    return (ByteArray.empty, .resourceExhausted "delivery reply exceeds limit")
-  unless decodeReply maxBytes q response == some reply do
-    return (ByteArray.empty, .unavailable "inconsistent delivery reply")
-  return (response, .ok)
-
-/-- Reject extra frames before the unary dispatcher can run the first action. -/
-def unaryHandler (service method : String) (maxBytes : Nat) (run : _root_.Grpc.UnaryHandler) :
-    H2.StreamHandler :=
-  Hydra.Transport.Grpc.serveSingleFrameUnary service method maxBytes
-    "expected one uncompressed delivery request" run
+def handle (maxBytes : Nat) (call : Call) : _root_.Grpc.UnaryHandler :=
+  Hydra.Transport.Grpc.UnaryHandlerSpec.handler {
+    decode bytes := (decodeRequest maxBytes bytes).elim (.error "invalid delivery request") .ok
+    action q := do
+      let .ok reply ← (call q).toBaseIO
+        | return .error (.unavailable "delivery unconfirmed")
+      let response := encodeReply reply
+      if response.size > maxBytes then
+        return .error (.resourceExhausted "delivery reply exceeds limit")
+      unless decodeReply maxBytes q response == some reply do
+        return .error (.unavailable "inconsistent delivery reply")
+      return .ok response
+    encode := id
+  }
 
 def handler (maxBytes : Nat) (call : Call) : H2.StreamHandler :=
-  unaryHandler service method maxBytes (handle maxBytes call)
+  Hydra.Transport.Grpc.serveSingleFrameUnary service method maxBytes
+    "expected one uncompressed delivery request" (handle maxBytes call)
 
 private def checkLimit (maxBytes : Nat) : IO Unit := do
   unless 0 < maxBytes && maxBytes ≤ UInt32.size - 1 do

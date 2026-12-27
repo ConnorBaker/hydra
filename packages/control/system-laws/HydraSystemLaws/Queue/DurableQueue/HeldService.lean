@@ -105,6 +105,7 @@ namespace Hydra.Controller.HeldService.Admission
 
 open Cslib Filter Hydra.CausalAdmission Hydra.Scheduler Hydra.SchedulerProgress
 open Hydra.GrantAuthorization (Live)
+open Hydra.Semantics.Temporal (FirstSince)
 
 variable {S L R : Type} [Fintype R] {ts : LTS S L} {states : ωSequence S} {labels : ωSequence L}
 
@@ -298,6 +299,7 @@ namespace Hydra.Controller.HeldService.Progress
 open Cslib Filter
 open Hydra.CausalAdmission Hydra.Completion Hydra.Scheduler Hydra.SchedulerProgress
 open Hydra.Controller.HeldService Hydra.Controller.HeldService.Admission
+open Hydra.Semantics.Temporal (FirstSince)
 open Hydra.StandingObligation
 
 /-- For a pending request `key` in a promised class, branch on whether every

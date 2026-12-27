@@ -124,18 +124,24 @@ def decodeReply (request bytes : ByteArray) : Except String Reply :=
   | .ok (_, command) => decodeReplyFor command request bytes
   | .error _ => .error "invalid named authority exchange"
 
+private def handlerSpec (call : Call) :
+    Hydra.Transport.Grpc.UnaryHandlerSpec (ByteArray × Route × Command) ByteArray where
+  decode bytes :=
+    ((decodeRequest bytes).mapError fun _ => "invalid named authority request").map (bytes, ·)
+  action | (bytes, route, command) => do
+    let .ok reply ← (call route command).toBaseIO
+      | return .error (.unavailable "named authority outcome unconfirmed")
+    unless command.accepts reply do
+      return .error (.unavailable "unexpected named authority result")
+    return .ok (encodeReply bytes reply)
+  encode := id
+
 /-- Interpret only validated calls. An authority error may follow a commit. -/
-def handle (call : Call) (bytes : ByteArray) : IO (ByteArray × _root_.Grpc.Status) := do
-  let .ok (route, command) := decodeRequest bytes
-    | return (ByteArray.empty, .invalidArgument "invalid named authority request")
-  let .ok reply ← (call route command).toBaseIO
-    | return (ByteArray.empty, .unavailable "named authority outcome unconfirmed")
-  unless command.accepts reply do
-    return (ByteArray.empty, .unavailable "unexpected named authority result")
-  return (encodeReply bytes reply, .ok)
+def handle (call : Call) : _root_.Grpc.UnaryHandler :=
+  (handlerSpec call).handler
 
 def register (server : _root_.Grpc.Server) (call : Call) : _root_.Grpc.Server :=
-  Hydra.Transport.Grpc.registerUnary server service method (handle call)
+  (handlerSpec call).register server service method
 
 /-- Serve a protected network. Authentication is a deployment obligation. -/
 def serve (host : String) (port : UInt16) (call : Call) : IO Unit :=

@@ -75,22 +75,13 @@ def advertiseWarm (psql file : System.FilePath) (once : Bool) : IO Unit := do
     else if once then IO.println "unchanged"
   if once then pass else poll "managed warm advertisement" interval pass
 
-inductive LostEvidenceSpec where
-  | podDefault
-  | host (provider instanceId proof : String)
-  | raw (evidence : String)
-
 def replanLostGroupM (triggerId : String) (targetClaimant : UInt64)
-    (vanishedText : String) (spec : LostEvidenceSpec) (fallback : Option UInt64) :
-    ReaderT GroupEnv IO Unit := fun env => do
+    (vanishedText : String) (spec : Option Hydra.Agent.TerminationEvidence.Spec)
+    (fallback : Option UInt64) : ReaderT GroupEnv IO Unit := fun env => do
   let vanishedActor ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse vanishedText)
   let ev ← IO.ofExcept <| match spec with
-    | .podDefault => .ok (Hydra.Agent.TerminationEvidence.podTerminated vanishedActor)
-    | .host provider inst proof =>
-      Hydra.Agent.TerminationEvidence.parseFor vanishedActor
-        s!"host-terminated:{provider}:{inst}:{vanishedActor.text}:{proof}"
-    | .raw rawEvidence =>
-      Hydra.Agent.TerminationEvidence.parseFor vanishedActor rawEvidence
+    | none => .ok (Hydra.Agent.TerminationEvidence.podTerminated vanishedActor)
+    | some s => s.resolveFor vanishedActor
   runGroupReplan env false triggerId fun tx cfg rule hist scope item key admissible fleet => do
     let openPool (claimant : UInt64) := do
       let pool ← WarmPool.Postgres.Managed.reopen tx fleet claimant
@@ -132,7 +123,7 @@ inductive SchedulerPostgresCommand where
       (requireReplacement : Bool)
   | replanQuiesced (psql file triggerId : String) (claimant fallback : UInt64)
   | replanLost (psql file triggerId : String) (claimant : UInt64) (actor : String)
-      (spec : LostEvidenceSpec) (fallback : Option UInt64)
+      (spec : Option Hydra.Agent.TerminationEvidence.Spec) (fallback : Option UInt64)
 
 def executeCommand : SchedulerPostgresCommand → IO Unit
   | .installHost file => do WarmPool.Systemd.install (← HostConfig.read file).actuator

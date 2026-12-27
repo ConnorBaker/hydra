@@ -297,22 +297,6 @@ private theorem terminal_replay_iff {bytes : ByteArray} :
 
 local notation "EvidenceLedger" => EvidenceStore UInt64 UInt64 String ByteArray
 
-/-- A reply to this command reports the exact return of the installed resolve call. -/
-public def GuardAnswer (store : EvidenceLedger) (h : DispatchHandle) (e : Evidence)
-    (bytes : ByteArray) (v t : World) (request : Request) (reply : Reply) : Prop :=
-  request = ⟨h, .complete e⟩ ∧ ∃ result, reply = .completion (.decided result) ∧
-    store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) v = .ok result t
-
-variable {store : EvidenceLedger} {v : World} {bytes : ByteArray}
-
-/-- An unchanged echo cannot change the return code or attribute a report to another dispatch. -/
-public theorem GuardAnswer.unique {other : DispatchHandle} {changed : Authorized.ResolveResult}
-    (first : GuardAnswer store h e bytes v t ⟨h, .complete e⟩ (.completion (.decided result)))
-    (second : GuardAnswer store h e bytes v t ⟨other, .complete e⟩ (.completion (.decided changed))) :
-    other = h ∧ changed = result := by
-  obtain ⟨_, _, eq, called⟩ := first; obtain ⟨same, _, eq', called'⟩ := second
-  cases same; cases eq; cases eq'; exact ⟨rfl, (EST.Out.ok.inj (called'.symm.trans called)).1⟩
-
 /-- A recovered commit followed by a paired retry replays the original guard bytes. -/
 public theorem Paired.recovered_retry {store : Authority} {g : Grant}
     {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : World} {lookup cut : Ledger} {reply : Reply}
@@ -643,10 +627,6 @@ public structure Invocation where
   output : World
   /-- Whether the controller received this response. -/
   delivered : Bool
-
-/-- Only responses heard by a controller. -/
-public def Invocation.heard (visit : Invocation) : Option Reply :=
-  if visit.delivered then some visit.reply else none
 
 /-- An intervening positive Bind or Observe against the supplied image. -/
 public def Probe (l : Listener) (scope : String) (h : DispatchHandle) (image : Image) (visit : Invocation) : Prop :=

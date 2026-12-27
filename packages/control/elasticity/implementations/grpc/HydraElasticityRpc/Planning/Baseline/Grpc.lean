@@ -81,15 +81,18 @@ def decodeReply (nonce bytes : ByteArray) : Option Pair :=
 
 /-- Supply the latest-value cell, never the sampling action. A successful
 reply must decode to that exact sample on this challenge. -/
-def handle (latest : IO (Option Pair)) : _root_.Grpc.UnaryHandler := fun bytes => do
-  let some nonce := decodeRequest bytes
-    | return (ByteArray.empty, .invalidArgument "invalid baseline challenge")
-  let .ok (some pair) ← latest.toBaseIO
-    | return (ByteArray.empty, .unavailable "no baseline observation")
-  let reply := encodeReply nonce pair
-  unless decodeReply nonce reply = some pair do
-    return (ByteArray.empty, .unavailable "baseline reply exceeds limits or failed validation")
-  return (reply, .ok)
+def handle (latest : IO (Option Pair)) : _root_.Grpc.UnaryHandler :=
+  Hydra.Transport.Grpc.UnaryHandlerSpec.handler {
+    decode bytes := (decodeRequest bytes).elim (.error "invalid baseline challenge") .ok
+    action nonce := do
+      let .ok (some pair) ← latest.toBaseIO
+        | return .error (.unavailable "no baseline observation")
+      let reply := encodeReply nonce pair
+      unless decodeReply nonce reply = some pair do
+        return .error (.unavailable "baseline reply exceeds limits or failed validation")
+      return .ok reply
+    encode := id
+  }
 
 /-- Accept exactly one uncompressed challenge on the dedicated listener. -/
 def handler (latest : IO (Option Pair)) : H2.StreamHandler :=
@@ -108,18 +111,15 @@ def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat)
 /-- A transport failure or a malformed reply leaves the sample unavailable.
 A fresh challenge can receive the same old measurement. -/
 def read (endpoint : Hydra.Transport.Grpc.Endpoint) : IO (Option Pair) := do
-  try
-    let deadline ← endpoint.deadline
-    let pair ← Hydra.Transport.Grpc.ChallengeEchoSpec.call
-      { endpoint := ⟨service, method, "baseline", maxReply, maxReceived⟩
-        maxRequestBytes := challengeSize
-        encodeRequest
-        decodeReply := fun request bytes =>
-          match decodeRequest request >>= fun nonce => decodeReply nonce bytes with
-          | some pair => .ok pair
-          | none => .error "invalid baseline reply" }
-      endpoint (some deadline)
-    if (← IO.monoMsNow) < deadline then return some pair else return none
-  catch _ => pure none
+  let deadline ← endpoint.deadline
+  let some pair ← Hydra.Transport.Grpc.ChallengeEchoSpec.tryCall
+    { endpoint := ⟨service, method, "baseline", maxReply, maxReceived⟩
+      maxRequestBytes := challengeSize
+      encodeRequest
+      decodeReply := fun request bytes =>
+        (decodeRequest request >>= fun nonce => decodeReply nonce bytes).elim
+          (.error "invalid baseline reply") .ok }
+    endpoint (some deadline) | return none
+  return if (← IO.monoMsNow) < deadline then some pair else none
 
 end Hydra.Controller.Planning.Baseline.Grpc

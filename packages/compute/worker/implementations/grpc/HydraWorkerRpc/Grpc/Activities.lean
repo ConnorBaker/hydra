@@ -101,17 +101,23 @@ private def handleAuthorized (identity : Option String) (authority : RouteAuthor
   guard (result.size ≤ 2 * 1024 * 1024)
   return result
 
+private def handlerSpec (identity : Option String) (authority : RouteAuthority)
+    (allowed : String → Bool) (lookup : Lookup) :
+    Hydra.Transport.Grpc.UnaryHandlerSpec Query ByteArray where
+  decode bytes := (decodeRequest bytes).elim (.error "invalid worker activity query") .ok
+  action q := do
+    match ← (handleAuthorized identity authority allowed lookup q).run with
+    | some result => return .ok result
+    | none => return .error (_root_.Grpc.Status.unavailable "worker activities unavailable")
+  encode := id
+
 def handle (identity : Option String) (authority : RouteAuthority)
-    (allowed : String → Bool) (lookup : Lookup) : _root_.Grpc.UnaryHandler := fun bytes => do
-  let some q := decodeRequest bytes
-    | return (ByteArray.empty, .invalidArgument "invalid worker activity query")
-  match ← (handleAuthorized identity authority allowed lookup q).run with
-  | some result => return (result, .ok)
-  | none => return (ByteArray.empty, _root_.Grpc.Status.unavailable "worker activities unavailable")
+    (allowed : String → Bool) (lookup : Lookup) : _root_.Grpc.UnaryHandler :=
+  (handlerSpec identity authority allowed lookup).handler
 
 def register (server : _root_.Grpc.Server) (identity : Option String) (authority : RouteAuthority)
     (allowed : String → Bool) (lookup : Lookup) : _root_.Grpc.Server :=
-  Hydra.Transport.Grpc.registerUnary server service method (handle identity authority allowed lookup)
+  (handlerSpec identity authority allowed lookup).register server service method
 
 def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat) (request : ByteArray) : IO ByteArray :=
   Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore

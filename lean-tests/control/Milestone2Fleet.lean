@@ -6,7 +6,7 @@ import HydraWeb.Jobsets.Remote
 import HydraWorkerLaws.TerminationEvidence
 import HydraElasticityPostgresLaws.Managed.RosterExpansion
 import HydraElasticitySchedulerPostgresLaws.WarmPool.PostgresHostGroup
-import HydraWebGatewayLaws.Jobsets.SuccessorEvaluation
+import HydraWebGatewayLaws.Jobsets.ScheduledRead
 import HydraTestSupport.Assertions
 
 open Hydra.Agent

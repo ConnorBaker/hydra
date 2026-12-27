@@ -108,19 +108,16 @@ private def runSuccessors {ε : Type} {grouped : Bool} (env : ReconcileEnv ε)
       env.cfg.managedWarmQueue.evaluationGroupBudget, some env.groupService⟩
     (if grouped then some env.hooks.encodeOffer else none)
 
-private def parseEvidenceSpec {ε : Type} (env : ReconcileEnv ε) (spec : PredecessorEvidenceSpec) :
+private def parseEvidenceSpec {ε : Type} (env : ReconcileEnv ε)
+    (spec : Option Hydra.Agent.TerminationEvidence.Spec) :
     IO (Option (Protected ε env.id) × Successor.Settlement.PredecessorEvidence) := do
   match spec with
-  | .journalQuiescent =>
+  | none =>
     pure (some (← env.route), .journalQuiescent)
-  | .host provider inst proof =>
+  | some s =>
     let suffix := ((env.id.val.drop 17).take 32).toString
     let actorId := if suffix.isEmpty then "eval-predecessor" else s!"eval-{suffix}"
-    let parsed ← IO.ofExcept (Hydra.Agent.TerminationEvidence.parse
-      s!"host-terminated:{provider}:{inst}:{actorId}:{proof}")
-    pure (none, .termination parsed)
-  | .raw rawEvidence =>
-    pure (none, .termination (← IO.ofExcept (Hydra.Agent.TerminationEvidence.parse rawEvidence)))
+    pure (none, .termination (← IO.ofExcept (s.resolveWithActor actorId)))
 
 private def keyFields (key : Hydra.Completion.Key) : List (String × Json) :=
   [("request", toJson (toString key.request)), ("generation", toJson (toString key.generation))]

@@ -92,11 +92,11 @@ public def invoke (call : Call) (q : ByteArray) : IO (ByteArray × _root_.Grpc.S
 
 private theorem invoke_eq_oneRequest (call : Call) (q : ByteArray) :
     invoke call q = Transport.Grpc.oneRequest (handle call) #[q] := by
-  unfold invoke register; dsimp only
+  unfold invoke register Transport.Grpc.UnaryHandlerSpec.register; dsimp only
   have hm : ({ _root_.Grpc.Server.empty with maxMsgSize := maxRequest } : _root_.Grpc.Server).methods = #[] :=
     Transport.Grpc.Routes.empty_methods
   rw [← show s!"/{service}/{method}" = "/hydra.authority.v1.NamedAuthority/Invoke" from rfl,
-    Transport.Grpc.Routes.lookup_registerUnary_of_empty hm]
+    Transport.Grpc.Routes.lookup_registerUnary_of_empty hm]; rfl
 
 variable {endpoint : Transport.Grpc.Endpoint} {route : Route} {h : DispatchHandle}
     {decision : Outcome} {result : Authorized.ResolveResult} {callback : Call}
@@ -150,12 +150,26 @@ public theorem Paired.resolve (paired : Paired endpoint route (.resolve h decisi
     Delivered callback x y (route, .resolve h decision) (.resolve result) := by
   obtain ⟨request, body, seen, accepted⟩ := client_received returned; obtain ⟨status, called, ok⟩ := paired request body seen
   obtain ⟨_, _, _, _, _, _, decoded, _, _⟩ := seen; obtain ⟨_, _, _, _, canonical⟩ := decodeReply_exact accepted
-  rw [invoke_eq_oneRequest, Transport.Grpc.oneRequest_singleton] at called
-  change id _; apply Triple.of_ok called; unfold handle; rw [decoded]; dsimp only; vcgen
-  all_goals dsimp only [id]
-  all_goals try (obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_ : ByteArray × _root_.Grpc.Status) = (body, status)›; cases ok; done)
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_ : ByteArray × _root_.Grpc.Status) = (body, status)›; cases ‹NamedAuthority.Reply› <;> try contradiction
-  cases resolve_injective canonical; subst_vars; exact exchange_iff.mpr ⟨‹_›, rfl⟩
+  rw [invoke_eq_oneRequest] at called
+  obtain ⟨_, ⟨reqBytes, r, cmd⟩, resp, hmsg, hdec, hact, hbytes, _⟩ :=
+    Transport.Grpc.UnaryHandlerSpec.handler_ok (spec := handlerSpec callback) called ok
+  cases hmsg
+  dsimp only [handlerSpec] at hdec hact hbytes
+  simp only [decoded, Except.mapError, Except.map, Except.ok.injEq, Prod.mk.injEq] at hdec
+  obtain ⟨rfl, rfl, rfl⟩ := hdec
+  obtain ⟨res, _, hraw, rest⟩ := EIO.bind_ok hact
+  have hraw' := EIO.lift_BaseIO_ok hraw
+  cases res with
+  | error _ => cases (EIO.pure_ok rest).1
+  | ok reply =>
+    have hcall := EIO.toBaseIO_eq_ok.mp hraw'
+    dsimp only at rest
+    split at rest
+    · obtain ⟨hresp, rfl⟩ := EIO.pure_ok rest; cases hresp
+      subst hbytes
+      cases reply <;> try contradiction
+      cases resolve_injective canonical; subst_vars; exact exchange_iff.mpr ⟨hcall, rfl⟩
+    · cases (EIO.pure_ok rest).1
 
 end
 

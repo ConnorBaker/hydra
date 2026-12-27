@@ -50,38 +50,40 @@ private def handleAuthorized (pinned : Option String) (authority : RouteAuthorit
   guard (matchesRoute route pinned authority.claimant seen)
   return receipt request
 
-def handle (pinned : Option String) (authority : RouteAuthority) (request : ByteArray) :
-    IO (ByteArray × _root_.Grpc.Status) := do
-  unless request.size ≤ maxMessage do
-    return (ByteArray.empty, .invalidArgument "oversized worker route check")
-  let .ok (route, .verify) := NamedAuthority.Grpc.decodeRequest request
-    | return (ByteArray.empty, .invalidArgument "expected a named route check")
-  match ← (handleAuthorized pinned authority route request).run with
-  | some bytes => return (bytes, .ok)
-  | none => return (ByteArray.empty, _root_.Grpc.Status.unavailable "worker route unconfirmed")
+private def handlerSpec (pinned : Option String) (authority : RouteAuthority) :
+    Hydra.Transport.Grpc.UnaryHandlerSpec (ByteArray × NamedAuthority.Route) ByteArray where
+  decode request := do
+    unless request.size ≤ maxMessage do throw "oversized worker route check"
+    let .ok (route, .verify) := NamedAuthority.Grpc.decodeRequest request
+      | throw "expected a named route check"
+    return (request, route)
+  action | (request, route) => do
+    match ← (handleAuthorized pinned authority route request).run with
+    | some bytes => return .ok bytes
+    | none => return .error (_root_.Grpc.Status.unavailable "worker route unconfirmed")
+  encode := id
+
+def handle (pinned : Option String) (authority : RouteAuthority) : _root_.Grpc.UnaryHandler :=
+  (handlerSpec pinned authority).handler
 
 def register (server : _root_.Grpc.Server) (pinned : Option String)
     (authority : RouteAuthority) : _root_.Grpc.Server :=
-  Hydra.Transport.Grpc.registerUnary server service method (handle pinned authority)
-
-private def runBoolCheck (action : OptionT IO Unit) : IO Bool :=
-  tryCatch (do return (← action.run).isSome) (fun _ => pure false)
+  (handlerSpec pinned authority).register server service method
 
 private def challengeCheck (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuthority.Route)
     (label : String) (limit : Nat) (encode : ByteArray → ByteArray)
-    (accept : ByteArray → ByteArray → Bool) : IO Bool :=
-  runBoolCheck do
-    let deadline ← OptionT.lift endpoint.deadline
-    OptionT.lift <| Hydra.Transport.Grpc.ChallengeEchoSpec.call
-      { endpoint := ⟨service, method, label, limit, maxReceived⟩
-        maxRequestBytes := limit
-        encodeRequest := encode
-        validRequest := fun request =>
-          ReservationScope.valid route.history && ReservationScope.valid route.scope && request.size ≤ limit
-        decodeReply := fun request bytes =>
-          if accept request bytes then .ok () else .error s!"invalid {label} receipt" }
-      endpoint (some deadline)
-    guard ((← OptionT.lift IO.monoMsNow) < deadline)
+    (accept : ByteArray → ByteArray → Bool) : IO Bool := do
+  let deadline ← endpoint.deadline
+  let some () ← Hydra.Transport.Grpc.ChallengeEchoSpec.tryCall
+    { endpoint := ⟨service, method, label, limit, maxReceived⟩
+      maxRequestBytes := limit
+      encodeRequest := encode
+      validRequest := fun request =>
+        ReservationScope.valid route.history && ReservationScope.valid route.scope && request.size ≤ limit
+      decodeReply := fun request bytes =>
+        if accept request bytes then .ok () else .error s!"invalid {label} receipt" }
+    endpoint (some deadline) | return false
+  return (← IO.monoMsNow) < deadline
 
 /-- Use a fresh challenge for each physical call. A missing, malformed or
 late reply yields no positive observation. -/

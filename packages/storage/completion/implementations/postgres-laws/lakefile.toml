@@ -33,10 +33,6 @@ name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
 
 [[require]]
-name = "hydra-lib-semantics"
-path = "../../../../foundation/semantics"
-
-[[require]]
 name = "hydra-lib-sql-postgres"
 path = "../../../../substrates/sql/implementations/postgres"
 

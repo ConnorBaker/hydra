@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
-def run(pg, lean, evaluator, pg_bin, drop_reply, worker, drop_claim, root):
+def run(pg, lean, evaluator, pg_bin, worker, drop_claim, root):
     spec = {"pg": pg_bin, "root": root}
     old, new = pg.OLD, pg.NEW
     psql = Path(pg_bin) / "psql"
@@ -63,7 +63,7 @@ def run(pg, lean, evaluator, pg_bin, drop_reply, worker, drop_claim, root):
         pg.sql(spec, new, "SELECT pg_wal_replay_pause()")
         pg.wait_for("paused replay", lambda: pg.query(spec, new,
                     "SELECT pg_get_wal_replay_pause_state()") == "paused")
-        drive(evaluator, old, "lose-reply", drop_reply)
+        drive(evaluator, old, "lose-reply")
         drive(worker, old, "lose-reply", drop_claim)
         expected = history(old)
         # This fixture controls every writer. All fixture clients have exited.
@@ -93,8 +93,7 @@ def run(pg, lean, evaluator, pg_bin, drop_reply, worker, drop_claim, root):
         # A cached endpoint remains unusable by the journal role after restart.
         pg.pg(spec, "pg_ctl", "-D", root / old, "-w", "-l", root / f"{old}.log", "start")
         assert pg.query(spec, old, "SELECT 1") == "1"
-        refused = pg.sql(spec, old, "SELECT hydra_evaluation_journal.begin_attempt(9, 9, '')",
-                         pg.ROLE, check=False)
+        refused = pg.sql(spec, old, "SELECT 1", pg.ROLE, check=False)
         assert refused.returncode != 0 and "pg_hba.conf rejects connection" in refused.stderr
         assert history(old) == expected
         print("Both evaluator decisions and the held launch survived promotion. "
@@ -107,7 +106,7 @@ def run(pg, lean, evaluator, pg_bin, drop_reply, worker, drop_claim, root):
 
 
 if __name__ == "__main__":
-    fixture, lean, evaluator, pg_bin, drop_reply, worker, drop_claim = sys.argv[1:]
+    fixture, lean, evaluator, pg_bin, worker, drop_claim = sys.argv[1:]
     with tempfile.TemporaryDirectory(prefix="pgj-", dir=os.environ["TMPDIR"]) as work:
-        run(SimpleNamespace(**runpy.run_path(fixture)), lean, evaluator, pg_bin, drop_reply,
+        run(SimpleNamespace(**runpy.run_path(fixture)), lean, evaluator, pg_bin,
             worker, drop_claim, Path(work).resolve())

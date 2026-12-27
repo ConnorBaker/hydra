@@ -52,18 +52,36 @@ private def command (program : String) (config : Json) (file name : String) : IO
   check (reply.exitCode == 0) s!"{name} failed: {reply.stderr}"
   return reply.stdout.trimAscii.toString
 
-private def authorities (psql loseAppend loseSeal : System.FilePath) (config : PostgresJournal.Config)
+private def dropArmedSession (base : Hydra.Sql.Session) (armed : IO.Ref Bool) : Hydra.Sql.Session :=
+  ⟨fun readOnly repeatableRead act => do
+    if !readOnly && (← armed.modifyGet fun b => (b, false)) then
+      base.withTx false repeatableRead fun tx => do
+        discard <| act tx
+        tx.execSql "COMMIT; SELECT pg_terminate_backend(pg_backend_pid());"
+        throw (IO.userError "unreachable: expected backend termination")
+    else
+      base.withTx readOnly repeatableRead act⟩
+
+private def authorities (psql : System.FilePath) (config : PostgresJournal.Config)
     (id : JournalAuthority.Id) (cap : Nat) : IO (PostgresJournal.Protected id) := do
-  let openAt := fun exe => PostgresJournal.openProtected exe config id cap (some cap)
-  let h ← openAt psql
+  let svc := (⟨config.service, config.serviceFile⟩ : Hydra.Sql.Postgres.ServiceTarget).connection psql
+  let armed ← IO.mkRef false
+  let sess := dropArmedSession svc.session armed
+  let h ← PostgresJournal.openProtectedSession sess config id cap (some cap)
   let a : Attempt := ⟨10,0⟩
   let src := "binding".toUTF8
   let row := "report".toUTF8
   let terminal := Journal.Terminal.mk 1 "outcome".toUTF8
   check ((← h.store.begin a src) == .created) "missing Begin"
-  reject ((← openAt loseAppend).store.append a 0 row)
+  armed.set true
+  match ← (h.store.append a 0 row).toBaseIO with
+  | .ok _ => throw (IO.userError "expected backend termination on append reply loss")
+  | .error err => check (!err.toString.contains "unreachable") s!"unexpected error: {err}"
   check ((← h.store.append a 0 row) == .replayed) "lost append receipt created a second row"
-  reject ((← openAt loseSeal).store.seal a terminal)
+  armed.set true
+  match ← (h.store.seal a terminal).toBaseIO with
+  | .ok _ => throw (IO.userError "expected backend termination on seal reply loss")
+  | .error err => check (!err.toString.contains "unreachable") s!"unexpected error: {err}"
   check ((← h.store.seal a terminal) == .replayed) "lost seal receipt changed a marker"
   let .page page ← h.reader.reader.readPage a 0 2 | throw (IO.userError "missing committed report")
   check (page.source == src && page.reports.map (·.report) == #[row] && page.terminal == some terminal)
@@ -220,11 +238,11 @@ private def testListenerDrain (program barrierProducer : String) (dir : System.F
           s!"L1 drain replay differed: {d1Replay.stdout}"
 
 def main (args : List String) : IO Unit := IO.FS.withTempDir fun dir => do
-  let (psql, serviceFile, loseAppend, loseSeal, program, producer, sqlite, barrierProducer?) ←
+  let (psql, serviceFile, program, producer, sqlite, barrierProducer?) ←
     match args with
-    | [p, s, la, ls, prog, prod, sq] => pure (p, s, la, ls, prog, prod, sq, none)
-    | [p, s, la, ls, prog, prod, sq, bp] => pure (p, s, la, ls, prog, prod, sq, some bp)
-    | _ => throw (IO.userError "expected psql, services, two fault clients, evaluator, producer, sqlite3[, barrier-producer]")
+    | [p, s, prog, prod, sq] => pure (p, s, prog, prod, sq, none)
+    | [p, s, prog, prod, sq, bp] => pure (p, s, prog, prod, sq, some bp)
+    | _ => throw (IO.userError "expected psql, services, evaluator, producer, sqlite3[, barrier-producer]")
   let target : PostgresJournal.Config := ⟨"evaluator", serviceFile, 0⟩
   let cap := 65536
   let file := (dir / "service.json").toString
@@ -240,7 +258,7 @@ def main (args : List String) : IO Unit := IO.FS.withTempDir fun dir => do
   reject (command program (config.setObjVal! "journal" (toJson localFile)) file "--provision-journal")
   let raw ← command program config file "--provision-journal"
   let id ← IO.ofExcept (JournalAuthority.parse raw)
-  let h ← authorities psql loseAppend loseSeal target id cap
+  let h ← authorities psql target id cap
   let config := config.setObjVal! "prelaunchAuthority" (toJson raw)
   IO.FS.writeFile file config.compress
   check ((← h.store.begin ⟨14,0⟩ "open".toUTF8) == .created) "missing open attempt"

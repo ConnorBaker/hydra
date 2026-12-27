@@ -63,24 +63,28 @@ def decodeReply (limit : Nat) (q : Request) (payload : ByteArray) : Option (Opti
 /-- The operator resolves selections to preconfigured local paths. The
 full protected occurrence is compared before disclosing the entry. -/
 def handle (limit : Nat) (resolve : Issuance.Selection → String → Option System.FilePath) :
-    _root_.Grpc.UnaryHandler := fun payload => do
-  let some q := decodeRequest limit payload
-    | return (.empty, .invalidArgument "invalid archive request")
-  let some path := resolve q.selection q.receiver
-    | return (.empty, .permissionDenied "unconfigured publication")
-  let .ok event ← (loadAck path).toBaseIO
-    | return (.empty, .unavailable "unconfirmed publication")
-  unless matchesRequest q event do return (.empty, .unavailable "changed publication")
-  let reply := encodeReply q event
-  if reply.size > limit then return (.empty, .resourceExhausted "archive reply exceeds limit")
-  return (reply, .ok)
+    _root_.Grpc.UnaryHandler :=
+  Hydra.Transport.Grpc.UnaryHandlerSpec.handler {
+    decode payload := (decodeRequest limit payload).elim (.error "invalid archive request") .ok
+    action q := do
+      let some path := resolve q.selection q.receiver
+        | return .error (.permissionDenied "unconfigured publication")
+      let .ok event ← (loadAck path).toBaseIO
+        | return .error (.unavailable "unconfirmed publication")
+      unless matchesRequest q event do return .error (.unavailable "changed publication")
+      let reply := encodeReply q event
+      if reply.size > limit then return .error (.resourceExhausted "archive reply exceeds limit")
+      return .ok reply
+    encode := id
+  }
 
 def serve (host : String) (port : UInt16) (limit : Nat)
     (resolve : Issuance.Selection → String → Option System.FilePath) : IO Unit := do
   unless port != 0 && 0 < limit && limit < UInt32.size do
     throw (IO.userError "invalid publication archive port or limit")
   Hydra.Transport.Grpc.listenH2c {host, port}
-    (Grpc.unaryHandler service method limit (handle limit resolve))
+    (Hydra.Transport.Grpc.serveSingleFrameUnary service method limit
+      "expected one uncompressed delivery request" (handle limit resolve))
 
 /-- Resolve a single historical association. The receiving call must
 share the caller's absolute deadline and authenticate a separate peer. -/

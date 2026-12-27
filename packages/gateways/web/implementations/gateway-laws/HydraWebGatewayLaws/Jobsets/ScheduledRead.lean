@@ -140,18 +140,106 @@ private theorem unique {α : Type} {resolve : α → DurableEvaluator.Resolver B
   unique_openAt (expectedSource := none) opened
 
 /-- The connection starts in the report callback’s final state. The pull
-uses the selected endpoint and retains the original attempt and source. -/
+uses the selected endpoint and retains the target attempt and source. -/
 public def Served (session : DurableEvaluator.Session ByteArray) (routes : Array RemoteEvaluator) (authority : String)
     (run : DurableReceipt) (marker : Journal.Terminal EvaluationOutcome) (s t : Token)
-    (reconstructionBytes : Nat := Grpc.maxReportBytes) : Prop :=
+    (reconstructionBytes : Nat := Grpc.maxReportBytes)
+    (attempt : Option Journal.Attempt := none) (expectedSource : Option ByteArray := none)
+    (successor : Bool := false) : Prop :=
   ∃ route, routes.filter (fun r => r.authority == authority) = #[route] ∧
+    (successor = true → JournalAuthority.valid route.authority ∧
+      ∀ original, run.binding.producer.authority = some original → original ≠ route.authority) ∧
     ∃ id : JournalAuthority.Id, id.val = authority ∧
-    ∃ encode u, (IetsDurableEvaluator.observer route.authority route.endpoint authority encode
-      reconstructionBytes).connect run s = .ok session u ∧
+    ∃ encode u, (IetsDurableEvaluator.observerAt route.authority route.endpoint authority
+      attempt expectedSource successor encode reconstructionBytes).connect run s = .ok session u ∧
       session.observe u = .ok (.ok (.sealed marker)) t ∧
       ∃ provider, Pull (IetsDurableEvaluator.journal provider
-      (Grpc.readerAtAuthority route.endpoint id reconstructionBytes).reader) run.attempt
-      run.binding.producer.reportSource marker u t
+      (Grpc.readerAtAuthority route.endpoint id reconstructionBytes).reader)
+      (attempt.getD run.attempt) (expectedSource.getD run.binding.producer.reportSource) marker u t
+
+private theorem observerAt_available_iff (authority endpoint winner attempt expectedSource successor encode)
+    (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
+    (IetsDurableEvaluator.observerAt authority endpoint winner attempt expectedSource successor encode
+      reconstructionBytes).available run ↔
+      run.binding.producer.shards = none ∧ winner = authority ∧
+      (if successor then
+        JournalAuthority.valid authority ∧
+          ∀ original, run.binding.producer.authority = some original → original ≠ authority
+       else
+        run.binding.producer.authority = some authority ∨
+          (run.binding.producer.authority = none ∧ JournalAuthority.valid authority)) ∧
+      run.binding.producer.operation.isSome := by
+  cases successor <;> cases h : run.binding.producer.authority <;>
+    simp [IetsDurableEvaluator.observerAt, IetsDurableEvaluator.journalResolverAt,
+      IetsDurableEvaluator.accepts, IetsDurableEvaluator.acceptsSuccessor, h, bne_iff_ne, and_assoc]
+
+private theorem observerAt_connected {authority endpoint winner attempt expectedSource successor encode reconstructionBytes}
+    {run : DurableReceipt} {s t : Token} {attached : DurableEvaluator.Session ByteArray}
+    (ok : (IetsDurableEvaluator.observerAt authority endpoint winner attempt expectedSource successor encode
+      reconstructionBytes).connect run s = .ok attached t) :
+    ∃ provider route v,
+      ∃ ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray,
+        EvaluationAdmission.endpointFor authority endpoint reconstructionBytes v = .ok route t ∧
+        attached = (match attempt with
+          | none => DurableEvaluator.session run ev
+          | some target => DurableEvaluator.sessionAt run target ev) ∧
+        ev.source = expectedSource.getD run.binding.producer.reportSource ∧
+        ev.reader = IetsDurableEvaluator.journal provider route.reader := by
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok ok; unfold IetsDurableEvaluator.observerAt IetsDurableEvaluator.journalResolverAt
+  cases attempt <;> (set_option experimental.vcgen true in vcgen; simp_all [EIO.pure_ok_iff])
+  all_goals exact ⟨_, _, ⟨_, ‹EvaluationAdmission.endpointFor _ _ _ _ = _›⟩, _, by subst_vars; rfl, rfl, rfl⟩
+
+private theorem servedAt {winner : String} {attempt : Option Journal.Attempt}
+    {expectedSource : Option ByteArray} {successor : Bool} {encode}
+    (eligible : successor = true ∨ run.binding.producer.authority = none ∨ JournalAuthority.valid winner)
+    (opened : (DurableEvaluator.Resolver.combine (routes.map fun route =>
+      IetsDurableEvaluator.observerAt route.authority route.endpoint winner attempt expectedSource successor
+        encode reconstructionBytes)).openAt run expectedSource s = .ok session u)
+    (observed : session.observe u = .ok (.ok (.sealed marker)) t) :
+    session.receipt = run ∧ session.source = expectedSource.getD run.binding.producer.reportSource ∧
+      Served session routes winner run marker s t reconstructionBytes attempt expectedSource successor := by
+  obtain ⟨route, one, available, call⟩ := unique_openAt opened
+  obtain ⟨shards, rfl, modeOk, op⟩ :=
+    (observerAt_available_iff route.authority route.endpoint winner attempt expectedSource successor
+      encode run reconstructionBytes).mp available
+  have valid : JournalAuthority.valid route.authority := by
+    cases successor with
+    | true => exact modeOk.1
+    | false =>
+      rcases eligible with absurd | openRoster | valid
+      · cases absurd
+      · simpa [openRoster] using modeOk
+      · exact valid
+  obtain ⟨provider, _, _, _, served, hSess, src, reader⟩ := observerAt_connected call
+  have markerPrefix := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
+  unfold EvaluationAdmission.endpointFor at served
+  simp only [markerPrefix, ite_true, JournalAuthority.parse, valid, dite_true,
+    EIO.bind_ok_iff, IO.ofExcept_ok_iff, EIO.pure_ok_iff] at served
+  obtain ⟨_, _, ⟨⟨_⟩, rfl⟩, rfl, _⟩ := served
+  have pull : Pull (IetsDurableEvaluator.journal provider
+      (Grpc.readerAtAuthority route.endpoint ⟨route.authority, valid⟩ reconstructionBytes).reader)
+      (attempt.getD run.attempt) (expectedSource.getD run.binding.producer.reportSource) marker u t := by
+    cases attempt with
+    | none =>
+      subst hSess; have p := session_pull observed; rw [src, reader] at p
+      simpa only [Option.getD_none, RemoteEvaluationWork.Endpoint.grpcProtected,
+        RemoteEvaluationWork.Endpoint.reader, RemoteEvaluationWork.Protected.grpc,
+        EvaluationAdmission.claimant] using p
+    | some target =>
+      subst hSess; have p := sessionAt_pull observed; rw [src, reader] at p
+      simpa only [Option.getD_some, RemoteEvaluationWork.Endpoint.grpcProtected,
+        RemoteEvaluationWork.Endpoint.reader, RemoteEvaluationWork.Protected.grpc,
+        EvaluationAdmission.claimant] using p
+  have hReceipt : session.receipt = run := by cases attempt <;> subst hSess <;> rfl
+  have hSource : session.source = expectedSource.getD run.binding.producer.reportSource := by
+    cases attempt <;> subst hSess <;> exact src
+  refine ⟨hReceipt, hSource, route, ?_, fun hs => by simpa [hs] using modeOk, ⟨_, valid⟩, rfl, encode, _, call, observed, provider, pull⟩
+  convert one using 2; funext r; apply Bool.eq_iff_iff.mpr
+  simp only [observerAt_available_iff, shards, op, beq_iff_eq]
+  cases successor with
+  | true => exact ⟨fun h => by rw [h]; exact ⟨trivial, rfl, modeOk, trivial⟩, fun h => h.2.1.symm⟩
+  | false => grind
 
 private theorem served {winner encode}
     (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid winner)
@@ -160,21 +248,9 @@ private theorem served {winner encode}
         .ok session u)
     (observed : session.observe u = .ok (.ok (.sealed marker)) t) :
     session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
-      Served session routes winner run marker s t reconstructionBytes := by
-  obtain ⟨route, one, available, call⟩ := unique opened
-  obtain ⟨shards, rfl, allowed, op⟩ :=
-    (IetsDurableEvaluator.observer_available route.authority route.endpoint winner encode run reconstructionBytes).mp available
-  have valid : JournalAuthority.valid route.authority := by
-    rcases eligible with openRoster | valid <;> [simpa [openRoster] using allowed; exact valid]
-  obtain ⟨provider, _, _, _, served, rfl, src, reader⟩ := IetsDurableEvaluator.observer_connected call
-  have marker := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
-  unfold EvaluationAdmission.endpointFor at served
-  simp only [marker, ite_true, JournalAuthority.parse, valid, dite_true, EIO.bind_ok_iff, IO.ofExcept_ok_iff, EIO.pure_ok_iff] at served
-  obtain ⟨_, _, ⟨⟨_⟩, rfl⟩, rfl, rfl⟩ := served
-  have pull := session_pull observed; rw [src, reader] at pull
-  refine ⟨rfl, src, route, ?_, ⟨_, valid⟩, rfl, encode, _, call, observed, provider, pull⟩
-  convert one using 2; funext r; apply Bool.eq_iff_iff.mpr
-  simp only [IetsDurableEvaluator.observer_available, shards, op, beq_iff_eq]; grind
+      Served session routes winner run marker s t reconstructionBytes :=
+  by simpa [Option.getD_none] using
+    servedAt (attempt := none) (expectedSource := none) (successor := false) (.inr eligible) opened observed
 
 variable {grant : NamedQueue.EvaluationGrant} {found : Rows}
 
@@ -296,5 +372,41 @@ public theorem attributed {token : ByteArray} {admitted : Ledger → Prop}
   obtain rfl : req = request := by simpa using listed
   rw [same, source, ProducerBinding.reportSource, original]
   exact ⟨req, work, offered, ⟨before, after, read⟩, ⟨ledger, valid, saved⟩, decoded, route, protectedMode, attempt, profile, bytes, op, binding⟩
+
+/-- For an assignment-1 grant with a resolved successor attempt,
+`RemoteEvaluator.inspectAttempt` routes to the unique matching successor
+authority and pulls from its endpoint at the successor attempt and source. -/
+public theorem inspectAttempt_routes_successor
+    {attemptCb : DurableReceipt → IO (Option Journal.Attempt)}
+    {producerSource : DurableReceipt → IO (Option ByteArray)}
+    {succAttempt : Journal.Attempt}
+    (succGrant : grant.assignment = 1)
+    (ok : RemoteEvaluator.inspectAttempt routes assignment attemptCb run reconstructionBytes producerSource s =
+      .ok (some (grant, found, .ok (session, .ok (.sealed marker)))) t)
+    (pinned : ∀ u v a, assignment run s = .ok (some (grant, found)) u →
+      attemptCb run u = .ok a v → a = some succAttempt) :
+    ∃ u v w targetSource,
+      assignment run s = .ok (some (grant, found)) u ∧
+      attemptCb run u = .ok (some succAttempt) v ∧
+      producerSource run v = .ok targetSource w ∧
+      session.receipt = run ∧
+      session.source = targetSource.getD run.binding.producer.reportSource ∧
+      Served session routes grant.authority run marker w t reconstructionBytes
+        (some succAttempt) targetSource true := by
+  unfold RemoteEvaluator.inspectAttempt RemoteEvaluator.inspectAttemptWith at ok
+  simp only [Bool.not_true, Bool.false_or] at ok
+  obtain ⟨ans, u, hAssign, ok⟩ := EIO.bind_ok ok
+  cases ans with | none => cases (EIO.pure_ok ok).1 | some gr =>
+    rcases gr with ⟨grGrant, grRows⟩
+    dsimp only at ok; obtain ⟨a, v, hAttempt, ok⟩ := EIO.bind_ok ok
+    obtain ⟨targetSource, w, hSource, ok⟩ := EIO.bind_ok ok; obtain ⟨res, z, hBase, ok⟩ := EIO.bind_ok ok
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok; cases hEq; have ha := pinned u v a hAssign hAttempt; subst ha
+    have hAction := EIO.lift_toBaseIO_ok hBase
+    rw [succGrant] at hAction; simp only [Option.isNone_some, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hAction
+    obtain ⟨sess, x, hOpen, hObs⟩ := EIO.bind_ok hAction; obtain ⟨obs, y, hRead, hRet⟩ := EIO.bind_ok hObs
+    obtain ⟨hPair, rfl⟩ := EIO.pure_ok hRet; cases hPair
+    have hs := servedAt (attempt := some succAttempt) (expectedSource := targetSource) (successor := true)
+      (.inl rfl) hOpen hRead
+    exact ⟨u, v, w, targetSource, hAssign, hAttempt, hSource, hs.1, hs.2.1, hs.2.2⟩
 
 end Hydra.Web.Jobsets.ScheduledRead

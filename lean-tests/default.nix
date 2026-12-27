@@ -37,7 +37,6 @@ let
     deadlineClient
     dropPostgresReply
     dropLaunchReply
-    dropPrelaunchReply
     dropNativeInsertReply
     managedWorkerSystemd
     managedWorkerNix
@@ -264,13 +263,12 @@ let
     echo "Checking PostgreSQL evaluation journal recovery after a lost reply"
     "$pg_bin/createdb" evaluation_prelaunch
     PGDATABASE=evaluation_prelaunch check_lean --run ${./compute/PostgresPrelaunch.lean} seed "$pg_bin/psql"
-    PGDATABASE=evaluation_prelaunch check_lean --run ${./compute/PostgresPrelaunch.lean} lose-reply ${dropPrelaunchReply}
+    PGDATABASE=evaluation_prelaunch check_lean --run ${./compute/PostgresPrelaunch.lean} lose-reply "$pg_bin/psql"
     echo "Checking two evaluator peers on one protected PostgreSQL journal"
     "$pg_bin/createdb" evaluator_peers
     printf '[evaluator]\nhost=%s\nport=%s\ndbname=evaluator_peers\nuser=%s\n' \
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/evaluator-peers.conf"
     check_lean --run ${./compute/PostgresEvaluator.lean} "$pg_bin/psql" "$TMPDIR/evaluator-peers.conf" \
-      ${dropPostgresReply "appended"} ${dropPostgresReply "sealed"} \
       ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} ${pkgs.sqlite.bin}/bin/sqlite3 ${preReportBarrierProducer}
     echo "Checking disjoint SQLite and PostgreSQL registry allocations across restart"
     "$pg_bin/createdb" invocation_ranges_used
@@ -699,7 +697,7 @@ let
     echo "Checking evaluator decisions and a held launch after PostgreSQL promotion"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
       ${pkgs.python3}/bin/python3 ${./control/PostgresPrelaunchPromotion.py} ${./compute/PostgresPromotion.py} \
-      ${leanLibrary}/bin/hydra-lean ${./compute/PostgresPrelaunch.lean} ${pkgs.postgresql}/bin ${dropPrelaunchReply} \
+      ${leanLibrary}/bin/hydra-lean ${./compute/PostgresPrelaunch.lean} ${pkgs.postgresql}/bin \
       ${./compute/PostgresLaunchRecovery.lean} ${dropLaunchReply}
     echo "Checking promotion with an applied WAL watermark and persistent writer fence"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \

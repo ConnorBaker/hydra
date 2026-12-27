@@ -11,10 +11,6 @@ import all HydraQueueNix.Planning.WorkerLocality.Roster.Refine
 import all HydraQueueNix.Planning.WorkerLocality
 import all HydraQueue.Planning.WorkerLocality.Roster
 import all HydraPlanningLaws.Forecast.Locality.Coverage
-import Mathlib.Data.List.Monad
-import Mathlib.Data.List.Sections
-import Std.Data.HashSet.Lemmas
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 
 /-! Compare the pure selection and missing-path pricing inside a roster window
 against the exhaustive reference and joint inventory for one accepted roster. -/
@@ -58,22 +54,6 @@ public theorem captured (made : request? config policy offers inc invocation cut
   refine ⟨scope row hr, t, eq.symm, ?_⟩
   rw [← eq, Grouped.destination_target, t.claimant]
   rfl
-
-private def paths (r : Accepted q) (k : UInt64) (root : String) : Option (Finset String) :=
-  (r.val.find? fun row =>
-    row.item.grant.request.claimant == k && row.item.root == root).map fun row =>
-      (row.missing.toList.map Prod.fst).toFinset
-
-private def size (r : Accepted q) (p : String) : Option Nat :=
-  ((r.val.flatMap Reply.missing).find? (·.1 == p)).map Prod.snd
-
-/-- Lower the checked rows to the bounded reference. Only a measured
-empty missing set can supply a zero-cost root. -/
-public def observation (offers : Capture) (r : Accepted q) : Locality.Grouped.Observation where
-  snapshotId := q.scope.snapshot.id
-  destination := destination offers
-  inventory := ⟨fun k root => (paths r k root).getD ∅, fun p => (size r p).getD 0⟩
-  measured k root := (paths r k root).isSome
 
 end CaptureObservation
 

@@ -287,7 +287,6 @@ in
   '';
 
   dropLaunchReply = dropPostgresReply "acquired";
-  dropPrelaunchReply = dropPostgresReply "created";
 
   managedWorkerSystemd = pkgs.writeShellScript "managed-worker-test-systemd" ''
     test -z "''${PGPASSWORD+x}" || exit 30

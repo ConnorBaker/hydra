@@ -300,18 +300,6 @@ public theorem Recovered.calls {h : Handle OperationId Claimant Descriptor} {out
   obtain ⟨j, m, recover, permission, x, route, configured, read, same, result⟩ := saved
   rw [Acquired, route] at claimed; exact ⟨j, m, recover, permission, x, configured, claimed, read, same, result⟩
 
-private theorem recover_or_local {h : Handle OperationId Claimant Descriptor} {phase : Phase} {output : Output}
-    (observed : worker.observe h a = .ok (some ⟨phase, some (.ok output)⟩) b) :
-    ∃ x y row, worker.verify a = .ok () x ∧ worker.observeLocal h x = ⟨some row, y⟩ ∧
-      row.phase = phase ∧ ((row.reply = some (.ok output) ∧ y = b) ∨
-        (row.reply.any (·.isOk) = false ∧ worker.Recovered h output y b)) := by
-  obtain ⟨x, y, row, valid, localIO, rfl, ⟨eqRow, rfl | empty⟩ |
-      ⟨empty, _, _, j, boundary, recover, permission, w, out, managed, configured, read, same, got, eq⟩⟩ :=
-    observe_cases observed
-  · exact ⟨x, y, row, valid, localIO, rfl, .inl ⟨congrArg (·.reply) eqRow, rfl⟩⟩
-  · rw [eqRow] at empty; cases empty
-  · cases eq; exact ⟨x, y, row, valid, localIO, rfl, .inr ⟨empty, _, _, _, _, _, managed, configured, read, same, got⟩⟩
-
 /-- The first exact hit retains its action between the Start write
 and the observation's locked read. Require phase continuity separately
 when no retirement intervenes. Index and unrelated entries can change.
@@ -328,65 +316,6 @@ public def Carries (worker : Worker OperationId Claimant Descriptor Output Decis
     ∀ m before n after, findExact updated h = some (m, before) →
       findExact (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
         some (n, after) → after.action = before.action ∧ (keepPhase → after.phase = before.phase)
-
-private theorem get_row {h : Handle OperationId Claimant Descriptor}
-    {row : Entry OperationId Claimant Descriptor Output} {i x value}
-    (hit : findExact (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
-      some (i, row))
-    (seen : (worker.observeLocal h x).val = some value) :
-    value = (row.observe (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).state).val := by
-  unfold observeLocal at seen
-  rw [Mutex.atomically_BaseIO_val, AtomicT.bind_apply, AtomicT.get_apply, BaseIO.bind_eq, hit] at seen
-  dsimp only at seen; rw [AtomicT.map_lift_BaseIO_val] at seen; exact (Option.some.inj seen).symm
-
-/-- Sample the task posted by the worker. -/
-@[expose] public def Sampled (task : Task (Except IO.Error Output)) (x : World) : Option (Except IO.Error Output) :=
-  let check := IO.hasFinished task x
-  if check.val then some (IO.wait task check.state).val else none
-
-omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
-private theorem sample_action {row : Entry OperationId Claimant Descriptor Output}
-    {task : Task (Except IO.Error Output)} (action : row.action = some task) (x : World) :
-    (row.observe x).val.reply = Sampled task x := by
-  unfold Entry.observe Sampled; simp only [action, BaseIO.bind_eq]
-  cases IO.hasFinished task x with | mk done u => cases done <;> simp [BaseIO.bind_eq, BaseIO.pure_eq, BaseIO.map_eq]
-
-/-- Task submitted at this worker and claim boundary. -/
-public def submitted (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (h : Handle OperationId Claimant Descriptor) (v : World) : Task (Except IO.Error Output) :=
-  (IO.asTask (worker.execute h) (prio := .dedicated) v).val
-
-/-- The cache verification, point just after reading under lock, and local
-observation result before any attempt to recover managed output. -/
-public def AtSample (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (h : Handle OperationId Claimant Descriptor) (a x y : World) : Prop :=
-  ∃ z, worker.verify a = .ok () z ∧
-    (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock z).state).state = x ∧
-    (worker.observeLocal h z).state = y
-
-/-- Provenance of a successful worker result, including its task and the
-actual sample boundary. Recovery can mask an unfinished or failed action. -/
-@[expose] public def Origin (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (h : Handle OperationId Claimant Descriptor) (output : Output) (s t a b : World) : Prop :=
-  ∃ u v x y, worker.Acquired h u v ∧ worker.Handoff h s u v t ∧ worker.AtSample h a x y ∧
-    ((Sampled (worker.submitted h v) x = some (.ok output) ∧ y = b) ∨
-      ((Sampled (worker.submitted h v) x).any (·.isOk) = false ∧ worker.Recovered h output y b))
-
-/-- Derive the phase and the alternative sources of a positive reply. -/
-public theorem start_origin {h : Handle OperationId Claimant Descriptor} {keepPhase : Bool} {phase : Phase} {output : Output}
-    (began : worker.start h s = .ok .started t) (journal : worker.Journaled)
-    (preserved : worker.Carries h s t a keepPhase)
-    (observed : worker.observe h a = .ok (some ⟨phase, some (.ok output)⟩) b) :
-    (keepPhase → phase = .active) ∧ worker.Origin h output s t a b := by
-  obtain ⟨u, v, claimed, handed⟩ := start_handoff began journal
-  obtain ⟨x, y, localRow, valid, seen, eq, why⟩ := recover_or_local observed
-  obtain ⟨rows, i, row, _, written, read, old, pending, rfl, hit, write, release⟩ := handed
-  have snapshot := congrArg ST.Out.val seen; obtain ⟨_, n, after, rfl, found, _⟩ := local_read snapshot
-  obtain ⟨task, unchanged⟩ := preserved rows i row u v written x read old pending claimed write release valid _ _ _ _ hit found
-  cases get_row found snapshot; rw [sample_action task] at why
-  exact ⟨fun kept => eq.symm.trans ((phase_eq _ _).trans (unchanged kept)), u, v, _, y, claimed,
-    ⟨rows, i, row, _, written, read, old, pending, rfl, hit, write, release⟩,
-    ⟨x, valid, rfl, congrArg ST.Out.state seen⟩, why⟩
 
 /-- A locked cache image in array order. Include every entry so that a
 read cannot silently skip an earlier conflicting binding. Task equality

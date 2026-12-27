@@ -403,37 +403,6 @@ private theorem callChecked_split {α : Type} {limit : Nat}
     | error msg => exact .inr (.inl ⟨msg, w, hok, last⟩)
     | ok result => exact .inr (.inr ⟨result, w, hok, framed_of hok, last⟩)
 
-/-- Decompose a `UnaryEndpoint.receiveChecked` invocation into its transport
-error, framing/decoding error, non-OK gRPC status, or framed OK decoded reply. -/
-public theorem receiveChecked_observed {α : Type} {limit : Nat}
-    {call : IO (Except String _root_.Grpc.CallResult)}
-    (framed_of : ∀ {result u v}, call u = .ok (.ok result) v → Framed limit result)
-    {decode : ByteArray → Except String α} {answer : Except UnaryError α} {u t : Token}
-    {R : Except UnaryError α → Prop}
-    (rest : UnaryEndpoint.receiveChecked call decode u = .ok answer t)
-    (onOk : ∀ {a result}, answer = .ok a → call u = .ok (.ok result) t →
-      Framed limit result → result.status.code = .ok → decode result.message = .ok a → R answer)
-    (onStatus : ∀ {status result}, answer = .error (.rpc status) →
-      call u = .ok (.ok result) t → Framed limit result →
-      result.status = status → status.code ≠ .ok → R answer)
-    (onTransport : ∀ {cause}, answer = .error (.transport cause.toString) →
-      call u = .error cause t → R answer)
-    (onInvalidReply : ∀ {msg}, answer = .error (.invalidReply msg) → R answer) :
-    R answer := by
-  rcases callChecked_split framed_of rest with
-    ⟨cause, _, herr, last⟩ | ⟨msg, _, _, last⟩ | ⟨result, _, hok, framed, last⟩
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok last; exact onTransport rfl herr
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok last; exact onInvalidReply rfl
-  · obtain ⟨hproj, rfl⟩ := EIO.pure_ok last
-    by_cases hgood : (result.status.code == _root_.Grpc.StatusCode.ok) = true
-    · cases hdec : decode result.message with
-      | error msg => exact onInvalidReply (by simpa [projectChecked, hgood, hdec, Except.mapError] using hproj.symm)
-      | ok a =>
-        exact onOk (by simpa [projectChecked, hgood, hdec, Except.mapError] using hproj.symm)
-          hok framed ((status_ok_iff _).mp hgood) hdec
-    · exact onStatus (by simpa [projectChecked, hgood] using hproj.symm)
-        hok framed rfl fun h => hgood ((status_ok_iff _).mpr h)
-
 /-- Decompose a `Hydra.Transport.Grpc.receiveChecked` call (returning `CallError`)
 into its transport error, framing/decoding error, non-OK gRPC status, or framed OK reply. -/
 public theorem CallError.receiveChecked_observed {α : Type} {limit : Nat}

@@ -283,10 +283,10 @@ private partial def canonicalizeJson : Json → Json
 private def canonicalIntentBytes (kind : String) (raw : Json) : ByteArray :=
   (Json.mkObj [("kind", toJson kind), ("intent", canonicalizeJson raw)]).compress.toUTF8
 
-private structure OriginPair where
-  evaluation : String
-  realization : String
-  deriving DecidableEq, Lean.FromJson, Lean.ToJson
+private local instance : Lean.ToJson RegistrationOrigin where
+  toJson o := Json.mkObj [("evaluation", toJson o.evaluation), ("realization", toJson o.realization)]
+private local instance : Lean.FromJson RegistrationOrigin where
+  fromJson? j := do return ⟨← j.getObjValAs? String "evaluation", ← j.getObjValAs? String "realization"⟩
 private structure DbIdentity where
   db : String
   sysId : String
@@ -304,8 +304,8 @@ private structure HashedLookupRow where
   deriving Lean.FromJson
 
 private structure PlannedPins where
-  evalOrigin : OriginPair
-  destOrigin : Option OriginPair := none
+  evalOrigin : RegistrationOrigin
+  destOrigin : Option RegistrationOrigin := none
   wireHistory : Option String := none
   scope : Option String := none
   srcIdentity : Option DbIdentity := none
@@ -319,7 +319,7 @@ private structure PlannedPins where
 
 private def installEvaluatorHistory {Issue : Type} (source ledger : Tx) (c : Config Issue)
     (capacity : Array ResourceReservation.Limit) (alloc : Option JobsetRunRegistry.Assignment)
-    (plannedOrigin : OriginPair) (idempotent : Bool := false) : IO PostgresAdmission.Identity.Config := do
+    (plannedOrigin : RegistrationOrigin) (idempotent : Bool := false) : IO PostgresAdmission.Identity.Config := do
   let table := ResourceReservedPostgres.table
   let pin ← if idempotent && (← hasTableTx ledger s!"{table}.pool") then do
       let raw ← readPoolLineage ledger
@@ -330,7 +330,7 @@ private def installEvaluatorHistory {Issue : Type} (source ledger : Tx) (c : Con
       let some p := (← ResourceReservedPostgres.openWith ledger "evaluation" capacity).authority.lineage
         | throw (IO.userError "missing evaluator pin")
       pure p
-  let e : PostgresAdmission.Identity.Config := ⟨pin, ⟨plannedOrigin.evaluation, plannedOrigin.realization⟩,
+  let e : PostgresAdmission.Identity.Config := ⟨pin, plannedOrigin,
     "evaluation", capacity, #[(toJson (c.project, c.jobset)).compress], none, alloc⟩
   installHistory source ledger e .ordinary idempotent
   return e
@@ -605,14 +605,14 @@ private def applyInstall {ε Issue Term : Type} {kind : InstallKind} (hooks : Se
   let planned ← if pf.continuing then resumePrecommitted w kind pf.raw srcInfo ledInfo manInfo else do
     let evalOrigin ← freshOrigin
     let base : PlannedPins := {
-      evalOrigin := ⟨evalOrigin.evaluation, evalOrigin.realization⟩
+      evalOrigin
       srcIdentity := some srcInfo.1, ledIdentity := some ledInfo.1, manIdentity := some manInfo.1
       srcOid := some srcInfo.2, ledOid := some ledInfo.2, manOid := some manInfo.2 }
     let p : PlannedPins ← match kind with
       | .setup =>
         let destOrigin ← freshOrigin
         pure { base with
-          destOrigin := some ⟨destOrigin.evaluation, destOrigin.realization⟩
+          destOrigin := some destOrigin
           wireHistory := some (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32))
           scope := some (Hydra.Sql.encodeBlob (← IO.getRandomBytes 32))
           workerActivationBarrier := if pf.grouped && pf.workerBarrier then some true else none }
@@ -638,7 +638,7 @@ private def applyInstall {ε Issue Term : Type} {kind : InstallKind} (hooks : Se
       | .elastic el wb => pure (← hooks.provisionElastic managed fresh el wb, none)
       | .controlled i => hooks.provisionControlled managed fresh i
     let (some destination, heldEmpty) ← hooks.reopenFleet managed fleet who | throw (IO.userError "missing destination pin")
-    let d : PostgresAdmission.Identity.Config := ⟨destination, ⟨destOrigin.evaluation, destOrigin.realization⟩, "warm", pf.destLimits, #[], admission, none⟩
+    let d : PostgresAdmission.Identity.Config := ⟨destination, destOrigin, "warm", pf.destLimits, #[], admission, none⟩
     installHistory managed managed d .managedWarm pf.continuing
     let verify ← if pf.grouped then do
       let link : ManagedWarm.GroupLink := ⟨⟨source, ledger, e⟩, ⟨managed, managed, d⟩, ⟨fleet.wireHistory, fleet.scope⟩, c.rule⟩

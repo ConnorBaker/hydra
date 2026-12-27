@@ -57,10 +57,10 @@ private def usage := String.intercalate "\n" [
   "       hydra-evaluation-reconciler-postgres --inspect-group-evaluation-budget CONFIG [PEER_CONFIG ...]",
   "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
 
-private def parseEvidence (flag : String) : List String → Except String PredecessorEvidenceSpec
-  | [f] => if f == flag then .ok .journalQuiescent else Hydra.Cli.failUsage usage
-  | ["--host-termination", p, i, pr] => .ok (.host p i pr)
-  | ["--termination-evidence", raw] => .ok (.raw raw)
+private def parseEvidence (flag : String) : List String → Except String (Option Hydra.Agent.TerminationEvidence.Spec)
+  | [f] => if f == flag then .ok none else Hydra.Cli.failUsage usage
+  | ["--host-termination", p, i, pr] => .ok (some (.host p i pr))
+  | ["--termination-evidence", raw] => .ok (some (.raw raw))
   | _ => Hydra.Cli.failUsage usage
 
 private def parseArgs (args : List String) : Except String ReconcilerCommand :=

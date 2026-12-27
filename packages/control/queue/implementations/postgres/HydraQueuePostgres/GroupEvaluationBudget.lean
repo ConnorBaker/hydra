@@ -198,10 +198,10 @@ private def lockPoolAndCheck (tx : ConnTx) (policy : Policy)
 
 private def loadLanes (tx : ConnTx) : IO (Array LaneSpec) := do
   let rows ← tx.queryCells s!"
-    SELECT project, jobset, ledger_history, evaluation_origin,
-      first_invocation::text, last_invocation::text
-    FROM {table}.group_evaluation_lanes
-    ORDER BY first_invocation" #[]
+    SELECT l.project, l.jobset, l.ledger_history, l.evaluation_origin,
+      l.first_invocation::text, l.last_invocation::text
+    FROM {table}.group_evaluation_lanes l
+    ORDER BY l.first_invocation" #[]
   rows.mapM fun r => do
     return ⟨← parseRequiredCell r 0 "project",
       ← parseRequiredCell r 1 "jobset",

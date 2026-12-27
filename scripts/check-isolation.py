@@ -935,8 +935,8 @@ def check(base):
     placement = libraries["hydra-lib-placement"]
     placement_users = {name for name, root in roots.items()
                        if any(Path(f).is_relative_to(placement) for f in closure(graph, [root]))}
-    config = tomllib.loads((base / placement / "lakefile.toml").read_text())
-    pin = next(req for req in config["require"] if req["name"] == "mathlib")
+    pin_config = tomllib.loads((base / libraries["hydra-lib-placement-laws"] / "lakefile.toml").read_text())
+    pin = next(req for req in pin_config["require"] if req["name"] == "mathlib")
     fixture = module_path(graph, "HydraCompletionSession")
     replica = module_path(graph, "HydraStoreReplicaSQLite.Registry")
     footprint = module_path(graph, "HydraStore.DerivationFootprint")

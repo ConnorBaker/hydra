@@ -615,13 +615,6 @@ public theorem Observation.unique (o : Observation r limits item key) {i grant}
     ⟨fun equal => Classical.byContradiction fun different => (o.discovery.separate o.original different).2.1 (opEq ▸ equal),
       fun e => by rw [e, opEq]⟩⟩
 
-/-- No stored grant means no assigned worker, even with refused operations. -/
-public theorem Observation.waiting (o : Observation r limits item key) (noneYet : o.winner = none) :
-    (o.entry = .unknown ∨ o.entry = .pending none) ∧ ∀ i, Unchosen (o.views i) := by
-  have selected := o.selected; rw [noneYet] at selected
-  obtain ⟨unassigned, rest⟩ := selected
-  refine ⟨?_, rest⟩; cases e : o.entry <;> simp [e, Authorized.EntryOf.assignment] at unassigned ⊢; exact unassigned
-
 /-- The initial authenticated lookup and the final grouped decision reply.
 The SQL semantics of the protected reader remain an adapter obligation. -/
 public def Observed (read : String → IO String) (c : Identity.Config) (history scope : String)

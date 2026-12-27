@@ -1,6 +1,7 @@
 module
 
 public import HydraSemantics.FencedCell
+public import HydraAuthority.Fencing.Publication
 public import HydraSystemLaws.Store.PublicationRefinement.Joint.Core
 import HydraEvaluationLaws.Execution.JobPublication.Reads
 import all HydraSystemLaws.Store.PublicationRefinement

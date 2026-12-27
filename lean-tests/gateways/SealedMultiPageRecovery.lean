@@ -14,7 +14,7 @@ import HydraTestSupport.Assertions
 
 /-!
 Real PostgreSQL integration fixture for `H12` sealed multi-page cursor drain:
-- Real PostgreSQL evaluation journal (`PostgresJournal.openWith`), evaluator
+- Real PostgreSQL evaluation journal (`PostgresJournal.openSession`), evaluator
   ledger, and managed destination database.
 - 128 nonmatching reports + selected report at ordinal 128 (`reportCount = 129`):
   1. Uninterrupted control reaches `129/129`, `succeeded:false:1`, exact child
@@ -144,8 +144,9 @@ private def setupDb (psql services : String) : IO Unit := do
   let tx := fun name => ((target name).connection psql).primaryTransaction
   let mTx := tx "mp_managed"
   let eTx := tx "mp_eval"
-  let jTx := tx "mp_journal"
-  let jStore ← PostgresJournal.openWith jTx
+  let jSvc := (target "mp_journal").connection psql
+  discard <| (jSvc.primaryTransaction) "SELECT 1" true
+  let jStore ← PostgresJournal.openSession jSvc.session
   let limits : Array ResourceReservation.Limit := #[⟨"cpu", 4⟩]
   let claimants : Array UInt64 := #[19]
   let wireHistory := Sql.encodeBlob (← IO.getRandomBytes 32)

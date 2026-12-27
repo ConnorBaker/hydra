@@ -149,15 +149,20 @@ def serve (host : String) (port : UInt16) (route : Route) (verify : IO Unit)
       return .release (← store.release h.key h.dispatch.assignment)
     | .claim .. | .claimAt .. => throw (IO.userError "direct launch disabled")
   let server := Grpc.register { _root_.Grpc.Server.empty with maxMsgSize := maxRequest } common
-  let server := registerUnary server service "Invoke" fun bytes => do
-    let .ok command := decodeRequest route bytes | return (ByteArray.empty, .invalidArgument "invalid managed request")
-    let .ok result ← (verify *> invoke route journal lookup command).toBaseIO
-      | return (ByteArray.empty, .unavailable "managed authority outcome unconfirmed")
-    unless command.accepts route result do
-      return (ByteArray.empty, .unavailable "unexpected managed result")
-    let response := encodeReply bytes result
-    unless response.size ≤ maxReply do return (ByteArray.empty, .unavailable "oversized managed result")
-    return (response, .ok)
+  let managedSpec : UnaryHandlerSpec (ByteArray × Command) ByteArray := {
+    decode bytes :=
+      ((decodeRequest route bytes).mapError fun _ => "invalid managed request").map (bytes, ·)
+    action := fun (bytes, command) => do
+      let .ok result ← (verify *> invoke route journal lookup command).toBaseIO
+        | return .error (.unavailable "managed authority outcome unconfirmed")
+      unless command.accepts route result do
+        return .error (.unavailable "unexpected managed result")
+      let response := encodeReply bytes result
+      unless response.size ≤ maxReply do return .error (.unavailable "oversized managed result")
+      return .ok response
+    encode := id
+  }
+  let server := managedSpec.register server service "Invoke"
   Hydra.Agent.Grpc.serveUncompressedUnary host port maxRequest
     "expected one uncompressed authority request" server
 

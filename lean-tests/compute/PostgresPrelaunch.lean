@@ -1,5 +1,6 @@
 import HydraEvaluationPostgres.Journal
 import HydraEvaluationNixCache.Profiles
+import HydraSqlPostgres.Service
 import HydraTestSupport.Assertions
 
 open Hydra.Evaluator Hydra.Evaluator.Journal
@@ -20,8 +21,21 @@ private def ordinary : Attempt := ⟨1, 2⟩
 private def lost : Attempt := ⟨1, 3⟩
 private def lostStart : Attempt := ⟨1, 4⟩
 
-private def journalTx (psql : System.FilePath) : Hydra.Sql.Postgres.Transaction :=
-  Hydra.Sql.Postgres.transactionOnRepeatableRead { cmd := psql.toString }
+private def withJournalSession {α : Type} (psql : System.FilePath)
+    (act : Hydra.Sql.Session → IO α) : IO α := IO.FS.withTempDir fun dir => do
+  let host ← IO.getEnv "PGHOST" >>= fun
+    | some h => pure h | none => throw (IO.userError "missing PGHOST")
+  let port := (← IO.getEnv "PGPORT").getD "5432"
+  let db ← IO.getEnv "PGDATABASE" >>= fun
+    | some d => pure d | none => throw (IO.userError "missing PGDATABASE")
+  let user ← IO.getEnv "PGUSER" >>= fun
+    | some u => pure u | none => throw (IO.userError "missing PGUSER")
+  let services ← IO.FS.realPath dir |>.map (· / "services.conf")
+  IO.FS.writeFile services s!"[journal]\nhost={host}\nport={port}\ndbname={db}\nuser={user}\n"
+  try
+    act (⟨psql, services, "journal"⟩ : Hydra.Sql.Postgres.Service).session
+  finally
+    Hydra.Sql.Postgres.closePool
 
 -- Stop the managed owner precisely after binding, before launching a producer.
 private def service (journal : BytesStore) : IO Profiles.Service :=
@@ -47,30 +61,34 @@ private def waitBlocked (psql : System.FilePath) (pid : Nat) : IO Unit := do
     IO.sleep 10
   throw (IO.userError "expected a competing transaction blocked on the attempt")
 
--- Hold the first journal function's transaction open until the other client
--- blocks on that same key. A rollback must let the waiting client win instead.
-private def race (psql : System.FilePath) (journal : BytesStore) (worker : Profiles.Service)
-    (attempt : Attempt) (retireFirst commit : Bool) : IO Unit := do
+-- Hold the first attempt insert uncommitted until the other client blocks on
+-- that same key. A rollback must let the waiting client win instead.
+private def race (psql : System.FilePath) (session : Hydra.Sql.Session) (journal : BytesStore)
+    (worker : Profiles.Service) (attempt : Attempt) (retireFirst commit : Bool) : IO Unit := do
   let holder ← IO.Process.spawn {
     cmd := psql.toString, args := #["-XqAtw", "-v", "ON_ERROR_STOP=1"]
     stdin := .piped, stdout := .piped }
   try
-    let args := s!"{attempt.invocation}, {attempt.number}, source"
-    let call := if retireFirst then s!"prelaunch_attempt({args}, outcome)" else s!"begin_attempt({args})"
+    let srcHex := Hydra.Sql.Postgres.sqlBytes binding
+    let outHex := Hydra.Sql.Postgres.sqlBytes outcome
+    let stmt := if retireFirst then
+      s!"INSERT INTO hydra_evaluation_journal.attempts (invocation, number, source, outcome, prelaunch)
+         VALUES ({attempt.invocation}, {attempt.number}, {srcHex}, {outHex}, true) RETURNING pg_backend_pid();"
+    else
+      s!"INSERT INTO hydra_evaluation_journal.attempts (invocation, number, source)
+         VALUES ({attempt.invocation}, {attempt.number}, {srcHex}) RETURNING pg_backend_pid();"
     holder.stdin.putStrLn s!"BEGIN ISOLATION LEVEL READ COMMITTED;
       SET LOCAL synchronous_commit = on;
-      SELECT pg_backend_pid(), hydra_evaluation_journal.{call}
-      FROM hydra_evaluation_journal.attempts WHERE invocation = 1 AND number = 0;"
+      {stmt}"
     holder.stdin.flush
-    let [pid, "created"] := (← holder.stdout.getLine).trimAscii.toString.splitOn "|"
-      | throw (IO.userError "could not hold an uncommitted attempt")
-    let some pid := pid.toNat? | throw (IO.userError "invalid backend pid")
+    let pidText := (← holder.stdout.getLine).trimAscii.toString
+    let some pid := pidText.toNat? | throw (IO.userError s!"invalid backend pid: {pidText}")
     let contender ← IO.asTask (prio := .dedicated) do
       if retireFirst then
         require ((← start worker attempt) == (if commit then .existing else .admitted))
           "Start disagreed with the prelaunch transaction"
       else
-        require ((← PostgresJournal.prelaunchWith (journalTx psql) attempt binding outcome) ==
+        require ((← PostgresJournal.prelaunchSession session attempt binding outcome) ==
           (if commit then .occupied else .created)) "prelaunch disagreed with the Start transaction"
     waitBlocked psql pid
     let .unknown ← journal.reader.readPage attempt 0 1
@@ -84,9 +102,9 @@ private def race (psql : System.FilePath) (journal : BytesStore) (worker : Profi
     holder.stdin.flush
     require ((← holder.wait) == 0) "failed to finish the held transaction"
 
-private def checkHistory (psql : System.FilePath) (journal : BytesStore) (worker : Profiles.Service) :
+private def checkHistory (session : Hydra.Sql.Session) (journal : BytesStore) (worker : Profiles.Service) :
     IO Unit := do
-  let retire := PostgresJournal.prelaunchWith (journalTx psql)
+  let retire := PostgresJournal.prelaunchSession session
   for attempt in [running, ordinary, unused] do
     require ((← start worker attempt) == .existing) "delayed Start obtained a fresh admission"
     require ((← retire attempt (binding.push 0) outcome) == .conflict) "different source accepted"
@@ -113,42 +131,61 @@ private def seed (psql : System.FilePath) : IO Unit := do
       invocation numeric(20,0), number numeric(20,0), source bytea NOT NULL,
       next_ordinal numeric NOT NULL DEFAULT 0, outcome bytea, PRIMARY KEY (invocation, number));
     INSERT INTO hydra_evaluation_journal.attempts VALUES (0, 0, '', 0, '');"] }
-  let journal ← PostgresJournal.openWith (journalTx psql)
-  let worker ← service journal
-  let retire := PostgresJournal.prelaunchWith (journalTx psql)
-  require ((← retire ⟨0, 0⟩ ByteArray.empty ByteArray.empty) == .occupied) "legacy seal replayed"
-  require ((← retire unused binding outcome) == .created) "unused attempt did not retire"
-  require ((← start worker running) == .admitted) "ordinary Start failed"
-  require ((← start worker ordinary) == .admitted) "second ordinary Start failed"
-  require ((← journal.seal ordinary ⟨0, outcome⟩) == .sealed) "ordinary seal failed"
-  race psql journal worker ⟨2, 0⟩ true true
-  race psql journal worker ⟨2, 1⟩ false true
-  race psql journal worker ⟨2, 2⟩ true false
-  race psql journal worker ⟨2, 3⟩ false false
-  checkHistory psql journal worker
+  withJournalSession psql fun session => do
+    let journal ← PostgresJournal.openSession session
+    let worker ← service journal
+    let retire := PostgresJournal.prelaunchSession session
+    require ((← retire ⟨0, 0⟩ ByteArray.empty ByteArray.empty) == .occupied) "legacy seal replayed"
+    require ((← retire unused binding outcome) == .created) "unused attempt did not retire"
+    require ((← start worker running) == .admitted) "ordinary Start failed"
+    require ((← start worker ordinary) == .admitted) "second ordinary Start failed"
+    require ((← journal.seal ordinary ⟨0, outcome⟩) == .sealed) "ordinary seal failed"
+    race psql session journal worker ⟨2, 0⟩ true true
+    race psql session journal worker ⟨2, 1⟩ false true
+    race psql session journal worker ⟨2, 2⟩ true false
+    race psql session journal worker ⟨2, 3⟩ false false
+    checkHistory session journal worker
+
+private def dropArmedSession (base : Hydra.Sql.Session) (armed : IO.Ref Bool) : Hydra.Sql.Session :=
+  ⟨fun readOnly repeatableRead act => do
+    if !readOnly && (← armed.modifyGet fun b => (b, false)) then
+      base.withTx false repeatableRead fun tx => do
+        discard <| act tx
+        tx.execSql "COMMIT; SELECT pg_terminate_backend(pg_backend_pid());"
+        throw (IO.userError "unreachable: expected backend termination")
+    else
+      base.withTx readOnly repeatableRead act⟩
 
 def main (args : List String) : IO Unit := do
   match args with
   | ["seed", psql] => seed psql
-  | ["lose-reply", wrapper] =>
-    let worker ← service (← PostgresJournal.openWith (journalTx wrapper))
-    let admission ← (start worker lostStart).toBaseIO
-    require (!admission.isOk) "fixture did not lose the committed Start reply"
-    let reply ← (PostgresJournal.prelaunchWith (journalTx wrapper) lost binding outcome).toBaseIO
-    require (!reply.isOk) "fixture did not lose the committed prelaunch reply"
+  | ["lose-reply", psql] =>
+    withJournalSession psql fun session => do
+      let armed ← IO.mkRef false
+      let sess := dropArmedSession session armed
+      let worker ← service (← PostgresJournal.openSession sess)
+      armed.set true
+      match ← (start worker lostStart).toBaseIO with
+      | .ok _ => throw (IO.userError "fixture did not lose the committed Start reply")
+      | .error err => require (!err.toString.contains "unreachable") s!"unexpected error: {err}"
+      armed.set true
+      match ← (PostgresJournal.prelaunchSession sess lost binding outcome).toBaseIO with
+      | .ok _ => throw (IO.userError "fixture did not lose the committed prelaunch reply")
+      | .error err => require (!err.toString.contains "unreachable") s!"unexpected error: {err}"
   | ["recover", psql] =>
-    let journal ← PostgresJournal.openWith (journalTx psql)
-    let worker ← service journal
-    checkHistory psql journal worker
-    checkPage journal lostStart false
-    require ((← PostgresJournal.prelaunchWith (journalTx psql) lostStart binding outcome) == .occupied)
-      "lost Start receipt permitted retirement"
-    require ((← start worker lostStart) == .existing) "lost Start receipt permitted fresh admission"
-    checkPage journal lost true
-    require ((← start worker lost) == .existing) "reply loss allowed a delayed Start"
-    require ((← PostgresJournal.prelaunchWith (journalTx psql) lost binding outcome) == .replayed)
-      "could not recover the exact prelaunch receipt"
-    require ((← journal.append running 0 ByteArray.empty) == .appended) "running producer lost its attempt"
-    require ((← PostgresJournal.prelaunchWith (journalTx psql) running binding outcome) == .occupied) "prefix retired"
-    IO.println "PostgreSQL Start and prelaunch preserved the winning binding across reply loss and restart"
+    withJournalSession psql fun session => do
+      let journal ← PostgresJournal.openSession session
+      let worker ← service journal
+      checkHistory session journal worker
+      checkPage journal lostStart false
+      require ((← PostgresJournal.prelaunchSession session lostStart binding outcome) == .occupied)
+        "lost Start receipt permitted retirement"
+      require ((← start worker lostStart) == .existing) "lost Start receipt permitted fresh admission"
+      checkPage journal lost true
+      require ((← start worker lost) == .existing) "reply loss allowed a delayed Start"
+      require ((← PostgresJournal.prelaunchSession session lost binding outcome) == .replayed)
+        "could not recover the exact prelaunch receipt"
+      require ((← journal.append running 0 ByteArray.empty) == .appended) "running producer lost its attempt"
+      require ((← PostgresJournal.prelaunchSession session running binding outcome) == .occupied) "prefix retired"
+      IO.println "PostgreSQL Start and prelaunch preserved the winning binding across reply loss and restart"
   | _ => throw (IO.userError "expected seed|lose-reply|recover and psql")

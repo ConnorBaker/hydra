@@ -122,14 +122,6 @@ public theorem Retry.live {s : Snapshot} {p : Snapshot.Plan} {x : Snapshot.Selec
   have bound : first ≤ last := by unfold last; omega
   exact ⟨known, first, hi, sent, admitted, live_interval retry.steps track bound sent waiting admitted⟩
 
-/-- First occurrence at or after a cut, in the clock of the given trace. -/
-public abbrev FirstSince (cut : Nat) (p : Nat → Prop) (t : Nat) : Prop :=
-  Hydra.Semantics.Temporal.FirstSince cut p t
-
-private theorem firstSince_exists {cut : Nat} {p : Nat → Prop}
-    (hit : ∃ t, cut ≤ t ∧ p t) : ∃ t, FirstSince cut p t :=
-  Hydra.Semantics.Temporal.exists_first_since hit
-
 /-- A report is indexed by the exact candidate. Its attribution to real
 work is an adapter obligation. A missing report, missed contact or policy
 abstention makes no decision. -/
@@ -310,8 +302,8 @@ public theorem Reconciles.pending_or_granted {events : ωSequence Batch} {last :
     ((states (last+1)).caller = .pending c.call ∧
       ∀ g u, g ≤ u → u ≤ last → Opportunity (states g).authority c (contacts g) →
         contacts u ≠ .observed) ∨
-    ∃ g v, FirstSince 0 (fun t => Opportunity (states t).authority c (contacts t)) g ∧
-      FirstSince g (fun t => contacts t = .observed) v ∧ v ≤ last ∧
+    ∃ g v, Hydra.Semantics.Temporal.FirstSince 0 (fun t => Opportunity (states t).authority c (contacts t)) g ∧
+      Hydra.Semantics.Temporal.FirstSince g (fun t => contacts t = .observed) v ∧ v ≤ last ∧
       Admitted (states g).authority c ∧
       (states (last+1)).caller = .settled c.call (.granted 0) ∧
       ∀ k, g < k → k ≤ last+1 →
@@ -321,7 +313,7 @@ public theorem Reconciles.pending_or_granted {events : ωSequence Batch} {last :
       (⟨fresh, steps, hit, fun t _ => current t⟩ : Window states contacts c 0 last).outcome pending
     by_cases settled : (states (last+1)).caller = .settled c.call (.granted 0)
     · obtain ⟨v, after, le, seen⟩ := heard.mp settled
-      obtain ⟨u, firstSeen⟩ := firstSince_exists (p := fun t => contacts t = .observed) ⟨v, after, seen⟩
+      obtain ⟨u, firstSeen⟩ := Hydra.Semantics.Temporal.exists_first_since (p := fun t => contacts t = .observed) ⟨v, after, seen⟩
       have early : u ≤ v := le_of_not_gt fun later => firstSeen.2.2 v after later seen
       exact .inr ⟨g, u, ⟨lo, joint, first⟩, firstSeen, early.trans le, granted, settled,
         live_interval steps tracked hi joint.1 (wait_until steps pending fresh lo hi first).1 granted⟩
@@ -365,8 +357,8 @@ from then on settles it, even after earlier observed refusals or lost
 replies. The reservation and dispatch survive through that state. -/
 public theorem RecurringRetry.settles {events : ωSequence Batch}
     (retry : RecurringRetry states contacts events c) :
-    ∃ g v, FirstSince 0 (fun t => Opportunity (states t).authority c (contacts t)) g ∧
-      FirstSince g (fun t => contacts t = .observed) v ∧
+    ∃ g v, Hydra.Semantics.Temporal.FirstSince 0 (fun t => Opportunity (states t).authority c (contacts t)) g ∧
+      Hydra.Semantics.Temporal.FirstSince g (fun t => contacts t = .observed) v ∧
       Admitted (states g).authority c ∧
       (states (v+1)).caller = .settled c.call (.granted 0) ∧
       ∀ k, g < k → k ≤ v+1 →
@@ -376,7 +368,7 @@ public theorem RecurringRetry.settles {events : ωSequence Batch}
     exact missing ⟨_, Nat.zero_le _, (retry.service fun t => wait_until
       (retry.history t fun g _ _ _ yes => (missing ⟨g, Nat.zero_le _, yes⟩).elim).1
       retry.pending retry.fresh (Nat.zero_le t) le_rfl fun g lo _ yes => missing ⟨g, lo, yes⟩).exists.choose_spec⟩
-  obtain ⟨g, first⟩ := firstSince_exists hit
+  obtain ⟨g, first⟩ := Hydra.Semantics.Temporal.exists_first_since hit
   have through (last : Nat) (lo : g ≤ last) (notYet : ∀ t, g ≤ t → t < last → contacts t ≠ .observed) :
       Reconciles states contacts c 0 last ∧ Tracked states contacts events c last ∧
       Admitted (states g).authority c ∧ Accepted (states (last+1)) c.call 0 ∧
@@ -394,7 +386,7 @@ public theorem RecurringRetry.settles {events : ωSequence Batch}
     · omega
     obtain ⟨_, _, _, accepted, knows⟩ := through t (by omega) fun u lo _ yes => missing ⟨u, lo, yes⟩
     exact ⟨accepted.2.resolve_right fun h => missing (knows.mp h |>.imp fun _ h => ⟨h.1, h.2.2⟩), accepted.1⟩
-  obtain ⟨v, seen⟩ := firstSince_exists heard
+  obtain ⟨v, seen⟩ := Hydra.Semantics.Temporal.exists_first_since heard
   obtain ⟨steps, track, admitted, _, knows⟩ := through v seen.1 seen.2.2
   exact ⟨g, v, first, seen, admitted, knows.mpr ⟨v, seen.1, le_rfl, seen.2.1⟩,
     live_interval steps track seen.1 first.2.1.1 (wait_until steps retry.pending retry.fresh first.1 seen.1 first.2.2).1 admitted⟩

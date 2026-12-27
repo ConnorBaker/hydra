@@ -34,15 +34,15 @@ private def parseStrictNat (label text : String) : Except String Nat :=
   | some n => .ok n
   | none => .error s!"invalid {label}"
 
-private def parseLostTail : List String → Except String (LostEvidenceSpec × Option UInt64)
-  | [] => .ok (.podDefault, none)
-  | ["--host-termination", p, i, pr] => .ok (.host p i pr, none)
+private def parseLostTail : List String → Except String (Option Hydra.Agent.TerminationEvidence.Spec × Option UInt64)
+  | [] => .ok (none, none)
+  | ["--host-termination", p, i, pr] => .ok (some (.host p i pr), none)
   | ["--host-termination", p, i, pr, fb] | [fb, "--host-termination", p, i, pr] =>
-    (.host p i pr, ·) <$> (some <$> parseClaimant "fallback" fb)
-  | ["--termination-evidence", raw] => .ok (.raw raw, none)
+    (some (.host p i pr), ·) <$> (some <$> parseClaimant "fallback" fb)
+  | ["--termination-evidence", raw] => .ok (some (.raw raw), none)
   | ["--termination-evidence", raw, fb] | [fb, "--termination-evidence", raw] =>
-    (.raw raw, ·) <$> (some <$> parseClaimant "fallback" fb)
-  | [fb] => (.podDefault, ·) <$> (some <$> parseClaimant "fallback" fb)
+    (some (.raw raw), ·) <$> (some <$> parseClaimant "fallback" fb)
+  | [fb] => (none, ·) <$> (some <$> parseClaimant "fallback" fb)
   | _ => Hydra.Cli.failUsage usage
 
 private def parseArgs : List String → Except String SchedulerPostgresCommand

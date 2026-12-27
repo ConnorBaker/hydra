@@ -121,12 +121,6 @@ def Result.read : UInt64 → Except String Result
   | 5 => pure .exhausted
   | _ => throw "unknown trigger registry result"
 
-private def putVarint (bytes : ByteArray) (number : Nat) (value : UInt64) : ByteArray :=
-  Hydra.Transport.Proto.ProtoSchema.encodeUInt64 bytes number value
-
-private def readUInt64Field (fields : Array Field) (number : Nat) : Except String UInt64 :=
-  pure ((Hydra.Transport.Proto.ProtoSchema.fieldUInt64? fields number).getD 0)
-
 /-- Wire representation of a single trigger-registry entry. Emits all 5 fields
 explicitly (including `number = 0`), matching `TriggerRegistryGateway.py`. -/
 @[proto_emit_defaults 1 2 3 4 5]
@@ -184,7 +178,9 @@ def encodeCommand (authority scope : ByteArray) (command : Command) : ByteArray 
     bytes ++ fieldBytes 3 trigger ++ fieldBytes 4 request ++ fieldBytes 5 candidate
   | .lookup trigger => bytes ++ fieldBytes 3 trigger
   | .latest | .inventory => bytes
-  | .page after limit => putVarint (putVarint bytes 6 after) 7 (min limit maxPageSize).toUInt64
+  | .page after limit =>
+    let bytes := Hydra.Transport.Proto.ProtoSchema.encodeUInt64 bytes 6 after
+    Hydra.Transport.Proto.ProtoSchema.encodeUInt64 bytes 7 (min limit maxPageSize).toUInt64
 
 def Method.decode (method : Method) (bytes : ByteArray) : Except String (ByteArray × ByteArray × Command) := do
   let shape := match method with
@@ -199,7 +195,9 @@ def Method.decode (method : Method) (bytes : ByteArray) : Except String (ByteArr
     | .lookup => pure (.lookup (fieldBytesOrEmpty 3))
     | .latest => pure .latest
     | .inventory => pure .inventory
-    | .page => pure (.page (← readUInt64Field fields 6) (min (← readUInt64Field fields 7).toNat maxPageSize))
+    | .page => pure (.page
+        ((Hydra.Transport.Proto.ProtoSchema.fieldUInt64? fields 6).getD 0)
+        (min ((Hydra.Transport.Proto.ProtoSchema.fieldUInt64? fields 7).getD 0).toNat maxPageSize))
   return (fieldBytesOrEmpty 1, fieldBytesOrEmpty 2, command)
 
 private def encodeEntry (entry : Entry) : ByteArray :=
@@ -215,7 +213,7 @@ private def decodeEntry (bytes : ByteArray) : Except String Entry := do
 
 def encodeReply (authority scope : ByteArray) (result : Result) (entries : Array Entry) :
     Except String ByteArray := do
-  let mut bytes := putVarint (encodeScope authority scope) 3 result.tag
+  let mut bytes := Hydra.Transport.Proto.ProtoSchema.encodeUInt64 (encodeScope authority scope) 3 result.tag
   for entry in entries do
     let (trigger, run) := entry
     if bytes.size + trigger.size + run.request.size + run.binding.size > maxReplyBytes then
@@ -230,7 +228,7 @@ def decodeReply (authority scope : ByteArray) (bytes : ByteArray) : Except Strin
   let fieldBytesOrEmpty n := (Proto.Wire.fieldBytes? fields n).getD ByteArray.empty
   unless fieldBytesOrEmpty 1 == authority && fieldBytesOrEmpty 2 == scope do
     throw "trigger registry reply names a different authority or scope"
-  let result ← Result.read (← readUInt64Field fields 3)
+  let result ← Result.read ((Hydra.Transport.Proto.ProtoSchema.fieldUInt64? fields 3).getD 0)
   let entries ← (fields.filter (·.number == 4)).mapM (decodeEntry ∘ Field.payload)
   return (result, entries)
 

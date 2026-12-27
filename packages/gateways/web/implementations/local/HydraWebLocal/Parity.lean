@@ -2,8 +2,9 @@ module
 
 public import HydraJobsetApi.Service
 public import HydraWebLocal.Jobsets.Definition
+public import Std.Data.ExtTreeMap
+import HydraFoundation.PureStep
 import HydraNixApi.Nix.Path
-import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Sync.Mutex
 
@@ -29,42 +30,42 @@ public abbrev BuildKey := String
 private def buildKey (project name epoch : String) (runId : Nat) (sel : Selection) : BuildKey :=
   subscriberBuildKey project name epoch runId sel
 
-private def insertOpJobset (projects : Std.HashMap String ProjectInfo) (p n : String) :=
-  ProjectInfo.insertJobset projects p n (owner := "operator")
+private def insertOpJobset (projects : Std.ExtTreeMap String ProjectInfo compare) (p n : String) :=
+  let cur := projects.getD p { name := p, displayName := p, owner := "operator" }
+  let js := if cur.jobsets.contains n then cur.jobsets else cur.jobsets.push n
+  projects.insert p { cur with jobsets := js }
 
-private def removeOpJobset (projects : Std.HashMap String ProjectInfo) (p n : String) :=
+private def removeOpJobset (projects : Std.ExtTreeMap String ProjectInfo compare) (p n : String) :=
   match projects[p]? with
   | none => projects
   | some proj => projects.insert p { proj with jobsets := proj.jobsets.filter (· != n) }
 
 /-- Mutable overlay synchronized with `LocalService`. -/
 public structure ParityStore where
-  projects : Std.HashMap String ProjectInfo := {}
-  configs : Std.HashMap (String × String) JobsetConfig := {}
-  accounts : Std.HashMap String AdminAccount := {}
+  projects : Std.ExtTreeMap String ProjectInfo compare := {}
+  configs : Std.ExtTreeMap (String × String) JobsetConfig lexOrd.compare := {}
+  accounts : Std.ExtTreeMap String AdminAccount compare := {}
   evaluationsPaused : Bool := false
   clearedQueueCount : Nat := 0
-  priorities : Std.HashMap BuildKey Int := {}
-  cancelled : Std.HashMap BuildKey Bool := {}
-  evaluatedByJobset : Std.HashMap (String × String) (Array (List String × Array String)) := {}
-  derivationEdges : Std.HashMap String DerivationEdges := {}
-  attemptBindings : Std.HashMap BuildKey (Array LogAttempt) := {}
-  subscribers : Std.HashMap BuildKey (Array SubscriberEntry) := {}
+  priorities : Std.ExtTreeMap BuildKey Int compare := {}
+  cancelled : Std.ExtTreeMap BuildKey Bool compare := {}
+  evaluatedByJobset : Std.ExtTreeMap (String × String) (Array (List String × Array String)) lexOrd.compare := {}
+  derivationEdges : Std.ExtTreeMap String DerivationEdges compare := {}
+  attemptBindings : Std.ExtTreeMap BuildKey (Array LogAttempt) compare := {}
+  subscribers : Std.ExtTreeMap BuildKey (Array SubscriberEntry) compare := {}
   cancellingSubscribers : Std.HashSet BuildKey := {}
   storeDir : String := "/nix/store"
 
 /-- Initialize parity metadata from the initial configured jobsets and store directory. -/
 public def ParityStore.init (jobsets : Array Jobset) (storeDir : String := "/nix/store") : ParityStore :=
-  Id.run do
-    let mut projects : Std.HashMap String ProjectInfo := {}
-    let mut configs : Std.HashMap (String × String) JobsetConfig := {}
-    for j in jobsets do
-      projects := insertOpJobset projects j.project j.name
-      configs := configs.insert (j.project, j.name) {
-        project := j.project, name := j.name, enabled := j.enabled,
-        description := "", source := j.source, evaluationArgs := j.evaluationArgs,
-        selections := j.selections, inputs := #[], schedulingShares := 1, checkInterval := 0 }
-    return { projects, configs, storeDir }
+  jobsets.foldl (init := { storeDir }) fun st j =>
+    let cfg : JobsetConfig := {
+      project := j.project, name := j.name, enabled := j.enabled,
+      description := "", source := j.source, evaluationArgs := j.evaluationArgs,
+      selections := j.selections, inputs := #[], schedulingShares := 1, checkInterval := 0 }
+    { st with
+      projects := insertOpJobset st.projects j.project j.name
+      configs := st.configs.insert (j.project, j.name) cfg }
 
 /-- Record an evaluated job (selected or unselected) for a jobset. -/
 public def ParityStore.recordEvaluated (store : ParityStore) (project name : String)
@@ -178,7 +179,7 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
     storeDir := st.storeDir
     projects? := some fun summaries => do
       let merged := summaries.foldl (fun acc row => insertOpJobset acc row.project row.name) st.projects
-      return (merged.toArray.map (·.2)).qsort (fun a b => a.name < b.name)
+      return merged.toArray.map (·.2)
     project? := some fun name summaries => do
       let liveNames := (summaries.filter (·.project == name)).map (·.name)
       match st.projects[name]? with
@@ -252,7 +253,7 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
                 .narInfo { obs with storeHash := hash, storePath := path }
       return .notFound
     adminStatus := do
-      let accounts := st.accounts.toArray.map (·.2) |>.qsort (fun a b => a.username < b.username)
+      let accounts := st.accounts.toArray.map (·.2)
       return .adminStatus {
         evaluationsPaused := st.evaluationsPaused, accounts
         clearedQueueCount := st.clearedQueueCount }
@@ -262,73 +263,68 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
   }
   defaultParityQuery src overlay query
 
+private def runPure {α : Type} (store : Std.Mutex ParityStore)
+    (step : ParityStore → α × ParityStore) : IO α :=
+  Hydra.mutexRunPureStep (fun st () => (Except.ok (step st) : Except String (α × ParityStore))) store ()
+
 /-- Apply a `ParityControl` against `store` and `hooks`. -/
 public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHooks)
     (control : ParityControl) : IO ParityControlResult := do
-  unless control.valid do
-    return .invalid "invalid parity control parameters"
+  if !control.valid then return .invalid "invalid parity control parameters"
   match control with
   | .upsertProject p =>
-    store.atomically do
-      let st ← get
+    runPure store fun st =>
       let existing := st.projects.getD p.name { name := p.name, displayName := p.displayName }
       let updated : ProjectInfo := {
         existing with
         name := p.name, displayName := p.displayName, description := p.description
         homepage := p.homepage, owner := p.owner, visible := p.visible, enabled := p.enabled }
-      set { st with projects := st.projects.insert p.name updated }
-    return .ok s!"project {p.name} saved" 1
+      (.ok s!"project {p.name} saved" 1, { st with projects := st.projects.insert p.name updated })
   | .deleteProject name =>
-    let existing ← store.atomically do
-      return (← get).projects.contains name
+    let existing ← store.atomically do return (← get).projects.contains name
     match ← hooks.deleteProjectEntries name with
     | .error msg => return .conflict msg
     | .ok removed =>
-      unless existing || removed > 0 do
-        return .notFound
-      store.atomically do
-        let st ← get
-        let configs := st.configs.fold (init := ({} : Std.HashMap (String × String) JobsetConfig))
-          fun acc k v => if k.1 == name then acc else acc.insert k v
-        set { st with projects := st.projects.erase name, configs }
-      return .ok s!"project {name} deleted" (max 1 removed)
+      if !(existing || removed > 0) then return .notFound
+      runPure store fun st =>
+        (.ok s!"project {name} deleted" (max 1 removed),
+          { st with projects := st.projects.erase name, configs := st.configs.filter fun k _ => k.1 != name })
   | .updateJobset cfg =>
     match ← hooks.upsertJobsetEntry cfg with
     | .error msg => return .conflict msg
     | .ok () =>
-      store.atomically do modify fun st => { st with
-        projects := insertOpJobset st.projects cfg.project cfg.name
-        configs := st.configs.insert (cfg.project, cfg.name) cfg }
-      return .ok s!"jobset {cfg.project}/{cfg.name} saved" 1
+      runPure store fun st =>
+        (.ok s!"jobset {cfg.project}/{cfg.name} saved" 1, { st with
+          projects := insertOpJobset st.projects cfg.project cfg.name
+          configs := st.configs.insert (cfg.project, cfg.name) cfg })
   | .cloneJobset req =>
     match ← hooks.cloneJobsetEntry req with
     | .error msg => return .conflict msg
     | .ok () =>
-      store.atomically do modify fun st =>
-        match st.configs[(req.project, req.sourceName)]? with
-        | none => st
-        | some src => { st with
-            projects := insertOpJobset st.projects req.project req.targetName
-            configs := st.configs.insert (req.project, req.targetName) { src with name := req.targetName } }
-      return .ok s!"jobset {req.project}/{req.targetName} cloned from {req.sourceName}" 1
+      runPure store fun st =>
+        let st' := match st.configs[(req.project, req.sourceName)]? with
+          | none => st
+          | some src => { st with
+              projects := insertOpJobset st.projects req.project req.targetName
+              configs := st.configs.insert (req.project, req.targetName) { src with name := req.targetName } }
+        (.ok s!"jobset {req.project}/{req.targetName} cloned from {req.sourceName}" 1, st')
   | .deleteJobset p n =>
     match ← hooks.deleteJobsetEntry p n with
     | .error msg => return .conflict msg
     | .ok () =>
-      store.atomically do modify fun st => { st with
-        projects := removeOpJobset st.projects p n, configs := st.configs.erase (p, n) }
-      return .ok s!"jobset {p}/{n} deleted" 1
+      runPure store fun st =>
+        (.ok s!"jobset {p}/{n} deleted" 1, { st with
+          projects := removeOpJobset st.projects p n, configs := st.configs.erase (p, n) })
   | .buildControl p n e id sel action =>
-    withExistingBuild hooks p n e id sel fun key _ => do
-      match action with
-      | .cancel =>
+    withExistingBuild hooks p n e id sel fun key _ => match action with
+      | .cancel => do
         discard <| hooks.cancelBuildEntry p n e id sel
-        store.atomically do modify fun st => { st with cancelled := st.cancelled.insert key true }
-        return .ok s!"build cancelled for {p}/{n} run {id}" 1
+        runPure store fun st =>
+          (.ok s!"build cancelled for {p}/{n} run {id}" 1, { st with cancelled := st.cancelled.insert key true })
       | .reprioritize prio =>
-        store.atomically do modify fun st => { st with priorities := st.priorities.insert key prio }
-        return .ok s!"build priority set to {prio}" 1
-      | .restart =>
+        runPure store fun st =>
+          (.ok s!"build priority set to {prio}" 1, { st with priorities := st.priorities.insert key prio })
+      | .restart => do
         if (← store.atomically get).evaluationsPaused then return .conflict "evaluations are paused"
         match ← hooks.trigger p n false with
         | .accepted runId _ | .registered runId _ _ => return .ok s!"restart triggered as run {runId}" 1
@@ -338,68 +334,70 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
         | .triggerConflict => return .conflict "trigger conflict"
         | .exhausted => return .conflict "run identities exhausted"
   | .registerSubscriber p n e id sel sub owner occ =>
-    withExistingBuild hooks p n e id sel fun key _ => store.atomically do
-      let st ← get
-      if st.cancellingSubscribers.contains key then return .conflict "build cancellation in progress"
-      let cur := st.subscribers.getD key #[]
-      match cur.find? (·.subscriberId == sub) with
-      | some existing =>
-        if existing.state == .active && existing.owner == owner && existing.occurrence == occ then
-          return .ok s!"subscriber {sub} replayed" 0
-        return .conflict s!"subscriber {sub} conflicts with existing registration"
-      | none =>
-        let entry : SubscriberEntry := { subscriberId := sub, owner, occurrence := occ }
-        set { st with subscribers := st.subscribers.insert key (cur.push entry) }
-        return .ok s!"subscriber {sub} registered" 1
+    withExistingBuild hooks p n e id sel fun key _ =>
+      runPure store fun st =>
+        if st.cancellingSubscribers.contains key then (.conflict "build cancellation in progress", st)
+        else
+          let cur := st.subscribers.getD key #[]
+          match cur.find? (·.subscriberId == sub) with
+          | some existing =>
+            if existing.state == .active && existing.owner == owner && existing.occurrence == occ then
+              (.ok s!"subscriber {sub} replayed" 0, st)
+            else (.conflict s!"subscriber {sub} conflicts with existing registration", st)
+          | none =>
+            (.ok s!"subscriber {sub} registered" 1,
+              { st with subscribers := st.subscribers.insert key (cur.push { subscriberId := sub, owner, occurrence := occ }) })
   | .withdrawSubscriberReason p n e id sel sub owner =>
     withExistingBuild hooks p n e id sel fun key build => do
-      let (result, shouldCancel) ← store.atomically do
-        let st ← get
+      let (result, shouldCancel) ← runPure store fun st =>
         let cur := st.subscribers.getD key #[]
-        let some idx := cur.findIdx? (·.subscriberId == sub) | return (ParityControlResult.notFound, false)
-        let some existing := cur[idx]? | return (.notFound, false)
-        if existing.owner != owner then return (.conflict s!"subscriber {sub} owner mismatch", false)
-        if existing.state == .withdrawn then return (.ok s!"subscriber {sub} already withdrawn" 0, false)
-        let updated := cur.setIfInBounds idx { existing with state := .withdrawn }
-        let doCancel := build.status == .pending && (updated.filter (·.state == .active)).isEmpty
-        set { st with
-          subscribers := st.subscribers.insert key updated
-          cancellingSubscribers := if doCancel then st.cancellingSubscribers.insert key else st.cancellingSubscribers }
-        return (.ok s!"subscriber {sub} withdrawn" 1, doCancel)
+        match (cur.findIdx? (·.subscriberId == sub)).bind fun idx => cur[idx]?.map (idx, ·) with
+        | none => ((.notFound, false), st)
+        | some (idx, existing) =>
+          if existing.owner != owner then ((.conflict s!"subscriber {sub} owner mismatch", false), st)
+          else if existing.state == .withdrawn then ((.ok s!"subscriber {sub} already withdrawn" 0, false), st)
+          else
+            let updated := cur.setIfInBounds idx { existing with state := .withdrawn }
+            let doCancel := build.status == .pending && (updated.filter (·.state == .active)).isEmpty
+            ((.ok s!"subscriber {sub} withdrawn" 1, doCancel), { st with
+              subscribers := st.subscribers.insert key updated
+              cancellingSubscribers := if doCancel then st.cancellingSubscribers.insert key else st.cancellingSubscribers })
       if shouldCancel then
         try discard <| hooks.cancelBuildEntry p n e id sel
-        finally store.atomically do modify fun st => { st with cancellingSubscribers := st.cancellingSubscribers.erase key }
+        finally runPure store fun st => ((), { st with cancellingSubscribers := st.cancellingSubscribers.erase key })
       return result
   | .acknowledgeSubscriberDelivery p n e id sel sub occ receipt =>
-    withExistingBuild hooks p n e id sel fun key _ => store.atomically do
-      let st ← get
-      let cur := st.subscribers.getD key #[]
-      let some idx := cur.findIdx? (·.subscriberId == sub) | return .notFound
-      let some existing := cur[idx]? | return .notFound
-      if existing.occurrence != occ then return .conflict s!"subscriber {sub} occurrence mismatch"
-      match existing.acknowledgedReceipt with
-      | some saved =>
-        return if saved == receipt then .ok s!"subscriber {sub} delivery replayed" 0
-          else .conflict s!"subscriber {sub} delivery receipt conflict"
-      | none =>
-        let updated := cur.setIfInBounds idx { existing with acknowledgedReceipt := some receipt }
-        set { st with subscribers := st.subscribers.insert key updated }
-        return .ok s!"subscriber {sub} delivery acknowledged" 1
+    withExistingBuild hooks p n e id sel fun key _ =>
+      runPure store fun st =>
+        let cur := st.subscribers.getD key #[]
+        match (cur.findIdx? (·.subscriberId == sub)).bind fun idx => cur[idx]?.map (idx, ·) with
+        | none => (.notFound, st)
+        | some (idx, existing) =>
+          if existing.occurrence != occ then (.conflict s!"subscriber {sub} occurrence mismatch", st)
+          else match existing.acknowledgedReceipt with
+            | some saved =>
+              (if saved == receipt then .ok s!"subscriber {sub} delivery replayed" 0
+               else .conflict s!"subscriber {sub} delivery receipt conflict", st)
+            | none =>
+              let updated := cur.setIfInBounds idx { existing with acknowledgedReceipt := some receipt }
+              (.ok s!"subscriber {sub} delivery acknowledged" 1,
+                { st with subscribers := st.subscribers.insert key updated })
   | .upsertAccount acc =>
-    store.atomically do modify fun st => { st with accounts := st.accounts.insert acc.username acc }
-    return .ok s!"account {acc.username} saved" 1
+    runPure store fun st =>
+      (.ok s!"account {acc.username} saved" 1, { st with accounts := st.accounts.insert acc.username acc })
   | .deleteAccount username =>
-    let found ← store.atomically do
-      let st ← get
-      unless st.accounts.contains username do return false
-      set { st with accounts := st.accounts.erase username }; return true
-    return if found then .ok s!"account {username} deleted" 1 else .notFound
+    runPure store fun st =>
+      if st.accounts.contains username then
+        (.ok s!"account {username} deleted" 1, { st with accounts := st.accounts.erase username })
+      else (.notFound, st)
   | .setEvaluationsPaused paused =>
-    store.atomically do modify fun st => { st with evaluationsPaused := paused }
-    return .ok (if paused then "evaluations paused" else "evaluations resumed") 1
+    runPure store fun st =>
+      (.ok (if paused then "evaluations paused" else "evaluations resumed") 1,
+        { st with evaluationsPaused := paused })
   | .clearNonCurrentQueue =>
     let cleared ← hooks.clearNonCurrentEntries
-    store.atomically do modify fun st => { st with clearedQueueCount := st.clearedQueueCount + cleared }
-    return .ok s!"cancelled {cleared} non-current queued builds" cleared
+    runPure store fun st =>
+      (.ok s!"cancelled {cleared} non-current queued builds" cleared,
+        { st with clearedQueueCount := st.clearedQueueCount + cleared })
 
 end Hydra.Web.Jobsets

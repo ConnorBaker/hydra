@@ -122,4 +122,31 @@ public inductive TerminationEvidence where
       else .error "termination evidence actor mismatch"
   | .error err => .error err
 
+/-- Shared CLI/config specification for worker termination evidence (host-level
+proof or raw serialized evidence). Callers carry domain-specific defaults
+(e.g. `journalQuiescent` vs `podDefault`) via `Option TerminationEvidence.Spec`. -/
+public inductive TerminationEvidence.Spec where
+  /-- Construct `host-terminated:<provider>:<instanceId>:<actor>:<proof>`. -/
+  | host (provider instanceId proof : String)
+  /-- Parse a raw serialized termination evidence string. -/
+  | raw (evidence : String)
+  deriving DecidableEq, Repr
+
+/-- Resolve a `Spec` into positive `TerminationEvidence` bound to `actor`. -/
+@[expose] public def TerminationEvidence.Spec.resolveFor (actor : WorkerInstance) :
+    TerminationEvidence.Spec → Except String TerminationEvidence
+  | .host provider instanceId proof =>
+      TerminationEvidence.parseFor actor
+        s!"host-terminated:{provider}:{instanceId}:{actor.text}:{proof}"
+  | .raw rawEvidence =>
+      TerminationEvidence.parseFor actor rawEvidence
+
+/-- Parse a `Spec`, using `actorText` when constructing `.host` evidence. -/
+@[expose] public def TerminationEvidence.Spec.resolveWithActor (actorText : String) :
+    TerminationEvidence.Spec → Except String TerminationEvidence
+  | .host provider instanceId proof =>
+      TerminationEvidence.parse s!"host-terminated:{provider}:{instanceId}:{actorText}:{proof}"
+  | .raw rawEvidence =>
+      TerminationEvidence.parse rawEvidence
+
 end Hydra.Agent
