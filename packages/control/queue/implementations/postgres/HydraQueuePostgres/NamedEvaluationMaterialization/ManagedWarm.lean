@@ -4,7 +4,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Early
 public import HydraWorker.NamedAuthority
 import HydraWorker.ReservationScope.Core
 import HydraQueuePostgres.Cursor
-import Std.Data.HashMap
+import Std.Data.ExtTreeMap.Basic
 import Std.Data.HashSet
 
 /-! The evaluator owns the checkpoint. Only the warm destination registers
@@ -153,7 +153,7 @@ its firstEvaluation field contains the claimant and charged descriptor. -/
 public def classify (l : Transfer grouped) (render : Render) (g : Grant) (page : Page) :
     Except String SelectedIntent := do
   let item ← Early.classifyAt page.start g l.rule render page
-  let citation ← Lean.Json.parse (← PostgresSql.decodeUtf8 "invalid warm citation" item.evidence)
+  let citation ← Lean.Json.parse (← Hydra.Sql.decodeUtf8 "invalid warm citation" item.evidence)
   let parent := toJson (Hydra.Sql.encodeBlob l.policy.policy, g.call.key.request, g.call.key.generation)
   return {item with evidence := (citation.setObjVal! "managedEvaluation" parent).compress.toUTF8}
 
@@ -206,11 +206,11 @@ public def registeredSelection (l : Transfer grouped) (render : Render) (g : Gra
 
 private def priorBatch (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position)
     (names : Array (List String)) (verifyEach : Bool := false) :
-    IO (Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String))) := do
+    IO (Std.ExtTreeMap (List String) (Journal.ReportAt (Iets.Report × String)) compare) := do
   if p.next == 0 || names.isEmpty then return {}
   let snapshot ← IO.ofExcept (parse (← l.tx (← IO.ofExcept (priorNamesStatement l.policy g names)) true))
   unless snapshot.position = p do throw (IO.userError "changed report frontier")
-  let mut result : Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String)) := {}
+  let mut result : Std.ExtTreeMap (List String) (Journal.ReportAt (Iets.Report × String)) compare := {}
   for (ordinal, bytes) in snapshot.rows do
     let event ← IO.ofExcept (IetsJournal.decodeReport bytes)
     if result.contains event.1.name then throw (IO.userError "ambiguous prior report")
@@ -227,7 +227,7 @@ private def prior (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Po
   return (← priorBatch l g work p #[name] true)[name]?
 
 private def compatibleBatch (g : Grant) (work : Descriptor)
-    (priors : Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String)))
+    (priors : Std.ExtTreeMap (List String) (Journal.ReportAt (Iets.Report × String)) compare)
     (rows : Array (Journal.ReportAt (Iets.Report × String))) : Except String Unit := do
   let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
       IetsJournal.TerminalOutcome := .initial ⟨g.call, work.source, work.authority⟩

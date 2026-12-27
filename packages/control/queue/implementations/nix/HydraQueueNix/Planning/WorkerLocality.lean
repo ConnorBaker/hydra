@@ -135,7 +135,7 @@ private def comparePlacement (clock : IO Nat) (config : Config) (policy : Policy
       finish estimate (.compared comparison ⟨forecast, prepared⟩ reply.toOption)
         start before after deadline
 
-private def attempt (config : Config) (policy : Policy) (lineage : Option LedgerLineage)
+public def attempt (config : Config) (policy : Policy) (lineage : Option LedgerLineage)
     (compare : LedgerLineage → (offers : Capture) → (incumbent : Snapshot.Plan) →
       IO (PhaseAdvice.Advice offers.snapshot incumbent)) :
     OfferedRefinement UInt64 UInt64 String := fun offers incumbent => do

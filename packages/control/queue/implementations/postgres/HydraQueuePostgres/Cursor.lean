@@ -10,39 +10,10 @@ public import HydraFoundation.Hex
 namespace Hydra.Controller.DurableQueue.PostgresSql
 
 open Hydra.Completion
-local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
-/-- Format raw bytes as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
-public def sqlBytes (b : ByteArray) : String := Hydra.Sql.Postgres.sqlBytes b
-/-- Format UTF-8 bytes as a PostgreSQL `bytea` `pg_catalog.decode('...', 'hex')` literal. -/
-public def sqlUtf8Bytes (s : String) : String := Hydra.Sql.Postgres.sqlUtf8Bytes s
-/-- Format UTF-8 text as a PostgreSQL `text` expression via `pg_catalog.convert_from(pg_catalog.decode('...', 'hex'), 'UTF8')`. -/
-public def sqlUtf8Text (s : String) : String := Hydra.Sql.Postgres.sqlUtf8Text s
-/-- Validate an even-length lowercase hex string and format it as a
-PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
-public def sqlHex? (h : String) : Except String String :=
-  Hydra.Sql.Postgres.sqlHex? h
-/-- Decode lowercase hexadecimal bytes or throw `msg`. -/
-public abbrev decodeHex := Hydra.Sql.decodeHex
-/-- Decode canonical lowercase hexadecimal bytes with optional exact length check. -/
-public def decodeHexExact (msg h : String) (size? : Option Nat := none) : Except String ByteArray :=
-  Hydra.Sql.decodeHexExact msg h size?
-/-- Decode UTF-8 bytes or throw `msg`. -/
-public abbrev decodeUtf8 := Hydra.Sql.decodeUtf8
-/-- Decode a lowercase hexadecimal blob into UTF-8 text or throw `msg`. -/
-public abbrev decodeHexUtf8 := Hydra.Sql.decodeHexUtf8
-/-- Parse JSON from `text` and decode as `α`, reporting byte length without echoing payloads. -/
-public abbrev parseJsonAs := @Hydra.Config.parseJsonAs
-/-- Decode UTF-8 bytes and parse JSON as `α`. -/
-public abbrev parseUtf8Json := @Hydra.Config.parseUtf8Json
-/-- Parse a canonical decimal natural number (no leading zeros). -/
-public abbrev parseCanonicalNat := Hydra.Sql.parseCanonicalNat
-/-- Execute `sql` and require the exact reply `expected`, else throw `msg`. -/
-public def checkReply (tx : Tx) (sql expected msg : String) (ro : Bool := false) : IO Unit :=
-  Hydra.Sql.checkReply tx sql expected msg ro
 /-- Validate a 16-byte canonical ledger lineage in `table` and return its raw bytes. -/
 public def verifyLineage (pin : LedgerLineage) (table msg : String) : Except String ByteArray := do
-  let bytes ← decodeHexExact msg pin.identity (some 16)
+  let bytes ← Hydra.Sql.decodeHexExact msg pin.identity (some 16)
   unless pin.domain == table do throw msg
   return bytes
 /-- SQL predicate pinning a request/generation pair. -/
@@ -100,12 +71,12 @@ public structure Scope where
 private def header (s : Scope) : Except String String := do
   let bytes ← verifyLineage s.pin table "invalid cursor ledger"
   unless s.valid do throw "invalid cursor scope"
-  return s!"p.singleton AND uuid_send(p.lineage) = {sqlBytes bytes} AND p.binding = {sqlBytes s.binding}"
+  return s!"p.singleton AND uuid_send(p.lineage) = {Hydra.Sql.Postgres.sqlBytes bytes} AND p.binding = {Hydra.Sql.Postgres.sqlBytes s.binding}"
 
 /-- Pin one cursor row to its pool and exact scope. -/
 public def guardScope (s : Scope) : Except String String := do
   let guard ← header s
-  let k := sqlBytes s.key
+  let k := Hydra.Sql.Postgres.sqlBytes s.key
   return s!"{guard} AND c.lineage = p.lineage AND c.binding = p.binding AND c.id = sha256({k}) AND c.scope = {k}"
 
 /-- Install the complete roster list once. Normal startup never initializes
@@ -116,9 +87,9 @@ public def provision (tx : Tx) (stream : Stream) (scopes : Array Scope) : IO Uni
     unless scope.stream = stream do throw (IO.userError "mixed cursor streams")
     let guard ← IO.ofExcept (header scope)
     return s!"INSERT INTO {table}.{stream.relation} (scope, lineage, binding)
-        SELECT {sqlBytes scope.key}, p.lineage, p.binding FROM {table}.pool p WHERE {guard};
+        SELECT {Hydra.Sql.Postgres.sqlBytes scope.key}, p.lineage, p.binding FROM {table}.pool p WHERE {guard};
       IF NOT FOUND THEN RAISE EXCEPTION 'missing cursor pool'; END IF;"
-  checkReply tx s!"CREATE TABLE {table}.{stream.relation} (
+  Hydra.Sql.checkReply tx s!"CREATE TABLE {table}.{stream.relation} (
       scope bytea NOT NULL, id bytea GENERATED ALWAYS AS (sha256(scope)) STORED PRIMARY KEY,
       lineage uuid NOT NULL, binding bytea NOT NULL,
       revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0), marker bytea,
@@ -132,11 +103,11 @@ public def update (s : Scope) (revision : Nat) (before : Option String) (next : 
     Except String String := do
   let guard ← guardScope s
   s.validate next
-  let previous := before.elim "NULL" sqlUtf8Bytes
+  let previous := before.elim "NULL" Hydra.Sql.Postgres.sqlUtf8Bytes
   return s!"WITH locked AS MATERIALIZED (
       SELECT c.id, c.revision, c.marker FROM {table}.{s.stream.relation} c, {table}.pool p
       WHERE {guard} FOR UPDATE OF c), moved AS (
-      UPDATE {table}.{s.stream.relation} c SET revision = c.revision + 1, marker = {sqlUtf8Bytes next}
+      UPDATE {table}.{s.stream.relation} c SET revision = c.revision + 1, marker = {Hydra.Sql.Postgres.sqlUtf8Bytes next}
       FROM locked l WHERE c.id = l.id AND l.revision = {revision}
         AND l.marker IS NOT DISTINCT FROM {previous} RETURNING c.revision)
     SELECT CASE WHEN EXISTS (SELECT FROM moved) THEN 'advanced'
@@ -162,10 +133,10 @@ public def statement (s : Scope) : Except String String := do
 public def snapshot (s : Scope) (reply : String) : Except String (Nat × Option String) := do
   let invalid := "missing or malformed cursor"
   let [rev, raw] := reply.splitOn ":" | throw invalid
-  let revision ← parseCanonicalNat invalid invalid rev
+  let revision ← Hydra.Sql.parseCanonicalNat invalid invalid rev
   unless (revision == 0) == raw.isEmpty do throw invalid
   let before ← if raw.isEmpty then pure none else do
-    let text ← decodeHexUtf8 invalid raw
+    let text ← Hydra.Sql.decodeHexUtf8 invalid raw
     s.validate text
     pure (some text)
   return (revision, before)

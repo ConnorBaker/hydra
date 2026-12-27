@@ -245,7 +245,7 @@ public def installGroup (l : GroupLink) (idempotent : Bool := false) : IO Unit :
   let link ← boundGroup l
   link.destination.config.pin.verify
   let table := ResourceReservedPostgres.table
-  PostgresSql.checkReply link.destination.writer s!"
+  Hydra.Sql.checkReply link.destination.writer s!"
     CREATE TABLE IF NOT EXISTS {table}.group_migrations (
       id bigserial PRIMARY KEY,
       from_binding bytea NOT NULL,
@@ -263,7 +263,7 @@ public def installGroup (l : GroupLink) (idempotent : Bool := false) : IO Unit :
     else pure false
   unless hasReportPolicy do
     provision link.tx link.policy
-  PostgresSql.checkReply link.tx s!"
+  Hydra.Sql.checkReply link.tx s!"
     CREATE TABLE IF NOT EXISTS {table}.report_policy_history (
       policy bytea PRIMARY KEY,
       rule_json bytea NOT NULL,
@@ -302,7 +302,7 @@ public def verifiedGroup (l : GroupLink) : IO GroupLink := do
   let table := ResourceReservedPostgres.table
   let answer ← link.evaluator.readTx s!"SELECT 'matched' FROM {table}.pool p JOIN {table}.report_policy b
       ON b.singleton AND b.lineage = p.lineage AND b.binding = p.binding
-    WHERE p.singleton AND b.policy = {PostgresSql.sqlBytes (ScheduledObservation.groupPolicyBytes link)}
+    WHERE p.singleton AND b.policy = {Hydra.Sql.Postgres.sqlBytes (ScheduledObservation.groupPolicyBytes link)}
       AND to_regclass('{table}.report_policy_history') IS NOT NULL
       AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
         WHERE tgname = 'retain_policy_history'
@@ -335,7 +335,7 @@ private def restoreGroup (l : GroupLink) (render : Render) (g : Grant) : IO Unit
 private def classifyWithPolicy (g : Grant) (rule : Rule) (render : Render)
     (policyHex : String) (page : Page) : Except String SelectedIntent := do
   let base ← Early.classifyAt page.start g rule render page
-  let citation ← Lean.Json.parse (← PostgresSql.decodeUtf8 "invalid warm citation" base.evidence)
+  let citation ← Lean.Json.parse (← Hydra.Sql.decodeUtf8 "invalid warm citation" base.evidence)
   let parent := Lean.toJson (policyHex, g.call.key.request, g.call.key.generation)
   return {base with evidence := (citation.setObjVal! "managedEvaluation" parent).compress.toUTF8}
 
@@ -430,7 +430,7 @@ private def alreadyDelivered (l : GroupLink) (render : Render) (g : Grant) (work
 private def decodeReconcileTicket (l : GroupLink) (render : Render)
     (trigger : Scheduled.Trigger) (g : Grant) (succCall : GrantCall) (bytes : ByteArray) :
     Except String (Descriptor × SelectedIntent) := do
-  let ticket : ManagedWarm.SuccessorTicket ← PostgresSql.parseUtf8Json "invalid successor selection" bytes
+  let ticket : ManagedWarm.SuccessorTicket ← Hydra.Config.parseUtf8Json "invalid successor selection" bytes
   let work ← NamedCapacity.interpret ticket.successor.2
   unless ticket.successor.1 == succCall.operation && ticket.successor.2 == succCall.request.descriptor do
     throw "changed successor winner"
@@ -528,7 +528,7 @@ private def repairTransferredWinner (link : GroupLink) (render : Render)
         link.route.history link.route.scope ticketLink.rule item k fleetClaimants
       let recReply ← link.tx s!"INSERT INTO {table}.successor_delivery (request_id, generation, child)
         SELECT {g.call.key.request}, {g.call.key.generation}, {k.request}
-        WHERE EXISTS (SELECT FROM {table}.successor_selection WHERE {parent} AND ticket = {PostgresSql.sqlBytes bytes})
+        WHERE EXISTS (SELECT FROM {table}.successor_selection WHERE {parent} AND ticket = {Hydra.Sql.Postgres.sqlBytes bytes})
         ON CONFLICT DO NOTHING;
         SELECT coalesce((SELECT child::text FROM {table}.successor_delivery WHERE {parent}), 'missing')" false
       unless recReply == toString k.request do

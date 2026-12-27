@@ -69,10 +69,8 @@ public theorem reserved {l : Transfer grouped} {i : Intent} {id : JournalAuthori
     (ok : reserve l i route none none s = .ok r t) :
     Qualified l i route r s t := by
   apply Triple.of_ok ok; unfold reserve; vcgen; subst_vars
-  obtain ⟨_, winner, _, state⟩ := ResourceReservedPostgres.Decision.granted
-    (ResourceReservedPostgres.Decision.read_consistent (by assumption)) (by assumption)
-  exact ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption,
-    by assumption, by assumption, by assumption, by assumption, winner,
+  obtain ⟨_, winner, _, state⟩ := ResourceReservedPostgres.Decision.granted (ResourceReservedPostgres.Decision.read_consistent ‹_›) ‹_›
+  exact ⟨_, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, winner,
     state.imp (fun h => ⟨h.1, h.2.1.symm⟩) (fun h => ⟨h.1, h.2.1⟩)⟩
 
 /-- The conditional request moves to a distinct protected journal without
@@ -130,16 +128,11 @@ public theorem retained {l : Transfer grouped} {i : Intent} {id : JournalAuthori
       (∀ row ∈ r.retained.reports, row.report.1.name ≠ l.rule.name) ∧
       (⟨⟨0, none⟩, r.retained⟩ : Range).rows = saved.rows := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, found, _⟩ := reserved ok
-  rcases r with ⟨orig, ret, succ⟩
-  apply Triple.of_ok found; unfold retainedPage frozenPage
+  rcases r with ⟨orig, ret, succ⟩; apply Triple.of_ok found; unfold retainedPage frozenPage
   have hne : (i.frontier == 0) = false := beq_false_of_ne (Nat.ne_of_gt nonempty)
-  simp only [hne, Bool.false_eq_true, ↓reduceIte]
-  vcgen invariants
-  · fun _ _ _ _ => True
-  subst_vars
-  obtain ⟨range, raw, count, unrelated⟩ := (by assumption : Range.valid _ _ ∧ _ ∧ _ ∧ _)
-  refine ⟨_, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, rfl, rfl, rfl, rfl, count, ?_, unrelated, raw⟩
-  simp only [Range.valid, Bool.and_eq_true, decide_eq_true_eq] at range; rw [← count]; exact range.1.2.2.2.1
+  simp only [hne, Bool.false_eq_true, ↓reduceIte]; vcgen invariants · fun _ _ _ _ => True
+  subst_vars; obtain ⟨range, raw, count, unrelated⟩ := ‹Range.valid _ _ ∧ _ ∧ _ ∧ _›
+  exact ⟨_, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, rfl, rfl, rfl, rfl, count, by simp only [Range.valid, Bool.and_eq_true, decide_eq_true_eq] at range; rw [← count]; exact range.1.2.2.2.1, unrelated, raw⟩
 
 end Base
 
@@ -161,20 +154,12 @@ private theorem recovered {l : Transfer grouped} {i : Intent} {id : JournalAutho
     (ok : recover l i route row s = .ok (some (r, work)) t) :
     row.assignment = 1 ∧ row.call = r.successor ∧ Recovered l i route r work s t := by
   apply Triple.of_OptionT_some ok; unfold guard; vcgen
-  all_goals try (exfalso; exact Hydra.WP.OptionT.lift_throw_EIO_some_absurd (by assumption))
-  · grind
-  · grind
-  · rename_i hpair _; obtain ⟨hr, hw⟩ := Prod.mk.inj hpair; subst hr hw; subst_vars
-    obtain ⟨_, hs1⟩ := Hydra.WP.OptionT.ofExcept_IO_some_ok (by assumption :
-      OptionT.run (IO.ofExcept (do let a ← candidate i receipt.original id; pure (some a))) _ =
-        .ok (some (decoded, receipt.successor)) _)
-    obtain ⟨_, hs2⟩ := Hydra.WP.OptionT.ofExcept_IO_some_ok (by assumption :
-      OptionT.run (IO.ofExcept (do let a ← NamedCapacity.interpret receipt.successor.request.descriptor; pure (some a))) _ =
-        .ok (some decoded) _)
-    subst hs1 hs2
-    refine ⟨_, _, _, _, by assumption, by assumption, ?_, by assumption, by assumption, ?_⟩
-    · cases h : candidate i receipt.original id <;> simp_all
-    · cases h : NamedCapacity.interpret receipt.successor.request.descriptor <;> simp_all
+  all_goals try (first | grind | exfalso; exact Hydra.WP.OptionT.lift_throw_EIO_some_absurd ‹_›)
+  rename_i hpair _; obtain ⟨hr, hw⟩ := Prod.mk.inj hpair; subst hr hw; subst_vars
+  obtain ⟨_, hs1⟩ := Hydra.WP.OptionT.ofExcept_IO_some_ok (‹OptionT.run (IO.ofExcept (do let a ← candidate i receipt.original id; pure (some a))) _ = .ok (some (decoded, receipt.successor)) _›)
+  obtain ⟨_, hs2⟩ := Hydra.WP.OptionT.ofExcept_IO_some_ok (‹OptionT.run (IO.ofExcept (do let a ← NamedCapacity.interpret receipt.successor.request.descriptor; pure (some a))) _ = .ok (some decoded) _›)
+  subst hs1 hs2
+  exact ⟨_, _, _, _, ‹_›, ‹_›, by cases h : candidate i receipt.original id <;> simp_all, ‹_›, ‹_›, by cases h : NamedCapacity.interpret receipt.successor.request.descriptor <;> simp_all⟩
 
 /-- A match follows one recorded transfer, a successful protected Begin,
 the comparison on that journal and a final exact dispatch observation.
@@ -366,13 +351,13 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
   apply Triple.of_ok ok; unfold repair repairUsing single Delivery.Repair.repairM; vcgen; all_goals try (exfalso; grind)
   all_goals
     subst_vars
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (_, _))
-    obtain ⟨hsucc, hfront, htarget⟩ := (by assumption : _ ∧ _ ∧ _ = id)
-    obtain ⟨work, hcand⟩ : ∃ w, candidate i g id = .ok (w, call) := ⟨_, by assumption⟩
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (_, _)›
+    obtain ⟨hsucc, hfront, htarget⟩ := (‹_ ∧ _ ∧ _ = id›)
+    obtain ⟨work, hcand⟩ : ∃ w, candidate i g id = .ok (w, call) := ⟨_, ‹_›⟩
     refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
       (by with_reducible assumption), (by with_reducible assumption), (by with_reducible assumption),
-      (by assumption), (by with_reducible assumption), (by with_reducible assumption),
-      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl,
+      ‹_›, (by with_reducible assumption), (by with_reducible assumption),
+      htarget, hfront, ⟨work, hsucc ▸ hcand⟩, rfl,
       (by with_reducible assumption), (by with_reducible assumption), (by with_reducible assumption), rfl,
       (by with_reducible assumption), ?_⟩
   · exact .inr ⟨by grind, by dsimp only [ManagedWarm.proposal]; grind⟩
@@ -415,12 +400,11 @@ private theorem observeDelivered_checked {α : Type} {tx} {link : ManagedWarm.Tr
       item = d.selection.registered ∧ item.origin.attempt = trigger.run.attempt ∧
       finishChild item key e = .ok res t := by
   apply Triple.of_ok ok; unfold observeDelivered observeDeliveredWith; vcgen; all_goals try (exfalso; grind)
-  obtain ⟨rfl, h1⟩ := Prod.mk.inj (by assumption : (_, _) = (p, _))
+  obtain ⟨rfl, h1⟩ := Prod.mk.inj ‹(_, _) = (p, _)›
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h1); subst_vars
-  obtain ⟨original, _, _, logical, _⟩ := Selection.decoded (by assumption : Selection.decode _ _ _ _ _ = .ok _)
+  obtain ⟨original, _, _, logical, _⟩ := Selection.decoded (‹Selection.decode _ _ _ _ _ = .ok _›)
   simp only [Option.all_eq_true, decide_eq_true_eq] at *
-  refine ⟨_, _, _, _, by assumption, original, by grind, ?_, rfl, by assumption, by assumption, rfl, logical, by assumption⟩
-  intro target ht; subst ht; grind
+  exact ⟨_, _, _, _, ‹_›, original, by grind, fun target ht => by subst ht; grind, rfl, ‹_›, ‹_›, rfl, logical, ‹_›⟩
 
 /-- The ordinary observer still needs its original comparison. A replacement
 needs the original enrollment, the precise next winner and a delivered ticket. -/
@@ -446,12 +430,11 @@ private theorem fromTicket_checked {r trigger g winner p item call s t}
     Delivered r trigger g winner p item call s t := by
   unfold fromTicket at ok; apply Triple.of_OptionT_some ok; vcgen
   simp only [OptionT.lift_some_iff] at *; dsimp only [OptionT.mk, OptionT.run] at *; subst_vars
-  obtain ⟨rfl, h1⟩ := Prod.mk.inj (by assumption : (_, _) = (_, some _))
-  have hobs := (by assumption : observeDelivered _ _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _); rw [h1] at hobs
+  obtain ⟨rfl, h1⟩ := Prod.mk.inj ‹(_, _) = (_, some _)›
+  have hobs := (‹observeDelivered _ _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _›); rw [h1] at hobs
   obtain ⟨d, c, key, e, hdec, _, _, _, _, hdel, hinv, _, hlog, hfin⟩ := observeDelivered_checked hobs
   apply Triple.of_ok hfin; vcgen; subst_vars
-  exact ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, hdec, rfl, rfl, rfl, hdel, hinv, rfl, hlog,
-    by assumption, rfl, ManagedObservation.observed (by assumption)⟩
+  exact ⟨_, _, _, _, _, _, _, _, _, ‹_›, ‹_›, hdec, rfl, rfl, rfl, hdel, hinv, rfl, hlog, ‹_›, rfl, ManagedObservation.observed ‹_›⟩
 
 private theorem initial_checked {r trigger p item call s t}
     (ok : initial r trigger s = .ok (some (p, some (item, call))) t) :
@@ -461,9 +444,9 @@ private theorem initial_checked {r trigger p item call s t}
       p = ⟨grant.authority, grant.call.operation, grant.assignment, work.attempt, work.source⟩ := by
   unfold initial at ok; apply Triple.of_OptionT_some ok; vcgen
   simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff] at *
-  obtain ⟨hwork, rfl⟩ := (by assumption : _ = Except.ok _ ∧ _); subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
-  exact ⟨_, _, ScheduledObservation.inspected (by assumption), hwork, rfl⟩
+  obtain ⟨hwork, rfl⟩ := (‹_ = Except.ok _ ∧ _›); subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (p, some _)›
+  exact ⟨_, _, ScheduledObservation.inspected ‹_›, hwork, rfl⟩
 
 /-- A displayed or issued child comes from one of the two checked histories. -/
 public theorem inspected {r trigger p item call s t}
@@ -473,11 +456,11 @@ public theorem inspected {r trigger p item call s t}
   all_goals simp only [OptionT.lift_some_iff, OptionT.pure_some_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
   all_goals
-    obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _); subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
-  · obtain ⟨grant, work, hassoc, hwork, hp⟩ := initial_checked (by assumption)
-    exact ⟨_, _, _, _, _, _, by assumption, by assumption, hwin, .inl ⟨by assumption, grant, work, hassoc, hwork, hp⟩⟩
-  · refine ⟨_, _, _, _, _, _, by assumption, by assumption, hwin, .inr ⟨by grind, by grind, _, ?_, fromTicket_checked (by assumption)⟩⟩; grind
+    obtain ⟨hwin, rfl⟩ := (‹_ = some _ ∧ _›); subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (p, some _)›
+  · obtain ⟨grant, work, hassoc, hwork, hp⟩ := initial_checked ‹_›
+    exact ⟨_, _, _, _, _, _, ‹_›, ‹_›, hwin, .inl ⟨‹_›, grant, work, hassoc, hwork, hp⟩⟩
+  · refine ⟨_, _, _, _, _, _, ‹_›, ‹_›, hwin, .inr ⟨by grind, by grind, _, ?_, fromTicket_checked ‹_›⟩⟩; grind
 
 end Ordinary
 end Observation

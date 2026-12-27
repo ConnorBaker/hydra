@@ -132,12 +132,8 @@ private theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot inc}
     (changed : advice.result.1 ≠ inc) :
     ∃ authority, lineage = some authority ∧
       Compared clock config policy budget acquire authority offers inc advice.result.1 s t := by
-  apply Triple.of_ok ok
-  unfold refine attempt
-  set_option experimental.vcgen true in vcgen
-  all_goals subst_vars
-  all_goals try (exfalso; apply changed; simp_all [PhaseAdvice.Advice.result]; done)
-  exact ⟨_, rfl, compared_ok (by assumption) changed⟩
+  obtain ⟨authority, pin, run⟩ := attempt_changed ok changed
+  exact ⟨authority, pin, compared_ok run changed⟩
 
 /-- At the queue boundary every proposal retains its captured call. If the
 ordered placement differs, it came from one checked and released window. -/

@@ -32,18 +32,16 @@ public structure Scope where
   /-- Exact encoded selection policy. -/
   policy : ByteArray
 
-private abbrev blob := PostgresSql.sqlBytes
-
 private def pool (scope : Scope) : Except String String := do
   let identity ← PostgresSql.verifyLineage scope.lineage table "invalid report ledger"
   let w := HeldPage.window scope.lineage scope.pool scope.limits 0 0 scope.mode
-  return s!"p.singleton AND uuid_send(p.lineage) = {blob identity} AND p.binding = {blob w.binding}"
+  return s!"p.singleton AND uuid_send(p.lineage) = {Hydra.Sql.Postgres.sqlBytes identity} AND p.binding = {Hydra.Sql.Postgres.sqlBytes w.binding}"
 
 /-- Install once on the named ledger. Normal reads and writes never recreate
 tables or acquire a new policy. Protect this history together with the pool. -/
 public def provision (tx : Tx) (scope : Scope) : IO Unit := do
   let guard ← IO.ofExcept (pool scope)
-  PostgresSql.checkReply tx s!"
+  Hydra.Sql.checkReply tx s!"
     CREATE TABLE {table}.report_policy (singleton boolean PRIMARY KEY CHECK (singleton), lineage uuid NOT NULL, binding bytea NOT NULL, policy bytea NOT NULL);
     CREATE TABLE {table}.report_cursor (
       request_id numeric(20,0), generation numeric(20,0), operation numeric(20,0),
@@ -60,7 +58,7 @@ public def provision (tx : Tx) (scope : Scope) : IO Unit := do
       FOREIGN KEY (request_id, generation, operation) REFERENCES {table}.report_cursor (request_id, generation, operation));
     CREATE INDEX ON {table}.report_rows (request_id, generation, operation, sha256(name), ordinal);
     DO $install$ BEGIN
-      INSERT INTO {table}.report_policy SELECT true, p.lineage, p.binding, {blob scope.policy} FROM {table}.pool p WHERE {guard};
+      INSERT INTO {table}.report_policy SELECT true, p.lineage, p.binding, {Hydra.Sql.Postgres.sqlBytes scope.policy} FROM {table}.pool p WHERE {guard};
       IF NOT FOUND THEN RAISE EXCEPTION 'missing named pool or changed binding'; END IF;
     END $install$; SELECT 'installed'" "installed" "unconfirmed checkpoint installation"
 
@@ -74,14 +72,14 @@ private def exact (scope : Scope) (g : Grant) : Except String String := do
   return s!"EXISTS (SELECT 1 FROM {table}.pool p JOIN {table}.report_policy b
       ON b.singleton AND b.lineage = p.lineage AND b.binding = p.binding
       CROSS JOIN {table}.recoverable_grants g
-      WHERE {guard} AND b.policy = {blob scope.policy} AND {atKey g "g"}
+      WHERE {guard} AND b.policy = {Hydra.Sql.Postgres.sqlBytes scope.policy} AND {atKey g "g"}
         AND g.claimant = {g.call.request.claimant} AND g.expected IS NULL
-        AND g.descriptor = {blob g.call.request.descriptor.toUTF8} AND g.assignment = {g.assignment})"
+        AND g.descriptor = {Hydra.Sql.Postgres.sqlBytes g.call.request.descriptor.toUTF8} AND g.assignment = {g.assignment})"
 
 private def marker (p : Position) : String × String :=
   match p.terminal with
   | none => ("NULL", "NULL")
-  | some m => (toString m.reportCount, blob (IetsJournal.encodeTerminal m.outcome))
+  | some m => (toString m.reportCount, Hydra.Sql.Postgres.sqlBytes (IetsJournal.encodeTerminal m.outcome))
 
 private def cursorAt (g : Grant) (before : Position) : String :=
   let (prior, previous) := marker before
@@ -136,7 +134,7 @@ private def ticketBytes (page : Page) (citation : ByteArray) :=
   let terminalBytes := page.terminal.map fun m => (m.reportCount, Sql.encodeBlob (IetsJournal.encodeTerminal m.outcome))
   (Lean.toJson ("selected-report-v1", page.start, rows, terminalBytes, Sql.encodeBlob citation)).compress.toUTF8
 
-private def ticket (page : Page) (citation : ByteArray) := blob (ticketBytes page citation)
+private def ticket (page : Page) (citation : ByteArray) := Hydra.Sql.Postgres.sqlBytes (ticketBytes page citation)
 
 /-- Recover an open selection across a later seal. Compare the full open
 ticket before dropping that marker. Missing columns on old, read-only
@@ -183,7 +181,7 @@ private def updateWith (scope : Scope) (g : Grant) (r : Range) (citation : Optio
   let guard ← exact scope g
   let (total, outcome) := marker r.after
   let values := r.page.reports.toList.map fun row =>
-    s!"({key g}, {row.ordinal}, {blob row.report.2.toUTF8}, {blob (Lean.toJson row.report.1.name).compress.toUTF8})"
+    s!"({key g}, {row.ordinal}, {Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8}, {Hydra.Sql.Postgres.sqlBytes (Lean.toJson row.report.1.name).compress.toUTF8})"
   let insert := if values.isEmpty then "" else s!"
     INSERT INTO {table}.report_rows (request_id, generation, operation, ordinal, report, name) VALUES {String.intercalate "," values};
     GET DIAGNOSTICS inserted = ROW_COUNT; IF inserted <> {values.length} THEN RAISE EXCEPTION 'missing report rows'; END IF;"
@@ -207,7 +205,7 @@ public def finish (tx : Tx) (scope : Scope) (g : Grant) (before : Option Positio
     let r : Range := ⟨p, page⟩
     IO.ofExcept (validate g r)
     let sql ← IO.ofExcept (updateWith scope g r (some citation))
-    PostgresSql.checkReply tx sql "advanced" "unconfirmed selected report"
+    Hydra.Sql.checkReply tx sql "advanced" "unconfirmed selected report"
 
 /-- Compare the entire predecessor, insert every original line and publish
 the frontier in one transaction. The caller must have obtained the required
@@ -245,7 +243,7 @@ public def latestStatement (scope : Scope) (g : Grant) : Except String String :=
 The digest only narrows the index search. -/
 public def priorNamesStatement (scope : Scope) (g : Grant) (names : Array (List String)) : Except String String :=
   let values := String.intercalate "," (names.toList.map fun name =>
-    s!"({blob (Lean.toJson name).compress.toUTF8})")
+    s!"({Hydra.Sql.Postgres.sqlBytes (Lean.toJson name).compress.toUTF8})")
   snapshotQuery scope g s!"r.ordinal IN (
       SELECT sub.ordinal FROM (VALUES {values}) AS w(name)
       CROSS JOIN LATERAL (
@@ -254,7 +252,7 @@ public def priorNamesStatement (scope : Scope) (g : Grant) (names : Array (List 
         ORDER BY i.ordinal LIMIT 1) sub)"
 
 private def number (text : String) : Except String Nat :=
-  PostgresSql.parseCanonicalNat "invalid checkpoint ordinal" "noncanonical checkpoint ordinal" text
+  Hydra.Sql.parseCanonicalNat "invalid checkpoint ordinal" "noncanonical checkpoint ordinal" text
 
 /-- Decode both terminal fields together, preserving an explicit empty seal. -/
 public def parse (reply : String) : Except String Snapshot := do
@@ -262,7 +260,7 @@ public def parse (reply : String) : Except String Snapshot := do
   let #[frontier, count, outcome, entries] ← (← Json.parse reply).getArr? | throw "missing report checkpoint"
   let next ← number (← fromJson? frontier)
   let terminal ← if count == .null && outcome == .null then pure none else do
-    let bytes ← PostgresSql.decodeHex "invalid report seal" (← fromJson? outcome)
+    let bytes ← Hydra.Sql.decodeHex "invalid report seal" (← fromJson? outcome)
     let value ← IetsJournal.decodeTerminal bytes
     unless bytes == IetsJournal.encodeTerminal value do throw "noncanonical report seal"
     pure (some (⟨← number (← fromJson? count), value⟩ : Journal.Terminal IetsJournal.TerminalOutcome))
@@ -270,7 +268,7 @@ public def parse (reply : String) : Except String Snapshot := do
   unless p.valid && p.terminal.all (fun m => m.outcome.validReportCount m.reportCount) do throw "invalid report bound"
   let rows ← (← entries.getArr?).toList.mapM fun entry => do
     let #[ordinal, text] ← entry.getArr? | throw "invalid report row"
-    return (← number (← fromJson? ordinal), ← PostgresSql.decodeHex "invalid report bytes" (← fromJson? text))
+    return (← number (← fromJson? ordinal), ← Hydra.Sql.decodeHex "invalid report bytes" (← fromJson? text))
   return ⟨p, rows⟩
 
 /-- Inspect the protected selection and latest row in one snapshot.
@@ -284,12 +282,12 @@ public def selectionStatus (tx : Tx) (scope : Scope) (g : Grant) : IO (Bool × S
 
 private def decodePending (g : Grant) (before : Position) (bytes : ByteArray) : Except String (Range × ByteArray) := do
   let work ← g.work
-  let (_, start, rows, terminal, evidence) ← PostgresSql.parseUtf8Json
+  let (_, start, rows, terminal, evidence) ← Hydra.Config.parseUtf8Json
     (α := String × Nat × Array (Nat × String) × Option (Nat × String) × String) "invalid selection ticket" bytes
   let #[(ordinal, line)] := rows | throw "expected a single accepted report"
-  let citation ← PostgresSql.decodeHex "invalid accepted citation" evidence
+  let citation ← Hydra.Sql.decodeHex "invalid accepted citation" evidence
   let marker ← terminal.mapM fun pair => do
-    return Journal.Terminal.mk pair.1 (← IetsJournal.decodeTerminal (← PostgresSql.decodeHex "invalid accepted marker" pair.2))
+    return Journal.Terminal.mk pair.1 (← IetsJournal.decodeTerminal (← Hydra.Sql.decodeHex "invalid accepted marker" pair.2))
   let page : Page := ⟨work.attempt, work.source, start, #[⟨ordinal, ← IetsJournal.decodeReport line.toUTF8⟩], marker⟩
   let r : Range := ⟨before, page⟩
   validate g r
@@ -314,7 +312,7 @@ Unlike acceptance this comparison cannot install or replace a ticket. -/
 public def checkPending (tx : Tx) (scope : Scope) (g : Grant) (r : Range) (citation : ByteArray) : IO Unit := do
   preflight tx scope g true
   let guard ← IO.ofExcept (exact scope g)
-  PostgresSql.checkReply tx s!"SELECT 'matched' FROM {table}.report_cursor c
+  Hydra.Sql.checkReply tx s!"SELECT 'matched' FROM {table}.report_cursor c
     WHERE {cursorAt g r.before} AND c.pending = {ticket r.page citation} AND {guard} FOR UPDATE"
     "matched" "changed pending selection"
 

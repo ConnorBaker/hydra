@@ -199,6 +199,22 @@ private theorem compared {authority : LedgerLineage}
     start, _, _, after, _, ‹clock s = EST.Out.ok start _›, Nat.le_trans early ordered, late, by assumption,
     ⟨_, _, _, by assumption, ‹probe _ _ _ _ _ _ = EST.Out.ok (some _) _›⟩, improvement, by assumption⟩
 
+/-- A changed `attempt` result necessarily had a lineage authority and ran `compare`. -/
+public theorem attempt_changed {config : Config} {policy : Policy}
+    {lineage : Option LedgerLineage}
+    {compare : LedgerLineage → (offers : Capture) → (incumbent : Snapshot.Plan) →
+      IO (PhaseAdvice.Advice offers.snapshot incumbent)}
+    {offers : Capture} {incumbent : Snapshot.Plan}
+    {advice : PhaseAdvice.Advice offers.snapshot incumbent} {s t : World}
+    (ok : attempt config policy lineage compare offers incumbent s = .ok advice t)
+    (changed : advice.result.1 ≠ incumbent) :
+    ∃ authority, lineage = some authority ∧
+      compare authority offers incumbent s = .ok advice t := by
+  apply Triple.of_ok ok; unfold attempt
+  set_option experimental.vcgen true in vcgen
+  all_goals try (exfalso; grind [PhaseAdvice.Advice.result, PhaseAdvice.Advice.unavailable_plan])
+  subst_vars; exact ⟨_, rfl, ‹compare _ offers incumbent s = EST.Out.ok _ _›⟩
+
 /-- A changed refinement always has an authority and an actual completed
 second solve. An exception cannot supply this evidence. -/
 public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot incumbent}
@@ -208,17 +224,12 @@ public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot incum
     (changed : advice.result.1 ≠ incumbent) :
     ∃ authority, lineage = some authority ∧
       Compared clock config policy observe authority planner offers incumbent advice.result.1 s t := by
-  apply Triple.of_ok ok
-  unfold refine attempt
-  set_option experimental.vcgen true in vcgen
-  all_goals try (exfalso; grind [PhaseAdvice.Advice.result, PhaseAdvice.Advice.unavailable_plan])
-  subst_vars
+  obtain ⟨authority, pin, run⟩ := attempt_changed ok changed
   obtain ⟨_, trace, _, _, _, _, _, _, _, _, _, _, _, endAt⟩ :=
-    compared (decide := fun _ _ _ _ a => pure a) ‹comparePlacement _ _ _ _ _ _ _ _ _ _ = .ok _ _›
+    compared (decide := fun _ _ _ _ a => pure a) run
       (by intros; rename_i hp; rw [EIO.pure_eq] at hp; cases hp; rfl) valid changed
-  rw [EIO.pure_eq] at endAt
-  cases endAt
-  exact ⟨_, rfl, trace⟩
+  rw [EIO.pure_eq] at endAt; cases endAt
+  exact ⟨authority, pin, trace⟩
 
 /-- Each hard offer in reply order retained its original local call. -/
 @[expose] public def Bound (offers : Capture) (result : Snapshot.Plan)

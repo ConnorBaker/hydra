@@ -499,8 +499,8 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
       VALUES (3, 0, {call3.operation}, 2);
     INSERT INTO hydra_resource_reserved.report_rows (request_id, generation, operation, ordinal, report, name)
       VALUES
-        (3, 0, {call3.operation}, 0, {PostgresSql.sqlBytes prefixLine}, {PostgresSql.sqlBytes namePrefix}),
-        (3, 0, {call3.operation}, 1, {PostgresSql.sqlBytes jobLine}, {PostgresSql.sqlBytes nameJob});
+        (3, 0, {call3.operation}, 0, {Hydra.Sql.Postgres.sqlBytes prefixLine}, {Hydra.Sql.Postgres.sqlBytes namePrefix}),
+        (3, 0, {call3.operation}, 1, {Hydra.Sql.Postgres.sqlBytes jobLine}, {Hydra.Sql.Postgres.sqlBytes nameJob});
     SELECT 'ok'" false
   let ruleA := mkRule authA "a"
   let jobRow3 ← IO.ofExcept (IetsJournal.decodeReport jobLine)
@@ -696,7 +696,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
       protA.start req src op }
   let workerClaimComplete (childReq : UInt64) (actorText : String) : IO Unit := do
     let wActor ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actorText)
-    discard <| mTx s!"UPDATE hydra_resource_reserved.warm_workers SET instance = {PostgresSql.sqlBytes wActor.text.toUTF8} WHERE claimant = 19" false
+    discard <| mTx s!"UPDATE hydra_resource_reserved.warm_workers SET instance = {Hydra.Sql.Postgres.sqlBytes wActor.text.toUTF8} WHERE claimant = 19" false
     let pool ← WarmPool.Postgres.Managed.reopen mTx fleet 19
     let key : Key := ⟨childReq, 0⟩
     pool.store.reserve key

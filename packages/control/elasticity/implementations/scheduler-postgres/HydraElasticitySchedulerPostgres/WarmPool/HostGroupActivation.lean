@@ -10,7 +10,7 @@ public import HydraSqlApi.Contention
 public import HydraSqlPostgres.Service
 public import HydraWorkerRecovery.WorkerInstance
 public import Lean.Data.Json
-public import Std.Data.HashMap.Basic
+public import Std.Data.ExtTreeMap.Basic
 public import Vir.Hash
 import HydraCompletionPostgres.ResourceReserved
 
@@ -286,7 +286,7 @@ private def decodeOptStr (obj : Json) (key : String) : IO (Option String) :=
 
 /-- Read activation barrier rows for `claimants` in one read-only SQL query. -/
 public def readActivationRowsRo (tx : Hydra.Sql.ReadOnlyTx)
-    (claimants : Array UInt64) : IO (Std.HashMap UInt64 ActivationRow) := do
+    (claimants : Array UInt64) : IO (Std.ExtTreeMap UInt64 ActivationRow compare) := do
   if claimants.isEmpty then return {}
   let ids := String.intercalate "," (claimants.toList.map toString)
   let raw ← tx.query s!"SELECT COALESCE(json_agg(json_build_object(
@@ -303,7 +303,7 @@ public def readActivationRowsRo (tx : Hydra.Sql.ReadOnlyTx)
     FROM hydra_resource_reserved.warm_worker_activations
     WHERE claimant = ANY(ARRAY[{ids}]::numeric[])"
   let items ← IO.ofExcept ((Json.parse raw).bind (fromJson? (α := Array Json)))
-  let mut map : Std.HashMap UInt64 ActivationRow := {}
+  let mut map : Std.ExtTreeMap UInt64 ActivationRow compare := {}
   for item in items do
     let claimant ← IO.ofExcept (item.getObjValAs? UInt64 "claimant")
     let openingSeq ← IO.ofExcept (item.getObjValAs? Nat "openingSeq")
@@ -327,7 +327,7 @@ public def readActivationRowsRo (tx : Hydra.Sql.ReadOnlyTx)
 
 /-- Read activation barrier rows for `claimants` in one read-only SQL query. -/
 public def readActivationRows (tx : Hydra.Sql.Postgres.Transaction)
-    (claimants : Array UInt64) : IO (Std.HashMap UInt64 ActivationRow) :=
+    (claimants : Array UInt64) : IO (Std.ExtTreeMap UInt64 ActivationRow compare) :=
   readActivationRowsRo tx.toReadOnly claimants
 
 /-- Build JSON fields for one member when `hasBarrier` is enabled, returning

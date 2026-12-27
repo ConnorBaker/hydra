@@ -67,7 +67,7 @@ public theorem accepted {p page citation}
     (ok : accept tx scope g (some p) page citation s = .ok () t) :
     ∃ u sql, preflight tx scope g true s = .ok () u ∧
       acceptStatement scope g ⟨p, page⟩ citation = .ok sql ∧ tx sql false u = .ok "accepted" t := by
-  apply Triple.of_ok ok; unfold accept; vcgen; exact ⟨_, _, by assumption, by assumption, by grind⟩
+  apply Triple.of_ok ok; unfold accept; vcgen; exact ⟨_, _, ‹_›, ‹_›, by grind⟩
 
 /-- A successful append requires the original producer coordinates and
 a returned acknowledgement from the exact compare-and-append transaction.
@@ -76,8 +76,8 @@ public theorem appended (ok : append tx scope g r s = .ok () t) :
     ∃ w sql, g.work = .ok w ∧ r.page.reports.size ≤ 256 ∧ canonical r ∧ r.valid w ∧
       update scope g r = .ok sql ∧ tx sql false s = .ok "advanced" t := by
   apply Triple.of_ok ok; unfold append; vcgen
-  obtain ⟨w, work, bound, codec, page⟩ := checked.mp (by assumption)
-  exact ⟨w, _, work, bound, codec, page, by assumption, by grind⟩
+  obtain ⟨w, work, bound, codec, page⟩ := checked.mp ‹_›
+  exact ⟨w, _, work, bound, codec, page, ‹_›, by grind⟩
 
 /-- Exact comparison through the installed read-only action, including
 the transaction's real IO states. A matching result may contain a newer
@@ -89,9 +89,9 @@ private theorem readback_iff {p : Position} :
       parse reply = .ok ⟨p, found⟩ ∧ r.matchesAt p found := by
   unfold readback; constructor
   · intro ok; apply Triple.of_ok ok; vcgen
-    obtain ⟨w, work, bound, codec, page⟩ := checked.mp (by assumption)
+    obtain ⟨w, work, bound, codec, page⟩ := checked.mp ‹_›
     subst_vars; rcases observed with ⟨pos, found⟩; obtain rfl : pos = p := by grind
-    exact ⟨w, _, _, found, work, bound, codec, page, by assumption, by assumption, by assumption, by grind⟩
+    exact ⟨w, _, _, found, work, bound, codec, page, ‹_›, ‹_›, ‹_›, by grind⟩
   · rintro ⟨w, sql, reply, found, work, bound, codec, page, formed, sent, parsed, matched⟩
     apply Triple.ok_of; vcgen <;> simp_all [checked.mpr ⟨w, work, bound, codec, page⟩]
 
@@ -154,13 +154,10 @@ public theorem delivered {source writer : Tx} {c rule render g} {id : JournalAut
       PostgresAdmission.Identity.retain source writer c child
         ⟨.realization item, offer.id, offer.worker⟩ z = .ok () b := by
   apply Triple.of_ok ok; unfold deliver Delivery.deliverM; vcgen; subst_vars
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (_, child))
-  obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (by assumption : Option.isSome _ = true)
-  have hret := (by assumption : retained source writer c rule g _ _ = EST.Out.ok _ _)
-  rw [hp] at hret
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-    by assumption, by assumption, by assumption, ⟨_, _, by assumption, confirmed (by assumption), by assumption⟩,
-    hret, rfl, by assumption⟩
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (‹(_, _) = (_, child)›)
+  obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (‹Option.isSome _ = true›)
+  have hret := (‹retained source writer c rule g _ _ = EST.Out.ok _ _›); rw [hp] at hret
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ⟨_, _, ‹_›, confirmed ‹_›, ‹_›⟩, hret, rfl, ‹_›⟩
 
 /-- Pair the original registered attempt with the protected endpoint,
 selection and scoped checkpoint. A released grant remains readable. -/
@@ -175,10 +172,8 @@ public theorem prepared {source writer : Tx} {c rule g} {id : JournalAuthority.I
       verifySelections binding #[rule] = .ok () ∧
       (PostgresAdmission.Identity.port source writer c 1).check g.call u = .ok true v ∧
       cursor source writer c rule g v = .ok pos b := by
-  apply Triple.of_ok ok; unfold prepare prepareAgainst; vcgen <;> try (exfalso; grind)
-  · grind
-  · subst_vars; exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by grind,
-      by assumption, by unfold cursor; assumption⟩
+  apply Triple.of_ok ok; unfold prepare prepareAgainst; vcgen <;> try (first | grind | exfalso; grind)
+  subst_vars; exact ⟨_, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, by grind, ‹_›, by unfold cursor; assumption⟩
 
 /-- The checkpoint query on the source-bound ledger returned this
 snapshot of the first ordinals. -/
@@ -235,14 +230,11 @@ public theorem recovered {l : Link} {render g} {id : JournalAuthority.Id} {route
     child.key = key ∧ child.request.expected = none ∧
     Confirmed l render g route item child s t := by
   apply Triple.of_ok ok; unfold recover check; vcgen <;> try (exfalso; grind)
-  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (item, proposal _ _) = (_, _)); rfl
-  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (item, proposal _ _) = (_, _)); rfl
-  · subst_vars; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (item, proposal _ _) = (_, _))
-    obtain ⟨_, _, _, _, _, found, offers, _, exactOffer, observed, permitted, authorized⟩ :=
-      PostgresEnrollment.checked (by assumption)
-    exact ⟨_, _, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-      by assumption, by assumption, by assumption, by assumption, rfl, by assumption,
-      found, _, _, offers, exactOffer, _, _, observed, permitted, authorized⟩
+  · exact (Prod.mk.inj ‹(item, proposal _ _) = (_, _)›).2 ▸ rfl
+  · exact (Prod.mk.inj ‹(item, proposal _ _) = (_, _)›).2 ▸ rfl
+  · subst_vars; obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(item, proposal _ _) = (_, _)›
+    obtain ⟨_, _, _, _, _, found, offers, _, exactOffer, observed, permitted, authorized⟩ := PostgresEnrollment.checked ‹_›
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, rfl, ‹_›, found, _, _, offers, exactOffer, _, _, observed, permitted, authorized⟩
 
 end ManagedWarm
 
@@ -288,14 +280,11 @@ public theorem proposedAt {l : ManagedWarm.Transfer grouped} {trigger} {id : Jou
         offer.id, offer.worker⟩ := by
   apply Triple.of_ok ok; unfold proposalAt; vcgen; all_goals try (exfalso; grind)
   · simp only [Bool.and_eq_true, beq_iff_eq] at *; grind
-  · obtain ⟨hcall, _⟩ := Prod.mk.inj (by assumption : (_, _) = (_, original))
-    simp only [Bool.and_eq_true, beq_iff_eq] at *; rw [← hcall]
-    exact ⟨_, by assumption, by grind, by grind, by grind⟩
-  · obtain ⟨same, _⟩ := lookedUp (by assumption); subst same; exact ⟨_, by assumption⟩
-  · obtain ⟨_, _⟩ := Prod.mk.inj (by assumption : (_, _) = (_, original))
-    obtain ⟨same, _⟩ := lookedUp (by assumption); subst same
-    obtain ⟨_, seen⟩ := offered (by assumption); subst_vars
-    exact ⟨_, _, _, seen, rfl, rfl⟩
+  · obtain ⟨hcall, _⟩ := Prod.mk.inj ‹(_, _) = (_, original)›
+    simp only [Bool.and_eq_true, beq_iff_eq] at *; rw [← hcall]; exact ⟨_, ‹_›, by grind, by grind, by grind⟩
+  · obtain ⟨same, _⟩ := lookedUp ‹_›; subst same; exact ⟨_, ‹_›⟩
+  · obtain ⟨_, _⟩ := Prod.mk.inj ‹(_, _) = (_, original)›
+    obtain ⟨same, _⟩ := lookedUp ‹_›; subst same; obtain ⟨_, seen⟩ := offered ‹_›; subst_vars; exact ⟨_, _, _, seen, rfl, rfl⟩
 
 /-- The caller cannot substitute a launch, generation or parent after
 the trigger comparison. The exact registration is the expectation. -/
@@ -324,12 +313,7 @@ public theorem observed {l : ManagedWarm.Transfer grouped} {trigger} {id : Journ
       view.receipt = some (.recorded (.granted 0)) ∧
       view.winner.map (·.row.call) = some grant.call ∧
       PostgresAdmission.Identity.recover e.source e.writer c grant.call v = .ok (some original) t := by
-  apply Triple.of_ok ok; unfold observe; vcgen; all_goals try (exfalso; grind)
-  · grind
-  · grind
-  · subst_vars; rename_i hrecov hcond hgrant
-    obtain ⟨rfl⟩ := Option.some.inj hgrant; obtain ⟨hrec, hwin, rfl⟩ := hcond
-    exact ⟨_, _, _, _, by assumption, by assumption, hrec, hwin, hrecov⟩
+  apply Triple.of_ok ok; unfold observe; vcgen <;> grind
 
 /-- One successful delivery contains an observation and the managed transfer
 for exactly that same grant and protected route. -/
@@ -337,7 +321,7 @@ public theorem delivered {l : Link} {render trigger} {id : JournalAuthority.Id} 
     {s result t} (ok : deliver l render trigger route s = .ok result t) :
     ∃ grant u, observe l trigger route s = .ok (some grant) u ∧
       ManagedWarm.deliver l render grant route u = .ok result t := by
-  apply Triple.of_ok ok; unfold deliver; vcgen; subst_vars; exact ⟨_, _, by assumption, by assumption⟩
+  apply Triple.of_ok ok; unfold deliver; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
 
 end Scheduled
 
@@ -391,9 +375,7 @@ public theorem inspected {r trigger s g item call t}
   unfold inspect at ok; apply Triple.of_ReaderT_ok ok; unfold inspectM childM; vcgen; all_goals try (exfalso; grind)
   rename_i hopt _; obtain ⟨hgeq, hpair⟩ := Prod.mk.inj (Option.some.inj hopt)
   obtain ⟨hiteq, hceq⟩ := Prod.mk.inj (Option.some.inj hpair); subst hgeq hiteq hceq; subst_vars
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, granted (by assumption), by assumption, by assumption,
-    by assumption, by assumption, by assumption, by assumption, by assumption, by assumption, rfl,
-    ManagedObservation.observed (by assumption)⟩
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, granted ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, rfl, ManagedObservation.observed ‹_›⟩
 
 end ScheduledObservation
 
@@ -418,14 +400,11 @@ public theorem original_granted {l : ManagedWarm.Transfer grouped} {trigger clai
       view.receipt = some (.recorded (.granted 0)) ∧ view.winner = some winner ∧
       ((winner.row.call = grant.call ∧ winner.row.assignment = 0) ∨
         (winner.row.call.operation ≠ grant.call.operation ∧ 0 < winner.row.assignment)) := by
-  apply Triple.of_ok ok; unfold originalGrant; vcgen; all_goals try (exfalso; grind)
-  all_goals subst_vars; try rfl
-  obtain ⟨hrec, henroll⟩ := (by assumption : _ ∧ _ = some original)
-  obtain ⟨_, winner, _, state⟩ := ResourceReservedPostgres.Decision.granted
-    (ResourceReservedPostgres.Decision.read_consistent (by assumption)) hrec
-  subst henroll
-  exact ⟨_, _, _, _, _, by assumption, by assumption, by assumption, hrec, winner,
-    state.imp (fun h => ⟨h.1, h.2.1.symm⟩) (fun h => ⟨h.1, h.2.1⟩)⟩
+  apply Triple.of_ok ok; unfold originalGrant; vcgen <;> try (first | grind | exfalso; grind)
+  subst_vars
+  obtain ⟨hrec, henroll⟩ := (‹_ ∧ _ = some original›)
+  obtain ⟨_, winner, _, state⟩ := ResourceReservedPostgres.Decision.granted (ResourceReservedPostgres.Decision.read_consistent ‹_›) hrec
+  subst henroll; exact ⟨_, _, _, _, _, ‹_›, ‹_›, ‹_›, hrec, winner, state.imp (fun h => ⟨h.1, h.2.1.symm⟩) (fun h => ⟨h.1, h.2.1⟩)⟩
 
 /-- Only an affirmative decision to use ordinary reconciliation reaches
 the two admission and held rounds. Repair has no producer callback. -/
@@ -436,8 +415,8 @@ public theorem visit_success {sent}
       (needsRecovery l render scope token placement id s = .ok false u ∧
         runOnce l render scope token placement route decode quiescent u = .ok sent t) := by
   apply Triple.of_ok ok; unfold visit; vcgen <;> subst_vars
-  · exact ⟨_, .inl ⟨by assumption, by assumption, rfl⟩⟩
-  · refine ⟨_, .inr ⟨?_, by assumption⟩⟩; grind
+  · exact ⟨_, .inl ⟨‹_›, ‹_›, rfl⟩⟩
+  · refine ⟨_, .inr ⟨?_, ‹_›⟩⟩; grind
 
 end Reconcile
 
@@ -447,35 +426,6 @@ section GroupObservation
 
 open NamedRealizationConsumer.Postgres
 open ManagedWarm (GroupLink)
-
-private theorem occurrence {l : GroupLink} {g : Grant} {work item page render}
-    (valid : g.work = .ok work)
-    (last : ManagedWarm.lastPage work snapshot = .ok page)
-    (ok : ManagedWarm.classify l render g page = .ok item) :
-    item.origin.attempt = work.attempt := by
-  unfold ManagedWarm.classify at ok
-  cases picked : Early.classifyAt page.start g l.rule render page <;> rw [picked] at ok
-  · contradiction
-  simp only [bind, Except.bind, pure, Except.pure] at ok
-  repeat' first | contradiction | split at ok
-  cases ok; unfold ManagedWarm.lastPage at last
-  split at last; case h_2 => contradiction
-  split at last; case isFalse => contradiction
-  simp only [bind, Except.bind] at last
-  split at last; · contradiction
-  cases last; delta Early.classifyAt at picked; rw [valid] at picked; dsimp only [bind, Except.bind] at picked
-  split at picked; case isFalse => contradiction
-  conv at picked => lhs; whnf
-  dsimp at picked; split at picked; case h_2 => contradiction
-  rename_i _ report accepted
-  have origin : report.attempt = work.attempt := by
-    unfold ReportMaterialization.Core.selectRow at accepted
-    repeat' split at accepted
-    all_goals try contradiction
-    all_goals simp only [reduceCtorEq, and_false, Except.ok.injEq, Prod.mk.injEq, Option.map_eq_some_iff] at accepted
-    obtain ⟨_, _, _, rfl⟩ := accepted; rfl
-  repeat' first | contradiction | split at picked
-  cases picked; exact origin
 
 public theorem pinned {l link : GroupLink} {s t : World}
     (ok : verifiedGroup l s = .ok link t) :
@@ -531,10 +481,8 @@ public theorem attempted {c visit result} {s t : World}
   all_goals try (exfalso; grind)
   all_goals
     rename_i hlook1 _ _ hvisit _ _ hver _ _ hlook2 _ _ hadv hsome _
-    obtain ⟨rfl⟩ := Option.some.inj hsome
-    obtain ⟨_, _⟩ := Scheduled.lookedUp hlook1
-    obtain ⟨_, _⟩ := Scheduled.lookedUp hlook2
-    subst_vars; exact ⟨_, _, _, _, _, _, by assumption, hlook1, hvisit, hver, hlook2, rfl, hadv⟩
+    obtain ⟨rfl⟩ := Option.some.inj hsome; obtain ⟨_, _⟩ := Scheduled.lookedUp hlook1; obtain ⟨_, _⟩ := Scheduled.lookedUp hlook2
+    subst_vars; exact ⟨_, _, _, _, _, _, ‹_›, hlook1, hvisit, hver, hlook2, rfl, hadv⟩
 
 end Roster
 

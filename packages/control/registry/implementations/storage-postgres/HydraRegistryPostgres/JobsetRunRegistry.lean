@@ -68,12 +68,6 @@ BEGIN
   END IF;
   RETURN concat('accepted:', next_run, ':', encode(input_submission, 'hex'), ':', encode(input_binding, 'hex'));
 END; $register$;
-
-CREATE OR REPLACE FUNCTION hydra_jobset_run_registry.register_run(
-  input_scope bytea, input_trigger bytea, input_submission bytea, input_binding bytea
-) RETURNS text LANGUAGE sql VOLATILE AS $legacy$
-  SELECT hydra_jobset_run_registry.register_run($1, $2, $3, $4, NULL);
-$legacy$;
 "#
 
 private def blob (value : ByteArray) : String := Hydra.Sql.Postgres.sqlBytes value

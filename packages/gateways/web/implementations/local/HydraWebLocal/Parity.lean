@@ -30,11 +30,6 @@ public abbrev BuildKey := String
 private def buildKey (project name epoch : String) (runId : Nat) (sel : Selection) : BuildKey :=
   subscriberBuildKey project name epoch runId sel
 
-private def insertOpJobset (projects : Std.ExtTreeMap String ProjectInfo compare) (p n : String) :=
-  let cur := projects.getD p { name := p, displayName := p, owner := "operator" }
-  let js := if cur.jobsets.contains n then cur.jobsets else cur.jobsets.push n
-  projects.insert p { cur with jobsets := js }
-
 private def removeOpJobset (projects : Std.ExtTreeMap String ProjectInfo compare) (p n : String) :=
   match projects[p]? with
   | none => projects
@@ -64,7 +59,7 @@ public def ParityStore.init (jobsets : Array Jobset) (storeDir : String := "/nix
       description := "", source := j.source, evaluationArgs := j.evaluationArgs,
       selections := j.selections, inputs := #[], schedulingShares := 1, checkInterval := 0 }
     { st with
-      projects := insertOpJobset st.projects j.project j.name
+      projects := ProjectInfo.insertJobset st.projects j.project j.name (owner := "operator")
       configs := st.configs.insert (j.project, j.name) cfg }
 
 /-- Record an evaluated job (selected or unselected) for a jobset. -/
@@ -178,8 +173,8 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
   let overlay : ParityReadOverlay := {
     storeDir := st.storeDir
     projects? := some fun summaries => do
-      let merged := summaries.foldl (fun acc row => insertOpJobset acc row.project row.name) st.projects
-      return merged.toArray.map (·.2)
+      let merged := summaries.foldl (fun acc row => ProjectInfo.insertJobset acc row.project row.name (owner := "operator")) st.projects
+      return merged.valuesArray
     project? := some fun name summaries => do
       let liveNames := (summaries.filter (·.project == name)).map (·.name)
       match st.projects[name]? with
@@ -253,7 +248,7 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
                 .narInfo { obs with storeHash := hash, storePath := path }
       return .notFound
     adminStatus := do
-      let accounts := st.accounts.toArray.map (·.2)
+      let accounts := st.accounts.valuesArray
       return .adminStatus {
         evaluationsPaused := st.evaluationsPaused, accounts
         clearedQueueCount := st.clearedQueueCount }
@@ -295,7 +290,7 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
     | .ok () =>
       runPure store fun st =>
         (.ok s!"jobset {cfg.project}/{cfg.name} saved" 1, { st with
-          projects := insertOpJobset st.projects cfg.project cfg.name
+          projects := ProjectInfo.insertJobset st.projects cfg.project cfg.name (owner := "operator")
           configs := st.configs.insert (cfg.project, cfg.name) cfg })
   | .cloneJobset req =>
     match ← hooks.cloneJobsetEntry req with
@@ -305,7 +300,7 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
         let st' := match st.configs[(req.project, req.sourceName)]? with
           | none => st
           | some src => { st with
-              projects := insertOpJobset st.projects req.project req.targetName
+              projects := ProjectInfo.insertJobset st.projects req.project req.targetName (owner := "operator")
               configs := st.configs.insert (req.project, req.targetName) { src with name := req.targetName } }
         (.ok s!"jobset {req.project}/{req.targetName} cloned from {req.sourceName}" 1, st')
   | .deleteJobset p n =>

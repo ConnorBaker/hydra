@@ -52,7 +52,7 @@ statement, preserving the caller's read-only flag. -/
 public theorem executed {tx : Tx} {s : Scope} {sql ro a reply b}
     (ok : ledger tx s sql ro a = .ok reply b) :
     ∃ guarded, command s sql ro = .ok guarded ∧ tx guarded ro a = .ok reply b := by
-  apply Triple.of_ok ok; unfold ledger; vcgen; exact ⟨_, by assumption, by grind⟩
+  apply Triple.of_ok ok; unfold ledger; vcgen; grind
 
 /-- Even after reservation, the actual underlying grant result requires
 the independent entry, original alternative and both authorization reads
@@ -92,7 +92,7 @@ public theorem opened {tx : Tx} {s : Scope} {read limit expected id planner obse
       ResourceReservedPostgres.reopen (ledger tx s) s.pool s.limits s.pin.identity w = .ok store x ∧
       RegistrationAdmission.runOnce (port tx s read limit expected) journal store id planner observe x =
         .ok exit b := by
-  apply Triple.of_ok ok; unfold runOnce runPort; vcgen; exact ⟨_, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, by grind⟩
+  apply Triple.of_ok ok; unfold runOnce runPort; vcgen; grind
 
 end Top
 
@@ -160,21 +160,19 @@ public theorem recovered {tx : Tx} {s : Scope} {call : Call} {a b item}
     ∃ reply text, ledger tx s (statement s call) true a = .ok reply b ∧
       (Sql.decodeBlob reply >>= String.fromUTF8?) = some text ∧ decode s call text = .ok item := by
   apply Triple.of_ok ok; unfold recover; vcgen; subst_vars
-  rename_i _ hread h; unfold parse PostgresSql.decodeHexUtf8 Hydra.Sql.decodeHexUtf8 at h; rw [Hydra.Hex.decodeUtf8_eq] at h
+  rename_i _ hread h; unfold parse Hydra.Sql.decodeHexUtf8 at h; rw [Hydra.Hex.decodeUtf8_eq] at h
   split at h
   · cases h
   · cases h1 : Hydra.Hex.decode ‹_› with
     | none => simp [h1, bind, Except.bind] at h
     | some bs =>
-      simp [h1] at h
       cases h2 : String.fromUTF8? bs with
-      | none => simp [h2, bind, Except.bind] at h
+      | none => simp [h1, h2, bind, Except.bind] at h
       | some txt =>
-        simp [h2] at h
         cases h3 : decode s call txt with
-        | error _ => simp [h3, bind, Except.bind] at h
+        | error _ => simp [h1, h2, h3, bind, Except.bind] at h
         | ok val =>
-          simp [h3, bind, Except.bind] at h; cases h
+          simp [h1, h2, h3, bind, Except.bind] at h; cases h
           exact ⟨_, txt, hread, by simp [Sql.decodeBlob, h1, h2], h3⟩
 
 /-- Given a faithful read of the bytes protected at insertion, even a
@@ -207,7 +205,7 @@ transaction. Physical attachment of that connection remains external. -/
 public theorem executed {tx : Tx} {c : Config} {sql a reply b}
     (ok : read tx c sql a = .ok reply b) :
     ∃ guarded, command c sql = .ok guarded ∧ tx guarded true a = .ok reply b := by
-  apply Triple.of_ok ok; unfold read; vcgen; exact ⟨_, by assumption, by grind⟩
+  apply Triple.of_ok ok; unfold read; vcgen; grind
 
 /-- A successful reverse check issued the exact roster comparison on
 the ledger connection. The response names no worker activation. -/
@@ -301,12 +299,7 @@ public theorem Target.granted {target : Target} {source writer c limit}
         call u = .ok true v ∧ target.available v = .ok ready w ∧ ready call ∧
       store.grant call.key call.operation call.request w = .ok result b := by
   obtain ⟨w, checked, sent⟩ := RegistrationAdmission.Port.grantedUsing (call := call) ok
-  apply Triple.of_ok checked; simp only [port]; vcgen <;> try (exfalso; grind)
-  · grind
-  · simp only [Bool.and_eq_true, beq_iff_eq] at *
-    obtain ⟨hw, rfl⟩ := ‹_ = target.worker ∧ _ = true›
-    subst_vars
-    exact ⟨_, _, _, _, _, ‹_›, hw, ‹_›, ‹_›, ‹_›, sent⟩
+  apply Triple.of_ok checked; simp only [port]; vcgen <;> grind
 
 -- Both admission profiles recover the same protected caller before
 -- attaching the fleet-wide store and reading its resource vector.

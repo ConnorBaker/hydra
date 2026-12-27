@@ -191,8 +191,7 @@ public theorem transfer_of_receipt {origin : Table} (receiving : Receipt) {worke
     have l := source (agreesOnRows_lookup same row); have r := target row
     exact ⟨by simp [resolve, row], ⟨r.2.1, l.2.2.trans r.2.2.symm, l.1, r.1⟩, l.2.2⟩
   obtain ⟨objects, covered, rows, closed⟩ := (AddressedClosure.usable_iff_exists_closed_subset ..).mp (checkClosure_sound receiving.checked certified)
-  exact ⟨objects, covered, fun _ hx => (rows hx).1, fun x hx => ⟨(rows hx).2.1, fun p req =>
-    let ⟨y, hy, resolved⟩ := closed hx req; ⟨y, hy, resolve_path resolved ▸ (rows hy).2.2⟩⟩⟩
+  exact ⟨objects, covered, fun _ hx => (rows hx).1, fun x hx => ⟨(rows hx).2.1, fun p req => let ⟨y, hy, resolved⟩ := closed hx req; ⟨y, hy, resolve_path resolved ▸ (rows hy).2.2⟩⟩⟩
 
 /-- Every root recorded in a checked receipt resolves to itself in the receipt's table. -/
 public theorem Receipt.root_resolves (receipt : Receipt) {root : Artifact}
@@ -349,8 +348,7 @@ public theorem usable_after_collection_iff (selected : Selected request transcri
       (Set.range selected.result.output)) collected := by
   have checked := (checkRecovery_destination selected historical recovered).2.2.2
   have usable := checkDestination_usable selected (observation := view) checked coherent
-  exact ⟨fun kept => ((JobPublication.usable_sdiff_iff view _ collected).mp kept).2,
-    fun d => (JobPublication.usable_sdiff_iff view _ collected).mpr ⟨usable, d⟩⟩
+  exact ⟨fun kept => ((JobPublication.usable_sdiff_iff view _ collected).mp kept).2, fun d => (JobPublication.usable_sdiff_iff view _ collected).mpr ⟨usable, d⟩⟩
 
 end Hydra.Store.PublicationRecovery
 
@@ -577,7 +575,7 @@ private theorem capture_scope {binding : Binding} {receipt : PublicationEvidence
     receipt.scope = ⟨registry.destination, tag, registry.storeDir⟩ ∧
     ∃ a, PublicationEvidence.capture registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩ receipt.roots (some binding.table) a = .ok receipt t := by
   unfold Retention.capture at h; obtain ⟨_, _, _, captured⟩ := EIO.bind_ok h
-  obtain ⟨scope, _, roots⟩ := PublicationEvidence.capture_result captured; exact ⟨scope, _, by rw [roots]; exact captured⟩
+  obtain ⟨scope, _, roots⟩ := PublicationEvidence.capture_result captured; exact ⟨scope, _, roots ▸ captured⟩
 
 /-- Recover the handle and the actual destination capture from a successful
 registry observation. The input reference may have a noncanonical encoding. -/

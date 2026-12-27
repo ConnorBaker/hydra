@@ -133,7 +133,7 @@ def main (args : List String) : IO Unit := do
     ⟨⟨oldLinkB0, (toJson ("demo", "b")).compress, evalPlacement, false⟩, targetB, false, false⟩
   -- Create only the successor table stubs needed by GroupPoll.verify on both separate lane DBs.
   for eTx in [eTxA, eTxB] do
-    PostgresSql.checkReply eTx s!"
+    Hydra.Sql.checkReply eTx s!"
       CREATE TABLE IF NOT EXISTS hydra_resource_reserved.report_successors (
         request_id numeric, generation numeric, evidence bytea);
       CREATE TABLE IF NOT EXISTS hydra_resource_reserved.successor_selection (
@@ -144,11 +144,11 @@ def main (args : List String) : IO Unit := do
   Successor.GroupPoll.install pollA0
   Successor.GroupPoll.install pollB0
   let scopeBHex ← eTxB "SELECT encode(scope, 'hex') FROM hydra_resource_reserved.trigger_cursor LIMIT 1" true
-  let scopeBText ← IO.ofExcept (PostgresSql.decodeHexUtf8 "decode lane B trigger_cursor scope" scopeBHex)
+  let scopeBText ← IO.ofExcept (Hydra.Sql.decodeHexUtf8 "decode lane B trigger_cursor scope" scopeBHex)
   let markerB := (toJson (scopeBText, ((1 : UInt64), (1 : UInt64)))).compress
-  PostgresSql.checkReply eTxB s!"
+  Hydra.Sql.checkReply eTxB s!"
     UPDATE hydra_resource_reserved.trigger_cursor
-      SET revision = 1, marker = {PostgresSql.sqlUtf8Bytes markerB};
+      SET revision = 1, marker = {Hydra.Sql.Postgres.sqlUtf8Bytes markerB};
     SELECT 'ok'" "ok" "failed to advance lane B trigger_cursor"
   -- Register and enroll a pre-expansion trigger, evaluator grant, checkpoint, and child on lane A.
   let oldPolA := mkPolicyBytes eHistA dHist "demo" "a" wireHistory scope oldRuleA
@@ -192,14 +192,14 @@ def main (args : List String) : IO Unit := do
       0, oldRuleA.name, ⟨"/nix/store/pre.drv", #[(oldRuleA.output, some "/nix/store/out")]⟩⟩
   let rawReportBytes := rawReportLine.toUTF8
   let reportNameBytes := (toJson oldRuleA.name).compress.toUTF8
-  PostgresSql.checkReply eTxA s!"
+  Hydra.Sql.checkReply eTxA s!"
     INSERT INTO hydra_resource_reserved.report_cursor (request_id, generation, operation, frontier)
       VALUES (1, 0, {evalCallA.operation}, 1);
     INSERT INTO hydra_resource_reserved.report_rows (request_id, generation, operation, ordinal, report, name)
-      VALUES (1, 0, {evalCallA.operation}, 0, {PostgresSql.sqlBytes rawReportBytes}, {PostgresSql.sqlBytes reportNameBytes});
+      VALUES (1, 0, {evalCallA.operation}, 0, {Hydra.Sql.Postgres.sqlBytes rawReportBytes}, {Hydra.Sql.Postgres.sqlBytes reportNameBytes});
     SELECT 'ok'" "ok" "failed to seed pre-expansion report checkpoint"
   let baseEv ← IO.ofExcept (renderEvidence (NamedPlacement.encodeOffer oldLimits) #[oldRuleA] evalCallA.operation 0 report oldRuleA.output)
-  let evJson ← IO.ofExcept (Json.parse (← IO.ofExcept (PostgresSql.decodeUtf8 "utf8" baseEv)))
+  let evJson ← IO.ofExcept (Json.parse (← IO.ofExcept (Hydra.Sql.decodeUtf8 "utf8" baseEv)))
   let firstEvalJson := toJson (evalCallA.request.claimant, evalBound, rawReportLine)
   let parentJson := toJson (Sql.encodeBlob oldPolA, (1 : UInt64), (0 : UInt64))
   let preItem := report.intent (fun _ _ =>

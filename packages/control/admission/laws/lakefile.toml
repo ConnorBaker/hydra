@@ -36,22 +36,6 @@ path = "../../../compute/evaluation/laws"
 name = "hydra-lib-foundation-proof"
 path = "../../../foundation/proof"
 
-[[require]]
-name = "hydra-lib-planning"
-path = "../../../compute/planning/core"
-
-[[require]]
-name = "hydra-lib-registry-api"
-path = "../../registry/api-runs"
-
-[[require]]
-name = "hydra-lib-registry-realization-api"
-path = "../../registry/api-realizations"
-
-[[require]]
-name = "hydra-lib-sessions"
-path = "../../../substrates/protocol/sessions"
-
 [[lean_lib]]
 globs = [ "HydraAdmissionLaws.+" ]
 name = "HydraAdmissionLaws"

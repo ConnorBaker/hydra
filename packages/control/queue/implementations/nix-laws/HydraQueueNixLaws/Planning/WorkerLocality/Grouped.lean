@@ -74,18 +74,17 @@ public theorem refine_changed {config : Config} {observe : Observe}
         .ok (some (last, changes)) x ∧ improves changes = true ∧
       authority.verify x = .ok () y ∧ clock y = .ok final t ∧
       start ≤ after ∧ after ≤ last ∧ last ≤ final ∧ final < deadline := by
-  apply Triple.of_ok ok
-  unfold refine attempt
-  vcgen
-  all_goals try (exfalso; grind [PhaseAdvice.Advice.result, PhaseAdvice.Advice.unavailable_plan])
+  obtain ⟨authority, pin, run⟩ := attempt_changed ok changed
+  apply Triple.of_ok run; vcgen
+  all_goals try (subst_vars; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan))
   subst_vars
+  rename_i hcp
   obtain ⟨u, trace, start, batch, estimate, after, a, first, early, _, _,
     ⟨b, c, cut, verify, probed⟩, improvement, done⟩ :=
-    compared ‹comparePlacement _ _ _ _ _ _ _ _ _ _ = .ok _ _›
-      (fun _ _ _ _ _ _ h => (checked h changed).1) valid changed
+    compared hcp (fun _ _ _ _ _ _ h => (checked h changed).1) valid changed
   obtain ⟨_, last, changes, x, y, final, priced, strict, again, timed, bounds⟩ :=
     checked done changed
-  exact ⟨_, u, start, a, b, batch.toList, estimate, cut, c, after, last,
+  exact ⟨authority, u, start, a, b, batch.toList, estimate, cut, c, after, last,
     changes, x, y, final, rfl, trace, first, verify, probed, improvement,
     by simpa using priced, strict, again, timed, early, bounds⟩
 

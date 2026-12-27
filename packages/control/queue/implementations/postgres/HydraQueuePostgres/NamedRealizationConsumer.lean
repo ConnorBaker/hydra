@@ -40,7 +40,7 @@ public def Target.activation (t : Target) (s : Scope) : Activation :=
 
 private def ledger (writer : Tx) (s : Scope) : Tx :=
   PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer s) s
-private def value (t : Target) (s : Scope) := PostgresSql.sqlBytes (t.activation s).binding
+private def value (t : Target) (s : Scope) := Hydra.Sql.Postgres.sqlBytes (t.activation s).binding
 
 /-- Install once at the origin before admission. An interrupted setup
 may leave the origin pinned without a destination. Resume only at the
@@ -51,7 +51,7 @@ public def installOrigin (source writer : Tx) (c : Config) (t : Target) : IO Uni
   unless ReservationScope.valid t.token && !t.worker.trimAscii.isEmpty &&
       t.history.length == 32 && (Sql.decodeBlob t.history).map Sql.encodeBlob == some t.history do
     throw (IO.userError "invalid worker destination")
-  PostgresSql.checkReply (ledger writer s) s!"
+  Hydra.Sql.checkReply (ledger writer s) s!"
     LOCK TABLE {table}.recoverable_requests, {table}.proposal_enrollment IN SHARE MODE;
     DO $fresh$ BEGIN
       IF EXISTS (SELECT FROM {table}.recoverable_requests) OR EXISTS (SELECT FROM {table}.proposal_enrollment) THEN RAISE EXCEPTION 'expected unused named origin'; END IF;

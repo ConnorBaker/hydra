@@ -6,7 +6,7 @@ public import HydraJobsetApi.Service.Types.Activity
 public import HydraJobsetApi.Service.Types.Scheduled
 public import HydraJobsetApi.Service.Types.Catalog
 public import HydraJobsetApi.Service.Types.Parity
-public import Std.Data.HashMap
+public import Std.Data.ExtTreeMap
 
 /-! Restart requests, decoded gateway commands, and the jobset service interface. -/
 
@@ -125,8 +125,8 @@ public def Service.log (service : Service) (key : LogKey) : IO (Option LogObserv
   service.logReader.elim (pure none) (· key)
 
 /-- Insert `name` into `project`'s jobset list, initializing the project record if absent. -/
-public def ProjectInfo.insertJobset (projects : Std.HashMap String ProjectInfo)
-    (project name : String) (owner : String := "") : Std.HashMap String ProjectInfo :=
+public def ProjectInfo.insertJobset (projects : Std.ExtTreeMap String ProjectInfo compare)
+    (project name : String) (owner : String := "") : Std.ExtTreeMap String ProjectInfo compare :=
   let cur := projects.getD project { name := project, displayName := project, owner }
   let js := if cur.jobsets.contains name then cur.jobsets else cur.jobsets.push name
   projects.insert project { cur with jobsets := js }
@@ -221,10 +221,10 @@ public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOver
     let summaries ← src.list
     if let some custom := overlay.projects? then
       return .projects (← custom summaries)
-    let mut map : Std.HashMap String ProjectInfo := {}
+    let mut map : Std.ExtTreeMap String ProjectInfo compare := {}
     for row in summaries do
       map := ProjectInfo.insertJobset map row.project row.name
-    return .projects (map.toArray.map (·.2) |>.qsort (fun a b => a.name < b.name))
+    return .projects map.valuesArray
   | .project name => do
     let summaries ← src.list
     if let some custom := overlay.project? then

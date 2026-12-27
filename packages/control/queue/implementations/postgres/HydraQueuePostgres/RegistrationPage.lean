@@ -98,7 +98,7 @@ public def Scope.identity (s : Scope) : Identity :=
 /-- Full key bytes. The database digest alone never identifies a roster. -/
 public def Scope.key (s : Scope) := (toJson s.identity).compress.toUTF8
 private def decodeIdentity (bytes : ByteArray) : Except String Identity :=
-  PostgresSql.parseUtf8Json "invalid registration scope" bytes
+  Hydra.Config.parseUtf8Json "invalid registration scope" bytes
 /-- Require a canonical round trip and a duplicate-free roster. -/
 public def Scope.valid (s : Scope) : Bool :=
   s.policy.all (fun p => s.mode == .managedWarm && s.scopes.isEmpty && p.valid) &&
@@ -110,7 +110,7 @@ private def inRole (evaluation : Bool) (key : UInt64) : Bool :=
 /-- Validate all saved positions, including sources not active this turn.
 This new table has no legacy markers without cuts. -/
 public def decode (s : Scope) (text : String) : Except String PagePosition := do
-  let position : PagePosition ← PostgresSql.parseJsonAs text
+  let position : PagePosition ← Hydra.Config.parseJsonAs text
   let some cuts := position.through | throw "missing registration cuts"
   let width := s.scopes.size + 1
   unless (toJson position).compress == text && position.after.size == width &&
@@ -128,7 +128,7 @@ public def envelope (s : Scope) (text : String) :=
 /-- Remove the envelope only after comparing its scope against the
 configured key and checking the shape of the entire position. -/
 public def unpack (s : Scope) (stored : String) : Except String String := do
-  let (_, text) : String × String ← PostgresSql.parseJsonAs stored
+  let (_, text) : String × String ← Hydra.Config.parseJsonAs stored
   unless envelope s text == stored do throw "crossed registration marker"
   let _ ← decode s text
   return text

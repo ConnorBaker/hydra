@@ -67,7 +67,7 @@ private theorem projected (ok : project t call = .ok dst) :
   | ok pair =>
     obtain ⟨inner, work⟩ := pair; simp only [parsed, bind, Except.bind] at ok
     split at ok <;> [cases ok; contradiction]
-    exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, inner, work, rfl, rfl, by assumption⟩
+    exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, inner, work, rfl, rfl, ‹_›⟩
 
 /-- The pending original comparison owns the charge at the guarded
 read. Registration agreement is checked separately before this cut. -/
@@ -97,10 +97,9 @@ public theorem reserved {grant}
       grant.handle = ⟨dst.key, ⟨dst.operation, dst.request.claimant, 0, dst.request.descriptor⟩⟩ ∧
       bound.dispatch z = .ok (some grant.handle.dispatch) b := by
   apply Triple.of_ok ok; unfold reserve; vcgen; subst_vars
-  obtain ⟨assignment, receipt, handle⟩ := (WorkerDispatch.recover_iff _ _ _).mp (by assumption)
+  obtain ⟨assignment, receipt, handle⟩ := (WorkerDispatch.recover_iff _ _ _).mp ‹_›
   obtain rfl : assignment = 0 := by grind
-  exact ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption,
-    by assumption, by assumption, receipt, handle, by grind⟩
+  exact ⟨_, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, receipt, handle, by grind⟩
 
 /-- A successful observation is paired with this exact Bind and Observe,
 followed by another check of the two authorities. -/
@@ -113,9 +112,7 @@ public theorem bound {transport : WorkerDispatch.ScopedTransport} {snapshot}
         .ok (.ok (.observation (some snapshot))) x ∧ snapshot.replyFitsPhase ∧
       recheck source writer c t pool call item grant x = .ok () b := by
   apply Triple.of_ok ok; unfold bindWorker; vcgen; subst_vars
-  exact ⟨_, _, _, _, _, by assumption, by assumption,
-    BaseIO.toIO_eq_ok.mpr (by assumption), BaseIO.toIO_eq_ok.mpr (by assumption),
-    by assumption, by assumption⟩
+  exact ⟨_, _, _, _, _, ‹_›, ‹_›, BaseIO.toIO_eq_ok.mpr ‹_›, BaseIO.toIO_eq_ok.mpr ‹_›, ‹_›, ‹_›⟩
 
 /-- The final slot observation reuses the exact input without creating
 another reservation or advancing the worker. -/
@@ -126,24 +123,11 @@ public theorem rechecked {grant}
       check source writer c t call item a = .ok () u ∧
       (t.activation s).reopen pool dst (input s call item) u = .ok bound v ∧
       grant.handle.key = dst.key ∧ bound.dispatch v = .ok (some grant.handle.dispatch) b := by
-  apply Triple.of_ok ok; unfold recheck; vcgen
-  exact ⟨_, _, _, _, by assumption, by assumption, by assumption, by grind, by grind⟩
+  apply Triple.of_ok ok; unfold recheck; vcgen; exact ⟨_, _, _, _, ‹_›, ‹_›, ‹_›, by grind, by grind⟩
 
 end Top
 
 namespace ManagedWarm
-
-/-- The last local check preserves every comparison coordinate and the
-original named demand. The subsequent worker claim still decides Start. -/
-private theorem Owner.checked_winner {owner : Owner} {pin row handle}
-    {s t : World} (ok : owner.check pin row handle s = .ok () t) :
-    row.call.request.claimant = owner.claimant ∧
-    handle = ⟨row.call.key, row.call.operation, owner.claimant, row.assignment, row.call.request.descriptor⟩ ∧
-    ∃ u view, owner.verify row s = .ok () u ∧
-      Decision.read owner.writer pin owner.pool owner.limits row.call .managedWarm u = .ok view t ∧
-      view.entry = .pending (some row.assignment) ∧ view.winner = some ⟨row, true⟩ ∧
-      view.receipt = some (.recorded (.granted row.assignment)) ∧ view.charged = some true := by
-  apply Triple.of_ok ok; unfold check Owner.current Owner.decision; vcgen <;> grind
 
 variable {owner : Owner} {pin : LedgerLineage} {row : HeldPage.Row}
   {handle h : Control.DispatchHandle} {client : WorkerDispatch.Client}
@@ -171,9 +155,8 @@ public theorem Owner.connected (ok : owner.connect pin row handle s = .ok client
       match owner.check pin row h q with
       | .error cause u => ⟨.error (.unobserved cause), u⟩
       | .ok _ u => owner.transport.send owner.scope h cmd u := by
-  apply Triple.of_ok ok; unfold Owner.connect; vcgen <;> subst_vars
-  · exact ⟨_, by assumption, by assumption⟩
-  · exact connect_send_eq owner pin row _ _ _
+  apply Triple.of_ok ok; unfold Owner.connect; vcgen <;> subst_vars <;>
+    first | exact ⟨_, ‹_›, ‹_›⟩ | exact connect_send_eq owner pin row _ _ _
 
 end ManagedWarm
 
@@ -191,8 +174,7 @@ public theorem recovered {dst : Call} {i : Input dst} {grant}
     i.receipt a = .ok (some (.recorded (.granted 0))) b ∧
       grant.handle = ⟨dst.key, ⟨dst.operation, dst.request.claimant, 0, dst.request.descriptor⟩⟩ := by
   apply Triple.of_ok ok; unfold recover; vcgen <;>
-    (subst_vars; obtain ⟨n, receipt, handle⟩ := (WorkerDispatch.recover_iff i.store dst _).mp (by assumption)
-     cases (by grind : n = 0); first | exact receipt | exact handle)
+    (subst_vars; obtain ⟨n, r, h⟩ := (WorkerDispatch.recover_iff i.store dst _).mp ‹_›; cases (by grind : n = 0); first | exact r | exact h)
 
 /-- The managed authority identifies the occurrence and the positive
 drain observation for this retired claim. -/
@@ -203,8 +185,7 @@ public theorem quiet {h evidence}
       j.pool.journal.managed = some managed ∧
       managed.read h.key h.dispatch u = .ok (some claim) b ∧
       claim.identity = evidence.identity ∧ claim.quiescence = some evidence.evidence := by
-  apply Triple.of_ok ok; unfold drained; vcgen; subst_vars
-  exact ⟨_, _, _, by assumption, by assumption, by assumption, rfl, by assumption⟩
+  apply Triple.of_ok ok; unfold drained; vcgen; subst_vars; exact ⟨_, _, _, ‹_›, ‹_›, ‹_›, rfl, ‹_›⟩
 
 /-- One chain of destination observations suffices even after a crash
 has destroyed all local worker state. The actual receipt validator and
@@ -218,8 +199,7 @@ private theorem closure (ok : closed j policy a = .ok result b) :
       policy.accepts result.handle result.receipt ∧
       drained j result.handle x = .ok result.quiet y ∧ i.held 0 y = .ok false b := by
   apply Triple.of_ok ok; unfold closed completed; vcgen; subst_vars
-  exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, rfl,
-    by assumption, by assumption, by assumption, by assumption, by grind⟩
+  exact ⟨_, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, rfl, ‹_›, ‹_›, ‹_›, ‹_›, by grind⟩
 
 /-- Successful guarded reopening of the original named store. -/
 public def Opened (j : Job) (store : ResourceReservation.Store) (a b : World) : Prop :=
@@ -237,8 +217,7 @@ public theorem settled (ok : settle j policy a = .ok result b) :
       store.authority.release j.call.key 0 y = .ok released z ∧ original j z = .ok after b ∧
       after.entry = .terminal 0 .succeeded ∧ after.charged = some false := by
   apply Triple.of_ok ok; unfold settle; vcgen; subst_vars
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-    by assumption, by grind, by assumption, by grind, by assumption, by assumption, by grind, by grind⟩
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, by grind, ‹_›, by grind, ‹_›, ‹_›, by grind, by grind⟩
 
 /-- The controller's exact Start exchange at the last local check. -/
 public def Started (j : Job) (grant : WorkerDispatch.Grant) (tr : WorkerDispatch.ScopedTransport)
@@ -250,7 +229,7 @@ the command path, after Bind and Observe, before the scoped transport. -/
 public theorem started {grant tr reply} (ok : Started j grant tr reply a b) :
     ∃ u, recheck j.source j.writer j.config j.target j.pool j.call j.item grant a = .ok () u ∧
       (tr.send j.target.token grant.handle .start).toIO u = .ok (.ok reply) b := by
-  apply Triple.of_ok ok; unfold worker active; vcgen <;> [ (subst_vars; exact ⟨_, by assumption, BaseIO.toIO_eq_ok.mpr (by assumption)⟩) ; (exfalso; grind) ]
+  apply Triple.of_ok ok; unfold worker active; vcgen <;> [ (subst_vars; exact ⟨_, ‹_›, BaseIO.toIO_eq_ok.mpr ‹_›⟩) ; (exfalso; grind) ]
 
 private theorem failedStep {x : ExceptT WorkerDispatch.Error IO α}
     {f : α → ExceptT WorkerDispatch.Error IO β} {why} {s t : World}
@@ -280,16 +259,11 @@ private theorem visit_of_advance {dst : Call} {i : Input dst} {grant : WorkerDis
         .ok (.ok (.observed (some ⟨.active, none⟩) st none)) r) →
       IO.eprintln s!"managed request {j.call.key.request} awaiting result ({repr Hydra.WorkerExecution.Phase.active})" r = .ok () t →
       visit j policy tr a = .ok none t) := by
-  have go : ∀ {res : EST.Out IO.Error IO.RealWorld Unit},
-      advance j policy (worker j grant tr) grant w = res →
+  have go : ∀ {res : EST.Out IO.Error IO.RealWorld Unit}, advance j policy (worker j grant tr) grant w = res →
       visit j policy tr a = match res with | .ok () endW => .ok none endW | .error e endW => .error e endW := by
-    intro res hadv; cases res with
-    | ok _ endW => apply Triple.ok_of; unfold visit drive; rw [choice]; vcgen <;> grind
-    | error e endW => apply Triple.error_of; unfold visit drive; rw [choice]; vcgen <;> grind
-  refine ⟨fun why r h => go (res := .error (IO.userError (unavailable why)) r) ?_,
-      fun st r t hst h logged => go (res := .ok () t) ?_⟩
-  · apply Triple.error_of; unfold advance active; rw [parsed]; vcgen <;> grind
-  · apply Triple.ok_of; unfold advance active; rw [parsed]; rcases hst with rfl | rfl <;> vcgen <;> grind
+    intro res _; cases res <;> ((first | apply Triple.ok_of | apply Triple.error_of); unfold visit drive; rw [choice]; vcgen <;> grind)
+  refine ⟨fun why r h => go (res := .error (IO.userError (unavailable why)) r) (by apply Triple.error_of; unfold advance active; rw [parsed]; vcgen <;> grind),
+    fun st r t hst h logged => go (res := .ok () t) (by apply Triple.ok_of; unfold advance active; rw [parsed]; rcases hst with rfl | rfl <;> vcgen <;> grind)⟩
 
 private theorem guardedStart {answer} {grant : WorkerDispatch.Grant} {tr : WorkerDispatch.ScopedTransport}
     {s t u : World}
@@ -461,7 +435,7 @@ public def Prepared (j : Execution.Job) (dst : Call) (a b : World) : Prop :=
 
 private theorem ensured {j dst a b} (ok : ensure j dst a = .ok () b) : Prepared j dst a b := by
   apply Triple.of_ok ok; unfold ensure; vcgen <;> subst_vars <;>
-    first | exact ⟨_, _, by assumption, .inr ⟨_, _, by assumption, by assumption⟩⟩ | exact ⟨_, _, by assumption, .inl (by assumption)⟩
+    first | exact ⟨_, _, ‹_›, .inr ⟨_, _, ‹_›, ‹_›⟩⟩ | exact ⟨_, _, ‹_›, .inl ‹_›⟩
 
 /-- The source and reverse binding were checked before reading the exact
 activation on the configured slot history. These are separate observations. -/
@@ -471,7 +445,7 @@ public theorem verified {a b : World} (ok : r.verify a = .ok () b) :
       r.pool.readActivation u = .ok r.target.token b := by
   apply Triple.of_ok ok; unfold verify; cases hp : r.pool.pool.store.lineage with
   | none => vcgen
-  | some pin => vcgen; simp only [hp] at *; exact ⟨_, pin, by assumption, rfl, by grind, by grind⟩
+  | some pin => vcgen; simp only [hp] at *; exact ⟨_, pin, ‹_›, rfl, by grind, by grind⟩
 
 private theorem original_decision {j view a b} (ok : Execution.original j a = .ok view b) :
     view.receipt = some (.recorded (.granted 0)) ∧
@@ -492,15 +466,11 @@ public theorem visited {row : r.Wake} {a b : World} (ok : r.visit row a = .ok ()
         Execution.visit (r.job row item) r.policy r.transport w = .ok result b) ∨
        (view.entry = .terminal 0 .succeeded ∧ ∃ result,
         Execution.settle (r.job row item) r.policy v = .ok result b)) := by
-  apply Triple.of_ok ok; unfold visit; vcgen
-  · grind
-  · exact (projected (by assumption)).2.2.2.1
-  · subst_vars; exact ⟨_, _, _, _, _, by assumption, by assumption, by grind, by assumption, by assumption,
-      (original_decision (by assumption)).1, .inl ⟨by grind, _, _, ensured (by assumption), by assumption⟩⟩
-  · grind
-  · exact (projected (by assumption)).2.2.2.1
-  · subst_vars; exact ⟨_, _, _, _, _, by assumption, by assumption, by grind, by assumption, by assumption,
-      (original_decision (by assumption)).1, .inr ⟨(original_decision (by assumption)).2.resolve_left (by grind), _, by assumption⟩⟩
+  apply Triple.of_ok ok; unfold visit; vcgen <;> try grind
+  · exact (projected ‹_›).2.2.2.1
+  · subst_vars; exact ⟨_, _, _, _, _, ‹_›, ‹_›, by grind, ‹_›, ‹_›, (original_decision ‹_›).1, .inl ⟨by grind, _, _, ensured ‹_›, ‹_›⟩⟩
+  · exact (projected ‹_›).2.2.2.1
+  · subst_vars; exact ⟨_, _, _, _, _, ‹_›, ‹_›, by grind, ‹_›, ‹_›, (original_decision ‹_›).1, .inr ⟨(original_decision ‹_›).2.resolve_left (by grind), _, ‹_›⟩⟩
 
 /-- The installed reader and common round use the same owner and verify
 the same endpoints before opening and after joining all visits. -/
@@ -510,8 +480,7 @@ public theorem reopened {batch a b} (ok : r.runOnce batch a = .ok () b) :
       HeldRound.Postgres.Cursor.openSource tx
         ⟨role r.target, r.config.pin, r.config.pool, r.config.limits, .ordinary⟩ batch u = .ok held v ∧
       HeldRound.run held r.visit r.verify true v = .ok () b := by
-  apply Triple.of_ok ok; unfold runOnce; vcgen; subst_vars
-  exact ⟨_, _, _, guarded r.writer r.scope r.target, by assumption, by assumption, by assumption, by assumption⟩
+  apply Triple.of_ok ok; unfold runOnce; vcgen; subst_vars; exact ⟨_, _, _, guarded r.writer r.scope r.target, ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 end Round
 
@@ -542,8 +511,7 @@ public def Confirmed (r : Reader) (item : SelectedIntent) (call : Decision.Call)
 public theorem observed {r : Reader} {item call s view t}
     (ok : progress r item call s = .ok view t) :
     Confirmed r item call s view t := by
-  apply Triple.of_ok ok; unfold progress; vcgen; subst_vars
-  exact ⟨⟨_, _, _, by assumption, by assumption, by assumption, by assumption⟩, by assumption⟩
+  apply Triple.of_ok ok; unfold progress; vcgen; subst_vars; exact ⟨⟨_, _, _, ‹_›, ‹_›, ‹_›, ‹_›⟩, ‹_›⟩
 
 /-- Successful authority belongs to the exact first call. Its charge
 reports the hold at the decision read, independently of logical success. -/
@@ -578,9 +546,8 @@ public theorem recorded {Evidence : DispatchHandle → Type}
     {decode : ∀ h, ByteArray → Option (Evidence h)} {r item call assignment s result t}
     (ok : readResult decode r item call assignment s = .ok (some result) t) :
     Recorded decode r item call assignment s result t := by
-  apply Triple.of_ok ok; unfold readResult; vcgen
-  · subst_vars; refine ⟨_, _, _, by assumption, by assumption, by assumption, ?_⟩; grind
-  · grind
+  apply Triple.of_ok ok; unfold readResult; vcgen <;> try grind
+  subst_vars; exact ⟨_, _, _, ‹_›, ‹_›, ‹_›, by grind⟩
 
 end Base
 
@@ -638,8 +605,7 @@ public theorem observedGroup {read c history scope rule expected k o u v}
     Observed read c history scope rule expected k o u v := by
   unfold Observed; apply Triple.of_ok ok; unfold observe; vcgen; subst_vars
   rename_i d1 hdisc hin _ _ _ _ _ _ _ _ _ _ _ _ _; cases d1.exact
-  exact ⟨_, hin.1, hin.2, _, _, _, _, _, _, by assumption, hdisc ▸ rfl,
-    by assumption, by assumption, by assumption, by assumption⟩
+  exact ⟨_, hin.1, hin.2, _, _, _, _, _, _, ‹_›, hdisc ▸ rfl, ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 end PlacementSet
 

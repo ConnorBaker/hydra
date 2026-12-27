@@ -27,6 +27,7 @@ import all HydraQueueRpc.BuildIngress.Wire
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Routes
 import all HydraTransport.Grpc.Varint
+import all HydraTransportLaws.Grpc.Unary
 import all HydraTransport.Proto.Strict
 import all HydraTransport.Proto.Canonical
 import all Proto.Wire
@@ -103,51 +104,54 @@ variable {scope : Scope} {service : Service} {messages : Array ByteArray}
 section
 set_option experimental.vcgen true
 
-private theorem handle_exec {input : ByteArray} (got : handle scope decode operation encode input a = .ok (payload, status) b) :
-    ((status.code != .ok) = true ∧ payload = ByteArray.empty) ∨
-    (∃ id command result mid, input.size ≤ maxRequestBytes ∧ decodeRequest decode input = .ok (id, command) ∧
-      Invoked scope operation id command result a mid ∧ encode (echo input) result mid = .ok payload b ∧ status = .ok) := by
-  unfold handle at got; by_cases hbig : input.size > maxRequestBytes
-  · simp only [hbig, ↓reduceIte] at got; obtain ⟨h, _⟩ := EIO.pure_ok got; cases h; exact .inl ⟨rfl, rfl⟩
-  · simp only [hbig, ↓reduceIte] at got; cases hdec : decodeRequest decode input with
-    | error => rw [hdec] at got; obtain ⟨h, _⟩ := EIO.pure_ok got; cases h; exact .inl ⟨rfl, rfl⟩
-    | ok pair =>
-      obtain ⟨id, command⟩ := pair; rw [hdec] at got; dsimp only at got; by_cases hsame : (id.toScope == scope) = true
-      · simp only [hsame, ↓reduceIte] at got; apply Triple.of_ok got; vcgen <;> cases ‹_ = (payload, status)›
-        · exact .inr ⟨id, command, _, _, Nat.le_of_not_gt hbig, rfl, ⟨beq_iff_eq.mp hsame, ‹_›⟩, by simp_all, rfl⟩
-        · exact .inl ⟨rfl, rfl⟩
-        · exact .inl ⟨rfl, rfl⟩
-      · simp only [hsame, Bool.false_eq_true, ↓reduceIte] at got; obtain ⟨h, _⟩ := EIO.pure_ok got; cases h; exact .inl ⟨rfl, rfl⟩
-
-/-- An OK invocation of `oneRequest (handle ...)` witnesses a bounded singleton input,
-successful request decoding, scoped `Invoked`, and reply encoding via `UnaryHandlerSpec.handler_ok`. -/
 private theorem handle_ok (ran : oneRequest (handle scope decode operation encode) messages a = .ok (payload, status) b) (good : status.code = .ok) :
     ∃ input id command result mid, messages = #[input] ∧ input.size ≤ maxRequestBytes ∧
       decodeRequest decode input = .ok (id, command) ∧ Invoked scope operation id command result a mid ∧ encode (echo input) result mid = .ok payload b := by
-  obtain ⟨input, rfl, ok⟩ := oneRequest_ok ran good
-  rcases handle_exec ok with ⟨bad, _⟩ | ⟨id, command, result, mid, fits, dec, inv, enc, _⟩
-  · simp [good] at bad; cases bad
-  · exact ⟨input, id, command, result, mid, rfl, fits, dec, inv, enc⟩
+  obtain ⟨input, ⟨_, id, command⟩, resp, hmsg, reqBound, hdec, hact, hbytes, _, _⟩ :=
+    UnaryHandlerSpec.handler_ok_bounded (spec := handleSpec scope decode operation encode) ran good
+  have fits := reqBound maxRequestBytes rfl
+  simp only [handleSpec, Except.map] at hdec hact hbytes
+  cases hd : decodeRequest decode input with
+  | error => simp [hd] at hdec
+  | ok pair =>
+    obtain ⟨id', cmd'⟩ := pair; rw [hd] at hdec; cases hdec
+    split at hact
+    · rename_i hsame
+      obtain ⟨reply, mid, hbind, hok⟩ := EIO.bind_ok hact
+      obtain ⟨hr, rfl⟩ := EIO.pure_ok hok; cases hr; subst hbytes
+      obtain ⟨result, mid', hop, henc⟩ := EIO.bind_ok hbind
+      exact ⟨input, id, command, result, mid', hmsg, fits, hd, ⟨beq_iff_eq.mp hsame, hop⟩, henc⟩
+    · obtain ⟨h, _⟩ := EIO.pure_ok hact; cases h
 
 /-- Any invocation of `oneRequest (handle ...)` either returns `.ok` or an empty body with non-OK status. -/
 public theorem handle_status {input : ByteArray} (got : oneRequest (handle scope decode operation encode) #[input] a = .ok (payload, status) b) :
     status = Grpc.Status.ok ∨ ((status.code != .ok) = true ∧ payload = ByteArray.empty) := by
-  rw [oneRequest_singleton] at got
-  rcases handle_exec got with ⟨bad, rfl⟩ | ⟨_, _, _, _, _, _, _, _, rfl⟩ <;> [exact .inr ⟨bad, rfl⟩; exact .inl rfl]
-
-private theorem handle_body {input : ByteArray} {id : Identity} {command : α} {res : Except IO.Error ByteArray} {out : ByteArray × Grpc.Status}
-    (fits : input.size ≤ maxRequestBytes) (parsed : decodeRequest decode input = .ok (id, command)) (same : id.toScope = scope)
-    (exec : (operation id command >>= encode (echo input)).toBaseIO a = .mk res b)
-    (ret : (match res with | .ok reply => (pure (reply, Grpc.Status.ok) : IO _) | .error _ => pure (ByteArray.empty, .unavailable "build ingress operation unconfirmed")) b = .ok out b) :
-    oneRequest (handle scope decode operation encode) #[input] a = .ok out b := by
-  rw [oneRequest_singleton]; unfold handle; simp only [Nat.not_lt.mpr fits, ↓reduceIte, parsed, same, beq_self_eq_true]
-  rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, exec])]; exact ret
+  rw [oneRequest_singleton] at got; unfold handle UnaryHandlerSpec.handler handleSpec at got
+  by_cases hbig : input.size > maxRequestBytes
+  · simp only [hbig, ↓reduceIte] at got; obtain ⟨h, _⟩ := EIO.pure_ok got; cases h; exact .inr ⟨rfl, rfl⟩
+  · simp only [hbig, ↓reduceIte] at got; cases hd : decodeRequest decode input with
+    | error => rw [hd] at got; obtain ⟨h, _⟩ := EIO.pure_ok got; cases h; exact .inr ⟨rfl, rfl⟩
+    | ok pair =>
+      rw [hd] at got; dsimp only [Except.map] at got
+      obtain ⟨res, _, _, rest⟩ := EIO.bind_ok got
+      cases res with
+      | error => obtain ⟨h, _⟩ := EIO.pure_ok rest; cases h; exact .inr ⟨rfl, rfl⟩
+      | ok out =>
+        cases out with
+        | ok _ => obtain ⟨h, _⟩ := EIO.pure_ok rest; cases h; exact .inl rfl
+        | error st =>
+          dsimp only at rest; split at rest <;> (obtain ⟨h, _⟩ := EIO.pure_ok rest; cases h)
+          · exact .inr ⟨rfl, rfl⟩
+          · exact .inr ⟨by cases h : status.code <;> simp_all [show (Grpc.StatusCode.ok == Grpc.StatusCode.ok) = true by decide] <;> rfl, rfl⟩
 
 /-- An admitted, scoped `operation` followed by `encode` reduces `oneRequest (handle ...)` to `.ok`. -/
 public theorem handle_answered {input : ByteArray} {id : Identity} {command : α} {result : β} (fits : input.size ≤ maxRequestBytes)
     (parsed : decodeRequest decode input = .ok (id, command)) (called : Invoked scope operation id command result a b) (encoded : encode (echo input) result b = .ok payload b) :
-    oneRequest (handle scope decode operation encode) #[input] a = .ok (payload, Grpc.Status.ok) b :=
-  handle_body fits parsed called.1 (EIO.toBaseIO_eq_ok.mpr (EIO.bind_ok_iff.mpr ⟨result, b, called.2, encoded⟩)) (EIO.pure_eq _ b)
+    oneRequest (handle scope decode operation encode) #[input] a = .ok (payload, Grpc.Status.ok) b := by
+  rw [oneRequest_singleton]; unfold handle UnaryHandlerSpec.handler handleSpec
+  dsimp only
+  simp only [Nat.not_lt.mpr fits, ↓reduceIte, parsed, Except.map, called.1, beq_self_eq_true]
+  apply Triple.ok_of; vcgen <;> simp_all [called.2]
 
 public theorem submit_route :
     Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages payload status a b ↔

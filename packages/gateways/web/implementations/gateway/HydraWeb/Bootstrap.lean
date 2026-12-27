@@ -159,7 +159,7 @@ private def ledgerSettledEvaluationOf (e : ManagedWarm.Ledger) (link : ManagedWa
         SELECT 1 FROM {table}.report_cursor
         WHERE {parent} AND operation = {call.operation}
           AND total IS NOT NULL AND frontier = total
-          AND outcome = {PostgresSql.sqlBytes (Evaluator.IetsJournal.encodeTerminal .completed)})" true
+          AND outcome = {Hydra.Sql.Postgres.sqlBytes (Evaluator.IetsJournal.encodeTerminal .completed)})" true
       if sealedOk == "t" then return some ⟨.succeeded, none⟩
       return none
     | _ =>

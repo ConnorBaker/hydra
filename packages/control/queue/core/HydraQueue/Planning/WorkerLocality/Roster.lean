@@ -2,8 +2,8 @@ module
 
 public import HydraAuthority.GrantProposal
 public import HydraPlacementApi.Snapshot.Basic
-import Std.Data.HashMap
-import Std.Data.HashSet
+import Std.Data.ExtTreeMap
+import Std.Data.ExtTreeSet
 
 /-! Read the missing registrations of a captured set of alternatives.
 The caller supplies a fresh invocation for this exact hard snapshot and
@@ -59,6 +59,8 @@ structure Reply where
 monotonic deadline in milliseconds. No response means no measurement. -/
 abbrev Provider := Request → Nat → IO (Option (Array Reply))
 
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
 private def names (row : Reply) := row.missing.toList.map Prod.fst
 
 /-- Necessary for common root requirements and stable receiver inventories.
@@ -66,10 +68,10 @@ If a path is needed by a root at any receiver and missing at this receiver
 for any root, it must appear in the observed row for this root and receiver.
 Only compare reported pairs. -/
 def compatible (rows : Array Reply) : Bool :=
-  let absent := Std.HashSet.ofList (rows.toList.flatMap fun row =>
-    (names row).map (row.item.grant.request.claimant, ·))
+  let absent := rows.toList.foldl (init := ({} : Std.ExtTreeSet (UInt64 × String) lexOrd.compare)) fun acc row =>
+    (names row).foldl (fun s p => s.insert (row.item.grant.request.claimant, p)) acc
   rows.all fun row =>
-    let here := Std.HashSet.ofList (names row)
+    let here := (names row).foldl (init := ({} : Std.ExtTreeSet String compare)) (·.insert ·)
     rows.all fun source =>
       if source.item.root = row.item.root then
         (names source).all fun path =>
@@ -90,12 +92,12 @@ one profile per receiver and distinct pins for distinct claimants. -/
 def Request.valid (q : Request) : Bool := Id.run do
   unless named q.scope.snapshot.id && named q.scope.invocation && named q.scope.cut &&
       !q.items.isEmpty && q.items.size ≤ 256 do return false
-  let mut seen : Std.HashMap (UInt64 × UInt64 × String) Unit := {}
+  let mut seen : Std.ExtTreeSet (UInt64 × UInt64 × String) lexOrd.compare := {}
   for x in q.items do
     let key := (x.grant.key.request, x.grant.key.generation, x.alternative)
     unless named x.alternative && named x.store && named x.profile && named x.root &&
         !seen.contains key do return false
-    seen := seen.insert key ()
+    seen := seen.insert key
     unless q.items.all (fun y =>
         if x.grant.request.claimant == y.grant.request.claimant then
           x.store == y.store && x.profile == y.profile
@@ -105,8 +107,8 @@ def Request.valid (q : Request) : Bool := Id.run do
 -- Repeated roots at one receiver must name the same missing set. Sizes
 -- must agree across stores even though a missing path is paid per store.
 private def consistent (rows : Array Reply) : Bool := Id.run do
-  let mut roots : Std.HashMap (UInt64 × String) (Array (String × Nat)) := {}
-  let mut sizes : Std.HashMap String Nat := {}
+  let mut roots : Std.ExtTreeMap (UInt64 × String) (Array (String × Nat)) lexOrd.compare := {}
+  let mut sizes : Std.ExtTreeMap String Nat compare := {}
   for row in rows do
     -- In a reference-closed receiving store a resident root cannot
     -- have a missing dependency.
@@ -125,7 +127,7 @@ private def consistent (rows : Array Reply) : Bool := Id.run do
   -- If a missing path is itself an observed root, the larger missing
   -- set must include everything missing under that root at this store.
   for row in rows do
-    let here := Std.HashMap.ofArray row.missing
+    let here := row.missing.foldl (init := ({} : Std.ExtTreeMap String Nat compare)) fun m (p, b) => m.insert p b
     for (path, _) in row.missing do
       if let some deps := roots[(row.item.grant.request.claimant, path)]? then
         unless !deps.isEmpty && deps.all (here.contains ·.1) do return false

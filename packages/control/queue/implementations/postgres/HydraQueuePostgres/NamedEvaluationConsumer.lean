@@ -30,7 +30,7 @@ public def FailureRule.field (rule : FailureRule) : String × Lean.Json :=
 
 /-- Decode a present marker strictly. Absence represents a legacy registration only. -/
 public def FailureRule.read (binding : ByteArray) : Except String (Option FailureRule) := do
-  let fields ← (← Lean.Json.parse (← PostgresSql.decodeUtf8 "invalid evaluator registration binding" binding)).getObj?
+  let fields ← (← Lean.Json.parse (← Hydra.Sql.decodeUtf8 "invalid evaluator registration binding" binding)).getObj?
   match fields.get? "evaluationFailurePolicy" with
   | none => return none
   | some (.str "oneShot") => return some .oneShot

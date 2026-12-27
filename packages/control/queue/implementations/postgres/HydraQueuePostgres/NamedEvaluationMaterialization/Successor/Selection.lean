@@ -29,7 +29,7 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 The second immutable record distinguishes completed delivery from repair. -/
 public def install (l : Transfer grouped) : IO Unit := do
   let _ ← verified l
-  PostgresSql.checkReply l.tx s!"
+  Hydra.Sql.checkReply l.tx s!"
     CREATE TABLE {table}.successor_selection (
       request_id numeric(20,0), generation numeric(20,0), ticket bytea NOT NULL,
       PRIMARY KEY (request_id, generation),
@@ -61,7 +61,7 @@ public def boundWith (livePolicy : Scope) (ticketLink : Transfer grouped) (i : I
   let (g, next) := (r.original, r.successor)
   let guard ← exact livePolicy g
   let rows := r.retained.reports.toList.map fun row =>
-    s!"({row.ordinal}, {blob row.report.2.toUTF8}, {blob (toJson row.report.1.name).compress.toUTF8})"
+    s!"({row.ordinal}, {Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8}, {Hydra.Sql.Postgres.sqlBytes (toJson row.report.1.name).compress.toUTF8})"
   unless i.frontier ≤ 256 && i.frontier == rows.length do throw "invalid successor prefix length"
   let rowsCheck := if rows.isEmpty then "" else s!"
     AND NOT EXISTS (VALUES {String.intercalate "," rows} EXCEPT
@@ -70,7 +70,7 @@ public def boundWith (livePolicy : Scope) (ticketLink : Transfer grouped) (i : I
       WHERE {parent r} AND predecessor = {g.call.operation} AND successor = {next.operation} AND evidence = {evidence ticketLink i r})
     AND EXISTS (SELECT FROM {table}.recoverable_grants
       WHERE {parent r} AND operation = {next.operation} AND assignment = 1 AND expected = '0'
-        AND claimant = {next.request.claimant} AND descriptor = {blob next.request.descriptor.toUTF8})
+        AND claimant = {next.request.claimant} AND descriptor = {Hydra.Sql.Postgres.sqlBytes next.request.descriptor.toUTF8})
     AND EXISTS (SELECT FROM {table}.report_cursor
       WHERE {parent r} AND operation = {g.call.operation} AND frontier = {i.frontier}
         AND total IS NULL AND outcome IS NULL AND pending IS NULL)
@@ -84,11 +84,11 @@ private def commit (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : By
   let guard ← IO.ofExcept (bound l i r)
   let c := l.evaluator.config
   let demand ← IO.ofExcept (ResourceReservedPostgres.charges (← ResourceReservedPostgres.ordered c.pool c.limits) r.successor.request.descriptor)
-  PostgresSql.checkReply l.tx s!"{ResourceReservedPostgres.lock}
+  Hydra.Sql.checkReply l.tx s!"{ResourceReservedPostgres.lock}
     DO $request$ BEGIN PERFORM FROM {table}.recoverable_requests WHERE {parent r} FOR UPDATE; END $request$;
     DO $cursor$ BEGIN PERFORM FROM {table}.report_cursor WHERE {parent r} AND operation = {r.original.call.operation} FOR UPDATE; END $cursor$;
     INSERT INTO {table}.successor_selection
-      SELECT {r.original.call.key.request}, {r.original.call.key.generation}, {blob bytes}
+      SELECT {r.original.call.key.request}, {r.original.call.key.generation}, {Hydra.Sql.Postgres.sqlBytes bytes}
       WHERE {guard}
         AND EXISTS (SELECT FROM {table}.recoverable_requests WHERE {parent r}
           AND winning_operation = {r.successor.operation} AND state IN ('pending', 'succeeded'))
@@ -97,7 +97,7 @@ private def commit (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : By
           AND (held OR EXISTS (SELECT FROM {table}.recoverable_requests WHERE {parent r}
             AND winning_operation = {r.successor.operation} AND state = 'succeeded')))
       ON CONFLICT DO NOTHING;
-    SELECT 'accepted' FROM {table}.successor_selection WHERE {parent r} AND ticket = {blob bytes} AND {guard}"
+    SELECT 'accepted' FROM {table}.successor_selection WHERE {parent r} AND ticket = {Hydra.Sql.Postgres.sqlBytes bytes} AND {guard}"
     "accepted" "stale or conflicting successor selection"
 
 private def acceptUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
@@ -202,7 +202,7 @@ public structure Decoded where
 and trigger and separately verify the transfer and checkpoint with `bound`. -/
 public def decode (l : Transfer grouped) (render : Render) (trigger : Scheduled.Trigger) (g : Grant)
     (bytes : ByteArray) : Except String Decoded := do
-  let ticket : ManagedWarm.SuccessorTicket ← PostgresSql.parseUtf8Json "invalid successor selection" bytes
+  let ticket : ManagedWarm.SuccessorTicket ← Hydra.Config.parseUtf8Json "invalid successor selection" bytes
   let original ← JournalAuthority.parse g.authority
   let old ← g.work
   let next ← NamedCapacity.interpret ticket.successor.2
@@ -224,7 +224,7 @@ checking `livePolicy` against `report_policy` and `ticketLink` against
 public def deliveredUsingWith (tx : Sql.Postgres.Transaction) (livePolicy : Scope)
     (ticketLink : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray)
     (finish : Option UInt64) : IO (Option UInt64) := do
-  let matchesTicket := s!"{parent r} AND ticket = {blob bytes} AND {← IO.ofExcept (boundWith livePolicy ticketLink i r)}"
+  let matchesTicket := s!"{parent r} AND ticket = {Hydra.Sql.Postgres.sqlBytes bytes} AND {← IO.ofExcept (boundWith livePolicy ticketLink i r)}"
   let record := finish.elim "" fun child =>
     s!"INSERT INTO {table}.successor_delivery SELECT request_id, generation, {child} FROM {table}.successor_selection WHERE {matchesTicket} ON CONFLICT DO NOTHING;"
   let reply ← tx s!"{record}

@@ -8,6 +8,7 @@ public import HydraQueueSQLite.NamedEvaluationConsumer
 public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import Mathlib.Order.Filter.AtTopBot.Basic
+public import Std.Data.ExtTreeMap
 import all HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 import all HydraEvaluationSession.Protocol.EvaluationStart
 import all HydraQueueSQLite.NamedEvaluationConsumer
@@ -37,16 +38,6 @@ typed transport failure. A thrown IO exception supplies no such result. -/
       .ok (.ok .open) u ∧
     NamedCapacity.begin store (.bound remote) row.call u = .ok (reply.mapError Error.start) t
 
-/-- A closed attempt awaiting physical evidence does not retry Start. -/
-private theorem awaiting {evidence : Seal}
-    (waiting : NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s =
-      .ok (.ok (.awaitingQuiescence evidence)) t) :
-    advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
-      ¬Observed store remote row q enabled s := by
-  refine ⟨?_, fun ⟨_, _, _, first, _⟩ => by cases first.symm.trans waiting⟩
-  dsimp only [NamedCapacity.settleSuperseded] at waiting
-  apply Triple.ok_of; unfold advance advanceWithPolicy; set_option experimental.vcgen true in vcgen <;> grind
-
 /-- An unavailable receipt, a failed journal check, or an IO error before
 Begin leaves no observed call. -/
 public theorem unavailable
@@ -62,9 +53,8 @@ private theorem current_begin {v w : World}
     (responds : ∀ cause t, remote.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation w ≠ .error cause t) :
     ∃ (reply : Except e Profiles.Admission), ∃ t, NamedCapacity.begin store (.bound remote) row.call u = .ok (reply.mapError Error.start) t := by
   obtain ⟨answer, t, sent⟩ : ∃ answer t, remote.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation w = .ok answer t := by
-    cases result : remote.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation w with
-    | ok answer t => exact ⟨answer, t, rfl⟩
-    | error cause t => exact (responds cause t result).elim
+    cases h : remote.start ⟨work.attempt, work.profile⟩ work.profileBinding.toUTF8 work.operation w with
+    | ok a t => exact ⟨a, t, rfl⟩ | error c t => exact (responds c t h).elim
   refine ⟨answer.map JournalAuthority.Receipt.value, t, ?_⟩
   unfold NamedCapacity.begin beginUsing; rw [ExceptT.run_bind]
   refine EIO.bind_ok_iff.mpr ⟨.ok ⟨work, .bound remote authority, row.assignment⟩, v, ?_, ?_⟩
@@ -104,10 +94,10 @@ public def selectEndpoint (exe : System.FilePath) (route : Route) (endpoint : En
 
 /-- The dedicated IO action submitted for a held evaluation. -/
 public def task (exe : System.FilePath) (store : ResourceReservation.Store)
-    (table : Std.HashMap String (Route × Endpoint e)) (row : RecordedGrant) :=
+    (table : Std.ExtTreeMap String (Route × Endpoint e) compare) (row : RecordedGrant) :=
   advanceHeld IetsInventoryProfile.executionDecoder exe store table row
 
-variable {x : Target e id} {exe : System.FilePath} {table : Std.HashMap String (Route × Endpoint e)}
+variable {x : Target e id} {exe : System.FilePath} {table : Std.ExtTreeMap String (Route × Endpoint e) compare}
   {history receipts dispatch : Ledger}
 
 /-- The local recovery selection must actually return the remote client.
@@ -115,7 +105,7 @@ The serving actor runs this row through the open settlement, reads the
 receipt on the same history and observes the still current dispatch.
 No ordering between separate actors' IO tokens is presumed. -/
 @[expose] public def Target.Opportunity (x : Target e id) (exe : System.FilePath)
-    (store : ResourceReservation.Store) (table : Std.HashMap String (Route × Endpoint e))
+    (store : ResourceReservation.Store) (table : Std.ExtTreeMap String (Route × Endpoint e) compare)
     (history receipt dispatch : Ledger) (s : World) : Prop :=
   let g := x.grant; let c := g.call
   table[x.work.authority]? = some (x.route, .bound x.remote) ∧
@@ -140,7 +130,7 @@ reaches the caller as a task failure, even though the call was made. -/
 /-- Observations of this very row task, including both the inner advance
 and the outer held-row action, with their actual world tokens. -/
 @[expose] public def Target.Issued (x : Target e id) (exe : System.FilePath)
-    (store : ResourceReservation.Store) (table : Std.HashMap String (Route × Endpoint e)) (s : World) : Prop :=
+    (store : ResourceReservation.Store) (table : Std.ExtTreeMap String (Route × Endpoint e) compare) (s : World) : Prop :=
   let g := x.grant; let q := fun z : Seal => z.quiescent (x.route.trustDirectSuccess.getD false)
   let enabled := x.route.enablePrelaunch.getD false
   table[x.work.authority]? = some (x.route, .bound x.remote) ∧
@@ -197,61 +187,18 @@ public theorem Target.Issued.submit (issued : x.Issued exe store table s)
 snapshot index on a common history. Concurrent row tasks can observe
 different, later indices without sharing a world token. -/
 public structure Sweep (K : Type) where
-  /-- SQLite executable. -/
-  exe : System.FilePath
   /-- Evaluator roster, ledger path and batch. -/
   config : Config
-  /-- Last evaluation request number. -/
-  hi : UInt64
-  /-- Identity of this reservation ledger. -/
-  pin : LedgerLineage
-  /-- Startup batch check. -/
-  batch : 0 < config.evaluationBatch.getD 8 ∧ config.evaluationBatch.getD 8 ≤ 32
-  /-- Tuple order. -/
-  key : String → K
-  /-- Initial position. -/
-  bottom : K
-  /-- Saved cursor. -/
-  marker : Nat → String
-  /-- Exclusive position of the saved cursor. -/
-  anchor : Nat → String
-  /-- Inclusive round bound. -/
-  cut : Nat → UInt64
-  /-- Ordered suffix snapshot. -/
-  suffix : Nat → List K
-  /-- Ordered restart snapshot. -/
-  fresh : Nat → List K
-  /-- Request numbers visible to the maximum read. -/
-  requests : Nat → Set Nat
-  /-- Returned rows. -/
-  rows : Nat → Array RecordedGrant
-  /-- Returned marker. -/
-  next : Nat → Option String
+  /-- Underlying parameterized held scan state and SQL responses. -/
+  toHeldScan : HeldScan K config.ledger (config.evaluationBatch.getD 8)
+  /-- Evaluation scans always start at request bound zero. -/
+  lo_zero : toHeldScan.lo = 0
   /-- One common protected authority trace. -/
   ledger : Nat → Ledger
   /-- Position of each page on that trace. -/
   snapshot : Nat → Nat
 
 variable {K : Type} [LinearOrder K] {p : Sweep K} {start : Nat} {possible : Finset K}
-
-/-- Project an evaluation `Sweep` onto the shared `HeldScan` at `lo := 0`. -/
-@[expose] public def Sweep.toHeldScan (s : Sweep K) :
-    HeldScan K s.config.ledger (s.config.evaluationBatch.getD 8) where
-  exe := s.exe
-  pin := s.pin
-  lo := 0
-  hi := s.hi
-  key := s.key
-  bottom := s.bottom
-  batch := s.batch
-  marker := s.marker
-  anchor := s.anchor
-  cut := s.cut
-  suffix := s.suffix
-  fresh := s.fresh
-  requests := s.requests
-  rows := s.rows
-  next := s.next
 
 /-- Count calls before a guaranteed revisit from the saved cursor. -/
 @[expose] public def Sweep.delay (s : Sweep K) (target : RecordedGrant) (start : Nat) (possible : Finset K) :=
@@ -268,7 +215,7 @@ fresh read still count as one call. -/
   (p.ledger 0).records (row.call.key, row.call.operation) = some ⟨row.call.request, .granted row.assignment⟩ ∧
   Monotone p.snapshot ∧
   (∀ ⦃i j⦄, i ≤ j → Relation.ReflTransGen GrantRecovery.State.Step (p.ledger i) (p.ledger j)) ∧
-  ∀ i, ∀ g ∈ p.rows i, (p.ledger (p.snapshot i)).records (g.call.key, g.call.operation) =
+  ∀ i, ∀ g ∈ p.toHeldScan.rows i, (p.ledger (p.snapshot i)).records (g.call.key, g.call.operation) =
       some ⟨g.call.request, .granted g.assignment⟩
 
 /-- The actual bounded evaluation read, with lower request bound zero. -/
@@ -278,7 +225,7 @@ fresh read still count as one call. -/
 /-- Recover the complete original request and assignment, including the
 expectation that the order key and the current dispatch both omit. -/
 public theorem Sweep.Wins.exact (seen : p.Wins row start possible) (auth : p.Authentic row) :
-    ∃ d ≤ p.delay row start possible, p.Read (start+d) ∧ row ∈ p.rows (start+d) ∧ ∀ j < d, row ∉ p.rows (start+j) := by
+    ∃ d ≤ p.delay row start possible, p.Read (start+d) ∧ row ∈ p.toHeldScan.rows (start+d) ∧ ∀ j < d, row ∉ p.toHeldScan.rows (start+j) := by
   obtain ⟨stored, _, later, snapshots⟩ := auth
   obtain ⟨d, within, read, mem, before⟩ := HeldScan.Wins.first_row_of seen fun i actual mem key op => by
     have record := snapshots _ actual mem
@@ -299,16 +246,16 @@ public structure Actor (e : Type) where
   /-- Client adapter factory. -/
   endpointFor : Route → Except String (Endpoint e)
   /-- Map returned during initialization. -/
-  table : Std.HashMap String (Route × Endpoint e)
+  table : Std.ExtTreeMap String (Route × Endpoint e) compare
   /-- The indicated call executes at this world token. -/
   runs : Nat → RecordedGrant → World → Prop
 
 /-- One actor must serve the exact row at this visit. All authority reads
 are on the same history, possibly interleaved with other actors' reads. -/
 @[expose] public def Sweep.Service (p : Sweep K) (x : Target e id) (actors : Set (Actor e)) (i : Nat) : Prop :=
-  ∃ actor ∈ actors, ∃ s, actor.runs i x.grant s ∧ actor.store.authority.lineage = some p.pin ∧
+  ∃ actor ∈ actors, ∃ s, actor.runs i x.grant s ∧ actor.store.authority.lineage = some p.toHeldScan.pin ∧
     (∃ u v, configure p.config actor.endpointFor u = .ok actor.table v) ∧
-    ∃ j ≥ p.snapshot i, ∃ k ≥ j, x.Opportunity p.exe actor.store actor.table (p.ledger (p.snapshot i)) (p.ledger j) (p.ledger k) s
+    ∃ j ≥ p.snapshot i, ∃ k ≥ j, x.Opportunity p.toHeldScan.exe actor.store actor.table (p.ledger (p.snapshot i)) (p.ledger j) (p.ledger k) s
 
 variable {actors : Set (Actor e)}
 
@@ -318,14 +265,14 @@ may serve them. No assumption about an answer to an earlier call lets an
 actor omit the check for a current dispatch on a later visit. -/
 public theorem Sweep.recurring (auth : p.Authentic x.grant)
     (fair : ∃ᶠ i in atTop, ∃ cut, p.Wins x.grant i cut ∧
-      ∀ d ≤ p.delay x.grant i cut, (∀ j < d, x.grant ∉ p.rows (i+j)) → x.grant ∈ p.rows (i+d) → p.Service x actors (i+d))
+      ∀ d ≤ p.delay x.grant i cut, (∀ j < d, x.grant ∉ p.toHeldScan.rows (i+j)) → x.grant ∈ p.toHeldScan.rows (i+d) → p.Service x actors (i+d))
     (heard : EvaluationStart.Request EvaluationRecovery.Profile ByteArray → EvaluationStart.Reply → Prop) :
-    ∃ᶠ i in atTop, p.Read i ∧ x.grant ∈ p.rows i ∧
-      ∃ actor ∈ actors, ∃ s, actor.runs i x.grant s ∧ actor.store.authority.lineage = some p.pin ∧
+    ∃ᶠ i in atTop, p.Read i ∧ x.grant ∈ p.toHeldScan.rows i ∧
+      ∃ actor ∈ actors, ∃ s, actor.runs i x.grant s ∧ actor.store.authority.lineage = some p.toHeldScan.pin ∧
         (∃ u v, configure p.config actor.endpointFor u = .ok actor.table v) ∧
         (∃ k ≥ p.snapshot i, (p.ledger k).pendingDispatch x.grant.call.key = some
           ⟨x.grant.call.operation, x.grant.call.request.claimant, x.grant.assignment, x.grant.call.request.descriptor⟩) ∧
-        x.Issued p.exe actor.store actor.table s ∧
+        x.Issued p.toHeldScan.exe actor.store actor.table s ∧
         let request := EvaluationRecovery.request x.work
         (EvaluationStart.caller request heard).Tr .ready (.submit request) .awaiting := by
   refine frequently_atTop.mpr fun n => ?_

@@ -70,8 +70,8 @@ private theorem withOrder_action {α : Type} {act : System.FilePath → Option S
   apply Triple.of_ok h; unfold withOrder; simp only [EarlyReturn.runK, EarlyReturnT.return, ExceptT.run]
   set_option experimental.vcgen true in vcgen <;> simp_all [Pure.pure]
   all_goals
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok (by assumption : (pure (Except.ok _) : IO _) _ = .ok (_ : Except α α) _)
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok (by assumption : (pure _ : IO _) _ = .ok x t); subst_vars
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok ‹(pure (Except.ok _) : IO _) _ = .ok (_ : Except α α) _›
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok ‹(pure _ : IO _) _ = .ok x t›; subst_vars
   · exact ⟨_, none, ⟨_, _, _, _, ‹IO.FS.readFile _ _ = _›, parse_order_report ‹_ = Except.ok stored›, rfl, .inl ⟨‹_ == Json.null›, rfl⟩⟩, _, _, ‹act _ none _ = _›⟩
   · exact ⟨_, some _, ⟨_, _, _, _, ‹IO.FS.readFile _ _ = _›, parse_order_report ‹_ = Except.ok stored›, rfl, .inr ⟨_, ‹checkReport claim _ _ = _›, rfl⟩⟩, _, _, ‹act _ _ _ = _›⟩
 
@@ -201,9 +201,9 @@ private theorem openCallWith_install
   · cases ‹Outcome.confirmed _ = Outcome.confirmed _›; cases ‹_ = some _›; cases ‹_ = t›
     have hrep : report = none := by
       have : ∀ {x y : Option Json}, x = y → (∀ r, y = some r → False) → x = none := fun {_ y} h g => match y, h, g with | none, h, _ => h | some r, _, g => absurd rfl (g r)
-      exact this (by assumption) (by assumption)
+      exact this ‹_› ‹_›
     refine .inr ⟨_, _, _, _, _, _, ?_, Handoff.tag_iff.mpr ‹freshTag _ = _›, ‹transfer _ _ _ _ = _›, ‹PublicationEvidence.capture _ _ _ _ _ _ = _›, ‹localStep _ _ _ none (some _) _ = _›⟩
-    rw [← hrep]; exact (by assumption)
+    rwa [← hrep]
 
 private theorem checked_directory {expected : Option ByteArray} {result : Confirmed claim} {action : IO (Confirmed claim)}
     (ok : checked registry expected action s = .ok result t) :
@@ -409,16 +409,6 @@ public theorem observed_iff :
   rw [reader_apply]; refine ⟨fun h => ?_, fun ⟨e, u, order, ref, f, b, d⟩ => by rw [observation f b, d]⟩
   cases ok : read lookup call q s <;> rw [ok] at h <;> cases h; apply Triple.of_ok ok; unfold read; set_option experimental.vcgen true in vcgen; all_goals grind
 
-/-- An inconclusive receiving call cannot authorize publication. -/
-private theorem unavailable {u : World} {err : IO.Error} (found : lookup q s = .ok (some e) u)
-    (bound : bindEntry q e = some (order, reference)) (failed : observe order reference call u = .error err t) :
-    reader lookup call q s = ⟨.unavailable, t⟩ := by rw [reader_apply, observation found bound, failed]
-
-/-- Preserve an explicit refusal from the receiving call. -/
-private theorem refused {u : World} (found : lookup q s = .ok (some e) u)
-    (bound : bindEntry q e = some (order, reference)) (denied : observe order reference call u = .ok .refused t) :
-    reader lookup call q s = ⟨.refused, t⟩ := by rw [reader_apply, observation found bound, denied]
-
 open NamedReceipt hiding observe
 
 /-- Verified receiving capture of a checked claim at a pinned reference. -/
@@ -502,7 +492,7 @@ their checked order. Protection against replacement remains external. -/
 public theorem loadAck_read {path : System.FilePath} (ok : loadAck path s = .ok (some e) t) : ReadAck path e s t := by
   apply Triple.of_ok ok; unfold loadAck readPair Command.validateEvent; set_option experimental.vcgen true in vcgen; all_goals try contradiction
   simp_all +zetaDelta [Bool.and_eq_true, Command.publicationPath]; subst e
-  exact ⟨‹IO.FS.Handle›, _, _, _, _, _, _, _, _, ‹Issuance.Stored›, ‹Command.Record›, _, by assumption, by assumption, by assumption, by assumption, by assumption, by assumption, by assumption, by assumption, rfl, ‹_ = some _›, rfl, ‹Option.isSome _ = true›, ‹((_ == _) = true ∧ _) ∧ _›.1.1, ‹_ = some _›, ‹Order.checkReport _ _ = _›, by assumption⟩
+  exact ⟨‹IO.FS.Handle›, _, _, _, _, _, _, _, _, ‹Issuance.Stored›, ‹Command.Record›, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, rfl, ‹_ = some _›, rfl, ‹Option.isSome _ = true›, ‹((_ == _) = true ∧ _) ∧ _›.1.1, ‹_ = some _›, ‹Order.checkReport _ _ = _›, ‹_›⟩
 
 end Hydra.Controller.NamedDelivery.Publication
 

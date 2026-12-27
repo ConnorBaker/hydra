@@ -52,7 +52,7 @@ public def classifyAt (start : Nat) (g : Grant) (rule : Rule) (render : Render) 
   unless selectedOutputs #[rule] report.name report.job == #[rule.output] do
     throw "first report did not select this output"
   let bytes ← renderEvidence render #[rule] g.call.operation g.assignment report rule.output
-  let citation ← Lean.Json.parse (← PostgresSql.decodeUtf8 "invalid citation" bytes)
+  let citation ← Lean.Json.parse (← Hydra.Sql.decodeUtf8 "invalid citation" bytes)
   let raw := Lean.toJson (g.call.request.claimant, g.call.request.descriptor, row.report.2)
   return report.intent (fun _ _ => (citation.setObjVal! "firstEvaluation" raw).compress.toUTF8) rule.output
 

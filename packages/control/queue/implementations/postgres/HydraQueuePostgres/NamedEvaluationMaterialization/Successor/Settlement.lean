@@ -38,7 +38,7 @@ on an existing evaluator ledger that already has `report_successors`. Creates
 `retain_successor()` if absent. (H8 standalone schema upgrade.) -/
 public def installRetirement (l : Transfer grouped) : IO Unit := do
   discard <| verified l
-  PostgresSql.checkReply l.tx s!"
+  Hydra.Sql.checkReply l.tx s!"
     CREATE TABLE IF NOT EXISTS {table}.predecessor_retirements (
       request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
       predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
@@ -54,7 +54,7 @@ for H12 disposal of abandoned assignment-0 evaluations (including when no
 `report_successors` row exists). -/
 public def installAbandoned (l : Transfer grouped) : IO Unit := do
   discard <| verified l
-  PostgresSql.checkReply l.tx s!"
+  Hydra.Sql.checkReply l.tx s!"
     CREATE TABLE IF NOT EXISTS {table}.abandoned_evaluations (
       request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
       operation numeric(20,0) NOT NULL,
@@ -120,7 +120,7 @@ private def releaseSlotSql (parent : String) (op : UInt64) : String :=
 
 private def verifyFrozenPrefix (l : Transfer grouped) (d : Discovery) (requireTicket : Bool := true) : IO Unit := do
   let rows := d.receipt.retained.reports.toList.map fun row =>
-    s!"({row.ordinal}, {blob row.report.2.toUTF8}, {blob (toJson row.report.1.name).compress.toUTF8})"
+    s!"({row.ordinal}, {Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8}, {Hydra.Sql.Postgres.sqlBytes (toJson row.report.1.name).compress.toUTF8})"
   let parent := PostgresSql.parentKey d.receipt.original.call.key
   let valuesCheck := if rows.isEmpty then "" else s!"
       AND NOT EXISTS (VALUES {String.intercalate "," rows} EXCEPT
@@ -129,7 +129,7 @@ private def verifyFrozenPrefix (l : Transfer grouped) (d : Discovery) (requireTi
   let ticketCheck := if requireTicket then s!"
       AND EXISTS (SELECT 1 FROM {table}.successor_selection WHERE {parent})
       AND EXISTS (SELECT 1 FROM {table}.successor_delivery WHERE {parent})" else ""
-  PostgresSql.checkReply l.tx s!"SELECT 'ok'
+  Hydra.Sql.checkReply l.tx s!"SELECT 'ok'
     WHERE EXISTS (SELECT 1 FROM {table}.report_cursor
       WHERE {parent} AND operation = {d.receipt.original.call.operation}
         AND frontier = {d.intent.frontier} AND total IS NULL AND outcome IS NULL AND pending IS NULL)
@@ -236,7 +236,7 @@ private def readExistingRetirement (l : Transfer grouped) (key : Key) :
   if answer == "absent" then failure
   let [mode, evHex, heldStr] := answer.splitOn ":"
     | OptionT.lift <| throw (IO.userError "invalid predecessor retirement record")
-  let evBytes ← OptionT.lift <| IO.ofExcept (PostgresSql.decodeHex "invalid predecessor retirement evidence" evHex)
+  let evBytes ← OptionT.lift <| IO.ofExcept (Hydra.Sql.decodeHex "invalid predecessor retirement evidence" evHex)
   let held ← OptionT.lift <| parsePgBool "invalid predecessor hold flag" heldStr
   return (mode, evBytes, held)
 
@@ -288,7 +288,7 @@ private def checkEvidenceMatches (savedMode : String) (savedBytes : ByteArray)
 private def commitRetirementAt (l : Transfer grouped) (key : Key) (pred succ : UInt64)
     (frontier : Nat) (mode : String) (evidenceBytes : ByteArray) : IO Bool := do
   let parent := PostgresSql.parentKey key
-  let evSql := blob evidenceBytes
+  let evSql := Hydra.Sql.Postgres.sqlBytes evidenceBytes
   let answer ← l.tx s!"{ResourceReservedPostgres.lock}
     DO $retire_pred$ BEGIN
       PERFORM FROM {table}.recoverable_requests
@@ -306,11 +306,11 @@ private def commitRetirementAt (l : Transfer grouped) (key : Key) (pred succ : U
           AND total IS NULL AND outcome IS NULL AND pending IS NULL FOR SHARE;
       IF NOT FOUND THEN RAISE EXCEPTION 'frozen predecessor prefix changed'; END IF;
       INSERT INTO {table}.predecessor_retirements (request_id, generation, predecessor, successor, mode, evidence)
-        VALUES ({key.request}, {key.generation}, {pred}, {succ}, {PostgresSql.sqlUtf8Text mode}, {evSql})
+        VALUES ({key.request}, {key.generation}, {pred}, {succ}, {Hydra.Sql.Postgres.sqlUtf8Text mode}, {evSql})
         ON CONFLICT (request_id, generation) DO NOTHING;
       IF NOT EXISTS (SELECT 1 FROM {table}.predecessor_retirements
           WHERE {parent} AND predecessor = {pred} AND successor = {succ}
-            AND mode = {PostgresSql.sqlUtf8Text mode} AND evidence = {evSql}) THEN
+            AND mode = {Hydra.Sql.Postgres.sqlUtf8Text mode} AND evidence = {evSql}) THEN
         RAISE EXCEPTION 'conflicting predecessor retirement evidence';
       END IF;
     END $retire_pred$;
@@ -376,14 +376,14 @@ private def readExistingAbandoned (l : Transfer grouped) (key : Key) :
   let [opStr, mode, evHex, heldStr, reqState] := answer.splitOn ":"
     | OptionT.lift <| throw (IO.userError "invalid abandoned evaluation record")
   let op ← OptionT.lift <| Hydra.Sql.decodeUInt64 opStr
-  let evBytes ← OptionT.lift <| IO.ofExcept (PostgresSql.decodeHex "invalid abandoned evaluation evidence" evHex)
+  let evBytes ← OptionT.lift <| IO.ofExcept (Hydra.Sql.decodeHex "invalid abandoned evaluation evidence" evHex)
   let held ← OptionT.lift <| parsePgBool "invalid abandoned evaluation hold flag" heldStr
   return (op, mode, evBytes, held, reqState)
 
 private def commitAbandoned (l : Transfer grouped) (key : Key) (op : UInt64)
     (mode : String) (evidenceBytes : ByteArray) : IO Bool := do
   let parent := PostgresSql.parentKey key
-  let evSql := blob evidenceBytes
+  let evSql := Hydra.Sql.Postgres.sqlBytes evidenceBytes
   let answer ← l.tx s!"{ResourceReservedPostgres.lock}
     DO $abandon$
     DECLARE cur_state text;
@@ -401,11 +401,11 @@ private def commitAbandoned (l : Transfer grouped) (key : Key) (op : UInt64)
         RAISE EXCEPTION 'evaluation is not an active pending assignment-0 grant';
       END IF;
       INSERT INTO {table}.abandoned_evaluations (request_id, generation, operation, mode, evidence)
-        VALUES ({key.request}, {key.generation}, {op}, {PostgresSql.sqlUtf8Text mode}, {evSql})
+        VALUES ({key.request}, {key.generation}, {op}, {Hydra.Sql.Postgres.sqlUtf8Text mode}, {evSql})
         ON CONFLICT (request_id, generation) DO NOTHING;
       IF NOT EXISTS (SELECT 1 FROM {table}.abandoned_evaluations
           WHERE {parent} AND operation = {op}
-            AND mode = {PostgresSql.sqlUtf8Text mode} AND evidence = {evSql}) THEN
+            AND mode = {Hydra.Sql.Postgres.sqlUtf8Text mode} AND evidence = {evSql}) THEN
         RAISE EXCEPTION 'conflicting abandoned evaluation evidence';
       END IF;
       IF cur_state = 'pending' THEN
@@ -507,7 +507,7 @@ private def deriveTakeoverSuccessor (link : Transfer grouped) (scope : String) (
       (SELECT COALESCE(max(g.operation), {call.operation}) + 1
         FROM {table}.recoverable_grants g
         WHERE g.request_id = {call.key.request} AND g.generation = {call.key.generation}), ':',
-      encode(sha256({PostgresSql.sqlUtf8Bytes seed} || {frontier}::text::bytea), 'hex'))" true
+      encode(sha256({Hydra.Sql.Postgres.sqlUtf8Bytes seed} || {frontier}::text::bytea), 'hex'))" true
   let [nextOpStr, tokHex] := answer.splitOn ":"
     | throw (IO.userError "invalid takeover successor derivation")
   decodeAutoSuccessorReply nextOpStr tokHex
@@ -591,13 +591,13 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
   let guard ← IO.ofExcept (exact link.policy g)
   let receipt : Receipt := ⟨g, page, nextCall⟩
   let transferEvSql := evidence link intent receipt
-  let retireEvSql := blob retireEvBytes
-  let rowBlobs := page.reports.toList.map fun row => blob row.report.2.toUTF8
+  let retireEvSql := Hydra.Sql.Postgres.sqlBytes retireEvBytes
+  let rowBlobs := page.reports.toList.map fun row => Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8
   let c := link.evaluator.config
   let limits ← ResourceReservedPostgres.ordered c.pool c.limits
   let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextCall.request.descriptor)
   let quota := ResourceReservedPostgres.vector (limits.map fun lim => toString lim.maximum)
-  let nextDescSql := blob nextCall.request.descriptor.toUTF8
+  let nextDescSql := Hydra.Sql.Postgres.sqlBytes nextCall.request.descriptor.toUTF8
   let lro : Hydra.Sql.Postgres.Transaction := fun sql _ => link.evaluator.writer sql true
   let predGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity g.call
   let succGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity nextCall
@@ -656,7 +656,7 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
       END IF;
       IF EXISTS (SELECT 1 FROM {table}.report_rows
           WHERE {parent} AND operation = {pred}
-            AND name = {PostgresSql.sqlUtf8Bytes (Lean.toJson link.rule.name).compress}) THEN
+            AND name = {Hydra.Sql.Postgres.sqlUtf8Bytes (Lean.toJson link.rule.name).compress}) THEN
         RAISE EXCEPTION 'cannot take over a selected predecessor prefix; use --dispose-abandoned-evaluation';
       END IF;
       IF EXISTS (SELECT 1 FROM generate_subscripts(quota, 1) AS i
@@ -676,7 +676,7 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
       INSERT INTO {table}.report_successors (request_id, generation, predecessor, successor, evidence)
         VALUES ({key.request}, {key.generation}, {pred}, {nextOp}, {transferEvSql});
       INSERT INTO {table}.predecessor_retirements (request_id, generation, predecessor, successor, mode, evidence)
-        VALUES ({key.request}, {key.generation}, {pred}, {nextOp}, {PostgresSql.sqlUtf8Text retireMode}, {retireEvSql});
+        VALUES ({key.request}, {key.generation}, {pred}, {nextOp}, {Hydra.Sql.Postgres.sqlUtf8Text retireMode}, {retireEvSql});
       IF NOT EXISTS (SELECT 1 FROM {table}.recoverable_requests WHERE {parent} AND state = 'pending' AND winning_operation = {nextOp})
         OR NOT EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextOp} AND assignment = 1)
         OR NOT EXISTS (SELECT 1 FROM {table}.slot_grants WHERE {parent} AND operation = {nextOp} AND held)

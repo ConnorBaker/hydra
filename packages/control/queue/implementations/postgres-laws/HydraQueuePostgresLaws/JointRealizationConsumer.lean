@@ -74,9 +74,9 @@ variable {c : Scheduler} {link : Link} {g : Grant} {s t : World} {r successor : 
 
 /-- Successful application-level attribution projects both roles. -/
 public theorem Paired.exchange (pair : Paired c link) {cmd reply}
-    (ok : c.call g cmd s = .ok (some reply) t) : Exchange c link g cmd reply s t := by
-  obtain ⟨w, a, b, delivered, served⟩ := pair _ _ _ _ _ ok
-  exact ⟨ok, w, a, b, delivered, fun _ =>
+    (ok : c.call g cmd s = .ok (some reply) t) : Exchange c link g cmd reply s t :=
+  let ⟨w, a, b, delivered, served⟩ := pair _ _ _ _ _ ok
+  ⟨ok, w, a, b, delivered, fun _ =>
     JointObservation.exchange_iff.mpr ⟨rfl, rfl, rfl, served, Client.correlated ok⟩⟩
 
 /-- The service relation used in the projected trace recovers the actual
@@ -84,9 +84,9 @@ interpreter invocation, with its own state interval. -/
 public theorem Exchange.served {cmd reply}
     (exchange : Exchange c link g cmd reply s t) :
     ∃ w a b, link s t ⟨c.route, g.handle, cmd⟩ w a b ∧
-      w.perform ⟨c.route, g.handle, cmd⟩ a = .ok reply b := by
-  obtain ⟨_, w, a, b, paired, both⟩ := exchange
-  exact ⟨w, a, b, paired, (JointObservation.exchange_iff.mp (both (.request ⟨c.route, g.handle, cmd⟩))).2.2.2.1⟩
+      w.perform ⟨c.route, g.handle, cmd⟩ a = .ok reply b :=
+  let ⟨_, w, a, b, paired, both⟩ := exchange
+  ⟨w, a, b, paired, (JointObservation.exchange_iff.mp (both (.request ⟨c.route, g.handle, cmd⟩))).2.2.2.1⟩
 
 /-- A projected read reaches the worker's own committed-history check.
 The caller has a separate ledger read. Equal returned bytes alone cannot
@@ -99,8 +99,7 @@ public theorem Exchange.readback
       terminal.reference = r ∧ w.session.ledger.read g.handle.key e =
         .ok (.terminal (.succeeded r)) b := by
   obtain ⟨w, a, b, paired, served⟩ := exchange.served
-  apply Triple.of_ok served; unfold Installed.perform Hydra.Agent.NixExecutionBoundary.NamedDemand.Session.committed
-  vcgen <;> grind
+  apply Triple.of_ok served; unfold Installed.perform Hydra.Agent.NixExecutionBoundary.NamedDemand.Session.committed; vcgen <;> grind
 
 /-- The lookup reconstructs the original handle, including the assignment
 returned by this grant receipt. A historical lookup need not be runnable. -/
@@ -122,9 +121,8 @@ public def Commit (c : Scheduler) (link : Link) (g : Grant) (r : ByteArray) (s t
     Exchange c link g (.commit r) (.accepted r) e t
 
 public theorem Paired.commit (pair : Paired c link) (done : c.Committed g r s t) :
-    Commit c link g r s t := by
-  rcases done with terminal | ⟨a, b, d, e, pending, held, visible, ready, accepted⟩ <;>
-    [exact .inl terminal; exact .inr ⟨a, b, d, e, pending, held, visible, pair.exchange ready, pair.exchange accepted⟩]
+    Commit c link g r s t :=
+  done.imp id fun ⟨a, b, d, e, p, h, v, r, acc⟩ => ⟨a, b, d, e, p, h, v, pair.exchange r, pair.exchange acc⟩
 
 /-- The final call and the local release observation are distinct. The
 saved successor is checked before the worker is asked to settle. -/
@@ -195,20 +193,6 @@ public theorem recovered {call : Proposal} {u : World} {next : Scheduler} {a d e
   · cases known; exact ⟨same, rfl, recorded⟩
   · cases pending
 
-private theorem replay_prefix {call : Proposal} {u : World} {next : Scheduler} {a d e : World}
-    {h : Grant} {actual : ByteArray}
-    (first : Winner c call g s u) (winner : Winner next call h a d)
-    (branch : Commit next link h actual d e)
-    (kept : ∀ h d, Winner next call h a d →
-      h.handle.dispatch.assignment = g.handle.dispatch.assignment ∧
-      ∃ e, next.authority.read call.key d = .ok (.terminal (.succeeded r)) e) :
-    h.handle = g.handle ∧ actual = r ∧
-    next.authority.read call.key d = .ok (.terminal (.succeeded r)) e ∧ h.handle.key = call.key := by
-  obtain ⟨assignment, rec⟩ := kept h d winner
-  obtain ⟨same, rfl, known⟩ := recovered first winner branch assignment rec
-  obtain ⟨_, _, _, _, current⟩ := winner
-  exact ⟨same, rfl, known, by rw [current]⟩
-
 /-- A retry can use a replacement client. Keep the original winning
 assignment and exact decision at its first authority read. The later
 read begins a new exchange on the same dispatch. -/
@@ -228,9 +212,10 @@ public theorem replay {call : Proposal} {u : World} {next : Scheduler} {a b : Wo
       next.held h i = .ok false j ∧ next.saved h.handle r j = .ok (some successor) b ∧
       next.retained ⟨next.route, h.handle, .retain r⟩ r successor = true := by
   obtain ⟨h, d, e, f, i, j, winner, branch, read, exchange, absent, saved, valid⟩ := historical pair ok
-  obtain ⟨same, rfl, known, key⟩ := replay_prefix first winner branch kept
-  rw [key] at read
-  exact ⟨rfl, h, d, e, f, i, j, winner, same, known, read, exchange, by rw [scope, same], absent, saved, valid⟩
+  obtain ⟨assignment, rec⟩ := kept h d winner
+  obtain ⟨same, rfl, known⟩ := recovered first winner branch assignment rec
+  have key : h.handle.key = call.key := by obtain ⟨_, _, _, _, current⟩ := winner; rw [current]
+  exact ⟨rfl, h, d, e, f, i, j, winner, same, known, key ▸ read, exchange, by rw [scope, same], absent, saved, valid⟩
 
 /-- A response citing another logical request cannot complete this session.
 Transport freshness on an identical retry is an independent check. -/
@@ -252,27 +237,6 @@ namespace Cursor
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
 variable {tx : Tx} {s : Scope} {u v : World}
-
-/-- The returned action compares exactly the read revision and marker. -/
-public theorem observed {cursor : WindowCursor} (ok : observe tx s u = .ok cursor v) :
-    ∃ sql reply revision, statement s = .ok sql ∧ tx sql true u = .ok reply v ∧
-      snapshot s reply = .ok (revision, cursor.after) ∧
-      cursor.advance = advance tx s revision cursor.after :=
-  PostgresCursor.observed (s := s.cursor) ok
-
-/-- Each returned Boolean requires its corresponding transaction reply. -/
-public theorem advanced {revision before next won}
-    (ok : advance tx s revision before next u = .ok won v) :
-    ∃ sql, update s revision before next = .ok sql ∧
-      tx sql false u = .ok (if won then "advanced" else "lost") v :=
-  PostgresCursor.advanced (s := s.cursor) ok
-
-/-- A dropped transaction reply is an error, including after commit. -/
-public theorem interrupted {revision before next sql err}
-    (formed : update s revision before next = .ok sql)
-    (failed : tx sql false u = .error err v) :
-    advance tx s revision before next u = .error err v :=
-  PostgresCursor.interrupted (s := s.cursor) formed failed
 
 section
 set_option experimental.vcgen true

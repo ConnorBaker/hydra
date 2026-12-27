@@ -143,11 +143,8 @@ public theorem Coherent.of_sameObservation {t1 t2 : Table}
     {accepted : Set Artifact} (same : sameObservation t1 t2 = true)
     (h : Coherent t2 references resolve accepted) :
     Coherent t1 references resolve accepted := by
-  intro path row found
-  obtain ⟨current, present, identity, refs⟩ := live_row same found
-  obtain ⟨resolved, acc, edges⟩ := h present
-  rw [identity] at resolved acc edges
-  exact ⟨resolved, acc, edges.trans (Set.ext refs)⟩
+  intro path row found; obtain ⟨current, present, identity, refs⟩ := live_row same found
+  obtain ⟨resolved, acc, edges⟩ := h present; rw [identity] at resolved acc edges; exact ⟨resolved, acc, edges.trans (Set.ext refs)⟩
 
 /-- Every root recorded in a checked receipt resolves to itself in any view
 coherent with the receipt's table. -/
@@ -156,9 +153,9 @@ public theorem Coherent.root_resolves {receipt : Receipt}
     {accepted : Set Artifact}
     (h : Coherent receipt.table references resolve accepted)
     {a : Artifact} (member : a ∈ receipt.roots) :
-    resolve a.path = some a := by
-  obtain ⟨row, found, eq⟩ := Option.map_eq_some_iff.mp (Receipt.root_resolves receipt member)
-  exact (h found).1.trans (congrArg some eq)
+    resolve a.path = some a :=
+  let ⟨_, found, eq⟩ := Option.map_eq_some_iff.mp (Receipt.root_resolves receipt member)
+  (h found).1.trans (congrArg some eq)
 
 /-- Interpret the final live query and the paths sent to verification in
 the same view. The first assumption supplies complete address resolution
@@ -175,12 +172,9 @@ public theorem verified_rows {table live : Table} {receiver : DestinationObserva
   refine Coherent.of_sameObservation same fun path row present => ?_
   obtain ⟨resolved, direct⟩ := registration path row present
   have hmem : table[path]?.isSome := by
-    have matched := (sameObservation_iff ..).mp same path
-    rw [present, Option.map_some] at matched
-    cases h : table[path]? <;> simp [h] at matched ⊢
+    have m := (sameObservation_iff ..).mp same path; rw [present, Option.map_some] at m; cases h : table[path]? <;> simp [h] at m ⊢
   obtain ⟨orig, found⟩ := Option.isSome_iff_exists.mp hmem
-  exact ⟨resolved, trusted path (List.mem_map.mpr ⟨(path, orig),
-    Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩) _ resolved, direct⟩
+  exact ⟨resolved, trusted path (List.mem_map.mpr ⟨(path, orig), Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩) _ resolved, direct⟩
 
 /-- The registry's positive joint read followed by a checked selection
 identifies the receiver, the exact verification input and both recursive
@@ -250,8 +244,7 @@ public theorem retained_read {pin : Retention.Retained}
       (some pin.original) s = .ok pin.observation t) :
     VerifiedRead registry tag pin t := by
   obtain ⟨_, _, _, _, _, _, _, _, after, _, _, verify, last, right⟩ := capture_calls captured
-  have views : recordedView pin.original = recordedView after := recordedView_eq
-    ((sameObservation_iff ..).mpr fun p => by rw [sameMetadata_lookup pin.exactMetadata]; exact (sameObservation_iff ..).mp right p)
+  have views : recordedView pin.original = recordedView after := recordedView_eq ((sameObservation_iff ..).mpr fun p => by rw [sameMetadata_lookup pin.exactMetadata]; exact (sameObservation_iff ..).mp right p)
   exact ⟨_, _, _, _, verify, last, views, fun r reg tr => views ▸ retained_closure pin (verified_rows right reg tr)⟩
 
 /-- The two external promises about one particular verification and final
@@ -276,16 +269,10 @@ private theorem sameObservation_of_recordedView_eq {table live : Table}
     sameObservation table live = true := by
   apply (sameObservation_iff ..).mpr; intro path
   have hres := congrFun (congrArg (·.resolve) eq) path
-  cases h : table[path]? <;> cases k : live[path]? <;>
-    simp [recordedView, resolve, h, k] at hres ⊢
-  rename_i m1 m2
-  have hid : m1.narHash = m2.narHash ∧ m1.narSize = m2.narSize := by
-    simpa [Metadata.artifact] using hres
-  apply (Metadata.normalized_eq_iff m1 m2).mpr
-  refine ⟨hid.1, hid.2, fun a => ?_⟩
-  have hrefs := congrFun (congrArg (·.references) eq) (m1.artifact path)
-  have hmem : a ∈ (recordedView table).references (m1.artifact path) ↔
-      a ∈ (recordedView live).references (m1.artifact path) := by rw [hrefs]
+  cases h : table[path]? <;> cases k : live[path]? <;> simp [recordedView, resolve, h, k] at hres ⊢
+  rename_i m1 m2; have hid : m1.narHash = m2.narHash ∧ m1.narSize = m2.narSize := by simpa [Metadata.artifact] using hres
+  refine (Metadata.normalized_eq_iff m1 m2).mpr ⟨hid.1, hid.2, fun a => ?_⟩
+  have hmem : a ∈ (recordedView table).references (m1.artifact path) ↔ a ∈ (recordedView live).references (m1.artifact path) := by rw [congrFun (congrArg (·.references) eq) (m1.artifact path)]
   simpa [recordedView, Metadata.artifact, h, k, hid.1, hid.2] using hmem
 
 /-- Interpret the verification and final query of the retained read at
@@ -294,14 +281,9 @@ public theorem VerifiedRead.coherent
     (read : VerifiedRead registry tag pin t)
     (meaning : Interprets registry tag pin t view) :
     Coherent pin.observation.table view.references view.resolve view.accepted := by
-  obtain ⟨_, _, _, live, verify, query, recorded, _⟩ := read
-  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify query
-  have same : sameObservation pin.observation.table live = true := by
-    have h := sameObservation_of_recordedView_eq recorded
-    exact (sameObservation_iff ..).mpr fun p => by
-      rw [← sameMetadata_lookup pin.exactMetadata]
-      exact (sameObservation_iff ..).mp h p
-  exact verified_rows same rows trusted
+  obtain ⟨_, _, _, live, verify, query, recorded, _⟩ := read; obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify query
+  have h := sameObservation_of_recordedView_eq recorded
+  exact verified_rows ((sameObservation_iff ..).mpr fun p => by rw [← sameMetadata_lookup pin.exactMetadata]; exact (sameObservation_iff ..).mp h p) rows trusted
 
 /-- Either a first read or a replay, including a replay after the worker
 disappeared, certifies the exact saved reachable set in the receiving view.
@@ -362,21 +344,12 @@ public theorem named_roots_replay {claim : NamedReceipt.ClaimRoots}
   obtain ⟨_, _, later, _, _, after, _⟩ := NamedReceipt.Handoff.observeRoots_active again
   obtain ⟨left, _, u, original⟩ := NamedReceipt.Handoff.active_capture before
   obtain ⟨right, _, v, live⟩ := NamedReceipt.Handoff.active_capture after
-  have start := retained_read (pin := old.retained) original
-  have finish := retained_read (pin := current.retained) live
-  refine ⟨Except.ok.inj (left.symm.trans right), (capture_result original).2.1,
-    (capture_result live).2.1, earlier, later, u, v, start, finish,
-    fun previous view history fresh => ?_⟩
-  have binding : sameMetadata current.retained.original old.retained.original = true :=
-    decide_eq_true <|
-      (of_decide_eq_true current.retained.exactMetadata).trans
-        ((of_decide_eq_true current.exactMetadata).symm.trans
-          ((of_decide_eq_true old.exactMetadata).trans
-            (of_decide_eq_true old.retained.exactMetadata).symm))
-  have result := fun lost =>
-    start.replay history finish fresh (current.roots.trans old.roots.symm) binding lost
-  simp only [old.roots] at result
-  exact ⟨(result ∅).1, fun lost => (result lost).2⟩
+  have start := retained_read (pin := old.retained) original; have finish := retained_read (pin := current.retained) live
+  refine ⟨Except.ok.inj (left.symm.trans right), (capture_result original).2.1, (capture_result live).2.1, earlier, later, u, v, start, finish, fun previous view history fresh => ?_⟩
+  have binding : sameMetadata current.retained.original old.retained.original = true := decide_eq_true <|
+    (of_decide_eq_true current.retained.exactMetadata).trans ((of_decide_eq_true current.exactMetadata).symm.trans ((of_decide_eq_true old.exactMetadata).trans (of_decide_eq_true old.retained.exactMetadata).symm))
+  have result := fun lost => start.replay history finish fresh (current.roots.trans old.roots.symm) binding lost
+  simp only [old.roots] at result; exact ⟨(result ∅).1, fun lost => (result lost).2⟩
 
 /-- Recover the same decoded handle, the actual receiving selector and two
 verification traces from rechecking the same named claim. No assumption of
@@ -431,11 +404,9 @@ private theorem installed
 private theorem checked_family
     (ok : Retention.familyLocked registry key members tag attachment s = .ok (some (pin, source)) t) :
     FamilyCheck registry key members tag attachment pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
-  apply Triple.of_ok ok; unfold Retention.familyLocked Retention.receipt
-  set_option experimental.vcgen true in vcgen <;> simp_all [Bool.and_eq_true, beq_iff_eq]
+  apply Triple.of_ok ok; unfold Retention.familyLocked Retention.receipt; set_option experimental.vcgen true in vcgen <;> simp_all [Bool.and_eq_true, beq_iff_eq]
   · obtain ⟨rfl, rfl⟩ := ‹_ = pin ∧ _ = source›; obtain ⟨hfam, hatt⟩ := ‹Retention.Binding.family? _ = _ ∧ _›
-    exact ⟨_, _, _, _, _, ‹Retention.readBinding _ _ _ = _›, rfl, hatt, by rw [hfam]; simp [Retention.sources, Retention.Handle.reference, Function.comp_def],
-      ‹Retention.Binding.roots _ _ = _›, ‹Retention.rootsRegistered _ _ _ = _›⟩
+    exact ⟨_, _, _, _, _, ‹Retention.readBinding _ _ _ = _›, rfl, hatt, by rw [hfam]; simp [Retention.sources, Retention.Handle.reference, Function.comp_def], ‹Retention.Binding.roots _ _ = _›, ‹Retention.rootsRegistered _ _ _ = _›⟩
   · obtain ⟨rfl, rfl⟩ := ‹_ = pin ∧ _ = source›
     exact ⟨_, retained_read (NamedReceipt.Handoff.capture_scope ‹Retention.capture _ _ _ _ = _›).2.choose_spec⟩
   all_goals first | exact (installed ‹_›).1 | exact (installed ‹_›).2

@@ -4,6 +4,7 @@ public import HydraQueueNix.Planning.WorkerLocality
 public import HydraPlanning.Locality.Grouped
 import all HydraQueueNix.Planning.WorkerLocality
 import HydraFoundation.Distinct
+import Std.Data.ExtTreeMap
 
 /-! Veto an additive placement change unless the missing inputs for the
 same two plans also decrease when counted once per receiving store. -/
@@ -31,6 +32,8 @@ public def validate (policy : Policy) : Except String Unit := do
 
 variable {offers : Capture} {policy : Policy}
 
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
 private abbrev Batch (offers : Capture) (policy : Policy) := Array (Target offers policy)
 
 private def selected (batch : Batch offers policy) (plan : Snapshot.Plan) :
@@ -40,7 +43,7 @@ private def selected (batch : Batch offers policy) (plan : Snapshot.Plan) :
 -- Also compare scalar probes for unselected alternatives. The same
 -- provisioned derivation at the same receiver must have one cost.
 private def consistent (batch : Batch offers policy) (estimate : Locality.Estimate) : Bool := Id.run do
-  let mut roots : Std.HashMap (UInt64 × String × String) Nat := {}
+  let mut roots : Std.ExtTreeMap (UInt64 × String × String) Nat lexOrd.compare := {}
   for target in batch do
     let expected := target.selection.expected
     let key := (target.route.claimant, expected.profile, expected.derivationPath)

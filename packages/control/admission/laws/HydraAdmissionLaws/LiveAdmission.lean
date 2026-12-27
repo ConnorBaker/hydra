@@ -5,17 +5,10 @@ public import HydraAdmission.GrantProposalJournal
 public import HydraAdmission.ReservationGrantTrace
 public import HydraAdmission.AdmissionLoop
 public import HydraAdmission.LiveAdmission
-public import HydraAdmission.LiveAdmission.Placement
 public import HydraAdmission.SweepWake
 public import HydraAdmission.SharedSubscribers
 public import HydraAuthoritySession.Protocol.ReservationGrant
 public import HydraEvaluationLaws.Prelaunch
-public import HydraPlanning.Planning
-public import HydraRegistryApi.JobsetRunRegistry
-public import HydraRegistryRealizationApi.RealizationRegistration
-public import HydraSessions.AuthorityCall.Projection
-public import Std.Data.HashSet.Basic
-public import Std.Data.HashSet.Lemmas
 public import HydraFoundationProof.WP
 import all HydraAdmission.PreparedGrant
 import all HydraAdmission.AdmissionLoop
@@ -24,17 +17,14 @@ import all HydraAdmission.ReservationGrantTrace
 import all HydraAdmission.SweepWake
 import all HydraAdmission.SharedSubscribers
 import all HydraAuthoritySession.Protocol.ReservationGrant
-import all HydraSessions.AuthorityCall
 
 section
 open Hydra.WP Std.WP
 
 section
 open Hydra.Completion (Key ReservedStore)
-open Hydra.Completion.GrantRecovery (Receipt)
-open Hydra.Controller.GrantProposalJournal (Journal Settlement)
+open Hydra.Controller.GrantProposalJournal (Journal)
 open Hydra.GrantProposal (Call)
-open Hydra.Scheduler (Snapshot)
 variable {OperationId Claimant Descriptor Decision Read : Type}
 
 namespace Hydra.Controller.AdmissionLoop
@@ -93,16 +83,15 @@ public theorem Routes.guard_run (routes : IO (Routes OperationId Claimant Descri
       | .error _ u => .ok none u
       | .ok ready u => if ready call then authorize call submit u else .ok none u := by
   cases hr : routes s with
-  | error _ u =>
-    suffices Routes.guard routes authorize call submit s = .ok none u by simpa [hr] using this
-    apply Triple.ok_of; unfold Routes.guard Routes.observe; vcgen <;> simp_all [Except.toOption, Option.getD]
+  | error _ u => simpa [hr] using show Routes.guard routes authorize call submit s = .ok none u from
+      Triple.ok_of (by unfold Routes.guard Routes.observe; vcgen <;> simp_all [Except.toOption, Option.getD])
   | ok ready u =>
     cases yes : ready call
-    · suffices Routes.guard routes authorize call submit s = .ok none u by simpa [hr, yes] using this
-      apply Triple.ok_of; unfold Routes.guard Routes.observe; vcgen <;> simp_all [Except.toOption, Option.getD]
-    · suffices Routes.guard routes authorize call submit s = authorize call submit u by simpa [hr, yes] using this
-      cases ha : authorize call submit u <;> [apply Triple.ok_of; apply Triple.error_of] <;>
-        unfold Routes.guard Routes.observe <;> vcgen <;> simp_all [Except.toOption, Option.getD]
+    · simpa [hr, yes] using show Routes.guard routes authorize call submit s = .ok none u from
+        Triple.ok_of (by unfold Routes.guard Routes.observe; vcgen <;> simp_all [Except.toOption, Option.getD])
+    · simpa [hr, yes] using show Routes.guard routes authorize call submit s = authorize call submit u from by
+        cases ha : authorize call submit u <;> [apply Triple.ok_of; apply Triple.error_of] <;>
+          unfold Routes.guard Routes.observe <;> vcgen <;> simp_all [Except.toOption, Option.getD]
 
 /-- A reported submission requires an affirmative observation for the
 exact call and the original authorization on the same action. -/
@@ -193,8 +182,6 @@ end
 section
 namespace Hydra.Controller.SharedSubscribers
 open Completion SharedAdmission Protocol
-open AuthorityCall (Projected projected_iff Value)
-variable {Credential Receipt : Type}
 
 namespace Handoff
 open Evaluation.Prelaunch

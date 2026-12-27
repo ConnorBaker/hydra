@@ -69,7 +69,7 @@ replacement. Provisions `predecessor_retirements` and its immutability
 trigger upfront alongside `report_successors`. -/
 public def install (l : Transfer grouped) : IO Unit := do
   discard <| verified l
-  PostgresSql.checkReply l.tx s!"
+  Hydra.Sql.checkReply l.tx s!"
     CREATE TABLE {table}.report_successors (
       request_id numeric(20,0), generation numeric(20,0), predecessor numeric(20,0) NOT NULL,
       successor numeric(20,0) NOT NULL, evidence bytea NOT NULL, PRIMARY KEY (request_id, generation),
@@ -138,7 +138,7 @@ private def evidence (l : Transfer grouped) (i : Intent) (r : Receipt) :=
   let launch := (t.scope, Sql.encodeBlob t.token, Sql.encodeBlob t.run.request, Sql.encodeBlob t.run.binding)
   let grants := (r.original.call.request.descriptor, r.successor.request.descriptor)
   let rows := r.retained.reports.map fun row => (row.ordinal, row.report.2)
-  blob (Lean.toJson ("report-successor-v1", Sql.encodeBlob l.policy.policy, launch, grants, rows)).compress.toUTF8
+  Hydra.Sql.Postgres.sqlBytes (Lean.toJson ("report-successor-v1", Sql.encodeBlob l.policy.policy, launch, grants, rows)).compress.toUTF8
 
 private def parent (r : Receipt) := PostgresSql.parentKey r.original.call.key
 
@@ -155,7 +155,7 @@ private def recorded (l : Transfer grouped) (i : Intent) (r : Receipt) : IO Bool
 private def guarded (l : Transfer grouped) (i : Intent) (r : Receipt) (guard : String)
     (inventory : ResourceReservedPostgres.TurnoverGuard) : Tx := fun sql ro => do
   let (g, address, successor) := (r.original, parent r, r.successor.operation)
-  let rows := r.retained.reports.toList.map fun row => blob row.report.2.toUTF8
+  let rows := r.retained.reports.toList.map fun row => Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8
   l.tx s!"{ResourceReservedPostgres.lock} {inventory.lock}
     DO $request$ BEGIN
       PERFORM FROM {table}.recoverable_requests WHERE {address} AND state = 'pending' AND winning_operation = {g.call.operation} FOR UPDATE;
@@ -500,11 +500,11 @@ private def openPrefix (l : Transfer grouped) (scope : String) (token : ByteArra
         AND c.total IS NULL AND c.outcome IS NULL AND c.pending IS NULL
         AND NOT EXISTS (SELECT 1 FROM {table}.report_rows rr WHERE rr.request_id = k.request_id
           AND rr.generation = k.generation AND rr.operation = k.operation
-          AND rr.name = {PostgresSql.sqlUtf8Bytes (Lean.toJson l.rule.name).compress})
+          AND rr.name = {Hydra.Sql.Postgres.sqlUtf8Bytes (Lean.toJson l.rule.name).compress})
       THEN concat(c.frontier, ':',
         (SELECT COALESCE(max(g.operation), {call.operation}) + 1
           FROM {table}.recoverable_grants g WHERE g.request_id = k.request_id AND g.generation = k.generation), ':',
-        encode(sha256({PostgresSql.sqlUtf8Bytes seed} || c.frontier::text::bytea), 'hex'))
+        encode(sha256({Hydra.Sql.Postgres.sqlUtf8Bytes seed} || c.frontier::text::bytea), 'hex'))
       ELSE 'ineligible' END
     FROM (VALUES ({call.key.request}::numeric, {call.key.generation}::numeric, {call.operation}::numeric)) AS k(request_id, generation, operation)
     LEFT JOIN {table}.recoverable_requests r USING (request_id, generation)

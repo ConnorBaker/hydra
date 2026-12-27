@@ -84,8 +84,7 @@ public theorem Issued.recover (won : Issued P row before after) :
   have issued : Hydra.GrantProposal.Recorded.Issued
       (⟨P.call row, P.assignment row⟩ : Hydra.GrantProposal.Recorded UInt64 UInt64 String)
       before after := ⟨won.fresh, won.compared⟩
-  obtain ⟨dispatch, keep⟩ := issued.recover
-  exact ⟨dispatch, fun last path => keep last path⟩
+  exact ⟨issued.recover.1, fun last path => issued.recover.2 last path⟩
 
 /-- With no saved cursor, exact inventory and a retained slot locate
 the *first* task page even after the original grant reply disappeared. -/
@@ -470,9 +469,8 @@ public theorem joint_transaction_and_eventual_dispatch
       | zero => exact .refl
       | succ m ih => exact ih.trans (order m)
     exact step k
-  refine ⟨⟨won.recover.1, won.recover.2 sample path⟩, won.dispatch path opened current v,
-    v.attempt (won.dispatch path opened current v), won.hidden path current outcome, ?_⟩
-  exact HeldService.realization run fair opened history initial order auth window executed serve
+  have h := Issued.eligibility_correspondence won path opened current v outcome
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, HeldService.realization run fair opened history initial order auth window executed serve⟩
 
 end Hydra.Controller.NamedRealizationConsumer.Dispatch
 
@@ -527,9 +525,7 @@ public theorem start_paired_trace
         ∃ acquired submitted,
           l.worker.Acquired grant.handle acquired submitted ∧
           l.worker.Handoff grant.handle u1 acquired submitted t0) :=
-  let obs := advance_observed_iff.mp adv
-  let srv := pair.start installed active received
-  ⟨obs.1, obs.2, srv⟩
+  by have obs := advance_observed_iff.mp adv; exact ⟨obs.1, obs.2, pair.start installed active received⟩
 
 /-- A positive controller `retire` yields the ordered `Bind`, `Revoke`,
 `ConfirmQuiescence`, and `Settle` sequence; confirming quiescence from a

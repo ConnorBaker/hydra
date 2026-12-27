@@ -103,7 +103,7 @@ private def verify (c : Config) : IO Unit := do
   let l := c.group.link
   unless JournalAuthority.valid c.target.val && c.target.val != l.rule.authority do
     throw (IO.userError "expected a distinct protected replacement journal")
-  PostgresSql.checkReply l.tx s!"SELECT 'ready' WHERE NOT EXISTS (
+  Hydra.Sql.checkReply l.tx s!"SELECT 'ready' WHERE NOT EXISTS (
     SELECT s.evidence, t.ticket, d.child FROM {table}.report_successors s
     JOIN {table}.successor_selection t USING (request_id, generation)
     JOIN {table}.successor_delivery d USING (request_id, generation) WHERE false)"

@@ -2,7 +2,7 @@ module
 
 public import HydraQueueNix.Planning.WorkerLocality.Roster
 import all HydraQueueNix.Planning.WorkerLocality
-import Std.Data.HashSet
+import Std.Data.ExtTreeSet
 
 /-! A bounded joint comparison for callers with a coherent roster reader.
 Scalar worker observations cannot supply this capability. The caller must
@@ -51,9 +51,11 @@ private def choices (s : Snapshot) (inc : Snapshot.Plan)
       (⟨request.id, request.kind, alt⟩ : Snapshot.Selection)) :: groups
   return groups.reverse
 
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
 -- A plan can share a path within one receiving store only.
 private def price {q : Request} (rows : Accepted q) (plan : Snapshot.Plan) : Option Nat := do
-  let mut seen : Std.HashSet (UInt64 × String) := {}
+  let mut seen : Std.ExtTreeSet (UInt64 × String) lexOrd.compare := {}
   let mut total := 0
   for choice in plan.selected do
     let row ← rows.val.find? fun r =>

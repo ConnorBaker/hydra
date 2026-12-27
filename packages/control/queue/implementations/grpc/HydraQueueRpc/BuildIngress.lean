@@ -100,18 +100,21 @@ def decodeRequest (decode : Array Field → Except String α) (bytes : ByteArray
   let fs ← fields bytes 2
   return (← decodeIdentity (← required fs 1), ← decode fs)
 
+def handleSpec (scope : Scope) (decode : Array Field → Except String α)
+    (operation : Identity → α → IO β) (encode : ByteArray → β → IO ByteArray) :
+    Hydra.Transport.Grpc.UnaryHandlerSpec (ByteArray × Identity × α) ByteArray where
+  maxRequestBytes := some maxRequestBytes
+  decode := fun bytes => (decodeRequest decode bytes).map (bytes, ·)
+  action := fun (bytes, id, command) => do
+    unless id.toScope == scope do
+      return .error { code := .failedPrecondition, message := "different build ingress scope" }
+    return .ok (← operation id command >>= encode (echo bytes))
+  encode := id
+
 def handle (scope : Scope) (decode : Array Field → Except String α)
     (operation : Identity → α → IO β) (encode : ByteArray → β → IO ByteArray) :
-    Grpc.UnaryHandler := fun bytes => do
-  if bytes.size > maxRequestBytes then
-    return (ByteArray.empty, .resourceExhausted "build ingress request too large")
-  let .ok (id, command) := decodeRequest decode bytes
-    | return (ByteArray.empty, .invalidArgument "invalid build ingress request")
-  unless id.toScope == scope do
-    return (ByteArray.empty, { code := .failedPrecondition, message := "different build ingress scope" })
-  match ← (operation id command >>= encode (echo bytes)).toBaseIO with
-  | .ok reply => return (reply, .ok)
-  | .error _ => return (ByteArray.empty, .unavailable "build ingress operation unconfirmed")
+    Grpc.UnaryHandler :=
+  (handleSpec scope decode operation encode).handler
 
 def submission (fs : Array Field) := required fs 2 >>= decodeBuild
 def query (fs : Array Field) := (fieldBytes? fs 2).mapM decodeKey

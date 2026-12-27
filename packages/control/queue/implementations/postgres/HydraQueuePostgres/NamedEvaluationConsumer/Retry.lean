@@ -55,7 +55,7 @@ private def collides (next : GrantCall) (work : Descriptor) (row : String) : IO 
 -- their journal. Row locks on old preparations would miss a fresh owner
 -- in another scope, so freeze that table while rechecking the exact image.
 private def unchanged (snapshot : String) : ResourceReservedPostgres.TurnoverGuard :=
-  ⟨"LOCK TABLE hydra_grant_proposals.calls IN SHARE MODE;", s!"convert_to(({inventory}), 'UTF8') = {PostgresSql.sqlUtf8Bytes snapshot}"⟩
+  ⟨"LOCK TABLE hydra_grant_proposals.calls IN SHARE MODE;", s!"convert_to(({inventory}), 'UTF8') = {Hydra.Sql.Postgres.sqlUtf8Bytes snapshot}"⟩
 
 /-- Check the original registration's retained abstention rule, explicit
 retry permission and empty materialization selection. Check for registered
@@ -121,10 +121,10 @@ private def decodeCitation (intent : JoinedRetry.Intent) (prior : Descriptor) (e
     (next : GrantCall) (candidate : (intent.successor prior).map (intent.call ∘ Prod.snd) = .ok next)
     (raw : ByteArray) : Except String { evidence : Provenance intent //
       evidence.successor = next ∧ evidence.failure.failure.val.descriptor = prior } := do
-  let citation : Citation ← PostgresSql.parseUtf8Json "turnover receipt is not UTF-8" raw
+  let citation : Citation ← Hydra.Config.parseUtf8Json "turnover receipt is not UTF-8" raw
   unless citation.version == 1 && citation.enrollment == enrollment && encode citation == raw do
     throw "turnover receipt belongs to another enrollment or is not canonical"
-  let joined ← PostgresSql.decodeHexExact "noncanonical turnover join marker" citation.joined
+  let joined ← Hydra.Sql.decodeHexExact "noncanonical turnover join marker" citation.joined
   let terminal ← IetsJournal.decodeObservedTerminal prior.attempt prior.source joined
   let some join := terminal.joined | throw "missing turnover join marker"
   let .commandFailed code diagnostic := terminal.outcome | throw "missing turnover command failure"

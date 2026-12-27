@@ -17,8 +17,7 @@ open Hydra.Transport.Proto.WireRoundtrip
 
 public theorem encodeBytes_payload_le (num : Nat) (b : ByteArray) :
     b.size ≤ (encodeBytes ByteArray.empty num b).size := by
-  simp only [encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append]
-  omega
+  simp only [encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append]; omega
 
 public theorem encodeString_payload_le (num : Nat) (s : String) :
     s.toUTF8.size ≤ (encodeString ByteArray.empty num s).size :=
@@ -26,9 +25,8 @@ public theorem encodeString_payload_le (num : Nat) (s : String) :
 
 public theorem encodeBytes_pos (num : Nat) (b : ByteArray) :
     0 < (encodeBytes ByteArray.empty num b).size := by
-  have hg := varint_grows (encodeKey ByteArray.empty num .lengthDelimited) b.size.toUInt64
-  simp only [encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append]
-  omega
+  have := varint_grows (encodeKey ByteArray.empty num .lengthDelimited) b.size.toUInt64
+  simp only [encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append]; omega
 
 public theorem encodeField_size_le_of_emit (f : FieldSpec) (v : f.kind.TypeOf)
     (he : shouldEmit f v = true) :
@@ -36,19 +34,13 @@ public theorem encodeField_size_le_of_emit (f : FieldSpec) (v : f.kind.TypeOf)
     | .text, t => t.toUTF8.size ≤ (encodeField ByteArray.empty f v).size
     | .bytes, b => b.size ≤ (encodeField ByteArray.empty f v).size
     | .nonEmptyMessage, b => b.size ≤ (encodeField ByteArray.empty f v).size
-    | .uint32, _ => True
-    | .uint64, _ => True
-    | .bool, _ => True := by
+    | .uint32, _ | .uint64, _ | .bool, _ => True := by
   rcases f with ⟨num, kind, emitDefault⟩
-  unfold encodeField
-  rw [ite_eq_left he]
+  unfold encodeField; rw [ite_eq_left he]
   cases kind with
   | text => exact encodeString_payload_le num v
-  | bytes => exact encodeBytes_payload_le num v
-  | nonEmptyMessage => exact encodeBytes_payload_le num v
-  | uint32 => trivial
-  | uint64 => trivial
-  | bool => trivial
+  | bytes | nonEmptyMessage => exact encodeBytes_payload_le num v
+  | uint32 | uint64 | bool => trivial
 
 public theorem encodeField_default_size (f : FieldSpec) (v : f.kind.TypeOf)
     (he : shouldEmit f v = false) :
@@ -56,25 +48,14 @@ public theorem encodeField_default_size (f : FieldSpec) (v : f.kind.TypeOf)
     | .text, t => t.toUTF8.size = 0
     | .bytes, b => b.size = 0
     | .nonEmptyMessage, b => b.size = 0
-    | .uint32, _ => True
-    | .uint64, _ => True
-    | .bool, _ => True := by
+    | .uint32, _ | .uint64, _ | .bool, _ => True := by
   unfold shouldEmit at he
   simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at he
   rcases f with ⟨num, kind, _⟩
   cases kind with
-  | text =>
-    have : v = "" := String.isEmpty_iff.mp he.2
-    subst this; rfl
-  | bytes => simpa [ScalarKind.isDefault, ByteArray.isEmpty] using he.2
-  | nonEmptyMessage => simpa [ScalarKind.isDefault, ByteArray.isEmpty] using he.2
-  | uint32 => trivial
-  | uint64 => trivial
-  | bool => trivial
-
-public theorem encodeField_size_mono (acc : ByteArray) (f : FieldSpec) (v : f.kind.TypeOf) :
-    acc.size ≤ (encodeField acc f v).size := by
-  rw [encodeField_eq_append, ByteArray.size_append]; omega
+  | text => rw [String.isEmpty_iff.mp he.2]; rfl
+  | bytes | nonEmptyMessage => simpa [ScalarKind.isDefault, ByteArray.isEmpty] using he.2
+  | uint32 | uint64 | bool => trivial
 
 public theorem encodeSchema_head_le (f : FieldSpec) (fs : ProtoSchema)
     (v : f.kind.TypeOf) (vs : HValues fs) :
@@ -98,15 +79,11 @@ public theorem fits64_all (s : ProtoSchema) (vs : HValues s)
     | false =>
       have hz := encodeField_default_size f v he
       rcases f with ⟨num, kind, ed⟩
-      cases kind with
-      | text | bytes | nonEmptyMessage => dsimp only [Fits64Field]; omega
-      | uint32 | uint64 | bool => trivial
+      cases kind <;> first | trivial | (dsimp only [Fits64Field] at hz ⊢; omega)
     | true =>
       have hp := encodeField_size_le_of_emit f v he
       rcases f with ⟨num, kind, ed⟩
-      cases kind with
-      | text | bytes | nonEmptyMessage => dsimp only [Fits64Field]; omega
-      | uint32 | uint64 | bool => trivial
+      cases kind <;> first | trivial | (dsimp only [Fits64Field] at hp ⊢; omega)
 
 public theorem fitsStrictField_of_le (f : FieldSpec) (v : f.kind.TypeOf) (bound : Nat)
     (hbound : bound < UInt32.size)
@@ -119,17 +96,15 @@ public theorem fitsStrictField_of_le (f : FieldSpec) (v : f.kind.TypeOf) (bound 
   | false =>
     have hz := encodeField_default_size f v he
     rcases f with ⟨num, kind, ed⟩
-    cases kind with
-    | text | bytes => exact show _ < UInt32.size by dsimp only at hz; omega
-    | nonEmptyMessage => exact ⟨fun h => absurd (he.symm.trans h) Bool.false_ne_true, show _ < UInt32.size by dsimp only at hz; omega⟩
-    | uint32 | uint64 | bool => trivial
+    cases kind
+    case nonEmptyMessage => exact ⟨fun h => absurd (he.symm.trans h) Bool.false_ne_true, show _ < UInt32.size by dsimp only at hz; omega⟩
+    all_goals first | trivial | (exact show _ < UInt32.size by dsimp only at hz; omega)
   | true =>
     have hle := encodeField_size_le_of_emit f v he
     rcases f with ⟨num, kind, ed⟩
-    cases kind with
-    | text | bytes => exact show _ < UInt32.size by dsimp only at hle; omega
-    | nonEmptyMessage => exact ⟨fun _ => hne he, show _ < UInt32.size by dsimp only at hle; omega⟩
-    | uint32 | uint64 | bool => trivial
+    cases kind
+    case nonEmptyMessage => exact ⟨fun _ => hne he, show _ < UInt32.size by dsimp only at hle; omega⟩
+    all_goals first | trivial | (exact show _ < UInt32.size by dsimp only at hle; omega)
 
 public theorem fitsStrict_cons_of_le {f : FieldSpec} {fs : ProtoSchema}
     {v : f.kind.TypeOf} {vs : HValues fs} {bound : Nat}

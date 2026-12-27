@@ -7,10 +7,9 @@ public import HydraAuthorityLaws.Execution.RequestResolution
 public import HydraCompletionLaws.Execution.Persistence
 public import HydraFoundationProof.WP
 import all HydraAdmission.Recoverable
-import all HydraCompletionApi.Completion
-import all HydraCompletionApi.Execution
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.EvidencedCompletion
+import all HydraCompletionApi.Execution
 import all HydraCompletionApi.GrantRecovery
 import all HydraAuthority.AuthorityPromotion
 import all HydraAuthority.CompletionJournal
@@ -23,10 +22,8 @@ import all HydraCompletionLaws.Execution.Persistence
 # Guarded and evidenced decision recovery across promotion
 
 The protected journal records commands only. The provider must place an
-authoritative terminal read at the interpreted cut and protect that cut
-even if the first commit went unanswered. Invocations and returned values
-are independent evidence, reconciled with decoded SQLite or PostgreSQL
-transactions at one generation.
+authoritative terminal read at the interpreted cut and protect that cut even
+if the first commit went unanswered.
 -/
 
 namespace Hydra.Controller.DecisionRecovery
@@ -62,13 +59,10 @@ private theorem evolve (step : State.Step s s') (win : Winner s k op req n d) :
       unfold GrantRecovery.StateOf.grant; split <;> [skip; exact terminal]
       change (s.authority.assign key r.expected).2 k = _
       rw [GrantRecovery.State.authority_assign_entry]
-      by_cases eq : k = key
-      · subst key; simp [Authorized.StateOf.assign, terminal]
-      · simp [eq, terminal]
+      by_cases eq : k = key <;> [subst key; skip] <;> simp [Authorized.StateOf.assign, *]
     | resolve key _ a o =>
       unfold GrantRecovery.StateOf.resolve; split <;> [exact terminal; split <;> [skip; exact terminal]]
-      change (s.authority.resolve key a o).2 k = _
-      unfold Authorized.StateOf.resolve
+      change (s.authority.resolve key a o).2 k = _; unfold Authorized.StateOf.resolve
       split <;> first | exact terminal | (split <;> grind)
   · cases step with
     | reserve => exact latest
@@ -96,7 +90,7 @@ private theorem origin_step (cmd : Journal.Command Op Worker Work)
     change (s.authority.reserve key) k = _ ∧ s.latest k = _ ∧ s.records (k, op) = _ at win
     unfold Authorized.StateOf.reserve at win
     by_cases eq : k = key
-    · subst key; cases h : s.authority k <;> simp [h] at win; obtain ⟨⟨rfl, rfl⟩, tail⟩ := win; exact ⟨h, tail⟩
+    · subst key; cases h : s.authority k <;> simp [h] at win; exact ⟨h.trans (by simp [win.1.1, win.1.2]), win.2⟩
     · cases h : s.authority key <;> simpa [Winner, h, eq] using win
   | grant key id r =>
     left; simp only [Winner, Journal.Command.run, Journal.CommandOf.run, GrantRecovery.StateOf.grant] at win
@@ -105,10 +99,8 @@ private theorem origin_step (cmd : Journal.Command Op Worker Work)
     rw [GrantRecovery.State.authority_assign_entry] at win
     by_cases eq : k = key
     · subst key; cases ha : (s.authority.assign k r.expected).1 with
-      | some a => simp [ha] at win
-      | none =>
-        by_cases same : op = id <;> [subst id; skip] <;>
-          simp_all [Winner, Semantics.WithReceipts.updateKey]
+      | some _ => simp [ha] at win
+      | none => by_cases same : op = id <;> [subst id; skip] <;> simp_all [Winner, Semantics.WithReceipts.updateKey]
     · simpa [Winner, ite_apply, Semantics.WithReceipts.updateKey, eq] using win
   | resolve key worker a o =>
     simp only [Winner, Journal.Command.run, Journal.CommandOf.run, GrantRecovery.StateOf.resolve, Prod.map, id_eq] at win ⊢
@@ -117,12 +109,11 @@ private theorem origin_step (cmd : Journal.Command Op Worker Work)
     split at win <;> [exact .inl win; split at win <;> [skip; exact .inl win]; (split at win <;> exact .inl win)]
     by_cases eq : k = key
     · subst key; simp at win; obtain ⟨⟨rfl, rfl⟩, latest, record⟩ := win
-      have copy := allowed; simp [GrantRecovery.StateOf.currentRecord, latest, record] at copy
-      right; simp [Authorized.StateOf.resolve, *]
+      simp [GrantRecovery.StateOf.currentRecord, latest, record] at allowed
+      right; simp [Authorized.StateOf.resolve, GrantRecovery.StateOf.currentRecord, *]
     · exact .inl (by simpa [eq] using win)
 
-/-- An invocation matching the winning proposal with a first-commit
-receipt or no reply. Identical retries need not be distinguishable. -/
+/-- An invocation matching the winning proposal with a first-commit receipt or no reply. -/
 @[expose] public def Submitted (i : Invocation (Journal.Command Op Worker Work) Journal.Reply)
     (k : Key) (worker : Worker) (n : Nat) (d : Outcome) : Prop :=
   i.call = .resolve k worker n d ∧ ∀ r ∈ i.reply, r.2 = .resolve .committed
@@ -146,8 +137,7 @@ private theorem origin_position
 variable {calls : List (Invocation (Journal.Command Op Worker Work) Journal.Reply)}
   {log : Journal Op Worker Work}
 
-/-- The assigned decision requires an actual grant and a guarded proposal
-matching its claimant. Acknowledgement of the grant or decision is optional. -/
+/-- The assigned decision requires an actual grant and a guarded proposal matching its claimant. -/
 public theorem origin (h : Explains completion .empty calls log) (win : Winner log.recover k op req n d) :
     (∃ g ∈ calls, g.call = .grant k op req) ∧ ∃ i ∈ calls, Submitted i k req.claimant n d := by
   refine ⟨InvocationHistory.receipt_invoked h (State.lookupGrantReceipt_recorded _ _ _ _ _ win.2.2), ?_⟩
@@ -156,8 +146,7 @@ public theorem origin (h : Explains completion .empty calls log) (win : Winner l
   · cases bad.1
   · exact ⟨i, sch.occurrences.1 (eq ▸ by simp), actual⟩
 
-/-- The protected read may hide the assignment. The protected state
-still identifies the operation, exact request and winning assignment. -/
+/-- The protected state still identifies the operation, exact request, and winning assignment. -/
 public theorem attributed (observed : log.recover.authority.read k = .terminal d) :
     ∃ op req n, Winner log.recover k op req n d := by
   change (log.recover.authority k).observe = _ at observed
@@ -172,8 +161,7 @@ public theorem attributed (observed : log.recover.authority.read k = .terminal d
 variable {before after : AuthorityPromotion.State (Journal.Command Op Worker Work)}
   {epoch : Nat} {served : Journal Op Worker Work}
 
-/-- Once the exposed decision is protected, an arbitrary suffix cannot
-change its assignment, claimant or grant. No suffix provenance follows. -/
+/-- Once the exposed decision is protected, an arbitrary suffix preserves its assignment, claimant, and grant. -/
 public theorem survives (win : Winner (Journal.recover before.protectedLog) k op req n d)
     (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after)
     (available : after.CanServe epoch served) : Winner served.recover k op req n d := by
@@ -181,8 +169,7 @@ public theorem survives (win : Winner (Journal.recover before.protectedLog) k op
   exact evolve_steps (Journal.steps_of_append before.protectedLog tail) win
 
 omit [DecidableEq Op] [DecidableEq Work] in
-/-- An exact retry on the winning assignment recovers its receipt.
-Changing the outcome instead reports conflict. Neither changes the state. -/
+/-- An exact retry on the winning assignment recovers its receipt; changing the outcome reports conflict. -/
 public theorem replay (win : Winner s k op req n d) (attempt : Outcome) :
     s.resolve k req.claimant n attempt = (if attempt = d then .alreadyCommitted else .conflict, s) := by
   obtain ⟨terminal, latest, record⟩ := win
@@ -201,16 +188,7 @@ private theorem step_bind {α β γ : Type} (action : IO (Option α)) (onError :
   | error _ _ => simp [EIO.toBaseIO_eq_error.mpr ha, BaseIO.pure_eq]
   | ok opt _ => cases opt <;> simp [EIO.toBaseIO_eq_ok.mpr ha, BaseIO.pure_eq]
 
-omit [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work] in
-private theorem lift_pure {α β γ : Type} (x : BaseIO α) (f : α → γ) (s : World) :
-    (ExceptT.run (m := BaseIO) (ε := β) (do let a ← liftM (m := BaseIO) x; return f a)) s =
-      ⟨.ok (f (x s).val), (x s).state⟩ := by
-  change (ExceptT.run (m := BaseIO) (ε := β) (ExceptT.lift x >>= fun a => pure (f a))) s = _
-  rw [ExceptT.run_bind, ExceptT.run_lift]
-  simp only [ExceptT.run_pure, map_eq_pure_bind, BaseIO.bind_eq, BaseIO.pure_eq]
-
-/-- A confirmed poll in a protected serving view ends the actual controller
-attempt at the poll boundary, independently of the worker and policy. -/
+/-- A confirmed poll in a protected serving view ends the controller attempt at the poll boundary. -/
 public theorem quiet {Evidence : Type} (win : Winner served.recover k op req n d)
     (poll : a.dispatch k t = .ok (served.recover.pendingDispatch k) u)
     (work : Key → GrantRecovery.Dispatch Op Worker Work → IO (Option Evidence))
@@ -220,18 +198,14 @@ public theorem quiet {Evidence : Type} (win : Winner served.recover k op req n d
   rw [no] at poll; simp only [Recoverable.runClassified, Recoverable.runDecision, RecoverableStore.execution]
   rw [BaseIO.bind_eq, step_bind, poll]; dsimp only; rw [BaseIO.pure_eq]
 
-/-- The provider interprets this successful call at one authorized cut.
-Each port call can have a different cut, epoch and IO boundaries. -/
+/-- The provider interprets this successful call at one authorized cut. -/
 @[expose] public def Returned {α : Type} (before : AuthorityPromotion.State (Journal.Command Op Worker Work))
     (invoke : IO α) (observe : State Op Worker Work → α) (t u : World) : Prop :=
   ∃ after epoch served, Relation.ReflTransGen AuthorityPromotion.State.Step before after ∧
     after.CanServe epoch served ∧ invoke t = .ok (observe (Journal.recover served)) u
 
-/-- An interpreted authoritative read exposed a terminal decision at
-the protected prefix. The exact grant and guarded proposal came from
-the old history, even when the winning proposal went unanswered. Each
-successful successor operation is interpreted separately. The only
-provenance claimed here is for the protected decision. -/
+/-- An interpreted authoritative read exposes a terminal decision at the protected prefix,
+recovering the original grant, proposal provenance, and protected successor behavior. -/
 public theorem recovery (allowed : before.CanServe epoch log) (h : Explains completion .empty calls log)
     (observed : log.recover.authority.read k = .terminal d) (store : RecoverableStore Op Worker Work) :
     let protectedState := before.protect epoch log allowed
@@ -249,14 +223,12 @@ public theorem recovery (allowed : before.CanServe epoch log) (h : Explains comp
   intro protectedState
   obtain ⟨op, req, n, win⟩ := attributed observed
   obtain ⟨grant, commit⟩ := origin h win
-  change Winner (Journal.recover protectedState.protectedLog) k op req n d at win
   refine ⟨op, req, n, grant, commit, ?_, ?_, ?_⟩
   · rintro t u ⟨_, _, srv, path, available, ok⟩
-    have terminal := (survives win path available).1
     change store.read k t = .ok ((Journal.recover srv).authority k).observe u at ok
-    rw [terminal] at ok; exact ok
+    rwa [(survives win path available).1] at ok
   · rintro attempt t u ⟨_, _, _, path, available, ok⟩
-    dsimp only at ok; rw [replay (survives win path available) attempt] at ok; exact ok
+    dsimp only at ok; rwa [replay (survives win path available) attempt] at ok
   · rintro Evidence work policy t u ⟨_, _, _, path, available, ok⟩
     exact quiet (survives win path available) ok work policy
 
@@ -275,6 +247,13 @@ variable {Op Worker Work E D : Type} {k : Key} {s t : World}
   {w : Dispatch Op Worker Work} {e : E} {result : Except IO.Error Authorized.ResolveResult}
   {work : Key → Dispatch Op Worker Work → IO (Option E)}
 
+private theorem lift_pure {α β γ : Type} (x : BaseIO α) (f : α → γ) (s : World) :
+    (ExceptT.run (m := BaseIO) (ε := β) (do let a ← liftM (m := BaseIO) x; return f a)) s =
+      ⟨.ok (f (x s).val), (x s).state⟩ := by
+  change (ExceptT.run (m := BaseIO) (ε := β) (ExceptT.lift x >>= fun a => pure (f a))) s = _
+  rw [ExceptT.run_bind, ExceptT.run_lift]
+  simp only [ExceptT.run_pure, map_eq_pure_bind, BaseIO.bind_eq, BaseIO.pure_eq]
+
 private theorem runner {execution : Execution Op Worker Work D}
     {classify : Key → Dispatch Op Worker Work → E → IO (Option D)} {d : D}
     (run : Recoverable.runDecision execution k work classify s =
@@ -290,8 +269,8 @@ private theorem runner {execution : Execution Op Worker Work D}
     [simp [h2, BaseIO.pure_eq] at run; simp only [h2] at run; simp [h2, BaseIO.pure_eq] at run]
   rcases h3 : classify k dispatch value b with ⟨_ | decision, c⟩ | _ <;>
     [simp [h3, BaseIO.pure_eq] at run; simp only [h3] at run; simp [h3, BaseIO.pure_eq] at run]
-  erw [lift_pure] at run; simp only [BaseIO.pure_eq] at run; cases run
-  exact ⟨a, b, c, rfl, h2, h3, rfl⟩
+  erw [lift_pure] at run; simp only [BaseIO.pure_eq] at run
+  cases run; exact ⟨a, b, c, rfl, h2, h3, rfl⟩
 
 variable {Owner Intent Provenance Time Reference Failure : Type} [Preorder Time]
 
@@ -299,34 +278,22 @@ local notation "Request" => Hydra.RequestResolution.Request Owner Intent Time
 local notation "Rules" => Policy Owner Intent Worker Provenance Time Reference Failure
 local notation "Visit" => Invocation (Journal.Command Op Worker Work) Journal.Reply
 
-/-- Interpretation of a callback result. Provenance, evidence of input
-freshness and any witnessed start belong to this specific attempt. -/
+/-- Interpretation of a callback result for a specific worker attempt. -/
 public structure Report (Worker Provenance Time Reference Failure : Type) where
-  /-- The original worker attempt cited in this callback. -/
   attempt : Attempt Worker Provenance Time
-  /-- Positive evidence, a failure reason or an inconclusive observation. -/
   observed : WorkerObservation Reference Failure
 
 local notation "Evidence" => Report Worker Provenance Time Reference Failure
 
-/-- The observed controller call selected by invocation start. IO tokens
-delimit a single call and supply no ordering between calls. -/
+/-- The observed controller call selected by invocation start. -/
 public structure Occurrence (Op Worker Work E : Type) where
-  /-- The actual dispatch and guard interface. -/
   execution : Execution Op Worker Work
-  /-- The callback supplying evidence. -/
   work : Key → Dispatch Op Worker Work → IO (Option E)
-  /-- The classifier installed for this run. -/
   classify : Key → Dispatch Op Worker Work → E → IO (Option Outcome)
-  /-- Controller entry. -/
   entry : World
-  /-- Controller return. -/
   exit : World
 
-/-- Attribute a guarded invocation to one classified run. The adapter
-must justify the poll against this history, authenticate evidence for
-the full dispatch and owner, and implement the provider policy at the
-actual classifier call. An IO error supplies no definitive guard reply. -/
+/-- Attribute a guarded invocation to one classified run. -/
 public def FromRunner [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
     (log : Journal Op Worker Work) (original : Request) (policy : Rules)
     (authentic : Request → Dispatch Op Worker Work → E → Prop)
@@ -363,10 +330,7 @@ private theorem admitted {provider : Request} {rules : Rules}
 
 variable [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
 
-/-- Invert a classified proposal, including a failed resolution call.
-Recover the original policy test, full dispatch, supplied evidence and
-the actual guard invocation. This does not give the erased evidence
-reference back to a reader of an ordinary outcome. -/
+/-- Invert a classified proposal, including a failed resolution call. -/
 public theorem proposed {call : Occurrence Op Worker Work E}
     (source : FromRunner log original policy authentic decode i call) :
     ∃ (w : Dispatch Op Worker Work) (e : E) (decision : Evidenced.Decision Reference)
@@ -432,9 +396,7 @@ private theorem same_dispatch {op : Op} {req : GrantRecovery.Request Worker Work
 
 variable {calls order : List (Invocation (Journal.Command Op Worker Work) Journal.Reply)} {outcome : Outcome}
 
-/-- Each possible first commitment in the explaining order must come
-from the run attributed to that invocation. An earlier poll can use
-only a prefix of the history preceding the command. -/
+/-- Each possible first commitment in the explaining order comes from the run attributed to that invocation. -/
 public def Attributed (order : List Visit) (original : Request) (policy : Rules)
     (authentic : Request → Dispatch Op Worker Work → E → Prop)
     (decode : E → Evidence) (runs : Nat → Occurrence Op Worker Work E) : Prop :=
@@ -443,10 +405,7 @@ public def Attributed (order : List Visit) (original : Request) (policy : Rules)
 
 variable {runs : Nat → Occurrence Op Worker Work E}
 
-/-- A terminal observation in an explained journal has a matching
-policy-admitted citation. Even a hidden first commit has its own call
-position, original dispatch and evidence. A confirmation alone cannot
-supply that position or the original evidence. -/
+/-- A terminal observation in an explained journal has a matching policy-admitted citation. -/
 public theorem terminal (schedule : Schedule calls order) (ok : Agrees completion .empty order)
     (read : (Journal.recover (order.map Invocation.call)).authority.read original.key = .terminal outcome)
     (sources : Attributed order original policy authentic decode runs) :
@@ -479,15 +438,12 @@ public theorem terminal (schedule : Schedule calls order) (ok : Agrees completio
     approved, offered⟩ := proposed (sources pre i post eq _ _ _ submitted)
   obtain ⟨_, claimant, assignment, status⟩ := Journal.CommandOf.resolve.inj (command.symm.trans submitted.1)
   obtain ⟨prior, sub, pending⟩ := poll
-  have initial : prior <+: order.map Invocation.call := by rw [eq, List.map_append]; exact sub.trans (List.prefix_append ..)
-  have exactWork := same_dispatch ⟨prior, initial, pending⟩ winner assignment
+  have exactWork := same_dispatch ⟨prior, eq ▸ List.map_append .. ▸ sub.trans (List.prefix_append ..), pending⟩ winner assignment
   rw [exactWork, status] at ran; rw [exactWork] at trusted; rw [claimant, assignment, status] at guard
   exact ⟨op, req, n, winner, grant, pre, i, post, eq, member, submitted, commit, e, decision, s,
     result, ran, guard, receipt, trusted, who.trans claimant, number.trans assignment, approved, offered, status⟩
 
-/-- After protection, every served continuation preserves the full winner.
-The guarded retry still checks the winning claimant and assignment. A
-terminal decision says nothing about settlement or physical quiescence. -/
+/-- After protection, every served continuation preserves the full winner and guarded retry checks. -/
 public theorem retry {before after : AuthorityPromotion.State (Journal.Command Op Worker Work)}
     {epoch : Nat} {op : Op} {req : GrantRecovery.Request Worker Work} {n : Nat}
     (winner : Winner (Journal.recover before.protectedLog) k op req n outcome)
@@ -515,8 +471,7 @@ private theorem won_at {state : State Op Worker Work}
   cases h : state.authority k <;> simp only [h] at won ⊢
   all_goals first | cases won | split_ifs at won ⊢ <;> first | exact Function.update_self .. | cases won
 
-/-- Exercise a replacement while the first resolution is still outstanding
-to the runner. Lose the reply only after observing the refused comparison. -/
+/-- Exercise a replacement while the first resolution is still outstanding to the runner. -/
 public def interruptAfterCommit (store peer : RecoverableStore Op Worker Work)
     (op : Op) (request : GrantRecovery.Request Worker Work) (cause : IO.Error) :
     Execution Op Worker Work :=
@@ -526,9 +481,7 @@ public def interruptAfterCommit (store peer : RecoverableStore Op Worker Work)
         if let .recorded .rejected ← peer.grant key op request then throw cause
       return reply }
 
-/-- For the evidenced runner a first guard commitment binds the full
-decision, including a success reference. An IO error can hide that
-commit, so the adapter must supply the actual serialized effect. -/
+/-- For the evidenced runner a first guard commitment binds the full decision, including a success reference. -/
 public theorem evidenced [DecidableEq Reference] {store : EvidenceStore Op Worker Work Reference}
     {classify : Key → Dispatch Op Worker Work → E → IO (Option (Evidenced.Decision Reference))}
     {decision : Evidenced.Decision Reference} {provider : Request} {rules : Rules}
@@ -558,9 +511,7 @@ public theorem evidenced [DecidableEq Reference] {store : EvidenceStore Op Worke
   have approved := admitted restriction ok
   have proposal := (original.propose_eq_some_iff policy _ _ _).mpr ⟨approved, offered⟩
   obtain ⟨committed, receipt⟩ := effect c guard
-  have won : (before.authority.resolve original.key w.claimant w.assignment decision.status).1 = .committed :=
-    (before.resolve_committed_iff original.key w.claimant w.assignment decision).mp
-      (congrArg Prod.fst committed)
+  have won := (before.resolve_committed_iff original.key w.claimant w.assignment decision).mp (congrArg Prod.fst committed)
   have read := (before.resolve_committed _ _ _ _ won).2; rw [committed] at read
   refine ⟨trusted, approved, by simp only [Hydra.RequestResolution.Request.resolve, proposal, approved.1, claimant, number, committed]; rfl, read, ?_, receipt⟩
   let cmd : Journal.Command Op Worker Work := .resolve original.key w.claimant w.assignment decision.status
@@ -578,9 +529,7 @@ end
 
 section
 open Hydra.Completion Hydra.RequestResolution Hydra.Persistence
-open GrantRecovery (Dispatch project)
 open ConcurrentGrants
-open Hydra.WP
 
 namespace EvidencedHistory
 
@@ -588,36 +537,25 @@ open Authorized (Assignment)
 
 /-- Operations tracked on the generation of the first commit. -/
 public inductive Call (Reference : Type) where
-  /-- Retrieve the decision and its evidence. -/
   | read
-  /-- Commit or compare an evidenced decision under a claimed assignment. -/
   | resolve (who : UInt64) (stamp : Assignment) (decision : Evidenced.Decision Reference)
-  /-- Remove one independently quiescent assignment from the inventory. -/
   | settle (stamp : Assignment)
 
 /-- The observed answer, if the transaction's response arrived. -/
 public inductive Reply (Reference : Type) where
-  /-- The decision, absent before commitment. -/
   | read (decision : Option (Evidenced.Decision Reference))
-  /-- The result of the guarded comparison. -/
   | resolved (result : Authorized.ResolveResult)
-  /-- Whether the physical hold was removed by this call. -/
   | settled (removed : Bool)
 
-/-- Decoded grant rows and two additional projections for the selected
-generation. Hold membership is independent of the terminal decision. -/
+/-- Decoded grant rows and two additional projections for the selected generation. -/
 public structure Rows (Reference : Type) where
-  /-- The existing status-only projection. -/
   authority : Sql.Rows
-  /-- Full terminal decision including its success reference. -/
   recorded : Option (Evidenced.Decision Reference)
-  /-- All held assignments at this generation. -/
   held : Finset Assignment
 
 variable {R : Type} [DecidableEq R]
 
-/-- Interpret a decoded transaction. Preserve the adapter's comparison
-order and require exact evidence before confirming a status replay. -/
+/-- Interpret a decoded transaction, requiring exact evidence for status replay. -/
 public def execute (engine : Sql.Engine) (key : Key) (rows : Rows R) : Call R → Reply R × Rows R
   | .read => (.read rows.recorded, rows)
   | .settle n => (.settled (decide (n ∈ rows.held)), {rows with held := rows.held.erase n})
@@ -627,8 +565,7 @@ public def execute (engine : Sql.Engine) (key : Key) (rows : Rows R) : Call R �
     let result := if receipt = .alreadyCommitted ∧ rows.recorded ≠ some decision then .conflict else receipt
     (.resolved result, ⟨updated, if receipt = .committed then some decision else rows.recorded, rows.held⟩)
 
-/-- The caller's expected answers after the winning proposal. Only an
-exact settlement can remove the corresponding hold. -/
+/-- The caller's expected answers after the winning proposal. -/
 public def answer (owner : UInt64) (stamp : Assignment) (accepted : Evidenced.Decision R)
     (held : Finset Assignment) : Call R → Reply R × Finset Assignment
   | .read => (.read (some accepted), held)
@@ -636,38 +573,8 @@ public def answer (owner : UInt64) (stamp : Assignment) (accepted : Evidenced.De
   | .resolve who n proposed =>
     (.resolved (if who = owner ∧ n = stamp then if proposed = accepted then .alreadyCommitted else .conflict else .stale), held)
 
-variable {engine : Sql.Engine} {key : Key} {owner : UInt64} {stamp : Assignment}
-  {accepted : Evidenced.Decision R} {before : Sql.Ledger} {after : Sql.Rows}
+variable {owner : UInt64} {stamp : Assignment} {accepted : Evidenced.Decision R}
 
-private theorem terminal (reachable : Relation.ReflTransGen GrantRecovery.State.Step .empty before)
-    (write : (project before).GuardedWrite after key owner stamp accepted.status)
-    (engine : Sql.Engine) (held : Finset Assignment) (call : Call R) :
-    execute engine key ⟨after, some accepted, held⟩ call =
-      (answer owner stamp accepted held call).map id (fun h => ⟨after, some accepted, h⟩) := by
-  cases call with
-  | read | settle => rfl
-  | resolve who n proposed =>
-    obtain ⟨eq, _, _, pg, lite⟩ := GrantRecovery.retry_after_write reachable write .refl who n proposed.status
-    subst after
-    cases engine <;> simp only [execute, pg, lite, answer, Prod.map, id_eq, GrantRecovery.retryResult, ne_eq, Option.some.injEq] <;>
-      (by_cases same : proposed = accepted <;> [subst proposed; skip] <;> split_ifs <;> simp_all)
-
-private theorem ordered {order : List (Invocation (Call R) (Reply R))} {held : Finset Assignment} {final : Rows R}
-    (reachable : Relation.ReflTransGen GrantRecovery.State.Step .empty before)
-    (write : (project before).GuardedWrite after key owner stamp accepted.status)
-    (batches : Sql.Batches (execute engine key) ⟨after, some accepted, held⟩ order final) :
-    Agrees (answer owner stamp accepted) held order ∧
-    final = ⟨after, some accepted, order.foldl (fun h i => (answer owner stamp accepted h i.call).2) held⟩ := by
-  induction order generalizing held with
-  | nil => cases batches; exact ⟨trivial, rfl⟩
-  | cons i rest ih =>
-    cases batches with
-    | next applied returned tail =>
-      rw [terminal reachable write] at applied; cases applied
-      exact ⟨⟨returned, (ih tail).1⟩, (ih tail).2⟩
-
-/-- Inventory at the end of any transaction prefix. The order includes
-effective settlements even when their callers received no reply. -/
 private theorem still_held (order : List (Invocation (Call R) (Reply R))) (held : Finset Assignment) (n : Assignment) :
     n ∈ order.foldl (fun h i => (answer owner stamp accepted h i.call).2) held ↔
       n ∈ held ∧ ∀ i ∈ order, i.call ≠ .settle n := by
@@ -680,8 +587,7 @@ private theorem position {order : List (Invocation (Call R) (Reply R))} {held : 
     (agrees : Agrees (answer owner stamp accepted) held order) (included : i ∈ order)
     (observed : i.reply = some (time, value)) :
     ∃ prior later, order = prior ++ i :: later ∧
-      let current := prior.foldl (fun h j => (answer owner stamp accepted h j.call).2) held
-      (answer owner stamp accepted current i.call).1 = value := by
+      (answer owner stamp accepted (prior.foldl (fun h j => (answer owner stamp accepted h j.call).2) held) i.call).1 = value := by
   induction order generalizing held with
   | nil => contradiction
   | cons head tail ih =>
@@ -689,9 +595,7 @@ private theorem position {order : List (Invocation (Call R) (Reply R))} {held : 
     · exact ⟨[], _, rfl, agrees.1 _ observed⟩
     · obtain ⟨prior, later, p, c⟩ := ih agrees.2 member; exact ⟨head :: prior, later, by simp [p], c⟩
 
-/-- A delivered answer in the caller history has an actual position in
-the selected order. Its hold inventory depends only on the preceding
-settlements. Repeated comparisons and reads use the same winning decision. -/
+/-- A delivered answer in the caller history has an actual position in the selected order. -/
 public theorem observed {calls order : List (Invocation (Call R) (Reply R))}
     {first i : Invocation (Call R) (Reply R)} {held : Finset Assignment} {time : Nat} {value : Reply R}
     (schedule : Schedule calls (first :: order)) (agrees : Agrees (answer owner stamp accepted) held order)

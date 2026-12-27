@@ -60,7 +60,7 @@ public def lookup (e : Ledger) (trigger : Trigger) : IO Run := do
 
 /-- Decode and require a single scheduled evaluator placement from raw binding bytes. -/
 public def decodePlacement (binding : ByteArray) : Except String (Lean.Json × EvaluationEnrollment.Placement) := do
-  let json ← Lean.Json.parse (← PostgresSql.decodeUtf8 "invalid scheduled binding" binding)
+  let json ← Lean.Json.parse (← Hydra.Sql.decodeUtf8 "invalid scheduled binding" binding)
   let .single enrolled ← EvaluationEnrollment.Schedule.decode json | throw "expected one scheduled evaluator"
   return (json, enrolled)
 
@@ -179,7 +179,7 @@ private def verify (evaluator destination : History) (route : Hydra.Agent.NamedA
   (PostgresAdmission.Identity.scope e.source e.writer e.config).binding.verify
   link.target.binding.verify
   let table := ResourceReservedPostgres.table
-  let answer ← evaluator.tx s!"SELECT CASE WHEN b.policy = {PostgresSql.sqlBytes (policyBytes link)} THEN 'matched' ELSE 'changed' END
+  let answer ← evaluator.tx s!"SELECT CASE WHEN b.policy = {Hydra.Sql.Postgres.sqlBytes (policyBytes link)} THEN 'matched' ELSE 'changed' END
     FROM {table}.pool p JOIN {table}.report_policy b ON b.singleton AND b.lineage = p.lineage AND b.binding = p.binding WHERE p.singleton" true
   match answer with
   | "matched" => pure ()
@@ -217,7 +217,7 @@ public def Reader.heldCounts (r : Reader) : IO (Array (UInt64 × Nat)) := do
     FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding)
     CROSS JOIN {table}.registration_cursor c CROSS JOIN {table}.warm_workers w
     WHERE {guard} AND c.source_bound AND {fleetMatch}"
-  return #[← IO.ofExcept (PostgresSql.parseJsonAs (α := UInt64 × Nat) answer)]
+  return #[← IO.ofExcept (Hydra.Config.parseJsonAs (α := UInt64 × Nat) answer)]
 
 private abbrev ObsM := ReaderT Reader IO
 

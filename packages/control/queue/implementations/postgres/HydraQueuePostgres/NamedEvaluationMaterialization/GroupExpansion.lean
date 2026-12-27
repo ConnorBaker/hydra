@@ -312,7 +312,7 @@ private partial def containsJsonStr (val : String) : Json → Bool
 
 private def rewrapTriggerScope (laneScope oldPolicyHex newPolicyHex : String) (scopeBytes : ByteArray) :
     Except String (String × Bool) := do
-  let text ← PostgresSql.decodeUtf8 "invalid trigger_cursor scope" scopeBytes
+  let text ← Hydra.Sql.decodeUtf8 "invalid trigger_cursor scope" scopeBytes
   let json ← Json.parse text
   let _ ← json.getArr?
   let (updated, count) := replaceJsonStr oldPolicyHex newPolicyHex json
@@ -437,7 +437,7 @@ private def migrateManaged (svc : Service) (dest : ScheduledConfig.History)
       let mHex := (row[2]?.join).getD ""
       let idBytes ← decodePgHexBytes idHex
       let markerParam ← if mHex.isEmpty then pure Hydra.Sql.SqlParam.null else do
-        let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 s!"invalid {tbl} marker" mHex)
+        let text ← IO.ofExcept (Hydra.Sql.decodeHexUtf8 s!"invalid {tbl} marker" mHex)
         let rewritten ← IO.ofExcept (rewrap text)
         pure (if rev == "0" then Hydra.Sql.SqlParam.null else .bytes rewritten.toUTF8)
       let some _ ← conn.queryOneRow?
@@ -470,7 +470,7 @@ private def migrateManaged (svc : Service) (dest : ScheduledConfig.History)
       let some gen := row[1]?.join | throw (IO.userError "invalid proposal enrollment row")
       let some op := row[2]?.join | throw (IO.userError "invalid proposal enrollment row")
       let some evHex := row[3]?.join | throw (IO.userError "invalid proposal enrollment row")
-      let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid proposal enrollment evidence" evHex)
+      let text ← IO.ofExcept (Hydra.Sql.decodeHexUtf8 "invalid proposal enrollment evidence" evHex)
       let reencoded ← IO.ofExcept (PostgresAdmission.Enrollment.reencodeScope oldReg newReg text)
       conn.execParams
         s!"INSERT INTO {table}.proposal_enrollment (scope, request_id, generation, operation, evidence)
@@ -522,16 +522,16 @@ private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceRese
       let some scopeHex := row[1]?.join | throw (IO.userError "invalid trigger_cursor row")
       let some rev := row[2]?.join | throw (IO.userError "invalid trigger_cursor row")
       let mHex := (row[3]?.join).getD ""
-      let scopeBytes ← IO.ofExcept (PostgresSql.decodeHex "invalid trigger_cursor scope" scopeHex)
+      let scopeBytes ← IO.ofExcept (Hydra.Sql.decodeHex "invalid trigger_cursor scope" scopeHex)
       let (newScopeText, changed) ← IO.ofExcept (rewrapTriggerScope laneScope oldHex newHex scopeBytes)
       if !changed then continue
-      let oldScopeText ← IO.ofExcept (PostgresSql.decodeUtf8 "invalid trigger_cursor scope" scopeBytes)
+      let oldScopeText ← IO.ofExcept (Hydra.Sql.decodeUtf8 "invalid trigger_cursor scope" scopeBytes)
       let markerParam ← if mHex.isEmpty then do
         unless rev == "0" do
           throw (IO.userError s!"trigger_cursor missing marker at revision {rev}")
         pure Hydra.Sql.SqlParam.null
       else do
-        let markerText ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid trigger_cursor marker" mHex)
+        let markerText ← IO.ofExcept (Hydra.Sql.decodeHexUtf8 "invalid trigger_cursor marker" mHex)
         let (markerScope, pos) : String × UInt64 × UInt64 ←
           IO.ofExcept (fromJson? (← IO.ofExcept (Json.parse markerText)))
         unless markerScope == oldScopeText do
@@ -580,16 +580,16 @@ public def lookupHistorical? (read : String → IO String) (policyHex : String) 
     IO (Option HistoricalPolicy) := do
   let sql := s!"SELECT COALESCE((SELECT entry::text FROM {table}.group_migrations m,
     jsonb_array_elements(m.lane_policies) AS entry
-    WHERE entry->>'oldPolicy' = {PostgresSql.sqlUtf8Text policyHex}
+    WHERE entry->>'oldPolicy' = {Hydra.Sql.Postgres.sqlUtf8Text policyHex}
     ORDER BY m.id DESC LIMIT 1), 'null')"
   let reply ← read sql
   if reply == "null" || reply.isEmpty then return none
-  return some (← IO.ofExcept (PostgresSql.parseJsonAs reply))
+  return some (← IO.ofExcept (Hydra.Config.parseJsonAs reply))
 
 /-- Extract the proof-carrying hexadecimal report policy bytes embedded by
 `ManagedWarm.classify` in a citation JSON payload's `managedEvaluation` tuple. -/
 public def extractCitationPolicyHex (citation : ByteArray) : Except String PgHex := do
-  let json : Json ← PostgresSql.parseUtf8Json "invalid managed citation UTF-8" citation
+  let json : Json ← Hydra.Config.parseUtf8Json "invalid managed citation UTF-8" citation
   let some first := (← json.getObjValAs? (Array Json) "managedEvaluation")[0]?
     | throw "missing managedEvaluation policy"
   let raw ← first.getStr?
@@ -618,8 +618,8 @@ public def resolveRuleForItem? (eRead dRead : String → IO String)
     WHERE policy = {itemPgHex.sqlBytea}), 'no')"
   unless histOk == "ok" do
     return none
-  let itemLit := PostgresSql.sqlUtf8Text itemHex
-  let curLit := PostgresSql.sqlUtf8Text currentPolicyHex
+  let itemLit := Hydra.Sql.Postgres.sqlUtf8Text itemHex
+  let curLit := Hydra.Sql.Postgres.sqlUtf8Text currentPolicyHex
   let chainSql := s!"
     WITH RECURSIVE edges AS (
       SELECT entry->>'oldPolicy' AS old_pol, entry->>'newPolicy' AS new_pol, entry, m.id
@@ -637,7 +637,7 @@ public def resolveRuleForItem? (eRead dRead : String → IO String)
   let reply ← dRead chainSql
   if reply == "null" || reply.isEmpty then
     return none
-  let first : HistoricalPolicy ← IO.ofExcept (PostgresSql.parseJsonAs reply)
+  let first : HistoricalPolicy ← IO.ofExcept (Hydra.Config.parseJsonAs reply)
   return some (first.oldRule, first.oldLimits, itemHex)
 
 /-- Resolve the effective `(rule, destinationLimits, policyHex)` for an enrolled
@@ -661,7 +661,7 @@ public def resolveRuleForItem (eRead dRead : String → IO String)
 hex and exists in the evaluator's immutable `report_policy_history`. -/
 public def historicalChain (eRead dRead : String → IO String)
     (currentPolicyHex : String) : IO (Array HistoricalPolicy) := do
-  let curLit := PostgresSql.sqlUtf8Text currentPolicyHex
+  let curLit := Hydra.Sql.Postgres.sqlUtf8Text currentPolicyHex
   let chainSql := s!"
     WITH RECURSIVE edges AS (
       SELECT entry->>'oldPolicy' AS old_pol, entry->>'newPolicy' AS new_pol, entry, m.id
@@ -677,7 +677,7 @@ public def historicalChain (eRead dRead : String → IO String)
     )
     SELECT COALESCE((SELECT json_agg(entry ORDER BY depth)::text FROM walk), '[]')"
   let chainReply ← dRead chainSql
-  let entries : Array HistoricalPolicy ← IO.ofExcept (PostgresSql.parseJsonAs chainReply)
+  let entries : Array HistoricalPolicy ← IO.ofExcept (Hydra.Config.parseJsonAs chainReply)
   let mut verified : Array HistoricalPolicy := #[]
   for hist in entries do
     let .ok histPgHex := PgHex.parse hist.oldPolicy | continue
@@ -723,7 +723,7 @@ public def verifyItemClassification
   let (effRule, effLimits, effHex) ←
     resolveRuleForItem eRead dRead currentHex currentRule currentLimits item
   let base ← IO.ofExcept (Early.classifyAt page.start g effRule (mkRender effLimits) page)
-  let citation ← IO.ofExcept (Json.parse (← IO.ofExcept (PostgresSql.decodeUtf8 "invalid warm citation" base.evidence)))
+  let citation ← IO.ofExcept (Json.parse (← IO.ofExcept (Hydra.Sql.decodeUtf8 "invalid warm citation" base.evidence)))
   let parent := toJson (effHex, g.call.key.request, g.call.key.generation)
   let expected := {base with evidence := (citation.setObjVal! "managedEvaluation" parent).compress.toUTF8}
   unless decide (expected = item) do

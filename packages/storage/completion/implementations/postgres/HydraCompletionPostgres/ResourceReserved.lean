@@ -14,7 +14,7 @@ import all HydraCompletionPostgres.Evidence
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
 import HydraSqlPostgres.Codec
-import Std.Data.HashMap.Basic
+import Std.Data.ExtTreeMap.Basic
 
 /-! A named reservation pool on one protected PostgreSQL writer. Each
 receipt retains a charge vector in immutable resource order. An omitted
@@ -87,7 +87,7 @@ public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
     (canonicalDemand.alignTo canonicalLimits).map Subtype.val |>.mapError fun _ =>
       "PostgreSQL resource demand requires configured names and signed 64-bit quantities"
   else
-    let amounts := Std.HashMap.ofList (binding.demand.toList.map fun c => (c.name, c.units))
+    let amounts := Std.ExtTreeMap.ofList (binding.demand.toList.map fun c => (c.name, c.units)) compare
     let entries := limits.map fun l => amounts[l.name]?
     unless (entries.filter Option.isSome).size == amounts.size do
       throw "PostgreSQL resource demand requires configured names and signed 64-bit quantities"

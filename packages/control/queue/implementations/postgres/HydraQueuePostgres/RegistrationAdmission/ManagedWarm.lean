@@ -17,7 +17,7 @@ import HydraFoundation.Distinct
 import HydraRegistryPostgres.JobsetRunRegistry
 import Lean.Data.Json
 import HydraQueuePostgres.Cursor
-import Std.Data.HashMap
+import Std.Data.ExtTreeMap.Basic
 import Std.Sync.Mutex
 import HydraSqlPostgres.Codec
 
@@ -271,12 +271,12 @@ public def eligibleOffers (g : Group)
       | none => owner.challenge
       | some check => check owner.claimant
   let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error Bool)))
-  let mut routeReady : Std.HashMap UInt64 (Except IO.Error Bool) := {}
+  let mut routeReady : Std.ExtTreeMap UInt64 (Except IO.Error Bool) compare := {}
   for (owner, result) in g.owners.zip probeResults do
     routeReady := routeReady.insert owner.claimant result
-  let cache ← Std.Mutex.new ({} : Std.HashMap (UInt64 × UInt64)
+  let cache ← Std.Mutex.new ({} : Std.ExtTreeMap (UInt64 × UInt64)
     (Task (Except IO.Error (Hydra.Controller.RealizationHandoff.SelectedIntent ×
-      Std.HashMap UInt64 (PlacementSet.Discovery.Input × Decision.View)))))
+      Std.ExtTreeMap UInt64 (PlacementSet.Discovery.Input × Decision.View) compare))) lexOrd.compare)
   let (c, s) := (g.config, Identity.scope g.writer g.writer g.config .managedWarm)
   return fun call => do
     if call.request.expected.isSome || isEvaluationRequest call.key.request then return false
@@ -293,7 +293,7 @@ public def eligibleOffers (g : Group)
         lane.authenticate callItem call.key
         let roster := laneMeta.map (fun _ => g.claimants)
         let o ← ManagedObservation.observe (g.writer · true) c g.history g.scope effRule callItem call.key roster
-        let mut byOp : Std.HashMap UInt64 (PlacementSet.Discovery.Input × Decision.View) := {}
+        let mut byOp : Std.ExtTreeMap UInt64 (PlacementSet.Discovery.Input × Decision.View) compare := {}
         for i in List.finRange effRule.placements.size do
           let inp := o.inputs i
           byOp := byOp.insert inp.call.operation (inp, o.views i)

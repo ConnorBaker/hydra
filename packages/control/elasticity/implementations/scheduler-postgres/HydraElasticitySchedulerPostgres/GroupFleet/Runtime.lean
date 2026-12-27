@@ -26,7 +26,7 @@ public import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 public import HydraSqlPostgres.Service
 public import HydraWorkerRpc.Grpc.RouteCheck
 public import HydraWorkerRpc.WorkerDispatch.Grpc
-public import Std.Data.HashMap.Basic
+public import Std.Data.ExtTreeMap.Basic
 
 /-! Runtime passes for PostgreSQL-backed reconciliation, realization dispatch,
 warm route advertisement, grouped managed fleets, and unused-grant replanning. -/
@@ -306,7 +306,7 @@ def parseGroupRouteStatusRow (r : Route)
 /-- Read the warm-gate and executor-directory status for all supplied routes in
 one read-only PostgreSQL query using a capability-typed `ReadOnlyTx`. -/
 def queryGroupRouteStatusesRo (tx : Hydra.Sql.ReadOnlyTx) (fleet : WarmPool.Postgres.Config)
-    (routes : Array Route) : IO (Std.HashMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance)) := do
+    (routes : Array Route) : IO (Std.ExtTreeMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance) compare) := do
   if routes.isEmpty then return {}
   let b ← WarmPool.Postgres.bind fleet .managedWarm
   let pinPred ← IO.ofExcept
@@ -352,9 +352,9 @@ def queryGroupRouteStatusesRo (tx : Hydra.Sql.ReadOnlyTx) (fleet : WarmPool.Post
   let reply ← tx.query sql
   if reply.isEmpty then
     throw (IO.userError "missing or inconsistent managed route status")
-  let routeByClaimant : Std.HashMap UInt64 Route :=
+  let routeByClaimant : Std.ExtTreeMap UInt64 Route compare :=
     routes.foldl (fun m r => m.insert r.claimant r) {}
-  let mut result : Std.HashMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance) := {}
+  let mut result : Std.ExtTreeMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance) compare := {}
   for row in reply.splitOn "\n" do
     let [claimantText, fleetOk, pinOk, gateHex, revText, workerHex, hostHex, portText, drainText, actOk] :=
         row.splitOn ":"
@@ -377,7 +377,7 @@ def queryGroupRouteStatusesRo (tx : Hydra.Sql.ReadOnlyTx) (fleet : WarmPool.Post
 /-- Read the warm-gate and executor-directory status for all supplied routes in
 one read-only PostgreSQL query. -/
 def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
-    (routes : Array Route) : IO (Std.HashMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance)) :=
+    (routes : Array Route) : IO (Std.ExtTreeMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance) compare) :=
   queryGroupRouteStatusesRo tx.toReadOnly fleet routes
 
 def queryGroupRouteStatus (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
@@ -665,9 +665,9 @@ def inspectAssignmentGroupM (triggerId : String) : ReaderT GroupEnv IO Unit := f
     | throw (IO.userError "missing grouped realization for trigger")
   let table := Hydra.Completion.ResourceReservedPostgres.table
   let sql := s!"SELECT COALESCE((SELECT json_build_object(
-      'project', {DurableQueue.PostgresSql.sqlUtf8Text c.project},
-      'jobset', {DurableQueue.PostgresSql.sqlUtf8Text c.jobset},
-      'trigger', {DurableQueue.PostgresSql.sqlUtf8Text triggerId},
+      'project', {Hydra.Sql.Postgres.sqlUtf8Text c.project},
+      'jobset', {Hydra.Sql.Postgres.sqlUtf8Text c.jobset},
+      'trigger', {Hydra.Sql.Postgres.sqlUtf8Text triggerId},
       'invocation', '{itemBefore.origin.attempt.invocation}',
       'request', r.request_id::text,
       'generation', r.generation::text,

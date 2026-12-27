@@ -151,8 +151,8 @@ public def encode (s : Scope) (call : Call) (item : Expected) : String :=
 
 /-- Decode only a canonical row for this exact caller, proposal and scope. -/
 public def decode (s : Scope) (call : Call) (text : String) : Except String Expected := do
-  let row : Record ← PostgresSql.parseJsonAs text
-  let hex := PostgresSql.decodeHex "invalid registration evidence"
+  let row : Record ← Hydra.Config.parseJsonAs text
+  let hex := Hydra.Sql.decodeHex "invalid registration evidence"
   let entry ← match row.original with
     | .evaluation scope request binding invocation number =>
       pure (PostgresEnrollment.Entry.evaluation (← hex scope) (← hex request) (← hex binding) ⟨invocation, number⟩)
@@ -166,13 +166,13 @@ public def decode (s : Scope) (call : Call) (text : String) : Except String Expe
 `newScope` during a fenced group expansion, preserving exact canonical field
 order and verifying the source scope key. -/
 public def reencodeScope (oldScope newScope : Scope) (text : String) : Except String String := do
-  let row : Record ← PostgresSql.parseJsonAs text
+  let row : Record ← Hydra.Config.parseJsonAs text
   unless row.scope == Sql.encodeBlob oldScope.key do
     if row.scope == Sql.encodeBlob newScope.key then return text
     throw "mismatched source scope in proposal enrollment"
   return (toJson {row with scope := Sql.encodeBlob newScope.key}).compress
 
-private def name (s : Scope) := PostgresSql.sqlUtf8Bytes (journalName s)
+private def name (s : Scope) := Hydra.Sql.Postgres.sqlUtf8Bytes (journalName s)
 private def locked (s : Scope) :=
   s!"DO $scope$ BEGIN PERFORM FROM hydra_grant_proposals.scopes WHERE name = {name s} FOR UPDATE;
      IF NOT FOUND THEN RAISE EXCEPTION 'missing caller scope'; END IF; END $scope$;"
@@ -195,7 +195,7 @@ public def provision (tx : Tx) (s : Scope) : IO Unit := do
       evidence bytea NOT NULL, PRIMARY KEY(scope, request_id, generation, operation));
     {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_enrollment" "retain_enrollment" "proposal_enrollment" "immutable proposal enrollment" (idempotent := false)}
     SELECT 'installed'"
-  PostgresSql.checkReply (fun q ro => do tx (← IO.ofExcept (scopedCommand s false true false q)) ro)
+  Hydra.Sql.checkReply (fun q ro => do tx (← IO.ofExcept (scopedCommand s false true false q)) ro)
     sql "installed" "unconfirmed enrollment installation"
 
 /-- Require retained enrollment on each transaction under the same scope guard.
@@ -208,7 +208,7 @@ statement after taking the caller lock to see concurrent commits. -/
 public def insert (s : Scope) (call : Call) (item : Expected) : Except String String := do
   let text := encode s call item
   unless (decode s call text).toOption = some item do throw "unrepresentable proposal enrollment"
-  let evidence := PostgresSql.sqlUtf8Bytes text
+  let evidence := Hydra.Sql.Postgres.sqlUtf8Bytes text
   return s!"{locked s}
     INSERT INTO {table}.proposal_enrollment (scope, request_id, generation, operation, evidence)
       SELECT {caller s}, {call.key.request}, {call.key.generation}, {call.operation}, {evidence}
@@ -236,7 +236,7 @@ public def statement (s : Scope) (call : Call) : String :=
 
 private def parse (s : Scope) (call : Call) (reply : String) : Except String (Option Expected) := do
   if reply == "absent" then return none
-  return some (← decode s call (← PostgresSql.decodeHexUtf8 "missing enrollment response" reply))
+  return some (← decode s call (← Hydra.Sql.decodeHexUtf8 "missing enrollment response" reply))
 
 /-- Recovery never inserts an expectation. -/
 public def recover (tx : Tx) (s : Scope) (call : Call) : IO (Option Expected) := do
@@ -285,7 +285,7 @@ public def freshOrigin : IO RegistrationOrigin := do
   return ⟨Sql.encodeBlob (← IO.getRandomBytes 32), Sql.encodeBlob (← IO.getRandomBytes 32)⟩
 
 private def blob (text : String) (size : Nat) : Except String String :=
-  PostgresSql.sqlBytes <$> PostgresSql.decodeHexExact "invalid registration identity" text (some size)
+  Hydra.Sql.Postgres.sqlBytes <$> Hydra.Sql.decodeHexExact "invalid registration identity" text (some size)
 
 private def triple (c : Config) : Except String String := do
   unless c.pin.domain == table && c.origin.evaluation != c.origin.realization do
@@ -293,7 +293,7 @@ private def triple (c : Config) : Except String String := do
   return s!"({← blob c.origin.evaluation 32}, {← blob c.origin.realization 32}, {← blob c.pin.identity 16})"
 
 private def intervalFor (c : Config) : String :=
-  let expected := c.allocation.elim "NULL" (fun a => PostgresSql.sqlBytes a.binding)
+  let expected := c.allocation.elim "NULL" (fun a => Hydra.Sql.Postgres.sqlBytes a.binding)
   s!"PERFORM hydra_jobset_run_registry.check_allocation({expected});
   PERFORM FROM hydra_realization_registration.allocator
     WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization};
@@ -304,7 +304,7 @@ to one named ledger. No read or recovery path installs a pin. -/
 public def provisionSource (tx : Tx) (c : Config) : IO Unit := do
   let values ← IO.ofExcept (triple c)
   c.pin.verify
-  PostgresSql.checkReply tx s!"DO $install$ BEGIN
+  Hydra.Sql.checkReply tx s!"DO $install$ BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('hydra_jobset_run_registry.schema'));
     PERFORM pg_advisory_xact_lock(hashtext('hydra_realization_registration.schema'));
     LOCK TABLE hydra_jobset_run_registry.runs, hydra_realization_registration.allocator, hydra_realization_registration.bindings IN SHARE MODE;
@@ -475,7 +475,7 @@ private def value (s : Scope) (row : Input) : Except String String := do
   let item : Expected := ⟨.realization row.intent, row.id, row.worker⟩
   let text := encode s row.call item
   unless (← decode s row.call text) = item do throw "unrepresentable placement enrollment"
-  return s!"({row.call.operation}::numeric, {PostgresSql.sqlUtf8Bytes text})"
+  return s!"({row.call.operation}::numeric, {Hydra.Sql.Postgres.sqlUtf8Bytes text})"
 
 private def locks (s : Scope) := s!"{locked s}
   DO $locks$ BEGIN
@@ -487,9 +487,9 @@ private def parent (item : SelectedIntent) : String :=
   let a := item.origin.attempt; s!"invocation = {a.invocation} AND attempt = {a.number}"
 
 private def child (item : SelectedIntent) (key : Key) : String :=
-  let name := PostgresSql.sqlUtf8Bytes (Lean.toJson item.origin.name).compress
+  let name := Hydra.Sql.Postgres.sqlUtf8Bytes (Lean.toJson item.origin.name).compress
   s!"request_id = {key.request} AND {parent item} AND name = {name}
-      AND selection = {PostgresSql.sqlUtf8Bytes item.origin.selection} AND ordinal = '{item.ordinal}' AND evidence = {PostgresSql.sqlBytes item.evidence}"
+      AND selection = {Hydra.Sql.Postgres.sqlUtf8Bytes item.origin.selection} AND ordinal = '{item.ordinal}' AND evidence = {Hydra.Sql.Postgres.sqlBytes item.evidence}"
 
 private def registered (item : SelectedIntent) (key : Key) : String :=
   s!"DO $child$ BEGIN

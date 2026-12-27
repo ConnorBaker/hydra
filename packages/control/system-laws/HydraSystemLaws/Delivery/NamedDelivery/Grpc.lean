@@ -99,12 +99,12 @@ public theorem restart_pinned {route : Option Command.DirectRoute} {state : Syst
     ∃ prior reference a b, ReadConfirmation o route state prior a b ∧ o.checkReport prior = .ok reference ∧
       deliver o (some reference) call publish b = .ok json t := by
   apply Triple.of_ok ok; unfold Command.run; set_option experimental.vcgen true in vcgen; simp_all
-  obtain ⟨prior, read, valid⟩ := recover_ok ‹Command.recover o state route _ = _›; exact ⟨prior, _, _, _, read, valid, by assumption⟩
+  obtain ⟨prior, read, valid⟩ := recover_ok ‹Command.recover o state route _ = _›; exact ⟨prior, _, _, _, read, valid, ‹_›⟩
 
 open Command in
 private theorem withLock_ok {path : System.FilePath} {α : Type} {x : IO α} {a : α} {s t : World}
     (ok : withLock path x s = .ok a t) : ∃ u v, x u = .ok a v := by
-  apply Triple.of_ok ok; unfold withLock discard; simp only [IO.FS.withFile_eq]; set_option experimental.vcgen true in (vcgen; simp_all); exact ⟨_, _, by assumption⟩
+  apply Triple.of_ok ok; unfold withLock discard; simp only [IO.FS.withFile_eq]; set_option experimental.vcgen true in (vcgen; simp_all); exact ⟨_, _, ‹_›⟩
 
 open Command in
 /-- The companion was compared under the lock or first saved before an
@@ -135,10 +135,10 @@ private theorem started {state : System.FilePath} {route : Option DirectRoute}
   apply Triple.of_ok body; cases event <;> (
     set_option experimental.vcgen true in vcgen; all_goals (try cases ‹Option String›); all_goals (subst_vars; try contradiction)
     all_goals first
-      | (obtain ⟨first, rec, checked⟩ := recover_ok ‹recover o state route _ = _›; refine ⟨_, _, _, _, _, ?_, by assumption, .inr ⟨_, _, rfl, rec, checked, rfl⟩⟩)
-      | refine ⟨_, _, _, _, _, ?_, by assumption, .inl ⟨rfl, rfl, by assumption⟩⟩)
+      | (obtain ⟨first, rec, checked⟩ := recover_ok ‹recover o state route _ = _›; refine ⟨_, _, _, _, _, ?_, ‹_›, .inr ⟨_, _, rfl, rec, checked, rfl⟩⟩)
+      | (refine ⟨_, _, _, _, _, ?_, ‹_›, .inl ⟨rfl, rfl, ‹_›⟩⟩))
   all_goals (rintro _ h; cases h)
-  all_goals first | exact .inr ⟨_, _, by assumption⟩ | exact .inl ⟨_, _, _, by assumption, by assumption⟩
+  all_goals first | exact .inr ⟨_, _, ‹_›⟩ | exact .inl ⟨_, _, _, ‹_›, ‹_›⟩
 
 /-- A pinned replay uses the reference checked in the first report. -/
 public theorem Confirmation.reference {state route expected first report u v w ref}
@@ -211,37 +211,7 @@ for one first export. Keep the writer and its files protected through use. -/
     issue q target ⟨id, key, q.build, offers, winner, target, request.source, receipt⟩ = .ok order ∧
     Saved destination request registration winner order c d ∧ Command.save destination order d = .ok () e
 
-/-- Recover the scoped direct citation and frozen offer from the exported order. -/
-private theorem Export.assembled {destination request receipt readers q offers registration winner order a}
-    (issued : Export destination request receipt readers q offers registration winner order a) :
-    q.grant.operation = winner.offer.operation ∧ q.grant.assignment = winner.assignment ∧
-    q.build.expectedPath = some q.expectedPath ∧ winner.offer ∈ offers ∧
-    winner.path = q.expectedPath ∧ order.receiver = request.receiver ∧
-    order.directory = request.directory ∧ order.source = request.source ∧ order.receipt = receipt ∧
-    ∃ citation : Issue.Citation,
-      citation.job = ["hydra.adhoc.v1", request.authority, request.history, request.scope, request.token] ∧
-      citation.derivation = q.build.derivationPath ∧
-      Issue.assemble citation.job q.build.outputName citation winner ⟨request.receiver, request.directory⟩ request.source receipt = .ok order := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, built, _⟩ := issued; obtain ⟨_, _, _, _, expected, op, assignment, _⟩ := issue_matches built
-  let job := ["hydra.adhoc.v1", request.authority, request.history, request.scope, request.token]
-  let cit : Issue.Citation := ⟨request.history, request.scope, request.request, request.generation, job, q.build.outputName, q.build.derivationPath, q.build.expectedPath, offers⟩
-  unfold issue at built; dsimp only at built; split at built <;> try contradiction
-  cases hchk : Issue.assembleChecked job q.build.outputName cit winner ⟨request.receiver, request.directory⟩ request.source receipt with
-  | error _ => rw [hchk] at built; cases built
-  | ok pair =>
-    rw [hchk] at built; dsimp only at built; split at built <;> cases built
-    have hasm : Issue.assemble job q.build.outputName cit winner ⟨request.receiver, request.directory⟩ request.source receipt = .ok pair.1 := by unfold Issue.assemble; rw [hchk]; rfl
-    obtain ⟨_, _, _, _, _, _, offer, exported, _, _, _, _, _, _, _, _, _, _, path, _⟩ := Issue.attributed hasm
-    change q.build.expectedPath = none ∨ q.build.expectedPath = some winner.path at path; rw [expected] at path
-    exact ⟨op, assignment, expected, offer, (Option.some.inj (path.resolve_left (by simp))).symm, by rw [exported], by rw [exported], by rw [exported], by rw [exported], cit, rfl, rfl, hasm⟩
-
 end Hydra.Controller.NamedDelivery.Direct
-
-namespace Hydra.Controller.NamedDelivery.Command
-
-open Store
-
-end Hydra.Controller.NamedDelivery.Command
 
 namespace Hydra.Controller.NamedDelivery.Grpc
 
@@ -450,12 +420,6 @@ open Store.NamedReceipt Store.PublicationRefinement.Joint Issue Hydra.WP
 public def configured (cfg : Command.Sender) : Call := Grpc.client ⟨cfg.host, cfg.port.toUInt16, cfg.deadlineMs⟩ cfg.maxBytes
 
 variable {file orderFile state : System.FilePath} {stage : Command.Sender → Publish} {s t : World} {report : Lean.Json}
-
-private theorem loaded (done : Command.runSender file orderFile state true configured stage s = .ok report t) :
-    ∃ a b cfg o x y route u, Command.sender a b x = .ok (cfg, o) y ∧
-      Command.run o state true (configured cfg) (stage cfg) route u = .ok report t := by
-  apply Triple.of_ok done; unfold Command.runSender; set_option experimental.vcgen true in vcgen
-  simp_all; refine ⟨?_, ?_, ?_, ?_, ⟨?_, ?_, ?p1⟩, ⟨?_, ?_, ?p2⟩⟩; (case p1 => assumption); (case p2 => assumption)
 
 open Store.PublicationEvidence
 

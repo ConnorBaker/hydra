@@ -126,19 +126,10 @@ private def tryEdit (group : Group) (change : Snapshot → Snapshot × α) : IO 
   unless result == "retry" do throw (IO.userError "invalid subscriber update")
   return none
 
--- The proof is erased. This records a successful iteration without
--- assuming termination or fixing a bound on concurrent edits.
-private def appliedEdit (group : Group) (change : Snapshot → Snapshot × α) :
-    IO { reply : α // ∃ s t, group.tryEdit change s = .ok (some reply) t } := do
-  repeat
-    let step ← MonadAttach.attach (group.tryEdit change)
-    if done : step.val.isSome then
-      return ⟨step.val.get done, by
-        obtain ⟨s, t, ok⟩ := step.property
-        exact ⟨s, t, by rw [Option.some_get, ok]⟩⟩
-
 private def edit (group : Group) (change : Snapshot → Snapshot × α) : IO α := do
-  return (← group.appliedEdit change).val
+  repeat
+    if let some reply ← group.tryEdit change then
+      return reply
 
 /-- Apply a withdrawal by the authenticated principal. No active call is stopped. -/
 public def withdraw (group : Group) (key : Key) (owner : String) : IO Unit :=

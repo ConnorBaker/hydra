@@ -32,7 +32,6 @@ import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraQueuePostgresLaws.RegistrationAdmission
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
-import HydraQueueSQLiteLaws.NamedEvaluationConsumer.Service
 import HydraAdmission.LiveAdmission
 import HydraQueueSQLite.NamedRealizationConsumer
 import HydraSystemLaws.Placement.Pause

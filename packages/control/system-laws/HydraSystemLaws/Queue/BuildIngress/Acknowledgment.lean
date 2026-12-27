@@ -13,7 +13,6 @@ public import HydraQueueRpc.BuildIngress.Receive
 public import HydraQueueRpcLaws.BuildIngress
 public import HydraQueueRpcLaws.BuildIngress.Default
 public import HydraQueueRpcLaws.BuildIngress.Grpc
-public import HydraQueueRpcLaws.BuildIngress.Served
 public import HydraSystemLaws.Queue.BuildIngress.Binding
 public import HydraTransport.Grpc.Gzip
 public import HydraTransport.Grpc.Replay
@@ -24,7 +23,6 @@ import all HydraQueueRpc.BuildIngress.Correlation
 import all HydraQueueRpc.BuildIngress.Receive
 import all HydraQueueRpcLaws.BuildIngress.Default
 import all HydraQueueRpcLaws.BuildIngress.Grpc
-import all HydraQueueRpcLaws.BuildIngress.Served
 import all HydraSystemLaws.Queue.BuildIngress.Binding
 import all HydraTransport.Grpc.Gzip
 import all HydraTransport.Grpc.Replay

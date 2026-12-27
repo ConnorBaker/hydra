@@ -18,6 +18,7 @@ import HydraEvaluationApi.JournalAuthority
 import HydraEvaluationSQLite.Journal
 import HydraFoundation.Config
 import Lean.Data.Json
+import Std.Data.ExtTreeMap
 
 /-! Consume existing named-capacity evaluator grants from a headless queue.
 The hold inventory is a wake source. The exact grant and dispatch check
@@ -73,7 +74,7 @@ private def recoveryEndpoint (sqlite : System.FilePath) (route : Route)
       return .ok receipt }
 
 private def advanceHeld (decode : ExecutionDecoder) (sqlite : System.FilePath)
-    (store : ResourceReservation.Store) (routes : Std.HashMap String (Route × Endpoint StartFailure))
+    (store : ResourceReservation.Store) (routes : Std.ExtTreeMap String (Route × Endpoint StartFailure) compare)
     (held : ResourceReservedSQLite.HeldGrant) : IO Unit := do
   let call := held.call
   let descriptor ← IO.ofExcept (NamedCapacity.interpret call.request.descriptor)
@@ -84,7 +85,7 @@ private def advanceHeld (decode : ExecutionDecoder) (sqlite : System.FilePath)
     route.prelaunchEnabled
 
 private def routes (configured : Array Route) (endpointFor : Route → Except String (Endpoint StartFailure)) :
-    IO (Std.HashMap String (Route × Endpoint StartFailure)) := do
+    IO (Std.ExtTreeMap String (Route × Endpoint StartFailure) compare) := do
   let mut routes := {}
   for route in configured do
     DurableQueue.ensure (!route.authority.trimAscii.isEmpty && !route.host.trimAscii.isEmpty &&
@@ -216,7 +217,7 @@ private def checkHeadless (config : Config) (sqlite : System.FilePath) (key : Ke
     DurableQueue.ensure (!(fields.contains "evaluationPlacement" || fields.contains "evaluationPlacements" || fields.contains "selections"))
       "cannot replace an evaluation with retained browser selections"
 
-private def lookupBoundRoute (configured : Std.HashMap String (Route × Endpoint StartFailure)) (authority missingMsg notBoundMsg : String) :
+private def lookupBoundRoute (configured : Std.ExtTreeMap String (Route × Endpoint StartFailure) compare) (authority missingMsg notBoundMsg : String) :
     IO (Route × (id : JournalAuthority.Id) × Protected StartFailure id) := do
   let some (route, endpoint) := configured[authority]? | throw (IO.userError missingMsg)
   let .bound (authority := id) target := endpoint | throw (IO.userError notBoundMsg)
@@ -224,7 +225,7 @@ private def lookupBoundRoute (configured : Std.HashMap String (Route × Endpoint
 
 private def openReplacementSetup (config : Config) (intent : Replacement) (maximumEvaluation : UInt64)
     (endpointFor : Route → Except String (Endpoint StartFailure)) (missingMsg notBoundMsg : String) :
-    IO (Std.HashMap String (Route × Endpoint StartFailure) × GrantCall × UInt64 × Option String × Descriptor × Route × (id : JournalAuthority.Id) × Protected StartFailure id) := do
+    IO (Std.ExtTreeMap String (Route × Endpoint StartFailure) compare × GrantCall × UInt64 × Option String × Descriptor × Route × (id : JournalAuthority.Id) × Protected StartFailure id) := do
   let (old, attempt, authority) ← IO.ofExcept (intent.original maximumEvaluation)
   let descriptor ← IO.ofExcept (NamedCapacity.interpret old.request.descriptor)
   let configured ← routes config.evaluators endpointFor
