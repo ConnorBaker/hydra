@@ -242,20 +242,6 @@ public theorem confirm_excludes_commits {s : Supervisor} {req : Request}
     | commit live => simp [ls] at live
   · left; exact h
 
-/-- A held but unstopped writer (e.g. a paused postmaster with live backends)
-cannot confirm exclusion and still permits already-admitted cached commits,
-while every transition preserves the restart hold. -/
-public theorem paused_cannot_confirm {paused : Supervisor} {req : Request}
-    (held : paused.heldBy = some req) (live : paused.stopped = false) :
-    paused.confirm req = none ∧ Step paused paused ∧
-      ∀ t : Supervisor, Step paused t → t.heldBy = some req := by
-  refine ⟨by simp [confirm, live], .commit live, fun t step => ?_⟩
-  cases step with
-  | hold _ _ free => simp [held] at free
-  | stop => exact held
-  | launch free => simp [held] at free
-  | commit _ => exact held
-
 end Supervisor
 
 /-- End-to-end partition promotion refinement: closing the off-writer

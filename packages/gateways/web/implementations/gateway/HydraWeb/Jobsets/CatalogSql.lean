@@ -29,11 +29,8 @@ identifies a live worker or establishes a launch. -/
   | .unknown => { request }
   | .pending current => { request, status := some .pending, assigned := some current.isSome }
   | .terminal _ result =>
-    let status := match result with
-      | .succeeded => WorkStatus.succeeded
-      | .failed => .failed
-      | .cancelled => .cancelled
-    { request, status := some status }
+    { request, status := some (match result with
+        | .succeeded => .succeeded | .failed => .failed | .cancelled => .cancelled) }
 
 /-- Shared check for both reserved backends. A winning assignment may
 be present even after the worker released its charge. -/

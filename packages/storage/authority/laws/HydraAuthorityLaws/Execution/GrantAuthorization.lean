@@ -109,8 +109,7 @@ private theorem Step.refines {before after : State Entry} (step : Step before af
   cases step with
   | withdraw => exact .refl
   | append e b _ => exact .single (.append _ e b)
-  | authorize _ _ a => exact .single (.protect _ _ _ a.2)
-  | close _ _ a => exact .single (.protect _ _ _ a)
+  | authorize _ _ a | close _ _ a => exact .single (.protect _ _ _ (by first | exact a.2 | exact a))
   | publish _ _ a => exact .single (.promote _ _ a)
 
 private theorem append_epoch (before : State Entry) (epoch : Nat) (batch : List Entry) (allowed : before.CanUse epoch) :
@@ -135,7 +134,7 @@ private theorem Step.prior_admission {before after : State Entry} (step : Step b
   | withdraw openRoute => simpa [CanUse, openRoute] using admitted.2
   | append epoch' batch allowed => exact ⟨admitted.1, admitted.2.trans (append_epoch before epoch' batch allowed)⟩
   | authorize => exact admitted
-  | close => exact False.elim (admitted.1 rfl)
+  | close => exact (admitted.1 rfl).elim
   | publish _ _ allowed => exact (Nat.not_lt_of_ge old (admitted.2.symm ▸ allowed.1)).elim
 
 /-- An epoch that was fenced cannot again commit or authorize replies in any
@@ -249,14 +248,13 @@ private theorem step_preserves_live {context : Context} {call : Call} {assignmen
     rcases independent with different | rfl
     · have records := GrantRecovery.State.records_survive_steps (records_advance limit charge authorized eligible s other) record
       have current := (dispatch_other_key s call other different).trans dispatch
-      simp only [step, State.reserveGrant] at records ⊢; split
-      · exact ⟨record, dispatch, unchanged, held⟩
-      · split
-        · rename_i fits; split
-          · have hres := s.reservation.reserve_state_of_success limit charge authorized eligible _ fits
-            exact ⟨by simpa [State.reserveGrant, *] using records, current, by rw [hres]; exact unchanged, by rw [hres]; exact held.trans Finset.subset_union_left⟩
-          · exact ⟨by simpa [State.reserveGrant, *] using records, current, unchanged, held⟩
-        · exact ⟨record, dispatch, unchanged, held⟩
+      simp only [step, State.reserveGrant] at records ⊢
+      split <;> try exact ⟨record, dispatch, unchanged, held⟩
+      split <;> try exact ⟨record, dispatch, unchanged, held⟩
+      rename_i fits; split
+      · have hres := s.reservation.reserve_state_of_success limit charge authorized eligible _ fits
+        exact ⟨by simpa [State.reserveGrant, *] using records, current, hres ▸ unchanged, hres ▸ held.trans Finset.subset_union_left⟩
+      · exact ⟨by simpa [State.reserveGrant, *] using records, current, unchanged, held⟩
     · simp only [step]; rw [s.replay limit charge authorized eligible _ _ _ _ record]; exact ⟨record, dispatch, unchanged, held⟩
 
 /-- A fresh comparison installs all requested holds. Independent operations
@@ -493,7 +491,7 @@ private theorem advance (s : Pool Op WorkerId Descriptor) (cmd : Command Op Work
   cases cmd with
   | reserve => exact .single (.reserve ..)
   | resolve => exact .single (.resolve ..)
-  | grant c => simp only [step, submit, Prod.map, id_eq]; split <;> first | exact .refl | (split <;> first | exact .single (.grant ..) | exact .refl)
+  | grant => simp only [step, submit, Prod.map, id_eq]; split <;> first | exact .refl | (split <;> first | exact .single (.grant ..) | exact .refl)
   | _ => exact .refl
 
 private theorem extends_log (pre post : List (Command Op WorkerId Descriptor)) :
@@ -522,9 +520,8 @@ private theorem available_iff {ledger : State Op WorkerId Descriptor} (path : Re
       | rejected => cases current <;> simp [available, row, StateOf.pendingDispatch, authority]
       | granted a =>
         have stamp := (State.assigned_iff path k a).mpr (by
-          unfold State.currentRecord StateOf.currentRecord at row; split at row
-          · contradiction
-          · next found => simp at row; obtain ⟨stored, rfl⟩ := row; exact ⟨_, _, found, stored⟩)
+          unfold State.currentRecord StateOf.currentRecord at row; split at row; · contradiction
+          next found => simp at row; exact ⟨_, _, found, row.1⟩)
         simp [authority, Authorized.EntryOf.assignment] at stamp; subst current
         simp [available, Authorized.StateOf.read, Authorized.StateOf.history, HistoryOf.read, authority, Authorized.EntryOf.observe, row, StateOf.pendingDispatch]
         exact ⟨by rintro ⟨h, rfl⟩; exact ⟨rfl, h⟩, by rintro ⟨rfl, h⟩; exact ⟨h, rfl⟩⟩
@@ -585,11 +582,8 @@ omit [DecidableEq Op] in
 private theorem exact_record (seen : lookup s c = some (.recorded r)) : s.ledger.records (c.key, c.operation) = some ⟨c.request, r⟩ := by
   unfold lookup State.lookupGrantReceipt StateOf.lookupGrantReceipt Record.classify at seen
   obtain ⟨⟨request, result⟩, stored, h⟩ := Option.map_eq_some_iff.mp seen
-  split at h
-  · contradiction
-  · split at h
-    · cases h; simp_all
-    · contradiction
+  split at h; · contradiction
+  split at h <;> simp_all
 
 local notation "Writer" => AuthorityHandoff.State (Command Op WorkerId Descriptor)
 

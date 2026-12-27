@@ -18,12 +18,6 @@ public inductive CatalogSource where
   | registry
   deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
 
-/-- Progress of a single operation. A cancelled decision is distinct from
-both failure and an observation that ended without a result. -/
-public inductive WorkStatus where
-  | running | pending | failed | succeeded | unconfirmed | cancelled
-  deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
-
 /-- An operation identity within one role and scheduling authority. -/
 public structure WorkKey where
   /-- Request identifier within the authority. -/
@@ -58,7 +52,7 @@ public structure ProposalObservation where
 observation on pending work and does not attest a live worker. -/
 public structure Work where
   /-- Observed operation status, if established. -/
-  status : Option WorkStatus := none
+  status : Option Status := none
   /-- Whether a current assignment was observed for pending work. -/
   assigned : Option Bool := none
   /-- Scheduling identity when known. -/

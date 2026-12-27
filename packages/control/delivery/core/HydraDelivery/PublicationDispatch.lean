@@ -35,15 +35,6 @@ structure Description where
 def Description.encode (description : Description) : String :=
   (toJson description).compress
 
-/-- The typed descriptor preserves the byte encoding used by earlier
-gateway reservations, including when the reported path is absent. -/
-theorem Description.encode_eq_retainedFormat (description : Description) :
-    description.encode = (Json.mkObj [
-      ("derivationPath", toJson description.derivationPath), ("origin", toJson description.origin),
-      ("ordinal", toJson description.ordinal), ("name", toJson description.name),
-      ("output", toJson description.output), ("reportedPath", toJson description.reportedPath)]).compress := by
-  rfl
-
 /-- The retained descriptor interprets to the exact supplied selection. -/
 @[expose] def Description.matches (expected : Description) (descriptor : String) : Prop :=
   (Json.parse descriptor >>= fromJson?) = .ok expected

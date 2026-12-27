@@ -42,16 +42,13 @@ public structure Prepared (inventory : List Request) where
 triggering one physical promotion. The provider freezes membership until
 the effect and validates the writer and candidate identities. -/
 public def check (inventory : List Request) (evidence : List Ready) : Option (Prepared inventory) :=
-  if covered : inventory ≠ [] ∧ (inventory.map Request.scope).Nodup ∧
-      (evidence.map Ready.request).Perm inventory then
-    some ⟨evidence, covered.1, covered.2.1, covered.2.2⟩
-  else none
+  if h : inventory ≠ [] ∧ (inventory.map Request.scope).Nodup ∧ (evidence.map Ready.request).Perm inventory then
+    some ⟨evidence, h.1, h.2.1, h.2.2⟩ else none
 
 /-- A checked batch contains evidence for the exact request of every affected
 scope. The full request includes its expected epoch, candidate and watermark. -/
 private theorem Prepared.readyFor {inventory : List Request} (prepared : Prepared inventory)
-    {request : Request} (affected : request ∈ inventory) :
-    ∃ evidence ∈ prepared.evidence, evidence.request = request :=
+    {request : Request} (affected : request ∈ inventory) : ∃ evidence ∈ prepared.evidence, evidence.request = request :=
   List.mem_map.mp (prepared.permutation.mem_iff.mpr affected)
 
 /-- If each retained cut denotes its closed scope and the applied observations
@@ -59,17 +56,17 @@ denote covering prefixes, one activation has the journal precondition of
 every affected scope. This covers the scopes independently. -/
 private theorem Prepared.permits_all {inventory : List Request} (prepared : Prepared inventory)
     (before : Request → AuthorityHandoff.State Entry) (journal : Request → Position → List Entry)
-    (closed : ∀ evidence ∈ prepared.evidence, (before evidence.request).admission = .fenced)
-    (oldEpoch : ∀ evidence ∈ prepared.evidence, (before evidence.request).authority.writer.epoch = evidence.request.expected.epoch)
-    (finalCut : ∀ evidence ∈ prepared.evidence, (before evidence.request).authority.protectedLog = journal evidence.request evidence.fence.watermark)
-    (appliedPrefix : ∀ evidence ∈ prepared.evidence, evidence.replayed.applied.Covers evidence.fence.watermark →
-      journal evidence.request evidence.fence.watermark <+: journal evidence.request evidence.replayed.applied) :
-    ∀ request ∈ inventory, ∃ evidence ∈ prepared.evidence, evidence.request = request ∧
+    (closed : ∀ e ∈ prepared.evidence, (before e.request).admission = .fenced)
+    (oldEpoch : ∀ e ∈ prepared.evidence, (before e.request).authority.writer.epoch = e.request.expected.epoch)
+    (finalCut : ∀ e ∈ prepared.evidence, (before e.request).authority.protectedLog = journal e.request e.fence.watermark)
+    (appliedPrefix : ∀ e ∈ prepared.evidence, e.replayed.applied.Covers e.fence.watermark →
+      journal e.request e.fence.watermark <+: journal e.request e.replayed.applied) :
+    ∀ request ∈ inventory, ∃ e ∈ prepared.evidence, e.request = request ∧
       (before request).admission = .fenced ∧
-      (before request).authority.CanPromote ⟨request.candidate.epoch, journal request evidence.replayed.applied⟩ := by
-  intro request affected; obtain ⟨evidence, member, rfl⟩ := prepared.readyFor affected
-  exact ⟨evidence, member, rfl, closed evidence member, oldEpoch evidence member ▸ Request.epoch_advances evidence.valid,
-    (finalCut evidence member).symm ▸ appliedPrefix evidence member evidence.replayedPosition⟩
+      (before request).authority.CanPromote ⟨request.candidate.epoch, journal request e.replayed.applied⟩ := by
+  intro request affected; obtain ⟨e, mem, rfl⟩ := prepared.readyFor affected
+  exact ⟨e, mem, rfl, closed e mem, oldEpoch e mem ▸ Request.epoch_advances e.valid,
+    (finalCut e mem).symm ▸ appliedPrefix e mem e.replayedPosition⟩
 
 /-- The supervisor pins one physical operation, its endpoints and the
 entire list of independent routes before accepting replay evidence. -/
@@ -99,13 +96,10 @@ including intermediate states before activation. -/
 public theorem Plan.frozen (held : Plan) (changes : List Plan) :
     held.Same (changes.foldl Plan.update held) := by
   induction changes generalizing held with
-  | nil => exact ⟨rfl, rfl, rfl, List.Perm.refl _⟩
+  | nil => exact ⟨rfl, rfl, rfl, .refl _⟩
   | cons next _ ih =>
-    simp only [List.foldl_cons, update]
-    split
-    · next same =>
-      obtain ⟨id, source, target, routes⟩ := ih next
-      exact ⟨same.1.trans id, same.2.1.trans source, same.2.2.1.trans target, same.2.2.2.trans routes⟩
+    simp only [List.foldl_cons, update]; split
+    · next same => obtain ⟨id, s, t, r⟩ := ih next; exact ⟨same.1.trans id, same.2.1.trans s, same.2.2.1.trans t, same.2.2.2.trans r⟩
     · exact ih held
 
 /-- A fresh promotion must target one standby. Writer-role observations
@@ -117,30 +111,21 @@ can be useful for recovery, but cannot justify another physical effect. -/
 /-- Recheck the retained inventory and the physical endpoints under the
 supervisor's activation lock. Compare evidence with the retained requests,
 even if a caller shortened both its proposed inventory and evidence. -/
-public def authorize (retained observed : Plan) (evidence : List Ready) :
-    Option (Prepared retained.routes) :=
-  if retained.Same observed ∧ !retained.transfer.isEmpty ∧
-      retained.source ≠ retained.target ∧ evidence.all retained.matches then
-    check retained.routes evidence
-  else none
+public def authorize (retained observed : Plan) (evidence : List Ready) : Option (Prepared retained.routes) :=
+  if retained.Same observed ∧ !retained.transfer.isEmpty ∧ retained.source ≠ retained.target ∧ evidence.all retained.matches then
+    check retained.routes evidence else none
 
 /-- The manager calls one activation on the retained physical pair. Route
 publication and subsequent admission remain separate per-scope effects. -/
-public def activate (retained observed : Plan) (evidence : List Ready)
-    (promote : Plan → IO α) : IO (Option α) :=
-  match authorize retained observed evidence with
-  | none => pure none
-  | some _ => some <$> promote retained
+public def activate (retained observed : Plan) (evidence : List Ready) (promote : Plan → IO α) : IO (Option α) :=
+  match authorize retained observed evidence with | none => pure none | some _ => some <$> promote retained
 
-variable {retained observed : Plan} {evidence : List Ready}
-  {prepared : Prepared retained.routes}
+variable {retained observed : Plan} {evidence : List Ready} {prepared : Prepared retained.routes}
 
 /-- One successful call invokes the retained switch. The supervisor must
 serialize and deduplicate physical effects across repeated calls. -/
-public theorem activate_checked (ok : authorize retained observed evidence = some prepared)
-    (promote : Plan → IO α) :
-    activate retained observed evidence promote = (some <$> promote retained) := by
-  simp [activate, ok]
+public theorem activate_checked (ok : authorize retained observed evidence = some prepared) (promote : Plan → IO α) :
+    activate retained observed evidence promote = (some <$> promote retained) := by simp [activate, ok]
 
 /-- An accepted switch pins all the observations to one pair, alongside
 the per-scope epoch, request, fence and watermark checks in `Prepared`. -/
@@ -148,11 +133,9 @@ public theorem authorized (ok : authorize retained observed evidence = some prep
     retained.Same observed ∧ prepared.evidence = evidence ∧
     ∀ e ∈ prepared.evidence, e.request.expected.writer = retained.source ∧
       e.request.candidate.writer = retained.target ∧ e.replayed.role = .standby := by
-  unfold authorize check at ok; split at ok
-  · rename_i valid; split at ok
-    · cases ok; exact ⟨valid.1, rfl, fun e he => by simpa [Plan.matches, and_assoc] using List.all_eq_true.mp valid.2.2.2 e he⟩
-    · contradiction
-  · contradiction
+  unfold authorize check at ok; split at ok <;> [rename_i valid; contradiction]
+  split at ok <;> [skip; contradiction]; cases ok
+  exact ⟨valid.1, rfl, fun e he => by simpa [Plan.matches, and_assoc] using List.all_eq_true.mp valid.2.2.2 e he⟩
 
 /-- At one physical handoff, every affected route has an exact
 pre-activation witness from that candidate and its own covered journal. -/
@@ -187,8 +170,7 @@ public theorem protected_read (ok : authorize retained observed evidence = some 
       next.CanAuthorize p.ready.request.candidate.epoch (journal p.activated.applied) ∧
       ∀ later, Relation.ReflTransGen AuthorityHandoff.State.Step closed later →
         ¬ later.CanUse p.ready.request.expected.epoch ∧ ∀ epoch current, later.CanAuthorize epoch current → snapshot <+: current := by
-  obtain ⟨same, rfl, bound⟩ := authorized ok
-  have present := prepared.permutation.mem_iff.mp (List.mem_map_of_mem member)
+  obtain ⟨same, rfl, bound⟩ := authorized ok; have present := prepared.permutation.mem_iff.mp (List.mem_map_of_mem member)
   obtain ⟨next, publish, route, _, applied⟩ := p.denotesPublish closed journal fenced epoch cut covers
   refine ⟨same.2.2.2.mem_iff.mp present, (bound _ member).2.1, next, publish, route, ?_, fun later path => ?_⟩
   · rw [← applied]; unfold AuthorityHandoff.State.route at route; split at route
@@ -201,12 +183,9 @@ public theorem protected_read (ok : authorize retained observed evidence = some 
 The supervisor retains the standby evidence and target incarnation before
 issuing the effect. It supplies a fresh authenticated observation of the
 writer on the verified history. This check has no promotion callback. -/
-public def confirm (pending : Request) (saved : Ready) (target actual : String)
-    (writer : Observation) : Option VerifiedPromotion :=
-  if pending = saved.request ∧ saved.replayed.role = .standby ∧
-      target ≠ "" ∧ actual = target then
-    verify ⟨saved.request, saved.fence, saved.replayed, writer⟩
-  else none
+public def confirm (pending : Request) (saved : Ready) (target actual : String) (writer : Observation) : Option VerifiedPromotion :=
+  if pending = saved.request ∧ saved.replayed.role = .standby ∧ target ≠ "" ∧ actual = target then
+    verify ⟨saved.request, saved.fence, saved.replayed, writer⟩ else none
 
 /-- Exact recovery requires the retained preparation and the same
 incarnation. Conversely a verified activation with those fields suffices
@@ -217,31 +196,26 @@ private theorem confirm_iff {pending : Request} {saved : Ready} {target actual :
       pending = saved.request ∧ saved.replayed.role = .standby ∧
       target ≠ "" ∧ actual = target ∧ p.ready = saved ∧ p.activated = writer := by
   unfold confirm; split
-  · next guard =>
+  · next g =>
     refine ⟨fun ok => ?_, fun ⟨_, _, _, _, rfl, rfl⟩ => verify_receipt p⟩
-    have receipt := receipt_of_verify ok
-    simp only [VerifiedPromotion.receipt, Receipt.mk.injEq] at receipt
+    have receipt := receipt_of_verify ok; simp only [VerifiedPromotion.receipt, Receipt.mk.injEq] at receipt
     rcases p with ⟨⟨_, _, _, _⟩, _⟩; cases saved; simp_all
-  · next rejected => exact iff_of_false (by simp) fun h => rejected ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
+  · next rej => exact iff_of_false (by simp) fun h => rej ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
 
 namespace Claim
 
 /-- One supervisor cell per exact protected preparation. The epoch is
 the current claimant generation. The observation records consumption.
 An unconsumed cell permits a fresh claim, even after a claimant exit. -/
-public def take (s : Cell Bool) : Option (Cell Bool) :=
-  if s.observation then none else some (s.install (s.epoch + 1))
+public def take (s : Cell Bool) : Option (Cell Bool) := if s.observation then none else some (s.install (s.epoch + 1))
 
 /-- Only a successful commit of this transition permits a physical send.
 Generation zero denotes a preparation with no claimant. -/
 public def consume (s : Cell Bool) (generation : Nat) : Option (Cell Bool) :=
-  if s.observation = false ∧ generation ≠ 0 ∧ generation = s.epoch then
-    some (s.publish generation true)
-  else none
+  if s.observation = false ∧ generation ≠ 0 ∧ generation = s.epoch then some (s.publish generation true) else none
 
 /-- Successful transitions of one retained cell. Refusals leave it unchanged. -/
-public def Step (before after : Cell Bool) : Prop :=
-  take before = some after ∨ ∃ g, consume before g = some after
+public def Step (before after : Cell Bool) : Prop := take before = some after ∨ ∃ g, consume before g = some after
 
 private theorem refines : Step ≤ Cell.Step := by
   intro before after h; rcases h with h | ⟨g, h⟩
@@ -252,13 +226,10 @@ private theorem refines : Step ≤ Cell.Step := by
 claimants, even if they resume before the new holder consumes its claim. -/
 private theorem takeover {before next : Cell Bool} (ok : take before = some next) :
     (consume next next.epoch).isSome ∧
-    ∀ later, Relation.ReflTransGen Step next later →
-      ∀ g ≤ before.epoch, consume later g = none := by
-  unfold take at ok; split at ok
-  · contradiction
-  · next available =>
-    cases ok
-    refine ⟨by simp [consume, Cell.install, available], fun later steps g older => ?_⟩
+    ∀ later, Relation.ReflTransGen Step next later → ∀ g ≤ before.epoch, consume later g = none := by
+  unfold take at ok; split at ok; · contradiction
+  next available =>
+    cases ok; refine ⟨by simp [consume, Cell.install, available], fun later steps g older => ?_⟩
     have le := Cell.epoch_le_of_steps (Relation.ReflTransGen.mono refines _ _ steps)
     simp [consume, Nat.ne_of_lt (Nat.lt_of_lt_of_le (Nat.lt_succ_of_le older) (Nat.le_trans (Nat.le_max_right _ _) le))]
 
@@ -268,10 +239,7 @@ private theorem consumed {before next later : Cell Bool} {g : Nat}
     (ok : consume before g = some next) (steps : Relation.ReflTransGen Step next later) :
     take later = none ∧ ∀ generation, consume later generation = none := by
   induction steps with
-  | refl =>
-    unfold consume at ok; split at ok
-    · rename_i valid; cases ok; simp [take, consume, Cell.publish, valid.2.2]
-    · contradiction
+  | refl => unfold consume at ok; split at ok <;> [ (rename_i valid; cases ok; simp [take, consume, Cell.publish, valid.2.2]); contradiction]
   | tail _ step ih => rcases step with ok | ⟨g, ok⟩ <;> [simp [ih.1] at ok; simp [ih.2 g] at ok]
 
 end Claim
@@ -289,14 +257,10 @@ public structure RouteCut where
 /-- Match an existing unpublished reservation and a previously closed reply
 gate. A freshly successful begin or close would change the observed state. -/
 @[expose] public def RouteCut.Holds (c : RouteCut) (e : Ready) : Prop :=
-  c.route = .pending e.request ∧
-  c.gate.scope = e.request.scope ∧ c.gate.writer = e.request.expected ∧
-  c.gate.closedBy = some e.request ∧
-  PartitionFence.check e.request ⟨e.request, c.gate.watermark⟩ c.exclusion = some e.fence
+  c.route = .pending e.request ∧ c.gate.scope = e.request.scope ∧ c.gate.writer = e.request.expected ∧
+  c.gate.closedBy = some e.request ∧ PartitionFence.check e.request ⟨e.request, c.gate.watermark⟩ c.exclusion = some e.fence
 
-public instance (c : RouteCut) (e : Ready) : Decidable (c.Holds e) := by
-  unfold RouteCut.Holds
-  infer_instance
+public instance (c : RouteCut) (e : Ready) : Decidable (c.Holds e) := by unfold RouteCut.Holds; infer_instance
 
 /-- One retained physical switch. The transfer key is fresh for this exact
 preparation. Logical route names alone cannot distinguish sibling processes. -/
@@ -363,20 +327,16 @@ public structure Consumed (s : Switch) where
 
 /-- Compare all route cuts, physical pins and the claimant under one
 supervisor lock. Persist the new cell and decision before sending. -/
-public def Switch.consume (s : Switch) (ticket : Ticket) (observed : Binding)
-    (cuts : String → RouteCut) : Option (Consumed s) := do
-  if h : ticket = s.ticket ∧ observed.sourcePin = s.binding.sourcePin ∧
-      observed.targetPin = s.binding.targetPin ∧ s.binding.sourcePin ≠ "" ∧
-      s.binding.targetPin ≠ "" ∧ s.binding.sourcePin ≠ s.binding.targetPin then
+public def Switch.consume (s : Switch) (ticket : Ticket) (observed : Binding) (cuts : String → RouteCut) : Option (Consumed s) := do
+  if h : ticket = s.ticket ∧ observed.sourcePin = s.binding.sourcePin ∧ observed.targetPin = s.binding.targetPin ∧
+      s.binding.sourcePin ≠ "" ∧ s.binding.targetPin ≠ "" ∧ s.binding.sourcePin ≠ s.binding.targetPin then
     match accepted : authorize s.binding.plan observed.plan s.evidence with
     | none => none
     | some prepared =>
       if guarded : ∀ e ∈ s.evidence, (cuts e.request.scope).Holds e then
         match consumed : Claim.consume s.cell ticket.generation with
         | none => none
-        | some cell =>
-          return ⟨observed, cuts, ticket, h.1, cell, prepared, accepted,
-            h.2.1, h.2.2.1, guarded, consumed⟩
+        | some cell => return ⟨observed, cuts, ticket, h.1, cell, prepared, accepted, h.2.1, h.2.2.1, guarded, consumed⟩
       else none
   else none
 
@@ -386,12 +346,8 @@ private theorem refused (ticket : Ticket) (seen : Binding) (cuts)
     (unavailable : Claim.consume s.cell ticket.generation = none) :
     s.consume ticket seen cuts = none := by
   unfold Switch.consume
-  split; swap; rfl
-  split; rfl
-  split; swap; rfl
-  split
-  · rfl
-  · rename_i decided; simp [unavailable] at decided
+  split; swap; rfl; split; rfl; split; swap; rfl
+  split; rfl; rename_i decided; simp [unavailable] at decided
 
 /-- A stale claimant cannot obtain a dispatch decision for this switch,
 even after any further claim transitions. -/
@@ -467,16 +423,13 @@ public theorem recovered {d : Consumed s} {seen : Binding} {writer : Observation
     s.binding.plan.Same seen.plan ∧ seen.sourcePin = s.binding.sourcePin ∧
       seen.targetPin = s.binding.targetPin ∧ p.ready ∈ s.evidence ∧
       p.activated = writer ∧ (d.cuts p.ready.request.scope).Holds p.ready := by
-  unfold recover at ok; split at ok
-  · rename_i matched
-    cases found : s.evidence.find? (fun e => decide (e.request = writer.request)) with
-    | none => simp [found] at ok
-    | some saved =>
-      simp only [found] at ok
-      obtain ⟨_, _, _, _, exactReady, exactWriter⟩ := confirm_iff.mp ok
-      have member : p.ready ∈ s.evidence := exactReady.symm ▸ List.mem_of_find?_eq_some found
-      exact ⟨matched.1, matched.2.1, matched.2.2, member, exactWriter, d.reserved _ member⟩
-  · contradiction
+  unfold recover at ok; split at ok <;> [rename_i m; contradiction]
+  cases found : s.evidence.find? (fun e => decide (e.request = writer.request)) with
+  | none => simp [found] at ok
+  | some saved =>
+    simp only [found] at ok; obtain ⟨_, _, _, _, rfl, rfl⟩ := confirm_iff.mp ok
+    have mem := List.mem_of_find?_eq_some found
+    exact ⟨m.1, m.2.1, m.2.2, mem, rfl, d.reserved _ mem⟩
 
 /-- An independently retained route still at this pending view can commit
 the confirmed writer and its own cutoff. Before commit a retry finds the
@@ -492,12 +445,9 @@ public theorem install {d : Consumed s} {seen : Binding} {writer : Observation}
       (route.install p).1 = .published p.receipt ∧
       installed.view = .active p.ready.request.candidate (d.cuts p.ready.request.scope).gate.watermark ∧
       installed.begin p.ready.request = (.completed p.receipt, installed) := by
-  obtain ⟨_, _, _, _, _, pending, _, _, _, checked⟩ := recovered ok
-  have snapshot := current.trans pending
-  have held : route.pending = some p.ready.request := by
-    unfold PromotionRoute.State.view at snapshot; split at snapshot <;> simp_all
-  obtain ⟨_, active, retryBefore, retryAfter⟩ :=
-    PromotionRoute.State.unobserved_install_recovery held unpublished matchesRoute
+  obtain ⟨_, _, _, _, _, pending, _, _, _, checked⟩ := recovered ok; have snapshot := current.trans pending
+  have held : route.pending = some p.ready.request := by unfold PromotionRoute.State.view at snapshot; split at snapshot <;> simp_all
+  obtain ⟨_, active, retryBefore, retryAfter⟩ := PromotionRoute.State.unobserved_install_recovery held unpublished matchesRoute
   rw [(PartitionFence.check_sound checked).2.2.1] at active
   exact ⟨retryBefore, (PromotionRoute.State.install_publishes held unpublished matchesRoute).1, active, retryAfter⟩
 
@@ -523,10 +473,8 @@ public theorem publish {d : Consumed s} {seen : Binding} {writer : Observation}
         ¬ later.CanUse p.ready.request.expected.epoch ∧
         ∀ epoch current, later.CanAuthorize epoch current → snapshot <+: current := by
   obtain ⟨same, _, _, member, rfl, pending, _, _, _, checked⟩ := recovered ok
-  obtain ⟨request, _, next⟩ := protected_read d.accepted p member read drain fenced epoch
-    journal (by rw [(PartitionFence.check_sound checked).2.2.1]; exact cut) covers
-  have retained := (authorized d.accepted).1.2.2.2.mem_iff.mpr request
-  exact ⟨same.2.2.2.mem_iff.mp retained, pending, next⟩
+  obtain ⟨request, _, next⟩ := protected_read d.accepted p member read drain fenced epoch journal (by rw [(PartitionFence.check_sound checked).2.2.1]; exact cut) covers
+  exact ⟨same.2.2.2.mem_iff.mp ((authorized d.accepted).1.2.2.2.mem_iff.mpr request), pending, next⟩
 
 end Consumed
 
@@ -551,12 +499,8 @@ variable {Entry : Type*}
 
 private theorem smaller {a b : Nat} (le : a ≤ b) (log : List (Batch Entry)) :
     through (through log b) a = through log a := by
-  unfold through
-  rw [List.filter_filter]
-  exact List.filter_congr fun x _ => by
-    by_cases h : x.stop ≤ a
-    · simp [h, h.trans le]
-    · simp [h]
+  unfold through; rw [List.filter_filter]
+  exact List.filter_congr fun x _ => by by_cases h : x.stop ≤ a <;> [simp [h, h.trans le]; simp [h]]
 
 /-- Agreement through a common boundary implies agreement at every earlier
 cut, even if it falls in a gap or inside the next transaction. -/
@@ -564,8 +508,7 @@ private theorem project_eq {source target : List (Batch Entry)} {common cut : Po
     (same : through source common.offset = through target common.offset)
     (covered : common.Covers cut) (scope : String) :
     project source scope cut = project target scope cut := by
-  have exactCut := congrArg (fun log => through log cut.offset) same
-  simp only [smaller covered.2] at exactCut; simp only [project, exactCut]
+  have exactCut := congrArg (fun log => through log cut.offset) same; simp only [smaller covered.2] at exactCut; simp only [project, exactCut]
 
 private theorem through_prefix {log : List (Batch Entry)}
     (ordered : log.Pairwise fun x y => x.stop < y.stop)
@@ -574,14 +517,11 @@ private theorem through_prefix {log : List (Batch Entry)}
   | nil => exact List.prefix_rfl
   | cons x xs ih =>
     obtain ⟨before, tail⟩ := List.pairwise_cons.mp ordered
-    by_cases included : x.stop ≤ a
-    · obtain ⟨suffix, eq⟩ := ih tail
-      exact ⟨suffix, by simpa [through, included, included.trans le] using congrArg (List.cons x) eq⟩
-    · have empty : through (x :: xs) a = [] := List.filter_eq_nil_iff.mpr fun y hy => by
-        rcases List.mem_cons.mp hy with rfl | mem
-        · simpa using included
-        · exact fun h => included ((before y mem).le.trans (of_decide_eq_true h))
-      rw [empty]; exact List.nil_prefix
+    by_cases h : x.stop ≤ a
+    · obtain ⟨suf, eq⟩ := ih tail; exact ⟨suf, by simpa [through, h, h.trans le] using congrArg (x :: ·) eq⟩
+    · have : through (x :: xs) a = [] := List.filter_eq_nil_iff.mpr fun y hy => by
+        rcases List.mem_cons.mp hy with rfl | mem <;> [simpa using h; exact fun h' => h ((before y mem).le.trans (of_decide_eq_true h'))]
+      rw [this]; exact List.nil_prefix
 
 /-- Position coverage yields an actual prefix in every projection. -/
 private theorem project_prefix {log : List (Batch Entry)}
@@ -650,12 +590,9 @@ private theorem covers (r : Replay d Entry) {closed : Request → AuthorityHando
       (r.history s.binding.targetPin).applied.Covers e.replayed.applied ∧
       (closed q).authority.CanPromote
         ⟨q.candidate.epoch, project (r.history s.binding.targetPin).log q.scope e.replayed.applied⟩ := by
-  intro q member
-  obtain ⟨e, he, eq, pending, excluded, denied, eligible⟩ := d.covers closed
-    (fun req => project (r.history s.binding.targetPin).log req.scope)
-    (fun e h => (old e h).1) (fun e h => (old e h).2.1)
-    (fun _ h => transferred old h)
-    (fun req => project_prefix (r.history s.binding.targetPin).ordered req.scope) q member
+  intro q member; obtain ⟨e, he, eq, pending, excluded, denied, eligible⟩ := d.covers closed
+    (fun req => project (r.history s.binding.targetPin).log req.scope) (fun e h => (old e h).1) (fun e h => (old e h).2.1)
+    (fun _ h => transferred old h) (fun req => project_prefix (r.history s.binding.targetPin).ordered req.scope) q member
   exact ⟨e, he, eq, pending, excluded, denied, r.standby e he, eligible⟩
 
 /-- The same candidate history interprets a later confirmation. A read
@@ -674,10 +611,8 @@ public theorem publish (r : Replay d Entry) {closed : Request → AuthorityHando
         ¬ later.CanUse p.ready.request.expected.epoch ∧ ∀ epoch current, later.CanAuthorize epoch current → snapshot <+: current := by
   obtain ⟨_, _, pin, member, _⟩ := Consumed.recovered ok; obtain ⟨fenced, epoch, _⟩ := old _ member
   obtain ⟨route, pending, next, step, live, auth, kept⟩ := Consumed.publish ok read drain fenced epoch
-    (project (r.history seen.targetPin).log p.ready.request.scope) (by rw [pin]; exact transferred old member)
-    (project_prefix (r.history seen.targetPin).ordered _)
-  exact ⟨route, pending, next, step, live, auth,
-    ((kept next (.single step)).2 _ _ auth).trans (project_prefix (r.history seen.targetPin).ordered _ applied), kept⟩
+    (project (r.history seen.targetPin).log p.ready.request.scope) (by rw [pin]; exact transferred old member) (project_prefix (r.history seen.targetPin).ordered _)
+  exact ⟨route, pending, next, step, live, auth, ((kept next (.single step)).2 _ _ auth).trans (project_prefix (r.history seen.targetPin).ordered _ applied), kept⟩
 
 end Replay
 
@@ -685,8 +620,7 @@ end Replay
 entry to a journal whose earlier projection was already visible. -/
 public theorem reordered :
     let log : List (Batch Nat) := [⟨64, [("a", 2)]⟩, ⟨32, [("a", 1)]⟩]
-    let a : Position := ⟨"cluster", 32⟩
-    let b : Position := ⟨"cluster", 64⟩
+    let a : Position := ⟨"cluster", 32⟩; let b : Position := ⟨"cluster", 64⟩
     b.Covers a ∧ ¬ project log "a" a <+: project log "a" b := by decide
 
 /-- With an extensible gate, admitting a fresh scope on a live writer occurs
@@ -700,10 +634,8 @@ public theorem extensible_scope_admitted (d : Consumed s) (edits : List Plan)
       freshScope.scope ∉ (edits.foldl Plan.update d.observed.plan).routes.map Request.scope ∧
       (∀ e ∈ s.evidence, (d.cuts e.request.scope).Holds e) ∧
       Claim.take later = none ∧
-      ∀ ticket seen cuts, ({s with cell := later} : Switch).consume ticket seen cuts = none := by
-  obtain ⟨same, locked, blocked⟩ := d.frozen edits history
-  refine ⟨same, ?_, d.reserved, locked, blocked⟩
-  intro member
-  exact live ((same.2.2.2.map Request.scope).mem_iff.mpr member)
+      ∀ ticket seen cuts, ({s with cell := later} : Switch).consume ticket seen cuts = none :=
+  let ⟨same, locked, blocked⟩ := d.frozen edits history
+  ⟨same, fun mem => live ((same.2.2.2.map Request.scope).mem_iff.mpr mem), d.reserved, locked, blocked⟩
 
 end Hydra.Completion.Promotion.SharedWriter

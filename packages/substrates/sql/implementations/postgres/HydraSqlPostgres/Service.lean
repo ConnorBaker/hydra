@@ -145,10 +145,14 @@ private def toPgParam : Hydra.Sql.SqlParam → Hydra.Sql.PostgresFfi.Param
   | .textArray vs => .textArray vs
 
 /-- Supply an interactive capability-typed `Hydra.Sql.Session` backed by the
-persistent `libpq` prepared-statement pool for `service`. -/
+persistent `libpq` prepared-statement pool for `service`. Fails closed when
+`useFfiClient service.psql` is false so custom wrapper scripts or
+`HYDRA_SQL_DISABLE_FFI` are never bypassed via direct `libpq` FFI. -/
 public def Service.session (service : Service) : Hydra.Sql.Session :=
   ⟨fun readOnly repeatableRead act => do
     service.validate
+    unless ← useFfiClient service.psql do
+      throw (IO.userError "Postgres.Service.session requires libpq FFI (psql executable without HYDRA_SQL_DISABLE_FFI)")
     Hydra.Sql.PostgresFfi.Pool.pooledTransactionCells service.serviceFile service.name
       (fun q exec => act ⟨fun sql ps => q sql (ps.map toPgParam), exec⟩)
       (readOnly := readOnly) (repeatableReadOnReadOnly := repeatableRead)⟩

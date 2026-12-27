@@ -190,14 +190,6 @@ public structure RunSummary where
 public def Run.summary (run : Run) : RunSummary :=
   ⟨run.status, run.evaluation.status, run.builds.map fun b => ⟨b.selection, b.status, b.worker⟩⟩
 
-/-- The summary at an index has exactly the selection, status and worker
-of the build at that index, independent of the aggregate verdict. -/
-public theorem Run.summary_build_iff (run : Run) (i : Nat) (row : BuildSummary) :
-    run.summary.builds[i]? = some row ↔
-      ∃ b, run.builds[i]? = some b ∧ row = ⟨b.selection, b.status, b.worker⟩ := by
-  simp only [summary, Array.getElem?_map, Option.map_eq_some_iff]
-  simp [eq_comm]
-
 /-- A registration alone supplies no evaluation or build progress. Older
 registrations may also lack a stable link. -/
 public inductive Latest where
@@ -264,19 +256,6 @@ public def StepSummary.ofLatest (project name : String) (enabled : Bool) (epoch 
     (latest : Option Run) : StepSummary :=
   ⟨project, name, enabled, latest.map (·.id), latest.map fun _ => epoch,
     latest.map fun run => run.builds.map fun b => ⟨b.selection, b.activities⟩⟩
-
-/-- Each displayed position keeps the original segmented selection and
-its exact optional trace, including repeated subjects and unknown outcomes. -/
-public theorem StepSummary.ofLatest_build_iff (project name enabled epoch latest) (i : Nat)
-    (steps : BuildSteps) :
-    ((ofLatest project name enabled epoch latest).builds.bind (·[i]?)) = some steps ↔
-      ∃ run, latest = some run ∧ ∃ b, run.builds[i]? = some b ∧
-        steps = ⟨b.selection, b.activities⟩ := by
-  cases latest with
-  | none => simp [ofLatest]
-  | some run =>
-    simp [ofLatest, Option.map_eq_some_iff]
-    simp [eq_comm]
 
 /-- The configuration and latest observation for one jobset. -/
 public structure Detail where

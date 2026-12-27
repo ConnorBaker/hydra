@@ -100,11 +100,9 @@ public theorem sweep_iff :
       Nonempty (Pass route journal history s results t) := by
   unfold sweep; constructor
   · intro run
-    obtain ⟨sender, a, opened, run⟩ := EIO.bind_ok run
-    obtain ⟨_, b, connected, run⟩ := EIO.bind_ok run
+    obtain ⟨sender, a, opened, run⟩ := EIO.bind_ok run; obtain ⟨_, b, connected, run⟩ := EIO.bind_ok run
     obtain ⟨inbox, resumed, rfl⟩ := Subscription.opened.mp connected
-    obtain ⟨_, c, read, done⟩ := EIO.bind_ok run
-    obtain ⟨rfl, rfl⟩ := IO.ofExcept_ok done
+    obtain ⟨_, c, read, done⟩ := EIO.bind_ok run; obtain ⟨rfl, rfl⟩ := IO.ofExcept_ok done
     exact ⟨⟨sender, inbox, a, b, opened, resumed, EIO.lift_BaseIO_ok read⟩⟩
   · rintro ⟨pass⟩
     erw [EIO.bind_of_ok _ pass.resumed, EIO.bind_of_ok _ (Subscription.opened.mpr ⟨_, pass.connected, rfl⟩),
@@ -235,8 +233,7 @@ public theorem answered (v : Visit row) (target : row.binding.destination = row.
   obtain ⟨a, b, result, tried, member⟩ := (v.pass.retry_iff row owed read full unique).2.2 rfl
   obtain ⟨ready, i, j, status, downstream, pending, recorded, ok, checked⟩ := contact a b result tried member
   obtain ⟨reply, t, submitted⟩ := responsive a ready ⟨i, j, status, downstream, pending, recorded, ok, checked⟩
-  have h : attempt v.sender (BuildDecisions.receiver row.id.1.history row.id.2 v.inbox) row a = .ok (.acknowledgement reply) t :=
-    BuildDecisions.acknowledgement_iff.mpr ⟨rfl, rfl, target, i, j, ready, status, downstream, pending, recorded, ok, checked, submitted⟩
+  have h := BuildDecisions.acknowledgement_iff.mpr ⟨rfl, rfl, target, i, j, ready, status, downstream, pending, recorded, ok, checked, submitted⟩
   change (attempt v.sender (BuildDecisions.receiver row.id.1.history row.id.2 v.inbox) row).toBaseIO a = _ at tried
   rw [EIO.toBaseIO_eq_ok.mpr h] at tried; cases tried; exact ⟨reply, member⟩
 
@@ -244,8 +241,7 @@ private theorem kept {initial : History} (v : Visit row) {receipt : Row}
     (known : initial row.id = some ⟨row.binding, some receipt⟩) (steps : Relation.ReflTransGen Runtime.Update initial v.state) :
     v.state row.id = some ⟨row.binding, some receipt⟩ ∧ row.id ∉ v.results.map Prod.fst := by
   obtain ⟨_, _, read, full, unique⟩ := v.inventory
-  have ⟨same, _, omitted⟩ := Runtime.retained_receipt row known steps read full unique v.pass.reconciled
-  exact ⟨same, omitted⟩
+  exact (Runtime.retained_receipt row known steps read full unique v.pass.reconciled).imp_right And.right
 
 /-- A joint opportunity while pending records the receipt or replays
 a concurrent submission. The next inventory retains the exact evidence. -/
@@ -258,13 +254,11 @@ public theorem progress (v next : Visit row) (target : row.binding.destination =
   obtain ⟨receipt, hit⟩ := Inbox.present (row := row) ⟨none, owed⟩ before
   cases receipt with
   | none =>
-    have ack : (writing.acknowledge row.id row.binding row).2 row.id = some ⟨row.binding, some row⟩ := by
-      simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, hit]
-    exact ⟨⟨reply, member, .inl (by rw [← answer]; simp [TwoStageLedger.Keyed.State.acknowledge, hit])⟩, next.kept ack after⟩
+    exact ⟨⟨reply, member, .inl (by rw [← answer]; simp [TwoStageLedger.Keyed.State.acknowledge, hit])⟩,
+      next.kept (by simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, hit]) after⟩
   | some r =>
-    have ack : (writing.acknowledge row.id row.binding row).2 row.id = some ⟨row.binding, some r⟩ := by
-      simp [TwoStageLedger.Keyed.State.acknowledge, hit]
-    obtain ⟨latest, skip⟩ := next.kept ack after; obtain rfl := canonical r latest
+    obtain ⟨latest, skip⟩ := next.kept (receipt := r) (by simp [TwoStageLedger.Keyed.State.acknowledge, hit]) after
+    obtain rfl := canonical r latest
     exact ⟨⟨reply, member, .inr (by rw [← answer]; simp [TwoStageLedger.Keyed.State.acknowledge, hit])⟩, latest, skip⟩
 
 /-- From any pending cut, recurring joint opportunities suffice for permanent
@@ -306,7 +300,7 @@ private def sample (s : World) (cause : IO.Error) (write admit : Bool) : Visit i
   inventory := by
     refine ⟨[item], s, EIO.pure_eq .., fun r => ?_, by simp⟩; rw [TwoStageLedger.Keyed.State.mem_pending_iff]
     by_cases eq : r.id = item.id
-    · cases r with | mk id binding => dsimp only at eq; subst id; simp [waiting, item, eq_comm]
+    · cases r; dsimp only at eq; subst eq; simp [waiting, item, eq_comm]
     · simp [waiting, Function.update, eq]; exact fun h => eq (congrArg Occurrence.id h)
 
 private def stalled (s : World) (cause : IO.Error) (write : Bool) := sample s cause write (!write)
@@ -354,8 +348,7 @@ public theorem alternating (s : World) (cause : IO.Error) :
   have verified : ∀ a, (stalled s cause false).Verified a a :=
     fun a => ⟨a, a, .replayed, none, EIO.pure_eq .., EIO.pure_eq .., .inr rfl, EIO.pure_eq ..⟩
   refine ⟨item, fun i => stalled s cause (i % 2 == 0), rfl,
-    fun i => ⟨by change waiting item.id = _; simp [waiting], by simp [stalled, sample],
-      fun _ m => by simp [stalled, sample] at m⟩,
+    fun i => ⟨by change waiting item.id = _; simp [waiting], by simp [stalled, sample], fun _ m => by simp [stalled, sample] at m⟩,
     fun _ _ _ => .refl,
     frequently_atTop.mpr fun n => ⟨2*n+1, by omega, by
       dsimp only; rw [show ((2*n+1) % 2 == 0) = false by simp]
@@ -447,14 +440,12 @@ public theorem empty (row : Row) : Canonical (fun _ => none) row := by
 private theorem acknowledge_exact {state : History} {other : Row} (known : Canonical state row) :
     Canonical (state.acknowledge other.id other.binding other).2 row := by
   intro evidence hit; unfold TwoStageLedger.Keyed.State.acknowledge at hit
-  split at hit; · exact known evidence hit
-  split at hit; · exact known evidence hit
-  next same =>
-    split at hit
-    · by_cases key : row.id = other.id
-      · simp [TwoStageLedger.Keyed.updateEntry, key] at hit; cases row; cases other; simp_all
-      · exact known evidence (by simpa [TwoStageLedger.Keyed.updateEntry, key] using hit)
-    · exact known evidence hit
+  repeat (split at hit; · exact known evidence hit)
+  split at hit
+  · by_cases key : row.id = other.id
+    · simp [TwoStageLedger.Keyed.updateEntry, key] at hit; cases row; cases other; simp_all
+    · exact known evidence (by simpa [TwoStageLedger.Keyed.updateEntry, key] using hit)
+  · exact known evidence hit
 
 /-- For each key, any finite interleaving preserves a clean prior state.
 No assumptions about receipts at other keys are needed. -/
@@ -463,14 +454,13 @@ public theorem preserved (known : Canonical initial row)
   induction steps with
   | refl => exact known
   | tail _ step ih =>
-    cases step with
-    | publish other =>
-      intro evidence hit; unfold TwoStageLedger.Keyed.State.record at hit; split at hit
-      · by_cases key : row.id = other.id
-        · simp [TwoStageLedger.Keyed.updateEntry, key] at hit
-        · exact ih evidence (by simpa [TwoStageLedger.Keyed.updateEntry, key] using hit)
-      · exact ih evidence hit
-    | submit _ _ verified => rw [exact_receipt verified]; exact acknowledge_exact ih
+  cases step with
+  | publish other =>
+    intro evidence hit; unfold TwoStageLedger.Keyed.State.record at hit; split at hit
+    · by_cases key : row.id = other.id; · simp [TwoStageLedger.Keyed.updateEntry, key] at hit
+      exact ih evidence (by simpa [TwoStageLedger.Keyed.updateEntry, key] using hit)
+    · exact ih evidence hit
+  | submit _ _ verified => rw [exact_receipt verified]; exact acknowledge_exact ih
 
 private theorem updates (steps : Relation.ReflTransGen Step initial later) :
     Relation.ReflTransGen Runtime.Update initial later :=
@@ -491,9 +481,8 @@ public theorem recurring (runs : Nat → Visit row) (target : row.binding.destin
   have path (i j : Nat) (le : i ≤ j) : Relation.ReflTransGen Step (runs i).state (runs j).state := by
     induction le with | refl => exact .refl | step _ ih => exact ih.trans (writers _)
   refine Visit.recurring runs target (fun i j le => updates (path i j le)) sound (fun i evidence hit => ?_) opportunities start owed
-  rcases le_total start i with after | before
-  · exact preserved (pending owed) (path start i after) evidence hit
-  · have prior := Runtime.retained (updates (path i start before)) hit; simp [owed] at prior
+  exact (le_total start i).elim (fun h => preserved (pending owed) (path start i h) evidence hit)
+    (fun h => by have prior := Runtime.retained (updates (path i start h)) hit; simp [owed] at prior)
 
 /-- Recover the sender outcome from a replacement sweep, even without
 a reply to the original submission. A pending key can change during
@@ -516,9 +505,9 @@ public theorem replacement (v : Visit row) (owed : initial row.id = some ⟨row.
   obtain ⟨_, keys, retry⟩ := v.pass.retry_iff row hit read complete unique
   cases receipt with
   | none =>
-    refine .inl ⟨retry rfl, hit, fun sender inbox s u lookup => ?_⟩
-    rw [hit] at lookup; dsimp only; unfold BuildDecisions.retained
-    rw [EIO.bind_of_ok _ lookup, ite_eq_right (by simp)]; exact EIO.pure_eq _ _
+    exact .inl ⟨retry rfl, hit, fun _ _ _ _ lookup => by
+      rw [hit] at lookup; dsimp only; unfold BuildDecisions.retained
+      rw [EIO.bind_of_ok _ lookup, ite_eq_right (by simp)]; exact EIO.pure_eq _ _⟩
   | some evidence =>
     have eq := preserved (pending owed) writers evidence hit; subst evidence
     refine .inr ⟨(fun member => by cases keys.mp member), hit, by simp [TwoStageLedger.Keyed.State.acknowledge, hit],

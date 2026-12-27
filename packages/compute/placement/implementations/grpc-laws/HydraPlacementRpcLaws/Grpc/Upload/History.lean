@@ -63,7 +63,8 @@ private theorem push_exact {selected next : Rows} {page : Page}
     rename_i eqs; simp only [Bool.and_eq_true, beq_iff_eq] at eqs
     obtain ⟨⟨⟨a, b⟩, c⟩, d⟩ := eqs
     refine ⟨by rw [← a, ← b, ← c, ← d], ?_⟩
-    split at ok; rename_i bounds; exact ⟨bounds.1, (Except.ok.inj ok).symm⟩; contradiction
+    split at ok; · rename_i bounds; exact ⟨bounds.1, (Except.ok.inj ok).symm⟩
+    contradiction
 
 private theorem collect_exact {selected : Rows}
     (ok : reconstructFrom token snapshot extent selected pages = .ok plan) :
@@ -78,8 +79,7 @@ private theorem collect_exact {selected : Rows}
     split at ok; swap; · contradiction
     cases ok; exact ⟨‹_›, by simp, ‹_›, rfl, ‹_›⟩
   | cons page tail ih =>
-    simp only [reconstructFrom] at ok
-    split at ok; · contradiction
+    simp only [reconstructFrom] at ok; split at ok; · contradiction
     obtain ⟨echoed, progress, rfl⟩ := push_exact (page := page) ‹_›
     obtain ⟨aligned, exactRows, rest⟩ := ih ok
     exact ⟨⟨echoed, progress, by simpa using aligned⟩, by simpa using exactRows, rest⟩
@@ -157,8 +157,7 @@ public theorem finish_compute_iff {now extent : Nat} {e next : Entry} {pages : A
       extent = e.header.requestCount ∧
       (∃ bytes, e.phase = .receiving bytes extent pages) ∧
       next = ⟨e.header, now, .planning⟩ := by
-  rcases e with ⟨header, touched, phase⟩
-  cases phase with
+  rcases e with ⟨header, touched, phase⟩; cases phase with
   | receiving bytes offset accepted =>
     by_cases h : extent = header.requestCount
     · subst extent; by_cases o : offset = header.requestCount <;> simp [finish, o, eq_comm]
@@ -216,17 +215,16 @@ private theorem Step.preserves {h : Header} {known : Option Outcome} {a b : Opti
   | append => simp [sealedAt] at prior
   | read => exact prior
   | released | expired => trivial
-  | @close t extent e action next accepted =>
-    rcases e with ⟨_, _, phase⟩
-    cases phase with
+  | @close _ _ e _ _ accepted =>
+    rcases e with ⟨_, _, phase⟩; cases phase with
     | receiving => simp [sealedAt] at prior
     | planning => unfold finish at accepted; split at accepted <;> contradiction
     | finished =>
       unfold finish at accepted; split at accepted; swap; · contradiction
       simp at accepted; rw [← accepted.2]; exact prior
-  | @returned t e result next accepted =>
+  | @returned _ e _ _ accepted =>
     rcases e with ⟨_, _, phase⟩; cases phase <;> simp [complete] at accepted
-    subst next; exact ⟨prior.1, .inl prior.2⟩
+    subst_vars; exact ⟨prior.1, .inl prior.2⟩
 
 private theorem across {h : Header} {known : Option Outcome} {a b : Option Entry}
     (trace : Relation.ReflTransGen Step a b) (first : sealedAt h known a) :
@@ -334,16 +332,16 @@ private theorem loop_trace {fuel : Nat}
   induction fuel generalizing selected before with
   | zero => exact done_ok (env := { call, token, snapshot }) ok
   | succ fuel ih =>
-    by_cases hdone : selected.size = extent
-    · rw [loop] at ok; simp only [hdone, ↓reduceIte] at ok; exact done_ok (env := { call, token, snapshot }) ok
-    · rw [loop] at ok; simp only [hdone, ↓reduceIte] at ok
+    rw [loop] at ok; by_cases hdone : selected.size = extent
+    · simp only [hdone, ↓reduceIte] at ok; exact done_ok (env := { call, token, snapshot }) ok
+    · simp only [hdone, ↓reduceIte] at ok
       change (readStep extent selected fuel { call, token, snapshot }).run before = .ok (.ok plan) after at ok
       unfold readStep at ok; apply Triple.of_ExceptT_ok ok; vcgen; simp_all [callMethod]
       obtain ⟨rows, batch, accepted⟩ := Response.push_decoded ‹Response.push token snapshot extent selected _ _ = .ok _›
       have appended := (Response.push_exact (page := ⟨_, rows⟩) accepted).2.2
       obtain ⟨tail, chain, final⟩ := ih ‹(loop extent _ fuel _).run _ = .ok (.ok plan) after›
       exact ⟨⟨_, rows⟩ :: tail, .cons ‹call "Read" _ before = .ok (.ok _) _› ‹decode _ = .ok _› batch
-          (by simpa [appended] using chain), by simpa only [Response.reconstructFrom, accepted] using final⟩
+        (by simpa [appended] using chain), by simpa only [Response.reconstructFrom, accepted] using final⟩
 
 end
 
@@ -380,9 +378,8 @@ private theorem gather_prefix (rows : Array ByteArray) (overhead limit offset : 
     · rename_i bound; dsimp only; split
       · exact ⟨0, by simp, rfl⟩
       · obtain ⟨n, le, eq⟩ := ih (offset + 1) (acc ++ rows[offset])
-        refine ⟨n + 1, Nat.succ_le_succ le, ?_⟩
-        rw [List.drop_eq_getElem_cons (show offset < rows.toList.length by simpa using bound)]
-        simpa using eq
+        exact ⟨n + 1, Nat.succ_le_succ le, by
+          rw [List.drop_eq_getElem_cons (show offset < rows.toList.length by simpa using bound)]; simpa using eq⟩
     · exact ⟨0, by simp, rfl⟩
 
 /-- Every packed payload is a contiguous prefix of the remaining encoded
@@ -461,14 +458,11 @@ private theorem slices (codec : Codec snapshot retained)
       source prior a history pos (by have := following.within_budget; change 0 < rows.size at positive; change pos + rows.size + tail.length ≤ extent at this; omega)
         cursor payload b range bytes recv decoded
     rw [(Lifetime.finished_stable steps).2] at found; cases found; change range = _ at echoed
-    have more := append_trace history (by simpa [cursor] using (.cons recv decoded batch .nil : Read.Trace call token snapshot pos a [⟨range, rows⟩] b))
-    have laterSlices := (ih following more (by simp [cursor])).1
-    refine ⟨fun page hp i hi => ?_, fun first _ => ?_⟩
-    · rcases List.mem_cons.mp hp with rfl | hp
-      · simp only [echoed] at hi; obtain rfl := Nat.repr_injective hi; rw [packed] at batch; exact decode_pack codec batch
-      · exact laterSlices page hp i hi
-    · specialize total first; rw [echoed] at total
-      simpa [encodeRows] using (Nat.repr_injective (m := extent) (n := (encodeRows retained).size) total)
+    have laterSlices := (ih following (append_trace history (by simpa [cursor] using (.cons recv decoded batch .nil : Read.Trace call token snapshot pos a [⟨range, rows⟩] b))) (by simp [cursor])).1
+    exact ⟨fun page hp i hi => (List.mem_cons.mp hp).elim
+        (fun h => by subst h; simp only [echoed] at hi; obtain rfl := Nat.repr_injective hi; rw [packed] at batch; exact decode_pack codec batch)
+        (fun hp => laterSlices page hp i hi),
+      fun first _ => by specialize total first; rw [echoed] at total; simpa [encodeRows] using (Nat.repr_injective (m := extent) (n := (encodeRows retained).size) total)⟩
 
 /-- Successful reads from one generation recover the producer's plan and
 realize its placement exchange. Only a zero declaration needs independent
@@ -485,11 +479,7 @@ public theorem delivered {produces : Placement.Service.Producer}
   obtain ⟨pages, chain, accepted⟩ := Read.readPlan_trace ok
   have aligned := (Response.reconstruct_exact accepted).1
   obtain ⟨faithful, checked⟩ := slices codec source chain aligned .nil rfl
-  have count : extent = retained.selected.size := by
-    by_cases h : pages = []
-    · subst pages; exact aligned.symm.trans (empty aligned.symm).symm
-    · exact checked rfl h
-  rw [count] at accepted
+  rw [show extent = retained.selected.size from if h : pages = [] then by subst pages; exact aligned.symm.trans (empty aligned.symm).symm else checked rfl h] at accepted
   exact ⟨Response.retained_eq accepted id faithful, Response.delivered accepted id faithful produced⟩
 
 end Hydra.Scheduler.Grpc.Upload.Delivery
@@ -541,9 +531,8 @@ private theorem extend {limit n : Nat} {ps : Array Page} {rows : Array Snapshot.
     Edit.Aligned limit (n + rows.size) (ps.push ⟨n, rows.toList⟩) := by
   obtain ⟨_, parts, ordered, rfl, nonempty⟩ := aligned
   refine ⟨bound, parts ++ [rows.toList], by rw [Array.toList_push, ordered, position_push], by simp, fun part mem => ?_⟩
-  rcases List.mem_append.mp mem with old | last
-  · exact nonempty part old
-  · obtain rfl := List.mem_singleton.mp last; exact List.length_pos_iff.mpr (by simpa [Array.isEmpty_iff] using positive)
+  exact (List.mem_append.mp mem).elim (nonempty part) fun h => by
+    obtain rfl := List.mem_singleton.mp h; exact List.length_pos_iff.mpr (by simpa [Array.isEmpty_iff] using positive)
 
 private def Edit.Extends (prior later : Option Entry) : Prop :=
   ∀ h t b n ps, later = some ⟨h, t, .receiving b n ps⟩ →
@@ -557,9 +546,8 @@ private theorem same_entry {e : Option Entry} : Edit.Extends e e :=
 private theorem kept_sweep (table : Entries) (token : String) (now idle : Nat) :
     Edit.Extends table[token]? (Lifetime.sweep table now idle)[token]? := by
   rw [Lifetime.lookup_sweep]; intro h t b n ps found
-  cases e : table[token]? <;> simp only [e, Option.filter] at found
-  · cases found
-  · split at found <;> [exact same_entry _ _ _ _ _ found; cases found]
+  cases e : table[token]? <;> simp only [e, Option.filter] at found; · cases found
+  split at found <;> [exact same_entry _ _ _ _ _ found; cases found]
 
 private theorem Edit.Extends.trans {a b c : Option Entry}
     (left : Edit.Extends a b) (right : Edit.Extends b c) : Edit.Extends a c := fun h t cost n ps found =>
@@ -660,17 +648,16 @@ private theorem accepted_step {op : Edit α} {result : α}
     simp [Std.ExtTreeMap.getElem?_insert, Ne.symm same]; exact ⟨.refl, same_entry⟩
   | close _ => obtain ⟨_, _, _, found, _, close, _, rfl⟩ := close_run_ok ok; exact inserted found (.close close) (close_keeps close)
   | publish _ _ => obtain ⟨_, _, found, complete, _, rfl⟩ := publish_run_ok ok; exact inserted found (.returned complete) (return_keeps complete)
+  | read _ => obtain ⟨_, _, _, _, found, _, _, _, rfl⟩ := read_run_ok ok; exact inserted found .read (by simp [Edit.Extends])
   | release key =>
     obtain ⟨_, found, released, _, rfl⟩ := release_run_ok ok
     by_cases eq : token = key
     · subst token; rw [found, Std.ExtTreeMap.getElem?_erase_self]; exact ⟨.single (.released released), by simp [Edit.Extends]⟩
     · simp [Std.ExtTreeMap.getElem?_erase, Ne.symm eq]; exact ⟨.refl, same_entry⟩
-  | read _ => obtain ⟨_, _, _, _, found, _, _, _, rfl⟩ := read_run_ok ok; exact inserted found .read (by simp [Edit.Extends])
   | append _ _ =>
     obtain ⟨_, _, _, _, _, _, _, found, _, _, nonempty, hbr⟩ := append_run_ok ok
-    rcases hbr with ⟨_, rfl, _⟩ | ⟨rfl, bound, rfl⟩
-    · exact inserted found .append fun _ _ _ _ _ hf => by cases hf; exact ⟨_, _, _, _, rfl, fun _ h => h, id⟩
-    · exact inserted found .append fun _ _ _ _ _ hf => by cases hf; exact ⟨_, _, _, _, rfl, fun _ h => by simp [h], extend nonempty bound⟩
+    rcases hbr with ⟨_, rfl, _⟩ | ⟨rfl, bound, rfl⟩ <;>
+      exact inserted found .append fun _ _ _ _ _ hf => by cases hf; exact ⟨_, _, _, _, rfl, fun _ h => by simp [h], by first | exact id | exact extend nonempty bound⟩
 
 private theorem Edit.history_both (history : ReflTransGen (Change policy token) table next) :
     ReflTransGen Step table[token]? next[token]? ∧ Edit.Extends table[token]? next[token]? := by
@@ -678,8 +665,9 @@ private theorem Edit.history_both (history : ReflTransGen (Change policy token) 
   | refl => exact ⟨.refl, same_entry⟩
   | tail _ change ih => cases change with
     | failed => exact ⟨ih.1.trans (Lifetime.sweep_steps ..), ih.2.trans (kept_sweep _ _ _ _)⟩
-    | accepted _ ok same => have s := accepted_step ok same
-                            exact ⟨(ih.1.trans (Lifetime.sweep_steps ..)).trans s.1, (ih.2.trans (kept_sweep _ _ _ _)).trans s.2⟩
+    | accepted _ ok same =>
+      have s := accepted_step ok same
+      exact ⟨(ih.1.trans (Lifetime.sweep_steps ..)).trans s.1, (ih.2.trans (kept_sweep _ _ _ _)).trans s.2⟩
 
 /-- Every intervening edit projects to the lifetime relation. In particular
 a lost reply does not erase either the sweep or the successful edit. -/
@@ -779,13 +767,11 @@ public theorem read_after_edit_history {policy : Policy} {token : String} {table
       plan = retained ∧ Placement.Service.Delivered produces snapshot plan := by
   obtain ⟨sameHeader, samePhase⟩ := finished_plan_immutable initial history found
   have source' : Delivery.Matched call token snapshot start extent
-      ⟨header, later.touched, .finished (.ok (encodeRows retained))⟩ := by
-    intro prior world hprior offset hoff hlen payload w range bytes hcall hdec
-    obtain ⟨final, rows, overhead, limit, hsteps, hphase, htot, hpack⟩ :=
-      source prior world hprior offset hoff hlen payload w range bytes hcall hdec
+      ⟨header, later.touched, .finished (.ok (encodeRows retained))⟩ := fun prior world hp offset hoff hlen payload w range bytes hc hd => by
+    obtain ⟨final, rows, overhead, limit, hs, hph, htot, hpk⟩ := source prior world hp offset hoff hlen payload w range bytes hc hd
     have hEq : (some later : Option Entry) = some ⟨header, later.touched, .finished (.ok (encodeRows retained))⟩ := by
-      congr 1; rcases later with ⟨lh, lt, lp⟩; dsimp only at sameHeader samePhase; subst lh; subst lp; rfl
-    exact ⟨final, rows, overhead, limit, hEq ▸ hsteps, hphase, htot, hpack⟩
+      congr 1; rcases later with ⟨lh, lt, lp⟩; dsimp only at sameHeader samePhase; subst lh lp; rfl
+    exact ⟨final, rows, overhead, limit, hEq ▸ hs, hph, htot, hpk⟩
   obtain ⟨eq, delivered⟩ := Delivery.delivered ok produced id codec source' empty
   exact ⟨sameHeader, samePhase, eq, delivered⟩
 

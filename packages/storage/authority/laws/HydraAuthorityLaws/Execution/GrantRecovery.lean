@@ -116,14 +116,12 @@ public theorem decisions_subset_steps {before after : State}
   induction steps with
   | refl => exact Set.Subset.rfl
   | @tail b _ prev step ih =>
-    refine ih.trans ?_
-    cases step with
+    refine ih.trans ?_; cases step with
     | reserve key => rw [history_reserve]; exact HistoryOf.decisions_subset_reserve _ key
     | assign => rw [history_assign]
     | resolve key assignment outcome =>
       have h := congrArg Prod.snd (resolve_history b key assignment outcome)
-      dsimp only at h; split at h <;> rw [h]
-      exact HistoryOf.decisions_subset_resolve _ key outcome
+      dsimp only at h; split at h <;> rw [h]; exact HistoryOf.decisions_subset_resolve _ key outcome
 
 /-- Project terminal decisions to a `WithReceipts.Map`. -/
 @[expose] public def receipts (state : State) : WithReceipts.Map Key Assignment Outcome :=
@@ -154,8 +152,7 @@ private theorem receipts_update {s : State} {key : Key} (target : Key) {rec entr
         first | exact h | (split <;> first | exact h | exact receipts_update target h (by simp [atTarget]))
     | resolve target assignment outcome =>
       cases atTarget : before target <;> simp [StateOf.resolve, atTarget] at h ⊢ <;>
-        first | exact h |
-          (split <;> (try split) <;> first | exact h | exact receipts_update target h (by simp [atTarget]))
+        first | exact h | (split <;> (try split) <;> first | exact h | exact receipts_update target h (by simp [atTarget]))
 
 /-- A recorded terminal assignment and outcome survive any finite sequence of steps. -/
 public theorem terminal_survives_steps {before after : State}
@@ -242,17 +239,11 @@ public theorem authority_steps {before after : State OperationId Claimant Descri
   | tail _ step ih =>
     refine ih.trans ?_
     cases step with
-    | reserve key => exact .single (.reserve _ key)
+    | reserve => exact .single (.reserve _ _)
     | grant key _ request =>
-      unfold State.grant StateOf.grant; split
-      · exact .single (.assign _ key request.expected)
-      · exact .refl
+      unfold State.grant StateOf.grant; split <;> [exact .single (.assign _ key request.expected); exact .refl]
     | resolve key _ assignment outcome =>
-      unfold State.resolve StateOf.resolve; split
-      · exact .refl
-      · split
-        · exact .single (.resolve _ key assignment outcome)
-        · exact .refl
+      unfold State.resolve StateOf.resolve; split <;> [exact .refl; (split <;> [exact .single (.resolve _ key assignment outcome); exact .refl])]
 
 /-- Finite-step receipt preservation witness for recoverable grant states. -/
 @[expose] public def receiptsHom :
@@ -264,15 +255,11 @@ public theorem authority_steps {before after : State OperationId Claimant Descri
     cases step with
     | reserve => exact recorded
     | grant key operation request =>
-      unfold State.grant StateOf.grant; split
-      · rename_i fresh
-        simpa [StateOf.remember, WithReceipts.updateKey, show op ≠ (key, operation) from
-          fun same => by rw [same, fresh] at recorded; contradiction] using recorded
-      · exact recorded
-    | resolve =>
-      unfold State.resolve StateOf.resolve; split
-      · exact recorded
-      · split <;> exact recorded
+      unfold State.grant StateOf.grant; split <;> [skip; exact recorded]
+      rename_i fresh
+      simpa [StateOf.remember, WithReceipts.updateKey, show op ≠ (key, operation) from
+        fun same => by rw [same, fresh] at recorded; contradiction] using recorded
+    | resolve => unfold State.resolve StateOf.resolve; repeat (split <;> try exact recorded)
 
 /-- A receipt and its immutable request survive every subsequent finite history. -/
 public theorem records_survive_steps {before after : State OperationId Claimant Descriptor}
@@ -329,11 +316,8 @@ private theorem Step.linked {before after : State OperationId Claimant Descripto
   cases step with
   | reserve => exact fun k a => by simpa [StateOf.reserve, authority_reserve_assignment] using h k a
   | resolve =>
-    intro k a; unfold State.resolve StateOf.resolve; split
-    · exact h k a
-    · split
-      · simpa [authority_resolve_assignment] using h k a
-      · exact h k a
+    intro k a; unfold State.resolve StateOf.resolve
+    split <;> [exact h k a; (split <;> [simpa [authority_resolve_assignment] using h k a; exact h k a])]
   | grant target fresh request =>
     cases existing : before.records (target, fresh) with
     | some _ => simpa [StateOf.grant, existing] using h
@@ -350,8 +334,7 @@ private theorem Step.linked {before after : State OperationId Claimant Descripto
           exact ⟨op, req, latest, by simpa [receiptsHom, StateOf.grant, existing, StateOf.remember, decision] using keep _ _ rec⟩
         · by_cases eq : (other, op) = (target, fresh)
           · obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq; simp [WithReceipts.updateKey] at rec
-          · simp [WithReceipts.updateKey, eq] at rec
-            exact (h other assignment).mpr ⟨op, req, latest, rec⟩
+          · simp [WithReceipts.updateKey, eq] at rec; exact (h other assignment).mpr ⟨op, req, latest, rec⟩
       | some granted =>
         by_cases same : other = target
         · subst other
@@ -359,17 +342,14 @@ private theorem Step.linked {before after : State OperationId Claimant Descripto
             Authorized.EntryOf.assignment, ↓reduceIte, Option.isSome_some]
           refine ⟨fun assigned => ?_, fun ⟨op, req, latest, rec⟩ => ?_⟩
           · have : granted = assignment := by simpa using assigned
-            subst assignment
-            exact ⟨fresh, request, by simp, by simp [WithReceipts.updateKey]⟩
+            subst assignment; exact ⟨fresh, request, by simp, by simp [WithReceipts.updateKey]⟩
           · simp at latest; subst op; simp [WithReceipts.updateKey] at rec; exact congrArg some rec.2
         · simp only [StateOf.grant, existing, StateOf.remember, Prod.map, id_eq, entry, decision, same,
             ↓reduceIte, Option.isSome_some]
           refine ⟨fun assigned => ?_, fun ⟨op, req, latest, rec⟩ => ?_⟩
           · obtain ⟨op, req, latest, rec⟩ := (h other assignment).mp assigned
-            exact ⟨op, req, by simp [latest],
-              by simpa [receiptsHom, StateOf.grant, existing, StateOf.remember, decision] using keep _ _ rec⟩
-          · simp [WithReceipts.updateKey, same] at rec
-            exact (h other assignment).mpr ⟨op, req, latest, rec⟩
+            exact ⟨op, req, by simp [latest], by simpa [receiptsHom, StateOf.grant, existing, StateOf.remember, decision] using keep _ _ rec⟩
+          · simp [WithReceipts.updateKey, same] at rec; exact (h other assignment).mpr ⟨op, req, latest, rec⟩
 
 private theorem linked_of_steps {state : State OperationId Claimant Descriptor}
     (steps : Relation.ReflTransGen Step empty state) : state.Linked := by
@@ -499,10 +479,7 @@ public theorem Step.ofStateStep [DecidableEq OperationId] [DecidableEq Claimant]
     [DecidableEq Descriptor]
     {before after : GrantRecovery.State OperationId Claimant Descriptor}
     (step : GrantRecovery.State.Step before after) : Step before after := by
-  cases step with
-  | reserve k => exact .reserve before k
-  | grant k op req => exact .grant before k op req
-  | resolve k c a o => exact .resolve before k c a o
+  cases step <;> constructor
 
 /-- Finite-step receipt preservation witness for `GrantRecovery.StateOf`. -/
 @[expose] public def receiptsHom [DecidableEq OperationId] [DecidableEq Claimant]
@@ -518,16 +495,11 @@ public theorem Step.ofStateStep [DecidableEq OperationId] [DecidableEq Claimant]
     cases step with
     | reserve => exact recorded
     | grant key operation request =>
-      unfold GrantRecovery.StateOf.grant; split
-      · rename_i fresh
-        simpa [GrantRecovery.StateOf.remember, Hydra.Semantics.WithReceipts.updateKey,
-          show op ≠ (key, operation) from
-            fun same => by rw [same, fresh] at recorded; contradiction] using recorded
-      · exact recorded
-    | resolve =>
-      unfold GrantRecovery.StateOf.resolve; split
-      · exact recorded
-      · split <;> exact recorded
+      unfold GrantRecovery.StateOf.grant; split <;> [skip; exact recorded]
+      rename_i fresh
+      simpa [GrantRecovery.StateOf.remember, Hydra.Semantics.WithReceipts.updateKey,
+        show op ≠ (key, operation) from fun same => by rw [same, fresh] at recorded; contradiction] using recorded
+    | resolve => unfold GrantRecovery.StateOf.resolve; repeat (split <;> try exact recorded)
 
 /-- The dispatch already exists at the commit point. Across any finite
 step-monotonic extension, the original record and exact replay survive. -/
@@ -551,11 +523,9 @@ public theorem Issued.recover [DecidableEq OperationId] [DecidableEq Claimant]
   | none => simp [granted] at result
   | some a =>
     simp [granted] at result; subst a
-    have dispatch := before.fresh_grant_dispatch _ _ _ _ won.fresh granted
-    rw [won.compared] at dispatch
+    have dispatch := before.fresh_grant_dispatch _ _ _ _ won.fresh granted; rw [won.compared] at dispatch
     exact ⟨dispatch, fun last path =>
-      let kept := (receiptsHom (OperationId := OperationId) (Claimant := Claimant)
-        (Descriptor := Descriptor) (Outcome := Outcome)).record_survives_steps path
+      let kept := (receiptsHom (OperationId := OperationId) (Claimant := Claimant) (Descriptor := Descriptor) (Outcome := Outcome)).record_survives_steps path
         (by simpa [receiptsHom, granted] using record)
       ⟨kept, last.replay _ _ _ _ kept⟩⟩
 

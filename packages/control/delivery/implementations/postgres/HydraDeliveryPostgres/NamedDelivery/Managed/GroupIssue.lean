@@ -13,19 +13,6 @@ open Lean Hydra.Agent Hydra.Completion Hydra.Store NamedEvaluationMaterializatio
 
 open NamedEvaluationMaterialization.Postgres RealizationHandoff
 
-/-- The protected trigger registration and exact original actor for a
-successful grouped placement. No live fleet member can replace this actor. -/
-public structure GroupSelection (link : ManagedWarm.GroupLink) where
-  private mk ::
-  /-- Complete registration read from the trigger. -/
-  registration : Json
-  /-- Cited selection authenticated by the evaluator checkpoint. -/
-  item : SelectedIntent
-  /-- Registered child request and generation. -/
-  key : Key
-  /-- Checked receipt and original execution occurrence on the destination. -/
-  retired : RetiredPlacement link.rule link.destination.config.limits item key
-
 /-- The protected trigger registration, effective rule/roster, and exact
 original actor for a successful grouped placement (supporting pre-expansion
 realizations when `mkRender` is supplied). -/
@@ -61,14 +48,6 @@ public def readGroupWith (link : ManagedWarm.GroupLink) (render : Render) (scope
       link.route.history link.route.scope obs.effRule obs.item obs.key obs.fleetClaimants
     | throw (IO.userError "missing successful grouped placement")
   return ⟨obs.registration, obs.item, obs.key, obs.effRule, obs.fleetClaimants, retired, obs.base_none⟩
-
-/-- The trigger registry and enrolled intent are read separately. The
-caller preserves one immutable history through both observations. -/
-public def readGroup (link : ManagedWarm.GroupLink) (render : Render) (scope : String)
-    (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id) :
-    IO (GroupSelection link) := do
-  let sel ← readGroupWith link render scope token placement id none
-  return ⟨sel.registration, sel.item, sel.key, (sel.base_none rfl).1 ▸ sel.retired⟩
 
 /-- Use the winning index for the actor, launch profile and canonical
 offer. Reopen the same local execution and transfer its protection only

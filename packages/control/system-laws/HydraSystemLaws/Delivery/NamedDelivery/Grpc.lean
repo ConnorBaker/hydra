@@ -56,17 +56,13 @@ the issued order, including any prior pin. This statement concerns
 checked evidence. The receiver must establish its own live observation. -/
 private theorem delivered_report {expected : Option String} {call : Call} {publish : Publish} {s t : World} {json : Json}
     (issued : assemble job output c w target source receipt = .ok o) (done : deliver o expected call publish s = .ok json t) :
-    ∃ held ref tag, decode w.retained source = .ok held ∧ held.root.path = w.path ∧
-      (c.path = none ∨ c.path = some held.root.path) ∧ o.checkReport json = .ok ref ∧
-      (∀ r, expected = some r → r = ref) ∧ json.getObjValAs? String "reference" = .ok ref ∧
+    ∃ held ref tag, decode w.retained source = .ok held ∧ held.root.path = w.path ∧ (c.path = none ∨ c.path = some held.root.path) ∧
+      o.checkReport json = .ok ref ∧ (∀ r, expected = some r → r = ref) ∧ json.getObjValAs? String "reference" = .ok ref ∧
       json.getObjValAs? String "tag" = .ok tag ∧ Handoff.matchesReport held json ref tag = true := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, held, _, _, _, _, _, _, cited, checked, observed, _, _, path, root, rows⟩ := attributed issued
-  obtain ⟨_, a, prepared, rfl, _⟩ := Protocol.NamedDelivery.delivered done
-  obtain ⟨rfl, _, claim, pinned, _⟩ := confirmed prepared a; cases checked.symm.trans claim
-  obtain ⟨reference, tag, label, wire⟩ := fields a.valid
-  have entries := (Std.TreeMap.Equiv.of_forall_constGet?_eq rows).toList_eq
-  refine ⟨held, a.reference, tag, observed, by rw [root, path], by rw [root, path]; exact cited,
-    by simpa only [Order.checkReport, claim, bind, Except.bind] using a.valid,
+  obtain ⟨_, a, prepared, rfl, _⟩ := Protocol.NamedDelivery.delivered done; obtain ⟨rfl, _, claim, pinned, _⟩ := confirmed prepared a; cases checked.symm.trans claim
+  obtain ⟨reference, tag, label, wire⟩ := fields a.valid; have entries := (Std.TreeMap.Equiv.of_forall_constGet?_eq rows).toList_eq
+  exact ⟨held, a.reference, tag, observed, by rw [root, path], by rw [root, path]; exact cited, by simpa only [Order.checkReport, claim, bind, Except.bind] using a.valid,
     pinned, reference, label, by simpa only [Handoff.matchesReport, report, root, entries] using wire⟩
 
 open Protocol.NamedDelivery in
@@ -86,17 +82,15 @@ private theorem confirmed_call {expected : Option String} {call : Call} {publish
 /-- The restarted sender read an order comparing equal to this one and a
 specific prior report from the protected state. File provenance is external. -/
 public def ReadConfirmation (o : Order) (route : Option Command.DirectRoute) (state : System.FilePath) (report : Json) (s t : World) : Prop :=
-  ∃ prior : Command.Record, Command.readExact state s = .ok prior t ∧
-    (prior.order == o) = true ∧ (prior.directRoute? == route) = true ∧ prior.report = some report
+  ∃ prior : Command.Record, Command.readExact state s = .ok prior t ∧ (prior.order == o) = true ∧ (prior.directRoute? == route) = true ∧ prior.report = some report
 
 open Command in
 private theorem recover_ok {route : Option DirectRoute} {state : System.FilePath} {s t : World} {reference : String}
     (ok : recover o state route s = .ok (some reference) t) :
     ∃ prior, ReadConfirmation o route state prior s t ∧ o.checkReport prior = .ok reference := by
-  apply Triple.of_ok ok; unfold recover; set_option experimental.vcgen true in vcgen
-  · exact absurd ‹none = some reference› (by simp)
-  · cases Option.some.inj ‹some _ = some reference›; subst_vars
-    exact ⟨_, ⟨_, ‹readExact state s = _›, ‹(_ == o) = true›, ‹(_ == route) = true›, ‹_ = some _›⟩, ‹Order.checkReport _ _ = .ok reference›⟩
+  apply Triple.of_ok ok; unfold recover; set_option experimental.vcgen true in vcgen; · exact absurd ‹none = some reference› (by simp)
+  cases Option.some.inj ‹some _ = some reference›; subst_vars
+  exact ⟨_, ⟨_, ‹readExact state s = _›, ‹(_ == o) = true›, ‹(_ == route) = true›, ‹_ = some _›⟩, ‹Order.checkReport _ _ = .ok reference›⟩
 
 /-- Observing after restart uses exactly the previously confirmed reference.
 There is no unpinned delivery on this path. -/
@@ -136,12 +130,10 @@ private theorem started {state : System.FilePath} {route : Option DirectRoute}
       Confirmation o state route expected first report u v w := by
   unfold start at done; obtain ⟨_, w, body⟩ := withLock_ok done
   suffices h : ∃ first expected u v w, (∀ saved, event = some saved → Companion state saved) ∧
-      deliver o expected call stage u = .ok report v ∧ Confirmation o state route expected first report u v w from
-    ⟨h.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.1, _, _, _, _, _, h.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.2⟩
+      deliver o expected call stage u = .ok report v ∧ Confirmation o state route expected first report u v w by
+    rcases h with ⟨_, _, _, _, _, hi, hd, hc⟩; exact ⟨hi, _, _, _, _, _, hd, hc⟩
   apply Triple.of_ok body; cases event <;> (
-    set_option experimental.vcgen true in vcgen
-    all_goals (try cases ‹Option String›)
-    all_goals (subst_vars; try contradiction)
+    set_option experimental.vcgen true in vcgen; all_goals (try cases ‹Option String›); all_goals (subst_vars; try contradiction)
     all_goals first
       | (obtain ⟨first, rec, checked⟩ := recover_ok ‹recover o state route _ = _›; refine ⟨_, _, _, _, _, ?_, by assumption, .inr ⟨_, _, rfl, rec, checked, rfl⟩⟩)
       | refine ⟨_, _, _, _, _, ?_, by assumption, .inl ⟨rfl, rfl, by assumption⟩⟩)
@@ -169,15 +161,13 @@ open Command in
 /-- A non-observation sender can also complete an ordinary delivery with
 no publication event. If it selected one, it read the companion of the
 loaded order and checked or installed that event at the ACK path. -/
-public theorem sent {file orderFile state : System.FilePath}
-    {call : Sender → Call} {stage : Sender → Publish} {s t : World} {report : Json}
+public theorem sent {file orderFile state : System.FilePath} {call : Sender → Call} {stage : Sender → Publish} {s t : World} {report : Json}
     (done : runSender file orderFile state false call stage s = .ok report t) :
     ∃ a b cfg o x y route event first expected u v w, sender a b x = .ok (cfg, o) y ∧ LoadedIssuance b event ∧
       (∀ saved, event = some saved → Companion state saved) ∧ deliver o expected (call cfg) (stage cfg) u = .ok report v ∧
       Confirmation o state route expected first report u v w := by
   apply Triple.of_ok done; unfold runSender discard
-  set_option experimental.vcgen true in vcgen <;> subst_vars <;>
-    obtain ⟨index, first, expected, u, v, w, delivered, ack⟩ := started ‹start _ _ _ _ _ _ _ = _›
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;> obtain ⟨index, first, expected, u, v, w, delivered, ack⟩ := started ‹start _ _ _ _ _ _ _ = _›
   · have ⟨reg, winner⟩ : saved.registration?.isSome = true ∧ ∃ win, saved.winner? = some win := by
       obtain ⟨_, _, _, hmap⟩ : ∃ u r v, discard (validateEvent order saved) u = .ok r v := ⟨_, _, _, by assumption⟩
       unfold discard at hmap; obtain ⟨_, _, valid, _⟩ := EIO.bind_ok hmap
@@ -185,8 +175,8 @@ public theorem sent {file orderFile state : System.FilePath}
     exact ⟨_, _, _, _, _, _, _, some _, _, _, _, _, _, ‹_›, ⟨⟨_, _, ‹_›⟩, reg, winner⟩, index, delivered, ack⟩
   · exact ⟨_, _, _, _, _, _, _, none, _, _, _, _, _, ‹_›, .inr ⟨_, _, _, ‹_›, by simp_all⟩, index, delivered, ack⟩
   · have hf : _ = false := Bool.eq_false_iff.mpr ‹¬ _ = true›
-    have hreg := ‹regular { toString := orderFile.toString ++ ".issuance" } _ = .ok _ _›
-    rw [hf] at hreg; exact ⟨_, _, _, _, _, _, _, none, _, _, _, _, _, ‹_›, .inl ⟨_, _, hreg⟩, index, delivered, ack⟩
+    have hreg := ‹regular { toString := orderFile.toString ++ ".issuance" } _ = .ok _ _›; rw [hf] at hreg
+    exact ⟨_, _, _, _, _, _, _, none, _, _, _, _, _, ‹_›, .inl ⟨_, _, hreg⟩, index, delivered, ack⟩
 
 /-- Recover a concrete publication entry in the indexed case. The
 command supplies the first report from its ACK transition. -/
@@ -214,8 +204,7 @@ for one first export. Keep the writer and its files protected through use. -/
     (readers : Readers) (q : BuildIngress.CheckedExpectation) (offers : Array Issue.Offer)
     (registration : Json) (winner : Issue.Winner) (order : Order) (a : World) : Prop :=
   let id : BuildIngress.Identity := ⟨⟨request.authority, request.history, request.scope⟩, request.token⟩
-  let key : Completion.Key := ⟨request.request, request.generation⟩
-  let target : Issue.Target := ⟨request.receiver, request.directory⟩
+  let key : Completion.Key := ⟨request.request, request.generation⟩; let target : Issue.Target := ⟨request.receiver, request.directory⟩
   ∃ b c d e, readers.registration request a = .ok (q, offers, registration) b ∧
     readers.worker request b = .ok winner c ∧ q.identity = id ∧ q.key = key ∧ q.grant.operation = request.operation ∧
     toString q.grant.assignment = request.assignment ∧
@@ -259,10 +248,8 @@ namespace Hydra.Controller.NamedDelivery.Grpc
 open Store.NamedReceipt
 
 private theorem decodeReply_exact {maxBytes : Nat} {q : Request} {bytes : ByteArray} {r : Reply}
-    (accepted : decodeReply maxBytes q bytes = some r) :
-    r.request = q ∧ bytes = encodeReply r ∧ (q.accept r).isOk = true := by
-  obtain ⟨mapped, checked⟩ := Option.filter_eq_some_iff.mp accepted
-  obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp mapped
+    (accepted : decodeReply maxBytes q bytes = some r) : r.request = q ∧ bytes = encodeReply r ∧ (q.accept r).isOk = true := by
+  obtain ⟨mapped, checked⟩ := Option.filter_eq_some_iff.mp accepted; obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp mapped
   exact ⟨rfl, by simpa using Bool.and_eq_true_iff.mp checked⟩
 
 variable {limit : Nat} {call : Call} {input output : ByteArray} {q : Request}
@@ -271,12 +258,9 @@ variable {limit : Nat} {call : Call} {input output : ByteArray} {q : Request}
 -- Both filters have succeeded. The payload decoder is independent of
 -- the caller's JSON representation of the echoed order.
 private theorem same_outcome {q' : Request} {left right : Reply}
-    (a : decodeReply limit q output = some left)
-    (b : decodeReply limit q' output = some right) :
-    left.outcome = right.outcome := by
+    (a : decodeReply limit q output = some left) (b : decodeReply limit q' output = some right) : left.outcome = right.outcome := by
   obtain ⟨_, ha, rfl⟩ := Option.map_eq_some_iff.mp (Option.filter_eq_some_iff.mp a).1
-  obtain ⟨_, hb, rfl⟩ := Option.map_eq_some_iff.mp (Option.filter_eq_some_iff.mp b).1
-  exact Option.some.inj (ha.symm.trans hb)
+  obtain ⟨_, hb, rfl⟩ := Option.map_eq_some_iff.mp (Option.filter_eq_some_iff.mp b).1; exact Option.some.inj (ha.symm.trans hb)
 
 /-- A decoded confirmation at the paired handler identifies the exact
 callback and its encoded reply, retaining the codec’s JSON comparison. -/
@@ -289,16 +273,14 @@ private theorem handled {requested : Request}
   apply Triple.of_ok ok; unfold handle; rw [decoded]; set_option experimental.vcgen true in vcgen
   all_goals cases (Prod.mk.inj ‹(_, _) = (_, _)›).2
   rename_i r _ hcalled _ hdec hpair ht; cases ht; have heq : response = output := (Prod.mk.inj hpair).1
-  rw [← heq] at accepted
-  cases readback : decodeReply limit q (encodeReply r) with
+  rw [← heq] at accepted; cases readback : decodeReply limit q (encodeReply r) with
   | none => rw [readback] at hdec; cases hdec
   | some dec =>
-    rw [readback] at hdec; obtain ⟨echo, outcome⟩ := dec
-    have eq := same_outcome readback accepted; change outcome = .confirmed report at eq; subst outcome
+    rw [readback] at hdec; obtain ⟨echo, outcome⟩ := dec; have eq := same_outcome readback accepted; change outcome = .confirmed report at eq; subst outcome
     rcases r with ⟨echoed, _ | actual | _⟩
-    all_goals change ((_ == _) && _ : Bool) = true at hdec; have compared := (Bool.and_eq_true_iff.mp hdec).2
+    all_goals change ((_ == _) && _ : Bool) = true at hdec; have cmp := (Bool.and_eq_true_iff.mp hdec).2
     · contradiction
-    · exact ⟨_, _, hcalled, heq.symm, compared⟩
+    · exact ⟨_, _, hcalled, heq.symm, cmp⟩
     · contradiction
 
 open Store.PublicationRefinement.Joint in
@@ -309,20 +291,16 @@ propositional equality. The caller must authenticate and pair the exchange. -/
 public theorem handle_observe {requested : Request} {order : Order} {registry : Store.Retention.Registry}
     {transfer : Transfer} {a b : World} {reference : String}
     (opened : Receiver.openCallWith order registry transfer a = .ok call b)
-    (decoded : decodeRequest limit input = some q)
-    (action : q.action = .observe reference)
+    (decoded : decodeRequest limit input = some q) (action : q.action = .observe reference)
     (ok : handle limit call input s = .ok (output, .ok) t)
     (accepted : decodeReply limit requested output = some ⟨requested, .confirmed report⟩) :
     input = encodeRequest q ∧ output = encodeReply ⟨requested, .confirmed report⟩ ∧
     (q.order == order) = true ∧ q.check.isOk = true ∧
     ∃ actual claim, call q s = .ok ⟨q, .confirmed actual⟩ t ∧
       output = encodeReply ⟨q, .confirmed actual⟩ ∧ (report == actual) = true ∧
-      order.check = .ok claim ∧ registry.destination = claim.destination ∧
-      registry.directory.toString = order.directory ∧
-      ∃ result : Confirmed claim, ∃ u v y,
-        observe claim registry reference u = .ok result v ∧
-        encode result.retained = .ok actual ∧
-        result.retained.observation.roots = #[claim.root] ∧
+      order.check = .ok claim ∧ registry.destination = claim.destination ∧ registry.directory.toString = order.directory ∧
+      ∃ result : Confirmed claim, ∃ u v y, observe claim registry reference u = .ok result v ∧
+        encode result.retained = .ok actual ∧ result.retained.observation.roots = #[claim.root] ∧
         (∀ path : String, claim.table[path]? = result.retained.observation.table[path]?) ∧
         VerifiedRead registry (Handoff.answer result).tag result.retained y := by
   obtain ⟨_, actual, called, bytes, same⟩ := handled decoded ok accepted
@@ -332,39 +310,31 @@ public theorem handle_observe {requested : Request} {order : Order} {registry : 
 
 /-- The client invoked Reconcile with the given request and received these
 payload bytes. This records a local IO equation, without identifying a peer. -/
-public def Received (endpoint : Transport.Grpc.Endpoint) (limit : Nat) (q : Request)
-    (bytes : ByteArray) : Prop :=
+public def Received (endpoint : Transport.Grpc.Endpoint) (limit : Nat) (q : Request) (bytes : ByteArray) : Prop :=
   let budget := 2 * limit + 65536
-  ∃ (deadline : Nat) (u v : World),
-    (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some budget)
-      (fun connection => do
-        let response ← Transport.Grpc.boundedUnaryResponse connection budget
-          "hydra.delivery.v1.Receiver" "Reconcile" endpoint.authority (encodeRequest q)
-        Transport.Grpc.unaryBody "delivery" limit response) : IO ByteArray) u = .ok bytes v
+  ∃ (deadline : Nat) (u v : World), (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some budget) (fun conn => do
+    let resp ← Transport.Grpc.boundedUnaryResponse conn budget "hydra.delivery.v1.Receiver" "Reconcile" endpoint.authority (encodeRequest q)
+    Transport.Grpc.unaryBody "delivery" limit resp) : IO ByteArray) u = .ok bytes v
 
 public theorem client_received {endpoint : Transport.Grpc.Endpoint} {reply : Reply}
     (returned : client endpoint limit q s = .ok reply t) :
     reply.request = q ∧ Received endpoint limit q (encodeReply reply) ∧
       decodeReply limit q (encodeReply reply) = some reply := by
-  apply Triple.of_ok returned; unfold client
-  set_option experimental.vcgen true in vcgen <;> cases ‹_ = reply›
+  apply Triple.of_ok returned; unfold client; set_option experimental.vcgen true in vcgen <;> cases ‹_ = reply›
   · exact (decodeReply_exact ‹decodeReply limit q _ = some reply›).1
-  · rename_i hcall _ _ _ _ _ hdec _; rw [Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hcall
-    obtain ⟨_, rfl, _⟩ := decodeReply_exact hdec; exact ⟨_, _, _, hcall⟩
+  · rename_i hcall _ _ _ _ _ hdec _; rw [Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hcall; obtain ⟨_, rfl, _⟩ := decodeReply_exact hdec; exact ⟨_, _, _, hcall⟩
   · rename_i hdec _; obtain ⟨_, rfl, _⟩ := decodeReply_exact hdec; exact hdec
 
 /-- The request at the handler can have a different JSON object tree.
 It has the checked wire bytes, order comparison, challenge and action. -/
 public def Decoded (limit : Nat) (sent actual : Request) : Prop :=
-  decodeRequest limit (encodeRequest sent) = some actual ∧
-  encodeRequest sent = encodeRequest actual ∧
+  decodeRequest limit (encodeRequest sent) = some actual ∧ encodeRequest sent = encodeRequest actual ∧
   (actual.order == sent.order) = true ∧ actual.nonce = sent.nonce ∧ actual.action = sent.action
 
 /-- Recover the checked request from the client's own preflight. No
 assumption that JSON encoding preserves tree shape is needed. -/
 public theorem client_decoded {endpoint : Transport.Grpc.Endpoint} {reply : Reply}
-    (returned : client endpoint limit q s = .ok reply t) :
-    ∃ actual, Decoded limit q actual := by
+    (returned : client endpoint limit q s = .ok reply t) : ∃ actual, Decoded limit q actual := by
   apply Triple.of_ok returned; unfold client; set_option experimental.vcgen true in vcgen
   have hbeq : (decodeRequest limit (encodeRequest q) == some q) = true := by assumption
   cases decoded : decodeRequest limit (encodeRequest q) with
@@ -373,8 +343,7 @@ public theorem client_decoded {endpoint : Transport.Grpc.Endpoint} {reply : Repl
     rw [decoded] at hbeq; have canonical := (Option.filter_eq_some_iff.mp decoded).2
     change (actual.order == q.order && (actual.nonce == q.nonce && actual.action == q.action)) = true at hbeq
     obtain ⟨order, nonce, action⟩ := by simpa [Bool.and_eq_true] using hbeq
-    refine ⟨actual, decoded, eq_of_beq canonical, order, nonce, ?_⟩
-    generalize actual.action = a, q.action = b at action ⊢
+    refine ⟨actual, decoded, eq_of_beq canonical, order, nonce, ?_⟩; generalize actual.action = a, q.action = b at action ⊢
     cases a <;> cases b <;> first | rfl | contradiction | exact congrArg Action.observe (by simpa using action)
 
 /-- Compare the direct and served cache receivers on the same order. The
@@ -395,8 +364,7 @@ public theorem client_confirmed_agree {endpoint : Transport.Grpc.Endpoint} {orde
           left.retained.observation.table[path]? = right.retained.observation.table[path]? := by
   obtain ⟨same, received, accepted⟩ := client_received returned; change echo = q at same; subst echo
   obtain ⟨_, actual, invoked, bytes, compared⟩ := handled decoded paired accepted
-  obtain ⟨agreed, rfl, claim, checked, results⟩ := Receiver.openCallWith_agree (transfer := cacheTransfer registry.nix origin registry.client)
-    (other := cacheTransfer remote.nix source remote.client) opened also direct invoked
+  obtain ⟨agreed, rfl, claim, checked, results⟩ := Receiver.openCallWith_agree (transfer := cacheTransfer registry.nix origin registry.client) (other := cacheTransfer remote.nix source remote.client) opened also direct invoked
   rw [bytes] at received; exact ⟨agreed, rfl, actual, claim, invoked, received, compared, checked, results⟩
 
 open Store.PublicationRefinement.Joint Issue in
@@ -417,12 +385,9 @@ end Hydra.Controller.NamedDelivery.Grpc
 namespace Hydra.Controller.NamedDelivery.Archive
 open Hydra.Controller.NamedDelivery.Publication
 
-private theorem decodeReply_exact {limit q payload e}
-    (accepted : decodeReply limit q payload = some (some e)) :
-    payload = encodeReply q (some e) ∧ e.issued.request.selection = q.selection ∧
-      e.issued.request.receiver = q.receiver := by
-  obtain ⟨_, checked⟩ := Option.filter_eq_some_iff.mp accepted
-  simpa [matchesRequest, Option.all] using checked
+private theorem decodeReply_exact {limit q payload e} (accepted : decodeReply limit q payload = some (some e)) :
+    payload = encodeReply q (some e) ∧ e.issued.request.selection = q.selection ∧ e.issued.request.receiver = q.receiver := by
+  obtain ⟨_, checked⟩ := Option.filter_eq_some_iff.mp accepted; simpa [matchesRequest, Option.all] using checked
 
 /-- A paired lookup returning an entry used the original sender lock,
 issuance and first confirmation. The caller separately authenticates this
@@ -438,8 +403,7 @@ public theorem handled {limit resolve input output q e} {s t : World}
   all_goals cases (Prod.mk.inj ‹(_, _) = (_, _)›).2
   · exact selection
   · exact receiver
-  · rename_i path hpath saved _ hload _ _ hpair ht; cases ht
-    rw [faithful saved (Prod.mk.inj hpair).1] at hload; exact ⟨path, hpath, hload, loadAck_read hload⟩
+  · rename_i path hpath saved _ hload _ _ hpair ht; cases ht; rw [faithful saved (Prod.mk.inj hpair).1] at hload; exact ⟨path, hpath, hload, loadAck_read hload⟩
 end Hydra.Controller.NamedDelivery.Archive
 
 namespace Hydra.Controller.NamedDelivery
@@ -486,20 +450,17 @@ private theorem paired_publication {Fact : Type*} {cfg : Command.Sender} {job ou
     (allowed : Demand Fact (Realization.Interpretation String String Artifact)) (facts : Set Fact) (classify : Artifact → Option String)
     (assembled : assemble job output citation winner target source receipt = .ok o)
     (preflight : ∃ seen, Grpc.Decoded cfg.maxBytes ⟨o, nonce, action⟩ seen)
-    (decoded : let req : Request := ⟨o, nonce, action⟩
-      Grpc.decodeReply cfg.maxBytes req (Grpc.encodeReply ⟨req, .confirmed report⟩) = some ⟨req, .confirmed report⟩) :
-    PairedPublication allowed facts classify cfg.maxBytes o ⟨o, nonce, action⟩ report
-      winner.retained source target.directory citation.derivation output winner.path := by
+    (decoded : let req : Request := ⟨o, nonce, action⟩; Grpc.decodeReply cfg.maxBytes req (Grpc.encodeReply ⟨req, .confirmed report⟩) = some ⟨req, .confirmed report⟩) :
+    PairedPublication allowed facts classify cfg.maxBytes o ⟨o, nonce, action⟩ report winner.retained source target.directory citation.derivation output winner.path := by
   intro registry transfer peer l m r z opened paired; obtain ⟨seen, request⟩ := preflight
   obtain ⟨echo, actual, call, _, equal⟩ := Grpc.handled request.1 paired decoded
   obtain ⟨rfl, _, _, claim, valid, dest, dir, result, encoding, _, _, _, h, captured⟩ := Receiver.openCallWith_confirmed opened call
   obtain ⟨_, _, _, _, _, _, _, order_eq, _, _, _, held, _, _, _, _, _, _, _, valid', decoded, _, _, path_eq, root_eq, rows⟩ := attributed assembled
   have eq := Except.ok.inj (valid.symm.trans valid'); rw [← result.roots] at captured
-  refine ⟨_, actual, claim, request, call, equal, valid, by rw [dir, order_eq], dest, result, h, retained_read captured,
-    held, decoded, by rw [eq, root_eq], by rw [eq, path_eq], encoding, fun p => (rows p).symm.trans (eq ▸ result.metadata_eq p), fun view meaning => ?_⟩
+  refine ⟨_, actual, claim, request, call, equal, valid, by rw [dir, order_eq], dest, result, h, retained_read captured, held, decoded,
+    by rw [eq, root_eq], by rw [eq, path_eq], encoding, fun p => (rows p).symm.trans (eq ▸ result.metadata_eq p), fun view meaning => ?_⟩
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, sameRows⟩ := capture_calls captured
-  obtain ⟨registered, trusted⟩ := meaning _ _ _ _ verify last
-  exact singleton result view (verified_rows sameRows registered trusted) allowed facts classify _ _
+  obtain ⟨registered, trusted⟩ := meaning _ _ _ _ verify last; exact singleton result view (verified_rows sameRows registered trusted) allowed facts classify _ _
 
 /-- Common confirmed sender prefix shared by resumed and direct paths. -/
 public abbrev SenderConfirm (state : System.FilePath) (stage : Command.Sender → Publish)
@@ -521,17 +482,14 @@ private theorem sender_confirmed_call {stage : Command.Sender → Publish}
         SenderConfirm state stage report a b cfg o x y route event first expected u v w action nonce k ∧
         Grpc.decodeReply cfg.maxBytes req (Grpc.encodeReply ⟨req, .confirmed report⟩) = some ⟨req, .confirmed report⟩ := by
   obtain ⟨a, b, cfg, o, x, y, route, event, first, expected, u, v, w, loaded, input, index, sent, ack⟩ := Issue.sent done
-  obtain ⟨action, nonce, echo, k, called, phase⟩ := confirmed_call sent
-  obtain ⟨same, _, decoded⟩ := Grpc.client_received called; change echo = _ at same; subst echo
+  obtain ⟨action, nonce, echo, k, called, phase⟩ := confirmed_call sent; obtain ⟨same, _, decoded⟩ := Grpc.client_received called; change echo = _ at same; subst echo
   exact ⟨a, b, cfg, o, x, y, route, event, first, expected, u, v, w, index, action, nonce, k, ⟨loaded, input, sent, ack, phase, called⟩, decoded⟩
 
 /-- Fresh and resumed deliveries select a terminal call under the ACK lock.
 Publication additionally requires the protected event actually loaded by
 this command, the original worker read and the paired receiving handler. -/
-public theorem delivered_sender {Fact : Type*}
-    (successfulDispatch : Publication.Subscriber.DispatchReadPort)
-    (allowed : Demand Fact (Realization.Interpretation String String Artifact))
-    (facts : Set Fact) (classify : Artifact → Option String)
+public theorem delivered_sender {Fact : Type*} (successfulDispatch : Publication.Subscriber.DispatchReadPort)
+    (allowed : Demand Fact (Realization.Interpretation String String Artifact)) (facts : Set Fact) (classify : Artifact → Option String)
     (done : Command.runSender file orderFile state false configured stage s = .ok report t) :
     ∃ a b cfg o x y route event first expected u v w, (∀ saved, event = some saved → Companion state saved) ∧
       ∃ action nonce k, let req : Request := ⟨o, nonce, action⟩
@@ -565,37 +523,30 @@ variable {j : Journal} {scope : Scope} {s t : World} {call : Call} {root : Publi
 
 /-- An unconfirmed issue ends the read at the journal, before any receiver call. -/
 public theorem pending {state : State scope} (read : j.load scope s = .ok (some state) t) (noneYet : state.first = none) :
-    reader (j.lookup scope.directory scope.artifact) call scope.query s = ⟨.missing, t⟩ := by
-  apply Publication.missing; unfold lookup
-  exact Triple.ok_of (by have : j.load ⟨scope.query, scope.directory, scope.artifact⟩ s = .ok (some state) t := read; set_option experimental.vcgen true in vcgen <;> simp_all)
+    reader (j.lookup scope.directory scope.artifact) call scope.query s = ⟨.missing, t⟩ :=
+  Publication.missing (Triple.ok_of (by have : j.load ⟨scope.query, scope.directory, scope.artifact⟩ s = .ok (some state) t := read; unfold lookup; set_option experimental.vcgen true in vcgen <;> simp_all))
 
 -- JSON comparison alone would not prove this. The assembler copies the
 -- original receipt without reserializing it, and all other fields are strings.
-private theorem assembled {q : Query} {entry : Entry} {order : Order} {reference : String}
-    (bound : bindEntry q entry = some (order, reference)) : order = entry.issued.order := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, made, _⟩ := bindEntry_iff.mp bound
-  obtain ⟨_, _, _, _, _, _, _, same, _⟩ := Issue.attributed made
+private theorem assembled {q : Query} {entry : Entry} {order : Order} {reference : String} (bound : bindEntry q entry = some (order, reference)) : order = entry.issued.order := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, made, _⟩ := bindEntry_iff.mp bound; obtain ⟨_, _, _, _, _, _, _, same, _⟩ := Issue.attributed made
   cases original : entry.issued.order; cases order; simp_all [BEq.beq, instBEqOrder.beq]
 
 /-- The successful reader actually loaded a confirmed issue and challenged
 its exact stored order at the first receiving reference. -/
 public theorem observed (ok : reader (j.lookup scope.directory scope.artifact) call scope.query s = ⟨.observed root, t⟩) :
     ∃ state : State scope, ∃ first u reference claim, j.load scope s = .ok (some state) u ∧ state.first = some first ∧
-      Issue.assemble scope.query.selection.job scope.query.selection.output scope.query.citation
-        state.winner ⟨scope.query.receiver, state.event.request.directory⟩ state.event.request.source
-        state.event.order.receipt = .ok state.event.order ∧
+      Issue.assemble scope.query.selection.job scope.query.selection.output scope.query.citation state.winner ⟨scope.query.receiver, state.event.request.directory⟩ state.event.request.source state.event.order.receipt = .ok state.event.order ∧
       state.event.order.checkReport first = .ok reference ∧ state.event.order.check = .ok claim ∧
       claim.root = root ∧ root = scope.artifact ∧ observe state.event.order reference call u = .ok (.observed root) t := by
   obtain ⟨e, u, order, ref, found, bound, done⟩ := observed_iff.mp ok
   have same := assembled bound; obtain ⟨_, _, _, _, _, _, _, _, _, _, issued, _, pinned⟩ := bindEntry_iff.mp bound; subst order
-  have ⟨state, first, loaded, saved, horder⟩ : ∃ state : State scope, ∃ first,
-      j.load scope s = .ok (some state) u ∧ state.first = some first ∧ e = ⟨state.event.toRecord, state.winner, first, state.event.registration?⟩ := by
+  have ⟨state, first, loaded, saved, horder⟩ : ∃ state : State scope, ∃ first, j.load scope s = .ok (some state) u ∧ state.first = some first ∧ e = ⟨state.event.toRecord, state.winner, first, state.event.registration?⟩ := by
     apply Triple.of_ok found; unfold lookup; set_option experimental.vcgen true in vcgen
     · rename_i _ _ _ _ st _ _ _; cases hfirst : st.first <;> simp_all
     · contradiction
   subst horder; obtain ⟨_, _, _, _, _, _, _, _, _, _, claim, checked, artifact⟩ := state.bound
-  obtain ⟨_, _, _, _, checked', rootEq, _⟩ := Publication.observe_confirmed done
-  rw [show state.event.order.check = _ from checked] at checked'; cases checked'
+  obtain ⟨_, _, _, _, checked', rootEq, _⟩ := Publication.observe_confirmed done; rw [show state.event.order.check = _ from checked] at checked'; cases checked'
   exact ⟨state, first, _, ref, claim, loaded, saved, issued, pinned, checked, rootEq, rootEq.symm.trans artifact, done⟩
 
 open NamedEvaluationMaterialization.Postgres NamedRealizationConsumer.Postgres.ManagedObservation
@@ -607,10 +558,8 @@ use under the registry lock. The source retirement finished before unlock. -/
 public def RootedRelease (receiver : Store.Retention.Registry) (held : Store.Retention.Retained) (root : Artifact)
     (authority : Store.Retention.ReleaseAuthority) (source : Store.Retention.Handle) (s t : World) : Prop :=
   let key := held.handle.key
-  ∃ lock u v w x, Store.Retention.requireKey key s = .ok () u ∧
-    IO.FS.Handle.mk (receiver.directory / (key ++ ".use")) .append u = .ok lock v ∧
-    Store.Retention.GuardedBy receiver key held (fun z a =>
-      (∃ y, ManagedPublication.RootReport receiver key root.path y z) ∧ lock.tryLock false z = .ok true a) v w ∧
+  ∃ lock u v w x, Store.Retention.requireKey key s = .ok () u ∧ IO.FS.Handle.mk (receiver.directory / (key ++ ".use")) .append u = .ok lock v ∧
+    Store.Retention.GuardedBy receiver key held (fun z a => (∃ y, ManagedPublication.RootReport receiver key root.path y z) ∧ lock.tryLock false z = .ok true a) v w ∧
     Store.Retention.RecordedRelease authority source w x ∧ lock.unlock x = .ok () t
 
 local notation "View" => JobPublication.DestinationObservation Artifact String
@@ -626,11 +575,9 @@ public theorem RootedRelease.interval {receiver : Store.Retention.Registry} {aut
     (registered : Nat → System.FilePath → Option Artifact) (exclusive : Nat → System.FilePath → Prop)
     (meaning : Interprets receiver tag held c (views held.observation.scope.destination 0))
     (physical : ∀ lock u v w x, IO.FS.Handle.mk (receiver.directory / (held.handle.key ++ ".use")) .append u = .ok lock v →
-      Store.Retention.GuardedBy receiver held.handle.key held (fun z a =>
-        (∃ y, ManagedPublication.RootReport receiver held.handle.key root.path y z) ∧ lock.tryLock false z = .ok true a) v w →
+      Store.Retention.GuardedBy receiver held.handle.key held (fun z a => (∃ y, ManagedPublication.RootReport receiver held.handle.key root.path y z) ∧ lock.tryLock false z = .ok true a) v w →
       Store.Retention.RecordedRelease authority source w x → lock.unlock x = .ok () t →
-      registered 0 (receiver.directory / (held.handle.key ++ ".root-0")) = some root ∧
-      ∀ i < last, ¬ exclusive i (receiver.directory / (held.handle.key ++ ".use")))
+      registered 0 (receiver.directory / (held.handle.key ++ ".root-0")) = some root ∧ ∀ i < last, ¬ exclusive i (receiver.directory / (held.handle.key ++ ".use")))
     (loss : ∀ i < last, registered i (receiver.directory / (held.handle.key ++ ".root-0")) = some root →
       registered (i+1) (receiver.directory / (held.handle.key ++ ".root-0")) ≠ some root → exclusive i (receiver.directory / (held.handle.key ++ ".use")))
     (collector : let atCut := views held.observation.scope.destination
@@ -642,12 +589,11 @@ public theorem RootedRelease.interval {receiver : Store.Retention.Registry} {aut
       ∀ i < last, ∀ a ∈ required held.observation, a ∈ (atCut i).accepted → a ∈ (atCut (i+1)).accepted) := by
   intro atCut; obtain ⟨lock, u, v, w, x, _, opened, guarded, action, unlocked⟩ := guard
   obtain ⟨initial, locks⟩ := physical lock u v w x opened guarded action unlocked
-  have intact : ∀ i ≤ last, registered i (receiver.directory / (held.handle.key ++ ".root-0")) = some root := by
-    intro i hi; induction i with | zero => exact initial | succ i ih => by_contra lost; exact locks i hi (loss i hi (ih (Nat.le_of_succ_le hi)) lost)
-  have step : ∀ i < last, Protected {a | a ∈ held.observation.roots} {root} (atCut i) (atCut (i+1)) := by
-    intro i hi; constructor
-    · intro a ha; rw [one, Set.mem_ofPred_eq, Array.mem_singleton] at ha; exact (mem_referenceClosure ..).mpr ⟨root, rfl, ha ▸ .refl⟩
-    · intro a ha; obtain ⟨pin, rfl, path⟩ := (mem_referenceClosure ..).mp ha; exact collector i hi _ _ (intact i (Nat.le_of_lt hi)) a path
+  have intact : ∀ i ≤ last, registered i (receiver.directory / (held.handle.key ++ ".root-0")) = some root := fun i hi => by
+    induction i with | zero => exact initial | succ i ih => by_contra lost; exact locks i hi (loss i hi (ih (Nat.le_of_succ_le hi)) lost)
+  have step : ∀ i < last, Protected {a | a ∈ held.observation.roots} {root} (atCut i) (atCut (i+1)) := fun i hi =>
+    ⟨fun a ha => by rw [one, Set.mem_ofPred_eq, Array.mem_singleton] at ha; exact (mem_referenceClosure ..).mpr ⟨root, rfl, ha ▸ .refl⟩,
+     fun a ha => by obtain ⟨pin, rfl, path⟩ := (mem_referenceClosure ..).mp ha; exact collector i hi _ _ (intact i (Nat.le_of_lt hi)) a path⟩
   obtain ⟨all, trust⟩ := kept_iff (receipt := held.observation) views last (fun _ => {root}) (read.coherent meaning) step
   exact ⟨fun i hi => ⟨intact i hi, all i hi⟩, trust⟩
 

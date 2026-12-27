@@ -148,27 +148,15 @@ public theorem inspectAttempt_routes_successor
   unfold RemoteEvaluator.inspectAttempt RemoteEvaluator.inspectAttemptWith at ok
   simp only [Bool.not_true, Bool.false_or] at ok
   obtain ⟨ans, u, hAssign, ok⟩ := EIO.bind_ok ok
-  cases ans with
-  | none => cases (EIO.pure_ok ok).1
-  | some gr =>
+  cases ans with | none => cases (EIO.pure_ok ok).1 | some gr =>
     rcases gr with ⟨grGrant, grRows⟩
-    dsimp only at ok
-    obtain ⟨a, v, hAttempt, ok⟩ := EIO.bind_ok ok
-    obtain ⟨targetSource, w, hSource, ok⟩ := EIO.bind_ok ok
-    obtain ⟨res, z, hBase, ok⟩ := EIO.bind_ok ok
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok
-    cases hEq
-    have ha : a = some succAttempt := pinned u v a hAssign hAttempt
-    subst ha
+    dsimp only at ok; obtain ⟨a, v, hAttempt, ok⟩ := EIO.bind_ok ok
+    obtain ⟨targetSource, w, hSource, ok⟩ := EIO.bind_ok ok; obtain ⟨res, z, hBase, ok⟩ := EIO.bind_ok ok
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok; cases hEq; have ha := pinned u v a hAssign hAttempt; subst ha
     have hAction := EIO.lift_toBaseIO_ok hBase
-    rw [succGrant] at hAction
-    simp only [show (some succAttempt).isNone = false from rfl, Bool.false_and,
-      Bool.false_eq_true, ↓reduceIte, show decide (1 > 0) = true from rfl] at hAction
-    obtain ⟨sess, x, hOpen, hObs⟩ := EIO.bind_ok hAction
-    obtain ⟨obs, y, hRead, hRet⟩ := EIO.bind_ok hObs
-    obtain ⟨hPair, rfl⟩ := EIO.pure_ok hRet
-    cases hPair
-    obtain ⟨rfl, hSrc, hServed⟩ := servedAt_successor hOpen hRead
-    exact ⟨u, v, w, targetSource, hAssign, hAttempt, hSource, rfl, hSrc, hServed⟩
+    rw [succGrant] at hAction; simp only [Option.isNone_some, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hAction
+    obtain ⟨sess, x, hOpen, hObs⟩ := EIO.bind_ok hAction; obtain ⟨obs, y, hRead, hRet⟩ := EIO.bind_ok hObs
+    obtain ⟨hPair, rfl⟩ := EIO.pure_ok hRet; cases hPair
+    exact ⟨u, v, w, targetSource, hAssign, hAttempt, hSource, (servedAt_successor hOpen hRead).1, (servedAt_successor hOpen hRead).2.1, (servedAt_successor hOpen hRead).2.2⟩
 
 end Hydra.Web.Jobsets.SuccessorEvaluation

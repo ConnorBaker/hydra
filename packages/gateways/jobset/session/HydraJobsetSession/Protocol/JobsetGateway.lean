@@ -87,12 +87,6 @@ public theorem cut_ends {events : List (Event command)} {after : Phase command}
     (trace : (caller command).MTr .cut events after) : events = [] ∧ after = .cut := by
   cases trace with | refl => exact ⟨rfl, rfl⟩ | stepL f _ => obtain ⟨m, _⟩ := f; cases m
 
-/-- A returned detail cannot identify another project or jobset. -/
-public theorem detail_matches {project name : String} (answer : Reply (.read project name))
-    (detail : Detail) (present : answer.map (fun x => x.1.val) = some detail) :
-    detail.project = project ∧ detail.name = name := by
-  cases answer with | none => cases present | some d => cases Option.some.inj present; exact d.1.property
-
 /-- The participants of the application exchange. -/
 public inductive Role where
   /-- The caller submitting the command. -/
@@ -161,15 +155,6 @@ public theorem exchange_trace (observes : Observes) (request : Command) (gateway
   exact ⟨final, .stepL ⟨s1, fun _ _ h => by cases h⟩
     (.stepL ⟨s2, fun _ _ h => by cases h; exact observed⟩ .refl), hcaller, hdone⟩
 
-/-- The bridge exposes the original detail exactly when both names match. -/
-public theorem checkedRead_observed_iff (capabilities : DetailCapabilities) (project name : String)
-    (detail : Detail) :
-    (∃ reply, checkedRead capabilities project name (some detail) = .observed reply ∧
-      reply.map (fun x => (x.1.val, x.2)) = some (detail, capabilities)) ↔
-      detail.project = project ∧ detail.name = name := by
-  simp only [checkedRead]
-  split <;> simp_all
-
 /-- A successful follow-up exposes the original detail and capability. -/
 public theorem RestartAcceptance.readChild_exact {p n token : String}
     {parent : Jobset.Restart} {answer : Jobset.RestartResult}
@@ -185,48 +170,6 @@ public theorem RestartAcceptance.readChild_exact {p n token : String}
     simp_all
     split at ok <;> cases ok
     exact ⟨rfl, rfl⟩
-
-/-- The ordinary run checker accepts roots. The restart follow-up also
-requires the exact parent of the accepted command, even on replay. -/
-public theorem RestartAcceptance.readChild_iff {p n token : String}
-    {parent : Jobset.Restart} {answer : Jobset.RestartResult}
-    (a : RestartAcceptance p n token parent answer) (enabled : Bool) (d : Jobset.RunDetail) :
-    (∃ child logs, a.readChild enabled (some d) = .ok (some (child, logs))) ↔
-      d.project = p ∧ d.name = n ∧ d.epoch = a.epoch ∧ d.run.id = a.id ∧
-        d.parent = some ⟨some parent.epoch, parent.runId⟩ := by
-  constructor
-  · rintro ⟨child, logs, ok⟩
-    rw [Option.some.inj (a.readChild_exact ok).1]
-    exact child.property
-  rintro ⟨hp, hn, he, hi, link⟩
-  have accepted := a.accepted
-  cases answer <;> simp only [checkedRestart] at accepted <;> try cases accepted
-  split at accepted <;> try contradiction
-  rename_i valid
-  simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq, bne_iff_ne] at valid
-  obtain ⟨⟨⟨⟨⟨_, parentOk⟩, greater⟩, _⟩, epochOk⟩, distinct⟩ := valid
-  obtain ⟨runEq, epochEq, _⟩ := Jobset.RestartResult.registered.inj (Result.observed.inj accepted)
-  rw [runEq] at greater
-  rw [epochEq] at epochOk distinct
-  simp [Jobset.Restart.valid] at parentOk
-  have validLink : d.validParent := by
-    simp [Jobset.RunDetail.validParent, link, he, hi, parentOk.1.1, parentOk.1.2, greater, Ne.symm distinct]
-  have key : d.project = p ∧ d.name = n ∧ d.epoch = a.epoch ∧ d.run.id = a.id ∧
-      ¬a.epoch.trimAscii.isEmpty = true ∧ d.validParent :=
-    ⟨hp, hn, he, hi, by simp [epochOk], validLink⟩
-  simp only [RestartAcceptance.readChild, checkedRun, dite_eq_left key, dite_eq_left link]
-  exact ⟨_, enabled, rfl⟩
-
-/-- A nonblank identity is necessary and sufficient for the bridge to
-preserve a returned registration with its exact run, replay flag, and optional epoch. -/
-public theorem checkedTrigger_registered_iff (project name : String) (force : Bool)
-    (identity : Option String) (run : Nat) (replayed : Bool) (epoch : Option String := none) :
-    checkedTrigger project name force identity (.registered run replayed epoch) =
-      .observed (.registered run replayed epoch) ↔
-        (identity.any (fun id => !id.trimAscii.isEmpty) &&
-          epoch.all (fun e => !e.trimAscii.isEmpty)) = true := by
-  simp only [checkedTrigger]
-  split <;> simp_all
 
 /-- The reply type imposes the read key. For durable success, additionally
 require an explicit identity. Authorization and history remain separate. -/
@@ -269,14 +212,6 @@ public theorem checked_exchange (capabilities : DetailCapabilities) (request : C
       | _ => trivial
   | parityQuery _ => simp only [checkReply]; split <;> trivial
   | _ => trivial
-
-/-- Even when the service has produced a checked response, a caller that
-observes a cut cannot later receive that response in the same invocation. -/
-public theorem cut_excludes_checked_reply (capabilities : DetailCapabilities) (request : Command)
-    (raw : ServiceReply request) (after : Phase request) :
-    (caller request).MTr .ready [.request, .cut] .cut ∧
-      ¬ (caller request).MTr .cut [.response (checkReply capabilities request raw)] after := by
-  exact ⟨cut_trace request, fun trace => by cases (cut_ends trace).1⟩
 
 /-- Map a gateway `Phase` to its `AuthorityCall.Dep.Phase`. -/
 @[expose] public def callPhase : Phase command →

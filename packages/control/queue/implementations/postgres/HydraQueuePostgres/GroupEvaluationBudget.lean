@@ -79,35 +79,23 @@ public def grantId (ledgerHistory : String) (call : Hydra.GrantProposal.Call UIn
     GrantId :=
   ⟨ledgerHistory, call.key.request, call.key.generation, call.operation⟩
 
-private def optBigintParam : Option Nat → SqlParam
+private def optTextParam {α : Type} [ToString α] : Option α → SqlParam
   | none => .null
   | some n => .text (toString n)
 
-private def optUInt64Param : Option UInt64 → SqlParam
-  | none => .null
-  | some n => .text (toString n)
-
-private def sqlOptBigint : Option Nat → String
+private def sqlOpt {α : Type} [ToString α] : Option α → String
   | none => "NULL"
   | some n => toString n
 
-private def sqlOptUInt64 : Option UInt64 → String
-  | none => "NULL"
-  | some n => toString n
-
-private def sqlJsonb (j : Json) : String :=
-  s!"({sqlUtf8Text j.compress})::jsonb"
-
-private def sqlCanonicalPolicyLimits (p : Policy) : String :=
-  sqlJsonb (toJson p.canonicalLimits)
+private def sqlJsonb (j : Json) : String := s!"({sqlUtf8Text j.compress})::jsonb"
 
 private def policyMatchCond (tblAlias : String) (wireHistory scope : String) (policy : Policy) : String :=
   s!"{tblAlias}.singleton
      AND {tblAlias}.wire_history = {sqlUtf8Text wireHistory}
      AND {tblAlias}.scope = {sqlUtf8Text scope}
      AND {tblAlias}.pool = {sqlUtf8Text policy.pool}
-     AND {tblAlias}.resource_limits = {sqlCanonicalPolicyLimits policy}
-     AND {tblAlias}.max_per_lane IS NOT DISTINCT FROM {sqlOptBigint policy.maxPerLane}"
+     AND {tblAlias}.resource_limits = {sqlJsonb (toJson policy.canonicalLimits)}
+     AND {tblAlias}.max_per_lane IS NOT DISTINCT FROM {sqlOpt policy.maxPerLane}"
 
 private def checkStageToken (stageToken : String) : IO Unit := do
   unless !stageToken.trimAscii.isEmpty do
@@ -140,9 +128,7 @@ private def parseRequiredCell (row : Array (Option String)) (idx : Nat) (label :
   | _ => throw (IO.userError s!"missing group evaluation budget column: {label}")
 
 private def parseOptCell (row : Array (Option String)) (idx : Nat) : Option String :=
-  match row[idx]? with
-  | some v => v
-  | none => none
+  row[idx]?.join
 
 private def parseUInt64Cell (row : Array (Option String)) (idx : Nat) (label : String) : IO UInt64 := do
   let raw ← parseRequiredCell row idx label
@@ -150,9 +136,17 @@ private def parseUInt64Cell (row : Array (Option String)) (idx : Nat) (label : S
     | throw (IO.userError s!"invalid uint64 in group evaluation budget column {label}: {raw}")
   return n
 
+private def parseOptUInt64Cell (row : Array (Option String)) (idx : Nat) (label : String) :
+    IO (Option UInt64) :=
+  match parseOptCell row idx with
+  | none => pure none
+  | some s =>
+    match Hydra.Sql.parseUInt64 s with
+    | some n => pure (some n)
+    | none => throw (IO.userError s!"invalid {label}: {s}")
+
 private def parseNatCell (row : Array (Option String)) (idx : Nat) (label : String) : IO Nat := do
-  Hydra.Sql.parseNatIO s!"invalid nat in group evaluation budget column {label}"
-    (← parseRequiredCell row idx label)
+  Hydra.Sql.parseNatIO s!"invalid nat in group evaluation budget column {label}" (← parseRequiredCell row idx label)
 
 private def parseBoolCell (row : Array (Option String)) (idx : Nat) (label : String) : IO Bool := do
   match ← parseRequiredCell row idx label with
@@ -160,10 +154,21 @@ private def parseBoolCell (row : Array (Option String)) (idx : Nat) (label : Str
   | "f" | "false" => return false
   | other => throw (IO.userError s!"invalid bool in group evaluation budget column {label}: {other}")
 
-private def parseJsonCell {α : Type} [FromJson α] (row : Array (Option String)) (idx : Nat)
-    (label : String) : IO α := do
-  let raw ← parseRequiredCell row idx label
-  IO.ofExcept ((Json.parse raw).bind fromJson?)
+private def parseJsonCell {α : Type} [FromJson α] (row : Array (Option String)) (idx : Nat) (label : String) : IO α := do
+  IO.ofExcept ((Json.parse (← parseRequiredCell row idx label)).bind fromJson?)
+
+private def parseSqlBool (errMsg reply : String) : IO Bool :=
+  match reply with
+  | "t" => pure true
+  | "f" => pure false
+  | _ => throw (IO.userError errMsg)
+
+private def validateGrantInput (policy : Policy) (ledgerHistory : String) (demand : Array Charge) :
+    IO (Policy × Array Charge) := do
+  let policy ← validatePolicy policy
+  let demand ← IO.ofExcept (checkDemandFitsPolicy policy demand)
+  discard <| IO.ofExcept (sqlHex? ledgerHistory)
+  return (policy, demand)
 
 private def lockPoolRow (tx : ConnTx) : IO (Array (Option String)) := do
   let some row ← tx.queryOneRow? s!"
@@ -214,12 +219,7 @@ private def decodeHoldRow (r : Array (Option String)) : IO HoldEntry := do
   let claimant ← parseUInt64Cell r 5 "claimant"
   let demand : Array Charge ← parseJsonCell r 6 "demand"
   let held ← parseBoolCell r 7 "held"
-  let swappingFrom : Option UInt64 ← match parseOptCell r 8 with
-    | none => pure none
-    | some s =>
-      let some n := Hydra.Sql.parseUInt64 s
-        | throw (IO.userError s!"invalid swapping_from: {s}")
-      pure (some n)
+  let swappingFrom ← parseOptUInt64Cell r 8 "swapping_from"
   let stageTokens : Array String ← parseJsonCell r 9 "stage_tokens"
   return ⟨id, assignment, claimant, demand, held, swappingFrom, stageTokens⟩
 
@@ -266,15 +266,19 @@ private def upsertGrant (tx : ConnTx) (id : GrantId) (assignment : Nat) (claiman
       {cond}"
     #[.text id.ledgerHistory, .text (toString id.request), .text (toString id.generation),
       .text (toString id.operation), .text (toString assignment), .text (toString claimant),
-      .text (toJson demand).compress, optUInt64Param swappingFrom, .textArray stageTokens]
+      .text (toJson demand).compress, optTextParam swappingFrom, .textArray stageTokens]
+
+private def loadLockedState (tx : ConnTx) (policy : Policy) (targets : Array GrantId) :
+    IO (State × Array HoldEntry) := do
+  lockPoolAndCheck tx policy
+  let lanes ← loadLanes tx
+  let grants ← loadHeldAndTarget tx targets
+  return (⟨policy, lanes, grants⟩, grants)
 
 /-- Check whether the shared group evaluation budget pool schema exists on `managed`. -/
 public def hasGroupPool (managedTx : Tx) : IO Bool := do
-  let reply ← managedTx s!"SELECT to_regclass('{table}.group_evaluation_pool') IS NOT NULL" true
-  match reply with
-  | "t" => return true
-  | "f" => return false
-  | _ => throw (IO.userError "unconfirmed group evaluation pool check")
+  parseSqlBool "unconfirmed group evaluation pool check"
+    (← managedTx s!"SELECT to_regclass('{table}.group_evaluation_pool') IS NOT NULL" true)
 
 /-- Provision the singleton group evaluation budget pool and its lane/grant
 tables on `managed`. Idempotent when `(wireHistory, scope, policy)` match
@@ -326,7 +330,7 @@ public def provisionPool (managedSession : Session) (wireHistory scope : String)
       VALUES (true, $1, $2, $3, $4::jsonb, $5::bigint)
       ON CONFLICT (singleton) DO NOTHING"
       #[.text wireHistory, .text scope, .text policy.pool,
-        .text (toJson policy.canonicalLimits).compress, optBigintParam policy.maxPerLane]
+        .text (toJson policy.canonicalLimits).compress, optTextParam policy.maxPerLane]
     lockPoolAndCheck tx policy (some (wireHistory, scope))
     tx.execSql <|
       immutableTableTriggerSql table "retain_group_eval_pool" "retain_group_eval_pool"
@@ -408,36 +412,29 @@ public def setupProvision (managedSession : Session) (wireHistory scope : String
   provisionPool managedSession wireHistory scope policy
   enrollLane managedSession wireHistory scope policy lane
 
+private def withMatchingPoolPolicy (managedTx : Tx) (policy? : Option Policy)
+    (project jobset ledgerHistory evaluationOrigin : String)
+    (alloc : Option JobsetRunRegistry.Assignment) (k : Policy → LaneSpec → IO Unit) : IO Unit := do
+  match ← hasGroupPool managedTx, policy? with
+  | false, none => pure ()
+  | true, none => throw (IO.userError "managed fleet has a shared evaluation group budget; evaluationGroupBudget is required")
+  | false, some _ => throw (IO.userError "managed fleet does not have a shared evaluation group budget pool")
+  | true, some policy => k policy (← buildLaneSpec project jobset ledgerHistory evaluationOrigin alloc)
+
 /-- Attach helper: enforce that both pool and config specify the group budget
 together (or neither does), then idempotently enroll the lane. -/
 public def attachEnroll (managedTx : Tx) (managedSession : Session) (wireHistory scope : String)
     (policy? : Option Policy) (project jobset ledgerHistory evaluationOrigin : String)
-    (alloc : Option JobsetRunRegistry.Assignment) : IO Unit := do
-  let hasPool ← hasGroupPool managedTx
-  match hasPool, policy? with
-  | false, none => pure ()
-  | true, none =>
-    throw (IO.userError "managed fleet has a shared evaluation group budget; evaluationGroupBudget is required")
-  | false, some _ =>
-    throw (IO.userError "managed fleet does not have a shared evaluation group budget pool")
-  | true, some policy =>
-    let lane ← buildLaneSpec project jobset ledgerHistory evaluationOrigin alloc
-    enrollLane managedSession wireHistory scope policy lane
+    (alloc : Option JobsetRunRegistry.Assignment) : IO Unit :=
+  withMatchingPoolPolicy managedTx policy? project jobset ledgerHistory evaluationOrigin alloc
+    (enrollLane managedSession wireHistory scope)
 
 /-- Read-only receipt/gateway verification helper matching `attachEnroll`. -/
 public def verifySetupLane (managedReadTx : Tx) (wireHistory scope : String) (policy? : Option Policy)
     (project jobset ledgerHistory evaluationOrigin : String)
-    (alloc : Option JobsetRunRegistry.Assignment) : IO Unit := do
-  let hasPool ← hasGroupPool managedReadTx
-  match hasPool, policy? with
-  | false, none => pure ()
-  | true, none =>
-    throw (IO.userError "managed fleet has a shared evaluation group budget; evaluationGroupBudget is required")
-  | false, some _ =>
-    throw (IO.userError "managed fleet does not have a shared evaluation group budget pool")
-  | true, some policy =>
-    let lane ← buildLaneSpec project jobset ledgerHistory evaluationOrigin alloc
-    verifyEnrolledLane managedReadTx wireHistory scope policy lane
+    (alloc : Option JobsetRunRegistry.Assignment) : IO Unit :=
+  withMatchingPoolPolicy managedReadTx policy? project jobset ledgerHistory evaluationOrigin alloc
+    (verifyEnrolledLane managedReadTx wireHistory scope)
 
 /-- Require a PostgreSQL service (yielding an interactive `Hydra.Sql.Session`)
 when a group evaluation budget policy is active. -/
@@ -452,22 +449,15 @@ saturated (leaving DB untouched). Throws on unknown lane, mismatched pool
 policy, or conflicting existing row. -/
 public def acquireHold (managedSession : Session) (policy : Policy) (id : GrantId)
     (assignment : Nat) (claimant : UInt64) (demand : Array Charge) : IO Bool := do
-  let policy ← validatePolicy policy
-  let demand ← IO.ofExcept (checkDemandFitsPolicy policy demand)
-  discard <| IO.ofExcept (sqlHex? id.ledgerHistory)
+  let (policy, demand) ← validateGrantInput policy id.ledgerHistory demand
   managedSession.withWrite fun tx => do
-    lockPoolAndCheck tx policy
-    let lanes ← loadLanes tx
-    let grants ← loadHeldAndTarget tx #[id]
-    let entry : HoldEntry := ⟨id, assignment, claimant, demand, true, none, #[]⟩
-    match (⟨policy, lanes, grants⟩ : State).acquire entry with
+    let (st, _) ← loadLockedState tx policy #[id]
+    match st.acquire ⟨id, assignment, claimant, demand, true, none, #[]⟩ with
     | .unknownLane => throw (IO.userError "unknown lane in group evaluation budget")
     | .conflicting => throw (IO.userError "conflicting group evaluation hold")
     | .saturated => return false
     | .granted _ true => return true
-    | .granted _ false =>
-      upsertGrant tx id assignment claimant demand none #[]
-      return true
+    | .granted _ false => upsertGrant tx id assignment claimant demand none #[]; return true
 
 /-- Stage an atomic takeover swap replacing held `predId` with `succId` on the
 same `(ledgerHistory, request, generation)` via pure `State.beginSwap`,
@@ -478,51 +468,43 @@ public def beginTakeoverSwap (managedSession : Session) (policy : Policy)
     (demand : Array Charge) (stageToken : String) : IO Bool := do
   checkSwapPair predId succId
   checkStageToken stageToken
-  let policy ← validatePolicy policy
-  let demand ← IO.ofExcept (checkDemandFitsPolicy policy demand)
-  discard <| IO.ofExcept (sqlHex? succId.ledgerHistory)
+  let (policy, demand) ← validateGrantInput policy succId.ledgerHistory demand
   managedSession.withWrite fun tx => do
-    lockPoolAndCheck tx policy
-    let lanes ← loadLanes tx
-    let grants ← loadHeldAndTarget tx #[succId]
+    let (st, grants) ← loadLockedState tx policy #[succId]
     let entry : HoldEntry := ⟨succId, assignment, claimant, demand, true, some predId.operation, #[stageToken]⟩
-    match (⟨policy, lanes, grants⟩ : State).beginSwap entry predId.operation stageToken with
-    | .missingPredecessor =>
-      throw (IO.userError "missing held predecessor for group evaluation takeover swap")
-    | .conflicting =>
-      throw (IO.userError "conflicting group evaluation takeover swap")
+    match st.beginSwap entry predId.operation stageToken with
+    | .missingPredecessor => throw (IO.userError "missing held predecessor for group evaluation takeover swap")
+    | .conflicting => throw (IO.userError "conflicting group evaluation takeover swap")
     | .saturated => return false
     | .staged next true =>
       let prevTokens := (grants.find? (·.id == succId)).map (·.stageTokens) |>.getD #[]
       let nextTokens := (next.findGrant? succId).map (·.stageTokens) |>.getD #[]
       if nextTokens != prevTokens then
-        tx.execParams s!"
-          UPDATE {table}.group_evaluation_grants
-          SET stage_tokens = $5
-          WHERE ledger_history = $1 AND request_id = $2::numeric
-            AND generation = $3::numeric AND operation = $4::numeric"
+        tx.execParams s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = $5 WHERE {grantKeyWhere}"
           (grantKeyParams succId ++ #[.textArray nextTokens])
       return true
-    | .staged _ false =>
-      upsertGrant tx succId assignment claimant demand (some predId.operation) #[stageToken]
-      return true
+    | .staged _ false => upsertGrant tx succId assignment claimant demand (some predId.operation) #[stageToken]; return true
+
+private def releaseGrantSql : String :=
+  s!"UPDATE {table}.group_evaluation_grants SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr} WHERE {grantKeyWhere}"
 
 private def clearStageTokens (tx : ConnTx) (succId : GrantId) : IO Unit :=
-  tx.execParams s!"
-    UPDATE {table}.group_evaluation_grants SET stage_tokens = {emptyTextArr}
-    WHERE {grantKeyWhere} AND cardinality(stage_tokens) > 0"
-    (grantKeyParams succId)
+  tx.execParams s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = {emptyTextArr}
+    WHERE {grantKeyWhere} AND cardinality(stage_tokens) > 0" (grantKeyParams succId)
 
 private def finalizeSwapRows (tx : ConnTx) (predId succId : GrantId) : IO Unit := do
-  tx.execParams s!"
-    UPDATE {table}.group_evaluation_grants
-    SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
-    WHERE {grantKeyWhere}" (grantKeyParams predId)
-  tx.execParams s!"
-    UPDATE {table}.group_evaluation_grants
-    SET swapping_from = NULL, stage_tokens = {emptyTextArr}
-    WHERE {grantKeyWhere} AND swapping_from = $5::numeric"
-    (grantKeyParams succId ++ #[.text (toString predId.operation)])
+  tx.execParams releaseGrantSql (grantKeyParams predId)
+  tx.execParams s!"UPDATE {table}.group_evaluation_grants SET swapping_from = NULL, stage_tokens = {emptyTextArr}
+    WHERE {grantKeyWhere} AND swapping_from = $5::numeric" (grantKeyParams succId ++ #[.text (toString predId.operation)])
+
+private def tryFinishSwap (tx : ConnTx) (predId succId : GrantId) (succ : HoldEntry) (predHeld : Bool) : IO Bool := do
+  if succ.held && succ.swappingFrom.isNone && !predHeld then
+    if !succ.stageTokens.isEmpty then clearStageTokens tx succId
+    return true
+  if succ.held && succ.swappingFrom == some predId.operation then
+    finalizeSwapRows tx predId succId
+    return true
+  return false
 
 /-- Finalize a staged takeover swap after the source ledger confirms `predId`
 is released and `succId` is held: marks `predId` unheld and clears
@@ -531,18 +513,9 @@ public def completeTakeoverSwap (managedSession : Session) (predId succId : Gran
   checkSwapPair predId succId
   managedSession.withWrite fun tx => do
     discard <| lockPoolRow tx
-    let pred? ← loadGrant? tx predId
-    let succ? ← loadGrant? tx succId
-    let predHeld := pred?.any (·.held)
-    match succ? with
-    | some succ =>
-      if succ.held && succ.swappingFrom.isNone && !predHeld then
-        if !succ.stageTokens.isEmpty then clearStageTokens tx succId
-        return
-      if succ.held && succ.swappingFrom == some predId.operation then
-        finalizeSwapRows tx predId succId
-        return
-    | none => pure ()
+    let predHeld := (← loadGrant? tx predId).any (·.held)
+    if let some succ ← loadGrant? tx succId then
+      if ← tryFinishSwap tx predId succId succ predHeld then return
     throw (IO.userError "missing staged group evaluation takeover swap")
 
 /-- Finalize a takeover swap after the source ledger confirms `predId` is
@@ -553,38 +526,22 @@ public def completeTakeoverSwapWith (managedSession : Session) (policy : Policy)
     (predId succId : GrantId) (assignment : Nat) (claimant : UInt64)
     (demand : Array Charge) : IO Unit := do
   checkSwapPair predId succId
-  let policy ← validatePolicy policy
-  let demand ← IO.ofExcept (checkDemandFitsPolicy policy demand)
-  discard <| IO.ofExcept (sqlHex? succId.ledgerHistory)
+  let (policy, demand) ← validateGrantInput policy succId.ledgerHistory demand
   managedSession.withWrite fun tx => do
-    lockPoolAndCheck tx policy
-    let lanes ← loadLanes tx
-    let grants ← loadHeldAndTarget tx #[predId, succId]
+    let (st, grants) ← loadLockedState tx policy #[predId, succId]
     let predHeld := grants.any (fun e => e.id == predId && e.held)
-    match grants.find? (·.id == succId) with
-    | some succ =>
+    if let some succ := grants.find? (·.id == succId) then
       if succ.held then
         if succ.assignment == assignment && succ.claimant == claimant && succ.demand == demand then
-          if succ.swappingFrom.isNone && !predHeld then
-            if !succ.stageTokens.isEmpty then clearStageTokens tx succId
-            return
-          if succ.swappingFrom == some predId.operation then
-            finalizeSwapRows tx predId succId
-            return
+          if ← tryFinishSwap tx predId succId succ predHeld then return
         throw (IO.userError "conflicting group evaluation takeover swap")
-    | none => pure ()
     if predHeld then
       let swapped := upsertEntry
-        (grants.map fun e =>
-          if e.id == predId then { e with held := false, swappingFrom := none, stageTokens := #[] } else e)
+        (grants.map fun e => if e.id == predId then { e with held := false, swappingFrom := none, stageTokens := #[] } else e)
         ⟨succId, assignment, claimant, demand, true, none, #[]⟩
-      let candidate : State := ⟨policy, lanes, swapped⟩
-      unless candidate.fitsPolicy do
+      unless ({ st with grants := swapped } : State).fitsPolicy do
         throw (IO.userError "hydra_group_budget_saturated")
-      tx.execParams s!"
-        UPDATE {table}.group_evaluation_grants
-        SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
-        WHERE {grantKeyWhere}" (grantKeyParams predId)
+      tx.execParams releaseGrantSql (grantKeyParams predId)
       upsertGrant tx succId assignment claimant demand none #[] (onlyIfUnheld := true)
       return
     throw (IO.userError "missing staged group evaluation takeover swap")
@@ -613,27 +570,15 @@ public def cancelTakeoverSwap (managedSession : Session) (ledgerReadTx : Tx)
     let next := (⟨⟨"", #[], none⟩, #[], #[succ]⟩ : State).cancelSwap succId stageToken
     let some updated := next.findGrant? succId | return
     if updated.held then
-      tx.execParams s!"
-        UPDATE {table}.group_evaluation_grants
-        SET stage_tokens = $5
-        WHERE ledger_history = $1 AND request_id = $2::numeric
-          AND generation = $3::numeric AND operation = $4::numeric
-          AND swapping_from = $6::numeric"
+      tx.execParams s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = $5
+        WHERE {grantKeyWhere} AND swapping_from = $6::numeric"
         (grantKeyParams succId ++ #[.textArray updated.stageTokens, .text (toString predId.operation)])
     else if succStatus == "absent" then
-      tx.execParams s!"
-        DELETE FROM {table}.group_evaluation_grants
-        WHERE ledger_history = $1 AND request_id = $2::numeric
-          AND generation = $3::numeric AND operation = $4::numeric
-          AND swapping_from = $5::numeric"
+      tx.execParams s!"DELETE FROM {table}.group_evaluation_grants
+        WHERE {grantKeyWhere} AND swapping_from = $5::numeric"
         (grantKeyParams succId ++ #[.text (toString predId.operation)])
     else
-      tx.execParams s!"
-        UPDATE {table}.group_evaluation_grants
-        SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
-        WHERE ledger_history = $1 AND request_id = $2::numeric
-          AND generation = $3::numeric AND operation = $4::numeric
-          AND swapping_from = $5::numeric"
+      tx.execParams s!"{releaseGrantSql} AND swapping_from = $5::numeric"
         (grantKeyParams succId ++ #[.text (toString predId.operation)])
 
 private structure HeldRow where
@@ -678,23 +623,16 @@ public def reconcileLane (managedSession : Session) (ledgerReadTx : Tx) (ledgerH
       SELECT request_id::text, generation::text, operation::text, swapping_from::text
       FROM {table}.group_evaluation_grants
       WHERE ledger_history = $1 AND held" #[.text ledgerHistory]
-    rows.mapM fun r => do
-      let swappingFrom : Option UInt64 ← match parseOptCell r 3 with
-        | none => pure none
-        | some s =>
-          let some n := Hydra.Sql.parseUInt64 s
-            | throw (IO.userError s!"invalid swapping_from: {s}")
-          pure (some n)
-      return ({
-        request := ← parseUInt64Cell r 0 "request_id"
-        generation := ← parseUInt64Cell r 1 "generation"
-        operation := ← parseUInt64Cell r 2 "operation"
-        swappingFrom } : HeldRow)
+    rows.mapM fun r => return ({
+      request := ← parseUInt64Cell r 0 "request_id"
+      generation := ← parseUInt64Cell r 1 "generation"
+      operation := ← parseUInt64Cell r 2 "operation"
+      swappingFrom := ← parseOptUInt64Cell r 3 "swapping_from" } : HeldRow)
   let checksExpr :=
     if heldRows.isEmpty then "'[]'::json"
     else
       let valuesSql := sqlValues (heldRows.toList.map fun h =>
-        s!"({h.request}::numeric, {h.generation}::numeric, {h.operation}::numeric, {sqlOptUInt64 h.swappingFrom}::numeric)")
+        s!"({h.request}::numeric, {h.generation}::numeric, {h.operation}::numeric, {sqlOpt h.swappingFrom}::numeric)")
       s!"COALESCE((SELECT json_agg(json_build_object(
         'request', h.request_id::text, 'generation', h.generation::text,
         'operation', h.operation::text, 'swappingFrom', h.swapping_from::text,
@@ -741,23 +679,12 @@ public def reconcileLane (managedSession : Session) (ledgerReadTx : Tx) (ledgerH
       upsertGrant tx ⟨ledgerHistory, lr.request, lr.generation, lr.operation⟩
         lr.assignment lr.claimant d none #[] (onlyIfUnheld := true)
     for (r, g, o, p) in toFinalize do
-      tx.execParams s!"
-        UPDATE {table}.group_evaluation_grants
-        SET swapping_from = NULL, stage_tokens = {emptyTextArr}
-        WHERE ledger_history = $1 AND request_id = $2::numeric
-          AND generation = $3::numeric AND operation = $4::numeric
-          AND swapping_from = $5::numeric AND held"
-        #[.text ledgerHistory, .text (toString r), .text (toString g),
-          .text (toString o), .text (toString p)]
+      tx.execParams s!"UPDATE {table}.group_evaluation_grants SET swapping_from = NULL, stage_tokens = {emptyTextArr}
+        WHERE {grantKeyWhere} AND swapping_from = $5::numeric AND held"
+        (grantKeyParams ⟨ledgerHistory, r, g, o⟩ ++ #[.text (toString p)])
     let mut released : Nat := 0
     for (r, g, o) in toRelease do
-      let rows ← tx.queryCells s!"
-        UPDATE {table}.group_evaluation_grants
-        SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
-        WHERE ledger_history = $1 AND request_id = $2::numeric
-          AND generation = $3::numeric AND operation = $4::numeric AND held
-        RETURNING 1"
-        #[.text ledgerHistory, .text (toString r), .text (toString g), .text (toString o)]
+      let rows ← tx.queryCells s!"{releaseGrantSql} AND held RETURNING 1" (grantKeyParams ⟨ledgerHistory, r, g, o⟩)
       released := released + rows.size
     return released
 
@@ -773,25 +700,14 @@ public def releaseHold (managedSession : Session) (ledgerReadTx : Tx) (id : Gran
   | "absent" => if !releaseIfAbsent then return
   | "released" => pure ()
   | other => throw (IO.userError s!"unexpected local grant status: {other}")
-  match ← ledgerReadTx s!"
-    SELECT EXISTS (
-      SELECT 1 FROM {table}.slot_grants
-      WHERE request_id = {id.request} AND generation = {id.generation}
-        AND operation <> {id.operation} AND held
-    )" true with
-  | "t" =>
+  let peerHeld ← ledgerReadTx s!"SELECT EXISTS (SELECT 1 FROM {table}.slot_grants
+      WHERE request_id = {id.request} AND generation = {id.generation} AND operation <> {id.operation} AND held)" true
+  if ← parseSqlBool s!"unexpected peer local grant status: {peerHeld}" peerHeld then
     discard <| reconcileLane managedSession ledgerReadTx id.ledgerHistory
     return
-  | "f" => pure ()
-  | other => throw (IO.userError s!"unexpected peer local grant status: {other}")
   managedSession.withWrite fun tx => do
     discard <| lockPoolRow tx
-    tx.execParams s!"
-      UPDATE {table}.group_evaluation_grants
-      SET held = false, swapping_from = NULL, stage_tokens = {emptyTextArr}
-      WHERE ledger_history = $1 AND request_id = $2::numeric
-        AND generation = $3::numeric AND operation = $4::numeric AND held"
-      (grantKeyParams id)
+    tx.execParams s!"{releaseGrantSql} AND held" (grantKeyParams id)
 
 private structure RawPoolRow where
   pool : String

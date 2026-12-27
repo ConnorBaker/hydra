@@ -34,8 +34,7 @@ private theorem exactView_output (observed : Realization.Observations) (origin :
 
 /-- An exact selection's identity for each requested name is the one at its
 terminal report's path in the fixed origin table. -/
-private theorem Selected.output_origin {request : Request String String}
-    {transcript : Realization.ChainObservation} {origin : Receipt}
+private theorem Selected.output_origin {request : Request String String} {transcript : Realization.ChainObservation} {origin : Receipt}
     (selected : Selected request transcript origin) (name : request.names) :
     resolve origin.table (selected.result.output name).path = some (selected.result.output name) := by
   have supplies := (Request.select_eq_some_iff.mp selected.checked).2 name; rw [exactView_output] at supplies
@@ -58,9 +57,7 @@ public theorem checkDestination_usable {request : Request String String} {transc
     (coherent : Coherent receiving.table observation.references observation.resolve observation.accepted) :
     AddressedClosure.usable observation.references observation.resolve observation.accepted
       (Set.range selected.result.output) := by
-  have roots : receiving.roots.toList.toFinset = selected.result.roots := by
-    simp only [checkDestination, Bool.and_eq_true, decide_eq_true_eq] at checked; exact checked.1.2
-  convert receiving.usable coherent using 1; rw [← selected.result.coe_roots, ← roots]; ext; simp
+  simp only [checkDestination, Bool.and_eq_true, decide_eq_true_eq] at checked; convert receiving.usable coherent using 1; rw [← selected.result.coe_roots, ← checked.1.2]; ext; simp
 
 /-- A passing capture preserves the expected scope and its origin metadata.
 The operator's configuration binds the logical destination to its selector. -/
@@ -68,8 +65,7 @@ public theorem checkDestination_scope {request : Request String String} {transcr
     {origin : Receipt} (selected : Selected request transcript origin) {expected : Scope} {selector : String}
     {receiving : Receipt} (checked : checkDestination selected expected selector receiving = true) :
     receiving.scope.destination = expected.destination ∧ receiving.scope.observation = expected.observation ∧
-    receiving.scope.storeDir = expected.storeDir ∧ receiving.selector = selector ∧
-    agreesOnRows origin.table receiving.table = true := by
+    receiving.scope.storeDir = expected.storeDir ∧ receiving.selector = selector ∧ agreesOnRows origin.table receiving.table = true := by
   simp only [checkDestination, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at checked; tauto
 
 section
@@ -90,8 +86,7 @@ include member requested admitted classified
 All its output names refer to the same terminal derivation. -/
 public theorem Selected.cited_realization :
     (source, selected.result.output) ∈ citedResults history invocation name
-      (fun source job => Hydra.Realization.admissibleResults (allowed source job) classify
-        (root job) request.chain request.names) facts := by
+      (fun source job => Hydra.Realization.admissibleResults (allowed source job) classify (root job) request.chain request.names) facts := by
   obtain ⟨reach, supplied⟩ := Request.select_eq_some_iff.mp selected.checked
   have reached := (exactView transcript.observed origin.table).resolveChain_of_classified classify classified reach
   rw [requested] at reached; exact ⟨job, member, _, admitted, selected.result.terminal, reached, supplied⟩
@@ -105,8 +100,7 @@ public theorem Selected.cited_publication {expected : Scope} {selector : String}
     (checked : checkDestination selected expected selector receiving = true)
     (coherent : Coherent receiving.table observation.references observation.resolve observation.accepted) :
     (source, selected.result.output) ∈ citedResults history invocation name
-      (fun source job => directResults (allowed source job) classify (root job)
-        request.chain request.names observation) facts :=
+      (fun source job => directResults (allowed source job) classify (root job) request.chain request.names observation) facts :=
   let ⟨cited, lookup, answer⟩ := selected.cited_realization history member root requested allowed facts admitted classify classified
   ⟨cited, lookup, answer, checkDestination_usable selected checked coherent⟩
 end
@@ -153,8 +147,8 @@ private theorem auditGenerated_bindings
   obtain ⟨_, first, _⟩ := Option.bind_eq_some_iff.mp (by simpa [chain, Interpretation.resolveChain_cons] using (Request.select_eq_some_iff.mp selected.checked).1)
   obtain ⟨child, produced, _⟩ := Option.bind_eq_some_iff.mp first
   have resolved := produced; rw [exactView_output, reported, Option.bind_some] at resolved
-  refine ⟨child, resolved, produced, by rw [resolve_path resolved, perm.mem_iff]; exact List.mem_cons_self, fun n => ⟨selected.output_origin n, ?_⟩⟩
-  rw [resolve_path resolved, perm.mem_iff]; exact List.mem_cons_of_mem _ (List.mem_append_left _ (List.mem_map.mpr
+  refine ⟨child, resolved, produced, by rw [resolve_path resolved, perm.mem_iff]; exact .head _, fun n => ⟨selected.output_origin n, ?_⟩⟩
+  rw [resolve_path resolved, perm.mem_iff]; exact .tail _ (List.mem_append_left _ (List.mem_map.mpr
     ⟨(n.val, (selected.result.output n).path), List.mem_map.mpr ⟨⟨n.val, List.mem_toFinset.mp (same.symm ▸ n.property)⟩, List.mem_attach .., rfl⟩, rfl⟩))
 
 /-- An external interpretation need agree only on the named trace rows,
@@ -183,8 +177,7 @@ end
 one-sided comparison used by the general selection adapter. -/
 public theorem agreesOnRows_of_sameMetadata {origin receiving : Table}
     (same : sameMetadata origin receiving = true) : agreesOnRows origin receiving = true :=
-  List.all_eq_true.mpr fun ⟨_, _⟩ found => decide_eq_true
-    ((sameMetadata_lookup same).trans (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp found))
+  List.all_eq_true.mpr fun ⟨_, _⟩ found => decide_eq_true ((sameMetadata_lookup same).trans (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp found))
 
 /-- A checked receipt and row comparison justify an address-total transfer
 between coherent views. Only the receiving selection needs to be closed. -/
@@ -195,18 +188,16 @@ public theorem transfer_of_receipt {origin : Table} (receiving : Receipt) {worke
   let paired : Set Artifact := {a | a ∈ receiver.accepted ∧ worker.references a = receiver.references a ∧
     worker.resolve a.path = some a ∧ receiver.resolve a.path = some a}
   have certified : Coherent receiving.table worker.references (resolve receiving.table) paired := fun p m row => by
-    have left := source (agreesOnRows_lookup same row); have right := target row
-    exact ⟨by simp [resolve, row], ⟨right.2.1, left.2.2.trans right.2.2.symm, left.1, right.1⟩, left.2.2⟩
+    have l := source (agreesOnRows_lookup same row); have r := target row
+    exact ⟨by simp [resolve, row], ⟨r.2.1, l.2.2.trans r.2.2.symm, l.1, r.1⟩, l.2.2⟩
   obtain ⟨objects, covered, rows, closed⟩ := (AddressedClosure.usable_iff_exists_closed_subset ..).mp (checkClosure_sound receiving.checked certified)
-  refine ⟨objects, covered, fun _ hx => (rows hx).1, fun x hx => ⟨(rows hx).2.1, fun p req => ?_⟩⟩
-  obtain ⟨y, hy, resolved⟩ := closed hx req; exact ⟨y, hy, resolve_path resolved ▸ (rows hy).2.2⟩
+  exact ⟨objects, covered, fun _ hx => (rows hx).1, fun x hx => ⟨(rows hx).2.1, fun p req =>
+    let ⟨y, hy, resolved⟩ := closed hx req; ⟨y, hy, resolve_path resolved ▸ (rows hy).2.2⟩⟩⟩
 
 /-- Every root recorded in a checked receipt resolves to itself in the receipt's table. -/
 public theorem Receipt.root_resolves (receipt : Receipt) {root : Artifact}
-    (member : root ∈ receipt.roots) :
-    resolve receipt.table root.path = some root := by
-  have checked := receipt.checked
-  simp only [checkClosure, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at checked
+    (member : root ∈ receipt.roots) : resolve receipt.table root.path = some root := by
+  have checked := receipt.checked; simp only [checkClosure, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at checked
   exact of_decide_eq_true (checked.1.2 root member)
 
 /-- A fresh confirmation of a multi-output named worker claim transfers all of
@@ -216,12 +207,10 @@ public theorem named_receipt_roots_transfer {claim : NamedReceipt.ClaimRoots}
     (confirmation : NamedReceipt.ConfirmedRoots claim)
     {worker receiver : DestinationObservation Artifact String}
     (source : Coherent claim.table worker.references worker.resolve worker.accepted)
-    (target : Coherent confirmation.retained.observation.table
-      receiver.references receiver.resolve receiver.accepted) :
+    (target : Coherent confirmation.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
     Transfer worker receiver {a | a ∈ claim.roots} := by
   rw [← confirmation.roots]
-  exact transfer_of_receipt confirmation.retained.observation
-    (agreesOnRows_of_sameMetadata confirmation.exactMetadata) source target
+  exact transfer_of_receipt confirmation.retained.observation (agreesOnRows_of_sameMetadata confirmation.exactMetadata) source target
 
 /-- A fresh confirmation of a named worker claim transfers its one exact
 root. The caller authenticates the worker claim and identifies the two
@@ -230,16 +219,14 @@ public theorem named_receipt_transfer {claim : NamedReceipt.Claim}
     (confirmation : NamedReceipt.Confirmed claim)
     {worker receiver : DestinationObservation Artifact String}
     (source : Coherent claim.table worker.references worker.resolve worker.accepted)
-    (target : Coherent confirmation.retained.observation.table
-      receiver.references receiver.resolve receiver.accepted) :
+    (target : Coherent confirmation.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
     Transfer worker receiver {claim.root} := by
-  simpa [NamedReceipt.Claim.toRoots] using
-    named_receipt_roots_transfer confirmation.toRoots source target
+  simpa [NamedReceipt.Claim.toRoots] using named_receipt_roots_transfer confirmation.toRoots source target
 
 private theorem resolves_in_view {table : Table} {view : DestinationObservation Artifact String} {x : Artifact}
     (coherent : Coherent table view.references view.resolve view.accepted) (resolved : resolve table x.path = some x) :
-    view.resolve x.path = some x := by
-  obtain ⟨row, found, eq⟩ := Option.map_eq_some_iff.mp resolved; exact (coherent found).1.trans (congrArg some eq)
+    view.resolve x.path = some x :=
+  let ⟨_, found, eq⟩ := Option.map_eq_some_iff.mp resolved; (coherent found).1.trans (congrArg some eq)
 
 /-- At one worker observation the selected output and a named receipt for
 its path must designate the same exact artifact. At one receiving observation
@@ -252,12 +239,9 @@ public theorem Selected.named_transfer {request : Capabilities.Request String St
       claim.root.path = (selected.result.output i).path ∧ Coherent claim.table worker.references worker.resolve worker.accepted ∧
       Coherent result.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
     Transfer worker receiver (Set.range selected.result.output) := by
-  apply (Transfer.range_iff _).mpr; intro i
-  obtain ⟨claim, result, path, atWorker, atReceiver⟩ := confirmed i
-  have root : resolve claim.table claim.root.path = some claim.root :=
-    Receipt.root_resolves ⟨⟨"", "", ""⟩, "", claim.table, #[claim.root], claim.checked⟩ (by simp)
-  have exactRoot : claim.root = selected.result.output i := Option.some.inj <| by
-    rw [← resolves_in_view atWorker root, path, resolves_in_view source (selected.output_origin i)]
+  apply (Transfer.range_iff _).mpr; intro i; obtain ⟨claim, result, path, atWorker, atReceiver⟩ := confirmed i
+  have root : resolve claim.table claim.root.path = some claim.root := Receipt.root_resolves ⟨⟨"", "", ""⟩, "", claim.table, #[claim.root], claim.checked⟩ (by simp)
+  have exactRoot : claim.root = selected.result.output i := Option.some.inj <| by rw [← resolves_in_view atWorker root, path, resolves_in_view source (selected.output_origin i)]
   exact exactRoot ▸ named_receipt_transfer result atWorker atReceiver
 
 /-- Interpret a binding's recorded rows as a graph of exact artifacts.
@@ -269,8 +253,7 @@ Membership here describes a certificate, not current store availability. -/
   accepted := {a | resolve table a.path = some a}
 
 private theorem recorded_coherent (table : Table) :
-    Coherent table (recordedView table).references (recordedView table).resolve
-      (recordedView table).accepted := fun path row found => by
+    Coherent table (recordedView table).references (recordedView table).resolve (recordedView table).accepted := fun _ _ found => by
   simp [recordedView, resolve, Metadata.artifact, found]
 
 open Availability
@@ -345,10 +328,10 @@ public theorem checkRecovery_destination (selected : Selected request transcript
     (historical : checkDestination selected expected selector previous = true) (recovered : checkRecovery previous key reference tag pin = true) :
     pin.handle.key = key ∧ pin.handle.reference = reference ∧ pin.handle.destination = expected.destination ∧
     checkDestination selected { expected with observation := tag } selector pin.observation = true := by
-  obtain ⟨bound, exactRef, owner, destination, observation, directory, store, paths, metadata⟩ := of_decide_eq_true recovered
-  have rows : pin.observation.table.toList = previous.table.toList := ((of_decide_eq_true metadata).trans (of_decide_eq_true pin.exactMetadata)).symm
+  obtain ⟨bound, exactRef, owner, dest, obs, dir, store, paths, metaEq⟩ := of_decide_eq_true recovered
+  have rows : pin.observation.table.toList = previous.table.toList := ((of_decide_eq_true metaEq).trans (of_decide_eq_true pin.exactMetadata)).symm
   have roots := roots_eq _ _ paths rows; refine ⟨bound, exactRef, owner.trans (checkDestination_scope selected historical).1, ?_⟩
-  simp only [checkDestination, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, agreesOnRows, roots, rows, destination, observation, directory, store] at historical ⊢; tauto
+  simp only [checkDestination, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, agreesOnRows, roots, rows, dest, obs, dir, store] at historical ⊢; tauto
 
 /-- At a coherent observation of the recovered pin, the exact selected
 roots survive a loss of availability precisely when the loss misses their
@@ -366,8 +349,8 @@ public theorem usable_after_collection_iff (selected : Selected request transcri
       (Set.range selected.result.output)) collected := by
   have checked := (checkRecovery_destination selected historical recovered).2.2.2
   have usable := checkDestination_usable selected (observation := view) checked coherent
-  exact ⟨fun kept => (JobPublication.usable_sdiff_iff view (Set.range selected.result.output) collected).mp kept |>.2,
-    fun disjoint => (JobPublication.usable_sdiff_iff view (Set.range selected.result.output) collected).mpr ⟨usable, disjoint⟩⟩
+  exact ⟨fun kept => ((JobPublication.usable_sdiff_iff view _ collected).mp kept).2,
+    fun d => (JobPublication.usable_sdiff_iff view _ collected).mpr ⟨usable, d⟩⟩
 
 end Hydra.Store.PublicationRecovery
 
@@ -384,28 +367,20 @@ variable {s u v t : World} {registry : Registry} {key : String} {retained : Reta
 @[spec]
 private theorem Spec.withLock {α : Type} (registry : Registry) (act : IO α)
     (post : α → World → Prop) (eposts : IO.Error → World → Prop) :
-    Triple (registry.withLock act)
-      (wp (IO.FS.Handle.mk (registry.directory / ".lock") .append)
-        (fun lock => wp (IO.FS.Handle.lock lock)
-          (fun _ => wp (tryFinally' act (fun _ => IO.FS.Handle.unlock lock)) (fun p => post p.1) eposts)
-          eposts)
-        eposts)
-      post eposts := by
+    Triple (registry.withLock act) (wp (IO.FS.Handle.mk (registry.directory / ".lock") .append) (fun lock =>
+      wp (IO.FS.Handle.lock lock) (fun _ => wp (tryFinally' act (fun _ => IO.FS.Handle.unlock lock)) (fun p => post p.1) eposts) eposts) eposts) post eposts := by
   unfold Registry.withLock; rw [IO.FS.withFile_eq]
   exact Triple.bind _ _ _ (Triple.intro fun _ h => h) fun lock =>
-    Triple.bind _ _ _ (Triple.intro fun _ h => h) fun _ =>
-      Spec.tryFinally act (IO.FS.Handle.unlock lock) post eposts
+    Triple.bind _ _ _ (Triple.intro fun _ h => h) fun _ => Spec.tryFinally act (IO.FS.Handle.unlock lock) post eposts
 
 @[spec]
 public theorem Spec.absentOr {α : Type} (act : IO α)
     (post : Option α → World → Prop) (eposts : IO.Error → World → Prop) :
     Triple (Retention.absentOr act)
-      (fun s =>
-        (∀ a t, act s = .ok a t → post (some a) t) ∧
+      (fun s => (∀ a t, act s = .ok a t → post (some a) t) ∧
         (∀ name code detail t, act s = .error (.noFileOrDirectory name code detail) t → post none t) ∧
         (∀ e t, (∀ name code detail, e ≠ IO.Error.noFileOrDirectory name code detail) →
-          act s = .error e t → eposts e t))
-      post eposts := by
+          act s = .error e t → eposts e t)) post eposts := by
   have hthrow {β γ : Type} (e : β) (u : World) : (throw e : ExceptT β IO γ) u = (pure (Except.error e) : IO _) u := rfl
   unfold Retention.absentOr; set_option experimental.vcgen true in vcgen <;> simp only [hthrow, EIO.pure_ok_iff] at *
   all_goals try exact False.elim (EIO.pure_error_absurd (by assumption))
@@ -415,14 +390,10 @@ public theorem Spec.absentOr {α : Type} (act : IO α)
 private theorem Spec.checkHandle (registry : Registry) (handle : Handle)
     (post : PUnit → World → Prop) (eposts : IO.Error → World → Prop) :
     Triple (registry.checkHandle handle)
-      (fun s =>
-        (∀ u, registry.checkHandle handle s = .ok () u →
-          u = s →
-          validKey handle.key = true →
-          handle.destination = registry.destination →
+      (fun s => (∀ u, registry.checkHandle handle s = .ok () u → u = s →
+          validKey handle.key = true → handle.destination = registry.destination →
           handle.directory = registry.directory.toString → post () u) ∧
-        (∀ e u, registry.checkHandle handle s = .error e u → eposts e u))
-      post eposts := by
+        (∀ e u, registry.checkHandle handle s = .error e u → eposts e u)) post eposts := by
   refine Triple.intro fun s ⟨hok, herr⟩ => ?_; rw [EIO.wp_apply_eq]
   match hc : registry.checkHandle handle s with
   | .error e u => exact herr e u hc
@@ -435,34 +406,28 @@ private theorem Spec.checkHandle (registry : Registry) (handle : Handle)
 private theorem Spec.readForHandle (registry : Registry) (handle : Handle)
     (post : Option Binding → World → Prop) (eposts : IO.Error → World → Prop) :
     Triple (readForHandle registry handle)
-      (fun s =>
-        (∀ binding t, readForHandle registry handle s = .ok (some binding) t →
+      (fun s => (∀ binding t, readForHandle registry handle s = .ok (some binding) t →
           readBinding registry handle.key s = .ok (some binding) t → binding.handle = handle → post (some binding) t) ∧
         (∀ current t, readForHandle registry handle s = .ok none t →
           readBinding registry handle.key s = .ok current t → (∀ binding, current = some binding → binding.handle ≠ handle) → post none t) ∧
-        (∀ e t, readForHandle registry handle s = .error e t → eposts e t))
-      post eposts := by
+        (∀ e t, readForHandle registry handle s = .error e t → eposts e t)) post eposts := by
   refine Triple.intro fun s ⟨hsome, hnone, herr⟩ => ?_; rw [EIO.wp_apply_eq]
   cases hr : Retention.readForHandle registry handle s with
   | error e t => exact herr e t hr
   | ok res t =>
     have hrb := hr; unfold Retention.readForHandle at hrb; obtain ⟨current, w, original, done⟩ := EIO.bind_ok hrb; obtain ⟨selected, hw⟩ := EIO.pure_ok done; subst hw
     cases res with
-    | some binding => obtain ⟨rfl, identity⟩ := Option.filter_eq_some_iff.mp selected; exact hsome binding w hr original (beq_iff_eq.mp identity)
+    | some binding => obtain ⟨rfl, id⟩ := Option.filter_eq_some_iff.mp selected; exact hsome binding w hr original (beq_iff_eq.mp id)
     | none => exact hnone current w hr original (by simpa using Option.filter_eq_none_iff.mp selected)
 
 @[spec]
 public theorem Spec.writeRecord (path : System.FilePath) (contents : String)
     (post : PUnit → World → Prop) (eposts : IO.Error → World → Prop) :
     Triple (Retention.writeRecord path contents)
-      (fun s =>
-        (∀ u t,
-          Retention.writeRecord path contents s = .ok () t →
+      (fun s => (∀ u t, Retention.writeRecord path contents s = .ok () t →
           IO.FS.writeFile (System.FilePath.mk (path.toString ++ ".new")) contents s = .ok () u →
-          IO.FS.rename (System.FilePath.mk (path.toString ++ ".new")) path u = .ok () t →
-          post () t) ∧
-        (∀ e t, Retention.writeRecord path contents s = .error e t → eposts e t))
-      post eposts := by
+          IO.FS.rename (System.FilePath.mk (path.toString ++ ".new")) path u = .ok () t → post () t) ∧
+        (∀ e t, Retention.writeRecord path contents s = .error e t → eposts e t)) post eposts := by
   refine Triple.intro fun s ⟨hok, herr⟩ => ?_; rw [EIO.wp_apply_eq]
   match hw : Retention.writeRecord path contents s with
   | .error e t => exact herr e t hw
@@ -480,19 +445,17 @@ public def GuardedBy (registry : Registry) (key : String) (retained : Retained) 
 /-- Keep the same locked interval while interpreting the protected handoff. -/
 public theorem GuardedBy.map {f g : World → World → Prop}
     (guard : GuardedBy registry key retained f s t) (interpret : ∀ a b, f a b → g a b) :
-    GuardedBy registry key retained g s t :=
-  let ⟨l, st, u, v, w, x, y, z, a, b, c, o, e, r, h, rel, rts, tbl, reg, body, lv⟩ := guard
-  ⟨l, st, u, v, w, x, y, z, a, b, c, o, e, r, h, rel, rts, tbl, reg, interpret z a body, lv⟩
+    GuardedBy registry key retained g s t := by
+  obtain ⟨l, st, u, v, w, x, y, z, a, b, c, o, e, r, h, rel, rts, tbl, reg, body, lv⟩ := guard
+  exact ⟨l, st, u, v, w, x, y, z, a, b, c, o, e, r, h, rel, rts, tbl, reg, interpret z a body, lv⟩
 
 /-- Specialize the protected interval to a successful handoff call. -/
-public def Guarded (registry : Registry) (key : String) (retained : Retained)
-    (handoff : IO Unit) (s t : World) : Prop :=
+public def Guarded (registry : Registry) (key : String) (retained : Retained) (handoff : IO Unit) (s t : World) : Prop :=
   GuardedBy registry key retained (fun z a => handoff z = .ok () a) s t
 
 /-- A successful handoff takes place after checking the current binding.
 Continued protection after unlock and physical exclusion are separate premises. -/
-public theorem Registry.withRetained_guarded
-    (ok : registry.withRetained key retained handoff s = .ok () t) :
+public theorem Registry.withRetained_guarded (ok : registry.withRetained key retained handoff s = .ok () t) :
     retained.handle.key = key ∧ Guarded registry key retained handoff s t := by
   apply Triple.of_ok ok; unfold Registry.withRetained; set_option experimental.vcgen true in vcgen <;> simp_all [Bool.and_eq_true, beq_iff_eq]
   cases ‹PUnit›; cases ‹PUnit›; obtain ⟨⟨_, htable⟩, _⟩ := ‹(_ = _ ∧ _) ∧ _›; unfold Guarded GuardedBy; rw [‹retained.handle.key = key›]
@@ -502,9 +465,7 @@ public theorem Registry.withRetained_guarded
 directory unlock precedes the action. Only this key stays protected. -/
 public def UsedBy (registry : Registry) (key : String) (retained : Retained)
     (action : World → World → Prop) (s t : World) : Prop :=
-  ∃ lock u v w x,
-    requireKey key s = .ok () u ∧
-    IO.FS.Handle.mk (registry.usePath key) .append u = .ok lock v ∧
+  ∃ lock u v w x, requireKey key s = .ok () u ∧ IO.FS.Handle.mk (registry.usePath key) .append u = .ok lock v ∧
     GuardedBy registry key retained (fun a b => lock.tryLock false a = .ok true b) v w ∧
     action w x ∧ lock.unlock x = .ok () t
 
@@ -512,8 +473,7 @@ public def UsedBy (registry : Registry) (key : String) (retained : Retained)
 requires cooperating releasers and stable files for both locks. -/
 public theorem Registry.withUse_checked {α : Type} {action : IO α} {result : α}
     (ok : registry.withUse key retained action s = .ok result t) :
-    retained.handle.key = key ∧
-    UsedBy registry key retained (fun a b => action a = .ok result b) s t := by
+    retained.handle.key = key ∧ UsedBy registry key retained (fun a b => action a = .ok result b) s t := by
   apply Triple.of_ok ok; unfold withUse beginUse; rw [IO.FS.withFile_eq]; set_option experimental.vcgen true in vcgen <;> simp_all
   · exact (withRetained_guarded ‹Registry.withRetained _ _ _ _ _ = _›).1
   · cases ‹PUnit›; cases ‹PUnit›; obtain ⟨_, guard⟩ := withRetained_guarded ‹Registry.withRetained _ _ _ _ _ = _›
@@ -582,7 +542,7 @@ public theorem ReleaseAuthority.release_recorded {authority : ReleaseAuthority} 
   apply Triple.of_ok ok; unfold release retire; set_option experimental.vcgen true in (vcgen; simp_all)
   cases ‹PUnit›; obtain ⟨_, selector, namespaceEq⟩ := checked_store ‹readBinding _ _ _ = _›
   have hret := ‹retireRoots _ _ _ _ = _›; unfold retireRoots at hret
-  obtain ⟨free, _, useCheck, hret⟩ := EIO.bind_ok hret; cases free; · cases (EIO.pure_ok hret).1
+  obtain ⟨free, startRetire, useCheck, hret⟩ := EIO.bind_ok hret; cases free; · cases (EIO.pure_ok hret).1
   obtain ⟨existsAlready, q, checked, hret⟩ := EIO.bind_ok hret
   cases existsAlready
   · obtain ⟨_, _, wrote, rest⟩ := EIO.bind_ok hret; obtain ⟨_, _, retired, done2⟩ := EIO.bind_ok rest; obtain ⟨_, rfl⟩ := EIO.pure_ok done2
@@ -615,12 +575,9 @@ private theorem tag_iff : Tagged s tag u ↔ freshTag s = .ok tag u := by
 private theorem capture_scope {binding : Binding} {receipt : PublicationEvidence.Receipt}
     (h : Retention.capture registry binding tag s = .ok receipt t) :
     receipt.scope = ⟨registry.destination, tag, registry.storeDir⟩ ∧
-    ∃ a, PublicationEvidence.capture registry.nix registry.client
-      ⟨registry.destination, tag, registry.storeDir⟩ receipt.roots
-      (some binding.table) a = .ok receipt t := by
+    ∃ a, PublicationEvidence.capture registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩ receipt.roots (some binding.table) a = .ok receipt t := by
   unfold Retention.capture at h; obtain ⟨_, _, _, captured⟩ := EIO.bind_ok h
-  obtain ⟨scope, _, roots⟩ := PublicationEvidence.capture_result captured
-  exact ⟨scope, _, by rw [roots]; exact captured⟩
+  obtain ⟨scope, _, roots⟩ := PublicationEvidence.capture_result captured; exact ⟨scope, _, by rw [roots]; exact captured⟩
 
 /-- Recover the handle and the actual destination capture from a successful
 registry observation. The input reference may have a noncanonical encoding. -/
@@ -638,13 +595,11 @@ public theorem active_capture {current : Retained}
 /-- An actual successful multi-output local observation matched the historical binding
 and performed a registry read for the tag carried in the new reply. -/
 public theorem observeRoots_active {claim : ClaimRoots} {expected : String}
-    {result : ConfirmedRoots claim}
-    (h : observeRoots claim registry expected s = .ok result t) :
+    {result : ConfirmedRoots claim} (h : observeRoots claim registry expected s = .ok result t) :
     ∃ u v tag, registry.matchesReference claim.key expected.toUTF8 claim.roots s = .ok true u ∧
       Tagged u tag v ∧ registry.observeReference expected.toUTF8 tag v =
         .ok (.retained result.retained) t ∧ (answerRoots result).tag = tag := by
-  apply Triple.of_ok h; unfold NamedReceipt.observeRoots checkedRoots confirmRoots
-  set_option experimental.vcgen true in vcgen; subst_vars; simp_all only [Bool.and_eq_true]
+  apply Triple.of_ok h; unfold NamedReceipt.observeRoots checkedRoots confirmRoots; set_option experimental.vcgen true in vcgen; subst_vars; simp_all only [Bool.and_eq_true]
   obtain ⟨_, _, _, run⟩ := active_capture ‹Registry.observeReference _ _ _ _ = _›
   exact ⟨_, _, _, rfl, tag_iff.mpr ‹freshTag _ = _›, ‹Registry.observeReference _ _ _ _ = _›,
     congrArg PublicationEvidence.Scope.observation (PublicationEvidence.capture_result run).1⟩
@@ -653,45 +608,28 @@ public theorem observeRoots_active {claim : ClaimRoots} {expected : String}
 public theorem observe_toRoots {expected : String} {result : Confirmed claim}
     (h : observe claim registry expected s = .ok result t) :
     observeRoots claim.toRoots registry expected s = .ok result.toRoots t := by
-  have hsteps : ∃ u v tag current,
-      registry.destination = claim.destination ∧
-      registry.matchesReference claim.key expected.toUTF8 #[claim.root] s = .ok true u ∧
-      freshTag u = .ok tag v ∧
-      registry.observeReference expected.toUTF8 tag v = .ok (.retained current) t ∧
-      current = result.retained ∧
-      result.retained.handle.directory = registry.directory.toString ∧
+  have ⟨u, v, tag, current, hdest, hmatch, htag, hobs, hcur, hdir, href⟩ : ∃ u v tag current,
+      registry.destination = claim.destination ∧ registry.matchesReference claim.key expected.toUTF8 #[claim.root] s = .ok true u ∧
+      freshTag u = .ok tag v ∧ registry.observeReference expected.toUTF8 tag v = .ok (.retained current) t ∧
+      current = result.retained ∧ result.retained.handle.directory = registry.directory.toString ∧
       (some expected.toUTF8).all (· == result.retained.handle.reference) = true := by
     apply Triple.of_ok h; unfold NamedReceipt.observe checked confirm
     set_option experimental.vcgen true in vcgen; subst_vars; simp_all only [Bool.and_eq_true, beq_iff_eq]
-    refine ⟨_, _, _, _, trivial, rfl, ‹_›, ‹_›, rfl, ?_, ?_⟩
-    · exact ‹handle.directory = registry.directory.toString ∧ _›.1
-    · exact ‹handle.directory = registry.directory.toString ∧ _›.2
-  obtain ⟨u, v, tag, current, hdest, hmatch, htag, hobs, rfl, hdir, href⟩ := hsteps
-  have hc : result.retained.handle.key = claim.toRoots.key ∧
-      result.retained.handle.destination = claim.toRoots.destination ∧
+    exact ⟨_, _, _, _, trivial, rfl, ‹_›, ‹_›, rfl, (‹handle.directory = _ ∧ _›).1, (‹handle.directory = _ ∧ _›).2⟩
+  subst current
+  have hc : result.retained.handle.key = claim.toRoots.key ∧ result.retained.handle.destination = claim.toRoots.destination ∧
       result.retained.observation.roots = claim.toRoots.roots ∧
       PublicationEvidence.sameMetadata claim.toRoots.table result.retained.observation.table = true :=
     ⟨result.key, result.destination, result.roots, result.exactMetadata⟩
   have hbody : (do
-    unless registry.destination == claim.toRoots.destination &&
-        (← registry.matchesReference claim.toRoots.key expected.toUTF8 claim.toRoots.roots) do
+    unless registry.destination == claim.toRoots.destination && (← registry.matchesReference claim.toRoots.key expected.toUTF8 claim.toRoots.roots) do
       throw (IO.userError "destination retention reference mismatch")
-    let .retained current ← registry.observeReference expected.toUTF8 (← freshTag)
-      | throw (IO.userError "destination retention is not active")
+    let .retained current ← registry.observeReference expected.toUTF8 (← freshTag) | throw (IO.userError "destination retention is not active")
     confirmRoots claim.toRoots current) s = .ok result.toRoots t := by
-    simp only [Claim.toRoots_destination, Claim.toRoots_key, Claim.toRoots_roots,
-      hdest, beq_self_eq_true, Bool.true_and]
-    refine (EIO.bind_of_ok _ hmatch).trans ?_
-    refine (EIO.bind_of_ok _ htag).trans ?_
-    refine (EIO.bind_of_ok _ hobs).trans ?_
-    unfold confirmRoots
-    dsimp only
-    rw [dite_eq_left hc]
-    exact EIO.pure_eq _ t
-  unfold NamedReceipt.observeRoots checkedRoots
-  refine (EIO.bind_of_ok _ hbody).trans ?_
-  rw [ite_eq_left ⟨hdir, href⟩]
-  exact EIO.pure_eq _ t
+    simp only [Claim.toRoots_destination, Claim.toRoots_key, Claim.toRoots_roots, hdest, beq_self_eq_true, Bool.true_and]
+    exact (EIO.bind_of_ok _ hmatch).trans <| (EIO.bind_of_ok _ htag).trans <| (EIO.bind_of_ok _ hobs).trans <| by
+      unfold confirmRoots; dsimp only; rw [dite_eq_left hc]; exact EIO.pure_eq _ t
+  unfold NamedReceipt.observeRoots checkedRoots; exact (EIO.bind_of_ok _ hbody).trans <| by rw [ite_eq_left ⟨hdir, href⟩]; exact EIO.pure_eq _ t
 
 /-- An actual successful local observation matched the historical binding
 and performed a registry read for the tag carried in the new reply. -/
@@ -704,26 +642,21 @@ public theorem observe_active {expected : String} {result : Confirmed claim}
     NamedReceipt.Confirmed.toRoots, answer] using observeRoots_active (observe_toRoots h)
 
 private theorem finished_capture {binding : Binding} {prior : PublicationEvidence.Receipt}
-    {retained : Retained}
-    (h : finish registry binding.handle binding prior s = .ok retained t)
+    {retained : Retained} (h : finish registry binding.handle binding prior s = .ok retained t)
     (earlier : ∃ x y, PublicationEvidence.capture registry.nix registry.client
-      ⟨registry.destination, tag, registry.storeDir⟩ prior.roots
-      (some binding.table) x = .ok prior y) :
+      ⟨registry.destination, tag, registry.storeDir⟩ prior.roots (some binding.table) x = .ok prior y) :
     ∃ x y, PublicationEvidence.capture registry.nix registry.client
-      ⟨registry.destination, tag, registry.storeDir⟩ retained.observation.roots
-      (some retained.original) x = .ok retained.observation y := by
-  obtain ⟨x, y, previous⟩ := earlier; unfold finish at h; obtain ⟨_, _, _, h⟩ := EIO.bind_ok h; obtain ⟨installed, _, _, h⟩ := EIO.bind_ok h
+      ⟨registry.destination, tag, registry.storeDir⟩ retained.observation.roots (some retained.original) x = .ok retained.observation y := by
+  obtain ⟨x, y, prev⟩ := earlier; unfold finish at h; obtain ⟨_, _, _, h⟩ := EIO.bind_ok h; obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   apply Triple.of_ok h; unfold receipt; set_option experimental.vcgen true in vcgen <;> simp_all
-  · subst_vars; rw [(PublicationEvidence.capture_result previous).1] at *; rcases capture_scope ‹Retention.capture _ _ _ _ = _› with ⟨_, a, actual⟩; exact ⟨a, _, actual⟩
-  · subst_vars; exact ⟨x, y, previous⟩
+  · subst_vars; rw [(PublicationEvidence.capture_result prev).1] at *; rcases capture_scope ‹Retention.capture _ _ _ _ = _› with ⟨_, a, actual⟩; exact ⟨a, _, actual⟩
+  · subst_vars; exact ⟨x, y, prev⟩
 
 private theorem prepared_capture {key : String} {binding : Binding}
     {table : PublicationEvidence.Table} {retained : Retained}
-    (h : prepareLocked registry key binding table tag
-      (fun durable before => finish registry durable.handle durable before) s = .ok retained t) :
+    (h : prepareLocked registry key binding table tag (fun durable before => finish registry durable.handle durable before) s = .ok retained t) :
     ∃ x y, PublicationEvidence.capture registry.nix registry.client
-      ⟨registry.destination, tag, registry.storeDir⟩
-      retained.observation.roots (some retained.original) x = .ok retained.observation y := by
+      ⟨registry.destination, tag, registry.storeDir⟩ retained.observation.roots (some retained.original) x = .ok retained.observation y := by
   apply Triple.of_ok h; unfold prepareLocked; set_option experimental.vcgen true in vcgen
   all_goals subst_vars; refine finished_capture ‹finish _ _ _ _ _ = _› ?_; rcases capture_scope ‹Retention.capture _ _ _ _ = _› with ⟨_, a, actual⟩; exact ⟨a, _, actual⟩
 

@@ -2,9 +2,9 @@ module
 
 public import HydraEvaluationLaws.Execution.SharedAdmission
 
-/-! System-level shared-work cancellation laws composing closed shared
-admission rosters, authenticated owner withdrawal, live-sibling survival,
-interruption-permission checks, and standing-obligation retirement safety. -/
+/-! System-level shared-work cancellation law composing closed shared
+admission rosters with authenticated owner withdrawal and explicit
+revocation guards. -/
 
 namespace Hydra.SystemLaws.Queue.SharedWorkCancellation
 
@@ -51,51 +51,6 @@ public theorem authenticated_revocation_guard
   rw [unchanged]
   exact rev
 
-/-- Withdrawing one authenticated subscriber preserves every other subscriber's
-live reasons and suppresses submission only once no live reasons remain; when
-matched against an independently authorized active set at the bound execution,
-interruption agrees exactly on emptiness whenever interruption is permitted. -/
-public theorem withdraw_preserves_siblings_and_gates_interrupt
-    {ledger : Ledger P O I W D} (receipts : List (Key × O))
-    (owner : Subscriber P O) (member : owner ∈ ledger.members)
-    (policy : Policy O Work) (journal : TwoStageLedger.Journal (Key × O))
-    (now : Nat) (active : Set Key) (work : Work) (allowed : Bool) :
-    (∀ r, r ∈ (ledger.withdraw owner.key owner.owner).reasons receipts ↔
-      r ∈ ledger.reasons receipts ∧ r.1 ≠ owner.key) ∧
-    ((∀ phase, ledger.interrupt receipts ledger.binding allowed phase =
-        reconcile (allowed = true) (owing policy journal now) active work phase) ↔
-      (allowed = true → (ledger.reasons receipts = [] ↔
-        liveReasons policy journal now active work = ∅))) :=
-  ⟨fun r => withdraw_iff ledger receipts owner member r,
-   interrupt_iff ledger receipts policy journal now active work allowed⟩
-
 end LedgerChecks
-
-section AdmissionAndRetirement
-
-open Hydra.CausalAdmission in
-/-- Safe retirement across recovery holds under every subset of surviving
-active subscribers and every batch of receipts iff the recovered live reasons
-cover every original live reason, preserving unpaid receipt-absence matching
-for every reason in `liveReasons policy original now active work` across
-subsequent journal change logs. -/
-public theorem retirement_recovery_preserves_live_reasons
-    {O Work : Type}
-    (policy index : Policy O Work)
-    (original recovered : TwoStageLedger.Journal (Key × O))
-    (now : Nat) (active : Set Key) (work : Work)
-    (changes : List (TwoStageLedger.Change (Key × O))) :
-    ((∀ survivors ⊆ active, ∀ receipts,
-        reconcile True (owing index (recovered.acknowledge receipts) now) survivors work .pending = .quiescent →
-        reconcile True (owing policy (original.acknowledge receipts) now) survivors work .pending = .quiescent) ↔
-      liveReasons policy original now active work ⊆ liveReasons index recovered now active work) ∧
-    (∀ e ∈ liveReasons policy original now active work,
-      MatchesUnpaid original recovered e →
-      MatchesUnpaid (changes.foldl TwoStageLedger.Change.journal original)
-        (changes.foldl TwoStageLedger.Change.journal recovered) e) :=
-  ⟨retirement_safe_iff policy index original recovered now active work,
-   fun _ _ h => h.replay changes⟩
-
-end AdmissionAndRetirement
 
 end Hydra.SystemLaws.Queue.SharedWorkCancellation

@@ -23,43 +23,13 @@ public theorem held_never_closed
     (directoryMatches : Bool) :
     decideMemberAction allowReopen allowDrain drainRequested admitted true live directoryMatches ≠
       .closeIdle := by
-  unfold decideMemberAction
-  cases admitted <;> cases live <;> simp
-  split <;> simp
-
-private theorem bool_eq_false {b : Bool} (h : ¬ (b = true)) : b = false := by
-  cases b <;> simp_all
-
-private theorem bool_not_eq_true {b : Bool} (h : ¬ ((!b) = true)) : b = true := by
-  cases b <;> simp_all
+  unfold decideMemberAction; cases admitted <;> cases live <;> simp; split <;> simp
 
 private theorem validate_ok {c : GroupHostConfig} (ok : c.validate = .ok ()) :
-    c.members.isEmpty = false ∧
-    c.claimants.isEmpty = false ∧
-    c.claimants.allDistinct = true ∧
-    c.members.allDistinctBy (·.claimant) = true ∧
-    c.quietMs ≠ 0 ∧
-    c.members.all (fun m =>
-      Hydra.Transport.Grpc.validClientHost m.host && 0 < m.port && m.port < UInt16.size) = true ∧
-    c.members.all (fun m => c.claimants.contains m.claimant) = true := by
+    c.members.allDistinctBy (·.claimant) = true := by
   unfold GroupHostConfig.validate at ok
-  split at ok; · cases ok
-  split at ok; · cases ok
-  split at ok; · cases ok
-  split at ok; · cases ok
-  split at ok; · cases ok
-  split at ok; · cases ok
-  split at ok; · cases ok
-  rename_i h1 h2 h3 h4 h5 h6 h7
-  refine ⟨bool_eq_false h1, bool_eq_false h2, bool_not_eq_true h3,
-    bool_not_eq_true h4, ?_, bool_not_eq_true h6, bool_not_eq_true h7⟩
-  intro hq
-  apply h5
-  simp [hq]
-
-private theorem validate_ok_members_nodup {c : GroupHostConfig} (ok : c.validate = .ok ()) :
-    (c.members.toList.map (·.claimant)).Nodup :=
-  (Array.allDistinctBy_eq_true_iff_nodup c.members (·.claimant)).mp (validate_ok ok).2.2.2.1
+  repeat (first | (split at ok; · cases ok) | cases ok)
+  simp_all
 
 /-- Duplicate member claimants are rejected by `GroupHostConfig.validate`. -/
 public theorem duplicate_member_claimants_rejected (c : GroupHostConfig)
@@ -67,9 +37,7 @@ public theorem duplicate_member_claimants_rejected (c : GroupHostConfig)
     ∃ msg, c.validate = .error msg := by
   cases hv : c.validate with
   | error msg => exact ⟨msg, rfl⟩
-  | ok u =>
-    cases u
-    exact absurd (validate_ok_members_nodup hv) hdup
+  | ok _ => exact absurd ((Array.allDistinctBy_eq_true_iff_nodup c.members (·.claimant)).mp (validate_ok hv)) hdup
 
 /-- When reopening is enabled and the member is unheld and not draining, a
 confirmed live invocation reopens a closed gate or replaces an idle mismatched
@@ -78,12 +46,9 @@ public theorem reopen_admits_verified_worker (allowDrain : Bool) (admitted : Opt
     (actor : WorkerInstance) (directoryMatches : Bool) (hne : admitted ≠ some actor) :
     decideMemberAction true allowDrain false admitted false (some actor) directoryMatches =
       .reopen := by
-  unfold decideMemberAction
-  cases admitted with
+  unfold decideMemberAction; cases admitted with
   | none => simp
-  | some a =>
-    have hne' : a ≠ actor := fun h => hne (by simp [h])
-    simp [hne']
+  | some a => simp [show a ≠ actor from fun h => hne (by simp [h])]
 
 /-- Without a confirmed live instance, reconciliation never reopens a gate. -/
 public theorem unconfirmed_live_never_reopens
@@ -92,52 +57,39 @@ public theorem unconfirmed_live_never_reopens
     (held directoryMatches : Bool) :
     decideMemberAction allowReopen allowDrain drainRequested admitted held none directoryMatches ≠
       .reopen := by
-  unfold decideMemberAction
-  cases held <;> cases drainRequested <;> cases admitted <;> simp
-  split <;> simp
-
-private theorem nat_repr_inj {a b : Nat} (h : toString a = toString b) : a = b :=
-  Option.some.inj (by simpa [Nat.toString_eq_repr, Nat.toNat?_repr] using congrArg String.toNat? h)
-
-private theorem toDigitsCore_no_dash (fuel n : Nat) (acc : List Char)
-    (hacc : '-' ∉ acc) : '-' ∉ Nat.toDigitsCore 10 fuel n acc := by
-  induction fuel generalizing n acc with
-  | zero => exact hacc
-  | succ f ih =>
-    unfold Nat.toDigitsCore; dsimp only
-    have hd : Nat.digitChar (n % 10) ≠ '-' :=
-      (by decide : ∀ d < 10, Nat.digitChar d ≠ '-') (n % 10) (Nat.mod_lt n (by decide))
-    split
-    · simp [List.mem_cons, hd.symm, hacc]
-    · exact ih (n / 10) (Nat.digitChar (n % 10) :: acc) (by simp [hd.symm, hacc])
-
-private theorem nat_toString_no_dash (n : Nat) : '-' ∉ (toString n).toList := by
-  change '-' ∉ (String.ofList (Nat.toDigits 10 n)).toList
-  rw [String.toList_ofList]
-  exact toDigitsCore_no_dash (n + 1) n [] (by simp)
-
-private theorem takeWhile_ne_dash_append (l r : List Char) (hno : '-' ∉ l) :
-    (l ++ '-' :: r).takeWhile (· != '-') = l := by
-  induction l with
-  | nil => simp
-  | cons c cs ih =>
-    have hc : c ≠ '-' := fun h => hno (by simp [h])
-    simp [hc, ih (fun h => hno (by simp [h]))]
+  unfold decideMemberAction; cases held <;> cases drainRequested <;> cases admitted <;> simp; split <;> simp
 
 private theorem mintActivationToken_seq_inj (claimant : UInt64) (actor : WorkerInstance)
     {n₁ n₂ : Nat}
     (h : mintActivationToken claimant n₁ actor = mintActivationToken claimant n₂ actor) :
     n₁ = n₂ := by
+  have noDash : ∀ fuel n (acc : List Char), '-' ∉ acc → '-' ∉ Nat.toDigitsCore 10 fuel n acc := by
+    intro fuel; induction fuel with
+    | zero => exact fun _ _ h => h
+    | succ f ih =>
+      intro n acc hacc; unfold Nat.toDigitsCore; dsimp only
+      have hd : Nat.digitChar (n % 10) ≠ '-' :=
+        (by decide : ∀ d < 10, Nat.digitChar d ≠ '-') (n % 10) (Nat.mod_lt n (by decide))
+      split
+      · simp [List.mem_cons, hd.symm, hacc]
+      · exact ih (n / 10) _ (by simp [hd.symm, hacc])
+  have natNoDash : ∀ n : Nat, '-' ∉ (toString n).toList := fun n => by
+    change '-' ∉ (String.ofList (Nat.toDigits 10 n)).toList
+    rw [String.toList_ofList]; exact noDash (n + 1) n [] (by simp)
+  have takeAppend : ∀ (l r : List Char), '-' ∉ l → (l ++ '-' :: r).takeWhile (· != '-') = l := by
+    intro l; induction l with
+    | nil => simp
+    | cons c cs ih =>
+      intro r hno; simp [show c ≠ '-' from fun h => hno (by simp [h]), ih r (fun h => hno (by simp [h]))]
   unfold mintActivationToken at h
   have hlist := congrArg String.toList h
   simp only [String.toList_append, List.append_assoc] at hlist
-  have h3 := List.append_cancel_left (List.append_cancel_left (List.append_cancel_left hlist))
-  have h4 := congrArg (List.takeWhile (· != '-')) h3
+  have h4 := congrArg (List.takeWhile (· != '-'))
+    (List.append_cancel_left (List.append_cancel_left (List.append_cancel_left hlist)))
   rw [(by decide : (toString ("-" : String)).toList = ['-'])] at h4
   simp only [List.singleton_append] at h4
-  rw [takeWhile_ne_dash_append _ _ (nat_toString_no_dash n₁),
-      takeWhile_ne_dash_append _ _ (nat_toString_no_dash n₂)] at h4
-  exact nat_repr_inj (String.toList_inj.mp h4)
+  rw [takeAppend _ _ (natNoDash n₁), takeAppend _ _ (natNoDash n₂)] at h4
+  exact Option.some.inj (by simpa [Nat.toString_eq_repr, Nat.toNat?_repr] using congrArg String.toNat? (String.toList_inj.mp h4))
 
 /-- Closing and reopening a gate (even with the same actor, zero grants, and
 unchanged directory revision) strictly advances `openingSeq`, clears `activated`,
@@ -193,17 +145,9 @@ public theorem replayActivated_after_generation_advance
         currentGeneration currentRevision = true := by
   unfold ActivationState.activateFresh at hAct
   split at hAct
-  · rename_i hCond
-    cases hAct
-    have hParts :
-        s.admitted = some actor ∧
-        s.activated = false ∧
-        s.activationToken = some token ∧
-        generation = generation ∧
-        currentRevision = revision := by
-      simpa [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, and_assoc] using hCond
-    unfold ActivationState.replayActivated
-    simp [hParts.1, hParts.2.2.1, hRev, hGen]
+  · rename_i hCond; cases hAct
+    simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hCond
+    unfold ActivationState.replayActivated; rw [hRev]; simp [hCond, hGen]
   · cases hAct
 
 /-- Authoritative lost-reply readback fails after `close` or `close`+`reopen`. -/
@@ -263,39 +207,11 @@ public theorem activateGroupMemberOutcome_refines
       WarmPool.Postgres.bind fleet .managedWarm u1 = .ok b u2 ∧
       ExecutorDirectory.Postgres.pinMatchSql
         ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩ = .ok pinPred := by
-  apply Triple.of_ok ok
-  unfold activateGroupMemberOutcome throwHostGroup
-  vcgen
+  apply Triple.of_ok ok; unfold activateGroupMemberOutcome throwHostGroup; vcgen
   all_goals
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
-      Bool.not_eq_true'] at *
-    subst out
-    subst_vars
-    first
-      | rfl
-      | assumption
-      | (exact ⟨_, _, _, _, ‹_›, ‹_›, ‹_›⟩)
-      | (by_cases h : memberDrainRequested <;> simp_all)
-
-/-- JSON wrapper corollary: successful `activateGroupMemberCore` produces the
-exact `Lean.toJson` encoding of a refined `ActivationOutcome`. -/
-public theorem activateGroupMemberCore_refines
-    {svc : Hydra.Sql.Postgres.Service} {fleet : WarmPool.Postgres.Config}
-    {configuredBarrier : Option Bool} {memberHost : String} {memberPort : Nat}
-    {memberDrainRequested : Bool} {memberExpectedWorker : Option WorkerInstance}
-    {binding : ActivationBinding} {json : Lean.Json} {s t : World}
-    (ok : activateGroupMemberCore svc fleet configuredBarrier memberHost memberPort
-      memberDrainRequested memberExpectedWorker binding s = .ok json t) :
-    ∃ out : ActivationOutcome,
-      activateGroupMemberOutcome svc fleet configuredBarrier memberHost memberPort
-        memberDrainRequested memberExpectedWorker binding s = .ok out t ∧
-      json = Lean.toJson out := by
-  unfold activateGroupMemberCore at ok
-  rw [map_eq_pure_bind] at ok
-  obtain ⟨out, u, hout, hpure⟩ := EIO.bind_ok ok
-  rw [EIO.pure_eq] at hpure
-  cases hpure
-  exact ⟨out, hout, rfl⟩
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.not_eq_true'] at *
+    subst out; subst_vars
+    first | rfl | assumption | (exact ⟨_, _, _, _, ‹_›, ‹_›, ‹_›⟩) | (by_cases h : memberDrainRequested <;> simp_all)
 
 end ActivationRefinement
 

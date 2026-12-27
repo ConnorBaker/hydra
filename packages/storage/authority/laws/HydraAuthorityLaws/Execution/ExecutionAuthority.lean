@@ -156,14 +156,11 @@ public theorem safe_history {s t : State Context}
   | tail _ step ih =>
     obtain ⟨fits, holds⟩ := ih
     cases step with
-    | reserve | resolve => exact ⟨fits, holds⟩
-    | change _ within => exact ⟨within, holds⟩
-    | grant a _ _ accepted =>
-      exact ⟨((Admissible.iff p _ a).mp accepted).2.2.2, fun b => by by_cases same : b = a <;> simp [State.install, same, holds, Phase.holds]⟩
+    | reserve | resolve => exact ⟨fits, holds⟩ | change _ within => exact ⟨within, holds⟩
+    | grant a _ _ accepted => exact ⟨((Admissible.iff p _ a).mp accepted).2.2.2, fun b => by by_cases same : b = a <;> simp [State.install, same, holds, Phase.holds]⟩
     | worker a _ _ _ =>
       refine ⟨fits_subset (by simp only [State.advance]; split <;> simp [Finset.erase_subset]) fits, fun b => ?_⟩
-      by_cases same : b = a
-      · subst b; simp only [State.advance, Function.update_self, Phase.holds]; split <;> simp_all
+      by_cases same : b = a; · subst b; simp only [State.advance, Function.update_self, Phase.holds]; split <;> simp_all
       · simp only [State.advance, Function.update_of_ne same]; split <;> simp [same, holds]
 
 /-- Any finite inventory of distinct active and exercisable attempts in
@@ -210,7 +207,9 @@ private def epoch (entry : Authorized.Entry) : ℕ := entry.assignment.elim 0 Na
 private theorem step_epoch {s t : State Context} (step : Step p s t) (key : Key) :
     epoch (s.authority key) ≤ epoch (t.authority key) := by
   apply Authorized.State.assignmentCount_le_of_steps (before := s.authority) (after := t.authority) _ key
-  cases step with | reserve k => exact .single (.reserve _ k) | grant a e _ _ => exact .single (.assign _ a.1 e) | worker | change => exact .refl | resolve a o => exact .single (.resolve _ a.1 a.2 o)
+  cases step with
+  | reserve k => exact .single (.reserve _ k) | grant a e _ _ => exact .single (.assign _ a.1 e)
+  | resolve a o => exact .single (.resolve _ a.1 a.2 o) | worker | change => exact .refl
 
 private theorem steps_epoch {s t : State Context} (path : Relation.ReflTransGen (Step p) s t) (key : Key) :
     epoch (s.authority key) ≤ epoch (t.authority key) := by
@@ -225,8 +224,7 @@ private theorem first_exit {α : Type*} (P : α → Prop) {s t : α} {xs : List 
   | cons x xs ih =>
     have rest : (x :: xs).getLast? = some t := by simpa using last
     by_cases next : P x
-    · obtain ⟨pre, u, v, post, eq, hu, hv, final⟩ := ih rest next
-      exact ⟨s :: pre, u, v, post, congrArg (s :: ·) eq, hu, hv, final⟩
+    · obtain ⟨pre, u, v, post, eq, hu, hv, final⟩ := ih rest next; exact ⟨s :: pre, u, v, post, congrArg (s :: ·) eq, hu, hv, final⟩
     · exact ⟨[], s, x, xs, rfl, start, next, rest⟩
 
 private theorem changes {s t : State Context} {a : Attempt}
@@ -249,8 +247,7 @@ private theorem absent_step {s t : State Context} (step : Step p s t) (a : Attem
   | worker => simp only [State.advance]; split <;> simp [gone]
   | grant b _ assign _ =>
     have ne : a ≠ b := by
-      rintro rfl
-      cases h : s.authority a.1 with
+      rintro rfl; cases h : s.authority a.1 with
       | unknown | terminal => simp [Authorized.StateOf.assign, h] at assign
       | pending _ => simp [Authorized.StateOf.assign, h] at assign; split at assign <;> simp_all [epoch, Authorized.EntryOf.assignment]
     simpa [State.install, ne] using gone
@@ -389,17 +386,12 @@ public theorem settleJoined_grants_successor
   have sound := history.val.authority.fresh_grant_refines retiring.1 operation next fresh
   have different : retiring ≠ (retiring.1, retiring.2.succ) := fun same => Nat.ne_of_lt (Nat.lt_succ_self _) (congrArg Prod.snd same)
   have authority : (execution.advance retiring .settle).authority = execution.authority := by simp [ExecutionAuthority.State.advance]
-  refine ⟨.grant _ _ _ (by simpa [expected, authority] using assigned) eligible,
-    by
-      have hgrant : (history.val.grant retiring.1 operation next).map id Evidenced.State.authority =
-          history.val.authority.grant retiring.1 operation next :=
-        Evidenced.State.authority_grant history.val retiring.1 operation next
-      have h1 := congrArg Prod.fst hgrant
-      have h2 := congrArg (fun x => x.2.authority) hgrant
-      simp only [Prod.map, id_eq] at h1 h2
-      rw [h1, h2]
-      simpa [ExecutionAuthority.State.install, authority, ← history.property, expected, assigned]
-        using sound,
+  refine ⟨.grant _ _ _ (by simpa [expected, authority] using assigned) eligible, by
+      have hgrant := Evidenced.State.authority_grant history.val retiring.1 operation next
+      have h1 : (history.val.grant retiring.1 operation next).1 = (history.val.authority.grant retiring.1 operation next).1 := congrArg Prod.fst hgrant
+      have h2 : (history.val.grant retiring.1 operation next).2.authority = (history.val.authority.grant retiring.1 operation next).2 := by
+        simpa [Prod.map] using congrArg Prod.snd hgrant
+      rw [h1, h2]; simpa [ExecutionAuthority.State.install, authority, ← history.property, expected, assigned] using sound,
     ?_, by simp [ExecutionAuthority.State.install], ?_⟩ <;>
     simp [ExecutionAuthority.State.install, ExecutionAuthority.State.advance, quiet, WorkerExecution.Phase.advance, different]
 
@@ -473,31 +465,27 @@ private theorem assignment_change (steps : Relation.ReflTransGen Step s t)
       (a < b ∨ (a = b ∧ t.latest key = s.latest key)) := by
   induction steps with
   | refl => exact ⟨a, assigned, .inr ⟨rfl, rfl⟩⟩
-  | @tail before after _ step ih =>
-    obtain ⟨b, current, prior⟩ := ih
-    cases step with
-    | reserve target =>
-      exact ⟨b, (authority_reserve_assignment before.authority target key).trans current, prior⟩
-    | resolve target claimant assignment outcome =>
+  | @tail before _ _ step ih =>
+    obtain ⟨b, current, prior⟩ := ih; cases step with
+    | reserve target => exact ⟨b, (authority_reserve_assignment before.authority target key).trans current, prior⟩
+    | resolve target _ _ _ =>
       unfold State.resolve StateOf.resolve
-      split <;> [exact ⟨b, current, prior⟩; split <;> [exact ⟨b, (authority_resolve_assignment before.authority target key _ _).trans current, prior⟩; exact ⟨b, current, prior⟩]]
-    | grant target op request =>
-      unfold State.grant StateOf.grant; split
-      · simp only [StateOf.remember, Prod.map, id_eq]
-        have entry := authority_assign_entry before.authority target key request.expected
-        by_cases same : key = target
-        · subst target
-          cases e : before.authority key with
-          | unknown => simp [e, Authorized.EntryOf.assignment] at current
-          | terminal => simp only [Authorized.StateOf.assign, e, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, e ▸ current, prior⟩
-          | pending pending =>
-            simp [e, Authorized.EntryOf.assignment] at current; subst pending
-            by_cases expected : request.expected = some b
-            · exact ⟨b + 1, by simp [Authorized.StateOf.assign, e, expected, Authorized.EntryOf.assignment],
-                .inl (Nat.lt_succ_of_le (prior.elim Nat.le_of_lt fun h => Nat.le_of_eq h.1))⟩
-            · simp only [Authorized.StateOf.assign, e, expected, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, rfl, prior⟩
-        · exact ⟨b, by simpa only [entry, ite_eq_right same] using current, by split <;> simp [same, prior]⟩
-      · exact ⟨b, current, prior⟩
+      split <;> [exact ⟨b, current, prior⟩; (split <;> [exact ⟨b, (authority_resolve_assignment before.authority target key _ _).trans current, prior⟩; exact ⟨b, current, prior⟩])]
+    | grant target _ request =>
+      unfold State.grant StateOf.grant; split; swap; · exact ⟨b, current, prior⟩
+      simp only [StateOf.remember, Prod.map, id_eq]
+      have entry := authority_assign_entry before.authority target key request.expected
+      by_cases same : key = target
+      · subst target; cases e : before.authority key with
+        | unknown => simp [e, Authorized.EntryOf.assignment] at current
+        | terminal => simp only [Authorized.StateOf.assign, e, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, e ▸ current, prior⟩
+        | pending pending =>
+          simp [e, Authorized.EntryOf.assignment] at current; subst pending
+          by_cases expected : request.expected = some b
+          · exact ⟨b + 1, by simp [Authorized.StateOf.assign, e, expected, Authorized.EntryOf.assignment],
+              .inl (Nat.lt_succ_of_le (prior.elim Nat.le_of_lt fun h => Nat.le_of_eq h.1))⟩
+          · simp only [Authorized.StateOf.assign, e, expected, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, rfl, prior⟩
+      · exact ⟨b, by simpa only [entry, ite_eq_right same] using current, by split <;> simp [same, prior]⟩
 
 /-- A reconciliation lookup and guarded success may be separated by any
 finite sequence of grant authority steps. A commit or positive retry selects
@@ -511,19 +499,15 @@ public theorem resolve_success_iff {d : Dispatch O C D}
   have assigned := pending_dispatch_authority s key found
   obtain ⟨b, current, change⟩ := assignment_change steps (key := key) (a := d.assignment) (by simp [assigned, Authorized.EntryOf.assignment])
   unfold State.pendingDispatch StateOf.pendingDispatch at found; split at found <;> try contradiction
-  rename_i n op record entry original
-  split at found <;> try contradiction
-  rename_i granted; cases found
-  unfold StateOf.currentRecord at original; split at original <;> try contradiction
+  rename_i n op record entry original; split at found <;> try contradiction
+  rename_i granted; cases found; unfold StateOf.currentRecord at original; split at original <;> try contradiction
   rename_i operation first; simp at original; obtain ⟨stored, rfl⟩ := original
   have kept := records_survive_steps steps stored
   rcases change with newer | ⟨rfl, latest⟩
-  · have saved : t.records (key, operation) = some ⟨record.request, .granted n⟩ := by rw [kept, ← granted]
-    have stale := (replay_superseded .refl key operation record.request .succeeded saved current newer).2
+  · have stale := (replay_superseded .refl key operation record.request .succeeded (by rw [kept, ← granted]) current newer).2
     simp only [stale, reduceCtorEq, or_self, false_iff]
-    intro chosen; rw [successful_authority chosen] at current; exact Nat.ne_of_lt newer (Option.some.inj current)
-  · rw [first] at latest
-    cases e : t.authority key with
+    exact fun chosen => Nat.ne_of_lt newer (Option.some.inj (by rwa [successful_authority chosen] at current))
+  · rw [first] at latest; cases e : t.authority key with
     | unknown => simp [e, Authorized.EntryOf.assignment] at current
     | pending p => simp [e, Authorized.EntryOf.assignment] at current; subst p; simp [StateOf.resolve, e, StateOf.currentRecord, latest, kept, granted, Authorized.StateOf.resolve, successfulDispatch]
     | terminal a out => simp [e, Authorized.EntryOf.assignment] at current; subst a; cases out <;> simp [StateOf.resolve, e, StateOf.currentRecord, latest, kept, granted, Authorized.StateOf.resolve, successfulDispatch]
@@ -545,10 +529,7 @@ public theorem preserves_iff (reachable : Relation.ReflTransGen Step empty s)
     (before after : Key → Dispatch O C D → Option α) :
     (∀ k v, s.observation k before = some v → t.observation k after = some v) ↔
       ∀ k d v, s.successfulDispatch k = some d → before k d = some v → after k d = some v := by
-  refine ⟨fun keep k d v chosen found => ?_, fun keep k v found => ?_⟩
-  · rw [← observation_after reachable steps chosen after]
-    exact keep k v ((observation_after reachable .refl chosen before).trans found)
-  · obtain ⟨d, chosen, hit⟩ := Option.bind_eq_some_iff.mp found
-    exact (observation_after reachable steps chosen after).trans (keep k d v chosen hit)
+  refine ⟨fun keep k d v chosen found => by rw [← observation_after reachable steps chosen after]; exact keep k v ((observation_after reachable .refl chosen before).trans found),
+    fun keep k v found => let ⟨d, chosen, hit⟩ := Option.bind_eq_some_iff.mp found; (observation_after reachable steps chosen after).trans (keep k d v chosen hit)⟩
 
 end Hydra.Completion.GrantRecovery.State

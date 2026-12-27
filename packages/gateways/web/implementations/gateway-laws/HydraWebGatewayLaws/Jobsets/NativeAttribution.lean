@@ -124,13 +124,11 @@ private theorem projected {u v : Ledger}
   | refl => exact .refl
   | @tail w _ _ step ih =>
     cases step with
-    | reserve k =>
-      have h := w.authority_reserve k
-      rw [h]; exact ih.tail (.reserve _ k)
+    | reserve k => rw [w.authority_reserve k]; exact ih.tail (.reserve _ k)
     | grant k op req =>
       have h := congrArg Prod.snd (w.authority_grant k op req)
-      simp only [Prod.map, id_eq] at h
-      rw [h]; exact ih.tail (.grant _ k op req)
+      rw [show (w.grant k op req).2.authority = (w.authority.grant k op req).2 by simpa [Prod.map] using h]
+      exact ih.tail (.grant _ k op req)
     | resolve k c n decision => rw [Evidenced.State.resolve_forget]; exact ih.tail (.resolve _ k c n decision.status)
 
 /-- Every historical observation survives, including the winning assignment.
@@ -153,14 +151,11 @@ public theorem recovered (first : Seen a s x) (second : Seen a t y) (steps : Ext
     (valid : s.intents.Valid) (same : SameRequest x y) : Exact x y := by
   have preserved := first.retained steps valid
   have run := Option.some.inj ((same.1 ▸ preserved.registered).symm.trans second.registered)
-  have hkey : x.attemptKey = y.attemptKey := by simp only [Sample.attemptKey, run]
-  have eq := Option.some.inj ((hkey ▸ preserved.evaluator).symm.trans second.evaluator)
+  have eq := Option.some.inj (((by simp only [Sample.attemptKey, run] : x.attemptKey = y.attemptKey) ▸ preserved.evaluator).symm.trans second.evaluator)
   simp only [Semantics.WithReceipts.Record.mk.injEq, GrantRecovery.Receipt.granted.injEq] at eq
-  have origin : x.origin = y.origin := by simp only [Sample.origin, run, same.2.1, same.2.2]
-  have bound := Option.some.inj ((origin ▸ preserved.selection).symm.trans second.selection)
+  have bound := Option.some.inj (((by simp only [Sample.origin, run, same.2.1, same.2.2] : x.origin = y.origin) ▸ preserved.selection).symm.trans second.selection)
   simp only [Realization.Registration.Binding.mk.injEq] at bound
-  have bytes := Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj
-    ((bound.2.2 ▸ preserved.terminal).symm.trans second.terminal))
+  have bytes := Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj ((bound.2.2 ▸ preserved.terminal).symm.trans second.terminal))
   have matchResult := Hydra.Agent.Grpc.Completion.read_unique (bytes ▸ first.decoded) second.decoded
   have prior := Option.some.inj ((matchResult.1 ▸ preserved.granted).symm.trans second.granted)
   simp only [Semantics.WithReceipts.Record.mk.injEq, GrantRecovery.Request.mk.injEq, true_and, and_true] at prior
@@ -188,12 +183,10 @@ public theorem inspected {observed : Option RunObservation} {worker : NativeWork
     RemoteService.readUnreserved service observed row.1 row.2 s = .ok result.build t := by
   open Hydra.WP Std.WP in
   apply Triple.of_ok call; unfold Hydra.Web.Jobsets.readNative
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · rfl
-  · rfl
-  · unfold RemoteService.readUnreserved NativeWorker.Observer.observePublication; dsimp only
-    erw [EIO.bind_of_ok _ ‹WorkEvidence.decode _ _ = _›]; simp only [installed, bind_assoc]
-    erw [EIO.bind_of_ok _ ‹worker.inspect _ _ _ _ = _›]; simp only [pure_bind]; exact EIO.pure_eq _ _
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;> try rfl
+  unfold RemoteService.readUnreserved NativeWorker.Observer.observePublication; dsimp only
+  erw [EIO.bind_of_ok _ ‹WorkEvidence.decode _ _ = _›]; simp only [installed, bind_assoc]
+  erw [EIO.bind_of_ok _ ‹worker.inspect _ _ _ _ = _›]; simp only [pure_bind]; exact EIO.pure_eq _ _
 
 /-- Invert the installed native run read, retaining the exact requests,
 inspections and family decision that supplied the displayed builds. -/
@@ -246,8 +239,7 @@ public theorem ReadRow.called {observed all receipt row build path}
     (record : ReadRow service observed all receipt row build) (visible : build.outputPath = some path) :
     ∃ a b, RemoteService.readUnreserved service observed row.1 row.2 a = .ok build b := by
   obtain ⟨a, b, _, _, read, rfl⟩ := record.inspected
-  unfold NativeFamily.display at *; split <;> try exact ⟨a, b, read⟩
-  split <;> first | exact ⟨a, b, read⟩ | simp_all
+  unfold NativeFamily.display at *; repeat (split <;> first | exact ⟨a, b, read⟩ | simp_all)
 
 /-- Historical builds use the exact sequence of observed registrations
 for this attempt, even while accounting is pending. The page and inventory
@@ -277,9 +269,7 @@ public theorem history {project jobset epoch : String} {id : Nat} {detail : RunD
   have mem := List.get_mem _ (⟨i, left⟩ : Fin (all.filter (·.1.origin.attempt == receipt.attempt)).toList.length)
   rw [Array.mem_toList_iff, Array.mem_filter] at mem; have read := (inspected worker called).2.2
   refine ⟨mem.1, (same ..).mp mem.2, ?_, a, b, _, withheld, read, rfl⟩
-  rw [← worker_selection worker read]; unfold NativeFamily.display
-  split <;> try rfl
-  split <;> rfl
+  rw [← worker_selection worker read]; unfold NativeFamily.display; repeat (split <;> try rfl)
 
 end Inventory
 
@@ -339,8 +329,7 @@ private theorem selectRow_kept {before next : Table} {row : Row} {citation : Opt
     | none =>
       simp [Core.selectRow, interpret, Ingestion.ReportTable.offer, phase, prior, Evaluation.Phase.offerDisposition] at step
       rw [← step.1]; exact ⟨rfl, fun n a found => by
-        have ne : row.report.1.name ≠ n := fun same => by rw [← same, prior] at found; contradiction
-        simp [Std.HashMap.getElem?_insert, ne, found], by simp⟩
+        simp [Std.HashMap.getElem?_insert, show row.report.1.name ≠ n from fun h => by rw [← h, prior] at found; contradiction, found], by simp⟩
     | some old =>
       have same : before = next ∧ citation = none := by
         cases old <;> cases e : row.report.1.result <;>
@@ -364,11 +353,10 @@ private theorem from_rows {before after : Table × List Intent} {rows : List Row
       rw [step] at fold; obtain ⟨source, retain, here⟩ := selectRow_kept step
       obtain ⟨same, later, selected⟩ := ih (before := (pair.1, before.2 ++ Runtime.requests (select r) evidence pair.2)) fold
       refine ⟨same.trans source, fun n a found => later n a (retain n a found), fun item mem => ?_⟩
-      rcases selected item mem with old | ⟨other, there, pos⟩
-      · rcases List.mem_append.mp old with old | fresh
-        · exact .inl old
-        · exact .inr ⟨row, .head _, offered step fresh, later _ _ (here (fun eq => by rw [eq] at fresh; contradiction))⟩
-      · exact .inr ⟨other, .tail _ there, pos⟩
+      exact (selected item mem).elim
+        (fun old => (List.mem_append.mp old).elim .inl fun fresh =>
+          .inr ⟨row, .head _, offered step fresh, later _ _ (here fun eq => by rw [eq] at fresh; contradiction)⟩)
+        (fun ⟨other, there, pos⟩ => .inr ⟨other, .tail _ there, pos⟩)
 
 local notation "Checkpoint" => Core.State ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome
 local notation "Progress" => Core.Progress ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome String ByteArray
@@ -384,9 +372,8 @@ private theorem notified {receipts : List (Intent × Completion.Key)} {item : In
   induction rounds with
   | nil => contradiction
   | push _ reg got ih =>
-    rcases List.mem_append.mp mem with old | last
-    · exact ih old
-    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (List.mem_singleton.mp last); exact ⟨_, _, _, reg, got⟩
+    exact (List.mem_append.mp mem).elim ih fun last => by
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (List.mem_singleton.mp last); exact ⟨_, _, _, reg, got⟩
 
 /-- The successful materializer step specialized to the ordinary Iets
 gateway. An independent check must supply the reader for this producer. -/
@@ -415,11 +402,10 @@ public theorem Applied.positive {item : Intent} {key : Completion.Key}
   rw [att] at read fold; rw [same] at fold
   have got := Array.mem_toList_iff.mpr issued
   obtain ⟨source, _, entries⟩ := from_rows fold
-  obtain old | ⟨row, found, positive, retained⟩ := entries item (List.mem_map.mpr ⟨_, got, rfl⟩)
-  · contradiction
-  refine ⟨⟨page, stop, read, accepted.sameAttempt.trans att, accepted.sameSource.trans src,
-    row, Array.mem_toList_iff.mp found, positive, ?_, ?_⟩, notified rounds got⟩ <;> [rw [saved]; rw [saved]] <;>
-    split <;> first | exact source | exact retained
+  obtain old | ⟨row, found, positive, retained⟩ := entries item (List.mem_map.mpr ⟨_, got, rfl⟩); · contradiction
+  exact ⟨⟨page, stop, read, accepted.sameAttempt.trans att, accepted.sameSource.trans src,
+    row, Array.mem_toList_iff.mp found, positive,
+    by rw [saved]; split <;> exact source, by rw [saved]; split <;> exact retained⟩, notified rounds got⟩
 
 /-- An equal report body at the same ordinal cannot justify a returned
 registration from a page carrying a different attributed operation. -/

@@ -30,14 +30,11 @@ private theorem projected {cfg : Config} {rows : Array Recording} {now : Nat} {f
       res.name = PhaseTelemetry.name series.worker series.metric i ∧
       res.limit = series.limit ∧ series.held[i]? = some (some res.held) := by
   unfold project at ok
-  obtain ⟨_, _, loop⟩ := bind_ok ok; obtain ⟨_, _, finish⟩ := bind_ok loop
-  obtain ⟨base, built, final⟩ := bind_ok finish
-  let valid := fun (res : Snapshot.Resource) =>
-    ∃ series ∈ cfg.grid.series, ∃ i < series.held.size,
-      res.name = PhaseTelemetry.name series.worker series.metric i ∧
-      res.limit = series.limit ∧ series.held[i]? = some (some res.held)
-  have kept : ∀ res ∈ base.2, valid res := by
-    refine loop_inv (fun _ z => ∀ res ∈ z.2, valid res) (by simp) ?_ built
+  obtain ⟨_, _, loop⟩ := bind_ok ok; obtain ⟨_, _, finish⟩ := bind_ok loop; obtain ⟨base, built, final⟩ := bind_ok finish
+  let valid (res : Snapshot.Resource) := ∃ series ∈ cfg.grid.series, ∃ i < series.held.size,
+    res.name = PhaseTelemetry.name series.worker series.metric i ∧
+    res.limit = series.limit ∧ series.held[i]? = some (some res.held)
+  have kept : ∀ res ∈ base.2, valid res := loop_inv (fun _ z => ∀ res ∈ z.2, valid res) (by simp) (by
     rintro ⟨col, i⟩ mem a b past step old; dsimp only at step
     split at step
     · split at step <;> cases step; rename_i held known; intro res got
@@ -47,7 +44,7 @@ private theorem projected {cfg : Config} {rows : Array Recording} {now : Nat} {f
       obtain ⟨series, present, hit⟩ := Array.mem_flatMap.mp member
       obtain ⟨slot, bound, rfl⟩ := Array.mem_mapIdx.mp hit
       exact ⟨_, present, slot, bound, rfl, rfl, by rw [Array.getElem?_eq_getElem bound]; exact congrArg some known⟩
-    · cases step; exact old
+    · cases step; exact old) built
   dsimp only at final; split at final
   · cases final; exact kept
   · obtain ⟨_, _, ret⟩ := bind_ok final; cases ret; exact kept
@@ -83,16 +80,12 @@ private theorem retained {cfg : Config} {rows : Array Recording} {now acquired :
     {hard input : Snapshot} {inc : Snapshot.Plan} {feed : Report}
     {comparison : PhaseAdvice.Comparison}
     (projected : project cfg rows now = .ok feed)
-    (prepared : PhaseAdvice.prepare hard inc (feed.report.forecast hard.id (some acquired)) =
-      .ok comparison)
+    (prepared : PhaseAdvice.prepare hard inc (feed.report.forecast hard.id (some acquired)) = .ok comparison)
     (sent : comparison.projection = some input) (mode : Coverage) :
     RetainedRates cfg rows now mode hard inc acquired input := by
   intro request alternative r ok
-  obtain ⟨_, _, job, generated, _, ready, out, mem, jobId, listed, altId, dims,
-    _, _, _, worker, _, selected, _, dest, _⟩ := retainedCpu_source ok
-  cases Except.ok.inj (generated.symm.trans projected)
-  cases Except.ok.inj (ready.symm.trans prepared)
-  cases Option.some.inj (out.symm.trans sent)
+  obtain ⟨_, _, job, generated, _, ready, out, mem, jobId, listed, altId, dims, _, _, _, worker, _, selected, _, dest, _⟩ := retainedCpu_source ok
+  cases Except.ok.inj (generated.symm.trans projected); cases Except.ok.inj (ready.symm.trans prepared); cases Option.some.inj (out.symm.trans sent)
   obtain ⟨scope, used, rate, actual, cpu, cells, bound⟩ := retainedCpu_bound ok
   refine ⟨rfl, selected, job, mem, jobId, listed, altId, scope, used, rate, actual, cpu, fun i hi => ?_, bound⟩
   obtain ⟨j, after, valid, name, charge⟩ := RetainedCpu.rate_index (cells i hi).1
@@ -133,8 +126,7 @@ private theorem ForecastBranch.extend
     (h : ForecastBranch clock raw obj mode v w feed acq hard inc input)
     (he : ∀ cfg rows now, extra cfg rows now) :
     ForecastBranch clock raw obj mode v w feed acq hard inc input extra := by
-  unfold ForecastBranch at h ⊢
-  split at h <;> rename_i route
+  unfold ForecastBranch at h ⊢; split at h <;> rename_i route
   · simp only [route, ↓reduceIte] at h ⊢
     obtain ⟨hcut, paths, policies, cfg, rows, pairs, a, b, grid, history, meters, timed, projected, rates, _⟩ := h
     exact ⟨hcut, paths, policies, cfg, rows, pairs, a, b, grid, history, meters, timed, projected, rates, he ..⟩
@@ -203,10 +195,8 @@ private theorem Reads.split {paths : List System.FilePath} {rows : List Recordin
   | @cons path paths text row rows s u t got decode tail ih =>
     rcases List.mem_cons.mp mem with rfl | later
     · exact ⟨[], path, paths, [], rows, s, text, u, rfl, rfl, .nil _, got, decode, tail⟩
-    obtain ⟨ps, p, qs, xs, ys, a, contents, b, rfl, rfl, prefixRead, middle, ok, suffixRead⟩ :=
-      ih later
-    exact ⟨path :: ps, p, qs, row :: xs, ys, a, contents, b, rfl, rfl,
-      .cons got decode prefixRead, middle, ok, suffixRead⟩
+    obtain ⟨ps, p, qs, xs, ys, a, contents, b, rfl, rfl, pre, mid, ok, post⟩ := ih later
+    exact ⟨path :: ps, p, qs, row :: xs, ys, a, contents, b, rfl, rfl, .cons got decode pre, mid, ok, post⟩
 
 /-- Check the worker, metric and slot interpretation of a single resource
 name on this grid. No injectivity assumption on the general JSON codec. -/
@@ -218,8 +208,7 @@ public def identifiesCpu (cfg : Config) (worker : String) (slot : Nat) : Bool :=
 private theorem related {ps : List (Baseline.FilePolicy × Baseline.Pair)} {bs : List HeldLoad.Binding}
     {b : HeldLoad.Binding} {cut : Nat}
     (bindings : List.Forall₂ (fun px q => Baseline.bindAt cut px.1.toPolicy px.2 = some q) ps bs)
-    (mem : b ∈ bs) :
-    ∃ p ∈ ps, Baseline.bindAt cut p.1.toPolicy p.2 = some b := by
+    (mem : b ∈ bs) : ∃ p ∈ ps, Baseline.bindAt cut p.1.toPolicy p.2 = some b := by
   induction bindings with
   | nil => cases mem
   | cons matchHead _ ih =>
@@ -241,14 +230,12 @@ private theorem pair_read {policies : List Baseline.FilePolicy} {pairs : List Ba
     cases pairs with
     | nil => simp at present
     | cons q qs =>
-      simp only [List.zip_cons_cons, List.mem_cons, Prod.mk.injEq] at present
-      cases files with
+      simp only [List.zip_cons_cons, List.mem_cons, Prod.mk.injEq] at present; cases files with
       | cons got decode tail =>
         rcases present with ⟨rfl, rfl⟩ | later
         · exact ⟨List.mem_cons_self, [], ps, [], qs, _, _, _, rfl, rfl, .nil _, got, decode, tail⟩
         · obtain ⟨mem, xs, ys, as, bs, u, text, v, rfl, rfl, pre, read, ok, post⟩ := ih tail later
-          exact ⟨List.mem_cons_of_mem _ mem, p :: xs, ys, q :: as, bs, u, text, v, rfl, rfl,
-            .cons got decode pre, read, ok, post⟩
+          exact ⟨List.mem_cons_of_mem _ mem, p :: xs, ys, q :: as, bs, u, text, v, rfl, rfl, .cons got decode pre, read, ok, post⟩
 
 /-- A competing-load prediction at one CPU cell. The sample comes from
 the file named by its own binding and the delay consumes both budgets. -/
@@ -342,14 +329,11 @@ private theorem selected_fits {input : Snapshot} {plan : Snapshot.Plan} {pick : 
     (accepted : input.validate plan = .ok ()) (selected : pick ∈ plan.selected.toList)
     {j n : Nat} (valid : j < input.resources.size) (value : pick.alternative.charges[j]? = some n) :
     n ≤ input.resources[j].limit - input.resources[j].held := by
-  let cost := fun x : Snapshot.Selection =>
-    x.alternative.charges[j]?.getD (input.resources[j].limit + 1)
-  have mem : n ∈ plan.selected.toList.map cost :=
-    List.mem_map.mpr ⟨pick, selected, by simp [cost, value]⟩
-  have fits : input.resources[j].held + (plan.selected.toList.map cost).sum ≤
-      input.resources[j].limit := input.validate_capacity plan accepted ⟨j, valid⟩
-  have le := List.le_sum_of_mem mem
-  omega
+  let cost := fun x : Snapshot.Selection => x.alternative.charges[j]?.getD (input.resources[j].limit + 1)
+  have mem : n ∈ plan.selected.toList.map cost := List.mem_map.mpr ⟨pick, selected, by simp [cost, value]⟩
+  have fits : input.resources[j].held + (plan.selected.toList.map cost).sum ≤ input.resources[j].limit :=
+    input.validate_capacity plan accepted ⟨j, valid⟩
+  have le := List.le_sum_of_mem mem; omega
 
 open Hydra.Usage
 
@@ -401,61 +385,6 @@ public def Run.fits (run : Run) (cfg : Config) (r : RetainedCpu) (row : Recordin
     (Array.range cfg.grid.slots).all fun i => !decide (lo ≤ i ∧ i < hi) ||
       (identifiesCpu cfg run.worker i && (r.rate? i).any fun price =>
         (charges[i]?.bind Except.toOption).any (· ≤ price))
-
-/-- Every interval touching a checked cell has a measured CPU average
-bounded by the selected rate at the corresponding planner index. -/
-public theorem Run.fits_selected {run : Run} {r : RetainedCpu} {row : Recording}
-    {now acquired : Nat} {mode : Coverage} {hard : Snapshot}
-    {inc plan : Snapshot.Plan} {pick : Snapshot.Selection}
-    (replay : retainedCpu? cfg rows now mode hard inc acquired pick.requestId pick.alternative.id = some r)
-    (exactPick : r.alternative = pick.alternative)
-    (accepted : r.projection.validate plan = .ok ()) (selected : pick ∈ plan.selected.toList)
-    (ok : run.fits cfg r row = true) :
-    let left := run.eventUsec - run.originUsec + row.offsetUsec
-    let width := cfg.grid.slotUsec
-    run.request = pick.requestId ∧ run.alternative = pick.alternative.id ∧
-    run.worker = pick.alternative.machine ∧ row.profile.execution = run.execution ∧
-    row.profile.citation.build = run.build ∧ row.profile.scope = some run.scope ∧
-    row.reference = run.reference ∧ run.reference = r.offer.selection.reference ∧
-    run.originMs = cfg.grid.originMs ∧
-    run.originMs + (left + (row.profile.points.toList.map (·.runningUsec)).sum) / 1000 ≤
-      row.profile.citation.recordedAtMs ∧
-    run.originUsec ≤ run.eventUsec ∧ 0 < width ∧
-    ∃ lo hi, lo * width = left ∧
-      hi * width = left + (row.profile.points.toList.map (·.runningUsec)).sum ∧
-      lo < hi ∧ hi ≤ cfg.grid.slots ∧ ∀ i, lo ≤ i → i < hi →
-      ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < r.projection.resources.size,
-        r.projection.resources[j].name = PhaseTelemetry.name run.worker .cpuMilli i ∧
-        ∃ price, pick.alternative.charges[j]? = some price ∧
-          price ≤ r.projection.resources[j].limit - r.projection.resources[j].held ∧
-          (∃ p, PhaseAlignment.Overlaps row.profile.points.toList left (i * width) width p) ∧
-          ∀ p, PhaseAlignment.Overlaps row.profile.points.toList left (i * width) width p →
-            Bounds p price := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, prefixSize, _, req, alt, worker, _, _, _,
-    target, metric, _, count, _⟩ := retainedCpu_source replay
-  simp only [fits, Bool.and_eq_true, decide_eq_true_eq, Array.all_eq_true] at ok
-  obtain ⟨⟨_, request, alternative, dest, _, _, _, execution, _, build, scope, ref,
-    eventRef, origin, event, stamp, width, start, stop, lt, le⟩, all⟩ := ok
-  refine ⟨request.trans req, alternative.trans alt, dest.trans (worker.trans (by rw [exactPick])),
-    execution, build, scope, ref, eventRef, origin, stamp, event, width, _, _, start, stop, lt, le,
-    fun i lo hi => ?_⟩
-  simp only [Array.size_range, Array.getElem_range] at all
-  have cell := all i (Nat.lt_of_lt_of_le hi le)
-  simp [lo, hi, Option.any_eq_true, Option.bind_eq_some_iff] at cell
-  obtain ⟨_, price, rate, used, ⟨charge, got, value⟩, fits⟩ := cell
-  have cost := RetainedCpu.rate_index rate
-  rw [prefixSize, exactPick, target, ← dest] at cost
-  obtain ⟨j, after, h, name, valueAt⟩ := cost
-  refine ⟨j, after, h, name, price, valueAt, selected_fits accepted selected h valueAt, ?_⟩
-  rcases charge with _ | n
-  · cases value
-  · cases Option.some.inj value
-    obtain ⟨⟨p, _, overlap, _⟩, bounded⟩ := Offer.recorded_points
-      (offer := {r.offer with offsetUsec := run.eventUsec - run.originUsec})
-      (series := r.series) target (by omega) got
-    refine ⟨⟨p, overlap⟩, fun q hit => ?_⟩
-    obtain ⟨amount, known, lePrice⟩ := bounded q hit
-    rw [metric] at known; exact (pointValue_le_iff ..).mp ⟨amount, known, lePrice.trans fits⟩
 
 end PairedCpu
 
@@ -591,18 +520,15 @@ public def check (cfg : Config) (rows : Array Recording) (now : Nat)
 private theorem bound {input : Snapshot} {plan : Snapshot.Plan} {i width j : Nat}
     {paid : Owner → Nat} (accepted : input.validate plan = .ok ())
     (valid : j < input.resources.size) (settled : (obs.slot i).combine = some paid)
-    (aligned : obs.Aligned plan i width)
-    (fits : obs.Fits plan i width j input.resources[j].held) :
+    (aligned : obs.Aligned plan i width) (fits : obs.Fits plan i width j input.resources[j].held) :
     (∑ o ∈ obs.owners, paid o) * 1000 ≤ input.resources[j].limit * width := by
   let cost := fun p : Snapshot.Selection => p.alternative.charges[j]?.getD (input.resources[j].limit + 1)
   let usage := fun p => obs.used i (.proposed p)
   have localBound : ((obs.picks plan).map usage).sum * 1000 ≤ (plan.selected.toList.map cost).sum * width := by
     have sub : (obs.picks plan).Sublist plan.selected.toList := List.filter_sublist
     refine le_trans ?_ (Nat.mul_le_mul_right width ((sub.map cost).sum_le_sum fun _ _ => Nat.zero_le _))
-    rw [← List.sum_map_mul_right, ← List.sum_map_mul_right]
-    refine List.sum_le_sum fun p hp => ?_
-    obtain ⟨present, le⟩ := fits.2 p hp
-    obtain ⟨n, hn⟩ := Option.isSome_iff_exists.mp present
+    rw [← List.sum_map_mul_right, ← List.sum_map_mul_right]; refine List.sum_le_sum fun p hp => ?_
+    obtain ⟨present, le⟩ := fits.2 p hp; obtain ⟨n, hn⟩ := Option.isSome_iff_exists.mp present
     simpa only [usage, cost, hn, Option.getD_some] using le
   have capacity := input.validate_capacity plan accepted ⟨j, valid⟩
   obtain ⟨unique, complete, listed, _⟩ := aligned

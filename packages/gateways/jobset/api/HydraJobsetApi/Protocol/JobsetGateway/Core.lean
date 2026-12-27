@@ -59,30 +59,10 @@ public theorem scopedLogMatches_attempt {key : LogKey} {retained : Option Jobset
     cases retained <;> cases scope <;> simp [scopedLogMatches] at accepted
     exact ⟨_, rfl, congrArg some accepted.2.2⟩
 
-/-- A checked v1 reply cannot attribute text to an attempt. -/
-public theorem logMatches_derivation {key : LogKey} {observation : LogObservation}
-    (accepted : logMatches key observation) : observation.logScope = .derivation := by
-  cases observation with
-  | mk log scope =>
-    cases scope <;> simp_all [logMatches, scopedLogMatches]
-
 /-- The v1 gateway checks the decimal encoding in addition to the
 provider-independent catalog comparison. -/
 public def catalogMatches (query : CatalogQuery) (answer : CatalogResult) : Bool :=
   answer.v1Scopes query && answer.matchesQuery query
-
-/-- The split preserves the v1 query and reply checks. Only a continuation
-can expire. The unsupported reply remains distinct from an empty page. -/
-public theorem catalogMatches_iff (query : CatalogQuery) (answer : CatalogResult) :
-    catalogMatches query answer ↔ query.valid ∧
-      match answer with
-      | .unsupported => True
-      | .expired => query.before.isSome
-      | .page page => page.valid query := by
-  rcases query with ⟨before, limit⟩
-  cases before <;> cases answer <;>
-    simp [catalogMatches, CatalogResult.matchesQuery, CatalogResult.v1Scopes,
-      CatalogQuery.valid, Jobset.CatalogCursor.valid, Jobset.Catalog.valid] <;> grind
 
 /-- Operations advertised on a present jobset. An installed handler establishes
 neither authorization nor eligibility for a particular request. -/

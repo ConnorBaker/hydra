@@ -195,13 +195,12 @@ public theorem Pass.requests (pass : Pass registry limits rules grant work prior
   dsimp only
   cases pass with
   | returned _ classified _ count requests =>
-    rw [← due_congr (fun r mem _ => agree r mem)]
-    cases effect; rw [← classified.exact, List.append_nil, requests]
-    exact ⟨List.prefix_rfl, fun _ => ⟨rfl, count, rfl⟩⟩
-  | @rejected first earlier rest ps u reason _ through classified _ _ requests _ =>
+    rw [← due_congr (fun r mem _ => agree r mem)]; cases effect
+    rw [← classified.exact, List.append_nil, requests]; exact ⟨List.prefix_rfl, fun _ => ⟨rfl, count, rfl⟩⟩
+  | @rejected first earlier rest _ _ _ _ through classified _ _ requests _ =>
     cases effect; obtain ⟨tail, eq⟩ := classified_split through classified agree
     exact ⟨by rw [eq, ← requests]; simp, by simp⟩
-  | @interrupted first earlier ps item rest u cause _ through classified _ _ requests _ =>
+  | @interrupted first earlier _ item rest _ _ _ through classified _ _ requests _ =>
     obtain ⟨tail, eq⟩ := classified_split through classified agree
     rw [eq, ← requests, List.map_append, List.filterMap_cons]
     refine ⟨?_, by simp⟩; generalize submit grant item = last at *; cases effect <;> simp
@@ -306,28 +305,17 @@ public theorem History.recovered
       pass effect linear write ih =>
     obtain ⟨included, full⟩ := pass.requests effect (lookup.agrees opened read bounds)
     obtain ⟨kept, new⟩ := linear.retained
-    have retained : ∀ p ∈ all ++ (pairs ++ hidden),
-        recorded final p.1 p.2 ∧ p.1 ∈ requests limits rules grant work stream := fun p mem =>
-      (List.mem_append.mp mem).elim
-        (fun old => ⟨kept _ _ (ih.retained p old).1, (ih.retained p old).2⟩)
-        (fun fresh => by
-          obtain ⟨tail, eq⟩ := source; rw [← eq, requests_append, requests_append]
-          exact ⟨new p fresh, List.mem_append_left _ (List.mem_append_right _ (included.subset (List.mem_map.mpr ⟨p, fresh, rfl⟩)))⟩)
+    have retained : ∀ p ∈ all ++ (pairs ++ hidden), recorded final p.1 p.2 ∧ p.1 ∈ requests limits rules grant work stream := fun p mem =>
+      (List.mem_append.mp mem).elim (fun old => ⟨kept _ _ (ih.retained p old).1, (ih.retained p old).2⟩) fun fresh => by
+        obtain ⟨tail, eq⟩ := source; rw [← eq, requests_append, requests_append]
+        exact ⟨new p fresh, List.mem_append_left _ (List.mem_append_right _ (included.subset (List.mem_map.mpr ⟨p, fresh, rfl⟩)))⟩
     cases commit
-    · exact ⟨ih.prefixRows, ih.frontier, ih.ordinals, ih.marker, ih.exactRequests, ih.count,
-        fun p h => List.mem_append_left _ (ih.returned p h), retained⟩
-    · obtain ⟨_, count, exactCalls⟩ := full (by cases write <;> rfl)
-      simp only [↓reduceIte]
-      refine ⟨source, by simp [ih.frontier], ?_, ?_,
-        by rw [List.map_append, ih.exactRequests, exactCalls, requests_append],
-        by simp [due_append, ih.count, count],
-        fun p h => (List.mem_append.mp h).elim (fun old => List.mem_append_left _ (ih.returned p old))
-          (fun fresh => List.mem_append_right _ (List.mem_append_left _ fresh)), retained⟩
-      · rw [List.map_append, ih.ordinals, (poll_continuity polled).1]
-        simpa [List.range_eq_range'] using List.range'_append (s := 0) (m := pos.next) (n := page.reports.size) (step := 1)
-      · intro m seen; cases prev : pos.terminal with
-        | none => exact authentic prev m seen
-        | some old => cases ((poll_continuity polled).2 old prev).symm.trans seen; exact ih.marker _ prev
+    · exact ⟨ih.prefixRows, ih.frontier, ih.ordinals, ih.marker, ih.exactRequests, ih.count, fun p h => List.mem_append_left _ (ih.returned p h), retained⟩
+    · obtain ⟨_, count, exactCalls⟩ := full (by cases write <;> rfl); simp only [↓reduceIte]
+      refine ⟨source, by simp [ih.frontier], by rw [List.map_append, ih.ordinals, (poll_continuity polled).1]; simpa [List.range_eq_range'] using List.range'_append (s := 0) (m := pos.next) (n := page.reports.size) (step := 1),
+        fun m seen => by cases prev : pos.terminal with | none => exact authentic prev m seen | some old => cases ((poll_continuity polled).2 old prev).symm.trans seen; exact ih.marker _ prev,
+        by rw [List.map_append, ih.exactRequests, exactCalls, requests_append], by simp [due_append, ih.count, count],
+        fun p h => (List.mem_append.mp h).elim (fun old => List.mem_append_left _ (ih.returned p old)) (fun fresh => List.mem_append_right _ (List.mem_append_left _ fresh)), retained⟩
 
 /-- No two receipts for the same parent origin in this history can
 disagree on the absolute citation ordinal, evidence or key. -/
@@ -346,10 +334,8 @@ public theorem History.drained (history : History sqlite ledger scope limits rul
       ∀ p ∈ all, p ∈ saved ∧ ∀ upper, state.ensure upper p.1 = (.registered p.2, state) := by
   have ok := history.recovered
   have eq := ok.prefixRows.eq_of_length (ok.frontier.trans (done.trans (congrArg (·.reportCount) (ok.marker m seen))))
-  refine ⟨eq, eq ▸ ok.exactRequests, ?_⟩
-  rintro ⟨item, key⟩ h
-  obtain ⟨known, cited⟩ := ok.retained _ h
-  rw [← eq, ← ok.exactRequests] at cited
+  refine ⟨eq, eq ▸ ok.exactRequests, fun ⟨item, key⟩ h => ?_⟩
+  obtain ⟨known, cited⟩ := ok.retained _ h; rw [← eq, ← ok.exactRequests] at cited
   obtain ⟨⟨i, k⟩, mem, same⟩ := List.mem_map.mp cited
   obtain ⟨rfl, rfl⟩ := ok.unique (ok.returned _ mem) h (congrArg (·.origin) same)
   exact ⟨mem, fun upper => state.ensure_replay upper _ _ known⟩
@@ -357,9 +343,7 @@ public theorem History.drained (history : History sqlite ledger scope limits rul
 private theorem supplied (count : (items.filterMap (submit grant)).length = items.length)
     {item : Pending} (mem : item ∈ items) : ∃ bytes, item.evidence = .ok bytes := by
   obtain ⟨left, right, rfl⟩ := List.mem_iff_append.mp mem
-  cases built : item.evidence with
-  | ok bytes => exact ⟨bytes, rfl⟩
-  | error =>
+  cases built : item.evidence with | ok bytes => exact ⟨bytes, rfl⟩ | error =>
     have := List.length_filterMap_le (f := submit grant) (l := left)
     have := List.length_filterMap_le (f := submit grant) (l := right)
     simp [submit, built, Except.toOption] at count; omega
@@ -393,8 +377,7 @@ private theorem returned_call
     ∃ a b, registry.ensure i a = .ok (.registered k) b := by
   induction calls with
   | nil => simp at mem
-  | push _ receipt _ ih =>
-    exact (List.mem_append.mp mem).elim ih (fun h => by cases List.mem_singleton.mp h; exact ⟨_, _, receipt⟩)
+  | push _ receipt _ ih => exact (List.mem_append.mp mem).elim ih fun h => by cases List.mem_singleton.mp h; exact ⟨_, _, receipt⟩
 
 /-- Every receipt on a committed page came from a positive IO return
 before the append, even if the checkpoint acknowledgement was lost. -/
@@ -410,14 +393,12 @@ public theorem History.receipt
   induction history with
   | start => simp at mem
   | @visit _ _ _ _ _ _ _ _ journal _ _ _ complete commit _ _ _ _ _ _ _ _ _ _ opened pinned _ _ _ _ _ _ _ _ pass _ _ write ih =>
-    cases commit
-    · exact ih mem
-    · rcases List.mem_append.mp mem with old | new
-      · exact ih old
-      · obtain rfl : complete = true := by cases write <;> rfl
-        cases pass with | returned registered _ calls _ _ =>
-          obtain ⟨u, v, reply⟩ := returned_call calls new
-          exact ⟨journal, _, _, _, _, _, _, u, v, _, opened, pinned, registered, calls, new, reply, write⟩
+    cases commit; · exact ih mem
+    rcases List.mem_append.mp mem with old | new; · exact ih old
+    obtain rfl : complete = true := by cases write <;> rfl
+    cases pass with | returned registered _ calls _ _ =>
+      obtain ⟨u, v, reply⟩ := returned_call calls new
+      exact ⟨journal, _, _, _, _, _, _, u, v, _, opened, pinned, registered, calls, new, reply, write⟩
 
 section Readback
 
@@ -587,8 +568,7 @@ private theorem contains_receipts {required observed : Array SQLite.Receipt} {u 
     ∀ receipt ∈ required, receipt ∈ observed := by
   unfold SQLite.covered at ok; split at ok
   · rename_i all; intro receipt member
-    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp member
-    exact of_decide_eq_true (Array.all_eq_true.mp all i hi)
+    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp member; exact of_decide_eq_true (Array.all_eq_true.mp all i hi)
   · exact (EIO.throw_ok_absurd ok).elim
 
 /-- A successful concrete append requires one snapshot covering all saved
@@ -612,13 +592,11 @@ private theorem Opened.coverage {evidence : SQLite.Coverage} (opened : Opened sq
     obtain ⟨_, x, marker, action⟩ := EIO.bind_ok action
     obtain rfl : s = x := by clear * - marker; apply Triple.of_ok marker; unfold SQLite.validateMarker; set_option experimental.vcgen true in vcgen <;> simp_all
     obtain ⟨retained, v, saved, action⟩ := EIO.bind_ok action
-    obtain ⟨fresh, _, built, action⟩ := EIO.bind_ok action
-    obtain ⟨hEq, rfl⟩ := IO.ofExcept_ok built
+    obtain ⟨fresh, _, built, action⟩ := EIO.bind_ok action; obtain ⟨hEq, rfl⟩ := IO.ofExcept_ok built
     refine ⟨retained, fresh, v, saved, hEq, ?_⟩
-    by_cases empty : (retained ++ fresh).isEmpty
-    · exact .inl (by simpa using empty)
-    · refine .inr ?_; apply Triple.of_ok action; set_option experimental.vcgen true in vcgen
-      all_goals first | exact absurd (by simpa using empty) (by assumption : ¬(!(retained ++ fresh).isEmpty) = true) | exact ⟨_, _, by assumption, contains_receipts (by assumption)⟩
+    by_cases empty : (retained ++ fresh).isEmpty; · exact .inl (by simpa using empty)
+    refine .inr ?_; apply Triple.of_ok action; set_option experimental.vcgen true in vcgen
+    all_goals first | exact absurd (by simpa using empty) (by assumption : ¬(!(retained ++ fresh).isEmpty) = true) | exact ⟨_, _, by assumption, contains_receipts (by assumption)⟩
 
 variable {registrations : RegistrationSource}
 
@@ -673,21 +651,16 @@ private theorem mem_due {rows : List Row} {seen : List (List String)} {item : Pe
   induction rows generalizing seen with
   | nil => simp [due] at mem
   | cons row rest ih =>
-    rcases List.mem_append.mp mem with now | later
-    · exact ⟨[], rest, row, rfl, by simpa using now⟩
-    · obtain ⟨before, after, x, rfl, active⟩ := ih later
-      exact ⟨row :: before, after, x, rfl, by simpa [demand, or_left_comm] using active⟩
+    exact (List.mem_append.mp mem).elim (fun now => ⟨[], rest, row, rfl, by simpa using now⟩) fun later =>
+      let ⟨before, after, x, eq, active⟩ := ih later; ⟨row :: before, after, x, congrArg (row :: ·) eq, by simpa [demand, or_left_comm] using active⟩
 
 private theorem of_projected {rows : List Row} {seen : List (List String)} {intent : SelectedIntent}
     (mem : intent ∈ (due limits rules grant work seen rows).filterMap (submit grant)) :
     ReceiptOrigin limits rules grant work seen rows intent := by
   obtain ⟨item, dueItem, submitted⟩ := List.mem_filterMap.mp mem
   obtain ⟨before, after, row, split, demandItem⟩ := mem_due dueItem
-  by_cases fresh : row.report.1.name ∈ seen ++ before.map (·.report.1.name)
-  · simp [demand, fresh] at demandItem
-  cases result : row.report.1.result with
-  | error => simp [demand, fresh, result] at demandItem
-  | ok job =>
+  by_cases fresh : row.report.1.name ∈ seen ++ before.map (·.report.1.name); · simp [demand, fresh] at demandItem
+  cases result : row.report.1.result with | error => simp [demand, fresh, result] at demandItem | ok job =>
     obtain ⟨output, selected, rfl⟩ := by simpa [demand, fresh, result] using demandItem
     obtain ⟨_, path, declared⟩ := (mem_selectedOutputs_iff ..).mp selected
     unfold submit at submitted; simp only [Except.toOption] at submitted; split at submitted

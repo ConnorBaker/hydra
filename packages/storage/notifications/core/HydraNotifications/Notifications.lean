@@ -201,19 +201,4 @@ each per-row call to return or fail for later rows to make progress. -/
     return .ok (← (prioritize hints inventory).mapM fun occurrence =>
       (occurrence.id, ·) <$> (attempt store receiver occurrence).toBaseIO)
 
-/-- Monad-polymorphic sweep parameterized by an effect catcher `catchErr : m α → n (Except ε α)`. -/
-@[expose] def sweepWithM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n] {ε : Type}
-    {Id Destination Payload Receipt : Type} [BEq Id]
-    [DecidableEq Destination] [DecidableEq Payload]
-    (catchErr : ∀ {α}, m α → n (Except ε α))
-    (store : StoreM m Id Destination Payload Receipt)
-    (receiver : ReceiverM m Id Destination Payload Receipt) (hints : List Id) :
-    n (Except ε (List (Id × Except ε AttemptResult))) := do
-  let inventory ← catchErr store.pending
-  match inventory with
-  | .error cause => return .error cause
-  | .ok inventory =>
-    return .ok (← (prioritize hints inventory).mapM fun occurrence =>
-      (occurrence.id, ·) <$> catchErr (attemptM store receiver occurrence))
-
 end Hydra.Controller.Notifications

@@ -53,14 +53,10 @@ public structure Receipt where
 
 /-- Render a `RemoteEvaluationWork.Error` for operator diagnostics. -/
 public def formatWorkError {ε : Type} : RemoteEvaluationWork.Error ε → String
-  | .invalidDescriptor msg => s!"invalid descriptor: {msg}"
-  | .wrongEndpoint => "wrong endpoint"
-  | .unconfirmedGrant => "unconfirmed grant"
-  | .notDispatched => "not dispatched"
-  | .start _ => "start transport failure"
-  | .journal cause => s!"journal error: {repr cause}"
-  | .prelaunch _ => "prelaunch transport failure"
-  | .sharedAttempt => "shared attempt"
+  | .invalidDescriptor msg => s!"invalid descriptor: {msg}" | .wrongEndpoint => "wrong endpoint"
+  | .unconfirmedGrant => "unconfirmed grant" | .notDispatched => "not dispatched"
+  | .start _ => "start transport failure" | .journal cause => s!"journal error: {repr cause}"
+  | .prelaunch _ => "prelaunch transport failure" | .sharedAttempt => "shared attempt"
   | .unconfirmedSeal => "unconfirmed seal"
 
 private def verified (l : Transfer grouped) : IO (Transfer grouped) :=
@@ -102,6 +98,20 @@ private def candidate (i : Intent) (g : Grant) (target : JournalAuthority.Id) : 
 /-- Exact provisioned checkpoint scope of this managed pair. -/
 public def checkpoint (l : Transfer grouped) : Scope := l.policy
 
+/-- Decode non-zero saved prefix rows, verify `Range.valid`, row fidelity, count,
+and absence of `l.rule.name`. `abbrev` preserves `frozenPage` unfolding in laws. -/
+public abbrev decodeFrozenPage (l : Transfer grouped) (work : Descriptor) (frontier : Nat)
+    (savedRows : List (Nat × ByteArray)) (invalidMsg : String) (unrelatedMsg? : Option String := none) : IO Page := do
+  let rows ← savedRows.mapM fun (ordinal, bytes) => return (⟨ordinal, ← IO.ofExcept (IetsJournal.decodeReport bytes)⟩ : Journal.ReportAt _)
+  let r : Range := ⟨⟨0, none⟩, ⟨work.attempt, work.source, 0, rows.toArray, none⟩⟩
+  match unrelatedMsg? with
+  | none => unless r.valid work ∧ r.rows = savedRows ∧ r.page.reports.size = frontier ∧
+      ∀ row ∈ r.page.reports, row.report.1.name ≠ l.rule.name do throw (IO.userError invalidMsg)
+  | some msg =>
+    unless r.valid work ∧ r.rows = savedRows ∧ r.page.reports.size = frontier do throw (IO.userError invalidMsg)
+    unless ∀ row ∈ r.page.reports, row.report.1.name ≠ l.rule.name do throw (IO.userError msg)
+  return r.page
+
 private def frozenPage (l : Transfer grouped) (i : Intent) (g : Grant) : IO Page := do
   unless i.frontier ≤ 256 do throw (IO.userError "expected a bounded prefix page")
   let work ← IO.ofExcept g.work
@@ -115,11 +125,7 @@ private def frozenPage (l : Transfer grouped) (i : Intent) (g : Grant) : IO Page
   let saved ← IO.ofExcept (parse (← l.tx sql true))
   unless saved.position = ⟨i.frontier, none⟩ && saved.rows.length == i.frontier do
     throw (IO.userError "changed or sealed predecessor prefix")
-  let rows ← saved.rows.mapM fun (ordinal, bytes) => return (⟨ordinal, ← IO.ofExcept (IetsJournal.decodeReport bytes)⟩ : Journal.ReportAt _)
-  let r : Range := ⟨⟨0, none⟩, ⟨work.attempt, work.source, 0, rows.toArray, none⟩⟩
-  unless r.valid work ∧ r.rows = saved.rows ∧ r.page.reports.size = i.frontier ∧
-      ∀ row ∈ r.page.reports, row.report.1.name ≠ l.rule.name do throw (IO.userError "expected unrelated predecessor reports")
-  return r.page
+  decodeFrozenPage l work i.frontier saved.rows "expected unrelated predecessor reports"
 
 private def retainedPage (l bound : Transfer grouped) (i : Intent) (g : Grant) : IO Page := do
   let page ← frozenPage l i g
@@ -142,12 +148,9 @@ private def recordedWith (l : Transfer grouped) (evidenceLink : Transfer grouped
     WHERE {parent r} AND predecessor = {r.original.call.operation}
       AND successor = {r.successor.operation} AND evidence = {evidence evidenceLink i r})" true
   match answer with
-  | "t" => return true
-  | "f" => return false
-  | _ => throw (IO.userError "missing successor comparison")
+  | "t" => return true | "f" => return false | _ => throw (IO.userError "missing successor comparison")
 
-private def recorded (l : Transfer grouped) (i : Intent) (r : Receipt) : IO Bool :=
-  recordedWith l l i r
+private def recorded (l : Transfer grouped) (i : Intent) (r : Receipt) : IO Bool := recordedWith l l i r
 
 private def guarded (l : Transfer grouped) (i : Intent) (r : Receipt) (guard : String)
     (inventory : ResourceReservedPostgres.TurnoverGuard) : Tx := fun sql ro => do
@@ -192,13 +195,11 @@ private def ensure (l bound : Transfer grouped) (i : Intent) (r : Receipt) (work
   let c := l.evaluator.config
   if let some policy := groupBudget then
     let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
-    let lro : Tx := fun sql _ => l.evaluator.writer sql true
-    discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session lro c.pin.identity
-    let demand ← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand call)
-    let gid := GroupEvaluationBudget.Postgres.grantId c.pin.identity call
-    let acquired ← GroupEvaluationBudget.Postgres.acquireHold gSvc.session policy gid 1 call.request.claimant demand
-    unless acquired do
-      throw (IO.userError "group evaluation budget saturated for successor reservation")
+    discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session (fun sql _ => l.evaluator.writer sql true) c.pin.identity
+    let acquired ← GroupEvaluationBudget.Postgres.acquireHold gSvc.session policy
+      (GroupEvaluationBudget.Postgres.grantId c.pin.identity call) 1 call.request.claimant
+      (← IO.ofExcept (GroupEvaluationBudget.Postgres.grantDemand call))
+    unless acquired do throw (IO.userError "group evaluation budget saturated for successor reservation")
   let limits ← ResourceReservedPostgres.ordered c.pool c.limits
   let .grant (.recorded (.granted 1)) ← ResourceReservedPostgres.grant
       (guarded l i r guard (unchanged snapshot)) limits call.key call.operation call.request
@@ -218,8 +219,8 @@ public def reserve (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id
   ensure l bound i r work route groupBudget groupService
   unless ← recorded l i r do throw (IO.userError "missing successor receipt")
   let c := l.evaluator.config
-  let view ← ResourceReservedPostgres.Decision.read l.tx c.pin c.pool c.limits call
-  unless view.receipt = some (.recorded (.granted 1)) do throw (IO.userError "missing successor grant")
+  unless (← ResourceReservedPostgres.Decision.read l.tx c.pin c.pool c.limits call).receipt = some (.recorded (.granted 1)) do
+    throw (IO.userError "missing successor grant")
   return r
 
 /-- The original single-route roster continues to own the held page. -/
@@ -387,8 +388,7 @@ public def Discovery.canSelect (d : Discovery) : Bool :=
 
 private def parseFrontier (sizeStr invalidMsg : String) (rangeMsg? : Option String := none) : IO Nat := do
   let frontier ← Hydra.Sql.parseNatIO invalidMsg sizeStr
-  if let some msg := rangeMsg? then
-    unless frontier ≤ 256 do throw (IO.userError msg)
+  if let some msg := rangeMsg? then unless frontier ≤ 256 do throw (IO.userError msg)
   return frontier
 
 private def hint (l : Transfer grouped) (call : GrantCall) : IO (Option (Nat × UInt64 × String)) :=
@@ -402,8 +402,9 @@ private def hint (l : Transfer grouped) (call : GrantCall) : IO (Option (Nat × 
       LEFT JOIN {table}.recoverable_grants g ON (g.request_id,g.generation,g.assignment) = (k.request_id,k.generation,1)
       LEFT JOIN {table}.report_cursor c ON (c.request_id,c.generation,c.operation) = (k.request_id,k.generation,s.predecessor)" true
     guard (response != "ordinary")
-    let [size, op, encoded] := response.splitOn ":" | OptionT.lift <| throw (IO.userError "incomplete managed successor history")
-    return (← OptionT.lift (parseFrontier size "invalid successor frontier"),
+    let some (frontier, op, encoded) := (match response.splitOn ":" with | [a, b, c] => some (a, b, c) | _ => none)
+      | OptionT.lift <| throw (IO.userError "incomplete managed successor history")
+    return (← OptionT.lift (parseFrontier frontier "invalid successor frontier"),
       ← OptionT.lift (Hydra.Sql.decodeUInt64 op),
       ← OptionT.lift (Hydra.Sql.decodeTextBlobIO "invalid successor descriptor" encoded))
 
@@ -437,35 +438,29 @@ public def discoverWith (l : Transfer grouped) (scope : String) (placement : Eva
     (original target : JournalAuthority.Id) (token : ByteArray)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO (Option Discovery) :=
   match grouped, l, mkRender with
-  | true, link, some _ =>
-    OptionT.run do
-      let trigger ← OptionT.lift (checkedTrigger link scope token placement)
-      let (call, _) ← OptionT.lift (Scheduled.proposalAt link trigger original placement.claimant)
-      let (frontier, operation, descriptor) ← OptionT.mk (hint link call)
-      let work ← OptionT.lift (IO.ofExcept (NamedCapacity.interpret descriptor))
-      let i : Intent := ⟨trigger, original, frontier, work.attempt.number, operation, work.operation⟩
-      let g ← OptionT.lift (Reconcile.originalGrant link trigger original placement.claimant)
-      let (producer, next) ← OptionT.lift (IO.ofExcept (candidate i g target))
-      unless g.call = call ∧ producer = work ∧ next.request.descriptor = descriptor do
-        OptionT.lift (throw (IO.userError "crossed successor grant"))
-      let receipt := Receipt.mk g (← OptionT.lift (frozenPage link i g)) next
-      let matched ← if ← OptionT.lift (recorded link i receipt) then pure true else
-        OptionT.lift <|
-          try
-            GroupExpansion.tryHistoricalLinks link link.policyBytes
-              (fun histLink _ => do
-                if ← recordedWith link histLink i receipt then return .ok true
-                else return .error (IO.userError "unmatched historical transfer"))
-              (IO.userError "missing successor transfer")
-          catch e =>
-            if e.toString == "missing successor transfer" then pure false
-            else throw e
-      unless matched do OptionT.lift (throw (IO.userError "missing successor transfer"))
-      let c := link.evaluator.config
-      let view ← OptionT.lift (ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits next)
-      unless view.receipt = some (.recorded (.granted 1)) do
-        OptionT.lift (throw (IO.userError "unconfirmed successor comparison"))
-      return ⟨i, receipt, producer, view⟩
+  | true, link, some _ => OptionT.run do
+    let trigger ← OptionT.lift (checkedTrigger link scope token placement)
+    let (call, _) ← OptionT.lift (Scheduled.proposalAt link trigger original placement.claimant)
+    let (frontier, operation, descriptor) ← OptionT.mk (hint link call)
+    let work ← OptionT.lift (IO.ofExcept (NamedCapacity.interpret descriptor))
+    let i : Intent := ⟨trigger, original, frontier, work.attempt.number, operation, work.operation⟩
+    let g ← OptionT.lift (Reconcile.originalGrant link trigger original placement.claimant)
+    let (producer, next) ← OptionT.lift (IO.ofExcept (candidate i g target))
+    unless g.call = call ∧ producer = work ∧ next.request.descriptor = descriptor do
+      OptionT.lift (throw (IO.userError "crossed successor grant"))
+    let receipt := Receipt.mk g (← OptionT.lift (frozenPage link i g)) next
+    let miss := IO.userError "missing successor transfer"
+    let matched ← if ← OptionT.lift (recorded link i receipt) then pure true else
+      OptionT.lift do
+        try
+          GroupExpansion.tryHistoricalLinks link link.policyBytes
+            (fun h _ => do return if ← recordedWith link h i receipt then .ok true else .error (IO.userError "unmatched historical transfer")) miss
+        catch e => if e.toString == miss.toString then pure false else throw e
+    unless matched do OptionT.lift (throw miss)
+    let c := link.evaluator.config
+    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits next)
+    unless view.receipt = some (.recorded (.granted 1)) do OptionT.lift (throw (IO.userError "unconfirmed successor comparison"))
+    return ⟨i, receipt, producer, view⟩
   | _, _, _ => discover l scope placement original target token
 
 /-- Resume one authorized group transfer from its original registration alone.
@@ -478,21 +473,27 @@ public def resumeGroup (l : ManagedWarm.GroupLink) (scope : String)
     unless d.active do return .skipped
     OptionT.lift (visitScheduled l scope placement original route d.request)
 
+/-- Deterministic `"auto-successor-v1"` seed and reply decoder shared with `Settlement`. -/
+public def autoSuccessorSeed (l : Transfer grouped) (scope : String) (token : ByteArray)
+    (call : GrantCall) (target : JournalAuthority.Id) : String :=
+  (Lean.toJson ("auto-successor-v1", l.evaluator.config.pin.identity, scope,
+    Sql.encodeBlob token, call.key.request, call.key.generation, call.operation, target.val)).compress
+
+public def decodeAutoSuccessorReply (nextOpStr tokHex tokErr sizeErr : String) : IO (UInt64 × ByteArray) := do
+  let nextOp ← Hydra.Sql.decodeUInt64 nextOpStr
+  let tok ← Hydra.Sql.decodeBlobIO tokErr tokHex
+  unless tok.size == 32 do throw (IO.userError sizeErr)
+  return (nextOp, tok)
+
 namespace AutoRoute
 
 /-- Outcome of automatic in-flight successor routing for one registered trigger. -/
 public inductive Outcome where
-  /-- A successor transfer was already recorded for this trigger. -/
-  | existing (discovery : Discovery)
-  /-- The original evaluation is not an open in-flight prefix (`0 ≤ frontier ≤ 256`). -/
-  | ineligible
-  /-- Reserved a deterministic assignment-1 successor citing the retained prefix. -/
-  | reserved (receipt : Receipt)
+  | existing (discovery : Discovery) | ineligible | reserved (receipt : Receipt)
 
 private def openPrefix (l : Transfer grouped) (scope : String) (token : ByteArray)
     (call : GrantCall) (target : JournalAuthority.Id) : IO (Option (Nat × UInt64 × ByteArray)) := OptionT.run do
-  let seed := (Lean.toJson ("auto-successor-v1", l.evaluator.config.pin.identity, scope,
-    Sql.encodeBlob token, call.key.request, call.key.generation, call.operation, target.val)).compress
+  let seed := autoSuccessorSeed l scope token call target
   let answer ← l.tx s!"SELECT CASE
       WHEN r.state = 'pending' AND r.winning_operation = {call.operation} AND s.held
         AND c.frontier IS NOT NULL AND c.frontier BETWEEN 0 AND 256
@@ -510,12 +511,9 @@ private def openPrefix (l : Transfer grouped) (scope : String) (token : ByteArra
     LEFT JOIN {table}.slot_grants s USING (request_id, generation, operation)
     LEFT JOIN {table}.report_cursor c USING (request_id, generation, operation)" true
   guard (answer != "ineligible")
-  let [sizeStr, nextOpStr, tokHex] := answer.splitOn ":"
-    | OptionT.lift <| throw (IO.userError "invalid open prefix observation")
+  let [sizeStr, nextOpStr, tokHex] := answer.splitOn ":" | OptionT.lift <| throw (IO.userError "invalid open prefix observation")
   let frontier ← OptionT.lift (parseFrontier sizeStr "invalid open prefix frontier" (some "open prefix frontier out of range"))
-  let nextOp ← OptionT.lift (Hydra.Sql.decodeUInt64 nextOpStr)
-  let tok ← OptionT.lift (Hydra.Sql.decodeBlobIO "invalid deterministic successor token" tokHex)
-  unless tok.size == 32 do OptionT.lift <| throw (IO.userError "expected 32-byte deterministic successor token")
+  let (nextOp, tok) ← OptionT.lift (decodeAutoSuccessorReply nextOpStr tokHex "invalid deterministic successor token" "expected 32-byte deterministic successor token")
   return (frontier, nextOp, tok)
 
 /-- Automatically reserve a deterministic assignment-1 successor for an

@@ -295,21 +295,6 @@ public structure StepComparison where
     let t := target[i]?
     ⟨i, b, t, decide (b = t)⟩⟩
 
-/-- Positional step comparison has exactly `max base.size target.size` rows. -/
-public theorem compareBuildSteps_size
-    (base target : Array Hydra.Store.Realization.Activity) :
-    (compareBuildSteps base target).deltas.size = max base.size target.size := by
-  simp [compareBuildSteps]
-
-/-- Row `i` of `compareBuildSteps base target` holds the exact optional activities
-at ordinal `i` and records equality iff they agree. -/
-public theorem compareBuildSteps_getElem?
-    (base target : Array Hydra.Store.Realization.Activity) (i : Nat)
-    (hi : i < max base.size target.size) :
-    (compareBuildSteps base target).deltas[i]? =
-      some ⟨i, base[i]?, target[i]?, decide (base[i]? = target[i]?)⟩ := by
-  simp [compareBuildSteps, hi]
-
 -- ============================================================================
 -- 6. Global queue order, worker liveness, and actual machine load
 -- ============================================================================

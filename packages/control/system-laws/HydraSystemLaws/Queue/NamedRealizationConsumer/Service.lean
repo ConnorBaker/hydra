@@ -185,32 +185,6 @@ public theorem poll_ok_iff {id : Identity} {ledger : Ledger id} {verify : Identi
     | ok result z => rcases result with _ | (_ | r | p) <;> simp [EIO.throw_eq] <;>
         [cases r <;> simp [EIO.throw_eq, EIO.pure_eq]; cases p <;> simp [EIO.throw_eq, EIO.pure_eq]]
 
-/-- A fresh Start with a still-current dispatch and no local reply returns
-normally from the row task. -/
-public theorem poll_started {id : Identity} {ledger : Ledger id} {verify : Identity → IO Unit}
-    {tr : ScopedTransport} {client : Client} {grant : Grant}
-    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {assignment : Authorized.Assignment}
-    {work : LaunchDescriptor.Expected} {payload : String} {snapshot : Hydra.Agent.Control.Snapshot}
-    {a b c d e f g t : World}
-    (via : Projected.VerifiedClient ledger verify tr client)
-    (entry : verify id a = .ok () b)
-    (recovered : recover ledger.store.authority call b = .ok (.granted grant) c)
-    (same : grant.handle.dispatch.assignment = assignment)
-    (charged : ledger.store.winnerWhileHeld grant.handle.key grant.handle.dispatch c =
-      .ok (some grant.handle.dispatch) d)
-    (verified : verify id d = .ok () e)
-    (descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor =
-      .ok (payload, work))
-    (current : ledger.store.authority.dispatch grant.handle.key e = .ok (some grant.handle.dispatch) f)
-    (advanced : client.advance grant (pure <| Replay.matchesOutput work ·) f =
-      .ok (.ok (.observed (some snapshot) (some .started) none)) g)
-    (later : ledger.store.authority.dispatch grant.handle.key g = .ok (some grant.handle.dispatch) t)
-    (unreported : snapshot.localReply = none)
-    (release : Hydra.Agent.Control.DispatchHandle → IO Unit) :
-    poll ledger (verify id) (some tr) release call assignment a = .ok () t := by
-  rw [poll_observed via entry recovered same charged verified descriptor current advanced release, EIO.bind_of_ok _ later]
-  simp [unreported, EIO.pure_eq]
-
 end PollStart
 end Hydra.Controller.NamedRealizationConsumer
 

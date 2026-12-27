@@ -45,10 +45,8 @@ private theorem duration_eq {profile : RetainedProfile} {first last : Reading}
     (split : durations profile first last completed = some (paused, eligible)) :
     profile.clock = some .elapsed ∧ first.clockUsec < last.clockUsec ∧
       paused + eligible = last.clockUsec - first.clockUsec := by
-  cases a : completed first <;> cases b : completed last <;>
-    simp [durations, guard, a, b] at split
-  split_ifs at split <;> simp_all
-  omega
+  cases a : completed first <;> cases b : completed last <;> simp [durations, guard, a, b] at split
+  split_ifs at split <;> simp_all; omega
 
 /-- A local CPU slot covering a sampled interval uses the whole observed
 duration, even when a pause explains most of that interval. -/
@@ -64,10 +62,8 @@ public theorem slot_bound (offer : Offer) (grid : Grid) (recording : Recording)
     (split : durations recording.profile first last completed = some (paused, eligible)) :
     ∃ start used, first.cpuUsec = some start ∧ last.cpuUsec = some (start + used) ∧
       used * 1000 ≤ rate * (paused + eligible) := by
-  have estimated := ((offer.recorded_cpu_iff grid recording acq series slot rate
-    target metric valid).mp cell).2
-  have bound := (bounds_interval_iff sample rate).mp
-    (((cpu_estimate_iff _ _ _ _ _).mp estimated).2.2.2.2.2.1 p hit)
+  have estimated := ((offer.recorded_cpu_iff grid recording acq series slot rate target metric valid).mp cell).2
+  have bound := (bounds_interval_iff sample rate).mp (((cpu_estimate_iff _ _ _ _ _).mp estimated).2.2.2.2.2.1 p hit)
   rwa [(duration_eq split).2.2]
 
 open Hydra.Protocol.WorkerControl.Managed
@@ -85,24 +81,17 @@ private theorem holds_of_live {Attempt Occurrence : Type}
     after.retained.phase.holds := by
   by_contra released
   obtain ⟨_, _, empty, _⟩ := settlement_accounts_for_occurrences trace released actual coherent coverage
-  have held : binding.occurrence ∈ actual.outstanding := .inl live
-  rw [empty] at held
-  exact held
+  have held : binding.occurrence ∈ actual.outstanding := .inl live; rw [empty] at held; exact held
 
 /-- A paused occurrence remains in the live inventory, including during
 supervisor replacement. The managed session therefore retains its hold and
 cannot hand out a second start. Counting only runnable work would be unsafe. -/
 public theorem retained {Attempt Occurrence : Type}
-    {binding : Binding Attempt Occurrence} {required : Set Occurrence}
-    {closed : Quiescence Attempt Occurrence → Prop}
-    {after : State Attempt Occurrence} {labels}
-    (trace : (session binding required closed).MTr .initial labels after)
-    (actual : Inventory Occurrence)
-    (coherent : ∀ e, after.retained.evidence = some e → e.observation.Interprets actual)
-    (coverage : actual.outstanding ⊆ required)
-    (suspended : Set Occurrence) (included : suspended ⊆ actual.live)
-    (paused : binding.occurrence ∈ suspended) :
-    after.retained.phase.holds ∧ .start .started ∉ labels :=
+    {binding : Binding Attempt Occurrence} {required : Set Occurrence} {closed : Quiescence Attempt Occurrence → Prop}
+    {after : State Attempt Occurrence} {labels} (trace : (session binding required closed).MTr .initial labels after)
+    (actual : Inventory Occurrence) (coherent : ∀ e, after.retained.evidence = some e → e.observation.Interprets actual)
+    (coverage : actual.outstanding ⊆ required) (suspended : Set Occurrence) (included : suspended ⊆ actual.live)
+    (paused : binding.occurrence ∈ suspended) : after.retained.phase.holds ∧ .start .started ∉ labels :=
   ⟨holds_of_live trace coherent coverage (included paused), (consumed_never_rearms trace).2⟩
 
 /-- Interval in which a single opportunity can keep suspension requested.
@@ -124,33 +113,24 @@ private theorem suspension_bound {opened budget lag : Nat} {clear : Option Nat}
     {requests suspended : Set Nat} (single : requests ⊆ requested opened budget clear)
     (response : Responsive requests suspended lag) :
     suspended ⊆ Set.Ico opened (min (opened + budget) (clear.getD (opened + budget)) + lag) := by
-  intro t paused
-  obtain ⟨s, issued, earlier, recent⟩ := response t paused
-  obtain ⟨start, stop⟩ := single issued
-  exact ⟨start.trans earlier, recent.trans_lt (Nat.add_lt_add_right stop _)⟩
+  intro t paused; obtain ⟨s, issued, earlier, recent⟩ := response t paused
+  obtain ⟨start, stop⟩ := single issued; exact ⟨start.trans earlier, recent.trans_lt (Nat.add_lt_add_right stop _)⟩
 
 /-- After the cutoff, the bound occurrence is either absent from the live
 inventory or free from this suspension and still held. Absence alone does
 not establish quiescence of the whole attempt. -/
 private theorem resume_or_abandon {Attempt Occurrence : Type}
-    {binding : Binding Attempt Occurrence} {required : Set Occurrence}
-    {closed : Quiescence Attempt Occurrence → Prop}
-    {after : State Attempt Occurrence} {labels}
-    (trace : (session binding required closed).MTr .initial labels after)
-    {now opened budget lag : Nat} {clear : Option Nat}
-    (actual : Nat → Inventory Occurrence)
+    {binding : Binding Attempt Occurrence} {required : Set Occurrence} {closed : Quiescence Attempt Occurrence → Prop}
+    {after : State Attempt Occurrence} {labels} (trace : (session binding required closed).MTr .initial labels after)
+    {now opened budget lag : Nat} {clear : Option Nat} (actual : Nat → Inventory Occurrence)
     (coherent : ∀ e, after.retained.evidence = some e → e.observation.Interprets (actual now))
-    (coverage : (actual now).outstanding ⊆ required)
-    (paused : Nat → Set Occurrence) {requests : Set Nat}
-    (single : requests ⊆ requested opened budget clear)
-    (response : Responsive requests {t | binding.occurrence ∈ paused t} lag)
+    (coverage : (actual now).outstanding ⊆ required) (paused : Nat → Set Occurrence) {requests : Set Nat}
+    (single : requests ⊆ requested opened budget clear) (response : Responsive requests {t | binding.occurrence ∈ paused t} lag)
     (later : min (opened + budget) (clear.getD (opened + budget)) + lag ≤ now) :
     binding.occurrence ∉ (actual now).live ∨
-      binding.occurrence ∈ (actual now).live ∧ binding.occurrence ∉ paused now ∧
-      after.retained.phase.holds := by
+      binding.occurrence ∈ (actual now).live ∧ binding.occurrence ∉ paused now ∧ after.retained.phase.holds := by
   by_cases live : binding.occurrence ∈ (actual now).live
-  · exact .inr ⟨live, fun h => (not_lt_of_ge later) ((suspension_bound single response) h).2,
-      holds_of_live trace coherent coverage live⟩
+  · exact .inr ⟨live, fun h => not_lt_of_ge later (suspension_bound single response h).2, holds_of_live trace coherent coverage live⟩
   · exact .inl live
 
 /-- With an aligned count of suspended ticks, the single opportunity and
@@ -165,13 +145,10 @@ private theorem eligible_bound {profile : RetainedProfile} {first last : Reading
     [DecidablePred (· ∈ suspended)]
     (aligned : paused = ((Finset.Ico first.clockUsec last.clockUsec).filter (· ∈ suspended)).card) :
     last.clockUsec - first.clockUsec ≤ eligible + budget + lag := by
-  have bound := Finset.card_le_card (fun t member => by
-    obtain ⟨lo, hi⟩ := suspension_bound single response (Finset.mem_filter.mp member).2
-    exact Finset.mem_Ico.mpr ⟨lo, by omega⟩ :
-      ((Finset.Ico first.clockUsec last.clockUsec).filter (· ∈ suspended)) ⊆
-        Finset.Ico opened (opened + budget + lag))
-  rw [Nat.card_Ico, ← aligned] at bound
-  have elapsed := (duration_eq split).2.2; omega
+  have bound := Finset.card_le_card (fun t m => by
+    obtain ⟨lo, hi⟩ := suspension_bound single response (Finset.mem_filter.mp m).2; exact Finset.mem_Ico.mpr ⟨lo, by omega⟩ :
+      ((Finset.Ico first.clockUsec last.clockUsec).filter (· ∈ suspended)) ⊆ Finset.Ico opened (opened + budget + lag))
+  rw [Nat.card_Ico, ← aligned] at bound; have := (duration_eq split).2.2; omega
 
 namespace Watchdog
 
@@ -234,10 +211,8 @@ private theorem retry_bound {a step : Nat} {xs : List Nat}
   induction xs generalizing a with
   | nil => simp
   | cons b bs ih =>
-    obtain ⟨⟨_, next⟩, tail⟩ := List.isChain_cons_cons.mp chain
-    have := ih tail
-    rw [List.getLastD_cons, List.length_cons, Nat.add_mul, Nat.one_mul]
-    omega
+    obtain ⟨⟨_, next⟩, tail⟩ := List.isChain_cons_cons.mp chain; have := ih tail
+    rw [List.getLastD_cons, List.length_cons, Nat.add_mul, Nat.one_mul]; omega
 
 /-- Issuing late consumes the remaining wait. Each failed restore can
 delay confirmation by at most one retry interval and one attempt. -/
@@ -245,8 +220,7 @@ private theorem Window.confirmed {w : Window} {lease : Nat} {l : Limits}
     (progress : w.Within lease l) :
     w.retries.getLastD w.first ≤ w.limit lease l := by
   obtain ⟨_, _, _, issue, _, first, chain, count⟩ := progress
-  have := retry_bound chain; have := Nat.mul_le_mul_right (l.retry + l.attempt) count
-  unfold limit; omega
+  have := retry_bound chain; have := Nat.mul_le_mul_right (l.retry + l.attempt) count; unfold limit; omega
 
 /-- One decision under the exclusive lease for this registration.
 Preflight can abort after spending, leaving no exposure. -/
@@ -275,9 +249,7 @@ private theorem Accepted.first {history : List Decision} {attempt : Option Windo
   obtain ⟨before, after, rfl, clear⟩ := ok
   induction before with
   | nil => rfl
-  | cons d ds ih =>
-    rw [clear d (by simp), List.cons_append, firstSpend]
-    exact ih (fun x hx => clear x (by simp [hx]))
+  | cons d ds ih => rw [clear d (by simp), List.cons_append, firstSpend]; exact ih fun x hx => clear x (by simp [hx])
 
 /-- One registration admits at most one result. Rejection after spending
 cannot be followed by a successful issue. -/
@@ -291,10 +263,8 @@ variable {history : List Decision} {w : Window} {lease : Nat} {l : Limits}
 public theorem Accepted.single (accepted : Accepted history (some w))
     (progress : w.Within lease l) :
     exposure history ⊆ requested w.checked (w.limit lease l - w.checked) none := by
-  rintro t ⟨other, allowed, lo, hi⟩
-  cases Option.some.inj (accepted.unique allowed)
-  have finish := Window.confirmed progress
-  simp only [requested, Option.getD_none, min_self, Set.mem_Ico]; omega
+  rintro t ⟨other, allowed, lo, hi⟩; cases Option.some.inj (accepted.unique allowed)
+  have := Window.confirmed progress; simp only [requested, Option.getD_none, min_self, Set.mem_Ico]; omega
 
 /-- At the calculated limit plus physical response lag the registered
 occurrence has disappeared or regained eligibility with its hold intact. -/
@@ -387,20 +357,15 @@ public theorem Progress.finishes (progress : Progress pin steps ready l) :
       ∃ j u r, Due pin steps ready j u ∧ steps j = some r ∧ r.pin = pin ∧
         r.reply ≠ .retry ∧ j ≤ l.failures ∧ r.finished ≤ limit from
     loop l.failures 0 ready .first initial (by omega) (by simp [limit])
-  intro fuel
-  induction fuel with
+  intro fuel; induction fuel with
   | zero =>
-    intro i t due _ _ _
-    obtain ⟨r, step, same, _, _, _, _, fewer⟩ := run i t due
-    exact ⟨i, t, r, due, step, same, fun again => by have := fewer again; omega, by omega, by omega⟩
+    intro i t due _ _ _; obtain ⟨r, step, same, _, _, _, _, fewer⟩ := run i t due
+    exact ⟨i, t, r, due, step, same, fun a => by have := fewer a; omega, by omega, by omega⟩
   | succ n ih =>
-    intro i t due _ _ budget
-    obtain ⟨r, step, same, _, _, _, _, fewer⟩ := run i t due
-    rw [Nat.succ_mul] at budget
+    intro i t due _ _ budget; obtain ⟨r, step, same, _, _, _, _, fewer⟩ := run i t due; rw [Nat.succ_mul] at budget
     by_cases again : r.reply = .retry
     · have := fewer again
-      exact ih (i + 1) r.finished (.next due step same again) (by omega) (by omega)
-        (by simp only [Nat.succ_ne_zero, ↓reduceIte]; omega)
+      exact ih (i + 1) r.finished (.next due step same again) (by omega) (by omega) (by simp only [Nat.succ_ne_zero, ↓reduceIte]; omega)
     · exact ⟨i, t, r, due, step, same, again, by omega, by omega⟩
 
 /-- Clearing cuts off outstanding requests for this occurrence, whereas
@@ -435,8 +400,7 @@ private theorem Progress.resume {Attempt Occurrence : Type}
   · refine .inr ⟨live, fun frozen => ?_, holds_of_live trace coherent coverage live, (consumed_never_rearms trace).2⟩
     obtain ⟨s, outstanding, _, recent⟩ := response now frozen
     cases reply : r.reply with
-    | retry => exact terminal reply
-    | gone => exact gone reply (by omega) live
+    | retry => exact terminal reply | gone => exact gone reply (by omega) live
     | cleared => have : s < r.finished := clear reply outstanding; omega
   · exact .inl live
 
@@ -463,18 +427,14 @@ private theorem Progress.eligible (progress : Progress pin steps ready l)
         l.failures * (l.retry + l.attempt) - checked) + lag := by
   obtain ⟨i, t, r, due, step, same, terminal, _, bound⟩ := progress.finishes
   obtain ⟨clear, gone⟩ := provider i t r due step same
-  -- After disappearance only earlier requests can witness physical pauses.
   have prior : Responsive (requests pin ∩ Set.Iio r.finished) (suspended pin) lag := fun u pausedAt => by
     obtain ⟨s, requestedAt, past, recent⟩ := response u pausedAt
     refine ⟨s, ⟨requestedAt, ?_⟩, past, recent⟩
     cases reply : r.reply with
-    | retry => exact (terminal reply).elim
-    | cleared => exact clear reply requestedAt
+    | retry => exact (terminal reply).elim | cleared => exact clear reply requestedAt
     | gone => exact lt_of_le_of_lt past (gone reply pausedAt)
   apply eligible_bound split (opened := checked) (clear := none) _ prior aligned
-  rintro s ⟨requestedAt, earlier⟩
-  have lower : checked ≤ s := start requestedAt
-  change s < r.finished at earlier
+  rintro s ⟨req, earlier⟩; have lower : checked ≤ s := start req; change s < r.finished at earlier
   simp only [requested, Option.getD_none, min_self, Set.mem_Ico]; omega
 
 open Hydra.Agent.Control (DispatchHandle)
@@ -505,20 +465,16 @@ public theorem Spent.accepted (spent : Spent log i target attempt) :
     Accepted (log.map Prod.fst) attempt := by
   obtain ⟨lt, atSpend⟩ := List.getElem?_eq_some_iff.mp spent.1
   refine ⟨(log.take i).map Prod.fst, (log.drop (i + 1)).map Prod.fst, ?_, fun d mem => ?_⟩
-  · have split := List.take_append_drop i log; rw [List.drop_eq_getElem_cons lt, atSpend] at split
-    exact (congrArg (List.map Prod.fst) split).symm.trans (by simp)
-  · obtain ⟨j, lt, eq⟩ := List.mem_iff_getElem.mp mem
-    have key := List.getElem?_eq_some_iff.mpr ⟨lt, eq⟩; have prior : j < i := by simp at lt; omega
-    rw [List.getElem?_map, List.getElem?_take, ite_eq_left prior] at key
-    exact Option.some.inj (key.symm.trans (spent.2 _ prior))
+  · have split := List.take_append_drop i log; rw [List.drop_eq_getElem_cons lt, atSpend] at split; exact (congrArg (List.map Prod.fst) split).symm.trans (by simp)
+  · obtain ⟨j, lt, eq⟩ := List.mem_iff_getElem.mp mem; have key := List.getElem?_eq_some_iff.mpr ⟨lt, eq⟩; have prior : j < i := by simp at lt; omega
+    rw [List.getElem?_map, List.getElem?_take, ite_eq_left prior] at key; exact Option.some.inj (key.symm.trans (spent.2 _ prior))
 
 /-- Replacement adds decisions to the history without rewriting earlier
 positions. -/
 private theorem Spent.append (spent : Spent log i target attempt) (more) :
     Spent (log ++ more) i target attempt := by
   obtain ⟨lt, _⟩ := List.getElem?_eq_some_iff.mp spent.1
-  exact ⟨by rw [List.getElem?_append_left lt]; exact spent.1, fun j hj => by
-    rw [List.getElem?_append_left (hj.trans lt)]; exact spent.2 j hj⟩
+  exact ⟨by rw [List.getElem?_append_left lt]; exact spent.1, fun j hj => by rw [List.getElem?_append_left (hj.trans lt)]; exact spent.2 j hj⟩
 
 /-- The position and target are unique even for indistinguishable
 timestamps. This also rules out a different descriptor at the same key. -/
@@ -530,8 +486,7 @@ public theorem Spent.unique {j other later}
     · have := next.2 i h; simp [spent.1] at this
     · exact h
     · have := spent.2 j h; simp [next.1] at this
-  subst j; have eq := spent.1.symm.trans next.1; simp at eq
-  exact ⟨rfl, eq.2, spent.accepted.unique next.accepted⟩
+  subst j; have eq := spent.1.symm.trans next.1; simp at eq; exact ⟨rfl, eq.2, spent.accepted.unique next.accepted⟩
 
 /-- Requests attributed to any permitted issuer for this registration.
 The provider specifies outstanding ticks by issuer position and open object. -/
@@ -545,8 +500,7 @@ public theorem Spent.original (spent : Spent log i target (some w)) (more)
     (requests : Nat → Pin → Set Nat) :
     outstanding (log ++ more) requests = requests i target.pin := by
   have first := spent.append more; ext t
-  exact ⟨fun ⟨j, other, _, next, h⟩ => by obtain ⟨rfl, rfl, _⟩ := first.unique next; exact h,
-    fun h => ⟨_, _, _, first, h⟩⟩
+  exact ⟨fun ⟨_, _, _, next, h⟩ => by obtain ⟨rfl, rfl, _⟩ := first.unique next; exact h, fun h => ⟨_, _, _, first, h⟩⟩
 
 /-- Use the original deadline and physical grant after replacement.
 A clear needs to end only the original issuer's requests. No caller
@@ -575,8 +529,7 @@ public theorem Spent.resume (spent : Spent log i target (some w)) (more)
       target.binding.occurrence ∈ actual.live ∧ target.binding.occurrence ∉ paused now ∧
       after.retained.phase.holds ∧ .start .started ∉ labels := by
   rw [spent.original more requests] at response
-  apply progress.resume issue wake trace actual coherent coverage (requests i) paused response provider
-  unfold Window.stop; omega
+  apply progress.resume issue wake trace actual coherent coverage (requests i) paused response provider; unfold Window.stop; omega
 
 end Watchdog
 
@@ -597,17 +550,12 @@ private theorem measured {s : Sample} {p : Point} {m : Metric} {v : Nat}
   cases m with
   | cpuMilli =>
     obtain ⟨_, _, elapsed, counter⟩ := PhaseAccounting.checked step
-    have upper (rate : Nat) := RecordingForecast.pointValue_le_iff p rate
-    simp [value, RecordingForecast.Bounds] at upper
-    obtain ⟨positive, delta, used, _⟩ := (upper v).mp le_rfl
-    obtain ⟨start, first, last⟩ := (counter delta).mp used
-    exact ⟨start, delta, first, last, fun rate => by
-      rw [upper, ← elapsed, Nat.add_sub_cancel_left]; simp [used, positive]⟩
+    have upper (rate : Nat) := RecordingForecast.pointValue_le_iff p rate; simp [value, RecordingForecast.Bounds] at upper
+    obtain ⟨pos, delta, used, _⟩ := (upper v).mp le_rfl; obtain ⟨start, first, last⟩ := (counter delta).mp used
+    exact ⟨start, delta, first, last, fun rate => by rw [upper, ← elapsed, Nat.add_sub_cancel_left]; simp [used, pos]⟩
   | runnableMilli | memoryBytes =>
     unfold PhaseSampler.interval at step; simp [guard] at step
-    split at step
-    · simp only [Option.bind_some, Option.some.injEq] at step; subst p; exact value
-    · contradiction
+    split at step <;> [ (simp only [Option.bind_some, Option.some.injEq] at step; subst p; exact value); contradiction]
 
 /-- A known slot uses a unique binding and sample for this worker. CPU
 is the least whole milli-thread bound on the measured interval average.
@@ -632,24 +580,18 @@ public theorem cell_measurement {c : Config} {samples : Array Sample} {budget : 
   generalize samples.filter (·.meter.worker == budget.worker) = ss at found ⊢
   rcases ss with ⟨_ | ⟨s, _ | _⟩⟩ <;> try contradiction
   obtain ⟨_, check, found⟩ := Option.bind_eq_some_iff.mp found
-  simp [guard, Option.bind_eq_some_iff, Array.getLit] at check found
-  obtain ⟨_, _, domain, read⟩ := found
-  have fromPair :
-      (budget.metric = .memoryBytes → ∃ basis, b.expected.scope.memoryBasis = some basis ∧
-        budget.measurement.memoryBasis = some basis) ∧
+  simp [guard, Option.bind_eq_some_iff, Array.getLit] at check found; obtain ⟨_, _, domain, read⟩ := found
+  have ⟨basis, p, step, result⟩ :
+      (budget.metric = .memoryBytes → ∃ basis, b.expected.scope.memoryBasis = some basis ∧ budget.measurement.memoryBasis = some basis) ∧
       ∃ p, PhaseSampler.interval s.first s.last = some p ∧ pointValue p budget.metric = some o.value := by
     split at read
     · simp [Option.bind_eq_some_iff, Option.isSome_iff_exists] at read
       obtain ⟨⟨⟨basis, provided⟩, same⟩, p, step, _, result, rfl⟩ := read
       exact ⟨fun _ => ⟨basis, provided, same.symm.trans provided⟩, p, step, result⟩
-    · rename_i different; simp [Option.bind_eq_some_iff] at read
-      obtain ⟨p, step, _, result, rfl⟩ := read; exact ⟨fun h => (different h).elim, p, step, result⟩
-  obtain ⟨basis, p, step, result⟩ := fromPair
-  obtain ⟨same, positive, _⟩ := PhaseAccounting.checked step
-  refine ⟨b, s, rfl, rfl, check.1, ?_⟩; rw [check.1]
-  refine ⟨check.2, same.symm.trans check.2, positive, domain, ?_⟩
-  cases metric : budget.metric <;>
-    (rw [metric] at result; have data := measured (s := s) step result; first | exact data | exact ⟨data, basis metric⟩)
+    · rename_i diff; simp [Option.bind_eq_some_iff] at read; obtain ⟨p, step, _, result, rfl⟩ := read; exact ⟨fun h => (diff h).elim, p, step, result⟩
+  obtain ⟨same, pos, _⟩ := PhaseAccounting.checked step
+  refine ⟨b, s, rfl, rfl, check.1, ?_⟩; rw [check.1]; refine ⟨check.2, same.symm.trans check.2, pos, domain, ?_⟩
+  cases metric : budget.metric <;> (rw [metric] at result; have data := measured (s := s) step result; first | exact data | exact ⟨data, basis metric⟩)
 
 private theorem cpu_pair_iff (s : Sample) (v : Nat) :
     (∃ p, PhaseSampler.interval s.first s.last = some p ∧ pointValue p .cpuMilli = some v) ↔
@@ -657,18 +599,13 @@ private theorem cpu_pair_iff (s : Sample) (v : Nat) :
       ∃ start delta, s.first.cpuUsec = some start ∧ s.last.cpuUsec = some (start + delta) ∧
         ∀ rate, v ≤ rate ↔ delta * 1000 ≤ rate * (s.last.clockUsec - s.first.clockUsec) := by
   constructor
-  · rintro ⟨p, step, value⟩
-    obtain ⟨same, later, _⟩ := PhaseAccounting.checked step; exact ⟨same, later, measured (s := s) step value⟩
+  · rintro ⟨p, step, value⟩; obtain ⟨same, later, _⟩ := PhaseAccounting.checked step; exact ⟨same, later, measured (s := s) step value⟩
   · rintro ⟨same, later, start, delta, initial, final, least⟩
     obtain ⟨p, step⟩ : ∃ p, PhaseSampler.interval s.first s.last = some p := by simp [PhaseSampler.interval, same, later, guard]
-    obtain ⟨_, _, elapsed, counter⟩ := PhaseAccounting.checked step
-    have used := (counter delta).mpr ⟨start, initial, final⟩
-    have duration : 0 < p.runningUsec := by omega
+    obtain ⟨_, _, elapsed, counter⟩ := PhaseAccounting.checked step; have used := (counter delta).mpr ⟨start, initial, final⟩; have pos : 0 < p.runningUsec := by omega
     have bounds (rate : Nat) : (∃ n, pointValue p .cpuMilli = some n ∧ n ≤ rate) ↔ v ≤ rate := by
-      rw [RecordingForecast.pointValue_le_iff, least, ← elapsed, Nat.add_sub_cancel_left]
-      simp [RecordingForecast.Bounds, duration, used]
-    obtain ⟨n, value, upper⟩ := (bounds v).mpr le_rfl; have lower := (bounds n).mp ⟨n, value, le_rfl⟩
-    exact ⟨p, step, by rwa [Nat.le_antisymm lower upper]⟩
+      rw [RecordingForecast.pointValue_le_iff, least, ← elapsed, Nat.add_sub_cancel_left]; simp [RecordingForecast.Bounds, pos, used]
+    obtain ⟨n, value, upper⟩ := (bounds v).mpr le_rfl; exact ⟨p, step, by rwa [Nat.le_antisymm ((bounds n).mp ⟨n, value, le_rfl⟩) upper]⟩
 
 /-- For a single binding and sample on the requested worker, characterize
 the CPU prediction directly from the inputs. A zero budget for age or
@@ -702,18 +639,14 @@ public theorem cpu_cell_iff {c : Config} {samples : Array Sample} {budget : Budg
       (∀ field ∈ [b.expected.worker, b.expected.scope.provider, b.expected.scope.identity,
         b.expected.incarnation, b.expected.clockId], field.trimAscii.isEmpty = false) ∧
       (∀ other ∈ c.plan.bindings, other.expected.worker ≠ budget.worker →
-        b.expected.clockId = other.expected.clockId →
-        b.expected.scope.provider = other.expected.scope.provider →
-        b.expected.scope.identity ≠ other.expected.scope.identity ∧
-          b.expected.incarnation ≠ other.expected.incarnation) ∧
+        b.expected.clockId = other.expected.clockId → b.expected.scope.provider = other.expected.scope.provider →
+        b.expected.scope.identity ≠ other.expected.scope.identity ∧ b.expected.incarnation ≠ other.expected.incarnation) ∧
       b.expected.scope.domain = budget.measurement.domain ∧
       ∃ p v, PhaseSampler.interval s.first s.last = some p ∧ pointValue p .cpuMilli = some v ∧
         (⟨b, s.first.clockUsec, s.last.clockUsec, v⟩ : Observation) = o := by
     delta observe; rw [bound, read]; refine Option.bind_eq_some_iff.trans ?_
-    have members (p : Binding → Prop) : (∀ x ∈ c.plan.bindings, p x) ↔
-        ∀ i (h : i < c.plan.bindings.size), p c.plan.bindings[i] :=
-      ⟨fun all i h => all _ (Array.getElem_mem h), fun all x hx => by
-        obtain ⟨i, h, rfl⟩ := Array.mem_iff_getElem.mp hx; exact all i h⟩
+    have members (p : Binding → Prop) : (∀ x ∈ c.plan.bindings, p x) ↔ ∀ i (h : i < c.plan.bindings.size), p c.plan.bindings[i] :=
+      ⟨fun all i h => all _ (Array.getElem_mem h), fun all x hx => let ⟨i, h, e⟩ := Array.mem_iff_getElem.mp hx; e ▸ all i h⟩
     simp [cpu, aliases, guard, Option.bind_eq_some_iff, Array.getLit, members, and_assoc]
   simp [parse, cpu_pair_iff]; intro _; grind only
 
@@ -800,15 +733,9 @@ public theorem cpu_arbitration_refinement
       wtarget.binding.occurrence ∈ actual.live ∧
       wtarget.binding.occurrence ∉ paused now ∧
       after.retained.phase.holds ∧ .start .started ∉ labels) := by
-  have ⟨obs, idEq, unitEq, attEq, wrkEq, keyEq⟩ :=
-    Hydra.Agent.RealizationTelemetry.Target.openAdmitted_exact opened
-  have hcol := Hydra.Agent.RealizationTelemetry.Pin.collect_exact collected
-  refine ⟨⟨obs, sameOccurrence.trans idEq, sameOccurrence.symm,
-      sameOccurrence ▸ unitEq, attEq, wrkEq, keyEq⟩,
-    ?_,
-    spent.unique next,
-    spent.resume more progress fresh issue wake trace actual coherent coverage
-      requests paused response provider past⟩
-  simpa only [sameInvocation] using hcol
+  have ⟨obs, idEq, unitEq, attEq, wrkEq, keyEq⟩ := Hydra.Agent.RealizationTelemetry.Target.openAdmitted_exact opened
+  refine ⟨⟨obs, sameOccurrence.trans idEq, sameOccurrence.symm, sameOccurrence ▸ unitEq, attEq, wrkEq, keyEq⟩,
+    by simpa only [sameInvocation] using Hydra.Agent.RealizationTelemetry.Pin.collect_exact collected,
+    spent.unique next, spent.resume more progress fresh issue wake trace actual coherent coverage requests paused response provider past⟩
 
 end Hydra.Usage.Pause

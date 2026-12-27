@@ -100,7 +100,7 @@ private theorem admission_of_join {path grant bytes result}
 to install prevention. A missing decision or missing join cannot suffice. -/
 private theorem observed_of_retire (ok : dir.retire ⟨h.key, h.dispatch⟩ s = .ok (some q) t) :
     Observed dir h q := by
-  (apply Triple.of_ok ok; unfold Boundary.retire; vcgen) <;>
+  unfold Boundary.retire at ok; (apply Triple.of_ok ok; vcgen) <;>
     simp only [Option.some.injEq, reduceCtorEq] at * <;> subst_vars
   all_goals first
     | exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›,
@@ -120,9 +120,7 @@ private theorem observed_of_open {config : Configuration} {resolve : String → 
     ∃ dir u v, Boundary.reopen config.directory u = .ok dir v ∧ id = q.identity ∧ Observed dir h q := by
   obtain ⟨dir, u, _, _, reopened, rfl⟩ := openExecution_ok opened; dsimp only [Boundary.managed] at ok
   have ⟨same, checked⟩ : id = dir.identity ⟨h.key, h.dispatch⟩ ∧ ∃ v, dir.retire ⟨h.key, h.dispatch⟩ v = .ok (some q) t := by
-    (apply Triple.of_ok ok; vcgen) <;> simp_all
-    · rfl
-    · exact ⟨_, ‹dir.retire _ _ = _›⟩
+    (apply Triple.of_ok ok; vcgen) <;> simp_all <;> first | rfl | exact ⟨_, ‹dir.retire _ _ = _›⟩
   have observed := observed_of_retire (h := h) checked.choose_spec
   exact ⟨dir, u, b, reopened, same.trans observed.1.symm, observed⟩
 /-- Issuance by a managed Nix adapter for this full grant. A journal may
@@ -151,9 +149,7 @@ private theorem observed_of_quiet {config : Configuration} {resolve : String →
            Logged launches journal adapter h v receipt ∧ ∃ dir, Observed dir h receipt := by
   obtain ⟨⟨id, evidence⟩, u, read, same, witness⟩ := quiet; dsimp only at same witness; subst id
   rcases witness with already | ⟨_, x, ⟨id, ref⟩, y, z, retired, call, exactId, written⟩
-  · cases evidence with
-    | none => cases already
-    | some ref =>
+  · cases evidence with | none => cases already | some ref =>
       obtain ⟨_, _, _, _, _, _, _, _, init, callback⟩ := prior ref u read
       obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open init callback; exact ⟨ref, ⟨u, .inl read⟩, dir, seen⟩
   · dsimp only at exactId; subst id evidence
@@ -178,10 +174,7 @@ private theorem publishOnce_ok {staging path : System.FilePath} {contents : Byte
       IO.FS.hardLink staging path x = .ok () y := by
   (apply Triple.of_ok ok; unfold Hydra.Fs.publishOnce; vcgen) <;>
     simp_all [throw, MonadExcept.throw, throwThe, MonadExceptOf.throw, ExceptT.mk, EIO.pure_eq]
-  all_goals
-    rename_i h1 _ h3 _ _
-    rw [← h1.1] at h3
-    simp [EIO.pure_eq] at h3
+  all_goals rename_i h1 _ h3 _ _; rw [← h1.1] at h3; simp [EIO.pure_eq] at h3
 /-- The admission staging file and the exclusive link at this handoff.
 A successful link can survive a later cleanup failure. -/
 public def Linked (dir : Boundary) (grant : Binding) (path : System.FilePath) (s : World) : Prop :=
@@ -367,9 +360,9 @@ private theorem ClaimRead.remote {history scope claimant host port timeoutMs bin
       rooted = true ∧ ∃ u, remote history scope claimant host port timeoutMs ⟨binding.key, binding.dispatch⟩ u = .ok (some claim) t := by
   (apply Triple.of_ok read; clear read; unfold LaunchLedger.observeWithReader observeNamed; vcgen) <;>
     simp only [Bool.and_eq_true, beq_iff_eq] at *
-  · exact (by assumption : (origin = _ ∧ _) ∧ _).1.1
-  · exact (by assumption : (_ ∧ binding.dispatch.claimant = _) ∧ _).1.2
-  · exact (by assumption : (_ ∧ _) ∧ rooted = true).2
+  · exact ‹(origin = _ ∧ _) ∧ _›.1.1
+  · exact ‹(_ ∧ binding.dispatch.claimant = _) ∧ _›.1.2
+  · exact ‹(_ ∧ _) ∧ rooted = true›.2
   · obtain ⟨rfl⟩ := ClaimObservation.observed.inj ‹ClaimObservation.observed _ = _›; subst ‹_ = t›; exact ⟨_, ‹_›⟩
 /-- Publish the exact binding at the resolved decision path and return
 from the staging cleanup before beginning the selected action. -/
@@ -405,9 +398,7 @@ private theorem BuildEntry.rooted {config : ExecutionConfig Ledger} {mode root u
       (liftM (Agent.observeDerivation config.nix selected.target request).toBaseIO : IO (Except IO.Error _)) d = .ok (.ok captured) r ∧
       mode = .ofDeclaration captured.observation.declaration ∧ OutputRoot.reserve config.directory (dir.identity grant) r = .ok root u := by
   obtain ⟨selected, request, captured, store, d, r, won, observed, same, link⟩ := entry
-  cases store with
-  | none => cases (EIO.pure_ok link).1
-  | some _ =>
+  cases store with | none => cases (EIO.pure_ok link).1 | some _ =>
     obtain ⟨_, _, reserved, done⟩ := EIO.bind_ok link; obtain ⟨hdone, rfl⟩ := EIO.pure_ok done; cases hdone
     exact ⟨selected, request, captured, d, r, won, observed, same, reserved⟩
 private def ClaimedJoinUsing [FromJson Ledger] (request : String) (config : ExecutionConfig Ledger)
@@ -563,8 +554,7 @@ public theorem Entered.returned {action : IO (Except IO.Error String × Option S
   obtain ⟨k, found, won⟩ := entry; constructor
   · intro ok; (apply Triple.of_ok ok; unfold Boundary.runRetaining; dsimp only; vcgen) <;> simp_all [DecisionTarget]
     exact ⟨_, EIO.discard_ok_iff.mpr ⟨_, ‹dir.decisionFile _ _ = _›⟩, ‹writeRecord _ _ _ = _›⟩
-  · rintro ⟨w, checked, written⟩
-    (apply Triple.ok_of; unfold Boundary.runRetaining; dsimp only; vcgen) <;> simp_all [DecisionTarget, EIO.discard_ok_iff]
+  · rintro ⟨w, checked, written⟩; (apply Triple.ok_of; unfold Boundary.runRetaining; dsimp only; vcgen) <;> simp_all [DecisionTarget, EIO.discard_ok_iff]
 open Hydra.ExecutionAuthority (Attempt Guard Policy Safe)
 variable {Context Principal Worker Work Resource Physical : Type*}
     {p : Policy Context Principal Worker Work Resource} {bind : Physical → Run}
@@ -697,11 +687,9 @@ private theorem decoded_failure {encoded : String} {protectedOutput : Bool} {fai
     (toJson failure).compress = encoded ∧ failure.version = 1 ∧ failure.exitCode ≠ 0 ∧ failure.exitCode < UInt32.size := by
   unfold decodeRetained at decoded
   obtain ⟨_, _, rest⟩ := Option.bind_eq_some_iff.mp (by simpa [Option.bind_eq_bind] using decoded)
-  split at rest
-  case' h_1 => split at rest; case isTrue => cases rest
+  split at rest; case' h_1 => split at rest; case isTrue => cases rest
   all_goals
-    obtain ⟨_, _, branch⟩ := Option.bind_eq_some_iff.mp rest; split at branch
-    case isFalse => cases branch
+    obtain ⟨_, _, branch⟩ := Option.bind_eq_some_iff.mp rest; split at branch; case isFalse => cases branch
     rename_i accepted; cases branch; simpa [and_assoc] using accepted
 /-- An affirmative failure callback comes from the exact protected binding
 and matches the work fields of the freshly resolved local selection. This
@@ -718,7 +706,7 @@ private theorem joined_failure_of_open {config : Configuration} {resolve : Strin
   obtain ⟨dir, u, _, _, reopened, rfl⟩ := openExecution_ok opened; cases installed; apply Triple.of_ok ok; vcgen
   obtain ⟨_, _, nonzero, size⟩ := decoded_failure ‹decodeRetained _ protect = some (.joinedFailure _)›
   simp_all only [Bool.and_eq_true, decide_eq_true_eq]
-  obtain ⟨localStore, matching⟩ := (by assumption : supports _ = true ∧ _)
+  obtain ⟨localStore, matching⟩ := ‹supports _ = true ∧ _›
   cases ‹JoinedFailure›; simp only at matching; subst_vars
   exact ⟨dir, u, _, _, _, _, _, reopened, rfl, ‹_›, ‹_›, ‹_›, localStore, nonzero, size⟩
 end
@@ -744,7 +732,6 @@ public theorem FailureReceipt.nix {config : Configuration} {resolve : String →
       resolve h.dispatch.descriptor x = .ok selected y ∧ supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size ∧
       worker.Guard h .failed receipt y t ∧ (receipt = .committed ∨ receipt = .alreadyCommitted) := by
   obtain ⟨p, v, recover, y, receipt, read, identity, installed, positive, call, status⟩ := accepted
-  obtain ⟨dir, u, origin, w, x, selected, code, reopened, same, lookup, result, evidence⟩ := joined_failure_of_open opened installed positive
-  exact ⟨dir, u, p, v, origin, w, x, selected, code, y, receipt, reopened, read, identity.trans same, lookup,
-    result, evidence.1, evidence.2.1, evidence.2.2.1, evidence.2.2.2, ⟨worker.execution h, rfl, call⟩, status⟩
+  obtain ⟨dir, u, origin, w, x, selected, code, reopened, same, lookup, result, hres, hsup, hne, hlt⟩ := joined_failure_of_open opened installed positive
+  exact ⟨dir, u, p, v, origin, w, x, selected, code, y, receipt, reopened, read, identity.trans same, lookup, result, hres, hsup, hne, hlt, ⟨worker.execution h, rfl, call⟩, status⟩
 end Hydra.Agent.ExecutionAuthority.Worker

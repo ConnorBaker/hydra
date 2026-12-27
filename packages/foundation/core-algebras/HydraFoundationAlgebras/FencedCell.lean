@@ -122,11 +122,6 @@ section Operations
 
 variable {Value : Type u} {Request : Type v}
 
-/-- Observe the active owner epoch in either stable or pending phase. -/
-@[expose] public def ownerOf : Phase Value Request → Nat
-  | .stable v _ => v.owner
-  | .pending before _ => before.owner
-
 /-- Acquire ownership by CAS on the full version, clearing any previous receipt. -/
 @[expose] public def replace [DecidableEq Value] :
     Phase Value Request → Version Value → Option (Phase Value Request)

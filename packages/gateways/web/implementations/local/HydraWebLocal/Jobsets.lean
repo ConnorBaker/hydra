@@ -118,18 +118,12 @@ public structure Config where
   localBuildProgress : Bool := false
 
 public instance : FromJson Config where
-  fromJson? json :=
-    Hydra.Config.decodeObj json fun obj =>
-      (fun tools jobsets workers realizationPlanner localBuildLogs localBuildInputs localBuildProgress =>
-        { tools, jobsets, workers, realizationPlanner,
-          localBuildLogs, localBuildInputs, localBuildProgress : Config }) <$>
-        Hydra.Config.field obj "tools" <*>
-        Hydra.Config.field obj "jobsets" <*>
-        Hydra.Config.optField obj "workers" <*>
-        Hydra.Config.optField obj "realizationPlanner" <*>
-        Hydra.Config.fieldD obj "localBuildLogs" false <*>
-        Hydra.Config.fieldD obj "localBuildInputs" false <*>
-        Hydra.Config.fieldD obj "localBuildProgress" false
+  fromJson? json := Hydra.Config.decodeObj json fun obj =>
+    Config.mk <$> Hydra.Config.field obj "tools" <*> Hydra.Config.field obj "jobsets"
+      <*> Hydra.Config.optField obj "workers" <*> Hydra.Config.optField obj "realizationPlanner"
+      <*> Hydra.Config.fieldD obj "localBuildLogs" false
+      <*> Hydra.Config.fieldD obj "localBuildInputs" false
+      <*> Hydra.Config.fieldD obj "localBuildProgress" false
 
 /-- One selected output with its accepted Iets report and invocation binding. -/
 public abbrev Admission := Scheduler.Admission Nat String (Array String)
@@ -265,6 +259,8 @@ private structure Entry extends LocalHistory where
   /-- Snapshot of configured selections at the time each run was triggered. -/
   runSelections : Std.TreeMap Nat (Array Selection) := {}
 
+private def Entry.hasRunning (e : Entry) : Bool := e.latest.any (·.status == .running)
+
 private def Entry.isActiveFor (project name : String) (e : Entry) : Bool :=
   !e.deleted && e.jobset.project == project && e.jobset.name == name
 
@@ -337,15 +333,6 @@ service's dense, append-only index. Position zero owns ID one. -/
 public def catalogUpper (owners : Array Nat) (before : Option Nat) : Nat :=
   before.elim owners.size fun id => min owners.size (id - 1)
 
-private def directWork (status : Status) : Work :=
-  { status := some (match status with
-      | .pending => .pending
-      | .running => .running
-      | .succeeded => .succeeded
-      | .failed => .failed
-      | .cancelled => .cancelled
-      | .unconfirmed => .unconfirmed) }
-
 /-- Capture the index and histories in one observation. Resolve only this
 page's IDs against the same immutable snapshot after releasing the mutex. -/
 private def LocalService.catalog (service : LocalService) (query : CatalogQuery) :
@@ -364,10 +351,10 @@ private def LocalService.catalog (service : LocalService) (query : CatalogQuery)
       | throw (IO.userError "missing catalog owner")
     let some run := entry.lookup id | throw (IO.userError "missing catalog invocation")
     let builds := run.builds.map fun build =>
-      { selection := build.selection, work := directWork build.status : CatalogBuild }
+      { selection := build.selection, work := { status := some build.status } : CatalogBuild }
     runs := runs.push {
       project := entry.jobset.project, name := entry.jobset.name,
-      handle := ⟨some scope, run.id⟩, evaluation := directWork run.evaluation.status, builds }
+      handle := ⟨some scope, run.id⟩, evaluation := { status := some run.evaluation.status }, builds }
   let next : Option CatalogCursor := if count < upper then some ⟨scope, upper - count + 1⟩ else none
   return .page ⟨.direct, scope, runs, next⟩
 
@@ -664,63 +651,42 @@ private def LocalService.upsertJobsetEntry (service : LocalService) (cfg : Jobse
   let jobset : Jobset := {
     project := cfg.project, name := cfg.name, enabled := cfg.enabled
     source := cfg.source, evaluationArgs := cfg.evaluationArgs, selections := cfg.selections }
-  let valid ← (validateJobsets #[jobset]).toBaseIO
-  if let .error err := valid then return .error err.toString
+  if let .error err ← (validateJobsets #[jobset]).toBaseIO then return .error err.toString
   service.state.atomically do
     let st ← get
     -- Match only non-deleted entries so tombstoned slots keep their historical runs isolated.
     match st.findActiveIdx? cfg.project cfg.name with
     | some idx =>
       let some entry := st.entries[idx]? | return .error "jobset entry missing"
-      if entry.latest.any (·.status == .running) then
-        return .error "jobset has an active run"
+      if entry.hasRunning then return .error "jobset has an active run"
       set { st with entries := st.entries.setIfInBounds idx { entry with jobset } }
-      return .ok ()
-    | none =>
-      set { st with entries := st.entries.push { jobset } }
-      return .ok ()
+    | none => set { st with entries := st.entries.push { jobset } }
+    return .ok ()
 
-private def State.insertClonedJobset (st : State) (jobset : Jobset) :
-    Except String (Unit × State) := do
-  if (st.findActiveIdx? jobset.project jobset.name).isSome then
-    throw "target jobset already exists"
+private def State.insertClonedJobset (st : State) (jobset : Jobset) : Except String (Unit × State) := do
+  if (st.findActiveIdx? jobset.project jobset.name).isSome then throw "target jobset already exists"
   return ((), { st with entries := st.entries.push { jobset } })
 
-private def State.deleteJobset (st : State) (key : String × String) :
-    Except String (Unit × State) := do
-  let (project, name) := key
-  let some idx := st.findActiveIdx? project name | throw "jobset not found"
+private def State.deleteJobset (st : State) (key : String × String) : Except String (Unit × State) := do
+  let some idx := st.findActiveIdx? key.1 key.2 | throw "jobset not found"
   let some entry := st.entries[idx]? | throw "jobset not found"
-  if entry.latest.any (·.status == .running) then
-    throw "jobset has an active run"
+  if entry.hasRunning then throw "jobset has an active run"
   -- Never shift `state.entries`, preserving `state.owners` indices for catalog traversal.
   return ((), { st with entries := st.entries.setIfInBounds idx { entry with deleted := true } })
 
-private def State.deleteProject (st : State) (project : String) :
-    Except String (Nat × State) := do
-  for entry in st.entries do
-    if !entry.deleted && entry.jobset.project == project && entry.latest.any (·.status == .running) then
-      throw s!"jobset {project}/{entry.jobset.name} has an active run"
-  let mut removed := 0
-  let mut nextEntries := #[]
-  for entry in st.entries do
-    if !entry.deleted && entry.jobset.project == project then
-      removed := removed + 1
-      nextEntries := nextEntries.push { entry with deleted := true }
-    else
-      nextEntries := nextEntries.push entry
-  return (removed, { st with entries := nextEntries })
+private def State.deleteProject (st : State) (project : String) : Except String (Nat × State) := do
+  let active e := !e.deleted && e.jobset.project == project
+  if let some e := st.entries.find? fun e => active e && e.hasRunning then
+    throw s!"jobset {project}/{e.jobset.name} has an active run"
+  let removed := st.entries.countP active
+  return (removed, { st with entries := st.entries.map fun e => if active e then { e with deleted := true } else e })
 
 private def LocalService.cloneJobsetEntry (service : LocalService) (req : JobsetCloneRequest) :
     IO (Except String Unit) := do
-  let cloned : Option Jobset ← service.state.atomically do
-    let st ← get
-    let some src := st.findActive? req.project req.sourceName
-      | return none
-    return some { src.jobset with name := req.targetName }
-  let some jobset := cloned | return .error "source jobset not found"
-  let valid ← (validateJobsets #[jobset]).toBaseIO
-  if let .error err := valid then return .error err.toString
+  let some jobset ← service.state.atomically do
+      return ((← get).findActive? req.project req.sourceName).map fun s => { s.jobset with name := req.targetName }
+    | return .error "source jobset not found"
+  if let .error err ← (validateJobsets #[jobset]).toBaseIO then return .error err.toString
   (Hydra.mutexRunPureStepEIO id State.insertClonedJobset service.state jobset).toBaseIO
 
 private def LocalService.deleteJobsetEntry (service : LocalService) (project name : String) :
@@ -734,54 +700,32 @@ private def LocalService.deleteProjectEntries (service : LocalService) (project 
 private def LocalService.clearNonCurrentEntries (service : LocalService) : IO Nat :=
   service.state.atomically do
     let st ← get
-    let mut cleared := 0
-    let mut nextEntries := #[]
-    for entry in st.entries do
-      let mut nextPrev := entry.previous
-      for (id, run) in entry.previous.toArray do
-        let mut changed := false
-        let mut builds := #[]
-        for b in run.builds do
-          if b.status == .pending then
-            changed := true
-            cleared := cleared + 1
-            builds := builds.push { b with status := .cancelled }
-          else
-            builds := builds.push b
-        if changed then
-          nextPrev := nextPrev.insert id { run with builds }
-      nextEntries := nextEntries.push { entry with previous := nextPrev }
-    set { st with entries := nextEntries }
-    return cleared
+    let (cleared, entries) := st.entries.foldl (init := (0, #[])) fun (c, acc) entry =>
+      let (c, prev) := entry.previous.foldl (init := (c, entry.previous)) fun (c, m) id run =>
+        let n := run.builds.countP (·.status == .pending)
+        if n == 0 then (c, m)
+        else (c + n, m.insert id { run with builds := run.builds.map fun b =>
+          if b.status == .pending then { b with status := .cancelled } else b })
+      (c, acc.push { entry with previous := prev })
+    set { st with entries }; return cleared
 
 private def LocalService.cancelBuildEntry (service : LocalService)
     (project name epoch : String) (runId : Nat) (sel : Selection) : IO Bool := do
   if epoch != service.epoch then return false
   let taskKey := (toJson (runId, sel.name, sel.output)).compress
-  let maybeTask ← service.buildTasks.atomically do
-    let map ← get
-    set (map.erase taskKey)
-    return map[taskKey]?
-  if let some task := maybeTask then
-    IO.cancel task
+  if let some task ← service.buildTasks.atomically do
+      let map ← get; set (map.erase taskKey); return map[taskKey]? then IO.cancel task
   service.state.atomically do
     let st ← get
-    let some idx := st.findActiveIdx? project name
-      | return false
+    let some idx := st.findActiveIdx? project name | return false
     let some entry := st.entries[idx]? | return false
     let some run := entry.latest | return false
     if run.id != runId then return false
-    let mut updated := false
-    let mut builds := #[]
-    for b in run.builds do
-      if b.selection == sel && (b.status == .pending || b.status == .running) then
-        updated := true
-        builds := builds.push { b with status := .cancelled }
-      else
-        builds := builds.push b
-    if updated then
-      set { st with entries := st.entries.setIfInBounds idx { entry with latest := some { run with builds } } }
-    return updated
+    let hit (b : Build) := b.selection == sel && (b.status == .pending || b.status == .running)
+    if !run.builds.any hit then return false
+    let builds := run.builds.map fun b => if hit b then { b with status := .cancelled } else b
+    set { st with entries := st.entries.setIfInBounds idx { entry with latest := some { run with builds } } }
+    return true
 
 /-- Query real NAR metadata for a store path realized by this service via `nix path-info --json`. -/
 public def Tools.narInfoReader (tools : Tools) (realizedPath : String) :
@@ -829,20 +773,12 @@ private def openLocal (jobsets : Array Jobset) (runtime : Runtime)
     return { mode := .local, topology := runtime.topology,
              machines := ← runtime.machines, jobsets := ← service.list }
   let hooks : ParityHooks := {
-    list := service.list
-    read := service.read
-    history := service.history
-    run := service.run
-    operations
-    trigger := fun p n f => service.trigger p n f
-    upsertJobsetEntry := service.upsertJobsetEntry
-    cloneJobsetEntry := service.cloneJobsetEntry
-    deleteJobsetEntry := service.deleteJobsetEntry
-    deleteProjectEntries := service.deleteProjectEntries
-    clearNonCurrentEntries := service.clearNonCurrentEntries
-    cancelBuildEntry := service.cancelBuildEntry
-    narInfoReader
-  }
+    list := service.list, read := service.read, history := service.history, run := service.run
+    operations, trigger := fun p n f => service.trigger p n f
+    upsertJobsetEntry := service.upsertJobsetEntry, cloneJobsetEntry := service.cloneJobsetEntry
+    deleteJobsetEntry := service.deleteJobsetEntry, deleteProjectEntries := service.deleteProjectEntries
+    clearNonCurrentEntries := service.clearNonCurrentEntries, cancelBuildEntry := service.cancelBuildEntry
+    narInfoReader }
   return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
     service.history, service.run, service.historyPage, operations,
     service.steps, service.jobPage, logReader.map service.log, service.catalog, none,

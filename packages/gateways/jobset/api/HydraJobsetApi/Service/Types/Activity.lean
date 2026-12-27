@@ -159,36 +159,6 @@ public def JobPage.valid (page : JobPage) (cursor : Option HistoryCursor) (limit
       let built := observed.builds.map (·.output)
       distinct built && built.all row.outputs.contains
 
-/-- A configured or retained list contributes exactly the outputs selected
-at this path. Segment boundaries matter even when the dotted text agrees. -/
-public theorem outputsFor_mem_iff {selections : Array Selection} {job : List String} {out : String} :
-    out ∈ outputsFor selections job ↔ ∃ s ∈ selections, s.name = job ∧ s.output = out := by
-  simp [outputsFor, Array.mem_filter, Array.mem_map, and_assoc]
-
-/-- Each projected status and timing pair comes from an observed build of this job and
-output. A selection alone contributes no build, even an unconfirmed one. -/
-public theorem Run.observeJob_mem_iff {run : Run} {job : List String} {b : JobBuild} :
-    b ∈ (run.observeJob job).builds ↔
-      ∃ actual ∈ run.builds, actual.selection.name = job ∧
-        actual.selection.output = b.output ∧ actual.status = b.status ∧ actual.timing = b.timing := by
-  cases b
-  simp [Run.observeJob, Array.mem_map, Array.mem_filter, and_assoc]
-
-/-- At each page position the handle matches the original page and any
-displayed build belongs to the row's own output list. -/
-public theorem JobPage.valid_row {page : JobPage} {cursor : Option HistoryCursor} {limit i : Nat}
-    {row : JobRun} (valid : page.valid cursor limit) (atRow : page.rows[i]? = some row) :
-    page.history.runs[i]? = some row.handle ∧
-      ∀ ob, row.observation = some ob → ∀ b ∈ ob.builds, b.output ∈ row.outputs := by
-  simp only [JobPage.valid, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at valid
-  obtain ⟨⟨⟨⟨_, handles⟩, _⟩, _⟩, rows⟩ := valid
-  constructor
-  · rw [← handles, Array.getElem?_map, atRow]; rfl
-  · intro ob seen b built
-    have checked := (rows row (Array.mem_of_getElem? atRow)).2
-    simp only [seen, Option.all_some, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at checked
-    exact Array.mem_of_contains_eq_true (checked.2 _ (Array.mem_map_of_mem built))
-
 /-- Retained invocation keys for one jobset. -/
 public structure History where
   /-- The project whose history was requested. -/

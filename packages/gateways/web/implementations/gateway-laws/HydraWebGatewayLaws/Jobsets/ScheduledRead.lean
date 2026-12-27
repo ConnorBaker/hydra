@@ -52,7 +52,7 @@ private def ask (store : ReservedStore) (key : Key) (offer : GrantOffer) : IO Gr
 private theorem scan_iff {xs : List GrantOffer} {ys : List GrantRead} :
     xs.mapM (ask store key) s = .ok ys t ↔ Scan store key xs s ys t := by
   induction xs generalizing s ys with
-  | nil => rw [List.mapM_nil, EIO.pure_ok_iff]; exact ⟨fun ⟨h1, h2⟩ => h1 ▸ h2 ▸ .nil _, fun | .nil _ => ⟨rfl, rfl⟩⟩
+  | nil => simp [List.mapM_nil, EIO.pure_ok_iff]; exact ⟨fun ⟨h1, h2⟩ => h1 ▸ h2 ▸ .nil _, fun | .nil _ => ⟨rfl, rfl⟩⟩
   | cons x xs ih =>
     obtain ⟨a, op, request⟩ := x; rw [List.mapM_cons]; simp only [ask, EIO.bind_ok_iff, EIO.pure_ok_iff]
     exact ⟨by rintro ⟨_, _, ⟨_, _, read, rfl, rfl⟩, _, _, tail, rfl, rfl⟩; exact .cons read (ih.mp tail),
@@ -98,20 +98,18 @@ public theorem sessionAt_pull {attempt : Journal.Attempt} {marker : Journal.Term
     Pull ev.reader attempt ev.source marker s t := by
   unfold DurableEvaluator.sessionAt DurableEvaluator.observeAt at observed
   obtain ⟨_, _, lifted, last⟩ := ExceptT.bind_ok observed
-  obtain ⟨answer, _, pulled, done⟩ := EIO.bind_ok (ExceptT.lift_ok_iff.mp lifted)
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+  obtain ⟨answer, _, pulled, done⟩ := EIO.bind_ok (ExceptT.lift_ok_iff.mp lifted); obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
   cases answer with
   | error err => cases err <;> cases (EIO.pure_ok last).1
   | ok p =>
-    cases retained : p.terminal <;> simp only [Except.map, retained] at last
-    · cases (EIO.pure_ok last).1
-    · obtain ⟨hseal, rfl⟩ := EIO.pure_ok last; cases hseal
-      let cursor : EvaluationPages.Cursor ByteArray EvaluationOutcome := .initial attempt ev.source
-      obtain ⟨_, page, call, accepted, rfl⟩ := Remote.Poll.fresh (before := cursor) pulled
-      refine ⟨page, call, retained, accepted, ?_, EvaluationPages.exchange_trace cursor 1 (.page page)⟩
-      by_cases drained : (cursor.advance page).Drained
-      · exact ⟨_, .finish _ _ _ accepted drained, rfl⟩
-      · exact ⟨_, .more _ _ _ accepted drained, rfl⟩
+    cases retained : p.terminal <;> simp only [Except.map, retained] at last; · cases (EIO.pure_ok last).1
+    obtain ⟨hseal, rfl⟩ := EIO.pure_ok last; cases hseal
+    let cursor : EvaluationPages.Cursor ByteArray EvaluationOutcome := .initial attempt ev.source
+    obtain ⟨_, page, call, accepted, rfl⟩ := Remote.Poll.fresh (before := cursor) pulled
+    refine ⟨page, call, retained, accepted, ?_, EvaluationPages.exchange_trace cursor 1 (.page page)⟩
+    by_cases drained : (cursor.advance page).Drained
+    · exact ⟨_, .finish _ _ _ accepted drained, rfl⟩
+    · exact ⟨_, .more _ _ _ accepted drained, rfl⟩
 
 private theorem session_pull {marker : Journal.Terminal EvaluationOutcome}
     {ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray}
@@ -130,12 +128,10 @@ public theorem unique_openAt {α : Type} {resolve : α → DurableEvaluator.Reso
   split at opened; case isFalse => exact (EIO.throw_bind_ok_absurd opened).elim
   rename_i count; have size := beq_iff_eq.mp count; rw [Array.filter_map, Array.size_map] at size
   obtain ⟨x, one⟩ := Array.size_eq_one_iff.mp size; rw [Array.filter_map, one] at opened
-  obtain ⟨_, _, call, done⟩ := EIO.bind_ok opened
-  split at done
-  · obtain ⟨⟨_⟩, rfl⟩ := EIO.pure_ok done; simp only [Function.comp_def] at one
-    rw [show #[x].map resolve = #[resolve x] by simp] at call
-    exact ⟨x, one, (Array.mem_filter.mp (show x ∈ xs.filter (fun x => (resolve x).available run) by rw [one]; simp)).2, call⟩
-  · exact (EIO.throw_bind_ok_absurd done).elim
+  obtain ⟨_, _, call, done⟩ := EIO.bind_ok opened; split at done; swap; · exact (EIO.throw_bind_ok_absurd done).elim
+  obtain ⟨⟨_⟩, rfl⟩ := EIO.pure_ok done; simp only [Function.comp_def] at one
+  rw [show #[x].map resolve = #[resolve x] by simp] at call
+  exact ⟨x, one, (Array.mem_filter.mp (show x ∈ xs.filter (fun x => (resolve x).available run) by rw [one]; simp)).2, call⟩
 
 private theorem unique {α : Type} {resolve : α → DurableEvaluator.Resolver ByteArray} {xs : Array α}
     (opened : (DurableEvaluator.Resolver.combine (xs.map resolve)).open run s = .ok session t) :
@@ -173,8 +169,7 @@ private theorem served {winner encode}
   obtain ⟨provider, _, _, _, served, rfl, src, reader⟩ := IetsDurableEvaluator.observer_connected call
   have marker := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
   unfold EvaluationAdmission.endpointFor at served
-  simp only [marker, ite_true, JournalAuthority.parse, valid, dite_true,
-    EIO.bind_ok_iff, IO.ofExcept_ok_iff, EIO.pure_ok_iff] at served
+  simp only [marker, ite_true, JournalAuthority.parse, valid, dite_true, EIO.bind_ok_iff, IO.ofExcept_ok_iff, EIO.pure_ok_iff] at served
   obtain ⟨_, _, ⟨⟨_⟩, rfl⟩, rfl, rfl⟩ := served
   have pull := session_pull observed; rw [src, reader] at pull
   refine ⟨rfl, src, route, ?_, ⟨_, valid⟩, rfl, encode, _, call, observed, provider, pull⟩
@@ -253,9 +248,8 @@ private theorem Scan.positive {xs ys a op n} (scan : Scan store key xs s ys t)
   induction scan with
   | nil => cases member
   | cons call _ ih =>
-    rcases List.mem_cons.mp member with head | tail
-    · cases head; exact ⟨_, .head _, _, _, call⟩
-    · obtain ⟨request, inside, seen⟩ := ih tail; exact ⟨request, .tail _ inside, seen⟩
+    exact (List.mem_cons.mp member).elim (fun h => by cases h; exact ⟨_, .head _, _, _, call⟩)
+      (fun tail => let ⟨r, inside, seen⟩ := ih tail; ⟨r, .tail _ inside, seen⟩)
 
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 
@@ -294,14 +288,13 @@ public theorem attributed {token : ByteArray} {admitted : Ledger → Prop}
   obtain ⟨ledger, valid, recorded⟩ := faithful _ _ _ _ _ read
   have selected : selectGrant ([(grant.authority, grant.operation, request)].map (readAt (fun _ => ledger) run.attempt)) =
       .ok (some (grant.authority, grant.operation, grant.assignment)) := by
-    change selectGrant [(grant.authority, grant.operation, ledger.lookupGrantReceipt (attemptKey run)
-      grant.operation request)] = _; rw [recorded]; rfl
+    change selectGrant [(grant.authority, grant.operation, ledger.lookupGrantReceipt (attemptKey run) grant.operation request)] = _
+    rw [recorded]; rfl
   obtain ⟨req, work, listed, saved, _, decoded, route, protectedMode, attempt, profile, bytes, op, binding⟩ :=
     selected_work (profile := run.binding.producer.profile) (binding := run.binding.producer.journalSource)
       (token := token) _ (by simpa using compatible _ offered) selected
   obtain rfl : req = request := by simpa using listed
   rw [same, source, ProducerBinding.reportSource, original]
-  exact ⟨req, work, offered, ⟨before, after, read⟩, ⟨ledger, valid, saved⟩,
-    decoded, route, protectedMode, attempt, profile, bytes, op, binding⟩
+  exact ⟨req, work, offered, ⟨before, after, read⟩, ⟨ledger, valid, saved⟩, decoded, route, protectedMode, attempt, profile, bytes, op, binding⟩
 
 end Hydra.Web.Jobsets.ScheduledRead

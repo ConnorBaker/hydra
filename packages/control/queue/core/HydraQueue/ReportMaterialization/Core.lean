@@ -129,16 +129,13 @@ def registerRows [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observa
   let mut registrations := #[]
   for row in rows do
     let (accepted, selected) ← match selectRow observe attempt table ⟨row.ordinal, interpret row.report⟩ with
-      | .ok result => pure result
-      | .error cause => return .error cause
+      | .ok result => pure result | .error cause => return .error cause
     table := accepted
     let some observation := selected | continue
     for selection in select observation do
       let intent := observation.intent evidence selection
       match ← (registry.ensure intent).toBaseIO with
-      | .ok (.registered key) =>
-        onReceipt intent key
-        registrations := registrations.push (intent, key)
+      | .ok (.registered key) => onReceipt intent key; registrations := registrations.push (intent, key)
       | .ok .conflict => return .error (.registrationConflict row.ordinal)
       | .ok .exhausted => return .error (.registrationExhausted row.ordinal)
       | .error cause => return .error (.registrationIO row.ordinal cause)
@@ -180,8 +177,8 @@ def step [DecidableEq Source] [DecidableEq Event] [DecidableEq Job] [DecidableEq
     table := table.finish outcome
   return .ok ⟨⟨progress.cursor, table⟩, registrations⟩
 
-/-- Scan validated rows purely with `selectRow` to collect intents and their
-report ordinals up to the first `selectRow` error, if any. -/
+/-- Scan validated rows purely with `selectRow` to collect `(intent, ordinal)`
+pairs up to the first `selectRow` error, if any. -/
 def scanRows [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (interpret : Event → List String × Except Diagnostic Job)
     (observe : Job → Observation)
@@ -190,25 +187,20 @@ def scanRows [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation
     (select : AcceptedReport Id InputKey Provenance Job → Array Selection)
     (evidence : AcceptedReport Id InputKey Provenance Job → Selection → Evidence) :
     ReportTable Id InputKey Provenance Job Diagnostic Terminal ×
-      Array (Intent Attempt (List String) Selection Evidence) ×
-      Array Nat ×
+      Array (Intent Attempt (List String) Selection Evidence × Nat) ×
       Option Error := _root_.Id.run do
   let mut table := prior
-  let mut validIntents := #[]
-  let mut ordinalByIntent := #[]
+  let mut pending := #[]
   let mut trailingError? : Option Error := none
   for row in rows do
     match selectRow observe attempt table ⟨row.ordinal, interpret row.report⟩ with
-    | .error cause =>
-      trailingError? := some cause
-      break
+    | .error cause => trailingError? := some cause; break
     | .ok (accepted, selected) =>
       table := accepted
       if let some observation := selected then
         for selection in select observation do
-          validIntents := validIntents.push (observation.intent evidence selection)
-          ordinalByIntent := ordinalByIntent.push row.ordinal
-  return (table, validIntents, ordinalByIntent, trailingError?)
+          pending := pending.push (observation.intent evidence selection, row.ordinal)
+  return (table, pending, trailingError?)
 
 /-- Like `registerRows`, but scans all valid rows first and enrolls their
 intents with a single `registry.ensureBatch` call. Preserves sequential
@@ -225,29 +217,22 @@ def registerRowsBatch [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Ob
       fun _ _ => pure ()) :
     IO (Except Error (ReportTable Id InputKey Provenance Job Diagnostic Terminal ×
       Array (Intent Attempt (List String) Selection Evidence × Hydra.Completion.Key))) := do
-  let (validTable, validIntents, ordinalByIntent, trailingError?) :=
+  let (validTable, pending, trailingError?) :=
     scanRows interpret observe attempt prior rows select evidence
   let mut registrations := #[]
-  if !validIntents.isEmpty then
-    let firstOrdinal := ordinalByIntent[0]?.getD 0
-    let results ← match ← (registry.ensureBatch validIntents).toBaseIO with
+  if !pending.isEmpty then
+    let firstOrdinal := (pending[0]?.map (·.2)).getD 0
+    let results ← match ← (registry.ensureBatch (pending.map (·.1))).toBaseIO with
       | .ok rs => pure rs
       | .error cause => return .error (.registrationIO firstOrdinal cause)
-    let mut i := 0
-    for result in results do
-      let some intent := validIntents[i]? | break
-      let ordinal := ordinalByIntent[i]?.getD intent.ordinal
+    for (result, (intent, ordinal)) in results.zip pending do
       match result with
-      | .registered key =>
-        onReceipt intent key
-        registrations := registrations.push (intent, key)
+      | .registered key => onReceipt intent key; registrations := registrations.push (intent, key)
       | .conflict => return .error (.registrationConflict ordinal)
       | .exhausted => return .error (.registrationExhausted ordinal)
-      i := i + 1
-    if results.size < validIntents.size then
+    if results.size < pending.size then
       throw (IO.userError "batch ensure returned fewer results than intents")
-  if let some err := trailingError? then
-    return .error err
+  if let some err := trailingError? then return .error err
   return .ok (validTable, registrations)
 
 /-- Like `step`, but registers all intents discovered in the polled page via
@@ -264,16 +249,11 @@ def stepBatch [DecidableEq Source] [DecidableEq Event] [DecidableEq Job] [Decida
       fun _ _ => pure ()) :
     IO (Except Error (Progress Source Id InputKey Provenance Event Job Diagnostic Terminal Selection Evidence)) := do
   let progress ← match ← Remote.poll reader state.cursor limit with
-    | .ok progress => pure progress
-    | .error cause => return .error (.remote cause)
+    | .ok progress => pure progress | .error cause => return .error (.remote cause)
   let (accepted, registrations) ← match ← registerRowsBatch interpret observe registry state.cursor.attempt
       state.table progress.reports select evidence onReceipt with
-    | .ok result => pure result
-    | .error cause => return .error cause
-  let mut table := accepted
-  if let some outcome := progress.cursor.outcome then
-    table := table.finish outcome
-  return .ok ⟨⟨progress.cursor, table⟩, registrations⟩
+    | .ok result => pure result | .error cause => return .error cause
+  return .ok ⟨⟨progress.cursor, progress.cursor.outcome.elim accepted accepted.finish⟩, registrations⟩
 
 /-- Decide which checkpoint survives the final notification for a successful
 page. Empty registration batches require no notification. A throwing callback may already

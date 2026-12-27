@@ -61,6 +61,10 @@ public theorem projections (steps : Path first last) :
 public def Admitted (state : History) (r : Row) : Prop :=
   ∃ downstream, state r.id = some ⟨r.binding, downstream⟩
 
+private theorem record_fresh {h : History} {r : Row} (fresh : h r.id = none) :
+    (h.record r.id r.binding).2 r.id = some ⟨r.binding, none⟩ := by
+  simp [TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, fresh]
+
 private theorem admission {ledger : Ledger} {s t : World} {read : History} {e : Row}
     (observed : ledger.lookup row.id s = .ok (read row.id) t)
     (verified : (BuildDecisions.receiver row.id.1.history row.id.2 ledger).verify row e s = .ok true t) :
@@ -110,15 +114,13 @@ public theorem replacement (visit : Visit row) (owed : first.sender row.id = som
     last.inbox.record row.id row.binding = (.replayed, last.inbox) ∧
       (((row.id, row.binding) ∈ last.sender.journal.pending ∧ visit.pass.attempted row) ∨
         (visit.Settled ∧ last.sender.acknowledge row.id row.binding row = (.replayed, last.sender))) := by
-  obtain ⟨prior, seen⟩ := Inbox.present (row := row)
-    ⟨none, by simp [TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, fresh]⟩ (projections steps).2
+  obtain ⟨_, seen⟩ := Inbox.present (row := row) ⟨none, record_fresh fresh⟩ (projections steps).2
   refine ⟨by simp [TwoStageLedger.Keyed.State.record, seen], ?_⟩
   obtain ⟨_, _, read, full, unique⟩ := visit.inventory; rw [inventory] at full
-  rcases recover (first := {first with inbox := (first.inbox.record row.id row.binding).2})
-      (row := row) owed steps with pending | ⟨ack, _⟩
-  · exact .inl ⟨(TwoStageLedger.Keyed.State.mem_pending_iff last.sender row.id row.binding).mpr pending,
-      (visit.pass.retry_iff row pending read full unique).2.2 rfl⟩
-  · exact .inr ⟨settled_of_ack inventory ack, by simp [TwoStageLedger.Keyed.State.acknowledge, ack]⟩
+  exact (recover (first := {first with inbox := (first.inbox.record row.id row.binding).2}) (row := row) owed steps).imp
+    (fun pending => ⟨(TwoStageLedger.Keyed.State.mem_pending_iff last.sender row.id row.binding).mpr pending,
+      (visit.pass.retry_iff row pending read full unique).2.2 rfl⟩)
+    (fun ⟨ack, _⟩ => ⟨settled_of_ack inventory ack, by simp [TwoStageLedger.Keyed.State.acknowledge, ack]⟩)
 
 /-- Sender ledger reopened for this publisher and subscriber. -/
 public abbrev sender (v : Visit row) := v.pass.sender (outboxScope row.id.1.history row.id.2)
@@ -203,14 +205,12 @@ public theorem interrupted (v : Visit row) {s a b : World} {cause : IO.Error}
       (first.inbox.record row.id row.binding).1 = .recorded ∧
       delivered.inbox.record row.id row.binding = (.replayed, delivered.inbox) ∧ ¬ Path delivered first := by
   intro delivered
-  have stored : delivered.inbox row.id = some ⟨row.binding, none⟩ := by
-    simp [delivered, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, fresh]
+  have stored : delivered.inbox row.id = some ⟨row.binding, none⟩ := record_fresh fresh
   refine ⟨error_at v pos (t := b) (by rw [handler_routed v target]; exact Inbox.interrupted (owed ▸ lookup) failed),
     .single (.recipient first _ (.record _ row)), rfl,
     (TwoStageLedger.Keyed.State.mem_pending_iff first.sender row.id row.binding).mpr owed,
-    by simp [TwoStageLedger.Keyed.State.record, fresh],
-    by simp [TwoStageLedger.Keyed.State.record, stored], fun back => ?_⟩
-  obtain ⟨_, wrong⟩ := Inbox.present (row := row) ⟨_, stored⟩ (projections back).2; simp [fresh] at wrong
+    by simp [TwoStageLedger.Keyed.State.record, fresh], by simp [TwoStageLedger.Keyed.State.record, stored],
+    fun back => by obtain ⟨_, w⟩ := Inbox.present (row := row) ⟨_, stored⟩ (projections back).2; simp [fresh] at w⟩
 
 private theorem lost (v : Visit row) {s a b c d : World} {cause : IO.Error}
     (target : row.binding.destination = row.id.2) (pos : Position v s)
@@ -228,8 +228,7 @@ private theorem lost (v : Visit row) {s a b c d : World} {cause : IO.Error}
       (∀ id, id ≠ row.id → confirmed.sender id = first.sender id) ∧
       ¬ Path confirmed delivered ∧ ¬ Path delivered first := by
   intro delivered confirmed
-  have stored : delivered.inbox row.id = some ⟨row.binding, none⟩ := by
-    simp [delivered, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, fresh]
+  have stored : delivered.inbox row.id = some ⟨row.binding, none⟩ := record_fresh fresh
   have acknowledged : confirmed.sender row.id = some ⟨row.binding, some row⟩ := by
     simp [confirmed, TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, owed]
   refine ⟨error_at v pos (t := d) ?_, .single (.recipient first _ (.record _ row)),
@@ -242,7 +241,6 @@ private theorem lost (v : Visit row) {s a b c d : World} {cause : IO.Error}
   change (inbox v).lookup row.id b = .ok (delivered.inbox row.id) c at read; rw [stored] at read
   rcases row with ⟨⟨event, sub⟩, dest, payload⟩; change dest = sub at target; subst dest
   have result := (Subscribers.acknowledgement_error_iff (sender := sender v) (route := fun _ => inbox v)
-    (event := event) (sub := sub) (payload := payload) (cause := cause) (t := d)
     (owed ▸ lookup) deposit (.inl (by simp [TwoStageLedger.Keyed.State.record, fresh])) read).2.mpr failed
   rw [Subscribers.routed] at result; rw [handler_routed v rfl]; exact result
 
@@ -250,10 +248,8 @@ private theorem inbox_record_compat {before : History} (compatible : before row.
     ((before.record row.id row.binding).1 = .recorded ∨ (before.record row.id row.binding).1 = .replayed) ∧
       Admitted (before.record row.id row.binding).2 row := by
   rcases compatible with fresh | ⟨downstream, known⟩
-  · exact ⟨.inl (by simp [TwoStageLedger.Keyed.State.record, fresh]), none,
-      by simp [TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, fresh]⟩
-  · exact ⟨.inr (by simp [TwoStageLedger.Keyed.State.record, known]), downstream,
-      by simp [TwoStageLedger.Keyed.State.record, known]⟩
+  · exact ⟨.inl (by simp [TwoStageLedger.Keyed.State.record, fresh]), none, record_fresh fresh⟩
+  · exact ⟨.inr (by simp [TwoStageLedger.Keyed.State.record, known]), downstream, by simp [TwoStageLedger.Keyed.State.record, known]⟩
 
 /-- The joint opportunity encounters a peer receipt or obtains a successful sender reply. -/
 public theorem service (v : Visit row) (target : row.binding.destination = row.id.2)
@@ -276,14 +272,13 @@ public theorem service (v : Visit row) (target : row.binding.destination = row.i
         .ok (.acknowledgement (writing.sender.acknowledge row.id row.binding row).1) d :=
       BuildDecisions.acknowledgement_iff.mpr ⟨rfl, rfl, target, a, b, c, _, downstream, lookup, record, accept.1, read, submitted⟩
     rw [EIO.toBaseIO_eq_ok.mpr ran] at run; cases run
-    have steps := path.tail (Step.recipient before _ (.record _ row)) |>.trans continued |>.trans concurrent
+    have steps := path.tail (.recipient before _ (.record _ row)) |>.trans continued |>.trans concurrent
     have written : ((writing.sender.acknowledge row.id row.binding row).1 = .recorded ∨
           (writing.sender.acknowledge row.id row.binding row).1 = .replayed) ∧
         (writing.sender.acknowledge row.id row.binding row).2 row.id = some ⟨row.binding, some row⟩ := by
       rcases recover (row := row) pending steps with live | ⟨live, _⟩ <;>
         simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, live]
-    refine ⟨((prior.trans steps).tail submit).trans rest,
-      Runtime.retained (Writer.updates (projections rest).1) written.2,
+    refine ⟨((prior.trans steps).tail submit).trans rest, Runtime.retained (Writer.updates (projections rest).1) written.2,
       Inbox.present (row := row) ⟨_, kept⟩ ((projections concurrent).2.trans (projections rest).2),
       .inr ⟨_, _, b, _, pos, lookup, fun priorAdmission => ?_, written.1, hit⟩⟩
     obtain ⟨_, known⟩ := Inbox.present (row := row) priorAdmission (projections (prior.trans path)).2
@@ -319,16 +314,13 @@ private theorem recurring (runs : Nat → Visit row) (cuts : Nat → Cut) (eligi
   have path (i j : Nat) (le : i ≤ j) : Path (cuts i) (cuts j) := by
     induction le with | refl => exact .refl | step _ ih => exact ih.trans (continuous _)
   have progress : ∃ i ≥ start, (row.id, row.binding) ∉ (cuts i).sender.journal.pending := by
-    by_contra stalled
-    have pending : ∀ i ≥ start, (row.id, row.binding) ∈ (cuts i).sender.journal.pending :=
-      fun i le => by_contra fun a => stalled ⟨i, le, a⟩
-    obtain ⟨i, le, _, available⟩ := frequently_atTop.mp (opportunities pending) start
-    have served := service (runs i) target (inventories i)
-      ((TwoStageLedger.Keyed.State.mem_pending_iff (cuts i).sender row.id row.binding).mp (pending i le)) available
-    have impossible := pending (i+1) (Nat.le_succ_of_le le); simp [TwoStageLedger.Keyed.State.mem_pending_iff, served.2.1] at impossible
+    by_contra stalled; push Not at stalled
+    obtain ⟨i, le, _, available⟩ := frequently_atTop.mp (opportunities stalled) start
+    have served := service (runs i) target (inventories i) ((TwoStageLedger.Keyed.State.mem_pending_iff ..).mp (stalled i le)) available
+    have impossible := stalled (i+1) (Nat.le_succ_of_le le); simp [TwoStageLedger.Keyed.State.mem_pending_iff, served.2.1] at impossible
   obtain ⟨i, le, absent⟩ := progress
   rcases recover (row := row) owed (path start i le) with pending | settled
-  · exact (absent ((TwoStageLedger.Keyed.State.mem_pending_iff (cuts i).sender row.id row.binding).mpr pending)).elim
+  · exact (absent ((TwoStageLedger.Keyed.State.mem_pending_iff ..).mpr pending)).elim
   exact eventually_atTop.mpr ⟨i, fun j hj => ⟨settled_of_ack (inventories j)
     (Runtime.retained (Writer.updates (projections (path _ _ hj)).1) settled.1),
     Inbox.present (row := row) settled.2 (projections (path _ _ hj)).2⟩⟩
@@ -378,29 +370,26 @@ public def Resumed (pin : String) (s t : World) (client : Client) : Prop :=
 public theorem reopened {access : JournalAccess} {s t : World} {stores : String → Ledger}
     (configured : Configured access) (opened : access.resume access.pin.identity s = .ok stores t) :
     ∃ client : Client, stores = client.store ∧ Resumed access.pin.identity s t client := by
-  obtain ⟨journal, sqlite, u, v, setup⟩ := configured
+  obtain ⟨journal, sqlite, _, _, setup⟩ := configured
   unfold Journal.access at setup
   cases journal with
   | sqlite localJournal =>
     have found : ∃ exe, access = ⟨localJournal.pin, fun identity =>
         SQLite.resume exe localJournal.database identity >>= fun h => pure fun scope => h.publisher scope⟩ := by
       cases sqlite with
-      | some exe =>
-        dsimp only at setup; rw [EIO.bind_of_ok _ (EIO.pure_eq _ _)] at setup
-        obtain ⟨rfl, _⟩ := EIO.pure_ok setup; exact ⟨exe, rfl⟩
+      | some exe => dsimp only at setup; rw [EIO.bind_of_ok _ (EIO.pure_eq _ _)] at setup; obtain ⟨rfl, _⟩ := EIO.pure_ok setup; exact ⟨exe, rfl⟩
       | none =>
         dsimp only at setup; obtain ⟨path, _, _, ok⟩ := EIO.bind_ok setup
         cases path with | none => exact (EIO.throw_bind_ok_absurd ok).elim | some path =>
           dsimp only at ok; split at ok
           · rw [EIO.bind_of_ok _ (EIO.pure_eq _ _)] at ok; obtain ⟨rfl, _⟩ := EIO.pure_ok ok; exact ⟨⟨path⟩, rfl⟩
           · exact (EIO.throw_bind_ok_absurd ok).elim
-    obtain ⟨exe, rfl⟩ := found
-    obtain ⟨h, _, run, ok⟩ := EIO.bind_ok opened; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
+    obtain ⟨exe, rfl⟩ := found; obtain ⟨h, _, run, ok⟩ := EIO.bind_ok opened; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
     exact ⟨.sqlite h, rfl, exe, localJournal.database, run⟩
   | postgres target identity =>
-    obtain ⟨service, _, _, ok⟩ := EIO.bind_ok setup; obtain ⟨ha, _⟩ := EIO.pure_ok ok; cases ha
+    obtain ⟨_, _, _, ok⟩ := EIO.bind_ok setup; cases (EIO.pure_ok ok).1
     obtain ⟨h, _, run, ok⟩ := EIO.bind_ok opened; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
-    exact ⟨.postgres h, rfl, service, run⟩
+    exact ⟨.postgres h, rfl, _, run⟩
 
 /-- Raw SQL evidence for the actual Pending call. -/
 public def Pending (client : Client) (scope : String) (raw : Raw) (state : History) (s t : World) : Prop :=
@@ -424,30 +413,23 @@ private theorem Pending.answer {client : Client} {scope : String} {raw : Raw} {s
   cases client <;> [exact SQLite.Pending.inventory call; exact Postgres.Pending.inventory call]
 private theorem Lookup.answer {client : Client} {scope : String} {raw : Raw} {state : History}
     {key : Event × Subscriber} {s t : World} (call : Lookup client scope raw state key s t) :
-    (client.store scope).lookup key s = .ok (state key) t := by
-  cases client <;> [exact SQLite.Lookup.result call; exact Postgres.Lookup.result call]
+    (client.store scope).lookup key s = .ok (state key) t := by cases client <;> [exact SQLite.Lookup.result call; exact Postgres.Lookup.result call]
 private theorem Record.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World} (call : Record client scope raw after state r s t) :
-    (client.store scope).record r s = .ok (state.record r.id r.binding).1 t := by
-  cases client <;> [exact SQLite.Record.result call; exact Postgres.Record.result call]
+    (client.store scope).record r s = .ok (state.record r.id r.binding).1 t := by cases client <;> [exact SQLite.Record.result call; exact Postgres.Record.result call]
 private theorem Record.effect {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World} (call : Record client scope raw after state r s t) :
-    after = (raw.record (encodeRow r).id (encodeRow r).binding).2 := by
-  cases client <;> [exact SQLite.Record.effect call; exact Postgres.Record.effect call]
+    after = (raw.record (encodeRow r).id (encodeRow r).binding).2 := by cases client <;> [exact SQLite.Record.effect call; exact Postgres.Record.effect call]
 private theorem Acknowledge.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World} (call : Acknowledge client scope raw after state r s t) :
-    (client.store scope).acknowledge r r s = .ok (state.acknowledge r.id r.binding r).1 t := by
-  cases client <;> [exact SQLite.Acknowledge.result call; exact Postgres.Acknowledge.result call]
+    (client.store scope).acknowledge r r s = .ok (state.acknowledge r.id r.binding r).1 t := by cases client <;> [exact SQLite.Acknowledge.result call; exact Postgres.Acknowledge.result call]
 private theorem Acknowledge.effect {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World} (call : Acknowledge client scope raw after state r s t) :
-    after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 := by
-  cases client <;> [exact SQLite.Acknowledge.effect call; exact Postgres.Acknowledge.effect call]
+    after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 := by cases client <;> [exact SQLite.Acknowledge.effect call; exact Postgres.Acknowledge.effect call]
 private theorem Lost.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {cause : IO.Error} {s t : World} (call : Lost client scope raw after state r cause s t) :
-    (client.store scope).acknowledge r r s = .error cause t ∧
-      after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 := by
-  cases client <;> [exact ⟨SQLite.LostAcknowledge.result call, SQLite.LostAcknowledge.effect call⟩;
-    exact ⟨Postgres.LostAcknowledge.result call, Postgres.LostAcknowledge.effect call⟩]
+    (client.store scope).acknowledge r r s = .error cause t ∧ after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 := by
+  cases client <;> [exact ⟨SQLite.LostAcknowledge.result call, SQLite.LostAcknowledge.effect call⟩; exact ⟨Postgres.LostAcknowledge.result call, Postgres.LostAcknowledge.effect call⟩]
 
 /-- Changes allowed in the recipient's projection. -/
 public inductive Incoming : Raw → Raw → Prop where
@@ -460,9 +442,9 @@ private theorem incoming {q q' : Raw} {h : History} (fmt : Format) (rep : Repres
   induction steps with
   | refl => exact ⟨h, rep, .refl⟩
   | tail _ step ih =>
-    obtain ⟨prior, prev, path⟩ := ih; cases step with
-    | deposit r => exact ⟨_, (prev.record fmt.key fmt.destination fmt.payload r).2, path.tail (.record prior r)⟩
-    | process r e => exact ⟨_, (prev.acknowledge fmt.key fmt.destination fmt.payload fmt.receipt r e).2, path.tail (.acknowledge prior r e)⟩
+    obtain ⟨prior, prev, path⟩ := ih; cases step <;>
+      first | exact ⟨_, (prev.record fmt.key fmt.destination fmt.payload _).2, path.tail (.record prior _)⟩
+            | exact ⟨_, (prev.acknowledge fmt.key fmt.destination fmt.payload fmt.receipt _ _).2, path.tail (.acknowledge prior _ _)⟩
 
 /-- Restrict the databases to the subscription's outbox scope and inbox scope. -/
 public structure Tables where
@@ -473,9 +455,7 @@ public structure Models (db : Tables) (cut : Cut) : Prop where
   sender : Represents db.outbox cut.sender
   recipient : Represents db.inbox cut.inbox
 private theorem sameCut (fmt : Format) {db : Tables} {x y : Cut} (l : Models db x) (r : Models db y) : x = y := by
-  cases x; cases y
-  exact congrArg₂ Cut.mk (l.sender.unique r.sender fmt.destination fmt.payload fmt.receipt)
-    (l.recipient.unique r.recipient fmt.destination fmt.payload fmt.receipt)
+  cases x; cases y; exact congrArg₂ Cut.mk (l.sender.unique r.sender fmt.destination fmt.payload fmt.receipt) (l.recipient.unique r.recipient fmt.destination fmt.payload fmt.receipt)
 
 /-- The raw mutations of authorized writers. -/
 public inductive Commit : Tables → Tables → Prop where
@@ -541,8 +521,7 @@ private theorem configured {journal recipient : JournalAccess} {s t : World}
         ∃ run : Round row snapshot, run.results = results ∧ run.publisher = publisher ∧
           run.subscriber = subscriber ∧ run.start = s ∧ run.finish = t ∧
           run.journal = journal ∧ run.recipient = recipient := by
-  obtain ⟨pass⟩ := sweep_iff.mp returned
-  obtain ⟨publisher, pub, openPub⟩ := reopened outbox pass.resumed
+  obtain ⟨pass⟩ := sweep_iff.mp returned; obtain ⟨publisher, pub, openPub⟩ := reopened outbox pass.resumed
   obtain ⟨subscriber, sub, openSub⟩ := reopened inbox pass.connected
   exact ⟨pass, publisher, subscriber, pub, sub, openPub, openSub, fun _ u scan =>
     ⟨⟨journal, recipient, s, t, results, pass, publisher, subscriber, pub, sub, u, scan⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
@@ -571,9 +550,9 @@ public theorem replacement (fmt : Format) (run : Round row last)
         last.cut.sender.acknowledge row.id row.binding row = (.replayed, last.cut.sender))) := by
   refine ⟨run.visit.returned, ?_⟩
   obtain ⟨_, _, read, full, unique⟩ := run.visit.inventory
-  rcases recover (row := row) owed (interval fmt first.model changes) with pending | ⟨ack, seen⟩
-  · exact .inl ⟨pending, (run.pass.retry_iff row pending read full unique).2.2 rfl⟩
-  · exact .inr ⟨settled_of_ack rfl ack, seen, by simp [TwoStageLedger.Keyed.State.acknowledge, ack]⟩
+  exact (recover (row := row) owed (interval fmt first.model changes)).imp
+    (fun pending => ⟨pending, (run.pass.retry_iff row pending read full unique).2.2 rfl⟩)
+    (fun ⟨ack, seen⟩ => ⟨settled_of_ack rfl ack, seen, by simp [TwoStageLedger.Keyed.State.acknowledge, ack]⟩)
 
 /-- Successful SQL responses on the branch reached at the actual walk position. -/
 public def Opportunity (run : Round row first) (later : Snapshot) : Prop :=
@@ -644,17 +623,14 @@ private theorem lost (fmt : Format) (run : Round row first) (next : Round row la
     (row.id, .error cause) ∈ run.results ∧ next.visit.Settled ∧
       last.cut.inbox.record row.id row.binding = (.replayed, last.cut.inbox) := by
   obtain ⟨error, effect⟩ := failed.answer
-  obtain ⟨member, _, _, _, admitted, _, ack, _⟩ := Recovery.lost (first := first.cut) (cause := cause)
-    (a := a) (b := b) (c := c) (d := d) run.visit target pos owed fresh (run.sender_eq ▸ lookup.answer)
-    (run.inbox_eq ▸ deposit.answer) (run.inbox_eq ▸ read.answer) (run.sender_eq ▸ error)
+  obtain ⟨member, _, _, _, admitted, _, ack, _⟩ := Recovery.lost (first := first.cut) run.visit target pos owed fresh
+    (run.sender_eq ▸ lookup.answer) (run.inbox_eq ▸ deposit.answer) (run.inbox_eq ▸ read.answer) (run.sender_eq ▸ error)
   rw [effect, deposit.effect] at steps
-  have path : Path ⟨(first.cut.sender.acknowledge row.id row.binding row).2,
-      (first.cut.inbox.record row.id row.binding).2⟩ last.cut := interval fmt
-    ⟨(first.model.sender.acknowledge fmt.key fmt.destination fmt.payload fmt.receipt row row).2,
+  have path : Path ⟨(first.cut.sender.acknowledge row.id row.binding row).2, (first.cut.inbox.record row.id row.binding).2⟩ last.cut :=
+    interval fmt ⟨(first.model.sender.acknowledge fmt.key fmt.destination fmt.payload fmt.receipt row row).2,
       (first.model.recipient.record fmt.key fmt.destination fmt.payload row).2⟩ steps
   obtain ⟨_, kept⟩ := Inbox.present (row := row) admitted (projections path).2
-  exact ⟨member, settled_of_ack rfl (Runtime.retained (Writer.updates (projections path).1) ack),
-    by simp [TwoStageLedger.Keyed.State.record, kept]⟩
+  exact ⟨member, settled_of_ack rfl (Runtime.retained (Writer.updates (projections path).1) ack), by simp [TwoStageLedger.Keyed.State.record, kept]⟩
 
 end Backend
 

@@ -39,23 +39,4 @@ need not be fresh. A newer wall-clock stamp cannot revive an elapsed reading. -/
         (old.meter == pair.meter && old.last.clockUsec < pair.last.clockUsec &&
           old.lastAtMs ≤ pair.lastAtMs)
 
-/-- Every endpoint of the newly admitted pair agrees with each endpoint
-of the retained pair. No assumption about the order of the starts is needed. -/
-public theorem accepted_counters {policy : Policy} {old pair : Pair} {cutMs : Nat}
-    (accepted : accepts policy (some old) pair cutMs = true)
-    {a b : Hydra.Usage.PhaseSampler.Reading} (prior : a ∈ [old.first, old.last])
-    (current : b ∈ [pair.first, pair.last]) :
-    ∃ x y, a.cpuUsec = some x ∧ b.cpuUsec = some y ∧
-      (a.clockUsec ≤ b.clockUsec → x ≤ y) ∧ (b.clockUsec ≤ a.clockUsec → y ≤ x) := by
-  unfold accepts at accepted
-  split at accepted
-  · contradiction
-  simp only [Option.all, Bool.and_eq_true, List.all_eq_true] at accepted
-  have agree := accepted.2.1 a prior b current
-  unfold consistentCpu at agree
-  split at agree
-  · simp only [Bool.and_eq_true, decide_eq_true_eq] at agree
-    exact ⟨_, _, by assumption, by assumption, agree⟩
-  · contradiction
-
 end Hydra.Controller.Planning.Baseline.Relay

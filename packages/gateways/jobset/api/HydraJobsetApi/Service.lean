@@ -135,8 +135,6 @@ deriving instance ToJson for Operations
 
 deriving instance ToJson for CatalogSource
 
-deriving instance ToJson for WorkStatus
-
 deriving instance ToJson for WorkKey
 
 instance : ToJson GrantObservation := ⟨fun g => Json.mkObj [

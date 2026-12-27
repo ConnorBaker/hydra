@@ -99,11 +99,6 @@ public theorem Comparison.Serial.covered {c : Nat → Comparison} {last : Nat}
 
 end Submission
 
-/-- Shared predicate matching a successful scan read containing a target row. -/
-public abbrev HeldScan.Hit {α : Type} (read : Nat → Prop) (rows : Nat → Array α)
-    (target : α) (j : Nat) : Prop :=
-  read j ∧ target ∈ rows j
-
 end Hydra.Controller.HeldService
 
 namespace Hydra.Controller.HeldService.Admission
