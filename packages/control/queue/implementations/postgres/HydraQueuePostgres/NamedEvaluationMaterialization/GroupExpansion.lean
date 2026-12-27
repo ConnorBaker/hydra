@@ -33,10 +33,27 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansio
 open Lean (Json FromJson ToJson fromJson? toJson)
 open Hydra.Completion Hydra.Completion.ResourceReservedPostgres
 open Hydra.Controller.DurableQueue
-open Hydra.Sql.Postgres (ServiceTarget Transaction PgHex)
+open Hydra.Sql.Postgres (Service PgHex)
 
-private def pgHexSql (s : String) (bytes? : Option Nat := none) : IO String := do
-  return (← IO.ofExcept (PgHex.parse s bytes?)).sqlBytea
+private def decodePgHexBytes (s : String) (bytes? : Option Nat := none) : IO ByteArray := do
+  let h ← IO.ofExcept (PgHex.parse s bytes?)
+  Hydra.Sql.decodeBlobIO "invalid hex bytes" h.raw
+
+private def requirePgBool (label : String) (v : Option String) : IO Bool :=
+  match v with
+  | some "t" | some "true" => pure true
+  | some "f" | some "false" => pure false
+  | _ => throw (IO.userError s!"unexpected {label}")
+
+private def requirePrimaryConn (conn : Hydra.Sql.ConnTx)
+    (msg : String := "expected a writable primary") : IO Unit := do
+  let some row ← conn.queryOneRow?
+      "SELECT pg_is_in_recovery()::text, current_setting('default_transaction_read_only')"
+    | throw (IO.userError msg)
+  let inRecovery := match row[0]?.join with
+    | some "f" | some "false" => false
+    | _ => true
+  if inRecovery || row[1]?.join != some "off" then throw (IO.userError msg)
 
 /-- Input entry for one jobset lane participating in a shared group expansion. -/
 public structure LaneInput where
@@ -185,20 +202,6 @@ private def lanePolicyBytes (fromKey toKey : PostgresRegistration.Cursor.Identit
     (wireHistory scope : String) (rule : NamedEvaluationMaterialization.Rule) : ByteArray :=
   (toJson ("managed-first-report-group-v2", fromKey, (toKey, wireHistory, scope), rule)).compress.toUTF8
 
-private structure EnrollRow where
-  requestId : String
-  generation : String
-  operation : String
-  evidenceHex : String
-  deriving FromJson
-
-private structure CursorRow where
-  id : String
-  scopeHex : String
-  revision : Nat
-  markerHex : String
-  deriving FromJson
-
 private def evalIdentity (e : ScheduledConfig.History) (project jobset : String) :
     Except String PostgresRegistration.Cursor.Identity := do
   let limits := sortLimits e.resourceLimits
@@ -323,7 +326,7 @@ private def rewrapTriggerScope (laneScope oldPolicyHex newPolicyHex : String) (s
     throw "trigger_cursor scope matches neither pre-expansion nor target policy"
   return (text, false)
 
-private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
+private def migrateManaged (svc : Service) (dest : ScheduledConfig.History)
     (wireHistory scope : String) (oldClaimants newClaimants : Array UInt64)
     (oldLimits newLimits : Array ResourceReservation.Limit) (lanes : Array ParsedLane) : IO Unit := do
   let pin : LedgerLineage := ⟨"hydra_resource_reserved", dest.ledgerHistory, pure ()⟩
@@ -333,268 +336,214 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
   let newBindHex := Sql.encodeBlob newW.binding
   let oldRoster := rosterSql oldClaimants
   let newRoster := rosterSql newClaimants
-  let additions := newClaimants.filter (!oldClaimants.contains ·)
-  let addRoster := rosterSql additions
+  let addRoster := rosterSql (newClaimants.filter (!oldClaimants.contains ·))
   let oldReg := makeScope pin dest.pool oldLimits none dest.evaluationOrigin dest.realizationOrigin
   let newReg := makeScope pin dest.pool newLimits none dest.evaluationOrigin dest.realizationOrigin
   let oldHeld := makeHeldScope pin dest.pool oldLimits oldClaimants
   let newHeld := makeHeldScope pin dest.pool newLimits newClaimants
   let oldCaller := PostgresAdmission.journalName oldReg
   let newCaller := PostgresAdmission.journalName newReg
-  let policies : Array HistoricalPolicy := lanes.map fun l => {
+  let policiesJson := (toJson (lanes.map fun l : ParsedLane => ({
     oldPolicy := Sql.encodeBlob l.oldPolicyBytes
     newPolicy := Sql.encodeBlob l.newPolicyBytes
     oldRule := l.oldRule
     oldLimits := oldLimits
     oldCallerScope := oldCaller
     newCallerScope := newCaller
-  }
-  let policiesJson := (toJson policies).compress
-  let destLineageSql ← pgHexSql dest.ledgerHistory (some 16)
-  let oldBindSql ← pgHexSql oldBindHex
-  let newBindSql ← pgHexSql newBindHex
-  let wireHistorySql ← pgHexSql wireHistory
-  let scopeSql ← pgHexSql scope
-  -- Preflight read-only check: reject incomplete workerActivationBarrier schema before any writes.
-  discard <| ResourceReservedPostgres.readActivationBarrierRo (Hydra.Sql.ReadOnlyTx.ofReader (tx · true))
-  -- Step 1: lock pool and record migration in upfront-provisioned group_migrations.
-  let ensureSql := s!"
-    DO $lock_pool$ BEGIN
-      PERFORM 1 FROM {table}.pool WHERE singleton AND uuid_send(lineage) = {destLineageSql} FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'missing managed destination pool'; END IF;
-      IF to_regclass('{table}.warm_intake') IS NOT NULL OR to_regclass('{table}.warm_lease') IS NOT NULL THEN
-        RAISE EXCEPTION 'group expansion requires a plain managed fleet (not intake/leased)';
-      END IF;
-    END $lock_pool$;
-    INSERT INTO {table}.group_migrations
-      (from_binding, to_binding, from_claimants, to_claimants, old_caller_scope, new_caller_scope, lane_policies)
-    VALUES ({oldBindSql}, {newBindSql},
-      {oldRoster}, {newRoster}, {PostgresSql.sqlUtf8Text oldCaller}, {PostgresSql.sqlUtf8Text newCaller},
-      {PostgresSql.sqlUtf8Text policiesJson}::jsonb)
-    ON CONFLICT (to_binding, to_claimants) DO NOTHING;
-    DO $check_mig$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM {table}.group_migrations
-        WHERE from_binding = {oldBindSql}
-          AND to_binding = {newBindSql}
-          AND from_claimants = {oldRoster}
-          AND to_claimants = {newRoster}
-          AND old_caller_scope = {PostgresSql.sqlUtf8Text oldCaller}
-          AND new_caller_scope = {PostgresSql.sqlUtf8Text newCaller}
-          AND lane_policies = {PostgresSql.sqlUtf8Text policiesJson}::jsonb) THEN
-        RAISE EXCEPTION 'conflicting group migration record';
-      END IF;
-    END $check_mig$;
-    SELECT json_build_array(
-      encode(p.binding, 'hex'),
-      f.claimants = {oldRoster},
-      f.claimants = {newRoster},
-      COALESCE((SELECT encode(id, 'hex') FROM {table}.held_cursor
-        WHERE scope IN ({PostgresSql.sqlBytes oldHeld.cursor.key}, {PostgresSql.sqlBytes newHeld.cursor.key}) LIMIT 1), ''),
-      COALESCE((SELECT revision::text FROM {table}.held_cursor
-        WHERE scope IN ({PostgresSql.sqlBytes oldHeld.cursor.key}, {PostgresSql.sqlBytes newHeld.cursor.key}) LIMIT 1), '0'),
-      COALESCE((SELECT encode(marker, 'hex') FROM {table}.held_cursor
-        WHERE scope IN ({PostgresSql.sqlBytes oldHeld.cursor.key}, {PostgresSql.sqlBytes newHeld.cursor.key}) LIMIT 1), ''),
-      COALESCE((SELECT encode(id, 'hex') FROM {table}.registration_cursor
-        WHERE scope IN ({PostgresSql.sqlBytes oldReg.cursor.key}, {PostgresSql.sqlBytes newReg.cursor.key}) LIMIT 1), ''),
-      COALESCE((SELECT revision::text FROM {table}.registration_cursor
-        WHERE scope IN ({PostgresSql.sqlBytes oldReg.cursor.key}, {PostgresSql.sqlBytes newReg.cursor.key}) LIMIT 1), '0'),
-      COALESCE((SELECT encode(marker, 'hex') FROM {table}.registration_cursor
-        WHERE scope IN ({PostgresSql.sqlBytes oldReg.cursor.key}, {PostgresSql.sqlBytes newReg.cursor.key}) LIMIT 1), ''))
-    FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton)
-    WHERE p.singleton AND f.wire_history = {wireHistorySql} AND f.scope = {scopeSql}"
-  let reply ← tx ensureSql false
-  let #[curBindHex, isOldRoster, isNewRoster, heldIdHex, heldRevJson, heldMarkerHex, regIdHex, regRevJson, regMarkerHex] ←
-    Hydra.Sql.decodeJsonArr "unexpected managed pool state during group expansion" reply
-    | throw (IO.userError "unexpected managed pool state during group expansion")
-  let curBind ← IO.ofExcept (fromJson? (α := String) curBindHex)
-  let oldR ← IO.ofExcept (fromJson? (α := Bool) isOldRoster)
-  let newR ← IO.ofExcept (fromJson? (α := Bool) isNewRoster)
-  let heldId ← IO.ofExcept (fromJson? (α := String) heldIdHex)
-  let heldRev ← IO.ofExcept (fromJson? (α := String) heldRevJson)
-  let heldMHex ← IO.ofExcept (fromJson? (α := String) heldMarkerHex)
-  let regId ← IO.ofExcept (fromJson? (α := String) regIdHex)
-  let regRev ← IO.ofExcept (fromJson? (α := String) regRevJson)
-  let regMHex ← IO.ofExcept (fromJson? (α := String) regMarkerHex)
-  let alreadyExpanded := curBind == newBindHex && newR
-  let needPoolUpdate := !alreadyExpanded && curBind == oldBindHex && (oldR || newR)
-  unless alreadyExpanded || needPoolUpdate do
-    throw (IO.userError "managed pool binding or roster conflicts with requested group expansion")
-  let newHeldMarker ← if heldMHex.isEmpty then pure "NULL" else do
-    let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid held_cursor marker" heldMHex)
-    pure (PostgresSql.sqlUtf8Bytes (← IO.ofExcept (rewrapHeldMarker oldHeld newHeld text)))
-  let newRegMarker ← if regMHex.isEmpty then pure "NULL" else do
-    let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid registration_cursor marker" regMHex)
-    pure (PostgresSql.sqlUtf8Bytes (← IO.ofExcept (rewrapRegMarker oldReg newReg text)))
-  let heldUpdate ← if heldId.isEmpty then pure "" else do
-    let heldIdSql ← pgHexSql heldId
-    pure s!"
-    DO $upd_held$ BEGIN
-      UPDATE {table}.held_cursor SET binding = {newBindSql},
-        scope = {PostgresSql.sqlBytes newHeld.cursor.key},
-        marker = CASE WHEN revision = 0 THEN NULL::bytea ELSE {newHeldMarker} END
-      WHERE id = {heldIdSql} AND revision = {heldRev};
-      IF NOT FOUND THEN RAISE EXCEPTION 'held_cursor advanced concurrently; retry group expansion'; END IF;
-    END $upd_held$;"
-  let regUpdate ← if regId.isEmpty then pure "" else do
-    let regIdSql ← pgHexSql regId
-    pure s!"
-    DO $upd_reg$ BEGIN
-      UPDATE {table}.registration_cursor SET binding = {newBindSql},
-        scope = {PostgresSql.sqlBytes newReg.cursor.key},
-        marker = CASE WHEN revision = 0 THEN NULL::bytea ELSE {newRegMarker} END
-      WHERE id = {regIdSql} AND revision = {regRev};
-      IF NOT FOUND THEN RAISE EXCEPTION 'registration_cursor advanced concurrently; retry group expansion'; END IF;
-    END $upd_reg$;"
-  let reindexSql := if oldLimits.size < newLimits.size then
-    let indices := newLimits.map fun l =>
-      match oldLimits.findIdx? (·.name == l.name) with
-      | some idx => toString (idx + 1)
-      | none => "0"
-    let mapSql := s!"ARRAY[{String.intercalate "," indices.toList}]::int[]"
-    s!"UPDATE {table}.slot_grants s
-      SET charges = ARRAY(
-        SELECT CASE WHEN src_idx = 0 THEN NULL::bigint ELSE s.charges[src_idx] END
-        FROM unnest({mapSql}) WITH ORDINALITY AS m(src_idx, ord)
-        ORDER BY m.ord
-      );\n"
-  else ""
-  let poolUpdate := if needPoolUpdate then s!"
-    DO $check_new$ BEGIN
-      PERFORM 1 FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton)
-        WHERE p.singleton AND uuid_send(p.lineage) = {destLineageSql}
-          AND p.binding = {oldBindSql}
-          AND f.wire_history = {wireHistorySql} AND f.scope = {scopeSql}
-          AND (f.claimants = {oldRoster} OR f.claimants = {newRoster}) FOR UPDATE OF p, f;
-      IF NOT FOUND THEN RAISE EXCEPTION 'managed pool changed concurrently during group expansion'; END IF;
-      IF EXISTS (SELECT 1 FROM {table}.recoverable_grants g
-          JOIN {table}.slot_grants s USING (request_id, generation, operation)
-          WHERE s.held AND g.claimant = ANY({addRoster})) THEN
-        RAISE EXCEPTION 'added claimant already has a held grant';
-      END IF;
-    END $check_new$;
-    {reindexSql}INSERT INTO {table}.warm_workers (claimant) SELECT unnest({addRoster}) ON CONFLICT (claimant) DO NOTHING;
-    DO $seed_act$ BEGIN
-      IF to_regclass('{table}.warm_worker_activations') IS NOT NULL THEN
-        EXECUTE 'INSERT INTO {table}.warm_worker_activations (claimant) SELECT unnest($1) ON CONFLICT (claimant) DO NOTHING'
-          USING {addRoster};
-      END IF;
-    END $seed_act$;
-    UPDATE {table}.pool SET binding = {newBindSql} WHERE singleton;
-    UPDATE {table}.warm_fleet
-      SET binding = {newBindSql}, claimants = {newRoster}, epoch = epoch + 1, pulse = pulse + 1;" else ""
-  let applySql := s!"{poolUpdate}{heldUpdate}{regUpdate}
-    INSERT INTO hydra_grant_proposals.scopes (name) VALUES ({PostgresSql.sqlUtf8Bytes newCaller})
-      ON CONFLICT (name) DO NOTHING;
-    INSERT INTO hydra_grant_proposals.calls (scope, request_id, generation, operation, claimant, expected, descriptor, receipt)
-      SELECT (SELECT id FROM hydra_grant_proposals.scopes WHERE name = {PostgresSql.sqlUtf8Bytes newCaller}),
-        c.request_id, c.generation, c.operation, c.claimant, c.expected, c.descriptor, c.receipt
-      FROM hydra_grant_proposals.calls c
-      JOIN hydra_grant_proposals.scopes s ON s.id = c.scope
-      WHERE s.name = {PostgresSql.sqlUtf8Bytes oldCaller}
-      ON CONFLICT DO NOTHING;
-    SELECT COALESCE(json_agg(json_build_object(
-      'requestId', e.request_id::text,
-      'generation', e.generation::text,
-      'operation', e.operation::text,
-      'evidenceHex', encode(e.evidence, 'hex'))), '[]'::json)
-      FROM {table}.proposal_enrollment e
-      JOIN hydra_grant_proposals.scopes s ON s.id = e.scope
-      WHERE s.name = {PostgresSql.sqlUtf8Bytes oldCaller}"
-  let enrollReply ← tx applySql false
-  let enrollRows : Array EnrollRow ←
-    IO.ofExcept (PostgresSql.parseJsonAs enrollReply)
-  let mut batch : Array Json := #[]
-  for row in enrollRows do
-    let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid proposal enrollment evidence" row.evidenceHex)
-    let reencoded ← IO.ofExcept (PostgresAdmission.Enrollment.reencodeScope oldReg newReg text)
-    batch := batch.push (Json.mkObj [
-      ("requestId", toJson row.requestId),
-      ("generation", toJson row.generation),
-      ("operation", toJson row.operation),
-      ("evidenceHex", toJson (Sql.encodeBlob reencoded.toUTF8))])
-  if !batch.isEmpty then
-    let batchJson := (Json.arr batch).compress
-    PostgresSql.checkReply tx s!"
-      INSERT INTO {table}.proposal_enrollment (scope, request_id, generation, operation, evidence)
-      SELECT (SELECT id FROM hydra_grant_proposals.scopes WHERE name = {PostgresSql.sqlUtf8Bytes newCaller}),
-        r.\"requestId\"::numeric, r.\"generation\"::numeric, r.\"operation\"::numeric,
-        pg_catalog.decode(r.\"evidenceHex\", 'hex')
-      FROM jsonb_to_recordset({PostgresSql.sqlUtf8Text batchJson}::jsonb)
-        AS r(\"requestId\" text, \"generation\" text, \"operation\" text, \"evidenceHex\" text)
-      ON CONFLICT DO NOTHING;
-      SELECT 'enrolled'" "enrolled" "failed to copy re-encoded proposal enrollments"
+  } : HistoricalPolicy))).compress
+  let destLineageBytes ← decodePgHexBytes dest.ledgerHistory (some 16)
+  let wireHistoryBytes ← decodePgHexBytes wireHistory
+  let scopeBytes ← decodePgHexBytes scope
+  let oldCallerBytes := oldCaller.toUTF8
+  let newCallerBytes := newCaller.toUTF8
+  svc.session.withWrite fun conn => do
+    requirePrimaryConn conn
+    let some _ ← conn.queryOneRow?
+        s!"SELECT 1 FROM {table}.pool WHERE singleton AND uuid_send(lineage) = $1 FOR UPDATE"
+        #[.bytes destLineageBytes]
+      | throw (IO.userError "missing managed destination pool")
+    let some plainRow ← conn.queryOneRow?
+        s!"SELECT (to_regclass('{table}.warm_intake') IS NOT NULL OR to_regclass('{table}.warm_lease') IS NOT NULL)::text"
+      | throw (IO.userError "unexpected warm fleet inspection reply")
+    if ← requirePgBool "warm fleet inspection reply" plainRow[0]?.join then
+      throw (IO.userError "group expansion requires a plain managed fleet (not intake/leased)")
+    let migParams : Array Hydra.Sql.SqlParam :=
+      #[.bytes oldW.binding, .bytes newW.binding, .text oldCaller, .text newCaller, .text policiesJson]
+    conn.execParams
+      s!"INSERT INTO {table}.group_migrations
+          (from_binding, to_binding, from_claimants, to_claimants, old_caller_scope, new_caller_scope, lane_policies)
+        VALUES ($1, $2, {oldRoster}, {newRoster}, $3, $4, $5::jsonb)
+        ON CONFLICT (to_binding, to_claimants) DO NOTHING"
+      migParams
+    let some _ ← conn.queryOneRow?
+        s!"SELECT 1 FROM {table}.group_migrations
+          WHERE from_binding = $1 AND to_binding = $2
+            AND from_claimants = {oldRoster} AND to_claimants = {newRoster}
+            AND old_caller_scope = $3 AND new_caller_scope = $4 AND lane_policies = $5::jsonb"
+        migParams
+      | throw (IO.userError "conflicting group migration record")
+    let some stateRow ← conn.queryOneRow?
+        s!"SELECT encode(p.binding, 'hex'), (f.claimants = {oldRoster})::text, (f.claimants = {newRoster})::text
+          FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton)
+          WHERE p.singleton AND f.wire_history = $1 AND f.scope = $2 FOR UPDATE OF p, f"
+        #[.bytes wireHistoryBytes, .bytes scopeBytes]
+      | throw (IO.userError "unexpected managed pool state during group expansion")
+    let some curBind := stateRow[0]?.join
+      | throw (IO.userError "unexpected managed pool state during group expansion")
+    let oldR ← requirePgBool "managed pool state during group expansion" stateRow[1]?.join
+    let newR ← requirePgBool "managed pool state during group expansion" stateRow[2]?.join
+    let alreadyExpanded := curBind == newBindHex && newR
+    let needPoolUpdate := !alreadyExpanded && curBind == oldBindHex && (oldR || newR)
+    unless alreadyExpanded || needPoolUpdate do
+      throw (IO.userError "managed pool binding or roster conflicts with requested group expansion")
+    if needPoolUpdate then
+      let some existsRow ← conn.queryOneRow?
+          s!"SELECT EXISTS (SELECT 1 FROM {table}.recoverable_grants g
+              JOIN {table}.slot_grants s USING (request_id, generation, operation)
+              WHERE s.held AND g.claimant = ANY({addRoster}))::text"
+        | throw (IO.userError "unexpected held grant check reply")
+      if ← requirePgBool "held grant check reply" existsRow[0]?.join then
+        throw (IO.userError "added claimant already has a held grant")
+      if oldLimits.size < newLimits.size then
+        let indices := newLimits.map fun l =>
+          match oldLimits.findIdx? (·.name == l.name) with
+          | some idx => toString (idx + 1)
+          | none => "0"
+        let mapSql := s!"ARRAY[{String.intercalate "," indices.toList}]::int[]"
+        conn.execParams s!"UPDATE {table}.slot_grants s SET charges = ARRAY(
+            SELECT CASE WHEN src_idx = 0 THEN NULL::bigint ELSE s.charges[src_idx] END
+            FROM unnest({mapSql}) WITH ORDINALITY AS m(src_idx, ord) ORDER BY m.ord)"
+      conn.execParams
+        s!"INSERT INTO {table}.warm_workers (claimant) SELECT unnest({addRoster}) ON CONFLICT (claimant) DO NOTHING"
+      let some actRow ← conn.queryOneRow?
+          s!"SELECT (to_regclass('{table}.warm_worker_activations') IS NOT NULL)::text"
+        | throw (IO.userError "unexpected activation table check reply")
+      if ← requirePgBool "activation table check reply" actRow[0]?.join then
+        conn.execParams
+          s!"INSERT INTO {table}.warm_worker_activations (claimant) SELECT unnest({addRoster}) ON CONFLICT (claimant) DO NOTHING"
+      conn.execParams s!"UPDATE {table}.pool SET binding = $1 WHERE singleton" #[.bytes newW.binding]
+      conn.execParams
+        s!"UPDATE {table}.warm_fleet SET binding = $1, claimants = {newRoster}, epoch = epoch + 1, pulse = pulse + 1"
+        #[.bytes newW.binding]
+    let rewrapCursor (tbl : String) (oldKey newKey : ByteArray)
+        (rewrap : String → Except String String) : IO Unit := do
+      let some row ← conn.queryOneRow?
+          s!"SELECT encode(id, 'hex'), revision::text, COALESCE(encode(marker, 'hex'), '')
+            FROM {table}.{tbl} WHERE scope IN ($1, $2) LIMIT 1 FOR UPDATE"
+          #[.bytes oldKey, .bytes newKey]
+        | return
+      let some idHex := row[0]?.join | throw (IO.userError s!"unexpected {tbl} row")
+      let some rev := row[1]?.join | throw (IO.userError s!"unexpected {tbl} row")
+      let mHex := (row[2]?.join).getD ""
+      let idBytes ← decodePgHexBytes idHex
+      let markerParam ← if mHex.isEmpty then pure Hydra.Sql.SqlParam.null else do
+        let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 s!"invalid {tbl} marker" mHex)
+        let rewritten ← IO.ofExcept (rewrap text)
+        pure (if rev == "0" then Hydra.Sql.SqlParam.null else .bytes rewritten.toUTF8)
+      let some _ ← conn.queryOneRow?
+          s!"UPDATE {table}.{tbl} SET binding = $1, scope = $2, marker = $3::bytea
+            WHERE id = $4 AND revision = $5::text::bigint RETURNING 1"
+          #[.bytes newW.binding, .bytes newKey, markerParam, .bytes idBytes, .text rev]
+        | throw (IO.userError s!"{tbl} advanced concurrently; retry group expansion")
+    rewrapCursor "held_cursor" oldHeld.cursor.key newHeld.cursor.key (rewrapHeldMarker oldHeld newHeld)
+    rewrapCursor "registration_cursor" oldReg.cursor.key newReg.cursor.key (rewrapRegMarker oldReg newReg)
+    conn.execParams
+      "INSERT INTO hydra_grant_proposals.scopes (name) VALUES ($1) ON CONFLICT (name) DO NOTHING"
+      #[.bytes newCallerBytes]
+    conn.execParams
+      "INSERT INTO hydra_grant_proposals.calls (scope, request_id, generation, operation, claimant, expected, descriptor, receipt)
+        SELECT (SELECT id FROM hydra_grant_proposals.scopes WHERE name = $1),
+          c.request_id, c.generation, c.operation, c.claimant, c.expected, c.descriptor, c.receipt
+        FROM hydra_grant_proposals.calls c
+        JOIN hydra_grant_proposals.scopes s ON s.id = c.scope
+        WHERE s.name = $2
+        ON CONFLICT DO NOTHING"
+      #[.bytes newCallerBytes, .bytes oldCallerBytes]
+    let enrollRows ← conn.queryCells
+      s!"SELECT e.request_id::text, e.generation::text, e.operation::text, encode(e.evidence, 'hex')
+        FROM {table}.proposal_enrollment e
+        JOIN hydra_grant_proposals.scopes s ON s.id = e.scope
+        WHERE s.name = $1"
+      #[.bytes oldCallerBytes]
+    for row in enrollRows do
+      let some reqId := row[0]?.join | throw (IO.userError "invalid proposal enrollment row")
+      let some gen := row[1]?.join | throw (IO.userError "invalid proposal enrollment row")
+      let some op := row[2]?.join | throw (IO.userError "invalid proposal enrollment row")
+      let some evHex := row[3]?.join | throw (IO.userError "invalid proposal enrollment row")
+      let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid proposal enrollment evidence" evHex)
+      let reencoded ← IO.ofExcept (PostgresAdmission.Enrollment.reencodeScope oldReg newReg text)
+      conn.execParams
+        s!"INSERT INTO {table}.proposal_enrollment (scope, request_id, generation, operation, evidence)
+          SELECT (SELECT id FROM hydra_grant_proposals.scopes WHERE name = $1),
+            $2::text::numeric, $3::text::numeric, $4::text::numeric, $5
+          ON CONFLICT DO NOTHING"
+        #[.bytes newCallerBytes, .text reqId, .text gen, .text op, .bytes reencoded.toUTF8]
 
 private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceReservation.Limit)
     (lane : ParsedLane) : IO Unit := do
-  let tx := (lane.queue.evaluator.ledger.connection psql).primaryTransaction
-  let oldPolicyPg := PgHex.ofBytes lane.oldPolicyBytes
-  let newPolicyPg := PgHex.ofBytes lane.newPolicyBytes
-  let oldHex := oldPolicyPg.raw
-  let newHex := newPolicyPg.raw
-  let evalLineageSql ← pgHexSql lane.queue.evaluator.ledgerHistory (some 16)
-  let oldPolicySql := oldPolicyPg.sqlBytea
-  let newPolicySql := newPolicyPg.sqlBytea
+  let evalSvc := lane.queue.evaluator.ledger.connection psql
+  let oldHex := Sql.encodeBlob lane.oldPolicyBytes
+  let newHex := Sql.encodeBlob lane.newPolicyBytes
+  let evalLineageBytes ← decodePgHexBytes lane.queue.evaluator.ledgerHistory (some 16)
   let oldRuleBytes := (toJson lane.oldRule).compress.toUTF8
   let oldLimitsBytes := (toJson oldLimits).compress.toUTF8
-  let sql := s!"
-    DO $lock_eval$ BEGIN
-      PERFORM 1 FROM {table}.pool WHERE singleton
-        AND uuid_send(lineage) = {evalLineageSql} FOR UPDATE;
-      IF NOT FOUND THEN
-        RAISE EXCEPTION 'missing evaluator pool for lane %/%', {PostgresSql.sqlUtf8Text lane.project}, {PostgresSql.sqlUtf8Text lane.jobset};
-      END IF;
-    END $lock_eval$;
-    INSERT INTO {table}.report_policy_history (policy, rule_json, destination_limits)
-      VALUES ({oldPolicySql}, {PostgresSql.sqlBytes oldRuleBytes}, {PostgresSql.sqlBytes oldLimitsBytes})
-      ON CONFLICT (policy) DO NOTHING;
-    DO $swap_policy$ BEGIN
-      IF EXISTS (SELECT 1 FROM {table}.report_policy WHERE singleton AND policy = {oldPolicySql}) THEN
-        UPDATE {table}.report_policy SET policy = {newPolicySql} WHERE singleton;
-      ELSIF NOT EXISTS (SELECT 1 FROM {table}.report_policy WHERE singleton AND policy = {newPolicySql}) THEN
-        RAISE EXCEPTION 'unexpected report policy for lane %/%', {PostgresSql.sqlUtf8Text lane.project}, {PostgresSql.sqlUtf8Text lane.jobset};
-      END IF;
-    END $swap_policy$;
-    SELECT CASE WHEN to_regclass('{table}.trigger_cursor') IS NULL THEN 'f' ELSE 't' END"
-  let hasTrig ← tx sql false
-  if hasTrig != "t" then return
-  let trigReply ← tx s!"SELECT COALESCE((SELECT json_agg(json_build_object(
-      'id', encode(id, 'hex'),
-      'scopeHex', encode(scope, 'hex'),
-      'revision', revision,
-      'markerHex', COALESCE(encode(marker, 'hex'), '')))
-    FROM {table}.trigger_cursor)::text, '[]')" false
-  let trigRows : Array CursorRow ← IO.ofExcept (PostgresSql.parseJsonAs trigReply)
-  let laneScope := (toJson (lane.project, lane.jobset)).compress
-  let mut updates : Array String := #[]
-  for row in trigRows do
-    let scopeBytes ← IO.ofExcept (PostgresSql.decodeHex "invalid trigger_cursor scope" row.scopeHex)
-    let (newScopeText, changed) ← IO.ofExcept (rewrapTriggerScope laneScope oldHex newHex scopeBytes)
-    if !changed then continue
-    let oldScopeText ← IO.ofExcept (PostgresSql.decodeUtf8 "invalid trigger_cursor scope" scopeBytes)
-    let newMarkerSql ← if row.markerHex.isEmpty then do
-      unless row.revision == 0 do
-        throw (IO.userError s!"trigger_cursor missing marker at revision {row.revision}")
-      pure "NULL"
-    else do
-      let markerText ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid trigger_cursor marker" row.markerHex)
-      let (markerScope, pos) : String × UInt64 × UInt64 ←
-        IO.ofExcept (fromJson? (← IO.ofExcept (Json.parse markerText)))
-      unless markerScope == oldScopeText do
-        throw (IO.userError "trigger_cursor marker scope disagrees with row scope")
-      let updated := (toJson (newScopeText, pos)).compress
-      pure (PostgresSql.sqlUtf8Bytes updated)
-    let rowIdSql ← pgHexSql row.id
-    updates := updates.push s!"
-      DO $upd_trig$ BEGIN
-        UPDATE {table}.trigger_cursor SET
-          scope = {PostgresSql.sqlUtf8Bytes newScopeText},
-          marker = CASE WHEN revision = 0 THEN NULL::bytea ELSE {newMarkerSql} END
-        WHERE id = {rowIdSql} AND revision = {row.revision};
-        IF NOT FOUND THEN RAISE EXCEPTION 'trigger_cursor advanced concurrently; retry group expansion'; END IF;
-      END $upd_trig$;"
-  if !updates.isEmpty then
-    PostgresSql.checkReply tx (String.intercalate "\n" updates.toList ++ "\nSELECT 'updated'")
-      "updated" s!"failed to update trigger_cursor for lane {lane.project}/{lane.jobset}"
+  evalSvc.session.withWrite fun conn => do
+    requirePrimaryConn conn
+    let some _ ← conn.queryOneRow?
+        s!"SELECT 1 FROM {table}.pool WHERE singleton AND uuid_send(lineage) = $1 FOR UPDATE"
+        #[.bytes evalLineageBytes]
+      | throw (IO.userError s!"missing evaluator pool for lane {lane.project}/{lane.jobset}")
+    conn.execParams
+      s!"INSERT INTO {table}.report_policy_history (policy, rule_json, destination_limits)
+        VALUES ($1, $2, $3) ON CONFLICT (policy) DO NOTHING"
+      #[.bytes lane.oldPolicyBytes, .bytes oldRuleBytes, .bytes oldLimitsBytes]
+    let some polRow ← conn.queryOneRow?
+        s!"SELECT encode(policy, 'hex') FROM {table}.report_policy WHERE singleton FOR UPDATE"
+      | throw (IO.userError s!"unexpected report policy for lane {lane.project}/{lane.jobset}")
+    let some curPolHex := polRow[0]?.join
+      | throw (IO.userError s!"unexpected report policy for lane {lane.project}/{lane.jobset}")
+    if curPolHex == oldHex then
+      conn.execParams
+        s!"UPDATE {table}.report_policy SET policy = $1 WHERE singleton"
+        #[.bytes lane.newPolicyBytes]
+    else if curPolHex != newHex then
+      throw (IO.userError s!"unexpected report policy for lane {lane.project}/{lane.jobset}")
+    let some trigCheck ← conn.queryOneRow?
+        s!"SELECT (to_regclass('{table}.trigger_cursor') IS NOT NULL)::text"
+      | throw (IO.userError "unexpected trigger_cursor check reply")
+    unless ← requirePgBool "trigger_cursor check reply" trigCheck[0]?.join do return
+    let trigRows ← conn.queryCells
+      s!"SELECT encode(id, 'hex'), encode(scope, 'hex'), revision::text, COALESCE(encode(marker, 'hex'), '')
+        FROM {table}.trigger_cursor FOR UPDATE"
+      #[]
+    let laneScope := (toJson (lane.project, lane.jobset)).compress
+    for row in trigRows do
+      let some idHex := row[0]?.join | throw (IO.userError "invalid trigger_cursor row")
+      let some scopeHex := row[1]?.join | throw (IO.userError "invalid trigger_cursor row")
+      let some rev := row[2]?.join | throw (IO.userError "invalid trigger_cursor row")
+      let mHex := (row[3]?.join).getD ""
+      let scopeBytes ← IO.ofExcept (PostgresSql.decodeHex "invalid trigger_cursor scope" scopeHex)
+      let (newScopeText, changed) ← IO.ofExcept (rewrapTriggerScope laneScope oldHex newHex scopeBytes)
+      if !changed then continue
+      let oldScopeText ← IO.ofExcept (PostgresSql.decodeUtf8 "invalid trigger_cursor scope" scopeBytes)
+      let markerParam ← if mHex.isEmpty then do
+        unless rev == "0" do
+          throw (IO.userError s!"trigger_cursor missing marker at revision {rev}")
+        pure Hydra.Sql.SqlParam.null
+      else do
+        let markerText ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid trigger_cursor marker" mHex)
+        let (markerScope, pos) : String × UInt64 × UInt64 ←
+          IO.ofExcept (fromJson? (← IO.ofExcept (Json.parse markerText)))
+        unless markerScope == oldScopeText do
+          throw (IO.userError "trigger_cursor marker scope disagrees with row scope")
+        if rev == "0" then pure Hydra.Sql.SqlParam.null
+        else pure (.bytes (toJson (newScopeText, pos)).compress.toUTF8)
+      let rowIdBytes ← decodePgHexBytes idHex
+      let some _ ← conn.queryOneRow?
+          s!"UPDATE {table}.trigger_cursor SET scope = $1, marker = $2::bytea
+            WHERE id = $3 AND revision = $4::text::bigint RETURNING 1"
+          #[.bytes newScopeText.toUTF8, markerParam, .bytes rowIdBytes, .text rev]
+        | throw (IO.userError "trigger_cursor advanced concurrently; retry group expansion")
 
 /-- Execute the fenced, resumable end-to-end group expansion across `managed`
 and every lane's evaluator ledger, returning the array of updated setup receipts. -/
@@ -603,17 +552,19 @@ public def expandGroup (psql : System.FilePath) (cfg : Config)
     IO Json := do
   let (dest, wireHistory, scope, oldClaimants, newClaimants, oldLimits, newLimits, lanes) ←
     IO.ofExcept (prepareLanes cfg validatePlacement)
-  let managedTx := (dest.ledger.connection psql).primaryTransaction
-  migrateManaged managedTx dest wireHistory scope oldClaimants newClaimants oldLimits newLimits lanes
+  let managedSvc := dest.ledger.connection psql
+  discard <| ResourceReservedPostgres.readActivationBarrierRo managedSvc.readTx
+  migrateManaged managedSvc dest wireHistory scope oldClaimants newClaimants oldLimits newLimits lanes
   for lane in lanes do
     migrateLane psql oldLimits lane
   let newW := HeldPage.window ⟨"hydra_resource_reserved", dest.ledgerHistory, pure ()⟩
     dest.pool newLimits 0 0 .managedWarm
-  let newBindSql ← pgHexSql (Sql.encodeBlob newW.binding)
-  PostgresSql.checkReply managedTx s!"
-    UPDATE {table}.group_migrations SET completed = true
-      WHERE to_binding = {newBindSql} AND to_claimants = {rosterSql newClaimants};
-    SELECT 'done'" "done" "failed to finalize group migration"
+  managedSvc.session.withWrite fun conn => do
+    requirePrimaryConn conn
+    conn.execParams
+      s!"UPDATE {table}.group_migrations SET completed = true
+        WHERE to_binding = $1 AND to_claimants = {rosterSql newClaimants}"
+      #[.bytes newW.binding]
   let updatedReceipts := lanes.map fun lane =>
     let updatedDest := (toJson dest).setObjVal! "resourceLimits" (toJson newLimits)
     let updatedQueue := (toJson lane.queue)

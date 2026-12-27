@@ -62,12 +62,6 @@ public def discoverPromotionRequest? (scope candidateWriter : String)
         watermark
       }
 
-/-- Observe the route authority for `scope` and derive the next promotion
-`Request` dynamically from its committed epoch. -/
-public def Provider.discoverRequest (provider : Provider) (scope candidateWriter : String) :
-    IO (Option Promotion.Request) := do
-  return discoverPromotionRequest? scope candidateWriter (← provider.observe scope)
-
 /-- Open an exact route authority for provisioning or promotion. SQL checks
 identity at each authoritative operation on the external backend. -/
 public def Provider.openStore (provider : Provider) : IO PromotionRoute.Store := do

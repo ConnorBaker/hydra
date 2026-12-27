@@ -4,8 +4,8 @@ public import Lean.Data.Json
 public import HydraFoundation.Hex
 
 /-! Error-accumulating applicative configuration validation (`Validate`), JSON
-object field combinators, canonical/tagged JSON helpers, path checks, `HexBytes`
-JSON instances, and `ReaderT`/`ExceptT` configuration runners. -/
+object field combinators, canonical JSON helpers, path checks, and `HexBytes`
+JSON instances. -/
 
 @[expose] public section
 
@@ -193,16 +193,6 @@ def decodeStrictObj {α : Type} (json : Json) (allowed : Array String)
     (allowNull : Bool := true) (sep : String := "; ") : Except String α :=
   decodeObj json (fun obj => checkFields obj allowed formatKey allowNull *> decode obj) sep
 
-/-- Validate a numeric TCP port in `1..65535`. -/
-def validatePort (port : Nat) (label : String := "port") : Validate String UInt16 :=
-  if 0 < port && port < UInt16.size then .ok port.toUInt16
-  else .fail s!"invalid {label}"
-
-/-- Decode a required JSON object field holding a numeric TCP port in `1..65535`. -/
-def portField (obj : JsonObj) (key : String) (label : String := key) : Validate String UInt16 :=
-  fieldWith obj key fun raw =>
-    (Validate.ofExcept (fromJson? (α := Nat) raw)).andThen fun n => validatePort n label
-
 /-- Error-accumulating JSON object decoder that records every declared field key
 so unknown keys are rejected automatically without a separate `allowed` list. -/
 structure SchemaObj (α : Type) where
@@ -246,10 +236,6 @@ def optField {α : Type} [FromJson α] (key : String) : SchemaObj (Option α) :=
 /-- Decode an optional field falling back to `default` when absent, and record `key`. -/
 def fieldD {α : Type} [FromJson α] (key : String) (default : α) : SchemaObj α :=
   ⟨#[key], fun obj => Hydra.Config.fieldD obj key default⟩
-
-/-- Decode a required numeric TCP port field in `1..65535` and record `key`. -/
-def portField (key : String) (label : String := key) : SchemaObj UInt16 :=
-  ⟨#[key], fun obj => Hydra.Config.portField obj key label⟩
 
 /-- Validate a parsed JSON object against `schema`, rejecting keys not recorded in `schema.keys`. -/
 def checkObj {α : Type} (schema : SchemaObj α) (obj : JsonObj)
@@ -299,69 +285,12 @@ def parseHostPort (raw : String) (label : String := "address") : Except String (
     throw s!"invalid {label} host"
   return (host, ← parsePort portText label)
 
-/-- Effectful configuration reader with typed failure. -/
-abbrev ConfigT (cfg : Type u) (ε : Type u) (m : Type u → Type v) :=
-  ReaderT cfg (ExceptT ε m)
-
-/-- Pure configuration reader with typed failure. -/
-abbrev ConfigM (cfg : Type u) (ε : Type u) :=
-  ReaderT cfg (Except ε)
-
-/-- Run a `ConfigT` computation against a parsed configuration. -/
-def runConfigT {cfg : Type u} {ε : Type u} {m : Type u → Type v} {α : Type u}
-    (action : ConfigT cfg ε m α) (config : cfg) : m (Except ε α) :=
-  (action.run config).run
-
-/-- Run a pure `ConfigM` computation against a parsed configuration. -/
-def runConfig {cfg : Type u} {ε : Type u} {α : Type u}
-    (action : ConfigM cfg ε α) (config : cfg) : Except ε α :=
-  action.run config
-
-/-- Run a `ConfigT cfg String IO` computation, lifting failures to `IO.userError`. -/
-def runConfigIO {cfg : Type} {α : Type}
-    (action : ConfigT cfg String IO α) (config : cfg) : IO α := do
-  IO.ofExcept (← (action.run config).run)
-
-/-- Lift an `Except` into `ExceptT`. -/
-def liftExcept {ε : Type u} {m : Type u → Type v} [Pure m] {α : Type u}
-    (e : Except ε α) : ExceptT ε m α :=
-  ExceptT.mk (pure e)
-
-/-- Lift a `Validate` result into `ExceptT` by rendering any errors. -/
-def fromValidate {ε : Type w} {σ : Type u} {m : Type u → Type v} [Pure m] {α : Type u}
-    (render : Array ε → σ) (v : Validate ε α) : ExceptT σ m α :=
-  liftExcept (v.toExcept render)
-
-/-- Fail with `err` in `ExceptT` unless `cond` holds. -/
-def require {ε : Type} {m : Type → Type v} [Monad m]
-    (cond : Bool) (err : ε) : ExceptT ε m Unit :=
-  if cond then pure () else throw err
-
-/-- Prefix any string error thrown by `action` with `label`. -/
-def withContext {m : Type → Type v} [Functor m] {α : Type}
-    (label : String) (action : ExceptT String m α) : ExceptT String m α :=
-  ExceptT.mk <| (fun
-    | .ok a => .ok a
-    | .error err => .error s!"{label}: {err}") <$> action.run
-
 /-- Whether `path` is absolute, NUL-free, and (unless `allowNewlines` is `true`)
 free of CR/LF characters. -/
 def isSafeAbsolutePath (path : System.FilePath) (allowNewlines : Bool := true) : Bool :=
   let text := path.toString
   path.isAbsolute && !text.contains '\x00' &&
     (allowNewlines || (!text.contains '\n' && !text.contains '\r'))
-
-/-- Validate that `path` satisfies `isSafeAbsolutePath`. -/
-def Validate.absolutePath (path : System.FilePath) (label : String := "path")
-    (allowNewlines : Bool := true) : Validate String System.FilePath :=
-  Validate.ensure (isSafeAbsolutePath path allowNewlines) s!"invalid {label}" path
-
-/-- Validate that every `(label, path)` entry satisfies `isSafeAbsolutePath`,
-accumulating failures across all invalid entries. -/
-def checkAbsolutePaths (paths : Array (String × System.FilePath))
-    (allowNewlines : Bool := true) : Validate String Unit :=
-  Validate.traverse (fun (label, path) => Validate.absolutePath path label allowNewlines) paths *>
-    .ok ()
 
 /-- Decode a value and require its canonical re-encoding via `encode` to equal `raw`. -/
 def decodeCanonical {α β : Type} [BEq α] (decode : α → Except String β) (encode : β → α)
@@ -382,16 +311,6 @@ def nestedObj {α : Type} (key : String) (schema : SchemaObj α)
     | .ok obj => schema.checkObj obj formatKey allowNull
     | .error err => .fail err
 
-/-- Decode a required field via `FromJson`, rejecting `null` and requiring its
-canonical JSON re-encoding (`toJson value == raw`) to match the input value. -/
-def canonicalField {α : Type} [FromJson α] [ToJson α] (key : String)
-    (message : String := "noncanonical encoding") : SchemaObj α :=
-  fieldWith key fun raw =>
-    if raw.isNull then .fail "null is not allowed"
-    else
-      Validate.ofExcept <|
-        Hydra.Config.decodeCanonical (fromJson? (α := α)) toJson raw message
-
 /-- Decode an optional field (`none` when absent; explicit `null` is rejected)
 via `FromJson`, requiring canonical JSON re-encoding (`toJson value == raw`)
 when present. -/
@@ -409,40 +328,6 @@ def optCanonicalField {α : Type} [FromJson α] [ToJson α] (key : String)
 
 end SchemaObj
 
-/-! Helpers for discriminated JSON object envelopes (`{ "<tagKey>": "<tag>", ... }`). -/
-namespace TaggedJson
-
-/-- Construct a JSON object carrying `tagKey : tag` followed by `fields`,
-filtering any duplicate `tagKey` entry from `fields` so the discriminator cannot be overridden. -/
-def mk (tag : String) (fields : List (String × Json) := [])
-    (tagKey : String := "type") : Json :=
-  Json.mkObj ((tagKey, Json.str tag) :: fields.filter (·.1 != tagKey))
-
-/-- Decode the string discriminator field at `tagKey`. -/
-def getTag (obj : JsonObj) (tagKey : String := "type") : Except String String :=
-  (field (α := String) obj tagKey).toExceptString
-
-/-- Parse `json` as an object, read its discriminator at `tagKey`, and dispatch to `decode`. -/
-def matchTag {α : Type} (json : Json) (decode : String → JsonObj → Except String α)
-    (tagKey : String := "type") : Except String α := do
-  let obj ← json.getObj?
-  let tag ← getTag obj tagKey
-  decode tag obj
-
-/-- Decode a tagged JSON object, requiring `tagKey` to match `expectedTag` and rejecting
-undeclared keys via `schema`. -/
-def decodeExact {α : Type} (expectedTag : String) (schema : SchemaObj α) (json : Json)
-    (tagKey : String := "type") (allowNull : Bool := true) (sep : String := "; ") :
-    Except String α := do
-  let obj ← json.getObj?
-  let tag ← getTag obj tagKey
-  unless tag == expectedTag do
-    throw s!"expected {tagKey} '{expectedTag}', got '{tag}'"
-  let full : SchemaObj α := SchemaObj.allow #[tagKey] *> schema
-  (full.checkObj obj (allowNull := allowNull)).toExceptString sep
-
-end TaggedJson
-
 /-- Parse JSON text and decode it with `FromJson`. -/
 def parseJson {α : Type} [FromJson α] (raw : String) : Except String α :=
   (Json.parse raw).bind fromJson?
@@ -450,17 +335,5 @@ def parseJson {α : Type} [FromJson α] (raw : String) : Except String α :=
 /-- Parse JSON text and decode it with `FromJson`, lifting errors to `IO.userError`. -/
 def parseJsonIO {α : Type} [FromJson α] (raw : String) : IO α :=
   IO.ofExcept (parseJson raw)
-
-/-- Read a file and decode its JSON contents, optionally verifying compact canonical
-re-encoding via `ToJson.toJson` and `Json.compress`. -/
-def readCanonicalJson {α : Type} [FromJson α] [ToJson α]
-    (path : System.FilePath) (label : String := "JSON file")
-    (checkCanonical : Bool := true) : IO α := do
-  let raw ← IO.FS.readFile path
-  let value ← parseJsonIO (α := α) raw
-  if checkCanonical then
-    unless (toJson value).compress == raw do
-      throw (IO.userError s!"noncanonical {label}")
-  return value
 
 end Hydra.Config

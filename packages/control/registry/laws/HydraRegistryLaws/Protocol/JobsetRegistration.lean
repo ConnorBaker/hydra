@@ -445,14 +445,6 @@ public inductive Provision (a : Allocation) :
   /-- Advance the active promotion state while preserving the installed policy binding. -/
   | advance {pin : ByteArray} {before after : AuthorityPromotion.State Input}
       (step : AuthorityPromotion.State.Step before after) : Provision a (some (pin, before)) (some (pin, after))
-/-- For a fixed installed policy binding `pin`, `Provision a` restricts
-`AuthorityPromotion.State.Step` via `ConstrainedStep`. -/
-@[expose] public def pinProjection (a : Allocation) (pin : ByteArray) :
-    AuthorityPromotion.MonotoneProjection (AuthorityPromotion.State Input) Input where
-  project := id
-  step := fun before after => Provision a (some (pin, before)) (some (pin, after))
-  refines := fun step => by cases step with | advance h => exact .single h
-
 omit [DecidableEq Scope] [DecidableEq Trigger] [DecidableEq Request] in
 /-- Any `Provision` step from an installed binding is a `ConstrainedStep` preserving that binding. -/
 public theorem Provision.toConstrained {pin : ByteArray} {before after : AuthorityPromotion.State Input}

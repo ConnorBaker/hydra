@@ -431,14 +431,6 @@ def CallError.message : CallError → String
   | .status errStatus => s!"gRPC status {errStatus.code.toUInt32}: {errStatus.message}"
   | .invalidReply message => message
 
-/-- Map a non-transport `CallError` to the pure request/reply failure cause.
-Transport errors represent a cut (no failure observation of the call). -/
-def CallError.toFailure? : CallError → Option Hydra.Protocol.RequestReply.Failure
-  | .invalidRequest _ => some .invalidRequest
-  | .transport _ => none
-  | .status _ => some .rejected
-  | .invalidReply _ => some .invalidReply
-
 /-- Execute a checked unary call action and classify transport errors,
 non-OK gRPC statuses, and framing or payload decoding failures using `CallError`. -/
 def receiveChecked {α : Type}
@@ -502,14 +494,6 @@ def UnaryEndpoint.receiveCheckedBefore {α : Type} (spec : UnaryEndpoint)
     (resolve : AddressResolver := systemResolve) : IO (Except UnaryError α) :=
   UnaryEndpoint.receiveChecked
     (spec.callCheckedBefore endpoint deadline request authority resolve) decode
-
-/-- Send one unary request on an owned connection to an already-resolved IPv4 address
-before `deadline`, verify response framing, and decode the reply payload. -/
-def UnaryEndpoint.receiveCheckedAddressBefore {α : Type} (spec : UnaryEndpoint)
-    (host : String) (address : SocketAddressV4) (deadline : Nat) (request : ByteArray)
-    (decode : ByteArray → Except String α) : IO (Except UnaryError α) :=
-  UnaryEndpoint.receiveChecked
-    (spec.callCheckedAddressBefore host address deadline request) decode
 
 /-- Serve a unary gRPC server over cleartext HTTP/2 with an encoded request
 size limit enforced before peer half-close. -/

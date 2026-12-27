@@ -522,16 +522,6 @@ private def GroupHeader (l : GroupLink) (scope : String) (token : ByteArray)
     ResourceReservedPostgres.Decision.read (reader link) e.config.pin e.config.pool e.config.limits
       call .ordinary c = .ok view u
 
-/-- The original enrollment, replacement winner and immutable delivery
-refer to the same trigger. The physical producer comes from the successor.
-The destination observation checks every index under the original rule. -/
-public def GroupAssociated (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
-    (placement : EvaluationEnrollment.Placement) (original target : JournalAuthority.Id)
-    (p : Producer) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
-  ∃ link trigger call expected view u,
-    GroupHeader l scope token placement original link trigger call expected view s u ∧
-    GroupAssociatedFetched link render trigger call expected view original target p item key u t
-
 private theorem inspectedGroupFetched {link render trigger call expected view original target p item key s t}
     (ok : inspectGroupFetched link render none trigger call expected view original target s =
       .ok (some (p, some (item, key))) t) :

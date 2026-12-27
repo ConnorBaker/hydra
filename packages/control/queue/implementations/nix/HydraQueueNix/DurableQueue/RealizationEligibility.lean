@@ -92,19 +92,6 @@ private def withheldWith (log : String → IO Unit) (call : Call UInt64 UInt64 S
 private def withheld (call : Call UInt64 UInt64 String) : BaseIO Bool :=
   withheldWith IO.eprintln call
 
-/-- A failed check withholds only this offer, using a configurable log sink.
-Evaluation invocations are in a separate key range and do not require a
-realization observation. -/
-public def Policy.allowsWithLog (log : String → IO Unit) (policy : Policy)
-    (first : UInt64) (call : Call UInt64 UInt64 String) : IO Bool := do
-  if call.key.request < first then return true
-  match policy.select call with
-  | .error _ => withheldWith log call
-  | .ok selected =>
-    match ← (policy.resolve selected.launch selected.source).toBaseIO with
-    | .ok _ => return true
-    | .error _ => withheldWith log call
-
 /-- A failed check withholds only this offer. Evaluation invocations are
 in a separate key range and do not require a realization observation. -/
 public def Policy.allows (policy : Policy) (first : UInt64) (call : Call UInt64 UInt64 String) : IO Bool := do

@@ -74,22 +74,17 @@ private theorem held_step {after anchor : String} {cut : UInt64} {limit : Nat}
          lo ≤ through ∧ heldPage exe db through none limit lo pin w = .ok rows t)) := by
   have parsed := markerFields_eq fields
   apply Triple.of_ok ok; unfold heldRound checkLimit grantRound heldUpper markerText
-  set_option experimental.vcgen true in
-  vcgen <;> subst_vars <;>
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;>
     (cases ‹(_, _) = (_, next)›; rw [parsed] at ‹_ = Except.ok _›; cases ‹_ = Except.ok _›; obtain ⟨rfl⟩ := anchor_token ‹_›)
   · cases Array.isEmpty_iff.mp ‹_›; obtain ⟨_, eq, ge⟩ := upper _ _ _ ‹_› ‹_›; cases eq
     exact (Nat.not_lt_of_ge (UInt64.le_iff_toNat_le.mp ge) (UInt64.lt_iff_toNat_lt.mp ‹_›)).elim
-  · exact ⟨_, _, _, ‹_›, rfl, .inr ⟨Array.isEmpty_iff.mp ‹_›, _, ‹_›,
-      UInt64.le_iff_toNat_le.mpr (Nat.le_of_not_lt fun h => ‹¬_ < lo› (UInt64.lt_iff_toNat_lt.mpr h)), ‹_›⟩⟩
+  · exact ⟨_, _, _, ‹_›, rfl, .inr ⟨Array.isEmpty_iff.mp ‹_›, _, ‹_›, UInt64.le_iff_toNat_le.mpr (Nat.le_of_not_lt fun h => ‹¬_ < lo› (UInt64.lt_iff_toNat_lt.mpr h)), ‹_›⟩⟩
   · cases Array.isEmpty_iff.mp ‹_›; obtain ⟨_, eq, _⟩ := upper _ _ _ ‹_› ‹_›; exact (‹∀ t, _ = some t → False› _ eq).elim
   · exact ⟨_, _, _, ‹_›, rfl, .inl ⟨mt Array.isEmpty_iff.mpr ‹_›, rfl, rfl, rfl⟩⟩
 
 variable {K : Type} [LinearOrder K]
 
-/-- A positive page limit and marker comparison lift the held scan to
-the revisit bound. The order key must implement the ledger's tuple order.
-Supply exact SQL observations only until the first hit. The upper-bound
-snapshot and the fresh page have independent visibility obligations. -/
+/-- A positive page limit and marker comparison lift the held scan to the revisit bound. -/
 public theorem held_progress
     (key : String → K) (bottom : K) (target : RecordedGrant) (possible : Finset K)
     (limit : Nat → Nat) (marker anchor : Nat → String) (cut : Nat → UInt64)
@@ -154,7 +149,9 @@ public theorem held_progress
         exact .inr ⟨exactRows.symm, by rw [(moves someRows).2]; exact greatest.2 mem, present, equal⟩
     · simp only [old, newRows, size, result, h, ↓reduceIte, show pos (n + 1) = hit by simp [pos, h]]
       refine ⟨by simp [advance], by simp, ?_⟩
-      by_cases lt : pos n < hit <;> [left; right] <;> simp [page, pending, lt, show bottom < hit from low, eligible, show bound + 1 < n + 1 by omega]
+      by_cases lt : pos n < hit
+      · left; simp [page, pending, lt, eligible, show bound + 1 < n + 1 by omega]
+      · right; simp [page, pending, lt, show bottom < hit from low, eligible, show bound + 1 < n + 1 by omega]
   have hbound n k (mem : k ∈ old n ++ newRows n) : k ∈ possible := by
     by_cases h : n ≤ bound <;> [exact (supplied n h).2.1 k (by simpa [old, newRows, h] using mem); exact (by simpa [old, newRows, h] using mem : k = hit) ▸ inRange]
   have hord n : (old n).Pairwise (· < ·) ∧ (newRows n).Pairwise (· < ·) := by
@@ -164,13 +161,12 @@ public theorem held_progress
     fun n h => by rcases (casesAt n).2.2 with ⟨eq, _⟩ | ⟨_, _⟩; rw [← eq] at h ⊢; exact (casesAt n).1 h; contradiction⟩
   obtain ⟨n, _, empty, prior, _⟩ := coverage_at_finite_cut oldSweep.possible oldSweep.visible
     oldSweep.cursor oldSweep.limit oldSweep.bounded oldSweep.ordered oldSweep.positive oldSweep.step
-  have restart : eligible (n + 1) ∧ hit ∈ newRows n ∧ result n = page id bottom (size n) (newRows n) := by
-    rcases (casesAt n).2.2 with ⟨_, someRows, _⟩ | ⟨_, good⟩ <;> [exact (someRows empty).elim; exact good]
+  have restart := (casesAt n).2.2.resolve_left fun ⟨_, ne, _⟩ => ne empty
   have above (i : Nat) : eligible (n + i + 1) := by
-    induction i with | zero => exact restart.1 | succ i ih => rcases (casesAt (n + i + 1)).2.2 with ⟨_, _, keep⟩ | ⟨_, now, _⟩ <;> [exact keep ih; exact now]
+    induction i with | zero => exact restart.2.1 | succ i ih => rcases (casesAt (n + i + 1)).2.2 with ⟨_, _, keep⟩ | ⟨_, now, _⟩ <;> [exact keep ih; exact now]
   have returned i (h : page id (Nat.casesOn i bottom (fun j => pos (n + j + 1))) (size (n + i)) (Nat.casesOn i (newRows n) (fun j => old (n + j + 1))) ≠ []) :
       result (n + i) = page id (Nat.casesOn i bottom (fun j => pos (n + j + 1))) (size (n + i)) (Nat.casesOn i (newRows n) (fun j => old (n + j + 1))) := by
-    cases i with | zero => exact restart.2.2 | succ i => rcases (casesAt (n + i + 1)).2.2 with ⟨same, _⟩ | ⟨none, _⟩ <;> [exact same; exact (h none).elim]
+    cases i with | zero => exact restart.2.2.2 | succ i => rcases (casesAt (n + i + 1)).2.2 with ⟨same, _⟩ | ⟨none, _⟩ <;> [exact same; exact (h none).elim]
   let nextSweep : Sweep K := ⟨possible, fun i => Nat.casesOn i (newRows n) (fun j => old (n + j + 1)),
     fun i => Nat.casesOn i bottom (fun j => pos (n + j + 1)), fun i => size (n + i),
     fun i k h => by cases i <;> [exact hbound n k (List.mem_append_right _ h); exact hbound (n + _ + 1) k (List.mem_append_left _ h)],
@@ -179,7 +175,7 @@ public theorem held_progress
       obtain ⟨k, last⟩ := Option.ne_none_iff_exists'.mp (mt List.getLast?_eq_none_iff.mp h)
       change pos (n + i + 1) = advance id (Nat.casesOn i bottom (fun j => pos (n + j + 1))) _; rw [move]; simp [advance, last]⟩
   obtain ⟨l, m, stop, before, _, found, beforeBound⟩ := Sweep.held_revisit oldSweep nextSweep hit low fun i h => by
-    cases i <;> [exact restart.2.1; exact (casesAt _).2.1 (above _) h]
+    cases i <;> [exact restart.2.2.1; exact (casesAt _).2.1 (above _) h]
   have : l = n := le_antisymm (le_of_not_gt fun lt => before n lt empty) (le_of_not_gt fun lt => prior l lt stop)
   subst l; have h : n + m ≤ bound := by simpa [oldSweep, nextSweep, pos, bound] using beforeBound
   have ne : page id (Nat.casesOn m bottom (fun j => pos (n + j + 1))) (size (n + m)) (Nat.casesOn m (newRows n) (fun j => old (n + j + 1))) ≠ [] :=
@@ -190,8 +186,7 @@ public theorem held_progress
 omit [LinearOrder K] in
 private theorem held_first_hit [LinearOrder K] (key : String → K) (target : RecordedGrant)
     (bound start : Nat) (rows : Nat → Array RecordedGrant)
-    (distinguish : ∀ g : RecordedGrant, key g.anchor = key target.anchor →
-      g.call.key = target.call.key ∧ g.call.operation = target.call.operation)
+    (distinguish : ∀ g : RecordedGrant, key g.anchor = key target.anchor → g.call.key = target.call.key ∧ g.call.operation = target.call.operation)
     (found : ∃ first ≤ bound, ∃ g ∈ rows (start + first), g.call.key = target.call.key ∧ g.call.operation = target.call.operation)
     (identify : ∀ d row, row ∈ rows (start + d) → row.call.key = target.call.key → row.call.operation = target.call.operation → row = target) :
     ∃ d ≤ bound, target ∈ rows (start + d) ∧ ∀ n < d, key target.anchor ∉ (rows (start + n)).toList.map (fun r => key r.anchor) := by
@@ -276,10 +271,7 @@ variable (c : Cold)
 /-- The protected inventory in the SQL ordering, starting at a row offset. -/
 @[expose] public def page (offset : Nat) := ((c.roster.drop offset).take c.size).toArray
 
-/-- Finite evidence through call n. Require exact ordered SQL snapshots
-on the actual read paths, including the maximum at the first read.
-The next observation must see the preceding marker. Successful IO alone
-does not imply that handoff. -/
+/-- Finite evidence through call n with exact ordered SQL snapshots and handoff. -/
 public structure Stable (n : Nat) : Prop where
   /-- Nonempty page budget. -/
   positive : 0 < c.size
@@ -329,8 +321,7 @@ private theorem Stable.pages (s : c.Stable n) (enough : n * c.size < c.roster.le
     have saved : (c.window (i+1)).cursor.after = some (markerText c.roster[j].anchor c.upper) := by rw [s.handoff i h, (ih (by omega)).2, back, Option.map_some]
     rw [saved] at ok
     have nonempty v (e : heldPage c.exe c.db c.upper (some c.roster[j].anchor) c.size c.lo (some c.pin) (c.window (i+1)).readAt = .ok #[] v) : False := by
-      have eq := congrArg Array.size (s.suffix i h j hj _ _ saved e).symm
-      simp only [page, List.size_toArray, List.length_take, List.length_drop] at eq; change min _ _ = 0 at eq; unfold j at eq; omega
+      have eq := congrArg Array.size (s.suffix i h j hj _ _ saved e).symm; simp only [page, List.size_toArray, List.length_take, List.length_drop] at eq; change min _ _ = 0 at eq; unfold j at eq; omega
     obtain ⟨_, _, _, got, marker, cases⟩ := held_step (fun v _ _ e _ => (nonempty v e).elim) (s.codec _ (List.getElem_mem hj)) ok
     rcases cases with ⟨_, eq, rfl, _⟩ | ⟨_, _⟩
     · rw [marker, eq, s.suffix i h j hj _ _ saved got, show j+1 = (i+1)*c.size by rw [Nat.succ_mul]; unfold j; omega]; exact ⟨rfl, rfl⟩
@@ -419,8 +410,7 @@ open Cslib Filter Controller.NamedRealizationConsumer CausalAdmission
 local notation "Journal" => GrantRecovery.State UInt64 UInt64 String
 variable {K : Type} [LinearOrder K]
 
-/-- Core SQL responses and ordered snapshots for one held scan, parameterized
-by `(ledgerPath, batchSize)` independently of evaluation vs realization config. -/
+/-- Core SQL responses and ordered snapshots for one held scan. -/
 public structure HeldScan (K : Type) (ledgerPath : System.FilePath) (batchSize : Nat) where
   /-- Configured SQLite executable. -/
   exe : System.FilePath
@@ -458,8 +448,7 @@ public structure HeldScan (K : Type) (ledgerPath : System.FilePath) (batchSize :
     (s : HeldScan K ledgerPath batchSize) (target : RecordedGrant) (start : Nat) (possible : Finset K) :=
   (possible.filter (s.key (s.anchor start) < ·)).card + (possible.filter (· < s.key target.anchor)).card
 
-/-- Exact successful reads and faithful marker transfer through the first
-hit or the finite budget, whichever comes first. -/
+/-- Exact successful reads and marker transfer through the first hit or finite budget. -/
 @[expose] public def HeldScan.Wins {ledgerPath : System.FilePath} {batchSize : Nat}
     (s : HeldScan K ledgerPath batchSize) (target : RecordedGrant) (start : Nat) (possible : Finset K) : Prop :=
   let hit := s.key target.anchor; let request := target.call.key.request.toNat
@@ -481,8 +470,7 @@ hit or the finite budget, whichever comes first. -/
         (heldPage s.exe ledgerPath r none batchSize s.lo (some s.pin) w = .ok (s.rows i) t →
           out i = page id s.bottom batchSize (s.fresh i) ∧ hit ∈ s.fresh i))
 
-/-- A successful pinned call at this index, with the supplied rows and
-the returned marker. Winning its cursor update is an external premise. -/
+/-- A successful pinned call at this index with supplied rows and marker. -/
 @[expose] public def HeldScan.Read {ledgerPath : System.FilePath} {batchSize : Nat}
     (s : HeldScan K ledgerPath batchSize) (i : Nat) : Prop :=
   ∃ u t, heldRound s.exe ledgerPath s.hi (some (s.marker i)) batchSize s.lo (some s.pin) u =
@@ -510,70 +498,39 @@ public theorem HeldScan.Wins.first_row_of {ledgerPath : System.FilePath} {batchS
 /-- The SQL responses and ordered snapshots supplied for one held scan.
 Each index counts one successful call winning the marker comparison. -/
 public structure Scan (K : Type) where
-  /-- Configured SQLite executable. -/
-  exe : System.FilePath
   /-- Fixed queue, ledger path and realization routes. -/
   config : Config
-  /-- Reservation lineage checked by inventory reads. -/
-  pin : LedgerLineage
-  /-- Inclusive lower request bound. -/
-  lo : UInt64
-  /-- Inclusive upper request bound. -/
-  hi : UInt64
-  /-- Order embedding of the SQL anchor tuples. -/
-  key : String → K
-  /-- Starting cursor before every eligible tuple. -/
-  bottom : K
-  /-- Realization batch bound checked at startup. -/
-  batch : 0 < config.realizationBatch.getD 8 ∧ config.realizationBatch.getD 8 ≤ 32
-  /-- Saved marker at each call. -/
-  marker : Nat → String
-  /-- Decoded exclusive tuple position. -/
-  anchor : Nat → String
-  /-- Decoded inclusive round bound. -/
-  cut : Nat → UInt64
-  /-- Ordered snapshot used for the suffix. -/
-  suffix : Nat → List K
-  /-- Ordered snapshot at a restart. -/
-  fresh : Nat → List K
-  /-- Held request numbers at the separate maximum read. -/
-  requests : Nat → Set Nat
-  /-- Page returned to the realization consumer. -/
-  rows : Nat → Array RecordedGrant
-  /-- Marker returned with the page. -/
-  next : Nat → Option String
+  /-- Underlying parameterized held scan state and SQL responses. -/
+  toHeldScan : HeldScan K config.ledger (config.realizationBatch.getD 8)
 
-/-- Project a realization `Scan` onto the parameterized `HeldScan`. -/
-@[expose] public def Scan.toHeldScan (s : Scan K) :
-    HeldScan K s.config.ledger (s.config.realizationBatch.getD 8) where
-  exe := s.exe
-  pin := s.pin
-  lo := s.lo
-  hi := s.hi
-  key := s.key
-  bottom := s.bottom
-  batch := s.batch
-  marker := s.marker
-  anchor := s.anchor
-  cut := s.cut
-  suffix := s.suffix
-  fresh := s.fresh
-  requests := s.requests
-  rows := s.rows
-  next := s.next
+section ScanProj
+variable (s : Scan K)
+public abbrev Scan.exe := s.toHeldScan.exe
+public abbrev Scan.pin := s.toHeldScan.pin
+public abbrev Scan.lo := s.toHeldScan.lo
+public abbrev Scan.hi := s.toHeldScan.hi
+public abbrev Scan.key := s.toHeldScan.key
+public abbrev Scan.bottom := s.toHeldScan.bottom
+public abbrev Scan.batch := s.toHeldScan.batch
+public abbrev Scan.marker := s.toHeldScan.marker
+public abbrev Scan.anchor := s.toHeldScan.anchor
+public abbrev Scan.cut := s.toHeldScan.cut
+public abbrev Scan.suffix := s.toHeldScan.suffix
+public abbrev Scan.fresh := s.toHeldScan.fresh
+public abbrev Scan.requests := s.toHeldScan.requests
+public abbrev Scan.rows := s.toHeldScan.rows
+public abbrev Scan.next := s.toHeldScan.next
+end ScanProj
 
 /-- Count calls before a guaranteed revisit from the saved cursor. -/
 @[expose] public def Scan.delay (s : Scan K) (target : RecordedGrant) (start : Nat) (possible : Finset K) :=
   s.toHeldScan.delay target start possible
 
-/-- Exact successful reads and faithful marker transfer through the first
-hit or the finite budget, whichever comes first. An empty suffix and its
-fresh read still count as one call. -/
+/-- Exact successful reads and marker transfer through the first hit or finite budget. -/
 @[expose] public def Scan.Wins (s : Scan K) (target : RecordedGrant) (start : Nat) (possible : Finset K) : Prop :=
   s.toHeldScan.Wins target start possible
 
-/-- The original comparison is immutable. Every returned row must be
-backed by its full receipt on an extension of the same protected history. -/
+/-- Every returned row is backed by its immutable receipt on the same protected history. -/
 @[expose] public def Scan.Authentic (s : Scan K) (target : RecordedGrant) : Prop :=
   ∃ history : Nat → Journal,
     (history 0).records (target.call.key, target.call.operation) = some ⟨target.call.request, .granted target.assignment⟩ ∧
@@ -582,8 +539,7 @@ backed by its full receipt on an extension of the same protected history. -/
 
 variable {s : Scan K} {target : RecordedGrant} {start : Nat} {possible : Finset K}
 
-/-- A successful pinned call at this index, with the supplied rows and
-the returned marker. Winning its cursor update is an external premise. -/
+/-- A successful pinned call at this index with supplied rows and marker. -/
 @[expose] public def Scan.Read (s : Scan K) (i : Nat) : Prop :=
   s.toHeldScan.Read i
 
@@ -645,19 +601,30 @@ public theorem Scan.Wins.contact (seen : s.Wins target start possible) (auth : s
   let ⟨d, bound, read, mem⟩ := seen.exact_row auth
   ⟨d, bound, read, mem, s.contact_of_mem mem opened routed selected (ready _ bound)⟩
 
-/-- Compare ordered page keys at corresponding offsets, through the
-first target page of either window. Later arrivals can change the suffix.
-Only the order keys must agree. Each winning window independently needs
-SQL and cursor evidence, and both use the same protected history. -/
+/-- Compare ordered page keys at corresponding offsets through the first target page. -/
 @[expose] public def Scan.Matching (s : Scan K) (target : RecordedGrant) (start gap : Nat) (left right : Finset K) : Prop :=
   let keys := fun i => (s.rows i).toList.map (fun r => s.key r.anchor)
   ∀ n ≤ min (s.delay target start left) (s.delay target (start+gap) right),
     (∀ j < n, s.key target.anchor ∉ keys (start+j)) → (∀ j < n, s.key target.anchor ∉ keys (start+gap+j)) →
     keys (start+n) = keys (start+gap+n)
 
-/-- Complementary service on matching pages suffices even if neither
-window has uninterrupted service. Recover the exact same grant on both
-reads and discharge contact on at least one of them. -/
+private theorem Scan.Wins.paired_raw {gap : Nat} {other : Finset K}
+    (seen : s.Wins target start possible) (again : s.Wins target (start+gap) other)
+    (same : s.Matching target start gap possible other) (auth : s.Authentic target) :
+    ∃ d ≤ min (s.delay target start possible) (s.delay target (start+gap) other),
+      s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧ s.Read (start+gap+d) ∧ target ∈ s.rows (start+gap+d) := by
+  obtain ⟨i, hi, read, mem, before⟩ := seen.first_row auth; obtain ⟨j, hj, read', mem', before'⟩ := again.first_row auth
+  have keys := same (min i j) (min_le_min hi hj)
+    (fun _ h => before _ (lt_of_lt_of_le h (min_le_left ..))) (fun _ h => before' _ (lt_of_lt_of_le h (min_le_right ..)))
+  dsimp only at keys
+  have eq : i = j := by
+    rcases lt_trichotomy i j with lt | rfl | gt
+    · rw [min_eq_left lt.le] at keys; exact (before' i lt (keys ▸ List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem, rfl⟩)).elim
+    · rfl
+    · rw [min_eq_right gt.le] at keys; exact (before j gt (keys.symm ▸ List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem', rfl⟩)).elim
+  subst j; exact ⟨i, le_min hi hj, read, mem, read', mem'⟩
+
+/-- Complementary service on matching pages recovers the grant and discharges contact. -/
 public theorem Scan.Wins.paired {gap : Nat} {other : Finset K}
     (seen : s.Wins target start possible) (again : s.Wins target (start+gap) other)
     (same : s.Matching target start gap possible other) (auth : s.Authentic target)
@@ -669,17 +636,9 @@ public theorem Scan.Wins.paired {gap : Nat} {other : Finset K}
     ∃ d ≤ min (s.delay target start possible) (s.delay target (start+gap) other),
       s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧ s.Read (start+gap+d) ∧ target ∈ s.rows (start+gap+d) ∧
       (Held.contact (s.pages clients interpret) (s.key target.anchor) c available (start+d) = true ∨
-        Held.contact (s.pages clients interpret) (s.key target.anchor) c available (start+gap+d) = true) := by
-  obtain ⟨i, hi, read, mem, before⟩ := seen.first_row auth; obtain ⟨j, hj, read', mem', before'⟩ := again.first_row auth
-  have keys := same (min i j) (min_le_min hi hj)
-    (fun _ h => before _ (lt_of_lt_of_le h (min_le_left ..))) (fun _ h => before' _ (lt_of_lt_of_le h (min_le_right ..)))
-  dsimp only at keys
-  have eq : i = j := by
-    rcases lt_trichotomy i j with lt | rfl | gt
-    · rw [min_eq_left lt.le] at keys; exact (before' i lt (keys ▸ List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem, rfl⟩)).elim
-    · rfl
-    · rw [min_eq_right gt.le] at keys; exact (before j gt (keys.symm ▸ List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem', rfl⟩)).elim
-  subst j; exact ⟨i, le_min hi hj, read, mem, read', mem', (service i (le_min hi hj)).imp
+        Held.contact (s.pages clients interpret) (s.key target.anchor) c available (start+gap+d) = true) :=
+  let ⟨d, le, read, mem, read', mem'⟩ := seen.paired_raw again same auth
+  ⟨d, le, read, mem, read', mem', (service d le).imp
     (s.contact_of_mem mem opened routed selected) (s.contact_of_mem mem' opened routed selected)⟩
 
 /-- One way to obtain complementary service. Count winning reads, starting
@@ -691,31 +650,6 @@ private theorem alternating_pair {gap : Nat} (odd : gap % 2 = 1)
     Nat.rec (by simpa using alternates (start+d)) fun n ih => by
       rw [show start+d+(2*(n+1)+1) = start+d+(2*n+1)+1+1 by omega, alternates, alternates, Bool.not_not, ih]
   rw [show start+gap+d = start+d+(2*(gap/2)+1) by omega, flip]; cases available (start+d) <;> simp
-
-/-- Under alternating service, arbitrarily late matching windows an odd
-number of winning reads apart yield repeated target rows on available steps. -/
-private theorem Scan.recurring_pairs_raw (auth : s.Authentic target) (alternates : ∀ t, available (t+1) = !available t)
-    (windows : ∃ᶠ i in atTop, ∃ gap left right, gap % 2 = 1 ∧ s.Wins target i left ∧
-      s.Wins target (i+gap) right ∧ s.Matching target i gap left right) :
-    ∃ᶠ t in atTop, s.Read t ∧ target ∈ s.rows t ∧ available t = true := by
-  refine frequently_atTop.mpr fun n => ?_
-  obtain ⟨i, later, gap, left, right, odd, seen, again, same⟩ := frequently_atTop.mp windows n
-  obtain ⟨a, ha, readA, memA, beforeA⟩ := seen.first_row auth
-  obtain ⟨b, hb, readB, memB, beforeB⟩ := again.first_row auth
-  have keys := same (min a b) (min_le_min ha hb)
-    (fun _ h => beforeA _ (lt_of_lt_of_le h (min_le_left ..)))
-    (fun _ h => beforeB _ (lt_of_lt_of_le h (min_le_right ..)))
-  dsimp only at keys
-  have eq : a = b := by
-    rcases lt_trichotomy a b with lt | rfl | gt
-    · rw [min_eq_left lt.le] at keys
-      exact (beforeB a lt (keys ▸ List.mem_map.mpr ⟨_, Array.mem_toList_iff.mpr memA, rfl⟩)).elim
-    · rfl
-    · rw [min_eq_right gt.le] at keys
-      exact (beforeA b gt (keys.symm ▸ List.mem_map.mpr ⟨_, Array.mem_toList_iff.mpr memB, rfl⟩)).elim
-  subst b
-  exact (alternating_pair odd alternates i a).elim
-    (fun h => ⟨i+a, by omega, readA, memA, h⟩) (fun h => ⟨i+gap+a, by omega, readB, memB, h⟩)
 
 /-- Under alternating service, arbitrarily late matching windows an odd
 number of winning reads apart give repeated contacts. No report or release
@@ -733,25 +667,6 @@ public theorem Scan.recurring_pairs (auth : s.Authentic target) (opened : s.conf
   · exact ⟨i+d, by omega, read, mem, hit⟩
   · exact ⟨i+gap+d, by omega, read', mem', hit⟩
 
-/-- Discharge the polling premise for one continuously pending dispatch.
-Assume arbitrarily late windows of winning calls with service through the
-target call and a policy-accepted report that stays available once seen. -/
-private theorem Scan.continuing {run : ωSequence (Scope R)}
-    {report : ωSequence (Candidate → Option Outcome)} {accept : Work → Outcome → Bool}
-    (opened : s.config.clients connect = .ok clients)
-    (routed : target.call.request.claimant ∈ s.config.realizationWorkers.map Route.claimant)
-    (selected : target.selection interpret = some c)
-    (fair : (∀ t, (run t).completion.pendingDispatch c.key = some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩) →
-      s.Authentic target ∧
-      (∃ᶠ i in atTop, ∃ cut, s.Wins target i cut ∧ ∀ d ≤ s.delay target i cut, available (i+d) = true) ∧
-      (∃ t o, report t c = some o ∧ accept c.work o = true) ∧
-      (∀ t o, report t c = some o → accept c.work o = true → report (t+1) c = some o)) :
-    Continuing accept c run (Held.contact (s.pages clients interpret) (s.key target.anchor) c available) report := by
-  intro pending; obtain ⟨auth, often, ⟨t, o, result, ok⟩, keep⟩ := fair pending
-  refine ⟨frequently_atTop.mpr fun n => ?_, eventually_atTop.mpr ⟨t, fun i later => ⟨o, Nat.le_induction result (fun j _ ih => keep j o ih ok) i later, ok⟩⟩⟩
-  obtain ⟨i, _, cut, win, ready⟩ := frequently_atTop.mp often n
-  obtain ⟨d, _, _, _, hit⟩ := win.contact auth opened routed selected ready; exact ⟨i+d, by omega, hit⟩
-
 /-- At any contact, the full original comparison can be recovered from
 its immutable receipt, even if interpretation forgets descriptor details. -/
 public theorem Scan.Authentic.row {i : Nat} (auth : s.Authentic target) (selected : target.selection interpret = some c)
@@ -764,44 +679,6 @@ public theorem Scan.Authentic.row {i : Nat} (auth : s.Authentic target) (selecte
     cases desc : interpret g.call.request.descriptor <;> simp [RecordedGrant.selection, guard, desc] at h; split at h <;> simp at h; subst c; exact ⟨rfl, rfl⟩
   obtain ⟨k, op⟩ := pos row selectionEq; obtain ⟨k', op'⟩ := pos target selected
   exact ⟨(auth.identify mem (k.trans k'.symm) (UInt64.toNat_inj.mp (op.trans op'.symm))) ▸ mem, hit.2⟩
-
-open GrantAuthorization (Live)
-
-/-- Each roster member has a decision backed by a successful pinned read
-containing its exact grant on one protected SQLite history. The provider
-must justify winning cursor updates and relate the serialized authority
-steps to the SQL reads, including concurrent completions on one page. -/
-private theorem Scan.stable_roster {run : ωSequence (Scope R)}
-    {report : ωSequence (Candidate → Option Outcome)} {accept : Work → Outcome → Bool}
-    {ctx : Context R} {roster : Set Candidate}
-    (finite : roster.Finite) (grant : Candidate → RecordedGrant) (service : Candidate → ωSequence Bool)
-    (opened : s.config.clients connect = .ok clients)
-    (routed : ∀ c ∈ roster, (grant c).call.request.claimant ∈ s.config.realizationWorkers.map Route.claimant)
-    (selected : ∀ c ∈ roster, (grant c).selection interpret = some c)
-    (history : Nat → Journal)
-    (stored : ∀ c ∈ roster, (history 0).records ((grant c).call.key, (grant c).call.operation) =
-      some ⟨(grant c).call.request, .granted (grant c).assignment⟩)
-    (later : ∀ i, Relation.ReflTransGen GrantRecovery.State.Step (history i) (history (i+1)))
-    (snapshots : ∀ i, s.Read i ∧ ∀ row ∈ s.rows i,
-      (history i).records (row.call.key, row.call.operation) = some ⟨row.call.request, .granted row.assignment⟩)
-    (initial : ∀ c ∈ roster, Live ctx c.call 0 (run 0))
-    (steps : ∀ c ∈ roster, FramedPolls accept c run (Held.contact (s.pages clients interpret) (s.key (grant c).anchor) c (service c)) report)
-    (fair : ∀ c ∈ roster, (∀ t, (run t).completion.pendingDispatch c.key = some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩) →
-      (∃ᶠ i in atTop, ∃ cut, s.Wins (grant c) i cut ∧ ∀ d ≤ s.delay (grant c) i cut, service c (i+d) = true) ∧
-      (∃ t o, report t c = some o ∧ accept c.work o = true) ∧
-      (∀ t o, report t c = some o → accept c.work o = true → report (t+1) c = some o))
-    (order : ∀ c ∈ roster, Held.Ordered c run) :
-    ∃ cut : Nat, ∀ c ∈ roster, ∃ t < cut, ∃ o,
-      s.Read t ∧ grant c ∈ s.rows t ∧ service c t = true ∧ report t c = some o ∧ accept c.work o = true ∧
-      Live ctx c.call 0 (run t) ∧ attempt accept c (run t) true (report t) = some (.committed, run (t+1)) ∧
-      (run (t+1)).reservation = (run t).reservation ∧ ∀ n ≥ cut, Held.Recorded c o (run n) := by
-  have auth c (mem : c ∈ roster) : s.Authentic (grant c) := ⟨history, stored c mem, later, fun i => (snapshots i).2⟩
-  obtain ⟨cut, all⟩ := Held.stable_roster finite
-    (fun c => Held.contact (s.pages clients interpret) (s.key (grant c).anchor) c (service c)) initial steps
-    (fun c mem => Scan.continuing opened (routed c mem) (selected c mem) fun p => ⟨auth c mem, fair c mem p⟩) order
-  refine ⟨cut, fun c mem => let ⟨t, before, o, hit, result⟩ := all c mem
-    let ⟨row, ready⟩ := (auth c mem).row (selected c mem) hit
-    ⟨t, before, o, (snapshots t).1, row, ready, result⟩⟩
 
 /-! ### Finite cursor window and query snapshots -/
 
@@ -828,11 +705,13 @@ private theorem saved_round (valid : s.ValidMarker i) (pin : s.pin.domain = "hyd
       .ok (s.rows i, s.next i) t := by
   obtain ⟨fields, key, op, decoded, low, high, range⟩ := valid
   have lo := UInt64.le_trans low (UInt64.le_trans high range); have size := s.batch; have parsed := markerFields_eq fields
-  by_cases hempty : tail.isEmpty <;> [
-    (simp only [hempty, ↓reduceIte] at result; obtain ⟨upper, w, t, le, latest, fresh, next⟩ := result; refine ⟨t, ?_⟩);
-    (simp only [hempty, Bool.false_eq_true, ↓reduceIte] at result; refine ⟨v, ?_⟩)] <;>
-    (simp only [heldUpper, markerText] at *; apply Triple.ok_of; unfold heldRound checkLimit grantRound; simp only [parsed]
-     set_option experimental.vcgen true in vcgen <;> subst_vars <;> grind [tablePrefix, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le])
+  by_cases hempty : tail.isEmpty
+  · simp only [hempty, ↓reduceIte] at result; obtain ⟨upper, w, t, le, latest, fresh, next⟩ := result; refine ⟨t, ?_⟩
+    simp only [heldUpper, markerText] at *; apply Triple.ok_of; unfold heldRound checkLimit grantRound; simp only [parsed]
+    set_option experimental.vcgen true in vcgen <;> subst_vars <;> grind [tablePrefix, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le]
+  · simp only [hempty, Bool.false_eq_true, ↓reduceIte] at result; refine ⟨v, ?_⟩
+    simp only [markerText] at *; apply Triple.ok_of; unfold heldRound checkLimit grantRound; simp only [parsed]
+    set_option experimental.vcgen true in vcgen <;> subst_vars <;> grind [tablePrefix, UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le]
 
 /-- One supplied roster, interpreted as the charged grants in the request
 range. The query applies the inclusive request cut before taking the
@@ -892,9 +771,8 @@ public theorem Scan.Window.wins (window : s.Window target start possible) : s.Wi
   refine ⟨low, fromLo, member, separate, fun n le prior => ?_⟩
   obtain ⟨here, later, ⟨u, v, tail, read, first, result⟩, saved⟩ := calls n le prior
   obtain ⟨bounded, ordered, mapped, includes⟩ := first.project; have next := later.1
-  have transfer : ∀ g : RecordedGrant, ∀ r, s.next (start+n) = some (markerText g.anchor r) →
-      s.anchor (start+n+1) = g.anchor ∧ s.cut (start+n+1) = r := fun g r eq => by
-    have same := Option.some.inj (saved.symm.trans eq); rw [same, codec] at next; exact Prod.mk.inj (Option.some.inj next.symm)
+  have transfer : ∀ g : RecordedGrant, ∀ r, s.next (start+n) = some (markerText g.anchor r) → s.anchor (start+n+1) = g.anchor ∧ s.cut (start+n+1) = r :=
+    fun g r eq => by have same := Option.some.inj (saved.symm.trans eq); rw [same, codec] at next; exact Prod.mk.inj (Option.some.inj next.symm)
   obtain ⟨t, round⟩ := saved_round here pin read (by
     split at result
     · rename_i empty; rw [ite_eq_left empty]; obtain ⟨upper, w, t, last, live, maximum, fresh, _, marker⟩ := result
@@ -905,10 +783,10 @@ public theorem Scan.Window.wins (window : s.Window target start possible) : s.Wi
     · exact bounded k a
     · split at result
       · obtain ⟨_, _, _, _, _, _, _, second, _⟩ := result; exact second.project.1 k b
-      · dsimp only [Scan.toHeldScan] at b; rw [result.1] at b; contradiction
+      · rw [show s.toHeldScan.fresh (start + n) = [] from result.1] at b; contradiction
   · split at result
     · obtain ⟨_, _, _, _, _, _, _, second, _⟩ := result; exact second.project.2.1
-    · dsimp only [Scan.toHeldScan]; rw [result.1]; exact .nil
+    · rw [show s.toHeldScan.fresh (start + n) = [] from result.1]; exact .nil
   · intro rs v' eq; obtain ⟨rfl, _⟩ := EST.Out.ok.inj (read.symm.trans eq); exact ⟨mapped, fun le _ => includes le⟩
   · intro v' q w' empty last; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj (read.symm.trans empty)
     simp only [Array.isEmpty_empty, ↓reduceIte] at result; obtain ⟨upper, w, _, maximum, live, greatest, _, second, _⟩ := result
@@ -922,8 +800,8 @@ public theorem Scan.Window.visit (window : s.Window target start possible)
     ∃ d ≤ s.delay target start possible, d ≤ 2 * possible.card ∧ revision + d + 1 < 2^63 ∧
       s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧ s.next (start+d) = some (s.marker (start+d+1)) := by
   obtain ⟨d, le, read, mem, prior⟩ := window.wins.first_row auth; obtain ⟨_, _, _, _, _, _, saves⟩ := window
-  have left := possible.card_filter_le (s.key (s.anchor start) < ·); have right := possible.card_filter_le (· < s.key target.anchor)
-  unfold Scan.delay Scan.toHeldScan HeldScan.delay at le space; dsimp only at le space; exact ⟨d, le, by omega, by omega, read, mem, (saves d le prior).2.2.2⟩
+  have left := possible.card_filter_le (s.toHeldScan.key (s.toHeldScan.anchor start) < ·); have right := possible.card_filter_le (· < s.toHeldScan.key target.anchor)
+  unfold Scan.delay HeldScan.delay at le space; exact ⟨d, le, by omega, by omega, read, mem, (saves d le prior).2.2.2⟩
 
 end Window
 
@@ -953,7 +831,10 @@ public def sqlitePreparedRowVisit (K : Type) [LinearOrder K] :
   Matching := Scan.Matching
   Authentic := Scan.Authentic
   exact_row := fun win auth => win.exact_row auth
-  recurring_pairs := fun auth _ _ alternates windows => Scan.recurring_pairs_raw auth alternates windows
+  recurring_pairs := fun auth _ _ alternates windows => frequently_atTop.mpr fun n =>
+    let ⟨i, later, gap, left, right, odd, seen, again, same⟩ := frequently_atTop.mp windows n
+    let ⟨d, _, read, mem, read', mem'⟩ := seen.paired_raw again same auth
+    (alternating_pair odd alternates i d).elim (fun h => ⟨i+d, by omega, read, mem, h⟩) (fun h => ⟨i+gap+d, by omega, read', mem', h⟩)
 
 /-- Concrete SQLite conformance instance for the backend-neutral
 `NamedRealizationConsumer.Dispatch.ColdScan` port, verified against

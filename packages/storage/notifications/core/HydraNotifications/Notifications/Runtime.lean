@@ -28,13 +28,6 @@ variable [DecidableEq Destination] [DecidableEq Payload]
   (store : Store Id Destination Payload Receipt)
   (receiver : Receiver Id Destination Payload Receipt)
 
-/-- Monad-polymorphic single-row attempt tagged with its occurrence identity. -/
-@[expose] public def oneM {m : Type → Type _} [Monad m]
-    (store : StoreM m Id Destination Payload Receipt)
-    (receiver : ReceiverM m Id Destination Payload Receipt)
-    (row : Row) : m (Id × AttemptResult) :=
-  (row.id, ·) <$> attemptM store receiver row
-
 /-- Error-catching single-row attempt tagged with its occurrence identity. -/
 @[expose] public def oneWithM {m : Type → Type _} {n : Type → Type _} [Monad m] [Functor n] {ε : Type}
     (catchErr : ∀ {α}, m α → n (Except ε α))

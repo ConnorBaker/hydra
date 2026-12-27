@@ -24,13 +24,6 @@ public inductive SqlContentionKind where
   | transientTransport
   deriving DecidableEq, BEq, Repr, Inhabited
 
-/-- Whether a contention kind typically warrants bounded retry of idempotent or
-aborted operations. Unique violations (`23505`) represent key conflict rather
-than transient lock contention. -/
-public def SqlContentionKind.isRetryable : SqlContentionKind → Bool
-  | .uniqueViolation => false
-  | _ => true
-
 private def isAsciiAlphaNum (c : Char) : Bool :=
   ('0' ≤ c && c ≤ '9') || ('A' ≤ c && c ≤ 'Z') || ('a' ≤ c && c ≤ 'z')
 
@@ -90,12 +83,6 @@ public def classifySqlState (sqlstate : String) : Option SqlContentionKind :=
     if upper.length == 5 && upper.startsWith "08" && upper.toList.all isAsciiUpperOrDigit then
       some .transientTransport
     else none
-
-/-- Whether a SQLSTATE code is a retryable concurrency/lock/connection failure. -/
-public def isRetryableSqlState (sqlstate : String) : Bool :=
-  match classifySqlState sqlstate with
-  | some kind => kind.isRetryable
-  | none => false
 
 /-- Check whether `message` indicates a transient connection or transport
 interruption rather than an application or schema error. -/
@@ -172,28 +159,11 @@ public def classifyContentionMessage (message : String) : Option SqlContentionKi
     else
       none
 
-/-- Classify an `IO.Error` into a structured `SqlContentionKind`. -/
-public def classifyContentionError (err : IO.Error) : Option SqlContentionKind :=
-  classifyContentionMessage err.toString
-
-/-- Whether `message` represents any recognized SQL contention or transient
-transport error. -/
-public def isContentionMessage (message : String) : Bool :=
-  (classifyContentionMessage message).isSome
-
 /-- Whether `message` represents a serialization failure (`40001`) or deadlock (`40P01`). -/
 public def isSerializationOrDeadlock (message : String) : Bool :=
   match classifyContentionMessage message with
   | some .serializationFailure | some .deadlockDetected => true
   | _ => false
-
-/-- Whether `message` represents lock contention (`55P03` / lock timeout). -/
-public def isLockNotAvailable (message : String) : Bool :=
-  classifyContentionMessage message == some .lockNotAvailable
-
-/-- Whether `message` represents a unique constraint violation (`23505`). -/
-public def isUniqueViolation (message : String) : Bool :=
-  classifyContentionMessage message == some .uniqueViolation
 
 /-- Application-level PostgreSQL SQLSTATE codes (`P0401`–`P0409`) raised by
 control-plane triggers and guards for structured classification. -/

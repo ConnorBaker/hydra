@@ -201,17 +201,6 @@ each per-row call to return or fail for later rows to make progress. -/
     return .ok (← (prioritize hints inventory).mapM fun occurrence =>
       (occurrence.id, ·) <$> (attempt store receiver occurrence).toBaseIO)
 
-/-- Monad-polymorphic sweep in a single monad `m` without exception catching. -/
-@[expose] def reconcileM {m : Type → Type _} [Monad m]
-    {Id Destination Payload Receipt : Type} [BEq Id]
-    [DecidableEq Destination] [DecidableEq Payload]
-    (store : StoreM m Id Destination Payload Receipt)
-    (receiver : ReceiverM m Id Destination Payload Receipt) (hints : List Id) :
-    m (List (Id × AttemptResult)) := do
-  let inventory ← store.pending
-  (prioritize hints inventory).mapM fun occurrence =>
-    (occurrence.id, ·) <$> attemptM store receiver occurrence
-
 /-- Monad-polymorphic sweep parameterized by an effect catcher `catchErr : m α → n (Except ε α)`. -/
 @[expose] def sweepWithM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n] {ε : Type}
     {Id Destination Payload Receipt : Type} [BEq Id]
@@ -226,16 +215,5 @@ each per-row call to return or fail for later rows to make progress. -/
   | .ok inventory =>
     return .ok (← (prioritize hints inventory).mapM fun occurrence =>
       (occurrence.id, ·) <$> catchErr (attemptM store receiver occurrence))
-
-/-- `reconcile` agrees definitionally with `sweepWithM EIO.toBaseIO`. -/
-theorem reconcile_eq_sweepWithM {Id Destination Payload Receipt : Type} [BEq Id]
-    [DecidableEq Destination] [DecidableEq Payload]
-    (store : Store Id Destination Payload Receipt)
-    (receiver : Receiver Id Destination Payload Receipt) (hints : List Id) :
-    reconcile store receiver hints =
-      sweepWithM EIO.toBaseIO store receiver hints := by
-  unfold reconcile sweepWithM
-  congr 1; funext inventory
-  cases inventory <;> rfl
 
 end Hydra.Controller.Notifications

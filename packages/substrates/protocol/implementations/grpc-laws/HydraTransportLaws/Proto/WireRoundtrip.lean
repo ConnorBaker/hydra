@@ -90,34 +90,21 @@ public theorem encodeKey_eq_append (acc : ByteArray) (field : Nat) (wt : WireTyp
 
 public theorem encodeBytes_eq_append (acc : ByteArray) (field : Nat) (b : ByteArray) :
     encodeBytes acc field b = acc ++ encodeBytes ByteArray.empty field b := by
-  let k := encodeKey ByteArray.empty field .lengthDelimited
-  let l := encodeVarint ByteArray.empty b.size.toUInt64
-  have hk : encodeKey acc field .lengthDelimited = acc ++ k := encodeKey_eq_append acc field .lengthDelimited
-  calc
-    encodeBytes acc field b
-      = encodeVarint (encodeKey acc field .lengthDelimited) b.size.toUInt64 ++ b := rfl
-    _ = (acc ++ k) ++ l ++ b := by rw [hk, encodeVarint_eq_append]
-    _ = acc ++ (k ++ l ++ b) := by simp only [ByteArray.append_assoc]
-    _ = acc ++ (encodeVarint k b.size.toUInt64 ++ b) := by rw [← encodeVarint_eq_append k b.size.toUInt64]
-    _ = acc ++ encodeBytes ByteArray.empty field b := rfl
+  unfold encodeBytes Bytes.Pool.pushBytes; dsimp only
+  rw [encodeVarint_eq_append, encodeKey_eq_append,
+    encodeVarint_eq_append (encodeKey ByteArray.empty field .lengthDelimited)]
+  simp only [ByteArray.append_assoc]
 
 public theorem encodeString_eq_append (acc : ByteArray) (field : Nat) (s : String) :
-    encodeString acc field s = acc ++ encodeString ByteArray.empty field s := by
-  unfold encodeString
-  exact encodeBytes_eq_append acc field s.toUTF8
+    encodeString acc field s = acc ++ encodeString ByteArray.empty field s :=
+  encodeBytes_eq_append acc field s.toUTF8
 
 public theorem encodeUInt32_eq_append (acc : ByteArray) (field : Nat) (v : UInt32) :
     encodeUInt32 acc field v = acc ++ encodeUInt32 ByteArray.empty field v := by
-  let k := encodeKey ByteArray.empty field .varint
-  let val := encodeVarint ByteArray.empty v.toUInt64
-  have hk : encodeKey acc field .varint = acc ++ k := encodeKey_eq_append acc field .varint
-  calc
-    encodeUInt32 acc field v
-      = encodeVarint (encodeKey acc field .varint) v.toUInt64 := rfl
-    _ = (acc ++ k) ++ val := by rw [hk, encodeVarint_eq_append]
-    _ = acc ++ (k ++ val) := by simp only [ByteArray.append_assoc]
-    _ = acc ++ encodeVarint k v.toUInt64 := by rw [← encodeVarint_eq_append k v.toUInt64]
-    _ = acc ++ encodeUInt32 ByteArray.empty field v := rfl
+  unfold encodeUInt32
+  rw [encodeVarint_eq_append, encodeKey_eq_append,
+    encodeVarint_eq_append (encodeKey ByteArray.empty field .varint)]
+  simp only [ByteArray.append_assoc]
 
 public theorem encodeBool_eq_append (acc : ByteArray) (field : Nat) (v : Bool) :
     encodeBool acc field v = acc ++ encodeBool ByteArray.empty field v :=
@@ -488,6 +475,74 @@ public theorem decodeFieldsAux_end (buf : ByteArray) (out : Array Field) :
   unfold decodeFieldsAux
   simp [slice_size_ofByteArray]
 
+private theorem decodeFieldsAux_key (field : Nat) (hf : field < 2 ^ 29) (wt : WireType)
+    (pre tail : ByteArray) (out : Array Field)
+    (hwt : wt = .varint ∨ wt = .lengthDelimited) :
+    let keyBytes := encodeKey ByteArray.empty field wt
+    let buf := pre ++ keyBytes ++ tail
+    let pos1 := pre.size + keyBytes.size
+    decodeFieldsAux (Bytes.Slice.ofByteArray buf) pre.size out =
+      match wt with
+      | .varint =>
+        match decodeVarint (Bytes.Slice.ofByteArray buf) pos1 with
+        | .error e => .error e
+        | .ok (v, pos2) => decodeFieldsAux (Bytes.Slice.ofByteArray buf) pos2
+            (out.push ⟨field, .varint, encodeVarint ByteArray.empty v⟩)
+      | .lengthDelimited =>
+        match decodeVarint (Bytes.Slice.ofByteArray buf) pos1 with
+        | .error e => .error e
+        | .ok (len, pos2) =>
+          let finish := pos2 + len.toNat
+          if finish > (Bytes.Slice.ofByteArray buf).size then .error "trunc ld"
+          else decodeFieldsAux (Bytes.Slice.ofByteArray buf) finish
+            (out.push ⟨field, .lengthDelimited,
+              ((Bytes.Slice.ofByteArray buf).sub pos2 len.toNat).toByteArray⟩)
+      | _ => .error "" := by
+  let key := ((field <<< 3) + wt.toNat).toUInt64
+  let keyBytes := encodeKey ByteArray.empty field wt
+  let buf := pre ++ keyBytes ++ tail
+  have hkpos : 0 < keyBytes.size := varint_grows ByteArray.empty _
+  have hlt : pre.size < (Bytes.Slice.ofByteArray buf).size := by
+    rw [slice_size_ofByteArray]; simp only [buf, ByteArray.size_append]; omega
+  have hdec1 : decodeVarint (Bytes.Slice.ofByteArray buf) pre.size =
+      .ok (key, pre.size + keyBytes.size) := decodeVarint_append key pre tail
+  obtain ⟨hfn, hwtNat, _⟩ := key_decode_parts field hf wt
+  dsimp only; rw [decodeFieldsAux, dite_eq_left hlt]
+  split
+  · rename_i _ hbad; rw [hdec1] at hbad; cases hbad
+  · rename_i _ _ hok1
+    rw [hdec1] at hok1; cases hok1
+    dsimp only; rw [hfn, hwtNat]
+    rcases hwt with rfl | rfl <;> (
+      simp only [WireType.toNat, show ¬(0 > 5) by decide, show ¬(2 > 5) by decide, ↓reduceIte]
+      dsimp only [keyBytes, buf]
+      cases decodeVarint (Bytes.Slice.ofByteArray (pre ++ encodeKey ByteArray.empty field _ ++ tail))
+        (pre.size + (encodeKey ByteArray.empty field _).size) <;> rfl)
+
+/-- One `decodeFieldsAux` step across an `encodeUInt64` field. -/
+public theorem decodeFieldsAux_step_uint64 (field : Nat) (hf : field < 2 ^ 29)
+    (v : UInt64) (pre post : ByteArray) (out : Array Field) :
+    decodeFieldsAux
+      (Bytes.Slice.ofByteArray (pre ++ encodeVarint (encodeKey ByteArray.empty field .varint) v ++ post))
+      pre.size out =
+    decodeFieldsAux
+      (Bytes.Slice.ofByteArray (pre ++ encodeVarint (encodeKey ByteArray.empty field .varint) v ++ post))
+      (pre.size + (encodeVarint (encodeKey ByteArray.empty field .varint) v).size)
+      (out.push ⟨field, .varint, encodeVarint ByteArray.empty v⟩) := by
+  let keyBytes := encodeKey ByteArray.empty field .varint
+  let valBytes := encodeVarint ByteArray.empty v
+  have henc : encodeVarint keyBytes v = keyBytes ++ valBytes := encodeVarint_eq_append keyBytes v
+  have hdec2 : decodeVarint (Bytes.Slice.ofByteArray ((pre ++ keyBytes) ++ valBytes ++ post))
+      (pre.size + keyBytes.size) = .ok (v, pre.size + keyBytes.size + valBytes.size) := by
+    simpa only [ByteArray.size_append] using decodeVarint_append v (pre ++ keyBytes) post
+  have hsz : pre.size + (encodeVarint keyBytes v).size = pre.size + keyBytes.size + valBytes.size := by
+    rw [henc, ByteArray.size_append]; omega
+  rw [show pre ++ encodeVarint keyBytes v ++ post = pre ++ keyBytes ++ (valBytes ++ post) by
+    rw [henc]; simp only [ByteArray.append_assoc]]
+  rw [decodeFieldsAux_key field hf .varint pre (valBytes ++ post) out (.inl rfl)]
+  rw [show pre ++ keyBytes ++ (valBytes ++ post) = (pre ++ keyBytes) ++ valBytes ++ post by
+    simp only [ByteArray.append_assoc], hdec2, hsz]
+
 /-- One `decodeFieldsAux` step across an `encodeUInt32` field. -/
 public theorem decodeFieldsAux_step_uint32 (field : Nat) (hf : field < 2 ^ 29)
     (v : UInt32) (pre post : ByteArray) (out : Array Field) :
@@ -497,54 +552,8 @@ public theorem decodeFieldsAux_step_uint32 (field : Nat) (hf : field < 2 ^ 29)
     decodeFieldsAux
       (Bytes.Slice.ofByteArray (pre ++ encodeUInt32 ByteArray.empty field v ++ post))
       (pre.size + (encodeUInt32 ByteArray.empty field v).size)
-      (out.push ⟨field, .varint, encodeVarint ByteArray.empty v.toUInt64⟩) := by
-  let key := ((field <<< 3) + WireType.varint.toNat).toUInt64
-  let keyBytes := encodeKey ByteArray.empty field .varint
-  let valBytes := encodeVarint ByteArray.empty v.toUInt64
-  have henc : encodeUInt32 ByteArray.empty field v = keyBytes ++ valBytes := by
-    change encodeVarint keyBytes v.toUInt64 = keyBytes ++ valBytes
-    exact encodeVarint_eq_append keyBytes v.toUInt64
-  have hkpos : 0 < keyBytes.size :=
-    varint_grows ByteArray.empty _
-  have hbuf1 : pre ++ encodeUInt32 ByteArray.empty field v ++ post =
-      pre ++ keyBytes ++ (valBytes ++ post) := by
-    rw [henc]; simp only [ByteArray.append_assoc]
-  have hbuf2 : pre ++ encodeUInt32 ByteArray.empty field v ++ post =
-      (pre ++ keyBytes) ++ valBytes ++ post := by
-    rw [henc]; simp only [ByteArray.append_assoc]
-  have hlt : pre.size < (Bytes.Slice.ofByteArray
-      (pre ++ encodeUInt32 ByteArray.empty field v ++ post)).size := by
-    rw [slice_size_ofByteArray, hbuf1]; simp only [ByteArray.size_append]; omega
-  have hdec1 : decodeVarint (Bytes.Slice.ofByteArray
-      (pre ++ encodeUInt32 ByteArray.empty field v ++ post)) pre.size =
-      .ok (key, pre.size + keyBytes.size) := by
-    rw [hbuf1]
-    exact decodeVarint_append key pre (valBytes ++ post)
-  have hdec2 : decodeVarint (Bytes.Slice.ofByteArray
-      (pre ++ encodeUInt32 ByteArray.empty field v ++ post)) (pre.size + keyBytes.size) =
-      .ok (v.toUInt64, pre.size + keyBytes.size + valBytes.size) := by
-    rw [hbuf2]
-    have h := decodeVarint_append v.toUInt64 (pre ++ keyBytes) post
-    simp only [ByteArray.size_append] at h
-    exact h
-  obtain ⟨hfn, hwt, _⟩ := key_decode_parts field hf .varint
-  have hwt0 : WireType.varint.toNat = 0 := rfl
-  have hsz : pre.size + (encodeUInt32 ByteArray.empty field v).size =
-      pre.size + keyBytes.size + valBytes.size := by
-    rw [henc, ByteArray.size_append]; omega
-  rw [decodeFieldsAux, dite_eq_left hlt]
-  split
-  · rename_i e hbad; rw [hdec1] at hbad; cases hbad
-  · rename_i key' pos1 hok1
-    rw [hdec1] at hok1; cases hok1
-    dsimp only
-    rw [hfn, hwt, hwt0]
-    simp only [show ¬(0 > 5) by decide, ↓reduceIte]
-    split
-    · rename_i e hbad; rw [hdec2] at hbad; cases hbad
-    · rename_i v' pos2 hok2
-      rw [hdec2] at hok2; cases hok2
-      rw [hsz]
+      (out.push ⟨field, .varint, encodeVarint ByteArray.empty v.toUInt64⟩) :=
+  decodeFieldsAux_step_uint64 field hf v.toUInt64 pre post out
 
 /-- One `decodeFieldsAux` step across an `encodeBytes` field. -/
 public theorem decodeFieldsAux_step_bytes (field : Nat) (hf : field < 2 ^ 29)
@@ -557,69 +566,35 @@ public theorem decodeFieldsAux_step_bytes (field : Nat) (hf : field < 2 ^ 29)
       (Bytes.Slice.ofByteArray (pre ++ encodeBytes ByteArray.empty field b ++ post))
       (pre.size + (encodeBytes ByteArray.empty field b).size)
       (out.push ⟨field, .lengthDelimited, b⟩) := by
-  let key := ((field <<< 3) + WireType.lengthDelimited.toNat).toUInt64
   let keyBytes := encodeKey ByteArray.empty field .lengthDelimited
   let lenBytes := encodeVarint ByteArray.empty b.size.toUInt64
   have henc : encodeBytes ByteArray.empty field b = keyBytes ++ lenBytes ++ b := by
-    unfold encodeBytes Bytes.Pool.pushBytes
-    dsimp only
-    rw [encodeVarint_eq_append keyBytes b.size.toUInt64]
-  have hkpos : 0 < keyBytes.size :=
-    varint_grows ByteArray.empty _
-  have hbuf1 : pre ++ encodeBytes ByteArray.empty field b ++ post =
-      pre ++ keyBytes ++ (lenBytes ++ b ++ post) := by
-    rw [henc]; simp only [ByteArray.append_assoc]
-  have hbuf2 : pre ++ encodeBytes ByteArray.empty field b ++ post =
-      (pre ++ keyBytes) ++ lenBytes ++ (b ++ post) := by
-    rw [henc]; simp only [ByteArray.append_assoc]
-  have hbuf3 : pre ++ encodeBytes ByteArray.empty field b ++ post =
-      (pre ++ keyBytes ++ lenBytes) ++ b ++ post := by
-    rw [henc]; simp only [ByteArray.append_assoc]
-  have hlt : pre.size < (Bytes.Slice.ofByteArray
-      (pre ++ encodeBytes ByteArray.empty field b ++ post)).size := by
-    rw [slice_size_ofByteArray, hbuf1]; simp only [ByteArray.size_append]; omega
-  have hdec1 : decodeVarint (Bytes.Slice.ofByteArray
-      (pre ++ encodeBytes ByteArray.empty field b ++ post)) pre.size =
-      .ok (key, pre.size + keyBytes.size) := by
-    rw [hbuf1]
-    exact decodeVarint_append key pre (lenBytes ++ b ++ post)
-  have hdec2 : decodeVarint (Bytes.Slice.ofByteArray
-      (pre ++ encodeBytes ByteArray.empty field b ++ post)) (pre.size + keyBytes.size) =
+    unfold encodeBytes Bytes.Pool.pushBytes; exact congrArg (· ++ b) (encodeVarint_eq_append keyBytes _)
+  have hdec2 : decodeVarint (Bytes.Slice.ofByteArray ((pre ++ keyBytes) ++ lenBytes ++ (b ++ post)))
+      (pre.size + keyBytes.size) =
       .ok (b.size.toUInt64, pre.size + keyBytes.size + lenBytes.size) := by
-    rw [hbuf2]
-    have h := decodeVarint_append b.size.toUInt64 (pre ++ keyBytes) (b ++ post)
-    simp only [ByteArray.size_append] at h
-    exact h
-  have hlen : b.size.toUInt64.toNat = b.size := by
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hb]
+    simpa only [ByteArray.size_append] using decodeVarint_append b.size.toUInt64 (pre ++ keyBytes) (b ++ post)
+  have hlen : b.size.toUInt64.toNat = b.size := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hb]
   have hfit : ¬(pre.size + keyBytes.size + lenBytes.size + b.size >
-      (Bytes.Slice.ofByteArray (pre ++ encodeBytes ByteArray.empty field b ++ post)).size) := by
-    rw [slice_size_ofByteArray, hbuf3]; simp only [ByteArray.size_append]; omega
-  have hsub : ((Bytes.Slice.ofByteArray (pre ++ encodeBytes ByteArray.empty field b ++ post)).sub
+      (Bytes.Slice.ofByteArray ((pre ++ keyBytes ++ lenBytes) ++ b ++ post)).size) := by
+    rw [slice_size_ofByteArray]; simp only [ByteArray.size_append]; omega
+  have hsub : ((Bytes.Slice.ofByteArray ((pre ++ keyBytes ++ lenBytes) ++ b ++ post)).sub
       (pre.size + keyBytes.size + lenBytes.size) b.size).toByteArray = b := by
-    rw [hbuf3]
-    have h := slice_sub_mid (pre ++ keyBytes ++ lenBytes) b post
-    simp only [ByteArray.size_append] at h
-    exact h
-  obtain ⟨hfn, hwt, _⟩ := key_decode_parts field hf .lengthDelimited
-  have hwt2 : WireType.lengthDelimited.toNat = 2 := rfl
+    simpa only [ByteArray.size_append] using slice_sub_mid (pre ++ keyBytes ++ lenBytes) b post
   have hsz : pre.size + (encodeBytes ByteArray.empty field b).size =
       pre.size + keyBytes.size + lenBytes.size + b.size := by
     rw [henc, ByteArray.size_append, ByteArray.size_append]; omega
-  rw [decodeFieldsAux, dite_eq_left hlt]
-  split
-  · rename_i e hbad; rw [hdec1] at hbad; cases hbad
-  · rename_i key' pos1 hok1
-    rw [hdec1] at hok1; cases hok1
-    dsimp only
-    rw [hfn, hwt, hwt2]
-    simp only [show ¬(2 > 5) by decide, ↓reduceIte]
-    split
-    · rename_i e hbad; rw [hdec2] at hbad; cases hbad
-    · rename_i len' pos2 hok2
-      rw [hdec2] at hok2; cases hok2
-      rw [hlen]
-      simp only [hfit, ↓reduceIte, hsub, hsz]
+  rw [show pre ++ encodeBytes ByteArray.empty field b ++ post = pre ++ keyBytes ++ (lenBytes ++ b ++ post) by
+    rw [henc]; simp only [ByteArray.append_assoc]]
+  rw [decodeFieldsAux_key field hf .lengthDelimited pre (lenBytes ++ b ++ post) out (.inr rfl)]
+  dsimp only
+  rw [show pre ++ keyBytes ++ (lenBytes ++ b ++ post) = (pre ++ keyBytes) ++ lenBytes ++ (b ++ post) by
+    simp only [ByteArray.append_assoc], hdec2]
+  dsimp only
+  rw [hlen]
+  rw [show (pre ++ keyBytes) ++ lenBytes ++ (b ++ post) = (pre ++ keyBytes ++ lenBytes) ++ b ++ post by
+    simp only [ByteArray.append_assoc]]
+  simp only [hfit, ↓reduceIte, hsub, hsz]
 
 /-- One `decodeFieldsAux` step across an `encodeString` field. -/
 public theorem decodeFieldsAux_step_string (field : Nat) (hf : field < 2 ^ 29)
@@ -633,54 +608,6 @@ public theorem decodeFieldsAux_step_string (field : Nat) (hf : field < 2 ^ 29)
       (pre.size + (encodeString ByteArray.empty field s).size)
       (out.push ⟨field, .lengthDelimited, s.toUTF8⟩) :=
   decodeFieldsAux_step_bytes field hf s.toUTF8 hs pre post out
-
-/-- One `decodeFieldsAux` step across an `encodeUInt64` field. -/
-public theorem decodeFieldsAux_step_uint64 (field : Nat) (hf : field < 2 ^ 29)
-    (v : UInt64) (pre post : ByteArray) (out : Array Field) :
-    decodeFieldsAux
-      (Bytes.Slice.ofByteArray (pre ++ encodeVarint (encodeKey ByteArray.empty field .varint) v ++ post))
-      pre.size out =
-    decodeFieldsAux
-      (Bytes.Slice.ofByteArray (pre ++ encodeVarint (encodeKey ByteArray.empty field .varint) v ++ post))
-      (pre.size + (encodeVarint (encodeKey ByteArray.empty field .varint) v).size)
-      (out.push ⟨field, .varint, encodeVarint ByteArray.empty v⟩) := by
-  let key := ((field <<< 3) + WireType.varint.toNat).toUInt64
-  let keyBytes := encodeKey ByteArray.empty field .varint
-  let valBytes := encodeVarint ByteArray.empty v
-  have henc : encodeVarint keyBytes v = keyBytes ++ valBytes := encodeVarint_eq_append keyBytes v
-  have hkpos : 0 < keyBytes.size := varint_grows ByteArray.empty _
-  have hbuf1 : pre ++ encodeVarint keyBytes v ++ post = pre ++ keyBytes ++ (valBytes ++ post) := by
-    rw [henc]; simp only [ByteArray.append_assoc]
-  have hbuf2 : pre ++ encodeVarint keyBytes v ++ post = (pre ++ keyBytes) ++ valBytes ++ post := by
-    rw [henc]; simp only [ByteArray.append_assoc]
-  have hlt : pre.size < (Bytes.Slice.ofByteArray (pre ++ encodeVarint keyBytes v ++ post)).size := by
-    rw [slice_size_ofByteArray, hbuf1]; simp only [ByteArray.size_append]; omega
-  have hdec1 : decodeVarint (Bytes.Slice.ofByteArray (pre ++ encodeVarint keyBytes v ++ post)) pre.size =
-      .ok (key, pre.size + keyBytes.size) := by
-    rw [hbuf1]; exact decodeVarint_append key pre (valBytes ++ post)
-  have hdec2 : decodeVarint (Bytes.Slice.ofByteArray (pre ++ encodeVarint keyBytes v ++ post))
-      (pre.size + keyBytes.size) = .ok (v, pre.size + keyBytes.size + valBytes.size) := by
-    rw [hbuf2]
-    have h := decodeVarint_append v (pre ++ keyBytes) post
-    simp only [ByteArray.size_append] at h
-    exact h
-  obtain ⟨hfn, hwt, _⟩ := key_decode_parts field hf .varint
-  have hwt0 : WireType.varint.toNat = 0 := rfl
-  have hsz : pre.size + (encodeVarint keyBytes v).size = pre.size + keyBytes.size + valBytes.size := by
-    rw [henc, ByteArray.size_append]; omega
-  rw [decodeFieldsAux, dite_eq_left hlt]
-  split
-  · rename_i e hbad; rw [hdec1] at hbad; cases hbad
-  · rename_i key' pos1 hok1
-    rw [hdec1] at hok1; cases hok1
-    dsimp only
-    rw [hfn, hwt, hwt0]
-    simp only [show ¬(0 > 5) by decide, ↓reduceIte]
-    split
-    · rename_i e hbad; rw [hdec2] at hbad; cases hbad
-    · rename_i v' pos2 hok2
-      rw [hdec2] at hok2; cases hok2
-      rw [hsz]
 
 /-- `encodeUInt64`-style varint field splits cleanly off an accumulator. -/
 public theorem encodeUInt64_eq_append (acc : ByteArray) (field : Nat) (v : UInt64) :
@@ -706,102 +633,64 @@ public theorem decodeFieldsAux_step_bool (field : Nat) (hf : field < 2 ^ 29)
 public theorem fromUTF8?_toUTF8 (s : String) : String.fromUTF8? s.toUTF8 = some s := by
   simp [String.fromUTF8?, String.fromUTF8, s.isValidUTF8]
 
+private theorem field_match_false (f : Field) (n : Nat) (wt : WireType)
+    (hne : f.number ≠ n ∨ f.wireType ≠ wt) :
+    (f.number == n && f.wireType == wt) = false := by
+  rcases hne with h | h
+  · simp [beq_false_of_ne h]
+  · have : (f.wireType == wt) = false := by
+      cases h1 : f.wireType <;> cases h2 : wt <;> first | exact absurd (h1.trans h2.symm) h | decide
+    simp [this]
+
 public theorem fieldBytes?_cons_match (f : Field) (rest : List Field) (n : Nat)
     (hn : f.number = n) (hwt : f.wireType = .lengthDelimited) :
     fieldBytes? ⟨f :: rest⟩ n = some f.payload := by
-  have hb : (f.number == n && f.wireType == WireType.lengthDelimited) = true := by
-    rw [hn, hwt]; simp; decide
-  unfold fieldBytes?
-  rw [← Array.forIn_toList, List.forIn_cons]
-  simp only [hb, ↓reduceIte, bind, pure, Id.run]
+  have heq : (WireType.lengthDelimited == WireType.lengthDelimited) = true := by decide
+  unfold fieldBytes?; rw [← Array.forIn_toList, List.forIn_cons]
+  simp [hn, hwt, heq, bind, pure, Id.run]
 
 public theorem fieldBytes?_cons_skip (f : Field) (rest : List Field) (n : Nat)
     (hne : f.number ≠ n ∨ f.wireType ≠ .lengthDelimited) :
     fieldBytes? ⟨f :: rest⟩ n = fieldBytes? ⟨rest⟩ n := by
-  have hb : (f.number == n && f.wireType == WireType.lengthDelimited) = false := by
-    rcases hne with h | h
-    · have : (f.number == n) = false := beq_false_of_ne h; simp [this]
-    · have : (f.wireType == WireType.lengthDelimited) = false := by
-        cases hwt : f.wireType
-        · decide
-        · decide
-        · exact absurd hwt h
-        · decide
-        · decide
-        · decide
-      simp [this]
-  unfold fieldBytes?
-  rw [← Array.forIn_toList, ← Array.forIn_toList, List.forIn_cons]
-  simp only [hb, Bool.false_eq_true, ↓reduceIte, bind, pure, Id.run]
+  unfold fieldBytes?; rw [← Array.forIn_toList, ← Array.forIn_toList, List.forIn_cons]
+  simp [field_match_false f n .lengthDelimited hne, Id.run]
 
-public theorem fieldBytes?_nil (n : Nat) : fieldBytes? #[] n = none := by
-  rfl
+public theorem fieldBytes?_nil (n : Nat) : fieldBytes? #[] n = none := rfl
 
 public theorem fieldString?_cons_match_utf8 (f : Field) (rest : List Field) (n : Nat) (s : String)
     (hn : f.number = n) (hwt : f.wireType = .lengthDelimited) (hp : f.payload = s.toUTF8) :
     fieldString? ⟨f :: rest⟩ n = some s := by
-  have hb : (f.number == n && f.wireType == WireType.lengthDelimited) = true := by
-    rw [hn, hwt]; simp; decide
-  unfold fieldString?
-  rw [← Array.forIn_toList, List.forIn_cons]
-  simp only [hb, ↓reduceIte, hp, fromUTF8?_toUTF8, Option.getD_some, bind, pure, Id.run]
+  have heq : (WireType.lengthDelimited == WireType.lengthDelimited) = true := by decide
+  unfold fieldString?; rw [← Array.forIn_toList, List.forIn_cons]
+  simp only [hn, hwt, hp, heq, beq_self_eq_true, Bool.and_self, fromUTF8?_toUTF8, Option.getD_some,
+    ↓reduceIte, bind, pure, Id.run]
 
 public theorem fieldString?_cons_skip (f : Field) (rest : List Field) (n : Nat)
     (hne : f.number ≠ n ∨ f.wireType ≠ .lengthDelimited) :
     fieldString? ⟨f :: rest⟩ n = fieldString? ⟨rest⟩ n := by
-  have hb : (f.number == n && f.wireType == WireType.lengthDelimited) = false := by
-    rcases hne with h | h
-    · have : (f.number == n) = false := beq_false_of_ne h; simp [this]
-    · have : (f.wireType == WireType.lengthDelimited) = false := by
-        cases hwt : f.wireType
-        · decide
-        · decide
-        · exact absurd hwt h
-        · decide
-        · decide
-        · decide
-      simp [this]
-  unfold fieldString?
-  rw [← Array.forIn_toList, ← Array.forIn_toList, List.forIn_cons]
-  simp only [hb, Bool.false_eq_true, ↓reduceIte, bind, pure, Id.run]
+  unfold fieldString?; rw [← Array.forIn_toList, ← Array.forIn_toList, List.forIn_cons]
+  simp [field_match_false f n .lengthDelimited hne, Id.run]
 
-public theorem fieldString?_nil (n : Nat) : fieldString? #[] n = none := by
-  rfl
+public theorem fieldString?_nil (n : Nat) : fieldString? #[] n = none := rfl
 
 public theorem fieldUInt32?_cons_match_encoded (f : Field) (rest : List Field) (n : Nat) (v : UInt32)
     (hn : f.number = n) (hwt : f.wireType = .varint)
     (hp : f.payload = encodeVarint ByteArray.empty v.toUInt64) :
     fieldUInt32? ⟨f :: rest⟩ n = some v := by
-  have hb : (f.number == n && f.wireType == WireType.varint) = true := by
-    rw [hn, hwt]; simp; decide
+  have heq : (WireType.varint == WireType.varint) = true := by decide
   have hd : decodeVarint (Bytes.Slice.ofByteArray (encodeVarint ByteArray.empty v.toUInt64)) 0 =
       .ok (v.toUInt64, (encodeVarint ByteArray.empty v.toUInt64).size) := by
     simpa using decodeVarint_encodeVarint_empty v.toUInt64
   have hcast : v.toUInt64.toUInt32 = v := UInt32.toNat_inj.mp (by
     rw [UInt64.toNat_toUInt32, UInt32.toNat_toUInt64, Nat.mod_eq_of_lt v.toNat_lt])
-  unfold fieldUInt32?
-  rw [← Array.forIn_toList, List.forIn_cons]
-  simp only [hb, ↓reduceIte, hp, hd, hcast, bind, pure, Id.run]
+  unfold fieldUInt32?; rw [← Array.forIn_toList, List.forIn_cons]
+  simp [hn, hwt, hp, heq, hd, hcast, bind, pure, Id.run]
 
 public theorem fieldUInt32?_cons_skip (f : Field) (rest : List Field) (n : Nat)
     (hne : f.number ≠ n ∨ f.wireType ≠ .varint) :
     fieldUInt32? ⟨f :: rest⟩ n = fieldUInt32? ⟨rest⟩ n := by
-  have hb : (f.number == n && f.wireType == WireType.varint) = false := by
-    rcases hne with h | h
-    · have : (f.number == n) = false := beq_false_of_ne h; simp [this]
-    · have : (f.wireType == WireType.varint) = false := by
-        cases hwt : f.wireType
-        · exact absurd hwt h
-        · decide
-        · decide
-        · decide
-        · decide
-        · decide
-      simp [this]
-  unfold fieldUInt32?
-  rw [← Array.forIn_toList, ← Array.forIn_toList, List.forIn_cons]
-  simp only [hb, Bool.false_eq_true, ↓reduceIte, bind, pure, Id.run]
+  unfold fieldUInt32?; rw [← Array.forIn_toList, ← Array.forIn_toList, List.forIn_cons]
+  simp [field_match_false f n .varint hne, Id.run]
 
-public theorem fieldUInt32?_nil (n : Nat) : fieldUInt32? #[] n = none := by
-  rfl
+public theorem fieldUInt32?_nil (n : Nat) : fieldUInt32? #[] n = none := rfl
 

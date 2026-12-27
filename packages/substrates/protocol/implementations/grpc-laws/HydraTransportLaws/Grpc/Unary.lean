@@ -59,7 +59,7 @@ public theorem unaryResult_session {limit : Nat} {response : H2.Response} {s t :
     (result.status.code = .ok ∧ Decoded limit response result.message s t) ∨
     (result.status.code ≠ .ok ∧ response.data.isEmpty = true ∧ result.message = ByteArray.empty) := by
   apply Triple.of_ok run; unfold unaryResult; vcgen; all_goals try grind
-  · subst_vars; exact .inl ⟨(status_ok_iff _).mp (by assumption), unaryBody_decoded (by assumption)⟩
+  · subst_vars; exact .inl ⟨(status_ok_iff _).mp ‹_›, unaryBody_decoded ‹_›⟩
   · subst_vars; simp_all [status_ok_iff]
 
 end
@@ -241,6 +241,22 @@ public inductive UnaryHandlerSpec.Refusal {Req Resp : Type}
       UnaryHandlerSpec.Refusal spec input u v
         (.resourceExhausted "unary reply exceeds its size limit")
 
+private theorem sizeCheck_ok {opt : Option Nat} {size : Nat}
+    {msg : String} {rest : IO (ByteArray × _root_.Grpc.Status)} {bytes : ByteArray}
+    {status : _root_.Grpc.Status} {u v : Token}
+    (ok : (do if let some limit := opt then
+                if size > limit then return (ByteArray.empty, _root_.Grpc.Status.resourceExhausted msg)
+              rest) u = .ok (bytes, status) v)
+    (good : status.code = .ok) :
+    (∀ limit, opt = some limit → size ≤ limit) ∧ rest u = .ok (bytes, status) v := by
+  cases opt with
+  | none => exact ⟨(fun _ h => by cases h), ok⟩
+  | some limit =>
+    dsimp only at ok
+    by_cases hgt : size > limit
+    · simp only [hgt, ↓reduceIte] at ok; obtain ⟨hp, _⟩ := EIO.pure_ok ok; cases hp; cases good
+    · simp only [hgt, ↓reduceIte] at ok; exact ⟨(fun _ h => by cases h; omega), ok⟩
+
 /-- An OK invocation of `oneRequest spec.handler` witnesses a singleton request,
 successful request decoding, an OK `spec.action` execution across the exact
 same IO boundaries, the encoded reply, and satisfaction of any configured size bounds. -/
@@ -257,68 +273,27 @@ public theorem UnaryHandlerSpec.handler_ok_bounded {Req Resp : Type}
       status = .ok := by
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok run good
   unfold UnaryHandlerSpec.handler at ok
-  have reqOk : (∀ limit, spec.maxRequestBytes = some limit → input.size ≤ limit) ∧
-      ((match spec.decode input with
-        | .error msg => pure (ByteArray.empty, _root_.Grpc.Status.invalidArgument msg)
-        | .ok req => do
-          match ← (spec.action req).toBaseIO with
-          | .error _ =>
-            return (ByteArray.empty, _root_.Grpc.Status.unavailable "unary handler operation failed")
-          | .ok (.error status) =>
-            if status.code == _root_.Grpc.StatusCode.ok then
-              return (ByteArray.empty, _root_.Grpc.Status.internal "handler returned OK as an error")
-            return (ByteArray.empty, status)
-          | .ok (.ok resp) =>
-            let payload := spec.encode resp
-            if let some limit := spec.maxReplyBytes then
-              if payload.size > limit then
-                return (ByteArray.empty, _root_.Grpc.Status.resourceExhausted "unary reply exceeds its size limit")
-            return (payload, _root_.Grpc.Status.ok)) : IO (ByteArray × _root_.Grpc.Status)) u =
-        EST.Out.ok (bytes, status) v := by
-    cases hlim : spec.maxRequestBytes with
-    | none => simp only [hlim] at ok; exact ⟨(fun _ h => by cases h), ok⟩
-    | some limit =>
-      simp only [hlim] at ok
-      by_cases hgt : input.size > limit
-      · simp only [hgt, ↓reduceIte] at ok
-        obtain ⟨hpair, _⟩ := EIO.pure_ok ok; cases hpair; cases good
-      · simp only [hgt, ↓reduceIte] at ok
-        exact ⟨fun _ h => by cases h; omega, ok⟩
-  obtain ⟨reqBound, ok⟩ := reqOk
+  obtain ⟨reqBound, ok⟩ := sizeCheck_ok ok good
   cases hdec : spec.decode input with
-  | error => rw [hdec] at ok; obtain ⟨hpair, _⟩ := EIO.pure_ok ok; cases hpair; cases good
+  | error => rw [hdec] at ok; obtain ⟨hp, _⟩ := EIO.pure_ok ok; cases hp; cases good
   | ok req =>
     rw [hdec] at ok; dsimp only at ok
     obtain ⟨res, w, raw, rest⟩ := EIO.bind_ok ok
     have hraw := EIO.lift_BaseIO_ok raw
     cases res with
-    | error => obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair; cases good
+    | error => obtain ⟨hp, _⟩ := EIO.pure_ok rest; cases hp; cases good
     | ok outcome =>
       have hact : spec.action req u = .ok outcome w := EIO.toBaseIO_eq_ok.mp hraw
       cases outcome with
       | error st =>
         dsimp only at rest; split at rest
-        · obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair; cases good
-        · obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair
-          rename_i badStatus
-          exact (badStatus ((status_ok_iff _).mpr good)).elim
+        · obtain ⟨hp, _⟩ := EIO.pure_ok rest; cases hp; cases good
+        · obtain ⟨hp, _⟩ := EIO.pure_ok rest; cases hp
+          rename_i badStatus; exact (badStatus ((status_ok_iff _).mpr good)).elim
       | ok resp =>
-        dsimp only at rest
-        cases hrl : spec.maxReplyBytes with
-        | none =>
-          simp only [hrl] at rest
-          obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
-          exact ⟨input, req, resp, rfl, reqBound, hdec, hact, rfl,
-            (fun _ h => by cases h), rfl⟩
-        | some limit =>
-          simp only [hrl] at rest
-          by_cases hgt : (spec.encode resp).size > limit
-          · simp only [hgt, ↓reduceIte] at rest
-            obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair; cases good
-          · simp only [hgt, ↓reduceIte] at rest
-            obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
-            exact ⟨input, req, resp, rfl, reqBound, hdec, hact, rfl,
-              fun _ h => by cases h; omega, rfl⟩
+        obtain ⟨respBound, done⟩ := sizeCheck_ok rest good
+        obtain ⟨hp, rfl⟩ := EIO.pure_ok done; cases hp
+        exact ⟨input, req, resp, rfl, reqBound, hdec, hact, rfl, respBound, rfl⟩
 
 /-- An OK invocation of `oneRequest spec.handler` witnesses a singleton request,
 successful request decoding, an OK `spec.action` execution across the exact
@@ -408,6 +383,26 @@ public theorem PairedUnaryBody.delivered {Req Resp : Type}
   obtain ⟨_, ran, okStatus⟩ := paired.handler_ok called
   exact delivered_of_handler_ok ran okStatus reqRoundtrip respRoundtrip decoded
 
+private theorem callChecked_split {α : Type} {limit : Nat}
+    {call : IO (Except String _root_.Grpc.CallResult)}
+    (framed_of : ∀ {result u v}, call u = .ok (.ok result) v → Framed limit result)
+    {k : Except IO.Error (Except String _root_.Grpc.CallResult) → IO α}
+    {answer : α} {u t : Token}
+    (rest : ((call.toBaseIO : IO _) >>= k) u = .ok answer t) :
+    (∃ cause w, call u = .error cause w ∧ k (.error cause) w = .ok answer t) ∨
+    (∃ msg w, call u = .ok (.error msg) w ∧ k (.ok (.error msg)) w = .ok answer t) ∨
+    (∃ result w, call u = .ok (.ok result) w ∧ Framed limit result ∧
+      k (.ok (.ok result)) w = .ok answer t) := by
+  obtain ⟨view, w, seen, last⟩ := EIO.bind_ok rest
+  have hraw := EIO.lift_BaseIO_ok seen
+  cases view with
+  | error cause => exact .inl ⟨cause, w, EIO.toBaseIO_eq_error.mp hraw, last⟩
+  | ok checked =>
+    have hok := EIO.toBaseIO_eq_ok.mp hraw
+    cases checked with
+    | error msg => exact .inr (.inl ⟨msg, w, hok, last⟩)
+    | ok result => exact .inr (.inr ⟨result, w, hok, framed_of hok, last⟩)
+
 /-- Decompose a `UnaryEndpoint.receiveChecked` invocation into its transport
 error, framing/decoding error, non-OK gRPC status, or framed OK decoded reply. -/
 public theorem receiveChecked_observed {α : Type} {limit : Nat}
@@ -425,38 +420,19 @@ public theorem receiveChecked_observed {α : Type} {limit : Nat}
       call u = .error cause t → R answer)
     (onInvalidReply : ∀ {msg}, answer = .error (.invalidReply msg) → R answer) :
     R answer := by
-  unfold UnaryEndpoint.receiveChecked at rest
-  obtain ⟨view, _, seen, last⟩ := EIO.bind_ok rest
-  have hraw := EIO.lift_BaseIO_ok seen
-  cases view with
-  | error cause =>
-    have herr : call u = .error cause _ := EIO.toBaseIO_eq_error.mp hraw
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
-    exact onTransport rfl herr
-  | ok checked =>
-    have hok : call u = .ok checked _ := EIO.toBaseIO_eq_ok.mp hraw
-    cases checked with
-    | error msg =>
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
-      exact onInvalidReply rfl
-    | ok result =>
-      have framed := framed_of hok
-      obtain ⟨hproj, rfl⟩ := EIO.pure_ok last
-      by_cases hgood : (result.status.code == _root_.Grpc.StatusCode.ok) = true
-      · have code : result.status.code = .ok := (status_ok_iff _).mp hgood
-        cases hdec : decode result.message with
-        | error msg =>
-          have hEq : answer = .error (.invalidReply msg) := by
-            simpa [projectChecked, hgood, hdec, Except.mapError] using hproj.symm
-          exact onInvalidReply hEq
-        | ok a =>
-          have hEq : answer = .ok a := by
-            simpa [projectChecked, hgood, hdec, Except.mapError] using hproj.symm
-          exact onOk hEq hok framed code hdec
-      · have codeNe : result.status.code ≠ .ok := fun h => hgood ((status_ok_iff _).mpr h)
-        have hEq : answer = .error (.rpc result.status) := by
-          simpa [projectChecked, hgood] using hproj.symm
-        exact onStatus hEq hok framed rfl codeNe
+  rcases callChecked_split framed_of rest with
+    ⟨cause, _, herr, last⟩ | ⟨msg, _, _, last⟩ | ⟨result, _, hok, framed, last⟩
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok last; exact onTransport rfl herr
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok last; exact onInvalidReply rfl
+  · obtain ⟨hproj, rfl⟩ := EIO.pure_ok last
+    by_cases hgood : (result.status.code == _root_.Grpc.StatusCode.ok) = true
+    · cases hdec : decode result.message with
+      | error msg => exact onInvalidReply (by simpa [projectChecked, hgood, hdec, Except.mapError] using hproj.symm)
+      | ok a =>
+        exact onOk (by simpa [projectChecked, hgood, hdec, Except.mapError] using hproj.symm)
+          hok framed ((status_ok_iff _).mp hgood) hdec
+    · exact onStatus (by simpa [projectChecked, hgood] using hproj.symm)
+        hok framed rfl fun h => hgood ((status_ok_iff _).mpr h)
 
 /-- Decompose a `UnaryEndpoint.receiveCheckedBefore` call using
 `UnaryEndpoint.callCheckedBefore_framed`. -/
@@ -502,39 +478,24 @@ public theorem CallError.receiveChecked_observed {α : Type} {limit : Nat}
         ∃ result, call u = .ok (.ok result) t ∧ Framed limit result ∧
           result.status.code = .ok ∧ decode result.message = .error msg) → R answer) :
     R answer := by
-  unfold receiveChecked at rest
-  obtain ⟨view, _, seen, last⟩ := EIO.bind_ok rest
-  have hraw := EIO.lift_BaseIO_ok seen
-  cases view with
-  | error cause =>
-    have herr : call u = .error cause _ := EIO.toBaseIO_eq_error.mp hraw
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
-    exact onTransport rfl herr
-  | ok checked =>
-    have hok : call u = .ok checked _ := EIO.toBaseIO_eq_ok.mp hraw
-    cases checked with
-    | error msg =>
+  rcases callChecked_split framed_of rest with
+    ⟨cause, _, herr, last⟩ | ⟨msg, _, hok, last⟩ | ⟨result, _, hok, framed, last⟩
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok last; exact onTransport rfl herr
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok last; exact onInvalidReply rfl (.inl hok)
+  · dsimp only at last
+    split at last
+    · rename_i hgood
+      have code := (status_ok_iff _).mp hgood
+      cases hdec : decode result.message with
+      | error msg =>
+        rw [hdec] at last; obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
+        exact onInvalidReply rfl (.inr ⟨result, hok, framed, code, hdec⟩)
+      | ok a =>
+        rw [hdec] at last; obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
+        exact onOk rfl hok framed code hdec
+    · rename_i hbad
       obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
-      exact onInvalidReply rfl (.inl hok)
-    | ok result =>
-      have framed := framed_of hok
-      dsimp only at last
-      split at last
-      · rename_i hgood
-        have code : result.status.code = .ok := (status_ok_iff _).mp hgood
-        cases hdec : decode result.message with
-        | error msg =>
-          rw [hdec] at last
-          obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
-          exact onInvalidReply rfl (.inr ⟨result, hok, framed, code, hdec⟩)
-        | ok a =>
-          rw [hdec] at last
-          obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
-          exact onOk rfl hok framed code hdec
-      · rename_i hbad
-        have codeNe : result.status.code ≠ .ok := fun h => hbad ((status_ok_iff _).mpr h)
-        obtain ⟨rfl, rfl⟩ := EIO.pure_ok last
-        exact onStatus rfl hok framed rfl codeNe
+      exact onStatus rfl hok framed rfl fun h => hbad ((status_ok_iff _).mpr h)
 
 end Hydra.Transport.Grpc
 
@@ -815,9 +776,8 @@ public theorem callback {server : Server} {stream : UInt32} {headers : Array Hpa
       rw [List.forIn_cons] at parsed; obtain ⟨step, u, first, tail⟩ := EIO.bind_ok parsed
       rw [List.foldl_cons]; split at first
       · rename_i yes; simp only [yes, ↓reduceIte]
-        (repeat' split at first) <;>
-          · obtain ⟨hstep, hu⟩ := EIO.pure_ok first; subst hstep hu; dsimp only at tail
-            have saved := ih _ tail; exact saved
+        (repeat' split at first) <;> (
+          obtain ⟨hstep, hu⟩ := EIO.pure_ok first; subst hstep hu; dsimp only at tail; exact ih _ tail)
       · rename_i no; simp only [no]
         (repeat' split at first) <;>
           · obtain ⟨hstep, hu⟩ := EIO.pure_ok first; subst hstep hu; dsimp only at tail

@@ -14,7 +14,7 @@ from a repeatable-read snapshot.
 (`beginAttemptConn`, `prelaunchAttemptConn`, `appendReportConn`,
 `appendReportsBatchConn`, `sealAttemptConn`) under `SELECT ... FOR UPDATE` with
 binary `bytea` bind parameters when connected via the persistent `libpq` pool.
-The five PL/pgSQL functions in `schema` remain only as a thin fallback for
+The four PL/pgSQL functions in `schema` remain only as a thin fallback for
 raw-`Transaction` callers without a `pg_service.conf` (`openWith`,
 `prelaunchWith` — e.g. `nixos-tests/CompletionHistory.lean`,
 `lean-tests/compute/PostgresPrelaunch.lean`, and
@@ -106,45 +106,6 @@ BEGIN
   WHERE invocation = input_invocation AND number = input_number;
   RETURN 'appended';
 END; $append$;
-CREATE OR REPLACE FUNCTION hydra_evaluation_journal.append_reports_batch(
-  input_invocation numeric, input_number numeric, input_start numeric, input_reports bytea[]
-) RETURNS text LANGUAGE plpgsql VOLATILE AS $append_batch$
-DECLARE
-  current_next numeric;
-  current_outcome bytea;
-  batch_len integer;
-  has_conflict boolean;
-BEGIN
-  batch_len := coalesce(array_length(input_reports, 1), 0);
-  SELECT next_ordinal, outcome INTO current_next, current_outcome FROM hydra_evaluation_journal.attempts
-  WHERE invocation = input_invocation AND number = input_number FOR UPDATE;
-  IF NOT FOUND THEN RETURN 'unknown'; END IF;
-  IF batch_len = 0 THEN
-    IF input_start < current_next THEN RETURN 'replayed'; END IF;
-    IF current_outcome IS NOT NULL THEN RETURN 'closed'; END IF;
-    IF input_start > current_next THEN RETURN 'ahead:' || current_next; END IF;
-    RETURN 'appended';
-  END IF;
-  SELECT EXISTS (
-    SELECT 1
-    FROM UNNEST(input_reports) WITH ORDINALITY AS u(rep, idx)
-    LEFT JOIN hydra_evaluation_journal.reports AS r
-      ON r.invocation = input_invocation AND r.number = input_number AND r.ordinal = input_start + u.idx - 1
-    WHERE input_start + u.idx - 1 < current_next AND r.report IS DISTINCT FROM u.rep
-  ) INTO has_conflict;
-  IF has_conflict THEN RETURN 'conflict'; END IF;
-  IF input_start + batch_len <= current_next THEN RETURN 'replayed'; END IF;
-  IF current_outcome IS NOT NULL THEN RETURN 'closed'; END IF;
-  IF input_start > current_next THEN RETURN 'ahead:' || current_next; END IF;
-  INSERT INTO hydra_evaluation_journal.reports (invocation, number, ordinal, report)
-  SELECT input_invocation, input_number, input_start + u.idx - 1, u.rep
-  FROM UNNEST(input_reports) WITH ORDINALITY AS u(rep, idx)
-  WHERE input_start + u.idx - 1 >= current_next
-  ORDER BY u.idx;
-  UPDATE hydra_evaluation_journal.attempts SET next_ordinal = input_start + batch_len
-  WHERE invocation = input_invocation AND number = input_number;
-  RETURN 'appended';
-END; $append_batch$;
 CREATE OR REPLACE FUNCTION hydra_evaluation_journal.seal_attempt(
   input_invocation numeric, input_number numeric, input_count numeric, input_outcome bytea
 ) RETURNS text LANGUAGE plpgsql VOLATILE AS $seal$
@@ -376,12 +337,6 @@ private def appendReport (tx : Execute) (attempt : Attempt)
     (ordinal : Nat) (report : ByteArray) : IO AppendResult := do
   parseAppendReceipt (← callAttempt tx "append_report" attempt s!"{ordinal}, {bytea report}")
 
-private def appendReportsBatch (tx : Execute) (attempt : Attempt)
-    (start : Nat) (reports : Array ByteArray) : IO AppendResult := do
-  let elems := String.intercalate ", " (reports.toList.map bytea)
-  let arr := if reports.isEmpty then "ARRAY[]::bytea[]" else s!"ARRAY[{elems}]::bytea[]"
-  parseAppendReceipt (← callAttempt tx "append_reports_batch" attempt s!"{start}, {arr}")
-
 private def sealAttempt (tx : Execute) (attempt : Attempt)
     (terminal : Terminal ByteArray) : IO SealResult := do
   let reply ← callAttempt tx "seal_attempt" attempt s!"{terminal.reportCount}, {bytea terminal.outcome}"
@@ -423,7 +378,7 @@ private def readPage (tx : Execute) (attempt : Attempt) (start maxCount : Nat) :
   | _, _ => throw invalid
 
 private def store (tx : Execute) : Store ByteArray ByteArray ByteArray :=
-  ⟨beginAttempt tx, appendReport tx, some (appendReportsBatch tx), sealAttempt tx, ⟨readPage tx⟩⟩
+  ⟨beginAttempt tx, appendReport tx, none, sealAttempt tx, ⟨readPage tx⟩⟩
 
 /-- Bind and seal an unused attempt on the same initialized writer as
 `openWith`. An ordinary begin, even followed by an identical zero-report

@@ -192,15 +192,6 @@ public def decodeLaunchPartIO (err : IO.Error) (encoded : String) : IO String :=
   let some value := decodeLaunchPart? encoded | throw err
   return value
 
-/-- Decode a SQL launch permission token. -/
-public def parseLaunchPermission (msg : String) : String → IO String
-  | "unknown" => pure "unknown"
-  | "unrecorded" => pure "unrecorded"
-  | "claimed" => pure "claimed"
-  | "retired-unused" => pure "retired-unused"
-  | "retired-claimed" => pure "retired-claimed"
-  | _ => throw (IO.userError msg)
-
 /-- Decode a launch permission observation from SQLite or PostgreSQL. -/
 public def parsePermission (err : IO.Error) : String → IO Hydra.Agent.Recovery.Permission
   | "unknown" => pure .unknown
@@ -265,10 +256,6 @@ public def turnoverComparison (oldKey nextKey : Key) (oldOp nextOp : UInt64)
 /-- Execute a basic observation query and decode its reply (JSON-free). -/
 public def readObservationUsing (run : String → IO String) (query : String) : IO Observation :=
   run query >>= parseObservation
-
-/-- Execute a basic resolution statement and decode its reply (JSON-free). -/
-public def resolveBasicUsing (run : String → IO String) (query : String) : IO ResolveResult :=
-  run query >>= parseResolveResult
 
 /-- Execute an authorized resolution statement and decode its reply (JSON-free). -/
 public def resolveAuthorizedUsing (run : String → IO String) (query : String) :

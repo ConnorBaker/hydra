@@ -62,9 +62,6 @@ private abbrev Succeeds (action : ExceptT Error IO α) (x : α) (s t : World) : 
 private theorem pure_ok {x v : α} (h : Succeeds (pure x) v s t) : x = v ∧ s = t := by
   simpa [Succeeds, ExceptT.run_pure, EIO.pure_ok_iff] using h
 
-private theorem throw_not {x : Error} {v : α} (h : Succeeds (throw x) v s t) : False := by
-  simp [Succeeds, ExceptT.run_throw, EIO.pure_eq] at h
-
 variable {client : Client} {grant : Grant}
 
 /-- A particular invocation of the client adapter returned this reply.

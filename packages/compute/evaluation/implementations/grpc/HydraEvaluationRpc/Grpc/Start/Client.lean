@@ -235,51 +235,6 @@ def prelaunchOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request
   | none => Admission
   | some id => JournalAuthority.Receipt id Admission
 
-/-- Select the unary wire specification for legacy (`none`) or authority-qualified (`some id`) Start. -/
-def specFor : Option JournalAuthority.Id → Hydra.Transport.Grpc.UnaryEndpoint
-  | none => legacySpec
-  | some _ => mutationSpec Wire.authorityMethod
-
-/-- Encode a Start request for either legacy (`none`) or authority-qualified (`some id`) mode. -/
-def encodeFor (mode : Option JournalAuthority.Id) (request : Request)
-    (expectedBinding operation : Option ByteArray) : ByteArray :=
-  match mode with
-  | none => Legacy.encode request expectedBinding operation
-  | some id =>
-    Authority.encode id ⟨request.attempt, request.profile,
-      expectedBinding.getD ByteArray.empty, operation.getD ByteArray.empty⟩
-
-/-- Decode a Start request for either legacy (`none`) or authority-qualified (`some id`) mode. -/
-def decodeRequestFor : (mode : Option JournalAuthority.Id) → ByteArray →
-    Except String (Option String × Request × Option ByteArray × Option ByteArray)
-  | none, bytes =>
-    (Legacy.decodeRequest bytes).map fun (req, binding, op) => (none, req, binding, op)
-  | some _, bytes =>
-    (Authority.decodeRequest bytes).map fun (auth, req) =>
-      (some auth, ⟨req.attempt, req.profile⟩, some req.profileBinding, some req.operation)
-
-/-- Encode a Start reply for either legacy (`none`) or authority-qualified (`some id`) mode. -/
-def encodeReplyFor (mode : Option JournalAuthority.Id) (request : Request)
-    (expectedBinding operation : Option ByteArray) (admission : Admission) : ByteArray :=
-  match mode with
-  | none => Legacy.encodeReply request admission operation
-  | some id =>
-    Authority.encodeReply id.val ⟨request.attempt, request.profile,
-      expectedBinding.getD ByteArray.empty, operation.getD ByteArray.empty⟩ admission
-
-/-- Decode and validate a Start reply for either legacy (`none`) or authority-qualified (`some id`) mode. -/
-def decodeReplyFor (mode : Option JournalAuthority.Id) (request : Request)
-    (expectedBinding operation : Option ByteArray) (bytes : ByteArray) :
-    Except String (ModeReply mode) :=
-  match mode with
-  | none => Legacy.decodeReply request operation bytes
-  | some id => do
-    let some binding := expectedBinding
-      | .error "missing expectedBinding for authority-qualified Start"
-    let some op := operation
-      | .error "missing operation for authority-qualified Start"
-    Authority.decodeReply id ⟨request.attempt, request.profile, binding, op⟩ bytes
-
 /-- Send an attributed Start request in either legacy (`none`) or
 authority-qualified (`some id`) mode. -/
 def startModeOn (endpoint : Endpoint) (mode : Option JournalAuthority.Id)

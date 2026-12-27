@@ -435,6 +435,15 @@ public inductive ClaimedLossOutcome where
   | replanned (claimant : UInt64) (operation : UInt64) (assignment : Authorized.Assignment)
   deriving DecidableEq, Repr
 
+private def findFallbackCall? {rule : Rule} {limits : Array ResourceReservation.Limit}
+    {item : SelectedIntent} {key : Key}
+    (o : ManagedObservation.Observation rule limits item key) (winIdx : Fin rule.placements.size)
+    (fallbackClaimant : UInt64) (admissible : UInt64 → IO Bool) : IO (Option Call) := do
+  let some nextIdx := Fin.find? (n := rule.placements.size) fun j =>
+      decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = fallbackClaimant)
+    | throw (IO.userError "fallback claimant is not another enrolled alternative")
+  return if ← admissible fallbackClaimant then some (o.inputs nextIdx).call else none
+
 private def retireTarget {α : Type} (writer : Tx) (config : Identity.Config) (history scope : String)
     (rule : Rule) (item : SelectedIntent) (key : Key) (targetClaimant : UInt64)
     (fallback : Option UInt64) (admissible : UInt64 → IO Bool)
@@ -454,11 +463,7 @@ private def retireTarget {α : Type} (writer : Tx) (config : Identity.Config) (h
   | .ok store =>
     unless ← store.release key a do throw (IO.userError releaseErr)
     let some nextClaimant := fallback | return retired
-    let some nextIdx := Fin.find? (n := rule.placements.size) (fun j =>
-        decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = nextClaimant))
-      | throw (IO.userError "fallback claimant is not another enrolled alternative")
-    unless ← admissible nextClaimant do return retired
-    let nextInput := (o.inputs nextIdx).call
+    let some nextInput ← findFallbackCall? o winIdx nextClaimant admissible | return retired
     match ← store.grant key nextInput.operation {nextInput.request with expected := some a} with
     | .grant (.recorded (.granted nextAssign)) =>
       unless nextAssign == a + 1 do throw (IO.userError "unexpected replacement assignment number")
@@ -517,6 +522,14 @@ public inductive ConditionalOutcome where
   replacement `assignment` on `claimant` under enrolled operation `operation`. -/
   | replanned (claimant : UInt64) (operation : UInt64) (assignment : Authorized.Assignment)
   deriving DecidableEq, Repr
+
+private def prepareFallbackSql (config : Identity.Config) (nextInput : Call) :
+    IO (String × String × Hydra.Sql.Postgres.PgHex) := do
+  let limits ← ResourceReservedPostgres.ordered config.pool config.limits
+  let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextInput.request.descriptor)
+  let quota := ResourceReservedPostgres.vector (limits.map (toString ·.maximum))
+  let nextDesc ← ResourceReservedPostgres.encodeDispatchDescriptorPg nextInput.request.descriptor
+  return (demand, quota, nextDesc)
 
 private def pendingHeldLocksSql (parent : String) (targetOp targetClaimant : UInt64)
     (assignment : Authorized.Assignment) (targetDesc : Hydra.Sql.Postgres.PgHex) : String :=
@@ -600,15 +613,8 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
   if requireReplacement then
     let some nextClaimant := fallback
       | throw (IO.userError "--require-replacement requires a fallback claimant")
-    let some nextIdx := Fin.find? (n := rule.placements.size) (fun j =>
-        decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = nextClaimant))
-      | throw (IO.userError "fallback claimant is not another enrolled alternative")
-    unless ← admissible nextClaimant do return .fallbackUnavailable
-    let nextInput := (o.inputs nextIdx).call
-    let limits ← ResourceReservedPostgres.ordered config.pool config.limits
-    let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextInput.request.descriptor)
-    let quota := ResourceReservedPostgres.vector (limits.map fun l => toString l.maximum)
-    let nextDesc ← ResourceReservedPostgres.encodeDispatchDescriptorPg nextInput.request.descriptor
+    let some nextInput ← findFallbackCall? o winIdx nextClaimant admissible | return .fallbackUnavailable
+    let (demand, quota, nextDesc) ← prepareFallbackSql config nextInput
     let nextAssign := a + 1
     let releaseBefore := s!"
       INSERT INTO {table}.launches (request_id, generation, assignment, state)
@@ -668,11 +674,7 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
     | "retired-unused" =>
       let (_, store) ← openPool targetClaimant
       let some nextClaimant := fallback | return .retiredUnused
-      let some nextIdx := Fin.find? (n := rule.placements.size) (fun j =>
-          decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = nextClaimant))
-        | throw (IO.userError "fallback claimant is not another enrolled alternative")
-      unless ← admissible nextClaimant do return .retiredUnused
-      let nextInput := (o.inputs nextIdx).call
+      let some nextInput ← findFallbackCall? o winIdx nextClaimant admissible | return .retiredUnused
       match ← store.grant key nextInput.operation {nextInput.request with expected := some a} with
       | .grant (.recorded (.granted nextAssign)) =>
         unless nextAssign == a + 1 do throw (IO.userError "unexpected replacement assignment number")
@@ -704,16 +706,9 @@ public def replanQuiesced (writer : Tx) (config : Identity.Config) (history scop
     THEN 'closed' ELSE 'open' END" true
   unless closed == "closed" do
     throw (IO.userError "released assignment lacks authoritative launch closure evidence")
-  let some nextIdx := Fin.find? (n := rule.placements.size) (fun j =>
-      decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = fallbackClaimant))
-    | throw (IO.userError "fallback claimant is not another enrolled alternative")
-  unless ← admissible fallbackClaimant do return .fallbackUnavailable
+  let some nextInput ← findFallbackCall? o winIdx fallbackClaimant admissible | return .fallbackUnavailable
   let _ := openPool
-  let nextInput := (o.inputs nextIdx).call
-  let limits ← ResourceReservedPostgres.ordered config.pool config.limits
-  let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextInput.request.descriptor)
-  let quota := ResourceReservedPostgres.vector (limits.map fun l => toString l.maximum)
-  let nextDesc ← ResourceReservedPostgres.encodeDispatchDescriptorPg nextInput.request.descriptor
+  let (demand, quota, nextDesc) ← prepareFallbackSql config nextInput
   let nextAssign := a + 1
   let sql := s!"{ResourceReservedPostgres.lock}
     DO $replan_quiesced$

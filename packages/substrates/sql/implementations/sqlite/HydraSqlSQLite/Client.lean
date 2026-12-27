@@ -227,12 +227,6 @@ public def linesInput (exe db : System.FilePath) (sql : String) : IO String :=
     (durabilityPragmas true ++ "\n" ++ setup ++ "\n" ++
       String.intercalate "\n" [sql ++ s!"\nSELECT '{marker}';\n"]) (rejectStderr := true)
 
-/-- The final marker follows a distinct, ASCII-trimmed reply. -/
-public def markedReply (output text : String) : Prop :=
-  let marker := "hydra-batch-finished"
-  output ≠ marker ∧ output.endsWith ("\n" ++ marker) = true ∧
-    (output.dropEnd (marker.length + 1)).toString.trimAscii.toString = text
-
 /-- Resolve a relative database path against the process's working directory. -/
 @[expose] public def absoluteDatabasePath (database : System.FilePath) : IO System.FilePath :=
   SQLiteFfi.resolveConfigPath database

@@ -528,25 +528,6 @@ public theorem Present.transfer (present : Present receipt view) :
   have next : child ∈ required receipt := (mem_referenceClosure ..).mpr ⟨r, hr, reaches.tail ⟨address, declared, resolved⟩⟩
   have registered := (present child next).1; rw [resolve_path resolved] at registered; exact ⟨child, next, resolved, registered⟩
 
-/-- With the recorded graph present, acceptance of the exact closure
-is sufficient for an address-total transfer in the actual receiving view.
-An unresolved reference cannot disappear by dropping unsuccessful lookups. -/
-private theorem Present.transfer_iff (present : Present receipt view) :
-    Transfer (recordedView receipt.table) view {a | a ∈ receipt.roots} ↔
-      required receipt ⊆ view.accepted :=
-  ⟨fun t => t.exact.2.2, fun accepted =>
-    let ⟨objects, covers, subset, closed⟩ := present.transfer; ⟨objects, covers, subset.trans accepted, closed⟩⟩
-
-private theorem required_of_usable (present : Present receipt view) {roots : Set Artifact}
-    (eq : roots = {a | a ∈ receipt.roots})
-    (usable : AddressedClosure.usable view.references view.resolve view.accepted roots) :
-    required receipt ⊆ view.accepted := by
-  have resolved := ((AddressedClosure.usable_iff_resolved_usable_and_total _ _ _ _
-    view.resolved.refersTo (fun _ _ => Iff.rfl)).mp usable).1
-  have hreq : referenceClosure view.resolved.refersTo {a | a ∈ receipt.roots} = required receipt :=
-    present.transfer.exact.2.1
-  rw [eq, Availability.usable_iff, hreq] at resolved; exact resolved
-
 /-- The protection needed between adjacent cuts. A selected root can
 be protected by a different, still registered ancestor. Preserve the exact
 registration and direct addresses of what the active roots protect. -/

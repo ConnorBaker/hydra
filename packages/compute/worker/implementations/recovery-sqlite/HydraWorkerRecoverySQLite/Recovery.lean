@@ -110,9 +110,6 @@ private def readSQLite (tables : Tables) (lineage : LedgerLineage) (executable d
 private def encodeIdentityPart (part : String) : IO String :=
   Sql.encodeLaunchPartHex part
 
-private def decodeIdentityPart (part : String) : Option String :=
-  Sql.decodeLaunchPart? part
-
 private def executionCondition (identity : ExecutionIdentity) : IO String := do
   let boundary ← encodeIdentityPart identity.boundary
   let occurrence ← encodeIdentityPart identity.occurrence

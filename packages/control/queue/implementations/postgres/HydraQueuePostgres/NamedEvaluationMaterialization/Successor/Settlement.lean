@@ -65,19 +65,6 @@ public def installAbandoned (l : Transfer grouped) : IO Unit := do
     {Hydra.Sql.Postgres.immutableTableTriggerSql table "retain_successor" "retain_abandoned_evaluation" "abandoned_evaluations" "immutable successor receipt" (ifMissing := true)}
     SELECT 'installed'" "installed" "unconfirmed abandoned evaluations installation"
 
-/-- Return whether the superseded assignment-0 predecessor for `key` has an
-immutable retirement record and its `slot_grants.held` flag is already false. -/
-public def isPredecessorRetired (l : Transfer grouped) (key : Key) : IO Bool := do
-  let answer ← l.tx s!"SELECT EXISTS (
-    SELECT 1 FROM {table}.predecessor_retirements pr
-    JOIN {table}.slot_grants s
-      ON (s.request_id, s.generation, s.operation) = (pr.request_id, pr.generation, pr.predecessor)
-    WHERE {PostgresSql.parentKey key} AND NOT s.held)" true
-  match answer with
-  | "t" => return true
-  | "f" => return false
-  | _ => throw (IO.userError "invalid predecessor retirement observation")
-
 /-- Outcome of attempting to settle a delivered assignment-1 grouped successor. -/
 public inductive SuccessorOutcome where
   /-- The replacement evaluator journal is still open (no terminal seal yet). -/

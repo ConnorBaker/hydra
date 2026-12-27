@@ -116,14 +116,6 @@ public def close (client : PersistentClient) : IO Unit :=
     let st ← dropSlot (← get)
     set { st with closed := true }
 
-/-- Check whether the cached native `PGconn` is currently open and healthy. -/
-public def isConnected (client : PersistentClient) : IO Bool :=
-  client.state.atomically do
-    let st ← get
-    if st.closed then return false
-    let some conn := st.conn | return false
-    try conn.isOk catch _ => pure false
-
 /-- Open a persistent client, run `act`, and always close the client on exit. -/
 public def withClient {α : Type} (serviceFile : System.FilePath) (service : String)
     (act : PersistentClient → IO α) (connectTimeoutSec : UInt32 := 5) : IO α := do

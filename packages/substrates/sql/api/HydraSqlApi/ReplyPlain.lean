@@ -90,26 +90,11 @@ differs, and `'unknown'` if no row is visible. -/
     (readOnly : Bool := false) : IO Unit := do
   unless (← tx sql readOnly) == expected do throw (IO.userError message)
 
-/-- Parse an expected single non-empty line reply purely or return `message`. -/
-@[expose] public def parseSingleLinePure (message reply : String)
-    (parse : String → Except String α) : Except String α :=
-  match nonEmptyLines reply with
-  | [line] => parse line
-  | _ => .error message
-
 /-- Parse an expected single non-empty line reply or raise `message`. -/
 @[expose] public def parseSingleLine (message reply : String) (parse : String → IO α) : IO α :=
   match nonEmptyLines reply with
   | [line] => parse line
   | _ => throw (IO.userError message)
-
-/-- Parse an optional single-line reply purely (`""` yields `none`, rejecting embedded newlines). -/
-@[expose] public def parseOptionalLinePure (reply : String) (parse : String → Except String α)
-    (message : String := "unexpected multi-line reply from SQL adapter") :
-    Except String (Option α) :=
-  if reply.isEmpty then .ok none
-  else if reply.contains '\n' then .error message
-  else some <$> parse reply
 
 /-- Parse an optional single-line reply (`""` yields `none`, rejecting embedded newlines). -/
 @[expose] public def parseOptionalLine (reply : String) (parse : String → IO α)
@@ -117,11 +102,6 @@ differs, and `'unknown'` if no row is visible. -/
   if reply.isEmpty then pure none
   else if reply.contains '\n' then throw (IO.userError message)
   else some <$> parse reply
-
-/-- Parse every non-empty line of a SQL reply purely into an array. -/
-@[expose] public def parseLinesPure (reply : String) (parse : String → Except String α) :
-    Except String (Array α) :=
-  (nonEmptyLines reply).toArray.mapM parse
 
 /-- Parse every non-empty line of a SQL reply into an array. -/
 @[expose] public def parseLines (reply : String) (parse : String → IO α) : IO (Array α) :=

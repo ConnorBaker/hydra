@@ -510,10 +510,6 @@ def groupRouteState (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Post
     (r : Route) : IO RouteState :=
   (·.1) <$> queryGroupRouteStatus tx fleet r
 
-def coldRoutePred (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
-    (routes : Array Route) (target : RouteState) : UInt64 → IO Bool := fun claimant => do
-  return (← groupRouteState tx fleet (← findRoute routes claimant)) == target
-
 def groupColdHooks (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (routes : Array Route) (firstClaimant : UInt64) (cold : Bool) :=
   let attach := fun guarded => do

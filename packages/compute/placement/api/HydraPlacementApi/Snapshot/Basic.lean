@@ -27,12 +27,6 @@ public structure Resource where
 /-- Evaluation and realization use the same placement rule. -/
 public abbrev Kind := Hydra.WorkKind
 
-/-- Qualified constructor alias for `Snapshot.Kind.evaluation`. -/
-public abbrev Kind.evaluation : Kind := Hydra.WorkKind.evaluation
-
-/-- Qualified constructor alias for `Snapshot.Kind.realization`. -/
-public abbrev Kind.realization : Kind := Hydra.WorkKind.realization
-
 /-- An eligible option offered by the caller for one request. -/
 public structure Alternative where
   /-- This alternative's identity within its request. -/

@@ -26,11 +26,6 @@ abbrev expect := require
 def checkMsg (message : String) (condition : Bool) : IO Unit :=
   require condition message
 
-/-- Fail the test with a formatted mismatch when `actual != expected`. -/
-def expectEq {α : Type} [BEq α] [Repr α] (label : String) (actual expected : α) : IO Unit := do
-  unless actual == expected do
-    throw (IO.userError s!"{label}: expected {repr expected}, got {repr actual}")
-
 /-- Fail the test with a formatted mismatch when `actual ≠ expected` (`DecidableEq`). -/
 def expectDecEq {α : Type} [DecidableEq α] [Repr α] (label : String) (actual expected : α) :
     IO Unit := do

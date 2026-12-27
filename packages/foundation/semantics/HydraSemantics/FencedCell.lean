@@ -63,12 +63,6 @@ public theorem lt_of_handoff (h : FencedHom State) {before after : State} {stale
 
 end FencedHom
 
-/-- The `Cell` transition system forms a `FencedHom` via `Cell.epoch`. -/
-@[expose] public def cellFencedHom (Value : Type*) : FencedHom (Cell Value) where
-  epoch := Cell.epoch
-  step := Cell.Step
-  mono := Cell.Step.epoch_le
-
 namespace TwoPhaseCAS
 
 section Operations
@@ -117,23 +111,6 @@ public theorem consumed [DecidableEq Value] [DecidableEq Request]
     have := congrArg Version.revision eq
     simp at this
   · rfl
-
-/-- The two-phase CAS transition system embeds into `FencedHom` via `ownerOf`. -/
-@[expose] public def fencedHom [DecidableEq Value] : FencedHom (Phase Value Request) where
-  epoch := ownerOf
-  step := Step
-  mono := by
-    intro before after step
-    cases step with
-    | handoff h =>
-      cases before <;> simp [replace] at h
-      obtain ⟨rfl, rfl⟩ := h
-      exact Nat.le_succ _
-    | reserve h =>
-      obtain ⟨⟨_, rfl⟩, rfl⟩ := accepted h
-      exact Nat.le_refl _
-    | commit before request nextValue =>
-      exact Nat.le_refl _
 
 end Operations
 

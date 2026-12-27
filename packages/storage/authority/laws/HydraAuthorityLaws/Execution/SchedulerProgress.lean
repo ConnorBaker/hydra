@@ -241,20 +241,6 @@ public structure Policy where
   /-- Observations through this tick determine the decision independently of later events. -/
   causal : ∀ left right tick, (∀ i ≤ tick, left i = right i) → choose left tick = choose right tick
 
-section
-variable {Operation Claimant Descriptor : Type*} [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
-local notation "Caller" => GrantProposal.State Operation Claimant Descriptor
-local notation "Call" => GrantProposal.Call Operation Claimant Descriptor
-
-/-- Only the transition from an idle caller is specified here. Later steps
-can submit and recover this operation under the grant protocol. -/
-public def PreparesBy (policy : Policy) (observations : ωSequence Observation) (caller : Nat → Caller) (call : Call) : Prop :=
-  ∀ tick, caller tick = .unprepared → caller (tick + 1) =
-    if (observations tick).enabled && (observations tick).visited && policy.choose observations tick
-    then (GrantProposal.State.unprepared).advance (.prepare call) else .unprepared
-
-end
-
 open Completion
 
 end Hydra.PrefixService

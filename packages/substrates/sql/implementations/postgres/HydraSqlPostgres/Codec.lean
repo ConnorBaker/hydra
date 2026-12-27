@@ -71,10 +71,6 @@ public theorem PgHex.parse_ofBytes (b : ByteArray) :
 public def PgHex.ofUtf8 (s : String) : PgHex :=
   PgHex.ofBytes s.toUTF8
 
-/-- Convert a validated `Hydra.Hex.HexDigest n` into a proof-carrying `PgHex`. -/
-public def PgHex.ofDigest {n : Nat} (d : Hydra.Hex.HexDigest n) : PgHex :=
-  ⟨d.1, by have h := Hydra.Hex.isLowerHex_length d.2; omega, Hydra.Hex.isLowerHex_all d.2⟩
-
 /-- Format a proof-carrying `PgHex` as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
 @[expose] public def PgHex.sqlBytea (h : PgHex) : String :=
   s!"pg_catalog.decode('{h.raw}', 'hex')"
@@ -90,14 +86,6 @@ public def raiseAppCode (code : Hydra.Sql.SqlAppCode) (detail : String) : String
 PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
 public def sqlHex? (hex : String) : Except String String :=
   PgHex.sqlBytea <$> PgHex.parse hex
-
-/-- Format a `HexBytes` value as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
-@[expose] public def sqlHexBytes (value : Hydra.Hex.HexBytes) : String :=
-  sqlBytes value.bytes
-
-/-- Format a validated `HexDigest n` as a PostgreSQL `pg_catalog.decode('...', 'hex')` literal. -/
-@[expose] public def sqlHexDigest {n : Nat} (digest : Hydra.Hex.HexDigest n) : String :=
-  s!"pg_catalog.decode('{digest.1}', 'hex')"
 
 /-- Build a PostgreSQL statement-level immutability trigger function and trigger
 for `schema.tableName`, raising `message` on `UPDATE`, `DELETE`, or `TRUNCATE`.

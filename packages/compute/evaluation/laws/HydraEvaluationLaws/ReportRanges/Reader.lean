@@ -74,31 +74,20 @@ offset must be a slice of the same retained report. -/
 variable {r : Request} {fs : List Fragment} {s : Session r} {source report : ByteArray}
   {page : Page ByteArray ByteArray ByteArray}
 
-private theorem reserve (n : Nat) (b : ByteArray) : ByteArray.emptyWithCapacity n ++ b = b := by
-  change ByteArray.empty ++ b = b; simp
-
 private def Header.bound (r : Request) (source report : ByteArray) (h : Header) : Prop :=
-  h.source = source ∧ h.size = report.size ∧
-    ∀ marker, h.terminal = some marker → r.ordinal < marker.reportCount
+  h.source = source ∧ h.size = report.size ∧ ∀ marker, h.terminal = some marker → r.ordinal < marker.reportCount
 
-private theorem accept_spec {next : Session r} {f : Fragment}
-    (accepted : s.accept f = some next) :
-    s.valid f = true ∧
-    next.header = some (s.header.getD ⟨f.chunk.header.source, f.chunk.header.size, f.chunk.terminal⟩) ∧
-    next.bytes = s.bytes ++ f.chunk.bytes ∧
-    next.observedSeal = (s.observedSeal <|> f.chunk.terminal) := by
+private theorem accept_spec {next : Session r} {f : Fragment} (accepted : s.accept f = some next) :
+    s.valid f = true ∧ next.header = some (s.header.getD ⟨f.chunk.header.source, f.chunk.header.size, f.chunk.terminal⟩) ∧
+    next.bytes = s.bytes ++ f.chunk.bytes ∧ next.observedSeal = (s.observedSeal <|> f.chunk.terminal) := by
   unfold Session.accept at accepted; split at accepted
-  · cases accepted; refine ⟨‹_›, rfl, ?_, rfl⟩; dsimp only; split <;> simp [reserve]
+  · cases accepted; refine ⟨‹_›, rfl, ?_, rfl⟩; dsimp only; split <;> [ (change (ByteArray.empty ++ _) ++ _ = _; simp); rfl ]
   · contradiction
 
 private theorem finish_spec (done : s.finish = some page) :
-    ∃ h, s.header = some h ∧ (s.bytes.size == h.size) = true ∧
-      page = ⟨r.attempt, h.source, r.ordinal, #[⟨r.ordinal, s.bytes⟩], h.terminal⟩ := by
-  unfold Session.finish at done; split at done
-  · contradiction
-  · rename_i h hdr; split at done
-    · cases done; exact ⟨h, hdr, ‹_›, rfl⟩
-    · contradiction
+    ∃ h, s.header = some h ∧ (s.bytes.size == h.size) = true ∧ page = ⟨r.attempt, h.source, r.ordinal, #[⟨r.ordinal, s.bytes⟩], h.terminal⟩ := by
+  unfold Session.finish at done; split at done <;> [contradiction; skip]
+  split at done <;> [ (cases done; exact ⟨_, ‹_›, ‹_›, rfl⟩); contradiction ]
 
 /-- A successful step checks the requested position and advances the byte
 cursor by the entire bounded slice, including a possible empty report. -/
@@ -202,31 +191,6 @@ public theorem Trace.accepts (trace : Trace r fs s)
     Accepts cursor 1 page ∧ (cursor.advance page).ordinal = r.ordinal + 1 := by
   obtain ⟨terminal, rfl, count⟩ := trace.exact_page provider done
   exact ⟨⟨rfl, rfl, rfl, by simp, fun _ => by simp, agrees, fun m known => by cases prior with | none => exact count m known | some => exact unread m known, fun _ => by simp⟩, rfl⟩
-
-private def position : Request := ⟨none, ⟨1, 1⟩, 0, 1⟩
-private def fragment (i : Nat) (x : UInt8) : Fragment := ⟨none, ⟨position.attempt, 0, i, ⟨2, .empty⟩, none, ⟨#[x]⟩⟩⟩
-private def stage (bytes : ByteArray) : Session position := ⟨some ⟨.empty, 2, none⟩, bytes, none⟩
-
-private theorem consistent (trace : Trace r fs s) :
-    match s.header with
-    | none => fs = []
-    | some header => ∀ m, header.terminal = some m →
-        s.observedSeal = some m ∧ ∀ f ∈ fs, f.chunk.terminal = some m := by
-  induction trace with
-  | start => rfl
-  | @step prior next f fs previous accepted ih =>
-    obtain ⟨valid, hdrEq, _, sealEq⟩ := accept_spec accepted; rw [hdrEq, sealEq]
-    cases old : prior.header with
-    | none => rw [old] at ih; change fs = [] at ih; subst fs; cases previous; simp [Session.start]
-    | some header =>
-      rw [old] at ih; simp only [Option.getD_some]
-      intro m known; obtain ⟨kept, all⟩ := ih m known
-      refine ⟨by simp [kept], fun g mem => ?_⟩
-      rcases List.mem_cons.mp mem with rfl | prev
-      · cases h : g.chunk.terminal with
-        | none => simp [Session.valid, old, Header.agrees, known, h] at valid
-        | some t => simp [Session.valid, kept, h] at valid; exact congrArg some valid.2
-      · exact all g prev
 
 /-- The reducer stores fragments newest first. Expose actual echoed
 authorities and chunks in the order in which the reader saw them. -/
@@ -334,8 +298,7 @@ public theorem Calls.trace {fs s} (calls : Calls r read initial fs s after) : Tr
   | start => exact .start
   | step _ _ _ accepted ih => exact .step ih accepted
 
-variable {invalid : String → ε} {fuel : Nat} {echo : Option String}
-  {result : ReadResult ByteArray ByteArray ByteArray}
+variable {invalid : String → ε} {fuel : Nat} {echo : Option String} {result : ReadResult ByteArray ByteArray ByteArray}
 
 /-- Effect signature for bounded range reads at a byte offset. -/
 public inductive ReadOp (ε : Type) : Type → Type where
@@ -357,35 +320,22 @@ public inductive ReadOp (ε : Type) : Type → Type where
     Cslib.FreeM (ReadOp ε) (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
   pullM r fuel (fun offset => Cslib.FreeM.lift (ReadOp.read offset)) invalid
 
-/-- Any monad homomorphism commutes with `loopM`. -/
-private theorem map_loopM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
-    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
-    (r : Request) (read : Nat → m (Except ε Fragment)) (invalid : String → ε)
-    (fuel : Nat) (s : Session r) :
+private theorem map_loopM {m n : Type → Type _} [Monad m] [Monad n] (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
+    (r : Request) (read : Nat → m (Except ε Fragment)) (invalid : String → ε) (fuel : Nat) (s : Session r) :
     f (loopM r read invalid fuel s) = loopM r (fun off => f (read off)) invalid fuel s := by
   induction fuel generalizing s with
   | zero => exact hf.map_pure _
-  | succ n ih =>
+  | succ _ ih =>
     simp only [loopM, hf.map_bind]; congr 1; funext reply
-    cases reply with
-    | error => exact hf.map_pure _
-    | ok => dsimp only; split <;> [exact hf.map_pure _; split <;> [exact hf.map_pure _; exact ih _]]
+    cases reply <;> [exact hf.map_pure _; (dsimp only; split <;> [exact hf.map_pure _; split <;> [exact hf.map_pure _; exact ih _]])]
 
-/-- Interpreting `loopFree` into any lawful monad `m` agrees with `loopM`. -/
-private theorem liftM_loopFree {m : Type → Type _} [Monad m] [LawfulMonad m]
-    (r : Request) (read : Nat → m (Except ε Fragment)) (invalid : String → ε)
-    (fuel : Nat) (s : Session r) :
-    (loopFree r invalid fuel s).liftM (ReadOp.interp read) = loopM r read invalid fuel s := by
-  unfold loopFree
-  refine (map_loopM (fun {α} x => x.liftM (ReadOp.interp read)) (Cslib.FreeM.isMonadHom_liftM (ReadOp.interp read))
-    r (fun offset => Cslib.FreeM.lift (ReadOp.read offset)) invalid fuel s).trans ?_
-  congr 1; funext off; exact Cslib.FreeM.liftM_lift (m := m) (ReadOp.interp read) (ReadOp.read off)
-
-/-- Interpreting `pullFree` into any lawful monad `m` agrees with `pullM`. -/
 private theorem liftM_pullFree {m : Type → Type _} [Monad m] [LawfulMonad m]
     (r : Request) (fuel : Nat) (read : Nat → m (Except ε Fragment)) (invalid : String → ε) :
-    (pullFree r fuel invalid).liftM (ReadOp.interp read) = pullM r fuel read invalid :=
-  liftM_loopFree r read invalid fuel (.start r)
+    (pullFree r fuel invalid).liftM (ReadOp.interp read) = pullM r fuel read invalid := by
+  unfold pullFree pullM
+  refine (map_loopM (fun {α} x => x.liftM (ReadOp.interp read)) (Cslib.FreeM.isMonadHom_liftM (ReadOp.interp read))
+    r (fun offset => Cslib.FreeM.lift (ReadOp.read offset)) invalid fuel (.start r)).trans ?_
+  congr 1; funext off; exact Cslib.FreeM.liftM_lift (m := m) (ReadOp.interp read) (ReadOp.read off)
 
 /-- Relational semantics of a `FreeM (ReadOp ε)` tree in `IO`, expressed as a
 `Cslib.FreeM.foldFreeM` algebra over world tokens. -/
@@ -691,17 +641,6 @@ private theorem served_supplies (covered : source :: rows <+: start.protectedLog
   unfold readChunk at read; rw [retained] at read; simp at read
   intro _ _ _; rw [← read.2]; exact ⟨rfl, rfl, rfl⟩
 
-/-- A completed pull, including one across promotion or a change from
-open to sealed, returns the exact protected report. Only the marker's
-ordinal bound is claimed here. -/
-private theorem protected_page (covered : source :: rows <+: start.protectedLog)
-    (stored : rows[r.ordinal]? = some report)
-    {fs : List Fragment} {s : Session r} {page : Page ByteArray ByteArray ByteArray}
-    (trace : Trace r fs s) (served : ∀ f ∈ fs, Served start r f) (done : s.finish = some page) :
-    ∃ terminal, page = ⟨r.attempt, source, r.ordinal, #[⟨r.ordinal, report⟩], terminal⟩ ∧
-      ∀ marker, terminal = some marker → r.ordinal < marker.reportCount :=
-  trace.exact_page (fun f mem => served_supplies covered stored (served f mem)) done
-
 /-- Transport premise for this position. The client and journal have
 separate IO states. Each decoded success has a matching handler return
 at the same offset and bound. This does not prove physical call identity
@@ -739,25 +678,16 @@ variable {read : Nat → IO (Except ε Fragment)}
   {handler : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray)} {metadata : Nat}
   {journal : Snapshot → Prop}
 
-private theorem calls_delivered (wire : Delivered r read handler metadata)
-    (calls : Calls r read initial fs s after) :
-    ∀ f ∈ fs, ∃ u v, Returns (handler r.attempt r.ordinal f.chunk.offset r.limit metadata) u (.chunk f.chunk) v := by
+private theorem observed_ranges (wire : Delivered r read handler metadata)
+    (store : Reads r handler metadata start journal) (calls : Calls r read initial fs s after) :
+    ∀ f ∈ fs, ∃ snap, journal snap ∧ Applied start snap ∧
+      readChunk r snap.source snap.rows snap.terminal f.chunk.offset = some f.chunk := by
   induction calls with
   | start => simp
-  | @step prior next f fs before after _ _ returned accepted ih =>
-    intro g mem
-    rcases List.mem_cons.mp mem with rfl | prev
-    · rw [(Session.checked accepted).2.2.2.1]; exact wire _ _ _ _ returned
+  | @step _ _ f _ _ _ _ _ returned accepted ih =>
+    intro g mem; rcases List.mem_cons.mp mem with rfl | prev
+    · rw [(Session.checked accepted).2.2.2.1]; obtain ⟨_, _, served⟩ := wire _ _ _ _ returned; exact store _ _ _ _ served
     · exact ih _ prev
-
-/-- Every accepted fragment has an explanation at its actual offset
-using one common snapshot for that call's metadata and bytes. -/
-private theorem observed_ranges (wire : Delivered r read handler metadata)
-    (store : Reads r handler metadata start journal)
-    (calls : Calls r read initial fs s after) :
-    ∀ f ∈ fs, ∃ snap, journal snap ∧ Applied start snap ∧
-      readChunk r snap.source snap.rows snap.terminal f.chunk.offset = some f.chunk :=
-  fun f mem => let ⟨_, _, served⟩ := calls_delivered wire calls f mem; store _ _ _ _ served
 
 /-- The decoded pull returns the protected report at the original position
 and the terminal observation from the snapshot serving byte zero. An open
@@ -771,8 +701,8 @@ public theorem protected_pull (covered : source :: rows <+: start.protectedLog)
       result = .page ⟨r.attempt, source, r.ordinal, #[⟨r.ordinal, report⟩], snap.terminal⟩ := by
   obtain ⟨fs, s, page, calls, trace, done, value, bound, _⟩ := pull_trace ok
   have observed := observed_ranges wire store calls
-  obtain ⟨marker, eq, _⟩ := protected_page covered stored trace
-    (fun f mem => let ⟨_, _, ⟨finish, epoch, steps, applied⟩, chunk⟩ := observed f mem; ⟨finish, epoch, _, _, _, _, steps, applied, chunk⟩) done
+  obtain ⟨marker, eq, _⟩ := trace.exact_page (fun f mem => served_supplies covered stored
+    (let ⟨_, _, ⟨finish, epoch, steps, applied⟩, chunk⟩ := observed f mem; ⟨finish, epoch, _, _, _, _, steps, applied, chunk⟩)) done
   obtain ⟨later, f, rfl⟩ : ∃ later f, fs = later ++ [f] := by
     cases fs using List.reverseRecOn with | nil => cases trace; contradiction | append_singleton later f => exact ⟨later, f, rfl⟩
   obtain ⟨zero, header⟩ := trace.first_header
@@ -824,12 +754,6 @@ limits are independent. The first marker retained by the consumer wins. -/
   0 < limit ∧ r.attempt = cursor.attempt ∧ snap.source = cursor.source ∧ r.ordinal = cursor.next ∧
   (∀ m n, cursor.terminal = some m → snap.terminal = some n → n = m) ∧
   ∀ m, cursor.terminal.or snap.terminal = some m → cursor.next < m.reportCount
-
-private theorem extend (stored : rows[cursor.next]? = some report) :
-    (cursor.received.push report).toList <+: rows ↔ cursor.received.toList <+: rows := by
-  rw [Array.toList_push]; refine ⟨(List.prefix_append _ _).trans, ?_⟩; rintro ⟨tail, rfl⟩
-  rw [List.getElem?_append_right (by simp [Remote.Cursor.next])] at stored
-  cases tail with | nil => simp at stored | cons head rest => simp [Remote.Cursor.next] at stored; exact ⟨rest, by simp [stored]⟩
 
 end Poll
 

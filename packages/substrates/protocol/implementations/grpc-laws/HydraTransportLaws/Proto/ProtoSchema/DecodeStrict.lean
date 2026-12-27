@@ -87,6 +87,68 @@ private theorem key_nat_parts (field : Nat) (hf : field < 2 ^ 29) (wt : WireType
   · rw [Nat.shiftLeft_eq]; omega
   · rw [Nat.shiftLeft_eq]; omega
 
+private theorem strictStep_dispatch (fieldsSpec : Array Strict.FieldKind) (index : Nat)
+    (expected : Strict.FieldKind) (hspec : fieldsSpec[index]? = some expected)
+    (hidx : index + 1 < 2 ^ 29) (pre tail : ByteArray) (seen : Array Bool)
+    (hseen : seen.getD index false = false) (out : Array Field) (label : String) (maxLen64 : Bool) :
+    let keyBytes := encodeKey ByteArray.empty (index + 1) expected.wireType
+    let bytes := pre ++ keyBytes ++ tail
+    let start := pre.size + keyBytes.size
+    strictStep bytes fieldsSpec label maxLen64 (seen, out, pre.size) =
+      match expected, expected.wireType with
+      | .uint64, .varint => do
+        let (v64, next) ← Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) start label
+        pure (.yield (seen.setIfInBounds index true,
+          out.push ⟨index + 1, .varint, encodeVarint ByteArray.empty v64⟩, next))
+      | .bool, .varint => do
+        let (vb, next) ← Strict.readBool (Bytes.Slice.ofByteArray bytes) start label
+        pure (.yield (seen.setIfInBounds index true,
+          out.push ⟨index + 1, .varint, encodeVarint ByteArray.empty vb⟩, next))
+      | _, .varint => do
+        let (value, next) ← Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) start label
+        pure (.yield (seen.setIfInBounds index true,
+          out.push ⟨index + 1, .varint, encodeVarint ByteArray.empty value.toUInt64⟩, next))
+      | _, .lengthDelimited => do
+        let (value, next) ← if maxLen64 then
+            let (v64, next) ← Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) start label
+            pure (v64.toNat, next)
+          else Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) start label
+        let finish := next + value
+        if finish ≤ bytes.size then
+          let slice := bytes.extract next finish
+          match expected with
+          | .text =>
+            if (String.fromUTF8? slice).isSome = true then
+              pure (.yield (seen.setIfInBounds index true, out.push ⟨index + 1, .lengthDelimited, slice⟩, finish))
+            else throw s!"invalid {label} text"
+          | .nonEmptyMessage =>
+            if (value == 0) = true then throw s!"empty {label} submessage"
+            else pure (.yield (seen.setIfInBounds index true, out.push ⟨index + 1, .lengthDelimited, slice⟩, finish))
+          | .bytes | .uint32 | .uint64 | .bool =>
+            pure (.yield (seen.setIfInBounds index true, out.push ⟨index + 1, .lengthDelimited, slice⟩, finish))
+        else throw s!"truncated {label} field"
+      | _, .fixed64 | _, .fixed32 | _, .startGroup | _, .endGroup =>
+        throw s!"unsupported {label} wire type" := by
+  let field := index + 1
+  let keyNat := (field <<< 3) + expected.wireType.toNat
+  let keyBytes := encodeKey ByteArray.empty field expected.wireType
+  let bytes := pre ++ keyBytes ++ tail
+  have hkpos : 0 < keyBytes.size := varint_grows ByteArray.empty _
+  have hne : (pre.size == bytes.size) = false := by
+    simp [Nat.ne_of_lt (show pre.size < bytes.size by simp [bytes, ByteArray.size_append]; omega)]
+  obtain ⟨hkeyFit, hdiv, hmod⟩ := key_nat_parts field hidx expected.wireType
+  have hread1 : Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) pre.size label =
+      .ok (keyNat, pre.size + keyBytes.size) :=
+    readUInt32_encodeVarint keyNat hkeyFit pre tail label
+  have hwt_beq : (keyNat % 8 == expected.wireType.toNat) = true := by
+    rw [hmod]; exact beq_self_eq_true _
+  unfold strictStep
+  change (if (pre.size == bytes.size) = true then _ else _) = _
+  rw [hne]; dsimp only [bind, Except.bind]; rw [hread1]; dsimp only
+  rw [hdiv, show (field == 0) = false by simp [field], show field - 1 = index by omega]
+  simp only [Bool.false_eq_true, ↓reduceIte, hspec, hwt_beq, hseen, Bool.not_false, Bool.and_self]
+  cases expected <;> rfl
+
 private theorem strictStep_bytes (fieldsSpec : Array Strict.FieldKind) (index : Nat)
     (expected : Strict.FieldKind) (hspec : fieldsSpec[index]? = some expected)
     (b : ByteArray) (maxLen64 : Bool)
@@ -101,92 +163,58 @@ private theorem strictStep_bytes (fieldsSpec : Array Strict.FieldKind) (index : 
       .ok (.yield (seen.setIfInBounds index true, out.push ⟨index + 1, .lengthDelimited, b⟩,
         pre.size + (encodeBytes ByteArray.empty (index + 1) b).size)) := by
   let field := index + 1
-  let bytes := pre ++ encodeBytes ByteArray.empty field b ++ post
-  let keyNat := (field <<< 3) + WireType.lengthDelimited.toNat
   let keyBytes := encodeKey ByteArray.empty field .lengthDelimited
   let lenBytes := encodeVarint ByteArray.empty b.size.toUInt64
   have henc : encodeBytes ByteArray.empty field b = keyBytes ++ lenBytes ++ b := by
-    unfold encodeBytes Bytes.Pool.pushBytes
-    dsimp only
-    rw [encodeVarint_eq_append keyBytes b.size.toUInt64]
-  have hkpos : 0 < keyBytes.size := varint_grows ByteArray.empty _
-  have hbytes1 : bytes = pre ++ keyBytes ++ (lenBytes ++ b ++ post) := by
-    dsimp only [bytes]; rw [henc]; simp only [ByteArray.append_assoc]
-  have hbytes2 : bytes = (pre ++ keyBytes) ++ lenBytes ++ (b ++ post) := by
-    dsimp only [bytes]; rw [henc]; simp only [ByteArray.append_assoc]
-  have hbytes3 : bytes = (pre ++ keyBytes ++ lenBytes) ++ b ++ post := by
-    dsimp only [bytes]; rw [henc]; simp only [ByteArray.append_assoc]
-  have hne : (pre.size == bytes.size) = false := by
-    have hlt : pre.size < bytes.size := by
-      rw [hbytes1]; simp only [ByteArray.size_append]; omega
-    simp [Nat.ne_of_lt hlt]
-  obtain ⟨hkeyFit, hdiv, hmod⟩ := key_nat_parts field hidx .lengthDelimited
-  have hread1 : Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) pre.size label =
-      .ok (keyNat, pre.size + keyBytes.size) := by
-    rw [hbytes1]
-    exact readUInt32_encodeVarint keyNat hkeyFit pre (lenBytes ++ b ++ post) label
+    unfold encodeBytes Bytes.Pool.pushBytes; dsimp only
+    exact congrArg (· ++ b) (encodeVarint_eq_append keyBytes _)
   have hwt : expected.wireType = .lengthDelimited := by
     rcases hkind with rfl | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> rfl
-  have hfin : pre.size + keyBytes.size + lenBytes.size + b.size ≤ bytes.size := by
+  have hbytes1 : pre ++ encodeBytes ByteArray.empty field b ++ post =
+      pre ++ encodeKey ByteArray.empty field expected.wireType ++ (lenBytes ++ b ++ post) := by
+    rw [henc, hwt]; simp only [ByteArray.append_assoc]; rfl
+  have hbytes2 : pre ++ encodeBytes ByteArray.empty field b ++ post =
+      (pre ++ keyBytes) ++ lenBytes ++ (b ++ post) := by rw [henc]; simp only [ByteArray.append_assoc]
+  have hbytes3 : pre ++ encodeBytes ByteArray.empty field b ++ post =
+      (pre ++ keyBytes ++ lenBytes) ++ b ++ post := by rw [henc]; simp only [ByteArray.append_assoc]
+  have hfin : pre.size + keyBytes.size + lenBytes.size + b.size ≤
+      (pre ++ encodeBytes ByteArray.empty field b ++ post).size := by
     rw [hbytes3]; simp only [ByteArray.size_append]; omega
-  have hextract : bytes.extract (pre.size + keyBytes.size + lenBytes.size)
+  have hextract : (pre ++ encodeBytes ByteArray.empty field b ++ post).extract
+      (pre.size + keyBytes.size + lenBytes.size)
       (pre.size + keyBytes.size + lenBytes.size + b.size) = b := by
-    rw [hbytes3]
-    have h := extract_mid (pre ++ keyBytes ++ lenBytes) b post
-    simp only [ByteArray.size_append] at h
-    exact h
+    rw [hbytes3]; simpa only [ByteArray.size_append] using extract_mid (pre ++ keyBytes ++ lenBytes) b post
   have hsz : pre.size + (encodeBytes ByteArray.empty field b).size =
       pre.size + keyBytes.size + lenBytes.size + b.size := by
     rw [henc, ByteArray.size_append, ByteArray.size_append]; omega
+  rw [hbytes1, strictStep_dispatch fieldsSpec index expected hspec hidx pre (lenBytes ++ b ++ post)
+    seen hseen out label maxLen64, ← hbytes1]
   have hread32 : maxLen64 = false →
-      Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) (pre.size + keyBytes.size) label =
-      .ok (b.size, pre.size + keyBytes.size + lenBytes.size) := by
+      Strict.readUInt32 (Bytes.Slice.ofByteArray (pre ++ encodeBytes ByteArray.empty field b ++ post))
+        (pre.size + keyBytes.size) label = .ok (b.size, pre.size + keyBytes.size + lenBytes.size) := by
     intro hf; subst hf; simp only [Bool.false_eq_true, ↓reduceIte] at hb
     rw [hbytes2]; simpa only [ByteArray.size_append] using
       readUInt32_encodeVarint b.size hb (pre ++ keyBytes) (b ++ post) label
   have hread64 : maxLen64 = true →
-      Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) (pre.size + keyBytes.size) label =
-      .ok (b.size.toUInt64, pre.size + keyBytes.size + lenBytes.size) := by
+      Strict.readUInt64 (Bytes.Slice.ofByteArray (pre ++ encodeBytes ByteArray.empty field b ++ post))
+        (pre.size + keyBytes.size) label = .ok (b.size.toUInt64, pre.size + keyBytes.size + lenBytes.size) := by
     intro ht; subst ht; rw [hbytes2]; simpa only [ByteArray.size_append] using
       readUInt64_encodeVarint b.size.toUInt64 (pre ++ keyBytes) (b ++ post) label
-  have hto64 : maxLen64 = true → b.size.toUInt64.toNat = b.size := by
-    intro ht; subst ht; simp only [↓reduceIte] at hb
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hb]
-  unfold strictStep
-  change (if (pre.size == bytes.size) = true then _ else _) = _
-  rw [hne]
-  dsimp only [bind, Except.bind]
-  rw [hread1]
-  dsimp only
-  rw [hdiv, show (field == 0) = false by simp [field]]
-  have hwt_beq : (keyNat % 8 == expected.wireType.toNat) = true := by
-    rw [hmod, hwt]; exact beq_self_eq_true _
-  rw [show (field - 1) = index by omega]
-  simp only [Bool.false_eq_true, ↓reduceIte, hspec, hwt_beq, hseen, Bool.not_false, Bool.and_self]
-  cases hm : maxLen64 with
-  | false =>
-    have hr := hread32 hm
-    rcases hkind with rfl | ⟨rfl, hutf8⟩ | ⟨rfl, hpos⟩ <;>
-    · dsimp only [Strict.FieldKind.wireType]
-      rw [ite_eq_right Bool.false_ne_true]
-      dsimp only [bytes] at hr
-      rw [hr]; dsimp only
-      try rw [ite_eq_left hfin, hextract]
+  cases hm : maxLen64 <;> (
+    rcases hkind with rfl | ⟨rfl, hutf8⟩ | ⟨rfl, hpos⟩ <;> (
+      dsimp only [Strict.FieldKind.wireType, bind, Except.bind, pure, Except.pure, field]
+        at hread32 hread64 ⊢
+      first
+      | (simp only [Bool.false_eq_true, ↓reduceIte]
+         rw [show pre.size + (encodeKey ByteArray.empty (index + 1) .lengthDelimited).size =
+           pre.size + keyBytes.size from rfl, hread32 hm]; dsimp only)
+      | (simp only [hm, ↓reduceIte] at hb ⊢
+         rw [show pre.size + (encodeKey ByteArray.empty (index + 1) .lengthDelimited).size =
+           pre.size + keyBytes.size from rfl, hread64 hm]
+         dsimp only; rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hb])
+      rw [ite_eq_left hfin, hextract, hsz]
       try rw [ite_eq_left hutf8]
-      try rw [show (b.size == 0) = false by simp [Nat.ne_of_gt hpos], ite_eq_right (by simp)]
-      rw [hsz]; rfl
-  | true =>
-    have hr := hread64 hm
-    have ht := hto64 hm
-    rcases hkind with rfl | ⟨rfl, hutf8⟩ | ⟨rfl, hpos⟩ <;>
-    · dsimp only [Strict.FieldKind.wireType]
-      rw [ite_eq_left rfl]
-      dsimp only [bytes] at hr
-      rw [hr]; dsimp only [pure, Except.pure]; rw [ht]
-      try rw [ite_eq_left hfin, hextract]
-      try rw [ite_eq_left hutf8]
-      try rw [show (b.size == 0) = false by simp [Nat.ne_of_gt hpos], ite_eq_right (by simp)]
-      try rw [hsz]
+      try rw [show (b.size == 0) = false by simp [Nat.ne_of_gt hpos], ite_eq_right (by simp)]))
 
 private theorem strictStep_uint32 (fieldsSpec : Array Strict.FieldKind) (index : Nat)
     (hspec : fieldsSpec[index]? = some .uint32)
@@ -198,57 +226,26 @@ private theorem strictStep_uint32 (fieldsSpec : Array Strict.FieldKind) (index :
       .ok (.yield (seen.setIfInBounds index true,
         out.push ⟨index + 1, .varint, encodeVarint ByteArray.empty v.toUInt64⟩,
         pre.size + (encodeUInt32 ByteArray.empty (index + 1) v).size)) := by
-  let field := index + 1
-  let bytes := pre ++ encodeUInt32 ByteArray.empty field v ++ post
-  let keyNat := (field <<< 3) + WireType.varint.toNat
-  let keyBytes := encodeKey ByteArray.empty field .varint
+  let keyBytes := encodeKey ByteArray.empty (index + 1) .varint
   let valBytes := encodeVarint ByteArray.empty v.toUInt64
-  have henc : encodeUInt32 ByteArray.empty field v = keyBytes ++ valBytes := by
-    change encodeVarint keyBytes v.toUInt64 = keyBytes ++ valBytes
-    exact encodeVarint_eq_append keyBytes v.toUInt64
-  have hkpos : 0 < keyBytes.size := varint_grows ByteArray.empty _
-  have hbytes1 : bytes = pre ++ keyBytes ++ (valBytes ++ post) := by
-    dsimp only [bytes]; rw [henc]; simp only [ByteArray.append_assoc]
-  have hbytes2 : bytes = (pre ++ keyBytes) ++ valBytes ++ post := by
-    dsimp only [bytes]; rw [henc]; simp only [ByteArray.append_assoc]
-  have hne : (pre.size == bytes.size) = false := by
-    have hlt : pre.size < bytes.size := by
-      rw [hbytes1]; simp only [ByteArray.size_append]; omega
-    simp [Nat.ne_of_lt hlt]
-  obtain ⟨hkeyFit, hdiv, hmod⟩ := key_nat_parts field hidx .varint
-  have hread1 : Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) pre.size label =
-      .ok (keyNat, pre.size + keyBytes.size) := by
-    rw [hbytes1]
-    exact readUInt32_encodeVarint keyNat hkeyFit pre (valBytes ++ post) label
-  have hto : v.toNat.toUInt64 = v.toUInt64 := by
-    apply UInt64.toNat_inj.mp
-    rw [UInt64.toNat_ofNat', UInt32.toNat_toUInt64,
-      Nat.mod_eq_of_lt (Nat.lt_trans v.toNat_lt (by decide))]
-  have hread2 : Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) (pre.size + keyBytes.size) label =
-      .ok (v.toNat, pre.size + keyBytes.size + valBytes.size) := by
-    rw [hbytes2]
+  have henc : encodeUInt32 ByteArray.empty (index + 1) v = keyBytes ++ valBytes :=
+    encodeVarint_eq_append keyBytes v.toUInt64
+  have hto : v.toNat.toUInt64 = v.toUInt64 := UInt64.toNat_inj.mp <| by
+    rw [UInt64.toNat_ofNat', UInt32.toNat_toUInt64, Nat.mod_eq_of_lt (Nat.lt_trans v.toNat_lt (by decide))]
+  rw [show pre ++ encodeUInt32 ByteArray.empty (index + 1) v ++ post =
+      pre ++ keyBytes ++ (valBytes ++ post) by rw [henc]; simp only [ByteArray.append_assoc]]
+  have hd := strictStep_dispatch fieldsSpec index .uint32 hspec hidx pre (valBytes ++ post)
+    seen hseen out label maxLen64
+  dsimp only [Strict.FieldKind.wireType] at hd; rw [hd]
+  have hr : Strict.readUInt32 (Bytes.Slice.ofByteArray ((pre ++ keyBytes) ++ valBytes ++ post))
+      (pre.size + keyBytes.size) label = .ok (v.toNat, pre.size + keyBytes.size + valBytes.size) := by
     have h := readUInt32_encodeVarint v.toNat v.toNat_lt (pre ++ keyBytes) post label
-    simp only [ByteArray.size_append, hto] at h
-    exact h
-  have hsz : pre.size + (encodeUInt32 ByteArray.empty field v).size =
-      pre.size + keyBytes.size + valBytes.size := by
-    rw [henc, ByteArray.size_append]; omega
-  unfold strictStep
-  change (if (pre.size == bytes.size) = true then _ else _) = _
-  rw [hne]
-  dsimp only [bind, Except.bind]
-  rw [hread1]
-  dsimp only
-  rw [hdiv, show (field == 0) = false by simp [field]]
-  have hwt_beq : (keyNat % 8 == WireType.varint.toNat) = true := by
-    rw [hmod]; exact beq_self_eq_true _
-  rw [show (field - 1) = index by omega]
-  simp only [Bool.false_eq_true, ↓reduceIte, hspec, Strict.FieldKind.wireType, hwt_beq,
-    hseen, Bool.not_false, Bool.and_self]
-  rw [hread2]
-  dsimp only
-  rw [hto, hsz]
-  rfl
+    simpa only [ByteArray.size_append, hto] using h
+  rw [show pre ++ keyBytes ++ (valBytes ++ post) = (pre ++ keyBytes) ++ valBytes ++ post by
+    simp only [ByteArray.append_assoc]]
+  dsimp only [bind, Except.bind, pure, Except.pure]
+  rw [show pre.size + (encodeKey ByteArray.empty (index + 1) .varint).size = pre.size + keyBytes.size from rfl, hr]
+  simp only [hto, henc, ByteArray.size_append, Nat.add_assoc]
 
 private theorem strictStep_uint64 (fieldsSpec : Array Strict.FieldKind) (index : Nat)
     (hspec : fieldsSpec[index]? = some .uint64) (hidx : index + 1 < 2 ^ 29) (v : UInt64)
@@ -260,32 +257,22 @@ private theorem strictStep_uint64 (fieldsSpec : Array Strict.FieldKind) (index :
       .ok (.yield (seen.setIfInBounds index true,
         out.push ⟨index + 1, .varint, encodeVarint ByteArray.empty v⟩,
         pre.size + (encodeUInt64 ByteArray.empty (index + 1) v).size)) := by
-  let field := index + 1
-  let bytes := pre ++ encodeUInt64 ByteArray.empty field v ++ post
-  let keyNat := (field <<< 3) + WireType.varint.toNat
-  let keyBytes := encodeKey ByteArray.empty field .varint
+  let keyBytes := encodeKey ByteArray.empty (index + 1) .varint
   let valBytes := encodeVarint ByteArray.empty v
-  have henc : encodeUInt64 ByteArray.empty field v = keyBytes ++ valBytes := encodeVarint_eq_append keyBytes v
-  have hkpos : 0 < keyBytes.size := varint_grows ByteArray.empty _
-  have hbytes1 : bytes = pre ++ keyBytes ++ (valBytes ++ post) := by dsimp only [bytes]; rw [henc]; simp only [ByteArray.append_assoc]
-  have hbytes2 : bytes = (pre ++ keyBytes) ++ valBytes ++ post := by dsimp only [bytes]; rw [henc]; simp only [ByteArray.append_assoc]
-  have hne : (pre.size == bytes.size) = false := by
-    have hlt : pre.size < bytes.size := by rw [hbytes1]; simp only [ByteArray.size_append]; omega
-    simp [Nat.ne_of_lt hlt]
-  obtain ⟨hkeyFit, hdiv, hmod⟩ := key_nat_parts field hidx .varint
-  have hread1 : Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) pre.size label = .ok (keyNat, pre.size + keyBytes.size) := by
-    rw [hbytes1]; exact readUInt32_encodeVarint keyNat hkeyFit pre (valBytes ++ post) label
-  have hread2 : Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) (pre.size + keyBytes.size) label =
-      .ok (v, pre.size + keyBytes.size + valBytes.size) := by
-    rw [hbytes2]; simpa only [ByteArray.size_append] using readUInt64_encodeVarint v (pre ++ keyBytes) post label
-  have hsz : pre.size + (encodeUInt64 ByteArray.empty field v).size = pre.size + keyBytes.size + valBytes.size := by
-    rw [henc, ByteArray.size_append]; omega
-  unfold strictStep; change (if (pre.size == bytes.size) = true then _ else _) = _; rw [hne]
-  dsimp only [bind, Except.bind]; rw [hread1]; dsimp only
-  rw [hdiv, show (field == 0) = false by simp [field], show (field - 1) = index by omega]
-  have hwt_beq : (keyNat % 8 == WireType.varint.toNat) = true := by rw [hmod]; exact beq_self_eq_true _
-  simp only [Bool.false_eq_true, ↓reduceIte, hspec, Strict.FieldKind.wireType, hwt_beq, hseen, Bool.not_false, Bool.and_self]
-  rw [hread2]; dsimp only; rw [hsz]; rfl
+  have henc : encodeUInt64 ByteArray.empty (index + 1) v = keyBytes ++ valBytes :=
+    encodeVarint_eq_append keyBytes v
+  rw [show pre ++ encodeUInt64 ByteArray.empty (index + 1) v ++ post =
+      pre ++ keyBytes ++ (valBytes ++ post) by rw [henc]; simp only [ByteArray.append_assoc]]
+  have hd := strictStep_dispatch fieldsSpec index .uint64 hspec hidx pre (valBytes ++ post)
+    seen hseen out label maxLen64
+  dsimp only [Strict.FieldKind.wireType] at hd; rw [hd]
+  rw [show pre ++ keyBytes ++ (valBytes ++ post) = (pre ++ keyBytes) ++ valBytes ++ post by
+    simp only [ByteArray.append_assoc]]
+  have hr := readUInt64_encodeVarint v (pre ++ keyBytes) post label
+  simp only [ByteArray.size_append] at hr
+  dsimp only [bind, Except.bind, pure, Except.pure]
+  rw [show pre.size + (encodeKey ByteArray.empty (index + 1) .varint).size = pre.size + keyBytes.size from rfl, hr]
+  simp only [henc, ByteArray.size_append, Nat.add_assoc]; rfl
 
 private theorem strictStep_bool (fieldsSpec : Array Strict.FieldKind) (index : Nat)
     (hspec : fieldsSpec[index]? = some .bool) (hidx : index + 1 < 2 ^ 29) (v : Bool)
@@ -297,34 +284,22 @@ private theorem strictStep_bool (fieldsSpec : Array Strict.FieldKind) (index : N
       .ok (.yield (seen.setIfInBounds index true,
         out.push ⟨index + 1, .varint, encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64⟩,
         pre.size + (encodeBool ByteArray.empty (index + 1) v).size)) := by
-  let field := index + 1
-  let bytes := pre ++ encodeBool ByteArray.empty field v ++ post
-  let keyNat := (field <<< 3) + WireType.varint.toNat
-  let keyBytes := encodeKey ByteArray.empty field .varint
+  let keyBytes := encodeKey ByteArray.empty (index + 1) .varint
   let valBytes := encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64
-  have henc : encodeBool ByteArray.empty field v = keyBytes ++ valBytes := by
-    change encodeVarint keyBytes (if v then (1 : UInt32) else 0).toUInt64 = keyBytes ++ valBytes
-    exact encodeVarint_eq_append keyBytes _
-  have hkpos : 0 < keyBytes.size := varint_grows ByteArray.empty _
-  have hbytes1 : bytes = pre ++ keyBytes ++ (valBytes ++ post) := by dsimp only [bytes]; rw [henc]; simp only [ByteArray.append_assoc]
-  have hbytes2 : bytes = (pre ++ keyBytes) ++ valBytes ++ post := by dsimp only [bytes]; rw [henc]; simp only [ByteArray.append_assoc]
-  have hne : (pre.size == bytes.size) = false := by
-    have hlt : pre.size < bytes.size := by rw [hbytes1]; simp only [ByteArray.size_append]; omega
-    simp [Nat.ne_of_lt hlt]
-  obtain ⟨hkeyFit, hdiv, hmod⟩ := key_nat_parts field hidx .varint
-  have hread1 : Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) pre.size label = .ok (keyNat, pre.size + keyBytes.size) := by
-    rw [hbytes1]; exact readUInt32_encodeVarint keyNat hkeyFit pre (valBytes ++ post) label
-  have hread2 : Strict.readBool (Bytes.Slice.ofByteArray bytes) (pre.size + keyBytes.size) label =
-      .ok ((if v then (1 : UInt32) else 0).toUInt64, pre.size + keyBytes.size + valBytes.size) := by
-    rw [hbytes2]; simpa only [ByteArray.size_append] using readBool_encodeVarint v (pre ++ keyBytes) post label
-  have hsz : pre.size + (encodeBool ByteArray.empty field v).size = pre.size + keyBytes.size + valBytes.size := by
-    rw [henc, ByteArray.size_append]; omega
-  unfold strictStep; change (if (pre.size == bytes.size) = true then _ else _) = _; rw [hne]
-  dsimp only [bind, Except.bind]; rw [hread1]; dsimp only
-  rw [hdiv, show (field == 0) = false by simp [field], show (field - 1) = index by omega]
-  have hwt_beq : (keyNat % 8 == WireType.varint.toNat) = true := by rw [hmod]; exact beq_self_eq_true _
-  simp only [Bool.false_eq_true, ↓reduceIte, hspec, Strict.FieldKind.wireType, hwt_beq, hseen, Bool.not_false, Bool.and_self]
-  rw [hread2]; dsimp only; rw [hsz]; rfl
+  have henc : encodeBool ByteArray.empty (index + 1) v = keyBytes ++ valBytes :=
+    encodeVarint_eq_append keyBytes _
+  rw [show pre ++ encodeBool ByteArray.empty (index + 1) v ++ post =
+      pre ++ keyBytes ++ (valBytes ++ post) by rw [henc]; simp only [ByteArray.append_assoc]]
+  have hd := strictStep_dispatch fieldsSpec index .bool hspec hidx pre (valBytes ++ post)
+    seen hseen out label maxLen64
+  dsimp only [Strict.FieldKind.wireType] at hd; rw [hd]
+  rw [show pre ++ keyBytes ++ (valBytes ++ post) = (pre ++ keyBytes) ++ valBytes ++ post by
+    simp only [ByteArray.append_assoc]]
+  have hr := readBool_encodeVarint v (pre ++ keyBytes) post label
+  simp only [ByteArray.size_append] at hr
+  dsimp only [bind, Except.bind, pure, Except.pure]
+  rw [show pre.size + (encodeKey ByteArray.empty (index + 1) .varint).size = pre.size + keyBytes.size from rfl, hr]
+  simp only [henc, ByteArray.size_append, Nat.add_assoc]; rfl
 
 private theorem strictStep_one (fieldsSpec : Array Strict.FieldKind) (f : FieldSpec)
     (v : f.kind.TypeOf) (hpos : 0 < f.num) (hlt : f.num < 2 ^ 29) (maxLen64 : Bool)
@@ -433,7 +408,7 @@ private theorem decodeStrict_false_eq (bytes : ByteArray) (fieldsSpec : Array St
     · simp [hpos]
     · simp only [hpos]
       cases Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) st.2.2 label with
-      | error e => rfl
+      | error _ => rfl
       | ok p =>
         rcases p with ⟨key, start⟩
         cases hzero : (key / 8 == 0)
@@ -442,75 +417,31 @@ private theorem decodeStrict_false_eq (bytes : ByteArray) (fieldsSpec : Array St
           | none => rfl
           | some expected =>
             dsimp only
-            cases hok : (key % 8 == expected.wireType.toNat && !st.1.getD (key / 8 - 1) false)
+            cases (key % 8 == expected.wireType.toNat && !st.1.getD (key / 8 - 1) false)
             · simp only [Bool.false_eq_true, ↓reduceIte]
             · simp only [↓reduceIte]
-              cases expected with
-              | uint64 =>
-                dsimp only [Strict.FieldKind.wireType]
-                cases Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) start label <;> rfl
-              | bool =>
-                dsimp only [Strict.FieldKind.wireType]
-                cases Strict.readBool (Bytes.Slice.ofByteArray bytes) start label <;> rfl
-              | uint32 =>
-                dsimp only [Strict.FieldKind.wireType]
-                cases Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) start label <;> rfl
-              | text =>
-                dsimp only [Strict.FieldKind.wireType]
-                cases maxLen64 <;> simp only [Bool.false_eq_true, ↓reduceIte]
-                · cases Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) start label with
-                  | error _ => rfl
-                  | ok q =>
-                    rcases q with ⟨value, next⟩
-                    by_cases hf : next + value ≤ bytes.size
-                    · simp only [hf, ↓reduceIte]
-                      by_cases hu : (String.fromUTF8? (bytes.extract next (next + value))).isSome = true <;>
-                        simp only [hu, ↓reduceIte] <;> rfl
-                    · simp only [hf, ↓reduceIte]; rfl
-                · cases Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) start label with
-                  | error _ => rfl
-                  | ok q =>
-                    rcases q with ⟨v64, next⟩
-                    dsimp only [pure, Except.pure]
-                    by_cases hf : next + v64.toNat ≤ bytes.size
-                    · simp only [hf, ↓reduceIte]
-                      by_cases hu : (String.fromUTF8? (bytes.extract next (next + v64.toNat))).isSome = true <;>
-                        simp only [hu, ↓reduceIte] <;> rfl
-                    · simp only [hf, ↓reduceIte]; rfl
-              | bytes =>
-                dsimp only [Strict.FieldKind.wireType]
-                cases maxLen64 <;> simp only [Bool.false_eq_true, ↓reduceIte]
-                · cases Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) start label with
-                  | error _ => rfl
-                  | ok q =>
-                    rcases q with ⟨value, next⟩
-                    by_cases hf : next + value ≤ bytes.size <;> simp only [hf, ↓reduceIte] <;> rfl
-                · cases Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) start label with
-                  | error _ => rfl
-                  | ok q =>
-                    rcases q with ⟨v64, next⟩
-                    dsimp only [pure, Except.pure]
-                    by_cases hf : next + v64.toNat ≤ bytes.size <;> simp only [hf, ↓reduceIte] <;> rfl
-              | nonEmptyMessage =>
-                dsimp only [Strict.FieldKind.wireType]
-                cases maxLen64 <;> simp only [Bool.false_eq_true, ↓reduceIte]
-                · cases Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) start label with
-                  | error _ => rfl
-                  | ok q =>
-                    rcases q with ⟨value, next⟩
-                    by_cases hf : next + value ≤ bytes.size
-                    · simp only [hf, ↓reduceIte]
-                      by_cases hv : (value == 0) = true <;> simp only [hv, ↓reduceIte] <;> rfl
-                    · simp only [hf, ↓reduceIte]; rfl
-                · cases Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) start label with
-                  | error _ => rfl
-                  | ok q =>
-                    rcases q with ⟨v64, next⟩
-                    dsimp only [pure, Except.pure]
-                    by_cases hf : next + v64.toNat ≤ bytes.size
-                    · simp only [hf, ↓reduceIte]
-                      by_cases hv : (v64.toNat == 0) = true <;> simp only [hv, ↓reduceIte] <;> rfl
-                    · simp only [hf, ↓reduceIte]; rfl
+              cases expected <;> dsimp only [Strict.FieldKind.wireType]
+              · cases Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) start label <;> rfl
+              · cases Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) start label <;> rfl
+              · cases Strict.readBool (Bytes.Slice.ofByteArray bytes) start label <;> rfl
+              all_goals
+                cases maxLen64 <;> simp only [Bool.false_eq_true, ↓reduceIte] <;>
+                first
+                | (cases Strict.readUInt32 (Bytes.Slice.ofByteArray bytes) start label with
+                    | error _ => rfl
+                    | ok q =>
+                      rcases q with ⟨value, next⟩
+                      by_cases hf : next + value ≤ bytes.size <;>
+                        simp only [hf, ↓reduceIte, throw, throwThe, MonadExceptOf.throw] <;>
+                        first | rfl | (split <;> rfl))
+                | (cases Strict.readUInt64 (Bytes.Slice.ofByteArray bytes) start label with
+                    | error _ => rfl
+                    | ok q =>
+                      rcases q with ⟨v64, next⟩
+                      dsimp only [pure, Except.pure]
+                      by_cases hf : next + v64.toNat ≤ bytes.size <;>
+                        simp only [hf, ↓reduceIte, throw, throwThe, MonadExceptOf.throw] <;>
+                        first | rfl | (split <;> rfl))
         · simp only [↓reduceIte, hzero, throw, throwThe, MonadExceptOf.throw, bind, Except.bind]
   cases hm : maxBytes with
   | none =>

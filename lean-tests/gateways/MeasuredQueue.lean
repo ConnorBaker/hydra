@@ -539,7 +539,7 @@ private def batch (sqlite bin dir : System.FilePath) (iets builder system : Stri
     let .registered build ← jobs.ensure
       ⟨⟨⟨55 + invocation, 0⟩, ["ci", "job"], "out"⟩, 0, ← enrollment .realization original⟩
       | throw (IO.userError "realization enrollment")
-    for (key, kind) in [(evaluation, Snapshot.Kind.evaluation), (build, .realization)] do
+    for (key, kind) in [(evaluation, Hydra.WorkKind.evaluation), (build, .realization)] do
       requests := requests.push (key, kind, path, original, invocation, p)
   let limits : Array ResourceReservation.Limit :=
     #[⟨"A", pairs⟩, ⟨"B", pairs⟩, ⟨"shared", 2 * pairs⟩]

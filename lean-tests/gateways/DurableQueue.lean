@@ -960,8 +960,8 @@ private def compareSlots (scheduler : String) (sqlite directory : System.FilePat
     let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
     let .registered job ← jobs.ensure ⟨⟨run.attempt, ["ci", output], "out"⟩, 0,
         enroll i .realization output⟩ | throw (IO.userError "missing builder")
-    rows := rows.push (key, i, Snapshot.Kind.evaluation, inputs)
-    rows := rows.push (job, i, Snapshot.Kind.realization, output)
+    rows := rows.push (key, i, .evaluation, inputs)
+    rows := rows.push (job, i, .realization, output)
   let registrations := rows
   let run (label : String) (planner : DurableQueue.Planner) := do
     let ledger := directory / s!"{label}.sqlite"

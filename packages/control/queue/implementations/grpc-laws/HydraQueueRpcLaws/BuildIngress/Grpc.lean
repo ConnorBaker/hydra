@@ -213,9 +213,6 @@ private theorem bytes_bound (acc : ByteArray) (n : Nat) (b : ByteArray) :
   have := Size.varint_grows (encodeKey ByteArray.empty n .lengthDelimited) b.size.toUInt64
   have := Size.varint_grows ByteArray.empty (((n <<< 3) + 2).toUInt64); omega
 
-private theorem string_bound (acc : ByteArray) (n : Nat) (s : String) :
-    acc.size + s.toUTF8.size < (encodeString acc n s).size := bytes_bound acc n s.toUTF8
-
 private theorem blob_read {tag : Nat} {b : ByteArray} {rest : Bytes} (fits : b.size < 2^64) :
     takeBlob tag (blob tag b ++ rest) = some (b, rest) := by
   have hmod : b.size % 18446744073709551616 = b.size := Nat.mod_eq_of_lt (by simpa using fits)
@@ -261,9 +258,6 @@ private theorem key_read (key : Key) : key? (keyBytes key) = some key := by
     (Hydra.Transport.Proto.ProtoSchema.projectSchema
     (Hydra.Transport.Proto.ProtoSchema.rawFields s vs).toArray s).2.1⟩ : Key) = some key
   rw [hproj]
-
-private theorem string_field (acc : ByteArray) (n : Nat) (s : String) :
-    (encodeString acc n s).data.toList = acc.data.toList ++ blob n s.toUTF8 := bytes_field _ _ _
 
 /-- Only the local build shape survives encoding. Normalize the digest
 via the same byte sequence used by the service. -/

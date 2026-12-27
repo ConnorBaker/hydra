@@ -75,15 +75,6 @@ public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false
   | some bytes => .ok bytes
   | none => .error message
 
-/-- Recover bytes from canonical lowercase hexadecimal, optionally requiring an
-exact byte length. -/
-@[expose] public def decodeBlobExact (encoded : String) (size? : Option Nat := none) : Option ByteArray :=
-  Hex.decodeExact encoded size?
-
-/-- Recover UTF-8 text from lowercase hexadecimal bytes. -/
-@[expose] public def decodeBlobUtf8 (encoded : String) : Option String :=
-  Hex.decodeUtf8 encoded
-
 /-- Recover bytes from lowercase hexadecimal or throw an I/O error with `message`. -/
 @[expose] public def decodeBlobIO (message : String) (encoded : String) : IO ByteArray :=
   IO.ofExcept (decodeBlobPure message encoded)

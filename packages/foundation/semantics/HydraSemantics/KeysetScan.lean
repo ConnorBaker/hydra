@@ -113,10 +113,6 @@ public theorem eventual_coverage {Row : Type*} (remaining confirmed : Nat → Li
     | succ n ih => simpa [List.range_succ, List.flatMap_append, List.append_assoc, ← step n] using ih
   exact ⟨last, by simpa [drained] using history last⟩
 
-/-- Original rows in global order of winning comparisons before slot `n`. -/
-@[expose] public def winsBefore (win : Nat → Option Row) (n : Nat) : List Row :=
-  (List.range n).flatMap fun i => (win i).toList
-
 end Scan
 
 section RelScan

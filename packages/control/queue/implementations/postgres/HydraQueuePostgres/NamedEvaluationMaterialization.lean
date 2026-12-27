@@ -252,10 +252,6 @@ public def priorNamesStatement (scope : Scope) (g : Grant) (names : Array (List 
           AND sha256(i.name) = sha256(w.name) AND i.name = w.name AND i.ordinal < c.frontier
         ORDER BY i.ordinal LIMIT 1) sub)"
 
-/-- Select the earliest retained occurrence by exact encoded name. -/
-public def priorStatement (scope : Scope) (g : Grant) (name : List String) : Except String String :=
-  priorNamesStatement scope g #[name]
-
 private def number (text : String) : Except String Nat :=
   PostgresSql.parseCanonicalNat "invalid checkpoint ordinal" "noncanonical checkpoint ordinal" text
 

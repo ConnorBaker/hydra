@@ -99,17 +99,6 @@ theorem validOperation_props {op : ByteArray} (h : Profiles.validOperation op = 
   have h0 : op.size = 0 := by simpa [ByteArray.isEmpty] using he
   omega
 
-theorem validAuthority_isEmpty {auth : String} (h : JournalAuthority.valid auth = true) :
-    auth.isEmpty = false := by
-  unfold JournalAuthority.valid at h
-  simp only [Bool.and_eq_true, beq_iff_eq] at h
-  rw [Bool.eq_false_iff]
-  intro he
-  have ha : auth = "" := String.isEmpty_iff.mp he
-  subst ha
-  have hlen : (0 : Nat) = JournalAuthority.marker.length + 64 := h.1.2
-  omega
-
 theorem encodeKey_size_eq_one (field : Nat) (wt : Proto.Wire.WireType)
     (h : ((field <<< 3) + wt.toNat) < 128) :
     (Proto.Wire.encodeKey ByteArray.empty field wt).size = 1 := by

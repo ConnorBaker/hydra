@@ -18,11 +18,8 @@ public def Report.forecast (report : Report) (snapshotId : String)
   if !report.forecastGuard.acceptsAt? snapshotId nowMs then
     ⟨snapshotId, #[], fun _ _ => none⟩
   else ⟨snapshotId, report.resources, fun request alternative => do
-    let kind : Kind := match request.kind with
-      | .evaluation => .evaluation
-      | .realization => .realization
     let offer ← report.offers.find? fun offer => offer.request == request.id &&
-      offer.alternative == alternative.id && offer.machine == alternative.machine && offer.kind == kind
+      offer.alternative == alternative.id && offer.machine == alternative.machine && offer.kind == request.kind
     return offer.charges⟩
 
 /-- A rejected report cannot change a checked plan for this snapshot,

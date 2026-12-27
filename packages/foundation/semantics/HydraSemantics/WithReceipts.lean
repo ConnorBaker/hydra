@@ -161,25 +161,17 @@ variable {Key Request Receipt : Type*}
 
 @[expose] public def empty (first : Nat) : State Key Request Receipt := ⟨first, WithReceipts.empty⟩
 
-/-- Allocate a contiguous batch of `count` identifiers starting at `state.next`, checking
-replay before the capacity guard and freezing the candidate receipt on a fresh write. -/
-@[expose] public def allocateBatch [DecidableEq Key] [DecidableEq Request]
-    (state : State Key Request Receipt) (bound count : Nat) (key : Key) (request : Request)
-    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt) :
-    Outcome Receipt × State Key Request Receipt :=
-  let (outcome, records') :=
-    replayOrGuard state.records key request (state.next + count ≤ bound)
-      (fun room => mkReceipt state.next room)
-  match outcome with
-  | .fresh receipt => (.fresh receipt, ⟨state.next + count, records'⟩)
-  | .replay receipt => (.replay receipt, state)
-  | .conflict => (.conflict, state)
-  | .rejected => (.exhausted, state)
-
 @[expose] public def allocate [DecidableEq Key] [DecidableEq Request]
     (state : State Key Request Receipt) (bound : Nat) (key : Key) (request : Request)
     (mkReceipt : (n : Nat) → n < bound → Receipt) : Outcome Receipt × State Key Request Receipt :=
-  allocateBatch state bound 1 key request (fun n room => mkReceipt n (Nat.lt_of_succ_le room))
+  let (outcome, records') :=
+    replayOrGuard state.records key request (state.next < bound)
+      (fun room => mkReceipt state.next room)
+  match outcome with
+  | .fresh receipt => (.fresh receipt, ⟨state.next.succ, records'⟩)
+  | .replay receipt => (.replay receipt, state)
+  | .conflict => (.conflict, state)
+  | .rejected => (.exhausted, state)
 
 @[expose] public def ValidRel (idOf : Receipt → Nat) (sameKey : Receipt → Receipt → Prop)
     (state : State Key Request Receipt) : Prop :=
@@ -194,77 +186,41 @@ public theorem valid_empty (idOf : Receipt → Nat) (first : Nat) :
 
 variable [DecidableEq Key] [DecidableEq Request]
 
-public theorem allocateBatch_fresh {state : State Key Request Receipt} {bound count : Nat}
-    {key : Key} {request : Request}
-    {mkReceipt : (start : Nat) → start + count ≤ bound → Receipt}
-    (unseen : state.records key = none) (room : state.next + count ≤ bound) :
-    allocateBatch state bound count key request mkReceipt =
-      (.fresh (mkReceipt state.next room),
-        ⟨state.next + count, Function.update state.records key (some ⟨request, mkReceipt state.next room⟩)⟩) := by
-  simp [allocateBatch, replayOrGuard_fresh unseen room]
+public theorem allocate_fresh {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
+    {mkReceipt : (n : Nat) → n < bound → Receipt} (unseen : state.records key = none) (room : state.next < bound) :
+    allocate state bound key request mkReceipt = (.fresh (mkReceipt state.next room),
+      ⟨state.next.succ, Function.update state.records key (some ⟨request, mkReceipt state.next room⟩)⟩) := by
+  simp [allocate, replayOrGuard_fresh unseen room]
 
-public theorem allocateBatch_replay {state : State Key Request Receipt} {bound count : Nat}
-    {key : Key} {request : Request} {receipt : Receipt}
-    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt)
-    (recorded : state.records key = some ⟨request, receipt⟩) :
-    allocateBatch state bound count key request mkReceipt = (.replay receipt, state) := by
-  simp [allocateBatch, replayOrGuard_replay _ recorded]
+public theorem allocate_replay {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
+    {receipt : Receipt} (mkReceipt : (n : Nat) → n < bound → Receipt) (recorded : state.records key = some ⟨request, receipt⟩) :
+    allocate state bound key request mkReceipt = (.replay receipt, state) := by
+  simp [allocate, replayOrGuard_replay _ recorded]
 
-public theorem allocateBatch_conflict {state : State Key Request Receipt} {bound count : Nat}
-    {key : Key} {request : Request} {record : Record Request Receipt}
-    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt)
+public theorem allocate_conflict {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
+    {record : Record Request Receipt} (mkReceipt : (n : Nat) → n < bound → Receipt)
     (recorded : state.records key = some record) (different : record.request ≠ request) :
-    allocateBatch state bound count key request mkReceipt = (.conflict, state) := by
-  simp [allocateBatch, replayOrGuard_conflict _ recorded different]
+    allocate state bound key request mkReceipt = (.conflict, state) := by
+  simp [allocate, replayOrGuard_conflict _ recorded different]
 
-public theorem allocateBatch_exhausted {state : State Key Request Receipt} {bound count : Nat}
-    {key : Key} {request : Request}
-    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt)
-    (unseen : state.records key = none) (full : ¬ state.next + count ≤ bound) :
-    allocateBatch state bound count key request mkReceipt = (.exhausted, state) := by
-  simp [allocateBatch, replayOrGuard_rejected _ unseen full]
+public theorem allocate_exhausted {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
+    (mkReceipt : (n : Nat) → n < bound → Receipt) (unseen : state.records key = none) (full : ¬ state.next < bound) :
+    allocate state bound key request mkReceipt = (.exhausted, state) := by
+  simp [allocate, replayOrGuard_rejected _ unseen full]
 
-public theorem allocateBatch_preserves (state : State Key Request Receipt) (bound count : Nat)
-    (key : Key) (request : Request)
-    (mkReceipt : (start : Nat) → start + count ≤ bound → Receipt) :
-    Preserves state.records (allocateBatch state bound count key request mkReceipt).2.records := by
-  have hp := replayOrGuard_preserves state.records key request (state.next + count ≤ bound)
+public theorem allocate_preserves (state : State Key Request Receipt) (bound : Nat) (key : Key)
+    (request : Request) (mkReceipt : (n : Nat) → n < bound → Receipt) :
+    Preserves state.records (allocate state bound key request mkReceipt).2.records := by
+  have hp := replayOrGuard_preserves state.records key request (state.next < bound)
     (fun room => mkReceipt state.next room)
-  unfold allocateBatch
+  unfold allocate
   dsimp only
-  cases h : replayOrGuard state.records key request (state.next + count ≤ bound)
+  cases h : replayOrGuard state.records key request (state.next < bound)
       (fun room => mkReceipt state.next room) with
   | mk outcome records' =>
     rw [h] at hp
     cases outcome <;> try exact Preserves.refl state.records
     simpa using hp
-
-public theorem allocate_fresh {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
-    {mkReceipt : (n : Nat) → n < bound → Receipt} (unseen : state.records key = none) (room : state.next < bound) :
-    allocate state bound key request mkReceipt = (.fresh (mkReceipt state.next room),
-      ⟨state.next.succ, Function.update state.records key (some ⟨request, mkReceipt state.next room⟩)⟩) :=
-  allocateBatch_fresh unseen (Nat.succ_le_of_lt room)
-
-public theorem allocate_replay {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
-    {receipt : Receipt} (mkReceipt : (n : Nat) → n < bound → Receipt) (recorded : state.records key = some ⟨request, receipt⟩) :
-    allocate state bound key request mkReceipt = (.replay receipt, state) :=
-  allocateBatch_replay _ recorded
-
-public theorem allocate_conflict {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
-    {record : Record Request Receipt} (mkReceipt : (n : Nat) → n < bound → Receipt)
-    (recorded : state.records key = some record) (different : record.request ≠ request) :
-    allocate state bound key request mkReceipt = (.conflict, state) :=
-  allocateBatch_conflict _ recorded different
-
-public theorem allocate_exhausted {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
-    (mkReceipt : (n : Nat) → n < bound → Receipt) (unseen : state.records key = none) (full : ¬ state.next < bound) :
-    allocate state bound key request mkReceipt = (.exhausted, state) :=
-  allocateBatch_exhausted _ unseen (by omega)
-
-public theorem allocate_preserves (state : State Key Request Receipt) (bound : Nat) (key : Key)
-    (request : Request) (mkReceipt : (n : Nat) → n < bound → Receipt) :
-    Preserves state.records (allocate state bound key request mkReceipt).2.records :=
-  allocateBatch_preserves state bound 1 key request _
 
 public theorem allocate_preserves_validRel {idOf : Receipt → Nat} {sameKey : Receipt → Receipt → Prop}
     (proj : ∀ {a b}, sameKey a b → idOf a = idOf b) {state : State Key Request Receipt} (bound : Nat)
@@ -274,7 +230,7 @@ public theorem allocate_preserves_validRel {idOf : Receipt → Nat} {sameKey : R
   cases atKey : state.records key with
   | some existing =>
     by_cases eq : existing.request = request <;>
-      simpa [allocate, allocateBatch, replayOrGuard, atKey, eq] using valid
+      simpa [allocate, replayOrGuard, atKey, eq] using valid
   | none =>
     by_cases room : state.next < bound
     case neg => simpa [allocate_exhausted mkReceipt atKey room] using valid

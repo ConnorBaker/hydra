@@ -184,13 +184,6 @@ def State.findGrant? (s : State) (id : GrantId) : Option HoldEntry :=
 def HoldEntry.predId? (e : HoldEntry) : Option GrantId :=
   e.swappingFrom.map fun predOp => { e.id with operation := predOp }
 
-/-- True iff `e` is actively held and currently staged as an atomic takeover
-swap replacing a predecessor grant that is also currently held in `grants`. -/
-def isActiveSwapPair (grants : Array HoldEntry) (e : HoldEntry) : Bool :=
-  match e.predId? with
-  | none => false
-  | some pred => e.held && grants.any fun p => p.id == pred && p.held
-
 /-- True iff `pred` is currently covered by some active held takeover swap entry
 in `grants` (so its demand is folded into `max(pred, succ)` on the swap entry). -/
 def isSupersededBySwap (grants : Array HoldEntry) (pred : HoldEntry) : Bool :=

@@ -27,20 +27,10 @@ def isHelpFlag (arg : String) : Bool :=
 def failUsage {α : Type} (usage : String) : Except String α :=
   .error usage
 
-/-- Require `value` to be one of `allowed`, failing with `usage` otherwise. -/
-def requireOneOf (usage : String) (allowed : Array String) (value : String) :
-    Except String String :=
-  if allowed.contains value then .ok value else .error usage
-
 /-- Parse an optional trailing boolean flag from remaining arguments. -/
 def parseOptionalFlag (usage flag : String) : List String → Except String Bool
   | [] => .ok false
   | [arg] => if arg == flag then .ok true else .error usage
-  | _ => .error usage
-
-/-- Parse a single positional argument. -/
-def parseSingleArg (usage : String) : List String → Except String String
-  | [arg] => .ok arg
   | _ => .error usage
 
 /-- Handle `--help`/`-h` before delegating to `parse`. -/

@@ -42,55 +42,6 @@ open Remote.PageHistory IetsJournal
 @[expose] public def DecodedRow (raw : Journal.ReportAt ByteArray) (typed : Journal.ReportAt ParallelEvaluation.Row) : Prop :=
   ∃ report line, decodeReport raw.report = .ok (report, line) ∧ typed = ⟨raw.ordinal, .report report line⟩
 
-/-- A successful ordinary read with a terminal preserves the raw page's
-coordinates, order and count and decodes each row and the marker. -/
-private theorem ordinary_page
-    {raw : Journal.Reader ByteArray ByteArray ByteArray} {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution}
-    {attempt : Journal.Attempt} {start limit : Nat} {page : Journal.Page ByteArray ParallelEvaluation.Row TerminalOutcome}
-    {terminal : Journal.Terminal TerminalOutcome} (ordinary : c.input.inventoryRowLimit = none)
-    (read : (ParallelEvaluation.readerFor c.input chunk origin raw).readPage attempt start limit s = .ok (.page page) t)
-    (closed : page.terminal = some terminal) :
-    ∃ rows bytes observed,
-      raw.readPage attempt start limit s = .ok (.page ⟨page.attempt, page.source, page.start, rows, some ⟨terminal.reportCount, bytes⟩⟩) t ∧
-      rows.toList.Forall₂ DecodedRow page.reports.toList ∧ decodeObservedTerminal page.attempt page.source bytes = .ok observed ∧
-      terminal.outcome = observed.outcome := by
-  simp only [ParallelEvaluation.readerFor, ordinary, Option.isSome_none, Bool.false_eq_true, ↓reduceIte,
-    readWith, payloadDecoder, Remote.PayloadDecoder.reader] at read
-  have houter : ∃ p : Journal.Page ByteArray ByteArray ByteArray, ∃ u rs w m,
-      raw.readPage attempt start limit s = .ok (.page p) u ∧
-      (p.reports.mapM fun (entry : Journal.ReportAt ByteArray) => do
-        let report ← IO.ofExcept ((Except.mapError fun error => s!"cannot read Iets report at ordinal {entry.ordinal}: {error}") do
-          let __x ← decodeReport entry.report; pure (ParallelEvaluation.Row.report __x.1 __x.2))
-        return (⟨entry.ordinal, report⟩ : Journal.ReportAt ParallelEvaluation.Row)) u = .ok rs w ∧
-      (p.terminal.mapM fun (marker : Journal.Terminal ByteArray) => do
-        let outcome ← IO.ofExcept (do
-          let outcome ← ((fun outcome : ObservedTerminal => outcome.outcome) <$>
-            decodeObservedTerminal p.attempt p.source marker.outcome).mapError fun error => s!"cannot read Iets terminal observation: {error}"
-          unless outcome.validReportCount marker.reportCount do throw "a prelaunch refusal must have zero reports"
-          return outcome)
-        return (⟨marker.reportCount, outcome⟩ : Journal.Terminal TerminalOutcome)) w = .ok m t ∧
-      page = ⟨p.attempt, p.source, p.start, rs, m⟩ := by
-    generalize hmap : (@Array.mapM (Journal.ReportAt ByteArray) (Journal.ReportAt ParallelEvaluation.Row) IO _ : _) = mapFn at read
-    apply Triple.of_ok read; vcgen <;> simp_all
-  obtain ⟨p, u, rs, w, m, first, decoded, observed, rfl⟩ := houter; dsimp only at closed; subst m
-  obtain ⟨hsz, hi, rfl⟩ := Hydra.WP.Array.mapM_EIO_ok DecodedRow (fun x y u v d => by
-    cases hd : decodeReport x.report with
-    | error => rw [hd] at d; simp only [Except.mapError, Hydra.WP.IO.ofExcept_eq] at d; exact (Hydra.WP.EIO.throw_bind_ok_absurd d).elim
-    | ok pair => obtain ⟨report, line⟩ := pair; rw [hd] at d; simp only [Except.mapError] at d; apply Triple.of_ok d; vcgen <;> simp_all [DecodedRow]) decoded
-  have rows : p.reports.toList.Forall₂ DecodedRow rs.toList :=
-    List.forall₂_iff_get.mpr ⟨hsz, fun i hx hy => by simpa only [List.get_eq_getElem, Array.getElem_toList] using hi i hx hy⟩
-  cases term : p.terminal with
-  | none => rw [term] at observed; cases (Hydra.WP.EIO.pure_ok observed).1
-  | some marker =>
-    rw [term] at observed; dsimp only [Option.mapM] at observed; rw [map_eq_pure_bind] at observed
-    have hobs : ∃ obs, decodeObservedTerminal p.attempt p.source marker.outcome = .ok obs ∧ terminal = ⟨marker.reportCount, obs.outcome⟩ ∧ u = t := by
-      apply Triple.of_ok observed; vcgen
-      cases he : decodeObservedTerminal p.attempt p.source marker.outcome with
-      | error => simp [he, Except.mapError, bind, Except.bind] at *
-      | ok obs => refine ⟨obs, rfl, ?_⟩; simp [he, Except.mapError, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at *; split at * <;> simp_all
-    obtain ⟨obs, he, htermEq, rfl⟩ := hobs; cases htermEq
-    refine ⟨p.reports, marker.outcome, obs, ?_, rows, he, rfl⟩; rw [first]; cases p; cases term; rfl
-
 end
 
 /-- Positive facts observed across reads, independent of order, multiplicity

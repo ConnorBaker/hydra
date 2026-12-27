@@ -61,8 +61,7 @@ private theorem valid {marker : Option (Terminal O)} (start : page.start = befor
   all_goals repeat split at ok <;> try contradiction
   all_goals
     simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at ok
-    split at ok <;> [simp at ok; skip]
-    cases ok
+    split at ok <;> [simp at ok; skip]; cases ok
     have positions := ordinals ‹_› fun row n res step => by split at step <;> [exact ⟨beq_iff_eq.mp ‹_›, (Except.ok.inj step).symm⟩; contradiction]
     refine ⟨?_, att, src, start, Nat.le_of_not_gt size, start ▸ positions, ?_, ?_, ?_⟩ <;>
       simp [EvaluationPages.Cursor.advance, old, raw] at * <;> first | assumption | omega | grind
@@ -132,13 +131,6 @@ variable {S R O N J D : Type} [DecidableEq S] [DecidableEq O] [DecidableEq R]
 @[expose] public def phase (c : Cursor S R O) : EvaluationPages.Phase S O :=
   if c.outcome.isSome then .ended (position c) else .ready (position c)
 
-omit [DecidableEq S] [DecidableEq O] [DecidableEq R] in
-private theorem drained (c : Cursor S R O) :
-    c.outcome.isSome ↔ (position c).Drained := by
-  rw [EvaluationPages.Cursor.drained_iff]
-  cases h : c.terminal <;> simp [position, Cursor.outcome, Cursor.completedMarker, h]
-  exact eq_comm
-
 /-- The typed reply carries the actual page even when an earlier marker
 allows the caller to finish. -/
 public theorem response
@@ -148,10 +140,14 @@ public theorem response
       ∃ reply : EvaluationPages.Message R (.awaiting (position cursor) limit) (phase progress.cursor),
         reply.response = some (.page raw) := by
   obtain ⟨pos, raw, read, good, _, _, next⟩ := observed active run
+  have drained : progress.cursor.outcome.isSome ↔ (position progress.cursor).Drained := by
+    rw [EvaluationPages.Cursor.drained_iff]
+    cases h : progress.cursor.terminal <;> simp [position, Cursor.outcome, Cursor.completedMarker, h]
+    exact eq_comm
   refine ⟨pos, raw, read, ?_⟩; unfold phase
   by_cases done : progress.cursor.outcome.isSome
-  · rw [ite_eq_left done, next]; exact ⟨.finish _ _ _ good (next ▸ (drained _).mp done), rfl⟩
-  · rw [ite_eq_right done, next]; exact ⟨.more _ _ _ good (next ▸ mt (drained _).mpr done), rfl⟩
+  · rw [ite_eq_left done, next]; exact ⟨.finish _ _ _ good (next ▸ drained.mp done), rfl⟩
+  · rw [ite_eq_right done, next]; exact ⟨.more _ _ _ good (next ▸ mt drained.mpr done), rfl⟩
 
 /-- The accepted pull and page have exactly the implementation's delivery
 list. This models the inbox only. Application callbacks are separate. -/
@@ -178,20 +174,15 @@ public theorem projection [DecidableEq N] [DecidableEq J] [DecidableEq D]
 without asking the reader. Its delivery list can repeat the end marker. -/
 public theorem cached (reader : Reader S R O) (s : World)
     (done : cursor.outcome.isSome) (positive : 0 < limit) :
-    ∃ progress, poll reader cursor limit s = .ok (.ok progress) s ∧
-      progress.cursor = cursor ∧ progress.reports = #[] := by
-  refine ⟨⟨cursor, #[]⟩, Triple.ok_of ?_, rfl, rfl⟩
-  unfold poll; simp only [show (limit == 0) = false by simp; omega, Bool.false_eq_true, done, ↓reduceIte]; vcgen
+    ∃ progress, poll reader cursor limit s = .ok (.ok progress) s ∧ progress.cursor = cursor ∧ progress.reports = #[] :=
+  ⟨⟨cursor, #[]⟩, Triple.ok_of (by unfold poll; simp only [show (limit == 0) = false by simp; omega, Bool.false_eq_true, done, ↓reduceIte]; vcgen), rfl, rfl⟩
 
 /-- Any propagated IO failure comes from a pull at this cursor, which can be
 retried. This includes local decoding failures after a successful wire reply. -/
-public theorem failed {cause : IO.Error}
-    (run : poll reader cursor limit s = .error cause t) :
-    0 < limit ∧ cursor.outcome = none ∧
-      reader.readPage cursor.attempt cursor.next limit s = .error cause t ∧
+public theorem failed {cause : IO.Error} (run : poll reader cursor limit s = .error cause t) :
+    0 < limit ∧ cursor.outcome = none ∧ reader.readPage cursor.attempt cursor.next limit s = .error cause t ∧
       EvaluationPages.Path R (.ready (position cursor)) (.retry (position cursor)) := by
-  obtain ⟨pos, active, read⟩ : ∃ _ : 0 < limit, cursor.outcome = none ∧
-      reader.readPage cursor.attempt cursor.next limit s = .error cause t := by
+  obtain ⟨pos, active, read⟩ : ∃ _ : 0 < limit, cursor.outcome = none ∧ reader.readPage cursor.attempt cursor.next limit s = .error cause t := by
     apply Triple.of_error run; unfold poll pollFresh; vcgen <;> try grind
     cases hc : cursor.outcome <;> simp_all
   exact ⟨pos, active, read, .tail (.single ⟨.pull _ _ pos⟩) ⟨.transportFailure _ _⟩⟩
@@ -199,15 +190,7 @@ public theorem failed {cause : IO.Error}
 omit [DecidableEq S] [DecidableEq R] [DecidableEq O] in
 /-- A prior marker survives a page which does not repeat it. -/
 public theorem retained (before : EvaluationPages.Cursor S O) (page : Page S R O) :
-    (before.advance page).terminal = before.terminal.or page.terminal := by
-  simp [EvaluationPages.Cursor.advance]
-
-omit [DecidableEq S] [DecidableEq R] [DecidableEq O] in
-/-- While outcome remains unavailable a second pull starts at this cursor. -/
-private theorem afterPage {c : Cursor S R O} (active : c.outcome = none) :
-    Phase.afterPage (position c) = .ready (position c) := by
-  have empty : c.completedMarker = none := by simpa [Cursor.outcome] using active
-  change (if c.completedMarker.isSome then _ else _) = _; simp [empty]
+    (before.advance page).terminal = before.terminal.or page.terminal := by simp [EvaluationPages.Cursor.advance]
 
 end Delivery
 
@@ -226,13 +209,11 @@ private theorem kept [DecidableEq N] [DecidableEq J] [DecidableEq D]
   | nil => exact h
   | cons event _ ih =>
     refine ih ?_; cases event with | ended => exact h | report p n a => ?_
-    simp only [State.deliver]
-    by_cases same : p = k <;> [ (subst p; rwa [Reports.receive_occupied _ _ _ _ h]); rwa [Reports.receive_other _ _ _ _ _ _ same] ]
+    simp only [State.deliver]; by_cases same : p = k <;> [(subst p; rwa [Reports.receive_occupied _ _ _ _ h]); rwa [Reports.receive_other _ _ _ _ _ _ same]]
 
 private theorem pending [DecidableEq N] [DecidableEq J] [DecidableEq D]
     (state : State N J D O) (rows : List (ReportAt R)) (interpret : R → N × Except D J) :
-    (state.run (rows.map fun r => .report r.ordinal (interpret r.report).1 (interpret r.report).2)).marker =
-      state.marker := by
+    (state.run (rows.map fun r => .report r.ordinal (interpret r.report).1 (interpret r.report).2)).marker = state.marker := by
   induction rows generalizing state with | nil => rfl | cons _ _ ih => exact ih _
 
 /-- If the first row reports a job and the next pull fails, the inbox
@@ -314,26 +295,22 @@ variable {authority : JournalAuthority.Id} {handle : JournalAuthority.Reader aut
 
 variable [DecidableEq α]
 
-private theorem verifyPage_readPage_eq :
-    (handle.verifyPage identify expected).reader.readPage attempt start limit s =
-      (do
-        let answer ← handle.reader.readPage attempt start limit
-        match answer with
-        | .page page => if page.evidence identify = expected then pure () else throw (IO.userError "journal page differs from independent evidence")
-        | _ => pure ()
-        pure answer) s := by
-  unfold JournalAuthority.Reader.verifyPage; rw [JournalAuthority.Reader.reader_checkPages]; unfold JournalAuthority.checkPages
-  refine congrArg (fun k => (handle.reader.readPage attempt start limit >>= k) s) (funext fun answer => ?_)
-  cases answer with | page => dsimp only; split <;> simp | _ => rfl
-
 /-- Success is the original qualified read at exactly the same states,
 with all components compared before the cursor can merge any marker. -/
 private theorem verified_page {page : Page ByteArray ByteArray ByteArray} :
     (handle.verifyPage identify expected).reader.readPage attempt start limit s = .ok (.page page) t ↔
       handle.reader.readPage attempt start limit s = .ok (.page page) t ∧
       page.evidence identify = expected := by
-  rw [verifyPage_readPage_eq]
-  exact ⟨fun run => by apply Triple.of_ok run; vcgen; all_goals grind,
+  have eq : (handle.verifyPage identify expected).reader.readPage attempt start limit s = (do
+    let answer ← handle.reader.readPage attempt start limit
+    match answer with
+    | .page page => if page.evidence identify = expected then pure () else throw (IO.userError "journal page differs from independent evidence")
+    | _ => pure ()
+    pure answer) s := by
+    unfold JournalAuthority.Reader.verifyPage; rw [JournalAuthority.Reader.reader_checkPages]; unfold JournalAuthority.checkPages
+    exact congrArg (fun k => (handle.reader.readPage attempt start limit >>= k) s)
+      (funext fun answer => by cases answer with | page p => by_cases h : p.evidence identify = expected <;> simp [h] | _ => rfl)
+  rw [eq]; exact ⟨fun run => by apply Triple.of_ok run; vcgen; all_goals grind,
     fun ⟨read, same⟩ => by rw [EIO.bind_of_ok _ read]; dsimp only; rw [ite_eq_left same, EIO.pure_eq]⟩
 
 /-- Only an active poll performs a read. Its fresh rows and next position
@@ -345,9 +322,9 @@ public theorem verified {cursor : Cursor ByteArray ByteArray ByteArray}
     ∃ page, handle.reader.readPage cursor.attempt cursor.next limit s = .ok (.page page) t ∧
       page.evidence identify = expected ∧ progress.reports = page.reports ∧
       progress.cursor.received = cursor.received ++ page.reports.map (·.report) ∧
-      position progress.cursor = (position cursor).advance page := by
-  obtain ⟨_, page, read, _, rows, received, next⟩ := observed active run
-  obtain ⟨original, same⟩ := verified_page.mp read; exact ⟨page, original, same, rows, received, next⟩
+      position progress.cursor = (position cursor).advance page :=
+  let ⟨_, page, read, _, rows, received, next⟩ := observed active run
+  let ⟨original, same⟩ := verified_page.mp read; ⟨page, original, same, rows, received, next⟩
 
 end Verification
 
@@ -355,8 +332,7 @@ section Replay
 
 variable {S R O : Type} [DecidableEq S] [DecidableEq R] [DecidableEq O]
 
-/-- Fresh rows observed across polls, starting at a possibly resumed cursor.
-Readers and limits can change. A retry after an IO failure keeps the cursor. -/
+/-- Fresh rows observed across polls; retries after IO failure keep the cursor. -/
 public inductive Calls (first : Cursor S R O) (initial : World) :
     List (ReportAt R) → Cursor S R O → World → Prop where
   /-- Start from the supplied cursor without consuming any new rows. -/
@@ -379,19 +355,16 @@ public inductive Calls (first : Cursor S R O) (initial : World) :
 omit [DecidableEq R] in
 private theorem page_prefix (prior journal : List R) (rows : List (ReportAt R))
     (ordinal : ∀ i (h : i < rows.length), rows[i].ordinal = prior.length + i) :
-    prior ++ rows.map (·.report) <+: journal ↔
-      prior <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
+    prior ++ rows.map (·.report) <+: journal ↔ prior <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
   refine ⟨fun all => ⟨(List.prefix_append _ _).trans all, fun row mem => ?_⟩, fun ⟨before, fresh⟩ => List.prefix_iff_getElem?.mpr fun i h => ?_⟩
   · obtain ⟨i, h, rfl⟩ := List.mem_iff_getElem.mp mem; rw [ordinal i h]
     have same := List.prefix_iff_getElem?.mp all (prior.length + i) (by simpa using h)
     simpa [List.getElem_append_right] using same
   · by_cases old : i < prior.length
     · rw [List.getElem_append_left old]; exact List.prefix_iff_getElem?.mp before i old
-    · simp only [List.length_append, List.length_map] at h
-      have inside : i - prior.length < rows.length := by omega
+    · simp only [List.length_append, List.length_map] at h; have inside : i - prior.length < rows.length := by omega
       have same := fresh rows[i - prior.length] (List.getElem_mem inside)
-      rw [ordinal _ inside, Nat.add_sub_of_le (by omega)] at same
-      rw [List.getElem_append_right (by omega), List.getElem_map]; exact same
+      rw [ordinal _ inside, Nat.add_sub_of_le (by omega)] at same; rw [List.getElem_append_right (by omega), List.getElem_map]; exact same
 
 variable {first last : Cursor S R O} {initial final : World} {rows : List (ReportAt R)}
 
@@ -405,20 +378,16 @@ public theorem Calls.positions (calls : Calls first initial rows last final) :
   induction calls with
   | start => simp
   | between _ _ ih | retry _ _ ih => exact ih
-  | @step rows cursor s t reader limit p _ active ok ih =>
+  | @step rows cursor _ _ _ _ p _ active ok ih =>
     obtain ⟨_, raw, _, good, same, appended, _⟩ := observed active ok
     have page : raw.reports.toList.map ReportAt.ordinal = List.range' cursor.next raw.reports.size :=
       List.ext_getElem (by simp) fun i hi _ => by simpa [position] using good.contiguous ⟨i, by simpa using hi⟩
     simp only [same, List.map_append, List.length_append, Array.length_toList, page]
-    exact ⟨by simp [appended, ih.1],
-      by simp only [Cursor.next, appended, Array.size_append, Array.size_map]; exact (congrArg (· + raw.reports.size) ih.2.1).trans (Nat.add_assoc _ _ _),
+    exact ⟨by simp [appended, ih.1], by simp only [Cursor.next, appended, Array.size_append, Array.size_map]; exact (congrArg (· + raw.reports.size) ih.2.1).trans (Nat.add_assoc _ _ _),
       by rw [ih.2.2, ih.2.1]; simpa only [one_mul] using List.range'_append (s := first.next) (step := 1) (m := rows.length) (n := raw.reports.size)⟩
 
-/-- An independent journal explains the retained prefix exactly when it
-agrees with the resumed rows and every newly observed report at its ordinal. -/
 private theorem Calls.prefix_iff (calls : Calls first initial rows last final) (journal : List R) :
-    last.received.toList <+: journal ↔
-      first.received.toList <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
+    last.received.toList <+: journal ↔ first.received.toList <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
   obtain ⟨appended, _, ordinals⟩ := calls.positions
   rw [appended]; exact page_prefix _ _ _ fun i h => by simpa [List.getElem?_eq_getElem h, h, Cursor.next] using congrArg (·[i]?) ordinals
 
@@ -427,14 +396,12 @@ The final reader need not have supplied the seal. -/
 public theorem Calls.complete_iff (calls : Calls first initial rows last final)
     {outcome : O} (done : last.outcome = some outcome) (journal : List R) :
     last.received.toList = journal ↔
-      last.terminal = some ⟨journal.length, outcome⟩ ∧
-      first.received.toList <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
+      last.terminal = some ⟨journal.length, outcome⟩ ∧ first.received.toList <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
   rw [← calls.prefix_iff]
   cases marker : last.terminal with
   | none => simp [Cursor.outcome, Cursor.completedMarker, marker] at done
   | some m =>
-    obtain ⟨count, value⟩ := m; simp [Cursor.outcome, Cursor.completedMarker, marker, Cursor.next] at done
-    obtain ⟨rfl, rfl⟩ := done
+    obtain ⟨count, value⟩ := m; simp [Cursor.outcome, Cursor.completedMarker, marker, Cursor.next] at done; obtain ⟨rfl, rfl⟩ := done
     exact ⟨fun h => h ▸ ⟨rfl, List.prefix_rfl⟩, fun ⟨same, pre⟩ => pre.eq_of_length (by simpa using same)⟩
 
 end Replay
@@ -511,10 +478,7 @@ public theorem monotone (covered : Covered state attempt prior) (served : Served
   cases prior; cases later; simp only [Snapshot.terminal] at rows source seals ⊢
   rename_i t1 _ _ t2; cases t1 <;> cases t2 <;> simp at seals ⊢; exact ⟨source, (rows.eq_of_length seals.1).symm, seals.2.symm⟩
 
-/-- Deployment premise at one particular opening call. A successful page
-has a witness at the requested authority and attempt, including the first
-retained row if present and the marker visible at that snapshot. No guarantee
-of delivery, producer progress or future service is required. -/
+/-- Deployment premise at one opening call: each successful page has a witness snapshot. -/
 @[expose] public def Probe {Payload : Type} (state : State (Entry Payload))
     (reader : Journal.Reader Payload Payload Payload)
     (attempt : Attempt) (initial : World) : Prop :=
@@ -548,29 +512,22 @@ public theorem replay_prefix [DecidableEq Payload] (calls : Poll.Calls first ini
 
 private theorem sealed_of_covered {count : Nat} {outcome : Payload}
     (marker : ∃ snap, Covered state attempt snap ∧ snap.terminal = some ⟨count, outcome⟩)
-    (served : Served state attempt later) :
-    later.rows.length = count ∧ later.outcome = some outcome := by
-  obtain ⟨snap, covered, eq⟩ := marker
-  obtain ⟨value, found, equal⟩ := Option.map_eq_some_iff.mp eq
-  have preserved := (monotone covered served).sealed (by simp [found])
-  subst later; obtain ⟨hcount, rfl⟩ := Terminal.mk.inj equal
-  exact ⟨hcount, found⟩
+    (served : Served state attempt later) : later.rows.length = count ∧ later.outcome = some outcome := by
+  obtain ⟨_, covered, eq⟩ := marker; obtain ⟨value, found, equal⟩ := Option.map_eq_some_iff.mp eq
+  have := (monotone covered served).sealed (by simp [found]); subst later
+  obtain ⟨hcount, rfl⟩ := Terminal.mk.inj equal; exact ⟨hcount, found⟩
 
-/-- Completion additionally requires protection of the marker seen by
-the poller, which may come from a different call than the final row. -/
+/-- Completion additionally requires protection of the marker seen by the poller. -/
 public theorem replay_complete [DecidableEq Payload] {outcome : Payload}
-    (calls : Poll.Calls first initial rows last final)
-    (protectedRows : ProtectedReplay state first rows)
-    (done : last.outcome = some outcome)
-    (marker : ∃ snap, Covered state first.attempt snap ∧ snap.terminal = last.terminal)
+    (calls : Poll.Calls first initial rows last final) (protectedRows : ProtectedReplay state first rows)
+    (done : last.outcome = some outcome) (marker : ∃ snap, Covered state first.attempt snap ∧ snap.terminal = last.terminal)
     (served : Served state first.attempt later) :
     last.received.toList = later.rows ∧ later.outcome = some outcome := by
   have preserved := (replay_prefix calls protectedRows served).2
   cases seen : last.terminal with
   | none => simp [Cursor.outcome, Cursor.completedMarker, seen] at done
-  | some value =>
-    simp [Cursor.outcome, Cursor.completedMarker, seen] at done
-    obtain ⟨len, out⟩ := sealed_of_covered (seen ▸ marker) served
+  | some _ =>
+    simp [Cursor.outcome, Cursor.completedMarker, seen] at done; obtain ⟨len, out⟩ := sealed_of_covered (seen ▸ marker) served
     exact ⟨preserved.eq_of_length (by simpa [Cursor.next] using (len.trans done.1).symm), out.trans (congrArg some done.2)⟩
 
 section JournalPrefix
@@ -639,8 +596,7 @@ requiring the witness to be the physical serving snapshot. -/
     page.reports.toList.map (·.report) <+: snap.rows.drop page.start ∧
     (page.terminal.isSome → snap.terminal = page.terminal)
 
-/-- Successful active polls with a storage explanation for the actual
-page returned. Readers, limits and visible seals may vary. -/
+/-- Successful active polls with a storage explanation for the returned page. -/
 public inductive Reads {Payload : Type} [DecidableEq Payload] (state : State (Entry Payload))
     (first : Cursor Payload Payload Payload) (initial : World) :
     List (ReportAt Payload) → Cursor Payload Payload Payload → World → Prop where
@@ -784,8 +740,7 @@ private theorem indexed (values : List (N × Except D J)) :
   induction values using List.reverseRecOn with
   | nil => exact ⟨∅, by simp⟩
   | append_singleton xs x ih =>
-    obtain ⟨table, correct⟩ := ih
-    exact ⟨table.insert xs.length x, fun i => by rw [Std.HashMap.getElem?_insert, correct]; grind [List.getElem?_append_left, List.getElem?_append_right]⟩
+    obtain ⟨t, ok⟩ := ih; exact ⟨t.insert xs.length x, fun i => by rw [Std.HashMap.getElem?_insert, ok]; grind [List.getElem?_append_left, List.getElem?_append_right]⟩
 
 /-- Construct a compatible inbox from one served journal. Name agreement
 is independent of protection of the raw payloads at their ordinals. -/
@@ -799,31 +754,24 @@ public theorem Receipt.witnesses {events : List (Event N J D Payload)}
   simp only [List.getElem?_map] at lookup
   have agrees : ∀ (i j : Nat) n a b, table[i]? = some (n, a) → table[j]? = some (n, b) → a = b := by
     intro i j n a b first second; rw [lookup] at first second
-    obtain ⟨x, left, hx⟩ := Option.map_eq_some_iff.mp first
-    obtain ⟨y, right, hy⟩ := Option.map_eq_some_iff.mp second
+    obtain ⟨x, left, hx⟩ := Option.map_eq_some_iff.mp first; obtain ⟨y, right, hy⟩ := Option.map_eq_some_iff.mp second
     simpa only [hx, hy] using consistent x (List.mem_of_getElem? left) y (List.mem_of_getElem? right) (by rw [hx, hy])
   refine ⟨⟨⟨table, agrees⟩, later.outcome.map fun o => ⟨later.rows.length, o, none⟩⟩, fun e mem => ?_, fun m i n a finished reported => ?_⟩
   · cases e with
-    | report i n a => exact (lookup i).trans ((receipts _ mem).observed served)
+    | report i _ _ => exact (lookup i).trans ((receipts _ mem).observed served)
     | ended m => obtain ⟨done, count, cert⟩ := (receipts _ mem).observed served; simp [State.Retains, done, ← count, ← cert]
   · obtain ⟨_, pos, _⟩ := Option.map_eq_some_iff.mp ((receipts _ reported).observed served)
     rw [((receipts _ finished).observed served).2.1]; exact (List.getElem?_eq_some_iff.mp pos).choose
 
-/-- Starting empty, the inbox retains exactly the delivered events.
-Reordering, replay and partial delivery are allowed. Readiness counts
-distinct positions and requires delivery of the seal itself. -/
+/-- Starting empty, the inbox retains exactly the delivered events. -/
 public theorem Receipt.accounted [DecidableEq N] [DecidableEq J] [DecidableEq D]
-    {events : List (Event N J D Payload)}
-    (receipts : ∀ e ∈ events, Receipt cut attempt interpret e)
+    {events : List (Event N J D Payload)} (receipts : ∀ e ∈ events, Receipt cut attempt interpret e)
     (served : Served cut attempt later)
-    (consistent : ∀ x ∈ later.rows, ∀ y ∈ later.rows,
-      (interpret x).1 = (interpret y).1 → (interpret x).2 = (interpret y).2) :
+    (consistent : ∀ x ∈ later.rows, ∀ y ∈ later.rows, (interpret x).1 = (interpret y).1 → (interpret x).2 = (interpret y).2) :
     (∀ e, State.Retains (State.initial.run events) e ↔ e ∈ events) ∧
-    ∀ m, (State.initial.run events).ready = some m ↔
-      .ended m ∈ events ∧ ∀ i < later.rows.length, ∃ n a, .report i n a ∈ events := by
+    ∀ m, (State.initial.run events).ready = some m ↔ .ended m ∈ events ∧ ∀ i < later.rows.length, ∃ n a, .report i n a ∈ events := by
   obtain ⟨w, compatible⟩ := Receipt.witnesses receipts served consistent
-  refine ⟨State.retains_iff_mem compatible, fun m => ?_⟩
-  rw [State.ready_iff_all_positions compatible]
+  refine ⟨State.retains_iff_mem compatible, fun m => ?_⟩; rw [State.ready_iff_all_positions compatible]
   by_cases arrived : Event.ended m ∈ events <;> [rw [((receipts _ arrived).observed served).2.1]; simp [arrived]]
 
 end Inbox

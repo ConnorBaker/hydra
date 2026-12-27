@@ -72,27 +72,6 @@ private def copyCaptured (bundle : Realization.Bundle) (name : String) (root : A
     simp only [Array.mem_singleton] at hp; subst hp; exact reported,
     by simpa only [Array.map_singleton] using received⟩
 
-/-- Verify the expected outputs of an admitted realization bundle, copy their
-joint closure, and check the destination against the captured exact origin closure. -/
-public def copyOutputs (bundle : Realization.Bundle) (outputs : Array (String × Artifact))
-    (nix : System.FilePath) (originScope : Scope) (destination : Nix.Client)
-    (destinationScope : Scope) : IO (SelectionReceipt bundle outputs) := do
-  unless originScope.storeDir == bundle.storeDir && destinationScope.storeDir == bundle.storeDir do
-    throw (IO.userError "verified transfer requires a shared Nix store namespace")
-  unless !outputs.isEmpty do
-    throw (IO.userError "verified transfer requires at least one selected output")
-  if reported : outputs.all (fun p => bundle.output? p.1 == some p.2.path) = true then
-    let roots := outputs.map Prod.snd
-    let origin ← PublicationEvidence.capture nix bundle.client originScope roots
-    let received ← transferCapturedMany roots nix origin destination destinationScope
-      (for (name, _) in outputs do bundle.copyTo nix destination name)
-    have reportedAll : ∀ p ∈ outputs, bundle.output? p.1 = some p.2.path := by
-      intro p hp
-      exact beq_iff_eq.mp (Array.all_eq_true_iff_forall_mem.mp reported p hp)
-    return ⟨reportedAll, received⟩
-  else
-    throw (IO.userError "an expected artifact path differs from the selected build output")
-
 /-- Verify the expected artifact of an admitted realization bundle, copy its
 closure, and check the destination against the captured exact origin closure.
 The caller supplies the artifact identity from its accepted realization

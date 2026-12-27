@@ -235,9 +235,6 @@ private def readPermissionM (key : Key) (dispatch : Contract) : LaunchM Permissi
 public def encodePart (value : String) : IO String :=
   Sql.encodeLaunchPartHex value >>= bytea
 
-private def decodePart (encoded : String) : IO String :=
-  Sql.decodeLaunchPartIO invalid encoded
-
 public def exactIdentity (identity : ExecutionIdentity) : IO String := do
   let boundary ← encodePart identity.boundary
   let occurrence ← encodePart identity.occurrence
