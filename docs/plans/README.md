@@ -1,0 +1,159 @@
+# Maintainer Handoff, Resumption Guide & Queued Campaign Plans
+
+**Verified checkpoint:** Campaign 30 (`88455320c776b6ed78d8857f67ef4a76248f21a4`) on branch `vibe-coding/denotational-design`  
+**Cumulative progress vs post-C17 baseline (`b567dd8ef`, `233,895` `.lean` LOC):** **`207,039` LOC (`-26,856` net / `26.6%` of Carbon's `-101,134` whole-repo target `132,761`)**
+
+This directory publishes all previously local-only planning, audit, and campaign-ledger documents into Git so work can resume cleanly on another machine.
+
+## Contents
+
+- [carbon-denotational-derivation-audit.md](./carbon-denotational-derivation-audit.md) — Whole-repo master audit (`1,110 / 1,110` `.lean` files read 1-to-EOF at `b567dd8ef`), Wave 0–4 roadmap, and Conal Elliott critique.
+- [carbon-deep-audit/](./carbon-deep-audit/) — Full Stage 1 slice reports (`stage1_slice1.md`..`stage1_slice9_blueprint.md`), Stage 2 validation/cross-slice/critique reports, cross-slice census outputs, and `run_census.py` to regenerate raw indices deterministically.
+- [generalization-campaigns-register.md](./generalization-campaigns-register.md) — Complete archive of pushed Campaigns 1–30 (exact SHAs, LOC deltas, shards, review results, Check A/B logs).
+- [adversarial-reviews/c30-plan-vs-actual.md](./adversarial-reviews/c30-plan-vs-actual.md) — Campaign 30 3-slice independent plan-vs-actual adversarial review (`PASS` × 3).
+
+---
+
+## Verified Checkpoint Summary (Post-Campaign 30)
+
+| Layer | Files | LOC | Notes |
+|---|---:|---:|---|
+| `impl/api/core/session` | 711 | 116,999 | Target `81,114` |
+| `services/` | 22 | 2,462 | Max `415` LOC (`HydraWorkerMain.lean`) |
+| `laws/proof/system-laws` | 294 | 79,702 | Target `42,497` |
+| **Subtotal (`packages/` + `services/`)** | **1,027** | **199,163** | Below 200k; max `858` LOC (`HydraWebLocal/Http.lean`) |
+| `docs/manual/` | 59 | 7,876 | Blueprint: `171` nodes, `11,204` local reader links, `2` honest open obligations |
+| **TOTAL (`packages/` + `services/` + `docs/manual/`)** | **1,086** | **207,039** | **`0` files `> 1,000` LOC** |
+
+### Hard Invariants to Preserve in Every Campaign
+- Every shard and combined campaign MUST be strictly net-LOC-negative; **0** compatibility `abbrev`s, **0** `$legacy$`/`*Of` shims, **0** additive migrations.
+- **0** new `[[require]]` edges in any `lakefile.toml` (only remove unused `[[require]]` edges).
+- **0** patches to `lean-grpc` or `packaging/lean/dependencies.nix`; keep Option C 5-RPC `SnapshotUpload` wire protocol; keep `packaging/lean/interface.nix` intact; keep `HydraSqlApi` 100% JSON-free.
+- **0** `.lean` files `> 1,000` LOC; **0** `sorry`/`axiom`/`unsafe`/tactic-`admit`/`native_decide`; never write unqualified `SELECT col::text ... ORDER BY col` in PostgreSQL.
+- Preserve all DB role-fencing/immutability triggers, 4 pre-row advisory locks, shell fault-proxy SQL substrings, and protected safety suites (`GroupEvaluationBudget`, `PostgresHostGroup`, `TerminationEvidence`, `BatchAppend`, `GroupExpansion`, `RosterExpansion`, `HydraQueueSQLiteLaws/BuildIngress.lean`).
+- Keep `hydra-examples` strictly read-only (`7bac239ae487f60619dd53de544a6da5e33b6727` checkpoint referenced by `docs/handoff.md`).
+
+---
+
+## Resuming on Another Machine
+
+1. **Cold Lean checkout setup (from [AGENTS.md](../../AGENTS.md)):**
+   ```bash
+   mkdir -p .lake/tmp && export TMPDIR="$PWD/.lake/tmp"
+   nix develop .#lean --command bash -c '
+     set -euo pipefail
+     hydra-prepare-lean
+     mkdir -p .lake/cache/mathlib
+     MATHLIB_CACHE_DIR="$PWD/.lake/cache/mathlib" lake exe cache get
+   '
+   ```
+   *(Always use `nix develop .#lean --command bash -c '...'`, never `bash -lc`. For parallel worktrees, copy only `.lake/{build,packages,cache}` — never symlink into another build tree.)*
+
+2. **Check A (isolation, imports, tests, fresh Blueprint):**
+   ```bash
+   mkdir -p .lake/tmp && export TMPDIR="$PWD/.lake/tmp"
+   nix develop .#lean --command bash -c '
+     set -euo pipefail
+     python3 scripts/check-isolation.py
+     lean -DwarningAsError=true --run packaging/LeanImports.lean --check
+     rm -rf _out/site/html-multi
+     lake env lake exe vbp build
+     lake exe vbp check --site _out/site/html-multi
+     node scripts/check-blueprint-graph.cjs _out/site/html-multi
+   '
+   ```
+
+3. **Check B (9 full Nix targets, `--max-jobs 1`):**
+   ```bash
+   mkdir -p .lake/tmp && export TMPDIR="$PWD/.lake/tmp"
+   nix build --no-link --max-jobs 1 \
+     .#checks.x86_64-linux.lean-laws \
+     .#checks.x86_64-linux.cpu-policy \
+     .#checks.x86_64-linux.cpu-arbitration \
+     .#checks.x86_64-linux.hydra-lean-interface-client \
+     .#hydra-design-manual \
+     .#hydra-design-manual.tests.layout \
+     .#hydra-lean-runtime.productionLibrary \
+     .#hydra-scheduler-unwrapped \
+     .#hydra-perl
+   ```
+
+4. **Per-campaign gate:** 3-slice independent plan-vs-actual adversarial review (`PASS` × 3) → fix findings → Check A → Check B → exact LOC audit → soft-reset squash verifying identical `HEAD^{tree}` → push → update `docs/plans/generalization-campaigns-register.md` & `docs/plans/README.md`.
+
+---
+
+## Queued Campaign 31 Plan (4 Disjoint Parallel Worktrees `C31-A..D`)
+
+**Projected net Δ:** `-560` to `-770` LOC across 4 disjoint shards; zero new `[[require]]` edges; zero compatibility `abbrev`s.
+
+### `C31-A` — Unified `JournalJson` Raw-SQL Notification Store & Law (`Postgres` ↔ `SQLite`) + `HydraElasticityKubernetes` Closure Dedup
+- **Files (8):**
+  - `packages/storage/notifications/implementations/json/HydraNotificationsJson/Recovery.lean`
+  - `packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean`
+  - `packages/storage/notifications/implementations/sqlite/HydraNotificationsSQLite/SQLite.lean`
+  - `packages/storage/notifications/implementations/json-laws/HydraNotificationsJsonLaws/Recovery.lean`
+  - `packages/storage/notifications/implementations/postgres-laws/HydraNotificationsPostgresLaws/Refinement.lean`
+  - `packages/storage/notifications/implementations/sqlite-laws/HydraNotificationsSQLiteLaws/Recovery.lean`
+  - `packages/control/elasticity/implementations/kubernetes/HydraElasticityKubernetes/WarmPool.lean`
+  - `packages/control/elasticity/implementations/kubernetes-laws/HydraElasticityKubernetesLaws/WarmPool/Readiness.lean`
+  *(Plus `sqlite-laws/lakefile.toml` only to drop newly unused `[[require]]` edges.)*
+- **Changes:** Extract shared `encodeLiteral`, `decodeWriteResult`, `encodeTag`, and `storeOf` into `Hydra.Controller.Notifications.JournalJson` (reusing `encodeTag`/`decodeTag` shared with `HydraNotificationsJsonLaws/Recovery.lean`); prove `storeOf_refines` once in `HydraNotificationsJsonLaws/Recovery.lean`; delete duplicated Postgres/SQLite wrappers & proof boilerplate while preserving exact error messages, advisory locks, and SQL strings; factor `private def setWorker` out of `providerFor` in `WarmPool.lean` so `Readiness.lean`'s `provider_ok` stops copy-pasting the 24-line `IO` closure.
+- **Verify:** `lake build @hydra-lib-notifications-json @hydra-lib-notifications-json-laws @hydra-lib-notifications-postgres @hydra-lib-notifications-postgres-laws @hydra-lib-notifications-sqlite @hydra-lib-notifications-sqlite-laws @hydra-lib-elasticity-kubernetes @hydra-lib-elasticity-kubernetes-laws HydraWebGatewayLaws.Jobsets.NotificationRecovery.Core`.
+
+### `C31-B` — Fold `HydraFoundationProof/Distinct.lean` Into `HydraFoundation/Distinct.lean` + `Snapshot.lean` Dedup + Prune Dead `HydraFoundationProof` Surface
+- **Files (14):**
+  - `packages/foundation/core/HydraFoundation/Distinct.lean`
+  - `git rm packages/foundation/proof/HydraFoundationProof/Distinct.lean` (`-215` LOC)
+  - `packages/compute/placement/core/HydraPlacement/Snapshot.lean`
+  - 7 importers: `RosterExpansion.lean`, `PostgresHostGroup.lean` (preserve all 8 safety theorems!), `WorkerLocality/Grouped.lean` (also drop unused `Std.Data.HashSet.Lemmas`), `Enrollment.lean`, `Visit.lean`, `Visit/Core.lean`, `SharedResult.lean`
+  - `docs/manual/library-reuse-evidence.md`
+  - `packages/foundation/proof/HydraFoundationProof/{Mutex,WP,WP/Core}.lean`
+- **Changes:** Move live distinctness/`StrictSortedBy`/`CanonicalRoster` theorems into `HydraFoundation/Distinct.lean` (omitting dead `mem_distinctByGo`/`List.mem_distinct`); reuse `List.allDistinct_eq_true_iff_nodup` in `Snapshot.lean`; delete 6 zero-caller `Spec.stateRefT_*` in `Mutex.lean` (keep `Spec.atomicT_*`) and verified zero-caller non-`@[spec]` lemmas (`AtomicT.some_mapM_lift_EIO_ok`, `IO.FS.withFile_{ok,error}_iff`, `ST.Ref.modifyGet_IO_eq`, `Triple.exists_error_of`, `BaseIO.bind_mk_iff`, `BaseIO.Returns.pure_iff`).
+- **Verify:** `lake build @hydra-lib-foundation @hydra-lib-foundation-proof @hydra-lib-placement @hydra-lib-elasticity-postgres-laws @hydra-lib-elasticity-scheduler-postgres-laws @hydra-lib-queue-nix-laws @hydra-lib-queue-postgres-laws @hydra-lib-queue-sqlite-laws @hydra-lib-web-laws-gateway`.
+
+### `C31-C` — Worker/Server `ProvisionedScope` & `NixSelection` `Std.ExtTreeMap` Migration + Dead Shim/Section Cleanup
+- **Files (13):**
+  - `packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/{Preparation,Footprint,InputRetention/Managed}.lean`
+  - `packages/compute/worker/implementations/nix-execution/HydraNixExecution/ManagedWarm/Config.lean`
+  - `packages/compute/worker/implementations/nix-execution-recovery/HydraNixExecutionRecovery/LedgerBootstrap.lean`
+  - `packages/compute/worker/implementations/nix-execution-laws/HydraNixExecutionLaws/Authority/Protocol/NamedAuthority/Staging.lean`
+  - `packages/compute/worker/implementations/server/HydraWorkerServer/Runtime/{Server,Entry}.lean`
+  - `packages/control/system-laws/HydraSystemLaws/Queue/Planning/WorkerLocality/Alignment.lean`
+  - `services/managed-warm-issuer-postgres/HydraManagedWarmIssuerPostgresMain.lean`
+  - `lean-tests/gateways/WorkerFootprint.lean` (only if updating `binaryCacheSelector` qualifier)
+  - `packages/compute/planning/laws/HydraPlanningLaws/Forecast/Locality/Coverage.lean`
+  - `packages/storage/completion/implementations/postgres-laws/HydraCompletionPostgresLaws/Promotion.lean`
+- **Changes:** Migrate `scopes`/`profiles` from `Std.HashMap` to `Std.ExtTreeMap`; drop `Preparation.binaryCacheSelector` abbrev shim; delete dead `section Minimum` (`Observation`) in `Coverage.lean` and dead `FenceAttestation.matchesPlan_iff` in `Promotion.lean`.
+- **Verify:** `lake build @hydra-lib-worker-nix @hydra-lib-worker-nix-recovery @hydra-lib-worker-nix-laws @hydra-lib-worker-server @hydra-lib-planning-laws @hydra-lib-completion-postgres-laws @hydra-managed-warm-issuer-postgres HydraSystemLaws.Queue.Planning.WorkerLocality.Alignment` + typecheck `lean-tests/gateways/WorkerFootprint.lean`.
+
+### `C31-D` — Web Gateway, `IetsInventoryJournal/Reader`, `IetsRun`, & `HydraNix` `Std.ExtTreeMap`/`ExtTreeSet` Sweep + Web `HydraSystemLaws` Compression
+- **Files (17):**
+  - `packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/NamedPublication.lean`
+  - `packages/gateways/web/implementations/gateway/HydraWeb/Runtime/NamedPublication.lean`
+  - `packages/gateways/web/implementations/gateway-laws/HydraWebGatewayLaws/Jobsets/NamedPublication.lean`
+  - `packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote/{Journal,Scheduled,Service,Catalog}.lean`
+  - `packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/{NativeWorker,Sharded}.lean`
+  - `packages/compute/evaluation/core-journal/HydraEvaluation/IetsInventoryJournal/Reader.lean`
+  - `packages/control/registry/implementations/shard-sqlite/HydraRegistryShardSQLite/{Delegation,IetsCoverage,IetsRun}.lean`
+  - `packages/substrates/nix/implementations/cli/HydraNix/{Iets,NixActivities}.lean`
+  - `packages/control/system-laws/HydraSystemLaws/Web/Jobsets/{NamedPublication/History,PublicationReads}.lean`
+  *(Plus any `lean-tests/gateways/*.lean` type annotations if found.)*
+- **Changes:** Migrate `AckPaths`, `accounting`/`accounts`, `byPath`, `children`, `Assignments`, `names`, `scopes`/`inventories`/`seen`/`satisfied`/`facts`/`positivePaths`, and `HydraNix` maps/sets to `Std.ExtTreeMap`/`ExtTreeSet` (keeping `distinctKeys` in `Delegation.lean` unchanged so `ShardAuthority/SQLite.lean` stays untouched; `Ord`/`TransOrd`/`LawfulEqOrd (List String)` are built in to `Std.Data.ExtTreeMap`); compress `NamedPublication/History.lean` (`556` LOC) & `PublicationReads.lean` (`327` LOC).
+- **Verify:** `lake build @hydra-lib-web @hydra-lib-web-laws-gateway @hydra-lib-evaluation @hydra-lib-registry-shard-sqlite @hydra-lib-registry-shard-sqlite-laws @hydra-lib-nix HydraSystemLaws.Web.Jobsets.NamedPublication.History HydraSystemLaws.Web.Jobsets.PublicationReads`.
+
+---
+
+## Forward Campaign 32+ Queue
+
+1. **`HydraIngestion/Ingestion.lean` `ReportTable` + downstream law files:** Migrate `reports` from `Std.HashMap` to `Std.ExtTreeMap (List String) _ compare`.
+2. **`ReportMaterialization` `registerRows` / `registerRowsBatch` unification:** Deduplicate sequential/batch registration paths and proof surface in `HydraQueue/ReportMaterialization/Core.lean` and `HydraQueue*Laws`.
+3. **Remaining `Std.HashMap`/`Std.HashSet` sweep:** `HydraEvaluationShards/ParallelEvaluation.lean`, `HydraEvaluationNixCache/DerivationPublication.lean`, `HydraPlacementApi/Snapshot/Basic.lean`, `HydraPlacement/CommonDimensions.lean`, `HydraPlanning/PhaseTelemetry/Projection.lean`, `HydraPlanning/RecordingForecast*.lean`, `HydraWorkerRpc/Grpc/Footprint/Group.lean`, `HydraAdmission/*`, `HydraDeliveryFiles/*`, `HydraDirectoryScheduler/*`, `HydraElasticityFiles/*`, `HydraQueueNix/*`, `HydraQueuePostgres/*`, `HydraQueueSQLite/ProposalFile.lean`, `HydraRegistryRpc/*`, `HydraRegistryStorage/*`, `HydraDirect/*`, `HydraWebLocal/{Definition,Parity}.lean`, `HydraCompletionSQLite/ResourceReserved.lean`, `HydraNix/Direct.lean`, `HydraSqlApi/KeyedPool.lean`, `HydraSchedulerMain.lean`.
+4. **Structural Wave 0–4 reductions toward `132,761` LOC:** Large-file proof and implementation compression across `HydraSystemLaws` (`14,731` LOC), `HydraQueuePostgres`, `HydraWeb`, `HydraEvaluationLaws`, `HydraWebGatewayLaws`, `HydraRegistryLaws`, `HydraQueueLaws`, `HydraCompletionPostgres`, `HydraTransportLaws`, `HydraQueueSQLiteLaws`, and `HydraFoundationProof` (`WP`/`Mutex`).
+5. **Open architectural decisions from [carbon-denotational-derivation-audit.md](./carbon-denotational-derivation-audit.md):**
+   - Authorize relaxing `LeanImports.lean`/`prebuilt.nix`/`check-isolation.py` for runtime `Aesop`/`Cli`/`Qq` and Blueprint claim consolidation (`416 → 165` claims).
+   - `SnapshotUpload` 5-RPC retirement toggle (`-1,880` LOC) vs retaining sub-256 KiB proxy chunking.
+   - FFI-only vs subprocess SQL test wrappers.
+
+### Technical Notes Worth Remembering
+- Import the full `Std.Data.ExtTreeMap` umbrella (not `.Basic`) to get built-in `UInt64.instOrd`, `UInt64.instTransOrd`, `UInt64.instLawfulEqOrd`, `Std.instTransOrdProd`, `Std.instLawfulEqOrdProd`, and `List String` `Ord`/`TransOrd`/`LawfulEqOrd`. Only a 1-line `private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd` is needed for product keys.
+- `ReservationGrantTrace.lean`: keep `private opaque representation`; Lean 4's `constructor` tactic bypasses `private mk ::` without `import all`, breaking `lean-tests/control/SQLiteProposalRetirement.lean:26`.

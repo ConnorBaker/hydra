@@ -1,0 +1,194 @@
+# Cross-Slice Normalized Function Signature Clusters (>= 2 args, appearing in >= 2 distinct subsystems)
+
+Total cross-subsystem signature clusters: 38
+
+### [11 defs, 6 subsystems] String → String → String
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/Cursor.lean:51  `def warmClaimantsMatch`
+  - packages/control/registry/implementations/shard-sqlite/HydraRegistryShardSQLite/Registry.lean:38  `def historySchema`
+  - packages/storage/completion/implementations/sqlite/HydraCompletionSQLite/Reserved.lean:19  `def schema`
+  - packages/storage/completion/implementations/sqlite-laws/HydraCompletionSQLiteLaws/Runtime/ManagedRetention.lean:25  `def confirmedReference`
+  - packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:84  `def guarded`
+  - packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:151  `def key`
+  - packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:153  `def binding`
+  - packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:165  `def lookupSQL`
+  - packages/substrates/sql/implementations/sqlite/HydraSqlSQLite/Client.lean:34  `def tempCheck`
+  - packages/substrates/sql/implementations/sqlite/HydraSqlSQLite/Client.lean:39  `def tempCheckUpdate`
+  - services/managed-build/HydraManagedBuildMain.lean:37  `def appendEscaped`
+
+### [6 defs, 4 subsystems] FilePath → String → IO Unit
+  - packages/compute/evaluation/implementations/linux/HydraEvaluationLinux/ManagedIets.lean:23  `def writeHandoff`
+  - packages/compute/evaluation/implementations/sqlite/HydraEvaluationSQLite/JournalAuthority.lean:33  `def requireAbsolute`
+  - packages/compute/worker/implementations/filesystem/HydraWorkerFilesystem/ExecutionBoundary.lean:73  `def writeRecord`
+  - packages/storage/store/implementations/nix/HydraStore/Retention.lean:228  `def writeRecord`
+  - packages/substrates/sql/implementations/postgres/HydraSqlPostgres/Service.lean:46  `def validateServiceTarget`
+  - packages/substrates/sql/implementations/postgres-ffi/HydraSqlPostgresFfi/Connection.lean:153  `def validateService`
+
+### [6 defs, 4 subsystems] String → String → IO Unit
+  - packages/gateways/web/implementations/gateway/HydraWeb/Runtime/Notifications.lean:28  `def provisionPostgres`
+  - packages/storage/completion/implementations/postgres/HydraCompletionPostgres/Store.lean:364  `def requireHexIdentity`
+  - services/lean-evaluator/HydraLeanEvaluatorMain.lean:124  `def estimateInput`
+  - services/lean-evaluator/HydraLeanEvaluatorMain.lean:163  `def repair`
+  - services/worker/HydraWorkerMain.lean:270  `def serveNamedAuthority`
+  - services/worker/HydraWorkerMain.lean:663  `def serveJoint`
+
+### [5 defs, 4 subsystems] FilePath → FilePath → IO Unit
+  - packages/compute/worker/implementations/recovery-sqlite/HydraWorkerRecoverySQLite/Recovery.lean:347  `def prepareNamedSQLite`
+  - packages/compute/worker/implementations/recovery-sqlite/HydraWorkerRecoverySQLite/ReservationScope.lean:56  `def openNamedSQLite`
+  - packages/gateways/jobset/implementations/sqlite/HydraJobsetSQLite/AttemptLogs.lean:55  `def paths`
+  - services/managed-admission-postgres/HydraManagedAdmissionPostgresMain.lean:42  `def serve`
+  - services/worker/HydraWorkerMain.lean:461  `def serveReceiver`
+
+### [4 defs, 4 subsystems] Bool → String → IO Unit
+  - packages/control/elasticity/core/HydraElasticity/WarmPool/Host.lean:61  `def check`
+  - packages/control/queue/implementations/sqlite/HydraQueueSQLite/DurableQueue/Pins/Core.lean:20  `def ensure`
+  - packages/control/test-support/HydraTestSupport/Assertions.lean:10  `def require`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote/Config.lean:102  `def require`
+
+### [4 defs, 4 subsystems] String → String → Except String Nat
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Client.lean:60  `def natural`
+  - packages/compute/metering/implementations/linux/HydraMeteringLinux/CgroupV2.lean:6  `def counter`
+  - packages/substrates/sql/api/HydraSqlApi/ReplyPlain.lean:24  `def parseNat`
+  - services/scheduler-postgres/HydraSchedulerPostgresMain.lean:151  `def parseStrictNat`
+
+### [4 defs, 3 subsystems] String → String → String → String → String
+  - packages/storage/completion/implementations/postgres/HydraCompletionPostgres/Store.lean:109  `def classifyGrantReceipt`
+  - packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:141  `def mutation`
+  - packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:156  `def insertSQL`
+  - packages/substrates/sql/api/HydraSqlApi/ReplyPlain.lean:83  `def casClassifySql`
+
+### [3 defs, 3 subsystems] Option FilePath → String → IO FilePath
+  - packages/control/queue/implementations/sqlite/HydraQueueSQLite/DurableQueue/Pins/Core.lean:23  `def resolveSQLite`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote/Config.lean:509  `def pinnedTool`
+  - services/trigger-registry/HydraTriggerRegistryMain.lean:28  `def tool`
+
+### [5 defs, 2 subsystems] FilePath → FilePath → String → = false → IO String
+  - packages/control/registry/implementations/storage-sqlite/HydraRegistrySQLite/RealizationRegistration.lean:31  `def query`
+  - packages/control/registry/implementations/storage-sqlite/HydraRegistrySQLite/RealizationRegistration.lean:34  `def queryPooled`
+  - packages/substrates/sql/implementations/sqlite/HydraSqlSQLite/Client.lean:150  `def query`
+  - packages/substrates/sql/implementations/sqlite/HydraSqlSQLite/Client.lean:163  `def queryLines`
+  - packages/substrates/sql/implementations/sqlite/HydraSqlSQLite/Client.lean:209  `def queryLinesPooled`
+
+### [5 defs, 2 subsystems] String → Bool → IO UInt32
+  - services/phase-collect/HydraPhaseCollectMain.lean:91  `def run`
+  - services/scheduler/HydraSchedulerMain.lean:102  `def reconcile`
+  - services/scheduler/HydraSchedulerMain.lean:120  `def executeEvaluations`
+  - services/scheduler/HydraSchedulerMain.lean:126  `def executeRealizations`
+  - services/scheduler/HydraSchedulerMain.lean:134  `def jointVisit`
+
+### [4 defs, 2 subsystems] Endpoint → Nat → ByteArray → IO ByteArray
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Activities.lean:116  `def fetch`
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Footprint/Group.lean:62  `def fetch`
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Footprint.lean:90  `def fetch`
+  - packages/control/elasticity/implementations/grpc/HydraElasticityRpc/Planning/Baseline/Grpc.lean:112  `def fetch`
+
+### [3 defs, 2 subsystems] Expected → Evidence → Bool
+  - packages/control/queue/core/HydraQueue/NamedRealizationConsumer.lean:81  `def agrees`
+  - packages/control/queue/implementations/nix-laws/HydraQueueNixLaws/NamedRealizationConsumer/Replay.lean:36  `def matchesOutput`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/NativeWorker.lean:434  `def acceptsResult`
+
+### [3 defs, 2 subsystems] FilePath → FilePath → IO Store
+  - packages/control/registry/implementations/shard-sqlite/HydraRegistryShardSQLite/ReplayCheckpoint.lean:79  `def openSQLite`
+  - packages/storage/completion/implementations/sqlite/HydraCompletionSQLite/PromotionRoute.lean:191  `def openStore`
+  - packages/storage/completion/implementations/sqlite/HydraCompletionSQLite/Store.lean:51  `def openStore`
+
+### [3 defs, 2 subsystems] FilePath → FilePath → String → IO String
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote/SubscribersSQLite.lean:64  `def querySingle`
+  - packages/substrates/sql/implementations/sqlite/HydraSqlSQLite/Client.lean:117  `def readOnlySQLite`
+  - packages/substrates/sql/implementations/sqlite/HydraSqlSQLite/Client.lean:174  `def linesInput`
+
+### [2 defs, 2 subsystems] Array HeaderField → String → Array ByteArray
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc.lean:308  `def headerValues`
+  - packages/substrates/protocol/implementations/grpc/HydraTransport/Grpc.lean:115  `def headerValues`
+
+### [2 defs, 2 subsystems] Array α → α → ByteArray → ByteArray
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc.lean:75  `def encodeEntries`
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/DispatchCodec.lean:39  `def encodeRepeatedBytes`
+
+### [2 defs, 2 subsystems] ByteArray → Nat → UInt64 → ByteArray
+  - packages/control/queue/implementations/grpc/HydraQueueRpc/BuildIngress/Wire.lean:21  `def number`
+  - packages/control/registry/implementations/grpc/HydraRegistryRpc/JobsetRunRegistry/Grpc.lean:123  `def putVarint`
+
+### [2 defs, 2 subsystems] Endpoint → Nat → ByteArray → IO (Except String _root_.CallResult)
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Start/Client.lean:85  `def Legacy.receive`
+  - packages/control/system-laws/HydraSystemLaws/EvaluationRpc/Start/Observation/Authority.lean:145  `def receive`
+
+### [2 defs, 2 subsystems] FilePath → Bool → IO UInt32
+  - packages/control/elasticity/implementations/grpc/HydraElasticityRpc/Planning/Baseline/Relay.lean:45  `def runFile`
+  - services/scheduler/HydraSchedulerMain.lean:46  `def runFile`
+
+### [2 defs, 2 subsystems] FilePath → FilePath → Bool → IO Unit
+  - services/managed-warm-setup-postgres/HydraManagedWarmSetupPostgresMain.lean:831  `def runExpandGroup`
+  - services/scheduler-postgres/HydraSchedulerPostgresMain.lean:57  `def advertiseWarm`
+
+### [2 defs, 2 subsystems] FilePath → FilePath → IO (Option String)
+  - packages/compute/metering/implementations/linux/HydraMeteringLinux/SystemdTelemetry.lean:101  `def epochAt`
+  - packages/compute/worker/implementations/recovery-sqlite/HydraWorkerRecoverySQLite/ReservationScope.lean:33  `def readSQLite`
+
+### [2 defs, 2 subsystems] FilePath → FilePath → String → = false → = false → IO String
+  - packages/compute/evaluation/implementations/sqlite/HydraEvaluationSQLite/JournalAuthority.lean:28  `def query`
+  - packages/control/registry/implementations/storage-sqlite/HydraRegistrySQLite/JobsetRunRegistry.lean:39  `def query`
+
+### [2 defs, 2 subsystems] FilePath → FilePath → String → IO History
+  - packages/control/registry/implementations/sqlite-loopback/HydraRegistryColocated/JobsetRunRegistry/ColocatedSQLite.lean:59  `def openRegistry`
+  - packages/storage/notifications/implementations/sqlite/HydraNotificationsSQLite/SQLite.lean:39  `def resume`
+
+### [2 defs, 2 subsystems] FilePath → FilePath → String → IO Unit
+  - packages/control/queue/implementations/sqlite/HydraQueueSQLite/DurableQueue/Identity.lean:57  `def pin`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/EvaluationAdmission.lean:77  `def bind`
+
+### [2 defs, 2 subsystems] FilePath → String → Bool
+  - packages/storage/store/api/HydraStoreApi/PublicationEvidence.lean:168  `def validPath`
+  - packages/substrates/nix/api/HydraNixApi/Nix/Path.lean:25  `def validPath`
+
+### [2 defs, 2 subsystems] Nat → Error → IO Nat
+  - packages/foundation/core-io/HydraFoundationIo/Time.lean:15  `def remainingMs`
+  - packages/substrates/sql/implementations/postgres-ffi/HydraSqlPostgresFfi/Persistent.lean:193  `def remainingMs`
+
+### [2 defs, 2 subsystems] Nat → Nat → Nat
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Client.lean:174  `def fieldBytes`
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc.lean:229  `def fieldBytes`
+
+### [2 defs, 2 subsystems] Nat → Nat → Prop → Nat → Prop
+  - packages/compute/placement/laws/HydraPlacementLaws/Admission/Dispatch.lean:126  `abbrev FirstSince`
+  - packages/foundation/semantics/HydraSemantics/Temporal.lean:18  `def FirstSince`
+
+### [2 defs, 2 subsystems] Position → Position → Bool
+  - packages/control/queue/implementations/sqlite-laws/HydraQueueSQLiteLaws/NamedEvaluationMaterialization/History.lean:482  `def advanced`
+  - packages/storage/completion/implementations/postgres/HydraCompletionPostgres/ResourceReserved.lean:354  `def Position.before`
+
+### [2 defs, 2 subsystems] Reading → Reading → Bool
+  - packages/compute/planning/core/HydraPlanning/Locality/Grouped.lean:34  `def covered`
+  - packages/control/elasticity/core/HydraElasticity/Planning/Baseline/Relay/Core.lean:19  `def consistentCpu`
+
+### [2 defs, 2 subsystems] Request ByteArray → ByteArray → Bool
+  - packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/NamedDemand/Reference.lean:89  `def valid`
+  - packages/control/queue/implementations/sqlite/HydraQueueSQLite/JointRealizationConsumer.lean:153  `def valid`
+
+### [2 defs, 2 subsystems] ServerConfig → StreamHandler → IO Unit
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc.lean:188  `def listenH2c`
+  - packages/substrates/protocol/implementations/grpc/HydraTransport/Grpc.lean:59  `def listenH2c`
+
+### [2 defs, 2 subsystems] String → Key → UInt64 → String
+  - packages/control/admission/implementations/sqlite/HydraAdmissionSQLite/GrantProposalJournal.lean:37  `def condition`
+  - packages/storage/completion/implementations/sqlite/HydraCompletionSQLite/Reserved.lean:60  `def unrecordedGrant`
+
+### [2 defs, 2 subsystems] String → Option Nat := none → Option ByteArray
+  - packages/foundation/core/HydraFoundation/Hex.lean:125  `def decodeExact`
+  - packages/substrates/sql/api/HydraSqlApi/Batch.lean:80  `def decodeBlobExact`
+
+### [2 defs, 2 subsystems] String → String → = false → IO Unit
+  - services/lean-evaluator/HydraLeanEvaluatorMain.lean:294  `def serve`
+  - services/trigger-registry/HydraTriggerRegistryMain.lean:78  `def serve`
+
+### [2 defs, 2 subsystems] String → String → Except String UInt64
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Client.lean:64  `def uint64`
+  - services/scheduler-postgres/HydraSchedulerPostgresMain.lean:146  `def parseClaimant`
+
+### [2 defs, 2 subsystems] String → String → Option Nat := none → Except String ByteArray
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/Cursor.lean:27  `def decodeHexExact`
+  - packages/substrates/sql/api/HydraSqlApi/ReplyPlain.lean:54  `def decodeHexExact`
+
+### [2 defs, 2 subsystems] UInt64 → Key → UInt64 → String
+  - packages/control/admission/implementations/postgres/HydraAdmissionPostgres/GrantProposalJournal.lean:46  `def condition`
+  - packages/control/delivery/core/HydraDelivery/ManagedPublication.lean:19  `def nixKey`
+

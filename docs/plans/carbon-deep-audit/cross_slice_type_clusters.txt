@@ -1,0 +1,194 @@
+# Cross-Slice Normalized Type Clusters (Structures & Inductives appearing in >= 2 distinct top-level packages)
+
+## Structure Clusters (field-type multiset match across >= 2 subsystems)
+Total cross-subsystem structure clusters: 22
+
+### [13 structs, 9 subsystems] (3 fields) String × String × String
+  - packages/compute/metering/core/HydraMetering/PhaseProfile.lean:84  `structure Execution`
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/Generated.lean:120  `structure Selection`
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/UploadGenerated.lean:76  `structure UploadRead`
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Wire.lean:37  `structure Evidence`
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/NamedAuthority/Managed/Generated.lean:72  `structure ManagedOffer`
+  - packages/control/admission/core/HydraAdmission/ProposalBatch.lean:13  `structure Scope`
+  - packages/control/queue/core/HydraQueue/BuildIngress.lean:17  `structure Scope`
+  - packages/control/registry/core/HydraRegistry/JobsetRunRegistry/Allocation.lean:151  `structure ScopeOwner`
+  - packages/gateways/jobset/api/HydraJobsetApi/Service/Types/Parity.lean:97  `structure JobsetCloneRequest`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/SQLiteMode.lean:36  `structure WorkerScope`
+  - packages/gateways/web/implementations/local/HydraWebLocal/Http.lean:572  `structure SubscriberRegisterBody`
+  - packages/gateways/web/implementations/local/HydraWebLocal/Http.lean:583  `structure SubscriberAckBody`
+  - packages/substrates/nix/implementations/cli/HydraNix/Realization.lean:115  `structure GeneratedDrvPath`
+
+### [7 structs, 5 subsystems] (2 fields) String × String
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/Generated.lean:17  `structure Resource`
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/UploadGenerated.lean:61  `structure UploadPosition`
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Footprint/Generated.lean:39  `structure FootprintReply`
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/NamedEvaluationMaterialization/ManagedWarm.lean:37  `structure Fleet`
+  - packages/gateways/web/implementations/local/HydraWebLocal/Http.lean:578  `structure SubscriberWithdrawBody`
+  - services/managed-warm-setup-postgres/HydraManagedWarmSetupPostgresMain.lean:277  `structure OriginPair`
+  - services/managed-warm-setup-postgres/HydraManagedWarmSetupPostgresMain.lean:310  `structure DbIdentity`
+
+### [10 structs, 3 subsystems] (2 fields) ByteArray × String
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Generated.lean:56  `structure ReportAt`
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Generated.lean:71  `structure Terminal`
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Generated.lean:86  `structure AuthorityPageRequest`
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Generated.lean:101  `structure AuthorityPageReply`
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Generated.lean:169  `structure AuthorityBlobChunkRequest`
+  - packages/compute/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/Generated.lean:184  `structure AuthorityBlobChunkReply`
+  - packages/compute/evaluation/laws/HydraEvaluationLaws/ShardPlanner.lean:19  `structure Context`
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/Generated.lean:149  `structure PlanReply`
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/UploadGenerated.lean:30  `structure UploadHeader`
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/NamedAuthority/Managed/Generated.lean:57  `structure ManagedRow`
+
+### [6 structs, 3 subsystems] (2 fields) Nat × String
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/Reconciler/Config.lean:130  `structure SuccessorDestination`
+  - packages/control/queue/implementations/sqlite/HydraQueueSQLite/NamedEvaluationConsumer.lean:170  `structure Destination`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/EvaluationAdmission.lean:30  `structure Config`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/NativeWorker.lean:46  `structure Endpoint`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote/Config.lean:168  `structure RemoteReservations`
+  - packages/storage/notifications/core/HydraNotifications/Notifications/BuildDecisions.lean:13  `structure Subscriber`
+
+### [3 structs, 3 subsystems] (3 fields) FilePath × FilePath × String
+  - packages/control/admission/implementations/sqlite/HydraAdmissionSQLite/GrantProposalJournal.lean:71  `structure SQLiteCtx`
+  - packages/control/queue/implementations/sqlite/HydraQueueSQLite/BuildIngress/Read.lean:93  `structure Source`
+  - packages/gateways/jobset/implementations/sqlite/HydraJobsetSQLite/AttemptLogs.lean:49  `structure Config`
+
+### [3 structs, 3 subsystems] (4 fields) Nat × String × String × String
+  - packages/compute/metering/core/HydraMetering/PhaseProfile.lean:76  `structure Citation`
+  - packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/NamedDemand/Reference.lean:49  `structure Row`
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/NamedEvaluationMaterialization/GroupExpansion.lean:195  `structure CursorRow`
+
+### [3 structs, 2 subsystems] (3 fields) ByteArray × String × String
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/Generated.lean:45  `structure Alternative`
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/UploadGenerated.lean:45  `structure UploadInputPage`
+  - packages/storage/completion/implementations/postgres/HydraCompletionPostgres/Evidence.lean:291  `structure Activation`
+
+### [2 structs, 2 subsystems] (2 fields) Array Nat × Nat
+  - packages/gateways/jobset/implementations/direct/HydraDirect/JobsetDispatch.lean:69  `structure State`
+  - packages/substrates/sql/api/HydraSqlApi/SlotTracker.lean:13  `structure SlotTracker`
+
+### [2 structs, 2 subsystems] (2 fields) Array Route × Journal
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Notifications.lean:64  `structure Config`
+  - packages/storage/notifications/implementations/sqlite/HydraNotificationsSQLite/BuildDecisions.lean:34  `structure Config`
+
+### [2 structs, 2 subsystems] (2 fields) Array String × String
+  - services/managed-warm-issuer-postgres/HydraManagedWarmIssuerPostgresMain.lean:29  `structure Profile`
+  - services/managed-warm-worker-postgres/HydraManagedWarmWorkerPostgresMain.lean:26  `structure LocalScope`
+
+### [2 structs, 2 subsystems] (2 fields) ByteArray × ByteArray
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/UploadGenerated.lean:109  `structure UploadOutputPage`
+  - packages/control/delivery/implementations/grpc/HydraDeliveryRpc/NamedDelivery/Generated.lean:96  `structure ArchiveReply`
+
+### [2 structs, 2 subsystems] (2 fields) FilePath × FilePath
+  - packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/Core.lean:51  `structure ExecutionConfig`
+  - packages/control/queue/implementations/sqlite/HydraQueueSQLite/DurableQueue/Identity.lean:20  `structure SourceCtx`
+
+### [2 structs, 2 subsystems] (2 fields) Json × String
+  - packages/control/registry/core/HydraRegistry/JobsetRunRegistry/Allocation.lean:260  `structure AdmissionPolicy`
+  - packages/substrates/nix/api/HydraNixApi/Iets/Report.lean:20  `structure JobRow`
+
+### [2 structs, 2 subsystems] (2 fields) String × UInt64
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/RegistrationAdmission/ManagedWarm.lean:34  `structure Target`
+  - packages/storage/completion/implementations/sqlite/HydraCompletionSQLite/ResourceReserved.lean:387  `structure Round`
+
+### [2 structs, 2 subsystems] (3 fields) ByteArray × ByteArray × String
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Activities/Generated.lean:17  `structure ActivityQuery`
+  - packages/control/delivery/implementations/grpc/HydraDeliveryRpc/NamedDelivery/Generated.lean:80  `structure ArchiveRequest`
+
+### [2 structs, 2 subsystems] (3 fields) Nat × Nat × String
+  - packages/control/queue/implementations/sqlite/HydraQueueSQLite/DurableQueue.lean:55  `structure ForecastResource`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Runtime/NamedPublication.lean:37  `structure RemoteArchive`
+
+### [2 structs, 2 subsystems] (3 fields) Nat × String × String
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Publication.lean:496  `structure ReservedPolicy`
+  - packages/substrates/nix/implementations/managed-build/HydraManagedBuild/NixExecutionBoundary/Build.lean:38  `structure CommandExit`
+
+### [2 structs, 2 subsystems] (4 fields) ByteArray × ByteArray × ByteArray × String
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/Generated.lean:103  `structure PlanRequest`
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Joint/Generated.lean:38  `structure JointReply`
+
+### [2 structs, 2 subsystems] (4 fields) ByteArray × String × String × UInt32
+  - packages/compute/worker/implementations/grpc/HydraWorkerRpc/NamedAuthority/ManagedAdmission/Generated.lean:41  `structure ManagedAdmissionReply`
+  - packages/control/delivery/implementations/grpc/HydraDeliveryRpc/NamedDelivery/Generated.lean:47  `structure Request`
+
+### [2 structs, 2 subsystems] (4 fields) Nat × Option String × String × String
+  - packages/compute/worker/implementations/filesystem/HydraWorkerFilesystem/ExecutionBoundary.lean:50  `structure JoinedRecord`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote/Config.lean:111  `structure RemoteEvaluator`
+
+### [2 structs, 2 subsystems] (4 fields) String × String × String × String
+  - packages/compute/placement/implementations/grpc/HydraPlacementRpc/Grpc/UploadGenerated.lean:92  `structure UploadAck`
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/NamedEvaluationMaterialization/GroupExpansion.lean:188  `structure EnrollRow`
+
+### [2 structs, 2 subsystems] (6 fields) Assignment × String × UInt64 × UInt64 × UInt64 × UInt64
+  - packages/compute/worker/implementations/nix-execution/HydraNixExecution/NativeResult.lean:29  `structure Binding`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Publication.lean:442  `structure Binding`
+
+## Inductive Clusters (constructor-shape multiset match across >= 2 subsystems)
+Total cross-subsystem inductive clusters: 7
+
+### [18 inductives, 13 subsystems] (3 ctors) arity:0 | arity:0 | arity:0
+  - packages/compute/evaluation/api/HydraEvaluationApi/Journal.lean:199  `inductive BeginResult`
+  - packages/compute/evaluation/core-shards/HydraEvaluationShards/ShardAuthority/Registry.lean:143  `inductive Registration`
+  - packages/compute/metering/core/HydraMetering/PhaseProfile.lean:39  `inductive Domain`
+  - packages/compute/metering/core/HydraMetering/PhaseSampler.lean:90  `inductive Stop`
+  - packages/compute/planning/core/HydraPlanning/PhaseTelemetry/Metric.lean:14  `inductive Metric`
+  - packages/compute/worker/implementations/recovery-sqlite/HydraWorkerRecoverySQLite/ReservationScope.lean:67  `inductive Family`
+  - packages/control/admission/core/HydraAdmission/AdmissionReport.lean:23  `inductive PlannerMode`
+  - packages/control/admission/core/HydraAdmission/SharedSubscribers.lean:81  `inductive Handoff`
+  - packages/control/delivery/api/HydraDeliveryApi/NamedDelivery/Core.lean:6  `inductive Phase`
+  - packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHost.lean:66  `inductive IntakeMode`
+  - packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHost.lean:142  `inductive RouteState`
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/Reconciler/Config.lean:38  `inductive RetryAction`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/NativeWorker.lean:191  `inductive Policy`
+  - packages/storage/completion/implementations/postgres/HydraCompletionPostgres/Launch.lean:113  `inductive LaunchHistory`
+  - packages/storage/completion/laws/HydraCompletionLaws/PromotionRoute.lean:566  `inductive Outcome`
+  - packages/substrates/nix/api-activity/HydraNixActivityApi/Activity/Types.lean:8  `inductive ActivityKind`
+  - services/managed-warm-worker-postgres/HydraManagedWarmWorkerPostgresMain.lean:104  `inductive Profile`
+  - services/postgres-promote/HydraPostgresPromoteMain.lean:28  `inductive PromoteMode`
+
+### [19 inductives, 12 subsystems] (2 ctors) arity:0 | arity:0
+  - packages/compute/evaluation/core-journal/HydraEvaluation/ManagedIets/Descriptor.lean:14  `inductive Provider`
+  - packages/compute/evaluation/session/HydraEvaluationSession/Protocol/PagedReportDelivery.lean:27  `inductive Stop`
+  - packages/compute/metering/core/HydraMetering/PhaseProfile.lean:33  `inductive Clock`
+  - packages/compute/metering/core/HydraMetering/PhaseProfile.lean:46  `inductive MemoryBasis`
+  - packages/compute/placement/api/HydraPlacementApi/Snapshot/Basic.lean:27  `inductive Kind`
+  - packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/Core.lean:103  `inductive ProcessRole`
+  - packages/control/admission/core/HydraAdmission/RemoteEvaluationWork/FailurePolicy.lean:25  `inductive FailureDecision`
+  - packages/control/queue/implementations/grpc/HydraQueueRpc/BuildIngress/Receive.lean:152  `inductive Method`
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/NamedEvaluationConsumer/Retry.lean:238  `inductive Evidence`
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/NamedEvaluationConsumer.lean:17  `inductive PolicyMode`
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/NamedEvaluationConsumer.lean:22  `inductive FailureRule`
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/Reconciler/Config.lean:107  `inductive SuccessorDelivery`
+  - packages/gateways/jobset/api/HydraJobsetApi/Service/Types/Parity.lean:478  `inductive SubscriberState`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/SQLiteMode.lean:13  `inductive Mode`
+  - packages/storage/authority/laws/HydraAuthorityLaws/Execution/Release.lean:27  `inductive Verdict`
+  - packages/storage/completion/laws/HydraCompletionLaws/Execution/Persistence.lean:197  `inductive Engine`
+  - packages/substrates/nix/api-activity/HydraNixActivityApi/Activity/Types.lean:20  `inductive ActivityOutcome`
+  - packages/substrates/nix/implementations/managed-build/HydraManagedBuild/NixExecutionBoundary/Build.lean:12  `inductive BuildMode`
+  - packages/substrates/protocol/sessions/HydraSessions/Progress.lean:20  `inductive Event`
+
+### [7 inductives, 6 subsystems] (4 ctors) arity:0 | arity:0 | arity:0 | arity:0
+  - packages/compute/evaluation/core-ingestion/HydraIngestion/EvaluationIngestion.lean:17  `inductive OfferDisposition`
+  - packages/control/registry/core-shards/HydraRegistryShards/ShardAuthority/Materialize.lean:174  `inductive Failure`
+  - packages/gateways/jobset/api/HydraJobsetApi/Service/Types/Parity.lean:355  `inductive DependencyKind`
+  - packages/gateways/jobset/implementations/sqlite/HydraJobsetSQLite/AttemptLogs.lean:18  `inductive TerminalStatus`
+  - packages/storage/authority/laws/HydraAuthorityLaws/Execution/Release.lean:34  `inductive Status`
+  - packages/storage/completion/core/HydraCompletionPromotion/Route.lean:75  `inductive Provision`
+  - packages/storage/store/implementations/nix/HydraStore/Retention.lean:699  `inductive Cleanup`
+
+### [3 inductives, 3 subsystems] (3 ctors) String) | String) | arity:0
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/Reconciler/Config.lean:111  `inductive PredecessorEvidenceSpec`
+  - packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/DurableEvaluator.lean:21  `inductive EvaluationOutcome`
+  - services/scheduler-postgres/HydraSchedulerPostgresMain.lean:79  `inductive LostEvidenceSpec`
+
+### [2 inductives, 2 subsystems] (3 ctors) String) | arity:0 | arity:0
+  - packages/control/delivery/core/HydraDelivery/NamedDelivery.lean:57  `inductive Action`
+  - packages/control/queue/implementations/postgres/HydraQueuePostgres/Reconciler/Config.lean:233  `inductive Visit`
+
+### [2 inductives, 2 subsystems] (4 ctors) Error) | Error) | Error) | arity:0
+  - packages/control/queue/core/HydraQueue/ReportMaterialization/Core.lean:40  `inductive ReadError`
+  - packages/control/registry/core/HydraRegistry/EvaluationWork.lean:46  `inductive Error`
+
+### [2 inductives, 2 subsystems] (5 ctors) arity:0 | arity:0 | arity:0 | arity:0 | arity:0
+  - packages/storage/completion/api/HydraCompletionApi/AuthorizedCompletion.lean:66  `inductive ResolveResult`
+  - packages/substrates/protocol/sessions/HydraSessions/Progress.lean:12  `inductive State`
+

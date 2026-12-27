@@ -1,0 +1,289 @@
+# Cross-Package 6-Line Normalized Code & Proof Clones
+# Exact normalized 6-line windows in >= 2 subpackages: 86
+# String/number-masked 6-line windows in >= 3 subpackages (or >= 3 occ in 2 subpkgs): 4
+
+## Top Exact Implementation/Service Clones (non-law)
+- [4x across 2 subpkgs] first line: `request : UInt64`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NativeResult.lean:30
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/Core.lean:68
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/NamedDemand/Reference.lean:61
+    packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Publication.lean:443
+- [3x across 2 subpkgs] first line: `generation : UInt64`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NativeResult.lean:31
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/NamedDemand/Reference.lean:62
+    packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Publication.lean:444
+- [3x across 2 subpkgs] first line: `postgres : Hydra.Sql.Postgres.ServiceTarget`
+    packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHost.lean:40
+    packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHostGroup.lean:86
+    services/managed-warm-issuer-postgres/HydraManagedWarmIssuerPostgresMain.lean:36
+- [3x across 2 subpkgs] first line: `history : String`
+    packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHost.lean:41
+    packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHostGroup.lean:87
+    services/managed-warm-issuer-postgres/HydraManagedWarmIssuerPostgresMain.lean:37
+- [2x across 2 subpkgs] first line: `(actual : List String → Option (Except Iets.Diagnostic Iets.Job))`
+    packages/compute/evaluation/core-journal/HydraEvaluation/IetsInventoryJournal/Partition.lean:136
+    packages/control/system-laws/HydraSystemLaws/Evaluation/UnrestrictedDiscovery.lean:85
+- [2x across 2 subpkgs] first line: `(children : List String → Set String)`
+    packages/compute/evaluation/core-journal/HydraEvaluation/IetsInventoryJournal/Partition.lean:137
+    packages/control/system-laws/HydraSystemLaws/Evaluation/UnrestrictedDiscovery.lean:86
+- [2x across 2 subpkgs] first line: `(report : ∀ journal ∈ journals, ∀ row observed, journal.Cites row →`
+    packages/compute/evaluation/core-journal/HydraEvaluation/IetsInventoryJournal/Partition.lean:138
+    packages/control/system-laws/HydraSystemLaws/Evaluation/UnrestrictedDiscovery.lean:87
+- [2x across 2 subpkgs] first line: `row.event = .report observed → actual observed.name = some observed.result)`
+    packages/compute/evaluation/core-journal/HydraEvaluation/IetsInventoryJournal/Partition.lean:139
+    packages/control/system-laws/HydraSystemLaws/Evaluation/UnrestrictedDiscovery.lean:88
+- [2x across 2 subpkgs] first line: `(inventory : ∀ journal ∈ journals, ∀ row frame, journal.Cites row →`
+    packages/compute/evaluation/core-journal/HydraEvaluation/IetsInventoryJournal/Partition.lean:140
+    packages/control/system-laws/HydraSystemLaws/Evaluation/UnrestrictedDiscovery.lean:89
+- [2x across 2 subpkgs] first line: `[BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:308
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:33
+- [2x across 2 subpkgs] first line: `(key : α → β) (xs : List α) (seen : Std.HashSet β) :`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:309
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:34
+- [2x across 2 subpkgs] first line: `List.allDistinctByGo key xs seen = true ↔`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:310
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:35
+- [2x across 2 subpkgs] first line: `(xs.map key).Nodup ∧ ∀ x ∈ xs.map key, x ∉ seen := by`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:311
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:36
+- [2x across 2 subpkgs] first line: `fun_induction List.allDistinctByGo key xs seen with`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:312
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:37
+- [2x across 2 subpkgs] first line: `| case1 seen => simp`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:313
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:38
+- [2x across 2 subpkgs] first line: `| case2 x rest seen k hmem =>`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:314
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:39
+- [2x across 2 subpkgs] first line: `simp only [List.mem_cons, forall_eq_or_imp, Std.HashSet.mem_insert, beq_iff_eq, not_or]`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:321
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:47
+- [2x across 2 subpkgs] first line: `have hk : k ∉ seen := by`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:322
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:48
+- [2x across 2 subpkgs] first line: `intro hm`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:323
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:49
+- [2x across 2 subpkgs] first line: `have hc := Std.HashSet.mem_iff_contains.mp hm`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:324
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:50
+- [2x across 2 subpkgs] first line: `simp [hmem] at hc`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:325
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:51
+- [2x across 2 subpkgs] first line: `constructor`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:326
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:52
+- [2x across 2 subpkgs] first line: `· rintro ⟨hnodup, hnotmem⟩`
+    packages/compute/placement/core/HydraPlacement/Snapshot.lean:327
+    packages/foundation/proof/HydraFoundationProof/Distinct.lean:53
+- [2x across 2 subpkgs] first line: `variable [DecidableEq Allocation] [DecidableEq OperationId] [DecidableEq Claimant]`
+    packages/compute/placement/laws/HydraPlacementLaws/Execution/PlacementAuthority.lean:37
+    packages/storage/authority/session/HydraAuthoritySession/Protocol/ReservationGrant.lean:104
+- [2x across 2 subpkgs] first line: `[DecidableEq Claim] [DecidableEq Descriptor]`
+    packages/compute/placement/laws/HydraPlacementLaws/Execution/PlacementAuthority.lean:38
+    packages/storage/authority/session/HydraAuthoritySession/Protocol/ReservationGrant.lean:105
+- [2x across 2 subpkgs] first line: `private def validComponent (decoded : Option String) : Bool :=`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:51
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:32
+- [2x across 2 subpkgs] first line: `decoded.any fun value => value.all (fun c => c.toNat ≥ 32 && c.toNat != 127)`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:52
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:33
+- [2x across 2 subpkgs] first line: `public def binaryCacheSelector (selector : String) : Bool := Id.run do`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:56
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:37
+- [2x across 2 subpkgs] first line: `let some uri := Std.Http.URI.parse? selector | return false`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:57
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:38
+- [2x across 2 subpkgs] first line: `let some authority := uri.authority | return false`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:58
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:39
+- [2x across 2 subpkgs] first line: `if uri.query.isSome || uri.fragment.isSome ||`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:59
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:40
+- [2x across 2 subpkgs] first line: `!uri.path.segments.all (fun part => validComponent part.decode) then return false`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:60
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:41
+- [2x across 2 subpkgs] first line: `if selector.startsWith "file:///" then return true`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:61
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:42
+- [2x across 2 subpkgs] first line: `unless selector.startsWith "https://" || selector.startsWith "http://" do return false`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:62
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:43
+- [2x across 2 subpkgs] first line: `if let some info := authority.userInfo then`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:63
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:44
+- [2x across 2 subpkgs] first line: `unless validComponent info.username.decode &&`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:64
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:45
+- [2x across 2 subpkgs] first line: `info.password.all (fun part => validComponent part.decode) do return false`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/LaunchScope/Preparation.lean:65
+    packages/storage/store/implementations/nix/HydraStore/DurablePublication.lean:46
+- [2x across 2 subpkgs] first line: `private structure Binding where`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NativeResult.lean:29
+    packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Publication.lean:442
+- [2x across 2 subpkgs] first line: `let some before ← last.swap none | throw (IO.userError "missing worker observation")`
+    packages/control/elasticity/implementations/kubernetes/HydraElasticityKubernetes/WarmPool.lean:319
+    packages/control/elasticity/implementations/kubernetes-laws/HydraElasticityKubernetesLaws/WarmPool/Readiness.lean:251
+- [2x across 2 subpkgs] first line: `unless target.claimant == claimant && before.view.version == version do`
+    packages/control/elasticity/implementations/kubernetes/HydraElasticityKubernetes/WarmPool.lean:320
+    packages/control/elasticity/implementations/kubernetes-laws/HydraElasticityKubernetesLaws/WarmPool/Readiness.lean:252
+- [2x across 2 subpkgs] first line: `throw (IO.userError "wrong claimant or worker resourceVersion")`
+    packages/control/elasticity/implementations/kubernetes/HydraElasticityKubernetes/WarmPool.lean:321
+    packages/control/elasticity/implementations/kubernetes-laws/HydraElasticityKubernetesLaws/WarmPool/Readiness.lean:253
+- [2x across 2 subpkgs] first line: `let rotate := desired && !before.view.desired`
+    packages/control/elasticity/implementations/kubernetes/HydraElasticityKubernetes/WarmPool.lean:322
+    packages/control/elasticity/implementations/kubernetes-laws/HydraElasticityKubernetesLaws/WarmPool/Readiness.lean:254
+- [2x across 2 subpkgs] first line: `let revision ← if rotate then do`
+    packages/control/elasticity/implementations/kubernetes/HydraElasticityKubernetes/WarmPool.lean:323
+    packages/control/elasticity/implementations/kubernetes-laws/HydraElasticityKubernetesLaws/WarmPool/Readiness.lean:255
+- [2x across 2 subpkgs] first line: `unless before.current do throw (IO.userError "worker drain not yet observed")`
+    packages/control/elasticity/implementations/kubernetes/HydraElasticityKubernetes/WarmPool.lean:324
+    packages/control/elasticity/implementations/kubernetes-laws/HydraElasticityKubernetesLaws/WarmPool/Readiness.lean:256
+- [2x across 2 subpkgs] first line: `let pods ← IO.ofExcept (inventory (← selected exe args target "pods") false)`
+    packages/control/elasticity/implementations/kubernetes/HydraElasticityKubernetes/WarmPool.lean:325
+    packages/control/elasticity/implementations/kubernetes-laws/HydraElasticityKubernetesLaws/WarmPool/Readiness.lean:257
+- [2x across 2 subpkgs] first line: `unless pods.isEmpty do throw (IO.userError "worker Pods still present")`
+    packages/control/elasticity/implementations/kubernetes/HydraElasticityKubernetes/WarmPool.lean:326
+    packages/control/elasticity/implementations/kubernetes-laws/HydraElasticityKubernetesLaws/WarmPool/Readiness.lean:258
+- [2x across 2 subpkgs] first line: `let some binding ← readForHandle registry retained.handle`
+    packages/control/system-laws/HydraSystemLaws/Store/PublicationRefinement/Joint.lean:301
+    packages/storage/store/implementations/nix/HydraStore/Retention.lean:301
+- [2x across 2 subpkgs] first line: `variable {Id Destination Payload Receipt : Type}`
+    packages/storage/notifications/core/HydraNotifications/Notifications/Runtime.lean:17
+    packages/storage/notifications/laws/HydraNotificationsLaws/Notifications.lean:101
+- [2x across 2 subpkgs] first line: `local notation "Row" => Occurrence Id Destination Payload`
+    packages/storage/notifications/core/HydraNotifications/Notifications/Runtime.lean:19
+    packages/storage/notifications/laws/HydraNotificationsLaws/Notifications.lean:103
+- [2x across 2 subpkgs] first line: `local notation "Result" => Except IO.Error AttemptResult`
+    packages/storage/notifications/core/HydraNotifications/Notifications/Runtime.lean:21
+    packages/storage/notifications/laws/HydraNotificationsLaws/Notifications.lean:104
+- [2x across 2 subpkgs] first line: `return blob field`
+    packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:130
+    packages/storage/notifications/implementations/sqlite/HydraNotificationsSQLite/SQLite.lean:104
+- [2x across 2 subpkgs] first line: `public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receipt]`
+    packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:199
+    packages/storage/notifications/implementations/sqlite/HydraNotificationsSQLite/SQLite.lean:124
+- [2x across 2 subpkgs] first line: `(history : History) (scope : String) : Store Id Destination Payload Receipt :=`
+    packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:200
+    packages/storage/notifications/implementations/sqlite/HydraNotificationsSQLite/SQLite.lean:125
+- [2x across 2 subpkgs] first line: `let scope := blob (encodeBlob scope.toUTF8)`
+    packages/storage/notifications/implementations/postgres/HydraNotificationsPostgres/Postgres.lean:201
+    packages/storage/notifications/implementations/sqlite/HydraNotificationsSQLite/SQLite.lean:126
+- [2x across 2 subpkgs] first line: `private structure Config where`
+    services/managed-admission-postgres/HydraManagedAdmissionPostgresMain.lean:15
+    services/managed-warm-worker-postgres/HydraManagedWarmWorkerPostgresMain.lean:31
+- [2x across 2 subpkgs] first line: `postgres : Hydra.Sql.Postgres.ServiceTarget`
+    services/managed-admission-postgres/HydraManagedAdmissionPostgresMain.lean:16
+    services/managed-warm-worker-postgres/HydraManagedWarmWorkerPostgresMain.lean:32
+- [2x across 2 subpkgs] first line: `history : String`
+    services/managed-admission-postgres/HydraManagedAdmissionPostgresMain.lean:17
+    services/managed-warm-worker-postgres/HydraManagedWarmWorkerPostgresMain.lean:33
+- [2x across 2 subpkgs] first line: `wireHistory : String`
+    services/managed-admission-postgres/HydraManagedAdmissionPostgresMain.lean:18
+    services/managed-warm-worker-postgres/HydraManagedWarmWorkerPostgresMain.lean:34
+
+## Top Exact Law/Proof Clones (all in laws or cross impl/law)
+- [2x across 2 subpkgs] first line: `Hydra.Transport.Proto.ProtoSchema.MessageIso.encode,`
+    packages/compute/placement/implementations/grpc-laws/HydraPlacementRpcLaws/Grpc/Upload/Core.lean:306
+    packages/compute/worker/implementations/grpc-laws/HydraWorkerRpcLaws/NamedAuthority/Resolve.lean:104
+- [2x across 2 subpkgs] first line: `Hydra.Transport.Proto.ProtoSchema.encodeSchema,`
+    packages/compute/placement/implementations/grpc-laws/HydraPlacementRpcLaws/Grpc/Upload/Core.lean:307
+    packages/compute/worker/implementations/grpc-laws/HydraWorkerRpcLaws/NamedAuthority/Resolve.lean:105
+- [2x across 2 subpkgs] first line: `(recovered : recover store proposal a = .ok (.granted g) b)`
+    packages/compute/worker/laws/HydraWorkerLaws/ExecutionAuthority/CompletionExchange.lean:50
+    packages/control/system-laws/HydraSystemLaws/Worker/CompletionSessionRefinement.lean:41
+- [2x across 2 subpkgs] first line: `(reflects : ∀ answer, store.lookupGrantReceipt proposal.key proposal.operation proposal.request a =`
+    packages/compute/worker/laws/HydraWorkerLaws/ExecutionAuthority/CompletionExchange.lean:51
+    packages/control/system-laws/HydraSystemLaws/Worker/CompletionSessionRefinement.lean:42
+- [2x across 2 subpkgs] first line: `.ok answer b → lookup.lookupGrantReceipt proposal.key proposal.operation proposal.request = answer)`
+    packages/compute/worker/laws/HydraWorkerLaws/ExecutionAuthority/CompletionExchange.lean:52
+    packages/control/system-laws/HydraSystemLaws/Worker/CompletionSessionRefinement.lean:43
+- [2x across 2 subpkgs] first line: `(reachable : Steps .empty lookup) (later : Steps lookup before)`
+    packages/compute/worker/laws/HydraWorkerLaws/ExecutionAuthority/CompletionExchange.lean:53
+    packages/control/system-laws/HydraSystemLaws/Worker/CompletionSessionRefinement.lean:44
+- [2x across 2 subpkgs] first line: `(uses : worker.UsesExecutionAt g.handle (route.execution call g.handle))`
+    packages/compute/worker/laws/HydraWorkerLaws/ExecutionAuthority/CompletionExchange.lean:54
+    packages/control/system-laws/HydraSystemLaws/Worker/CompletionSessionRefinement.lean:45
+- [2x across 2 subpkgs] first line: `(completed : worker.complete g.handle policy c = .ok (.proposed decision (.ok receipt)) d)`
+    packages/compute/worker/laws/HydraWorkerLaws/ExecutionAuthority/CompletionExchange.lean:55
+    packages/control/system-laws/HydraSystemLaws/Worker/CompletionSessionRefinement.lean:46
+- [2x across 2 subpkgs] first line: `((assignmentCount_le_of_steps (GrantRecovery.State.authority_steps (.single step)) k).trans_eq same.`
+    packages/compute/worker/laws/HydraWorkerLaws/ExecutionAuthority/CompletionSession.lean:81
+    packages/control/admission/laws/HydraAdmissionLaws/Registry/DecisionRecovery.lean:403
+- [2x across 2 subpkgs] first line: `rw [← ih eq]; have equal := eq.symm.trans same`
+    packages/compute/worker/laws/HydraWorkerLaws/ExecutionAuthority/CompletionSession.lean:82
+    packages/control/admission/laws/HydraAdmissionLaws/Registry/DecisionRecovery.lean:404
+- [2x across 2 subpkgs] first line: `(place : h.order = prior ++ e :: tail)`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:262
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:37
+- [2x across 2 subpkgs] first line: `(covered : prior ++ [e] <+: before.protectedLog)`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:263
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:38
+- [2x across 2 subpkgs] first line: `(steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:264
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:39
+- [2x across 2 subpkgs] first line: `(served : after.CanServe epoch cut.events)`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:265
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:40
+- [2x across 2 subpkgs] first line: `(exchange : Lookup.Exchange authority e.call.call.address.1 e.call.call.address.2`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:266
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:41
+- [2x across 2 subpkgs] first line: `port endpoint resolve u v s t)`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:267
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:42
+- [2x across 2 subpkgs] first line: `(applied : ∀ result, port.lookup e.call.call.address.1 e.call.call.address.2 u = .ok result v →`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:268
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:43
+- [2x across 2 subpkgs] first line: `result = (recover a (cut.events.map (·.call))).history e.call.call.address) :`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:269
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:44
+- [2x across 2 subpkgs] first line: `let answer := (register a (recover a (prior.map (·.call))) e.call).1`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:270
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:45
+- [2x across 2 subpkgs] first line: `let i := (h.site e.start).handler`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:271
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:46
+- [2x across 2 subpkgs] first line: `(∀ r ∈ e.reply, answer = r.2) ∧`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:272
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:47
+- [2x across 2 subpkgs] first line: `(∃ (actual : Except IO.Error Receipt) (finish : World),`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:273
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:48
+- [2x across 2 subpkgs] first line: `(i.registry.ensure e.call.call.address.1 e.call.call.address.2`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:274
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:49
+- [2x across 2 subpkgs] first line: `e.call.call.submission e.call.candidate).toBaseIO i.start = ⟨actual, finish⟩ ∧`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/JobsetRunRegistry/History.lean:275
+    packages/control/system-laws/HydraSystemLaws/Registry/NativeTriggerRegistry.lean:50
+- [2x across 2 subpkgs] first line: `(stored : (recover a log).history address = some run)`
+    packages/control/registry/implementations/grpc-laws/HydraRegistryRpcLaws/SeparateAuthority.lean:59
+    packages/gateways/web/implementations/gateway-laws/HydraWebGatewayLaws/Jobsets/InvocationAllocationRefinement.lean:101
+- [2x across 2 subpkgs] first line: `private theorem decodeWriteResult_eq : decodeWriteResult = RawSql.decodeTag invalid := by`
+    packages/storage/notifications/implementations/postgres-laws/HydraNotificationsPostgresLaws/Refinement.lean:74
+    packages/storage/notifications/implementations/sqlite-laws/HydraNotificationsSQLiteLaws/Recovery.lean:48
+- [2x across 2 subpkgs] first line: `funext a; unfold decodeWriteResult RawSql.decodeTag; split <;> first | rfl | (split <;> simp_all)`
+    packages/storage/notifications/implementations/postgres-laws/HydraNotificationsPostgresLaws/Refinement.lean:75
+    packages/storage/notifications/implementations/sqlite-laws/HydraNotificationsSQLiteLaws/Recovery.lean:49
+- [2x across 2 subpkgs] first line: `private theorem decodeTag_ok (w : World) (result : WriteResult) :`
+    packages/storage/notifications/implementations/postgres-laws/HydraNotificationsPostgresLaws/Refinement.lean:77
+    packages/storage/notifications/implementations/sqlite-laws/HydraNotificationsSQLiteLaws/Recovery.lean:51
+
+## Top String/Number-Masked Cross-Subpackage Templates
+- [4x across 2 subpkgs] sample: `request : UInt64`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NativeResult.lean:30
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/Core.lean:68
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/NamedDemand/Reference.lean:61
+    packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Publication.lean:443
+- [3x across 2 subpkgs] sample: `generation : UInt64`
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NativeResult.lean:31
+    packages/compute/worker/implementations/nix-execution/HydraNixExecution/NixExecutionBoundary/NamedDemand/Reference.lean:62
+    packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Publication.lean:444
+- [3x across 2 subpkgs] sample: `postgres : Hydra.Sql.Postgres.ServiceTarget`
+    packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHost.lean:40
+    packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHostGroup.lean:86
+    services/managed-warm-issuer-postgres/HydraManagedWarmIssuerPostgresMain.lean:36
+- [3x across 2 subpkgs] sample: `history : String`
+    packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHost.lean:41
+    packages/control/elasticity/implementations/scheduler-postgres/HydraElasticitySchedulerPostgres/WarmPool/PostgresHostGroup.lean:87
+    services/managed-warm-issuer-postgres/HydraManagedWarmIssuerPostgresMain.lean:37

@@ -1,0 +1,34 @@
+# Whole-Repo Idiom & Anti-Pattern Matrix (packages/ + services/)
+
+Subsystem                           LOC ToJson/Fr SchemaObj   SQL_DDL pg_adviso Proto_Wir parseArgs unless_th  if_throw     vcgen  IO_mkRef Std_Mutex String_co
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+packages/control/queue            33648        18        26        35         4         7         0       177        35       273        10         3        25
+packages/compute/evaluation       21908         6         0        14         2        53         0        87        40        55        20         2        10
+packages/compute/worker           19496         1         0         8         0        97         0        49         6       127         7         7         2
+packages/control/system-laws      17204         0         0         0         0        49         0         1         1       198         0         0         3
+packages/gateways/web             16464        16         0         9         3         0         0        37        24        55        10        34         9
+packages/control/registry         12864         0         0        33         3         9         0        19        14        61         2         1         1
+packages/storage/completion       12330         8         0        57         9         0         0        27        11        33         0         0         8
+packages/control/elasticity        9624         9        42         8         0         9         0        45         3        44        10         2         4
+packages/substrates/protocol       8128         0         0         0         0       116         0        11         7        15         1         0         0
+packages/compute/placement         7996         2         0         0         0        73         0        11        10        48         0         4         0
+packages/storage/store             7432         0         0         2         0         0         0        15         6        48         0         0         1
+packages/storage/authority         7173         0         0         0         0         0         0         0         0         0         0         0         0
+services                           6113         5        35         2         0         0        18        38        20         0         3         0        21
+packages/control/admission         4722         3         0         7         1         0         0         8         4         8         4         0         3
+packages/control/delivery          4602         1         0         5         0        13         0        37        10         6         0         0         0
+packages/gateways/jobset           4196       104        15         4         0         0         0         4         3         2         0         3         0
+packages/compute/planning          3330         8         0         0         0         0         0         8        14         8         0         2         6
+packages/storage/notifications     3068         4         0         8         2         0         0         7         0        29         0         0         0
+packages/compute/metering          3051         6         0         0         0         0         0         8         3         6         1         0         1
+packages/foundation/proof          2957         0         0         0         0         0         0         0         0         6         5        28         0
+packages/substrates/sql            2696         0         0         1         0         0         0         3         4         0         2        15        30
+packages/substrates/nix            2055         0         0         0         0         0         0        11         2         0         1         3         4
+packages/foundation/semantics      1897         0         0         0         0         0         0         0         0         0         0         0         0
+packages/foundation/core           1136         2        23         0         0         0         0         1         2         0         0         0         0
+packages/control/directory         1035         0         0         3         1         0         0         4         6         2         0         1         0
+packages/foundation/core-algebras    679         0         0         0         0         0         0         0         0         0         0         0         0
+packages/foundation/core-io         555         0         0         0         0         0         0         0         9         0         4         8         0
+packages/control/test-support       171         0         0         0         0         0         0         0         0         0         0         0         0
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+TOTAL                            216530       193       141       196        25       426        18       608       234      1024        80       113       128
