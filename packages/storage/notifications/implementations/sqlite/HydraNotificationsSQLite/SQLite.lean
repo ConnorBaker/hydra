@@ -79,23 +79,24 @@ private def slot (scope id : String) := s!"scope = {scope} AND id = {id}"
 private def bindingSql (dest payload : String) :=
   s!"destination = {dest} AND payload = {payload}"
 
-private def insertCmd (scope id dest payload : String) :=
-  s!"INSERT INTO hydra_notifications (scope, id, destination, payload) VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING"
-
-private def acknowledgeCmd (scope id dest payload evidence : String) :=
-  s!"UPDATE hydra_notifications SET receipt = {evidence} WHERE {slot scope id} AND {bindingSql dest payload} AND receipt IS NULL"
-
-private def transaction (command key exact : String) := s!"BEGIN IMMEDIATE; {command};
-  {casClassifySql "changes() = 1" "hydra_notifications" key exact};
-  COMMIT;"
+private def sqlStmt (batch : Bool) (scope id dest payload : String)
+    (receipt : Option String) : String :=
+  let key := slot scope id
+  let binding := bindingSql dest payload
+  let (cmd, exact) := match receipt with
+    | none =>
+      (s!"INSERT INTO hydra_notifications (scope, id, destination, payload) VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING",
+       binding)
+    | some evidence =>
+      (s!"UPDATE hydra_notifications SET receipt = {evidence} WHERE {key} AND {binding} AND receipt IS NULL",
+       s!"{binding} AND receipt = {evidence}")
+  let cas := casClassifySql "changes() = 1" "hydra_notifications" key exact
+  if batch then s!"{cmd};\n  {cas};" else s!"BEGIN IMMEDIATE; {cmd};\n  {cas};\n  COMMIT;"
 
 private def mutation (scope : String) (row : Occurrence String String String)
     (receipt : Option String) : String :=
-  let key := slot (blob scope) (blob row.id)
-  let binding := bindingSql (blob row.binding.destination) (blob row.binding.payload)
-  match receipt with
-  | none => transaction (insertCmd (blob scope) (blob row.id) (blob row.binding.destination) (blob row.binding.payload)) key binding
-  | some evidence => transaction (acknowledgeCmd (blob scope) (blob row.id) (blob row.binding.destination) (blob row.binding.payload) (blob evidence)) key s!"{binding} AND receipt = {blob evidence}"
+  sqlStmt false (blob scope) (blob row.id) (blob row.binding.destination)
+    (blob row.binding.payload) (receipt.map blob)
 
 private def selectEntry (scope id : String) :=
   s!"SELECT COALESCE((SELECT lower(hex(destination)) || ':' || lower(hex(payload)) || ':' || CASE WHEN receipt IS NULL THEN '-' ELSE lower(hex(receipt)) END FROM hydra_notifications WHERE {slot (blob scope) (blob id)}), 'absent');"
@@ -121,8 +122,8 @@ private def decodeWriteResult (reply : String) : IO WriteResult := do
   | "conflict" => return .conflict | "unknown" => return .unknown
   | _ => throw invalid
 
-private def write (history : History) (command key exact : String) : IO WriteResult :=
-  history.run (transaction command key exact) >>= decodeWriteResult
+private def write (history : History) (sql : String) : IO WriteResult :=
+  history.run sql >>= decodeWriteResult
 
 private def runBatch (history : History) (stmts : Array String) : IO (Array WriteResult) := do
   if stmts.isEmpty then return #[]
@@ -130,9 +131,6 @@ private def runBatch (history : History) (stmts : Array String) : IO (Array Writ
   let lines := (← history.run body).splitOn "\n"
   unless lines.length == stmts.size do throw invalid
   lines.toArray.mapM decodeWriteResult
-
-private def batchStmt (command key exact : String) : String :=
-  s!"{command};\n  {casClassifySql "changes() = 1" "hydra_notifications" key exact};"
 
 variable {Id Destination Payload Receipt : Type}
   [DecidableEq Id] [ToJson Id] [FromJson Id]
@@ -149,34 +147,22 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
   let scope := blob scopeHex
   {
     record := fun row => do
-      let id ← literal row.id
-      let dest ← literal row.binding.destination
-      let payload ← literal row.binding.payload
-      write history (insertCmd scope id dest payload) (slot scope id) (bindingSql dest payload)
+      write history (sqlStmt false scope (← literal row.id)
+        (← literal row.binding.destination) (← literal row.binding.payload) none)
     acknowledge := fun row receipt => do
-      let id ← literal row.id
-      let dest ← literal row.binding.destination
-      let payload ← literal row.binding.payload
-      let evidence ← literal receipt
-      let matchesBinding := bindingSql dest payload
-      write history (acknowledgeCmd scope id dest payload evidence)
-        (slot scope id) s!"{matchesBinding} AND receipt = {evidence}"
+      write history (sqlStmt false scope (← literal row.id)
+        (← literal row.binding.destination) (← literal row.binding.payload)
+        (some (← literal receipt)))
     recordBatch? := some fun rows => do
       let stmts ← rows.mapM fun row => do
-        let id ← literal row.id
-        let dest ← literal row.binding.destination
-        let payload ← literal row.binding.payload
-        return batchStmt (insertCmd scope id dest payload) (slot scope id) (bindingSql dest payload)
+        return sqlStmt true scope (← literal row.id)
+          (← literal row.binding.destination) (← literal row.binding.payload) none
       runBatch history stmts
     acknowledgeBatch? := some fun rows => do
       let stmts ← rows.mapM fun (row, receipt) => do
-        let id ← literal row.id
-        let dest ← literal row.binding.destination
-        let payload ← literal row.binding.payload
-        let evidence ← literal receipt
-        let matchesBinding := bindingSql dest payload
-        return batchStmt (acknowledgeCmd scope id dest payload evidence)
-          (slot scope id) s!"{matchesBinding} AND receipt = {evidence}"
+        return sqlStmt true scope (← literal row.id)
+          (← literal row.binding.destination) (← literal row.binding.payload)
+          (some (← literal receipt))
       runBatch history stmts
     lookup := fun id => do
       let answer ← history.run (selectEntry scopeHex (← encodeLiteral id))

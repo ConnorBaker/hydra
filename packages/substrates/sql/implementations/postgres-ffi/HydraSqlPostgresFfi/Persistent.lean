@@ -1,6 +1,7 @@
 module
 
 public import HydraSqlApi.Batch
+public import HydraSqlApi.SlotTracker
 public import HydraSqlPostgresFfi.Connection
 public import Std.Sync.Mutex
 
@@ -28,10 +29,6 @@ public structure ClientConfig where
   /-- Connection timeout in seconds. -/
   connectTimeoutSec : UInt32 := 5
 
-private structure ClientState where
-  conn : Option Connection := none
-  closed : Bool := false
-
 /-- Thread-safe, auto-reconnecting persistent `libpq` client.
 Serializes transactions on one `PGconn`, drops broken or dirty handles on
 failure so the next operation reconnects, and never retries post-`BEGIN`
@@ -39,60 +36,28 @@ failures whose commit outcome could be uncertain. -/
 public structure PersistentClient where
   private mk ::
   config : ClientConfig
-  private state : Std.Mutex ClientState
+  private state : Std.Mutex (Hydra.Sql.SlotState Connection)
 
 namespace PersistentClient
 
-private def dropSlot (st : ClientState) : IO ClientState := do
-  if let some conn := st.conn then
-    try conn.close catch _ => pure ()
-  return { st with conn := none }
-
-private def acquireWithTimeout (config : ClientConfig) (timeoutSec : UInt32) :
-    Std.AtomicT ClientState IO Connection := do
-  let st ← get
-  if st.closed then
-    throw (IO.userError "PostgreSQL persistent client is closed")
-  if let some conn := st.conn then
-    let healthy ← try
-      pure ((← conn.isOk) && !(← conn.inTransaction))
-    catch _ =>
-      pure false
-    if healthy then
-      return conn
-    set (← dropSlot st)
-  let conn ← Connection.open config.serviceFile config.service timeoutSec
-  set { (← get) with conn := some conn }
-  return conn
-
-private def acquireWithDeadlineMs (config : ClientConfig) (timeoutMs : UInt32) :
-    Std.AtomicT ClientState IO Connection := do
-  let st ← get
-  if st.closed then
-    throw (IO.userError "PostgreSQL persistent client is closed")
-  if let some conn := st.conn then
-    let healthy ← try
-      pure ((← conn.isOk) && !(← conn.inTransaction))
-    catch _ =>
-      pure false
-    if healthy then
-      return conn
-    set (← dropSlot st)
-  let conn ← Connection.openTimeout config.serviceFile config.service timeoutMs
-  set { (← get) with conn := some conn }
-  return conn
-
-private def acquire (config : ClientConfig) : Std.AtomicT ClientState IO Connection :=
-  acquireWithTimeout config config.connectTimeoutSec
-
-private def cleanupBroken (conn : Connection) : Std.AtomicT ClientState IO Unit := do
-  let healthy ← try
+private def isHealthy (conn : Connection) : IO Bool :=
+  try
     pure ((← conn.isOk) && !(← conn.inTransaction))
   catch _ =>
     pure false
-  unless healthy do
-    try conn.close catch _ => pure ()
-    modify fun st => { st with conn := none }
+
+private def dropSlot : Hydra.Sql.SlotState Connection → IO (Hydra.Sql.SlotState Connection) :=
+  Hydra.Sql.SlotState.drop (·.close)
+
+private def acquire (config : ClientConfig) (deadlineMs? : Option UInt32 := none) :
+    Std.AtomicT (Hydra.Sql.SlotState Connection) IO Connection :=
+  Hydra.Sql.SlotState.acquire "PostgreSQL" (·.close) isHealthy <|
+    match deadlineMs? with
+    | none => Connection.open config.serviceFile config.service config.connectTimeoutSec
+    | some ms => Connection.openTimeout config.serviceFile config.service ms
+
+private def cleanupBroken : Connection → Std.AtomicT (Hydra.Sql.SlotState Connection) IO Unit :=
+  Hydra.Sql.SlotState.cleanup (·.close) isHealthy
 
 /-- Validate configuration and open a persistent reconnecting PostgreSQL client. -/
 public def «open» (serviceFile : System.FilePath) (service : String)
@@ -112,9 +77,7 @@ public def openLazy (serviceFile : System.FilePath) (service : String)
 
 /-- Close any underlying native `PGconn` and prevent further operations. Idempotent. -/
 public def close (client : PersistentClient) : IO Unit :=
-  client.state.atomically do
-    let st ← dropSlot (← get)
-    set { st with closed := true }
+  Hydra.Sql.SlotState.close (·.close) client.state
 
 /-- Open a persistent client, run `act`, and always close the client on exit. -/
 public def withClient {α : Type} (serviceFile : System.FilePath) (service : String)
@@ -197,10 +160,10 @@ private def remainingMs (deadline : Nat) (expired : IO.Error) : IO Nat := do
 
 private def runReadAttempt (config : ClientConfig) (deadline : Nat)
     (sql : String) (expired : IO.Error) :
-    Std.AtomicT ClientState IO (Connection × Except IO.Error String) := do
+    Std.AtomicT (Hydra.Sql.SlotState Connection) IO (Connection × Except IO.Error String) := do
   let rem ← remainingMs deadline expired
   let connTimeoutMs := (max 1 (min rem 2147483647)).toUInt32
-  let conn ← acquireWithDeadlineMs config connTimeoutMs
+  let conn ← acquire config (some connTimeoutMs)
   let budget ← remainingMs deadline expired
   let fullSql :=
     s!"{beginTransactionSql true false}\nSET LOCAL statement_timeout = {min budget 2147483647};\n{sql};\nCOMMIT;"

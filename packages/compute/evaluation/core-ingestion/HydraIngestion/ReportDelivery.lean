@@ -180,16 +180,16 @@ private theorem receive_other_name [DecidableEq Name] [DecidableEq Job] [Decidab
     · rintro ⟨index, observed⟩
       by_cases delivered : position = index
       · subst index
-        rw [Std.HashMap.getElem?_insert_self] at observed
+        rw [Std.ExtTreeMap.getElem?_insert_self] at observed
         obtain ⟨same, _⟩ := Prod.mk.inj (Option.some.inj observed)
         exact (different same.symm).elim
-      · exact ⟨index, by simpa [Std.HashMap.getElem?_insert, delivered] using observed⟩
+      · exact ⟨index, by simpa [Std.ExtTreeMap.getElem?_insert, Std.LawfulEqCmp.compare_eq_iff_eq, delivered] using observed⟩
     · rintro ⟨index, observed⟩
       rename_i admitted
       have differentIndex : position ≠ index := by
         rintro rfl
         simp [admitted.2.1] at observed
-      exact ⟨index, by simpa [Std.HashMap.getElem?_insert, differentIndex] using observed⟩
+      exact ⟨index, by simpa [Std.ExtTreeMap.getElem?_insert, Std.LawfulEqCmp.compare_eq_iff_eq, differentIndex] using observed⟩
   · rfl
 
 private theorem receive_named [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
@@ -203,10 +203,9 @@ private theorem receive_named [DecidableEq Name] [DecidableEq Job] [DecidableEq 
   unfold Reports.receive
   split
   · rename_i admitted
-    simp only [Std.HashMap.getElem?_insert_self, true_and]
+    simp only [Std.ExtTreeMap.getElem?_insert_self, true_and]
     trans some answer
-    · apply (Reports.report_eq_some_iff _ _ _).mpr
-      exact ⟨position, Std.HashMap.getElem?_insert_self⟩
+    · exact (Reports.report_eq_some_iff _ _ _).mpr ⟨position, Std.ExtTreeMap.getElem?_insert_self⟩
     · cases previously : reports.report name with
       | none => simp
       | some prior =>

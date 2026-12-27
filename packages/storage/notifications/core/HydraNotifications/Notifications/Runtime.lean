@@ -34,7 +34,7 @@ variable [DecidableEq Destination] [DecidableEq Payload]
     (store : StoreM m Id Destination Payload Receipt)
     (receiver : ReceiverM m Id Destination Payload Receipt)
     (row : Row) : n (Id × Except ε AttemptResult) :=
-  (row.id, ·) <$> catchErr (attemptM store receiver row)
+  (row.id, ·) <$> catchErr (attempt store receiver row)
 
 private def one (row : Row) : BaseIO (Id × Result) :=
   oneWithM EIO.toBaseIO store receiver row

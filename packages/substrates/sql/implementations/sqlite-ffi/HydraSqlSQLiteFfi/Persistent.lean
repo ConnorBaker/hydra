@@ -1,6 +1,7 @@
 module
 
 public import HydraSqlApi.Batch
+public import HydraSqlApi.SlotTracker
 public import HydraSqlSQLiteFfi.Connection
 public import Std.Sync.Mutex
 
@@ -33,26 +34,13 @@ public structure Config where
   if isInMemory path || path.isAbsolute then return path
   return (← IO.currentDir) / path
 
-private structure ClientState where
-  conn : Option Connection := none
-  closed : Bool := false
-  -- Once the initial open (possibly with `create := true`) has succeeded,
-  -- reconnects require the existing file rather than silently creating a fresh
-  -- empty database if the file disappears.
-  allowCreate : Bool := false
-
 /-- Thread-safe, auto-reconnecting persistent `sqlite3` client for one connection. -/
 public structure PersistentClient where
   private mk ::
   config : Config
-  private state : Std.Mutex ClientState
+  private state : Std.Mutex (Hydra.Sql.SlotState Connection)
 
 namespace PersistentClient
-
-private def dropSlot (st : ClientState) : IO ClientState := do
-  if let some conn := st.conn then
-    try conn.close catch _ => pure ()
-  return { st with conn := none }
 
 private def ensureClean (config : Config) (conn : Connection) : IO Bool := do
   let openNow ← try conn.isOpen catch _ => pure false
@@ -73,24 +61,14 @@ private def ensureClean (config : Config) (conn : Connection) : IO Bool := do
   return true
 
 private def acquire (config : Config) (allowCreate : Bool := false) :
-    Std.AtomicT ClientState IO Connection := do
-  let st ← get
-  if st.closed then
-    throw (IO.userError "SQLite persistent client is closed")
-  if let some conn := st.conn then
-    if (← conn.sameFile config.path) && (← ensureClean config conn) then
-      return conn
-    set (← dropSlot st)
-  let current ← get
-  let conn ← Connection.open config.path (current.allowCreate || allowCreate) config.readOnly
-    config.busyMs config.foreignKeys config.requireDeleteMode
-  set { current with conn := some conn, allowCreate := false }
-  return conn
+    Std.AtomicT (Hydra.Sql.SlotState Connection) IO Connection :=
+  Hydra.Sql.SlotState.acquire "SQLite" (·.close)
+    (fun conn => do pure ((← conn.sameFile config.path) && (← ensureClean config conn)))
+    (Connection.open config.path allowCreate config.readOnly
+      config.busyMs config.foreignKeys config.requireDeleteMode)
 
-private def cleanupAfter (config : Config) (conn : Connection) : Std.AtomicT ClientState IO Unit := do
-  unless ← ensureClean config conn do
-    try conn.close catch _ => pure ()
-    modify fun st => { st with conn := none }
+private def cleanupAfter (config : Config) : Connection → Std.AtomicT (Hydra.Sql.SlotState Connection) IO Unit :=
+  Hydra.Sql.SlotState.cleanup (·.close) (ensureClean config)
 
 private def runBatch {α : Type} (client : PersistentClient) (act : Connection → IO α)
     (allowCreate : Bool := false) : IO α :=
@@ -113,7 +91,7 @@ public def «open» (config : Config) : IO PersistentClient := do
   let resolved := { config with path }
   let conn ← Connection.open resolved.path resolved.create resolved.readOnly
     resolved.busyMs resolved.foreignKeys resolved.requireDeleteMode
-  let mutex ← Std.Mutex.new { conn := some conn, allowCreate := false }
+  let mutex ← Std.Mutex.new { conn := some conn }
   return ⟨resolved, mutex⟩
 
 /-- Resolve non-memory paths to absolute paths and create a persistent client
@@ -121,7 +99,7 @@ that connects lazily on first use (never creating a missing file). -/
 public def openLazy (config : Config) : IO PersistentClient := do
   let path ← resolveConfigPath config.path
   let resolved := { config with path, create := false }
-  let mutex ← Std.Mutex.new { conn := none, allowCreate := false }
+  let mutex ← Std.Mutex.new { conn := none }
   return ⟨resolved, mutex⟩
 
 /-- Open a persistent SQLite client with keyword defaults matching `Connection.open`. -/
@@ -133,28 +111,16 @@ public def openPath (path : System.FilePath)
 
 /-- Close the cached `sqlite3` handle and prevent subsequent operations. Idempotent. -/
 public def close (client : PersistentClient) : IO Unit :=
-  client.state.atomically do
-    let st ← dropSlot (← get)
-    set { st with closed := true }
+  Hydra.Sql.SlotState.close (·.close) client.state
 
 /-- Check whether the underlying `sqlite3` handle is currently open. -/
 public def isOpen (client : PersistentClient) : IO Bool :=
-  client.state.atomically do
-    let st ← get
-    if st.closed then return false
-    let some conn := st.conn | return false
-    try conn.isOpen catch _ => pure false
+  Hydra.Sql.SlotState.check client.state (·.isOpen)
 
 /-- Check whether the cached handle still refers to the same inode as its configured path. -/
 public def sameFile (client : PersistentClient) : IO Bool :=
-  client.state.atomically do
-    let st ← get
-    if st.closed then return false
-    let some conn := st.conn | return false
-    try
-      pure ((← conn.isOpen) && (← conn.sameFile client.config.path))
-    catch _ =>
-      pure false
+  Hydra.Sql.SlotState.check client.state fun conn => do
+    pure ((← conn.isOpen) && (← conn.sameFile client.config.path))
 
 /-- Open a persistent client, pass it to `act`, and always close it on exit. -/
 public def withClient {α : Type} (config : Config) (act : PersistentClient → IO α) : IO α := do

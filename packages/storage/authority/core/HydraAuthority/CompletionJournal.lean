@@ -84,14 +84,20 @@ namespace JournalOf
 variable {OperationId Claimant Descriptor Outcome' : Type*}
 variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] [DecidableEq Outcome']
 
-/-- Apply a committed sequence to a checkpoint state via `MealyLog.replayFrom`. -/
-@[expose] public def replayFrom (state : StateOf OperationId Claimant Descriptor Outcome')
+/-- The recoverable completion state machine parameterized by outcome. -/
+@[expose] public def machine :
+    Hydra.Semantics.MealyLog.Machine
+      (Journal.CommandOf OperationId Claimant Descriptor Outcome')
+      (StateOf OperationId Claimant Descriptor Outcome')
+      Journal.Reply :=
+  ⟨.empty, Journal.CommandOf.run⟩
+
+public abbrev replayFrom (state : StateOf OperationId Claimant Descriptor Outcome')
     (commands : List (Journal.CommandOf OperationId Claimant Descriptor Outcome')) :
     StateOf OperationId Claimant Descriptor Outcome' :=
   Hydra.Semantics.MealyLog.replayFrom Journal.CommandOf.run state commands
 
-/-- Reconstruct each command's response by replaying from the supplied checkpoint via `MealyLog.repliesFrom`. -/
-@[expose] public def repliesFrom (state : StateOf OperationId Claimant Descriptor Outcome')
+public abbrev repliesFrom (state : StateOf OperationId Claimant Descriptor Outcome')
     (commands : List (Journal.CommandOf OperationId Claimant Descriptor Outcome')) : List Journal.Reply :=
   Hydra.Semantics.MealyLog.repliesFrom Journal.CommandOf.run state commands
 
@@ -110,25 +116,23 @@ public theorem repliesFrom_append (state : StateOf OperationId Claimant Descript
   Hydra.Semantics.MealyLog.repliesFrom_append Journal.CommandOf.run state earlier later
 
 /-- Interpret the committed command log as recoverable completion state. -/
-@[expose] public def recover (journal : JournalOf OperationId Claimant Descriptor Outcome') :
+public abbrev recover (journal : JournalOf OperationId Claimant Descriptor Outcome') :
     StateOf OperationId Claimant Descriptor Outcome' :=
-  replayFrom .empty journal
+  machine.replay journal
 
 /-- Model a committed append and its reply. A backend returns that reply when
 the append satisfies the service's durability contract. -/
-@[expose] public def commit (journal : JournalOf OperationId Claimant Descriptor Outcome')
+public abbrev commit (journal : JournalOf OperationId Claimant Descriptor Outcome')
     (command : Journal.CommandOf OperationId Claimant Descriptor Outcome') :
     Journal.Reply × JournalOf OperationId Claimant Descriptor Outcome' :=
-  ((command.run journal.recover).1, journal ++ [command])
+  machine.commit journal command
 
 /-- Interpreting a journal append gives the same response and next state as
 executing the command on the interpreted state. -/
 public theorem commit_refines (journal : JournalOf OperationId Claimant Descriptor Outcome')
     (command : Journal.CommandOf OperationId Claimant Descriptor Outcome') :
-    (journal.commit command).map id recover = command.run journal.recover := by
-  apply Prod.ext
-  · rfl
-  · exact replayFrom_append _ journal [command]
+    (journal.commit command).map id recover = command.run journal.recover :=
+  machine.commit_refines journal command
 
 end JournalOf
 
@@ -137,37 +141,29 @@ namespace Journal
 variable {OperationId Claimant Descriptor : Type*}
 variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
 
-/-- Apply a committed sequence to a checkpoint state via `MealyLog.replayFrom`. -/
 public abbrev replayFrom (state : State OperationId Claimant Descriptor)
     (commands : List (Command OperationId Claimant Descriptor)) : State OperationId Claimant Descriptor :=
   JournalOf.replayFrom state commands
 
-/-- Reconstruct each command's response by replaying from the supplied checkpoint via `MealyLog.repliesFrom`. -/
 public abbrev repliesFrom (state : State OperationId Claimant Descriptor)
     (commands : List (Command OperationId Claimant Descriptor)) : List Reply :=
   JournalOf.repliesFrom state commands
 
-/-- Replay may start from a state recovered for the committed prefix. -/
 public theorem replayFrom_append (state : State OperationId Claimant Descriptor)
     (earlier later : List (Command OperationId Claimant Descriptor)) :
     replayFrom state (earlier ++ later) = replayFrom (replayFrom state earlier) later :=
   JournalOf.replayFrom_append state earlier later
 
-/-- Restarting after the prefix preserves all responses to the suffix, including
-the original classifications of retried commands. -/
 public theorem repliesFrom_append (state : State OperationId Claimant Descriptor)
     (earlier later : List (Command OperationId Claimant Descriptor)) :
     repliesFrom state (earlier ++ later) =
       repliesFrom state earlier ++ repliesFrom (replayFrom state earlier) later :=
   JournalOf.repliesFrom_append state earlier later
 
-/-- Interpret the committed command log as recoverable completion state. -/
 public abbrev recover (journal : Journal OperationId Claimant Descriptor) :
     State OperationId Claimant Descriptor :=
   JournalOf.recover journal
 
-/-- Model a committed append and its reply. A backend returns that reply when
-the append satisfies the service's durability contract. -/
 public abbrev commit (journal : Journal OperationId Claimant Descriptor)
     (command : Command OperationId Claimant Descriptor) : Reply × Journal OperationId Claimant Descriptor :=
   JournalOf.commit journal command

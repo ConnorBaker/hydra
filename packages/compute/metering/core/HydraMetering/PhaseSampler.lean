@@ -45,35 +45,16 @@ public structure MeterSpec where
 
 /-- A read-only provider attached to one physical execution incarnation,
 parameterized over its effect constructor `m`. -/
-public structure SourceM (m : Type → Type) where
-  /-- The exact authority and execution occurrence the provider observes. -/
-  execution : Execution
-  /-- Identity of the observed physical incarnation within that provider. -/
-  incarnation : String
-  /-- The scheduler's identifier for the worker being observed. -/
-  worker : String
-  /-- An attributed key for comparing comparable workloads. -/
-  workKey : String
-  /-- Which population and memory account are measured. -/
-  scope : Scope
-  /-- Clock used for successive readings. -/
-  clock : Clock
+public structure SourceM (m : Type → Type) extends MeterSpec where
   /-- A missing reading or provider failure ends observation of this incarnation. -/
   read : m (Option Reading)
-  /-- Which work is being measured, fixed for the lifetime of the attachment. -/
-  kind : Kind := .realization
 
 /-- `IO`-specialized live telemetry source. -/
 public abbrev Source := SourceM IO
 
 /-- Extract the pure measurement contract from a live `SourceM`. -/
 @[expose] public def SourceM.spec {m : Type → Type} (source : SourceM m) : MeterSpec :=
-  ⟨source.execution, source.incarnation, source.worker, source.workKey,
-    source.scope, source.clock, source.kind⟩
-
-/-- Extract the pure measurement contract from a live `Source`. -/
-@[expose] public def Source.spec (source : Source) : MeterSpec :=
-  SourceM.spec source
+  source.toMeterSpec
 
 /-- Form an interval from observations of the same incarnation with advancing
 time. A missing or decreasing CPU counter leaves CPU unavailable. -/

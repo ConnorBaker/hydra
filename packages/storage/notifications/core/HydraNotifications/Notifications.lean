@@ -150,20 +150,7 @@ inductive AttemptResult where
 /-- Before an effect, recheck the exact binding against current state. A
 concurrent sender can still race this read. The receiver contract governs
 that race and validates any authority needed at the effect. -/
-@[expose] def attempt {Id Destination Payload Receipt : Type}
-    [DecidableEq Destination] [DecidableEq Payload]
-    (store : Store Id Destination Payload Receipt)
-    (receiver : Receiver Id Destination Payload Receipt)
-    (occurrence : Occurrence Id Destination Payload) : IO AttemptResult := do
-  let some entry ← store.lookup occurrence.id | return .staleObservation
-  if entry.binding ≠ occurrence.binding then return .staleObservation
-  if entry.receipt.isSome then return .alreadyAcknowledged
-  let some receipt ← receiver.deliver occurrence | return .noReceipt
-  unless ← receiver.verify occurrence receipt do return .rejectedReceipt
-  return .acknowledgement (← store.acknowledge occurrence receipt)
-
-/-- Monad-polymorphic version of `attempt`. -/
-@[expose] def attemptM {m : Type → Type _} [Monad m] {Id Destination Payload Receipt : Type}
+@[expose] def attempt {m : Type → Type _} [Monad m] {Id Destination Payload Receipt : Type}
     [DecidableEq Destination] [DecidableEq Payload]
     (store : StoreM m Id Destination Payload Receipt)
     (receiver : ReceiverM m Id Destination Payload Receipt)
@@ -174,15 +161,6 @@ that race and validates any authority needed at the effect. -/
   let some receipt ← receiver.deliver occurrence | return .noReceipt
   unless ← receiver.verify occurrence receipt do return .rejectedReceipt
   return .acknowledgement (← store.acknowledge occurrence receipt)
-
-/-- `attempt` agrees definitionally with `attemptM`. -/
-theorem attempt_eq_attemptM {Id Destination Payload Receipt : Type}
-    [DecidableEq Destination] [DecidableEq Payload]
-    (store : Store Id Destination Payload Receipt)
-    (receiver : Receiver Id Destination Payload Receipt)
-    (occurrence : Occurrence Id Destination Payload) :
-    attempt store receiver occurrence = attemptM store receiver occurrence :=
-  rfl
 
 /-- Read the authoritative finite inventory, then attempt each row once in
 hint order. An inventory error prevents every attempt. An individual I/O

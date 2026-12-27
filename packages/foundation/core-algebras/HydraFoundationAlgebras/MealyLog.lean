@@ -148,6 +148,16 @@ public theorem replies_append (xs ys : List Cmd) :
     m.replies (xs ++ ys) = m.replies xs ++ repliesFrom m.step (m.replay xs) ys :=
   repliesFrom_append m.step m.init xs ys
 
+/-- Model a committed append of `cmd` to `log` and its reply. -/
+@[expose] public def commit (log : List Cmd) (cmd : Cmd) : Reply × List Cmd :=
+  ((m.step cmd (m.replay log)).1, log ++ [cmd])
+
+/-- Interpreting a log append gives the same reply and next state as executing
+`cmd` on the replayed state. -/
+public theorem commit_refines (log : List Cmd) (cmd : Cmd) :
+    (m.commit log cmd).map id m.replay = m.step cmd (m.replay log) :=
+  Prod.ext rfl (m.replay_append log [cmd])
+
 end Machine
 
 end Hydra.Semantics.MealyLog

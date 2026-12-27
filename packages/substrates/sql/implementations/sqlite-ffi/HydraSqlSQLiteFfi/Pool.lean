@@ -3,13 +3,12 @@ module
 public import HydraSqlApi.KeyedPool
 public import HydraSqlApi.SlotTracker
 public import HydraSqlSQLiteFfi.Persistent
-public import Std.Sync.Mutex
 
 /-! Process-wide connection cache for persistent `libsqlite3` clients keyed by
 `(canonicalPath, foreignKeys, readOnly, requireDeleteMode, busyMs)`.
 Keeps writers serialized on one connection and `:memory:` databases strictly
 1-connection, while scaling on-disk read-only entries up to 4 concurrent reader
-connections via the shared idle-first `SlotTracker` (opening slot 0 eagerly and
+connections via the shared idle-first `TrackedSlots` (opening slot 0 eagerly and
 slots 1..3 lazily under contention). Detects replaced or overwritten files via
 `SQLITE_FCNTL_HAS_MOVED` and full `(st_dev, st_ino, mtime_sec, mtime_nsec,
 st_size)` checks with generation-fenced eviction. -/
@@ -20,35 +19,19 @@ private abbrev Key := String × Bool × Bool × Bool × UInt32
 
 private def defaultReaderCount : Nat := 4
 
-private structure PoolEntry where
-  clients : Array PersistentClient
-  tracker : Std.Mutex Hydra.Sql.SlotTracker
-
-private def closeEntry (entry : PoolEntry) : IO Unit := do
-  for client in entry.clients do
-    try client.close catch _ => pure ()
+private abbrev PoolEntry := Hydra.Sql.TrackedSlots PersistentClient
 
 initialize cache : Hydra.Sql.KeyedResourcePool Key PoolEntry ←
-  Hydra.Sql.KeyedResourcePool.new closeEntry
+  Hydra.Sql.KeyedResourcePool.new (·.closeAll)
 
 private def openEntry (path : System.FilePath) (create readOnly : Bool)
     (busyMs : UInt32) (foreignKeys requireDeleteMode : Bool) : IO PoolEntry := do
   let config : Config := { path, create, readOnly, busyMs, foreignKeys, requireDeleteMode }
-  let first ← PersistentClient.open config
-  let clients ← if readOnly then
-    try
-      let mut arr := #[first]
-      for _ in [1:defaultReaderCount] do
-        let extra ← PersistentClient.openLazy { config with create := false }
-        arr := arr.push extra
-      pure arr
-    catch err =>
-      try first.close catch _ => pure ()
-      throw err
-  else
-    pure #[first]
-  let tracker ← Hydra.Sql.SlotTracker.new clients.size
-  return { clients, tracker }
+  let count := if readOnly then defaultReaderCount else 1
+  let label := if readOnly then "SQLite reader" else "SQLite writer"
+  Hydra.Sql.TrackedSlots.init label count
+    (fun i => if i == 0 then PersistentClient.open config else PersistentClient.openLazy { config with create := false })
+    (·.close)
 
 private def getOrOpenEntry (path : System.FilePath) (create : Bool := false)
     (readOnly : Bool := false) (busyMs : UInt32 := 5000)
@@ -68,8 +51,7 @@ private def withPooled {α : Type} (database : System.FilePath)
       try client.close catch _ => pure ()
   else
     let entry ← getOrOpenEntry path create readOnly busyMs foreignKeys requireDeleteMode
-    let label := if readOnly then "SQLite reader" else "SQLite writer"
-    Hydra.Sql.SlotTracker.withSlot entry.clients entry.tracker label k
+    entry.withSlot k
 
 /-- Execute a SQL batch through the cached persistent `libsqlite3` client.
 Preserves `synchronous = EXTRA`, `foreign_keys`, `busy_timeout`, and

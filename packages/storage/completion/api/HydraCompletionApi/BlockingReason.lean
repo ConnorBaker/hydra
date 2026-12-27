@@ -57,19 +57,37 @@ supplied finite list of resource dimensions. -/
       else some (.capacityExceeded r (Capacity.load (charge state.context) state.held r) total lim)
   structural ++ capacity
 
+private theorem mem_diagnose_iff (resources : List Resource)
+    (state : State Allocation Context) (proposal : Proposal Allocation Claim)
+    (reason : BlockingReason Allocation Resource Quantity) :
+    reason ∈ state.diagnose limit charge authorized eligible resources proposal ↔
+      (reason = .duplicateAllocations ∧ ¬ proposal.allocations.Nodup) ∨
+      (reason = .alreadyHeld (state.held ∩ proposal.allocations.toFinset) ∧
+        (state.held ∩ proposal.allocations.toFinset).Nonempty) ∨
+      (reason = .unauthorized ∧ ¬ authorized state proposal) ∨
+      (reason = .ineligible ∧ ¬ eligible state proposal) ∨
+      ∃ r ∈ resources,
+        ¬ Capacity.load (charge state.context) (state.held ∪ proposal.allocations.toFinset) r ≤
+          limit state.context r ∧
+        BlockingReason.capacityExceeded r
+          (Capacity.load (charge state.context) state.held r)
+          (Capacity.load (charge state.context) (state.held ∪ proposal.allocations.toFinset) r)
+          (limit state.context r) = reason := by
+  unfold diagnose
+  simp only [List.mem_append, List.mem_filterMap, Option.ite_none_left_eq_some,
+    Option.some.injEq]
+  by_cases h1 : proposal.allocations.Nodup <;>
+    by_cases h2 : (state.held ∩ proposal.allocations.toFinset).Nonempty <;>
+    by_cases h3 : authorized state proposal <;>
+    by_cases h4 : eligible state proposal <;>
+    simp [h1, h2, h3, h4, or_assoc]
+
 /-- `duplicateAllocations` is reported iff the proposal contains duplicates. -/
 public theorem duplicateAllocations_mem_diagnose_iff (resources : List Resource)
     (state : State Allocation Context) (proposal : Proposal Allocation Claim) :
     .duplicateAllocations ∈ state.diagnose limit charge authorized eligible resources proposal ↔
       ¬ proposal.allocations.Nodup := by
-  unfold diagnose
-  simp only [List.mem_append, List.mem_filterMap, Option.ite_none_left_eq_some,
-    Option.some.injEq, reduceCtorEq, and_false, exists_false, or_false]
-  by_cases hnodup : proposal.allocations.Nodup <;>
-    by_cases hconf : (state.held ∩ proposal.allocations.toFinset).Nonempty <;>
-    by_cases hauth : authorized state proposal <;>
-    by_cases helig : eligible state proposal <;>
-    simp [hnodup, hconf, hauth, helig]
+  simp [mem_diagnose_iff]
 
 /-- `alreadyHeld` is reported iff the proposal overlaps `state.held`. -/
 public theorem alreadyHeld_mem_diagnose_iff (resources : List Resource)
@@ -77,56 +95,23 @@ public theorem alreadyHeld_mem_diagnose_iff (resources : List Resource)
     (conflicts : Finset Allocation) :
     .alreadyHeld conflicts ∈ state.diagnose limit charge authorized eligible resources proposal ↔
       conflicts = state.held ∩ proposal.allocations.toFinset ∧ conflicts.Nonempty := by
-  unfold diagnose
-  simp only [List.mem_append, List.mem_filterMap, Option.ite_none_left_eq_some,
-    Option.some.injEq, reduceCtorEq, and_false, exists_false, or_false]
-  have h1 : BlockingReason.alreadyHeld conflicts ∉
-      (if proposal.allocations.Nodup then ([] : List (BlockingReason Allocation Resource Quantity))
-       else [.duplicateAllocations]) := by
-    by_cases h : proposal.allocations.Nodup <;> simp [h]
-  have h3 : BlockingReason.alreadyHeld conflicts ∉
-      (if authorized state proposal then ([] : List (BlockingReason Allocation Resource Quantity))
-       else [.unauthorized]) := by
-    by_cases h : authorized state proposal <;> simp [h]
-  have h4 : BlockingReason.alreadyHeld conflicts ∉
-      (if eligible state proposal then ([] : List (BlockingReason Allocation Resource Quantity))
-       else [.ineligible]) := by
-    by_cases h : eligible state proposal <;> simp [h]
-  simp only [h1, h3, h4, false_or, or_false]
-  by_cases h2 : (state.held ∩ proposal.allocations.toFinset).Nonempty
-  · simp only [h2, ite_true, List.mem_singleton, BlockingReason.alreadyHeld.injEq]
-    exact ⟨fun heq => ⟨heq, heq ▸ h2⟩, fun h => h.1⟩
-  · simp only [h2, ite_false, List.not_mem_nil, false_iff]
-    rintro ⟨heq, hne⟩
-    exact h2 (heq ▸ hne)
+  rw [mem_diagnose_iff]; simp only [reduceCtorEq, false_and, false_or, or_false,
+    BlockingReason.alreadyHeld.injEq, and_false, exists_false]
+  exact ⟨fun ⟨h, hne⟩ => ⟨h, h ▸ hne⟩, fun ⟨h, hne⟩ => ⟨h, h ▸ hne⟩⟩
 
 /-- `unauthorized` is reported iff authorization fails. -/
 public theorem unauthorized_mem_diagnose_iff (resources : List Resource)
     (state : State Allocation Context) (proposal : Proposal Allocation Claim) :
     .unauthorized ∈ state.diagnose limit charge authorized eligible resources proposal ↔
       ¬ authorized state proposal := by
-  unfold diagnose
-  simp only [List.mem_append, List.mem_filterMap, Option.ite_none_left_eq_some,
-    Option.some.injEq, reduceCtorEq, and_false, exists_false, or_false]
-  by_cases hnodup : proposal.allocations.Nodup <;>
-    by_cases hconf : (state.held ∩ proposal.allocations.toFinset).Nonempty <;>
-    by_cases hauth : authorized state proposal <;>
-    by_cases helig : eligible state proposal <;>
-    simp [hnodup, hconf, hauth, helig]
+  simp [mem_diagnose_iff]
 
 /-- `ineligible` is reported iff eligibility fails. -/
 public theorem ineligible_mem_diagnose_iff (resources : List Resource)
     (state : State Allocation Context) (proposal : Proposal Allocation Claim) :
     .ineligible ∈ state.diagnose limit charge authorized eligible resources proposal ↔
       ¬ eligible state proposal := by
-  unfold diagnose
-  simp only [List.mem_append, List.mem_filterMap, Option.ite_none_left_eq_some,
-    Option.some.injEq, reduceCtorEq, and_false, exists_false, or_false]
-  by_cases hnodup : proposal.allocations.Nodup <;>
-    by_cases hconf : (state.held ∩ proposal.allocations.toFinset).Nonempty <;>
-    by_cases hauth : authorized state proposal <;>
-    by_cases helig : eligible state proposal <;>
-    simp [hnodup, hconf, hauth, helig]
+  simp [mem_diagnose_iff]
 
 /-- A resource overload is reported iff the combined load exceeds its limit. -/
 public theorem capacityExceeded_mem_diagnose_iff (resources : List Resource)
@@ -140,22 +125,11 @@ public theorem capacityExceeded_mem_diagnose_iff (resources : List Resource)
         (state.held ∪ proposal.allocations.toFinset) r ∧
       lim = limit state.context r ∧
       ¬ (proposedLoad ≤ lim) := by
-  unfold diagnose
-  simp only [List.mem_append, List.mem_filterMap, Option.ite_none_left_eq_some,
-    Option.some.injEq]
-  by_cases h1 : proposal.allocations.Nodup <;>
-    by_cases h2 : (state.held ∩ proposal.allocations.toFinset).Nonempty <;>
-    by_cases h3 : authorized state proposal <;>
-    by_cases h4 : eligible state proposal <;>
-    simp only [h1, h2, h3, h4, ite_true, ite_false, List.not_mem_nil, List.mem_singleton,
-      reduceCtorEq, false_or, or_false]
-  all_goals
-    constructor
-    · rintro ⟨r', hr', hnot, hinj⟩
-      cases hinj
-      exact ⟨hr', rfl, rfl, rfl, hnot⟩
-    · rintro ⟨hr, rfl, rfl, rfl, hnot⟩
-      exact ⟨r, hr, hnot, rfl⟩
+  rw [mem_diagnose_iff]
+  simp only [reduceCtorEq, false_and, false_or, BlockingReason.capacityExceeded.injEq]
+  constructor
+  · rintro ⟨_, hr, hnot, rfl, rfl, rfl, rfl⟩; exact ⟨hr, rfl, rfl, rfl, hnot⟩
+  · rintro ⟨hr, rfl, rfl, rfl, hnot⟩; exact ⟨r, hr, hnot, rfl, rfl, rfl, rfl⟩
 
 /-- Diagnostics are empty exactly when the proposal is admissible, provided
 `resources` covers every resource dimension. -/
@@ -168,29 +142,19 @@ public theorem diagnose_isEmpty_iff_admissible (resources : List Resource)
   constructor
   · intro hempty
     refine ⟨?_, ?_, ?_, ?_, ?_⟩
-    · by_contra h
-      exact hempty _ ((duplicateAllocations_mem_diagnose_iff ..).mpr h)
+    · by_contra h; exact hempty _ ((duplicateAllocations_mem_diagnose_iff ..).mpr h)
     · rw [Finset.disjoint_iff_inter_eq_empty]
       by_contra h
-      have hne : (state.held ∩ proposal.allocations.toFinset).Nonempty :=
-        Finset.ne_empty_iff_nonempty.mp h
-      exact hempty _ ((alreadyHeld_mem_diagnose_iff ..).mpr ⟨rfl, hne⟩)
-    · by_contra h
-      exact hempty _ ((unauthorized_mem_diagnose_iff ..).mpr h)
-    · by_contra h
-      exact hempty _ ((ineligible_mem_diagnose_iff ..).mpr h)
-    · intro r
-      by_contra h
+      exact hempty _ ((alreadyHeld_mem_diagnose_iff ..).mpr ⟨rfl, Finset.ne_empty_iff_nonempty.mp h⟩)
+    · by_contra h; exact hempty _ ((unauthorized_mem_diagnose_iff ..).mpr h)
+    · by_contra h; exact hempty _ ((ineligible_mem_diagnose_iff ..).mpr h)
+    · intro r; by_contra h
       exact hempty _ ((capacityExceeded_mem_diagnose_iff ..).mpr ⟨covers r, rfl, rfl, rfl, h⟩)
   · rintro ⟨hnodup, hdisj, hauth, helig, hcap⟩ reason hmem
-    unfold diagnose at hmem
-    simp only [List.mem_append, List.mem_filterMap, Option.ite_none_left_eq_some,
-      Option.some.injEq] at hmem
     have hnoConf : ¬ (state.held ∩ proposal.allocations.toFinset).Nonempty := by
-      rw [Finset.disjoint_iff_inter_eq_empty] at hdisj
-      simp [hdisj]
-    simp only [hnodup, hnoConf, hauth, helig, ite_true, ite_false,
-      List.not_mem_nil, false_or] at hmem
+      simp [Finset.disjoint_iff_inter_eq_empty.mp hdisj]
+    rw [mem_diagnose_iff] at hmem
+    simp only [hnodup, hnoConf, hauth, helig, not_true_eq_false, and_false, false_or] at hmem
     obtain ⟨r, _, hnot, _⟩ := hmem
     exact hnot (hcap r)
 

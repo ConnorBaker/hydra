@@ -2,7 +2,7 @@ module
 
 public import HydraIngestion.EvaluationIngestion
 import all HydraIngestion.EvaluationIngestion
-public import Std.Data.HashMap.Lemmas
+public import Std.Data.ExtTreeMap.Lemmas
 
 /-!
 A receiver can use stable report positions and a terminal count to account for reordering
@@ -28,7 +28,7 @@ public structure EndMarker (Name Terminal : Type*) where
 The invocation assigns a single answer to each reported name. -/
 public structure Reports (Name Job Diagnostic : Type*) where
   /-- The name and answer received at each accounted-for position. -/
-  positions : Std.HashMap Nat (Name × Except Diagnostic Job)
+  positions : Std.ExtTreeMap Nat (Name × Except Diagnostic Job)
   /-- All received reports for a given name agree on its answer. -/
   agreesByName : ∀ (left right : Nat) name first second,
     positions[left]? = some (name, first) →
@@ -64,26 +64,21 @@ public theorem report_eq_some_iff [DecidableEq Name] (reports : Reports Name Job
     obtain ⟨⟨pos, n, ans⟩, mem, eq⟩ := List.exists_of_findSome?_eq_some found
     simp only at eq
     split at eq
-    · rename_i same
-      subst same
-      cases eq
-      exact ⟨pos, Std.HashMap.mem_toList_iff_getElem?_eq_some.mp mem⟩
+    · subst n; cases eq; exact ⟨pos, Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mp mem⟩
     · cases eq
   · rintro ⟨position, recorded⟩
     cases h : reports.report name with
     | none =>
-      have mem := Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr recorded
-      have absurd := List.findSome?_eq_none_iff.mp h (position, (name, answer)) mem
+      have absurd := List.findSome?_eq_none_iff.mp h (position, (name, answer))
+        (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mpr recorded)
       simp at absurd
     | some other =>
       obtain ⟨⟨pos, n, ans⟩, mem, eq⟩ := List.exists_of_findSome?_eq_some h
       simp only at eq
       split at eq
-      · rename_i same
-        subst n
-        cases eq
-        have otherRecorded := Std.HashMap.mem_toList_iff_getElem?_eq_some.mp mem
-        rw [reports.agreesByName pos position name other answer otherRecorded recorded]
+      · subst n; cases eq
+        rw [reports.agreesByName pos position name other answer
+          (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mp mem) recorded]
       · cases eq
 
 private theorem all_compatible_iff [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
@@ -94,14 +89,12 @@ private theorem all_compatible_iff [DecidableEq Name] [DecidableEq Job] [Decidab
   rw [List.all_eq_true]
   constructor
   · intro h other prior recorded
-    have mem := Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr recorded
-    simpa using h (other, (name, prior)) mem
+    simpa using h (other, (name, prior)) (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mpr recorded)
   · intro h ⟨other, n, prior⟩ mem
     dsimp only
     split
-    · rename_i same
-      subst same
-      exact decide_eq_true (h other prior (Std.HashMap.mem_toList_iff_getElem?_eq_some.mp mem))
+    · subst n
+      exact decide_eq_true (h other prior (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mp mem))
     · rfl
 
 /-- Record a previously unseen position with a compatible answer. The caller passes the
@@ -119,7 +112,7 @@ public def receive [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
       agreesByName := by
         have compatible := (reports.all_compatible_iff name answer).mp fresh.2.2
         intro left right observedName first second leftReport rightReport
-        simp only [Std.HashMap.getElem?_insert, beq_iff_eq] at leftReport rightReport
+        simp only [Std.ExtTreeMap.getElem?_insert, Std.LawfulEqCmp.compare_eq_iff_eq] at leftReport rightReport
         split at leftReport <;> split at rightReport
         · exact congrArg Prod.snd (Option.some.inj (leftReport.symm.trans rightReport))
         · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj leftReport)
@@ -137,12 +130,8 @@ public theorem receive_fresh [DecidableEq Name] [DecidableEq Job] [DecidableEq D
     (vacant : reports.positions[position]? = none)
     (compatible : ∀ (other : Nat) prior, reports.positions[other]? = some (name, prior) → prior = answer) :
     (reports.receive bound position name answer).positions[position]? = some (name, answer) := by
-  have fresh : bound.all (fun count => decide (position < count)) ∧
-      reports.positions[position]? = none ∧
-      (reports.positions.toList.all fun (_, (n, prior)) =>
-        if n = name then decide (prior = answer) else true) :=
-    ⟨inRange, vacant, (reports.all_compatible_iff name answer).mpr compatible⟩
-  simp only [receive, dite_eq_left fresh, Std.HashMap.getElem?_insert_self]
+  have fresh := And.intro inRange (And.intro vacant ((reports.all_compatible_iff name answer).mpr compatible))
+  simp only [receive, dite_eq_left fresh, Std.ExtTreeMap.getElem?_insert_self]
 
 /-- A delivery affects only its own position. -/
 public theorem receive_other [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
@@ -152,7 +141,7 @@ public theorem receive_other [DecidableEq Name] [DecidableEq Job] [DecidableEq D
     (reports.receive bound position name answer).positions[other]? = reports.positions[other]? := by
   unfold receive
   split
-  · simp [Std.HashMap.getElem?_insert, different]
+  · simp [Std.ExtTreeMap.getElem?_insert, Std.LawfulEqCmp.compare_eq_iff_eq, different]
   · rfl
 
 /-- Receipt never overwrites an occupied position. The same law covers replay and
@@ -185,18 +174,16 @@ private instance (reports : Reports Name Job Diagnostic) (reportCount : Nat) :
 /-- The domain of a complete inbox is exactly the producer's half-open range. -/
 public theorem complete_iff (reports : Reports Name Job Diagnostic) (reportCount : Nat) :
     reports.Complete reportCount ↔
-      ∀ position : Nat, (reports.positions[position]?).isSome ↔ position < reportCount := by
-  constructor
-  · intro ⟨covered, bounded⟩ position
-    refine ⟨fun recorded => ?_, fun within => covered ⟨position, within⟩⟩
-    have memMap := Std.HashMap.isSome_getElem?_iff_mem.mp recorded
-    have memKeys := Std.HashMap.mem_keys.mpr memMap
-    simpa using (List.all_eq_true.mp bounded) position memKeys
-  · intro exactDomain
-    refine ⟨fun position => (exactDomain position).mpr position.isLt, List.all_eq_true.mpr ?_⟩
-    intro position memKeys
-    simpa using (exactDomain position).mp
-      (Std.HashMap.isSome_getElem?_iff_mem.mpr (Std.HashMap.mem_keys.mp memKeys))
+      ∀ position : Nat, (reports.positions[position]?).isSome ↔ position < reportCount :=
+  ⟨fun ⟨covered, bounded⟩ position =>
+    ⟨fun recorded => by
+      simpa using List.all_eq_true.mp bounded position
+        (Std.ExtTreeMap.mem_keys.mpr (Std.ExtTreeMap.isSome_getElem?_iff_mem.mp recorded)),
+     fun within => covered ⟨position, within⟩⟩,
+   fun exactDomain =>
+    ⟨fun position => (exactDomain position).mpr position.isLt, List.all_eq_true.mpr fun position memKeys => by
+      simpa using (exactDomain position).mp
+        (Std.ExtTreeMap.isSome_getElem?_iff_mem.mpr (Std.ExtTreeMap.mem_keys.mp memKeys))⟩⟩
 
 /-- Once a marker can seal discovery, further receipt under that marker preserves the inbox.
 An in-range position is already occupied, and an out-of-range report cannot enter. -/
@@ -231,11 +218,8 @@ public def project [DecidableEq Name] (reports : Reports Name Job Diagnostic)
 public theorem project_report [DecidableEq Name] (reports : Reports Name Job Diagnostic)
     (source : InputObservation Id Key Provenance) (marker : Option (EndMarker Name Terminal)) :
     (reports.project source marker).report = reports.report := by
-  cases marker with
-  | none => rfl
-  | some endMarker =>
-    by_cases complete : reports.Complete endMarker.reportCount <;>
-      simp [project, complete, Prefix.finish, openPrefix]
+  cases marker <;> simp [project, openPrefix]
+  split <;> rfl
 
 /-- Matching received positions give the same discovery prefix for a fixed source and marker,
 regardless of how the reports arrived. -/
@@ -243,19 +227,9 @@ public theorem project_eq_of_positions [DecidableEq Name] (left right : Reports 
     (agree : ∀ position : Nat, left.positions[position]? = right.positions[position]?)
     (source : InputObservation Id Key Provenance) (marker : Option (EndMarker Name Terminal)) :
     left.project source marker = right.project source marker := by
-  have reportsAgree : left.report = right.report := by
-    funext name
-    apply Option.ext
-    intro answer
-    simp only [report_eq_some_iff, agree]
-  cases marker with
-  | none => simp [project, openPrefix, reportsAgree]
-  | some endMarker =>
-    have completeAgree : left.Complete endMarker.reportCount ↔ right.Complete endMarker.reportCount := by
-      simp only [complete_iff, agree]
-    by_cases complete : left.Complete endMarker.reportCount
-    · simp [project, openPrefix, reportsAgree, complete, completeAgree.mp complete]
-    · simp [project, openPrefix, reportsAgree, complete, mt completeAgree.mpr complete]
+  have same : left = right := by
+    cases left; cases right; congr; exact Std.ExtTreeMap.ext_getElem? agree
+  rw [same]
 
 /-- A received job is observable before the terminal marker and across any delivery gaps. -/
 public theorem lookup_present_of_received [DecidableEq Name] (reports : Reports Name Job Diagnostic)

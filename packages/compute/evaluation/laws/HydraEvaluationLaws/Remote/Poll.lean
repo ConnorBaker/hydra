@@ -736,11 +736,11 @@ public theorem Receipt.observed (receipt : Receipt cut attempt interpret event)
     exact ⟨answer, (eq_of_beq (Option.filter_eq_some_iff.mp done).2).trans (by simp [← allRows, Cursor.next]), rfl⟩
 
 private theorem indexed (values : List (N × Except D J)) :
-    ∃ table : Std.HashMap Nat (N × Except D J), ∀ i : Nat, table[i]? = values[i]? := by
+    ∃ table : Std.ExtTreeMap Nat (N × Except D J), ∀ i : Nat, table[i]? = values[i]? := by
   induction values using List.reverseRecOn with
   | nil => exact ⟨∅, by simp⟩
   | append_singleton xs x ih =>
-    obtain ⟨t, ok⟩ := ih; exact ⟨t.insert xs.length x, fun i => by rw [Std.HashMap.getElem?_insert, ok]; grind [List.getElem?_append_left, List.getElem?_append_right]⟩
+    obtain ⟨t, ok⟩ := ih; exact ⟨t.insert xs.length x, fun i => by rw [Std.ExtTreeMap.getElem?_insert, ok]; simp [Std.LawfulEqCmp.compare_eq_iff_eq]; grind [List.getElem?_append_left, List.getElem?_append_right]⟩
 
 /-- Construct a compatible inbox from one served journal. Name agreement
 is independent of protection of the raw payloads at their ordinals. -/

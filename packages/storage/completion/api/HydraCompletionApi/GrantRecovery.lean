@@ -341,22 +341,9 @@ public theorem resolve_committed_map_iff {Outcome' : Type*} [DecidableEq Outcome
       (state.resolve key claimant assignment outcome).1 = .committed := by
   have hcur : (state.map f).currentRecord key = state.currentRecord key := rfl
   have hauth : (state.map f).authority key = (state.authority key).map f := rfl
-  unfold resolve
-  rw [hcur, hauth]
-  cases atKey : state.authority key
-  · simp [Authorized.EntryOf.map]
-  · by_cases eligible :
-        (state.currentRecord key).map (fun (_, record) => (record.request.claimant, record.receipt)) =
-          some (claimant, .granted assignment)
-    · simp only [Authorized.EntryOf.map, eligible, ↓reduceIte, Prod.map, id_eq]
-      exact Authorized.StateOf.resolve_committed_map_iff f state.authority key assignment outcome
-    · simp only [Authorized.EntryOf.map, eligible, ↓reduceIte]
-  · by_cases eligible :
-        (state.currentRecord key).map (fun (_, record) => (record.request.claimant, record.receipt)) =
-          some (claimant, .granted assignment)
-    · simp only [Authorized.EntryOf.map, eligible, ↓reduceIte, Prod.map, id_eq]
-      exact Authorized.StateOf.resolve_committed_map_iff f state.authority key assignment outcome
-    · simp only [Authorized.EntryOf.map, eligible, ↓reduceIte]
+  unfold resolve; rw [hcur, hauth]
+  cases state.authority key <;> simp only [Authorized.EntryOf.map] <;>
+    split <;> first | exact Authorized.StateOf.resolve_committed_map_iff .. | exact Iff.rfl
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 /-- Mapping outcomes commutes with the post-state of guarded resolution. -/
@@ -367,31 +354,18 @@ public theorem map_resolve_snd {Outcome' : Type*} [DecidableEq Outcome']
       ((state.map f).resolve key claimant assignment (f outcome)).2 := by
   have hcur : (state.map f).currentRecord key = state.currentRecord key := rfl
   have hauth : (state.map f).authority key = (state.authority key).map f := rfl
-  unfold resolve
-  rw [hcur, hauth]
-  cases atKey : state.authority key
-  · rfl
-  · by_cases eligible :
-        (state.currentRecord key).map (fun (_, record) => (record.request.claimant, record.receipt)) =
-          some (claimant, .granted assignment)
-    · simp only [Authorized.EntryOf.map, eligible, ↓reduceIte, Prod.map, id_eq]
-      exact congrArg (fun a => { state with authority := a })
+  unfold resolve; rw [hcur, hauth]
+  cases state.authority key <;> simp only [Authorized.EntryOf.map] <;>
+    split <;>
+    first
+    | exact congrArg (fun a => { state with authority := a })
         (Authorized.StateOf.map_resolve_snd f state.authority key assignment outcome)
-    · simp only [Authorized.EntryOf.map, eligible, ↓reduceIte]
-  · by_cases eligible :
-        (state.currentRecord key).map (fun (_, record) => (record.request.claimant, record.receipt)) =
-          some (claimant, .granted assignment)
-    · simp only [Authorized.EntryOf.map, eligible, ↓reduceIte, Prod.map, id_eq]
-      exact congrArg (fun a => { state with authority := a })
-        (Authorized.StateOf.map_resolve_snd f state.authority key assignment outcome)
-    · simp only [Authorized.EntryOf.map, eligible, ↓reduceIte]
+    | rfl
 
 end Resolve
 
 end StateOf
 
-/-- Authority, original grant decisions, and the most recent successful operation
-for each generation. The latter indexes into the same records used for replay. -/
 public abbrev State (OperationId Claimant Descriptor : Type*) :=
   StateOf OperationId Claimant Descriptor Outcome
 
@@ -399,25 +373,14 @@ namespace State
 
 variable {OperationId Claimant Descriptor : Type*}
 
-/-- The initial state has no reservations, grants, or operation receipts. -/
-public abbrev empty : State OperationId Claimant Descriptor :=
-  StateOf.empty
-
-/-- Reserve a generation through the completion interface. -/
+public abbrev empty : State OperationId Claimant Descriptor := StateOf.empty
 public abbrev reserve (state : State OperationId Claimant Descriptor) (key : Key) :
-    State OperationId Claimant Descriptor :=
-  StateOf.reserve state key
-
+    State OperationId Claimant Descriptor := StateOf.reserve state key
 public abbrev currentRecord (state : State OperationId Claimant Descriptor) (key : Key) :
-    Option (OperationId × Record Claimant Descriptor) :=
-  StateOf.currentRecord state key
-
-/-- The original descriptor of a successful grant that still has pending authority. -/
+    Option (OperationId × Record Claimant Descriptor) := StateOf.currentRecord state key
 public abbrev pendingDispatch (state : State OperationId Claimant Descriptor) (key : Key) :
-    Option (Dispatch OperationId Claimant Descriptor) :=
-  StateOf.pendingDispatch state key
+    Option (Dispatch OperationId Claimant Descriptor) := StateOf.pendingDispatch state key
 
-/-- A dispatch carries the assignment that is pending at the observation. -/
 public theorem pending_dispatch_authority (state : State OperationId Claimant Descriptor) (key : Key)
     {dispatch : Dispatch OperationId Claimant Descriptor}
     (found : state.pendingDispatch key = some dispatch) :
@@ -428,23 +391,15 @@ variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descripto
 
 public abbrev remember (state : State OperationId Claimant Descriptor) (key : Key)
     (operation : OperationId) (request : Request Claimant Descriptor) :
-    Receipt × State OperationId Claimant Descriptor :=
-  StateOf.remember state key operation request
-
-/-- Observe the outcome of recovering a grant operation at the current state. -/
+    Receipt × State OperationId Claimant Descriptor := StateOf.remember state key operation request
 public abbrev lookupGrantReceipt (state : State OperationId Claimant Descriptor)
     (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) : Option Result :=
   StateOf.lookupGrantReceipt state key operation request
-
-/-- A fresh call records its original answer. A prior call cannot overwrite that
-record or make another comparison, even if the reservation has changed. -/
 public abbrev grant (state : State OperationId Claimant Descriptor) (key : Key)
     (operation : OperationId) (request : Request Claimant Descriptor) :
-    Result × State OperationId Claimant Descriptor :=
-  StateOf.grant state key operation request
+    Result × State OperationId Claimant Descriptor := StateOf.grant state key operation request
 
 omit [DecidableEq OperationId] in
-/-- An absent lookup observes the absence of a record for this operation. -/
 public theorem lookupGrantReceipt_eq_none_iff (state : State OperationId Claimant Descriptor)
     (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) :
     state.lookupGrantReceipt key operation request = none ↔
@@ -452,15 +407,12 @@ public theorem lookupGrantReceipt_eq_none_iff (state : State OperationId Claiman
   StateOf.lookupGrantReceipt_eq_none_iff state key operation request
 
 omit [DecidableEq OperationId] in
-/-- An exact request observes the receipt stored for it. -/
 public theorem lookupGrantReceipt_recorded (state : State OperationId Claimant Descriptor)
     (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) (receipt : Receipt)
     (stored : state.records (key, operation) = some ⟨request, receipt⟩) :
     state.lookupGrantReceipt key operation request = some (.recorded receipt) :=
   StateOf.lookupGrantReceipt_recorded state key operation request receipt stored
 
-/-- A known operation has the same lookup and replay result. A replay of that
-operation leaves the state unchanged. -/
 public theorem lookupGrantReceipt_agrees_with_replay (state : State OperationId Claimant Descriptor)
     (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) {result : Result}
     (observed : state.lookupGrantReceipt key operation request = some result) :
@@ -468,14 +420,11 @@ public theorem lookupGrantReceipt_agrees_with_replay (state : State OperationId 
   StateOf.lookupGrantReceipt_agrees_with_replay state key operation request observed
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
-/-- A worker must authenticate as the bound claimant and hold current assignment
-authority. The historical record binds the claimant for terminal retries. -/
 public abbrev resolve (state : State OperationId Claimant Descriptor) (key : Key)
     (claimant : Claimant) (assignment : Assignment) (outcome : Outcome) :
     Authorized.ResolveResult × State OperationId Claimant Descriptor :=
   StateOf.resolve state key claimant assignment outcome
 
-/-- On first use the receipt and authority state agree with compare-and-assign. -/
 public theorem fresh_grant_refines (state : State OperationId Claimant Descriptor) (key : Key)
     (operation : OperationId) (request : Request Claimant Descriptor)
     (fresh : state.records (key, operation) = none) :
@@ -484,8 +433,6 @@ public theorem fresh_grant_refines (state : State OperationId Claimant Descripto
     (granted.1, granted.2.authority) = (.recorded (assigned.1.elim .rejected .granted), assigned.2) :=
   StateOf.fresh_grant_refines state key operation request fresh
 
-/-- A fresh operation durably records the exact request and its first
-comparison result, including a refused comparison. -/
 public theorem fresh_grant_record (state : State OperationId Claimant Descriptor) (key : Key)
     (operation : OperationId) (request : Request Claimant Descriptor)
     (fresh : state.records (key, operation) = none) :
@@ -493,8 +440,6 @@ public theorem fresh_grant_record (state : State OperationId Claimant Descriptor
       some ⟨request, (state.authority.assign key request.expected).1.elim .rejected .granted⟩ :=
   StateOf.fresh_grant_record state key operation request fresh
 
-/-- An absent receipt leaves a fresh operation able to grant work. When the
-assignment comparison succeeds, the granted receipt becomes observable. -/
 public theorem lookupGrantReceipt_new_grant (state : State OperationId Claimant Descriptor)
     (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) (assignment : Assignment)
     (missing : state.lookupGrantReceipt key operation request = none)
@@ -504,14 +449,12 @@ public theorem lookupGrantReceipt_new_grant (state : State OperationId Claimant 
       committed.2.lookupGrantReceipt key operation request = some (.recorded (.granted assignment)) :=
   StateOf.lookupGrantReceipt_new_grant state key operation request assignment missing assigned
 
-/-- The same claimant and request recover the original receipt without a transition. -/
 public theorem replay (state : State OperationId Claimant Descriptor) (key : Key)
     (operation : OperationId) (request : Request Claimant Descriptor) (receipt : Receipt)
     (recorded : state.records (key, operation) = some ⟨request, receipt⟩) :
     state.grant key operation request = (.recorded receipt, state) :=
   StateOf.replay state key operation request receipt recorded
 
-/-- The owner cannot reuse an operation identity with a different expectation or descriptor. -/
 public theorem conflict (state : State OperationId Claimant Descriptor) (key : Key)
     (operation : OperationId) {request : Request Claimant Descriptor} {record : Record Claimant Descriptor}
     (recorded : state.records (key, operation) = some record)
@@ -519,7 +462,6 @@ public theorem conflict (state : State OperationId Claimant Descriptor) (key : K
     state.grant key operation request = (.conflict, state) :=
   StateOf.conflict state key operation recorded sameClaimant different
 
-/-- A different claimant cannot turn a recorded operation into its own receipt. -/
 public theorem claimant_mismatch (state : State OperationId Claimant Descriptor) (key : Key)
     (operation : OperationId) {request : Request Claimant Descriptor} {record : Record Claimant Descriptor}
     (recorded : state.records (key, operation) = some record)
@@ -535,8 +477,6 @@ public theorem authority_assign_entry (authority : Authorized.State) (key other 
       else authority other :=
   StateOf.authority_assign_entry authority key other expected
 
-/-- The successful fresh grant leaves the operation and its original descriptor
-available together with the very assignment returned to the claimant. -/
 public theorem fresh_grant_dispatch (state : State OperationId Claimant Descriptor) (key : Key)
     (operation : OperationId) (request : Request Claimant Descriptor) (assignment : Assignment)
     (fresh : state.records (key, operation) = none)

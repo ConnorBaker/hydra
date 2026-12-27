@@ -3,7 +3,6 @@ module
 public import HydraSqlApi.KeyedPool
 public import HydraSqlApi.SlotTracker
 public import HydraSqlPostgresFfi.Persistent
-public import Std.Sync.Mutex
 
 /-! Process-wide connection cache for persistent `libpq` clients keyed by
 `(serviceFile, serviceName)`. Avoids per-transaction `psql` fork/exec and
@@ -18,44 +17,26 @@ namespace Hydra.Sql.PostgresFfi.Pool
 private abbrev Key := String × String
 
 private structure PoolEntry where
-  writers : Array PersistentClient
-  writerTracker : Std.Mutex Hydra.Sql.SlotTracker
-  readers : Array PersistentClient
-  readerTracker : Std.Mutex Hydra.Sql.SlotTracker
+  writers : Hydra.Sql.TrackedSlots PersistentClient
+  readers : Hydra.Sql.TrackedSlots PersistentClient
 
 private def defaultWriterCount : Nat := 4
 private def defaultReaderCount : Nat := 8
 
-private def closeEntry (entry : PoolEntry) : IO Unit := do
-  for writer in entry.writers do
-    try writer.close catch _ => pure ()
-  for reader in entry.readers do
-    try reader.close catch _ => pure ()
-
 initialize cache : Hydra.Sql.KeyedResourcePool Key PoolEntry ←
-  Hydra.Sql.KeyedResourcePool.new closeEntry
+  Hydra.Sql.KeyedResourcePool.new fun entry => do
+    entry.writers.closeAll
+    entry.readers.closeAll
 
 private def openEntry (serviceFile : System.FilePath) (service : String)
     (connectTimeoutSec : UInt32) : IO PoolEntry := do
-  let openedWriters ← IO.mkRef (#[] : Array PersistentClient)
-  let openedReaders ← IO.mkRef (#[] : Array PersistentClient)
+  let openOne (_ : Nat) := PersistentClient.openLazy serviceFile service connectTimeoutSec
+  let writers ← Hydra.Sql.TrackedSlots.init "PostgreSQL writer" defaultWriterCount openOne (·.close)
   try
-    for _ in [:defaultWriterCount] do
-      let writer ← PersistentClient.openLazy serviceFile service connectTimeoutSec
-      openedWriters.modify (·.push writer)
-    for _ in [:defaultReaderCount] do
-      let reader ← PersistentClient.openLazy serviceFile service connectTimeoutSec
-      openedReaders.modify (·.push reader)
-    let writers ← openedWriters.get
-    let readers ← openedReaders.get
-    let writerTracker ← Hydra.Sql.SlotTracker.new defaultWriterCount
-    let readerTracker ← Hydra.Sql.SlotTracker.new defaultReaderCount
-    return { writers, writerTracker, readers, readerTracker }
+    let readers ← Hydra.Sql.TrackedSlots.init "PostgreSQL reader" defaultReaderCount openOne (·.close)
+    return { writers, readers }
   catch err =>
-    for reader in (← openedReaders.get) do
-      try reader.close catch _ => pure ()
-    for writer in (← openedWriters.get) do
-      try writer.close catch _ => pure ()
+    writers.closeAll
     throw err
 
 private def getOrOpenEntry (serviceFile : System.FilePath) (service : String)
@@ -66,10 +47,7 @@ private def getOrOpenEntry (serviceFile : System.FilePath) (service : String)
 
 private def withClient {α : Type} (entry : PoolEntry) (readOnly : Bool)
     (k : PersistentClient → IO α) : IO α :=
-  if readOnly then
-    Hydra.Sql.SlotTracker.withSlot entry.readers entry.readerTracker "PostgreSQL reader" k
-  else
-    Hydra.Sql.SlotTracker.withSlot entry.writers entry.writerTracker "PostgreSQL writer" k
+  (if readOnly then entry.readers else entry.writers).withSlot k
 
 /-- Execute trusted adapter SQL through the cached persistent `libpq` client
 for `(serviceFile, service)`. Read-only transactions use the reader pool; writes

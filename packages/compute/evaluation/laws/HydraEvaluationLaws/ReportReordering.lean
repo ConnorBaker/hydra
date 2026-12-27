@@ -124,7 +124,7 @@ public theorem exact_retention_iff [DecidableEq Name] [DecidableEq Job] [Decidab
     exact retains_iff_mem (h.subset sub)
 
 /-- Equal event membership suffices for equal final discovery at the same
-source. No equality of intermediate observations or hash tables is needed. -/
+source. No equality of intermediate observations or maps is needed. -/
 public theorem project_eq_of_same_events [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
     {xs ys : List (Event Name Job Diagnostic Terminal)}
     {w : State Name Job Diagnostic Terminal} (h : Witnesses w xs)
@@ -135,13 +135,12 @@ public theorem project_eq_of_same_events [DecidableEq Name] [DecidableEq Job] [D
       Retains (State.initial.run xs) e ↔ Retains (State.initial.run ys) e :=
     (retains_iff_mem h e).trans ((same e).trans
       (retains_iff_mem (h.subset (ys := ys) (fun x => (same x).mpr)) e).symm)
-  have marker : (State.initial.run xs).marker = (State.initial.run ys).marker :=
-    Option.ext (fun m => eq (.ended m))
-  unfold State.project
-  rw [marker]
-  apply Reports.project_eq_of_positions
-  intro i
-  exact Option.ext (fun ⟨n, a⟩ => eq (.report i n a))
+  have stateEq : State.initial.run xs = State.initial.run ys := by
+    cases hx : State.initial.run xs; cases hy : State.initial.run ys; congr 1
+    · cases ‹Reports ..›; cases ‹Reports ..›; congr; exact Std.ExtTreeMap.ext_getElem? fun i =>
+        Option.ext fun ⟨n, a⟩ => by simpa [Retains, hx, hy] using eq (.report i n a)
+    · exact Option.ext fun m => by simpa [Retains, hx, hy] using eq (.ended m)
+  rw [stateEq]
 
 /-- Under the same compatibility check, readiness requires precisely the
 marker and an event at every ordinal it covers. -/

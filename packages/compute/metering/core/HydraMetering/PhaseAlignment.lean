@@ -21,12 +21,126 @@ public def Overlaps (points : List Point) (offset start width : Nat) (p : Point)
     offset + (before.map Point.runningUsec).sum < start + width ∧
     start < offset + (before.map Point.runningUsec).sum + p.runningUsec
 
--- Only retain points that can contribute. Taking the maximum ignores order.
-private def collect (start stop : Nat) : List Point → Nat → List Point → List Point
+/-- Whether a point starting at `left` intersects half-open slot `[start, stop)`.
+Zero-duration points belong to the slot containing `left`. -/
+@[expose] public def pointIntersects (start stop left : Nat) (p : Point) : Bool :=
+  if p.runningUsec == 0 then start ≤ left && left < stop
+  else left < stop && start < left + p.runningUsec
+
+/-- Parametric fold over all points intersecting `[start, stop)` starting at `left`. -/
+public def collectWith {α : Type} (step : α → Point → α) (start stop : Nat) :
+    List Point → Nat → α → α
   | [], _, acc => acc
   | p :: ps, left, acc =>
-    let right := left + p.runningUsec
-    collect start stop ps right (if left < stop ∧ start < right then p :: acc else acc)
+    let next := if pointIntersects start stop left p then step acc p else acc
+    collectWith step start stop ps (left + p.runningUsec) next
+
+-- Consume points that cannot intersect any slot starting at or after `stop`.
+-- A zero-duration point at `stop` stays for the next slot; a positive-duration
+-- point crossing `stop` is folded here and stays at `left` for later slots.
+public def splitWith {α : Type} (step : α → Point → α) (start stop : Nat) :
+    List Point → Nat → α → α × Nat × List Point
+  | [], left, acc => (acc, left, [])
+  | p :: ps, left, acc =>
+    if left ≥ stop then (acc, left, p :: ps)
+    else
+      let right := left + p.runningUsec
+      let next := if pointIntersects start stop left p then step acc p else acc
+      if right < stop || (0 < p.runningUsec && right == stop) then
+        splitWith step start stop ps right next
+      else (next, left, p :: ps)
+
+/-- Two-pointer `O(slots + points)` grid sweep parameterized by accumulator step,
+initial value, and per-cell projection. -/
+public def scanWith {α β : Type} (step : α → Point → α) (init : α)
+    (finish : Nat → Nat → α → β) (width : Nat) :
+    Nat → Nat → Nat → List Point → Array β → Array β
+  | 0, _, _, _, acc => acc
+  | count + 1, i, left, ps, acc =>
+    let start := i * width
+    let stop := start + width
+    let r := splitWith step start stop ps left init
+    scanWith step init finish width count (i + 1) r.2.1 r.2.2 (acc.push (finish start stop r.1))
+
+private theorem collectWith_past_end {α : Type} (step : α → Point → α)
+    (s t : Nat) (ps : List Point) (left : Nat) (h : t ≤ left) (acc : α) :
+    collectWith step s t ps left acc = acc := by
+  induction ps generalizing left with
+  | nil => rfl
+  | cons p ps ih =>
+    have hno : pointIntersects s t left p = false := by
+      unfold pointIntersects; split <;> simp <;> omega
+    simp only [collectWith, hno, Bool.false_eq_true, ite_false]
+    exact ih _ (by omega)
+
+private theorem splitWith_correct {α : Type} (step : α → Point → α) (init : α)
+    (s t : Nat) (ps : List Point) (left : Nat) (acc : α) :
+    let r := splitWith step s t ps left acc
+    r.1 = collectWith step s t ps left acc ∧
+      ∀ a b, t ≤ a →
+        collectWith step a b r.2.2 r.2.1 init = collectWith step a b ps left init := by
+  induction ps generalizing left acc with
+  | nil => exact ⟨rfl, fun _ _ _ => rfl⟩
+  | cons p ps ih =>
+    simp only [splitWith]
+    by_cases hge : left ≥ t
+    · simp only [hge, ite_true]
+      have hno : pointIntersects s t left p = false := by
+        unfold pointIntersects; split <;> simp <;> omega
+      refine ⟨?_, fun _ _ _ => trivial⟩
+      rw [collectWith]; simp only [hno, Bool.false_eq_true, ite_false]
+      exact (collectWith_past_end step s t ps _ (by omega) acc).symm
+    · simp only [hge, ite_false]
+      by_cases drop : (left + p.runningUsec < t || (0 < p.runningUsec && left + p.runningUsec == t)) = true
+      · simp only [drop, ite_true]
+        have hdrop : left + p.runningUsec < t ∨ (0 < p.runningUsec ∧ left + p.runningUsec = t) := by
+          simpa only [Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, beq_iff_eq] using drop
+        refine ⟨by rw [collectWith]; exact (ih _ _).1, fun a b hab => ?_⟩
+        rw [collectWith]
+        have hno : pointIntersects a b left p = false := by
+          unfold pointIntersects; split
+          · rename_i hz
+            have : p.runningUsec = 0 := beq_iff_eq.mp hz
+            simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not]
+            exact .inl (by rcases hdrop with h | ⟨hpos, _⟩ <;> omega)
+          · rename_i hnz
+            have : p.runningUsec ≠ 0 := by simpa using hnz
+            simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not]
+            exact .inr (by rcases hdrop with hlt | ⟨_, heq⟩ <;> omega)
+        simp only [hno, Bool.false_eq_true, ite_false]
+        exact (ih _ _).2 a b hab
+      · simp only [drop, Bool.false_eq_true, ite_false]
+        have htail : t ≤ left + p.runningUsec := by
+          by_cases hz : p.runningUsec = 0
+          · simp [hz] at drop; omega
+          · have : ¬ left + p.runningUsec < t := fun h => drop (by simp [h])
+            omega
+        exact ⟨by rw [collectWith, collectWith_past_end step s t ps _ htail _],
+          fun _ _ _ => trivial⟩
+
+/-- Every cell emitted by `scanWith` agrees with independent `collectWith`
+projection over the full point list at that grid index. -/
+theorem scanWith_correct {α β : Type} (step : α → Point → α) (init : α)
+    (finish : Nat → Nat → α → β) (points : List Point) (offset width count i left : Nat)
+    (ps : List Point) (acc : Array β)
+    (rest : ∀ a b, i * width ≤ a →
+      collectWith step a b ps left init = collectWith step a b points offset init) :
+    (scanWith step init finish width count i left ps acc).toList =
+    acc.toList ++ (List.range' i count).map (fun j =>
+      finish (j * width) (j * width + width)
+        (collectWith step (j * width) (j * width + width) points offset init)) := by
+  induction count generalizing i left ps acc with
+  | zero => simp [scanWith]
+  | succ count ih =>
+    have stepOk := splitWith_correct step init (i * width) (i * width + width) ps left init
+    rw [scanWith, List.range'_succ, List.map_cons]
+    simp only
+    rw [ih]
+    · rw [Array.toList_push, List.append_assoc, List.singleton_append, stepOk.1,
+        rest _ _ (Nat.le_refl _)]
+    · intro a b h
+      rw [Nat.succ_mul] at h
+      exact (stepOk.2 a b h).trans (rest a b (by omega))
 
 private def peak (points : List Point) (value : Point → Option Nat) : Option Nat :=
   let values := points.map value
@@ -41,7 +155,7 @@ public def estimate (points : Array Point) (value : Point → Option Nat)
   let ps := points.toList
   if 0 < width ∧ offset ≤ start ∧ ps.all (fun p => 0 < p.runningUsec) ∧
       start + width ≤ offset + (ps.map Point.runningUsec).sum then
-    peak (collect start (start + width) ps offset []) value
+    peak (collectWith (fun acc p => p :: acc) start (start + width) ps offset []) value
   else none
 
 private theorem overlaps_cons (p q : Point) (ps : List Point) (offset start width : Nat) :
@@ -65,14 +179,17 @@ private theorem overlaps_cons (p q : Point) (ps : List Point) (offset start widt
         by simpa [Nat.add_assoc] using r⟩
 
 private theorem mem_collect (p : Point) (ps : List Point) (offset start width : Nat)
-    (acc : List Point) :
-    p ∈ collect start (start + width) ps offset acc ↔
+    (acc : List Point) (pos : ∀ q ∈ ps, 0 < q.runningUsec) :
+    p ∈ collectWith (fun a q => q :: a) start (start + width) ps offset acc ↔
       p ∈ acc ∨ Overlaps ps offset start width p := by
   induction ps generalizing offset acc with
-  | nil => simp [collect, Overlaps]
+  | nil => simp [collectWith, Overlaps]
   | cons q ps ih =>
-    rw [collect, overlaps_cons]
-    simp only [ih]
+    have hq : pointIntersects start (start + width) offset q =
+        decide (offset < start + width ∧ start < offset + q.runningUsec) := by
+      unfold pointIntersects; simp [Nat.ne_of_gt (pos q (.head _))]
+    rw [collectWith, hq, overlaps_cons]
+    simp only [decide_eq_true_eq, ih _ _ (fun r hr => pos r (.tail _ hr))]
     split <;> grind
 
 private theorem peak_eq_some_iff (ps : List Point) (value : Point → Option Nat) (v : Nat) :
@@ -108,58 +225,12 @@ public theorem estimate_eq_some_iff (points : Array Point) (value : Point → Op
   split
   · next h =>
     rw [and_iff_right h.1, and_iff_right h.2.1, and_iff_right h.2.2.1, and_iff_right h.2.2.2]
-    simp [peak_eq_some_iff, mem_collect]
+    have hpos : ∀ q ∈ points.toList, 0 < q.runningUsec :=
+      fun q hq => h.2.2.1 q (Array.mem_toList_iff.mp hq)
+    simp [peak_eq_some_iff, mem_collect _ _ _ _ _ _ hpos]
   · next h =>
     exact ⟨by simp, fun ⟨pos, left, valid, right, _⟩ =>
       (h ⟨pos, left, valid, right⟩).elim⟩
-
--- Drop only points ending by this boundary. Keep a crossing point at its
--- original left edge, so its metric is evaluated over the original duration.
-private def splitAt (start stop : Nat) : List Point → Nat →
-    List Point → List Point × Nat × List Point
-  | [], left, acc => (acc, left, [])
-  | p :: ps, left, acc =>
-    let right := left + p.runningUsec
-    let next := if left < stop ∧ start < right then p :: acc else acc
-    if right ≤ stop then splitAt start stop ps right next
-    else (next, left, p :: ps)
-
-private theorem past_end (ps : List Point) (s t left : Nat)
-    (h : t ≤ left) (acc : List Point) :
-    collect s t ps left acc = acc := by
-  induction ps generalizing left with
-  | nil => rfl
-  | cons p ps ih =>
-    rw [collect]
-    simp only [Nat.not_lt.mpr h, false_and, ite_false]
-    exact ih _ (by omega)
-
-private theorem split_correct (ps : List Point) (s t left : Nat)
-    (acc : List Point) :
-    let r := splitAt s t ps left acc
-    r.1 = collect s t ps left acc ∧
-      ∀ a b, t ≤ a → collect a b r.2.2 r.2.1 [] = collect a b ps left [] := by
-  induction ps generalizing left acc with
-  | nil => exact ⟨rfl, fun _ _ _ => rfl⟩
-  | cons p ps ih =>
-    simp only [splitAt, collect]
-    split
-    · rename_i h
-      refine ⟨(ih _ _).1, fun a b hab => ?_⟩
-      simp only [Nat.not_lt.mpr (Nat.le_trans h hab), and_false, ite_false]
-      exact (ih _ _).2 a b hab
-    · rename_i h
-      exact ⟨(past_end ps s t _ (by omega) _).symm, fun _ _ _ => rfl⟩
-
-private def scan (value : Point → Option Nat) (offset finish width : Nat) :
-    Nat → Nat → Nat → List Point → Array (Option Nat) → Array (Option Nat)
-  | 0, _, _, _, acc => acc
-  | count + 1, i, left, ps, acc =>
-    let start := i * width
-    let stop := start + width
-    let r := splitAt start stop ps left []
-    let cell := if offset ≤ start ∧ stop ≤ finish then peak r.1 value else none
-    scan value offset finish width count (i + 1) r.2.1 r.2.2 (acc.push cell)
 
 /-- Estimate a regular grid in index order. Each slot consumes all points
 ending by its right edge and inspects at most one more point. -/
@@ -167,28 +238,11 @@ public def sweep (points : Array Point) (value : Point → Option Nat)
     (offset width slots : Nat) : Array (Option Nat) :=
   let ps := points.toList
   if 0 < width ∧ ps.all (fun p => 0 < p.runningUsec) then
-    scan value offset (offset + (ps.map Point.runningUsec).sum) width slots 0 offset ps #[]
+    let finish := offset + (ps.map Point.runningUsec).sum
+    scanWith (fun acc p => p :: acc) []
+      (fun start stop acc => if offset ≤ start ∧ stop ≤ finish then peak acc value else none)
+      width slots 0 offset ps #[]
   else Array.replicate slots none
-
-private theorem scan_correct (points : Array Point) (value : Point → Option Nat)
-    (offset width count i left : Nat) (ps : List Point) (acc : Array (Option Nat))
-    (valid : 0 < width ∧ points.toList.all (fun p => 0 < p.runningUsec))
-    (rest : ∀ a b, i * width ≤ a → collect a b ps left [] = collect a b points.toList offset []) :
-    (scan value offset (offset + (points.toList.map Point.runningUsec).sum)
-      width count i left ps acc).toList =
-    acc.toList ++ (List.range' i count).map (fun j => estimate points value offset (j * width) width) := by
-  induction count generalizing i left ps acc with
-  | zero => simp [scan]
-  | succ count ih =>
-    have step := split_correct ps (i * width) (i * width + width) left []
-    rw [scan, List.range'_succ, List.map_cons]
-    simp only
-    rw [ih]
-    · rw [Array.toList_push, List.append_assoc, List.singleton_append, step.1, rest _ _ (Nat.le_refl _)]
-      simp [estimate, valid.1, valid.2]
-    · intro a b h
-      rw [Nat.succ_mul] at h
-      exact (step.2 a b h).trans (rest a b (by omega))
 
 /-- Every grid cell, including each unavailable result, agrees with
 independent projection at that index. No validity premises are required. -/
@@ -200,8 +254,9 @@ public theorem sweep_eq_map (points : Array Point) (value : Point → Option Nat
   split
   · next valid =>
     apply Array.toList_inj.mp
-    rw [Array.toList_map, Array.toList_range, List.range_eq_range', scan_correct _ _ _ _ _ _ _ _ _ valid]
-    · rfl
+    rw [Array.toList_map, Array.toList_range, List.range_eq_range',
+      scanWith_correct (points := points.toList) (offset := offset)]
+    · simp [estimate, valid.1, valid.2]
     · exact fun _ _ _ => rfl
   · next invalid =>
     have bad (start : Nat) : estimate points value offset start width = none := by
@@ -215,12 +270,6 @@ public theorem sweep_eq_map (points : Array Point) (value : Point → Option Nat
 
 /-! ### Series projection with zero-duration points and per-cell errors -/
 
-/-- Whether a point starting at `left` intersects half-open slot `[start, stop)`.
-Zero-duration points belong to the slot containing `left`. -/
-@[expose] public def pointIntersects (start stop left : Nat) (p : Point) : Bool :=
-  if p.runningUsec == 0 then start ≤ left && left < stop
-  else left < stop && start < left + p.runningUsec
-
 /-- Fold a point's metric value into the running maximum, preserving the first error. -/
 @[expose] public def stepMax (value : Point → Option Nat) (missingError : String)
     (acc : Except String Nat) (p : Point) : Except String Nat :=
@@ -230,14 +279,6 @@ Zero-duration points belong to the slot containing `left`. -/
     match value p with
     | some v => .ok (max m v)
     | none => .error missingError
-
-/-- Fold all points intersecting `[start, stop)` starting from `left`. -/
-public def collectSeries (value : Point → Option Nat) (missingError : String)
-    (start stop : Nat) : List Point → Nat → Except String Nat → Except String Nat
-  | [], _, acc => acc
-  | p :: ps, left, acc =>
-    let next := if pointIntersects start stop left p then stepMax value missingError acc p else acc
-    collectSeries value missingError start stop ps (left + p.runningUsec) next
 
 /-- Single-slot series projection matching `PhaseTelemetry.estimate`. Returns
 `.ok 0` when no point intersects the slot, and fails per cell when a slot
@@ -251,38 +292,8 @@ public def estimateSeries (points : Array Point) (value : Point → Option Nat)
   let ps := points.toList
   let profileEnd := (ps.map Point.runningUsec).sum
   if start + width ≤ profileEnd || assumeFinished then
-    collectSeries value missingError start (start + width) ps 0 (.ok 0)
+    collectWith (stepMax value missingError) start (start + width) ps 0 (.ok 0)
   else .error pastEndError
-
--- Consume every point that cannot intersect any slot starting at or after `stop`.
--- A zero-duration point sitting exactly at `stop` is kept so the next slot sees it.
--- A positive-duration point crossing `stop` is folded here and kept at `left` for later slots.
-public def splitSeriesAt (value : Point → Option Nat) (missingError : String)
-    (start stop : Nat) : List Point → Nat → Except String Nat →
-    Except String Nat × Nat × List Point
-  | [], left, acc => (acc, left, [])
-  | p :: ps, left, acc =>
-    let right := left + p.runningUsec
-    if right < stop || (0 < p.runningUsec && right == stop) then
-      let next := if pointIntersects start stop left p then stepMax value missingError acc p else acc
-      splitSeriesAt value missingError start stop ps right next
-    else if left < stop then
-      let next := if pointIntersects start stop left p then stepMax value missingError acc p else acc
-      (next, left, p :: ps)
-    else
-      (acc, left, p :: ps)
-
-public def scanSeries (value : Point → Option Nat) (profileEnd width : Nat)
-    (assumeFinished : Bool) (pastEndError missingError : String) :
-    Nat → Nat → Nat → List Point → Array (Except String Nat) → Array (Except String Nat)
-  | 0, _, _, _, acc => acc
-  | count + 1, i, left, ps, acc =>
-    let start := i * width
-    let stop := start + width
-    let r := splitSeriesAt value missingError start stop ps left (.ok 0)
-    let cell := if stop ≤ profileEnd || assumeFinished then r.1 else .error pastEndError
-    scanSeries value profileEnd width assumeFinished pastEndError missingError
-      count (i + 1) r.2.1 r.2.2 (acc.push cell)
 
 /-- Two-pointer `O(slots + points)` sweep producing per-slot `Except String Nat`
 projections. Unifies `assumeFinished`, zero-duration points (including at slot
@@ -294,7 +305,8 @@ public def sweepSeries (points : Array Point) (value : Point → Option Nat)
     Array (Except String Nat) :=
   let ps := points.toList
   let profileEnd := (ps.map Point.runningUsec).sum
-  scanSeries value profileEnd width assumeFinished pastEndError missingError
-    slots 0 0 ps #[]
+  scanWith (stepMax value missingError) (.ok 0)
+    (fun _ stop acc => if stop ≤ profileEnd || assumeFinished then acc else .error pastEndError)
+    width slots 0 0 ps #[]
 
 end Hydra.Usage.PhaseAlignment

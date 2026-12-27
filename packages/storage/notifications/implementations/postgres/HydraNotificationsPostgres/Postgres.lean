@@ -135,43 +135,31 @@ private def decodeWriteResult (reply : String) : IO WriteResult := do
   | "conflict" => return .conflict | "unknown" => return .unknown
   | _ => throw invalid
 
--- Take the key lock before acquiring the READ COMMITTED snapshot. The
--- hash only schedules writers. Exact byte comparisons decide the result.
--- This also serializes acknowledgements racing the very first insert.
-private def mutation (scope id command exact : String) : String :=
-  s!"
-    SELECT pg_advisory_xact_lock(hashtextextended(
-      encode({scope}, 'hex') || ':' || encode({id}, 'hex'), 0));
-    WITH written AS ({command} RETURNING 1)
-    {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" s!"scope = {scope} AND id = {id}" exact}"
-
 private def write (history : History) (statement : String) : IO WriteResult :=
   history.run statement >>= decodeWriteResult
 
 private def key (scope id : String) : String := s!"scope = {scope} AND id = {id}"
 
-private def binding (dest payload : String) : String :=
-  s!"destination = {dest} AND payload = {payload}"
-
-private def insertStmt (scope id dest payload : String) : String :=
-  s!"WITH written AS (INSERT INTO hydra_notifications.entries (scope, id, destination, payload)
-      VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING RETURNING 1)
-    {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" (key scope id) (binding dest payload)}"
-
-private def acknowledgeStmt (scope id dest payload evidence : String) : String :=
-  let matchesBinding := binding dest payload
-  s!"WITH written AS (UPDATE hydra_notifications.entries SET receipt = {evidence}
-      WHERE {key scope id} AND {matchesBinding} AND receipt IS NULL RETURNING 1)
-    {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" (key scope id) s!"{matchesBinding} AND receipt = {evidence}"}"
-
-private def insertSQL (scope id dest payload : String) : String :=
-  mutation scope id s!"INSERT INTO hydra_notifications.entries (scope, id, destination, payload)
-    VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING" (binding dest payload)
-
-private def acknowledgeSQL (scope id dest payload evidence : String) : String :=
-  let matchesBinding := binding dest payload
-  mutation scope id s!"UPDATE hydra_notifications.entries SET receipt = {evidence}
-    WHERE {key scope id} AND {matchesBinding} AND receipt IS NULL" s!"{matchesBinding} AND receipt = {evidence}"
+-- Take the key lock before acquiring the READ COMMITTED snapshot. The
+-- hash only schedules writers. Exact byte comparisons decide the result.
+-- This also serializes acknowledgements racing the very first insert.
+private def mutationSql (lock : Bool) (scope id dest payload : String)
+    (receipt : Option String) : String :=
+  let keySql := key scope id
+  let binding := s!"destination = {dest} AND payload = {payload}"
+  let (cmd, exact) := match receipt with
+    | none =>
+      (s!"INSERT INTO hydra_notifications.entries (scope, id, destination, payload) VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING",
+       binding)
+    | some evidence =>
+      (s!"UPDATE hydra_notifications.entries SET receipt = {evidence} WHERE {keySql} AND {binding} AND receipt IS NULL",
+       s!"{binding} AND receipt = {evidence}")
+  let stmt := s!"WITH written AS ({cmd} RETURNING 1)
+    {casClassifySql "EXISTS (SELECT FROM written)" "hydra_notifications.entries" keySql exact}"
+  if lock then
+    s!"\n    SELECT pg_advisory_xact_lock(hashtextextended(\n      encode({scope}, 'hex') || ':' || encode({id}, 'hex'), 0));\n    {stmt}"
+  else
+    stmt
 
 private def lookupSQL (scope id : String) : String :=
   s!"SELECT COALESCE((SELECT encode(destination, 'hex') || ':' || encode(payload, 'hex') || ':' ||
@@ -225,30 +213,23 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
   let scope := blob (encodeBlob scope.toUTF8)
   {
     record := fun row => do
-      let id ← literal row.id
-      let dest ← literal row.binding.destination
-      let payload ← literal row.binding.payload
-      write history (insertSQL scope id dest payload)
+      write history (mutationSql true scope (← literal row.id)
+        (← literal row.binding.destination) (← literal row.binding.payload) none)
     acknowledge := fun row receipt => do
-      let id ← literal row.id
-      let dest ← literal row.binding.destination
-      let payload ← literal row.binding.payload
-      let evidence ← literal receipt
-      write history (acknowledgeSQL scope id dest payload evidence)
+      write history (mutationSql true scope (← literal row.id)
+        (← literal row.binding.destination) (← literal row.binding.payload)
+        (some (← literal receipt)))
     recordBatch? := some fun rows => do
       let entries ← rows.mapM fun row => do
         let id ← literal row.id
-        let dest ← literal row.binding.destination
-        let payload ← literal row.binding.payload
-        return (id, insertStmt scope id dest payload)
+        return (id, mutationSql false scope id (← literal row.binding.destination)
+          (← literal row.binding.payload) none)
       runBatch history scope entries
     acknowledgeBatch? := some fun rows => do
       let entries ← rows.mapM fun (row, receipt) => do
         let id ← literal row.id
-        let dest ← literal row.binding.destination
-        let payload ← literal row.binding.payload
-        let evidence ← literal receipt
-        return (id, acknowledgeStmt scope id dest payload evidence)
+        return (id, mutationSql false scope id (← literal row.binding.destination)
+          (← literal row.binding.payload) (some (← literal receipt)))
       runBatch history scope entries
     lookup := fun id => do
       let answer ← history.run (lookupSQL scope (← literal id))
@@ -293,12 +274,8 @@ public structure Mutation where
 
 /-- The exact lock and mutation submitted to the guarded client. -/
 public def Mutation.sql (op : Mutation) (scope : String) : String :=
-  let id := blob op.row.id
-  let dest := blob op.row.binding.destination
-  let payload := blob op.row.binding.payload
-  match op.receipt with
-  | none => insertSQL (blob (encodeScope scope)) id dest payload
-  | some receipt => acknowledgeSQL (blob (encodeScope scope)) id dest payload (blob receipt)
+  mutationSql true (blob (encodeScope scope)) (blob op.row.id)
+    (blob op.row.binding.destination) (blob op.row.binding.payload) (op.receipt.map blob)
 
 /-- The row contributing RETURNING 1. An existing key blocks INSERT.
 UPDATE needs both matching columns and a null receipt. -/

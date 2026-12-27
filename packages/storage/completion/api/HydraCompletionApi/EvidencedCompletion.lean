@@ -191,27 +191,60 @@ public theorem resolve_committed (state : State OperationId Claimant Descriptor 
     let result := state.resolve key claimant assignment decision
     result.1 = .committed ∧ result.2.read key = .terminal decision := by
   have rawCommit := (state.resolve_committed_iff key claimant assignment decision).mpr committed
-  cases atKey : state.raw.authority key with
-  | unknown =>
-    simp [resolve, GrantRecovery.StateOf.resolve, atKey] at rawCommit
-  | terminal assigned recorded =>
-    simp only [resolve, GrantRecovery.StateOf.resolve, atKey, Prod.map, id_eq] at rawCommit
-    split at rawCommit
-    · simp only [Authorized.StateOf.resolve, atKey] at rawCommit
-      split at rawCommit <;> (try split at rawCommit) <;> cases rawCommit
-    · cases rawCommit
-  | pending current =>
-    simp only [resolve, GrantRecovery.StateOf.resolve, atKey, Prod.map, id_eq] at rawCommit ⊢
-    split at rawCommit
-    · rename_i eligible
-      simp only [eligible, ↓reduceIte]
-      simp only [Authorized.StateOf.resolve, atKey] at rawCommit ⊢
+  refine ⟨rawCommit, ?_⟩
+  cases atKey : state.raw.authority key <;>
+    simp only [resolve, GrantRecovery.StateOf.resolve, Authorized.StateOf.resolve, atKey, Prod.map,
+      id_eq] at rawCommit ⊢
+  · cases rawCommit
+  · by_cases eligible :
+        (state.raw.currentRecord key).map
+          (fun (_, record) => (record.request.claimant, record.receipt)) =
+          some (claimant, .granted assignment)
+    · simp only [eligible, ↓reduceIte] at rawCommit ⊢
       split at rawCommit
-      · rename_i auth
-        simp [auth, read, Authorized.StateOf.read, Authorized.StateOf.history,
+      · simp_all [read, Authorized.StateOf.read, Authorized.StateOf.history,
           Completion.HistoryOf.read, Authorized.EntryOf.observe, Observation.ofCompletion]
       · cases rawCommit
-    · cases rawCommit
+    · simp [eligible] at rawCommit
+  · by_cases eligible :
+        (state.raw.currentRecord key).map
+          (fun (_, record) => (record.request.claimant, record.receipt)) =
+          some (claimant, .granted assignment)
+    · simp only [eligible, ↓reduceIte] at rawCommit
+      split at rawCommit <;> (try split at rawCommit) <;> cases rawCommit
+    · simp [eligible] at rawCommit
+
+omit [DecidableEq OperationId] [DecidableEq Descriptor] in
+private theorem resolve_terminal_of_alreadyCommitted
+    (state : State OperationId Claimant Descriptor Reference) (key : Key)
+    (claimant : Claimant) (assignment : Assignment) {prev proposed : Decision Reference}
+    (authorized : (state.authority.resolve key claimant assignment proposed.status).1 = .alreadyCommitted)
+    (recorded : state.read key = .terminal prev) :
+    state.resolve key claimant assignment proposed =
+      (if proposed = prev then .alreadyCommitted else .conflict, state) := by
+  cases atKey : state.raw.authority key with
+  | unknown | pending _ =>
+    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
+      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at recorded
+  | terminal assigned stored =>
+    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
+      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at recorded
+    subst stored
+    have hcur : state.authority.currentRecord key = state.raw.currentRecord key := rfl
+    have hauth : state.authority.authority key = (state.raw.authority key).map Decision.status := rfl
+    unfold resolve
+    simp only [GrantRecovery.StateOf.resolve, hauth, hcur, atKey, Authorized.EntryOf.map,
+      Prod.map, id_eq] at authorized ⊢
+    by_cases eligible :
+        (state.raw.currentRecord key).map
+          (fun (_, record) => (record.request.claimant, record.receipt)) =
+          some (claimant, .granted assignment)
+    · simp only [eligible, ↓reduceIte, Authorized.StateOf.resolve, hauth, atKey,
+        Authorized.EntryOf.map] at authorized ⊢
+      by_cases auth : assignment = assigned
+      · simp [auth]
+      · simp [auth] at authorized
+    · simp [eligible] at authorized
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 /-- An exact retry receives the earlier commit classification and changes no evidence. -/
@@ -220,31 +253,7 @@ public theorem resolve_replay (state : State OperationId Claimant Descriptor Ref
     (authorized : (state.authority.resolve key claimant assignment decision.status).1 = .alreadyCommitted)
     (recorded : state.read key = .terminal decision) :
     state.resolve key claimant assignment decision = (.alreadyCommitted, state) := by
-  cases atKey : state.raw.authority key with
-  | unknown | pending _ =>
-    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
-      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at recorded
-  | terminal assigned prev =>
-    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
-      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at recorded
-    subst prev
-    have hcur : state.authority.currentRecord key = state.raw.currentRecord key := rfl
-    have hauth : state.authority.authority key = (state.raw.authority key).map Decision.status := rfl
-    unfold resolve
-    simp only [GrantRecovery.StateOf.resolve, hauth, hcur, atKey, Authorized.EntryOf.map,
-      Prod.map, id_eq] at authorized ⊢
-    by_cases eligible :
-        (state.raw.currentRecord key).map
-          (fun (_, record) => (record.request.claimant, record.receipt)) =
-          some (claimant, .granted assignment)
-    · rw [ite_eq_left eligible] at authorized
-      rw [ite_eq_left eligible]
-      simp only [Authorized.StateOf.resolve, hauth, atKey, Authorized.EntryOf.map] at authorized ⊢
-      by_cases auth : assignment = assigned
-      · simp [auth]
-      · simp [auth] at authorized
-    · rw [ite_eq_right eligible] at authorized
-      cases authorized
+  simpa using resolve_terminal_of_alreadyCommitted state key claimant assignment authorized recorded
 
 omit [DecidableEq OperationId] [DecidableEq Descriptor] in
 /-- A different evidence reference conflicts even when status-only replay agrees. -/
@@ -253,31 +262,8 @@ public theorem resolve_conflicting_evidence (state : State OperationId Claimant 
     (authorized : (state.authority.resolve key claimant assignment .succeeded).1 = .alreadyCommitted)
     (accepted : state.read key = .terminal (.succeeded recorded)) (different : proposed ≠ recorded) :
     state.resolve key claimant assignment (.succeeded proposed) = (.conflict, state) := by
-  cases atKey : state.raw.authority key with
-  | unknown | pending _ =>
-    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
-      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at accepted
-  | terminal assigned prev =>
-    simp [read, Authorized.StateOf.read, Authorized.StateOf.history, Completion.HistoryOf.read,
-      Authorized.EntryOf.observe, Observation.ofCompletion, atKey] at accepted
-    subst prev
-    have hcur : state.authority.currentRecord key = state.raw.currentRecord key := rfl
-    have hauth : state.authority.authority key = (state.raw.authority key).map Decision.status := rfl
-    unfold resolve
-    simp only [GrantRecovery.StateOf.resolve, hauth, hcur, atKey, Authorized.EntryOf.map,
-      Prod.map, id_eq] at authorized ⊢
-    by_cases eligible :
-        (state.raw.currentRecord key).map
-          (fun (_, record) => (record.request.claimant, record.receipt)) =
-          some (claimant, .granted assignment)
-    · rw [ite_eq_left eligible] at authorized
-      rw [ite_eq_left eligible]
-      simp only [Authorized.StateOf.resolve, hauth, atKey, Authorized.EntryOf.map] at authorized ⊢
-      by_cases auth : assignment = assigned
-      · simp [auth, different]
-      · simp [auth] at authorized
-    · rw [ite_eq_right eligible] at authorized
-      cases authorized
+  simpa [different] using resolve_terminal_of_alreadyCommitted state key claimant assignment
+    (proposed := .succeeded proposed) authorized accepted
 
 /-- After a first success, a different reference has the same rich receipt as
 a different status. The legacy history distinguishes those two proposals. -/

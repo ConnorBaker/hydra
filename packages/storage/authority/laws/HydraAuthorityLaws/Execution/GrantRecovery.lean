@@ -424,8 +424,10 @@ public theorem steps_of_replay (state : State OperationId Claimant Descriptor)
 /-- The suffix extends the history recovered from the prefix by legal steps. -/
 public theorem steps_of_append (earlier later : Journal OperationId Claimant Descriptor) :
     Relation.ReflTransGen State.Step earlier.recover (recover (earlier ++ later)) := by
-  simpa only [recover, replayFrom, JournalOf.recover, JournalOf.replayFrom_append] using
-    steps_of_replay earlier.recover later
+  change Relation.ReflTransGen State.Step (JournalOf.machine.replay earlier)
+    (JournalOf.machine.replay (earlier ++ later))
+  rw [JournalOf.machine.replay_append]
+  exact steps_of_replay earlier.recover later
 
 /-- Recovery yields the original descriptor for every current pending assignment. -/
 public theorem pending_dispatch_of_recover (journal : Journal OperationId Claimant Descriptor)

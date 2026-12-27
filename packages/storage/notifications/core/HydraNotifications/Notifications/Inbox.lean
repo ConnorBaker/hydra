@@ -17,24 +17,11 @@ variable {Id Destination Payload Evidence : Type}
 
 local notation "Row" => Occurrence Id Destination Payload
 
-local notation "DestinationStore" => Store Id Destination Payload Evidence
-
 variable [DecidableEq Id] [DecidableEq Destination] [DecidableEq Payload]
 
 /-- Deposit a message, or recover the evidence of an earlier deposit.
 Check the exact occurrence against a fresh read even on replay. -/
-@[expose] public def receiver (inbox : DestinationStore) : Receiver Id Destination Payload Row where
-  deliver row := do
-    match ← inbox.record row with
-    | .recorded | .replayed => return some row
-    | .conflict | .unknown => return none
-  verify row receipt := do
-    if row ≠ receipt then return false
-    let some entry ← inbox.lookup row.id | return false
-    return decide (entry.binding = row.binding)
-
-/-- Monad-polymorphic version of `Inbox.receiver`. -/
-@[expose] public def receiverM {m : Type → Type _} [Monad m]
+@[expose] public def receiver {m : Type → Type _} [Monad m]
     (inbox : StoreM m Id Destination Payload Evidence) :
     ReceiverM m Id Destination Payload Row where
   deliver row := do
@@ -45,10 +32,5 @@ Check the exact occurrence against a fresh read even on replay. -/
     if row ≠ receipt then return false
     let some entry ← inbox.lookup row.id | return false
     return decide (entry.binding = row.binding)
-
-/-- `Inbox.receiver` agrees definitionally with `receiverM`. -/
-public theorem receiver_toM (inbox : DestinationStore) :
-    receiver inbox = receiverM inbox :=
-  rfl
 
 end Hydra.Controller.Notifications.Inbox
