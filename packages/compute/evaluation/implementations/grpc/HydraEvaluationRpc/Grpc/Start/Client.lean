@@ -39,15 +39,15 @@ private def identifier (value : String) : Except String UInt64 :=
 
 /-- Decode a single original Start request including its optional preconditions. -/
 def Legacy.decodeRequest (bytes : ByteArray) : Except String (Request × Option ByteArray × Option ByteArray) := do
-  let fields ← Strict.decodeStrict bytes #[.text, .text, .text, .bytes, .bytes] (· ≤ 3)
-    (some maxRequestBytes) "evaluation start"
-  let wire ← StartRequest.decode bytes
+  unless bytes.size ≤ maxRequestBytes do throw "evaluation start request exceeds its size limit"
+  let wire ← Strict.decodeCanonical StartRequest.decode StartRequest.encode bytes
+    "noncanonical evaluation start request"
   unless Profiles.validKey wire.profile do throw "invalid evaluation profile key"
   let request : Request := ⟨⟨← identifier wire.invocation, ← identifier wire.attempt⟩, wire.profile⟩
-  let expectedBinding := Proto.Wire.fieldBytes? fields 4
-  let operation := Proto.Wire.fieldBytes? fields 5
+  let expectedBinding := if wire.expected_binding.isEmpty then none else some wire.expected_binding
+  let operation := if wire.operation.isEmpty then none else some wire.operation
   if let some token := operation then
-    unless Profiles.validOperation token && expectedBinding.any (!·.isEmpty) do
+    unless Profiles.validOperation token && expectedBinding.isSome do
       throw "attributed evaluation start requires a registration token and an expected profile binding"
   return (request, expectedBinding, operation)
 
@@ -66,14 +66,13 @@ private def decodeAdmission (code : UInt32) (label : String) : Except String Adm
 /-- Check an admission against the original request and operation. -/
 def Legacy.decodeReply (request : Request) (operation : Option ByteArray) (bytes : ByteArray) :
     Except String Admission := do
-  let fields ← Strict.decodeStrict bytes #[.text, .text, .text, .uint32, .bytes] (· ≤ 4)
-    (some maxReplyBytes) "evaluation start"
+  unless bytes.size ≤ maxReplyBytes do throw "evaluation start reply exceeds its size limit"
   let wire ← StartReply.decode bytes
-  unless wire.invocation == toString request.attempt.invocation &&
-      wire.attempt == toString request.attempt.number && wire.profile == request.profile &&
-      (Proto.Wire.fieldBytes? fields 5).map (·.data) == operation.map (·.data) do
+  let answer ← decodeAdmission wire.admission "start"
+  unless !request.profile.isEmpty && operation.all (!·.isEmpty) &&
+      Legacy.encodeReply request answer operation == bytes do
     throw "reply identity differs from evaluation start request"
-  decodeAdmission wire.admission "start"
+  return answer
 
 /-- The original protobuf encoding, including the optional binding and token. -/
 def Legacy.encode (request : Request) (binding operation : Option ByteArray) : ByteArray :=

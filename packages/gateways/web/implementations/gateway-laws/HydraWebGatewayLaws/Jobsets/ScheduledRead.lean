@@ -211,7 +211,7 @@ private theorem servedAt {winner : String} {attempt : Option Journal.Attempt}
       · cases absurd
       · simpa [openRoster] using modeOk
       · exact valid
-  obtain ⟨provider, _, _, _, served, hSess, src, reader⟩ := observerAt_connected call
+  obtain ⟨provider, _, _, ev, served, hSess, src, reader⟩ := observerAt_connected call
   have markerPrefix := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
   unfold EvaluationAdmission.endpointFor at served
   simp only [markerPrefix, ite_true, JournalAuthority.parse, valid, dite_true,
@@ -220,17 +220,12 @@ private theorem servedAt {winner : String} {attempt : Option Journal.Attempt}
   have pull : Pull (IetsDurableEvaluator.journal provider
       (Grpc.readerAtAuthority route.endpoint ⟨route.authority, valid⟩ reconstructionBytes).reader)
       (attempt.getD run.attempt) (expectedSource.getD run.binding.producer.reportSource) marker u t := by
-    cases attempt with
-    | none =>
-      subst hSess; have p := session_pull observed; rw [src, reader] at p
-      simpa only [Option.getD_none, RemoteEvaluationWork.Endpoint.grpcProtected,
-        RemoteEvaluationWork.Endpoint.reader, RemoteEvaluationWork.Protected.grpc,
-        EvaluationAdmission.claimant] using p
-    | some target =>
-      subst hSess; have p := sessionAt_pull observed; rw [src, reader] at p
-      simpa only [Option.getD_some, RemoteEvaluationWork.Endpoint.grpcProtected,
-        RemoteEvaluationWork.Endpoint.reader, RemoteEvaluationWork.Protected.grpc,
-        EvaluationAdmission.claimant] using p
+    have p : Pull ev.reader (attempt.getD run.attempt) ev.source marker u t := by
+      cases attempt <;> subst hSess <;> [exact session_pull observed; exact sessionAt_pull observed]
+    rw [src, reader] at p
+    simpa only [RemoteEvaluationWork.Endpoint.grpcProtected,
+      RemoteEvaluationWork.Endpoint.reader, RemoteEvaluationWork.Protected.grpc,
+      EvaluationAdmission.claimant] using p
   have hReceipt : session.receipt = run := by cases attempt <;> subst hSess <;> rfl
   have hSource : session.source = expectedSource.getD run.binding.producer.reportSource := by
     cases attempt <;> subst hSess <;> exact src
@@ -398,12 +393,16 @@ public theorem inspectAttempt_routes_successor
   obtain ⟨ans, u, hAssign, ok⟩ := EIO.bind_ok ok
   cases ans with | none => cases (EIO.pure_ok ok).1 | some gr =>
     rcases gr with ⟨grGrant, grRows⟩
-    dsimp only at ok; obtain ⟨a, v, hAttempt, ok⟩ := EIO.bind_ok ok
-    obtain ⟨targetSource, w, hSource, ok⟩ := EIO.bind_ok ok; obtain ⟨res, z, hBase, ok⟩ := EIO.bind_ok ok
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok; cases hEq; have ha := pinned u v a hAssign hAttempt; subst ha
+    obtain ⟨a, v, hAttempt, ok⟩ := EIO.bind_ok ok
+    obtain ⟨targetSource, w, hSource, ok⟩ := EIO.bind_ok ok
+    obtain ⟨res, _, hBase, ok⟩ := EIO.bind_ok ok
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok; cases hEq
+    have ha := pinned u v a hAssign hAttempt; subst ha
     have hAction := EIO.lift_toBaseIO_ok hBase
-    rw [succGrant] at hAction; simp only [Option.isNone_some, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hAction
-    obtain ⟨sess, x, hOpen, hObs⟩ := EIO.bind_ok hAction; obtain ⟨obs, y, hRead, hRet⟩ := EIO.bind_ok hObs
+    rw [succGrant] at hAction
+    simp only [Option.isNone_some, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hAction
+    obtain ⟨sess, _, hOpen, hObs⟩ := EIO.bind_ok hAction
+    obtain ⟨obs, _, hRead, hRet⟩ := EIO.bind_ok hObs
     obtain ⟨hPair, rfl⟩ := EIO.pure_ok hRet; cases hPair
     have hs := servedAt (attempt := some succAttempt) (expectedSource := targetSource) (successor := true)
       (.inl rfl) hOpen hRead

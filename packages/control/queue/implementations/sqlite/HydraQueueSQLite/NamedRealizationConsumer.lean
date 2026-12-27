@@ -9,7 +9,7 @@ import HydraCompletionSQLite.ResourceReserved
 public import HydraCompletionSQLite.History
 import HydraQueueSQLite.DurableQueue.HeldRound
 import all HydraQueueSQLite.DurableQueue.Pins.Core
-public import Std.Data.HashMap
+public import Std.Data.ExtTreeMap
 
 /-! Recover a bounded page of named realization holds from a SQLite queue. -/
 
@@ -35,8 +35,8 @@ public def verifySQLite (id : Identity) (sqlite database : System.FilePath) : IO
   verifyObserved id (ReservationScope.observePinnedSQLite sqlite database .named
     (SQLiteHistory.atIdentity id.domain id.history sqlite database))
 
-private def addClient (connect : Route → α) (clients : Std.HashMap UInt64 α) (route : Route) :
-    Except String (Std.HashMap UInt64 α) := do
+private def addClient (connect : Route → α) (clients : Std.ExtTreeMap UInt64 α compare) (route : Route) :
+    Except String (Std.ExtTreeMap UInt64 α compare) := do
   unless route.valid && !clients.contains route.claimant do
     throw "configure distinct claimants with a host, port and positive deadline"
   return clients.insert route.claimant (connect route)
@@ -44,7 +44,7 @@ private def addClient (connect : Route → α) (clients : Std.HashMap UInt64 α)
 /-- Validate the same configured routes for dispatch and for an optional
 startup observation. Each claimant names one realization route. -/
 public def Config.clients (config : Config) (connect : Route → α) :
-    Except String (Std.HashMap UInt64 α) := do
+    Except String (Std.ExtTreeMap UInt64 α compare) := do
   if config.realizationWorkers.isEmpty then throw "configure at least one realization worker"
   config.realizationWorkers.foldlM (addClient connect) {}
 

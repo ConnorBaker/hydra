@@ -7,7 +7,7 @@ public import HydraEvaluation.IetsInventoryProfile
 public import HydraEvaluationNixCache.IetsInventoryLive
 import HydraEvaluationNixCache.IetsBackend
 import HydraEvaluationNixCache.NixEvalJobs
-import Std.Data.HashMap
+import Std.Data.ExtTreeMap
 import Std.Sync.Mutex
 
 /-! Static evaluation profiles for a trusted worker. A request selects a named
@@ -83,11 +83,11 @@ private def observeLifecycle (st : LifecycleState) : ListenerObservation :=
 /-- The fixed profile inventory and its local capture tasks. -/
 public structure Service where
   private mk ::
-  private profiles : Std.HashMap String Profile
-  private controlled : Std.HashMap String IetsContext.Launch
-  private managed : Std.HashMap String ManagedStart
-  private staging : Std.HashMap String (IO Unit)
-  private mixed : Std.HashMap String MixedProfile
+  private profiles : Std.ExtTreeMap String Profile compare
+  private controlled : Std.ExtTreeMap String IetsContext.Launch compare
+  private managed : Std.ExtTreeMap String ManagedStart compare
+  private staging : Std.ExtTreeMap String (IO Unit) compare
+  private mixed : Std.ExtTreeMap String MixedProfile compare
   private executable : String
   private journal : Store ByteArray ByteArray ByteArray
   private lifecycle : Std.Mutex LifecycleState
@@ -103,11 +103,11 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
     (inputStaging : Array InputStaging.Route := #[]) : IO Service := do
   unless (System.FilePath.mk executable).isAbsolute do
     throw (IO.userError "evaluation profile worker requires an absolute Iets executable path")
-  let mut byKey : Std.HashMap String Profile := {}
-  let mut controlled : Std.HashMap String IetsContext.Launch := {}
-  let mut managed : Std.HashMap String ManagedStart := {}
-  let mut staging : Std.HashMap String (IO Unit) := {}
-  let mut mixed : Std.HashMap String MixedProfile := {}
+  let mut byKey : Std.ExtTreeMap String Profile compare := {}
+  let mut controlled : Std.ExtTreeMap String IetsContext.Launch compare := {}
+  let mut managed : Std.ExtTreeMap String ManagedStart compare := {}
+  let mut staging : Std.ExtTreeMap String (IO Unit) compare := {}
+  let mut mixed : Std.ExtTreeMap String MixedProfile compare := {}
   for profile in profiles do
     unless validKey profile.key && !profile.source.trimAscii.isEmpty && !profile.source.startsWith "-" do
       throw (IO.userError "invalid evaluation profile key or source")

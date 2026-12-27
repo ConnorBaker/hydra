@@ -310,7 +310,3 @@ end
 
 end ExitClaim
 end Hydra.Evaluator.ManagedIets
-
-namespace Hydra.Evaluator.ManagedIets.Telemetry
-
-end Hydra.Evaluator.ManagedIets.Telemetry

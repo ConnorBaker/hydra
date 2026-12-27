@@ -81,19 +81,17 @@ public theorem success {body : Json} (decoded : decode bytes = some binding)
       body = toJson log ∧ log.logScope = .attempt binding.identity ∧
       log.log.key = binding.key ∧ log.log.derivationPath = binding.derivationPath := by
   obtain ⟨a, observed, response⟩ := (submit_iff decoded).mp sent
-  cases a <;> cases response
-  cases reader with
+  cases a <;> cases response; cases reader with
   | none => cases (Hydra.WP.EIO.pure_ok observed).1
   | some port =>
     open Hydra.WP Std.WP in
     apply Triple.of_ok observed; unfold observe classify
     set_option experimental.vcgen true in vcgen <;> subst_vars
     all_goals try cases ‹_ = AttemptLogs.Observation.found _›
-    rename_i row _ hlook hmatch
-    rcases row with _ | ⟨retained, candidate⟩; · cases hmatch
+    rename_i row _ hlook hmatch; rcases row with _ | ⟨retained, candidate⟩; · cases hmatch
     cases hchk : checked binding retained candidate <;> simp only [hchk] at hmatch <;> cases hmatch
     obtain ⟨hret, hcand, scope, key, path⟩ := checked_exact hchk
-    rw [← hret, ← hcand] at hlook; exact ⟨port, _, rfl, hlook, rfl, scope, key, path⟩
+    exact ⟨port, _, rfl, by rwa [← hret, ← hcand] at hlook, rfl, scope, key, path⟩
 
 /-- A permitted response is an outcome of this particular observation port. -/
 public def answers (reader : Option Reader) (binding : LogBinding) (a : AttemptLogs.Observation) : Prop :=
@@ -214,11 +212,11 @@ public theorem received (got : receive m chunks = some (before, head)) :
   | nil =>
     rw [receive] at got; split at got; swap; · contradiction
     rename_i events; split at got
-    · cases got; exact ⟨.ready events (by assumption), Array.toList_inj.mp events⟩
+    · cases got; exact ⟨.ready events ‹_›, Array.toList_inj.mp events⟩
     · contradiction
   | cons _ _ ih =>
     rw [receive] at got; split at got
-    · obtain ⟨read, events⟩ := ih got; exact ⟨.more (by assumption) read, events⟩
+    · obtain ⟨read, events⟩ := ih got; exact ⟨.more ‹_› read, events⟩
     · contradiction
 
 /-- One nonempty full JSON body, with the date at head generation supplied
@@ -328,19 +326,13 @@ private theorem discoveryReturns (reader : Option Reader) (key : Discovery.StepK
     unfold Discovery.observe; dsimp only
     cases call : port.bindings key.val s with
     | error err t =>
-      exact ⟨.unavailable, t, by
-        rw [Hydra.WP.EIO.bind_of_ok _ ((Hydra.WP.EIO.lift_BaseIO_eq _ s).trans (by rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr call]))]
-        exact Hydra.WP.EIO.pure_eq _ _⟩
+      exact ⟨.unavailable, t, (Hydra.WP.EIO.bind_of_ok _
+        ((Hydra.WP.EIO.lift_BaseIO_eq _ s).trans (by rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr call]))).trans
+        (Hydra.WP.EIO.pure_eq _ _)⟩
     | ok rows t =>
-      by_cases checked : Discovery.valid key rows
-      · refine ⟨.found ⟨rows, checked⟩, t, ?_⟩
-        rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ s |>.trans
-          (by rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr call]))]
-        simp only [checked, ↓reduceDIte, Hydra.WP.EIO.pure_eq]
-      · refine ⟨.unavailable, t, ?_⟩
-        rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ s |>.trans
-          (by rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr call]))]
-        simp only [checked, Bool.false_eq_true, ↓reduceDIte, Hydra.WP.EIO.pure_eq]
+      refine ⟨if h : Discovery.valid key rows then .found ⟨rows, h⟩ else .unavailable, t, ?_⟩
+      rw [Hydra.WP.EIO.bind_of_ok _ ((Hydra.WP.EIO.lift_BaseIO_eq _ s).trans (by rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr call]))]
+      by_cases h : Discovery.valid key rows <;> simp [h, Hydra.WP.EIO.pure_eq]
 
 /-- Replay and the mounted callback agree on the observation at the exact
 step. The position is recorded and the callback's evaluation is a premise. -/
@@ -401,12 +393,9 @@ public theorem pair {bytes frame : ByteArray} {response : Response Body.Full} {d
     emit before.step.1 response date = some (frame, next) ∧ next.step.2.events = #[.endHeaders second, .needAnswer] := by
   unfold buffered at ok; split at ok; swap; · contradiction
   dsimp only at ok; split at ok; swap; · contradiction
-  rename_i first
   simp only [guard] at ok; split at ok; swap; · contradiction
-  rename_i tail
   cases sent : emit (start.step.1.feed bytes).step.1 response date <;> rw [sent] at ok; · contradiction
   simp only [bind, Option.bind, pure] at ok; split at ok; swap; · contradiction
-  rename_i last
-  cases ok; exact ⟨Array.toList_inj.mp first, tail, sent, Array.toList_inj.mp last⟩
+  cases ok; exact ⟨Array.toList_inj.mp ‹_›, ‹_›, sent, Array.toList_inj.mp ‹_›⟩
 
 end Hydra.Web.Http.Observation.Pipeline

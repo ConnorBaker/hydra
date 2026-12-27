@@ -252,12 +252,10 @@ public theorem endpoint_iff (service : Service) (s : Token) (c : Command) (old s
 initial state has the same one-call trace language, allowing reply loss.
 Only the error reporter varies. -/
 public theorem callerTraces_eq (service : Service) (s : Token) (report : IO.Error → IO Unit) :
-    callerTraces (replies service report s) = callerTraces (dispatched service s) := by
-  have heq : replies service report s = dispatched service s := by
-    funext c answer; apply propext; unfold replies dispatched
-    simp only [dispatch_outcome, handle_outcome, operation]
+    callerTraces (replies service report s) = callerTraces (dispatched service s) :=
+  congrArg callerTraces <| funext fun c => funext fun answer => propext <| by
+    unfold replies dispatched; simp only [dispatch_outcome, handle_outcome, operation]
     cases invoke service c s <;> simp
-  exact congrArg callerTraces heq
 
 section Requests
 
@@ -294,25 +292,20 @@ private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {rep
       answer = .registered id replayed epoch := by
   refine ⟨fun h => ?_, fun e => by rw [e]⟩
   cases answer with
-  | accepted _ _ =>
-    cases epoch <;> cases (congrArg (fun r => r.2.getObjVal? "durable") h : Except.error _ = Except.ok _)
+  | accepted _ _ => cases epoch <;> cases (congrArg (fun x => x.2.getObjVal? "durable") h : Except.error _ = Except.ok _)
   | registered other r otherEpoch =>
-    cases otherEpoch <;> cases epoch
-    · have run : (Except.ok (.num ⟨other, 0⟩) : Except String Json) = .ok (.num ⟨id, 0⟩) :=
-        congrArg (fun x => x.2.getObjVal? "runId") h
-      have bit : (Except.ok (.bool r) : Except String Json) = .ok (.bool replayed) :=
-        congrArg (fun x => x.2.getObjVal? "replayed") h
-      simp at run bit; rw [Int.ofNat.inj run, bit]
-    · cases (congrArg (fun x => x.2.getObjVal? "epoch") h : Except.error _ = Except.ok _)
-    · cases (congrArg (fun x => x.2.getObjVal? "epoch") h : Except.ok _ = Except.error _)
-    · rename_i e1 e2
-      have run : (Except.ok (.num ⟨other, 0⟩) : Except String Json) = .ok (.num ⟨id, 0⟩) :=
-        congrArg (fun x => x.2.getObjVal? "runId") h
-      have bit : (Except.ok (.bool r) : Except String Json) = .ok (.bool replayed) :=
-        congrArg (fun x => x.2.getObjVal? "replayed") h
-      have ep : (Except.ok (.str e1) : Except String Json) = .ok (.str e2) :=
-        congrArg (fun x => x.2.getObjVal? "epoch") h
-      simp at run bit ep; rw [Int.ofNat.inj run, bit, ep]
+    have f {k} := congrArg (fun x => x.2.getObjVal? k) h
+    have run : (Except.ok (.num ⟨other, 0⟩) : Except String Json) = .ok (.num ⟨id, 0⟩) := by
+      cases otherEpoch <;> cases epoch <;> exact f (k := "runId")
+    have bit : (Except.ok (.bool r) : Except String Json) = .ok (.bool replayed) := by
+      cases otherEpoch <;> cases epoch <;> exact f (k := "replayed")
+    have ep : otherEpoch = epoch := by
+      cases otherEpoch <;> cases epoch
+      · rfl
+      · cases (f (k := "epoch") : Except.error _ = .ok _)
+      · cases (f (k := "epoch") : Except.ok _ = .error _)
+      · cases (f (k := "epoch") : Except.ok (Json.str _) = .ok (Json.str _)); rfl
+    simp at run bit; rw [Int.ofNat.inj run, bit, ep]
   | _ => cases epoch <;> cases h
 
 /-- After routing and reading the trigger body, the HTTP adapter constructs

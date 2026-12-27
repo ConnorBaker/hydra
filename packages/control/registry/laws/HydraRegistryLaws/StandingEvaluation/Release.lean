@@ -240,32 +240,19 @@ public theorem complete (ok : validate m o check cut read revision input = some 
       ∀ a r family, (p.delivered input.delivery).accepts a r family ↔ p.accepts a r family := by
   intro p
   obtain ⟨⟨batchChecks, _, _, _, _, _, _, _, _, issued, all, _⟩, _⟩ := observed ok
-  have same : ∀ w, (∃ entry ∈ input.delivery.batches, w ∈ entry.2) ↔
-      ∃ s ∈ p.batches, w ∈ s := by
-    intro w
-    constructor
-    · rintro ⟨entry, hentry, hw⟩
-      obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hentry
-      obtain ⟨r, hr, rfl⟩ := hw
-      have hmem : r ∈ input.receipts := List.mem_flatMap.mpr ⟨c, hc, hr⟩
-      obtain ⟨b, hb, hrb⟩ := List.mem_flatMap.mp (issued r hmem)
-      exact ⟨_, List.mem_map_of_mem hb, ⟨r, hrb, rfl⟩⟩
-    · rintro ⟨s, hs, hw⟩
-      obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hs
-      obtain ⟨r, hr, rfl⟩ := hw
-      have hmem : r ∈ o.batches.flatMap Batch.successes := List.mem_flatMap.mpr ⟨b, hb, hr⟩
-      obtain ⟨c, hc, hrc⟩ := List.mem_flatMap.mp (all r hmem)
-      exact ⟨_, List.mem_map_of_mem hc, ⟨r, hrc, rfl⟩⟩
-  have support : p.Compatible input.delivery revision := by
-    refine ⟨?_, fun a r _ entry hentry => ?_⟩
-    · intro entry hentry
-      obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hentry
-      exact (batchChecks c hc).1
-    · rw [p.mergedBatches_eq]
-      refine ⟨fun _ h => h, id, Set.Subset.rfl, fun n w hw => ?_⟩
-      obtain ⟨hwe, hsupp, husable⟩ := hw
-      exact ⟨(same w).mp ⟨entry, hentry, hwe⟩, hsupp, husable⟩
-  exact ⟨support, support.complete_iff.mpr fun a r family yes n =>
+  have same : ∀ w, (∃ entry ∈ input.delivery.batches, w ∈ entry.2) ↔ ∃ s ∈ p.batches, w ∈ s := fun w =>
+    ⟨fun ⟨_, hentry, hw⟩ => let ⟨c, hc, hce⟩ := List.mem_map.mp hentry; let ⟨r, hr, hre⟩ := hce ▸ hw
+       let ⟨b, hb, hrb⟩ := List.mem_flatMap.mp (issued r (List.mem_flatMap.mpr ⟨c, hc, hr⟩))
+       ⟨_, List.mem_map_of_mem hb, ⟨r, hrb, hre⟩⟩,
+     fun ⟨_, hs, hw⟩ => let ⟨b, hb, hbe⟩ := List.mem_map.mp hs; let ⟨r, hr, hre⟩ := hbe ▸ hw
+       let ⟨c, hc, hrc⟩ := List.mem_flatMap.mp (all r (List.mem_flatMap.mpr ⟨b, hb, hr⟩))
+       ⟨_, List.mem_map_of_mem hc, ⟨r, hrc, hre⟩⟩⟩
+  have support : p.Compatible input.delivery revision :=
+    ⟨fun _ hentry => let ⟨c, hc, hce⟩ := List.mem_map.mp hentry; hce ▸ (batchChecks c hc).1,
+     fun _ _ _ entry hentry => by
+       rw [p.mergedBatches_eq]
+       exact ⟨fun _ h => h, id, Set.Subset.rfl, fun _ _ ⟨hwe, hsupp, husable⟩ => ⟨(same _).mp ⟨entry, hentry, hwe⟩, hsupp, husable⟩⟩⟩
+  exact ⟨support, support.complete_iff.mpr fun _ _ family yes n =>
     (same (family n)).mpr ((((p.accepts_iff ..).mp yes).2.2.2.2.1 n).1)⟩
 
 /-- Membership uses the same receipts, journal and joint constraint,

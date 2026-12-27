@@ -276,10 +276,6 @@ end Identity
 
 end Identity
 
-namespace Enrollment
-
-end Enrollment
-
 namespace ManagedWarm
 
 open Hydra.Agent
@@ -313,13 +309,6 @@ public theorem Group.granted {g : Group} {call : Decision.Call} {limit a b resul
       g.eligible call none u = .ok true v ∧
       store.grant call.key call.operation call.request v = .ok result b :=
   RegistrationAdmission.Port.grantedEligible (call := call) ok
-
-namespace Replan
-
-open NamedEvaluationMaterialization NamedRealizationConsumer.Postgres
-open RealizationHandoff (SelectedIntent)
-
-end Replan
 
 namespace Group
 

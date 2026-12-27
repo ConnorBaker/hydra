@@ -3,6 +3,8 @@ module
 public import HydraNix.Realization
 public import HydraNix.Direct
 public import HydraStoreApi.Realization
+public import Std.Data.ExtTreeMap
+public import Std.Data.ExtTreeSet
 
 /-!
 Combine checked Nix build reports in one named store. The finite table
@@ -19,7 +21,9 @@ namespace Hydra.Store.Realization
 open Hydra.Evaluator.DerivationJson
 open Hydra.Realization (Interpretation)
 
-private abbrev PathTable := Std.HashMap (String × String) String
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
+private abbrev PathTable := Std.ExtTreeMap (String × String) String lexOrd.compare
 
 /-- The checked union of reports supplied for one Nix client and directory. -/
 public structure Observations where
@@ -28,8 +32,8 @@ public structure Observations where
   client : Nix.Client
   /-- The namespace for their derivation and output paths. -/
   storeDir : System.FilePath
-  private paths : Std.HashMap (String × String) String
-  private derivations : Std.HashSet String
+  private paths : Std.ExtTreeMap (String × String) String lexOrd.compare
+  private derivations : Std.ExtTreeSet String compare
 
 /-- The partial interpretation supplied by this one bundle. -/
 public def Bundle.interpretation (bundle : Bundle) : Hydra.Realization.Interpretation String String String :=

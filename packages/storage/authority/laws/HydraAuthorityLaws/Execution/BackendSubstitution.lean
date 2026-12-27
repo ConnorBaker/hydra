@@ -49,15 +49,6 @@ public theorem acknowledged_observations_survive
 
 end Hydra.Completion.Journal.Failover
 
-namespace Hydra.AuthorityPromotion
-
-open Hydra.Completion
-
-variable {Operation Claimant Descriptor : Type*}
-variable [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
-
-end Hydra.AuthorityPromotion
-
 namespace Hydra.BackendSubstitution
 
 open Cslib

@@ -7,7 +7,8 @@ public import HydraPlacement.Snapshot
 public import HydraPlacementRpc.RemotePlanner
 public import HydraTransport.Grpc
 public import HydraTransport.Proto.Strict
-public import Std.Data.HashSet.Basic
+import Std.Data.ExtTreeMap
+import Std.Data.ExtTreeSet
 
 /-! A standalone planning service over caller-supplied snapshots. Granting a
 reservation against current authority is a subsequent operation. -/
@@ -71,7 +72,7 @@ private def encodeEntries (entries : Array α) (encode : α → ByteArray) : Byt
 
 private def decodeVector (bytes : ByteArray) (label : String) : Except String (Array (String × Nat)) := do
   let rows ← decodeEntries bytes
-  let mut seen : Std.HashSet String := {}
+  let mut seen : Std.ExtTreeSet String compare := {}
   let mut values := #[]
   for row in rows do
     checkFields row #[textField, textField]
@@ -82,16 +83,16 @@ private def decodeVector (bytes : ByteArray) (label : String) : Except String (A
     seen := seen.insert wire.name
   return values
 
-private def normalizeVector (names : Array String) (declared : Std.HashSet String)
+private def normalizeVector (names : Array String) (declared : Std.ExtTreeSet String compare)
     (values : Array (String × Nat)) (missing : Option Nat) : Except String (Array Nat) := do
-  let mut byName : Std.HashMap String Nat := {}
+  let mut byName : Std.ExtTreeMap String Nat compare := {}
   for (name, units) in values do
     unless declared.contains name do throw s!"resource {repr name} has no capacity in this snapshot"
     byName := byName.insert name units
   names.mapM fun name =>
     ((byName[name]?).or missing).elim (throw s!"missing held load for resource {repr name}") pure
 
-private def decodeAlternative (names : Array String) (declared : Std.HashSet String)
+private def decodeAlternative (names : Array String) (declared : Std.ExtTreeSet String compare)
     (bytes : ByteArray) : Except String Snapshot.Alternative := do
   checkFields bytes #[textField, textField, nestedField]
   let offered ← hydra_scheduler_v1.Alternative.decode bytes
@@ -102,7 +103,7 @@ private def decodeAlternative (names : Array String) (declared : Std.HashSet Str
 def decodeRequestBatch (resources : Array Snapshot.Resource) (bytes : ByteArray) :
     Except String (Array Snapshot.Request) := do
   let names := resources.map (·.name)
-  let declared := names.foldl (fun (set : Std.HashSet String) name => set.insert name) {}
+  let declared := names.foldl (fun (set : Std.ExtTreeSet String compare) name => set.insert name) {}
   (← decodeEntries bytes).mapM fun row => do
     checkFields row #[textField, enumField, nestedField]
     let wire ← PlanningRequest.decode row
@@ -119,7 +120,7 @@ def decodeRequest (bytes : ByteArray) : Except String Snapshot := do
   let request ← PlanRequest.decode bytes
   let capacity ← decodeVector request.capacity "capacity"
   let names := capacity.map Prod.fst
-  let declared := names.foldl (fun (set : Std.HashSet String) name => set.insert name) {}
+  let declared := names.foldl (fun (set : Std.ExtTreeSet String compare) name => set.insert name) {}
   let held ← normalizeVector names declared (← decodeVector request.held "held") none
   let resources : Array Snapshot.Resource := capacity.zipWith (fun (name, limit) used => ⟨name, limit, used⟩) held
   let requests ← decodeRequestBatch resources request.requests
@@ -254,7 +255,7 @@ def selectWindow (snapshot : Snapshot) (windowId : String) (after : Option Strin
   let names := snapshot.resources.map (·.name)
   let mut packed := 0
   let mut last := after
-  let mut selected : Std.HashSet String := {}
+  let mut selected : Std.ExtTreeSet String compare := {}
   let mut oversized := #[]
   for request in ordered.extract split ++ ordered.extract 0 split do
     let size := fieldBytes 1 (encodePlanningRequest names request).size

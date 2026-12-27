@@ -20,6 +20,8 @@ public import HydraRegistrySQLite.JobsetRunRegistry
 public import HydraWorkerRecoveryPostgres.RouteConfig
 public import HydraEvaluationRpc.Grpc.Endpoint
 public import HydraTransport.Grpc
+import Std.Data.ExtTreeMap
+import Std.Data.ExtTreeSet
 
 /-! Configuration types, validation, independent registry route opening, and
 role selection for remote jobset evaluation and realization gateways. -/
@@ -569,11 +571,11 @@ def RemoteConfig.evaluationMachines (remote : RemoteConfig)
   let single : Array String := match remote.namedQueue.bind (·.evaluationPlacements) with
     | some placements => placements.map (·.authority)
     | none => remote.evaluator.toList.toArray.map (·.authority)
-  let mut keys : Std.HashSet String := {}
+  let mut keys : Std.ExtTreeSet String compare := {}
   for profile in remote.profiles do
     if targets.any (fun job => job.project == profile.project && job.name == profile.jobset) then
       keys := keys.insert profile.profile
-  let mut profiles : Std.HashMap String (Std.HashSet String) := {}
+  let mut profiles : Std.ExtTreeMap String (Std.ExtTreeSet String compare) compare := {}
   if !keys.isEmpty then
     for authority in single do
       profiles := profiles.insert authority keys

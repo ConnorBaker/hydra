@@ -76,8 +76,8 @@ private theorem reconcile_walk {sender : Ledger} {recipient : Receiver (Event ×
     {s t u : World} {results : Replies} {rows : List Row}
     (read : sender.pending s = .ok rows u) (ran : reconcile sender recipient [] s = ⟨.ok results, t⟩) :
     Runtime.Walk sender recipient u (prioritize [] rows) results t := by
-  have trace := Runtime.reconcile_trace sender recipient [] s
-  rw [read] at trace; obtain ⟨_, _, eq, walk⟩ := trace; cases eq.symm.trans ran; exact walk
+  have walk := Runtime.reconcile_trace sender recipient [] s
+  rw [read] at walk; obtain ⟨_, _, eq, h⟩ := walk; cases eq.symm.trans ran; exact h
 
 private theorem walk_nil {sender : Ledger} {recipient : Receiver (Event × Subscriber) Subscriber Payload Row}
     {s u : World} (read : sender.pending s = .ok [] u) :
@@ -254,12 +254,12 @@ public theorem progress (v next : Visit row) (target : row.binding.destination =
   obtain ⟨receipt, hit⟩ := Inbox.present (row := row) ⟨none, owed⟩ before
   cases receipt with
   | none =>
-    exact ⟨⟨reply, member, .inl (by rw [← answer]; simp [TwoStageLedger.Keyed.State.acknowledge, hit])⟩,
+    exact ⟨⟨reply, member, .inl (by simp [← answer, TwoStageLedger.Keyed.State.acknowledge, hit])⟩,
       next.kept (by simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, hit]) after⟩
   | some r =>
     obtain ⟨latest, skip⟩ := next.kept (receipt := r) (by simp [TwoStageLedger.Keyed.State.acknowledge, hit]) after
     obtain rfl := canonical r latest
-    exact ⟨⟨reply, member, .inr (by rw [← answer]; simp [TwoStageLedger.Keyed.State.acknowledge, hit])⟩, latest, skip⟩
+    exact ⟨⟨reply, member, .inr (by simp [← answer, TwoStageLedger.Keyed.State.acknowledge, hit])⟩, latest, skip⟩
 
 /-- From any pending cut, recurring joint opportunities suffice for permanent
 settlement across sender replacements. Only successful sweeps count as visits. -/
@@ -273,7 +273,7 @@ public theorem recurring (runs : Nat → Visit row) (target : row.binding.destin
   obtain ⟨i, hi, contact, responsive⟩ := frequently_atTop.mp opportunities start
   obtain ⟨receipt, hit⟩ := Inbox.present (row := row) ⟨none, owed⟩ (continuous start i hi)
   cases receipt with
-  | some r => obtain rfl := canonical i r hit; exact eventually_atTop.mpr ⟨i, fun j hj => (runs j).kept hit (continuous i j hj)⟩
+  | some r => exact eventually_atTop.mpr ⟨i, fun j hj => (runs j).kept (canonical i r hit ▸ hit) (continuous i j hj)⟩
   | none =>
     obtain ⟨_, settled⟩ := (runs i).progress (runs (i+1)) target hit contact responsive (sound i) (canonical (i+1))
     exact eventually_atTop.mpr ⟨i+1, fun j hj => (runs j).kept settled.1 (continuous _ j hj)⟩
@@ -453,14 +453,13 @@ public theorem preserved (known : Canonical initial row)
     (steps : Relation.ReflTransGen Step initial later) : Canonical later row := by
   induction steps with
   | refl => exact known
-  | tail _ step ih =>
-  cases step with
-  | publish other =>
-    intro evidence hit; unfold TwoStageLedger.Keyed.State.record at hit; split at hit
-    · by_cases key : row.id = other.id; · simp [TwoStageLedger.Keyed.updateEntry, key] at hit
-      exact ih evidence (by simpa [TwoStageLedger.Keyed.updateEntry, key] using hit)
-    · exact ih evidence hit
-  | submit _ _ verified => rw [exact_receipt verified]; exact acknowledge_exact ih
+  | tail _ step ih => cases step with
+    | publish other =>
+      intro evidence hit; unfold TwoStageLedger.Keyed.State.record at hit; split at hit
+      · by_cases key : row.id = other.id; · simp [TwoStageLedger.Keyed.updateEntry, key] at hit
+        exact ih evidence (by simpa [TwoStageLedger.Keyed.updateEntry, key] using hit)
+      · exact ih evidence hit
+    | submit _ _ verified => rw [exact_receipt verified]; exact acknowledge_exact ih
 
 private theorem updates (steps : Relation.ReflTransGen Step initial later) :
     Relation.ReflTransGen Runtime.Update initial later :=
@@ -546,7 +545,7 @@ public theorem interrupted {a b : World} {cause : IO.Error} (pass : Pass route j
     (lost : (pass.inbox inboxScope).record row a = .error cause b) : ∃ tail, results = (row.id, .error cause) :: tail := by
   obtain ⟨_, _, tail, eq, tried⟩ := first_result pass read
   rw [routed source subscriber target, EIO.toBaseIO_eq_error.mpr (Inbox.interrupted pending lost)] at tried
-  cases tried; exact ⟨tail, eq⟩
+  exact ⟨tail, by cases tried; exact eq⟩
 
 /-- A recheck can find a receipt written since the inventory was read.
 Even a wrong receipt suppresses this attempt. No other sender operation
@@ -564,7 +563,7 @@ private theorem after_prefix {sender : Ledger} {recipient : Receiver (Event × S
   induction headWalk generalizing results with
   | nil => exact ⟨results, rfl, allRows⟩
   | cons first _ ih => cases allRows with | cons actual later =>
-    cases first.symm.trans actual; obtain ⟨tail, rfl, suffix⟩ := ih later; exact ⟨tail, rfl, suffix⟩
+    cases first.symm.trans actual; exact (ih later).elim fun tail h => ⟨tail, h.1 ▸ rfl, h.2⟩
 
 end Admission
 

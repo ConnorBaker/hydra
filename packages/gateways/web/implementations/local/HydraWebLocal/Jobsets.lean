@@ -16,6 +16,7 @@ import HydraFoundation.Config
 import HydraFoundation.Hex
 import HydraFoundation.PureStep
 import HydraNix.Nix.Log
+import Std.Data.ExtTreeMap
 import Std.Sync.Mutex
 import Std.Time.DateTime.Timestamp
 
@@ -279,7 +280,7 @@ private structure LocalService where
   progress : Option ProgressDispatch
   archive : Option (Tools × AttemptLogs.Sink)
   parity : Std.Mutex ParityStore
-  buildTasks : Std.Mutex (Std.HashMap String (Task (Except IO.Error Unit)))
+  buildTasks : Std.Mutex (Std.ExtTreeMap String (Task (Except IO.Error Unit)) compare)
 
 private def directMachines (workers : Array Worker) (pool : Pool) : BaseIO (Array Machine) := do
   let load ← pool.load
@@ -761,7 +762,7 @@ private def openLocal (jobsets : Array Jobset) (runtime : Runtime)
   let entries := jobsets.map (fun jobset : Jobset => ({ jobset } : Entry))
   let epoch ← freshEpoch false
   let parity ← Std.Mutex.new (ParityStore.init jobsets storeDir)
-  let buildTasks ← Std.Mutex.new ({} : Std.HashMap String (Task (Except IO.Error Unit)))
+  let buildTasks ← Std.Mutex.new ({} : Std.ExtTreeMap String (Task (Except IO.Error Unit)) compare)
   let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch, progress, archive, parity, buildTasks⟩
   let operations : IO Operations := do
     return { mode := .local, topology := runtime.topology,

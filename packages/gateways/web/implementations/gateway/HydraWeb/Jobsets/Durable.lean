@@ -9,6 +9,7 @@ public import HydraFoundation.Config
 public import HydraFoundation.Config.Derive
 import Std.Net.Addr
 import Std.Http.Data.URI.Basic
+import Std.Data.ExtTreeMap
 import Std.Sync.Mutex
 
 /-! Registration of an exact jobset trigger, its static Iets shard plan,
@@ -559,6 +560,8 @@ end DurableService
 
 /-! Process-local recovery sweeps for retained registrations. -/
 
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
 private abbrev AttemptKey := UInt64 × UInt64
 
 private def recoveryAttemptKey (attempt : Attempt) : AttemptKey :=
@@ -566,7 +569,7 @@ private def recoveryAttemptKey (attempt : Attempt) : AttemptKey :=
 
 private structure RecoveryState where
   closed : Bool := false
-  tasks : Std.HashMap AttemptKey (Task Bool) := {}
+  tasks : Std.ExtTreeMap AttemptKey (Task Bool) lexOrd.compare := {}
   completed : Array AttemptKey := #[]
 
 private def activeLimit : Nat := 4

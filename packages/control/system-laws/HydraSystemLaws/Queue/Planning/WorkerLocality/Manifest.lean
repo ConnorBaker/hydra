@@ -16,6 +16,7 @@ import all HydraPlanning.Locality
 import all HydraPlanning.Planning.LocalityFile
 import all HydraPlanning.PhaseAdvice
 import all Init.Data.Stream
+import Std.Data.ExtTreeMap
 
 /-! Interpret the protected locality file read by the scheduler. The live
 worker RPC uses a separate path restricted to realization requests. -/
@@ -91,7 +92,9 @@ private theorem Price.later {input origin ready descriptor row kind bytes finish
   rintro ⟨value, resolve, cost, ev, tr, found, k, ok, since, ordered, done, eq⟩
   exact ⟨_, _, _, ev, tr, found, k, ok, since, ordered, done.trans le, eq⟩
 
-private abbrev State := Nat × Std.HashMap (String × String) (Cost × Nat) × Subarray Json
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
+private abbrev State := Nat × Std.ExtTreeMap (String × String) (Cost × Nat) lexOrd.compare × Subarray Json
 
 private theorem collect {calls : List RecordingFile.Expected} {init out : State}
     {step : RecordingFile.Expected → State → Except String (ForInStep State)}
@@ -118,9 +121,9 @@ private theorem collect {calls : List RecordingFile.Expected} {init out : State}
     obtain ⟨later, fromTail⟩ := ih (init := (_, _, rest)) more done
     refine ⟨le.trans later, fun key c b hit => ?_⟩
     rcases fromTail _ _ _ hit with old | ⟨other, member, r, belongs, info⟩
-    · dsimp only at old; rw [Std.HashMap.getElem?_insert] at old
+    · dsimp only at old; rw [Std.ExtTreeMap.getElem?_insert] at old
       split at old
-      · rename_i same; cases old; exact .inr ⟨_, .head _, row, by simp [eq], parsed, (eq_of_beq same).symm, found, price.later later⟩
+      · rename_i same; cases old; exact .inr ⟨_, .head _, row, by simp [eq], parsed, (Std.LawfulEqOrd.eq_of_compare same).symm, found, price.later later⟩
       · exact .inl old
     · exact .inr ⟨other, .tail _ member, r, by simp [eq, belongs], info⟩
 

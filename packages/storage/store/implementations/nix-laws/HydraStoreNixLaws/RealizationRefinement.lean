@@ -5,8 +5,10 @@ public import HydraNixLaws.Realization
 public import HydraStoreLaws.Realization
 import HydraStoreNixLaws.PublicationEvidence
 import all HydraStore.RealizationObservations
-import Std.Data.HashMap.Lemmas
-import Std.Data.HashSet.Lemmas
+import Std.Data.ExtTreeMap
+import Std.Data.ExtTreeSet
+
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
 
 /-! Laws for named-store realization observations and generated-derivation refinement. -/
 
@@ -79,7 +81,7 @@ private theorem addPath_lookup
     subst next
     by_cases same : key = (derivation, named.1)
     · subst key; simp [known, eq_comm]
-    · simp [Std.HashMap.getElem?_insert, Ne.symm same, same]
+    · simp [Std.ExtTreeMap.getElem?_insert, same, show lexOrd.compare (derivation, named.1) key ≠ .eq from fun h => same (Std.LawfulEqOrd.eq_of_compare h).symm]
   | some previous =>
     by_cases same : previous = named.2
     · subst previous
@@ -156,7 +158,7 @@ private theorem Observations.accept_derivation_iff
     (path : String) :
     next.asDerivation path = some path ↔ state.asDerivation path = some path ∨ path = bundle.derivationPath := by
   obtain ⟨_, _, rfl, _, _⟩ := Observations.accept_data accepted
-  simp only [Observations.asDerivation, Std.HashSet.mem_insert, beq_iff_eq]
+  simp only [Observations.asDerivation, Std.ExtTreeSet.mem_insert, Std.LawfulEqCmp.compare_eq_iff_eq]
   by_cases old : path ∈ state.derivations <;> by_cases equal : path = bundle.derivationPath <;>
     simp_all [Ne.symm]
 

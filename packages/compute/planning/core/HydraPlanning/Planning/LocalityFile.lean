@@ -5,6 +5,7 @@ public import HydraPlanning.Locality
 public import HydraPlanning.ForecastGuard
 import HydraMetering.PhaseProfile
 import Lean.Data.Json
+import Std.Data.ExtTreeMap
 
 /-! A protected operator manifest supplies estimated transfer bytes for
 concrete first-grant calls. The operator bounds file access and identifies
@@ -14,6 +15,8 @@ Only the projected resource and charges go to the planner. -/
 namespace Hydra.Controller.Planning.LocalityFile
 
 open Hydra.Scheduler Hydra.Completion Lean
+
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
 
 private structure Cost where
   machine : String
@@ -45,7 +48,7 @@ public def read (input : Option InputReader) (raw : Json) (authority : LedgerLin
       RecordingFile.matchesCalls offers calls do throw "unmatched transfer estimates"
   let some origin := validity.originMs | throw "missing locality origin"
   let mut ready := origin
-  let mut costs : Std.HashMap (String × String) (Cost × Nat) := {}
+  let mut costs : Std.ExtTreeMap (String × String) (Cost × Nat) lexOrd.compare := {}
   for call in calls, row in rows do
     let key := (call.request, call.alternative)
     if costs.contains key then throw "duplicate transfer estimate"

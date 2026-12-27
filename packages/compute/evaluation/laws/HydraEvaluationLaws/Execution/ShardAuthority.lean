@@ -227,14 +227,13 @@ private theorem account_replacement (denote : Scope → Set Name) (id : Id)
     (obligation : Obligation Scope Worker) (worker : Worker)
     (found : state.frontier id = some obligation) :
     (state.replacement id obligation worker).accounted denote = state.accounted denote := by
-  have new := pending_updated (state.replacement id obligation worker) denote id
-    ⟨obligation.scope, obligation.epoch + 1, some worker⟩ (by simp [replacement])
-  have rest :
-      { name | ∃ key other, key ≠ id ∧ (state.replacement id obligation worker).frontier key = some other ∧ name ∈ denote other.scope } =
-      { name | ∃ key other, key ≠ id ∧ state.frontier key = some other ∧ name ∈ denote other.scope } := by
-    ext name; simp only [replacement, Set.mem_ofPred_eq]
-    exact ⟨fun ⟨k, o, d, t, n⟩ => ⟨k, o, d, by simpa [d] using t, n⟩, fun ⟨k, o, d, t, n⟩ => ⟨k, o, d, by simpa [d] using t, n⟩⟩
-  unfold accounted; rw [new, state.pending_updated denote id obligation found, rest]; rfl
+  unfold accounted
+  rw [pending_updated (state.replacement id obligation worker) denote id
+      ⟨obligation.scope, obligation.epoch + 1, some worker⟩ (by simp [replacement]),
+    state.pending_updated denote id obligation found]
+  change state.covered ∪ (state.failedNames denote ∪ (denote obligation.scope ∪ _)) = _
+  congr 3; ext name; simp only [replacement, Set.mem_ofPred_eq]
+  exact ⟨fun ⟨k, o, d, t, n⟩ => ⟨k, o, d, by simpa [d] using t, n⟩, fun ⟨k, o, d, t, n⟩ => ⟨k, o, d, by simpa [d] using t, n⟩⟩
 
 omit [DecidableEq Operation] in
 private theorem account_abandoned (denote : Scope → Set Name) (id : Id)
@@ -417,12 +416,6 @@ public theorem perform_accounted (policy : Policy Id Worker Scope Evidence Name)
       · rename_i h; exact state.account_delegated policy _ _ _ _ ‹_› h.2.2.2.1 h.2.2.2.2
       · rfl
     · split <;> [exact state.account_abandoned policy.denote _ _ ‹_›; rfl]
-
-/-- Replay a finite committed request history through the reference authority. -/
-public noncomputable def replay (policy : Policy Id Worker Scope Evidence Name)
-    (commands : List (Operation × Command Id Worker Scope Evidence)) :
-    State Operation Id Worker Scope Evidence Name :=
-  commands.foldl (fun current (operation, command) => (current.perform policy operation command).2) state
 
 omit [DecidableEq Id] [DecidableEq Operation] in
 /-- In a ledger conserving the requested scope, an empty frontier without

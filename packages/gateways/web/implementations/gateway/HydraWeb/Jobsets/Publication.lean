@@ -6,6 +6,8 @@ public import HydraDelivery.PublicationDispatch
 public import HydraDeliveryNix.RetainedPublication.Nix
 public import HydraAdmission.SharedRealization
 public import HydraCompletionSQLite.Evidence
+public import Std.Data.ExtTreeMap
+public import Std.Data.ExtTreeSet
 import HydraDeliveryNix.ManagedPublication
 import HydraDelivery.ManagedPublication
 import HydraStore.VerifiedTransfer
@@ -141,6 +143,8 @@ public structure Origin where
   narSize : Nat
   deriving FromJson, ToJson
 
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
 /-- Check the exact winning assignment and transferred artifact. The
 unprojected report must have distinct names and contain the selected
 path exactly once. The observation tag identifies a single capture. -/
@@ -150,7 +154,7 @@ path exactly once. The observation tag identifies a single capture. -/
     ⟨origin.operation, origin.claimant, origin.assignment, origin.descriptor⟩ = winner ∧
     ⟨origin.path, origin.narHash, origin.narSize⟩ = root ∧
     origin.observation ≠ "" ∧
-    (Std.HashSet.ofArray (origin.outputs.map Prod.fst)).size = origin.outputs.size ∧
+    (Std.ExtTreeSet.ofArray (origin.outputs.map Prod.fst) compare).size = origin.outputs.size ∧
     origin.outputs.filter (·.1 == output) = #[(output, root.path)]
 
 public instance (origin : Origin) (key : Key) (winner : Dispatch UInt64 UInt64 String)
@@ -276,7 +280,7 @@ public def Destination.captureSelectedOrigins (destination : Destination)
     (references : Array (Key × ByteArray)) :
     IO (Option (PublicationEvidence.Receipt × Array (Option Origin))) := do
   let mut handles := #[]
-  let mut seen : Std.HashSet String := {}
+  let mut seen : Std.ExtTreeSet String compare := {}
   for (key, reference) in references do
     let owned ← IO.ofExcept (ManagedPublication.checkOwner destination.config.authority.toUInt64
       ⟨key, 0⟩ reference)
@@ -337,8 +341,8 @@ private def Request.history (request : Request) (destination : String)
 -- Keep one citation for each segmented job name. Require agreement with
 -- every request, including its ordinal, origin and any literal restriction.
 private def consistent (requests : Array Request) : Bool := Id.run do
-  let mut jobs : Std.HashMap (List String) Request := {}
-  let mut selections : Std.HashSet (List String × String) := {}
+  let mut jobs : Std.ExtTreeMap (List String) Request compare := {}
+  let mut selections : Std.ExtTreeSet (List String × String) lexOrd.compare := {}
   for r in requests do
     let key := (r.work.name, r.work.output)
     if selections.contains key then return false
@@ -355,10 +359,10 @@ private def consistent (requests : Array Request) : Bool := Id.run do
 
 private def matchesCapture (requests : Array Request) (roots : Array PublicationEvidence.Artifact)
     (builds : Array Build) : Bool :=
-  let paths := Std.HashMap.ofArray ((requests.zip roots).map fun (r, root) =>
-    ((r.work.name, r.work.output), root.path))
-  let jobs := Std.HashMap.ofArray (requests.map fun r =>
-    (r.work.name, (⟨r.work.derivationPath, r.outputs⟩ : Iets.Job)))
+  let paths := Std.ExtTreeMap.ofArray ((requests.zip roots).map fun (r, root) =>
+    ((r.work.name, r.work.output), root.path)) lexOrd.compare
+  let jobs := Std.ExtTreeMap.ofArray (requests.map fun r =>
+    (r.work.name, (⟨r.work.derivationPath, r.outputs⟩ : Iets.Job))) compare
   jobs.toArray.all fun (name, job) =>
     PublicationReads.matchesBundle name job (fun output => paths[(name, output)]?) builds
 
@@ -381,7 +385,7 @@ public def display (destination : String) (requests : Array Request) (history : 
 /-- Check every reported path against one mapping for each segmented job
 name, including overlaps on outputs that were not selected for transfer. -/
 public def compatiblePaths (paths : Array ((List String × String) × String)) : Bool :=
-  let all := Std.HashMap.ofArray paths
+  let all := Std.ExtTreeMap.ofArray paths lexOrd.compare
   paths.all fun (name, path) => all[name]? == some path
 
 private def Destination.captureWinners (destination : Destination) (pool : EvidencedPool)

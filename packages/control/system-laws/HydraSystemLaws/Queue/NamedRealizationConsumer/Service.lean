@@ -16,7 +16,7 @@ public import Mathlib.Data.Finset.Basic
 public import Cslib.Foundations.Data.OmegaSequence.InfOcc
 public import HydraQueueLaws.DurableQueue.HeldDecision
 public import HydraPlacementLaws.Admission.Dispatch
-public import Std.Data.HashMap
+public import Std.Data.ExtTreeMap
 import all HydraQueueLaws.WorkerDispatch.Projected
 import all HydraQueueNixLaws.NamedRealizationConsumer.Replay
 import all HydraQueue.NamedRealizationConsumer
@@ -72,7 +72,7 @@ using backend-neutral `PreparedRowVisit` and `Projected.VerifiedClient`. -/
 public theorem recovered_send {K : Type} {P : PreparedRowVisit K}
     {id : Identity} {ledger : Ledger id}
     {verify : Identity → IO Unit} {config : P.Config}
-    {connect : Route → ScopedTransport} {clients : Std.HashMap UInt64 ScopedTransport}
+    {connect : Route → ScopedTransport} {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
     {proposal : Hydra.GrantProposal.Call UInt64 UInt64 String} {grant : Grant}
     {tr : ScopedTransport} {client : Client} {cmd : Hydra.Protocol.WorkerControl.Command}
     {reply : Hydra.Agent.Control.Reply} {a b s t : World}
@@ -90,7 +90,7 @@ public theorem recovered_send {K : Type} {P : PreparedRowVisit K}
       via.pinnedRead s = .ok (id.history, some id.scope) u ∧
       ((connect route).send id.scope grant.handle cmd).toIO u = .ok (.ok reply) t := by
   have present : proposal.request.claimant ∈ clients :=
-    Std.HashMap.mem_iff_isSome_getElem?.mpr (by simp [picked])
+    Std.ExtTreeMap.isSome_getElem?_iff_mem.mp (by simp [picked])
   obtain ⟨route, member, same⟩ := Array.mem_map.mp ((P.client_keys opened).2 _ |>.mp present)
   have exactRoute := P.client_at opened member
   rw [same, picked] at exactRoute
@@ -199,7 +199,7 @@ local notation "State" => GrantRecovery.State UInt64 UInt64 String
 local notation "Path" => ReflTransGen GrantRecovery.State.Step
 
 variable {K : Type} {P : PreparedRowVisit K} {s : P.Scan} {row : P.Row}
-    {clients : Std.HashMap UInt64 ScopedTransport} {connect : Route → ScopedTransport}
+    {clients : Std.ExtTreeMap UInt64 ScopedTransport compare} {connect : Route → ScopedTransport}
     {before after : State}
 
 /-- Reconstruct all dispatch coordinates without narrowing a scheduler index. -/
@@ -211,7 +211,7 @@ public def handle (P : PreparedRowVisit K) (row : P.Row) : Control.DispatchHandl
 for a held realization row, parametric over a backend-neutral `PreparedRowVisit`
 and `Projected.VerifiedClient`. -/
 public structure SessionCore (P : PreparedRowVisit K) (s : P.Scan)
-    (clients : Std.HashMap UInt64 ScopedTransport) (row : P.Row) where
+    (clients : Std.ExtTreeMap UInt64 ScopedTransport compare) (row : P.Row) where
   /-- Reservation lineage and active route observed by the controller. -/
   id : Identity
   /-- Handles attached to that lineage. -/
@@ -249,7 +249,7 @@ public structure SessionCore (P : PreparedRowVisit K) (s : P.Scan)
 
 /-- Service on an active, already admitted realization. -/
 public structure Visit (P : PreparedRowVisit K) (s : P.Scan)
-    (clients : Std.HashMap UInt64 ScopedTransport) (row : P.Row)
+    (clients : Std.ExtTreeMap UInt64 ScopedTransport compare) (row : P.Row)
     extends SessionCore P s clients row where
   /-- Worker serving the completion command. -/
   worker : Native

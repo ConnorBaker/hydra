@@ -35,6 +35,7 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import Lean.Data.Json
+import Std.Data.ExtTreeMap
 import Std.Time
 
 /-! A finite admission queue recovered from append-only, configured evaluation
@@ -88,7 +89,7 @@ private def readForecast (file : System.FilePath) (snapshot : Snapshot)
     failure
   let applicability ← OptionT.mk (pure (ForecastGuard.parse json).toOption)
   let forecast ← OptionT.mk (pure (fromJson? (α := ForecastInput) json).toOption)
-  let mut charges : Std.HashMap (String × String) ForecastCharge := {}
+  let mut charges : Std.ExtTreeMap (String × String) ForecastCharge lexOrd.compare := {}
   for offer in forecast.offers do
     let key := (offer.request, offer.alternative)
     guard (!charges.contains key); charges := charges.insert key offer
@@ -205,10 +206,12 @@ private def boundByKey (sqlite database : System.FilePath) (scopes : Array Strin
 
 private abbrev Address := UInt64 × UInt64 × UInt64
 
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
 private def address (call : QueuedCall) : Address := (call.key.request, call.key.generation, call.operation)
 
-private def withdrawalIndex (rows : Array Withdrawal) : IO (Std.HashMap Address QueuedCall) := do
-  let mut index : Std.HashMap Address QueuedCall := {}
+private def withdrawalIndex (rows : Array Withdrawal) : IO (Std.ExtTreeMap Address QueuedCall compare) := do
+  let mut index : Std.ExtTreeMap Address QueuedCall compare := {}
   for row in rows do
     let key := address row.call
     ensure (row.call.request.expected.isNone && row.call.request.descriptor.utf8ByteSize ≤ 16384) "expected a first-grant withdrawal with a supported dispatch descriptor"
@@ -216,13 +219,13 @@ private def withdrawalIndex (rows : Array Withdrawal) : IO (Std.HashMap Address 
     index := index.insert key row.call
   return index
 
-private def withdraws (index : Std.HashMap Address QueuedCall) (call : QueuedCall) : IO Bool := do
+private def withdraws (index : Std.ExtTreeMap Address QueuedCall compare) (call : QueuedCall) : IO Bool := do
   let some configured := index[address call]? | return false
   ensure (configured = call) s!"withdrawal for operation {call.operation} of request {call.key.request}/{call.key.generation} differs from the exact proposal"
   return true
 
 private def authorizeSubmission (binding : RegistrationBinding)
-    (withdrawals : Std.HashMap Address QueuedCall) (enrolled : QueuedCall → IO Bool)
+    (withdrawals : Std.ExtTreeMap Address QueuedCall compare) (enrolled : QueuedCall → IO Bool)
     (eligibility : Option RealizationEligibility.Policy) :
     AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
   if ← withdraws withdrawals call then return none

@@ -144,12 +144,6 @@ public theorem routed_detail (service : Jobset.Service) (ctx : CancellationConte
   routed_reply service ctx s (.read p n) detailReply old
     (by delta route; rw [target]; dsimp only; rw [parts, method]; simp [matchRoute, matchV1Jobset, v1JobsetEndpoints, dispatchEndpoints, PathPrism.exact, endpoint, getSpec])
 
-section Logs
-
-variable {encoded : String} {activity : Option String} {key : Jobset.LogKey}
-
-end Logs
-
 namespace Ingress
 
 open Std.Http.Protocol Std.Http.Server

@@ -145,12 +145,12 @@ private theorem unanswered_offer :
     cases sel : Core.selectRow observeJob prior.cursor.attempt prior.table ⟨prior.cursor.next, interpret event⟩ with
     | error => simp [sel, Except.toOption] at appended
     | ok val =>
-      obtain ⟨table, selected⟩ := val; simp [sel, Except.toOption] at appended
+      obtain ⟨_, selected⟩ := val; simp [sel, Except.toOption] at appended
       cases selected with
       | none => simp [requests] at appended
       | some citation =>
         obtain ⟨output, mem, eq⟩ := List.mem_map.mp (by rw [appended.2]; simp : item ∈ requests (choose rules) make (some citation))
-        exact ⟨citation, output, ⟨table, sel⟩, Array.mem_toList_iff.mp mem, eq.symm⟩
+        exact ⟨citation, output, ⟨_, sel⟩, Array.mem_toList_iff.mp mem, eq.symm⟩
   · contradiction
 
 section
@@ -644,8 +644,8 @@ private theorem Run.replay_citation {retry : Snapshot → Prop} {route : Option 
     have same : bytes.take (i + 1) = rows.take (i + 1) := by
       rw [take_eq pre later, ← take_eq ⟨more, (List.cons.inj eq).2⟩ (by simp [bound] : i < (bytes.take (i + 1)).length)]; simp
     have sameRows : state.cursor.received.toList.take (i + 1) = after.cursor.received.toList.take (i + 1) := by
-      rw [a.received, b.received]; apply (List.map_inj_right (fun _ _ => Except.ok.inj (ε := String))).mp
-      rw [List.map_take, List.map_take, ← a.decoded, ← b.decoded, ← List.map_take, ← List.map_take, same]
+      rw [a.received, b.received]; exact (List.map_inj_right (fun _ _ => Except.ok.inj (ε := String))).mp
+        (by rw [List.map_take, List.map_take, ← a.decoded, ← b.decoded, ← List.map_take, ← List.map_take, same])
     have found : after.cursor.received.toList[i]? = some (⟨name, .ok c.job⟩, c.line) := by
       simpa [List.getElem?_take, row] using congrArg (·[i]?) sameRows.symm
     have prefixEq : List.take i after.cursor.received.toList = List.take i state.cursor.received.toList := by

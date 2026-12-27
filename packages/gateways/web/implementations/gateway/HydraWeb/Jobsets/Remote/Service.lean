@@ -7,6 +7,8 @@ public import HydraWeb.Jobsets.Remote.Journal
 public import HydraWeb.Jobsets.Remote.Parity
 public import HydraWeb.Jobsets.Remote.Scheduled
 import HydraFoundation.Distinct
+import Std.Data.ExtTreeMap
+import Std.Data.ExtTreeSet
 import Std.Sync.Mutex
 
 /-! Gateway assembly, HTTP service wiring, polling, and reconciliation entry points. -/
@@ -20,6 +22,8 @@ open Lean Hydra.Controller Hydra.Evaluator Hydra.Jobset
 open Hydra.Evaluator.Journal (Attempt Terminal)
 open Hydra.Completion (GuardedStore Key)
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
+
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
 
 /-! Gateway assembly, HTTP service wiring, polling, and reconciliation entry points. -/
 
@@ -96,7 +100,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
       pure <| some (← pinnedTool executable "HYDRA_WEB_SQLITE", database)
     | .postgres .. => pure none
   validateRuntimeModes jobsets remote direct routes fallback shardDatabase
-  let mut plans : Std.HashMap Scope ShardConfig.Plan := {}
+  let mut plans : Std.ExtTreeMap Scope ShardConfig.Plan lexOrd.compare := {}
   for policy in remote.shards do
     let scopeId := (policy.project, policy.jobset)
     require (jobsets.any (fun jobset => (jobset.project, jobset.name) == scopeId))
@@ -280,7 +284,7 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
     (holdReader : Option (UInt64 × IO (Array (UInt64 × Nat))) := none)
     (extraRoutes : Array RemoteEvaluator := #[]) : IO Hydra.Jobset.Service := do
   let route ← validateScheduledGateway jobsets remote
-  let mut authorities : Std.HashSet String := ({} : Std.HashSet String).insert route.authority
+  let mut authorities : Std.ExtTreeSet String compare := ({} : Std.ExtTreeSet String compare).insert route.authority
   for extra in extraRoutes do
     require (validEvaluatorRoute extra && JournalAuthority.valid extra.authority &&
         !authorities.contains extra.authority)

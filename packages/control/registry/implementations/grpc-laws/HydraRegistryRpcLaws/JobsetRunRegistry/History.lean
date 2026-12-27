@@ -81,20 +81,13 @@ private theorem explains :
     Hydra.InvocationHistory.Explains (register a) (empty a) h.calls (h.order.map (·.call)) := by
   refine ⟨h.order, h.schedule, ?_, rfl⟩
   suffices ∀ (prior rest : List Event), h.order = prior ++ rest →
-      Hydra.ConcurrentGrants.Agrees (register a) (recover a (prior.map (·.call))) rest from
-    this [] h.order rfl
-  intro prior rest
-  induction rest generalizing prior with
+      Hydra.ConcurrentGrants.Agrees (register a) (recover a (prior.map (·.call))) rest from this [] h.order rfl
+  intro prior rest; induction rest generalizing prior with
   | nil => intro; trivial
   | cons e tail ih =>
-    intro parts
-    constructor
-    · intro r heard
-      have member : e ∈ h.calls := h.schedule.occurrences.1 (by rw [parts]; simp)
-      obtain ⟨paired, returned⟩ := h.received e member r heard
-      exact (EST.Out.ok.inj ((paired.client (h.compared prior e tail parts)).symm.trans returned)).1
-    · have next := ih (prior ++ [e]) (by simp [parts])
-      simpa [recover, List.foldl_append] using next
+    intro parts; refine ⟨fun r heard => ?_, by simpa [recover, List.foldl_append] using ih (prior ++ [e]) (by simp [parts])⟩
+    obtain ⟨paired, returned⟩ := h.received e (h.schedule.occurrences.1 (by rw [parts]; simp)) r heard
+    exact (EST.Out.ok.inj ((paired.client (h.compared prior e tail parts)).symm.trans returned)).1
 
 /-- The accepting occurrence at its actual position in the chosen order,
 with its decoded arguments, backend effect and installed handler output. -/
@@ -126,13 +119,9 @@ public theorem origin {cut : List Event} {scope trigger : ByteArray} {run : Run 
   rw [cmd] at request compare fresh
   let i := (h.site e.start).handler
   obtain ⟨answer, finish, port, response⟩ := ensure_outcome (i := i) request
-  refine ⟨request, answer, finish, ?_, ?_, response⟩
-  · cases answer with
-    | error e => rw [EIO.toBaseIO_eq_error.mpr port]
-    | ok r => rw [EIO.toBaseIO_eq_ok.mpr port]
-  · cases answer with
-    | error cause => exact .inr ⟨cause, rfl⟩
-    | ok reply => exact .inl (congrArg Except.ok ((compare reply _ port).symm.trans fresh))
+  refine ⟨request, answer, finish,
+    by cases answer with | error _ => exact EIO.toBaseIO_eq_error.mpr port | ok _ => exact EIO.toBaseIO_eq_ok.mpr port,
+    by cases answer with | error cause => exact .inr ⟨cause, rfl⟩ | ok reply => exact .inl (congrArg Except.ok ((compare reply _ port).symm.trans fresh)), response⟩
 
 /-- A delivered acceptance or replay identifies the retained run and its
 original accepting occurrence. Only a fresh acceptance fixes this call's candidate. -/
@@ -219,14 +208,9 @@ public theorem page {after : UInt64} {limit : Nat} {found : Array Entry}
   have same := applied found (exchange.provider visible)
   refine ⟨same, ?_⟩
   rw [same, observe, _root_.Hydra.Semantics.KeysetScan.page]
-  have width : min limit Grpc.maxPageSize = 0 ↔ limit = 0 := by
-    unfold Grpc.maxPageSize
-    omega
-  constructor
-  · simp [← Array.toList_inj, List.take_eq_nil_iff, width, _root_.Hydra.Semantics.KeysetScan.pending, List.filter_eq_nil_iff]
-  · intro row member
-    have selected := List.mem_of_mem_take (by simpa only [List.mem_toArray] using member)
-    exact cut.source (List.mem_filter.mp selected).1
+  have width : min limit Grpc.maxPageSize = 0 ↔ limit = 0 := by unfold Grpc.maxPageSize; omega
+  exact ⟨by simp [← Array.toList_inj, List.take_eq_nil_iff, width, _root_.Hydra.Semantics.KeysetScan.pending, List.filter_eq_nil_iff],
+    fun row member => cut.source (List.mem_filter.mp (List.mem_of_mem_take (by simpa only [List.mem_toArray, _root_.Hydra.Semantics.KeysetScan.pending] using member))).1⟩
 
 /-- Once a Latest cut is protected, a later authoritative Page restricted
 to its cursor recovers the exact page at that cut despite intervening calls. -/
@@ -282,23 +266,15 @@ public theorem transfer {prior tail : List Event} {e : Event}
   intro answer i
   have selected : e ∈ h.order := by rw [place]; simp
   have compare := h.compared prior e tail place
-  refine ⟨?_, ?_, ?_⟩
-  · intro r heard
-    obtain ⟨paired, visible⟩ := h.received e (h.schedule.occurrences.1 selected) r heard
-    exact (EST.Out.ok.inj ((paired.client compare).symm.trans visible)).1
+  refine ⟨fun r heard => let ⟨paired, visible⟩ := h.received e (h.schedule.occurrences.1 selected) r heard
+      (EST.Out.ok.inj ((paired.client compare).symm.trans visible)).1, ?_, ?_⟩
   · obtain ⟨actual, finish, backend, handler⟩ := ensure_outcome (i := i) (h.admitted e selected)
-    refine ⟨actual, finish, ?_, ?_, handler⟩
-    · cases actual with
-      | error err => rw [EIO.toBaseIO_eq_error.mpr backend]
-      | ok result => rw [EIO.toBaseIO_eq_ok.mpr backend]
-    · cases actual with
-      | error err => exact .inr ⟨err, rfl⟩
-      | ok result => exact .inl (congrArg Except.ok (compare _ _ backend).symm)
+    exact ⟨actual, finish,
+      by cases actual with | error _ => exact EIO.toBaseIO_eq_error.mpr backend | ok _ => exact EIO.toBaseIO_eq_ok.mpr backend,
+      by cases actual with | error err => exact .inr ⟨err, rfl⟩ | ok result => exact .inl (congrArg Except.ok (compare _ _ backend).symm), handler⟩
   · obtain ⟨found, read, visible⟩ := exchange.client
-    refine ⟨found, visible, ?_, fun run hit => (cut.lookup exchange applied).2 run (hit ▸ visible)⟩
-    rw [applied _ read]
-    have kept := covered.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)
-    exact after_register (by simpa using kept.map (fun e : Event => e.call))
+    exact ⟨found, visible, by rw [applied _ read]; exact after_register (by simpa using (covered.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)).map (fun e : Event => e.call)),
+      fun run hit => (cut.lookup exchange applied).2 run (hit ▸ visible)⟩
 
 end Cut
 
@@ -358,16 +334,13 @@ public theorem register {submission candidate : ByteArray}
     plan.allows scope ∧ ∃ answer, backend.ensure scope trigger submission candidate u = .ok answer v ∧
       Grpc.encodeRegistration authority scope trigger answer = .ok body := by
   let port := Grpc.restrictScopes plan.allows backend
-  obtain ⟨answer, finish, portCall, reply⟩ := ensure_outcome (i := ⟨port, bytes, u⟩) valid
-  change Grpc.registerHandler authority port bytes u = _ at sent
-  rw [reply] at sent
+  obtain ⟨answer, _, portCall, reply⟩ := ensure_outcome (i := ⟨port, bytes, u⟩) valid
+  change Grpc.registerHandler authority port bytes u = _ at sent; rw [reply] at sent
   cases answer with
   | error e => cases sent
   | ok result =>
-    simp only [Grpc.registrationResponse] at sent
-    split at sent <;> cases sent
-    obtain ⟨allowed, call⟩ := guarded (plan := plan) (scope := scope)
-      (backend.ensure scope trigger submission candidate) portCall
+    simp only [Grpc.registrationResponse] at sent; split at sent <;> cases sent
+    obtain ⟨allowed, call⟩ := guarded (plan := plan) (scope := scope) (backend.ensure scope trigger submission candidate) portCall
     exact ⟨allowed, result, call, by assumption⟩
 
 private theorem guarded_read {act : IO α} {P : Prop}

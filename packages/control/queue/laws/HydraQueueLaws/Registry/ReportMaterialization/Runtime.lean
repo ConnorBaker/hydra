@@ -225,9 +225,8 @@ private theorem append_prefix {tail : List (ReportAt Event)} {z w : Table × Lis
     · contradiction
     · refine List.IsPrefix.trans ?_ (ih fold)
       unfold appendRow at h
-      cases e : Core.selectRow observe attempt z.1 ⟨row.ordinal, interpret row.report⟩ <;> rw [e] at h
-      · contradiction
-      · cases h; exact List.prefix_append _ _
+      cases e : Core.selectRow observe attempt z.1 ⟨row.ordinal, interpret row.report⟩ <;> rw [e] at h <;>
+        [contradiction; (cases h; exact List.prefix_append _ _)]
 
 /-- The retried classifier starts with exactly the earlier requests,
 the unanswered occurrence and the remaining selections of its row.
@@ -387,9 +386,8 @@ private theorem insertRow_spec {upper : Nat} {state next : Model} {row : Row} (o
   | none =>
     by_cases room : state.next < upper ∧ state.next < UInt64.size
     · have alloc := state.ensure_fresh upper chosen h room; simp [insertRow, h, alloc] at ok; obtain ⟨rfl, rfl⟩ := ok
-      refine ⟨alloc, rfl, room.1, rfl, fun item key => ?_⟩
-      obtain ⟨origin, _, _⟩ := item; obtain ⟨selected, _, _⟩ := chosen
-      by_cases e : origin = selected <;> simp [recorded, h, e, and_assoc, eq_comm]
+      refine ⟨alloc, rfl, room.1, rfl, fun ⟨origin, _, _⟩ _ => ?_⟩
+      cases chosen with | mk selected _ _ => by_cases e : origin = selected <;> simp [recorded, h, e, and_assoc, eq_comm]
     · simp [insertRow, h, state.ensure_exhausted upper chosen h room] at ok
 
 private theorem reconstruction (upper first : Nat) (rows : List Row) (final : Model) (range : first ≤ upper)

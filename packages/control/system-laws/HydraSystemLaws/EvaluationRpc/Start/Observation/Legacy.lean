@@ -14,38 +14,7 @@ open Hydra.Transport.Proto.WireRoundtrip
 open Hydra.Evaluator.Grpc.Start.Core
 open Hydra.WP Std.WP
 
-export Core (Submission Invocation Received Entry Exchange admission retryObservation)
-
 variable {s t : World} {endpoint : Endpoint}
-
-theorem endpoint_callCheckedBefore_framed {spec : Hydra.Transport.Grpc.UnaryEndpoint} {deadline : Nat}
-    {request : ByteArray} {resolve : Hydra.Transport.Grpc.AddressResolver} {result : _root_.Grpc.CallResult}
-    (ok : endpoint.callCheckedBefore spec deadline request resolve s = .ok (.ok result) t) :
-    Hydra.Transport.Grpc.Framed spec.maxReplyBytes result :=
-  Core.endpoint_callCheckedBefore_framed ok
-
-theorem checked_call_ok {call : Endpoint → Nat → ByteArray → IO (Except String _root_.Grpc.CallResult)}
-    {deadline : Nat} {bytes : ByteArray} {result : _root_.Grpc.CallResult}
-    (ok : call endpoint deadline bytes s = .ok (.ok result) t) :
-    (fun x => call endpoint deadline x >>= IO.ofExcept) bytes s = .ok result t :=
-  Core.checked_call_ok ok
-
-theorem beginReply_inv {worker : Service} {request : Request}
-    {expectedBinding operation : Option ByteArray} {encode : Admission → ByteArray}
-    {bytes : ByteArray} {status : _root_.Grpc.Status}
-    (ok : beginReply worker request expectedBinding operation encode s = .ok (bytes, status) t) :
-    (status.code = .ok → ∃ a, worker.start request expectedBinding operation s = .ok (.ok a) t ∧ encode a = bytes) ∧
-    (status.code = .notFound → worker.start request expectedBinding operation s = .ok (.error .unknownProfile) t) ∧
-    (status.code = .failedPrecondition →
-      worker.start request expectedBinding operation s = .ok (.error .bindingMismatch) t ∨
-      worker.start request expectedBinding operation s = .ok (.error .bindingConflict) t) ∧
-    (status.code = .unavailable → ∃ cause, worker.start request expectedBinding operation s = .error cause t) :=
-  Core.beginReply_inv ok
-
-theorem unknownProfile_heard {i : Invocation} {q : Submission} {prior : Entry}
-    (absent : (i.worker.profileBinding? q.request.profile).toOption.join = none) :
-    i.heard q prior prior q.logical (.refused .unknownProfile) :=
-  Core.unknownProfile_heard absent
 
 private theorem encodeReply_size_le {q : Submission} (a : Admission)
     (hkey : Profiles.validKey q.request.profile = true)
@@ -57,7 +26,6 @@ private theorem encodeReply_size_le {q : Submission} (a : Admission)
   have hs2NE := toString_uint64_isEmpty q.request.attempt.number
   have hs1Sz := toString_uint64_utf8ByteSize_le q.request.attempt.invocation
   have hs2Sz := toString_uint64_utf8ByteSize_le q.request.attempt.number
-  have hcode : (match a with | .admitted => (1 : UInt32) | .existing => 2) ≠ 0 := by cases a <;> decide
   have hl1 := varint_size_le_1 (toString q.request.attempt.invocation).toUTF8.size.toUInt64
     (by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega)
   have hl2 := varint_size_le_1 (toString q.request.attempt.number).toUTF8.size.toUInt64
@@ -67,122 +35,86 @@ private theorem encodeReply_size_le {q : Submission} (a : Admission)
   have hl5' := varint_size_le_1 (Nat.toUInt64 32) (by decide)
   have h1s := varint_size_le_1 (1 : UInt32).toUInt64 (by decide)
   have h2s := varint_size_le_1 (2 : UInt32).toUInt64 (by decide)
-  unfold encodeReply
-  rw [startReply_encode_active_eq _ hs1NE hs2NE hkeyNE hcode hopNE]
-  simp only [Option.getD_some, ByteArray.size_append, encodeString_size, encodeUInt32_size,
-    encodeBytes_size, ByteArray.size_empty, Nat.zero_add,
-    encodeKey_size_eq_one 1 .lengthDelimited (by decide),
-    encodeKey_size_eq_one 2 .lengthDelimited (by decide),
-    encodeKey_size_eq_one 3 .lengthDelimited (by decide),
-    encodeKey_size_eq_one 4 .varint (by decide),
-    encodeKey_size_eq_one 5 .lengthDelimited (by decide), hopSz]
-  change _ ≤ 512
-  cases a <;> dsimp only <;> omega
+  cases a <;>
+  · simp only [encodeReply, hydra_evaluator_v1.StartReply.encode,
+      Hydra.Transport.Proto.ProtoSchema.MessageIso.encode,
+      hydra_evaluator_v1.StartReply.iso, hydra_evaluator_v1.StartReply.schema,
+      Hydra.Transport.Proto.ProtoSchema.encodeSchema,
+      Hydra.Transport.Proto.ProtoSchema.encodeSchemaAux,
+      Hydra.Transport.Proto.ProtoSchema.encodeField,
+      Hydra.Transport.Proto.ProtoSchema.shouldEmit,
+      Hydra.Transport.Proto.ProtoSchema.ScalarKind.isDefault,
+      Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne,
+      Bool.false_or, Bool.not_false, Option.getD_some,
+      hs1NE, hs2NE, hkeyNE, hopNE, ↓reduceIte, show ((1 : UInt32) == 0) = false by decide,
+      show ((2 : UInt32) == 0) = false by decide]
+    rw [encodeBytes_eq_append _ 5, encodeUInt32_eq_append _ 4,
+      encodeString_eq_append _ 3, encodeString_eq_append _ 2]
+    simp only [ByteArray.size_append, encodeString_size, encodeUInt32_size,
+      encodeBytes_size, ByteArray.size_empty, Nat.zero_add,
+      encodeKey_size_eq_one 1 .lengthDelimited (by decide),
+      encodeKey_size_eq_one 2 .lengthDelimited (by decide),
+      encodeKey_size_eq_one 3 .lengthDelimited (by decide),
+      encodeKey_size_eq_one 4 .varint (by decide),
+      encodeKey_size_eq_one 5 .lengthDelimited (by decide), hopSz]
+    change _ ≤ 512
+    omega
 
 /-- Validated attributed Start inputs and both possible replies round trip
-through the pinned protobuf and strict wire codecs without a runtime self-decode. -/
+through the pinned protobuf and canonical wire codecs without a runtime self-decode. -/
 private theorem Submission.codec_of_valid {q : Submission}
     (hbind : q.binding.isEmpty = false)
     (hop : Profiles.validOperation q.operation = true)
     (hkey : Profiles.validKey q.request.profile = true)
     (hsize : q.bytes.size ≤ maxRequestBytes) : q.Codec := by
-  obtain ⟨hkeyNE, hkeySz⟩ := validKey_props hkey
-  obtain ⟨hopSz, hopNE⟩ := validOperation_props hop
-  have hs1NE := toString_uint64_isEmpty q.request.attempt.invocation
-  have hs2NE := toString_uint64_isEmpty q.request.attempt.number
-  have hs1Sz := toString_uint64_utf8ByteSize_le q.request.attempt.invocation
-  have hs2Sz := toString_uint64_utf8ByteSize_le q.request.attempt.number
-  have hu32 : UInt32.size = 4294967296 := rfl
-  have hmax : maxRequestBytes = 65536 := rfl
-  have hreqEq : q.bytes =
-      Proto.Wire.encodeString ByteArray.empty 1 (toString q.request.attempt.invocation) ++
-      Proto.Wire.encodeString ByteArray.empty 2 (toString q.request.attempt.number) ++
-      Proto.Wire.encodeString ByteArray.empty 3 q.request.profile ++
-      Proto.Wire.encodeBytes ByteArray.empty 4 q.binding ++
-      Proto.Wire.encodeBytes ByteArray.empty 5 q.operation :=
-    startRequest_encode_active_eq _ hs1NE hs2NE hkeyNE hbind hopNE
-  have hbindSz32 : q.binding.size < UInt32.size := by
-    have : q.binding.size ≤ q.bytes.size := by
-      rw [hreqEq]; simp only [ByteArray.size_append, encodeBytes_size]; omega
-    omega
+  have ⟨hkeyNE, _⟩ := validKey_props hkey
+  have ⟨_, hopNE⟩ := validOperation_props hop
   constructor
-  · have hstrict := decodeStrict_req5
-      (toString q.request.attempt.invocation) (toString q.request.attempt.number)
-      q.request.profile q.binding q.operation maxRequestBytes "evaluation start"
-      (by rw [hu32]; omega) (by rw [hu32]; omega) (by rw [hu32]; omega) hbindSz32 (by rw [hu32]; omega)
-      (by rwa [← hreqEq])
-    have hwire := startRequest_decode_encode
+  · let reqMsg : hydra_evaluator_v1.StartRequest :=
       ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
         q.request.profile, q.binding, q.operation⟩
-      (Nat.lt_of_le_of_lt hsize (by decide))
+    have hcanon := Hydra.Transport.Proto.Strict.decodeCanonical_encode
+      (message := "noncanonical evaluation start request")
+      (startRequest_decode_encode reqMsg (Nat.lt_of_le_of_lt hsize (by decide)))
     unfold decodeRequest
-    rw [hreqEq, hstrict]
-    simp only [bind, Except.bind, pure, Except.pure]
-    have hqbytes : q.bytes = hydra_evaluator_v1.StartRequest.encode
-        ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
-          q.request.profile, q.binding, q.operation⟩ := rfl
-    rw [← hreqEq, hqbytes, hwire]
-    have hf4 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, (toString q.request.attempt.invocation).toUTF8⟩,
-        ⟨2, .lengthDelimited, (toString q.request.attempt.number).toUTF8⟩,
-        ⟨3, .lengthDelimited, q.request.profile.toUTF8⟩,
-        ⟨4, .lengthDelimited, q.binding⟩, ⟨5, .lengthDelimited, q.operation⟩] 4 = some q.binding := by
-      rw [fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
-        fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h)),
-        fieldBytes?_cons_skip _ _ 4 (.inl (by intro h; cases h))]
-      exact fieldBytes?_cons_match _ _ 4 rfl rfl
-    have hf5 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, (toString q.request.attempt.invocation).toUTF8⟩,
-        ⟨2, .lengthDelimited, (toString q.request.attempt.number).toUTF8⟩,
-        ⟨3, .lengthDelimited, q.request.profile.toUTF8⟩,
-        ⟨4, .lengthDelimited, q.binding⟩, ⟨5, .lengthDelimited, q.operation⟩] 5 = some q.operation := by
-      rw [fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
-        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
-        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
-        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h))]
-      exact fieldBytes?_cons_match _ _ 5 rfl rfl
-    simp only [hkey, ↓reduceIte, identifier,
-      canonicalUInt64_toString q.request.attempt.invocation "start identifier",
-      canonicalUInt64_toString q.request.attempt.number "start identifier",
-      hf4, hf5, hop, Option.any_some, Bool.not_false, hbind, Bool.and_self]
+    change (do
+      unless q.bytes.size ≤ maxRequestBytes do throw "evaluation start request exceeds its size limit"
+      let wire ← Hydra.Transport.Proto.Strict.decodeCanonical
+        hydra_evaluator_v1.StartRequest.decode hydra_evaluator_v1.StartRequest.encode
+        (hydra_evaluator_v1.StartRequest.encode reqMsg) "noncanonical evaluation start request"
+      unless Profiles.validKey wire.profile do throw "invalid evaluation profile key"
+      let request : Request := ⟨⟨← identifier wire.invocation, ← identifier wire.attempt⟩, wire.profile⟩
+      let expectedBinding := if wire.expected_binding.isEmpty then none else some wire.expected_binding
+      let operation := if wire.operation.isEmpty then none else some wire.operation
+      if let some token := operation then
+        unless Profiles.validOperation token && expectedBinding.isSome do
+          throw "attributed evaluation start requires a registration token and an expected profile binding"
+      return (request, expectedBinding, operation)) = _
+    simp only [hsize, ↓reduceIte, hcanon, bind, Except.bind, pure, Except.pure, reqMsg, hkey,
+      identifier, canonicalUInt64_toString, hbind, hopNE, Bool.false_eq_true, hop,
+      Option.isSome_some, Bool.and_self]
   · intro a
-    let code : UInt32 := match a with | .admitted => 1 | .existing => 2
-    have hcodeNE : code ≠ 0 := by cases a <;> decide
-    have hrepEq : encodeReply q.request a (some q.operation) =
-        Proto.Wire.encodeString ByteArray.empty 1 (toString q.request.attempt.invocation) ++
-        Proto.Wire.encodeString ByteArray.empty 2 (toString q.request.attempt.number) ++
-        Proto.Wire.encodeString ByteArray.empty 3 q.request.profile ++
-        Proto.Wire.encodeUInt32 ByteArray.empty 4 code ++
-        Proto.Wire.encodeBytes ByteArray.empty 5 q.operation :=
-      startReply_encode_active_eq _ hs1NE hs2NE hkeyNE hcodeNE hopNE
-    have hrepSz := encodeReply_size_le a hkey hop
-    have hstrict := decodeStrict_reply5
-      (toString q.request.attempt.invocation) (toString q.request.attempt.number)
-      q.request.profile code q.operation maxReplyBytes "evaluation start"
-      (by rw [hu32]; omega) (by rw [hu32]; omega) (by rw [hu32]; omega) (by rw [hu32]; omega)
-      (by rwa [← hrepEq])
-    have hwire := startReply_decode_encode
-      ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
-        q.request.profile, code, q.operation⟩
-      (Nat.lt_of_le_of_lt hrepSz (by decide))
-    unfold decodeReply
-    rw [hrepEq, hstrict]
-    simp only [bind, Except.bind]
-    have hrepEnc : encodeReply q.request a (some q.operation) =
-        hydra_evaluator_v1.StartReply.encode
-          ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
-            q.request.profile, code, q.operation⟩ := by cases a <;> rfl
-    rw [← hrepEq, hrepEnc, hwire]
-    have hf5 : Proto.Wire.fieldBytes? #[⟨1, .lengthDelimited, (toString q.request.attempt.invocation).toUTF8⟩,
-        ⟨2, .lengthDelimited, (toString q.request.attempt.number).toUTF8⟩,
-        ⟨3, .lengthDelimited, q.request.profile.toUTF8⟩,
-        ⟨4, .varint, Proto.Wire.encodeVarint ByteArray.empty code.toUInt64⟩,
-        ⟨5, .lengthDelimited, q.operation⟩] 5 = some q.operation := by
-      rw [fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
-        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
-        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h)),
-        fieldBytes?_cons_skip _ _ 5 (.inl (by intro h; cases h))]
-      exact fieldBytes?_cons_match _ _ 5 rfl rfl
-    simp only [hf5, beq_self_eq_true, Bool.and_self, ↓reduceIte]
-    cases a <;> rfl
+    have hrepSz : (encodeReply q.request a (some q.operation)).size ≤ maxReplyBytes :=
+      encodeReply_size_le a hkey hop
+    cases a
+    · simp only [encodeReply, Option.getD_some] at hrepSz ⊢
+      let repMsg : hydra_evaluator_v1.StartReply :=
+        ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
+          q.request.profile, 1, q.operation⟩
+      have hwire := startReply_decode_encode repMsg (Nat.lt_of_le_of_lt hrepSz (by decide))
+      unfold decodeReply
+      simp only [encodeReply, Option.getD_some, hrepSz, ↓reduceIte, hwire, bind, Except.bind,
+        decodeAdmission, hkeyNE, Option.all_some, hopNE, Bool.not_false, beq_self_eq_true, Bool.and_self,
+        pure, Except.pure, repMsg]
+    · simp only [encodeReply, Option.getD_some] at hrepSz ⊢
+      let repMsg : hydra_evaluator_v1.StartReply :=
+        ⟨toString q.request.attempt.invocation, toString q.request.attempt.number,
+          q.request.profile, 2, q.operation⟩
+      have hwire := startReply_decode_encode repMsg (Nat.lt_of_le_of_lt hrepSz (by decide))
+      unfold decodeReply
+      simp only [encodeReply, Option.getD_some, hrepSz, ↓reduceIte, hwire, bind, Except.bind,
+        decodeAdmission, hkeyNE, Option.all_some, hopNE, Bool.not_false, beq_self_eq_true, Bool.and_self,
+        pure, Except.pure, repMsg]
 
 /-- Either this client rejected its own input or this particular request
 and both possible replies round trip through the pinned codecs. -/

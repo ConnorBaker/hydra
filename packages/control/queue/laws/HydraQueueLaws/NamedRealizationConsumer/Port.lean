@@ -7,7 +7,7 @@ public import HydraWorker.ReservationScope.Core
 public import HydraFoundationProof.WP
 public import Mathlib.Order.Filter.AtTopBot.Basic
 public import Mathlib.Data.Finset.Basic
-public import Std.Data.HashMap
+public import Std.Data.ExtTreeMap
 
 /-! Backend-neutral named realization consumer ports (`VerifiedClient`,
 `PreparedRowVisit`, and `ColdScan`). Concrete adapters (SQLite, PostgreSQL,
@@ -58,7 +58,7 @@ public structure PreparedRowVisit (K : Type) where
   /-- Configured worker routes. -/
   realizationWorkers : Config → Array Route
   /-- Open transport clients indexed by claimant. -/
-  openClients : Config → (Route → ScopedTransport) → Except String (Std.HashMap UInt64 ScopedTransport)
+  openClients : Config → (Route → ScopedTransport) → Except String (Std.ExtTreeMap UInt64 ScopedTransport compare)
   /-- Client map key completeness and uniqueness. -/
   client_keys : ∀ {config connect clients},
     openClients config connect = .ok clients →
@@ -95,7 +95,7 @@ public structure PreparedRowVisit (K : Type) where
     ∃ d ≤ delay s target start cut, Read s (start + d) ∧ target ∈ rows s (start + d)
   /-- Alternating service over recurring matching windows yields recurring contacts. -/
   recurring_pairs : ∀ {s : Scan} {target : Row}
-    {connect : Route → ScopedTransport} {clients : Std.HashMap UInt64 ScopedTransport}
+    {connect : Route → ScopedTransport} {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
     {available : Nat → Bool},
     Authentic s target →
     openClients (scanConfig s) connect = .ok clients →

@@ -212,17 +212,6 @@ end
 
 end Hydra.Scheduler.Grpc.Routes
 
-namespace Hydra.Scheduler.Grpc.Unary
-
-open Envelope (Limits)
-open Upload.Server (Planner)
-open _root_.Grpc (Server Status)
-open Hydra.Transport.Grpc (AddressResolver)
-open Hydra.WP Std.WP
-open scoped Hydra.WP
-
-end Hydra.Scheduler.Grpc.Unary
-
 namespace Hydra.Scheduler.Grpc.Channel
 
 open Hydra.Protocol

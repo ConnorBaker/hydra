@@ -21,21 +21,6 @@ open Std.WP
 section
 set_option experimental.vcgen true
 
-private theorem BlobCalls.all {Ext : Type} {r : Hydra.Evaluator.ReportRanges.Request}
-    {read : Nat → Ext → IO (Except ε (Hydra.Evaluator.ReportRanges.Fragment × Ext))}
-    {initialExt ext : Ext} {s after : World} {fs : List Hydra.Evaluator.ReportRanges.Fragment} {sess : Hydra.Evaluator.ReportRanges.Session r}
-    {P : Hydra.Evaluator.ReportRanges.Fragment → Prop}
-    (step : ∀ {prior : Hydra.Evaluator.ReportRanges.Session r} {next f prevExt nextExt w0 w1},
-      Hydra.Evaluator.ReportRanges.Returns (read prior.bytes.size prevExt) w0 (.ok (f, nextExt)) w1 →
-      prior.accept f = some next → P f)
-    (bc : Hydra.Evaluator.ReportRanges.BlobCalls r read initialExt s fs sess ext after) : ∀ f ∈ fs, P f := by
-  induction bc with
-  | start => simp
-  | @step _ _ f _ _ _ _ _ _ ret acc ih =>
-    intro g mem; rcases List.mem_cons.mp mem with rfl | prev
-    · exact step ret acc
-    · exact ih g prev
-
 namespace Hydra.Evaluator.Grpc.Qualified
 open PageWire
 open ReportRanges (World Returns)
@@ -166,13 +151,13 @@ private theorem callBlobM_run_eq {endpoint : Endpoint} {deadline : Nat} {authori
   congr 2; funext x; cases x with | error => rfl | ok p =>
     dsimp only [ExceptT.bindCont, ExceptT.run_mk]; rw [ReaderT.run_bind]; dsimp only [ReaderT.run_pure]; rw [ExceptT.run_bind]
     dsimp only [ReaderT.run, ExceptT.run_mk]; cases decodeBlobPayload attempt query offset budget p.2 <;> simp [Except.mapError, Except.map]
-private theorem decoded_of_callBlobM {endpoint : Endpoint} {deadline : Nat} {id : JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} {s t : World} {echo : Option String} {payload : BlobPayload}
+/-- Decode a successful stateful range pull step into `DecodedBlob`. -/
+private theorem callBlobM_ok {endpoint : Endpoint} {deadline : Nat} {id : JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} {s t : World} {echo : Option String} {payload : BlobPayload}
     (ok : Returns ((callBlobM attempt query offset budget).run ⟨endpoint, deadline, some id⟩) s (.ok (echo, payload)) t) : DecodedBlob endpoint deadline id attempt query offset budget s t echo payload := by
   unfold Returns at ok; rw [callBlobM_run_eq] at ok; obtain ⟨_ | ⟨echo', bytes⟩, _, hCall, hRest⟩ := EIO.bind_ok ok
   · cases (EIO.pure_ok hRest).1
-  · dsimp only [ExceptT.bindCont] at hRest; cases hd : decodeBlobPayload attempt query offset budget bytes with
-    | error => simp [hd, Except.mapError, Except.map] at hRest; cases (EIO.pure_ok hRest).1
-    | ok _ => simp [hd, Except.mapError, Except.map] at hRest; obtain ⟨hp, rfl⟩ := EIO.pure_ok hRest; cases hp; exact ⟨bytes, hCall, hd⟩
+  · dsimp only [ExceptT.bindCont] at hRest; cases hd : decodeBlobPayload attempt query offset budget bytes <;> simp [hd, Except.mapError, Except.map, EIO.pure_eq] at hRest
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hRest; exact ⟨bytes, hCall, hd⟩
 private theorem callBlobM_error {endpoint : Endpoint} {deadline : Nat} {id : JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} {s t : World} {err : ReadError}
     (failed : Returns (callRead endpoint deadline .blob (some id) (encodeBlobRequest attempt query offset maxChunkBytes)) s (.error err) t) : (callBlobM attempt query offset budget).run ⟨endpoint, deadline, some id⟩ s = .ok (.error err) t := by
   rw [callBlobM_run_eq, EIO.bind_of_ok _ failed]; exact EIO.pure_eq _ t
@@ -183,6 +168,15 @@ private theorem try_callBlobM_ok {α : Type} {act : ReadM α} {h : ReadError →
   cases res with
   | error e => obtain ⟨err, he⟩ := throws e; simp [he] at rest; cases (EIO.pure_ok rest).1
   | ok a => obtain ⟨hv, rfl⟩ := EIO.pure_ok rest; cases hv; exact r
+/-- Unpack a validated `BlobQuery` association proof into the server identity, both budget validations, and the `BlobMatch` witness. -/
+private theorem associated_arm {endpoint : Endpoint} {deadline : Nat} {server id : JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery}
+    {offset clientBudget serverBudget : Nat} {base : _root_.Grpc.Server} {handlers : BlobHandlers} {s t : World} {echo : Option String} {payload : BlobPayload}
+    (paired : PairedBlob endpoint deadline id attempt query offset clientBudget base handlers server serverBudget)
+    (decoded : DecodedBlob endpoint deadline id attempt query offset clientBudget s t echo payload)
+    {P : Prop} (k : server = id → validateBlobPayload attempt query offset maxChunkBytes clientBudget payload = .ok () →
+      validateBlobPayload attempt query offset maxChunkBytes serverBudget payload = .ok () →
+      BlobMatch handlers attempt offset serverBudget payload query → P) : P := by
+  obtain ⟨same, vc, vs, hm⟩ := associated_blob paired decoded; exact k same vc vs hm
 
 end Hydra.Evaluator.Grpc.Qualified
 
@@ -197,8 +191,6 @@ public def Decoded (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority
 public def Paired (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal clientBudget : Nat) (base : _root_.Grpc.Server)
     (handlers : BlobHandlers) (reader : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)) (server : JournalAuthority.Id) (serverBudget : Nat) : Prop :=
   handlers.report? = some reader ∧ ∀ offset, Qualified.PairedBlob endpoint deadline id attempt (.report ordinal) offset clientBudget base handlers server serverBudget
-/-- Keep occurrences, even when several fragments have equal payloads. -/
-public def covering (i : Nat) (fs : List Fragment) : List Fragment := ReportRanges.BlobRange.covering (·.chunk.offset) (·.chunk.bytes) i fs.reverse
 
 section
 variable {endpoint : Endpoint} {deadline ordinal clientBudget serverBudget : Nat} {attempt : Journal.Attempt} {id server : JournalAuthority.Id}
@@ -213,12 +205,13 @@ private theorem decoded_of_callBlob {offset : Nat} {s t : World} {f : Fragment} 
   rw [client] at ok; unfold Returns at ok; dsimp only at ok; rw [ReaderT.run_bind] at ok; change ExceptT.run (m := IO) _ s = _ at ok; rw [ExceptT.run_bind] at ok
   obtain ⟨_ | ⟨echo', pay⟩, _, hCall, hRest⟩ := EIO.bind_ok ok; · cases (EIO.pure_ok hRest).1
   cases pay with
-  | report c => dsimp only [ReaderT.run, ExceptT.run_mk] at hRest; obtain ⟨hf, rfl⟩ := EIO.pure_ok hRest; cases hf; exact Qualified.decoded_of_callBlobM hCall
+  | report c => dsimp only [ReaderT.run, ExceptT.run_mk] at hRest; obtain ⟨hf, rfl⟩ := EIO.pure_ok hRest; cases hf; exact Qualified.callBlobM_ok hCall
   | openSource _ | terminal _ | record _ => dsimp only at hRest; rw [ReaderT.run_throw, ExceptT.run_throw] at hRest; cases (EIO.pure_ok hRest).1
 /-- A decoded native success corresponds to the `report?` callback on the same attempt, ordinal and offset. -/
 public theorem associated {offset : Nat} {s t : World} {f : Fragment} (paired : Paired endpoint deadline id attempt ordinal clientBudget base handlers reader server serverBudget) (client : Fallback.UsesClient endpoint deadline (some id) attempt ordinal read clientBudget) (ok : Returns (read offset) s (.ok f) t) :
-    server = id ∧ f.chunk.header.size ≤ clientBudget ∧ f.chunk.header.size ≤ serverBudget ∧ ∃ a b, Returns (reader attempt ordinal offset maxChunkBytes maxMetadataBytes) a (.chunk f.chunk) b := by
-  obtain ⟨same, vc, vs, _, _, a, b, hrep, hpay, invoked⟩ := Qualified.associated_blob (paired.2 offset) (decoded_of_callBlob client ok); cases hpay; rw [paired.1] at hrep; cases hrep; exact ⟨same, fits vc, fits vs, a, b, invoked⟩
+    server = id ∧ f.chunk.header.size ≤ clientBudget ∧ f.chunk.header.size ≤ serverBudget ∧ ∃ a b, Returns (reader attempt ordinal offset maxChunkBytes maxMetadataBytes) a (.chunk f.chunk) b :=
+  Qualified.associated_arm (paired.2 offset) (decoded_of_callBlob client ok) fun same vc vs ⟨_, _, a, b, hrep, hpay, inv⟩ => by
+    cases hpay; rw [paired.1] at hrep; cases hrep; exact ⟨same, fits vc, fits vs, a, b, inv⟩
 
 end
 end Hydra.Evaluator.Grpc.Chunk
@@ -236,9 +229,6 @@ public def Decoded (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority
 public def Paired (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal clientBudget : Nat) (base : _root_.Grpc.Server)
     (handlers : BlobHandlers) (reader : Journal.BlobChunks Journal.OpenSourceHeader Empty) (server : JournalAuthority.Id) (serverBudget : Nat) : Prop :=
   handlers.openSource? = some reader ∧ ∀ offset, Qualified.PairedBlob endpoint deadline id attempt (.openSource ordinal) offset clientBudget base handlers server serverBudget
-/-- Each served slice at this open frontier reflects the protected source. -/
-public def Slices (reader : Journal.BlobChunks Journal.OpenSourceHeader Empty) (attempt : Journal.Attempt) (ordinal serverBudget : Nat) (snapshot source : ByteArray) : Prop :=
-  ∀ offset a c b, Returns (reader attempt ordinal offset maxChunkBytes serverBudget) a (.chunk c) b → c.header.snapshot = snapshot → c.header.sourceSize = source.size ∧ c.bytes = source.extract offset (offset + maxChunkBytes)
 
 section
 variable {endpoint : Endpoint} {deadline ordinal clientBudget : Nat} {attempt : Journal.Attempt} {id : JournalAuthority.Id} {absent : _root_.Grpc.Status}
@@ -251,8 +241,9 @@ private theorem checked {offset budget : Nat} {c : Journal.OpenSourceChunk} (val
 /-- One decoded open-source slice came from the paired reader at that offset. -/
 public theorem associated {serverBudget offset : Nat} {server : JournalAuthority.Id} {base : _root_.Grpc.Server} {handlers : BlobHandlers} {reader : Journal.BlobChunks Journal.OpenSourceHeader Empty}
     {s t : World} {c : Journal.OpenSourceChunk} {echo : Option String} (paired : Paired endpoint deadline id attempt ordinal clientBudget base handlers reader server serverBudget)
-    (decoded : Decoded endpoint deadline id attempt ordinal offset clientBudget s t echo c) : server = id ∧ c.header.sourceSize ≤ clientBudget ∧ c.header.sourceSize ≤ serverBudget ∧ ∃ a b, Returns (reader attempt ordinal offset maxChunkBytes serverBudget) a (.chunk c) b := by
-  obtain ⟨same, vc, vs, _, _, a, b, hop, hpay, invoked⟩ := Qualified.associated_blob (paired.2 offset) decoded; cases hpay; rw [paired.1] at hop; cases hop; exact ⟨same, (checked vc).2.2.2, (checked vs).2.2.2, a, b, invoked⟩
+    (decoded : Decoded endpoint deadline id attempt ordinal offset clientBudget s t echo c) : server = id ∧ c.header.sourceSize ≤ clientBudget ∧ c.header.sourceSize ≤ serverBudget ∧ ∃ a b, Returns (reader attempt ordinal offset maxChunkBytes serverBudget) a (.chunk c) b :=
+  Qualified.associated_arm (paired.2 offset) decoded fun same vc vs ⟨_, _, a, b, hop, hpay, inv⟩ => by
+    cases hpay; rw [paired.1] at hop; cases hop; exact ⟨same, (checked vc).2.2.2, (checked vs).2.2.2, a, b, inv⟩
 /-- Single-step open-source range call adapter wrapped for `pullBlobM`. -/
 public def openRead (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal clientBudget : Nat) (absent : _root_.Grpc.Status) (offset : Nat) (_ : Unit) : IO (Except ReadError (ReportRanges.Fragment × Unit)) := do
   let res ← (do try callBlobM attempt (.openSource ordinal) offset clientBudget catch | .status rpc => throw (ReadError.status (if offset == 0 && (rpc.code == .unimplemented || rpc.code == .notFound) then absent else rpc)) | err => throw err : ReadM _).run ⟨endpoint, deadline, some id⟩
@@ -289,10 +280,6 @@ namespace Hydra.Evaluator.Grpc.TerminalRange
 open PageWire
 open ReportRanges (World Returns Session)
 
-public abbrev State (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count : Nat) := Session ⟨some id.val, attempt, count, maxChunkBytes⟩
-/-- Fragment projection for terminal range chunks. -/
-public def frag (echo : Option String) (c : Journal.TerminalChunk) : ReportRanges.Fragment := ⟨echo, ⟨c.attempt, c.ordinal, c.offset, ⟨c.header.sourceSize + c.header.outcomeSize, c.header.snapshot⟩, none, c.bytes⟩⟩
-
 /-- A qualified terminal call and canonical decode at one byte offset. -/
 public def Decoded (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count offset budget : Nat) (s t : World) (echo : Option String) (c : Journal.TerminalChunk) : Prop :=
   Qualified.DecodedBlob endpoint deadline id attempt (.terminal count) offset budget s t echo (.terminal c)
@@ -300,9 +287,6 @@ public def Decoded (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority
 public def Paired (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count clientBudget : Nat) (base : _root_.Grpc.Server)
     (handlers : BlobHandlers) (reader : Journal.BlobChunks Journal.TerminalHeader Empty) (server : JournalAuthority.Id) (serverBudget : Nat) : Prop :=
   handlers.terminal? = some reader ∧ ∀ offset, Qualified.PairedBlob endpoint deadline id attempt (.terminal count) offset clientBudget base handlers server serverBudget
-/-- Every successful terminal callback serves the split and slice of the retained bytes. -/
-public def Slices (reader : Journal.BlobChunks Journal.TerminalHeader Empty) (attempt : Journal.Attempt) (count serverBudget : Nat) (source outcome : ByteArray) : Prop :=
-  ∀ offset a c b, Returns (reader attempt count offset maxChunkBytes serverBudget) a (.chunk c) b → c.header.sourceSize = source.size ∧ c.header.outcomeSize = outcome.size ∧ c.bytes = (source ++ outcome).extract offset (offset + maxChunkBytes)
 section
 variable {endpoint : Endpoint} {deadline count clientBudget : Nat} {attempt : Journal.Attempt} {id : JournalAuthority.Id}
 
@@ -314,8 +298,9 @@ private theorem fits {offset budget : Nat} {c : Journal.TerminalChunk} (valid : 
 public theorem associated {serverBudget offset : Nat} {server : JournalAuthority.Id} {base : _root_.Grpc.Server} {handlers : BlobHandlers} {reader : Journal.BlobChunks Journal.TerminalHeader Empty}
     {s t : World} {c : Journal.TerminalChunk} {echo : Option String} (paired : Paired endpoint deadline id attempt count clientBudget base handlers reader server serverBudget)
     (decoded : Decoded endpoint deadline id attempt count offset clientBudget s t echo c) :
-    server = id ∧ c.header.sourceSize + c.header.outcomeSize ≤ clientBudget ∧ c.header.sourceSize + c.header.outcomeSize ≤ serverBudget ∧ ∃ a b, Returns (reader attempt count offset maxChunkBytes serverBudget) a (.chunk c) b := by
-  obtain ⟨same, vc, vs, _, _, a, b, hterm, hpay, invoked⟩ := Qualified.associated_blob (paired.2 offset) decoded; cases hpay; rw [paired.1] at hterm; cases hterm; exact ⟨same, fits vc, fits vs, a, b, invoked⟩
+    server = id ∧ c.header.sourceSize + c.header.outcomeSize ≤ clientBudget ∧ c.header.sourceSize + c.header.outcomeSize ≤ serverBudget ∧ ∃ a b, Returns (reader attempt count offset maxChunkBytes serverBudget) a (.chunk c) b :=
+  Qualified.associated_arm (paired.2 offset) decoded fun same vc vs ⟨_, _, a, b, hterm, hpay, inv⟩ => by
+    cases hpay; rw [paired.1] at hterm; cases hterm; exact ⟨same, fits vc, fits vs, a, b, inv⟩
 
 end
 end Hydra.Evaluator.Grpc.TerminalRange
@@ -350,9 +335,9 @@ private theorem checked {attempt : Journal.Attempt} {ordinal offset budget : Nat
 public theorem associated {endpoint : Endpoint} {deadline ordinal clientBudget serverBudget offset : Nat} {attempt : Journal.Attempt} {id server : JournalAuthority.Id} {base : _root_.Grpc.Server} {handlers : BlobHandlers}
     {reader : Journal.Attempt → Nat → Journal.RecordField → Nat → Nat → Nat → IO (Journal.BlobChunkResult Journal.RecordBlobHeader Journal.RecordSeal)} {s t : World} {field : Journal.RecordField} {c : Journal.RecordChunk} {echo : Option String}
     (paired : Paired endpoint deadline id attempt ordinal clientBudget base handlers reader server serverBudget) (decoded : Decoded endpoint deadline id attempt ordinal field offset clientBudget s t echo c) :
-    server = id ∧ c.header.field = field ∧ c.offset = offset ∧ Fits clientBudget c ∧ Fits serverBudget c ∧ ∃ a b, Returns (reader attempt ordinal field offset maxChunkBytes serverBudget) a (.chunk c) b := by
-  obtain ⟨same, vc, vs, _, _, a, b, hrec, hpay, invoked⟩ := Qualified.associated_blob (paired.2 field offset) decoded
-  cases hpay; rw [paired.1] at hrec; cases hrec; obtain ⟨sel, cur, fc⟩ := checked vc; exact ⟨same, sel, cur, fc, (checked vs).2.2, a, b, invoked⟩
+    server = id ∧ c.header.field = field ∧ c.offset = offset ∧ Fits clientBudget c ∧ Fits serverBudget c ∧ ∃ a b, Returns (reader attempt ordinal field offset maxChunkBytes serverBudget) a (.chunk c) b :=
+  Qualified.associated_arm (paired.2 field offset) decoded fun same vc vs ⟨_, _, a, b, hrec, hpay, inv⟩ => by
+    cases hpay; rw [paired.1] at hrec; cases hrec; obtain ⟨sel, cur, fc⟩ := checked vc; exact ⟨same, sel, cur, fc, (checked vs).2.2, a, b, inv⟩
 
 /-- A single protected read, shared by all component cursors. -/
 public structure Pull where
@@ -414,9 +399,10 @@ private theorem compRead_ok {r : Route} {kind : Journal.RecordField} {refused : 
       | some sz =>
         rw [hAdv, hSz] at hRest; obtain ⟨hp, rfl⟩ := EIO.pure_ok hRest; cases hp; rw [Qualified.callBlobM_run_eq] at hCall
         obtain ⟨_ | ⟨echo'', bytes⟩, _, hRead, hRest'⟩ := EIO.bind_ok hCall; · cases (EIO.pure_ok hRest').1
-        dsimp only [ExceptT.bindCont] at hRest'; cases hd : decodeBlobPayload r.attempt (.record r.ordinal kind) prior.bytes.size r.budget bytes with
-        | error => simp [hd, Except.mapError, Except.map] at hRest'; cases (EIO.pure_ok hRest').1
-        | ok _ => simp [hd, Except.mapError, Except.map] at hRest'; obtain ⟨hp', rfl⟩ := EIO.pure_ok hRest'; cases hp'; exact ⟨c, ⟨bytes, echo', hRead, hd, hAdv, hSz, accepted⟩, rfl⟩
+        dsimp only [ExceptT.bindCont] at hRest'
+        cases hd : decodeBlobPayload r.attempt (.record r.ordinal kind) prior.bytes.size r.budget bytes <;>
+          simp [hd, Except.mapError, Except.map, EIO.pure_eq] at hRest'
+        obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hRest'; exact ⟨c, ⟨bytes, _, hRead, hd, hAdv, hSz, accepted⟩, rfl⟩
 /-- Extract the chronological `Component` trace from a successful `readComponent` pull. -/
 private theorem component_calls {r : Route} {kind : Journal.RecordField} {h k : RecordHeader} {a b : World} {refused : _root_.Grpc.Status} {bytes : ByteArray}
     (ok : Returns (readComponent r.endpoint r.deadline r.attempt r.ordinal r.authority r.budget refused kind h) a (.ok (k, bytes)) b) : ∃ cs, Component r kind (.start _) h a cs k bytes b := by
@@ -497,15 +483,5 @@ public theorem calls {r : Route} {a b : World} {refused : _root_.Grpc.Status} {t
     rw [hp] at done; obtain ⟨hd, rfl⟩ := EIO.pure_ok done; cases hd
     obtain ⟨zs, readZ⟩ := component_calls (r := r) (kind := .outcome) (refused := refused) (h := second) z
     exact ⟨rfl, _, xs, ys, first, second, source, report, _, _, readX, readY, zs, outcome, .inr ⟨by cases eq : first.initial <;> simp_all, last, readZ⟩, rfl, rfl⟩
-private theorem step_supplies {p : Pull} {field : Journal.RecordField} {p0 p1 : Session p.route.position} {h0 k0 : RecordHeader} {w0 w1 : World} {c : Journal.RecordChunk} {sz : Nat} {snapshot value : ByteArray}
-    (matched : p.matched) (stored : p.stored field snapshot value) (step : Step p.route field p0 p1 h0 k0 w0 w1 c sz) : sz = value.size ∧ ∀ echo, ReportRanges.Supplies p.route.position snapshot value (slice echo c p0.bytes.size sz) := by
-  obtain ⟨payload, _, call, dec, _, hSz, _⟩ := step; obtain ⟨_, _, _, _, _, i, j, resp⟩ := associated matched ⟨payload, call, dec⟩; obtain ⟨snap, width, sliceBytes⟩ := stored _ i j _ resp
-  have wEq := Option.some.inj (hSz.symm.trans width); exact ⟨wEq, fun _ _ _ _ => ⟨snap, wEq, sliceBytes⟩⟩
-private theorem Component.exact {p : Pull} {field : Journal.RecordField} {prior : Session p.route.position} {h k : RecordHeader} {a b : World} {cs : List Journal.RecordChunk} {bytes snapshot value : ByteArray} {fs : List Fragment}
-    (matched : p.matched) (run : Component p.route field prior h a cs k bytes b) (stored : p.stored field snapshot value) (tr : Trace p.route.position fs prior) (prev : ∀ f ∈ fs, ReportRanges.Supplies p.route.position snapshot value f) : bytes = value := by
-  induction run generalizing fs with
-  | done step full => obtain ⟨wEq, sup⟩ := step_supplies matched stored step; obtain ⟨_, _, _, _, _, _, accepted⟩ := step; exact Journal.retained_report_of_complete_prefix value _ ((tr.step accepted).prefix fun f mem => (List.mem_cons.mp mem).elim (fun eq => eq ▸ sup _) (prev f)) (full.trans wEq)
-  | more step _ _ ih => obtain ⟨_, sup⟩ := step_supplies matched stored step; obtain ⟨_, _, _, _, _, _, accepted⟩ := step; exact ih (.step tr accepted) fun f mem => (List.mem_cons.mp mem).elim (fun eq => eq ▸ sup _) (prev f)
-
 end Hydra.Evaluator.Grpc.RecordRange
 end

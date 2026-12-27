@@ -7,6 +7,8 @@ public import HydraRegistryShards.ShardAuthority.Materialize
 public import HydraWeb.Jobsets.Durable
 public import HydraWeb.Jobsets.NativeWorker
 public import HydraWebLocal.Jobsets.Definition
+public import Std.Data.ExtTreeMap
+public import Std.Data.ExtTreeSet
 import HydraFoundation.Config
 import HydraFoundation.Distinct
 
@@ -60,10 +62,12 @@ def openWith (journal : GrantProposalJournal.Journal UInt64 UInt64 String)
     (worker : NativeWorker.Pool) (planner : Planner) : IO Controller := do
   return ⟨journal, worker, pool, slots, planner⟩
 
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
 private abbrev SelectionKey := UInt64 × UInt64 × List String × String
 
 private def selections (durable : DurableService) (scopes : Array Scope)
-    (available : DurableReceipt → Bool) : IO (Std.HashSet SelectionKey) := do
+    (available : DurableReceipt → Bool) : IO (Std.ExtTreeSet SelectionKey lexOrd.compare) := do
   let mut selected := ∅
   for run in ← durable.inventoryScopes scopes do
     if run.binding.producer.shards.isSome || !available run then continue
@@ -71,7 +75,7 @@ private def selections (durable : DurableService) (scopes : Array Scope)
       selected := selected.insert (run.attempt.invocation, run.attempt.number, pick.name, pick.output)
   return selected
 
-private def selection (selected : Std.HashSet SelectionKey) (intent : SelectedIntent) :
+private def selection (selected : Std.ExtTreeSet SelectionKey lexOrd.compare) (intent : SelectedIntent) :
     IO (Option Hydra.Evaluator.Iets.Job) := do
   let ⟨attempt, name, output⟩ := intent.origin
   unless selected.contains (attempt.invocation, attempt.number, name, output) do return none
@@ -160,13 +164,13 @@ public def observe (destination : NativePublication.Destination) (requested : Ar
   return live.toOption.join.isSome
 
 private def groups (name : α → List String) (xs : Array α) :
-    Std.HashMap (List String) (Array α) :=
+    Std.ExtTreeMap (List String) (Array α) compare :=
   xs.foldl (fun m x => m.insert (name x) (m.getD (name x) #[] |>.push x)) {}
 
 /-- Group by the segmented names from the durable request. A missing
 registration cannot turn a multiple-output request into a singleton. -/
 public def unavailable (destination : Option NativePublication.Destination)
-    (requested : Array Selection) (rows : Array Row) : IO (Std.HashSet (List String)) := do
+    (requested : Array Selection) (rows : Array Row) : IO (Std.ExtTreeSet (List String) compare) := do
   let some destination := destination | return {}
   let inventory := groups (·.build.selection.name) rows
   (groups (·.name) requested).toList.foldlM (fun withheld (name, selections) => do
@@ -176,7 +180,7 @@ public def unavailable (destination : Option NativePublication.Destination)
 
 /-- Preserve the worker outcome and any earlier explanation of an
 unavailable path. A failed joint read can only remove publication. -/
-public def display (withheld : Std.HashSet (List String)) (build : Build) : Build :=
+public def display (withheld : Std.ExtTreeSet (List String) compare) (build : Build) : Build :=
   match build.publication with
   | some info =>
     if info.retained && withheld.contains build.selection.name then

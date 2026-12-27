@@ -331,11 +331,11 @@ private theorem selectRow_kept {before next : Table} {row : Row} {citation : Opt
       rw [← step.1]; exact ⟨rfl, fun n a found => by
         simp [Std.HashMap.getElem?_insert, show row.report.1.name ≠ n from fun h => by rw [← h, prior] at found; contradiction, found], by simp⟩
     | some old =>
-      have same : before = next ∧ citation = none := by
+      have : before = next ∧ citation = none := by
         cases old <;> cases e : row.report.1.result <;>
           simp [Core.selectRow, interpret, Ingestion.ReportTable.offer, phase, prior,
             Evaluation.Phase.offerDisposition, e] at step <;> split_ifs at step <;> simp_all
-      simp [← same.1, same.2]
+      simp [← this.1, this.2]
 
 private theorem from_rows {before after : Table × List Intent} {rows : List Row}
     (fold : rows.foldlM (Runtime.appendRow interpret observeJob r.attempt (select r) evidence) before = some after) :

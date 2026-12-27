@@ -1,8 +1,5 @@
 module
 
-public import Cslib.Foundations.Control.Monad.Free
-public import Cslib.Foundations.Control.Monad.Free.Fold
-public import Cslib.Foundations.Control.Monad.IsMonadHom
 public import HydraAuthority.AuthorityPromotion
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraEvaluation.ReportRanges
@@ -300,116 +297,6 @@ public theorem Calls.trace {fs s} (calls : Calls r read initial fs s after) : Tr
 
 variable {invalid : String → ε} {fuel : Nat} {echo : Option String} {result : ReadResult ByteArray ByteArray ByteArray}
 
-/-- Effect signature for bounded range reads at a byte offset. -/
-public inductive ReadOp (ε : Type) : Type → Type where
-  /-- Read one fragment starting at the given byte offset. -/
-  | read (offset : Nat) : ReadOp ε (Except ε Fragment)
-
-/-- Interpret `ReadOp` using a concrete range-read callback in any monad `m`. -/
-@[expose] public def ReadOp.interp {m : Type → Type _} (read : Nat → m (Except ε Fragment)) :
-    {ι : Type} → ReadOp ε ι → m ι
-  | _, .read offset => read offset
-
-/-- Free-monad syntax tree of the bounded reconstruction loop. -/
-@[expose] public def loopFree (r : Request) (invalid : String → ε) (fuel : Nat) (s : Session r) :
-    Cslib.FreeM (ReadOp ε) (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
-  loopM r (fun offset => Cslib.FreeM.lift (ReadOp.read offset)) invalid fuel s
-
-/-- Free-monad syntax tree of a bounded pull from byte zero. -/
-@[expose] public def pullFree (r : Request) (fuel : Nat) (invalid : String → ε) :
-    Cslib.FreeM (ReadOp ε) (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
-  pullM r fuel (fun offset => Cslib.FreeM.lift (ReadOp.read offset)) invalid
-
-private theorem map_loopM {m n : Type → Type _} [Monad m] [Monad n] (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
-    (r : Request) (read : Nat → m (Except ε Fragment)) (invalid : String → ε) (fuel : Nat) (s : Session r) :
-    f (loopM r read invalid fuel s) = loopM r (fun off => f (read off)) invalid fuel s := by
-  induction fuel generalizing s with
-  | zero => exact hf.map_pure _
-  | succ _ ih =>
-    simp only [loopM, hf.map_bind]; congr 1; funext reply
-    cases reply <;> [exact hf.map_pure _; (dsimp only; split <;> [exact hf.map_pure _; split <;> [exact hf.map_pure _; exact ih _]])]
-
-private theorem liftM_pullFree {m : Type → Type _} [Monad m] [LawfulMonad m]
-    (r : Request) (fuel : Nat) (read : Nat → m (Except ε Fragment)) (invalid : String → ε) :
-    (pullFree r fuel invalid).liftM (ReadOp.interp read) = pullM r fuel read invalid := by
-  unfold pullFree pullM
-  refine (map_loopM (fun {α} x => x.liftM (ReadOp.interp read)) (Cslib.FreeM.isMonadHom_liftM (ReadOp.interp read))
-    r (fun offset => Cslib.FreeM.lift (ReadOp.read offset)) invalid fuel (.start r)).trans ?_
-  congr 1; funext off; exact Cslib.FreeM.liftM_lift (m := m) (ReadOp.interp read) (ReadOp.read off)
-
-/-- Relational semantics of a `FreeM (ReadOp ε)` tree in `IO`, expressed as a
-`Cslib.FreeM.foldFreeM` algebra over world tokens. -/
-@[expose] public def ReturnsFold {α : Type} (read : Nat → IO (Except ε Fragment))
-    (prog : Cslib.FreeM (ReadOp ε) α) (before : World) (value : α) (after : World) : Prop :=
-  Cslib.FreeM.foldFreeM (β := World → α → World → Prop) (fun a w value w' => a = value ∧ w = w')
-    (fun op k w value w' => match op with | .read off => ∃ reply u, Returns (read off) w reply u ∧ k reply u value w')
-    prog before value after
-
-/-- Executing a `FreeM (ReadOp ε)` tree in `IO` via `ReadOp.interp read` returns
-`value` at `after` from `before` iff `ReturnsFold read prog before value after` holds. -/
-private theorem returns_liftM_iff {α : Type} (read : Nat → IO (Except ε Fragment))
-    (prog : Cslib.FreeM (ReadOp ε) α) (before : World) (value : α) (after : World) :
-      Returns (prog.liftM (ReadOp.interp read)) before value after ↔
-        ReturnsFold read prog before value after := by
-  induction prog generalizing before with
-  | pure a => simp [Cslib.FreeM.liftM_pure, ReturnsFold, Returns, EIO.pure_ok_iff]
-  | lift_bind op cont ih => cases op with | read off =>
-    rw [Cslib.FreeM.bind_eq_bind, Cslib.FreeM.liftM_lift_bind]
-    simp only [ReadOp.interp, ReturnsFold, Cslib.FreeM.foldFreeM_lift_bind']
-    exact ⟨fun h => let ⟨r, u, hr, hrest⟩ := EIO.bind_ok h; ⟨r, u, hr, (ih r u).mp hrest⟩,
-      fun ⟨r, u, hr, hrest⟩ => (EIO.bind_of_ok _ hr).trans ((ih r u).mpr hrest)⟩
-
-private theorem loop_mapError_fold {δ : Type} (tag : Nat → ε → δ) (failure : String → δ) {s : Session r} {before : World}
-    (ok : ReturnsFold read (loopFree r invalid fuel s) before (.ok (echo, result)) after) :
-    ReturnsFold (fun off => do return (← read off).mapError (tag off)) (loopFree r failure fuel s) before (.ok (echo, result)) after := by
-  induction fuel generalizing before s with
-  | zero => simp [loopFree, loopM, ReturnsFold] at ok
-  | succ n ih =>
-    simp only [loopFree, loopM, ReturnsFold, Cslib.FreeM.foldFreeM_lift_bind'] at ok ⊢
-    obtain ⟨reply, w, returned, rest⟩ := ok
-    cases reply with | error => simp at rest | ok f =>
-      refine ⟨.ok f, w, by unfold Returns; rw [EIO.bind_of_ok _ returned]; exact EIO.pure_eq _ _, ?_⟩
-      dsimp only at rest ⊢; split at rest
-      · simp at rest
-      · split at rest <;> [simpa only [Cslib.FreeM.foldFreeM_pure, Except.ok.injEq] using rest; exact ih rest]
-
-/-- Relabelling failures by their byte position preserves a successful
-pull and both its IO endpoints. -/
-public theorem pull_mapError {δ : Type} (tag : Nat → ε → δ) (failure : String → δ)
-    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
-    Returns (pullM r fuel (fun off => do return (← read off).mapError (tag off))
-      failure) initial (.ok (echo, result)) after := by
-  rw [← liftM_pullFree, returns_liftM_iff] at ok ⊢; exact loop_mapError_fold tag failure ok
-
-private theorem loop_trace_fold {fs s before} (prior : Calls r read initial fs s before) (more : s.finish = none)
-    (ok : ReturnsFold read (loopFree r invalid fuel s) before (.ok (echo, result)) after) :
-    ∃ gs t page, Calls r read initial gs t after ∧ t.finish = some page ∧ result = .page page ∧ echo = r.authority ∧ gs.length ≤ fs.length + fuel := by
-  induction fuel generalizing fs s before with
-  | zero => simp [loopFree, loopM, ReturnsFold] at ok
-  | succ n ih =>
-    simp only [loopFree, loopM, ReturnsFold, Cslib.FreeM.foldFreeM_lift_bind'] at ok
-    obtain ⟨reply, w, returned, rest⟩ := ok
-    cases reply with | error => simp at rest | ok f =>
-      dsimp only at rest; split at rest
-      · simp at rest
-      · rename_i next accepted; have calls := Calls.step prior more returned accepted; split at rest
-        · rename_i page done; simp only [Cslib.FreeM.foldFreeM_pure, Except.ok.injEq, Prod.mk.injEq] at rest
-          obtain ⟨⟨rfl, rfl⟩, rfl⟩ := rest; have ⟨valid, _⟩ := accept_spec accepted; simp [Session.valid] at valid
-          exact ⟨_, _, page, calls, done, rfl, by grind, by simp⟩
-        · obtain ⟨gs, t, page, c, done, value, bound, len⟩ := ih calls (by assumption) rest
-          exact ⟨gs, t, page, c, done, value, bound, by simp at len; omega⟩
-
-/-- Every successful pull used a finite chain of actual decoded reads. The
-final accepted session supplies the returned page and the requested echo.
-Claims about retained bytes require the additional store hypothesis. -/
-public theorem pull_trace
-    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
-    ∃ fs s page, Calls r read initial fs s after ∧ Trace r fs s ∧ s.finish = some page ∧
-      result = .page page ∧ echo = r.authority ∧ fs.length ≤ fuel := by
-  rw [← liftM_pullFree, returns_liftM_iff] at ok
-  obtain ⟨fs, s, page, c, done, value, bound, len⟩ := loop_trace_fold .start rfl ok
-  exact ⟨fs, s, page, c, c.trace, done, value, bound, by simpa using len⟩
-
 /-- Successful stateful range calls, most recent first. Each read starts in the
 preceding call's output token and external state, at that prefix's byte offset. -/
 public inductive BlobCalls {Ext : Type} (r : Request)
@@ -455,12 +342,18 @@ public inductive BlobContinuing {Ext α : Type} {r : Request}
       BlobContinuing finish (.step previous returned accepted)
 
 private theorem pullBlobM_go_trace {Ext α : Type} {r : Request} {exhausted : ε} {invalid : String → ε}
+    {inconsistentMsg : String}
     {read : Nat → Ext → IO (Except ε (Fragment × Ext))} {finish : Ext → Session r → Fragment → Except ε (Option α)}
     {initialExt ext : Ext} {initial before after : World} {fs : List Fragment} {s : Session r} {fuel : Nat} {value : α}
     (prior : BlobCalls r read initialExt initial fs s ext before)
-    (ok : Returns (pullBlobM.go r exhausted invalid read finish fuel (s, ext)) before (.ok value) after) :
-    ∃ gs t lastExt, BlobCalls r read initialExt initial gs t lastExt after ∧ Trace r gs t ∧
-      (∃ rest head, gs = head :: rest ∧ finish lastExt t head = .ok (some value)) ∧ gs.length ≤ fs.length + fuel := by
+    (cont : BlobContinuing finish prior)
+    (ok : Returns (pullBlobM.go r exhausted invalid read finish inconsistentMsg fuel (s, ext)) before (.ok value) after) :
+    ∃ rest head t lastExt prevS prevExt prevW,
+      ∃ (prev : BlobCalls r read initialExt initial rest prevS prevExt prevW),
+        Returns (read prevS.bytes.size prevExt) prevW (.ok (head, lastExt)) after ∧
+        prevS.accept head = some t ∧
+      BlobContinuing finish prev ∧ finish lastExt t head = .ok (some value) ∧
+      (head :: rest).length ≤ fs.length + fuel := by
   induction fuel generalizing fs s ext before with
   | zero => rw [pullBlobM.go.eq_1] at ok; cases (EIO.pure_ok ok).1
   | succ n ih =>
@@ -468,37 +361,42 @@ private theorem pullBlobM_go_trace {Ext α : Type} {r : Request} {exhausted : ε
     cases reply with | error => cases (EIO.pure_ok hrest).1 | ok pair => ?_
     rcases pair with ⟨f, nextExt⟩; dsimp only at hrest
     cases hacc : s.accept f with | none => simp only [hacc, EIO.pure_ok_iff] at hrest; cases hrest.1 | some next =>
-      have calls := BlobCalls.step prior hread hacc; simp only [hacc] at hrest
+      let calls := BlobCalls.step prior hread hacc; simp only [hacc] at hrest
       cases hfin : finish nextExt next f with | error => simp only [hfin, EIO.pure_ok_iff] at hrest; cases hrest.1 | ok res =>
         simp only [hfin] at hrest; cases res with
-        | some val => obtain ⟨eq, rfl⟩ := EIO.pure_ok hrest; cases eq; exact ⟨_, _, _, calls, calls.trace, ⟨fs, f, rfl, hfin⟩, by simp⟩
-        | none => obtain ⟨gs, t, lastExt, gc, gtrace, fin, len⟩ := ih calls hrest; exact ⟨_, _, _, gc, gtrace, fin, by simp at len; omega⟩
+        | some val => obtain ⟨eq, rfl⟩ := EIO.pure_ok hrest; cases eq; exact ⟨fs, f, next, nextExt, s, ext, before, prior, hread, hacc, cont, hfin, by simp⟩
+        | none =>
+          obtain ⟨rest, head, t, lastExt, prevS, prevExt, prevW, prev, ret, acc, pcont, fin, len⟩ := ih calls (BlobContinuing.step (returned := hread) (accepted := hacc) cont hfin) hrest
+          exact ⟨rest, head, t, lastExt, prevS, prevExt, prevW, prev, ret, acc, pcont, fin, by simp at len ⊢; omega⟩
 
 /-- Every successful stateful blob pull used a finite chain of decoded reads
 ending at a fragment where `finish` yielded the returned value. -/
 public theorem pullBlobM_trace {Ext α : Type}
     {r : Request} {fuel : Nat} {initialExt : Ext} {exhausted : ε} {invalid : String → ε}
+    {inconsistentMsg : String}
     {read : Nat → Ext → IO (Except ε (Fragment × Ext))}
     {finish : Ext → Session r → Fragment → Except ε (Option α)}
     {before after : World} {value : α}
-    (ok : Returns (pullBlobM r fuel initialExt exhausted invalid read finish)
+    (ok : Returns (pullBlobM r fuel initialExt exhausted invalid read finish inconsistentMsg)
       before (.ok value) after) :
     ∃ fs s ext, BlobCalls r read initialExt before fs s ext after ∧ Trace r fs s ∧
       (∃ rest head, fs = head :: rest ∧ finish ext s head = .ok (some value)) ∧
       fs.length ≤ fuel := by
-  obtain ⟨fs, s, ext, calls, trace, fin, len⟩ := pullBlobM_go_trace .start ok
-  exact ⟨fs, s, ext, calls, trace, fin, by simpa using len⟩
+  obtain ⟨rest, head, s, ext, prevS, prevExt, prevW, prev, ret, acc, _, fin, len⟩ := pullBlobM_go_trace .start .start ok
+  let calls := BlobCalls.step prev ret acc
+  exact ⟨head :: rest, s, ext, calls, calls.trace, ⟨rest, head, rfl, fin⟩, by simpa using len⟩
 
 private theorem BlobCalls.prefix_go {Ext α : Type} {r : Request} {exhausted : ε} {invalid : String → ε}
+    {inconsistentMsg : String}
     {read : Nat → Ext → IO (Except ε (Fragment × Ext))} {finish : Ext → Session r → Fragment → Except ε (Option α)}
     {initialExt ext : Ext} {before mid after : World} {fs : List Fragment} {s : Session r}
     {calls : BlobCalls r read initialExt before fs s ext mid} (cont : BlobContinuing finish calls) {rem : Nat} {result : Except ε α}
-    (rest : Returns (pullBlobM.go r exhausted invalid read finish rem (s, ext)) mid result after) :
-    Returns (pullBlobM.go r exhausted invalid read finish (fs.length + rem) (.start r, initialExt)) before result after := by
+    (rest : Returns (pullBlobM.go r exhausted invalid read finish inconsistentMsg rem (s, ext)) mid result after) :
+    Returns (pullBlobM.go r exhausted invalid read finish inconsistentMsg (fs.length + rem) (.start r, initialExt)) before result after := by
   induction cont generalizing rem with
   | start => simpa using rest
   | @step prior next f fs prevExt nextExt w0 w1 previous returned accepted _ stepCont ih =>
-    have stepRun : Returns (pullBlobM.go r exhausted invalid read finish (rem + 1) (prior, prevExt)) w0 result after := by
+    have stepRun : Returns (pullBlobM.go r exhausted invalid read finish inconsistentMsg (rem + 1) (prior, prevExt)) w0 result after := by
       unfold Returns; rw [pullBlobM.go.eq_2, EIO.bind_of_ok _ returned]; dsimp only; rw [accepted]; dsimp only; rw [stepCont]; exact rest
     simpa [Nat.add_assoc, Nat.add_comm 1 rem] using ih stepRun
 
@@ -506,6 +404,7 @@ private theorem BlobCalls.prefix_go {Ext α : Type} {r : Request} {exhausted : �
 as the outcome of `pullBlobM` whenever fuel remains. -/
 public theorem pullBlobM_error_step {Ext α : Type}
     {r : Request} {fuel : Nat} {initialExt ext : Ext} {exhausted : ε} {invalid : String → ε}
+    {inconsistentMsg : String}
     {read : Nat → Ext → IO (Except ε (Fragment × Ext))}
     {finish : Ext → Session r → Fragment → Except ε (Option α)}
     {before mid after : World} {fs : List Fragment} {s : Session r} {err : ε}
@@ -513,10 +412,88 @@ public theorem pullBlobM_error_step {Ext α : Type}
     (cont : BlobContinuing finish calls)
     (within : fs.length < fuel)
     (failed : Returns (read s.bytes.size ext) mid (.error err) after) :
-    Returns (pullBlobM r fuel initialExt exhausted invalid read finish) before (.error err) after := by
-  have tail : Returns (pullBlobM.go r exhausted invalid read finish (fuel - fs.length) (s, ext)) mid (.error err) after := by
+    Returns (pullBlobM r fuel initialExt exhausted invalid read finish inconsistentMsg) before (.error err) after := by
+  have tail : Returns (pullBlobM.go r exhausted invalid read finish inconsistentMsg (fuel - fs.length) (s, ext)) mid (.error err) after := by
     rw [show fuel - fs.length = (fuel - fs.length - 1) + 1 by omega, pullBlobM.go.eq_2]; exact (EIO.bind_of_ok _ failed).trans (EIO.pure_eq _ _)
   have full := BlobCalls.prefix_go cont tail; rwa [show fs.length + (fuel - fs.length) = fuel by omega] at full
+
+private theorem unwrap_pullM_read {offset : Nat} {f : Fragment} {w0 w1 : World}
+    (h : Returns (do return (← read offset).map (·, ())) w0 (.ok (f, ())) w1) :
+    Returns (read offset) w0 (.ok f) w1 := by
+  obtain ⟨raw, w', hraw, hpure⟩ := EIO.bind_ok h
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok hpure
+  cases raw with
+  | error => cases heq
+  | ok f' => simp only [Except.map, Except.ok.injEq, Prod.mk.injEq] at heq; cases heq.1; exact hraw
+
+private theorem pullBlobM_go_mapError {δ : Type} {exhausted : ε} {exhausted' : δ} {inconsistentMsg : String}
+    (tag : Nat → ε → δ) (failure : String → δ) {s : Session r} {before : World}
+    (ok : Returns (pullBlobM.go r exhausted invalid
+      (fun off _ => do return (← read off).map (·, ()))
+      (fun _ next f => .ok (next.finish.map fun page => (f.echo, ReadResult.page page)))
+      inconsistentMsg fuel (s, ())) before (.ok (echo, result)) after) :
+    Returns (pullBlobM.go r exhausted' failure
+      (fun off _ => do return (← (do return (← read off).mapError (tag off))).map (·, ()))
+      (fun _ next f => .ok (next.finish.map fun page => (f.echo, ReadResult.page page)))
+      inconsistentMsg fuel (s, ())) before (.ok (echo, result)) after := by
+  induction fuel generalizing before s with
+  | zero => rw [pullBlobM.go.eq_1] at ok; cases (EIO.pure_ok ok).1
+  | succ n ih =>
+    rw [pullBlobM.go.eq_2] at ok ⊢
+    obtain ⟨reply, w, hread, hrest⟩ := EIO.bind_ok ok
+    cases reply with
+    | error => cases (EIO.pure_ok hrest).1
+    | ok pair =>
+      rcases pair with ⟨f, ⟨⟩⟩
+      have hraw := unwrap_pullM_read hread
+      unfold Returns; rw [bind_assoc, bind_assoc, EIO.bind_of_ok _ hraw, pure_bind, pure_bind]
+      dsimp only [Except.mapError, Except.map] at hrest ⊢
+      cases hacc : s.accept f with
+      | none => simp only [hacc, EIO.pure_ok_iff] at hrest; cases hrest.1
+      | some next =>
+        simp only [hacc] at hrest ⊢
+        cases hfin : next.finish with
+        | some page =>
+          simp only [hfin, Option.map_some, EIO.pure_ok_iff] at hrest ⊢
+          exact ⟨congrArg Except.ok (Except.ok.inj hrest.1), hrest.2⟩
+        | none => simp only [hfin, Option.map_none] at hrest ⊢; exact ih hrest
+
+/-- Relabelling failures by their byte position preserves a successful
+pull and both its IO endpoints. -/
+public theorem pull_mapError {δ : Type} (tag : Nat → ε → δ) (failure : String → δ)
+    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
+    Returns (pullM r fuel (fun off => do return (← read off).mapError (tag off))
+      failure) initial (.ok (echo, result)) after :=
+  pullBlobM_go_mapError tag failure ok
+
+/-- Every successful pull used a finite chain of actual decoded reads. The
+final accepted session supplies the returned page and the requested echo.
+Claims about retained bytes require the additional store hypothesis. -/
+public theorem pull_trace
+    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
+    ∃ fs s page, Calls r read initial fs s after ∧ Trace r fs s ∧ s.finish = some page ∧
+      result = .page page ∧ echo = r.authority ∧ fs.length ≤ fuel := by
+  let finFn : Unit → Session r → Fragment → Except ε (Option (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
+    fun _ next f => .ok (next.finish.map fun page => (f.echo, ReadResult.page page))
+  have toCalls : ∀ {fs s u w}
+      {bc : BlobCalls r (fun off _ => do return (← read off).map (·, ())) () initial fs s u w},
+      BlobContinuing finFn bc → Calls r read initial fs s w ∧ s.finish = none := by
+    intro fs s u w bc cont
+    induction cont with
+    | start => exact ⟨.start, rfl⟩
+    | @step prior next f fs u0 u1 w0 w1 _ returned accepted _ stepCont ih =>
+      cases u1; exact ⟨.step ih.1 ih.2 (unwrap_pullM_read returned) accepted, by simpa [finFn] using stepCont⟩
+  obtain ⟨rest, head, s, u, prevS, u0, prevW, prev, ret, acc, cont, hfin, len⟩ :=
+    pullBlobM_go_trace (finish := finFn) .start .start ok
+  cases u; cases u0
+  obtain ⟨prevCalls, prevOpen⟩ := toCalls cont
+  have hraw := unwrap_pullM_read ret
+  simp only [finFn, Except.ok.injEq, Option.map_eq_some_iff, Prod.mk.injEq] at hfin
+  obtain ⟨page, done, rfl, rfl⟩ := hfin
+  have ⟨valid, _⟩ := accept_spec acc
+  simp [Session.valid, and_assoc] at valid
+  let calls := BlobCalls.step prev ret acc
+  exact ⟨head :: rest, s, page, .step prevCalls prevOpen hraw acc, calls.trace, done, rfl, valid.1, by simpa using len⟩
 
 namespace BlobRange
 

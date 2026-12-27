@@ -30,6 +30,7 @@ public import HydraWeb.Jobsets.SQLiteMode
 public import HydraTransport.Grpc
 public import Std.Time
 import HydraFoundation.Config
+import Std.Data.ExtTreeMap
 
 /-! Read-only result observation, route load monitoring, and scheduled queue
 coordination for scheduled jobsets. -/
@@ -515,7 +516,7 @@ def openResults (sqlite database : System.FilePath) (store : ReservedStore)
     (scope : String) (workers : Array NamedRealizationConsumer.Route) (activities retained : Bool) :
     IO ((Nat → NamedResult.Reader) × (UInt64 → Option (String × Transport.Grpc.Endpoint))) := do
   let some lineage := store.lineage | throw (IO.userError "missing named result lineage")
-  let mut routes : Std.HashMap UInt64 Transport.Grpc.Endpoint := {}
+  let mut routes : Std.ExtTreeMap UInt64 Transport.Grpc.Endpoint compare := {}
   for worker in workers do
     let timeout := worker.timeoutMs.getD 5000
     unless !worker.host.trimAscii.isEmpty && 0 < worker.port && worker.port < UInt16.size &&

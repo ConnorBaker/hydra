@@ -19,7 +19,6 @@ import HydraAuthorityLaws.Execution.GrantRecovery
 import HydraAuthorityLaws.Execution.Service
 import HydraAuthorityLaws.Execution.ConcurrentGrants
 import HydraIngestion.EvaluationFailover
-import HydraEvaluationLaws.Execution.ShardReportIdentity
 import HydraAuthorityLaws.Execution.ExecutionAuthority
 import HydraAuthorityLaws.Execution.GrantAuthorization
 import HydraAuthorityLaws.Execution.RequestResolution

@@ -391,12 +391,9 @@ public theorem reopened {access : JournalAccess} {s t : World} {stores : String 
     obtain ⟨h, _, run, ok⟩ := EIO.bind_ok opened; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
     exact ⟨.postgres h, rfl, _, run⟩
 
-private def Client.ops (client : Client) (scope : String) :
-    RawSql.Ops (Event × Subscriber) Subscriber Payload Row :=
+private def Client.ops (client : Client) (scope : String) : RawSql.Ops (Event × Subscriber) Subscriber Payload Row :=
   client.dispatch (SQLite.ops · scope) (Postgres.ops · scope)
-
-private theorem Client.refines (client : Client) (scope : String) :
-    RawSql.Refines (client.store scope) (client.ops scope) := by
+private theorem Client.refines (client : Client) (scope : String) : RawSql.Refines (client.store scope) (client.ops scope) := by
   cases client <;> [exact SQLite.refines _ _; exact Postgres.refines _ _]
 
 /-- Raw SQL evidence for the actual Pending call. -/
@@ -415,24 +412,20 @@ private def Lost (client : Client) (scope : String) (raw after : Raw) (state : H
   RawSql.LostAcknowledgeSpec raw after state r r ((client.ops scope).acknowledgeOp r r) cause s t
 
 private theorem Pending.answer {client : Client} {scope : String} {raw : Raw} {state : History} {s t : World}
-    (call : Pending client scope raw state s t) :
-    ∃ rows, (client.store scope).pending s = .ok rows t ∧
+    (call : Pending client scope raw state s t) : ∃ rows, (client.store scope).pending s = .ok rows t ∧
       (∀ r : Row, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup :=
   call.inventory_of (client.refines scope)
-private theorem Lookup.answer {client : Client} {scope : String} {raw : Raw} {state : History}
-    {key : Event × Subscriber} {s t : World} (call : Lookup client scope raw state key s t) :
-    (client.store scope).lookup key s = .ok (state key) t :=
+private theorem Lookup.answer {client : Client} {scope : String} {raw : Raw} {state : History} {key : Event × Subscriber} {s t : World}
+    (call : Lookup client scope raw state key s t) : (client.store scope).lookup key s = .ok (state key) t :=
   call.result_of (client.refines scope)
-private theorem Record.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {s t : World} (call : Record client scope raw after state r s t) :
-    (client.store scope).record r s = .ok (state.record r.id r.binding).1 t :=
+private theorem Record.answer {client : Client} {scope : String} {raw after : Raw} {state : History} {r : Row} {s t : World}
+    (call : Record client scope raw after state r s t) : (client.store scope).record r s = .ok (state.record r.id r.binding).1 t :=
   call.result_of (client.refines scope)
-private theorem Acknowledge.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {s t : World} (call : Acknowledge client scope raw after state r s t) :
-    (client.store scope).acknowledge r r s = .ok (state.acknowledge r.id r.binding r).1 t :=
+private theorem Acknowledge.answer {client : Client} {scope : String} {raw after : Raw} {state : History} {r : Row} {s t : World}
+    (call : Acknowledge client scope raw after state r s t) : (client.store scope).acknowledge r r s = .ok (state.acknowledge r.id r.binding r).1 t :=
   call.result_of (client.refines scope)
-private theorem Lost.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {cause : IO.Error} {s t : World} (call : Lost client scope raw after state r cause s t) :
+private theorem Lost.answer {client : Client} {scope : String} {raw after : Raw} {state : History} {r : Row} {cause : IO.Error} {s t : World}
+    (call : Lost client scope raw after state r cause s t) :
     (client.store scope).acknowledge r r s = .error cause t ∧ after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 :=
   ⟨call.result_of (client.refines scope), call.effect⟩
 

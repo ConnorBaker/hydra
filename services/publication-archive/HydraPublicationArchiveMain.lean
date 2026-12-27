@@ -4,7 +4,7 @@ import HydraDeliveryFiles.NamedDelivery.Acknowledgement
 import HydraDeliveryFiles.NamedDelivery.Files
 import HydraDeliveryRpc.NamedDelivery.Archive
 import HydraFoundationIo.ServiceCli
-import Std.Data.HashMap.Basic
+import Std.Data.ExtTreeMap
 
 /-! Serve one protected receiver's historical issuance and first confirmation.
 The operator authorizes the full selection and path together. Keep the
@@ -31,7 +31,7 @@ private def runArchive (p : Parsed) : IO UInt32 := do
       0 < c.port && c.port < UInt16.size && !c.acknowledgements.isEmpty do
     throw (IO.userError "invalid publication archive receiver, port or index")
   Command.checkAckPaths (c.acknowledgements.map (·.path)) #[file.toString]
-  let mut paths : Std.HashMap String System.FilePath := {}
+  let mut paths : Std.ExtTreeMap String System.FilePath compare := {}
   for row in c.acknowledgements do
     let id := row.selection.invocation
     unless id.toNat?.any (fun n => n < UInt64.size && toString n == id) do

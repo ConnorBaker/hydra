@@ -168,20 +168,13 @@ public theorem snapshot_distinct (view : Snapshot ByteArray ByteArray ByteArray 
     (scope : ByteArray) (after : UInt64) (limit : Nat) :
     Grpc.distinct (observe view (.inventory scope)) = true ∧
       Grpc.distinct (observe view (.page scope after limit)) = true := by
-  have triggers : ((view.rows scope).map Prod.fst).Nodup :=
-    List.pairwise_map.mpr (view.unique scope)
-  have invocations : ((view.rows scope).map (·.2.attempt.invocation)).Nodup := by
-    apply List.pairwise_map.mpr
-    exact (view.ordered scope).imp fun h eq => (Nat.ne_of_lt h) (congrArg UInt64.toNat eq)
-  constructor
-  · exact (Grpc.distinct_iff _).mpr
-      ⟨triggers.perm ((view.complete scope).symm.map _), invocations.perm ((view.complete scope).symm.map _)⟩
-  · rw [Grpc.distinct_iff]
-    simp only [observe, KeysetScan.page, KeysetScan.pending, List.toList_toArray]
-    have sub := (List.take_sublist limit
-      ((view.rows scope).filter fun row => decide (after.toNat < invocation row))).trans
-      (List.filter_sublist ..)
-    exact ⟨triggers.sublist (sub.map _), invocations.sublist (sub.map _)⟩
+  have triggers : ((view.rows scope).map Prod.fst).Nodup := List.pairwise_map.mpr (view.unique scope)
+  have invocations : ((view.rows scope).map (·.2.attempt.invocation)).Nodup :=
+    List.pairwise_map.mpr ((view.ordered scope).imp fun h eq => (Nat.ne_of_lt h) (congrArg UInt64.toNat eq))
+  refine ⟨(Grpc.distinct_iff _).mpr ⟨triggers.perm ((view.complete scope).symm.map _), invocations.perm ((view.complete scope).symm.map _)⟩, ?_⟩
+  rw [Grpc.distinct_iff]; simp only [observe, KeysetScan.page, KeysetScan.pending, List.toList_toArray]
+  have sub := (List.take_sublist limit ((view.rows scope).filter fun row => decide (after.toNat < invocation row))).trans (List.filter_sublist ..)
+  exact ⟨triggers.sublist (sub.map _), invocations.sublist (sub.map _)⟩
 
 /-- One successful Register transfer. The caller consumed the exact
 body sent for this admitted request. Only the actual successful encoding

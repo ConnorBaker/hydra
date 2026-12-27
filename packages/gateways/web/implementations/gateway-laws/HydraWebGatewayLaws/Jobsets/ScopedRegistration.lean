@@ -13,12 +13,6 @@ import all HydraWeb.Jobsets.EvaluationAdmission
 /-! Native loopback gateway registration and replay across independently opened,
 scoped registration and admission authorities. -/
 
-namespace Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
-
-open Hydra.Web.Jobsets Hydra.Web.Jobsets.DurableService Hydra.WP
-
-end Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
-
 namespace Hydra.Web.Jobsets.EvaluationAdmission.Scoped
 
 open Hydra.Controller.JobsetRunRegistry Hydra.Controller.PostgresJobsetRunRegistry

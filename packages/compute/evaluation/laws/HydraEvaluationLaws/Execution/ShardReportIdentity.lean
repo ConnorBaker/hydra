@@ -132,16 +132,6 @@ private theorem admit_unauthorized (state : State Parent Name Producer Fact)
     state.admit report false = (.unauthorized, state) := by
   simp [admit, unseen]
 
-/-- A first authorized report fixes the canonical citation and returns it. -/
-public theorem admit_first (state : State Parent Name Producer Fact)
-    (report : Report Parent Name Producer Fact) (fresh : state.receipts report.address = none)
-    (unknown : state.canonical report.logicalKey = none) :
-    let next := state.admit report true
-    next.1 = .accepted report ∧
-      next.2.canonical report.logicalKey = some report ∧
-      next.2.receipts report.address = some ⟨report, report⟩ := by
-  simp [admit, fresh, unknown]
-
 /-- A compatible replacement returns the first citation and records a separate
 physical receipt for the replacement. -/
 public theorem admit_compatible (state : State Parent Name Producer Fact)
@@ -227,7 +217,7 @@ public theorem accepted_cites (state : State Parent Name Producer Fact)
   have receipt : (state.admit report authorized).2.receipts report.address = some ⟨report, canonical⟩ := by
     unfold admit at accepted ⊢
     cases occupied : state.receipts report.address with
-    | some prior => by_cases exactReport : prior.submitted = report <;> simp_all; cases prior; cases accepted; cases exactReport; rfl
+    | some prior => by_cases eq : prior.submitted = report <;> simp_all; cases prior; cases accepted; cases eq; rfl
     | none =>
       cases authorized
       · simp [occupied] at accepted

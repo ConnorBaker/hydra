@@ -220,11 +220,9 @@ public theorem Allocation.bounds (a : Allocation) : 0 < a.first ∧ a.first ≤ 
   rename_i checked; split at ok <;> [contradiction; skip]
   rename_i found; obtain ⟨i, h, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_of_find?_eq_some found)
   simp only [Bool.not_eq_true', Bool.eq_false_iff, Array.all_eq_true, not_not] at checked
-  have h1 := checked i h
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
-  have hmax : _ ≤ 9223372036854775807 := h1.2
+  have h1 := checked i h; simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
   have eq := Except.ok.inj ok; simp only [Prod.mk.injEq] at eq
-  exact ⟨eq.1 ▸ h1.1.1.2, eq.1 ▸ eq.2.1 ▸ h1.1.2, eq.2.1 ▸ hmax⟩
+  exact ⟨eq.1 ▸ h1.1.1.2, eq.1 ▸ eq.2.1 ▸ h1.1.2, eq.2.1 ▸ h1.2⟩
 public theorem signed_ceiling (a : Allocation) : a.last ≤ 9223372036854775807 := (Allocation.bounds a).2.2
 private theorem fits (a : Allocation) : a.last < 2^64 := by have := signed_ceiling a; omega
 private abbrev toBA (s : State) : BoundedAllocator.State (Scope × Trigger) Request (Binding × Attempt) :=
@@ -262,22 +260,14 @@ private theorem toBA_register (a : Allocation) (s : State) (cmd : Input) :
   cases h : s.history cmd.call.address with
   | some r =>
     by_cases eq : r.request = cmd.call.submission
-    · have hrec : (toBA s).records cmd.call.address = some ⟨cmd.call.submission, (r.binding, r.attempt)⟩ := by
-        simp [h, eq]
-      rw [register_some h, BoundedAllocator.allocate_replay (mkOf cmd) hrec]
-    · have hrec : (toBA s).records cmd.call.address = some ⟨r.request, (r.binding, r.attempt)⟩ := by
-        simp [h]
-      rw [register_some h, BoundedAllocator.allocate_conflict (mkOf cmd) hrec eq]
+    · rw [register_some h, BoundedAllocator.allocate_replay (mkOf cmd) (show (toBA s).records cmd.call.address = some ⟨cmd.call.submission, (r.binding, r.attempt)⟩ by simp [h, eq])]
+    · rw [register_some h, BoundedAllocator.allocate_conflict (mkOf cmd) (show (toBA s).records cmd.call.address = some ⟨r.request, (r.binding, r.attempt)⟩ by simp [h]) eq]
   | none =>
     by_cases sp : s.next ≤ a.last
-    · have sp' : s.next < a.last + 1 := Nat.lt_succ_iff.mpr sp
-      rw [register_none_le h sp, BoundedAllocator.allocate_fresh (by simp [h]) sp']
-      refine congrArg₂ BoundedAllocator.State.mk rfl
-        (funext fun k => by by_cases keq : k = cmd.call.address <;> simp [keq])
-    · have hfull : ¬ (toBA s).next < a.last + 1 := by
-        change ¬ s.next < a.last + 1; omega
-      rw [register_none_gt h (Nat.lt_of_not_le sp),
-        BoundedAllocator.allocate_exhausted (mkOf cmd) (by simp [h]) hfull]
+    · rw [register_none_le h sp, BoundedAllocator.allocate_fresh (by simp [h]) (Nat.lt_succ_iff.mpr sp)]
+      exact congrArg₂ BoundedAllocator.State.mk rfl (funext fun k => by by_cases keq : k = cmd.call.address <;> simp [keq])
+    · rw [register_none_gt h (Nat.lt_of_not_le sp),
+        BoundedAllocator.allocate_exhausted (mkOf cmd) (by simp [h]) (by change ¬ s.next < a.last + 1; omega)]
 
 private structure Valid (a : Allocation) (log : List Input) (s : State) : Prop where
   lower : a.first ≤ s.next
@@ -320,7 +310,7 @@ public theorem next_number (a : Allocation) (log : List Input) :
   | none => rfl
   | some r => have lt := ok.ba.1 k ⟨r.request, (r.binding, r.attempt)⟩ (by simp [found])
               have ge := (Set.mem_Icc.mp (ok.known k r found).2).1; dsimp [toBA, idOf] at lt; omega
-/-- Reconstruct exactly the cursor for a cut from all retained rows and their max invocation. -/
+/-- Reconstruct the exact cursor for a cut from all retained rows and their max invocation. -/
 public theorem recover_iff (a : Allocation) (log : List Input) (s : State) :
     s = recover a log ↔ (∀ k, s.history k = (recover a log).history k) ∧
       (∀ k r, s.history k = some r → r.attempt.invocation.toNat < s.next) ∧
@@ -328,8 +318,8 @@ public theorem recover_iff (a : Allocation) (log : List Input) (s : State) :
         ∃ k r, s.history k = some r ∧ r.attempt.invocation.toNat + 1 = s.next) := by
   obtain ⟨higher, prev⟩ := next_number a log
   let lift (x : State) (h : ∀ k r, x.history k = some r → r.attempt.invocation.toNat < x.next) :
-      ∀ k rec, (toBA x).records k = some rec → idOf rec.receipt < (toBA x).next := fun k rec hk => by
-    obtain ⟨r, hr, rfl⟩ := Option.map_eq_some_iff.mp hk; exact h k r hr
+      ∀ k rec, (toBA x).records k = some rec → idOf rec.receipt < (toBA x).next :=
+    fun k _ hk => let ⟨r, hr, hre⟩ := Option.map_eq_some_iff.mp hk; hre ▸ h k r hr
   let liftPrev (x : State) (p : (x.next = a.first ∧ ∀ k, x.history k = none) ∨
       ∃ k r, x.history k = some r ∧ r.attempt.invocation.toNat + 1 = x.next) :
       ((toBA x).next = a.first ∧ ∀ k, (toBA x).records k = none) ∨

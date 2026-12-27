@@ -51,7 +51,7 @@ public def AdmittedCommand (authority bytes scope : ByteArray) (method : Method)
   bytes.size ≤ maxRequestBytes ∧ authority.isEmpty = false ∧
     method.decode bytes = .ok (authority, scope, command)
 
-/-- For any admitted request, `handle` reduces directly to executing `command` and encoding its reply. -/
+/-- For any admitted request, `handle` reduces directly to `handleSpec`'s execution and reply encoding. -/
 public theorem handle_admitted {authority bytes scope : ByteArray} {registry : ByteRegistry}
     {method : Method} {command : Command}
     (admitted : AdmittedCommand authority bytes scope method command) :
@@ -63,28 +63,39 @@ public theorem handle_admitted {authority bytes scope : ByteArray} {registry : B
         | .ok encoded => return (encoded, .ok)
         | .error message => return (ByteArray.empty, .resourceExhausted message)) := by
   obtain ⟨size, named, decoded⟩ := admitted
-  simp only [handle, Nat.not_lt.mpr size, ite_false, decoded, named, beq_self_eq_true,
-    Bool.not_false, Bool.and_self, ite_true]
-  rfl
+  unfold handle UnaryHandlerSpec.handler handleSpec; dsimp only
+  simp only [Nat.not_lt.mpr size, ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true]
+  funext s; simp only [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
+  have hunav : (_root_.Grpc.StatusCode.unavailable == _root_.Grpc.StatusCode.ok) = false := by decide
+  have hexh : (_root_.Grpc.StatusCode.resourceExhausted == _root_.Grpc.StatusCode.ok) = false := by decide
+  cases execute registry scope command s with
+  | error => simp [_root_.Grpc.Status.unavailable, hunav, EIO.pure_eq]
+  | ok pair => cases henc : encodeReply authority scope pair.1 pair.2 <;> simp [henc, Except.mapError, _root_.Grpc.Status.resourceExhausted, hexh, EIO.pure_eq]
 
 section
 set_option experimental.vcgen true
 
-/-- An admitted callback returns an OK reply body iff `execute` succeeds and `encodeReply` fits.
-Routes through `executeSpec` and `UnaryHandlerSpec.handler_ok` on the forward direction. -/
+/-- An admitted callback returns an OK reply body iff `execute` succeeds and `encodeReply` fits. -/
 public theorem callback_ok_iff {authority bytes scope : ByteArray} {registry : ByteRegistry}
     {method : Method} {command : Command} {body : ByteArray} {u v : World}
     (admitted : AdmittedCommand authority bytes scope method command) :
     methodCallback authority registry method #[bytes] u = .ok (body, .ok) v ↔
       ∃ result entries, execute registry scope command u = .ok (result, entries) v ∧
         encodeReply authority scope result entries = .ok body := by
-  rw [methodCallback, Hydra.Transport.Grpc.oneRequest_singleton, handle_admitted admitted]
   constructor
   · intro ok
-    apply Triple.of_ok ok
-    vcgen <;> simp_all [_root_.Grpc.Status.unavailable, _root_.Grpc.Status.ok,
-      _root_.Grpc.Status.resourceExhausted]
+    obtain ⟨_, _, _, single, hdec, hact, rfl, _⟩ :=
+      UnaryHandlerSpec.handler_ok (spec := handleSpec authority registry method) ok rfl
+    cases single; cases admitted.2.2.symm.trans hdec; dsimp only [handleSpec] at hact
+    simp only [admitted.2.1, Bool.not_false, beq_self_eq_true, Bool.and_self, ite_true] at hact
+    obtain ⟨res, _, raw, rest⟩ := EIO.bind_ok hact; have hraw := EIO.lift_BaseIO_ok raw
+    cases res with
+    | error => cases (EIO.pure_ok rest).1
+    | ok pair =>
+      have ⟨hpur, ht⟩ := EIO.pure_ok rest; cases henc : encodeReply authority scope pair.1 pair.2 <;> simp [henc, Except.mapError] at hpur
+      cases hpur; cases ht; exact ⟨pair.1, pair.2, EIO.toBaseIO_eq_ok.mp hraw, henc⟩
   · rintro ⟨result, entries, h, henc⟩
+    rw [methodCallback, Hydra.Transport.Grpc.oneRequest_singleton, handle_admitted admitted]
     apply Triple.ok_of; vcgen <;> simp_all
 
 /-- Helper for read-only methods whose `execute` wraps an `IO α` as `(.observed, f answer)`. -/
@@ -199,14 +210,12 @@ private theorem ensure_iff_of_call {authority : ByteArray} {endpoint : IO Endpoi
     change (validRegistration trigger submission (trigger, run) >>= fun _ =>
       if (run.binding == candidate) = true then pure (Registration.accepted run)
       else throw (IO.userError "fresh trigger registry reply changed the candidate binding") >>= fun _ => pure (Registration.accepted run)) t = .ok result t ↔ _
-    unfold validRegistration; constructor
-    · intro ok; apply Triple.of_ok ok; vcgen <;> simp_all [beq_iff_eq]
-    · rintro ⟨rfl, _⟩; apply Triple.ok_of; vcgen <;> simp_all
+    unfold validRegistration; constructor <;> [intro ok; rintro ⟨rfl, _⟩] <;>
+      [apply Triple.of_ok ok; apply Triple.ok_of] <;> vcgen <;> simp_all [beq_iff_eq]
   | replayed run =>
     change (validRegistration trigger submission (trigger, run) >>= fun _ => pure (Registration.replayed run)) t = .ok result t ↔ _
-    unfold validRegistration; constructor
-    · intro ok; apply Triple.of_ok ok; vcgen <;> simp_all [beq_iff_eq]
-    · rintro ⟨rfl, _⟩; apply Triple.ok_of; vcgen; simp_all
+    unfold validRegistration; constructor <;> [intro ok; rintro ⟨rfl, _⟩] <;>
+      [apply Triple.of_ok ok; apply Triple.ok_of] <;> vcgen <;> simp_all [beq_iff_eq]
   | conflict => change (pure Registration.conflict : IO _) t = .ok result t ↔ _; rw [EIO.pure_ok_iff]; exact ⟨fun h => ⟨h.1.symm, trivial⟩, fun h => ⟨h.1.symm, rfl⟩⟩
   | exhausted => change (pure Registration.exhausted : IO _) t = .ok result t ↔ _; rw [EIO.pure_ok_iff]; exact ⟨fun h => ⟨h.1.symm, trivial⟩, fun h => ⟨h.1.symm, rfl⟩⟩
 

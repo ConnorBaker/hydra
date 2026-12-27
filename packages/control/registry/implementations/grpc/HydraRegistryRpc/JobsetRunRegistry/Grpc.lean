@@ -247,20 +247,24 @@ def execute (registry : ByteRegistry) (scope : ByteArray) : Command → IO (Resu
       throw (IO.userError "trigger registry cannot serve the requested page width")
     return (.observed, ← registry.page scope after limit)
 
+/-- Typed `UnaryHandlerSpec` for a `JobsetRunRegistry` method. Incremental
+`maxReplyBytes` checking runs in `encodeReply` inside `action`. -/
+def handleSpec (authority : ByteArray) (registry : ByteRegistry) (method : Method) :
+    Hydra.Transport.Grpc.UnaryHandlerSpec (ByteArray × ByteArray × Command) ByteArray where
+  decode := method.decode
+  action := fun (requested, scope, command) => do
+    unless !authority.isEmpty && requested == authority do
+      return .error { code := .failedPrecondition, message := "different trigger registry authority" }
+    match ← (execute registry scope command).toBaseIO with
+    | .error _ => return .error (.unavailable "trigger registry operation could not be confirmed")
+    | .ok (result, entries) =>
+      return (encodeReply authority scope result entries).mapError .resourceExhausted
+  encode := id
+  maxRequestBytes := some maxRequestBytes
+
 def handle (authority : ByteArray) (registry : ByteRegistry) (method : Method) :
-    _root_.Grpc.UnaryHandler := fun bytes => do
-  if bytes.size > maxRequestBytes then
-    return (ByteArray.empty, .resourceExhausted "trigger registry request is too large")
-  let .ok (requested, scope, command) := method.decode bytes
-    | return (ByteArray.empty, .invalidArgument "invalid trigger registry request")
-  unless !authority.isEmpty && requested == authority do
-    return (ByteArray.empty, { code := .failedPrecondition, message := "different trigger registry authority" })
-  match ← (execute registry scope command).toBaseIO with
-  | .error _ => return (ByteArray.empty, .unavailable "trigger registry operation could not be confirmed")
-  | .ok (result, entries) =>
-    match encodeReply authority scope result entries with
-    | .ok encoded => return (encoded, .ok)
-    | .error message => return (ByteArray.empty, .resourceExhausted message)
+    _root_.Grpc.UnaryHandler :=
+  (handleSpec authority registry method).handler
 
 /-- All five `JobsetRunRegistry` unary route entries in registration order. -/
 def methodEntries (authority : ByteArray) (registry : ByteRegistry) :

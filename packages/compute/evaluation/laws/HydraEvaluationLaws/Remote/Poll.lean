@@ -43,7 +43,9 @@ private theorem ordinals {rows : Array (ReportAt R)} {start stop : Nat}
       intro n ok i h; rw [List.forIn_cons] at ok
       cases hfx : f x n with
       | error => simp [hfx, bind, Except.bind] at ok
-      | ok res => obtain ⟨ord, rfl⟩ := step x n res hfx; cases i with
+      | ok res =>
+        obtain ⟨ord, rfl⟩ := step x n res hfx
+        cases i with
         | zero => simpa using ord
         | succ j => simp only [hfx, bind, Except.bind] at ok; simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using ih (n + 1) ok j (by simpa using h)
   exact fun i => Array.getElem_toList _ ▸ go _ _ run i.val (by simp)
@@ -61,8 +63,8 @@ private theorem valid {marker : Option (Terminal O)} (start : page.start = befor
   all_goals repeat split at ok <;> try contradiction
   all_goals
     simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at ok
-    split at ok <;> [simp at ok; skip]; cases ok
-    have positions := ordinals ‹_› fun row n res step => by split at step <;> [exact ⟨beq_iff_eq.mp ‹_›, (Except.ok.inj step).symm⟩; contradiction]
+    split at ok <;> [simp at ok; cases ok]
+    have positions := ordinals ‹_› fun _ _ _ step => by split at step <;> [exact ⟨beq_iff_eq.mp ‹_›, (Except.ok.inj step).symm⟩; contradiction]
     refine ⟨?_, att, src, start, Nat.le_of_not_gt size, start ▸ positions, ?_, ?_, ?_⟩ <;>
       simp [EvaluationPages.Cursor.advance, old, raw] at * <;> first | assumption | omega | grind
 
@@ -288,11 +290,6 @@ variable {authority : JournalAuthority.Id} {handle : JournalAuthority.Reader aut
   {α : Type} {identify : ByteArray → α} {expected : Page α α α}
   {attempt : Attempt} {start limit : Nat} {s t : World}
 
-/-- One encoded component of this observation. -/
-@[expose] public def Payload (page : Page ByteArray ByteArray ByteArray) (bytes : ByteArray) : Prop :=
-  page.source = bytes ∨ (∃ row ∈ page.reports, row.report = bytes) ∨
-    ∃ marker, page.terminal = some marker ∧ marker.outcome = bytes
-
 variable [DecidableEq α]
 
 /-- Success is the original qualified read at exactly the same states,
@@ -477,14 +474,6 @@ public theorem monotone (covered : Covered state attempt prior) (served : Served
   refine ⟨source, rows, ?_⟩
   cases prior; cases later; simp only [Snapshot.terminal] at rows source seals ⊢
   rename_i t1 _ _ t2; cases t1 <;> cases t2 <;> simp at seals ⊢; exact ⟨source, (rows.eq_of_length seals.1).symm, seals.2.symm⟩
-
-/-- Deployment premise at one opening call: each successful page has a witness snapshot. -/
-@[expose] public def Probe {Payload : Type} (state : State (Entry Payload))
-    (reader : Journal.Reader Payload Payload Payload)
-    (attempt : Attempt) (initial : World) : Prop :=
-  ∀ page final, reader.readPage attempt 0 1 initial = .ok (.page page) final →
-    ∃ snap, Served state attempt snap ∧ page.source = snap.source ∧
-      page.reports.toList.map (·.report) = snap.rows.take 1 ∧ page.terminal = snap.terminal
 
 /-- At a common cut, the resumed payloads and each subsequently accepted row
 must be covered. Their witnessing snapshots may differ. -/

@@ -2,7 +2,6 @@ module
 
 public import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 public import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
-public import HydraSystemLaws.EvaluationRpc.Start.Observation.Legacy
 public import HydraSystemLaws.EvaluationRpc.Start.Observation.Authority
 public import HydraEvaluationRpcLaws.Page.Observation
 public import HydraEvaluationRpcLaws.ReportRanges.Fallback
@@ -14,7 +13,6 @@ import all HydraEvaluationNixCache.Profiles
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
 import all HydraEvaluationApi.Profiles.Binding
 import all HydraAdmissionRpc.RemoteEvaluationWork.Grpc
-import all HydraSystemLaws.EvaluationRpc.Start.Observation.Legacy
 import all HydraSystemLaws.EvaluationRpc.Start.Observation.Authority
 import all HydraSystemLaws.Profiles.ManagedObservation
 import all HydraEvaluationRpcLaws.ReportRanges.Fallback
@@ -37,11 +35,11 @@ open Hydra.Protocol.EvaluationPrelaunch (History Preserves)
 open Hydra.Evaluation.Prelaunch (Extends)
 
 /-- The Start input retained by the named evaluation descriptor. -/
-public def submission (w : Descriptor) : Legacy.Submission :=
+public def submission (w : Descriptor) : Core.Submission :=
   ⟨⟨w.attempt, w.profile⟩, w.profileBinding.toUTF8, w.operation⟩
 
 /-- The managed invocation before interpreting its journal decision. -/
-public def invoked (i : Invocation) : Legacy.Invocation := ⟨i.service, i.initial, i.final⟩
+public def invoked (i : Invocation) : Core.Invocation := ⟨i.service, i.initial, i.final⟩
 
 /-- The raw response belongs to the handler for this dispatch. The grant
 receipt and dispatch can be separate reads. No service result is assumed. -/

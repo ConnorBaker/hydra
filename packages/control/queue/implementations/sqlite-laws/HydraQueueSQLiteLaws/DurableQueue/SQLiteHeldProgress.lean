@@ -572,20 +572,20 @@ provider must justify the interpretation of the work, including its origin. -/
 /-- Rows which can be offered to a configured client as initial assignments.
 The map lookup is the one used by the realization consumer. A route alone
 establishes neither successful verification nor worker service. -/
-@[expose] public def Scan.pages {α : Type} (s : Scan K) (clients : Std.HashMap UInt64 α)
+@[expose] public def Scan.pages {α : Type} (s : Scan K) (clients : Std.ExtTreeMap UInt64 α compare)
     (interpret : String → Option Work) : ωSequence (List (K × Candidate)) :=
   ⟨fun t => (s.rows t).toList.filterMap fun row => do
     let _ ← clients[row.call.request.claimant]?
     return (s.key row.anchor, ← row.selection interpret)⟩
 
-variable {α R : Type} {connect : Route → α} {clients : Std.HashMap UInt64 α}
+variable {α R : Type} {connect : Route → α} {clients : Std.ExtTreeMap UInt64 α compare}
   {interpret : String → Option Work} {c : Candidate} {available : ωSequence Bool}
 
 private theorem Scan.contact_of_mem {i : Nat} (mem : target ∈ s.rows i) (opened : s.config.clients connect = .ok clients)
     (routed : target.call.request.claimant ∈ s.config.realizationWorkers.map Route.claimant)
     (selected : target.selection interpret = some c) (ready : available i = true) :
     Held.contact (s.pages clients interpret) (s.key target.anchor) c available i = true := by
-  obtain ⟨_, lookup⟩ := Option.isSome_iff_exists.mp (Std.HashMap.mem_iff_isSome_getElem?.mp (((Config.client_keys opened).2 _).mpr routed))
+  obtain ⟨_, lookup⟩ := Option.isSome_iff_exists.mp (Std.ExtTreeMap.isSome_getElem?_iff_mem.mpr (((Config.client_keys opened).2 _).mpr routed))
   simp [Held.contact, Scan.pages, ready]; exact ⟨target, mem, by simp [lookup, selected]⟩
 
 /-- An exact held read within the service interval has a configured route

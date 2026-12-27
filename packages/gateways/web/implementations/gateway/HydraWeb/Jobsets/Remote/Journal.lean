@@ -5,6 +5,7 @@ import all HydraWeb.Jobsets.Remote.Config
 public import HydraWeb.Jobsets.Remote.Destination
 public import HydraWeb.Jobsets.DurableEvaluator
 public import HydraWeb.Jobsets.NamedPublication
+public import Std.Data.ExtTreeMap
 import Std.Sync.Mutex
 
 /-! Remote service state, run observations, report accounting cache, build
@@ -29,9 +30,11 @@ structure BuildObservation where
 
 @[expose] public def buildKey (key : Key) : UInt64 × UInt64 := (key.request, key.generation)
 
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
 structure RunObservation where
   attempt : Attempt
-  builds : Std.HashMap (UInt64 × UInt64) BuildObservation := {}
+  builds : Std.ExtTreeMap (UInt64 × UInt64) BuildObservation lexOrd.compare := {}
   message : Option String := none
   reportConflict : Option String := none
 
@@ -75,7 +78,7 @@ structure RemoteService where
   stores : Stores
   scheduled : Option NamedQueue.Gateway
   direct : Option (Runtime × String)
-  observations : Std.Mutex (Std.HashMap Scope RunObservation)
+  observations : Std.Mutex (Std.ExtTreeMap Scope RunObservation lexOrd.compare)
   recovery : Recovery
   accounting : Std.Mutex (Std.HashMap Scope AccountingCache)
   shardDatabase : Option (System.FilePath × System.FilePath)
@@ -85,7 +88,7 @@ def RemoteService.create (targets : Array Jobset) (remote : RemoteConfig)
     (durable : DurableService) (evaluator : DurableEvaluator.Resolver ByteArray)
     (stores : Stores) (scheduled : Option NamedQueue.Gateway)
     (direct : Option (Runtime × String))
-    (observations : Std.Mutex (Std.HashMap Scope RunObservation))
+    (observations : Std.Mutex (Std.ExtTreeMap Scope RunObservation lexOrd.compare))
     (recovery : Recovery) (accounting : Std.Mutex (Std.HashMap Scope AccountingCache))
     (shardDatabase : Option (System.FilePath × System.FilePath))
     (namedPublication : Option NamedPublication.Observer := none) : RemoteService :=

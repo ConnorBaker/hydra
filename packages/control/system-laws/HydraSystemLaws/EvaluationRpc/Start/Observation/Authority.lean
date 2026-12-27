@@ -1,9 +1,7 @@
 module
 
 public import HydraSystemLaws.EvaluationRpc.Start.Observation.Core
-public import HydraSystemLaws.EvaluationRpc.Start.Observation.Legacy
 import all HydraSystemLaws.EvaluationRpc.Start.Observation.Core
-import all HydraSystemLaws.EvaluationRpc.Start.Observation.Legacy
 import all HydraEvaluationRpc.Grpc.Start
 import all HydraEvaluationRpc.Grpc.Start.Client
 
@@ -14,7 +12,7 @@ namespace Hydra.Evaluator.Grpc.Start.Authority
 
 open Hydra.Protocol Hydra.Evaluator.JournalAuthority
 open Profiles (Admission)
-open Legacy (Invocation Submission Entry)
+open Core (Invocation Submission Entry)
 open hydra_evaluator_v1 (StartAtAuthorityReply)
 open Hydra.Evaluator.Grpc.Start.Core
 open Hydra.WP Std.WP
@@ -81,7 +79,7 @@ private theorem handleOne_inv {status : _root_.Grpc.Status}
     | (have hprof : ∀ b, worker.profileBinding? q.request.profile = .ok (some b) → False := ‹_›
        cases hp : worker.profileBinding? q.request.profile with
        | error => rfl | ok f => cases f with | none => rfl | some b => exact (hprof b hp).elim)
-    | (have hb := Legacy.beginReply_inv ‹beginReply _ _ _ _ _ _ = _›
+    | (have hb := Core.beginReply_inv ‹beginReply _ _ _ _ _ _ = _›
        have heq : server = id := Subtype.ext (show id.val = server.val from ‹_›).symm; subst heq
        have hbind : _ = q.binding := ‹_ = (Authority.identity q).profileBinding›
        have selected : worker.profileBinding? q.request.profile = .ok (some q.binding) := by
@@ -169,7 +167,7 @@ status replies and failed attempts. -/
 public def Result (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
     (s t : World) : Except Error (Receipt id Admission) → Prop
   | .ok r => Delivered i server id q endpoint s t → server = id ∧ i.applied q (.ok r.value)
-  | .error (.status status) => Legacy.Received endpoint (fun d => receive endpoint d (encode id (identity q)))
+  | .error (.status status) => Core.Received endpoint (fun d => receive endpoint d (encode id (identity q)))
       maxAuthorityReplyBytes (decodeReply id (identity q)) s t (.error (.status status))
   | .error (.transport cause) => ∃ deadline u, (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
       receive endpoint deadline (encode id (identity q)) u = .error cause t
@@ -192,23 +190,23 @@ private theorem startAtAuthority_send {answer}
 /-- Invert the qualified client. No round-trip law for reply bytes is needed. -/
 public theorem observed {answer}
     (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok answer t) :
-    Legacy.Received endpoint (fun d => receive endpoint d (encode id (identity q)))
+    Core.Received endpoint (fun d => receive endpoint d (encode id (identity q)))
       maxAuthorityReplyBytes (decodeReply id (identity q)) s t answer ∧
     Result i server id q endpoint s t answer := by
   rcases startAtAuthority_send run with ⟨_, rfl⟩ | ⟨codec, deadline, u, clock, rest⟩
   · exact ⟨trivial, trivial⟩
   have hclock : (liftM endpoint.deadline : IO Nat) s = .ok deadline u := BaseIO.toEIO_eq_ok.mpr clock
-  simpa [Legacy.Received, mutationSpec, maxAuthorityReplyBytes] using
+  simpa [Core.Received, mutationSpec, maxAuthorityReplyBytes] using
     Core.receiveChecked_observed (call := fun d => receive endpoint d (encode id (identity q)))
-      Legacy.endpoint_callCheckedBefore_framed hclock rest (R := Result i server id q endpoint s t)
+      Core.endpoint_callCheckedBefore_framed hclock rest (R := Result i server id q endpoint s t)
       (onOk := by
         rintro r result rfl received code ok paired
-        obtain ⟨_, call, good'⟩ := (paired _ _ hclock).handler_ok (Legacy.checked_call_ok received) code
+        obtain ⟨_, call, good'⟩ := (paired _ _ hclock).handler_ok (Core.checked_call_ok received) code
         obtain ⟨same, _, effect, encoded⟩ := issued_of_ok codec call good'
         exact ⟨same, unique (encoded.trans (decoded ok).symm) ▸ effect⟩)
       (onStatus := by
         rintro status result rfl received rfl codeNe recv
-        simpa [Result, Legacy.Received, mutationSpec, maxAuthorityReplyBytes] using recv)
+        simpa [Result, Core.Received, mutationSpec, maxAuthorityReplyBytes] using recv)
       (onTransport := by rintro cause rfl err; exact ⟨_, _, hclock, err⟩)
       (onOther := by rintro msg (rfl | rfl) <;> trivial)
 
@@ -228,13 +226,13 @@ private theorem refusal_call {status : _root_.Grpc.Status}
   obtain ⟨deadline, u, result, clock, response, _, rfl, failedCode⟩ :=
     attributed (i := i) (server := server) run
   obtain ⟨bytes, actual, call, same⟩ :=
-    (paired deadline u clock).refusal (Legacy.checked_call_ok response) failedCode
+    (paired deadline u clock).refusal (Core.checked_call_ok response) failedCode
   rw [← Hydra.Transport.Grpc.oneRequest_singleton (handleOne i.worker server), ← handle] at call
   exact ⟨codec, bytes, actual, call, same⟩
 
 /-- Refusal trace projected onto the caller and evaluator. -/
 public def RefusalTrace (i : Invocation) (q : Submission) (entry : Entry) (reason : EvaluationStart.Refusal) :=
-  Legacy.Exchange i q entry entry (.refused reason) ∧
+  Core.Exchange i q entry entry (.refused reason) ∧
     (EvaluationStart.caller q.logical (i.heard q entry entry)).MTr .ready
       [.submit q.logical, .response (.refused reason)] (.refused reason)
 
@@ -246,12 +244,12 @@ private theorem refused {status : _root_.Grpc.Status}
     (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.error (.status status)) t)
     (absent : status.code = .notFound) (paired : StatusDelivered i server id q endpoint s t) :
     server = id ∧ (i.worker.profileBinding? q.request.profile).toOption.join = none ∧
-    i.initial = i.final ∧ ∀ initial, Legacy.Exchange i q initial initial (.refused .unknownProfile) ∧
+    i.initial = i.final ∧ ∀ initial, Core.Exchange i q initial initial (.refused .unknownProfile) ∧
       (EvaluationStart.caller q.logical (i.heard q initial initial)).MTr .ready
         [.submit q.logical, .response (.refused .unknownProfile)] (.refused .unknownProfile) := by
   obtain ⟨codec, _, _, call, same⟩ := refusal_call run paired
   obtain ⟨matched, unavailable, unchanged⟩ := missing codec call (same.trans absent)
-  exact ⟨matched, unavailable, unchanged, fun _ => refusal_trace (Legacy.unknownProfile_heard unavailable)⟩
+  exact ⟨matched, unavailable, unchanged, fun _ => refusal_trace (Core.unknownProfile_heard unavailable)⟩
 
 private theorem precondition {status : _root_.Grpc.Status}
     (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q))
@@ -315,8 +313,8 @@ public theorem accepted
     (paired : Delivered i server id q endpoint s t) (faithful : i.Faithful q prior) :
     let after := (Hydra.Evaluation.Prelaunch.begin prior q.source).2
     server = id ∧ i.applied q (.ok receipt.value) ∧ i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
-    i.heard q prior after q.logical (.accepted (Legacy.admission receipt.value)) ∧
-    Legacy.Exchange i q prior after (.accepted (Legacy.admission receipt.value)) := by
+    i.heard q prior after q.logical (.accepted (Core.admission receipt.value)) ∧
+    Core.Exchange i q prior after (.accepted (Core.admission receipt.value)) := by
   obtain ⟨same, effect⟩ := (attributed (i := i) (server := server) run) paired
   exact ⟨same, Invocation.exchange effect faithful⟩
 
@@ -336,7 +334,7 @@ public theorem retry {old : Endpoint} {x y : World} {cause : IO.Error} {first : 
     original = id ∧ server = id ∧
     (∃ a, first.applied q (.ok a) ∧ (Hydra.Evaluation.Prelaunch.begin initial q.source).1 = Profiles.Service.decision a) ∧
     receipt.value = .existing ∧
-    (transport q.logical (Legacy.retryObservation i q prior)).MTr .ready
+    (transport q.logical (Core.retryObservation i q prior)).MTr .ready
       [.submit 0, .cut 0, .submit 1, .confirm (Envelope.forStart q.logical 1 .existing)] (.complete 1 .existing) := by
   have codec := (submission_codec run).resolve_right (by rintro ⟨_, h⟩; cases h)
   obtain ⟨oldId, a, applied, _⟩ := issued codec hidden
@@ -366,7 +364,7 @@ public theorem transport_refinement
         start q.request.attempt profile exe q.operation i.initial =
           .ok (Profiles.Service.decision receipt.value) i.final) ∧
       (receipt.value = .existing → prior ≠ none) ∧
-      Legacy.Exchange i q prior after (.accepted (Legacy.admission receipt.value))) ∧
+      Core.Exchange i q prior after (.accepted (Core.admission receipt.value))) ∧
     (∀ status : _root_.Grpc.Status,
       startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.error (.status status)) t →
       StatusDelivered i server id q endpoint s t →

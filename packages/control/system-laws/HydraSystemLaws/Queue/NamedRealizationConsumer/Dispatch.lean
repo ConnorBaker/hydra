@@ -102,11 +102,11 @@ public theorem Issued.first (won : Issued P row before after) {last : State} (hi
   exact ⟨k, hk, eq ▸ c.first hk (stable (k / c.size) ((Nat.div_mul_le_self k c.size).trans_lt hk))⟩
 
 variable {scan : P.Scan} {connect : Route → ScopedTransport}
-    {clients : Std.HashMap UInt64 ScopedTransport}
+    {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
 
 /-- Inputs and successful calls up to, but excluding, the Start transport. -/
 public structure Ready (P : PreparedRowVisit K) (scan : P.Scan)
-    (clients : Std.HashMap UInt64 ScopedTransport) (row : P.Row) (sample : State) extends
+    (clients : Std.ExtTreeMap UInt64 ScopedTransport compare) (row : P.Row) (sample : State) extends
     Service.SessionCore P scan clients row where
   /-- Client entry for Start. -/
   startAt : World
@@ -322,7 +322,7 @@ local notation "LedgerState" => GrantRecovery.State UInt64 UInt64 String
 local notation "Path" => Relation.ReflTransGen GrantRecovery.State.Step
 
 variable {P : PreparedRowVisit K} {scan : P.Scan} {row : P.Row}
-  {clients : Std.HashMap UInt64 ScopedTransport} {connect : Route → ScopedTransport}
+  {clients : Std.ExtTreeMap UInt64 ScopedTransport compare} {connect : Route → ScopedTransport}
 
 /-- The realization sweep uses its own request bounds and cursor. -/
 public def realizationHit (P : PreparedRowVisit K) (scan : P.Scan) (row : P.Row) (j : Nat) : Prop :=
@@ -379,7 +379,7 @@ against the configured worker route (including error/lost replies), and any
 terminal `resolve` commit becomes permanently irrevocable and idempotent. -/
 public theorem Issued.eligibility_correspondence
     {K : Type} {P : PreparedRowVisit K} {scan : P.Scan} {connect : Route → ScopedTransport}
-    {clients : Std.HashMap UInt64 ScopedTransport}
+    {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
     {row : P.Row} {before after sample : State}
     (won : Issued P row before after)
     (path : Path after sample)
@@ -413,7 +413,7 @@ public theorem joint_transaction_and_eventual_dispatch
     {ts : Cslib.LTS S L} {states : Cslib.ωSequence S} {labels : Cslib.ωSequence L}
     {w : HeldService.Watch S}
     {scan : P.Scan} {connect : Route → ScopedTransport}
-    {clients : Std.HashMap UInt64 ScopedTransport}
+    {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
     {row : P.Row} {before after sample : State}
     (won : Issued P row before after)
     (opened : P.openClients (P.scanConfig scan) connect = .ok clients)
