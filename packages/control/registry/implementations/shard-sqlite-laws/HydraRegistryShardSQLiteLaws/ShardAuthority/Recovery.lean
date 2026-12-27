@@ -65,54 +65,6 @@ replace the child while retaining the report history. -/
   ∃ operation scope worker obligation, before.1.records operation = none ∧ before.1.frontier scope = some obligation ∧
     after = ((before.1.perform contract.policy operation (.claim scope obligation.epoch worker)).2, before.2)
 
-/-- Reuse the request and reply choreography and its local retry session at
-the report receipt boundary. -/
-public noncomputable abbrev Contract.network (contract : Contract) (submitted : Report) :=
-  AuthorityCall.network contract.perform submitted contract.replacement
-
-/-- The paired observations in the two sides of the cut. In both cases the
-caller retries the fixed report and then observes the reported outcome. -/
-public def Recovers (contract : Contract) (submitted : Report) (before after : Ledger) (result : ReportResult) : Prop :=
-  ∃ events, events.filterMap id = [.call submitted, .cut submitted, .call submitted, .response submitted (observe result)] ∧
-    (contract.network submitted).MTr (before, .ready) events (after, .answered (observe result))
-
-/-- The controller can see the same submission and cut whether the report
-committed or not. A replacement precedes the retry. If the first report had
-committed, the retry recovers its historical citation. If it had not, the
-retry cannot add a fresh predecessor receipt. The earlier journal check was
-valid in both cases. Treating it as authority to write would instead accept
-the stale report. -/
-public theorem replacement_across_cut (contract : Contract) (ledger : Ledger) (submitted : Report)
-    (operation worker : String) (freshClaim : ledger.1.records operation = none)
-    (checked : ShardReportAuthority.Authorized ledger.1 contract.policy.denote contract.parent contract.boundInput (cite submitted))
-    (fresh : ledger.2.receipts (cite submitted).address = none)
-    (unknown : ledger.2.canonical (cite submitted).logicalKey = none) :
-    let installed := (ledger.1.perform contract.policy operation (.claim submitted.shard submitted.assignment.epoch worker)).2
-    let committed := (ledger.2.admit (cite submitted) true).2
-    let replaced : Ledger := (installed, ledger.2); let recovered : Ledger := (installed, committed)
-    contract.perform replaced submitted = (.unauthorized, replaced) ∧
-      contract.perform recovered submitted = (observe (.replayed submitted), recovered) ∧
-      (replaced.2.admit (cite submitted) true).1 = .accepted (cite submitted) ∧
-      Recovers contract submitted ledger replaced .unauthorized ∧ Recovers contract submitted ledger recovered (.replayed submitted) := by
-  dsimp only; obtain ⟨obligation, found, active⟩ := checked.2.2.1; have current : obligation.epoch = submitted.assignment.epoch := active.1
-  have first := ledger.2.admit_first (cite submitted) fresh unknown
-  let installed := (ledger.1.perform contract.policy operation (.claim submitted.shard submitted.assignment.epoch worker)).2
-  let committed := (ledger.2.admit (cite submitted) true).2
-  have recorded : contract.perform ledger submitted = (.accepted (cite submitted), (ledger.1, committed)) := by
-    classical
-    have eq : ledger.2.admit (cite submitted) true = (.accepted (cite submitted), committed) := Prod.ext first.1 rfl
-    simp [Contract.perform, ShardReportAuthority.admit, checked.1, decide_eq_true checked, eq]
-  have fenced : contract.perform (installed, ledger.2) submitted = (.unauthorized, (installed, ledger.2)) := by
-    simp [Contract.perform, installed, ShardReportAuthority.claim_fences_reports ledger.1 contract.policy operation submitted.shard
-      submitted.assignment.epoch worker freshClaim obligation found current contract.parent contract.boundInput ledger.2 (cite submitted) fresh rfl (Nat.le_refl _)]
-  have replayed : contract.perform (installed, committed) submitted = (observe (.replayed submitted), (installed, committed)) := by
-    simp [Contract.perform, observe, ShardReportAuthority.replay_receipt installed contract.policy.denote contract.parent contract.boundInput committed (cite submitted) (cite submitted) checked.1 first.2.2]
-  have rep : ∀ h, contract.replacement (ledger.1, h) (installed, h) := fun _ => ⟨operation, submitted.shard, worker, obligation, freshClaim, found, by simp [installed, current]⟩
-  open AuthorityCall.Step in
-  exact ⟨fenced, replayed, first.1, ⟨[some (.call submitted), some (.cut submitted), none, some (.call submitted), none, some (.response submitted .unauthorized)], rfl,
-    .stepL (send ledger) (.stepL (cutBefore ledger) (.stepL (disconnected (rep ledger.2)) (.stepL (retry _) (.stepL (apply fenced) (.stepL (deliver _ (.unauthorized : Reply) ⟨_, _, fenced⟩) .refl)))))⟩,
-    AuthorityCall.recovered_reply_trace ledger (ledger.1, committed) (installed, committed) _ _ recorded (rep committed) replayed⟩
-
 end Hydra.Controller.ShardAuthority.ReportRefinement
 
 namespace Hydra.Evaluation.ShardReportIdentity

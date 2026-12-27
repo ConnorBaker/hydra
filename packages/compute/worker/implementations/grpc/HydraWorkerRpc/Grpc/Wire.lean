@@ -29,28 +29,13 @@ structure Evidence where
   output_path : String := ""
   deriving Inhabited, ProtoMessage
 
+@[proto_non_empty 1 3]
 structure ControlRequest where
   dispatch : ByteArray := ByteArray.empty
   operation : UInt32 := 0
   evidence : ByteArray := ByteArray.empty
   reservation_scope : String := ""
-  deriving Inhabited
-
-def ControlRequest.schema : ProtoSchema :=
-  [⟨1, .nonEmptyMessage, false⟩, ⟨2, .uint32, false⟩,
-   ⟨3, .nonEmptyMessage, false⟩, ⟨4, .text, false⟩]
-
-def ControlRequest.iso : MessageIso ControlRequest.schema ControlRequest where
-  toValues m := (m.dispatch, m.operation, m.evidence, m.reservation_scope, ())
-  ofValues v := ⟨v.1, v.2.1, v.2.2.1, v.2.2.2.1⟩
-
-def ControlRequest.encode (m : ControlRequest) : ByteArray := ControlRequest.iso.encode m
-def ControlRequest.decode (b : ByteArray) : Except String ControlRequest := ControlRequest.iso.decode b
-
-public instance : ProtoMessage ControlRequest where
-  schema := ControlRequest.schema
-  iso := ControlRequest.iso
-  left_inv := by intro x; cases x; rfl
+  deriving Inhabited, ProtoMessage
 
 structure ControlReply where
   dispatch : ByteArray := ByteArray.empty

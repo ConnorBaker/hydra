@@ -33,17 +33,6 @@ set_option experimental.vcgen true
 variable {E : Type} {c : Config E}
 variable {scope : SQLite.Obligation} {r : SQLite.Report} {s t : World}
 
-section
-open ReplayCheckpoint
-
-open Remote.PageHistory IetsJournal
-
-/-- Read an ordinary report at its stored ordinal, retaining the original line. -/
-@[expose] public def DecodedRow (raw : Journal.ReportAt ByteArray) (typed : Journal.ReportAt ParallelEvaluation.Row) : Prop :=
-  ∃ report line, decodeReport raw.report = .ok (report, line) ∧ typed = ⟨raw.ordinal, .report report line⟩
-
-end
-
 /-- Positive facts observed across reads, independent of order, multiplicity
 and the availability of terminal markers. -/
 public def positives (views : List (JournalView c)) : Set (List String × String) :=

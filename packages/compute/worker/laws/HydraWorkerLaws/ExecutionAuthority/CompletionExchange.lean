@@ -142,34 +142,4 @@ public theorem hidden_commit
     by simp [GrantRecovery.StateOf.pendingDispatch, final], fun other => ?_⟩
   unfold Worker.Report.winner at winner; simp [GrantRecovery.StateOf.resolve, final, winner, Authorized.StateOf.resolve]
 
-open Hydra.Protocol.CompletionRecovery
-
-/-- Recover the exact original handle and the public answer through
-actual store calls at ordered cuts. The projections include the optional
-wake exchange, even after replacement or a dropped guard response. -/
-public theorem recover_after_cut {first last : Ledger} {winner : Authorized.Assignment}
-    {grantReply : Option GrantRecovery.Result} {answer : Hydra.Completion.Observation}
-    (identity : h = ⟨proposal.key, ⟨proposal.operation, proposal.request.claimant,
-        h.dispatch.assignment, proposal.request.descriptor⟩⟩)
-    (grant : cut.lookupGrantReceipt proposal.key proposal.operation proposal.request = some (.recorded (.granted h.dispatch.assignment)))
-    (terminal : cut.authority h.key = .terminal winner decision) (earlier : Steps cut first) (later : Steps first last)
-    (found : store.lookupGrantReceipt proposal.key proposal.operation proposal.request a = .ok grantReply b)
-    (reflects : first.lookupGrantReceipt proposal.key proposal.operation proposal.request = grantReply)
-    (received : server.read h.key x = .ok answer y) (observed : last.authority.read h.key = answer) :
-    (∃ recovered, recover store proposal a = .ok (.granted recovered) b ∧ recovered.handle = h) ∧
-    server.read h.key x = .ok (.terminal decision) y ∧
-    ∀ wake, ∃ final, endpointLts.MTr (initial last.authority.history wake h.key) (readLabels wake h.key answer) final ∧
-      final.store .caller .answer = .observation (.terminal decision) ∧ ∀ role, final.net role = .nil := by
-  have retained := GrantRecovery.State.lookupGrantReceipt_survives_steps earlier _ _ _ grant
-  have atRead := (Worker.Report.keep terminal (earlier.trans later)).1
-  have equal : last.authority.history.read h.key = .terminal decision := by
-    simp [HistoryOf.read, Authorized.StateOf.history, atRead, Authorized.EntryOf.observe]
-  have value : answer = .terminal decision := observed.symm.trans equal
-  refine ⟨⟨Hydra.Controller.WorkerDispatch.observed h, (recover_iff ..).mpr ⟨h.dispatch.assignment,
-    by rwa [← retained, reflects], ((observed_eq ..).mp rfl).trans identity⟩, (observed_eq ..).mp rfl⟩,
-    by rwa [← value], fun wake => ?_⟩
-  obtain ⟨final, trace, cell, done⟩ := readTrace last.authority.history h.key wake
-  change History.read last.authority.history h.key = .terminal decision at equal
-  rw [equal] at trace cell; rw [value]; exact ⟨final, trace, cell, done⟩
-
 end Hydra.Agent.ExecutionAuthority.CompletionExchange

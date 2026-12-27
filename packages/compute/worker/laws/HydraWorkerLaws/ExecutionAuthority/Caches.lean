@@ -208,19 +208,4 @@ public theorem Shared.excludes {n : Nat} (history : Shared workers o events)
     induction h with | refl => exact used | step _ ih => exact history.retains _ ih
   rcases (history.reflects i p u v fresh ran acquired posted).1 ▸ still _ later with h | h <;> cases h
 
-/-- Across different caches, even if both saw pending and neither caller
-heard the result, at most one invocation can report a fresh launch. This
-uses no global phase continuity. -/
-public theorem Shared.unique_start (history : Shared workers o events)
-    (ran : (events i).Ran (workers i) o) (other : (events j).Ran (workers j) o)
-    {p q : Phase} (fresh : (events i).action = .start p .started)
-    (again : (events j).action = .start q .started) : i = j := by
-  apply history.distinct
-  rcases lt_trichotomy (history.position i) (history.position j) with lt | eq | gt
-  · obtain ⟨u, v, acquired, posted⟩ := Event.handoff ran fresh
-    exact (history.excludes (.inl (history.reflects i p u v fresh ran acquired posted).2) lt other q again).elim
-  · exact eq
-  · obtain ⟨u, v, acquired, posted⟩ := Event.handoff other again
-    exact (history.excludes (.inl (history.reflects j q u v again other acquired posted).2) gt ran p fresh).elim
-
 end Hydra.Agent.ExecutionAuthority.Caches

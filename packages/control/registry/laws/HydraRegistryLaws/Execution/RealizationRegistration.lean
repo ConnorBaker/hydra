@@ -103,17 +103,6 @@ public def ensure (state : State Attempt Name Selection Evidence) (upper : Nat)
     let (results, final) := mid.ensureBatch upper rest
     (res :: results, final)
 
-/-- Executing two consecutive batches equals executing their concatenation in one lock. -/
-public theorem ensureBatch_append (state : State Attempt Name Selection Evidence) (upper : Nat)
-    (xs ys : List (Intent Attempt Name Selection Evidence)) :
-    state.ensureBatch upper (xs ++ ys) =
-      let (r1, mid) := state.ensureBatch upper xs
-      let (r2, final) := mid.ensureBatch upper ys
-      (r1 ++ r2, final) := by
-  induction xs generalizing state with
-  | nil => simp [ensureBatch]
-  | cons x xs ih => simp [ensureBatch, ih]
-
 /-- An exact replay recovers the original key with no state change, even after exhaustion. -/
 public theorem ensure_replay (state : State Attempt Name Selection Evidence) (upper : Nat)
     (intent : Intent Attempt Name Selection Evidence) (key : Key)

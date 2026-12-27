@@ -88,43 +88,6 @@ public theorem scan_names_iff (selected observed : List Name) :
   ⟨fun ⟨c, u, inc⟩ => let p := (List.subperm_of_subset u inc).perm_of_length_le c.ge; ⟨p.nodup u, p⟩,
     fun ⟨u, p⟩ => ⟨p.length_eq, p.symm.nodup u, p.subset⟩⟩
 
-/-- After any finite sequence of proposed records, a previously eligible
-selection whose answers remain admissible requires just two further checks.
-A fatal report anywhere blocks release, and the roots must be usable together. -/
-public theorem mem_published_foldl_record_iff
-    {history : MembershipHistory Invocation Id Key Provenance Name Job Diagnostic}
-    {invocation : Invocation} {prior current : Result Id Key Provenance Name Job Diagnostic}
-    {inventory : Set Name} {fatal : Name → Diagnostic → Prop}
-    {allowed : InputObservation Id Key Provenance → Job →
-      Demand Fact (Realization.Interpretation Derivation Output Artifact)}
-    {root : Job → Derivation} {asDerivation : Artifact → Option Derivation}
-    {chain : Name → List Output} {names : Name → Set Output}
-    {before : DestinationObservation Artifact Address} {facts laterFacts : Set Fact}
-    {required : Finset Name} {chosen : (n : required) → (names n.val) → Artifact}
-    {recorded : history invocation = some prior}
-    (eligible : chosen ∈ (published history invocation prior inventory fatal allowed root
-      asDerivation chain names before facts recorded).eligible required)
-    (records : List (Invocation × Result Id Key Provenance Name Job Diagnostic))
-    (updated : records.foldl (fun h (i, r) => h.record i r) history invocation = some current)
-    (preserved : ∀ (n : required) job, prior.discovery.lookup n.val = .present job →
-      chosen n ∈ Realization.admissibleResults (allowed prior.source job) asDerivation
-        (root job) (chain n.val) (names n.val) facts →
-      chosen n ∈ Realization.admissibleResults (allowed prior.source job) asDerivation
-        (root job) (chain n.val) (names n.val) laterFacts)
-    (destination : DestinationObservation Artifact Address) :
-    chosen ∈ (published _ invocation current inventory fatal allowed root
-      asDerivation chain names destination laterFacts updated).eligible required ↔
-    (∀ n d, current.discovery.report n = some (.error d) → ¬ fatal n d) ∧
-    AddressedClosure.usable destination.references destination.resolve destination.accepted
-      (⋃ n : required, Set.range (chosen n)) := by
-  rw [mem_published_iff] at eligible ⊢
-  refine ⟨fun h => ⟨h.2.1, h.2.2.2⟩, fun ⟨clean, usable⟩ => ⟨eligible.1, clean, fun n => ?_, usable⟩⟩
-  obtain ⟨job, present, admitted⟩ := eligible.2.2.1 n
-  have kept := history.lookup_foldl_record_preserved records (show history.lookup invocation n.val = some (prior.source, job) by
-    simp [MembershipHistory.lookup, recorded, Result.membership_iff_lookup, present])
-  simp only [MembershipHistory.lookup, updated, Option.bind_some, Result.membership_iff_lookup] at kept
-  exact ⟨job, kept.2, kept.1 ▸ preserved n job present admitted⟩
-
 end Hydra.Release
 
 /-! Standing requests that require a successful publication. -/

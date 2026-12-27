@@ -187,35 +187,6 @@ public theorem settles_within (states : Nat → S) (contacts : Nat → Contact) 
     (accepted_later limit charge authorize eligible states contacts call follows assignment retained (Nat.le_succ heard)).1⟩
   rw [(follows heard).2, observed]; exact observed_cycle_settles limit charge authorize eligible (states heard) call assignment retained
 
-/-- A lost first reply leaves a prepared caller pending. Withdrawal of the
-placement's eligibility still permits the caller to learn the original grant. -/
-public theorem replay_after_policy_change :
-    let call : GrantProposal.Call Unit Unit (ReservedGrant.Placement Unit Unit Unit) := ⟨⟨0, 0⟩, (), ⟨(), none, ⟨(), [()], ()⟩⟩⟩
-    let limit (_ : Bool) (_ : Unit) : Nat := 1; let charge (_ : Bool) (_ _ : Unit) : Nat := 1
-    let authorize (_ : Reservation.State Unit Bool) (_ : Reservation.Proposal Unit (Key × Unit × Unit)) := True
-    let eligible (state : Reservation.State Unit Bool) (_ : Reservation.Proposal Unit (Key × Unit × Unit)) := state.context = true
-    let initial : State Unit Bool Unit Unit Unit Unit := ⟨⟨⟨∅, true⟩, GrantRecovery.State.empty.reserve call.key⟩, .pending call⟩
-    let afterLost := cycle limit charge authorize eligible initial .lost
-    let withdrawn := { afterLost with authority.reservation.context := false }
-    Ready limit charge authorize eligible initial call ∧ afterLost.caller = .pending call ∧
-      ¬ Ready limit charge authorize eligible withdrawn call ∧
-      ∃ assignment, (cycle limit charge authorize eligible withdrawn .observed).caller = .settled call (.granted assignment) := by
-  intro call limit charge authorize eligible initial afterLost withdrawn
-  have ready : Ready limit charge authorize eligible initial call :=
-    ⟨(initial.authority.reservation.reserve_succeeds_iff limit charge authorize eligible _).mp rfl,
-      0, by simp [initial, call, GrantRecovery.StateOf.reserve, GrantRecovery.StateOf.empty,
-        Authorized.StateOf.reserve, Authorized.StateOf.assign, Authorized.StateOf.empty]⟩
-  obtain ⟨assignment, accepted⟩ := ready_cycle_accepts limit charge authorize eligible initial call .lost (by decide) rfl rfl ready
-  exact ⟨ready, rfl, fun r => Bool.false_ne_true r.1.2.2.2.1, assignment,
-    observed_cycle_settles limit charge authorize eligible withdrawn call assignment accepted⟩
-
-/-- A poll and a free slot can both occur arbitrarily late without ever
-coinciding. Separate eventual availability and poll fairness cannot supply
-the readiness-window premise. -/
-public theorem alternating_opportunities_can_miss :
-    (∀ start : Nat, ∃ tick ≥ start, tick % 2 = 0) ∧ (∀ start : Nat, ∃ tick ≥ start, tick % 2 = 1) ∧ (¬ ∃ tick : Nat, tick % 2 = 0 ∧ tick % 2 = 1) :=
-  ⟨fun start => ⟨2 * start, by omega, by omega⟩, fun start => ⟨2 * start + 1, by omega, by omega⟩, by rintro ⟨_, _⟩; omega⟩
-
 end
 
 end Hydra.SchedulerProgress

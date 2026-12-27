@@ -140,59 +140,6 @@ public theorem transferred {id : JournalAuthority.Id} {source writer : Tx} {c : 
     exact ⟨_, _, _, _, _, _, _, _, _, unchanged _, _,
       by assumption, by assumption, by assumption, by assumption, by assumption, by assumption⟩
 
-/-- A cold reader accepting the same enrollment and obtaining the cited bytes
-from the paired receipts returns the exact proposed successor and inspected
-seal. Protected receipt continuity and attribution of the observation to
-the real command remain external. -/
-private theorem cited_recovers {originalSource originalWriter source writer : Tx}
-    {c : Config} {intent item observed next raw} {s u t : World}
-    (cited : cite originalSource originalWriter c intent item observed next = .ok raw)
-    (accepted : predecessor source writer c intent s = .ok item u)
-    (read :
-      let roster := PostgresAdmission.Identity.scope source writer c
-      let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
-      ResourceReservedPostgres.readTurnoverReceipt tx c.pool c.limits c.pin.identity
-        intent.old intent.assignment next u = .ok (some raw) t) :
-    ∃ evidence, recover source writer c intent s = .ok (some evidence) t ∧
-      evidence.successor = next ∧ evidence.failure.failure.val = observed := by
-  unfold cite at cited; simp only [bind, Except.bind] at cited
-  repeat' first | split at cited | contradiction | cases cited
-  rename_i desc heq1 _ _ v' heq2 _ v actual _ matchesProposal
-  rw [← actual.1, v.property.1] at read; refine ⟨v.val, ?_, actual⟩; unfold recover
-  erw [EIO.bind_of_ok _ accepted, EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨heq1, rfl⟩),
-    EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨heq2, rfl⟩), EIO.bind_of_ok _ read]
-  dsimp only; erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨matchesProposal, rfl⟩)]; exact EIO.pure_eq (some v.val) t
-
-/-- A confirmed transfer uses the abstaining registration's exact proposal.
-Replacement connections recovering the same enrollment and protected receipt
-obtain this proposal's failure and successor without re-inspecting the journal. -/
-public theorem transferred_recovers {id : JournalAuthority.Id} {source writer : Tx} {c : Config}
-    {route : Protected ε id} {decode quiescent intent authorize assignment} {s t : World}
-    (ran : run source writer c route decode quiescent intent authorize s = .ok (.transferred assignment) t) :
-    let roster := PostgresAdmission.Identity.scope source writer c
-    let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
-    ∃ item scope request binding attempt u store v w observed next guard raw y,
-      PostgresAdmission.Identity.checkedEnrollment source writer c intent.old s = .ok (some item) u ∧
-      item.entry = .evaluation scope request binding attempt ∧
-      FailureRule.read binding = .ok (some .abstain) ∧ JoinedRetry.Eligibility.verify binding = .ok () ∧
-      JoinedRetry.inspect decode store route quiescent intent authorize v = .ok (.proposed observed next) w ∧
-      cite source writer c intent item observed next = .ok raw ∧
-      ResourceReservedPostgres.turnoverWhen tx c.pool c.limits c.pin.identity
-        intent.old intent.assignment next guard raw y = .ok true t ∧
-      ∀ source' writer' a b d,
-        let roster' := PostgresAdmission.Identity.scope source' writer' c
-        let tx' := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer' roster') roster'
-        predecessor source' writer' c intent a = .ok item b →
-        ResourceReservedPostgres.readTurnoverReceipt tx' c.pool c.limits c.pin.identity
-          intent.old intent.assignment next b = .ok (some raw) d →
-        ∃ evidence, recover source' writer' c intent a = .ok (some evidence) d ∧
-          evidence.successor = next ∧ evidence.failure.failure.val = observed := by
-  obtain ⟨_, item, store, observed, next, _, v, w, _, y, guard, raw,
-    accepted, _, inspected, _, cited, won⟩ := transferred ran
-  obtain ⟨scope, request, binding, attempt, u, checked, entry, policy, eligible⟩ := retained_policy accepted
-  exact ⟨item, scope, request, binding, attempt, u, store, v, w, observed, next, guard, raw, y,
-    checked, entry, policy, eligible, inspected, cited, won, fun _ _ _ _ _ => cited_recovers cited⟩
-
 /-- Every successful recovery reads the paired receipts and presents the
 protected citation as the same retry intent's typed evidence. -/
 public theorem recovered {source writer : Tx} {c : Config} {intent evidence} {s t : World}

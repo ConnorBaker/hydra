@@ -47,7 +47,7 @@ public structure HostMember where
   before admitting a fresh or diskless-replaced worker under election. When `none`,
   the controller only challenges already admitted or directory-recorded identities. -/
   expectedWorker : Option WorkerInstance := none
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hydra.Config.SchemaFromJson
 
 public instance : ToJson HostMember where
   toJson m := Json.mkObj <|
@@ -59,28 +59,6 @@ public instance : ToJson HostMember where
     ] ++ match m.expectedWorker with
       | none => []
       | some w => [("expectedWorker", Json.str w.text)]
-
-public def decodeExpectedWorker (raw : Json) : Hydra.Config.Validate String WorkerInstance :=
-  match fromJson? (α := String) raw with
-  | .error err => .fail err
-  | .ok text => Hydra.Config.Validate.ofExcept (WorkerInstance.parse text)
-
-public def decodeHostMemberJson (json : Json) : Hydra.Config.Validate String HostMember :=
-  match json.getObj? with
-  | .error err => .fail err
-  | .ok obj =>
-    let schema : Hydra.Config.SchemaObj HostMember :=
-      HostMember.mk <$>
-        Hydra.Config.SchemaObj.field "claimant" <*>
-        Hydra.Config.SchemaObj.field "host" <*>
-        Hydra.Config.SchemaObj.field "port" <*>
-        Hydra.Config.SchemaObj.optField "timeoutMs" <*>
-        Hydra.Config.SchemaObj.fieldD "drainRequested" false <*>
-        Hydra.Config.SchemaObj.optFieldWith "expectedWorker" decodeExpectedWorker
-    schema.checkObj obj
-
-public instance : FromJson HostMember where
-  fromJson? json := (decodeHostMemberJson json).toExceptString
 
 /-- Deployment configuration for an elected multi-host warm pool controller. -/
 public structure GroupHostConfig where
@@ -105,8 +83,10 @@ public def decodeIndexedMembers (json : Json) : Hydra.Config.Validate String (Ar
       let mut acc : Hydra.Config.Validate String (Array HostMember) :=
         .ok (Array.emptyWithCapacity items.size)
       for h : i in [:items.size] do
-        let decoded := (decodeHostMemberJson items[i]).mapErrors fun err => s!"members[{i}]: {err}"
-        acc := Array.push <$> acc <*> decoded
+        let decoded : Hydra.Config.Validate String HostMember := match items[i].getObj? with
+          | .error err => .fail err
+          | .ok obj => (Hydra.Config.HasSchemaObj.schemaObj (α := HostMember)).checkObj obj
+        acc := Array.push <$> acc <*> decoded.mapErrors fun err => s!"members[{i}]: {err}"
       return acc
 
 public instance : FromJson GroupHostConfig where

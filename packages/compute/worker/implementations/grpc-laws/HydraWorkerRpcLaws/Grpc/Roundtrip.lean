@@ -29,7 +29,7 @@ import all Init.Data.Nat.ToString
 import all Init.Data.String.Basic
 
 /-! `ProtoSchema`/`MessageIso`-backed request round-trip laws for `HeldDispatch`,
-`Evidence`, `ControlRequest`, `JointRequest`, and `ActivityQuery`. -/
+`Evidence`, and `ControlRequest`. -/
 
 namespace Hydra.WorkerRpcLaws.Roundtrip
 
@@ -258,59 +258,5 @@ public theorem decodeRequest_encodeRequest {request : Hydra.Agent.Grpc.Request} 
   | bind | start | observe | revoke | confirmQuiescence | settle =>
     simp only [Hydra.Agent.Grpc.Command.code, Hydra.Agent.Grpc.Command.data]
     exact rfl
-
-/-! ### 2. `JointRequest` -/
-
-open hydra_joint_v2 (JointRequest)
-
-public theorem joint_decode_encode {token : ByteArray} {q : Hydra.Agent.Grpc.Joint.Request}
-    (htok : token.size = 32)
-    (hv : Hydra.Agent.Grpc.Joint.validRequest q = true)
-    (hsize : (Hydra.Agent.Grpc.Joint.encode token q).size ≤ 1024 * 1024 + 65536) :
-    Hydra.Agent.Grpc.Joint.decode (Hydra.Agent.Grpc.Joint.encode token q) = some q := by
-  unfold Hydra.Agent.Grpc.Joint.validRequest at hv
-  simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at hv
-  obtain ⟨⟨⟨⟨⟨⟨hhist, hscope⟩, hbne⟩, hblen⟩, hhandle⟩, hclaim⟩, hcmd⟩ := hv
-  have hdec : JointRequest.decode (JointRequest.encode _) = .ok _ :=
-    protoMessage_decode_encode _ ⟨by decide, by decide⟩ (Nat.lt_of_le_of_lt hsize (by decide))
-  unfold Hydra.Agent.Grpc.Joint.decode Hydra.Agent.Grpc.Joint.encode at *
-  rcases q with ⟨⟨⟨rh, rs, rc⟩, rb⟩, rhdl, rcmd⟩
-  simp only at hclaim hhist hscope hbne hblen hhandle hcmd hdec hsize ⊢
-  subst hclaim
-  have hcheck : (token.size == 32 && Hydra.Agent.ReservationScope.valid rh &&
-      Hydra.Agent.ReservationScope.valid rs && !rb.isEmpty && rb.utf8ByteSize ≤ 128) = true := by
-    simp [htok, hhist, hscope, hbne, hblen]
-  have hhdl := decodeHandle_encodeHandle hhandle
-  cases rcmd with
-  | advance | read =>
-    simp only [bind, Option.bind, guard, pure,
-      show (JointRequest.encode _).size ≤ Hydra.Agent.Grpc.Joint.maxRequest from hsize, ↓reduceIte]
-    rw [hdec]
-    simp only [Except.toOption, hcheck, hhdl, ↓reduceIte, beq_self_eq_true]
-  | commit r | retain r | settle r =>
-    have hf : Hydra.Agent.Grpc.Joint.fits r = true := hcmd
-    simp only [bind, Option.bind, guard, pure,
-      show (JointRequest.encode _).size ≤ Hydra.Agent.Grpc.Joint.maxRequest from hsize, ↓reduceIte]
-    rw [hdec]
-    simp only [Except.toOption, hcheck, hhdl, ↓reduceIte, hf, SeqRight.seqRight,
-      Option.bind_some, beq_self_eq_true]
-
-/-! ### 3. `ActivityQuery` (`Activities` & `NamedObservation`) -/
-
-open hydra_activities_v1 (ActivityQuery)
-
-public theorem activities_decodeRequest_encodeRequest {q : Hydra.Agent.Grpc.Activities.Query}
-    (hv : Hydra.Agent.Grpc.Activities.validQuery q = true) :
-    Hydra.Agent.Grpc.Activities.decodeRequest (Hydra.Agent.Grpc.Activities.encodeRequest q) =
-      some q := by
-  unfold Hydra.Agent.Grpc.Activities.validQuery at hv
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at hv
-  obtain ⟨⟨⟨hscope, hhandle⟩, hev⟩, hsize⟩ := hv
-  have hdec : ActivityQuery.decode (ActivityQuery.encode _) = .ok _ :=
-    protoMessage_decode_encode _ ⟨by decide, by decide⟩ (Nat.lt_of_le_of_lt hsize (by decide))
-  unfold Hydra.Agent.Grpc.Activities.decodeRequest Hydra.Agent.Grpc.Activities.encodeRequest at *
-  simp [hdec, hscope, decodeHandle_encodeHandle hhandle, decodeEvidence_encodeEvidence hev,
-    show (ActivityQuery.encode _).size ≤ 32768 from hsize,
-    Except.toOption, bind, Option.bind, guard, pure]
 
 end Hydra.WorkerRpcLaws.Roundtrip

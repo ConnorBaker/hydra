@@ -123,28 +123,6 @@ public theorem Spec.runPureStepEIO {State Cmd Err Reply ε : Type}
     rw [hstep] at h
     exact h
 
-/-- Exact success characterization of `Hydra.runPureStep` over an `IO.Ref`. -/
-public theorem runPureStep_ok_iff {State Cmd Err Reply : Type} [ToString Err]
-    (step : State → Cmd → Except Err (Reply × State))
-    (cell : IO.Ref State) (cmd : Cmd) (reply : Reply) (s t : World) :
-    Hydra.runPureStep step cell cmd s = .ok reply t ↔
-      ∃ st st' u,
-        (cell.get : BaseIO State) s = .mk st u ∧
-        step st cmd = .ok (reply, st') ∧
-        (cell.set st' : BaseIO Unit) u = .mk () t :=
-  runPureStepEIO_ok_iff (fun err => IO.userError (toString err)) step cell cmd reply s t
-
-/-- Exact error characterization of `Hydra.runPureStep` over an `IO.Ref`. -/
-public theorem runPureStep_error_iff {State Cmd Err Reply : Type} [ToString Err]
-    (step : State → Cmd → Except Err (Reply × State))
-    (cell : IO.Ref State) (cmd : Cmd) (ioErr : IO.Error) (s t : World) :
-    Hydra.runPureStep step cell cmd s = .error ioErr t ↔
-      ∃ st err,
-        (cell.get : BaseIO State) s = .mk st t ∧
-        step st cmd = .error err ∧
-        IO.userError (toString err) = ioErr :=
-  runPureStepEIO_error_iff (fun err => IO.userError (toString err)) step cell cmd ioErr s t
-
 /-- Weakest-precondition specification for `Hydra.runPureStep` so `vcgen`
 unfolds the transition in a single step. -/
 @[spec]
@@ -292,30 +270,6 @@ public theorem Spec.mutexRunPureStepEIO {State Cmd Err Reply ε : Type}
     have h := hs st u hget
     rw [hstep] at h
     exact hunlock ▸ h
-
-/-- Exact success characterization of `Hydra.mutexRunPureStep` under a `Std.Mutex`. -/
-public theorem mutexRunPureStep_ok_iff {State Cmd Err Reply : Type} [ToString Err]
-    (step : State → Cmd → Except Err (Reply × State))
-    (m : Std.Mutex State) (cmd : Cmd) (reply : Reply) (s t : World) :
-    Hydra.mutexRunPureStep step m cmd s = .ok reply t ↔
-      ∃ st st' u v,
-        ((Mutex.ref m).get : BaseIO State) (m.mutex.lock s).state = .mk st u ∧
-        step st cmd = .ok (reply, st') ∧
-        ((Mutex.ref m).set st' : BaseIO Unit) u = .mk () v ∧
-        (m.mutex.unlock v).state = t :=
-  mutexRunPureStepEIO_ok_iff (fun err => IO.userError (toString err)) step m cmd reply s t
-
-/-- Exact error characterization of `Hydra.mutexRunPureStep` under a `Std.Mutex`. -/
-public theorem mutexRunPureStep_error_iff {State Cmd Err Reply : Type} [ToString Err]
-    (step : State → Cmd → Except Err (Reply × State))
-    (m : Std.Mutex State) (cmd : Cmd) (ioErr : IO.Error) (s t : World) :
-    Hydra.mutexRunPureStep step m cmd s = .error ioErr t ↔
-      ∃ st err u,
-        ((Mutex.ref m).get : BaseIO State) (m.mutex.lock s).state = .mk st u ∧
-        step st cmd = .error err ∧
-        IO.userError (toString err) = ioErr ∧
-        (m.mutex.unlock u).state = t :=
-  mutexRunPureStepEIO_error_iff (fun err => IO.userError (toString err)) step m cmd ioErr s t
 
 /-- Weakest-precondition specification for `Hydra.mutexRunPureStep` so `vcgen`
 unfolds the atomic transition in a single step. -/

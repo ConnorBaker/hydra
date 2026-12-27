@@ -176,16 +176,6 @@ public def HotCache (allocated consumed : World) (version : String) : Prop :=
     (do last.swap none : IO (Option Observation)) consumed = .ok (some before) v →
     before.view.version = version → before.view.desired = true
 
-/-- Pure specification of `planPatch`: a hot refresh preserves activation and
-never rotates the Pod template; a cold activation from zero rotates it. -/
-public theorem planPatch_spec (target : Target) (version revision : String)
-    (wasDesired desired : Bool) (currentActivation : Option String) :
-    let p := planPatch target version wasDesired desired currentActivation revision
-    p.body = patchBody target version revision desired (desired && !wasDesired) ∧
-    p.rotate = (desired && !wasDesired) ∧
-    p.expectedActivation = (if desired && !wasDesired then some revision else currentActivation) :=
-  ⟨rfl, rfl, rfl⟩
-
 /-- The merge patch requests exactly one replica and carries the Deployment
 UID and read version. No template is supplied. -/
 private def Refresh (config : Config) (target : Target) (version revision : String)

@@ -29,47 +29,6 @@ variable {Op Claimant Descriptor Work : Type*} [DecidableEq Op] [DecidableEq Cla
   {d : Dispatch Op Claimant Work} {r : Record Claimant Work} {op : Op} {req : Request Claimant Descriptor}
   {a : Authorized.Assignment}
 
-private theorem current_before (step : Step s t)
-    (known : s.records (k, d.operation) = some r)
-    (current : t.pendingDispatch k = some d) : s.pendingDispatch k = some d := by
-  obtain ⟨pending, latest, expected, win⟩ := pending_iff_record.mp current
-  suffices s.authority k = .pending (some d.assignment) ∧ s.latest k = some d.operation from
-    pending_iff_record.mpr ⟨this.1, this.2, expected, known.trans ((records_survive_steps (.single step) known).symm.trans win)⟩
-  cases step with
-  | reserve key =>
-    refine ⟨?_, latest⟩; cases h : s.authority key
-    · by_cases eq : k = key <;> simp_all [StateOf.reserve, Authorized.StateOf.reserve]
-    all_goals simpa [StateOf.reserve, Authorized.StateOf.reserve, h] using pending
-  | resolve key _ _ _ =>
-    unfold State.resolve StateOf.resolve at pending latest
-    refine ⟨?_, by split at latest <;> (try split at latest) <;> exact latest⟩
-    split at pending; · exact pending
-    split at pending; swap; exact pending
-    simp only [Prod.map, Authorized.StateOf.resolve] at pending
-    split at pending; · exact pending
-    · split at pending; swap; exact pending
-      by_cases same : k = key <;> simp_all
-    · split at pending <;> exact pending
-  | grant key op request =>
-    cases h : s.records (key, op) with
-    | some _ => simpa [StateOf.grant, h] using And.intro pending latest
-    | none =>
-      simp only [StateOf.grant, h, StateOf.remember, Prod.map, id_eq, authority_assign_entry s.authority key k request.expected] at pending latest
-      by_cases same : k = key
-      · subst key; cases issued : (s.authority.assign k request.expected).1 with
-        | none => simpa [issued] using And.intro pending latest
-        | some _ => simp [issued] at latest; simp [← latest, h] at known
-      · simpa [same, ite_apply] using And.intro pending latest
-
-/-- Once this operation has a record, a later current dispatch for it
-was already current. A competing grant cannot restore an old operation. -/
-public theorem pending_of_later (path : ReflTransGen Step s t)
-    (known : s.records (k, d.operation) = some r)
-    (current : t.pendingDispatch k = some d) : s.pendingDispatch k = some d := by
-  induction path with
-  | refl => exact current
-  | tail init step ih => exact ih (current_before step (records_survive_steps init known) current)
-
 /-- A successful original comparison in a history from empty passed
 through a state with that exact dispatch. It may since have been replaced
 or resolved. The later state need no longer expose a pending dispatch. -/
@@ -91,7 +50,7 @@ public theorem issued_of_record {state : State Op Claimant Descriptor}
       refine ⟨after, path.tail step, record, ?_, .refl⟩
       cases step with
       | reserve => simp [StateOf.reserve, prior] at record
-      | resolve => unfold State.resolve StateOf.resolve at record; split at record <;> (try split at record) <;> simp [prior] at record
+      | resolve => unfold StateOf.resolve at record; split at record <;> (try split at record) <;> simp [prior] at record
       | grant k operation request =>
         by_cases same : (key, op) = (k, operation)
         · cases Prod.mk.inj same; subst k operation
@@ -101,7 +60,7 @@ public theorem issued_of_record {state : State Op Claimant Descriptor}
           | some _ =>
             simp [granted, record] at stored; obtain ⟨rfl, rfl⟩ := stored
             exact before.fresh_grant_dispatch key op _ _ prior granted
-        · unfold State.grant StateOf.grant at record
+        · unfold StateOf.grant at record
           split at record <;> simp [StateOf.remember, Semantics.WithReceipts.updateKey, same, prior] at record
 
 omit [DecidableEq Op] [DecidableEq Work] in

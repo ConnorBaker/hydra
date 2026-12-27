@@ -6,6 +6,7 @@ public import HydraRegistryApi.JobsetRunRegistry
 public import HydraEvaluationApi.Profiles.Binding
 public import HydraEvaluation.IetsGeometry
 public import HydraFoundation.Config
+public import HydraFoundation.Config.Derive
 import Std.Net.Addr
 import Std.Http.Data.URI.Basic
 import Std.Sync.Mutex
@@ -50,13 +51,7 @@ public structure Plan where
   workers : Array Worker
   /-- Enable mixed inventory capture with this maximum number of rows per producer. -/
   inventoryRowLimit : Option Nat := none
-  deriving FromJson, DecidableEq
-
-/-- Preserve the exact retained shape of a plan that uses ordinary reports. -/
-public instance : ToJson Plan := ⟨fun plan => Json.mkObj <| [
-  ("snapshot", toJson plan.snapshot), ("context", toJson plan.context), ("iets", toJson plan.iets),
-  ("depth", toJson plan.depth), ("parallelism", toJson plan.parallelism), ("workers", toJson plan.workers)
-] ++ (plan.inventoryRowLimit.map fun limit => ("inventoryRowLimit", toJson limit)).toList⟩
+  deriving FromJson, DecidableEq, Hydra.Config.StrictToJson
 
 /-- A live operator authorization for one assignment transition. Keep the
 commissioned endpoint in the request when relocating its listener. -/

@@ -57,24 +57,24 @@ private theorem evolve (step : State.Step s s') (win : Winner s k op req n d) :
     | reserve key =>
       by_cases eq : k = key
       · subst key; simp [GrantRecovery.StateOf.reserve, Authorized.StateOf.reserve, terminal]
-      · unfold GrantRecovery.State.reserve GrantRecovery.StateOf.reserve Authorized.StateOf.reserve; split <;> simp [eq, terminal]
+      · unfold GrantRecovery.StateOf.reserve Authorized.StateOf.reserve; split <;> simp [eq, terminal]
     | grant key _ r =>
-      unfold GrantRecovery.State.grant GrantRecovery.StateOf.grant; split <;> [skip; exact terminal]
+      unfold GrantRecovery.StateOf.grant; split <;> [skip; exact terminal]
       change (s.authority.assign key r.expected).2 k = _
       rw [GrantRecovery.State.authority_assign_entry]
       by_cases eq : k = key
       · subst key; simp [Authorized.StateOf.assign, terminal]
       · simp [eq, terminal]
     | resolve key _ a o =>
-      unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve; split <;> [exact terminal; split <;> [skip; exact terminal]]
+      unfold GrantRecovery.StateOf.resolve; split <;> [exact terminal; split <;> [skip; exact terminal]]
       change (s.authority.resolve key a o).2 k = _
       unfold Authorized.StateOf.resolve
       split <;> first | exact terminal | (split <;> grind)
   · cases step with
     | reserve => exact latest
-    | resolve => unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve; split <;> [exact latest; (split <;> exact latest)]
+    | resolve => unfold GrantRecovery.StateOf.resolve; split <;> [exact latest; (split <;> exact latest)]
     | grant key _ r =>
-      unfold GrantRecovery.State.grant GrantRecovery.StateOf.grant; split <;> [skip; exact latest]
+      unfold GrantRecovery.StateOf.grant; split <;> [skip; exact latest]
       by_cases eq : k = key
       · subst key; simp [GrantRecovery.StateOf.remember, Authorized.StateOf.assign, terminal, latest]
       · simp [GrantRecovery.StateOf.remember, ite_apply, eq, latest]
@@ -404,9 +404,9 @@ private theorem same_latest {p q : GrantRecovery.State Op Worker Work}
     rw [← ih eq]; have equal := eq.symm.trans same
     cases step with
     | reserve => rfl
-    | resolve => unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve; split <;> (try split) <;> rfl
+    | resolve => unfold GrantRecovery.StateOf.resolve; split <;> (try split) <;> rfl
     | grant target op req =>
-      unfold GrantRecovery.State.grant GrantRecovery.StateOf.grant at equal ⊢; split <;> try rfl
+      unfold GrantRecovery.StateOf.grant at equal ⊢; split <;> try rfl
       rename_i fresh; simp only [fresh, Prod.map, id_eq, GrantRecovery.StateOf.remember] at equal ⊢
       split <;> try rfl
       rename_i accepted; by_cases key : k = target <;> [subst target; exact ite_eq_right key]

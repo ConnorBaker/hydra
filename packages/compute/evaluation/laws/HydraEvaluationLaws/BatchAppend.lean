@@ -170,70 +170,35 @@ public theorem appendBatch_eq_appendSeq {Report : Type} [DecidableEq Report]
                 have hnotgt1 : ¬ (start + 1 > st.reports.length) := by omega
                 simp [hnotgt, hnotgt1]
       · simp [appendBatch, appendSeq, appendOne, hlt, heq]
-    · by_cases hsealed : st.sealed
-      · have hnoConf : ((r :: rs).zipIdx start).any
-            (fun x => if h : x.2 < st.reports.length then decide (st.reports[x.2]'h ≠ x.1) else false) = false := by
-          rw [List.any_eq_false]
-          intro x hx
-          have hge : start ≤ x.2 := zipIdx_snd_ge (r :: rs) start hx
-          have hnotlt : ¬ (x.2 < st.reports.length) := by omega
-          simp [hnotlt]
-        have hnotle : ¬ (start + (r :: rs).length ≤ st.reports.length) := by
-          simp; omega
-        simp only [appendBatch, hnoConf, Bool.false_eq_true, ↓reduceIte, hnotle, hsealed]
+    · have hnoConf : ((r :: rs).zipIdx start).any
+          (fun x => if h : x.2 < st.reports.length then decide (st.reports[x.2]'h ≠ x.1) else false) = false :=
+        List.any_eq_false.mpr fun x hx => by
+          have hge := zipIdx_snd_ge (r :: rs) start hx
+          simp [show ¬ x.2 < st.reports.length by omega]
+      have hnotle : ¬ (start + (r :: rs).length ≤ st.reports.length) := by simp; omega
+      by_cases hsealed : st.sealed
+      · simp only [appendBatch, hnoConf, Bool.false_eq_true, ↓reduceIte, hnotle, hsealed]
         simp [appendSeq, appendOne, hlt, hsealed]
       · by_cases hgt : start > st.reports.length
-        · have hnoConf : ((r :: rs).zipIdx start).any
-              (fun x => if h : x.2 < st.reports.length then decide (st.reports[x.2]'h ≠ x.1) else false) = false := by
-            rw [List.any_eq_false]
-            intro x hx
-            have hge : start ≤ x.2 := zipIdx_snd_ge (r :: rs) start hx
-            have hnotlt : ¬ (x.2 < st.reports.length) := by omega
-            simp [hnotlt]
-          have hnotle : ¬ (start + (r :: rs).length ≤ st.reports.length) := by
-            simp; omega
-          simp only [appendBatch, hnoConf, Bool.false_eq_true, ↓reduceIte, hnotle, hsealed, hgt,
-            Bool.false_eq_true]
+        · simp only [appendBatch, hnoConf, Bool.false_eq_true, ↓reduceIte, hnotle, hsealed, hgt]
           simp [appendSeq, appendOne, hlt, hsealed, hgt]
         · have heqlen : start = st.reports.length := by omega
-          have hnoConf : ((r :: rs).zipIdx start).any
-              (fun x => if h : x.2 < st.reports.length then decide (st.reports[x.2]'h ≠ x.1) else false) = false := by
-            rw [List.any_eq_false]
-            intro x hx
-            have hge : start ≤ x.2 := zipIdx_snd_ge (r :: rs) start hx
-            have hnotlt : ¬ (x.2 < st.reports.length) := by omega
-            simp [hnotlt]
-          have hnotle : ¬ (start + (r :: rs).length ≤ st.reports.length) := by
-            simp; omega
-          have hseq : ∀ (l : List Report) (acc : List Report),
-              appendSeq ⟨acc, false⟩ acc.length l true =
-                (.appended, ⟨acc ++ l, false⟩) := by
-            intro l
-            induction l with
+          have hseq : ∀ (l acc : List Report),
+              appendSeq ⟨acc, false⟩ acc.length l true = (.appended, ⟨acc ++ l, false⟩) := by
+            intro l; induction l with
             | nil => intro acc; simp [appendSeq]
             | cons x xs ihx =>
-              intro acc
-              simp only [appendSeq, appendOne, Nat.lt_irrefl, ↓reduceDIte, Bool.false_eq_true,
-                ↓reduceIte, gt_iff_lt]
-              have := ihx (acc ++ [x])
-              simp only [List.length_append, List.length_singleton] at this
+              intro acc; have := ihx (acc ++ [x])
+              simp only [appendSeq, appendOne, Nat.lt_irrefl, ↓reduceDIte, Bool.false_eq_true, ↓reduceIte, gt_iff_lt,
+                List.length_append, List.length_singleton] at this ⊢
               rw [this, List.append_assoc, List.singleton_append]
-          have hsuf : ((r :: rs).zipIdx start).filterMap
-              (fun x => if x.2 < st.reports.length then none else some x.1) = r :: rs := by
-            have hgen : ∀ (l : List Report) (k : Nat), start ≤ k →
-                (l.zipIdx k).filterMap (fun x => if x.2 < st.reports.length then none else some x.1) = l := by
-              intro l
-              induction l with
-              | nil => intro k _; rfl
-              | cons x xs ihx =>
-                intro k hk
-                have : ¬ (k < st.reports.length) := by omega
-                simp [List.zipIdx_cons, this, ihx (k + 1) (by omega)]
-            exact hgen (r :: rs) start (Nat.le_refl _)
-          simp only [appendBatch, hnoConf, Bool.false_eq_true, ↓reduceIte, hnotle, hsealed, hgt,
-            hsuf]
-          simp only [appendSeq, appendOne, hlt, ↓reduceDIte, hsealed, hgt, Bool.false_eq_true,
-            ↓reduceIte]
+          have hsuf : ∀ (l : List Report) (k : Nat), start ≤ k →
+              (l.zipIdx k).filterMap (fun x => if x.2 < st.reports.length then none else some x.1) = l := by
+            intro l; induction l with
+            | nil => intro _ _; rfl
+            | cons x xs ihx => intro k hk; simp [List.zipIdx_cons, show ¬ k < st.reports.length by omega, ihx (k + 1) (by omega)]
+          simp only [appendBatch, hnoConf, Bool.false_eq_true, ↓reduceIte, hnotle, hsealed, hgt, hsuf (r :: rs) start (Nat.le_refl _),
+            appendSeq, appendOne, hlt, ↓reduceDIte]
           have hrec := hseq rs (st.reports ++ [r])
           simp only [List.length_append, List.length_singleton, ← heqlen] at hrec
           rw [hrec, List.append_assoc, List.singleton_append]

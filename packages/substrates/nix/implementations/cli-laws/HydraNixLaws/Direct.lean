@@ -56,17 +56,4 @@ public theorem interpretRealization_sound {client : Nix.Client} {dir : System.Fi
   obtain ⟨_, out, drv', c', d'⟩ := Realization.Bundle.selectOutput_sound chosen
   exact ⟨drv'.trans drv, c'.trans c, d'.trans d, path, out, (req.agrees_iff path).mpr expected⟩
 
-namespace NixActivities
-
-/-- A repeated derivation, even with reused activity IDs and equal bytes,
-cannot answer for a distinct invocation. -/
-public theorem Transcript.read_iff (capture : Transcript) (expected : Target) (id ordinal : Nat)
-    (text : String) :
-    capture.read? expected id ordinal = some text ↔
-      capture.target = expected ∧ capture.activityId = id ∧ capture.ordinal = ordinal ∧
-      capture.text = text := by
-  simp [read?, and_assoc]
-
-end NixActivities
-
 end Hydra.Agent

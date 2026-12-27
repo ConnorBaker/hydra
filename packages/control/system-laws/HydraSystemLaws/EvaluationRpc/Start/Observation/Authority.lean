@@ -123,18 +123,17 @@ public theorem decoded {request : Prelaunch.Request} (ok : decodeReply id reques
     all_goals try contradiction
     rw [(Wire.checked_value ok).2]; exact beq_iff_eq.mp (by assumption)
 
+open Hydra.Transport.Proto.ProtoSchema in
 private theorem last (answer : Admission) (name request) :
     (encodeReply name request answer).data.back? = some (match answer with | .admitted => 1 | .existing => 2) := by
   have push (n : UInt32) (small : n.toUInt64 < 128) (x : ByteArray) :
       (Proto.Wire.encodeUInt32 x 9 n).data.back? = some n.toUInt8 := by
     rw [Proto.Wire.encodeUInt32, Proto.Wire.encodeVarint]; split <;> [simp [ByteArray.push]; contradiction]
   cases answer <;>
-    simp [encodeReply, StartAtAuthorityReply.encode, Hydra.Transport.Proto.ProtoSchema.MessageIso.encode,
+    simp [encodeReply, StartAtAuthorityReply.encode, MessageIso.encode,
       StartAtAuthorityReply.iso, StartAtAuthorityReply.schema,
-      Hydra.Transport.Proto.ProtoSchema.encodeSchema, Hydra.Transport.Proto.ProtoSchema.encodeSchemaAux,
-      Hydra.Transport.Proto.ProtoSchema.encodeField, Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.isDefault,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne, push]
+      encodeSchema, encodeSchemaAux, encodeField, shouldEmit,
+      ScalarKind.isDefault, ScalarKind.encodeOne, push]
 
 private theorem unique {a b : Admission} {name request}
     (same : encodeReply name request a = encodeReply name request b) : a = b := by

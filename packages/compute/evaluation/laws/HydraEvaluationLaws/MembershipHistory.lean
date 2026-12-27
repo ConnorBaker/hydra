@@ -96,17 +96,6 @@ private theorem lookup_record_of_ne
     (history.record invocation result).lookup other name = history.lookup other name := by
   simp only [lookup, record_of_ne history result different]
 
-/-- Offering an answer within an invocation refines a view that is already
-recorded in its history. The prefix governs report admission. -/
-public theorem accepts_offer_of_recorded
-    (history : MembershipHistory Invocation Id Key Provenance Name Job Diagnostic)
-    {Terminal : Type*} [DecidableEq Name] [DecidableEq (Except Diagnostic Job)]
-    (invocation : Invocation) (state : Prefix Id Key Provenance Name Job Diagnostic Terminal)
-    (name : Name) (answer : Except Diagnostic Job) (recorded : history invocation = some state.result) :
-    history.Accepts invocation (state.offer name answer).2.result := by
-  simp only [Accepts, recorded]
-  exact ⟨state.offer_preserves_result_source name answer, state.offer_extendsReports name answer⟩
-
 /-- A previously observed membership retains its job and original provenance. -/
 private theorem lookup_record_preserved
     (history : MembershipHistory Invocation Id Key Provenance Name Job Diagnostic)

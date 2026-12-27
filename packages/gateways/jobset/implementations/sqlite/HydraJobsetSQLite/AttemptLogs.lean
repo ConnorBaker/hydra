@@ -41,7 +41,7 @@ public structure Config where
   sqlite : System.FilePath
   database : System.FilePath
   authority : String
-  deriving FromJson, ToJson, Hydra.Config.StrictFromJson
+  deriving ToJson, Hydra.Config.StrictFromJson
 
 private def paths (sqlite database : System.FilePath) : IO Unit := do
   unless sqlite.isAbsolute && database.isAbsolute do

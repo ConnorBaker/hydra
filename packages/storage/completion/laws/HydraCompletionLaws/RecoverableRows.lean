@@ -144,9 +144,9 @@ private theorem first_grant {t : State Op Worker Work} (edge : State.Step s t)
     a = Authorized.State.assignmentCount s.authority k ∧ t.latest k = some op := by
   cases edge with
   | reserve => exact (absent issued).elim
-  | resolve => unfold State.resolve StateOf.resolve at issued; grind
+  | resolve => unfold StateOf.resolve at issued; grind
   | grant target fresh _ =>
-    unfold State.grant StateOf.grant at issued ⊢; split at issued <;> try exact (absent issued).elim
+    unfold StateOf.grant at issued ⊢; split at issued <;> try exact (absent issued).elim
     by_cases same : (k, op) = (target, fresh)
     · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same
       cases current : s.authority k <;> simp [StateOf.remember, Authorized.StateOf.assign, current, Semantics.WithReceipts.updateKey] at issued

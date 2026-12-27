@@ -77,13 +77,4 @@ public theorem Citation.membership (citation : Citation state attempt binding or
     state.table.interpret.result.membership name = some (state.table.source, citation.job) :=
   (Result.membership_iff_lookup _ _ _ _).mpr ⟨rfl, (Discovery.lookup_present_iff _ _ _).mpr citation.accepted⟩
 
-/-- Recording a compatible checkpoint makes its positive citation observable
-at the exact attempt and name in membership history. -/
-public theorem Citation.record_lookup (citation : Citation state attempt binding ordinal name)
-    (history : MembershipHistory Attempt Id Key Provenance (List String) Iets.Job Iets.Diagnostic)
-    (compatible : history.Accepts attempt state.table.interpret.result) :
-    (history.record attempt state.table.interpret.result).lookup attempt name =
-      some (state.table.source, citation.job) :=
-  (history.lookup_record_of_accepts attempt state.table.interpret.result name compatible).trans citation.membership
-
 end Hydra.Controller.PositiveDiscovery

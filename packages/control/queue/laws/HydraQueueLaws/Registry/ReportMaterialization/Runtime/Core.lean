@@ -271,22 +271,6 @@ public theorem advance_iff_ordered (after : Table) (run : Run upper start final 
     obtain ⟨_, ⟨source, accepted⟩, _⟩ := (Ordered.checkpoint_iff p _).mp trace
     simp [advance, (pass.ordered_returns trace).1, source, accepted, Except.toOption]
 
-/-- Any successful ordered word justified by a fixed registry admits
-a new pass with exactly these events and keys, starting and ending in
-that registry. This infers no previous allocation or callback history. -/
-public theorem ordered_replay (after : Table) {p : Ordered.Prefix batch.intents []}
-    {events : List (Ordered.Event (Obligation Name Selection Evidence))}
-    (trace : (Ordered.session batch.intents (recorded final) (ReportGuard batch encode before after)).MTr
-      .ready events (.checkpointed p)) (limit : Nat) :
-    let pass : Pass (Obligation Name Selection Evidence) := ⟨p.returned, .complete⟩
-    ∃ replay : Run limit final final batch.intents pass,
-      pass.proposal = events ∧ advance batch encode before replay = some (batch.next, after) := by
-  intro pass; obtain ⟨word, _, kept⟩ := (Ordered.checkpoint_iff p _).mp trace
-  have all : p.returned.map Prod.fst = batch.intents := by simpa using p.split
-  have run : Run limit final final batch.intents pass := ⟨retry_of_recorded final limit kept, by rw [← all]; exact List.prefix_refl _, all.symm⟩
-  have same : pass.proposal = events := word.symm
-  refine ⟨run, same, (advance_iff_ordered batch encode before after run).mpr ⟨p, ?_⟩⟩; rwa [same]
-
 end Ordered
 end
 

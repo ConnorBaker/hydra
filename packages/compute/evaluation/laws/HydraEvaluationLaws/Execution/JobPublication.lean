@@ -93,18 +93,6 @@ public theorem citedResults_of_lookup
   exact ⟨fun ⟨_, bound, auth⟩ => by cases Option.some.inj bound; exact ⟨answer, auth, rfl⟩,
     fun ⟨_, auth, bound⟩ => by cases bound; exact ⟨job, rfl, auth⟩⟩
 
-/-- Dropping attribution recovers the direct observations for the same
-reported job, source, and acceptance context. -/
-public theorem image_citedResults_of_lookup
-    (history : Evaluation.MembershipHistory Invocation Id Key Provenance JobName Job Diagnostic)
-    {invocation : Invocation} {name : JobName}
-    (request : Evaluation.InputObservation Id Key Provenance → Job → Demand Fact Answer)
-    (facts : Set Fact) {source : Evaluation.InputObservation Id Key Provenance} {job : Job}
-    (observed : history.lookup invocation name = some (source, job)) :
-    Prod.snd '' citedResults history invocation name request facts = request source job facts := by
-  rw [citedResults_of_lookup history request facts observed, Set.image_image]
-  exact Set.image_id _
-
 /-- Further recording preserves an already observed citation and its demand
 for any fixed request policy and supplied evidence. -/
 public theorem citedResults_foldl_record
@@ -342,32 +330,6 @@ public theorem observed_family_iff {Fact Invocation Id Key Provenance JobName Jo
     (receiver := receiver) usable (interpret u read)]
   exact ⟨fun ⟨_, _, _, avail⟩ => avail,
     fun avail => ⟨job, member, congrArg Request.root requested ▸ authorized, avail⟩⟩
-
-/-- Changing which derivation a generated artifact denotes can swap both
-output names without changing their root set. A reader of those roots alone
-cannot establish the source's classification. -/
-public theorem swapped_generated_outputs :
-    ∃ (request : Request Bool Bool) (graph : Realization.Interpretation Bool Bool Bool)
-      (answer : Bool → Selection request Bool),
-      request.chain = [false] ∧ request.names = {false, true} ∧
-      (∀ source, request.select ⟨graph, fun _ => some source⟩ = some (answer source)) ∧
-      (answer false).roots = (answer true).roots ∧
-      (∀ n, (answer false).output n = n.val ∧ (answer true).output n = !n.val) ∧
-      (answer false).output ∉ Realization.admissibleResults
-        (fun _ : Set Unit => {graph}) (fun _ => some true) request.root request.chain
-          request.names ∅ := by
-  let graph : Realization.Interpretation Bool Bool Bool :=
-    fun drv => some fun name => some (if drv then !name else name)
-  let request : Request Bool Bool := ⟨false, [false], {false, true}⟩
-  let answer (source : Bool) : Selection request Bool := ⟨source, fun n => if source then !n.val else n.val⟩
-  refine ⟨request, graph, answer, rfl, rfl, fun s => Request.select_eq_some_iff.mpr (by cases s <;> exact ⟨rfl, fun _ => rfl⟩),
-    ?_, fun _ => ⟨rfl, rfl⟩, ?_⟩
-  · apply Finset.coe_injective; rw [Selection.coe_roots, Selection.coe_roots]; ext b
-    exact ⟨fun _ => ⟨⟨!b, by cases b <;> simp [request]⟩, by cases b <;> rfl⟩,
-      fun _ => ⟨⟨b, by cases b <;> simp [request]⟩, rfl⟩⟩
-  · rw [Realization.mem_admissibleResults_iff]
-    rintro ⟨g, eq, term, reached, supplies⟩; cases eq; cases Option.some.inj reached
-    cases supplies ⟨false, by simp [request]⟩
 
 end Capabilities
 

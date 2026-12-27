@@ -646,28 +646,6 @@ private theorem run_append (file : File State) (history rest : List Attempt) :
     (run sequential file (history ++ rest)).2 = (run sequential (run sequential file history).2 rest).2 := by
   induction history generalizing file with | nil => rfl | cons _ _ ih => simp only [List.cons_append, run]; exact ih _
 
-/-- A pending join at the protected point must still withdraw the route
-with the same predecessor, or recover the first receipt on exact retry.
-A later reservation can coexist with that historical receipt. -/
-public theorem retry_extension {key : String} {initial : Route} {cut : Position} {s t : State}
-    (ok : Reachable key (some (initial, cut, s))) (steps : Relation.ReflTransGen State.Step s t) (q : Request)
-    (pending : (project s).observe = some (.pending q)) :
-    ((project t).observe = some (.pending q) ∧ Matches q (project t).scope (project t).current (project t).watermark ∧
-      (project t).begin q = (some .pending, project t)) ∨
-    ∃ r, r.request = q ∧ (project t).operations q.operation = some (q, some r) ∧
-      (project t).begin q = (some (.completed r), project t) := by
-  change Relation.ReflTransGen State.Step (.initial key initial cut) s at ok
-  rw [observe_project ok] at pending; have same : s.pending = some q := by grind [State.view]
-  obtain ⟨_, exact, fresh⟩ := held ok q same
-  have prior : s.begin q = (.pending, s) := by simp [State.begin, same, exact.1, fresh]
-  rw [begin_project (ok.trans steps)]
-  rcases State.reservation_survives prior steps with still | ⟨r, eq, replayed⟩
-  · left; have reserved := State.begin_pending (state := t) (request := q) (by rw [still])
-    rw [still] at reserved; have pointer : t.pending = some q := by grind [State.view]
-    rw [observe_project (ok.trans steps), still]; exact ⟨congrArg some reserved, (held (ok.trans steps) _ pointer).2.1, rfl⟩
-  · have saved : t.receipt q.operation = some r := by clear * - replayed; grind [State.begin]
-    rw [replayed]; exact .inr ⟨r, eq, by simp [project, saved, eq], rfl⟩
-
 /-- A PostgreSQL route writer may be replaced independently of the data
 writer. The entries here describe logical snapshots, including replies
 that may still be in flight. They need not be physical WAL records. -/

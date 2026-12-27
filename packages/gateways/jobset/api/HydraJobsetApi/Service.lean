@@ -72,11 +72,8 @@ deriving instance ToJson for JobPage
 
 deriving instance ToJson for History
 
-/-- Preserve the original response shape for runs without a restart parent. -/
-instance : ToJson RunDetail := ⟨fun d => Json.mkObj ([
-  ("project", toJson d.project), ("name", toJson d.name), ("epoch", toJson d.epoch),
-  ("selections", toJson d.selections), ("run", toJson d.run)] ++
-  d.parent.toList.map fun parent => ("parent", toJson parent))⟩
+-- Preserve the original response shape for runs without a restart parent.
+deriving instance Hydra.Config.StrictToJson for RunDetail
 
 deriving instance FromJson, ToJson for LogStep
 

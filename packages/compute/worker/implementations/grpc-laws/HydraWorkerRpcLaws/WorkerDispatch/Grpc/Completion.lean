@@ -295,20 +295,6 @@ private theorem terminal_replay_iff {bytes : ByteArray} :
       ∃ receipt, NativeResult.read h bytes mode = some receipt ∧ receipt.result.evidence = e := by
   unfold terminalReply; cases NativeResult.read h bytes mode <;> [simp; (rename_i r; by_cases h : r.result.evidence = e <;> simp [h])]
 
-/-- At a terminal readback, the typed endpoints finish one request and one classified reply. -/
-public theorem Paired.terminal_projection {bytes : ByteArray} {reply : Reply}
-    (paired : Paired l call ⟨h, .complete e⟩ scope a b s t mode)
-    (received : (viaGrpc call scope).send h (.complete e) a = ⟨.ok reply, b⟩)
-    (nonempty : scope.isEmpty = false)
-    (terminal : ∀ u, Permitted l scope h s u → ∃ v, l.read h.key u = .ok (.terminal (.succeeded bytes)) v) :
-    (∃ u, Permitted l scope h s u ∧ l.read h.key u = .ok (.terminal (.succeeded bytes)) t) ∧
-    ∀ old : Value Request Reply,
-      Answered (fun request response => request = ⟨h, .complete e⟩ ∧ response = .completion (terminalReply h e bytes mode))
-        ⟨h, .complete e⟩ old [reply] reply := by
-  obtain ⟨u, permitted, run⟩ := paired.interpreted received nonempty
-  obtain ⟨v, read⟩ := terminal u permitted; obtain ⟨answer, rfl⟩ := (interpreted_terminal read).mp run
-  exact ⟨⟨u, permitted, read⟩, fun _ => answered_iff.mpr ⟨rfl, rfl, answer⟩⟩
-
 local notation "EvidenceLedger" => EvidenceStore UInt64 UInt64 String ByteArray
 
 /-- A reply to this command reports the exact return of the installed resolve call. -/
@@ -641,74 +627,6 @@ public def Selected (descriptor : String) (e : Evidence) (result : NativeResult.
     expected.derivationPath = e.derivationPath ∧ expected.outputName = e.outputName ∧
     expected.targetStore = some result.targetStore ∧ expected.storeDir = some result.storeDir ∧
     expected.originStore.isSome ∧ ∀ path, expected.outputPath = some path → path = e.outputPath
-
-private theorem selected {receipt : NativeResult.Receipt h} {descriptor : String}
-    (same : h.dispatch.descriptor = descriptor) (echo : receipt.result.evidence = e) :
-    Selected descriptor e receipt.result := by
-  subst descriptor e; have valid := receipt.accepted; unfold NativeResult.accepts at valid
-  cases decoded : LaunchDescriptor.decode h.dispatch.descriptor <;> simp [decoded, Except.toOption] at valid
-  obtain ⟨⟨⟨⟨⟨⟨⟨drv, name⟩, target⟩, dir⟩, origin⟩, agrees⟩, _⟩, _⟩ := valid
-  exact ⟨_, decoded, drv, name, target, dir, origin, fun _ known => by rw [known, Option.all_some, beq_iff_eq] at agrees; exact agrees⟩
-
-/-- A replacement recovering a grant without another Start replays the stored success. -/
-public theorem after_recovery {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
-    {proposal : GrantProposal.Call UInt64 UInt64 String} {grant : Grant} {lineage : LedgerLineage} {x y : World}
-    (pinned : store.lineage = some lineage) (same : l.worker.ledgerIdentity = some lineage.identity)
-    (live : scope.isEmpty = false) (journal : l.worker.Journaled) (first : Started l grant.handle scope x y)
-    (won : recover store proposal a = .ok (.granted grant) s)
-    (ok : (viaGrpc call scope).advance grant accept s = .ok (.ok (.observed (some snap) none (some (.decided result)))) t)
-    (positive : result = .committed ∨ result = .alreadyCommitted)
-    (linked : ∀ e b o r, Calls (viaGrpc call scope) grant.handle accept snap e result s b o r t →
-      Linked l call grant.handle scope e bytes x y s b o r t)
-    (verified : Scoped.Origin → Prop) :
-    let h := grant.handle
-    let origin := (lineage.identity, h)
-    l.worker.ledgerIdentity = store.lineage.map (·.identity) ∧
-    store.lookupGrantReceipt proposal.key proposal.operation proposal.request a = .ok (some (.recorded (.granted h.dispatch.assignment))) s ∧
-    h = ⟨proposal.key, ⟨proposal.operation, proposal.request.claimant, h.dispatch.assignment, proposal.request.descriptor⟩⟩ ∧
-    l.route.claimant = proposal.request.claimant ∧ l.allowed proposal.request.descriptor = true ∧
-    snap.phase = .active ∧ result = .alreadyCommitted ∧
-    ∃ e b o r i j k m n z u v w q inserted bundle, ∃ (receipt : NativeResult.Receipt h),
-      Calls (viaGrpc call scope) h accept snap e result s b o r t ∧
-      Paired l call ⟨h, .bind⟩ scope s b i j ∧ Paired l call ⟨h, .observe⟩ scope b o k m ∧ Paired l call ⟨h, .complete e⟩ scope r t n z ∧
-      l.route.read x = .ok (lineage.identity, some scope) u ∧ l.route.read i = .ok (lineage.identity, some scope) v ∧
-      l.route.read k = .ok (lineage.identity, some scope) w ∧ l.route.read n = .ok (lineage.identity, some scope) q ∧
-      l.worker.start h u = .ok .started y ∧ l.worker.StartRead h u .pending ∧
-      l.worker.bind h v = .ok .bound j ∧ l.worker.Attachment h v j inserted .active ∧
-      l.worker.observe h w = .ok (some ⟨.active, some (.ok bundle)⟩) m ∧ l.worker.Origin h bundle u y w m ∧
-      bundle.derivationPath = e.derivationPath ∧ bundle.outputs.toList = [(e.outputName, e.outputPath)] ∧
-      l.read h.key q = .ok (.terminal (.succeeded bytes)) z ∧
-      NativeResult.read h bytes = some receipt ∧ receipt.result.evidence = e ∧ receipt.encode = bytes ∧
-      Selected proposal.request.descriptor e receipt.result ∧
-      let commands : List Command := [.start, .bind, .observe, .complete e]
-      Trace (verified origin) .pending commands .active ∧
-      ∃ events finish,
-        Exchange.network.MTr (Exchange.initial verified origin origin .pending commands) events finish ∧
-        Exchange.completed origin .active finish ∧ Exchange.reports verified origin .pending commands events .active := by
-  obtain ⟨_, lookup, handle⟩ := (recover_iff ..).mp won; obtain ⟨u, initial, launched⟩ := started first live
-  obtain ⟨_, _, _, handed⟩ := ExecutionAuthority.Worker.start_handoff launched journal; obtain ⟨e, b, o, r, clientCalls⟩ := calls ok
-  obtain ⟨i, j, k, m, n, z, bindPair, observePair, completePair, continuity⟩ := linked e b o r clientCalls
-  have trace := clientCalls; obtain ⟨localReply, bound, observed, _, sent⟩ := clientCalls
-  obtain ⟨v, bindRoute, bind⟩ := bindPair.interpreted (received bound) live
-  obtain ⟨w, observeRoute, observe⟩ := observePair.interpreted (received observed) live
-  obtain ⟨q, completeRoute, complete⟩ := completePair.interpreted (received sent) live
-  obtain ⟨keep, agree, _, terminal⟩ := continuity u v w q initial bindRoute observeRoute completeRoute
-  obtain ⟨reply, rfl⟩ := (Completion.interpreted_terminal terminal).mp complete
-  obtain ⟨already, receipt, decoded, exactReply, encoded⟩ := replay positive (Control.Reply.completion.inj reply.symm)
-  obtain ⟨inserted, attached, attachment⟩ := ExecutionAuthority.Worker.bind_attachment bind.bind
-  obtain ⟨⟨_, action⟩, read, samePhase, evidence⟩ := Agent.Grpc.interpreted_observation observe.observation
-  cases (agree _ _ _ attachment read : attached = _)
-  rcases action with _ | (_ | bundle) <;> try (simp [localReply] at evidence; done)
-  obtain ⟨_, named, echoed⟩ := evidence; rw [localReply] at echoed; cases echoed
-  obtain ⟨active, origin⟩ := ExecutionAuthority.Worker.start_origin launched journal keep read
-  obtain rfl := active rfl; obtain ⟨drv, outputs⟩ := NativeResult.evidenceOf_exact named
-  have checked := initial; obtain ⟨_, _, _, claimant, descriptor⟩ := initial; rw [handle] at claimant descriptor
-  have progTrace : Trace (verified (lineage.identity, grant.handle)) .pending [.start, .bind, .observe, .complete e] .active :=
-    .cons (.started .pending) (.cons (.rebound .active (by decide)) (.cons (.observed _) (.cons (.completed .active e) (.nil .active))))
-  exact ⟨by rw [pinned]; exact same, by rw [handle]; exact lookup, by rw [handle], claimant, descriptor, samePhase.symm, already,
-    e, b, o, r, i, j, k, m, n, _, u, v, w, q, inserted, bundle, receipt, trace, bindPair, observePair, completePair,
-    Completion.permitted_id same checked, Completion.permitted_id same bindRoute, Completion.permitted_id same observeRoute, Completion.permitted_id same completeRoute,
-    launched, handed.pending, bind.bind, attachment, read, origin, drv, outputs, terminal, decoded, exactReply, encoded, selected (by rw [handle]) exactReply, progTrace, Exchange.realizes progTrace⟩
 
 open Hydra.Agent.ExecutionAuthority
 open Hydra.Agent.ExecutionAuthority.CompletionHistory (Ledger retained positive_read)

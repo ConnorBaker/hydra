@@ -687,29 +687,6 @@ public theorem Run.replay_receipt [DecidableEq Evidence] {retry : Snapshot → P
         by rw [eq]; simp [PositiveDiscovery.Citation.acceptedReport, first.exact.input, second.exact.input, job]⟩
     exact same k' member ▸ member
 
-/-- Protection through the cited position suffices to recover the
-positive membership from two open passes. Only the common payload cut
-and its length are supplied. Equality with the consumed bytes follows
-from the last applied page of the original pass. -/
-public theorem Run.replay_membership {retry : Snapshot → Prop} {route : Option String}
-    {other : Registry Attempt (List String) String Evidence} {callback : Item Evidence → Key → IO Unit}
-    {notify : Progress ByteArray Id Input Provenance String Evidence → IO Unit} {rows : List ByteArray} {entries : List Event} {again : Pairs} {after : Local}
-    (first : Run attempt source encode journal authority registry rules make note gate bytes events pairs state)
-    (second : Run attempt source encode retry route other rules make callback notify rows entries again after)
-    {i : Nat} {name : List String} (c : PositiveDiscovery.Citation state attempt (encode source) i name) {cut : Hydra.AuthorityPromotion.State ByteArray}
-    (original : ∀ snap, journal snap → Applied cut snap) (replacement : ∀ snap, retry snap → Applied cut snap) (protectedRow : i + 1 < cut.protectedLog.length) :
-    i < after.cursor.next ↔ after.table.interpret.result.membership name = some (source, c.job) ∧
-      ∃ d, check after attempt (encode source) i name = some d ∧ d.job = c.job ∧ d.line = c.line ∧ d.acceptedReport = c.acceptedReport := by
-  have bound : i < bytes.length := by rw [first.exact.length, ← first.exact.received, Array.length_toList]; exact (Array.getElem?_eq_some_iff.mp c.received).choose
-  obtain ⟨_, snap, legal, _, _, src, pre, _⟩ := first.applied (by intro e; simp [e] at bound)
-  obtain ⟨_, _, steps, served⟩ := original snap legal
-  have through : encode source :: bytes.take (i + 1) <+: cut.protectedLog := by
-    have eq := (take_eq (List.cons_prefix_cons.mpr ⟨src.symm, pre⟩) (i := i + 1) (by simpa using bound)).trans (take_eq (AuthorityPromotion.State.served_prefix_of_steps steps served) protectedRow).symm
-    change (encode source :: bytes).take (i + 1 + 1) <+: _; rw [eq]; exact List.take_prefix ..
-  rw [first.replay_citation second c (fun a h _ _ _ => ⟨cut, through, replacement a h⟩)]
-  exact ⟨fun ⟨d, checked, value, line⟩ => ⟨by rw [d.membership, value, second.exact.input], d, checked, value, line, by simp [PositiveDiscovery.Citation.acceptedReport, value, first.exact.input, second.exact.input]⟩,
-    fun ⟨_, d, valid, job, line, _⟩ => ⟨d, valid, job, line⟩⟩
-
 end Pass
 
 end Hydra.Controller.ReportMaterialization.Streaming

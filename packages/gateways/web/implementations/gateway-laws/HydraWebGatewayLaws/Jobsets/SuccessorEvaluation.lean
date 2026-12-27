@@ -29,14 +29,6 @@ local notation "Token" => World
 local notation "Rows" => Array (SelectedIntent × Hydra.Completion.Key)
 local notation "Event" => Iets.Report × String
 
-/-- A successor grant routes to a valid provisioned authority distinct from the
-original registration's retained authority. -/
-public theorem acceptsSuccessor_distinct_valid {a orig : String}
-    (valid : JournalAuthority.valid a) (distinct : orig ≠ a) :
-    IetsDurableEvaluator.acceptsSuccessor a (some a) (some orig) = true := by
-  unfold IetsDurableEvaluator.acceptsSuccessor
-  simp [valid, bne_iff_ne, distinct]
-
 /-- A successor observer matches a valid, non-sharded receipt whose granted
 authority is valid and distinct from any retained original authority. -/
 public theorem observerAt_available_successor

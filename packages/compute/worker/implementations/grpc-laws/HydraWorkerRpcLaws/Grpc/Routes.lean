@@ -72,23 +72,8 @@ public theorem matchesRoute_iff {route pinned allowed seen} :
       pinned = some route.history ∧ allowed = route.claimant ∧ seen = (route.history, some route.scope) := by
   simp [matchesRoute, and_assoc]
 
-private theorem instanceCheck_bound {actor request plain}
-    (ok : instanceCheck actor request = some plain) :
-    ∃ wire, AuthorityRequest.decode request = .ok wire ∧ wire.instance = actor.text ∧
-      AuthorityRequest.encode wire = request ∧
-      plain = AuthorityRequest.encode {wire with «instance» := ""} ∧ validCheck plain = true := by
-  unfold instanceCheck at ok
-  cases h : AuthorityRequest.decode request <;>
-    simp [h, Except.toOption, Bind.bind, Option.bind_eq_some_iff, guard] at ok
-  rcases ok with ⟨_, ⟨hinst, henc⟩, hcheck, rfl⟩; exact ⟨_, rfl, hinst, henc, rfl, hcheck⟩
-
 variable {q other bytes : ByteArray} {route : NamedAuthority.Route}
   {pinned : Option String} {authority : RouteAuthority} {s t : World}
-
-/-- Even on the same route, a different encoded attempt cannot reuse the receipt. -/
-private theorem accepted_unique (first : accepts q bytes) (second : accepts other bytes) : q = other := by
-  simp only [accepts, acceptsBody, Bool.and_eq_true, beq_iff_eq] at first second
-  exact Option.some.inj (first.1.1.2.symm.trans second.1.1.2)
 
 /-- The successful service actions of the registered handler. -/
 public def Answers (pinned : Option String) (authority : RouteAuthority) (s t : World)
@@ -137,21 +122,6 @@ private theorem projected_read (decoded : NamedAuthority.Grpc.decodeRequest q = 
   obtain ⟨_, trace⟩ := AuthorityCall.projected_iff.mp service
   obtain ⟨eq, answer⟩ := RequestReply.accepted_trace trace; cases eq
   exact ⟨rfl, accepted, (observed decoded answer).2⟩
-
-/-- A matching read can realize the accepted trace from any service cell. -/
-private theorem matching_read (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
-    (small : q.size ≤ 256) (accepted : accepts q bytes) (claimant : authority.claimant = route.claimant)
-    (read : authority.read s = .ok (route.history, some route.scope) t) (old : Value ByteArray ByteArray) :
-    Projected (Answers (some route.history) authority s t) q old [.request q, .response bytes] := by
-  simp only [accepts, acceptsBody, Bool.and_eq_true, beq_iff_eq] at accepted; obtain rfl := accepted.1.2
-  refine AuthorityCall.projected_iff.mpr ⟨_, RequestReply.response_trace ⟨.ok, ?_, rfl⟩⟩
-  unfold handle; rw [ite_eq_left (by exact small), decoded]; dsimp only
-  rw [EIO.bind_of_ok _ (a := some (receipt q)) ?_]; · exact EIO.pure_eq _ t
-  exact OptionT.bind_some_iff.mpr ⟨(), s, OptionT.guard_some_iff.mpr ⟨by simp [claimant], rfl⟩,
-    OptionT.bind_some_iff.mpr ⟨.ok (route.history, some route.scope), t,
-      OptionT.lift_some_iff.mpr (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr read]),
-      OptionT.bind_some_iff.mpr ⟨(), t, OptionT.guard_some_iff.mpr ⟨matchesRoute_iff.mpr ⟨rfl, claimant, rfl⟩, rfl⟩,
-        OptionT.pure_some_iff.mpr ⟨rfl, rfl⟩⟩⟩⟩
 
 private theorem runBoolCheck_ok {action : OptionT IO Unit} (ok : runBoolCheck action s = .ok true t) :
     action.run s = .ok (some ()) t := by
@@ -227,85 +197,10 @@ private theorem client_trace {endpoint : Transport.Grpc.Endpoint} (ok : client e
 
 end
 
-/-- Given the caller's trace, the precise additional conditions for a
-synchronous explanation by this worker. The read concerns the worker's
-own IO tokens, independently of the client's clock. -/
-public theorem paired_iff (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
-    (caller : (RequestReply.caller q (fun request reply => accepts request reply = true)).MTr .ready events (.accepted bytes)) :
-    Projected (Answers pinned authority s t) q old events ↔
-      q.size ≤ 256 ∧ pinned = some route.history ∧ authority.claimant = route.claimant ∧
-        authority.read s = .ok (route.history, some route.scope) t := by
-  constructor
-  · intro service; obtain ⟨_, trace⟩ := AuthorityCall.projected_iff.mp service
-    obtain ⟨small, pin, claimant, read, _⟩ := observed decoded (RequestReply.accepted_trace trace).2
-    exact ⟨small, pin, claimant, read⟩
-  · rintro ⟨small, rfl, claimant, read⟩; obtain ⟨rfl, accepted⟩ := RequestReply.accepted_trace caller
-    exact matching_read decoded small accepted claimant read old
-
-/-- A receipt accepted in one trace cannot close a retry with a
-different encoded challenge, even if the route is unchanged. -/
-public theorem changed_challenge (different : other ≠ q)
-    (caller : (RequestReply.caller q (fun request reply => accepts request reply = true)).MTr .ready events (.accepted bytes)) :
-    ¬ (RequestReply.caller other (fun request reply => accepts request reply = true)).MTr
-      .ready [.request other, .response bytes] (.accepted bytes) := fun retry =>
-  different (accepted_unique (RequestReply.accepted_trace retry).2 (RequestReply.accepted_trace caller).2)
-
 /-- The registered instance-aware service, including the original route-only requests. -/
 public def InstanceAnswers (pinned : Option String) (authority : RouteAuthority)
     (actor : WorkerInstance) (s t : World) (request reply : ByteArray) : Prop :=
   ∃ status, handleInstance pinned authority actor request s = .ok (reply, status) t ∧ status.code = .ok
-
-section
-set_option experimental.vcgen true
-
-/-- Only the paired worker projection identifies the actor on an extended check. -/
-public theorem instance_observed {expected actor : WorkerInstance} {plain : ByteArray}
-    (extended : validCheck q = false) (sent : instanceCheck expected q = some plain)
-    (decoded : NamedAuthority.Grpc.decodeRequest plain = .ok (route, .verify))
-    (service : Projected (InstanceAnswers pinned authority actor s t) q old events) :
-    expected = actor ∧ pinned = some route.history ∧ authority.claimant = route.claimant ∧
-      authority.read s = .ok (route.history, some route.scope) t := by
-  obtain ⟨_, trace⟩ := AuthorityCall.projected_iff.mp service
-  obtain ⟨status, handled, ok⟩ := (RequestReply.accepted_trace trace).2
-  unfold handleInstance at handled; simp only [extended, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at handled
-  cases got : instanceCheck actor q <;> rw [got] at handled
-  · cases (EIO.pure_ok handled).1; cases ok
-  obtain ⟨_, hw, want, _⟩ := instanceCheck_bound sent; obtain ⟨_, ha, actual, _⟩ := instanceCheck_bound got
-  cases hw.symm.trans ha
-  have eq : expected = actor := by have := want.symm.trans actual; cases expected; cases actor; congr
-  subst actor; rw [sent] at got; cases got; change id _; apply Triple.of_ok handled; vcgen
-  simp only [Prod.mk.injEq] at *; subst_vars; rename_i _ _ _ hres
-  obtain ⟨_, pin, claimant, read, _⟩ := observed decoded ⟨_, ‹_›, hres.2 ▸ ok⟩; exact ⟨pin, claimant, read⟩
-
-/-- The positive caller projection supplies the exact extended request
-checked by the paired service law. -/
-public theorem instance_trace {endpoint : Transport.Grpc.Endpoint} {expected : WorkerInstance}
-    (ok : clientInstance endpoint route expected s = .ok true t) :
-    ∃ deadline u nonce v bytes w now,
-      let request := instanceRequest nonce route expected
-      let plain := NamedAuthority.Grpc.encodeRequest nonce route .verify
-      (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧ IO.getRandomBytes 32 u = .ok nonce v ∧
-      validCheck request = false ∧ instanceCheck expected request = some plain ∧
-      NamedAuthority.Grpc.decodeRequest plain = .ok (route, .verify) ∧
-      (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some 32768)
-        fun connection => do
-          let response ← Transport.Grpc.boundedUnaryResponse connection 32768 service method endpoint.authority request
-          Transport.Grpc.unaryBody "worker instance" 400 response) v = .ok bytes w ∧
-      (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline ∧
-      (RequestReply.caller request (fun q b => b = receipt q)).MTr .ready [.request request, .response bytes] (.accepted bytes) := by
-  obtain ⟨dl, u, nonce, v, bytes, w, now, hdl, hrand, htok, hhist, hscope, hsz, hbody, echo, hclk, hlt⟩ :=
-    challengeCheck_ok ok
-  have hvalid := Hydra.WorkerRpcLaws.Roundtrip.validCheck_instanceRequest_false hsz
-  have hinst := Hydra.WorkerRpcLaws.Roundtrip.instanceCheck_instanceRequest htok hhist hscope hsz
-  have hle : (NamedAuthority.Grpc.encodeRequest nonce route .verify).size ≤ 32768 := by
-    have h1 := Hydra.WorkerRpcLaws.Roundtrip.authorityRequest_plain_size_le_instance nonce route expected
-    unfold instanceLimit at hsz
-    exact Nat.le_trans h1 (by omega)
-  have checkedPlainDec := Hydra.WorkerRpcLaws.Roundtrip.namedAuthority_decodeRequest_encodeRequest htok
-    (by simp [NamedAuthority.Grpc.validRequest, NamedAuthority.Grpc.validCommand, hhist, hscope]) hle
-  exact ⟨dl, u, nonce, v, bytes, w, now, hdl, hrand, hvalid, hinst, checkedPlainDec, hbody, hclk, hlt, RequestReply.response_trace (eq_of_beq echo)⟩
-
-end
 
 end Hydra.Agent.Grpc.RouteCheck
 

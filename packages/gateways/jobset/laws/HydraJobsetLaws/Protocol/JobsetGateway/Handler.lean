@@ -34,35 +34,9 @@ public def callerTraces (observes : Observes) (c : Command) : Set (List (Event c
   {events | (∃ last, (caller c).MTr .ready events last) ∧
     ∀ answer, .response answer ∈ events → observes c answer}
 
-/-- A replacement preserves finite caller traces exactly when each answer
-it can deliver has a matching synchronous exchange at the original service.
-A cut does not certify that the service executed. -/
-public theorem callerTraces_subset_iff (replacement original : Observes) (c : Command) (old : Value) :
-    callerTraces replacement c ⊆ callerTraces original c ↔
-      ∀ answer, replacement c answer → ∃ final,
-        (endpointLts original).MTr (initial c old)
-          [.com .caller .gateway (Value.command c), .com .gateway .caller (Value.result c answer)] final := by
-  constructor
-  · intro sub answer allowed
-    have seen : [.request, .response answer] ∈ callerTraces replacement c :=
-      ⟨⟨_, response_trace _⟩, by simpa using allowed⟩
-    exact (exchange_trace _ c old answer ((sub seen).2 answer (by simp))).imp (fun _ h => h.1)
-  · rintro matchesReplies events ⟨session, replies⟩
-    refine ⟨session, fun answer member => ?_⟩
-    obtain ⟨_, trace⟩ := matchesReplies answer (replies answer member)
-    obtain ⟨_, _, _, _, _, result, eq, observed, _⟩ := exchange_inv trace
-    cases eq; exact observed
-
 /-- The service answers visible for this invocation, hiding its final IO state. -/
 public def replies (service : Service) (report : IO.Error → IO Unit) (s : World) : Observes :=
   fun c answer => ∃ t, handle service report c s = .ok answer t
-
-/-- On a fixed input state, the reporting policy cannot change this
-invocation's visible reply. Its IO effects may affect subsequent calls. -/
-public theorem replies_eq (service : Service) (first second : IO.Error → IO Unit) (s : World) :
-    replies service first s = replies service second s := by
-  funext c answer; apply propext; unfold replies; simp only [handle_outcome]
-  cases invoke service c s <;> simp
 
 end Hydra.Protocol.JobsetGateway
 

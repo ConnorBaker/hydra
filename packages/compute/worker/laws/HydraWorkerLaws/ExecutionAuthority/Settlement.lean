@@ -250,20 +250,6 @@ public theorem settlement_effect {released : Bool} (ok : worker.settle h s = .ok
       exact (‹∀ (c : Claimant) (d : Decision), worker.terminalFailure = some (c, d) → False› p.1 p.2 htf).elim, rfl⟩
 end
 
-/-- A positive return from the installed callback on the full handle. -/
-public def Released (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (h : Handle OperationId Claimant Descriptor) (s t : World) : Prop :=
-  worker.release h s = .ok true t
-
-/-- A true result came from the release callback for this handle. The
-settlement step starts at the verified quiescent cache entry. This local
-step does not supply the evidence that established quiescence. -/
-public theorem SettlementEffect.released_now {Confirmed : Prop} (effect : worker.SettlementEffect h true s t) :
-    ∃ u v, worker.Released h u v ∧ Step Confirmed .quiescent .settle .settled := by
-  obtain ⟨_, _, _, _, _, _, _, _, cached | ⟨phase, u, v, _, _, call, _, _, _, step⟩⟩ := effect
-  · cases cached.2.1
-  · exact ⟨u, v, call, phase ▸ step rfl Confirmed⟩
-
 variable {Read : Type} {ledger : Hydra.Completion.ReservedStore OperationId Claimant Descriptor Decision Read}
 
 /-- Identify the adapter that projects a full handle to the reservation

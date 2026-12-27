@@ -84,13 +84,6 @@ public theorem observeSampledPeak_eq_some_iff (times : Finset Time)
     rw [observeSampledPeak, ite_eq_left complete, Option.some.injEq]
     exact peakEq
 
-/-- Combining sample windows takes the maximum of their peaks for one gauge.
-Retransmitting the same samples leaves the union unchanged. -/
-public theorem sampledPeak_split [DecidableEq Time] (left right : Finset Time)
-    (bytes : Time → ℕ) :
-    sampledPeak (left ∪ right) bytes = max (sampledPeak left bytes) (sampledPeak right bytes) :=
-  Finset.sup_union
-
 end Hydra.EvaluationCost
 
 /-!
@@ -111,40 +104,3 @@ public noncomputable def samples (points : Array Point) (offset start width : Na
   exact points.toList.toFinset.filter (Overlaps points.toList offset start width)
 
 end Hydra.Usage.PhaseProjection
-
-/-!
-At one physical cut, execution may be in any of several phases. A phase can
-represent delayed start, staging, continuing work, or frozen work with memory
-still charged. Given an enforced bound per phase, the envelope is the least
-pointwise bound obtained from the possible phases of each allocation. This
-construction does not infer phase coverage or enforce resource bounds.
--/
-
-namespace Hydra.PhaseEnvelope
-
-variable {Allocation Phase Resource Quantity : Type*}
-
-/-- At one cut, consider every possible phase's charge for this resource. -/
-public def envelope [SemilatticeSup Quantity] [OrderBot Quantity]
-    (possible : Allocation → Finset Phase) (charge : Allocation → Phase → Resource → Quantity)
-    (allocation : Allocation) (resource : Resource) : Quantity :=
-  (possible allocation).sup (fun phase => charge allocation phase resource)
-
-/-- A checked envelope bound transfers to actual simultaneous load when the
-phase of every counted allocation is covered and every charge obeys its bound. -/
-public theorem withinCapacity_of_envelope [AddCommMonoid Quantity] [SemilatticeSup Quantity]
-    [OrderBot Quantity] [AddLeftMono Quantity] (limit : Resource → Quantity)
-    (possible : Allocation → Finset Phase) (charge : Allocation → Phase → Resource → Quantity)
-    (counted : Finset Allocation) (phaseAtCut : Allocation → Phase)
-    (actual : Allocation → Resource → Quantity)
-    (covered : ∀ allocation ∈ counted, phaseAtCut allocation ∈ possible allocation)
-    (regulated : ∀ allocation ∈ counted, ∀ resource,
-      actual allocation resource ≤ charge allocation (phaseAtCut allocation) resource)
-    (fits : Capacity.withinCapacity limit (envelope possible charge) counted) :
-    Capacity.withinCapacity limit actual counted := fun resource =>
-  (Finset.sum_le_sum fun allocation member =>
-    (regulated allocation member resource).trans
-      (Finset.le_sup (f := fun phase => charge allocation phase resource)
-        (covered allocation member))).trans (fits resource)
-
-end Hydra.PhaseEnvelope

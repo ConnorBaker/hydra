@@ -220,20 +220,6 @@ The same owner function selects the authoritative read and receives the write. -
     let result := a.apply (states i) c
     (result.1, Function.update states i result.2)
 
-/-- A shard may change any local copies it does not own. The product
-still implements the single history because the routed view ignores those copies. -/
-public theorem routed_correct {Shard : Type*} [DecidableEq Shard] (owner : Key → Shard)
-    (localCorrect : ∀ i, Correct a {q | q ∈ scope ∧ owner q = i}) : Correct (routed owner a) scope := by
-  intro states c owned; let i := owner (key c); have localKey : key c ∈ {q | q ∈ scope ∧ owner q = i} := ⟨owned, rfl⟩
-  have agree : Set.EqOn (a.view (states i)) ((routed owner a).view states) {q | q ∈ scope ∧ owner q = i} := fun _ h => by simp only [routed, h.2]
-  obtain ⟨reply, next⟩ := localCorrect i (states i) c localKey; obtain ⟨answer, after⟩ := locality agree localKey
-  refine ⟨reply.trans answer, fun q hq => ?_⟩
-  by_cases atOwner : owner q = i
-  · simpa only [routed, ← show owner (key c) = i from rfl, atOwner, Function.update_self] using (next.trans after) ⟨hq, atOwner⟩
-  · have ne : q ≠ key c := fun h => atOwner (congrArg owner h)
-    change a.view (Function.update states i (a.apply (states i) c).2 (owner q)) q = _; rw [Function.update_of_ne atOwner]
-    cases c <;> symm <;> first | rfl | exact HistoryOf.read_reserve_of_ne _ ne | exact HistoryOf.read_resolve_of_ne _ ne _
-
 /-- A serial attempt exposes its exact request and either its reply or
 the absence of one. Loss before execution is always possible. Loss after
 execution is an independent policy choice. Only private maintenance may

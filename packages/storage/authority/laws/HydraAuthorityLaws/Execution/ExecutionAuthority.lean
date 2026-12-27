@@ -186,22 +186,6 @@ public theorem start_guarded {s t : State Context} (step : Step p s t) (a : Atte
       cases event <;> first | exact guard | cases h : s.phase a <;> simp_all [Phase.advance]
     · simp [State.advance, same, before] at after
 
-/-- Only the quiescent phase can justify a reduction in the held set.
-Replacing the current assignment, even after a lost reply, cannot do so. -/
-public theorem release_requires_quiescence {s t : State Context}
-    (step : Step p s t) (a : Attempt)
-    (held : a ∈ s.reservation.held) (released : a ∉ t.reservation.held)
-    (safe : Safe p s) : s.phase a = .quiescent := by
-  cases step with
-  | reserve | resolve | change => exact (released held).elim
-  | grant => exact (released (Finset.mem_insert_of_mem held)).elim
-  | worker b event _ _ =>
-    simp only [State.advance] at released; split at released
-    · have same : a = b := by simpa [held] using released
-      subst b; have live := (safe.2 a).mp held
-      cases event <;> cases h : s.phase a <;> simp_all [Phase.advance, Phase.holds, Phase.start]
-    · exact (released held).elim
-
 private def epoch (entry : Authorized.Entry) : ℕ := entry.assignment.elim 0 Nat.succ
 
 private theorem step_epoch {s t : State Context} (step : Step p s t) (key : Key) :
@@ -214,30 +198,6 @@ private theorem step_epoch {s t : State Context} (step : Step p s t) (key : Key)
 private theorem steps_epoch {s t : State Context} (path : Relation.ReflTransGen (Step p) s t) (key : Key) :
     epoch (s.authority key) ≤ epoch (t.authority key) := by
   induction path with | refl => exact le_rfl | tail _ step ih => exact ih.trans (step_epoch p step _)
-
-private theorem first_exit {α : Type*} (P : α → Prop) {s t : α} {xs : List α}
-    (last : (s :: xs).getLast? = some t) (start : P s) (stop : ¬ P t) :
-    ∃ pre u v post, s :: xs = pre ++ u :: v :: post ∧ P u ∧ ¬ P v ∧
-      (v :: post).getLast? = some t := by
-  induction xs generalizing s with
-  | nil => exact (stop ((by simpa using last : s = t) ▸ start)).elim
-  | cons x xs ih =>
-    have rest : (x :: xs).getLast? = some t := by simpa using last
-    by_cases next : P x
-    · obtain ⟨pre, u, v, post, eq, hu, hv, final⟩ := ih rest next; exact ⟨s :: pre, u, v, post, congrArg (s :: ·) eq, hu, hv, final⟩
-    · exact ⟨[], s, x, xs, rfl, start, next, rest⟩
-
-private theorem changes {s t : State Context} {a : Attempt}
-    (step : Step p s t) (held : a ∈ s.reservation.held) (changed : t.phase a ≠ s.phase a) :
-    ∃ e, t = s.advance a e ∧ (s.phase a).advance e ≠ s.phase a := by
-  cases step with
-  | reserve | change | resolve => exact (changed rfl).elim
-  | grant b _ _ admitted =>
-    exact (changed (by simp [State.install, show a ≠ b from fun eq => ((Admissible.iff p _ b).mp admitted).1 (eq ▸ held)])).elim
-  | worker b e _ _ =>
-    by_cases same : a = b
-    · subst b; exact ⟨e, rfl, by simpa [State.advance] using changed⟩
-    · exact (changed (by simp [State.advance, same])).elim
 
 private theorem absent_step {s t : State Context} (step : Step p s t) (a : Attempt)
     (issued : a.2 < epoch (s.authority a.1)) (gone : a ∉ s.reservation.held) :
@@ -258,34 +218,6 @@ private theorem settled_after {s t : State Context} (path : Relation.ReflTransGe
   induction path with
   | refl => exact gone
   | tail sub step ih => exact absent_step p step a (lt_of_lt_of_le issued (steps_epoch p sub _)) ih
-
-/-- Every finite interleaving that loses a live attempt's hold contains
-a confirmation for that attempt and a later settlement. The two cuts may
-be adjacent. The intervening states belong to the original trace. -/
-public theorem release_after_start {s t : State Context} {xs : List (State Context)}
-    (steps : List.IsChain (Step p) (s :: xs)) (last : (s :: xs).getLast? = some t)
-    (safe : Safe p s) (a : Attempt) (live : (s.phase a).live) (gone : a ∉ t.reservation.held) :
-    ∃ pre u us mid v post,
-      s :: xs = pre ++ u :: u.advance a .confirmQuiescence :: us ∧ (u.phase a).live ∧
-      u.advance a .confirmQuiescence :: us = mid ++ v :: v.advance a .settle :: post ∧
-      v.phase a = .quiescent := by
-  have covered := List.IsChain.induction (Safe p) _ steps (fun _ _ step => safe_history p (.single step)) (fun _ => safe)
-  have settled : t.phase a = .settled :=
-    Classical.byContradiction fun ne => gone (((covered t (List.mem_of_getLast? last)).2 a).mpr ne)
-  obtain ⟨pre, u, q, us, first, active, quiet, ending⟩ :=
-    first_exit (fun z : State Context => (z.phase a).live) last live (by simp [settled, Phase.live])
-  rw [first] at steps covered; obtain ⟨_, change, rest⟩ := List.isChain_append_cons_cons.mp steps
-  have held := ((covered u (by simp)).2 a).mpr (Phase.outstanding_holds (.inl active))
-  obtain ⟨e, rfl, _⟩ := changes p change held (fun same => quiet (same.symm ▸ active))
-  have event : e = .confirmQuiescence := by cases old : u.phase a <;> cases e <;> simp [State.advance, old, Phase.live, Phase.advance, Phase.start] at active quiet ⊢
-  subst e
-  have ready : (u.advance a .confirmQuiescence).phase a = .quiescent := by cases old : u.phase a <;> simp [State.advance, old, Phase.live, Phase.advance] at active ⊢
-  obtain ⟨mid, v, z, post, second, quiescent, changed, _⟩ := first_exit (fun w : State Context => w.phase a = .quiescent) ending ready (by simp [settled])
-  rw [second] at rest covered
-  have member := ((covered v (by simp)).2 a).mpr (by simp [Phase.holds, quiescent])
-  obtain ⟨e, rfl, effect⟩ := changes p (List.isChain_append_cons_cons.mp rest).2.1 member (fun same => changed (same.trans quiescent))
-  have event : e = .settle := by cases e <;> simp [quiescent, Phase.advance, Phase.start] at effect ⊢
-  subst e; exact ⟨pre, u, us, mid, v, post, first, active, second, quiescent⟩
 
 /-- Once issued and released, even a superseded attempt remains uncharged
 through every later history under the same authority. -/
@@ -326,23 +258,6 @@ public noncomputable def settleJoined :
 
 local notation "settlement" => request.settleJoined policy report observation execution retiring history
 
-/-- The two returned views continue to agree on assignment authority. -/
-public theorem settleJoined_authority :
-    settlement.1.authority = settlement.2.2.authority.authority := by
-  classical
-  unfold settleJoined; split <;> [rfl; exact history.property]
-
-/-- Abstention or a crossed occurrence preserves the full logical history.
-Physical retirement still releases the independently confirmed attempt. -/
-public theorem settleJoined_abstains
-    (held : retiring ∈ execution.reservation.held) (quiet : execution.phase retiring = .quiescent)
-    (noProposal : (report.key, report.assignment) ≠ retiring ∨
-      request.propose policy report observation = none) :
-    settlement = (execution.advance retiring .settle, none, history.val) := by
-  classical
-  have authority := history.property
-  rcases noProposal with crossed | abstains <;> simp [settleJoined, Request.resolve, ExecutionAuthority.State.advance, *]
-
 /-- The same quiescent retirement can include a terminal decision. Its
 exact evidence is visible only after the claimant and assignment guard commits. -/
 public theorem settleJoined_commits
@@ -354,46 +269,6 @@ public theorem settleJoined_commits
       decision.status).1 = .committed) :
     settlement.2.1 = some .committed ∧ settlement.2.2.read request.key = .terminal decision := by
   simpa [settleJoined, held, quiet, same] using request.resolve_committed policy report observation decision history.val admitted proposal commits
-
-variable [DecidableEq OperationId] [DecidableEq Descriptor]
-
-/-- Retirement with no terminal proposal leaves the prior stamp available
-for comparison. After admissible placement, the fresh operation's receipt
-records the same successor stamp as the execution history. -/
-public theorem settleJoined_grants_successor
-    {Owner Worker Work Resource : Type*}
-    (placement : ExecutionAuthority.Policy Context Owner Worker Work Resource)
-    (held : retiring ∈ execution.reservation.held) (quiet : execution.phase retiring = .quiescent)
-    (noProposal : (report.key, report.assignment) ≠ retiring ∨
-      request.propose policy report observation = none)
-    (pending : execution.authority retiring.1 = .pending (some retiring.2))
-    (operation : OperationId) (next : GrantRecovery.Request Claimant Descriptor)
-    (expected : next.expected = some retiring.2)
-    (fresh : history.val.authority.records (retiring.1, operation) = none)
-    (eligible : ExecutionAuthority.Admissible placement (execution.advance retiring .settle)
-      (retiring.1, retiring.2.succ)) :
-    let successor := (retiring.1, retiring.2.succ)
-    let physical := settlement.1.install successor next.expected
-    let logical := settlement.2.2.grant retiring.1 operation next
-    ExecutionAuthority.Step placement settlement.1 physical ∧
-      (logical.1, logical.2.authority.authority) =
-        (.recorded (.granted successor.2), physical.authority) ∧
-      retiring ∉ physical.reservation.held ∧ successor ∈ physical.reservation.held ∧
-      physical.phase retiring = .settled := by
-  rw [settleJoined_abstains _ _ _ _ _ _ _ held quiet noProposal]
-  dsimp only
-  have assigned := (execution.authority.assign_successor retiring.1 retiring.2 pending).1
-  have sound := history.val.authority.fresh_grant_refines retiring.1 operation next fresh
-  have different : retiring ≠ (retiring.1, retiring.2.succ) := fun same => Nat.ne_of_lt (Nat.lt_succ_self _) (congrArg Prod.snd same)
-  have authority : (execution.advance retiring .settle).authority = execution.authority := by simp [ExecutionAuthority.State.advance]
-  refine ⟨.grant _ _ _ (by simpa [expected, authority] using assigned) eligible, by
-      have hgrant := Evidenced.State.authority_grant history.val retiring.1 operation next
-      have h1 : (history.val.grant retiring.1 operation next).1 = (history.val.authority.grant retiring.1 operation next).1 := congrArg Prod.fst hgrant
-      have h2 : (history.val.grant retiring.1 operation next).2.authority = (history.val.authority.grant retiring.1 operation next).2 := by
-        simpa [Prod.map] using congrArg Prod.snd hgrant
-      rw [h1, h2]; simpa [ExecutionAuthority.State.install, authority, ← history.property, expected, assigned] using sound,
-    ?_, by simp [ExecutionAuthority.State.install], ?_⟩ <;>
-    simp [ExecutionAuthority.State.install, ExecutionAuthority.State.advance, quiet, WorkerExecution.Phase.advance, different]
 
 end Hydra.RequestResolution.Request
 
@@ -425,9 +300,9 @@ private theorem keep (step : Step s t) (won : s.authority key = .terminal a .suc
   refine ⟨Authorized.State.terminal_survives_steps (authority_steps (.single step)) won, ?_⟩
   cases step with
   | reserve => rfl
-  | resolve => unfold State.resolve StateOf.resolve; split <;> [rfl; split <;> rfl]
+  | resolve => unfold StateOf.resolve; split <;> [rfl; split <;> rfl]
   | grant target op request =>
-    unfold State.grant StateOf.grant; split
+    unfold StateOf.grant; split
     · by_cases eq : key = target
       · subst target; simp [StateOf.remember, Authorized.StateOf.assign, won]
       · simp [StateOf.remember, ite_apply, eq]
@@ -440,7 +315,7 @@ public theorem successful_of_steps (reachable : Relation.ReflTransGen Step empty
     (won : s.authority key = .terminal a .succeeded) :
     ∃ op request, s.records (key, op) = some ⟨request, .granted a⟩ ∧
       ∀ t, Relation.ReflTransGen Step s t →
-        t.successfulDispatch key = some ⟨op, request.claimant, a, request.descriptor⟩ := by
+        State.successfulDispatch t key = some ⟨op, request.claimant, a, request.descriptor⟩ := by
   obtain ⟨op, request, latest, receipt⟩ := recoverable_of_steps reachable key a (by simp [won, Authorized.EntryOf.assignment])
   refine ⟨op, request, receipt, fun t steps => ?_⟩
   have latestEq : t.latest key = some op := by
@@ -450,16 +325,9 @@ public theorem successful_of_steps (reachable : Relation.ReflTransGen Step empty
   simp [successfulDispatch, Authorized.State.terminal_survives_steps (authority_steps steps) won,
     StateOf.currentRecord, latestEq, records_survive_steps steps receipt]
 
-omit [DecidableEq O] [DecidableEq C] [DecidableEq D] in
-/-- A dispatch can answer a successful read only for its own winning
-assignment. This excludes all pending or negative outcomes. -/
-private theorem successful_authority {d : Dispatch O C D}
-    (chosen : s.successfulDispatch key = some d) :
-    s.authority key = .terminal d.assignment .succeeded := by
-  unfold successfulDispatch at chosen
-  split at chosen <;> [split at chosen <;> cases chosen; cases chosen]; assumption
-
-private theorem assignment_change (steps : Relation.ReflTransGen Step s t)
+/-- Across any finite grant-authority history, an assigned key either keeps its
+current assignment and latest operation or advances to a strictly larger assignment. -/
+public theorem assignment_change (steps : Relation.ReflTransGen Step s t)
     (assigned : (s.authority key).assignment = some a) :
     ∃ b, (t.authority key).assignment = some b ∧
       (a < b ∨ (a = b ∧ t.latest key = s.latest key)) := by
@@ -469,10 +337,10 @@ private theorem assignment_change (steps : Relation.ReflTransGen Step s t)
     obtain ⟨b, current, prior⟩ := ih; cases step with
     | reserve target => exact ⟨b, (authority_reserve_assignment before.authority target key).trans current, prior⟩
     | resolve target _ _ _ =>
-      unfold State.resolve StateOf.resolve
+      unfold StateOf.resolve
       split <;> [exact ⟨b, current, prior⟩; (split <;> [exact ⟨b, (authority_resolve_assignment before.authority target key _ _).trans current, prior⟩; exact ⟨b, current, prior⟩])]
     | grant target _ request =>
-      unfold State.grant StateOf.grant; split; swap; · exact ⟨b, current, prior⟩
+      unfold StateOf.grant; split; swap; · exact ⟨b, current, prior⟩
       simp only [StateOf.remember, Prod.map, id_eq]
       have entry := authority_assign_entry before.authority target key request.expected
       by_cases same : key = target
@@ -486,50 +354,5 @@ private theorem assignment_change (steps : Relation.ReflTransGen Step s t)
               .inl (Nat.lt_succ_of_le (prior.elim Nat.le_of_lt fun h => Nat.le_of_eq h.1))⟩
           · simp only [Authorized.StateOf.assign, e, expected, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, rfl, prior⟩
       · exact ⟨b, by simpa only [entry, ite_eq_right same] using current, by split <;> simp [same, prior]⟩
-
-/-- A reconciliation lookup and guarded success may be separated by any
-finite sequence of grant authority steps. A commit or positive retry selects
-the entire dispatch read earlier, including operation and descriptor, and
-these are the only replies that can leave that dispatch as the winner. -/
-public theorem resolve_success_iff {d : Dispatch O C D}
-    (found : s.pendingDispatch key = some d) (steps : Relation.ReflTransGen Step s t) :
-    let result := t.resolve key d.claimant d.assignment .succeeded
-    result.1 = .committed ∨ result.1 = .alreadyCommitted ↔
-      result.2.successfulDispatch key = some d := by
-  have assigned := pending_dispatch_authority s key found
-  obtain ⟨b, current, change⟩ := assignment_change steps (key := key) (a := d.assignment) (by simp [assigned, Authorized.EntryOf.assignment])
-  unfold State.pendingDispatch StateOf.pendingDispatch at found; split at found <;> try contradiction
-  rename_i n op record entry original; split at found <;> try contradiction
-  rename_i granted; cases found; unfold StateOf.currentRecord at original; split at original <;> try contradiction
-  rename_i operation first; simp at original; obtain ⟨stored, rfl⟩ := original
-  have kept := records_survive_steps steps stored
-  rcases change with newer | ⟨rfl, latest⟩
-  · have stale := (replay_superseded .refl key operation record.request .succeeded (by rw [kept, ← granted]) current newer).2
-    simp only [stale, reduceCtorEq, or_self, false_iff]
-    exact fun chosen => Nat.ne_of_lt newer (Option.some.inj (by rwa [successful_authority chosen] at current))
-  · rw [first] at latest; cases e : t.authority key with
-    | unknown => simp [e, Authorized.EntryOf.assignment] at current
-    | pending p => simp [e, Authorized.EntryOf.assignment] at current; subst p; simp [StateOf.resolve, e, StateOf.currentRecord, latest, kept, granted, Authorized.StateOf.resolve, successfulDispatch]
-    | terminal a out => simp [e, Authorized.EntryOf.assignment] at current; subst a; cases out <;> simp [StateOf.resolve, e, StateOf.currentRecord, latest, kept, granted, Authorized.StateOf.resolve, successfulDispatch]
-
-/-- Once selected, the dispatch used by every later observation stays
-fixed. Only the optional evidence available for this grant can vary. -/
-private theorem observation_after {d : Dispatch O C D}
-    (reachable : Relation.ReflTransGen Step empty s) (steps : Relation.ReflTransGen Step s t)
-    (chosen : s.successfulDispatch key = some d)
-    (read : Key → Dispatch O C D → Option α) : t.observation key read = read key d := by
-  obtain ⟨op, request, _, fixed⟩ := successful_of_steps reachable (successful_authority chosen)
-  simp [observation, (fixed t steps).trans ((fixed s .refl).symm.trans chosen)]
-
-/-- Positive observations survive a finite extension of the grant history
-exactly when their values survive at the already successful dispatches.
-Pending and superseded attempts impose no such constraint. -/
-public theorem preserves_iff (reachable : Relation.ReflTransGen Step empty s)
-    (steps : Relation.ReflTransGen Step s t)
-    (before after : Key → Dispatch O C D → Option α) :
-    (∀ k v, s.observation k before = some v → t.observation k after = some v) ↔
-      ∀ k d v, s.successfulDispatch k = some d → before k d = some v → after k d = some v := by
-  refine ⟨fun keep k d v chosen found => by rw [← observation_after reachable steps chosen after]; exact keep k v ((observation_after reachable .refl chosen before).trans found),
-    fun keep k v found => let ⟨d, chosen, hit⟩ := Option.bind_eq_some_iff.mp found; (observation_after reachable steps chosen after).trans (keep k d v chosen hit)⟩
 
 end Hydra.Completion.GrantRecovery.State

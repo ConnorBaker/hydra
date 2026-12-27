@@ -51,18 +51,6 @@ public def select
     p.2.output ∈ outputs p.2.job ∧ ∃ r ∈ results,
       (r.source.id, r.source.effectiveInputs) = p.2.source ∧ r.discovery.lookup p.2.name = .present p.2.job}
 
-/-- One and the same result must supply the exact pair and the positive
-job. Missing coverage alone does not block a reported job. -/
-public theorem select_iff
-    {wants : Key → Id × Input → Name → Output → Destination → Prop} {outputs : Job → Set Output}
-    {results : Set (Evaluation.Result Id Input Provenance Name Job Diagnostic)}
-    {key : Key} {c : Citation Id Input Name Job Output Destination} :
-    (key,c) ∈ select wants outputs results ↔
-      wants key c.source c.name c.output c.destination ∧ c.output ∈ outputs c.job ∧
-        ∃ r ∈ results, (r.source.id, r.source.effectiveInputs) = c.source ∧
-          r.discovery.report c.name = some (.ok c.job) := by
-  simp only [select, Set.mem_ofPred_eq, Evaluation.Discovery.lookup_present_iff]
-
 end Selection
 
 variable {Occurrence Work Principal Intent : Type*}
@@ -113,15 +101,6 @@ private theorem reconcile_pending_iff (permission : Prop) (supports : SetRel Key
 variable {Time : Type*} {request : Request Principal Intent Time} {principal : Principal}
   {permission : Prop} {supports : SetRel Key Work}
 
-/-- A pending permission is retired after authorized withdrawal exactly
-when no other subscriber remains and the separate permission holds.
-The withdrawn generation need not itself have supported this execution. -/
-public theorem retire_iff (authorized : request.authorizesWithdrawal key principal) :
-    reconcile permission supports (request.withdraw key principal active) work .pending = .quiescent ↔
-      permission ∧ StandingPolicy.reasons supports active work ⊆ {key} := by
-  rw [reconcile_pending_iff, StandingPolicy.mem_image_iff_reasons,
-    request.withdrawal_reasons key principal active supports work authorized,
-    Set.not_nonempty_iff_eq_empty, Set.sdiff_eq_empty]
 /-- Re-recording a delayed report cannot reactivate a withdrawn generation. -/
 public theorem withdrawn (authorized : request.authorizesWithdrawal key principal) (batch : Set (Key × Occurrence)) :
     key ∉ StandingPolicy.reasons (owing policy (journal.record batch) now) (request.withdraw key principal active) work := by

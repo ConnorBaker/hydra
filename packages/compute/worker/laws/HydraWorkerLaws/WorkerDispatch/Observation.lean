@@ -25,10 +25,6 @@ open Hydra.WorkerExecution (StartResult)
 private theorem observed_eq (handle : DispatchHandle) (grant : Grant) : observed handle = grant ↔ grant.handle = handle :=
   representation.2.eq_symm_apply.symm.trans eq_comm
 
-/-- Every dispatch handle determines a matching grant witness. -/
-public theorem exists_grant (handle : DispatchHandle) : ∃ grant : Grant, grant.handle = handle :=
-  ⟨observed handle, (observed_eq handle (observed handle)).mp rfl⟩
-
 variable {α β : Type} {s t : World}
 
 /-- A positive current observation recovers exactly the dispatch and key

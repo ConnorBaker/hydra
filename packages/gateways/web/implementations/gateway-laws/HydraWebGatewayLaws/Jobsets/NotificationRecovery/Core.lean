@@ -391,45 +391,50 @@ public theorem reopened {access : JournalAccess} {s t : World} {stores : String 
     obtain ⟨h, _, run, ok⟩ := EIO.bind_ok opened; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
     exact ⟨.postgres h, rfl, _, run⟩
 
+private def Client.ops (client : Client) (scope : String) :
+    RawSql.Ops (Event × Subscriber) Subscriber Payload Row :=
+  client.dispatch (SQLite.ops · scope) (Postgres.ops · scope)
+
+private theorem Client.refines (client : Client) (scope : String) :
+    RawSql.Refines (client.store scope) (client.ops scope) := by
+  cases client <;> [exact SQLite.refines _ _; exact Postgres.refines _ _]
+
 /-- Raw SQL evidence for the actual Pending call. -/
 public def Pending (client : Client) (scope : String) (raw : Raw) (state : History) (s t : World) : Prop :=
-  client.dispatch (SQLite.Pending · scope raw state s t) (Postgres.Pending · scope raw state s t)
+  RawSql.PendingSpec (client.ops scope).separator scope raw state (client.ops scope).pendingOp s t
 /-- Raw SQL evidence for the actual Lookup call. -/
 public def Lookup (client : Client) (scope : String) (raw : Raw) (state : History) (key : Event × Subscriber) (s t : World) : Prop :=
-  client.dispatch (SQLite.Lookup · scope raw state key s t) (Postgres.Lookup · scope raw state key s t)
+  RawSql.LookupSpec raw state key ((client.ops scope).lookupOp key) s t
 /-- Raw SQL evidence for the actual Record call. -/
 public def Record (client : Client) (scope : String) (raw after : Raw) (state : History) (r : Row) (s t : World) : Prop :=
-  client.dispatch (SQLite.Record · scope raw after state r s t) (Postgres.Record · scope raw after state r s t)
+  RawSql.RecordSpec raw after state r ((client.ops scope).recordOp r) s t
 /-- Raw SQL evidence for the actual Acknowledge call. -/
 public def Acknowledge (client : Client) (scope : String) (raw after : Raw) (state : History) (r : Row) (s t : World) : Prop :=
-  client.dispatch (SQLite.Acknowledge · scope raw after state r r s t) (Postgres.Acknowledge · scope raw after state r r s t)
+  RawSql.AcknowledgeSpec raw after state r r ((client.ops scope).acknowledgeOp r r) s t
 private def Lost (client : Client) (scope : String) (raw after : Raw) (state : History) (r : Row) (cause : IO.Error) (s t : World) : Prop :=
-  client.dispatch (SQLite.LostAcknowledge · scope raw after state r r cause s t) (Postgres.LostAcknowledge · scope raw after state r r cause s t)
+  RawSql.LostAcknowledgeSpec raw after state r r ((client.ops scope).acknowledgeOp r r) cause s t
 
 private theorem Pending.answer {client : Client} {scope : String} {raw : Raw} {state : History} {s t : World}
     (call : Pending client scope raw state s t) :
     ∃ rows, (client.store scope).pending s = .ok rows t ∧
-      (∀ r : Row, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup := by
-  cases client <;> [exact SQLite.Pending.inventory call; exact Postgres.Pending.inventory call]
+      (∀ r : Row, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup :=
+  call.inventory_of (client.refines scope)
 private theorem Lookup.answer {client : Client} {scope : String} {raw : Raw} {state : History}
     {key : Event × Subscriber} {s t : World} (call : Lookup client scope raw state key s t) :
-    (client.store scope).lookup key s = .ok (state key) t := by cases client <;> [exact SQLite.Lookup.result call; exact Postgres.Lookup.result call]
+    (client.store scope).lookup key s = .ok (state key) t :=
+  call.result_of (client.refines scope)
 private theorem Record.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World} (call : Record client scope raw after state r s t) :
-    (client.store scope).record r s = .ok (state.record r.id r.binding).1 t := by cases client <;> [exact SQLite.Record.result call; exact Postgres.Record.result call]
-private theorem Record.effect {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {s t : World} (call : Record client scope raw after state r s t) :
-    after = (raw.record (encodeRow r).id (encodeRow r).binding).2 := by cases client <;> [exact SQLite.Record.effect call; exact Postgres.Record.effect call]
+    (client.store scope).record r s = .ok (state.record r.id r.binding).1 t :=
+  call.result_of (client.refines scope)
 private theorem Acknowledge.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {s t : World} (call : Acknowledge client scope raw after state r s t) :
-    (client.store scope).acknowledge r r s = .ok (state.acknowledge r.id r.binding r).1 t := by cases client <;> [exact SQLite.Acknowledge.result call; exact Postgres.Acknowledge.result call]
-private theorem Acknowledge.effect {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {s t : World} (call : Acknowledge client scope raw after state r s t) :
-    after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 := by cases client <;> [exact SQLite.Acknowledge.effect call; exact Postgres.Acknowledge.effect call]
+    (client.store scope).acknowledge r r s = .ok (state.acknowledge r.id r.binding r).1 t :=
+  call.result_of (client.refines scope)
 private theorem Lost.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
     {r : Row} {cause : IO.Error} {s t : World} (call : Lost client scope raw after state r cause s t) :
-    (client.store scope).acknowledge r r s = .error cause t ∧ after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 := by
-  cases client <;> [exact ⟨SQLite.LostAcknowledge.result call, SQLite.LostAcknowledge.effect call⟩; exact ⟨Postgres.LostAcknowledge.result call, Postgres.LostAcknowledge.effect call⟩]
+    (client.store scope).acknowledge r r s = .error cause t ∧ after = (raw.acknowledge (encodeRow r).id (encodeRow r).binding (encode r)).2 :=
+  ⟨call.result_of (client.refines scope), call.effect⟩
 
 /-- Changes allowed in the recipient's projection. -/
 public inductive Incoming : Raw → Raw → Prop where

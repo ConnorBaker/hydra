@@ -396,21 +396,6 @@ public theorem recovered_read (provider : Linearizable step initialState covered
   ⟨returned.symm.trans (congrArg Reply.observed recorded), pre, post, order, ok, fun wake =>
     recorded ▸ readTrace (pre.foldl execute initialState) key wake⟩
 
-/-- A different resolution started after exposure gets a conflict if
-answered. Its transition at that position preserves the entire history. -/
-public theorem recovered_conflict (provider : Linearizable step initialState covered runs)
-    (possible : run ∈ runs) (applies : run.faults ∈ covered) (seen : Exposed run.calls key outcome time)
-    {start finish : Nat} {answer : Reply} {other : Outcome} (different : other ≠ outcome) (later : time < start)
-    (retry : ⟨start, .resolve key other, some (finish, answer)⟩ ∈ run.calls) :
-    answer = .resolved .conflict ∧ ∃ pre post : List Visit,
-      let order := pre ++ ⟨start, .resolve key other, some (finish, answer)⟩ :: post
-      let atRetry := pre.foldl (fun s i => (step s i.call).2) initialState
-      Schedule run.calls order ∧ Agrees step initialState order ∧
-      atRetry.resolve key other = (.conflict, atRetry) :=
-  let ⟨pre, post, order, ok, recorded, returned⟩ := after_exposure provider possible applies seen later retry
-  let refused := HistoryOf.resolve_conflict _ _ recorded different
-  ⟨returned.symm.trans (by simp [step, refused]), pre, post, order, ok, refused⟩
-
 /-- Observations for one waiter watching one generation. Start positions
 identify its reads, even when another caller also polls that generation. -/
 public structure Waiter where

@@ -234,7 +234,23 @@ syntax (name := protoTagsAttrSyntax) "proto_tags " num+ : attr
 /-- Mark protobuf field numbers (1-based wire tags) on a structure as `emitDefault := true`. -/
 syntax (name := protoEmitDefaultsAttrSyntax) "proto_emit_defaults " num+ : attr
 
+/-- Mark `ByteArray` protobuf field numbers (1-based wire tags) as `ScalarKind.nonEmptyMessage`. -/
+syntax (name := protoNonEmptyAttrSyntax) "proto_non_empty " num+ : attr
+
 meta section
+
+open Lean Elab Command Meta in
+private def parseProtoTagNums (attrLabel : String) (ns : Array (TSyntax `num)) :
+    AttrM (Array Nat) := do
+  let vals := ns.map (·.getNat)
+  let mut seen : Array Nat := #[]
+  for v in vals do
+    if v == 0 || v ≥ 2 ^ 29 then
+      throwError "{attrLabel} entry must be in [1, 2^29), got {v}"
+    if seen.contains v then
+      throwError "duplicate {attrLabel} entry {v}"
+    seen := seen.push v
+  return vals
 
 open Lean Elab Command Meta in
 /-- Parametric attribute storing explicit protobuf field numbers on a structure declaration. -/
@@ -242,18 +258,8 @@ initialize protoTagsAttr : ParametricAttribute (Array Nat) ←
   registerParametricAttribute {
     name := `protoTagsAttrSyntax
     descr := "explicit positive protobuf field numbers for `deriving ProtoMessage`"
-    getParam := fun _ stx => do
-      match stx with
-      | `(attr| proto_tags $ns:num*) =>
-        let vals := ns.map (·.getNat)
-        let mut seen : Array Nat := #[]
-        for v in vals do
-          if v == 0 || v ≥ 2 ^ 29 then
-            throwError "proto_tags entry must be in [1, 2^29), got {v}"
-          if seen.contains v then
-            throwError "duplicate proto_tags entry {v}"
-          seen := seen.push v
-        return vals
+    getParam := fun _ stx => match stx with
+      | `(attr| proto_tags $ns:num*) => parseProtoTagNums "proto_tags" ns
       | _ => throwError "expected `proto_tags <positive-nat>+`"
   }
 
@@ -263,19 +269,20 @@ initialize protoEmitDefaultsAttr : ParametricAttribute (Array Nat) ←
   registerParametricAttribute {
     name := `protoEmitDefaultsAttrSyntax
     descr := "protobuf field numbers with `emitDefault := true` for `deriving ProtoMessage`"
-    getParam := fun _ stx => do
-      match stx with
-      | `(attr| proto_emit_defaults $ns:num*) =>
-        let vals := ns.map (·.getNat)
-        let mut seen : Array Nat := #[]
-        for v in vals do
-          if v == 0 || v ≥ 2 ^ 29 then
-            throwError "proto_emit_defaults entry must be in [1, 2^29), got {v}"
-          if seen.contains v then
-            throwError "duplicate proto_emit_defaults entry {v}"
-          seen := seen.push v
-        return vals
+    getParam := fun _ stx => match stx with
+      | `(attr| proto_emit_defaults $ns:num*) => parseProtoTagNums "proto_emit_defaults" ns
       | _ => throwError "expected `proto_emit_defaults <positive-nat>+`"
+  }
+
+open Lean Elab Command Meta in
+/-- Parametric attribute marking `ByteArray` wire tags as `ScalarKind.nonEmptyMessage`. -/
+initialize protoNonEmptyAttr : ParametricAttribute (Array Nat) ←
+  registerParametricAttribute {
+    name := `protoNonEmptyAttrSyntax
+    descr := "ByteArray protobuf field numbers encoded as `ScalarKind.nonEmptyMessage`"
+    getParam := fun _ stx => match stx with
+      | `(attr| proto_non_empty $ns:num*) => parseProtoTagNums "proto_non_empty" ns
+      | _ => throwError "expected `proto_non_empty <positive-nat>+`"
   }
 
 open Lean Elab Command Meta Hydra.Transport.Proto.ProtoSchema in
@@ -301,17 +308,18 @@ private def protoTupleProj (root : Term) (idx : Nat) : MacroM Term := do
   `($(cur).1)
 
 open Lean Elab Command Meta Hydra.Transport.Proto.ProtoSchema in
-/-- Read `(fieldNum, emitDefault)` metadata for each structure field from
-optional `@[proto_tags ...]` and `@[proto_emit_defaults ...]` attributes on `declName`,
-enforcing arity match and positive distinct tags across the message. -/
+/-- Read `(fieldNum, emitDefault, nonEmpty)` metadata for each structure field from
+optional `@[proto_tags ...]`, `@[proto_emit_defaults ...]`, and `@[proto_non_empty ...]`
+attributes on `declName`, enforcing arity match and positive distinct tags across the message. -/
 private def readProtoFieldMeta (env : Environment) (declName : Name) (fieldNames : List Name) :
-    CommandElabM (Array (Name × Nat × Bool)) := do
+    CommandElabM (Array (Name × Nat × Bool × Bool)) := do
   let tags? := protoTagsAttr.getParam? env declName
   let emitDefs := (protoEmitDefaultsAttr.getParam? env declName).getD #[]
+  let nonEmpties := (protoNonEmptyAttr.getParam? env declName).getD #[]
   if let some tags := tags? then
     if tags.size != fieldNames.length then
       throwError "proto_tags count ({tags.size}) does not match field count ({fieldNames.length}) of `{declName}`"
-  let mut out : Array (Name × Nat × Bool) := #[]
+  let mut out : Array (Name × Nat × Bool × Bool) := #[]
   let mut usedNums : Array Nat := #[]
   let mut idx := 0
   for fn in fieldNames do
@@ -320,23 +328,27 @@ private def readProtoFieldMeta (env : Environment) (declName : Name) (fieldNames
       | none => idx + 1
     idx := idx + 1
     let emitDef := emitDefs.contains num
+    let nonEmpty := nonEmpties.contains num
     if num == 0 || num ≥ 2 ^ 29 then
       throwError "invalid protobuf field number {num} for `{declName}.{fn}`"
     if usedNums.contains num then
       throwError "duplicate protobuf field number {num} in `{declName}`"
     usedNums := usedNums.push num
-    out := out.push (fn, num, emitDef)
+    out := out.push (fn, num, emitDef, nonEmpty)
   for d in emitDefs do
     unless usedNums.contains d do
       throwError "proto_emit_defaults tag {d} does not match any field number of `{declName}`"
+  for d in nonEmpties do
+    unless usedNums.contains d do
+      throwError "proto_non_empty tag {d} does not match any field number of `{declName}`"
   return out
 
 open Lean Elab Command Meta Hydra.Transport.Proto.ProtoSchema in
 /-- Deriving handler for `Hydra.Transport.Proto.ProtoSchema.ProtoMessage` on
 single-constructor structures whose fields are `UInt32`, `UInt64`, `Bool`,
-`String`, or `ByteArray` (sequential `1..N` or annotated with `@[proto_tags ...]`
-and optional `@[proto_emit_defaults ...]`). Emits `<T>.schema`, `<T>.iso`,
-`<T>.encode`, `<T>.decode`, and `instance : ProtoMessage <T>`. -/
+`String`, or `ByteArray` (sequential `1..N` or annotated with `@[proto_tags ...]`,
+optional `@[proto_emit_defaults ...]`, and optional `@[proto_non_empty ...]`).
+Emits `<T>.schema`, `<T>.iso`, `<T>.encode`, `<T>.decode`, and `instance : ProtoMessage <T>`. -/
 private def Hydra.Transport.Proto.ProtoSchema.mkProtoMessageHandler
     (typeNames : Array Name) : CommandElabM Bool := do
   if h : typeNames.size = 1 then
@@ -357,10 +369,14 @@ private def Hydra.Transport.Proto.ProtoSchema.mkProtoMessageHandler
         | throwError "cannot derive ProtoMessage for `{declName}`: unsupported field `{fn}` type `{retTy}`"
       return k
     let mut schemaItems : Array Term := #[]
-    for ((_, num, emitDef), k) in fieldMeta.zip fieldKinds.toArray do
+    for ((fn, num, emitDef, nonEmpty), k) in fieldMeta.zip fieldKinds.toArray do
+      let resolvedKind ← if nonEmpty then
+        if k == ``ScalarKind.bytes then pure ``ScalarKind.nonEmptyMessage
+        else throwError "proto_non_empty tag {num} on `{declName}.{fn}` requires a `ByteArray` field"
+      else pure k
       let numLit := Syntax.mkNatLit num
       let emitTerm ← if emitDef then `(true) else `(false)
-      schemaItems := schemaItems.push (← `(⟨$numLit, $(mkIdent k), $emitTerm⟩))
+      schemaItems := schemaItems.push (← `(⟨$numLit, $(mkIdent resolvedKind), $emitTerm⟩))
     let mIdent := mkIdent `m
     let vIdent := mkIdent `v
     let bIdent := mkIdent `b

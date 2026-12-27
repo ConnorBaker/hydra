@@ -6,6 +6,7 @@ public import HydraNix.Direct
 public import HydraNixApi.Outputs
 public import HydraDirect.Controller
 public import HydraDirect.JobsetDispatch
+public import HydraFoundation.Config.Derive
 public import HydraPlacementRpc.RemotePlanner
 public import HydraStoreApi.Evaluation
 public import HydraWebLocal.Jobsets.Definition
@@ -116,14 +117,7 @@ public structure Config where
   localBuildInputs : Bool := false
   /-- Publish provisional step snapshots during local realization without a pool. -/
   localBuildProgress : Bool := false
-
-public instance : FromJson Config where
-  fromJson? json := Hydra.Config.decodeObj json fun obj =>
-    Config.mk <$> Hydra.Config.field obj "tools" <*> Hydra.Config.field obj "jobsets"
-      <*> Hydra.Config.optField obj "workers" <*> Hydra.Config.optField obj "realizationPlanner"
-      <*> Hydra.Config.fieldD obj "localBuildLogs" false
-      <*> Hydra.Config.fieldD obj "localBuildInputs" false
-      <*> Hydra.Config.fieldD obj "localBuildProgress" false
+  deriving Hydra.Config.ConfigFromJson
 
 /-- One selected output with its accepted Iets report and invocation binding. -/
 public abbrev Admission := Scheduler.Admission Nat String (Array String)

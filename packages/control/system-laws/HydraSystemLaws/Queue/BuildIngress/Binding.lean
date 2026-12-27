@@ -452,7 +452,7 @@ public theorem PageRows.reflects {S : Storage} {config : S.Config}
       earlier.pendingDispatch key = some d ∧
       Relation.ReflTransGen GrantRecovery.State.Step earlier ledger) ∧
     ∀ later, Relation.ReflTransGen GrantRecovery.State.Step ledger later →
-      later.successfulDispatch key = some d
+      GrantRecovery.State.successfulDispatch later key = some d
 
 open GrantRecovery.State in
 private theorem latest_pending {s : Ledger} {key : Key} {d : GrantRecovery.Dispatch UInt64 UInt64 String}
@@ -484,7 +484,7 @@ public theorem Compared.successful {S : Storage} {config : S.Config}
   have won : ledger.authority key = .terminal g.assignment .succeeded := by rw [state]; cases entry <;> cases success; cases assigned; rfl
   obtain ⟨n, now, change⟩ := assignment_change steps (by rw [earlier.pending_dispatch_authority key found]; rfl)
   rw [won] at now; cases Option.some.inj now
-  have chosen : ledger.successfulDispatch key = some d := by
+  have chosen : GrantRecovery.State.successfulDispatch ledger key = some d := by
     simp [successfulDispatch, won, GrantRecovery.StateOf.currentRecord, (change.resolve_left (Nat.lt_irrefl _)).2.trans (latest_pending found), record, req, d]
   obtain ⟨_, _, _, fixed⟩ := successful_of_steps reachable won
   exact ⟨record, ⟨earlier, prior, found, steps⟩, fun later path => (fixed later path).trans ((fixed ledger .refl).symm.trans chosen)⟩

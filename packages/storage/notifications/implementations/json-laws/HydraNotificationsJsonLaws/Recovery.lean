@@ -417,6 +417,72 @@ public theorem LostAcknowledgeSpec.result {invalid : IO.Error} {op : IO String} 
 
 end
 
+/-- Backend-neutral raw SQL operations backing a notification `Store` adapter. -/
+public structure Ops (I D P R : Type) where
+  separator : String
+  invalid : IO.Error
+  recordOp : Occurrence I D P → IO String
+  acknowledgeOp : Occurrence I D P → R → IO String
+  lookupOp : I → IO String
+  pendingOp : IO String
+
+/-- Soundness witness tying a backend `Store` to its raw `IO String` SQL operations
+under canonical codecs (`JournalSpec`). -/
+public structure Refines {I D P R : Type}
+    [ToJson I] [FromJson I] [ToJson D] [FromJson D]
+    [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+    [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
+    (store : Store I D P R) (ops : Ops I D P R) : Prop where
+  record_eq : ∀ {raw : Raw} {state : State I D P R}, JournalSpec raw state → ∀ row,
+    store.record row = (ops.recordOp row >>= decodeTag ops.invalid)
+  acknowledge_eq : ∀ {raw : Raw} {state : State I D P R}, JournalSpec raw state → ∀ row receipt,
+    store.acknowledge row receipt = (ops.acknowledgeOp row receipt >>= decodeTag ops.invalid)
+  lookup_eq : ∀ {raw : Raw} {state : State I D P R}, JournalSpec raw state → ∀ id,
+    store.lookup id = (ops.lookupOp id >>= JournalJson.lookup ops.invalid)
+  pending_eq : store.pending = (ops.pendingOp >>= JournalJson.pending ops.invalid ops.separator)
+
+section
+variable {I D P R : Type}
+  [ToJson I] [FromJson I] [ToJson D] [FromJson D]
+  [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+  [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
+  {store : Store I D P R} {ops : Ops I D P R}
+  {raw after : Raw} {state : State I D P R}
+  {row : Occurrence I D P} {receipt : R} {id : I} {cause : IO.Error} {s t : World}
+
+public theorem RecordSpec.result_of (hr : Refines store ops)
+    (h : RecordSpec raw after state row (ops.recordOp row) s t) :
+    store.record row s = .ok (state.record row.id row.binding).1 t :=
+  h.result (hr.record_eq h.toJournalSpec row)
+
+public theorem LostRecordSpec.result_of (hr : Refines store ops)
+    (h : LostRecordSpec raw after state row (ops.recordOp row) cause s t) :
+    store.record row s = .error cause t :=
+  h.result (hr.record_eq h.toJournalSpec row)
+
+public theorem AcknowledgeSpec.result_of (hr : Refines store ops)
+    (h : AcknowledgeSpec raw after state row receipt (ops.acknowledgeOp row receipt) s t) :
+    store.acknowledge row receipt s = .ok (state.acknowledge row.id row.binding receipt).1 t :=
+  h.result (hr.acknowledge_eq h.toJournalSpec row receipt)
+
+public theorem LostAcknowledgeSpec.result_of (hr : Refines store ops)
+    (h : LostAcknowledgeSpec raw after state row receipt (ops.acknowledgeOp row receipt) cause s t) :
+    store.acknowledge row receipt s = .error cause t :=
+  h.result (hr.acknowledge_eq h.toJournalSpec row receipt)
+
+public theorem LookupSpec.result_of (hr : Refines store ops)
+    (h : LookupSpec raw state id (ops.lookupOp id) s t) :
+    store.lookup id s = .ok (state id) t :=
+  h.result (hr.lookup_eq h.toJournalSpec id)
+
+public theorem PendingSpec.inventory_of (hr : Refines store ops)
+    (h : PendingSpec ops.separator scope raw state ops.pendingOp s t) :
+    ∃ rows, store.pending s = .ok rows t ∧
+      (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup :=
+  h.inventory hr.pending_eq
+
+end
+
 end RawSql
 
 end Hydra.Controller.Notifications.JournalJson

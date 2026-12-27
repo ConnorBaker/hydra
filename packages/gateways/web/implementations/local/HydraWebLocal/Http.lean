@@ -554,21 +554,21 @@ private def parseSelection? (encoded : String) : Option Jobset.Selection := do
 
 private structure PauseField where
   paused : Bool
-  deriving FromJson, Hydra.Config.StrictFromJson
+  deriving Hydra.Config.StrictFromJson
 private structure SubscriberRegisterBody where
   subscriberId : String
   owner : String
   occurrence : String
-  deriving FromJson, Hydra.Config.StrictFromJson
+  deriving Hydra.Config.StrictFromJson
 private structure SubscriberWithdrawBody where
   subscriberId : String
   owner : String
-  deriving FromJson, Hydra.Config.StrictFromJson
+  deriving Hydra.Config.StrictFromJson
 private structure SubscriberAckBody where
   subscriberId : String
   occurrence : String
   receipt : String
-  deriving FromJson, Hydra.Config.StrictFromJson
+  deriving Hydra.Config.StrictFromJson
 
 private def withRunId (id epoch invalidMsg code : String)
     (k : Nat → ContextAsync (Response Body.Full)) : ContextAsync (Response Body.Full) :=

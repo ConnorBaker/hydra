@@ -96,12 +96,6 @@ public theorem accepted_iff (view : View) (query : Query) (response : Response) 
     (RequestReply.caller query (Accepts view)).MTr .ready events (.accepted response) ↔
       events = [.request query, .response response] ∧ response = ⟨query, observe view query⟩ :=
   ⟨RequestReply.accepted_trace, fun ⟨h1, h2⟩ => h1 ▸ RequestReply.response_trace h2⟩
-/-- Even identical payloads cannot justify an observation attributed to a
-different command, for example one with another scope or cursor. -/
-public theorem wrong_query (view : View) (sent other : Query) (changed : sent ≠ other)
-    (answer : Reply Request Binding other) (events) :
-    ¬ (RequestReply.caller sent (Accepts view)).MTr .ready events (.accepted ⟨other, answer⟩) := fun trace =>
-  changed (congrArg Sigma.fst ((accepted_iff _ _ _ _).mp trace).2.symm)
 /-- A read leaves the reference snapshot unchanged. -/
 public def perform (view : View) (query : Query) : Response × View := (⟨query, observe view query⟩, view)
 open AuthorityCall in
@@ -172,15 +166,6 @@ public def record (rows : List Entry) (trigger : Trigger) : Registration Request
   | .accepted run => rows ++ [(trigger, run)]
   | _ => rows
 variable [DecidableEq Trigger]
-/-- Pointwise agreement at one scope suffices to recover the exact
-binding map independently of the inventory presentation order. -/
-public theorem represents_iff (authority : Writer) (view : View) (scope : Scope) :
-    Represents authority (view.rows scope) ↔ ∀ trigger, authority.history trigger = observe view (.lookup scope trigger) := by
-  have listed (trigger : Trigger) (run : Run Request Binding) :
-      observe view (.lookup scope trigger) = some run ↔ (trigger, run) ∈ view.rows scope := by
-    rw [lookup_iff, observe, ← (view.complete scope).mem_iff]; simp
-  exact ⟨fun rep trigger => Option.ext fun run => (rep trigger run).trans (listed trigger run).symm,
-    fun exactRows trigger run => by rw [exactRows, listed]⟩
 variable [DecidableEq Request]
 /-- The reference registration transition extends the represented map
 exactly by the accepted row. Invocation order is an allocator obligation. -/

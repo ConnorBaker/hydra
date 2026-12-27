@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.Config.Derive
 public import HydraJobsetApi.Service
 public import HydraNixApi.Outputs
 public import HydraStoreApi.Evaluation
@@ -21,19 +22,7 @@ public structure Jobset where
   source : String
   evaluationArgs : Array String := #[]
   selections : Array Selection
-
-public instance : FromJson Jobset where
-  fromJson? json := do
-    let fields ← json.getObj?
-    let enabled ← (fields.get? "enabled").mapM fromJson?
-    let evaluationArgs ← (fields.get? "evaluationArgs").mapM fromJson?
-    return {
-      project := ← json.getObjValAs? String "project"
-      name := ← json.getObjValAs? String "name"
-      enabled := enabled.getD true
-      source := ← json.getObjValAs? String "source"
-      evaluationArgs := evaluationArgs.getD #[]
-      selections := ← json.getObjValAs? (Array Selection) "selections" }
+  deriving Hydra.Config.ConfigFromJson
 
 /-- The configured evaluator options followed by the resolved input target. -/
 public def Jobset.arguments (jobset : Jobset) : Array String :=

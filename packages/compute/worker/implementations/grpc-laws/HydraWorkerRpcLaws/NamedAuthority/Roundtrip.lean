@@ -15,8 +15,8 @@ import all HydraWorkerRpc.NamedAuthority.Managed.Generated
 import all HydraWorkerRpc.NamedAuthority.ManagedAdmission.Codec
 import all HydraWorkerRpc.NamedAuthority.ManagedAdmission.Generated
 
-/-! `MessageIso`-backed request round-trip laws for `AuthorityRequest`,
-`RouteCheck` instance requests, `ManagedAdmissionRequest`, and `ManagedRequest`. -/
+/-! `MessageIso`-backed request round-trip laws for `AuthorityRequest`
+and `RouteCheck` instance requests. -/
 
 namespace Hydra.WorkerRpcLaws.Roundtrip
 
@@ -25,7 +25,7 @@ open Hydra.Transport.Proto.WireRoundtrip
 
 /-! ### 1. `AuthorityRequest` (`NamedAuthority.Grpc` & `RouteCheck`) -/
 
-open hydra_authority_v1 (AuthorityRequest ManagedAdmissionRequest ManagedRequest)
+open hydra_authority_v1 (AuthorityRequest)
 
 private theorem authorityRequest_decode_encode (m : AuthorityRequest)
     (hsize : (AuthorityRequest.encode m).size < UInt64.size) :
@@ -189,170 +189,5 @@ public theorem instanceCheck_instanceRequest
     (fun _ => some (Hydra.Agent.NamedAuthority.Grpc.encodeRequest token route .verify)) =
     some (Hydra.Agent.NamedAuthority.Grpc.encodeRequest token route .verify)
   rw [hvc]; rfl
-
-/-! ### 2. `ManagedAdmissionRequest` -/
-
-public theorem managedAdmission_decodeRequest_encodeRequest
-    {nonce : ByteArray} {route : Hydra.Agent.NamedAuthority.Route}
-    {cmd : Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.Command}
-    (hn : nonce.size = 32)
-    (hv : Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.validRequest route cmd = true)
-    (hsize : (Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.encodeRequest nonce route cmd).size ≤
-      Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.maxRequest) :
-    Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.decodeRequest route
-      (Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.encodeRequest nonce route cmd) =
-      .ok (nonce, cmd) := by
-  unfold Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.validRequest at hv
-  simp only [Bool.and_eq_true, beq_iff_eq] at hv
-  obtain ⟨⟨⟨⟨⟨hhist, hscope⟩, hclaim⟩, hhandle⟩, hbd⟩, hocc⟩ := hv
-  have hwi : Hydra.Agent.WorkerInstance.parse cmd.worker.text = .ok cmd.worker := by
-    unfold Hydra.Agent.WorkerInstance.parse; rw [dite_eq_left cmd.worker.checked]
-  have hbd' : Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.identityPart cmd.occurrence.boundary =
-      .ok cmd.occurrence.boundary := by
-    unfold Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.identityPart
-      Hydra.Agent.Grpc.nonEmptyBounded Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.validIdentity at *
-    simp [hbd, pure, Except.pure]
-  have hocc' : Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.identityPart cmd.occurrence.occurrence =
-      .ok cmd.occurrence.occurrence := by
-    unfold Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.identityPart
-      Hydra.Agent.Grpc.nonEmptyBounded Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.validIdentity at *
-    simp [hocc, pure, Except.pure]
-  have hdec : ManagedAdmissionRequest.decode (ManagedAdmissionRequest.encode _) = .ok _ :=
-    protoMessage_decode_encode _ ⟨by decide, by decide⟩ (Nat.lt_of_le_of_lt hsize (by decide))
-  unfold Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.decodeRequest
-    Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.decodeAt
-    Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.parseCommand
-  rcases cmd with ⟨op, wi, hd, ⟨ob, oo⟩⟩
-  cases op <;>
-  · simp [Hydra.Agent.NamedAuthority.ManagedAdmission.Grpc.encodeRequest,
-      show (ManagedAdmissionRequest.encode _).size ≤ _ from hsize,
-      hhist, hscope, hdec, hwi, decodeHandle_encodeHandle hhandle, hbd', hocc', hn,
-      bind, Except.bind, pure, Except.pure]
-    rw [dite_eq_left hclaim]; rfl
-
-/-! ### 3. `ManagedRequest` -/
-
-private theorem managedRequest_decode_encode (m : ManagedRequest)
-    (hsize : (ManagedRequest.encode m).size < UInt64.size) :
-    ManagedRequest.decode (ManagedRequest.encode m) = .ok m :=
-  protoMessage_decode_encode m ⟨by decide, by decide⟩ hsize
-
-private theorem managed_identityPart_ok {s : String}
-    (hs : Hydra.Agent.NamedAuthority.Managed.validIdentity s = true) :
-    Hydra.Agent.NamedAuthority.Managed.identityPart s = .ok s := by
-  unfold Hydra.Agent.NamedAuthority.Managed.identityPart Hydra.Agent.Grpc.nonEmptyBounded
-    Hydra.Agent.NamedAuthority.Managed.validIdentity at *
-  simp [hs, pure, Except.pure]
-
-private theorem managed_decodeDispatch_ok {route : Hydra.Agent.NamedAuthority.Route}
-    {d : Hydra.Agent.NamedAuthority.Managed.Dispatch}
-    (hd : Hydra.Agent.NamedAuthority.Managed.validDispatch route d = true) :
-    Hydra.Agent.NamedAuthority.Managed.decodeDispatch d.encode route = .ok d := by
-  unfold Hydra.Agent.NamedAuthority.Managed.validDispatch at hd
-  simp only [Bool.and_eq_true, beq_iff_eq] at hd
-  unfold Hydra.Agent.NamedAuthority.Managed.decodeDispatch
-    Hydra.Agent.NamedAuthority.Managed.Dispatch.encode
-  rw [decodeHandle_encodeHandle hd.2]
-  have hcl : d.claimant = route.claimant := hd.1
-  cases d; dsimp only at hcl
-  simp only [bind, Except.bind, pure, Except.pure, hcl, beq_self_eq_true, ↓reduceIte]
-
-public theorem managed_decodeRequest_encodeRequest
-    {nonce : ByteArray} {route : Hydra.Agent.NamedAuthority.Route}
-    {cmd : Hydra.Agent.NamedAuthority.Managed.Command}
-    (hn : nonce.size = 32)
-    (hv : Hydra.Agent.NamedAuthority.Managed.validRequest route cmd = true)
-    (hsize : (Hydra.Agent.NamedAuthority.Managed.encodeRequest nonce route cmd).size ≤
-      Hydra.Agent.NamedAuthority.Managed.maxRequest) :
-    Hydra.Agent.NamedAuthority.Managed.decodeRequest route
-      (Hydra.Agent.NamedAuthority.Managed.encodeRequest nonce route cmd) = .ok cmd := by
-  unfold Hydra.Agent.NamedAuthority.Managed.validRequest at hv
-  simp only [Bool.and_eq_true] at hv
-  obtain ⟨⟨hhist, hscope⟩, hcmd⟩ := hv
-  have hdec := managedRequest_decode_encode _ (Nat.lt_of_le_of_lt hsize (by decide))
-  unfold Hydra.Agent.NamedAuthority.Managed.decodeRequest
-    Hydra.Agent.NamedAuthority.Managed.candidate
-    Hydra.Agent.NamedAuthority.Managed.parseCommand
-  cases cmd with
-  | read d =>
-    simp only [Hydra.Agent.NamedAuthority.Managed.encodeRequest] at hdec hsize ⊢
-    simp [hsize, hhist, hscope, hdec, managed_decodeDispatch_ok hcmd, hn,
-      bind, Except.bind, pure, Except.pure]
-  | claim d b o =>
-    simp only [Hydra.Agent.NamedAuthority.Managed.validCommand, Bool.and_eq_true] at hcmd
-    simp only [Hydra.Agent.NamedAuthority.Managed.encodeRequest] at hdec hsize ⊢
-    simp [hsize, hhist, hscope, hdec, managed_decodeDispatch_ok hcmd.1.1,
-      managed_identityPart_ok hcmd.1.2, managed_identityPart_ok hcmd.2, hn,
-      bind, Except.bind, pure, Except.pure]
-  | quiet d b o e =>
-    simp only [Hydra.Agent.NamedAuthority.Managed.validCommand, Bool.and_eq_true] at hcmd
-    simp only [Hydra.Agent.NamedAuthority.Managed.encodeRequest] at hdec hsize ⊢
-    simp [hsize, hhist, hscope, hdec, managed_decodeDispatch_ok hcmd.1.1.1,
-      managed_identityPart_ok hcmd.1.1.2, managed_identityPart_ok hcmd.1.2,
-      managed_identityPart_ok hcmd.2, hn, bind, Except.bind, pure, Except.pure]
-  | retire d b o =>
-    simp only [Hydra.Agent.NamedAuthority.Managed.validCommand, Bool.and_eq_true] at hcmd
-    simp only [Hydra.Agent.NamedAuthority.Managed.encodeRequest] at hdec hsize ⊢
-    simp [hsize, hhist, hscope, hdec, managed_decodeDispatch_ok hcmd.1.1,
-      managed_identityPart_ok hcmd.1.2, managed_identityPart_ok hcmd.2, hn,
-      bind, Except.bind, pure, Except.pure]
-  | scan b cursor limit =>
-    simp only [Hydra.Agent.NamedAuthority.Managed.validCommand, Bool.and_eq_true,
-      decide_eq_true_eq] at hcmd
-    obtain ⟨⟨hb, hpos⟩, hle⟩ := hcmd
-    have hlimLt : limit < UInt32.size := Nat.lt_of_le_of_lt hle (by decide)
-    have htoNat : limit.toUInt32.toNat = limit := by
-      simp [UInt32.toNat_ofNat', Nat.mod_eq_of_lt hlimLt]
-    have hpos32 : 0 < UInt32.ofNat limit := by
-      rw [UInt32.lt_iff_toNat_lt, UInt32.toNat_ofNat', Nat.mod_eq_of_lt hlimLt]; exact hpos
-    have hle32 : UInt32.ofNat limit ≤ 32 := by
-      rw [UInt32.le_iff_toNat_le, UInt32.toNat_ofNat', Nat.mod_eq_of_lt hlimLt]; exact hle
-    cases cursor with
-    | none =>
-      simp only [Hydra.Agent.NamedAuthority.Managed.encodeRequest, Option.elim, hle, ↓reduceIte] at hdec hsize ⊢
-      simp [hsize, hhist, hscope, hdec, managed_identityPart_ok hb, hpos32, hle32, htoNat, hn, hle,
-        bind, Except.bind, pure, Except.pure]
-    | some triple =>
-      obtain ⟨r, g, a⟩ := triple
-      have h11 := toString_uint64_isEmpty r
-      have hcanR : Hydra.Agent.NamedAuthority.Managed.number (toString r) = .ok r := canonicalUInt64_toString r _
-      have hcanG : Hydra.Agent.NamedAuthority.Managed.number (toString g) = .ok g := canonicalUInt64_toString g _
-      have hcanA : Hydra.Agent.NamedAuthority.Managed.assignment (toString a) = .ok a := canonicalNat_toString a _
-      simp only [Hydra.Agent.NamedAuthority.Managed.encodeRequest, Option.elim, hle, ↓reduceIte] at hdec hsize ⊢
-      dsimp only [toString] at hdec hsize h11 hcanR hcanG hcanA ⊢
-      simp [hsize, hhist, hscope, hdec, managed_identityPart_ok hb, hpos32, hle32, htoNat, h11,
-        hcanR, hcanG, hcanA, hn, hle, bind, Except.bind, pure, Except.pure]
-  | winner q =>
-    cases q with
-    | dispatch r g =>
-      simp only [Hydra.Agent.NamedAuthority.Managed.encodeRequest] at hdec hsize ⊢
-      simp [hsize, hhist, hscope, hdec, Hydra.Agent.NamedAuthority.Managed.number,
-        canonicalUInt64_toString, hn, bind, Except.bind, pure, Except.pure]
-    | retired gr =>
-      simp only [Hydra.Agent.NamedAuthority.Managed.validCommand, Except.isOk] at hcmd
-      cases ha : Hydra.Agent.NamedAuthority.Managed.assignment gr.assignment with
-      | error _ => rw [ha] at hcmd; cases hcmd
-      | ok n =>
-        have hstr : toString n = gr.assignment := canonicalNat_ok_toString ha
-        simp only [Hydra.Agent.NamedAuthority.Managed.encodeRequest,
-          Hydra.Agent.NamedAuthority.Managed.grantFields] at hdec hsize ⊢
-        simp [Hydra.Agent.NamedAuthority.Managed.grant, Hydra.Agent.NamedAuthority.Managed.number,
-          hsize, hhist, hscope, hdec, canonicalUInt64_toString, ha, hstr, hn,
-          bind, Except.bind, pure, Except.pure]
-    | approved gr a t b r d =>
-      simp only [Hydra.Agent.NamedAuthority.Managed.validCommand, Bool.and_eq_true,
-        List.all_eq_true, Bool.not_eq_true'] at hcmd
-      obtain ⟨haOk, hall⟩ := hcmd
-      cases ha : Hydra.Agent.NamedAuthority.Managed.assignment gr.assignment with
-      | error _ => rw [ha] at haOk; cases haOk
-      | ok n =>
-        have hstr : toString n = gr.assignment := canonicalNat_ok_toString ha
-        have hall' : [a, t, b, r, d].all (!·.isEmpty) = true := by
-          simp only [List.all_eq_true, Bool.not_eq_true']; exact hall
-        simp only [Hydra.Agent.NamedAuthority.Managed.encodeRequest,
-          Hydra.Agent.NamedAuthority.Managed.grantFields] at hdec hsize ⊢
-        simp [Hydra.Agent.NamedAuthority.Managed.grant, Hydra.Agent.NamedAuthority.Managed.number,
-          hsize, hhist, hscope, hdec, canonicalUInt64_toString, ha, hstr, hall', hn,
-          bind, Except.bind, pure, Except.pure]
 
 end Hydra.WorkerRpcLaws.Roundtrip

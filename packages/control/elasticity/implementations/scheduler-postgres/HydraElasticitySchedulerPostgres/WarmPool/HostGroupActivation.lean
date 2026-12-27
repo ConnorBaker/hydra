@@ -160,6 +160,12 @@ under this exact binding even if `currentGeneration` has since advanced. -/
     currentRevision == revision &&
     generation ≤ currentGeneration
 
+public scoped instance : ToJson WorkerInstance where
+  toJson w := Json.str w.text
+
+public scoped instance : FromJson WorkerInstance where
+  fromJson? raw := fromJson? (α := String) raw >>= WorkerInstance.parse
+
 /-- Complete off-host activation binding inspected and retained before calling
 `activate-managed-host-group`. -/
 public structure ActivationBinding where
@@ -174,29 +180,10 @@ public structure ActivationBinding where
   generation : Nat
   directoryRevision : Nat
   activationToken : String
-  deriving DecidableEq, Repr
-
-public instance : ToJson ActivationBinding where
-  toJson b := Json.mkObj [
-    ("pool", Json.str b.pool),
-    ("history", Json.str b.history),
-    ("wireHistory", Json.str b.wireHistory),
-    ("scope", Json.str b.scope),
-    ("claimant", toJson b.claimant),
-    ("actor", Json.str b.actor.text),
-    ("host", Json.str b.host),
-    ("port", toJson b.port),
-    ("generation", toJson b.generation),
-    ("directoryRevision", toJson b.directoryRevision),
-    ("activationToken", Json.str b.activationToken)
-  ]
+  deriving DecidableEq, Repr, ToJson
 
 public instance : FromJson ActivationBinding where
   fromJson? json :=
-    let decodeWorker : Json → Hydra.Config.Validate String WorkerInstance := fun raw =>
-      match fromJson? (α := String) raw with
-      | .error err => .fail err
-      | .ok text => Hydra.Config.Validate.ofExcept (WorkerInstance.parse text)
     let schema : Hydra.Config.SchemaObj ActivationBinding :=
       ActivationBinding.mk <$>
         Hydra.Config.SchemaObj.field "pool" <*>
@@ -204,7 +191,7 @@ public instance : FromJson ActivationBinding where
         Hydra.Config.SchemaObj.field "wireHistory" <*>
         Hydra.Config.SchemaObj.field "scope" <*>
         Hydra.Config.SchemaObj.field "claimant" <*>
-        Hydra.Config.SchemaObj.fieldWith "actor" decodeWorker <*>
+        Hydra.Config.SchemaObj.field "actor" <*>
         Hydra.Config.SchemaObj.field "host" <*>
         Hydra.Config.SchemaObj.field "port" <*>
         Hydra.Config.SchemaObj.field "generation" <*>

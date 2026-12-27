@@ -78,13 +78,6 @@ public def Admits (step : Model → Call → Reply × Model) (initial : Model)
   ∃ order, Schedule history order ∧ Agrees step initial order ∧
     observed (order.foldl (fun s i => (step s i.call).2) initial)
 
-private theorem schedule_self {history : List (Invocation Call Reply)}
-    (nodup : (history.map Invocation.start).Nodup)
-    (causal : ∀ i ∈ history, ∀ r ∈ i.reply, i.start ≤ r.1)
-    (ordered : history.Pairwise fun i j => ∀ r ∈ j.reply, i.start ≤ r.1) :
-    Schedule history history :=
-  ⟨nodup, causal, ⟨fun _ => true, by simp⟩, ordered⟩
-
 variable {Allocation Context OperationId Claimant Claim Descriptor Resource Quantity : Type*}
   [DecidableEq Allocation] [DecidableEq OperationId] [DecidableEq Claimant]
   [DecidableEq Claim] [DecidableEq Descriptor]
@@ -117,16 +110,6 @@ public theorem grants_preserve_capacity
     exact ih _ (State.reserveGrant_preserves_capacity limit charge authorized eligible
       initial i.call.key i.call.operation i.call.request fits)
 
-private theorem perm_two {α : Type*} {xs : List α} {a b : α} (p : xs.Perm [a, b]) :
-    xs = [a, b] ∨ xs = [b, a] := by
-  cases xs with
-  | nil => simp at p
-  | cons x xs =>
-    rcases List.mem_cons.mp (p.subset (List.mem_cons_self)) with rfl | h
-    · exact .inl (by rw [p.cons_inv.eq_singleton])
-    · simp only [List.mem_singleton] at h; subst h
-      exact .inr (by rw [(p.trans (.swap _ _ [])).cons_inv.eq_singleton])
-
 namespace LastSlot
 
 /-- Two generations use distinct allocation identities in the same pool. -/
@@ -154,36 +137,11 @@ public def won : Result := .grant (.recorded (.granted 0))
 public def answered (b : Bool) (result : Result) : Invocation Request :=
   ⟨if b then 1 else 0, request b, some (if b then 3 else 2, result)⟩
 
-private theorem alone (b : Bool) :
-    Admits step initial [answered b won] (fun s => s.reservation.held = {b}) := by
-  cases b <;>
-    refine ⟨_, schedule_self (by simp) (by simp [answered]) (by simp), by simp [Agrees, answered]; rfl, rfl⟩
-
-/-- Each generation alone can receive the last slot, but both successes
-cannot be explained by a single order, even though their calls overlap. -/
-public theorem separate_successes_not_joint :
-    (∀ b, Admits step initial [answered b won] (fun s => s.reservation.held = {b})) ∧
-    ¬ Admits step initial [answered false won, answered true won] (fun _ => True) := by
-  refine ⟨alone, fun ⟨order, ⟨_, _, ⟨keep, p⟩, _⟩, agrees, _⟩ => ?_⟩
-  rcases perm_two (by simpa [answered] using p) with rfl | rfl <;>
-    · have h := agrees.2.1 _ rfl; contradiction
-
 /-- An invocation whose reply was lost. -/
 public def pending (start : Nat) : Invocation Request := ⟨start, request false, none⟩
 
 /-- The retry is a distinct invocation of exactly the same operation. -/
 public def retry : Invocation Request := ⟨4, request false, some (5, won)⟩
-
-/-- A pending call can explain the refusal of another generation. A later
-exact retry then reports the original assignment with just one charge. -/
-public theorem lost_reply_and_retry :
-    Admits step initial [pending 0, answered true .reservationRefused, retry]
-      (fun s => s.reservation.held = {false} ∧
-        s.completion.pendingDispatch (request false).key =
-          some ⟨(), false, 0, (request false).request.descriptor⟩) :=
-  ⟨_, schedule_self (by simp [pending, answered, retry])
-      (by simp [pending, answered, retry]) (by simp [pending, answered, retry]),
-    by simp [Agrees, pending, answered, retry]; exact ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
 
 /-- Two requests sent to the same pool, with neither reply available. -/
 public def unanswered : List (Invocation Request) :=
@@ -224,27 +182,6 @@ private theorem Explains.bounds (h : Explains step initial history log) :
 public theorem Explains.admits (h : Explains step initial history log) :
     Admits step initial history (· = log.foldl (fun s c => (step s c).2) initial) :=
   let ⟨order, sch, ok, eq⟩ := h; ⟨order, sch, ok, by rw [← eq, List.foldl_map]⟩
-
-/-- A surplus of entries in any selected class forces a call without
-a reply in every explaining order, even if an identical retry succeeded. -/
-public theorem unanswered_of_surplus {order : List (Invocation Call Reply)}
-    (schedule : Schedule history order) (p : Call → Bool)
-    (more : ((history.filter (·.reply.isSome)).filter (p ∘ Invocation.call)).length <
-      ((order.map Invocation.call).filter p).length) :
-    ∃ i ∈ order, p i.call ∧ i.reply = none := by
-  by_contra absent
-  rw [List.filter_map, List.length_map] at more
-  have answered : (order.filter (·.reply.isSome)).filter (p ∘ Invocation.call) =
-      order.filter (p ∘ Invocation.call) := by
-    rw [List.filter_filter]
-    refine List.filter_congr fun i hi => ?_
-    cases h : i.reply with
-    | some _ => simp
-    | none => simp [show ¬ p i.call from fun on => absent ⟨i, hi, on, h⟩]
-  have kept := ((schedule.2.2.1.choose_spec.subperm.trans List.filter_sublist.subperm).filter
-    (·.reply.isSome)).filter (p ∘ Invocation.call)
-  rw [answered] at kept
-  exact Nat.not_lt_of_le kept.length_le more
 
 /-- Concatenate fixed orders without reassigning the entries of the first
 order to later retries. -/

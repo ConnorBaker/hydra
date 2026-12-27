@@ -33,41 +33,7 @@ public def outstanding (permitted : Request → Set (Id × Key)) (accepted : Set
     (results : Set (Evaluation.Result Id Key Provenance Name Job Diagnostic)) : Set Request :=
   accepted \ discharged permitted results
 
-/-- A result for the later revision meets both recheck cutoffs. Requiring the
-same cutoffs and each request's pinned revision leaves the earlier request
-outstanding. Here `false` names the first trigger and its revision, and `true`
-names the second trigger and its revision. -/
-public theorem one_observation_distinguishes_standing_policies :
-    let laterResult : Evaluation.Result Nat Bool Unit Unit Unit Unit :=
-      ⟨⟨1, true, ()⟩, ⟨fun _ => some (.ok ()), Set.univ⟩⟩
-    outstanding (fun trigger : Bool => {source : Nat × Bool | (if trigger then 1 else 0) ≤ source.1})
-      Set.univ {laterResult} = ∅ ∧
-    outstanding (fun trigger : Bool => {source : Nat × Bool |
-      (if trigger then 1 else 0) ≤ source.1 ∧ source.2 = trigger}) Set.univ {laterResult} = {false} := by
-  dsimp only; constructor <;> ext trigger <;> cases trigger <;> simp [outstanding, discharged, Set.mem_singleton_iff]
-
 end Hydra.StandingDemand
-
-namespace Hydra.JobsetRun
-
-open Hydra.Evaluation (Result)
-open Hydra.StandingDemand (discharged outstanding)
-
-variable {Request Id Key Provenance Name Job Diagnostic : Type*}
-
-/-- Reusing every admitted discharge of one request for another is valid
-exactly when every possible result that qualifies for the first also qualifies
-for the second. The implication can hold even if no result yet exists. -/
-public theorem discharge_implication_iff (permitted : Request → Set (Id × Key))
-    (possible : Set (Result Id Key Provenance Name Job Diagnostic)) (current incoming : Request) :
-    (∀ observed ⊆ possible, current ∈ discharged permitted observed → incoming ∈ discharged permitted observed) ↔
-    (∀ result ∈ possible, (result.source.id, result.source.effectiveInputs) ∈ permitted current →
-      (result.source.id, result.source.effectiveInputs) ∈ permitted incoming) :=
-  ⟨fun imp r adm q => have ⟨_, only, nq⟩ := imp {r} (Set.singleton_subset_iff.mpr adm) ⟨r, Set.mem_singleton r, q⟩
-    Set.mem_singleton_iff.mp only ▸ nq,
-   fun imp _ sub ⟨r, seen, q⟩ => ⟨r, seen, imp r (sub seen) q⟩⟩
-
-end Hydra.JobsetRun
 
 namespace Hydra.StandingPolicy
 
@@ -242,11 +208,6 @@ public noncomputable def withdraw (request : Request Principal Intent Time)
   classical exact if request.authorizesWithdrawal key principal then active \ {key} else active
 
 omit [Preorder Time] in
-/-- A withdrawal without authority leaves the current demand intact. -/
-public theorem withdrawal_without_authority (request : Request Principal Intent Time)
-    (key : Key) (principal : Principal) (active : Set Key) (refused : ¬ request.authorizesWithdrawal key principal) :
-    request.withdraw key principal active = active := by simp [withdraw, refused]
-omit [Preorder Time] in
 /-- An authorized withdrawal removes exactly its own generation from the
 reasons for work. -/
 public theorem withdrawal_reasons {Work : Type*} (request : Request Principal Intent Time)
@@ -255,17 +216,6 @@ public theorem withdrawal_reasons {Work : Type*} (request : Request Principal In
     StandingPolicy.reasons supports (request.withdraw key principal active) work =
       StandingPolicy.reasons supports active work \ {key} := by
   simp only [withdraw, authorized, ↓reduceIte, StandingPolicy.reasons_withdraw]
-omit [Preorder Time] in
-/-- An authorized withdrawal leaves the work supported by a different active
-generation, even when both generations used the same execution. -/
-public theorem withdrawal_preserves_other_reason {Work : Type*}
-    (request : Request Principal Intent Time) (key : Key) (principal : Principal)
-    (active : Set Key) (supports : SetRel Key Work) (work : Work) (other : Key)
-    (authorized : request.authorizesWithdrawal key principal) (different : other ≠ key)
-    (remaining : other ∈ StandingPolicy.reasons supports active work) :
-    work ∈ supports.image (request.withdraw key principal active) := by
-  rw [StandingPolicy.mem_image_iff_reasons, request.withdrawal_reasons key principal active supports work authorized]
-  exact ⟨other, remaining, by simpa using different⟩
 
 /-- The provider may abstain. Every offered receipt
 must match the original interpretation, including refusal by the guard.
@@ -302,91 +252,6 @@ public theorem Restricts.trans (first : provider.Restricts rules middle interim)
   refine ⟨first.1.trans second.1, first.2.1.trans second.2.1, fun a eq => ?_⟩
   obtain ⟨pos, neg⟩ := first.2.2 a eq; obtain ⟨out, fail⟩ := second.2.2 a (eq.trans first.1)
   exact ⟨fun r h ok => (pos r h ok).elim (out r), fun r h => fail r (neg r h)⟩
-/-- One-sided restriction preserves every withdrawal, including refusal.
-This part of the request can therefore be substituted throughout a replay
-even though the provider may abstain on a completion. -/
-private theorem Restricts.withdraw_eq (h : provider.Restricts rules original policy) :
-    provider.withdraw = original.withdraw := by
-  obtain ⟨key, owner, _⟩ := h; funext k p active
-  have same : provider.authorizesWithdrawal k p ↔ original.authorizesWithdrawal k p := by
-    simp [authorizesWithdrawal, key, owner]
-  by_cases allowed : provider.authorizesWithdrawal k p
-  · simp [withdraw, allowed, same.mp allowed]
-  · simp [withdraw, allowed, mt same.mpr allowed]
-
-variable [DecidableEq Claimant] [DecidableEq Reference]
-
-private theorem receipt_iff (r : Request Principal Intent Time)
-    (p : Policy Principal Intent Claimant Provenance Time Reference Failure)
-    (a : Attempt Claimant Provenance Time) (o : WorkerObservation Reference Failure)
-    (s : Evidenced.State Unit Claimant Unit Reference) :
-    (r.resolve p a o s).1 ≠ none ↔ r.admits p a o := by
-  classical by_cases ok : r.admits p a o
-  · cases o with | unconfirmed => simp [admits] at ok | success | failure => simp [resolve, propose, ok, WorkerObservation.proposal]
-  · simp [resolve, propose, ok]
-
-private theorem NoExtra.admits (h : provider.NoExtra rules original policy)
-    (a : Attempt Claimant Provenance Time) (o : WorkerObservation Reference Failure)
-    (ok : provider.admits rules a o) : original.admits policy a o := by
-  let s : Evidenced.State Unit Claimant Unit Reference := .empty
-  have receipt := (receipt_iff provider rules a o s).mpr ok
-  rcases h.2 a o Unit Unit s with missed | eq
-  · exact False.elim (receipt missed)
-  · exact (receipt_iff original policy a o s).mp (eq ▸ receipt)
-
-/-- Comparing withdrawals and optional receipts suffices to recover the
-authority and the evidence tests. A probe on an empty history distinguishes
-abstention from an attempted but refused commit. -/
-private theorem noExtra_iff :
-    provider.NoExtra rules original policy ↔ provider.Restricts rules original policy := by
-  constructor
-  · intro h
-    have owner : original.authorizesWithdrawal provider.key provider.principal := by
-      by_contra denied
-      have inc := h.1 provider.key provider.principal {provider.key}
-      rw [withdrawal_without_authority _ _ _ _ denied] at inc
-      have mem := inc (Set.mem_singleton provider.key); simp [withdraw, authorizesWithdrawal] at mem
-    exact ⟨owner.1, owner.2, fun a eq =>
-      ⟨fun r fresh ok => (h.admits a (.success r) ⟨eq, fresh, ok⟩).2,
-       fun f ok => (h.admits a (.failure f) ⟨eq, ok⟩).2⟩⟩
-  · refine fun h => ⟨fun _ _ _ => by rw [h.withdraw_eq], fun a o _ _ state => ?_⟩
-    by_cases ok : provider.admits rules a o
-    · obtain ⟨pos, neg⟩ := h.2.2 a ok.1
-      have yes : original.admits policy a o := ⟨ok.1.trans h.1, match o with
-        | .success r => pos r ok.2.1 ok.2.2 | .failure f => neg f ok.2 | .unconfirmed => ok.2⟩
-      exact Or.inr (by simp [resolve, propose, ok, yes])
-    · exact Or.inl (by simp [resolve, propose, ok])
-/-- Agreement both ways preserves the full transition for every choice of
-operation and descriptor. Thus the next comparison can again start from a
-common authority. A one-sided restriction can leave a request pending. -/
-public theorem resolve_eq_of_mutual {OperationId Descriptor : Type*}
-    (forward : provider.NoExtra rules original policy) (back : original.NoExtra policy provider rules)
-    (a : Attempt Claimant Provenance Time) (o : WorkerObservation Reference Failure)
-    (state : Evidenced.State OperationId Claimant Descriptor Reference) :
-    provider.resolve rules a o state = original.resolve policy a o state := by
-  by_cases yes : provider.admits rules a o <;> simp [resolve, propose, yes,
-    by first | exact forward.admits a o yes | exact mt (back.admits a o) yes]
-/-- Comparing one call at a common prestate does not suffice across a
-sequence. Abstaining on a failure permits a later success that conflicts
-with the original decision. No assumption about consistent reports is made. -/
-public theorem abstention_changes_history :
-    let req : Request Unit Unit Nat := ⟨⟨1, 0⟩, (), (), none, none⟩
-    let original : Policy Unit Unit Unit Unit Nat Bool Unit := ⟨fun _ _ _ => True, fun _ _ _ => True⟩
-    let strict := { original with establishesFailure := fun _ _ _ => False }
-    let a : Attempt Unit Unit Nat := ⟨req.key, (), 0, (), 10, none⟩
-    let initial : Evidenced.State Unit Unit Unit Bool := .empty
-    let s := ((initial.reserve req.key).grant req.key () ⟨(), none, ()⟩).2
-    let fail := fun p => req.resolve p a (.failure ()) s
-    let next := fun p => req.resolve p a (.success true) (fail p).2
-    req.NoExtra strict req original ∧ (fail original).1 = some .committed ∧ (fail strict).1 = none ∧
-      (next strict).1 = some .committed ∧ (next original).1 = some .conflict ∧
-      (next strict).2.read req.key = .terminal (.succeeded true) ∧
-      (next original).2.read req.key = .terminal .failed := by
-  intro req original strict a initial s fail next
-  rw [noExtra_iff]
-  simp [next, fail, resolve, propose, admits, fresh, Restricts, original, strict, a, req, WorkerObservation.proposal]
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-
 end Request
 
 end Hydra.RequestResolution

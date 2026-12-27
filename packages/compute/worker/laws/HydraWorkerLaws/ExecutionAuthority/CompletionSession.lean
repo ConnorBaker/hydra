@@ -82,9 +82,9 @@ private theorem same_latest {p q : Ledger}
   rw [← ih eq]; have equal := eq.symm.trans same
   cases step with
   | reserve => rfl
-  | resolve => unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve; split <;> (try split) <;> rfl
+  | resolve => unfold GrantRecovery.StateOf.resolve; split <;> (try split) <;> rfl
   | grant target op req =>
-    unfold GrantRecovery.State.grant GrantRecovery.StateOf.grant at equal ⊢; split <;> try rfl
+    unfold GrantRecovery.StateOf.grant at equal ⊢; split <;> try rfl
     simp only [Prod.map, id_eq, GrantRecovery.StateOf.remember] at equal ⊢; split
     · rename_i accepted; by_cases key : k = target
       · subst target; cases entry : before.authority k <;> simp [Authorized.StateOf.assign, entry] at accepted

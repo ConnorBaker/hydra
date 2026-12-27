@@ -206,64 +206,6 @@ a returned append. Even a page with just a marker follows the last branch. -/
 variable {sqlite : System.FilePath} {registrations : RegistrationSource} {resolve : String → Option (Endpoint ε)}
   {limits : Array Limit} {config : Config}
 
-/-- The retained enrollment has an explicit selections array. Record the actual
-lookup and preserve every decoded segmented name and output, including repeats. -/
-public def SelectionRead (sqlite : System.FilePath) (registrations : RegistrationSource) (grant : RecordedGrant)
-    (requested : List (List String × String)) (s t : World) : Prop :=
-  ∃ key run text value, ∃ (entries : Array Selection),
-    SQLiteJobsetRunRegistry.byInvocationUsing (registrations.read sqlite) grant.call.key.request s = .ok (some (key, run)) t ∧
-    String.fromUTF8? run.binding = some text ∧ Lean.Json.parse text = .ok value ∧
-    Selection.read value = .ok (some entries) ∧ requested = entries.toList.map fun entry => (entry.name, entry.output)
-
-private def selectionKey (r : Rule) : List String × String := (r.name, r.output)
-
-private theorem distinct_selections (h : validation limits config = .ok ()) :
-    ((rulesFor config.selections work).toList.map selectionKey).Nodup := by
-  unfold validation at h; dsimp only at h; split at h
-  · rename_i guard
-    have d := (List.allDistinct_eq_true_iff_nodup _).mp (Bool.and_eq_true_iff.mp guard).2
-    rw [List.Nodup, List.pairwise_map] at d; rw [rulesFor, Array.toList_filter, List.Nodup, List.pairwise_map]
-    exact (d.filter _).imp_of_mem fun ha hb ne same => by simp_all [selectionKey]
-  · cases h
-
-private theorem selections_match (rules : Array Rule) (entries : Array Selection)
-    (unique : (rules.toList.map selectionKey).Nodup) :
-    (entries.size == rules.size &&
-      rules.all fun r => entries.contains ⟨r.name, r.output⟩) = true ↔
-      (rules.toList.map selectionKey).Perm (entries.toList.map fun e => (e.name, e.output)) := by
-  have contains (r : Rule) : entries.contains ⟨r.name, r.output⟩ = true ↔
-      selectionKey r ∈ entries.toList.map fun e => (e.name, e.output) := by
-    rw [Array.contains_iff_exists_mem_beq, List.mem_map]
-    exact exists_congr fun ⟨n, o⟩ => by
-      change _ ∧ (r.name == n && r.output == o) = true ↔ _
-      simp only [selectionKey, Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Array.mem_toList_iff]; simp [eq_comm]
-  simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true', contains]
-  exact ⟨fun ⟨len, all⟩ => List.Subperm.perm_of_length_le (List.subperm_of_subset unique fun x m => by
-    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp m; exact all r (Array.mem_toList_iff.mp hr)) (by simp [len]),
-    fun p => ⟨by simpa using p.length_eq.symm, fun r hr =>
-      p.subset (List.mem_map.mpr ⟨r, Array.mem_toList_iff.mpr hr, rfl⟩)⟩⟩
-
-/-- With a policy accepted by the round opener, the enrollment check for a
-producer succeeds exactly for a permutation of its configured selections.
-Only the enrollment lookup can advance the IO state. -/
-public theorem checked_iff_perm {ledger pool maximum batch round a b u requested rules}
-    (opened : openRounds sqlite ledger registrations.path pool store limits maximum batch config resolve a = .ok round b)
-    (filtered : rules = config.selections.filter (fun r => r.authority == work.authority && r.profile == work.profile))
-    (read : SelectionRead sqlite registrations grant requested s u) :
-    Checked sqlite registrations grant rules s t ↔ (rules.toList.map fun r => (r.name, r.output)).Perm requested ∧ u = t := by
-  unfold openRounds openRoundsWithLog openRoundsUsing at opened; obtain ⟨⟨⟩, _, check, _⟩ := EIO.bind_ok opened
-  have unique := distinct_selections (work := work) (IO.ofExcept_ok check).1
-  change rules = rulesFor config.selections work at filtered; rw [← filtered] at unique
-  obtain ⟨_, _, _, _, entries, lookup, utf8, json, parsed, rfl⟩ := read
-  change _ ↔ (rules.toList.map selectionKey).Perm _ ∧ _; rw [← selections_match rules entries unique]
-  unfold Checked checkSelections
-  refine ⟨fun returned => ?_, fun ⟨ok, rfl⟩ => EIO.bind_ok_iff.mpr ⟨_, _, lookup, by
-    simp only [verifySelections, utf8, json, bind, Except.bind, parsed]; rw [ite_eq_left ok]; erw [IO.ofExcept_ok_eq, EIO.pure_eq]⟩⟩
-  obtain ⟨_, _, found, done⟩ := EIO.bind_ok returned; rw [lookup] at found; cases found
-  obtain ⟨accepted, rfl⟩ := IO.ofExcept_ok done
-  simp only [verifySelections, utf8, json, bind, Except.bind, parsed] at accepted
-  split at accepted <;> [exact ⟨‹_›, rfl⟩; contradiction]
-
 /-- Invert the private visit at its input and output IO states. An empty
 policy finishes separately. A selected producer needs the matching route,
 confirmed descriptor and assignment before the consumer reads the journal. -/

@@ -68,22 +68,4 @@ public def observations {Source Outcome : Type}
     let counters ← counters? line
     return ⟨page.attempt, page.source, entry.ordinal, report.name, counters⟩
 
-/-- Two valid report JSON objects that differ only in volatile `stats`
-telemetry produce identical canonical retained report bytes. -/
-public theorem canonicalizeReportJson_ignores_stats
-    (a b : Std.TreeMap.Raw String Json compare)
-    (hsame : a.erase "stats" = b.erase "stats")
-    (ha : (Iets.decodeReport (.obj a)).isOk = true)
-    (hb : (Iets.decodeReport (.obj b)).isOk = true) :
-    IetsJournal.canonicalizeReportJson (.obj a) =
-      IetsJournal.canonicalizeReportJson (.obj b) := by
-  unfold IetsJournal.canonicalizeReportJson
-  dsimp only
-  cases hda : Iets.decodeReport (.obj a) with
-  | error _ => rw [hda] at ha; cases ha
-  | ok _ =>
-    cases hdb : Iets.decodeReport (.obj b) with
-    | error _ => rw [hdb] at hb; cases hb
-    | ok _ => exact congrArg (fun m => Except.ok (Json.obj m).compress) hsame
-
 end Hydra.Evaluator.IetsStats

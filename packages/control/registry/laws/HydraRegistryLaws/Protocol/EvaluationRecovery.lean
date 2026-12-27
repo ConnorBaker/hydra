@@ -185,21 +185,6 @@ public theorem project_trace (trace : (session p o).MTr s events t) :
     | retry call _ => exact ⟨ih.1, .stepL (.retry call) ih.2⟩ | discard _ _ wrong => exact ⟨ih.1, .stepL (.discard fun h => wrong h.1) ih.2⟩
     | confirm _ _ corr heard => exact ⟨ih.1, .stepL (.confirm corr heard) ih.2⟩
 
-/-- Every Start, including a retry, has a strictly earlier grant observation
-in the controller prefix and an independent dispatch check for this call.
-Receipt observation may be by a recovering consumer even if the original
-operator never heard the result. -/
-public theorem submission_requires_grant {before after : List Event} {call : Nat}
-    (trace : (session p o).MTr .ready (before ++ .inr (.submit call) :: after) t) :
-    (ReservationGrant.planner o.grant).MTr (.ready p.proposal) (before.filterMap Sum.getLeft?)
-      (.answered p.proposal p.answer) ∧
-    o.grant p.proposal (.grant p.answer) ∧ o.current p.proposal (p.predecessor + 1) call := by
-  obtain ⟨phase, prior, rest⟩ := (LTS.MTr.append_iff _).mp trace
-  obtain ⟨_, ⟨message, label⟩, _⟩ := LTS.MTr.cons_iff.mp rest
-  have projected := (project_trace prior).1
-  cases message <;> simp [Message.event] at label
-  all_goals (subst call; exact ⟨projected, (ReservationGrant.answered_observed projected).2, by assumption⟩)
-
 /-- A confirmed response in the handoff echoes the authorized predecessor's
 authority and profile, yet names the higher attempt and the new operation.
 Both distinctions use the command's actual replacement predicate. -/

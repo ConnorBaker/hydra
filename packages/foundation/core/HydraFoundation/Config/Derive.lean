@@ -214,6 +214,29 @@ class StrictToJson (α : Type) where
   /-- Encode `α` to `Lean.Json`, omitting absent `Option` fields. -/
   toJsonStrict : α → Lean.Json
 
+/-- Typeclass storing a `SchemaObj` decoder for a structure, used by `deriving SchemaFromJson`. -/
+class HasSchemaObj (α : Type) where
+  /-- Strict unknown-key-rejecting `SchemaObj` decoder for `α`. -/
+  schemaObj : SchemaObj α
+
+/-- Deriving marker emitting `Lean.FromJson` via `Hydra.Config.decodeObj` (allows unknown keys). -/
+class ConfigFromJson (α : Type) where
+
+/-- Deriving marker emitting `HasSchemaObj` and `Lean.FromJson` via `SchemaObj.decode`
+(rejects unknown keys and preserves `FromJson`-based field decoding and structure defaults). -/
+class SchemaFromJson (α : Type) where
+
+/-- Decode a tri-state `Option (Option α)` field preserving absent (`default`),
+explicit `null` (`some none`), and value (`some (some v)`). -/
+def optOptFieldD {α : Type} [Lean.FromJson α] (obj : JsonObj) (key : String)
+    (default : Option (Option α)) : Validate String (Option (Option α)) :=
+  match obj.get? key with
+  | none => .ok default
+  | some .null => .ok (some none)
+  | some raw =>
+    ((Validate.ofExcept (Lean.fromJson? (α := α) raw)).map (fun v => some (some v))).mapErrors
+      fun err => s!"{key}: {err}"
+
 /-- Parse raw JSON text (rejecting duplicate object keys) and run `StrictFromJson.fromJsonStrict`. -/
 def parseStrict {α : Type u} [StrictFromJson α] (raw : String) :
     Except (Array String) α :=
@@ -372,7 +395,28 @@ private def checkDerivableStructure (handler : String) (declName : Name) :
   return some (info, ctor)
 
 open Lean Elab Command Meta Hydra.Config in
-/-- Deriving handler for `Hydra.Config.StrictFromJson` on single-constructor structures. -/
+/-- Unwrap `id` inserted by structure field default elaboration to avoid
+Lean 4.37.1 ExplicitBoxing IR panic on `id "literal"` and keep defaults exposed. -/
+private def getFieldDefaultTerm? (env : Environment) (declName fn : Name) :
+    CommandElabM (Option (Term × Bool)) := do
+  let some defaultFn := getDefaultFnForField? env declName fn | return none
+  let ci ← getConstInfo defaultFn
+  if ci.type.getNumHeadForalls != 0 then
+    throwError "cannot derive JSON decoder for structure `{declName}` with dependent default value for field `{fn}`"
+  liftTermElabM do
+    let raw := match ci.value? with
+      | some val =>
+        match val.getAppFn, val.getAppArgs with
+        | .const ``id _, #[_, inner] => inner
+        | _, _ => val
+      | none => mkConst defaultFn
+    let isNone := raw.getAppFn.isConstOf ``Option.none
+    let term ← PrettyPrinter.delab raw
+    return some (term, isNone)
+
+open Lean Elab Command Meta Hydra.Config in
+/-- Deriving handler for `Hydra.Config.StrictFromJson` on single-constructor structures.
+Emits both `StrictFromJson` and `Lean.FromJson` delegating to it. -/
 private def Hydra.Config.mkStrictFromJsonHandler (typeNames : Array Name) : CommandElabM Bool := do
   if typeNames.isEmpty then return false
   let env ← getEnv
@@ -383,27 +427,15 @@ private def Hydra.Config.mkStrictFromJsonHandler (typeNames : Array Name) : Comm
     let objIdent := mkIdent `obj
     let mut appTerm : Term ← `(Except.ok $(mkIdent ctorName))
     for fn in info.fieldNames do
-      let fieldDecode ← match getDefaultFnForField? env declName fn with
-        | some defaultFn =>
-          let ci ← getConstInfo defaultFn
-          if ci.type.getNumHeadForalls != 0 then
-            throwError "cannot derive StrictFromJson for structure `{declName}` with dependent default value for field `{fn}`"
-          let defaultTerm ← liftTermElabM do
-            let raw := match ci.value? with
-              | some val =>
-                -- Unwrap `id` inserted by structure field default elaboration to avoid
-                -- Lean 4.37.1 ExplicitBoxing IR panic on `id "literal"` and keep defaults exposed.
-                match val.getAppFn, val.getAppArgs with
-                | .const ``id _, #[_, inner] => inner
-                | _, _ => val
-              | none => mkConst defaultFn
-            PrettyPrinter.delab raw
+      let fieldDecode ← match ← getFieldDefaultTerm? env declName fn with
+        | some (defaultTerm, _) =>
           `(decodeFieldWithDefault $objIdent $(Syntax.mkStrLit fn.toString) $defaultTerm)
         | none =>
           `(decodeField $objIdent $(Syntax.mkStrLit fn.toString) _)
       appTerm ← `(apValidate $appTerm $fieldDecode)
+    let tyId := mkIdent declName
     elabCommand <| ← `(
-      instance : StrictFromJson $(mkIdent declName) where
+      instance : StrictFromJson $tyId where
         fromJsonStrict j :=
           match j.getObj? with
           | .error e => .error #[e]
@@ -412,9 +444,93 @@ private def Hydra.Config.mkStrictFromJsonHandler (typeNames : Array Name) : Comm
             match ($appTerm) with
             | .ok val => if unknownErrs.isEmpty then .ok val else .error unknownErrs
             | .error fieldErrs => .error (fieldErrs ++ unknownErrs))
+    elabCommand <| ← `(
+      instance : Lean.FromJson $tyId where
+        fromJson? j := (StrictFromJson.fromJsonStrict (α := $tyId) j).mapError
+          (fun errs => String.intercalate "; " errs.toList))
   return true
 
 initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.StrictFromJson Hydra.Config.mkStrictFromJsonHandler
+
+open Lean Elab Command Meta Hydra.Config in
+/-- Shared deriving handler for `ConfigFromJson` (`strict := false`, `decodeObj`) and
+`SchemaFromJson` (`strict := true`, `HasSchemaObj` + `SchemaObj.decode`). Uses `Lean.FromJson`
+for field values so `UInt64`, `System.FilePath`, defaults, and `null` semantics match hand-written
+`Hydra.Config` decoders identically. -/
+private def Hydra.Config.mkObjFromJsonHandler (handlerName : String) (strict : Bool)
+    (typeNames : Array Name) : CommandElabM Bool := do
+  if typeNames.isEmpty then return false
+  let env ← getEnv
+  for declName in typeNames do
+    let some (info, ctor) ← checkDerivableStructure handlerName declName | return false
+    let objIdent := mkIdent `obj
+    let mut fieldTerms : Array Term := #[]
+    for fn in info.fieldNames do
+      let keyLit := Syntax.mkStrLit fn.toString
+      let (isOpt, isOptOpt) ← liftTermElabM do
+        let (_, _, retTy) ← forallMetaTelescope (← getConstInfo (declName ++ fn)).type
+        let ty ← whnf retTy
+        if ty.isAppOfArity ``Option 1 then
+          let inner ← whnf ty.appArg!
+          return (true, inner.isAppOfArity ``Option 1)
+        else
+          return (false, false)
+      let default? ← getFieldDefaultTerm? env declName fn
+      let term ←
+        if isOptOpt then
+          let d ← match default? with
+            | some (t, _) => pure t
+            | none => `(none)
+          if strict then `(⟨#[$keyLit], fun obj => Hydra.Config.optOptFieldD obj $keyLit $d⟩)
+          else `(Hydra.Config.optOptFieldD $objIdent $keyLit $d)
+        else if isOpt then
+          match default? with
+          | some (t, false) =>
+            if strict then `(Hydra.Config.SchemaObj.fieldD $keyLit $t)
+            else `(Hydra.Config.fieldD $objIdent $keyLit $t)
+          | _ =>
+            if strict then `(Hydra.Config.SchemaObj.optField $keyLit)
+            else `(Hydra.Config.optField $objIdent $keyLit)
+        else
+          match default? with
+          | some (t, _) =>
+            if strict then `(Hydra.Config.SchemaObj.fieldD $keyLit $t)
+            else `(Hydra.Config.fieldD $objIdent $keyLit $t)
+          | none =>
+            if strict then `(Hydra.Config.SchemaObj.field $keyLit)
+            else `(Hydra.Config.field $objIdent $keyLit)
+      fieldTerms := fieldTerms.push term
+    let mut appTerm : Term ←
+      if h : 0 < fieldTerms.size then
+        `($(mkIdent ctor.name) <$> $(fieldTerms[0]))
+      else
+        `(pure $(mkIdent ctor.name))
+    for i in [1:fieldTerms.size] do
+      appTerm ← `($appTerm <*> $(fieldTerms[i]!))
+    let tyId := mkIdent declName
+    if strict then
+      elabCommand <| ← `(
+        instance : HasSchemaObj $tyId where
+          schemaObj := $appTerm)
+      elabCommand <| ← `(
+        instance : Lean.FromJson $tyId where
+          fromJson? json := (HasSchemaObj.schemaObj (α := $tyId)).decode json)
+    else
+      elabCommand <| ← `(
+        instance : Lean.FromJson $tyId where
+          fromJson? json := Hydra.Config.decodeObj json fun $objIdent => $appTerm)
+  return true
+
+open Lean Elab Command Meta Hydra.Config in
+private def Hydra.Config.mkConfigFromJsonHandler (typeNames : Array Name) : CommandElabM Bool :=
+  Hydra.Config.mkObjFromJsonHandler "ConfigFromJson" false typeNames
+
+open Lean Elab Command Meta Hydra.Config in
+private def Hydra.Config.mkSchemaFromJsonHandler (typeNames : Array Name) : CommandElabM Bool :=
+  Hydra.Config.mkObjFromJsonHandler "SchemaFromJson" true typeNames
+
+initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.ConfigFromJson Hydra.Config.mkConfigFromJsonHandler
+initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.SchemaFromJson Hydra.Config.mkSchemaFromJsonHandler
 
 open Lean Elab Command Meta Hydra.Config in
 /-- Deriving handler for `Hydra.Config.StrictToJson`: emits `Lean.ToJson` using

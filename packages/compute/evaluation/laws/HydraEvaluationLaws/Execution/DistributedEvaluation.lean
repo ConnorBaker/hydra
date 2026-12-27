@@ -150,46 +150,6 @@ public theorem scoped_membership_common_iff {Index : Sort*} {Child : Type*}
   ⟨fun ⟨_, common⟩ first second _ overlap => (common first overlap.1).trans (common second overlap.2).symm,
     fun agrees => ⟨⋃ other, scope other ∩ observed other, scoped_membership_union scope observed agrees⟩⟩
 
-private def correlatedAnswers (value : Bool) : Bool → Outcome Bool Unit := fun _ => .present value
-
-private def correlationFragment (source : InputObservation Unit Unit Unit) (name value : Bool) :
-    Fragment Unit Unit Unit Unit Bool Bool Unit :=
-  ⟨(), {name}, ⟨source, ⟨fun _ => some (.ok value), ∅⟩⟩⟩
-
-private theorem correlation_refines (source : InputObservation Unit Unit Unit) (side value : Bool) :
-    knownGraph (correlationFragment source side value).result.discovery.lookup {side} ⊆
-      knownGraph (correlatedAnswers value) Set.univ := by
-  rintro ⟨name, answer⟩ member
-  obtain ⟨_, observed, known⟩ := mem_knownGraph_iff.mp member
-  rw [(Discovery.lookup_present_iff _ _ _).mpr rfl] at observed
-  exact mem_knownGraph_iff.mpr ⟨Set.mem_univ _, observed, known⟩
-
-/-- Two disjoint fragments of the same invocation and source can each agree
-with a permitted reference while their union agrees with none. Independent
-admissibility would require a separate closure law for the permitted results. -/
-public theorem local_admissibility_does_not_compose :
-    ∃ (source : InputObservation Unit Unit Unit)
-      (left right : Fragment Unit Unit Unit Unit Bool Bool Unit)
-      (allowed : Set (Bool → Outcome Bool Unit)),
-      left.Matches () source ∧ right.Matches () source ∧ Disjoint left.scope right.scope ∧
-      (∀ fragment ∈ ({left, right} : Set _), ∃ reference ∈ allowed,
-        knownGraph fragment.result.discovery.lookup fragment.scope ⊆
-          knownGraph reference Set.univ) ∧
-      ¬ ∃ reference ∈ allowed,
-        assemble () source ({left, right} : Set _) ⊆ knownGraph reference Set.univ := by
-  let source : InputObservation Unit Unit Unit := ⟨(), (), ()⟩
-  let left := correlationFragment source false false; let right := correlationFragment source true true
-  let allowed : Set (Bool → Outcome Bool Unit) := {correlatedAnswers false, correlatedAnswers true}
-  refine ⟨source, left, right, allowed, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, by simp [left, right, correlationFragment],
-    fun f => (Or.elim · (fun h => h ▸ ⟨correlatedAnswers false, by simp [allowed], correlation_refines source false false⟩)
-      (fun h => h ▸ ⟨correlatedAnswers true, by simp [allowed], correlation_refines source true true⟩)),
-    fun ⟨_, h, refines⟩ => ?_⟩
-  rcases h with rfl | rfl
-  · cases (mem_knownGraph_iff.mp (refines (mem_assemble_iff.mpr ⟨right, Set.mem_insert_of_mem _ rfl, ⟨rfl, rfl⟩,
-      Set.mem_singleton _, (Discovery.lookup_present_iff _ _ _).mpr rfl, by simp⟩))).2.1
-  · cases (mem_knownGraph_iff.mp (refines (mem_assemble_iff.mpr ⟨left, Set.mem_insert .., ⟨rfl, rfl⟩,
-      Set.mem_singleton _, (Discovery.lookup_present_iff _ _ _).mpr rfl, by simp⟩))).2.1
-
 /-! Local, exact report inventories can justify absence across their union.
 The inventories describe one admitted input interpretation. Report membership
 includes diagnostics, whose presence carries information of its own. -/
@@ -237,20 +197,6 @@ public theorem exact_iff_overlap_and_union (scope observed : Index → Set Name)
     fun ⟨overlap, onUnion⟩ index => (scoped_membership_union scope observed overlap index).trans
       (onUnion.mono (Set.subset_iUnion scope index))⟩
 
-/-- Repartitioning a fixed report map preserves all earlier answers exactly
-when earlier absences remain covered. Reports carry their own evidence. -/
-public theorem repartition_iff (earlier : Discovery Name Job Diagnostic)
-    (scope : Index → Set Name) :
-    Set.EqOn earlier.lookup (discovery earlier.report scope).lookup
-      {name | earlier.lookup name ≠ .unknown} ↔
-    {name | earlier.lookup name = .absent} ⊆ ⋃ index, scope index := by
-  rw [Discovery.lookup_eqOn_known_iff]
-  exact ⟨fun ⟨_, preserves⟩ name absent =>
-      (preserves name ((Discovery.lookup_absent_iff _ _).mp absent).1
-        ((Discovery.lookup_absent_iff _ _).mp absent).2).2,
-    fun covered => ⟨fun _ _ b => b, fun name missing assigned =>
-      ⟨missing, covered ((Discovery.lookup_absent_iff earlier name).mpr ⟨missing, assigned⟩)⟩⟩⟩
-
 /-- To certify exact local inventories and one permitted interpretation,
 retain each locally listed report and check every retained binding against
 the same reference, including those outside the scopes. That reference
@@ -294,34 +240,6 @@ public theorem lookup_absent_iff (scope observed : Index → Set Name)
   have member : (name ∈ reported scope observed) = ((reports name).isSome = true) :=
     reported_eqOn_union scope observed reports exactReports covered
   rw [member, Option.isSome_iff_ne_none, not_not]
-
-/-- Two overlapping scopes certify the same omission. One also lists a
-job, and the retained diagnostic lies outside both. The common reference
-covers just the omission. -/
-public theorem compatible_partial_reference :
-    ∃ (scope observed : Bool → Set (Option Bool))
-      (reports : Option Bool → Option (Except Unit Unit))
-      (reference : Discovery (Option Bool) Unit Unit),
-      none ∈ scope true ∩ scope false ∧ reference.coverage = {none} ∧
-      some false ∈ scope false ∩ observed false ∧ some true ∉ (⋃ index, scope index) ∧
-      (discovery reports scope).lookup none = .absent ∧
-      (discovery reports scope).lookup (some false) = .present () ∧
-      (discovery reports scope).lookup (some true) = .error () ∧
-      (∀ index, Set.EqOn (· ∈ observed index)
-        (fun name => (reports name).isSome = true) (scope index)) ∧
-      Set.EqOn (discovery reports scope).lookup reference.lookup
-        {name | (discovery reports scope).lookup name ≠ .unknown} := by
-  let reports : Option Bool → Option (Except Unit Unit) := Option.map (fun name => if name then .error () else .ok ())
-  let observed : Bool → Set (Option Bool) := fun index => if index then ∅ else {some false}
-  let scope := fun index => insert none (observed index)
-  let reference : Discovery (Option Bool) Unit Unit := ⟨reports, {none}⟩
-  obtain ⟨inventories, _, rfl, agrees⟩ := (admissible_iff scope observed reports {reference}).mpr
-    ⟨reference, rfl, fun _ _ b => b, fun index => ⟨fun _ listed => by
-        have h := listed.2; cases index <;> simp [observed] at h; subst h; rfl,
-      fun _ omitted => by cases (Set.mem_insert_iff.mp omitted.1).resolve_right omitted.2; exact (Discovery.lookup_absent_iff reference none).mpr ⟨rfl, rfl⟩⟩⟩
-  exact ⟨scope, observed, reports, reference, by simp [scope], rfl, by simp [scope, observed], by simp [scope, observed],
-    (Discovery.lookup_absent_iff _ _).mpr ⟨rfl, by simp [discovery, scope]⟩, (Discovery.lookup_present_iff _ _ _).mpr rfl,
-    (Discovery.lookup_report_iff _ _ (.error ())).mpr rfl, inventories, agrees⟩
 
 end Coverage
 
@@ -372,25 +290,5 @@ public theorem assemble_with_history_iff {Index : Sort*}
         | none => by
           have cov : n ∈ ⋃ i, scope i := by by_contra u; exact k (by simp [final, Coverage.discovery, Discovery.lookup, b, u])
           rw [(final.lookup_absent_iff n).mpr ⟨b, cov⟩]; exact cert n cov b)
-
-/-- A silent shard is assigned the second name. Keeping the first job and
-all shard evidence still leaves the claimed absence unsupported. -/
-public theorem assignment_does_not_certify_absence :
-    let prior : Result Unit Unit Unit Bool Unit Unit :=
-      ⟨⟨(), (), ()⟩, ⟨fun n => if n then none else some (.ok ()), ∅⟩⟩
-    let history : MembershipHistory Unit Unit Unit Unit Bool Unit Unit := fun _ => some prior
-    let scope : Unit → Set Bool := fun _ => {true}
-    let silent : Fragment Unit Unit Unit Unit Bool Unit Unit :=
-      ⟨(), scope (), ⟨prior.source, ⟨fun _ => none, ∅⟩⟩⟩
-    let early := knownGraph prior.discovery.lookup {n | (prior.discovery.report n).isSome}
-    let shards := assemble () prior.source {silent}
-    let final := Coverage.discovery prior.discovery.report scope
-    history.Accepts () ⟨prior.source, final⟩ ∧
-      early ∪ shards = {(false, .present ())} ∧
-      knownGraph final.lookup Set.univ = {(false, .present ()), (true, .absent)} := by
-  intro prior history scope silent early shards final
-  refine ⟨⟨rfl, fun _ _ h => h⟩, ?_, ?_⟩ <;> ext ⟨n, answer⟩ <;>
-    cases n <;> cases answer <;> simp [early, shards, mem_knownGraph_iff, mem_assemble_iff, silent, prior,
-      final, Coverage.discovery, scope, Discovery.lookup]
 
 end Hydra.Evaluation.Distributed

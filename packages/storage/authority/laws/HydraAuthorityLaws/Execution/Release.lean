@@ -95,27 +95,6 @@ private theorem allRequired_failed_iff [DecidableEq Selection] (required : Finse
     ∃ selection ∈ required, support = {Premise.impossible selection}) ∧ (↑support : Set _) ⊆ facts) ↔ _
   exact ⟨fun ⟨_, h, a⟩ => h.elim (fun e => .inl (by simpa [e] using a)) fun ⟨s, m, e⟩ => .inr ⟨s, m, by simpa [e] using a⟩,
     fun h => h.elim (fun d => ⟨_, .inl rfl, by simpa⟩) fun ⟨s, m, i⟩ => ⟨_, .inr ⟨s, m, rfl⟩, by simpa⟩⟩
-/-- For all-required policy a verdict about the union of requirements is
-conjunction of each constituent success, using the same accountable scope. -/
-public theorem allRequired_success_union [DecidableEq Selection] (left right : Finset Selection)
-    (facts : Set (Premise Selection)) :
-    Verdict.succeeded ∈ Demand.ofSupports (allRequired (left ∪ right)) facts ↔
-      Verdict.succeeded ∈ Demand.ofSupports (allRequired left) facts ∧
-      Verdict.succeeded ∈ Demand.ofSupports (allRequired right) facts := by
-  simp only [allRequired_succeeded_iff, Finset.mem_union]
-  exact ⟨fun ⟨a, h⟩ => ⟨⟨a, fun _ m => h _ (.inl m)⟩, a, fun _ m => h _ (.inr m)⟩,
-    fun ⟨⟨a, l⟩, _, r⟩ => ⟨a, fun _ m => m.elim (l _) (r _)⟩⟩
-/-- Incompatible judgments for this policy require incompatible premises
-about discovery or about the same required selection. -/
-public theorem allRequired_conflict_iff [DecidableEq Selection] (required : Finset Selection)
-    (facts : Set (Premise Selection)) :
-    status (Demand.ofSupports (allRequired required) facts) = .inconsistent ↔
-      (Premise.accounted ∈ facts ∧ ∀ selection ∈ required, Premise.satisfied selection ∈ facts) ∧
-      (Premise.discoveryFailed ∈ facts ∨ ∃ selection ∈ required, Premise.impossible selection ∈ facts) := by
-  classical simp only [← allRequired_succeeded_iff, ← allRequired_failed_iff]
-  by_cases s : Verdict.succeeded ∈ Demand.ofSupports (allRequired required) facts <;>
-    by_cases f : Verdict.failed ∈ Demand.ofSupports (allRequired required) facts <;> simp [status, s, f]
-
 end Hydra.JobsetObservation
 
 namespace Hydra.Release
@@ -157,27 +136,12 @@ public def View.merge (a b : View Answer) : View Answer :=
   ⟨fun required => a.accounted required ∨ b.accounted required, a.failed ∨ b.failed, a.impossible ∪ b.impossible,
     fun n => a.results n ∪ b.results n⟩
 
-/-- A previously eligible selection survives more evidence exactly when
-the second batch supplies no definite negative for this inventory. -/
-public theorem View.eligible_merge_iff (a b : View Answer) (required : Finset Name)
-    {chosen : (n : required) → Answer n.val} (prior : chosen ∈ a.eligible required) :
-    chosen ∈ (a.merge b).eligible required ↔ ¬ b.blocked required := by
-  have blockedMerge : (a.merge b).blocked required ↔ a.blocked required ∨ b.blocked required := by
-    simp only [blocked, merge, Set.mem_union]; grind
-  exact ⟨fun h no => h.2.1 (blockedMerge.mpr (.inr no)),
-    fun no => ⟨.inl prior.1, fun h => (blockedMerge.mp h).elim prior.2.1 no, fun n => .inl (prior.2.2 n)⟩⟩
-
 /-- Check all claims, including the actual answers, against one reference
 context. A partial batch need not exhaust the reference's evidence. -/
 public def View.SupportedBy (v reference : View Answer) : Prop :=
   (∀ required, v.accounted required → reference.accounted required) ∧
     (v.failed → reference.failed) ∧ v.impossible ⊆ reference.impossible ∧ ∀ n, v.results n ⊆ reference.results n
 
-/-- A shared reference is essential. Different references for the two
-batches do not justify interpreting the merged answers together. -/
-public theorem View.merge_supportedBy_iff (a b reference : View Answer) :
-    (a.merge b).SupportedBy reference ↔ a.SupportedBy reference ∧ b.SupportedBy reference := by
-  simp only [SupportedBy, merge, Set.union_subset_iff]; grind
 /-- Sound positive claims alone cannot exclude a contradiction in the
 reference. Checking its negatives suffices for the same concrete release. -/
 public theorem View.SupportedBy.eligible_iff {v reference : View Answer}

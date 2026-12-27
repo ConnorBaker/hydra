@@ -1,6 +1,7 @@
 module
 
 public import HydraFoundation.Cli
+public import HydraFoundation.Config.Derive
 public import HydraFoundationIo.ServiceCli
 public import HydraNixExecution.NamedAuthority
 public import HydraWorkerServer.Runtime.Server
@@ -16,22 +17,7 @@ open Lean Hydra
 open Hydra.Agent.LaunchScope.Preparation
 open Hydra.Agent.ExecutionAuthority Hydra.Completion
 
-instance : FromJson ProfileSpec where
-  fromJson? value := Hydra.Config.decodeObj value fun f =>
-    (fun key originStore targetStore storeDir derivationPath outputName outputPath =>
-      { key, originStore, targetStore, storeDir, derivationPath, outputName, outputPath }) <$>
-      Hydra.Config.field f "key" <*> Hydra.Config.field f "originStore" <*>
-      Hydra.Config.field f "targetStore" <*> Hydra.Config.optField f "storeDir" <*>
-      Hydra.Config.field f "derivationPath" <*> Hydra.Config.field f "outputName" <*>
-      Hydra.Config.optField f "outputPath"
-
-instance : FromJson ScopeSpec where
-  fromJson? value := Hydra.Config.decodeObj value fun f =>
-    (fun key originStore targetStore storeDir systems derivationCache =>
-      { key, originStore, targetStore, storeDir, systems, derivationCache }) <$>
-      Hydra.Config.field f "key" <*> Hydra.Config.field f "originStore" <*>
-      Hydra.Config.field f "targetStore" <*> Hydra.Config.optField f "storeDir" <*>
-      Hydra.Config.field f "systems" <*> Hydra.Config.optField f "derivationCache"
+deriving instance Hydra.Config.ConfigFromJson for ProfileSpec, ScopeSpec
 
 structure WorkerConfig where
   nix : Option String := none

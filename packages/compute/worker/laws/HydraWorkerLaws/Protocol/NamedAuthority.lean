@@ -146,29 +146,6 @@ public theorem start_claim {route : Route} {source : ClaimSource} {handle : Disp
   simp [Worker.Acquired, ordinary, journal] at acquired
   exact ⟨u, v, (claim_iff route handle _ source).mp acquired, post⟩
 
-/-- A single held permission, with no competing changes. Only the claim
-request for this example is submitted to the authority. -/
-public def claimOnce (used : Bool) (_ : Request) : Reply × Bool :=
-  (.claim (if used then .alreadyClaimed else .acquired), true)
-
-/-- The first claim commits and its reply is lost. Retrying the exact
-request returns no permission. A transport replaying the earlier reply
-instead would make the worker's journal report acquisition. -/
-public theorem lost_claim (route : Route) (handle : DispatchHandle) (s : World)
-    (source : ClaimSource := .direct) :
-    let q : Request := (route, source.command handle)
-    let replay : Call := fun _ _ => pure (claimOnce false q).1
-    let retry : Call := fun _ _ => pure (claimOnce true q).1
-    (∃ events : List (Option (AuthorityCall.Event Request Reply)),
-      events.filterMap id = [.call q, .cut q, .call q, .response q (.claim .alreadyClaimed)] ∧
-      (AuthorityCall.network claimOnce q Eq).MTr (false, .ready) events (true, .answered (.claim .alreadyClaimed))) ∧
-    (route.journal retry source).claim handle.key handle.dispatch s = .ok .alreadyClaimed s ∧
-    (route.journal replay source).claim handle.key handle.dispatch s = .ok .acquired s :=
-  ⟨AuthorityCall.recovered_reply_trace (perform := claimOnce) (request := (route, source.command handle))
-      (advance := Eq) false true true (.claim .acquired) (.claim .alreadyClaimed) rfl rfl rfl,
-    (claim_iff route handle _ source).mpr (exchange_iff.mpr ⟨EIO.pure_eq _ _, by cases source <;> rfl⟩),
-    (claim_iff route handle _ source).mpr (exchange_iff.mpr ⟨EIO.pure_eq _ _, by cases source <;> rfl⟩)⟩
-
 section
 set_option experimental.vcgen true
 

@@ -199,22 +199,6 @@ public theorem covering_reads_iff (replacement original : Set (Source × (Name �
     let ⟨other, allowed, agrees⟩ := (reads_subset_iff ..).mp sub answer permitted
     ⟨other, allowed, fun n _ => agrees n (covers n)⟩, fun all => all order⟩
 
-/-- Even every repeated read of either output alone loses the correlation.
-Exactly the orders that ask for both names distinguish an unconstrained
-replacement from an original requiring the two values to agree. -/
-public theorem separate_reads_miss_correlation :
-    let original : Set (Unit × (Bool → Bool)) := {p | p.2 false = p.2 true}
-    ∀ order, reads Set.univ () order ⊆ reads original () order ↔
-      false ∉ order ∨ true ∉ order := by
-  intro original order; rw [reads_subset_iff]
-  refine ⟨fun allows => by
-      obtain ⟨_, same, agrees⟩ := allows id trivial
-      by_cases f : false ∈ order
-      · exact .inr fun t => Bool.noConfusion ((agrees false f).symm.trans (same.trans (agrees true t)))
-      · exact .inl f,
-    fun | .inl m, a, _ => ⟨fun _ => a true, rfl, fun b hb => by cases b <;> simp_all⟩
-        | .inr m, a, _ => ⟨fun _ => a false, rfl, fun b hb => by cases b <;> simp_all⟩⟩
-
 end Substitution
 
 end Hydra.JobPublication

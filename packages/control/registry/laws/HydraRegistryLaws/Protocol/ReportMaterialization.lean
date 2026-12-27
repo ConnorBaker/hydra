@@ -137,24 +137,6 @@ public def recorded (state : State Attempt Name Selection Evidence)
     (intent : Obligation Name Selection Evidence) (key : Key) : Prop :=
   state.bindings intent.origin = some ⟨intent.ordinal, intent.evidence, key⟩
 
-/-- For the same selected intent and the same recorded binding, observing a
-lost reply leaves the checkpoint disabled. Repeating the registration returns
-the original key and enables the checkpoint after that reply is observed. -/
-public theorem lost_reply_then_replay [DecidableEq (Origin Attempt Name Selection)] [DecidableEq Evidence]
-    (state : State Attempt Name Selection Evidence) (upper : Nat) (intent : Obligation Name Selection Evidence)
-    (key : Key) (binding : recorded state intent key) :
-    let selected : Set (Obligation Name Selection Evidence) := insert intent ∅
-    let working := Phase.working selected (∅ : Set (Obligation Name Selection Evidence))
-    let retained := fun _ : Obligation Name Selection Evidence => False
-    Path selected (recorded state) retained .ready working ∧
-    (¬ Step selected (recorded state) retained working (.checkpointed ∅)) ∧
-    state.ensure upper intent = (.registered key, state) ∧
-    Path selected (recorded state) retained working (.checkpointed selected) := by
-  dsimp only; have chosen : intent ∈ insert intent ∅ := Set.mem_insert _ _
-  exact ⟨.tail (.tail (.single ⟨.receivePage⟩) ⟨.request intent chosen⟩) ⟨.replyLost intent chosen⟩,
-    fun ⟨m⟩ => match m with | .checkpoint covered => covered chosen, state.ensure_replay upper intent key binding,
-    .tail (.tail (.single ⟨.request intent chosen⟩) ⟨.registered intent key (Set.mem_insert _ _) binding⟩) ⟨.checkpoint fun _ h => h⟩⟩
-
 /-- The responsibilities that communicate in one materialization exchange. -/
 public inductive Role where
   /-- The authority that serves the observed evaluation page. -/

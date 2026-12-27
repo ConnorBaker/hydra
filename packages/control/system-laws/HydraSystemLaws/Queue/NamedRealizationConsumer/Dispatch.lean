@@ -85,8 +85,7 @@ public theorem Issued.recover (won : Issued P row before after) :
       (⟨P.call row, P.assignment row⟩ : Hydra.GrantProposal.Recorded UInt64 UInt64 String)
       before after := ⟨won.fresh, won.compared⟩
   obtain ⟨dispatch, keep⟩ := issued.recover
-  exact ⟨dispatch, fun last path =>
-    keep last (Relation.ReflTransGen.mono (fun _ _ => Hydra.GrantProposal.Recorded.Step.ofStateStep) after last path)⟩
+  exact ⟨dispatch, fun last path => keep last path⟩
 
 /-- With no saved cursor, exact inventory and a retained slot locate
 the *first* task page even after the original grant reply disappeared. -/

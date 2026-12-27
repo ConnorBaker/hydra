@@ -699,19 +699,6 @@ open Hydra.Protocol.Placement.Upload (Header Page)
 open Lifetime (Entries Entry Step)
 open Delivery (encodeRows)
 
-/-- Across any serialized sequence of edits that does not reallocate `token`,
-a still-receiving entry preserves its initial header, previously stored pages,
-consecutive request alignment, and lifetime-step projection. -/
-public theorem input_prefix_survives {policy : Policy} {token : String} {table next : Entries}
-    {header h : Header} {start bytes t b n : Nat} {ps : Array Page}
-    (initial : table[token]? = some ⟨header, start, .receiving bytes 0 #[]⟩)
-    (history : ReflTransGen (Edit.Change policy token) table next)
-    (found : next[token]? = some ⟨h, t, .receiving b n ps⟩) :
-    h = header ∧ Edit.Aligned h.requestCount n ps ∧
-      ReflTransGen Step table[token]? next[token]? ∧ Edit.Keeps table[token]? next[token]? :=
-  let ⟨same, aligned⟩ := Edit.history_aligned initial history found
-  ⟨same, aligned, Edit.history_steps history, Edit.history_keeps history⟩
-
 /-- Once an upload generation has finished with an encoded plan, no sequence
 of non-allocating edits (including sweeps, reads, and failed operations) can
 alter its header or stored outcome while the entry survives. -/
@@ -746,34 +733,6 @@ public theorem read_delivers_retained {call : Read.Call} {token : String}
   obtain ⟨pages, chain, reconstructed⟩ := Read.readPlan_trace ok
   obtain ⟨aligned, rows, _⟩ := Response.reconstruct_exact reconstructed
   exact ⟨eq, delivered, pages, chain, aligned, rows⟩
-
-/-- Serving `Read` from any later surviving entry reached by serialized
-non-allocating edits preserves the original finished header and encoded rows
-and delivers the exact retained placement plan. -/
-public theorem read_after_edit_history {policy : Policy} {token : String} {table next : Entries}
-    {header : Header} {time : Nat} {later : Entry}
-    {call : Read.Call} {snapshot : Snapshot} {plan retained : Snapshot.Plan}
-    {extent : Nat} {start after : Read.World} {produces : Placement.Service.Producer}
-    (initial : table[token]? = some ⟨header, time, .finished (.ok (encodeRows retained))⟩)
-    (history : ReflTransGen (Edit.Change policy token) table next)
-    (found : next[token]? = some later)
-    (ok : Read.readPlan call token snapshot extent start = .ok (.ok plan) after)
-    (produced : produces snapshot retained)
-    (id : retained.snapshotId = snapshot.id)
-    (codec : Delivery.Codec snapshot retained)
-    (source : Delivery.Matched call token snapshot start extent later)
-    (empty : extent = 0 → retained.selected.size = 0) :
-    later.header = header ∧ later.phase = .finished (.ok (encodeRows retained)) ∧
-      plan = retained ∧ Placement.Service.Delivered produces snapshot plan := by
-  obtain ⟨sameHeader, samePhase⟩ := finished_plan_immutable initial history found
-  have source' : Delivery.Matched call token snapshot start extent
-      ⟨header, later.touched, .finished (.ok (encodeRows retained))⟩ := fun prior world hp offset hoff hlen payload w range bytes hc hd => by
-    obtain ⟨final, rows, overhead, limit, hs, hph, htot, hpk⟩ := source prior world hp offset hoff hlen payload w range bytes hc hd
-    have hEq : (some later : Option Entry) = some ⟨header, later.touched, .finished (.ok (encodeRows retained))⟩ := by
-      congr 1; rcases later with ⟨lh, lt, lp⟩; dsimp only at sameHeader samePhase; subst lh lp; rfl
-    exact ⟨final, rows, overhead, limit, hEq ▸ hs, hph, htot, hpk⟩
-  obtain ⟨eq, delivered⟩ := Delivery.delivered ok produced id codec source' empty
-  exact ⟨sameHeader, samePhase, eq, delivered⟩
 
 end Refinement
 

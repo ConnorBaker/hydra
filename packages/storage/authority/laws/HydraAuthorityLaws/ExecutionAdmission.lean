@@ -39,27 +39,6 @@ public theorem start_preserves_accounting [DecidableEq Attempt]
   dsimp only; rw [unchanged]
   exact ⟨covered, exclusive, le_trans (Finset.card_le_card (unchanged ▸ Finset.subset_union_left))
     (Finset.card_le_card_of_injOn allocation covered exclusive)⟩
-/-- A hold can be removed while maintaining coverage precisely when its
-allocation is absent from the images of the active and pending attempts. -/
-public theorem erase_preserves_coverage_iff [DecidableEq Allocation]
-    (allocation : Attempt → Allocation) (held : Finset Allocation) (active pending : Set Attempt)
-    (released : Allocation) (covered : Set.MapsTo allocation (active ∪ pending) ↑held) :
-    Set.MapsTo allocation (active ∪ pending) ↑(held.erase released) ↔
-      ∀ attempt ∈ active ∪ pending, allocation attempt ≠ released :=
-  ⟨fun r _ o => (Finset.mem_erase.mp (r o)).1, fun u _ o => Finset.mem_erase.mpr ⟨u _ o, covered o⟩⟩
-/-- With no active attempts and one pending launch, releasing its allocation
-passes an active-only check. A later start would execute without coverage. -/
-public theorem pending_launch_counterexample :
-    let active : Finset Unit := ∅
-    let pending : Finset Unit := {()}
-    let held : Finset Unit := {()}
-    Set.MapsTo id (↑(active ∪ pending) : Set Unit) (↑held : Set Unit) ∧
-      Set.MapsTo id (↑active : Set Unit) (↑(held.erase ()) : Set Unit) ∧
-      ¬ Set.MapsTo id (↑(insert () active) : Set Unit) (↑(held.erase ()) : Set Unit) := by
-  intro active pending held
-  exact ⟨fun _ _ => by simp [held], fun _ h => by simp [active] at h,
-    fun after => by have h := after (x := ()) (by simp [active]); simp [held] at h⟩
-
 end Hydra.ExecutionAdmission
 
 namespace Hydra.Configuration

@@ -175,30 +175,6 @@ public theorem Owner.connected (ok : owner.connect pin row handle s = .ok client
   · exact ⟨_, by assumption, by assumption⟩
   · exact connect_send_eq owner pin row _ _ _
 
-/-- A client yielding a reply passed the challenge and used a separate
-verification and charged winner read at this command. The two checks
-can observe different directory revisions and worker instances. -/
-public theorem Owner.command_checked {reply : Control.Reply}
-    (ok : owner.connect pin row handle s = .ok client t)
-    (sent : (client.send h command).toIO a = .ok (.ok reply) b) :
-    (∃ u, owner.check pin row handle s = .ok () u ∧ owner.challenge u = .ok true t) ∧
-    h = handle ∧ row.call.request.claimant = owner.claimant ∧
-    h = ⟨row.call.key, row.call.operation, owner.claimant, row.assignment, row.call.request.descriptor⟩ ∧
-    ∃ u v view, owner.verify row a = .ok () u ∧
-      Decision.read owner.writer pin owner.pool owner.limits row.call .managedWarm u = .ok view v ∧
-      view.entry = .pending (some row.assignment) ∧ view.winner = some ⟨row, true⟩ ∧
-      view.receipt = some (.recorded (.granted row.assignment)) ∧ view.charged = some true ∧
-      (owner.transport.send owner.scope handle command).toIO v = .ok (.ok reply) b := by
-  obtain ⟨⟨x, checked, challenge⟩, run⟩ := connected ok; rw [BaseIO.toIO_eq_ok, run] at sent
-  cases again : owner.check pin row h a with
-  | error => rw [again] at sent; cases sent
-  | ok result v =>
-    cases result
-    obtain ⟨same, exactHandle, u, view, verified, read, pending, winner, receipt, charged⟩ := Owner.checked_winner again
-    have equal := exactHandle.trans (Owner.checked_winner checked).2.1.symm
-    rw [again] at sent; dsimp only at sent; rw [equal, ← BaseIO.toIO_eq_ok] at sent
-    exact ⟨⟨x, checked, challenge⟩, equal, same, exactHandle, u, v, view, verified, read, pending, winner, receipt, charged, sent⟩
-
 end ManagedWarm
 
 section Execution

@@ -219,15 +219,6 @@ public theorem ManagedLaunch.start (route : worker.ManagedLaunch journal claims 
 section
 set_option experimental.vcgen true
 
-/-- An existing action reply is impossible from a pending cache entry,
-even if a different worker has already consumed the same grant. -/
-public theorem pending_not_existing (seen : worker.StartRead handle s .pending)
-    (t : World) : worker.start handle s ≠ .ok .existing t := by
-  intro ok; change id _; apply Triple.of_ok ok; unfold start; vcgen; all_goals dsimp only [id]; try contradiction
-  all_goals
-    obtain ⟨_, _, _, _, _, s2, here, hp⟩ := seen; obtain ⟨rfl, rfl, rfl⟩ := sample_unique ⟨_, _, ‹_›, ‹_›, ‹_›⟩ s2
-    cases (‹findExact _ handle = some _›).symm.trans here; simp_all [Phase.start]
-
 /-- Action presence at the second, locked Start read. The preflight
 check can already have failed before this read. -/
 public def StartAction (worker : Worker OperationId Claimant Descriptor Output Decision)

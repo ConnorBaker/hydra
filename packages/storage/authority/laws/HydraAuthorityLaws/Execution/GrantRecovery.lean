@@ -20,6 +20,22 @@ Authority replacement, replay, step-transition, recovery, journal failover, and
 superseded-attempt laws for authorized completion and recoverable grants.
 -/
 
+namespace Hydra.Completion.Authorized.StateOf
+
+open Hydra.Semantics
+
+variable {Outcome : Type*} [DecidableEq Outcome]
+
+/-- Reservation, assignment, and resolution are the transitions of this state. -/
+public inductive Step : StateOf Outcome → StateOf Outcome → Prop where
+  | reserve (state : StateOf Outcome) (key : Key) : Step state (state.reserve key)
+  | assign (state : StateOf Outcome) (key : Key) (expected : Option Assignment) :
+    Step state (state.assign key expected).2
+  | resolve (state : StateOf Outcome) (key : Key) (assignment : Assignment) (outcome : Outcome) :
+    Step state (state.resolve key assignment outcome).2
+
+end Hydra.Completion.Authorized.StateOf
+
 namespace Hydra.Completion.Authorized.State
 
 /-- The first terminal commit requires precisely the pending assignment's authority. -/
@@ -52,12 +68,7 @@ public theorem stale_after_replacement (state : State) (key : Key) (assignment :
 open Hydra.Semantics
 
 /-- Reservation, assignment, and resolution are the transitions of this state. -/
-public inductive Step : State → State → Prop where
-  | reserve (state : State) (key : Key) : Step state (state.reserve key)
-  | assign (state : State) (key : Key) (expected : Option Assignment) :
-    Step state (state.assign key expected).2
-  | resolve (state : State) (key : Key) (assignment : Assignment) (outcome : Outcome) :
-    Step state (state.resolve key assignment outcome).2
+public abbrev Step := StateOf.Step (Outcome := Outcome)
 
 public theorem Step.assignmentCount_le {before after : State} (step : Step before after)
     (key : Key) : assignmentCount before key ≤ assignmentCount after key := by
@@ -66,7 +77,7 @@ public theorem Step.assignmentCount_le {before after : State} (step : Step befor
     cases atKey : before target <;> by_cases same : key = target <;>
       simp [StateOf.reserve, atKey, same, StateOf.assignmentCount, EntryOf.assignment, Function.update_of_ne]
   | assign target expected =>
-    unfold State.assign StateOf.assign; split
+    unfold StateOf.assign; split
     · rename_i current _; split
       · by_cases same : key = target
         · subst target; cases current <;> simp [StateOf.assignmentCount, ‹_›, EntryOf.assignment]
@@ -167,73 +178,35 @@ public theorem terminal_survives_steps {before after : State}
 
 end Hydra.Completion.Authorized.State
 
-namespace Hydra.Completion.GrantRecovery.State
+namespace Hydra.Completion.GrantRecovery.StateOf
 
 open Authorized (Assignment)
 open Hydra.Semantics
 
-variable {OperationId Claimant Descriptor : Type*}
-
-/-- Committed delivery occurrences are identified by generation and grant operation. -/
-@[expose] public def occurrences (state : State OperationId Claimant Descriptor) :
-    Set (Key × OperationId) :=
-  { id | ∃ request assignment, state.records id = some ⟨request, .granted assignment⟩ }
-
-/-- Authority selects the identities eligible for dispatch. A journal can
-restrict these candidates to occurrences still awaiting acknowledgement. -/
-@[expose] public def eligibleDispatches (state : State OperationId Claimant Descriptor) :
-    Set (Key × OperationId) :=
-  { id | ∃ dispatch, state.pendingDispatch id.1 = some dispatch ∧ dispatch.operation = id.2 }
-
-/-- Polling a successful current grant produces a durable occurrence identity. -/
-private theorem pending_dispatch_occurred (state : State OperationId Claimant Descriptor) (key : Key)
-    (dispatch : Dispatch OperationId Claimant Descriptor)
-    (pending : state.pendingDispatch key = some dispatch) :
-    (key, dispatch.operation) ∈ state.occurrences := by
-  unfold State.pendingDispatch StateOf.pendingDispatch StateOf.currentRecord at pending
-  rcases hauth : state.authority key with _ | cur | _ <;> simp [hauth] at pending
-  cases cur with
-  | none => simp at pending
-  | some assignment =>
-    rcases hlatest : state.latest key with _ | op <;> simp [hlatest] at pending
-    rcases hrec : state.records (key, op) with _ | ⟨req, rec⟩ <;> simp [hrec] at pending
-    cases rec <;> simp at pending
-    obtain ⟨_, rfl⟩ := pending; exact ⟨req, _, hrec⟩
-
-/-- A currently eligible dispatch is a candidate exactly while its occurrence
-awaits acknowledgement. Authority is checked again at the effect. -/
-public theorem pending_dispatch_candidate_iff (state : State OperationId Claimant Descriptor)
-    (journal : TwoStageLedger.Journal (Key × OperationId)) (known : journal.occurred = state.occurrences)
-    (key : Key) (dispatch : Dispatch OperationId Claimant Descriptor)
-    (pending : state.pendingDispatch key = some dispatch) :
-    (key, dispatch.operation) ∈ journal.candidates state.eligibleDispatches ↔
-      (key, dispatch.operation) ∉ journal.acknowledged := by
-  have occurred := pending_dispatch_occurred state key dispatch pending
-  have eligible : (key, dispatch.operation) ∈ state.eligibleDispatches := ⟨dispatch, pending, rfl⟩
-  simp [TwoStageLedger.Journal.candidates, TwoStageLedger.Journal.pending, eligible, known, occurred]
-
-section Steps
-
-variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+variable {OperationId Claimant Descriptor Outcome : Type*}
+  [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] [DecidableEq Outcome]
 
 /-- Reservation, grant, and resolution are the durable transitions. -/
-public inductive Step : State OperationId Claimant Descriptor → State OperationId Claimant Descriptor → Prop
+public inductive Step :
+    StateOf OperationId Claimant Descriptor Outcome →
+    StateOf OperationId Claimant Descriptor Outcome → Prop where
   /-- Create or retain a reservation. -/
-  | reserve (state : State OperationId Claimant Descriptor) (key : Key) : Step state (state.reserve key)
+  | reserve (state : StateOf OperationId Claimant Descriptor Outcome) (key : Key) :
+    Step state (state.reserve key)
   /-- Request a grant or recover its original receipt. -/
-  | grant (state : State OperationId Claimant Descriptor) (key : Key)
+  | grant (state : StateOf OperationId Claimant Descriptor Outcome) (key : Key)
       (operation : OperationId) (request : Request Claimant Descriptor) :
     Step state (state.grant key operation request).2
   /-- Propose or replay a terminal decision. -/
-  | resolve (state : State OperationId Claimant Descriptor) (key : Key)
+  | resolve (state : StateOf OperationId Claimant Descriptor Outcome) (key : Key)
       (claimant : Claimant) (assignment : Assignment) (outcome : Outcome) :
     Step state (state.resolve key claimant assignment outcome).2
 
 /-- A finite history projects to a finite authority history, omitting steps
 whose effect is only to read or reject a recorded operation. -/
-public theorem authority_steps {before after : State OperationId Claimant Descriptor}
+public theorem authority_steps {before after : StateOf OperationId Claimant Descriptor Outcome}
     (steps : Relation.ReflTransGen Step before after) :
-    Relation.ReflTransGen Authorized.State.Step before.authority after.authority := by
+    Relation.ReflTransGen (Authorized.StateOf.Step (Outcome := Outcome)) before.authority after.authority := by
   induction steps with
   | refl => exact .refl
   | tail _ step ih =>
@@ -241,13 +214,13 @@ public theorem authority_steps {before after : State OperationId Claimant Descri
     cases step with
     | reserve => exact .single (.reserve _ _)
     | grant key _ request =>
-      unfold State.grant StateOf.grant; split <;> [exact .single (.assign _ key request.expected); exact .refl]
+      unfold StateOf.grant; split <;> [exact .single (.assign _ key request.expected); exact .refl]
     | resolve key _ assignment outcome =>
-      unfold State.resolve StateOf.resolve; split <;> [exact .refl; (split <;> [exact .single (.resolve _ key assignment outcome); exact .refl])]
+      unfold StateOf.resolve; split <;> [exact .refl; (split <;> [exact .single (.resolve _ key assignment outcome); exact .refl])]
 
-/-- Finite-step receipt preservation witness for recoverable grant states. -/
+/-- Finite-step receipt preservation witness for `GrantRecovery.StateOf`. -/
 @[expose] public def receiptsHom :
-    WithReceipts.Hom (State OperationId Claimant Descriptor) (Key × OperationId)
+    WithReceipts.Hom (StateOf OperationId Claimant Descriptor Outcome) (Key × OperationId)
       (Request Claimant Descriptor) Receipt where
   records := StateOf.records
   step := Step
@@ -255,14 +228,14 @@ public theorem authority_steps {before after : State OperationId Claimant Descri
     cases step with
     | reserve => exact recorded
     | grant key operation request =>
-      unfold State.grant StateOf.grant; split <;> [skip; exact recorded]
+      unfold StateOf.grant; split <;> [skip; exact recorded]
       rename_i fresh
       simpa [StateOf.remember, WithReceipts.updateKey, show op ≠ (key, operation) from
         fun same => by rw [same, fresh] at recorded; contradiction] using recorded
-    | resolve => unfold State.resolve StateOf.resolve; repeat (split <;> try exact recorded)
+    | resolve => unfold StateOf.resolve; repeat (split <;> try exact recorded)
 
 /-- A receipt and its immutable request survive every subsequent finite history. -/
-public theorem records_survive_steps {before after : State OperationId Claimant Descriptor}
+public theorem records_survive_steps {before after : StateOf OperationId Claimant Descriptor Outcome}
     (steps : Relation.ReflTransGen Step before after) {op : Key × OperationId}
     {record : Record Claimant Descriptor} (recorded : before.records op = some record) :
     after.records op = some record :=
@@ -270,7 +243,7 @@ public theorem records_survive_steps {before after : State OperationId Claimant 
 
 /-- A successful observation of an operation's classification survives every
 subsequent finite history. -/
-public theorem lookupGrantReceipt_survives_steps {before after : State OperationId Claimant Descriptor}
+public theorem lookupGrantReceipt_survives_steps {before after : StateOf OperationId Claimant Descriptor Outcome}
     (steps : Relation.ReflTransGen Step before after) (key : Key) (operation : OperationId)
     (request : Request Claimant Descriptor) {result : Result}
     (observed : before.lookupGrantReceipt key operation request = some result) :
@@ -278,6 +251,65 @@ public theorem lookupGrantReceipt_survives_steps {before after : State Operation
   cases stored : before.records (key, operation) with
   | none => simp [StateOf.lookupGrantReceipt, stored] at observed
   | some _ => simpa [StateOf.lookupGrantReceipt, records_survive_steps steps stored, stored] using observed
+
+end Hydra.Completion.GrantRecovery.StateOf
+
+namespace Hydra.Completion.GrantRecovery.State
+
+open Authorized (Assignment)
+open Hydra.Semantics
+
+variable {OperationId Claimant Descriptor : Type*}
+
+section Steps
+
+variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+
+/-- Specialized durable transition relation for `GrantRecovery.State`. -/
+public abbrev Step :=
+  StateOf.Step (OperationId := OperationId) (Claimant := Claimant) (Descriptor := Descriptor)
+    (Outcome := Completion.Outcome)
+
+/-- Specialized `reserve` constructor alias for `GrantRecovery.State.Step`. -/
+public abbrev Step.reserve :=
+  @StateOf.Step.reserve OperationId Claimant Descriptor Completion.Outcome _ _ _ _
+
+/-- Specialized `grant` constructor alias for `GrantRecovery.State.Step`. -/
+public abbrev Step.grant :=
+  @StateOf.Step.grant OperationId Claimant Descriptor Completion.Outcome _ _ _ _
+
+/-- Specialized `resolve` constructor alias for `GrantRecovery.State.Step`. -/
+public abbrev Step.resolve :=
+  @StateOf.Step.resolve OperationId Claimant Descriptor Completion.Outcome _ _ _ _
+
+/-- A finite history projects to a finite authority history, omitting steps
+whose effect is only to read or reject a recorded operation. -/
+public abbrev authority_steps {before after : State OperationId Claimant Descriptor}
+    (steps : Relation.ReflTransGen Step before after) :
+    Relation.ReflTransGen Authorized.State.Step before.authority after.authority :=
+  StateOf.authority_steps steps
+
+/-- Finite-step receipt preservation witness for recoverable grant states. -/
+public abbrev receiptsHom :
+    WithReceipts.Hom (State OperationId Claimant Descriptor) (Key × OperationId)
+      (Request Claimant Descriptor) Receipt :=
+  StateOf.receiptsHom
+
+/-- A receipt and its immutable request survive every subsequent finite history. -/
+public abbrev records_survive_steps {before after : State OperationId Claimant Descriptor}
+    (steps : Relation.ReflTransGen Step before after) {op : Key × OperationId}
+    {record : Record Claimant Descriptor} (recorded : before.records op = some record) :
+    after.records op = some record :=
+  StateOf.records_survive_steps steps recorded
+
+/-- A successful observation of an operation's classification survives every
+subsequent finite history. -/
+public abbrev lookupGrantReceipt_survives_steps {before after : State OperationId Claimant Descriptor}
+    (steps : Relation.ReflTransGen Step before after) (key : Key) (operation : OperationId)
+    (request : Request Claimant Descriptor) {result : Result}
+    (observed : before.lookupGrantReceipt key operation request = some result) :
+    after.lookupGrantReceipt key operation request = some result :=
+  StateOf.lookupGrantReceipt_survives_steps steps key operation request observed
 
 public theorem authority_resolve_assignment (authority : Authorized.State) (key other : Key)
     (assignment : Assignment) (outcome : Outcome) :
@@ -316,14 +348,14 @@ private theorem Step.linked {before after : State OperationId Claimant Descripto
   cases step with
   | reserve => exact fun k a => by simpa [StateOf.reserve, authority_reserve_assignment] using h k a
   | resolve =>
-    intro k a; unfold State.resolve StateOf.resolve
+    intro k a; unfold StateOf.resolve
     split <;> [exact h k a; (split <;> [simpa [authority_resolve_assignment] using h k a; exact h k a])]
   | grant target fresh request =>
     cases existing : before.records (target, fresh) with
     | some _ => simpa [StateOf.grant, existing] using h
     | none =>
       intro other assignment
-      have keep := receiptsHom.preserves (Step.grant before target fresh request)
+      have keep := receiptsHom.preserves (StateOf.Step.grant before target fresh request)
       have entry := authority_assign_entry before.authority target other request.expected
       cases decision : (before.authority.assign target request.expected).1 with
       | none =>
@@ -331,7 +363,7 @@ private theorem Step.linked {before after : State OperationId Claimant Descripto
           Option.elim_none, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, ite_self]
         refine ⟨fun assigned => ?_, fun ⟨op, req, latest, rec⟩ => ?_⟩
         · obtain ⟨op, req, latest, rec⟩ := (h other assignment).mp assigned
-          exact ⟨op, req, latest, by simpa [receiptsHom, StateOf.grant, existing, StateOf.remember, decision] using keep _ _ rec⟩
+          exact ⟨op, req, latest, by simpa [receiptsHom, StateOf.receiptsHom, StateOf.grant, existing, StateOf.remember, decision] using keep _ _ rec⟩
         · by_cases eq : (other, op) = (target, fresh)
           · obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq; simp [WithReceipts.updateKey] at rec
           · simp [WithReceipts.updateKey, eq] at rec; exact (h other assignment).mpr ⟨op, req, latest, rec⟩
@@ -348,7 +380,7 @@ private theorem Step.linked {before after : State OperationId Claimant Descripto
             ↓reduceIte, Option.isSome_some]
           refine ⟨fun assigned => ?_, fun ⟨op, req, latest, rec⟩ => ?_⟩
           · obtain ⟨op, req, latest, rec⟩ := (h other assignment).mp assigned
-            exact ⟨op, req, by simp [latest], by simpa [receiptsHom, StateOf.grant, existing, StateOf.remember, decision] using keep _ _ rec⟩
+            exact ⟨op, req, by simp [latest], by simpa [receiptsHom, StateOf.receiptsHom, StateOf.grant, existing, StateOf.remember, decision] using keep _ _ rec⟩
           · simp [WithReceipts.updateKey, same] at rec; exact (h other assignment).mpr ⟨op, req, latest, rec⟩
 
 private theorem linked_of_steps {state : State OperationId Claimant Descriptor}
@@ -458,51 +490,6 @@ public structure Issued (row : Recorded OperationId Claimant Descriptor)
   compared : before.grant row.call.key row.call.operation row.call.request =
     (.recorded (.granted row.assignment), after)
 
-/-- Backend-neutral transition relation on `GrantRecovery.StateOf` parameterized
-over an arbitrary decidable outcome type. -/
-public inductive Step [DecidableEq OperationId] [DecidableEq Claimant]
-    [DecidableEq Descriptor] [DecidableEq Outcome] :
-    GrantRecovery.StateOf OperationId Claimant Descriptor Outcome →
-    GrantRecovery.StateOf OperationId Claimant Descriptor Outcome → Prop where
-  /-- Create or retain a reservation. -/
-  | reserve (state : GrantRecovery.StateOf OperationId Claimant Descriptor Outcome) (key : Key) :
-    Step state (state.reserve key)
-  /-- Request a grant or recover its original receipt. -/
-  | grant (state : GrantRecovery.StateOf OperationId Claimant Descriptor Outcome) (key : Key)
-      (operation : OperationId) (request : GrantRecovery.Request Claimant Descriptor) :
-    Step state (state.grant key operation request).2
-  /-- Propose or replay a terminal decision. -/
-  | resolve (state : GrantRecovery.StateOf OperationId Claimant Descriptor Outcome) (key : Key)
-      (claimant : Claimant) (assignment : Authorized.Assignment) (outcome : Outcome) :
-    Step state (state.resolve key claimant assignment outcome).2
-
-/-- Every `GrantRecovery.State.Step` embeds into the polymorphic `Step`. -/
-public theorem Step.ofStateStep [DecidableEq OperationId] [DecidableEq Claimant]
-    [DecidableEq Descriptor]
-    {before after : GrantRecovery.State OperationId Claimant Descriptor}
-    (step : GrantRecovery.State.Step before after) : Step before after := by
-  cases step <;> constructor
-
-/-- Finite-step receipt preservation witness for `GrantRecovery.StateOf`. -/
-@[expose] public def receiptsHom [DecidableEq OperationId] [DecidableEq Claimant]
-    [DecidableEq Descriptor] [DecidableEq Outcome] :
-    Hydra.Semantics.WithReceipts.Hom
-      (GrantRecovery.StateOf OperationId Claimant Descriptor Outcome)
-      (Key × OperationId)
-      (GrantRecovery.Request Claimant Descriptor)
-      GrantRecovery.Receipt where
-  records := GrantRecovery.StateOf.records
-  step := Step
-  preserves {before after} step op record recorded := by
-    cases step with
-    | reserve => exact recorded
-    | grant key operation request =>
-      unfold GrantRecovery.StateOf.grant; split <;> [skip; exact recorded]
-      rename_i fresh
-      simpa [GrantRecovery.StateOf.remember, Hydra.Semantics.WithReceipts.updateKey,
-        show op ≠ (key, operation) from fun same => by rw [same, fresh] at recorded; contradiction] using recorded
-    | resolve => unfold GrantRecovery.StateOf.resolve; repeat (split <;> try exact recorded)
-
 /-- The dispatch already exists at the commit point. Across any finite
 step-monotonic extension, the original record and exact replay survive. -/
 public theorem Issued.recover [DecidableEq OperationId] [DecidableEq Claimant]
@@ -513,7 +500,7 @@ public theorem Issued.recover [DecidableEq OperationId] [DecidableEq Claimant]
     after.pendingDispatch row.call.key =
       some ⟨row.call.operation, row.call.request.claimant,
         row.assignment, row.call.request.descriptor⟩ ∧
-    ∀ last, Relation.ReflTransGen Step after last →
+    ∀ last, Relation.ReflTransGen GrantRecovery.StateOf.Step after last →
       last.records (row.call.key, row.call.operation) =
         some ⟨row.call.request, .granted row.assignment⟩ ∧
       last.grant row.call.key row.call.operation row.call.request =
@@ -527,8 +514,7 @@ public theorem Issued.recover [DecidableEq OperationId] [DecidableEq Claimant]
     simp [granted] at result; subst a
     have dispatch := before.fresh_grant_dispatch _ _ _ _ won.fresh granted; rw [won.compared] at dispatch
     exact ⟨dispatch, fun last path =>
-      let kept := (receiptsHom (OperationId := OperationId) (Claimant := Claimant) (Descriptor := Descriptor) (Outcome := Outcome)).record_survives_steps path
-        (by simpa [receiptsHom, granted] using record)
+      let kept := GrantRecovery.StateOf.records_survive_steps path (by simpa [granted] using record)
       ⟨kept, last.replay _ _ _ _ kept⟩⟩
 
 end Hydra.GrantProposal.Recorded

@@ -203,19 +203,17 @@ private theorem admit_preserves_valid (state : State Parent Name Producer Fact)
         by_cases agrees : canonical.fact = report.fact
         · simp only [admit, occupied, recalled, agrees, Bool.not_true, Bool.false_eq_true, ite_false, ite_true] at ext ⊢
           refine ⟨fun k c h => ⟨(valid.1 k c h).1, ext.2 _ _ (valid.1 k c h).2⟩, fun a r h => ?_⟩
-          by_cases same : a = report.address <;> dsimp only at h
-          · subst a; simp_all; subst r; exact ⟨rfl, recalled, agrees⟩
-          · rw [Function.update_of_ne same] at h; exact valid.2 a r h
+          by_cases same : a = report.address <;> [ (subst a; simp_all; subst r; exact ⟨rfl, recalled, agrees⟩); (simp_all; exact valid.2 a r h) ]
         · simpa [admit, occupied, recalled, agrees] using valid
       | none =>
         simp only [admit, occupied, recalled, Bool.not_true, Bool.false_eq_true, ite_false] at ext ⊢
         refine ⟨fun k c h => ?_, fun a r h => ?_⟩ <;> dsimp only at h
-        · by_cases same : k = report.logicalKey <;> [subst k; rw [Function.update_of_ne same] at h]
-          · simp only [Function.update_self, Option.some.injEq] at h; subst c; exact ⟨rfl, Function.update_self _ _ _⟩
-          · exact ⟨(valid.1 k c h).1, ext.2 _ _ (valid.1 k c h).2⟩
-        · by_cases same : a = report.address <;> [subst a; rw [Function.update_of_ne same] at h]
-          · simp only [Function.update_self, Option.some.injEq] at h; subst r; exact ⟨rfl, Function.update_self _ _ _, rfl⟩
-          · obtain ⟨sa, c, sf⟩ := valid.2 a r h; exact ⟨sa, ext.1 _ _ c, sf⟩
+        · by_cases same : k = report.logicalKey
+          · subst k; simp_all
+          · rw [Function.update_of_ne same] at h; exact ⟨(valid.1 k c h).1, ext.2 _ _ (valid.1 k c h).2⟩
+        · by_cases same : a = report.address
+          · subst a; simp_all; subst r; exact ⟨rfl, Function.update_self _ _ _, rfl⟩
+          · rw [Function.update_of_ne same] at h; exact ⟨(valid.2 a r h).1, ext.1 _ _ (valid.2 a r h).2.1, (valid.2 a r h).2.2⟩
 
 /-- An accepted reply cites the observed first report for its input fact.
 The new receipt and the original receipt can both be recovered by address. -/
@@ -471,95 +469,6 @@ public theorem replacement_granted (limit : Context → Resource → Quantity)
     live.fresh_disjoint limit charge authorized eligible fresh granted, congrArg Reservation.State.held installed.1, retained,
     effect.2.replay limit charge authorized eligible _ _ _ _ retained⟩
 
-/-- Two callers can read the same predecessor before racing to replace it.
-Once the next dispatch is live, a different fresh operation comparing the
-old assignment cannot obtain a grant for this key. -/
-public theorem stale_comparison_refused (limit : Context → Resource → Quantity)
-    (charge : Context → Allocation → Resource → Quantity)
-    (authorized eligible :
-      Reservation.State Allocation Context → Reservation.Proposal Allocation (Key × Claimant × Claim) → Prop)
-    [DecidableRel authorized] [DecidableRel eligible]
-    {s : S} {next rival : Call} {old : Authorized.Assignment}
-    (live : GrantAuthorization.Live s.reservation.context next (old + 1) s)
-    (same : rival.key = next.key) (expected : rival.request.expected = some old)
-    (fresh : s.completion.records (rival.key, rival.operation) = none) :
-    ∀ assignment, (s.reserveGrant limit charge authorized eligible rival.key rival.operation rival.request).1 ≠
-      .grant (.recorded (.granted assignment)) := by
-  intro assignment granted
-  have assigned := ((s.fresh_grant_iff limit charge authorized eligible rival.key rival.operation
-    rival.request assignment fresh).mp granted).2
-  simp [Authorized.StateOf.assign, same, s.completion.pending_dispatch_authority next.key live.2.1, expected] at assigned
-
 end
-
-/-- Under a policy consulting the current assignment for fresh reports,
-an exact retry by the superseded producer recovers its original citation.
-A previously unseen event from it cannot establish another citation.
-The comparison and admission need one coherent authority observation. -/
-public theorem superseded_reports {Name Fact Allocation Context Operation Claimant Claim Work : Type*}
-    [DecidableEq Name] [DecidableEq Fact] [DecidableEq Allocation]
-    {s : State Allocation Context Operation Claimant Claim Work}
-    {next : GrantProposal.Call Operation Claimant (Placement Allocation Claim Work)}
-    {old : Authorized.Assignment}
-    (live : GrantAuthorization.Live s.reservation.context next (old + 1) s)
-    (history : ShardReportIdentity.State Key Name (Key × Authorized.Assignment) Fact)
-    (accepted canonical late : ShardReportIdentity.Report Key Name (Key × Authorized.Assignment) Fact)
-    (recorded : history.receipts accepted.address = some ⟨accepted, canonical⟩)
-    (unseen : history.receipts late.address = none)
-    (original : accepted.parent = next.key) (recordedProducer : accepted.producer = (next.key, old))
-    (sameKey : late.parent = next.key) (superseded : late.producer = (next.key, old)) :
-    let permitted := fun report : ShardReportIdentity.Report Key Name (Key × Authorized.Assignment) Fact =>
-      decide (report.producer.1 = report.parent ∧
-        s.completion.authority report.parent = .pending (some report.producer.2))
-    permitted accepted = false ∧ history.admit accepted (permitted accepted) = (.accepted canonical, history) ∧
-    history.admit late (permitted late) = (.unauthorized, history) := by
-  intro permitted
-  have current := s.completion.pending_dispatch_authority next.key live.2.1
-  exact ⟨by simp [permitted, original, current, recordedProducer], history.admit_exact_replay _ _ _ recorded,
-    by rw [show permitted late = false by simp [permitted, sameKey, current, superseded]]; exact history.admit_unauthorized late unseen⟩
-
-/-- A distinct journal identity isolates the entire old inbox, including
-its open marker and every report position, from any number of events on the
-new attempt or unrelated attempts. -/
-public theorem other_attempts_preserve {Attempt Name Job Diagnostic Terminal : Type*}
-    [DecidableEq Attempt] [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
-    (old : Attempt)
-    (checkpoint : Evaluator.ReportDelivery.State Name Job Diagnostic Terminal)
-    (past extra : List (Attempt × Evaluator.ReportDelivery.Event Name Job Diagnostic Terminal))
-    (other : ∀ item ∈ extra, item.1 ≠ old) :
-    Journal.replay old checkpoint (past ++ extra) = Journal.replay old checkpoint past := by
-  rw [Journal.replay_append]
-  unfold Journal.replay
-  rw [(List.filterMap_eq_nil_iff (l := extra)).mpr fun ⟨_, _⟩ member => ite_eq_right (other _ member)]; rfl
-
-/-- The first execution holds one unit. With the same arrival and
-comparison the replacement is refused in a one-unit pool. Two units
-allow a simultaneous charge with an exact historical receipt on retry. -/
-public theorem replacement_capacity :
-    let old : GrantProposal.Call Nat Unit (Placement Nat Unit Nat) :=
-      ⟨⟨0, 0⟩, 0, ⟨(), none, ⟨(), [0], 0⟩⟩⟩
-    let next := { old with
-      operation := 1, request.expected := some 0,
-      request.descriptor.allocations := [1], request.descriptor.work := 1 }
-    let initial : State Nat Unit Nat Unit Unit Nat :=
-      ⟨⟨∅, ()⟩, GrantRecovery.State.empty.reserve old.key⟩
-    let grant := fun (units : Nat) (s : State Nat Unit Nat Unit Unit Nat)
-        (call : GrantProposal.Call Nat Unit (Placement Nat Unit Nat)) =>
-      s.reserveGrant (fun _ (_ : Unit) => units) (fun _ _ _ => 1)
-        (fun _ _ => True) (fun _ _ => True) call.key call.operation call.request
-    let one := grant 1 initial old
-    let two := grant 2 initial old
-    let replaced := grant 2 two.2 next
-    one.1 = .grant (.recorded (.granted 0)) ∧ one.2.reservation.held = {0} ∧
-      grant 1 one.2 next = (.reservationRefused, one.2) ∧
-      two.1 = .grant (.recorded (.granted 0)) ∧
-      replaced.1 = .grant (.recorded (.granted 1)) ∧
-      replaced.2.reservation.held = {0, 1} ∧
-      replaced.2.completion.pendingDispatch old.key = some ⟨1, (), 1, next.request.descriptor⟩ ∧
-      grant 2 replaced.2 old = (.grant (.recorded (.granted 0)), replaced.2) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, by decide +revert, rfl, rfl⟩
-
-open WorkerExecution
-open Evaluator.ReportStream (Reports)
 
 end Hydra.Evaluation.Recovery

@@ -56,20 +56,6 @@ public theorem Except.map_ok {ε α β : Type} {f : α → β} {x : Except ε α
 
 /-! ## `forIn` and `mapM` invariant lemmas -/
 
-/-- Loop-invariant induction for `List.forIn` over `Except`. -/
-public theorem List.forIn_except_ok_inv {ε α β : Type}
-    (xs : List α) (init : β) (f : α → β → Except ε (ForInStep β)) (inv doneInv : β → Prop)
-    (hinit : inv init) (hyield : ∀ x ∈ xs, ∀ acc next, inv acc → f x acc = .ok (.yield next) → inv next)
-    (hdone : ∀ x ∈ xs, ∀ acc next, inv acc → f x acc = .ok (.done next) → doneInv next)
-    (hfinish : ∀ acc, inv acc → doneInv acc) {out : β} (run : forIn xs init f = .ok out) : doneInv out := by
-  induction xs generalizing init with
-  | nil => simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq] at run; subst out; exact hfinish init hinit
-  | cons x rest ih =>
-    simp only [List.forIn_cons, Except.bind_ok_iff] at run; obtain ⟨step, hstep, hnext⟩ := run
-    cases step with
-    | done _ => simp only [pure, Except.pure, Except.ok.injEq] at hnext; subst out; exact hdone x List.mem_cons_self _ _ hinit hstep
-    | yield next => exact ih next (hyield x List.mem_cons_self _ _ hinit hstep) (fun y hy => hyield y (List.mem_cons_of_mem x hy)) (fun y hy => hdone y (List.mem_cons_of_mem x hy)) hnext
-
 /-- General `EST.Out` loop-invariant induction for `List.forIn` over `EIO`. -/
 public theorem List.forIn_EIO_inv {ε α β : Type}
     (xs : List α) (init : β) (f : α → β → EIO ε (ForInStep β))

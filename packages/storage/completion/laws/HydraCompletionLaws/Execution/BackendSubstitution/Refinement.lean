@@ -20,27 +20,6 @@ variable {A B Call Arg Reply Result : Type}
 @[expose] public def execute (step : A → Call → Reply × A) (x : A) (cs : List Call) :=
   (cs.mapM (m := StateM A) (fun c s => step s c)).run x
 
-private theorem execute_cons (step : A → Call → Reply × A) (x : A) (c : Call) (cs : List Call) :
-    execute step x (c :: cs) =
-      ((step x c).1 :: (execute step (step x c).2 cs).1, (execute step (step x c).2 cs).2) := by
-  unfold execute; rw [List.mapM_cons]; rfl
-
-/-- The commuting square for one call is necessary and sufficient for
-interpreting every reply and the final state on all finite input lists.
-The reverse implication tests singleton lists at every starting state. -/
-public theorem execute_iff (step : A → Call → Reply × A) (spec : B → Arg → Result × B)
-    (state : A → B) (arg : Call → Arg) (reply : Reply → Result) :
-    (∀ x c, (step x c).map reply state = spec (state x) (arg c)) ↔
-    ∀ x cs, (execute step x cs).map (List.map reply) state =
-      execute spec (state x) (cs.map arg) := by
-  constructor
-  · intro square x cs; induction cs generalizing x with
-    | nil => simp [execute, List.mapM_nil]; rfl
-    | cons c cs ih => rw [List.map_cons, execute_cons, execute_cons, ← square, Prod.map_snd, ← ih]; rfl
-  · intro allCalls x c; have h := allCalls x [c]; simp only [List.map_cons, List.map_nil, execute_cons] at h
-    have pair := congrArg Prod.snd h
-    exact Prod.ext (List.cons.inj (congrArg Prod.fst h)).1 pair
-
 end Serial
 
 variable {A B Event Input Public : Type*}

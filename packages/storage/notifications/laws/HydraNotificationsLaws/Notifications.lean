@@ -58,35 +58,6 @@ public def acceptVerified
   | none => state
   | some receipt => (state.acknowledge occurrence.id occurrence.binding receipt).2
 
-section Recovery
-
-local notation "Row" => Occurrence Id Destination Payload
-local notation "Ledger" => State Id Destination Payload Receipt
-
-variable (receipt : Occurrence Id Destination Payload → Receipt)
-local notation "accept" => acceptVerified (fun row => some (receipt row))
-
-/-- Only the actual committed sender writes remove occurrences from pending.
-A missing reply by itself identifies no such write. -/
-public theorem pending_after_receipts (initial : Ledger) (committed : List Row) (row : Row) :
-    (row.id, row.binding) ∈ (committed.foldl accept initial).journal.pending ↔
-    (row.id, row.binding) ∈ initial.journal.pending ∧ row ∉ committed := by
-  induction committed generalizing initial with
-  | nil => simp
-  | cons first rest ih =>
-    rw [List.foldl_cons, ih]
-    have pending := congrArg TwoStageLedger.Queue.pending
-      (initial.journal.recover_acknowledge {(first.id, first.binding)})
-    change (initial.journal.acknowledge {(first.id, first.binding)}).pending =
-      initial.journal.pending \ {(first.id, first.binding)} at pending
-    simp only [acceptVerified, TwoStageLedger.Keyed.State.journal_acknowledge, pending, Set.mem_sdiff,
-      Set.mem_singleton_iff, List.mem_cons]
-    constructor
-    · rintro ⟨⟨hmem, hne⟩, hnot⟩; exact ⟨hmem, fun h => h.elim (fun heq => hne (by cases heq; rfl)) hnot⟩
-    · rintro ⟨hmem, hnot⟩; refine ⟨⟨hmem, fun heq => hnot (.inl ?_)⟩, fun h => hnot (.inr h)⟩
-      cases row; cases first; simp_all
-
-end Recovery
 end Refinement
 
 export Hydra.Semantics.TwoStageLedger.Keyed

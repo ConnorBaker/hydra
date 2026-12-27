@@ -57,18 +57,6 @@ private theorem openExecution_ok {config : Configuration} {resolve : String → 
         execute := exec } := by
   (apply Triple.of_ok opened; unfold openExecution openExecutionFor openExecutionWith; vcgen)
   subst_vars; exact ⟨_, _, _, _, ‹Boundary.reopen _ _ = _›, rfl⟩
-/-- The extra feature requires a floating output under the requested name
-in the selected entry of the observed derivation document. -/
-public theorem BuildMode.floating_requires_declaration
-    {storeDir : System.FilePath} {job : Evaluator.Iets.Job} {name : String}
-    {request : Evaluator.DerivationEvidence.Request storeDir job name} {document : Evaluator.DerivationJson.Document}
-    (observed : Evaluator.DerivationEvidence.Observation request document) (mode : ofDeclaration observed.declaration = .floating) :
-    document.find? request.basename = some observed.derivation ∧
-      ∃ algorithm method, (name, .floating algorithm method) ∈ observed.derivation.outputs := by
-  refine ⟨observed.documents, ?_⟩; have declared := observed.declares
-  cases h : observed.declaration with
-  | floating algorithm method => exact ⟨algorithm, method, h ▸ declared⟩
-  | _ => simp [h, ofDeclaration] at mode
 /-- The resolved decision name and the exact reads behind a positive
 retirement, including the final read following any prevention attempt. -/
 public def ObservedAt (dir : Boundary) (h : DispatchHandle) (q : Quiescence) (path : System.FilePath) : Prop :=
@@ -329,14 +317,6 @@ private theorem manager_reply {manager : ProcessManager} {config : ExecutionConf
   cases mode <;> cases link <;> simp [buildArguments, buildHelper?]
 private def handed [FromJson Ledger] (json : Json) (handoff : Handoff Ledger) : Prop :=
   (fromJson? json = .ok handoff) ∨ ∃ rooted : ProtectedHandoff Ledger, fromJson? json = .ok rooted ∧ rooted.handoff = handoff
-/-- The filesystem operation at the end of a successful detached execution.
-The transcript in this version-two record carries the very report returned
-to the caller. Preservation and replay require a protected directory. -/
-public def JoinedWrite (dir : Boundary) (binding : Binding) (report : String) (rooted : Bool) (t : World) : Prop :=
-  ∃ path a b c work derivation, dir.decisionFile binding a = .ok path b ∧
-    let transcript : Transcript := ⟨work, derivation, report⟩
-    let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
-    writeRecord (path.withExtension "quiescence") (toJson record).compress c = .ok () t
 /-- The local entry point cannot attest a remote claim. -/
 public def noReader : RemoteReader := fun _ _ _ _ _ _ _ => throw (IO.userError "missing managed launch authority client")
 /-- An observation by the configured detached executor. A retained claim
@@ -345,25 +325,6 @@ public def ClaimRead (ledger : LaunchLedger) (binding : Binding)
     (origin : Option (String × String)) (claim : Recovery.ManagedPermission) (s t : World)
     (remote : RemoteReader := noReader) (rooted : Bool := false) : Prop :=
   ledger.observeWithReader ⟨binding.key, binding.dispatch⟩ origin remote rooted s = .ok (.observed (some claim)) t
-/-- SQLite uses the existing pinned lookup even for a delayed handoff. -/
-private theorem ClaimRead.sqlite {executable database binding origin claim s t remote rooted}
-    (read : ClaimRead (.sqlite executable database) binding origin claim s t remote rooted) :
-    ∃ u, (LaunchLedger.sqlite executable database).readClaim ⟨binding.key, binding.dispatch⟩ origin u = .ok (some claim) t := by
-  unfold ClaimRead LaunchLedger.observeWithReader LaunchLedger.observeClaim at read
-  simp only [LaunchLedger.routedObservation?] at read; (apply Triple.of_ok read; clear read; vcgen)
-  cases ClaimObservation.observed.inj ‹ClaimObservation.observed _ = _›; subst_vars; exact ⟨_, ‹_›⟩
-/-- A remote observation checks the exact history, claimant and protection
-mode and calls the supplied reader with this dispatch and configured route. -/
-private theorem ClaimRead.remote {history scope claimant host port timeoutMs binding origin claim s t remote rooted}
-    (read : ClaimRead (.remoteNamed history scope claimant host port timeoutMs) binding origin claim s t remote rooted) :
-    origin = some ("hydra_resource_reserved", history) ∧ binding.dispatch.claimant = claimant ∧
-      rooted = true ∧ ∃ u, remote history scope claimant host port timeoutMs ⟨binding.key, binding.dispatch⟩ u = .ok (some claim) t := by
-  (apply Triple.of_ok read; clear read; unfold LaunchLedger.observeWithReader observeNamed; vcgen) <;>
-    simp only [Bool.and_eq_true, beq_iff_eq] at *
-  · exact ‹(origin = _ ∧ _) ∧ _›.1.1
-  · exact ‹(_ ∧ binding.dispatch.claimant = _) ∧ _›.1.2
-  · exact ‹(_ ∧ _) ∧ rooted = true›.2
-  · obtain ⟨rfl⟩ := ClaimObservation.observed.inj ‹ClaimObservation.observed _ = _›; subst ‹_ = t›; exact ⟨_, ‹_›⟩
 /-- Publish the exact binding at the resolved decision path and return
 from the staging cleanup before beginning the selected action. -/
 private def PublishedDecision (dir : Boundary) (grant : Binding) (path : System.FilePath) (k d : World) : Prop :=
@@ -386,21 +347,6 @@ The link can precede the return of the decision's staging cleanup. -/
 private theorem BuildEntry.linked {config : ExecutionConfig Ledger} {mode link u dir grant path k}
     (entry : BuildEntry config mode link u dir grant path k) : Linked dir grant path k :=
   let ⟨_, _, _, _, _, _, won, _⟩ := entry; linked_of_decide won
-/-- In a rooted invocation the derivation observation is followed by the
-actual reservation for this execution. Its return state is the manager's
-input state in the ordered entry theorem. -/
-private theorem BuildEntry.rooted {config : ExecutionConfig Ledger} {mode root u dir grant path k}
-    (entry : BuildEntry config mode (some root) u dir grant path k) :
-    ∃ (selected : ExecutionAuthority.NixSelection)
-      (request : Evaluator.DerivationEvidence.Request selected.storeDir selected.job selected.output)
-      (captured : ObservedDerivation selected.target request) (d r : World),
-      PublishedDecision dir grant path k d ∧
-      (liftM (Agent.observeDerivation config.nix selected.target request).toBaseIO : IO (Except IO.Error _)) d = .ok (.ok captured) r ∧
-      mode = .ofDeclaration captured.observation.declaration ∧ OutputRoot.reserve config.directory (dir.identity grant) r = .ok root u := by
-  obtain ⟨selected, request, captured, store, d, r, won, observed, same, link⟩ := entry
-  cases store with | none => cases (EIO.pure_ok link).1 | some _ =>
-    obtain ⟨_, _, reserved, done⟩ := EIO.bind_ok link; obtain ⟨hdone, rfl⟩ := EIO.pure_ok done; cases hdone
-    exact ⟨selected, request, captured, d, r, won, observed, same, reserved⟩
 private def ClaimedJoinUsing [FromJson Ledger] (request : String) (config : ExecutionConfig Ledger)
     (dir : Boundary) (binding : Binding) (report : String) (rooted : Bool) (b t : World)
     (ops : LedgerOperations Ledger) (entry : Boundary → Binding → System.FilePath → World → Prop := Linked) : Prop :=
@@ -591,93 +537,6 @@ public theorem ManagerReply.authorized {config : Configuration} {installable : S
   refine ⟨⟨a, b, child, link, call, result⟩, ⟨x, y, prefixPath, step, issue, later⟩, same, ?_⟩
   rw [← same]; exact ⟨issue.recorded, allowed, used⟩
 end
-/-- A positive managed read belongs to the requested instance, route and
-execution. It carries no observation of local quiescence. -/
-private def AdmittedRead (remote : RemoteReader) (endpoint : AdmissionEndpoint)
-    (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity) : Prop :=
-  ∀ {history scope host : String} {claimant : UInt64} {port timeoutMs : Nat}
-    {grant : Handle UInt64 UInt64 String} {claim : Recovery.ManagedPermission} {s t : World},
-    remote history scope claimant host port timeoutMs grant s = .ok (some claim) t →
-      (∃ observed, (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
-          worker grant occurrence s = .ok (some observed) t) ∧
-        claim.identity = occurrence ∧ claim.quiescence = none
-private theorem admitted_readback (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
-    (endpoint : AdmissionEndpoint) : AdmittedRead (admittedRead worker occurrence endpoint) endpoint worker occurrence := by
-  intro history scope host claimant port timeoutMs grant claim s t read
-  (apply Triple.of_ok (P := id ((∃ observed,
-      (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
-        worker grant occurrence s = .ok (some observed) t) ∧
-      claim.identity = occurrence ∧ claim.quiescence = none)) read
-   unfold admittedRead; vcgen) <;> try contradiction
-  dsimp only [id]; cases ‹some _ = some claim›; subst_vars
-  exact ⟨⟨_, ‹_›⟩, (‹{ observed : Recovery.ExecutionIdentity // observed = occurrence }›).property, rfl⟩
-/-- For the remote route of the decoded execution payload, the entry trace
-includes the actual managed admission call and ties it to the local decision. -/
-private theorem AdmittedRead.port
-    {remote : RemoteReader} {endpoint : AdmissionEndpoint} {worker : WorkerInstance}
-    {occurrence : Recovery.ExecutionIdentity} {payload report : String} {config : Configuration}
-    {dir : Boundary} {binding : Binding} {rooted : Bool} {b t : World}
-    {history scope host : String} {claimant : UInt64} {port timeoutMs : Nat}
-    (readback : AdmittedRead remote endpoint worker occurrence)
-    (joined : ClaimedJoin payload config dir binding report rooted b t remote)
-    (route : config.launches = .remoteNamed history scope claimant host port timeoutMs) :
-    occurrence = dir.identity binding ∧ rooted = true ∧
-      ∃ u v observed, (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
-          worker ⟨binding.key, binding.dispatch⟩ occurrence u = .ok (some observed) v := by
-  obtain ⟨_, _, _, _, _, v, _, _, read, matched, _, _, _⟩ := joined.entry
-  obtain ⟨_, _, isRooted, u, got⟩ := (route ▸ read).remote; obtain ⟨⟨observed, called⟩, same, _⟩ := readback got
-  exact ⟨same.symm.trans matched, isRooted, u, v, observed, called⟩
-namespace Admitted
-/-- The original route and instance in the slim endpoint's envelope. -/
-public def Input (request payload : String) (worker : WorkerInstance)
-    (occurrence : Recovery.ExecutionIdentity) (route : Ledger) (binding : Binding) : Prop :=
-  ∃ (json : Json) (input : AdmittedHandoff Ledger),
-    Json.parse request = .ok json ∧ fromJson? json = .ok input ∧ (toJson input == json) = true ∧
-    WorkerInstance.parse input.workerInstance = .ok worker ∧ payload = (toJson input.execution).compress ∧
-    occurrence = input.execution.handoff.identity ∧ input.execution.handoff.configuration.launches = route ∧
-    binding = ⟨input.execution.handoff.handle.key, input.execution.handoff.handle.dispatch⟩
-/-- The route and full dispatch from the handoff decoded by the shared executor. -/
-public def PayloadInput (payload : String) (route : Ledger) (binding : Binding) : Prop :=
-  ∃ (json : Json) (handoff : Handoff Ledger),
-    Json.parse payload = .ok json ∧ handed json handoff ∧ handoff.configuration.launches = route ∧
-    binding = ⟨handoff.handle.key, handoff.handle.dispatch⟩
-/-- A completed detached executor carries one effect chain from the
-instance-qualified read through publication and root reservation to the
-configured manager call. Specialize to `.scoped` for the Pod provider.
-The public envelope and the redecoded payload remain separate witnesses. -/
-public theorem ordered_entry {manager : ProcessManager} {request report : String} {s t : World} {endpoint : AdmissionEndpoint}
-    (done : execute request endpoint manager s = .ok (.completed report) t) :
-    ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
-      (originalRoute : Ledger) (originalBinding : Binding) (dir : Boundary) (binding : Binding) (path : System.FilePath)
-      (a b c : World) (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat)
-      (observed : { observed : Recovery.ExecutionIdentity // observed = occurrence })
-      (config : Configuration) (installable : String) (buildMode : BuildMode)
-      (root : System.FilePath) (result : CommandExit) (u v : World),
-      Input request payload worker occurrence originalRoute originalBinding ∧ occurrence = dir.identity binding ∧
-      PayloadInput payload (.remoteNamed history scope claimant host port timeoutMs) binding ∧
-      (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
-        worker ⟨binding.key, binding.dispatch⟩ occurrence a = .ok (some observed) b ∧
-      DecisionTarget dir binding b path c ∧ Linked dir binding path c ∧ JoinedWrite dir binding report true t ∧
-      config.launches = .remoteNamed history scope claimant host port timeoutMs ∧
-      BuildEntry config buildMode (some root) u dir binding path c ∧
-      ManagerReply config (buildUnitName occurrence) installable buildMode (some root) result u v manager ∧
-      result.exitCode = 0 ∧ result.report = report := by
-  (apply Triple.of_ok done; unfold execute; vcgen); subst_vars
-  obtain ⟨cfg, _, bnd, inst, bm, link, res, u, v, _, _, dir, _, sameScope,
-    ⟨jP, ho, _, _, path, _, _, _, c, w, drv, pP, hP, cEq, _, _, bEq, _, read, matched, dec, ent, joined⟩,
-    rep, zero, repEq⟩ := completed_admission_using ‹_›
-  cases mode : cfg.launches with
-  | remoteNamed history scope claimant host port timeoutMs =>
-    obtain ⟨_, _, rooted, _, queried⟩ := ClaimRead.remote (mode ▸ read)
-    obtain ⟨⟨obs, called⟩, same, _⟩ := admitted_readback _ _ _ queried
-    rw [rooted] at joined; obtain _ | root := link; · cases rooted
-    rw [← sameScope] at rep
-    exact ⟨_, _, _, _, _, dir, bnd, path, _, _, c, history, scope, host, claimant, port, timeoutMs, obs,
-      cfg, inst, bm, root, res, u, v, ⟨json, admitted, ‹_›, ‹_›, ‹_›, ‹_›, rfl, rfl, rfl, rfl⟩,
-      same.symm.trans matched, ⟨jP, ho, pP, hP, (congrArg ExecutionConfig.launches cEq).trans mode, bEq⟩,
-      called, dec, ent.linked, ⟨path, _, c, w, ho.work, drv, dec, joined⟩, mode, ent,
-      by rw [same.symm.trans matched]; exact ⟨rep, zero, repEq⟩⟩
-end Admitted
 /-- Canonical encoding for a resolved selection and supplied code. The binding
 comes from the protected lookup outside these bytes. -/
 public def failureRecord (selected : NixSelection) (code : Nat) : String :=

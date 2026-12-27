@@ -19,23 +19,6 @@ public theorem referenceClosure_union (refersTo : Artifact → Artifact → Prop
       referenceClosure refersTo left ∪ referenceClosure refersTo right :=
   SetRel.image_union (reaches refersTo) left right
 
-/-- Finite certificates exist exactly for usable queries with finite reference
-closure. The observed store itself can be infinite. -/
-public theorem finite_usable_iff_exists_finite_closed_subset (refersTo : Artifact → Artifact → Prop)
-    (available roots : Set Artifact) :
-    (referenceClosure refersTo roots).Finite ∧ usable refersTo available roots ↔
-      ∃ certificate : Set Artifact, certificate.Finite ∧
-        roots ⊆ certificate ∧ certificate ⊆ available ∧
-        ∀ ⦃parent child⦄, parent ∈ certificate → refersTo parent child → child ∈ certificate := by
-  constructor
-  · rintro ⟨finite, usableAtDest⟩
-    obtain ⟨cert, covers, inClosure, closed⟩ := (usable_iff_exists_closed_subset _ _ _).mp
-      ((usable_iff _ _ _).mpr (Set.Subset.rfl : referenceClosure refersTo roots ⊆ _))
-    exact ⟨cert, finite.subset inClosure, covers, inClosure.trans ((usable_iff _ _ _).mp usableAtDest), closed⟩
-  · rintro ⟨cert, finite, covers, present, closed⟩
-    have inCert := (usable_iff _ _ _).mp ((usable_iff_exists_closed_subset _ _ _).mpr ⟨cert, covers, Set.Subset.rfl, closed⟩)
-    exact ⟨finite.subset inCert, (usable_iff _ _ _).mpr (inCert.trans present)⟩
-
 end Hydra.Availability
 
 namespace Hydra.Store.Capabilities

@@ -331,25 +331,6 @@ public theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : 
       (fun pref cur suff acc w z v' hxs => hstep (x :: pref) cur suff (y :: acc) w z v' (by simpa using hxs))
       (hstep [] x xs [] s y u rfl hinit first) tail
 
-public theorem Array.mapM_EIO_ok {ε α β : Type} {f : α → EIO ε β} {xs : Array α} {ys : Array β}
-    {s t : World} (R : α → β → Prop)
-    (step : ∀ x y (u v : World), f x u = .ok y v → R x y ∧ u = v)
-    (run : xs.mapM f s = .ok ys t) :
-    xs.size = ys.size ∧ (∀ i (hx : i < xs.size) (hy : i < ys.size), R xs[i] ys[i]) ∧ s = t := by
-  have mapped : xs.toList.mapM f s = .ok ys.toList t := by
-    rw [← Array.toList_mapM, ← bind_pure_comp]; exact EIO.bind_ok_iff.mpr ⟨ys, t, run, EIO.pure_eq _ _⟩
-  exact List.mapM_EIO_inv
-    (fun pref acc w => pref.length = acc.length ∧
-      (∀ i (hx : i < pref.length) (hy : i < acc.length), R pref[i] acc[i]) ∧ s = w)
-    (fun pref cur _ acc u y v _ ⟨hlen, hi, hsu⟩ hf => by
-      obtain ⟨hR, huv⟩ := step _ _ _ _ hf
-      refine ⟨by simp [hlen], fun i hx hy => ?_, hsu.trans huv⟩
-      by_cases hlt : i < pref.length
-      · simpa [List.getElem_append_left hlt, List.getElem_append_left (by omega : i < acc.length)] using hi i hlt (by omega)
-      · have heq : i = pref.length := by simp at hx; omega
-        subst heq; simpa [hlen] using hR)
-    ⟨rfl, fun _ hx => absurd hx (by simp), rfl⟩ mapped
-
 @[spec]
 public theorem Spec.ofExcept_ExceptT {ε ε' α : Type} (e : Except ε α)
     (post : α → World → Prop) (eposts : (ε → World → Prop) × (ε' → World → Prop)) :

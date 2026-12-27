@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.Config.Derive
 public import HydraNixActivityApi.Activity.Types
 public import Lean.Data.Json
 
@@ -11,14 +12,7 @@ open Lean
 
 public section
 
-instance : ToJson ActivityKind := ⟨fun kind => toJson (match kind with
-  | .build => "build"
-  | .substitute => "substitute"
-  | .copy => "copy")⟩
-
-instance : ToJson ActivityOutcome := ⟨fun status => toJson (match status with
-  | .succeeded => "succeeded"
-  | .failed => "failed")⟩
+deriving instance Hydra.Config.JsonEnumCamel for ActivityKind, ActivityOutcome
 
 deriving instance ToJson for Activity
 

@@ -128,6 +128,11 @@ theorem startAtAuthorityRequest_decode_encode (m : hydra_evaluator_v1.StartAtAut
       (hydra_evaluator_v1.StartAtAuthorityRequest.encode m) = .ok m :=
   hydra_evaluator_v1.StartAtAuthorityRequest.iso.decode_encode m (fun _ => rfl) ⟨by decide, by decide⟩ hsize
 
+local macro "simp_encode_active" "[" args:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| simp only [MessageIso.encode, encodeSchema, encodeSchemaAux, encodeField,
+      shouldEmit, Bool.false_or, ScalarKind.isDefault, ScalarKind.encodeOne,
+      Bool.not_false, ↓reduceIte, $args,*])
+
 theorem startRequest_encode_active_eq (m : hydra_evaluator_v1.StartRequest)
     (h1 : m.invocation.isEmpty = false) (h2 : m.attempt.isEmpty = false)
     (h3 : m.profile.isEmpty = false) (h4 : m.expected_binding.isEmpty = false)
@@ -138,10 +143,8 @@ theorem startRequest_encode_active_eq (m : hydra_evaluator_v1.StartRequest)
       Proto.Wire.encodeString ByteArray.empty 3 m.profile ++
       Proto.Wire.encodeBytes ByteArray.empty 4 m.expected_binding ++
       Proto.Wire.encodeBytes ByteArray.empty 5 m.operation := by
-  simp only [hydra_evaluator_v1.StartRequest.encode, MessageIso.encode,
-    hydra_evaluator_v1.StartRequest.iso, hydra_evaluator_v1.StartRequest.schema,
-    encodeSchema, encodeSchemaAux, encodeField, shouldEmit, Bool.false_or,
-    ScalarKind.isDefault, ScalarKind.encodeOne, h1, h2, h3, h4, h5, Bool.not_false, ↓reduceIte]
+  simp_encode_active [hydra_evaluator_v1.StartRequest.encode, hydra_evaluator_v1.StartRequest.iso,
+    hydra_evaluator_v1.StartRequest.schema, h1, h2, h3, h4, h5]
   rw [encodeBytes_eq_append _ 5, encodeBytes_eq_append _ 4,
     encodeString_eq_append _ 3, encodeString_eq_append _ 2]
 
@@ -156,10 +159,8 @@ theorem startReply_encode_active_eq (m : hydra_evaluator_v1.StartReply)
       Proto.Wire.encodeUInt32 ByteArray.empty 4 m.admission ++
       Proto.Wire.encodeBytes ByteArray.empty 5 m.operation := by
   have hbeq : (m.admission == 0) = false := beq_false_of_ne h4
-  simp only [hydra_evaluator_v1.StartReply.encode, MessageIso.encode,
-    hydra_evaluator_v1.StartReply.iso, hydra_evaluator_v1.StartReply.schema,
-    encodeSchema, encodeSchemaAux, encodeField, shouldEmit, Bool.false_or,
-    ScalarKind.isDefault, ScalarKind.encodeOne, h1, h2, h3, hbeq, h5, Bool.not_false, ↓reduceIte]
+  simp_encode_active [hydra_evaluator_v1.StartReply.encode, hydra_evaluator_v1.StartReply.iso,
+    hydra_evaluator_v1.StartReply.schema, h1, h2, h3, hbeq, h5]
   rw [encodeBytes_eq_append _ 5, encodeUInt32_eq_append _ 4,
     encodeString_eq_append _ 3, encodeString_eq_append _ 2]
 

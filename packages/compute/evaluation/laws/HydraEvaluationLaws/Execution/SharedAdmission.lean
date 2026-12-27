@@ -134,25 +134,6 @@ this comparison against concurrent changes. No charge is released. -/
     then phase.advance (.revoke : Event Unit)
     else phase
 
-/-- Across all phases, a permitted interruption test agrees with the
-independently authorized active set exactly when both tests agree on
-emptiness at the effect. This comparison does not cover later changes. -/
-public theorem interrupt_iff {Work : Type} (policy : Policy O Work)
-    (journal : TwoStageLedger.Journal (Key × O)) (now : Nat) (active : Set Key) (work : Work)
-    (allowed : Bool) :
-    (∀ phase, ledger.interrupt receipts ledger.binding allowed phase =
-      reconcile (allowed = true) (owing policy journal now) active work phase) ↔
-    (allowed = true → (ledger.reasons receipts = [] ↔
-      liveReasons policy journal now active work = ∅)) := by
-  have absent : work ∉ (owing policy journal now).image active ↔ liveReasons policy journal now active work = ∅ := by
-    rw [Set.eq_empty_iff_forall_notMem]
-    exact ⟨fun h ⟨k, o⟩ ⟨l, d⟩ => h ⟨k, l, o, d⟩, fun h ⟨k, l, o, d⟩ => h (k, o) ⟨l, d⟩⟩
-  simp only [interrupt, reconcile, absent, true_and]
-  cases allowed
-  · simp
-  · exact ⟨fun same => by specialize same .pending; split at same <;> split at same <;> simp_all [Phase.advance],
-      fun eq phase => by simp only [eq]⟩
-
 end Interruption
 
 end Hydra.SharedAdmission.Ledger

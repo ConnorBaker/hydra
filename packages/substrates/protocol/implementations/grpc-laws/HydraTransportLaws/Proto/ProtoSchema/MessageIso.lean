@@ -164,10 +164,6 @@ public theorem shouldEmit_text {num : Nat} {s : String} (h : s.isEmpty = false) 
     shouldEmit ⟨num, .text, false⟩ s = true := by
   simp [shouldEmit, ScalarKind.isDefault, h]
 
-public theorem shouldEmit_bytes {num : Nat} {b : ByteArray} (h : b.isEmpty = false) :
-    shouldEmit ⟨num, .bytes, false⟩ b = true := by
-  simp [shouldEmit, ScalarKind.isDefault, h]
-
 public theorem shouldEmit_nonEmpty {num : Nat} {b : ByteArray} (h : b.isEmpty = false) :
     shouldEmit ⟨num, .nonEmptyMessage, false⟩ b = true := by
   simp [shouldEmit, ScalarKind.isDefault, h]

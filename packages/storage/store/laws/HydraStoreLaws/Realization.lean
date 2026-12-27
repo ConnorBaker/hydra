@@ -33,36 +33,6 @@ public theorem independent_projections_can_add_outcomes :
 
 variable {Fact Derivation Name Artifact : Type*}
 
-/-- An answer to a smaller selection is the restriction of a
-larger answer exactly when some admitted interpretation supplies the smaller
-answer and has defined outputs for all the larger selection's names. -/
-private theorem mem_restrict_admissibleResults_iff
-    (allowed : Demand Fact (Interpretation Derivation Name Artifact)) (asDerivation : Artifact → Option Derivation)
-    (root : Derivation) (chain : List Name) (facts : Set Fact) {smaller larger : Set Name}
-    (included : smaller ⊆ larger) (answer : smaller → Artifact) :
-    answer ∈ (fun (full : larger → Artifact) (name : smaller) => full ⟨name, included name.2⟩) ''
-      admissibleResults allowed asDerivation root chain larger facts ↔
-      ∃ interpretation ∈ allowed facts, ∃ terminal,
-        interpretation.resolveChain asDerivation root chain = some terminal ∧
-          (∀ name : smaller, interpretation.output terminal name = some (answer name)) ∧
-          ∀ name ∈ larger, (interpretation.output terminal name).isSome :=
-  ⟨fun ⟨_, ⟨i, ok, t, res, sup⟩, eq⟩ => eq ▸ ⟨i, ok, t, res, fun n => sup ⟨n, included n.2⟩,
-      fun n sel => Option.isSome_iff_exists.mpr ⟨_, sup ⟨n, sel⟩⟩⟩,
-   fun ⟨i, ok, t, res, sup, defd⟩ => ⟨fun n => (i.output t n).get (defd n n.2),
-      ⟨i, ok, t, res, fun _ => (Option.some_get _).symm⟩,
-      funext fun n => Option.some.inj ((Option.some_get (defd n (included n.2))).trans (sup n))⟩⟩
-
-/-- Reducing the name selection preserves each joint answer's admissibility
-under the same interpretation policy, facts, and generated chain. -/
-public theorem restrict_admissibleResults
-    (allowed : Demand Fact (Interpretation Derivation Name Artifact)) (asDerivation : Artifact → Option Derivation)
-    (root : Derivation) (chain : List Name) (facts : Set Fact) {smaller larger : Set Name}
-    (included : smaller ⊆ larger) :
-    (fun (full : larger → Artifact) (name : smaller) => full ⟨name, included name.2⟩) ''
-      admissibleResults allowed asDerivation root chain larger facts ⊆
-      admissibleResults allowed asDerivation root chain smaller facts := fun _ h =>
-  let ⟨i, ok, t, res, sup, _⟩ := (mem_restrict_admissibleResults_iff ..).mp h; ⟨i, ok, t, res, sup⟩
-
 /-- A family of partial observations has a common extension exactly when
 every two reports agree where both supply an output. Extension alone places
 no acceptance requirements on the combined interpretation. -/
@@ -201,38 +171,6 @@ public theorem substitute {a b : Record} {answer : names → Artifact}
     admissibleResults (allowed policy input root) asDerivation root chain names (insert b facts) := by
   rw [results_insert policy input root asDerivation chain ha sa,
     results_insert policy input root asDerivation chain hb sb]
-
-/-- A stale trusted observation and a fresh untrusted observation show
-the same output at the requested input. A third observation is current
-and trusted but concerns another input. Even their union cannot justify
-the answer. A current trusted observation for the right input can. -/
-public theorem same_address_insufficient :
-    let report := fun (source trusted : Bool) (time : Nat) =>
-      (⟨source, (), fun _ => some (fun _ => some "out"), (trusted, time)⟩ :
-        Evidence Bool Unit Unit String (Bool × Nat))
-    let p : Policy (Evidence Bool Unit Unit String (Bool × Nat)) :=
-      ⟨fun e => e.interpretation.output () () = some "out",
-        fun e => e.provenance.1 = true, fun e => e.provenance.2 = 1⟩
-    let stale := report true true 0
-    let untrusted := report true false 1
-    let other := report false true 1
-    let good := report true true 1
-    let facts : Set _ := {stale, untrusted, other}
-    let answers := admissibleResults (allowed p true ()) (fun _ => none) () [] Set.univ
-    stale.interpretation = untrusted.interpretation ∧
-      untrusted.interpretation = good.interpretation ∧
-      p.valid stale ∧ p.trusted stale ∧ p.valid untrusted ∧ p.fresh untrusted ∧
-      p.trusted other ∧ p.fresh other ∧
-      answers facts = ∅ ∧ (fun _ => "out") ∈ answers (insert good facts) := by
-  intro report p stale untrusted other good facts answers
-  have valid (source trusted : Bool) (time : Nat) : p.valid (report source trusted time) :=
-    (Interpretation.output_eq _ _ _).trans rfl
-  refine ⟨rfl, rfl, valid _ _ _, rfl, valid _ _ _, rfl, rfl, rfl, Set.eq_empty_iff_forall_notMem.mpr fun _ h => ?_,
-    (answer_iff ..).mpr ⟨good, Set.mem_insert _ _, ⟨rfl, rfl, valid _ _ _, rfl, rfl⟩,
-      (), Interpretation.resolveChain_nil .., fun _ => valid _ _ _⟩⟩
-  obtain ⟨e, mem, ok, _⟩ := (answer_iff ..).mp h
-  simp only [facts, Set.mem_insert_iff, Set.mem_singleton_iff] at mem
-  rcases mem with rfl | rfl | rfl <;> simp [Accepts, stale, untrusted, other, report, p] at ok
 
 end Acceptance
 

@@ -132,8 +132,6 @@ public theorem encodeSchema_cons (f : FieldSpec) (fs : ProtoSchema)
     encodeSchema (f :: fs) (v, vs) = encodeField ByteArray.empty f v ++ encodeSchema fs vs :=
   encodeSchemaAux_eq_append (encodeField ByteArray.empty f v) fs vs
 
-public theorem encodeSchema_nil : encodeSchema [] PUnit.unit = ByteArray.empty := rfl
-
 /-! ### 1. `decodeFields_encodeSchema` -/
 
 private theorem decodeFieldsAux_step_one (f : FieldSpec) (v : f.kind.TypeOf)

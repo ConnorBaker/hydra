@@ -37,25 +37,6 @@ open Hydra.GrantProposal (Call)
 open Hydra.Scheduler (Snapshot)
 variable {OperationId Claimant Descriptor Decision Read : Type}
 
-namespace Hydra.Controller.PreparedGrant
-set_option experimental.vcgen true in
-/-- A recorded lookup invokes settlement with exactly that receipt. The
-settlement result is carried separately, including any I/O failure. -/
-public theorem recoverReceipt_recorded [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    {journal : Journal OperationId Claimant Descriptor}
-    {authority : ReservedStore OperationId Claimant Descriptor Decision Read}
-    {call : Call OperationId Claimant Descriptor} {receipt : Receipt} {s a b}
-    (pending : journal.lookup call.key call.operation s = .ok (.pending call) a)
-    (found : authority.lookupGrantReceipt call.key call.operation call.request a =
-      .ok (some (.recorded receipt)) b) :
-    let saved := (journal.settle call (.grant (.recorded receipt))).toBaseIO b
-    recoverReceipt journal authority call s =
-      ⟨.lookedUp (.ok (some (.recorded receipt))) (some saved.val), saved.state⟩ := by
-  cases hset : journal.settle call (.grant (.recorded receipt)) b with
-  | ok => rw [EIO.toBaseIO_eq_ok.mpr hset]; apply Triple.BaseIO_of; unfold recoverReceipt; vcgen <;> grind
-  | error => rw [EIO.toBaseIO_eq_error.mpr hset]; apply Triple.BaseIO_of; unfold recoverReceipt; vcgen <;> grind
-end Hydra.Controller.PreparedGrant
-
 namespace Hydra.Controller.AdmissionLoop
 
 /-- Every entry in a completed inventory sweep has an observation of its
@@ -96,58 +77,6 @@ public theorem recoverPending_covers [DecidableEq OperationId] [DecidableEq Clai
     · simp [BaseIO.bind_eq, BaseIO.pure_eq, cancel] at run
     simp only [BaseIO.bind_eq, BaseIO.pure_eq, cancel, Bool.false_eq_true, ↓reduceIte] at run
     exact finish _ (fun _ h => Array.mem_push_of_mem _ h) (ih _ run)
-
-private theorem recorded {α : Type} {x : IO α} {a : α} {s t : World} (ok : x s = .ok a t) :
-    x.toBaseIO s = ⟨.ok a, t⟩ := EIO.toBaseIO_eq_ok.mpr ok
-
-private theorem emptyInsert (key : UInt64 × UInt64) :
-    (∅ : Std.HashSet (UInt64 × UInt64)).containsThenInsert key = (false, (∅ : Std.HashSet (UInt64 × UInt64)).insert key) :=
-  Prod.ext (Std.HashSet.containsThenInsert_fst.trans Std.HashSet.contains_empty) Std.HashSet.containsThenInsert_snd
-
-/-- Two singleton planning replies on an uninterrupted pass. After an
-authorization error the second read excludes exactly the uncertain
-generation. For a second authorization that runs the action and returns
-its result, the log retains both the error and the actual preparation result.
-The failed callback may have changed the world before the second read. -/
-public theorem after_authorization_error
-    [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    {journal : Journal OperationId Claimant Descriptor}
-    {authority : ReservedStore OperationId Claimant Descriptor Decision Read}
-    {planning : IO (PlanningPass OperationId Claimant Descriptor)}
-    {authorize : Authorize OperationId Claimant Descriptor}
-    {pass : PlanningPass OperationId Claimant Descriptor}
-    {first other : Call OperationId Claimant Descriptor} {cause : IO.Error}
-    {s a b c d e f g h i j k u : World}
-    (beginPass : IO.checkCanceled s = ⟨false, a⟩) (empty : journal.pending a = .ok #[] b)
-    (ready : IO.checkCanceled b = ⟨false, c⟩) (plan : planning c = .ok pass d)
-    (budget : 2 ≤ pass.batches) (start : IO.checkCanceled d = ⟨false, e⟩)
-    (initial : pass.candidates 0 (fun _ => false) #[] e = .ok #[first] f)
-    (tryFirst : IO.checkCanceled f = ⟨false, g⟩)
-    (failed : authorize first (PreparedGrant.run journal authority first) g = .error cause h)
-    (again : IO.checkCanceled h = ⟨false, i⟩)
-    (fresh : pass.candidates 1 (fun key =>
-        (first.key.request, first.key.generation) == (key.request, key.generation)) #[] i =
-      .ok #[other] j)
-    (different : (first.key.request, first.key.generation) ≠ (other.key.request, other.key.generation))
-    (tryOther : IO.checkCanceled j = ⟨false, k⟩)
-    (allow : ∀ action, authorize other action k = .ok (some (action u).val) (action u).state) :
-    let sent := PreparedGrant.run journal authority other u
-    reconcilePass journal authority planning authorize s =
-      ⟨#[.authorizationFailed first cause, .submission other sent.val], sent.state⟩ := by
-  have sent := allow (PreparedGrant.run journal authority other)
-  have count : ([:pass.batches] : Std.Legacy.Range).size = pass.batches := by simp [Std.Legacy.Range.size]
-  obtain ⟨n, size⟩ := Nat.exists_eq_add_of_le budget; rw [Nat.add_comm] at size
-  have miss : (authorize first (PreparedGrant.run journal authority first)).toBaseIO g =
-      ⟨.error cause, h⟩ := EIO.toBaseIO_eq_error.mpr failed
-  simp only [reconcilePass, BaseIO.bind_eq, beginPass, Bool.false_eq_true, ↓reduceIte,
-    recorded empty, BaseIO.pure_eq, Array.foldl_empty, recoverPending, ← Array.forIn_toList,
-    List.forIn_nil, Array.toList_empty, ready, recorded plan,
-    Std.Legacy.Range.forIn_eq_forIn_range', count.trans size, List.range'_succ,
-    List.forIn_cons, start, Std.HashSet.contains_empty, Bool.or_false, recorded initial,
-    tryFirst, emptyInsert, Array.contains_empty, submit, miss, again,
-    Std.HashSet.contains_insert, generation, Bool.false_or, recorded fresh, tryOther,
-    beq_eq_false_iff_ne.mpr different, recorded sent]
-  rfl
 
 end Hydra.Controller.AdmissionLoop
 

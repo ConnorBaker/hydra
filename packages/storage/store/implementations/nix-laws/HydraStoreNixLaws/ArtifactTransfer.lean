@@ -119,24 +119,6 @@ private theorem requisites_iff :
     client.requisites path s = .ok paths t ↔ Query client "--requisites" path paths s t :=
   query_iff _
 
-/-- Comparing all recursive answers tests mutual reachability of the
-direct edges. It cannot distinguish an extra edge to a dependency already
-reachable through another object. -/
-public theorem closures_eq_iff {α : Type*} (left right : α → α → Prop) :
-    (∀ roots, referenceClosure left roots = referenceClosure right roots) ↔
-      left ≤ Relation.ReflTransGen right ∧ right ≤ Relation.ReflTransGen left := by
-  have forward {r p : α → α → Prop} (h : ∀ roots, referenceClosure r roots = referenceClosure p roots) :
-      r ≤ Relation.ReflTransGen p := fun x y step => by
-    obtain ⟨_, same, path⟩ := (mem_referenceClosure ..).mp
-      (h {x} ▸ (mem_referenceClosure ..).mpr ⟨x, rfl, .single step⟩)
-    exact (Set.mem_singleton_iff.mp same) ▸ path
-  have back {r p : α → α → Prop} (h : r ≤ Relation.ReflTransGen p) (roots : Set α) :
-      referenceClosure r roots ⊆ referenceClosure p roots := fun _ reaches =>
-    let ⟨x, root, path⟩ := (mem_referenceClosure ..).mp reaches
-    (mem_referenceClosure ..).mpr ⟨x, root, Relation.ReflTransGen.lift' (p := p) id h _ _ path⟩
-  exact ⟨fun h => ⟨forward h, forward (fun roots => (h roots).symm)⟩,
-    fun h roots => Set.Subset.antisymm (back h.1 roots) (back h.2 roots)⟩
-
 /-- An assembled graph need only agree with the store on the objects it
 reaches. Complete outgoing rows there exclude every omitted dependency. -/
 private theorem closure_of_rows {α : Type*} {rows edge : α → α → Prop} {roots : Set α}
@@ -283,45 +265,6 @@ public theorem DirectCalls.references {xs : List String}
     · exact (agree y).symm.trans (view.direct (canonical z (by simp)) ((during s u).mpr (.inl ⟨rfl, rfl⟩)) read y)
     · exact ih later ⟨fun valid here => view.direct valid ((during _ _).mpr (.inr here))⟩
         (fun w hw => canonical w (List.mem_cons_of_mem _ hw)) z tail y
-
-section
-set_option experimental.vcgen true
-
-/-- The actual recursive command and all outgoing rows for its answer
-use the receipt's store selector. -/
-private theorem auditQueries_calls
-    (ok : receipt.auditQueries client root s = .ok paths t) :
-    receipt.selector = client.store ∧ root ∈ receipt.roots ∧
-    {x | x ∈ paths} = referenceClosure (fun x y => y ∈ referencesAt receipt.table x) {root.path} ∧
-    ∃ u during, Query client "--requisites" root.path paths s u ∧
-      DirectCalls client receipt.table paths.toList u t during := by
-  apply Triple.of_ok ok; unfold Receipt.auditQueries; vcgen; all_goals subst_vars
-  · rename_i hstart _ _ _ _ _ _; simp only [Bool.and_eq_true, beq_iff_eq] at hstart; exact hstart.1
-  · rename_i hstart _ _ _ _ _ _
-    simp only [Bool.and_eq_true, List.any_eq_true, decide_eq_true_eq, Array.mem_toList_iff] at hstart
-    obtain ⟨_, hmem, rfl⟩ := hstart.2; exact hmem
-  · rename_i _ _ _ hchk _ _ _; exact checkRequisites_sound hchk
-  · rename_i _ u hrec _ _ _ hdir
-    obtain ⟨during, calls⟩ := checked_direct hdir
-    exact ⟨u, during, requisites_iff.mp hrec, calls⟩
-
-end
-
-/-- If the direct commands in this audit have one faithful store view,
-the recursive command returns exactly its reachable addresses. The
-recursive command needs no separate provider or discovery-order law. -/
-public theorem auditQueries_closure
-    (ok : receipt.auditQueries client root s = .ok paths t)
-    (canonical : ∀ x ∈ paths, (pathName? receipt.scope.storeDir x).isSome) :
-    ∃ u during, Query client "--requisites" root.path paths s u ∧
-      DirectCalls client receipt.table paths.toList u t during ∧
-      ∀ actual, DirectObservation client receipt.scope.storeDir actual during →
-        {x | x ∈ paths} = referenceClosure actual {root.path} := by
-  obtain ⟨_, _, exactRows, u, during, query, calls⟩ := auditQueries_calls ok
-  refine ⟨u, during, query, calls, fun actual faithful => ?_⟩
-  rw [exactRows]; refine closure_of_rows fun x reached y => ?_
-  rw [← exactRows] at reached
-  exact calls.references faithful (by simpa using canonical) x (by simpa using reached) y
 
 /-- One checked recursive answer per selected position, in order. -/
 public def RequisiteCalls (client : Client) (table : Table) : List Artifact → World → World → Prop

@@ -70,11 +70,6 @@ public theorem encodeVarint_empty_size_le_of_lt (fuel : Nat) (v : UInt64)
       simp only [ByteArray.size_push, ByteArray.size_empty]
       omega
 
-/-- Every `UInt64` varint encodes to at most 10 bytes. -/
-public theorem encodeVarint_empty_size_le (v : UInt64) :
-    (encodeVarint ByteArray.empty v).size ≤ 10 :=
-  encodeVarint_empty_size_le_of_lt 10 v (Nat.lt_trans v.toNat_lt (by decide)) (by decide)
-
 /-- Every `UInt32` varint encodes to at most 5 bytes. -/
 public theorem encodeVarint_uint32_size_le (v : Nat) (hv : v < UInt32.size) :
     (encodeVarint ByteArray.empty v.toUInt64).size ≤ 5 := by
@@ -129,13 +124,6 @@ public theorem encodeUInt32_size (acc : ByteArray) (field : Nat) (v : UInt32) :
       (encodeVarint ByteArray.empty v.toUInt64).size := by
   unfold encodeUInt32
   rw [encodeVarint_size, encodeKey_eq_append, ByteArray.size_append]
-
-public theorem encodeBool_size (acc : ByteArray) (field : Nat) (v : Bool) :
-    (encodeBool acc field v).size =
-      acc.size + (encodeKey ByteArray.empty field .varint).size + 1 := by
-  rw [show encodeBool acc field v = encodeUInt32 acc field (if v then 1 else 0) from rfl,
-    encodeUInt32_size]
-  cases v <;> simp [encodeVarint]
 
 private theorem slice_get?_mid (pre : ByteArray) (b : UInt8) (post : ByteArray) :
     (Bytes.Slice.ofByteArray (pre.push b ++ post)).get? pre.size = some b := by

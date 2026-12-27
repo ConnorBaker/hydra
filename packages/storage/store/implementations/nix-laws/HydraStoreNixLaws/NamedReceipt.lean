@@ -119,24 +119,6 @@ private theorem checkedRoots_ok {action : IO (ConfirmedRoots claimRoots)}
 
 end
 
-section
-set_option experimental.vcgen true
-
-private theorem checked_ok {action : IO (Confirmed claim)}
-    (h : checked registry expected action s = .ok result t) :
-    Accepts (request claim registry expected) (answer result) := by
-  apply Triple.of_ok h; unfold checked; vcgen; subst_vars; rename_i _ guard
-  obtain ⟨directory, ref⟩ := guard
-  dsimp only [handle] at directory
-  refine ⟨?_, fun r present => ?_⟩
-  · simp only [request, requestRoots, answer, answerRoots, Confirmed.toRoots, result.key,
-      result.destination, directory, result.roots, Claim.toRoots_key, Claim.toRoots_destination,
-      Claim.toRoots_roots, Claim.toRoots_table, funext result.metadata_eq]
-  · change expected = some r at present; subst expected
-    exact (eq_of_beq ref).symm
-
-end
-
 /-- The returned acknowledgement is possible on the projected network.
 The fixed caller's two turns accept it with the same original request. -/
 public def Corresponds (q : Request Subject ByteArray) (a : Ack Subject ByteArray String) : Prop :=
@@ -166,15 +148,6 @@ public theorem receive_returns {origin : Nix.Client}
   obtain ⟨rfl, _⟩ := EIO.pure_ok hpure
   simpa [request, answer, Confirmed.toRoots, Confirmed.ofRoots] using receiveRoots_returns hrun
 
-/-- Observation also returns exactly the independently selected reference. -/
-private theorem observe_returns {reference : String}
-    (h : observe claim registry reference s = .ok result t) :
-    Corresponds (request claim registry (some reference.toUTF8)) (answer result) ∧
-      result.retained.handle.reference = reference.toUTF8 := by
-  unfold observe at h
-  have ok := checked_ok h
-  exact ⟨corresponds ok, ok.2 _ rfl⟩
-
 variable {json : Lean.Json}
 
 /-- The caller's view of the saved reply, using the checked worker table. -/
@@ -187,31 +160,6 @@ public theorem Saved.corresponds (saved : Saved claim registry json) :
     Corresponds (request claim registry none) saved.ack := by
   apply Handoff.corresponds
   simp [Accepts, request, requestRoots, ack, saved.bound.1, saved.bound.2.1, saved.bound.2.2.1]
-
-section
-set_option experimental.vcgen true
-
-/-- A successful recheck connects both caller sessions with exactly
-the same reference. Each observation has its own tag. -/
-public theorem recheck_returns (h : recheck claim registry json s = .ok result t) :
-    ∃ saved : Saved claim registry json,
-      checkSaved claim registry json = .ok saved ∧
-      Corresponds (request claim registry none) saved.ack ∧
-      Corresponds (request claim registry (some saved.ack.reference)) (answer result) ∧
-      (answer result).reference = saved.ack.reference := by
-  unfold recheck at h
-  cases ok : checkSaved claim registry json with
-  | error msg =>
-    rw [ok] at h
-    exact Triple.of_ok h (by vcgen)
-  | ok saved =>
-    rw [ok] at h
-    have obs := observe_returns (reference := saved.reference) (claim := claim)
-      (registry := registry) (s := s) (t := t) (result := result) h
-    have eq : saved.ack.reference = saved.reference.toUTF8 := saved.canonical
-    exact ⟨saved, rfl, saved.corresponds, by rw [eq]; exact obs.1, obs.2.trans eq.symm⟩
-
-end
 
 end Handoff
 

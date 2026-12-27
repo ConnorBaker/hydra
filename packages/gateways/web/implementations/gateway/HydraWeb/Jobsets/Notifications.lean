@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.Config.Derive
 public import HydraWeb.Jobsets.NotificationBinding
 public import HydraWeb.Jobsets.EvaluationAdmission
 public import HydraWeb.Jobsets.PostgresMode
@@ -68,15 +69,7 @@ public structure Config where
   wakeOnChange : Bool := false
   /-- Required for a fixed PostgreSQL source after provisioning. -/
   sourceIdentity : Option String := none
-
-public instance : FromJson Config where
-  fromJson? json := Hydra.Config.decodeObj json fun fields =>
-    Hydra.Config.rejectUnknownFields fields #["sender", "subscribers", "wakeOnChange", "sourceIdentity"] *>
-      (Config.mk <$>
-        Hydra.Config.field fields "sender" <*>
-        Hydra.Config.field fields "subscribers" <*>
-        Hydra.Config.fieldD fields "wakeOnChange" false <*>
-        Hydra.Config.optField fields "sourceIdentity")
+  deriving Hydra.Config.SchemaFromJson
 
 private def sqliteSource (sqlite database : System.FilePath) (history : String) : Source :=
   let read := readSource sqlite database history

@@ -19,32 +19,6 @@ namespace Hydra.Evaluator.Iets.Discovery
 open Hydra.Evaluation
 open Hydra.Evaluator.Ingestion (ReportTable)
 
-/-- A journal prefix sealed without an independent coverage certificate
-(`none`, as after late failure, traversal errors, or aggregate-only emission
-without branch inventory) cannot certify absence for any unreported path. -/
-public theorem prefix_without_coverage_unknown
-    {Id Key Provenance Job Diagnostic Terminal : Type*}
-    (table : ReportTable Id Key Provenance Job Diagnostic Terminal)
-    (openPhase : table.phase = .open) (terminal : Terminal) (name : List String)
-    (unreported : table.reports[name]? = none) :
-    let sealed := (table.finish terminal none).interpret
-    sealed.discovery.lookup name = .unknown ∧
-      ∀ path, sealed.discovery.lookup path ≠ .absent := by
-  intro sealed
-  have hfin : sealed = table.interpret.finish terminal none :=
-    table.interpret_finish terminal none
-  refine ⟨?_, ?_⟩
-  · rw [hfin]
-    refine (Discovery.lookup_unknown_iff _ _).mpr ⟨?_, ?_⟩
-    · simpa [Prefix.finish, Prefix.discovery, ReportTable.interpret] using unreported
-    · dsimp [Prefix.finish, Prefix.discovery, Phase.coverage, Phase.finish, ReportTable.interpret]
-      rw [openPhase]
-      exact fun h => h
-  · intro path habs
-    rw [hfin] at habs
-    have h := (Prefix.finish_lookup_absent_iff table.interpret terminal none openPhase path).mp habs
-    exact h.2
-
 /-- When emitted reports in an attributed `ReportTable` are sound for the
 actual snapshot denotation `actual` and complete on a verified coverage
 certificate `cert` (excluding ancestor errors and unexpanded aggregates),

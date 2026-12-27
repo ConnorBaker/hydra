@@ -439,38 +439,6 @@ public theorem visit_success {sent}
   · exact ⟨_, .inl ⟨by assumption, by assumption, rfl⟩⟩
   · refine ⟨_, .inr ⟨?_, by assumption⟩⟩; grind
 
-section Group
-
-open ManagedWarm (GroupLink)
-
-/-- Exact registration and queue checks following a checkpoint repair. -/
-public def RepairedGroup (l : GroupLink) (render : Render) (scope : String)
-    (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id)
-    (s t : World) : Prop :=
-  ∃ link a trigger b g x item key y rows z decision,
-    verifiedGroup l s = .ok link a ∧
-    triggerAt link.evaluator scope token placement a = .ok trigger b ∧
-    originalGrant link trigger id placement.claimant b = .ok g x ∧
-    g.assignment = 0 ∧ g.authority = id.val ∧
-    restoreWith link render g (ManagedWarm.validateGroup link) x = .ok (item, key, ()) y ∧
-    PostgresAdmission.Enrollment.RetainedGroup link.destination.writer
-      link.destination.config link.rule item key rows y z ∧
-    NamedRealizationConsumer.Postgres.ManagedObservation.Observed (link.destination.writer · true)
-      link.destination.config link.route.history link.route.scope link.rule item key decision z t
-
-/-- A completed checkpoint alone cannot yield success. Repair also needs
-the exact group write receipt and the grouped observation for this child. -/
-public theorem repairedGroup {l render scope token placement id s t}
-    (ok : recoverGroup l render scope token placement id s = .ok () t) :
-    RepairedGroup l render scope token placement id s t := by
-  apply Triple.of_ok ok; unfold recoverGroup recoverGroupWith restoreGroup ManagedWarm.confirmGroup; vcgen; subst_vars
-  have grant := original_granted (by assumption)
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, grant.1, grant.2.1,
-    by assumption, PostgresAdmission.Enrollment.retainedGroup (by assumption),
-    NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup (by assumption)⟩
-
-end Group
-
 end Reconcile
 
 namespace ScheduledObservation

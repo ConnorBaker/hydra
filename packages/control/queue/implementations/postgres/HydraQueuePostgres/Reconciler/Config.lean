@@ -203,10 +203,6 @@ structure SuccessorPolicy where
   autoSettle : Bool := false
   deriving DecidableEq, Hydra.Config.StrictFromJson
 
-instance : FromJson SuccessorPolicy where
-  fromJson? json :=
-    (Hydra.Config.StrictFromJson.fromJsonStrict json).mapError (String.intercalate "; " ·.toList)
-
 def decodeSuccessorPolicy (json : Json) : Except String (Option SuccessorPolicy) := do
   let obj ← json.getObj?
   if obj.contains "managedSuccessorPolling" then

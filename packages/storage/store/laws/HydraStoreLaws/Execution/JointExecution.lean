@@ -46,17 +46,6 @@ public theorem run_append (p q : List (Effect C B)) : run (p ++ q) = run p ○ r
   | nil => simp [run]
   | cons e p ih => simp only [List.cons_append, run, ih, SetRel.comp_assoc]
 
-/-- An effect anywhere in a plan needs its own prerequisites at that cut. -/
-private theorem at_use {p q : List (Effect C B)} {e : Effect C B} {a z : Frame C B} :
-    (a,z) ∈ run (p ++ e :: q) ↔
-      ∃ m next b, (a,m) ∈ run p ∧ e.requires m ∧ (next,b) ∈ e.outcomes m ∧
-        ((next, m.2 ++ b.toList),z) ∈ run q := by
-  rw [run_append, SetRel.mem_comp, run]
-  refine ⟨fun ⟨m, prior, cont⟩ => ?_, fun ⟨m, c, b, prior, allowed, possible, suffix⟩ =>
-    ⟨m, prior, SetRel.mem_comp.mpr ⟨_, ⟨allowed, b, possible, rfl⟩, suffix⟩⟩⟩
-  obtain ⟨⟨c, bs⟩, ⟨allowed, b, possible, eq⟩, suffix⟩ := SetRel.mem_comp.mp cont
-  change bs = m.2 ++ b.toList at eq; subst bs; exact ⟨m, c, b, prior, allowed, possible, suffix⟩
-
 /-- A representation can hide implementation state, preserving all returned
 bundles and their order. This is partial correctness. -/
 public def Refines (view : C → D) (implementation : List (Effect C B))
@@ -75,14 +64,6 @@ public theorem Refines.possible {view : C → D} {p : List (Effect C B)} {u : Li
 public def guarded (ready : Frame C B → Prop) (change : C → C) (emit : Option B) : Effect C B :=
   ⟨ready, fun a => {(change a.1, emit)}⟩
 
-/-- Exact success condition for one deterministic effect followed by a plan. -/
-private theorem guarded_cons {ready : Frame C B → Prop} {change : C → C} {emit : Option B}
-    {p : List (Effect C B)} {a z : Frame C B} :
-    (a,z) ∈ run (guarded ready change emit :: p) ↔
-      ready a ∧ ((change a.1, a.2 ++ emit.toList), z) ∈ run p := by
-  simpa [run, SetRel.mem_id, guarded] using
-    (at_use (p := []) (e := guarded ready change emit) (q := p) (a := a) (z := z))
-
 section Accumulation
 variable {E : Type*} (test : E → Set Fact → Prop) (facts : E → Set Fact) (emit : E → Option B)
 
@@ -93,17 +74,6 @@ public def contribute (e : E) : Effect (Set Fact) B := guarded (fun a => test e 
 public def Ready (seed : Set Fact) : List E → Prop
   | [] => True
   | e :: es => test e seed ∧ Ready (seed ∪ facts e) es
-
-/-- Without revocation, consumption or context-dependent outcomes,
-executability is exactly prefix readiness. The final facts are the union
-and all result bundles remain in order. -/
-public theorem accumulation_iff (es : List E) (seed : Set Fact) (bs : List B) (z : Frame (Set Fact) B) :
-    ((seed,bs),z) ∈ run (es.map (contribute test facts emit)) ↔
-      Ready test facts seed es ∧
-      (seed ∪ ⋃ e ∈ es, facts e, bs ++ es.flatMap (fun e => (emit e).toList)) = z := by
-  induction es generalizing seed bs with
-  | nil => simp [run, SetRel.mem_id, Ready]
-  | cons e es ih => simp only [List.map_cons, contribute, guarded_cons, Ready]; simp [ih, Set.union_assoc, and_assoc]
 
 end Accumulation
 

@@ -59,28 +59,6 @@ private theorem published_iff (interpretation : Realization.Interpretation Deriv
   Publication.published_iff interpretation (observe destination observation).refersTo
     (fun target snapshot => (observe target snapshot).available) derivation names destination observation
 
-/-- A view-independent reference relation recovers the original publication contract. -/
-public theorem published_fixed_iff (interpretation : Realization.Interpretation Derivation Name Artifact)
-    (refersTo : Artifact → Artifact → Prop) (available : Destination → Observation → Set Artifact)
-    (derivation : Derivation) (names : Set Name) (destination : Destination) (observation : Observation) :
-    published interpretation (fun target snapshot => ⟨refersTo, available target snapshot⟩)
-        derivation names destination observation ↔
-      Publication.published interpretation refersTo available derivation names destination observation := Iff.rfl
-
-/-- With all names resolved, retaining their exact closure implies publication
-at every observation. -/
-public theorem retained_of_exactClosure
-    (interpretation : Realization.Interpretation Derivation Name Artifact)
-    (observe : Destination → Observation → StoreObservation Artifact) (derivation : Derivation)
-    (names : Set Name) (destination : Destination) (interval : Set Observation)
-    (defined : ∀ name ∈ names, (interpretation.output derivation name).isSome) {closure : Set Artifact}
-    (stable : retainsExactClosure observe
-      {artifact | ∃ name ∈ names, interpretation.output derivation name = some artifact}
-      destination interval closure) :
-    retained interpretation observe derivation names destination interval := fun obs inc =>
-  let ⟨resolved, present⟩ := stable obs inc
-  (published_iff ..).mpr ⟨defined, (Availability.usable_iff _ _ _).mpr (resolved.symm ▸ present)⟩
-
 /-- An immutable root can remain usable at a stable dependency address while
 the exact artifact accepted at that address changes between observations. -/
 public theorem retained_publication_does_not_imply_stable_closure :
@@ -133,15 +111,6 @@ public theorem protects_image (refersTo : Artifact → Artifact → Prop) (roots
     (protects refersTo roots).image active = Availability.referenceClosure refersTo (roots.image active) := by
   rw [protects, SetRel.image_comp]; ext; rw [SetRel.mem_image, Availability.mem_referenceClosure]; rfl
 
-/-- An artifact loses protection exactly when it had a reason and every
-active reason reaching it was withdrawn. -/
-public theorem loses_protection_iff (refersTo : Artifact → Artifact → Prop)
-    (roots : SetRel Reason Artifact) (active withdrawn : Set Reason) (artifact : Artifact) :
-    artifact ∈ ((protects refersTo roots).image active \ (protects refersTo roots).image (active \ withdrawn)) ↔
-      let reasons := StandingPolicy.reasons (protects refersTo roots) active artifact
-      reasons.Nonempty ∧ reasons ⊆ withdrawn :=
-  StandingPolicy.work_removed_iff (protects refersTo roots) active withdrawn artifact
-
 /-- At the collection effect, removing objects preserves usability for all
 active roots exactly when they were usable and the removal misses their
 joint reference closure. The operation here changes only availability. -/
@@ -151,15 +120,6 @@ public theorem usable_after_collection_iff (refersTo : Artifact → Artifact →
       Availability.usable refersTo available (roots.image active) ∧
       Disjoint ((protects refersTo roots).image active) collected := by
   simp only [Availability.usable_iff, protects_image, Set.subset_sdiff]
-
-/-- A prior observation remains enough for the disjointness check if the
-effect can only see a subset of its active reasons and their bindings and
-the reference relation are fixed. -/
-public theorem disjoint_at_effect_of_subset (refersTo : Artifact → Artifact → Prop)
-    (roots : SetRel Reason Artifact) {observed current : Set Reason} {collected : Set Artifact}
-    (noNewReasons : current ⊆ observed) (allowed : Disjoint ((protects refersTo roots).image observed) collected) :
-    Disjoint ((protects refersTo roots).image current) collected :=
-  allowed.mono_left (SetRel.image_mono noNewReasons)
 
 end
 
@@ -194,17 +154,6 @@ observation. Different observations can use different acceptable routes. -/
 @[expose] public def Promise.kept (p : Promise Time Route Artifact)
     (view : Route → Time → StoreObservation Artifact) : Prop :=
   ∀ t ∈ p.interval, ∃ route, p.allows view t route ∧ usable (view route t).refersTo (view route t).available p.roots
-
-/-- The fixed destination contract for a selected, defined answer. -/
-public theorem kept_iff_retained {Derivation Name : Type*}
-    (interpretation : Realization.Interpretation Derivation Name Artifact)
-    (view : Route → Time → StoreObservation Artifact) (drv : Derivation) (names : Set Name)
-    (route : Route) (interval : Set Time)
-    (resolved : ∀ name ∈ names, (interpretation.output drv name).isSome) :
-    let roots := {a | ∃ n ∈ names, interpretation.output drv n = some a}
-    Promise.kept ⟨roots, interval, fun _ r => r = route, none⟩ view ↔
-      StoreObservation.retained interpretation view drv names route interval := by
-  simp [Promise.kept, Promise.allows, StoreObservation.retained, StoreObservation.published_iff]; grind
 
 /-- Requiring a single exact closure at a fixed destination recovers
 the stronger observation contract. -/

@@ -434,30 +434,6 @@ public theorem receiveChecked_observed {α : Type} {limit : Nat}
     · exact onStatus (by simpa [projectChecked, hgood] using hproj.symm)
         hok framed rfl fun h => hgood ((status_ok_iff _).mpr h)
 
-/-- Decompose a `UnaryEndpoint.receiveCheckedBefore` call using
-`UnaryEndpoint.callCheckedBefore_framed`. -/
-public theorem UnaryEndpoint.receiveCheckedBefore_observed {α : Type}
-    {spec : UnaryEndpoint} {endpoint : Endpoint} {deadline : Nat} {request : ByteArray}
-    {authority : String} {resolve : AddressResolver}
-    {decode : ByteArray → Except String α} {answer : Except UnaryError α} {u t : Token}
-    {R : Except UnaryError α → Prop}
-    (rest : spec.receiveCheckedBefore endpoint deadline request decode authority resolve u = .ok answer t)
-    (onOk : ∀ {a result}, answer = .ok a →
-      spec.callCheckedBefore endpoint deadline request authority resolve u = .ok (.ok result) t →
-      Framed spec.maxReplyBytes result → result.status.code = .ok →
-      decode result.message = .ok a → R answer)
-    (onStatus : ∀ {status result}, answer = .error (.rpc status) →
-      spec.callCheckedBefore endpoint deadline request authority resolve u = .ok (.ok result) t →
-      Framed spec.maxReplyBytes result → result.status = status →
-      status.code ≠ .ok → R answer)
-    (onTransport : ∀ {cause}, answer = .error (.transport cause.toString) →
-      spec.callCheckedBefore endpoint deadline request authority resolve u = .error cause t →
-      R answer)
-    (onInvalidReply : ∀ {msg}, answer = .error (.invalidReply msg) → R answer) :
-    R answer :=
-  receiveChecked_observed UnaryEndpoint.callCheckedBefore_framed rest
-    onOk onStatus onTransport onInvalidReply
-
 /-- Decompose a `Hydra.Transport.Grpc.receiveChecked` call (returning `CallError`)
 into its transport error, framing/decoding error, non-OK gRPC status, or framed OK reply. -/
 public theorem CallError.receiveChecked_observed {α : Type} {limit : Nat}

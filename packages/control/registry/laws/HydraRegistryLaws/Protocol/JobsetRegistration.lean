@@ -169,30 +169,6 @@ public theorem exchange_iff (before : Registry) (cmd : Input) (reply : Reply) (a
     cases fresh : before.allocate before.history cmd.call <;> simp [stored, fresh] at eq <;> obtain ⟨rfl, rfl⟩ := eq
     exacts [.exhausted stored fresh, .accepted _ stored fresh]
 
-/-- Once this scoped trigger is bound, any delivered retry recovers
-that run or reports a submission conflict. Only this entry must survive
-changes while disconnected. Each trace fixes its full command, but
-a new trace can propose a different candidate for the same trigger. -/
-public theorem retry_after_cut {before after : Registry} {cmd : Input} {run : Run Request Binding Attempt}
-    {advance : Registry → Registry → Prop} {start : AuthorityCall.Connection perform cmd} {events} {reply : Reply}
-    (stored : before.history cmd.call.address = some run)
-    (keep : ∀ a b, advance a b → a.history cmd.call.address = some run → b.history cmd.call.address = some run)
-    (trace : (AuthorityCall.network perform cmd advance).MTr (before, start) events (after, .answered reply))
-    (fresh : start = .ready ∨ start = .uncertain) :
-    after.history cmd.call.address = some run ∧
-      reply = (if run.request = cmd.call.submission then .replayed run else .conflict) ∧
-      Delivered after cmd reply ∧ (perform after cmd).2 = after := by
-  obtain ⟨prior, path, last⟩ := AuthorityCall.delivered_at trace fresh
-  have retained : prior.history cmd.call.address = some run := by
-    clear last; induction path with
-    | refl => exact stored
-    | tail _ move ih => exact move.elim (by rintro rfl; by_cases same : run.request = cmd.call.submission <;>
-        simp [perform, Authority.perform, ih, same]) (fun c => keep _ _ c ih)
-  by_cases same : run.request = cmd.call.submission <;>
-    simp [perform, Authority.perform, retained, same] at last <;> obtain ⟨rfl, rfl⟩ := last
-  exacts [⟨retained, by simp [same], (exchange_iff ..).mpr (.replayed run retained same)⟩,
-    ⟨retained, by simp [same], (exchange_iff ..).mpr (.conflict run retained same)⟩]
-
 end
 end Service
 

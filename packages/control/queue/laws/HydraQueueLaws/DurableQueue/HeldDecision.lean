@@ -138,18 +138,18 @@ private theorem terminal_batch {Op Claim D : Type*} [DecidableEq Op] [DecidableE
     obtain ⟨done, same⟩ := ih
     cases step with
     | reserve key =>
-      unfold GrantRecovery.State.reserve GrantRecovery.StateOf.reserve Authorized.StateOf.reserve
+      unfold GrantRecovery.StateOf.reserve Authorized.StateOf.reserve
       by_cases eq : k = key
       · subst key; simp [done, same]
       · split <;> simp [eq, done, same]
     | grant key _ _ =>
-      unfold GrantRecovery.State.grant GrantRecovery.StateOf.grant; split <;> try exact ⟨done, same⟩
+      unfold GrantRecovery.StateOf.grant; split <;> try exact ⟨done, same⟩
       by_cases eq : k = key
       · subst key; simp [GrantRecovery.StateOf.remember, Authorized.StateOf.assign, done, same]
       · simp only [GrantRecovery.StateOf.remember, Authorized.StateOf.assign, Prod.map, id_eq]
         split <;> [split <;> rename_i h <;> simp [eq, done, same, h]; exact ⟨done, same⟩]
     | resolve key _ _ _ =>
-      unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve; split <;> try exact ⟨done, same⟩
+      unfold GrantRecovery.StateOf.resolve; split <;> try exact ⟨done, same⟩
       split <;> try exact ⟨done, same⟩
       by_cases eq : k = key
       · subst key; simp [Authorized.StateOf.resolve, done, same]; split <;> exact done
@@ -191,24 +191,6 @@ private theorem recorded_of_attempt {ctx : Context R} {s next : Scope R}
   obtain ⟨rfl⟩ := congrArg Prod.snd (Option.some.inj answer)
   refine ⟨done, ?_⟩
   unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve; split <;> [exact ⟨latest, (live_binding live).1⟩; (split <;> exact ⟨latest, (live_binding live).1⟩)]
-
-/-- One shared cut suffices for a fixed finite roster. Each candidate has
-its own commit turn and accepted outcome. The same grant and decision
-remain recorded at every sample from that cut, even if holds change. -/
-public theorem stable_roster {ctx : Context R} {roster : Set Candidate}
-    {accept : Work → Outcome → Bool} {report : ωSequence (Candidate → Option Outcome)}
-    (finite : roster.Finite) (calls : Candidate → ωSequence Bool)
-    (initial : ∀ c ∈ roster, Live ctx c.call 0 (run 0)) (steps : ∀ c ∈ roster, FramedPolls accept c run (calls c) report)
-    (fair : ∀ c ∈ roster, Continuing accept c run (calls c) report) (order : ∀ c ∈ roster, Ordered c run) :
-    ∃ cut : Nat, ∀ c ∈ roster, ∃ t < cut, ∃ o,
-      calls c t = true ∧ report t c = some o ∧ accept c.work o = true ∧ Live ctx c.call 0 (run t) ∧
-      attempt accept c (run t) true (report t) = some (.committed, run (t+1)) ∧
-      (run (t+1)).reservation = (run t).reservation ∧ ∀ n ≥ cut, Recorded c o (run n) := by
-  obtain ⟨cut, past⟩ := (FramedPolls.finite_decisions finite calls initial steps fair).exists
-  refine ⟨cut, fun c member => ?_⟩
-  obtain ⟨t, before, o, hit, got, ok, live, commit, _, held⟩ := past c member; rw [hit] at commit
-  exact ⟨t, before, o, hit, got, ok, live, commit, held, fun n later =>
-    (order c member).persistent (recorded_of_attempt live got commit) n (before.trans_le later)⟩
 
 variable {K : Type} [LinearOrder K] [Fintype R]
   {old fresh : Nat → Sweep K} {pages : ωSequence (List (K × Candidate))} {key : K}

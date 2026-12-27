@@ -165,11 +165,6 @@ public theorem selected {s : Snapshot} {target : Request}
 cursor revision of the t-th successful visit to this source. -/
 @[expose] public def slot {n : Nat} (i : Fin (n+1)) (t : Nat) := t * (n+1) + i.val
 
-/-- These are turns of the cyclic next-source rule. -/
-public theorem slot_mod {n : Nat} (i : Fin (n+1)) (t : Nat) :
-    slot i t % (n+1) = i.val := by
-  simp [slot, Nat.add_comm (_ * _), Nat.mod_eq_of_lt i.isLt]
-
 /-- One projected registration source and one persistent request on it.
 Offers describe eligibility for this request at each source turn, whether
 or not the current page reaches it. The allowance uses that turn's resources.

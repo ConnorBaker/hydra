@@ -119,19 +119,6 @@ public def Recovers (request : Submission) (query : Query) (reply : Query × Obs
   observed query reply ∧ query.id = request.id ∧
     ∃ decision grant, reply.2 = .registered key request.build decision grant
 
-/-- For a correlated registration under the saved identity, recovery accepts
-exactly the key an exact Submit replay against this binding would return. -/
-private theorem recovers_iff_replay {request : Submission} {query : Query} {echo : Query}
-    {stored : Build} {key found : Key} {decision grant}
-    (same : query.id = request.id)
-    (answered : Answered observed query (.request query)
-      [(echo, .registered key stored decision grant)] (echo, .registered key stored decision grant)) :
-    Recovers request query (echo, .registered key stored decision grant) found ↔
-      replay stored request.build key = .registered found := by
-  have checked := (answered_iff.mp answered).2
-  rw [replay_registered_iff]
-  simp [Recovers, checked, same, and_comm]
-
 /-- Exact recovery after a cut works both before and after learning the key.
 Even a matching build and key cannot substitute for the original identity. -/
 public theorem retry_recovers_iff {request : Submission} {query echo : Query}
@@ -160,24 +147,6 @@ public theorem retry_recovers_iff {request : Submission} {query echo : Query}
       · cases missing.symm.trans h
       · exact Option.some.inj (h.symm.trans known)
     exact ⟨checked, checked, same, _, _, rfl⟩
-
-/-- Forgetting just the expected path leaves a valid keyed observation
-but changes the build. The caller cannot recover that submission's receipt. -/
-public theorem missing_path {request : Submission} {path : String}
-    (present : request.build.expectedPath = some path) (key : Key) :
-    let query : Query := ⟨request.id, some key⟩
-    let reply := (query, Observation.registered key
-      { request.build with expectedPath := none } .unknown none)
-    Answered observed query (.request query) [reply] reply ∧ ¬ Recovers request query reply key := by
-  intro query reply
-  have answered : Answered observed query (.request query) [reply] reply :=
-    answered_iff.mpr ⟨rfl, rfl, fun _ eq => (Option.some.inj eq).symm⟩
-  refine ⟨answered, ?_⟩
-  rw [recovers_iff_replay (request := request) (query := query) rfl answered, replay_registered_iff]
-  intro h
-  have eq := congrArg Build.expectedPath h.1
-  rw [present] at eq
-  cases eq
 
 open Hydra.WP
 variable {scope : Scope} {service : Service} {a b : World}
