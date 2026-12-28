@@ -8,7 +8,27 @@
 
 * [#2051](https://github.com/NixOS/hydra/pull/2051) changes only `subprojects/hydra-builder/src/state.rs`. Review the final code (`d2536910a`), not just `57fcc1a8c`. The latter kept the first line. The final code decodes the daemon message with replacement for invalid UTF-8, strips terminal escapes, and keeps the **multiline** cause up to the first trimmed `Last … log lines:` marker. Empty cause falls back to the old status and log hint. Two mismatches with the same first line but different expected and actual hashes are now distinguishable. Post-build checks, including disallowed references, need not appear in a builder log at all.
 * The *observable explanation* changes. The mapping from daemon status to failure category and the retry logic do not. Equivalent completion behavior requires successful transport and persistence. The existing RPC passes `error_msg` through `hydra-queue-runner/src/server/grpc.rs` to `state/mod.rs` and `crates/db/src/connection/steps.rs`. `hydra/root/build-common.tt` escapes failed and aborted messages; dedicated timeout/log-limit branches need not display them. These paths are under `subprojects/`. The new formatter scans and allocates linear space in input bytes. The result is not size-bounded; propagating a long message to many dependent rows can multiply storage. It does not introduce additional SQL statements.
-* [The earlier performance fix](https://github.com/NixOS/hydra/commit/7aa1b5f12) is already in the fork, including `IndexAllJobsetEvalsOnJobsetId` on `(jobset_id, id DESC)` in `subprojects/hydra/sql/hydra.sql` and `migrations/upgrade-89.sql`. The Lean registry uses a different table: see `HydraRegistryPostgres/JobsetRunRegistry.lean` (`jobset_runs_latest`, scoped invocation index) and `HydraRegistryStorage/JobsetRunRegistry.lean` (`latestInvocationSql`, descending limit one). Retain exact scope equality. Do not copy the legacy index onto an unrelated table. Recheck plans under representative scope skew if the SQL or database changes; no planner or throughput claim here.
+* [The earlier performance fix](https://github.com/NixOS/hydra/commit/7aa1b5f12) is already in the fork, including `IndexAllJobsetEvalsOnJobsetId` on `(jobset_id, id DESC)` in `subprojects/hydra/sql/hydra.sql` and `migrations/upgrade-89.sql`. The Lean registry uses a different table: see `HydraRegistryPostgres/JobsetRunRegistry.lean` (`jobset_runs_latest`, scoped invocation index) and `HydraRegistryStorage/JobsetRunRegistry.lean` (`latestInvocationSql`, descending limit one). Retain exact scope equality. Do not copy the legacy index onto an unrelated table. Recheck plans under representative scope skew if the SQL or database changes.
+
+### Check the two latest-evaluation queries separately
+
+The previous general lookup took a Boolean parameter: `jobset_id = $1 AND (NOT $2 OR hasnewbuilds = 1)`. A generic plan cannot assume `hasnewbuilds = 1`. The full index fixes the walk past other jobsets. Splitting [the two prepared statements](../../subprojects/hydra-evaluator/src/queries.rs) also lets the member query use a partial index. **Do not replace one observation with the other.** The most recent evaluation supplies the input hash, but only evaluations with new builds have members.
+
+We checked both changes on disposable PostgreSQL 18.7. Insert 64 rows for a dormant jobset, then 1,024, 16,384 or 65,536 newer rows for another; set `hasnewbuilds` only for IDs congruent to 1 modulo 64. Check both jobsets and a missing one. Use `VACUUM ANALYZE`, no parallel gathers and `plan_cache_mode = force_generic_plan` for the Rust queries. Compare the pre-`7aa1b5f12` query with and without `upgrade-89.sql` and the split statements with the migration. For Lean, use distinct byte-string scopes, the actual registry schema, and the literal `SELECT` from `latestInvocationUsing`, with and without `jobset_runs_latest`. Run the allocation guard separately from `EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF, BUFFERS)`. All 72 projected answers matched expectations.
+
+For the dormant jobset with 65,536 newer rows:
+
+| Query | ID returned | Rows removed by filter | Shared blocks hit + read |
+|---|---:|---:|---:|
+| Old generic latest, partial indexes only | 64 | 65,536 | 916 |
+| Old generic latest, full index also present | 64 | 0 | 3 |
+| Split latest, full index | 64 | 0 | 3 |
+| Old generic with members, full index also present | 1 | 63 | 3 |
+| Split with members, partial index | 1 | 0 | 3 |
+| Lean latest invocation, scoped index | 64 | 0 | 4 |
+| Lean without the latest index | 64 | 0 | 8 |
+
+The last row still fed all 64 scope matches into a top-N sort via the trigger index. At 1,024 newer rows that same negative control used the primary key and filtered 1,024 rows instead. The active jobset already found its latest evaluation immediately at the largest size. These are plan observations for synthetic distributions, not time measurements, universal bounds or end-to-end results. Keep the existing scoped index and the full scope comparison in Lean.
 
 ### A diagnostic must not prevent completion
 
