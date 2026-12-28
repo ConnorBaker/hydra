@@ -286,12 +286,12 @@ public def Accepted (l : Link) (render : Render) (i : Intent) {id : JournalAutho
       visit l i route row s = .ok (.matched m) a ∧ row.call = m.receipt.successor ∧
       Remote.pollFresh (IetsJournal.reader route.reader.reader) m.work.attempt m.work.source
         i.frontier m.confirmed.page.terminal 1 a = .ok (.ok page) b ∧
-      propose l render m.receipt m.confirmed.page page = .ok item ∧
+      Comparison.propose ⟨m.receipt, m.confirmed.page, page⟩ render l.policyBytes l.rule = .ok item ∧
       item.registered.origin.attempt = SuccessorSelection.parent m.receipt.original ∧
       item.registered.evidence = item.producer.evidence ∧
       Early.validateOffer l.destination.config l.rule item.registered b = .ok offer c ∧
-      ManagedWarm.inventory l m.work c = .ok #[] d ∧
-      commit l i m.receipt (encode l i m.receipt m.confirmed.page page item.registered)
+      ManagedWarm.inventory l m.work.attempt c = .ok #[] d ∧
+      commit l i m.receipt (Comparison.encode ⟨m.receipt, m.confirmed.page, page⟩ i.trigger l.policyBytes item.registered)
         d = .ok () e ∧ e = t
 
 /-- A successful singleton acceptance witnesses those ordered checks. -/
@@ -299,25 +299,40 @@ public theorem accepted {l : Link} {render : Render} {i : Intent} {id : JournalA
     {route : Protected ε id} {row : Row l i route.claimant} {s t : World}
     (ok : accept l render i route row s = .ok true t) :
     Accepted l render i route row s t := by
-  apply Triple.of_ok ok; unfold accept acceptUsing; vcgen; subst_vars
+  apply Triple.of_ok ok; unfold accept acceptComparison; vcgen; subst_vars
   obtain ⟨assignment, winner, _⟩ := matched (by assumption)
   obtain ⟨parent, _, _, _, citation⟩ := (SuccessorSelection.registered_iff (by assumption)).mp rfl
   refine ⟨assignment, _, _, _, _, _, _, _, _, _, by assumption, winner, by assumption,
     by assumption, parent, citation, by assumption, ?_, by assumption, rfl⟩
   grind
 
+/-- The checked proposal addresses precisely the inventory attempts obtained by
+interpreting the two grant descriptors again. No database read is cached. -/
+public theorem inventoryAttempts {c : Comparison} {render policy rule item}
+    (ok : Comparison.propose c render policy rule = .ok item) :
+    ∃ old work, c.receipt.original.work = .ok old ∧
+      NamedCapacity.interpret c.receipt.successor.request.descriptor = .ok work ∧
+      item.registered.origin.attempt = old.attempt ∧ item.producer.origin.attempt = work.attempt := by
+  obtain ⟨old, work, _, _, _, first, next, pair, _, _, _, _, _, _, actual, _⟩ := SuccessorSelection.proposed ok
+  have parent := ((SuccessorSelection.registered_iff ok).mp rfl).1
+  exact ⟨old, work, first, next, parent.trans (SuccessorSelection.attributed pair).1.symm, by rw [actual]⟩
+
 /-- Parsing a ticket recomputes the attribution and recovers the same
 canonical bytes. The stored citation alone cannot authorize a different job. -/
 public theorem decoded {l : Transfer grouped} {render trigger g bytes result}
     (ok : decode l render trigger g bytes = .ok result) :
     result.receipt.original = g ∧ result.intent.trigger = trigger ∧
-    propose l render result.receipt result.compared result.suffix = .ok result.selection ∧
+    Comparison.propose result.toComparison render l.policyBytes l.rule = .ok result.selection ∧
     result.selection.registered.origin.attempt = trigger.run.attempt ∧
-    bytes = encode l result.intent result.receipt result.compared result.suffix
-      result.selection.registered := by
-  unfold decode at ok; dsimp only [Bind.bind, Except.bind] at ok
-  repeat' first | split at ok | contradiction
-  rename_i valid; cases ok; exact ⟨rfl, rfl, by assumption, valid.2.symm, valid.1⟩
+    bytes = Comparison.encode result.toComparison result.intent.trigger l.policyBytes result.selection.registered := by
+  simp only [decode, validate, Except.bind_ok_iff, pure, Except.pure, Except.ok.injEq] at ok
+  obtain ⟨_, prepared, _, checked, rfl⟩ := ok
+  simp only [prepare, restore, Except.bind_ok_iff, pure, Except.pure, Except.ok.injEq] at prepared
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, _, _, _, _, _, rfl⟩, rfl⟩ := prepared
+  unfold Comparison.check at checked
+  dsimp only [Bind.bind, Except.bind] at checked
+  repeat' first | split at checked | contradiction
+  rename_i valid; cases checked; exact ⟨rfl, rfl, by assumption, valid.2.symm, valid.1⟩
 
 /-- Ordered recovery of this exact accepted proposal. A completed delivery
 has only an inventory read and the retained enrollment check after readback.
@@ -336,7 +351,7 @@ public def Repaired (l : Link) (render : Render) (i : Intent) (id : JournalAutho
     item = d.selection.registered ∧
     Early.validateOffer l.destination.config l.rule item h = .ok offer j ∧
     deliveredUsingWith l.tx l.policy l i d.receipt bytes none j = .ok completed k ∧
-    inventory l d k = .ok prior m ∧
+    inventory l d.selection k = .ok prior m ∧
     child = ManagedWarm.proposal child.key offer ∧
     ManagedWarm.check l child (ManagedWarm.expected item offer) n =
       .ok () o ∧
@@ -348,7 +363,7 @@ public def Repaired (l : Link) (render : Render) (i : Intent) (id : JournalAutho
 public theorem repaired {l : Link} {render i id claimant item child s t}
     (ok : repair l render i id claimant s = .ok (item, child) t) :
     Repaired l render i id claimant item child s t := by
-  apply Triple.of_ok ok; unfold repair repairUsing single Delivery.Repair.repairM; vcgen; all_goals try (exfalso; grind)
+  apply Triple.of_ok ok; unfold repair repairUsing single Delivery.Repair.repairM deliveredChild; vcgen; all_goals try (exfalso; grind)
   all_goals
     subst_vars
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_, _) = (_, _)›
@@ -378,8 +393,8 @@ public def Delivered (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (win
     Selection.decode r.link r.render trigger g bytes = .ok d ∧
     d.receipt.original = g ∧ d.receipt.successor = winner ∧
     p = ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩ ∧
-    deliveredUsing r.tx r.link d bytes b = .ok (some call.key.request) c ∧
-    Selection.inventory r.link d c = .ok (some call.key) e ∧
+    Selection.deliveredUsingWith r.tx r.link.policy r.link d.intent d.receipt bytes none b = .ok (some call.key.request) c ∧
+    Selection.inventory r.link d.selection c = .ok (some call.key) e ∧
     item = d.selection.registered ∧ item.origin.attempt = trigger.run.attempt ∧
     Early.validateOffer r.destination.config r.rule item e = .ok offer f ∧
     call = ManagedWarm.proposal call.key offer ∧
@@ -388,23 +403,24 @@ public def Delivered (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (win
 private theorem observeDelivered_checked {α : Type} {tx} {link : ManagedWarm.Transfer grouped}
     {render trigger g winner bytes expectedTarget} {finishChild : SelectedIntent → Key → IO α}
     {p item res s t}
-    (ok : observeDelivered tx link render trigger g winner bytes expectedTarget finishChild s =
+    (ok : observeDelivered tx link link (Selection.decode link render trigger g bytes)
+      winner bytes expectedTarget finishChild s =
       .ok (p, some (item, res)) t) :
     ∃ d c key e,
       Selection.decode link render trigger g bytes = .ok d ∧
       d.receipt.original = g ∧ d.receipt.successor = winner ∧
       (∀ target, expectedTarget = some target → d.target = target) ∧
       p = ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩ ∧
-      deliveredUsing tx link d bytes s = .ok (some key.request) c ∧
-      Selection.inventory link d c = .ok (some key) e ∧
+      Selection.deliveredUsingWith tx link.policy link d.intent d.receipt bytes none s = .ok (some key.request) c ∧
+      Selection.inventory link d.selection c = .ok (some key) e ∧
       item = d.selection.registered ∧ item.origin.attempt = trigger.run.attempt ∧
       finishChild item key e = .ok res t := by
-  apply Triple.of_ok ok; unfold observeDelivered observeDeliveredWith; vcgen; all_goals try (exfalso; grind)
+  apply Triple.of_ok ok; unfold observeDelivered Selection.deliveredChild; vcgen; all_goals try (exfalso; grind)
   obtain ⟨rfl, h1⟩ := Prod.mk.inj ‹(_, _) = (p, _)›
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h1); subst_vars
   obtain ⟨original, _, _, logical, _⟩ := Selection.decoded (‹Selection.decode _ _ _ _ _ = .ok _›)
-  simp only [Option.all_eq_true, decide_eq_true_eq] at *
-  exact ⟨_, _, _, _, ‹_›, original, by grind, fun target ht => by subst ht; grind, rfl, ‹_›, ‹_›, rfl, logical, ‹_›⟩
+  simp only [Option.all_eq_true, decide_eq_true_eq, beq_iff_eq] at *; subst_vars
+  exact ⟨_, _, _, _, ‹_›, rfl, by grind, fun target ht => by subst ht; grind, rfl, ‹_›, ‹_›, rfl, logical, ‹_›⟩
 
 /-- The ordinary observer still needs its original comparison. A replacement
 needs the original enrollment, the precise next winner and a delivered ticket. -/
@@ -431,7 +447,7 @@ private theorem fromTicket_checked {r trigger g winner p item call s t}
   unfold fromTicket at ok; apply Triple.of_OptionT_some ok; vcgen
   simp only [OptionT.lift_some_iff] at *; dsimp only [OptionT.mk, OptionT.run] at *; subst_vars
   obtain ⟨rfl, h1⟩ := Prod.mk.inj ‹(_, _) = (_, some _)›
-  have hobs := (‹observeDelivered _ _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _›); rw [h1] at hobs
+  have hobs := (‹observeDelivered _ _ _ _ _ _ _ _ _ = EST.Out.ok (_, _) _›); rw [h1] at hobs
   obtain ⟨d, c, key, e, hdec, _, _, _, _, hdel, hinv, _, hlog, hfin⟩ := observeDelivered_checked hobs
   apply Triple.of_ok hfin; vcgen; subst_vars
   exact ⟨_, _, _, _, _, _, _, _, _, ‹_›, ‹_›, hdec, rfl, rfl, rfl, hdel, hinv, rfl, hlog, ‹_›, rfl, ManagedObservation.observed ‹_›⟩
@@ -452,7 +468,8 @@ private theorem initial_checked {r trigger p item call s t}
 public theorem inspected {r trigger p item call s t}
     (ok : inspect r trigger s = .ok (some (p, some (item, call))) t) :
     Associated r trigger p item call s t := by
-  unfold inspect at ok; apply Triple.of_OptionT_some ok; vcgen
+  simp only [inspect, inspectUsing, Bool.false_eq_true, ↓reduceIte] at ok
+  apply Triple.of_OptionT_some ok; vcgen
   all_goals simp only [OptionT.lift_some_iff, OptionT.pure_some_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
   all_goals

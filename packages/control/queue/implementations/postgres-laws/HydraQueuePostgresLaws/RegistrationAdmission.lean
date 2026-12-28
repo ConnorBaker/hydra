@@ -9,7 +9,7 @@ public import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 public import HydraQueuePostgres.RegistrationPage
 public import HydraQueuePostgres.Enrollment
 public import HydraAdmissionPostgres.GrantProposalJournal
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 public import HydraCompletionApi.LaunchRecovery
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraRegistry.JobsetRunRegistry.Allocation
@@ -284,7 +284,7 @@ open Hydra.Agent
 expectation, original point check and route observation, in order. This
 says nothing about the route remaining available through the grant. -/
 public theorem Target.granted {target : Target} {source writer c limit}
-    {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray} {call : Call} {a b result}
+    {store : ReservedStore (Decision := Evidenced.Decision ByteArray)} {call : Call} {a b result}
     (ok : ((target.port source writer c limit).guardedUsing store).grant
       call.key call.operation call.request a = .ok result b) :
     let s := Identity.scope source writer c .managedWarm
@@ -302,7 +302,7 @@ public theorem Target.granted {target : Target} {source writer c limit}
 
 /-- The protected point read and the live group check precede each grant. -/
 public theorem Group.granted {g : Group} {call : Decision.Call} {limit a b result}
-    {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
+    {store : ReservedStore (Decision := Evidenced.Decision ByteArray)}
     (ok : (((g.port limit).admission (g.eligibility none)).guardedUsing store).grant
         call.key call.operation call.request a = .ok result b) :
     ∃ u v, (g.port limit).check call a = .ok true u ∧
@@ -401,7 +401,7 @@ variable {owner : Consumer} {client : WorkerDispatch.Client} {h handle : Control
 and ends with the transport of its exact winning handle. -/
 @[expose] public def Delivered (g : Group) (owner : Consumer) (row : HeldPage.Row)
     (h : Control.DispatchHandle) (cmd : Control.Command) (reply : Control.Reply) (a b : World) : Prop :=
-  h = ⟨row.call.key, row.call.operation, row.call.request.claimant, row.assignment, row.call.request.descriptor⟩ ∧
+  h = row.call.handle row.assignment ∧
   row.call.request.claimant = owner.claimant ∧
   ∃ x y z view, g.Winner row a x ∧ owner.verify row x = .ok () y ∧
     Decision.read owner.writer g.config.pin owner.pool owner.limits row.call .managedWarm y =
@@ -434,6 +434,7 @@ public theorem Delivered.scheduled {link : Postgres.ManagedWarm.GroupLink} {rend
     simp only [selectLane, pure, Except.pure] at hsel; exact (Except.ok.inj hsel).symm
   obtain ⟨token, _, _, id, u, grant, _, _, _, inspected⟩ := transfer auth
   refine ⟨token, id, grant, item, u, v, w, o, i, inspected, observed, won, intent, ?_, unique⟩
+  unfold Hydra.GrantProposal.Call.handle
   rw [congrArg (·.operation) callAtEq, congrArg (·.request.claimant) callAtEq, congrArg (·.request.descriptor) callAtEq]
   cases row.assignment <;> rfl
 

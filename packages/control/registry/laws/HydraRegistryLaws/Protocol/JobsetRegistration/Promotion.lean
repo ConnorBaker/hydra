@@ -90,9 +90,8 @@ public theorem Commit.origin (c : Commit issued scope before epoch row) :
   obtain ⟨⟨⟨address, submission⟩, candidate⟩, registry, sent, addr, active, accepted⟩ := c.accepted
   change address = (scope, trigger) at addr; subst address
   let cmd : Input := ⟨⟨(scope, trigger), submission⟩, candidate⟩
-  have delivered : Service.Delivered registry cmd (.accepted run) := fun old =>
-    let ⟨final, r, heard, done⟩ := AuthorityCall.exchange_trace (perform := Service.perform) registry cmd old
-    ⟨_, final, r, done, heard.trans (congrArg _ accepted)⟩
+  have delivered : Service.Delivered registry cmd (.accepted run) :=
+    AuthorityCall.delivered_iff.mpr accepted
   have outcome := (Service.exchange_iff registry cmd (.accepted run) (Service.perform registry cmd).2).mp ⟨delivered, rfl⟩
   generalize h : (Service.perform registry cmd).2 = next at outcome
   cases outcome with
@@ -231,11 +230,12 @@ leaves the scoped sequence unchanged, even if the owner cursor advances. -/
 
 open Hydra.Controller.JobsetRunRegistry (Allocation Run)
 open JobsetRegistryRead
+open Hydra.Semantics.WithReceipts
 section
 variable {Scope Trigger Request Binding : Type}
 local notation "Input" => Service.Command (Scope × Trigger) Request Binding
 local notation "Rows" => List (Trigger × Run Request Binding)
-local notation "State" => Cursor Scope Trigger Request Binding
+local notation "State" => BoundedAllocator.State (Scope × Trigger) (Run Request Binding)
 variable [DecidableEq Scope] [DecidableEq Trigger] [DecidableEq Request] {a : Allocation}
 
 private def scan (a : Allocation) (scope : Scope) (log : List Input) : State × Rows :=
@@ -264,7 +264,7 @@ public theorem rows_prefix {log later : List Input} (a : Allocation) (kept : log
 public theorem mem_rows {log : List Input} {scope : Scope} {trigger : Trigger} {run : Run Request Binding} :
     (trigger, run) ∈ rows a log scope ↔ (recover a log).history (scope, trigger) = some run := by
   induction log using List.reverseRecOn with
-  | nil => simp [rows, scan, recover, empty]
+  | nil => simp [rows, scan, recover, empty, BoundedAllocator.empty]
   | append_singleton prior cmd ih =>
     rcases cmd with ⟨⟨⟨s, t⟩, q⟩, b⟩; rw [rows_append, recover_append]
     cases h : (recover a prior).history (s, t) with
@@ -290,7 +290,7 @@ private theorem increasing (a : Allocation) (log : List Input) (scope : Scope) :
       | some r => rw [register_some absent]; by_cases eq : r.request = q <;> simp [eq, ih, record]
       | none =>
         by_cases room : (recover a prior).next ≤ a.last
-        · have number : (recover a prior).next.toUInt64.toNat = (recover a prior).next := Nat.mod_eq_of_lt (room.trans_lt (fits a))
+        · have number := exact_invocation room
           rw [register_none_le absent room]
           simp only [record, List.pairwise_append, List.pairwise_singleton, List.mem_singleton, forall_eq, true_and]
           refine ⟨⟨ih.1, fun ⟨tr, run⟩ h => ?_⟩, ih.2, fun ⟨tr, run⟩ h same => ?_⟩

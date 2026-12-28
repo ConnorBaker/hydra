@@ -38,11 +38,6 @@ public theorem advanced {revision before next won}
 
 end
 
-/-- Successful validated decoding leaves the IO state unchanged. -/
-public theorem ofExcept_ok {α : Type} {x : Except String α} {a : α} {u v : World} :
-    IO.ofExcept x u = .ok a v ↔ x = .ok a ∧ u = v :=
-  Hydra.WP.IO.ofExcept_ok_iff
-
 /-- A dropped transaction reply is an error, including after commit. -/
 public theorem interrupted {revision before next sql err}
     (formed : update s revision before next = .ok sql)

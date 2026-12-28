@@ -289,29 +289,6 @@ private theorem feasible_of_sum (s : Snapshot) (xs : List Selection)
     refine ⟨final, .cons ?_ trace⟩
     exact ⟨by simp [proposal], apart, trivial, trivial, fun i => Nat.le_trans (Nat.le_add_right _ _) (remaining i)⟩
 
-private theorem allDistinctByGo_eq_true_iff {α β : Type}
-    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
-    (key : α → β) (xs : List α) (seen : Std.HashSet β) :
-    List.allDistinctByGo key xs seen = true ↔
-      (xs.map key).Nodup ∧ ∀ x ∈ xs.map key, x ∉ seen := by
-  fun_induction List.allDistinctByGo key xs seen with
-  | case1 => simp
-  | case2 x rest seen k hmem =>
-    exact iff_of_false (by simp) fun ⟨_, h⟩ => h k (by simp [k]) (Std.HashSet.mem_iff_contains.mpr hmem)
-  | case3 x rest seen k hmem ih =>
-    rw [ih, List.map_cons, List.nodup_cons]
-    simp only [List.mem_cons, forall_eq_or_imp, Std.HashSet.mem_insert, beq_iff_eq, not_or]
-    have hk : k ∉ seen := fun hm => by
-      have hc := Std.HashSet.mem_iff_contains.mp hm; simp [hmem] at hc
-    exact ⟨fun ⟨hn, h⟩ => ⟨⟨fun hm => (h k hm).1 rfl, hn⟩, hk, fun y hy => (h y hy).2⟩,
-      fun ⟨⟨hkm, hn⟩, _, h⟩ => ⟨hn, fun y hy => ⟨fun heq => hkm (by rwa [← heq] at hy), h y hy⟩⟩⟩
-
-private theorem allDistinct_eq_true_iff_nodup (xs : List String) :
-    xs.allDistinct = true ↔ xs.Nodup := by
-  unfold List.allDistinct List.allDistinctBy
-  rw [allDistinctByGo_eq_true_iff]
-  simp [Std.HashSet.mem_iff_contains, Std.HashSet.contains_emptyWithCapacity]
-
 private theorem fits_iff (s : Snapshot) (p : Plan) (schema : check s = .ok ())
     (identity : p.snapshotId = s.id) : fits s p = true ↔ validate s p = .ok () := by
   have offeredList : ∀ xs : List Selection, (xs.isEmpty || xs.all (offers s).contains) = true ↔
@@ -319,7 +296,7 @@ private theorem fits_iff (s : Snapshot) (p : Plan) (schema : check s = .ok ())
         x.alternative ∈ r.alternatives.toList := by
     intro xs
     cases xs <;> simp [offers_iff, List.all_eq_true, -Std.HashSet.contains_iff_mem]
-  simp only [fits, Bool.and_eq_true, allDistinct_eq_true_iff_nodup, offeredList, bounded, List.all_eq_true, decide_eq_true_eq]
+  simp only [fits, Bool.and_eq_true, List.allDistinct_eq_true_iff_nodup, offeredList, bounded, List.all_eq_true, decide_eq_true_eq]
   constructor
   · rintro ⟨⟨nodup, offeredAll⟩, capacity⟩
     obtain ⟨final, trace⟩ := feasible_of_sum s p.selected.toList {none} nodup

@@ -504,7 +504,7 @@ private def progress (store : ReservedStore) (launches : Agent.Recovery.Journal 
   let entry ← store.authority key
   if let .terminal .. := entry then return (entry, none)
   let some dispatch ← store.dispatch key | return (entry, none)
-  match ← launches.read key dispatch with
+  match ← launches.read ⟨key, dispatch⟩ with
   | .claimed | .retiredClaimed => return (entry, some "The worker claimed launch permission. Execution is unconfirmed.")
   | _ => return (entry, some "The scheduler granted a realization")
 

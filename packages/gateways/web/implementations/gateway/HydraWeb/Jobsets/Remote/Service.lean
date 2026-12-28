@@ -8,7 +8,6 @@ public import HydraWeb.Jobsets.Remote.Parity
 public import HydraWeb.Jobsets.Remote.Scheduled
 import HydraFoundation.Distinct
 import Std.Data.ExtTreeMap
-import Std.Data.ExtTreeSet
 import Std.Sync.Mutex
 
 /-! Gateway assembly, HTTP service wiring, polling, and reconciliation entry points. -/
@@ -19,13 +18,8 @@ public section
 namespace Hydra.Web.Jobsets
 
 open Lean Hydra.Controller Hydra.Evaluator Hydra.Jobset
-open Hydra.Evaluator.Journal (Attempt Terminal)
-open Hydra.Completion (GuardedStore Key)
-open Hydra.Controller.RealizationHandoff (SelectedIntent)
 
 private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
-
-/-! Gateway assembly, HTTP service wiring, polling, and reconciliation entry points. -/
 
 private def profileBinding (profile : Profiles.Profile) (route : RemoteEvaluator)
     (fallback : Option String) : IO ByteArray := do
@@ -50,7 +44,7 @@ private def validateRuntimeModes (jobsets : Array Jobset) (remote : RemoteConfig
   require (!direct.any (·.realizationPlanner.isSome))
     "a remote realizationPlanner belongs only on the planned --reconcile controller"
   validateJobsets jobsets
-  require (routes.map (·.authority)).allDistinct "configure one endpoint per evaluator authority"
+  require (routes.allDistinctBy (·.authority)) "configure one endpoint per evaluator authority"
   for evaluator in routes do
     require (validEvaluatorRoute evaluator)
       "configure a remote evaluator authority, IPv4 or DNS host, and valid port"
@@ -255,20 +249,16 @@ def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
         historyPage := service.durable.historyPage service.targets
         jobPage := service.durable.jobPage service.targets
         run := service.durable.readHistory service.targets service.readRun }
-      let storeDir := "/nix/store"
-      use { base with parityQuery := Remote.readParity base storeDir }
+      use { base with parityQuery := Remote.readParity base }
 
 /-- Validate the static route and launch bindings before a scheduled
 gateway attempts to open any of its protected histories. -/
 def validateScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig) : IO RemoteEvaluator := do
   validateJobsets jobsets
   let route ← requireSome remote.evaluator "missing scheduled evaluator"
-  require (validEvaluatorRoute route && remote.retainedEvaluators.isEmpty && !remote.readGrants)
+  require (validEvaluatorRoute route && !remote.readGrants &&
+      (remote.mode matches .ordinary (.single (some _) #[] none none) (.ordinary none)))
     "expected one exclusive scheduled gateway and IPv4 or DNS evaluator"
-  match remote.mode with
-  | .ordinary (.single (some _) #[] none none) (.ordinary none) => pure ()
-  | _ =>
-    throw (IO.userError "expected one exclusive scheduled gateway and IPv4 or DNS evaluator")
   for job in jobsets do
     discard <| profileBinding (← configuredProfile remote job) route none
   return route
@@ -284,20 +274,15 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
     (holdReader : Option (UInt64 × IO (Array (UInt64 × Nat))) := none)
     (extraRoutes : Array RemoteEvaluator := #[]) : IO Hydra.Jobset.Service := do
   let route ← validateScheduledGateway jobsets remote
-  let mut authorities : Std.ExtTreeSet String compare := ({} : Std.ExtTreeSet String compare).insert route.authority
-  for extra in extraRoutes do
-    require (validEvaluatorRoute extra && JournalAuthority.valid extra.authority &&
-        !authorities.contains extra.authority)
-      "invalid or duplicate scheduled successor evaluator route"
-    authorities := authorities.insert extra.authority
   let allRoutes := #[route] ++ extraRoutes
-  let resolve := fun job => do
-    let profile ← configuredProfile remote job
-    return (profile.key, ← profileBinding profile route none)
+  require (extraRoutes.all (fun extra => validEvaluatorRoute extra && JournalAuthority.valid extra.authority) &&
+      allRoutes.allDistinctBy (·.authority))
+    "invalid or duplicate scheduled successor evaluator route"
   let durable ← openDurable jobsets registry fun job => do
-    let (profile, journalSource) ← resolve job
+    let profile ← configuredProfile remote job
     return {
-      profile, journalSource, authority := some route.authority
+      profile := profile.key, journalSource := ← profileBinding profile route none
+      authority := some route.authority
       operation := some (← IO.getRandomBytes 32), historyEpoch := some (← freshEpoch true) }
   let durable := enroll durable
   let list := listRegistrations durable jobsets
@@ -307,11 +292,9 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
     let (scheduled, mounted) ← forRun r
     readScheduledRunAttempt allRoutes remote.reconstructionBytes scheduled
       (if historical then mounted else none) accounts recovery none r
-  let readHolds : IO (Option (Array RouteHold)) := OptionT.run do
-    let (claimant, read) ← OptionT.mk (pure holdReader)
-    let counts ← OptionT.lift read.toBaseIO
-    let raw ← OptionT.mk (pure counts.toOption)
-    OptionT.mk (pure (NamedQueue.checkedHolds #[claimant] raw))
+  let readHolds := do
+    let some (claimant, read) := holdReader | return none
+    return (← read.toBaseIO).toOption.bind (NamedQueue.checkedHolds #[claimant])
   let gateway := durable.gateway list (durable.readDetail jobsets (readRun false)) (fun _ => pure false)
   let base : Hydra.Jobset.Service := { gateway with
     steps := do return (← list).map Summary.registrationSteps
@@ -376,12 +359,9 @@ def withRemoteService (config : Config) (remote : RemoteConfig)
 
 /-- The advisory planner cannot block observation and retirement of prior
 grants. A failed pass leaves durable proposals for the next pass. -/
-private def defaultLog (message : String) : BaseIO Unit :=
-  discard <| (IO.eprintln s!"hydra-web-gateway: {message}").toBaseIO
-
 private def RemoteService.withAdmission (service : RemoteService)
     (controller : NativeAdmission.Controller) (use : IO α)
-    (log : String → BaseIO Unit := defaultLog) : IO α := do
+    (log : String → BaseIO Unit) : IO α := do
   let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)
   let task ← BaseIO.asTask (prio := .dedicated) do
     while !(← IO.checkCanceled) do

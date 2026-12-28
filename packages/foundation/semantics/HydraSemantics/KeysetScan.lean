@@ -1,5 +1,6 @@
 module
 
+public import HydraFoundation.KeysetScan
 public import Mathlib.Data.Finset.Card
 public import Mathlib.Order.Monotone.Basic
 import Mathlib.Data.Nat.Find
@@ -12,18 +13,6 @@ namespace Hydra.Semantics.KeysetScan
 section Scan
 
 variable {Row Key : Type*} [LinearOrder Key]
-
-/-- The retained rows strictly after a cursor. -/
-@[expose] public def pending (key : Row → Key) (after : Key) (history : List Row) : List Row :=
-  history.filter fun row => decide (after < key row)
-
-/-- An exact keyset page from a single ordered snapshot. -/
-@[expose] public def page (key : Row → Key) (after : Key) (limit : Nat) (visible : List Row) : List Row :=
-  (pending key after visible).take limit
-
-/-- Advance to the last confirmed key, or keep the cursor if no row was confirmed. -/
-@[expose] public def advance (key : Row → Key) (after : Key) (confirmed : List Row) : Key :=
-  (confirmed.getLast?.map key).getD after
 
 /-- Restricting a page to a fixed cut recovers its exact page at that cut even
 when a later snapshot contains additional rows above the cut. -/
@@ -146,75 +135,57 @@ public theorem take_add_filter_lt {α : Type*} (lt : α → α → Bool) (items 
 
 end RelScan
 
+/-- A natural-valued budget need only decrease on misses, and only while
+looking for the first hit. No assumptions about later reads are needed. -/
+public theorem firstWithin (delay : Nat → Nat) (hit : Nat → Prop)
+    (step : ∀ i ≤ delay 0, (∀ j < i, ¬hit j) → ¬hit i → delay (i+1) < delay i) :
+    ∃ i ≤ delay 0, hit i ∧ ∀ j < i, ¬hit j := by
+  classical
+  have bound i (prior : ∀ j < i, ¬hit j) : i + delay i ≤ delay 0 := by
+    induction i with
+    | zero => simp
+    | succ i ih =>
+      have before j (h : j < i) := prior j (Nat.lt_succ_of_lt h)
+      specialize ih before
+      have := step i (by omega) before (prior i (by omega)); omega
+  have someHit : ∃ i, hit i := by
+    by_contra! no; have := bound (delay 0 + 1) (fun i _ => no i); omega
+  have prior := fun j h => Nat.find_min someHit (m := j) h
+  exact ⟨_, (Nat.le_add_right _ _).trans (bound _ prior), Nat.find_spec someHit, prior⟩
+
 section FiniteCut
 
 variable {Key : Type*} [LinearOrder Key]
 
-/-- Count successful cursor advances at a fixed cut when the visible inventory
-changes within a finite set of possible keys. -/
-public theorem coverage_at_finite_cut (keys : Finset Key) (visible : Nat → List Key)
-    (cursor : Nat → Key) (limit : Nat → Nat)
-    (bounded : ∀ n, ∀ k ∈ visible n, k ∈ keys)
-    (ordered : ∀ n, (visible n).Pairwise (· < ·))
-    (positive : ∀ n, 0 < limit n)
-    (step : ∀ n, page id (cursor n) (limit n) (visible n) ≠ [] →
-      cursor (n + 1) = advance id (cursor n) (page id (cursor n) (limit n) (visible n))) :
-    let rows := fun n => page id (cursor n) (limit n) (visible n)
-    ∃ n ≤ keys.card, rows n = [] ∧ (∀ m < n, rows m ≠ []) ∧
-      ∀ k, cursor 0 < k → (∀ m ≤ n, k ∈ visible m) → ∃ m < n, k ∈ rows m := by
-  classical
-  intro rows
-  let remaining := fun n => keys.filter (cursor n < ·)
-  have decreases (n : Nat) (present : rows n ≠ []) :
-      (remaining (n + 1)).card < (remaining n).card := by
-    obtain ⟨k, last⟩ := Option.ne_none_iff_exists'.mp
-      (mt List.getLast?_eq_none_iff.mp present)
-    have mem : k ∈ rows n := List.mem_of_getLast? last
-    have inSuffix := List.mem_filter.mp (List.mem_of_mem_take mem)
-    have ahead : cursor n < k := of_decide_eq_true inSuffix.2
-    have next : cursor (n + 1) = k := by
-      rw [step n present]
-      change advance id (cursor n) (rows n) = k
-      simp [advance, last]
-    apply Finset.card_lt_card
-    refine ⟨fun j hj => ?_, fun sub => ?_⟩
-    · obtain ⟨bound, later⟩ := Finset.mem_filter.mp hj
-      exact Finset.mem_filter.mpr ⟨bound, ahead.trans (next ▸ later)⟩
-    · have h := (Finset.mem_filter.mp (sub (show k ∈ remaining n from
-        Finset.mem_filter.mpr ⟨bounded n k inSuffix.1, ahead⟩))).2
-      exact (lt_irrefl k) (next ▸ h)
-  have small (n : Nat) (earlier : ∀ m < n, rows m ≠ []) :
-      n + (remaining n).card ≤ keys.card := by
-    induction n with
-    | zero => simpa [remaining] using Finset.card_filter_le keys (cursor 0 < ·)
-    | succ n ih =>
-      have := decreases n (earlier n (Nat.lt_succ_self n))
-      specialize ih (fun m lt => earlier m (Nat.lt_succ_of_lt lt))
-      omega
-  have ends : ∃ n, rows n = [] := by
-    by_contra! all
-    have := small (keys.card + 1) (fun m _ => all m)
-    omega
-  let n := Nat.find ends
-  have empty : rows n = [] := Nat.find_spec ends
-  have earlier : ∀ m < n, rows m ≠ [] := fun m h => Nat.find_min ends h
-  refine ⟨n, by have := small n earlier; omega, empty, earlier, ?_⟩
-  intro k ahead stays
-  by_contra! missed
-  have before (m : Nat) (le : m ≤ n) : cursor m < k := by
-    induction m with
-    | zero => exact ahead
-    | succ m ih =>
-      have seen : k ∈ pending id (cursor m) (visible m) :=
-        List.mem_filter.mpr ⟨stays m (by omega), decide_eq_true (ih (by omega))⟩
-      rw [confirmed_prefix id _ _ (rows m) (ordered m) (List.take_prefix ..),
-        List.mem_append] at seen
-      rw [step m (earlier m le)]
-      exact of_decide_eq_true (List.mem_filter.mp (seen.resolve_left (missed m le))).2
-  have suffix := (List.take_eq_nil_iff.mp empty).resolve_left (positive n).ne'
-  have seen : k ∈ pending id (cursor n) (visible n) :=
-    List.mem_filter.mpr ⟨stays n le_rfl, decide_eq_true (before n le_rfl)⟩
-  simp [suffix] at seen
+/-- One nonempty page spends at least one key from the remaining budget. -/
+public theorem decreases {keys : Finset Key} {after next : Key}
+    (ahead : after < next) (mem : next ∈ keys) :
+    (keys.filter (next < ·)).card < (keys.filter (after < ·)).card := by
+  refine Finset.card_lt_card ⟨fun j hj => ?_, fun sub => ?_⟩
+  · obtain ⟨bound, later⟩ := Finset.mem_filter.mp hj
+    exact Finset.mem_filter.mpr ⟨bound, ahead.trans later⟩
+  · exact (lt_irrefl next) (Finset.mem_filter.mp (sub (Finset.mem_filter.mpr ⟨mem, ahead⟩))).2
+
+public theorem moved {keys : Finset Key} {after next : Key} {limit : Nat} {visible : List Key}
+    (bounded : ∀ k ∈ visible, k ∈ keys) (present : page id after limit visible ≠ [])
+    (step : next = advance id after (page id after limit visible)) :
+    after < next ∧ next ∈ keys := by
+  obtain ⟨k, last⟩ := Option.ne_none_iff_exists'.mp (mt List.getLast?_eq_none_iff.mp present)
+  have hit := List.mem_filter.mp (List.mem_of_mem_take (List.mem_of_getLast? last))
+  rw [step, advance, last]
+  exact ⟨of_decide_eq_true hit.2, bounded k hit.1⟩
+
+/-- A visible target not taken by this page is still strictly ahead. -/
+public theorem miss {after target : Key} {limit : Nat} {visible : List Key}
+    (ordered : visible.Pairwise (· < ·)) (positive : 0 < limit)
+    (ahead : after < target) (seen : target ∈ visible) (absent : target ∉ page id after limit visible) :
+    page id after limit visible ≠ [] ∧ advance id after (page id after limit visible) < target := by
+  have pendingHit : target ∈ pending id after visible := List.mem_filter.mpr ⟨seen, decide_eq_true ahead⟩
+  refine ⟨fun empty => ?_, ?_⟩
+  · exact List.ne_nil_of_mem pendingHit ((List.take_eq_nil_iff.mp empty).resolve_left positive.ne')
+  · rw [confirmed_prefix id _ _ (page id after limit visible) ordered (List.take_prefix ..),
+      List.mem_append] at pendingHit
+    exact of_decide_eq_true (List.mem_filter.mp (pendingHit.resolve_left absent)).2
 
 /-- A sweep round, possibly observed from the middle. -/
 public structure Sweep (Key : Type*) [LinearOrder Key] where
@@ -242,30 +213,41 @@ namespace Sweep
 @[expose] public def rows (s : Sweep Key) (n : Nat) : List Key :=
   page id (s.cursor n) (s.limit n) (s.visible n)
 
-private theorem rank (s : Sweep Key) (n : Nat) (prior : ∀ i < n, s.rows i ≠ []) :
-    s.cursor 0 ≤ s.cursor n ∧
-      n ≤ (s.possible.filter fun k => s.cursor 0 < k ∧ k ≤ s.cursor n).card := by
+/-- All calls before the first hit advance without skipping the target. -/
+private theorem unseen (s : Sweep Key) (target : Key) (start : s.cursor 0 < target)
+    (n : Nat) (stays : ∀ i < n, s.cursor i < target → target ∈ s.visible i)
+    (absent : ∀ i < n, target ∉ s.rows i) : s.cursor n < target := by
   induction n with
-  | zero => exact ⟨le_rfl, Nat.zero_le _⟩
-  | succ n ih =>
-    obtain ⟨start, size⟩ := ih (fun i lt => prior i (Nat.lt_succ_of_lt lt))
-    have nonempty := prior n (Nat.lt_succ_self n)
-    obtain ⟨k, last⟩ := Option.ne_none_iff_exists'.mp
-      (mt List.getLast?_eq_none_iff.mp nonempty)
-    have mem : k ∈ s.rows n := List.mem_of_getLast? last
-    have hit := List.mem_filter.mp (List.mem_of_mem_take mem)
-    have later : s.cursor n < k := of_decide_eq_true hit.2
-    have next : s.cursor (n + 1) = k := by
-      rw [s.step n nonempty]
-      change advance id (s.cursor n) (s.rows n) = k
-      simp [advance, last]
-    rw [next]
-    refine ⟨start.trans later.le, Nat.succ_le_of_lt (size.trans_lt (Finset.card_lt_card ?_))⟩
-    refine ⟨fun j hj => ?_, fun sub => ?_⟩
-    · obtain ⟨ok, lo, hi⟩ := Finset.mem_filter.mp hj
-      exact Finset.mem_filter.mpr ⟨ok, lo, hi.trans later.le⟩
-    · exact later.not_ge (Finset.mem_filter.mp (sub (Finset.mem_filter.mpr
-        ⟨s.bounded n k hit.1, start.trans_lt later, le_rfl⟩))).2.2
+  | zero => exact start
+  | succ i ih =>
+    specialize ih (fun j h => stays j (Nat.lt_succ_of_lt h)) (fun j h => absent j (Nat.lt_succ_of_lt h))
+    have h := miss (s.ordered i) (s.positive i) ih (stays i (by omega) ih) (absent i (by omega))
+    exact s.step i h.1 ▸ h.2
+
+end Sweep
+
+/-- Count successful cursor advances at a fixed cut when the visible inventory
+changes within a finite set of possible keys. -/
+public theorem coverage_at_finite_cut (keys : Finset Key) (visible : Nat → List Key)
+    (cursor : Nat → Key) (limit : Nat → Nat)
+    (bounded : ∀ n, ∀ k ∈ visible n, k ∈ keys)
+    (ordered : ∀ n, (visible n).Pairwise (· < ·))
+    (positive : ∀ n, 0 < limit n)
+    (step : ∀ n, page id (cursor n) (limit n) (visible n) ≠ [] →
+      cursor (n + 1) = advance id (cursor n) (page id (cursor n) (limit n) (visible n))) :
+    let rows := fun n => page id (cursor n) (limit n) (visible n)
+    ∃ n ≤ (keys.filter (cursor 0 < ·)).card, rows n = [] ∧ (∀ m < n, rows m ≠ []) ∧
+      ∀ k, cursor 0 < k → (∀ m ≤ n, k ∈ visible m) → ∃ m < n, k ∈ rows m := by
+  let s : Sweep Key := ⟨keys, visible, cursor, limit, bounded, ordered, positive, step⟩
+  intro rows
+  obtain ⟨n, le, empty, prior⟩ := firstWithin (fun i => (keys.filter (cursor i < ·)).card)
+    (fun i => rows i = []) fun i _ _ ne => (moved (bounded i) ne (step i ne)).elim decreases
+  refine ⟨n, le, empty, prior, fun k ahead stays => ?_⟩
+  by_contra! absent
+  have before := s.unseen k ahead n (fun i h _ => stays i h.le) absent
+  exact (miss (ordered n) (positive n) before (stays n le_rfl) (by change k ∉ rows n; simp [empty])).1 empty
+
+namespace Sweep
 
 /-- Count nonempty pages when the first empty suffix of the current round
 immediately starts the next round. -/
@@ -276,54 +258,23 @@ public theorem held_revisit (old fresh : Sweep Key) (target : Key)
       (∀ i < m, fresh.rows i ≠ []) ∧ target ∈ fresh.rows m ∧
       n + m ≤ (old.possible.filter (old.cursor 0 < ·)).card +
         (fresh.possible.filter (· < target)).card := by
-  obtain ⟨n, _, empty, prior, _⟩ := coverage_at_finite_cut old.possible old.visible old.cursor
+  obtain ⟨n, le, empty, prior, _⟩ := coverage_at_finite_cut old.possible old.visible old.cursor
     old.limit old.bounded old.ordered old.positive old.step
-  let seen := fun i => if fresh.cursor i < target then fresh.visible i else [target]
-  have after (i : Nat) (h : ¬ fresh.cursor i < target) :
-      page id (fresh.cursor i) (fresh.limit i) (seen i) = [] := by
-    simp [seen, h, page, pending]
-  have bounded : ∀ i, ∀ k ∈ seen i, k ∈ fresh.possible := by
-    intro i k mem
-    by_cases h : fresh.cursor i < target
-    · exact fresh.bounded i k (by simpa [seen, h] using mem)
-    · have : k = target := by simpa [seen, h] using mem
-      exact this.symm ▸ fresh.bounded 0 target (stays 0 start)
-  obtain ⟨endAt, _, _, before, cover⟩ := coverage_at_finite_cut fresh.possible seen fresh.cursor
-    fresh.limit bounded (by intro i; unfold seen; split; exact fresh.ordered i; simp)
-    fresh.positive (by
-      intro i present
-      have h := of_not_not (mt (after i) present)
-      simp only [seen, h, ↓reduceIte] at present ⊢
-      exact fresh.step i present)
-  obtain ⟨m, lt, hit⟩ := cover target start (by
-    intro i _
-    unfold seen
-    split
-    · exact stays i ‹_›
-    · simp)
-  have ahead : fresh.cursor m < target :=
-    of_decide_eq_true (List.mem_filter.mp (List.mem_of_mem_take hit)).2
-  have earlier : ∀ i < m, fresh.rows i ≠ [] := by
-    intro i hi
-    have present := before i (hi.trans lt)
-    have h := of_not_not (mt (after i) present)
-    simpa [seen, h, Sweep.rows] using present
-  refine ⟨n, m, empty, prior, earlier, by simpa [seen, ahead, Sweep.rows] using hit,
-    Nat.add_le_add ((old.rank n prior).2.trans (Finset.card_le_card ?_))
-      ((fresh.rank m earlier).2.trans (Finset.card_le_card ?_))⟩
-  · intro k hk
-    obtain ⟨mem, lo, _⟩ := Finset.mem_filter.mp hk
-    exact Finset.mem_filter.mpr ⟨mem, lo⟩
-  · intro k hk
-    obtain ⟨mem, _, hi⟩ := Finset.mem_filter.mp hk
-    exact Finset.mem_filter.mpr ⟨mem, hi.trans_lt ahead⟩
+  let earlier := fresh.possible.filter (· < target)
+  have progress i (before : ∀ j < i, target ∉ fresh.rows j) (absent : target ∉ fresh.rows i) :=
+    let ahead := fresh.unseen target start i (fun j _ => stays j) before
+    miss (fresh.ordered i) (fresh.positive i) ahead (stays i ahead) absent
+  obtain ⟨m, bound, seen, before⟩ := firstWithin (fun i => (earlier.filter (fresh.cursor i < ·)).card)
+      (fun i => target ∈ fresh.rows i) fun i _ before absent => by
+    obtain ⟨nonempty, lt⟩ := progress i before absent
+    have step := fresh.step i nonempty
+    obtain ⟨ahead, mem⟩ := moved (fresh.bounded i) nonempty step
+    exact decreases ahead (Finset.mem_filter.mpr ⟨mem, step ▸ lt⟩)
+  exact ⟨n, m, empty, prior, fun i h => (progress i (fun j hj => before j (hj.trans h)) (before i h)).1,
+    seen, Nat.add_le_add le (bound.trans (earlier.card_filter_le _))⟩
 
 end Sweep
 
 end FiniteCut
-
-section Counterexamples
-
-end Counterexamples
 
 end Hydra.Semantics.KeysetScan

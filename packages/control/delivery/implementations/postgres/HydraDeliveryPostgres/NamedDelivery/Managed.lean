@@ -28,12 +28,12 @@ local notation "Proposal" => ResourceReservedPostgres.Decision.Call
 A successful assignment alone supplies no evidence of quiescence. -/
 public def retired (pool : WarmPool.Postgres.Managed.Pool) (h : Control.DispatchHandle) :
     IO (WorkerInstance × Recovery.Quiescence) := do
-  unless (← pool.journal.read h.key h.dispatch) == .retiredClaimed do
+  unless (← pool.journal.read h) == .retiredClaimed do
     throw (IO.userError "managed launch has not retired")
   let some journal := pool.journal.managed | throw (IO.userError "missing managed journal")
-  let some claim ← journal.read h.key h.dispatch | throw (IO.userError "missing original claim")
+  let some claim ← journal.read h | throw (IO.userError "missing original claim")
   let some evidence := claim.quiescence | throw (IO.userError "missing original drain evidence")
-  let some actor ← pool.readInstance h.key h.dispatch claim.identity
+  let some actor ← pool.readInstance h claim.identity
     | throw (IO.userError "missing assigned worker instance")
   return (actor, ⟨claim.identity, evidence⟩)
 
@@ -48,7 +48,7 @@ public structure Original where
   /-- Winning assignment number (0 initially, or successor after unused retirement). -/
   assignment : Authorized.Assignment
   /-- Checked receipt indexed by the exact winning dispatch. -/
-  receipt : NativeResult.Receipt (ManagedObservation.dispatch proposal assignment) .named
+  receipt : NativeResult.Receipt (proposal.handle assignment) .named
   /-- Worker assigned to that exact managed occurrence. -/
   actor : WorkerInstance
   /-- Quiescence recorded on retirement. -/
@@ -68,7 +68,7 @@ public def original (reader : ScheduledObservation.Reader) (trigger : Scheduled.
   let some receipt ← ManagedObservation.readResult (fun h b => NativeResult.read h b .named)
       reader.results item proposal assignment
     | throw (IO.userError "missing successful managed terminal receipt")
-  let (actor, quiet) ← retired pool (ManagedObservation.dispatch proposal assignment)
+  let (actor, quiet) ← retired pool (proposal.handle assignment)
   return ⟨item, proposal, assignment, receipt, actor, quiet⟩
 
 private def exportOriginal (o : Original) (q : Publication.Query) (offer : Issue.Offer)
@@ -94,7 +94,7 @@ private def exportOriginal (o : Original) (q : Publication.Query) (offer : Issue
     let prior : Issuance.Stored ← Command.readExact binding
     let some winner := prior.winner? | throw (IO.userError "missing managed issuance winner")
     let order ← IO.ofExcept (Issue.assemble c.job c.output c winner destination source prior.order.receipt)
-    unless prior.registration? == some registration && Publication.handle winner == q.winner &&
+    unless prior.registration? == some registration && winner.handle == q.winner &&
         order == prior.order && Publication.Managed.permits o.receipt.result.artifact order do
       throw (IO.userError "changed managed issuance event")
   Issuance.run file (if replay then none else some (request, first)) fun expected _ => do

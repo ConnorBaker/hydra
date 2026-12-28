@@ -93,9 +93,9 @@ def main (args : List String) : IO Unit := do
       let .ok (.binding .bound) ← client.send h .bind | throw (IO.userError "bind failed")
       let why := IO.userError "interrupted Start"
       lost (Client.viaGrpc (fun _ _ _ => throw why) route.scope) h
-      require ((← controller.journal.read h.key h.dispatch) == .unrecorded &&
+      require ((← controller.journal.read h) == .unrecorded &&
         (← read actor h identity).isNone && (← launches.get) == 0 &&
-        !(← physical.observesUnjoinedAdmission ⟨h.key, h.dispatch⟩)) "pre-send cut launched work"
+        !(← physical.observesUnjoinedAdmission h)) "pre-send cut launched work"
       let captured ← IO.mkRef (none : Option _root_.Grpc.CallResult)
       let masked := Client.viaGrpc (fun service method bytes => do
         captured.set (some (← call service method bytes))
@@ -107,17 +107,17 @@ def main (args : List String) : IO Unit := do
       let retry ← Managed.reopen tx fleet 19
       let .granted recovered ← recover retry.store proposal | throw (IO.userError "lost grant after Start")
       let some journal := retry.journal.managed | throw (IO.userError "missing managed journal")
-      let some permission ← journal.read h.key h.dispatch | throw (IO.userError "missing permission")
+      let some permission ← journal.read h | throw (IO.userError "missing permission")
       require (permission.identity == identity && permission.quiescence.isNone)
         "replacement read a different occurrence or a premature join"
       for _ in [:200] do
         if (← running.get).isSome then break
         IO.sleep 10
       require (recovered.handle == h && (← running.get) == some h &&
-        (← retry.journal.read h.key h.dispatch) == .claimed &&
+        (← retry.journal.read h) == .claimed &&
         (← retry.store.held).contains (h.key, 0) &&
-        (← retry.readInstance h.key h.dispatch identity) == some actor &&
-        (← physical.observesUnjoinedAdmission ⟨h.key, h.dispatch⟩)) "lost or crossed the launch"
+        (← retry.readInstance h identity) == some actor &&
+        (← physical.observesUnjoinedAdmission h)) "lost or crossed the launch"
       let changed := {h with dispatch.operation := 9}
       let generation := {h with key.generation := 1}
       require (action.identity changed == identity && action.identity generation != identity)

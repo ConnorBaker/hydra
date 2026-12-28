@@ -4,9 +4,7 @@ public import HydraSqlPostgres.Transaction
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryStorage.JobsetRunRegistry
-import HydraSqlApi.Batch
 import HydraSqlApi.Identifier
-import HydraSqlApi.Reply
 import HydraSqlPostgres.Codec
 
 /-! Jobset run registration in PostgreSQL. -/
@@ -83,7 +81,6 @@ private def dialect : RegistrySqlDialect where
   engine := "PostgreSQL"
   table := "hydra_jobset_run_registry.runs"
   triggerCol := "trigger_id"
-  blob := blob
   equalBytes := equalBytes
   runColumns := runColumns
   entryColumns := entryColumns
@@ -154,19 +151,6 @@ public def byInvocationUsing (read : String → IO String) (invocation : UInt64)
     IO (Option (ByteArray × Run ByteArray ByteArray)) :=
   dialect.byInvocationUsing (readGuarded read allocation) invocation
 
-private def lookup (execute : Transaction) (scope trigger : ByteArray) : IO (Option (Run ByteArray ByteArray)) := do
-  parseLookup (← execute (dialect.lookupSql scope trigger) true)
-private def latest (execute : Transaction) (scope : ByteArray) :=
-  dialect.scopeReadUsing (execute · true) parseLatest scope "ORDER BY invocation DESC LIMIT 1"
-private def inventory (execute : Transaction) (scope : ByteArray) :=
-  dialect.scopeReadUsing (execute · true) parseInventory scope "ORDER BY invocation"
-private def inventoryScopes (execute : Transaction) (scopes : Array ByteArray) :=
-  dialect.inventoryScopesUsing (execute · true) scopes
-private def page (execute : Transaction) (scope : ByteArray) (after : UInt64) (limit : Nat) :=
-  if limit == 0 || after ≥ JobsetRunRegistrySql.maxSignedInvocation then return #[]
-  else dialect.scopeReadUsing (execute · true) parseInventory scope
-    s!"AND invocation > {after} ORDER BY invocation LIMIT {min limit maxPageSize}"
-
 private def openConfigured (execute : Transaction) (allocation : Option Assignment) (bootstrap := true) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
   let expected := expectedAllocation allocation
@@ -174,16 +158,8 @@ private def openConfigured (execute : Transaction) (allocation : Option Assignme
   let setup := if bootstrap then schema ++ (allocation.map pin).getD "" else ""
   unless (← execute (setup ++ verify) (!bootstrap)).isEmpty do
     throw (IO.userError "invalid schema reply from PostgreSQL jobset run registry")
-  let checked : Transaction := fun sql readOnly => execute (verify ++ sql) readOnly
-  return {
-    ensure := ensure execute expected
-    lookup := lookup checked
-    latest := latest checked
-    inventory := inventory checked
-    inventoryScopes? := some (inventoryScopes checked)
-    pageCeiling := some ⟨maxPageSize, by decide⟩
-    page := page checked
-  }
+  let checked := fun sql => execute (verify ++ sql) true
+  return dialect.mkRegistry checked (ensure execute expected)
 
 /-- Open a dedicated invocation namespace through the PostgreSQL transaction port. -/
 public def openWith (execute : Transaction) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=

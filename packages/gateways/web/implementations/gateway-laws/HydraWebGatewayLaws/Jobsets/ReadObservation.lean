@@ -321,13 +321,11 @@ public theorem selected_history {project jobset epoch : String} {id : Nat} {deta
         receipt.binding.selections requests c = .ok detail.run.builds d := by
   obtain ⟨_, _, _, rows, r, receipt, shown, page, firstPage, inv, epoch, seen, rfl⟩ := DurableService.history_iff.mp read
   have observedRun := seen
-  obtain ⟨observed, all, u, v, started, a, _, _, _, _, read, clock, hbranch, hfin⟩ :=
+  obtain ⟨observed, all, u, v, started, a, _, d, _, _, read, clock, hbranch, hfin⟩ :=
     RemoteService.readRun_unscheduled_builds direct seen
   unfold readUnscheduledPending at hbranch; rw [installed] at hbranch
-  obtain ⟨⟨runtime, store⟩, b, opened, hbranch⟩ := EIO.bind_ok hbranch
-  obtain ⟨requests, c, mappedRequests, hbranch⟩ := EIO.bind_ok hbranch
-  obtain ⟨builds, d, selected, done⟩ := EIO.bind_ok hbranch
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+  peel_eio at hbranch
+  obtain ⟨⟨runtime, store⟩, b, opened, requests, c, mappedRequests, builds, selected, rfl⟩ := hbranch
   refine ⟨rows, r, receipt, shown, all, u, v, started, runtime, store, a, b, observed, requests, c, d,
     page, firstPage, inv, epoch, observedRun, rfl, read, clock, opened, mappedRequests, ?_, ?_⟩
   · apply (mapped mappedRequests).imp; rintro ⟨intent, key⟩ request ⟨x, y, call⟩

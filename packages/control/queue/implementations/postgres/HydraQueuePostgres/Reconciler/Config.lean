@@ -10,6 +10,7 @@ public import HydraQueuePostgres.NamedEvaluationConsumer.Retry
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 public import HydraSqlPostgres.Service
+public import HydraWorker.Control
 public import HydraWorker.ReservationScope.Core
 public import HydraWorkerRecovery.TerminationEvidence
 
@@ -55,15 +56,9 @@ structure RetryConfig extends Route where
   joinDirectory : System.FilePath
   deriving FromJson
 
-structure RetryInstruction where
+structure RetryInstruction extends handle : Agent.Control.DispatchHandle where
   action : String
   ledgerHistory : String
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
-  claimant : UInt64
-  descriptor : String
-  assignment : Nat
   nextAttempt : UInt64
   nextOperation : UInt64
   nextToken : Hydra.Hex.HexBytes
@@ -85,7 +80,7 @@ def RetryInstruction.intent (command : RetryInstruction) (config : RetryConfig) 
       command.nextToken.bytes.size == 32 &&
       (IetsJournal.commandNonce? command.unit).isSome && 0 < command.exitCode && command.exitCode < UInt32.size do
     throw "invalid evaluator retry instruction or deployment pin"
-  let original : GrantCall := ⟨⟨command.request, 0⟩, command.operation, ⟨command.claimant, none, command.descriptor⟩⟩
+  let original : GrantCall := ⟨command.key, command.operation, ⟨command.claimant, none, command.descriptor⟩⟩
   let prior ← NamedCapacity.interpret original.request.descriptor
   unless prior.authority == config.authority && prior.attempt == ⟨command.request, 0⟩ && prior.requiresAuthority do
     throw "retry instruction does not match the selected protected evaluator"
@@ -197,7 +192,7 @@ structure SuccessorPolicy where
   repair : Bool := true
   autoSelect : Bool := false
   autoSettle : Bool := false
-  deriving DecidableEq, Hydra.Config.StrictFromJson
+  deriving DecidableEq, Hydra.Config.ClosedFromJson
 
 def decodeSuccessorPolicy (json : Json) : Except String (Option SuccessorPolicy) := do
   let obj ← json.getObj?

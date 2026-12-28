@@ -9,7 +9,7 @@ open Hydra.Protocol.WorkerControl (Evidence)
 
 /-- A decoded historical result agrees with the selected named output
 and any known path in the exact grant. -/
-private theorem Receipt.selected_output {handle : Dispatch} {mode : DescriptorMode}
+private theorem Receipt.selected_output {handle : Control.DispatchHandle} {mode : DescriptorMode}
     (receipt : Receipt handle mode) {expected : LaunchDescriptor.Expected}
     (decoded : mode.decode handle.dispatch.descriptor = .ok expected) :
     receipt.result.derivationPath = expected.derivationPath ∧
@@ -24,7 +24,7 @@ private theorem Receipt.selected_output {handle : Dispatch} {mode : DescriptorMo
   exact agrees.symm
 
 /-- Extract the selection from a receipt in the exact descriptor mode. -/
-public theorem Receipt.known_output {handle : Dispatch} (receipt : Receipt handle)
+public theorem Receipt.known_output {handle : Control.DispatchHandle} (receipt : Receipt handle)
     {expected : LaunchDescriptor.Expected}
     (decoded : LaunchDescriptor.decode handle.dispatch.descriptor = .ok expected) :
     receipt.result.derivationPath = expected.derivationPath ∧

@@ -21,12 +21,13 @@ import HydraCompletionSQLiteLaws.Store
 
 namespace HydraManagedNixEvidenceTest
 
+open Hydra.Agent.Control (DispatchHandle)
 open Hydra Hydra.Agent
 open Hydra.Agent.Grpc
 open Hydra.Completion
 open Hydra.Evaluator.Grpc (Endpoint)
 
-private abbrev Ledger := ReservedEvidenceStore UInt64 UInt64 String ByteArray
+private abbrev Ledger := ReservedStore (Decision := Evidenced.Decision ByteArray)
 
 private def profile := "dynamic-managed"
 private def key : Key := ⟨11, 0⟩
@@ -86,7 +87,7 @@ private def awaitEvidence (send : Command → IO Reply) (expected : Evidence) : 
   throw (IO.userError "the managed execution did not return its checked result")
 
 namespace Demand
-export Hydra.Agent.NixExecutionBoundary.NamedDemand (Work Local encode readReference openSession subject confirm)
+export Hydra.Agent.NixExecutionBoundary.NamedDemand (Work Local encode readReference openSession Subject confirm)
 end Demand
 
 private def joint (mode : String) (sqlite state : System.FilePath) (drv : String)
@@ -124,13 +125,13 @@ private def joint (mode : String) (sqlite state : System.FilePath) (drv : String
   let some original ← session.retained h | throw (IO.userError "missing independent protected terminal")
   let other := { h with dispatch := { h.dispatch with operation := 1 } }
   unless (← session.retained other).isNone &&
-      (Demand.readReference (Demand.subject session.origin session.directory.name other)
+      (Demand.readReference ⟨other, session.origin, session.directory.name⟩
         original.reference).isNone do
     throw (IO.userError "wrong operation recovered the same occurrence")
   if mode == "changed" then
     let .error cause ← (session.complete h original.reference).toBaseIO | throw (IO.userError "expected changed root rejection")
     unless cause.toString.contains "missing references or changed root identities" do throw cause
-    expect "changed NAR leaves decision pending" (← ledger.readStatus key) .pending
+    expect "changed NAR leaves decision pending" (← ledger.read key).status .pending
     held ledger key
     return
   unless mode == "complete" do throw (IO.userError "unknown joint test mode")
@@ -283,7 +284,7 @@ private def jointRpc (mode : String) (port : UInt16) (sqlite state : System.File
       | _ => throw (IO.userError "joint advance refused")
     throw (IO.userError "joint result not observed")
   let bytes ← IO.FS.readBinFile file
-  let owner := Demand.subject (lineage.domain, history) boundary.name h
+  let owner : Demand.Subject := ⟨h, (lineage.domain, history), boundary.name⟩
   let some [dev, output] := Demand.readReference owner bytes | throw (IO.userError "bad selection")
   let q : Joint.Request := ⟨route, h, .retain bytes⟩
   let token ← IO.getRandomBytes 32
@@ -294,7 +295,7 @@ private def jointRpc (mode : String) (port : UInt16) (sqlite state : System.File
   | "commit" =>
     let changed := (Lean.toJson (owner, [{ dev with narSize := dev.narSize + 1 }, output])).compress.toUTF8
     let .refused ← call (.commit changed) | throw (IO.userError "accepted changed root")
-    expect "still pending" (← ledger.readStatus key) .pending
+    expect "still pending" (← ledger.read key).status .pending
     let .accepted _ ← call (.commit bytes) | throw (IO.userError "commit refused")
     let .terminal (.succeeded recorded) ← ledger.read key | throw (IO.userError "not committed")
     expect "exact ledger result" recorded.data bytes.data
@@ -374,7 +375,7 @@ def run (args : List String) : IO Unit := do
       (.observation (some ⟨.active, none⟩))
     expect "cannot accept a result before join" (← send (.complete artifact)) (.completion .noReply)
     expect "cannot release live capacity" (← send .settle) (.settlement .busy)
-    expect "the original logical decision is still pending" (← ledger.readStatus key) .pending
+    expect "the original logical decision is still pending" (← ledger.read key).status .pending
     expect "a second grant cannot use the held slot" (← grant ledger waiting descriptor)
       .reservationRefused
     held ledger key
@@ -401,7 +402,7 @@ def run (args : List String) : IO Unit := do
     expect "recover exact whole-attempt evidence" (← send .confirmQuiescence) (.phase (some .quiescent))
     let launches ← Recovery.openEvidenceSQLite sqlite database
     let some managed := launches.managed | throw (IO.userError "expected a managed launch journal")
-    let some claim ← managed.read handle.key handle.dispatch
+    let some claim ← managed.read handle
       | throw (IO.userError "expected the original launch claim")
     expect "persist the whole-action receipt" claim.quiescence (some "whole-action-joined")
     expect "settle the exact held occurrence" (← send .settle) (.settlement (.settled true))

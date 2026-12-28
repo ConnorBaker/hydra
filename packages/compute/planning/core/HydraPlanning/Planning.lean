@@ -125,9 +125,18 @@ private def invoke {OperationId Claimant Descriptor PlannerError : Type}
   let incumbent ← match ← ExceptT.lift (request offers.snapshot) with
     | .error cause => throw (.plannerRejected cause)
     | .ok incumbent => pure incumbent
-  let some compare := refine | return (incumbent, none)
   if let .error reason := offers.snapshot.validate incumbent then throw (.invalidPlan reason)
-  return (← compare offers incumbent).result
+  -- Advice.result_refines carries hard validation through every comparison.
+  match refine with
+  | none => return (incumbent, none)
+  | some compare => return (← compare offers incumbent).result
+
+private def bindSelection {OperationId Claimant Descriptor PlannerError : Type}
+    (offers : Offers OperationId Claimant Descriptor) (choice : Snapshot.Selection) :
+    Except (Error PlannerError) (BoundSelection OperationId Claimant Descriptor) :=
+  match offers.callFor choice.requestId choice.alternative.id with
+  | none => .error (.missingBinding choice.requestId choice.alternative.id)
+  | some call => .ok ⟨choice, call.val, call.property⟩
 
 /-- Send one observed snapshot, validate the whole reply against it, and return
 the corresponding original calls in reply order. Admission still applies the
@@ -141,13 +150,7 @@ public def candidates {OperationId Claimant Descriptor PlannerError : Type}
     BaseIO (Except (Error PlannerError) (Array (Call OperationId Claimant Descriptor))) := do
   let started ← if observe.isSome then IO.monoMsNow else pure 0
   let reply := (← (invoke offers request refine).toBaseIO).mapError Error.plannerIO |>.bind id
-  let interpreted : Except (Error PlannerError) (Array (BoundSelection OperationId Claimant Descriptor)) := do
-    let (plan, _) ← reply
-    (Snapshot.validate offers.snapshot plan).mapError .invalidPlan
-    plan.selected.mapM fun selection =>
-      match offers.callFor selection.requestId selection.alternative.id with
-      | none => .error (.missingBinding selection.requestId selection.alternative.id)
-      | some call => .ok ⟨selection, call.val, call.property⟩
+  let interpreted := reply.bind fun (plan, _) => plan.selected.mapM (bindSelection offers)
   if let some observer := observe then
     let elapsed := (← IO.monoMsNow) - started
     let effect := match interpreted with

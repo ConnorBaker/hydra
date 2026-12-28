@@ -90,7 +90,7 @@ private def retireTerminal (sqlite database : System.FilePath) (id : Identity)
   require ((← log.get) == #[bindEvent, revokeEvent, event .confirmQuiescence (.phase (some .stopping))])
     "unconfirmed retirement did not stop at the exact confirmation"
   assertHeld
-  let .retiredClaimed ← journal.read h.key h.dispatch
+  let .retiredClaimed ← journal.read h
     | throw (IO.userError "a claimed launch did not retain its retirement record")
   log.set #[]
   quiet.set true

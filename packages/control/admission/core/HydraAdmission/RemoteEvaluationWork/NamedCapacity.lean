@@ -84,9 +84,7 @@ def settleSupersededWithPolicy (decode : ExecutionDecoder) (store : Store)
     if !enablePrelaunch then return .awaitingQuiescence evidence
   unless enablePrelaunch do return .open
   let .bound route _ := checked | return .open
-  let some winner ← store.winnerWhileHeld call.key
-      ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩
-    | return .open
+  let some winner ← store.winnerWhileHeld (call.handle assignment) | return .open
   unless assignment < winner.assignment && winner.operation != call.operation do return .open
   let successor ← match interpret winner.descriptor with
     | .ok decoded => pure decoded

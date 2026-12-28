@@ -146,129 +146,113 @@ public theorem record_survives_steps (h : Hom State Key Request Receipt) {before
 
 end Hom
 
-section BoundedAllocator
 namespace BoundedAllocator
 
-public structure State (Key Request Receipt : Type*) where
+/-- A cursor and the immutable rows allocated before it. The native row is
+also the receipt: a retry observes all its fields, not the new candidate. -/
+public structure State (Key Row : Type*) where
+  history : Key → Option Row
   next : Nat
-  records : Map Key Request Receipt
 
-public inductive Outcome (Receipt : Type*) where
-  | fresh (receipt : Receipt) | replay (receipt : Receipt) | conflict | exhausted
-  deriving DecidableEq, Repr
+variable {Key Row Request : Type*}
 
-variable {Key Request Receipt : Type*}
+@[expose] public def empty (first : Nat) : State Key Row := ⟨fun _ => none, first⟩
 
-@[expose] public def empty (first : Nat) : State Key Request Receipt := ⟨first, WithReceipts.empty⟩
+/-- All allocations precede the cursor. Equal allocated keys identify the same
+origin. Equality of the whole key can be stricter than equality of its number. -/
+@[expose] public def Valid (idOf : Row → Nat) (s : State Key Row)
+    (sameKey : Row → Row → Prop := fun a b => idOf a = idOf b) : Prop :=
+  (∀ k r, s.history k = some r → idOf r < s.next) ∧
+  (∀ k₁ k₂ r₁ r₂, s.history k₁ = some r₁ → s.history k₂ = some r₂ → sameKey r₁ r₂ → k₁ = k₂)
 
-@[expose] public def allocate [DecidableEq Key] [DecidableEq Request]
-    (state : State Key Request Receipt) (bound : Nat) (key : Key) (request : Request)
-    (mkReceipt : (n : Nat) → n < bound → Receipt) : Outcome Receipt × State Key Request Receipt :=
-  let (outcome, records') :=
-    replayOrGuard state.records key request (state.next < bound)
-      (fun room => mkReceipt state.next room)
-  match outcome with
-  | .fresh receipt => (.fresh receipt, ⟨state.next.succ, records'⟩)
-  | .replay receipt => (.replay receipt, state)
-  | .conflict => (.conflict, state)
-  | .rejected => (.exhausted, state)
+public theorem valid_empty (idOf : Row → Nat) (sameKey : Row → Row → Prop) (first : Nat) :
+    Valid idOf (empty first : State Key Row) sameKey := by simp [Valid, empty]
 
-@[expose] public def ValidRel (idOf : Receipt → Nat) (sameKey : Receipt → Receipt → Prop)
-    (state : State Key Request Receipt) : Prop :=
-  (∀ key rec, state.records key = some rec → idOf rec.receipt < state.next) ∧
-  (∀ k₁ k₂ r₁ r₂, state.records k₁ = some r₁ → state.records k₂ = some r₂ → sameKey r₁.receipt r₂.receipt → k₁ = k₂)
-
-@[expose] public def Valid (idOf : Receipt → Nat) (state : State Key Request Receipt) : Prop :=
-  ValidRel idOf (fun a b => idOf a = idOf b) state
-
-public theorem valid_empty (idOf : Receipt → Nat) (first : Nat) :
-    Valid idOf (empty first : State Key Request Receipt) := by simp [Valid, ValidRel, empty, WithReceipts.empty]
-
+section Allocation
 variable [DecidableEq Key] [DecidableEq Request]
 
-public theorem allocate_fresh {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
-    {mkReceipt : (n : Nat) → n < bound → Receipt} (unseen : state.records key = none) (room : state.next < bound) :
-    allocate state bound key request mkReceipt = (.fresh (mkReceipt state.next room),
-      ⟨state.next.succ, Function.update state.records key (some ⟨request, mkReceipt state.next room⟩)⟩) := by
-  simp [allocate, replayOrGuard_fresh unseen room]
-
-public theorem allocate_replay {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
-    {receipt : Receipt} (mkReceipt : (n : Nat) → n < bound → Receipt) (recorded : state.records key = some ⟨request, receipt⟩) :
-    allocate state bound key request mkReceipt = (.replay receipt, state) := by
-  simp [allocate, replayOrGuard_replay _ recorded]
-
-public theorem allocate_conflict {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
-    {record : Record Request Receipt} (mkReceipt : (n : Nat) → n < bound → Receipt)
-    (recorded : state.records key = some record) (different : record.request ≠ request) :
-    allocate state bound key request mkReceipt = (.conflict, state) := by
-  simp [allocate, replayOrGuard_conflict _ recorded different]
-
-public theorem allocate_exhausted {state : State Key Request Receipt} {bound : Nat} {key : Key} {request : Request}
-    (mkReceipt : (n : Nat) → n < bound → Receipt) (unseen : state.records key = none) (full : ¬ state.next < bound) :
-    allocate state bound key request mkReceipt = (.exhausted, state) := by
-  simp [allocate, replayOrGuard_rejected _ unseen full]
-
-public theorem allocate_preserves (state : State Key Request Receipt) (bound : Nat) (key : Key)
-    (request : Request) (mkReceipt : (n : Nat) → n < bound → Receipt) :
-    Preserves state.records (allocate state bound key request mkReceipt).2.records := by
-  have hp := replayOrGuard_preserves state.records key request (state.next < bound)
-    (fun room => mkReceipt state.next room)
-  unfold allocate
-  dsimp only
-  cases h : replayOrGuard state.records key request (state.next < bound)
-      (fun room => mkReceipt state.next room) with
-  | mk outcome records' =>
-    rw [h] at hp
-    cases outcome <;> try exact Preserves.refl state.records
-    simpa using hp
-
-public theorem allocate_preserves_validRel {idOf : Receipt → Nat} {sameKey : Receipt → Receipt → Prop}
-    (proj : ∀ {a b}, sameKey a b → idOf a = idOf b) {state : State Key Request Receipt} (bound : Nat)
-    (key : Key) (request : Request) {mkReceipt : (n : Nat) → n < bound → Receipt}
-    (freshId : ∀ n (h : n < bound), idOf (mkReceipt n h) = n) (valid : ValidRel idOf sameKey state) :
-    ValidRel idOf sameKey (allocate state bound key request mkReceipt).2 := by
-  cases atKey : state.records key with
-  | some existing =>
-    by_cases eq : existing.request = request <;>
-      simpa [allocate, replayOrGuard, atKey, eq] using valid
+/-- Replay or conflict before testing the exclusive bound. A fresh row must
+retain the submitted request, but may carry additional immutable fields. -/
+@[expose, inline] public def allocate (s : State Key Row) (bound : Nat) (key : Key)
+    (observe : Row → Request) (request : Request)
+    (fresh : (n : Nat) → n < bound → {r : Row // observe r = request}) : GuardOutcome Row × State Key Row :=
+  match s.history key with
+  | some row => (if observe row = request then .replay row else .conflict, s)
   | none =>
-    by_cases room : state.next < bound
-    case neg => simpa [allocate_exhausted mkReceipt atKey room] using valid
-    rw [allocate_fresh atKey room]
-    have alloc : idOf (mkReceipt state.next room) = state.next := freshId _ room
-    refine ⟨fun k r h => ?_, fun k₁ k₂ r₁ r₂ h₁ h₂ same => ?_⟩
-    · by_cases eq : k = key
-      · subst k; simp_all; subst r; simp [freshId]
-      · simp_all; exact Nat.lt_succ_of_lt (valid.1 k r h)
-    · by_cases e₁ : k₁ = key <;> by_cases e₂ : k₂ = key
-      · exact e₁.trans e₂.symm
-      · subst k₁; simp only [Function.update_self, Option.some.injEq, Function.update_of_ne e₂] at h₁ h₂
-        subst r₁; exact (Nat.lt_irrefl _ (((proj same).symm.trans alloc) ▸ valid.1 k₂ r₂ h₂)).elim
-      · subst k₂; simp only [Function.update_of_ne e₁, Function.update_self, Option.some.injEq] at h₁ h₂
-        subst r₂; exact (Nat.lt_irrefl _ (((proj same).trans alloc) ▸ valid.1 k₁ r₁ h₁)).elim
-      · simp only [Function.update_of_ne e₁, Function.update_of_ne e₂] at h₁ h₂; exact valid.2 k₁ k₂ r₁ r₂ h₁ h₂ same
+    if room : s.next < bound then
+      let row := (fresh s.next room).val
+      (.fresh row, ⟨Function.update s.history key (some row), s.next.succ⟩)
+    else (.rejected, s)
 
-public theorem allocate_preserves_valid {idOf : Receipt → Nat} {state : State Key Request Receipt}
-    (bound : Nat) (key : Key) (request : Request) {mkReceipt : (n : Nat) → n < bound → Receipt}
-    (freshId : ∀ n (h : n < bound), idOf (mkReceipt n h) = n) (valid : Valid idOf state) :
-    Valid idOf (allocate state bound key request mkReceipt).2 :=
-  allocate_preserves_validRel (fun h => h) bound key request freshId valid
+variable {s : State Key Row} {bound : Nat} {key : Key} {observe : Row → Request} {request : Request}
+  {fresh : (n : Nat) → n < bound → {r : Row // observe r = request}}
 
-omit [DecidableEq Key] [DecidableEq Request] in
-public theorem recover_iff (idOf : Receipt → Nat) (first : Nat) (s₁ s₂ : State Key Request Receipt)
-    (h₁ : (∀ k r, s₁.records k = some r → idOf r.receipt < s₁.next) ∧
-      ((s₁.next = first ∧ ∀ k, s₁.records k = none) ∨ ∃ k r, s₁.records k = some r ∧ idOf r.receipt + 1 = s₁.next)) :
-    s₂ = s₁ ↔ (∀ k, s₂.records k = s₁.records k) ∧
-      (∀ k r, s₂.records k = some r → idOf r.receipt < s₂.next) ∧
-      ((s₂.next = first ∧ ∀ k, s₂.records k = none) ∨ ∃ k r, s₂.records k = some r ∧ idOf r.receipt + 1 = s₂.next) := by
-  refine ⟨by rintro rfl; exact ⟨fun _ => rfl, h₁⟩, fun ⟨rows, above, alt⟩ => congrArg₂ State.mk ?_ (funext rows)⟩
+public theorem allocate_fresh (unseen : s.history key = none) (room : s.next < bound) :
+    allocate s bound key observe request fresh =
+      let row := (fresh s.next room).val
+      (.fresh row, ⟨Function.update s.history key (some row), s.next.succ⟩) := by
+  simp [allocate, unseen, room]
+
+public theorem allocate_replay {r : Row} (recorded : s.history key = some r) (same : observe r = request) :
+    allocate s bound key observe request fresh = (.replay r, s) := by simp [allocate, recorded, same]
+
+public theorem allocate_conflict {r : Row} (recorded : s.history key = some r) (different : observe r ≠ request) :
+    allocate s bound key observe request fresh = (.conflict, s) := by simp [allocate, recorded, different]
+
+public theorem allocate_exhausted (unseen : s.history key = none) (full : ¬ s.next < bound) :
+    allocate s bound key observe request fresh = (.rejected, s) := by simp [allocate, unseen, full]
+
+public theorem allocate_preserves {k : Key} {r : Row} (recorded : s.history k = some r) :
+    (allocate s bound key observe request fresh).2.history k = some r := by
+  unfold allocate
+  split
+  · exact recorded
+  · rename_i missing
+    have different : k ≠ key := fun e => by subst k; rw [missing] at recorded; contradiction
+    split <;> simpa [different] using recorded
+
+public theorem allocate_preserves_valid {idOf : Row → Nat} {sameKey : Row → Row → Prop}
+    (proj : ∀ {a b}, sameKey a b → idOf a = idOf b)
+    (freshId : ∀ n (h : n < bound), idOf (fresh n h).val = n) (valid : Valid idOf s sameKey) :
+    Valid idOf (allocate s bound key observe request fresh).2 sameKey := by
+  unfold allocate
+  split
+  · exact valid
+  split
+  case isFalse => exact valid
+  rename_i room
+  have alloc := freshId s.next room
+  refine ⟨fun k r h => ?_, fun k₁ k₂ r₁ r₂ h₁ h₂ same => ?_⟩
+  · simp only [Function.update_apply] at h
+    split at h
+    · cases h; exact Nat.lt_succ_of_le alloc.le
+    · exact Nat.lt_succ_of_lt (valid.1 k r h)
+  · simp only [Function.update_apply] at h₁ h₂
+    split at h₁ <;> split at h₂
+    · exact (‹k₁ = key›).trans (‹k₂ = key›).symm
+    · cases h₁; exact ((valid.1 k₂ r₂ h₂).ne ((proj same).symm.trans alloc)).elim
+    · cases h₂; exact ((valid.1 k₁ r₁ h₁).ne ((proj same).trans alloc)).elim
+    · exact valid.2 k₁ k₂ r₁ r₂ h₁ h₂ same
+
+end Allocation
+
+/-- The frontier starts at `first` on an empty history and otherwise lies
+immediately after the greatest allocated number. -/
+@[expose] public def Frontier (idOf : Row → Nat) (first : Nat) (s : State Key Row) : Prop :=
+  (∀ k r, s.history k = some r → idOf r < s.next) ∧
+  ((s.next = first ∧ ∀ k, s.history k = none) ∨ ∃ k r, s.history k = some r ∧ idOf r + 1 = s.next)
+
+/-- Agreement on the rows and the empty-or-max cursor rule recovers the exact state. -/
+public theorem recover_iff (idOf : Row → Nat) (first : Nat) (s₁ s₂ : State Key Row)
+    (h₁ : Frontier idOf first s₁) :
+    s₂ = s₁ ↔ (∀ k, s₂.history k = s₁.history k) ∧ Frontier idOf first s₂ := by
+  refine ⟨by rintro rfl; exact ⟨fun _ => rfl, h₁⟩, fun ⟨rows, above, alt⟩ => congrArg₂ State.mk (funext rows) ?_⟩
   rcases alt with ⟨start, empty⟩ | ⟨k, r, stored, last⟩ <;> rcases h₁.2 with ⟨start', empty'⟩ | ⟨j, t, kept, top⟩
   · exact start.trans start'.symm
   · cases (empty j).symm.trans ((rows j).trans kept)
   · cases stored.symm.trans ((rows k).trans (empty' k))
   · have := h₁.1 k r ((rows k).symm.trans stored); have := above j t ((rows j).trans kept); omega
 
-end BoundedAllocator
 end BoundedAllocator
 
 end Hydra.Semantics.WithReceipts

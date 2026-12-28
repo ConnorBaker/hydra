@@ -212,6 +212,35 @@ private def ablate {partition : Geometry} (store : Journal.Store ByteArray ByteA
   let .error .incomplete ← replay corrupted (route corrupted store.reader) 1 sample.size
     | throw (IO.userError "a partial attempt supplied a terminal projection")
 
+-- These checks exercise structural refusal order independently of page and
+-- store setup. The descendant is read before either of its ancestors.
+private def structureChecks {g : Geometry} (request : Invocation g) : IO Unit := do
+  let project := fun (rows : Array ByteArray) => do
+    let sealed ← IO.ofExcept ((decodeRows request ⟨rows.size, .completed⟩ rows).mapError reprStr)
+    pure sealed.project
+  let leaf := (positive "[\"nested\",\"a\"]").toUTF8
+  let skipped := (nestedFrame.replace "\"a\"," "").toUTF8
+  let root := (rootFrame.replace ",\"nested\"" "").toUTF8
+  let bad := (nestedFrame.replace "\"a\",\"b\"" "\"a\",\"a\",\"b\",\"b\"").toUTF8
+  let fatal := ((namedError "[\"nested\"]").replace "false" "true").toUTF8
+  let .error (.disagreesWithAncestor 2 0) ← project #[leaf, skipped, root]
+    | throw (IO.userError "did not select the first row's shallowest conflict")
+  let .error (.invalidChild 1 "a") ← project #[leaf, bad, root]
+    | throw (IO.userError "did not report the first duplicate child before checking ancestry")
+  let .error (.duplicatePath 1 3) ← project #[leaf, skipped, root, fatal]
+    | throw (IO.userError "a fatal duplicate displaced the earlier conflicting path")
+  let some (frames, false) := inspectCompleted request sample .completed [⟨["broken"], []⟩]
+    | throw (IO.userError "a nonfatal diagnostic was confused with a required job or a malformed stream")
+  check (frames.map (·.request.path) == #[[], ["nested"]]) "missing selection changed the inventory order"
+  check ((inspectCompleted request #[leaf, skipped] .completed []).isNone)
+    "malformed ancestry survived completed inspection"
+  let .ok sealed := decodeRows request ⟨sample.size, .completed⟩ sample
+    | throw (IO.userError "could not decode the mixed sample")
+  let table : List JobRequirement := [⟨["good"], [["nested", "a"]]⟩, ⟨["nested", "a"], []⟩]
+  let closed := sealed.requireClosure request ["good"]
+  check ((closed table).isSome && (closed (table ++ table)).isNone && (closed (table.take 1)).isNone)
+    "closure accepted duplicate targets or silently dropped a referenced member"
+
 private def treeChecks {partition : Geometry} (store : Journal.Store ByteArray ByteArray ByteArray)
     (chunk : Fin partition.count) (location : System.FilePath) : IO Unit := do
   let replayRows := fun number rows => do
@@ -346,6 +375,7 @@ def main (args : List String) : IO Unit := do
   let singleton ← IO.ofExcept (geometry 1 1 2)
   let some only := singleton.chunks[0]? | throw (IO.userError "missing singleton worker")
   let original := invocation singleton only 10
+  structureChecks original
   ablate store original
   checkProjection (← read store original sample)
   checkManaged store only

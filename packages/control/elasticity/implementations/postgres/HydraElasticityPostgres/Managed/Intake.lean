@@ -1,7 +1,7 @@
 module
 
 public import Lean.Data.Json
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 public import HydraCompletionApi.ResourceReservation
 public import HydraElasticity.WarmPool.Host
 public import HydraElasticityPostgres.Managed
@@ -134,7 +134,7 @@ private def capture (tx : Transaction) (c : Config) (who : UInt64) : IO Transact
 before planning. Keep the original named store and replace only its grant.
 Even a suspended attachment can replay an existing comparison. -/
 public def attach (tx : Transaction) (c : Config) (who : UInt64) :
-    IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray × IO (Array ResourceReservation.Load)) := do
+    IO (ReservedStore (Decision := Evidenced.Decision ByteArray) × IO (Array ResourceReservation.Load)) := do
   let pool ← Managed.reopen tx c who
   let stamped ← capture tx c who
   let bound ← Managed.reopen stamped c who

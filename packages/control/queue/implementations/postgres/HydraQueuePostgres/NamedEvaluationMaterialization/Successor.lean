@@ -41,16 +41,6 @@ public structure Intent where
   /-- Fresh producer token in the replacement journal. -/
   token : ByteArray
 
-/-- A historical assignment-one comparison and its predecessor evidence.
-Before Start, check current dispatch again on the pinned reservation ledger. -/
-public structure Receipt where
-  /-- Assignment-zero grant. -/
-  original : Grant
-  /-- Unselected reports attributed only to the original attempt. -/
-  retained : Page
-  /-- Conditional grant for the new protected journal. -/
-  successor : GrantCall
-
 /-- Render a `RemoteEvaluationWork.Error` for operator diagnostics. -/
 public def formatWorkError {ε : Type} : RemoteEvaluationWork.Error ε → String
   | .invalidDescriptor msg => s!"invalid descriptor: {msg}" | .wrongEndpoint => "wrong endpoint"
@@ -130,7 +120,7 @@ private def frozenPage (l : Transfer grouped) (i : Intent) (g : Grant) : IO Page
 private def retainedPage (l bound : Transfer grouped) (i : Intent) (g : Grant) : IO Page := do
   let page ← frozenPage l i g
   let work ← IO.ofExcept g.work
-  unless (← ManagedWarm.inventory bound work).isEmpty do throw (IO.userError "existing predecessor child")
+  unless (← ManagedWarm.inventory bound work.attempt).isEmpty do throw (IO.userError "existing predecessor child")
   return page
 
 private def evidence (l : Transfer grouped) (i : Intent) (r : Receipt) :=
@@ -185,7 +175,7 @@ private def ensure (l bound : Transfer grouped) (i : Intent) (r : Receipt) (work
     (groupBudget : Option GroupEvaluationBudget.Policy := none)
     (groupService : Option Hydra.Sql.Postgres.Service := none) : IO Unit := do
   if ← recorded l i r then return
-  unless (← ManagedWarm.inventory bound work).isEmpty do throw (IO.userError "existing successor child")
+  unless (← ManagedWarm.inventory bound work.attempt).isEmpty do throw (IO.userError "existing successor child")
   let .unknown ← route.reader.reader.readPage work.attempt 0 1 | throw (IO.userError "successor attempt already used")
   let guard ← IO.ofExcept (exact l.policy r.original)
   let call := r.successor

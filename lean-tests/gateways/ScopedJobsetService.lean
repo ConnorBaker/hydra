@@ -5,6 +5,123 @@ import HydraTestSupport.Assertions
 open Hydra.Jobset Hydra.Web.Jobsets.Scoped
 open Hydra.TestSupport (check)
 
+-- The payload type fixes the projection, not the actual selection or reported count.
+open Hydra.Protocol.JobsetGateway in
+#guard Id.run do
+  let key : InputKey := ⟨"p", "n", "e", 1, ⟨["a.b"], "out"⟩⟩
+  let q := ParityQuery.readSubscribers key
+  let row := BuildSubscribers.mkCanonical key #[]
+  let check := checkReply ⟨false, false⟩ (.parityQuery q)
+  let .observed ⟨.found _, _⟩ := check (.found row) | return false
+  let .observed ⟨.notFound, _⟩ := check .notFound | return false
+  let .observed ⟨.unsupported, _⟩ := check .unsupported | return false
+  for wrong in [{row with project := "q"}, {row with name := "m"}, {row with epoch := "x"},
+      {row with runId := 2}, {row with selection.name := ["a", "b"]}, {row with selection.output := "dev"},
+      {row with activeCount := 1}] do
+    let .unavailable := check (.found wrong) | return false
+  return true
+
+-- Neither configurations nor observations are sets: match the first target
+-- by exact output, but emit every unmatched occurrence, in its own order.
+#guard Id.run do
+  let a : Selection := ⟨["a.b"], "out"⟩
+  let b : Selection := ⟨["a", "b"], "out"⟩
+  let dev := { a with output := "dev" }
+  let empty : RunDetail := ⟨"p", "n", "e", #[], {id := 1, source := "rev"}, none⟩
+  let noChange := compareRunDetails empty empty
+  unless noChange.diffs.isEmpty && noChange.inputDiffs.isEmpty && noChange.configuredDiffs.isEmpty do return false
+  let build : Build := { selection := a, status := .running, derivationPath := "d" }
+  let inputs : DeclaredInputs := ⟨⟨"p", "n", "e", 1, a⟩, "d", "o", #[], #[]⟩
+  let before := { build with declaredInputs := some { inputs with
+    sources := #["keep", "old", "old"], derivations := #[⟨"old-drv", #["out"]⟩] } }
+  let after := { build with status := .failed, declaredInputs := some { inputs with
+    sources := #["new", "keep"], derivations := #[⟨"new-drv", #[]⟩, ⟨"new", #[]⟩] } }
+  let removed := { build with selection := b }
+  let added := { build with selection := dev }
+  let base := { empty with
+    selections := #[b, a, b]
+    run.builds := #[removed, before, build, {build with declaredInputs := some inputs}, removed] }
+  let target := { empty with selections := #[a, dev, dev], run.builds := #[added, after, build, added] }
+  let diff := compareRunDetails base target
+  -- Cross the scan/index cutoff on both sides, with duplicate build keys and paths.
+  let old := Array.replicate 19 "old"
+  let new := Array.replicate 19 "new"
+  let observed := fun paths => { build with declaredInputs := some { inputs with sources := paths } }
+  let many := fun row => { empty with selections := Array.replicate 19 a, run.builds := Array.replicate 19 row }
+  let right := many (observed new)
+  let expanded := compareRunDetails (many (observed old)) { right with run.builds := right.run.builds.push build }
+  unless expanded.diffs.isEmpty && expanded.configuredDiffs.isEmpty &&
+      expanded.inputDiffs == Array.replicate 19 ⟨a, new, old⟩ do return false
+  let equal := many (observed #["new"])
+  unless (compareRunDetails equal right).inputDiffs.isEmpty do return false
+  let extra := many (observed #["new", "old", "old"])
+  unless (compareRunDetails extra right).inputDiffs == Array.replicate 19 ⟨a, #[], #["old", "old"]⟩ &&
+      (compareRunDetails right extra).inputDiffs == Array.replicate 19 ⟨a, #["old", "old"], #[]⟩ do return false
+  let changed : SelectionDiff := ⟨a, .changed .running .failed "d" "d"⟩
+  return diff.diffs == #[⟨b, .removed⟩, changed, changed, changed, ⟨b, .removed⟩, ⟨dev, .added⟩, ⟨dev, .added⟩] &&
+    diff.configuredDiffs == #[⟨b, .removed⟩, ⟨b, .removed⟩, ⟨dev, .added⟩, ⟨dev, .added⟩] &&
+    diff.inputDiffs == #[⟨a, #["new", "new-drv", "new"], #["old", "old", "old-drv"]⟩,
+      ⟨a, #["new", "keep", "new-drv", "new"], #[]⟩] &&
+    (compareRunDetails base { target with run.builds := #[build, after] }).inputDiffs.isEmpty
+
+open Hydra.Web.Jobsets in
+private def paritySelections : IO Unit := do
+  let a : Selection := ⟨["a.b"], "out"⟩
+  let b : Selection := ⟨["a", "b"], "out"⟩
+  let dev := { a with output := "dev" }
+  let extra := { b with output := "dev" }
+  let build : Build := {selection := dev, status := .failed, derivationPath := "d"}
+  let run : Run := { id := 1, source := "rev", builds := #[build, {build with selection := a, status := .running},
+    {build with selection := a}, {build with selection := extra}, {build with selection := extra}] }
+  let d : Detail := ⟨"p", "n", true, "rev", #[b, a, b], some run, some "e"⟩
+  let ops : Operations := {
+    mode := .scheduled, machines := #[], jobsets := #[⟨"p", "n", true, some (.observed 1 "e" run.summary)⟩]
+    realizationRoutes := some #[7, 9, 7], realizationChecks := some #[⟨7, .skipped⟩, ⟨7, .answered⟩]
+    realizationHolds := some #[⟨7, 2⟩, ⟨7, 5⟩], realizationLoads := some #[⟨7, "p", .process, none, .stale 8⟩] }
+  let queued : CatalogBuild := {selection := b, work := {status := some .pending}}
+  let cat : CatalogRun := {
+    project := "p", name := "n", handle := ⟨some "e", 1⟩, evaluation := {}
+    builds := #[{queued with selection := a}, queued, queued, {queued with selection := dev}]}
+  let svc : Service := {
+    list := pure ops.jobsets, read := fun _ _ => pure (some d), trigger := fun _ _ _ _ => pure .unknown
+    operations := pure ops, catalog := fun _ => pure (.page ⟨.scheduled, "1", #[cat, {cat with name := "m"}], none⟩) }
+  let q := ParityQuery.evaluatedJobs "p" "n"
+  let .found rows ← Remote.readParity svc "/nix/store" q | throw (IO.userError "missing rows")
+  let absent : EvaluatedJobRow := ⟨b.name, #["out"], true, none⟩
+  check (rows == #[absent, ⟨a.name, #["out"], true, some .running⟩, absent]) "first exact status"
+  let jobs := #[(a.name, #["dev", "out"]), (a.name, #[])]
+  let initial : ParityStore := {}
+  let stored : ProjectInfo := { name := "p", displayName := "P", owner := "owner", jobsets := #["old", "old"] }
+  let store ← Std.Mutex.new { initial with
+    projects := initial.projects.insert "p" stored
+    evaluatedByJobset := initial.evaluatedByJobset.insert ("p", "n") jobs }
+  let hooks : ParityHooks := {
+    base := svc, upsertJobsetEntry := fun _ => pure (.ok ()), cloneJobsetEntry := fun _ => pure (.ok ())
+    deleteJobsetEntry := fun _ _ => pure (.ok ()), deleteProjectEntries := fun _ => pure (.ok 0)
+    clearNonCurrentEntries := pure 0, cancelBuildEntry := fun _ _ _ _ _ => pure false }
+  let .found localRows ← handleParityQuery store hooks q | throw (IO.userError "missing local rows")
+  let unselected : EvaluatedJobRow := ⟨b.name, #["dev"], false, some .failed⟩
+  check (localRows == #[⟨a.name, #["dev", "out"], true, some .failed⟩, ⟨a.name, #[], true, some .failed⟩,
+    absent, absent, unselected, unselected]) "reported names, remaining selections and unselected builds"
+  let live : Summary := ⟨"p", "n", true, none⟩
+  let other := {live with project := "a"}
+  let roster := {svc with list := pure #[live, other, { live with name := "old" }, live, other]}
+  let localHooks := {hooks with base := roster}
+  let .found projects ← handleParityQuery store localHooks .projects | throw (IO.userError "missing projects")
+  let .found first ← handleParityQuery store localHooks (.project "a") | throw (IO.userError "missing project")
+  let .found second ← handleParityQuery store localHooks (.project "p") | throw (IO.userError "missing metadata")
+  check (projects == #[{ first with jobsets := #["n"] }, second] && first.owner == "operator" &&
+    first.jobsets == #["n", "n"] && second == {stored with jobsets := #["old", "old", "n"]})
+    "stored duplicates, live additions or project ordering"
+  let .found remote ← Remote.readParity roster "/nix/store" .projects | throw (IO.userError "missing remote projects")
+  check (remote.map (fun p => (p.name, p.owner, p.jobsets)) == #[ ("a", "", #["n"]), ("p", "", #["n", "old"]) ])
+    "remote projects lost stable order or acquired local ownership"
+  let .found queue ← Remote.readParity svc "/nix/store" .globalQueue | throw (IO.userError "missing queue")
+  check (queue.entries.map (·.selection) == #[a, b, dev, a, b, dev] &&
+    queue.entries.map (·.position) == #[1, 2, 3, 4, 5, 6] &&
+    queue.workers.map (fun w => (w.alive, w.activeBuilds, w.lastHeartbeatMs)) ==
+      #[(false, 2, some 8), (false, 0, none), (false, 2, some 8)]) "scoped queue keys or worker order"
+
 private def unavailable (action : IO α) : IO Unit := do
   check (← action.toBaseIO).isOk.not "expected unavailability"
 
@@ -76,6 +193,8 @@ private def capabilities (curl : String) : IO Unit := do
     let some (.v4 address) := server.localAddr | throw (IO.userError "missing listener")
     let fetch := request address.port
     discard <| fetch "jobsets/a/release/operations" "POST" "405"
+    discard <| fetch "jobsets/a/release/ready" "POST" "405"
+    discard <| fetch "jobsets/missing/release/ready" "POST" "405"
     discard <| fetch "jobsets/a/release/other" "GET" "404"
     discard <| fetch "jobsets/c/release" "GET" "404"
     check (← opened.get).isEmpty "invalid request opened a scope"
@@ -91,6 +210,7 @@ private def capabilities (curl : String) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   let [curl] := args | throw (IO.userError "expected curl")
+  paritySelections
   capabilities curl
   let effects ← IO.mkRef #[]
   let opened ← IO.mkRef (#[] : Array String)

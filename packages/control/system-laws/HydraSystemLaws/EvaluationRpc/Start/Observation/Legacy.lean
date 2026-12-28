@@ -7,6 +7,8 @@ import all HydraEvaluationRpc.Grpc.Start.Client
 
 /-! Legacy `Start` transport observation laws, specialized from `Observation.Core`. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 namespace Hydra.Evaluator.Grpc.Start.Legacy
 
 open Hydra.Evaluator.Profiles (Admission Request Service)
@@ -43,8 +45,8 @@ private theorem encodeReply_size_le {q : Submission} (a : Admission)
       Hydra.Transport.Proto.ProtoSchema.encodeSchemaAux,
       Hydra.Transport.Proto.ProtoSchema.encodeField,
       Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.isDefault,
-      Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne,
+      Hydra.Transport.Proto.Strict.FieldKind.isDefault,
+      Hydra.Transport.Proto.Strict.FieldKind.encodeOne,
       Bool.false_or, Bool.not_false, Option.getD_some,
       hs1NE, hs2NE, hkeyNE, hopNE, ↓reduceIte, show ((1 : UInt32) == 0) = false by decide,
       show ((2 : UInt32) == 0) = false by decide]
@@ -153,14 +155,14 @@ public theorem issued {bytes : ByteArray} (codec : q.Codec)
 /-- Attribution of a checked admission, a routed unknown-profile refusal,
 or the unsuccessful physical call itself. Other errors remain unclassified. -/
 public def Result (i : Invocation) (q : Submission) (endpoint : Endpoint) (s t : World) :
-    Except Error Admission → Prop
+    Except CallError Admission → Prop
   | .ok a => Delivered i q endpoint s t → i.applied q (.ok a)
   | .error (.status status) => status.code = .notFound → Delivered i q endpoint s t → i.applied q (.error .unknownProfile)
   | .error (.transport cause) => ∃ deadline u, (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
       receive endpoint deadline q.bytes u = .error cause t
   | _ => True
 
-private theorem startAttributed_send {result : Except Error Admission}
+private theorem startAttributed_send {result : Except CallError Admission}
     (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok result t) :
     (∃ msg, result = .error (.invalidRequest msg)) ∨
     q.Codec ∧ ∃ deadline u, endpoint.deadline s = .mk deadline u ∧
@@ -176,7 +178,7 @@ private theorem startAttributed_send {result : Except Error Admission}
 
 /-- A transport error witnesses the attempted call without certifying any effect.
 A matched checked response traces back to the service on the original input. -/
-public theorem observed {result : Except Error Admission}
+public theorem observed {result : Except CallError Admission}
     (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok result t) :
     Received endpoint (fun d => receive endpoint d q.bytes) 512 (decodeReply q.request (some q.operation)) s t result ∧
     Result i q endpoint s t result := by
@@ -197,7 +199,7 @@ public theorem observed {result : Except Error Admission}
       (onTransport := by rintro cause rfl err; exact ⟨_, _, hclock, err⟩)
       (onOther := by rintro msg (rfl | rfl) <;> trivial)
 
-public theorem attributed {result : Except Error Admission}
+public theorem attributed {result : Except CallError Admission}
     (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok result t) :
     Result i q endpoint s t result := (observed (i := i) run).2
 
@@ -212,7 +214,7 @@ public theorem accepted {prior : Entry} {a : Admission}
     Exchange i q prior after (.accepted (admission a)) :=
   Invocation.exchange ((attributed (i := i) run) paired) faithful
 
-open Hydra.Protocol.AsyncEvaluationStart (transport Envelope)
+open Hydra.Protocol.AsyncEvaluationStart (dispatch Envelope)
 
 /-- A transport error, followed by an exact retry. If the first handler
 actually succeeded and its journal entry survived, a matched second success
@@ -228,7 +230,7 @@ public theorem retry {old : Endpoint} {x y : World} {cause : IO.Error} {bytes : 
     (∃ deadline u, (liftM old.deadline : IO Nat) x = .ok deadline u ∧ receive old deadline q.bytes u = .error cause y) ∧
     (∃ hidden, first.applied q (.ok hidden) ∧
       (Hydra.Evaluation.Prelaunch.begin initial q.source).1 = Profiles.Service.decision hidden) ∧
-    a = .existing ∧ (transport q.logical (retryObservation i q prior)).MTr .ready
+    a = .existing ∧ (dispatch.transport q.logical (retryObservation i q prior)).MTr .ready
       [.submit 0, .cut 0, .submit 1, .confirm (Envelope.forStart q.logical 1 .existing)] (.complete 1 .existing) := by
   have codec := (submission_codec run).resolve_right (by rintro ⟨_, h⟩; cases h)
   obtain ⟨original, effect⟩ := issued codec hidden

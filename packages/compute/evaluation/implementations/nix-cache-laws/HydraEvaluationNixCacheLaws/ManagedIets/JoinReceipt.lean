@@ -55,11 +55,8 @@ private theorem check_members {rows : List Declared}
         r.event = .report ⟨[entry.name], .ok entry.job⟩ := by
   obtain ⟨_, _, parsed, p, source, _, complete, matchAll, hit⟩ := checked ok
   cases Option.some.inj (source.symm.trans earlier)
-  have projected : sealed.project = .ok p := by
-    simp only [Sealed.requireClosure] at complete
-    split at complete
-    · exact (Sealed.requireJobs_cited complete).1
-    · cases complete
+  obtain ⟨_, _, _, _, _, jobs⟩ := Sealed.requireClosure_iff.mp complete
+  have projected := (Sealed.requireJobs_cited jobs).1
   refine ⟨p, projected, hit, complete, fun entry listed => ?_⟩
   obtain ⟨job, r, found, cited, event, drv, outputs⟩ := matched projected (matchAll entry listed)
   have eq : job = entry.job := congrArg₂ Iets.Job.mk drv outputs

@@ -4,6 +4,7 @@ import HydraCompletionSQLite.Reserved
 import HydraTransport.Grpc.Connection
 import HydraWorker.LaunchDescriptor.Core
 
+open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra.Agent.Grpc Hydra.Completion
@@ -44,7 +45,7 @@ private def exercise (mode : String) (port : UInt16) (sqlite database pool drv o
       expect "record retirement while the active cgroup still owns capacity"
         (← command channel build .revoke) (.phase (some .active))
       let journal ← Hydra.Agent.Recovery.openSQLite sqlite database
-      expect "retirement survives replacement" (← journal.read build.key build.dispatch) .retiredClaimed
+      expect "retirement survives replacement" (← journal.read build) .retiredClaimed
       expectHeld store build true
     | "live" =>
       expect "replacement binds the same occurrence" (← command channel build .bind) (.binding .bound)
@@ -57,7 +58,7 @@ private def exercise (mode : String) (port : UInt16) (sqlite database pool drv o
     | "joined" =>
       let journal ← Hydra.Agent.Recovery.openSQLite sqlite database
       let some managed := journal.managed | throw (IO.userError "expected a managed launch journal")
-      let some claim ← managed.read build.key build.dispatch
+      let some claim ← managed.read build
         | throw (IO.userError "missing exact managed claim")
       expect "persisted terminal observation" claim.quiescence (some "whole-action-joined")
       expect "automatic settlement did not resolve the logical result" (← store.read build.key) .pending
@@ -73,7 +74,7 @@ private def exercise (mode : String) (port : UInt16) (sqlite database pool drv o
       expect "settlement cannot retire active work" (← command channel build .settle) (.settlement .busy)
       let journal ← Hydra.Agent.Recovery.openSQLite sqlite database
       expect "has no retirement before the whole failed command drains"
-        (← journal.read build.key build.dispatch) .claimed
+        (← journal.read build) .claimed
       expect "an unconfirmed command leaves the logical outcome pending" (← store.read build.key) .pending
       expectHeld store build true
       store.reserve waiting
@@ -82,11 +83,11 @@ private def exercise (mode : String) (port : UInt16) (sqlite database pool drv o
     | "failed-reaped" =>
       let journal ← Hydra.Agent.Recovery.openSQLite sqlite database
       let some managed := journal.managed | throw (IO.userError "expected a managed launch journal")
-      let some claim ← managed.read build.key build.dispatch
+      let some claim ← managed.read build
         | throw (IO.userError "missing exact managed claim")
       expect "persisted drain for failed command" claim.quiescence (some "whole-action-joined")
       expect "a failed command leaves the logical outcome pending" (← store.read build.key) .pending
-      expect "original permit permanently retired" (← journal.read build.key build.dispatch) .retiredClaimed
+      expect "original permit permanently retired" (← journal.read build) .retiredClaimed
       expect "replay recovers the same binding" (← command channel build .bind) (.binding .bound)
       expect "original permit cannot start again" (← command channel build .start) (.start .unavailable)
       expect "no result was recovered as success" (← command channel build .observe)

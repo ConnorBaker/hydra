@@ -68,17 +68,13 @@ structure Entry where
   registration? : Option Json := none
   deriving FromJson, ToJson
 
-/-- Reconstruct the full winning dispatch, including the outer descriptor. -/
-def handle (w : Issue.Winner) : Agent.Control.DispatchHandle :=
-  ⟨⟨w.request, w.generation⟩, w.offer.operation, w.offer.claimant, w.assignment, w.offer.descriptor⟩
-
 /-- Check the original occurrence, citation and dispatch, then reassemble
 the order from the protected event. No new worker read is needed. -/
 def bindEntry (q : Query) (e : Entry) : Option (Order × String) := do
   let r := e.issued.request
   guard (q.attempt = 0 ∧ q.selection = r.selection ∧ q.receiver = r.receiver ∧
     q.citation.history = r.history ∧ q.citation.scope = r.scope ∧
-    q.winner = handle e.winner ∧ q.workerPath.all (· == e.winner.path) = true)
+    q.winner = e.winner.handle ∧ q.workerPath.all (· == e.winner.path) = true)
   guard (e.issued.citation == q.citation && e.issued.evidence == q.evidence &&
     e.registration? == q.registration)
   let order ← (Issue.assemble q.selection.job q.selection.output q.citation e.winner

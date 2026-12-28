@@ -384,10 +384,21 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
           s!"crossed authority returned absence: {conflict.stderr}"
         IO.FS.writeFile alt (client.setObjVal! "managedSuccessor"
           (endpoint.setObjVal! "authority" (toJson old.authority.val))).compress
-        check ((← invoke #["--resume-grouped-successor", alt, "ready"]).exitCode != 0 &&
-          (← invoke #["--resume-grouped-successor", path, "other"]).exitCode != 0 &&
-          (← invoke #[regular, "ready"]).exitCode != 0 && (← attempts) == "0")
-          "crossed recovery, stale coordinator or premature Start"
+        let same ← invoke #["--resume-grouped-successor", alt, "ready"]
+        let other ← invoke #["--resume-grouped-successor", path, "other"]
+        let stale ← invoke #[regular, "ready"]
+        check (same.exitCode != 0 && same.stderr.contains "invalid managed successor configuration" &&
+          other.exitCode != 0 && other.stderr.contains "missing scheduled trigger") "crossed recovery"
+        let reason := "pending grouped transfer requires the successor coordinator"
+        check (stale.exitCode != 0 && stale.stdout.isEmpty && stale.stderr.contains reason)
+          "stale exact visit accepted pending work"
+        let scan ← invoke #["--visit-roster", regular]
+        check (scan.exitCode != 0 && scan.stdout == s!"invocation {invocation} advanced\n" &&
+          scan.stderr.contains ("visit failed (advanced): " ++ reason) &&
+          (← attempts) == "0" && (← held) == original ++ ",9:" ++ charges && (← transfers) == "1" &&
+          (← sql "ledger" "SELECT count(*) FROM hydra_resource_reserved.successor_selection") == "0" &&
+          (← sql "managed" "SELECT count(*) FROM hydra_realization_registration.bindings") == "0")
+          s!"stale coordinator accepted pending work or disturbed the transfer: {stale.stderr}"
         IO.FS.writeFile request (manifest.setObjVal! "action" "visit-managed-successors").compress
         let reply ← command #["--visit-managed-successors", path, request.toString]
         check (reply.contains "deferred" || reply.contains "matched") "group visit refused"

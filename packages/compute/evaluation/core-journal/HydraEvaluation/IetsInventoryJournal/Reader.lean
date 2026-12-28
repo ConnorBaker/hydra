@@ -160,45 +160,68 @@ public inductive ProjectionError where
   | disagreesWithAncestor (ancestor row : Nat)
   deriving Repr
 
+-- Intern each segmented path by parent and child, with root 0. A missing
+-- observation can still have descendants; a missing edge cannot.
+private structure Paths (α : Type) where
+  edges : Std.HashMap (Nat × String) Nat
+  entries : Std.HashMap Nat α
+
+private def Paths.find? {α} (paths : Paths α) (path : List String) : Option α := do
+  let mut node := 0
+  for child in path do node ← paths.edges[(node, child)]?
+  paths.entries[node]?
+
+-- The first ancestor that prohibits descent is either a report (including
+-- a diagnostic) or a branch that didn't list this child. A peer only
+-- constrains its own slice. Omissions require an unbroken observation chain.
+private def obstruction {g : Geometry} {rows : Array (Row g)} (paths : Paths { row // row ∈ rows })
+    (path : List String) (continuous := false) (peer := false) : Option { row // row ∈ rows } := Id.run do
+  let mut node := 0
+  for child in path do
+    match paths.entries[node]? with
+    | none => if continuous then return none
+    | some entry => match entry.val.event with
+      | .report _ => return some entry
+      | .inventory frame =>
+        if !frame.hasChild child && (!peer || frame.request.coversChild child) then return some entry
+    let some next := paths.edges[(node, child)]? | return none
+    node := next
+  return none
+
 /-- A successful exact replay with at most one observation per path and no
 structural contradiction in any observed ancestor. -/
 public structure Projection (geometry : Geometry) where
   private mk ::
   /-- The original sealed mixed journal. -/
   replay : Sealed geometry
-  private byPath : Std.HashMap (List String) { row // row ∈ replay.rows }
+  private byPath : Paths { row // row ∈ replay.rows }
 
 private def indexConsistentRows {geometry : Geometry} (rows : Array (Row geometry)) :
-    Except ProjectionError (Std.HashMap (List String) { row // row ∈ rows }) := do
-  let mut byPath : Std.HashMap (List String) { row // row ∈ rows } := {}
+    Except ProjectionError (Paths { row // row ∈ rows }) := do
+  let mut edges : Std.HashMap (Nat × String) Nat := .emptyWithCapacity rows.size
+  let mut entries : Std.HashMap Nat { row // row ∈ rows } := .emptyWithCapacity rows.size
   for entry in rows.attach do
     let row := entry.val
-    let path := row.event.path
-    if let some prior := byPath[path]? then throw (.duplicatePath prior.val.ordinal row.ordinal)
+    let mut node := 0
+    for child in row.event.path do
+      let fresh := edges.size + 1
+      let (old, next) := edges.getThenInsertIfNew? (node, child) fresh
+      node := old.getD fresh
+      edges := next
+    let (old, next) := entries.getThenInsertIfNew? node entry
+    if let some prior := old then throw (.duplicatePath prior.val.ordinal row.ordinal)
+    entries := next
     match row.event with
     | .report observed =>
       if let .error diagnostic := observed.result then
         if diagnostic.fatal then throw (.fatalDiagnostic row.ordinal)
     | .inventory frame =>
-      let mut children : Std.HashSet String := {}
-      for child in frame.children do
-        let (alreadySeen, next) := children.containsThenInsert child
-        if alreadySeen || !frame.coversChild child then throw (.invalidChild row.ordinal child)
-        children := next
-    byPath := byPath.insert path entry
+      if let some child := frame.invalidChild? then throw (.invalidChild row.ordinal child)
+  let paths : Paths _ := ⟨edges, entries⟩
   for row in rows do
-    let mut stem := []
-    for child in row.event.path do
-      if let some prior := byPath[stem]? then
-        let .inventory frame := prior.val.event | throw (.disagreesWithAncestor prior.val.ordinal row.ordinal)
-        unless frame.children.contains child do throw (.disagreesWithAncestor prior.val.ordinal row.ordinal)
-      stem := stem ++ [child]
-  return byPath
-
-/-- Check compatibility of the observations in one fully read mixed stream.
-This check supplies no coverage outside the enumerated branches. -/
-public def checkStructure {geometry : Geometry} (rows : Array (Row geometry)) : Except ProjectionError Unit :=
-  discard (indexConsistentRows rows)
+    if let some ancestor := obstruction paths row.event.path then
+      throw (.disagreesWithAncestor ancestor.val.ordinal row.ordinal)
+  return paths
 
 /-- Check all recorded paths and observed branch inventories before making an
 exclusion available. Missing inventories are left open for queries. -/
@@ -210,7 +233,7 @@ public def Sealed.project {geometry : Geometry} (sealed : Sealed geometry) :
 /-- The original positive or diagnostic at an exact name, if one was retained. -/
 public def Projection.reportAt {geometry : Geometry} (projection : Projection geometry) (name : List String) :
     Option (Row geometry) := do
-  let row ← projection.byPath[name]?
+  let row ← projection.byPath.find? name
   let .report _ := row.val.event | none
   return row.val
 
@@ -227,19 +250,12 @@ public structure Omission (geometry : Geometry) (name : List String) where
   checked : frame.excludes name = true
 
 private def Projection.findOmission {geometry : Geometry} (projection : Projection geometry) (name : List String) :
-    Option { omission : Omission geometry name // omission.row ∈ projection.replay.rows } := Id.run do
-  let mut stem : List String := []
-  for child in name do
-    let current : Option { row // row ∈ projection.replay.rows } := projection.byPath[stem]?
-    let some row := current | return none
-    match event : row.val.event with
-    | .report _ => return none
-    | .inventory frame =>
-      if !frame.children.contains child then
-        if checked : frame.excludes name = true then return some ⟨⟨row.val, frame, event, checked⟩, row.property⟩
-        return none
-    stem := stem ++ [child]
-  return none
+    Option { omission : Omission geometry name // omission.row ∈ projection.replay.rows } := do
+  let row ← obstruction projection.byPath name (continuous := true)
+  match event : row.val.event with
+  | .report _ => none
+  | .inventory frame =>
+    if checked : frame.excludes name = true then some ⟨⟨row.val, frame, event, checked⟩, row.property⟩ else none
 
 /-- Walk the retained ancestry of a requested name. A diagnostic, missing
 inventory, or unowned slice leaves the query without an exclusion. -/
@@ -267,15 +283,10 @@ public theorem Projection.answer_row {geometry : Geometry} {projection : Project
     {name : List String} {result : Except Iets.Diagnostic Iets.Job}
     (answered : projection.answer name = some result) :
     ∃ row, projection.reportAt name = some row ∧ row.event = .report ⟨name, result⟩ := by
-  cases found : projection.reportAt name with
-  | none => simp [answer, found] at answered
-  | some row =>
-    refine ⟨row, rfl, ?_⟩
-    cases event : row.event with
-    | inventory frame => simp [answer, found, event] at answered
-    | report report =>
-      simp [answer, found, event] at answered
-      rw [← answered.1, ← answered.2]
+  obtain ⟨row, found, hit⟩ := Option.bind_eq_some_iff.mp answered
+  refine ⟨row, found, ?_⟩
+  cases event : row.event <;> simp [event] at hit
+  rw [← hit.1, ← hit.2]
 
 /-- Interpret this mixed journal in the ordinary discovery interface.
 Only a witnessed missing edge supplies negative coverage. -/
@@ -283,22 +294,28 @@ Only a witnessed missing edge supplies negative coverage. -/
     Hydra.Evaluation.Discovery (List String) Iets.Job Iets.Diagnostic :=
   ⟨projection.answer, {name | (projection.omission name).isSome}⟩
 
+variable {geometry : Geometry} {sealed : Sealed geometry} {projection : Projection geometry}
+  {row : Row geometry} {name : List String}
+
+private theorem Sealed.filter_project (p : Projection geometry → Bool) :
+    sealed.project.toOption.filter p = some projection ↔ sealed.project = .ok projection ∧ p projection := by
+  rw [Option.filter_eq_some_iff]
+  cases sealed.project <;> simp [Except.toOption]
+
 /-- Require a job or an in-slice omission at every requested name.
 A named diagnostic remains observable but does not decide job membership.
 Check the complete stream before inspecting any requested name. -/
 public def Sealed.cover {geometry : Geometry} (sealed : Sealed geometry)
-    (names : List (List String)) : Option (Projection geometry) := do
-  let .ok projection := sealed.project | none
-  if names.all (fun name =>
-      match projection.answer name with
-      | some result => result.isOk
-      | none => (projection.omission name).isSome) then some projection else none
+    (names : List (List String)) : Option (Projection geometry) :=
+  sealed.project.toOption.filter fun projection => names.all fun name =>
+    match projection.answer name with
+    | some result => result.isOk
+    | none => (projection.omission name).isSome
 
 /-- Agreement on a finite request requires genuine positive observations,
 faithful cited slices and the path edges of actual jobs in the same tree.
 There is no premise that all jobs were emitted. -/
-public theorem Sealed.cover_sound {geometry : Geometry} {sealed : Sealed geometry}
-    {names : List (List String)} {projection : Projection geometry}
+public theorem Sealed.cover_sound {names : List (List String)}
     (checked : sealed.cover names = some projection)
     (actual : List String → Option Iets.Job) (children : List String → Set String)
     (positive : ∀ name ∈ names, ∀ row job, projection.reportAt name = some row →
@@ -310,36 +327,28 @@ public theorem Sealed.cover_sound {geometry : Geometry} {sealed : Sealed geometr
     sealed.project = .ok projection ∧
       Set.EqOn projection.discovery.lookup
         (fun name => (actual name).elim .absent .present) {name | name ∈ names} := by
-  unfold cover at checked
-  cases projected : sealed.project with
-  | error cause => simp [projected] at checked
-  | ok view =>
-    simp [projected, List.all_eq_true] at checked
-    obtain ⟨complete, rfl⟩ := checked
-    refine ⟨rfl, ?_⟩
-    intro name requested
-    dsimp only
-    have decided := complete name requested
-    cases reported : view.answer name with
-    | some result =>
-      cases result with
-      | error diagnostic => simp [reported, Except.isOk, Except.toBool] at decided
-      | ok job =>
-        obtain ⟨row, found, event⟩ := Projection.answer_row reported
-        rw [positive name requested row job found event]
-        exact (Hydra.Evaluation.Discovery.lookup_present_iff _ _ _).mpr reported
-    | none =>
-      have cited : (view.omission name).isSome := by simpa [reported] using decided
-      obtain ⟨omission, found⟩ := Option.isSome_iff_exists.mp cited
-      obtain ⟨child, suffix, path, missing⟩ := omission.sound (inventory name requested omission found)
-      cases answer : actual name with
-      | none => exact (Hydra.Evaluation.Discovery.lookup_absent_iff _ _).mpr ⟨reported, cited⟩
-      | some job =>
-        rw [path] at answer requested
-        exact False.elim (missing (edge _ _ _ job requested answer))
-
-variable {geometry : Geometry} {sealed : Sealed geometry} {projection : Projection geometry}
-  {row : Row geometry} {name : List String}
+  obtain ⟨projected, complete⟩ := (filter_project _).mp checked
+  refine ⟨projected, ?_⟩
+  intro name requested
+  dsimp only
+  have decided := List.all_eq_true.mp complete name requested
+  cases reported : projection.answer name with
+  | some result =>
+    cases result with
+    | error diagnostic => simp [reported, Except.isOk, Except.toBool] at decided
+    | ok job =>
+      obtain ⟨row, found, event⟩ := Projection.answer_row reported
+      rw [positive name requested row job found event]
+      exact (Hydra.Evaluation.Discovery.lookup_present_iff _ _ _).mpr reported
+  | none =>
+    have cited : (projection.omission name).isSome := by simpa [reported] using decided
+    obtain ⟨omission, found⟩ := Option.isSome_iff_exists.mp cited
+    obtain ⟨child, suffix, path, missing⟩ := omission.sound (inventory name requested omission found)
+    cases answer : actual name with
+    | none => exact (Hydra.Evaluation.Discovery.lookup_absent_iff _ _).mpr ⟨reported, cited⟩
+    | some job =>
+      rw [path] at answer requested
+      exact False.elim (missing (edge _ _ _ job requested answer))
 
 /-- The cited row is readable at its original ordinal, and its raw
 collector bytes decode to the reported event under this exact invocation. -/
@@ -375,24 +384,16 @@ public theorem Sealed.prefix_event {before : List ByteArray} {ordinal : Nat} {ra
 public theorem Sealed.project_replay (ok : sealed.project = .ok projection) :
     projection.replay = sealed := by
   unfold project at ok
-  split at ok
-  · cases parsed : indexConsistentRows sealed.rows with
-    | error => rw [parsed] at ok; cases ok
-    | ok => rw [parsed] at ok; cases ok; rfl
-  · cases ok
+  split at ok <;> try contradiction
+  cases e : indexConsistentRows sealed.rows <;> rw [e] at ok <;> cases ok
+  rfl
 
 /-- The path index cannot fabricate a positive or diagnostic. -/
 public theorem Projection.report_cited (found : projection.reportAt name = some row) :
     projection.replay.Cites row := by
-  unfold reportAt at found
-  cases hit : projection.byPath[name]? with
-  | none => rw [hit] at found; cases found
-  | some entry =>
-    rw [hit] at found
-    have eq : entry.val = row := by
-      cases event : entry.val.event <;> simp [event] at found
-      exact found
-    exact eq ▸ Sealed.cites_of_mem entry.property
+  obtain ⟨entry, _, hit⟩ := Option.bind_eq_some_iff.mp found
+  cases event : entry.val.event <;> simp [event] at hit
+  exact hit ▸ Sealed.cites_of_mem entry.property
 
 /-- The exclusion cites a decoded inventory at its physical stream
 position, including any earlier diagnostics and structural rows. -/
@@ -409,23 +410,16 @@ public theorem Sealed.cover_of_eqOn (projected : sealed.project = .ok projection
     (agrees : Set.EqOn projection.discovery.lookup
       (fun name => (actual name).elim .absent .present) {name | name ∈ names}) :
     sealed.cover names = some projection := by
-  simp [cover, projected, List.all_eq_true]
+  refine (filter_project _).mpr ⟨projected, List.all_eq_true.mpr ?_⟩
   intro target requested
   have same := agrees (x := target) requested
-  dsimp only at same
-  cases answer : actual target with
-  | none =>
-    rw [answer] at same
-    obtain ⟨missing, covered⟩ := (Hydra.Evaluation.Discovery.lookup_absent_iff _ _).mp same
-    change projection.answer target = none at missing
-    rw [missing]
-    exact covered
-  | some job =>
-    rw [answer] at same
-    have hit := (Hydra.Evaluation.Discovery.lookup_present_iff _ _ job).mp same
-    change projection.answer target = some (.ok job) at hit
-    rw [hit]
+  cases answer : actual target <;> simp only [answer, Option.elim, Hydra.Evaluation.Discovery.lookup_present_iff,
+    Hydra.Evaluation.Discovery.lookup_absent_iff, Projection.discovery, Set.mem_ofPred_eq] at same
+  · rw [same.1]
+    exact same.2
+  · rw [same]
     rfl
+
 /-- For one successful projection the finite checker accepts exactly the
 requests where discovery agrees with the given job tree. The semantic
 premises apply to cited bytes of this replay, never to missing reports.
@@ -470,13 +464,25 @@ public theorem mem_requiredPaths {requirements : List JobRequirement} {path : Li
       ∃ request ∈ requirements, path = request.target ∨ path ∈ request.members := by
   simp [requiredPaths]
 
-/-- After checking the entire journal and deciding every requested path,
-exclude witnessed absences. Diagnostics already fail the coverage check. -/
+private def Projection.satisfies (p : Projection geometry) (requirements : List JobRequirement) : Bool :=
+  let positive := fun path => (p.answer path).any Except.isOk
+  requirements.all fun request => positive request.target && request.members.all positive
+
+private theorem Projection.satisfies_iff : projection.satisfies requirements = true ↔
+    ∀ path ∈ requiredPaths requirements, ∃ job, projection.answer path = some (.ok job) := by
+  have positive (path : List String) : (projection.answer path).any Except.isOk = true ↔
+      ∃ job, projection.answer path = some (.ok job) := by
+    cases projection.answer path with
+    | none => simp
+    | some result => cases result <;> simp [Except.isOk, Except.toBool]
+  simp only [← positive, ← List.all_eq_true, requiredPaths, List.all_flatMap]
+  rfl
+
+/-- After checking the entire journal require a positive at each requested
+path. Neither a diagnostic nor a witnessed absence can satisfy this check. -/
 public def Sealed.requireJobs (sealed : Sealed geometry) (requirements : List JobRequirement) :
-    Option (Projection geometry) := do
-  let paths := requiredPaths requirements
-  let some p := sealed.cover paths | none
-  if paths.all (fun path => (p.answer path).isSome) then some p else none
+    Option (Projection geometry) :=
+  sealed.project.toOption.filter (·.satisfies requirements)
 
 /-- Inspect the exact rows of a caller's already drained cursor. The caller
 checks the producer, terminal and count. Return no observation for an invalid
@@ -486,10 +492,10 @@ public def inspectCompleted (invocation : Invocation geometry) (received : Array
     (outcome : IetsJournal.TerminalOutcome) (requirements : List JobRequirement) :
     Option (Array (IetsInventory.Frame geometry) × Bool) := do
   let sealed ← (decodeRows invocation ⟨received.size, outcome⟩ received).toOption
-  let satisfied := (sealed.requireJobs requirements).isSome
-  unless satisfied do
-    let () ← (checkStructure sealed.rows).toOption
-  let frames := sealed.rows.filterMap fun row => match row.event with
+  let rows := sealed.rows
+  let paths ← (indexConsistentRows rows).toOption
+  let satisfied := outcome == .completed && (Projection.mk sealed paths).satisfies requirements
+  let frames := rows.filterMap fun row => match row.event with
     | .inventory frame => some frame
     | .report _ => none
   return (frames, satisfied)
@@ -502,64 +508,67 @@ public theorem Sealed.requireJobs_cited (checked : sealed.requireJobs requiremen
     sealed.project = .ok projection ∧
       ∀ path ∈ requiredPaths requirements, ∃ job row, projection.answer path = some (.ok job) ∧
         sealed.Cites row ∧ row.event = .report ⟨path, .ok job⟩ := by
-  unfold requireJobs at checked
-  cases covered : sealed.cover (requiredPaths requirements) with
-  | none => simp [covered] at checked
-  | some p =>
-    simp [covered, List.all_eq_true] at checked
-    obtain ⟨present, rfl⟩ := checked
-    unfold cover at covered
-    cases projected : sealed.project with
-    | error => simp [projected] at covered
-    | ok view =>
-      simp [projected, List.all_eq_true] at covered
-      obtain ⟨complete, rfl⟩ := covered
-      refine ⟨rfl, ?_⟩
-      intro path requested
-      have good := complete path requested
-      obtain ⟨answer, hit⟩ := Option.isSome_iff_exists.mp (present path requested)
-      cases answer with
-      | error => simp [hit, Except.isOk, Except.toBool] at good
-      | ok job =>
-        obtain ⟨row, found, event⟩ := Projection.answer_row hit
-        exact ⟨job, row, hit, project_replay projected ▸ Projection.report_cited found, event⟩
+  obtain ⟨projected, present⟩ := (filter_project _).mp checked
+  refine ⟨projected, fun path requested => ?_⟩
+  obtain ⟨job, hit⟩ := Projection.satisfies_iff.mp present path requested
+  obtain ⟨row, found, event⟩ := Projection.answer_row hit
+  exact ⟨job, row, hit, project_replay projected ▸ Projection.report_cited found, event⟩
 
 /-- Check a finite dependency table bound to this producer and slice.
 Every listed target is required, including explicit rows for leaves. A
 missing member row never defaults to an empty member list. -/
-@[expose] public def Sealed.requireClosure (sealed : Sealed geometry) (expected : Invocation geometry)
+public def Sealed.requireClosure (sealed : Sealed geometry) (expected : Invocation geometry)
     (root : List String) (table : List JobRequirement) : Option (Projection geometry) :=
   let names := table.map JobRequirement.target
+  let listed := Std.HashSet.ofList names
   if sealed.invocation.producer = expected.producer ∧ sealed.invocation.chunk = expected.chunk ∧
-      names.Nodup ∧ root ∈ names ∧ ∀ row ∈ table, row.members ⊆ names then
+      listed.size = names.length ∧ listed.contains root ∧
+      table.all (fun row => row.members.all listed.contains) then
     sealed.requireJobs table
   else none
 
+open Std.HashSet in
+private theorem distinct_targets (names : List (List String)) :
+    (ofList names).size = names.length ↔ names.Nodup := by
+  induction names with
+  | nil => simp
+  | cons x xs ih =>
+    have eq : (ofList (x :: xs)).size = ((ofList xs).insert x).size :=
+      (equiv_iff_forall_mem_iff.mpr (by intro k; simp [mem_ofList, eq_comm (a := x)])).size_eq
+    rw [eq, size_insert]
+    have bound : (ofList xs).size ≤ xs.length := size_ofList_le
+    by_cases h : x ∈ xs <;> simp [mem_ofList, h, ih]
+    omega
+
+variable {expected : Invocation geometry} {root : List String} {table : List JobRequirement}
+
+/-- The target index checks exactly distinctness, root membership and closure under all listed members. -/
+public theorem Sealed.requireClosure_iff : sealed.requireClosure expected root table = some projection ↔
+    sealed.invocation.producer = expected.producer ∧ sealed.invocation.chunk = expected.chunk ∧
+    (table.map JobRequirement.target).Nodup ∧ root ∈ table.map JobRequirement.target ∧
+    (∀ row ∈ table, row.members ⊆ table.map JobRequirement.target) ∧
+    sealed.requireJobs table = some projection := by
+  simp [requireClosure, distinct_targets, and_assoc, -List.length_map, List.all_eq_true, List.subset_def]
+
 /-- Every reachable job has a row of its own in the supplied table.
 Membership alone does not identify a collector report. -/
-public theorem Sealed.requireClosure_listed {expected : Invocation geometry}
-    {root : List String} {table : List JobRequirement}
+public theorem Sealed.requireClosure_listed
     (checked : sealed.requireClosure expected root table = some projection)
     (edge : List String → List String → Prop)
     (complete : ∀ row ∈ table, ∀ child, edge row.target child → child ∈ row.members) :
     ∀ path, Relation.ReflTransGen edge root path → path ∈ table.map JobRequirement.target := by
-  simp only [requireClosure] at checked
-  split at checked
-  · rename_i h
-    obtain ⟨_, _, _, initial, closed⟩ := h
-    intro path walk
-    induction walk with
-    | refl => exact initial
-    | tail _ step ih =>
-      obtain ⟨row, member, rfl⟩ := List.mem_map.mp ih
-      exact closed row member (complete row member _ step)
-  · cases checked
+  obtain ⟨_, _, _, initial, closed, _⟩ := requireClosure_iff.mp checked
+  intro path walk
+  induction walk with
+  | refl => exact initial
+  | tail _ step ih =>
+    obtain ⟨row, member, rfl⟩ := List.mem_map.mp ih
+    exact closed row member (complete row member _ step)
 
 /-- Supply the actual direct dependencies independently. If every listed
 row covers its outgoing edges, every job reachable from the requested root
 has a positive citation in this replay. Cycles need no special traversal. -/
-public theorem Sealed.requireClosure_cited {expected : Invocation geometry}
-    {root : List String} {table : List JobRequirement}
+public theorem Sealed.requireClosure_cited
     (checked : sealed.requireClosure expected root table = some projection)
     (edge : List String → List String → Prop)
     (complete : ∀ row ∈ table, ∀ child, edge row.target child → child ∈ row.members) :
@@ -569,16 +578,11 @@ public theorem Sealed.requireClosure_cited {expected : Invocation geometry}
       ∃ job row, projection.answer path = some (.ok job) ∧
         sealed.Cites row ∧ row.event = .report ⟨path, .ok job⟩ := by
   have listed := requireClosure_listed checked edge complete
-  simp only [requireClosure] at checked
-  split at checked
-  · rename_i h
-    obtain ⟨producer, chunk, _, _, _⟩ := h
-    obtain ⟨projected, cited⟩ := requireJobs_cited checked
-    refine ⟨producer, chunk, projected, ?_⟩
-    intro path walk
-    obtain ⟨row, member, eq⟩ := List.mem_map.mp (listed path walk)
-    exact cited path (mem_requiredPaths.mpr ⟨row, member, .inl eq.symm⟩)
-  · cases checked
+  obtain ⟨producer, chunk, _, _, _, jobs⟩ := requireClosure_iff.mp checked
+  obtain ⟨projected, cited⟩ := requireJobs_cited jobs
+  refine ⟨producer, chunk, projected, fun path walk => ?_⟩
+  obtain ⟨row, member, eq⟩ := List.mem_map.mp (listed path walk)
+  exact cited path (mem_requiredPaths.mpr ⟨row, member, .inl eq.symm⟩)
 
 /-- Under fidelity of cited positives alone, success means discovery agrees
 on the supplied paths and every one is a job. Actual presence by itself
@@ -594,42 +598,37 @@ public theorem Sealed.requireJobs_iff (projected : sealed.project = .ok projecti
   constructor
   · intro checked
     have observed := (requireJobs_cited checked).2
-    constructor
-    · intro path requested
-      obtain ⟨job, row, hit, cited, event⟩ := observed path requested
-      dsimp only
-      rw [positive path requested row job cited event]
+    constructor <;> intro path requested <;>
+      obtain ⟨job, row, hit, cited, event⟩ := observed path requested <;>
+      have found := positive path requested row job cited event
+    · dsimp only
+      rw [found]
       exact (Hydra.Evaluation.Discovery.lookup_present_iff _ _ _).mpr hit
-    · intro path requested
-      obtain ⟨job, row, _, cited, event⟩ := observed path requested
-      exact ⟨job, positive path requested row job cited event⟩
+    · exact ⟨job, found⟩
   · rintro ⟨agrees, present⟩
-    have covered := cover_of_eqOn projected agrees
-    simp [requireJobs, covered, List.all_eq_true]
+    refine (filter_project _).mpr ⟨projected, Projection.satisfies_iff.mpr ?_⟩
     intro path requested
     obtain ⟨job, found⟩ := present path requested
-    have same := agrees (x := path) requested
-    dsimp only at same
-    rw [found] at same
-    have hit := (Hydra.Evaluation.Discovery.lookup_present_iff _ _ job).mp same
-    change projection.answer path = some (.ok job) at hit
-    simp [hit]
+    refine ⟨job, (Hydra.Evaluation.Discovery.lookup_present_iff projection.discovery path job).mp ?_⟩
+    simpa [found] using agrees (x := path) requested
 
 private def Projection.indexed (p : Projection geometry) (path : List String) : Bool :=
-  match p.byPath[path]? with
-  | some found => found.val.event.path == path
-  | none => false
+  (p.byPath.find? path).any fun found => found.val.event.path == path
 
 /-- Check closure of the whole named report tree in one unpartitioned
 journal. Every enumerated child needs its own observation. A skipped node
 leaves the tree open. Diagnostics are reports, never branch inventories. -/
-public def Sealed.reportTree (sealed : Sealed geometry) : Option (Projection geometry) := do
-  let .ok p := sealed.project | none
-  if (geometry.count == 1 && p.indexed [] && p.replay.rows.all fun row =>
-    match row.event with
-    | .report _ => true
-    | .inventory frame => frame.children.all fun child => p.indexed (frame.request.path ++ [child])) then
-    some p else none
+public def Sealed.reportTree (sealed : Sealed geometry) : Option (Projection geometry) :=
+  sealed.project.toOption.filter fun p =>
+    geometry.count == 1 && p.indexed [] && p.replay.rows.all fun row =>
+      match row.event with
+      | .report _ => true
+      | .inventory frame => frame.children.all fun child => p.indexed (frame.request.path ++ [child])
+
+/-- A single projection and a static partition share the same path induction.
+Only the rule for finding an observed child differs. -/
+private def seen (views : List (Projection geometry)) (path : List String) : Bool :=
+  views.any fun p => p.indexed path
 
 /-- Shared induction kernel for tree-closure soundness proofs: if the root is
 observed, every observed answer is genuine, and every observed node either
@@ -661,6 +660,41 @@ public theorem tree_closure_sound
     intro wanted
     simpa using walk [] name root (by simpa using wanted)
 
+private theorem projections_sound {views : List (Projection geometry)}
+    (actual : List String → Option (Except Iets.Diagnostic Iets.Job))
+    (children : List String → Set String)
+    (root : seen views [] = true)
+    (report : ∀ p ∈ views, ∀ row observed, p.replay.Cites row → row.event = .report observed →
+      actual observed.name = some observed.result)
+    (inventory : ∀ p ∈ views, ∀ row frame, p.replay.Cites row → row.event = .inventory frame →
+      actual frame.request.path = none)
+    (leaf : ∀ path result, actual path = some result → ∀ child suffix,
+      actual (path ++ child :: suffix) = none)
+    (edge : ∀ path child suffix result, actual (path ++ child :: suffix) = some result →
+      child ∈ children path)
+    (expanded : ∀ p ∈ views, ∀ row ∈ p.replay.rows, ∀ frame, row.event = .inventory frame →
+      ∀ child ∈ children frame.request.path, seen views (frame.request.path ++ [child]) = true)
+    (name : List String) (result : Except Iets.Diagnostic Iets.Job) :
+    (∃ p ∈ views, p.answer name = some result) ↔ actual name = some result := by
+  refine tree_closure_sound (seen := seen views) (actual := actual)
+    (hasAnswer := fun path answer => ∃ p ∈ views, p.answer path = some answer) root ?_ ?_ name result
+  · rintro _ _ ⟨p, member, found⟩
+    obtain ⟨row, hit, event⟩ := Projection.answer_row found
+    exact report p member _ _ (Projection.report_cited hit) event
+  intro path reached
+  obtain ⟨p, member, indexed⟩ := List.any_eq_true.mp reached
+  obtain ⟨entry, hit, eq⟩ := (Option.any_eq_true _ _).mp indexed
+  have cited := Sealed.cites_of_mem entry.property
+  cases event : entry.val.event <;> simp [event, Event.path] at eq <;> subst path
+  · have valid := report p member _ _ cited event
+    constructor
+    · intro value wanted
+      simp [valid] at wanted
+      exact ⟨p, member, by simp [Projection.answer, Projection.reportAt, hit, event, wanted]⟩
+    · simp [leaf _ _ valid]
+  · exact ⟨by simp [inventory p member _ _ cited event], fun child _ _ wanted =>
+      expanded p member _ entry.property _ event child (edge _ _ _ _ wanted)⟩
+
 /-- The returned projection agrees on every segmented name with the
 traversal's report tree. Require faithful cited leaves, faithful branch
 inventories and a tree whose reports are leaves reached through actual
@@ -678,56 +712,22 @@ public theorem Sealed.reportTree_sound (checked : sealed.reportTree = some proje
     (edge : ∀ path child suffix result, actual (path ++ child :: suffix) = some result →
       child ∈ children path) :
     sealed.project = .ok projection ∧ projection.answer = actual := by
-  unfold reportTree at checked
-  cases projected : sealed.project with
-  | error => simp [projected] at checked
-  | ok p =>
-    simp [projected] at checked
-    obtain ⟨⟨⟨one, root⟩, closed⟩, rfl⟩ := checked
-    have same := project_replay projected
-    refine ⟨rfl, ?_⟩
-    have equiv := tree_closure_sound (seen := p.indexed)
-      (hasAnswer := fun path result => p.answer path = some result)
-      (actual := actual) root
-      (fun name _ found => by
-        obtain ⟨row, hit, event⟩ := Projection.answer_row found
-        exact report _ _ (same ▸ Projection.report_cited hit) event)
-      (fun path indexed => by
-        unfold Projection.indexed at indexed
-        cases hit : p.byPath[path]? with
-        | none => simp [hit] at indexed
-        | some entry =>
-          simp [hit] at indexed
-          have cited : sealed.Cites entry.val := same ▸ Sealed.cites_of_mem entry.property
-          cases event : entry.val.event with
-          | report observed =>
-            have answer := report _ _ cited event
-            simp [event, Event.path] at indexed
-            subst path
-            refine ⟨fun result expected => ?_, fun child suffix result expected => ?_⟩
-            · rw [answer] at expected
-              simp [Projection.answer, Projection.reportAt, hit, event, expected]
-            · rw [leaf _ _ answer] at expected
-              contradiction
-          | inventory frame =>
-            obtain ⟨branch, faithful⟩ := inventory _ _ cited event
-            simp [event, Event.path] at indexed
-            subst path
-            refine ⟨fun result expected => by simp [branch] at expected,
-              fun child suffix result expected => ?_⟩
-            have present := (faithful.mem_iff one child).mpr (edge _ _ _ _ expected)
-            obtain ⟨i, hi, atRow⟩ := Array.mem_iff_getElem.mp entry.property
-            have all := closed i hi
-            rw [atRow, event] at all
-            exact (Array.all_eq_true_iff_forall_mem.mp all) child present)
-    funext name
-    cases result : actual name with
-    | some value => exact (equiv name value).mpr result
-    | none =>
-      cases found : p.answer name with
-      | none => rfl
-      | some value =>
-        have contra := (equiv name value).mp found
-        simp [result] at contra
+  obtain ⟨projected, valid⟩ := (filter_project _).mp checked
+  simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at valid
+  obtain ⟨⟨one, root⟩, closed⟩ := valid
+  have same := project_replay projected
+  refine ⟨projected, funext fun name => Option.ext fun result => ?_⟩
+  have sound := projections_sound (views := [projection]) actual children (by simpa [seen] using root)
+    (by simpa [same] using report)
+    (by simpa [same] using fun r f cited event => (inventory r f cited event).1)
+    leaf edge (by
+      intro p member r present frame event child listed
+      obtain rfl := List.mem_singleton.mp member
+      have valid := closed r present
+      rw [event] at valid
+      have faithful := (inventory r frame (same ▸ Sealed.cites_of_mem present) event).2
+      simpa [seen] using Array.all_eq_true_iff_forall_mem.mp valid child
+        ((faithful.mem_iff one child).mpr listed)) name result
+  simpa using sound
 
 end Hydra.Evaluator.IetsInventoryJournal

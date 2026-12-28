@@ -17,6 +17,8 @@ import all Grpc.Server
 /-! An ordinary qualified page returned by the first unary call. A response
 does not echo the requested limit or authenticate a serving history. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 namespace Hydra.Evaluator.Grpc.Page
 
 open PageWire Hydra.WP Std.WP
@@ -60,10 +62,10 @@ private theorem callRead_of_first {packet bytes}
     (first : readUnary endpoint deadline ReadMethod.page.qualified (ReadMethod.page.wrap id.val packet) (maxPageBytes + ReadMethod.page.allowance) a = .ok (.ok bytes) u) :
     callRead endpoint deadline .page (some id) packet a =
       if maxRequestBytes < packet.size then .ok (.error (.invalidRequest "journal request is too large")) a
-      else .ok ((ReadMethod.extract .page id bytes).mapError ReadError.invalidReply) u := by
+      else .ok ((ReadMethod.extract .page id bytes).mapError CallError.invalidReply) u := by
   by_cases hbig : maxRequestBytes < packet.size
   · rw [ite_eq_left hbig]; unfold callRead callReadM; rw [ite_eq_left (by simp [hbig]), ReaderT.run_bind, ReaderT.run_throw]
-    change (ExceptT.run (m := IO) (throw (ReadError.invalidRequest "journal request is too large") >>= _)) a = _
+    change (ExceptT.run (m := IO) (throw (CallError.invalidRequest "journal request is too large") >>= _)) a = _
     rw [ExceptT.run_bind, ExceptT.run_throw, pure_bind]; exact EIO.pure_eq _ a
   · rw [ite_eq_right hbig]; unfold callRead callReadM liftInvalidReply liftReadIO
     rw [ite_eq_right (by simp [hbig]), ReaderT.run_read_bind]; dsimp only; rw [ReaderT.run_bind]
@@ -86,7 +88,7 @@ private theorem decodePageReplyM_run (d : Nat) (label : Option String) (payload 
   | error err => rw [Except.mapError, EIO.bind_of_ok _ (EIO.pure_eq _ u)]; exact EIO.pure_eq _ u
   | ok res =>
     rw [Except.mapError, EIO.bind_of_ok _ (EIO.pure_eq _ u)]
-    change ExceptT.run (m := IO) (ReaderT.run (m := ExceptT ReadError IO) _ _) u = _
+    change ExceptT.run (m := IO) (ReaderT.run (m := ExceptT CallError IO) _ _) u = _
     by_cases hcan : (encodeReply attempt start res != payload) = true
     · simp only [Option.isSome_some, hcan, Bool.true_and, dite_eq_left trivial, ReaderT.run_bind, ReaderT.run_throw]
       rw [ExceptT.run_bind, ExceptT.run_throw, pure_bind]; exact EIO.pure_eq _ u

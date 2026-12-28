@@ -267,7 +267,7 @@ private def checkPrefix (pop : Population) (hz : Nat) : IO Unit := do
     let grid : Grid := ⟨cut, slot, 1,
       #[⟨"A", .cpuMilli, 10000, #[some 0], some ⟨.process, none⟩⟩], some .elapsed⟩
     let feed ← IO.ofExcept (Hydra.Scheduler.RecordingForecast.project
-      { history := "live", grid, recordings := #[], cutMs := cut, offers := #[offer] } #[row] cut)
+      { history := "live", grid, recordings := #[], cutMs := cut, offers := #[offer] } (Hydra.Usage.PhaseRecording.byCitation #[row]) cut)
     let #[matched] := feed.alignment | throw (IO.userError "selection failed")
     check (matched.stopped == .sampleLimit && matched.observedEndUsec == width &&
       matched.alignedUsec == 0) "wrong measured span"

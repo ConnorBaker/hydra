@@ -442,6 +442,9 @@ private def checkListenerWidth : IO Unit := do
   let (body, refused) ← page #[request 256]
   require (refused.code == .unavailable && body.isEmpty && (← calls.get) == #[255])
     "listener dispatched or answered an unsupported page width"
+  let (invalid, large) ← page #[ByteArray.mk (Array.replicate (JobsetRunRegistry.Grpc.maxRequestBytes + 1) 255)]
+  require (invalid.isEmpty && large == .resourceExhausted "unary request exceeds its size limit" &&
+      (← calls.get) == #[255]) "oversized Page was decoded or dispatched"
 
 private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
   checkListenerWidth

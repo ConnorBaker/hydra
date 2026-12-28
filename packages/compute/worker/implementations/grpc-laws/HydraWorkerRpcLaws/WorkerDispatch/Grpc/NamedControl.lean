@@ -123,7 +123,7 @@ public theorem Paired.control (pair : Paired server call q scope a b s t)
     (installed : l.Installed server) (active : scope.isEmpty = false)
     (received : (ScopedTransport.viaGrpc call).send scope q.handle q.command a = ⟨.ok reply, b⟩) :
     ∃ u, Permitted l q scope s u ∧ l.control scope q u = .ok reply t ∧
-      ∀ old : Value Request Reply,
+      ∀ old : Value Request (fun _ => Reply),
         Answered (fun cmd answer => cmd = q ∧ l.control scope cmd u = .ok answer t) q old [reply] reply := by
   obtain ⟨response, sent, good, accepted, _⟩ := viaGrpc_answered received
   obtain ⟨status, run, code⟩ := pair response sent; rw [installed] at run

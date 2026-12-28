@@ -46,7 +46,7 @@ variable {ε : Type} {s t : World} {endpoint : Endpoint ε} {grant : RecordedGra
     {limits : Array Limit} {rules : Array Rule} {limit : Nat} {page : Batch}
 
 private theorem poll_fresh_raw {reader : Journal.Reader ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome}
-    {pos : SQLite.Position} (polled : Remote.pollFresh reader work.attempt work.source pos.next pos.terminal limit s = .ok (.ok page) t) :
+    {pos : Checkpoint.Position} (polled : Remote.pollFresh reader work.attempt work.source pos.next pos.terminal limit s = .ok (.ok page) t) :
     0 < limit ∧ ∃ raw, reader.readPage work.attempt pos.next limit s = .ok (.page raw) t ∧
       Accepts ⟨work.attempt, work.source, pos.next, pos.terminal⟩ limit raw ∧
       page = {raw with terminal := (Cursor.advance ⟨work.attempt, work.source, pos.next, pos.terminal⟩ raw).terminal} :=
@@ -209,7 +209,7 @@ public theorem Pass.requests (pass : Pass registry limits rules grant work prior
 An interrupted registration authorizes no append. A crash before submission
 can abandon even a completed loop. -/
 public inductive CheckpointWrite (journal : SQLite.Journal) (grant : RecordedGrant)
-    (pos : SQLite.Position) (page : Batch) (t : World) : Bool → Bool → Prop where
+    (pos : Checkpoint.Position) (page : Batch) (t : World) : Bool → Bool → Prop where
   /-- No checkpoint transaction was submitted. -/
   | abandoned (finished : Bool) : CheckpointWrite journal grant pos page t finished false
   /-- The transaction returned successfully. -/
@@ -223,7 +223,7 @@ public inductive CheckpointWrite (journal : SQLite.Journal) (grant : RecordedGra
 
 /-- The real poll validates absolute ordinals and retains an early
 marker even if a later raw page omits it. -/
-private theorem poll_continuity {pos : SQLite.Position}
+private theorem poll_continuity {pos : Checkpoint.Position}
     (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
         pos.next pos.terminal limit s = .ok (.ok page) t) :
     page.reports.toList.map (·.ordinal) = List.range' pos.next page.reports.size ∧
@@ -238,11 +238,11 @@ Each prior query has the SQLite cell contract at its own frontier. The two
 storage authorities supply their individual linearization points. -/
 public inductive History (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (limits : Array Limit)
     (rules : Array Rule) (grant : RecordedGrant) (work : Descriptor) (stream : List Row)
-    (outcome : IetsJournal.TerminalOutcome) : List Row → SQLite.Position → Model → Pairs → Pairs → Prop where
+    (outcome : IetsJournal.TerminalOutcome) : List Row → Checkpoint.Position → Model → Pairs → Pairs → Prop where
   /-- The checkpoint begins at zero and the registry may contain earlier bindings. -/
   | start (initial : Model) : History sqlite ledger scope limits rules grant work stream outcome [] ⟨0, none⟩ initial [] []
   /-- One ordered poll and registration phase followed by its checkpoint outcome. -/
-  | visit {xs : List Row} {pos : SQLite.Position} {state final : Model} {all saved pairs hidden : Pairs}
+  | visit {xs : List Row} {pos : Checkpoint.Position} {state final : Model} {all saved pairs hidden : Pairs}
       {journal : SQLite.Journal} {registry : Writer} {prior : SQLite.Rows} {page : Batch}
       {complete commit : Bool} {lost : Option (Item ByteArray)} {ε : Type} {endpoint : Endpoint ε} {a b c s t : World} {limit : Nat}
       (earlier : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
@@ -261,7 +261,7 @@ public inductive History (sqlite ledger : System.FilePath) (scope : SQLite.Scope
         final (all ++ (pairs ++ hidden)) (if commit then saved ++ pairs else saved)
 
 variable {scope : SQLite.Scope} {outcome : IetsJournal.TerminalOutcome} {sqlite ledger : System.FilePath}
-    {pos : SQLite.Position} {all saved : Pairs}
+    {pos : Checkpoint.Position} {all saved : Pairs}
 
 /-- The ordered requests of an uninterrupted scan, before any key allocation. -/
 @[expose] public def requests (limits : Array Limit) (rules : Array Rule)
@@ -276,7 +276,7 @@ private theorem requests_append (xs ys : List Row) :
 /-- No checkpoint skips a selected occurrence. Even a registration which
 outlives a lost reply belongs to the original producer's ordered scan. -/
 public structure Recovered (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
-    (work : Descriptor) (stream : List Row) (outcome : IetsJournal.TerminalOutcome) (xs : List Row) (pos : SQLite.Position)
+    (work : Descriptor) (stream : List Row) (outcome : IetsJournal.TerminalOutcome) (xs : List Row) (pos : Checkpoint.Position)
     (state : Model) (all saved : Pairs) : Prop where
   /-- Committed rows are an initial segment of the authenticated stream. -/
   prefixRows : xs <+: stream
@@ -409,7 +409,7 @@ original grant, policy, completion state, and each (ordinal, name, report)
 triple in a single read-only snapshot. Faithful execution of the statement
 and append-only storage outside this call remain provider obligations. -/
 public def Snapshot (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant) (rows : SQLite.Rows)
-    (s t : World) (after : SQLite.Position) : Prop :=
+    (s t : World) (after : Checkpoint.Position) : Prop :=
   ∃ condition u line,
     SQLite.exact grant s = .ok condition u ∧
     Hydra.Completion.SQLiteHistory.queryPinned scope.lineage sqlite ledger
@@ -419,8 +419,8 @@ public def Snapshot (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (gr
 /-- The range is present at this frontier, possibly after another writer
 advanced it. No callback, client, or winning append is identified. -/
 public structure Recorded (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
-    (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
-    (s t : World) (after : SQLite.Position) : Prop where
+    (before : Checkpoint.Position) (rows : SQLite.Rows) (terminal : Seal)
+    (s t : World) (after : Checkpoint.Position) : Prop where
   /-- The one guarded read which returned this frontier. -/
   snapshot : Snapshot sqlite ledger scope grant rows s t after
   /-- At most one configured maximum page of ordinal probes. -/
@@ -462,7 +462,7 @@ public theorem Opened.recorded (opened : Opened sqlite ledger journal)
 /-- The exact receipt frontier returned by the queue reader. This does not
 authenticate the SQL history or identify commitments on a copied ledger. -/
 public def Saved (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
-    (before : SQLite.Position) (items : Array SQLite.Receipt) (s t : World) : Prop :=
+    (before : Checkpoint.Position) (items : Array SQLite.Receipt) (s t : World) : Prop :=
   SQLite.saved sqlite ledger scope grant before s = .ok items t
 
 private theorem contains_receipts {required observed : Array SQLite.Receipt} {u : Unit}
@@ -620,7 +620,7 @@ registry effect is known, to a poll in the history. The poll may precede an
 interrupted registration loop or a failed checkpoint. -/
 public theorem History.polled_origin
     (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved) (positive : (intent, key) ∈ all) :
-    ∃ (ε : Type) (endpoint : Endpoint ε) (journal : SQLite.Journal) (before : SQLite.Position) (limit : Nat)
+    ∃ (ε : Type) (endpoint : Endpoint ε) (journal : SQLite.Journal) (before : Checkpoint.Position) (limit : Nat)
       (s t : World) (page raw : Batch) (row : Row) (index : Nat),
       Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
         before.next before.terminal limit s = .ok (.ok page) t ∧

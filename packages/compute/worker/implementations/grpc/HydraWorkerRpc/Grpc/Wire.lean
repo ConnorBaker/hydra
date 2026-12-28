@@ -37,6 +37,7 @@ structure ControlRequest where
   reservation_scope : String := ""
   deriving Inhabited, ProtoMessage
 
+@[proto_non_empty 1 6]
 structure ControlReply where
   dispatch : ByteArray := ByteArray.empty
   operation : UInt32 := 0

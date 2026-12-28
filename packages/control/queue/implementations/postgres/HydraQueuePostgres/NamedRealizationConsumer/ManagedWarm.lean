@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraCompletionPostgres.ResourceReserved
 public import HydraWorker.WorkerDispatch
@@ -23,7 +23,7 @@ public structure Owner where
   writer : Hydra.Sql.Postgres.Transaction
   pool : String
   limits : Array ResourceReservation.Limit
-  store : ReservedEvidenceStore UInt64 UInt64 String ByteArray
+  store : ReservedStore (Decision := Evidenced.Decision ByteArray)
   claimant : UInt64
   /-- Service policy shared by admission and held visits. -/
   supports : LaunchDescriptor.Expected → Bool
@@ -44,8 +44,7 @@ private def Owner.current (owner : Owner) (pin : LedgerLineage) (row : HeldPage.
 /-- Recheck the supplied dispatch immediately before a scoped command. -/
 public def Owner.check (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row)
     (handle : Control.DispatchHandle) : IO Unit := do
-  unless row.call.request.claimant = owner.claimant ∧
-      handle = ⟨row.call.key, row.call.operation, owner.claimant, row.assignment, row.call.request.descriptor⟩ do
+  unless row.call.request.claimant = owner.claimant ∧ handle = row.call.handle row.assignment do
     throw (IO.userError "changed managed warm dispatch")
   owner.verify row
   owner.current pin row

@@ -3,6 +3,7 @@ module
 public import HydraJobsetApi.Service.Types.Core
 public import HydraJobsetApi.Service.Types.Activity
 import HydraFoundation.Hex
+import HydraFoundation.KeysetScan
 
 /-! Cross-jobset catalog observations, grant disclosures, cursors, and validation. -/
 
@@ -117,6 +118,12 @@ public structure Catalog where
   /-- Optional continuation below the final invocation. It can return an empty page. -/
   next : Option CatalogCursor
   deriving Repr
+
+/-- Local and durable catalogs continue below the last displayed invocation,
+not the extra candidate that established the existence of another page. -/
+public def Catalog.fromPage (source : CatalogSource) (scope : String) (runs : Array CatalogRun)
+    (more : Bool) : Catalog :=
+  ⟨source, scope, runs, Semantics.KeysetScan.continuation runs (fun r => ⟨scope, r.handle.id⟩) more⟩
 
 /-- Missing capability, expired cursor and a successful empty page differ. -/
 public inductive CatalogResult where

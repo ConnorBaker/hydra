@@ -96,7 +96,7 @@ public def prepare (sqlite database : System.FilePath) (lineage : LedgerLineage)
 -- The direct journal predicate checks scope, every dispatch field and
 -- absence of a managed occurrence. Require the winner in the same read.
 private def grant (target : ReservedScope) (h : DispatchHandle) : IO String := do
-  let exact ← directObservationGrant target.bytes h.key h.dispatch
+  let exact ← directObservationGrant target.bytes h
   return s!"
     FROM hydra_resource_reserved_grants AS g
     JOIN hydra_resource_reserved_requests AS r

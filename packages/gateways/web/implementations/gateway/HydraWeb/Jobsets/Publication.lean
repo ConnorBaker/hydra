@@ -1,6 +1,7 @@
 module
 
 public import HydraWebLocal.Jobsets
+public import HydraWorker.Control
 public import HydraNixApi.Report
 public import HydraDelivery.PublicationDispatch
 public import HydraDeliveryNix.RetainedPublication.Nix
@@ -35,6 +36,7 @@ end Hydra.Web.Jobsets.PublicationReads
 namespace Hydra.Web.Jobsets
 
 open Hydra.Jobset Hydra.Evaluator
+open Agent.Control (DispatchHandle)
 
 /-- Historical completion and any local activity determine build status
 independently of current availability. -/
@@ -59,9 +61,6 @@ public structure Config where
   authority : Nat
   deriving FromJson, ToJson
 
-public abbrev Work := Dispatch UInt64 UInt64 String
-public abbrev Retainer := RetainedPublication.Retention Work PublicationEvidence.Receipt ByteArray Retention.Retained
-
 /-- Transfer and retention preparation for one configured destination.
 The gateway receives no authority to release the registered roots. -/
 public structure Destination where
@@ -69,7 +68,7 @@ public structure Destination where
   private config : Config
   private tools : Tools
   private registry : Retention.Registry
-  retention : Retainer
+  retention : RetainedPublication.Retention UInt64 UInt64 String PublicationEvidence.Receipt ByteArray Retention.Retained
   /-- Stable destination binding persisted by the work registry. -/
   binding : ByteArray
 
@@ -118,23 +117,11 @@ public def describe (origin : String) (ordinal : Nat) (admission : Admission) :
   ⟨admission.job.drvPath, origin, ordinal, admission.selection.name, admission.selection.output,
     (admission.job.outputs.find? (·.1 == admission.selection.output)).bind Prod.snd⟩
 
-/-- Acquire a fresh first grant for the registered selection. Replayed
-assignments grant no permission to call the realization backend. -/
-public def Gateway.acquire (gateway : Gateway) (key : Key) (admission : Admission) :
-    IO (Option (Dispatch UInt64 UInt64 String)) :=
-  gateway.completion.assign key (descriptor admission)
-
 /-- Evidence attached to a reserved preparation. The selector identifies
 the worker observation, which can differ from the evaluator's store.
 Only the selected output has a verified NAR identity in this observation. -/
-public structure Origin where
+public structure Origin extends handle : DispatchHandle where
   version : Nat
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
-  claimant : UInt64
-  assignment : Nat
-  descriptor : String
   workerStore : String
   observation : String
   outputs : Array (String × String)
@@ -148,18 +135,17 @@ private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
 /-- Check the exact winning assignment and transferred artifact. The
 unprojected report must have distinct names and contain the selected
 path exactly once. The observation tag identifies a single capture. -/
-@[expose] public def Origin.supports (origin : Origin) (key : Key) (winner : Dispatch UInt64 UInt64 String)
+@[expose] public def Origin.supports (origin : Origin) (winner : DispatchHandle)
     (output : String) (root : PublicationEvidence.Artifact) : Prop :=
-  origin.version = 1 ∧ (⟨origin.request, origin.generation⟩ : Key) = key ∧
-    ⟨origin.operation, origin.claimant, origin.assignment, origin.descriptor⟩ = winner ∧
+  origin.version = 1 ∧ origin.handle = winner ∧
     ⟨origin.path, origin.narHash, origin.narSize⟩ = root ∧
     origin.observation ≠ "" ∧
     (Std.ExtTreeSet.ofArray (origin.outputs.map Prod.fst) compare).size = origin.outputs.size ∧
     origin.outputs.filter (·.1 == output) = #[(output, root.path)]
 
-public instance (origin : Origin) (key : Key) (winner : Dispatch UInt64 UInt64 String)
+public instance (origin : Origin) (winner : DispatchHandle)
     (output : String) (root : PublicationEvidence.Artifact) :
-    Decidable (origin.supports key winner output root) := by
+    Decidable (origin.supports winner output root) := by
   unfold Origin.supports
   infer_instance
 
@@ -175,11 +161,11 @@ private def Destination.transfer (destination : Destination) (admission : Admiss
     origin (destination.config.client destination.tools) receiving
 
 private def Destination.reserved (destination : Destination) :
-    RetainedPublication.Retention Work (PublicationEvidence.Receipt × Origin) ByteArray Retention.Retained where
+    RetainedPublication.Retention UInt64 UInt64 String (PublicationEvidence.Receipt × Origin) ByteArray Retention.Retained where
   prepared := destination.retention.prepared
   observe := destination.retention.observe
-  prepare key dispatch publication := do
-    let name := RetainedPublication.nixKey destination.config.authority.toUInt64 key dispatch.operation
+  prepare handle publication := do
+    let name := RetainedPublication.nixKey destination.config.authority.toUInt64 handle.key handle.operation
     let retained ← destination.registry.ensure name publication.1 (some (toJson publication.2).compress)
     return retained.handle.reference
 
@@ -187,17 +173,16 @@ private def Destination.reserved (destination : Destination) :
 returned realization. Check the report attribution before copying or pinning.
 The reservation authority still decides and settles the proposal. -/
 public def Destination.propose (destination : Destination)
-    (lease : SharedRealization.Lease (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray))
+    (lease : SharedRealization.Lease (Evidenced.Decision ByteArray))
     (origin : String) (ordinal : Nat) (admission : Admission)
     (realized : ObservedRealization admission) : IO (Option (Evidenced.Decision ByteArray)) :=
-  PublicationDispatch.propose destination.reserved lease.key lease.dispatch
+  PublicationDispatch.propose destination.reserved lease.handle
     (describe origin ordinal admission) do
       let ⟨root, transfer⟩ ← destination.transfer admission realized
-      let source : Origin := ⟨1, lease.key.request, lease.key.generation, lease.dispatch.operation,
-        lease.dispatch.claimant, lease.dispatch.assignment, lease.dispatch.descriptor,
+      let source : Origin := ⟨lease.handle, 1,
         transfer.origin.selector, transfer.origin.scope.observation, realized.bundle.reportedOutputs,
         root.path, root.narHash, root.narSize⟩
-      unless source.supports lease.key lease.dispatch admission.selection.output root do
+      unless source.supports lease.handle admission.selection.output root do
         throw (IO.userError "the original build report does not identify the transferred output")
       return some (transfer.destination, source)
 
@@ -205,25 +190,25 @@ public def Destination.propose (destination : Destination)
 preparation without launching work. The pool supplies the dispatch for the
 same generation and complete descriptor. -/
 public def Destination.recover (destination : Destination)
-    (pool : SharedRealization.Pool (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray))
+    (pool : SharedRealization.Pool (Evidenced.Decision ByteArray))
     (key : Key) (expected : PublicationDispatch.Description) : IO Bool :=
-  pool.recoverCompleted key expected.encode fun dispatch => do
+  pool.recoverCompleted key expected.encode fun handle => do
     match ← pool.read key with
     | .terminal (.succeeded reference) => return some (.succeeded reference)
     | .terminal .failed => return some .failed
     | .terminal .cancelled | .unknown => return none
-    | .pending => PublicationDispatch.propose destination.retention key dispatch expected (pure none)
+    | .pending => PublicationDispatch.propose destination.retention handle expected (pure none)
 
 private def Gateway.finish (gateway : Gateway) (key : Key) (admission : Admission)
-    (produce : Option (IO PublicationEvidence.Receipt)) : IO (Option String) := do
+    (produce : Option (DispatchHandle × IO PublicationEvidence.Receipt)) : IO (Option String) := do
   let history := gateway.completion.history
   let expected := descriptor admission
   let forAdmission := { history with dispatch := fun key => do
     let some dispatch ← history.dispatch key | return none
-    unless dispatch.descriptor == expected do
+    unless dispatch.descriptor == expected && produce.all (fun issued => issued.1 == ⟨key, dispatch⟩) do
       throw (IO.userError "the recovered publication grant belongs to different work")
     return some dispatch }
-  let attempted ← RetainedPublication.run forAdmission gateway.destination.retention key (fun _ _ => produce.mapM id)
+  let attempted ← RetainedPublication.run forAdmission gateway.destination.retention key (fun _ => produce.mapM Prod.snd)
   match attempted.result with
   | .pollFailed cause | .workFailed _ cause | .checkFailed _ _ cause => return some cause.toString
   | .rejectedEvidence _ _ => return some "The receiving closure's current retention could not be confirmed"
@@ -232,27 +217,34 @@ private def Gateway.finish (gateway : Gateway) (key : Key) (admission : Admissio
   | .resolutionAttempted _ _ (.ok _) => return some "The completion authority refused the retained reference"
   | .noDispatch | .missingEvidence _ => return none
 
-/-- Transfer and retain the exact accepted realization, then propose success. -/
-public def Gateway.complete (gateway : Gateway) (key : Key) (admission : Admission)
-    (realized : ObservedRealization admission) : IO (Option String) :=
-  gateway.finish key admission (some do
-    let ⟨_, transfer⟩ ← gateway.destination.transfer admission realized
-    return transfer.destination)
+/-- Both reports close over the same issuing history and grant. A worker cannot
+supply a different key when reporting a failure, even if assignments coincide. -/
+public structure Acquisition (admission : Admission) where
+  complete : ObservedRealization admission → IO (Option String)
+  fail : IO Bool
+
+/-- Only a fresh grant authorizes work. An uncertain report can be retried on
+this acquisition but an assignment replay does not authorize another launch. -/
+public def Gateway.acquire (gateway : Gateway) (key : Key) (admission : Admission) :
+    IO (Option (Acquisition admission)) := do
+  let some h ← gateway.completion.assign key (descriptor admission) | return none
+  return some {
+    complete := fun realized => gateway.finish h.key admission (some (h, do
+      let ⟨_, transfer⟩ ← gateway.destination.transfer admission realized
+      return transfer.destination))
+    fail := do
+      let result ← gateway.completion.history.resolve h.key h.claimant h.assignment .failed
+      return result == .committed || result == .alreadyCommitted }
 
 /-- Recover a previously prepared publication. This path never calls the
 worker or starts a transfer when the preparation is absent. -/
 public def Gateway.resume (gateway : Gateway) (key : Key) (admission : Admission) : IO (Option String) :=
   gateway.finish key admission none
 
-/-- Record an explicitly confirmed failure under its original assignment. -/
-public def Gateway.fail (gateway : Gateway) (key : Key) (work : Dispatch UInt64 UInt64 String) : IO Bool := do
-  let result ← gateway.completion.history.resolve key work.claimant work.assignment .failed
-  return result == .committed || result == .alreadyCommitted
-
 /-- Read historical completion and current verified publication independently.
 The exposed output path is supplied by the current retained observation. -/
 public def Destination.read (destination : Destination)
-    (history : Key → IO (Evidenced.Observation ByteArray)) (key : Key) :
+    (history : Key → IO (Observation (Evidenced.Decision ByteArray))) (key : Key) :
     IO (Completion.Observation × Option (Hydra.Jobset.Publication × Option String)) := do
   -- Both SQLite gateways issue only the initial grant (operation zero).
   -- Check its binding before observing a root, including after restart.
@@ -269,7 +261,7 @@ public def Destination.read (destination : Destination)
       | .ok none => (none, some "Current retention is unconfirmed")
       | .error _ => (none, some "Current retention verification failed")
     return (.terminal .succeeded, some (⟨destination.config.destination, root.isSome, message⟩, root))
-  | ⟨history, _⟩ => return (Evidenced.Observation.status history, none)
+  | ⟨history, _⟩ => return (Observation.status history, none)
 
 /-- The logical destination bound by the work registry. -/
 public def Destination.name (destination : Destination) : String := destination.config.destination
@@ -320,7 +312,7 @@ public structure Request where
   cached : Option (Except String Realized) := none
 
 public abbrev EvidencedPool := SharedRealization.Pool
-  (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)
+  (Evidenced.Decision ByteArray)
 
 private def Request.selection (request : Request) : Selection :=
   ⟨request.work.name, request.work.output⟩
@@ -389,13 +381,13 @@ public def compatiblePaths (paths : Array ((List String × String) × String)) :
   paths.all fun (name, path) => all[name]? == some path
 
 private def Destination.captureWinners (destination : Destination) (pool : EvidencedPool)
-    (rows : Array (Request × Evidenced.Observation ByteArray)) :
+    (rows : Array (Request × Observation (Evidenced.Decision ByteArray))) :
     IO (Option PublicationEvidence.Receipt) := do
   let mut references := #[]
   let mut grants := #[]
   for (request, status) in rows do
     let .terminal (.succeeded reference) := status | return none
-    let some winner ← pool.terminalDispatch request.key request.work.encode | return none
+    let some winner ← pool.terminalHandle request.key request.work.encode | return none
     unless request.work.matches winner.descriptor do return none
     references := references.push (request.key, reference)
     grants := grants.push (request, winner)
@@ -407,7 +399,7 @@ private def Destination.captureWinners (destination : Destination) (pool : Evide
     let name := request.work.name
     paths := paths.push ((name, request.work.output), root.path)
     if let some source := origin then
-      unless source.supports request.key winner request.work.output root do return none
+      unless source.supports winner request.work.output root do return none
       for (output, path) in source.outputs do
         paths := paths.push ((name, output), path)
   return if compatiblePaths paths then some capture else none
@@ -438,35 +430,22 @@ result. A current retention check belongs to a publication backend. -/
 namespace SharedResult
 
 open Lean Hydra.Completion Hydra.Controller
-open Hydra.Completion.GrantRecovery (Dispatch)
 
-public abbrev Pool := SharedRealization.Pool (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)
-public abbrev Lease := SharedRealization.Lease (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)
-
-private structure Binding where
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
-  claimant : UInt64
-  assignment : Authorized.Assignment
-  descriptor : String
-  deriving DecidableEq, FromJson, ToJson
-
-private def Binding.forDispatch (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : Binding :=
-  ⟨key.request, key.generation, dispatch.operation, dispatch.claimant, dispatch.assignment, dispatch.descriptor⟩
+public abbrev Pool := SharedRealization.Pool (Evidenced.Decision ByteArray)
+public abbrev Lease := SharedRealization.Lease (Evidenced.Decision ByteArray)
 
 private structure Receipt where
-  binding : Binding
+  binding : DispatchHandle
   workerStore : String
   outputPath : String
   worker : Option String
   deriving FromJson, ToJson
 
-private def Receipt.read (key : Key) (dispatch : Dispatch UInt64 UInt64 String) (bytes : ByteArray) :
+private def Receipt.read (handle : DispatchHandle) (bytes : ByteArray) :
     Option Realized := do
   let raw ← String.fromUTF8? bytes
   let receipt : Receipt ← (Hydra.Config.parseJson raw).toOption
-  guard (receipt.binding == Binding.forDispatch key dispatch)
+  guard (receipt.binding == handle)
   return ⟨receipt.outputPath, receipt.worker⟩
 
 /-- Only the union of advertised systems affects a pre-launch refusal.
@@ -524,9 +503,9 @@ together with the terminal success of this exact held grant. -/
 public def complete (lease : Lease) (origin : String) (ordinal : Nat) (admission : Admission)
     (observed : ObservedRealization admission) : IO Bool := do
   let expected := Publication.describe origin ordinal admission
-  unless expected.encode == lease.dispatch.descriptor do
+  unless expected.encode == lease.handle.descriptor do
     throw (IO.userError "the realized result belongs to different reserved work")
-  let receipt : Receipt := ⟨Binding.forDispatch lease.key lease.dispatch, observed.bundle.client.store,
+  let receipt : Receipt := ⟨lease.handle, observed.bundle.client.store,
     observed.result.path, observed.result.worker⟩
   lease.complete (.succeeded (toJson receipt).compress.toUTF8)
 
@@ -537,19 +516,19 @@ public def observe (pool : Pool) (key : Key) (expected : PublicationDispatch.Des
   let history ← pool.read key
   let status := history.status
   let .terminal (.succeeded receipt) := history | return (status, none)
-  let some dispatch ← pool.terminalDispatch key expected.encode | return (status, none)
-  return (status, Receipt.read key dispatch receipt)
+  let some handle ← pool.terminalHandle key expected.encode | return (status, none)
+  return (status, Receipt.read handle receipt)
 
 /-- Reconcile a lost terminal or release reply from the exact committed
 decision. An ongoing call without its terminal receipt supplies no evidence
 for releasing a held slot. -/
 public def recover (pool : Pool) (key : Key) (expected : PublicationDispatch.Description) : IO Bool :=
-  pool.recoverCompleted key expected.encode fun dispatch => do
-    let some winner ← pool.terminalDispatch key expected.encode | return none
-    unless winner == dispatch do return none
+  pool.recoverCompleted key expected.encode fun handle => do
+    let some winner ← pool.terminalHandle key expected.encode | return none
+    unless winner == handle do return none
     match ← pool.read key with
     | .terminal (.succeeded receipt) =>
-      return if (Receipt.read key dispatch receipt).isSome then some (.succeeded receipt) else none
+      return if (Receipt.read handle receipt).isSome then some (.succeeded receipt) else none
     | .terminal .failed => return some .failed
     | _ => return none
 

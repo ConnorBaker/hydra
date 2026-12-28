@@ -7,14 +7,13 @@ public import HydraWorkerRecovery.WorkerInstance
 
 namespace Hydra.Agent.Recovery
 
-open Hydra.Completion
-open Hydra.Completion.GrantRecovery (Dispatch)
+open Control (DispatchHandle)
 
 -- A private structure constructor alone allows the constructor tactic
 -- to supply an arbitrary journal, including a managed retirement method.
 public opaque directRepresentation :
     Σ carrier : Type, (String × Journal UInt64 UInt64 String ×
-      (WorkerInstance → Key → Dispatch UInt64 UInt64 String → IO Claim)) ≃ carrier :=
+      (WorkerInstance → DispatchHandle → IO Claim)) ≃ carrier :=
   ⟨_, Equiv.refl _⟩
 
 /-- Direct worker operations that exclude managed claims inside the
@@ -32,7 +31,7 @@ authority's launch and retirement transactions. -/
 /-- Present the worker lifetime at the same cut as permission consumption.
 An ordinary direct journal refuses this operation. -/
 @[expose] public def DirectJournal.claimAt (direct : DirectJournal) (instanceId : WorkerInstance)
-    (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : IO Claim :=
-  (directRepresentation.2.symm direct).2.2 instanceId key dispatch
+    (handle : DispatchHandle) : IO Claim :=
+  (directRepresentation.2.symm direct).2.2 instanceId handle
 
 end Hydra.Agent.Recovery

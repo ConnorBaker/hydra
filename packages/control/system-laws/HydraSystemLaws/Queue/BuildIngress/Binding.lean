@@ -385,11 +385,11 @@ public structure GrantCut where
 /-- Project the worker history onto the authority queried by BuildIngress. -/
 public theorem GrantCut.reachable {cut : GrantCut}
     {worker : Hydra.Agent.ExecutionAuthority.CompletionHistory.Ledger}
-    (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
-    (same : worker.authority = cut.ledger) :
+    (history : Relation.ReflTransGen Hydra.Completion.GrantRecovery.State.Step .empty worker)
+    (same : worker.map Hydra.Completion.Evidenced.Decision.status = cut.ledger) :
     Relation.ReflTransGen GrantRecovery.State.Step .empty cut.ledger := by
   rw [← same]
-  exact Hydra.Agent.ExecutionAuthority.CompletionHistory.grants history
+  exact GrantRecovery.State.map_steps Evidenced.Decision.status history
 
 private def comparison (record : GrantRecovery.Record UInt64 String) (p : Offer) :
     GrantRecovery.Result :=
@@ -433,7 +433,7 @@ public theorem DecisionPage.exact {S : Storage} {config : S.Config}
   simp only [List.getElem?_map, Array.getElem?_toList, Array.getElem?_map] at eq ⊢
   cases p : offers[i]? <;> cases r : reads[i]? <;> simp only [p, r] at eq <;> try (first | rfl | contradiction)
   rename_i row; obtain ⟨⟨⟩, op, result⟩ := row; cases Option.some.inj eq; rw [scalar i _ _ _ p r]
-  simp only [GrantRecovery.StateOf.lookupGrantReceipt, compare_record, Option.map_some]
+  simp only [GrantRecovery.State.lookupGrantReceipt, compare_record, Option.map_some]
 
 public theorem PageRows.reflects {S : Storage} {config : S.Config}
     {scope : Scope} {service : Service} {id : Identity} {key : Key}
@@ -455,19 +455,11 @@ public theorem PageRows.reflects {S : Storage} {config : S.Config}
       GrantRecovery.State.successfulDispatch later key = some d
 
 open GrantRecovery.State in
-private theorem latest_pending {s : Ledger} {key : Key} {d : GrantRecovery.Dispatch UInt64 UInt64 String}
-    (found : s.pendingDispatch key = some d) : s.latest key = some d.operation := by
-  unfold pendingDispatch GrantRecovery.StateOf.pendingDispatch at found; split at found <;> try contradiction
-  rename_i _ _ _ _ original; split at found <;> try contradiction
-  cases found; unfold GrantRecovery.StateOf.currentRecord at original; split at original <;> try contradiction
-  simp at original; exact original.2 ▸ ‹_›
-
-open GrantRecovery.State in
 /-- A replacement grant increases the assignment. Hence a retained receipt
 matching the successful assignment still selects its original dispatch. -/
 public theorem Compared.successful {S : Storage} {config : S.Config}
     {scope : Scope} {service : Service} {id : Identity} {build : Build} {key : Key}
-    {bytes : ByteArray} {entry : Authorized.Entry} {g : Grant} {offer : Offer} {a b : World}
+    {bytes : ByteArray} {entry : Authorized.Entry Outcome} {g : Grant} {offer : Offer} {a b : World}
     {ledger : Ledger}
     (comparison : Compared S config scope service id build key bytes entry g offer a b)
     (operation : offer.operation = g.operation)
@@ -485,7 +477,7 @@ public theorem Compared.successful {S : Storage} {config : S.Config}
   obtain ⟨n, now, change⟩ := assignment_change steps (by rw [earlier.pending_dispatch_authority key found]; rfl)
   rw [won] at now; cases Option.some.inj now
   have chosen : GrantRecovery.State.successfulDispatch ledger key = some d := by
-    simp [successfulDispatch, won, GrantRecovery.StateOf.currentRecord, (change.resolve_left (Nat.lt_irrefl _)).2.trans (latest_pending found), record, req, d]
+    simp [successfulDispatch, won, GrantRecovery.State.currentRecord, (change.resolve_left (Nat.lt_irrefl _)).2.trans (pending_iff_record.mp found).2.1, record, req, d]
   obtain ⟨_, _, _, fixed⟩ := successful_of_steps reachable won
   exact ⟨record, ⟨earlier, prior, found, steps⟩, fun later path => (fixed later path).trans ((fixed ledger .refl).symm.trans chosen)⟩
 

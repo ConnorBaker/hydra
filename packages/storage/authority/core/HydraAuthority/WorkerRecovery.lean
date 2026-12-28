@@ -231,7 +231,7 @@ separate evidence, even when the start reply was lost and a logical decision
 has already been observed. The execution boundary must implement the race as
 one comparison between consumption and retirement. -/
 public theorem consumed_permission_remains_held {Reference : Type*}
-    (decision : Completion.Evidenced.Observation Reference) (delivered : Bool) :
+    (decision : Completion.Observation (Completion.Evidenced.Decision Reference)) (delivered : Bool) :
     (Phase.pending.advance (.revoke : Event Unit)) = .quiescent ∧
       let recovered := ((Phase.pending.observeStart delivered).2.advance (.completion decision))
         |>.advance (.revoke : Event Unit)

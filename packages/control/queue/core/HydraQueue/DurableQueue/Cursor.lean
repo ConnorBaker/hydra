@@ -7,7 +7,7 @@ namespace Hydra.Controller.DurableQueue
 /-- One consideration cursor observation in an arbitrary effect monad. Advancing
 compares with the exact observed revision, even when an intervening scan has
 returned to this anchor. -/
-public structure WindowCursorM (m : Type → Type) where
+public structure WindowCursor (m : Type → Type := IO) where
   /-- Start the next scan strictly after this generation identifier. -/
   after : Option String
   /-- Advance from this observation. A newer revision leaves the cursor unchanged. -/
@@ -15,20 +15,20 @@ public structure WindowCursorM (m : Type → Type) where
   /-- Visit requests in their supplied order when the source is an indexed page. -/
   orderedPage : Bool := false
 
-/-- Translate the advance callback of a `WindowCursorM` along a monad map. -/
-@[expose] public def WindowCursorM.map {m n : Type → Type} (f : ∀ {α}, m α → n α)
-    (c : WindowCursorM m) : WindowCursorM n where
+/-- Translate the advance callback of a `WindowCursor` along a monad map. -/
+@[expose] public def WindowCursor.map {m n : Type → Type} (f : ∀ {α}, m α → n α)
+    (c : WindowCursor m) : WindowCursor n where
   after := c.after
   advance := fun token => f (c.advance token)
   orderedPage := c.orderedPage
 
-/-- One consideration cursor observation. Advancing compares with the exact
-observed revision, even when an intervening scan has returned to this anchor. -/
-public abbrev WindowCursor := WindowCursorM IO
-
-/-- Read one bounded page at the observed anchor in an arbitrary monad `m`. -/
-@[expose] public def WindowCursorM.withPageM {m : Type → Type} [Monad m] {α β : Type}
-    (observe : m (WindowCursorM m))
+/-- Read one bounded page at the observed anchor. The caller decides when
+consideration has finished, including any required verification. The supplied
+continuation attempts the revision check before running the final action.
+No marker means no write. A lost comparison needs no retry on this page,
+since a newer cursor has already won. Transport failures still propagate. -/
+@[expose] public def WindowCursor.withPage {m : Type → Type} [Monad m] {α β : Type}
+    (observe : m (WindowCursor m))
     (read : Option String → m (Array α × Option String))
     (visit : Array α → (m β → m β) → m β) : m β := do
   let cursor ← observe
@@ -36,15 +36,5 @@ public abbrev WindowCursor := WindowCursorM IO
   visit rows fun next => do
     if let some token := marker then discard <| cursor.advance token
     next
-
-/-- Read one bounded page at the observed anchor. The caller decides when
-consideration has finished, including any required verification. The supplied
-continuation attempts the revision check before running the final action.
-No marker means no write. A lost comparison needs no retry on this page,
-since a newer cursor has already won. Transport failures still propagate. -/
-@[expose] public def WindowCursor.withPage {α β : Type} (observe : IO WindowCursor)
-    (read : Option String → IO (Array α × Option String))
-    (visit : Array α → (IO β → IO β) → IO β) : IO β :=
-  WindowCursorM.withPageM observe read visit
 
 end Hydra.Controller.DurableQueue

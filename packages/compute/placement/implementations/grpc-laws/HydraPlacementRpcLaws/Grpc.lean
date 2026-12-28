@@ -19,6 +19,8 @@ import all HydraSessions.RequestReply
 
 /-! Unary client/server conformance and placement session projection. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 namespace Hydra.Scheduler.Grpc.Unary
 
 open Hydra.Protocol
@@ -57,7 +59,7 @@ public def Accepted (limits : Limits) (call : ByteArray → IO (Except String Re
   s.validate ⟨s.id, #[]⟩ = .ok () ∧ (encodeRequest s).size ≤ limits.requestBytes ∧
     ∃ reply, call (encodeRequest s) before = .ok (.ok reply) after ∧
       (reply.status.code == .ok) = true ∧
-      headerValues reply.trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"] ∧
+      Hydra.Transport.Grpc.headerValues reply.trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"] ∧
       reply.message.size ≤ limits.replyBytes ∧ decodeReply s reply.message = .ok p
 
 /-- The returned plan passes the original caller's validator. -/
@@ -93,7 +95,7 @@ public theorem channel_success_iff {channel : Hydra.Transport.Grpc.UnaryChannel}
 /-- A returned error identifies how far the caller got. Rejection records
 the status actually supplied by the transport, which can be local. -/
 public def Failed (limits : Limits) (call : ByteArray → IO (Except String Result))
-    (s : Snapshot) (err : PlanError) (before after : World) : Prop :=
+    (s : Snapshot) (err : CallError) (before after : World) : Prop :=
   let valid := s.validate ⟨s.id, #[]⟩ = .ok () ∧ (encodeRequest s).size ≤ limits.requestBytes
   let action := call (encodeRequest s) before
   match err with
@@ -107,7 +109,7 @@ public def Failed (limits : Limits) (call : ByteArray → IO (Except String Resu
           (decodeReply s response.message).isOk)
 
 /-- Invert the running client's error at the transport boundary. -/
-public theorem failure {err : PlanError}
+public theorem failure {err : CallError}
     (bad : planWith limits call s before = .ok (.error err) after) :
     Failed limits call s err before after := by
   apply Triple.of_ok bad; unfold planWith receive; vcgen <;>

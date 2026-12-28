@@ -24,13 +24,9 @@ namespace InputRetention
 
 /-- Canonical grant and occurrence in a retained input record. -/
 public def encode (history scope : String) (id : Recovery.ExecutionIdentity) (h : DispatchHandle) : String :=
-  (Json.mkObj [
+  ((toJson h).mergeObj (Json.mkObj [
     ("history", toJson history), ("scope", toJson scope),
-    ("boundary", toJson id.boundary), ("occurrence", toJson id.occurrence),
-    ("request", toJson h.key.request), ("generation", toJson h.key.generation),
-    ("assignment", toJson h.dispatch.assignment), ("operation", toJson h.dispatch.operation),
-    ("claimant", toJson h.dispatch.claimant), ("descriptor", toJson h.dispatch.descriptor)
-  ]).compress
+    ("boundary", toJson id.boundary), ("occurrence", toJson id.occurrence)])).compress
 
 /-- The registry binds the local store, receiving profile and exact
 closure. Bind the remaining execution and dispatch coordinates. -/
@@ -125,11 +121,11 @@ can still consume this pin. A claimed launch needs its exact retained
 physical disposition. Reading the journal never retires a pending claim. -/
 public def finished (journal : Journal UInt64 UInt64 String) (h : DispatchHandle)
     (id : ExecutionIdentity) : IO Bool := do
-  match ← journal.read h.key h.dispatch with
+  match ← journal.read h with
   | .retiredUnused => return true
   | .retiredClaimed =>
     let some managed := journal.managed | return false
-    let some permission ← managed.read h.key h.dispatch | return false
+    let some permission ← managed.read h | return false
     return permission.identity == id &&
       (permission.quiescence == some "whole-action-joined" ||
        permission.quiescence == some "prevented-before-launch")

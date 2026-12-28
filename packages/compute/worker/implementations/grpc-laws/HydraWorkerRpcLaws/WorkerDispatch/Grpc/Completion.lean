@@ -46,17 +46,17 @@ open Hydra.Agent.Control (CompletionReply DispatchHandle Evidence Reply)
 open Hydra.Agent.Grpc (Request RouteAuthority encodeRequest encodeReply checkedReply
   decodeReply serviceName methodName interpret completeEvidenced)
 open Hydra.Agent.ExecutionAuthority.CompletionHistory
-open Hydra.Agent.ExecutionAuthority.CompletionHistory (grants confirmed_from_grant)
+open GrantRecovery.State (Step retained positive_read)
 local notation "Native" => ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle (Evidenced.Decision ByteArray)
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
-local notation "Authority" => ReservedEvidenceStore UInt64 UInt64 String ByteArray
+local notation "Authority" => ReservedStore (Decision := Evidenced.Decision ByteArray)
 
 /-- A configured evidenced worker with health, optional footprint probes and route check. -/
 public structure Listener where
   /-- Native worker receiving commands. -/
   worker : Native
   /-- Read the decision for one request generation. -/
-  read : Key → IO (Evidenced.Observation ByteArray)
+  read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))
   /-- Executable used to check new results. -/
   nix : System.FilePath
   /-- Descriptor admission policy. -/
@@ -190,7 +190,7 @@ public theorem Paired.scheduler {endpoint : Transport.Grpc.Endpoint} {reply : Re
       endpoint.callBefore deadline serviceName methodName (encodeRequest q scope) Transport.Grpc.systemResolve mid = .ok response b ∧
       l.runIn mode (encodeRequest q scope) s = .ok (response.message, status) t ∧
       status.code = .ok ∧ response.status.code = .ok ∧ Accepts scope reply q response.message ∧
-      (∀ old : Value Request ByteArray, Answered (Accepts scope reply) q old [response.message] response.message) ∧
+      (∀ old : Value Request (fun _ => ByteArray), Answered (Accepts scope reply) q old [response.message] response.message) ∧
       Permitted l scope q.handle s u ∧ Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t mode := by
   obtain ⟨u, allowed, interpreted⟩ := paired.interpreted received nonempty
   obtain ⟨response, called, good, checked, _⟩ := viaGrpc_answered (call := ScopedTransport.endpointCall endpoint) (scope := scope)
@@ -206,7 +206,7 @@ public theorem Paired.emitted (paired : Paired l call ⟨h, .complete e⟩ scope
 
 /-- The dispatch was pending at resolution, and its commit precedes the retry's read cut. -/
 public def Committed (h : DispatchHandle) (receipt : NativeResult.Receipt h) (cut : Ledger) : Prop :=
-  ∃ prior : Ledger, prior.authority.pendingDispatch h.key = some h.dispatch ∧
+  ∃ prior : Ledger, prior.pendingDispatch h.key = some h.dispatch ∧
     let resolved := prior.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded receipt.encode)
     resolved.1 = .committed ∧ Relation.ReflTransGen Step resolved.2 cut
 
@@ -262,7 +262,7 @@ public theorem historical (original : Emitted l h e scope .committed s t)
   obtain ⟨v, permitted, command, replay, echo, branch⟩ := (paired.emitted received).source nonempty (viaGrpc_request received) positive
   obtain ⟨w, observed⟩ := atRead v permitted; rw [issued.2.2.2] at observed
   rcases branch with ⟨rfl, read, decoded⟩ | ⟨_, _, read, before, _⟩
-  · have bytes := Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj (EST.Out.ok.inj (read.symm.trans observed)).1)
+  · have bytes := Evidenced.Decision.succeeded.inj (Observation.terminal.inj (EST.Out.ok.inj (read.symm.trans observed)).1)
     rw [bytes] at read decoded; obtain ⟨u, _, _, ⟨id, first, pin, _⟩, _⟩ := issued.2.1
     obtain ⟨response, called, ok, checked, _⟩ := viaGrpc_answered received; obtain ⟨status, served, code⟩ := paired response called
     exact ⟨rfl, receipt, replay, u, v, id, response, status, called, served, ok, code.trans ok,
@@ -295,15 +295,13 @@ private theorem terminal_replay_iff {bytes : ByteArray} :
       ∃ receipt, NativeResult.read h bytes mode = some receipt ∧ receipt.result.evidence = e := by
   unfold terminalReply; cases NativeResult.read h bytes mode <;> [simp; (rename_i r; by_cases h : r.result.evidence = e <;> simp [h])]
 
-local notation "EvidenceLedger" => EvidenceStore UInt64 UInt64 String ByteArray
-
 /-- A recovered commit followed by a paired retry replays the original guard bytes. -/
 public theorem Paired.recovered_retry {store : Authority} {g : Grant}
     {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : World} {lookup cut : Ledger} {reply : Reply}
     (recovered : recover store proposal i = .ok (.granted g) j)
-    (reachable : Relation.ReflTransGen Step Evidenced.State.empty lookup)
+    (reachable : Relation.ReflTransGen Step .empty lookup)
     (reflects : ∀ answer, store.lookupGrantReceipt proposal.key proposal.operation proposal.request i =
-      .ok answer j → lookup.authority.lookupGrantReceipt proposal.key proposal.operation proposal.request = answer)
+      .ok answer j → lookup.lookupGrantReceipt proposal.key proposal.operation proposal.request = answer)
     (uses : l.worker.UsesExecutionAt g.handle store.execution) (codec : Refusal.RoundTrip ⟨g.handle, .complete e⟩ scope)
     (first : ∃ body status, l.runIn mode (encodeRequest ⟨g.handle, .complete e⟩ scope) s = .ok (body, status) t ∧
       status.code = .ok ∧ Accepts scope (.completion (.decided .committed)) ⟨g.handle, .complete e⟩ body)
@@ -323,36 +321,30 @@ public theorem Paired.recovered_retry {store : Authority} {g : Grant}
       (∃ history w, l.read g.handle.key p = .ok history w ∧ Agent.Grpc.Completion.Fresh l.worker l.nix g.handle e receipt .committed w t) ∧
       receipt.result.evidence = e ∧
       store.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment (.succeeded receipt.encode) v = .ok .committed t ∧
-      cut.authority.grant proposal.key proposal.operation proposal.request = (.recorded (.granted g.handle.dispatch.assignment), cut.authority) ∧
+      cut.grant proposal.key proposal.operation proposal.request = (.recorded (.granted g.handle.dispatch.assignment), cut) ∧
       (∀ (replacement : Authority) m n,
         replacement.lookupGrantReceipt proposal.key proposal.operation proposal.request m =
-          .ok (cut.authority.lookupGrantReceipt proposal.key proposal.operation proposal.request) n →
+          .ok (cut.lookupGrantReceipt proposal.key proposal.operation proposal.request) n →
         recover replacement proposal m = .ok (.granted g) n) ∧
       completed cut g.handle.key = some (.completed g.handle (.succeeded receipt.encode)) ∧
       cut.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment (.succeeded receipt.encode) = (.alreadyCommitted, cut) ∧
       retry.read other.key u = .ok (.terminal (.succeeded receipt.encode)) y ∧
-      ∀ old : Value Request Reply, Answered (fun request response => request = ⟨other, .complete submitted⟩ ∧
+      ∀ old : Value Request (fun _ => Reply), Answered (fun request response => request = ⟨other, .complete submitted⟩ ∧
           response = .completion (terminalReply other submitted receipt.encode later)) ⟨other, .complete submitted⟩ old [reply] reply := by
-  obtain ⟨⟨_, _, record, pending, prior⟩, replay⟩ := recovered_issue recovered reflects (grants reachable)
+  obtain ⟨⟨_, _, record, pending, prior⟩, replay⟩ := recovered_issue recovered reflects reachable
   obtain ⟨_, _, ran, ok, checked⟩ := first
   obtain ⟨p, initial, w, receipt, ⟨id, original, pin, _⟩, _, seen, captured, echo⟩ := committed_fresh nonempty codec ran ok checked
   have capture := captured; obtain ⟨_, _, _, v, _, _, _, _, guard⟩ := captured; have resolved := guard.call_at uses
   obtain ⟨u, permitted, interpreted⟩ := paired.interpreted received nonempty
   obtain ⟨before, path, decision, suffix, _, read⟩ := aligned receipt v u resolved permitted
-  obtain ⟨phase, terminal, unchanged⟩ := confirmed_from_grant pending (prior.trans (grants path)) (.inl decision) suffix
+  obtain ⟨phase, terminal, unchanged⟩ := confirmed pending (prior.trans path) (.inl decision) suffix
   have history := (path.tail (.resolve before g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment (.succeeded receipt.encode))).trans suffix
   rw [terminal, ← sameKey] at read; obtain ⟨answer, rfl⟩ := (interpreted_terminal read).mp interpreted
-  have laterLookup := cut.authority.lookupGrantReceipt_recorded _ _ _ _ (GrantRecovery.State.records_survive_steps (prior.trans (grants history)) record)
+  have laterLookup := cut.lookupGrantReceipt_recorded _ _ _ _ (GrantRecovery.State.records_survive_steps (prior.trans history) record)
   exact ⟨receipt, id, p, v, u, pinnedStore.trans pin, original, permitted_id (samePin.symm.trans pin) permitted,
-    ⟨initial, w, seen, capture⟩, echo, resolved, replay _ (grants history), fun _ _ _ obs => by
-      rw [laterLookup] at obs; obtain ⟨_, _, handle⟩ := (recover_iff ..).mp recovered; exact (recover_iff ..).mpr ⟨_, obs, by rw [handle]⟩,
+    ⟨initial, w, seen, capture⟩, echo, resolved, replay _ history, fun _ _ _ obs => by
+      rw [laterLookup] at obs; obtain ⟨_, _, handle⟩ := (recover_iff ..).mp recovered; exact (recover_iff ..).mpr ⟨_, obs, by rw [handle]; rfl⟩,
     phase, unchanged, read, fun _ => answered_iff.mpr ⟨rfl, rfl, answer⟩⟩
-
-/-- Witness the four-step caller trace across a transport cut and retry. -/
-private theorem caller_retry_witness {Request Reply : Type _} {q : Request}
-    {accepts : Reply → Prop} {reply : Reply} (h : accepts reply) :
-    (Hydra.Protocol.AuthorityCall.caller q accepts).MTr .ready [.call q, .cut q, .call q, .response q reply] (.answered reply) :=
-  .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩ (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply h, rfl⟩ .refl)))
 
 /-- Monitor captured a response before attributing the hidden Start to a listener. -/
 public def MonitoredStart (l : Listener) (call : Call) (h : DispatchHandle) (scope : String)
@@ -394,14 +386,15 @@ public theorem MonitoredStart.retried {why captured c} {again : Call} {z : World
     (heard : (viaGrpc again scope).send h .start c = ⟨.ok (.start result), z⟩) :
     let q : Request := ⟨h, .start⟩
     StartCuts call h scope why captured a c ∧
-    (Hydra.Protocol.AuthorityCall.caller q (fun answer => (viaGrpc again scope).send h .start c = ⟨.ok answer, z⟩)).MTr .ready
+    (Hydra.Protocol.AuthorityCall.caller q (fun _ answer => (viaGrpc again scope).send h .start c = ⟨.ok answer, z⟩)).MTr .ready
         [.call q, .cut q, .call q, .response q (.start result)] (.answered (.start result)) ∧
     ∃ u v, Permitted l scope h s u ∧ l.worker.start h u = .ok .started t ∧
       Permitted retry scope h x v ∧ retry.worker.start h v = .ok result y ∧
       ∀ present, retry.worker.StartRead h v .active → retry.worker.StartAction h v present →
         result = if present then .existing else .unavailable := by
   obtain ⟨cuts, u, first, started⟩ := seen.started nonempty; obtain ⟨v, later, command⟩ := paired.interpreted heard nonempty
-  refine ⟨cuts, caller_retry_witness heard, u, v, first, started, later, command.start (nix := retry.nix) (read := retry.read),
+  refine ⟨cuts, (Hydra.Protocol.AuthorityCall.retry_iff rfl).mpr heard, u, v, first, started, later,
+    command.start (nix := retry.nix) (read := retry.read),
     fun _ => ExecutionAuthority.Worker.active_retry (command.start (nix := retry.nix) (read := retry.read))⟩
 
 open Hydra.Transport.Grpc (oneRequest oneRequest_ok)
@@ -500,9 +493,9 @@ public theorem recovered {store : Authority} {g : Grant}
     {response : _root_.Grpc.CallResult} {reply : Reply}
     (called : call serviceName methodName (encodeRequest ⟨g.handle, .complete e⟩ scope) a = .ok response b)
     (unavailable : response.status.code = .unavailable) (recovered : recover store proposal i = .ok (.granted g) j)
-    (reachable : Relation.ReflTransGen Step Evidenced.State.empty lookup)
+    (reachable : Relation.ReflTransGen Step .empty lookup)
     (reflects : ∀ answer, store.lookupGrantReceipt proposal.key proposal.operation proposal.request i =
-      .ok answer j → lookup.authority.lookupGrantReceipt proposal.key proposal.operation proposal.request = answer)
+      .ok answer j → lookup.lookupGrantReceipt proposal.key proposal.operation proposal.request = answer)
     (uses : l.worker.UsesExecutionAt g.handle store.execution) (codec : Refusal.RoundTrip ⟨g.handle, .complete e⟩ scope)
     (first : ∃ body status, l.runIn mode (encodeRequest ⟨g.handle, .complete e⟩ scope) s = .ok (body, status) t ∧
       status.code = .ok ∧ Accepts scope (.completion (.decided .committed)) ⟨g.handle, .complete e⟩ body)
@@ -522,13 +515,13 @@ public theorem recovered {store : Authority} {g : Grant}
     ¬ Paired l call q scope a b s t mode ∧
     (∀ (replacement : Authority) p r,
       replacement.lookupGrantReceipt proposal.key proposal.operation proposal.request p =
-        .ok (cut.authority.lookupGrantReceipt proposal.key proposal.operation proposal.request) r →
+        .ok (cut.lookupGrantReceipt proposal.key proposal.operation proposal.request) r →
       recover replacement proposal p = .ok (.granted g) r) ∧
     ∃ receipt : NativeResult.Receipt g.handle mode, ∃ v u,
       store.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment (.succeeded receipt.encode) v = .ok .committed t ∧
       completed cut g.handle.key = some (.completed g.handle (.succeeded receipt.encode)) ∧
       retry.read g.handle.key u = .ok (.terminal (.succeeded receipt.encode)) y ∧
-      (Hydra.Protocol.AuthorityCall.caller q (fun answer => (viaGrpc again scope).send q.handle q.command m = ⟨.ok answer, n⟩ ∧
+      (Hydra.Protocol.AuthorityCall.caller q (fun _ answer => (viaGrpc again scope).send q.handle q.command m = ⟨.ok answer, n⟩ ∧
         answer = .completion (terminalReply g.handle e receipt.encode later))).MTr .ready [.call q, .cut q, .call q, .response q reply] (.answered reply) := by
   have notPaired : ¬ Paired l call ⟨g.handle, .complete e⟩ scope a b s t mode := fun proposed => by
     obtain ⟨_, ran, same⟩ := proposed response called; obtain ⟨_, _, served, ok, _⟩ := first
@@ -536,7 +529,7 @@ public theorem recovered {store : Authority} {g : Grant}
   obtain ⟨receipt, _, _, v, u, _, _, _, _, _, guard, _, lookupAgain, done, _, read, projected⟩ :=
     Paired.recovered_retry recovered reachable reflects uses codec first nonempty pinnedStore samePin rfl paired received aligned
   exact ⟨unobserved (viaGrpc_validRequest received) called unavailable, notPaired, lookupAgain, receipt, v, u, guard, done, read,
-    caller_retry_witness ⟨received, (answered_iff.mp (projected (.request ⟨g.handle, .complete e⟩))).2.2⟩⟩
+    (Hydra.Protocol.AuthorityCall.retry_iff rfl).mpr ⟨received, (answered_iff.mp (projected (.request ⟨g.handle, .complete e⟩))).2.2⟩⟩
 
 end Unavailable
 end Hydra.Controller.WorkerDispatch.Client.Completion
@@ -613,8 +606,9 @@ public def Selected (descriptor : String) (e : Evidence) (result : NativeResult.
     expected.originStore.isSome ∧ ∀ path, expected.outputPath = some path → path = e.outputPath
 
 open Hydra.Agent.ExecutionAuthority
-open Hydra.Agent.ExecutionAuthority.CompletionHistory (Ledger retained positive_read)
-local notation "Image" => ExecutionAuthority.Worker.CacheImage Store.Realization.Bundle
+open Hydra.Agent.ExecutionAuthority.CompletionHistory (Ledger)
+open GrantRecovery.State (retained positive_read)
+local notation "Image" => ExecutionAuthority.Worker.CacheImage UInt64 UInt64 String Store.Realization.Bundle
 /-- One occurrence in the ordered log of a listener, dispatch and activation. -/
 public structure Invocation where
   /-- Operation submitted for this dispatch. -/

@@ -182,22 +182,6 @@ local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
   (offer.1, offer.2.1, (state offer.2.1).lookupGrantReceipt
     ⟨attempt.invocation, attempt.number⟩ offer.2.1 offer.2.2)
 
-private theorem recorded {state : Ledger} {key : Key} {op : UInt64}
-    {request : GrantRecovery.Request UInt64 String} {receipt}
-    (found : state.lookupGrantReceipt key op request = some (.recorded receipt)) :
-    state.records (key, op) = some ⟨request, receipt⟩ := by
-  unfold GrantRecovery.State.lookupGrantReceipt GrantRecovery.StateOf.lookupGrantReceipt at found
-  obtain ⟨⟨original, result⟩, stored, check⟩ := Option.map_eq_some_iff.mp found
-  unfold GrantRecovery.Record.classify at check
-  split at check
-  · cases check
-  split at check
-  · rename_i same
-    cases check
-    rw [same]
-    exact stored
-  · cases check
-
 /-- A selected journal identifies a recorded request in the scan. Decoding
 that very request yields the registered evaluator inputs and the selected
 protected authority. No assertion about current dispatch follows. -/
@@ -223,7 +207,7 @@ theorem selected_work {attempt : Journal.Attempt} {profile : String}
   obtain ⟨same, route, name, bytes, original, source, protectedMode⟩ := created built
   have marker : a.startsWith JournalAuthority.marker = true :=
     (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
-  exact ⟨request, work, listed, recorded lookup, initial, decoded, route,
+  exact ⟨request, work, listed, GrantRecovery.State.record_of_lookup lookup, initial, decoded, route,
     protectedMode.trans marker, same, name, bytes, original, source⟩
 
 /-- If a positive lookup is labelled with another route, the selector

@@ -10,7 +10,7 @@ import all HydraAdmission.PreparedGrant
 import all HydraAdmission.ReservationGrantTrace
 import all HydraAuthority.CompletionJournal
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
-import all HydraAuthoritySession.Protocol.ReservationGrant
+import all HydraAdmissionLaws.LiveAdmission
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
 
@@ -27,7 +27,7 @@ do not establish permission to submit, physical capacity or progress.
 namespace Hydra.Controller.GrantRecoveryTrace
 open Hydra.Completion Hydra.Controller
 open Hydra.GrantProposal (Call)
-open Hydra.Protocol.ReservationGrant (planner exchange_trace endpointLts)
+open Hydra.Protocol
 open Hydra.Controller.ReservationGrantTrace (Run)
 open Hydra.Completion.GrantRecovery (Receipt)
 open Hydra.WP Std.WP
@@ -78,7 +78,7 @@ public theorem interrupted (prepared : j.prepare c s = .ok .pending u)
     (cut : (reserving a).grant c.key c.operation c.request u = .error e t) :
     let r := (ReservationGrantTrace.run (reserving a) c u).val
     PreparedGrant.run j (reserving a) c s = ⟨.submitted r none, t⟩ ∧
-      r.result = .error e ∧ r.events = [.call c, .transportCut c] ∧ r.phase = .uncertain c := by
+      r.result = .error e ∧ r.events = [.call c, .cut c] ∧ r.phase = .uncertain := by
   obtain ⟨spec, retries, _⟩ := run_at (reserving a) c u
   rw [EIO.toBaseIO_eq_error.mpr cut] at spec; obtain ⟨ans, finish⟩ := ST.Out.mk.inj spec
   exact ⟨by simp only [PreparedGrant.run, BaseIO.bind_eq, BaseIO.pure_eq, EIO.toBaseIO_eq_ok.mpr prepared, ← ans, ← finish],
@@ -92,8 +92,8 @@ private theorem retry_at {s' t' : World} {answer : GrantRecovery.Result}
     let first := (ReservationGrantTrace.run (reserving a) c u).val
     ∃ second : Run c, first.retry s' = ⟨some second, t'⟩ ∧
       second.retries = #[.uncertain e] ∧ second.result = .ok (.grant answer) ∧
-      second.events = [.call c, .transportCut c, .call c, .response c (.grant answer)] ∧
-      second.phase = .answered c answer ∧ ∀ z, second.retry z = ⟨none, z⟩ := by
+      second.events = [.call c, .cut c, .call c, .response c (.grant answer)] ∧
+      second.phase = .answered (.grant answer) ∧ ∀ z, second.retry z = ⟨none, z⟩ := by
   obtain ⟨spec, retries, origin⟩ := run_at (reserving a) c u
   rw [EIO.toBaseIO_eq_error.mpr cut] at spec; obtain ⟨ans, _⟩ := ST.Out.mk.inj spec
   let second : Run c := (ReservationGrantTrace.representation c).2
@@ -223,8 +223,8 @@ public theorem recover {j' : GrantProposalJournal.Journal Op Worker Work}
       .ok (served.recover.lookupGrantReceipt c.key c.operation c.request) v') :
     ∃ first : Run c,
       PreparedGrant.run j (reserving a) c s = ⟨.submitted first none, t⟩ ∧
-      first.result = .error e ∧ first.events = [.call c, .transportCut c] ∧
-      (planner (observes served)).MTr (.ready c) first.events (.uncertain c) ∧
+      first.result = .error e ∧ first.events = [.call c, .cut c] ∧
+      (AuthorityCall.caller c (observes served) ReservationGrant.retryable).MTr .ready first.events (.uncertain) ∧
       let settle := (j'.settle c (.grant (.recorded o.receipt))).toBaseIO v'
       PreparedGrant.recoverReceipt j' (reserving a') c s' =
         ⟨.lookedUp (.ok (some (.recorded o.receipt))) (some settle.val), settle.state⟩ := by
@@ -244,17 +244,13 @@ public theorem retry {s' u' t' : World} {answer : ReservedGrant.Result}
     (interpreted : observes served c answer) :
     let first := (ReservationGrantTrace.run (reserving a) c u).val
     ∃ second : Run c, first.retry s' = ⟨some second, t'⟩ ∧
-      second.events = [.call c, .transportCut c, .call c, .response c (.grant (.recorded o.receipt))] ∧
+      second.events = [.call c, .cut c, .call c, .response c (.grant (.recorded o.receipt))] ∧
       second.result = .ok (.grant (.recorded o.receipt)) ∧
-      (planner (observes served)).MTr (.ready c) second.events (.answered c (.recorded o.receipt)) ∧
+      (AuthorityCall.caller c (observes served) ReservationGrant.retryable).MTr
+        .ready second.events (.answered (.grant (.recorded o.receipt))) ∧
       (∀ z, second.retry z = ⟨none, z⟩) ∧
       served.recover.grant c.key c.operation c.request = (.recorded o.receipt, served.recover) ∧
-      ∃ final, endpointLts.MTr
-        (Protocol.ReservationGrant.initial (observes served) c (.proposal c))
-        [.com .planner .authority (.proposal c : Protocol.ReservationGrant.Value (Call Op Worker Work)),
-         .com .authority .planner (.response (.grant (.recorded o.receipt)) : Protocol.ReservationGrant.Value (Call Op Worker Work))] final ∧
-        final.store .planner () = .response (.grant (.recorded o.receipt)) ∧
-        ∀ role, final.net role = .nil := by
+      AuthorityCall.Exchange (observes served) c (.grant (.recorded o.receipt)) (.request c) := by
   obtain ⟨_, _, _, found, replay⟩ := h.historical
   have eq : answer = .grant (.recorded o.receipt) := by
     rcases interpreted with eq | ⟨_, absent⟩
@@ -264,7 +260,7 @@ public theorem retry {s' u' t' : World} {answer : ReservedGrant.Result}
   obtain ⟨second, actual, _, result, events, phase, done⟩ :=
     retry_at (cut_iff (a := a) (c := c) |>.mpr (.inr ⟨v, initial, lost⟩)) (EIO.bind_ok_iff.mpr ⟨(), _, reserved, heard⟩)
   exact ⟨second, actual, events, result, by rw [← phase]; apply Run.plannerTrace; simpa [events] using interpreted,
-    done, replay, exchange_trace _ _ _ _ interpreted⟩
+    done, replay, AuthorityCall.service_trace interpreted (.request c)⟩
 
 /-- Recover a dispatch only at a current pending assignment. The deployment
 must relate the actual read to the same served cut and hold observation.

@@ -2,6 +2,7 @@ module
 
 public import HydraQueue.GroupEvaluationBudget
 import all HydraQueue.GroupEvaluationBudget
+import Mathlib.Data.List.Basic
 
 /-! Kernel-verified safety laws for `Hydra.Controller.GroupEvaluationBudget`.
 
@@ -21,55 +22,14 @@ namespace Hydra.Controller.GroupEvaluationBudget
 
 open Hydra.Completion.ResourceReservation (Charge Limit)
 
-private theorem foldl_count_shift {α : Type} (xs : List α) (p : α → Bool) (init : Nat) :
-    xs.foldl (fun acc x => if p x then acc + 1 else acc) init =
-      init + xs.foldl (fun acc x => if p x then acc + 1 else acc) 0 := by
-  induction xs generalizing init with
-  | nil => simp
-  | cons x xs ih =>
-    simp only [List.foldl_cons]
-    split
-    · rw [ih (init + 1), ih (0 + 1)]; omega
-    · rw [ih init, ih 0]
-
-private theorem foldl_count_eq_filter_length {α : Type} (xs : List α) (p : α → Bool) :
-    xs.foldl (fun acc x => if p x then acc + 1 else acc) 0 = (xs.filter p).length := by
-  induction xs with
-  | nil => simp
-  | cons x xs ih =>
-    simp only [List.foldl_cons, List.filter_cons]
-    split
-    · rw [foldl_count_shift, ih]; simp; omega
-    · exact ih
-
 private theorem laneHeldCount_eq_filter_length (grants : Array HoldEntry)
     (ledgerHistory : String) :
     laneHeldCount grants ledgerHistory =
       (grants.toList.filter fun e => e.held && e.id.ledgerHistory == ledgerHistory).length := by
   unfold laneHeldCount
   rw [← Array.foldl_toList]
-  exact foldl_count_eq_filter_length grants.toList _
-
-private theorem list_nodup_length_le_of_subset {α : Type} [DecidableEq α]
-    {xs ys : List α} (hnodup : xs.Nodup) (hsub : ∀ a ∈ xs, a ∈ ys) :
-    xs.length ≤ ys.length := by
-  induction xs generalizing ys with
-  | nil => simp
-  | cons x xs ih =>
-    rw [List.nodup_cons] at hnodup
-    obtain ⟨hxnot, hxs⟩ := hnodup
-    have hxys : x ∈ ys := hsub x (by simp)
-    have hsub' : ∀ a ∈ xs, a ∈ ys.erase x := by
-      intro a ha
-      have hne : a ≠ x := fun heq => hxnot (heq ▸ ha)
-      exact (List.mem_erase_of_ne hne).2 (hsub a (by simp [ha]))
-    have hle := ih hxs hsub'
-    have hlen : (ys.erase x).length + 1 = ys.length := by
-      have := List.length_erase_of_mem hxys
-      have hpos : 0 < ys.length := List.length_pos_of_mem hxys
-      omega
-    simp only [List.length_cons]
-    omega
+  rw [← List.foldl_filter (f := fun (n : Nat) (_ : HoldEntry) => n + 1)]
+  simp
 
 /-- Enrolling a jobset lane (`1..k`) never alters the shared capacity policy or
 existing grant holds. -/
@@ -302,22 +262,11 @@ public theorem effectiveDemand_eq_sum_of_no_swaps (grants : Array HoldEntry) (na
       grants.foldl (fun acc e => if e.held then acc + chargeFor e.demand name else acc) 0 := by
   unfold effectiveDemand
   rw [← Array.foldl_toList, ← Array.foldl_toList]
-  have hgen : ∀ (xs : List HoldEntry) (init : Nat),
-      (∀ e ∈ xs, e.swappingFrom = none) →
-      xs.foldl (fun acc e => acc + effectiveEntryDemand grants e name) init =
-      xs.foldl (fun acc e => if e.held then acc + chargeFor e.demand name else acc) init := by
-    intro xs
-    induction xs with
-    | nil => intro init _; rfl
-    | cons x xs ih =>
-      intro init hxs
-      have hnone := hxs x (by simp)
-      have heff := isEffectiveHold_eq_held_of_no_swaps grants x hnoswap
-      simp only [List.foldl_cons, effectiveEntryDemand, heff, HoldEntry.predId?, hnone, Option.map_none]
-      cases x.held <;> simp only [↓reduceIte, Bool.false_eq_true, Nat.add_zero]
-      · exact ih init (fun e he => hxs e (by simp [he]))
-      · exact ih (init + chargeFor x.demand name) (fun e he => hxs e (by simp [he]))
-  exact hgen grants.toList 0 hnoswap
+  apply List.foldl_ext
+  intro acc e he
+  simp only [effectiveEntryDemand, isEffectiveHold_eq_held_of_no_swaps grants e hnoswap,
+    HoldEntry.predId?, hnoswap e he, Option.map_none]
+  cases e.held <;> simp
 
 /-- Under a swap-free state, `effectiveDemand` is trivially bounded by the sum
 of all held entry demands. -/
@@ -335,21 +284,7 @@ public theorem effectiveLaneHeldCount_eq_laneHeldCount_of_no_swaps
     effectiveLaneHeldCount grants ledgerHistory = laneHeldCount grants ledgerHistory := by
   unfold effectiveLaneHeldCount laneHeldCount
   rw [← Array.foldl_toList, ← Array.foldl_toList]
-  have hgen : ∀ (xs : List HoldEntry) (init : Nat),
-      xs.foldl (fun acc e =>
-        if isEffectiveHold grants e && e.id.ledgerHistory == ledgerHistory then
-          acc + 1
-        else acc) init =
-      xs.foldl (fun acc e =>
-        if e.held && e.id.ledgerHistory == ledgerHistory then acc + 1 else acc) init := by
-    intro xs
-    induction xs with
-    | nil => intro _; rfl
-    | cons x xs ih =>
-      intro init
-      simp only [List.foldl_cons, isEffectiveHold_eq_held_of_no_swaps grants x hnoswap]
-      exact ih _
-  exact hgen grants.toList 0
+  simp only [isEffectiveHold_eq_held_of_no_swaps grants _ hnoswap]
 
 /-- Monotone bracket invariant for active holds: if a duplicate-free local view
 `localGrants` has every held grant backed by a held grant with the same
@@ -384,7 +319,7 @@ public theorem bracket_bounds_local_count {s : State} {localGrants : Array HoldE
       obtain ⟨g, hgmem, hgid, hgheld⟩ := hbracket e hemem hep'.1
       refine List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨hgmem, ?_⟩, hgid⟩
       simp [p, hgheld, hgid, hep'.2]
-    have hcard := list_nodup_length_le_of_subset hnodupFilt hsubIds
+    have hcard := hnodupFilt.length_le_of_subset (fun _ => hsubIds _)
     simpa [List.length_map] using hcard
   refine ⟨hle, ?_⟩
   intro cap hfit hcap hnoswap lane _

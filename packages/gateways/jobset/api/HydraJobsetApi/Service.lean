@@ -224,7 +224,6 @@ deriving instance ToJson for AdminStatus
 
 deriving instance FromJson, ToJson for SubscriberEntry
 deriving instance FromJson, ToJson for BuildSubscribers
-deriving instance ToJson for ParityResponse
 deriving instance ToJson for ParityControlResult
 
 end

@@ -174,17 +174,17 @@ key. Its retained result comes from a fresh verification in the configured
 registry. Admission, current generation and later protection need independent
 authority and store evidence. -/
 public theorem nix_observe {registry : Registry} {observation : IO String}
-    {key : Completion.Key} {dispatch : Completion.GrantRecovery.Dispatch UInt64 Claimant Descriptor} {pin : Retained}
-    (ok : (nixPreparation registry namespaceId observation).observe key dispatch reference s = .ok (some pin) t) :
+    {dispatch : Agent.ExecutionAuthority.Handle UInt64 Claimant Descriptor} {pin : Retained}
+    (ok : (nixPreparation registry namespaceId observation).observe dispatch reference s = .ok (some pin) t) :
     Handle.decodeReference reference = .ok pin.handle ∧ pin.handle.reference = reference ∧
-    pin.handle.key = RetainedPublication.nixKey namespaceId key dispatch.operation ∧
+    pin.handle.key = RetainedPublication.nixKey namespaceId dispatch.key dispatch.operation ∧
     pin.handle.destination = registry.destination ∧ pin.handle.directory = registry.directory.toString ∧
     ∃ tag u a b, observation s = .ok tag u ∧ registry.observe pin.handle tag u = .ok (.retained pin) t ∧
       pin.observation.scope = ⟨registry.destination, tag, registry.storeDir⟩ ∧ pin.observation.selector = registry.client.store ∧
       Store.PublicationEvidence.capture registry.nix registry.client
         ⟨registry.destination, tag, registry.storeDir⟩ pin.observation.roots (some pin.original) a = .ok pin.observation b ∧
       Store.PublicationRefinement.Joint.VerifiedRead registry tag pin b := by
-  have ⟨handle, tag, u, _, hobs, hreg⟩ : ∃ handle tag u, checkOwner namespaceId ⟨key, dispatch.operation⟩ reference = .ok handle ∧
+  have ⟨handle, tag, u, _, hobs, hreg⟩ : ∃ handle tag u, checkOwner namespaceId ⟨dispatch.key, dispatch.operation⟩ reference = .ok handle ∧
       observation s = .ok tag u ∧ registry.observe handle.1 tag u = .ok (.retained pin) t := by
     apply Triple.of_ok ok; unfold nixPreparation; set_option experimental.vcgen true in vcgen
     all_goals try cases ‹none = some pin›

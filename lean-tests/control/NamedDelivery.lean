@@ -40,7 +40,7 @@ private def scheduled (nix : System.FilePath) (client : Nix.Client) (dir : Syste
       some claim.root.path, #[offer]⟩
     let request : Issuance.Request := ⟨receiver, dir.toString, ref, history, scope, selection⟩
     let query : Publication.Query := ⟨selection, 0, citation, toJson "evidence",
-      Publication.handle winner, receiver, some claim.root.path, some launch⟩
+      winner.handle, receiver, some claim.root.path, some launch⟩
     let authorized ← IO.ofExcept (Issue.assemble selection.job name citation winner
       ⟨receiver, dir.toString⟩ ref worker)
     let row : FamilyRow := ⟨query, authorized, operator / (name ++ ".ack"), member, none⟩

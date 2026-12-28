@@ -160,7 +160,7 @@ def openLedger (config : LedgerOptions) (managed : Bool)
   | _ => throw (IO.userError "worker ledger backend must be sqlite or postgres")
 
 def openEvidenceLedger (config : LedgerOptions) (managed : Bool) :
-    IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray × Launches × RouteReader) := do
+    IO (ReservedStore (Decision := Evidenced.Decision ByteArray) × Launches × RouteReader) := do
   unless config.durableLaunches == some true do throw (IO.userError "evidenced native results require durable launches")
   let slots ← requireSlots config
   if config.backend == some "postgres" then

@@ -12,7 +12,7 @@ public structure Selection where
   name : List String
   /-- The selected output name. -/
   output : String
-  deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
+  deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Hashable, Repr
 
 /-- Reported progress of evaluation, a build, or the aggregate invocation. -/
 public inductive Status where
@@ -71,7 +71,7 @@ public structure InputKey where
   id : Nat
   /-- Segmented job name and literal output name. -/
   selection : Selection
-  deriving DecidableEq
+  deriving BEq, DecidableEq, Hashable, Repr
 
 /-- A direct derivation input and its required output names. -/
 public structure InputDerivation where

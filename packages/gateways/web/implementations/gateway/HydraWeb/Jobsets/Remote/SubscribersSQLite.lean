@@ -47,8 +47,8 @@ private def decodeSubscriberRow (row : String) : Except String SubscriberEntry :
   | _ => .error "invalid subscriber row"
 
 private def loadSubscribers (sqlite database : System.FilePath)
-    (p n e : String) (id : Nat) (sel : Selection) : IO BuildSubscribers := do
-  let keyBlob := Hydra.Sql.SQLite.sqlUtf8Blob (subscriberBuildKey p n e id sel)
+    (key : InputKey) : IO BuildSubscribers := do
+  let keyBlob := Hydra.Sql.SQLite.sqlUtf8Blob key.subscriberBuildKey
   let sql := s!"PRAGMA query_only = ON;
     SELECT lower(hex(subscriber_id)) || ':' || lower(hex(owner)) || ':' ||
       lower(hex(occurrence)) || ':' || withdrawn || ':' ||
@@ -59,7 +59,7 @@ private def loadSubscribers (sqlite database : System.FilePath)
   let out ← Hydra.Sql.SQLite.query sqlite database sql
   let rows := Hydra.Sql.nonEmptyLines out
   let entries ← rows.toArray.mapM fun line => IO.ofExcept (decodeSubscriberRow line)
-  return BuildSubscribers.mkCanonical p n e id sel entries
+  return BuildSubscribers.mkCanonical key entries
 
 private def querySingle (sqlite database : System.FilePath) (sql : String) : IO String :=
   Hydra.Sql.SQLite.query sqlite database ("BEGIN IMMEDIATE;\n" ++ sql ++ "\nCOMMIT;")
@@ -80,22 +80,19 @@ public def attachSubscribersSQLite (sqlite database : System.FilePath) (service 
   let gate ← Std.Mutex.new ()
   return {
     service with
-    parityQuery := fun q => do
-      match q with
-      | .readSubscribers p n e id sel =>
-        let some d ← service.run p n e id | return .notFound
-        let some _ := findBuild? d sel | return .notFound
-        return .subscribers (← loadSubscribers sqlite database p n e id sel)
+    parityQuery := fun
+      | .readSubscribers key => do
+        let some _ ← lookupBuild service.toReads key | return .notFound
+        return .found (← loadSubscribers sqlite database key)
       | other => service.parityQuery other
     parityControl := fun ctrl => do
       unless ctrl.valid do
         return .invalid "invalid parity control parameters"
       match ctrl with
-      | .registerSubscriber p n e id sel sub owner occ =>
+      | .registerSubscriber key sub owner occ =>
         gate.atomically do
-          let some d ← service.run p n e id | return .notFound
-          let some _ := findBuild? d sel | return .notFound
-          let keyB := Hydra.Sql.SQLite.sqlUtf8Blob (subscriberBuildKey p n e id sel)
+          let some _ ← lookupBuild service.toReads key | return .notFound
+          let keyB := Hydra.Sql.SQLite.sqlUtf8Blob key.subscriberBuildKey
           let subB := Hydra.Sql.SQLite.sqlUtf8Blob sub
           let ownB := Hydra.Sql.SQLite.sqlUtf8Blob owner
           let occB := Hydra.Sql.SQLite.sqlUtf8Blob occ
@@ -118,11 +115,10 @@ public def attachSubscribersSQLite (sqlite database : System.FilePath) (service 
           | "cancelling" => return .conflict s!"build cancellation in progress for subscriber {sub}"
           | "conflict" => return .conflict s!"subscriber {sub} conflicts with existing registration"
           | other => throw (IO.userError s!"unexpected subscriber register reply: {other}")
-      | .withdrawSubscriberReason p n e id sel sub owner =>
+      | .withdrawSubscriberReason key sub owner =>
         gate.atomically do
-          let some d ← service.run p n e id | return .notFound
-          let some _ := findBuild? d sel | return .notFound
-          let keyB := Hydra.Sql.SQLite.sqlUtf8Blob (subscriberBuildKey p n e id sel)
+          let some _ ← lookupBuild service.toReads key | return .notFound
+          let keyB := Hydra.Sql.SQLite.sqlUtf8Blob key.subscriberBuildKey
           let subB := Hydra.Sql.SQLite.sqlUtf8Blob sub
           let ownB := Hydra.Sql.SQLite.sqlUtf8Blob owner
           let sql := s!"
@@ -148,14 +144,13 @@ public def attachSubscribersSQLite (sqlite database : System.FilePath) (service 
             -- Durable cancel marker blocks cross-process `registerSubscriber`
             -- until re-read + cancellation completes.
             try
-              if let some dNow ← service.run p n e id then
-                if let some buildNow := findBuild? dNow sel then
-                  if buildNow.status == .pending then
-                    match ← service.parityControl (.buildControl p n e id sel .cancel) with
-                    | .invalid reason => return .invalid reason
-                    | .conflict reason => return .conflict reason
-                    | .unsupported => return .unsupported
-                    | .ok _ _ | .notFound => pure ()
+              if let some (_, buildNow) ← lookupBuild service.toReads key then
+                if buildNow.status == .pending then
+                  match ← service.parityControl (.buildControl key .cancel) with
+                  | .invalid reason => return .invalid reason
+                  | .conflict reason => return .conflict reason
+                  | .unsupported => return .unsupported
+                  | .ok _ _ | .notFound => pure ()
               return .ok s!"subscriber {sub} withdrawn" 1
             finally
               discard <| querySingle sqlite database
@@ -169,11 +164,10 @@ public def attachSubscribersSQLite (sqlite database : System.FilePath) (service 
           | "missing" =>
             return .notFound
           | other => throw (IO.userError s!"unexpected subscriber withdraw reply: {other}")
-      | .acknowledgeSubscriberDelivery p n e id sel sub occ receipt =>
+      | .acknowledgeSubscriberDelivery key sub occ receipt =>
         gate.atomically do
-          let some d ← service.run p n e id | return .notFound
-          let some _ := findBuild? d sel | return .notFound
-          let keyB := Hydra.Sql.SQLite.sqlUtf8Blob (subscriberBuildKey p n e id sel)
+          let some _ ← lookupBuild service.toReads key | return .notFound
+          let keyB := Hydra.Sql.SQLite.sqlUtf8Blob key.subscriberBuildKey
           let subB := Hydra.Sql.SQLite.sqlUtf8Blob sub
           let occB := Hydra.Sql.SQLite.sqlUtf8Blob occ
           let recB := Hydra.Sql.SQLite.sqlUtf8Blob receipt

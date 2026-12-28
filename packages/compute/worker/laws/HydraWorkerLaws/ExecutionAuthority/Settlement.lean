@@ -58,21 +58,21 @@ by recordQuiet. The string's meaning is a deployment obligation. -/
     (launches : Journal OperationId Claimant Descriptor) (journal : ManagedJournal OperationId Claimant Descriptor)
     (boundary : ManagedExecution OperationId Claimant Descriptor Output) (v : World) : Prop :=
   ∃ permission u,
-    journal.read handle.key handle.dispatch v = .ok (some permission) u ∧
+    journal.read handle v = .ok (some permission) u ∧
     permission.identity = boundary.identity handle ∧
     (permission.quiescence.isSome ∨
       (permission.quiescence = none ∧
         ∃ a evidence b c,
-          launches.retire handle.key handle.dispatch u = .ok .claimed a ∧
+          launches.retire handle u = .ok .claimed a ∧
           boundary.quiesce permission.identity handle a = .ok (some evidence) b ∧
           evidence.identity = permission.identity ∧
-          journal.recordQuiet handle.key handle.dispatch evidence b = .ok true c))
+          journal.recordQuiet handle evidence b = .ok true c))
 
 omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 private theorem permission_read {journal : ManagedJournal OperationId Claimant Descriptor}
     {boundary : ManagedExecution OperationId Claimant Descriptor Output} {p}
     (ok : managedPermission journal boundary handle s = .ok (some p) t) :
-    journal.read handle.key handle.dispatch s = .ok (some p) t ∧
+    journal.read handle s = .ok (some p) t ∧
       p.identity = boundary.identity handle := by
   change id _; apply Triple.of_ok ok; unfold managedPermission; vcgen; subst_vars
   cases hread : ‹Option _› <;> simp_all [Option.filter_eq_some_iff]
@@ -188,7 +188,7 @@ private def SettlementGate (worker : Worker OperationId Claimant Descriptor Outp
     (worker.execution h).dispatch h.key s = .ok current u ∧
     ((current ≠ some h.dispatch ∧ u = t) ∨
       (current = some h.dispatch ∧ ∃ journal, worker.launches = some journal ∧
-        journal.read h.key h.dispatch u = .ok .retiredUnused t))
+        journal.read h u = .ok .retiredUnused t))
 
 /-- The verified critical section on this exact cache entry. The release
 callback may return false even when this invocation writes a new tombstone. -/
@@ -203,7 +203,7 @@ public def SettlementEffect (worker : Worker OperationId Claimant Descriptor Out
       (row.phase = .quiescent ∧ ∃ u v written,
         worker.SettlementGate h b u ∧
         worker.release h u = .ok released v ∧
-        let next := rows.set! i { row with phase := .settled }
+        let next := rows.replace i { row with phase := .settled }
         findExact next h = some (i, { row with phase := .settled }) ∧
         (set next : Std.AtomicT _ IO Unit) (Hydra.WP.Mutex.ref worker.entries) v = .ok () written ∧
         (worker.entries.mutex.unlock written).state = t ∧
@@ -221,8 +221,8 @@ public theorem settlement_effect {released : Bool} (ok : worker.settle h s = .ok
     have hset : (ST.Ref.set (Mutex.ref worker.entries) _ : BaseIO Unit) _ = .mk () _ := ‹_›
     refine ⟨_, _, _, _, _, ‹_›, ‹_›, hfound, .inr ⟨hquiet, _, _, _, ?_, ‹worker.release h _ = .ok _ _›,
       post_exact hfound _ rfl, by
-        rw [AtomicT.set_EIO_eq, Array.set!_eq_setIfInBounds]
-        dsimp +zetaDelta only [Phase.advance] at hset; rw [hquiet] at hset; rw [hset],
+        rw [AtomicT.set_ok_iff]
+        dsimp +zetaDelta only [Phase.advance] at hset; rwa [hquiet] at hset,
       rfl, fun _ _ => by rw [hquiet]; exact .released _ rfl⟩⟩
   · exact .inr ⟨_, _, _, _, ‹_›, rfl, ‹_›, .inr ⟨rfl, _, ‹_›, ‹_›⟩⟩
   · exact .inr ⟨_, _, _, _, ‹_›, rfl, ‹_›, .inl ⟨‹_›, rfl⟩⟩
@@ -236,7 +236,7 @@ public def FailureReceipt (worker : Worker OperationId Claimant Descriptor Outpu
     (boundary : ManagedExecution OperationId Claimant Descriptor Output)
     (h : Handle OperationId Claimant Descriptor) (s t : World) : Prop :=
   ∃ permission a recover b receipt,
-    journal.read h.key h.dispatch s = .ok (some permission) a ∧
+    journal.read h s = .ok (some permission) a ∧
     permission.identity = boundary.identity h ∧
     boundary.recoverJoinedFailure = some recover ∧
     recover (boundary.identity h) h a = .ok true b ∧

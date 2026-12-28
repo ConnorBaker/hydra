@@ -55,7 +55,7 @@ public def agrees (scope : Scope) (event : Issuance.Stored) (winner : Issue.Winn
     q.receiver == event.request.receiver && scope.directory == event.request.directory &&
     q.citation == event.citation && q.evidence == event.evidence &&
     q.registration == event.registration? && event.winner? == some winner &&
-    q.winner == handle winner &&
+    q.winner == winner.handle &&
     q.workerPath == some winner.path && Publication.Managed.permits scope.artifact event.order
 
 /-- Check a protected issue before either sending or attributing a confirmation. -/

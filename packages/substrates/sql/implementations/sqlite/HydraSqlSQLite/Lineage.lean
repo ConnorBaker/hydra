@@ -21,13 +21,15 @@ private def setup (domain identity begin condition : String) : IO String := do
   return "PRAGMA temp_store = MEMORY;\n" ++ begin ++ guard
 
 private def runGuarded (domain identity : String) (executable database : System.FilePath)
-    (begin : String) (commands : Array String) (busyMs : Nat) (condition : String) : IO String := do
+    (begin : String) (commands : Array String) (busyMs : Nat) (condition : String)
+    (lines := false) : IO String := do
   let hdr ← setup domain identity begin condition
   if ← Hydra.Sql.SQLite.useFfi executable then
     let sql := hdr ++ "\n" ++ String.intercalate "\n" commands.toList
-    Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database sql
-      (create := false) (readOnly := false)
-      (busyMs := (min busyMs 2147483647).toUInt32) (foreignKeys := true)
+    let out ← Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database sql (busyMs := (min busyMs 2147483647).toUInt32)
+    faultTransformOutput sql out false
+  else if lines then
+    queryLines executable database (hdr ++ "\n" ++ String.intercalate "\n" commands.toList)
   else
     Hydra.Sql.SQLite.run executable database commands false hdr busyMs
 
@@ -56,12 +58,7 @@ own line. Require the shell's completion marker after the commit. -/
 public def guardedLines (domain identity : String) (executable database : System.FilePath)
     (sql : String) : IO String := do
   let (begin, command) := transaction sql
-  let header ← setup domain identity begin "1"
-  if ← Hydra.Sql.SQLite.useFfi executable then
-    Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database (header ++ "\n" ++ command)
-      (create := false) (readOnly := false) (busyMs := 5000) (foreignKeys := true)
-  else
-    queryLines executable database (header ++ "\n" ++ command)
+  runGuarded domain identity executable database begin #[command] 5000 "1" (lines := true)
 
 /-- Run complete statements under one pinned write lock. The shell reaches
 the separate commit only if every earlier command succeeded. -/

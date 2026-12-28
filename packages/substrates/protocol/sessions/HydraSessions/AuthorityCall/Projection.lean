@@ -17,14 +17,14 @@ variable {Request Reply Key : Type}
     Option (RequestReply.Event Request Reply)
   | @Cfg.TrLabel.com _ _ α .client .service v => by
     classical
-    exact if h : α = Value Request Reply then
+    exact if h : α = Value Request (fun _ => Reply) then
       match cast h v with
       | .request request => some (.request request)
       | _ => none
     else none
   | @Cfg.TrLabel.com _ _ α .service .client v => by
     classical
-    exact if h : α = Value Request Reply then
+    exact if h : α = Value Request (fun _ => Reply) then
       match cast h v with
       | .response _ reply => some (.response reply)
       | _ => none
@@ -33,12 +33,12 @@ variable {Request Reply Key : Type}
 
 /-- The caller's observations of a completed synchronous exchange. -/
 public def Projected (answers : Request → Reply → Prop) (request : Request)
-    (old : Value Request Reply) (events : List (RequestReply.Event Request Reply)) : Prop :=
-  ∃ labels final, (serviceLts (Request := Request) (Reply := Reply)).MTr
+    (old : Value Request (fun _ => Reply)) (events : List (RequestReply.Event Request Reply)) : Prop :=
+  ∃ labels final, (serviceLts (Request := Request) (Reply := fun _ => Reply)).MTr
     (initial answers request old) labels final ∧
     (∀ role, final.net role = .nil) ∧ labels.filterMap callerEvent = events
 
-variable {answers : Request → Reply → Prop} {request : Request} {old : Value Request Reply}
+variable {answers : Request → Reply → Prop} {request : Request} {old : Value Request (fun _ => Reply)}
   {events : List (RequestReply.Event Request Reply)}
 
 /-- With the same relation, the caller accepts exactly the projections of

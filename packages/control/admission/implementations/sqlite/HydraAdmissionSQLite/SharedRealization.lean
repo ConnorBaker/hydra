@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.SharedRealization
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 import HydraCompletionSQLite.History
 import HydraCompletionSQLite.Reserved
 import HydraWorkerRecoverySQLite.Recovery
@@ -20,7 +20,7 @@ public def openSQLite (sqlite database : System.FilePath) (name : String) (slots
 -- bypass the subscriber check. Requests predating this choice are direct.
 private def evidencePool (sqlite database : System.FilePath) (name : String) (slots : UInt64)
     (subscribers : Bool) :
-    IO (Pool (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)) := do
+    IO (Pool (Evidenced.Decision ByteArray)) := do
   let database ← SQLiteHistory.absoluteDatabasePath database
   let store ← ReservedSQLite.openEvidenceStore sqlite database name slots
   let some pin := store.lineage | throw (IO.userError "unbound realization pool")
@@ -39,7 +39,7 @@ private def evidencePool (sqlite database : System.FilePath) (name : String) (sl
 journal. The exact guarded decision names the artifact evidence accepted by
 the caller. Physical settlement still requires a known end to that call. -/
 public def openEvidenceSQLite (sqlite database : System.FilePath) (name : String) (slots : UInt64) :
-    IO (Pool (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)) := do
+    IO (Pool (Evidenced.Decision ByteArray)) := do
   evidencePool sqlite database name slots false
 
 end Hydra.Controller.SharedRealization

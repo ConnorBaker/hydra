@@ -9,6 +9,8 @@ import HydraEvaluationSQLite.Journal
 import HydraWebGatewayLaws.Jobsets.Remote
 import HydraTestSupport.Assertions
 
+open Hydra.Transport.Grpc (CallError)
+
 open Hydra.Evaluator Std.Async Std.Net
 open Hydra.Evaluator.Journal (Attempt BlobChunks ReportHeader Terminal)
 open Hydra.TestSupport (require)
@@ -585,7 +587,7 @@ private def checkShard : IO Unit := do
   let server := Grpc.Start.register (Grpc.register _root_.Grpc.Server.empty store.reader) service
   withPeer server fun endpoint => do
     let calls := Calls.attributed (.grpc "journal" 0 endpoint) operation
-    let shard : Shard geometry Grpc.Start.Error := ⟨chunk, attempt, "journal", "store", profile.key, calls⟩
+    let shard : Shard geometry CallError := ⟨chunk, attempt, "journal", "store", profile.key, calls⟩
     let polling : Remote.Polling := ⟨0, pure (), pure false⟩
     let emit := fun event : Event => do
       require (event.origin.binding == binding && event.ordinal == 0 && event.original.toUTF8 == body &&
@@ -773,7 +775,7 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
           let reader := Grpc.readerAtAuthority ep id
           let .error (.userError message) ← (reader.reader.readPage attempt 1 5).toBaseIO
             | throw (IO.userError "missing suffix did not fail the public reader")
-          require (message == (Grpc.ReadError.status rpc).message) "lost terminal suffix error"
+          require (message == (CallError.status rpc).message) "lost terminal suffix error"
       | .error (.invalidReply _) => require expected.isNone "wrong snapshot refusal"
       | _ => throw (IO.userError "accepted missing or mismatched terminal suffix")
     require ((← offsets.get) == #[0, Grpc.maxChunkBytes] && !(← opened.get))

@@ -6,6 +6,7 @@ public import HydraWeb.Jobsets.Remote.Journal
 public import HydraWeb.Jobsets.DurableEvaluator
 public import HydraWeb.Jobsets.IetsDurableEvaluator
 public import HydraWeb.Jobsets.NamedPublication
+import all HydraWeb.Jobsets.Remote.Catalog
 import Std.Sync.Mutex
 
 /-! Read-only run, build, evaluation, and registration inspection. -/
@@ -16,21 +17,12 @@ public section
 namespace Hydra.Web.Jobsets
 
 open Lean Hydra.Controller Hydra.Evaluator Hydra.Jobset
-open Hydra.Evaluator.Journal (Attempt Terminal)
-open Hydra.Completion (GuardedStore Key)
+open Hydra.Evaluator.Journal (Terminal)
+open Hydra.Completion (Key)
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
 
-/-! Read-only run, build, evaluation, and registration inspection. -/
-
-private def mapParallel (items : Array α) (f : α → IO β) : IO (Array β) := do
-  if items.size <= 1 then
-    return ← items.mapM f
-  let tasks ← items.mapM fun item => IO.asTask (prio := .dedicated) (f item)
-  let results ← tasks.mapM fun task => pure task.get
-  results.mapM IO.ofExcept
-
 def listRegistrations (durable : DurableService) (targets : Array Jobset) : IO (Array Summary) :=
-  mapParallel targets fun jobset => do
+  Scoped.mapParallel targets fun jobset => do
     let latest ← durable.latest (jobset.project, jobset.name)
     -- Listing registrations must not start detail reads against evaluators or workers.
     return ⟨jobset.project, jobset.name, jobset.enabled, latest.map fun r =>

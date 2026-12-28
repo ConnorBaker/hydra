@@ -112,45 +112,68 @@ end Hydra.Controller.LiveAdmission
 
 section
 open Cslib
-open Hydra.Protocol.ReservationGrant (Proposal Event Phase planner)
+open Hydra.Protocol.AuthorityCall (Event Phase caller)
+open Hydra.Protocol.ReservationGrant (retryable)
+open Hydra.GrantProposal (Call)
 open Hydra.ReservedGrant (Result)
-variable {Input : Type} {proposal : Proposal OperationId Claimant Descriptor}
+variable {Input : Type} {proposal : Call OperationId Claimant Descriptor}
 
 namespace Hydra.Controller.ReservationGrantTrace
 
-private theorem observedResult (Observed : Input → Result → Prop) (input : Input) (result : Except IO.Error Result)
-    (heard : ∀ answer, result = .ok answer → Observed input answer) :
-    (planner Observed).MTr (.awaiting input) [resultEvent input result] (resultPhase input result) := by
-  cases result with
-  | error _ => exact .stepL ⟨.transportCut input, rfl⟩ .refl
-  | ok result => cases result with
-    | reservationRefused => exact .stepL ⟨.refused input (heard .reservationRefused rfl), rfl⟩ .refl
-    | grant answer => exact .stepL ⟨.reply input answer (heard (.grant answer) rfl), rfl⟩ .refl
+private def resultEvent (input : Input) : Except IO.Error Result → Event Input (fun _ => Result)
+  | .ok answer => .response input answer
+  | .error _ => .cut input
 
-private theorem observedRetries (Observed : Input → Result → Prop) (input : Input) (retries : List RetryReason)
-    (result : Except IO.Error Result)
-    (heard : ∀ answer, .response input answer ∈ eventsAfterCall input retries result → Observed input answer) :
-    (planner Observed).MTr (.awaiting input) (eventsAfterCall input retries result) (resultPhase input result) := by
+private def resultPhase : Except IO.Error Result → Phase Result
+  | .ok answer => .answered answer
+  | .error _ => .uncertain
+
+private def eventsAfterCall (input : Input) (retries : List RetryReason)
+    (result : Except IO.Error Result) : List (Event Input (fun _ => Result)) :=
+  retries.flatMap (fun reason => [resultEvent input reason.result, .call input]) ++
+    [resultEvent input result]
+
+/-- Project the runtime log onto the exact retained call. The original I/O
+error remains in `Run.result` even when projected as a transport cut. -/
+public def Run.events (trace : Run proposal) :=
+  .call proposal :: eventsAfterCall proposal trace.retries.toList trace.result
+
+/-- The planner phase following the last observation. -/
+public def Run.phase (trace : Run proposal) := resultPhase trace.result
+
+private theorem observedRetries (observed : Input → Result → Prop) (input : Input)
+    (retries : List RetryReason) (result : Except IO.Error Result)
+    (heard : ∀ answer, .response input answer ∈ eventsAfterCall input retries result → observed input answer) :
+    (caller input observed retryable).MTr .awaiting (eventsAfterCall input retries result) (resultPhase result) := by
   induction retries with
-  | nil => exact observedResult Observed input result fun answer h => heard answer (by simp [eventsAfterCall, h, resultEvent])
+  | nil =>
+    cases result with
+    | error => exact .stepL ⟨.transportCut, rfl⟩ .refl
+    | ok answer => exact .stepL ⟨.response answer (heard _ List.mem_cons_self), rfl⟩ .refl
   | cons reason _ ih =>
     have tail := ih fun answer m => heard answer (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ m))
     cases reason with
-    | uncertain _ => exact .stepL ⟨.transportCut input, rfl⟩ (.stepL ⟨.retryUncertain input, rfl⟩ tail)
+    | uncertain => exact .stepL ⟨.transportCut, rfl⟩ (.stepL ⟨.retry rfl, rfl⟩ tail)
     | reservationRefused =>
-      exact .stepL ⟨.refused input (heard .reservationRefused (by simp [eventsAfterCall, RetryReason.result, resultEvent])), rfl⟩
-        (.stepL ⟨.retryReservation input, rfl⟩ tail)
+      exact .stepL ⟨.response .reservationRefused (heard _ List.mem_cons_self), rfl⟩
+        (.stepL ⟨.retryReply _ rfl, rfl⟩ tail)
 
 /-- The observed sequence follows the planner session given a justification
 for each returned response. A transport cut needs no response witness. This
 argument makes no claim about when the store committed relative to a cut. -/
 public theorem Run.plannerTrace (trace : Run proposal)
-    (Observed : Proposal OperationId Claimant Descriptor → Result → Prop)
+    (Observed : Call OperationId Claimant Descriptor → Result → Prop)
     (heard : ∀ answer, .response proposal answer ∈ trace.events → Observed proposal answer) :
-    (planner Observed).MTr (.ready proposal) trace.events trace.phase :=
-  .stepL ⟨.request proposal, rfl⟩ <|
+    (caller proposal Observed retryable).MTr .ready trace.events trace.phase :=
+  .stepL ⟨.request, rfl⟩ <|
     observedRetries Observed proposal trace.retries.toList trace.result fun answer member =>
       heard answer (List.mem_cons_of_mem _ member)
+
+/-- Correlation of the runtime log is unconditional: it does not require
+trusting the store's response or knowing whether a lost attempt committed. -/
+public theorem Run.retains_proposal (trace : Run proposal) :
+    ∀ event ∈ trace.events, event.request = proposal :=
+  Hydra.Protocol.AuthorityCall.trace_keeps_request (trace.plannerTrace (fun _ _ => True) (by simp))
 
 end Hydra.Controller.ReservationGrantTrace
 end

@@ -22,6 +22,7 @@ an admission proves physical quiescence of either producer.
 namespace Hydra.Protocol.EvaluationRecovery
 
 open Cslib Hydra.Evaluator
+open AsyncEvaluationStart (dispatch Envelope)
 open Hydra.Controller.RemoteEvaluationWork (Descriptor GrantCall)
 open Hydra.Controller.RemoteEvaluationWork.NamedCapacity (interpret)
 open Hydra.Controller.NamedEvaluationConsumer (validReplacement)
@@ -94,7 +95,7 @@ public structure Observation where
   /-- The consumer observed the exact assignment dispatched before this call. -/
   current : GrantCall → Assignment → Nat → Prop
   /-- The authority supplied a begin observation on this physical call. -/
-  begin : AsyncEvaluationStart.Observation Profile ByteArray
+  begin : AsyncAuthorityCall.Observation (EvaluationStart.Request Profile ByteArray) EvaluationStart.Reply
 
 /-- The controller hands off from the operator to the evaluator consumer. -/
 public inductive Phase where
@@ -134,22 +135,23 @@ public inductive Message (p : Plan) (o : Observation) : Phase → Phase → Type
   | retry (call : Nat) (live : o.current p.proposal (p.predecessor + 1) (call + 1)) :
       Message p o (.retrying call) (.pending (call + 1))
   /-- Ignore a stale or mismatched echo. -/
-  | discard (call : Nat) (reply : AsyncEvaluationStart.Envelope Profile)
-      (wrong : ¬ reply.matches call (request p.next)) : Message p o (.pending call) (.pending call)
+  | discard (call : Nat) (reply : Envelope Profile)
+      (wrong : ¬ dispatch.correlates call (request p.next) reply) : Message p o (.pending call) (.pending call)
   /-- Accept an admission from the matching call. -/
-  | confirm (call : Nat) (reply : AsyncEvaluationStart.Envelope Profile)
-      (matchesCall : reply.matches call (request p.next))
+  | confirm (call : Nat) (reply : Envelope Profile)
+      (matchesCall : dispatch.correlates call (request p.next) reply)
       (heard : o.begin call (request p.next) (.accepted reply.admission)) :
       Message p o (.pending call) (.confirmed call reply.admission)
 
 /-- Keep the labels of the two existing sessions disjoint. -/
-public abbrev Event := ReservationGrant.Event GrantCall ⊕ AsyncEvaluationStart.TransportEvent Profile
+public abbrev Event := AuthorityCall.Event GrantCall (fun _ => Hydra.ReservedGrant.Result) ⊕
+  AsyncAuthorityCall.Event (Envelope Profile) EvaluationStart.Refusal
 
 variable {p : Plan} {o : Observation} {s t : Phase} {events : List Event}
 
 /-- The observable action of a controller transition. -/
 @[expose] public def Message.event : Message p o s t → Event
-  | .submit | .retryGrant => .inl (.call p.proposal) | .grantCut => .inl (.transportCut p.proposal)
+  | .submit | .retryGrant => .inl (.call p.proposal) | .grantCut => .inl (.cut p.proposal)
   | .granted _ => .inl (.response p.proposal (.grant p.answer)) | .start _ => .inr (.submit 0)
   | .cut call => .inr (.cut call) | .retry call _ => .inr (.submit (call + 1))
   | .discard _ reply _ => .inr (.discard reply) | .confirm _ reply .. => .inr (.confirm reply)
@@ -159,28 +161,29 @@ variable {p : Plan} {o : Observation} {s t : Phase} {events : List Event}
   ⟨fun before event after => ∃ message : Message p o before after, message.event = event⟩
 
 /-- The operator stops changing state once the receipt has arrived. -/
-@[expose] public def Phase.planner (p : Plan) : Phase → ReservationGrant.Phase GrantCall
-  | .ready => .ready p.proposal | .awaiting => .awaiting p.proposal
-  | .uncertain => .uncertain p.proposal | _ => .answered p.proposal p.answer
+@[expose] public def Phase.planner (p : Plan) : Phase → AuthorityCall.Phase Hydra.ReservedGrant.Result
+  | .ready => .ready | .awaiting => .awaiting | .uncertain => .uncertain
+  | _ => .answered (.grant p.answer)
 
 /-- The consumer remains ready until the first dispatch check. -/
-@[expose] public def Phase.consumer : Phase → AsyncEvaluationStart.State
+@[expose] public def Phase.consumer : Phase → AsyncAuthorityCall.State EvaluationStart.Admission EvaluationStart.Refusal
   | .pending call => .pending call | .retrying call => .uncertain call
   | .confirmed call admission => .complete call admission | _ => .ready
 
 /-- Erasing the other participant gives genuine planner and asynchronous
 Start traces, including the respective cuts and retries. -/
 public theorem project_trace (trace : (session p o).MTr s events t) :
-    (ReservationGrant.planner o.grant).MTr (s.planner p) (events.filterMap Sum.getLeft?) (t.planner p) ∧
-    (AsyncEvaluationStart.transport (request p.next) o.begin).MTr
+    (AuthorityCall.caller p.proposal o.grant ReservationGrant.retryable).MTr
+      (s.planner p) (events.filterMap Sum.getLeft?) (t.planner p) ∧
+    (dispatch.transport (request p.next) o.begin).MTr
       s.consumer (events.filterMap Sum.getRight?) t.consumer := by
   induction trace with
   | refl => exact ⟨.refl, .refl⟩
   | stepL first _ ih =>
     obtain ⟨m, rfl⟩ := first
     cases m with
-    | submit => exact ⟨.stepL ⟨.request _, rfl⟩ ih.1, ih.2⟩ | grantCut => exact ⟨.stepL ⟨.transportCut _, rfl⟩ ih.1, ih.2⟩
-    | retryGrant => exact ⟨.stepL ⟨.retryUncertain _, rfl⟩ ih.1, ih.2⟩ | granted heard => exact ⟨.stepL ⟨.reply _ _ heard, rfl⟩ ih.1, ih.2⟩
+    | submit => exact ⟨.stepL ⟨.request, rfl⟩ ih.1, ih.2⟩ | grantCut => exact ⟨.stepL ⟨.transportCut, rfl⟩ ih.1, ih.2⟩
+    | retryGrant => exact ⟨.stepL ⟨.retry rfl, rfl⟩ ih.1, ih.2⟩ | granted heard => exact ⟨.stepL ⟨.response _ heard, rfl⟩ ih.1, ih.2⟩
     | start _ => exact ⟨ih.1, .stepL .submit ih.2⟩ | cut call => exact ⟨ih.1, .stepL (.cut call) ih.2⟩
     | retry call _ => exact ⟨ih.1, .stepL (.retry call) ih.2⟩ | discard _ _ wrong => exact ⟨ih.1, .stepL (.discard fun h => wrong h.1) ih.2⟩
     | confirm _ _ corr heard => exact ⟨ih.1, .stepL (.confirm corr heard) ih.2⟩
@@ -189,14 +192,14 @@ public theorem project_trace (trace : (session p o).MTr s events t) :
 authority and profile, yet names the higher attempt and the new operation.
 Both distinctions use the command's actual replacement predicate. -/
 public theorem confirmed_successor (trace : (session p o).MTr s events t)
-    {reply : AsyncEvaluationStart.Envelope Profile} (confirmed : .inr (.confirm reply) ∈ events) :
+    {reply : Envelope Profile} (confirmed : .inr (.confirm reply) ∈ events) :
     reply.profile = (request p.old).profile ∧
     reply.attempt.invocation = p.old.attempt.invocation ∧
     p.old.attempt.number < reply.attempt.number ∧
     reply.operation ≠ some p.old.operation ∧
-    reply.matches reply.call (request p.next) ∧
+    dispatch.correlates reply.call (request p.next) reply ∧
     o.begin reply.call (request p.next) (.accepted reply.admission) := by
-  have heard := AsyncEvaluationStart.trace_confirmation_matches (project_trace trace).2 (envelope := reply) (List.mem_filterMap.mpr ⟨_, confirmed, rfl⟩)
+  have heard := AsyncAuthorityCall.trace_confirmation_matches (project_trace trace).2 (e := reply) (List.mem_filterMap.mpr ⟨_, confirmed, rfl⟩)
   obtain ⟨profile, inv, higher, token, _⟩ := validReplacement_at p.valid
   exact ⟨heard.1.2.2.2.1.trans profile, heard.1.2.2.1 ▸ inv, heard.1.2.2.1 ▸ higher,
     fun same => token (Option.some.inj (heard.1.2.2.2.2.symm.trans same)), heard⟩

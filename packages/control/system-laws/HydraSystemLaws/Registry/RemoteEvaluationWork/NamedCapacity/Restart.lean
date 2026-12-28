@@ -176,11 +176,7 @@ public def Exchange (id : JournalAuthority.Id) (i : Invocation) (work : Descript
     (answer : Profiles.Admission) : Prop :=
   let req := request work
   let reply := EvaluationStart.Reply.accepted (admission answer)
-  ∃ final, EvaluationStart.endpointLts.MTr
-    (EvaluationStart.initial (observation id i work) req (.request req))
-    [.com .caller .evaluator (.request req : EvaluationStart.Value Profile ByteArray),
-     .com .evaluator .caller (.reply reply : EvaluationStart.Value Profile ByteArray)] final ∧
-    final.store .caller () = .reply reply ∧ ∀ role, final.net role = .nil
+  AuthorityCall.Exchange (observation id i work) req reply (.request req)
 
 /-- A successful protected submission has a synchronized explanation when
 the transport associates its exact indexed receipt with the managed handler.
@@ -200,7 +196,7 @@ public theorem accepted {call : GrantCall} {client : Call e id}
   | ok receipt =>
     have matched := paired n receipt sent; cases same
     have obs := matched.observed sent.1
-    exact ⟨n, receipt, sent, rfl, matched, obs, EvaluationStart.exchange_trace _ _ (.request _) _ obs⟩
+    exact ⟨n, receipt, sent, rfl, matched, obs, AuthorityCall.service_trace obs (.request _)⟩
 
 /-- Rechecking the designated successor after a lost successful begin.
 The transport must distinguish fresh physical calls. A failure returned

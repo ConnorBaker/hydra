@@ -12,6 +12,8 @@ public import HydraWorkerApi.Protocol.WorkerControl
 calling the configured command handler. Clients verify replies against
 the original dispatch, command and scope. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 public section
 
 namespace Hydra.Agent.Grpc
@@ -19,9 +21,7 @@ namespace Hydra.Agent.Grpc
 open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WorkerExecution
 open hydra_worker_v1 (HeldDispatch ControlRequest ControlReply)
 
-/-- The exact held dispatch for the configured ledger, including the
-immutable launch descriptor. -/
-abbrev DispatchHandle := Control.DispatchHandle
+open Hydra.Agent.Control (DispatchHandle)
 
 abbrev Evidence := Control.Evidence
 abbrev Command := Control.Command
@@ -38,13 +38,6 @@ abbrev Snapshot := Control.Snapshot
 abbrev CompletionReply := Control.CompletionReply
 abbrev Reply := Control.Reply
 
-/-- Failed observations, including ambiguous transport or server errors. -/
-abbrev Error := Hydra.Transport.Grpc.CallError
-@[match_pattern] abbrev Error.invalidRequest : String → Error := Hydra.Transport.Grpc.CallError.invalidRequest
-@[match_pattern] abbrev Error.transport : IO.Error → Error := Hydra.Transport.Grpc.CallError.transport
-@[match_pattern] abbrev Error.status : _root_.Grpc.Status → Error := Hydra.Transport.Grpc.CallError.status
-@[match_pattern] abbrev Error.invalidReply : String → Error := Hydra.Transport.Grpc.CallError.invalidReply
-
 def serviceName := "hydra.worker.v1.RealizationWorker"
 def methodName := "Control"
 private def maxMessageBytes := maxDispatchBytes
@@ -54,6 +47,7 @@ def validProfile (value : String) : Bool :=
   LaunchDescriptor.validProfile value
 
 open Hydra.Transport.Proto
+open ProtoSchema (denseKinds)
 
 private def checkShape (bytes : ByteArray) (required : Nat) (types : Array Strict.FieldKind)
     (limit := maxMessageBytes) : Except String Unit :=
@@ -65,7 +59,7 @@ def encodeEvidence (observed : Evidence) : ByteArray :=
 
 /-- Require all three fields of a worker output observation. -/
 def decodeEvidence (bytes : ByteArray) : Except String Evidence := do
-  checkShape bytes 3 (Array.replicate 3 .text)
+  checkShape bytes 3 (denseKinds hydra_worker_v1.Evidence.schema)
   let wire ← hydra_worker_v1.Evidence.decode bytes
   unless !wire.derivation_path.isEmpty && !wire.output_name.isEmpty && !wire.output_path.isEmpty do
     throw "worker evidence requires the derivation, output name, and output path"
@@ -88,7 +82,7 @@ def encodeRequest (request : Request) (scope : String) : ByteArray :=
   ControlRequest.encode ⟨encodeHandle request.handle, request.command.code, request.command.data, scope⟩
 
 def decodeRequest (bytes : ByteArray) : Except String (Request × String) := do
-  checkShape bytes 2 #[.nonEmptyMessage, .uint32, .nonEmptyMessage, .text]
+  checkShape bytes 2 (denseKinds ControlRequest.schema)
   let wire ← ControlRequest.decode bytes
   let handle ← decodeHandle wire.dispatch
   unless wire.reservation_scope.isEmpty || ReservationScope.valid wire.reservation_scope do
@@ -165,7 +159,7 @@ private def decodeReply (request : Request) (bytes : ByteArray) (scope : String)
   let limit := match request.command with
     | .complete _ => maxMessageBytes + 2
     | _ => maxMessageBytes
-  checkShape bytes 3 #[.nonEmptyMessage, .uint32, .uint32, .uint32, .uint32, .nonEmptyMessage, .text] limit
+  checkShape bytes 3 (denseKinds ControlReply.schema) limit
   let wire ← ControlReply.decode bytes
   let handle ← decodeHandle wire.dispatch
   unless handle = request.handle ∧ wire.operation = request.command.code do
@@ -270,7 +264,7 @@ def validRequest (request : Request) (scope : String) : Bool :=
 /-- Encode and validate one worker exchange through the supplied unary
 transport. In particular, a timeout is an unobserved outcome. -/
 def callVia (call : String → String → ByteArray → IO _root_.Grpc.CallResult)
-    (request : Request) (scope := "") : IO (Except Error Reply) := do
+    (request : Request) (scope := "") : IO (Except CallError Reply) := do
   unless validRequest request scope do
     return .error (.invalidRequest "invalid worker control request")
   let encoded := encodeRequest request scope
@@ -285,7 +279,7 @@ def callVia (call : String → String → ByteArray → IO _root_.Grpc.CallResul
 /-- Submit the exact worker command over a caller-owned h2c connection. Replies match
 its dispatch and operation. Every completion status must also echo the
 submitted output evidence in the generated encoding. -/
-def callOn (channel : Hydra.Transport.Grpc.UnaryChannel) (request : Request) : IO (Except Error Reply) :=
+def callOn (channel : Hydra.Transport.Grpc.UnaryChannel) (request : Request) : IO (Except CallError Reply) :=
   callVia channel.call request
 
 end Hydra.Agent.Grpc

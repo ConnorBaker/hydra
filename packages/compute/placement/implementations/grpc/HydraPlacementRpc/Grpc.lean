@@ -19,11 +19,11 @@ namespace Hydra.Scheduler.Grpc
 
 open hydra_scheduler_v1 (PlanReply PlanRequest PlanningRequest)
 
-open Proto.Wire (WireType)
+open Hydra.Transport.Proto.ProtoSchema (denseKinds)
 
 open Hydra.Scheduler.Envelope (Limits)
 
-open Hydra.Transport.Grpc (AddressResolver Endpoint systemResolve)
+open Hydra.Transport.Grpc (AddressResolver CallError Endpoint systemResolve)
 
 private def service := "hydra.scheduler.v1.Scheduler"
 
@@ -35,22 +35,9 @@ def maxRequestBytes : Nat := Envelope.defaultBytes
 /-- Maximum application reply size in bytes. -/
 def maxReplyBytes : Nat := maxRequestBytes
 
-private abbrev FieldSpec := WireType × Bool
-
-private def textField : FieldSpec := (.lengthDelimited, true)
-
-private def nestedField : FieldSpec := (.lengthDelimited, false)
-
-private def enumField : FieldSpec := (.varint, false)
-
-/-- Validate the singular fields used by the generated scalar codecs directly on
-raw wire bytes (rejecting overlong/overflowing varints and invalid UTF-8). -/
-def checkFields (bytes : ByteArray) (expected : Array (WireType × Bool)) : Except String Unit := do
-  let spec : Array Hydra.Transport.Proto.Strict.FieldKind ← expected.mapM fun
-    | (.lengthDelimited, true) => pure .text
-    | (.lengthDelimited, false) => pure .bytes
-    | (.varint, _) => pure .uint32
-    | _ => throw "unsupported protobuf field wire type"
+/-- Scheduler envelopes validate UTF-8 and scalar ranges before projection.
+Well-formed unknown fields are reserved for extensions. -/
+def checkFields (bytes : ByteArray) (spec : Array Hydra.Transport.Proto.Strict.FieldKind) : Except String Unit :=
   discard <| Hydra.Transport.Proto.Strict.decodeStrict bytes spec (fun _ => false)
     (label := "scheduler") (allowUnknown := true)
 
@@ -75,7 +62,7 @@ private def decodeVector (bytes : ByteArray) (label : String) : Except String (A
   let mut seen : Std.ExtTreeSet String compare := {}
   let mut values := #[]
   for row in rows do
-    checkFields row #[textField, textField]
+    checkFields row (denseKinds hydra_scheduler_v1.Resource.schema)
     let wire ← hydra_scheduler_v1.Resource.decode row
     if seen.contains wire.name then throw s!"duplicate resource name in {label}"
     let units ← Hydra.Transport.Proto.Strict.canonicalNat wire.units "resource quantity"
@@ -94,7 +81,7 @@ private def normalizeVector (names : Array String) (declared : Std.ExtTreeSet St
 
 private def decodeAlternative (names : Array String) (declared : Std.ExtTreeSet String compare)
     (bytes : ByteArray) : Except String Snapshot.Alternative := do
-  checkFields bytes #[textField, textField, nestedField]
+  checkFields bytes (denseKinds hydra_scheduler_v1.Alternative.schema)
   let offered ← hydra_scheduler_v1.Alternative.decode bytes
   let charges ← normalizeVector names declared (← decodeVector offered.demand "demand") (some 0)
   return ⟨offered.id, offered.machine, charges⟩
@@ -105,7 +92,7 @@ def decodeRequestBatch (resources : Array Snapshot.Resource) (bytes : ByteArray)
   let names := resources.map (·.name)
   let declared := names.foldl (fun (set : Std.ExtTreeSet String compare) name => set.insert name) {}
   (← decodeEntries bytes).mapM fun row => do
-    checkFields row #[textField, enumField, nestedField]
+    checkFields row (denseKinds hydra_scheduler_v1.PlanningRequest.schema)
     let wire ← PlanningRequest.decode row
     let kind : Snapshot.Kind ← match wire.kind with
       | 1 => pure .evaluation
@@ -116,7 +103,7 @@ def decodeRequestBatch (resources : Array Snapshot.Resource) (bytes : ByteArray)
 
 /-- Decode a scheduler snapshot from its common protobuf schema. -/
 def decodeRequest (bytes : ByteArray) : Except String Snapshot := do
-  checkFields bytes #[textField, nestedField, nestedField, nestedField]
+  checkFields bytes (denseKinds hydra_scheduler_v1.PlanRequest.schema)
   let request ← PlanRequest.decode bytes
   let capacity ← decodeVector request.capacity "capacity"
   let names := capacity.map Prod.fst
@@ -269,23 +256,43 @@ def selectWindow (snapshot : Snapshot) (windowId : String) (after : Option Strin
   return ⟨{ empty with requests := snapshot.requests.filter fun request => selected.contains request.id },
     last, oversized⟩
 
-private def decodeSelection (snapshot : Snapshot) (bytes : ByteArray) : Except String Snapshot.Selection := do
-  checkFields bytes #[textField, textField, textField]
+private def decodeSelection (requestFor : String → Option Snapshot.Request) (bytes : ByteArray) :
+    Except String Snapshot.Selection := do
+  checkFields bytes (denseKinds hydra_scheduler_v1.Selection.schema)
   let wire ← hydra_scheduler_v1.Selection.decode bytes
-  let some request := snapshot.requests.find? (·.id == wire.request_id)
+  let some request := requestFor wire.request_id
     | throw "reply selected an unknown request"
   let some offered := request.alternatives.find? (fun alternative =>
       alternative.id == wire.alternative_id && alternative.machine == wire.machine)
     | throw "reply selected an alternative outside the request's offers"
   return ⟨request.id, request.kind, offered⟩
 
-/-- Decode selections by recovering the exact offers supplied in the snapshot. -/
-def decodeSelectionBatch (snapshot : Snapshot) (bytes : ByteArray) :
+/-- Reuse a lookup built for the full upload, or size one from a unary reply.
+Materialize the lookup before the row loop, never as a function of the row. -/
+def decodeSelections (source : Nat → Array.KeyLookup String Snapshot.Request) (bytes : ByteArray) :
     Except String (Array Snapshot.Selection) := do
-  (← decodeEntries bytes).mapM (decodeSelection snapshot)
+  let entries ← decodeEntries bytes
+  let requests := source entries.size
+  entries.mapM (decodeSelection requests.get)
+
+/-- Decode selections by recovering the exact offers supplied in the snapshot. -/
+@[expose] def decodeSelectionBatch (snapshot : Snapshot) (bytes : ByteArray) : Except String (Array Snapshot.Selection) :=
+  decodeSelections snapshot.requestLookup bytes
+
+/-- A page larger than the advertised extent must still be decoded before
+rejection. Size its lookup from the actual batch instead of trusting that bound. -/
+def decodePage (s : Snapshot) (extent : Nat) (requests : Array.KeyLookup String Snapshot.Request)
+    (bytes : ByteArray) : Except String (Array Snapshot.Selection) :=
+  decodeSelections (fun count => if count > extent then s.requestLookup count else requests) bytes
+
+/-- Page size and strategy cannot change a selection or its first error. -/
+theorem decodePage_eq (s : Snapshot) (n : Nat) (bytes : ByteArray) :
+    decodePage s n (s.requestLookup n) bytes = decodeSelectionBatch s bytes := by
+  simp only [decodePage, decodeSelectionBatch, decodeSelections, apply_ite Array.KeyLookup.get,
+    Snapshot.requestLookup, Array.lookupByKey_eq, ite_self]
 
 def decodeReply (snapshot : Snapshot) (bytes : ByteArray) : Except String Snapshot.Plan := do
-  checkFields bytes #[textField, nestedField]
+  checkFields bytes (denseKinds hydra_scheduler_v1.PlanReply.schema)
   let wire ← PlanReply.decode bytes
   unless wire.snapshot_id == snapshot.id do throw "reply snapshot differs from request"
   let selected ← decodeSelectionBatch snapshot wire.selected
@@ -293,20 +300,11 @@ def decodeReply (snapshot : Snapshot) (bytes : ByteArray) : Except String Snapsh
   Snapshot.validate snapshot result
   return result
 
-/-- Failures of the native scheduler client. -/
-abbrev PlanError := Hydra.Transport.Grpc.CallError
-@[match_pattern] abbrev PlanError.invalidRequest : String → PlanError := Hydra.Transport.Grpc.CallError.invalidRequest
-@[match_pattern] abbrev PlanError.transport : IO.Error → PlanError := Hydra.Transport.Grpc.CallError.transport
-@[match_pattern] abbrev PlanError.status : _root_.Grpc.Status → PlanError := Hydra.Transport.Grpc.CallError.status
-@[match_pattern] abbrev PlanError.invalidReply : String → PlanError := Hydra.Transport.Grpc.CallError.invalidReply
-
-abbrev headerValues := Hydra.Transport.Grpc.headerValues
-
 def confirmedSuccess (trailers : Array Hpack.HeaderField) : Bool :=
-  headerValues trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"]
+  Hydra.Transport.Grpc.headerValues trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"]
 
 def receive (limits : Limits) (call : IO (Except String _root_.Grpc.CallResult)) :
-    IO (Except PlanError ByteArray) := do
+    IO (Except CallError ByteArray) := do
   match ← call.toBaseIO with
   | .error cause => return .error (.transport cause)
   | .ok (.error cause) => return .error (.invalidReply cause)
@@ -319,7 +317,7 @@ def receive (limits : Limits) (call : IO (Except String _root_.Grpc.CallResult))
 
 /-- Validate one snapshot, invoke the supplied unary transport and check the response. -/
 def planWith (limits : Limits) (call : ByteArray → IO (Except String _root_.Grpc.CallResult))
-    (snapshot : Snapshot) : IO (Except PlanError Snapshot.Plan) := do
+    (snapshot : Snapshot) : IO (Except CallError Snapshot.Plan) := do
   match Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ with
   | .error cause => return .error (.invalidRequest cause)
   | .ok () =>
@@ -329,7 +327,7 @@ def planWith (limits : Limits) (call : ByteArray → IO (Except String _root_.Gr
 
 /-- Request a plan over a caller-owned h2c connection, one call at a time.
 Reconstruct exact offers and validate the whole plan against the original snapshot. -/
-def planOn (channel : Hydra.Transport.Grpc.UnaryChannel) (snapshot : Snapshot) : IO (Except PlanError Snapshot.Plan) :=
+def planOn (channel : Hydra.Transport.Grpc.UnaryChannel) (snapshot : Snapshot) : IO (Except CallError Snapshot.Plan) :=
   planWith .default (fun bytes => .ok <$> channel.call service method bytes) snapshot
 
 /-- Evidence retained through the async deadline race. The response and
@@ -359,7 +357,7 @@ private def callEndpointBefore (endpoint : Endpoint) (deadline : Nat) (limits : 
 /-- Send a bounded unary protobuf payload across one owned native connection.
 Only its complete checked success envelope supplies a received payload. -/
 def unaryPayloadBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
-    (limits : Limits) (service method : String) (request : ByteArray) : IO (Except PlanError ByteArray) :=
+    (limits : Limits) (service method : String) (request : ByteArray) : IO (Except CallError ByteArray) :=
   if request.size > limits.requestBytes then
     pure (.error (.invalidRequest "scheduler request is too large"))
   else
@@ -368,12 +366,12 @@ def unaryPayloadBefore (host : String) (address : Std.Net.SocketAddressV4) (dead
 /-- Request a validated plan on an owned connection before an absolute
 deadline that covers the connection, HTTP/2 handshake, and unary exchange. -/
 def planRemoteBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
-    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except CallError Snapshot.Plan) :=
   planWith limits (callNativeBefore host address deadline limits service method) snapshot
 
 /-- Request a validated plan on an owned connection with a fresh time budget. -/
 def planRemote (host : String) (address : Std.Net.SocketAddressV4) (timeoutMs : Nat)
-    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) := do
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except CallError Snapshot.Plan) := do
   let deadline := (← IO.monoMsNow) + timeoutMs
   planRemoteBefore host address deadline snapshot limits
 
@@ -381,15 +379,12 @@ def planRemote (host : String) (address : Std.Net.SocketAddressV4) (timeoutMs : 
 deadline covers resolution, connection, handshake and the complete reply. -/
 def planEndpointBefore (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot)
     (limits : Limits := .default) (resolve : AddressResolver := systemResolve) :
-    IO (Except PlanError Snapshot.Plan) :=
+    IO (Except CallError Snapshot.Plan) :=
   planWith limits (callEndpointBefore endpoint deadline limits resolve) snapshot
-
-/-- Provide the diagnostic associated with unavailable or rejected advice. -/
-abbrev PlanError.message : PlanError → String := Hydra.Transport.Grpc.CallError.message
 
 /-- Plan one queue window, restoring the parent's correlation identity.
 An empty window needs no connection. -/
-def planWindowWith (plan : Snapshot → IO (Except PlanError Snapshot.Plan))
+def planWindowWith (plan : Snapshot → IO (Except CallError Snapshot.Plan))
     (parentId : String) (window : Snapshot) : IO (Except String Snapshot.Plan) := do
   if window.requests.isEmpty then return .ok ⟨parentId, #[]⟩
   let result ← plan window

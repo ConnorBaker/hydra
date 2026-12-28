@@ -2,6 +2,7 @@ module
 
 public import HydraJobsetApi.Service
 public import HydraWeb.Jobsets.Remote.Parity
+import HydraFoundation.Distinct
 import HydraFoundationIo.Async
 import HydraJobsetApi.Protocol.JobsetGateway.Core
 import Std.Sync.Mutex
@@ -22,21 +23,12 @@ public structure Lane where
   /-- Open only this jobset’s scheduled service, with its original bindings. -/
   acquire : IO Service
 
-private def Lane.matches (lane : Lane) (project jobset : String) : Bool :=
-  lane.project == project && lane.jobset == jobset
-
-/-- Resolve by exact pair. Identical invocation numbers, tokens and jobset
-names can belong to independent histories. -/
-public def resolve (lanes : Array Lane) (project jobset : String) : Option Lane :=
-  lanes.find? (·.matches project jobset)
-
-/-- A nonempty roster with one independent service opener per exact scope. -/
+/-- Keep the ordered roster for aggregate reads and an exact-pair index for
+scoped reads. Invocation numbers and jobset names can repeat across projects. -/
 public structure Portfolio where
   private mk ::
   private lanes : Array Lane
-
-private def component (s : String) : Bool :=
-  !s.trimAscii.isEmpty && s != "." && s != ".." && !s.contains '/'
+  private byScope : Std.HashMap (String × String) Lane
 
 private def cache (lane : Lane) : IO Lane := do
   let acquire ← Hydra.Async.lazyOnce lane.acquire
@@ -46,13 +38,11 @@ private def cache (lane : Lane) : IO Lane := do
 its own cache empty. A later call can retry the same opener. -/
 public def compose (lanes : Array Lane) : IO Portfolio := do
   if lanes.isEmpty then throw (IO.userError "empty scheduled jobset portfolio")
-  let mut scopes : Std.HashSet (String × String) := {}
-  for lane in lanes do
-    let scope := (lane.project, lane.jobset)
-    unless component lane.project && component lane.jobset && !scopes.contains scope do
-      throw (IO.userError "invalid or repeated scheduled jobset scope")
-    scopes := scopes.insert scope
-  return ⟨← lanes.mapM cache⟩
+  unless lanes.all (fun lane => validScopeSegment lane.project && validScopeSegment lane.jobset) &&
+      lanes.allDistinctBy (fun lane => (lane.project, lane.jobset)) do
+    throw (IO.userError "invalid or repeated scheduled jobset scope")
+  let cached ← lanes.mapM cache
+  return ⟨cached, cached.firstByKey fun lane => (lane.project, lane.jobset)⟩
 
 private def single (lane : Lane) (keys : α → String × String) (rows : Array α) : IO α := do
   let #[row] := rows | throw (IO.userError "expected one scheduled jobset row")
@@ -68,7 +58,7 @@ private def Lane.operations (lane : Lane) : IO Operations := do
   discard <| single lane (fun row => (row.project, row.name)) status.jobsets
   unless status.mode == .scheduled &&
       status.topology.all (· == ⟨.scheduled, .scheduled, .scheduled⟩) &&
-      status.realizationRoutes.all (fun ids => (Std.HashSet.ofArray ids).size == ids.size) &&
+      status.realizationRoutes.all (·.allDistinct) &&
       status.realizationLoads.all (fun rows => some (rows.map (·.claimant)) == status.realizationRoutes) &&
       status.realizationHolds.all (fun rows => some (rows.map (·.claimant)) == status.realizationRoutes) &&
       status.realizationChecks.all (fun rows => some (rows.map (·.claimant)) == status.realizationRoutes) do
@@ -78,12 +68,12 @@ private def Lane.operations (lane : Lane) : IO Operations := do
 /-- Resolve before opening. Unknown scopes have no action. An unavailable
 registration history fails its own read, even for a jobset with no runs. -/
 public def Portfolio.registration (portfolio : Portfolio) (project name : String) : Option (IO Summary) :=
-  (resolve portfolio.lanes project name).map Lane.summary
+  portfolio.byScope[(project, name)]?.map Lane.summary
 
 /-- Keep route checks, holds and resource units with their own jobset.
 Unavailability and a successful observation of zero remain distinct. -/
 public def Portfolio.operations (portfolio : Portfolio) (project name : String) : Option (IO Operations) :=
-  (resolve portfolio.lanes project name).map Lane.operations
+  portfolio.byScope[(project, name)]?.map Lane.operations
 
 /-- The installed single-jobset service for each exact key, including
 that service's log and restart capabilities. Use only after matching both
@@ -107,59 +97,19 @@ private def aggregate (lanes : Array Lane) : IO Operations := do
   return { mode := .scheduled, machines, jobsets := summaries, topology }
 
 open Hydra.Protocol.JobsetGateway in
-private def describeCommand : Command → String
-  | .list => "list"
-  | .operations => "operations"
-  | .steps => "steps"
-  | .catalog _ => "catalog"
-  | .log key => s!"log project={key.project} jobset={key.name} epoch={key.epoch} id={key.id}"
-  | .read p n => s!"read project={p} jobset={n}"
-  | .history p n => s!"history project={p} jobset={n}"
-  | .historyPage p n _ limit => s!"historyPage project={p} jobset={n} limit={limit}"
-  | .jobPage p n _ _ limit => s!"jobPage project={p} jobset={n} limit={limit}"
-  | .run p n epoch id => s!"run project={p} jobset={n} epoch={epoch} id={id}"
-  | .trigger p n force token => s!"trigger project={p} jobset={n} force={force} hasTriggerId={token.isSome}"
-  | .lookupTrigger p n _ _ => s!"lookupTrigger project={p} jobset={n}"
-  | .restart p n _ r => s!"restart project={p} jobset={n} parentEpoch={r.epoch} parentId={r.runId}"
-  | .parityQuery _ => "parityQuery"
-  | .parityControl _ => "parityControl"
-
-open Hydra.Protocol.JobsetGateway in
-private def describeCheckFailure : (cmd : Command) → ServiceReply cmd → String
-  | .run p n epoch id, some d =>
-    if d.project != p then "project_mismatch"
-    else if d.name != n then "jobset_mismatch"
-    else if d.epoch != epoch then "epoch_mismatch"
-    else if d.run.id != id then "run_id_mismatch"
-    else if epoch.trimAscii.isEmpty then "blank_epoch"
-    else if !d.validParent then "invalid_parent"
-    else "correlation_mismatch"
-  | .read p n, some d =>
-    if d.project != p then "project_mismatch"
-    else if d.name != n then "jobset_mismatch"
-    else "correlation_mismatch"
-  | .history p n, some h =>
-    if h.project != p then "project_mismatch"
-    else if h.name != n then "jobset_mismatch"
-    else "correlation_mismatch"
-  | .trigger .., _ => "missing_trigger_identity"
-  | .lookupTrigger .., _ => "invalid_lookup_trigger_reply"
-  | .restart .., _ => "invalid_restart_reply"
-  | _, _ => "correlation_mismatch"
-
-open Hydra.Protocol.JobsetGateway in
-private def call (portfolio : Portfolio) (p n : String) (cmd : Command) (unknown : ServiceReply cmd) :
-    IO (ServiceReply cmd) := do
-  let some lane := resolve portfolio.lanes p n | return unknown
+private def call (portfolio : Portfolio) (p n : String) (cmd : Command) (unknown : (operation cmd).Raw) :
+    IO (operation cmd).Raw := do
+  let some lane := portfolio.byScope[(p, n)]? | return unknown
   let service ← lane.acquire
   let answer ← try
-    invoke service cmd
+    (operation cmd).invoke service
   catch cause =>
-    throw (IO.userError s!"[{describeCommand cmd}] kind=service_exception: {cause}")
+    throw (IO.userError s!"[{(operation cmd).describe true}] kind=service_exception: {cause}")
   let .observed _ := checkReply (detailCapabilities service) cmd answer
-    | throw (IO.userError s!"[{describeCommand cmd}] kind=correlation_rejected reason={describeCheckFailure cmd answer}")
+    | throw (IO.userError s!"[{(operation cmd).describe true}] kind=correlation_rejected reason={(operation cmd).rejection answer}")
   return answer
 
+-- Join every dedicated task before propagating the first error in input order.
 private def mapParallel (items : Array α) (f : α → IO β) : IO (Array β) := do
   if items.size <= 1 then
     return ← items.mapM f

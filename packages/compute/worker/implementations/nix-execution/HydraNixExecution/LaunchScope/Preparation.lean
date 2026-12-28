@@ -5,6 +5,7 @@ public import HydraNixExecution.LaunchScope
 public import HydraStore.DerivationReplica
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import Std.Data.HashMap
+import HydraWorkerFilesystem.ExecutionBoundary
 
 /-! Worker-side preparation of exact work selected under a dynamic scope.
 An operator provisions each route. No descriptor chooses a cache. -/
@@ -75,7 +76,7 @@ public def daemonStore (selector : String) : Bool :=
 /-- Label the transfer observation with the request, generation and assignment. -/
 public def endpoints (route : Scope) (cache : Store.Nix.Client) (handle : DispatchHandle) :
     Store.DerivationReplica.Endpoint × Store.DerivationReplica.Endpoint :=
-  let occurrence := s!"{handle.key.request}-{handle.key.generation}-{handle.dispatch.assignment}"
+  let occurrence := handle.occurrence
   (⟨cache, ⟨s!"{route.profile}/cache", occurrence, route.storeDir⟩⟩,
    ⟨route.origin, ⟨s!"{route.profile}/local", occurrence, route.storeDir⟩⟩)
 
@@ -113,7 +114,7 @@ remote cache staging step ran. -/
 public def captureLocalOrigin {route : Scope} {expected : LaunchDescriptor.Expected}
     (nix : System.FilePath) (handle : DispatchHandle) (_launch : Launch route expected) :
     IO Store.PublicationEvidence.Receipt := do
-  let occurrence := s!"{handle.key.request}-{handle.key.generation}-{handle.dispatch.assignment}"
+  let occurrence := handle.occurrence
   let scope : Store.PublicationEvidence.Scope :=
     ⟨s!"{route.profile}/local", occurrence, route.storeDir⟩
   let (_, receipt) ← Store.PublicationEvidence.captureAt nix route.origin scope expected.derivationPath

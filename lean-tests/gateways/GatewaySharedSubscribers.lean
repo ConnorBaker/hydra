@@ -56,13 +56,35 @@ private def makeBaseService (cancelledRef : IO.Ref Nat) : Service :=
       else pure none
     parityQuery := fun _ => pure .unsupported
     parityControl := fun
-      | .buildControl p n e id s .cancel => do
+      | .buildControl ⟨p, n, e, id, s⟩ .cancel => do
         if p == "demo" && n == "main" && e == "1" && id == 1 && s == sel then
           cancelledRef.modify (· + 1)
           return .ok "cancelled" 1
         return .notFound
       | _ => pure .unsupported
   }
+
+-- A provider can return another run with the same selected build. A present
+-- mismatch is unavailable, not an absent run and not permission to write.
+open Hydra.Protocol.JobsetGateway Hydra.Web.Jobsets in
+private def checkCorrelation (sqlite db : System.FilePath) (svc : Service) : IO Unit := do
+  let key : InputKey := ⟨"demo", "main", "1", 1, ⟨["hello"], "out"⟩⟩
+  let query := ParityQuery.readSubscribers key
+  let other := BuildSubscribers.mkCanonical {key with epoch := "other"} #[]
+  let raw ← defaultParityQuery svc.toReads {subscribers := fun _ => pure other} query
+  let .unavailable := checkReply ⟨false, false⟩ (.parityQuery query) raw
+    | throw (IO.userError "overlay relabeled a crossed subscriber snapshot")
+  let some run ← svc.run key.project key.name key.epoch key.id | throw (IO.userError "missing test run")
+  let attempt := fun detail => do
+    let wrapped ← Remote.attachSubscribersSQLite sqlite db {svc with run := fun _ _ _ _ => pure detail}
+    handle wrapped (fun _ => pure ()) (.parityControl (.registerSubscriber key "crossed" "owner" "occ"))
+  let .observed .notFound ← attempt none | throw (IO.userError "missing run was not absent")
+  for wrong in [{run with project := "other"}, {run with name := "other"},
+      {run with epoch := "other"}, {run with run.id := 2}] do
+    let .unavailable ← attempt (some wrong) | throw (IO.userError "crossed run authorized a registration")
+  let correct ← Remote.attachSubscribersSQLite sqlite db svc
+  let .found result ← correct.parityQuery query | throw (IO.userError "valid run unavailable")
+  expect result.subscribers.isEmpty "rejected registration persisted a subscriber"
 
 def main (args : List String) : IO Unit := do
   let [sqliteStr, curlStr, dirStr] := args
@@ -73,6 +95,7 @@ def main (args : List String) : IO Unit := do
   let sel : Selection := ⟨["hello"], "out"⟩
   let encodedSel := percentEncode (toJson sel).compress
   let cancelledRef ← IO.mkRef 0
+  checkCorrelation sqlite db (makeBaseService cancelledRef)
 
   -- Phase 1: register two subscribers, withdraw Alice while Bob remains active,
   -- verify orthogonality of withdrawal vs. acknowledgement and conflict refusals.

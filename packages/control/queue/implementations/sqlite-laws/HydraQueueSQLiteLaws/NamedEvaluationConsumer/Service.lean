@@ -179,7 +179,7 @@ public theorem Target.Issued.submit (issued : x.Issued exe store table s)
       request.profile.authority = id.val ∧ request.expectedBinding = some binding ∧
       request.operation = some operation ∧
       x.remote.start ⟨request.attempt, request.profile.name⟩ binding operation w = .ok answer t ∧
-      (EvaluationStart.caller request heard).Tr .ready (.submit request) .awaiting :=
+      (AuthorityCall.caller request heard EvaluationStart.retryable).Tr .ready (.call request) .awaiting :=
   let ⟨_, _, _, t, answer, _, _, ⟨auth, _, _, w, _, _, sent⟩, _⟩ := issued
   ⟨_, _, w, answer, t, auth, rfl, rfl, sent, .request, rfl⟩
 
@@ -190,9 +190,9 @@ public structure Sweep (K : Type) where
   /-- Evaluator roster, ledger path and batch. -/
   config : Config
   /-- Underlying parameterized held scan state and SQL responses. -/
-  toHeldScan : HeldScan K config.ledger (config.evaluationBatch.getD 8)
+  scan : HeldScan K config.ledger (config.evaluationBatch.getD 8)
   /-- Evaluation scans always start at request bound zero. -/
-  lo_zero : toHeldScan.lo = 0
+  lo_zero : scan.lo = 0
   /-- One common protected authority trace. -/
   ledger : Nat → Ledger
   /-- Position of each page on that trace. -/
@@ -200,37 +200,21 @@ public structure Sweep (K : Type) where
 
 variable {K : Type} [LinearOrder K] {p : Sweep K} {start : Nat} {possible : Finset K}
 
-/-- Count calls before a guaranteed revisit from the saved cursor. -/
-@[expose] public def Sweep.delay (s : Sweep K) (target : RecordedGrant) (start : Nat) (possible : Finset K) :=
-  s.toHeldScan.delay target start possible
-
-/-- Exact successful reads and faithful marker transfer through the first
-hit or the finite budget, whichever comes first. An empty suffix and its
-fresh read still count as one call. -/
-@[expose] public def Sweep.Wins (s : Sweep K) (target : RecordedGrant) (start : Nat) (possible : Finset K) : Prop :=
-  s.toHeldScan.Wins target start possible
-
 /-- The original receipt and all supplied pages are authentic. -/
 @[expose] public def Sweep.Authentic (p : Sweep K) (row : RecordedGrant) : Prop :=
   (p.ledger 0).records (row.call.key, row.call.operation) = some ⟨row.call.request, .granted row.assignment⟩ ∧
   Monotone p.snapshot ∧
   (∀ ⦃i j⦄, i ≤ j → Relation.ReflTransGen GrantRecovery.State.Step (p.ledger i) (p.ledger j)) ∧
-  ∀ i, ∀ g ∈ p.toHeldScan.rows i, (p.ledger (p.snapshot i)).records (g.call.key, g.call.operation) =
+  ∀ i, ∀ g ∈ p.scan.rows i, (p.ledger (p.snapshot i)).records (g.call.key, g.call.operation) =
       some ⟨g.call.request, .granted g.assignment⟩
-
-/-- The actual bounded evaluation read, with lower request bound zero. -/
-@[expose] public def Sweep.Read (p : Sweep K) (i : Nat) : Prop :=
-  p.toHeldScan.Read i
 
 /-- Recover the complete original request and assignment, including the
 expectation that the order key and the current dispatch both omit. -/
-public theorem Sweep.Wins.exact (seen : p.Wins row start possible) (auth : p.Authentic row) :
-    ∃ d ≤ p.delay row start possible, p.Read (start+d) ∧ row ∈ p.toHeldScan.rows (start+d) ∧ ∀ j < d, row ∉ p.toHeldScan.rows (start+j) := by
+public theorem Sweep.exact (seen : p.scan.Wins row start possible) (auth : p.Authentic row) :
+    ∃ d ≤ p.scan.delay row start possible, p.scan.Read (start+d) ∧ row ∈ p.scan.rows (start+d) ∧ ∀ j < d, row ∉ p.scan.rows (start+j) := by
   obtain ⟨stored, _, later, snapshots⟩ := auth
-  obtain ⟨d, within, read, mem, before⟩ := HeldScan.Wins.first_row_of seen fun i actual mem key op => by
-    have record := snapshots _ actual mem
-    rw [key, op, GrantRecovery.State.records_survive_steps (later (Nat.zero_le _)) stored] at record
-    rcases actual with ⟨⟨⟩, _⟩; rcases row with ⟨⟨⟩, _⟩; simp at key op record; simp [key, op, record.1, record.2]
+  obtain ⟨d, within, read, mem, before⟩ := HeldScan.Wins.first_row_of seen fun _ actual mem =>
+    RecordedGrant.identify stored (later (Nat.zero_le _)) (snapshots _ actual mem)
   exact ⟨d, within, read, mem, fun j hj m => before j hj (List.mem_map.mpr ⟨row, Array.mem_toList_iff.mpr m, rfl⟩)⟩
 
 /-- Opening the consumer's configured evaluator routes. -/
@@ -253,9 +237,9 @@ public structure Actor (e : Type) where
 /-- One actor must serve the exact row at this visit. All authority reads
 are on the same history, possibly interleaved with other actors' reads. -/
 @[expose] public def Sweep.Service (p : Sweep K) (x : Target e id) (actors : Set (Actor e)) (i : Nat) : Prop :=
-  ∃ actor ∈ actors, ∃ s, actor.runs i x.grant s ∧ actor.store.authority.lineage = some p.toHeldScan.pin ∧
+  ∃ actor ∈ actors, ∃ s, actor.runs i x.grant s ∧ actor.store.authority.lineage = some p.scan.pin ∧
     (∃ u v, configure p.config actor.endpointFor u = .ok actor.table v) ∧
-    ∃ j ≥ p.snapshot i, ∃ k ≥ j, x.Opportunity p.toHeldScan.exe actor.store actor.table (p.ledger (p.snapshot i)) (p.ledger j) (p.ledger k) s
+    ∃ j ≥ p.snapshot i, ∃ k ≥ j, x.Opportunity p.scan.exe actor.store actor.table (p.ledger (p.snapshot i)) (p.ledger j) (p.ledger k) s
 
 variable {actors : Set (Actor e)}
 
@@ -264,20 +248,20 @@ late winning windows with joint service at the first hit. Different actors
 may serve them. No assumption about an answer to an earlier call lets an
 actor omit the check for a current dispatch on a later visit. -/
 public theorem Sweep.recurring (auth : p.Authentic x.grant)
-    (fair : ∃ᶠ i in atTop, ∃ cut, p.Wins x.grant i cut ∧
-      ∀ d ≤ p.delay x.grant i cut, (∀ j < d, x.grant ∉ p.toHeldScan.rows (i+j)) → x.grant ∈ p.toHeldScan.rows (i+d) → p.Service x actors (i+d))
+    (fair : ∃ᶠ i in atTop, ∃ cut, p.scan.Wins x.grant i cut ∧
+      ∀ d ≤ p.scan.delay x.grant i cut, (∀ j < d, x.grant ∉ p.scan.rows (i+j)) → x.grant ∈ p.scan.rows (i+d) → p.Service x actors (i+d))
     (heard : EvaluationStart.Request EvaluationRecovery.Profile ByteArray → EvaluationStart.Reply → Prop) :
-    ∃ᶠ i in atTop, p.Read i ∧ x.grant ∈ p.toHeldScan.rows i ∧
-      ∃ actor ∈ actors, ∃ s, actor.runs i x.grant s ∧ actor.store.authority.lineage = some p.toHeldScan.pin ∧
+    ∃ᶠ i in atTop, p.scan.Read i ∧ x.grant ∈ p.scan.rows i ∧
+      ∃ actor ∈ actors, ∃ s, actor.runs i x.grant s ∧ actor.store.authority.lineage = some p.scan.pin ∧
         (∃ u v, configure p.config actor.endpointFor u = .ok actor.table v) ∧
         (∃ k ≥ p.snapshot i, (p.ledger k).pendingDispatch x.grant.call.key = some
           ⟨x.grant.call.operation, x.grant.call.request.claimant, x.grant.assignment, x.grant.call.request.descriptor⟩) ∧
-        x.Issued p.toHeldScan.exe actor.store actor.table s ∧
+        x.Issued p.scan.exe actor.store actor.table s ∧
         let request := EvaluationRecovery.request x.work
-        (EvaluationStart.caller request heard).Tr .ready (.submit request) .awaiting := by
+        (AuthorityCall.caller request heard EvaluationStart.retryable).Tr .ready (.call request) .awaiting := by
   refine frequently_atTop.mpr fun n => ?_
   obtain ⟨i, after, cut, window, service⟩ := frequently_atTop.mp fair n
-  obtain ⟨d, within, read, mem, firstHit⟩ := window.exact auth
+  obtain ⟨d, within, read, mem, firstHit⟩ := Sweep.exact window auth
   obtain ⟨actor, member, s, runs, pin, configured, j, first, k, last, ready⟩ := service d within firstHit mem
   have issued := ready.issued (GrantRecovery.State.records_survive_steps (auth.2.2.1 (Nat.zero_le (p.snapshot (i+d)))) auth.1)
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, current, _⟩ := ready

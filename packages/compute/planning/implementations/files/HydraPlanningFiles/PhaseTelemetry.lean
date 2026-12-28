@@ -79,7 +79,7 @@ private def ArchiveRow.profile (row : ArchiveRow) (citation : Citation) (acquire
   unless row.exitCode == 0 do throw "historical build was unsuccessful"
   let cols ← decodeColumns row
   let points := cols.toNonEmpty.toArray
-  return ⟨citation, some row.resultRow, none, acquiredAtMs, points, some .running, none, .realization⟩
+  return ⟨⟨some row.resultRow, none, acquiredAtMs, .realization, some .running, none⟩, citation, points⟩
 
 private def literal (value : String) : String :=
   s!"CAST(X'{Hydra.Hex.encode value.toUTF8}' AS TEXT)"
@@ -148,12 +148,14 @@ private def readProfiles (file : System.FilePath) (offers : Array Offer) :
     IO (Array (Offer × Except String Profile)) := do
   let rows : Array RetainedProfile ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
   let acquiredAtMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  -- Unlike aligned recordings, a native profile must be unique within its work kind.
+  let cited := Std.HashSet.ofArray (rows.map (·.citation))
+  let profiles := rows.toList.groupByKey fun row => (row.citation, row.kind)
   return offers.map fun offer => (offer, do
-    let cited := rows.filter (·.citation == offer.profile)
-    let matching := cited.filter (·.kind == offer.kind)
-    if matching.isEmpty && !cited.isEmpty then throw "profile work kind differs from the offer"
-    let #[row] := matching | throw "expected one exact native profile"
-    return ⟨row.citation, none, some row.execution, acquiredAtMs, row.points, row.clock, row.scope, row.kind⟩)
+    let matching := profiles[(offer.profile, offer.kind)]?.getD []
+    if matching.isEmpty && cited.contains offer.profile then throw "profile work kind differs from the offer"
+    let [row] := matching | throw "expected one exact native profile"
+    return .native row acquiredAtMs)
 
 /-- Read one history observation, report missing profiles, and emit aligned
 advice compatible with the headless queue. The native file needs only Lean's

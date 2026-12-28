@@ -2,8 +2,7 @@ module
 
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraFoundation.Config
-import HydraSqlApi.Batch
-import HydraSqlApi.Identifier
+import HydraFoundation.Distinct
 import HydraSqlApi.Reply
 import Std.Data.HashMap.Basic
 
@@ -25,7 +24,6 @@ public structure RegistrySqlDialect where
   engine : String
   table : String
   triggerCol : String
-  blob : ByteArray → String
   equalBytes : String → ByteArray → String
   runColumns : String
   entryColumns : String
@@ -53,12 +51,10 @@ public structure RegistrySqlDialect where
 
 /-- Build a multi-scope `UNION ALL` inventory query preserving scope grouping. -/
 public def RegistrySqlDialect.inventoryScopesSql (d : RegistrySqlDialect) (scopes : Array ByteArray) : String :=
-  let unique := scopes.foldl (init := (#[] : Array ByteArray)) fun acc s =>
-    if acc.contains s then acc else acc.push s
-  let parts := unique.toList.map fun scope =>
+  let parts := scopes.distinct.toList.map fun scope =>
     s!"SELECT {d.unionScopeSelect scope}, invocation, {d.entryColumns} AS entry FROM {d.table} WHERE {d.equalBytes "scope" scope}"
   let alias := if d.unionAlias.isEmpty then "" else s!" {d.unionAlias}"
-  let proj := if d.unionScopeOrder == "scope_hex" then "scope_hex" else s!"{d.scopeHexExpr}"
+  let proj := if d.unionScopeOrder == "scope_hex" then "scope_hex" else d.scopeHexExpr
   s!"SELECT {proj} || ' ' || entry FROM ({String.intercalate " UNION ALL " parts}){alias} ORDER BY {d.unionScopeOrder}, invocation;"
 
 private def invalidRun : IO.Error := IO.userError "invalid reply from SQL jobset run registry"
@@ -93,20 +89,30 @@ public def parseLatest (answer : String) : IO (Option (ByteArray × Run ByteArra
   Hydra.Sql.parseOptionalLine answer parseEntry "invalid reply from SQL jobset run registry"
 
 /-- Decode all the registered trigger identities in a scoped snapshot. -/
-public def parseInventory (answer : String) : IO (Array (ByteArray × Run ByteArray ByteArray)) := do
-  if answer.isEmpty then return #[]
-  (answer.splitOn "\n").toArray.mapM parseEntry
+public def parseInventory (answer : String) : IO (Array (ByteArray × Run ByteArray ByteArray)) :=
+  (if answer.isEmpty then [] else answer.splitOn "\n").toArray.mapM parseEntry
 
-/-- Decode a multi-scope `UNION ALL` inventory reply and regroup by the caller's scope order. -/
+-- Update in the bucket: retaining a separate lookup while pushing would copy every preceding row.
+@[inline] private def appendEntry {α : Type} (grouped : Std.HashMap ByteArray (Array α))
+    (scope : ByteArray) (entry : α) : Std.HashMap ByteArray (Array α) :=
+  grouped.alter scope fun rows => some ((rows.getD #[]).push entry)
+
+/-- Decode a multi-scope `UNION ALL` inventory reply and regroup by the caller's scope order.
+Misses have empty inventories and repeated scopes share the same ordered rows. -/
 public def parseMultiScopeInventory (engine : String) (scopes : Array ByteArray) (raw : String) :
     IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) := do
   let mut grouped : Std.HashMap ByteArray (Array (ByteArray × Run ByteArray ByteArray)) := {}
   if !raw.isEmpty then
-    for line in raw.splitOn "\n" do
-      let [scopeHex, payload] := line.splitOn " "
-        | throw (IO.userError s!"invalid multi-scope inventory row from {engine}")
-      let scope ← Hydra.Sql.decodeBlobIO s!"invalid scope hex from {engine}" scopeHex
-      grouped := grouped.insert scope (grouped.getD scope #[] ++ (← parseInventory payload))
+    let invalidRow := IO.userError s!"invalid multi-scope inventory row from {engine}"
+    for line in raw.split '\n' do
+      let space := line.find ' '
+      let some start := space.next? | throw invalidRow
+      let payload := line.sliceFrom start
+      if payload.contains ' ' then throw invalidRow
+      let scope ← Hydra.Sql.decodeBlobIO s!"invalid scope hex from {engine}" (line.sliceTo space).toString
+      -- A line contributes at most one entry. Even an empty payload must have a valid scope.
+      if !payload.isEmpty then
+        grouped := appendEntry grouped scope (← parseEntry payload.toString)
   return scopes.map fun scope => (scope, grouped.getD scope #[])
 
 /-- Execute a trigger lookup using a shared `RegistrySqlDialect`. -/

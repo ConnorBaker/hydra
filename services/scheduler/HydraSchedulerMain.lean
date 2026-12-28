@@ -110,7 +110,7 @@ private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   return 0
 
 private def evaluatorEndpoint (route : Hydra.Controller.NamedEvaluationConsumer.Route) :
-    Except String (Hydra.Controller.RemoteEvaluationWork.Endpoint Hydra.Evaluator.Grpc.Start.Error) := do
+    Except String (Hydra.Controller.RemoteEvaluationWork.Endpoint Hydra.Transport.Grpc.CallError) := do
   unless (Hydra.Transport.Grpc.ipv4Address? route.host).isSome do
     throw "expected an IPv4 evaluator address"
   let transport : Hydra.Evaluator.Grpc.Endpoint := ⟨route.host, route.port.toUInt16, route.timeoutMs.getD 5000⟩

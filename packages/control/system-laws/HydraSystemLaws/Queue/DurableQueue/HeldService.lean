@@ -20,48 +20,6 @@ to start work or complete it. -/
 
 namespace Hydra.Controller.HeldService
 
-open Cslib Filter
-open Hydra.Completion
-
-variable {S L : Type} {ts : LTS S L} {states : ωSequence S} {labels : ωSequence L}
-
-/-- All transitions before this point are present. -/
-public abbrev Reached {S L : Type} := Hydra.Semantics.Temporal.Reached (S := S) (L := L)
-
-/-- An execution either reaches a terminal state after a finite prefix or
-keeps taking steps. Values beyond a finite prefix are never inspected. -/
-public abbrev Maximal {S L : Type} := Hydra.Semantics.Temporal.Maximal (S := S) (L := L)
-
-/-- Eligibility starts at a particular winning revision of this roster.
-Within the budget only a miss needs to carry it forward. -/
-public abbrev Keeps := Hydra.Semantics.Temporal.Keeps
-
-/-- The next local revision counts winning held pages. Interleaved calls
-and failed attempts may leave it unchanged. Service consumes one revision. -/
-public abbrev Watch (S : Type) := Hydra.Semantics.Temporal.Watch S
-
-/-- A winning page that actually reaches the watched row while eligible. -/
-public abbrev Watch.Visit {S : Type} (w : Watch S) := Hydra.Semantics.Temporal.Watch.Visit w
-
-/-- A pending row rules out deadlock and cannot disappear before its
-eligible visit. On an infinite pending run this consumer must continue
-winning revisions. The other consumer's revisions do not count. -/
-public abbrev Watch.Fair {S L : Type} (w : Watch S) :=
-  Hydra.Semantics.Temporal.Watch.Fair (L := L) w
-
-variable {w : Watch S} {hit : Nat → Prop}
-
-/-- A maximal pending execution must cross an eligible target visit.
-A finite deadlock is ruled out only while the watch is still pending.
-An infinite execution needs an eligible window only if it stays pending. -/
-public theorem Watch.Fair.visit (fair : w.Fair hit ts states labels)
-    (run : Maximal ts states labels)
-    (window : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
-      ∃ start ≥ w.next (states 0), ∃ budget,
-        Keeps w.eligible hit start budget ∧ ∃ d ≤ budget, hit (start+d)) :
-    ∃ i, Reached ts states labels (i+1) ∧ w.Visit hit (states i) (states (i+1)) :=
-  Hydra.Semantics.Temporal.Watch.Fair.visit fair run window
-
 section Submission
 
 /-- A reader can observe an older revision than the writer finds
@@ -105,7 +63,7 @@ namespace Hydra.Controller.HeldService.Admission
 
 open Cslib Filter Hydra.CausalAdmission Hydra.Scheduler Hydra.SchedulerProgress
 open Hydra.GrantAuthorization (Live)
-open Hydra.Semantics.Temporal (FirstSince)
+open Hydra.Semantics.Temporal (FirstSince Watch Maximal Reached)
 
 variable {S L R : Type} [Fintype R] {ts : LTS S L} {states : ωSequence S} {labels : ωSequence L}
 
@@ -299,7 +257,7 @@ namespace Hydra.Controller.HeldService.Progress
 open Cslib Filter
 open Hydra.CausalAdmission Hydra.Completion Hydra.Scheduler Hydra.SchedulerProgress
 open Hydra.Controller.HeldService Hydra.Controller.HeldService.Admission
-open Hydra.Semantics.Temporal (FirstSince)
+open Hydra.Semantics.Temporal (FirstSince Watch Maximal Reached)
 open Hydra.StandingObligation
 
 /-- For a pending request `key` in a promised class, branch on whether every

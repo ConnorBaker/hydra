@@ -56,13 +56,13 @@ public def HistoryPage.valid (page : HistoryPage) (cursor : Option HistoryCursor
   return page.runs.size == limit && page.next == some ⟨last.id, bound⟩
 
 /-- Unknown scope, invalidated continuation or a successful history page. -/
-public inductive HistoryResult where
+public inductive PageResult (α : Type) where
   /-- The requested project and jobset are outside this scope. -/
   | unknown
   /-- The service can no longer honor the supplied continuation. -/
   | expired
-  /-- The service returned a page of retained invocation handles. -/
-  | page (history : HistoryPage)
+  /-- A page, even if empty. Missing selections here do not imply that a job never existed. -/
+  | page (value : α)
   deriving Repr
 
 /-- Exact attribute segments. A dotted segment remains one component. -/
@@ -120,17 +120,6 @@ public structure JobPage where
   history : HistoryPage
   /-- One observation per handle in the same order. -/
   rows : Array JobRun
-  deriving Repr
-
-/-- Absence concerns the jobset. Empty selections on this page cannot
-establish that a job has never existed. -/
-public inductive JobResult where
-  /-- The jobset is outside this scope. -/
-  | unknown
-  /-- The continuation cannot be recovered. -/
-  | expired
-  /-- An observed page, including an empty initial page. -/
-  | page (value : JobPage)
   deriving Repr
 
 /-- Preserve the original selection order for one exact attribute path. -/

@@ -64,11 +64,11 @@ private def referenceLiteral (reference : ByteArray) : IO String := do
 private def tx (execute : String → IO String) (body : String) : IO String :=
   execute s!"BEGIN IMMEDIATE; {body} COMMIT;"
 
-private def stage (execute : String → IO String) (key : Key)
-    (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) (reference : ByteArray) : IO Staging := do
+private def stage (execute : String → IO String) (dispatch : Agent.Control.DispatchHandle)
+    (reference : ByteArray) : IO Staging := do
   let literal ← referenceLiteral reference
   let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
-  let matchingGrant := s!"{keyCondition key "g."} AND g.operation = '{dispatch.operation}'
+  let matchingGrant := s!"{keyCondition dispatch.key "g."} AND g.operation = '{dispatch.operation}'
       AND g.claimant = '{dispatch.claimant}' AND g.assignment = '{dispatch.assignment}' AND g.descriptor = X'{descriptor}'"
   let answer ← tx execute s!"INSERT INTO {tablePrefix}_references (reference, request_id, generation, operation)
     SELECT {literal}, g.request_id, g.generation, g.operation FROM {tablePrefix}_grants AS g WHERE {matchingGrant}

@@ -54,29 +54,29 @@ private def install (psql services : String) : IO (String × String) := do
   prepare c.link.evaluator.writer c.link.evaluator.config .ordinary
   prepare c.link.destination.writer c.link.destination.config .managedWarm
   ManagedWarm.installGroup c.link
-  reject (Roster.Group.next c)
-  Roster.Group.install c
-  reject (Roster.Group.install c)
+  reject (c.traversal.next)
+  c.traversal.install
+  reject (c.traversal.install)
   return pins
 
 private def controls (c : Roster.Group.Config) : IO Unit := do
-  check (← Roster.Group.next c).isNone "fresh group was not empty"
+  check (← c.traversal.next).isNone "fresh group was not empty"
   let reversed := { c with link.rule.placements := rule.placements.reverse }
   reject (Roster.Group.verify reversed)
   let single : ManagedWarm.Link := ⟨c.link.evaluator, c.link.destination, ⟨pin 'b', pin 'c', 19⟩,
     {rule with placements := rule.placements.take 1}⟩
-  reject (Roster.next ⟨single, jobsetScope, c.placement, false, none⟩)
-  let original := Roster.Group.marker c (1, 2)
+  reject ((⟨single, jobsetScope, c.placement, false, none⟩ : Roster.Config).traversal.next)
+  let original := c.traversal.marker (1, 2)
   for other in [reversed, {c with scope := "other"}, {c with placement.operation := 9},
       {c with trustDirectSuccess := true}, {c with link.route.scope := pin 'd'},
       {c with link.destination.config.origin.evaluation := pin 'f'},
       {c with link.evaluator.config.origin.realization := pin 'f'}] do
-    check (!((Roster.Group.cursor other).validate original).isOk) "accepted a foreign group marker"
-    reject (Roster.Group.next other)
+    check (!(other.traversal.cursor.validate original).isOk) "accepted a foreign group marker"
+    reject (other.traversal.next)
 
 private def visit (c : Roster.Group.Config) (name : String)
     (f : IO Bool := pure false) : IO Roster.Result := do
-  let some result ← Roster.Group.runOnce c (fun token => do
+  let some result ← c.traversal.runOnce (fun token => do
     check (token == name.toUTF8) "wrong token reached visitor"
     f) | throw (IO.userError "missing visit")
   return result
@@ -110,7 +110,7 @@ private def compete (first second : Roster.Group.Config) : IO Unit := do
     return false
   check (!outer.advanced && outer.invocation == start && !(← IO.ofExcept outer.outcome))
     "stale comparison erased the attempt or advanced twice"
-  let some next ← Roster.Group.next first | throw (IO.userError "lost unfinished cut")
+  let some next ← first.traversal.next | throw (IO.userError "lost unfinished cut")
   check (next.through == cut && next.trigger.run.attempt.invocation == cut)
     "late arrival displaced the retained cut"
   let tx := first.link.evaluator.writer
@@ -127,10 +127,10 @@ private def compete (first second : Roster.Group.Config) : IO Unit := do
   check ((← attempted.get) && lost.toString.contains "lost comparison reply") "failed before winning the comparison"
 
 private def resume (c : Roster.Group.Config) : IO Unit := do
-  let cursor := Roster.Group.cursor c
+  let cursor := c.traversal.cursor
   let sql ← IO.ofExcept (PostgresCursor.statement cursor)
   let (revision, saved) ← IO.ofExcept (PostgresCursor.snapshot cursor (← c.link.evaluator.writer sql true))
-  check (revision == 2 && saved == some (Roster.Group.marker c (2, 2)))
+  check (revision == 2 && saved == some (c.traversal.marker (2, 2)))
     "replacement lost the committed comparison or the original cut"
   let failed ← visit c "one" (throw (IO.userError "visit failed"))
   let .error cause := failed.outcome | throw (IO.userError "lost visitor error")

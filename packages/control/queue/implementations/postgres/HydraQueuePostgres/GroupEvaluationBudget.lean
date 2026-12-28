@@ -8,6 +8,7 @@ public import HydraSqlPostgres.Codec
 public import HydraSqlPostgres.Service
 public import HydraSqlPostgres.Transaction
 import HydraFoundation.Distinct
+import HydraWorker.Control
 import Lean.Data.Json
 
 /-! PostgreSQL adapter for opt-in durable group evaluation admission budgets
@@ -588,15 +589,6 @@ private structure HeldRow where
   swappingFrom : Option UInt64
   deriving FromJson, ToJson
 
-private structure LocalHeldRow where
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
-  assignment : Nat
-  claimant : UInt64
-  descriptor : String
-  deriving FromJson
-
 private structure LocalCheck where
   request : UInt64
   generation : UInt64
@@ -608,7 +600,7 @@ private structure LocalCheck where
   deriving FromJson
 
 private structure LedgerSnapshot where
-  localHeld : Array LocalHeldRow
+  localHeld : Array Agent.Control.DispatchHandle
   checks : Array LocalCheck
   deriving FromJson
 

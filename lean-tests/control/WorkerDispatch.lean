@@ -172,7 +172,7 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
           "refusal or mismatched binding performed unexpected work"
         require ((← store.held).contains (handle.key, handle.dispatch.assignment))
           "preflight refusal discharged the reservation"
-        let .unrecorded ← launches.read handle.key handle.dispatch
+        let .unrecorded ← launches.read handle
           | throw (IO.userError "preflight refusal consumed or retired the durable launch permission")
       let (_, retry) ← reopen sqlite database
       eligible.set true
@@ -189,7 +189,7 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
           | throw (IO.userError "replacement did not observe the already accepted launch")
         let .ok (.start .existing) ← client.send replacement.handle .start
           | throw (IO.userError "exact replay did not observe the active launch")
-        let .claimed ← launches.read replacement.handle.key replacement.handle.dispatch
+        let .claimed ← launches.read replacement.handle
           | throw (IO.userError "lost start reply did not leave a consumed permission")
         release.resolve ()
         waitingReport client replacement
@@ -316,7 +316,7 @@ private def switchedLedger (sqlite root : System.FilePath) : IO Unit := do
       let reachedJournal ← Hydra.Agent.Recovery.openSQLite sqlite db
       require ((← reached.held).contains (handle.key, handle.dispatch.assignment))
         "a live action lost its hold to another worker's quiescence"
-      let .claimed ← reachedJournal.read handle.key handle.dispatch
+      let .claimed ← reachedJournal.read handle
         | throw (IO.userError "a live claim was retired on the substituted ledger")
       IO.FS.rename a b
       IO.FS.rename (root / "saved") a
@@ -382,12 +382,12 @@ private def overlappingCaches (sqlite database : System.FilePath) (managed : Boo
       require ((← store.read proposal.key) == .terminal .succeeded) "missing logical resolution"
       let .ok (.observation (some ⟨.pending, none⟩)) ← second.send retry.handle .observe
         | throw (IO.userError "expected B's earlier cache even after A committed")
-      let .claimed ← journal.read retry.handle.key retry.handle.dispatch
+      let .claimed ← journal.read retry.handle
         | throw (IO.userError "the original consumed permission changed")
       if managed then
         let .ok (.phase (some .pending)) ← second.send retry.handle .revoke
           | throw (IO.userError "managed retirement changed B's stale pending phase")
-        let .retiredClaimed ← journal.read retry.handle.key retry.handle.dispatch
+        let .retiredClaimed ← journal.read retry.handle
           | throw (IO.userError "B's pending reply concealed a missing retirement")
         let .ok (.unconfirmed (some .pending)) ← second.retire retry
           | throw (IO.userError "B confirmed A's managed execution without boundary evidence")
@@ -407,7 +407,7 @@ private def overlappingCaches (sqlite database : System.FilePath) (managed : Boo
         let .ok (.phase (some .quiescent)) ← second.send h .confirmQuiescence
           | throw (IO.userError "B could not confirm the exact claim from pending")
         let some claims := journal.managed | throw (IO.userError "missing managed journal")
-        let some claim ← claims.read h.key h.dispatch | throw (IO.userError "missing managed claim")
+        let some claim ← claims.read h | throw (IO.userError "missing managed claim")
         require (claim.identity == boundary.identity h && claim.quiescence == some "fixture joined" &&
           (← store.held) == #[(h.key, h.dispatch.assignment)]) "confirmation lost evidence or charge"
         let .ok (.settlement (.settled true)) ← second.send h .settle
@@ -460,7 +460,7 @@ private def replayCompletion (sqlite database : System.FilePath) : IO Unit := do
     require (handle == h) "launched a different dispatch"
     runs.modify (· + 1)
     testBundle) (fun _ => pure false) (some launches)
-  let reads ← IO.mkRef (#[] : Array (Key × Evidenced.Observation ByteArray))
+  let reads ← IO.mkRef (#[] : Array (Key × Hydra.Completion.Observation (Evidenced.Decision ByteArray)))
   let installed := Hydra.Agent.Grpc.registerEvidenced (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
     live (fun key => do
       let value ← store.read key
@@ -518,8 +518,8 @@ private def replayCompletion (sqlite database : System.FilePath) : IO Unit := do
         (← runs.get) == 1 && (← reads.get) == #[(h.key, .terminal (.succeeded bytes))] &&
         (← replacement.held) == #[(h.key, h.dispatch.assignment)])
         "replay changed the launch, report, receipt or hold"
-  let seen ← IO.mkRef (#[] : Array (Key × Evidenced.Observation ByteArray))
-  let expected : Key × Evidenced.Observation ByteArray := (h.key, .terminal (.succeeded bytes))
+  let seen ← IO.mkRef (#[] : Array (Key × Hydra.Completion.Observation (Evidenced.Decision ByteArray)))
+  let expected : Key × Hydra.Completion.Observation (Evidenced.Decision ByteArray) := (h.key, .terminal (.succeeded bytes))
   for lost in [true, false] do
     let reopened ← ReservedSQLite.openEvidenceStore sqlite database "replay" 1
     let worker ← openWorker reopened (fun _ => throw (IO.userError "unexpected launch"))

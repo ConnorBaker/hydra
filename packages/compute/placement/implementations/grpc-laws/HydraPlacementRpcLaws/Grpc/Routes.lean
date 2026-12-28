@@ -38,21 +38,8 @@ variable {planner : Planner} {limits : Limits} {server : _root_.Grpc.Server} {a 
 /-- An invocation of the method selected by the pinned server's lookup. -/
 public abbrev Ran := Hydra.Transport.Grpc.Routes.Ran
 
-open Upload (finish text nested State registerMethod handleMethod close edit begin append read release)
-open hydra_scheduler_v1 (UploadHeader UploadInputPage UploadPosition UploadAck UploadOutputPage UploadId)
-
-private def uploadEntries (limits : Limits) (state : State) :
-    List (String × String × _root_.Grpc.UnaryHandler) :=
-  [(Upload.service, "Begin", handleMethod limits #[nested, text] UploadHeader.decode
-      (begin state limits) UploadAck.encode),
-   (Upload.service, "Append", handleMethod limits #[text, text, nested] UploadInputPage.decode
-      (append state) UploadAck.encode),
-   (Upload.service, "Finish", handleMethod limits #[text, text] UploadPosition.decode
-      (fun request _ => finish state request) UploadAck.encode),
-   (Upload.service, "Read", handleMethod limits #[text, text, text] Upload.Server.decodeRead
-      (fun request _ => read state limits request) UploadOutputPage.encode),
-   (Upload.service, "Release", handleMethod limits #[text] UploadId.decode
-      (fun request _ => release state request) UploadAck.encode)]
+open Upload (finish State handleMethod uploadEntries close edit)
+open hydra_scheduler_v1 (UploadPosition UploadAck)
 
 section
 set_option experimental.vcgen true
@@ -63,8 +50,7 @@ private theorem upload_register_ok {base : _root_.Grpc.Server} {policy : Upload.
       (liftM (m := BaseIO) Upload.Registration.new : IO Upload.Registration) u = .ok table v ∧
       server = registerUnaryList base (uploadEntries limits ⟨policy, table, planner⟩) := by
   apply Triple.of_ok ok; unfold Upload.register; vcgen
-  simp_all +zetaDelta [registerMethod, uploadEntries, registerUnaryList, List.foldl,
-    Hydra.WP.EIO.lift_BaseIO_eq]
+  simp_all +zetaDelta [Hydra.WP.EIO.lift_BaseIO_eq]
 
 end
 
@@ -165,7 +151,7 @@ private theorem spec_run_ExceptT_EIO {ε ε₁ α : Type} (x : ExceptT ε (EIO �
       post eposts :=
   Spec.call_EIO x.run post eposts
 
-private theorem method_ok {α β : Type} {fields : Array (Proto.Wire.WireType × Bool)}
+private theorem method_ok {α β : Type} {fields : Array Hydra.Transport.Proto.Strict.FieldKind}
     {decode : ByteArray → Except String α}
     {handle : α → Nat → ExceptT _root_.Grpc.Status IO β} {encode : β → ByteArray}
     (ran : oneRequest (handleMethod limits fields decode handle encode) messages a =

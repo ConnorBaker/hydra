@@ -12,6 +12,22 @@ namespace Hydra.Web.Jobsets.CatalogSql
 
 open Hydra.Jobset Hydra.Completion
 
+/-- Validate the continuation before opening a snapshot. The SQLite adapter
+also bounds invocation IDs by its signed storage range. -/
+public def scopesFor (invalid : IO.Error) (targets : Array Jobset) (token : String) (query : CatalogQuery)
+    (authorized := true) (maximum : Option Nat := none) : IO (Option (Array Scope)) := do
+  unless query.valid && query.limit ≤ maxHistoryPageSize && authorized do throw invalid
+  if query.before.any (fun c => c.scope != token || maximum.any (c.id > ·)) then return none
+  return some (targets.map fun job => (job.project, job.name))
+
+/-- The extra candidate authorizes a continuation, but only the last
+*displayed* row supplies its exclusive descending key. -/
+public def checkedPage (invalid : IO.Error) (source : CatalogSource) (token : String) (query : CatalogQuery)
+    (runs : Array CatalogRun) (more : Bool) : IO CatalogResult := do
+  let page := Catalog.fromPage source token runs more
+  unless page.valid query do throw invalid
+  return .page page
+
 /-- Preserve the registered offer roster alongside the ordinary receipt. -/
 public def parseRun (scope : Scope) (encoded : String) : IO (DurableReceipt × ByteArray) := do
   let some entry ← Controller.JobsetRunRegistrySql.parseLatest encoded

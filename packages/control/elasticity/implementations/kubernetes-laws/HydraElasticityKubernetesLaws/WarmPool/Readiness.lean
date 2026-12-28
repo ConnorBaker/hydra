@@ -39,27 +39,23 @@ public def Eligible (config : Config) (target : Target) (list : Json) (i : Worke
 
 variable {config : Config} {target : Target} {i : WorkerInstance}
 
-private theorem bound {α β : Type} {action : Except String α} {next : α → Except String β} {b : β}
-    (ok : (action >>= next) = .ok b) : ∃ a, action = .ok a ∧ next a = .ok b := by
-  cases action with | error => contradiction | ok a => exact ⟨a, rfl, ok⟩
-
 private theorem checked {activation : Option String} {list : Json}
     (ok : serving config target activation list = .ok i) : Eligible config target list i := by
   unfold serving at ok
-  obtain ⟨pod, selected, a⟩ := bound ok
-  obtain ⟨⟨status, metadata⟩, smEq, b⟩ := bound a
-  obtain ⟨phase, phaseEq, c⟩ := bound b
-  obtain ⟨ready, readyEq, d⟩ := bound c
+  obtain ⟨pod, selected, a⟩ := Except.bind_ok ok
+  obtain ⟨⟨status, metadata⟩, smEq, b⟩ := Except.bind_ok a
+  obtain ⟨phase, phaseEq, c⟩ := Except.bind_ok b
+  obtain ⟨ready, readyEq, d⟩ := Except.bind_ok c
   dsimp only at d
   split at d
   swap; · contradiction
   next tests =>
     simp only [Bool.and_eq_true, beq_iff_eq] at tests
     obtain ⟨rfl, rfl⟩ := tests
-    obtain ⟨⟨name, uid⟩, idEq, parsed⟩ := bound d
+    obtain ⟨⟨name, uid⟩, idEq, parsed⟩ := Except.bind_ok d
     obtain ⟨podObj, rfl, fs, fm⟩ := Hydra.Config.decodeObj_pair_ok smEq
     unfold identity at idEq
-    obtain ⟨⟨n0, u0⟩, pairEq, idEq⟩ := bound idEq
+    obtain ⟨⟨n0, u0⟩, pairEq, idEq⟩ := Except.bind_ok idEq
     dsimp only at idEq
     split at idEq; swap; · cases idEq
     cases idEq
@@ -77,13 +73,13 @@ private theorem decode_serving {history scope : String} {deployment : Json} {rev
     (live : view.serving = some i) :
     ∃ list, resources = some list ∧ Eligible config target list i := by
   unfold decode at ok
-  obtain ⟨now, _, ok⟩ := bound ok
+  obtain ⟨now, _, ok⟩ := Except.bind_ok ok
   unfold Observation.resolve at ok
   cases resources with
   | none => cases ok; contradiction
   | some list =>
     dsimp only at ok; split at ok
-    · obtain ⟨j, found, ok⟩ := bound ok; cases ok; cases live; exact ⟨list, rfl, checked found⟩
+    · obtain ⟨j, found, ok⟩ := Except.bind_ok ok; cases ok; cases live; exact ⟨list, rfl, checked found⟩
     · contradiction
 
 variable {history scope : String} {p : Provider} {a b s t : World}
@@ -101,13 +97,19 @@ public def Reads (config : Config) (target : Target) (deployment list : Json)
     selected exe args target "pods,replicasets" v = .ok list w ∧
     (do last.set (some now) : IO Unit) w = .ok () t
 
-private theorem mapped {x : IO Json} {result : Option Json}
-    (ok : (some <$> x : IO (Option Json)) s = .ok result t) :
-    ∃ list, result = some list ∧ x s = .ok list t := by
-  change (x >>= fun j => pure (some j)) s = .ok result t at ok
-  obtain ⟨list, _, got, rest⟩ := EIO.bind_ok ok
-  obtain ⟨eqOpt, rfl⟩ := EIO.pure_ok rest; cases eqOpt
-  exact ⟨list, rfl, got⟩
+private theorem provider_ok {config : Config} {history scope : String} {target : Target} {a b : World}
+    {p : Provider} (created : provider config history scope target a = .ok p b) :
+    ∃ exe args, ∃ (last : IO.Ref (Option Observation)),
+      ∃ (pending : IO.Ref (Option (String × Observation))), ∃ r,
+      config.client = .ok (exe, args) ∧
+      (do IO.mkRef none : IO (IO.Ref (Option Observation))) a = .ok last r ∧
+      (do IO.mkRef none : IO (IO.Ref (Option (String × Observation)))) r = .ok pending b ∧
+      p.observe = (fun claimant => observe config history scope target exe args last pending claimant none) ∧
+      p.set = setWorker config history scope target exe args last pending none := by
+  apply Triple.of_ok created; unfold provider providerFor; vcgen; subst_vars
+  exact ⟨exe, args, last, pending, _, ‹_›,
+    BaseIO.toEIO_eq_ok.mpr ‹IO.mkRef none a = _›,
+    BaseIO.toEIO_eq_ok.mpr ‹IO.mkRef none _ = _›, rfl, rfl⟩
 
 /-- A serving observation uses the pinned claimant and obtains both
 documents before returning the instance checked against them. -/
@@ -119,25 +121,15 @@ private theorem observed {claimant : UInt64} {view : View}
       Reads config target deployment list revision s t ∧
       decode config history scope target deployment revision (some list) = .ok view ∧
       Eligible config target list i := by
-  unfold provider providerFor at created
-  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EIO.bind_ok created; dsimp only at rest
-  by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
-  swap; · rw [ite_eq_right valid] at rest; apply Triple.of_ok rest; vcgen
-  rw [ite_eq_left valid] at rest
-  obtain ⟨last, _, _, r1⟩ := EIO.bind_ok rest
-  obtain ⟨pending, _, _, r2⟩ := EIO.bind_ok r1
-  obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok r2
-  change observe _ _ _ _ _ _ _ _ claimant none s = .ok view t at read
+  obtain ⟨exe, args, last, pending, _, client, _, _, observer, _⟩ := provider_ok created
+  rw [observer] at read
   unfold observe at read; dsimp only at read
   by_cases key : (target.claimant == claimant) = true
   swap; · rw [ite_eq_right key] at read; apply Triple.of_ok read; vcgen
   rw [ite_eq_left key] at read
   refine ⟨beq_iff_eq.mp key, ?_⟩
-  obtain ⟨⟨⟩, _, reset, r3⟩ := EIO.bind_ok read
-  obtain ⟨previous, _, pop, r4⟩ := EIO.bind_ok r3
-  obtain ⟨json, _, got, r5⟩ := EIO.bind_ok r4
-  obtain ⟨now, _, inspected, r6⟩ := EIO.bind_ok r5
-  obtain ⟨x, ⟨⟩⟩ := IO.ofExcept_ok inspected
+  peel_eio at read
+  obtain ⟨⟨⟩, _, reset, previous, _, pop, json, _, got, now, x, r6⟩ := read
   generalize revEq : previous.map Prod.fst = revision at x
   split at r6
   focus
@@ -145,23 +137,16 @@ private theorem observed {claimant : UInt64} {view : View}
     rotate_left; apply Triple.of_ok r6; vcgen
   all_goals
     split at r6
-    · obtain ⟨resources, _, fetched, r7⟩ := EIO.bind_ok r6
-      obtain ⟨list, rfl, selectedList⟩ := mapped fetched
-      obtain ⟨observed, _, resolved, r8⟩ := EIO.bind_ok r7
-      obtain ⟨⟨⟩, _, save, r9⟩ := EIO.bind_ok r8
-      obtain ⟨eqView, rfl⟩ := EIO.pure_ok r9
-      obtain ⟨resolution, ⟨⟩⟩ := IO.ofExcept_ok resolved
+    · peel_eio at r6
+      obtain ⟨resources, _, ⟨list, selectedList, rfl⟩, observed, resolution, ⟨⟩, save, eqView⟩ := r6
       have decoded : decode config history scope target json revision (some list) = .ok view := by
         unfold decode; rw [x]; dsimp only [bind, Except.bind]; rw [← eqView]; exact resolution
       obtain ⟨_, ⟨⟩, eligible⟩ := decode_serving decoded live
-      exact ⟨_, _, _, ⟨_, _, last, pending, _, _, _, _, _, _, (IO.ofExcept_ok client).1,
+      exact ⟨_, _, _, ⟨_, _, last, pending, _, _, _, _, _, _, client,
         reset, pop, revEq.symm, got, selectedList, save⟩, decoded, eligible⟩
-    · obtain ⟨_, _, absent, r7⟩ := EIO.bind_ok r6
-      obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok absent
-      obtain ⟨observed, _, resolved, r8⟩ := EIO.bind_ok r7
-      obtain ⟨⟨⟩, _, save, r9⟩ := EIO.bind_ok r8
-      obtain ⟨eqView, rfl⟩ := EIO.pure_ok r9; subst eqView
-      have empty := (IO.ofExcept_ok resolved).1; cases empty; cases live
+    · peel_eio at r6
+      obtain ⟨observed, empty, ⟨⟩, _, rfl⟩ := r6
+      cases empty; cases live
 
 end Readiness
 
@@ -226,46 +211,14 @@ public theorem ReissuedAt.separated {fromVersion toVersion : String} {version : 
   (Contraction.separated_iff version).mpr unique first later ordered
     fun same => issued.1 (ack.symm.trans (same.symm.trans before))
 
-private theorem provider_ok {config : Config} {history scope : String} {target : Target} {a b : World}
-    {p : Provider} (created : provider config history scope target a = .ok p b) :
-    ∃ exe args, ∃ (last : IO.Ref (Option Observation)),
-      ∃ (pending : IO.Ref (Option (String × Observation))), ∃ r,
-      config.client = .ok (exe, args) ∧
-      (do IO.mkRef none : IO (IO.Ref (Option Observation))) a = .ok last r ∧
-      (do IO.mkRef none : IO (IO.Ref (Option (String × Observation)))) r = .ok pending b ∧
-      p.set = (fun claimant version desired => do
-        let some before ← last.swap none | throw (IO.userError "missing worker observation")
-        unless target.claimant == claimant && before.view.version == version do
-          throw (IO.userError "wrong claimant or worker resourceVersion")
-        let rotate := desired && !before.view.desired
-        let revision ← if rotate then do
-          unless before.current do throw (IO.userError "worker drain not yet observed")
-          let pods ← IO.ofExcept (inventory (← selected exe args target "pods") false)
-          unless pods.isEmpty do throw (IO.userError "worker Pods still present")
-          pure (activationRevision before.generation)
-        else do
-          let nonce := Hydra.Hex.encode (← IO.getRandomBytes 16)
-          pure (if before.activation.isSome then activePrefix ++ nonce else nonce)
-        let planned := planPatch target version before.view.desired desired before.activation revision
-        let json ← invoke exe args #["patch", "deployment/" ++ target.name, "--type=merge", "-p", planned.body.compress]
-        let ack ← IO.ofExcept (inspect config history scope target json (some planned.revision) none)
-        unless ack.view.version != version && ack.view.desired == desired &&
-            ack.activation == planned.expectedActivation && ack.generation ≥ before.generation do
-          throw (IO.userError "unconfirmed worker Deployment change")
-        if desired then pending.set (some (planned.revision, ack))) := by
-  apply Triple.of_ok created; unfold provider providerFor; vcgen; subst_vars
-  exact ⟨exe, args, last, pending, _, ‹_›,
-    BaseIO.toEIO_eq_ok.mpr ‹IO.mkRef none a = _›,
-    BaseIO.toEIO_eq_ok.mpr ‹IO.mkRef none _ = _›, rfl⟩
-
 /-- A hot write must consume the cached version. -/
 private theorem refresh {claimant : UInt64} {version : String}
     (created : provider config history scope target a = .ok p b)
     (hot : HotCache a s version)
     (write : p.set claimant version true s = .ok () t) :
     target.claimant = claimant ∧ Reissued config history scope target version a b s t := by
-  obtain ⟨exe, args, last, pending, r, configured, allocated, saved, hset⟩ := provider_ok created
-  rw [hset] at write; clear hset
+  obtain ⟨exe, args, last, pending, r, configured, allocated, saved, _, hset⟩ := provider_ok created
+  rw [hset] at write; unfold setWorker at write; clear hset
   obtain ⟨_ | before, _, pop, rest⟩ := EIO.bind_ok write
   · apply Triple.of_ok rest; vcgen
   dsimp only at rest; split at rest

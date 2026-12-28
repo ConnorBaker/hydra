@@ -6,285 +6,100 @@ import all Init.Control.StateRef
 import all Init.System.ST
 import all Init.System.IO
 
-/-! Weakest-precondition specifications and exact `ok_iff`/`error_iff`
-characterizations for the runtime pure state-machine interpreters in
-`HydraFoundation.PureStep`, reducing stateful command proofs from multi-step
-`World`-token `vcgen` scripts to pure equations on `step st cmd`. -/
+/-! A single transition law. `commitStep` acts on the reference supplied
+by the caller, directly or by `Mutex.atomically` between lock and unlock. -/
 
 namespace Hydra.WP
 
 open Std.WP
 
-/-- Exact success characterization of `Hydra.runPureStepEIO` over an `IO.Ref`. -/
-public theorem runPureStepEIO_ok_iff {State Cmd Err Reply ε : Type}
-    (toErr : Err → ε)
-    (step : State → Cmd → Except Err (Reply × State))
-    (cell : IO.Ref State) (cmd : Cmd) (reply : Reply) (s t : World) :
-    Hydra.runPureStepEIO toErr step cell cmd s = .ok reply t ↔
-      ∃ st st' u,
-        (cell.get : BaseIO State) s = .mk st u ∧
-        step st cmd = .ok (reply, st') ∧
-        (cell.set st' : BaseIO Unit) u = .mk () t := by
-  unfold Hydra.runPureStepEIO
-  rw [EIO.bind_ok_iff]
-  constructor
-  · rintro ⟨st, u, hget, hrest⟩
-    change (cell.get : BaseIO State).toEIO s = .ok st u at hget
-    rw [BaseIO.toEIO_eq_ok] at hget
-    cases hstep : step st cmd with
-    | error err =>
-      rw [hstep] at hrest
-      exact (EIO.throw_ok_absurd hrest).elim
-    | ok pair =>
-      rcases pair with ⟨r, st'⟩
-      rw [hstep, EIO.bind_ok_iff] at hrest
-      rcases hrest with ⟨⟨⟩, v, hset, hpure⟩
-      change (cell.set st' : BaseIO Unit).toEIO u = .ok () v at hset
-      rw [BaseIO.toEIO_eq_ok] at hset
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok hpure
-      exact ⟨st, st', u, hget, hstep, hset⟩
-  · rintro ⟨st, st', u, hget, hstep, hset⟩
-    refine ⟨st, u, ?_, ?_⟩
-    · change (cell.get : BaseIO State).toEIO s = .ok st u
-      exact BaseIO.toEIO_eq_ok.mpr hget
-    · rw [hstep, EIO.bind_ok_iff]
-      refine ⟨(), t, ?_, EIO.pure_eq reply t⟩
-      change (cell.set st' : BaseIO Unit).toEIO u = .ok () t
-      exact BaseIO.toEIO_eq_ok.mpr hset
+variable {σ δ ε α : Type} (toErr : δ → ε) (step : StateT σ (Except δ) α)
+  (cell : IO.Ref σ) (m : Std.Mutex σ)
 
-/-- Exact error characterization of `Hydra.runPureStepEIO` over an `IO.Ref`. -/
-public theorem runPureStepEIO_error_iff {State Cmd Err Reply ε : Type}
-    (toErr : Err → ε)
-    (step : State → Cmd → Except Err (Reply × State))
-    (cell : IO.Ref State) (cmd : Cmd) (e : ε) (s t : World) :
-    Hydra.runPureStepEIO toErr step cell cmd s = .error e t ↔
-      ∃ st err,
-        (cell.get : BaseIO State) s = .mk st t ∧
-        step st cmd = .error err ∧
-        toErr err = e := by
-  unfold Hydra.runPureStepEIO
-  rw [EIO.bind_error_iff]
-  constructor
-  · rintro (hget | ⟨st, u, hget, hrest⟩)
-    · change (cell.get : BaseIO State).toEIO s = .error e t at hget
-      rw [BaseIO.toEIO_eq] at hget; cases hget
-    · change (cell.get : BaseIO State).toEIO s = .ok st u at hget
-      rw [BaseIO.toEIO_eq_ok] at hget
-      cases hstep : step st cmd with
-      | error err =>
-        rw [hstep] at hrest
-        dsimp only at hrest
-        rw [EIO.throw_error_iff] at hrest
-        obtain ⟨rfl, rfl⟩ := hrest
-        exact ⟨st, err, hget, hstep, rfl⟩
-      | ok pair =>
-        rcases pair with ⟨r, st'⟩
-        rw [hstep] at hrest
-        dsimp only at hrest
-        rw [EIO.bind_error_iff] at hrest
-        rcases hrest with (hset | ⟨⟨⟩, v, hset, hpure⟩)
-        · change (cell.set st' : BaseIO Unit).toEIO u = .error e t at hset
-          rw [BaseIO.toEIO_eq] at hset; cases hset
-        · exact (EIO.pure_error_absurd hpure).elim
-  · rintro ⟨st, err, hget, hstep, rfl⟩
-    refine .inr ⟨st, t, ?_, ?_⟩
-    · change (cell.get : BaseIO State).toEIO s = .ok st t
-      exact BaseIO.toEIO_eq_ok.mpr hget
-    · rw [hstep]
-      dsimp only
-      rw [EIO.throw_error_iff]
-      exact ⟨rfl, rfl⟩
+/-- Read once. Refusal returns in the world of that read; success commits once. -/
+public theorem commitStep_eq (s : World) :
+    commitStep toErr step cell s =
+      let rd := (cell.get : BaseIO σ) s
+      match step.run rd.val with
+      | .error e => .error (toErr e) rd.state
+      | .ok (a, next) => .ok a ((cell.set next : BaseIO Unit) rd.state).state := by
+  unfold commitStep
+  erw [EIO.bind_of_ok _ (BaseIO.toEIO_eq (cell.get : BaseIO σ) s)]
+  dsimp only
+  cases step.run ((cell.get : BaseIO σ) s).val with
+  | error => rfl
+  | ok p =>
+    rcases p with ⟨_, next⟩
+    dsimp only
+    erw [EIO.bind_of_ok _ (BaseIO.toEIO_eq (cell.set next : BaseIO Unit) _), EIO.pure_eq]
 
-/-- Weakest-precondition specification for `Hydra.runPureStepEIO` so `vcgen`
-unfolds the transition in a single step. -/
-@[spec]
-public theorem Spec.runPureStepEIO {State Cmd Err Reply ε : Type}
-    (toErr : Err → ε)
-    (step : State → Cmd → Except Err (Reply × State))
-    (cell : IO.Ref State) (cmd : Cmd)
-    (post : Reply → World → Prop) (eposts : ε → World → Prop) :
-    Triple (Hydra.runPureStepEIO toErr step cell cmd)
-      (fun s => ∀ st u, (cell.get : BaseIO State) s = .mk st u →
-        match step st cmd with
-        | .error err => eposts (toErr err) u
-        | .ok (reply, st') => ∀ t, (cell.set st' : BaseIO Unit) u = .mk () t → post reply t)
-      post eposts := by
-  refine Triple.intro fun s hs => ?_
-  rw [EIO.wp_apply_eq]
-  cases hres : Hydra.runPureStepEIO toErr step cell cmd s with
-  | ok reply t =>
-    obtain ⟨st, st', u, hget, hstep, hset⟩ := (runPureStepEIO_ok_iff toErr step cell cmd reply s t).mp hres
-    have h := hs st u hget
-    rw [hstep] at h
-    exact h t hset
-  | error e t =>
-    obtain ⟨st, err, hget, hstep, rfl⟩ := (runPureStepEIO_error_iff toErr step cell cmd e s t).mp hres
-    have h := hs st t hget
-    rw [hstep] at h
-    exact h
+public theorem commitStep_ok_iff (a : α) (s t : World) :
+    commitStep toErr step cell s = .ok a t ↔
+      ∃ st u next, (cell.get : BaseIO σ) s = .mk st u ∧ step.run st = .ok (a, next) ∧
+        (cell.set next : BaseIO Unit) u = .mk () t := by
+  rw [commitStep_eq]
+  cases (cell.get : BaseIO σ) s with
+  | mk st u =>
+    simp only [ST.Out.mk.injEq, and_assoc, exists_and_left, exists_eq_left']
+    cases step.run st with
+    | error => simp
+    | ok p =>
+      rcases p with ⟨_, next⟩
+      simp [and_assoc, exists_and_left]
+      cases (cell.set next : BaseIO Unit) u with
+      | mk x => cases x; simp
 
-/-- Weakest-precondition specification for `Hydra.runPureStep` so `vcgen`
-unfolds the transition in a single step. -/
-@[spec]
-public theorem Spec.runPureStep {State Cmd Err Reply : Type} [ToString Err]
-    (step : State → Cmd → Except Err (Reply × State))
-    (cell : IO.Ref State) (cmd : Cmd)
-    (post : Reply → World → Prop) (eposts : IO.Error → World → Prop) :
-    Triple (Hydra.runPureStep step cell cmd)
-      (fun s => ∀ st u, (cell.get : BaseIO State) s = .mk st u →
-        match step st cmd with
-        | .error err => eposts (IO.userError (toString err)) u
-        | .ok (reply, st') => ∀ t, (cell.set st' : BaseIO Unit) u = .mk () t → post reply t)
-      post eposts :=
-  Spec.runPureStepEIO (fun err => IO.userError (toString err)) step cell cmd post eposts
+public theorem commitStep_error_iff (e : ε) (s t : World) :
+    commitStep toErr step cell s = .error e t ↔
+      ∃ st err, (cell.get : BaseIO σ) s = .mk st t ∧ step.run st = .error err ∧ toErr err = e := by
+  rw [commitStep_eq]
+  cases (cell.get : BaseIO σ) s with
+  | mk st u =>
+    simp only [ST.Out.mk.injEq, and_assoc, exists_and_left, exists_eq_left']
+    cases step.run st <;> simp [and_comm]
 
-/-- Exact success characterization of `Hydra.mutexRunPureStepEIO` under a `Std.Mutex`. -/
-public theorem mutexRunPureStepEIO_ok_iff {State Cmd Err Reply ε : Type}
-    (toErr : Err → ε)
-    (step : State → Cmd → Except Err (Reply × State))
-    (m : Std.Mutex State) (cmd : Cmd) (reply : Reply) (s t : World) :
-    Hydra.mutexRunPureStepEIO toErr step m cmd s = .ok reply t ↔
-      ∃ st st' u v,
-        ((Mutex.ref m).get : BaseIO State) (m.mutex.lock s).state = .mk st u ∧
-        step st cmd = .ok (reply, st') ∧
-        ((Mutex.ref m).set st' : BaseIO Unit) u = .mk () v ∧
+/-- The intermediate world passed to unlock is the one after writing. -/
+public theorem atomically_commitStep_ok_iff (a : α) (s t : World) :
+    m.atomically (commitStep toErr step) s = .ok a t ↔
+      ∃ v, (∃ st u next, ((Mutex.ref m).get : BaseIO σ) (m.mutex.lock s).state = .mk st u ∧
+        step.run st = .ok (a, next) ∧ ((Mutex.ref m).set next : BaseIO Unit) u = .mk () v) ∧
         (m.mutex.unlock v).state = t := by
-  unfold Hydra.mutexRunPureStepEIO
-  rw [Mutex.atomically_ok_iff]
-  constructor
-  · rintro ⟨v, hbody, hunlock⟩
-    rw [AtomicT.bind_ok] at hbody
-    rcases hbody with ⟨st, u, hget, hrest⟩
-    rw [AtomicT.get_apply] at hget
-    change ((Mutex.ref m).get : BaseIO State).toEIO (m.mutex.lock s).state = .ok st u at hget
-    rw [BaseIO.toEIO_eq_ok] at hget
-    cases hstep : step st cmd with
-    | error err =>
-      rw [hstep] at hrest
-      dsimp only at hrest
-      change EST.throw (toErr err) u = .ok reply v at hrest
-      unfold EST.throw at hrest; cases hrest
-    | ok pair =>
-      rcases pair with ⟨r, st'⟩
-      rw [hstep] at hrest
-      dsimp only at hrest
-      rw [AtomicT.bind_ok] at hrest
-      rcases hrest with ⟨⟨⟩, w, hset, hpure⟩
-      rw [AtomicT.set_EIO_eq] at hset
-      obtain ⟨_, rfl⟩ := EST.Out.ok.inj hset
-      obtain ⟨rfl, rfl⟩ := AtomicT.pure_ok hpure
-      refine ⟨st, st', u, (((Mutex.ref m).set st' : BaseIO Unit) u).state, hget, hstep, ?_, hunlock⟩
-      cases ((Mutex.ref m).set st' : BaseIO Unit) u with
-      | mk unitVal stState => cases unitVal; rfl
-  · rintro ⟨st, st', u, v, hget, hstep, hset, hunlock⟩
-    refine ⟨v, ?_, hunlock⟩
-    rw [AtomicT.bind_ok]
-    refine ⟨st, u, ?_, ?_⟩
-    · rw [AtomicT.get_apply]
-      change ((Mutex.ref m).get : BaseIO State).toEIO (m.mutex.lock s).state = .ok st u
-      exact BaseIO.toEIO_eq_ok.mpr hget
-    · rw [hstep]
-      dsimp only
-      rw [AtomicT.bind_ok]
-      refine ⟨(), v, ?_, ?_⟩
-      · rw [AtomicT.set_EIO_eq, hset]
-      · exact AtomicT.pure_eq reply (Mutex.ref m) v
+  simp only [Mutex.atomically_ok_iff, commitStep_ok_iff]
 
-/-- Exact error characterization of `Hydra.mutexRunPureStepEIO` under a `Std.Mutex`. -/
-public theorem mutexRunPureStepEIO_error_iff {State Cmd Err Reply ε : Type}
-    (toErr : Err → ε)
-    (step : State → Cmd → Except Err (Reply × State))
-    (m : Std.Mutex State) (cmd : Cmd) (e : ε) (s t : World) :
-    Hydra.mutexRunPureStepEIO toErr step m cmd s = .error e t ↔
-      ∃ st err u,
-        ((Mutex.ref m).get : BaseIO State) (m.mutex.lock s).state = .mk st u ∧
-        step st cmd = .error err ∧
-        toErr err = e ∧
-        (m.mutex.unlock u).state = t := by
-  unfold Hydra.mutexRunPureStepEIO
-  rw [Mutex.atomically_error_iff]
-  constructor
-  · rintro ⟨u, hbody, hunlock⟩
-    rw [AtomicT.bind_apply, EIO.bind_error_iff] at hbody
-    rcases hbody with (hget | ⟨st, w, hget, hrest⟩)
-    · rw [AtomicT.get_apply] at hget
-      change ((Mutex.ref m).get : BaseIO State).toEIO (m.mutex.lock s).state = .error e u at hget
-      rw [BaseIO.toEIO_eq] at hget; cases hget
-    · rw [AtomicT.get_apply] at hget
-      change ((Mutex.ref m).get : BaseIO State).toEIO (m.mutex.lock s).state = .ok st w at hget
-      rw [BaseIO.toEIO_eq_ok] at hget
-      cases hstep : step st cmd with
-      | error err =>
-        rw [hstep] at hrest
-        dsimp only at hrest
-        change EST.throw (toErr err) w = .error e u at hrest
-        unfold EST.throw at hrest
-        obtain ⟨rfl, rfl⟩ := EST.Out.error.inj hrest
-        exact ⟨st, err, w, hget, hstep, rfl, hunlock⟩
-      | ok pair =>
-        rcases pair with ⟨r, st'⟩
-        rw [hstep] at hrest
-        dsimp only at hrest
-        rw [AtomicT.bind_apply, EIO.bind_error_iff] at hrest
-        rcases hrest with (hset | ⟨⟨⟩, v, hset, hpure⟩)
-        · rw [AtomicT.set_EIO_eq] at hset; cases hset
-        · rw [AtomicT.pure_eq] at hpure; cases hpure
-  · rintro ⟨st, err, u, hget, hstep, rfl, hunlock⟩
-    refine ⟨u, ?_, hunlock⟩
-    rw [AtomicT.bind_apply, EIO.bind_error_iff]
-    refine .inr ⟨st, u, ?_, ?_⟩
-    · rw [AtomicT.get_apply]
-      change ((Mutex.ref m).get : BaseIO State).toEIO (m.mutex.lock s).state = .ok st u
-      exact BaseIO.toEIO_eq_ok.mpr hget
-    · rw [hstep]
-      dsimp only
-      rfl
+/-- Refusal also unlocks, directly after the read. -/
+public theorem atomically_commitStep_error_iff (e : ε) (s t : World) :
+    m.atomically (commitStep toErr step) s = .error e t ↔
+      ∃ u, (∃ st err, ((Mutex.ref m).get : BaseIO σ) (m.mutex.lock s).state = .mk st u ∧
+        step.run st = .error err ∧ toErr err = e) ∧ (m.mutex.unlock u).state = t := by
+  simp only [Mutex.atomically_error_iff, commitStep_error_iff]
 
-/-- Weakest-precondition specification for `Hydra.mutexRunPureStepEIO` so `vcgen`
-unfolds the atomic transition in a single step. -/
 @[spec]
-public theorem Spec.mutexRunPureStepEIO {State Cmd Err Reply ε : Type}
-    (toErr : Err → ε)
-    (step : State → Cmd → Except Err (Reply × State))
-    (m : Std.Mutex State) (cmd : Cmd)
-    (post : Reply → World → Prop) (eposts : ε → World → Prop) :
-    Triple (Hydra.mutexRunPureStepEIO toErr step m cmd)
-      (fun s => ∀ st u, ((Mutex.ref m).get : BaseIO State) (m.mutex.lock s).state = .mk st u →
-        match step st cmd with
-        | .error err => eposts (toErr err) (m.mutex.unlock u).state
-        | .ok (reply, st') => ∀ v, ((Mutex.ref m).set st' : BaseIO Unit) u = .mk () v →
-          post reply (m.mutex.unlock v).state)
+public theorem Spec.commitStep_ref (post : α → World → Prop) (eposts : ε → World → Prop) :
+    Triple (Hydra.commitStep toErr step cell)
+      (fun s => ∀ st u, (cell.get : BaseIO σ) s = .mk st u →
+        match step.run st with
+        | .error e => eposts (toErr e) u
+        | .ok (a, next) => ∀ t, (cell.set next : BaseIO Unit) u = .mk () t → post a t)
       post eposts := by
-  refine Triple.intro fun s hs => ?_
-  rw [EIO.wp_apply_eq]
-  cases hres : Hydra.mutexRunPureStepEIO toErr step m cmd s with
-  | ok reply t =>
-    obtain ⟨st, st', u, v, hget, hstep, hset, hunlock⟩ :=
-      (mutexRunPureStepEIO_ok_iff toErr step m cmd reply s t).mp hres
-    have h := hs st u hget
-    rw [hstep] at h
-    exact hunlock ▸ h v hset
-  | error e t =>
-    obtain ⟨st, err, u, hget, hstep, rfl, hunlock⟩ :=
-      (mutexRunPureStepEIO_error_iff toErr step m cmd e s t).mp hres
-    have h := hs st u hget
-    rw [hstep] at h
-    exact hunlock ▸ h
+  refine Triple.intro fun s h => ?_
+  rw [EIO.wp_apply_eq, commitStep_eq]
+  cases read : (cell.get : BaseIO σ) s with
+  | mk st u =>
+    specialize h st u read
+    dsimp only
+    cases hs : step.run st with
+    | error => rw [hs] at h; exact h
+    | ok p => rcases p with ⟨_, _⟩; rw [hs] at h; exact h _ rfl
 
-/-- Weakest-precondition specification for `Hydra.mutexRunPureStep` so `vcgen`
-unfolds the atomic transition in a single step. -/
+/-- Compose with `Spec.atomically_EIO` to thread the unlock on either outcome. -/
 @[spec]
-public theorem Spec.mutexRunPureStep {State Cmd Err Reply : Type} [ToString Err]
-    (step : State → Cmd → Except Err (Reply × State))
-    (m : Std.Mutex State) (cmd : Cmd)
-    (post : Reply → World → Prop) (eposts : IO.Error → World → Prop) :
-    Triple (Hydra.mutexRunPureStep step m cmd)
-      (fun s => ∀ st u, ((Mutex.ref m).get : BaseIO State) (m.mutex.lock s).state = .mk st u →
-        match step st cmd with
-        | .error err => eposts (IO.userError (toString err)) (m.mutex.unlock u).state
-        | .ok (reply, st') => ∀ v, ((Mutex.ref m).set st' : BaseIO Unit) u = .mk () v →
-          post reply (m.mutex.unlock v).state)
+public theorem Spec.commitStep (post : α → IO.Ref σ → World → Prop) (eposts : ε → World → Prop) :
+    Triple (Hydra.commitStep toErr step)
+      (fun r s => ∀ st u, (r.get : BaseIO σ) s = .mk st u →
+        match step.run st with
+        | .error e => eposts (toErr e) u
+        | .ok (a, next) => ∀ t, (r.set next : BaseIO Unit) u = .mk () t → post a r t)
       post eposts :=
-  Spec.mutexRunPureStepEIO (fun err => IO.userError (toString err)) step m cmd post eposts
+  Triple.atomicT fun r => Spec.commitStep_ref toErr step r (fun a => post a r) eposts
 
 end Hydra.WP

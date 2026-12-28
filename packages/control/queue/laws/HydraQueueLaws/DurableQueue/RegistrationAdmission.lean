@@ -45,7 +45,7 @@ public theorem run_ok (source : Source role pin) (visit : Grant role pin → IO 
       source.observe s = .ok cursor u ∧ source.read cursor.after u = .ok (rows, marker) v ∧
       consider visit rows v = .ok failed w ∧ verify w = .ok () x ∧ (failed && once) = false ∧
       (match marker with | none => x = t | some token => ∃ won, cursor.advance token x = .ok won t) := by
-  apply Triple.of_ok ok; unfold run WindowCursor.withPage WindowCursorM.withPageM; vcgen <;> try (exfalso; grind)
+  apply Triple.of_ok ok; unfold run WindowCursor.withPage; vcgen <;> try (exfalso; grind)
   · subst_vars; exact ⟨_, _, _, some _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, by grind, _, by assumption⟩
   · subst_vars; cases Option.eq_none_iff_forall_ne_some.mpr (by assumption)
     exact ⟨_, _, _, none, _, _, _, _, by assumption, by assumption, by assumption, by assumption, by grind, rfl⟩
@@ -112,7 +112,7 @@ public theorem RegistrationSource.retained {source : RegistrationSource} {previo
     (keep : freshCut previous retained = false) (ok : source.turn previous retained u = .ok (cut, work) v) :
     cut = retained ∧ source.readPage previous retained u = .ok work v ∧ work.isEmpty = false := by
   have h := keep; simp [freshCut] at h
-  apply Triple.of_ok ok; unfold turn RegistrationSourceM.turn; simp only [keep, Bool.false_eq_true, ↓reduceIte, registrationBounds]
+  apply Triple.of_ok ok; unfold turn registrationInterval; simp only [keep, Bool.false_eq_true, ↓reduceIte, registrationBounds]
   vcgen <;> grind
 
 /-- A new turn reads the source's high-water mark before the page.
@@ -121,7 +121,7 @@ public theorem RegistrationSource.fresh {source : RegistrationSource} {previous 
     (refresh : freshCut previous retained = true) (ok : source.turn previous retained u = .ok (cut, work) v) :
     ∃ high a, source.latest u = .ok high a ∧ high ≠ some 0 ∧ cut = high.getD 0 ∧
       (if cut == 0 then pure #[] else source.readPage (registrationBounds previous retained cut).1 cut) a = .ok work v := by
-  apply Triple.of_ok ok; unfold turn RegistrationSourceM.turn; simp only [refresh, ↓reduceIte, registrationBounds]
+  apply Triple.of_ok ok; unfold turn registrationInterval; simp only [refresh, ↓reduceIte, registrationBounds]
   vcgen <;> try (exfalso; grind)
   all_goals subst_vars; refine ⟨_, _, by assumption, by simp_all, by grind, ?_⟩; grind [EIO.pure_eq]
 

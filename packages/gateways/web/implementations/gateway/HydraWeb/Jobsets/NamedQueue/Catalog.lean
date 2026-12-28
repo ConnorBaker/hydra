@@ -206,30 +206,18 @@ private def ledger (readGrants : Bool) (sqlite : System.FilePath) (config : Name
   unless rest.isEmpty do throw invalid
   return if batch.isSome then visiblePositions runs else runs
 
-private def checkedPage (source : CatalogSource) (token : String) (q : CatalogQuery)
-    (runs : Array CatalogRun) (more : Bool) : IO CatalogResult := do
-  let next : Option CatalogCursor := if more then runs.back?.map fun run => ⟨token, run.handle.id⟩ else none
-  let page : Catalog := ⟨source, token, runs, next⟩
-  unless page.valid q do throw invalid
-  return .page page
-
-private def validateCatalogQuery (targets : Array Jobset) (token : String) (q : CatalogQuery)
-    (extraOk : Bool := true) : IO (Option (Array Scope)) := do
-  unless q.valid && q.limit ≤ maxHistoryPageSize && extraOk do throw invalid
-  if q.before.any (fun c => c.scope != token || c.id > 9223372036854775807) then return none
-  return some (targets.map fun job => (job.project, job.name))
-
 /-- The ordinary remote SQLite registry supplies registrations only.
 Consult no evaluator, completion service or worker. -/
 def readRegistry (sqlite database : System.FilePath) (targets : Array Jobset)
     (token : String) (q : CatalogQuery) : IO CatalogResult := do
-  let some scopes ← validateCatalogQuery targets token q | return .expired
+  let some scopes ← CatalogSql.scopesFor invalid targets token q true (some Hydra.Config.maxSignedInt64)
+    | return .expired
   let (rows, more) ← registryPage sqlite database
     (scopes.map fun s => (toJson s).compress.toUTF8) (q.before.map (·.id)) q.limit (registration scopes)
   let runs := rows.map fun (run, _) =>
     { project := run.scope.1, name := run.scope.2, handle := DurableService.handle run,
              attempt := some run.attempt.number.toNat, evaluation := {}, builds := #[] : CatalogRun }
-  checkedPage .registry token q runs more
+  CatalogSql.checkedPage invalid .registry token q runs more
 
 /-- Page in descending admission order. The caller supplies the identities
 from the same open gateway, its fixed visible targets and its lifetime token.
@@ -237,13 +225,14 @@ The grant lookup follows the registration cut and can observe later progress. -/
 def read (sqlite database : System.FilePath) (config : NamedQueue.Config)
     (lineage : LedgerLineage) (identity : String) (targets : Array Jobset)
     (token : String) (q : CatalogQuery) (readGrants := false) : IO CatalogResult := do
-  let some scopes ← validateCatalogQuery targets token q (Agent.ReservationScope.valid identity)
+  let some scopes ← CatalogSql.scopesFor invalid targets token q (Agent.ReservationScope.valid identity)
+    (some Hydra.Config.maxSignedInt64)
     | return .expired
   let (entries, more, binding) ← enrollments sqlite database config identity scopes
     (q.before.map (·.id)) q.limit
   let reader := config.proposalDirectory.map DurableQueue.ProposalFile.reader
   let runs ← ledger readGrants sqlite config reader lineage identity binding entries
-  checkedPage .scheduled token q runs more
+  CatalogSql.checkedPage invalid .scheduled token q runs more
 
 end Hydra.Web.Jobsets.NamedCatalog
 

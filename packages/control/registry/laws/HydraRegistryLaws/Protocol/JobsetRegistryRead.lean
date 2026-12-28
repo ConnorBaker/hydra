@@ -101,14 +101,10 @@ public def perform (view : View) (query : Query) : Response × View := (⟨query
 open AuthorityCall in
 /-- The projected Mech endpoints can deliver the same observation the
 caller accepts. The two generic roles act as caller and registry. -/
-public theorem exchange_trace (view : View) (query : Query) (old : Value Query Response)
+public theorem exchange_trace (view : View) (query : Query) (old : Value Query (fun _ => Response))
     (response : Response) (events)
     (trace : (RequestReply.caller query (Accepts view)).MTr .ready events (.accepted response)) :
-    ∃ final : Configuration Query Response,
-      endpointLts.MTr (initial (fun q answer => (perform view q).1 = answer) query old)
-        [.com .client .service (.request query : Value Query Response),
-         .com .service .client (.response query response : Value Query Response)] final ∧
-      final.store .client () = .response query response ∧ ∀ role, final.net role = .nil := by
+    Exchange (fun q answer => (perform view q).1 = answer) query response old := by
   rw [((accepted_iff _ _ _ _).mp trace).2]
   exact AuthorityCall.exchange_trace (perform := perform) view query old
 private theorem find_iff (rows : List Entry) (unique : rows.Pairwise (fun a b => a.1 ≠ b.1))
@@ -180,29 +176,23 @@ public theorem perform_rows {authority : Writer} {rows : List Entry}
       · simp [Function.update, record, same, ← rep]
     · exact rep
 /-- The exclusive cursor after a scope's current last registration. -/
-public def cursor (rows : List Entry) : UInt64 := (rows.getLast?.map (fun row => row.2.attempt.invocation)).getD 0
+public def cursor (rows : List Entry) : UInt64 := KeysetScan.advance (·.2.attempt.invocation) 0 rows
 omit [DecidableEq Request] in
 /-- A one-row page after a retained cut exposes the next registration,
 even when additional registrations have already followed it. -/
 public theorem next_after_prefix (view : View) (scope : Scope) (rows : List Entry) (row : Entry)
     (retained : rows ++ [row] <+: view.rows scope) : observe view (.page scope (cursor rows) 1) = #[row] := by
-  obtain ⟨_, split⟩ := retained; rw [List.append_assoc, List.singleton_append] at split
-  have ordered := view.ordered scope; rw [← split] at ordered
-  obtain ⟨sorted, _, cross⟩ := List.pairwise_append.mp ordered
-  have bounds : (∀ earlier ∈ rows, invocation earlier ≤ (cursor rows).toNat) ∧ (cursor rows).toNat < invocation row := by
-    cases last : rows.getLast? with
-    | none => obtain rfl := List.getLast?_eq_none_iff.mp last; exact ⟨by simp, view.positive scope row (by rw [← split]; simp)⟩
-    | some cut =>
-      have key : (cursor rows).toNat = invocation cut := by simp [cursor, last, invocation]
-      rw [key]; refine ⟨?_, cross cut (List.mem_of_getLast? last) row (by simp)⟩
-      obtain ⟨_, eq⟩ := List.getLast?_eq_some_iff.mp last; rw [eq] at sorted ⊢
-      rintro earlier mem; rcases List.mem_append.mp mem with h | h
-      · exact Nat.le_of_lt ((List.pairwise_append.mp sorted).2.2 earlier h cut (by simp))
-      · exact (List.mem_singleton.mp h) ▸ le_refl _
-  have skipped : KeysetScan.pending invocation (cursor rows).toNat rows = [] :=
-    List.filter_eq_nil_iff.mpr fun earlier mem h => Nat.not_lt_of_ge (bounds.1 earlier mem) (of_decide_eq_true h)
-  unfold KeysetScan.pending at skipped
-  simp [observe, KeysetScan.page, KeysetScan.pending, ← split, List.filter_append, skipped, bounds.2]
+  obtain ⟨rest, split⟩ := retained
+  rw [List.append_assoc, List.singleton_append] at split
+  have allRows : KeysetScan.pending invocation 0 (view.rows scope) = view.rows scope :=
+    List.filter_eq_self.mpr fun r hr => decide_eq_true (view.positive scope r hr)
+  have confirmed := KeysetScan.confirmed_prefix invocation 0 (view.rows scope) rows (view.ordered scope)
+    (by rw [allRows, ← split]; exact List.prefix_append ..)
+  have pos : KeysetScan.advance invocation 0 rows = (cursor rows).toNat := by
+    cases h : rows.getLast? <;> simp [cursor, KeysetScan.advance, invocation, h]
+  rw [allRows, pos] at confirmed
+  have tail := List.append_cancel_left (split.trans confirmed)
+  rw [observe, KeysetScan.page, ← tail]; rfl
 /-- Protect the registration before depending on it, even when its
 acknowledgement is lost. A later applied snapshot may lag the writer.
 It recovers the exact registration immediately after the prior cursor
@@ -220,7 +210,7 @@ public theorem protected_registration_read
     let run : Run Request Binding := ⟨call.submission, binding, attempt⟩
     observe view (.lookup scope call.address) = some run ∧ (call.address, run) ∈ observe view (.inventory scope) ∧
     observe view (.page scope (cursor rows) 1) = #[(call.address, run)] ∧ replacement.perform call = (.replayed run, replacement) ∧
-    ∃ events : List (Option (AuthorityCall.Event (Call Trigger Request) (Registration Request Binding))),
+    ∃ events : List (Option (AuthorityCall.Event (Call Trigger Request) (fun _ => Registration Request Binding))),
       events.filterMap id = [.call call, .cut call, .call call, .response call (.replayed run)] ∧
       (AuthorityCall.network Authority.perform call Preserves).MTr (before, .ready) events (replacement, .answered (.replayed run)) := by
   let run : Run Request Binding := ⟨call.submission, binding, attempt⟩

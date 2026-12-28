@@ -26,17 +26,17 @@ namespace Hydra.Completion.Journal.Failover
 
 open GrantRecovery (Request State)
 
-variable {OperationId Claimant Descriptor : Type*}
-variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+variable {OperationId Claimant Descriptor Decision : Type*}
+variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] [DecidableEq Decision]
 
-private theorem steps_of_prefix {earlier later : Journal OperationId Claimant Descriptor}
+private theorem steps_of_prefix {earlier later : Journal OperationId Claimant Descriptor Decision}
     (covers : earlier <+: later) : Relation.ReflTransGen State.Step earlier.recover later.recover := by
   obtain ⟨suffix, rfl⟩ := covers; exact steps_of_append earlier suffix
 
 /-- A covered promotion and a serving snapshot preserve acknowledged reply history
 and all caller-visible terminal decisions in that history. -/
 public theorem acknowledged_observations_survive
-    {acknowledged protectedLog promoted served : Journal OperationId Claimant Descriptor}
+    {acknowledged protectedLog promoted served : Journal OperationId Claimant Descriptor Decision}
     (protects : acknowledged <+: protectedLog) (promotion : protectedLog <+: promoted)
     (serving : promoted <+: served) :
     repliesFrom State.empty acknowledged <+: repliesFrom State.empty served ∧
@@ -44,7 +44,7 @@ public theorem acknowledged_observations_survive
   have covered := protects.trans (promotion.trans serving)
   refine ⟨?_, Authorized.State.decisions_subset_steps (State.authority_steps (steps_of_prefix covered))⟩
   obtain ⟨suffix, rfl⟩ := covered
-  simp only [repliesFrom, JournalOf.repliesFrom_append]
+  rw [repliesFrom_append]
   exact List.prefix_append _ _
 
 end Hydra.Completion.Journal.Failover

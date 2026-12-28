@@ -6,7 +6,7 @@ import HydraWebGatewayLaws.Jobsets.Notifications
 import HydraTestSupport.Assertions
 
 open Hydra.Controller.Notifications
-open Hydra.TestSupport (require reject)
+open Hydra.TestSupport (require reject rejectWith)
 
 private abbrev Row := Occurrence String String String
 private abbrev Sender := Store String String String Row
@@ -15,6 +15,30 @@ private abbrev InboxStore := Store String String String String
 private def first : Row := ⟨"a", "left", "λ'|\x00\n"⟩
 private def second : Row := ⟨"b", "right", ""⟩
 private def fresh : Row := ⟨"c", "left", "next"⟩
+
+-- An invalid second value must fail before either native batch mutates SQL.
+private inductive BatchField where
+  | exactValue | lossy
+  deriving DecidableEq
+
+private instance : Lean.ToJson BatchField := ⟨fun _ => .null⟩
+private instance : Lean.FromJson BatchField := ⟨fun _ => .ok .exactValue⟩
+
+private def batches (provider : String) (store : Store String String BatchField BatchField) : IO Unit := do
+  let a : Occurrence String String BatchField := ⟨"a", "left", .exactValue⟩
+  let b : Occurrence String String BatchField := ⟨"b", "right", .exactValue⟩
+  require ((← store.acknowledgeBatch #[(a, .exactValue)]) == #[.unknown]) "unknown batch receipt"
+  require (store.recordBatch?.isSome && store.acknowledgeBatch?.isSome) "missing native batch"
+  let lossy := fun (e : IO.Error) => e.toString == s!"lossy {provider} notification encoding"
+  rejectWith (store.recordBatch #[a, ⟨"b", "right", .lossy⟩]) lossy "lossy record accepted"
+  require (← store.pending).isEmpty "committed an invalid batch prefix"
+  require ((← store.recordBatch #[b, a, b]) == #[.recorded, .recorded, .replayed]) "batch replay changed"
+  rejectWith (store.acknowledgeBatch #[(b, .exactValue), (a, .lossy)]) lossy "lossy receipt accepted"
+  require ((← store.pending) == [a, b]) "acknowledged an invalid batch prefix"
+  let other : Occurrence String String BatchField := ⟨"a", "other", .exactValue⟩
+  require ((← store.acknowledgeBatch #[(other, .exactValue), (b, .exactValue), (b, .exactValue)]) ==
+    #[.conflict, .recorded, .replayed]) "batch replies lost input order"
+  require ((← store.pending) == [a]) "batch changed the wrong receipt"
 
 -- Exercise each provider as both sender and recipient. No hints survive.
 private def seed (sender : Sender) (inbox : InboxStore) : IO Unit := do
@@ -697,6 +721,8 @@ def main (args : List String) : IO Unit := do
   | "seed" =>
     let pg ← Postgres.provision service
     let localDB ← SQLite.provision sqlite database
+    batches "PostgreSQL" (pg.store "batch")
+    batches "SQLite" (localDB.store "batch")
     IO.FS.writeFile pgFile pg.identity
     IO.FS.writeFile localFile localDB.identity
     Gateway.run mode dir psql sqlite interrupt

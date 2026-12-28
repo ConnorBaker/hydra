@@ -381,9 +381,79 @@ public def requests (report : Option Citation) : List Item :=
 /-- Reproduce the successful classifier and selector, ignoring keys and IO. -/
 public def appendRow (prior : Table × List Item) (row : ReportAt Event) :
     Option (Table × List Item) := do
-  let (next, report) ← (Core.selectRow observe attempt prior.1
-    ⟨row.ordinal, interpret row.report⟩).toOption
-  return (next, prior.2 ++ requests select evidence report)
+  let (next, result) := Core.selectRow observe attempt prior.1 ⟨row.ordinal, interpret row.report⟩
+  return (next, prior.2 ++ requests select evidence (← result.toOption))
+
+section
+variable {observe attempt interpret select evidence}
+    {prior next : Ingestion.ReportTable Id Input Provenance Job Diagnostic Terminal}
+    {row : ReportAt (List String × Except Diagnostic Job)}
+
+/-- On success the table remains open, with its source and the first answer
+at each name. Only a fresh positive answer supplies a citation. -/
+public theorem selectRow_success {selected : Option Citation}
+    (ok : Core.selectRow observe attempt prior row = (next, .ok selected)) :
+    prior.phase = .open ∧ next.phase = .open ∧ next.source = prior.source ∧
+    (∀ name, next.reports[name]? = prior.reports[name]?.or
+      (if row.report.1 = name then some row.report.2 else none)) ∧
+    selected = (if prior.reports[row.report.1]? = none then
+      row.report.2.toOption.map fun job => ⟨attempt, prior.source, row.ordinal, row.report.1, job⟩
+      else none) := by
+  obtain ⟨_, name, answer⟩ := row
+  cases phase : prior.phase <;> cases old : prior.reports[name]? <;>
+    simp [Core.selectRow, Ingestion.ReportTable.offer, phase, old, Hydra.Evaluation.Phase.offerDisposition] at ok
+  · obtain ⟨rfl, rfl⟩ := ok
+    refine ⟨rfl, rfl, rfl, fun n => ?_, rfl⟩
+    by_cases same : name = n <;> simp_all [Std.HashMap.getElem?_insert]
+  · have same : next = prior ∧ selected = none := by
+      repeat' split at ok
+      all_goals simp_all
+    obtain ⟨rfl, rfl⟩ := same
+    refine ⟨rfl, phase, rfl, fun n => ?_, rfl⟩
+    by_cases equal : name = n <;> simp_all
+
+/-- A refusal retains the exact checkpoint and can concern only the current row. -/
+public theorem selectRow_rejected {e : Error}
+    (bad : (Core.selectRow observe attempt prior row).2 = .error e) :
+    (Core.selectRow observe attempt prior row).1 = prior ∧
+      (e = .conflictingReport row.ordinal row.report.1 ∨ e = .closed row.ordinal) := by
+  unfold Core.selectRow Ingestion.ReportTable.offer at *
+  dsimp only at *
+  generalize prior.phase.offerDisposition prior.reports[row.report.1]? row.report.2 = d at *
+  cases d <;> simp at bad ⊢
+  · repeat' split at bad
+    all_goals cases bad
+    all_goals exact .inl rfl
+  · exact .inr bad.symm
+
+/-- A citation is possible exactly at a first, open, positive report. -/
+public theorem selectRow_cited_iff {report : Citation} :
+    (∃ next, Core.selectRow observe attempt prior row = (next, .ok (some report))) ↔
+    prior.phase = .open ∧ prior.reports[row.report.1]? = none ∧
+      ∃ job, row.report.2 = .ok job ∧ report = ⟨attempt, prior.source, row.ordinal, row.report.1, job⟩ := by
+  constructor
+  · rintro ⟨next, ok⟩
+    obtain ⟨phase, _, _, _, cited⟩ := selectRow_success ok
+    split at cited <;> [rename_i fresh; contradiction]
+    obtain ⟨job, positive, rfl⟩ := Option.map_eq_some_iff.mp cited.symm
+    refine ⟨phase, fresh, job, ?_, rfl⟩
+    cases h : row.report.2 <;> rw [h] at positive <;> cases positive; rfl
+  · rintro ⟨phase, fresh, job, positive, rfl⟩
+    simp [Core.selectRow, Ingestion.ReportTable.offer, phase, fresh, positive,
+      Hydra.Evaluation.Phase.offerDisposition, Except.toOption]
+
+/-- A successful request fold step appends exactly the selections of one
+successful classification, in order. -/
+public theorem appendRow_success {before after : Table × List Item} {row : ReportAt Event}
+    (ok : appendRow interpret observe attempt select evidence before row = some after) :
+    ∃ citation, Core.selectRow observe attempt before.1 ⟨row.ordinal, interpret row.report⟩ = (after.1, .ok citation) ∧
+      after.2 = before.2 ++ requests select evidence citation := by
+  unfold appendRow at ok
+  generalize Core.selectRow observe attempt before.1 ⟨row.ordinal, interpret row.report⟩ = result at *
+  obtain ⟨_, _ | _⟩ := result <;> cases ok
+  exact ⟨_, rfl, rfl⟩
+
+end
 
 /-- The sequence of positive replies and normally returning callbacks in
 the Lean IO semantics. This does not establish durable registry effects. -/
@@ -396,13 +466,6 @@ public inductive Rounds (s : World) : List (Item × Key) → World → Prop wher
       (registered : registry.ensure item u = .ok (.registered key) v)
       (returned : onReceipt item key v = .ok () w) :
       Rounds s (ps ++ [(item, key)]) w
-
-private theorem selected_citation (prior next : Table) (row : ReportAt Event) (c : Citation)
-    (ok : Core.selectRow observe attempt prior ⟨row.ordinal, interpret row.report⟩ = .ok (next, some c)) :
-    c.ordinal = row.ordinal ∧ c.attempt = attempt := by
-  unfold Core.selectRow at ok; repeat' split at ok
-  all_goals simp at ok
-  obtain ⟨_, _, _, rfl⟩ := ok; exact ⟨rfl, rfl⟩
 
 /-- The classifier through the interrupted row, the exact earlier exchanges
 and the unanswered call. No information is needed about later rows or
@@ -438,7 +501,7 @@ public def Stopped (prior : Table) (rows : Array (ReportAt Event)) (s t : World)
     (reason : Except IO.Error Error) (pairs : List (Item × Key)) : Prop :=
   ∃ first row later z, rows.toList = first ++ row :: later ∧
     first.foldlM (appendRow interpret observe attempt select evidence) (prior, []) = some z ∧
-    ((∃ e, reason = .ok e ∧ Core.selectRow observe attempt z.1 ⟨row.ordinal, interpret row.report⟩ = .error e ∧
+    ((∃ e, reason = .ok e ∧ (Core.selectRow observe attempt z.1 ⟨row.ordinal, interpret row.report⟩).2 = .error e ∧
         z.2 = pairs.map Prod.fst ∧ Rounds registry onReceipt s pairs t) ∨
       ∃ item rest next u, item.ordinal = row.ordinal ∧ item.origin.attempt = attempt ∧ z.2 <+: pairs.map Prod.fst ∧
         appendRow interpret observe attempt select evidence z row = some (next, pairs.map Prod.fst ++ item :: rest) ∧
@@ -446,22 +509,24 @@ public def Stopped (prior : Table) (rows : Array (ReportAt Event)) (s t : World)
 
 private theorem stopped_of_call {prior : Table} {rows : Array (ReportAt Event)}
     {first : List (ReportAt Event)} {row : ReportAt Event} {later : List (ReportAt Event)}
-    {table accepted : Table} {obs : Citation} {pairs innerPairs : List (Item × Key)}
+    {table : Table} {obs : Citation} {pairs innerPairs : List (Item × Key)}
     {selPref selSuff : List Selection} {sel : Selection} {s u t : World} {reason : Except IO.Error Error}
     (hsplit : rows.toList = first ++ row :: later)
     (hfold : first.foldlM (appendRow interpret observe attempt select evidence) (prior, []) =
       some (table, pairs.map Prod.fst))
-    (hsel : Core.selectRow observe attempt table ⟨row.ordinal, interpret row.report⟩ = .ok (accepted, some obs))
+    (hsel : (Core.selectRow observe attempt table ⟨row.ordinal, interpret row.report⟩).2 = .ok (some obs))
     (hselSplit : (select obs).toList = selPref ++ sel :: selSuff)
     (hitems : pairs.map Prod.fst ++ selPref.map (obs.intent evidence) = innerPairs.map Prod.fst)
     (hrounds : Rounds registry onReceipt s innerPairs u)
     (hcall : obs.ordinal = row.ordinal → FinalCall registry onReceipt (obs.intent evidence sel) u t reason) :
     Stopped interpret observe registry attempt select evidence onReceipt prior rows s t reason innerPairs := by
-  obtain ⟨atRow, atAttempt⟩ := selected_citation interpret observe attempt table accepted row obs hsel
+  obtain ⟨_, _, _, _, cited⟩ := selectRow_cited_iff.mp ⟨_, Prod.ext rfl hsel⟩
+  have atRow := congrArg Core.AcceptedReport.ordinal cited
+  let next := (Core.selectRow observe attempt table ⟨row.ordinal, interpret row.report⟩).1
   refine ⟨first, row, later, (table, pairs.map Prod.fst), hsplit, hfold,
-    .inr ⟨obs.intent evidence sel, selSuff.map (obs.intent evidence), accepted, u,
-      atRow, atAttempt, ⟨_, hitems⟩, ?_, hrounds, hcall atRow⟩⟩
-  simp [appendRow, hsel, Except.toOption, requests, hselSplit, ← hitems, List.append_assoc]
+    .inr ⟨obs.intent evidence sel, selSuff.map (obs.intent evidence), next, u,
+      atRow, congrArg Core.AcceptedReport.attempt cited, ⟨_, hitems⟩, ?_, hrounds, hcall atRow⟩⟩
+  simp [appendRow, next, hsel, Except.toOption, requests, hselSplit, ← hitems, List.append_assoc]
 
 private theorem registerRows_triple (prior : Table) (rows : Array (ReportAt Event)) (s : World) :
     Triple (Core.registerRows interpret observe registry attempt prior rows select evidence onReceipt)
@@ -502,11 +567,11 @@ private theorem registerRows_triple (prior : Table) (rows : Array (ReportAt Even
     dsimp only at *
     rcases ‹_ ∧ List.foldlM _ _ _ = some _ ∧ _ ∨ _› with ⟨_, _, _⟩ | _ <;> [skip; simp_all]
     rcases ‹_ ∧ _ ++ _ = _ ∧ _ ∨ _› with ⟨_, _, hrounds⟩ | _ <;> [skip; simp_all]
-    exact .inl ⟨rfl, by simp_all [appendRow, Except.toOption, requests], hrounds⟩
+    exact .inl ⟨rfl, by simp_all [appendRow, Except.toOption, requests, table], hrounds⟩
   case vc14 =>
     dsimp only at *; rcases ‹_ ∨ _› with ⟨_, _, hrounds⟩ | _ <;> [skip; simp_all]
     have hnone : ‹Option Citation› = none := by cases h' : ‹Option Citation› <;> simp_all
-    exact .inl ⟨rfl, by simp_all [appendRow, Except.toOption, requests], hrounds⟩
+    exact .inl ⟨rfl, by simp_all [appendRow, Except.toOption, requests, table], hrounds⟩
   case vc15 =>
     dsimp only at *; rcases ‹_ ∨ _› with ⟨_, hfold, hrounds⟩ | _ <;> [skip; simp_all]
     exact .inr ⟨_, rfl, rfl, _, _, _, _, _, by simpa using ‹ForIn.toList rows = _›, hfold, .inl ⟨_, rfl, ‹_›, rfl, hrounds⟩⟩
@@ -555,9 +620,7 @@ public theorem registerRows_lost (prior : Table) (rows : Array (ReportAt Event))
     interpret observe registry attempt select evidence onReceipt prior rows (.ok (.registrationIO n cause)) failed
   rcases stop with ⟨_, eq, classified, _⟩ | ⟨item, rest, next, u, ord, producer, starts, step, history, last⟩
   · cases eq
-    unfold Core.selectRow at classified
-    repeat' split at classified
-    all_goals cases classified
+    rcases (selectRow_rejected classified).2 with _ | _ <;> contradiction
   · cases last with | unanswered _ lost =>
       exact ⟨pairs, item, rest, first, row, later, z, next, u, split, ord.symm, rfl, producer, fold, starts, step, history, lost⟩
 
@@ -567,7 +630,7 @@ local notation "Page" => Core.Progress Source Id Input Provenance Event Job Diag
 
 private theorem step_spec [DecidableEq Source] [DecidableEq Event] [DecidableEq Terminal]
     (reader : Journal.Reader Source Event Terminal) (prior : Checkpoint) (limit : Nat) {res : Except Error Page}
-    (ok : Core.step reader interpret observe registry prior limit select evidence onReceipt s = .ok res t)
+    (ok : Core.step .sequential reader interpret observe registry prior limit select evidence onReceipt s = .ok res t)
     (notRemote : ∀ e, res ≠ .error (.remote e)) :
     ∃ progress u, Remote.poll reader prior.cursor limit s = .ok (.ok progress) u ∧
       match res with
@@ -583,9 +646,7 @@ private theorem step_spec [DecidableEq Source] [DecidableEq Event] [DecidableEq 
   set_option experimental.vcgen true in vcgen <;> subst_vars <;>
     first
     | exact (notRemote _ rfl).elim
-    | (refine ⟨_, _, ‹_›, _, ‹_›, rfl, ?_⟩; dsimp only; split
-       · first | rfl | (rename_i hOut _ _ _ heq; cases hOut.symm.trans heq)
-       · first | exact (‹∀ o : Terminal, _ = some o → False› _ ‹_›).elim | (rename_i hOut _ _ _ _ heq; cases hOut.symm.trans heq; rfl))
+    | (refine ⟨_, _, ‹_›, _, ‹_›, rfl, ?_⟩; dsimp only; cases progress.cursor.outcome <;> rfl)
     | exact ⟨_, _, ‹_›, ‹_›⟩
 
 /-- The actual step polls once, selects from just those fresh rows, and
@@ -593,7 +654,7 @@ returns the corresponding receipts. Finishing the table is a separate
 consequence of observing the terminal marker. -/
 public theorem step_returns [DecidableEq Source] [DecidableEq Event] [DecidableEq Terminal]
     (reader : Journal.Reader Source Event Terminal) (prior : Checkpoint) (limit : Nat) (page : Page)
-    (ok : Core.step reader interpret observe registry prior limit select evidence onReceipt s = .ok (.ok page) t) :
+    (ok : Core.step .sequential reader interpret observe registry prior limit select evidence onReceipt s = .ok (.ok page) t) :
     ∃ progress u table, Remote.poll reader prior.cursor limit s = .ok (.ok progress) u ∧
       progress.reports.toList.foldlM (appendRow interpret observe prior.cursor.attempt select evidence) (prior.table, []) =
         some (table, page.registrations.toList.map Prod.fst) ∧

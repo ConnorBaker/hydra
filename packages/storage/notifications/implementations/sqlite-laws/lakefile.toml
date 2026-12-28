@@ -13,10 +13,6 @@ name = "hydra-lib-notifications"
 path = "../../core"
 
 [[require]]
-name = "hydra-lib-notifications-laws"
-path = "../../laws"
-
-[[require]]
 name = "hydra-lib-notifications-json"
 path = "../json"
 
@@ -27,14 +23,6 @@ path = "../json-laws"
 [[require]]
 name = "hydra-lib-notifications-sqlite"
 path = "../sqlite"
-
-[[require]]
-name = "hydra-lib-sql-api"
-path = "../../../../substrates/sql/api"
-
-[[require]]
-name = "hydra-lib-sql-sqlite"
-path = "../../../../substrates/sql/implementations/sqlite"
 
 [[lean_lib]]
 globs = [ "HydraNotificationsSQLiteLaws.+" ]

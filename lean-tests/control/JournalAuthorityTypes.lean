@@ -7,6 +7,8 @@ import HydraEvaluationNixCache.DerivationPublication.Repair
 The adapter must still validate the provisioned identity and protect its history.
 No transport, database or cache effects run during these checks. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 open Hydra.Controller.RemoteEvaluationWork
 open Hydra.Evaluator
 open Hydra.Evaluator.JournalAuthority (Receipt)
@@ -121,31 +123,37 @@ end Opaque
 section Transport
 
 open Hydra.Evaluator.Grpc (readPageAtAuthority)
-open Hydra.Evaluator.Grpc.Start (Error startAtAuthorityOn prelaunchOn)
+open Hydra.Evaluator.Grpc.Start (startAtAuthorityOn prelaunchOn)
 
 variable (a b : JournalAuthority.Id) (transport : Hydra.Evaluator.Grpc.Endpoint)
   (request : Profiles.Request) (binding operation : ByteArray) (stop : Prelaunch.Request)
 
-example : Protected Error a := Protected.grpc a 17 transport
-example : IO (Except Error (Receipt a Profiles.Admission)) :=
+example : Protected CallError a := Protected.grpc a 17 transport
+example : IO (Except CallError (Receipt a Profiles.Admission)) :=
   startAtAuthorityOn transport a request binding operation
-example : IO (Except Error (Receipt a Journal.PrelaunchResult)) :=
+example : IO (Except CallError (Receipt a Journal.PrelaunchResult)) :=
   prelaunchOn transport a stop
 
 private abbrev PageResult := Journal.ReadResult ByteArray ByteArray ByteArray
 
-example : IO (Except Hydra.Evaluator.Grpc.ReadError (Receipt a PageResult)) :=
+example : IO (Except CallError (Receipt a PageResult)) :=
   readPageAtAuthority transport a request.attempt 0 1
 
 -- Change only the journal index, keeping the exact request and transport.
 #guard_msgs (drop info) in
-#check_failure (show IO (Except Error (Receipt b Profiles.Admission)) from
+#check_failure (show IO (Except CallError (Receipt b Profiles.Admission)) from
   startAtAuthorityOn transport a request binding operation)
 #guard_msgs (drop info) in
-#check_failure (show IO (Except Error (Receipt b Journal.PrelaunchResult)) from
+#check_failure (show IO (Except CallError (Receipt b Journal.PrelaunchResult)) from
   prelaunchOn transport a stop)
 #guard_msgs (drop info) in
-#check_failure (show IO (Except Hydra.Evaluator.Grpc.ReadError (Receipt b PageResult)) from
+#check_failure (show IO (Except CallError (Receipt b PageResult)) from
   readPageAtAuthority transport a request.attempt 0 1)
 
 end Transport
+
+-- Tags 9 and 11 cannot be interpreted as the first two fields of a page.
+open Hydra.Transport.Proto.ProtoSchema (denseKinds)
+example : denseKinds hydra_evaluator_v1.PageRequest.schema = #[.text, .text, .text, .uint32] := rfl
+#guard_msgs (drop info) in
+#check_failure denseKinds hydra_evaluator_v1.AuthorityPageReply.schema

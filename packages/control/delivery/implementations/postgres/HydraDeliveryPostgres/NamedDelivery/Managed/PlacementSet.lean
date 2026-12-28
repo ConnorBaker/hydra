@@ -57,7 +57,7 @@ public def readRetiredPlacement (tx : Tx) (c : Identity.Config) (history scope :
     | none => originalFleet c history scope group
     | some claimants => ⟨c.pin.identity, history, c.pool, c.limits, scope, claimants⟩
   let pool ← WarmPool.Postgres.Managed.reopen tx fleet call.request.claimant
-  let (actor, quiet) ← retired pool (dispatch call a)
+  let (actor, quiet) ← retired pool (call.handle a)
   return some ⟨group, result, actor, quiet⟩
 
 end Hydra.Controller.NamedDelivery.Postgres.Managed

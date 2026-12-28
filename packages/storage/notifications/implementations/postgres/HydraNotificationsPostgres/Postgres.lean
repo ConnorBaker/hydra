@@ -15,7 +15,7 @@ the schema and all mutations. The caller validates receipts. -/
 
 namespace Hydra.Controller.Notifications.Postgres
 
-open Hydra.Sql (encodeBlob casClassifySql)
+open Hydra.Sql (casClassifySql)
 open Hydra.Sql.Postgres (Service PgHex)
 open Lean (ToJson FromJson)
 
@@ -121,23 +121,6 @@ public def provision (service : Service) : IO History := do
 
 private def blob (hex : String) : String := s!"pg_catalog.decode('{hex}', 'hex')"
 
-private def invalid := IO.userError "invalid PostgreSQL notification journal observation"
-
-private def literal {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (value : α) : IO String := do
-  let field := JournalJson.encode value
-  unless (← JournalJson.decode invalid field) = value do
-    throw (IO.userError "lossy PostgreSQL notification encoding")
-  return blob field
-
-private def decodeWriteResult (reply : String) : IO WriteResult := do
-  match reply with
-  | "recorded" => return .recorded | "replayed" => return .replayed
-  | "conflict" => return .conflict | "unknown" => return .unknown
-  | _ => throw invalid
-
-private def write (history : History) (statement : String) : IO WriteResult :=
-  history.run statement >>= decodeWriteResult
-
 private def key (scope id : String) : String := s!"scope = {scope} AND id = {id}"
 
 -- Take the key lock before acquiring the READ COMMITTED snapshot. The
@@ -191,18 +174,26 @@ private def sortedAdvisoryLockSQL (scope : String) (ids : Array String) : String
       ) sorted
     ) locked;"
 
-private def runBatch (history : History) (scope : String) (entries : Array (String × String)) :
-    IO (Array WriteResult) := do
-  if entries.isEmpty then return #[]
-  let ids := entries.map Prod.fst
-  let stmts := entries.map fun (_, stmt) => stmt ++ ";"
-  let lockSql := sortedAdvisoryLockSQL scope ids
-  let body := lockSql ++ "\n" ++ String.intercalate "\n" stmts.toList
-  let lines := (← history.run body).splitOn "\n"
-  -- Drop the single lock-count line emitted by sortedAdvisoryLockSQL.
-  let resultLines := lines.drop 1
-  unless resultLines.length == entries.size do throw invalid
-  resultLines.toArray.mapM decodeWriteResult
+private def backend (history : History) (scope : String) : JournalJson.RawSql.Backend :=
+  let scope := blob (JournalJson.encodeScope scope)
+  {
+    separator := ":"
+    invalid := IO.userError "invalid PostgreSQL notification journal observation"
+    lossy := IO.userError "lossy PostgreSQL notification encoding"
+    write row receipt := history.run (mutationSql true scope (blob row.id)
+      (blob row.binding.destination) (blob row.binding.payload) (receipt.map blob))
+    batch entries := do
+      let (ids, stmts) := (entries.map fun (row, receipt) =>
+        let id := blob row.id
+        (id, mutationSql false scope id (blob row.binding.destination)
+          (blob row.binding.payload) (receipt.map blob) ++ ";")).unzip
+      let lockSql := sortedAdvisoryLockSQL scope ids
+      let body := lockSql ++ "\n" ++ String.intercalate "\n" stmts.toList
+      -- Drop the single lock-count line emitted by sortedAdvisoryLockSQL.
+      return ((← history.run body).splitOn "\n").drop 1
+    lookup id := history.run (lookupSQL scope (blob id))
+    pending := history.run (pendingSQL scope)
+  }
 
 /-- Keep the scope, field types and canonical JSON codecs fixed for the life
 of each journal. Use distinct scopes for independent journals. Shared inbox
@@ -211,34 +202,7 @@ of encoded IDs in one statement. Encoded scope and ID together must
 fit a PostgreSQL B-tree index entry. -/
 public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receipt]
     (history : History) (scope : String) : Store Id Destination Payload Receipt :=
-  let scope := blob (encodeBlob scope.toUTF8)
-  {
-    record := fun row => do
-      write history (mutationSql true scope (← literal row.id)
-        (← literal row.binding.destination) (← literal row.binding.payload) none)
-    acknowledge := fun row receipt => do
-      write history (mutationSql true scope (← literal row.id)
-        (← literal row.binding.destination) (← literal row.binding.payload)
-        (some (← literal receipt)))
-    recordBatch? := some fun rows => do
-      let entries ← rows.mapM fun row => do
-        let id ← literal row.id
-        return (id, mutationSql false scope id (← literal row.binding.destination)
-          (← literal row.binding.payload) none)
-      runBatch history scope entries
-    acknowledgeBatch? := some fun rows => do
-      let entries ← rows.mapM fun (row, receipt) => do
-        let id ← literal row.id
-        return (id, mutationSql false scope id (← literal row.binding.destination)
-          (← literal row.binding.payload) (some (← literal receipt)))
-      runBatch history scope entries
-    lookup := fun id => do
-      let answer ← history.run (lookupSQL scope (← literal id))
-      JournalJson.lookup invalid answer
-    pending := do
-      let answer ← history.run (pendingSQL scope)
-      JournalJson.pending invalid ":" answer
-  }
+  JournalJson.storeOf (backend history scope)
 
 open scoped Hydra.Controller.Notifications.OccurrenceJson
 
@@ -310,10 +274,6 @@ public def Mutation.commit (op : Mutation) (snapshot before : Raw) : Raw :=
   | none => before
   | some entry => TwoStageLedger.Keyed.updateEntry before op.row.id (some entry)
 
-/-- The four successful output spellings accepted by the client. -/
-public def tag : WriteResult → String
-  | .recorded => "recorded" | .replayed => "replayed" | .conflict => "conflict" | .unknown => "unknown"
-
 /-- Scoped raw journal operation observed at commit. -/
 public def Mutation.change (op : Mutation) (raw : Raw) : WriteResult × Raw :=
   match op.receipt with
@@ -327,18 +287,6 @@ public structure Committed (op : Mutation) (before after : Raw) (answer : String
   transaction : ∃ (snapshot : Raw) (hash : String → Int),
     Locked hash op.row.id snapshot before ∧
     answer = op.answer snapshot ∧ after = op.commit snapshot before
-
-variable {I D P R : Type}
-  [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-  [ToJson P] [FromJson P] [ToJson R] [FromJson R]
-
-/-- The representation invariant and the independently checked field codecs. -/
-public structure Journal (raw : Raw) (state : State I D P R) : Prop where
-  represents : Represents raw state
-  key : Canonical I
-  destination : Canonical D
-  payload : Canonical P
-  evidence : Canonical R
 
 /-- Render the point query for an encoded key. -/
 public def readKey (scope key : String) := lookupSQL (blob (encodeScope scope)) (blob key)

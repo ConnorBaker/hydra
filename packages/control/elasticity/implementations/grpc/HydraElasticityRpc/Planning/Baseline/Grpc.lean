@@ -82,17 +82,14 @@ def decodeReply (nonce bytes : ByteArray) : Option Pair :=
 /-- Supply the latest-value cell, never the sampling action. A successful
 reply must decode to that exact sample on this challenge. -/
 def handle (latest : IO (Option Pair)) : _root_.Grpc.UnaryHandler :=
-  Hydra.Transport.Grpc.UnaryHandlerSpec.handler {
-    decode bytes := (decodeRequest bytes).elim (.error "invalid baseline challenge") .ok
-    action nonce := do
-      let .ok (some pair) ← latest.toBaseIO
-        | return .error (.unavailable "no baseline observation")
+  Hydra.Transport.Grpc.encodedHandler decodeRequest "invalid baseline challenge" fun nonce =>
+    let missing := "no baseline observation"
+    Hydra.Transport.Grpc.checkedAction latest missing fun sample => do
+      let some pair := sample | throw (.unavailable missing)
       let reply := encodeReply nonce pair
       unless decodeReply nonce reply = some pair do
-        return .error (.unavailable "baseline reply exceeds limits or failed validation")
-      return .ok reply
-    encode := id
-  }
+        throw (.unavailable "baseline reply exceeds limits or failed validation")
+      return reply
 
 /-- Accept exactly one uncompressed challenge on the dedicated listener. -/
 def handler (latest : IO (Option Pair)) : H2.StreamHandler :=

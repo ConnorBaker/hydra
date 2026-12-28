@@ -60,8 +60,8 @@ public def request (q : Request Credential Receipt) : IO Bool :=
 /-- Reconcile an issued attempt, including after a lost executor or settlement
 reply. The observer must independently attest to completion and quiescence. -/
 public def reconcile : IO Bool :=
-  controller.group.recoverCompleted fun key dispatch => do
-    let attempt := Attempt.mk controller.scope.history key dispatch
+  controller.group.recoverCompleted fun handle => do
+    let attempt := Attempt.mk controller.scope.history handle
     return controller.executor.decision attempt (← controller.executor.inspect attempt)
 
 /-- One controller pass. Replacements race for the single issuance update.
@@ -70,7 +70,7 @@ public def advance : IO Unit := do
   let group := controller.group
   if let some pending ← group.prepare then
     if let some lease ← pending.issue then
-      controller.executor.start ⟨controller.scope.history, lease.key, lease.dispatch⟩
+      controller.executor.start ⟨controller.scope.history, lease.handle⟩
   discard <| group.cancelUnused
   discard <| controller.reconcile
 
@@ -79,7 +79,7 @@ public def subscribers : IO (List (Key × String) × List (Key × String)) :=
   controller.group.observe
 
 /-- Observe the accepted decision for this execution. -/
-public def result : IO (Evidenced.Observation ByteArray) :=
+public def result : IO (Observation (Evidenced.Decision ByteArray)) :=
   controller.group.history
 
 private def remove (group : Group) (state : Snapshot) (key : Key) (owner : String) : Snapshot :=
@@ -89,12 +89,12 @@ private def remove (group : Group) (state : Snapshot) (key : Key) (owner : Strin
 -- Use the pinned subscriber transaction. The winning grant, launch,
 -- charge, terms and journal must all match at the same write.
 private def heldEdit (group : Group) (attempt : Attempt) (before after : Snapshot) : Array String :=
-  let d := attempt.dispatch
+  let d := attempt.handle.dispatch
   let held := s!"EXISTS (
     SELECT 1 FROM hydra_reserved_evidenced_requests AS r
     JOIN hydra_reserved_evidenced_grants AS g USING (request_id, generation)
     JOIN hydra_evidenced_worker_launches AS l USING (request_id, generation, assignment)
-    WHERE {SQLiteHistory.keyCondition attempt.key "r."} AND r.state = 'pending'
+    WHERE {SQLiteHistory.keyCondition attempt.handle.key "r."} AND r.state = 'pending'
       AND r.winning_operation = g.operation AND g.operation = '{d.operation}'
       AND g.claimant = '{d.claimant}' AND g.expected IS NULL
       AND g.assignment = '{d.assignment}' AND g.descriptor = X'{Hydra.Sql.encodeBlob d.descriptor.toUTF8}'
@@ -154,7 +154,7 @@ public def recoverPrevented : IO Bool := do
       (state.ledger group.roster).reasons state.receipts = [] do return false
   let call := group.roster.execution
   group.pool.recoverCompleted call.key call.request.descriptor fun observed =>
-    pure (if observed == group.dispatch then some .cancelled else none)
+    pure (if observed == call.handle 0 then some .cancelled else none)
 
 /-- Withdraw one reason only while this exact issued dispatch is pending
 and charged. A successful reply reports the remaining reasons at that cut.

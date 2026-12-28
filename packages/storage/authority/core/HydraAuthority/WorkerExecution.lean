@@ -62,7 +62,7 @@ public inductive Event (Reference : Type*) where
   /-- Release the hold after confirmed quiescence. -/
   | settle
   /-- Observe the request's logical completion, including its accepted success evidence. -/
-  | completion (observed : Completion.Evidenced.Observation Reference)
+  | completion (observed : Completion.Observation (Completion.Evidenced.Decision Reference))
 
 namespace Phase
 
@@ -134,7 +134,7 @@ public theorem lost_start_reply_repeat :
   simp [observeStart, start]
 
 /-- A completion observation leaves execution authority and its hold intact. -/
-public theorem completion_keeps_phase (phase : Phase) (observed : Completion.Evidenced.Observation Reference) :
+public theorem completion_keeps_phase (phase : Phase) (observed : Completion.Observation (Completion.Evidenced.Decision Reference)) :
     phase.advance (.completion observed) = phase := by
   cases phase <;> rfl
 

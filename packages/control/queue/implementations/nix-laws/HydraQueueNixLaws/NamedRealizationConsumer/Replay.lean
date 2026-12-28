@@ -52,7 +52,7 @@ open Hydra.Agent.ExecutionAuthority.Worker.Report
 open Relation
 
 local notation "Native" => Worker UInt64 UInt64 String Hydra.Store.Realization.Bundle
-local notation "State" => GrantRecovery.State UInt64 UInt64 String
+local notation "State" => GrantRecovery.State UInt64 UInt64 String Outcome
 
 variable {worker : Native} {h : Control.DispatchHandle} {e : Control.Evidence}
     {r : Authorized.ResolveResult} {s t u v : World}

@@ -39,30 +39,6 @@ private theorem bind_ok {α β} {x : Except String α} {f : α → Except String
     (ok : (x >>= f) = .ok y) : ∃ a, x = .ok a ∧ f a = .ok y := by
   cases x <;> simp_all [bind, Except.bind]
 
--- Keep a reversed prefix for the selection pass. The final charge pass
--- can stop when its parallel stream ends, so also check early returns.
-private theorem loop_inv {α β} {xs : Array α} {z b : β}
-    {f : α → β → Except String (ForInStep β)} (P : List α → β → Prop)
-    (init : P [] z)
-    (step : ∀ x ∈ xs, ∀ u v past, f x u = .ok v → P past u →
-      match v with
-      | .yield w => P (x :: past) w
-      | .done w => P xs.toList.reverse w)
-    (ok : forIn xs z f = .ok b) : P xs.toList.reverse b := by
-  rw [← Array.forIn_toList] at ok
-  suffices go : ∀ l : List α, ∀ u past, l.reverse ++ past = xs.toList.reverse →
-      P past u → forIn l u f = .ok b → P xs.toList.reverse b from go _ z [] (by simp) init ok
-  intro l
-  induction l with
-  | nil => intro u past order prior ret; cases ret; simpa [← order] using prior
-  | cons x xs ih =>
-    intro u past order prior ret; rw [List.forIn_cons] at ret
-    obtain ⟨v, one, rest⟩ := bind_ok ret
-    have next := step x (by rw [← Array.mem_toList_iff, ← List.mem_reverse, ← order]; simp) u v past one prior
-    cases v with
-    | yield w => exact ih w (x :: past) (by simpa using order) next rest
-    | done => cases rest; exact next
-
 /-- The bound covers the entire increment over the measured duration.
 A missing increment or a zero duration supplies no such observation. -/
 public def Bounds (p : Point) (rate : Nat) : Prop :=
@@ -125,12 +101,10 @@ public def ComparableCpu (grid : Grid) (series : Series) (recording : Recording)
 private theorem check_cpu (grid : Grid) (series : Series) (offer : Offer)
     (recording : Recording) (acq : Nat) (metric : series.metric = .cpuMilli) :
     let source := recording.profile
-    checkMeasurement grid.clock series offer.observation
-      ⟨source.citation, none, some source.execution, acq, source.points,
-        source.clock, source.scope, source.kind⟩ = .ok () ↔ ComparableCpu grid series recording := by
+    checkMeasurement grid.clock series offer.observation (.native source acq) = .ok () ↔ ComparableCpu grid series recording := by
   have clocks (a b : Clock) : (a == b) = true ↔ a = b := by cases a <;> cases b <;> decide
   have domains (a b : Domain) : (a == b) = true ↔ a = b := by cases a <;> cases b <;> decide
-  simp only [checkMeasurement, ComparableCpu, metric, clocks, domains]
+  simp only [checkMeasurement, Profile.native, ComparableCpu, metric, clocks, domains]
   cases grid.clock <;> cases recording.profile.clock <;>
     cases series.measurement <;> cases recording.profile.scope <;>
     simp [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
@@ -143,9 +117,7 @@ private theorem Offer.recorded_value_iff (offer : Offer) (grid : Grid) (recordin
     (target : series.worker = offer.selection.worker) (valid : slot < series.held.size) :
     (offer.recordedCharges grid recording acq series)[slot]? = some (.ok value) ↔
     let source := recording.profile
-    checkMeasurement grid.clock series offer.observation
-      ⟨source.citation, none, some source.execution, acq, source.points,
-        source.clock, source.scope, source.kind⟩ = .ok () ∧
+    checkMeasurement grid.clock series offer.observation (.native source acq) = .ok () ∧
       estimate source.points (fun p => pointValue p series.metric)
         (offer.offsetUsec + recording.offsetUsec) (slot * grid.slotUsec) grid.slotUsec =
         some value := by
@@ -153,7 +125,10 @@ private theorem Offer.recorded_value_iff (offer : Offer) (grid : Grid) (recordin
   simp only [Offer.recordedCharges, seriesCharges, target, bne_self_eq_false, Bool.false_eq_true, ite_false]
   cases checkMeasurement _ _ _ _ with
   | error => simp [valid]
-  | ok => simp only [sweep_eq_map, Array.getElem?_map, Array.getElem?_range, valid, ite_true, Option.map_some, true_and]; split <;> simp_all
+  | ok =>
+    simp only [Profile.native, sweep_eq_map, Array.getElem?_map, Array.getElem?_range,
+      valid, ite_true, Option.map_some, true_and]
+    split <;> simp_all
 
 /-- At the target worker, a successful CPU cell in the projector's
 series is exactly a compatible measurement and a known estimate at
@@ -209,21 +184,12 @@ public theorem Offer.aligned {series : Series} {i n : Nat}
     (locality : series.worker = offer.selection.worker)
     (measured : (offer.recordedCharges grid r acq series)[i]? = some (.ok n)) :
     offer.offsetUsec + r.offsetUsec ≤ i * grid.slotUsec := by
-  simp only [Offer.recordedCharges, seriesCharges, locality, bne_self_eq_false, Bool.false_eq_true,
-    ite_false] at measured
-  generalize checkMeasurement _ _ _ _ = check at measured
-  cases check with
-  | error => simp [Array.getElem?_replicate] at measured
-  | ok =>
-    simp only [sweep_eq_map, Array.getElem?_map, Array.getElem?_range] at measured
-    split at measured
-    · simp only [Option.map_some] at measured
-      split at measured
-      · rename_i eq; exact ((estimate_eq_some_iff ..).mp eq).2.1
-      · cases measured
-    · contradiction
-
-variable {cfg : Config} {history : Array Recording} {out : Report}
+  have valid : i < series.held.size := by
+    have h := (Array.getElem?_eq_some_iff.mp measured).choose
+    simp only [Offer.recordedCharges, seriesCharges, locality, bne_self_eq_false, Bool.false_eq_true,
+      ite_false] at h
+    split at h <;> simpa [sweep_eq_map] using h
+  exact ((estimate_eq_some_iff ..).mp ((offer.recorded_value_iff grid r acq series i n locality valid).mp measured).2).2.1
 
 end Lag
 end Hydra.Scheduler.RecordingForecast
@@ -237,16 +203,26 @@ do not authenticate the records or establish their availability at the cut. -/
 
 namespace Hydra.Usage.PhaseRecording
 
-variable {s : Selection} {h k : Array Recording} {cut : Nat} {r : Recording}
+variable {s : Selection} {h : Array Recording} {cut : Nat} {r : Recording}
 
 /-- A unique citation in the supplied history is necessary before checking
 the selected occurrence. A second candidate cannot be filtered out by age,
 worker, kind or execution to restore uniqueness. -/
 public theorem select_ok_iff :
-    s.select h cut = .ok r ↔
+    s.select (byCitation h) cut = .ok r ↔
     h.filter (·.profile.citation == s.profile) = #[r] ∧ s.check r cut = .ok () := by
-  unfold Selection.select; generalize h.filter _ = a
-  rcases a with ⟨_ | ⟨a, _ | ⟨b, xs⟩⟩⟩
+  have groups : (byCitation h).rows.get[s.profile]?.getD [] =
+      (h.filter (·.profile.citation == s.profile)).toList := by
+    simp only [byCitation, Thunk.get, List.groupByKey, Array.toList_filter]
+    induction h.toList with
+    | nil => simp
+    | cons x xs ih =>
+      by_cases eq : x.profile.citation = s.profile <;>
+        simp [Std.HashMap.getElem?_alter, eq, ih]
+  unfold Selection.select
+  rw [groups, ← Array.toList_inj]
+  generalize (h.filter _).toList = a
+  rcases a with _ | ⟨a, _ | ⟨b, xs⟩⟩
   · exact iff_of_false (by intro h; cases h) (by simp)
   · change (s.check a cut >>= fun _ => pure a) = .ok r ↔ _
     cases e : s.check a cut <;> simp [bind, Except.bind, pure, Except.pure] <;> grind
@@ -258,12 +234,12 @@ namespace Hydra.Scheduler.RecordingForecast
 open Hydra.Usage.PhaseRecording
 
 section Selection
-variable {cfg : Config} {h k : Array Recording} {acq : Nat} {out : Report}
+variable {cfg : Config} {h : History} {acq : Nat} {out : Report}
 
 private theorem missing_keep {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
     {rows : Array CommonDimensions.Row} (bad : ∃ row ∈ rows, ∀ i : Nat, row[i]?.join = none)
     (dims : Array (CommonDimensions.Dimension α)) (workers : Array String) :
-    CommonDimensions.keep workers dims rows = #[] := by
+    (CommonDimensions.keep workers dims rows).indices = #[] := by
   obtain ⟨row, mem, gap⟩ := bad
   refine Array.eq_empty_iff_forall_not_mem.mpr fun i kept => ?_
   obtain ⟨_, _, _, _, ⟨_, all⟩, _⟩ := (CommonDimensions.mem_keep_iff ..).mp kept
@@ -278,29 +254,14 @@ public theorem project_missing {offer : Offer} {reason : String}
     (done : project cfg h acq = .ok out) :
     out.report.resources = #[] ∧ out.report.offers = #[] := by
   unfold project at done
-  obtain ⟨_, _, loop⟩ := bind_ok done; obtain ⟨rows, filled, finish⟩ := bind_ok loop
-  let Missing (rs : Array CommonDimensions.Row) := ∃ row ∈ rs, ∀ i : Nat, row[i]?.join = none
-  have bad : Missing rows.1 := by
-    suffices all : offer ∈ cfg.offers.toList.reverse → Missing rows.1 from all (by simpa)
-    refine loop_inv (fun past z => offer ∈ past → Missing z.1) (by simp) ?_ filled
-    intro x _ u v past one prior; dsimp only at one
-    cases selected : x.selection.select h cfg.cutMs with
-    | error =>
-      rw [selected] at one; cases one
-      refine fun _ => ⟨_, Array.mem_push.mpr (.inr rfl), fun i => ?_⟩
-      simp [Array.getElem?_replicate]; split <;> rfl
-    | ok =>
-      rw [selected] at one; obtain ⟨_, _, one⟩ := bind_ok one
-      split at one <;> obtain ⟨_, _, last⟩ := bind_ok one <;> cases last <;>
-      · refine fun present => ?_
-        rcases List.mem_cons.mp present with rfl | mem
-        · rw [failed] at selected; contradiction
-        · obtain ⟨row, hm, gap⟩ := prior mem; exact ⟨row, Array.mem_push.mpr (.inl hm), gap⟩
-  obtain ⟨base, filledBase, final⟩ := bind_ok finish
-  have empty : base.2 = #[] := by
-    refine loop_inv (fun _ z => z.2 = #[]) rfl ?_ filledBase
-    rintro ⟨col, i⟩ _ u v past one prior; simp [missing_keep bad] at one; cases one; exact prior
-  simp only [missing_keep bad] at final; cases final; exact ⟨empty, rfl⟩
+  obtain ⟨_, _, finish⟩ := bind_ok done
+  have bad (cols : Array Column) : ∃ row ∈
+      (cfg.offers.map (projectOffer cfg h acq cfg.grid.destinations cols)).map Estimate.row,
+      ∀ i : Nat, row[i]?.join = none := by
+    refine ⟨_, Array.mem_map.mpr ⟨_, Array.mem_map.mpr ⟨offer, member, rfl⟩, rfl⟩, fun i => ?_⟩
+    simp [projectOffer, failed, Array.getElem?_replicate]; split <;> rfl
+  simp only [missing_keep (bad _), Array.mapM_empty] at finish
+  cases finish; exact ⟨rfl, rfl⟩
 
 end Selection
 
@@ -388,7 +349,7 @@ to have exactly the slot rate, without rounding. The statement concerns
 the series before common dimensions or held load enter the comparison. -/
 public theorem Offer.cpu_bound {offer : Offer} {recording : Recording}
     {history : Array Recording} {cut : Nat}
-    (chosen : offer.selection.select history cut = .ok recording)
+    (chosen : offer.selection.select (byCitation history) cut = .ok recording)
     (grid : Grid) (acquired : Nat) (series : Series)
     (target : series.worker = offer.selection.worker) (metric : series.metric = .cpuMilli)
     (aligned : offer.offsetUsec + recording.offsetUsec = 0)
@@ -441,7 +402,7 @@ open Hydra.Usage.PhaseRecording Hydra.Usage.PhaseProfile
 
 variable {cfg : Config} {history : Array Recording} {historyReadAtMs comparisonAtMs : Nat}
   {mode : Coverage} {snapshot : Snapshot} {inc : Snapshot.Plan}
-  {request alternative : String} {r : RetainedCpu}
+  {request alternative : String} {r : RetainedCpu} {replay : CpuReplay}
 
 private theorem success {ε α} {x : Except ε α} {y : α}
     (ok : x.toOption = some y) : x = .ok y := by
@@ -452,16 +413,18 @@ public theorem RetainedCpu.rate_index {slot n : Nat} (ok : r.rate? slot = some n
     ∃ j, r.hardDimensions ≤ j ∧ ∃ h : j < r.projection.resources.size,
       r.projection.resources[j].name = PhaseTelemetry.name r.series.worker .cpuMilli slot ∧
       r.alternative.charges[j]? = some n := by
-  simp [RetainedCpu.rate?, Option.bind_eq_some_iff] at ok
+  have idx (name : String) : r.index[name]?.map (·.2) = r.projection.resources.findIdx? (·.name == name) := by
+    simp only [r.indexed, resourceIndex, Array.findIdx?_eq_fst_find?_zipIdx, Array.getElem?_firstByKey]
+  simp [RetainedCpu.rate?, idx, Option.bind_eq_some_iff] at ok
   obtain ⟨j, found, after, value⟩ := ok; obtain ⟨h, name, _⟩ := Array.findIdx?_eq_some_iff_getElem.mp found
   exact ⟨j, after, h, beq_iff_eq.mp name, value⟩
 
 /-- The CPU read belongs to the selected history and to an actual
 alternative of the prepared comparison, with the exact hard prefix. -/
 public theorem retainedCpu_source
-    (ok : retainedCpu? cfg history historyReadAtMs mode snapshot inc
-      comparisonAtMs request alternative = some r) :
-    ∃ feed comparison job, project cfg history historyReadAtMs = .ok feed ∧
+    (prepared : replayCpu cfg history historyReadAtMs mode snapshot inc comparisonAtMs = some replay)
+    (ok : replay.retainedCpu? request alternative = some r) :
+    ∃ feed comparison job, project cfg (byCitation history) historyReadAtMs = .ok feed ∧
       feed.checkCoverage mode = .ok () ∧
       PhaseAdvice.prepare snapshot inc (feed.report.forecast snapshot.id (some comparisonAtMs)) =
         .ok comparison ∧ comparison.projection = some r.projection ∧
@@ -471,32 +434,39 @@ public theorem retainedCpu_source
       r.offer ∈ cfg.offers ∧ r.offer.request = request ∧ r.offer.alternative = alternative ∧
       r.offer.selection.worker = r.alternative.machine ∧
       r.offer.selection.kind = job.kind ∧
-      r.offer.selection.select history cfg.cutMs = .ok r.recording ∧
+      r.offer.selection.select (byCitation history) cfg.cutMs = .ok r.recording ∧
       r.series ∈ cfg.grid.series ∧ r.series.worker = r.offer.selection.worker ∧
       r.series.metric = .cpuMilli ∧ r.offer.offsetUsec + r.recording.offsetUsec = 0 ∧
       r.series.held.size = cfg.grid.slots ∧ 0 < cfg.grid.slots ∧
       (r.recording.profile.points.toList.map Point.runningUsec).sum =
-        cfg.grid.slots * cfg.grid.slotUsec := by
-  simp [retainedCpu?, Option.bind_eq_some_iff] at ok
-  obtain ⟨feed, projected, coverage, cmp, prepared, projection, issued, job, found, alt, placed,
-    offer, matched, row, selected, series, localSeries, aligned, slots, span, _, rfl⟩ := ok
+        cfg.grid.slots * cfg.grid.slotUsec ∧
+      ∀ i < cfg.grid.slots, ∃ n, r.rate? i = some n ∧
+        (r.offer.recordedCharges cfg.grid r.recording historyReadAtMs r.series)[i]? = some (.ok n) := by
+  simp [replayCpu, Option.bind_eq_some_iff, -Array.size_range] at prepared
+  obtain ⟨feed, projected, coverage, cmp, ready, projection, issued, rfl⟩ := prepared
+  simp [Array.getElem?_firstByKey, Array.find?_map, Option.bind_eq_some_iff, -Array.size_range] at ok
+  obtain ⟨job, found, alt, placed, offer, matched, row, selected, series, localSeries,
+    aligned, slots, span, cells, rfl⟩ := ok
   have covered : feed.checkCoverage mode = .ok () := by
     cases h : feed.checkCoverage mode <;> simp [h, Except.isOk, Except.toBool] at coverage ⊢
   have jobId := Array.find?_some found; have altId := Array.find?_some placed
   have bound := Array.find?_some matched; have target := Array.find?_some localSeries
-  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at jobId altId bound target
-  exact ⟨feed, cmp, job, success projected, covered, success prepared, issued,
+  simp at jobId altId bound target
+  refine ⟨feed, cmp, job, success projected, covered, success ready, issued,
     Array.mem_of_find?_eq_some found, jobId, Array.mem_of_find?_eq_some placed, altId, rfl,
-    Array.mem_of_find?_eq_some matched, bound.1.1.1, bound.1.1.2, bound.1.2, bound.2,
+    Array.mem_of_find?_eq_some matched, bound.1, bound.2.1, bound.2.2.1, bound.2.2.2,
     success selected, Array.mem_of_find?_eq_some localSeries, target.1, target.2, by simp [aligned],
-    slots.1, slots.1 ▸ slots.2, slots.1 ▸ span⟩
+    slots.1, slots.1 ▸ slots.2, slots.1 ▸ span, fun i hi => ?_⟩
+  obtain ⟨n, actual, good⟩ := (Option.any_eq_true ..).mp (cells i (by simpa [slots.1] using hi))
+  obtain ⟨e, entry, known⟩ := Option.bind_eq_some_iff.mp (beq_iff_eq.mp good)
+  exact ⟨n, actual, entry.trans (congrArg some (success known))⟩
 
 /-- Every checked slot survives at exactly the local recorded rate. The
 area of the retained series bounds the CPU charge on the recovered scope
 of this recording. The same peak rates may describe different totals. -/
 public theorem retainedCpu_bound
-    (ok : retainedCpu? cfg history historyReadAtMs mode snapshot inc
-      comparisonAtMs request alternative = some r) :
+    (prepared : replayCpu cfg history historyReadAtMs mode snapshot inc comparisonAtMs = some replay)
+    (ok : replay.retainedCpu? request alternative = some r) :
     ∃ scope used, ∃ rate : Nat → Nat,
       r.recording.profile.scope = some scope ∧
       r.recording.profile.cpuFor scope .elapsed r.offer.selection.execution r.offer.selection.kind
@@ -504,25 +474,17 @@ public theorem retainedCpu_bound
       (∀ i < cfg.grid.slots, r.rate? i = some (rate i) ∧
         (r.offer.recordedCharges cfg.grid r.recording historyReadAtMs r.series)[i]? = some (.ok (rate i))) ∧
       used * 1000 ≤ ∑ i ∈ Finset.range cfg.grid.slots, rate i * cfg.grid.slotUsec := by
-  simp [retainedCpu?, Option.bind_eq_some_iff, -Array.size_range] at ok
-  obtain ⟨_, _, _, _, _, projection, _, _, _, alt, _, offer, _, row, selected, series, localSeries,
-    aligned, slots, span, cells, rfl⟩ := ok
-  let result : RetainedCpu := ⟨offer, row, series, projection, alt, snapshot.resources.size⟩
-  let rate := fun i => (result.rate? i).getD 0
-  have target := Array.find?_some localSeries; simp only [Bool.and_eq_true, beq_iff_eq] at target
-  have checked (i) (hi : i < series.held.size) :
-      result.rate? i = some (rate i) ∧
-      (offer.recordedCharges cfg.grid row historyReadAtMs series)[i]? = some (.ok (rate i)) := by
-    obtain ⟨n, actual, good⟩ := (Option.any_eq_true ..).mp (cells i (by simpa using hi))
-    have eq : rate i = n := by change result.rate? i = some n at actual; simp [rate, actual]
-    obtain ⟨e, entry, known⟩ := Option.bind_eq_some_iff.mp (beq_iff_eq.mp good)
-    rw [eq]; exact ⟨actual, entry.trans (congrArg some (success known))⟩
-  obtain ⟨scope, used, scopeEq, cpu, le, _⟩ := Offer.cpu_bound (offer := offer)
-    (success selected) cfg.grid historyReadAtMs series target.1 target.2 (by simp [aligned]) span
-    slots.2 rate (fun i hi => (checked i hi).2)
-  rw [← slots.1]; exact ⟨scope, used, rate, scopeEq, cpu, checked, le⟩
-
-open Hydra.Usage.PhaseSampler Hydra.Usage.PhaseAccounting
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, selected, _, target, metric,
+    aligned, slots, positive, span, cells⟩ := retainedCpu_source prepared ok
+  let rate := fun i => (r.rate? i).getD 0
+  have checked (i) (hi : i < cfg.grid.slots) : r.rate? i = some (rate i) ∧
+      (r.offer.recordedCharges cfg.grid r.recording historyReadAtMs r.series)[i]? = some (.ok (rate i)) := by
+    obtain ⟨n, actual, present⟩ := cells i hi
+    simp [rate, actual, present]
+  rw [← slots] at positive span checked ⊢
+  obtain ⟨scope, used, scopeEq, cpu, le, _⟩ := Offer.cpu_bound selected cfg.grid historyReadAtMs
+    r.series target metric aligned span positive rate (fun i hi => (checked i hi).2)
+  exact ⟨scope, used, rate, scopeEq, cpu, checked, le⟩
 
 end RetainedCpu
 end Hydra.Scheduler.RecordingForecast

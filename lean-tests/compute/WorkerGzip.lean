@@ -68,10 +68,10 @@ private def server (grant : DispatchHandle) (managedReads : IO.Ref Nat) : _root_
     let answer ← match command with
       | .scan .. => pure (Managed.Result.scan #[])
       | .claim h _ _ => do
-        require (h.request == grant.key.request && h.descriptor == grant.dispatch.descriptor) "wrong claim"
+        require (h == grant) "wrong claim"
         pure .acquired
       | .read h => do
-        require (h.request == grant.key.request && h.descriptor == grant.dispatch.descriptor) "wrong readback"
+        require (h == grant) "wrong readback"
         managedReads.modify (· + 1)
         let evidence := String.join (List.replicate 120 "checked retained execution result ")
         pure (.read (some ("different-boundary", "1-1-0", some evidence)))

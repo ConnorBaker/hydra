@@ -6,7 +6,7 @@ public import HydraStoreApi.NamedReceipt.Report
 public import HydraWorker.LaunchDescriptor.Core
 import HydraSqlApi.Identifier
 import HydraSqlApi.Reply
-import HydraWorker.LaunchDescriptor.NamedCapacity
+public import HydraWorker.LaunchDescriptor.NamedCapacity
 
 /-! One protected order, provisioned independently at both endpoints.
 The issuer authenticates the complete source report and the join from
@@ -50,9 +50,6 @@ structure Order where
   receipt : Json
   deriving ToJson, FromJson, BEq
 
-/-- Wire-format alias for `Order` across JSON and gRPC boundaries. -/
-public abbrev OrderWire := Order
-
 /-- Only observation carries a known receiver reference. -/
 inductive Action where
   | probe
@@ -91,21 +88,21 @@ private def parseDecimalNat (text : String) : Option Nat :=
 
 /-- Validated delivery order with parsed numeric identifiers, exact launch
 selection and decoded source retention claim. -/
-public structure CheckedOrder where
+structure CheckedOrder (order : Order) where
+  private mk ::
   history : Hydra.Hex.HexDigest 32
   scope : Hydra.Hex.HexDigest 32
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
-  assignment : Nat
-  claimant : UInt64
-  descriptor : String
+  handle : Agent.Control.DispatchHandle
+  /-- Inner launch selection, not the outer resource demand in the dispatch. -/
+  launch : String
   work : Agent.LaunchDescriptor.Expected
+  bound : handle.descriptor = order.descriptor
+  interpreted : Agent.LaunchDescriptor.NamedCapacity.interpret handle.descriptor = .ok (launch, work)
   claim : Claim
 
 /-- Validate the wire order and return its parsed typed fields, exact launch
 selection and decoded source retention claim. -/
-public def Order.validate (order : Order) : Except String CheckedOrder := do
+def Order.validate (order : Order) : Except String (CheckedOrder order) := do
   unless !order.receiver.trimAscii.isEmpty && !order.receiver.contains '\x00' &&
       order.directory.startsWith "/" && !order.directory.contains '\x00' do
     throw "invalid named delivery identity"
@@ -119,22 +116,14 @@ public def Order.validate (order : Order) : Except String CheckedOrder := do
     let claim ← decode order.receipt order.source
     unless claim.source.key == s!"named-{order.history}-{order.request}-{order.generation}" do
       throw "delivery source does not match the named grant"
-    let (descriptor, work) ← Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor
-    unless work.originStore.isSome && work.targetStore.isSome && work.storeDir.isSome &&
-        work.outputPath.all (· == claim.root.path) do
-      throw "expected an exact named selection for the retained output"
-    return {
-      history := ⟨order.history, h.1⟩
-      scope := ⟨order.scope, h.2⟩
-      request
-      generation
-      operation
-      assignment
-      claimant
-      descriptor
-      work
-      claim
-    }
+    match interpreted : Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor with
+    | .error e => throw e
+    | .ok (launch, work) =>
+      unless work.originStore.isSome && work.targetStore.isSome && work.storeDir.isSome &&
+          work.outputPath.all (· == claim.root.path) do
+        throw "expected an exact named selection for the retained output"
+      return ⟨⟨order.history, h.1⟩, ⟨order.scope, h.2⟩,
+        ⟨⟨request, generation⟩, operation, claimant, assignment, order.descriptor⟩, launch, work, rfl, interpreted, claim⟩
   else
     throw "invalid named delivery identity"
 

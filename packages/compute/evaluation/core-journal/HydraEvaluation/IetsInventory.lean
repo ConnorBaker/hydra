@@ -4,6 +4,7 @@ public import HydraEvaluationApi.Journal
 public import HydraEvaluation.IetsGeometry
 public import Lean.Data.Json
 public import Mathlib.Data.Set.Basic
+import Std.Data.HashSet
 
 /-!
 # Structural observations from a pinned Iets worker
@@ -41,6 +42,19 @@ public structure Request (geometry : Geometry) where
   /-- The queried branch, expressed as separate attribute names. -/
   path : List String
 
+/-- At the last branch before the split, the worker sends only children
+whose partition owner is this worker. At other branches an emitted inventory
+enumerates every child. -/
+public def Request.coversChild {g : Geometry} (r : Request g) (child : String) : Bool :=
+  g.count == 1 || r.path.length + 1 != g.depth.toNat || g.owner (r.path ++ [child]) == r.chunk
+
+-- Stop on the first invalid child, in collector order. Only force this
+-- index when checking a journal or querying a branch, not at capture.
+private def Request.addChild {g : Geometry} (r : Request g) (seen : Std.HashSet String)
+    (child : String) : Except String (Std.HashSet String) :=
+  let pair := seen.containsThenInsert child
+  if pair.1 || !r.coversChild child then .error child else .ok pair.2
+
 /-- A branch inventory interpreted at the request to which it replied. -/
 public structure Frame (geometry : Geometry) where
   private mk ::
@@ -48,6 +62,41 @@ public structure Frame (geometry : Geometry) where
   request : Request geometry
   /-- The actual observed child names in the scope of this frame. -/
   children : Array String
+  private index : Thunk (Except String (Std.HashSet String))
+  private exactIndex : index.get = children.foldlM request.addChild {}
+
+/-- First duplicate or out-of-slice child, if any. -/
+public def Frame.invalidChild? {g : Geometry} (frame : Frame g) : Option String :=
+  match frame.index.get with
+  | .error child => some child
+  | .ok _ => none
+
+/-- Even a malformed standalone frame retains the original membership semantics. -/
+public def Frame.hasChild {g : Geometry} (frame : Frame g) (child : String) : Bool :=
+  match frame.index.get with
+  | .ok children => children.contains child
+  | .error _ => frame.children.contains child
+
+private theorem Frame.hasChild_iff {g : Geometry} (frame : Frame g) (child : String) :
+    frame.hasChild child = true ↔ child ∈ frame.children := by
+  have mem (xs : List String) (seen found : Std.HashSet String)
+      (ok : xs.foldlM frame.request.addChild seen = .ok found) :
+      child ∈ found ↔ child ∈ seen ∨ child ∈ xs := by
+    induction xs generalizing seen with
+    | nil => cases ok; simp
+    | cons x xs ih =>
+      simp only [List.foldlM_cons, Request.addChild, Std.HashSet.containsThenInsert_snd] at ok
+      split at ok
+      · cases ok
+      · rw [ih (seen.insert x) ok]
+        simp only [Std.HashSet.mem_insert, beq_iff_eq, List.mem_cons]
+        rw [eq_comm (a := x), or_assoc, or_left_comm]
+  unfold hasChild
+  split
+  · rename_i found eq
+    rw [frame.exactIndex, ← Array.foldlM_toList] at eq
+    simpa [← Std.HashSet.mem_iff_contains] using mem _ _ _ eq
+  · simp
 
 private structure BranchFrame where
   attrPath : List String
@@ -69,7 +118,7 @@ private def decodeBranch {geometry : Geometry} (request : Request geometry) (fra
     throw "Iets response mixes a branch inventory with a job or diagnostic"
   let parsed : BranchFrame ← fromJson? frame
   unless parsed.attrPath == request.path do throw "Iets inventory answers a different branch"
-  return ⟨request, parsed.attrs⟩
+  return ⟨request, parsed.attrs, ⟨fun _ => parsed.attrs.foldlM request.addChild {}⟩, rfl⟩
 
 /-- Decode a private worker response under its outstanding branch command.
 Job rows, diagnostics, and worker control responses supply no inventory. -/
@@ -95,16 +144,9 @@ public def decodeCollector {geometry : Geometry} (request : Request geometry) (p
     throw "Iets collector inventory version or partition disagrees with its binding"
   return some (← decodeBranch request frame)
 
-/-- At the last branch before the split, the worker sends only children
-whose partition owner is this worker. At other branches an emitted inventory
-enumerates every child. -/
-public def Frame.coversChild {geometry : Geometry} (frame : Frame geometry) (child : String) : Bool :=
-  geometry.count == 1 || frame.request.path.length + 1 != geometry.depth.toNat ||
-    geometry.owner (frame.request.path ++ [child]) == frame.request.chunk
-
 private def includesSharedChildren {geometry : Geometry} (reported compared : Frame geometry) : Bool :=
   reported.children.all fun child =>
-    !(reported.coversChild child && compared.coversChild child) || compared.children.contains child
+    !(reported.request.coversChild child && compared.request.coversChild child) || compared.hasChild child
 
 /-- Compare child membership where both frames enumerate it. The caller
 compares frames for the same branch of one accepted evaluation. -/
@@ -117,7 +159,7 @@ public def Frame.excludes {geometry : Geometry} (frame : Frame geometry) (target
   if frame.request.path.isPrefixOf target then
     match target.drop frame.request.path.length with
     | [] => false
-    | child :: _ => frame.coversChild child && !frame.children.contains child
+    | child :: _ => frame.request.coversChild child && !frame.hasChild child
   else false
 
 /-- The requested descendants justified by this structural observation. -/
@@ -134,33 +176,28 @@ segmented path preserved. -/
 public theorem Frame.excludes_elim {geometry : Geometry} (frame : Frame geometry) (target : List String)
     (excluded : frame.excludes target = true) :
     ∃ child suffix, target = frame.request.path ++ (child :: suffix) ∧
-      frame.coversChild child = true ∧ child ∉ frame.children := by
+      frame.request.coversChild child = true ∧ child ∉ frame.children := by
   unfold excludes at excluded
   split at excluded
   · rename_i prefixCheck
-    have pathPrefix : frame.request.path <+: target := List.isPrefixOf_iff_prefix.mp prefixCheck
-    have joined : frame.request.path ++ target.drop frame.request.path.length = target := calc
-      _ = target.take frame.request.path.length ++ target.drop frame.request.path.length :=
-        congrArg (· ++ target.drop frame.request.path.length) (List.prefix_iff_eq_take.mp pathPrefix)
-      _ = target := List.take_append_drop _ _
-    cases suffix : target.drop frame.request.path.length with
-    | nil => simp [suffix] at excluded
-    | cons child rest =>
-      rw [suffix] at excluded joined
-      have checked := Bool.and_eq_true_iff.mp excluded
-      exact ⟨child, rest, joined.symm, checked.1, by simpa using checked.2⟩
+    obtain ⟨rest, rfl⟩ := List.isPrefixOf_iff_prefix.mp prefixCheck
+    cases rest with
+    | nil => simp at excluded
+    | cons child suffix =>
+      simp only [List.drop_left, Bool.and_eq_true] at excluded
+      exact ⟨child, suffix, rfl, excluded.1, by rw [← hasChild_iff]; simpa using excluded.2⟩
   · contradiction
 
 /-- Agreement between the emitted slice and the actual child names in the
 observed branch. A trusted, same-invocation Iets worker supplies this premise. -/
 public def Frame.Represents {geometry : Geometry} (frame : Frame geometry) (actualChildren : Set String) : Prop :=
-  ∀ child, frame.coversChild child = true → (child ∈ frame.children ↔ child ∈ actualChildren)
+  ∀ child, frame.request.coversChild child = true → (child ∈ frame.children ↔ child ∈ actualChildren)
 
 /-- A single worker owns every child, including at the configured split depth. -/
 public theorem Frame.Represents.mem_iff {geometry : Geometry} {frame : Frame geometry}
     {actual : Set String} (faithful : frame.Represents actual) (one : geometry.count = 1)
     (child : String) : child ∈ frame.children ↔ child ∈ actual :=
-  faithful child (by simp [Frame.coversChild, one])
+  faithful child (by simp [Request.coversChild, one])
 
 /-- Structural coverage entails a genuinely missing segment under the
 enumerated branch. In particular a job below the queried path would

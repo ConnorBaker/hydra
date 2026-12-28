@@ -27,12 +27,18 @@ private def collectCatalogRuns (service : Service) (maxPages : Nat := 64) :
     | _ => break
   return runs
 
+private def active? (work : Work) : Option (Status × Option PendingReason) := do
+  let status ← work.status
+  guard (status == .pending || status == .running)
+  let reason := match work.grant with
+    | some g => some (PendingReason.heldGrant g.claimant g.assignment)
+    | none => if status == .pending then some .awaitingEvaluator else none
+  return (status, reason)
+
 /-- Serve read-only `ParityQuery` requests against any existing `Service`
 without altering its authority or storage model. -/
 public def readParity (service : Service) (storeDir : String := "/nix/store") :
-    ParityQuery → IO ParityResponse :=
-  let src : ParityReadSource :=
-    ⟨service.list, service.read, service.history, service.run, service.operations, service.catalog⟩
+    (q : ParityQuery) → IO (QueryResult q.projection.Payload) :=
   let overlay : ParityReadOverlay := {
     storeDir
     includeBuildPendingReasons := false
@@ -41,56 +47,44 @@ public def readParity (service : Service) (storeDir : String := "/nix/store") :
       for run in ← collectCatalogRuns service do
         if run.project == p && run.name == n && run.handle.epoch == some e && run.handle.id == id then
           for b in run.builds do
-            match b.work.status with
-            | some .pending | some .running =>
-              match b.work.grant with
-              | some g => reasons := reasons.push (.heldGrant g.claimant g.assignment)
-              | none =>
-                if b.work.status == some .pending then
-                  reasons := reasons.push .awaitingEvaluator
-            | _ => pure ()
+            if let some (_, some reason) := active? b.work then reasons := reasons.push reason
       return reasons
     globalQueue? := some fun ops => do
       let mut entries := activeJobsetQueueEntries ops
-      for run in ← collectCatalogRuns service do
-        if let some ep := run.handle.epoch then
-          for b in run.builds do
-            match b.work.status with
-            | some .pending | some .running =>
-              let st : Status := if b.work.status == some .pending then .pending else .running
-              let reason : Option PendingReason := match b.work.grant with
-                | some g => some (.heldGrant g.claimant g.assignment)
-                | none => if st == .pending then some .awaitingEvaluator else none
-              let pos := b.work.proposal.map (·.position) |>.getD (entries.size + 1)
-              unless entries.any (fun e => e.project == run.project && e.name == run.name &&
-                  e.epoch == ep && e.runId == run.handle.id && e.selection == b.selection) do
-                entries := entries.push {
-                  position := pos, project := run.project, name := run.name
-                  epoch := ep, runId := run.handle.id, selection := b.selection
-                  status := st, priority := 0, pendingReason := reason }
-            | _ => pure ()
+      let runs ← collectCatalogRuns service
+      let mut seen : Std.HashSet InputKey := if runs.isEmpty then {} else
+        entries.foldl (init := .emptyWithCapacity entries.size) fun keys e =>
+          keys.insert ⟨e.project, e.name, e.epoch, e.runId, e.selection⟩
+      for run in runs do
+        let some ep := run.handle.epoch | continue
+        for b in run.builds do
+          let some (status, pendingReason) := active? b.work | continue
+          let (duplicate, next) := seen.containsThenInsert ⟨run.project, run.name, ep, run.handle.id, b.selection⟩
+          seen := next
+          unless duplicate do
+            entries := entries.push {
+              position := b.work.proposal.elim (entries.size + 1) (·.position)
+              project := run.project, name := run.name, epoch := ep, runId := run.handle.id
+              selection := b.selection, status, priority := 0, pendingReason }
       let workers : Array WorkerHealth := match ops.realizationRoutes with
         | some routes =>
+          let checks := (ops.realizationChecks.getD #[]).lookupByKey RouteObservation.claimant routes.size
+          let holds := (ops.realizationHolds.getD #[]).lookupByKey RouteHold.claimant routes.size
+          let loads := (ops.realizationLoads.getD #[]).lookupByKey RouteLoad.claimant routes.size
           routes.map fun claimant =>
-            let alive := match (ops.realizationChecks.getD #[]).find? (·.claimant == claimant) with
-              | some ⟨_, .answered⟩ => true
-              | _ => false
-            let held := ((ops.realizationHolds.getD #[]).find? (·.claimant == claimant)).map (·.held) |>.getD 0
-            let (cpuLoadMilli, memoryBytes, lastHeartbeatMs) :=
-              match (ops.realizationLoads.getD #[]).find? (·.claimant == claimant) with
-              | some row =>
-                match row.sample with
-                | .recent last _ _ cpuMilli mem =>
-                  let bytes := mem.map fun | .charged b | .physicalFootprint b => b
-                  (some cpuMilli, bytes, some (Int.ofNat last))
-                | .stale last => (none, none, some (Int.ofNat last))
-                | .unavailable | .rejected => (none, none, none)
-              | none => (none, none, none)
+            let alive := (checks.get claimant).any (·.response == .answered)
+            let held := (holds.get claimant).elim 0 RouteHold.held
+            let (cpuLoadMilli, memoryBytes, lastHeartbeatMs) := match (loads.get claimant).map RouteLoad.sample with
+              | some (.recent last _ _ cpuMilli mem) =>
+                let bytes := mem.map fun | .charged b | .physicalFootprint b => b
+                (some cpuMilli, bytes, some (Int.ofNat last))
+              | some (.stale last) => (none, none, some (Int.ofNat last))
+              | _ => (none, none, none)
             { name := s!"claimant-{claimant}", role := .realization, alive
               activeBuilds := held, slots := 0, cpuLoadMilli, memoryBytes, lastHeartbeatMs }
         | none => workersOfMachines ops.machines
       return { paused := false, entries, workers }
   }
-  defaultParityQuery src overlay
+  defaultParityQuery service.toReads overlay
 
 end Hydra.Web.Jobsets.Remote

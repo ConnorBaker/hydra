@@ -117,7 +117,7 @@ private def replay (boundary : ExecutionBoundary.Boundary) (client : Nix.Client)
     boundary.managed fun _ => throw (IO.userError "unexpected execution")
   { adapter with recoverResult := some fun identity handle => do
       unless identity == adapter.identity handle do return none
-      let some report ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return none
+      let some report ← boundary.recoverResult handle | return none
       let some name := (System.FilePath.mk path).fileName | return none
       let doc := r#"{"version":4,"derivations":{"selected.drv":{"version":4,"system":"fixture","outputs":{"dev":{"path":"EXPECTED"}},"inputs":{"drvs":{},"srcs":[]}}}}"#
       let payload : NixExecutionBoundary.Result.Payload := ⟨doc.replace "EXPECTED" name, report⟩
@@ -155,7 +155,7 @@ private def checkRetirement {id : NamedRealizationConsumer.Identity}
     let wrong := { receipt with quiet := { quiet with identity } }
     require (NamedRetention.checkRetired target execution wrong).isNone "accepted a different occurrence"
   -- Replaying a previously successful call still needs a retired launch.
-  let changedJournal := { ledger.journal with read := fun _ _ => pure .claimed }
+  let changedJournal := { ledger.journal with read := fun _ => pure .claimed }
   let changedLedger := { ledger with journal := changedJournal }
   refuses (NamedRetention.readRetired changedLedger call) "expected a retired managed launch claim"
 
@@ -193,11 +193,11 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "missing successor grant")
   require (← store.authority.release prior.key 0) "missing unused predecessor settlement"
   let some dispatch ← store.authority.dispatch call.key | throw (IO.userError "missing dispatch")
-  let binding : ExecutionBoundary.Binding := ⟨call.key, dispatch⟩
+  let binding : Hydra.Agent.Control.DispatchHandle := ⟨call.key, dispatch⟩
   let boundary ← ExecutionBoundary.Boundary.openNew (dir / "boundary")
   boundary.pinLedger store.authority.lineage
   let execution := replay boundary client output
-  let .acquired ← managed.claim call.key dispatch (boundary.identity binding)
+  let .acquired ← managed.claim binding (boundary.identity binding)
     | throw (IO.userError "missing claim")
   let (registry, release) ← Retention.openLocal cmd client (dir / "pins") "local" "/nix/store"
   let retain := fun proposal ref => NamedRetention.retain ledger execution registry proposal ref
@@ -207,10 +207,10 @@ def main (args : List String) : IO Unit := do
   refuses (retain call none) "expected a successful named realization"
   let .committed ← store.authority.resolve call.key 4 1 .succeeded | throw (IO.userError "failed resolve")
   refuses (retain call none) "expected a retired managed launch claim"
-  let .claimed ← journal.retire call.key dispatch | throw (IO.userError "missing retirement")
+  let .claimed ← journal.retire binding | throw (IO.userError "missing retirement")
   refuses (retain call none) "expected a quiescent claim"
   let some quiet ← boundary.retire binding | throw (IO.userError "missing drain evidence")
-  require (← managed.recordQuiet call.key dispatch quiet) "missing durable drain"
+  require (← managed.recordQuiet binding quiet) "missing durable drain"
   require (← store.authority.release call.key 1) "missing settlement"
   let some lineage := store.authority.lineage | throw (IO.userError "missing ledger history")
   let fetch := ResourceReservedSQLite.recordedGrant sql db call.key
@@ -279,16 +279,16 @@ def main (args : List String) : IO Unit := do
         store.authority.grant original.key original.operation original.request
       | throw (IO.userError "missing scheduled grant")
     let some won ← store.authority.dispatch original.key | throw (IO.userError "missing scheduled dispatch")
-    let selected := ExecutionBoundary.Binding.mk original.key won
-    let .acquired ← managed.claim original.key won (fresh.identity selected)
+    let selected : Hydra.Agent.Control.DispatchHandle := ⟨original.key, won⟩
+    let .acquired ← managed.claim selected (fresh.identity selected)
       | throw (IO.userError "missing scheduled claim")
     let some () ← fresh.runRetaining selected (pure ((), some report))
       | throw (IO.userError "missing scheduled result")
     let .committed ← store.authority.resolve original.key 4 0 .succeeded
       | throw (IO.userError "missing scheduled decision")
-    let .claimed ← journal.retire original.key won | throw (IO.userError "missing scheduled retirement")
+    let .claimed ← journal.retire selected | throw (IO.userError "missing scheduled retirement")
     let some stopped ← fresh.retire selected | throw (IO.userError "missing scheduled drain")
-    require (← managed.recordQuiet original.key won stopped) "missing scheduled quiescence"
+    require (← managed.recordQuiet selected stopped) "missing scheduled quiescence"
     require (← store.authority.release original.key 0) "missing scheduled settlement"
     let held ← retain original none
     return (original, held)

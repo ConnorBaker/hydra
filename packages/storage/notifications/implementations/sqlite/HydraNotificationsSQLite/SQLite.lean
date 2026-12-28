@@ -16,7 +16,7 @@ by the caller. Receipt validation belongs to the caller. -/
 
 namespace Hydra.Controller.Notifications.SQLite
 
-open Hydra.Sql (encodeBlob casClassifySql runInput)
+open Hydra.Sql (casClassifySql runInput)
 open Hydra.Sql.SQLite (absoluteDatabasePath batchArgs)
 open Lean (ToJson FromJson)
 
@@ -93,9 +93,9 @@ private def sqlStmt (batch : Bool) (scope id dest payload : String)
   let cas := casClassifySql "changes() = 1" "hydra_notifications" key exact
   if batch then s!"{cmd};\n  {cas};" else s!"BEGIN IMMEDIATE; {cmd};\n  {cas};\n  COMMIT;"
 
-private def mutation (scope : String) (row : Occurrence String String String)
+private def mutation (batch : Bool) (scope : String) (row : JournalJson.RawRow)
     (receipt : Option String) : String :=
-  sqlStmt false (blob scope) (blob row.id) (blob row.binding.destination)
+  sqlStmt batch scope (blob row.id) (blob row.binding.destination)
     (blob row.binding.payload) (receipt.map blob)
 
 private def selectEntry (scope id : String) :=
@@ -105,32 +105,21 @@ private def selectPending (scope : String) :=
   let pending := s!"scope = {blob scope} AND receipt IS NULL"
   s!"BEGIN; SELECT count(*) FROM hydra_notifications WHERE {pending}; SELECT lower(hex(id)), lower(hex(destination)), lower(hex(payload)) FROM hydra_notifications WHERE {pending} ORDER BY id; COMMIT;"
 
-private def invalid := IO.userError "invalid SQLite notification journal observation"
-
-private def encodeLiteral {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (value : α) : IO String := do
-  let field := JournalJson.encode value
-  unless (← JournalJson.decode invalid field) = value do
-    throw (IO.userError "lossy SQLite notification encoding")
-  return field
-
-private def literal {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (value : α) : IO String :=
-  blob <$> encodeLiteral value
-
-private def decodeWriteResult (reply : String) : IO WriteResult := do
-  match reply with
-  | "recorded" => return .recorded | "replayed" => return .replayed
-  | "conflict" => return .conflict | "unknown" => return .unknown
-  | _ => throw invalid
-
-private def write (history : History) (sql : String) : IO WriteResult :=
-  history.run sql >>= decodeWriteResult
-
-private def runBatch (history : History) (stmts : Array String) : IO (Array WriteResult) := do
-  if stmts.isEmpty then return #[]
-  let body := "BEGIN IMMEDIATE;\n" ++ String.intercalate "\n" stmts.toList ++ "\nCOMMIT;"
-  let lines := (← history.run body).splitOn "\n"
-  unless lines.length == stmts.size do throw invalid
-  lines.toArray.mapM decodeWriteResult
+private def backend (history : History) (scope : String) : JournalJson.RawSql.Backend :=
+  let scope := JournalJson.encodeScope scope
+  let scopeBlob := blob scope
+  {
+    separator := "|"
+    invalid := IO.userError "invalid SQLite notification journal observation"
+    lossy := IO.userError "lossy SQLite notification encoding"
+    write row receipt := history.run (mutation false scopeBlob row receipt)
+    batch entries := do
+      let stmts := entries.map fun (row, receipt) => mutation true scopeBlob row receipt
+      let body := "BEGIN IMMEDIATE;\n" ++ String.intercalate "\n" stmts.toList ++ "\nCOMMIT;"
+      return (← history.run body).splitOn "\n"
+    lookup id := history.run (selectEntry scope id)
+    pending := history.run (selectPending scope)
+  }
 
 variable {Id Destination Payload Receipt : Type}
   [DecidableEq Id] [ToJson Id] [FromJson Id]
@@ -143,34 +132,7 @@ IDs must include the publisher namespace. Pending rows follow binary order
 of encoded IDs in one read transaction. -/
 public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receipt]
     (history : History) (scope : String) : Store Id Destination Payload Receipt :=
-  let scopeHex := encodeBlob scope.toUTF8
-  let scope := blob scopeHex
-  {
-    record := fun row => do
-      write history (sqlStmt false scope (← literal row.id)
-        (← literal row.binding.destination) (← literal row.binding.payload) none)
-    acknowledge := fun row receipt => do
-      write history (sqlStmt false scope (← literal row.id)
-        (← literal row.binding.destination) (← literal row.binding.payload)
-        (some (← literal receipt)))
-    recordBatch? := some fun rows => do
-      let stmts ← rows.mapM fun row => do
-        return sqlStmt true scope (← literal row.id)
-          (← literal row.binding.destination) (← literal row.binding.payload) none
-      runBatch history stmts
-    acknowledgeBatch? := some fun rows => do
-      let stmts ← rows.mapM fun (row, receipt) => do
-        return sqlStmt true scope (← literal row.id)
-          (← literal row.binding.destination) (← literal row.binding.payload)
-          (some (← literal receipt))
-      runBatch history stmts
-    lookup := fun id => do
-      let answer ← history.run (selectEntry scopeHex (← encodeLiteral id))
-      JournalJson.lookup invalid answer
-    pending := do
-      let answer ← history.run (selectPending scopeHex)
-      JournalJson.pending invalid "|" answer
-  }
+  JournalJson.storeOf (backend history scope)
 
 open scoped Hydra.Controller.Notifications.OccurrenceJson
 
@@ -214,25 +176,6 @@ public def commit (table : String → Raw) (scope : String) (row : RawRow)
     (receipt : Option String) : String → Raw :=
   let key := encodeScope scope
   fun k => if k = key then (effect (table key) row receipt).2 else table k
-
-/-- Output spelling of a successful transaction. -/
-public def tag : WriteResult → String
-  | .recorded => "recorded" | .replayed => "replayed" | .conflict => "conflict" | .unknown => "unknown"
-
-variable {I D P R : Type}
-  [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-  [ToJson P] [FromJson P] [ToJson R] [FromJson R]
-
-local notation "Ledger" => State I D P R
-local notation "Row" => Occurrence I D P
-
-/-- Representation at the selected scope and fixed round-tripping codecs. -/
-public structure Snapshot (raw : Raw) (state : Ledger) : Prop where
-  rep : Represents raw state
-  key : Canonical I
-  dest : Canonical D
-  payload : Canonical P
-  evidence : Canonical R
 
 end Recovery
 

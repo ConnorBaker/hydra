@@ -24,7 +24,7 @@ namespace Hydra.Agent.Grpc.Completion
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WP Std.WP
 
-local notation "DispatchHandle" => Hydra.Agent.Control.DispatchHandle
+open Hydra.Agent.Control (DispatchHandle)
 local notation "Evidence" => Hydra.Agent.Control.Evidence
 
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
@@ -33,13 +33,13 @@ local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
 variable {worker : Native} {handle : DispatchHandle} {echo : Evidence}
     {nix : System.FilePath} {s t : World}
 
-private theorem read_ok {handle : NativeResult.Dispatch} {bytes : ByteArray}
+private theorem read_ok {handle : DispatchHandle} {bytes : ByteArray}
     {mode : NativeResult.DescriptorMode} {receipt : NativeResult.Receipt handle mode}
     (h : NativeResult.read handle bytes mode = some receipt) :
     ∃ text : String, ∃ encoded : NativeResult.Encoded, String.fromUTF8? bytes = some text ∧
       (Lean.Json.parse text >>= Lean.fromJson?).toOption = some encoded ∧
       encoded.version = 2 ∧
-      encoded.binding = NativeResult.Binding.ofHandle handle ∧
+      encoded.binding = handle ∧
       (Lean.toJson encoded).compress = text ∧
       encoded.result = receipt.result ∧ encoded.closureSha256 = receipt.closureSha256 := by
   unfold NativeResult.read at h; simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
@@ -56,12 +56,14 @@ public theorem read_encode {bytes : ByteArray} {mode : NativeResult.DescriptorMo
     (read : NativeResult.read handle bytes mode = some receipt) :
     receipt.encode = bytes := by
   obtain ⟨_, ⟨_, _, _, _⟩, utf, _, hv, hb, hcmp, rfl, rfl⟩ := read_ok read
-  dsimp only [NativeResult.Receipt.encode]; rw [← hv, ← hb, hcmp]
+  dsimp only at hv hb
+  rw [hv, hb] at hcmp
+  dsimp only [NativeResult.Receipt.encode]; rw [hcmp]
   unfold String.fromUTF8? at utf; split at utf <;> cases utf; rfl
 
 /-- Two successful decodings of one terminal reference identify the entire
 dispatch and result, including the generation and original assignment. -/
-public theorem read_unique {one two : NativeResult.Dispatch} {bytes : ByteArray}
+public theorem read_unique {one two : DispatchHandle} {bytes : ByteArray}
     {firstMode secondMode : NativeResult.DescriptorMode}
     {x : NativeResult.Receipt one firstMode} {y : NativeResult.Receipt two secondMode}
     (first : NativeResult.read one bytes firstMode = some x)
@@ -70,9 +72,7 @@ public theorem read_unique {one two : NativeResult.Dispatch} {bytes : ByteArray}
   obtain ⟨_, _, utf, dec, _, hb, _, hr1, _⟩ := read_ok first
   obtain ⟨_, _, utf', dec', _, hb', _, hr2, _⟩ := read_ok second
   cases utf.symm.trans utf'; cases dec.symm.trans dec'
-  have h := hb.symm.trans hb'; unfold NativeResult.Binding.ofHandle at h
-  rcases one with ⟨⟨_, _⟩, ⟨_, _, _, _⟩⟩; rcases two with ⟨⟨_, _⟩, ⟨_, _, _, _⟩⟩
-  cases h; exact ⟨rfl, hr1.symm.trans hr2⟩
+  exact ⟨hb.symm.trans hb', hr1.symm.trans hr2⟩
 
 /-- A successful capture with closure checks the bundle's sole output against
 the echo, binds the receipt to that exact store observation, and commits to
@@ -137,7 +137,7 @@ without unfolding the implementation of either operation. -/
 /-- The initial read either supplied the whole checked receipt on replay,
 or control reached the fresh branch. Even this latter branch can replay
 a concurrent decision. -/
-@[expose] public def Source (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
+@[expose] public def Source (worker : Native) (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray)))
     (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
     (result : Authorized.ResolveResult) (s t : World) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
   ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
@@ -190,6 +190,7 @@ open CompletionHistory
 end Hydra.Agent.Grpc.Completion
 
 namespace Hydra.Agent.Grpc
+open Hydra.Agent.Control (DispatchHandle)
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WorkerExecution Hydra.WP Std.WP
 
@@ -245,7 +246,7 @@ section Completion
 
 /-- One interpreted request with the completion callback installed by
 `registerEvidenced`. Route checks and delivery happen outside this call. -/
-public def InterpretedCommand (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
+public def InterpretedCommand (worker : Native) (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray)))
     (nix : System.FilePath) (handle : DispatchHandle) (command : Command) (reply : Reply)
     (s t : World) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
   interpret worker (fun h e => completeEvidenced worker read nix h e mode) ⟨handle, command⟩ s = .ok reply t
@@ -253,13 +254,13 @@ public def InterpretedCommand (worker : Native) (read : Key → IO (Evidenced.Ob
 /-- The interpreter returned a guard status for this exact request through
 the evidenced callback installed by `registerEvidenced`. The supplied read
 must observe the same history as the worker for a ledger interpretation. -/
-public def InterpretedCompletion (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
+public def InterpretedCompletion (worker : Native) (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray)))
     (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
     (result : Authorized.ResolveResult) (s t : World) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
   interpret worker (fun h e => completeEvidenced worker read nix h e mode) ⟨handle, .complete echo⟩ s =
     .ok (.completion (.decided result)) t
 
-variable {worker : Native} {read : Key → IO (Evidenced.Observation ByteArray)}
+variable {worker : Native} {read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))}
     {nix : System.FilePath} {handle : DispatchHandle} {s t : World}
 
 /-- The binding result comes from this worker at precisely these boundaries. -/
@@ -280,7 +281,7 @@ public theorem InterpretedCommand.observation {snap}
     Interpreted worker handle snap s t :=
   ⟨completeEvidenced worker read nix, call⟩
 
-private theorem obs_branch {o : Evidenced.Observation ByteArray}
+private theorem obs_branch {o : Completion.Observation (Evidenced.Decision ByteArray)}
     (h1 : ∀ b, o = .terminal (.succeeded b) → False) (h2 : o = .terminal .failed → False) :
     o = .unknown ∨ o = .pending ∨ o = .terminal .cancelled := by
   cases o with
@@ -288,7 +289,7 @@ private theorem obs_branch {o : Evidenced.Observation ByteArray}
   | pending => exact .inr (.inl rfl)
   | terminal d => cases d <;> first | exact .inr (.inr rfl) | exact (h2 rfl).elim | exact (h1 _ rfl).elim
 
-private theorem replay_branch {read : Key → IO (Evidenced.Observation ByteArray)}
+private theorem replay_branch {read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))}
     {handle : DispatchHandle} {echo : Evidence} {mode : NativeResult.DescriptorMode}
     {bytes : ByteArray} {receipt : NativeResult.Receipt handle mode}
     {res : Authorized.ResolveResult} {s t : World} {Branch : NativeResult.Receipt handle mode → Prop}
@@ -307,7 +308,7 @@ private theorem replay_branch {read : Key → IO (Evidenced.Observation ByteArra
 evidence. A fresh proposal instead comes from this worker's observation,
 successful capture and guarded call. Either branch can report replay. -/
 public theorem interpreted_completion {worker : Native}
-    {read : Key → IO (Evidenced.Observation ByteArray)}
+    {read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))}
     {nix : System.FilePath} {handle : DispatchHandle} {echo : Evidence}
     {result : Authorized.ResolveResult} {s t : World} {mode : NativeResult.DescriptorMode}
     (called : InterpretedCompletion worker read nix handle echo result s t mode)

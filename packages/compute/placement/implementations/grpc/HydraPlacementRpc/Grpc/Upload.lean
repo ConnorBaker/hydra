@@ -5,7 +5,6 @@ public import HydraPlacement.Upload
 public import HydraPlacementRpc.Grpc
 public import HydraPlacementRpc.Grpc.UploadGenerated
 public import HydraFoundation.Hex
-public import HydraFoundation.PureStep
 public import Std.Sync.Mutex
 
 /-! Positional placement upload over bounded native unary exchanges:
@@ -193,17 +192,9 @@ def Registration.new : BaseIO Registration := do
 def successor (n : UInt64) : Option UInt64 :=
   if n.toNat + 1 < UInt64.size then some (n + 1) else none
 
-/-- Pure step reserving the next generation counter without wraparound. -/
-def reserveStep (cursor : Option UInt64) (_ : Unit) :
-    Except Empty (Option UInt64 × Option UInt64) :=
-  .ok (cursor, cursor.bind successor)
-
 /-- Take a generation once. Refusals and abandoned calls can leave gaps. -/
 def Registration.reserve (table : Registration) : BaseIO (Option UInt64) :=
-  (Hydra.mutexRunPureStepEIO (ε := Empty) id reserveStep table.generations ()).toBaseIO.map
-    fun
-    | .ok value => value
-    | .error impossible => impossible.elim
+  table.generations.atomically <| modifyGet fun cursor => (cursor, cursor.bind successor)
 
 namespace Server
 
@@ -243,7 +234,7 @@ open Hydra.Protocol.Placement.Upload (Header)
 open Hydra.Scheduler (Snapshot)
 open Hydra.Scheduler.Envelope (Limits)
 open hydra_scheduler_v1 (UploadHeader UploadInputPage UploadPosition UploadAck UploadOutputPage UploadId)
-open Proto.Wire (WireType)
+open Hydra.Transport.Proto.ProtoSchema (denseKinds)
 
 private abbrev Status := _root_.Grpc.Status
 private abbrev Transfer := ExceptT Status IO
@@ -341,11 +332,8 @@ private def read (state : State) (limits : Limits) (request : UploadPosition × 
 private def release (state : State) (wire : UploadId) : Transfer UploadAck :=
   edit state (.release wire.upload_id)
 
-def text : WireType × Bool := (.lengthDelimited, true)
-def nested : WireType × Bool := (.lengthDelimited, false)
-
 private def handleMethod (limits : Limits)
-    (fields : Array (WireType × Bool)) (decode : ByteArray → Except String Request)
+    (fields : Array Hydra.Transport.Proto.Strict.FieldKind) (decode : ByteArray → Except String Request)
     (handle : Request → Nat → Transfer Reply) (encode : Reply → ByteArray) : _root_.Grpc.UnaryHandler :=
   fun payload => do
     if payload.size > limits.requestBytes then
@@ -364,10 +352,18 @@ private def handleMethod (limits : Limits)
           return (ByteArray.empty, .resourceExhausted "scheduler upload reply is too large")
         return (response, .ok)
 
-private def registerMethod (server : _root_.Grpc.Server) (limits : Limits) (name : String)
-    (fields : Array (WireType × Bool)) (decode : ByteArray → Except String Request)
-    (handle : Request → Nat → Transfer Reply) (encode : Reply → ByteArray) : _root_.Grpc.Server :=
-  Hydra.Transport.Grpc.registerUnary server service name (handleMethod limits fields decode handle encode)
+private def uploadEntries (limits : Limits) (state : State) :
+    List (String × String × _root_.Grpc.UnaryHandler) :=
+  [(service, "Begin", handleMethod limits (denseKinds UploadHeader.schema) UploadHeader.decode
+      (begin state limits) UploadAck.encode),
+   (service, "Append", handleMethod limits (denseKinds UploadInputPage.schema) UploadInputPage.decode
+      (append state) UploadAck.encode),
+   (service, "Finish", handleMethod limits (denseKinds UploadPosition.schema) UploadPosition.decode
+      (fun request _ => finish state request) UploadAck.encode),
+   (service, "Read", handleMethod limits (denseKinds hydra_scheduler_v1.UploadRead.schema) Server.decodeRead
+      (fun request _ => read state limits request) UploadOutputPage.encode),
+   (service, "Release", handleMethod limits (denseKinds UploadId.schema) UploadId.decode
+      (fun request _ => release state request) UploadAck.encode)]
 
 /-- Add an in-memory positional upload service to an existing native listener.
 Use `handler` for the parser and encoded request guard. -/
@@ -376,16 +372,7 @@ def register (server : _root_.Grpc.Server) (policy : Policy) (limits : Limits)
   unless policy.active > 0 && policy.retainedBytes > 0 && policy.idleMs > 0 do
     throw (IO.userError "configure positive planner upload activity, retention, and idle limits")
   let state : State := ⟨policy, ← Registration.new, planner⟩
-  let server := registerMethod server limits "Begin" #[nested, text] UploadHeader.decode
-    (begin state limits) UploadAck.encode
-  let server := registerMethod server limits "Append" #[text, text, nested] UploadInputPage.decode
-    (append state) UploadAck.encode
-  let server := registerMethod server limits "Finish" #[text, text] UploadPosition.decode
-    (fun request _ => finish state request) UploadAck.encode
-  let server := registerMethod server limits "Read" #[text, text, text] Server.decodeRead
-    (fun request _ => read state limits request) UploadOutputPage.encode
-  return registerMethod server limits "Release" #[text] UploadId.decode
-    (fun request _ => release state request) UploadAck.encode
+  return Hydra.Transport.Grpc.Routes.registerUnaryList server (uploadEntries limits state)
 
 /-- Keep upload exchanges within one complete gRPC request frame. The byte
 guard runs before half-close so an oversized body is declined early. -/

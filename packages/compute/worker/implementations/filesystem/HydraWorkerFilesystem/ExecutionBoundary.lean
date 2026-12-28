@@ -19,24 +19,25 @@ the deployment. The executor may report completion only after all work it can
 cause, including any delegation, has joined.
 -/
 
-namespace Hydra.Agent.ExecutionBoundary
+namespace Hydra.Agent
 
 open Hydra.Completion
-open Hydra.Completion.GrantRecovery (Dispatch)
-open Hydra.Agent.ExecutionAuthority (Handle ManagedExecution)
+open Control (DispatchHandle)
+open ExecutionAuthority (ManagedExecution)
 open Lean (FromJson Json ToJson toJson fromJson?)
 
-/-- Exact grant handled by the execution boundary. -/
-public structure Binding where
-  key : Key
-  dispatch : Dispatch UInt64 UInt64 String
+/-- Numeric key within a boundary. The exact dispatch is retained and
+checked separately: a cursor is not a launch permission. -/
+public def Recovery.ManagedCursor.occurrence (c : Recovery.ManagedCursor) : String :=
+  s!"{c.key.request}-{c.key.generation}-{c.assignment}"
 
-/-- Numeric occurrence key within a boundary. The record retains the rest of
-the exact grant for validation. -/
-public def Binding.occurrence (binding : Binding) : String :=
-  s!"{binding.key.request}-{binding.key.generation}-{binding.dispatch.assignment}"
+/-- Local execution record name, shared by staging and whole-action recovery. -/
+public def ExecutionAuthority.Handle.occurrence (h : Control.DispatchHandle) : String :=
+  Recovery.ManagedCursor.occurrence ⟨h.key, h.assignment⟩
 
-private def Binding.record (binding : Binding) (decision : String) : String :=
+namespace ExecutionAuthority.Handle
+
+private def record (binding : DispatchHandle) (decision : String) : String :=
   (Json.mkObj [
     ("request", toJson (toString binding.key.request)),
     ("generation", toJson (toString binding.key.generation)),
@@ -47,6 +48,13 @@ private def Binding.record (binding : Binding) (decision : String) : String :=
     ("decision", toJson decision)
   ]).compress
 
+private def admission (binding : DispatchHandle) : String :=
+  binding.record "admitted-bound-join"
+
+end ExecutionAuthority.Handle
+
+namespace ExecutionBoundary
+
 private structure JoinedRecord where
   version : Nat
   scope : String
@@ -55,9 +63,6 @@ private structure JoinedRecord where
   deriving FromJson, ToJson
 
 private def joined := "whole-action-joined"
-
-private def Binding.admission (binding : Binding) : String :=
-  binding.record "admitted-bound-join"
 
 /-- A protected execution directory and its retained scope identity. -/
 public structure Boundary where
@@ -142,20 +147,20 @@ public def Boundary.ledger (boundary : Boundary) : IO (Option (String × String)
   boundary.requireLedger origin
   return origin
 
-private def Boundary.decisionFile (boundary : Boundary) (binding : Binding) :
+private def Boundary.decisionFile (boundary : Boundary) (binding : DispatchHandle) :
     IO System.FilePath := do
   if let some origin ← boundary.pinned.get then boundary.requireLedger origin
   else boundary.checkScope
   return boundary.directory / s!"{binding.occurrence}.decision"
 
 /-- The stable identity that the worker binds in its durable launch claim. -/
-public def Boundary.identity (boundary : Boundary) (binding : Binding) :
+public def Boundary.identity (boundary : Boundary) (binding : DispatchHandle) :
     Recovery.ExecutionIdentity :=
   ⟨boundary.name, binding.occurrence⟩
 
 /-- Observe the exact admission before a join has been recorded. This does not
 establish that the action is still running or convey execution permission. -/
-public def Boundary.observesUnjoinedAdmission (boundary : Boundary) (binding : Binding) : IO Bool := do
+public def Boundary.observesUnjoinedAdmission (boundary : Boundary) (binding : DispatchHandle) : IO Bool := do
   let file ← boundary.decisionFile binding
   return (← readIfPresent file) == some binding.admission.toUTF8 &&
     (← readIfPresent (file.withExtension "quiescence")).isNone
@@ -163,7 +168,7 @@ public def Boundary.observesUnjoinedAdmission (boundary : Boundary) (binding : B
 /-- Publish one terminal record from the trusted executor after it joins the
 whole action. A checked result, when available, is retained in that record
 with its scope and complete grant. A thrown action remains uncertain. -/
-public def Boundary.runRetaining (boundary : Boundary) (binding : Binding)
+public def Boundary.runRetaining (boundary : Boundary) (binding : DispatchHandle)
     (joinWholeAction : IO (Output × Option String)) : IO (Option Output) := do
   let decision ← boundary.decisionFile binding
   let admission := binding.admission
@@ -176,11 +181,11 @@ public def Boundary.runRetaining (boundary : Boundary) (binding : Binding)
 
 /-- Join the whole action without retaining a result. The executor covers
 all work it can cause, including any delegation. -/
-public def Boundary.run (boundary : Boundary) (binding : Binding)
+public def Boundary.run (boundary : Boundary) (binding : DispatchHandle)
     (joinWholeAction : IO Output) : IO (Option Output) :=
   boundary.runRetaining binding (do return (← joinWholeAction, none))
 
-private def Boundary.readJoined (boundary : Boundary) (binding : Binding)
+private def Boundary.readJoined (boundary : Boundary) (binding : DispatchHandle)
     (decision : System.FilePath) (admission : ByteArray) : IO (Option (Option String)) := do
   unless admission == binding.admission.toUTF8 do return none
   let some bytes ← readIfPresent (decision.withExtension "quiescence") | return none
@@ -195,7 +200,7 @@ private def Boundary.readJoined (boundary : Boundary) (binding : Binding)
 /-- Read historical result bytes only from the terminal record for the exact
 admitted occurrence. A missing record or a bare quiescence marker supplies no
 result. -/
-public def Boundary.recoverResult (boundary : Boundary) (binding : Binding) : IO (Option String) := do
+public def Boundary.recoverResult (boundary : Boundary) (binding : DispatchHandle) : IO (Option String) := do
   let decision ← boundary.decisionFile binding
   let some admission ← readIfPresent decision | return none
   return (← boundary.readJoined binding decision admission).join
@@ -204,7 +209,7 @@ public def Boundary.recoverResult (boundary : Boundary) (binding : Binding) : IO
 completed whole-action record. A published pre-launch decision is replayable
 even if its caller lost the response. A conflicting grant or an ambiguous
 executor failure supplies no positive evidence. -/
-public def Boundary.retire (boundary : Boundary) (binding : Binding) :
+public def Boundary.retire (boundary : Boundary) (binding : DispatchHandle) :
     IO (Option Recovery.Quiescence) := do
   let decision ← boundary.decisionFile binding
   let prevention := "prevented-before-launch"
@@ -217,31 +222,28 @@ public def Boundary.retire (boundary : Boundary) (binding : Binding) :
     return some ⟨boundary.identity binding, joined⟩
   return none
 
-private def bindingOf (handle : Handle UInt64 UInt64 String) : Binding :=
-  ⟨handle.key, handle.dispatch⟩
-
 /-- Connect the file-backed boundary to a managed worker. The action is executed
 under this boundary and returns only after joining the entire occurrence.
 An asynchronous or remote adapter must arrange for its executor to enter
 `Boundary.run` in the executor process, so losing a caller cannot publish a
 terminal observation. -/
 public def Boundary.managed (boundary : Boundary)
-    (joinWholeAction : Handle UInt64 UInt64 String → IO Output) :
+    (joinWholeAction : DispatchHandle → IO Output) :
     ManagedExecution UInt64 UInt64 String Output where
   scope := boundary.name
   pinLedger := boundary.pinLedger
-  occurrence handle := (bindingOf handle).occurrence
+  occurrence := ExecutionAuthority.Handle.occurrence
   execute expected handle := do
     discard boundary.ledger
-    let binding := bindingOf handle
-    unless expected = boundary.identity binding do
+    unless expected = boundary.identity handle do
       throw (IO.userError "managed launch identity does not match the execution boundary")
-    let some output ← boundary.run binding (joinWholeAction handle)
+    let some output ← boundary.run handle (joinWholeAction handle)
       | throw (IO.userError "the execution handoff was already reserved or retired")
     return output
   quiesce expected handle := do
     discard boundary.ledger
-    let binding := bindingOf handle
-    if expected = boundary.identity binding then boundary.retire binding else pure none
+    if expected = boundary.identity handle then boundary.retire handle else pure none
 
-end Hydra.Agent.ExecutionBoundary
+end ExecutionBoundary
+
+end Hydra.Agent

@@ -58,7 +58,7 @@ private def collect (client : Nix.Client) : IO Unit := do
 private def delayedChild (root : System.FilePath) (bash : String) (falseJoin : Bool) : IO Unit := do
   IO.FS.createDirAll root
   let boundary ← Boundary.openNew (root / "unjoined")
-  let binding : Binding := ⟨⟨1, 2⟩, ⟨4, 7, 3, "unjoined"⟩⟩
+  let binding : Hydra.Agent.Control.DispatchHandle := ⟨⟨1, 2⟩, ⟨4, 7, 3, "unjoined"⟩⟩
   let tool := root / "delayed-nix"
   let resume := tool.addExtension "resume"
   let marker := tool.addExtension "later"
@@ -251,7 +251,7 @@ def main (args : List String) : IO Unit := do
   let directory := root / "executor"
   let boundary ← Boundary.openNew directory
   let other ← Boundary.openNew (root / "another")
-  let binding : Binding := ⟨⟨1, 2⟩, ⟨4, 7, 3, "handover"⟩⟩
+  let binding : Hydra.Agent.Control.DispatchHandle := ⟨⟨1, 2⟩, ⟨4, 7, 3, "handover"⟩⟩
   let identity := boundary.identity binding
   let foreign := other.identity binding
   reject (OutputRoot.reserve directory foreign) "wrong authority reserved this occurrence"

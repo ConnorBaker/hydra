@@ -13,6 +13,11 @@ open Hydra.Evaluator RemoteEvaluationWork Std.Async Std.Net
 open NamedEvaluationMaterialization.Postgres PostgresAdmission.Identity
 open Hydra.TestSupport (check reject)
 
+-- A checked scope cannot be paired with a fabricated verifier.
+example (t : Roster.Traversal) : Roster.Traversal := by
+  fail_if_success constructor
+  exact t
+
 private def prepare (tx : Sql.Postgres.Transaction) (c : Config)
     (mode : ResourceReservedPostgres.Mode) : IO Unit := do
   discard <| PostgresJobsetRunRegistry.openWith tx
@@ -89,7 +94,7 @@ def main (args : List String) : IO Unit := do
     "installation accepted a foreign jobset"
   let installed ← install settings
   check (installed.exitCode == 0) installed.stderr
-  reject (Roster.install c)
+  reject (c.traversal.install)
   for invalid in [settings, client.setObjVal! "host" "invalid..svc", client.setObjVal! "port" (toJson 0),
       client.setObjVal! "deadlineMs" (toJson 0), client.setObjVal! "reportReconstructionBytes" "invalid"] do
     IO.FS.writeFile setup invalid.compress
@@ -108,7 +113,7 @@ def main (args : List String) : IO Unit := do
   for wrong in [{c with scope := "other"}, {c with placement.operation := 9},
       {c with trustDirectSuccess := true}, {c with link.route.scope := fleet.wireHistory},
       {c with link.evaluator.config.origin.evaluation := pin 'd'}] do
-    reject (Roster.next wrong)
+    reject (wrong.traversal.next)
   let endpoint := Protected.grpc id 4 address
   NamedEvaluationConsumer.Postgres.provision tx tx e #[Endpoint.bound endpoint]
   let job : Hydra.Web.Jobsets.Jobset := {
@@ -139,7 +144,7 @@ def main (args : List String) : IO Unit := do
   reject (witness 0 8)
   reject (witness 8 second)
   reject (witness 0 41)
-  let some old ← Roster.next c | throw (IO.userError "missing initial page")
+  let some old ← c.traversal.next | throw (IO.userError "missing initial page")
   check (old.trigger.run.attempt.invocation == first && old.through == second) "wrong first row"
   -- Omit the actual minimum only from the candidate subquery. Row 42
   -- passes the range and point checks but disagrees with the witness.
@@ -150,15 +155,15 @@ def main (args : List String) : IO Unit := do
   check (least == first && run.attempt.invocation == second) "failed to isolate candidate omission"
   discard <| Scheduled.lookup link.evaluator ⟨scope, token, run⟩
   let called ← IO.mkRef false
-  let .error fault ← (Roster.runOnce {c with link.evaluator.source := skipFirst} fun _ => do
+  let .error fault ← (({c with link.evaluator.source := skipFirst} : Roster.Config).traversal.runOnce fun _ => do
     called.set true
     return false).toBaseIO | throw (IO.userError "accepted skipped row")
   check (fault.toString.contains "skipped scheduled registration" && !(← called.get))
     "skipped row reached the visitor or failed for the wrong reason"
   let skipAll : Sql.Postgres.Transaction := fun sql ro =>
     tx (sql.replace "ORDER BY invocation LIMIT 1" "ORDER BY invocation LIMIT 1 OFFSET 2") ro
-  reject (Roster.next {c with link.evaluator.source := skipAll})
-  let some again ← Roster.next c | throw (IO.userError "lost registration after refusal")
+  reject (({c with link.evaluator.source := skipAll} : Roster.Config).traversal.next)
+  let some again ← c.traversal.next | throw (IO.userError "lost registration after refusal")
   check (again.saved.after.isNone && again.trigger.run.attempt.invocation == first)
     "cursor moved past an unverified page"
   let fail := do
@@ -215,7 +220,7 @@ def main (args : List String) : IO Unit := do
         (← PostgresRealizationRegistration.byAttemptUsing (read target d) attempt).isEmpty)
         "refused range lost the hold or registered a child"
     -- Finish the traversal without starting another evaluator.
-    let some pendingLate ← Roster.runOnce c (fun _ => pure false) | throw (IO.userError "lost late trigger")
+    let some pendingLate ← c.traversal.runOnce (fun _ => pure false) | throw (IO.userError "lost late trigger")
     check (pendingLate.invocation == late && pendingLate.advanced) "failed roster visit skipped the next trigger"
     fail
     budget size
@@ -243,27 +248,27 @@ def main (args : List String) : IO Unit := do
     if token == "unavailable".toUTF8 then throw (IO.userError "unavailable")
     return token == "ready".toUTF8
   let one := fun (n : UInt64) (status : Option Bool) => do
-    let some result ← Roster.runOnce c visit | throw (IO.userError "expected registration")
+    let some result ← c.traversal.runOnce visit | throw (IO.userError "expected registration")
     check (result.advanced && result.invocation == n && result.outcome.toOption == status)
       s!"wrong result at {n}"
   -- The successful retry already consumed second on this traversal.
   one late (some false)
-  let some prior ← Roster.next c | throw (IO.userError "missing completed cut")
-  let some lost ← Roster.runOnce c (fun token => do
+  let some prior ← c.traversal.next | throw (IO.userError "missing completed cut")
+  let some lost ← c.traversal.runOnce (fun token => do
     one first none
     visit token) | throw (IO.userError "missing overlapping attempt")
   check (!lost.advanced && lost.invocation == first && lost.outcome.toOption.isNone) "stale comparison won"
   one second (some true)
   one late (some false)
-  let some current ← Roster.next c | throw (IO.userError "missing recurring cut")
+  let some current ← c.traversal.next | throw (IO.userError "missing recurring cut")
   check (prior.saved.after == current.saved.after &&
-    !(← prior.saved.advance (Roster.marker c (first, late)))) "stale comparison won after marker recurrence"
+    !(← prior.saved.advance (c.traversal.marker (first, late)))) "stale comparison won after marker recurrence"
   let row := (current.trigger.token, current.trigger.run)
   for rows in [#[], #[row, row]] do
     reject (IO.ofExcept (Roster.select 0 late rows))
   reject (IO.ofExcept (Roster.select first late #[row]))
   reject (Scheduled.lookup link.evaluator {current.trigger with token := "ready".toUTF8})
-  check (!(← old.saved.advance (Roster.marker c (first, second)))) "stale initial cursor won"
+  check (!(← old.saved.advance (c.traversal.marker (first, second)))) "stale initial cursor won"
   check ((← calls.get) == #["late", "unavailable",
     "unavailable", "ready", "late"].map String.toUTF8) "trigger skipped or duplicated"
   IO.println "Scheduled visits wrapped, retried a refusal, lost a stale comparison and found a late trigger"
@@ -277,25 +282,25 @@ def main (args : List String) : IO Unit := do
           check ((← tx sql ro) == "advanced") "comparison did not commit"
         throw (IO.userError "unavailable cursor reply")
       tx sql ro
-    let .error cause ← (Roster.runOnce {c with link.evaluator.writer := hidden} visit).toBaseIO
+    let .error cause ← (({c with link.evaluator.writer := hidden} : Roster.Config).traversal.runOnce visit).toBaseIO
       | throw (IO.userError "unexpected caller acknowledgement")
     check (cause.toString == "unavailable cursor reply") s!"unexpected roster failure {cause}"
   interrupted false
-  let some unchanged ← Roster.next c | throw (IO.userError "missing retry after interruption")
+  let some unchanged ← c.traversal.next | throw (IO.userError "missing retry after interruption")
   check (unchanged.saved.after == current.saved.after && unchanged.trigger.run.attempt.invocation == first)
     "an unsent comparison advanced the cursor"
   interrupted true
-  check (!(← unchanged.saved.advance (Roster.marker c (first, late)))) "lost reply allowed a stale revision"
+  check (!(← unchanged.saved.advance (c.traversal.marker (first, late)))) "lost reply allowed a stale revision"
   let appended ← add "appended"
-  let some resumed ← Roster.next c | throw (IO.userError "missing unfinished traversal")
-  check (resumed.saved.after == some (Roster.marker c (first, late)) && resumed.through == late &&
+  let some resumed ← c.traversal.next | throw (IO.userError "missing unfinished traversal")
+  check (resumed.saved.after == some (c.traversal.marker (first, late)) && resumed.through == late &&
     resumed.trigger.run.attempt.invocation == second) "lost comparison reply changed the traversal cut"
-  let .error middle ← (Roster.runOnce {c with link.evaluator.source := skipFirst} visit).toBaseIO
+  let .error middle ← (({c with link.evaluator.source := skipFirst} : Roster.Config).traversal.runOnce visit).toBaseIO
     | throw (IO.userError "omitted middle row advanced the cursor")
   check (middle.toString.contains "skipped scheduled registration") "middle omission failed for another reason"
   one second (some true)
   one late (some false)
-  let some wrapped ← Roster.next c | throw (IO.userError "missing next traversal")
+  let some wrapped ← c.traversal.next | throw (IO.userError "missing next traversal")
   check (wrapped.through == appended && wrapped.trigger.run.attempt.invocation == first)
     "append did not enter the next traversal"
   check ((← calls.get) == #["unavailable", "unavailable", "ready", "late"].map String.toUTF8)

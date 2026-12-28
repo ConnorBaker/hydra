@@ -65,7 +65,7 @@ def main (args : List String) : IO Unit := do
   let .grant (.recorded (.granted 0)) ← pool.store.grant key call.operation call.request
     | throw (IO.userError "missing grant")
   let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩
-  check ((← pool.journal.retire key dispatch) == .unused && (← pool.store.release key 0)) "unused settlement"
+  check ((← pool.journal.retire ⟨key, dispatch⟩) == .unused && (← pool.store.release key 0)) "unused settlement"
   discard <| enroll item key
   count key 2
   check (← pool.store.held).isEmpty "replay restored a charge"

@@ -269,7 +269,7 @@ def Config.expected (config : Config) (tools : Tools) (job : Iets.Job) (output :
       some scope.originStore, some scope.targetStore⟩
   return (← config.profileFor job output).expected tools
 
-abbrev EvidenceStore := ReservedEvidenceStore UInt64 UInt64 String ByteArray
+abbrev EvidenceStore := ReservedStore (Decision := Evidenced.Decision ByteArray)
 
 structure Publication where
   private mk ::
@@ -453,7 +453,7 @@ private def winningGrant (store : ReservedStore UInt64 UInt64 String Decision Re
 
 def Pool.completed (pool : Pool) (store : EvidenceStore) (key : Key) (job : Iets.Job)
     (output : String) : IO (Observation × Option NativePublication.Completed) := do
-  let .ok expected := pool.config.expected pool.tools job output | return (← store.readStatus key, none)
+  let .ok expected := pool.config.expected pool.tools job output | return ((← store.read key).status, none)
   NativePublication.readCompleted store ((← IO.ofExcept (pool.placement expected)).firstCall key)
 
 /-- Read historical success from the exact winning grant. The fixed-profile

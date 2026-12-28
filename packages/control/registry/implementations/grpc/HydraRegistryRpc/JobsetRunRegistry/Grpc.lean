@@ -255,10 +255,9 @@ def handleSpec (authority : ByteArray) (registry : ByteRegistry) (method : Metho
   action := fun (requested, scope, command) => do
     unless !authority.isEmpty && requested == authority do
       return .error { code := .failedPrecondition, message := "different trigger registry authority" }
-    match ← (execute registry scope command).toBaseIO with
-    | .error _ => return .error (.unavailable "trigger registry operation could not be confirmed")
-    | .ok (result, entries) =>
-      return (encodeReply authority scope result entries).mapError .resourceExhausted
+    Hydra.Transport.Grpc.checkedAction (execute registry scope command)
+        "trigger registry operation could not be confirmed" fun (result, entries) =>
+      (encodeReply authority scope result entries).mapError .resourceExhausted
   encode := id
   maxRequestBytes := some maxRequestBytes
 
@@ -275,9 +274,7 @@ def methodEntries (authority : ByteArray) (registry : ByteRegistry) :
 /-- Serve the supplied registry without adding storage policy. Failed
 backend calls return an unavailable observation, including after an uncertain commit. -/
 def register (server : _root_.Grpc.Server) (authority : ByteArray) (registry : ByteRegistry) : _root_.Grpc.Server :=
-  (methodEntries authority registry).foldl
-    (fun listener (svc, method, handler) => Hydra.Transport.Grpc.registerUnary listener svc method handler)
-    server
+  Hydra.Transport.Grpc.Routes.registerUnaryList server (methodEntries authority registry)
 
 /-- The Register entry installed on the native server. -/
 def registerHandler (authority : ByteArray) (registry : ByteRegistry) : _root_.Grpc.UnaryHandler :=

@@ -1,6 +1,5 @@
 module
 
-public import HydraCompletionApi.Evidence
 public import HydraCompletionApi.Store
 
 namespace Hydra.Completion
@@ -21,14 +20,10 @@ public structure ExecutionM (m : Type → Type) (OperationId Claimant Descriptor
 public abbrev Execution (OperationId Claimant Descriptor : Type) (Decision : Type := Outcome) :=
   ExecutionM IO OperationId Claimant Descriptor Decision
 
-/-- Use the ordinary recovery store's dispatch and resolution operations. -/
-public def RecoverableStore.execution (store : RecoverableStore OperationId Claimant Descriptor) :
-    Execution OperationId Claimant Descriptor :=
-  ⟨store.dispatch, store.resolve⟩
-
-/-- Keep the exact evidence reference in a runner's proposed decision. -/
-public def EvidenceStore.execution (store : EvidenceStore OperationId Claimant Descriptor Reference) :
-    Execution OperationId Claimant Descriptor (Evidenced.Decision Reference) :=
+/-- Use dispatch and guarded resolution without changing the decision type. -/
+public def RecoverableStore.execution
+    (store : RecoverableStore OperationId Claimant Descriptor Decision) :
+    Execution OperationId Claimant Descriptor Decision :=
   ⟨store.dispatch, store.resolve⟩
 
 end Hydra.Completion

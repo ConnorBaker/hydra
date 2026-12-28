@@ -13,7 +13,7 @@ namespace Hydra.Agent.RecoveryPostgres.SQLiteRoute
 
 open Lean (FromJson ToJson)
 open Hydra.Completion
-open Hydra.Completion.GrantRecovery (Dispatch)
+open Control (DispatchHandle)
 open Hydra.Agent.Recovery (ManagedPermission)
 
 /-- One trusted libpq service named by the routing authority. -/
@@ -52,9 +52,8 @@ public def openPool (target : Target) (pool : String) (slots : UInt64) :
 
 /-- Observe one exact detached launch claim without initializing the pool
 or the SQLite route ledger. -/
-public def readClaim (target : Target) (pool : String) (slots : UInt64) (key : Key)
-    (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) :=
-  Routing.readClaim target.routing pool slots key dispatch
+public def readClaim (target : Target) (pool : String) (slots : UInt64) (h : DispatchHandle) : IO (Option ManagedPermission) :=
+  Routing.readClaim target.routing pool slots h
 
 /-- Distinguish a retained pending route from any result on a published route.
 A missing or invalid local routing observation fails the operation. -/
@@ -63,8 +62,7 @@ public abbrev LaunchObservation := Routing.LaunchObservation
 /-- Read launch eligibility from the routed writer, or identify a durable
 pending route without making any PostgreSQL call. The gate checks the
 selected incarnation in the same transaction as the exact grant check. -/
-public def observeLaunch (target : Target) (pool : String) (slots : UInt64) (key : Key)
-    (dispatch : Dispatch UInt64 UInt64 String) : IO LaunchObservation :=
-  Routing.observeLaunch target.routing pool slots key dispatch
+public def observeLaunch (target : Target) (pool : String) (slots : UInt64) (h : DispatchHandle) : IO LaunchObservation :=
+  Routing.observeLaunch target.routing pool slots h
 
 end Hydra.Agent.RecoveryPostgres.SQLiteRoute

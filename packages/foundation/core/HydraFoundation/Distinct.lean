@@ -1,78 +1,143 @@
 module
 
-public import Std.Data.HashSet
 public import Init.Data.List.Sort
+public import Std.Data.HashMap.Basic
+public import Std.Data.HashSet
+import Std.Data.HashSet.Lemmas
+import Std.Data.HashMap.Lemmas
 
-/-! Linear-time uniqueness checks, order-preserving deduplication backed by
-`Std.HashSet`, and canonical strictly-sorted claimant rosters. JSON-free. -/
+/-! Uniqueness, stable first occurrences and checked rosters. Hash bounds are
+expected costs, excluding key computation and comparison. JSON-free. -/
 
 @[expose] public section
 
-def Array.allDistinctByGo {α : Type u} {β : Type v} [BEq β] [Hashable β]
-    (xs : Array α) (key : α → β) (i : Nat) (seen : Std.HashSet β) : Bool :=
-  if h : i < xs.size then
-    let k := key xs[i]
-    if seen.contains k then false
-    else Array.allDistinctByGo xs key (i + 1) (seen.insert k)
-  else true
-termination_by xs.size - i
+/-- Index repeated lookups by first occurrence, even if a key appears more than once. -/
+@[inline] def Array.firstByKey {α : Type u} {β : Type v} [BEq β] [Hashable β]
+    (xs : Array α) (key : α → β) : Std.HashMap β α :=
+  xs.foldr (fun x m => m.insert (key x) x) (.emptyWithCapacity xs.size)
 
-/-- Check in linear time whether `key` maps every element of `xs` to a distinct
-value, stopping at the first duplicate. -/
-def Array.allDistinctBy {α : Type u} {β : Type v} [BEq β] [Hashable β]
-    (xs : Array α) (key : α → β) : Bool :=
-  Array.allDistinctByGo xs key 0 (Std.HashSet.emptyWithCapacity xs.size)
+theorem Array.getElem?_firstByKey {α : Type u} {β : Type v} [BEq β] [Hashable β]
+    [EquivBEq β] [LawfulHashable β] (xs : Array α) (key : α → β) (k : β) :
+    (xs.firstByKey key)[k]? = xs.find? (fun x => key x == k) := by
+  rw [firstByKey, ← Array.foldr_toList, ← Array.find?_toList]
+  induction xs.toList with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.foldr_cons, Std.HashMap.getElem?_insert, List.find?_cons, ih]
+    cases key x == k <;> rfl
 
-/-- Check in linear time whether all elements of `xs` are distinct. -/
-def Array.allDistinct {α : Type u} [BEq α] [Hashable α] (xs : Array α) : Bool :=
-  xs.allDistinctBy id
+/-- A prepared first-match lookup. Store the index as data: a function-valued
+result can be eta-expanded, rebuilding the table on every query. -/
+inductive Array.KeyLookup (β : Type v) (α : Type u) [BEq β] [Hashable β] where
+  | scan (find : β → Option α)
+  | index (values : Std.HashMap β α)
+  | staged (front : Std.HashMap β α) (rest : Thunk (Std.HashMap β α))
 
-def List.allDistinctByGo {α : Type u} {β : Type v} [BEq β] [Hashable β]
-    (key : α → β) : List α → Std.HashSet β → Bool
-  | [], _ => true
-  | x :: rest, seen =>
-    let k := key x
-    if seen.contains k then false
-    else List.allDistinctByGo key rest (seen.insert k)
+variable {α : Type u} {β : Type v} [BEq β] [Hashable β]
 
-/-- Check in linear time whether `key` maps every element of `xs` to a distinct
-value, stopping at the first duplicate. -/
-def List.allDistinctBy {α : Type u} {β : Type v} [BEq β] [Hashable β]
-    (xs : List α) (key : α → β) : Bool :=
-  List.allDistinctByGo key xs (Std.HashSet.emptyWithCapacity xs.length)
+/-- For few queries or a tiny input, skip the table. Otherwise pay for one
+expected linear pass and retain one entry per distinct key. For sparse probes
+index only a prefix until the first miss; a hit there always takes precedence. -/
+@[inline] def Array.lookupByKey (xs : Array α) (key : α → β) (queries : Nat) : Array.KeyLookup β α :=
+  if queries ≤ 16 || xs.size ≤ 8 then
+    .scan (fun k => xs.find? (fun x => key x == k))
+  else if 4 * queries < xs.size then
+    .staged ((xs.extract 0 queries).firstByKey key)
+      (Thunk.mk fun _ => (xs.extract queries xs.size).firstByKey key)
+  else .index (xs.firstByKey key)
 
-/-- Check in linear time whether all elements of `xs` are distinct. -/
-def List.allDistinct {α : Type u} [BEq α] [Hashable α] (xs : List α) : Bool :=
-  xs.allDistinctBy id
+@[inline] def Array.KeyLookup.get (lookup : Array.KeyLookup β α) (k : β) : Option α :=
+  match lookup with
+  | .scan find => find k
+  | .index values => values[k]?
+  | .staged front rest => front[k]? <|> rest.get[k]?
 
-def Array.distinctByGo {α : Type u} {β : Type v} [BEq β] [Hashable β]
-    (xs : Array α) (key : α → β) (i : Nat) (seen : Std.HashSet β) (acc : Array α) : Array α :=
-  if h : i < xs.size then
-    let x := xs[i]
-    let k := key x
-    if seen.contains k then Array.distinctByGo xs key (i + 1) seen acc
-    else Array.distinctByGo xs key (i + 1) (seen.insert k) (acc.push x)
-  else acc
-termination_by xs.size - i
+theorem Array.lookupByKey_eq [EquivBEq β] [LawfulHashable β] (xs : Array α) (key : α → β) (queries : Nat) :
+    (xs.lookupByKey key queries).get = fun k => xs.find? (fun x => key x == k) := by
+  funext k; unfold lookupByKey; split
+  · rfl
+  split
+  · rename_i h
+    change (((xs.extract 0 queries).firstByKey key)[k]? <|> ((xs.extract queries xs.size).firstByKey key)[k]?) = _
+    rw [getElem?_firstByKey, getElem?_firstByKey]
+    simp only [Option.orElse_eq_orElse, Option.orElse_eq_or]
+    rw [← Array.find?_append, Array.extract_append_extract]
+    simp [Nat.max_eq_right (show queries ≤ xs.size by omega)]
+  · exact getElem?_firstByKey _ _ _
 
-/-- Deduplicate `xs` in linear time by `key`, preserving first-occurrence order. -/
-def Array.distinctBy {α : Type u} {β : Type v} [BEq β] [Hashable β]
-    (xs : Array α) (key : α → β) : Array α :=
-  Array.distinctByGo xs key 0 (Std.HashSet.emptyWithCapacity xs.size) (Array.emptyWithCapacity xs.size)
+/-- Abort a uniqueness fold on the first occupied key. -/
+@[inline] def Array.insertFresh (key : α → β) (seen : Std.HashSet β) (x : α) : Option (Std.HashSet β) :=
+  let (present, next) := seen.containsThenInsert (key x)
+  if present then none else some next
 
-/-- Deduplicate `xs` in linear time, preserving first-occurrence order. -/
+/-- Test distinct keys, stopping at the first duplicate. -/
+def Array.allDistinctBy (xs : Array α) (key : α → β) : Bool :=
+  (xs.foldlM (Array.insertFresh key) (.emptyWithCapacity xs.size)).isSome
+
+/-- Test distinct keys, stopping at the first duplicate. -/
+def List.allDistinctBy (xs : List α) (key : α → β) : Bool :=
+  (xs.foldlM (Array.insertFresh key) (.emptyWithCapacity xs.length)).isSome
+
+/-- Test array uniqueness in encounter order. -/
+def Array.allDistinct [BEq α] [Hashable α] (xs : Array α) : Bool := xs.allDistinctBy id
+
+/-- Test list uniqueness in encounter order. -/
+def List.allDistinct [BEq α] [Hashable α] (xs : List α) : Bool := xs.allDistinctBy id
+
+/-- Keep the first row of each key. A replay returns the two accumulators
+unchanged instead of allocating a new result pair for every duplicate. -/
+@[inline] def Array.distinctBy (xs : Array α) (key : α → β) : Array α := (Id.run.{max u v} do
+  let mut seen : Std.HashSet β := Std.HashSet.emptyWithCapacity xs.size
+  let mut out : Array α := Array.emptyWithCapacity xs.size
+  for row in xs do
+    let k := key row
+    unless seen.contains k do
+      seen := seen.insert k
+      out := out.push row
+  return (seen, out)).2
+
+/-- Deduplicate `xs`, preserving first-occurrence order. -/
 def Array.distinct {α : Type u} [BEq α] [Hashable α] (xs : Array α) : Array α :=
   xs.distinctBy id
 
-/-- Deduplicate `xs` in linear time, preserving first-occurrence order. -/
+/-- Deduplicate `xs`, preserving first-occurrence order. -/
 def List.distinct {α : Type u} [BEq α] [Hashable α] (xs : List α) : List α :=
   (xs.toArray.distinct).toList
 
 end
 
-/-! ## Canonical strictly-sorted arrays -/
-
 public section
+
+private theorem List.fresh_iff {α : Type u} {β : Type v}
+    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    (xs : List α) (key : α → β) (seen : Std.HashSet β) :
+    (xs.foldlM (Array.insertFresh key) seen).isSome ↔ (xs.map key).Nodup ∧ ∀ x ∈ xs.map key, x ∉ seen := by
+  induction xs generalizing seen with
+  | nil => simp
+  | cons a xs ih =>
+    simp only [List.foldlM_cons, Array.insertFresh, Std.HashSet.containsThenInsert_fst,
+      Std.HashSet.containsThenInsert_snd, Std.HashSet.contains_iff_mem, List.map_cons, List.nodup_cons]
+    split
+    · simp_all
+    · simp only [Option.bind_eq_bind, Option.bind_some, ih, Std.HashSet.mem_insert, beq_iff_eq, not_or,
+        List.forall_mem_cons]
+      grind
+
+/-- `List.allDistinctBy` holds iff the mapped keys form a duplicate-free list. -/
+theorem List.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
+    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    (xs : List α) (key : α → β) :
+    xs.allDistinctBy key = true ↔ (xs.map key).Nodup := by
+  simp [List.allDistinctBy, List.fresh_iff]
+
+/-- `List.allDistinct` holds iff `xs` has no duplicates. -/
+theorem List.allDistinct_eq_true_iff_nodup {α : Type u}
+    [BEq α] [LawfulBEq α] [Hashable α] [LawfulHashable α]
+    (xs : List α) :
+    xs.allDistinct = true ↔ xs.Nodup := by
+  simpa [List.allDistinct] using List.allDistinctBy_eq_true_iff_nodup xs id
+
+/-! ## Canonical strictly-sorted arrays -/
 
 /-- Canonical strictly-sorted array of elements ordered by `key`. Strict order
 implies key uniqueness (and element uniqueness) for any irreflexive `<`. -/
@@ -170,13 +235,6 @@ end StrictSortedBy
 
 /-! ## Canonical strictly-sorted claimant roster -/
 
-private theorem uint64_lt_trans {a b c : UInt64} (hab : a < b) (hbc : b < c) : a < c := by
-  rw [UInt64.lt_iff_toNat_lt] at hab hbc ⊢
-  exact Nat.lt_trans hab hbc
-
-private theorem uint64_lt_irrefl (a : UInt64) : ¬ (a < a) :=
-  fun h => Nat.lt_irrefl _ (UInt64.lt_iff_toNat_lt.mp h)
-
 /-- Non-empty canonical strictly-sorted array of unique `UInt64` claimant IDs. -/
 structure CanonicalRoster where
   private mk ::
@@ -201,7 +259,7 @@ instance : Repr CanonicalRoster where
 rejecting empty arrays and duplicate claimant IDs. -/
 def ofArray (xs : Array UInt64) : Except String CanonicalRoster :=
   if _hne : 0 < xs.size then
-    match StrictSortedBy.ofArray id uint64_lt_trans uint64_lt_irrefl "roster contains duplicate claimants" xs with
+    match StrictSortedBy.ofArray id UInt64.lt_trans UInt64.lt_irrefl "roster contains duplicate claimants" xs with
     | .error msg => .error msg
     | .ok inner =>
       if hne' : 0 < inner.entries.size then
@@ -235,7 +293,7 @@ theorem ofArray_perm {xs : Array UInt64} {r : CanonicalRoster}
 
 /-- Every claimant in a `CanonicalRoster` is unique. -/
 theorem nodup (r : CanonicalRoster) : r.claimants.toList.Nodup :=
-  r.inner.nodup uint64_lt_irrefl
+  r.inner.nodup UInt64.lt_irrefl
 
 /-- Expand an existing roster with a disjoint non-empty roster of additions,
 returning the combined canonical strictly-sorted roster. -/

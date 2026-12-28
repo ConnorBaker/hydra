@@ -16,9 +16,9 @@ example : True := by
   fail_if_success
     have _ := openWith rawTransaction "pool" 1
   fail_if_success
-    have _ := fun key dispatch => readClaimWith rawTransaction "pool" 1 key dispatch
+    have _ := fun h => readClaimWith rawTransaction "pool" 1 h
   fail_if_success
-    have _ := fun key dispatch => readLaunchableWith rawTransaction "pool" 1 key dispatch
+    have _ := fun h => readLaunchableWith rawTransaction "pool" 1 h
   trivial
 
 example (authority : LaunchAuthority) : LaunchAuthority := by

@@ -93,7 +93,7 @@ private def statusCodeName : _root_.Grpc.StatusCode → String
   | .internal => "INTERNAL" | .unavailable => "UNAVAILABLE"
   | .dataLoss => "DATA_LOSS" | .unauthenticated => "UNAUTHENTICATED"
 
-private def formatStartError : Hydra.Evaluator.Grpc.Start.Error → String
+private def formatStartError : Hydra.Transport.Grpc.CallError → String
   | .invalidRequest msg => msg
   | .transport cause => s!"transport error: {cause}"
   | .status st => s!"gRPC {statusCodeName st.code}: {st.message}"

@@ -153,7 +153,7 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
     -- writer but kept the gate closed and the new assignment charged.
     late
     require (!(← view.get).desired && (← current) == ⟨true, none, 3⟩ &&
-      (← store.winnerWhileHeld queued.key queued.dispatch) == some queued.dispatch)
+      (← store.winnerWhileHeld queued) == some queued.dispatch)
       "late zero lost the charge or reopened the gate"
     let .claim .refused ← deliver service delayedClaim | throw (IO.userError "closed gate issued permission")
     let .permission .unrecorded ← call (.permission queued) | throw (IO.userError "closed claim took effect")
@@ -171,7 +171,7 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
     | throw (IO.userError "activation after uncertain write")
   rejected late
   require ((← view.get).desired && (← current) == ⟨true, some second, 3⟩) "late contraction"
-  require ((← store.winnerWhileHeld queued.key queued.dispatch) == some queued.dispatch)
+  require ((← store.winnerWhileHeld queued) == some queued.dispatch)
     "restart changed the charged assignment"
   let legacy ← Recovery.openDirectNamedSQLite sqlite db lineage scope
   let .claim .refused ← NamedAuthority.serve route inspect ledger legacy route (.claim queued)
@@ -179,9 +179,9 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
 
   let .claim .refused ← deliver service delayedClaim | throw (IO.userError "stale launch after restart")
   let .claim .refused ← call (.claim queued) | throw (IO.userError "bare warm claim")
-  let .refused ← localJournal.claim queued.key queued.dispatch | throw (IO.userError "local bypass")
+  let .refused ← localJournal.claim queued | throw (IO.userError "local bypass")
   let some managed := localJournal.managed | throw (IO.userError "missing managed journal")
-  let .refused ← managed.claim queued.key queued.dispatch ⟨"unit", "attempt"⟩
+  let .refused ← managed.claim queued ⟨"unit", "attempt"⟩
     | throw (IO.userError "managed bypass")
   let .permission .unrecorded ← call (.permission queued)
     | throw (IO.userError "refusal changed launch state")
@@ -271,10 +271,10 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
 
   let .claim .refused ← NamedAuthority.serve route inspect ledger legacy route (.claim fresh)
     | throw (IO.userError "missing gate enabled plain claim")
-  let .refused ← localJournal.claim fresh.key fresh.dispatch
+  let .refused ← localJournal.claim fresh
     | throw (IO.userError "missing gate enabled local claim")
   let some managed := localJournal.managed | throw (IO.userError "missing execution journal")
-  let .refused ← managed.claim fresh.key fresh.dispatch ⟨"boundary", "one"⟩
+  let .refused ← managed.claim fresh ⟨"boundary", "one"⟩
     | throw (IO.userError "missing gate enabled managed claim")
 
   -- A legacy open bit cannot establish which instance is serving.
@@ -363,7 +363,7 @@ private def standby (file : System.FilePath) (phase : String) : IO Unit := do
   let some (.recorded (.granted 0)) ← ledger.lookupGrantReceipt key 8 request
     | throw (IO.userError "missing standby grant receipt")
   require ((← ledger.dispatch key) == some h.dispatch &&
-    (← store.winnerWhileHeld key h.dispatch) == some h.dispatch) "standby lost charged winner"
+    (← store.winnerWhileHeld h) == some h.dispatch) "standby lost charged winner"
   let #[⟨"cpu", 2, 2⟩] ← store.capacity | throw (IO.userError "standby changed capacity")
   let .claim .refused ← deliver service (claimRequest route h old 32)
     | throw (IO.userError "old Pod consumed permission")

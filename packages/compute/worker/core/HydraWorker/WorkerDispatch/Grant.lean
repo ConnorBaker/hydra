@@ -57,8 +57,7 @@ public def recover (authority : ReservedStore UInt64 UInt64 String Decision Read
   match ← authority.lookupGrantReceipt call.key call.operation call.request with
   | none => return .unobserved
   | some (.recorded (.granted assignment)) =>
-    return .granted (observed ⟨call.key,
-      ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩)
+    return .granted (observed (call.handle assignment))
   | some receipt => return .refused receipt
 
 end Hydra.Controller.WorkerDispatch

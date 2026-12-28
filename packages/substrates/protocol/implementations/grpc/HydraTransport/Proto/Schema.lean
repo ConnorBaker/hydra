@@ -12,8 +12,7 @@ Zero Mathlib, zero JSON. -/
 
 namespace Hydra.Transport.Proto.ProtoSchema
 
-open Proto.Wire (Field WireType decodeFields decodeVarint encodeBool encodeBytes encodeKey
-  encodeString encodeUInt32 encodeVarint fieldBytes? fieldUInt32?)
+open Proto.Wire (Field decodeVarint encodeKey encodeVarint)
 
 /-- Encode a single unsigned 64-bit varint field onto `acc`. -/
 @[expose] public def encodeUInt64 (acc : ByteArray) (num : Nat) (v : UInt64) : ByteArray :=
@@ -28,24 +27,15 @@ open Proto.Wire (Field WireType decodeFields decodeVarint encodeBool encodeBytes
       | .error _ => return none
   return none
 
-/-- Supported singular protobuf scalar/payload kinds. -/
-public inductive ScalarKind where
-  /-- Unsigned 32-bit varint. -/
-  | uint32
-  /-- Unsigned 64-bit varint. -/
-  | uint64
-  /-- Boolean encoded as varint `0` or `1`. -/
-  | bool
-  /-- Valid UTF-8 length-delimited string. -/
-  | text
-  /-- Arbitrary length-delimited byte string. -/
-  | bytes
-  /-- Non-empty length-delimited nested message payload. -/
-  | nonEmptyMessage
-  deriving BEq, DecidableEq, Inhabited
+end Hydra.Transport.Proto.ProtoSchema
 
-/-- Lean representation type for a `ScalarKind`. -/
-public abbrev ScalarKind.TypeOf : ScalarKind → Type
+namespace Hydra.Transport.Proto.Strict
+
+open Hydra.Transport.Proto.ProtoSchema
+open Proto.Wire (Field encodeBool encodeBytes encodeString encodeUInt32 encodeVarint fieldBytes? fieldUInt32?)
+
+/-- Lean representation type for a `FieldKind`. -/
+public abbrev FieldKind.TypeOf : FieldKind → Type
   | .uint32 => UInt32
   | .uint64 => UInt64
   | .bool => Bool
@@ -53,22 +43,8 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
   | .bytes => ByteArray
   | .nonEmptyMessage => ByteArray
 
-/-- Total mapping to the corresponding `Strict.FieldKind` shape validator. -/
-@[expose] public def ScalarKind.toStrict : ScalarKind → Strict.FieldKind
-  | .uint32 => .uint32
-  | .bool => .bool
-  | .uint64 => .uint64
-  | .text => .text
-  | .bytes => .bytes
-  | .nonEmptyMessage => .nonEmptyMessage
-
-/-- Protobuf wire type used by a `ScalarKind`. -/
-@[expose] public def ScalarKind.wireType : ScalarKind → WireType
-  | .uint32 | .uint64 | .bool => .varint
-  | .text | .bytes | .nonEmptyMessage => .lengthDelimited
-
-/-- Proto3 default value for a `ScalarKind`. -/
-@[expose] public def ScalarKind.default : (k : ScalarKind) → k.TypeOf
+/-- Proto3 default value for a `FieldKind`. -/
+@[expose] public def FieldKind.default : (k : FieldKind) → k.TypeOf
   | .uint32 => 0
   | .uint64 => 0
   | .bool => false
@@ -77,7 +53,7 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
   | .nonEmptyMessage => ByteArray.empty
 
 /-- Whether a value equals its proto3 default and is omitted when `emitDefault = false`. -/
-@[expose] public def ScalarKind.isDefault : (k : ScalarKind) → k.TypeOf → Bool
+@[expose] public def FieldKind.isDefault : (k : FieldKind) → k.TypeOf → Bool
   | .uint32, v => v == 0
   | .uint64, v => v == 0
   | .bool, v => !v
@@ -86,8 +62,8 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
   | .nonEmptyMessage, v => v.isEmpty
 
 /-- Encode a single field occurrence onto `acc`. -/
-@[expose] public def ScalarKind.encodeOne (acc : ByteArray) (num : Nat) :
-    (k : ScalarKind) → k.TypeOf → ByteArray
+@[expose] public def FieldKind.encodeOne (acc : ByteArray) (num : Nat) :
+    (k : FieldKind) → k.TypeOf → ByteArray
   | .uint32, v => encodeUInt32 acc num v
   | .uint64, v => encodeUInt64 acc num v
   | .bool, v => encodeBool acc num v
@@ -96,7 +72,7 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
   | .nonEmptyMessage, v => encodeBytes acc num v
 
 /-- Expected `Field.payload` produced by `decodeFields` and `Strict.decodeStrict`. -/
-@[expose] public def ScalarKind.fieldPayload : (k : ScalarKind) → k.TypeOf → ByteArray
+@[expose] public def FieldKind.fieldPayload : (k : FieldKind) → k.TypeOf → ByteArray
   | .uint32, v => encodeVarint ByteArray.empty v.toUInt64
   | .uint64, v => encodeVarint ByteArray.empty v
   | .bool, v => encodeVarint ByteArray.empty (if v then (1 : UInt32) else 0).toUInt64
@@ -107,8 +83,8 @@ public abbrev ScalarKind.TypeOf : ScalarKind → Type
 /-- Look up a singular field value in a decoded field array.
 Boolean fields read the full 64-bit varint (no 32-bit truncation) and text
 fields require valid UTF-8 (no Latin-1 fallback). -/
-@[expose] public def ScalarKind.lookupField (fields : Array Field) (num : Nat) :
-    (k : ScalarKind) → Option k.TypeOf
+@[expose] public def FieldKind.lookupField (fields : Array Field) (num : Nat) :
+    (k : FieldKind) → Option k.TypeOf
   | .uint32 => fieldUInt32? fields num
   | .uint64 => fieldUInt64? fields num
   | .bool => (fieldUInt64? fields num).map (· != 0)
@@ -116,18 +92,30 @@ fields require valid UTF-8 (no Latin-1 fallback). -/
   | .bytes => fieldBytes? fields num
   | .nonEmptyMessage => fieldBytes? fields num
 
+end Hydra.Transport.Proto.Strict
+
+namespace Hydra.Transport.Proto.ProtoSchema
+
+open Proto.Wire (Field decodeFields decodeVarint)
+
 /-- Specification of one singular field in wire order. -/
 public structure FieldSpec where
   /-- 1-based protobuf field number. -/
   num : Nat
   /-- Scalar or payload kind. -/
-  kind : ScalarKind
+  kind : Strict.FieldKind
   /-- Whether to emit the field even when holding its proto3 default value. -/
   emitDefault : Bool := false
   deriving BEq, Inhabited
 
 /-- Ordered list of singular protobuf fields. -/
 public abbrev ProtoSchema := List FieldSpec
+
+/-- A positional validator needs contiguous tags in wire order. Sparse envelopes
+must not silently reinterpret the field at index `i` as tag `i+1`. -/
+@[expose] public def denseKinds (s : ProtoSchema)
+    (_ : s.map (·.num) = List.range' 1 s.length := by decide) : Array Strict.FieldKind :=
+  (s.map (·.kind)).toArray
 
 /-- Heterogeneous tuple of field values indexed by a `ProtoSchema`. -/
 @[expose] public def HValues : ProtoSchema → Type
@@ -234,7 +222,7 @@ syntax (name := protoTagsAttrSyntax) "proto_tags " num+ : attr
 /-- Mark protobuf field numbers (1-based wire tags) on a structure as `emitDefault := true`. -/
 syntax (name := protoEmitDefaultsAttrSyntax) "proto_emit_defaults " num+ : attr
 
-/-- Mark `ByteArray` protobuf field numbers (1-based wire tags) as `ScalarKind.nonEmptyMessage`. -/
+/-- Mark `ByteArray` protobuf field numbers (1-based wire tags) as `Strict.FieldKind.nonEmptyMessage`. -/
 syntax (name := protoNonEmptyAttrSyntax) "proto_non_empty " num+ : attr
 
 meta section
@@ -275,25 +263,25 @@ initialize protoEmitDefaultsAttr : ParametricAttribute (Array Nat) ←
   }
 
 open Lean Elab Command Meta in
-/-- Parametric attribute marking `ByteArray` wire tags as `ScalarKind.nonEmptyMessage`. -/
+/-- Parametric attribute marking `ByteArray` wire tags as `Strict.FieldKind.nonEmptyMessage`. -/
 initialize protoNonEmptyAttr : ParametricAttribute (Array Nat) ←
   registerParametricAttribute {
     name := `protoNonEmptyAttrSyntax
-    descr := "ByteArray protobuf field numbers encoded as `ScalarKind.nonEmptyMessage`"
+    descr := "ByteArray protobuf field numbers encoded as `Strict.FieldKind.nonEmptyMessage`"
     getParam := fun _ stx => match stx with
       | `(attr| proto_non_empty $ns:num*) => parseProtoTagNums "proto_non_empty" ns
       | _ => throwError "expected `proto_non_empty <positive-nat>+`"
   }
 
-open Lean Elab Command Meta Hydra.Transport.Proto.ProtoSchema in
-private def protoScalarKind? (ty : Expr) : MetaM (Option Name) := do
+open Lean Elab Command Meta Hydra.Transport.Proto.Strict in
+private def protoFieldKind? (ty : Expr) : MetaM (Option Name) := do
   let ty ← whnf ty
   match ty with
-  | .const ``UInt32 _ => return some ``ScalarKind.uint32
-  | .const ``UInt64 _ => return some ``ScalarKind.uint64
-  | .const ``Bool _ => return some ``ScalarKind.bool
-  | .const ``String _ => return some ``ScalarKind.text
-  | .const ``ByteArray _ => return some ``ScalarKind.bytes
+  | .const ``UInt32 _ => return some ``FieldKind.uint32
+  | .const ``UInt64 _ => return some ``FieldKind.uint64
+  | .const ``Bool _ => return some ``FieldKind.bool
+  | .const ``String _ => return some ``FieldKind.text
+  | .const ``ByteArray _ => return some ``FieldKind.bytes
   | _ => return none
 
 open Lean Elab Command Meta in
@@ -307,7 +295,7 @@ private def protoTupleProj (root : Term) (idx : Nat) : MacroM Term := do
   for _ in [:idx] do cur ← `($(cur).2)
   `($(cur).1)
 
-open Lean Elab Command Meta Hydra.Transport.Proto.ProtoSchema in
+open Lean Elab Command Meta Hydra.Transport.Proto.Strict in
 /-- Read `(fieldNum, emitDefault, nonEmpty)` metadata for each structure field from
 optional `@[proto_tags ...]`, `@[proto_emit_defaults ...]`, and `@[proto_non_empty ...]`
 attributes on `declName`, enforcing arity match and positive distinct tags across the message. -/
@@ -343,7 +331,7 @@ private def readProtoFieldMeta (env : Environment) (declName : Name) (fieldNames
       throwError "proto_non_empty tag {d} does not match any field number of `{declName}`"
   return out
 
-open Lean Elab Command Meta Hydra.Transport.Proto.ProtoSchema in
+open Lean Elab Command Meta Hydra.Transport.Proto.Strict in
 /-- Deriving handler for `Hydra.Transport.Proto.ProtoSchema.ProtoMessage` on
 single-constructor structures whose fields are `UInt32`, `UInt64`, `Bool`,
 `String`, or `ByteArray` (sequential `1..N` or annotated with `@[proto_tags ...]`,
@@ -365,13 +353,13 @@ private def Hydra.Transport.Proto.ProtoSchema.mkProtoMessageHandler
     let fieldMeta ← readProtoFieldMeta env declName fieldNames
     let fieldKinds ← liftTermElabM <| fieldNames.mapM fun fn => do
       let (_, _, retTy) ← forallMetaTelescope (← getConstInfo (declName ++ fn)).type
-      let some k ← protoScalarKind? retTy
+      let some k ← protoFieldKind? retTy
         | throwError "cannot derive ProtoMessage for `{declName}`: unsupported field `{fn}` type `{retTy}`"
       return k
     let mut schemaItems : Array Term := #[]
     for ((fn, num, emitDef, nonEmpty), k) in fieldMeta.zip fieldKinds.toArray do
       let resolvedKind ← if nonEmpty then
-        if k == ``ScalarKind.bytes then pure ``ScalarKind.nonEmptyMessage
+        if k == ``FieldKind.bytes then pure ``FieldKind.nonEmptyMessage
         else throwError "proto_non_empty tag {num} on `{declName}.{fn}` requires a `ByteArray` field"
       else pure k
       let numLit := Syntax.mkNatLit num

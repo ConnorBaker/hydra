@@ -128,9 +128,7 @@ def methodEntries (scope : Scope) (service : Service) :
    ("hydra.adhoc.v1.BuildIngress", "Observe", handle scope query service.observe observation)]
 
 def register (scope : Scope) (service : Service) : Grpc.Server :=
-  (methodEntries scope service).foldl
-    (fun server (svc, method, h) => Hydra.Transport.Grpc.registerUnary server svc method h)
-    (Grpc.Health.register Grpc.Server.empty)
+  Hydra.Transport.Grpc.Routes.registerUnaryList (Grpc.Health.register Grpc.Server.empty) (methodEntries scope service)
 
 /-- The loopback callback requires a bounded, uncompressed unary request. -/
 def streamHandler (scope : Scope) (service : Service) : H2.StreamHandler :=

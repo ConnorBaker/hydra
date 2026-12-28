@@ -106,25 +106,25 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let old ← IO.ofExcept (WorkerInstance.parse "pod-5")
   let fresh ← IO.ofExcept (WorkerInstance.parse "pod-6")
   let unenrolled ← Recovery.openDirectNamedSQLite sqlite db lineage scope (some 4)
-  let .refused ← unenrolled.claimAt old h.key h.dispatch
+  let .refused ← unenrolled.claimAt old h
     | throw (IO.userError "bound claim before enrollment")
-  let .refused ← unenrolled.journal.claim h.key h.dispatch
+  let .refused ← unenrolled.journal.claim h
     | throw (IO.userError "bare warm claim before enrollment")
-  let .refused ← direct.claimAt old h.key h.dispatch
+  let .refused ← direct.claimAt old h
     | throw (IO.userError "bound claim on ordinary listener")
   let worker ← NamedAuthority.openWorker route run (fun _ => pure ()) true
   let .bound ← worker.bind h | throw (IO.userError "missing binding")
   -- The direct worker already cached this dispatch when the managed claim won.
-  let .acquired ← managed.claim h.key h.dispatch ⟨"unit", "attempt"⟩ | throw (IO.userError "managed")
+  let .acquired ← managed.claim h ⟨"unit", "attempt"⟩ | throw (IO.userError "managed")
   let .unavailable ← worker.start h | throw (IO.userError "duplicate start")
   let .none ← worker.revoke h | throw (IO.userError "retired managed claim")
-  let .claimed ← journal.read h.key h.dispatch | throw (IO.userError "managed state changed")
+  let .claimed ← journal.read h | throw (IO.userError "managed state changed")
   let .permission .unknown ← call (.permission h) | throw (IO.userError "visible managed permission")
   uncertain (call (.resolve h .succeeded))
   uncertain (call (.release h))
   let unused ← grant 2
   let .retire .unused ← call (.retire unused) | throw (IO.userError "unused permission")
-  let .refused ← managed.claim unused.key unused.dispatch ⟨"unit", "next"⟩
+  let .refused ← managed.claim unused ⟨"unit", "next"⟩
     | throw (IO.userError "resurrected unused permission")
   let .release true ← call (.release unused) | throw (IO.userError "unused release")
   let lost ← grant 3
@@ -284,11 +284,11 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let .bound ← aliasWorker.bind job | throw (IO.userError "alias did not bind")
   gate.reopen 5 fresh
   let .unavailable ← prior.start job | throw (IO.userError "stale worker started")
-  let .unrecorded ← journal.read key dispatch | throw (IO.userError "stale contact consumed permission")
+  let .unrecorded ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "stale contact consumed permission")
   let rival := { job with dispatch.operation := 8 }
   let .claim .refused ← service pin (.claimAt rival fresh)
     | throw (IO.userError "same assignment with a crossed operation acquired the grant")
-  let .unrecorded ← journal.read key dispatch | throw (IO.userError "crossed claim consumed permission")
+  let .unrecorded ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "crossed claim consumed permission")
   -- This time the claim reaches the worker. Lose the outer Start reply
   -- while the authorized action is paused, then replace the endpoint.
   uncertain (do
@@ -303,7 +303,7 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
       unless (← entered.get).isEmpty do break
       IO.sleep 5
     require ((← entered.get) == #[(fresh, job)]) "wrong admitted action"
-    let .claimed ← journal.read key dispatch | throw (IO.userError "lost Start did not retain its claim")
+    let .claimed ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "lost Start did not retain its claim")
     let .unavailable ← aliasWorker.start job | throw (IO.userError "alias reused a consumed right")
     gate.reopen 5 last
     let .unavailable ← latest.bind job | throw (IO.userError "replacement adopted a consumed direct claim")
@@ -349,7 +349,7 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let .settled true ← next.settle job | throw (IO.userError "settlement after rebind")
   let some ⟨.settled, some (.ok _)⟩ ← next.observe job | throw (IO.userError "lost settled result")
   let .settled false ← next.settle job | throw (IO.userError "duplicate release")
-  let .claimed ← journal.read key dispatch | throw (IO.userError "launch claim lost")
+  let .claimed ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "launch claim lost")
   let #[⟨"cpu", 4, 3⟩] ← store.capacity | throw (IO.userError "wrong release amount")
   require ((← ledger.held).contains (laterKey, 0)) "settled the wrong generation"
   let some .active ← latest.confirmQuiescence later | throw (IO.userError "joined wrong generation")

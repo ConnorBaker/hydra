@@ -1,6 +1,7 @@
 module
 
-public import HydraCompletionApi.GrantRecovery
+public import HydraCompletionApi.DispatchHandle
+public import Lean.Data.Json
 public import HydraWorkerApi.Protocol.WorkerControl
 public import HydraAuthority.WorkerExecution
 public import Init.System.IO
@@ -11,15 +12,11 @@ correlation and delivery checks needed to report one of these observations. -/
 
 namespace Hydra.Agent.ExecutionAuthority
 
-open Hydra.Completion
-
-/-- The exact association of a logical generation with one held dispatch. -/
-public structure Handle (OperationId Claimant Descriptor : Type) where
-  /-- The generation in the configured ledger. -/
-  key : Key
-  /-- The immutable operation, claimant, assignment and work supplied by the ledger. -/
-  dispatch : GrantRecovery.Dispatch OperationId Claimant Descriptor
-  deriving DecidableEq
+-- Receipts record these six fields directly. Extending a handle in a
+-- larger JSON object preserves that same flat representation.
+public section
+deriving instance Lean.FromJson, Lean.ToJson for Handle
+end
 
 /-- The outcome of binding an exact handle to this live worker. -/
 public inductive BindResult where
@@ -45,12 +42,9 @@ end Hydra.Agent.ExecutionAuthority
 
 namespace Hydra.Agent.Control
 
-open Hydra.Agent.ExecutionAuthority (BindResult Handle Settlement)
+open Hydra.Agent.ExecutionAuthority (BindResult Settlement)
 open Hydra.Completion
 open Hydra.WorkerExecution (Phase StartResult)
-
-/-- The exact operation, claimant, and descriptor used by the native workers. -/
-public abbrev DispatchHandle := Handle UInt64 UInt64 String
 
 /-- The checked result of one selected output. -/
 public abbrev Evidence := Hydra.Protocol.WorkerControl.Evidence

@@ -15,15 +15,10 @@ open IetsInventory (Frame Producer)
 
 variable {g : Geometry}
 
-private def seen (views : List (Projection g)) (path : List String) : Bool :=
-  views.any fun p => p.indexed path
-
 private def sliceAt (p : Projection g) (path : List String) (chunk : Fin g.count) : Bool :=
-  match p.byPath[path]? with
-  | some entry => match entry.val.event with
+  (p.byPath.find? path).any fun entry => match entry.val.event with
     | .inventory frame => frame.request.path == path && frame.request.chunk == chunk
     | _ => false
-  | _ => false
 
 -- Above and below the split one frame enumerates every child. At the
 -- boundary each peer must explicitly enumerate its own slice, even if empty.
@@ -36,18 +31,13 @@ private def expanded (views : List (Projection g)) (frame : Frame g) : Bool :=
 -- ancestor must permit the edge, even when the descendant's own journal
 -- omitted the ancestor. Compare same-path inventories on overlapping slices.
 private def compatible (p : Projection g) (row : Row g) : Bool :=
-  (List.range (row.event.path.length + 1)).all fun n =>
-    let path := row.event.path.take n
-    match p.byPath[path]? with
+  (obstruction p.byPath row.event.path (peer := true)).isNone &&
+    match p.byPath.find? row.event.path with
     | none => true
-    | some entry => match entry.val.event with
-      | .report _ => entry.val.producer == row.producer && entry.val.ordinal == row.ordinal
-      | .inventory frame =>
-        match row.event with
-        | .report report => frame.compatibleWithJob report.name
-        | .inventory other =>
-          if path == other.request.path then frame.agrees other
-          else !frame.excludes other.request.path
+    | some prior => match prior.val.event, row.event with
+      | .report _, _ => prior.val.producer == row.producer && prior.val.ordinal == row.ordinal
+      | .inventory frame, .inventory other => frame.agrees other
+      | .inventory _, .report _ => false
 
 private def complete (views : List (Projection g)) : Bool :=
   seen views [] && views.all fun p => p.replay.rows.all fun row =>
@@ -105,7 +95,7 @@ private theorem covering {p : Projection g} {row : Row g} {frame : Frame g}
     (member : p ∈ views) (present : row ∈ p.replay.rows) (event : row.event = .inventory frame)
     (checked : expanded views frame = true) (child : String) :
     ∃ peer ∈ views, ∃ r ∈ peer.replay.rows, ∃ f,
-      r.event = .inventory f ∧ f.request.path = frame.request.path ∧ f.coversChild child = true := by
+      r.event = .inventory f ∧ f.request.path = frame.request.path ∧ f.request.coversChild child = true := by
   by_cases split : frame.request.path.length + 1 = g.depth.toNat
   · let owner := g.owner (frame.request.path ++ [child])
     have all := (Bool.and_eq_true_iff.mp checked).1
@@ -115,17 +105,11 @@ private theorem covering {p : Projection g} {row : Row g} {frame : Frame g}
     obtain ⟨peer, included, assigned⟩ := List.mem_map.mp owns
     have found := List.all_eq_true.mp all peer included
     rw [assigned] at found
-    unfold sliceAt at found
-    split at found
-    · rename_i entry _
-      split at found
-      · rename_i f eventAt
-        simp only [Bool.and_eq_true, beq_iff_eq] at found
-        refine ⟨peer, included, entry.val, entry.property, f, eventAt, found.1, ?_⟩
-        simp [Frame.coversChild, found.1, found.2, owner]
-      · contradiction
-    · contradiction
-  · exact ⟨p, member, row, present, frame, event, rfl, by simp [Frame.coversChild, split]⟩
+    obtain ⟨entry, _, slice⟩ := (Option.any_eq_true _ _).mp found
+    cases eventAt : entry.val.event <;> simp [eventAt] at slice
+    exact ⟨peer, included, entry.val, entry.property, _, eventAt, slice.1, by
+      simp [IetsInventory.Request.coversChild, slice.1, slice.2, owner]⟩
+  · exact ⟨p, member, row, present, frame, event, rfl, by simp [IetsInventory.Request.coversChild, split]⟩
 
 /-- Every named report of a common traversal occurs in a checked journal,
 and every answer in those journals is a report of that traversal. The
@@ -151,44 +135,17 @@ public theorem partitionTree_sound (ok : partitionTree expected journals = some 
     exact fun _ h => List.mem_map_of_mem h
   simp [partitionTree, Option.bind_eq_some_iff] at ok
   have closed := ok.2.2
-  refine tree_closure_sound (seen := seen views)
-    (hasAnswer := fun path r => ∃ p ∈ views, p.answer path = some r)
-    (actual := actual) (Bool.and_eq_true_iff.mp closed).1
-    (fun _ _ ⟨p, member, answer⟩ => by
-      obtain ⟨row, hit, event⟩ := Projection.answer_row answer
-      exact report _ (retained p member) _ _ (Projection.report_cited hit) event)
-    (fun path observed => by
-      obtain ⟨p, member, indexed⟩ := List.any_eq_true.mp observed
-      unfold Projection.indexed at indexed
-      cases hit : p.byPath[path]? with
-      | none => simp [hit] at indexed
-      | some entry =>
-        have cited := Sealed.cites_of_mem entry.property
-        cases event : entry.val.event with
-        | report value =>
-          simp [hit, event, Event.path] at indexed
-          subst path
-          have eq := report _ (retained p member) _ _ cited event
-          refine ⟨fun r wanted => ?_, fun child suffix r wanted => ?_⟩
-          · simp [eq] at wanted
-            exact ⟨p, member, by simp [Projection.answer, Projection.reportAt, hit, event, wanted]⟩
-          · rw [leaf _ _ eq] at wanted
-            contradiction
-        | inventory frame =>
-          simp [hit, event, Event.path] at indexed
-          subst path
-          refine ⟨fun _ wanted => by simp [(inventory _ (retained p member) _ _ cited event).1] at wanted,
-            fun child suffix _ wanted => ?_⟩
-          obtain ⟨q, incl, row, present, f, observedFrame, same, covers⟩ :=
-            covering roster member entry.property event
-              (complete.expanded closed member entry.property event) child
-          have valid := (inventory _ (retained q incl) _ _
-            (Sealed.cites_of_mem present) observedFrame).2
-          have listed := (valid child covers).mpr (by rw [same]; exact edge _ _ _ _ wanted)
-          have checked := complete.expanded closed incl present observedFrame
-          rw [← same]
-          exact Array.all_eq_true_iff_forall_mem.mp
-            (Bool.and_eq_true_iff.mp checked).2 child listed)
-    name result
+  refine projections_sound actual children (Bool.and_eq_true_iff.mp closed).1
+    (fun p member => report _ (retained p member))
+    (fun p member r f cited event => (inventory _ (retained p member) r f cited event).1)
+    leaf edge ?_ name result
+  intro p member r present frame event child listed
+  obtain ⟨q, incl, row, observed, f, observedFrame, same, covers⟩ :=
+    covering roster member present event (complete.expanded closed member present event) child
+  have valid := (inventory _ (retained q incl) _ _ (Sealed.cites_of_mem observed) observedFrame).2
+  have actualChild := (valid child covers).mpr (by rw [same]; exact listed)
+  have checked := complete.expanded closed incl observed observedFrame
+  rw [← same]
+  exact Array.all_eq_true_iff_forall_mem.mp (Bool.and_eq_true_iff.mp checked).2 child actualChild
 
 end Hydra.Evaluator.IetsInventoryJournal

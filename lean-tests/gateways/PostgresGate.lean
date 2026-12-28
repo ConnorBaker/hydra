@@ -57,7 +57,7 @@ private def candidateCannotServe (app : Connection) : IO Unit :=
 namespace Probe
 
 open Hydra.Persistence Hydra.Persistence.Failover
-deriving instance Lean.ToJson, Lean.FromJson for Key, Outcome, ResolveResult, ObservationOf, Call, Reply
+deriving instance Lean.ToJson, Lean.FromJson for Key, Outcome, ResolveResult, Observation, Call, Reply
 
 -- The harness admits one basic completion operation at a time. Its SQL
 -- probes bracket the transaction under exclusive control of this table.
@@ -82,7 +82,7 @@ private def snapshot (db : Connection) (cluster : String) : IO Snapshot := do
       let [raw, gen, state] := row.splitOn ":" | throw (IO.userError "invalid completion row")
       let some id := raw.toNat? | throw (IO.userError "invalid request")
       let some generation := gen.toNat? | throw (IO.userError "invalid generation")
-      let value : Observation ← match state with
+      let value : Observation Outcome ← match state with
         | "pending" => pure .pending
         | "succeeded" => pure (.terminal .succeeded)
         | "failed" => pure (.terminal .failed)
@@ -260,13 +260,13 @@ private def seedRouted (target : SQLiteRoute.Target) (old : RecoveryPostgres.Ser
     ⟨grant.dispatch.claimant, none, grant.dispatch.descriptor⟩) = .grant (.recorded (.granted 0)))
     "routed pool did not retain the exact grant"
   let some managed := journal.managed | throw (IO.userError "routed managed journal missing")
-  assertThat ((← managed.claim grant.key grant.dispatch identity) = .acquired)
+  assertThat ((← managed.claim grant identity) = .acquired)
     "routed worker did not consume one launch permission"
   requireModeConflict (RecoveryPostgres.openService old pool slots)
   let client ← old.client
   let other := LaunchAuthority.routed otherScope (pure (some (primary, client)))
   requireModeConflict (RecoveryPostgres.openWith other pool slots)
-  assertThat ((← RecoveryPostgres.readClaim old pool slots grant.key grant.dispatch).isNone)
+  assertThat ((← RecoveryPostgres.readClaim old pool slots grant).isNone)
     "a fixed detached worker recovered a routed launch claim"
   let payload := String.ofList (List.replicate (192 * 1024) 'x')
   assertThat ((← execute s!"SELECT length('{payload}')" true) = "196608")
@@ -339,16 +339,16 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
     | throw (IO.userError "serialized detached authority lost the exact managed claim")
   assertThat (claim.identity = identity ∧ claim.quiescence = none)
     "successor changed the launch occurrence or invented quiescence"
-  let .published (.ok (some authorized)) ← SQLiteRoute.observeLaunch target pool slots grant.key grant.dispatch
+  let .published (.ok (some authorized)) ← SQLiteRoute.observeLaunch target pool slots grant
     | throw (IO.userError "the successor could not authorize entry for the exact held claim")
   assertThat (authorized.identity = identity) "the pre-entry check changed the occurrence"
   let wrong := { grant with dispatch := { grant.dispatch with descriptor := "unrelated dispatch" } }
   assertThat ((← detached.readClaim wrong).isNone) "detached executor accepted an unrelated claim"
-  let .published (.ok none) ← SQLiteRoute.observeLaunch target pool slots wrong.key wrong.dispatch
+  let .published (.ok none) ← SQLiteRoute.observeLaunch target pool slots wrong
     | throw (IO.userError "the pre-entry check accepted an unrelated dispatch")
   assertThat ((← store.resolve grant.key grant.dispatch.claimant grant.dispatch.assignment .succeeded) = .committed)
     "successor did not commit the same managed generation"
-  let .published (.ok none) ← SQLiteRoute.observeLaunch target pool slots grant.key grant.dispatch
+  let .published (.ok none) ← SQLiteRoute.observeLaunch target pool slots grant
     | throw (IO.userError "the pre-entry check accepted a resolved but still-held claim")
   assertThat ((← detached.readClaim grant).isSome) "the pre-entry guard erased historical evidence"
   assertThat ((← store.authority grant.key) = .terminal grant.dispatch.assignment .succeeded)
@@ -380,9 +380,9 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
     | throw (IO.userError "receipt crossed generations")
   assertThat ((← store.dispatch adjacent) = some nextGrant) "replay replaced the winning operation"
   let some managed := journal.managed | throw (IO.userError "missing successor journal")
-  let .refused ← managed.claim adjacent grant.dispatch { identity with occurrence := "adjacent-fresh" }
+  let .refused ← managed.claim ⟨adjacent, grant.dispatch⟩ { identity with occurrence := "adjacent-fresh" }
     | throw (IO.userError "an old held grant authorized a fresh launch")
-  let .unused ← journal.retire adjacent nextGrant | throw (IO.userError "could not retire unused winner")
+  let .unused ← journal.retire ⟨adjacent, nextGrant⟩ | throw (IO.userError "could not retire unused winner")
   assertThat (← store.release adjacent 1) "could not release exact winner"
   let .grant (.recorded (.granted 1)) ← store.grant adjacent nextGrant.operation replacement
     | throw (IO.userError "release erased winning receipt")
@@ -536,7 +536,7 @@ private def checkCached (routes : PromotionRoute.Store) (plan : Plan)
   requireEpochFence (store.dispatch resolved)
   requireEpochFence (store.resolve resolved grant.dispatch.claimant grant.dispatch.assignment .succeeded)
   requireEpochFence store.held
-  requireEpochFence (RecoveryPostgres.readClaimWith cached pool slots grant.key grant.dispatch)
+  requireEpochFence (RecoveryPostgres.readClaimWith cached pool slots grant)
   IO.FS.writeFile (root / "cached-fenced") ""
   assertThat ((← (← IO.getStdin).getLine) = "restarted\n") "missing former writer restart"
   requireEpochFence (direct.read exposed)
@@ -633,7 +633,7 @@ def main (args : List String) : IO Unit := do
     reject (run routing.routes (backend plan) request) "promotion accepted an unavailable former writer"
     expectPending
     reject routed "a pending route issued a completion connection"
-    reject (SQLiteRoute.readClaim target pool slots grant.key grant.dispatch)
+    reject (SQLiteRoute.readClaim target pool slots grant)
       "a pending route issued a detached claim read"
   | "behind" =>
     assertThat ((← run routing.routes (backend plan) request) = .refused .replay)

@@ -114,7 +114,7 @@ public def bind (c : Config) (mode : Mode := .ordinary) : IO Binding := do
   let histHex ← IO.ofExcept ((PgHex.parse c.history (some 16)).mapError fun _ =>
     "invalid PostgreSQL warm pool history")
   let canonicalLimits ← IO.ofExcept
-    (Hydra.Completion.ResourceReservation.CanonicalLimits.ofArray c.limits)
+    (Hydra.Completion.ResourceReservation.Canonical.ofArray c.limits)
   let w : HeldPage.Window :=
     ⟨histHex.raw, c.pool, canonicalLimits.entries, 0, 0, mode⟩
   let bindHex := PgHex.ofBytes w.binding

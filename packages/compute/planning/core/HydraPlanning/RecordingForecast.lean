@@ -145,89 +145,75 @@ check is separate. The proposed event and the first reading both contribute
 to the offset. Missing local readings remain unavailable. -/
 public def Offer.recordedCharges (offer : Offer) (grid : Grid) (recording : Recording)
     (acquiredAtMs : Nat) (series : Series) : Array (Except String Nat) :=
-  let source := recording.profile
-  let profile : PhaseTelemetry.Profile :=
-    ⟨source.citation, none, some source.execution, acquiredAtMs, source.points,
-      source.clock, source.scope, source.kind⟩
-  seriesCharges grid offer profile (offer.offsetUsec + recording.offsetUsec) series
-
-private def Offer.issue (offer : Offer) (reason : String) (dimension : Option String := none) : Issue :=
-  ⟨some offer.request, some offer.alternative, dimension, reason⟩
+  seriesCharges grid offer (.native recording.profile acquiredAtMs) (offer.offsetUsec + recording.offsetUsec) series
 
 public def Config.check (config : Config) : Except String Unit := do
   config.grid.validate config.history
   ForecastGuard.validate ⟨config.snapshotId, some config.grid.originMs, config.validUntilMs⟩
   if config.cutMs > config.grid.originMs then throw "planning cut follows grid origin"
-  let mut keys : Std.HashSet (String × String) := {}
-  for offer in config.offers do
-    if offer.request.trimAscii.isEmpty || offer.alternative.trimAscii.isEmpty then
-      throw "blank plan offer identifier"
-    let key := (offer.request, offer.alternative)
-    if keys.contains key then throw "duplicate plan offer"
-    keys := keys.insert key
+  PhaseTelemetry.checkOffers config.offers fun o => (o.request, o.alternative)
+
+private structure Estimate where
+  row : CommonDimensions.Row
+  observed : Option (Observed × Alignment)
+  issues : Array Issue
+
+private def projectOffer (config : Config) (history : History) (acquiredAtMs : Nat)
+    (destinations : Std.HashSet String) (columns : Array Column) (offer : Offer) : Estimate := Id.run do
+  let target := offer.observation
+  let selected := offer.selection
+  match selected.select history config.cutMs with
+  | .error reason => return ⟨Array.replicate columns.size none, none, #[target.issue none reason]⟩
+  | .ok recording =>
+    let aligned := offer.offsetUsec + recording.offsetUsec
+    let profile := PhaseTelemetry.Profile.native recording.profile acquiredAtMs
+    let observed := profile.observe target
+    let alignment : Alignment := ⟨offer.request, offer.alternative, selected.worker, selected.workKey,
+      selected.maxAgeMs, recording.reference, offer.offsetUsec, recording.offsetUsec, aligned,
+      aligned + observed.trackedUsec, recording.stopped⟩
+    let mut issues := #[]
+    if !destinations.contains selected.worker then
+      issues := issues.push (target.issue none "no destination worker metrics")
+    -- Each series emits one charge per held slot, in column order.
+    let values := config.grid.series.flatMap (seriesCharges config.grid offer profile aligned)
+    for column in columns, value in values do
+      if let .error reason := value then
+        issues := issues.push (target.issue (some column.name) reason)
+    return ⟨values.map Except.toOption, some (observed, alignment), issues⟩
 
 /-- Project an explicit replay, retaining only fully observed metric slots
 with comparable measurement bases across every configured destination.
 Every alternative needs a matching recording. A missing reading removes
 that metric slot everywhere. Held load must cover the other work on the
 same basis. The caller supplies the worker-local resource interpretation. -/
-public def project (config : Config) (history : Array Recording) (acquiredAtMs : Nat) :
-    Except String Report := do
+public def project (config : Config) (history : History) (acquiredAtMs : Nat) : Except String Report := do
   config.check
   let grid := config.grid
   let columns : Array Column := grid.series.flatMap fun series =>
     series.held.mapIdx fun index held => ⟨series, index, held⟩
   let workers := config.offers.map (·.selection.worker)
-  let mut rows := #[]
-  let mut observed : Array Observed := #[]
-  let mut alignment : Array Alignment := #[]
-  let mut issues : Array Issue := #[]
-  for offer in config.offers do
-    let selected := offer.selection
-    let recording ← match selected.select history config.cutMs with
-      | .ok chosen => pure chosen
-      | .error reason =>
-        issues := issues.push (offer.issue reason)
-        rows := rows.push (Array.replicate columns.size none)
-        continue
-    let aligned := offer.offsetUsec + recording.offsetUsec
-    let source := recording.profile
-    let span := source.points.foldl (fun n p => n + p.runningUsec) 0
-    observed := observed.push ⟨offer.observation, none, some source.execution, acquiredAtMs, span,
-      source.kind, source.clock, source.scope⟩
-    alignment := alignment.push ⟨offer.request, offer.alternative, selected.worker, selected.workKey,
-      selected.maxAgeMs, recording.reference, offer.offsetUsec, recording.offsetUsec, aligned,
-      aligned + span, recording.stopped⟩
-    if !grid.series.any (·.worker == selected.worker) then
-      issues := issues.push (offer.issue "no destination worker metrics")
-    let mut row := #[]
-    -- Each series emits one charge per held slot, in column order.
-    let values := grid.series.flatMap (offer.recordedCharges grid recording acquiredAtMs)
-    for column in columns, value in values do
-      if let .error reason := value then
-        issues := issues.push (offer.issue reason (some column.name))
-      row := row.push value.toOption
-    rows := rows.push row
-  let indices := CommonDimensions.keep workers (columns.map Column.dimension) rows
+  let estimates := config.offers.map (projectOffer config history acquiredAtMs grid.destinations columns)
+  let rows := estimates.map (·.row)
+  let support := CommonDimensions.keep workers (columns.map Column.dimension) rows
+  let indices := support.indices
+  let resources ← indices.mapM fun i => do
+    let some c := columns[i]? | throw "missing retained baseline"
+    let some held := c.held | throw "missing retained baseline"
+    return (⟨c.name, c.series.limit, held⟩ : Snapshot.Resource)
   let retained := Std.HashSet.ofList indices.toList
-  let mut resources : Array Snapshot.Resource := #[]
-  for (column, i) in columns.zipIdx do
-    if retained.contains i then
-      let some held := column.held | throw "missing retained baseline"
-      resources := resources.push ⟨column.name, column.series.limit, held⟩
-    else
-      let reason := if !workers.contains column.series.worker then "worker has no configured offers"
+  let omitted := columns.zipIdx.filterMap fun (column, i) =>
+    if retained.contains i then none else
+      let reason := if !support.offered.contains column.series.worker then "worker has no configured offers"
         else if column.held.isNone then "held load is unavailable"
         else "dimension lacks common support across offered destinations"
-      issues := issues.push ⟨none, none, some column.name, reason⟩
-  let mut complete : Array Charges := #[]
-  unless indices.isEmpty do
-    for offer in config.offers, row in rows do
+      some (⟨none, none, some column.name, reason⟩ : Issue)
+  let complete ← (if indices.isEmpty then pure #[] else
+    config.offers.zipWithM (bs := rows) fun offer row => do
       let some charges := CommonDimensions.project? indices row | throw "missing retained charge"
-      complete := complete.push ⟨offer.request, offer.alternative, offer.selection.worker,
-        offer.selection.kind, charges⟩
+      return (⟨offer.request, offer.alternative, offer.selection.worker, offer.selection.kind, charges⟩ : Charges))
+  let issues := estimates.flatMap (·.issues) ++ omitted
+  let (observed, alignment) := (estimates.filterMap (·.observed)).unzip
   return ⟨⟨config.history, grid.originMs, grid.slotUsec, grid.slots, grid.clock, grid.series,
     resources, complete, observed, issues, config.snapshotId, config.validUntilMs⟩, config.cutMs, alignment⟩
-
 
 end Hydra.Scheduler.RecordingForecast

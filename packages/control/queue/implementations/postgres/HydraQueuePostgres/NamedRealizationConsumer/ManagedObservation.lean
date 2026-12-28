@@ -64,10 +64,6 @@ public def progress (r : Reader) (item : SelectedIntent) (call : Decision.Call) 
     throw (IO.userError "changed managed winner")
   return view
 
-/-- Reconstruct the full dispatch, including the caller's expected assignment. -/
-public def dispatch (call : Decision.Call) (assignment : Authorized.Assignment) : DispatchHandle :=
-  ⟨call.key, call.operation, call.request.claimant, assignment, call.request.descriptor⟩
-
 private def receipt (r : Reader) (key : Key) := Hydra.Completion.Postgres.Evidence.read table r.tx key
 
 /-- Read a successful immutable outcome before its receipt, on the same
@@ -76,12 +72,12 @@ A non-success or another assignment discloses no result. -/
 public def readResult {Evidence : DispatchHandle → Type}
     (decode : ∀ h, ByteArray → Option (Evidence h)) (r : Reader)
     (item : SelectedIntent) (call : Decision.Call) (assignment : Authorized.Assignment) :
-    IO (Option (Evidence (dispatch call assignment))) := do
+    IO (Option (Evidence (call.handle assignment))) := do
   let view ← progress r item call
   unless view.entry = .terminal assignment .succeeded do return none
   let .terminal (.succeeded bytes) ← receipt r call.key
     | throw (IO.userError "missing managed terminal evidence")
-  let some result := decode (dispatch call assignment) bytes
+  let some result := decode (call.handle assignment) bytes
     | throw (IO.userError "invalid managed terminal evidence")
   return some result
 
@@ -316,7 +312,7 @@ public structure PlacementResult (Evidence : DispatchHandle → Type)
   /-- The winning assignment succeeded at the grouped read. -/
   success : o.entry = .terminal grant.row.assignment .succeeded
   /-- The decoder result for the winning dispatch at this index. -/
-  evidence : Evidence (dispatch grant.row.call grant.row.assignment)
+  evidence : Evidence (grant.row.call.handle grant.row.assignment)
 
 /-- Both registration and receipt reads must use the same read-only port.
 A write request fails before reaching the supplied reader. -/
@@ -341,7 +337,7 @@ public def readPlacementResult {Evidence : DispatchHandle → Type}
     if success : o.entry = .terminal grant.row.assignment .succeeded then
       let .terminal (.succeeded bytes) ← receipt (resultReader read c) k
         | throw (IO.userError "missing successful placement receipt")
-      let some result := decode (dispatch grant.row.call grant.row.assignment) bytes
+      let some result := decode (grant.row.call.handle grant.row.assignment) bytes
         | throw (IO.userError "invalid managed terminal evidence")
       return ⟨o, some ⟨i, grant, pick, success, result⟩⟩
     else return ⟨o, none⟩

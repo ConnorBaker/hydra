@@ -15,7 +15,7 @@ open Hydra.Completion
 open Hydra.Controller.WarmPool
 open Hydra.Sql.Postgres (Transaction transactionOn)
 open Hydra.Agent (WorkerInstance)
-open Hydra.Agent.ExecutionBoundary (Binding Boundary)
+open Hydra.Agent.ExecutionBoundary (Boundary)
 open Hydra.TestSupport (check reject)
 
 private abbrev Pool := ResourceReservation.Store
@@ -427,7 +427,7 @@ def managedIntake (tx : Transaction) : IO Unit := do
   demand successor.ledger true (some actor) 2
   let d : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨1, 19, 0, descriptor⟩
   for id in [key, second] do
-    check ((← raw.journal.retire id d) == .unused && (← raw.store.release id 0) &&
+    check ((← raw.journal.retire ⟨id, d⟩) == .unused && (← raw.store.release id 0) &&
       !(← raw.store.release id 0)) "lost or duplicated unused settlement"
   check (← successor.ledger.closeIdle 19 2) "could not close settled gate"
   check ((← successor.read 19) == ⟨7, none⟩) "gate closure retained the previous authorization"
@@ -500,9 +500,9 @@ def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
   reject (owner.ledger.reopen 19 foreign) "rebound an unclaimed held grant"
   let .grant (.recorded (.granted 0)) ← old.grant key 1 request
     | throw (IO.userError "term change prevented historical replay")
-  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨key, d⟩
+  let binding : Hydra.Agent.Control.DispatchHandle := ⟨key, d⟩
   let occurrence := scope.identity binding
-  check ((← raw.claimAt (route c) worker key d occurrence) == .acquired) "preclaim charge lost"
+  check ((← raw.claimAt (route c) worker ⟨key, d⟩ occurrence) == .acquired) "preclaim charge lost"
   check (← owner.publish 19 3 (some worker)) "successor admission refused"
   let (during, _) ← Managed.Intake.Lease.attach tx c next
   let entered ← IO.Promise.new (α := Unit)
@@ -530,8 +530,8 @@ def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
     let snapshot ← routes.read
     check (snapshot.revision role == 1 && (snapshot.lookup role).any (·.worker == worker))
       "lost serving route"
-    check ((← raw.readLaunchableAt (route c) worker key d occurrence).isSome &&
-      (← raw.claimAt (route c) worker key d occurrence) == .alreadyClaimed &&
+    check ((← raw.readLaunchableAt (route c) worker ⟨key, d⟩ occurrence).isSome &&
+      (← raw.claimAt (route c) worker ⟨key, d⟩ occurrence) == .alreadyClaimed &&
       (← raw.store.held) == #[(key, 0)] && (← raw.store.lookupGrantReceipt second 1 request).isNone)
       "lost the consumed permission or granted new work"
     check (← active.publish 19 5 (some worker)) "same-worker reactivation refused"
@@ -544,12 +544,12 @@ def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
     finish.resolve ()
   let some () ← IO.ofExcept (← IO.wait action) | throw (IO.userError "missing local join")
   let some quiet ← scope.retire binding | throw (IO.userError "missing exact join")
-  check ((← raw.journal.retire key d) == .claimed && (← journal.recordQuiet key d quiet) &&
+  check ((← raw.journal.retire ⟨key, d⟩) == .claimed && (← journal.recordQuiet ⟨key, d⟩ quiet) &&
     (← raw.store.release key 0) && !(← raw.store.release key 0)) "lost or duplicated settlement"
   let (fresh, _) ← Managed.Intake.Lease.attach tx c latest
   let .grant (.recorded (.granted 0)) ← fresh.grant second 1 request
     | throw (IO.userError "current term failed to grant")
-  check ((← raw.journal.retire second d) == .unused && (← raw.store.release second 0))
+  check ((← raw.journal.retire ⟨second, d⟩) == .unused && (← raw.store.release second 0))
     "unused grant stayed charged"
 
   -- Interpose a same-holder transfer after authorization but before
@@ -575,7 +575,7 @@ def managedLease (tx : Transaction) (dir : System.FilePath) : IO Unit := do
   let (replacement, _) ← Managed.Intake.Lease.attach tx c (latest.next latest.holder)
   let .grant (.recorded (.granted 0)) ← replacement.grant third 1 request
     | throw (IO.userError "same-holder replacement failed to grant")
-  check ((← raw.journal.retire third d) == .unused && (← raw.store.release third 0))
+  check ((← raw.journal.retire ⟨third, d⟩) == .unused && (← raw.store.release third 0))
     "same-holder unused grant stayed charged"
 
 -- Retry a transient provider fault on the same handle. An uncertain
@@ -683,7 +683,7 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   legacy.store.reserve key
   discard <| legacy.store.grant key 1 request
   let some control := legacy.journal.managed | throw (IO.userError "missing generic managed journal")
-  check ((← control.claim key d occurrence) == .acquired) "generic claim regression"
+  check ((← control.claim ⟨key, d⟩ occurrence) == .acquired) "generic claim regression"
   check ((← tx "SELECT count(*) FROM pg_proc WHERE pronamespace = 'hydra_resource_reserved'::regnamespace
     AND proname = 'claim_launch'" true) == "0") "ungated claim function installed"
   let a ← IO.ofExcept (WorkerInstance.parse "actor-A")
@@ -707,12 +707,12 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   check ((← claim a) == .refused) "closed gate granted permission"
   ledger.reopen 19 a
   check (← launchable a handle occurrence).isNone "unconsumed permission looked launchable"
-  check ((← journal.claim key d occurrence) == .refused) "generic managed claim bypass"
-  check ((← pool.journal.claim key d) == .refused) "direct claim bypass"
-  reject (pool.claimAt {route c with claimant := 20} a key d occurrence) "crossed worker route"
-  reject (pool.claimAt (route c) a key {d with claimant := 20} occurrence) "crossed dispatch"
+  check ((← journal.claim ⟨key, d⟩ occurrence) == .refused) "generic managed claim bypass"
+  check ((← pool.journal.claim ⟨key, d⟩) == .refused) "direct claim bypass"
+  reject (pool.claimAt {route c with claimant := 20} a ⟨key, d⟩ occurrence) "crossed worker route"
+  reject (pool.claimAt (route c) a ⟨key, {d with claimant := 20}⟩ occurrence) "crossed dispatch"
   reject (Managed.reopen tx {c with wireHistory := c.scope} 19) "crossed worker history"
-  check ((← pool.claimAt (route c) a key {d with descriptor := "wrong"} occurrence) == .refused)
+  check ((← pool.claimAt (route c) a ⟨key, {d with descriptor := "wrong"}⟩ occurrence) == .refused)
     "crossed descriptor"
   -- Replacement first. The waiting comparison must see B, not A.
   pause.set true
@@ -721,7 +721,7 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   let stale ← (claim a).toBaseIO
   IO.ofExcept (← IO.wait moving)
   pause.set false
-  check ((← IO.ofExcept stale) == .refused && (← pool.journal.read key d) == .unrecorded)
+  check ((← IO.ofExcept stale) == .refused && (← pool.journal.read ⟨key, d⟩) == .unrecorded)
     "stale executor consumed permission"
   -- Claim first. A waiting replacement cannot change the gate while
   -- the original launch could still enter without a retained receipt.
@@ -732,7 +732,7 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   let claiming ← Managed.reopen lose c 19
   let other ← Managed.openLedger tx c
   pause.set true
-  let taking ← IO.asTask (prio := .dedicated) (claiming.claimAt (route c) b key d occurrence)
+  let taking ← IO.asTask (prio := .dedicated) (claiming.claimAt (route c) b ⟨key, d⟩ occurrence)
   waitWriter tx "launches"
   let replaced ← (other.reopen 19 a).toBaseIO
   let .error lost ← IO.wait taking | throw (IO.userError "claim reply reached caller")
@@ -782,28 +782,28 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   let b ← IO.ofExcept (WorkerInstance.parse "actor-B")
   let older ← IO.ofExcept (WorkerInstance.parse "legacy-current")
   let d ← assignment
-  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨key, d⟩
+  let binding : Hydra.Agent.Control.DispatchHandle := ⟨key, d⟩
   let original := scope.identity binding
   demand ledger true (some older) 1
-  check ((← pool.readInstance key d original) == some b) "claimant lifetime changed on replacement"
+  check ((← pool.readInstance ⟨key, d⟩ original) == some b) "claimant lifetime changed on replacement"
   check (← pool.admission.readLaunchableAt (route c) b ⟨key, d⟩ original).isNone
     "old retained admission became launchable after restart"
-  check (← pool.readInstance key d {original with occurrence := "different"}).isNone "crossed occurrence"
-  let some retained ← journal.read key d | throw (IO.userError "lost permission")
+  check (← pool.readInstance ⟨key, d⟩ {original with occurrence := "different"}).isNone "crossed occurrence"
+  let some retained ← journal.read ⟨key, d⟩ | throw (IO.userError "lost permission")
   check (retained.identity == original && retained.quiescence.isNone) "lost execution identity"
   let successor := {d with operation := 2, assignment := 1}
   discard <| pool.store.grant key 2 ⟨19, some 0, d.descriptor⟩
-  check ((← pool.journal.retire key successor) == .unused) "lost unused tombstone"
-  check ((← pool.claimAt (route c) a key successor (scope.identity ⟨key, successor⟩)) == .refused)
+  check ((← pool.journal.retire ⟨key, successor⟩) == .unused) "lost unused tombstone"
+  check ((← pool.claimAt (route c) a ⟨key, successor⟩ (scope.identity ⟨key, successor⟩)) == .refused)
     "claimed after unused retirement"
   check (← pool.store.release key 1) "unused release failed"
-  check ((← pool.journal.retire key d) == .claimed) "lost prior claim at retirement"
+  check ((← pool.journal.retire ⟨key, d⟩) == .claimed) "lost prior claim at retirement"
   transactionGuard (pool.store.release key 0)
   reject (ledger.reopen 19 a) "retirement without quiescence changed the gate"
   check (!(← ledger.closeIdle 19 2)) "closed on superseded charge"
 
   let some prevented ← scope.retire binding | throw (IO.userError "missing local launch prevention")
-  check (← journal.recordQuiet key d prevented) "missing exact prevention evidence"
+  check (← journal.recordQuiet ⟨key, d⟩ prevented) "missing exact prevention evidence"
   ledger.reopen 19 a
   demand ledger true (some a) 2
   let delayed : Option Unit ← scope.run binding (throw (IO.userError "delayed original executor entered"))
@@ -812,31 +812,31 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   check (!(← pool.store.release key 0)) "released twice"
 
   let fresh : Key := ⟨42, 0⟩
-  let freshBinding : Hydra.Agent.ExecutionBoundary.Binding := ⟨fresh, d⟩
+  let freshBinding : Hydra.Agent.Control.DispatchHandle := ⟨fresh, d⟩
   let freshIdentity := scope.identity freshBinding
   pool.store.reserve fresh
   discard <| pool.store.grant fresh 1 ⟨19, none, d.descriptor⟩
-  check ((← pool.claimAt (route c) b fresh d freshIdentity) == .refused)
+  check ((← pool.claimAt (route c) b ⟨fresh, d⟩ freshIdentity) == .refused)
     "obsolete UID acquired a fresh claim after replacement"
-  check ((← pool.claimAt (route c) a fresh d freshIdentity) == .acquired) "fresh claim refused"
-  check ((← pool.readInstance fresh d freshIdentity) == some a) "wrong lifetime on fresh claim"
+  check ((← pool.claimAt (route c) a ⟨fresh, d⟩ freshIdentity) == .acquired) "fresh claim refused"
+  check ((← pool.readInstance ⟨fresh, d⟩ freshIdentity) == some a) "wrong lifetime on fresh claim"
   let readFresh := pool.admission.readLaunchableAt (route c) a ⟨fresh, d⟩ freshIdentity
   check (← readFresh).isSome "failed to observe the current retained admission"
   let sibling : Key := ⟨44, 0⟩
-  let siblingBinding : Hydra.Agent.ExecutionBoundary.Binding := ⟨sibling, d⟩
+  let siblingBinding : Hydra.Agent.Control.DispatchHandle := ⟨sibling, d⟩
   let siblingIdentity := scope.identity siblingBinding
   pool.store.reserve sibling
   discard <| pool.store.grant sibling 1 ⟨19, none, d.descriptor⟩
-  check ((← pool.claimAt (route c) a sibling d siblingIdentity) == .acquired) "sibling claim refused"
-  check ((← pool.readInstance sibling d siblingIdentity) == some a) "sibling uses a different UID"
+  check ((← pool.claimAt (route c) a ⟨sibling, d⟩ siblingIdentity) == .acquired) "sibling claim refused"
+  check ((← pool.readInstance ⟨sibling, d⟩ siblingIdentity) == some a) "sibling uses a different UID"
   let readSibling := pool.admission.readLaunchableAt (route c) a ⟨sibling, d⟩ siblingIdentity
   check (← readSibling).isSome "current sibling claim was unavailable"
   let .committed ← pool.store.resolve sibling d.claimant d.assignment .cancelled
     | throw (IO.userError "failed to cancel the sibling grant")
-  check ((← readSibling).isNone && (← pool.readInstance sibling d siblingIdentity) == some a)
+  check ((← readSibling).isNone && (← pool.readInstance ⟨sibling, d⟩ siblingIdentity) == some a)
     "cancelled claim lost its history or still looked launchable"
   let some siblingQuiet ← scope.retire siblingBinding | throw (IO.userError "missing sibling prevention")
-  check ((← pool.journal.retire sibling d) == .claimed && (← journal.recordQuiet sibling d siblingQuiet))
+  check ((← pool.journal.retire ⟨sibling, d⟩) == .claimed && (← journal.recordQuiet ⟨sibling, d⟩ siblingQuiet))
     "missing exact sibling closure"
   check (← pool.store.release sibling 0) "failed to release sibling hold"
   let entered ← IO.Promise.new (α := Unit)
@@ -849,20 +849,20 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
     let pause ← IO.mkRef false
     let heldWriter ← Managed.reopen (pauseWriter tx pause) c 19
     pause.set true
-    let retiring ← IO.asTask (prio := .dedicated) (heldWriter.journal.retire fresh d)
+    let retiring ← IO.asTask (prio := .dedicated) (heldWriter.journal.retire ⟨fresh, d⟩)
     waitWriter tx "launches"
     let observed ← readFresh
     check ((← IO.ofExcept (← IO.wait retiring)) == .claimed) "lost fresh claim before join"
     check observed.isNone "read waiting behind retirement saw an obsolete launch permission"
     check (← scope.retire freshBinding).isNone "unfinished execution supplied quiescence"
-    check (!(← journal.recordQuiet fresh d siblingQuiet)) "recorded another occurrence as this UID's closure"
+    check (!(← journal.recordQuiet ⟨fresh, d⟩ siblingQuiet)) "recorded another occurrence as this UID's closure"
     reject (ledger.reopen 19 b) "changed gate while old executor still ran"
   finally
     release.resolve ()
   let some () ← IO.ofExcept (← IO.wait joined)
     | throw (IO.userError "missing joined local action")
   let some closed ← scope.retire freshBinding | throw (IO.userError "missing local join evidence")
-  check (← journal.recordQuiet fresh d closed) "failed to retain exact joined evidence"
+  check (← journal.recordQuiet ⟨fresh, d⟩ closed) "failed to retain exact joined evidence"
   ledger.reopen 19 b
   demand ledger true (some b) 4
   check (← pool.store.release fresh 0) "failed to release after rebind"
@@ -931,13 +931,13 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) (interrup
   check ((← supervisor.worker.bind handle) == .bound) "exact worker bind refused"
   scaler.reopen 19 other
   check ((← supervisor.worker.start handle) == .unavailable) "obsolete actor started work"
-  check ((← controller.journal.read handle.key d) == .unrecorded) "refused Start consumed permission"
+  check ((← controller.journal.read ⟨handle.key, d⟩) == .unrecorded) "refused Start consumed permission"
   scaler.reopen 19 workerInstance
   try
     check ((← supervisor.worker.start handle) == .started) "admitted actor did not start"
     check (← IO.wait entered.result!) "worker handed off a different dispatch"
     check ((← supervisor.worker.start handle) == .existing) "repeat Start did not observe the original task"
-    check ((← controller.readInstance handle.key d (scope.identity handle)) == some workerInstance)
+    check ((← controller.readInstance ⟨handle.key, d⟩ (scope.identity handle)) == some workerInstance)
       "admission did not retain the executing instance"
     if assigned : handle.dispatch.claimant = (c.route 19).claimant then
       check (← (supervisorPool.admission.readLaunchable workerInstance ⟨handle, assigned⟩
@@ -978,9 +978,9 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) (interrup
       let answer ← observer.read recovered.handle.key
       check (answer == (if expected == 1 then .pending else .terminal (.succeeded evidence)))
         "unanswered operation did not match the independent retained observation"
-      check ((← controller.journal.read handle.key d) == .claimed &&
+      check ((← controller.journal.read ⟨handle.key, d⟩) == .claimed &&
         (← controller.store.held).contains (handle.key, d.assignment) &&
-        (← controller.readInstance handle.key d (scope.identity handle)) == some workerInstance)
+        (← controller.readInstance ⟨handle.key, d⟩ (scope.identity handle)) == some workerInstance)
         "completion cut altered the charge or original occurrence"
     let .proposed (.succeeded _) (.ok .conflict) ← supervisor.worker.complete handle
         (fun _ => pure (some (.succeeded (evidence.push 0))))
@@ -1019,7 +1019,7 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) (interrup
   IO.ofExcept (← IO.wait replacing)
   pauseRetirement.set false
   gateFirst.set false
-  check ((← controller.journal.read late.key late.dispatch) == .unrecorded &&
+  check ((← controller.journal.read late) == .unrecorded &&
     (← controller.store.held).contains (late.key, late.dispatch.assignment))
     "stale retirement changed the fresh hold"
   check ((← supervisor.read handle.key) == .terminal (.succeeded evidence))
@@ -1048,7 +1048,7 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) (interrup
   check ((← IO.ofExcept (← IO.wait retiring)) == some .quiescent)
     "retirement authorized before replacement was lost"
   maintenanceFirst.set false
-  check ((← controller.journal.read late.key late.dispatch) == .retiredUnused &&
+  check ((← controller.journal.read late) == .retiredUnused &&
     (← controller.store.held).contains (late.key, late.dispatch.assignment))
     "ordered retirement did not preserve the exact held tombstone"
 
@@ -1086,7 +1086,7 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) (interrup
     | throw (IO.userError "a stale PostgreSQL snapshot authorized retirement")
   check (outdatedActor.toString.contains "could not serialize access due to concurrent update")
     "stale supervisor did not encounter the actor row update"
-  check ((← controller.journal.read snapshotTarget.key snapshotTarget.dispatch) == .unrecorded &&
+  check ((← controller.journal.read snapshotTarget) == .unrecorded &&
     (← controller.store.held).contains (snapshotTarget.key, snapshotTarget.dispatch.assignment))
     "stale snapshot changed the fresh hold"
   scaler.reopen 20 other
@@ -1098,7 +1098,7 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) (interrup
     | throw (IO.userError "mixed boundary page did not fail closed")
   check (problem.toString.contains "execution boundary shared by multiple claimants")
     "unexpected mixed boundary error"
-  check ((← controller.journal.read peer.key peer.dispatch) == .claimed &&
+  check ((← controller.journal.read peer) == .claimed &&
     (← controller.store.held).contains (peer.key, peer.dispatch.assignment))
     "mixed boundary visit affected another claimant"
 

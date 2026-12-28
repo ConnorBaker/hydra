@@ -7,7 +7,7 @@ open Hydra.Agent.ExecutionBoundary
 private def exercise (start : Bool) (program token : String) (root : System.FilePath) : IO Unit := do
   let directory := root / "execution"
   let log := root / "effects"
-  let binding : Binding := ⟨⟨12, 3⟩, ⟨2, 9, 1, token⟩⟩
+  let binding : Hydra.Agent.Control.DispatchHandle := ⟨⟨12, 3⟩, ⟨2, 9, 1, token⟩⟩
   let run := do
     let child ← IO.Process.spawn { cmd := program, args := #["child", token], cwd := some root }
     let status ← child.wait

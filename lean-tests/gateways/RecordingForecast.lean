@@ -112,7 +112,7 @@ private def malformed (exe : String) (directory : System.FilePath) : IO Unit := 
 private def rejectionCases (input : Json) : IO Unit := do
   let reject (label : String) (raw : Json) (rows : Array Recording := #[left, right]) : IO Unit := do
     let config : RecordingForecast.Config ← IO.ofExcept (fromJson? raw)
-    let projection ← IO.ofExcept (RecordingForecast.project config rows 120)
+    let projection ← IO.ofExcept (RecordingForecast.project config (byCitation rows) 120)
     let report := projection.report
     expect (report.resources.isEmpty && report.offers.isEmpty && !report.issues.isEmpty &&
       PhaseAdvice.plan hard (report.forecast hard.id (some 100)) == hard.plan)
@@ -122,7 +122,7 @@ private def rejectionCases (input : Json) : IO Unit := do
       replaceB (onB.setObjVal! "offsetUsec" Json.null), replaceB (onB.setObjVal! "assumeFinished" (toJson true))] do
     expect (!(fromJson? (α := RecordingForecast.Config) bad).isOk) "accepted ambiguous or unbound alignment"
   let config : RecordingForecast.Config ← IO.ofExcept (fromJson? input)
-  expect (!(RecordingForecast.project { config with cutMs := 101 } #[left, right] 120).isOk)
+  expect (!(RecordingForecast.project { config with cutMs := 101 } (byCitation #[left, right]) 120).isOk)
     "planning after the grid origin was accepted"
   for (field, value) in [
       ("maxAgeMs", toJson 4), ("reference", toJson "launch"), ("workKey", toJson "unrelated"),
@@ -133,6 +133,11 @@ private def rejectionCases (input : Json) : IO Unit := do
   reject "missing citation" input #[left]
   let duplicate := { right with profile := { right.profile with kind := .realization } }
   reject "duplicate citation" input #[left, right, duplicate]
+  let invalid := {duplicate with profile.points := #[]}
+  for rows in [#[invalid, left, right], #[left, right, invalid, duplicate]] do
+    let feed ← IO.ofExcept (RecordingForecast.project config (byCitation rows) 120)
+    expect (feed.report.issues.any fun i => i.alternative == some "b" &&
+      i.reason == "recording citation ambiguous") "validated a row before rejecting ambiguity"
   for profile in [
       { right.profile with clock := some .running }, { right.profile with scope := none },
       { right.profile with scope := some ⟨"meter", "group-B", .process, none⟩ }] do
@@ -194,7 +199,7 @@ private def checkSettled (cfg : RecordingForecast.Config) (rows : Array Recordin
   for role in observed.roster plan do
     let extra := { recording "C" #[some 0] with profile.execution := (observed.source role).execution }
     let mixed := rows.push extra
-    expect (Planning.RecordingFile.auditCpu cfg mixed now .complete hard inc now input &&
+    expect ((Planning.RecordingFile.auditCpu cfg mixed now .complete hard inc now input).isSome &&
       !(observed.check cfg mixed now hard inc now input plan))
       "a current execution occurs in an unselected historical row"
   let first := observed.slot 0
@@ -328,10 +333,12 @@ private def checkComparison (clippedA : Bool) (solver : Option Highs.Config) (pa
         offers := ← IO.ofExcept (raw.getObjValAs? (Array RecordingForecast.Offer) "offers")
         snapshotId := replay.snapshotId
         validUntilMs := replay.validUntilMs }
-      let audit := RecordingFile.auditCpu cfg rows now .complete hard incumbent now
+      let audit := fun input => (RecordingFile.auditCpu cfg rows now .complete hard incumbent now input).isSome
       expect ((feed.checkCoverage .complete).isOk && audit forecast == !clippedA)
         "slot coverage and whole-history CPU replay disagreed"
-      let single := RecordingForecast.retainedCpu? cfg rows now .complete hard incumbent now "1/0"
+      let some replay := RecordingForecast.replayCpu cfg rows now .complete hard incumbent now
+        | throw (IO.userError "no replay for complete grid")
+      let single := replay.retainedCpu? "1/0"
       expect ((single "b").isSome && (single "a").isSome == !clippedA)
         "clipping one recording changed another worker's CPU replay"
       let onlyB := forecast.requests.map fun job =>
@@ -476,9 +483,11 @@ private def checkCalls (solver : Highs.Config) (directory : System.FilePath) (in
     let cfg ← IO.ofExcept (fromJson? (α := RecordingForecast.Config) longer)
     let history ← RecordingForecast.readHistory cfg.recordings
     let initial ← IO.ofExcept hard.plan
-    let audit := fun mode id => RecordingForecast.retainedCpu? cfg history 120 mode hard initial 120 "1/0" id
-    expect ((Array.range 2).all fun i => Planning.RecordingFile.identifiesCpu cfg "A" i &&
-      Planning.RecordingFile.identifiesCpu cfg "B" i) "ambiguous projected CPU name"
+    let audit := fun mode id => (RecordingForecast.replayCpu cfg history 120 mode hard initial 120).bind
+      fun replay => replay.retainedCpu? "1/0" id
+    let names := Planning.RecordingFile.gridNames cfg
+    expect ((Array.range 2).all fun i => Planning.RecordingFile.identifiesCpu names "A" i &&
+      Planning.RecordingFile.identifiesCpu names "B" i) "ambiguous projected CPU name"
     if timely then
       let some busy := audit .complete "a" | throw (IO.userError "lost measured CPU")
       let some idle := audit .complete "b" | throw (IO.userError "lost measured idle")
@@ -734,10 +743,10 @@ private def checkSpan : IO Unit := do
     let series := cpu "A" (Array.replicate slots (some 0))
     let config : RecordingForecast.Config := ⟨"history", ⟨100, 10, slots, #[series], some .elapsed⟩,
       #[], 95, #[⟨"1/0", "a", 0, selection⟩], none, none⟩
-    let feed ← IO.ofExcept (RecordingForecast.project config #[row] 100)
+    let feed ← IO.ofExcept (RecordingForecast.project config (byCitation #[row]) 100)
     let single : Snapshot := ⟨hard.id, hard.resources, #[⟨"1/0", .evaluation, #[⟨"a", "A", #[1]⟩]⟩]⟩
-    let retained := RecordingForecast.retainedCpu? config #[row] 100 .common single
-      (chosen "a" "A") 100 "1/0" "a"
+    let retained := (RecordingForecast.replayCpu config #[row] 100 .common single
+      (chosen "a" "A") 100).bind (·.retainedCpu? "1/0" "a")
     expect (retained.isSome == (slots == 2)) "grid did not tile the recorded CPU span"
     if slots == 2 then
       -- Drop the idle slot and reuse its name and zero charge in the
@@ -746,10 +755,11 @@ private def checkSpan : IO Unit := do
       let collision : Snapshot := ⟨single.id, #[⟨PhaseTelemetry.name "A" .cpuMilli 0, 1, 0⟩],
         #[⟨"1/0", .evaluation, #[⟨"a", "A", #[0]⟩]⟩]⟩
       let start ← IO.ofExcept collision.plan
-      let partialFeed ← IO.ofExcept (RecordingForecast.project clipped #[row] 100)
+      let partialFeed ← IO.ofExcept (RecordingForecast.project clipped (byCitation #[row]) 100)
       let comparison ← IO.ofExcept (PhaseAdvice.prepare collision start
         (partialFeed.report.forecast collision.id (some 100)))
-      let audit := RecordingForecast.retainedCpu? clipped #[row] 100 .common collision start 100 "1/0" "a"
+      let audit := (RecordingForecast.replayCpu clipped #[row] 100 .common collision start 100).bind
+        (·.retainedCpu? "1/0" "a")
       expect (comparison.projection.isSome && audit.isNone) "hard zero replaced missing CPU slot"
     expect (feed.alignment.map (·.alignedUsec) == #[0] &&
       feed.alignment.map (·.observedEndUsec) == #[20] &&
@@ -830,8 +840,18 @@ private def fixture (solver : Highs.Config) (exe : String) (directory : System.F
   expect (strict.exitCode != 0 && strict.stdout.isEmpty && strict.stderr.contains "incomplete recording grid")
     "strict forecast export published a reduced grid"
   let config : RecordingForecast.Config ← IO.ofExcept (fromJson? input)
-  let result ← IO.ofExcept (RecordingForecast.project config #[right, left] 120)
+  let result ← IO.ofExcept (RecordingForecast.project config (byCitation #[right, left]) 120)
   let report := result.report
+  let #[first, second] := report.offers | throw (IO.userError "wrong offer count")
+  let #[request] := hard.requests | throw (IO.userError "wrong request count")
+  let #[a, b] := request.alternatives | throw (IO.userError "wrong alternative count")
+  let distractors := #[{first with machine := b.machine}, {first with kind := .realization},
+    {first with request := first.alternative, alternative := first.request}]
+  let edited := {report with offers := distractors ++ #[first, second, {first with charges := #[4, 5]}]}
+  let price := (edited.forecast hard.id (some 100)).charge
+  expect (price request a == some first.charges && price request b == some second.charges &&
+    (price request {a with machine := "elsewhere"}).isNone &&
+    (price {request with kind := .realization} b).isNone) "incorrect first correlated forecast"
   -- 60 to the proposed marker plus 40 to the first reading. The slot
   -- before it and the unmeasured tail cannot contribute. Slot 2 lacks A's
   -- charge and slot 3 lacks B's baseline. Only slot 1 supports both.
@@ -857,7 +877,7 @@ private def fixture (solver : Highs.Config) (exe : String) (directory : System.F
   checkPlanner directory raw
   -- A measured zero restores slot 2 on both destinations.
   let zero := recording "A" #[some 95, some 0, some 80]
-  let more ← IO.ofExcept (RecordingForecast.project config #[zero, right] 120)
+  let more ← IO.ofExcept (RecordingForecast.project config (byCitation #[zero, right]) 120)
   expect (more.report.resources.map (·.name) ==
       #[dimension "A" 1, dimension "A" 2, dimension "B" 1, dimension "B" 2] &&
     more.report.offers.map (·.charges) == #[#[950, 0, 0, 0], #[0, 0, 400, 500]])
@@ -865,7 +885,7 @@ private def fixture (solver : Highs.Config) (exe : String) (directory : System.F
   -- Equal CPU totals do not determine the within-interval burst.
   let checkRates (points : Array Point) (a b : Nat) : IO Unit := do
     let changed := { left with profile := { left.profile with points } }
-    let projected ← IO.ofExcept (RecordingForecast.project config #[changed, right] 120)
+    let projected ← IO.ofExcept (RecordingForecast.project config (byCitation #[changed, right]) 120)
     expect (projected.report.offers.map (·.charges) == #[#[a, b, 0, 0], #[0, 0, 400, 500]])
       "CPU slot rates lost interval alignment or upward rounding"
   checkRates #[⟨200, some 100, none, none⟩] 500 500

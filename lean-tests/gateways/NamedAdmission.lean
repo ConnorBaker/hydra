@@ -57,6 +57,8 @@ import HydraTestSupport.Assertions
 Two separate registration histories deliberately allocate the same keys.
 A protected evaluator reports one job before sealing. The optional guest also executes the child. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Completion.ResourceReservation (Binding Limit)
 open Lean (Json toJson)
@@ -280,7 +282,7 @@ private def registrationTurns (tx source : Hydra.Sql.Postgres.Transaction) (pin 
     rejectPage (observe crossed)
     let stored := PostgresRegistration.Cursor.envelope crossed expected
     rejectPage (IO.ofExcept (PostgresRegistration.Cursor.unpack s stored))
-  let hold ← HeldRound.Postgres.Cursor.observe tx held
+  let hold ← PostgresCursor.observe tx held.cursor
   check hold.after.isNone "registration marker crossed into held stream"
   rejectPage (hold.advance expected)
   let original ← observe s
@@ -700,7 +702,7 @@ private def enrolledCall (source ledger : Hydra.Sql.Postgres.Transaction) (c : C
 open NamedEvaluationConsumer.Postgres in
 private def failurePolicy (source ledger : Hydra.Sql.Postgres.Transaction) (c : Config)
     (sqlite directory : System.FilePath) (exe : String) {id : JournalAuthority.Id}
-    (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id) (accepted : Option FailureRule)
+    (endpoint : Protected CallError id) (accepted : Option FailureRule)
     (malformed := false) : IO Unit := do
   let p := { profile directory with bindingDescriptor := some ManagedIets.profileDescriptor }
   let inputs := p.binding exe
@@ -806,7 +808,7 @@ private def rule (id : JournalAuthority.Id) : NamedEvaluationMaterialization.Rul
 
 open NamedEvaluationMaterialization.Postgres.Early in
 private def publish (source ledger : Hydra.Sql.Postgres.Transaction) (c : Config) (id : JournalAuthority.Id)
-    (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id)
+    (endpoint : Protected CallError id)
     (grant : NamedEvaluationMaterialization.Checkpoint.Grant) : IO (RealizationHandoff.SelectedIntent × Call) := do
   let r := rule id
   let render := NamedPlacement.encodeOffer c.limits
@@ -905,7 +907,7 @@ private def inspectDispatch (j : Job) (rpc : WorkerDispatch.ScopedTransport)
     let input ← j.openInput dst
     return s!"{repr (← input.authority)}, held {← input.held 0}"
   report "managed permission" do
-    return reprStr (← j.pool.journal.read h.key h.dispatch)
+    return reprStr (← j.pool.journal.read h)
   report "worker phase" do
     let .ok (.observation (some snap)) ← rpc.send j.target.token h .observe
       | return "unavailable"
@@ -920,8 +922,8 @@ private def replayChild (j : Job) (valid : Policy) (runner config : String)
   let scope : HeldRound.Postgres.Cursor.Scope :=
     ⟨NamedRealizationConsumer.Postgres.Round.role j.target, j.config.pin, j.config.pool, j.config.limits, .ordinary⟩
   let cursor := do
-    let sql ← IO.ofExcept (HeldRound.Postgres.Cursor.statement scope)
-    IO.ofExcept (HeldRound.Postgres.Cursor.snapshot scope (← j.writer sql true))
+    let sql ← IO.ofExcept (PostgresCursor.statement scope.cursor)
+    IO.ofExcept (PostgresCursor.snapshot scope.cursor (← j.writer sql true))
   let key := j.call.key
   let marker := HeldRound.Postgres.Cursor.token scope ⟨key, j.call.operation⟩ key.request
   let other := HeldRound.Postgres.Cursor.token scope ⟨⟨firstRealization, 0⟩, 73⟩
@@ -1028,12 +1030,12 @@ private def delayedClaim (tx : Hydra.Sql.Postgres.Transaction) (j : Job)
     check (origin.entry == .pending (some 0) && origin.charged == some true &&
       (← store.authority k) == .pending (some 0) && (← store.held).contains (k, 0) &&
       decide ((← store.dispatch k) = some d) &&
-      decide ((← j.pool.journal.read k d) = .unrecorded)) "unknown Start changed committed grants"
+      decide ((← j.pool.journal.read ⟨k, d⟩) = .unrecorded)) "unknown Start changed committed grants"
     pure result
   finally
     discard <| tx "SELECT nextval('public.allow_claim')" false
   for _ in [:200] do
-    if let .claimed ← j.pool.journal.read k d then return progress
+    if let .claimed ← j.pool.journal.read ⟨k, d⟩ then return progress
     IO.sleep 50
   throw (IO.userError "original worker did not commit the delayed claim")
 
@@ -1048,7 +1050,7 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
   if tools.replay.isNone then
     rejectPage (settle j valid)
     rejectPage (visit j (policy {tools with system := "wrong-system"}) rpc)
-  let .unrecorded ← j.pool.journal.read j.call.key handle.dispatch
+  let .unrecorded ← j.pool.journal.read ⟨j.call.key, handle.dispatch⟩
     | throw (IO.userError "failed preparation still claimed a launch")
   let issued ← tools.scheduler.mapM fun command => do
     charged
@@ -1062,7 +1064,7 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
       inspectDispatch j rpc handle
       throw error
     let some journal := j.pool.journal.managed | throw (IO.userError "missing managed journal")
-    let some claim ← journal.read handle.key handle.dispatch
+    let some claim ← journal.read handle
       | throw (IO.userError "scheduler did not obtain the exact launch")
     if tools.delayed.isSome then
       -- Before the first replacement process runs, observe the same
@@ -1368,7 +1370,7 @@ private def bindSlot (source writer : Hydra.Sql.Postgres.Transaction) (c : Confi
       check (decide ((← store.dispatch handle.key) = some handle.dispatch) &&
         (← store.held).contains (call.key, 0) && (← origin.authority.held).contains (call.key, 0))
         "missing destination slot or original hold"
-      let .unrecorded ← slot.pool.journal.read handle.key handle.dispatch
+      let .unrecorded ← slot.pool.journal.read handle
         | throw (IO.userError "unexpected launch claim")
       if pass == 1 then
         let job : NamedRealizationConsumer.Postgres.Execution.Job :=
@@ -1806,7 +1808,7 @@ private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
   IO.FS.removeFile (file.toString ++ ".issuance")
   let some winner := event.winner? | throw (IO.userError "missing cached winner")
   let q : Publication.Query := ⟨event.request.selection, 0, event.citation, event.evidence,
-    Publication.handle winner, receiver, some winner.path, event.registration?⟩
+    winner.handle, receiver, some winner.path, event.registration?⟩
   let service : Hydra.Sql.Postgres.ServiceTarget := ⟨"managed_ro", tools.services⟩
   let journal : NamedDelivery.Postgres.Journal :=
     ⟨(service.connection tools.psql).transaction, ← IO.ofExcept (policy.getObjValAs? String "identity")⟩
@@ -1908,7 +1910,7 @@ private def journalHandoff (tools : ManagedTools) (directory : System.FilePath)
   let claim ← IO.ofExcept issued.order.check
   let some winner := issued.winner? | throw (IO.userError "missing worker selection")
   let q : Publication.Query := ⟨issued.request.selection, 0, issued.citation, issued.evidence,
-    Publication.handle winner, issued.order.receiver, some winner.path, issued.registration?⟩
+    winner.handle, issued.order.receiver, some winner.path, issued.registration?⟩
   let service : Hydra.Sql.Postgres.ServiceTarget := ⟨"managed_ro", tools.services⟩
   let j : NamedDelivery.Postgres.Journal := ⟨(service.connection tools.psql).transaction, identity⟩
   let scope : NamedDelivery.Postgres.Journal.Scope := ⟨q, issued.order.directory, claim.root⟩
@@ -2700,7 +2702,7 @@ private def successorService (tools : SuccessorTools) (link : Link) (first last 
 
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 private def replacePrefix (link : Link) (trigger : Scheduled.Trigger)
-    {id : JournalAuthority.Id} (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id)
+    {id : JournalAuthority.Id} (endpoint : Protected CallError id)
     (sqlite directory : System.FilePath) (advance : IO Unit) : IO Unit := do
   Successor.install link
   let ledger := link.evaluator.writer
@@ -2787,7 +2789,7 @@ private def replacePrefix (link : Link) (trigger : Scheduled.Trigger)
 
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 private def acceptedSuccessor (link : Link) (intent : Successor.Intent) {id : JournalAuthority.Id}
-    (route : Protected Hydra.Evaluator.Grpc.Start.Error id) (row : Successor.Row link intent route.claimant) :
+    (route : Protected CallError id) (row : Successor.Row link intent route.claimant) :
     IO Unit := do
   let render := NamedPlacement.encodeOffer link.destination.config.limits
   let l := link.evaluator
@@ -2906,7 +2908,7 @@ private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : Jour
 -- second protected journal. The second listener cannot inherit its answers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 private def visitSuccessor (tools : SuccessorTools) (link : Link) (trigger : Scheduled.Trigger)
-    {id : JournalAuthority.Id} (old : Protected Hydra.Evaluator.Grpc.Start.Error id)
+    {id : JournalAuthority.Id} (old : Protected CallError id)
     (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit := do
   Successor.install link
   let e := link.evaluator
@@ -3013,7 +3015,7 @@ private def visitSuccessor (tools : SuccessorTools) (link : Link) (trigger : Sch
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 private def transferGroup (link : GroupLink) (trigger : Scheduled.Trigger)
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id}
-    (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id) : IO Unit := do
+    (endpoint : Protected CallError id) : IO Unit := do
   let render := NamedPlacement.encodeOffer link.destination.config.limits
   let inspect := fun l => ScheduledObservation.inspectGroup l render trigger.scope trigger.token placement id
   let repair := fun l => Reconcile.recoverGroup l render trigger.scope trigger.token placement id
@@ -3393,9 +3395,9 @@ def managed (target source ledger : Hydra.Sql.Postgres.Transaction) (seed : Bool
         let table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
             IetsJournal.TerminalOutcome := .initial ⟨late.call, fastWork.source, fastWork.authority⟩
         let select := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob fastWork.attempt
-        let .ok (accepted, some _) := select table ⟨a.ordinal, a.report.1.name, a.report.1.result⟩
+        let (accepted, .ok (some _)) := select table ⟨a.ordinal, a.report.1.name, a.report.1.result⟩
           | throw (IO.userError "missing first positive")
-        let .error (.conflictingReport 3 _) := select accepted ⟨b.ordinal, b.report.1.name, b.report.1.result⟩
+        let (_, .error (.conflictingReport 3 _)) := select accepted ⟨b.ordinal, b.report.1.name, b.report.1.result⟩
           | throw (IO.userError "expected a conflict after the selected prefix")
       rejectPage (gate ⟨selectedOrdinal, .completed⟩)
       rejectPage (gate ⟨count, .commandFailed 1 "failed"⟩)

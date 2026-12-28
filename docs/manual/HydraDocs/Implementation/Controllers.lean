@@ -65,7 +65,7 @@ With matching source, admission holds iff a positive job declares the selected o
 :::
 
 :::definition "single-job-controller" (parent := "one-shot-roles") (uses := "jobset-service-interface, selected-job-admission, iets-evaluation-backend") (lean := "Hydra.Controller.runWith, Hydra.Controller.runOne")
-Serializes evaluator callbacks and admission for one job/output selection, sealing without coverage on exit and returning evaluation and realization outcomes separately.
+Serializes report acceptance and admission for one job/output selection. The controller starts any selected worker before notifying the observer. Overlapping deliveries can run observers concurrently. On exit it seals without coverage, waits for observers and the worker, and returns evaluation and realization outcomes separately.
 :::
 
 # Jobset web gateway
@@ -110,6 +110,10 @@ Matching a durable trigger 202 to an HTTP 200 historical GET ties every publishe
 Loopback HTTP/2 unary Submit and Observe calls with `x-hydra-ingress-call` correlation project to the stream’s exact service invocation; pairing a tagged Submit with a succeeding Observe recovers the build, key, and dispatch across ledger continuations (`success_after_submit`).
 :::
 
-:::theorem "notification-backend-refinement" (parent := "jobset-web-implementation") (uses := "notification-inventory-reconciliation, recoverable-dispatch, standing-policy-reconciliation") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Backend.reopened, Hydra.Web.Jobsets.BuildNotifications.Subscription.Backend.replacement, Hydra.Controller.StandingEvaluation.Snapshot.outstanding_refines")
-Reopened notification sweeps admit, verify, and acknowledge pending occurrences across SQLite and PostgreSQL pairs (`reopened`), skipping acknowledged rows on replacement (`replacement`) and settling routed rows under recurring opportunities; snapshot planning selects outstanding standing requests permitting the resolved input pair (`outstanding_refines`).
+:::theorem "notification-sql-batches" (parent := "jobset-web-implementation") (uses := "notification-inventory-reconciliation") (lean := "Hydra.Controller.Notifications.JournalJson.RawSql.storeOf_refines, Hydra.Controller.Notifications.JournalJson.RawSql.decodeBatch_ok")
+Under `JournalSpec` (representation and canonical codecs), the shared SQL interpreter submits each nonempty batch in one backend call. Canonical replies decode in order with multiplicity; transaction isolation remains a provider obligation.
+:::
+
+:::theorem "notification-backend-refinement" (parent := "jobset-web-implementation") (uses := "notification-inventory-reconciliation, recoverable-dispatch, standing-policy-reconciliation, notification-sql-batches") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Backend.reopened, Hydra.Web.Jobsets.BuildNotifications.Subscription.Backend.replacement, Hydra.Web.Jobsets.BuildNotifications.Subscription.Backend.recurring, Hydra.Controller.StandingEvaluation.Snapshot.outstanding_refines")
+Successful reopening identifies the configured client and pinned store (`reopened`). Across protected changes a replacement round attempts an outstanding row or finds it settled (`replacement`); recurring eligible opportunities yield settlement and inbox admission (`recurring`). With exact sources, snapshot planning identifies outstanding requests (`outstanding_refines`).
 :::

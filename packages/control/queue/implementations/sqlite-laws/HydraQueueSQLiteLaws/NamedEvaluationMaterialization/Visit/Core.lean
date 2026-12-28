@@ -132,7 +132,7 @@ producer's rules and the original grant's evidence builder. -/
 
 /-- Outcome of submitting a page and its registration evidence. This
 projection forgets the concrete receipt array when only IO order matters. -/
-@[expose] public def AppendResult (journal : SQLite.Journal) (grant : RecordedGrant) (pos : SQLite.Position)
+@[expose] public def AppendResult (journal : SQLite.Journal) (grant : RecordedGrant) (pos : Checkpoint.Position)
     (rows : SQLite.Rows) (terminal : Option (Journal.Terminal IetsJournal.TerminalOutcome))
     (s : World) (result : EST.Out IO.Error IO.RealWorld Unit) : Prop :=
   ∃ evidence, journal.append grant pos rows terminal evidence s = result
@@ -141,7 +141,7 @@ projection forgets the concrete receipt array when only IO order matters. -/
 order. The append receives exactly the observed frontier, rows and marker. -/
 @[expose] public def Appended (journal : SQLite.Journal) (registry : Writer)
     (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
-    (work : Descriptor) (pos : SQLite.Position) (page : Batch) (s t : World) : Prop :=
+    (work : Descriptor) (pos : Checkpoint.Position) (page : Batch) (s t : World) : Prop :=
   ∃ prior u items v, journal.prior grant page.reports s = .ok prior u ∧
     (∀ row ∈ prior, row.ordinal < pos.next) ∧ Classified limits rules grant work prior page.reports items ∧
     Confirmed registry grant work.attempt u items v ∧ AppendResult journal grant pos page.reports page.terminal v (.ok () t)
@@ -150,7 +150,7 @@ order. The append receives exactly the observed frontier, rows and marker. -/
 the guarded parent inventory for this grant. -/
 public def SubmittedAs (sqlite : System.FilePath) (registrations : RegistrationSource)
     (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
-    (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : SQLite.Position)
+    (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : Checkpoint.Position)
     (page : Batch) (s t : World) (result : EST.Out IO.Error IO.RealWorld Unit) (evidence : SQLite.Coverage) : Prop :=
   ∃ after pairs, Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
       (attributedRegistry registry (parent grant) work.attempt) work.attempt
@@ -162,7 +162,7 @@ public def SubmittedAs (sqlite : System.FilePath) (registrations : RegistrationS
 /-- Keep the registration result bound to the append, hiding its payload. -/
 @[expose] public def Submitted (sqlite : System.FilePath) (registrations : RegistrationSource)
     (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
-    (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : SQLite.Position)
+    (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : Checkpoint.Position)
     (page : Batch) (s t : World) (result : EST.Out IO.Error IO.RealWorld Unit) : Prop :=
   ∃ evidence, SubmittedAs sqlite registrations journal registry limits rules grant work prior pos page s t result evidence
 
@@ -182,7 +182,7 @@ public def Checked (sqlite : System.FilePath) (registrations : RegistrationSourc
 a returned append. Even a page with just a marker follows the last branch. -/
 @[expose] public def Observation (endpoint : Endpoint ε) (journal : SQLite.Journal)
     (grant : RecordedGrant) (work : Descriptor) (limit : Nat) (s t : World)
-    (accepted : SQLite.Position → Batch → World → World → Prop) : Prop :=
+    (accepted : Checkpoint.Position → Batch → World → World → Prop) : Prop :=
   ∃ pos u result v, journal.position grant s = .ok pos u ∧
     Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
       pos.next pos.terminal limit u = .ok result v ∧
@@ -199,7 +199,7 @@ a returned append. Even a page with just a marker follows the last branch. -/
 /-- Keep the actual registration result passed to the checkpoint. -/
 @[expose] public def Accepted (sqlite : System.FilePath) (registrations : RegistrationSource)
     (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
-    (grant : RecordedGrant) (work : Descriptor) (pos : SQLite.Position) (page : Batch) (s t : World) : Prop :=
+    (grant : RecordedGrant) (work : Descriptor) (pos : Checkpoint.Position) (page : Batch) (s t : World) : Prop :=
   ∃ prior u v, journal.prior grant page.reports s = .ok prior u ∧ (∀ row ∈ prior, row.ordinal < pos.next) ∧
     Submitted sqlite registrations journal registry limits rules grant work prior pos page u v (.ok () t)
 
@@ -247,7 +247,7 @@ private theorem returned_submission (done : Returned sqlite registrations store 
   · simp_all; grind [restore]
 
 /-- Forget the encoded checkpoint evidence, retaining the ordered calls. -/
-public theorem Accepted.appended {rules : Array Rule} {pos : SQLite.Position} {page : Batch}
+public theorem Accepted.appended {rules : Array Rule} {pos : Checkpoint.Position} {page : Batch}
     (done : Accepted sqlite registrations journal registry limits rules grant work pos page s t) :
     Appended journal registry limits rules grant work pos page s t := by
   obtain ⟨prior, u, v, previous, bounds, _, after, pairs, registered, rfl, appended⟩ := done
@@ -328,25 +328,19 @@ private theorem folded_due {state after : Table} {acc items : List Pending} {row
   | nil => cases fold; simp [due]
   | cons row rest ih =>
     rw [List.foldlM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at fold
-    obtain ⟨_, one, tail⟩ := fold; unfold appendRow at one
-    cases sel : Core.selectRow observeJob work.attempt state ⟨row.ordinal, row.report.1.name, row.report.1.result⟩ with
-    | error => simp [sel, Except.toOption] at one
-    | ok result =>
-      obtain ⟨next, cited⟩ := result; simp only [sel, Except.toOption] at one; obtain ⟨rfl, rfl⟩ := one
-      obtain ⟨phase, source, _⟩ := OpenPrefix.advance sel start.1 []
-      rw [@ih (row.report.1.name :: names) _ _ ⟨phase, source.trans start.2.1, fun n => by rw [(OpenPrefix.advance sel start.1 n).2.2, start.2.2]; simp [ne_comm, and_comm]⟩ tail, due, List.append_assoc]; congr 2
-      cases cited with
-      | none =>
-        by_cases seen : row.report.1.name ∈ names
-        · simp [Runtime.requests, demand, seen]
-        · have fresh := (start.2.2 _).mpr seen
-          simp [Core.selectRow, Ingestion.ReportTable.offer, start.1, fresh, Evaluation.Phase.offerDisposition] at sel
-          cases h : row.report.1.result <;> simp_all [Runtime.requests, demand, Except.toOption]
-      | some _ =>
-        obtain ⟨_, absent, _, good, eq⟩ := (OpenPrefix.cited_iff ..).mp ⟨next, sel⟩
-        unfold Runtime.requests demand; dsimp only at good absent eq
-        have notMem : row.report.1.name ∉ names := (start.2.2 _).mp absent
-        rw [good, eq, start.2.1]; simp [notMem, Core.AcceptedReport.intent]
+    obtain ⟨⟨next, pending⟩, one, tail⟩ := fold
+    obtain ⟨_, sel, itemsAt⟩ := Runtime.appendRow_success one
+    dsimp only at sel itemsAt
+    obtain ⟨_, phase, source, lookup, citedAt⟩ := Runtime.selectRow_success sel
+    have tracked : Tracks grant work next (row.report.1.name :: names) := by
+      refine ⟨phase, source.trans start.2.1, fun n => ?_⟩
+      rw [lookup, Option.or_eq_none_iff, start.2.2]; simp [ne_comm, and_comm]
+    rw [ih tracked tail, itemsAt, due, List.append_assoc]; congr 2
+    unfold demand; dsimp only at citedAt
+    rw [citedAt, start.2.1]
+    by_cases seen : row.report.1.name ∈ names
+    · simp [start.2.2, seen, Runtime.requests]
+    · rw [ite_eq_left ((start.2.2 _).mpr seen), ite_eq_right seen]; cases row.report.1.result <;> rfl
 
 /-- On successful classification only prior name membership determines
 which fresh rows contribute requests. Conflicting answers can still prevent
@@ -381,7 +375,7 @@ public theorem due_append (known : Names) (first second : List Row) :
 /-- Given agreement with the independent prefix on relevant names, every
 request due on this page had a positive underlying registration before
 append. The theorem assumes no equality of keys between visits. -/
-public theorem Appended.confirmed {pos : SQLite.Position} {page : Batch}
+public theorem Appended.confirmed {pos : Checkpoint.Position} {page : Batch}
     (done : Appended journal registry limits rules grant work pos page s t) (known : Names)
     (aligned : ∀ prior u, journal.prior grant page.reports s = .ok prior u → (∀ row ∈ prior, row.ordinal < pos.next) →
       ∀ row ∈ page.reports.toList, demand limits rules grant work [] row ≠ [] →

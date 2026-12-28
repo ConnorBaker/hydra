@@ -211,9 +211,9 @@ public def original (j : Job) : IO Decision.View := do
 the same managed occurrence, and confirmation of actual slot release. -/
 public def drained (j : Job) (h : Control.DispatchHandle) : IO Recovery.Quiescence := do
   let journal := j.pool.journal
-  let .retiredClaimed ← journal.read h.key h.dispatch | throw (IO.userError "missing managed retirement")
+  let .retiredClaimed ← journal.read h | throw (IO.userError "missing managed retirement")
   let some managed := journal.managed | throw (IO.userError "missing managed journal")
-  let some claim ← managed.read h.key h.dispatch | throw (IO.userError "missing managed occurrence")
+  let some claim ← managed.read h | throw (IO.userError "missing managed occurrence")
   let some quiet := claim.quiescence | throw (IO.userError "unconfirmed execution drain")
   return ⟨claim.identity, quiet⟩
 

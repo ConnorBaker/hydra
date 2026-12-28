@@ -35,7 +35,7 @@ private def run (psql profile : System.FilePath) (args : List String) : IO Unit 
   let .pending ← pool.store.read key | throw (IO.userError "resolved held work")
   unless (← pool.store.lookupGrantReceipt key 3 request) == some (.recorded (.granted 0)) &&
       (← pool.store.held) == #[(key, 0)] && (← pool.capacity) == #[⟨"cpu", 1, 1⟩] &&
-      (← pool.journal.read key ⟨3, 19, 0, bytes⟩) == .unrecorded &&
+      (← pool.journal.read ⟨key, ⟨3, 19, 0, bytes⟩⟩) == .unrecorded &&
       (← tx "SELECT count(*) FROM hydra_resource_reserved.launches" true) == "0" do
     throw (IO.userError "changed or launched the held assignment")
 

@@ -26,6 +26,8 @@ client trace and session correspondence, interruption and budget bounds,
 server allocation uniqueness, ordered input assembly, solve/publish/read
 provenance, and cleanup/release ownership. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 namespace Hydra.Scheduler.Grpc.Upload
 
 open Hydra.Protocol
@@ -183,7 +185,7 @@ private def Submitted (call : Call) (snapshot : Snapshot) (before : World)
       (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sealed
       ⟨token, snapshot.id, toString 0, toString extent⟩ startRead
 
-variable {endpoint : Endpoint} {deadline : Nat} {outcome : Except PlanError Snapshot.Plan}
+variable {endpoint : Endpoint} {deadline : Nat} {outcome : Except CallError Snapshot.Plan}
 
 /-- The cleanup invocation can report a failure; no acknowledgment is required. -/
 public def Cleanup (endpoint : Endpoint) (deadline : Nat) (token : String) (before after : World) : Prop :=
@@ -197,7 +199,7 @@ private theorem acceptBegin_ok {wire : UploadAck} {opened : Opened snapshot}
 
 /-- Ordinary returns use a handle only after the complete Begin check. -/
 public inductive Return (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits)
-    (before : World) : Except PlanError Snapshot.Plan → World → Prop where
+    (before : World) : Except CallError Snapshot.Plan → World → Prop where
   /-- Reject invalid input locally. -/
   | invalid {cause}
       (rejected : snapshot.validate ⟨snapshot.id, #[]⟩ = .error cause) :
@@ -289,8 +291,8 @@ private theorem reads_retry (peer : Endpoint) (d : Nat) (token : String)
     Read.readPlan (retryFinish peer d) token snapshot extent =
       Read.readPlan (peer d) token snapshot extent := by
   suffices ∀ fuel rows,
-      (Read.loop extent rows fuel { call := retryFinish peer d, token, snapshot }).run =
-      (Read.loop extent rows fuel { call := peer d, token, snapshot }).run from this extent #[]
+      (Read.loop (snapshot.requestLookup extent) extent rows fuel { call := retryFinish peer d, token, snapshot }).run =
+      (Read.loop (snapshot.requestLookup extent) extent rows fuel { call := peer d, token, snapshot }).run from this extent #[]
   intro fuel; induction fuel with
   | zero => intro _; rfl
   | succ fuel ih =>
@@ -299,7 +301,7 @@ private theorem reads_retry (peer : Endpoint) (d : Nat) (token : String)
     conv_rhs => unfold Read.loop
     dsimp only; split; · rfl
     simp only [Read.callMethod, ReaderT.bind, Bind.bind, show retryFinish peer d "Read" = peer d "Read" from funext fun _ => by simp [retryFinish]]
-    have hOf {α} (e : Except PlanError α) : (MonadExcept.ofExcept e : Read.UploadM α) { call := retryFinish peer d, token, snapshot } =
+    have hOf {α} (e : Except CallError α) : (MonadExcept.ofExcept e : Read.UploadM α) { call := retryFinish peer d, token, snapshot } =
         (MonadExcept.ofExcept e : Read.UploadM α) { call := peer d, token, snapshot } := by cases e <;> rfl
     congr 2; funext a; rw [hOf]; congr 2; funext pair; rw [hOf]; congr 2; funext next; exact ih next
 

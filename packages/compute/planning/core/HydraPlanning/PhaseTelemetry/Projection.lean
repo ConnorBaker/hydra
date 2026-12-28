@@ -29,15 +29,13 @@ public structure Provenance where
 
 /-- An acquired history record. The Tribuchet archive supplies a result row
 identity. A native profile supplies its physical execution binding. -/
-public structure Profile where
+public structure Profile extends Provenance where
   citation : Citation
-  resultRow : Option Nat
-  execution : Option Execution
-  acquiredAtMs : Nat
   points : Array Point
-  clock : Option Clock
-  scope : Option Scope
-  kind : Kind
+
+/-- Carry a native producer's attribution unchanged through acquisition. -/
+@[expose] public def Profile.native (p : RetainedProfile) (acquiredAtMs : Nat) : Profile :=
+  ⟨⟨none, some p.execution, acquiredAtMs, p.kind, p.clock, p.scope⟩, p.citation, p.points⟩
 
 /-- A worker and metric series. Each held value comes from the caller's
 planning observation. A missing value disables the legacy forecast.
@@ -113,25 +111,14 @@ public structure Charges where
   deriving ToJson
 
 /-- Retain correlation even if some projected cells could not be supplied. -/
-public structure Observed where
+public structure Observed extends Provenance where
   offer : Offer
-  resultRow : Option Nat
-  execution : Option Execution
-  acquiredAtMs : Nat
   trackedUsec : Nat
-  kind : Kind
-  clock : Option Clock
-  scope : Option Scope
   deriving ToJson
 
-/-- Extract shared provenance metadata from a `Profile`. -/
-@[expose] public def Profile.provenance (profile : Profile) : Provenance :=
-  ⟨profile.resultRow, profile.execution, profile.acquiredAtMs, profile.kind,
-    profile.clock, profile.scope⟩
-
-/-- Extract shared provenance metadata from an `Observed` summary. -/
-@[expose] public def Observed.provenance (obs : Observed) : Provenance :=
-  ⟨obs.resultRow, obs.execution, obs.acquiredAtMs, obs.kind, obs.clock, obs.scope⟩
+/-- Summarize the measured portion without changing its provenance. -/
+public def Profile.observe (p : Profile) (offer : Offer) : Observed :=
+  ⟨p.toProvenance, offer, p.points.foldl (fun n point => n + point.runningUsec) 0⟩
 
 /-- The `resources` and `offers` fields match the durable queue forecast file.
 A report retains the input series, including missing held values. Only
@@ -168,7 +155,7 @@ public instance : ToJson Report where
       ("name", toJson resource.name), ("limit", toJson resource.limit), ("held", toJson resource.held)])),
     ("offers", toJson report.offers), ("observed", toJson report.observed), ("issues", toJson report.issues)]
 
-private def issue (offer : Offer) (dimension : Option String) (reason : String) : Issue :=
+public def Offer.issue (offer : Offer) (dimension : Option String) (reason : String) : Issue :=
   ⟨some offer.request, some offer.alternative, dimension, reason⟩
 
 /-- Check a profile against the proposed clock, measurement domain and memory basis. -/
@@ -209,8 +196,22 @@ public def Grid.validate (grid : Grid) (history : String) : Except String Unit :
   for series in grid.series do
     unless !series.worker.trimAscii.isEmpty && series.held.size == grid.slots do
       throw "each worker metric needs one held reading per slot"
-    if metrics.contains (series.worker, series.metric) then throw "duplicate worker metric"
-    metrics := metrics.insert (series.worker, series.metric)
+    let (duplicate, next) := metrics.containsThenInsert (series.worker, series.metric)
+    if duplicate then throw "duplicate worker metric"
+    metrics := next
+
+public def Grid.destinations (grid : Grid) : Std.HashSet String :=
+  Std.HashSet.ofArray (grid.series.map (·.worker))
+
+/-- Both projectors require a nonblank, distinct placement within each request. -/
+public def checkOffers {α} (offers : Array α) (key : α → String × String) : Except String Unit := do
+  let mut keys : Std.HashSet (String × String) := {}
+  for offer in offers do
+    let id := key offer
+    if id.1.trimAscii.isEmpty || id.2.trimAscii.isEmpty then throw "blank plan offer identifier"
+    let (duplicate, next) := keys.containsThenInsert id
+    if duplicate then throw "duplicate plan offer"
+    keys := next
 
 /-- Build the finite placement feed. Worker dimensions outside an offer's
 destination contribute zero. Destination readings use the grid clock and
@@ -219,6 +220,8 @@ This projection is unguarded. The history reader applies configured restrictions
 public def project (history : String) (grid : Grid)
     (offers : Array (Offer × Except String Profile)) : Except String Report := do
   grid.validate history
+  checkOffers offers fun (o, _) => (o.request, o.alternative)
+  let workers := grid.destinations
   let mut resources := #[]
   let mut issues := #[]
   for series in grid.series do
@@ -228,43 +231,35 @@ public def project (history : String) (grid : Grid)
       | some value => resources := resources.push (⟨resource, series.limit, value⟩ : Snapshot.Resource)
       | none => issues := issues.push ⟨none, none, some resource, "held load is unavailable"⟩
   let baselineComplete := issues.isEmpty
-  let mut keys : Std.HashSet (String × String) := {}
   let mut complete : Array Charges := #[]
   let mut observed : Array Observed := #[]
   for (offer, archived) in offers do
-    let key := (offer.request, offer.alternative)
-    unless !offer.request.trimAscii.isEmpty && !offer.alternative.trimAscii.isEmpty do
-      throw "blank plan offer identifier"
-    if keys.contains key then throw "duplicate plan offer"
-    keys := keys.insert key
     let profile ← match archived with
       | .ok profile => pure profile
       | .error reason =>
-        issues := issues.push (issue offer none reason)
+        issues := issues.push (offer.issue none reason)
         continue
     if let .error reason := checkAttribution offer profile then
-      issues := issues.push (issue offer none reason)
+      issues := issues.push (offer.issue none reason)
       continue
     if profile.citation.recordedAtMs > grid.originMs then
-      issues := issues.push (issue offer none "profile was recorded after the planning origin")
+      issues := issues.push (offer.issue none "profile was recorded after the planning origin")
       continue
-    if !grid.series.any (·.worker == offer.profile.worker) then
-      issues := issues.push (issue offer none "no destination worker metrics")
+    if !workers.contains offer.profile.worker then
+      issues := issues.push (offer.issue none "no destination worker metrics")
       continue
-    let profileEnd := profile.points.foldl (fun total point => total + point.runningUsec) 0
-    if profileEnd == 0 then
-      issues := issues.push (issue offer none "profile has no measured time span")
+    let summary := profile.observe offer
+    if summary.trackedUsec == 0 then
+      issues := issues.push (offer.issue none "profile has no measured time span")
       continue
-    observed := observed.push
-      ⟨offer, profile.resultRow, profile.execution, profile.acquiredAtMs, profileEnd, profile.kind,
-        profile.clock, profile.scope⟩
+    observed := observed.push summary
     let mut charges := #[]
     for series in grid.series do
       if series.worker != offer.profile.worker then
         charges := charges ++ Array.replicate grid.slots 0
       else if let .error reason := checkMeasurement grid.clock series offer profile then
         for index in Array.range grid.slots do
-          issues := issues.push (issue offer (some (name series.worker series.metric index)) reason)
+          issues := issues.push (offer.issue (some (name series.worker series.metric index)) reason)
       else
         let cells := Hydra.Usage.PhaseAlignment.sweepSeries profile.points
           (fun point => pointValue point series.metric)
@@ -272,7 +267,7 @@ public def project (history : String) (grid : Grid)
         for (estimated, index) in cells.zipIdx do
           match estimated with
           | .ok value => charges := charges.push value
-          | .error reason => issues := issues.push (issue offer (some (name series.worker series.metric index)) reason)
+          | .error reason => issues := issues.push (offer.issue (some (name series.worker series.metric index)) reason)
     if baselineComplete && charges.size == resources.size then
       complete := complete.push {
         request := offer.request

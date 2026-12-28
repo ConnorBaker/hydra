@@ -38,7 +38,7 @@ private def original (pool : Managed.Pool) (claimant : UInt64) (save : System.Fi
   if initial then
     let some d ← pool.store.dispatch key | throw (IO.userError "missing pending stock dispatch")
     require (d.claimant == claimant && d.operation == 3 &&
-      (← pool.journal.read key d) == .unrecorded) "unexpected or already claimed stock dispatch"
+      (← pool.journal.read ⟨key, d⟩) == .unrecorded) "unexpected or already claimed stock dispatch"
     IO.FS.writeFile save d.descriptor
   else
     let .terminal (.succeeded _) ← pool.store.read key | throw (IO.userError "missing stock completion")

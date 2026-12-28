@@ -93,14 +93,6 @@ target. Equal selectors skip copying even with different query tools. -/
   if origin.store == target.store then s = t
   else origin.copyDerivationTo nix target job.drvPath s = .ok () t
 
-private theorem mapError_ok {α ε ε' : Type} {f : ε → ε'} {x : Except ε α} {a : α}
-    (h : x.mapError f = .ok a) : x = .ok a := by
-  cases x <;> cases h; rfl
-
-private theorem mapBind_ok {α β ε ε' : Type} {f : ε → ε'} {x : Except ε α} {g : α → Except ε' β}
-    {b : β} (h : (x.mapError f >>= g) = .ok b) : ∃ a, x = .ok a ∧ g a = .ok b :=
-  let ⟨a, hx, hg⟩ := except_bind_ok h; ⟨a, mapError_ok hx, hg⟩
-
 private theorem requested {selected : DerivationEvidence.Request dir job output}
     (ok : select dir job output s = .ok selected t) :
     DerivationEvidence.request dir job output = .ok selected ∧ s = t := by
@@ -109,7 +101,7 @@ private theorem requested {selected : DerivationEvidence.Request dir job output}
   vcgen
   all_goals subst_vars
   · rename_i hreq
-    exact mapError_ok hreq
+    exact Hydra.WP.Except.mapError_ok.mp hreq
   · rfl
 
 private theorem checked {selected : DerivationEvidence.Request dir job output}
@@ -172,9 +164,9 @@ public theorem realized
   vcgen
   all_goals subst_vars
   · rename_i hreq hsame _ _ hbuild
-    exact built (mapError_ok hreq) (by simp [Staged, hsame]) hbuild
+    exact built (Hydra.WP.Except.mapError_ok.mp hreq) (by simp [Staged, hsame]) hbuild
   · rename_i hreq hdiff _ _ hcopied _ _ hran
-    exact built (mapError_ok hreq) (by simpa [Staged, hdiff] using hcopied) hran
+    exact built (Hydra.WP.Except.mapError_ok.mp hreq) (by simpa [Staged, hdiff] using hcopied) hran
 
 /-- The selected path is a singleton under the target client, including
 when neither the admitted job nor its declaration provided the path. -/
@@ -261,11 +253,11 @@ public theorem rejected
   vcgen
   all_goals subst_vars
   · rename_i hreq hsame _ _ hbad
-    exact rejectedBuild (mapError_ok hreq) (by simp [Staged, hsame]) hbad
+    exact rejectedBuild (Hydra.WP.Except.mapError_ok.mp hreq) (by simp [Staged, hsame]) hbad
   · rename_i hreq hdiff _ _ hcopied _ _ hbad
-    exact rejectedBuild (mapError_ok hreq) (by simpa [Staged, hdiff] using hcopied) hbad
+    exact rejectedBuild (Hydra.WP.Except.mapError_ok.mp hreq) (by simpa [Staged, hdiff] using hcopied) hbad
   · rename_i hreq hdiff _ _ hfault
-    exact .inr ⟨_, mapError_ok hreq, .inl ⟨by simpa using hdiff, hfault⟩⟩
+    exact .inr ⟨_, Hydra.WP.Except.mapError_ok.mp hreq, .inl ⟨by simpa using hdiff, hfault⟩⟩
   · rename_i hreq
     cases h : DerivationEvidence.request dir job output <;> simp [Except.mapError, h] at hreq
     subst hreq
@@ -316,8 +308,8 @@ public theorem Built.report (ok : Built nix origin target dir job output trace s
       full.selectOutput? output = some (path, result) ∧ result.reportedOutputs = full.outputs := by
   obtain ⟨read, build, u, prepared, called, zero, checked⟩ := ok
   unfold interpretRealization at checked
-  obtain ⟨_, _, checked⟩ := except_bind_ok checked
-  obtain ⟨obs, parsed, checked⟩ := except_bind_ok checked
+  obtain ⟨_, _, checked⟩ := Except.bind_ok checked
+  obtain ⟨obs, parsed, checked⟩ := Except.bind_ok checked
   obtain ⟨full, path, observed, chosen, _⟩ := interpretSelected_sound checked
   have doc : DerivationJson.parse read.stdout = .ok obs.document := by
     unfold interpretDerivation parseReply Reply.check at parsed
@@ -364,10 +356,10 @@ private theorem oneStep {root : Bundle} {report : GeneratedReport} {chain : Chai
     (ok : observeGeneratedChain root [report] = .ok chain) :
     observeGeneratedBuild root report.outputName report.document report.report = .ok chain.terminal := by
   unfold observeGeneratedChain at ok
-  obtain ⟨initial, _, ok⟩ := except_bind_ok ok
+  obtain ⟨initial, _, ok⟩ := Except.bind_ok ok
   simp only [observeChain] at ok
-  obtain ⟨child, hChild, ok⟩ := except_bind_ok ok
-  obtain ⟨_, _, ok⟩ := except_bind_ok ok
+  obtain ⟨child, hChild, ok⟩ := Except.bind_ok ok
+  obtain ⟨_, _, ok⟩ := Except.bind_ok ok
   cases ok
   exact hChild
 
@@ -436,16 +428,16 @@ public theorem Generated.nested (run : Generated nix origin target dir job name 
   have step := oneStep accepted
   unfold observeGeneratedBuild at step
   rw [(observeGeneratedBuild_sound step).1] at step
-  obtain ⟨_, parsed, _⟩ := except_bind_ok step
+  obtain ⟨_, parsed, _⟩ := Except.bind_ok step
   unfold checkGeneratedReport at parsed
-  obtain ⟨row, single, parsed⟩ := except_bind_ok parsed
-  obtain ⟨report, decoded, parsed⟩ := except_bind_ok parsed
+  obtain ⟨row, single, parsed⟩ := Except.bind_ok parsed
+  obtain ⟨report, decoded, parsed⟩ := Except.bind_ok parsed
   dsimp only at parsed; split at parsed
   case isFalse => cases parsed
   rename_i check; simp only [Bool.and_eq_true, beq_iff_eq] at check
   dsimp only [Lean.fromJson?] at decoded
   unfold instFromJsonGeneratedReport.fromJson at decoded
-  obtain ⟨inner, hGetDrv, decoded⟩ := mapBind_ok decoded
+  obtain ⟨inner, hGetDrv, decoded⟩ := Hydra.WP.Except.mapError_bind_ok.mp decoded
   simp only [Pure.pure, Except.pure, Except.ok.injEq] at decoded
   cases decoded
   cases hSource : row.getObjVal? "drvPath" with
@@ -459,15 +451,15 @@ public theorem Generated.nested (run : Generated nix origin target dir job name 
       simpa [Lean.Json.getObjValAs?, Lean.Json.getObjValD, Option.getD, Except.toOption,
         hSource, Lean.fromJson?] using hGetDrv
     unfold instFromJsonGeneratedDrvPath.fromJson at hDrv'
-    obtain ⟨rPath, hPath, hDrv'⟩ := mapBind_ok hDrv'
-    obtain ⟨rOut, hOut, hDrv'⟩ := mapBind_ok hDrv'
+    obtain ⟨rPath, hPath, hDrv'⟩ := Hydra.WP.Except.mapError_bind_ok.mp hDrv'
+    obtain ⟨rOut, hOut, hDrv'⟩ := Hydra.WP.Except.mapError_bind_ok.mp hDrv'
     cases hOutPath : source.getObjValAs? String "outputPath"
     · simp [hOutPath, Except.map, Except.mapError, Functor.map] at hDrv'
     · simp only [hOutPath, Except.mapError] at hDrv'
       cases hDrv'; cases parsed; dsimp only at check
       unfold readSingleReport at single
-      obtain ⟨array, json, single⟩ := except_bind_ok single
-      obtain ⟨rows, arr, single⟩ := except_bind_ok single
+      obtain ⟨array, json, single⟩ := Except.bind_ok single
+      obtain ⟨rows, arr, single⟩ := Except.bind_ok single
       rcases rows with ⟨_ | ⟨_, _ | _⟩⟩ <;> cases single
       exact ⟨array, _, source, json, arr, hSource,
         by simpa [check.1.1, producer.selection.1] using hPath,

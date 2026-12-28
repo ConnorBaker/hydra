@@ -66,6 +66,11 @@ structure Winner where
   retained : Lean.Json
   deriving FromJson, ToJson, BEq
 
+/-- The protected issuance JSON nests the selected offer. Only its projection
+is used as an attempt identity. -/
+def Winner.handle (w : Winner) : Agent.Control.DispatchHandle :=
+  ⟨⟨w.request, w.generation⟩, w.offer.operation, w.offer.claimant, w.assignment, w.offer.descriptor⟩
+
 /-- Independently provisioned receiving endpoint. -/
 structure Target where
   /-- Logical receiving authority. -/
@@ -74,15 +79,19 @@ structure Target where
   directory : String
   deriving FromJson, ToJson, BEq, ReflBEq, LawfulBEq, DecidableEq
 
+/-- Project to the delivery wire's decimal identifiers, keeping its original
+order (assignment before claimant) and the full outer descriptor. -/
+@[expose] def Winner.order (w : Winner) (target : Target) (source : String) (receipt : Json) : Order :=
+  let h := w.handle
+  ⟨target.receiver, target.directory, w.history, w.scope, toString h.request, toString h.generation,
+    toString h.operation, toString h.assignment, toString h.claimant, h.descriptor, source, receipt⟩
+
 /-- Preserve the original report. A fresh observation can carry a different
 tag, but must agree on the source, root and full table. -/
 def assembleChecked (job : List String) (output : String) (citation : Citation)
     (winner : Winner) (target : Target) (source : String) (receipt : Json) :
-    Except String (Order × CheckedOrder) :=
-  let order : Order := ⟨target.receiver, target.directory, winner.history, winner.scope,
-    toString winner.request, toString winner.generation, toString winner.offer.operation,
-    toString winner.assignment, toString winner.offer.claimant, winner.offer.descriptor,
-    source, receipt⟩
+    Except String ((order : Order) × CheckedOrder order) :=
+  let order := winner.order target source receipt
   if citation.job = job ∧ citation.output = output ∧
       winner.history = citation.history ∧ winner.scope = citation.scope ∧
       winner.request = citation.request ∧ winner.generation = citation.generation ∧
@@ -97,7 +106,7 @@ def assembleChecked (job : List String) (output : String) (citation : Citation)
         if original.reference = source ∧ live.reference = source ∧
             original.root.path = winner.path ∧ live.root = original.root ∧
             PublicationEvidence.sameMetadata original.table live.table = true then
-          .ok (order, checked)
+          .ok ⟨order, checked⟩
         else .error "delivery retention differs from original selection"
       else .error "delivery selection differs from launch or joined result"
     | _, _ => .error "invalid delivery launch or retention report"
@@ -107,24 +116,7 @@ def assembleChecked (job : List String) (output : String) (citation : Citation)
 tag, but must agree on the source, root and full table. -/
 def assemble (job : List String) (output : String) (citation : Citation)
     (winner : Winner) (target : Target) (source : String) (receipt : Json) : Except String Order :=
-  (assembleChecked job output citation winner target source receipt).map Prod.fst
-
-private theorem validate_interpret {order : Order} {checked : CheckedOrder}
-    (h : order.validate = .ok checked) :
-    NamedCapacity.interpret order.descriptor = .ok (checked.descriptor, checked.work) := by
-  unfold Order.validate at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
-  split at h <;> try contradiction
-  split at h <;> try contradiction
-  split at h <;> try contradiction
-  cases hc : NamedReceipt.decode order.receipt order.source <;> rw [hc] at h <;> try contradiction
-  dsimp only at h
-  split at h <;> try contradiction
-  cases hi : NamedCapacity.interpret order.descriptor <;> rw [hi] at h <;> try contradiction
-  dsimp only at h
-  split at h <;> try contradiction
-  cases h
-  rfl
+  (assembleChecked job output citation winner target source receipt).map Sigma.fst
 
 /-- A successful join preserves the exact registered offer and key,
 agrees with the parsed launch and joined result, and retains the original
@@ -155,10 +147,7 @@ theorem attributed {job : List String} {output source : String} {c : Citation}
     dsimp only at hres
     split at hres <;> try contradiction
     rename_i registration
-    let order : Order := ⟨target.receiver, target.directory, w.history, w.scope,
-      toString w.request, toString w.generation, toString w.offer.operation,
-      toString w.assignment, toString w.offer.claimant, w.offer.descriptor,
-      source, receipt⟩
+    let order := w.order target source receipt
     change (match order.validate, NamedReceipt.decode w.retained source with
       | .ok checked, .ok live => _
       | _, _ => _) = _ at hres
@@ -175,8 +164,8 @@ theorem attributed {job : List String} {output source : String} {c : Citation}
       unfold Order.check
       rw [hval]
       rfl
-    exact ⟨name, out, history, scope, key, generation, member, rfl, checked.descriptor,
-      checked.work, checked.claim, live, validate_interpret hval, drv, label, path, built,
+    exact ⟨name, out, history, scope, key, generation, member, rfl, checked.launch,
+      checked.work, checked.claim, live, checked.bound ▸ checked.interpreted, drv, label, path, built,
       selected, known, hcheck, hdec, prior, current, resolved, root,
       fun _ => PublicationEvidence.sameMetadata_lookup rows⟩
 

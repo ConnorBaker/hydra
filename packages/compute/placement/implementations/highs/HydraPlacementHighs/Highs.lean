@@ -158,11 +158,9 @@ private def binaryValues (offers : Array Snapshot.Selection) (body : List String
 
 private def selectedObjective (snapshot : Snapshot) (selected : Array Snapshot.Selection)
     (weightOf : Snapshot.Request → Int) : Int :=
+  let requests := snapshot.requestLookup selected.size
   selected.foldl (init := 0) fun acc selection =>
-    let w := match snapshot.requests.find? (·.id == selection.requestId) with
-      | some req => weightOf req
-      | none => 0
-    acc + w
+    acc + (requests.get selection.requestId).elim 0 weightOf
 
 private def columnValues (snapshot : Snapshot) (offers : Array Snapshot.Selection) (lines : List String)
     (weightOf : Snapshot.Request → Int := fun _ => 1) :

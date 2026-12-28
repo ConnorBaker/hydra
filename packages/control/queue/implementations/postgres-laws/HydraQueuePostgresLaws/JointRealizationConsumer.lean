@@ -61,11 +61,11 @@ public def Exchange (c : Scheduler) (link : Link) (g : Grant) (cmd : Action) (re
     (s t : World) : Prop :=
   let q : Question := ⟨c.route, g.handle, cmd⟩
   c.call g cmd s = .ok (some reply) t ∧
-  ∃ w a b, link s t q w a b ∧ ∀ old : Value Question Answer,
-    (∃ final, (serviceLts (Request := Question) (Reply := Answer)).MTr
+  ∃ w a b, link s t q w a b ∧ ∀ old : Value Question (fun _ => Answer),
+    (∃ final, (serviceLts (Request := Question) (Reply := fun _ => Answer)).MTr
       (initial (fun request answer => w.perform request a = .ok answer b) q old)
-      [.com .client .service (.request q : Value Question Answer),
-       .com .service .client (.response q reply : Value Question Answer)] final ∧
+      [.com .client .service (.request q : Value Question (fun _ => Answer)),
+       .com .service .client (.response q reply : Value Question (fun _ => Answer))] final ∧
       (∀ role, final.net role = .nil) ∧ final.store .client () = .response q reply) ∧
     (RequestReply.caller q (JointObservation.Accepts (accepts c.valid c.retained))).MTr
       .ready [.request q, .response (q, reply)] (.accepted (q, reply))
@@ -107,7 +107,7 @@ public def Winner (c : Scheduler) (call : Proposal) (g : Grant) (s t : World) : 
   ∃ a assignment, c.verify s = .ok () a ∧
     c.authority.lookupGrantReceipt call.key call.operation call.request a =
       .ok (some (.recorded (.granted assignment))) t ∧
-    g.handle = ⟨call.key, call.operation, call.request.claimant, assignment, call.request.descriptor⟩
+    g.handle = call.handle assignment
 
 /-- A terminal ledger skips the proposal. Otherwise the
 proposal carries exactly the ready reference on the same recovered grant. -/
@@ -170,10 +170,10 @@ public def serve (w : Installed) (s : World) (q : Question) : Except IO.Error An
 /-- A connection may lose an attempted command before or after the hidden
 service effect. Both traces project to the same caller labels. -/
 public def Cut (w : Installed) (q : Question) (s t : World) : Prop :=
-  let events : List (AuthorityCall.Event Question (Except IO.Error Answer)) := [.call q, .cut q]
+  let events : List (AuthorityCall.Event Question (fun _ => Except IO.Error Answer)) := [.call q, .cut q]
   (∃ labels, labels.filterMap id = events ∧
     (AuthorityCall.network (serve w) q Eq).MTr (s, .ready) labels (t, .uncertain)) ∧
-  (AuthorityCall.caller q (AuthorityCall.Supports (serve w) q)).MTr .ready events .uncertain
+  (AuthorityCall.caller q (AuthorityCall.Supports (serve w))).MTr .ready events .uncertain
 
 /-- Either kind of successful visit may follow a lost reply. If the
 original receipt and terminal decision are still visible, its prefix
@@ -187,8 +187,10 @@ public theorem recovered {call : Proposal} {u : World} {next : Scheduler} {a d e
     h.handle = g.handle ∧ actual = r ∧
     next.authority.read call.key d = .ok (.terminal (.succeeded r)) e := by
   obtain ⟨_, _, _, _, prior⟩ := first; obtain ⟨_, _, _, _, current⟩ := second
-  have same : h.handle = g.handle := by rw [current, prior] at assignment ⊢; simp_all
-  obtain ⟨k, recorded⟩ := recorded; have key : h.handle.key = call.key := by rw [current]
+  have same : h.handle = g.handle := by
+    rw [current, prior] at assignment ⊢
+    exact congrArg call.handle assignment
+  obtain ⟨k, recorded⟩ := recorded; have key : h.handle.key = call.key := by rw [current]; rfl
   rcases branch with known | ⟨_, _, _, _, pending, _⟩ <;> rw [key, recorded] at *
   · cases known; exact ⟨same, rfl, recorded⟩
   · cases pending
@@ -214,7 +216,7 @@ public theorem replay {call : Proposal} {u : World} {next : Scheduler} {a b : Wo
   obtain ⟨h, d, e, f, i, j, winner, branch, read, exchange, absent, saved, valid⟩ := historical pair ok
   obtain ⟨assignment, rec⟩ := kept h d winner
   obtain ⟨same, rfl, known⟩ := recovered first winner branch assignment rec
-  have key : h.handle.key = call.key := by obtain ⟨_, _, _, _, current⟩ := winner; rw [current]
+  have key : h.handle.key = call.key := by obtain ⟨_, _, _, _, current⟩ := winner; rw [current]; rfl
   exact ⟨rfl, h, d, e, f, i, j, winner, same, known, key ▸ read, exchange, by rw [scope, same], absent, saved, valid⟩
 
 /-- A response citing another logical request cannot complete this session.
@@ -243,19 +245,20 @@ set_option experimental.vcgen true
 
 /-- A nonempty resumed suffix returns directly, without reading a fresh
 maximum, including after the previous position ceases to be held. -/
-public theorem retained {batch text cursor rows marker}
+public theorem retained {batch text cursor rows}
     (size : 0 < batch ∧ batch ≤ 1024) (saved : decode s text = .ok cursor)
-    (suffix : page tx s cursor.window.maximum (some cursor) batch u = .ok (rows, marker) v)
+    (suffix : page tx s batch cursor.window.maximum (some cursor) u = .ok rows v)
     (present : rows.isEmpty = false) :
-    read tx s batch (some text) u = .ok (rows, marker) v := by
-  apply Triple.ok_of; unfold read
+    read tx s batch (some text) u = .ok (rows, rows.back?.map fun last =>
+      token s ⟨last.call.key, last.call.operation⟩ cursor.window.maximum) v := by
+  apply Triple.ok_of; unfold read Hydra.Semantics.KeysetScan.readRound
   simp only [size.1, size.2, decide_true, Bool.true_and, ↓reduceIte]; vcgen <;> grind
 
 /-- Reopening retains this observer and the scoped suffix reader. -/
 public theorem opened {batch source}
     (ok : openSource tx s batch u = .ok source v) :
-    source.observe = observe tx s ∧ source.read = read tx s batch ∧
-      ∃ initial, observe tx s u = .ok initial v := by
+    source.observe = PostgresCursor.observe tx s.cursor ∧ source.read = read tx s batch ∧
+      ∃ initial, PostgresCursor.observe tx s.cursor u = .ok initial v := by
   apply Triple.of_ok ok; unfold openSource; vcgen
   all_goals subst_vars; first | rfl | exact ⟨_, by assumption⟩
 

@@ -112,7 +112,7 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
   provisionEnrollment tx tx c .managedWarm
   let held : HeldRound.Postgres.Cursor.Scope := ⟨role 19, pin, fleet.pool, fleet.limits, .managedWarm⟩
   HeldRound.Postgres.Cursor.provision tx pin fleet.pool fleet.limits #[held.role] .managedWarm
-  reject (HeldRound.Postgres.Cursor.observe tx { held with mode := .ordinary })
+  reject (PostgresCursor.observe tx ({ held with mode := .ordinary } : HeldRound.Postgres.Cursor.Scope).cursor)
   reject (PostgresRegistration.Cursor.observe tx (scope tx tx c))
   let work ← IO.ofExcept (LaunchDescriptor.encode
     ⟨"fixture", metadata.drv, "out", some metadata.output, some "/nix/store",
@@ -434,10 +434,10 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
       | throw (IO.userError "held visitor accepted a crossed profile or store")
     check (err.toString.contains "unsupported managed warm work" && (← visits.get).isEmpty)
       "held visitor skipped the shared policy"
-  let stale ← HeldRound.Postgres.Cursor.observe tx held
+  let stale ← PostgresCursor.observe tx held.cursor
   for row in [first, second, first] do
     reject (runPage owner 1)
-    let some marker := (← HeldRound.Postgres.Cursor.observe tx held).after
+    let some marker := (← PostgresCursor.observe tx held.cursor).after
       | throw (IO.userError "absent managed marker")
     let cursor ← IO.ofExcept (HeldRound.Postgres.Cursor.decode held marker)
     check (cursor.position == row.position && !(← stale.advance marker)) "lost durable position"
@@ -473,9 +473,9 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
   -- The same error can interrupt a save before the write or after commit.
   -- Reopen against the protected writer before deciding which row is next.
   let readHead := do
-    let statement ← IO.ofExcept (HeldRound.Postgres.Cursor.statement held)
-    IO.ofExcept (HeldRound.Postgres.Cursor.snapshot held (← tx statement true))
-  let original ← HeldRound.Postgres.Cursor.observe tx held
+    let statement ← IO.ofExcept (PostgresCursor.statement held.cursor)
+    IO.ofExcept (PostgresCursor.snapshot held.cursor (← tx statement true))
+  let original ← PostgresCursor.observe tx held.cursor
   let source ← HeldRound.Postgres.Cursor.openSource tx held 1
   let (#[candidate], some token) ← source.read original.after
     | throw (IO.userError "missing first page after wrap")
@@ -484,7 +484,7 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) (nix nixStore : Syste
     original.after == some (HeldRound.Postgres.Cursor.token held second.position bound) &&
     token == HeldRound.Postgres.Cursor.token held first.position bound &&
     (← readHead) == (8, original.after)) "unexpected head before interruption"
-  let update ← IO.ofExcept (HeldRound.Postgres.Cursor.update held 8 original.after token)
+  let update ← IO.ofExcept (PostgresCursor.update held.cursor 8 original.after token)
   let interrupted := fun (commit : Bool) => do
     let drop : Hydra.Sql.Postgres.Transaction := fun sql read => do
       if read then return ← tx sql true

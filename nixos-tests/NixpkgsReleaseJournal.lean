@@ -467,7 +467,7 @@ private def Entry.descriptor (e : Entry) (k : Hydra.Completion.Key) : Assignment
 
 private structure Queue where
   pool : Hydra.Web.Jobsets.NativeWorker.Pool
-  store : Hydra.Completion.ReservedEvidenceStore UInt64 UInt64 String ByteArray
+  store : Hydra.Completion.ReservedStore (Decision := Hydra.Completion.Evidenced.Decision ByteArray)
   tools : Hydra.Web.Jobsets.Tools
 
 private def recoverQueue (sqlite runs : System.FilePath) (policy : Policy) : IO Queue := do

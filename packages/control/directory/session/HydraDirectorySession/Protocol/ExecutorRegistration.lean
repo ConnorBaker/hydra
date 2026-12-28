@@ -48,7 +48,7 @@ public theorem applied_iff :
 
 /-- At a fixed snapshot, exactly these changes have a completed exchange
 whose caller sees success. Drain and withdrawal also require an entry. -/
-public theorem projected_success_iff (old : Value (Request Route) Bool) :
+public theorem projected_success_iff (old : Value (Request Route) (fun _ => Bool)) :
     Projected (fun req reply => (perform allowed s req).1 = reply) q old
       [.request q, .response true] ↔
     allowed q = true ∧ s.identity = q.identity ∧

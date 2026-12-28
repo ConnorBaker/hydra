@@ -193,7 +193,10 @@ private theorem served {method route : String} (stream : UInt32) {data input : B
       simp only [ByteArray.size_append, ByteArray.size_push] at hbad; omega
     · have henc := ‹Grpc.Message.encodeIO _ .identity _ = .ok _ _›; rw [encodeIO_eq] at henc; cases henc
       have := payload_of_body (congrArg H2.StreamResponse.body ‹{ headers := _, body := _, trailers := _ } = successResponse payload›)
-      subst_vars; rcases handle_status ‹oneRequest (handle scope decode operation encode) #[input] a = .ok _ _› with rfl | ⟨_, _⟩ <;> simp_all [Grpc.Status.ok, ByteArray.isEmpty]
+      subst_vars
+      rcases UnaryHandlerSpec.handler_status (spec := handleSpec scope decode operation encode)
+          ‹oneRequest (handle scope decode operation encode) #[input] a = .ok _ _› with rfl | ⟨_, _⟩ <;>
+        simp_all [Grpc.Status.ok, ByteArray.isEmpty]
   · intro ran; apply Triple.ok_of; unfold streamReply; vcgen <;> simp_all [Grpc.Status.ok, encodeIO_eq, successResponse, show (Grpc.StatusCode.ok != Grpc.StatusCode.ok) = false by decide, show (Grpc.Compression.Algorithm.identity != Grpc.Compression.Algorithm.identity) = false by decide]
 
 public theorem submit_served_iff (stream : UInt32) {data input : ByteArray} {s : World} (frame : Framed data input s a) :
@@ -230,7 +233,8 @@ private theorem submit_default {build : Build} {result : Result} (authority : St
     streamHandler scope service stream (defaultHeaders authority "Submit") data true false s = .ok (Gzip.response body) c ∧
       ∃ reply, unaryResult limit (Gzip.asResponse (Gzip.response body)) u = .ok reply v ∧ acceptReceipt input reply = some result := by
   refine ⟨gzip_served (route := "/hydra.adhoc.v1.BuildIngress/Submit") authority stream frame (by decide +kernel)
-    (submit_route.mpr (handle_answered frame.bounded parsed called (EIO.pure_eq _ b))) encoded, _, Gzip.received fits read, ?_⟩
+    (submit_route.mpr ((handle_ok_iff rfl).mpr ⟨frame.bounded, rfl, id, build, result, b, parsed, called,
+      EIO.pure_eq _ b⟩)) encoded, _, Gzip.received fits read, ?_⟩
   rw [acceptReceipt, ite_eq_left (by rfl)]; exact decodeReceipt_iff.mpr ⟨frame.bounded, rfl⟩
 
 private theorem observe_default {expected : Option Hydra.Completion.Key} {result : Observation} (authority : String) (stream : UInt32) (frame : Framed data input s a)
@@ -240,7 +244,9 @@ private theorem observe_default {expected : Option Hydra.Completion.Key} {result
     (read : Grpc.Compression.decompressIO .gzip body limit u = .ok (.ok payload) v) (bounded : payload.size ≤ limit) (native : limit < 2^64) :
     streamHandler scope service stream (defaultHeaders authority "Observe") data true false s = .ok (Gzip.response body) c ∧
       ∃ reply, unaryResult limit (Gzip.asResponse (Gzip.response body)) u = .ok reply v ∧ reply.status.code = .ok ∧ Observe.decodeAnswer limit input reply.message = some result :=
-  ⟨gzip_served (route := "/hydra.adhoc.v1.BuildIngress/Observe") authority stream frame (by decide +kernel) (observe_route.mpr (handle_answered frame.bounded parsed called raw)) encoded, _, Gzip.received fits read, rfl, Observe.roundtrip supported frame.bounded bounded native raw⟩
+  ⟨gzip_served (route := "/hydra.adhoc.v1.BuildIngress/Observe") authority stream frame (by decide +kernel)
+    (observe_route.mpr ((handle_ok_iff rfl).mpr ⟨frame.bounded, rfl, id, expected, result, b, parsed, called, raw⟩))
+    encoded, _, Gzip.received fits read, rfl, Observe.roundtrip supported frame.bounded bounded native raw⟩
 
 public theorem Client.owned (client : Client) (deadline : Nat) (method : Method) (input : ByteArray) (limit : Nat) :
     client.callBefore deadline method input limit = (do
@@ -303,11 +309,13 @@ private theorem classify {method route : String} {sent : H2.StreamResponse} {rec
     (∃ status, Ran scope service route #[input] ByteArray.empty status a c ∧ status.code ≠ .ok ∧ received.data = ByteArray.empty ∧ received.trailers = Grpc.Metadata.statusHeaders status) := by
   subst received; rw [dispatch_default authority stream framed path found] at callback
   apply Triple.of_ok callback; unfold streamReply; vcgen
-  · rcases handle_status ‹_› with rfl | ⟨_, rfl⟩
+  · rcases UnaryHandlerSpec.handler_status (spec := handleSpec scope decode operation encode)
+        (input := input) ‹_› with rfl | ⟨_, rfl⟩
     · simp_all [Grpc.Status.ok, show (Grpc.StatusCode.ok != Grpc.StatusCode.ok) = false by decide]
     · subst sent; subst_vars
       exact .inr ⟨_, ⟨_, found, ‹_›⟩, fun eq => by have hbad : (status.code != .ok) = true := ‹_›; rw [eq] at hbad; exact absurd hbad (by decide), rfl, rfl⟩
-  · rcases handle_status ‹_› with rfl | ⟨_, rfl⟩
+  · rcases UnaryHandlerSpec.handler_status (spec := handleSpec scope decode operation encode)
+        (input := input) ‹_› with rfl | ⟨_, rfl⟩
     · have henc := ‹Grpc.Message.encodeIO _ .gzip _ = .ok _ _›; have henc0 := henc; unfold Grpc.Message.encodeIO at henc
       obtain ⟨body, _, hcomp, hpure⟩ := EIO.bind_ok henc; obtain ⟨hbody, rfl⟩ := EIO.pure_ok hpure; cases hbody
       have hne : (Grpc.Compression.Algorithm.gzip != Grpc.Compression.Algorithm.identity) = true := by decide

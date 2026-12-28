@@ -279,21 +279,21 @@ def main (args : List String) : IO Unit := do
     let .grant (.recorded (.granted 0)) ← pool.store.grant key b.operation b.request
       | throw (IO.userError "expected second assignment")
     pending "Execution is unconfirmed"
-    let h := dispatch b 0
+    let h := b.handle 0
     let gate ← Managed.openLedger tx fleet
     let original ← IO.ofExcept (Agent.WorkerInstance.parse "original")
     let replacement ← IO.ofExcept (Agent.WorkerInstance.parse "replacement")
     let occurrence : Agent.Recovery.ExecutionIdentity := ⟨"boundary", "original-claim"⟩
     gate.reopen 20 original
-    let .acquired ← pool.claimAt (fleet.route 20) original key h.dispatch occurrence
+    let .acquired ← pool.claimAt (fleet.route 20) original ⟨key, h.dispatch⟩ occurrence
       | throw (IO.userError "missing current actor claim")
     let bytes ← payload h
     let .committed ← pool.store.resolve key 20 0 (.succeeded bytes)
       | throw (IO.userError "missing terminal success")
     let saved ← showBuild "succeeded" none
     let some journal := pool.journal.managed | throw (IO.userError "missing managed journal")
-    let .claimed ← pool.journal.retire key h.dispatch | throw (IO.userError "missing retirement")
-    check (← journal.recordQuiet key h.dispatch ⟨occurrence, "whole-action-joined"⟩) "missing drain evidence"
+    let .claimed ← pool.journal.retire ⟨key, h.dispatch⟩ | throw (IO.userError "missing retirement")
+    check (← journal.recordQuiet ⟨key, h.dispatch⟩ ⟨occurrence, "whole-action-joined"⟩) "missing drain evidence"
     check (← pool.store.release key 0) "missing release"
     gate.reopen 20 replacement
     check ((← Managed.admitted tx fleet 20) == some replacement) "missing replacement"
@@ -308,7 +308,7 @@ def main (args : List String) : IO Unit := do
     try
       alter "failed" none
       discard <| showBuild "failed" none
-      alter "succeeded" (some (← payload (dispatch a 0)))
+      alter "succeeded" (some (← payload (a.handle 0)))
       discard <| http invocation "500"
     finally
       alter "succeeded" (some bytes)

@@ -17,7 +17,7 @@ open Hydra.Completion.Postgres.Publication (Target)
 private def target (destination : Destination) (result : Completed) : IO Target := do
   let some lineage := result.lineage
     | throw (IO.userError "native publication requires a pinned completion ledger")
-  return ⟨lineage, result.handle.key, result.handle.dispatch, result.receipt.encode, destination.binding⟩
+  return ⟨lineage, result.handle, result.receipt.encode, destination.binding⟩
 
 /-- Bind this publication capability to a single destination policy. The operator
 must give each ledger its own authority namespace in any shared root directory.

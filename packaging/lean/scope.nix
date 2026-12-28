@@ -35,7 +35,10 @@ let
     pkg: file:
     lib.hasPrefix "${pkg.path}/" file
     && lib.any (
-      target: graph.${file}.module == target.name || lib.hasPrefix "${target.name}." graph.${file}.module
+      target:
+      lib.any (root: graph.${file}.module == root || lib.hasPrefix "${root}." graph.${file}.module) (
+        target.roots or [ target.name ]
+      )
     ) pkg.config.lean_lib;
   # Share lookups across applications while keeping unrelated package configs lazy.
   owners = lib.mapAttrs (file: _: lib.findFirst (pkg: owns pkg file) null libraries) graph;

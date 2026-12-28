@@ -249,7 +249,7 @@ private def provision (registry : Registry) (input : FamilyInput) : IO FamilyRow
   let (member, _) ← openLocal registry.nix registry.client registry.directory
     claim.destination registry.storeDir
   let query : Publication.Query := ⟨e.request.selection, 0, e.citation, e.evidence,
-    Publication.handle winner, e.request.receiver, some winner.path, e.registration?⟩
+    winner.handle, e.request.receiver, some winner.path, e.registration?⟩
   return ⟨query, e.order, input.ack, member, some e⟩
 
 /-- Read the exact regular policy under its own lock. -/

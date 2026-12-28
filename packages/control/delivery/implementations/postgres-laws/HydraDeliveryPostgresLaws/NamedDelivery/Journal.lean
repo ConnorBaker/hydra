@@ -39,7 +39,7 @@ public theorem State.bound {scope : Scope} (state : State scope) :
     (scope.query.evidence == state.event.evidence) = true ∧
     (scope.query.registration == state.event.registration?) = true ∧
     (state.event.winner? == some state.winner) = true ∧
-    scope.query.winner = handle state.winner ∧ scope.query.workerPath = some state.winner.path ∧
+    scope.query.winner = state.winner.handle ∧ scope.query.workerPath = some state.winner.path ∧
     ∃ claim, state.event.order.check = .ok claim ∧ claim.root = scope.artifact := by
   have ok := state.checked
   simp only [agrees, Bool.and_eq_true, beq_iff_eq, Publication.Managed.permits_iff] at ok

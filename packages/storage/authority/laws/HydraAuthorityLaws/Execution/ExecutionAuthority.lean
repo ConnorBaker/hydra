@@ -208,8 +208,8 @@ private theorem absent_step {s t : State Context} (step : Step p s t) (a : Attem
   | grant b _ assign _ =>
     have ne : a ≠ b := by
       rintro rfl; cases h : s.authority a.1 with
-      | unknown | terminal => simp [Authorized.StateOf.assign, h] at assign
-      | pending _ => simp [Authorized.StateOf.assign, h] at assign; split at assign <;> simp_all [epoch, Authorized.EntryOf.assignment]
+      | unknown | terminal => simp [Authorized.State.assign, h] at assign
+      | pending _ => simp [Authorized.State.assign, h] at assign; split at assign <;> simp_all [epoch, Authorized.Entry.assignment]
     simpa [State.install, ne] using gone
 
 private theorem settled_after {s t : State Context} (path : Relation.ReflTransGen (Step p) s t)
@@ -240,20 +240,20 @@ variable (request : Request Principal Intent Time)
   (policy : Policy Principal Intent Claimant Provenance Time Reference Failure)
   (report : Attempt Claimant Provenance Time) (observation : WorkerObservation Reference Failure)
   (execution : ExecutionAuthority.State Context) (retiring : ExecutionAuthority.Attempt)
-  (history : { h : Evidenced.State OperationId Claimant Descriptor Reference //
-    execution.authority = h.authority.authority })
+  (history : { h : GrantRecovery.State OperationId Claimant Descriptor (Evidenced.Decision Reference) //
+    execution.authority = (h.map Evidenced.Decision.status).authority })
 
 /-- Retire the named occurrence after confirmed quiescence. Only its own
 report can then propose a decision. An abstention preserves the completion
 history, including the pending assignment stamp. -/
 public noncomputable def settleJoined :
     ExecutionAuthority.State Context ×
-      (Option Authorized.ResolveResult × Evidenced.State OperationId Claimant Descriptor Reference) :=
+      (Option Authorized.ResolveResult × GrantRecovery.State OperationId Claimant Descriptor (Evidenced.Decision Reference)) :=
   if retiring ∈ execution.reservation.held ∧ execution.phase retiring = .quiescent then
     let decided := if (report.key, report.assignment) = retiring then
       request.resolve policy report observation history.val
       else (none, history.val)
-    ({ execution.advance retiring .settle with authority := decided.2.authority.authority }, decided)
+    ({ execution.advance retiring .settle with authority := (decided.2.map Evidenced.Decision.status).authority }, decided)
   else (execution, none, history.val)
 
 local notation "settlement" => request.settleJoined policy report observation execution retiring history
@@ -265,7 +265,7 @@ public theorem settleJoined_commits
     (same : (report.key, report.assignment) = retiring)
     (admitted : request.admits policy report observation) {decision : Evidenced.Decision Reference}
     (proposal : observation.proposal = some decision)
-    (commits : (history.val.authority.resolve report.key report.claimant report.assignment
+    (commits : ((history.val.map Evidenced.Decision.status).resolve report.key report.claimant report.assignment
       decision.status).1 = .committed) :
     settlement.2.1 = some .committed ∧ settlement.2.2.read request.key = .terminal decision := by
   simpa [settleJoined, held, quiet, same] using request.resolve_committed policy report observation decision history.val admitted proposal commits
@@ -295,19 +295,6 @@ public def observation (s : State O C D) (key : Key)
 variable [DecidableEq O] [DecidableEq C] [DecidableEq D] {s t : State O C D}
   {key : Key} {a : Authorized.Assignment}
 
-private theorem keep (step : Step s t) (won : s.authority key = .terminal a .succeeded) :
-    t.authority key = .terminal a .succeeded ∧ t.latest key = s.latest key := by
-  refine ⟨Authorized.State.terminal_survives_steps (authority_steps (.single step)) won, ?_⟩
-  cases step with
-  | reserve => rfl
-  | resolve => unfold StateOf.resolve; split <;> [rfl; split <;> rfl]
-  | grant target op request =>
-    unfold StateOf.grant; split
-    · by_cases eq : key = target
-      · subst target; simp [StateOf.remember, Authorized.StateOf.assign, won]
-      · simp [StateOf.remember, ite_apply, eq]
-    · rfl
-
 /-- From a reachable success, one original receipt determines the
 dispatch for every later finite history. Even a read made after
 intervening grants and resolutions uses that same operation. -/
@@ -316,14 +303,11 @@ public theorem successful_of_steps (reachable : Relation.ReflTransGen Step empty
     ∃ op request, s.records (key, op) = some ⟨request, .granted a⟩ ∧
       ∀ t, Relation.ReflTransGen Step s t →
         State.successfulDispatch t key = some ⟨op, request.claimant, a, request.descriptor⟩ := by
-  obtain ⟨op, request, latest, receipt⟩ := recoverable_of_steps reachable key a (by simp [won, Authorized.EntryOf.assignment])
+  obtain ⟨op, request, latest, receipt⟩ := recoverable_of_steps reachable key a (by simp [won, Authorized.Entry.assignment])
   refine ⟨op, request, receipt, fun t steps => ?_⟩
-  have latestEq : t.latest key = some op := by
-    induction steps with
-    | refl => exact latest
-    | tail sub step ih => exact (keep step (Authorized.State.terminal_survives_steps (authority_steps sub) won)).2.trans ih
-  simp [successfulDispatch, Authorized.State.terminal_survives_steps (authority_steps steps) won,
-    StateOf.currentRecord, latestEq, records_survive_steps steps receipt]
+  obtain ⟨kept, same⟩ := terminal_and_latest won steps
+  simp [successfulDispatch, kept,
+    State.currentRecord, same, latest, records_survive_steps steps receipt]
 
 /-- Across any finite grant-authority history, an assigned key either keeps its
 current assignment and latest operation or advances to a strictly larger assignment. -/
@@ -331,28 +315,12 @@ public theorem assignment_change (steps : Relation.ReflTransGen Step s t)
     (assigned : (s.authority key).assignment = some a) :
     ∃ b, (t.authority key).assignment = some b ∧
       (a < b ∨ (a = b ∧ t.latest key = s.latest key)) := by
-  induction steps with
-  | refl => exact ⟨a, assigned, .inr ⟨rfl, rfl⟩⟩
-  | @tail before _ _ step ih =>
-    obtain ⟨b, current, prior⟩ := ih; cases step with
-    | reserve target => exact ⟨b, (authority_reserve_assignment before.authority target key).trans current, prior⟩
-    | resolve target _ _ _ =>
-      unfold StateOf.resolve
-      split <;> [exact ⟨b, current, prior⟩; (split <;> [exact ⟨b, (authority_resolve_assignment before.authority target key _ _).trans current, prior⟩; exact ⟨b, current, prior⟩])]
-    | grant target _ request =>
-      unfold StateOf.grant; split; swap; · exact ⟨b, current, prior⟩
-      simp only [StateOf.remember, Prod.map, id_eq]
-      have entry := authority_assign_entry before.authority target key request.expected
-      by_cases same : key = target
-      · subst target; cases e : before.authority key with
-        | unknown => simp [e, Authorized.EntryOf.assignment] at current
-        | terminal => simp only [Authorized.StateOf.assign, e, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, e ▸ current, prior⟩
-        | pending pending =>
-          simp [e, Authorized.EntryOf.assignment] at current; subst pending
-          by_cases expected : request.expected = some b
-          · exact ⟨b + 1, by simp [Authorized.StateOf.assign, e, expected, Authorized.EntryOf.assignment],
-              .inl (Nat.lt_succ_of_le (prior.elim Nat.le_of_lt fun h => Nat.le_of_eq h.1))⟩
-          · simp only [Authorized.StateOf.assign, e, expected, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; exact ⟨b, rfl, prior⟩
-      · exact ⟨b, by simpa only [entry, ite_eq_right same] using current, by split <;> simp [same, prior]⟩
+  have bound := Authorized.State.assignmentCount_le_of_steps (authority_steps steps) key
+  cases current : (t.authority key).assignment with
+  | none => simp [Authorized.State.assignmentCount, assigned, current] at bound
+  | some b =>
+    simp [Authorized.State.assignmentCount, assigned, current] at bound
+    refine ⟨b, rfl, (Nat.lt_or_eq_of_le bound).imp_right fun eq => ⟨eq, same_latest steps ?_⟩⟩
+    simp [Authorized.State.assignmentCount, assigned, current, eq]
 
 end Hydra.Completion.GrantRecovery.State

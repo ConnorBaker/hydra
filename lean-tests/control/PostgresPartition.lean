@@ -155,10 +155,10 @@ def check (spec : Spec) (cold : Bool) : IO Unit := do
   let some managed := journal.managed | throw (IO.userError "missing launch journal")
   for stale in [⟨10, 9, 0, "postgres"⟩, {current with operation := loser},
       {current with descriptor := "changed"}] do
-    require ((← managed.claim key stale ⟨"pool", "invalid"⟩) = .refused) "stale claim accepted"
-  require ((← managed.claim key current ⟨"pool", "winner"⟩) =
+    require ((← managed.claim ⟨key, stale⟩ ⟨"pool", "invalid"⟩) = .refused) "stale claim accepted"
+  require ((← managed.claim ⟨key, current⟩ ⟨"pool", "winner"⟩) =
     (if cold then .alreadyClaimed else .acquired)) "wrong launch permission"
-  let some seen ← managed.read key current | throw (IO.userError "missing acquired claim")
+  let some seen ← managed.read ⟨key, current⟩ | throw (IO.userError "missing acquired claim")
   require (seen.identity = ⟨"pool", "winner"⟩ ∧ seen.quiescence = none)
     "wrong durable launch identity"
   let extra : Key := ⟨8, 2⟩

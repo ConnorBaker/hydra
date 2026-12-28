@@ -21,7 +21,7 @@ private def race (first competing : Authority UInt64 UInt64 String ByteArray) (i
   require ((← first.completion.grant key 1 ⟨8, none, "race"⟩) = .recorded (.granted 0))
     "could not grant racing dispatch"
   let some dispatch ← first.completion.dispatch key | throw (IO.userError "missing racing dispatch")
-  require ((← first.stage key dispatch reference) = .staged ∧ (← first.confirm reference) ∧
+  require ((← first.stage ⟨key, dispatch⟩ reference) = .staged ∧ (← first.confirm reference) ∧
     (← first.completion.resolve key 8 0 (.succeeded reference)) = .committed)
     "could not commit racing reference"
   let acquired ← IO.asTask (first.acquire reference holder) (prio := .dedicated)
@@ -44,7 +44,7 @@ private def sharedUses (sqlite database : System.FilePath) (reuse : Bool) : IO U
   require ((← authority.completion.grant key 1 ⟨8, none, "shared"⟩) = .recorded (.granted 0))
     "could not grant shared dispatch"
   let some dispatch ← authority.completion.dispatch key | throw (IO.userError "missing shared dispatch")
-  require ((← authority.stage key dispatch ref) = .staged ∧ (← authority.confirm ref) ∧
+  require ((← authority.stage ⟨key, dispatch⟩ ref) = .staged ∧ (← authority.confirm ref) ∧
     (← authority.completion.resolve key 8 0 (.succeeded ref)) = .committed)
     "could not commit shared reference"
   require ((← authority.acquire ref first) = .held ∧ (← authority.acquire ref second) = .held)
@@ -80,7 +80,7 @@ private def rosterRecovery (sqlite database : System.FilePath) : IO Unit := do
     require ((← db.completion.grant key 1 ⟨8, none, "shared"⟩) = .recorded (.granted 0))
       "missing roster grant"
     let some dispatch ← db.completion.dispatch key | throw (IO.userError "missing roster dispatch")
-    require ((← db.stage key dispatch current) = .staged ∧ (← db.confirm current))
+    require ((← db.stage ⟨key, dispatch⟩ current) = .staged ∧ (← db.confirm current))
       "missing roster confirmation"
     return (identity, db, dispatch)
   let (first, active, dispatch) ← prepare left
@@ -120,7 +120,7 @@ private def rosterRecovery (sqlite database : System.FilePath) : IO Unit := do
   refused "dispatch" (discard (saved.completion.dispatch key))
   refused "resolve" (discard (saved.completion.resolve key 8 0 (.succeeded current)))
   refused "read" (discard (saved.completion.read key))
-  refused "stage" (discard (saved.stage key dispatch current))
+  refused "stage" (discard (saved.stage ⟨key, dispatch⟩ current))
   refused "confirm" (discard (saved.confirm current))
   refused "acquire" (discard (saved.acquire current holder))
   refused "end use" (discard (saved.endUse current holder))
@@ -163,9 +163,11 @@ private def sql (sqlite database : System.FilePath) : IO Unit := do
     throw (IO.userError "missing initial dispatch")
   require ((← first.completion.resolve key 8 0 (.succeeded old)) = .conflict)
     "an unstaged reference committed"
-  require ((← first.stage key { initial with descriptor := "different" } old) = .conflict)
-    "a mismatched dispatch staged a reference"
-  require ((← first.stage key initial old) = .staged) "the exact dispatch could not stage"
+  let exact : Hydra.Agent.Control.DispatchHandle := ⟨key, initial⟩
+  for wrong in [{exact with request := 5}, {exact with generation := 4}, {exact with operation := 2},
+      {exact with claimant := 9}, {exact with assignment := 1}, {exact with descriptor := "different"}] do
+    require ((← first.stage wrong old) = .conflict) "a mismatched dispatch staged a reference"
+  require ((← first.stage exact old) = .staged) "the exact dispatch could not stage"
   require ((← first.completion.resolve key 8 0 (.succeeded old)) = .conflict)
     "a staged manifest committed without confirmed retention"
   let untouched : Releaser UInt64 ByteArray := ⟨fun _ _ => throw (IO.userError "early physical release")⟩
@@ -182,9 +184,9 @@ private def sql (sqlite database : System.FilePath) : IO Unit := do
     "the replacement inherited the closed old reference"
   let some replacement ← competing.completion.dispatch key |
     throw (IO.userError "missing replacement dispatch")
-  require ((← first.stage key replacement old) = .conflict)
+  require ((← first.stage ⟨key, replacement⟩ old) = .conflict)
     "the old reference rebound to the replacement dispatch"
-  require ((← first.stage key replacement current) = .staged)
+  require ((← first.stage ⟨key, replacement⟩ current) = .staged)
     "the replacement could not stage its reference"
   require ((← first.confirm current)) "the open reference could not record confirmed retention"
   require ((← competing.acquire current holder) = .unavailable) "an unsettled reference admitted a user"
@@ -253,14 +255,14 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   let backend := nixReleaser release 10
   let some dispatch ← authority.completion.dispatch key | throw (IO.userError "missing dispatch")
   let foreign ← registry.reserve (Hydra.Controller.RetainedPublication.nixKey 11 key 1) publication
-  let .error _ ← (preparation.retain key dispatch foreign.reference).toBaseIO |
+  let .error _ ← (preparation.retain ⟨key, dispatch⟩ foreign.reference).toBaseIO |
     throw (IO.userError "retained another namespace's preparation")
   let .pending ← registry.observe foreign "unstaged" |
     throw (IO.userError "foreign preparation changed before staging")
-  let lost := { authority with stage := fun key work reference => do
-    require ((← authority.stage key work reference) = .staged) "private store preparation did not stage"
+  let lost := { authority with stage := fun handle reference => do
+    require ((← authority.stage handle reference) = .staged) "private store preparation did not stage"
     throw (IO.userError "stage reply lost") }
-  let attempted ← run lost preparation key (fun _ _ => pure (some publication))
+  let attempted ← run lost preparation key (fun _ => pure (some publication))
   let .workFailed _ (.userError "stage reply lost") := attempted.result |
     throw (IO.userError "unexpected result after uncertain staging")
   let some reference ← registry.lookupReference (Hydra.Controller.RetainedPublication.nixKey 10 key 1) |
@@ -269,7 +271,7 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     throw (IO.userError "uncertain stage installed a root before confirmation")
   require ((← reclaim authority backend reference) = .completionPending)
     "retirement abandoned the outstanding completion"
-  let completed ← run authority preparation key (fun _ _ => throw (IO.userError "publication repeated"))
+  let completed ← run authority preparation key (fun _ => throw (IO.userError "publication repeated"))
   let .resolutionAttempted _ exact (.ok .committed) := completed.result |
     throw (IO.userError "exact staged reference did not resolve")
   require (exact = reference) "recovery switched the staged reference"
@@ -278,11 +280,11 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     "physical release ran during a durable consumer hold"
   -- Even an active binding cannot be borrowed by another owner.
   let other := nixPreparation (Claimant := UInt64) (Descriptor := String) registry 11 (pure "other")
-  let .error _ ← (other.observe key dispatch reference).toBaseIO |
+  let .error _ ← (other.observe ⟨key, dispatch⟩ reference).toBaseIO |
     throw (IO.userError "observed another namespace's reference")
-  let .error _ ← (preparation.observe key {dispatch with operation := 2} reference).toBaseIO |
+  let .error _ ← (preparation.observe ⟨key, {dispatch with operation := 2}⟩ reference).toBaseIO |
     throw (IO.userError "observed another operation's reference")
-  let .error _ ← (preparation.retain {key with generation := 4} dispatch reference).toBaseIO |
+  let .error _ ← (preparation.retain ⟨{key with generation := 4}, dispatch⟩ reference).toBaseIO |
     throw (IO.userError "retained another generation's reference")
   -- Both encodings decode to the same handle. The hold covers only the original bytes.
   let variant := reference ++ " ".toUTF8
@@ -311,7 +313,7 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     authority.completion.reserve later
     require ((← authority.completion.grant later 1 ⟨8, none, "later"⟩) = .recorded (.granted 0))
       "could not grant the dependent dispatch"
-    let second ← run authority preparation later (fun _ _ => pure (some dependent))
+    let second ← run authority preparation later (fun _ => pure (some dependent))
     let .resolutionAttempted _ otherRef (.ok .committed) := second.result |
       throw (IO.userError "dependent dispatch did not commit")
     -- An exceptional callback does not end its durable hold. Retirement
@@ -401,7 +403,7 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     require ((← db.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
       "replacement grant failed"
     let installed ← run db (nixPreparation replacement ns (pure "replacement")) key
-      (fun _ _ => pure (some same))
+      (fun _ => pure (some same))
     let .resolutionAttempted _ ref (.ok .committed) := installed.result |
       throw (IO.userError "replacement did not commit")
     require ((← db.acquire ref holder) = .held) "replacement hold failed"
@@ -460,7 +462,7 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     require ((← pending.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
       "pending grant failed"
     let some work ← pending.completion.dispatch key | throw (IO.userError "missing pending dispatch")
-    require ((← pending.stage key work pin) = .staged) "pending stage failed"
+    require ((← pending.stage ⟨key, work⟩ pin) = .staged) "pending stage failed"
     let .retained _ ← replacement.observeReference pin "before-confirmation" |
       throw (IO.userError "missing pin before confirmation")
     require (← pending.confirm pin) "pending confirmation failed"

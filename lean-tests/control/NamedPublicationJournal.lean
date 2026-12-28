@@ -53,7 +53,7 @@ private def issue (o : Order) : Journal.Scope × Issuance.Stored :=
     ⟨"/managed/example", "demo", "pkg", "first", "1", citation.job, "out"⟩⟩
   let event : Issuance.Stored := ⟨⟨request, citation, toJson "report", o⟩, some winner, some (toJson "launch")⟩
   let q : Publication.Query := ⟨request.selection, 0, citation, event.evidence,
-    Publication.handle winner, o.receiver, some winner.path, event.registration?⟩
+    winner.handle, o.receiver, some winner.path, event.registration?⟩
   (⟨q, o.directory, ⟨path "pkg", "root-hash", 17⟩⟩, event)
 
 private def send (a b : Journal) (scope : Journal.Scope) (event : Issuance.Stored) :

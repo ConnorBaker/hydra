@@ -37,14 +37,14 @@ public theorem adapter_decision_iff
     (policy : Policy Principal Intent Claimant Provenance Time Reference Failure)
     (report : Attempt Claimant Provenance Time)
     (bound : registry key = some (request, policy))
-    (state : Evidenced.State OperationId Claimant Descriptor Reference)
+    (state : GrantRecovery.State OperationId Claimant Descriptor (Evidenced.Decision Reference))
     (observation : WorkerObservation Reference Failure) :
     (registry key = some (request, policy) ∧
       ((request.resolve policy report observation state).1 = some .committed ↔
         ∃ decision,
           request.admits policy report observation ∧
           observation.proposal = some decision ∧
-          (state.authority.resolve report.key report.claimant report.assignment decision.status).1 = .committed)) ∧
+          ((state.map Evidenced.Decision.status).resolve report.key report.claimant report.assignment decision.status).1 = .committed)) ∧
     (request.propose policy report observation = none →
       request.resolve policy report observation state = (none, state) ∧
         (state.read request.key = .pending →
@@ -59,7 +59,7 @@ public theorem adapter_decision_iff
         simp only [hp, Prod.map, Option.some.injEq] at hcomm
         obtain ⟨hadm, hprop⟩ := (request.propose_eq_some_iff policy report observation d).mp hp
         refine ⟨d, hadm, hprop, ?_⟩
-        exact (state.resolve_committed_iff report.key report.claimant report.assignment d).mp hcomm
+        exact (state.resolve_committed_map_iff Evidenced.Decision.status report.key report.claimant report.assignment d).mpr hcomm
     · rintro ⟨d, hadm, hprop, hcomm⟩
       exact (request.resolve_committed policy report observation d state hadm hprop hcomm).1
   · intro habstain

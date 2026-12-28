@@ -76,14 +76,9 @@ public theorem RemoteService.readRun_unscheduled_builds
   unfold readRun finishRun at read
   obtain ⟨observed, _, _, read⟩ := EIO.bind_ok read
   simp only [direct, Option.bind_none, pure_bind] at read
-  obtain ⟨⟨evaluation, marker⟩, _, _, read⟩ := EIO.bind_ok read
-  obtain ⟨all, v, obs, read⟩ := EIO.bind_ok read
-  obtain ⟨started, a, hclock, read⟩ := EIO.bind_ok read
-  obtain ⟨pending, b, hbranch, read⟩ := EIO.bind_ok read
-  obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
-  obtain ⟨deadline, c, _, read⟩ := EIO.bind_ok read
-  obtain ⟨builds, _, hfin, read⟩ := EIO.bind_ok read
-  obtain ⟨hret, rfl⟩ := EIO.pure_ok read
+  peel_eio at read
+  obtain ⟨⟨evaluation, marker⟩, _, _, all, v, obs, started, a, hclock, pending, b, hbranch,
+    _, _, _, deadline, c, _, builds, hfin, hret⟩ := read
   rw [← hret]
   exact ⟨observed, all, _, v, started, a, pending, b, deadline + 1000, c, obs, hclock, hbranch, hfin⟩
 

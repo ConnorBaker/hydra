@@ -167,11 +167,10 @@ attachment identities even for one logical name and one path. -/
 private theorem mismatched {listener : ByteArray} (admitted : Admitted authority scope after limit) (different : authority ≠ listener) :
     callback listener registry #[request authority scope after limit] u = .ok (ByteArray.empty, wrongAuthority) u := by
   obtain ⟨size, _, decoded⟩ := admitted
-  unfold callback Grpc.methodCallback handle Hydra.Transport.Grpc.UnaryHandlerSpec.handler handleSpec
-  rw [Transport.Grpc.oneRequest_singleton]; dsimp only
-  simp only [not_lt.mpr size, ite_false, decoded, beq_eq_false_iff_ne.mpr different, Bool.and_false, Bool.false_eq_true, wrongAuthority]
-  simp only [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq, EIO.pure_eq,
-    show (_root_.Grpc.StatusCode.failedPrecondition == _root_.Grpc.StatusCode.ok) = false by decide, Bool.false_eq_true, ite_false]
+  rw [callback, Grpc.methodCallback, Transport.Grpc.oneRequest_singleton, handle,
+    Transport.Grpc.UnaryHandlerSpec.handler_eq]
+  simp [handleSpec, Nat.not_lt.mpr size, decoded, different, EIO.pure_eq, wrongAuthority,
+    Transport.Grpc.status_ok_iff]
 
 /-- The exact error of this native client call when the mismatched
 status is delivered. A route can still try another slot. -/

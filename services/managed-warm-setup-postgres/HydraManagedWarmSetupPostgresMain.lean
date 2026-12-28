@@ -25,7 +25,7 @@ private def toWarmConfig (f : FleetHandle) : WarmPool.Postgres.Config :=
 private def ofWarmConfig (c : WarmPool.Postgres.Config) : FleetHandle :=
   ⟨c.history, c.wireHistory, c.scope, c.pool, c.limits, c.claimants⟩
 
-private def hooks : SetupHooks Hydra.Evaluator.Grpc.Start.Error
+private def hooks : SetupHooks Hydra.Transport.Grpc.CallError
     WarmPool.Postgres.Managed.Intake.Lease.Issue WarmPool.Postgres.Managed.Intake.Lease.Term where
   issueValid := (·.valid)
   validJobName := Hydra.Jobset.validJob

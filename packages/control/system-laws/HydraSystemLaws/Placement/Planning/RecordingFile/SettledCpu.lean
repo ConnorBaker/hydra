@@ -22,32 +22,36 @@ and settled CPU observations without a second file read. -/
 
 namespace Hydra.Scheduler.RecordingForecast
 
-open Hydra.Usage.PhaseRecording (Recording)
+open Hydra.Usage.PhaseRecording (Recording byCitation)
 
 private theorem projected {cfg : Config} {rows : Array Recording} {now : Nat} {feed : Report}
-    (ok : project cfg rows now = .ok feed) :
+    (ok : project cfg (byCitation rows) now = .ok feed) :
     ∀ res ∈ feed.report.resources, ∃ series ∈ cfg.grid.series, ∃ i < series.held.size,
       res.name = PhaseTelemetry.name series.worker series.metric i ∧
       res.limit = series.limit ∧ series.held[i]? = some (some res.held) := by
   unfold project at ok
-  obtain ⟨_, _, loop⟩ := bind_ok ok; obtain ⟨_, _, finish⟩ := bind_ok loop; obtain ⟨base, built, final⟩ := bind_ok finish
-  let valid (res : Snapshot.Resource) := ∃ series ∈ cfg.grid.series, ∃ i < series.held.size,
-    res.name = PhaseTelemetry.name series.worker series.metric i ∧
-    res.limit = series.limit ∧ series.held[i]? = some (some res.held)
-  have kept : ∀ res ∈ base.2, valid res := loop_inv (fun _ z => ∀ res ∈ z.2, valid res) (by simp) (by
-    rintro ⟨col, i⟩ mem a b past step old; dsimp only at step
-    split at step
-    · split at step <;> cases step; rename_i held known; intro res got
-      rcases Array.mem_push.mp got with prev | rfl; · exact old _ prev
-      have idx := Array.mem_zipIdx mem; simp only [Nat.zero_add, Nat.sub_zero] at idx
-      have member := Array.getElem_mem idx.2.1; rw [← idx.2.2] at member
-      obtain ⟨series, present, hit⟩ := Array.mem_flatMap.mp member
-      obtain ⟨slot, bound, rfl⟩ := Array.mem_mapIdx.mp hit
-      exact ⟨_, present, slot, bound, rfl, rfl, by rw [Array.getElem?_eq_getElem bound]; exact congrArg some known⟩
-    · cases step; exact old) built
-  dsimp only at final; split at final
-  · cases final; exact kept
-  · obtain ⟨_, _, ret⟩ := bind_ok final; cases ret; exact kept
+  obtain ⟨_, _, start⟩ := bind_ok ok
+  obtain ⟨resources, built, rest⟩ := bind_ok start
+  obtain ⟨_, _, ret⟩ := bind_ok rest
+  cases ret
+  have listed := congrArg (Functor.map Array.toList) built
+  rw [Array.toList_mapM] at listed
+  have spec := List.mapM_eq_ok_iff_forall₂.mp listed
+  intro res mem
+  change res ∈ resources at mem
+  rw [← Array.mem_toList_iff] at mem
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem mem
+  have cell := spec.get (by rw [spec.length_eq]; exact hi) hi
+  split at cell <;> [skip; contradiction]
+  rename_i c found
+  split at cell <;> [skip; contradiction]
+  rename_i held known
+  obtain ⟨idx, h⟩ := Array.getElem?_eq_some_iff.mp found
+  obtain ⟨series, present, hit⟩ := Array.mem_flatMap.mp (h ▸ Array.getElem_mem idx)
+  obtain ⟨slot, bound, rfl⟩ := Array.mem_mapIdx.mp hit
+  simp only [List.get_eq_getElem] at cell
+  rw [← Except.ok.inj cell]
+  exact ⟨_, present, slot, bound, rfl, rfl, by rw [Array.getElem?_eq_getElem bound]; exact congrArg some known⟩
 
 end Hydra.Scheduler.RecordingForecast
 
@@ -62,9 +66,9 @@ at a time, whether the planner chose it or not. -/
 public def RetainedRates (cfg : Config) (rows : Array Recording) (now : Nat)
     (mode : Coverage) (hard : Snapshot) (inc : Snapshot.Plan) (acquired : Nat)
     (input : Snapshot) : Prop :=
-  ∀ request alternative r,
-    retainedCpu? cfg rows now mode hard inc acquired request alternative = some r →
-    r.projection = input ∧ r.offer.selection.select rows cfg.cutMs = .ok r.recording ∧
+  ∀ replay, replayCpu cfg rows now mode hard inc acquired = some replay →
+  ∀ request alternative r, replay.retainedCpu? request alternative = some r →
+    r.projection = input ∧ r.offer.selection.select (byCitation rows) cfg.cutMs = .ok r.recording ∧
     ∃ job ∈ input.requests, job.id = request ∧ r.alternative ∈ job.alternatives ∧
       r.alternative.id = alternative ∧
     ∃ scope used, ∃ rate : Nat → Nat,
@@ -79,14 +83,14 @@ public def RetainedRates (cfg : Config) (rows : Array Recording) (now : Nat)
 private theorem retained {cfg : Config} {rows : Array Recording} {now acquired : Nat}
     {hard input : Snapshot} {inc : Snapshot.Plan} {feed : Report}
     {comparison : PhaseAdvice.Comparison}
-    (projected : project cfg rows now = .ok feed)
+    (projected : project cfg (byCitation rows) now = .ok feed)
     (prepared : PhaseAdvice.prepare hard inc (feed.report.forecast hard.id (some acquired)) = .ok comparison)
     (sent : comparison.projection = some input) (mode : Coverage) :
     RetainedRates cfg rows now mode hard inc acquired input := by
-  intro request alternative r ok
-  obtain ⟨_, _, job, generated, _, ready, out, mem, jobId, listed, altId, dims, _, _, _, worker, _, selected, _, dest, _⟩ := retainedCpu_source ok
+  intro replay made request alternative r ok
+  obtain ⟨_, _, job, generated, _, ready, out, mem, jobId, listed, altId, dims, _, _, _, worker, _, selected, _, dest, _⟩ := retainedCpu_source made ok
   cases Except.ok.inj (generated.symm.trans projected); cases Except.ok.inj (ready.symm.trans prepared); cases Option.some.inj (out.symm.trans sent)
-  obtain ⟨scope, used, rate, actual, cpu, cells, bound⟩ := retainedCpu_bound ok
+  obtain ⟨scope, used, rate, actual, cpu, cells, bound⟩ := retainedCpu_bound made ok
   refine ⟨rfl, selected, job, mem, jobId, listed, altId, scope, used, rate, actual, cpu, fun i hi => ?_, bound⟩
   obtain ⟨j, after, valid, name, charge⟩ := RetainedCpu.rate_index (cells i hi).1
   exact ⟨j, dims ▸ after, valid, by rw [name, dest, worker], charge⟩
@@ -105,14 +109,14 @@ public abbrev ForecastBranch
       MeteredGrid raw paths policies pairs acq cfg ∧
       Reads paths.toList v rows.toList a ∧
       Reads (policies.toList.map (·.sample)) a pairs.toList b ∧
-      clock b = .ok acq w ∧ project cfg rows acq = .ok feed ∧
+      clock b = .ok acq w ∧ project cfg (byCitation rows) acq = .ok feed ∧
       RetainedRates cfg rows acq (mode.getD .common) hard inc acq input ∧
       extra cfg rows acq
   else
     ∃ (cfg : Config) (rows : Array Recording) (a : World) (wall : Std.Time.Timestamp) (b : World),
       fromJson? raw = .ok cfg ∧ Reads cfg.recordings.toList v rows.toList a ∧
       Std.Time.Timestamp.now a = .ok wall b ∧
-      project cfg rows wall.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
+      project cfg (byCitation rows) wall.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
       clock b = .ok acq w ∧ feed.cutMs = cfg.cutMs ∧
       RetainedRates cfg rows wall.toMillisecondsSinceUnixEpoch.val.toNat
         (mode.getD .common) hard inc acq input ∧
@@ -190,20 +194,26 @@ private theorem Reads.split {paths : List System.FilePath} {rows : List Recordin
       paths = prior ++ path :: rest ∧ rows = before ++ r :: after ∧
       Reads prior s before u ∧ IO.FS.readFile path u = .ok text v ∧
       (Json.parse text >>= fromJson?) = .ok r ∧ Reads rest v after t := by
+  unfold Reads at read
   induction read with
   | nil => cases mem
-  | @cons path paths text row rows s u t got decode tail ih =>
+  | @cons path paths row rows s u t head tail ih =>
+    obtain ⟨text, got, decode⟩ := head
     rcases List.mem_cons.mp mem with rfl | later
     · exact ⟨[], path, paths, [], rows, s, text, u, rfl, rfl, .nil _, got, decode, tail⟩
     obtain ⟨ps, p, qs, xs, ys, a, contents, b, rfl, rfl, pre, mid, ok, post⟩ := ih later
-    exact ⟨path :: ps, p, qs, row :: xs, ys, a, contents, b, rfl, rfl, .cons got decode pre, mid, ok, post⟩
+    exact ⟨path :: ps, p, qs, row :: xs, ys, a, contents, b, rfl, rfl, .cons ⟨_, got, decode⟩ pre, mid, ok, post⟩
 
 /-- Check the worker, metric and slot interpretation of a single resource
 name on this grid. No injectivity assumption on the general JSON codec. -/
-public def identifiesCpu (cfg : Config) (worker : String) (slot : Nat) : Bool :=
-  cfg.grid.series.all fun series => (Array.range series.held.size).all fun i =>
-    decide (PhaseTelemetry.name series.worker series.metric i = PhaseTelemetry.name worker .cpuMilli slot →
-      series.worker = worker ∧ series.metric = .cpuMilli ∧ i = slot)
+public def gridNames (cfg : Config) :=
+  let slots := cfg.grid.series.toList.flatMap fun s =>
+    (List.range s.held.size).map fun i => (s.worker, s.metric, i)
+  slots.groupByKey fun (worker, metric, i) => PhaseTelemetry.name worker metric i
+
+public def identifiesCpu (names : Std.HashMap String (List (String × PhaseTelemetry.Metric × Nat)))
+    (worker : String) (slot : Nat) : Bool :=
+  (names[PhaseTelemetry.name worker .cpuMilli slot]?.getD []).all (· == (worker, .cpuMilli, slot))
 
 private theorem related {ps : List (Baseline.FilePolicy × Baseline.Pair)} {bs : List HeldLoad.Binding}
     {b : HeldLoad.Binding} {cut : Nat}
@@ -230,12 +240,14 @@ private theorem pair_read {policies : List Baseline.FilePolicy} {pairs : List Ba
     cases pairs with
     | nil => simp at present
     | cons q qs =>
-      simp only [List.zip_cons_cons, List.mem_cons, Prod.mk.injEq] at present; cases files with
-      | cons got decode tail =>
+      simp only [List.zip_cons_cons, List.mem_cons, Prod.mk.injEq] at present
+      unfold Reads at files; cases files with
+      | cons head tail =>
+        obtain ⟨_, got, decode⟩ := head
         rcases present with ⟨rfl, rfl⟩ | later
         · exact ⟨List.mem_cons_self, [], ps, [], qs, _, _, _, rfl, rfl, .nil _, got, decode, tail⟩
         · obtain ⟨mem, xs, ys, as, bs, u, text, v, rfl, rfl, pre, read, ok, post⟩ := ih tail later
-          exact ⟨List.mem_cons_of_mem _ mem, p :: xs, ys, q :: as, bs, u, text, v, rfl, rfl, .cons got decode pre, read, ok, post⟩
+          exact ⟨List.mem_cons_of_mem _ mem, p :: xs, ys, q :: as, bs, u, text, v, rfl, rfl, .cons ⟨_, got, decode⟩ pre, read, ok, post⟩
 
 /-- A competing-load prediction at one CPU cell. The sample comes from
 the file named by its own binding and the delay consumes both budgets. -/
@@ -316,14 +328,18 @@ private theorem HeldInput.overlap {elapsed delta width used slots : Nat}
 
 /-- Replay every alternative of the actual planner input, including losing
 offers. Compare complete snapshots and charges, not just labels. This
-diagnostic repeats projection per alternative on bounded, retained inputs. -/
+diagnostic shares one projection across the bounded, retained inputs. -/
 public def auditCpu (cfg : Config) (rows : Array Recording) (now : Nat) (mode : Coverage)
-    (hard : Snapshot) (inc : Snapshot.Plan) (acquired : Nat) (input : Snapshot) : Bool :=
-  decide (0 < input.requests.size) && input.requests.all fun job =>
+    (hard : Snapshot) (inc : Snapshot.Plan) (acquired : Nat) (input : Snapshot) : Option CpuReplay := do
+  guard (0 < input.requests.size)
+  let replay ← replayCpu cfg rows now mode hard inc acquired
+  guard (replay.projection = input)
+  let names := gridNames cfg
+  guard (input.requests.all fun job =>
     decide (0 < job.alternatives.size) && job.alternatives.all fun alt =>
-      (retainedCpu? cfg rows now mode hard inc acquired job.id alt.id).any fun r =>
-        decide (r.projection = input ∧ r.alternative = alt) &&
-          (Array.range cfg.grid.slots).all (identifiesCpu cfg alt.machine)
+      (replay.retainedCpu? job.id alt.id).any fun r =>
+        decide (r.alternative = alt) && (Array.range cfg.grid.slots).all (identifiesCpu names alt.machine))
+  return replay
 
 private theorem selected_fits {input : Snapshot} {plan : Snapshot.Plan} {pick : Snapshot.Selection}
     (accepted : input.validate plan = .ok ()) (selected : pick ∈ plan.selected.toList)
@@ -365,6 +381,7 @@ public structure Run where
 alternative. Require a nonempty range of whole slots wholly inside the
 grid. Earlier unobserved time is never filled with zeros. -/
 public def Run.fits (run : Run) (cfg : Config) (r : RetainedCpu) (row : Recording) : Bool :=
+  let names := gridNames cfg
   let offer := { r.offer with offsetUsec := run.eventUsec - run.originUsec }
   let left := offer.offsetUsec + row.offsetUsec
   let span := (row.profile.points.toList.map (·.runningUsec)).sum
@@ -383,7 +400,7 @@ public def Run.fits (run : Run) (cfg : Config) (r : RetainedCpu) (row : Recordin
       run.originMs + (left + span) / 1000 ≤ row.profile.citation.recordedAtMs ∧
       0 < width ∧ lo * width = left ∧ hi * width = left + span ∧ lo < hi ∧ hi ≤ cfg.grid.slots) &&
     (Array.range cfg.grid.slots).all fun i => !decide (lo ≤ i ∧ i < hi) ||
-      (identifiesCpu cfg run.worker i && (r.rate? i).any fun price =>
+      (identifiesCpu names run.worker i && (r.rate? i).any fun price =>
         (charges[i]?.bind Except.toOption).any (· ≤ price))
 
 end PairedCpu
@@ -499,7 +516,7 @@ every local slot, including any idle suffix, with actual settled use. -/
 public def check (cfg : Config) (rows : Array Recording) (now : Nat)
     (hard : Snapshot) (inc : Snapshot.Plan) (acquired : Nat)
     (input : Snapshot) (plan : Snapshot.Plan) : Bool :=
-  auditCpu cfg rows now .complete hard inc acquired input &&
+  (auditCpu cfg rows now .complete hard inc acquired input).any fun replay =>
   (input.validate plan).isOk &&
   decide (obs.originMs = cfg.grid.originMs ∧ 0 < cfg.grid.slots ∧ 0 < cfg.grid.slotUsec ∧
     obs.picks plan ≠ []) &&
@@ -507,11 +524,11 @@ public def check (cfg : Config) (rows : Array Recording) (now : Nat)
     ∀ role ∈ obs.roster plan, ∀ row ∈ rows.toList,
       (obs.source role).execution ≠ row.profile.execution) &&
   (obs.picks plan).all (fun p =>
-    (retainedCpu? cfg rows now .complete hard inc acquired p.requestId p.alternative.id).any
+    (replay.retainedCpu? p.requestId p.alternative.id).any
       fun r => decide (obs.matchesRun cfg p r)) &&
   (Array.range cfg.grid.slots).all fun i =>
     let name := PhaseTelemetry.name obs.worker .cpuMilli i
-    (input.resources.findIdx? (·.name == name)).any fun j =>
+    (replay.resources[name]?.map (·.2)).any fun j =>
       (input.resources[j]?).any fun res =>
         decide (hard.resources.size ≤ j ∧ res.name = name ∧
           obs.Aligned plan i cfg.grid.slotUsec ∧ obs.Fits plan i cfg.grid.slotUsec j res.held) &&
@@ -540,21 +557,19 @@ private theorem bound {input : Snapshot} {plan : Snapshot.Plan} {i width j : Nat
 
 /-- Shared post-check summary returned by `Observation.checked` and reused
 across both branches of `forecast_correspondence`. -/
-public abbrev CheckedSummary
-    {I Key Owner Epoch : Type} [DecidableEq I] [DecidableEq Key]
-    [DecidableEq Owner] [DecidableEq Epoch]
-    (obs : Observation I Key Owner Epoch)
+@[expose] public def CheckedSummary
     (cfg : Config) (rows : Array Recording) (now : Nat)
     (hard : Snapshot) (inc : Snapshot.Plan) (acquired : Nat)
     (input : Snapshot) (plan : Snapshot.Plan) : Prop :=
-  auditCpu cfg rows now .complete hard inc acquired input = true ∧
-  obs.originMs = cfg.grid.originMs ∧
+  ∃ replay, auditCpu cfg rows now .complete hard inc acquired input = some replay ∧
+  replayCpu cfg rows now .complete hard inc acquired = some replay ∧
+  input.validate plan = .ok () ∧ obs.originMs = cfg.grid.originMs ∧
   0 < cfg.grid.slots ∧ 0 < cfg.grid.slotUsec ∧ obs.picks plan ≠ [] ∧
   ((obs.roster plan).map fun role => (obs.source role).execution).Nodup ∧
   (∀ role ∈ obs.roster plan, ∀ row ∈ rows.toList,
     (obs.source role).execution ≠ row.profile.execution) ∧
   (∀ p ∈ obs.picks plan, ∃ r,
-    retainedCpu? cfg rows now .complete hard inc acquired p.requestId p.alternative.id = some r ∧
+    replay.retainedCpu? p.requestId p.alternative.id = some r ∧
     obs.matchesRun cfg p r) ∧
   ∀ i < cfg.grid.slots, ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
     input.resources[j].name = PhaseTelemetry.name obs.worker .cpuMilli i ∧
@@ -567,39 +582,21 @@ as the local prices and baseline. No slot can be skipped. -/
 public theorem checked {cfg : Config} {rows : Array Recording} {now acquired : Nat}
     {hard input : Snapshot} {inc plan : Snapshot.Plan}
     (ok : obs.check cfg rows now hard inc acquired input plan = true) :
-    auditCpu cfg rows now .complete hard inc acquired input = true ∧
-    input.validate plan = .ok () ∧ obs.originMs = cfg.grid.originMs ∧
-    0 < cfg.grid.slots ∧ 0 < cfg.grid.slotUsec ∧ obs.picks plan ≠ [] ∧
-    ((obs.roster plan).map fun role => (obs.source role).execution).Nodup ∧
-    (∀ role ∈ obs.roster plan, ∀ row ∈ rows.toList,
-      (obs.source role).execution ≠ row.profile.execution) ∧
-    (∀ p ∈ obs.picks plan, ∃ r,
-      retainedCpu? cfg rows now .complete hard inc acquired p.requestId p.alternative.id = some r ∧
-      obs.matchesRun cfg p r) ∧
-    ∀ i < cfg.grid.slots, ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
-      input.resources[j].name = PhaseTelemetry.name obs.worker .cpuMilli i ∧
-      obs.Aligned plan i cfg.grid.slotUsec ∧ obs.Fits plan i cfg.grid.slotUsec j input.resources[j].held ∧
-      ∃ paid, (obs.slot i).combine = some paid ∧
-        (∑ o ∈ obs.owners, paid o) * 1000 ≤ input.resources[j].limit * cfg.grid.slotUsec := by
+    obs.CheckedSummary cfg rows now hard inc acquired input plan := by
   simp only [check, Bool.and_eq_true, decide_eq_true_eq, Array.all_eq_true, Option.any_eq_true,
     Option.isSome_iff_exists] at ok
-  obtain ⟨⟨⟨⟨⟨audit, valid⟩, origin, slots, width, picked⟩, distinct, fresh⟩, assignments⟩, all⟩ := ok
+  obtain ⟨replay, audit, ⟨⟨⟨valid, origin, slots, width, picked⟩, distinct, fresh⟩, assignments⟩, all⟩ := ok
+  have ready : replayCpu cfg rows now .complete hard inc acquired = some replay := by
+    simp [auditCpu, Option.bind_eq_some_iff] at audit
+    exact audit.2.1
   have accepted : input.validate plan = .ok () := by
     cases h : input.validate plan <;> simp [h, Except.isOk, Except.toBool] at valid ⊢
-  refine ⟨audit, accepted, origin, slots, width, picked, distinct, fresh,
+  refine ⟨replay, audit, ready, accepted, origin, slots, width, picked, distinct, fresh,
     by simpa only [List.all_eq_true, Option.any_eq_true, decide_eq_true_eq] using assignments, fun i hi => ?_⟩
   simp only [Array.size_range, Array.getElem_range] at all
   obtain ⟨j, _, res, cell, ⟨after, name, aligned, fits⟩, paid, settled⟩ := all i hi
   obtain ⟨h, rfl⟩ := Array.getElem?_eq_some_iff.mp cell
   exact ⟨j, after, h, name, aligned, fits, paid, settled, obs.bound accepted h settled aligned fits⟩
-
-private theorem checked_summary {cfg : Config} {rows : Array Recording} {now : Nat}
-    {hard : Snapshot} {inc : Snapshot.Plan} {acquired : Nat}
-    {input : Snapshot} {plan : Snapshot.Plan}
-    (ok : obs.check cfg rows now hard inc acquired input plan = true) :
-    obs.CheckedSummary cfg rows now hard inc acquired input plan :=
-  let ⟨audit, _, origin, slots, width, picked, distinct, freshEp, assigns, all⟩ := obs.checked ok
-  ⟨audit, origin, slots, width, picked, distinct, freshEp, assigns, all⟩
 
 end Observation
 end SettledCpu
@@ -608,7 +605,7 @@ end Hydra.Controller.Planning.RecordingFile
 namespace Hydra.Controller.Planning.RecordingFile.SettledCpu
 
 open Hydra.Scheduler Hydra.Scheduler.RecordingForecast Hydra.Completion Hydra.WP
-open Hydra.Usage.PhaseRecording (Recording)
+open Hydra.Usage.PhaseRecording (Recording byCitation)
 
 /-- Compose changed file-backed forecast replay (`changed_rates`) with
 post-run settled CPU auditing (`Observation.checked`) on the exact extracted
@@ -653,6 +650,6 @@ public theorem forecast_correspondence
   exact ⟨authority, text, raw, obj, mode, u, v, feed, acq, w, comparison, input, before,
     plan, after, x, y, z, auth, verify, fileRead, parse, source, coverage, generated, covered,
     fresh, prepared, sent, start, ordered, ready, called, valid, checked, stop, later, current,
-    result, branch.extend fun _ _ _ => obs.checked_summary⟩
+    result, branch.extend fun _ _ _ => obs.checked⟩
 
 end Hydra.Controller.Planning.RecordingFile.SettledCpu

@@ -147,7 +147,7 @@ def main (args : List String) : IO Unit := do
       ⟨grant.dispatch.claimant, none, grant.dispatch.descriptor⟩) = .grant (.recorded (.granted 0)))
       "configured worker did not receive the exact grant"
     let some managed := journal.managed | throw (IO.userError "configured worker did not open its launch journal")
-    require ((← managed.claim grant.key grant.dispatch occurrence) = .acquired) "worker did not consume the grant"
+    require ((← managed.claim grant occurrence) = .acquired) "worker did not consume the grant"
     let some writer := target.writers.find? (·.writer == old.writer)
       | throw (IO.userError "missing configured old writer")
     let client ← writer.service.client
@@ -174,7 +174,7 @@ def main (args : List String) : IO Unit := do
       (Postgres.Gate.transaction primary scope old "SELECT 1")
   | "publish" =>
     expectPending
-    let .pending ← Routing.observeLaunch target pool 1 grant.key grant.dispatch
+    let .pending ← Routing.observeLaunch target pool 1 grant
       | throw (IO.userError "the configured detached worker selected an unpublished route")
     require ((← store.routes.begin request) = .pending) "replacement coordinator could not recover the reservation"
     let routes := { store.routes with install := fun checked => do

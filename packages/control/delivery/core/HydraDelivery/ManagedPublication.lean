@@ -24,16 +24,16 @@ end Hydra.Controller.RetainedPublication
 namespace Hydra.Controller.ManagedPublication
 
 open Hydra.Completion
-open Hydra.Completion.GrantRecovery (Dispatch)
+open Hydra.Agent.ExecutionAuthority (Handle)
 open Hydra.Completion.ManagedRetention
 
 /-- Trivial lifecycle authority for unmanaged retained publications: references
 are treated as staged and confirmable, while consumer holds and retirement fail
 closed as unsupported. -/
-def unmanagedAuthority (completion : EvidenceStore OperationId Claimant Descriptor Reference) :
+def unmanagedAuthority (completion : RecoverableStore OperationId Claimant Descriptor (Evidenced.Decision Reference)) :
     Authority OperationId Claimant Descriptor Reference where
   completion := completion
-  stage _ _ _ := pure .staged
+  stage _ _ := pure .staged
   confirm _ := pure true
   acquire _ _ := pure .unavailable
   endUse _ _ := pure false
@@ -41,37 +41,40 @@ def unmanagedAuthority (completion : EvidenceStore OperationId Claimant Descript
 
 /-- An immutable reference may be prepared and recovered independently of
 the effect that establishes live retention. -/
-structure Preparation (Work Publication Reference Current : Type) where
+structure Preparation (OperationId Claimant Descriptor Publication Reference Current : Type) where
   /-- Recover the same immutable reference after a lost preparation reply. -/
-  lookup : Key → Work → IO (Option Reference)
+  lookup : Handle OperationId Claimant Descriptor → IO (Option Reference)
   /-- Record the exact binding without installing its retention. -/
-  reserve : Key → Work → Publication → IO Reference
+  reserve : Handle OperationId Claimant Descriptor → Publication → IO Reference
   /-- Install or recover retention for a registered reference. -/
-  retain : Key → Work → Reference → IO Bool
+  retain : Handle OperationId Claimant Descriptor → Reference → IO Bool
   /-- Observe current retained evidence. -/
-  observe : Key → Work → Reference → IO (Option Current)
+  observe : Handle OperationId Claimant Descriptor → Reference → IO (Option Current)
+
+/-- A replay uses its saved reference without repeating the publication. -/
+def Preparation.prepare (preparation : Preparation Op Claimant Descriptor Publication Reference Current)
+    (handle : Handle Op Claimant Descriptor) (work : IO (Option Publication)) : IO (Option Reference) := do
+  if let some saved ← preparation.lookup handle then return some saved
+  let some publication ← work | return none
+  return some (← preparation.reserve handle publication)
 
 /-- The guarded history can resolve only the open, staged reference owned
 by this exact dispatch. If staging or retention is uncertain, the runner
 withholds resolution and the next attempt retries the immutable reference.
 Every possible physical pin already has an authority record. -/
 def run (authority : Authority OperationId Claimant Descriptor Reference)
-    (preparation : Preparation (Dispatch OperationId Claimant Descriptor) Publication Reference Current)
-    (key : Key) (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Publication)) :=
-  Recoverable.runEvidenced authority.completion key
-    (fun key dispatch => do
-      let reference ← match ← preparation.lookup key dispatch with
-        | some saved => pure saved
-        | none => do
-          let some publication ← work key dispatch | return none
-          preparation.reserve key dispatch publication
-      let .staged ← authority.stage key dispatch reference |
+    (preparation : Preparation OperationId Claimant Descriptor Publication Reference Current)
+    (key : Key) (work : Handle OperationId Claimant Descriptor → IO (Option Publication)) :=
+  Recoverable.runClassified authority.completion.execution key
+    (fun handle => do
+      let some reference ← preparation.prepare handle (work handle) | return none
+      let .staged ← authority.stage handle reference |
         throw (IO.userError "publication reference cannot be staged under this dispatch")
-      unless ← preparation.retain key dispatch reference do
+      unless ← preparation.retain handle reference do
         throw (IO.userError "staged publication reference is unavailable")
       return some reference)
-    (fun key dispatch reference => do
-      let some _ ← preparation.observe key dispatch reference | return none
+    (fun handle reference => do
+      let some _ ← preparation.observe handle reference | return none
       return if ← authority.confirm reference then some (.succeeded reference) else none)
 
 /-- The SQLite authority distinguishes byte strings. A decoder accepting

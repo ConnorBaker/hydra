@@ -22,6 +22,8 @@ import all HydraEvaluationLaws.Remote.Poll
 
 /-! Shard relocation, reattachment, IETS durable evaluator, and native worker laws. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 namespace Hydra.Web.Jobsets.ShardConfig
 /-- Relocation preserves the logical journal, selected profile, and the
 origin of any artifacts produced by that worker. -/
@@ -40,7 +42,7 @@ open Journal (Attempt)
 local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Reader" => Journal.Reader ByteArray ByteArray ByteArray
 local notation "Answer" => Journal.ReadResult ByteArray ByteArray ByteArray
-local notation "Result" => Except Grpc.Start.Error Profiles.Opening
+local notation "Result" => Except CallError Profiles.Opening
 variable {reader : Reader} {attempt : Attempt} {source : ByteArray} {s t : Token}
 
 /-- The route must serve the original authority, profile and artifact origin.
@@ -77,8 +79,8 @@ public theorem crossed {request supplied : Profiles.Request} {expected binding :
       .ok (.error (.invalidRequest message)) s := by
   have reject : (supplied == request && binding == expected) = false := by rcases different with h | h <;> simp [h]
   simp only [openJournal, reject, Bool.false_eq_true, ↓reduceIte, ExceptT.run_bind]
-  rw [show (throw (Grpc.Start.Error.invalidRequest "the shard opening differs from its retained attempt") :
-    ExceptT Grpc.Start.Error IO Unit).run = pure (.error _) from rfl, pure_bind]
+  rw [show (throw (CallError.invalidRequest "the shard opening differs from its retained attempt") :
+    ExceptT CallError IO Unit).run = pure (.error _) from rfl, pure_bind]
   exact ⟨_, EIO.pure_eq _ _⟩
 
 open Hydra.WP Std.WP

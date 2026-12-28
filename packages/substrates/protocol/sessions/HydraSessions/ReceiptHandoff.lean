@@ -50,18 +50,6 @@ variable {S R T : Type}
 public def Accepts (q : Request S R) (a : Ack S R T) : Prop :=
   a.subject = q.subject ∧ ∀ r, q.expected = some r → a.reference = r
 
-/-- Typed caller turns with the original request fixed. -/
-public abbrev Message (q : Request S R) (T : Type) :=
-  RequestReply.Message (Accepts (T := T) q)
-
-/-- One logical exchange with the requestor and receiving registry. -/
-public abbrev exchange {S R T : Type} (answers : Request S R → Option (Ack S R T) → Prop) :=
-  AuthorityCall.exchange answers
-
-/-- The two processes projected from the handoff choreography. -/
-public abbrev endpoints {S R T : Type} (answers : Request S R → Option (Ack S R T) → Prop) :=
-  AuthorityCall.endpoints answers
-
 /-- Reply only for the installed subject. A check with a known reference
 never installs a missing binding. -/
 public noncomputable def perform (s : State S R T) (q : Request S R) :
@@ -110,26 +98,18 @@ public theorem replay (fits : Accepts q a) (live : s.active = some (a.subject, a
 /-- A successful exchange of the projected endpoints, including the
 client's final cell. This is a possible exchange, not a liveness assertion. -/
 public def Delivered (q : Request S R) (a : Ack S R T) : Prop :=
-  ∃ s : State S R T, ∀ old : Value (Request S R) (Option (Ack S R T)), ∃ final events,
-    (endpointLts (Request := Request S R) (Reply := Option (Ack S R T))).MTr
-      (initial (fun req reply => (perform s req).1 = reply) q old) events final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .client () = .response q (some a)
+  ∃ s : State S R T, AuthorityCall.Delivered (fun req reply => (perform s req).1 = reply) q (some a)
 
 /-- The projected exchange admits exactly the acknowledgements of the
 typed local session. The witness for sufficiency uses an active binding. -/
 public theorem delivered_iff : Delivered q a ↔ Accepts q a := by
   constructor
   · rintro ⟨s, run⟩
-    obtain ⟨final, _, path, closed, received⟩ := run (.request q)
-    have eq := (completed_trace path closed).2.1.symm.trans received
-    have first := (Value.response.inj eq).2
+    have first := AuthorityCall.delivered_iff.mp run
     exact (performed (s := s) (q := q) (t := (perform s q).2) (Prod.ext first rfl)).1
   · intro fits
     let s : State S R T := ⟨some (a.subject, a.reference), a.reference, a.tag⟩
-    refine ⟨s, fun old => ?_⟩
-    obtain ⟨final, path, heard, done⟩ := exchange_trace (perform := perform) s q old
-    refine ⟨final, _, path, done, ?_⟩
-    rw [heard, replay (s := s) fits rfl]
+    exact ⟨s, AuthorityCall.delivered_iff.mpr (congrArg Prod.fst (replay (s := s) fits rfl))⟩
 
 /-- The caller can reach acceptance exactly on a projected delivery.
 Any path to that acceptance has precisely these two events. -/
@@ -147,7 +127,7 @@ public theorem install_cut (x : S) (r : R) (tag : T) :
     let before : State S R T := ⟨none, r, tag⟩
     let after := {before with active := some (x, r)}
     let cmd : Request S R := ⟨x, none⟩
-    let visible : List (Event (Request S R) (Option (Ack S R T))) := [.call cmd, .cut cmd]
+    let visible : List (Event (Request S R) (fun _ => Option (Ack S R T))) := [.call cmd, .cut cmd]
     before.active ≠ after.active ∧
     ∀ target ∈ [before, after], ∃ events, events.filterMap id = visible ∧
       (network perform cmd Eq).MTr (before, .ready) events (target, .uncertain) := by

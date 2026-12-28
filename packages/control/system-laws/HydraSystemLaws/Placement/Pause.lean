@@ -670,7 +670,7 @@ same execution identity (`wtarget.binding.occurrence = target.identity`) and
 invocation (`wtarget.invocation = pin.invocation`). -/
 public theorem cpu_arbitration_refinement
     {boundary : Hydra.Agent.ExecutionBoundary.Boundary}
-    {binding : Hydra.Agent.ExecutionBoundary.Binding}
+    {binding : Hydra.Agent.Control.DispatchHandle}
     {worker workKey : String}
     {target : Hydra.Agent.RealizationTelemetry.Target}
     {s0 t0 : World}

@@ -11,6 +11,7 @@ import HydraElasticityPostgres.Managed
 import HydraNixExecution.NativeResult
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 import HydraPlacementRpc.Grpc.Generated
+import HydraPlacementRpc.Grpc.UploadGenerated
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.RegistrationAdmission
@@ -109,16 +110,15 @@ private def readReply (endpoint : Hydra.Transport.Grpc.Endpoint) (scope : String
 private def completeHeld (pool : Managed.Pool) (boundary : Boundary) (handle : DispatchHandle)
     (call : Command → IO Reply) (echo : Evidence) (complete : Option (IO Unit) := none) :
     IO (ByteArray × NativeResult.Receipt handle .named) := do
-  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨handle.key, handle.dispatch⟩
-  let identity := boundary.identity binding
+  let identity := boundary.identity handle
   let some journal := pool.journal.managed | throw (IO.userError "missing warm journal")
   await (do
     return (← call .observe) == .observation (some ⟨.active, some (.ok echo)⟩))
     "the worker did not observe the checked joined output"
-  require ((← boundary.recoverResult binding).isSome &&
+  require ((← boundary.recoverResult handle).isSome &&
     (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)])
     "the joined result lacked its original pending hold"
-  let some joined ← boundary.retire binding
+  let some joined ← boundary.retire handle
     | throw (IO.userError "the detached action has no retained local join")
   require (joined.identity == identity) "the local join was for another occurrence"
   if let some finish := complete then finish
@@ -132,7 +132,7 @@ private def completeHeld (pool : Managed.Pool) (boundary : Boundary) (handle : D
   require (receipt.result.evidence == echo && receipt.encode == bytes)
     "retained evidence changed"
   await (do return (← pool.store.held).isEmpty) "worker did not reconcile the joined held occurrence"
-  let some retired ← journal.read handle.key handle.dispatch
+  let some retired ← journal.read handle
     | throw (IO.userError "release erased the exact claim")
   require (retired.identity == identity &&
     retired.quiescence == some joined.evidence) "release lacked the exact joined witness"
@@ -297,7 +297,7 @@ private def polling (psql service profile directory scheduler : System.FilePath)
           await (do return (← revision db "held") ≥ 2) "failed held visits stopped the next sweep"
       let before ← revision db "held"
       require ((← pool.store.dispatch handle.key) == some handle.dispatch &&
-        (← pool.journal.read handle.key handle.dispatch) == .unrecorded && !(← entered.pathExists))
+        (← pool.journal.read handle) == .unrecorded && !(← entered.pathExists))
         "failed visits changed the grant or started work"
       let pending ← progress reader item call
       require (pending.entry == .pending (some 0) && pending.charged == some true &&
@@ -314,7 +314,7 @@ private def polling (psql service profile directory scheduler : System.FilePath)
         let retained ← revision db "held"
         require ((← pool.store.dispatch handle.key) == some handle.dispatch &&
           (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
-          (← pool.journal.read handle.key handle.dispatch) == .unrecorded && !(← entered.pathExists))
+          (← pool.journal.read handle) == .unrecorded && !(← entered.pathExists))
           "a different registered worker consumed the original hold"
         withPoller scheduler second do
           await entered.pathExists "replacement scheduler did not launch the original grant"
@@ -365,25 +365,35 @@ private def rejectedAdvice (reject : Json → String → IO Unit) : IO Nat := do
     let .v4 address ← listener.getSockName | throw (IO.userError "missing planner socket")
     let config := remote address.port
     reject config "remote planner:"
-    let observed ← IO.mkRef 0
+    let budget (limit : Nat) := config.setObjVal! "requestBytes" (toJson limit)
+    let serve (service method : String) (handler : _root_.Grpc.UnaryHandler) (cfg : Json) (expected : String) := do
+      let accepted ← listener.accept.asTask
+      let server := Hydra.Transport.Grpc.registerUnary _root_.Grpc.Server.empty service method handler
+      let peer ← IO.asTask (prio := .dedicated) (do
+        let socket ← Async.ofAsyncTask accepted
+        try H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor
+        finally socket.close : Async Unit).block
+      try reject cfg expected
+      finally IO.cancel peer
+    let observed ← IO.mkRef (0, ByteArray.empty)
     listener.listen 1
-    let accepted ← listener.accept.asTask
-    let server := Hydra.Transport.Grpc.registerUnary _root_.Grpc.Server.empty
-      "hydra.scheduler.v1.Scheduler" "Plan" fun bytes => do
-        let request ← IO.ofExcept (hydra_scheduler_v1.PlanRequest.decode bytes)
-        require (!request.requests.isEmpty) "planner did not receive the offered work"
-        observed.set bytes.size
-        let reply : hydra_scheduler_v1.PlanReply := ⟨request.snapshot_id ++ "/crossed", ByteArray.empty⟩
-        return (reply.encode, .ok)
-    let peer ← IO.asTask (prio := .dedicated) (do
-      let socket ← Async.ofAsyncTask accepted
-      try H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor
-      finally socket.close : Async Unit).block
-    try reject config "reply snapshot differs from request"
-    finally IO.cancel peer
-    let size ← observed.get
-    require (size > 1) "missing encoded planning page"
-    reject (config.setObjVal! "requestBytes" (toJson (size - 1))) "scheduler request is too large"
+    serve "hydra.scheduler.v1.Scheduler" "Plan" (fun bytes => do
+      let request ← IO.ofExcept (hydra_scheduler_v1.PlanRequest.decode bytes)
+      require (!request.requests.isEmpty) "planner did not receive the offered work"
+      observed.set (bytes.size, {request with requests := ByteArray.empty}.encode)
+      let reply : hydra_scheduler_v1.PlanReply := ⟨request.snapshot_id ++ "/crossed", ByteArray.empty⟩
+      return (reply.encode, .ok)) config "reply snapshot differs from request"
+    let (size, snapshot) ← observed.get
+    -- One byte below Plan still permits upload. Only a bound below Finish
+    -- rules out both transports for this single-request snapshot.
+    let finish := (hydra_scheduler_v1.UploadPosition.mk (String.ofList (List.replicate 64 '0')) "1").encode.size
+    let header := (hydra_scheduler_v1.UploadHeader.mk snapshot "1").encode
+    require (header.size < finish && finish < size) "unexpected managed planner envelope"
+    reject (budget (finish - 1)) "scheduler request is too large"
+    serve "hydra.scheduler.v1.SnapshotUpload" "Begin" (fun bytes => do
+      require (bytes == header) "upload did not preserve the observed planning snapshot"
+      return (ByteArray.empty, .resourceExhausted "warm fixture refused Begin"))
+      (budget (size - 1)) "gRPC status 8: warm fixture refused Begin"
     return size
   finally
     listener.close
@@ -435,8 +445,7 @@ private def exercise (psql service profile directory : System.FilePath)
       let (handle, origin, _) ← enroll tx pool fleet
       pure (handle, some origin)
     else do pure (← proposal pool ⟨9223372036854775808, 1⟩ echo, none)
-  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨handle.key, handle.dispatch⟩
-  let identity := boundary.identity binding
+  let identity := boundary.identity handle
   let some journal := pool.journal.managed | throw (IO.userError "missing warm journal")
   let file := directory / "worker.json"
   let port ← unusedPort
@@ -501,7 +510,7 @@ private def exercise (psql service profile directory : System.FilePath)
       visit false "no confirmed managed warm progress"
     require ((← call .bind) == .binding .bound) "stale listener could not bind for the negative test"
     require ((← call .start) == .start .unavailable) "stale instance started a managed action"
-    require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded &&
+    require ((← pool.journal.read handle) == .unrecorded &&
       !(← entered.pathExists)) "stale Start consumed permission or launched"
 
   withWorker (startArgs service file directory actor) do
@@ -517,12 +526,12 @@ private def exercise (psql service profile directory : System.FilePath)
     let admission := NamedAuthority.ManagedAdmission.Grpc.client endpoint
     let .refused ← admission.claimAt route actor handle identity
       | throw (IO.userError "the detached readback route allowed an external claim")
-    require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded)
+    require ((← pool.journal.read handle) == .unrecorded)
       "the refused external Claim consumed the pending hold"
     if scheduler.isSome then
       register 1 stale
       visit false "unconfirmed managed warm directory route"
-      require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded &&
+      require ((← pool.journal.read handle) == .unrecorded &&
         (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] && !(← entered.pathExists))
         "crossed directory actor spent the original hold"
       register 2 actor
@@ -562,7 +571,7 @@ private def exercise (psql service profile directory : System.FilePath)
         (← blocked.lookupGrantReceipt next 4 request).isNone && (← capacity) == #[⟨"cpu", 2, 1⟩])
         "fresh proposal failed for the wrong reason or consumed capacity"
     if scheduler.isSome then visit true "1 active, 0 evidenced"
-    let some permission ← journal.read handle.key handle.dispatch
+    let some permission ← journal.read handle
       | throw (IO.userError "started without a protected occurrence")
     require (permission.identity == identity && permission.quiescence.isNone &&
       (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)])
@@ -572,9 +581,9 @@ private def exercise (psql service profile directory : System.FilePath)
       await (directory / "interrupted").pathExists "did not interrupt the build manager"
       IO.FS.writeFile release ""
       await (directory / "executor-failed").pathExists "interrupted manager reported completion"
-      let some pending ← journal.read handle.key handle.dispatch
+      let some pending ← journal.read handle
         | throw (IO.userError "interrupted manager lost the launch permission")
-      require ((← boundary.observesUnjoinedAdmission binding) && (← boundary.retire binding).isNone &&
+      require ((← boundary.observesUnjoinedAdmission handle) && (← boundary.retire handle).isNone &&
         pending.identity == identity && pending.quiescence.isNone &&
         (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)])
         "manager loss allowed retirement or lost the original hold"
@@ -606,7 +615,7 @@ private def exercise (psql service profile directory : System.FilePath)
     visit true "0 active, 0 evidenced"
     let held ← pool.store.held
     require (held.size == 2 && held.contains (prior.key, prior.dispatch.assignment) &&
-      held.contains (prior.key, next) && (← pool.journal.read prior.key prior.dispatch) == .unrecorded)
+      held.contains (prior.key, next) && (← pool.journal.read prior) == .unrecorded)
       "visit changed the superseded or foreign assignment"
   IO.println "Managed warm worker ran one scoped occurrence, retained evidence, released it and replayed after replacement"
 
@@ -973,8 +982,7 @@ private def stock (file : System.FilePath) (manager : StockManager := .systemd) 
   let route := fleet.route 19
   let echo : Evidence := ⟨config.derivation, "out", config.output⟩
   let handle ← proposal pool ⟨9223372036854775808, 1⟩ echo
-  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨handle.key, handle.dispatch⟩
-  let identity := boundary.identity binding
+  let identity := boundary.identity handle
   let some journal := pool.journal.managed | throw (IO.userError "missing stock warm journal")
   let executor := NixExecutionBoundary.executorUnitName identity
   let build := NixExecutionBoundary.buildUnitName identity
@@ -997,7 +1005,7 @@ private def stock (file : System.FilePath) (manager : StockManager := .systemd) 
     require ((← config.invocation) == actor) "the first worker instance changed during registration"
     require ((← call .bind) == .binding .bound) "stock worker did not bind"
     require ((← call .start) == .start .unavailable) "the closed gate accepted Start"
-    require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded)
+    require ((← pool.journal.read handle) == .unrecorded)
       "closed-gate Start consumed the pending grant"
     scaler.reopen 19 actor
     if config.promotion.isSome then
@@ -1010,11 +1018,11 @@ private def stock (file : System.FilePath) (manager : StockManager := .systemd) 
       let statuses ← config.systemd #["is-active", executor, build]
       require (statuses.trimAscii.toString.splitOn "\n" == ["active", "active"])
         "the exact build and executor units were not both active"
-    let some running ← journal.read handle.key handle.dispatch
+    let some running ← journal.read handle
       | throw (IO.userError "the stock worker started without a protected occurrence")
     require (running.identity == identity && running.quiescence.isNone &&
-      (← config.invocation) == actor && (← pool.readInstance handle.key handle.dispatch identity) == some actor &&
-      (← boundary.observesUnjoinedAdmission binding) &&
+      (← config.invocation) == actor && (← pool.readInstance handle identity) == some actor &&
+      (← boundary.observesUnjoinedAdmission handle) &&
       (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] && !(← output.pathExists))
       "running stock work lacked its exact actor, unjoined occurrence or held charge"
     if config.promotion.isSome then
@@ -1031,7 +1039,7 @@ private def stock (file : System.FilePath) (manager : StockManager := .systemd) 
       require (blocked.toString.contains "unconfirmed warm gate activation" &&
         (← Managed.admitted tx fleet 19) == some actor &&
         (← promoted.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
-        (← promoted.readInstance handle.key handle.dispatch identity) == some actor)
+        (← promoted.readInstance handle identity) == some actor)
         "handoff changed the admitted actor or exact held occurrence"
       require ((← call .start) == .start .existing && (← config.systemd properties) == originalUnits &&
         (← config.unitJournal executor build) == originalJournal && (← config.buildGate build) == gate)
@@ -1056,7 +1064,7 @@ private def stock (file : System.FilePath) (manager : StockManager := .systemd) 
     require (!observed.1.isEmpty && !observed.2.isEmpty) "the journal did not record both original managed units"
   | .scoped =>
     require (observed.1.isEmpty && observed.2.isEmpty) "the local execution started a transient unit"
-  let some joined ← boundary.recoverResult binding | throw (IO.userError "missing original joined result")
+  let some joined ← boundary.recoverResult handle | throw (IO.userError "missing original joined result")
   config.withWorker fun successor => do
     require (successor != actor) "systemd did not supply a new supervisor instance"
     ready
@@ -1065,12 +1073,12 @@ private def stock (file : System.FilePath) (manager : StockManager := .systemd) 
     scaler.reopen 19 successor
     if config.promotion.isSome then
       require ((← call .bind) == .binding .bound && (← call .start) == .start .unavailable &&
-        (← pool.readInstance handle.key handle.dispatch identity) == some actor)
+        (← pool.readInstance handle identity) == some actor)
         "replacement could start the consumed occurrence or changed its historical actor"
     replay pool handle call echo original
   require ((← config.unitJournal executor build) == observed)
     "the cold completion visit added activity to the original managed units"
-  require ((← boundary.recoverResult binding) == some joined) "replacement changed the joined result"
+  require ((← boundary.recoverResult handle) == some joined) "replacement changed the joined result"
   match manager with
   | .systemd => IO.println "Stock Nix and systemd completed one managed warm occurrence and replayed it after replacement"
   | .scoped => IO.println "Stock Nix completed a scoped local build and replayed the joined result after replacement"
@@ -1181,8 +1189,7 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   let role := Controller.ExecutorDirectory.Role.realization 19
   let port := c.port.toUInt16
   let (handle, origin, _) ← enroll tx pool fleet c.derivation c.output
-  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨handle.key, handle.dispatch⟩
-  let identity := boundary.identity binding
+  let identity := boundary.identity handle
   let executor := NixExecutionBoundary.executorUnitName identity
   let build := NixExecutionBoundary.buildUnitName identity
   let some journal := pool.journal.managed | throw (IO.userError "missing stock journal")
@@ -1246,10 +1253,10 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   let units ← c.systemd props
   let live := do
     checkActive actor 1
-    let some running ← journal.read handle.key handle.dispatch | throw (IO.userError "absent busy claim")
+    let some running ← journal.read handle | throw (IO.userError "absent busy claim")
     require (running.identity == identity && running.quiescence.isNone &&
-      (← pool.readInstance handle.key handle.dispatch identity) == some actor &&
-      (← boundary.observesUnjoinedAdmission binding) &&
+      (← pool.readInstance handle identity) == some actor &&
+      (← boundary.observesUnjoinedAdmission handle) &&
       (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
       (← c.systemd props) == units &&
       (← if mode == .nativeLease then do pure !(← gate.pathExists) else do pure ((← c.buildGate build) == gate)) &&
@@ -1318,7 +1325,7 @@ private def lifecycle (file scheduler : System.FilePath) (mode : LifecycleMode) 
   require (successor != actor && (← suspended) == "f") "replacement lacked a fresh admitted identity"
   replay pool handle call echo original
   require (!observed.1.isEmpty && !observed.2.isEmpty && (← c.unitJournal executor build) == observed &&
-    (← pool.readInstance handle.key handle.dispatch identity) == some actor)
+    (← pool.readInstance handle identity) == some actor)
     "replay changed the original execution"
   if mode == .nativeLease then
     IO.println "Transferred controller responsibility across one gated mock build and replayed its receipt"
@@ -1548,7 +1555,7 @@ private def groupedIssue (psql service issuer input directory nixStore receiverP
     | throw (IO.userError "expected second grant")
   issue policy (some "missing successful grouped placement")
   gate.reopen 20 actor
-  let h := dispatch b 0
+  let h := b.handle 0
   let call := readReply endpoint fleet.scope h
   let selected := (← IO.FS.readFile (directory / "selected")).trimAscii.toString
   withWorker (startArgs service worker directory actor) do
@@ -1596,7 +1603,7 @@ private def groupedIssue (psql service issuer input directory nixStore receiverP
   let claim ← IO.ofExcept accepted.order.check
   let some winner := accepted.winner? | throw (IO.userError "missing grouped winner")
   require (accepted.citation.offers == Array.ofFn (NamedDelivery.Postgres.Managed.placementOffer group) &&
-    NamedDelivery.Publication.handle winner == h && accepted.order.receiver == target.receiver &&
+    winner.handle == h && accepted.order.receiver == target.receiver &&
     accepted.order.directory == target.directory && claim.root.path == selected &&
     claim.table.size == 2 && !(← root.symlinkMetadata.toBaseIO).isOk) "changed grouped placement"
   let original ← IO.FS.readBinFile stored

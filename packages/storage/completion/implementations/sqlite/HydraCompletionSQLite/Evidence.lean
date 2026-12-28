@@ -1,6 +1,7 @@
 module
 
-public import HydraCompletionApi.Evidence
+public import HydraCompletionApi.Store
+public import HydraCompletionApi.DispatchHandle
 import HydraCompletionSql.Codec
 import HydraCompletionSQLite.History
 
@@ -37,7 +38,7 @@ public def resolveAt (executable database : System.FilePath) (tablePrefix : Stri
 
 /-- Read history including an exact success reference under the adapter's fixed prefix. -/
 public def readAtUsing (execute : String → IO String) (tablePrefix : String) (key : Key) :
-    IO (Evidenced.Observation ByteArray) :=
+    IO (Observation (Evidenced.Decision ByteArray)) :=
   let invalid := "unexpected evidenced completion observation from SQLite"
   Sql.readEvidencedUsing invalid invalid execute s!"
     SELECT COALESCE((
@@ -47,7 +48,7 @@ public def readAtUsing (execute : String → IO String) (tablePrefix : String) (
     ), 'unknown');"
 
 public def readAt (executable database : System.FilePath) (tablePrefix : String) (key : Key) :
-    IO (Evidenced.Observation ByteArray) :=
+    IO (Observation (Evidenced.Decision ByteArray)) :=
   readAtUsing (fun sql => query executable database sql) tablePrefix key
 
 end Hydra.Completion.SQLiteEvidence.History
@@ -66,7 +67,7 @@ The configured file must keep designating the same history. Callers establish
 claimant identity, validate the cited record, and preserve access to it
 according to their evidence policy. -/
 public def openStore (executable database : System.FilePath) :
-    IO (EvidenceStore UInt64 UInt64 String ByteArray) := do
+    IO (RecoverableStore UInt64 UInt64 String (Evidenced.Decision ByteArray)) := do
   let database ← initializeStore executable database (History.schemaAt tablePrefix)
   return {
     reserve := reserveRecoverable executable database tablePrefix
@@ -80,10 +81,10 @@ public def openStore (executable database : System.FilePath) :
 cannot reissue work from a replayed assignment. -/
 public structure FreshStore where
   /-- The authoritative decisions and recoverable dispatch observations. -/
-  history : EvidenceStore UInt64 UInt64 String ByteArray
+  history : RecoverableStore UInt64 UInt64 String (Evidenced.Decision ByteArray)
   /-- Acquire the first assignment only if this call writes its grant. An
   exact repeat can observe the dispatch through `history`. -/
-  assign : Key → String → IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String))
+  assign : Key → String → IO (Option Agent.Control.DispatchHandle)
 
 /-- Open the evidenced history with a fixed operation and claimant for the
 gateway's initial grant. The gateway owns this history's assignment policy. -/
@@ -92,6 +93,6 @@ public def openFresh (executable database : System.FilePath) : IO FreshStore := 
   let history ← openStore executable database
   return ⟨history, fun key description => do
     history.reserve key
-    grantFresh executable database tablePrefix key 0 0 description⟩
+    return (← grantFresh executable database tablePrefix key 0 0 description).map (⟨key, ·⟩)⟩
 
 end Hydra.Completion.SQLiteEvidence

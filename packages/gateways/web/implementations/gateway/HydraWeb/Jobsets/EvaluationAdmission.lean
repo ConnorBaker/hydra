@@ -18,6 +18,8 @@ import HydraSqlPostgres.Codec
 /-! One durable pool for direct producers at the configured evaluators. The
 jobset registry fixes pool configuration before it accepts any trigger. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 public section
 
 namespace Hydra.Web.Jobsets.EvaluationAdmission
@@ -41,7 +43,7 @@ structure Pool where
 structure Producer where
   private mk ::
   store : ReservedStore
-  endpoint : Endpoint Grpc.Start.Error
+  endpoint : Endpoint CallError
   call : GrantCall
 
 /-- Refuse contradictory journal observations before settling a reservation.
@@ -194,7 +196,7 @@ def openPostgres (execute : Transaction) (policy : PostgresPolicy) (extension :=
 provisioned identity cannot select legacy calls. Web admission uses the
 original producer only and never requests its cancellation. -/
 def endpointFor (authority : String) (transport : Grpc.Endpoint)
-    (reconstructionBytes : Nat := Grpc.maxReportBytes) : IO (Endpoint Grpc.Start.Error) := do
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) : IO (Endpoint CallError) := do
   if authority.startsWith JournalAuthority.marker then
     let id ← IO.ofExcept (JournalAuthority.parse authority)
     return Endpoint.grpcProtected id claimant transport reconstructionBytes
@@ -241,7 +243,7 @@ def Producer.observeTerminal (producer : Producer) : IO Bool := do
 it eligible for reconciliation. A verified terminal binding allows report
 replay without another Start RPC, including while an exact hold remains
 charged awaiting physical evidence. -/
-def Producer.openJournal (producer : Producer) : IO (Except Grpc.Start.Error Profiles.Opening) := do
+def Producer.openJournal (producer : Producer) : IO (Except CallError Profiles.Opening) := do
   let store := producer.store
   let call := producer.call
   store.reserve call.key
@@ -261,7 +263,7 @@ def Producer.openJournal (producer : Producer) : IO (Except Grpc.Start.Error Pro
 
 /-- The single-evaluator session needs only permission to read an existing
 journal. Shard observers keep the distinction via `openJournal`. -/
-def Producer.start (producer : Producer) : IO (Except Grpc.Start.Error Profiles.Admission) := do
+def Producer.start (producer : Producer) : IO (Except CallError Profiles.Admission) := do
   return (← producer.openJournal).map fun
     | .admission answer => answer
     | .observed => .existing

@@ -8,7 +8,7 @@ open Hydra.Completion
 open Hydra.Controller
 open Hydra.TestSupport (requireProp)
 
-private abbrev BytesStore := EvidenceStore UInt64 UInt64 String ByteArray
+private abbrev BytesStore := RecoverableStore UInt64 UInt64 String (Evidenced.Decision ByteArray)
 
 private def original : Key := ⟨(UInt64.size - 1).toUInt64, 18⟩
 private def missing : Key := ⟨(UInt64.size - 1).toUInt64, 19⟩
@@ -40,18 +40,17 @@ private def record (sqlite database : System.FilePath) : IO Unit := do
     "the replaced assignment committed evidence"
   require ((← store.read original) = .pending) "stale resolution changed the request"
   let uncertain := { store with resolve := fun key claimant assignment decision => do
-    require ((← store.resolve key claimant assignment decision) = .committed)
+    require ((← store.resolve key claimant assignment decision) = Authorized.ResolveResult.committed)
       "authority did not commit the original evidence"
     throw (IO.userError "completion reply lost after commit") }
-  let observed ← Recoverable.runEvidenced uncertain original
-    (fun key dispatch => do
-      require (key = original ∧ dispatch.claimant = 9 ∧ dispatch.assignment = 1 ∧
-        dispatch.descriptor = "replacement output") "runner did not recover the current dispatch"
+  let observed ← Recoverable.runClassified uncertain.execution original
+    (fun handle => do
+      require (handle = ⟨original, 2, 9, 1, "replacement output"⟩) "runner did not recover the current dispatch"
       return some reference)
-    (fun _ _ checked => pure (some (.succeeded checked)))
+    (fun _ checked => pure (some (.succeeded checked)))
   let ⟨.resolutionAttempted _ returned (.error (.userError "completion reply lost after commit")), decision⟩ :=
     observed | throw (IO.userError "runner did not expose an uncertain completion")
-  require (returned = reference ∧ decision = .succeeded reference)
+  require (returned = reference ∧ decision = Evidenced.Decision.succeeded reference)
     "the runner lost the exact decision submitted for resolution"
 
 private def verifyCompetingEvidence (first second : BytesStore) : IO Unit := do
@@ -91,8 +90,8 @@ private def recover (sqlite database : System.FilePath) : IO Unit := do
   let second ← SQLiteEvidence.openStore sqlite database
   require ((← first.read original) = .terminal (.succeeded reference))
     "the replaced process did not observe the original reference bytes"
-  require ((← second.readStatus original) = .terminal .succeeded)
-    "readStatus did not project the accepted outcome"
+  require ((← second.read original).status = .terminal .succeeded)
+    "status did not project the accepted outcome"
   require ((← second.resolve original 9 1 (.succeeded reference)) = .alreadyCommitted)
     "exact retry did not confirm the committed evidence after losing the reply"
   require ((← second.resolve original 9 1 (.succeeded (reference.push 0))) = .conflict)
@@ -102,9 +101,9 @@ private def recover (sqlite database : System.FilePath) : IO Unit := do
   require ((← second.resolve original 8 0 (.succeeded reference)) = .stale)
     "a stale claimant replayed the current claimant's decision"
   require ((← second.dispatch original).isNone) "terminal request still had a pending dispatch"
-  let resumed ← Recoverable.runEvidenced second original
-    (fun _ _ => throw (IO.userError "replacement started a settled generation"))
-    (fun _ _ (_ : ByteArray) => pure (some .failed))
+  let resumed ← Recoverable.runClassified second.execution original
+    (fun _ => throw (IO.userError "replacement started a settled generation"))
+    (fun _ (_ : ByteArray) => pure (some .failed))
   let .noDispatch := resumed.result
     | throw (IO.userError "settled generation was redispatched after reopening")
   require ((← second.grant original 1 ⟨8, none, "selected output"⟩) = .recorded (.granted 0))

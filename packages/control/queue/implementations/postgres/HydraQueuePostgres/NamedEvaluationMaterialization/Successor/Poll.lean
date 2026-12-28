@@ -30,11 +30,7 @@ public abbrev Poll := NamedEvaluationMaterialization.Successor.PollResult Visit
 delivery. A positive answer still requires full decoding at repair. -/
 public def ticket (l : ManagedWarm.Transfer grouped) (enabled : Bool) (r : Receipt) : IO Bool := do
   if !enabled then return false
-  let parent := PostgresSql.parentKey r.original.call.key
-  let answer ← l.tx s!"SELECT CASE
-    WHEN EXISTS (SELECT FROM {table}.successor_selection WHERE {parent}) THEN 'accepted'
-    WHEN EXISTS (SELECT FROM {table}.successor_delivery WHERE {parent}) THEN 'orphan'
-    ELSE 'absent' END" true
+  let answer ← Selection.ticketState l r.original.call.key
   match answer with
   | "accepted" => return true
   | "absent" => return false
@@ -75,10 +71,7 @@ public def poll (c : Roster.Config) (render : Render) (original : JournalAuthori
             throw (IO.userError s!"successor settlement refused: {formatWorkError err}")
         else if view.winner.any (fun w => w.row.assignment == 1 && w.held) then
           discard <| store.authority.release d.receipt.successor.key 1
-        if groupBudget.isSome then
-          let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
-          discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session
-            (fun sql _ => e.writer sql true) cfg.pin.identity
+        Reconcile.syncGroupBudget c.link groupBudget groupService
     active := Discovery.active
     visit := fun d => visitScheduled c.link c.scope c.placement original route d.request }
   NamedEvaluationMaterialization.Successor.pollM ops
@@ -114,17 +107,13 @@ private def traversal (c : Config) : Roster.Traversal :=
   let policy := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes g.link)
   let key := (Lean.toJson ("scheduled-trigger-group-v2", g.scope, policy, g.placement,
     g.trustDirectSuccess, c.target.val, "select-group")).compress
-  ⟨g.link.evaluator, g.scope, key, verify c⟩
+  Roster.representation.2 ⟨g.link.evaluator, g.scope, key, verify c⟩
 
-/-- Only fresh installation creates this cursor. Never reset an existing roster. -/
-public def install (c : Config) : IO Unit := do
-  verify c
-  PostgresCursor.provision c.group.link.evaluator.writer .trigger #[(traversal c).cursor]
+/-- Only fresh installation creates the group successor cursor. -/
+public def install (c : Config) : IO Unit := (traversal c).install
 
 /-- Verify the exact installed policy before entering a polling loop. -/
-public def reopen (c : Config) : IO Unit := do
-  verify c
-  discard <| PostgresCursor.observe c.group.link.evaluator.writer (traversal c).cursor
+public def reopen (c : Config) : IO Unit := (traversal c).reopen
 
 private def isOriginalUnreachable (err : IO.Error) : Bool :=
   let lower := err.toString.map Char.toLower
@@ -163,7 +152,8 @@ private def originals (l : ManagedWarm.GroupLink) {id : JournalAuthority.Id}
 /-- Visit one token from the authenticated window. No replacement is
 reserved here unless `autoRoute` is enabled and the original evaluator
 transport is unreachable. An accepted selection can be recovered with both
-producers offline, including after an intervening terminal decision. -/
+producers offline, including after an intervening terminal decision. With
+`autoSettle` disabled, this repair leaves both evaluator holds alone. -/
 public def runOnce (c : Config) (render : Render) {original target : JournalAuthority.Id}
     (source : Protected ε original) (replacement : Protected ε target)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
@@ -176,10 +166,9 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
     throw (IO.userError "crossed grouped evaluator route")
   (traversal c).runOnce fun token => do
     let sawUnreachable ← IO.mkRef false
-    let runReconcile := Reconciliation.run {
+    let reconcile (ordinary : IO Bool) := Reconciliation.run {
       discover := discoverWith l g.scope g.placement original target token mkRender
-      ordinary := Reconcile.visitGroupUsing l render g.scope token g.placement source
-        (originals l source decode quiescent (some sawUnreachable)) mkRender groupBudget groupService
+      ordinary
       selected := fun d => ticket l true d.receipt
       active := Discovery.canSelect
       accept := selectGroup l render replacement
@@ -190,18 +179,17 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
             (original := original) (target := target) replacement decode quiescent token mkRender
             groupBudget groupService
         else
+          -- Repairing delivery is not permission to settle an evaluator. Only
+          -- mirror holds already changed by a separate settlement operation.
           let cfg := l.evaluator.config
           let view ← ResourceReservedPostgres.Decision.read l.tx cfg.pin cfg.pool cfg.limits d.receipt.successor
-          match view.entry with
-          | .terminal 1 _ =>
-            if view.winner.any (fun w => w.row.assignment == 1 && w.held) then
-              let store ← ResourceReservedPostgres.reopen l.tx cfg.pool cfg.limits cfg.pin.identity
-              discard <| store.authority.release d.receipt.successor.key 1
-            if groupBudget.isSome then
-              let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
-              discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session
-                (fun sql _ => l.evaluator.writer sql true) cfg.pin.identity
-          | _ => pure () }
+          if let .terminal 1 _ := view.entry then
+            Reconcile.syncGroupBudget l groupBudget groupService }
+    -- Rediscover at most once. A winner without a matching transfer is not an
+    -- ordinary request and must never re-enter admission or local settlement.
+    let late := reconcile (throw (IO.userError "missing grouped successor transfer"))
+    let runReconcile := reconcile <| Reconcile.visitGroupUsing l render g.scope token g.placement source
+      (originals l source decode quiescent (some sawUnreachable)) (some late) mkRender groupBudget groupService
     if !c.autoRoute then runReconcile
     else try runReconcile catch originalErr =>
       let unreachable := isOriginalUnreachable originalErr || (← sawUnreachable.get)

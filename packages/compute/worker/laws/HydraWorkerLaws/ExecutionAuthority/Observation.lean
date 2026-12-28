@@ -34,19 +34,17 @@ private theorem local_read {value : Observation Output}
     ∃ entries i row,
       (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock s).state).val = entries ∧
       findExact entries handle = some (i, row) ∧ row.phase = value.phase := by
-  unfold observeLocal at h
-  rw [Mutex.atomically_BaseIO_val, AtomicT.bind_apply, AtomicT.get_apply, BaseIO.bind_eq] at h
-  cases found : findExact (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock s).state).val handle with
-  | none => simp [found, AtomicT.pure_BaseIO_eq] at h
-  | some _ =>
-    simp only [found, AtomicT.map_lift_BaseIO_val] at h
-    exact ⟨_, _, _, rfl, found, (phase_eq _ _).symm.trans (congrArg Observation.phase (Option.some.inj h))⟩
+  refine Triple.of_BaseIO (x := worker.observeLocal handle) (s := s) (a := some value)
+    (t := (worker.observeLocal handle s).state) (by rw [← h]) ?_
+  unfold observeLocal; vcgen; all_goals subst_vars; try contradiction
+  cases Option.some.inj ‹some _ = some value›
+  refine ⟨_, _, _, congrArg ST.Out.val ‹(ST.Ref.get _ : BaseIO _) _ = .mk _ _›, ‹_›, ?_⟩
+  exact (phase_eq _ _).symm.trans (congrArg (fun v => v.val.phase) ‹Entry.observe _ _ = _›)
 
-private theorem member {rows : Array (Entry OperationId Claimant Descriptor Output)} {i row}
-    (found : findExact rows handle = some (i, row)) : row ∈ rows ∧ row.handle = handle := by
-  simp only [findExact, findEntry, Option.bind_eq_bind, Option.bind_eq_some_iff,
-    Option.filter_eq_some_iff, Option.pure_def, Option.some.injEq, Prod.mk.injEq, decide_eq_true_eq] at found
-  obtain ⟨⟨_, _, _, got, rfl, rfl⟩, rfl⟩ := found; exact ⟨Array.mem_of_getElem? got, rfl⟩
+private theorem exact_iff {entries : Entries OperationId Claimant Descriptor Output} {i row} :
+    findExact entries handle = some (i, row) ↔ entries.slots[handle.coordinates]? = some i ∧
+      entries.rows[i]? = some row ∧ row.handle = handle := by
+  simp [findExact, findEntry, Option.filter_eq_some_iff, Option.bind_eq_some_iff, and_assoc]
 
 omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 private theorem openDirectWorker_eq {lineage execution release execute attest launches}
@@ -74,7 +72,7 @@ private theorem observe_cases {value : Observation Output}
         (row.reply.any (·.isOk) = false ∧ row.phase ≠ .pending ∧ row.phase ≠ .held ∧
           ∃ j boundary recover permission w output,
             worker.managed = some (j, boundary) ∧ boundary.recoverResult = some recover ∧
-            j.read handle.key handle.dispatch y = .ok (some permission) w ∧
+            j.read handle y = .ok (some permission) w ∧
             permission.identity = boundary.identity handle ∧
             recover (boundary.identity handle) handle w = .ok (some output) t ∧
             value = ⟨row.phase, some (.ok output)⟩)) := by
@@ -112,14 +110,14 @@ private theorem local_phase {value : Observation Output}
 end
 
 /-- The verification call succeeds and the worker then takes its cache
-lock. Project the actual entry array read under that lock to handles and
-phases. This proposition describes an internal IO boundary, not a second
+lock. Project every row read under that lock to handles and phases
+in binding order. This proposition describes an internal IO boundary, not a second
 read of the worker at reply time. -/
 public def CacheRead (worker : Worker OperationId Claimant Descriptor Output Decision)
     (s : World) (rows : Array (Handle OperationId Claimant Descriptor × Phase)) : Prop :=
   ∃ u, worker.verify s = .ok () u ∧
-    rows = (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock u).state).val.map
-      fun row => (row.handle, row.phase)
+    rows = (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock u).state).val.rows.toList.toArray.map
+      fun (_, row) => (row.handle, row.phase)
 
 /-- Every positive observation comes from a cache read for the full handle.
 Even when managed recovery supplies a new result, the phase still belongs
@@ -129,8 +127,9 @@ public theorem observe_cache {value : Observation Output}
     ∃ rows, worker.CacheRead s rows ∧ (handle, value.phase) ∈ rows := by
   obtain ⟨u, row, verified, seen, phase⟩ := local_phase h
   obtain ⟨rows, i, entry, eq, found, same⟩ := local_read seen
-  obtain ⟨present, owner⟩ := member found
-  exact ⟨_, ⟨u, verified, rfl⟩, Array.mem_map.mpr ⟨entry, eq ▸ present, Prod.ext owner (same.trans phase)⟩⟩
+  obtain ⟨_, present, owner⟩ := exact_iff.mp found
+  exact ⟨_, ⟨u, verified, rfl⟩, Array.mem_map.mpr
+    ⟨(i, entry), by simpa [eq] using present, Prod.ext owner (same.trans phase)⟩⟩
 
 /-- Source of a recovered result, including the exact winning dispatch
 and the two protected reads made before opening a private attachment.
@@ -141,10 +140,10 @@ public def RetiredRead (worker : Worker OperationId Claimant Descriptor Output D
   ∃ journal boundary launches a b c d claim entries u,
     worker.managed = some (journal, boundary) ∧ worker.launches = some launches ∧
     worker.verify s = .ok () a ∧ winner handle.key a = .ok (some handle.dispatch) b ∧
-    launches.read handle.key handle.dispatch b = .ok .retiredClaimed c ∧
-    journal.read handle.key handle.dispatch c = .ok (some claim) d ∧
+    launches.read handle b = .ok .retiredClaimed c ∧
+    journal.read handle c = .ok (some claim) d ∧
     claim.identity = boundary.identity handle ∧ claim.quiescence.isSome ∧
-    (Std.Mutex.new #[⟨handle, Phase.quiescent, none⟩] : IO _) d = .ok entries u ∧
+    (Std.Mutex.new (Entries.attach {} handle .quiescent) : IO _) d = .ok entries u ∧
     ({ worker with entries } : Worker OperationId Claimant Descriptor Output Decision).observe handle u = .ok (some value) t
 
 /-- An unavailable winner, launch record, or quiescence receipt cannot

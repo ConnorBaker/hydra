@@ -14,7 +14,7 @@ authority cuts, keeping response delivery independent of that order. -/
 namespace Hydra.Protocol.EvaluationSweeps.Causality
 
 open Hydra.Evaluator.Journal Hydra.Evaluation.Prelaunch EvaluationPages
-open AsyncEvaluationStart (Envelope transport)
+open AsyncEvaluationStart (Envelope dispatch)
 
 variable {Profile Binding Report Outcome : Type} [DecidableEq Binding] [DecidableEq Outcome]
 
@@ -36,7 +36,8 @@ of report contents and coverage of the actual journal are adapter duties. -/
 /-- Interpret each physical call at its own authority cuts. The transport
 supplies correlation. Failed calls need not supply any observation. -/
 @[expose] public def observations (plan : Plan Profile Binding)
-    (before after : Nat → Log Binding Outcome) : AsyncEvaluationStart.Observation Profile Binding :=
+    (before after : Nat → Log Binding Outcome) :
+    AsyncAuthorityCall.Observation (EvaluationStart.Request Profile Binding) EvaluationStart.Reply :=
   fun call => EvaluationStart.observesWith plan.journalBinding plan.profiles
     (fun a => (replay a (before call)).map source)
     (fun a => (replay a (after call)).map source)
@@ -77,8 +78,8 @@ public theorem early (plan : Plan Profile Binding) (report : Report) (Seal : Typ
     let log : Log Binding Seal := [(plan.request.attempt, .producer plan.source)]
     let before := fun call : Nat => if call = 0 then [] else log
     let replies := observations plan before (fun _ => log)
-    let wire := transport plan.request replies
-    let answer := fun n a => AsyncEvaluationStart.TransportEvent.confirm
+    let wire := dispatch.transport plan.request replies
+    let answer := fun n a => AsyncAuthorityCall.Event.confirm (Negative := EvaluationStart.Refusal)
       (Envelope.forStart plan.request n a)
     start.confirmed = false ∧ plan.Aligned start ∧ AtCut value log ∧
     (sweeps plan).MTr start [.page 1 value, .start 0 plan.request .admitted]

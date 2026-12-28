@@ -139,7 +139,7 @@ public theorem viaGrpc_answered (run : (viaGrpc call scope).send handle command 
     ∃ result, call serviceName methodName (encodeRequest request scope) s = .ok result t ∧
       result.status.code = .ok ∧ Accepts scope reply request result.message ∧
       ∀ response limit u v, unaryResult limit response u = .ok result v →
-        ∀ old : Value Agent.Grpc.Request ByteArray, ∃ payload, Decoded limit response payload u v ∧
+        ∀ old : Value Agent.Grpc.Request (fun _ => ByteArray), ∃ payload, Decoded limit response payload u v ∧
           Answered (Accepts scope reply) request old [payload] result.message := by
   obtain ⟨_, _, result, called, good, accepted⟩ := call_ok (client_ok run)
   exact ⟨result, called, good, accepted, fun _ _ _ _ read old => (unaryResult_answered _ _ old read good).mpr accepted⟩
@@ -234,7 +234,7 @@ public theorem served {body : ByteArray} {status : Status} (codec : RoundTrip q 
        rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr ‹_ = EST.Out.ok (_ : String × Option String) _›])]
        simp_all [EIO.pure_eq])
 
-private theorem classified {err : Agent.Grpc.Error} (eq : Hydra.Controller.WorkerDispatch.failure err = guard.refusal) :
+private theorem classified {err : Hydra.Transport.Grpc.CallError} (eq : Hydra.Controller.WorkerDispatch.failure err = guard.refusal) :
     ∃ status : Status, err = .status status ∧ status.code = guard.code := by
   cases err with
   | status status =>

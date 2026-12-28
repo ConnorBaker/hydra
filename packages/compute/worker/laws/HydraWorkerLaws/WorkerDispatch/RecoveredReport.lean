@@ -5,7 +5,6 @@ public import HydraWorker.WorkerDispatch.Grant
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 public import HydraCompletionApi.ResourceReservation
-public import HydraCompletionApi.ReservedEvidence
 public import HydraAuthorityLaws.Execution.ExecutionAuthority
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraFoundationProof.WP
@@ -24,7 +23,7 @@ worker and its observation. -/
 
 namespace Hydra.Completion.GrantRecovery.State
 open Relation
-variable {Op Claimant Descriptor Work : Type*} [DecidableEq Op] [DecidableEq Claimant]
+variable {Op Claimant Descriptor Work Decision : Type*} [DecidableEq Op] [DecidableEq Claimant]
   [DecidableEq Work] [DecidableEq Descriptor] {s t state : State Op Claimant Work} {k key : Key}
   {d : Dispatch Op Claimant Work} {r : Record Claimant Work} {op : Op} {req : Request Claimant Descriptor}
   {a : Authorized.Assignment}
@@ -32,7 +31,7 @@ variable {Op Claimant Descriptor Work : Type*} [DecidableEq Op] [DecidableEq Cla
 /-- A successful original comparison in a history from empty passed
 through a state with that exact dispatch. It may since have been replaced
 or resolved. The later state need no longer expose a pending dispatch. -/
-public theorem issued_of_record {state : State Op Claimant Descriptor}
+public theorem issued_of_record [DecidableEq Decision] {state : State Op Claimant Descriptor Decision}
     (steps : ReflTransGen Step empty state)
     (record : state.records (key, op) = some ⟨req, .granted a⟩) :
     ∃ earlier, ReflTransGen Step empty earlier ∧
@@ -49,8 +48,8 @@ public theorem issued_of_record {state : State Op Claimant Descriptor}
     | none =>
       refine ⟨after, path.tail step, record, ?_, .refl⟩
       cases step with
-      | reserve => simp [StateOf.reserve, prior] at record
-      | resolve => unfold StateOf.resolve at record; split at record <;> (try split at record) <;> simp [prior] at record
+      | reserve => simp [State.reserve, prior] at record
+      | resolve => unfold State.resolve at record; split at record <;> (try split at record) <;> simp [prior] at record
       | grant k operation request =>
         by_cases same : (key, op) = (k, operation)
         · cases Prod.mk.inj same; subst k operation
@@ -60,17 +59,8 @@ public theorem issued_of_record {state : State Op Claimant Descriptor}
           | some _ =>
             simp [granted, record] at stored; obtain ⟨rfl, rfl⟩ := stored
             exact before.fresh_grant_dispatch key op _ _ prior granted
-        · unfold StateOf.grant at record
-          split at record <;> simp [StateOf.remember, Semantics.WithReceipts.updateKey, same, prior] at record
-
-omit [DecidableEq Op] [DecidableEq Work] in
-private theorem record_of_lookup {state : State Op Claimant Descriptor}
-    (seen : state.lookupGrantReceipt key op req = some (.recorded (.granted a))) :
-    state.records (key, op) = some ⟨req, .granted a⟩ := by
-  obtain ⟨⟨_, _⟩, found, classified⟩ := Option.map_eq_some_iff.mp seen
-  unfold Record.classify at classified; split at classified; · contradiction
-  split at classified; · cases classified; exact ‹req = _› ▸ found
-  · contradiction
+        · unfold State.grant at record
+          split at record <;> simp [State.remember, Semantics.WithReceipts.updateKey, same, prior] at record
 
 end Hydra.Completion.GrantRecovery.State
 
@@ -86,6 +76,7 @@ variable {s t : Ledger} {call : GrantProposal.Call UInt64 UInt64 String} {g : Gr
 The original dispatch can be explained in the past. The exact grant can
 still replay in every extension, even if it no longer permits a decision. -/
 public theorem recovered_issue {Decision Read : Type}
+    {D : Type*} [DecidableEq D] {s : State UInt64 UInt64 String D}
     {store : ReservedStore UInt64 UInt64 String Decision Read} {x y : World}
     (recovered : recover store call x = .ok (.granted g) y)
     (reflects : ∀ answer, store.lookupGrantReceipt call.key call.operation call.request x =
@@ -112,15 +103,15 @@ private theorem committed_iff {h : Hydra.Agent.Control.DispatchHandle}
   constructor
   · rintro rfl; obtain ⟨dispatch, found, same⟩ := report.pending_dispatch
     have equal : dispatch.assignment = h.dispatch.assignment := congrArg (·.2.2) same
-    have latest := CompletionHistory.same_latest steps (k := h.key) (by
-      simp [Authorized.StateOf.assignmentCount, State.pending_dispatch_authority _ _ issued,
-        State.pending_dispatch_authority _ _ found, Authorized.EntryOf.assignment, equal])
+    have latest := GrantRecovery.State.same_latest steps (k := h.key) (by
+      simp [Authorized.State.assignmentCount, State.pending_dispatch_authority _ _ issued,
+        State.pending_dispatch_authority _ _ found, Authorized.Entry.assignment, equal])
     obtain ⟨_, op, expected, stored⟩ := State.pending_iff_record.mp issued
     exact State.pending_iff_record.mpr ⟨equal ▸ t.pending_dispatch_authority _ found, latest.trans op, expected,
       State.records_survive_steps steps stored⟩
   · intro found; have pending := t.pending_dispatch_authority _ found
     rcases Worker.Report.after_dispatch issued steps report with ⟨_, _, newer, older⟩ | ⟨committed, _⟩ | ⟨_, terminal, _⟩
-    · simp [pending, Authorized.EntryOf.assignment] at newer; exact False.elim (Nat.lt_irrefl _ (newer ▸ older))
+    · simp [pending, Authorized.Entry.assignment] at newer; exact False.elim (Nat.lt_irrefl _ (newer ▸ older))
     · exact committed
     · rw [pending] at terminal; contradiction
 

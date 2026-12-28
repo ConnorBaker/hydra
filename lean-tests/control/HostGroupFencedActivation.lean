@@ -182,8 +182,8 @@ private def testH16Case1Replan (psql : String) (tx : Sql.Postgres.Transaction)
     check (okRes == .replanned 20 82 1)
       s!"h16 case 1b: expected .replanned 20 82 1 after activating new fallback opening, got {repr okRes}"
     let pool20 ← Managed.reopen tx fleet 20
-    let claimed ← pool20.claimAt (fleet.route 20) actor20Next key
-      ⟨input1.operation, 20, 1, input1.request.descriptor⟩ ⟨"h16-b2", "h16-o2"⟩
+    let claimed ← pool20.claimAt (fleet.route 20) actor20Next
+      ⟨key, input1.operation, 20, 1, input1.request.descriptor⟩ ⟨"h16-b2", "h16-o2"⟩
     check (claimed == .acquired)
       s!"h16 case 1b: expected newly activated actor to claim assignment 1, got {repr claimed}"
 
@@ -387,8 +387,8 @@ def main (args : List String) : IO Unit := do
         let gOk ← pool19.store.grant ⟨firstRealization + 10, 0⟩ 101 ⟨19, none, desc1⟩
         check (gOk == .grant (.recorded (.granted 0)))
           s!"expected grant to succeed after activation, got {repr gOk}"
-        let cOk ← pool19.claimAt route19 actor19 ⟨firstRealization + 10, 0⟩
-          ⟨101, 19, 0, desc1⟩ ⟨"b2", "o2"⟩
+        let cOk ← pool19.claimAt route19 actor19
+          ⟨⟨firstRealization + 10, 0⟩, 101, 19, 0, desc1⟩ ⟨"b2", "o2"⟩
         check (cOk == .acquired)
           s!"expected Start claim to succeed after activation, got {repr cOk}"
         -- Authoritative lost-reply readback with binding2 (generation=0) after generation advanced to 1.
@@ -414,8 +414,8 @@ def main (args : List String) : IO Unit := do
         check (gReplay == .grant (.recorded (.granted 0)))
           s!"expected existing grant-receipt replay to remain preserved even when unactivated, got {repr gReplay}"
         -- Direct Start/claim fence check on the unactivated worker with pre-existing unclaimed grant 201.
-        let cRefused ← pool19.claimAt route19 actor19 ⟨firstRealization + 11, 0⟩
-          ⟨201, 19, 0, descFence⟩ ⟨"b1", "o1"⟩
+        let cRefused ← pool19.claimAt route19 actor19
+          ⟨⟨firstRealization + 11, 0⟩, 201, 19, 0, descFence⟩ ⟨"b1", "o1"⟩
         check (cRefused == .refused)
           s!"expected pool.claimAt .refused before activation, got {repr cRefused}"
         -- H16 Case 1: replan-unused --require-replacement where fallback 20 is closed & reopened

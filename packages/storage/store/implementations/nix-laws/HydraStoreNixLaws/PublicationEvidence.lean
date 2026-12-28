@@ -9,15 +9,6 @@ import Std.Data.TreeSet
 
 /-! Digest invariance laws and capture-trace correspondence for Nix publication evidence. -/
 
-namespace Hydra.Store
-
-/-- Invert a successful `Except` bind. -/
-public theorem except_bind_ok {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {b : β}
-    (h : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
-  cases x <;> simp_all [Bind.bind, Except.bind]
-
-end Hydra.Store
-
 namespace Hydra.Store.PublicationEvidence
 
 open Hydra.WP Std.WP

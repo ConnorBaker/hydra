@@ -424,8 +424,8 @@ private theorem registered_trace {id : Identity} {expected : Option Key} {bytes 
     (invoked : Invoked scope service.observe id expected (.registered found build (.terminal .succeeded) (some g)) a b)
     (committed : recorded early.model (directIntent id bytes) key) (linked : early.Extends (cut a))
     (sql : Transactions S config scope service id cut)
-    (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
-    (projection : worker.authority = point.ledger) (rows : PageRows S config scope service id found point b) :
+    (history : Relation.ReflTransGen Hydra.Completion.GrantRecovery.State.Step .empty worker)
+    (projection : worker.map Hydra.Completion.Evidenced.Decision.status = point.ledger) (rows : PageRows S config scope service id found point b) :
     found = key ∧ point.held key g.operation = g.chargeHeld ∧ ObservedBy S config scope service id build key bytes a ∧
       ∃ entry offer, Compared S config scope service id build key bytes entry g offer a b ∧
         offer.operation = g.operation ∧ SuccessfulOffer point.ledger key g offer := by
@@ -447,8 +447,8 @@ private theorem Delivered.decision {id : Identity} {expected : Option Key} {buil
     (received : (Pending.mk h .observe i.input).receive source limit response p =
       .ok (some (.registered key build decision g)) q)
     (native : limit < 2^64)
-    (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
-    (projection : worker.authority = point.ledger)
+    (history : Relation.ReflTransGen Hydra.Completion.GrantRecovery.State.Step .empty worker)
+    (projection : worker.map Hydra.Completion.Evidenced.Decision.status = point.ledger)
     (rows : ∀ mid, Invoked i.scope i.service.observe id expected
       (.registered key build decision g) i.before mid →
       PageRows S config i.scope i.service id key point mid) :
@@ -492,8 +492,8 @@ public theorem Received.success_after_submit {saved : Submission} {expected : Op
       MayRegister S allows config scope service saved.id a mid ∧
       Protected S allows (cut mid) ∧ (cut mid).Extends (later e))
     (reads : Transactions S next scope other saved.id later)
-    (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
-    (projection : worker.authority = point.ledger)
+    (history : Relation.ReflTransGen Hydra.Completion.GrantRecovery.State.Step .empty worker)
+    (projection : worker.map Hydra.Completion.Evidenced.Decision.status = point.ledger)
     (rows : ∀ mid, Invoked scope other.observe saved.id expected
       (.registered found reported (.terminal .succeeded) (some g)) e mid →
       PageRows S next scope other saved.id found point mid) :

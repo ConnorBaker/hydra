@@ -2,7 +2,8 @@ module
 
 public import HydraQueue.DurableQueue.HeldRound
 public import HydraCompletionPostgres.ResourceReserved
-import HydraQueuePostgres.Cursor
+public import HydraQueuePostgres.Cursor
+public import HydraFoundation.KeysetScan
 import HydraSqlApi.Identifier
 
 namespace Hydra.Controller.DurableQueue.HeldRound.Postgres
@@ -66,7 +67,8 @@ public def decode (s : Scope) (text : String) : Except String HeldPage.Cursor :=
       pos.key.request ≤ through && through ≤ s.role.last do throw "crossed held marker"
   return ⟨s.window through, pos⟩
 
-private def Scope.cursor (s : Scope) : PostgresCursor.Scope :=
+/-- Retain the exact roster, binding and marker check for all cursor operations. -/
+public def Scope.cursor (s : Scope) : PostgresCursor.Scope :=
   ⟨.held, s.pin, (s.window s.role.last).binding, s.bytes, decide (s.role.first ≤ s.role.last),
     fun text => discard (decode s text)⟩
 
@@ -75,20 +77,6 @@ a missing cursor. The digest serves only as an index on the exact scope. -/
 public def provision (tx : Tx) (pin : LedgerLineage) (pool : String) (limits : Array Limit)
     (roles : Array Role) (mode : Mode := .ordinary) : IO Unit :=
   PostgresCursor.provision tx .held (roles.map fun role => Scope.cursor ⟨role, pin, pool, limits, mode⟩)
-/-- Prepare the revision comparison for the exact observed predecessor.
-Only a matching pool and cursor can return a lost comparison. -/
-public def update (s : Scope) (revision : Nat) (before : Option String) (next : String) : Except String String :=
-  PostgresCursor.update s.cursor revision before next
-/-- Compare once. An uncertain reply requires observing the cursor again. -/
-public def advance (tx : Tx) (s : Scope) (revision : Nat) (before : Option String) (next : String) : IO Bool :=
-  PostgresCursor.advance tx s.cursor revision before next
-/-- A scope match is mandatory even when there is no saved marker. -/
-public def statement (s : Scope) : Except String String := PostgresCursor.statement s.cursor
-/-- Require a scoped, bounded marker for every positive revision. -/
-public def snapshot (s : Scope) (reply : String) : Except String (Nat × Option String) :=
-  PostgresCursor.snapshot s.cursor reply
-/-- Recover the marker and capture its revision for this single observer. -/
-public def observe (tx : Tx) (s : Scope) : IO WindowCursor := PostgresCursor.observe tx s.cursor
 
 private def latest (tx : Tx) (s : Scope) : IO (Option UInt64) := do
   let guard ← IO.ofExcept (PostgresCursor.guardScope s.cursor)
@@ -101,32 +89,31 @@ private def latest (tx : Tx) (s : Scope) : IO (Option UInt64) := do
     throw (IO.userError "invalid held upper bound")
   return some n
 
-/-- Read a suffix at the fixed upper bound. Retain the final position
-and the bound in the same opaque token. -/
-public def page (tx : Tx) (s : Scope) (through : UInt64) (after : Option HeldPage.Cursor)
-    (batch : Nat) : IO (Array (Grant s.role s.pin) × Option String) := do
+/-- The provider checks the physical window and charges before projection.
+The cursor observation and marker validation, not this page, fence the roster. -/
+public def page (tx : Tx) (s : Scope) (batch : Nat) (through : UInt64) (after : Option HeldPage.Cursor) :
+    IO (Array (Grant s.role s.pin)) := do
   unless through ≤ s.role.last do throw (IO.userError "invalid held upper bound")
-  let (rows, cursor) ← HeldPage.read tx s.pin s.pool s.limits s.role.first through after batch s.mode
-  return (rows.toArray.map (grant s.role s.pin), cursor.map fun c => token s c.position through)
+  let (rows, _) ← HeldPage.read tx s.pin s.pool s.limits s.role.first through after batch s.mode
+  return rows.toArray.map (grant s.role s.pin)
 
 /-- Continue under the existing high mark. Only a successful empty suffix
 allows a fresh bound. A fresh empty round leaves the revision untouched. -/
 public def read (tx : Tx) (s : Scope) (batch : Nat) (after : Option String) :
     IO (Array (Grant s.role s.pin) × Option String) := do
   unless 0 < batch && batch ≤ 1024 do throw (IO.userError "invalid held batch")
-  if let some text := after then
+  Hydra.Semantics.KeysetScan.readRound after (fun text => do
     let cursor ← IO.ofExcept (decode s text)
-    let suffix ← page tx s cursor.window.maximum (some cursor) batch
-    unless suffix.1.isEmpty do return suffix
-  let some high ← latest tx s | return (#[], none)
-  page tx s high none batch
+    return (cursor.window.maximum, cursor)) (latest tx s) (page tx s batch)
+    (fun high last => token s ⟨last.call.key, last.call.operation⟩ high) s.role.first
 
 /-- Attach a previously provisioned reader to the common round.
 Reopening never repairs or resets a missing observer. -/
 public def openSource (tx : Tx) (s : Scope) (batch : Nat) : IO (Source s.role s.pin) := do
   unless 0 < batch && batch ≤ 1024 do throw (IO.userError "invalid held batch")
-  discard <| observe tx s
-  return ⟨observe tx s, read tx s batch⟩
+  let observe := PostgresCursor.observe tx s.cursor
+  discard observe
+  return ⟨observe, read tx s batch⟩
 
 end Cursor
 end Hydra.Controller.DurableQueue.HeldRound.Postgres

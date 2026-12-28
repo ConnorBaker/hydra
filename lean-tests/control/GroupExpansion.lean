@@ -381,7 +381,7 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "failed to seed held grant before dimension expansion")
   let .grant (.recorded (.granted 0)) ← mPoolOld.store.grant ⟨90002, 0⟩ 502 ⟨19, none, dDesc2⟩
     | throw (IO.userError "failed to seed unheld grant before dimension expansion")
-  check ((← mPoolOld.journal.retire ⟨90002, 0⟩ ⟨502, 19, 0, dDesc2⟩) == .unused)
+  check ((← mPoolOld.journal.retire ⟨⟨90002, 0⟩, ⟨502, 19, 0, dDesc2⟩⟩) == .unused)
     "failed to retire unused grant before dimension expansion"
   check (← mPoolOld.store.release ⟨90002, 0⟩ 0)
     "failed to release retired unused grant before dimension expansion"
@@ -394,7 +394,7 @@ def main (args : List String) : IO Unit := do
     { fleet with limits := dimLimits, claimants := thirdClaimants } 19
   let capNew ← mPoolNew.capacity
   check (capNew.size == 2) s!"expected 2 capacity dimensions after expansion, got {capNew.size}"
-  let heldWinner ← ResourceReservedPostgres.winnerWhileHeld mTx newDim ⟨90001, 0⟩ ⟨501, 19, 0, dDesc1⟩
+  let heldWinner ← ResourceReservedPostgres.winnerWhileHeld mTx newDim ⟨⟨90001, 0⟩, ⟨501, 19, 0, dDesc1⟩⟩
   check heldWinner.isSome
     "winnerWhileHeld failed to match post-H9 held grant with NULL resource dimension"
   -- H2 regression: ManagedObservation.parseReply distinguishes empty replies,

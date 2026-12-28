@@ -40,8 +40,9 @@ private def targets (policy : Policy OperationId Claimant Descriptor)
     (offers : Offers OperationId Claimant Descriptor) (incumbent : Snapshot.Plan) :
     IO (Option (Array RecordingForecast.Offer)) := OptionT.run do
   let mut selected := #[]
+  let requests := offers.snapshot.requestLookup incumbent.selected.size
   for choice in incumbent.selected do
-    let some request := offers.snapshot.requests.find? (·.id == choice.requestId) | failure
+    let some request := requests.get choice.requestId | failure
     for alternative in request.alternatives do
       let some call := offers.callFor request.id alternative.id | failure
       let target ← OptionT.mk (policy.select request alternative call.val)

@@ -139,5 +139,5 @@ Minimal configuration (omitted `drainRequested` defaults to `false`, `quietMs` t
 * * `hydra-phase-collect --serve-baseline CONFIG IPv4:PORT`
   * Serve challenged 32-byte `Baseline.Grpc` CPU/memory telemetry samples.
 * * `hydra-evaluation-reconciler-postgres --settle-grouped-successor CONFIG TRIGGER`
-  * Settle a grouped evaluation successor after predecessor retirement/settlement checks.
+  * Settle the grouped successor independently of predecessor retirement. With `autoSettle: false`, roster repair can deliver an accepted ticket offline but leaves both evaluator holds for explicit settlement and retirement.
 :::

@@ -11,6 +11,8 @@ import HydraRegistrySQLite.RealizationRegistration
 import HydraAdmissionLaws.LiveAdmission
 import HydraTestSupport.Assertions
 
+open Hydra.Transport.Grpc (CallError)
+
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork
@@ -21,9 +23,9 @@ private abbrev AdmissionStore := ReservedStore UInt64 UInt64 String
 
 private structure Admission where
   store : AdmissionStore
-  begin : Endpoint Grpc.Start.Error → GrantCall → IO (Except (Error Grpc.Start.Error) Profiles.Admission)
-  settle : Endpoint Grpc.Start.Error → GrantCall → (Seal → IO Bool) →
-    IO (Except (Error Grpc.Start.Error) Settlement)
+  begin : Endpoint CallError → GrantCall → IO (Except (Error CallError) Profiles.Admission)
+  settle : Endpoint CallError → GrantCall → (Seal → IO Bool) →
+    IO (Except (Error CallError) Settlement)
 
 private def claimant : UInt64 := 23
 private def authority := "fixture-evaluator-journal"
@@ -34,10 +36,10 @@ private def mainKey : Key := ⟨42, 1⟩
 private def otherKey : Key := ⟨43, 1⟩
 
 private def noExecutable (_ : Profiles.Request) (_ _ : ByteArray) :
-    IO (Except Grpc.Start.Error Profiles.Admission) :=
+    IO (Except CallError Profiles.Admission) :=
   throw (IO.userError "a refused or stale dispatch reached the evaluator")
 
-private def recoverEarly (endpoint : Legacy Grpc.Start.Error) (descriptor : Descriptor) : IO Unit := do
+private def recoverEarly (endpoint : Legacy CallError) (descriptor : Descriptor) : IO Unit := do
   let cursor : Remote.Cursor ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome :=
     .initial descriptor.attempt descriptor.source
   for _ in [:100] do
@@ -56,7 +58,7 @@ private def checkAttestation (call : GrantCall) (descriptor : Descriptor) (evide
     "the boundary did not receive the original grant and its exact terminal marker"
   return true
 
-private def start (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
+private def start (admission : Admission) (endpoint : Legacy CallError)
     (journal : GrantProposalJournal.Journal UInt64 UInt64 String) (call : GrantCall) : IO Unit := do
   let store := admission.store
   let .error .unconfirmedGrant ← admission.begin (.legacy { endpoint with start := noExecutable }) call
@@ -70,7 +72,7 @@ private def start (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
     | throw (IO.userError "grant delivery cut did not leave a pending exact call")
   let .error _ := run.result | throw (IO.userError "fixture exposed the lost grant reply")
   require ((← store.held) == #[(call.key, 0)]) "a committed grant with lost reply did not charge capacity"
-  let cut : Legacy Grpc.Start.Error := { endpoint with start := fun request binding operation => do
+  let cut : Legacy CallError := { endpoint with start := fun request binding operation => do
     let .ok .admitted ← endpoint.start request binding operation
       | throw (IO.userError "the original authorized native Start was not admitted")
     return .error (.transport (IO.userError "lost original Start reply")) }
@@ -78,7 +80,7 @@ private def start (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
     | throw (IO.userError "attempting Start exposed the withheld reply")
   require ((← store.held) == #[(call.key, 0)]) "an uncertain Start released capacity"
 
-private def reopen (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
+private def reopen (admission : Admission) (endpoint : Legacy CallError)
     (journal : GrantProposalJournal.Journal UInt64 UInt64 String) (call rival : GrantCall)
     (descriptor : Descriptor) : IO Unit := do
   let store := admission.store
@@ -99,7 +101,7 @@ private def reopen (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
   let .reservationRefused ← store.grant rival.key rival.operation rival.request
     | throw (IO.userError "a separate gateway could overbook the shared evaluator")
 
-private def close (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
+private def close (admission : Admission) (endpoint : Legacy CallError)
     (call rival : GrantCall) (descriptor : Descriptor) : IO Unit := do
   let store := admission.store
   for _ in [:100] do
@@ -131,7 +133,7 @@ private def close (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
   throw (IO.userError "the evaluator never recorded its terminal marker")
 
 private def superseded (sqlite : System.FilePath) (database : System.FilePath)
-    (endpoint : Legacy Grpc.Start.Error) (call : GrantCall) (descriptor : Descriptor) : IO Unit := do
+    (endpoint : Legacy CallError) (call : GrantCall) (descriptor : Descriptor) : IO Unit := do
   let store ← ReservedSQLite.openStore sqlite database "replacement evaluator pool" 2
   store.reserve call.key
   let .grant (.recorded (.granted 0)) ← store.grant call.key call.operation call.request
@@ -164,7 +166,7 @@ private def expectLoad (store : ResourceReservation.Store) (cpuA cpuB shared : N
     "the evaluator grant observed different named capacity charges"
 
 private def named (phase : String) (sqlite directory executable : System.FilePath)
-    (endpoint : Legacy Grpc.Start.Error) : IO Unit := do
+    (endpoint : Legacy CallError) : IO Unit := do
   let store ← ResourceReservedSQLite.openStore sqlite (directory / "named-capacity.sqlite")
     "named evaluation fixture" #[⟨"cpu-a", 2⟩, ⟨"cpu-b", 3⟩, ⟨"shared", 1⟩]
   let journal ← SQLiteGrantProposalJournal.openJournal sqlite (directory / "named-proposals.sqlite")
@@ -215,7 +217,7 @@ private def named (phase : String) (sqlite directory executable : System.FilePat
   | _ => throw (IO.userError "expected named-start, named-reopen, or named-settle")
 
 private def queueCase (phase : String) (sqlite directory executable : System.FilePath)
-    (endpoint : Legacy Grpc.Start.Error) : IO Unit := do
+    (endpoint : Legacy CallError) : IO Unit := do
   let profile : Profiles.Profile := ⟨"queue", "queue-fixture", #[], none⟩
   let binding := profile.binding executable.toString
   let producer ← IO.ofExcept (Descriptor.create ⟨55, 1⟩ authority profile.key binding token)

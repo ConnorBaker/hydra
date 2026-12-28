@@ -3,6 +3,7 @@ import HydraWorkerRpc.Grpc
 import HydraNixExecutionRecovery.Boundary
 import HydraWorker.LaunchDescriptor.Core
 
+open Hydra.Agent.Control (DispatchHandle)
 open Lean (Json toJson)
 open Hydra.Agent.Grpc Hydra.Completion
 
@@ -79,9 +80,9 @@ private def exercise (service : Hydra.Agent.RecoveryPostgres.Service) (worker ni
       expect (.start .started) (← call channel handle .start)
       expect output (← awaitResult channel handle 160)
       expect (.start .existing) (← call channel handle .start)
-      let some _ ← Hydra.Agent.RecoveryPostgres.readClaim service pool 1 handle.key handle.dispatch
+      let some _ ← Hydra.Agent.RecoveryPostgres.readClaim service pool 1 handle
         | throw (IO.userError "detached worker lost its exact claim")
-      let other ← Hydra.Agent.RecoveryPostgres.readClaim service "other-pool" 1 handle.key handle.dispatch
+      let other ← Hydra.Agent.RecoveryPostgres.readClaim service "other-pool" 1 handle
       expect true other.isNone
       expect (.completion (.decided .committed)) (← call channel handle (.complete output))
       expect (.phase (some .quiescent)) (← call channel handle .confirmQuiescence)

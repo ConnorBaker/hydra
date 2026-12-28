@@ -1,7 +1,7 @@
 module
 
 public import HydraNixExecution.NixExecutionBoundary.NamedDemand
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 
 /-! A local, opt-in managed worker for a static named demand. It uses the
 existing authority and whole-group build helper. Death of the supervising
@@ -13,7 +13,7 @@ namespace Hydra.Agent.NixExecutionBoundary.NamedDemand
 open Lean Hydra.Completion Hydra.Store Hydra.Agent.ExecutionBoundary Hydra.Agent.ExecutionAuthority
 open Hydra.Agent.Control (DispatchHandle)
 
-public abbrev Ledger := ReservedEvidenceStore UInt64 UInt64 String ByteArray
+public abbrev Ledger := ReservedStore (Decision := Evidenced.Decision ByteArray)
 public abbrev Authority := Worker UInt64 UInt64 String String (Evidenced.Decision ByteArray)
 
 /-- The managed boundary pins this exact ledger. The existing service
@@ -23,8 +23,6 @@ public structure Local where
   nixStore : System.FilePath
 
 public def Local.client (localStore : Local) : Nix.Client := ⟨localStore.nixStore, "local"⟩
-
-public def binding (h : DispatchHandle) : Binding := ⟨h.key, h.dispatch⟩
 
 public def scope (id : Recovery.ExecutionIdentity) (stage : String) : PublicationEvidence.Scope :=
   ⟨id.boundary, id.occurrence ++ "/" ++ stage, "/nix/store"⟩
@@ -59,11 +57,11 @@ The read here independently identifies the same admitted occurrence. -/
 private def recover (dir : Boundary) (journal : Recovery.ManagedJournal UInt64 UInt64 String)
     (expected : Recovery.ExecutionIdentity) (h : DispatchHandle) : IO (Option String) :=
   OptionT.run do
-    guard (expected = dir.identity (binding h))
-    let claim ← OptionT.mk (journal.read h.key h.dispatch)
+    guard (expected = dir.identity h)
+    let claim ← OptionT.mk (journal.read h)
     guard (claim.identity = expected)
     OptionT.lift (discard dir.ledger)
-    OptionT.mk (dir.recoverResult (binding h))
+    OptionT.mk (dir.recoverResult h)
 
 /-- A private pairing of the independent configured authority and its worker. -/
 public structure Session where
@@ -93,11 +91,11 @@ public def openSession (target : Local) (ledger : Ledger)
     execute := fun expected h => do
       let work ← IO.ofExcept (decode h.dispatch.descriptor)
       dir.requireLedger (some origin)
-      let some claim ← journal.read h.key h.dispatch | throw (IO.userError "missing exact managed claim")
-      unless claim.identity = expected ∧ expected = dir.identity (binding h) ∧ claim.quiescence = none do
+      let some claim ← journal.read h | throw (IO.userError "missing exact managed claim")
+      unless claim.identity = expected ∧ expected = dir.identity h ∧ claim.quiescence = none do
         throw (IO.userError "wrong or retired managed occurrence")
-      let some result ← dir.runRetaining (binding h) (do
-        let value ← build target (subject origin dir.name h) expected work
+      let some result ← dir.runRetaining h (do
+        let value ← build target ⟨h, origin, dir.name⟩ expected work
         return (value, some value)) | throw (IO.userError "joint launch already reserved or retired")
       return result }
   let worker ← openManagedWorker ledger launches adapter
@@ -110,9 +108,9 @@ public def Session.retained (session : Session) (h : DispatchHandle) : IO (Optio
   OptionT.run do
     let dir := session.directory
     OptionT.lift (dir.requireLedger (some session.origin))
-    let text ← OptionT.mk (recover dir session.journal (dir.identity (binding h)) h)
+    let text ← OptionT.mk (recover dir session.journal (dir.identity h) h)
     let terminal ← OptionT.mk (pure ((Json.parse text).bind (fromJson? (α := Terminal))).toOption)
-    guard ((toJson terminal).compress = text ∧ terminal.owner = subject session.origin dir.name h ∧
+    guard ((toJson terminal).compress = text ∧ terminal.owner = ⟨h, session.origin, dir.name⟩ ∧
         readReference terminal.owner terminal.reference = some terminal.rows)
     return terminal
 
@@ -123,10 +121,10 @@ public def Session.classify (session : Session) (h : DispatchHandle) (expected :
   let text ← OptionT.mk (pure reply.toOption)
   let terminal ← OptionT.mk (session.retained h)
   guard (text = (toJson terminal).compress ∧ expected = terminal.reference)
-  let id := session.directory.identity (binding h)
+  let id := session.directory.identity h
   let fresh ← OptionT.lift (PublicationEvidence.capture session.target.config.nix session.target.client
     (scope id "completion") terminal.roots)
-  let _ ← OptionT.mk (pure (confirm (subject session.origin session.directory.name h) terminal session.target.client fresh))
+  let _ ← OptionT.mk (pure (confirm ⟨h, session.origin, session.directory.name⟩ terminal session.target.client fresh))
   return .succeeded terminal.reference
 
 /-- Reobserve the protected journal and committed bytes without asking the

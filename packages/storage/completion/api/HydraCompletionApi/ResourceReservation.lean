@@ -1,5 +1,6 @@
 module
 
+public import HydraCompletionApi.DispatchHandle
 public import HydraCompletionApi.Reserved
 public import Std.Data.ExtTreeMap
 
@@ -31,193 +32,140 @@ private theorem string_lt_of_compare_eq_lt {a b : String} (h : compare a b = .lt
     rw [h] at hge; cases hge
   exact Std.not_le.mp hnot
 
-private def insertUnique {α : Type} (key : α → String) (val : α → Nat)
-    (dupMsg : String) (raw : List α) (acc : Std.ExtTreeMap String Nat compare) :
-    Except String (Std.ExtTreeMap String Nat compare) :=
-  match raw with
-  | [] => .ok acc
-  | item :: rest =>
-    let k := key item
-    if acc.contains k then .error dupMsg
-    else insertUnique key val dupMsg rest (acc.insert k (val item))
+/-- Distinct row types share one representation, not a meaning: a limit and
+an allocation can never be interchanged in a canonical vector. -/
+public class Dimension (α : Type) where
+  name : α → String
+  value : α → Nat
+  row : String → Nat → α
+  roundtrip : ∀ a, row (name a) (value a) = a
+  value_row : ∀ k v, value (row k v) = v
+  name_row : ∀ k v, name (row k v) = k
+  description : String
+  requirement : String
 
-private def ofNamedArray {α : Type} (key : α → String) (val : α → Nat)
-    (dupMsg blankMsg : String) (raw : Array α) :
-    Except String { m : Std.ExtTreeMap String Nat compare // ∀ k ∈ m, (!k.trimAscii.isEmpty) = true } := do
-  let m ← insertUnique key val dupMsg raw.toList ∅
-  if h : m.keys.all (fun k => !k.trimAscii.isEmpty) = true then
-    return ⟨m, fun k hk => by
-      have hkm : k ∈ m.keys := by
-        rw [← Std.ExtTreeMap.map_fst_toList_eq_keys]
-        obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (Std.ExtTreeMap.mem_iff_isSome_getElem?.mp hk)
-        exact List.mem_map.mpr ⟨(k, v), Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some.mpr hv, rfl⟩
-      exact List.all_eq_true.mp h k hkm⟩
-  else
-    throw blankMsg
+public instance : Dimension Charge :=
+  ⟨Charge.name, Charge.units, Charge.mk, fun _ => rfl, fun _ _ => rfl, fun _ _ => rfl,
+    "resource demand", "resource demand requires"⟩
+public instance : Dimension Limit :=
+  ⟨Limit.name, Limit.maximum, Limit.mk, fun _ => rfl, fun _ _ => rfl, fun _ _ => rfl,
+    "resource limits", "resource limits require"⟩
 
-private theorem pairwise_lt_of_namedMap {α : Type} (mk : String → Nat → α) (name : α → String)
-    (hname : ∀ k v, name (mk k v) = k) (m : Std.ExtTreeMap String Nat compare) :
-    (m.toList.map (fun p => mk p.1 p.2)).Pairwise (fun a b => name a < name b) := by
-  have hord := Std.ExtTreeMap.ordered_keys_toList (t := m)
-  rw [List.pairwise_map]
-  exact hord.imp fun h => by
-    simp only [hname]
-    exact string_lt_of_compare_eq_lt h
-
-private theorem keys_nodup_of_namedMap {α : Type} (mk : String → Nat → α) (name : α → String)
-    (hname : ∀ k v, name (mk k v) = k) (m : Std.ExtTreeMap String Nat compare) :
-    ((m.toList.map (fun p => mk p.1 p.2)).map name).Nodup := by
-  have h := Std.ExtTreeMap.nodup_keys (t := m)
-  rw [List.map_map]
-  simpa [Function.comp_def, hname, Std.ExtTreeMap.map_fst_toList_eq_keys] using h
-
-private theorem nodup_of_namedMap {α : Type} (mk : String → Nat → α) (name : α → String)
-    (hname : ∀ k v, name (mk k v) = k) (m : Std.ExtTreeMap String Nat compare) :
-    (m.toList.map (fun p => mk p.1 p.2)).Nodup :=
-  List.Nodup.of_map name (keys_nodup_of_namedMap mk name hname m)
-
-/-- Canonical, strictly name-sorted, nonblank resource limits. -/
-public structure CanonicalLimits where
+/-- An ordered resource vector with unique, nonblank names. -/
+public structure Canonical (α : Type) where
   private mk ::
-  /-- Backing extensional ordered map from resource name to limit. -/
   map : Std.ExtTreeMap String Nat compare
-  /-- Every resource name is nonblank after ASCII trimming. -/
   nonblank : ∀ k ∈ map, (!k.trimAscii.isEmpty) = true
   deriving DecidableEq
 
-/-- Resource limits in strictly ascending resource-name order. -/
-@[expose] public def CanonicalLimits.entries (limits : CanonicalLimits) : Array Limit :=
-  (limits.map.toList.map (fun p => ⟨p.1, p.2⟩)).toArray
+namespace Canonical
 
-/-- Strict ascending order of resource names (implies uniqueness). -/
-public theorem CanonicalLimits.sorted (limits : CanonicalLimits) :
-    limits.entries.toList.Pairwise (fun a b => a.name < b.name) := by
-  simpa [entries] using pairwise_lt_of_namedMap Limit.mk Limit.name (fun _ _ => rfl) limits.map
+open Dimension
+open Std (ExtTreeMap)
+variable {α : Type} [d : Dimension α]
 
-/-- Canonical, strictly name-sorted, nonblank resource charges. -/
-public structure CanonicalCharges where
-  private mk ::
-  /-- Backing extensional ordered map from resource name to charge units. -/
-  map : Std.ExtTreeMap String Nat compare
-  /-- Every resource name is nonblank after ASCII trimming. -/
-  nonblank : ∀ k ∈ map, (!k.trimAscii.isEmpty) = true
-  deriving DecidableEq
+private def add (m : ExtTreeMap String Nat compare) (item : α) : Except String (ExtTreeMap String Nat compare) :=
+  let (seen, next) := m.containsThenInsertIfNew (name item) (value item)
+  if seen then .error s!"{d.requirement} distinct names" else .ok next
 
-/-- Resource charges in strictly ascending resource-name order. -/
-@[expose] public def CanonicalCharges.entries (charges : CanonicalCharges) : Array Charge :=
-  (charges.map.toList.map (fun p => ⟨p.1, p.2⟩)).toArray
+/-- Validate names once. Duplicates take precedence over blank names. -/
+public def ofArray (raw : Array α) : Except String (Canonical α) := do
+  let m ← raw.foldlM add ∅
+  if h : m.keys.all (fun k => !k.trimAscii.isEmpty) then
+    return ⟨m, fun k hk => List.all_eq_true.mp h k (ExtTreeMap.mem_keys.mpr hk)⟩
+  else throw s!"{d.requirement} nonblank names"
 
-/-- Strict ascending order of resource names (implies uniqueness). -/
-public theorem CanonicalCharges.sorted (charges : CanonicalCharges) :
-    charges.entries.toList.Pairwise (fun a b => a.name < b.name) := by
-  simpa [entries] using pairwise_lt_of_namedMap Charge.mk Charge.name (fun _ _ => rfl) charges.map
+private theorem keys_fold {xs : List α} {m result : ExtTreeMap String Nat compare}
+    (ok : xs.foldlM add m = .ok result) (k : String) :
+    k ∈ result ↔ k ∈ m ∨ ∃ x ∈ xs, name x = k := by
+  induction xs generalizing m with
+  | nil => cases ok; simp
+  | cons a xs ih =>
+    simp only [List.foldlM_cons, add, ExtTreeMap.containsThenInsertIfNew_fst,
+      ExtTreeMap.containsThenInsertIfNew_snd] at ok
+    split at ok
+    · contradiction
+    · rw [ih (m := m.insertIfNew (name a) (value a)) ok]
+      simp only [ExtTreeMap.mem_insertIfNew, List.mem_cons]
+      grind
 
-/-- Validate resource limits into canonical `Std.ExtTreeMap` form. Rejects blank or
-duplicate resource names. -/
-public def CanonicalLimits.ofArray (raw : Array Limit) : Except String CanonicalLimits := do
-  let ⟨m, h⟩ ← ofNamedArray (·.name) (·.maximum)
-    "resource limits require distinct names"
-    "resource limits require nonblank names" raw
-  return ⟨m, h⟩
+public theorem mem_ofArray {raw : Array α} {v : Canonical α} (ok : ofArray raw = .ok v) (k : String) :
+    k ∈ v.map ↔ ∃ x ∈ raw.toList, name x = k := by
+  unfold ofArray at ok
+  rw [← Array.foldlM_toList] at ok
+  cases h : raw.toList.foldlM add (∅ : ExtTreeMap String Nat compare) <;>
+    simp only [h, Bind.bind, Except.bind] at ok
+  · contradiction
+  · split at ok
+    · cases ok; simpa using keys_fold h k
+    · contradiction
 
-/-- Validate resource charges into canonical `Std.ExtTreeMap` form. Rejects blank or
-duplicate resource names. -/
-public def CanonicalCharges.ofArray (raw : Array Charge) : Except String CanonicalCharges := do
-  let ⟨m, h⟩ ← ofNamedArray (·.name) (·.units)
-    "resource demand requires distinct names"
-    "resource demand requires nonblank names" raw
-  return ⟨m, h⟩
+/-- Entries in strictly ascending name order, independently of insertion order. -/
+@[expose] public def entries (v : Canonical α) : Array α :=
+  (v.map.toList.map (fun p => row p.1 p.2)).toArray
 
-/-- Strict sorting implies all resource limits have distinct names. -/
-public theorem CanonicalLimits.names_nodup (limits : CanonicalLimits) :
-    (limits.entries.toList.map (·.name)).Nodup := by
-  simpa [entries] using keys_nodup_of_namedMap Limit.mk Limit.name (fun _ _ => rfl) limits.map
+public theorem sorted (v : Canonical α) :
+    v.entries.toList.Pairwise (fun a b => name a < name b) := by
+  simp only [entries, List.toList_toArray, List.pairwise_map, name_row]
+  exact (ExtTreeMap.ordered_keys_toList (t := v.map)).imp fun h => string_lt_of_compare_eq_lt h
 
-/-- Strict sorting implies all resource limit entries are distinct. -/
-public theorem CanonicalLimits.nodup (limits : CanonicalLimits) :
-    limits.entries.toList.Nodup := by
-  simpa [entries] using nodup_of_namedMap Limit.mk Limit.name (fun _ _ => rfl) limits.map
+public theorem names_nodup (v : Canonical α) :
+    (v.entries.toList.map name).Nodup := by
+  simpa [entries, Function.comp_def, name_row, ExtTreeMap.map_fst_toList_eq_keys] using
+    ExtTreeMap.nodup_keys (t := v.map)
 
-/-- Strict sorting implies all resource charges have distinct names. -/
-public theorem CanonicalCharges.names_nodup (charges : CanonicalCharges) :
-    (charges.entries.toList.map (·.name)).Nodup := by
-  simpa [entries] using keys_nodup_of_namedMap Charge.mk Charge.name (fun _ _ => rfl) charges.map
+public theorem nodup (v : Canonical α) : v.entries.toList.Nodup :=
+  List.Nodup.of_map name v.names_nodup
 
-/-- Strict sorting implies all resource charge entries are distinct. -/
-public theorem CanonicalCharges.nodup (charges : CanonicalCharges) :
-    charges.entries.toList.Nodup := by
-  simpa [entries] using nodup_of_namedMap Charge.mk Charge.name (fun _ _ => rfl) charges.map
+/-- Look up the original, optional quantity without collapsing zero and absence. -/
+public theorem find_charge (charges : Canonical Charge) (k : String) :
+    (charges.entries.toList.find? (·.name == k)).map (·.units) = charges.map[k]? := by
+  have pred : (fun p : String × Nat => p.1 == k) = (fun p => compare p.1 k == Ordering.eq) := by
+    funext p; exact Bool.eq_iff_iff.mpr (by simp)
+  simp only [entries, List.toList_toArray, List.find?_map, Function.comp_def]
+  change Option.map Charge.units (Option.map (fun p => Charge.mk p.1 p.2)
+    (charges.map.toList.find? fun p => p.1 == k)) = _
+  rw [pred]
+  cases hf : charges.map.toList.find? (fun p => compare p.1 k == Ordering.eq) with
+  | none => exact (ExtTreeMap.getElem?_eq_none (ExtTreeMap.find?_toList_eq_none_iff_not_mem.mp hf)).symm
+  | some p => exact (ExtTreeMap.find?_toList_eq_some_iff_getKey?_eq_some_and_getElem?_eq_some.mp hf).2.symm
 
-/-- Align canonical charges to canonical limits via `Std.ExtTreeMap` lookup.
-Missing resources produce `none` (distinct from `some 0`).
-Returns an error if any charge references a resource absent from `limits`. -/
-public def CanonicalCharges.alignTo (charges : CanonicalCharges) (limits : CanonicalLimits) :
-    Except String { out : Array (Option Nat) // out.size = limits.entries.size } :=
-  if charges.map.keys.all (fun k => limits.map.contains k) then
-    .ok ⟨limits.entries.map (fun l => charges.map[l.name]?), by simp⟩
-  else
-    .error "resource demand references unconfigured resource"
+/-- Validate limits and reject unconfigured charges. Preserve the caller's
+order, including for noncanonical input; `none` differs from `some 0`. -/
+public def alignTo (charges : Canonical Charge) (limits : Array Limit)
+    (unknown : String := "resource demand references unconfigured resource") :
+    Except String { out : Array (Option Nat) // out.size = limits.size } := do
+  let configured ← ofArray limits
+  unless charges.map.keys.all configured.map.contains do throw unknown
+  return ⟨limits.map (fun l => charges.map[l.name]?), by simp⟩
 
-/-- `alignTo` always produces one slot per configured limit. -/
-public theorem CanonicalCharges.alignTo_size (charges : CanonicalCharges) (limits : CanonicalLimits)
-    {out : { arr : Array (Option Nat) // arr.size = limits.entries.size }}
-    (_h : charges.alignTo limits = .ok out) :
-    out.val.size = limits.entries.size :=
-  out.property
+public theorem alignTo_size (charges : Canonical Charge) (limits : Array Limit) (unknown : String)
+    {out : { arr : Array (Option Nat) // arr.size = limits.size }}
+    (_h : charges.alignTo limits unknown = .ok out) : out.val.size = limits.size := out.property
 
-private theorem cmp_eq_beq (a b : String) : (compare a b == Ordering.eq) = (a == b) := by
-  apply Bool.eq_iff_iff.mpr
-  simp only [beq_iff_eq]
-  exact ⟨Std.LawfulEqOrd.eq_of_compare, fun h => h ▸ Std.ReflCmp.compare_self⟩
-
-private theorem find?_map_eq_getElem? (m : Std.ExtTreeMap String Nat compare) (k : String) :
-    ((m.toList.map (fun p => (⟨p.1, p.2⟩ : Charge))).find? (fun c => c.name == k)).map (·.units) =
-      m[k]? := by
-  have hpred : (fun p : String × Nat => (⟨p.1, p.2⟩ : Charge).name == k) =
-      (fun x : String × Nat => compare x.1 k == Ordering.eq) := by
-    funext p; exact (cmp_eq_beq p.1 k).symm
-  rw [List.find?_map, Function.comp_def, hpred]
-  cases hf : m.toList.find? (fun x : String × Nat => compare x.1 k == Ordering.eq) with
-  | none =>
-    simp only [Option.map_none]
-    have hnot : k ∉ m := (Std.ExtTreeMap.find?_toList_eq_none_iff_not_mem (t := m) (k := k)).mp hf
-    exact (Std.ExtTreeMap.getElem?_eq_none hnot).symm
-  | some p =>
-    simp only [Option.map_some]
-    have ⟨_, hval⟩ := (Std.ExtTreeMap.find?_toList_eq_some_iff_getKey?_eq_some_and_getElem?_eq_some
-      (t := m) (k := k) (k' := p.1) (v := p.2)).mp hf
-    exact hval.symm
-
-/-- Soundness specification for `CanonicalCharges.alignTo`: the returned array
-matches a name-keyed lookup over `charges` for every limit in `limits`, and
-every charge names a configured limit. -/
-public theorem CanonicalCharges.alignTo_spec (charges : CanonicalCharges) (limits : CanonicalLimits)
-    {out : { arr : Array (Option Nat) // arr.size = limits.entries.size }}
-    (h : charges.alignTo limits = .ok out) :
-    out.val.toList = limits.entries.toList.map
+public theorem alignTo_spec (charges : Canonical Charge) (limits : Array Limit) (unknown : String)
+    {out : { arr : Array (Option Nat) // arr.size = limits.size }}
+    (h : charges.alignTo limits unknown = .ok out) :
+    out.val.toList = limits.toList.map
         (fun l => (charges.entries.toList.find? (fun c => c.name == l.name)).map (·.units)) ∧
-      ∀ c ∈ charges.entries.toList, ∃ l ∈ limits.entries.toList, l.name = c.name := by
-  unfold CanonicalCharges.alignTo at h
-  split at h
-  · rename_i hsub
-    simp only [Except.ok.injEq] at h
-    subst h
-    refine ⟨?_, ?_⟩
-    · simp only [Array.toList_map, CanonicalCharges.entries]
-      exact List.map_congr_left fun l _ => (find?_map_eq_getElem? charges.map l.name).symm
-    · intro c hc
-      simp only [CanonicalCharges.entries, List.mem_map] at hc
-      obtain ⟨⟨k, v⟩, hmem, rfl⟩ := hc
-      have hk_mem : k ∈ charges.map.keys := by
-        rw [← Std.ExtTreeMap.map_fst_toList_eq_keys]
-        exact List.mem_map.mpr ⟨(k, v), hmem, rfl⟩
-      have hcont : limits.map.contains k = true := (List.all_eq_true.mp hsub) k hk_mem
-      have hlim_mem : k ∈ limits.map := (Std.ExtTreeMap.contains_iff_mem).mp hcont
-      obtain ⟨lv, hget⟩ := Option.isSome_iff_exists.mp (Std.ExtTreeMap.mem_iff_isSome_getElem?.mp hlim_mem)
-      refine ⟨⟨k, lv⟩, ?_, rfl⟩
-      simp only [CanonicalLimits.entries, List.mem_map]
-      exact ⟨(k, lv), (Std.ExtTreeMap.mem_toList_iff_getElem?_eq_some).mpr hget, rfl⟩
-  · simp at h
+      ∀ c ∈ charges.entries.toList, ∃ l ∈ limits.toList, l.name = c.name := by
+  unfold alignTo at h
+  cases hv : ofArray limits <;> simp only [hv, Bind.bind, Except.bind] at h
+  · contradiction
+  · split at h
+    · rename_i sub
+      cases h
+      refine ⟨by simp only [Array.toList_map, find_charge], ?_⟩
+      intro c hc
+      simp only [entries, List.toList_toArray, List.mem_map] at hc
+      obtain ⟨⟨k,v⟩, hmem, rfl⟩ := hc
+      apply (mem_ofArray hv k).mp
+      rw [ExtTreeMap.mem_iff_contains]
+      exact List.all_eq_true.mp sub k (by
+        rw [← ExtTreeMap.map_fst_toList_eq_keys]; exact List.mem_map.mpr ⟨(k,v),hmem,rfl⟩)
+    · contradiction
+
+end Canonical
 
 /-- The named capacity and currently charged load in an authority observation. -/
 public structure Load where
@@ -241,7 +189,7 @@ public structure Binding where
 effect monad `m` and the five type parameters of `ReservedStoreM`. -/
 public structure StoreM (m : Type → Type) (OperationId : Type := UInt64)
     (Claimant : Type := UInt64) (Descriptor : Type := String)
-    (Decision : Type := Outcome) (Read : Type := Observation) where
+    (Decision : Type := Outcome) (Read : Type := Observation Decision) where
   /-- Exact grant, dispatch, and settlement operations. Grant descriptors
   bind the work and demand. Each fresh grant checks all limits at commit. -/
   authority : ReservedStoreM m OperationId Claimant Descriptor Decision Read
@@ -251,21 +199,12 @@ public structure StoreM (m : Type → Type) (OperationId : Type := UInt64)
   while the supplied exact grant is still charged. This single snapshot
   includes a winner that has already resolved or settled. A missing result
   conveys no evidence of replacement or permission to act. -/
-  winnerWhileHeld : Key → GrantRecovery.Dispatch OperationId Claimant Descriptor →
+  winnerWhileHeld : Agent.ExecutionAuthority.Handle OperationId Claimant Descriptor →
     m (Option (GrantRecovery.Dispatch OperationId Claimant Descriptor))
 
 /-- IO-specialized named-capacity store over any `ReservedStore` decision/read pair. -/
-public abbrev StoreWith (OperationId : Type := UInt64) (Claimant : Type := UInt64)
-    (Descriptor : Type := String) (Decision : Type := Outcome) (Read : Type := Observation) :=
+public abbrev Store (OperationId : Type := UInt64) (Claimant : Type := UInt64)
+    (Descriptor : Type := String) (Decision : Type := Outcome) (Read : Type := Observation Decision) :=
   StoreM IO OperationId Claimant Descriptor Decision Read
-
-/-- Default status-only named-capacity store. -/
-public abbrev Store := StoreWith
-
-/-- Named-capacity store retaining exact success evidence references. -/
-public abbrev EvidenceStore (OperationId : Type := UInt64) (Claimant : Type := UInt64)
-    (Descriptor : Type := String) (Reference : Type := ByteArray) :=
-  StoreWith OperationId Claimant Descriptor (Evidenced.Decision Reference)
-    (Evidenced.Observation Reference)
 
 end Hydra.Completion.ResourceReservation

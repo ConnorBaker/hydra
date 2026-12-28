@@ -105,7 +105,7 @@ public theorem answered {x : S} {r : R} {q : Request S R} {s final}
     (path : (session x r q T).MTr (s, start) events (final, .answered (some a)))
     (fresh : start = .ready ∨ start = .uncertain) :
     a.subject = x ∧ a.reference = r ∧ final = (.active, some a.tag) ∧ Delivered q a ∧
-    (caller q (Supports (handle (T := T) x r) q)).MTr start.phase
+    (caller q (Supports (handle (T := T) x r))).MTr start.phase
       (events.filterMap id) (.answered (some a)) := by
   obtain ⟨⟨p, _ | tag⟩, _, done⟩ := delivered_at path fresh
   · cases done

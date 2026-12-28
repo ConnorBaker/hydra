@@ -147,36 +147,7 @@ public theorem native_historical_output_to_store
       ∃ (r : Matched (p, n) token force),
         NativeAttribution.TriggerHistory initial old wake p n token epoch force replayed id s b c
           (RemoteService.readRun service) r detail (· = t) ∧
-        (∃ all observed v w,
-          (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
-          (all.filter (·.1.origin.attempt == r.val.attempt)).size = detail.run.builds.size ∧
-          ∀ (i : Nat) (build : Jobset.Build), detail.run.builds[i]? = some build →
-            ∃ row, NativeAttribution.AttributedRow service observed all r.val i build row ∧
-              ∀ info path, build.publication = some info → build.outputPath = some path →
-                ∃ x y store pub result live bytes,
-                  RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y ∧
-                  NativeAttribution.PublishedRead pool scope row.1 row.2 build info path
-                    x y store pub result live bytes ∧
-                  ∃ registry tag u v z stdout after,
-                    (NativeWorker.Publication.destination pub).targets result registry
-                      live.retained.handle.key ∧
-                    result.receipt.result.storeDir = registry.storeDir.toString ∧
-                    Command registry.nix registry.client #["store", "verify", "--stdin"]
-                      (some (String.intercalate "\n"
-                        (live.retained.observation.table.toList.map Prod.fst) ++ "\n"))
-                      stdout u v ∧
-                    Query registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
-                      #[result.receipt.result.artifact] after v z ∧
-                    sameObservation live.retained.observation.table after = true ∧
-                    ∀ receiver : DestinationObservation Artifact String,
-                      (∀ address entry, after[address]? = some entry →
-                        receiver.resolve address = some (entry.artifact address) ∧
-                        receiver.references (entry.artifact address) = {a | a ∈ entry.references}) →
-                      (∀ address ∈ live.retained.observation.table.toList.map Prod.fst,
-                        ∀ artifact, receiver.resolve address = some artifact →
-                          artifact ∈ receiver.accepted) →
-                      AddressedClosure.usable receiver.references receiver.resolve receiver.accepted
-                        {result.receipt.result.artifact}) ∧
+        NativeAttribution.HistoricalRows service pool scope r.val detail.run.builds ∧
         (∀ {Fact : Type*}
           {evaluation : Jobset.EvaluationStatus}
           {accounting : DurableEvaluator.Accounting}
@@ -197,36 +168,12 @@ public theorem native_historical_output_to_store
           (_ : ∀ nm, Protocol.JointObservation.Delivered Joint.check (query nm) (receiving nm))
           {destView : DestinationObservation Artifact String}
           (_ : ∀ nm, Coherent (receiving nm).table destView.references destView.resolve destView.accepted),
-          let chosen := fun nm => (query nm).selected.result.output
-          let names := fun nm => ((PublicationReads.request r.val nm (job nm)).names : Set String)
-          let rows := fun nm => detail.run.builds.toList.filter (·.selection.name == nm)
-          let original : InputObservation Nat String (Array String) :=
-            ⟨r.val.attempt.invocation.toNat, r.val.binding.source, r.val.binding.arguments⟩
-          AddressedClosure.usable destView.references destView.resolve destView.accepted
-            (⋃ nm, Set.range (chosen nm)) ∧
-          (∀ (nm : PublicationReads.registeredJobs r.val) (k : names nm.val),
-            destView.resolve (chosen nm k).path = some (chosen nm k) ∧
-            ∀ drv path, (∃ b ∈ rows nm.val, b.selection.output = k.val ∧
-              b.derivationPath = drv ∧ b.outputPath = path) ↔
-              drv = (job nm.val).drvPath ∧ path = some (chosen nm k).path) ∧
-          ∀ (inventory : Set (List String)) (fatal : List String → Iets.Diagnostic → Prop)
-            (allowed : InputObservation Nat String (Array String) → Iets.Job →
-              Demand Fact (Interpretation String String Artifact)) (facts : Set Fact),
-            chosen ∈ (Release.published hist r.val.attempt res inventory fatal allowed Iets.Job.drvPath
-              (fun _ => none) (fun _ => []) names destView facts recorded).eligible
-                (PublicationReads.registeredJobs r.val) ↔
-              (↑(PublicationReads.registeredJobs r.val) : Set (List String)) = inventory ∧
-              (∀ name d, res.discovery.report name = some (.error d) → ¬ fatal name d) ∧
-              ∀ nm : PublicationReads.registeredJobs r.val, ∃ i ∈ allowed original (job nm.val) facts,
-                ∀ b ∈ rows nm.val,
-                  i.output (job nm.val).drvPath b.selection.output = b.outputPath.bind destView.resolve) := by
+          PublicationReads.RunEligibility Fact r.val detail.run.builds recorded job query destView) := by
   obtain ⟨canonical, detail, hp, hn, he, hid, hpay, r, th, attribution⟩ :=
     NativeAttribution.historical_publication start uses decoded submitted covered serving
       opened page route direct unreserved worker dynamic sameId returned
-  refine ⟨canonical, detail, hp, hn, he, hid, hpay, r, th, attribution, ?_⟩
-  intro Fact evaluation accounting message success hist res recorded srcEq job regMember
-    transcript origin receiving query checked delivered destView coherent
-  exact PublicationReads.run_eligible_iff success recorded srcEq job regMember query checked delivered coherent
+  exact ⟨canonical, detail, hp, hn, he, hid, hpay, r, th, attribution,
+    fun {_ _ _ _} => PublicationReads.run_eligible_iff⟩
 
 /-- Covering publication reads across further membership records hold exactly
 when the source matches, one admitted interpretation supplies every reply, and

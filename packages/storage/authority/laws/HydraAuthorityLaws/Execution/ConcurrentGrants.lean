@@ -246,16 +246,16 @@ section Completion
 open Hydra.Completion
 open GrantRecovery (Request Receipt State)
 
-variable {Op Worker Work : Type*} [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
-  {key : Key} {op : Op} {req : Request Worker Work} {receipt : Receipt}
+variable {Op Worker Work Decision : Type*} [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
+  [DecidableEq Decision] {key : Key} {op : Op} {req : Request Worker Work} {receipt : Receipt}
 
 /-- Completion commands use the same sequential interpretation as recovery. -/
-public abbrev completion (state : State Op Worker Work) (cmd : Journal.Command Op Worker Work) :=
+public abbrev completion (state : State Op Worker Work Decision) (cmd : Journal.Command Op Worker Work Decision) :=
   cmd.run state
 
-private theorem recorded_in_log (journal : Journal Op Worker Work)
+private theorem recorded_in_log (journal : Journal Op Worker Work Decision)
     (recorded : journal.recover.records (key, op) = some ⟨req, receipt⟩) :
-    Journal.CommandOf.grant key op req ∈ journal := by
+    Journal.Command.grant key op req ∈ journal := by
   induction journal using List.reverseRecOn with
   | nil => contradiction
   | append_singleton prior cmd ih =>
@@ -266,12 +266,12 @@ private theorem recorded_in_log (journal : Journal Op Worker Work)
     cases cmd with
     | reserve => exact .inl (ih next)
     | resolve =>
-      refine .inl (ih ?_); simp only [Journal.CommandOf.run, GrantRecovery.StateOf.resolve] at next
+      refine .inl (ih ?_); simp only [Journal.Command.run, GrantRecovery.State.resolve] at next
       split at next <;> [exact next; (split at next <;> exact next)]
     | grant k o r =>
-      simp only [Journal.CommandOf.run, GrantRecovery.StateOf.grant] at next
+      simp only [Journal.Command.run, GrantRecovery.State.grant] at next
       split at next <;> try exact .inl (ih next)
-      simp only [Prod.map, id_eq, GrantRecovery.StateOf.remember, Semantics.WithReceipts.updateKey] at next
+      simp only [Prod.map, id_eq, GrantRecovery.State.remember, Semantics.WithReceipts.updateKey] at next
       split at next <;> try exact .inl (ih next)
       rename_i same; obtain ⟨rfl, rfl⟩ := Prod.mk.inj same; cases next; exact .inr (List.mem_singleton_self _)
 
@@ -279,20 +279,13 @@ private theorem recorded_in_log (journal : Journal Op Worker Work)
 grant invocation with that generation, operation, claimant and descriptor.
 Conflicts and claimant mismatches are insufficient. -/
 public theorem receipt_invoked
-    {calls : List (Invocation (Journal.Command Op Worker Work) Journal.Reply)}
-    {journal : Journal Op Worker Work}
+    {calls : List (Invocation (Journal.Command Op Worker Work Decision) Journal.Reply)}
+    {journal : Journal Op Worker Work Decision}
     (h : Explains completion .empty calls journal)
     (seen : journal.recover.lookupGrantReceipt key op req = some (.recorded receipt)) :
     ∃ i ∈ calls, i.call = .grant key op req := by
   apply List.mem_map.mp; apply (Explains.bounds h).2.subset; apply recorded_in_log (receipt := receipt)
-  simp only [GrantRecovery.StateOf.lookupGrantReceipt, Option.map_eq_some_iff] at seen
-  obtain ⟨⟨request, result⟩, stored, classification⟩ := seen
-  unfold GrantRecovery.Record.classify at classification
-  split at classification
-  · contradiction
-  · split at classification
-    · cases classification; subst req; exact stored
-    · contradiction
+  exact GrantRecovery.State.record_of_lookup seen
 
 end Completion
 end Hydra.InvocationHistory

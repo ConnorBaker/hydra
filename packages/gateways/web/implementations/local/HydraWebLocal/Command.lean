@@ -41,7 +41,7 @@ def directConfig (config supplied : Json) : IO Jobsets.Config := do
   IO.ofExcept (fromJson? (config.setObjVal! "tools" (Json.obj tools)))
 
 private def serve (terminate interrupt : Signal.Waiter) (port : UInt16)
-    (attempts : Option Hydra.Jobset.AttemptLogs.Reader) (routes : Option Http.Routes) (service : Jobsets.Service) : IO Bool :=
+    (attempts : Option Hydra.Jobset.AttemptLogs.Reader) (routes : Option Http.Routes) (service : Hydra.Jobset.Service) : IO Bool :=
   Http.withServer service port (attempts := attempts) (routes := routes) fun server =>
     (Selectable.one #[
       .case server.waitShutdownSelector fun () => pure false,
@@ -67,7 +67,7 @@ def run (usage : String) (readConfig : Json → IO α)
 
 /-- Serve a configured jobset service on the requested IPv4 loopback port. -/
 def listen (usage : String) (readConfig : Json → IO α)
-    (withService : α → (Jobsets.Service → IO Bool) → IO Bool) (args : List String)
+    (withService : α → (Hydra.Jobset.Service → IO Bool) → IO Bool) (args : List String)
     (attempts : Option Hydra.Jobset.AttemptLogs.Reader := none)
     (routes : α → Option Http.Routes := fun _ => none) : IO Unit :=
   Hydra.Cli.dispatchUnit usage

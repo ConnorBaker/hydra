@@ -324,6 +324,31 @@ private def observe (config : Config) (history scope : String) (target : Target)
   last.set (some now)
   return view
 
+private def setWorker (config : Config) (history scope : String) (target : Target)
+    (exe : System.FilePath) (args : Array String) (last : IO.Ref (Option Observation))
+    (pending : IO.Ref (Option (String × Observation))) (epoch : Option Nat)
+    (claimant : UInt64) (version : String) (desired : Bool) : IO Unit := do
+  let resource := "deployment/" ++ target.name
+  let some before ← last.swap none | throw (IO.userError "missing worker observation")
+  unless target.claimant == claimant && before.view.version == version do
+    throw (IO.userError "wrong claimant or worker resourceVersion")
+  let rotate := desired && !before.view.desired
+  let revision ← if rotate then do
+    unless before.current do throw (IO.userError "worker drain not yet observed")
+    let pods ← IO.ofExcept (inventory (← selected exe args target "pods") false)
+    unless pods.isEmpty do throw (IO.userError "worker Pods still present")
+    pure (activationRevision before.generation)
+  else do
+    let nonce := Hydra.Hex.encode (← IO.getRandomBytes 16)
+    pure (if before.activation.isSome then activePrefix ++ nonce else nonce)
+  let planned := planPatch target version before.view.desired desired before.activation revision
+  let json ← invoke exe args #["patch", resource, "--type=merge", "-p", planned.body.compress]
+  let ack ← IO.ofExcept (inspect config history scope target json (some planned.revision) epoch)
+  unless ack.view.version != version && ack.view.desired == desired &&
+      ack.activation == planned.expectedActivation && ack.generation ≥ before.generation do
+    throw (IO.userError "unconfirmed worker Deployment change")
+  if desired then pending.set (some (planned.revision, ack))
+
 /-- Serialize calls for this claimant. Match the previous observation by
 version. Activation from zero requires a current drain and an empty Pod
 list. Only that transition changes the template. Keep fencing delayed
@@ -332,31 +357,11 @@ private def providerFor (epoch : Option Nat) (config : Config) (history scope : 
   let (exe, args) ← IO.ofExcept config.client
   unless validName target.name && !target.uid.trimAscii.isEmpty do
     throw (IO.userError "invalid worker name or UID")
-  let resource := "deployment/" ++ target.name
   let last ← IO.mkRef (none : Option Observation)
   let pending ← IO.mkRef (none : Option (String × Observation))
   return {
     observe := fun claimant => observe config history scope target exe args last pending claimant epoch
-    set := fun claimant version desired => do
-      let some before ← last.swap none | throw (IO.userError "missing worker observation")
-      unless target.claimant == claimant && before.view.version == version do
-        throw (IO.userError "wrong claimant or worker resourceVersion")
-      let rotate := desired && !before.view.desired
-      let revision ← if rotate then do
-        unless before.current do throw (IO.userError "worker drain not yet observed")
-        let pods ← IO.ofExcept (inventory (← selected exe args target "pods") false)
-        unless pods.isEmpty do throw (IO.userError "worker Pods still present")
-        pure (activationRevision before.generation)
-      else do
-        let nonce := Hydra.Hex.encode (← IO.getRandomBytes 16)
-        pure (if before.activation.isSome then activePrefix ++ nonce else nonce)
-      let planned := planPatch target version before.view.desired desired before.activation revision
-      let json ← invoke exe args #["patch", resource, "--type=merge", "-p", planned.body.compress]
-      let ack ← IO.ofExcept (inspect config history scope target json (some planned.revision) epoch)
-      unless ack.view.version != version && ack.view.desired == desired &&
-          ack.activation == planned.expectedActivation && ack.generation ≥ before.generation do
-        throw (IO.userError "unconfirmed worker Deployment change")
-      if desired then pending.set (some (planned.revision, ack)) }
+    set := setWorker config history scope target exe args last pending epoch }
 
 /-- A single externally serialized writer. Stop it before switching to takeover. -/
 public def provider (config : Config) (history scope : String) (target : Target) : IO Provider :=

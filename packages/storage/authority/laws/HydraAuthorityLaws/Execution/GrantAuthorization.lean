@@ -202,12 +202,12 @@ variable [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Claim] [Dec
 private theorem dispatch_other_key (s : S) (call other : Call) (different : call.key ≠ other.key) :
     (s.completion.grant other.key other.operation other.request).2.pendingDispatch call.key = s.completion.pendingDispatch call.key := by
   cases fresh : s.completion.records (other.key, other.operation) with
-  | some _ => simp [GrantRecovery.StateOf.grant, fresh]
+  | some _ => simp [GrantRecovery.State.grant, fresh]
   | none =>
     have auth := GrantRecovery.State.authority_assign_entry s.completion.authority other.key call.key other.request.expected
     have pairs : ∀ op, (call.key, op) ≠ (other.key, other.operation) := fun _ h => different (congrArg Prod.fst h)
-    simp [GrantRecovery.StateOf.grant, fresh, GrantRecovery.StateOf.remember, Prod.map, GrantRecovery.StateOf.pendingDispatch,
-      GrantRecovery.StateOf.currentRecord, auth, Semantics.WithReceipts.updateKey, pairs, ite_apply, different]
+    simp [GrantRecovery.State.grant, fresh, GrantRecovery.State.remember, Prod.map, GrantRecovery.State.pendingDispatch,
+      GrantRecovery.State.currentRecord, auth, Semantics.WithReceipts.updateKey, pairs, ite_apply, different]
 
 section StepLaws
 
@@ -409,20 +409,20 @@ private theorem available_iff {ledger : State Op WorkerId Descriptor} (path : Re
     (held : Key → Authorized.Assignment → Bool) (k : Key) (w : Dispatch Op WorkerId Descriptor) :
     available ledger held k = some w ↔ ledger.pendingDispatch k = some w ∧ held k w.assignment = true := by
   cases authority : ledger.authority k with
-  | unknown | terminal => simp [available, Authorized.StateOf.read, Authorized.StateOf.history, HistoryOf.read, authority, Authorized.EntryOf.observe, StateOf.pendingDispatch]
+  | unknown | terminal => simp [available, Authorized.State.read, Authorized.State.history, History.read, authority, Authorized.Entry.observe, State.pendingDispatch]
   | pending current =>
     cases row : ledger.currentRecord k with
-    | none => simp [available, row, StateOf.pendingDispatch]
+    | none => simp [available, row, State.pendingDispatch]
     | some pair =>
       obtain ⟨op, req, receipt⟩ := pair
       cases receipt with
-      | rejected => cases current <;> simp [available, row, StateOf.pendingDispatch, authority]
+      | rejected => cases current <;> simp [available, row, State.pendingDispatch, authority]
       | granted a =>
         have stamp := (State.assigned_iff path k a).mpr (by
-          unfold State.currentRecord StateOf.currentRecord at row; split at row; · contradiction
+          unfold State.currentRecord at row; split at row; · contradiction
           next found => simp at row; exact ⟨_, _, found, row.1⟩)
-        simp [authority, Authorized.EntryOf.assignment] at stamp; subst current
-        simp [available, Authorized.StateOf.read, Authorized.StateOf.history, HistoryOf.read, authority, Authorized.EntryOf.observe, row, StateOf.pendingDispatch]
+        simp [authority, Authorized.Entry.assignment] at stamp; subst current
+        simp [available, Authorized.State.read, Authorized.State.history, History.read, authority, Authorized.Entry.observe, row, State.pendingDispatch]
         exact ⟨by rintro ⟨h, rfl⟩; exact ⟨rfl, h⟩, by rintro ⟨rfl, h⟩; exact ⟨h, rfl⟩⟩
 
 /-- Exactly the latest pending assignment while its own hold is live.

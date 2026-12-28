@@ -138,10 +138,8 @@ private theorem origin {shown : DurableService.Displayed run}
     all_goals split at h; all_goals simp only [pure_bind] at h
     case' some.none.isFalse => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   all_goals
-    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-    obtain ⟨_, _, second, h⟩ := EIO.bind_ok h
-    obtain ⟨_, _, third, h⟩ := EIO.bind_ok h
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h; cases hEq
+    peel_eio at h
+    obtain ⟨_, _, _, _, _, second, _, third, hEq⟩ := h; cases hEq
     obtain ⟨raw, original, result⟩ := (enrich_rows (EIO.lift_BaseIO_ok third)).2 index build row
     obtain ⟨p, _, _, deferred, finished⟩ := Hydra.WP.Array.mapM_EIO_getElem? second original
     obtain ⟨⟨intent, key⟩, _, _, entry, checked⟩ := Hydra.WP.Array.mapM_EIO_getElem? first deferred; simp at entry
@@ -249,7 +247,7 @@ private theorem reflected {key : Key} {op : UInt64} {request : GrantRecovery.Req
     (hit : store.lookupGrantReceipt key op request s = .ok (some (.recorded (.granted n))) t) :
     cut.records (key, op) = some ⟨request, .granted n⟩ :=
   let ⟨_, steps, observed⟩ := faithful _ _ _ _ _ hit
-  EvaluationEnrollment.recorded (GrantRecovery.State.lookupGrantReceipt_survives_steps steps key op request observed)
+  GrantRecovery.State.record_of_lookup (GrantRecovery.State.lookupGrantReceipt_survives_steps steps key op request observed)
 private theorem Assigned.recorded {cut : Ledger} (chosen : Assigned cfg store reports run raw grant selected s t)
     (historical : Faithful store (attemptKey run) (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut)) :
     ∃ roster request, NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧

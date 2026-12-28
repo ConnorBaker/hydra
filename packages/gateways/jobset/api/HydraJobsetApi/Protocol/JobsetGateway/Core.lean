@@ -8,26 +8,7 @@ HTTP gateway and its session semantics. -/
 
 namespace Hydra.Protocol.JobsetGateway
 
-open Hydra.Jobset (Command Summary Operations StepSummary CatalogQuery CatalogResult
-  LogKey LogObservation Detail History HistoryResult HistoryCursor JobResult RunDetail
-  TriggerResult Restart RestartResult ParityQuery ParityResponse ParityControl ParityControlResult Service)
-
-/-- Check a returned page against the scoped request. Only a continuation
-can report that the original upper bound has expired. -/
-public def pageMatches (p n : String) (cursor : Option HistoryCursor) (limit : Nat) :
-    HistoryResult → Bool
-  | .unknown => true
-  | .expired => cursor.isSome
-  | .page page => page.project == p && page.name == n && page.valid cursor limit
-
-/-- A job page preserves the segmented name as well as the enclosing
-jobset and page request. No output is chosen by this lookup. -/
-public def jobPageMatches (p n : String) (job : List String) (cursor : Option HistoryCursor)
-    (limit : Nat) : JobResult → Bool
-  | .unknown => true
-  | .expired => cursor.isSome
-  | .page page => page.history.project == p && page.history.name == n &&
-      page.job == job && page.valid cursor limit
+open Hydra.Jobset
 
 /-- An exact read requires a matching retained binding, independently of the
 provider's reply. Never fall back to a derivation log when an attempt was requested. -/
@@ -76,116 +57,104 @@ public structure DetailCapabilities where
 public def detailCapabilities (service : Service) : DetailCapabilities :=
   ⟨service.logsEnabled, service.restart.isSome⟩
 
-/-- The result type of a successful observation. An absent detail applies to
-the requested key. Any present detail identifies that exact key. A present jobset
-advertises log and restart support. A present run advertises log support. -/
-public abbrev Reply : Command → Type
-  | .list => Array Summary
-  | .operations => Operations
-  | .steps => Array StepSummary
-  | .catalog query => { r : CatalogResult // catalogMatches query r }
-  | .log key => Option { log : LogObservation // logMatches key log }
-  | .read project name =>
-    Option ({ detail : Detail // detail.project = project ∧ detail.name = name } × DetailCapabilities)
-  | .history p n => Option { h : History // h.project = p ∧ h.name = n }
-  | .historyPage p n cursor limit => { r : HistoryResult // pageMatches p n cursor limit r }
-  | .jobPage p n job cursor limit => { r : JobResult // jobPageMatches p n job cursor limit r }
-  | .run p n epoch id => Option ({ d : RunDetail // d.project = p ∧ d.name = n ∧
-      d.epoch = epoch ∧ d.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true ∧ d.validParent } × Bool)
-  | .trigger _ _ _ _ => TriggerResult
-  | .lookupTrigger _ _ _ _ => Option TriggerResult
-  | .restart .. => RestartResult
-  | .parityQuery query => { r : ParityResponse // query.matchesResponse r }
-  | .parityControl _ => ParityControlResult
+/-- Each decoded operation selects its action, service response, and the evidence
+required to expose it. Only errors force diagnostic text; never print tokens. -/
+public structure Operation where
+  Raw : Type
+  Checked : Type
+  invoke : Service → IO Raw
+  check : DetailCapabilities → Raw → Option Checked
+  describe : Bool → String
+  rejection : Raw → String := fun _ => "correlation_mismatch"
 
-/-- The observable result of a call when the authority sends a reply. -/
+@[expose] public section
+
+namespace Operation
+
+@[reducible] def direct (describe : Bool → String) (invoke : Service → IO α)
+    (accept : α → Bool := fun _ => true) (reason := "correlation_mismatch") : Operation :=
+  ⟨α, α, invoke, fun _ x => if accept x then some x else none, describe, fun _ => reason⟩
+
+@[reducible] def verified (describe : Bool → String) (invoke : Service → IO α) (accept : α → Bool) : Operation :=
+  { Raw := α, Checked := { x // accept x }, invoke, describe
+    check := fun _ x => if h : accept x then some ⟨x, h⟩ else none }
+
+/-- Absence is a successful observation. Only a present, mismatched key fails. -/
+@[reducible] def lookup (describe : Bool → String) (invoke : Service → IO (Option α))
+    (valid : α → Prop) [DecidablePred valid]
+    (decorate : DetailCapabilities → { x // valid x } → β)
+    (reason : α → String := fun _ => "correlation_mismatch") : Operation :=
+  ⟨Option α, Option β, invoke, fun caps => Option.mapM fun x =>
+    if h : valid x then some (decorate caps ⟨x, h⟩) else none,
+    describe, fun x => x.elim "correlation_mismatch" reason⟩
+
+/-- Only a continuation may expire. A successful page preserves the scope,
+upper bound, and (for a job) the exact attribute path, not just an output. -/
+@[reducible] def page (describe : Bool → String) (invoke : Service → IO (PageResult α))
+    (cursor : Option HistoryCursor) (valid : α → Bool) : Operation :=
+  verified describe invoke fun | .unknown => true | .expired => cursor.isSome | .page x => valid x
+
+def scope (p n : String) (verbose : Bool) : String :=
+  if verbose then s!"project={p} jobset={n}" else s!"{p}/{n}"
+
+def mismatch (p n project name : String) (fallback := "correlation_mismatch") : String :=
+  if project != p then "project_mismatch" else if name != n then "jobset_mismatch" else fallback
+
+end Operation
+
+open Operation in
+/-- One interpretation for HTTP, scoped forwarding and session traces. -/
+@[reducible] def operation : Command → Operation
+  | .list => direct (fun _ => "list") (·.list)
+  | .operations => direct (fun _ => "operations") (·.operations)
+  | .steps => direct (fun _ => "steps") (·.steps)
+  | .catalog query => verified (fun v => if v then "catalog" else s!"catalog limit={query.limit}") (·.catalog query) (catalogMatches query)
+  | .log k => lookup (fun v => s!"log {scope k.project k.name v} epoch={k.epoch} id={k.id}")
+      (·.log k) (fun x => logMatches k x) (fun _ => id)
+  | .read p n => lookup (fun v => s!"read {scope p n v}") (·.read p n)
+      (fun d => d.project = p ∧ d.name = n) (fun caps d => (d, caps))
+      (fun d => mismatch p n d.project d.name)
+  | .history p n => lookup (fun v => s!"history {scope p n v}") (·.history p n)
+      (fun h => h.project = p ∧ h.name = n) (fun _ => id) (fun h => mismatch p n h.project h.name)
+  | .historyPage p n cursor limit => page (fun v => s!"historyPage {scope p n v} limit={limit}")
+      (·.historyPage p n cursor limit) cursor fun h => h.project == p && h.name == n && h.valid cursor limit
+  | .jobPage p n job cursor limit => page (fun v => s!"jobPage {scope p n v} limit={limit}")
+      (·.jobPage p n job cursor limit) cursor fun j =>
+        j.history.project == p && j.history.name == n && j.job == job && j.valid cursor limit
+  | .run p n e i => lookup (fun v => s!"run {scope p n v} epoch={e} id={i}") (·.run p n e i)
+      (RunDetail.corresponds p n e i) (fun caps d => (d, caps.logsEnabled))
+      (fun d => mismatch p n d.project d.name <|
+        if d.epoch != e then "epoch_mismatch" else if d.run.id != i then "run_id_mismatch"
+        else if e.trimAscii.isEmpty then "blank_epoch" else if !d.validParent then "invalid_parent"
+        else "correlation_mismatch")
+  | .trigger p n f token =>
+    direct (fun v => s!"trigger {scope p n v} force={f}" ++ if v then s!" hasTriggerId={token.isSome}" else "")
+      (fun s => s.trigger p n f token) (fun
+        | .registered _ _ epoch => token.any (fun k => !k.trimAscii.isEmpty) && epoch.all (fun e => !e.trimAscii.isEmpty)
+        | _ => true) "missing_trigger_identity"
+  | .lookupTrigger p n token force =>
+    direct (fun v => s!"lookupTrigger {scope p n v}") (fun s => s.lookupTrigger p n token force) (fun
+      | some (.registered _ replayed epoch) =>
+        !token.trimAscii.isEmpty && replayed && epoch.all (fun e => !e.trimAscii.isEmpty)
+      | _ => true) "invalid_lookup_trigger_reply"
+  | .restart p n token r =>
+    direct (fun v => s!"restart {scope p n v} " ++ if v then s!"parentEpoch={r.epoch} parentId={r.runId}"
+        else s!"parent={r.epoch}/{r.runId}") (fun s => s.restart.elim (pure .conflict) (· p n token r)) (fun
+      | .registered i e _ => !token.trimAscii.isEmpty && r.valid && r.runId < i && i < UInt64.size &&
+          !e.trimAscii.isEmpty && e != r.epoch
+      | _ => true) "invalid_restart_reply"
+  | .parityQuery q => verified (fun _ => "parityQuery") (·.parityQuery q) q.matchesResponse
+  | .parityControl ctrl => direct (fun _ => "parityControl") (·.parityControl ctrl)
+
+end
+
+/-- A reply stays indexed by the complete request even when payload types coincide. -/
 public inductive Result (command : Command) where
-  /-- The authority returned an observation of the requested operation. -/
-  | observed (reply : Reply command)
-  /-- The authority could not return an observation of the operation. -/
+  | observed (reply : (operation command).Checked)
   | unavailable
 
-/-- Check a service read before exposing it. A wrong key is a service failure,
-distinct from a successful lookup of an absent key. -/
-public def checkedRead (capabilities : DetailCapabilities) (project name : String)
-    (answer : Option Detail) : Result (.read project name) :=
-  match answer with
-  | none => .observed none
-  | some detail =>
-    if h : detail.project = project ∧ detail.name = name then .observed (some (⟨detail, h⟩, capabilities))
-    else .unavailable
-
-/-- A history is scoped by the two requested names. The service supplies
-the order and retention of its entries. -/
-public def checkedHistory (p n : String) (answer : Option History) : Result (.history p n) :=
-  match answer with
-  | none => .observed none
-  | some history =>
-    if h : history.project = p ∧ history.name = n then .observed (some ⟨history, h⟩)
-    else .unavailable
-
-/-- Reusing a numeric identifier in another history cannot satisfy a run lookup. -/
-public def checkedRun (enabled : Bool) (p n epoch : String) (id : Nat) (answer : Option RunDetail) :
-    Result (.run p n epoch id) :=
-  match answer with
-  | none => .observed none
-  | some detail =>
-    if h : detail.project = p ∧ detail.name = n ∧ detail.epoch = epoch ∧
-        detail.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true ∧ detail.validParent then
-      .observed (some (⟨detail, h⟩, enabled))
-    else .unavailable
-
-/-- A durable registration or replay requires an explicit occurrence identity.
-The service remains responsible for the actual durable binding. -/
-public def checkedTrigger (project name : String) (force : Bool) (identity : Option String)
-    (answer : TriggerResult) : Result (.trigger project name force identity) :=
-  match answer with
-  | .registered run replayed epoch =>
-    if identity.any (fun id => !id.trimAscii.isEmpty) && epoch.all (fun e => !e.trimAscii.isEmpty) then
-      .observed (.registered run replayed epoch)
-    else .unavailable
-  | other => .observed other
-
-/-- A read-only trigger lookup preserves absence and accepts only a nonblank
-identity, replay flag, and nonblank optional epoch. -/
-public def checkedLookupTrigger (project name triggerId : String) (force : Option Bool)
-    (answer : Option TriggerResult) : Result (.lookupTrigger project name triggerId force) :=
-  match answer with
-  | none => .observed none
-  | some (.registered run replayed epoch) =>
-    if !triggerId.trimAscii.isEmpty && replayed && epoch.all (fun e => !e.trimAscii.isEmpty) then
-      .observed (some (.registered run replayed epoch))
-    else .unavailable
-  | some other => .observed (some other)
-
-/-- Service response before correlating a detail with the requested key. -/
-public abbrev ServiceReply : Command → Type
-  | .list => Array Summary
-  | .operations => Operations
-  | .steps => Array StepSummary
-  | .catalog .. => CatalogResult
-  | .log .. => Option LogObservation
-  | .read .. => Option Detail
-  | .history .. => Option History
-  | .historyPage .. => HistoryResult
-  | .jobPage .. => JobResult
-  | .run .. => Option RunDetail
-  | .trigger .. => TriggerResult
-  | .lookupTrigger .. => Option TriggerResult
-  | .restart .. => RestartResult
-  | .parityQuery .. => ParityResponse
-  | .parityControl .. => ParityControlResult
-
-/-- A restart can acknowledge only a durable, distinct invocation. -/
-public def checkedRestart (project name token : String) (request : Restart)
-    (answer : RestartResult) : Result (.restart project name token request) :=
-  match answer with
-  | .registered run epoch replayed =>
-    if !token.trimAscii.isEmpty && request.valid && request.runId < run && run < UInt64.size &&
-        !epoch.trimAscii.isEmpty && epoch != request.epoch then
-      .observed (.registered run epoch replayed)
-    else .unavailable
-  | other => .observed other
+public def checkReply (caps : DetailCapabilities) (c : Command) (raw : (operation c).Raw) : Result c :=
+  ((operation c).check caps raw).elim .unavailable .observed
 
 /-- A registration checked at the original restart command. A replay
 selects the same kind of follow-up as a fresh acceptance. -/
@@ -197,12 +166,12 @@ public structure RestartAcceptance (p n token : String) (parent : Restart) (answ
   /-- Whether this reply recovered a prior registration. -/
   replayed : Bool
   /-- The gateway checked the answer at this parent and occurrence. -/
-  accepted : checkedRestart p n token parent answer = .observed (.registered id epoch replayed)
+  accepted : checkReply ⟨false, false⟩ (.restart p n token parent) answer = .observed (.registered id epoch replayed)
 
 /-- Only a successful registration supplies a child to follow. -/
 public def restartAcceptance? (p n token : String) (parent : Restart) (answer : RestartResult) :
     Option (RestartAcceptance p n token parent answer) :=
-  match h : checkedRestart p n token parent answer with
+  match h : checkReply ⟨false, false⟩ (.restart p n token parent) answer with
   | .observed (.registered id epoch replayed) => some ⟨id, epoch, replayed, h⟩
   | _ => none
 
@@ -219,7 +188,7 @@ public abbrev Child (a : RestartAcceptance p n token parent answer) :=
 absence and log availability. A mismatched key or link fails the read. -/
 public def readChild (a : RestartAcceptance p n token parent answer) (logsEnabled : Bool)
     (detail : Option RunDetail) : Except Unit (Option (a.Child × Bool)) :=
-  match checkedRun logsEnabled p n a.epoch a.id detail with
+  match checkReply ⟨logsEnabled, false⟩ (.run p n a.epoch a.id) detail with
   | .unavailable => .error ()
   | .observed none => .ok none
   | .observed (some (⟨d, hp, hn, he, hi, _⟩, logs)) =>
@@ -229,75 +198,11 @@ public def readChild (a : RestartAcceptance p n token parent answer) (logsEnable
 
 end RestartAcceptance
 
-/-- Interpret one service response at the original decoded command. -/
-public def checkReply (capabilities : DetailCapabilities) :
-    (request : Command) → ServiceReply request → Result request
-  | .list, summaries => .observed summaries
-  | .operations, status => .observed status
-  | .steps, steps => .observed steps
-  | .catalog query, raw =>
-    if h : catalogMatches query raw then .observed ⟨raw, h⟩ else .unavailable
-  | .log _, none => .observed none
-  | .log key, some log =>
-    if h : logMatches key log then .observed (some ⟨log, h⟩) else .unavailable
-  | .read project name, detail => checkedRead capabilities project name detail
-  | .history p n, history => checkedHistory p n history
-  | .historyPage p n cursor limit, raw =>
-    if h : pageMatches p n cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
-  | .jobPage p n job cursor limit, raw =>
-    if h : jobPageMatches p n job cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
-  | .run p n epoch id, detail => checkedRun capabilities.logsEnabled p n epoch id detail
-  | .trigger project name force identity, answer => checkedTrigger project name force identity answer
-  | .lookupTrigger project name triggerId force, answer => checkedLookupTrigger project name triggerId force answer
-  | .restart p n token r, answer => checkedRestart p n token r answer
-  | .parityQuery query, answer =>
-    if h : query.matchesResponse answer then .observed ⟨answer, h⟩ else .unavailable
-  | .parityControl _, answer => .observed answer
-
-/-- Select the service action with the complete decoded command. -/
-public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
-  | .list => service.list
-  | .operations => service.operations
-  | .steps => service.steps
-  | .catalog query => service.catalog query
-  | .log key => service.log key
-  | .read p n => service.read p n
-  | .history p n => service.history p n
-  | .historyPage p n cursor limit => service.historyPage p n cursor limit
-  | .jobPage p n job cursor limit => service.jobPage p n job cursor limit
-  | .run p n epoch id => service.run p n epoch id
-  | .trigger p n f k => service.trigger p n f k
-  | .lookupTrigger p n k force => service.lookupTrigger p n k force
-  | .restart p n token r => match service.restart with
-    | none => pure .conflict
-    | some submit => submit p n token r
-  | .parityQuery query => service.parityQuery query
-  | .parityControl control => service.parityControl control
-
-/-- Format safe server-side command context for diagnostic logs without
-emitting secrets, trigger tokens, request bodies, or raw SQL. -/
-public def describeCommand : Command → String
-  | .list => "list"
-  | .operations => "operations"
-  | .steps => "steps"
-  | .catalog query => s!"catalog limit={query.limit}"
-  | .log key => s!"log {key.project}/{key.name} epoch={key.epoch} id={key.id}"
-  | .read p n => s!"read {p}/{n}"
-  | .history p n => s!"history {p}/{n}"
-  | .historyPage p n _ limit => s!"historyPage {p}/{n} limit={limit}"
-  | .jobPage p n _ _ limit => s!"jobPage {p}/{n} limit={limit}"
-  | .run p n epoch id => s!"run {p}/{n} epoch={epoch} id={id}"
-  | .trigger p n force _ => s!"trigger {p}/{n} force={force}"
-  | .lookupTrigger p n _ _ => s!"lookupTrigger {p}/{n}"
-  | .restart p n _ r => s!"restart {p}/{n} parent={r.epoch}/{r.runId}"
-  | .parityQuery _ => "parityQuery"
-  | .parityControl _ => "parityControl"
-
 /-- Check the service result before delivery. A reporting failure after a
 service exception leaves the response unavailable. -/
 public def handle (service : Service) (report : IO.Error → IO Unit) (c : Command) :
     IO (Result c) := do
-  match ← (invoke service c).toBaseIO with
+  match ← ((operation c).invoke service).toBaseIO with
   | .ok reply => return checkReply (detailCapabilities service) c reply
   | .error cause =>
     discard (report cause).toBaseIO

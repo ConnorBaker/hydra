@@ -54,7 +54,7 @@ public theorem encodeField_default_size (f : FieldSpec) (v : f.kind.TypeOf)
   rcases f with ⟨num, kind, _⟩
   cases kind with
   | text => rw [String.isEmpty_iff.mp he.2]; rfl
-  | bytes | nonEmptyMessage => simpa [ScalarKind.isDefault, ByteArray.isEmpty] using he.2
+  | bytes | nonEmptyMessage => simpa [Strict.FieldKind.isDefault, ByteArray.isEmpty] using he.2
   | uint32 | uint64 | bool => trivial
 
 public theorem encodeSchema_head_le (f : FieldSpec) (fs : ProtoSchema)
@@ -137,15 +137,15 @@ public theorem fitsStrict_all_of_le (s : ProtoSchema) (vs : HValues s) (bound : 
 
 public theorem shouldEmit_text {num : Nat} {s : String} (h : s.isEmpty = false) :
     shouldEmit ⟨num, .text, false⟩ s = true := by
-  simp [shouldEmit, ScalarKind.isDefault, h]
+  simp [shouldEmit, Strict.FieldKind.isDefault, h]
 
 public theorem shouldEmit_nonEmpty {num : Nat} {b : ByteArray} (h : b.isEmpty = false) :
     shouldEmit ⟨num, .nonEmptyMessage, false⟩ b = true := by
-  simp [shouldEmit, ScalarKind.isDefault, h]
+  simp [shouldEmit, Strict.FieldKind.isDefault, h]
 
 public theorem shouldEmit_uint32 {num : Nat} {v : UInt32} (h : v ≠ 0) :
     shouldEmit ⟨num, .uint32, false⟩ v = true := by
-  simp [shouldEmit, ScalarKind.isDefault, h]
+  simp [shouldEmit, Strict.FieldKind.isDefault, h]
 
 public theorem bytearray_isEmpty_false_of_pos {b : ByteArray} (h : 0 < b.size) :
     b.isEmpty = false := by

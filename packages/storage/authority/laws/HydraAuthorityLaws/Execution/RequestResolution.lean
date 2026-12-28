@@ -166,8 +166,8 @@ public noncomputable def resolve (request : Request Principal Intent Time)
     (policy : Policy Principal Intent Claimant Provenance Time Reference Failure)
     (attempt : Attempt Claimant Provenance Time) (observed : WorkerObservation Reference Failure)
     {OperationId Descriptor : Type*} [DecidableEq Claimant] [DecidableEq Reference]
-    (state : Evidenced.State OperationId Claimant Descriptor Reference) :
-    Option Authorized.ResolveResult × Evidenced.State OperationId Claimant Descriptor Reference :=
+    (state : GrantRecovery.State OperationId Claimant Descriptor (Evidenced.Decision Reference)) :
+    Option Authorized.ResolveResult × GrantRecovery.State OperationId Claimant Descriptor (Evidenced.Decision Reference) :=
   match request.propose policy attempt observed with
   | none => (none, state)
   | some decision => (state.resolve attempt.key attempt.claimant attempt.assignment decision).map some id
@@ -178,7 +178,7 @@ public theorem resolve_unconfirmed (request : Request Principal Intent Time)
     (policy : Policy Principal Intent Claimant Provenance Time Reference Failure)
     (attempt : Attempt Claimant Provenance Time) {OperationId Descriptor : Type*}
     [DecidableEq Claimant] [DecidableEq Reference]
-    (state : Evidenced.State OperationId Claimant Descriptor Reference) :
+    (state : GrantRecovery.State OperationId Claimant Descriptor (Evidenced.Decision Reference)) :
     request.resolve policy attempt .unconfirmed state = (none, state) := by simp [resolve, propose, admits]
 /-- Admitted evidence composes with the guarded commit. The authority keeps
 both the successful decision and the exact reference that the policy approved. -/
@@ -187,9 +187,9 @@ public theorem resolve_committed (request : Request Principal Intent Time)
     (attempt : Attempt Claimant Provenance Time) (observed : WorkerObservation Reference Failure)
     (decision : Evidenced.Decision Reference) {OperationId Descriptor : Type*}
     [DecidableEq Claimant] [DecidableEq Reference]
-    (state : Evidenced.State OperationId Claimant Descriptor Reference)
+    (state : GrantRecovery.State OperationId Claimant Descriptor (Evidenced.Decision Reference))
     (admitted : request.admits policy attempt observed) (proposal : observed.proposal = some decision)
-    (commit : (state.authority.resolve attempt.key attempt.claimant attempt.assignment decision.status).1 = .committed) :
+    (commit : ((state.map Evidenced.Decision.status).resolve attempt.key attempt.claimant attempt.assignment decision.status).1 = .committed) :
     let result := request.resolve policy attempt observed state
     result.1 = some .committed ∧ result.2.read request.key = .terminal decision := by
   rw [resolve, (request.propose_eq_some_iff policy attempt observed decision).2 ⟨admitted, proposal⟩, ← admitted.1]
@@ -227,7 +227,7 @@ A withdrawal may remove only demand the original owner could withdraw. -/
     (policy : Policy Principal Intent Claimant Provenance Time Reference Failure) : Prop :=
   (∀ key owner active, original.withdraw key owner active ⊆ provider.withdraw key owner active) ∧
   ∀ (attempt : Attempt Claimant Provenance Time) (observed : WorkerObservation Reference Failure)
-    (OperationId Descriptor : Type) (state : Evidenced.State OperationId Claimant Descriptor Reference),
+    (OperationId Descriptor : Type) (state : GrantRecovery.State OperationId Claimant Descriptor (Evidenced.Decision Reference)),
     (provider.resolve rules attempt observed state).1 = none ∨
       (provider.resolve rules attempt observed state).1 = (original.resolve policy attempt observed state).1
 

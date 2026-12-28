@@ -10,6 +10,7 @@ import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import HydraNotificationsLaws.Notifications.Subscribers
 import HydraRegistryLaws.ReconciliationTrace
+import HydraRegistryLaws.GrantRecoveryTrace
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import HydraQueueLaws.ReportMaterialization.Streaming
 import HydraAdmission.ReservationGrantTrace
@@ -47,7 +48,6 @@ import HydraEvaluationLaws.Protocol.EvaluationStartEdit
 import HydraSessions.JointObservation
 import HydraJobsetSession.Protocol.JobsetGateway
 import HydraJobsetLaws.Protocol.JobsetGateway.Handler
-import HydraJobsetSession.Protocol.JobsetGateway.Service
 import HydraWebLocal.Http
 import HydraWebGatewayLaws.Http.Pipeline
 import HydraWebGatewayLaws.Http.Historical
@@ -120,12 +120,16 @@ CSLib Mech specifies local computations, messages, and branch selections in one 
 Projecting a finite transcript onto both roles delivers the whole transcript in order from arbitrary stores; every finite run delivers a prefix, and joint termination requires exactly the prescribed communications.
 :::
 
-:::definition "authority-call-session" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Protocol.AuthorityCall.exchange, Hydra.Protocol.AuthorityCall.Dep.exchange, Hydra.Protocol.ReceiptHandoff.exchange, Hydra.Protocol.JointObservation.exchange, Hydra.Protocol.Progress.exchange, Hydra.Protocol.ReservationGrant.exchange, Hydra.Protocol.CompletionRecovery.exchange")
-Global request–reply choreography (nondependent and request-indexed `Dep`) and asynchronous cut-and-retry network transition system for one authority call.
+:::definition "authority-call-session" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Protocol.AuthorityCall.exchange, Hydra.Protocol.AuthorityCall.caller, Hydra.Protocol.AuthorityCall.network, Hydra.Protocol.AuthorityCall.Exchange, Hydra.Protocol.AuthorityCall.Delivered, Hydra.Protocol.Progress.exchange, Hydra.Protocol.ReservationGrant.retryable, Hydra.Protocol.CompletionRecovery.exchange")
+One request-indexed choreography handles both command-specific and uniform replies. The caller retains the request on every event. Its policy decides separately whether a cut or a particular reply permits retry.
 :::
 
-:::theorem "authority-call-retry" (parent := "protocols") (uses := "authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.exchange_trace, Hydra.Protocol.AuthorityCall.trace_projection, Hydra.Protocol.AuthorityCall.projected_iff")
-Each permitted reply admits a terminating synchronous exchange; retaining the request across cuts projects every finite network trace to a legal caller trace, and cuts before and after application produce identical observations.
+:::theorem "authority-call-exchange" (parent := "protocols") (uses := "authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.service_trace, Hydra.Protocol.AuthorityCall.projected_iff")
+Each permitted reply admits a terminating exchange. For a uniform reply type, terminating exchanges project to exactly the traces accepted by the one-shot `RequestReply.caller`. Retry traces can span multiple exchanges.
+:::
+
+:::theorem "authority-call-retry" (parent := "protocols") (uses := "authority-call-exchange, authority-call-session") (lean := "Hydra.Protocol.AuthorityCall.trace_projection, Hydra.Protocol.AuthorityCall.trace_keeps_request, Hydra.Protocol.AuthorityCall.cut_hides_application, Hydra.Protocol.AuthorityCall.project_retry")
+A network trace projects to a legal caller trace and every retry retains the original request. Cuts before and after application can have identical observations. Erasing retryable replies to cuts yields the simpler cut-only retry policy.
 :::
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.executorRegistration "One executor route change and its Boolean reply"}
@@ -143,16 +147,20 @@ tag := "jobset-gateway-protocol"
 Jobset gateway exchanges
 :::
 
-:::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "authority-call-session") (lean := "Hydra.Protocol.JobsetGateway.caller, Hydra.Protocol.JobsetGateway.exchange, Hydra.Protocol.JobsetGateway.endpointLts")
-Read and mutating commands (`List`, `Operations`, `Steps`, `Read`, `Catalog`, `History`, `Run`, `Log`, `Trigger`, `Restart`) against one selected jobset authority.
+:::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "authority-call-session") (lean := "Hydra.Protocol.JobsetGateway.operation, Hydra.Protocol.JobsetGateway.callerTraces, Hydra.Protocol.JobsetGateway.retryable, Hydra.Protocol.JobsetGateway.admissible")
+The decoded command selects the service action and its reply check at one authority. A mismatched key in a checked lookup reply means unavailability, not absence. This check does not establish the origin of data a provider uses to construct a reply. Trigger lookup requires a replay for a registration; a restart must register a later run with a distinct epoch.
 :::
 
 {session_table HydraDocs.SessionDiagramData.jobsetGatewayTable "Each gateway command starts a separate caller session. Operations and Steps can observe different runs."}
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.jobsetHistory "For project p and jobset n, the caller selects a nonblank epoch and run number from the returned history. The second exchange can still report absence."}
 
-:::theorem "jobset-gateway-exchange" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-session, mech-syntax") (lean := "Hydra.Protocol.JobsetGateway.exchange_trace, Hydra.Protocol.JobsetGateway.checked_exchange, Hydra.Web.Http.Observation.Serial.detail")
-Checked replies project synchronously to terminating endpoints matching project, jobset, epoch, run, and parent constraints; cuts end the session without a reply, and replacements introduce no new finite caller trace iff every delivered answer occurs in a projected exchange.
+:::theorem "jobset-gateway-replacement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-session, mech-syntax") (lean := "Hydra.Protocol.AuthorityCall.cut_ends, Hydra.Protocol.AuthorityCall.traces_subset_iff")
+A cut ends this invocation without a reply. At a fixed retry policy, a replacement adds no finite caller trace exactly when each of its answers is deliverable by the reference exchange.
+:::
+
+:::theorem "jobset-gateway-exchange" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-replacement, jobset-gateway-session, mech-syntax") (lean := "Hydra.Protocol.AuthorityCall.exchange_inv, Hydra.Protocol.JobsetGateway.checked_exchange, Hydra.Web.Http.Observation.Serial.detail")
+Checked replies project to terminating endpoints for the original command. Correlation checks retain project, jobset, epoch, run, and parent constraints.
 :::
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.registry "Independent registry calls. Replay cites the current candidate and returns the original binding. The read has its own snapshot."}
@@ -199,22 +207,26 @@ tag := "evaluation-start-protocol"
 Evaluation start and replay
 :::
 
-:::definition "evaluation-start-session" (parent := "evaluation-start-protocol") (uses := "scoped-jobset-registration") (lean := "Hydra.Protocol.EvaluationStart.exchange, Hydra.Protocol.AsyncAuthorityCall.transport, Hydra.Protocol.EvaluationStart.endpointLts")
-Exact Start choreography (fixing attempt, invocation, and profile) paired with generic call-ID correlation and stale-reply discard transport (`AsyncAuthorityCall.transport`).
+:::definition "evaluation-start-session" (parent := "evaluation-start-protocol") (uses := "scoped-jobset-registration, authority-call-session") (lean := "Hydra.Protocol.EvaluationStart.retryable, Hydra.Protocol.AsyncEvaluationStart.dispatch, Hydra.Protocol.AsyncAuthorityCall.Dispatch.transport")
+The exact Start request fixes the invocation, attempt, profile, expected binding and operation token. The transport correlates physical calls by identity, method and echoed fields.
 :::
 
-{session_table HydraDocs.SessionDiagramData.evaluationStartTable "Evaluation start caller transitions (value-level TransitionTable)"}
+{session_table HydraDocs.SessionDiagramData.evaluationStartTable "A cut and an unavailable reply permit exact retry. An explicit refusal ends Start."}
 
 {session_table HydraDocs.SessionDiagramData.asyncEvaluationStartTable "Start transport steps. A cut permits retry. An authoritative refusal ends the call. Discard leaves the current state intact."}
 
-:::theorem "evaluation-start-binding" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session, configuration-edit-composition") (lean := "Hydra.Protocol.EvaluationStart.recorded_journal_binding, Hydra.Protocol.AsyncEvaluationStart.project_trace, Hydra.Protocol.EvaluationRecovery.confirmed_successor")
-Fresh begin records the attributed profile binding while refusal preserves the attempt; finite asynchronous traces project to Start, keeping the request across retries and discarding retired call identities or mismatched echoes without state change.
+:::theorem "evaluation-start-correlation" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session, configuration-edit-composition") (lean := "Hydra.Protocol.AsyncEvaluationStart.project_trace, Hydra.Protocol.AsyncAuthorityCall.discard_iff, Hydra.Protocol.AsyncAuthorityCall.retired_call_never_confirms, Hydra.Protocol.AsyncEvaluationStart.delayed_and_duplicate_reply")
+Finite asynchronous traces project to Start. Retired physical calls cannot confirm a retry, and mismatched or delayed replies can be discarded without changing the caller state.
+:::
+
+:::theorem "evaluation-start-binding" (parent := "evaluation-start-protocol") (uses := "evaluation-start-correlation, evaluation-start-session, configuration-edit-composition") (lean := "Hydra.Protocol.EvaluationStart.recorded_journal_binding, Hydra.Protocol.EvaluationStart.refusal_preserves_attempt, Hydra.Protocol.EvaluationRecovery.confirmed_successor")
+A fresh begin records the attributed profile binding; a refusal preserves the attempt. A confirmed successor retains the invocation and profile but has a higher attempt number and a distinct operation.
 :::
 
 {session_table HydraDocs.SessionDiagramData.evaluationPrelaunchTable "Prelaunch caller phases (omitting the retained request)"}
 
-:::theorem "evaluation-prelaunch-race" (parent := "evaluation-start-protocol") (uses := "evaluation-start-binding, authority-call-retry, prelaunch-winner") (lean := "Hydra.Protocol.EvaluationPrelaunch.project_trace, Hydra.Protocol.EvaluationPrelaunch.confirmed_fences_start, Hydra.Protocol.EvaluationPrelaunch.exchange_trace")
-Hiding authority steps projects every finite prelaunch network trace to the caller session and terminating synchronous exchange; cuts before and after application match until retry distinguishes `occupied` from `replayed`.
+:::theorem "evaluation-prelaunch-race" (parent := "evaluation-start-protocol") (uses := "evaluation-start-binding, authority-call-retry, prelaunch-winner") (lean := "Hydra.Protocol.EvaluationPrelaunch.lost_reply_replayed, Hydra.Protocol.EvaluationPrelaunch.cut_before_start_wins, Hydra.Protocol.EvaluationPrelaunch.confirmed_fences_start, Hydra.Protocol.EvaluationPrelaunch.exchange_trace")
+Hiding authority steps projects every finite prelaunch network trace to the shared caller. Only a delivered answer entails a terminating synchronous exchange. If the cut precedes application and Start for the same source wins while disconnected, retry sees `occupied`. If the seal committed and survives recovery, retry sees `replayed`.
 :::
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.prelaunch "One delivered prelaunch exchange generated from the CSLib choreography"}
@@ -318,8 +330,12 @@ Reservation and grant session
 
 {session_table HydraDocs.SessionDiagramData.reservationGrantTable "Planner reservation and grant transitions"}
 
-:::theorem "reserved-grant-cut-replay" (parent := "reservation-grant-protocol") (uses := "atomic-reservation-and-grant, mech-syntax") (lean := "Hydra.Protocol.ReservationGrant.replay_after_cut, Hydra.Protocol.ReservationGrant.exchange_trace, Hydra.Controller.ReservationGrantTrace.Run.plannerTrace")
-Every phase and event retains the proposal and admits a synchronous exchange; when the authority retains the comparison across a cut, exact retry returns the recorded receipt unchanged.
+:::theorem "reserved-grant-proposal" (parent := "reservation-grant-protocol") (uses := "atomic-reservation-and-grant, authority-call-retry") (lean := "Hydra.Controller.ReservationGrantTrace.Run.retains_proposal, Hydra.Controller.ReservationGrantTrace.Run.plannerTrace")
+Every submission, cut and response in a recorded run retains the same proposal. Given support for each returned response, the projected planner trace follows the reservation retry policy.
+:::
+
+:::theorem "reserved-grant-cut-replay" (parent := "reservation-grant-protocol") (uses := "reserved-grant-proposal, atomic-reservation-and-grant, authority-call-retry") (lean := "Hydra.Protocol.ReservationGrant.replay_after_cut, Hydra.Protocol.AuthorityCall.answered_observed, Hydra.Controller.GrantRecoveryTrace.retry")
+An answered call requires a supported reply, which admits a synchronous exchange. A transport cut supplies no such evidence. When the comparison survives a cut, an exact retry returns its recorded receipt without changing the grant history.
 :::
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.reservationGrant "The controller acts as planner. It sends one proposal and receives the grant authority’s result for that proposal. The local session above shows uncertainty and exact retry."}
@@ -409,7 +425,7 @@ Protocol delivery and replay
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.receiptHandoff "One projected exchange. Supplying a receiving reference requests observation only. The reply carries either an acknowledgment or a refusal."}
 
-:::theorem "receipt-handoff-retry" (parent := "protocols") (uses := "authority-call-retry") (lean := "Hydra.Protocol.ReceiptHandoff.delivered_iff, Hydra.Protocol.ReceiptHandoff.Retention.after_release")
+:::theorem "receipt-handoff-retry" (parent := "protocols") (uses := "authority-call-retry") (lean := "Hydra.Protocol.ReceiptHandoff.delivered_iff, Hydra.Protocol.ReceiptHandoff.install_cut, Hydra.Protocol.ReceiptHandoff.Retention.after_release")
 Projected exchange acceptance requires the same subject and any supplied reference, leaving cuts before and after installation identical to the caller; release is irreversible along every trace and precludes positive decisions on fresh calls and retries.
 :::
 

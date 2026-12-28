@@ -6,7 +6,7 @@ public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 public import HydraQueuePostgres.RegistrationAdmission
 public import HydraCompletionPostgres.ResourceReserved
 public import HydraCompletionPostgres.Evidence
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 public import HydraWorker.Control
 public import HydraWorker.ReservationScope.Core
 public import HydraWorker.LaunchDescriptor.NamedCapacity
@@ -94,11 +94,11 @@ public theorem reserved {grant}
       bound.grant x = .ok answer y ∧
       bound.receipt y =
         .ok (some (.recorded (.granted 0))) z ∧
-      grant.handle = ⟨dst.key, ⟨dst.operation, dst.request.claimant, 0, dst.request.descriptor⟩⟩ ∧
+      grant.handle = dst.handle 0 ∧
       bound.dispatch z = .ok (some grant.handle.dispatch) b := by
   apply Triple.of_ok ok; unfold reserve; vcgen; subst_vars
   obtain ⟨assignment, receipt, handle⟩ := (WorkerDispatch.recover_iff _ _ _).mp ‹_›
-  obtain rfl : assignment = 0 := by grind
+  obtain rfl : assignment = 0 := by grind [Hydra.GrantProposal.Call.handle]
   exact ⟨_, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, receipt, handle, by grind⟩
 
 /-- A successful observation is paired with this exact Bind and Observe,
@@ -172,18 +172,18 @@ variable {a b : World} {j : Job} {policy : Policy} {result : Closed}
 public theorem recovered {dst : Call} {i : Input dst} {grant}
     (ok : recover j dst i a = .ok grant b) :
     i.receipt a = .ok (some (.recorded (.granted 0))) b ∧
-      grant.handle = ⟨dst.key, ⟨dst.operation, dst.request.claimant, 0, dst.request.descriptor⟩⟩ := by
+      grant.handle = dst.handle 0 := by
   apply Triple.of_ok ok; unfold recover; vcgen <;>
-    (subst_vars; obtain ⟨n, r, h⟩ := (WorkerDispatch.recover_iff i.store dst _).mp ‹_›; cases (by grind : n = 0); first | exact r | exact h)
+    (subst_vars; obtain ⟨n, r, h⟩ := (WorkerDispatch.recover_iff i.store dst _).mp ‹_›; cases (by grind [Hydra.GrantProposal.Call.handle] : n = 0); first | exact r | exact h)
 
 /-- The managed authority identifies the occurrence and the positive
 drain observation for this retired claim. -/
 public theorem quiet {h evidence}
     (ok : drained j h a = .ok evidence b) :
     ∃ u managed claim,
-      j.pool.journal.read h.key h.dispatch a = .ok .retiredClaimed u ∧
+      j.pool.journal.read h a = .ok .retiredClaimed u ∧
       j.pool.journal.managed = some managed ∧
-      managed.read h.key h.dispatch u = .ok (some claim) b ∧
+      managed.read h u = .ok (some claim) b ∧
       claim.identity = evidence.identity ∧ claim.quiescence = some evidence.evidence := by
   apply Triple.of_ok ok; unfold drained; vcgen; subst_vars; exact ⟨_, _, _, ‹_›, ‹_›, ‹_›, rfl, ‹_›⟩
 
@@ -524,7 +524,7 @@ public theorem winner {r : Reader} {item call s view t assignment}
   obtain ⟨⟨_, _, _, _, _, _, read⟩, matched⟩ := observed ok
   have valid := Decision.read_consistent read
   rcases matched with absent | ⟨same, receipt⟩
-  · simp [Decision.consistent, absent, success, Authorized.EntryOf.assignment] at valid
+  · simp [Decision.consistent, absent, success, Authorized.Entry.assignment] at valid
   obtain ⟨g, found, assigned, exact | previous⟩ := Decision.granted valid receipt
   · rw [success] at assigned; have eq : assignment = g.row.assignment := Option.some.inj assigned
     exact ⟨g, found, exact.1, eq.symm, eq.trans exact.2.1.symm, exact.2.2⟩
@@ -535,11 +535,11 @@ the supplied decoder on the exact receipt read after that decision. -/
 public def Recorded {Evidence : DispatchHandle → Type}
     (decode : ∀ h, ByteArray → Option (Evidence h)) (r : Reader) (item : SelectedIntent)
     (call : Decision.Call) (assignment : Authorized.Assignment)
-    (s : World) (result : Evidence (dispatch call assignment)) (t : World) : Prop :=
+    (s : World) (result : Evidence (call.handle assignment)) (t : World) : Prop :=
     ∃ view u bytes, progress r item call s = .ok view u ∧
       view.entry = .terminal assignment .succeeded ∧
       receipt r call.key u = .ok (.terminal (.succeeded bytes)) t ∧
-      decode (dispatch call assignment) bytes = some result
+      decode (call.handle assignment) bytes = some result
 
 /-- A decoded receipt requires both ordered observations. -/
 public theorem recorded {Evidence : DispatchHandle → Type}

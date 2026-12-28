@@ -68,6 +68,20 @@ example (a _b : LedgerLineage) (_g : HeldRound.Grant (.evaluation 2 #[]) a) : Tr
   fail_if_success have _ : HeldRound.Grant (.evaluation 2 #[]) _b := _g
   trivial
 
+-- Resuming must not refresh the cut on a hit or a failed read. After a
+-- successful empty suffix the same last key may recur with a *new* cut.
+open Hydra.Semantics.KeysetScan in
+private def simulated (saved : UInt64 × Nat) (suffix : Except String (Array Nat)) :=
+  readRound (some saved) Except.ok (.ok (some 12)) (fun cut after =>
+    match cut, after with
+    | 8, some 2 => suffix
+    | 12, none => .ok #[1, 2]
+    | _, _ => .error "crossed cut or anchor") Prod.mk 1
+example : simulated (8, 2) (.ok #[3, 7]) = .ok (#[3, 7], some (8, 7)) := by rfl
+example : simulated (8, 2) (.ok #[]) = .ok (#[1, 2], some (12, 2)) := by rfl
+example : simulated (8, 2) (.error "lost") = .error "lost" := by rfl
+example : simulated (8, 3) (.ok #[]) = .error "crossed cut or anchor" := by rfl
+
 open HeldRound.Postgres
 
 private def heldScope (pin : LedgerLineage) : Cursor.Scope :=
@@ -145,7 +159,7 @@ private def rounds (tx : Hydra.Sql.Postgres.Transaction) (pin : LedgerLineage) (
     reject (HeldRound.run last (fun _ => pure ()) (pure ()) true)
     unless (← source.observe).after == some a do throw (IO.userError "did not wrap")
     if ← atA.advance b then throw (IO.userError "stale comparison won after wrap")
-  let saved ← IO.ofExcept (Cursor.snapshot s (← tx (← IO.ofExcept (Cursor.statement s)) true))
+  let saved ← IO.ofExcept (PostgresCursor.snapshot s.cursor (← tx (← IO.ofExcept (PostgresCursor.statement s.cursor)) true))
   unless saved == (5, some a) do throw (IO.userError "wrong saved revision or marker")
 
 def main (args : List String) : IO Unit := do

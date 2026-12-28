@@ -3,11 +3,9 @@ import HydraJobsetApi.Service
 import HydraElasticityLaws.HostCapacity
 import HydraWorker.NamedAuthority
 import HydraAuthority.Discovery
-import HydraCompletionApi.Evidence
 import HydraCompletionApi.LaunchRecovery
 import HydraCompletionApi.ManagedRetention
 import HydraCompletionApi.Reserved
-import HydraCompletionApi.ReservedEvidence
 import HydraCompletionApi.Store
 import HydraAdmission.GrantProposalJournal
 import HydraRegistryApi.JobsetRunRegistry
@@ -64,8 +62,8 @@ tag := "evaluation-interface"
 Evaluation interface
 :::
 
-:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Catalog, Hydra.Evaluator.Backend")
-Jobset providers supply `list`, `read`, `trigger`, optional `history`, `operations`, `steps`, `catalog` (decreasing invocations with winning grant metadata), `logs`, and `restart`. Evaluator backends serialize `interpret` callbacks before returning or throwing, keeping coverage independent of reports.
+:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Reads, Hydra.Jobset.ParityQuery.projection, Hydra.Jobset.Catalog, Hydra.Evaluator.Backend")
+Jobset providers supply `list`, `read` and `trigger`. The read port also supports optional history, exact runs and operations. Parity queries select their own payload types; unsupported queries and missing observations are distinct. Other optional operations include steps, catalog pages (decreasing invocations with winning grant metadata), logs, trigger lookup and restart. Evaluator backends serialize `interpret` callbacks before returning or throwing, keeping coverage independent of reports.
 :::
 
 :::definition "scoped-jobset-registration" (parent := "evaluation-contracts") (lean := "Hydra.Controller.JobsetRunRegistry.Registry, Hydra.Controller.StandingEvaluation.Journal, Hydra.Evaluator.Journal.Store")
@@ -84,8 +82,8 @@ Report materialization
 Checkpointing advances cursor and accepted table together only on matching encoded source, accepted page, and evidence securing every selected intent; ordered passes additionally wait for each receipt and callback before the next selection.
 :::
 
-:::theorem "ordered-registration-correspondence" (parent := "report-materialization-refinement") (uses := "report-materialization-contract, report-registration-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Recovery.advance_iff_ordered, Hydra.Controller.ReportMaterialization.Runtime.Rounds.retained, Hydra.Controller.ReportMaterialization.Runtime.interrupted")
-Advancement equals a successful ordered session with recorded keys and report guard; returned callbacks form a prefix of confirmed receipts and commits. Runtime loops accumulate confirmed receipts in order and replay identical registrations across extending registries without allocation on retry.
+:::theorem "ordered-registration-correspondence" (parent := "report-materialization-refinement") (uses := "report-materialization-contract, report-registration-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Recovery.advance_iff_ordered, Hydra.Controller.ReportMaterialization.Recovery.Pass.prefixes, Hydra.Controller.ReportMaterialization.Runtime.Rounds.retained, Hydra.Controller.ReportMaterialization.Runtime.interrupted")
+In the ordered recovery model, advancement is equivalent to a successful session with recorded keys and report guard. Returned callbacks form a prefix of confirmed receipts, themselves a prefix of commits (`Pass.prefixes`). For sequential runtime passes satisfying `Reflects`, a failed notification leaves the prior checkpoint; a successful retry with the same rows and choices against retained bindings recovers the same registrations.
 :::
 
 # Store access and publication
@@ -152,7 +150,7 @@ Completion history and authority
 :::
 
 :::definition "completion-store-interface" (parent := "completion-contracts") (uses := "completion-preserves-decisions") (lean := "Hydra.Completion.Store, Hydra.Completion.GuardedStore, Hydra.Completion.RecoverableStore")
-Completion stores expose reservation, guarded assignment and resolution, historical reads, grant-receipt replay, and scoped dispatch discovery (`DispatchDiscovery`), extended by unit-slot (`ReservedStore`), evidence-bearing (`EvidenceStore`), launch-recovery (`ManagedJournal`), proposal-journal (`GrantProposalJournal`), and managed-retention (`ManagedRetention.Authority`) ports.
+Completion stores expose reservation, guarded assignment and resolution, historical reads, grant-receipt replay, and scoped dispatch discovery (`DispatchDiscovery`), extended by unit-slot (`ReservedStore`), evidence-bearing (`RecoverableStore` with `Evidenced.Decision`), launch-recovery (`ManagedJournal`), proposal-journal (`GrantProposalJournal`), and managed-retention (`ManagedRetention.Authority`) ports.
 :::
 
 :::definition "persistence-contract" (parent := "completion-contracts") (uses := "completion-store-interface") (lean := "Hydra.Persistence.Linearizable, Hydra.Persistence.Retains, Hydra.Persistence.Durable")

@@ -3,7 +3,7 @@ module
 public import HydraFoundationProof.WP.Core
 
 /-! Pure `Except` inversion helpers, `OptionT (ReaderT _ IO)` guard lemmas,
-`forIn` / `mapM` invariant lemmas, and the `peel_eio` tactic. Mathlib-free. -/
+and `forIn` invariant lemmas. Mathlib-free. -/
 
 namespace Hydra.WP
 
@@ -108,30 +108,5 @@ public theorem Array.forIn_EIO_ok_inv {ε α β : Type}
   exact List.forIn_EIO_ok_inv xs.toList init f inv doneInv hinit
     (fun x hx => hyield x (Array.mem_toList_iff.mp hx))
     (fun x hx => hdone x (Array.mem_toList_iff.mp hx)) hfinish run
-
-/-! ## `peel_eio` tactic -/
-
-/-- Unwind nested `EIO`, `IO.ofExcept`, `ExceptT`, `OptionT`, `ReaderT`, and
-`Except` monadic success equations (`= .ok ...` / `= .ok (some ...) ...`),
-optionally at a tactic location (`at h`). -/
-macro "peel_eio" loc:(Lean.Parser.Tactic.location)? : tactic =>
-  `(tactic| simp only [
-      _root_.Hydra.WP.EIO.bind_ok_iff,
-      _root_.Hydra.WP.EIO.pure_ok_iff,
-      _root_.Hydra.WP.IO.ofExcept_ok_iff,
-      _root_.Hydra.WP.ExceptT.bind_ok_iff,
-      _root_.Hydra.WP.ExceptT.lift_ok_iff,
-      _root_.Hydra.WP.OptionT.bind_some_iff,
-      _root_.Hydra.WP.OptionT.lift_some_iff,
-      _root_.Hydra.WP.OptionT.guard_some_iff,
-      _root_.Hydra.WP.OptionT.readerT_guard_some_iff,
-      _root_.Hydra.WP.OptionT.pure_some_iff,
-      _root_.Hydra.WP.ReaderT.bind_ok_iff,
-      _root_.Hydra.WP.ReaderT.lift_ok_iff,
-      _root_.Hydra.WP.Except.bind_ok_iff,
-      _root_.Hydra.WP.Except.map_ok_iff,
-      _root_.Hydra.WP.Except.mapError_ok,
-      _root_.Hydra.WP.Except.mapError_bind_ok,
-      pure_bind] $[$loc]?)
 
 end Hydra.WP

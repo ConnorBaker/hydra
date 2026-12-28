@@ -15,9 +15,8 @@ zero charge. The reservation writer checks these named charges at commit. -/
 public def observeLoads (capacity : IO (Array ResourceReservation.Load)) : IO (LiveAdmission.CapacityView String) := do
   let resources := (← capacity).map fun load => ⟨load.name, load.limit, load.held⟩
   return ⟨resources, fun descriptor => do
-    let binding ← Binding.decode descriptor
-    return resources.map fun resource =>
-      (binding.demand.find? (·.name == resource.name)).elim 0 (·.units)⟩
+    let (_, charges) ← Binding.indexed descriptor
+    return resources.map fun resource => charges.map.getD resource.name 0⟩
 
 /-- Ordinary reservations use the same resource projection. -/
 public def observeNamed (store : ResourceReservation.Store) : IO (LiveAdmission.CapacityView String) :=

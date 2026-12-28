@@ -16,16 +16,6 @@ open AuthorityCall (Value initial serviceLts service_trace service_completed_tra
 
 variable {Q R : Type}
 
-/-- Send the complete selection, then return the correlated certificate. -/
-public abbrev exchange (answers : Q → R → Prop) := AuthorityCall.exchange answers
-
-/-- The client and receiving service processes projected from the exchange. -/
-public abbrev endpoints (answers : Q → R → Prop) := AuthorityCall.endpoints answers
-
-/-- The caller can accept one whole certificate, reject it or lose the call. -/
-public abbrev Message (check : Q → R → Bool) (q : Q) :=
-  RequestReply.Message (Accepts check q)
-
 /-- A completed positive exchange of the projected endpoints, independent
 of the initial contents of the receiving service's message cell. -/
 public abbrev Delivered (check : Q → R → Bool) (q : Q) (r : R) : Prop :=
@@ -59,17 +49,18 @@ public theorem covered {A : Type} (delivery : Delivered check q r)
 /-- Even when the provider can send arbitrary certificates, the joint
 successful traces require both permission to send and caller validation.
 The two traces must name the same pending request and receipt. -/
-public theorem exchange_iff {offers : Q → R → Prop} {old : Value Q R} {events localEvents} :
-    ((∃ final, (serviceLts (Request := Q) (Reply := R)).MTr (initial offers q old) events final ∧
+public theorem exchange_iff {offers : Q → R → Prop} {old : Value Q (fun _ => R)} {events localEvents} :
+    ((∃ final, (serviceLts (Request := Q) (Reply := fun _ => R)).MTr (initial offers q old) events final ∧
          (∀ role, final.net role = .nil) ∧ final.store .client () = .response sent r) ∧
        (RequestReply.caller q (Accepts check)).MTr .ready localEvents (.accepted (sent, r))) ↔
-    events = [.com .client .service (.request q : Value Q R), .com .service .client (.response q r : Value Q R)] ∧
+    events = [.com .client .service (.request q : Value Q (fun _ => R)),
+      .com .service .client (.response q r : Value Q (fun _ => R))] ∧
     localEvents = [.request q, .response (sent, r)] ∧ sent = q ∧ offers q r ∧ check q r = true := by
   rw [caller_iff, delivered_iff]
   constructor
   · rintro ⟨⟨final, path, done, got⟩, localEq, rfl, ok⟩
     obtain ⟨reply, shape, stored, _, allowed⟩ := service_completed_trace path done
-    obtain rfl := (Value.response.inj (stored.symm.trans got)).2
+    cases stored.symm.trans got
     exact ⟨shape, localEq, rfl, allowed, ok⟩
   · rintro ⟨rfl, rfl, rfl, allowed, ok⟩
     obtain ⟨final, run, stored, done⟩ := service_trace allowed old

@@ -18,6 +18,8 @@ A chain of observed resource refusals down to one report selects the range
 pull. Its successful result feeds the actual reader at the original limit.
 Handler attribution and durable storage still require independent evidence. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 namespace Hydra.Evaluator.Grpc.Fallback
 
 open ReportRanges (World Returns)
@@ -70,7 +72,7 @@ private theorem readM_lift_bind {ρ ε α β : Type} (act : IO α) (k : α → R
   change ((ExceptT.lift act : ExceptT ε IO α) >>= fun a => (k a).run env).run = _
   rw [Hydra.WP.ExceptT.run_bind]; change (Except.ok <$> act >>= _) = _; rw [map_eq_pure_bind, bind_assoc]; simp only [pure_bind, ExceptT.run]; rfl
 
-private theorem recovered {reply : Except ReadError (Option String × BytesResult)}
+private theorem recovered {reply : Except CallError (Option String × BytesResult)}
     (valid : 0 < limit ∧ limit ≤ maxPageReports)
     (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline authority attempt start limit t u)
@@ -109,12 +111,12 @@ private theorem recovered {reply : Except ReadError (Option String × BytesResul
 
 /-- The range client runs on the original route, deadline and byte budget. -/
 public def UsesClient (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
-    (attempt : Journal.Attempt) (start : Nat) (read : Nat → IO (Except ReadError ReportRanges.Fragment))
+    (attempt : Journal.Attempt) (start : Nat) (read : Nat → IO (Except CallError ReportRanges.Fragment))
     (reconstructionBytes : Nat := maxReportBytes) : Prop :=
   read = fun offset =>
     (do
       let (echo, payload) ← callBlobM attempt (.report start) offset reconstructionBytes
-      let .report chunk := payload | throw (ReadError.invalidReply "unexpected blob payload kind")
+      let .report chunk := payload | throw (CallError.invalidReply "unexpected blob payload kind")
       return ⟨echo, chunk⟩ : ReadM ReportRanges.Fragment).run ⟨endpoint, deadline, authority⟩
 
 /-- The same route, attempt and ordinal, with a full chunk requested. -/
@@ -131,7 +133,7 @@ public def selected (endpoint : Endpoint) (authority : Option JournalAuthority.I
   | none => Grpc.reader endpoint reconstructionBytes
   | some id => (readerAtAuthority endpoint id reconstructionBytes).reader
 
-variable {read : Nat → IO (Except ReadError ReportRanges.Fragment)}
+variable {read : Nat → IO (Except CallError ReportRanges.Fragment)}
 
 private theorem selected_ok
     (ok : Returns (readPageWith endpoint attempt start limit authority reconstructionBytes)
@@ -159,14 +161,14 @@ private theorem client_callback_eq (endpoint : Endpoint) (deadline : Nat) (attem
     (fun off =>
       (do
         let (echo, payload) ← callBlobM attempt (.report start) off reconstructionBytes
-        let .report chunk := payload | throw (ReadError.invalidReply "unexpected blob payload kind")
+        let .report chunk := payload | throw (CallError.invalidReply "unexpected blob payload kind")
         return ⟨echo, chunk⟩ : ReadM ReportRanges.Fragment).run ⟨endpoint, deadline, authority⟩) =
     (fun off =>
       ExceptT.run ((callBlobM attempt (.report start) off reconstructionBytes).run ⟨endpoint, deadline, authority⟩) >>=
-        ExceptT.bindCont (ε := ReadError) (m := IO) (β := ReportRanges.Fragment) fun p =>
+        ExceptT.bindCont (ε := CallError) (m := IO) (β := ReportRanges.Fragment) fun p =>
           match p.2 with
-          | .report chunk => (pure ⟨p.1, chunk⟩ : ExceptT ReadError IO ReportRanges.Fragment)
-          | _ => throw (ReadError.invalidReply "unexpected blob payload kind")) := by
+          | .report chunk => (pure ⟨p.1, chunk⟩ : ExceptT CallError IO ReportRanges.Fragment)
+          | _ => throw (CallError.invalidReply "unexpected blob payload kind")) := by
   funext off; change ExceptT.run (ReaderT.run _ _) = _
   rw [Hydra.WP.ReaderT.run_bind, Hydra.WP.ExceptT.run_bind]
   refine congrArg (Bind.bind _) (funext fun x => ?_)
@@ -179,14 +181,14 @@ private theorem readRanges_eq_pullM (endpoint : Endpoint) (deadline : Nat) (atte
         (fun offset => Except.mapError (fun e => (offset, e)) <$>
           retryRange authority (fun off =>
             ExceptT.run ((callBlobM attempt (.report start) off reconstructionBytes).run ⟨endpoint, deadline, authority⟩) >>=
-              ExceptT.bindCont (ε := ReadError) (m := IO) (β := ReportRanges.Fragment) fun p =>
+              ExceptT.bindCont (ε := CallError) (m := IO) (β := ReportRanges.Fragment) fun p =>
                 match p.2 with
-                | .report chunk => (pure ⟨p.1, chunk⟩ : ExceptT ReadError IO ReportRanges.Fragment)
-                | _ => throw (ReadError.invalidReply "unexpected blob payload kind")) offset)
-        (fun msg => (0, ReadError.invalidReply msg)) := by
+                | .report chunk => (pure ⟨p.1, chunk⟩ : ExceptT CallError IO ReportRanges.Fragment)
+                | _ => throw (CallError.invalidReply "unexpected blob payload kind")) offset)
+        (fun msg => (0, CallError.invalidReply msg)) := by
   unfold readRanges readRangesM; rw [Hydra.WP.ReaderT.run_read_bind]
   exact congrArg (fun f => ReportRanges.pullM (request authority attempt start) (fuel reconstructionBytes) f
-      (fun msg => (0, ReadError.invalidReply msg)))
+      (fun msg => (0, CallError.invalidReply msg)))
     (funext fun offset => by
       rw [map_eq_pure_bind (m := IO), ← client_callback_eq endpoint deadline attempt start authority reconstructionBytes]; rfl)
 
@@ -197,15 +199,15 @@ private theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
     (trace : Exhausted endpoint deadline authority attempt start limit t u)
     (client : UsesClient endpoint deadline authority attempt start read reconstructionBytes)
     (pull : Returns (ReportRanges.pullM (request authority attempt start) (fuel reconstructionBytes)
-      (retryRange authority read) ReadError.invalidReply) u (.ok (echo, result)) v) :
+      (retryRange authority read) CallError.invalidReply) u (.ok (echo, result)) v) :
     (selected endpoint authority reconstructionBytes).readPage attempt start limit s = .ok result v := by
   obtain ⟨_, _, _, _, _, _, _, identity, _⟩ := ReportRanges.pull_trace pull
   rw [identity] at pull; unfold UsesClient at client
   rw [client, client_callback_eq endpoint deadline attempt start authority reconstructionBytes] at pull
   have pulled : Returns (readRanges endpoint deadline attempt start authority reconstructionBytes) u
       (.ok ((request authority attempt start).authority, result)) v := by
-    have hp := ReportRanges.pull_mapError (fun offset (e : ReadError) => (offset, e))
-      (fun msg => (0, ReadError.invalidReply msg)) pull
+    have hp := ReportRanges.pull_mapError (fun offset (e : CallError) => (offset, e))
+      (fun msg => (0, CallError.invalidReply msg)) pull
     rw [readRanges_eq_pullM endpoint deadline attempt start authority reconstructionBytes]; exact hp
   exact selected_ok (result := result) (authority := authority)
     (recovered valid budget trace (.inl ⟨_, rfl, pulled⟩))
@@ -246,7 +248,7 @@ public def Ranged (state : State Entry)
     Exhausted endpoint deadline (some id) attempt start limit t u ∧
     UsesClient endpoint deadline (some id) attempt start read reconstructionBytes ∧
     Returns (ReportRanges.pullM r (fuel reconstructionBytes) (retryRange (some id) read)
-      ReadError.invalidReply) u (.ok (echo, result)) v ∧
+      CallError.invalidReply) u (.ok (echo, result)) v ∧
     Delivered r read handler metadata ∧
     ∀ offset a chunk b, Returns (handler attempt start offset r.limit metadata) a (.chunk chunk) b →
       ∃ snap, Remote.PageHistory.Served state attempt snap ∧

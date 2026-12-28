@@ -100,7 +100,7 @@ def advanceWith {id : Identity} (ledger : Ledger id) (verify : IO Unit)
   let handle := grant.handle
   unless handle.dispatch.assignment == assignment do
     throw (IO.userError "realization assignment changed")
-  let some _ ← ledger.store.winnerWhileHeld handle.key handle.dispatch
+  let some _ ← ledger.store.winnerWhileHeld handle
     | throw (IO.userError "realization no longer holds its exact resource charges")
   verify
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret handle.dispatch.descriptor)
@@ -118,11 +118,11 @@ def advanceWith {id : Identity} (ledger : Ledger id) (verify : IO Unit)
   else
     -- A restart may see the tombstone from an earlier interrupted visit.
     -- Only the adapter can confirm that evidence at the release itself.
-    let settle ← match ← journal.read handle.key handle.dispatch with
+    let settle ← match ← journal.read handle with
     | .retiredUnused => pure settleUnused
     | .unrecorded => do
       verify
-      match ← journal.retire handle.key handle.dispatch with
+      match ← journal.retire handle with
       | .unused => pure settleUnused
       | .claimed => pure none
       | .unavailable => throw (IO.userError "could not confirm retirement of the original named grant")

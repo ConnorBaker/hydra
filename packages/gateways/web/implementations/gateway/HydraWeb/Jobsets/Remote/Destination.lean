@@ -38,7 +38,7 @@ structure ReservedPublication where
   private mk ::
   destination : Publication.Destination
   pool : SharedRealization.Pool
-    (Hydra.Completion.Evidenced.Decision ByteArray) (Hydra.Completion.Evidenced.Observation ByteArray)
+    (Hydra.Completion.Evidenced.Decision ByteArray) (Hydra.Completion.Observation (Hydra.Completion.Evidenced.Decision ByteArray))
 
 structure NativeDriver where
   private mk ::

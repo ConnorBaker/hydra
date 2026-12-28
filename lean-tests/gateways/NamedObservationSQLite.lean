@@ -42,7 +42,7 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
     let some dispatch ← pool.dispatch key | throw (IO.userError "missing dispatch")
     let h : Control.DispatchHandle := ⟨key, dispatch⟩
     refused "unclaimed dispatch" (put h evidence none)
-    let .acquired ← journal.claim key dispatch | throw (IO.userError "claim refused")
+    let .acquired ← journal.claim ⟨key, dispatch⟩ | throw (IO.userError "claim refused")
     return h
   let success := fun (h : Control.DispatchHandle) => do
     let .committed ← pool.resolve h.key 19 0 .succeeded | throw (IO.userError "commit")
@@ -65,7 +65,7 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   refused "lost trace" (put h evidence none)
   refused "pending decision" (get h)
   success h
-  let .claimed ← journal.retire h.key h.dispatch | throw (IO.userError "retire")
+  let .claimed ← journal.retire h | throw (IO.userError "retire")
   unless ← pool.release h.key 0 do throw (IO.userError "release")
   let some reopened := (← openPool).authority.lineage | throw (IO.userError "restart")
   let some (stored, some events) ← read sqlite db reopened scope h | throw (IO.userError "missing trace")
@@ -123,16 +123,16 @@ private def managed (sqlite directory : System.FilePath) : IO Unit := do
     let .grant (.recorded (.granted _)) ← pool.grant key op ⟨19, expected, descriptor⟩
       | throw (IO.userError "missing grant")
     let some dispatch ← pool.dispatch key | throw (IO.userError "missing dispatch")
-    let binding : ExecutionBoundary.Binding := ⟨key, dispatch⟩
-    let .acquired ← claims.claim key dispatch (boundary.identity binding)
+    let binding : Hydra.Agent.Control.DispatchHandle := ⟨key, dispatch⟩
+    let .acquired ← claims.claim ⟨key, dispatch⟩ (boundary.identity binding)
       | throw (IO.userError "claim refused")
     let some () ← boundary.runRetaining binding (pure ((), some report.compress))
       | throw (IO.userError "missing terminal report")
     return ⟨key, dispatch⟩
   let quiet (h : Control.DispatchHandle) := do
-    let .claimed ← journal.retire key h.dispatch | throw (IO.userError "missing retirement")
+    let .claimed ← journal.retire ⟨key, h.dispatch⟩ | throw (IO.userError "missing retirement")
     let some proof ← boundary.retire ⟨key, h.dispatch⟩ | throw (IO.userError "not joined")
-    unless ← claims.recordQuiet key h.dispatch proof do throw (IO.userError "missing evidence")
+    unless ← claims.recordQuiet ⟨key, h.dispatch⟩ proof do throw (IO.userError "missing evidence")
   let old ← issue 7 none
   let won ← issue 8 (some old.dispatch.assignment)
   quiet old
@@ -180,9 +180,9 @@ private def managed (sqlite directory : System.FilePath) : IO Unit := do
   let changeRead (atRead : Nat) (change : Recovery.ManagedPermission → Recovery.ManagedPermission)
       (expectHit : Bool) := do
     let reads ← IO.mkRef (0 : Nat)
-    let altered := { claims with read := fun k dispatch => do
-      unless k == key && dispatch == won.dispatch do throw (IO.userError "wrong claim target")
-      let some p ← claims.read k dispatch | throw (IO.userError "lost retired claim")
+    let altered := { claims with read := fun h => do
+      unless h == ⟨key, won.dispatch⟩ do throw (IO.userError "wrong claim target")
+      let some p ← claims.read h | throw (IO.userError "lost retired claim")
       unless p.quiescence.isSome do throw (IO.userError "lost retained reference")
       let n ← reads.modifyGet fun n => (n + 1, n + 1)
       return some (if n == atRead then change p else p) }
@@ -213,17 +213,17 @@ private def managed (sqlite directory : System.FilePath) : IO Unit := do
   let some grant ← Hydra.Controller.WorkerDispatch.current pool next
     | throw (IO.userError "missing retirement dispatch")
   let dispatch := grant.handle.dispatch
-  let binding : ExecutionBoundary.Binding := ⟨next, dispatch⟩
+  let binding : Hydra.Agent.Control.DispatchHandle := ⟨next, dispatch⟩
   let identity := boundary.identity binding
-  let .acquired ← claims.claim next dispatch identity | throw (IO.userError "claim refused")
+  let .acquired ← claims.claim ⟨next, dispatch⟩ identity | throw (IO.userError "claim refused")
   let retiring := (← reopen).withTerminalJoinedFailure 19
   let controller : Hydra.Controller.WorkerDispatch.Client := {
     send := fun h cmd => do
       let reply ← (Grpc.managedControl retiring noLookup scope ⟨h, cmd⟩).toBaseIO
       return reply.mapError Control.Failure.unobserved }
   let check := fun quiet held => do
-    let .retiredClaimed ← journal.read next dispatch | throw (IO.userError "claim still open")
-    let some permission ← claims.read next dispatch | throw (IO.userError "missing managed claim")
+    let .retiredClaimed ← journal.read ⟨next, dispatch⟩ | throw (IO.userError "claim still open")
+    let some permission ← claims.read ⟨next, dispatch⟩ | throw (IO.userError "missing managed claim")
     unless permission.identity == identity && permission.quiescence == quiet &&
         (← pool.held).contains (next, dispatch.assignment) == held do
       throw (IO.userError "wrong retirement cut")
@@ -254,7 +254,7 @@ private def managed (sqlite directory : System.FilePath) : IO Unit := do
       | throw (IO.userError "unconfirmed settlement")
     unless released == fresh do throw (IO.userError "wrong release receipt")
     check joined false
-  let .refused ← claims.claim next dispatch identity | throw (IO.userError "reopened a launch")
+  let .refused ← claims.claim ⟨next, dispatch⟩ identity | throw (IO.userError "reopened a launch")
 
   -- Fence a consumed permission before admission, then try the delayed handoff.
   let late := { next with generation := next.generation + 1 }
@@ -263,13 +263,13 @@ private def managed (sqlite directory : System.FilePath) : IO Unit := do
     | throw (IO.userError "missing delayed grant")
   let some grant ← Hydra.Controller.WorkerDispatch.current pool late
     | throw (IO.userError "missing delayed dispatch")
-  let binding : ExecutionBoundary.Binding := ⟨late, grant.handle.dispatch⟩
-  let .acquired ← claims.claim late grant.handle.dispatch (boundary.identity binding)
+  let binding : Hydra.Agent.Control.DispatchHandle := ⟨late, grant.handle.dispatch⟩
+  let .acquired ← claims.claim ⟨late, grant.handle.dispatch⟩ (boundary.identity binding)
     | throw (IO.userError "delayed claim refused")
   let .committed ← pool.resolve late 19 0 .failed | throw (IO.userError "missing decision")
   let .ok (.settlement (.settled true)) ← controller.retire grant
     | throw (IO.userError "missing prevention settlement")
-  let some claim ← claims.read late grant.handle.dispatch | throw (IO.userError "lost claim")
+  let some claim ← claims.read ⟨late, grant.handle.dispatch⟩ | throw (IO.userError "lost claim")
   unless claim.identity == boundary.identity binding &&
       claim.quiescence == some "prevented-before-launch" && (← pool.held).isEmpty do
     throw (IO.userError "missing prevention evidence")

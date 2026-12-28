@@ -75,7 +75,7 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
   let journal ← Recovery.openNamedSQLite sqlite config.ledger (some lineage) (some scope)
   let ledger ← attach id store journal inspect
   let settleUnused := fun (h : Control.DispatchHandle) =>
-    discard <| Recovery.settleUnusedNamedSQLite sqlite config.ledger lineage scope h.key h.dispatch
+    discard <| Recovery.settleUnusedNamedSQLite sqlite config.ledger lineage scope h
   let source ← DurableQueue.HeldRound.SQLite.openSource sqlite config.ledger
     (.realization first last (config.realizationWorkers.map (·.claimant))) lineage batch
   repeat

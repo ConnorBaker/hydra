@@ -113,23 +113,17 @@ public def SQLiteClient {id : Identity} (ledger : Ledger id) (sqlite database : 
   ledger.store.authority.lineage = some pin ∧ ledger.journal.lineage = some pin ∧
     client = checkedClient id (verifySQLite id sqlite database) tr
 
-private theorem SQLiteClient.checked {id : Identity} {ledger : Ledger id} {tr : ScopedTransport}
-    {sqlite database : System.FilePath} {client : Client} (via : SQLiteClient ledger sqlite database tr client) :
-    Checked {ledger with observe := pinnedRead id sqlite database} tr client := by
-  rcases via with ⟨_, _, rfl⟩
-  exact ⟨pure (), by congr 1; exact (pure_bind () (fun _ => verifyObserved id (pinnedRead id sqlite database))).symm⟩
-
-/-- The joint SQLite check observes the exact route immediately before passing its token
-to the transport. This does not identify the remote peer. -/
-private theorem sqlite_observed_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
-    (c : Command) (r : Reply) (s t : World) {client : Client} {sqlite database : System.FilePath}
-    (via : SQLiteClient ledger sqlite database tr client) (call : Sent client h c r s t) :
-    Hydra.Agent.ReservationScope.valid id.scope ∧
-    ∃ u, pinnedRead id sqlite database s = .ok (id.history, some id.scope) u ∧
-      (tr.send id.scope h c).toIO u = .ok (.ok r) t := by
-  rcases via with ⟨_, _, rfl⟩
-  obtain ⟨u, checked, sent⟩ := named id (verifySQLite id sqlite database) tr h c r s t call
-  unfold verifySQLite at checked; obtain ⟨valid, read⟩ := route_ok checked; exact ⟨valid, _, read, sent⟩
+/-- Concrete SQLite conformance instance for the backend-neutral
+`Projected.VerifiedClient` port. -/
+public def sqliteVerifiedClient {id : Identity} {ledger : Ledger id}
+    {sqlite database : System.FilePath} {tr : ScopedTransport} {client : Client}
+    (via : SQLiteClient ledger sqlite database tr client) :
+    VerifiedClient ledger (fun id => verifySQLite id sqlite database) tr client where
+  pinnedRead := pinnedRead id sqlite database
+  checked := via.2.2
+  route_ok := fun h => by
+    unfold verifySQLite at h
+    exact route_ok h
 
 /-- Match the successful receipt lookup and a separately observed command
 on the recovered handle to the route selected by the original claimant.
@@ -147,27 +141,11 @@ public theorem sqlite_recovered_send {id : Identity} {ledger : Ledger id}
       route.claimant = proposal.request.claimant ∧ tr = connect route ∧
       ledger.store.authority.lookupGrantReceipt proposal.key proposal.operation proposal.request a =
         .ok (some (.recorded (.granted assignment))) b ∧
-      grant.handle = ⟨proposal.key, ⟨proposal.operation, route.claimant, assignment, proposal.request.descriptor⟩⟩ ∧
+      grant.handle = proposal.handle assignment ∧
       Hydra.Agent.ReservationScope.valid id.scope ∧
       pinnedRead id sqlite database s = .ok (id.history, some id.scope) u ∧
       ((connect route).send id.scope grant.handle cmd).toIO u = .ok (.ok reply) t := by
-  have present : proposal.request.claimant ∈ clients := Std.ExtTreeMap.isSome_getElem?_iff_mem.mp (by simp [picked])
-  obtain ⟨route, member, same⟩ := Array.mem_map.mp ((Config.client_keys opened).2 _ |>.mp present)
-  have exactRoute := (Config.client_at opened member).1; rw [same, picked] at exactRoute; cases exactRoute
-  obtain ⟨assignment, lookup, handle⟩ := (recover_iff _ _ _).mp receipt
-  obtain ⟨valid, u, checked, transport⟩ := sqlite_observed_scope _ _ _ _ _ _ _ via sent
-  exact ⟨route, member, assignment, u, same, rfl, lookup, by rw [same, handle], valid, checked, transport⟩
-
-/-- Concrete SQLite conformance instance for the backend-neutral
-`Projected.VerifiedClient` port. -/
-public def sqliteVerifiedClient {id : Identity} {ledger : Ledger id}
-    {sqlite database : System.FilePath} {tr : ScopedTransport} {client : Client}
-    (via : SQLiteClient ledger sqlite database tr client) :
-    VerifiedClient ledger (fun id => verifySQLite id sqlite database) tr client where
-  pinnedRead := pinnedRead id sqlite database
-  checked := via.2.2
-  route_ok := fun h => by
-    unfold verifySQLite at h
-    exact route_ok h
+  exact Hydra.Controller.NamedRealizationConsumer.recovered_send (Config.client_keys opened).2
+    (fun _ member => (Config.client_at opened member).1) picked receipt (sqliteVerifiedClient via) sent
 
 end Hydra.Controller.WorkerDispatch.Projected

@@ -6,27 +6,26 @@ public import HydraStore.Retention
 namespace Hydra.Controller.ManagedPublication
 
 open Hydra.Completion
-open Hydra.Completion.GrantRecovery (Dispatch)
 open Hydra.Completion.ManagedRetention
 
 /-- Prepare and retain a verified publication in a dedicated Nix registry
 namespace. Give this exact namespace to its corresponding reclaimer. -/
 public def nixPreparation (registry : Store.Retention.Registry) (namespaceId : UInt64)
     (observation : IO String) :
-    Preparation (Dispatch UInt64 Claimant Descriptor) Store.PublicationEvidence.Receipt
+    Preparation UInt64 Claimant Descriptor Store.PublicationEvidence.Receipt
       ByteArray Store.Retention.Retained where
-  lookup key dispatch :=
-    registry.lookupReference (RetainedPublication.nixKey namespaceId key dispatch.operation)
-  reserve key dispatch publication := do
-    let handle ← registry.reserve (RetainedPublication.nixKey namespaceId key dispatch.operation) publication
+  lookup dispatch :=
+    registry.lookupReference (RetainedPublication.nixKey namespaceId dispatch.key dispatch.operation)
+  reserve dispatch publication := do
+    let handle ← registry.reserve (RetainedPublication.nixKey namespaceId dispatch.key dispatch.operation) publication
     return handle.reference
-  retain key dispatch reference := do
-    let handle ← IO.ofExcept (checkOwner namespaceId ⟨key, dispatch.operation⟩ reference)
+  retain dispatch reference := do
+    let handle ← IO.ofExcept (checkOwner namespaceId ⟨dispatch.key, dispatch.operation⟩ reference)
     match ← registry.resumeReference handle.val.reference (← observation) with
     | .retained _ => return true
     | .missing | .pending | .released => return false
-  observe key dispatch reference := do
-    let handle ← IO.ofExcept (checkOwner namespaceId ⟨key, dispatch.operation⟩ reference)
+  observe dispatch reference := do
+    let handle ← IO.ofExcept (checkOwner namespaceId ⟨dispatch.key, dispatch.operation⟩ reference)
     match ← registry.observe handle.val (← observation) with
     | .retained receipt => return some receipt
     | .missing | .pending | .released => return none

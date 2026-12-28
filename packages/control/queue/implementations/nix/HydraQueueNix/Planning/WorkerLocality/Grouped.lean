@@ -36,10 +36,6 @@ private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
 
 private abbrev Batch (offers : Capture) (policy : Policy) := Array (Target offers policy)
 
-private def selected (batch : Batch offers policy) (plan : Snapshot.Plan) :
-    Option (Batch offers policy) :=
-  plan.selected.mapM fun choice => batch.find? (·.choice == choice)
-
 -- Also compare scalar probes for unselected alternatives. The same
 -- provisioned derivation at the same receiver must have one cost.
 private def consistent (batch : Batch offers policy) (estimate : Locality.Estimate) : Bool := Id.run do
@@ -77,8 +73,9 @@ public def costs (clock : IO Nat) (observe : ObserveGroup) (deadline last : Nat)
     (batch : Array (Target offers policy)) (estimate : Locality.Estimate)
     (incumbent proposed : Snapshot.Plan) : IO (Option (Nat × List Change)) := do
   unless consistent batch estimate do return none
-  let some old := selected batch incumbent | return none
-  let some new := selected batch proposed | return none
+  let targets := batch.lookupByKey (·.choice) (incumbent.selected.size + proposed.selected.size)
+  let some old := incumbent.selected.mapM targets.get | return none
+  let some new := proposed.selected.mapM targets.get | return none
   let mut changes := []
   let mut cut := last
   for store in ((old ++ new).toList.map (·.route.claimant)).distinct do

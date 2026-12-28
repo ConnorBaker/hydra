@@ -127,35 +127,6 @@ a finite batch of completion operations. Empty batches allow other activity. -/
   ∀ t o, (run t).completion.authority c.key = .terminal 0 o →
     Relation.ReflTransGen GrantRecovery.State.Step (run t).completion (run (t+1)).completion
 
-private theorem terminal_batch {Op Claim D : Type*} [DecidableEq Op] [DecidableEq Claim]
-    [DecidableEq D] {a b : GrantRecovery.State Op Claim D} {k : Key}
-    (steps : Relation.ReflTransGen GrantRecovery.State.Step a b)
-    (closed : a.authority k = .terminal 0 o) :
-    b.authority k = .terminal 0 o ∧ b.latest k = a.latest k := by
-  induction steps with
-  | refl => exact ⟨closed, rfl⟩
-  | @tail _ _ _ step ih =>
-    obtain ⟨done, same⟩ := ih
-    cases step with
-    | reserve key =>
-      unfold GrantRecovery.StateOf.reserve Authorized.StateOf.reserve
-      by_cases eq : k = key
-      · subst key; simp [done, same]
-      · split <;> simp [eq, done, same]
-    | grant key _ _ =>
-      unfold GrantRecovery.StateOf.grant; split <;> try exact ⟨done, same⟩
-      by_cases eq : k = key
-      · subst key; simp [GrantRecovery.StateOf.remember, Authorized.StateOf.assign, done, same]
-      · simp only [GrantRecovery.StateOf.remember, Authorized.StateOf.assign, Prod.map, id_eq]
-        split <;> [split <;> rename_i h <;> simp [eq, done, same, h]; exact ⟨done, same⟩]
-    | resolve key _ _ _ =>
-      unfold GrantRecovery.StateOf.resolve; split <;> try exact ⟨done, same⟩
-      split <;> try exact ⟨done, same⟩
-      by_cases eq : k = key
-      · subst key; simp [Authorized.StateOf.resolve, done, same]; split <;> exact done
-      · simp only [Authorized.StateOf.resolve, Prod.map, id_eq]
-        split <;> [exact ⟨done, same⟩; split <;> simp [eq, done, same]; split <;> exact ⟨done, same⟩]
-
 /-- Both kinds of replay remain possible. Neither a late grant retry nor
 the terminal receipt makes the assignment eligible for dispatch again. -/
 public theorem Recorded.replay {s : Scope R} (known : Recorded c o s) :
@@ -163,15 +134,15 @@ public theorem Recorded.replay {s : Scope R} (known : Recorded c o s) :
     s.completion.grant c.key c.operation c.call.request = (.recorded (.granted 0), s.completion) ∧
     s.completion.resolve c.key c.worker 0 o = (.alreadyCommitted, s.completion) := by
   obtain ⟨done, latest, stored⟩ := known
-  simp [GrantRecovery.StateOf.pendingDispatch, GrantRecovery.StateOf.grant, stored, GrantRecovery.Record.classify,
-    GrantRecovery.StateOf.resolve, GrantRecovery.StateOf.currentRecord, Authorized.StateOf.resolve, done, latest, Candidate.call] at *
+  simp [GrantRecovery.State.pendingDispatch, GrantRecovery.State.grant, stored, GrantRecovery.Record.classify,
+    GrantRecovery.State.resolve, GrantRecovery.State.currentRecord, Authorized.State.resolve, done, latest, Candidate.call] at *
 
 public theorem Ordered.persistent {t : Nat} (order : Ordered c run)
     (recorded : Recorded c o (run t)) : ∀ i ≥ t, Recorded c o (run i) := by
   intro i after; induction i, after using Nat.le_induction with
   | base => exact recorded
   | succ i _ prev =>
-    have steps := order i o prev.1; obtain ⟨done, same⟩ := terminal_batch steps prev.1
+    have steps := order i o prev.1; obtain ⟨done, same⟩ := GrantRecovery.State.terminal_and_latest prev.1 steps
     exact ⟨done, same.trans prev.2.1, GrantRecovery.State.records_survive_steps steps prev.2.2⟩
 
 private theorem recorded_of_attempt {ctx : Context R} {s next : Scope R}
@@ -181,16 +152,11 @@ private theorem recorded_of_attempt {ctx : Context R} {s next : Scope R}
     Recorded c o next := by
   have answer : decideJob accept s c o = some (.committed, next) := by simpa [attempt, got] using commit
   have ⟨_, pending, _, _, done⟩ := decision_safe answer
-  have latest : s.completion.latest c.key = some c.operation := by
-    unfold GrantRecovery.State.pendingDispatch GrantRecovery.StateOf.pendingDispatch at pending; split at pending <;> try contradiction
-    rename_i source; split at pending <;> try contradiction
-    unfold GrantRecovery.StateOf.currentRecord at source
-    cases h : s.completion.latest c.key <;> simp [h] at source
-    obtain ⟨_, _, rfl, _⟩ := source; exact congrArg (fun d => some d.operation) (Option.some.inj pending)
+  have latest := (GrantRecovery.State.pending_iff_record.mp pending).2.1
   unfold decideJob at answer; split at answer <;> try contradiction
   obtain ⟨rfl⟩ := congrArg Prod.snd (Option.some.inj answer)
   refine ⟨done, ?_⟩
-  unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve; split <;> [exact ⟨latest, (live_binding live).1⟩; (split <;> exact ⟨latest, (live_binding live).1⟩)]
+  unfold GrantRecovery.State.resolve; split <;> [exact ⟨latest, (live_binding live).1⟩; (split <;> exact ⟨latest, (live_binding live).1⟩)]
 
 variable {K : Type} [LinearOrder K] [Fintype R]
   {old fresh : Nat → Sweep K} {pages : ωSequence (List (K × Candidate))} {key : K}

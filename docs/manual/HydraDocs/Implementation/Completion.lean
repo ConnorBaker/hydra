@@ -114,6 +114,6 @@ Reservation authorities extend unit-slot completion with per-operation retiremen
 
 ## Evidence-bearing completion
 
-Evidence-bearing SQLite adapters (`SQLiteEvidence.openStore`, `ReservedSQLite.openEvidenceStore`) commit an opaque terminal success reference alongside guarded resolution and optional unit capacity holds without releasing capacity on settlement, rejecting conflicting references on retry.
+The SQLite adapters `SQLiteEvidence.openStore` and `ReservedSQLite.openEvidenceStore` record an opaque success reference at guarded resolution. An authorized retry with a different reference conflicts. In the reserved store, resolution leaves capacity held until the exact physical attempt settles.
 
-`SharedRealization.openEvidenceSQLite` binds matching grant and launch namespaces (checking the reservation ledger identity when opening the launch journal) to yield one launch permission per held grant and enable replacement recovery via `Pool.recoverCompleted`. The {bpref "grant-receipt-replay"}[history] fixes the success reference; later availability or retention requires separate evidence.
+`SharedRealization.openEvidenceSQLite` binds matching grant and launch namespaces (checking the reservation ledger identity when opening the launch journal) to yield one launch permission per held grant and enable replacement recovery via `Pool.recoverCompleted`. The {bpref "completion-status-erasure"}[evidence-bearing history] fixes the success reference; later availability or retention requires separate evidence.

@@ -4,8 +4,6 @@ public import HydraRegistryApi.JobsetRunRegistry
 public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryStorage.JobsetRunRegistry
 import HydraSqlApi.Batch
-import HydraSqlApi.Identifier
-import HydraSqlApi.Reply
 import HydraSqlSQLite.Client
 
 /-! The SQLite adapter uses a single transaction to compare the immutable
@@ -73,7 +71,6 @@ private def dialect : RegistrySqlDialect where
   engine := "SQLite"
   table := "hydra_jobset_runs"
   triggerCol := "trigger"
-  blob := blob
   equalBytes := fun col val => s!"{col} = {blob val}"
   runColumns := runColumns
   entryColumns := "lower(hex(trigger)) || ':' || " ++ runColumns

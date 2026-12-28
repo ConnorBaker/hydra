@@ -240,36 +240,22 @@ private theorem handled {requested : Request}
     (accepted : decodeReply limit requested output = some ⟨requested, .confirmed report⟩) :
     ∃ echoed actual, call q s = .ok ⟨echoed, .confirmed actual⟩ t ∧
       output = encodeReply ⟨echoed, .confirmed actual⟩ ∧ (report == actual) = true := by
-  obtain ⟨_, req, resp, hmsg, hdec, hact, hbytes, _⟩ :=
-    Transport.Grpc.UnaryHandlerSpec.handler_ok (messages := #[input])
-      (by rw [Transport.Grpc.oneRequest_singleton]; exact ok) rfl
-  cases hmsg; simp only [decoded, Option.elim_some, Except.ok.injEq] at hdec; subst hdec
-  obtain ⟨res, _, hraw, rest⟩ := EIO.bind_ok hact
-  have hraw' := EIO.lift_BaseIO_ok hraw
-  cases res with
-  | error _ => cases (EIO.pure_ok rest).1
-  | ok r =>
-    have hcalled := EIO.toBaseIO_eq_ok.mp hraw'
-    dsimp only at rest
-    by_cases hsz : (encodeReply r).size > limit
-    · simp only [hsz, ↓reduceIte] at rest; cases (EIO.pure_ok rest).1
-    · simp only [hsz, ↓reduceIte] at rest
-      by_cases hdec : (decodeReply limit q (encodeReply r) == some r) = true
-      · simp only [hdec, ↓reduceIte] at rest
-        obtain ⟨hresp, rfl⟩ := EIO.pure_ok rest; cases hresp
-        have heq : encodeReply r = output := hbytes.symm
-        rw [← heq] at accepted
-        cases readback : decodeReply limit q (encodeReply r) with
-        | none => rw [readback] at hdec; cases hdec
-        | some dec =>
-          rw [readback] at hdec; obtain ⟨echo, outcome⟩ := dec
-          have eq := same_outcome readback accepted; change outcome = .confirmed report at eq; subst outcome
-          rcases r with ⟨echoed, _ | actual | _⟩
-          all_goals change ((_ == _) && _ : Bool) = true at hdec; have cmp := (Bool.and_eq_true_iff.mp hdec).2
-          · contradiction
-          · exact ⟨_, _, hcalled, heq.symm, cmp⟩
-          · contradiction
-      · simp only [hdec, Bool.false_eq_true, ↓reduceIte] at rest; cases (EIO.pure_ok rest).1
+  rw [handle, Transport.Grpc.encodedHandler_ok_iff decoded] at ok
+  obtain ⟨r, hcalled, checked⟩ := Transport.Grpc.checkedAction_ok_iff.mp ok
+  dsimp only at checked; split at checked; · contradiction
+  split at checked <;> try contradiction
+  rename_i compared
+  cases checked
+  cases readback : decodeReply limit q (encodeReply r) with
+  | none => rw [readback] at compared; cases compared
+  | some dec =>
+    rw [readback] at compared; obtain ⟨echo, outcome⟩ := dec
+    have eq := same_outcome readback accepted; change outcome = .confirmed report at eq; subst outcome
+    rcases r with ⟨echoed, _ | actual | _⟩
+    all_goals change ((_ == _) && _ : Bool) = true at compared; have cmp := (Bool.and_eq_true_iff.mp compared).2
+    · contradiction
+    · exact ⟨_, _, hcalled, rfl, cmp⟩
+    · contradiction
 
 open Store.PublicationRefinement.Joint in
 /-- A pinned request decoded at the provisioned handler and a confirmation
@@ -387,30 +373,18 @@ public theorem handled {limit resolve input output q e} {s t : World}
     e.issued.request.selection = q.selection ∧ e.issued.request.receiver = q.receiver ∧
     ∃ path, resolve q.selection q.receiver = some path ∧ loadAck path s = .ok (some e) t ∧ ReadAck path e s t := by
   obtain ⟨_, selection, receiver⟩ := decodeReply_exact accepted
-  obtain ⟨_, req, resp, hmsg, hdec, hact, hbytes, _⟩ :=
-    Transport.Grpc.UnaryHandlerSpec.handler_ok (messages := #[input])
-      (by rw [Transport.Grpc.oneRequest_singleton]; exact ok) rfl
-  cases hmsg; simp only [decoded, Option.elim_some, Except.ok.injEq] at hdec; subst hdec
-  dsimp only at hact
+  rw [handle, Transport.Grpc.encodedHandler_ok_iff decoded] at ok
   cases hpath : resolve q.selection q.receiver with
-  | none => rw [hpath] at hact; cases (EIO.pure_ok hact).1
+  | none => rw [hpath] at ok; cases (EIO.pure_ok ok).1
   | some path =>
-    rw [hpath] at hact; dsimp only at hact
-    obtain ⟨res, _, hraw, rest⟩ := EIO.bind_ok hact
-    have hraw' := EIO.lift_BaseIO_ok hraw
-    cases res with
-    | error _ => cases (EIO.pure_ok rest).1
-    | ok saved =>
-      have hload := EIO.toBaseIO_eq_ok.mp hraw'
-      by_cases hm : matchesRequest q saved = true
-      · simp only [hm, ↓reduceIte] at rest
-        by_cases hsz : (encodeReply q saved).size > limit
-        · simp only [hsz, ↓reduceIte] at rest; cases (EIO.pure_ok rest).1
-        · simp only [hsz, ↓reduceIte] at rest
-          obtain ⟨hresp, rfl⟩ := EIO.pure_ok rest; cases hresp
-          rw [faithful saved hbytes.symm] at hload
-          exact ⟨selection, receiver, path, rfl, hload, loadAck_read hload⟩
-      · simp only [hm, Bool.false_eq_true, ↓reduceIte] at rest; cases (EIO.pure_ok rest).1
+    rw [hpath] at ok
+    obtain ⟨saved, hload, checked⟩ := Transport.Grpc.checkedAction_ok_iff.mp ok
+    split at checked; swap; · contradiction
+    dsimp only at checked
+    split at checked <;> cases checked
+    rw [faithful saved rfl] at hload
+    exact ⟨selection, receiver, path, rfl, hload, loadAck_read hload⟩
+
 end Hydra.Controller.NamedDelivery.Archive
 
 namespace Hydra.Controller.NamedDelivery
@@ -458,10 +432,10 @@ private theorem paired_publication {Fact : Type*} {cfg : Command.Sender} {job ou
   obtain ⟨rfl, _, _, claim, valid, dest, dir, result, encoding, _, _, _, h, captured⟩ := Receiver.openCallWith_confirmed opened call
   obtain ⟨_, _, _, _, _, _, _, order_eq, _, _, _, held, _, _, _, _, _, _, _, valid', decoded, _, _, path_eq, root_eq, rows⟩ := attributed assembled
   have eq := Except.ok.inj (valid.symm.trans valid'); rw [← result.roots] at captured
-  refine ⟨_, actual, claim, request, call, equal, valid, by rw [dir, order_eq], dest, result, h, retained_read captured, held, decoded,
-    by rw [eq, root_eq], by rw [eq, path_eq], encoding, fun p => (rows p).symm.trans (eq ▸ result.metadata_eq p), fun view meaning => ?_⟩
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, sameRows⟩ := capture_calls captured
-  obtain ⟨registered, trusted⟩ := meaning _ _ _ _ verify last; exact singleton result view (verified_rows sameRows registered trusted) allowed facts classify _ _
+  have verified := retained_read captured
+  exact ⟨_, actual, claim, request, call, equal, valid, by rw [dir, order_eq], dest, result, h, verified, held, decoded,
+    by rw [eq, root_eq], by rw [eq, path_eq], encoding, fun p => (rows p).symm.trans (eq ▸ result.metadata_eq p),
+    fun view meaning => singleton result view (verified.coherent meaning) allowed facts classify _ _⟩
 
 /-- Common confirmed sender prefix shared by resumed and direct paths. -/
 public abbrev SenderConfirm (state : System.FilePath) (stage : Command.Sender → Publish)

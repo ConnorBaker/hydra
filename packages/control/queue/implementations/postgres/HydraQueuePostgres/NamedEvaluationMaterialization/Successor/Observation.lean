@@ -49,45 +49,60 @@ private def ticket (r : Reader) (g : Grant) : IO (Option ByteArray) := OptionT.r
   guard (answer != "pending")
   OptionT.lift (Hydra.Sql.decodeBlobIO "invalid successor ticket" answer)
 
-private def deliveredUsing (tx : Sql.Postgres.Transaction) (link : ManagedWarm.Transfer grouped)
-    (d : Selection.Decoded) (bytes : ByteArray) : IO (Option UInt64) :=
-  Selection.deliveredUsing tx link d.intent d.receipt bytes none
-
-private def observeDeliveredWith {α : Type} (tx : Sql.Postgres.Transaction)
-    (livePolicy : Option Scope) (ticketLink : ManagedWarm.Transfer grouped) (render : Render)
-    (trigger : Scheduled.Trigger) (g : Grant) (winner : Call) (bytes : ByteArray)
-    (expectedTarget : Option JournalAuthority.Id)
+private def observeDelivered (tx : Sql.Postgres.Transaction) (live : ManagedWarm.Transfer grouped)
+    (ticketLink : ManagedWarm.Transfer grouped) (decoded : Except String Selection.Decoded)
+    (winner : Call) (bytes : ByteArray) (expectedTarget : Option JournalAuthority.Id)
     (finishChild : SelectedIntent → Key → IO α) : IO (Producer × Option (SelectedIntent × α)) := do
-  let d ← IO.ofExcept (Selection.decode ticketLink render trigger g bytes)
+  let d ← IO.ofExcept decoded
   unless expectedTarget.all (fun target => decide (d.target = target)) ∧ d.receipt.successor = winner do
     throw (IO.userError "changed successor winner")
   let producer : Producer := ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩
-  let delivered ← match livePolicy with
-    | none => deliveredUsing tx ticketLink d bytes
-    | some policy => Selection.deliveredUsingWith tx policy ticketLink d.intent d.receipt bytes none
-  match delivered with
-  | none => return (producer, none)
-  | some child =>
-    let some key ← Selection.inventory ticketLink d | throw (IO.userError "missing delivered child")
-    unless key.request = child do throw (IO.userError "different delivered child")
-    let item := d.selection.registered
-    return (producer, some (item, ← finishChild item key))
-
-private def observeDelivered {α : Type} (tx : Sql.Postgres.Transaction)
-    (link : ManagedWarm.Transfer grouped) (render : Render) (trigger : Scheduled.Trigger)
-    (g : Grant) (winner : Call) (bytes : ByteArray) (expectedTarget : Option JournalAuthority.Id)
-    (finishChild : SelectedIntent → Key → IO α) : IO (Producer × Option (SelectedIntent × α)) :=
-  observeDeliveredWith tx none link render trigger g winner bytes expectedTarget finishChild
+  let some child ← Selection.deliveredUsingWith tx live.policy ticketLink d.intent d.receipt bytes none
+    | return (producer, none)
+  let item := d.selection.registered
+  let key ← Selection.deliveredChild (← Selection.inventory ticketLink d.selection) child
+  return (producer, some (item, ← finishChild item key))
 
 private def fromTicket (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (winner : Call) : IO Result :=
   OptionT.run do
     OptionT.lift r.verifyPolicy
     let bytes ← OptionT.mk (ticket r g)
-    OptionT.lift <| observeDelivered r.tx r.link r.render trigger g winner bytes none fun item key => do
+    OptionT.lift <| observeDelivered r.tx r.link r.link
+        (Selection.decode r.link r.render trigger g bytes) winner bytes none fun item key => do
       let offer ← Early.validateOffer r.destination.config r.rule item
       let call := ManagedWarm.proposal key offer
       let _ ← ManagedObservation.progress r.results item call
       return call
+
+private def inspectUsing (r : Reader) (trigger : Scheduled.Trigger) (live : Bool) : IO Result :=
+  OptionT.run do
+    let (call, original) ← OptionT.lift (Scheduled.proposalAt r.link trigger r.authority r.claimant)
+    let e := r.link.evaluator
+    let c := e.config
+    let read := ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call
+    let fromWinner (view : ResourceReservedPostgres.Decision.View)
+        (winner : ResourceReservedPostgres.Decision.Grant) : OptionT IO _ := do
+      let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
+      unless winner.row.assignment = 1 ∧ view.receipt = some (.recorded (.granted 0)) ∧ saved = some original do
+        OptionT.lift (throw (IO.userError "unexpected scheduled replacement"))
+      OptionT.mk (fromTicket r trigger ⟨call, 0, r.authority.val⟩ winner.row.call)
+    let view ← OptionT.lift read
+    let winner ← OptionT.mk (pure view.winner)
+    if winner.row.assignment = 0 then
+      if live then
+        match ← (ScheduledObservation.observeLive r trigger).toBaseIO with
+        | .ok (some (g, child)) =>
+          let work ← OptionT.lift (IO.ofExcept g.work)
+          return (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
+        | .ok none => failure
+        | .error err =>
+          -- Re-read once in case an assignment 0 -> 1 takeover committed concurrently.
+          let view ← OptionT.lift read
+          let winner ← OptionT.mk (pure view.winner)
+          unless winner.row.assignment = 1 do OptionT.lift (throw err)
+          fromWinner view winner
+      else OptionT.mk (initial r trigger)
+    else fromWinner view winner
 
 /-- Read the original schedule or its single accepted replacement. Only
 assignment one may use a replacement ticket. An accepted but undelivered
@@ -95,61 +110,20 @@ selection cannot authorize a child read. No active dispatch, settlement or
 fresh report is inferred from these historical reads. -/
 public def inspect (r : Reader) (trigger : Scheduled.Trigger) :
     IO (Option (Producer × Option (SelectedIntent × Call))) :=
-  OptionT.run do
-    let (call, original) ← OptionT.lift (Scheduled.proposalAt r.link trigger r.authority r.claimant)
-    let e := r.link.evaluator
-    let c := e.config
-    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call)
-    let winner ← OptionT.mk (pure view.winner)
-    if winner.row.assignment = 0 then
-      OptionT.mk (initial r trigger)
-    else
-      let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
-      unless winner.row.assignment = 1 ∧ view.receipt = some (.recorded (.granted 0)) ∧ saved = some original do
-        OptionT.lift (throw (IO.userError "unexpected scheduled replacement"))
-      OptionT.mk (fromTicket r trigger ⟨call, 0, r.authority.val⟩ winner.row.call)
+  inspectUsing r trigger false
 
 /-- Live read-only successor observation for gateway historical GETs. Uses
 `ScheduledObservation.observeLive` on assignment zero so concurrent in-flight
 transfers remain provisional instead of returning HTTP 500. -/
 public def inspectLive (r : Reader) (trigger : Scheduled.Trigger) :
     IO (Option (Producer × Option (SelectedIntent × Call))) :=
-  OptionT.run do
-    let (call, original) ← OptionT.lift (Scheduled.proposalAt r.link trigger r.authority r.claimant)
-    let e := r.link.evaluator
-    let c := e.config
-    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call)
-    let winner ← OptionT.mk (pure view.winner)
-    if winner.row.assignment = 0 then
-      match ← (ScheduledObservation.observeLive r trigger).toBaseIO with
-      | .ok (some (g, child)) =>
-        let work ← OptionT.lift (IO.ofExcept g.work)
-        return (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
-      | .ok none => failure
-      | .error err =>
-        -- Re-read once in case an assignment 0 -> 1 takeover committed concurrently.
-        let view2 ← OptionT.lift (ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call)
-        let winner2 ← OptionT.mk (pure view2.winner)
-        if winner2.row.assignment = 1 then
-          let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
-          unless view2.receipt = some (.recorded (.granted 0)) ∧ saved = some original do
-            OptionT.lift (throw (IO.userError "unexpected scheduled replacement"))
-          OptionT.mk (fromTicket r trigger ⟨call, 0, r.authority.val⟩ winner2.row.call)
-        else
-          OptionT.lift (throw err)
-    else
-      let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
-      unless winner.row.assignment = 1 ∧ view.receipt = some (.recorded (.granted 0)) ∧ saved = some original do
-        OptionT.lift (throw (IO.userError "unexpected scheduled replacement"))
-      OptionT.mk (fromTicket r trigger ⟨call, 0, r.authority.val⟩ winner.row.call)
-
-private def reader (link : GroupLink) := link.evaluator.readTx
+  inspectUsing r trigger true
 
 private def groupTicket (l : GroupLink) (trigger : Scheduled.Trigger)
     (original target : JournalAuthority.Id) (g : Grant) (winner : GrantCall) : IO (Option ByteArray) :=
   OptionT.run do
     let whereKey := PostgresSql.parentKey g.call.key
-    let raw ← OptionT.lift <| reader l s!"SELECT concat(c.frontier, ':', coalesce(
+    let raw ← OptionT.lift <| l.evaluator.readTx s!"SELECT concat(c.frontier, ':', coalesce(
         (SELECT encode(ticket,'hex') FROM {table}.successor_selection WHERE {whereKey}),
         (SELECT 'orphan' FROM {table}.successor_delivery WHERE {whereKey}), 'pending'))
       FROM {table}.report_successors s JOIN {table}.report_cursor c USING (request_id, generation)
@@ -180,33 +154,21 @@ private def inspectGroupFetched (link : GroupLink) (render : Render)
       OptionT.lift (throw (IO.userError "expected authorized grouped successor"))
     let g : Grant := ⟨call, 0, original.val⟩
     let bytes ← OptionT.mk (groupTicket link trigger original target g winner.row.call)
-    match mkRender with
-    | none =>
-      OptionT.lift <| observeDelivered (reader link) link render trigger g winner.row.call bytes (some target)
-        fun item key => do
+    let prepared := Selection.prepare trigger g bytes
+    let fleetClaimants := mkRender.map fun _ => link.rule.placements.map (·.claimant)
+    let attempt (current : Bool) (l : GroupLink) (r : Render) :=
+      observeDelivered e.readTx link l (Selection.validate prepared bytes l r)
+        winner.row.call bytes (some target) fun item key => do
+          let rule ← if current && mkRender.isSome then do
+            let eff ← GroupExpansion.resolveRuleForItem (e.readTx · true) (dest.writer · true)
+              (Sql.encodeBlob link.policyBytes) link.rule dest.config.limits item
+            pure eff.1
+          else pure l.rule
           let _ ← ManagedObservation.observe (dest.writer · true) dest.config link.route.history
-            link.route.scope link.rule item key
+            link.route.scope rule item key fleetClaimants
           return key
-    | some mk =>
-      let fleetClaimants := link.rule.placements.map (·.claimant)
-      let currentRender := mk dest.config.limits
-      match ← (observeDelivered (reader link) link currentRender trigger g winner.row.call bytes (some target)
-        fun item key => do
-          let effRule ← GroupExpansion.resolveRuleForItem (e.readTx · true) (dest.writer · true)
-            (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule dest.config.limits item
-          let _ ← ManagedObservation.observe (dest.writer · true) dest.config link.route.history
-            link.route.scope effRule.1 item key (some fleetClaimants)
-          return key).toBaseIO with
-      | .ok res => return res
-      | .error currentErr =>
-        OptionT.lift <| GroupExpansion.tryHistoricalLinks link link.policyBytes
-          (fun histLink oldLimits =>
-            (observeDeliveredWith (reader link) (some link.policy) histLink (mk oldLimits) trigger g winner.row.call bytes (some target)
-              fun item key => do
-                let _ ← ManagedObservation.observe (dest.writer · true) dest.config link.route.history
-                  link.route.scope histLink.rule item key (some fleetClaimants)
-                return key).toBaseIO)
-          currentErr
+    let currentRender := mkRender.elim render (· dest.config.limits)
+    OptionT.lift <| Selection.retryTicket link mkRender (attempt true link currentRender) (attempt false)
 
 /-- Read only the original trigger's assignment-one history. No ticket
 returns none. A checked ticket awaiting delivery exposes its producer but
@@ -223,7 +185,7 @@ public def inspectGroup (l : GroupLink) (render : Render) (scope : String) (toke
     let trigger ← OptionT.lift (Reconcile.triggerAt e scope token placement)
     let (call, expected) ← OptionT.lift (Scheduled.proposalAt link trigger original placement.claimant)
     let c := e.config
-    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read (reader link) c.pin c.pool c.limits call)
+    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call)
     OptionT.mk (inspectGroupFetched link render mkRender trigger call expected view original target)
 
 /-- Read the grouped trigger's current assignment-zero or assignment-one
@@ -242,7 +204,7 @@ public def inspectAnyGroup (l : GroupLink) (render : Render) (scope : String) (t
     let trigger ← OptionT.lift (Reconcile.triggerAt e scope token placement)
     let (call, expected) ← OptionT.lift (Scheduled.proposalAt link trigger original placement.claimant)
     let c := e.config
-    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read (reader link) c.pin c.pool c.limits call)
+    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call)
     let winner ← OptionT.mk (pure view.winner)
     if winner.row.assignment = 0 then
       let (g, child) ← OptionT.mk (ScheduledObservation.inspectGroup l render scope token placement original mkRender)

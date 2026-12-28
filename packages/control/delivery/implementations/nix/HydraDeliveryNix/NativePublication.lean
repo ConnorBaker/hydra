@@ -2,7 +2,7 @@ module
 
 public import HydraFoundationAlgebras.Opaque
 public import HydraNixExecution.NativeResult
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 public import HydraDelivery.RetainedPublication
 public import HydraWorker.WorkerDispatch
 public import HydraStore.Retention
@@ -16,7 +16,6 @@ historical result. Current artifact retention requires a separate check. -/
 namespace Hydra.Controller.NativePublication
 
 open Lean Hydra.Agent Hydra.Completion Hydra.Store
-open Hydra.Completion.GrantRecovery (Dispatch)
 
 -- A private constructor by itself is accessible to the constructor tactic.
 -- Keep creation of these capabilities local to this module and its adapters.
@@ -24,7 +23,7 @@ private opaque box (α : Type) : Hydra.Opaque.Representation α := .id α
 
 private structure Success where
   lineage : Option LedgerLineage
-  handle : NativeResult.Dispatch
+  handle : Control.DispatchHandle
   receipt : NativeResult.Receipt handle
 
 /-- A native result read from the terminal assignment and exact original grant.
@@ -32,7 +31,7 @@ This observation alone cannot authorize retention in another ledger. -/
 public def Completed := (box Success).carrier
 
 /-- The original launch accepted by the reservation authority. -/
-public def Completed.handle (completed : Completed) : NativeResult.Dispatch :=
+public def Completed.handle (completed : Completed) : Control.DispatchHandle :=
   ((box Success).unwrap completed).handle
 
 /-- The receipt the authority committed for this launch. -/
@@ -45,7 +44,7 @@ public def Completed.lineage (completed : Completed) : Option LedgerLineage :=
 
 /-- Recover an exact historical success before performing any destination work.
 Only the assignment from the original proposal can supply the receipt. -/
-public def readCompleted (store : ReservedEvidenceStore UInt64 UInt64 String ByteArray)
+public def readCompleted (store : ReservedStore (Decision := Evidenced.Decision ByteArray))
     (call : Hydra.GrantProposal.Call UInt64 UInt64 String) : IO (Completion.Observation × Option Completed) := do
   let authority ← store.authority call.key
   let status := authority.observe
@@ -128,7 +127,7 @@ private def Journal.checkDestination (journal : Journal) (destination : Destinat
 
 private def Destination.operationKey (destination : Destination) (result : Completed) : String :=
   s!"native-{RetainedPublication.nixKey destination.data.config.authority.toUInt64
-    result.handle.key result.handle.dispatch.operation}"
+    result.handle.key result.handle.operation}"
 
 private def observation : IO String := do
   return (toJson ((← IO.getRandomBytes 16).data.map UInt8.toNat)).compress
@@ -178,20 +177,20 @@ private def Destination.transfer (destination : Destination) (result : Completed
 private def Destination.proposal (destination : Destination) (result : Completed) :
     IO (Option (Evidenced.Decision ByteArray)) := do
   let key := destination.operationKey result
-  let retention : RetainedPublication.Retention (Dispatch UInt64 UInt64 String)
+  let retention : RetainedPublication.Retention UInt64 UInt64 String
       PublicationEvidence.Receipt ByteArray (Current destination result) := {
-    prepared := fun _ _ => (do
+    prepared := fun _ => (do
       let reference ← OptionT.mk (destination.data.registry.lookupReference key)
       unless ← destination.data.registry.matchesReferenceWithClosure key reference
           #[result.receipt.result.artifact] (some result.receipt.closureSha256) do
         OptionT.lift (throw (IO.userError "prepared closure differs from the native result"))
       let _ ← destination.data.registry.resumeReference reference (← observation) (some #[result.receipt.result.artifact])
       return reference : OptionT IO ByteArray).run
-    prepare := fun _ _ publication => do
+    prepare := fun _ publication => do
       let retained ← destination.data.registry.ensure key publication
       return retained.handle.reference
     observe := destination.observeReference result }
-  RetainedPublication.propose retention result.handle.key result.handle.dispatch (some <$> destination.transfer result)
+  RetainedPublication.propose retention result.handle (some <$> destination.transfer result)
 
 /-- Finish a publication or replay its previously committed link. A lost reply
 may leave a prepared root or the committed link. Replaying after a committed

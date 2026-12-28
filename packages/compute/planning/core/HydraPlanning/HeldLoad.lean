@@ -144,6 +144,6 @@ public def project (c : Config) (samples : Array Sample) (history : Array PhaseR
     (acquiredAtMs : Nat) : Except String RecordingForecast.Report :=
   RecordingForecast.project
     ⟨c.history, grid c samples, #[], c.plan.cutMs, c.offers, some c.plan.snapshotId,
-      some c.plan.validUntilMs⟩ history acquiredAtMs
+      some c.plan.validUntilMs⟩ (PhaseRecording.byCitation history) acquiredAtMs
 
 end Hydra.Scheduler.HeldLoad

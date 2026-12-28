@@ -192,15 +192,15 @@ public def recover (l : Link) (render : Render) (g : Grant) {id : JournalAuthori
   check l child (expected item offer)
   return (item, child)
 
-private def inventory (l : Transfer grouped) (work : Descriptor) :=
+private def inventory (l : Transfer grouped) (attempt : Journal.Attempt) :=
   let d := l.destination
-  PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config) work.attempt
+  PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config) attempt
 
 /-- Recover the single registered selection matching the latest report row. -/
 public def registeredSelection (l : Transfer grouped) (render : Render) (g : Grant)
     (work : Descriptor) (snapshot : Snapshot) (missingMsg changedMsg : String) : IO (SelectedIntent × Key) := do
   let item ← IO.ofExcept (classify l render g (← IO.ofExcept (lastPage work snapshot)))
-  let [(saved, key)] := (← inventory l work).toList | throw (IO.userError missingMsg)
+  let [(saved, key)] := (← inventory l work.attempt).toList | throw (IO.userError missingMsg)
   unless saved = item do throw (IO.userError changedMsg)
   return (item, key)
 
@@ -237,11 +237,11 @@ private def compatibleBatch (g : Grant) (work : Descriptor)
     if !seeded.contains name then
       seeded := seeded.insert name
       if let some first := priors[name]? then
-        let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
+        let (next, .ok _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
           work.attempt table ⟨first.ordinal, first.report.1.name, first.report.1.result⟩
           | throw "conflicting managed evaluation report"
         table := next
-    let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
+    let (next, .ok _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
       work.attempt table ⟨row.ordinal, row.report.1.name, row.report.1.result⟩
       | throw "conflicting managed evaluation report"
     table := next
@@ -270,11 +270,11 @@ public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent)
     throw (IO.userError "invalid producer marker")
   if p.next == page.start then
     unless (← earlier l g work p).isNone do throw (IO.userError "earlier selected name")
-    let rows ← inventory l work
+    let rows ← inventory l work.attempt
     unless rows.any (fun pair => decide (pair.1 = item)) || (rows.isEmpty && page.terminal.all (fun m => decide (m.outcome = .completed))) do
       throw (IO.userError "unconfirmed managed selection")
     return some p
-  unless (← inventory l work).any (fun pair => decide (pair.1 = item)) do throw (IO.userError "missing managed registration")
+  unless (← inventory l work.attempt).any (fun pair => decide (pair.1 = item)) do throw (IO.userError "missing managed registration")
   unless p.next == page.start + 1 do throw (IO.userError "changed managed selection")
   if page.start != 0 then
     let some original ← prior l g work p l.rule.name | throw (IO.userError "missing retained selection")
@@ -288,7 +288,7 @@ private def advancePrefix (l : Transfer grouped) (g : Grant) (work : Descriptor)
   unless !page.reports.isEmpty && page.reports.size ≤ 256 &&
       (!singleStep || page.reports.size == 1) &&
       page.reports.all (fun row => row.report.1.name != l.rule.name) &&
-      page.start == before.next && (← inventory l work).isEmpty do
+      page.start == before.next && (← inventory l work.attempt).isEmpty do
     throw (IO.userError "cannot skip a managed selection")
   let mut seen : Std.HashSet (List String) := {}
   let mut distinctNames : Array (List String) := #[]
@@ -322,7 +322,7 @@ private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Gran
     if page.reports.isEmpty && page.terminal.isNone && start == before.next then return none
     if !singleStep && page.reports.isEmpty && start == before.next && before.terminal.isNone &&
         page.terminal.any (fun m => m.reportCount == before.next) then
-      unless (← inventory l work).isEmpty do throw (IO.userError "cannot skip a managed selection")
+      unless (← inventory l work.attempt).isEmpty do throw (IO.userError "cannot skip a managed selection")
       preflight l.tx l.policy g true
       append l.tx l.policy g ⟨before, page⟩
       unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do throw (IO.userError "unconfirmed managed prefix")

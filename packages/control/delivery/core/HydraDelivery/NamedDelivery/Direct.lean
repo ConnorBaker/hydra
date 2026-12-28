@@ -39,7 +39,7 @@ The path is still an expectation until the worker and receiver checks. -/
 abbrev Matches (q : CheckedExpectation) (target : Issue.Target) (s : Selection) : Prop :=
   q.identity = s.identity ∧ q.key = s.key ∧ q.build = s.build ∧
   q.build.destination = none ∧ q.build.expectedPath = some q.expectedPath ∧
-  q.grant.operation = s.winner.offer.operation ∧ q.grant.assignment = s.winner.assignment ∧
+  q.grant.operation = s.winner.handle.operation ∧ q.grant.assignment = s.winner.handle.assignment ∧
   target.receiver = s.target.receiver ∧ target.directory = s.target.directory
 
 /-- Use the direct registration name as the selection in the shared offer,
@@ -52,7 +52,7 @@ def issue (q : CheckedExpectation) (target : Issue.Target) (s : Selection) :
     job, s.build.outputName, s.build.derivationPath, s.build.expectedPath, s.offers⟩
   if Matches q target s then
     match Issue.assembleChecked job s.build.outputName citation s.winner target s.source s.receipt with
-    | .ok (order, checked) =>
+    | .ok ⟨order, checked⟩ =>
       if checked.work.storeDir = some s.build.storeDir then
         .ok order
       else .error "direct delivery store directory changed"

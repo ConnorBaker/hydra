@@ -65,8 +65,18 @@ private def exercise (provider : String) (store : Store) (seed : Bool) : IO Unit
   let fresh := { left with origin := { left.origin with attempt := ⟨last, 2⟩ } }
   let extra := { left with origin := { left.origin with selection := "dev" } }
   let exhausted := { fresh with origin := { fresh.origin with selection := "dev" } }
-  let mut state := two
-  let mut rows := initial
+  -- A conflict is a positional result, not a transaction abort. The next
+  -- intent still receives the first free key, including on exact replay.
+  let batch := #[changed, extra, extra, right]
+  let (replies, after) := two.ensureBatch UInt64.size batch.toList
+  let some register := store.ensureBatch? | throw (IO.userError s!"{provider} missing native batch")
+  let [.conflict, .registered key, .registered again, .registered original] := replies
+    | throw (IO.userError "unexpected model batch")
+  unless key == again && b == original && (← register batch).toList == replies do
+    throw (IO.userError s!"{provider} changed the order or effect of the mixed batch")
+  let mut state := after
+  let mut rows := initial.push (extra, key)
+  inventory provider store rows
   for intent in #[changed, extra, fresh, exhausted, { left with evidence := left.evidence.push 0 },
       changed, left, right, fresh] do
     let (expected, next) := state.ensure UInt64.size intent

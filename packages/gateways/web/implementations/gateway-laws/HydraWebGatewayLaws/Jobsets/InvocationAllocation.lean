@@ -149,7 +149,7 @@ public theorem independent_reopen
   rw [grant] at read; dsimp only [Producer.grant] at read
   unfold Producer.checkOpen; rw [EIO.bind_of_ok _ read]; exact EIO.pure_eq _ _
 
-private theorem opened {p : Producer} {s t : World} {result : Except Grpc.Start.Error Profiles.Admission}
+private theorem opened {p : Producer} {s t : World} {result : Except Hydra.Transport.Grpc.CallError Profiles.Admission}
     (ran : p.openJournal s = .ok (result.map Profiles.Opening.admission) t) :
     ∃ u, Hydra.Controller.RemoteEvaluationWork.begin (Producer.store p) (Producer.endpoint p) p.grant u =
       .ok (result.mapError Hydra.Controller.RemoteEvaluationWork.Error.start) t := by

@@ -22,17 +22,135 @@ namespace Hydra.Protocol.AuthorityCall
 
 open Cslib Cslib.StatefulProcesses
 
-variable {Authority Request Reply : Type}
+section Caller
 
-private def Message.event {request : Request} {observed : Reply → Prop}
-    {before after : Phase Reply} : Message request observed before after → Event Request Reply
-  | .request | .retry => .call request
+variable {Request : Type} {Reply : Request → Type}
+  {answers : (q : Request) → Reply q → Prop} {request : Request}
+  {retryable : (q : Request) → Option (Reply q) → Bool}
+
+/-- Visible label in the context of one retained request. -/
+@[expose] public def Message.event (request : Request) {observed : Reply request → Prop}
+    {retry : Option (Reply request) → Bool} {before after : Phase (Reply request)} :
+    Message observed retry before after → Event Request Reply
+  | .request | .retry _ | .retryReply .. => .call request
   | .transportCut => .cut request
   | .response reply _ => .response request reply
 
-/-- The labeled transition system for the caller's session. -/
-public def caller (request : Request) (observed : Reply → Prop) : LTS (Phase Reply) (Event Request Reply) :=
-  ⟨fun before event after => ∃ message : Message request observed before after, message.event = event⟩
+/-- A caller retains one request. By default it can retry only a cut. -/
+@[expose] public def caller (request : Request) (answers : (q : Request) → Reply q → Prop)
+    (retryable : (q : Request) → Option (Reply q) → Bool := fun _ => Option.isNone) :
+    LTS (Phase (Reply request)) (Event Request Reply) :=
+  ⟨fun before event after => ∃ message : Message (answers request) (retryable request) before after,
+    message.event request = event⟩
+
+/-- All attempts, cuts and replies in any finite trace retain exactly the
+same operation. No call may substitute a different proposal on retry. -/
+public theorem trace_keeps_request {before after events}
+    (trace : (caller request answers retryable).MTr before events after) :
+    ∀ e ∈ events, e.request = request := by
+  induction trace with
+  | refl => simp
+  | stepL first _ ih =>
+    obtain ⟨message, rfl⟩ := first
+    intro event occurs
+    rcases List.mem_cons.mp occurs with rfl | later
+    · cases message <;> rfl
+    · exact ih event later
+
+/-- Reaching a reply from the start requires evidence for that very request. -/
+public theorem answered_observed {answer events}
+    (trace : (caller request answers retryable).MTr .ready events (.answered answer)) :
+    answers request answer := by
+  refine LTS.mtrInv_of_trInv (p := fun
+    | .answered a => answers request a
+    | _ => True) ?_ _ _ _ trace True.intro
+  rintro _ _ _ ⟨message, _⟩ _; cases message <;> first | assumption | trivial
+
+/-- One completed local exchange does not require permission to retry. -/
+public theorem response_trace {reply} (heard : answers request reply) :
+    (caller request answers retryable).MTr .ready
+      [.call request, .response request reply] (.answered reply) :=
+  .stepL ⟨.request, rfl⟩ (.stepL ⟨.response reply heard, rfl⟩ .refl)
+
+/-- A lost attempt followed by the exact retry admits precisely the supported answers. -/
+public theorem retry_iff {reply} (allowed : retryable request none) :
+    (caller request answers retryable).MTr .ready
+      [.call request, .cut request, .call request, .response request reply] (.answered reply) ↔
+    answers request reply :=
+  ⟨answered_observed, fun heard => .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
+    (.stepL ⟨.retry allowed, rfl⟩ (.stepL ⟨.response reply heard, rfl⟩ .refl)))⟩
+
+/-- No response is needed to observe loss, independent of the retry policy. -/
+public theorem cut_trace (request : Request) (answers : (q : Request) → Reply q → Prop)
+    (retryable : (q : Request) → Option (Reply q) → Bool) :
+    (caller request answers retryable).MTr .ready [.call request, .cut request] .uncertain :=
+  .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩ .refl)
+
+/-- Every observed response, even a retryable one followed by further calls,
+is justified by the relation at the retained request. -/
+public theorem response_mem {before events reply}
+    (trace : events ∈ (caller request answers retryable).traces before)
+    (seen : .response request reply ∈ events) : answers request reply := by
+  obtain ⟨_, trace⟩ := trace
+  induction trace with
+  | refl => cases seen
+  | stepL first _ ih =>
+    rcases List.mem_cons.mp seen with head | tail
+    · obtain ⟨m, rfl⟩ := first
+      cases m <;> cases head
+      assumption
+    · exact ih tail
+
+/-- A one-shot invocation cannot continue after a cut. -/
+public theorem cut_ends {events after} (terminal : retryable request none = false)
+    (trace : (caller request answers retryable).MTr .uncertain events after) :
+    events = [] ∧ after = .uncertain := by
+  cases trace with
+  | refl => exact ⟨rfl, rfl⟩
+  | stepL first _ =>
+    obtain ⟨m, _⟩ := first
+    cases m with | retry allowed => simp [terminal] at allowed
+
+/-- The coarser retry-only-on-cut view forgets which retryable reply was seen. -/
+@[expose] public def Phase.eraseRetry {R : Type} (again : Option R → Bool) : Phase R → Phase R
+  | .answered r => if again (some r) then .uncertain else .answered r
+  | p => p
+
+/-- Keep the exact request even when abstracting a retryable reply to a cut. -/
+@[expose] public def Event.eraseRetry (again : (q : Request) → Option (Reply q) → Bool) :
+    Event Request Reply → Event Request Reply
+  | .response q r => if again q (some r) then .cut q else .response q r
+  | e => e
+
+/-- The default caller simulates all retry policies after erasure. The
+original trace still distinguishes an explicit response from a lost reply. -/
+public theorem project_retry {before after events}
+    (trace : (caller request answers retryable).MTr before events after) :
+    (caller request answers).MTr (before.eraseRetry (retryable request))
+      (events.map (Event.eraseRetry retryable)) (after.eraseRetry (retryable request)) := by
+  induction trace with
+  | refl => exact .refl
+  | stepL first _ ih =>
+    obtain ⟨m, rfl⟩ := first
+    refine .stepL ?_ ih
+    cases m with
+    | request => exact ⟨.request, rfl⟩
+    | retry => exact ⟨.retry rfl, rfl⟩
+    | transportCut => exact ⟨.transportCut, rfl⟩
+    | retryReply _ allowed =>
+      simp only [Phase.eraseRetry, allowed, ↓reduceIte]
+      exact ⟨.retry rfl, rfl⟩
+    | response reply heard =>
+      simp only [Phase.eraseRetry, Message.event, Event.eraseRetry]
+      split
+      · exact ⟨.transportCut, rfl⟩
+      · exact ⟨.response reply heard, rfl⟩
+
+end Caller
+
+section Network
+
+variable {Authority Request Reply : Type}
 
 /-- The private connection distinguishes a request still to be processed from
 a computed response that may never reach the caller. -/
@@ -65,7 +183,7 @@ Both cuts supply the same observation regardless of whether the application
 took effect. A deployment supplies the relation of allowed authority changes. -/
 public inductive Step (perform : Authority → Request → Reply × Authority)
     (request : Request) (advance : Authority → Authority → Prop) :
-    World perform request → Option (Event Request Reply) → World perform request → Prop where
+    World perform request → Option (Event Request (fun _ => Reply)) → World perform request → Prop where
   /-- Attempt to submit the retained request. -/
   | send (state : Authority) : Step perform request advance (state, .ready) (some (.call request)) (state, .inFlight)
   /-- Resubmit the retained request after loss. -/
@@ -91,103 +209,57 @@ public inductive Step (perform : Authority → Request → Reply × Authority)
 /-- CSLib trace semantics for authority effects and connection events. -/
 public def network (perform : Authority → Request → Reply × Authority)
     (request : Request) (advance : Authority → Authority → Prop) :
-    LTS (World perform request) (Option (Event Request Reply)) := ⟨Step perform request advance⟩
+    LTS (World perform request) (Option (Event Request (fun _ => Reply))) := ⟨Step perform request advance⟩
 
 variable {perform : Authority → Request → Reply × Authority} {request : Request} {advance : Authority → Authority → Prop}
+
+private theorem simulation : (network perform request advance).IsSimulationMap
+    ((caller request (Supports perform)).mapHom Language.Hom.reduceOption) (fun w => w.2.phase) := by
+  intro _ _ _ step
+  rw [LTS.mapHom_tr]
+  cases step with
+  | send => exact .stepL ⟨.request, rfl⟩ .refl
+  | retry => exact .stepL ⟨.retry rfl, rfl⟩ .refl
+  | cutBefore | cutAfter => exact .stepL ⟨.transportCut, rfl⟩ .refl
+  | apply | disconnected => exact .refl
+  | deliver _ reply supported => exact .stepL ⟨.response reply supported, rfl⟩ .refl
 
 /-- Hiding internal authority events projects every finite network trace to
 a legal local session of the caller, including cuts and exact retries. -/
 public theorem trace_projection {before after : World perform request} {events}
     (trace : (network perform request advance).MTr before events after) :
-    (caller request (Supports perform request)).MTr before.2.phase (events.filterMap id) after.2.phase := by
-  have sim : (network perform request advance).IsSimulationMap
-      ((caller request (Supports perform request)).mapHom Language.Hom.reduceOption)
-      (fun w => w.2.phase) := by
-    intro _ _ _ step
-    rw [LTS.mapHom_tr]
-    cases step with
-    | send => exact .stepL ⟨.request, rfl⟩ .refl
-    | retry => exact .stepL ⟨.retry, rfl⟩ .refl
-    | cutBefore | cutAfter => exact .stepL ⟨.transportCut, rfl⟩ .refl
-    | apply | disconnected => exact .refl
-    | deliver _ reply supported => exact .stepL ⟨.response reply supported, rfl⟩ .refl
-  exact LTS.mapHom_mTr.mp (sim.sim_trace trace)
+    (caller request (Supports perform)).MTr before.2.phase (events.filterMap id) after.2.phase :=
+  LTS.mapHom_mTr.mp (simulation.sim_trace trace)
 
-private theorem step_none {w w' : World perform request}
-    (step : (network perform request advance).Tr w none w') :
-    w.2.phase = w'.2.phase := by
-  cases step <;> grind
-
-private theorem step_some {w w' : World perform request} {ev : Event Request Reply}
-    (step : (network perform request advance).Tr w (some ev) w') :
-    (caller request (Supports perform request)).Tr w.2.phase ev w'.2.phase := by
-  cases step with
-  | send => exact ⟨.request, rfl⟩
-  | retry => exact ⟨.retry, rfl⟩
-  | cutBefore | cutAfter => exact ⟨.transportCut, rfl⟩
-  | deliver _ reply supported => exact ⟨.response reply supported, rfl⟩
-
-/-- Caller session extended with stuttering (`none`) steps that preserve the phase. -/
-private def callerOpt (request : Request) (observed : Reply → Prop) :
-    LTS (Phase Reply) (Option (Event Request Reply)) :=
-  ⟨fun before event after => match event with
-    | none => before = after
-    | some ev => (caller request observed).Tr before ev after⟩
-
-/-- Infinite-trace session adherence expressed directly as a
-`Cslib.LTS.OmegaExecution` of `callerOpt`: hidden (`none`) steps preserve
-the phase and visible (`some ev`) steps advance `caller`. -/
+/-- `mapHom` interprets a hidden step as the empty trace and a visible
+step as a singleton. The same simulation applies to infinite executions. -/
 public def FollowsSession (perform : Authority → Request → Reply × Authority)
-    (request : Request) (events : Nat → Option (Event Request Reply))
+    (request : Request) (events : Nat → Option (Event Request (fun _ => Reply)))
     (phases : Nat → Phase Reply) : Prop :=
-  (callerOpt request (Supports perform request)).OmegaExecution ⟨phases⟩ ⟨events⟩
+  ((caller request (Supports perform)).mapHom Language.Hom.reduceOption).OmegaExecution ⟨phases⟩ ⟨events⟩
 
 /-- Soundness for infinite network traces, complementing `trace_projection`:
 every infinite execution of `network` adheres to `caller` via `Cslib.LTS.OmegaExecution`. -/
 public theorem infinite_trace_projection
     (states : Nat → World perform request)
-    (events : Nat → Option (Event Request Reply))
+    (events : Nat → Option (Event Request (fun _ => Reply)))
     (trace : ∀ n, (network perform request advance).Tr (states n) (events n) (states (n + 1))) :
-    FollowsSession perform request events (fun n => (states n).2.phase) := by
-  intro n
-  have step := trace n
-  cases h : events n with
-  | none =>
-    rw [h] at step
-    change (match events n with | none => _ | some _ => _)
-    rw [h]
-    exact step_none step
-  | some ev =>
-    rw [h] at step
-    change (match events n with | none => _ | some _ => _)
-    rw [h]
-    exact step_some step
+    FollowsSession perform request events (fun n => (states n).2.phase) :=
+  fun n => simulation _ _ _ (trace n)
 
 /-- Every finite prefix of an infinite session-adherent trace projects to a
 finite `caller` multitransition. -/
 public theorem FollowsSession.prefix_mTr
-    {events : Nat → Option (Event Request Reply)} {phases : Nat → Phase Reply}
+    {events : Nat → Option (Event Request (fun _ => Reply))} {phases : Nat → Phase Reply}
     (adheres : FollowsSession perform request events phases) :
-    ∀ k : Nat, (caller request (Supports perform request)).MTr (phases 0)
-      ((List.ofFn (fun i : Fin k => events i.1)).filterMap id) (phases k)
-  | 0 => by simp
-  | k + 1 => by
-    have head := adheres 0
-    have tail : FollowsSession perform request (fun n => events (n + 1)) (fun n => phases (n + 1)) :=
-      fun n => adheres (n + 1)
-    have rest := prefix_mTr tail k
-    simp only [List.ofFn_succ, Fin.val_zero, Fin.val_succ, List.filterMap_cons]
-    cases h0 : events 0 with
-    | none =>
-      have hphase : phases 0 = phases 1 := by
-        change (match events 0 with | none => _ | some _ => _) at head
-        rw [h0] at head
-        exact head
-      simpa only [id_eq, hphase] using rest
-    | some ev =>
-      change (match events 0 with | none => _ | some _ => _) at head
-      rw [h0] at head
-      exact .stepL head rest
+    ∀ k : Nat, (caller request (Supports perform)).MTr (phases 0)
+      ((List.ofFn (fun i : Fin k => events i.1)).filterMap id) (phases k) := by
+  intro k
+  have prefixTrace :=
+    LTS.mapHom_mTr.mp (LTS.OmegaExecution.extract_mTr adheres (Nat.zero_le k))
+  rw [ωSequence.extract_eq_ofFn] at prefixTrace
+  simp only [Nat.sub_zero, Nat.zero_add] at prefixTrace
+  exact prefixTrace
 
 -- A bare support witness can come from an unrelated state. Trace
 -- reachability also tracks the state at which the response was computed.
@@ -227,7 +299,7 @@ the service acts. The two prefixes end with different authority states
 whenever the executed operation changed that state. -/
 public theorem cut_hides_application (before after : Authority) (reply : Reply)
     (performed : perform before request = (reply, after)) :
-    let visible : List (Event Request Reply) := [.call request, .cut request]
+    let visible : List (Event Request (fun _ => Reply)) := [.call request, .cut request]
     (∃ events, events.filterMap id = visible ∧
       (network perform request advance).MTr (before, .ready) events (before, .uncertain)) ∧
     (∃ events, events.filterMap id = visible ∧
@@ -238,6 +310,17 @@ public theorem cut_hides_application (before after : Authority) (reply : Reply)
   · exact .stepL (.send before) (.stepL (.apply performed)
       (.stepL (.cutAfter after reply ⟨before, after, performed⟩) .refl))
 
+/-- A pre-application cut leaves the operation open to a competing writer.
+A permitted change while disconnected can determine the retry's reply. -/
+public theorem interrupted_retry_trace {before recovered after : Authority} {reply : Reply}
+    (covered : advance before recovered) (retried : perform recovered request = (reply, after)) :
+    (network perform request advance).MTr (before, .ready)
+      [some (.call request), some (.cut request), none, some (.call request), none,
+        some (.response request reply)] (after, .answered reply) :=
+  .stepL (.send before) (.stepL (.cutBefore before) (.stepL (.disconnected covered)
+    (.stepL (.retry recovered) (.stepL (.apply retried)
+    (.stepL (.deliver after reply ⟨recovered, after, retried⟩) .refl)))))
+
 /-- Given the exact retry equation at the recovered state, a post-commit cut,
 an allowed intervening authority change, and a retry can deliver the new
 reply computed at replay without a further state change. Preservation of the recorded
@@ -246,7 +329,7 @@ public theorem recovered_reply_trace (before committed recovered : Authority) (o
     (performed : perform before request = (original, committed))
     (covered : advance committed recovered)
     (replayed : perform recovered request = (repeated, recovered)) :
-    ∃ events : List (Option (Event Request Reply)),
+    ∃ events : List (Option (Event Request (fun _ => Reply))),
       events.filterMap id = [.call request, .cut request, .call request, .response request repeated] ∧
       (network perform request advance).MTr (before, .ready) events (recovered, .answered repeated) := by
   refine ⟨[some (.call request), none, some (.cut request), none, some (.call request), none,
@@ -256,6 +339,13 @@ public theorem recovered_reply_trace (before committed recovered : Authority) (o
     (.stepL (.disconnected covered) (.stepL (.retry recovered)
     (.stepL (.apply replayed) (.stepL (.deliver recovered repeated ⟨recovered, recovered, replayed⟩) .refl))))))
 
+end Network
+
+open _root_.Hydra.Sessions
+open RequestReplyChoreo (cell localSig sig)
+
+variable {Request : Type} {Reply : Request → Type} {request : Request}
+
 /-- Roles in one successfully delivered synchronous exchange. -/
 public inductive Role where
   /-- The client submits an exact request and receives the reply. -/
@@ -264,69 +354,58 @@ public inductive Role where
   | service
   deriving DecidableEq
 
-/-- Values carried by the global choreography. -/
-public inductive Value (Request Reply : Type) where
+/-- Values exchanged in the synchronous choreography for a dependent reply type. -/
+public inductive Value (Request : Type) (Reply : Request → Type) where
   /-- One complete request. -/
   | request (request : Request)
-  /-- A reply and its original request. -/
-  | response (request : Request) (reply : Reply)
+  /-- A reply indexed by its original request. -/
+  | response (request : Request) (reply : Reply request)
 
-/-- Local signature for each participant in `AuthorityCall`. -/
-public abbrev localSig (Request Reply : Type) : Mech.LocalSig :=
-  EndpointSteps.uniformLocalSig Unit (Value Request Reply)
-
-/-- Network signature for `AuthorityCall`. -/
-public abbrev sig (Request Reply : Type) : Mech.Sig Role :=
-  EndpointSteps.uniformSig Role Unit (Value Request Reply)
-
-/-- The single local state variable of each participant. -/
-public abbrev cell {Request Reply : Type} : (localSig Request Reply).Var (Value Request Reply) :=
-  EndpointSteps.uniformVar ()
-
-/-- Service reply relation lifted to `Value Request Reply`. -/
-@[expose] public def replyRel (answers : Request → Reply → Prop) :
+/-- Dependent service reply relation lifted to `Value Request Reply`. -/
+@[expose] public def replyRel (answers : (r : Request) → Reply r → Prop) :
     Value Request Reply → Value Request Reply → Prop
   | .request requested, .response returned answer =>
-    returned = requested ∧ answers requested answer
+    ∃ h : returned = requested, answers requested (h ▸ answer)
   | _, _ => False
 
-open _root_.Hydra.Sessions
-
-/-- Send the request, then send the service response. -/
-@[expose] public def exchange (answers : Request → Reply → Prop) :
-    Languages.Mech.Choreography Role (sig Request Reply) Empty Empty :=
+/-- Synchronous two-role exchange for a dependent reply type. -/
+@[expose] public def exchange (answers : (r : Request) → Reply r → Prop) :
+    Languages.Mech.Choreography Role (sig Role (Value Request Reply)) Empty Empty :=
   RequestReplyChoreo.exchange .client .service (by decide) (replyRel answers)
 
-/-- A role-local process for the successfully delivered exchange. -/
-public abbrev Endpoint (Request Reply : Type) := Process Role (localSig Request Reply) Empty Empty
+/-- A role-local process for the dependent synchronous exchange. -/
+public abbrev Endpoint (Request : Type) (Reply : Request → Type) :=
+  Process Role (localSig (Value Request Reply)) Empty Empty
 
-/-- Project the service's and caller's programs from the two prefixes. -/
-@[expose] public def endpoints (answers : Request → Reply → Prop) (role : Role) : Endpoint Request Reply :=
+/-- Project the global dependent exchange to its client and service roles. -/
+@[expose] public def endpoints (answers : (r : Request) → Reply r → Prop) (role : Role) :
+    Endpoint Request Reply :=
   RequestReplyChoreo.endpoints .client .service (by decide) (replyRel answers) role
 
-/-- Configuration of the synchronous projected endpoint network. -/
-public abbrev Configuration (Request Reply : Type) := Cfg Role (sig Request Reply) Empty Empty
+/-- Configuration of the projected dependent endpoint network. -/
+public abbrev Configuration (Request : Type) (Reply : Request → Type) :=
+  Cfg Role (sig Role (Value Request Reply)) Empty Empty
 
-/-- Projected service with a possibly partial or nondeterministic reply relation. -/
-public def serviceLts {Request Reply : Type} :
+/-- Synchronous LTS for the projected dependent endpoint network. -/
+public def serviceLts {Request : Type} {Reply : Request → Type} :
     LTS (Configuration Request Reply) (Cfg.TrLabel.{0} Role Empty) :=
   Cfg.lts
 
-variable {answers : Request → Reply → Prop}
-
-/-- Load the retained command at the client and any initial service value. -/
-public def initial (answers : Request → Reply → Prop) (request : Request)
+/-- Load the retained request at the client and an arbitrary initial service value. -/
+public def initial (answers : (r : Request) → Reply r → Prop) (request : Request)
     (serviceValue : Value Request Reply) : Configuration Request Reply :=
   ⟨endpoints answers, fun | .client, _ => .request request | .service, _ => serviceValue⟩
 
+variable {answers : (r : Request) → Reply r → Prop}
+
 /-- Both projected roles retain the request. Only the service can send next. -/
-public def afterRequest (answers : Request → Reply → Prop) (request : Request) :
+public def afterRequest (answers : (r : Request) → Reply r → Prop) (request : Request) :
     Configuration Request Reply :=
   ⟨fun | .client => .pre (.recvValue .service cell) .nil
        | .service => .pre (.sendValue .client (.call (replyRel answers) (.var cell))) .nil,
     fun _ _ => .request request⟩
 
-private theorem afterRequest_eq (answers : Request → Reply → Prop) (request : Request)
+private theorem afterRequest_eq (answers : (r : Request) → Reply r → Prop) (request : Request)
     (serviceValue : Value Request Reply) :
     afterRequest answers request =
       ⟨StraightLine.endpoint
@@ -338,15 +417,19 @@ private theorem afterRequest_eq (answers : Request → Reply → Prop) (request 
   · funext role x
     cases role <;> cases x <;> rfl
 
-/-- Any permitted answer has a completed synchronous exchange from any
-initial service cell. -/
-public theorem service_trace {reply : Reply} (allowed : answers request reply)
-    (old : Value Request Reply) :
-    ∃ final : Configuration Request Reply,
-      (serviceLts (Request := Request) (Reply := Reply)).MTr (initial answers request old)
-        [.com .client .service (.request request : Value Request Reply),
-         .com .service .client (.response request reply : Value Request Reply)] final ∧
-      final.store .client () = .response request reply ∧ ∀ role, final.net role = .nil := by
+/-- The exact two-message projected exchange, including the caller's final
+cell and termination of both roles, for a specified initial service cell. -/
+@[expose] public def Exchange (answers : (r : Request) → Reply r → Prop)
+    (request : Request) (reply : Reply request) (old : Value Request Reply) : Prop :=
+  ∃ final : Configuration Request Reply,
+    serviceLts.MTr (initial answers request old)
+      [.com .client .service (.request request : Value Request Reply),
+       .com .service .client (.response request reply : Value Request Reply)] final ∧
+    final.store .client () = .response request reply ∧ ∀ role, final.net role = .nil
+
+/-- Any permitted answer admits a terminating exchange from any old service cell. -/
+public theorem service_trace {reply : Reply request} (allowed : answers request reply)
+    (old : Value Request Reply) : Exchange answers request reply old := by
   obtain ⟨final, run, heard, _, done⟩ :=
     RequestReplyChoreo.trace Role.client Role.service (by decide) (replyRel answers)
       (req := .request request) (resp := .response request reply) ⟨rfl, allowed⟩
@@ -384,7 +467,7 @@ public theorem service_completed_trace {events : List (Cfg.TrLabel.{0} Role Empt
     {final : Configuration Request Reply}
     (run : (serviceLts (Request := Request) (Reply := Reply)).MTr (initial answers request old) events final)
     (done : ∀ r, final.net r = .nil) :
-    ∃ reply, events = [.com .client .service (.request request : Value Request Reply),
+    ∃ reply : Reply request, events = [.com .client .service (.request request : Value Request Reply),
       .com .service .client (.response request reply : Value Request Reply)] ∧
       final.store .client () = .response request reply ∧ final.store .service () = .request request ∧
       answers request reply := by
@@ -397,267 +480,95 @@ public theorem service_completed_trace {events : List (Cfg.TrLabel.{0} Role Empt
     obtain ⟨rfl, allowed⟩ := hrel
     exact ⟨answer, hev, hclient, hserv, allowed⟩
 
-/-- Fixing the authority state and transition determines its reply. -/
-public def endpointLts {Request Reply : Type} :
-    LTS (Configuration Request Reply) (Cfg.TrLabel.{0} Role Empty) :=
-  serviceLts
+/-- Terminating delivery with the given answer, for every initial service
+cell, without presupposing the number or shape of the labels. -/
+@[expose] public def Delivered (answers : (r : Request) → Reply r → Prop)
+    (request : Request) (reply : Reply request) : Prop :=
+  RequestReplyChoreo.DeliveredWith Role.client Role.service (by decide) (replyRel answers)
+    (fun req old => fun | .client, _ => req | .service, _ => old)
+    (.request request) (.response request reply)
 
-/-- The projected endpoints admit a synchronous trace that returns the
-result of applying the service operation to the request it received. The
-service's initial local value is arbitrary. -/
-public theorem exchange_trace (state : Authority) (request : Request) (serviceValue : Value Request Reply) :
-    let reply := (perform state request).1
-    ∃ final : Configuration Request Reply,
-      (endpointLts (Request := Request) (Reply := Reply)).MTr
-        (initial (fun q answer => (perform state q).1 = answer) request serviceValue)
-        [.com .client .service (.request request : Value Request Reply),
-         .com .service .client (.response request reply : Value Request Reply)] final ∧
-      final.store .client () = .response request reply ∧ ∀ role, final.net role = .nil := by
-  exact service_trace (answers := fun q answer => (perform state q).1 = answer)
-    (request := request) rfl serviceValue
+/-- Delivery by the projected endpoints coincides with the service relation. -/
+public theorem delivered_iff {reply : Reply request} :
+    Delivered answers request reply ↔ answers request reply :=
+  (RequestReplyChoreo.deliveredWith_iff Role.client Role.service (by decide) (replyRel answers)
+    (fun req old => fun | .client, _ => req | .service, _ => old) (fun _ _ => rfl)
+    (req := .request request) (resp := .response request reply)).trans
+    ⟨fun ⟨rfl, h⟩ => h, fun h => ⟨rfl, h⟩⟩
 
-variable {state : Authority}
+/-- Any two communications already terminate both endpoints, with the
+original request and the supported reply. This inversion does not assume
+termination, the roles, or either of the two messages. -/
+public theorem exchange_inv {p q r s : Role} {sent received : Value Request Reply}
+    {final : Configuration Request Reply}
+    (trace : serviceLts.MTr (initial answers request old) [.com p q sent, .com r s received] final) :
+    p = .client ∧ q = .service ∧ r = .service ∧ s = .client ∧
+    sent = .request request ∧ ∃ answer : Reply request,
+      received = .response request answer ∧ answers request answer ∧
+      final.store .client () = received ∧ (∀ role, final.net role = .nil) ∧
+      ∀ retry, (caller request answers retry).MTr .ready
+        [.call request, .response request answer] (.answered answer) := by
+  have done : ∀ role, final.net role = .nil := by
+    cases trace with
+    | stepL first rest =>
+      obtain ⟨_, rfl⟩ := RequestReplyChoreo.only_request Role.client Role.service (by decide) (replyRel answers) first
+      cases rest with
+      | stepL second finish =>
+        obtain ⟨_, _, _, rfl⟩ := RequestReplyChoreo.only_response Role.client Role.service (by decide) (replyRel answers) second
+        cases finish; exact fun _ => rfl
+  obtain ⟨reply, eq, stored, _, heard⟩ := service_completed_trace trace done
+  simp only [List.cons.injEq, Cfg.TrLabel.com.injEq, heq_eq_eq, true_and] at eq
+  obtain ⟨⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩, _⟩ := eq
+  exact ⟨rfl, rfl, rfl, rfl, rfl, reply, rfl, heard, stored, done, fun _ => response_trace heard⟩
+
+/-- A replacement introduces no new caller trace iff each of its observations
+is deliverable by the reference exchange. Pending attempts and cuts need no reply. -/
+public theorem traces_subset_iff {other : (q : Request) → Reply q → Prop} :
+    (caller request other retryable).traces .ready ⊆ (caller request answers retryable).traces .ready ↔
+      ∀ reply, other request reply → Delivered answers request reply := by
+  constructor
+  · intro subset reply heard
+    exact delivered_iff.mpr (response_mem (subset ⟨_, response_trace heard⟩) (by simp))
+  · intro incl events trace
+    obtain ⟨last, run⟩ := trace
+    have sim : (caller request other retryable).IsSimulationMap (caller request answers retryable) id := by
+      rintro _ _ _ ⟨msg, rfl⟩
+      cases msg with
+      | request => exact ⟨.request, rfl⟩
+      | retry h => exact ⟨.retry h, rfl⟩
+      | retryReply r h => exact ⟨.retryReply r h, rfl⟩
+      | transportCut => exact ⟨.transportCut, rfl⟩
+      | response r heard => exact ⟨.response r (delivered_iff.mp (incl r heard)), rfl⟩
+    exact ⟨last, sim.sim_trace run⟩
+
+section Deterministic
+
+variable {Authority R : Type} {perform : Authority → Request → R × Authority}
+
+/-- At a fixed authority state the delivered reply is the operation's result. -/
+public theorem exchange_trace (state : Authority) (request : Request)
+    (old : Value Request (fun _ => R)) :
+    Exchange (fun q answer => (perform state q).1 = answer) request (perform state request).1 old :=
+  service_trace (answers := fun q answer => (perform state q).1 = answer) (request := request) rfl old
+
+variable {state : Authority} {old : Value Request (fun _ => R)}
 
 /-- Every terminated projection exchanged exactly the retained command and
 the authority's answer. The service cell stores the received command, not
 the successor authority state. -/
 public theorem completed_trace {events : List (Cfg.TrLabel.{0} Role Empty)}
-    {final : Configuration Request Reply}
-    (run : (endpointLts (Request := Request) (Reply := Reply)).MTr
+    {final : Configuration Request (fun _ => R)}
+    (run : serviceLts.MTr
       (initial (fun q answer => (perform state q).1 = answer) request old) events final)
     (done : ∀ r, final.net r = .nil) :
-    let response := Value.response request (perform state request).1
-    events = [.com .client .service (.request request : Value Request Reply), .com .service .client response] ∧
+    let response := Value.response (Reply := fun _ => R) request (perform state request).1
+    events = [.com .client .service (.request request : Value Request (fun _ => R)), .com .service .client response] ∧
       final.store .client () = response ∧ final.store .service () = .request request := by
   obtain ⟨reply, labels, heard, received, eq⟩ := service_completed_trace
     (answers := fun q answer => (perform state q).1 = answer) run done
   cases eq
   exact ⟨labels, heard, received⟩
 
-/-- A completed positive exchange of the projected endpoints, independent
-of the initial contents of the service's message cell. -/
-public def Delivered (answers : Request → Reply → Prop) (request : Request) (reply : Reply) : Prop :=
-  ∀ old : Value Request Reply, ∃ events final,
-    (serviceLts (Request := Request) (Reply := Reply)).MTr
-      (initial answers request old) events final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .client () = .response request reply
-
-/-- Delivery by the projected endpoints coincides with the service relation. -/
-public theorem delivered_iff {reply : Reply} :
-    Delivered answers request reply ↔ answers request reply :=
-  (Iff.trans (forall_congr' fun _ => exists_comm)
-    (RequestReplyChoreo.deliveredWith_iff Role.client Role.service (by decide) (replyRel answers)
-      (fun req old => fun | .client, _ => req | .service, _ => old) (fun _ _ => rfl)
-      (req := .request request) (resp := .response request reply))).trans
-    ⟨And.right, fun h => ⟨rfl, h⟩⟩
-
-/-- Simulate any LTS whose steps preserve an invariant and map to `AuthorityCall.caller` transitions. -/
-public theorem simulate_caller {S E Request Reply : Type} {L : LTS S E}
-    {request : Request} {observed : Reply → Prop}
-    (Inv : S → Prop) (phaseOf : S → Phase Reply) (eventOf : E → Event Request Reply)
-    (step_sim : ∀ {b a e}, Inv b → L.Tr b e a →
-      Inv a ∧ (caller request observed).Tr (phaseOf b) (eventOf e) (phaseOf a))
-    {before after : S} {events : List E}
-    (inv : Inv before) (trace : L.MTr before events after) :
-    (caller request observed).MTr (phaseOf before) (events.map eventOf) (phaseOf after) := by
-  induction trace with
-  | refl => exact .refl
-  | stepL first _ ih =>
-    obtain ⟨hinv, hstep⟩ := step_sim inv first
-    exact .stepL hstep (ih hinv)
-
-/-- Invariant-free corollary of `simulate_caller`. -/
-public theorem simulate_caller' {S E Request Reply : Type} {L : LTS S E}
-    {request : Request} {observed : Reply → Prop}
-    (phaseOf : S → Phase Reply) (eventOf : E → Event Request Reply)
-    (step_sim : ∀ {b a e}, L.Tr b e a →
-      (caller request observed).Tr (phaseOf b) (eventOf e) (phaseOf a))
-    {before after : S} {events : List E}
-    (trace : L.MTr before events after) :
-    (caller request observed).MTr (phaseOf before) (events.map eventOf) (phaseOf after) :=
-  simulate_caller (fun _ => True) phaseOf eventOf (fun _ h => ⟨trivial, step_sim h⟩) trivial trace
-
-namespace Dep
-
-/-! Dependent-reply authority call session and synchronous choreography,
-where the reply type `Reply : Request → Type` depends on the submitted request. -/
-
-variable {Request : Type} {Reply : Request → Type}
-
-/-- Caller phases for one request whose reply type depends on `request`. -/
-public inductive Phase (request : Request) where
-  /-- The caller can submit the retained request. -/
-  | ready
-  /-- The caller has submitted the request and awaits a reply. -/
-  | awaiting
-  /-- The connection cut without an authoritative observation. -/
-  | uncertain
-  /-- The caller received a response indexed by `request`. -/
-  | answered (reply : Reply request)
-
-/-- Legal caller transitions for one request with a dependent reply type. -/
-public inductive Message (request : Request) (observed : Reply request → Prop) :
-    Phase (Reply := Reply) request → Phase (Reply := Reply) request → Type where
-  /-- Submit the retained request for the first time. -/
-  | request : Message request observed .ready .awaiting
-  /-- Submit the same request after an uncertain outcome. -/
-  | retry : Message request observed .uncertain .awaiting
-  /-- Observe a transport cut without a reply. -/
-  | transportCut : Message request observed .awaiting .uncertain
-  /-- Receive a reply permitted for this request. -/
-  | response (reply : Reply request) (heard : observed reply) :
-      Message request observed .awaiting (.answered reply)
-
-/-- Visible caller labels carrying the request and request-indexed reply. -/
-public inductive Event (Request : Type) (Reply : Request → Type) where
-  /-- A submission identifies the exact request. -/
-  | call (request : Request)
-  /-- A cut leaves the submission outcome unknown. -/
-  | cut (request : Request)
-  /-- A delivered response is indexed by its request. -/
-  | response (request : Request) (reply : Reply request)
-
-private def Message.event {request : Request} {observed : Reply request → Prop}
-    {before after : Phase (Reply := Reply) request} :
-    Message request observed before after → Event Request Reply
-  | .request | .retry => .call request
-  | .transportCut => .cut request
-  | .response reply _ => .response request reply
-
-/-- Caller LTS for a request-indexed reply type. -/
-public def caller (request : Request) (observed : Reply request → Prop) :
-    LTS (Phase (Reply := Reply) request) (Event Request Reply) :=
-  ⟨fun before event after => ∃ message : Message request observed before after,
-    message.event = event⟩
-
-/-- Values exchanged in the synchronous choreography for a dependent reply type. -/
-public inductive Value (Request : Type) (Reply : Request → Type) where
-  /-- One complete request. -/
-  | request (request : Request)
-  /-- A reply indexed by its original request. -/
-  | response (request : Request) (reply : Reply request)
-
-/-- Local signature for each participant in `AuthorityCall.Dep`. -/
-public abbrev localSig (Request : Type) (Reply : Request → Type) : Mech.LocalSig :=
-  EndpointSteps.uniformLocalSig Unit (Value Request Reply)
-
-/-- Network signature for `AuthorityCall.Dep`. -/
-public abbrev sig (Request : Type) (Reply : Request → Type) : Mech.Sig Role :=
-  EndpointSteps.uniformSig Role Unit (Value Request Reply)
-
-/-- The single local state variable of each participant. -/
-public abbrev cell {Request : Type} {Reply : Request → Type} :
-    (localSig Request Reply).Var (Value Request Reply) :=
-  EndpointSteps.uniformVar ()
-
-/-- Dependent service reply relation lifted to `Dep.Value Request Reply`. -/
-@[expose] public def replyRel (answers : (r : Request) → Reply r → Prop) :
-    Value Request Reply → Value Request Reply → Prop
-  | .request requested, .response returned answer =>
-    ∃ h : returned = requested, answers requested (h ▸ answer)
-  | _, _ => False
-
-/-- Synchronous two-role exchange for a dependent reply type. -/
-@[expose] public def exchange (answers : (r : Request) → Reply r → Prop) :
-    Languages.Mech.Choreography Role (sig Request Reply) Empty Empty :=
-  RequestReplyChoreo.exchange .client .service (by decide) (replyRel answers)
-
-/-- A role-local process for the dependent synchronous exchange. -/
-public abbrev Endpoint (Request : Type) (Reply : Request → Type) :=
-  Process Role (localSig Request Reply) Empty Empty
-
-/-- Project the global dependent exchange to its client and service roles. -/
-@[expose] public def endpoints (answers : (r : Request) → Reply r → Prop) (role : Role) :
-    Endpoint Request Reply :=
-  RequestReplyChoreo.endpoints .client .service (by decide) (replyRel answers) role
-
-/-- Configuration of the projected dependent endpoint network. -/
-public abbrev Configuration (Request : Type) (Reply : Request → Type) :=
-  Cfg Role (sig Request Reply) Empty Empty
-
-/-- Synchronous LTS for the projected dependent endpoint network. -/
-public def serviceLts {Request : Type} {Reply : Request → Type} :
-    LTS (Configuration Request Reply) (Cfg.TrLabel.{0} Role Empty) :=
-  Cfg.lts
-
-/-- Load the retained request at the client and an arbitrary initial service value. -/
-public def initial (answers : (r : Request) → Reply r → Prop) (request : Request)
-    (serviceValue : Value Request Reply) : Configuration Request Reply :=
-  ⟨endpoints answers, fun | .client, _ => .request request | .service, _ => serviceValue⟩
-
-/-- Any permitted dependent answer admits a completed synchronous exchange from
-any initial service cell. -/
-public theorem service_trace {answers : (r : Request) → Reply r → Prop}
-    {request : Request} {reply : Reply request} (allowed : answers request reply)
-    (old : Value Request Reply) :
-    ∃ final : Configuration Request Reply,
-      (serviceLts (Request := Request) (Reply := Reply)).MTr (initial answers request old)
-        [.com .client .service (.request request : Value Request Reply),
-         .com .service .client (.response request reply : Value Request Reply)] final ∧
-      final.store .client () = .response request reply ∧ ∀ role, final.net role = .nil := by
-  obtain ⟨final, run, heard, _, done⟩ :=
-    RequestReplyChoreo.trace Role.client Role.service (by decide) (replyRel answers)
-      (req := .request request) (resp := .response request reply) ⟨rfl, allowed⟩
-      (fun | .client, _ => .request request | .service, _ => old) rfl
-  exact ⟨final, run, heard, done⟩
-
-/-- Every terminated dependent exchange delivers the original request and a
-permitted request-indexed reply. -/
-public theorem service_completed_trace {answers : (r : Request) → Reply r → Prop}
-    {request : Request} {old : Value Request Reply}
-    {events : List (Cfg.TrLabel.{0} Role Empty)}
-    {final : Configuration Request Reply}
-    (run : (serviceLts (Request := Request) (Reply := Reply)).MTr
-      (initial answers request old) events final)
-    (done : ∀ r, final.net r = .nil) :
-    ∃ reply : Reply request,
-      events = [.com .client .service (.request request : Value Request Reply),
-        .com .service .client (.response request reply : Value Request Reply)] ∧
-      final.store .client () = .response request reply ∧
-      final.store .service () = .request request ∧
-      answers request reply := by
-  obtain ⟨resp, hrel, hev, hclient, hserv⟩ :=
-    RequestReplyChoreo.completed_trace Role.client Role.service (by decide) (replyRel answers)
-      (req := .request request) rfl run done
-  cases resp with
-  | request => contradiction
-  | response original answer =>
-    obtain ⟨rfl, allowed⟩ := hrel
-    exact ⟨answer, hev, hclient, hserv, allowed⟩
-
-/-- Completed positive delivery for a dependent-reply exchange, independent of
-the initial service cell. -/
-public def Delivered (answers : (r : Request) → Reply r → Prop)
-    (request : Request) (reply : Reply request) : Prop :=
-  ∀ old : Value Request Reply, ∃ events final,
-    (serviceLts (Request := Request) (Reply := Reply)).MTr
-      (initial answers request old) events final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .client () = .response request reply
-
-/-- Delivery by the projected dependent endpoints coincides with the service relation. -/
-public theorem delivered_iff {answers : (r : Request) → Reply r → Prop}
-    {request : Request} {reply : Reply request} :
-    Delivered answers request reply ↔ answers request reply :=
-  (Iff.trans (forall_congr' fun _ => exists_comm)
-    (RequestReplyChoreo.deliveredWith_iff Role.client Role.service (by decide) (replyRel answers)
-      (fun req old => fun | .client, _ => req | .service, _ => old) (fun _ _ => rfl)
-      (req := .request request) (resp := .response request reply))).trans
-    ⟨fun ⟨rfl, h⟩ => h, fun h => ⟨rfl, h⟩⟩
-
-/-- Invariant-free simulation theorem targeting `AuthorityCall.Dep.caller`. -/
-public theorem simulate_caller {S E Request : Type} {Reply : Request → Type} {L : LTS S E}
-    {request : Request} {observed : Reply request → Prop}
-    (phaseOf : S → Phase (Reply := Reply) request) (eventOf : E → Event Request Reply)
-    (step_sim : ∀ {b a e}, L.Tr b e a →
-      (caller (Reply := Reply) request observed).Tr (phaseOf b) (eventOf e) (phaseOf a))
-    {before after : S} {events : List E}
-    (trace : L.MTr before events after) :
-    (caller (Reply := Reply) request observed).MTr
-      (phaseOf before) (events.map eventOf) (phaseOf after) := by
-  induction trace with
-  | refl => exact .refl
-  | stepL first _ ih => exact .stepL (step_sim first) ih
-
-end Dep
+end Deterministic
 
 end Hydra.Protocol.AuthorityCall

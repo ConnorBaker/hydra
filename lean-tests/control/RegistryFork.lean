@@ -54,7 +54,7 @@ def main (args : List String) : IO Unit := do
     return .page ⟨a, (), offset, #[⟨0,11⟩], none⟩⟩
   let receipts ← IO.mkRef (#[] : Array (String × Key))
   let run := fun (reg : Registry Attempt (List String) String ByteArray) =>
-    Core.step reader (fun n => (["x"], .ok n)) id reg prior 2
+    Core.step .sequential reader (fun n => (["x"], .ok n)) id reg prior 2
       (fun _ => #["out","out","debug"]) (fun _ _ => "job".toUTF8)
       (fun i k => receipts.modify (·.push (i.origin.selection, k)))
   let first ← openRegistration sqlite db 3 9

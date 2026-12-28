@@ -8,7 +8,7 @@ import HydraTestSupport.Assertions
 open Hydra.Completion
 open Hydra.TestSupport (requireProp)
 
-private abbrev JointStore := ReservedEvidenceStore UInt64 UInt64 String ByteArray
+private abbrev JointStore := ReservedStore (Decision := Evidenced.Decision ByteArray)
 
 private def key : Key := ⟨(UInt64.size - 1).toUInt64, 7⟩
 private def other : Key := ⟨5, 8⟩
@@ -62,7 +62,7 @@ private def seed (sqlite database : System.FilePath) : IO Unit := do
 private def checkRetained (store : JointStore) : IO Unit := do
   require ((← store.read key) = .terminal (.succeeded reference))
     "cold process lost the exact committed reference"
-  require ((← store.readStatus key) = .terminal .succeeded)
+  require ((← store.read key).status = .terminal .succeeded)
     "compatibility read gave a different completion status"
   require ((← store.resolve key 20 1 (.succeeded reference)) = .alreadyCommitted)
     "exact resolve replay did not recover the immutable result"
@@ -203,18 +203,18 @@ private def verifyNix (sqlite nix nixStore directory : System.FilePath) : IO Uni
     | throw (IO.userError "the same exact launch permission was acquired twice")
   require (!(← pool.recoverCompleted key path fun _ => pure none))
     "missing evidence allowed the recovered claim to settle"
-  let accepted ← retention.prepare lease.key lease.dispatch destination
+  let accepted ← retention.prepare lease.handle destination
   require ((← retention.observe accepted).isSome) "retention did not observe the exact preparation"
   let store ← ReservedSQLite.openEvidenceStore sqlite database "publication" 1
-  let receipt ← store.resolve lease.key lease.dispatch.claimant lease.dispatch.assignment (.succeeded accepted)
+  let receipt ← store.resolve lease.handle.key lease.handle.dispatch.claimant lease.handle.assignment (.succeeded accepted)
   require (receipt = .committed ∧ (← store.held).size = 1)
     "the original process did not leave a committed decision with a separate held slot"
   let pool ← Hydra.Controller.SharedRealization.openEvidenceSQLite sqlite database "publication" 1
   let .error (.userError "realization grant is bound to a different dispatched request") ←
       (pool.recoverCompleted key "different dispatch" fun _ => pure none).toBaseIO
     | throw (IO.userError "changed input recovered the original grant")
-  let inspect : GrantRecovery.Dispatch UInt64 UInt64 String → IO (Option (Evidenced.Decision ByteArray)) := fun dispatch => do
-    let some reference ← retention.prepared key dispatch | return none
+  let inspect : Hydra.Agent.Control.DispatchHandle → IO (Option (Evidenced.Decision ByteArray)) := fun h => do
+    let some reference ← retention.prepared h | return none
     return if (← retention.observe reference).isSome then some (.succeeded reference) else none
   require (← pool.recoverCompleted key path inspect)
     "recovering the jointly guarded success did not settle"

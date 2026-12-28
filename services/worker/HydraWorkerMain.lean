@@ -252,7 +252,8 @@ private def serveReceiver (file orderFile : System.FilePath) : IO Unit := do
   let claim ← IO.ofExcept order.check; let (nix, nixStore) ← nixTools
   let call ← if config.resumeOnly? == some true then do
     let dir := System.FilePath.mk config.directory
-    unless dir.isAbsolute && (← dir.isDir) && (← IO.FS.realPath dir) == dir && (← Controller.NamedDelivery.Command.regular (dir / ".lock")) do
+    unless ← pure dir.isAbsolute <&&> (dir.isDir : IO Bool) <&&>
+        (do return (← IO.FS.realPath dir) == dir) <&&> Controller.NamedDelivery.Command.regular (dir / ".lock") do
       throw (IO.userError "expected the existing receiving registry")
     Store.NamedReceipt.Receiver.resumeOnly order (← openLocalRetention nix nixStore dir claim.destination)
   else

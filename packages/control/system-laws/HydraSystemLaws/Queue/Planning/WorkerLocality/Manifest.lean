@@ -27,10 +27,6 @@ open Hydra.Scheduler Hydra.Completion Lean Hydra.WP Std.WP
 
 local notation "Capture" => Offers UInt64 UInt64 String
 
-private theorem success {α β : Type} {x : Except String α} {f : α → Except String β} {b : β}
-    (done : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
-  cases x with | error => cases done | ok a => exact ⟨_, rfl, done⟩
-
 /-- The named queue requires a matching logical authority,
 profile and launch binding. Physical store identity remains external. -/
 private theorem evaluation_quote {descriptor : String} {value : Json} {cost : InputCost}
@@ -43,9 +39,9 @@ private theorem evaluation_quote {descriptor : String} {value : Json} {cost : In
       quote.profileBinding = work.profileBinding ∧
       cost = ⟨quote.startedMs, quote.finishedMs, quote.transferBytes⟩ := by
   unfold RemoteEvaluationWork.NamedCapacity.inputCost at accepted
-  obtain ⟨work, interpreted, accepted⟩ := success accepted
+  obtain ⟨work, interpreted, accepted⟩ := Except.bind_ok accepted
   unfold RemoteEvaluationWork.NamedCapacity.interpret at interpreted
-  obtain ⟨named, decoded, parsed⟩ := success interpreted; obtain ⟨quote, quoted, accepted⟩ := success accepted
+  obtain ⟨named, decoded, parsed⟩ := Except.bind_ok interpreted; obtain ⟨quote, quoted, accepted⟩ := Except.bind_ok accepted
   split at accepted
   · rename_i fields; cases accepted; simp only [Bool.and_eq_true, beq_iff_eq] at fields
     exact ⟨_, _, _, decoded, parsed, quoted, fields.1.1.1, fields.1.1.2, fields.1.2, fields.2, rfl⟩
@@ -115,8 +111,8 @@ private theorem collect {calls : List RecordingFile.Expected} {init out : State}
     obtain ⟨row, rest, front, eq⟩ := RecordingFile.uncons init.2.2
       (fun empty => by rw [empty, List.mapM_nil] at decoded; cases decoded)
     rw [eq, List.mapM_cons] at decoded
-    obtain ⟨item, parsed, decoded⟩ := success decoded; obtain ⟨tail, more, decoded⟩ := success decoded; cases decoded
-    rw [List.forIn_cons] at done; obtain ⟨next, first, done⟩ := success done
+    obtain ⟨item, parsed, decoded⟩ := Except.bind_ok decoded; obtain ⟨tail, more, decoded⟩ := Except.bind_ok decoded; cases decoded
+    rw [List.forIn_cons] at done; obtain ⟨next, first, done⟩ := Except.bind_ok done
     obtain ⟨ready, cost, bytes, le, found, price, rfl⟩ := each _ _ _ _ _ front first
     obtain ⟨later, fromTail⟩ := ih (init := (_, _, rest)) more done
     refine ⟨le.trans later, fun key c b hit => ?_⟩
@@ -165,9 +161,9 @@ private theorem read_spec
       validity = { guard with originMs := some ready } ∧ origin ≤ ready ∧
       ∀ choice bytes, estimate choice = some bytes → Listed input offers rows origin ready choice bytes := by
   unfold read at readOk
-  obtain ⟨guard, parsed, readOk⟩ := success readOk; obtain ⟨rows, listed, readOk⟩ := success readOk
-  obtain ⟨calls, mapped, readOk⟩ := success readOk; obtain ⟨domain, named, readOk⟩ := success readOk
-  obtain ⟨ledger, identity, readOk⟩ := success readOk; obtain ⟨key, configured, readOk⟩ := success readOk
+  obtain ⟨guard, parsed, readOk⟩ := Except.bind_ok readOk; obtain ⟨rows, listed, readOk⟩ := Except.bind_ok readOk
+  obtain ⟨calls, mapped, readOk⟩ := Except.bind_ok readOk; obtain ⟨domain, named, readOk⟩ := Except.bind_ok readOk
+  obtain ⟨ledger, identity, readOk⟩ := Except.bind_ok readOk; obtain ⟨key, configured, readOk⟩ := Except.bind_ok readOk
   dsimp only at readOk
   split at readOk; case isFalse => cases readOk
   rename_i matched
@@ -176,7 +172,7 @@ private theorem read_spec
   rw [hd] at named; rw [hl] at identity; rw [hp] at configured
   split at readOk; case h_2 => cases readOk
   rename_i origin start
-  obtain ⟨state, loop, result⟩ := success readOk; cases result
+  obtain ⟨state, loop, result⟩ := Except.bind_ok readOk; cases result
   rw [Array.mapM_eq_mapM_toList] at mapped
   cases decoded : rows.toList.mapM (fromJson? (α := RecordingFile.Expected)) <;> rw [decoded] at mapped
   · cases mapped
@@ -188,16 +184,16 @@ private theorem read_spec
   have priced := collected fun call a row rest next front step => by
     rw [front] at step; dsimp only at step
     split at step; case isTrue => cases step
-    obtain ⟨cost, parsedCost, step⟩ := success step; obtain ⟨fields, obj, step⟩ := success step
+    obtain ⟨cost, parsedCost, step⟩ := Except.bind_ok step; obtain ⟨fields, obj, step⟩ := Except.bind_ok step
     split at step
     · rename_i value ev tr
-      obtain ⟨bytes, explicit, returned⟩ := success step; cases returned
+      obtain ⟨bytes, explicit, returned⟩ := Except.bind_ok step; cases returned
       exact ⟨_, _, _, le_rfl, parsedCost, ⟨_, obj, .inl ⟨_, ev, tr, explicit⟩⟩, rfl⟩
     · rename_i value ev tr
       split at step; case h_2 => cases step
       split at step; case isFalse => cases step
       rename_i evaluation
-      obtain ⟨observed, resolved, step⟩ := success step
+      obtain ⟨observed, resolved, step⟩ := Except.bind_ok step
       split at step; case isFalse => cases step
       rename_i ordered; simp only [Bool.and_eq_true, decide_eq_true_eq] at ordered; cases step
       exact ⟨_, _, _, le_max_left _ _, parsedCost, ⟨_, obj, .inr ⟨_, _, _, ev, tr, rfl,

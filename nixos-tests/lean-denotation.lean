@@ -40,7 +40,6 @@ open Hydra.Evaluator
 
 private abbrev Descriptor := EvaluationWork.Descriptor ByteArray
 private abbrev Evidence := EvaluationWork.Evidence ByteArray ByteArray
-private abbrev Dispatch := GrantRecovery.Dispatch UInt64 UInt64 Descriptor
 private abbrev Store := RecoverableStore UInt64 UInt64 Descriptor
 
 private def completionStore : IO Store := do
@@ -68,8 +67,8 @@ private def launch (starts : IO.Ref Nat) (gate : Option (IO.Promise Unit × IO.P
     report "second report".toUTF8
     return observedExit
 
-private def accept (_ : Key) (dispatch : Dispatch) (evidence : Evidence) : IO Bool :=
-  pure (decide (evidence.descriptor = dispatch.descriptor) &&
+private def accept (handle : Agent.ExecutionAuthority.Handle UInt64 UInt64 Descriptor) (evidence : Evidence) : IO Bool :=
+  pure (decide (evidence.descriptor = handle.descriptor) &&
     evidence.terminal.reportCount == 2 && evidence.terminal.outcome == observedExit)
 
 private def checkEvaluationWork : IO Unit := IO.FS.withTempDir fun directory => do
@@ -110,7 +109,7 @@ private def checkEvaluationWork : IO Unit := IO.FS.withTempDir fun directory => 
 
   let reopened ← SQLiteJournal.openJournal executable database
   let recover := EvaluationWork.work reopened (launch starts none) id some
-  let .rejectedEvidence _ originalSeal ← Recoverable.runOne store key recover (fun _ _ _ => pure false)
+  let .rejectedEvidence _ originalSeal ← Recoverable.runOne store key recover (fun _ _ => pure false)
     | throw (IO.userError "recovering a seal must still run the caller's evidence policy")
   expect "the original attempt's committed count" originalSeal.terminal.reportCount 2
   expect "the recovered exit is exact" originalSeal.terminal.outcome.data observedExit.data
@@ -118,8 +117,8 @@ private def checkEvaluationWork : IO Unit := IO.FS.withTempDir fun directory => 
 
   let accepted ← IO.Promise.new (α := Unit)
   let policyRelease ← IO.Promise.new (α := Unit)
-  let pausedPolicy : Key → Dispatch → Evidence → IO Bool := fun key dispatch evidence => do
-    let valid ← accept key dispatch evidence
+  let pausedPolicy := fun handle evidence => do
+    let valid ← accept handle evidence
     accepted.resolve ()
     IO.wait policyRelease.result!
     return valid
@@ -154,22 +153,22 @@ private def checkEvaluationWork : IO Unit := IO.FS.withTempDir fun directory => 
   store.reserve failedKey
   expect "grant work with a recoverable failure seal"
     (← store.grant failedKey 1 ⟨7, none, failed⟩) (.recorded (.granted 0))
-  let classify : Key → Dispatch → Evidence → IO (Option Outcome) := fun _ dispatch evidence =>
-    pure (if evidence.descriptor = dispatch.descriptor then
+  let classify (handle : Agent.ExecutionAuthority.Handle UInt64 UInt64 Descriptor) (evidence : Evidence) : IO (Option Outcome) :=
+    pure (if evidence.descriptor = handle.descriptor then
       match IetsJournal.decodeTerminal evidence.terminal.outcome with
       | .ok (.commandFailed _ _) => some .failed
       | _ => none
     else none)
   let ⟨.rejectedEvidence .., ()⟩ ← Recoverable.runClassified store.execution failedKey recover
-    (fun _ _ _ => pure none)
+    (fun _ _ => pure none)
     | throw (IO.userError "the caller must be able to abstain on a failed exit")
   expect "abstention leaves the generation pending" (← store.read failedKey) .pending
   let ⟨.resolutionAttempted stale evidence (.ok .stale), .failed⟩ ←
-    Recoverable.runClassified store.execution failedKey recover (fun key dispatch evidence => do
-      let decision ← classify key dispatch evidence
+    Recoverable.runClassified store.execution failedKey recover (fun handle evidence => do
+      let decision ← classify handle evidence
       expect "policy proposes failure from the retained seal" decision (some .failed)
       expect "replace authority after observing the failure"
-        (← store.grant key 2 ⟨8, some 0, successor⟩) (.recorded (.granted 1))
+        (← store.grant handle.key 2 ⟨8, some 0, successor⟩) (.recorded (.granted 1))
       return decision)
     | throw (IO.userError "the superseded assignment must not commit its failure proposal")
   expect "the stale proposal identifies its claimant and assignment" (stale.claimant, stale.assignment) (7, 0)

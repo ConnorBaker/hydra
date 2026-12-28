@@ -36,14 +36,14 @@ private abbrev Table := ReportTable Nat String String Iets.Job Iets.Diagnostic O
 private abbrev check := checkMsg
 
 private def storeOf {Descriptor : Type} [DecidableEq Descriptor]
-    (state : Std.Mutex (GrantRecovery.State Nat Nat Descriptor)) :
+    (state : Std.Mutex (GrantRecovery.State Nat Nat Descriptor Outcome)) :
     RecoverableStore Nat Nat Descriptor where
   reserve key := state.atomically (modify (·.reserve key))
   grant key operation request := state.atomically (modifyGet (·.grant key operation request))
   dispatch key := state.atomically do return (← get).pendingDispatch key
   resolve key claimant assignment outcome :=
     state.atomically (modifyGet (·.resolve key claimant assignment outcome))
-  read key := state.atomically do return (← get).authority.read key
+  read key := state.atomically do return (← get).read key
 
 private def discover {Descriptor : Type} (store : RecoverableStore Nat Nat Descriptor)
     (key : Key) : DispatchDiscovery :=
@@ -79,8 +79,8 @@ private def registrationOf (registrations : Std.Mutex (Option (Citation × Key))
       throw (IO.userError "conflicting citation in the fixture's single registration scope")
 
 def main : IO Unit := do
-  let evalState ← Std.Mutex.new (GrantRecovery.State.empty : GrantRecovery.State Nat Nat EvaluationRequest)
-  let realizeState ← Std.Mutex.new (GrantRecovery.State.empty : GrantRecovery.State Nat Nat Citation)
+  let evalState ← Std.Mutex.new (GrantRecovery.State.empty : GrantRecovery.State Nat Nat EvaluationRequest Outcome)
+  let realizeState ← Std.Mutex.new (GrantRecovery.State.empty : GrantRecovery.State Nat Nat Citation Outcome)
   let evalStore := storeOf evalState
   let realizeStore := storeOf realizeState
   let inbox ← Std.Mutex.new (ReportTable.initial source : Table)
@@ -99,14 +99,14 @@ def main : IO Unit := do
   check "evaluation grant installed" (grant == .recorded (.granted 0))
   let evaluation ← BaseIO.asTask (prio := .dedicated) do
     Reconcile.run (discover evalStore evaluationKey) evalStore 1
-      (fun _ dispatch => do
-        let offered ← if dispatch.descriptor.occurrence == source.id then record inbox else pure .conflict
+      (fun handle => do
+        let offered ← if handle.descriptor.occurrence == source.id then record inbox else pure .conflict
         hint.set true
         accepted.resolve (decide (offered = .inserted))
         IO.wait terminalGate.result!
         inbox.atomically (modify (·.finish .failed))
         throw (IO.userError "late evaluator failure"))
-      (fun _ _ (_ : Unit) => pure true)
+      (fun _ (_ : Unit) => pure true)
 
   try
     check "first positive report was accepted" (← IO.wait accepted.result!)
@@ -134,15 +134,15 @@ def main : IO Unit := do
     check "a subsequent scheduler granted the cited realization"
       ((← realizeStore.grant key 23 ⟨5, none, citation⟩) == .recorded (.granted 0))
     let realization := Reconcile.run (discover realizeStore key) realizeStore 1
-      (fun found dispatch => do
+      (fun handle => do
         check "dispatch carried the original accepted citation"
-          (found == key && decide (dispatch.descriptor = citation))
+          (handle.key == key && decide (handle.descriptor = citation))
         realizationCalls.modify (· + 1)
-        let evidence : RealizationEvidence := ⟨dispatch.descriptor, "fixture:usable-output"⟩
+        let evidence : RealizationEvidence := ⟨handle.descriptor, "fixture:usable-output"⟩
         destination.set (some evidence)
         return some evidence)
-      (fun _ dispatch evidence => do
-        return decide (evidence.citation = dispatch.descriptor ∧ (← destination.get) = some evidence))
+      (fun handle evidence => do
+        return decide (evidence.citation = handle.descriptor ∧ (← destination.get) = some evidence))
     let .ok #[(found, .resolutionAttempted dispatch evidence (.ok .committed))] ← realization
       | throw (IO.userError "independent realization failed")
     check "realization succeeded while the evaluator was still pending"

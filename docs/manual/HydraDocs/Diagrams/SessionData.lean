@@ -71,41 +71,49 @@ private abbrev edgeKey {P S : Type} {Rel : P → P → Prop} {ofState : P → S}
     (rows : List (WitnessEdge ofState Rel)) : List (S × S × String) :=
   rows.map fun r => (r.source, r.target, r.label)
 
-/-! ## 1. AuthorityCall -/
+/-! ## Authority callers
+
+Each reply class has a representative payload, not a copy of the session.
+Derive edges from typed messages including evidence for each retry. Check
+coverage for arbitrary payloads and observations, not just representatives. -/
 section AuthorityCall
 open Hydra.Protocol.AuthorityCall
 
-private inductive ACState | ready | awaiting | uncertain | answered
-  deriving DecidableEq, BEq, ReflBEq, LawfulBEq
-private def acLabel : ACState → String
-  | .ready => "ready" | .awaiting => "awaiting"
-  | .uncertain => "uncertain" | .answered => "answered"
-private def acOf {R} : Phase R → ACState
-  | .ready => .ready | .awaiting => .awaiting
-  | .uncertain => .uncertain | .answered _ => .answered
-private def acMsgLabel {req : Unit} {obs : Unit → Prop} {s t : Phase Unit} :
-    Message req obs s t → String
-  | .request => "request" | .retry => "retry"
-  | .transportCut => "transportCut" | .response _ _ => "response"
-private def acStates : List ACState := [.ready, .awaiting, .uncertain, .answered]
-private abbrev ACRel (s t : Phase Unit) : Prop :=
-  Nonempty (Message (Request := Unit) (Reply := Unit) () (fun _ => True) s t)
-private def acEdges : List (WitnessEdge (acOf (R := Unit)) ACRel) := [
-  ⟨.ready, .awaiting, "request", _, _, rfl, rfl, ⟨.request⟩⟩,
-  ⟨.awaiting, .uncertain, "transportCut", _, _, rfl, rfl, ⟨.transportCut⟩⟩,
-  ⟨.uncertain, .awaiting, "retry", _, _, rfl, rfl, ⟨.retry⟩⟩,
-  ⟨.awaiting, .answered, "response", _, _, rfl, rfl, ⟨.response () trivial⟩⟩
-]
-private theorem ac_states_cover (p : Phase Unit) : acOf p ∈ acStates := by
-  cases p <;> simp [acOf, acStates]
-private theorem ac_transitions_cover {s t : Phase Unit}
-    (m : Message (Request := Unit) (Reply := Unit) () (fun _ => True) s t) :
-    covers (edgeKey acEdges) (acOf s) (acOf t) (acMsgLabel m) = true := by
-  cases m <;> simp [covers, edgeKey, acEdges, acOf, acMsgLabel]
+variable {R : Type} (name : R → String) (again : Option R → Bool)
 
-/-- Shared unary authority-call transition table (submit, cut, retry, reply). -/
+private def callState (cut : String) : Phase R → String
+  | .ready => "ready" | .awaiting => "awaiting"
+  | .uncertain => cut | .answered r => name r
+
+private def callLabel {s t : Phase R} {obs} : Message obs again s t → String
+  | .request => "request" | .retry _ | .retryReply .. => "retry"
+  | .transportCut => "transportCut" | .response r _ => name r
+
+private def callEdge (cut : String) {s t : Phase R} (m : Message (fun _ => True) again s t) :
+    WitnessEdge (callState name cut) (fun s t => Nonempty (Message (fun _ => True) again s t)) :=
+  ⟨_, _, callLabel name again m, s, t, rfl, rfl, ⟨m⟩⟩
+
+private def callTable (replies : List R) (cut := "uncertain") : TransitionTable :=
+  buildTable (callState name cut) (["ready", "awaiting", cut] ++ replies.map name) id <|
+    [callEdge name again cut .request, callEdge name again cut .transportCut] ++
+    (if h : again none then [callEdge name again cut (.retry h)] else []) ++
+    replies.flatMap fun r => callEdge name again cut (.response r trivial) ::
+      if h : again (some r) then [callEdge name again cut (.retryReply r h)] else []
+
+private def CoversCall (table : TransitionTable) (cut := "uncertain") : Prop :=
+  (∀ p, callState name cut p ∈ table.states) ∧
+  ∀ {s t : Phase R} {obs} (m : Message obs again s t),
+    (callState name cut s, callState name cut t, callLabel name again m) ∈ table.edges
+
+/-- An ordinary authority retries only after a cut. -/
 public def authorityCallTable : TransitionTable :=
-  buildTable acOf acStates acLabel acEdges
+  callTable (fun _ => "response") Option.isNone [()]
+
+private theorem ac_cover : CoversCall (fun _ : Unit => "response") Option.isNone authorityCallTable := by
+  constructor
+  · intro p; cases p <;> simp [authorityCallTable, callTable, callState, buildTable]
+  · intro s t obs m; cases m <;> simp_all [authorityCallTable, callTable, callEdge, callLabel, callState, buildTable]
+
 end AuthorityCall
 
 /-! ## 2. RequestReply -/
@@ -152,122 +160,95 @@ end RequestReply
 section JobsetGateway
 open Hydra.Protocol.JobsetGateway
 
-private inductive JGState | ready | awaiting | answered | unavailable | cut
-  deriving DecidableEq, BEq, ReflBEq, LawfulBEq
-private def jgLabel : JGState → String
-  | .ready => "ready" | .awaiting => "awaiting" | .answered => "answered"
-  | .unavailable => "unavailable" | .cut => "cut"
-private def jgOf {cmd} : Phase cmd → JGState
-  | .ready => .ready | .awaiting => .awaiting | .answered _ => .answered
-  | .unavailable => .unavailable | .cut => .cut
-private def jgMsgLabel {cmd} {s t : Phase cmd} : Message cmd s t → String
-  | .request => "request" | .reply _ => "reply"
-  | .unavailable => "unavailable" | .transportCut => "transportCut"
-private def jgStates : List JGState := [.ready, .awaiting, .answered, .unavailable, .cut]
-private abbrev JGRel (cmd : Hydra.Jobset.Command) (s t : Phase cmd) : Prop :=
-  Nonempty (Message cmd s t)
-private def jgEdges : List (WitnessEdge (jgOf (cmd := .list)) (JGRel .list)) := [
-  ⟨.ready, .awaiting, "request", _, _, rfl, rfl, ⟨.request⟩⟩,
-  ⟨.awaiting, .answered, "reply", _, _, rfl, rfl, ⟨.reply #[]⟩⟩,
-  ⟨.awaiting, .unavailable, "unavailable", _, _, rfl, rfl, ⟨.unavailable⟩⟩,
-  ⟨.awaiting, .cut, "transportCut", _, _, rfl, rfl, ⟨.transportCut⟩⟩
-]
-private theorem jg_states_cover {cmd} (p : Phase cmd) : jgOf p ∈ jgStates := by
-  cases p <;> simp [jgOf, jgStates]
-private theorem jg_transitions_cover {cmd} {s t : Phase cmd} (m : Message cmd s t) :
-    covers (edgeKey jgEdges) (jgOf s) (jgOf t) (jgMsgLabel m) = true := by
-  cases m <;> simp [covers, edgeKey, jgEdges, jgOf, jgMsgLabel]
+private def jgName {c} : Result c → String
+  | .observed _ => "answered" | .unavailable => "unavailable"
 
-/-- Jobset gateway command session table. -/
+/-- Even an unavailable response ends a gateway invocation. -/
 public def jobsetGatewayTable : TransitionTable :=
-  buildTable jgOf jgStates jgLabel jgEdges
+  callTable jgName (retryable .list) [.observed #[], .unavailable] "cut"
+
+private theorem jg_cover (c) : CoversCall jgName (retryable c) jobsetGatewayTable "cut" := by
+  constructor
+  · rintro (_ | _ | _ | (_ | _)) <;> simp [jobsetGatewayTable, callTable, callState, jgName, buildTable]
+  · intro s t obs m
+    cases m with
+    | retry h | retryReply _ h => cases h
+    | response r _ => cases r <;> simp [jobsetGatewayTable, callTable, callEdge, callLabel, callState, retryable, jgName, buildTable]
+    | _ => simp_all [jobsetGatewayTable, callTable, callEdge, callLabel, callState, retryable, jgName, buildTable]
 end JobsetGateway
 
 /-! ## 4. EvaluationStart -/
 section EvaluationStart
 open Hydra.Protocol.EvaluationStart
 
-private inductive ESState | ready | awaiting | uncertain | admitted | existing | refused
-  deriving DecidableEq, BEq, ReflBEq, LawfulBEq
-private def esLabel : ESState → String
-  | .ready => "ready" | .awaiting => "awaiting" | .uncertain => "uncertain"
-  | .admitted => "admitted" | .existing => "existing" | .refused => "refused"
-private def esOf {req : Request Unit Unit} : Phase req → ESState
-  | .ready => .ready | .awaiting => .awaiting | .uncertain => .uncertain
-  | .admitted => .admitted | .existing => .existing | .refused _ => .refused
-private def esMsgLabel {req : Request Unit Unit} {obs} {s t : Phase req} :
-    Message req obs s t → String
-  | .request => "request" | .retry => "retry" | .cut => "cut"
-  | .unavailable _ => "unavailable" | .admitted _ => "admitted"
-  | .existing _ => "existing" | .refused _ _ => "refused"
 private def esReq : Request Unit Unit := { attempt := ⟨0, 0⟩, profile := () }
-private def esStates : List ESState := [.ready, .awaiting, .uncertain, .admitted, .existing, .refused]
-private abbrev ESRel (s t : Phase esReq) : Prop :=
-  Nonempty (Message esReq (fun _ _ => True) s t)
-private def esEdges : List (WitnessEdge (esOf (req := esReq)) ESRel) := [
-  ⟨.ready, .awaiting, "request", _, _, rfl, rfl, ⟨.request⟩⟩,
-  ⟨.uncertain, .awaiting, "retry", _, _, rfl, rfl, ⟨.retry⟩⟩,
-  ⟨.awaiting, .uncertain, "cut", _, _, rfl, rfl, ⟨.cut⟩⟩,
-  ⟨.awaiting, .uncertain, "unavailable", _, _, rfl, rfl, ⟨.unavailable trivial⟩⟩,
-  ⟨.awaiting, .admitted, "admitted", _, _, rfl, rfl, ⟨.admitted trivial⟩⟩,
-  ⟨.awaiting, .existing, "existing", _, _, rfl, rfl, ⟨.existing trivial⟩⟩,
-  ⟨.awaiting, .refused, "refused", _, _, rfl, rfl, ⟨.refused .unknownProfile trivial⟩⟩
-]
-private theorem es_states_cover (p : Phase esReq) : esOf p ∈ esStates := by
-  cases p <;> simp [esOf, esStates]
-private theorem es_transitions_cover {obs} {s t : Phase esReq} (m : Message esReq obs s t) :
-    covers (edgeKey esEdges) (esOf s) (esOf t) (esMsgLabel m) = true := by
-  cases m <;> simp [covers, edgeKey, esEdges, esOf, esMsgLabel]
+private def esName : Reply → String
+  | .accepted .admitted => "admitted" | .accepted .existing => "existing"
+  | .refused _ => "refused" | .unavailable => "unavailable"
 
-/-- Synchronous evaluator Start session table. -/
+/-- Retain the distinction between a cut and an explicit unavailable response. -/
 public def evaluationStartTable : TransitionTable :=
-  buildTable esOf esStates esLabel esEdges
+  callTable esName (retryable esReq)
+    [.unavailable, .accepted .admitted, .accepted .existing, .refused .unknownProfile]
+
+private theorem es_cover : CoversCall esName (retryable esReq) evaluationStartTable := by
+  constructor
+  · rintro (_ | _ | _ | ((_ | _) | _ | _)) <;> simp [evaluationStartTable, callTable, callState, esName, buildTable]
+  · intro s t obs m
+    cases m with
+    | retryReply r h =>
+      cases r with
+      | unavailable => simp [evaluationStartTable, callTable, callEdge, callLabel, callState, retryable, esName, buildTable]
+      | _ => cases h
+    | response r _ =>
+      rcases r with ((_ | _) | _ | _) <;>
+        simp [evaluationStartTable, callTable, callEdge, callLabel, callState, retryable, esName, buildTable]
+    | _ => simp [evaluationStartTable, callTable, callEdge, callLabel, callState, retryable, esName, buildTable]
 end EvaluationStart
 
 /-! ## 5. AsyncEvaluationStart -/
 section AsyncEvaluationStart
-open Hydra.Protocol.AsyncEvaluationStart
+open Hydra.Protocol.AsyncEvaluationStart Hydra.Protocol.AsyncAuthorityCall
+open Hydra.Protocol.EvaluationStart (Admission Refusal)
 
 private inductive AESState | ready | pending | uncertain | complete | refused
   deriving DecidableEq, BEq, ReflBEq, LawfulBEq
 private def aesLabel : AESState → String
   | .ready => "ready" | .pending => "pending" | .uncertain => "uncertain"
   | .complete => "complete" | .refused => "refused"
-private def aesOf : State → AESState
+private def aesOf : State Admission Refusal → AESState
   | .ready => .ready | .pending _ => .pending | .uncertain _ => .uncertain
   | .complete _ _ => .complete | .refused _ _ => .refused
-private def aesEventLabel {P} : TransportEvent P → String
+private def aesEventLabel {P} : Event (Envelope P) Refusal → String
   | .submit _ => "submit" | .cut _ => "cut" | .confirm _ => "confirm"
   | .refuse _ _ => "refuse" | .discard _ => "discard"
-private def aesReq : Hydra.Protocol.EvaluationStart.Request Unit Unit :=
-  { attempt := ⟨0, 0⟩, profile := () }
-private def aesEnv : Envelope Unit := Envelope.forStart aesReq 0 .admitted
+private def aesEnv : Envelope Unit := Envelope.forStart esReq 0 .admitted
 private def aesBadEnv : Envelope Unit := { aesEnv with method := .readPage }
 private def aesStates : List AESState := [.ready, .pending, .uncertain, .complete, .refused]
-private abbrev AESRel (s t : State) : Prop :=
-  ∃ ev, Step aesReq (fun _ _ _ => True) s ev t
+private abbrev AESRel (s t : State Admission Refusal) : Prop :=
+  ∃ ev, Step dispatch esReq (fun _ _ _ => True) s ev t
 private def aesEdges : List (WitnessEdge aesOf AESRel) := [
   ⟨.ready, .pending, "submit", _, _, rfl, rfl, ⟨_, .submit⟩⟩,
   ⟨.pending, .uncertain, "cut", _, _, rfl, rfl, ⟨_, .cut 0⟩⟩,
   ⟨.uncertain, .pending, "submit", _, _, rfl, rfl, ⟨_, .retry 0⟩⟩,
   ⟨.pending, .complete, "confirm", _, _, rfl, rfl,
-    ⟨_, .confirm (envelope := aesEnv) ⟨rfl, rfl, rfl, rfl, rfl⟩ trivial⟩⟩,
+    ⟨_, .confirm (e := aesEnv) ⟨rfl, rfl, rfl, rfl, rfl⟩ trivial⟩⟩,
   ⟨.pending, .refused, "refuse", _, _, rfl, rfl, ⟨_, .refuse 0 .unknownProfile trivial⟩⟩,
   ⟨.ready, .ready, "discard", .ready, .ready, rfl, rfl,
-    ⟨_, .discard (envelope := aesBadEnv) (by simp [State.accepts])⟩⟩,
+    ⟨_, .discard (e := aesBadEnv) (by simp [State.accepts])⟩⟩,
   ⟨.pending, .pending, "discard", .pending 0, .pending 0, rfl, rfl,
-    ⟨_, .discard (envelope := aesBadEnv) (by simp [State.accepts, Envelope.matches, aesBadEnv, aesEnv, Envelope.forStart])⟩⟩,
+    ⟨_, .discard (e := aesBadEnv) (by simp [State.accepts, Dispatch.correlates, dispatch, aesBadEnv, aesEnv, Envelope.forStart])⟩⟩,
   ⟨.uncertain, .uncertain, "discard", .uncertain 0, .uncertain 0, rfl, rfl,
-    ⟨_, .discard (envelope := aesBadEnv) (by simp [State.accepts])⟩⟩,
+    ⟨_, .discard (e := aesBadEnv) (by simp [State.accepts])⟩⟩,
   ⟨.complete, .complete, "discard", .complete 0 .admitted, .complete 0 .admitted, rfl, rfl,
-    ⟨_, .discard (envelope := aesBadEnv) (by simp [State.accepts])⟩⟩,
+    ⟨_, .discard (e := aesBadEnv) (by simp [State.accepts])⟩⟩,
   ⟨.refused, .refused, "discard", .refused 0 .unknownProfile, .refused 0 .unknownProfile, rfl, rfl,
-    ⟨_, .discard (envelope := aesBadEnv) (by simp [State.accepts])⟩⟩
+    ⟨_, .discard (e := aesBadEnv) (by simp [State.accepts])⟩⟩
 ]
-private theorem aes_states_cover (p : State) : aesOf p ∈ aesStates := by
+private theorem aes_states_cover (p : State Admission Refusal) : aesOf p ∈ aesStates := by
   cases p <;> simp [aesOf, aesStates]
 private theorem aes_transitions_cover {req : Hydra.Protocol.EvaluationStart.Request Unit Unit} {obs}
-    {s t : State} {ev : TransportEvent Unit} (step : Step req obs s ev t) :
+    {s t : State Admission Refusal} {ev : Event (Envelope Unit) Refusal} (step : Step dispatch req obs s ev t) :
     covers (edgeKey aesEdges) (aesOf s) (aesOf t) (aesEventLabel ev) = true := by
   cases step with
   | discard _ => cases s <;> simp [covers, edgeKey, aesEdges, aesOf, aesEventLabel]
@@ -280,40 +261,24 @@ end AsyncEvaluationStart
 
 /-! ## 6. EvaluationPrelaunch -/
 section EvaluationPrelaunch
-open Hydra.Protocol.EvaluationPrelaunch
+open Hydra.Evaluator.Journal (PrelaunchResult)
 
-private inductive EPState | ready | awaiting | uncertain | excluded | occupied | conflict
-  deriving DecidableEq, BEq, ReflBEq, LawfulBEq
-private def epLabel : EPState → String
-  | .ready => "ready" | .awaiting => "awaiting" | .uncertain => "uncertain"
-  | .excluded => "excluded" | .occupied => "occupied" | .conflict => "conflict"
-private def epOf : Phase → EPState
-  | .ready => .ready | .awaiting => .awaiting | .uncertain => .uncertain
-  | .excluded => .excluded | .occupied => .occupied | .conflict => .conflict
-private def epMsgLabel {s t : Phase} : Message s t → String
-  | .submit => "submit" | .cut => "cut" | .retry => "retry"
+private def epName : PrelaunchResult → String
   | .created => "created" | .replayed => "replayed"
   | .occupied => "occupied" | .conflict => "conflict"
-private def epStates : List EPState := [.ready, .awaiting, .uncertain, .excluded, .occupied, .conflict]
-private abbrev EPRel (s t : Phase) : Prop := Nonempty (Message s t)
-private def epEdges : List (WitnessEdge epOf EPRel) := [
-  ⟨.ready, .awaiting, "submit", _, _, rfl, rfl, ⟨.submit⟩⟩,
-  ⟨.awaiting, .uncertain, "cut", _, _, rfl, rfl, ⟨.cut⟩⟩,
-  ⟨.uncertain, .awaiting, "retry", _, _, rfl, rfl, ⟨.retry⟩⟩,
-  ⟨.awaiting, .excluded, "created", _, _, rfl, rfl, ⟨.created⟩⟩,
-  ⟨.awaiting, .excluded, "replayed", _, _, rfl, rfl, ⟨.replayed⟩⟩,
-  ⟨.awaiting, .occupied, "occupied", _, _, rfl, rfl, ⟨.occupied⟩⟩,
-  ⟨.awaiting, .conflict, "conflict", _, _, rfl, rfl, ⟨.conflict⟩⟩
-]
-private theorem ep_states_cover (p : Phase) : epOf p ∈ epStates := by
-  cases p <;> simp [epOf, epStates]
-private theorem ep_transitions_cover {s t : Phase} (m : Message s t) :
-    covers (edgeKey epEdges) (epOf s) (epOf t) (epMsgLabel m) = true := by
-  cases m <;> simp [covers, edgeKey, epEdges, epOf, epMsgLabel]
 
-/-- Evaluator prelaunch bind-and-seal caller session table. -/
+/-- Both creation and replay exclude a producer, but have distinct labels. -/
 public def evaluationPrelaunchTable : TransitionTable :=
-  buildTable epOf epStates epLabel epEdges
+  callTable epName Option.isNone [.created, .replayed, .occupied, .conflict]
+
+private theorem ep_cover : CoversCall epName Option.isNone evaluationPrelaunchTable := by
+  constructor
+  · rintro (_ | _ | _ | (_ | _ | _ | _)) <;> simp [evaluationPrelaunchTable, callTable, callState, epName, buildTable]
+  · intro s t obs m
+    cases m with
+    | retryReply _ h => cases h
+    | response r _ => cases r <;> simp [evaluationPrelaunchTable, callTable, callEdge, callLabel, callState, epName, buildTable]
+    | _ => simp_all [evaluationPrelaunchTable, callTable, callEdge, callLabel, callState, epName, buildTable]
 end EvaluationPrelaunch
 
 /-! ## 7. EvaluationRecovery -/
@@ -351,7 +316,8 @@ private def erEdges : List (WitnessEdge erOf ERRel) := [
   ⟨.retrying, .pending, "retry", .retrying 0, .pending 1, rfl, rfl, fun _ => ⟨.retry 0 trivial⟩⟩,
   ⟨.pending, .pending, "discard", .pending 0, .pending 0, rfl, rfl, fun p =>
     ⟨.discard 0 { Hydra.Protocol.AsyncEvaluationStart.Envelope.forStart (request p.next) 0 .admitted with method := .readPage }
-      (by simp [Hydra.Protocol.AsyncEvaluationStart.Envelope.matches, Hydra.Protocol.AsyncEvaluationStart.Envelope.forStart])⟩⟩,
+      (by simp [Hydra.Protocol.AsyncAuthorityCall.Dispatch.correlates,
+        Hydra.Protocol.AsyncEvaluationStart.dispatch, Hydra.Protocol.AsyncEvaluationStart.Envelope.forStart])⟩⟩,
   ⟨.pending, .confirmed, "confirm", .pending 0, .confirmed 0 .admitted, rfl, rfl, fun p =>
     ⟨.confirm 0 (Hydra.Protocol.AsyncEvaluationStart.Envelope.forStart (request p.next) 0 .admitted)
       ⟨rfl, rfl, rfl, rfl, rfl⟩ trivial⟩⟩
@@ -632,40 +598,28 @@ end PlacementUpload
 /-! ## 13. ReservationGrant -/
 section ReservationGrant
 open Hydra.Protocol.ReservationGrant
+open Hydra.ReservedGrant (Result)
 
-private inductive RGState | ready | awaiting | uncertain | reservationRefused | answered
-  deriving DecidableEq, BEq, ReflBEq, LawfulBEq
-private def rgLabel : RGState → String
-  | .ready => "ready" | .awaiting => "awaiting" | .uncertain => "uncertain"
-  | .reservationRefused => "reservationRefused" | .answered => "answered"
-private def rgOf {I} : Phase I → RGState
-  | .ready _ => .ready | .awaiting _ => .awaiting | .uncertain _ => .uncertain
-  | .reservationRefused _ => .reservationRefused | .answered _ _ => .answered
-private def rgMsgLabel {obs} {s t : Phase Unit} : Message obs s t → String
-  | .request _ => "request" | .retryUncertain _ => "retryUncertain"
-  | .retryReservation _ => "retryReservation" | .transportCut _ => "transportCut"
-  | .refused _ _ => "refused" | .reply _ _ _ => "reply"
-private def rgStates : List RGState :=
-  [.ready, .awaiting, .uncertain, .reservationRefused, .answered]
-private abbrev RGRel (s t : Phase Unit) : Prop :=
-  Nonempty (Message (Input := Unit) (fun _ _ => True) s t)
-private def rgEdges : List (WitnessEdge (rgOf (I := Unit)) RGRel) := [
-  ⟨.ready, .awaiting, "request", _, _, rfl, rfl, ⟨.request ()⟩⟩,
-  ⟨.awaiting, .uncertain, "transportCut", _, _, rfl, rfl, ⟨.transportCut ()⟩⟩,
-  ⟨.uncertain, .awaiting, "retryUncertain", _, _, rfl, rfl, ⟨.retryUncertain ()⟩⟩,
-  ⟨.awaiting, .reservationRefused, "refused", _, _, rfl, rfl, ⟨.refused () trivial⟩⟩,
-  ⟨.reservationRefused, .awaiting, "retryReservation", _, _, rfl, rfl, ⟨.retryReservation ()⟩⟩,
-  ⟨.awaiting, .answered, "reply", _, _, rfl, rfl, ⟨.reply () .conflict trivial⟩⟩
-]
-private theorem rg_states_cover (p : Phase Unit) : rgOf p ∈ rgStates := by
-  cases p <;> simp [rgOf, rgStates]
-private theorem rg_transitions_cover {obs} {s t : Phase Unit} (m : Message obs s t) :
-    covers (edgeKey rgEdges) (rgOf s) (rgOf t) (rgMsgLabel m) = true := by
-  cases m <;> simp [covers, edgeKey, rgEdges, rgOf, rgMsgLabel]
+private def rgName : Result → String
+  | .reservationRefused => "reservationRefused" | .grant _ => "answered"
 
-/-- Planner reservation and grant session table. -/
+/-- A comparison reply is terminal. A reservation refusal is retryable. -/
 public def reservationGrantTable : TransitionTable :=
-  buildTable rgOf rgStates rgLabel rgEdges
+  callTable rgName (retryable ()) [.reservationRefused, .grant .conflict]
+
+private theorem rg_cover : CoversCall rgName (retryable ()) reservationGrantTable := by
+  constructor
+  · rintro (_ | _ | _ | (_ | _)) <;> simp [reservationGrantTable, callTable, callState, rgName, buildTable]
+  · intro s t obs m
+    cases m with
+    | retryReply r h =>
+      cases r with
+      | reservationRefused =>
+        simp [reservationGrantTable, callTable, callEdge, callLabel, callState, retryable, rgName, buildTable]
+      | grant => cases h
+    | response r _ =>
+      cases r <;> simp [reservationGrantTable, callTable, callEdge, callLabel, callState, retryable, rgName, buildTable]
+    | _ => simp [reservationGrantTable, callTable, callEdge, callLabel, callState, retryable, rgName, buildTable]
 end ReservationGrant
 
 /-! ## 14. CompletionSession -/

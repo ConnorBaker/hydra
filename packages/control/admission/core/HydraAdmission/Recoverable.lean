@@ -1,5 +1,6 @@
 module
 
+public import HydraCompletionApi.DispatchHandle
 public import HydraCompletionApi.Execution
 
 /-!
@@ -12,6 +13,7 @@ public section
 
 namespace Hydra.Controller.Recoverable
 
+open Hydra.Agent.ExecutionAuthority (Handle)
 open Hydra.Completion
 open Hydra.Completion.GrantRecovery (Dispatch)
 
@@ -51,67 +53,48 @@ private def step {α β : Type} (action : IO (Option α))
   | .ok none => return .error onNone
   | .ok (some value) => return .ok value
 
-private def runDecision {OperationId Claimant Descriptor Evidence Decision : Type}
-    (execution : Execution OperationId Claimant Descriptor Decision) (key : Key)
-    (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Evidence))
-    (classify : Key → Dispatch OperationId Claimant Descriptor → Evidence → IO (Option Decision)) :
-    BaseIO (ClassifiedResult (Dispatch OperationId Claimant Descriptor) Evidence Decision) := do
-  let outcome ← show BaseIO (Except (ClassifiedResult (Dispatch OperationId Claimant Descriptor) Evidence Decision)
-      (ClassifiedResult (Dispatch OperationId Claimant Descriptor) Evidence Decision)) from ExceptT.run do
-    let dispatch ← step (execution.dispatch key)
-      (fun cause => ⟨.pollFailed cause, ()⟩) ⟨.noDispatch, ()⟩
-    let evidence ← step (work key dispatch)
-      (fun cause => ⟨.workFailed dispatch cause, ()⟩) ⟨.missingEvidence dispatch, ()⟩
-    let outcome ← step (classify key dispatch evidence)
-      (fun cause => ⟨.checkFailed dispatch evidence cause, ()⟩) ⟨.rejectedEvidence dispatch evidence, ()⟩
-    let receipt ← liftM (m := BaseIO) (execution.resolve key dispatch.claimant dispatch.assignment outcome).toBaseIO
-    return ⟨.resolutionAttempted dispatch evidence receipt, outcome⟩
-  match outcome with
-  | .error result | .ok result => return result
-
 /-- Poll one generation and submit the terminal decision chosen by the caller's
 policy for its evidence. The policy can abstain. Work or policy
 I/O failures submit no decision. The caller authorizes the worker to act for the
 recorded claimant. Resolution checks that claimant and assignment again, so a
 replacement can make the decision stale. Concurrent runs or retries can repeat
 physical effects. The caller handles any separate capacity settlement. -/
-def runClassified {OperationId Claimant Descriptor Evidence : Type}
-    (execution : Execution OperationId Claimant Descriptor) (key : Key)
-    (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Evidence))
-    (classify : Key → Dispatch OperationId Claimant Descriptor → Evidence → IO (Option Outcome)) :
-    BaseIO (ClassifiedResult (Dispatch OperationId Claimant Descriptor) Evidence) :=
-  runDecision execution key work classify
-
-/-- Submit the full evidenced decision under the current assignment. For a
-success the classifier supplies the immutable reference it accepted. A read
-from the authority can recover that exact reference after an uncertain commit.
-Current availability and retention have their own observations. -/
-def runEvidenced {OperationId Claimant Descriptor Evidence Reference : Type}
-    (store : EvidenceStore OperationId Claimant Descriptor Reference) (key : Key)
-    (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Evidence))
-    (classify : Key → Dispatch OperationId Claimant Descriptor → Evidence →
-      IO (Option (Evidenced.Decision Reference))) :
-    BaseIO (ClassifiedResult (Dispatch OperationId Claimant Descriptor) Evidence
-      (Evidenced.Decision Reference)) :=
-  runDecision store.execution key work classify
+def runClassified {OperationId Claimant Descriptor Evidence Decision : Type}
+    (execution : Execution OperationId Claimant Descriptor Decision) (key : Key)
+    (work : Handle OperationId Claimant Descriptor → IO (Option Evidence))
+    (classify : Handle OperationId Claimant Descriptor → Evidence → IO (Option Decision)) :
+    BaseIO (ClassifiedResult (Dispatch OperationId Claimant Descriptor) Evidence Decision) := do
+  let outcome ← show BaseIO (Except (ClassifiedResult (Dispatch OperationId Claimant Descriptor) Evidence Decision)
+      (ClassifiedResult (Dispatch OperationId Claimant Descriptor) Evidence Decision)) from ExceptT.run do
+    let dispatch ← step (execution.dispatch key)
+      (fun cause => ⟨.pollFailed cause, ()⟩) ⟨.noDispatch, ()⟩
+    let handle : Handle OperationId Claimant Descriptor := ⟨key, dispatch⟩
+    let evidence ← step (work handle)
+      (fun cause => ⟨.workFailed dispatch cause, ()⟩) ⟨.missingEvidence dispatch, ()⟩
+    let outcome ← step (classify handle evidence)
+      (fun cause => ⟨.checkFailed dispatch evidence cause, ()⟩) ⟨.rejectedEvidence dispatch evidence, ()⟩
+    let receipt ← liftM (m := BaseIO) (execution.resolve handle.key handle.claimant handle.assignment outcome).toBaseIO
+    return ⟨.resolutionAttempted dispatch evidence receipt, outcome⟩
+  match outcome with
+  | .error result | .ok result => return result
 
 /-- Poll one generation and propose success when the caller accepts the worker's
 evidence. The caller supplies the publication or other success policy. -/
 def runWith {OperationId Claimant Descriptor Evidence : Type}
     (execution : Execution OperationId Claimant Descriptor) (key : Key)
-    (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Evidence))
-    (accept : Key → Dispatch OperationId Claimant Descriptor → Evidence → IO Bool) :
+    (work : Handle OperationId Claimant Descriptor → IO (Option Evidence))
+    (accept : Handle OperationId Claimant Descriptor → Evidence → IO Bool) :
     BaseIO (Result (Dispatch OperationId Claimant Descriptor) Evidence) := do
-  let classified ← runClassified execution key work fun key dispatch evidence => do
-    let accepted ← accept key dispatch evidence
+  let classified ← runClassified execution key work fun handle evidence => do
+    let accepted ← accept handle evidence
     return if accepted then some .succeeded else none
   return classified.result
 
 /-- Run one generation through the ordinary recoverable completion store. -/
 def runOne {OperationId Claimant Descriptor Evidence : Type}
     (store : RecoverableStore OperationId Claimant Descriptor) (key : Key)
-    (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Evidence))
-    (accept : Key → Dispatch OperationId Claimant Descriptor → Evidence → IO Bool) :
+    (work : Handle OperationId Claimant Descriptor → IO (Option Evidence))
+    (accept : Handle OperationId Claimant Descriptor → Evidence → IO Bool) :
     BaseIO (Result (Dispatch OperationId Claimant Descriptor) Evidence) :=
   runWith store.execution key work accept
 

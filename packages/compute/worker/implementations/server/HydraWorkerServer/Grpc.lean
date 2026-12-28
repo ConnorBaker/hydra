@@ -13,6 +13,7 @@ retains the exact artifact identity for historical replay. -/
 
 namespace Hydra.Agent.Grpc
 
+open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WorkerExecution
 
 abbrev NixWorker (Decision : Type := Outcome) :=
@@ -76,7 +77,7 @@ def register (server : _root_.Grpc.Server) (worker : NixWorker)
   registerControl server worker.ledgerIdentity (ordinaryControl worker) launchAllowed authority
 
 def completeEvidenced (worker : NixWorker (Evidenced.Decision ByteArray))
-    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))) (nix : System.FilePath)
     (handle : DispatchHandle) (echo : Evidence) (mode : NativeResult.DescriptorMode := .exact) :
     IO CompletionReply := do
   let history ← read handle.key
@@ -96,7 +97,7 @@ and verified artifact identity atomically. Supply the terminal read from the
 same reservation authority. Exact historical completion replay uses the
 retained receipt independently of live availability. -/
 def registerEvidenced (server : _root_.Grpc.Server) (worker : NixWorker (Evidenced.Decision ByteArray))
-    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))) (nix : System.FilePath)
     (launchAllowed : String → Bool) (authority : Option RouteAuthority := none)
     (mode : NativeResult.DescriptorMode := .exact) : _root_.Grpc.Server :=
   registerControl server worker.ledgerIdentity
@@ -104,7 +105,7 @@ def registerEvidenced (server : _root_.Grpc.Server) (worker : NixWorker (Evidenc
     launchAllowed authority
 
 def completePublished (worker : NixWorker (Evidenced.Decision ByteArray))
-    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))) (nix : System.FilePath)
     {mode : NativeResult.DescriptorMode} (publish : Completion.PublicationGate mode)
     (handle : DispatchHandle) (echo : Evidence) :
     IO CompletionReply := do
@@ -123,7 +124,7 @@ custody on the freshly captured closure before committing terminal success.
 Historical replays read the retained receipt without re-uploading. -/
 def registerPublishedEvidenced (server : _root_.Grpc.Server)
     (worker : NixWorker (Evidenced.Decision ByteArray))
-    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    (read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))) (nix : System.FilePath)
     (launchAllowed : String → Bool) (authority : Option RouteAuthority := none)
     (mode : NativeResult.DescriptorMode := .exact)
     (publish : Completion.PublicationGate mode) : _root_.Grpc.Server :=

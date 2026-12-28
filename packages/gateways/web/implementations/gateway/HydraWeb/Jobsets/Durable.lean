@@ -516,7 +516,7 @@ public def handle (r : DurableReceipt) : RunHandle :=
 same registration and check the complete handle before reading a new
 page. The registry must preserve earlier rows between these observations. -/
 private def readPage (service : DurableService) (project name : String)
-    (cursor : Option HistoryCursor) (limit : Nat) : IO (HistoryResult × Array DurableReceipt) := do
+    (cursor : Option HistoryCursor) (limit : Nat) : IO (PageResult HistoryPage × Array DurableReceipt) := do
   let scope := (project, name)
   let through ← match cursor with
     | none => do pure ((← service.latest scope).map handle)
@@ -533,7 +533,7 @@ private def readPage (service : DurableService) (project name : String)
 
 /-- Return just the public handles selected by the registry page. -/
 public def historyPage (service : DurableService) (jobsets : Array Jobset)
-    (project name : String) (cursor : Option HistoryCursor) (limit : Nat) : IO HistoryResult := do
+    (project name : String) (cursor : Option HistoryCursor) (limit : Nat) : IO (PageResult HistoryPage) := do
   unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
   unless jobsets.any (fun job => (job.project, job.name) == (project, name)) do return .unknown
   return (← service.readPage project name cursor limit).1
@@ -542,7 +542,7 @@ public def historyPage (service : DurableService) (jobsets : Array Jobset)
 alone provides no run or build status. Follow a run link to observe progress. -/
 public def jobPage (service : DurableService) (jobsets : Array Jobset)
     (project name : String) (job : List String) (cursor : Option HistoryCursor)
-    (limit : Nat) : IO JobResult := do
+    (limit : Nat) : IO (PageResult JobPage) := do
   unless validJob job do throw (IO.userError "invalid job name")
   unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
   let some target := jobsets.find? (fun j => (j.project, j.name) == (project, name))

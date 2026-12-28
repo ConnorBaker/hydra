@@ -39,7 +39,7 @@ private def grant (pool : Managed.Pool) (key : Key) (reserve : Bool) : IO Unit :
 
 private def retire (pool : Managed.Pool) (key : Key) : IO Unit := do
   let d ← dispatch key
-  check ((← pool.journal.retire key d) == .unused) "missing unused retirement"
+  check ((← pool.journal.retire ⟨key, d⟩) == .unused) "missing unused retirement"
   check (← pool.store.release key d.assignment) "original charge failed to release"
   check (!(← pool.store.release key d.assignment)) "original charge released twice"
 
@@ -47,9 +47,9 @@ private def rejectStalePod (pool : Managed.Pool) (c : Config) (key : Key)
     (uid : String) : IO Unit := do
   let worker ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse uid)
   let d ← dispatch key
-  check ((← pool.claimAt (c.route claimant) worker key d ⟨"fixture", "unstarted"⟩) == .refused)
+  check ((← pool.claimAt (c.route claimant) worker ⟨key, d⟩ ⟨"fixture", "unstarted"⟩) == .refused)
     "obsolete Pod UID obtained a launch claim"
-  check ((← pool.journal.read key d) == .unrecorded) "refused claim changed the launch history"
+  check ((← pool.journal.read ⟨key, d⟩) == .unrecorded) "refused claim changed the launch history"
   check ((← pool.store.held).contains (key, d.assignment)) "refused claim changed the original hold"
 
 private def staleEpoch (tx : Transaction) (c : Config) (ready checkNow : System.FilePath) :

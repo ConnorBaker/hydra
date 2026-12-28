@@ -199,7 +199,7 @@ private def exercise (psql scheduler profile : System.FilePath) (controlled : Bo
     require (view.revision role == 4 && (view.lookup role).isNone) "revived withdrawn worker"
     let .pending ← pool.store.read key | throw (IO.userError "resolved held work")
     require ((← pool.store.held) == #[(key, assignment)] &&
-      (← pool.journal.read key ⟨3, 19, assignment, descriptor⟩) == .unrecorded) "spent held work"
+      (← pool.journal.read ⟨key, ⟨3, 19, assignment, descriptor⟩⟩) == .unrecorded) "spent held work"
 
 -- Reuse the protected group installation. This observer has neither a
 -- planner nor launch authority. Leave the pending child for the gateway.

@@ -67,33 +67,47 @@ public inductive Command where
   /-- Mutating parity control covering project/jobset CRUD, build controls, and admin. -/
   | parityControl (control : ParityControl)
 
-/-- Callables for one configured jobset scope. The caller establishes
-authorization for a trigger. I/O failure can leave its effect uncertain.
-Run retention and recovery depend on the service's own guarantees. -/
-public structure Service where
+/-- Observations shared by parity projections and direct reads. The service
+chooses the retention and recovery model. -/
+public structure Reads where
   /-- Observe the configured jobsets. -/
   list : IO (Array Summary)
   /-- Observe the exact project and jobset, if configured. -/
   read : String → String → IO (Option Detail)
-  /-- Submit a trigger for the exact project and jobset. A durable service correlates
-  retries by the supplied identity. A process-local service can coalesce active runs. -/
-  trigger : (project name : String) → (force : Bool) → (triggerId : Option String := none) → IO TriggerResult
   /-- Observe one scoped list of retained invocations. -/
   history : String → String → IO (Option History) := fun _ _ => throw (IO.userError "run history unavailable")
   /-- Observe one retained invocation by its full history key. -/
   run : String → String → String → Nat → IO (Option RunDetail) := fun _ _ _ _ => throw (IO.userError "run history unavailable")
 
-  /-- Read at most the requested number of handles from a fixed upper cut. -/
-  historyPage : String → String → Option HistoryCursor → Nat → IO HistoryResult :=
-    fun _ _ _ _ => throw (IO.userError "history traversal unavailable")
-
   /-- Read operation settings and observations available to this gateway. -/
   operations : IO Operations := throw (IO.userError "operations unavailable")
+
+/-- Both direct run replies and build projections must belong to this invocation. -/
+@[expose, reducible] public def RunDetail.corresponds (p n epoch : String) (id : Nat) (d : RunDetail) : Prop :=
+  d.project = p ∧ d.name = n ∧ d.epoch = epoch ∧ d.run.id = id ∧
+    ¬epoch.trimAscii.isEmpty = true ∧ d.validParent
+
+/-- Do not let a crossed response masquerade as absence or authorize a build mutation. -/
+public def Reads.checkedRun (src : Reads) (p n epoch : String) (id : Nat) : IO (Option RunDetail) := do
+  let some d ← src.run p n epoch id | return none
+  unless d.corresponds p n epoch id do throw (IO.userError "mismatched historical run")
+  return some d
+
+/-- Callers establish authorization before submitting a trigger; an I/O failure
+can leave its effect uncertain. No read projection needs the write handlers. -/
+public structure Service extends Reads where
+  /-- Submit a trigger for the exact project and jobset. A durable service correlates
+  retries by the supplied identity. A process-local service can coalesce active runs. -/
+  trigger : (project name : String) → (force : Bool) → (triggerId : Option String := none) → IO TriggerResult
+  /-- Read at most the requested number of handles from a fixed upper cut. -/
+  historyPage : String → String → Option HistoryCursor → Nat → IO (PageResult HistoryPage) :=
+    fun _ _ _ _ => throw (IO.userError "history traversal unavailable")
+
   /-- Read step observations available for the latest runs. -/
   steps : IO (Array StepSummary) := throw (IO.userError "step observations unavailable")
 
   /-- Project the configured and retained selections for one job. -/
-  jobPage : String → String → List String → Option HistoryCursor → Nat → IO JobResult :=
+  jobPage : String → String → List String → Option HistoryCursor → Nat → IO (PageResult JobPage) :=
     fun _ _ _ _ _ => throw (IO.userError "job history unavailable")
 
   /-- Optional derivation log provider scoped to this service's observations. -/
@@ -111,7 +125,7 @@ public structure Service where
     IO (Option TriggerResult) := fun _ _ _ _ => pure none
 
   /-- Optional read-only parity query handler. Defaults to `.unsupported`. -/
-  parityQuery : ParityQuery → IO ParityResponse := fun _ => pure .unsupported
+  parityQuery : (q : ParityQuery) → IO (QueryResult q.projection.Payload) := fun _ => pure .unsupported
 
   /-- Optional mutating parity control handler. Defaults to `.unsupported`. -/
   parityControl : ParityControl → IO ParityControlResult := fun _ => pure .unsupported
@@ -137,38 +151,29 @@ namespace Hydra.Web.Jobsets
 
 open Hydra.Jobset
 
-/-- Read-only service observations shared by `defaultParityQuery` across local and remote gateways. -/
-public structure ParityReadSource where
-  list : IO (Array Summary)
-  read : String → String → IO (Option Detail)
-  history : String → String → IO (Option History)
-  run : String → String → String → Nat → IO (Option RunDetail)
-  operations : IO Operations
-  catalog : CatalogQuery → IO CatalogResult := fun _ => pure .unsupported
-
 /-- Optional stateful or backend-specific overrides layered on top of `defaultParityQuery`. -/
 public structure ParityReadOverlay where
   storeDir : String := "/nix/store"
-  projects? : Option (Array Summary → IO (Array ProjectInfo)) := none
-  project? : Option (String → Array Summary → IO (Option ProjectInfo)) := none
+  projects : Std.ExtTreeMap String ProjectInfo compare := {}
+  projectOwner : String := ""
   jobsetConfig? : Option (String → String → IO (Option JobsetConfig)) := none
   evaluationsPaused : IO Bool := pure false
   includeBuildPendingReasons : Bool := true
   evaluatedJobs? : Option (String → String → Detail → IO (Array EvaluatedJobRow)) := none
   aggregateConstituents? :
     Option (String → String → List String → Detail → IO (Array (Selection × Option Status))) := none
-  attemptBindings : String → String → String → Nat → Selection → IO (Array LogAttempt) :=
-    fun _ _ _ _ _ => pure #[]
+  attemptBindings : InputKey → IO (Array LogAttempt) := fun _ => pure #[]
   dependencies? : Option (RunDetail → Selection → Build → IO DependencyGraph) := none
   globalQueue? : Option (Operations → IO GlobalQueueStatus) := none
-  narInfo : String → IO ParityResponse := fun _ => pure .unsupported
-  adminStatus : IO ParityResponse := pure .unsupported
+  narInfo : String → IO (QueryResult NarInfoObservation) := fun _ => pure .unsupported
+  adminStatus : IO (QueryResult AdminStatus) := pure .unsupported
   runPendingReasons? : Option (String → String → String → Nat → RunDetail → IO (Array PendingReason)) := none
-  subscribers? : Option (String → String → String → Nat → Selection → RunDetail → Build → IO BuildSubscribers) := none
+  subscribers : InputKey → IO BuildSubscribers := fun key => pure (BuildSubscribers.mkCanonical key #[])
 
-/-- Find the build row matching `sel` within a run detail. -/
-public def findBuild? (d : RunDetail) (sel : Selection) : Option Build :=
-  d.run.builds.find? (·.selection == sel)
+/-- Resolve the historical run before projecting the requested segmented selection. -/
+public def lookupBuild (src : Reads) (key : InputKey) : IO (Option (RunDetail × Build)) := do
+  let some d ← src.checkedRun key.project key.name key.epoch key.id | return none
+  return (findBuildBySelection d.run.builds key.selection).map (d, ·)
 
 /-- Direct build dependency edges reconstructed from a build's declared inputs. -/
 public def defaultDirectEdges (b : Build) : Array DependencyEdge :=
@@ -179,15 +184,17 @@ public def defaultDirectEdges (b : Build) : Array DependencyEdge :=
     (di.derivations.map fun dep => ⟨b.derivationPath, dep.path, .directBuild, dep.outputs⟩)
 
 private def buildRepro (d : RunDetail) (sel : Selection) (b : Build) : BuildReproduction :=
-  let inputs := match b.declaredInputs with
-    | none => #[]
-    | some di => di.sources ++ di.derivations.map (·.path)
   {
     project := d.project, name := d.name, epoch := d.epoch, runId := d.run.id
     selection := sel, derivationPath := b.derivationPath
     command := s!"nix-store --realise {b.derivationPath}"
-    inputs, substituters := #[]
+    inputs := b.declaredInputs.elim #[] declaredInputPaths, substituters := #[]
   }
+
+/-- Match each configured output against its first exact build, retaining duplicates. -/
+public def evaluatedSelections (selections : Array Selection) (builds : Array Build) : Array EvaluatedJobRow :=
+  let latest := builds.lookupByKey Build.selection selections.size
+  selections.map fun s => ⟨s.name, #[s.output], true, (latest.get s).map Build.status⟩
 
 /-- Project machine snapshots into queue worker health rows. -/
 public def workersOfMachines (machines : Array Machine) : Array WorkerHealth :=
@@ -213,35 +220,35 @@ public def activeJobsetQueueEntries (ops : Operations)
               priority, worker := b.worker, pendingReason }
     return entries
 
-/-- Shared read-only projection for all 18 `ParityQuery` arms. Local and remote
+/-- Keep stored occurrences and append only the first new occurrence of each live jobset. -/
+private def mergeJobsets (info : ProjectInfo) (live : Array String) : ProjectInfo :=
+  { info with jobsets := info.jobsets ++ missingOccurrences live.distinct info.jobsets }
+
+/-- Shared read-only projection for all `ParityQuery` arms. Local and remote
 gateways customize only stateful/backend-specific projections via `overlay`. -/
-public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOverlay := {}) :
-    ParityQuery → IO ParityResponse
+public def defaultParityQuery (src : Reads) (overlay : ParityReadOverlay := {}) :
+    (q : ParityQuery) → IO (QueryResult q.projection.Payload)
   | .projects => do
-    let summaries ← src.list
-    if let some custom := overlay.projects? then
-      return .projects (← custom summaries)
-    let mut map : Std.ExtTreeMap String ProjectInfo compare := {}
-    for row in summaries do
-      map := ProjectInfo.insertJobset map row.project row.name
-    return .projects map.valuesArray
+    let mut projects := overlay.projects
+    for (name, rows) in (← src.list).groupByKey Summary.project do
+      let info := projects.getD name { name, displayName := name, owner := overlay.projectOwner }
+      projects := projects.insert name (mergeJobsets info (rows.map Summary.name))
+    return .found projects.valuesArray
   | .project name => do
-    let summaries ← src.list
-    if let some custom := overlay.project? then
-      return (← custom name summaries).elim .notFound .project
-    let js := (summaries.filter (·.project == name)).map (·.name)
-    if js.isEmpty then return .notFound
-    return .project { name, displayName := name, jobsets := js }
+    let live := ((← src.list).filter (·.project == name)).map Summary.name
+    if let some info := overlay.projects[name]? then return .found (mergeJobsets info live)
+    if live.isEmpty then return .notFound
+    return .found { name, displayName := name, owner := overlay.projectOwner, jobsets := live }
   | .jobsetConfig p n => do
     if let some custom := overlay.jobsetConfig? then
-      if let some cfg ← custom p n then return .jobsetConfig cfg
+      if let some cfg ← custom p n then return .found cfg
     let some d ← src.read p n | return .notFound
-    return .jobsetConfig {
+    return .found {
       project := d.project, name := d.name, enabled := d.enabled
       source := d.source, selections := d.selections }
   | .runDiagnostics p n e id => do
     let paused ← overlay.evaluationsPaused
-    let some d ← src.run p n e id | return .notFound
+    let some d ← src.checkedRun p n e id | return .notFound
     let mut reasons : Array PendingReason := #[]
     if paused && (d.run.evaluation.status == .pending || d.run.status == .pending) then
       reasons := reasons.push .evaluationsPaused
@@ -258,22 +265,19 @@ public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOver
     if let some extra := overlay.runPendingReasons? then
       reasons := reasons ++ (← extra p n e id d)
     let pubs := d.run.builds.filterMap fun b => b.publication.map (b.selection, ·)
-    return .runDiagnostics {
+    return .found {
       project := d.project, name := d.name, epoch := d.epoch, id := d.run.id
       status := d.run.status, evaluation := d.run.evaluation
       message := d.run.message, pendingReasons := reasons, publications := pubs }
   | .compareRuns bp bn be bi tp tn te ti => do
-    let some b ← src.run bp bn be bi | return .notFound
-    let some t ← src.run tp tn te ti | return .notFound
-    return .runComparison (compareRunDetails b t)
+    let some b ← src.checkedRun bp bn be bi | return .notFound
+    let some t ← src.checkedRun tp tn te ti | return .notFound
+    return .found (compareRunDetails b t)
   | .evaluatedJobs p n => do
     let some d ← src.read p n | return .notFound
     if let some custom := overlay.evaluatedJobs? then
-      return .evaluatedJobs (← custom p n d)
-    let rows := d.selections.map fun sel =>
-      let st := d.latest.bind fun r => (r.builds.find? (·.selection == sel)).map (·.status)
-      { name := sel.name, outputs := #[sel.output], selected := true, latestStatus := st : EvaluatedJobRow }
-    return .evaluatedJobs rows
+      return .found (← custom p n d)
+    return .found (evaluatedSelections d.selections (d.latest.elim #[] Run.builds))
   | .aggregateConstituents p n job => do
     let some d ← src.read p n | return .notFound
     let cs ← match overlay.aggregateConstituents? with
@@ -281,66 +285,58 @@ public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOver
       | none =>
         pure <| (d.latest.map (·.builds) |>.getD #[]).filterMap fun b =>
           if b.selection.name == job then some (b.selection, some b.status) else none
-    return .aggregateConstituents { project := p, name := n, aggregate := job, constituents := cs }
+    return .found { project := p, name := n, aggregate := job, constituents := cs }
   | .jobAnalytics p n job => do
     let some h ← src.history p n | return .notFound
     let mut pts : Array JobSeriesPoint := #[]
     for run in h.runs do
       if let some ep := run.epoch then
-        if let some d ← src.run p n ep run.id then
+        if let some d ← src.checkedRun p n ep run.id then
           for b in d.run.builds do
             if b.selection.name == job then
               let elapsed := match b.timing with
                 | some (.finished _ _ e) => e
                 | _ => none
               pts := pts.push { epoch := ep, runId := run.id, status := b.status, elapsedMs := elapsed }
-    return .jobAnalytics { project := p, name := n, job, points := pts }
-  | .stepProgress p n e id sel => do
-    let some d ← src.run p n e id | return .notFound
-    let some b := findBuild? d sel | return .notFound
-    let attemptBindings ← overlay.attemptBindings p n e id sel
-    return .stepProgress {
-      project := p, name := n, epoch := e, id, selection := sel
+    return .found { project := p, name := n, job, points := pts }
+  | .stepProgress key => do
+    let some (_, b) ← lookupBuild src key | return .notFound
+    return .found {
+      project := key.project, name := key.name, epoch := key.epoch, id := key.id, selection := key.selection
       live := b.status == .running, activities := b.activities.getD #[]
-      attemptBindings }
-  | .compareSteps bp bn be bi bs tp tn te ti ts => do
-    let some bd ← src.run bp bn be bi | return .notFound
-    let some td ← src.run tp tn te ti | return .notFound
-    let some bb := findBuild? bd bs | return .notFound
-    let some tb := findBuild? td ts | return .notFound
-    return .stepComparison (compareBuildSteps (bb.activities.getD #[]) (tb.activities.getD #[]))
+      attemptBindings := ← overlay.attemptBindings key }
+  | .compareSteps base target => do
+    let some bd ← src.checkedRun base.project base.name base.epoch base.id | return .notFound
+    let some td ← src.checkedRun target.project target.name target.epoch target.id | return .notFound
+    let some bb := findBuildBySelection bd.run.builds base.selection | return .notFound
+    let some tb := findBuildBySelection td.run.builds target.selection | return .notFound
+    return .found (compareBuildSteps (bb.activities.getD #[]) (tb.activities.getD #[]))
   | .globalQueue => do
     let ops ← src.operations
     if let some custom := overlay.globalQueue? then
-      return .globalQueue (← custom ops)
-    return .globalQueue {
+      return .found (← custom ops)
+    return .found {
       paused := false
       entries := activeJobsetQueueEntries ops
       workers := workersOfMachines ops.machines }
-  | .dependencies p n e id sel => do
-    let some d ← src.run p n e id | return .notFound
-    let some b := findBuild? d sel | return .notFound
+  | .dependencies key => do
+    let some (d, b) ← lookupBuild src key | return .notFound
     match overlay.dependencies? with
-    | some custom => return .dependencies (← custom d sel b)
+    | some custom => return .found (← custom d key.selection b)
     | none =>
-      return .dependencies {
-        project := p, name := n, epoch := e, runId := id, selection := sel
+      return .found {
+        project := key.project, name := key.name, epoch := key.epoch, runId := key.id, selection := key.selection
         derivationPath := b.derivationPath, outputPath := b.outputPath
         direct := defaultDirectEdges b, runtimeReferences := b.outputPath.toArray }
-  | .reproduction p n e id sel => do
-    let some d ← src.run p n e id | return .notFound
-    let some b := findBuild? d sel | return .notFound
-    return .reproduction (buildRepro d sel b)
-  | .products p n e id sel => do
-    let some d ← src.run p n e id | return .notFound
-    let some b := findBuild? d sel | return .notFound
-    let items := match b.outputPath with
-      | none => #[]
-      | some path => #[{
-          project := p, name := n, epoch := e, runId := id, selection := sel
-          productType := "nix-build", subtype := sel.output
-          nameLabel := String.intercalate "." sel.name, storePath := path : BuildProduct }]
-    return .products items
+  | .reproduction key => do
+    let some (d, b) ← lookupBuild src key | return .notFound
+    return .found (buildRepro d key.selection b)
+  | .products key => do
+    let some (_, b) ← lookupBuild src key | return .notFound
+    return .found <| b.outputPath.toArray.map fun path => {
+      project := key.project, name := key.name, epoch := key.epoch, runId := key.id, selection := key.selection
+      productType := "nix-build", subtype := key.selection.output
+      nameLabel := String.intercalate "." key.selection.name, storePath := path }
   | .channels p js => do
     let summaries ← src.list
     let matching := summaries.filter fun s => s.project == p && js.all (· == s.name)
@@ -356,18 +352,12 @@ public def defaultParityQuery (src : ParityReadSource) (overlay : ParityReadOver
                   project := s.project, jobset := js
                   channelName := s!"{s.project}-{s.name}-{b.selection.output}"
                   epoch := ep, runId := run.id, selection := b.selection, storePath := path }
-    return .channels entries
-  | .cacheInfo => return .cacheInfo { storeDir := overlay.storeDir, wantMassQuery := true, priority := 30 }
+    return .found entries
+  | .cacheInfo => return .found { storeDir := overlay.storeDir, wantMassQuery := true, priority := 30 }
   | .narInfo hash => overlay.narInfo hash
   | .adminStatus => overlay.adminStatus
-  | .readSubscribers p n e id sel => do
-    let some d ← src.run p n e id | return .notFound
-    let some b := findBuild? d sel | return .notFound
-    match overlay.subscribers? with
-    | some load => return .subscribers (← load p n e id sel d b)
-    | none =>
-      return .subscribers {
-        project := p, name := n, epoch := e, runId := id, selection := sel
-        activeCount := 0, subscribers := #[] }
+  | .readSubscribers key => do
+    let some _ ← lookupBuild src key | return .notFound
+    return .found (← overlay.subscribers key)
 
 end Hydra.Web.Jobsets

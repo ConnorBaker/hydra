@@ -58,8 +58,7 @@ private def checkSlot (p : RetainedProfile) (metric : Metric) (domain : PhasePro
   let series : Series := ⟨worker, metric, 1000, #[some 0], some ⟨domain, basis⟩⟩
   let grid : Grid := ⟨p.citation.recordedAtMs, point.runningUsec, 1, #[series], some .elapsed⟩
   let offer : Offer := ⟨"request", "placement", false, p.citation, none, p.kind⟩
-  let input : Profile := ⟨p.citation, none, some p.execution, grid.originMs, p.points,
-    p.clock, p.scope, p.kind⟩
+  let input := Profile.native p grid.originMs
   let .ok report := project "fixture" grid #[(offer, .ok input)]
     | throw (IO.userError "invalid fixture grid")
   match expected with

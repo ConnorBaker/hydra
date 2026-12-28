@@ -1,7 +1,6 @@
 module
 
 public import HydraCompletionApi.Completion
-public import HydraCompletionApi.Evidence
 public import HydraCompletionApi.GrantRecovery
 public import HydraCompletionApi.LaunchRecovery
 public import HydraCompletionApi.Reserved
@@ -149,7 +148,7 @@ public def parseReservedGrant (answer : String) : IO ReservedGrant.Result := do
 
 /-- Decode an evidenced observation reply (`state` or `succeeded:hex`). -/
 public def parseEvidencedObservation (invalidMsg invalidRefMsg answer : String) :
-    IO (Evidenced.Observation ByteArray) :=
+    IO (Observation (Evidenced.Decision ByteArray)) :=
   match answer.splitOn ":" with
   | ["unknown"] => pure .unknown
   | ["pending"] => pure .pending
@@ -232,15 +231,15 @@ public def parseManagedBindings (err : IO.Error) (answer : String) :
     let [key, dispatch, occurrence] := row.splitOn "|" | throw err
     let #[key] ← parseDispatchKeys key | throw err
     let some dispatch ← parseDispatch dispatch | throw err
-    return ⟨key, dispatch, ← decodeLaunchPartIO err occurrence⟩
+    return ⟨⟨key, dispatch⟩, ← decodeLaunchPartIO err occurrence⟩
 
 /-- Validate a named reservation pool and its limits, returning canonical sorted
 limits whose maxima fit within `maximum` (default signed 64-bit max). -/
 public def validateLimits (pool : String) (limits : Array ResourceReservation.Limit)
-    (maximum : Nat := 9223372036854775807) : Except String ResourceReservation.CanonicalLimits := do
+    (maximum : Nat := 9223372036854775807) : Except String (ResourceReservation.Canonical ResourceReservation.Limit) := do
   unless !pool.trimAscii.isEmpty do
     throw "configure a named pool with distinct resources and signed 64-bit limits"
-  let canonical ← ResourceReservation.CanonicalLimits.ofArray limits
+  let canonical ← ResourceReservation.Canonical.ofArray limits
   unless canonical.entries.all (·.maximum ≤ maximum) do
     throw "configure a named pool with distinct resources and signed 64-bit limits"
   return canonical
@@ -264,7 +263,7 @@ public def resolveAuthorizedUsing (run : String → IO String) (query : String) 
 
 /-- Execute an evidenced observation query and decode its reply (JSON-free). -/
 public def readEvidencedUsing (invalidMsg invalidRefMsg : String)
-    (run : String → IO String) (query : String) : IO (Evidenced.Observation ByteArray) :=
+    (run : String → IO String) (query : String) : IO (Observation (Evidenced.Decision ByteArray)) :=
   run query >>= parseEvidencedObservation invalidMsg invalidRefMsg
 
 /-- Build a basic `Store` from an engine's reserve hook and raw SQL runners (JSON-free). -/

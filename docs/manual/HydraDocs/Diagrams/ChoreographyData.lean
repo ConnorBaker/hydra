@@ -75,9 +75,10 @@ public def discovery : Except String (List Arrow) :=
     (Hydra.Protocol.Discovery.admitBeforeFinish Unit)
 
 /-- Render the shared request and reply choreography at the caller's payload types. -/
-private def requestReplyArrows {Request Reply : Type}
+private def requestReplyArrows {Request : Type} {Reply : Request → Type}
     (script : Choreography Hydra.Protocol.AuthorityCall.Role
-      (Hydra.Protocol.AuthorityCall.sig Request Reply) Empty Empty)
+      (Hydra.Sessions.RequestReplyChoreo.sig Hydra.Protocol.AuthorityCall.Role
+        (Hydra.Protocol.AuthorityCall.Value Request Reply)) Empty Empty)
     (caller service request operation : String) :
     Except String (List Arrow) :=
   messages
@@ -90,11 +91,11 @@ private def requestReplyArrows {Request Reply : Type}
 
 private def requestReply (Request Reply : Type) :=
   requestReplyArrows
-    (Hydra.Protocol.AuthorityCall.exchange (Request := Request) (Reply := Reply) (fun _ _ => True))
+    (Hydra.Protocol.AuthorityCall.exchange (Request := Request) (Reply := fun _ => Reply) (fun _ _ => True))
 
 /-- The exchange models a reply even if the receiving registry declines. -/
 public def receiptHandoff : Except String (List Arrow) :=
-  requestReplyArrows (Hydra.Protocol.ReceiptHandoff.exchange (S := Unit) (R := Unit) (T := Unit) (fun _ _ => True))
+  requestReply (Hydra.Protocol.ReceiptHandoff.Request Unit Unit) (Option (Hydra.Protocol.ReceiptHandoff.Ack Unit Unit Unit))
     "Caller" "Receiving registry" "subject, reference?" "attest"
 
 section Delivery
@@ -143,7 +144,7 @@ end Delivery
 /-- One delivered joint call. The two unit parameters erase the payloads
 for display. The caller checks the full certificate in the session. -/
 public def jointObservation : Except String (List Arrow) :=
-  requestReplyArrows (Hydra.Protocol.JointObservation.exchange (Q := Unit) (R := Unit) (fun _ _ => True))
+  requestReply Unit Unit
     "Caller" "Receiving service" "selection, destination" "certificate"
 
 /-- One prelaunch exchange between caller and evaluator. -/
@@ -202,11 +203,9 @@ public def activateWorker : Except String (List Arrow) := do
 /-- Two jobset gateway calls in caller order. The caller takes one
 epoch and run number from the first reply as inputs to the second. -/
 public def jobsetHistory : Except String (List Arrow) := do
-  let query := fun label => messages
-    (fun | .caller => "Caller" | .gateway => "Gateway")
-    (renderExpr (fun _ => label)
-      (fun | .command _ => label | .result .. => "result") "reply")
-    Empty.elim Hydra.Protocol.JobsetGateway.exchange
+  let query := fun label => requestReplyArrows
+    (Hydra.Protocol.AuthorityCall.exchange (Reply := Hydra.Protocol.JobsetGateway.Result) (fun _ _ => True))
+    "Caller" "Gateway" label "reply"
   let list ← query "history(p, n)"
   let read ← query "run(p, n, epoch, id)"
   return list ++ read
@@ -240,28 +239,17 @@ public def workerObserve : Except String (List Arrow) :=
 
 /-- The controller plays the planner in a single reservation and grant exchange. -/
 public def reservationGrant : Except String (List Arrow) :=
-  messages
-    (fun | .planner => "Controller" | .authority => "Grant authority")
-    (renderExpr (fun _ => "proposal")
-      (fun | .proposal _ => "proposal" | .response _ => "result")
-      "reserveGrant")
-    Empty.elim
-    (Hydra.Protocol.ReservationGrant.exchange (Input := Hydra.Controller.RemoteEvaluationWork.GrantCall)
-      (fun _ _ => True))
+  requestReply Hydra.Controller.RemoteEvaluationWork.GrantCall Hydra.ReservedGrant.Result
+    "Controller" "Grant authority" "proposal" "reserveGrant"
 
 /-- Concatenate the arrows of the grant and Start calls for an uninterrupted
 replacement. The controller plays the planner and caller respectively. The
 order across calls is supplied by the recovery session. -/
 public def recovery : Except String (List Arrow) := do
   let grant ← reservationGrant
-  let start ← messages
-    (fun | .caller => "Controller" | .evaluator => "Evaluator")
-    (renderExpr (fun _ => "request")
-      (fun | .request _ => "request" | .reply _ => "reply")
-      "begin")
-    Empty.elim
-    (Hydra.Protocol.EvaluationStart.exchange (Profile := Hydra.Protocol.EvaluationRecovery.Profile)
-      (Binding := ByteArray) (fun _ _ => True))
+  let start ← requestReply
+    (Hydra.Protocol.EvaluationStart.Request Hydra.Protocol.EvaluationRecovery.Profile ByteArray)
+    Hydra.Protocol.EvaluationStart.Reply "Controller" "Evaluator" "request" "begin"
   return grant ++ start
 
 private def completion (wake : Bool) : Except String (List Arrow) :=

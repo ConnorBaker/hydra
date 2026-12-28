@@ -45,7 +45,7 @@ public def request (run : DurableReceipt) (name : List String) (job : Iets.Job) 
     Capabilities.Request String String :=
   ⟨job.drvPath, [], ((run.binding.selections.toList.filter (·.name == name)).map Selection.output).toFinset⟩
 
-variable {run : DurableReceipt} {name : List String} {job : Iets.Job} {evaluation : EvaluationStatus}
+variable {Fact : Type*} {run : DurableReceipt} {evaluation : EvaluationStatus}
   {builds : Array Build} {accounting : DurableEvaluator.Accounting} {message : Option String}
 
 private theorem selected_outputs (success : (displayRun run evaluation builds accounting message).val.status = .succeeded)
@@ -56,25 +56,43 @@ private theorem selected_outputs (success : (displayRun run evaluation builds ac
   simp only [request, List.mem_toFinset, List.mem_map, List.mem_filter, ← inventory.mem_iff]
   exact ⟨fun ⟨_, ⟨⟨b, m, rfl⟩, s⟩, o⟩ => ⟨b, ⟨m, s⟩, o⟩, fun ⟨b, ⟨m, s⟩, o⟩ => ⟨_, ⟨⟨b, m, rfl⟩, s⟩, o⟩⟩
 
-private theorem resolves {receipt : Receipt} {view : JobPublication.DestinationObservation Artifact String}
-    (coherent : Coherent receipt.table view.references view.resolve view.accepted)
-    (a : Artifact) (member : a ∈ receipt.roots) : view.resolve a.path = some a :=
-  ((Joint.present_of_coherent coherent).1 a ((Hydra.Availability.mem_referenceClosure ..).mpr ⟨a, member, .refl⟩)).1
-
 section Run
 
 /-- Group the registered direct outputs by their full segmented job names. -/
 public def registeredJobs (run : DurableReceipt) : Finset (List String) :=
   (run.binding.selections.toList.map Selection.name).toFinset
 
+/-- Usability, displayed paths and release eligibility for one selection
+of the registered jobs, all interpreted at the same receiving observation. -/
+@[expose] public def RunEligibility (Fact : Type*) (run : DurableReceipt) (builds : Array Build)
+    {history : History} {result} (recorded : history run.attempt = some result)
+    (job : List String → Iets.Job) {transcript : registeredJobs run → Store.Realization.ChainObservation}
+    {origin : registeredJobs run → Receipt}
+    (query : ∀ n : registeredJobs run, Joint.Query (request run n.val (job n.val)) (transcript n) (origin n))
+    (view : JobPublication.DestinationObservation Artifact String) : Prop :=
+  let chosen := fun n => (query n).selected.result.output
+  let names := fun name => ((request run name (job name)).names : Set String)
+  let rows := fun name => builds.toList.filter (·.selection.name == name)
+  let original : Input := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
+  AddressedClosure.usable view.references view.resolve view.accepted (⋃ n, Set.range (chosen n)) ∧
+  (∀ (n : registeredJobs run) (k : names n.val), view.resolve (chosen n k).path = some (chosen n k) ∧
+    ∀ drv path, (∃ b ∈ rows n.val, b.selection.output = k.val ∧ b.derivationPath = drv ∧ b.outputPath = path) ↔
+      drv = (job n.val).drvPath ∧ path = some (chosen n k).path) ∧
+  ∀ (inventory : Set (List String)) (fatal : List String → Iets.Diagnostic → Prop)
+    (allowed : Input → Iets.Job → Demand Fact (Hydra.Realization.Interpretation String String Artifact)) (facts : Set Fact),
+  chosen ∈ (Release.published history run.attempt result inventory fatal allowed Iets.Job.drvPath
+    (fun _ => none) (fun _ => []) names view facts recorded).eligible (registeredJobs run) ↔
+    (↑(registeredJobs run) : Set (List String)) = inventory ∧
+    (∀ name d, result.discovery.report name = some (.error d) → ¬ fatal name d) ∧
+    ∀ n : registeredJobs run, ∃ i ∈ allowed original (job n.val) facts, ∀ b ∈ rows n.val,
+      i.output (job n.val).drvPath b.selection.output = b.outputPath.bind view.resolve
+
 /-- Once the bundle checks and joint deliveries hold, the registered
 answers are usable together and resolve at the displayed paths. Eligibility
 requires exactly a matching job inventory, no fatal diagnostic and one
 admitted interpretation per job supplying all its displayed rows. Output
 names come from registration. Other outputs need not agree. -/
-public theorem run_eligible_iff {Fact : Type*}
-    {run : DurableReceipt} {evaluation : EvaluationStatus} {builds : Array Build}
-    {accounting : DurableEvaluator.Accounting} {message : Option String}
+public theorem run_eligible_iff
     (success : (displayRun run evaluation builds accounting message).val.status = .succeeded)
     {history : History} {result} (recorded : history run.attempt = some result)
     (source : result.source = ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩)
@@ -85,33 +103,18 @@ public theorem run_eligible_iff {Fact : Type*}
     (delivered : ∀ n, Protocol.JointObservation.Delivered Joint.check (query n) (receiving n))
     {view : JobPublication.DestinationObservation Artifact String}
     (coherent : ∀ n, Coherent (receiving n).table view.references view.resolve view.accepted) :
-    let chosen := fun n => (query n).selected.result.output
-    let names := fun name => ((request run name (job name)).names : Set String)
-    let rows := fun name => builds.toList.filter (·.selection.name == name)
-    let original : Input := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
-    AddressedClosure.usable view.references view.resolve view.accepted (⋃ n, Set.range (chosen n)) ∧
-    (∀ (n : registeredJobs run) (k : names n.val), view.resolve (chosen n k).path = some (chosen n k) ∧
-      ∀ drv path, (∃ b ∈ rows n.val, b.selection.output = k.val ∧ b.derivationPath = drv ∧ b.outputPath = path) ↔
-        drv = (job n.val).drvPath ∧ path = some (chosen n k).path) ∧
-    ∀ (inventory : Set (List String)) (fatal : List String → Iets.Diagnostic → Prop)
-      (allowed : Input → Iets.Job → Demand Fact (Hydra.Realization.Interpretation String String Artifact)) (facts : Set Fact),
-    chosen ∈ (Release.published history run.attempt result inventory fatal allowed Iets.Job.drvPath
-      (fun _ => none) (fun _ => []) names view facts recorded).eligible (registeredJobs run) ↔
-      (↑(registeredJobs run) : Set (List String)) = inventory ∧
-      (∀ name d, result.discovery.report name = some (.error d) → ¬ fatal name d) ∧
-      ∀ n : registeredJobs run, ∃ i ∈ allowed original (job n.val) facts, ∀ b ∈ rows n.val,
-        i.output (job n.val).drvPath b.selection.output = b.outputPath.bind view.resolve := by
+    RunEligibility Fact run builds recorded job query view := by
+  unfold RunEligibility
   intro chosen names rows original
+  have roots (n) : {a | a ∈ (receiving n).roots} = Set.range (chosen n) := Joint.roots_eq (delivered n)
   have usable : AddressedClosure.usable view.references view.resolve view.accepted (⋃ n, Set.range (chosen n)) :=
-    (Release.usable_iUnion view _).mpr fun n => by
-      have ok := Protocol.JointObservation.delivered_iff.mp (delivered n); unfold Joint.check at ok
-      exact checkDestination_usable (query n).selected ok (coherent n)
+    (Release.usable_iUnion view _).mpr fun n => (roots n) ▸ (receiving n).usable (coherent n)
   have resolved (n : registeredJobs run) (k : names n.val) : view.resolve (chosen n k).path = some (chosen n k) :=
-    resolves (coherent n) _ (by change chosen n k ∈ {a | a ∈ (receiving n).roots}; rw [Joint.roots_eq (delivered n)]; exact Set.mem_range_self k)
+    Joint.Coherent.root_resolves (coherent n) ((roots n).ge (Set.mem_range_self k))
   have paths (n : registeredJobs run) (b : Build) (hb : b ∈ rows n.val) (k : names n.val) (same : b.selection.output = k.val) :
       b.derivationPath = (job n.val).drvPath ∧ b.outputPath = some (chosen n k).path :=
-    ⟨((matchesBundle_iff ..).mp (checked n) b hb).1,
-      ((matchesBundle_iff ..).mp (checked n) b hb).2.1.trans (by rw [same]; exact (query n).selected.terminalOutputs k)⟩
+    let ⟨drv, output, _⟩ := (matchesBundle_iff ..).mp (checked n) b hb
+    ⟨drv, output.trans (by rw [same]; exact (query n).selected.terminalOutputs k)⟩
   refine ⟨usable, fun n k => ⟨resolved n k, fun drv path => ⟨by rintro ⟨b, hb, same, rfl, rfl⟩; exact paths n b hb k same,
     by rintro ⟨rfl, rfl⟩; obtain ⟨b, hb, same⟩ := (selected_outputs success n.val (job n.val) _).mp k.property
        exact ⟨b, hb, same, paths n b hb k same⟩⟩⟩, fun inventory fatal allowed facts => ?_⟩
@@ -264,7 +267,7 @@ private theorem Destination.selected_capture {tools : Tools} {cfg : Config} {d :
     fun n h k => by rw [rows n h (by rwa [← count]) k]; exact ⟨rfl, rfl⟩,
     captured, verify, last, fun receiver registration trusted => by
       intro roots; have coherent := Joint.verified_rows (receiver := receiver) same registration trusted
-      exact ⟨receipt.usable coherent, fun x hx => PublicationReads.resolves coherent x hx,
+      exact ⟨receipt.usable coherent, fun _ hx => Joint.Coherent.root_resolves coherent hx,
         fun _ _ _ _ _ delivery source => by rw [show roots = _ from Joint.roots_eq delivery]; exact Joint.transfer delivery source coherent⟩⟩
 
 end Selected

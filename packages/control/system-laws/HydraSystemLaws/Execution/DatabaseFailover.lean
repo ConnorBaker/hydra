@@ -89,7 +89,7 @@ public theorem history {before closed after : AuthorityHandoff.State Call} {old 
   exact ⟨by simpa [replay, List.foldl_map] using eq,
     by rw [← accounted]; simpa [replay, List.foldl_map] using result, combined, retains_of_explains combined⟩
 
-private theorem retain {s : History} {k : Key} {d : Outcome}
+private theorem retain {s : History Outcome} {k : Key} {d : Outcome}
     (seen : (k, d) ∈ s.decisions) (rest : Calls) :
     (k, d) ∈ (rest.foldl (fun rows i => (step rows i.call).2) s).decisions := by
   induction rest generalizing s with | nil => exact seen | cons i _ ih => exact ih (preserves s i.call seen)
@@ -117,20 +117,20 @@ public theorem retry_after_exposure {calls : Calls} {snapshot : List Call} {rows
     (seen : Exposes i.call answer k d) :
     rows.read k = .terminal d ∧ ∀ proposed,
       basic .postgres rows (.resolve k proposed) =
-        (.resolved (if proposed = d then .alreadyCommitted else .conflict), rows) := by
+        (Reply.resolved (if proposed = d then .alreadyCommitted else .conflict), rows) := by
   obtain ⟨order, schedule, agrees, rfl⟩ := explained
   have fixed : rows.read k = .terminal d := by
     rw [recovered, replay, List.foldl_map]
     exact exposed agrees (schedule.occurrences.2.2 i called (by simp [received])) received seen
-  exact ⟨fixed, fun proposed => by rw [basic_step]; simp [step, HistoryOf.resolve, fixed, Prod.map]⟩
+  exact ⟨fixed, fun proposed => by rw [basic_step]; simp [step, History.resolve, fixed, Prod.map]⟩
 
 /-- If the interruption left the reservation pending instead, a retry
 can be the first commit. An absent generation still requires reservation. -/
 private theorem retry_pending {rows : History} {k : Key} (pending : rows.read k = .pending)
     (proposed : Outcome) :
     basic .postgres rows (.resolve k proposed) =
-      (.resolved .committed, Function.update rows k (.terminal proposed)) := by
-  rw [basic_step]; simp [step, HistoryOf.resolve, pending]
+      (Reply.resolved .committed, Function.update rows k (.terminal proposed)) := by
+  rw [basic_step]; simp [step, History.resolve, pending]
 
 /-- Pin an endpoint incarnation independently of the logical route. -/
 public structure Writer where
@@ -238,7 +238,7 @@ public theorem Image.checked {image : Image} {pin : Writer} {position : Position
   simp only [List.mem_append, not_or] at h
   have miss : (image.rows.find? fun r => decide (k = r.1)) = none :=
     List.find?_eq_none.mpr fun row mem eq => h.2 (List.mem_map.mpr ⟨row, mem, (decide_eq_true_eq.mp eq).symm⟩)
-  exact (show image.decode k = .unknown by simp [decode, miss]).trans (absent h.1 (rows := HistoryOf.empty) rfl).symm
+  exact (show image.decode k = .unknown by simp [decode, miss]).trans (absent h.1 (rows := History.empty) rfl).symm
 
 /-- Decoded evidence at the closed cut, on the activated writer before
 new work, and after reopening that writer at a retained position. Include

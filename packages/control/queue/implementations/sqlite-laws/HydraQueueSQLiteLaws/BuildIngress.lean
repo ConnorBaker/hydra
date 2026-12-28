@@ -88,12 +88,12 @@ private theorem stored_lookup {db : SQLite.Backend} {id : Identity} {build : Bui
   split at read; case isFalse => exact (EIO.throw_bind_ok_absurd read).elim
   generalize utf : String.fromUTF8? intent.evidence = text at read
   cases text; · exact (EIO.throw_ok_absurd read).elim
-  obtain ⟨_, _, jsonRead, read⟩ := EIO.bind_ok read; obtain ⟨target, _, parsed, read⟩ := EIO.bind_ok read
-  obtain ⟨bytes, _, evidence, read⟩ := EIO.bind_ok read
+  peel_eio at read
+  obtain ⟨_, jsonRead, target, parsed, bytes, evidence, read⟩ := read
   split at read; case isFalse => exact (EIO.throw_bind_ok_absurd read).elim
   cases (EIO.pure_ok read).1
-  exact ⟨intent.evidence, target, rfl, (IO.ofExcept_ok parsed).1,
-    eq_of_beq (by assumption : (bytes == intent.evidence) = true) ▸ (IO.ofExcept_ok evidence).1, _, utf, (IO.ofExcept_ok jsonRead).1⟩
+  exact ⟨intent.evidence, target, rfl, parsed,
+    eq_of_beq (by assumption : (bytes == intent.evidence) = true) ▸ evidence, _, utf, jsonRead⟩
 
 private theorem read_operations
     {f : Input → List String × Array Output → IO (ForInStep (List String × Array Output))}
@@ -129,9 +129,9 @@ private theorem singleton_page {offers : Array Offer} {sqlite database : System.
   rcases lines with _ | ⟨_, _ | ⟨row, lines⟩⟩
   · exact (EIO.throw_bind_ok_absurd one).elim
   · obtain ⟨e, _, _, read⟩ := EIO.bind_ok one; exact (EIO.throw_bind_ok_absurd read).elim
-  obtain ⟨e, _, _, read⟩ := EIO.bind_ok one; obtain ⟨decoded, _, win, read⟩ := EIO.bind_ok read
-  obtain ⟨⟨rest, seen⟩, _, readsLoop, final⟩ := EIO.bind_ok read
-  cases (EIO.pure_ok final).1; dsimp only at more; rw [List.forIn_nil] at more; cases (EIO.pure_ok more).1
+  peel_eio at one
+  obtain ⟨e, _, _, decoded, _, win, ⟨rest, seen⟩, readsLoop, final⟩ := one
+  cases final; dsimp only at more; rw [List.forIn_nil] at more; cases (EIO.pure_ok more).1
   dsimp only at done; split at done <;> try exact (EIO.throw_bind_ok_absurd done).elim
   cases (EIO.pure_ok done).1; rw [← Array.forIn_toList] at readsLoop
   refine ⟨rfl, ⟨row, _, _, win⟩, by simpa using read_operations (fun ⟨⟨⟩, _, _⟩ lines rows s t out ok => by

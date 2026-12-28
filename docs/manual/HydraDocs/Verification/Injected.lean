@@ -17,7 +17,7 @@ Fixtures vary injected dependencies to isolate {ref "check-registry-fork"}[regis
 tag := "check-registry-fork"
 %%%
 
-`RealizationHandoff.lean`, `RealizationRegistryRecovery.lean`, and `ReportMaterialization.lean` run identical histories against SQLite, PostgreSQL, and the Lean oracle: lost reply recovery, idempotent replay, contradiction rejection across page boundaries, interrupted mid-page checkpointing, and `UInt64` exhaustion. `RegistryFork.lean` confirms `Inventory.confirm` detects both rollback and divergent histories even with equal high-water marks.
+`RealizationHandoff.lean` and `RealizationRegistryRecovery.lean` check lost replies, exact replay and allocation limits. The native SQLite and PostgreSQL batches match the Lean oracle on a conflict followed by a fresh intent and its replay. `ReportMaterialization.lean` checks page boundaries, interrupted checkpointing and the difference between sequential registration and the batch fallback after a conflict or I/O error. `RegistryFork.lean` confirms `Inventory.confirm` detects both rollback and divergent histories even with equal high-water marks.
 
 # Recover evidence and publication across processes
 
@@ -42,7 +42,7 @@ tag := "check-notification-inbox"
 tag := "check-notification-providers"
 %%%
 
-`NotificationProviders.lean` and `BuildNotificationJournals.lean` test all four SQLite/PostgreSQL sender/inbox pairings across immediate PostgreSQL restart, paused workers, conflicting competing writers, and redirected endpoints, verifying exact replay and refusal of altered identities.
+`NotificationProviders.lean` and `BuildNotificationJournals.lean` test all four SQLite/PostgreSQL sender/inbox pairings across immediate PostgreSQL restart, paused workers, conflicting competing writers, and redirected endpoints, verifying exact replay and refusal of altered identities. Both native stores reject lossy encoding in a later batch item before mutating any earlier row.
 
 ## Change only the build notification inbox
 %%%

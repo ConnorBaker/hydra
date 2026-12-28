@@ -32,7 +32,7 @@ public def handleRequest (service : Jobset.Service) (req : Request Body.Stream) 
 
 private theorem dispatch_returns (service : Jobset.Service) (c : Jobset.Command) (s : Token) :
     ∃ answer t, dispatch service c s = .ok answer t := by
-  rw [dispatch_outcome]; cases operation service c s <;> exact ⟨_, _, rfl⟩
+  rw [dispatch_outcome]; cases (operation c).invoke service s <;> exact ⟨_, _, rfl⟩
 
 public theorem jsonDone (status : Status) (payload : Json) (ctx : CancellationContext) (s : Token) :
     ∃ response t, jsonResponse status payload none ctx s = ⟨.pure (.ok response), t⟩ ∧
@@ -76,19 +76,18 @@ private theorem readReturns (service : Jobset.Service) (p n epoch segment : Stri
       rcases answer with (_ | _) | _ <;> exact ⟨_, _, _, Hydra.WP.EIO.pure_eq _ _⟩
 
 private theorem routed_reply (service : Jobset.Service) (ctx : CancellationContext) (s : Token)
-    (c : Jobset.Command) (reply : Result c → Status × Json) (old : Value)
+    (c : Jobset.Command) (reply : Result c → Status × Json) (old : Hydra.Protocol.AuthorityCall.Value Jobset.Command Result)
     (hroute : route service req = (do
       let answer ← liftM (EAsync.lift (dispatch service c)); let (st, pl) := reply answer; jsonResponse st pl)) :
     ∃ answer t response u,
       dispatch service c s = .ok answer t ∧ handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = (reply answer).1 ∧
       Observation.bodyData response.body = (reply answer).2.compress.toUTF8 ∧
-      ∃ final, (endpointLts (dispatched service s)).MTr (initial c old)
-        [.com .caller .gateway (Value.command c), .com .gateway .caller (Value.result c answer)] final ∧
-        final.store .caller () = .result c answer ∧ ∀ role, final.net role = .nil := by
+      Hydra.Protocol.AuthorityCall.Exchange (dispatched service s) c answer old := by
   obtain ⟨answer, t, done⟩ := dispatch_returns service c s
   obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (body := route service req) (f := reply) hroute done
-  exact ⟨answer, t, response, u, done, rendered, code, data, exchange_trace (dispatched service s) _ old answer ⟨_, done⟩⟩
+  exact ⟨answer, t, response, u, done, rendered, code, data,
+    Hydra.Protocol.AuthorityCall.service_trace (answers := dispatched service s) ⟨_, done⟩ old⟩
 
 /-- Routing a decoded historical GET produces exactly the status and body of the endpoint. -/
 private theorem routed_history (service : Jobset.Service) (ctx : CancellationContext) (s : Token)
@@ -101,7 +100,7 @@ private theorem routed_history (service : Jobset.Service) (ctx : CancellationCon
       response.line.status = status ∧ Observation.bodyData response.body = payload.compress.toUTF8 := by
   obtain ⟨status, payload, t, done⟩ := readReturns service p n epoch segment s
   obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (body := route service req) (f := id)
-    (by delta route; rw [target]; dsimp only; rw [parts, method]; simp [matchRoute, matchV1Jobset, v1JobsetEndpoints, dispatchEndpoints, PathPrism.exact, endpoint, getSpec]) done
+    (by delta route; rw [target]; dsimp only; rw [parts, method]; rfl) done
   exact ⟨status, payload, t, response, u, done, rendered, code, data⟩
 
 /-- A 200 response at this parsed request has precisely the UTF-8 body
@@ -133,16 +132,15 @@ public theorem historical_body_iff (service : Jobset.Service) (ctx : Cancellatio
 body. Both projected roles can exchange this command and answer. -/
 public theorem routed_detail (service : Jobset.Service) (ctx : CancellationContext) (s : Token)
     (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
-    (parts : path.segments.mapM URI.EncodedSegment.decode = some #["api", "v1", "jobsets", p, n]) (old : Value) :
+    (parts : path.segments.mapM URI.EncodedSegment.decode = some #["api", "v1", "jobsets", p, n])
+    (old : Hydra.Protocol.AuthorityCall.Value Jobset.Command Result) :
     ∃ answer t response u,
       dispatch service (.read p n) s = .ok answer t ∧ handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = (detailReply answer).1 ∧
       Observation.bodyData response.body = (detailReply answer).2.compress.toUTF8 ∧
-      ∃ final, (endpointLts (dispatched service s)).MTr (initial (.read p n) old)
-        [.com .caller .gateway (Value.command (.read p n)), .com .gateway .caller (Value.result (.read p n) answer)] final ∧
-        final.store .caller () = .result (.read p n) answer ∧ ∀ role, final.net role = .nil :=
+      Hydra.Protocol.AuthorityCall.Exchange (dispatched service s) (.read p n) answer old :=
   routed_reply service ctx s (.read p n) detailReply old
-    (by delta route; rw [target]; dsimp only; rw [parts, method]; simp [matchRoute, matchV1Jobset, v1JobsetEndpoints, dispatchEndpoints, PathPrism.exact, endpoint, getSpec])
+    (by delta route; rw [target]; dsimp only; rw [parts, method]; rfl)
 
 namespace Ingress
 

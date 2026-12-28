@@ -173,37 +173,37 @@ public structure RunComparison where
 @[expose] public def declaredInputPaths (di : DeclaredInputs) : Array String :=
   di.sources ++ di.derivations.map (·.path)
 
+/-- Left occurrences absent on the right, in order and with multiplicity. -/
+@[expose, inline] public def missingOccurrences {α : Type} [BEq α] [Hashable α] (left right : Array α) : Array α :=
+  if left.size ≤ 8 || right.size ≤ 8 then left.filter (!right.contains ·)
+  else
+    let known := Std.HashSet.ofArray right
+    left.filter (!known.contains ·)
+
+public theorem missingOccurrences_eq_filter {α : Type} [BEq α] [Hashable α] [LawfulBEq α] (left right : Array α) :
+    missingOccurrences left right = left.filter (!right.contains ·) := by
+  simp [missingOccurrences, Std.HashSet.ofArray_eq_ofList, Std.HashSet.contains_ofList]
+
 /-- Compute the deterministic symmetric difference of selections, configured selections,
 build statuses/derivations, and retained declared inputs between `base` and `target`.
 Works across distinct jobsets and projects. -/
 @[expose] public def compareRunDetails (base target : RunDetail) : RunComparison :=
+  -- Only the first match matters. Share its path index across duplicate base
+  -- observations, without expanding unmatched or absent declarations.
+  let targets := target.run.builds.map fun t => (t, t.declaredInputs.map fun d => Thunk.mk fun _ =>
+    let ps := declaredInputPaths d
+    (ps, Std.HashSet.ofArray ps))
+  let targetFor := targets.lookupByKey (·.1.selection) base.run.builds.size
   let baseRemovedOrChanged : Array SelectionDiff := base.run.builds.filterMap fun b =>
-    match findBuildBySelection target.run.builds b.selection with
+    match targetFor.get b.selection with
     | none => some ⟨b.selection, .removed⟩
-    | some t =>
+    | some (t, _) =>
       if b.status == t.status && b.derivationPath == t.derivationPath then none
       else some ⟨b.selection, .changed b.status t.status b.derivationPath t.derivationPath⟩
-  let targetAdded : Array SelectionDiff := target.run.builds.filterMap fun t =>
-    match findBuildBySelection base.run.builds t.selection with
-    | none => some ⟨t.selection, .added⟩
-    | some _ => none
-  let cfgRemoved : Array SelectionDiff := base.selections.filterMap fun s =>
-    if target.selections.contains s then none else some ⟨s, .removed⟩
-  let cfgAdded : Array SelectionDiff := target.selections.filterMap fun s =>
-    if base.selections.contains s then none else some ⟨s, .added⟩
-  let inputDiffs : Array InputDiff := base.run.builds.filterMap fun b =>
-    match findBuildBySelection target.run.builds b.selection, b.declaredInputs with
-    | some t, some bdi =>
-      match t.declaredInputs with
-      | none => none
-      | some tdi =>
-        let bPaths := declaredInputPaths bdi
-        let tPaths := declaredInputPaths tdi
-        let added := tPaths.filter (fun p => !bPaths.contains p)
-        let removed := bPaths.filter (fun p => !tPaths.contains p)
-        if added.isEmpty && removed.isEmpty then none
-        else some ⟨b.selection, added, removed⟩
-    | _, _ => none
+  let baseFor := base.run.builds.lookupByKey Build.selection target.run.builds.size
+  let added := target.run.builds.filter fun t => (baseFor.get t.selection).isNone
+  let removedCfg := missingOccurrences base.selections target.selections
+  let addedCfg := missingOccurrences target.selections base.selections
   {
     baseProject := base.project
     baseName := base.name
@@ -216,9 +216,21 @@ Works across distinct jobsets and projects. -/
     targetId := target.run.id
     targetSource := target.run.source
     sameSource := base.run.source == target.run.source
-    diffs := baseRemovedOrChanged ++ targetAdded
-    configuredDiffs := cfgRemoved ++ cfgAdded
-    inputDiffs
+    diffs := baseRemovedOrChanged ++ added.map (fun b => ⟨b.selection, .added⟩)
+    configuredDiffs := removedCfg.map (⟨·, .removed⟩) ++ addedCfg.map (⟨·, .added⟩)
+    inputDiffs := base.run.builds.filterMap fun b => do
+      let bdi ← b.declaredInputs
+      let targetIndex ← (targetFor.get b.selection).bind Prod.snd
+      let (targetPaths, targetKeys) := targetIndex.get
+      let basePaths := declaredInputPaths bdi
+      let baseKeys := Std.HashSet.ofArray basePaths
+      -- Count common keys on the base side. A repeated selection need not
+      -- rescan a long target declaration just to discover there are no additions.
+      let common := baseKeys.fold (fun n k => n + (targetKeys.contains k).toNat) 0
+      guard (common != baseKeys.size || common != targetKeys.size)
+      let added := if common == targetKeys.size then #[] else targetPaths.filter (!baseKeys.contains ·)
+      let removed := if common == baseKeys.size then #[] else basePaths.filter (!targetKeys.contains ·)
+      return ⟨b.selection, added, removed⟩
   }
 
 -- ============================================================================
@@ -487,9 +499,8 @@ public structure BuildSubscribers where
   deriving BEq, DecidableEq, Repr
 
 /-- Construct a `BuildSubscribers` snapshot with `activeCount` derived from `subscribers`. -/
-public def BuildSubscribers.mkCanonical (project name epoch : String) (runId : Nat)
-    (selection : Selection) (subscribers : Array SubscriberEntry) : BuildSubscribers :=
-  { project, name, epoch, runId, selection
+public def BuildSubscribers.mkCanonical (key : InputKey) (subscribers : Array SubscriberEntry) : BuildSubscribers :=
+  { project := key.project, name := key.name, epoch := key.epoch, runId := key.id, selection := key.selection
     activeCount := (subscribers.filter (·.state == .active)).size
     subscribers }
 
@@ -498,7 +509,8 @@ private def lpEncode (s : String) : String :=
 
 /-- Canonical, collision-free, JSON-free key identifying one build selection
 within a run across in-memory and durable subscriber stores. -/
-public def subscriberBuildKey (p n e : String) (id : Nat) (sel : Selection) : String :=
+public def InputKey.subscriberBuildKey (key : InputKey) : String :=
+  let ⟨p, n, e, id, sel⟩ := key
   String.intercalate "|" (lpEncode p :: lpEncode n :: lpEncode e :: toString id ::
     toString sel.name.length :: lpEncode sel.output :: sel.name.map lpEncode)
 
@@ -522,18 +534,17 @@ public inductive ParityQuery where
   | evaluatedJobs (project name : String)
   | aggregateConstituents (project name : String) (job : List String)
   | jobAnalytics (project name : String) (job : List String)
-  | stepProgress (project name epoch : String) (runId : Nat) (selection : Selection)
-  | compareSteps (baseProject baseName baseEpoch : String) (baseId : Nat) (baseSel : Selection)
-      (targetProject targetName targetEpoch : String) (targetId : Nat) (targetSel : Selection)
+  | stepProgress (key : InputKey)
+  | compareSteps (base target : InputKey)
   | globalQueue
-  | dependencies (project name epoch : String) (runId : Nat) (selection : Selection)
-  | reproduction (project name epoch : String) (runId : Nat) (selection : Selection)
-  | products (project name epoch : String) (runId : Nat) (selection : Selection)
+  | dependencies (key : InputKey)
+  | reproduction (key : InputKey)
+  | products (key : InputKey)
   | channels (project : String) (jobset : Option String)
   | cacheInfo
   | narInfo (storeHash : String)
   | adminStatus
-  | readSubscribers (project name epoch : String) (runId : Nat) (selection : Selection)
+  | readSubscribers (key : InputKey)
   deriving BEq, DecidableEq, Repr
 
 /-- Mutating parity control covering project/jobset CRUD, build controls, subscribers, and admin operations. -/
@@ -543,13 +554,13 @@ public inductive ParityControl where
   | updateJobset (config : JobsetConfig)
   | cloneJobset (request : JobsetCloneRequest)
   | deleteJobset (project name : String)
-  | buildControl (project name epoch : String) (runId : Nat) (selection : Selection)
+  | buildControl (key : InputKey)
       (action : BuildControlAction)
-  | registerSubscriber (project name epoch : String) (runId : Nat) (selection : Selection)
+  | registerSubscriber (key : InputKey)
       (subscriberId owner occurrence : String)
-  | withdrawSubscriberReason (project name epoch : String) (runId : Nat) (selection : Selection)
+  | withdrawSubscriberReason (key : InputKey)
       (subscriberId owner : String)
-  | acknowledgeSubscriberDelivery (project name epoch : String) (runId : Nat) (selection : Selection)
+  | acknowledgeSubscriberDelivery (key : InputKey)
       (subscriberId occurrence receipt : String)
   | upsertAccount (account : AdminAccount)
   | deleteAccount (username : String)
@@ -557,29 +568,11 @@ public inductive ParityControl where
   | clearNonCurrentQueue
   deriving BEq, DecidableEq, Repr
 
-/-- Response payload returned by `Service.parityQuery`. -/
-public inductive ParityResponse where
+/-- A provider can lack support, or report absence, independently of the payload type. -/
+public inductive QueryResult (α : Type) where
   | unsupported
   | notFound
-  | projects (items : Array ProjectInfo)
-  | project (item : ProjectInfo)
-  | jobsetConfig (item : JobsetConfig)
-  | runDiagnostics (item : RunDiagnostics)
-  | runComparison (item : RunComparison)
-  | evaluatedJobs (items : Array EvaluatedJobRow)
-  | aggregateConstituents (item : AggregateConstituents)
-  | jobAnalytics (item : JobAnalytics)
-  | stepProgress (item : StepProgress)
-  | stepComparison (item : StepComparison)
-  | globalQueue (item : GlobalQueueStatus)
-  | dependencies (item : DependencyGraph)
-  | reproduction (item : BuildReproduction)
-  | products (items : Array BuildProduct)
-  | channels (items : Array ChannelEntry)
-  | cacheInfo (item : NixCacheInfo)
-  | narInfo (item : NarInfoObservation)
-  | adminStatus (item : AdminStatus)
-  | subscribers (item : BuildSubscribers)
+  | found (value : α)
   deriving Repr
 
 /-- Outcome returned by `Service.parityControl`. -/
@@ -591,75 +584,65 @@ public inductive ParityControlResult where
   | ok (message : String) (affected : Nat := 0)
   deriving BEq, DecidableEq, Repr
 
-/-- Validate that a `ParityResponse` matches both the requested `ParityQuery` variant
-and its key fields (preventing cross-project, cross-run, or wrong-hash confusion). -/
-@[expose] public def ParityQuery.matchesResponse : ParityQuery → ParityResponse → Bool
-  | _, .unsupported | _, .notFound => true
-  | .projects, .projects _ => true
-  | .project name, .project p => p.name == name
-  | .jobsetConfig proj name, .jobsetConfig c => c.project == proj && c.name == name
-  | .runDiagnostics p n e id, .runDiagnostics d =>
-    d.project == p && d.name == n && d.epoch == e && d.id == id
-  | .compareRuns bp bn be bi tp tn te ti, .runComparison c =>
-    c.baseProject == bp && c.baseName == bn && c.baseEpoch == be && c.baseId == bi &&
-    c.targetProject == tp && c.targetName == tn && c.targetEpoch == te && c.targetId == ti
-  | .evaluatedJobs _ _, .evaluatedJobs _ => true
-  | .aggregateConstituents p n job, .aggregateConstituents a =>
-    a.project == p && a.name == n && a.aggregate == job
-  | .jobAnalytics p n job, .jobAnalytics a =>
-    a.project == p && a.name == n && a.job == job
-  | .stepProgress p n e id sel, .stepProgress sp =>
-    sp.project == p && sp.name == n && sp.epoch == e && sp.id == id && sp.selection == sel
-  | .compareSteps .., .stepComparison _ => true
-  | .globalQueue, .globalQueue _ => true
-  | .dependencies p n e id sel, .dependencies g =>
-    g.project == p && g.name == n && g.epoch == e && g.runId == id && g.selection == sel
-  | .reproduction p n e id sel, .reproduction r =>
-    r.project == p && r.name == n && r.epoch == e && r.runId == id && r.selection == sel
-  | .products p n e id sel, .products items =>
-    items.all fun pr =>
-      pr.project == p && pr.name == n && pr.epoch == e && pr.runId == id && pr.selection == sel
-  | .channels p js, .channels items =>
-    items.all fun c => c.project == p && c.jobset == js
-  | .cacheInfo, .cacheInfo _ => true
-  | .narInfo hash, .narInfo info =>
-    validNixStoreHash hash && info.storeHash == hash &&
-      !info.storePath.trimAscii.isEmpty && info.storePath.startsWith "/"
-  | .adminStatus, .adminStatus _ => true
-  | .readSubscribers p n e id sel, .subscribers b =>
-    b.project == p && b.name == n && b.epoch == e && b.runId == id && b.selection == sel &&
-      b.activeCount == (b.subscribers.filter (·.state == .active)).size
-  | _, _ => false
+/-- The provider cannot substitute another query's payload. Check the coordinates
+inside a payload as well, including every row of a collection. -/
+public structure Projection where
+  Payload : Type
+  accepts : Payload → Bool := fun _ => true
+
+@[expose, reducible] public def ParityQuery.projection : ParityQuery → Projection
+  | .projects => { Payload := Array ProjectInfo }
+  | .project name => ⟨ProjectInfo, (·.name == name)⟩
+  | .jobsetConfig p n => ⟨JobsetConfig, fun c => c.project == p && c.name == n⟩
+  | .runDiagnostics p n e id => ⟨RunDiagnostics, fun d =>
+      d.project == p && d.name == n && d.epoch == e && d.id == id⟩
+  | .compareRuns bp bn be bi tp tn te ti => ⟨RunComparison, fun c =>
+      c.baseProject == bp && c.baseName == bn && c.baseEpoch == be && c.baseId == bi &&
+      c.targetProject == tp && c.targetName == tn && c.targetEpoch == te && c.targetId == ti⟩
+  | .evaluatedJobs .. => { Payload := Array EvaluatedJobRow }
+  | .aggregateConstituents p n job => ⟨AggregateConstituents, fun a =>
+      a.project == p && a.name == n && a.aggregate == job⟩
+  | .jobAnalytics p n job => ⟨JobAnalytics, fun a => a.project == p && a.name == n && a.job == job⟩
+  | .stepProgress key => ⟨StepProgress, fun s => key == ⟨s.project, s.name, s.epoch, s.id, s.selection⟩⟩
+  | .compareSteps .. => { Payload := StepComparison }
+  | .globalQueue => { Payload := GlobalQueueStatus }
+  | .dependencies key => ⟨DependencyGraph, fun g => key == ⟨g.project, g.name, g.epoch, g.runId, g.selection⟩⟩
+  | .reproduction key => ⟨BuildReproduction, fun r => key == ⟨r.project, r.name, r.epoch, r.runId, r.selection⟩⟩
+  | .products key => ⟨Array BuildProduct, fun items => items.all fun r =>
+      key == ⟨r.project, r.name, r.epoch, r.runId, r.selection⟩⟩
+  | .channels p js => ⟨Array ChannelEntry, fun items => items.all fun c => c.project == p && c.jobset == js⟩
+  | .cacheInfo => { Payload := NixCacheInfo }
+  | .narInfo hash => ⟨NarInfoObservation, fun info => validNixStoreHash hash && info.storeHash == hash &&
+      !info.storePath.trimAscii.isEmpty && info.storePath.startsWith "/"⟩
+  | .adminStatus => { Payload := AdminStatus }
+  | .readSubscribers key => ⟨BuildSubscribers, fun b =>
+      key == ⟨b.project, b.name, b.epoch, b.runId, b.selection⟩ &&
+      b.activeCount == (b.subscribers.filter (·.state == .active)).size⟩
+
+@[expose] public def ParityQuery.matchesResponse (q : ParityQuery) : QueryResult q.projection.Payload → Bool
+  | .found value => q.projection.accepts value
+  | .unsupported | .notFound => true
 
 /-- Adding a selection in `target` not present in `base` appears as `.added` in `compareRunDetails`. -/
 public theorem compareRunDetails_added_iff (base target : RunDetail) (sel : Selection) :
     ⟨sel, .added⟩ ∈ (compareRunDetails base target).diffs ↔
       (∃ t ∈ target.run.builds, t.selection = sel ∧ findBuildBySelection base.run.builds sel = none) := by
-  simp only [compareRunDetails, Array.mem_append, Array.mem_filterMap]
-  constructor
-  · rintro (⟨b, _, hb⟩ | ⟨t, ht, h⟩)
-    · split at hb
-      · simp at hb
-      · split at hb <;> simp at hb
-    · cases hf : findBuildBySelection base.run.builds t.selection with
-      | none =>
-        simp [hf] at h
-        refine ⟨t, ht, h, ?_⟩
-        simpa [h] using hf
-      | some _ => simp [hf] at h
-  · rintro ⟨t, ht, hsel, hf⟩
-    right
-    refine ⟨t, ht, ?_⟩
-    simp [hsel, hf]
+  simp only [compareRunDetails, Array.mem_append, Array.mem_filterMap, Array.mem_map,
+    Array.mem_filter, Array.lookupByKey_eq, Option.isNone_iff_eq_none, findBuildBySelection]
+  grind
 
 /-- A checked `narInfo` response always matches a valid Nix base-32 store hash
 and names an absolute store path. -/
 public theorem ParityQuery.narInfo_matches_iff (hash : String) (info : NarInfoObservation) :
-    (ParityQuery.narInfo hash).matchesResponse (.narInfo info) = true ↔
+    (ParityQuery.narInfo hash).matchesResponse (.found info) = true ↔
       validNixStoreHash hash = true ∧ info.storeHash = hash ∧
         ¬ info.storePath.trimAscii.isEmpty = true ∧
         info.storePath.startsWith "/" = true := by
   simp [ParityQuery.matchesResponse, Bool.and_eq_true, and_assoc]
+
+@[expose] public def InputKey.validBuild (k : InputKey) : Bool :=
+  validScopeSegment k.project && validScopeSegment k.name && !k.epoch.trimAscii.isEmpty &&
+    validJob k.selection.name && validOutput k.selection.output
 
 /-- Validate a `ParityControl` request before invoking a service handler. -/
 @[expose] public def ParityControl.valid : ParityControl → Bool
@@ -671,26 +654,18 @@ public theorem ParityQuery.narInfo_matches_iff (hash : String) (info : NarInfoOb
       !c.source.trimAscii.isEmpty && !c.source.trimAscii.toString.startsWith "-" &&
       !c.selections.isEmpty &&
       c.selections.all (fun s => validJob s.name && validOutput s.output) &&
-      (c.selections.map fun s => (s.name, s.output)).allDistinct
+      c.selections.allDistinct
   | .cloneJobset r =>
     validScopeSegment r.project && validScopeSegment r.sourceName &&
       validScopeSegment r.targetName && r.sourceName != r.targetName
   | .deleteJobset p n => validScopeSegment p && validScopeSegment n
-  | .buildControl p n e _ sel _ =>
-    validScopeSegment p && validScopeSegment n && !e.trimAscii.isEmpty &&
-      validJob sel.name && validOutput sel.output
-  | .registerSubscriber p n e _ sel sub owner occ =>
-    validScopeSegment p && validScopeSegment n && !e.trimAscii.isEmpty &&
-      validJob sel.name && validOutput sel.output &&
-      validSubscriberToken sub && validSubscriberToken owner && validSubscriberToken occ
-  | .withdrawSubscriberReason p n e _ sel sub owner =>
-    validScopeSegment p && validScopeSegment n && !e.trimAscii.isEmpty &&
-      validJob sel.name && validOutput sel.output &&
-      validSubscriberToken sub && validSubscriberToken owner
-  | .acknowledgeSubscriberDelivery p n e _ sel sub occ receipt =>
-    validScopeSegment p && validScopeSegment n && !e.trimAscii.isEmpty &&
-      validJob sel.name && validOutput sel.output &&
-      validSubscriberToken sub && validSubscriberToken occ && validSubscriberToken receipt
+  | .buildControl key _ => key.validBuild
+  | .registerSubscriber key sub owner occ =>
+    key.validBuild && validSubscriberToken sub && validSubscriberToken owner && validSubscriberToken occ
+  | .withdrawSubscriberReason key sub owner =>
+    key.validBuild && validSubscriberToken sub && validSubscriberToken owner
+  | .acknowledgeSubscriberDelivery key sub occ receipt =>
+    key.validBuild && validSubscriberToken sub && validSubscriberToken occ && validSubscriberToken receipt
   | .upsertAccount a => validScopeSegment a.username
   | .deleteAccount u => validScopeSegment u
   | .setEvaluationsPaused _ => true

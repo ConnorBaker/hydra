@@ -51,7 +51,7 @@ def main (args : List String) : IO Unit := do
   -- the same logical turn. Exactly one marker comparison may advance.
   let ready ← IO.mkRef (none : Option Successor.Discovery)
   let resume ← IO.mkRef false
-  let peer ← IO.asTask (prio := .dedicated) (Roster.runOnce a fun token => do
+  let peer ← IO.asTask (prio := .dedicated) (a.traversal.runOnce fun token => do
     let d ← verify a token
     ready.set (some d)
     for _ in [:2000] do
@@ -64,7 +64,7 @@ def main (args : List String) : IO Unit := do
       if (← ready.get).isSome || (← IO.hasFinished peer) then break
       IO.sleep 10
     let some earlier ← ready.get | throw (IO.userError "first coordinator failed")
-    let some won ← Roster.runOnce b fun token => do
+    let some won ← b.traversal.runOnce fun token => do
       let d ← verify b token
       check (d.producer == earlier.producer && d.receipt.successor == earlier.receipt.successor &&
         d.intent.token == earlier.intent.token) "competing discovery changed authority"
@@ -76,12 +76,12 @@ def main (args : List String) : IO Unit := do
   let some lost ← IO.ofExcept (← IO.wait peer) | throw (IO.userError "missing superseded turn")
   let .ok false := lost.outcome | throw (IO.userError "changed cancelled history")
   check (!lost.advanced && lost.invocation == 1) "two advancing readers"
-  let some ordinary ← Roster.runOnce b fun token => do
+  let some ordinary ← b.traversal.runOnce fun token => do
     check (token == "next".toUTF8 && (← discover b token).isNone) "invented a replacement"
     return false
     | throw (IO.userError "missing ordinary turn")
   check (ordinary.advanced && ordinary.outcome.isOk) "misclassified ordinary grant"
-  let some last ← Roster.runOnce a fun token => return (← verify a token).active
+  let some last ← a.traversal.runOnce fun token => return (← verify a token).active
     | throw (IO.userError "missing last turn")
   let .ok true := last.outcome | throw (IO.userError "missing pending successor")
   check (last.advanced && last.invocation == 3) "skipped pending successor"

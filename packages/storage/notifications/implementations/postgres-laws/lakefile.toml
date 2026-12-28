@@ -5,16 +5,8 @@ name = "hydra-lib-notifications-postgres-laws"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-foundation-proof"
-path = "../../../../foundation/proof"
-
-[[require]]
 name = "hydra-lib-notifications"
 path = "../../core"
-
-[[require]]
-name = "hydra-lib-notifications-laws"
-path = "../../laws"
 
 [[require]]
 name = "hydra-lib-notifications-json"
@@ -27,10 +19,6 @@ path = "../json-laws"
 [[require]]
 name = "hydra-lib-notifications-postgres"
 path = "../postgres"
-
-[[require]]
-name = "hydra-lib-sql-api"
-path = "../../../../substrates/sql/api"
 
 [[lean_lib]]
 globs = [ "HydraNotificationsPostgresLaws.+" ]

@@ -36,11 +36,11 @@ public def Built (target : Local) (owner : Subject) (id : Recovery.ExecutionIden
 /-- A protected read depends on the original managed claim and the full
 admission bytes. The numeric occurrence alone would admit aliases. -/
 public def Joined (session : Session) (h : DispatchHandle) (terminal : Terminal) : Prop :=
-  ∃ claim a b c d, session.journal.read h.key h.dispatch a = .ok (some claim) b ∧
-    claim.identity = session.directory.identity (binding h) ∧
-    Recorded session.directory (binding h) (toJson terminal).compress c d ∧
-    terminal.owner = subject session.origin session.directory.name h ∧
-    readReference (subject session.origin session.directory.name h) terminal.reference = some terminal.rows
+  ∃ claim a b c d, session.journal.read h a = .ok (some claim) b ∧
+    claim.identity = session.directory.identity h ∧
+    Recorded session.directory h (toJson terminal).compress c d ∧
+    terminal.owner = ⟨h, session.origin, session.directory.name⟩ ∧
+    readReference ⟨h, session.origin, session.directory.name⟩ terminal.reference = some terminal.rows
 private theorem retained_joined (ok : session.retained h s = .ok (some terminal) t) :
     Joined session h terminal := by
   unfold Session.retained recover at ok; simp only [OptionT.mk, OptionT.run] at ok
@@ -49,7 +49,7 @@ private theorem retained_joined (ok : session.retained h s = .ok (some terminal)
   obtain ⟨_, _⟩ := OptionT.pure_some (by assumption : (OptionT.mk (pure ((Json.parse _).bind fromJson?).toOption) : OptionT IO _).run _ = _)
   obtain ⟨_, _⟩ := (by assumption : True ∧ _); obtain ⟨same, _⟩ := (by assumption : _ = session.directory.identity _ ∧ _)
   obtain ⟨⟨_, howner, hread⟩, _⟩ := (by assumption : ((toJson _).compress = _ ∧ Terminal.owner _ = _ ∧ readReference _ _ = _) ∧ _)
-  subst_vars; exact ⟨_, _, _, _, _, (by assumption : OptionT.run (session.journal.read _ _) _ = _), same,
+  subst_vars; exact ⟨_, _, _, _, _, (by assumption : OptionT.run (session.journal.read _) _ = _), same,
     recorded (by assumption : OptionT.run (session.directory.recoverResult _) _ = _), howner, howner ▸ hread⟩
 private theorem committed_ok (ok : session.committed h s = .ok (some terminal) t) :
     ∃ a, session.retained h s = .ok (some terminal) a ∧
@@ -60,8 +60,8 @@ private theorem classify_ok {expected reply} {decision : Evidenced.Decision Byte
     ∃ original fresh u, Joined session h original ∧
       expected = original.reference ∧ decision = .succeeded original.reference ∧
       PublicationEvidence.capture session.target.config.nix session.target.client
-        (scope (session.directory.identity (binding h)) "completion") original.roots none u = .ok fresh t ∧
-      Nonempty (Confirmed (subject session.origin session.directory.name h) original session.target.client fresh) := by
+        (scope (session.directory.identity h) "completion") original.roots none u = .ok fresh t ∧
+      Nonempty (Confirmed ⟨h, session.origin, session.directory.name⟩ original session.target.client fresh) := by
   unfold Session.classify at ok; apply Triple.of_OptionT_some ok; vcgen
   obtain ⟨_, rfl⟩ := OptionT.pure_some (by assumption : (OptionT.mk (pure reply.toOption) : OptionT IO _).run _ = _)
   obtain ⟨checks, rfl⟩ := OptionT.guard_some (by assumption : (guard (_ ∧ _) : OptionT IO Unit).run _ = _)
@@ -75,8 +75,8 @@ public theorem completed {expected} (ok : session.complete h expected s = .ok (s
     ∃ original fresh a b c result d e, Joined session h original ∧
       original.rows = terminal.rows ∧ original.reference = terminal.reference ∧
       PublicationEvidence.capture session.target.config.nix session.target.client
-        (scope (session.directory.identity (binding h)) "completion") original.roots none a = .ok fresh b ∧
-      Nonempty (Confirmed (subject session.origin session.directory.name h) original session.target.client fresh) ∧
+        (scope (session.directory.identity h) "completion") original.roots none a = .ok fresh b ∧
+      Nonempty (Confirmed ⟨h, session.origin, session.directory.name⟩ original session.target.client fresh) ∧
       session.worker.Guard h (.succeeded terminal.reference) result b c ∧
       (result = .committed ∨ result = .alreadyCommitted) ∧
       session.ledger.read h.key d = .ok (.terminal (.succeeded terminal.reference)) e := by
@@ -104,6 +104,7 @@ namespace Hydra.Agent.Grpc.Joint
 
 open Hydra.Completion Hydra.WorkerRecovery Hydra.WorkerRecovery.RoutedQuiescence
 open Hydra.Agent.ExecutionAuthority.CompletionHistory
+open GrantRecovery.State (Step retained)
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.NixExecutionBoundary.NamedDemand (Joined completed)
 
@@ -121,7 +122,7 @@ public structure Aliases (Run : Type) (h : DispatchHandle) where
   /-- A successful fresh insertion, including a commit with a lost reply. -/
   inserted : Fin 2 → Nat → Run → Prop
   /-- The evidenced SQLite claim requires this pending winner at insertion. -/
-  pending : ∀ a i x, inserted a i x → (writer a i).authority.pendingDispatch h.key = some h.dispatch
+  pending : ∀ a i x, inserted a i x → (writer a i).pendingDispatch h.key = some h.dispatch
   /-- Live occurrences and still exercisable permissions for this dispatch. -/
   actual : Nat → Inventory Run
   /-- No independent launch right is minted by a task post or an acknowledgement. -/
@@ -147,10 +148,9 @@ private theorem closed (same : p.Shared)
   have fixed := retained path seen
   refine ⟨fixed, fun a x inserted => ?_⟩
   have dispatch := same a i x inserted ▸ p.pending a i x inserted
-  have pending := (p.ledger i).authority.pending_dispatch_authority h.key dispatch
-  have status := (p.ledger i).read_status h.key; rw [fixed] at status
-  change Completion.ObservationOf.terminal .succeeded = ((p.ledger i).authority.authority h.key).observe at status
-  rw [pending] at status; cases status
+  have pending := (p.ledger i).pending_dispatch_authority h.key dispatch
+  change ((p.ledger i).authority h.key).observe = _ at fixed
+  rw [pending] at fixed; cases fixed
 /-- A delayed acknowledgement can still precede a start. That action uses
 an earlier permission and contributes no new independent occurrence. -/
 public theorem fenced (same : p.Shared) (seen : (p.ledger cut).read h.key = .terminal (.succeeded bytes)) :

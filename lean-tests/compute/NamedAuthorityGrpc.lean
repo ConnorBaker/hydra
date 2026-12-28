@@ -121,14 +121,14 @@ private def checkBound : IO Unit := do
   checkInterrupted cmd
 
 private def checkManaged : IO Unit := do
-  let d : Managed.Dispatch := ⟨2, 3, 4, 5, 2 ^ 80, "profile"⟩
+  let d := held
   let grant : Managed.Grant := ⟨2, 3, 4, toString d.assignment⟩
   let approved : Managed.Command :=
     .winner (.approved grant "authority" "token" "{}" "receiver" "/registry")
-  let scan : Managed.Command := .scan "scope" (some (1, 3, 1)) 2
+  let scan : Managed.Command := .scan "scope" (some ⟨⟨1, 3⟩, 1⟩) 2
   -- The SQLite inventory compares numerically. 9 precedes 10.
-  let ten := ({d with request := 10}, "second")
-  let nine := ({d with request := 9}, "first")
+  let ten : Hydra.Agent.Recovery.ManagedBinding UInt64 UInt64 String := ⟨{d with request := 10}, "second"⟩
+  let nine : Hydra.Agent.Recovery.ManagedBinding UInt64 UInt64 String := ⟨{d with request := 9}, "first"⟩
   let claim : Managed.Command := .claim d "scope" "occurrence"
   let exchanges : List (Managed.Command × Managed.Result) := [
     (.read d, .read none), (.read d, .read (some ("scope", "occurrence", none))),
@@ -161,8 +161,8 @@ private def checkManaged : IO Unit := do
     (approved, .winner (.approved d.assignment false #[(4, 6, d.descriptor)] "{}")),
     (approved, .winner (.approved 1 false #[(4, 5, d.descriptor)] "{}")),
     (scan, .scan #[ten, nine]), (scan, .scan #[ten, ten]),
-    (scan, .scan #[({d with request := 1, assignment := 1}, "cursor")]),
-    (scan, .scan #[({d with claimant := 6}, "other")])]
+    (scan, .scan #[⟨{d with request := 1, assignment := 1}, "cursor"⟩]),
+    (scan, .scan #[⟨{d with claimant := 6}, "other"⟩])]
   for (cmd, result) in bad do
     let request := encode cmd
     if let .ok _ := Managed.decodeReply route request (Managed.encodeReply request result) then

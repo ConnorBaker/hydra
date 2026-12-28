@@ -148,9 +148,7 @@ def read (execute : Hydra.Sql.Postgres.Transaction) (worker : NativeWorker.Pool)
     (binding : ByteArray) (route : Option Routing.Target) (evaluation : Option ByteArray)
     (pool : String) (slots : Nat) (targets : Array Jobset) (token : String)
     (query : CatalogQuery) (readGrants := false) (evidence : Option PostgresMode.Evidence := none) : IO CatalogResult := do
-  unless query.valid && query.limit ≤ maxHistoryPageSize do throw invalid
-  if query.before.any (·.scope != token) then return .expired
-  let scopes := targets.map fun target => (target.project, target.name)
+  let some scopes ← CatalogSql.scopesFor invalid targets token query | return .expired
   if let some policy := evidence then
     unless policy.scope == route.map (·.scope) && policy.authority == PostgresMode.authority route &&
         policy.pool == pool && policy.slots.toNat == slots do throw invalid
@@ -179,9 +177,6 @@ def read (execute : Hydra.Sql.Postgres.Transaction) (worker : NativeWorker.Pool)
         some key.generation.toNat, observed, #[]⟩
       current := some run
   unless total ≤ query.limit + 1 && runs.size == min total query.limit do throw invalid
-  let next := if runs.size < total then runs.back?.map fun r => ⟨token, r.handle.id⟩ else none
-  let page : Catalog := ⟨.scheduled, token, runs, next⟩
-  unless page.valid query do throw invalid
-  return .page page
+  CatalogSql.checkedPage invalid .scheduled token query runs (decide (runs.size < total))
 
 end Hydra.Web.Jobsets.PostgresCatalog

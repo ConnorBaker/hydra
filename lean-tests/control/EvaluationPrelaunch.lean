@@ -9,12 +9,14 @@ import HydraTestSupport.Assertions
 
 /-! Delay an authorized Start across replacement and evaluator restart. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork
 open Hydra.TestSupport (check)
 
-private abbrev Route := Endpoint Grpc.Start.Error
+private abbrev Route := Endpoint CallError
 private abbrev GrantStore := ResourceReservation.Store
 
 private def claimant : UInt64 := 17
@@ -73,7 +75,7 @@ private def Case.terminal (c : Case) : IO Unit := do
 -- Inject faults at the trusted adapter boundary without changing the journal
 -- identity or constructing a successful receipt in test code.
 private def inject (endpoint : Route)
-    (fault : ∀ {id : JournalAuthority.Id}, Protected Grpc.Start.Error id → Protected Grpc.Start.Error id) :
+    (fault : ∀ {id : JournalAuthority.Id}, Protected CallError id → Protected CallError id) :
     Route :=
   match endpoint with
   | .bound route => .bound (fault route)

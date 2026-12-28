@@ -64,7 +64,7 @@ private def claim (tx : Sql.Postgres.Transaction) (c : Identity.Config) (fleet :
   let recover := NamedDelivery.Postgres.Managed.readRetiredPlacement tx c fleet.wireHistory
     fleet.scope rule item h.key
   gate.reopen claimant original
-  let .acquired ← pool.claimAt (fleet.route claimant) original h.key h.dispatch occurrence
+  let .acquired ← pool.claimAt (fleet.route claimant) original h occurrence
     | throw (IO.userError "missing current actor claim")
   let readOnly : Sql.Postgres.Transaction := fun sql ro => do
     unless ro do throw (IO.userError "locked journal for an unfinished result")
@@ -74,13 +74,13 @@ private def claim (tx : Sql.Postgres.Transaction) (c : Identity.Config) (fleet :
   return do
     let .error (.userError "managed launch has not retired") ← recover.toBaseIO
       | throw (IO.userError "accepted unretired launch")
-    let .claimed ← pool.journal.retire h.key h.dispatch
+    let .claimed ← pool.journal.retire h
       | throw (IO.userError "missing claimed retirement")
     let .error (.userError "missing original drain evidence") ← recover.toBaseIO
       | throw (IO.userError "accepted undrained retirement")
-    check (!(← journal.recordQuiet h.key h.dispatch {quiet with identity.occurrence := "crossed"}))
+    check (!(← journal.recordQuiet h {quiet with identity.occurrence := "crossed"}))
       "crossed occurrence supplied drain evidence"
-    check (← journal.recordQuiet h.key h.dispatch quiet) "missing drain evidence"
+    check (← journal.recordQuiet h quiet) "missing drain evidence"
     let historical := fun held => do
       let some seen ← recover | throw (IO.userError "missing original occurrence")
       check (seen.actor == original && seen.quiet == quiet && seen.result.index.val == 1 &&
@@ -145,14 +145,14 @@ def main (args : List String) : IO Unit := do
   let result := fun expected bytes =>
     readPlacementResult (Evidence := fun h => { found // found = h })
       (decode expected bytes) read c fleet.wireHistory fleet.scope rule
-  let payload := nativePayload (dispatch b 0)
-  let recover := result (dispatch b 0) payload item key
+  let payload := nativePayload (b.handle 0)
+  let recover := result (b.handle 0) payload item key
   let withheld := fun state => do
     let ⟨o, none⟩ ← recover | throw (IO.userError "premature result")
     check (decide (o.entry = state)) "lost decision without a result"
   let successful := fun held => do
     let ⟨o, some r⟩ ← recover | throw (IO.userError "missing successful result")
-    check (r.index.val == 1 && r.grant.held == held && r.evidence.val == dispatch b 0 &&
+    check (r.index.val == 1 && r.grant.held == held && r.evidence.val == b.handle 0 &&
       (o.views ⟨0, by decide⟩).receipt == some (.recorded .rejected)) "crossed winner or lost refusal"
   let submit := fun (call : ResourceReservedPostgres.Decision.Call) =>
     pool.store.grant call.key call.operation call.request
@@ -174,22 +174,22 @@ def main (args : List String) : IO Unit := do
   check (i.val == 1 && g.held && g.row.call == b && decide (live.entry = .pending (some 0)))
     "wrong assigned alternative"
   withheld (.pending (some 0))
-  let settle ← claim tx c fleet item (dispatch b 0)
+  let settle ← claim tx c fleet item (b.handle 0)
   let .committed ← pool.store.resolve key b.request.claimant 0 (.succeeded payload)
     | throw (IO.userError "missing terminal decision")
   let decided ← inspect
   check (decide (decided.entry = .terminal 0 .succeeded) && decided.winner.any (·.2.held))
     "terminal decision lost charge"
   successful true
-  reject (result (dispatch a 0) payload item key)
-  reject (result (dispatch {b with operation := a.operation} 0) payload item key)
-  reject (result (dispatch b 1) payload item key)
-  reject (result (dispatch b 0) "invalid".toUTF8 item key)
-  reject (result (dispatch b 0) payload {item with ordinal := 9} key)
+  reject (result (a.handle 0) payload item key)
+  reject (result ({b with operation := a.operation}.handle 0) payload item key)
+  reject (result (b.handle 1) payload item key)
+  reject (result (b.handle 0) "invalid".toUTF8 item key)
+  reject (result (b.handle 0) payload {item with ordinal := 9} key)
   let retire := fun (call : ResourceReservedPostgres.Decision.Call) => do
     let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String :=
       ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩
-    check ((← pool.journal.retire call.key dispatch) == .unused && (← pool.store.release call.key 0))
+    check ((← pool.journal.retire ⟨call.key, dispatch⟩) == .unused && (← pool.store.release call.key 0))
       "missing unused settlement"
   settle
   successful false
@@ -219,7 +219,7 @@ def main (args : List String) : IO Unit := do
   let failed ← seen other next
   check (decide (failed.entry = .terminal 0 .failed) &&
     failed.winner.any (fun pair => pair.2.row.call == winner)) "changed racing winner"
-  let ⟨_, none⟩ ← result (dispatch winner 0) payload other next
+  let ⟨_, none⟩ ← result (winner.handle 0) payload other next
     | throw (IO.userError "exposed a result after failure")
   retire winner
   let .grant (.recorded .rejected) ← submit {winner with operation := 99}
@@ -244,7 +244,7 @@ def main (args : List String) : IO Unit := do
   let .grant (.recorded (.granted 1)) ← pool.store.grant child 99 {a.request with expected := some 0}
     | throw (IO.userError "missing superseding grant")
   reject (seen moving child)
-  reject (result (dispatch right 0) payload moving child)
+  reject (result (right.handle 0) payload moving child)
 
   -- Damage each independent source outside the protected writer protocol.
   let slots := "hydra_resource_reserved.slot_grants"
@@ -273,7 +273,7 @@ def main (args : List String) : IO Unit := do
     return response
   let .error (.userError "missing successful placement receipt") ←
       (readPlacementResult (Evidence := fun h => { found // found = h })
-        (decode (dispatch b 0) payload) regress c fleet.wireHistory fleet.scope rule item key).toBaseIO
+        (decode (b.handle 0) payload) regress c fleet.wireHistory fleet.scope rule item key).toBaseIO
     | throw (IO.userError "lost a confirmed success without rejecting the receipt read")
   patch s!"UPDATE {requests} SET state = 'succeeded',
     success_reference = decode('{Sql.encodeBlob payload}', 'hex') {whereKey}"

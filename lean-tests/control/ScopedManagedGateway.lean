@@ -135,7 +135,8 @@ def main (args : List String) : IO Unit := do
     return settings #[a.setObjVal! "remote" (alpha.setObjVal! "managedWarmQueue" updated), b]
   let blank ← change "destination" "pool" " "
   let duplicate ← change "evaluator" "resourceLimits" (toJson (#[⟨"cpu", 1⟩, ⟨"cpu", 1⟩] : Array ResourceReservation.Limit))
-  for (bad, reason) in [(blank, "distinct named resources"), (duplicate, "distinct named resources"),
+  for (bad, reason) in [(blank, "configure a named pool with distinct resources and signed 64-bit limits"),
+      (duplicate, "resource limits require distinct names"),
       (settings #[a, a], "distinct protected histories"),
       (wrongName, "expected one managed route"), (invalidBudget, "positive readiness budget")] do
     IO.FS.writeFile file bad.compress

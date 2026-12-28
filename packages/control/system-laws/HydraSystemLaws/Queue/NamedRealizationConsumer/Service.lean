@@ -28,76 +28,14 @@ import all HydraFoundation.Hex
 /-! Backend-neutral named realization consumer session, poll, and service laws
 parameterized by `Projected.VerifiedClient` and `PreparedRowVisit`. -/
 
-namespace Hydra.Controller.WorkerDispatch.Projected
-
-open Hydra.Controller.NamedRealizationConsumer (Identity Ledger checkedClient verifyObserved)
-open Hydra.Agent
-open Hydra.Agent.Control (DispatchHandle Reply)
-open Hydra.Protocol.WorkerControl
-open Hydra.WP
-
-/-- Every command sent through a `VerifiedClient` verifies the pinned scope
-immediately before passing the scope token to the transport. -/
-public theorem VerifiedClient.observed_scope {id : Identity} {ledger : Ledger id}
-    {verify : Identity → IO Unit} {tr : ScopedTransport} {client : Client}
-    (via : VerifiedClient ledger verify tr client)
-    (h : DispatchHandle) (c : Command) (r : Reply) (s t : World)
-    (call : Sent client h c r s t) :
-    Hydra.Agent.ReservationScope.valid id.scope ∧
-    ∃ u, via.pinnedRead s = .ok (id.history, some id.scope) u ∧
-      (tr.send id.scope h c).toIO u = .ok (.ok r) t := by
-  rw [via.checked] at call
-  unfold Sent at call
-  dsimp only at call
-  rw [Hydra.WP.BaseIO.toIO_eq_ok, Hydra.WP.BaseIO.bind_eq] at call
-  cases hchk : verify id s with
-  | error err w =>
-    simp [Hydra.WP.EIO.toBaseIO_eq_error.mpr hchk, Hydra.WP.BaseIO.pure_eq] at call
-  | ok x u =>
-    cases x
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr hchk] at call
-    obtain ⟨valid, read⟩ := via.route_ok hchk
-    exact ⟨valid, u, read, Hydra.WP.BaseIO.toIO_eq_ok.mpr call⟩
-
-end Hydra.Controller.WorkerDispatch.Projected
-
 namespace Hydra.Controller.NamedRealizationConsumer
 
 open Hydra.Agent Hydra.Completion WorkerDispatch
 open Hydra.WP Std.WP
 
-/-- Match a successful receipt lookup and a separately observed command
-on the recovered handle to the route selected by the original claimant,
-using backend-neutral `PreparedRowVisit` and `Projected.VerifiedClient`. -/
-public theorem recovered_send {K : Type} {P : PreparedRowVisit K}
-    {id : Identity} {ledger : Ledger id}
-    {verify : Identity → IO Unit} {config : P.Config}
-    {connect : Route → ScopedTransport} {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
-    {proposal : Hydra.GrantProposal.Call UInt64 UInt64 String} {grant : Grant}
-    {tr : ScopedTransport} {client : Client} {cmd : Hydra.Protocol.WorkerControl.Command}
-    {reply : Hydra.Agent.Control.Reply} {a b s t : World}
-    (opened : P.openClients config connect = .ok clients)
-    (picked : clients[proposal.request.claimant]? = some tr)
-    (receipt : recover ledger.store.authority proposal a = .ok (.granted grant) b)
-    (via : Projected.VerifiedClient ledger verify tr client)
-    (sent : Sent client grant.handle cmd reply s t) :
-    ∃ route ∈ P.realizationWorkers config, ∃ assignment u,
-      route.claimant = proposal.request.claimant ∧ tr = connect route ∧
-      ledger.store.authority.lookupGrantReceipt proposal.key proposal.operation proposal.request a =
-        .ok (some (.recorded (.granted assignment))) b ∧
-      grant.handle = ⟨proposal.key, ⟨proposal.operation, route.claimant, assignment, proposal.request.descriptor⟩⟩ ∧
-      Hydra.Agent.ReservationScope.valid id.scope ∧
-      via.pinnedRead s = .ok (id.history, some id.scope) u ∧
-      ((connect route).send id.scope grant.handle cmd).toIO u = .ok (.ok reply) t := by
-  have present : proposal.request.claimant ∈ clients :=
-    Std.ExtTreeMap.isSome_getElem?_iff_mem.mp (by simp [picked])
-  obtain ⟨route, member, same⟩ := Array.mem_map.mp ((P.client_keys opened).2 _ |>.mp present)
-  have exactRoute := P.client_at opened member
-  rw [same, picked] at exactRoute
-  cases exactRoute
-  obtain ⟨assignment, lookup, handle⟩ := (recover_iff _ _ _).mp receipt
-  obtain ⟨valid, u, checked, transport⟩ := via.observed_scope _ _ _ _ _ sent
-  exact ⟨route, member, assignment, u, same, rfl, lookup, by rw [same, handle], valid, checked, transport⟩
+/-- The protected comparison determines every coordinate of this attempt. -/
+@[expose] public def PreparedRowVisit.handle {K : Type} (P : PreparedRowVisit K) (row : P.Row) : Control.DispatchHandle :=
+  (P.call row).handle (P.assignment row)
 
 section PollStart
 
@@ -118,7 +56,7 @@ private theorem poll_observed {id : Identity} {ledger : Ledger id} {verify : Ide
     (entry : verify id a = .ok () b)
     (recovered : recover ledger.store.authority call b = .ok (.granted grant) c)
     (same : grant.handle.dispatch.assignment = assignment)
-    (charged : ledger.store.winnerWhileHeld grant.handle.key grant.handle.dispatch c =
+    (charged : ledger.store.winnerWhileHeld grant.handle c =
       .ok (some grant.handle.dispatch) d)
     (verified : verify id d = .ok () e)
     (descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor =
@@ -162,7 +100,7 @@ public theorem poll_ok_iff {id : Identity} {ledger : Ledger id} {verify : Identi
     (entry : verify id a = .ok () b)
     (recovered : recover ledger.store.authority call b = .ok (.granted grant) c)
     (same : grant.handle.dispatch.assignment = assignment)
-    (charged : ledger.store.winnerWhileHeld grant.handle.key grant.handle.dispatch c =
+    (charged : ledger.store.winnerWhileHeld grant.handle c =
       .ok (some grant.handle.dispatch) d)
     (verified : verify id d = .ok () e)
     (descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor =
@@ -201,11 +139,6 @@ local notation "Path" => ReflTransGen GrantRecovery.State.Step
 variable {K : Type} {P : PreparedRowVisit K} {s : P.Scan} {row : P.Row}
     {clients : Std.ExtTreeMap UInt64 ScopedTransport compare} {connect : Route → ScopedTransport}
     {before after : State}
-
-/-- Reconstruct all dispatch coordinates without narrowing a scheduler index. -/
-public def handle (P : PreparedRowVisit K) (row : P.Row) : Control.DispatchHandle :=
-  ⟨(P.call row).key, ⟨(P.call row).operation, (P.call row).request.claimant,
-    P.assignment row, (P.call row).request.descriptor⟩⟩
 
 /-- Shared controller session, ledger, transport, and verification timestamps
 for a held realization row, parametric over a backend-neutral `PreparedRowVisit`
@@ -274,7 +207,7 @@ public structure Visit (P : PreparedRowVisit K) (s : P.Scan)
   /-- The recovered assignment agrees with the held row. -/
   assignment : grant.handle.dispatch.assignment = P.assignment row
   /-- The charged winner read returns that exact dispatch. -/
-  charged : ledger.store.winnerWhileHeld grant.handle.key grant.handle.dispatch heldAt =
+  charged : ledger.store.winnerWhileHeld grant.handle heldAt =
     .ok (some grant.handle.dispatch) checkedAt
   /-- Interpret the outer descriptor and expected output. -/
   descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor = .ok (payload, work)
@@ -325,11 +258,11 @@ public structure Visit.AtCut (v : Visit P s clients row) (before cut after : Sta
 selected scoped transport and the ordinary worker interpreter. -/
 public def Visit.Confirmed (v : Visit P s clients row) (cut : State)
     (connect : Route → ScopedTransport) : Prop :=
-  v.result = .committed ∧ v.grant.handle = handle P row ∧
+  v.result = .committed ∧ v.grant.handle = P.handle row ∧
   v.ledger.store.authority.lookupGrantReceipt (P.call row).key (P.call row).operation (P.call row).request v.readAt =
     .ok (some (.recorded (.granted (P.assignment row)))) v.heldAt ∧
-  v.worker.Report (handle P row) .succeeded .committed cut ∧
-  Grpc.ordinaryControl v.worker ⟨handle P row, .complete v.output⟩ v.requestAt =
+  v.worker.Report (P.handle row) .succeeded .committed cut ∧
+  Grpc.ordinaryControl v.worker ⟨P.handle row, .complete v.output⟩ v.requestAt =
     .ok (.completion (.decided .committed)) v.replied ∧
   v.client.advance v.grant (pure <| Replay.matchesOutput v.work ·) v.bindAt =
     .ok (.ok (.observed (some ⟨.active, some (.ok v.output)⟩) none (some (.decided .committed)))) v.returned ∧
@@ -337,7 +270,7 @@ public def Visit.Confirmed (v : Visit P s clients row) (cut : State)
     route.claimant = (P.call row).request.claimant ∧ v.tr = connect route ∧
     ReservationScope.valid v.id.scope ∧
     v.via.pinnedRead v.sendAt = .ok (v.id.history, some v.id.scope) u ∧
-    ((connect route).send v.id.scope (handle P row) (.complete v.output)).toIO u =
+    ((connect route).send v.id.scope (P.handle row) (.complete v.output)).toIO u =
       .ok (.ok (.completion (.decided .committed))) v.returned
 
 /-- Derive the guard receipt from the protected pending dispatch and worker
@@ -358,9 +291,9 @@ public theorem Visit.confirmed {cut : State} (v : Visit P s clients row)
   have server := Grpc.ordinary_decided result; have sent := v.paired _ server
   have client := active v.bound v.observed v.accepted sent
   obtain ⟨route, mem, a, u, claim, picked, lookup, h, valid, pinned, delivered⟩ :=
-    recovered_send opened v.picked v.recovered v.via sent
-  obtain rfl : a = P.assignment row := by simpa [h] using v.assignment
-  rw [claim] at h; change v.grant.handle = handle P row at h
+    recovered_send (P.client_keys opened).2 (fun _ => P.client_at opened) v.picked v.recovered v.via sent
+  obtain rfl : a = P.assignment row := by simpa [h, Hydra.GrantProposal.Call.handle] using v.assignment
+  change v.grant.handle = P.handle row at h
   refine ⟨⟨commit, h, lookup, h ▸ report, by rwa [← h], client, route, mem, u, claim, picked, valid, pinned, by rwa [← h]⟩, fun last path => ?_⟩
   have kept := terminal report (atCut.later.trans path); rw [h] at kept
   have replay := (recovered_issue v.recovered atCut.reflects reachable).2 last
@@ -379,14 +312,14 @@ public theorem recorded
     (initial : Path GrantRecovery.State.empty (run 0))
     (order : ∀ i, Path (run i) (run (i+1)))
     (auth : P.Authentic s row)
-    (pending : (run 0).pendingDispatch (P.call row).key = some (handle P row).dispatch)
+    (pending : (run 0).pendingDispatch (P.call row).key = some (P.handle row).dispatch)
     (attributed : ∀ i v, visits i v → P.Read s i ∧ row ∈ P.rows s i ∧ available i = true ∧
       ∃ cut, v.AtCut (run i) cut (run (i+1)))
-    (stable : ∀ i, (run i).pendingDispatch (P.call row).key = some (handle P row).dispatch →
-      (¬ ∃ v, visits i v) → (run (i+1)).pendingDispatch (P.call row).key = some (handle P row).dispatch)
-    (service : ∀ᶠ i in atTop, (run i).pendingDispatch (P.call row).key = some (handle P row).dispatch →
+    (stable : ∀ i, (run i).pendingDispatch (P.call row).key = some (P.handle row).dispatch →
+      (¬ ∃ v, visits i v) → (run (i+1)).pendingDispatch (P.call row).key = some (P.handle row).dispatch)
+    (service : ∀ᶠ i in atTop, (run i).pendingDispatch (P.call row).key = some (P.handle row).dispatch →
       P.Read s i → row ∈ P.rows s i → available i = true → ∃ v, visits i v)
-    (opportunities : (∀ i, (run i).pendingDispatch (P.call row).key = some (handle P row).dispatch) →
+    (opportunities : (∀ i, (run i).pendingDispatch (P.call row).key = some (P.handle row).dispatch) →
       (∀ t, available (t+1) = !available t) ∧
       (∃ᶠ i in atTop, ∃ gap left right, gap % 2 = 1 ∧ P.Wins s row i left ∧
         P.Wins s row (i+gap) right ∧ P.Matching s row i gap left right)) :
@@ -399,7 +332,7 @@ public theorem recorded
     induction j, le using Nat.le_induction with | base => exact .refl | succ n _ ih => exact ih.trans (order n)
   have progress : ∃ i v, visits i v := by
     by_contra absent
-    have always (i : Nat) : (run i).pendingDispatch (P.call row).key = some (handle P row).dispatch := by
+    have always (i : Nat) : (run i).pendingDispatch (P.call row).key = some (P.handle row).dispatch := by
       induction i with | zero => exact pending | succ n ih => exact stable n ih (fun visit => absent ⟨n, visit⟩)
     obtain ⟨alt, pairs⟩ := opportunities always
     obtain ⟨i, ⟨read, mem, ready⟩, serve⟩ :=

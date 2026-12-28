@@ -105,14 +105,14 @@ confers no authority, even when the claim committed. -/
 public def Route.journal (route : Route) (call : Call) (source : ClaimSource := .direct) :
     Recovery.Journal UInt64 UInt64 String where
   lineage := some ⟨"hydra_resource_reserved", route.history, route.verify call⟩
-  read k d := do
-    let .permission p ← call route (.permission ⟨k, d⟩) | throw mismatch
+  read h := do
+    let .permission p ← call route (.permission h) | throw mismatch
     return p
-  claim k d := do
-    let .claim c ← call route (source.command ⟨k, d⟩) | throw mismatch
+  claim h := do
+    let .claim c ← call route (source.command h) | throw mismatch
     return c
-  retire k d := do
-    let .retire r ← call route (.retire ⟨k, d⟩) | throw mismatch
+  retire h := do
+    let .retire r ← call route (.retire h) | throw mismatch
     return r
 
 private def Command.handle? : Command → Option DispatchHandle
@@ -125,7 +125,7 @@ private def Command.handle? : Command → Option DispatchHandle
 -- require separate execution evidence and do not use this service.
 private def checkAttempt (journal : Recovery.Journal UInt64 UInt64 String)
     (h : DispatchHandle) (allowUnused : Bool) : IO Unit := do
-  match ← journal.read h.key h.dispatch with
+  match ← journal.read h with
   | .claimed | .retiredClaimed => pure ()
   | .retiredUnused => unless allowUnused do throw (IO.userError "unused launch permission")
   | _ => throw (IO.userError "missing exact launch record")
@@ -149,11 +149,11 @@ public def serve (route : Route) (observe : IO (String × Option String))
         throw (IO.userError "unexpected named authority claimant")
     match command with
     | .verify => return .verified
-    | .permission h => return .permission (← journal.read h.key h.dispatch)
+    | .permission h => return .permission (← journal.read h)
     | .current h => return .current (decide ((← ledger.dispatch h.key) = some h.dispatch))
-    | .claim h => return .claim (← journal.claim h.key h.dispatch)
-    | .claimAt h i => return .claim (← direct.claimAt i h.key h.dispatch)
-    | .retire h => return .retire (← journal.retire h.key h.dispatch)
+    | .claim h => return .claim (← journal.claim h)
+    | .claimAt h i => return .claim (← direct.claimAt i h)
+    | .retire h => return .retire (← journal.retire h)
     | .resolve h decision =>
       checkAttempt journal h false
       return .resolve (← ledger.resolve h.key h.dispatch.claimant h.dispatch.assignment decision)

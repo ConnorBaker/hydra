@@ -82,10 +82,9 @@ public def replace {id : Hydra.Evaluator.JournalAuthority.Id} (decode : Hydra.Ev
   -- An identical concurrent call may already have won after our receipt
   -- lookup. Recover it if any later observation invalidates a fresh attempt.
   let checked ← (do
-    let original : GrantRecovery.Dispatch UInt64 UInt64 String :=
-      ⟨old.operation, old.request.claimant, assignment, old.request.descriptor⟩
-    unless (← store.winnerWhileHeld old.key original) = some original &&
-        (← store.authority.dispatch old.key) = some original do
+    let original := old.handle assignment
+    unless (← store.winnerWhileHeld original) = some original.dispatch &&
+        (← store.authority.dispatch old.key) = some original.dispatch do
       throw "replacement requires the exact charged current predecessor"
     if destination.isNone then
       if exact : prior.authority = id.val then

@@ -1,7 +1,6 @@
 module
 
 public import HydraPlacement.Model
-public import HydraFoundationAlgebras.MealyLog
 import HydraCompletionApi.Reservation
 
 /-!
@@ -24,11 +23,9 @@ variable [DecidableRel authorized] [DecidableRel eligible]
 
 private def replayReservations (state : State Allocation Context)
     (choices : List (Work × Proposal Allocation Claim)) : Option (State Allocation Context) :=
-  Hydra.Semantics.MealyLog.replayOption
-    (fun (_, proposal) st =>
-      let reservation := st.reserve limit charge authorized eligible proposal
-      if reservation.1 then some reservation.2 else none)
-    state choices
+  choices.foldlM (init := state) fun st (_, proposal) =>
+    let reservation := st.reserve limit charge authorized eligible proposal
+    if reservation.1 then some reservation.2 else none
 
 private theorem replayReservations_iff (initial final : State Allocation Context)
     (choices : List (Work × Proposal Allocation Claim)) :
@@ -48,17 +45,17 @@ private theorem replayReservations_iff (initial final : State Allocation Context
     by_cases allowed : initial.admissible limit charge authorized eligible proposal
     · have accepted := (initial.reserve_succeeds_iff limit charge authorized eligible proposal).mpr
         allowed
-      rw [replayReservations, Hydra.Semantics.MealyLog.replayOption_cons]
-      simp only [accepted, ↓reduceIte]
-      rw [show Hydra.Semantics.MealyLog.replayOption _ _ rest =
+      rw [replayReservations, List.foldlM_cons]
+      simp only [accepted, ↓reduceIte, bind, Option.bind]
+      rw [show rest.foldlM _ _ =
           replayReservations limit charge authorized eligible _ rest from rfl,
         ih, initial.reserve_state_of_success limit charge authorized eligible proposal accepted]
       exact ⟨.cons allowed, fun feasible => by cases feasible; assumption⟩
     · have rejected : (initial.reserve limit charge authorized eligible proposal).1 = false :=
         Bool.eq_false_iff.mpr fun accepted => allowed
           ((initial.reserve_succeeds_iff limit charge authorized eligible proposal).mp accepted)
-      rw [replayReservations, Hydra.Semantics.MealyLog.replayOption_cons]
-      simp only [rejected, Bool.false_eq_true, ↓reduceIte, reduceCtorEq, false_iff]
+      rw [replayReservations, List.foldlM_cons]
+      simp only [rejected, Bool.false_eq_true, ↓reduceIte, bind, Option.bind, reduceCtorEq, false_iff]
       intro feasible
       cases feasible
       contradiction

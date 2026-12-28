@@ -13,17 +13,17 @@ open Hydra.Evaluation.Prelaunch
 open Hydra.Evaluator.Journal (Attempt PrelaunchResult)
 open Hydra.Evaluator.Prelaunch (Request encodedOutcome)
 
-variable {before after : History} {answer : PrelaunchResult} {request : Request} {events : List (Option Event)}
+variable {before after : History} {answer : PrelaunchResult} {request : Request}
+  {events : List (Option (AuthorityCall.Event Request (fun _ => PrelaunchResult)))}
 
 /-- Both positive observations and only those observations correspond to
 the exact unused-attempt seal in the history reached by the exchange. -/
 private theorem excluded_iff_stopped
     (trace : (network request).MTr (before, .ready) events (after, .answered answer)) :
-    phase (.answered answer) = .excluded ↔
+    (answer = .created ∨ answer = .replayed) ↔
       after request.attempt = some (.stopped request.source encodedOutcome) := by
   obtain ⟨prior, _, step⟩ := AuthorityCall.delivered_at trace (.inl rfl)
-  rw [show phase (.answered answer) = .excluded ↔ answer = .created ∨ answer = .replayed by cases answer <;> simp [phase],
-    ← (show (perform prior request).1 = answer from congrArg Prod.fst step),
+  rw [← (show (perform prior request).1 = answer from congrArg Prod.fst step),
     ← (show (perform prior request).2 = after from congrArg Prod.snd step)]
   simp only [perform, Function.update_self, prelaunch_won_iff]
 
@@ -31,7 +31,7 @@ private theorem excluded_iff_stopped
 acquire launch permission. The matching Start observes an existing binding. -/
 public theorem confirmed_fences_start
     (trace : (network request).MTr (before, .ready) events (after, .answered answer))
-    (confirmed : phase (.answered answer) = .excluded)
+    (confirmed : answer = .created ∨ answer = .replayed)
     {recovered : History} (covered : Preserves after recovered) :
     (begin (recovered request.attempt) request.source).1 = .replayed ∧
       ∀ source, (begin (recovered request.attempt) source).1 ≠ .created := by
@@ -44,7 +44,7 @@ public theorem lost_reply_replayed (request : Request) (before recovered : Histo
     (unused : before request.attempt = none)
     (covered : Preserves (perform before request).2 recovered) :
     perform recovered request = (.replayed, recovered) ∧
-    ∃ events : List (Option Event),
+    ∃ events : List (Option (AuthorityCall.Event Request (fun _ => PrelaunchResult))),
       events.filterMap id = [.call request, .cut request, .call request, .response request .replayed] ∧
       (network request).MTr (before, .ready) events (recovered, .answered .replayed) := by
   have created : perform before request = (.created, (perform before request).2) := by simp [perform, unused, prelaunch]
@@ -53,6 +53,34 @@ public theorem lost_reply_replayed (request : Request) (before recovered : Histo
   have repeated : perform recovered request = (.replayed, recovered) := by
     simp only [perform, recorded, prelaunch, and_self, ↓reduceIte]; rw [← recorded, Function.update_eq_self]
   exact ⟨repeated, AuthorityCall.recovered_reply_trace before _ recovered _ _ created covered repeated⟩
+
+/-- The same visible cut can precede application. An ordinary Start for the
+same source may then acquire launch permission; retry observes occupancy,
+not a replayed exclusion. -/
+public theorem cut_before_start_wins (request : Request) (before : History)
+    (unused : before request.attempt = none) :
+    let started := begin (before request.attempt) request.source
+    let recovered := Function.update before request.attempt started.2
+    started.1 = .created ∧ perform recovered request = (.occupied, recovered) ∧
+    ∃ events : List (Option (AuthorityCall.Event Request (fun _ => PrelaunchResult))),
+      events.filterMap id = [.call request, .cut request, .call request, .response request .occupied] ∧
+      (network request).MTr (before, .ready) events (recovered, .answered .occupied) := by
+  intro started recovered
+  have covered : Preserves before recovered := by
+    intro attempt
+    by_cases same : attempt = request.attempt
+    · subst attempt; rw [show recovered request.attempt = started.2 from Function.update_self ..]
+      exact begin_extends (before request.attempt) request.source
+    · rw [show recovered attempt = before attempt from Function.update_of_ne same ..]
+      exact fun _ h => h
+  have won : recovered request.attempt = some (.producer request.source) := by
+    simp [recovered, started, unused, begin]
+  have retry : perform recovered request = (.occupied, recovered) := by
+    simp only [perform, won, prelaunch, ↓reduceIte]; rw [← won, Function.update_eq_self]
+  refine ⟨(begin_created_iff ..).mpr unused, retry,
+    [some (.call request), some (.cut request), none, some (.call request), none,
+      some (.response request .occupied)], rfl, ?_⟩
+  exact AuthorityCall.interrupted_retry_trace covered retry
 
 end Hydra.Protocol.EvaluationPrelaunch
 

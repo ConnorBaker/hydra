@@ -2,7 +2,7 @@ import Plausible
 import Lean.Data.Json
 import HydraFoundation.Hex
 import HydraFoundation.Distinct
-import HydraFoundation.Config
+import HydraFoundation.Config.Derive
 import HydraFoundation.Cli
 
 /-! Randomized `Plausible` property checks for `HydraFoundation` core primitives:
@@ -50,6 +50,44 @@ private instance {ε α : Type} [Plausible.Shrinkable ε] [Plausible.Shrinkable 
   shrink
     | .ok a => (Plausible.Shrinkable.shrink a).map .ok
     | .error e => (Plausible.Shrinkable.shrink e).map .error
+
+-- Skipping `<*` on a successful key check does not change the diagnostics.
+example {α : Type} (obj : JsonObj) (keys : Array String) (fields : Validate String α) :
+    checkClosed obj keys fields =
+      (fields <* checkFields obj keys (fun key => s!"unknown field `{key}`")) := by
+  unfold checkClosed
+  cases checkFields obj keys (fun key => s!"unknown field `{key}`") <;> cases fields <;> rfl
+
+-- Closed wire objects retain declaration-order errors before sorted unknown keys.
+private structure WireInput where
+  path : System.FilePath
+  name : String
+  flag : Bool := true
+  deriving BEq, ClosedFromJson
+
+private def wire := parseJson (α := WireInput)
+
+#guard wire r#"{"path":"db","name":"n"}"# == .ok ⟨"db", "n", true⟩
+#guard wire r#"{"flag":false,"path":"db","name":"n"}"# == .ok ⟨"db", "n", false⟩
+#guard wire r#"{"flag":null,"z":0,"path":"","a":null}"# == .error
+  ("field `path`: expected non-empty NUL-free file path; missing required field `name`; " ++
+   "field `flag`: Bool expected; unknown field `a`; unknown field `z`")
+#guard wire r#"{"path":"a\u0000b","name":"n"}"# == .error
+  "field `path`: expected non-empty NUL-free file path"
+#guard wire r#"{"path":"db","name":"n","name":"m"}"# == .error "offset 30: duplicate object key \"name\""
+#guard wire "{" == .error "offset 1: unexpected end of input"
+
+-- Never reduce a domain type to String and bypass its checks.
+def DomainName := String
+private instance : Lean.FromJson DomainName where
+  fromJson? _ := .error "domain check required"
+
+structure DomainWire where
+  name : DomainName
+
+/-- error: cannot derive ClosedFromJson for `DomainWire`: unsupported field `name` of type DomainName -/
+#guard_msgs in
+deriving instance ClosedFromJson for DomainWire
 
 private def expectedNBranches (branches : List (Except String Nat)) :
     Validate String (Array Nat) :=
@@ -123,6 +161,19 @@ public def main : IO Unit := do
 
   checkProp "list_allDistinctBy_mod_iff_nodup_map"
     (∀ xs : List Nat, xs.allDistinctBy (· % 7) == decide (xs.map (· % 7)).Nodup)
+
+  checkProp "array_lookup_first_for_any_probe_count"
+    (∀ (xs : Array Nat) (k : Nat),
+      let bucket := fun x : Nat => x % 7
+      [0, 1, 16, 17, xs.size].all fun count =>
+        (xs.lookupByKey bucket count).get k == xs.find? (fun x => bucket x == k))
+
+  -- A prefix hit wins after forcing the suffix, even with a duplicate on
+  -- each side of the sparse boundary. Cover a suffix hit and a miss too.
+  let rows := (Array.range 96).push 1
+  let index := rows.lookupByKey (· % 87) 17
+  unless index.get 80 == some 80 && index.get 1 == some 1 && (index.get 90).isNone do
+    throw (IO.userError "sparse lookup lost first occurrence")
 
   -- HydraFoundation.Config.Validate
   checkProp "validate_seq_accumulates_pair"

@@ -30,7 +30,7 @@ namespace Hydra.Controller.ReportMaterialization.Streaming
 open Hydra.Completion (Key)
 open Hydra.Controller.RealizationHandoff (Registry)
 open Hydra.Controller.NamedEvaluationMaterialization (Rule selectedOutputs Answer Item mem_selectedOutputs_iff)
-open Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix (Offers offers_iff advance)
+open Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix (Offers offers_iff)
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt ReportAt)
 open Hydra.Evaluator.Remote.PageHistory (Snapshot Applied)
@@ -141,16 +141,14 @@ private theorem unanswered_offer :
   change [⟨prior.cursor.next, event⟩] = earlier ++ row :: later at split
   rcases List.append_eq_singleton_iff.mp split.symm with ⟨rfl, h⟩ | ⟨_, h⟩
   · cases h; obtain rfl : (prior.table, ([] : List (Item Evidence))) = z := Option.some.inj previous
-    refine ⟨index.symm, ?_⟩; unfold appendRow at appended
-    cases sel : Core.selectRow observeJob prior.cursor.attempt prior.table ⟨prior.cursor.next, interpret event⟩ with
-    | error => simp [sel, Except.toOption] at appended
-    | ok val =>
-      obtain ⟨_, selected⟩ := val; simp [sel, Except.toOption] at appended
-      cases selected with
-      | none => simp [requests] at appended
-      | some citation =>
-        obtain ⟨output, mem, eq⟩ := List.mem_map.mp (by rw [appended.2]; simp : item ∈ requests (choose rules) make (some citation))
-        exact ⟨citation, output, ⟨_, sel⟩, Array.mem_toList_iff.mp mem, eq.symm⟩
+    obtain ⟨selected, sel, items⟩ := appendRow_success appended
+    dsimp only [List.nil_append] at items
+    have mem : item ∈ requests (choose rules) make selected := by rw [← items]; simp
+    cases selected with
+    | none => contradiction
+    | some citation =>
+      obtain ⟨output, chosen, eq⟩ := List.mem_map.mp mem
+      exact ⟨index.symm, citation, output, ⟨_, sel⟩, Array.mem_toList_iff.mp chosen, eq.symm⟩
   · contradiction
 
 section
@@ -253,24 +251,18 @@ private theorem intents_append (events : List Event) (event : Event) :
 
 variable {attempt source rules make}
 private theorem first_row {prior next : Table} {event : Event} {selected : Option Citation}
-    {events : List Event} (phase : prior.phase = .open) (input : prior.source = source)
+    {events : List Event} (input : prior.source = source)
     (domain : ∀ n, prior.reports[n]? = none ↔ ∀ e ∈ events, e.1.name ≠ n)
-    (ok : Core.selectRow observeJob attempt prior ⟨events.length, interpret event⟩ = .ok (next, selected)) :
+    (ok : Core.selectRow observeJob attempt prior ⟨events.length, interpret event⟩ = (next, .ok selected)) :
     requests (choose rules) make selected = firstRow attempt source rules make events event := by
   have seen : events.any (fun e => e.1.name == event.1.name) = false ↔ prior.reports[event.1.name]? = none := by
     rw [domain]; simp
-  unfold firstRow; cases sel : selected with
-  | some c =>
-    rw [sel] at ok
-    obtain ⟨_, absent, _, good, cited⟩ := (Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix.cited_iff ..).mp ⟨next, ok⟩
-    simp only [interpret] at absent good cited
-    rw [seen.mpr absent, cited, good, input]; rfl
-  | none =>
-    rw [sel] at ok
-    by_cases new : prior.reports[event.1.name]? = none
-    · rw [seen.mpr new]; simp [Core.selectRow, interpret, Ingestion.ReportTable.offer, phase, new, Hydra.Evaluation.Phase.offerDisposition] at ok
-      cases h : event.1.result <;> simp_all [Except.toOption, requests]
-    · simp [Bool.eq_true_of_not_eq_false (mt seen.mp new), requests]
+  unfold interpret at ok
+  obtain ⟨_, _, _, _, cited⟩ := selectRow_success ok
+  unfold firstRow; rw [cited, input]
+  by_cases fresh : prior.reports[event.1.name]? = none
+  · rw [seen.mpr fresh, ite_eq_left fresh]; cases event.1.result <;> rfl
+  · rw [Bool.eq_true_of_not_eq_false (mt seen.mp fresh), ite_eq_right fresh]; rfl
 
 /-- A completed local checkpoint sequence. Each gate either returned
 normally or skipped an empty batch. Consumption starts at ordinal zero. The predicate
@@ -306,7 +298,8 @@ variable {encode : Hydra.Evaluation.InputObservation Id Input Provenance → Byt
 classifying each exact answer in ordinal order. -/
 @[expose] public def rebuild (attempt : Attempt) (source : InputView) (events : List Event) : Option Table :=
   events.zipIdx.foldlM (fun table pair =>
-    (Core.selectRow observeJob attempt table ⟨pair.2, pair.1.1.name, pair.1.1.result⟩).toOption.map Prod.fst)
+    let (next, result) := Core.selectRow observeJob attempt table ⟨pair.2, pair.1.1.name, pair.1.1.result⟩
+    result.toOption.map (fun _ => next))
     (Ingestion.ReportTable.initial source)
 
 /-- What a successful run preserves about the received reports and
@@ -372,20 +365,18 @@ private theorem extend {start : Hydra.AuthorityPromotion.State ByteArray} {raw :
   simp only [List.foldlM_cons, List.foldlM_nil, bind_pure] at folded
   change appendRow interpret observeJob state.cursor.attempt (choose rules) make (state.table, [])
     ⟨state.cursor.next, event⟩ = some (table, page.registrations.toList.map Prod.fst) at folded
-  rw [index, before.attemptEq] at folded; unfold appendRow at folded
-  cases selected : Core.selectRow observeJob attempt state.table ⟨events.length, interpret event⟩ with
-  | error => simp [selected, Except.toOption] at folded
-  | ok val =>
-    obtain ⟨_, _⟩ := val; simp [selected, Except.toOption] at folded
-    obtain ⟨rfl, items⟩ := folded; obtain ⟨phase, input, _⟩ := advance selected before.phase []
-    refine ⟨by simp [before.decoded, decoded], ?_, by simp [before.length], cursor ▸ before.attemptEq,
-      cursor ▸ before.binding, by simp [cursor, before.received], by rw [cursor],
-      by rw [applied, input, before.input], applied ▸ phase, ?_, ?_,
-      fun p hp => (List.mem_append.mp hp).elim (before.receipts p) (rounds_returned rounds p)⟩
-    · have prior := before.rebuilt; unfold rebuild at prior ⊢
-      rw [List.zipIdx_append, List.foldlM_append, prior, applied]; unfold interpret at selected; simp [selected, Except.toOption]
-    · intro n; rw [applied, (advance selected before.phase n).2.2, before.domain]; simp [interpret]; grind
-    · rw [List.map_append, before.order, intents_append, ← items, first_row before.phase before.input before.domain selected]
+  rw [index, before.attemptEq] at folded
+  obtain ⟨_, selected, items⟩ := appendRow_success folded
+  dsimp only [List.nil_append] at selected items
+  obtain ⟨_, phase, input, lookup, _⟩ := selectRow_success selected
+  refine ⟨by simp [before.decoded, decoded], ?_, by simp [before.length], cursor ▸ before.attemptEq,
+    cursor ▸ before.binding, by simp [cursor, before.received], by rw [cursor],
+    by rw [applied, input, before.input], applied ▸ phase, ?_, ?_,
+    fun p hp => (List.mem_append.mp hp).elim (before.receipts p) (rounds_returned rounds p)⟩
+  · have prior := before.rebuilt; unfold rebuild at prior ⊢
+    rw [List.zipIdx_append, List.foldlM_append, prior, applied]; unfold interpret at selected; simp [selected, Except.toOption]
+  · intro n; rw [applied, lookup, Option.or_eq_none_iff, before.domain]; simp [interpret]; grind
+  · rw [List.map_append, before.order, intents_append, items, first_row before.input before.domain selected]
 
 /-- Apply the real poll, classifier, receipt loop and notification
 gate repeatedly. Recover the full checkpoint and ordered intent sequence. -/
@@ -468,23 +459,15 @@ private theorem first_answer {table : Table}
     cases before : rebuild attempt source prior with
     | none => unfold rebuild at before; simp [before] at classified
     | some prev =>
-      obtain ⟨phase, lookup⟩ := ih before; unfold rebuild at before
+      obtain ⟨_, earlier⟩ := ih before; unfold rebuild at before
       simp only [before, Option.bind_eq_bind, Option.bind_some, List.zipIdx_singleton, List.foldlM_cons, List.foldlM_nil, Nat.zero_add] at classified
-      cases priorRow : prev.reports[event.1.name]? with
-      | none =>
-        simp [Core.selectRow, Ingestion.ReportTable.offer, phase, priorRow, Hydra.Evaluation.Phase.offerDisposition, Except.toOption] at classified
-        subst table; refine ⟨rfl, ?_⟩
-        by_cases same : event.1.name = name
-        · subst name; rw [priorRow] at lookup; simp [List.find?_append, Option.map_eq_none_iff.mp lookup.symm]
-        · simp [Std.HashMap.getElem?_insert, same, lookup, List.find?_append]
-      | some old =>
-        have eq : table = prev := by
-          cases old <;> cases answer : event.1.result <;>
-            simp [Core.selectRow, Ingestion.ReportTable.offer, phase, priorRow, answer, Hydra.Evaluation.Phase.offerDisposition, Except.toOption] at classified <;>
-            split_ifs at classified <;> simp_all
-        subst table; refine ⟨phase, ?_⟩
-        by_cases same : event.1.name = name <;> [subst name; simp [same, lookup, List.find?_append]]
-        rw [priorRow] at lookup; cases found : prior.find? (fun e => e.1.name == event.1.name) <;> simp_all [List.find?_append]
+      generalize step : Core.selectRow observeJob attempt prev ⟨prior.length, event.1.name, event.1.result⟩ = result
+      obtain ⟨next, _ | result⟩ := result
+      · simp [step, Except.toOption] at classified
+      · simp [step, Except.toOption] at classified; subst table
+        obtain ⟨_, phase, _, lookup, _⟩ := selectRow_success step
+        refine ⟨phase, ?_⟩; rw [lookup, earlier, List.find?_append, Option.map_or]
+        by_cases same : event.1.name = name <;> simp [same]
 
 open Hydra.Controller.PositiveDiscovery (firstOrdinal check)
 

@@ -27,13 +27,13 @@ public def retry (directory nix : System.FilePath) (profile : ProvisionedScope)
   boundary.requireLedger ledger
   unless ← (directory / "inputs").isDir do return .missing
   let (registry, authority) ← localRegistry directory nix profile.launch
-  let key := s!"{cursor.key.request}-{cursor.key.generation}-{cursor.assignment}"
+  let key := cursor.occurrence
   let some (bytes, root) ← registry.tryReadSingleAttachment key | return .missing
   let json ← IO.ofExcept (Json.parse bytes)
   let operation ← IO.ofExcept (json.getObjValAs? UInt64 "operation")
   let descriptor ← IO.ofExcept (json.getObjValAs? String "descriptor")
   let h : DispatchHandle := ⟨cursor.key, operation, route.claimant, cursor.assignment, descriptor⟩
-  let id := boundary.identity ⟨h.key, h.dispatch⟩
+  let id := boundary.identity h
   unless id.occurrence == key && encode route.history route.scope id h == bytes do return .mismatch
   let ⟨expected, _⟩ ← IO.ofExcept (resolve profile.launch (← IO.ofExcept (work h)))
   unless root.path == expected.derivationPath do return .mismatch

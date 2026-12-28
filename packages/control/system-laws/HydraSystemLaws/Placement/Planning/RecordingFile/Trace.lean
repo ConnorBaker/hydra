@@ -88,9 +88,8 @@ public theorem changed_trace
   obtain ⟨before, u, first, rest⟩ := EIO.bind_ok run
   split at rest; swap; · cases (EIO.pure_ok rest).1; contradiction
   rename_i accepted
-  obtain ⟨reply, v, planned, rest⟩ := EIO.bind_ok rest
-  obtain ⟨_, w, verified, rest⟩ := EIO.bind_ok rest
-  obtain ⟨after, _, last, rest⟩ := EIO.bind_ok rest
+  peel_eio at rest
+  obtain ⟨reply, v, planned, _, w, verified, after, _, last, rest⟩ := rest
   split at rest; swap; · cases (EIO.pure_ok rest).1; contradiction
   rename_i confirmed
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
@@ -241,41 +240,22 @@ public theorem changed_manifest
 
 /-- One successful text read and JSON decode per listed file, in order.
 Even a repeated path is read again. The contents can change between reads. -/
-public inductive Reads {α : Type} [FromJson α] :
-    List System.FilePath → World → List α → World → Prop where
-  /-- No remaining paths or records, with the state unchanged. -/
-  | nil (s : World) : Reads [] s [] s
-  /-- Decode the file contents and continue from the state after the read. -/
-  | cons {path paths text} {x : α} {xs} {s u t : World}
-      (read : IO.FS.readFile path s = .ok text u)
-      (decode : (Json.parse text >>= fromJson?) = .ok x)
-      (rest : Reads paths u xs t) : Reads (path :: paths) s (x :: xs) t
+@[expose] public def Reads {α : Type} [FromJson α] :
+    List System.FilePath → World → List α → World → Prop :=
+  Traversal fun path s x t => ∃ text, IO.FS.readFile path s = .ok text t ∧
+    (Json.parse text >>= fromJson?) = .ok x
 
 private def load {α β : Type} [FromJson β] (path : α → System.FilePath) (x : α) : IO β := do
   IO.ofExcept (Json.parse (← IO.FS.readFile (path x)) >>= fromJson?)
 
-private theorem scan {α β : Type} [FromJson β] {path : α → System.FilePath}
-    {input : Array α} {acc out : Array β} {i : Nat} {s t : World}
-    (read : Array.mapM.map (load path) input i acc s = .ok out t) :
-    ∃ rows, out.toList = acc.toList ++ rows ∧ Reads ((input.toList.drop i).map path) s rows t := by
-  rw [Array.mapM.map] at read
-  split at read
-  · rename_i lt
-    obtain ⟨x, u, one, rest⟩ := EIO.bind_ok read; unfold load at one
-    obtain ⟨text, v, got, decoded⟩ := EIO.bind_ok one; obtain ⟨ok, rfl⟩ := IO.ofExcept_ok decoded
-    obtain ⟨rows, eq, loaded⟩ := scan rest
-    rw [List.drop_eq_getElem_cons (show i < input.toList.length by simpa using lt)]
-    exact ⟨x :: rows, by simpa using eq, by simpa using Reads.cons got ok loaded⟩
-  · rename_i done
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok read
-    rw [List.drop_eq_nil_of_le (by simpa using Nat.le_of_not_gt done)]
-    exact ⟨[], by simp, .nil _⟩
-termination_by input.size - i
-
 private theorem files {α β : Type} [FromJson β] {path : α → System.FilePath}
     {input : Array α} {out : Array β} (read : input.mapM (load path) s = .ok out t) :
     Reads (input.toList.map path) s out.toList t := by
-  unfold Array.mapM at read; obtain ⟨rows, eq, got⟩ := scan read; simpa [eq] using got
+  have mapped : (input.toList.map path).mapM (load id) s = .ok out.toList t := by
+    rw [List.mapM_map, ← Array.toList_mapM]
+    exact EIO.map_of_ok _ read
+  refine (List.mapM_ok_iff (f := load id) ?_).mp mapped
+  intro x u y v; exact IO.bind_ofExcept_ok_iff
 
 open Usage.PhaseRecording
 
@@ -287,19 +267,17 @@ public def Selected (offers : Array RecordingForecast.Offer) (rows : Array Recor
 
 private theorem projected {config : RecordingForecast.Config} {rows : Array Recording}
     {now : Nat} {feed : RecordingForecast.Report}
-    (project : RecordingForecast.project config rows now = .ok feed)
+    (project : RecordingForecast.project config (byCitation rows) now = .ok feed)
     (used : feed.report.resources ≠ #[]) :
     feed.cutMs = config.cutMs ∧ Selected config.offers rows config.cutMs := by
   constructor
   · unfold RecordingForecast.project at project
-    obtain ⟨_, _, loop⟩ := RecordingForecast.bind_ok project
-    obtain ⟨_, _, finish⟩ := RecordingForecast.bind_ok loop
-    obtain ⟨_, _, final⟩ := RecordingForecast.bind_ok finish
-    dsimp only at final; split at final
-    · cases final; rfl
-    · obtain ⟨_, _, ret⟩ := RecordingForecast.bind_ok final; cases ret; rfl
+    obtain ⟨_, _, setup⟩ := RecordingForecast.bind_ok project
+    obtain ⟨_, _, grid⟩ := RecordingForecast.bind_ok setup
+    obtain ⟨_, _, ret⟩ := RecordingForecast.bind_ok grid
+    cases ret; rfl
   · intro o mem
-    cases chosen : o.selection.select rows config.cutMs with
+    cases chosen : o.selection.select (byCitation rows) config.cutMs with
     | error => exact (used (RecordingForecast.project_missing mem chosen project).1).elim
     | ok r => exact ⟨r, select_ok_iff.mp chosen⟩
 
@@ -312,23 +290,10 @@ public def Metered (raw : Json) (paths : Array System.FilePath)
 private theorem unchanged {α β : Type} {xs : Array α} {init out : β}
     {step : α → β → IO (ForInStep β)} (done : forIn xs init step s = .ok out t)
     (each : ∀ a b u v next, step a b u = .ok next v → u = v) : s = t := by
-  change Array.forIn'.loop xs (fun a _ => step a) xs.size (Nat.le_refl _) init s = _ at done
-  suffices ∀ n (le : n ≤ xs.size) (acc : β),
-      Array.forIn'.loop xs (fun a _ => step a) n le acc s = .ok out t → s = t from this _ _ init done
-  clear done init; intro n le init done
-  induction n generalizing init with
-  | zero => exact (EIO.pure_ok done).2
-  | succ i ih =>
-    rw [Array.forIn'.loop] at done
-    obtain ⟨next, u, call, more⟩ := EIO.bind_ok done
-    cases each _ _ _ _ _ call
-    cases next with
-    | done => exact (EIO.pure_ok more).2
-    | yield => exact ih _ _ more
-
-private theorem Reads.length_eq {α} [FromJson α] {paths} {xs : List α} (r : Reads paths s xs t) :
-    paths.length = xs.length := by
-  induction r <;> simp_all
+  exact Array.forIn_EIO_ok_inv xs init step (fun _ u => s = u) (fun _ u => s = u) rfl
+    (fun x _ b n u v h run => h.trans (each x b u v (.yield n) run))
+    (fun x _ b n u v h run => h.trans (each x b u v (.done n) run))
+    (fun _ _ h => h) done
 
 private theorem uncons {α} (xs : Subarray α) (h : xs.toList ≠ []) :
     ∃ x rest, Std.Stream.next? xs = some (x, rest) ∧ xs.toList = x :: rest.toList := by
@@ -408,7 +373,7 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
       Reads paths.toList s rows.toList y ∧
       Reads (policies.toList.map (·.sample)) y pairs.toList z ∧
       clock z = .ok feed.cutMs t ∧
-      RecordingForecast.project cfg rows feed.cutMs = .ok feed ∧
+      RecordingForecast.project cfg (byCitation rows) feed.cutMs = .ok feed ∧
       Selected cfg.offers rows feed.cutMs := by
   unfold Baseline.generate at done
   obtain ⟨fields, _, initial, done⟩ := EIO.bind_ok done; obtain ⟨_, rfl⟩ := IO.ofExcept_ok initial
@@ -419,16 +384,14 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
     rw [hBase] at done
     obtain ⟨_, _, step, done⟩ := EIO.bind_ok done; obtain ⟨_, rfl⟩ := IO.ofExcept_ok step
     split at done; · exact (EIO.throw_bind_ok_absurd done).elim
-    obtain ⟨_, _, budgets, done⟩ := EIO.bind_ok done; obtain ⟨_, rfl⟩ := IO.ofExcept_ok budgets
-    obtain ⟨_, _, loop, done⟩ := EIO.bind_ok done
+    peel_eio at done
+    obtain ⟨_, _, _, _, loop, manifest, decoded, rows, y, got, pairs, z, meters,
+      cut, w, read, state, applied, out⟩ := done
     cases unchanged loop fun _ _ _ _ _ step => by
       obtain ⟨_, _, valid, checked⟩ := EIO.bind_ok step; obtain ⟨_, rfl⟩ := IO.ofExcept_ok valid
       split at checked <;> [exact (EIO.throw_bind_ok_absurd checked).elim; exact (EIO.pure_ok checked).2]
-    obtain ⟨manifest, _, decode, done⟩ := EIO.bind_ok done; obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok decode
-    obtain ⟨rows, y, got, done⟩ := EIO.bind_ok done; obtain ⟨pairs, z, meters, done⟩ := EIO.bind_ok done
-    obtain ⟨cut, w, read, done⟩ := EIO.bind_ok done; obtain ⟨state, _, applied, final⟩ := EIO.bind_ok done
     have loaded := files (path := Baseline.FilePolicy.sample) meters
-    have count : manifest.baseline.bindings.size = pairs.size := by simpa using loaded.length_eq
+    have count : manifest.baseline.bindings.size = pairs.size := by simpa using Traversal.length_eq loaded
     rw [← Array.forIn_toList] at applied
     have stream : (Std.ToStream.toStream pairs : Subarray Baseline.Pair).toList = pairs.toList := by
       simp [Std.ToStream.toStream, Std.Rii.Sliceable.mkSlice, Subarray.toList_eq_drop_take]
@@ -438,7 +401,7 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
         cases h : Baseline.bindAt cut policy.toPolicy pair <;> rw [h] at step
         · exact (EIO.throw_bind_ok_absurd step).elim
         · obtain ⟨rfl, rfl⟩ := EIO.pure_ok step; exact ⟨rfl, _, rfl, rfl⟩
-    obtain ⟨out, rfl⟩ := IO.ofExcept_ok final; unfold HeldLoad.project at out
+    unfold HeldLoad.project at out
     obtain ⟨same, valid⟩ := projected out used; change feed.cutMs = cut at same; rw [same]
     exact ⟨_, _, _, rows, pairs, y, z, ⟨⟨manifest, decoded, rfl, rfl, rfl⟩, count,
       ⟨⟨manifest.history, ⟨manifest.snapshotId, cut, cut, manifest.validUntilMs, state.1⟩,
@@ -469,7 +432,7 @@ public theorem Generated.reads {raw : Json} {feed : RecordingForecast.Report} {a
             (y : World) (now : Std.Time.Timestamp) (z : World),
           fromJson? raw = .ok config ∧ Reads config.recordings.toList s rows.toList y ∧
           Std.Time.Timestamp.now y = .ok now z ∧
-          RecordingForecast.project config rows now.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
+          RecordingForecast.project config (byCitation rows) now.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
           clock z = .ok acquired t ∧ feed.cutMs = config.cutMs ∧ Selected config.offers rows config.cutMs := by
   obtain ⟨obj, source, call⟩ := generated; refine ⟨obj, source, ?_⟩
   split at call <;> rename_i route

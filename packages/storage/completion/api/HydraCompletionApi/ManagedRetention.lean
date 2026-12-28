@@ -1,6 +1,7 @@
 module
 
-public import HydraCompletionApi.Evidence
+public import HydraCompletionApi.DispatchHandle
+public import HydraCompletionApi.Store
 
 /-!
 A completion and the lifetime of its retained publication answer different
@@ -69,9 +70,9 @@ end markers survive restart. Calling an operation that ends a hold requires
 positive evidence the named consumer's use has stopped. -/
 public structure Authority (OperationId Claimant Descriptor Reference : Type) where
   /-- Guarded history for the same authority that stages references. -/
-  completion : EvidenceStore OperationId Claimant Descriptor Reference
+  completion : RecoverableStore OperationId Claimant Descriptor (Evidenced.Decision Reference)
   /-- Register an immutable preparation under its original exact dispatch. -/
-  stage : Key → GrantRecovery.Dispatch OperationId Claimant Descriptor → Reference → IO Staging
+  stage : Agent.ExecutionAuthority.Handle OperationId Claimant Descriptor → Reference → IO Staging
   /-- Record positive live retention evidence for a staged reference. The
   verifying bridge checks the exact backend reference before confirming it.
   False means the reference is unknown or has closed. -/

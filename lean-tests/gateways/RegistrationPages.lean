@@ -567,7 +567,7 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
   sql "UPDATE hydra_queue_report_policy SET binding = X'00';"
   refused (discard <| observe)
   refused (discard <| cursor.advance "changed")
-  refused (discard <| reader.readRound cursor 1)
+  refused (discard <| reader.readRound 1 cursor.after)
   refused (discard <| reader.position grant)
   refused (discard <| reader.prior grant first)
   expect (← reader.readback grant start first none).isNone "matched a page under a different policy"
@@ -578,7 +578,7 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
     UPDATE hydra_resource_reserved_lineage SET identity = randomblob(32);"
   refused (discard <| observe)
   refused (discard <| cursor.advance "foreign")
-  refused (discard <| reader.readRound cursor 1)
+  refused (discard <| reader.readRound 1 cursor.after)
   refused (discard <| reader.position grant)
   refused (discard <| reader.prior grant first)
   refused (discard <| reader.readback grant start first none)
@@ -885,7 +885,7 @@ private def jointBridge (c : JointRealizationConsumer.Config) (key : Key) (path 
   hold ()
   restore "DELETE FROM hydra_joint_source;"
   restore "DELETE FROM hydra_joint_children;"
-  let owner := NamedDemand.subject ("hydra_reserved_evidenced", target.history) target.boundary h
+  let owner : NamedDemand.Subject := ⟨h, ("hydra_reserved_evidenced", target.history), target.boundary⟩
   let rows : List NamedDemand.Row := [⟨"dev", path, "dev", 4⟩, ⟨"out", path, "out", 7⟩]
   let r := (toJson (owner, rows)).compress.toUTF8
   let op := s!"joint-{target.history}-{key.request}-{key.generation}"
@@ -1113,7 +1113,7 @@ private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
     return (journal, ← observe)
   let visit := fun (expected : UInt64) => do
     let (journal, cursor) ← reopen
-    let (rows, token) ← journal.readRound cursor 1
+    let (rows, token) ← journal.readRound 1 cursor.after
     let #[row] := rows | throw (IO.userError "expected one report grant")
     expect (row.call.key.request == expected)
       s!"expected report grant {expected}, got {row.call.key.request}"
@@ -1131,13 +1131,13 @@ private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
     return row
   let (journal, stale) ← reopen
   for limit in [0, 33] do
-    let .error _ ← (journal.readRound stale limit).toBaseIO
+    let .error _ ← (journal.readRound limit stale.after).toBaseIO
       | throw (IO.userError s!"accepted report page size {limit} on an empty ledger")
-  let (#[], none) ← journal.readRound stale 1
+  let (#[], none) ← journal.readRound 1 stale.after
     | throw (IO.userError "empty ledger moved the report sweep")
   grant 1
   grant 2
-  let (#[preview], some token) ← journal.readRound stale 1
+  let (#[preview], some token) ← journal.readRound 1 stale.after
     | throw (IO.userError "missing initial report page")
   expect (preview.call.key.request == 1) "the report sweep started out of order"
   let first ← visit 1

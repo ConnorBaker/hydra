@@ -12,7 +12,7 @@ namespace Hydra.Agent.RecoveryPostgres.Routing
 open Lean (FromJson ToJson)
 open Hydra.Completion
 open Hydra.Completion.Promotion (Route)
-open Hydra.Completion.GrantRecovery (Dispatch)
+open Control (DispatchHandle)
 open Hydra.Agent.Recovery (ManagedPermission)
 
 /-- One deployment binding from a route's writer identity to libpq. -/
@@ -89,9 +89,8 @@ public def detachedEvidence (target : Target) (pool : String) (slots : UInt64)
   detachedEvidenceWith (target.launchAuthority target.locate) pool slots origin
 
 /-- Confirm an exact launch claim through the resolved route and bound pool. -/
-public def readClaim (target : Target) (pool : String) (slots : UInt64) (key : Key)
-    (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) :=
-  RecoveryPostgres.readClaimWith (target.launchAuthority target.locate) pool slots key dispatch
+public def readClaim (target : Target) (pool : String) (slots : UInt64) (h : DispatchHandle) : IO (Option ManagedPermission) :=
+  RecoveryPostgres.readClaimWith (target.launchAuthority target.locate) pool slots h
 
 /-- The detached read's distinction between an unpublished route and a
 published writer's application transaction result. -/
@@ -116,18 +115,17 @@ private def observeWriter (target : Target)
 
 /-- Observe launch eligibility on the current route. While the promotion
 is pending, the detached executor can wait without selecting a data writer. -/
-public def observeLaunch (target : Target) (pool : String) (slots : UInt64) (key : Key)
-    (dispatch : Dispatch UInt64 UInt64 String) : IO LaunchObservation :=
+public def observeLaunch (target : Target) (pool : String) (slots : UInt64) (h : DispatchHandle) : IO LaunchObservation :=
   observeWriter target fun authority =>
-    RecoveryPostgres.readLaunchableWith authority pool slots key dispatch
+    RecoveryPostgres.readLaunchableWith authority pool slots h
 
 /-- A published writer must confirm both the original managed evidence
 history and current eligibility in one gated transaction. -/
 public def observeEvidenceLaunch (target : Target) (pool : String) (slots : UInt64)
-    (origin : Option (String × String)) (key : Key) (dispatch : Dispatch UInt64 UInt64 String) :
+    (origin : Option (String × String)) (h : DispatchHandle) :
     IO LaunchObservation :=
   observeWriter target fun authority => do
     let reader ← detachedEvidenceWith authority pool slots origin
-    reader.readLaunchable key dispatch
+    reader.readLaunchable h
 
 end Hydra.Agent.RecoveryPostgres.Routing

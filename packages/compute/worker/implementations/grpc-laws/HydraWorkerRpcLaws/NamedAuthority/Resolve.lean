@@ -71,8 +71,8 @@ private theorem last_tag (q : ByteArray) (r : Authorized.ResolveResult) :
     Hydra.Transport.Proto.ProtoSchema.encodeSchemaAux,
     Hydra.Transport.Proto.ProtoSchema.encodeField,
     Hydra.Transport.Proto.ProtoSchema.shouldEmit,
-    Hydra.Transport.Proto.ProtoSchema.ScalarKind.isDefault,
-    Hydra.Transport.Proto.ProtoSchema.ScalarKind.encodeOne,
+    Hydra.Transport.Proto.Strict.FieldKind.isDefault,
+    Hydra.Transport.Proto.Strict.FieldKind.encodeOne,
     Bool.false_or, nz, Bool.not_false, ↓reduceIte]
   rw [Hydra.Transport.Proto.Size.encodeUInt32_back? _ 2 _ small, same]
 
@@ -192,7 +192,7 @@ public theorem proposal
     (∃ u, Delivered (client endpoint) u t (route, .resolve h decision) (.resolve result)) ∧
     direct.scope = route.scope ∧ h.dispatch.claimant = route.claimant ∧
     ∃ u v p, observe x = .ok (route.history, some route.scope) u ∧
-      direct.journal.read h.key h.dispatch u = .ok p v ∧ (p = .claimed ∨ p = .retiredClaimed) ∧
+      direct.journal.read h u = .ok p v ∧ (p = .claimed ∨ p = .retiredClaimed) ∧
       ledger.resolve h.key h.dispatch.claimant h.dispatch.assignment decision v = .ok result y := by
   obtain ⟨u, guard⟩ := complete_resolve uses completed; have delivered := (paired u guard).resolve guard
   exact ⟨delivered, ⟨u, exchange_iff.mpr ⟨guard, rfl⟩⟩, (served_resolve delivered).2⟩
@@ -202,19 +202,19 @@ local notation "Steps" => Relation.ReflTransGen GrantRecovery.State.Step
 /-- A committed status identifies the retained decision under the original
 grant and the provider's interpretation of this specific ledger action.
 This is a status-only authority. It stores no artifact bytes. -/
-public theorem retained {before after cut : GrantRecovery.State UInt64 UInt64 String}
+public theorem retained {before after cut : GrantRecovery.State UInt64 UInt64 String Outcome}
     {issued : GrantProposal.Call UInt64 UInt64 String}
     (uses : worker.UsesExecutionAt h (route.execution (client endpoint) h))
     (completed : worker.complete h classify s = .ok (.proposed decision (.ok .committed)) t)
     (paired : ∀ u, client endpoint route (.resolve h decision) u = .ok (.resolve .committed) t →
       Paired endpoint route (.resolve h decision) u t Authority x y)
     (effect : ∀ u v p, observe x = .ok (route.history, some route.scope) u →
-      direct.journal.read h.key h.dispatch u = .ok p v → (p = .claimed ∨ p = .retiredClaimed) →
+      direct.journal.read h u = .ok p v → (p = .claimed ∨ p = .retiredClaimed) →
       ledger.resolve h.key h.dispatch.claimant h.dispatch.assignment decision v = .ok .committed y →
       before.resolve h.key h.dispatch.claimant h.dispatch.assignment decision = (.committed, after))
     (reachable : Steps .empty before)
     (record : before.records (issued.key, issued.operation) = some ⟨issued.request, .granted h.dispatch.assignment⟩)
-    (identity : h = ⟨issued.key, ⟨issued.operation, issued.request.claimant, h.dispatch.assignment, issued.request.descriptor⟩⟩)
+    (identity : h = issued.handle h.dispatch.assignment)
     (later : Steps after cut) :
     h.dispatch.claimant = route.claimant ∧ direct.scope = route.scope ∧ before.pendingDispatch h.key = some h.dispatch ∧
     cut.lookupGrantReceipt issued.key issued.operation issued.request = some (.recorded (.granted h.dispatch.assignment)) ∧

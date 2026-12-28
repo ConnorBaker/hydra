@@ -101,7 +101,7 @@ private def scopedCancellation (sql dir : System.FilePath) (inner outer : String
   IO.FS.writeFile config fields.compress
   let scope ← ReservationScope.readNamedSQLite sql db
   let journal ← Recovery.openNamedSQLite sql db authority.lineage (some scope)
-  let .acquired ← journal.claim live d | throw (IO.userError "missing sibling claim")
+  let .acquired ← journal.claim ⟨live, d⟩ | throw (IO.userError "missing sibling claim")
   let .committed ← authority.resolve stale 4 0 .cancelled | throw (IO.userError "missing cancellation")
   expect ((← store.capacity).map (·.held) == #[2]) "logical cancellation freed a charge"
   let commands ← Std.Mutex.new (#[] : Array (String × Control.DispatchHandle × Control.Command))
@@ -116,12 +116,12 @@ private def scopedCancellation (sql dir : System.FilePath) (inner outer : String
   let .error failure ← sweep.toBaseIO | throw (IO.userError "local failure yielded a clean sweep")
   expect (failure.toString.contains "realization pass had unavailable observations" &&
     (← commands.atomically get) == #[(scope, ⟨live, d⟩, .bind), (scope, ⟨live, d⟩, .observe)]) "unexpected worker command or sweep result"
-  let .retiredUnused ← journal.read stale d | throw (IO.userError "missing unused tombstone")
-  let .refused ← journal.claim stale d | throw (IO.userError "cancelled launch claimed")
-  let .claimed ← journal.read live d | throw (IO.userError "sibling launch changed")
+  let .retiredUnused ← journal.read ⟨stale, d⟩ | throw (IO.userError "missing unused tombstone")
+  let .refused ← journal.claim ⟨stale, d⟩ | throw (IO.userError "cancelled launch claimed")
+  let .claimed ← journal.read ⟨live, d⟩ | throw (IO.userError "sibling launch changed")
   let .pending ← authority.read live | throw (IO.userError "local failure resolved sibling")
   let some pin := authority.lineage | throw (IO.userError "missing lineage")
-  let again ← Recovery.settleUnusedNamedSQLite sql db pin scope stale d
+  let again ← Recovery.settleUnusedNamedSQLite sql db pin scope ⟨stale, d⟩
   expect (!again && (← authority.read stale) == .terminal .cancelled &&
     (← authority.dispatch live) == some d && (← authority.held) == #[(live, 0)] &&
     (← store.capacity).map (·.held) == #[1]) "unused settlement or local failure crossed keys"
@@ -274,7 +274,7 @@ private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : 
   expect initial.after.isNone "unexpected initial marker"
   let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨8, 4, 0, outer⟩
   let journal ← Recovery.openNamedSQLite sql db (some lineage) (some scope)
-  let .acquired ← journal.claim a dispatch | throw (IO.userError "missing claim for A")
+  let .acquired ← journal.claim ⟨a, dispatch⟩ | throw (IO.userError "missing claim for A")
   let evidence : Control.Evidence := ⟨"/nix/store/demo.drv", "out", "/nix/store/demo"⟩
   let report ← IO.mkRef (none : Option Control.Evidence)
   let commands ← Std.Mutex.new (#[] : Array (String × Control.DispatchHandle × Control.Command))
@@ -367,7 +367,7 @@ private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : 
     let expected := if stuck then some dispatch else none
     expect ((← store.authority.dispatch a) == expected && (← store.authority.read a) ==
       (if stuck then .pending else .terminal .succeeded) &&
-      (← journal.read a dispatch) == .claimed) "unexpected decision or retirement on A"
+      (← journal.read ⟨a, dispatch⟩) == .claimed) "unexpected decision or retirement on A"
   checkDecision
   let h ← append "h"
   turn b g
@@ -411,7 +411,7 @@ private def retirement (sql dir : System.FilePath) (outer : String) (interrupted
     expect (origin store.authority.lineage == some (id.domain, id.history) &&
       (← store.capacity).map (·.held) == #[1]) "grant replay changed reservation"
     if mode == .falseCommit then
-      let .acquired ← journal.claim call.key handle.dispatch | throw (IO.userError "missing claim")
+      let .acquired ← journal.claim ⟨call.key, handle.dispatch⟩ | throw (IO.userError "missing claim")
     let seen ← Std.Mutex.new (#[] : Array Control.Command)
     let worker : WorkerDispatch.ScopedTransport := ⟨fun scope h cmd => do
       unless scope == id.scope && h == handle do return .error .scopeRejected
@@ -419,12 +419,12 @@ private def retirement (sql dir : System.FilePath) (outer : String) (interrupted
       match cmd with
       | .bind => return .ok (.binding .bound)
       | .observe =>
-        match ← (journal.read h.key h.dispatch).toBaseIO with
+        match ← (journal.read h).toBaseIO with
         | .ok .unrecorded => return .ok (.observation (some ⟨.pending, none⟩))
         | .ok .claimed => return .ok (.observation (some ⟨.active, some (.ok evidence)⟩))
         | _ => return .error .scopeRejected
       | .start =>
-        let .ok .acquired ← (journal.claim h.key h.dispatch).toBaseIO | return .error .scopeRejected
+        let .ok .acquired ← (journal.claim h).toBaseIO | return .error .scopeRejected
         return .error (.unobserved (IO.userError "lost Start reply"))
       | .complete _ =>
         unless mode == .falseCommit do
@@ -437,7 +437,7 @@ private def retirement (sql dir : System.FilePath) (outer : String) (interrupted
           | .active => some .active | .absent => none | _ => some .quiescent))
       | .settle =>
         if mode == .falseSettlement then return .ok (.settlement (.settled false))
-        let .ok .claimed ← (journal.retire h.key h.dispatch).toBaseIO | return .error .scopeRejected
+        let .ok .claimed ← (journal.retire h).toBaseIO | return .error .scopeRejected
         let .ok true ← (store.authority.release h.key h.dispatch.assignment).toBaseIO
           | return .error .scopeRejected
         return .ok (.settlement (.settled true))⟩
@@ -447,11 +447,11 @@ private def retirement (sql dir : System.FilePath) (outer : String) (interrupted
       (← seen.atomically get) == expected &&
       (← store.authority.dispatch call.key) == (if pending then some handle.dispatch else none) &&
       (← store.authority.read call.key) == (if pending then .pending else .terminal .succeeded) &&
-      (← journal.read call.key handle.dispatch) == (if mode == .release then .retiredClaimed else .claimed) &&
+      (← journal.read ⟨call.key, handle.dispatch⟩) == (if mode == .release then .retiredClaimed else .claimed) &&
       (← store.authority.held) == (if mode == .release then #[] else #[(call.key, 0)]))
       s!"unexpected retirement observation for {repr mode}"
     if mode == .lostStart then
-      let .alreadyClaimed ← journal.claim handle.key handle.dispatch
+      let .alreadyClaimed ← journal.claim handle
         | throw (IO.userError "second Start claim did not observe the original claim")
     if mode == .lostComplete then
       let .alreadyCommitted ← store.authority.resolve handle.key 4 0 .succeeded
@@ -531,7 +531,7 @@ def main (args : List String) : IO Unit := do
     return result⟩
   refuse (advance valid swapped call 0)
   expect ((← requests.get) == #[id.scope]) "a later command escaped the original activation"
-  let .unavailable ← guarded.retire call.key grant.handle.dispatch
+  let .unavailable ← guarded.retire ⟨call.key, grant.handle.dispatch⟩
     | throw (IO.userError "retired after a change of worker scope")
   requests.set #[]
   let cfg := dir / "config.json"
@@ -582,23 +582,23 @@ def main (args : List String) : IO Unit := do
   expect (← requests.get).isEmpty "the startup swap reached a worker"
   for (store, journal) in #[(a, journalA), (b, journalB)] do
     expect ((← store.authority.held) == #[(call.key, 0)]) "mixed ledger lost a hold"
-    let .unrecorded ← journal.read call.key grant.handle.dispatch
+    let .unrecorded ← journal.read ⟨call.key, grant.handle.dispatch⟩
       | throw (IO.userError "mixed ledger retired launch permission")
   -- An unchanged activation still allows the intended terminal retirement.
   let validB ← Recovery.openNamedSQLite sql other b.authority.lineage (some second.scope)
-  let .unused ← validB.retire call.key grant.handle.dispatch
+  let .unused ← validB.retire ⟨call.key, grant.handle.dispatch⟩
     | throw (IO.userError "the correct named scope could not retire a terminal hold")
-  let .retiredUnused ← journalB.read call.key grant.handle.dispatch
+  let .retiredUnused ← journalB.read ⟨call.key, grant.handle.dispatch⟩
     | throw (IO.userError "retirement was not durable")
-  let .unrecorded ← journalA.read call.key grant.handle.dispatch
+  let .unrecorded ← journalA.read ⟨call.key, grant.handle.dispatch⟩
     | throw (IO.userError "terminal retirement crossed histories")
   -- Resume after retirement, with the original route offline. Every guard
   -- must still hold at the release, even with an existing unused marker.
   let d := grant.handle.dispatch
   let some pin := b.authority.lineage | throw (IO.userError "missing history")
-  let release := Recovery.settleUnusedNamedSQLite sql other pin second.scope call.key
-  refuse (Recovery.settleUnusedNamedSQLite sql db pin second.scope call.key d)
-  refuse (Recovery.settleUnusedNamedSQLite sql other pin id.scope call.key d)
+  let release := fun d => Recovery.settleUnusedNamedSQLite sql other pin second.scope ⟨call.key, d⟩
+  refuse (Recovery.settleUnusedNamedSQLite sql db pin second.scope ⟨call.key, d⟩)
+  refuse (Recovery.settleUnusedNamedSQLite sql other pin id.scope ⟨call.key, d⟩)
   refuse (release { d with claimant := 5 })
   refuse (release { d with descriptor := inner })
   refuse (release { d with operation := 9 })
@@ -631,19 +631,19 @@ def main (args : List String) : IO Unit := do
   let next := forHandle ⟨call.key, replacement⟩
   configure sql db "5"
   runFile cfg 0 100 true (fun _ => next)
-  let .retiredUnused ← journalA.read call.key d | throw (IO.userError "missing unused tombstone")
-  let .refused ← journalA.claim call.key d | throw (IO.userError "delayed claim succeeded")
+  let .retiredUnused ← journalA.read ⟨call.key, d⟩ | throw (IO.userError "missing unused tombstone")
+  let .refused ← journalA.claim ⟨call.key, d⟩ | throw (IO.userError "delayed claim succeeded")
   expect ((← a.authority.held) == #[(call.key, 1)]) "sweep failed to isolate the retired grant"
   let .grant (.recorded (.granted 0)) ← admit | throw (IO.userError "released capacity unavailable")
   -- A prior claim still requires worker evidence, even after retirement.
-  let .acquired ← journalA.claim call.key replacement | throw (IO.userError "missing claim")
+  let .acquired ← journalA.claim ⟨call.key, replacement⟩ | throw (IO.userError "missing claim")
   let .committed ← a.authority.resolve call.key 5 1 .succeeded | throw (IO.userError "missing decision")
-  let .claimed ← journalA.retire call.key replacement | throw (IO.userError "lost claim")
+  let .claimed ← journalA.retire ⟨call.key, replacement⟩ | throw (IO.userError "lost claim")
   let some pin := a.authority.lineage | throw (IO.userError "missing history")
   let scope ← ReservationScope.readNamedSQLite sql db
   let settle := Recovery.settleUnusedNamedSQLite sql db pin scope
-  refuse (settle call.key replacement)
+  refuse (settle ⟨call.key, replacement⟩)
   let some pending ← a.authority.dispatch fresh | throw (IO.userError "missing current hold")
-  let .unused ← journalA.retire fresh pending | throw (IO.userError "missing unused permission")
-  refuse (settle fresh pending)
+  let .unused ← journalA.retire ⟨fresh, pending⟩ | throw (IO.userError "missing unused permission")
+  refuse (settle ⟨fresh, pending⟩)
   expect ((← a.authority.held).size == 2) "claimed or current hold released"

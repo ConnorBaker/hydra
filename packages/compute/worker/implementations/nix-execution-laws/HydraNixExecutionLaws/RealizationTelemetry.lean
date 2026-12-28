@@ -11,7 +11,8 @@ public import HydraMeteringLinuxLaws.SystemdTelemetry
 
 namespace Hydra.Agent.RealizationTelemetry
 
-open Hydra.Agent.ExecutionBoundary (Binding Boundary)
+open Hydra.Agent.ExecutionBoundary (Boundary)
+open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Usage.PhaseSampler (Source)
 open Hydra.WP Std.WP
 
@@ -22,7 +23,7 @@ set_option experimental.vcgen true
 
 /-- The exact grant lookup supplies the occurrence from which the managed
 executor derives its build service. Worker and work key remain metadata. -/
-public theorem Target.openAdmitted_exact {boundary : Boundary} {binding : Binding}
+public theorem Target.openAdmitted_exact {boundary : Boundary} {binding : DispatchHandle}
     {worker workKey : String} {target : Target} {s t : World}
     (ok : openAdmitted boundary binding worker workKey s = .ok target t) :
     boundary.observesUnjoinedAdmission binding s = .ok true t ∧

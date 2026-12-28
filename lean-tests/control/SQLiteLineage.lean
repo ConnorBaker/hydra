@@ -61,7 +61,7 @@ private def checkStores (sqlite dir : System.FilePath) : IO Unit := do
   for store in [unit.pool, other, vector.authority] do checkStale store .succeeded
   checkStale joint (.succeeded "receipt".toUTF8)
   rejected vector.capacity
-  rejected (vector.winnerWhileHeld key dispatch)
+  rejected (vector.winnerWhileHeld ⟨key, dispatch⟩)
   let call : GrantCall := ⟨key, 22, ⟨1, some 0, ← descriptor⟩⟩
   rejected (unit.observe call)
   rejected (unit.retire call true)

@@ -86,8 +86,8 @@ private def execute (pool : Managed.Pool) (fleet : Config) (host : String)
     check ((← rpc .start) == .start .started) "the admitted worker did not start"
     check ((← rpc .start) == .start .existing) "Start replay did not identify the original occurrence"
     let some journal := pool.journal.managed | throw (IO.userError "no managed launch journal")
-    let some running ← journal.read key dispatch | throw (IO.userError "no retained claim for Start")
-    check ((← pool.readInstance key dispatch running.identity) == some actor &&
+    let some running ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "no retained claim for Start")
+    check ((← pool.readInstance ⟨key, dispatch⟩ running.identity) == some actor &&
       running.quiescence.isNone) "Start lacked the admitted Pod UID and an unjoined occurrence"
     check ((← readLaunchable actor running.identity).isSome)
       "the serving Pod did not confirm its own pending execution occurrence"
@@ -101,8 +101,8 @@ private def execute (pool : Managed.Pool) (fleet : Config) (host : String)
     let bytes ← receipt pool assignment evidence
     eventually (return (← pool.store.held).isEmpty) "the worker did not settle the original hold"
     let some journal := pool.journal.managed | throw (IO.userError "no managed launch journal")
-    let some retired ← journal.read key dispatch | throw (IO.userError "settlement erased the claim")
-    check ((← pool.readInstance key dispatch retired.identity) == some actor && retired.quiescence.isSome)
+    let some retired ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "settlement erased the claim")
+    check ((← pool.readInstance ⟨key, dispatch⟩ retired.identity) == some actor && retired.quiescence.isSome)
       "settlement lacks the original Pod UID and joined occurrence"
     check (!(← pool.store.release key dispatch.assignment)) "released the original assignment again"
     IO.println (toJson (bytes.toList.map UInt8.toNat)).compress
@@ -110,8 +110,8 @@ private def execute (pool : Managed.Pool) (fleet : Config) (host : String)
     let before ← receipt pool assignment evidence
     let remaining ← pool.store.held
     let some journal := pool.journal.managed | throw (IO.userError "no managed launch journal")
-    let some retired ← journal.read key dispatch | throw (IO.userError "old claim is missing")
-    check ((← pool.readInstance key dispatch retired.identity) == some actor)
+    let some retired ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "old claim is missing")
+    check ((← pool.readInstance ⟨key, dispatch⟩ retired.identity) == some actor)
       "expected the retained occurrence of the previous Pod"
     check ((← readLaunchable actor retired.identity).isNone)
       "replacement returned launchable readback for the previous Pod"
@@ -124,12 +124,12 @@ private def execute (pool : Managed.Pool) (fleet : Config) (host : String)
     IO.println (toJson (before.toList.map UInt8.toNat)).compress
   | "reject-stale" =>
     held pool assignment
-    check ((← pool.claimAt (fleet.route claimant) actor key dispatch ⟨"obsolete-pod", "unstarted"⟩) ==
+    check ((← pool.claimAt (fleet.route claimant) actor ⟨key, dispatch⟩ ⟨"obsolete-pod", "unstarted"⟩) ==
       .refused) "old Pod UID consumed the replacement permission"
-    check ((← pool.journal.read key dispatch) == .unrecorded) "refused claim created a launch"
+    check ((← pool.journal.read ⟨key, dispatch⟩) == .unrecorded) "refused claim created a launch"
     held pool assignment
   | "retire-unused" =>
-    check ((← pool.journal.retire key dispatch) == .unused) "missing unused retirement"
+    check ((← pool.journal.retire ⟨key, dispatch⟩) == .unused) "missing unused retirement"
     check (← pool.store.release key dispatch.assignment) "the unused grant did not release"
     check (!(← pool.store.release key dispatch.assignment)) "released the unused assignment again"
   | _ => throw (IO.userError "unexpected fixture action")

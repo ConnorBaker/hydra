@@ -487,6 +487,19 @@ def registerUnary (server : _root_.Grpc.Server) (service method : String)
     (handle : _root_.Grpc.UnaryHandler) : _root_.Grpc.Server :=
   server.registerClientStream service method (oneRequest handle)
 
+/-- Register a list of `(service, method, handler)` unary endpoints on `base`. -/
+def Routes.registerUnaryList (base : _root_.Grpc.Server)
+    (entries : List (String × String × _root_.Grpc.UnaryHandler)) : _root_.Grpc.Server :=
+  entries.foldl (fun server (service, method, handler) =>
+    Hydra.Transport.Grpc.registerUnary server service method handler) base
+
+/-- Execute once, translating an IO failure to the service's unavailable
+status. A failed reply check can follow a successful effect. -/
+@[inline, expose] def checkedAction {α : Type} (action : IO α) (unavailable : String)
+    (finish : α → Except _root_.Grpc.Status ByteArray) : IO (Except _root_.Grpc.Status ByteArray) := do
+  let .ok value ← action.toBaseIO | return .error (.unavailable unavailable)
+  return finish value
+
 /-- Specification of a typed unary gRPC handler: decode request bytes, execute
 an authority action returning either a refusal status or a typed reply, and
 encode the reply bytes, with optional raw request and encoded reply byte bounds. -/
@@ -509,9 +522,8 @@ return `UNAVAILABLE`, `.error` statuses with code `.ok` are sanitized to
 `INTERNAL`, and successful replies return `.ok`. -/
 @[expose] def UnaryHandlerSpec.handler {Req Resp : Type}
     (spec : UnaryHandlerSpec Req Resp) : _root_.Grpc.UnaryHandler := fun bytes => do
-  if let some limit := spec.maxRequestBytes then
-    if bytes.size > limit then
-      return (ByteArray.empty, .resourceExhausted "unary request exceeds its size limit")
+  if spec.maxRequestBytes.any (· < bytes.size) then
+    return (ByteArray.empty, .resourceExhausted "unary request exceeds its size limit")
   match spec.decode bytes with
   | .error msg => return (ByteArray.empty, .invalidArgument msg)
   | .ok req =>
@@ -523,10 +535,15 @@ return `UNAVAILABLE`, `.error` statuses with code `.ok` are sanitized to
       return (ByteArray.empty, status)
     | .ok (.ok resp) =>
       let payload := spec.encode resp
-      if let some limit := spec.maxReplyBytes then
-        if payload.size > limit then
-          return (ByteArray.empty, .resourceExhausted "unary reply exceeds its size limit")
+      if spec.maxReplyBytes.any (· < payload.size) then
+        return (ByteArray.empty, .resourceExhausted "unary reply exceeds its size limit")
       return (payload, .ok)
+
+/-- Services with an optional decoder and already checked reply bytes enforce
+payload limits in the decoder and action, retaining their own diagnostics. -/
+@[inline, expose] def encodedHandler {Req : Type} (decode : ByteArray → Option Req) (invalid : String)
+    (action : Req → IO (Except _root_.Grpc.Status ByteArray)) : _root_.Grpc.UnaryHandler :=
+  UnaryHandlerSpec.handler { decode bytes := (decode bytes).elim (.error invalid) .ok, action, encode := id }
 
 /-- Register a `UnaryHandlerSpec` as a buffered single-request unary handler. -/
 def UnaryHandlerSpec.register {Req Resp : Type} (spec : UnaryHandlerSpec Req Resp)

@@ -66,7 +66,7 @@ public structure Citation where
   worker : String
   key : String
   recordedAtMs : Nat
-  deriving DecidableEq, FromJson, ToJson
+  deriving DecidableEq, Hashable, FromJson, ToJson
 
 /-- The source-owned exact execution identity carried by a native recording. -/
 public structure Execution where

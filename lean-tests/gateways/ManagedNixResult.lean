@@ -18,8 +18,6 @@ private def transcript (selected : Json) (build : String) (document := derivatio
 
 private def handle : Handle UInt64 UInt64 String := ⟨⟨1, 0⟩, ⟨4, 7, 0, "fixture-profile"⟩⟩
 
-private def binding : Binding := ⟨handle.key, handle.dispatch⟩
-
 private def openReplay (directory : System.FilePath) (output := "out")
     (path : Option String := some "/nix/store/expected") (protectOutput := false) :
     IO (ManagedExecution UInt64 UInt64 String Hydra.Store.Realization.Bundle) := do
@@ -53,7 +51,7 @@ private def exerciseFloating (root : System.FilePath) : IO Unit := do
     "the realized path replaced a contradictory prior observation"
   require (!(interpret #[("out", none)]).isOk)
     "an omitted output was treated as a named output with unknown path"
-  let some () ← boundary.runRetaining binding (pure ((), some (transcript selected built document)))
+  let some () ← boundary.runRetaining handle (pure ((), some (transcript selected built document)))
     | throw (IO.userError "could not record a floating result")
   let adapter ← openReplay directory "dev" none
   let some recover := adapter.recoverResult | throw (IO.userError "expected managed replay")
@@ -62,7 +60,7 @@ private def exerciseFloating (root : System.FilePath) : IO Unit := do
   require (bundle.outputs == #[("dev", "/nix/store/realized")])
     "recovery lost the realized path or fabricated a sibling output"
 
-  let terminal := directory / s!"{binding.occurrence}.quiescence"
+  let terminal := directory / s!"{handle.occurrence}.quiescence"
   let receipt ← IO.ofExcept (Json.parse (← IO.FS.readFile terminal))
   let rooted ← openReplay directory "dev" none true
   let some recoverRooted := rooted.recoverResult | throw (IO.userError "expected protected replay")
@@ -93,7 +91,7 @@ private def exercise (root : System.FilePath) : IO Unit := do
   let directory := root / "nix-result"
   let boundary ← Boundary.openNew directory
   boundary.pinLedger none
-  let some () ← boundary.runRetaining binding (pure ((), some (transcript work report)))
+  let some () ← boundary.runRetaining handle (pure ((), some (transcript work report)))
     | throw (IO.userError "could not record the fixture's joined result")
   let adapter ← openReplay directory
   let some recover := adapter.recoverResult | throw (IO.userError "expected managed replay")
@@ -109,7 +107,7 @@ private def exercise (root : System.FilePath) : IO Unit := do
   require (adapter.identity otherClaimant == identity) "different claimant did not exercise the same occurrence key"
   require ((← recover identity otherClaimant).isNone) "a different claimant recovered the retained result"
 
-  let terminal := directory / s!"{binding.occurrence}.quiescence"
+  let terminal := directory / s!"{handle.occurrence}.quiescence"
   let exact ← IO.FS.readFile terminal
   let receipt ← IO.ofExcept (Json.parse exact)
   let failure := (Json.mkObj [("version", toJson (1 : Nat)), ("work", work), ("exitCode", toJson (9 : Nat))]).compress
@@ -137,10 +135,10 @@ private def exercise (root : System.FilePath) : IO Unit := do
   let foreign := root / "foreign-nix-result"
   let foreignBoundary ← Boundary.openNew foreign
   foreignBoundary.pinLedger none
-  let some () ← foreignBoundary.runRetaining binding (pure ((), some (transcript work report)))
+  let some () ← foreignBoundary.runRetaining handle (pure ((), some (transcript work report)))
     | throw (IO.userError "could not record the comparison authority's result")
   -- Preserve this authority's exact admission and replace only its terminal record.
-  IO.FS.writeFile (foreign / s!"{binding.occurrence}.quiescence") exact
+  IO.FS.writeFile (foreign / s!"{handle.occurrence}.quiescence") exact
   let foreignAdapter ← openReplay foreign
   let some recoverForeign := foreignAdapter.recoverResult | throw (IO.userError "expected comparison replay")
   let foreignIdentity := foreignAdapter.identity handle

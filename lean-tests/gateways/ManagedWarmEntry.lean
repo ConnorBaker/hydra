@@ -112,8 +112,7 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
 
     scaler.reopen 19 actor
     let first ← grant pool ⟨1, 1⟩
-    let firstBinding : Hydra.Agent.ExecutionBoundary.Binding := ⟨first.key, first.dispatch⟩
-    let firstId := scope.identity firstBinding
+    let firstId := scope.identity first
     let .acquired ← admission.claimAt route actor first firstId
       | throw (IO.userError "missing first fresh comparison")
     let old ← capture settings pin replacement first handoffs
@@ -137,11 +136,11 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
       Admitted.execute firstHandoff fun _ _ _ => gated
     try
       await readObserved.get "the first executor did not reach the launchable read"
-      let .claimed ← pool.journal.retire first.key first.dispatch
+      let .claimed ← pool.journal.retire first
         | throw (IO.userError "the launch journal did not retain the first claim")
-      let some prevented ← scope.retire firstBinding
+      let some prevented ← scope.retire first
         | throw (IO.userError "local prevention did not win")
-      require (← journal.recordQuiet first.key first.dispatch prevented) "missing durable exact prevention"
+      require (← journal.recordQuiet first prevented) "missing durable exact prevention"
       scaler.reopen 19 replacement
     finally
       resume.resolve ()
@@ -152,8 +151,7 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
       "route change lost the original held charge"
 
     let second ← grant pool ⟨2, 1⟩
-    let secondBinding : Hydra.Agent.ExecutionBoundary.Binding := ⟨second.key, second.dispatch⟩
-    let secondId := scope.identity secondBinding
+    let secondId := scope.identity second
     let .acquired ← admission.claimAt route replacement second secondId
       | throw (IO.userError "missing replacement fresh comparison")
     let secondHandoff ← capture settings pin replacement second handoffs
@@ -165,9 +163,9 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
     }
     try
       await entered.pathExists "the admitted executor did not start its test command"
-      let .claimed ← pool.journal.retire second.key second.dispatch
+      let .claimed ← pool.journal.retire second
         | throw (IO.userError "the admitted action lost its durable claim")
-      require (← scope.retire secondBinding).isNone "a running action supplied closure"
+      require (← scope.retire second).isNone "a running action supplied closure"
       reject (scaler.reopen 19 actor) "the gate changed before a whole-action join"
     finally
       IO.FS.writeFile release ""
@@ -175,8 +173,8 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
     let diagnostic ← executor.stderr.readToEnd
     require (exit != 0 && diagnostic.contains "managed Nix derivation could not be checked")
       "the instrumented command did not return through the admitted boundary"
-    let some joined ← scope.retire secondBinding | throw (IO.userError "the action failed to record its join")
-    require (← journal.recordQuiet second.key second.dispatch joined) "failed to record the exact join"
+    let some joined ← scope.retire second | throw (IO.userError "the action failed to record its join")
+    require (← journal.recordQuiet second joined) "failed to record the exact join"
     scaler.reopen 19 actor
     require ((← pool.store.held).size == 2) "reopening released a held charge"
     let launches ← IO.FS.readFile entered

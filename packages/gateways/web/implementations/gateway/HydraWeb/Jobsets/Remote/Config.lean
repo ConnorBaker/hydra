@@ -93,22 +93,13 @@ namespace Hydra.Web.Jobsets
 
 open Lean Hydra.Controller Hydra.Evaluator Hydra.Jobset
 
-open Hydra.Evaluator.Journal (Attempt Terminal)
-
-open Hydra.Completion (GuardedStore Key)
-
-open Hydra.Controller.RealizationHandoff (SelectedIntent)
-
-open DurableEvaluator (Accounting reportConflictMessage)
+open Hydra.Completion (Key)
 
 private def require (cond : Bool) (message : String) : IO Unit := do
   unless cond do throw (IO.userError message)
 
 private def requireSome (value : Option α) (message : String) : IO α :=
   value.elim (throw (IO.userError message)) pure
-
-/-! Configuration types, validation, and role selection for remote jobset
-evaluation and realization gateways. -/
 
 structure RemoteEvaluator where
   authority : String
@@ -245,33 +236,25 @@ def classifyMode
     (headlessReconciliation plannedRealization : Bool) : Except String ExecutionMode := do
   if plannedRealization && !headlessReconciliation then
     throw "plannedRealization requires headlessReconciliation"
+  if notifications.isSome && (headlessReconciliation || namedQueue.isSome || reservations.isSome ||
+      publication.isSome || realizationWorker.isSome || !shards.isEmpty) then
+    throw "remote.notifications requires ordinary unscheduled realization"
   if headlessReconciliation then
-    if notifications.isSome then
-      throw "remote.notifications requires ordinary unscheduled realization"
     let some worker := realizationWorker
       | throw "headlessReconciliation requires a native realizationWorker"
-    let some evalAdm := evaluationAdmission
-      | throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
-    let some res := reservations
-      | throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
-    let some eval := evaluator
+    let (some evalAdm, some res, some eval) := (evaluationAdmission, reservations, evaluator)
       | throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
     unless triggerRegistry.isNone && independentRegistry.isNone && namedQueue.isNone &&
         publication.isNone && shards.isEmpty && shardReplayReports.isNone do
       throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
     return .headless eval retainedEvaluators evalAdm res worker plannedRealization
   if let some queue := namedQueue then
-    if notifications.isSome then
-      throw "remote.notifications requires ordinary unscheduled realization"
     if independentRegistry.isSome then
       throw "independentRegistry requires direct pooled evaluation with SQLite admission"
     unless shards.isEmpty && shardReplayReports.isNone && reservations.isNone &&
         publication.isNone && evaluationAdmission.isNone && realizationWorker.isNone do
       throw "namedQueue requires SQLite and exclusive scheduler control of evaluation and realization"
     return .scheduled evaluator retainedEvaluators queue triggerRegistry
-  if notifications.isSome &&
-      (reservations.isSome || publication.isSome || realizationWorker.isSome || !shards.isEmpty) then
-    throw "remote.notifications requires ordinary unscheduled realization"
   let realization : DirectRealization ← match realizationWorker, reservations, publication with
     | some worker, some res, none =>
       unless shards.isEmpty do
@@ -302,10 +285,11 @@ instance : FromJson RemoteConfig where
   fromJson? json := Hydra.Config.decodeObj json fun fields =>
     ((fun evaluator retainedEvaluators profiles shards shardReplayReports reportReconstructionBytes
         registry notifications triggerRegistry independentRegistry reservations publication
-        evaluationAdmission realizationWorker namedQueue readGrants headlessReconciliation plannedRealization =>
-        (evaluator, retainedEvaluators, profiles, shards, shardReplayReports, reportReconstructionBytes,
-         registry, notifications, triggerRegistry, independentRegistry, reservations, publication,
-         evaluationAdmission, realizationWorker, namedQueue, readGrants, headlessReconciliation, plannedRealization)) <$>
+        evaluationAdmission realizationWorker namedQueue readGrants headlessReconciliation plannedRealization => do
+        let mode ← classifyMode evaluator retainedEvaluators shards shardReplayReports notifications
+          triggerRegistry independentRegistry reservations publication evaluationAdmission
+          realizationWorker namedQueue headlessReconciliation plannedRealization
+        return { profiles, reportReconstructionBytes, registry, readGrants, mode }) <$>
       Hydra.Config.optField fields "evaluator" <*>
       Hydra.Config.fieldD fields "retainedEvaluators" #[] <*>
       Hydra.Config.fieldD fields "profiles" #[] <*>
@@ -323,15 +307,7 @@ instance : FromJson RemoteConfig where
       Hydra.Config.optField fields "namedQueue" <*>
       Hydra.Config.fieldD fields "readGrants" false <*>
       Hydra.Config.fieldD fields "headlessReconciliation" false <*>
-      Hydra.Config.fieldD fields "plannedRealization" false).andThen fun
-        (evaluator, retainedEvaluators, profiles, shards, shardReplayReports, reportReconstructionBytes,
-         registry, notifications, triggerRegistry, independentRegistry, reservations, publication,
-         evaluationAdmission, realizationWorker, namedQueue, readGrants, headlessReconciliation, plannedRealization) =>
-        Hydra.Config.Validate.ofExcept <| do
-          let mode ← classifyMode evaluator retainedEvaluators shards shardReplayReports notifications
-            triggerRegistry independentRegistry reservations publication evaluationAdmission
-            realizationWorker namedQueue headlessReconciliation plannedRealization
-          return { profiles, reportReconstructionBytes, registry, readGrants, mode }
+      Hydra.Config.fieldD fields "plannedRealization" false).andThen Hydra.Config.Validate.ofExcept
 
 /-- Projection: configured primary evaluator, if any. -/
 @[expose] public def RemoteConfig.evaluator (remote : RemoteConfig) : Option RemoteEvaluator :=

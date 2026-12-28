@@ -41,7 +41,7 @@ public structure Target where
 /-- Project a target to the exact binding used by the execution boundary. -/
 public def Target.handle (target : Target) : Control.DispatchHandle :=
   let call := target.proposal
-  ⟨call.key, call.operation, call.request.claimant, target.assignment, call.request.descriptor⟩
+  call.handle target.assignment
 
 /-- Data from a successful authority read. This record is not self-authenticating.
 An adapter must preserve the complete reply and authenticate its origin. -/
@@ -64,11 +64,11 @@ public def readRetired {id : Identity} (ledger : Ledger id)
   let handle := grant.handle
   unless handle.dispatch.assignment == assignment do
     throw (IO.userError "named grant did not win the terminal assignment")
-  unless (← ledger.journal.read handle.key handle.dispatch) == .retiredClaimed do
+  unless (← ledger.journal.read handle) == .retiredClaimed do
     throw (IO.userError "expected a retired managed launch claim")
   let some journal := ledger.journal.managed
     | throw (IO.userError "expected a managed launch journal")
-  let some claim ← journal.read handle.key handle.dispatch
+  let some claim ← journal.read handle
     | throw (IO.userError "missing managed launch claim")
   let some evidence := claim.quiescence
     | throw (IO.userError "expected a quiescent claim at the original boundary")

@@ -37,7 +37,14 @@ namespace Hydra.Controller.SchedulerPostgresHost
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.NamedRealizationConsumer
 open Hydra.Controller.NamedRealizationConsumer.Postgres
-open Lean (FromJson Json fromJson?)
+open Lean (Json fromJson?)
+
+def warmFleet (c : WarmConfig) : WarmPool.Postgres.Config :=
+  ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+
+def throwUnavailable (events : Array (AdmissionLoop.Observation UInt64 UInt64 String)) : IO Unit := do
+  for event in events do
+    if let some cause := event.unavailable then throw cause
 
 -- The trusted producer supplies a worker observation and the revision it
 -- compared. The listener confirms the wire route only. Keep the supplied
@@ -54,12 +61,11 @@ def refreshWarm (psql : System.FilePath) (json : Json) (revision actor : String)
   unless toString expected == revision do throw (IO.userError "invalid directory revision")
   let worker ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
   let r := c.route
-  let fleet : WarmPool.Postgres.Config :=
-    ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+  let fleet := warmFleet c
   let tx := (c.postgres.connection psql).transaction
   unless (← WarmPool.Postgres.Managed.admitted tx fleet r.claimant) == some worker do
     throw (IO.userError "managed worker is not admitted")
-  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
+  let endpoint := GroupFleet.routeEndpoint r
   unless ← Hydra.Agent.Grpc.RouteCheck.client endpoint (fleet.route r.claimant) do
     throw (IO.userError "unconfirmed managed worker route")
   unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet r.claimant expected worker ⟨r.host, r.port⟩ do
@@ -75,16 +81,25 @@ def runBoth (admit : IO Unit) (visit : Bool → IO Unit) : IO Unit := do
     | .ok () => throw cause
     | .error other => throw (IO.userError s!"admission: {cause}\nheld visit: {other}")
 
+def managedOwner (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+    (pool : WarmPool.Postgres.Managed.Pool) (nixStore : System.FilePath) (profile : String) (r : Route)
+    (challenge : IO Bool) (verify : ResourceReservedPostgres.HeldPage.Row → IO Unit) : ManagedWarm.Owner :=
+  -- Check the configured route here. The worker checks the derivation system at launch.
+  let launch : Hydra.Agent.LaunchScope.Scope :=
+    ⟨profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
+  let endpoint := GroupFleet.routeEndpoint r
+  { writer := tx, pool := fleet.pool, limits := fleet.limits, store := pool.store
+    claimant := r.claimant, scope := fleet.scope, challenge, verify
+    supports work := decide (Hydra.Agent.LaunchScope.acceptsRoute launch work)
+    transport := WorkerDispatch.ScopedTransport.viaGrpc (WorkerDispatch.ScopedTransport.endpointCall endpoint)
+    accept handle bytes := (Hydra.Agent.NativeResult.read handle bytes .named).isSome }
+
 def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     (admission : Option AdmissionConfig) : IO Unit := do
   c.validate
-  -- Check the configured route here. The worker checks the derivation system at launch.
-  let launch : Hydra.Agent.LaunchScope.Scope :=
-    ⟨c.profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
   let r := c.route
-  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
-  let fleet : WarmPool.Postgres.Config :=
-    ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+  let endpoint := GroupFleet.routeEndpoint r
+  let fleet := warmFleet c
   let tx := (c.postgres.connection psql).transaction
   let managed ← WarmPool.Postgres.Managed.reopen tx fleet r.claimant
   let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
@@ -100,17 +115,10 @@ def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
   let state := do
     let gate ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
     return routeState id r gate (← directory.read)
-  let owner : ManagedWarm.Owner := {
-    writer := tx, pool := fleet.pool, limits := fleet.limits, store := managed.store
-    claimant := r.claimant, scope := fleet.scope
-    supports work := decide (Hydra.Agent.LaunchScope.acceptsRoute launch work)
-    verify row := do
+  let owner := managedOwner tx fleet managed nixStore c.profile r
+    (Hydra.Agent.Grpc.RouteCheck.client endpoint (fleet.route r.claimant)) fun row => do
       unless (← available) row.call do
         throw (IO.userError "unconfirmed managed warm directory route")
-    challenge := Hydra.Agent.Grpc.RouteCheck.client endpoint (fleet.route r.claimant)
-    transport := WorkerDispatch.ScopedTransport.viaGrpc (WorkerDispatch.ScopedTransport.endpointCall endpoint)
-    accept handle bytes := (Hydra.Agent.NativeResult.read handle bytes .named).isSome
-  }
   let some config := admission | do
     let (active, completed) ← ManagedWarm.runOnce owner c.realizationBatch
     IO.println s!"managed warm realization visits: {active} active, {completed} evidenced"
@@ -141,9 +149,7 @@ def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     else target
   let admit : IO Unit := do
     let .stopped ← DurableQueue.PostgresAdmission.ManagedWarm.runOnce source tx roster offers
-        config.admissionBatch "managed-warm" config.planner (fun events => do
-          for event in events do
-            if let some cause := event.unavailable then throw cause) config.eligibility
+        config.admissionBatch "managed-warm" config.planner throwUnavailable config.eligibility
       | throw (IO.userError "interrupted managed warm admission")
     pure ()
   runBoth admit fun failed => do
@@ -245,8 +251,7 @@ def reconcile (c : ReconcileConfig) (psql : System.FilePath) : IO Unit := do
   let .stopped ← DurableQueue.PostgresAdmission.Identity.runOnce source writer roster
       c.admissionBatch "ordinary" (fun snapshot => pure snapshot.plan) (fun events => do
         report.finish 0 events
-        for event in events do
-          if let some cause := event.unavailable then throw cause)
+        throwUnavailable events)
     | throw (IO.userError "interrupted ordinary admission")
 
 def run (c : Config) (psql nix nixStore : System.FilePath) : IO Unit := do
@@ -390,8 +395,6 @@ def queryGroupRouteStatus (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPoo
 def groupOwner (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (sharedPool : WarmPool.Postgres.Managed.Pool)
     (nixStore : System.FilePath) (profile : String) (r : Route) : IO ManagedWarm.Owner := do
-  let launch : Hydra.Agent.LaunchScope.Scope :=
-    ⟨profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
   let endpoint := routeEndpoint r
   let route := fleet.route r.claimant
   let claimantPool ← WarmPool.Postgres.Managed.reopen tx fleet r.claimant
@@ -403,24 +406,17 @@ def groupOwner (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.
     guard (← OptionT.lift <| Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route actor)
     guard ((← OptionT.lift serving) == some actor)
     return actor
-  return {
-    writer := tx, pool := fleet.pool, limits := fleet.limits, store := sharedPool.store
-    claimant := r.claimant, scope := fleet.scope
-    supports work := decide (Hydra.Agent.LaunchScope.acceptsRoute launch work)
-    challenge := return (← live).isSome
-    verify row := do
-      let some actor ← live | throw (IO.userError "unconfirmed managed group actor")
-      let h := ManagedObservation.dispatch row.call row.assignment
-      match ← sharedPool.journal.read h.key h.dispatch with
-      | .unrecorded => pure ()
-      | .claimed =>
-        let some j := sharedPool.journal.managed | throw (IO.userError "missing managed journal")
-        let some claim ← j.read h.key h.dispatch | throw (IO.userError "missing managed claim")
-        unless (← claimantPool.readLaunchableAt route actor h.key h.dispatch claim.identity).isSome do
-          throw (IO.userError "changed managed execution")
-      | _ => throw (IO.userError "retired managed execution")
-    transport := WorkerDispatch.ScopedTransport.viaGrpc (WorkerDispatch.ScopedTransport.endpointCall endpoint)
-    accept handle bytes := (Hydra.Agent.NativeResult.read handle bytes .named).isSome }
+  return managedOwner tx fleet sharedPool nixStore profile r (return (← live).isSome) fun row => do
+    let some actor ← live | throw (IO.userError "unconfirmed managed group actor")
+    let h := row.call.handle row.assignment
+    match ← sharedPool.journal.read h with
+    | .unrecorded => pure ()
+    | .claimed =>
+      let some j := sharedPool.journal.managed | throw (IO.userError "missing managed journal")
+      let some claim ← j.read h | throw (IO.userError "missing managed claim")
+      unless (← claimantPool.readLaunchableAt route actor h claim.identity).isSome do
+        throw (IO.userError "changed managed execution")
+    | _ => throw (IO.userError "retired managed execution")
 
 structure GroupEnv where
   config : GroupConfig
@@ -571,26 +567,26 @@ def runGroupFleet (psql nixStore : System.FilePath)
     claimants, owners, lanes := builtLanes, attach, admissible, deferCold }
   g.verify realizationBatch
   runBoth (do
-    let adviser ← remotePlanner.mapM Hydra.Scheduler.Grpc.Upload.configuredPlanner
-    g.admit admissionBatch (fun snapshot => do
-      if let some request := adviser then
-        if !snapshot.requests.isEmpty then request snapshot else return snapshot.plan
-      else return snapshot.plan) (fun events => do
-        for event in events do
-          if let some cause := event.unavailable then throw cause) (some laneMeta))
+    g.admit admissionBatch (← admissionPlanner remotePlanner) throwUnavailable (some laneMeta))
     fun _ => g.visitPage realizationBatch (some laneMeta)
+
+def readGroupAssignment (link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink)
+    (c : GroupConfig) (triggerId : String) (missing := "missing grouped realization for trigger") :
+    IO (RealizationHandoff.SelectedIntent × Hydra.Completion.Key) := do
+  let q := c.managedWarmQueue
+  let scope := (Lean.toJson (c.project, c.jobset)).compress
+  let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse q.rule.authority)
+  let some (_, some assignment) ← NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroup
+      link (NamedPlacement.encodeOffer link.destination.config.limits) scope triggerId.toUTF8
+      q.evaluationPlacement id (some NamedPlacement.encodeOffer)
+    | throw (IO.userError missing)
+  return assignment
 
 def replanSetup (link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink)
     (fleet : WarmPool.Postgres.Config) (tx : Hydra.Sql.Postgres.Transaction)
     (c : GroupConfig) (triggerId : String) :
     IO (RealizationHandoff.SelectedIntent × Hydra.Completion.Key × (UInt64 → IO Bool)) := do
-  let q := c.managedWarmQueue
-  let scope := (Lean.toJson (c.project, c.jobset)).compress
-  let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse q.rule.authority)
-  let some (_, some (item, key)) ← NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroup
-      link (NamedPlacement.encodeOffer link.destination.config.limits) scope triggerId.toUTF8
-      q.evaluationPlacement id (some NamedPlacement.encodeOffer)
-    | throw (IO.userError "missing grouped realization for trigger")
+  let (item, key) ← readGroupAssignment link c triggerId
   let cold := c.reserveWhileCold.getD false
   let admissible : UInt64 → IO Bool := fun claimant => do
     let state ← groupRouteState tx fleet (← findRoute c.routes claimant)
@@ -617,36 +613,31 @@ def runGroupReplan (env : GroupEnv) (guarded : Bool) (triggerId : String)
     q.rule link.destination.config.limits item
   act tx link.destination.config effRule q.wireHistory q.scope item key admissible fleet
 
+def openReplanPool (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+    (claimant : UInt64) := do
+  let pool ← WarmPool.Postgres.Managed.reopen tx fleet claimant
+  return (pool.journal, pool.store)
+
+open DurableQueue.PostgresAdmission.ManagedWarm.Replan
+
+def printConditional : ConditionalOutcome → IO Unit
+  | .claimed => IO.println "claimed"
+  | .retiredUnused => IO.println "retired-unused"
+  | .fallbackUnavailable => IO.println "fallback-unavailable"
+  | .fallbackOccupied => IO.println "fallback-occupied"
+  | .replanned who op assign => printReplanned who op assign
+
 def replanUnusedGroupConditionalM (triggerId : String) (targetClaimant : UInt64)
-    (fallback : Option UInt64) (requireReplacement : Bool) :
-    ReaderT GroupEnv IO Unit := fun env =>
+    (fallback : Option UInt64) (requireReplacement : Bool) : ReaderT GroupEnv IO Unit := fun env =>
   runGroupReplan env true triggerId fun tx cfg rule hist scope item key admissible fleet => do
-    let openPool (claimant : UInt64) := do
-      let pool ← WarmPool.Postgres.Managed.reopen tx fleet claimant
-      return (pool.journal, pool.store)
-    match ← DurableQueue.PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
-        tx cfg hist scope rule item key targetClaimant fallback admissible openPool
-        requireReplacement (some fleet.claimants) with
-    | .claimed => IO.println "claimed"
-    | .retiredUnused => IO.println "retired-unused"
-    | .fallbackUnavailable => IO.println "fallback-unavailable"
-    | .fallbackOccupied => IO.println "fallback-occupied"
-    | .replanned who op assign => printReplanned who op assign
+    printConditional (← retireAndReplanConditional tx cfg hist scope rule item key targetClaimant
+      fallback admissible (openReplanPool tx fleet) requireReplacement (some fleet.claimants))
 
 def replanQuiescedGroupM (triggerId : String) (targetClaimant fallbackClaimant : UInt64) :
     ReaderT GroupEnv IO Unit := fun env =>
   runGroupReplan env true triggerId fun tx cfg rule hist scope item key admissible fleet => do
-    let openPool (claimant : UInt64) := do
-      let pool ← WarmPool.Postgres.Managed.reopen tx fleet claimant
-      return (pool.journal, pool.store)
-    match ← DurableQueue.PostgresAdmission.ManagedWarm.Replan.replanQuiesced
-        tx cfg hist scope rule item key targetClaimant fallbackClaimant admissible openPool
-        (some fleet.claimants) with
-    | .fallbackUnavailable => IO.println "fallback-unavailable"
-    | .fallbackOccupied => IO.println "fallback-occupied"
-    | .replanned who op assign => printReplanned who op assign
-    | .claimed => IO.println "claimed"
-    | .retiredUnused => IO.println "retired-unused"
+    printConditional (← replanQuiesced tx cfg hist scope rule item key targetClaimant
+      fallbackClaimant admissible (openReplanPool tx fleet) (some fleet.claimants))
 
 /-- Read-only bracketed inspection of a grouped trigger's realization
 assignments, hold state, launch fence state, actor identity, and quiescence
@@ -654,15 +645,7 @@ evidence. Performs zero database mutations. -/
 def inspectAssignmentGroupM (triggerId : String) : ReaderT GroupEnv IO Unit := fun env => do
   let c := env.config
   let (link, _) ← openGroupContext env false
-  let q := c.managedWarmQueue
-  let scope := (Lean.toJson (c.project, c.jobset)).compress
-  let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse q.rule.authority)
-  let readSource := fun () =>
-    NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroup
-      link (NamedPlacement.encodeOffer link.destination.config.limits) scope triggerId.toUTF8
-      q.evaluationPlacement id (some NamedPlacement.encodeOffer)
-  let some (_, some (itemBefore, keyBefore)) ← readSource ()
-    | throw (IO.userError "missing grouped realization for trigger")
+  let (itemBefore, keyBefore) ← readGroupAssignment link c triggerId
   let table := Hydra.Completion.ResourceReservedPostgres.table
   let sql := s!"SELECT COALESCE((SELECT json_build_object(
       'project', {Hydra.Sql.Postgres.sqlUtf8Text c.project},
@@ -697,8 +680,8 @@ def inspectAssignmentGroupM (triggerId : String) : ReaderT GroupEnv IO Unit := f
   let raw ← link.destination.writer sql true
   if raw == "absent" then
     throw (IO.userError "missing recoverable request for trigger")
-  let some (_, some (itemAfter, keyAfter)) ← readSource ()
-    | throw (IO.userError "registration disappeared during assignment inspection")
+  let (itemAfter, keyAfter) ← readGroupAssignment link c triggerId
+    "registration disappeared during assignment inspection"
   unless itemBefore == itemAfter && keyBefore == keyAfter do
     throw (IO.userError "registration changed during assignment inspection")
   let parsed ← IO.ofExcept (Json.parse raw)

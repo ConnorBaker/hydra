@@ -86,9 +86,8 @@ private def collect (exe snapshot : String) (args : Array String) (producer : Pr
         let system ← IO.ofExcept (json.getObjValAs? String "system")
         pure (.ok (system, observeJob job))
       | .error diagnostic => pure (.error diagnostic)
-    let (disposition, next) := (← reports.get).offer name answer
+    let disposition ← reports.modifyGet (·.offer name answer)
     check (disposition == .inserted || disposition == .duplicate) s!"conflict at {name} from {exe}"
-    reports.set next
     timing.modify fun t => { t with records := t.records + 1 }
     if disposition == .inserted then
       let ns := (← IO.monoNanosNow) - start

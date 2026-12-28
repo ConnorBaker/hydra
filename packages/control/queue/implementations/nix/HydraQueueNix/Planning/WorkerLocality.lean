@@ -69,10 +69,11 @@ private def resolve (policy : Policy) (offers : Capture) (choice : Snapshot.Sele
 private def targets (config : Config) (policy : Policy) (offers : Capture)
     (incumbent : Snapshot.Plan) : Option (Array (Target offers policy)) := do
   guard (incumbent.selected.size ≤ config.maxOffers)
+  guard (incumbent.selected.all (·.kind == .realization))
   let mut batch : Array (Target offers policy) := #[]
+  let requests := offers.snapshot.requestLookup incumbent.selected.size
   for chosen in incumbent.selected do
-    guard (chosen.kind == .realization)
-    let request ← offers.snapshot.requests.find? (·.id == chosen.requestId)
+    let request ← requests.get chosen.requestId
     guard (request.kind == .realization && batch.size + request.alternatives.size ≤ config.maxOffers)
     let mut work := none
     for alternative in request.alternatives do

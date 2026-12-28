@@ -3,6 +3,7 @@ module
 public import HydraQueue.NamedRealizationConsumer
 public import HydraQueue.NamedRealizationConsumer.Route
 public import HydraQueueLaws.WorkerDispatch.Projected
+import all HydraQueueLaws.WorkerDispatch.Projected
 public import HydraWorker.ReservationScope.Core
 public import HydraFoundationProof.WP
 public import Mathlib.Order.Filter.AtTopBot.Basic
@@ -36,11 +37,63 @@ public structure VerifiedClient {id : Identity} (ledger : Ledger id)
     Hydra.Agent.ReservationScope.valid id.scope ∧
     pinnedRead s = .ok (id.history, some id.scope) t
 
+open Hydra.Agent.Control (DispatchHandle Reply)
+open Hydra.Protocol.WorkerControl
+
+/-- Every command sent through a `VerifiedClient` verifies the pinned scope
+immediately before passing the scope token to the transport. -/
+public theorem VerifiedClient.observed_scope {id : Identity} {ledger : Ledger id}
+    {verify : Identity → IO Unit} {tr : ScopedTransport} {client : Client}
+    (via : VerifiedClient ledger verify tr client)
+    (h : DispatchHandle) (c : Command) (r : Reply) (s t : World)
+    (call : Sent client h c r s t) :
+    Hydra.Agent.ReservationScope.valid id.scope ∧
+    ∃ u, via.pinnedRead s = .ok (id.history, some id.scope) u ∧
+      (tr.send id.scope h c).toIO u = .ok (.ok r) t := by
+  rw [via.checked] at call
+  obtain ⟨u, checked, sent⟩ := named id (verify id) tr h c r s t call
+  obtain ⟨valid, read⟩ := via.route_ok checked
+  exact ⟨valid, u, read, sent⟩
+
 end Hydra.Controller.WorkerDispatch.Projected
 
 namespace Hydra.Controller.NamedRealizationConsumer
 
 open Hydra.Agent Hydra.Completion WorkerDispatch
+
+/-- Match a successful receipt lookup and a separately observed command
+on the recovered handle to the route selected by the original claimant,
+using the route roster and the authenticated client attached to that route. -/
+public theorem recovered_send {routes : Array Route}
+    {id : Identity} {ledger : Ledger id}
+    {verify : Identity → IO Unit}
+    {connect : Route → ScopedTransport} {clients : Std.ExtTreeMap UInt64 ScopedTransport compare}
+    {proposal : Hydra.GrantProposal.Call UInt64 UInt64 String} {grant : Grant}
+    {tr : ScopedTransport} {client : Client} {cmd : Hydra.Protocol.WorkerControl.Command}
+    {reply : Hydra.Agent.Control.Reply} {a b s t : Hydra.WP.World}
+    (keys : ∀ k, k ∈ clients ↔ k ∈ routes.map Route.claimant)
+    (selected : ∀ r ∈ routes, clients[r.claimant]? = some (connect r))
+    (picked : clients[proposal.request.claimant]? = some tr)
+    (receipt : recover ledger.store.authority proposal a = .ok (.granted grant) b)
+    (via : Projected.VerifiedClient ledger verify tr client)
+    (sent : Sent client grant.handle cmd reply s t) :
+    ∃ route ∈ routes, ∃ assignment u,
+      route.claimant = proposal.request.claimant ∧ tr = connect route ∧
+      ledger.store.authority.lookupGrantReceipt proposal.key proposal.operation proposal.request a =
+        .ok (some (.recorded (.granted assignment))) b ∧
+      grant.handle = proposal.handle assignment ∧
+      Hydra.Agent.ReservationScope.valid id.scope ∧
+      via.pinnedRead s = .ok (id.history, some id.scope) u ∧
+      ((connect route).send id.scope grant.handle cmd).toIO u = .ok (.ok reply) t := by
+  have present : proposal.request.claimant ∈ clients :=
+    Std.ExtTreeMap.isSome_getElem?_iff_mem.mp (by simp [picked])
+  obtain ⟨route, member, same⟩ := Array.mem_map.mp (keys _ |>.mp present)
+  have exactRoute := selected route member
+  rw [same, picked] at exactRoute
+  cases exactRoute
+  obtain ⟨assignment, lookup, handle⟩ := (recover_iff _ _ _).mp receipt
+  obtain ⟨valid, u, checked, transport⟩ := via.observed_scope _ _ _ _ _ sent
+  exact ⟨route, member, assignment, u, same, rfl, lookup, handle, valid, checked, transport⟩
 
 /-- Backend-neutral prepared held-row visit parameters replacing direct
 SQLite `Config`, `Scan`, `Cold`, and `RecordedGrant` dependencies. -/

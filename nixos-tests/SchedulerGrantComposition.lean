@@ -33,7 +33,7 @@ private def second : Proposal := ⟨⟨42, 9⟩, 1002, ⟨9, none, "exact realiz
 private def expect (ok : Bool) (failure : String) : IO Unit :=
   unless ok do throw (IO.userError failure)
 
-private def plannerFailure : Planning.Error Hydra.Scheduler.Grpc.PlanError → String
+private def plannerFailure : Planning.Error Hydra.Transport.Grpc.CallError → String
   | .plannerIO error => error.toString
   | .plannerRejected (.transport error) => error.toString
   | .plannerRejected (.status status) => s!"gRPC {status.code.toUInt32}: {status.message}"

@@ -81,7 +81,7 @@ public theorem model_retry [DecidableEq Source] [DecidableEq Event] [DecidableEq
     (interpret : Event → List String × Except Diagnostic Job) (observe : Job → Observation)
     (select : Citation → Array Selection) (evidence : Citation → Selection → Evidence)
     (prior : Checkpoint) (reader : Reader) (limit : Nat) (page : Page) (notify : Page → IO Unit)
-    (ok : Core.step reader interpret observe registry prior limit select evidence onReceipt s = .ok (.ok page) t)
+    (ok : Core.step .sequential reader interpret observe registry prior limit select evidence onReceipt s = .ok (.ok page) t)
     (sound : Reflects rep registry onReceipt)
     (initial : ∀ progress u, Remote.poll reader prior.cursor limit s = .ok (.ok progress) u → ∃ state, rep u state)
     (failure : ∃ cause, (Core.notify prior page notify t).val.2 = .error cause) :
@@ -105,13 +105,13 @@ public theorem interrupted [DecidableEq Source] [DecidableEq Event] [DecidableEq
     (interpret : Event → List String × Except Diagnostic Job) (observe : Job → Observation)
     (select : Citation → Array Selection) (evidence : Citation → Selection → Evidence)
     (prior : Checkpoint) (reader : Reader) (limit : Nat) (page : Page) (notify : Page → IO Unit)
-    (ok : Core.step reader interpret observe registry prior limit select evidence onReceipt s = .ok (.ok page) t)
+    (ok : Core.step .sequential reader interpret observe registry prior limit select evidence onReceipt s = .ok (.ok page) t)
     (sound : Reflects rep registry onReceipt)
     (initial : ∀ progress u, Remote.poll reader prior.cursor limit s = .ok (.ok progress) u → ∃ state, rep u state)
     (failure : ∃ cause, (Core.notify prior page notify t).val.2 = .error cause)
     (other : Provider) (callback : Item → Key → IO Unit) (read : Reader) (bound : Nat) (again : Page)
     (x y : World) (view : World → Model → Prop)
-    (next : Core.step read interpret observe other prior bound select evidence callback x = .ok (.ok again) y)
+    (next : Core.step .sequential read interpret observe other prior bound select evidence callback x = .ok (.ok again) y)
     (correct : Reflects view other callback)
     (sameRows : ∀ p q u v, Remote.poll reader prior.cursor limit s = .ok (.ok p) u →
       Remote.poll read prior.cursor bound x = .ok (.ok q) v → p.reports = q.reports)
@@ -141,7 +141,7 @@ public theorem step_lost [DecidableEq Source] [DecidableEq Event] [DecidableEq T
     (observe : Job → Observation) (registry : Registry Attempt (List String) Selection Evidence)
     (prior : Checkpoint) (limit : Nat) (select : Citation → Array Selection) (evidence : Citation → Selection → Evidence)
     (onReceipt : Item → Key → IO Unit) (ordinal : Nat) (cause : IO.Error)
-    (failed : Core.step reader interpret observe registry prior limit select evidence onReceipt s =
+    (failed : Core.step .sequential reader interpret observe registry prior limit select evidence onReceipt s =
       .ok (.error (.registrationIO ordinal cause)) t) :
     ∃ progress u pairs item rest, Remote.poll reader prior.cursor limit s = .ok (.ok progress) u ∧
       Unanswered interpret observe registry prior.cursor.attempt select evidence onReceipt
@@ -224,9 +224,8 @@ private theorem append_prefix {tail : List (ReportAt Event)} {z w : Table × Lis
     cases h : appendRow interpret observe attempt select evidence z row <;> rw [h] at fold
     · contradiction
     · refine List.IsPrefix.trans ?_ (ih fold)
-      unfold appendRow at h
-      cases e : Core.selectRow observe attempt z.1 ⟨row.ordinal, interpret row.report⟩ <;> rw [e] at h <;>
-        [contradiction; (cases h; exact List.prefix_append _ _)]
+      obtain ⟨_, _, requests⟩ := appendRow_success h
+      rw [requests]; exact List.prefix_append _ _
 
 /-- The retried classifier starts with exactly the earlier requests,
 the unanswered occurrence and the remaining selections of its row.
@@ -284,7 +283,7 @@ public theorem Unanswered.resumed [DecidableEq Source] [DecidableEq Event] [Deci
     (other : Registry Attempt (List String) Selection Evidence) (callback : Item → Key → IO Unit) (limit : Nat)
     (x y : World) (page : Core.Progress Source Id Input Provenance Event Job Diagnostic Terminal Selection Evidence)
     (view : World → Model → Prop) (correct : Reflects view other callback)
-    (ok : Core.step reader interpret observe other checkpoint limit select evidence callback x = .ok (.ok page) y)
+    (ok : Core.step .sequential reader interpret observe other checkpoint limit select evidence callback x = .ok (.ok page) y)
     (through : ∀ progress v, Remote.poll reader checkpoint.cursor limit x = .ok (.ok progress) v →
       ∀ pre row tail, rows.toList = pre ++ row :: tail → row.ordinal = ordinal → pre ++ [row] <+: progress.reports.toList)
     (resume : ∀ u before progress v, Rounds registry onReceipt s pairs u → rep u before →
@@ -319,7 +318,7 @@ public theorem replay_hidden [DecidableEq Source] [DecidableEq Event] [Decidable
     (other : Registry Attempt (List String) Selection Evidence) (callback : Item → Key → IO Unit) (limit : Nat)
     (x y : World) (page : Core.Progress Source Id Input Provenance Event Job Diagnostic Terminal Selection Evidence)
     (view : World → Model → Prop) (correct : Reflects view other callback)
-    (ok : Core.step reader interpret observe other checkpoint limit select evidence callback x = .ok (.ok page) y)
+    (ok : Core.step .sequential reader interpret observe other checkpoint limit select evidence callback x = .ok (.ok page) y)
     (through : ∀ progress v, Remote.poll reader checkpoint.cursor limit x = .ok (.ok progress) v →
       ∀ pre row tail, rows.toList = pre ++ row :: tail → row.ordinal = ordinal → pre ++ [row] <+: progress.reports.toList)
     (known : Key) (linear : ∀ u before progress v, Rounds registry onReceipt s pairs u → rep u before →

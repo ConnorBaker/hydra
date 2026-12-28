@@ -3,7 +3,6 @@ module
 public import HydraJobsetApi.Service
 public import HydraWebLocal.Jobsets.Definition
 public import Std.Data.ExtTreeMap
-import HydraFoundation.PureStep
 import HydraNixApi.Nix.Path
 import Std.Data.HashSet
 import Std.Sync.Mutex
@@ -25,11 +24,6 @@ public structure DerivationEdges where
   dynamic : Array DependencyEdge := #[]
   deriving Repr
 
-public abbrev BuildKey := String
-
-private def buildKey (project name epoch : String) (runId : Nat) (sel : Selection) : BuildKey :=
-  subscriberBuildKey project name epoch runId sel
-
 private def removeOpJobset (projects : Std.ExtTreeMap String ProjectInfo compare) (p n : String) :=
   match projects[p]? with
   | none => projects
@@ -42,13 +36,13 @@ public structure ParityStore where
   accounts : Std.ExtTreeMap String AdminAccount compare := {}
   evaluationsPaused : Bool := false
   clearedQueueCount : Nat := 0
-  priorities : Std.ExtTreeMap BuildKey Int compare := {}
-  cancelled : Std.ExtTreeMap BuildKey Bool compare := {}
+  priorities : Std.ExtTreeMap String Int compare := {}
+  cancelled : Std.ExtTreeMap String Bool compare := {}
   evaluatedByJobset : Std.ExtTreeMap (String × String) (Array (List String × Array String)) lexOrd.compare := {}
   derivationEdges : Std.ExtTreeMap String DerivationEdges compare := {}
-  attemptBindings : Std.ExtTreeMap BuildKey (Array LogAttempt) compare := {}
-  subscribers : Std.ExtTreeMap BuildKey (Array SubscriberEntry) compare := {}
-  cancellingSubscribers : Std.HashSet BuildKey := {}
+  attemptBindings : Std.ExtTreeMap String (Array LogAttempt) compare := {}
+  subscribers : Std.ExtTreeMap String (Array SubscriberEntry) compare := {}
+  cancellingSubscribers : Std.HashSet String := {}
   storeDir : String := "/nix/store"
 
 /-- Initialize parity metadata from the initial configured jobsets and store directory. -/
@@ -79,8 +73,8 @@ public def ParityStore.recordEdges (store : ParityStore) (drvPath : String)
 
 /-- Record an attempt binding identity for a realized build step. -/
 public def ParityStore.recordAttempt (store : ParityStore)
-    (project name epoch : String) (runId : Nat) (sel : Selection) (id : LogAttempt) : ParityStore :=
-  let key := buildKey project name epoch runId sel
+    (input : InputKey) (id : LogAttempt) : ParityStore :=
+  let key := input.subscriberBuildKey
   let cur := store.attemptBindings.getD key #[]
   let next := if cur.contains id then cur else cur.push id
   { store with attemptBindings := store.attemptBindings.insert key next }
@@ -97,12 +91,7 @@ public def storePathHash? (storeDir path : String) : Option String :=
 
 /-- Read-only and mutation callbacks supplied by the enclosing service. -/
 public structure ParityHooks where
-  list : IO (Array Summary)
-  read : String → String → IO (Option Detail)
-  history : String → String → IO (Option History)
-  run : String → String → String → Nat → IO (Option RunDetail)
-  operations : IO Operations
-  trigger : String → String → Bool → IO TriggerResult
+  base : Service
   upsertJobsetEntry : JobsetConfig → IO (Except String Unit)
   cloneJobsetEntry : JobsetCloneRequest → IO (Except String Unit)
   deleteJobsetEntry : String → String → IO (Except String Unit)
@@ -111,11 +100,10 @@ public structure ParityHooks where
   cancelBuildEntry : String → String → String → Nat → Selection → IO Bool
   narInfoReader : Option (String → IO (Option NarInfoObservation)) := none
 
-private def withExistingBuild (hooks : ParityHooks) (p n e : String) (id : Nat) (sel : Selection)
-    (k : BuildKey → Build → IO ParityControlResult) : IO ParityControlResult := do
-  let some detail ← hooks.run p n e id | return .notFound
-  let some build := findBuild? detail sel | return .notFound
-  k (buildKey p n e id sel) build
+private def withExistingBuild (hooks : ParityHooks) (key : InputKey)
+    (k : String → Build → IO ParityControlResult) : IO ParityControlResult := do
+  let some (_, build) ← lookupBuild hooks.base.toReads key | return .notFound
+  k key.subscriberBuildKey build
 
 private def directAndDynamicFor (st : ParityStore) (b : Build) : Array DependencyEdge × Array DependencyEdge :=
   (st.derivationEdges[b.derivationPath]?).elim (defaultDirectEdges b, #[]) fun e => (e.direct, e.dynamic)
@@ -166,46 +154,29 @@ private def buildDeps (st : ParityStore) (d : RunDetail) (sel : Selection) (b : 
 
 /-- Answer a `ParityQuery` against `store` and `hooks` via `defaultParityQuery`. -/
 public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHooks)
-    (query : ParityQuery) : IO ParityResponse := do
+    (query : ParityQuery) : IO (QueryResult query.projection.Payload) := do
   let st ← store.atomically get
-  let src : ParityReadSource := ⟨hooks.list, hooks.read, hooks.history, hooks.run, hooks.operations,
-    fun _ => pure .unsupported⟩
+  let src := hooks.base.toReads
   let overlay : ParityReadOverlay := {
     storeDir := st.storeDir
-    projects? := some fun summaries => do
-      let merged := summaries.foldl (fun acc row => ProjectInfo.insertJobset acc row.project row.name (owner := "operator")) st.projects
-      return merged.valuesArray
-    project? := some fun name summaries => do
-      let liveNames := (summaries.filter (·.project == name)).map (·.name)
-      match st.projects[name]? with
-      | some p =>
-        return some { p with jobsets := liveNames.foldl (fun js n => if js.contains n then js else js.push n) p.jobsets }
-      | none =>
-        return if liveNames.isEmpty then none
-          else some { name, displayName := name, owner := "operator", jobsets := liveNames }
+    projects := st.projects
+    projectOwner := "operator"
     jobsetConfig? := some fun p n => pure st.configs[(p, n)]?
     evaluationsPaused := pure st.evaluationsPaused
     evaluatedJobs? := some fun p n detail => do
-      let mut rows : Array EvaluatedJobRow := #[]
-      let mut seen : Std.HashSet (List String) := {}
-      for (job, outs) in st.evaluatedByJobset.getD (p, n) #[] do
-        seen := seen.insert job
-        let selected := detail.selections.any (·.name == job)
-        let latestStatus := detail.latest.bind fun r =>
-          (r.builds.find? (·.selection.name == job)).map (·.status)
-        rows := rows.push { name := job, outputs := outs, selected, latestStatus }
-      for sel in detail.selections do
-        unless seen.contains sel.name do
-          let latestStatus := detail.latest.bind fun r =>
-            (r.builds.find? (·.selection == sel)).map (·.status)
-          rows := rows.push { name := sel.name, outputs := #[sel.output], selected := true, latestStatus }
-      if let some run := detail.latest then
-        for b in run.builds do
-          unless seen.contains b.selection.name || detail.selections.contains b.selection do
-            rows := rows.push {
-              name := b.selection.name, outputs := #[b.selection.output]
-              selected := false, latestStatus := some b.status }
-      return rows
+      let jobs := st.evaluatedByJobset.getD (p, n) #[]
+      let builds := detail.latest.elim #[] Run.builds
+      let chosen := detail.selections.lookupByKey Selection.name jobs.size
+      let latest := builds.lookupByKey (·.selection.name) jobs.size
+      let seen := jobs.lookupByKey Prod.fst (detail.selections.size + builds.size)
+      let configured := detail.selections.lookupByKey id builds.size
+      let reported : Array EvaluatedJobRow := jobs.map fun (job, outs) =>
+        ⟨job, outs, (chosen.get job).isSome, (latest.get job).map Build.status⟩
+      let remaining := detail.selections.filter fun s => (seen.get s.name).isNone
+      let extra : Array EvaluatedJobRow := builds.filterMap fun b => do
+        guard ((seen.get b.selection.name).isNone && (configured.get b.selection).isNone)
+        return ⟨b.selection.name, #[b.selection.output], false, some b.status⟩
+      return reported ++ evaluatedSelections remaining builds ++ extra
     aggregateConstituents? := some fun _ _ job detail =>
       pure <| match detail.latest with
         | none => #[]
@@ -218,12 +189,11 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
             if b.selection.name == job || depTargets.contains b.derivationPath then
               some (b.selection, some b.status)
             else none
-    attemptBindings := fun p n e id sel =>
-      pure (st.attemptBindings.getD (buildKey p n e id sel) #[])
+    attemptBindings := fun key => pure (st.attemptBindings.getD key.subscriberBuildKey #[])
     dependencies? := some fun detail sel b => pure (buildDeps st detail sel b)
     globalQueue? := some fun ops => do
       let entries := activeJobsetQueueEntries ops fun row ep rid b =>
-        let prio := st.priorities.getD (buildKey row.project row.name ep rid b.selection) 0
+        let prio := st.priorities.getD (InputKey.mk row.project row.name ep rid b.selection |>.subscriberBuildKey) 0
         let reason :=
           if st.evaluationsPaused then some .evaluationsPaused
           else if b.status == .pending then some .awaitingEvaluator
@@ -236,31 +206,26 @@ public def handleParityQuery (store : Std.Mutex ParityStore) (hooks : ParityHook
     narInfo := fun hash => do
       unless validNixStoreHash hash do return .notFound
       let some readNar := hooks.narInfoReader | return .unsupported
-      for s in ← hooks.list do
-        let some hist ← hooks.history s.project s.name | continue
+      for s in ← src.list do
+        let some hist ← src.history s.project s.name | continue
         for h in hist.runs do
           let some ep := h.epoch | continue
-          let some d ← hooks.run s.project s.name ep h.id | continue
+          let some d ← src.run s.project s.name ep h.id | continue
           for b in d.run.builds do
             let some path := if b.status == .succeeded then b.outputPath else none | continue
             if storePathHash? st.storeDir path == some hash then
               return (← readNar path).elim .notFound fun obs =>
-                .narInfo { obs with storeHash := hash, storePath := path }
+                .found { obs with storeHash := hash, storePath := path }
       return .notFound
     adminStatus := do
       let accounts := st.accounts.valuesArray
-      return .adminStatus {
+      return .found {
         evaluationsPaused := st.evaluationsPaused, accounts
         clearedQueueCount := st.clearedQueueCount }
-    subscribers? := some fun p n e id sel _ _ => do
-      let entries := (← store.atomically get).subscribers.getD (buildKey p n e id sel) #[]
-      return BuildSubscribers.mkCanonical p n e id sel entries
+    subscribers := fun key => do
+      return BuildSubscribers.mkCanonical key ((← store.atomically get).subscribers.getD key.subscriberBuildKey #[])
   }
   defaultParityQuery src overlay query
-
-private def runPure {α : Type} (store : Std.Mutex ParityStore)
-    (step : ParityStore → α × ParityStore) : IO α :=
-  Hydra.mutexRunPureStep (fun st () => (Except.ok (step st) : Except String (α × ParityStore))) store ()
 
 /-- Apply a `ParityControl` against `store` and `hooks`. -/
 public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHooks)
@@ -268,7 +233,7 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
   if !control.valid then return .invalid "invalid parity control parameters"
   match control with
   | .upsertProject p =>
-    runPure store fun st =>
+    store.atomically <| modifyGet fun st =>
       let existing := st.projects.getD p.name { name := p.name, displayName := p.displayName }
       let updated : ProjectInfo := {
         existing with
@@ -281,14 +246,14 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
     | .error msg => return .conflict msg
     | .ok removed =>
       if !(existing || removed > 0) then return .notFound
-      runPure store fun st =>
+      store.atomically <| modifyGet fun st =>
         (.ok s!"project {name} deleted" (max 1 removed),
           { st with projects := st.projects.erase name, configs := st.configs.filter fun k _ => k.1 != name })
   | .updateJobset cfg =>
     match ← hooks.upsertJobsetEntry cfg with
     | .error msg => return .conflict msg
     | .ok () =>
-      runPure store fun st =>
+      store.atomically <| modifyGet fun st =>
         (.ok s!"jobset {cfg.project}/{cfg.name} saved" 1, { st with
           projects := ProjectInfo.insertJobset st.projects cfg.project cfg.name (owner := "operator")
           configs := st.configs.insert (cfg.project, cfg.name) cfg })
@@ -296,7 +261,7 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
     match ← hooks.cloneJobsetEntry req with
     | .error msg => return .conflict msg
     | .ok () =>
-      runPure store fun st =>
+      store.atomically <| modifyGet fun st =>
         let st' := match st.configs[(req.project, req.sourceName)]? with
           | none => st
           | some src => { st with
@@ -307,30 +272,31 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
     match ← hooks.deleteJobsetEntry p n with
     | .error msg => return .conflict msg
     | .ok () =>
-      runPure store fun st =>
+      store.atomically <| modifyGet fun st =>
         (.ok s!"jobset {p}/{n} deleted" 1, { st with
           projects := removeOpJobset st.projects p n, configs := st.configs.erase (p, n) })
-  | .buildControl p n e id sel action =>
-    withExistingBuild hooks p n e id sel fun key _ => match action with
+  | .buildControl input action =>
+    let ⟨p, n, e, id, sel⟩ := input
+    withExistingBuild hooks input fun key _ => match action with
       | .cancel => do
         discard <| hooks.cancelBuildEntry p n e id sel
-        runPure store fun st =>
+        store.atomically <| modifyGet fun st =>
           (.ok s!"build cancelled for {p}/{n} run {id}" 1, { st with cancelled := st.cancelled.insert key true })
       | .reprioritize prio =>
-        runPure store fun st =>
+        store.atomically <| modifyGet fun st =>
           (.ok s!"build priority set to {prio}" 1, { st with priorities := st.priorities.insert key prio })
       | .restart => do
         if (← store.atomically get).evaluationsPaused then return .conflict "evaluations are paused"
-        match ← hooks.trigger p n false with
+        match ← hooks.base.trigger p n false with
         | .accepted runId _ | .registered runId _ _ => return .ok s!"restart triggered as run {runId}" 1
         | .unknown => return .notFound
         | .disabled => return .conflict "jobset is disabled"
         | .identityRequired => return .conflict "trigger identity required"
         | .triggerConflict => return .conflict "trigger conflict"
         | .exhausted => return .conflict "run identities exhausted"
-  | .registerSubscriber p n e id sel sub owner occ =>
-    withExistingBuild hooks p n e id sel fun key _ =>
-      runPure store fun st =>
+  | .registerSubscriber input sub owner occ =>
+    withExistingBuild hooks input fun key _ =>
+      store.atomically <| modifyGet fun st =>
         if st.cancellingSubscribers.contains key then (.conflict "build cancellation in progress", st)
         else
           let cur := st.subscribers.getD key #[]
@@ -342,9 +308,9 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
           | none =>
             (.ok s!"subscriber {sub} registered" 1,
               { st with subscribers := st.subscribers.insert key (cur.push { subscriberId := sub, owner, occurrence := occ }) })
-  | .withdrawSubscriberReason p n e id sel sub owner =>
-    withExistingBuild hooks p n e id sel fun key build => do
-      let (result, shouldCancel) ← runPure store fun st =>
+  | .withdrawSubscriberReason input sub owner =>
+    withExistingBuild hooks input fun key build => do
+      let (result, shouldCancel) ← store.atomically <| modifyGet fun st =>
         let cur := st.subscribers.getD key #[]
         match (cur.findIdx? (·.subscriberId == sub)).bind fun idx => cur[idx]?.map (idx, ·) with
         | none => ((.notFound, false), st)
@@ -358,12 +324,12 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
               subscribers := st.subscribers.insert key updated
               cancellingSubscribers := if doCancel then st.cancellingSubscribers.insert key else st.cancellingSubscribers })
       if shouldCancel then
-        try discard <| hooks.cancelBuildEntry p n e id sel
-        finally runPure store fun st => ((), { st with cancellingSubscribers := st.cancellingSubscribers.erase key })
+        try discard <| hooks.cancelBuildEntry input.project input.name input.epoch input.id input.selection
+        finally store.atomically <| modifyGet fun st => ((), { st with cancellingSubscribers := st.cancellingSubscribers.erase key })
       return result
-  | .acknowledgeSubscriberDelivery p n e id sel sub occ receipt =>
-    withExistingBuild hooks p n e id sel fun key _ =>
-      runPure store fun st =>
+  | .acknowledgeSubscriberDelivery input sub occ receipt =>
+    withExistingBuild hooks input fun key _ =>
+      store.atomically <| modifyGet fun st =>
         let cur := st.subscribers.getD key #[]
         match (cur.findIdx? (·.subscriberId == sub)).bind fun idx => cur[idx]?.map (idx, ·) with
         | none => (.notFound, st)
@@ -378,20 +344,20 @@ public def handleParityControl (store : Std.Mutex ParityStore) (hooks : ParityHo
               (.ok s!"subscriber {sub} delivery acknowledged" 1,
                 { st with subscribers := st.subscribers.insert key updated })
   | .upsertAccount acc =>
-    runPure store fun st =>
+    store.atomically <| modifyGet fun st =>
       (.ok s!"account {acc.username} saved" 1, { st with accounts := st.accounts.insert acc.username acc })
   | .deleteAccount username =>
-    runPure store fun st =>
+    store.atomically <| modifyGet fun st =>
       if st.accounts.contains username then
         (.ok s!"account {username} deleted" 1, { st with accounts := st.accounts.erase username })
       else (.notFound, st)
   | .setEvaluationsPaused paused =>
-    runPure store fun st =>
+    store.atomically <| modifyGet fun st =>
       (.ok (if paused then "evaluations paused" else "evaluations resumed") 1,
         { st with evaluationsPaused := paused })
   | .clearNonCurrentQueue =>
     let cleared ← hooks.clearNonCurrentEntries
-    runPure store fun st =>
+    store.atomically <| modifyGet fun st =>
       (.ok s!"cancelled {cleared} non-current queued builds" cleared,
         { st with clearedQueueCount := st.clearedQueueCount + cleared })
 

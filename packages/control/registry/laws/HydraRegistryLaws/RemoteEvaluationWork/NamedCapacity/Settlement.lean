@@ -328,8 +328,7 @@ public theorem retired {decision evidence direct released}
       call assignment (·.quiescent direct) true u = .ok (.ok (.settled evidence decision released)) z) :
     decision = .stale ∧
     ∃ winner successor a b c d receipt,
-      store.winnerWhileHeld call.key ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩ w =
-        .ok (some winner) a ∧
+      store.winnerWhileHeld (call.handle assignment) w = .ok (some winner) a ∧
       assignment < winner.assignment ∧ winner.operation ≠ call.operation ∧
       interpret winner.descriptor = .ok successor ∧
       ¬(successor.authority = work.authority ∧ successor.attempt = work.attempt) ∧
@@ -378,7 +377,7 @@ public theorem retired {decision evidence direct released}
       cases h : receipt.value <;> rw [h] at done <;>
         first | exact .inl rfl | exact .inr rfl | cases (EIO.pure_ok done).1 | exact (throw_absurd done).elim
     obtain ⟨initial, final, events, link, trace⟩ := paired a b receipt confirmed
-    have excludes : phase (.answered receipt.value) = .excluded := by rcases win with w | w <;> rw [w] <;> rfl
+    have excludes := win
     simp only [Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at superseded
     rcases win with won | won <;> rw [won] at done <;> dsimp only at done
     all_goals

@@ -69,20 +69,34 @@ private def addFixture (tools : Tools) (directory : System.FilePath) :
   let runtime := { tools.runtime with dispatch := fun _ _ => pure (.ok bundle) }
   return (root, runtime)
 
+-- The first claimant and assignment are both zero for both keys. Reporting
+-- one job's failure must never let the caller choose the other generation.
+private def failureAttribution (gateway : Publication.Gateway) : IO Unit := do
+  let a : Key := ⟨2, 0⟩
+  let b : Key := ⟨3, 0⟩
+  let some left ← gateway.acquire a (admissionFor "/nix/store/a") | throw (IO.userError "no A")
+  let some right ← gateway.acquire b (admissionFor "/nix/store/b") | throw (IO.userError "no B")
+  require (← left.fail) "first failure was refused"
+  require (← left.fail) "exact failure replay was refused"
+  let (.terminal .failed, none) ← gateway.read a | throw (IO.userError "A did not fail")
+  let (.pending, none) ← gateway.read b | throw (IO.userError "A's failure changed B")
+  require (← right.fail) "second failure was refused"
+
 private def record (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let (tools, gateway) ← openGateway sqlite nix nixStore directory
+  failureAttribution gateway
   let (root, runtime) ← addFixture tools directory
   let admission := admissionFor root
   let .error (.unconfirmed _) ← runtime.observeBundle (admissionFor (root ++ "-different"))
     | throw (IO.userError "a mismatched accepted output was treated as verified work")
-  let some _ ← gateway.acquire key admission | throw (IO.userError "fresh grant was refused")
+  let some acquired ← gateway.acquire key admission | throw (IO.userError "fresh grant was refused")
   require (← (·.isNone) <$> gateway.acquire key admission) "exact replay issued a second launch"
   require (← (·.isNone) <$> gateway.resume key admission) "unprepared work should remain pending"
   let (.pending, none) ← gateway.read key
     | throw (IO.userError "worker registration alone recorded destination success")
   let .ok accepted ← runtime.observeBundle admission
     | throw (IO.userError "expected exact named realization")
-  if let some cause ← gateway.complete key admission accepted then throw (IO.userError cause)
+  if let some cause ← acquired.complete accepted then throw (IO.userError cause)
 
 private def removeRoot (directory : System.FilePath) (root : String) : IO Unit := do
   let some link := (← (directory / "roots").readDir).find? (·.fileName.endsWith ".root-0")

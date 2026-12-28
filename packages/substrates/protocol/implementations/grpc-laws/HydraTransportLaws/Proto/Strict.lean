@@ -9,18 +9,13 @@ public import HydraTransportLaws.Proto.StrictRoundtrip
 import all HydraTransport.Proto.Strict
 import all HydraTransport.Proto.Canonical
 import all Proto.Wire
-import all HydraTransport.Grpc.Varint
 
 /-! Generic varint, field-encoding, decimal byte-size, and canonical inversion laws. -/
 
 namespace Hydra.Transport.Proto.Size
 
-open Proto.Wire (WireType encodeBytes encodeKey encodeString encodeUInt32 encodeVarint)
-
-/-- Encoding a varint strictly increases the accumulator byte size. -/
-public theorem varint_grows (acc : ByteArray) (n : UInt64) :
-    acc.size < (encodeVarint acc n).size := by
-  fun_induction encodeVarint <;> simp_all only [ByteArray.size_push] <;> omega
+open Proto.Wire (encodeUInt32 encodeVarint)
+open Hydra.Transport.Proto.WireRoundtrip (varint_grows)
 
 /-- `encodeVarint` is monotone in both the accumulator size and the numeric value. -/
 public theorem varint_mono {a b : ByteArray} {x y : UInt64}
@@ -44,29 +39,6 @@ public theorem varint_mono {a b : ByteArray} {x y : UInt64}
     simp only [UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
     exact Nat.div_le_div_right le
 termination_by x.toNat
-
-/-- Appending a varint adds the standalone encoding size to the accumulator size. -/
-private theorem encodeVarint_size (acc : ByteArray) (v : UInt64) :
-    (encodeVarint acc v).size = acc.size + (encodeVarint ByteArray.empty v).size := by
-  simpa [Hydra.Transport.Grpc.Varint.digits] using
-    congrArg List.length (Hydra.Transport.Grpc.Varint.encoded acc v)
-
-/-- Appending a protobuf field key adds its standalone key size. -/
-private theorem encodeKey_size (acc : ByteArray) (field : Nat) (wt : WireType) :
-    (encodeKey acc field wt).size = acc.size + (encodeKey ByteArray.empty field wt).size :=
-  encodeVarint_size acc _
-
-/-- Appending a length-delimited `ByteArray` field adds its key, varint length,
-and payload size to the accumulator. -/
-public theorem encodeBytes_size (acc : ByteArray) (field : Nat) (bytes : ByteArray) :
-    (encodeBytes acc field bytes).size =
-      acc.size + (encodeVarint (encodeKey ByteArray.empty field .lengthDelimited)
-        bytes.size.toUInt64).size + bytes.size := by
-  simp only [encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append,
-    encodeVarint_size (encodeKey acc field .lengthDelimited),
-    encodeKey_size acc field .lengthDelimited,
-    encodeVarint_size (encodeKey ByteArray.empty field .lengthDelimited)]
-  omega
 
 /-- A single-byte `encodeUInt32` value (`n < 128`) appears as the final byte
 of the encoded buffer. -/

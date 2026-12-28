@@ -25,7 +25,6 @@ open Hydra.WP Std.WP
 local notation "Port" => Registry ByteArray ByteArray ByteArray ByteArray
 local notation "Stored" => Run ByteArray ByteArray
 local notation "Input" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
-local notation "Reply" => Registration ByteArray ByteArray
 
 /-- Registration sends the assignment, scoped submission and candidate
 to the function which takes the writer lock and checks the assignment. -/
@@ -127,21 +126,9 @@ section
 set_option experimental.vcgen true
 
 private theorem recoverAssigned_ok (opened : recoverAssigned execute pin s = .ok port t) :
-    let checked : Hydra.Sql.Postgres.Transaction := fun sql readOnly =>
-      execute (checkAllocation (blob pin.binding) ++ sql) readOnly
-    port.ensure = ensure execute (blob pin.binding) ∧
-    port.lookup = lookup checked ∧ port.page = page checked := by
-  have hport : port = {
-      ensure := ensure execute (blob pin.binding)
-      lookup := lookup fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
-      latest := latest fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
-      inventory := inventory fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
-      inventoryScopes? := some (inventoryScopes fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly)
-      pageCeiling := some ⟨maxPageSize, by decide⟩
-      page := page fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
-    } := by
-    apply Triple.of_ok opened; unfold recoverAssigned openConfigured; vcgen; subst_vars; rfl
-  subst hport; exact ⟨rfl, rfl, rfl⟩
+    port = dialect.mkRegistry (fun sql => execute (checkAllocation (blob pin.binding) ++ sql) true)
+      (ensure execute (blob pin.binding)) := by
+  apply Triple.of_ok opened; unfold recoverAssigned openConfigured; vcgen; subst_vars; rfl
 
 /-- The actual installed write action yields the order comparison needed
 by the listener. A failed transaction produces no definitive reply here. -/
@@ -151,9 +138,9 @@ public theorem compared (opened : recoverAssigned execute pin s = .ok port t)
     ∀ reply finish, port.ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate u =
       .ok reply finish → (register pin.allocation (recover pin.allocation prior) cmd).1 = reply := by
   intro reply finish returned
-  rw [(recoverAssigned_ok opened).1] at returned
-  apply Triple.of_ok returned; simp only [ensure]; vcgen; subst_vars
-  rename_i answer w transaction _ _ decoded
+  rw [recoverAssigned_ok opened] at returned
+  simp only [RegistrySqlDialect.mkRegistry, ensure] at returned
+  obtain ⟨_, _, transaction, decoded⟩ := EIO.bind_ok returned
   rw [decode (provider _ _ transaction)] at decoded
   exact (EIO.pure_ok decoded).1
 
@@ -164,9 +151,9 @@ public theorem applied (opened : recoverAssigned execute pin s = .ok port t)
     ∀ result, port.lookup scope trigger u = .ok result v →
       result = (recover pin.allocation prior).history (scope, trigger) := by
   intro result returned
-  rw [(recoverAssigned_ok opened).2.1] at returned
-  apply Triple.of_ok returned; simp only [lookup]; vcgen; subst_vars
-  rename_i answer w transaction _ _ decoded
+  rw [recoverAssigned_ok opened] at returned
+  simp only [RegistrySqlDialect.mkRegistry, RegistrySqlDialect.lookupUsing] at returned
+  obtain ⟨answer, _, transaction, decoded⟩ := EIO.bind_ok returned
   have sql := provider _ _ transaction
   unfold Point at sql
   cases h : (recover pin.allocation prior).history (scope, trigger) with
@@ -184,7 +171,8 @@ propagates its error. It cannot supply the empty result used for absence. -/
 public theorem interrupted {err : IO.Error} (opened : recoverAssigned execute pin s = .ok port t)
     (failed : execute (read pin scope trigger) true u = .error err v) :
     port.lookup scope trigger u = .error err v := by
-  rw [(recoverAssigned_ok opened).2.1]; simp only [lookup]; exact EIO.bind_of_error _ failed
+  rw [recoverAssigned_ok opened]
+  exact EIO.bind_of_error parseLookup failed
 
 open Hydra.Protocol.JobsetRegistryRead
 
@@ -228,13 +216,7 @@ private theorem decodePage {answer : String} (sql : PageFields pin prior scope a
   have decoded := decodeLines sql (by
     rintro ⟨trigger, run⟩ member
     exact initial (mem_rows.mp (List.mem_filter.mp (List.mem_of_mem_take member)).1))
-  unfold parseInventory; split
-  · rename_i empty; unfold PageFields at sql; rw [ite_eq_left empty] at sql
-    have absent := List.length_eq_zero_iff.mp sql.length_eq.symm
-    rw [observe]; change _ = pure (_root_.Hydra.Semantics.KeysetScan.page invocation after.toNat (min limit maxPageSize)
-      (rows pin.allocation prior scope)).toArray; rw [absent]
-  · rename_i nonempty; rw [ite_eq_right nonempty] at decoded
-    rw [List.mapM_toArray, decoded, map_pure]; rfl
+  rw [parseInventory, List.mapM_toArray, decoded, map_pure]; rfl
 
 /-- Recovering the assigned listener installs this exact read action.
 Only a zero width or the end of the signed SQL namespace bypasses the check. -/
@@ -243,8 +225,8 @@ private theorem page_action (opened : recoverAssigned execute pin s = .ok port t
     port.page scope after limit =
       if limit = 0 ∨ 9223372036854775807 ≤ after then pure #[]
       else execute (pageQuery pin scope after limit) true >>= parseInventory := by
-  rw [(recoverAssigned_ok opened).2.2]
-  simp only [page, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
+  rw [recoverAssigned_ok opened]
+  simp only [RegistrySqlDialect.mkRegistry, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
   rw [JobsetRunRegistrySql.maxSignedInvocation]; rfl
 
 /-- Successful reads yield the exact capped page at the applied prefix.

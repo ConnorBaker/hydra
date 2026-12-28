@@ -102,8 +102,8 @@ private theorem established (s : History) {c : Call} {r : Reply} {k d}
   change (step s c).2.read k = .terminal d; cases exposure with
   | read => exact Reply.observed.inj ok
   | commit | replay =>
-    change HistoryOf.read (HistoryOf.resolve s k d).2 k = _; rw [HistoryOf.read_resolve]
-    cases h : s.read k <;> simp [h, step, HistoryOf.resolve] at ok ⊢; first | exact ok.symm | split at ok <;> contradiction
+    change History.read (History.resolve s k d).2 k = _; rw [History.read_resolve]
+    cases h : s.read k <;> simp [h, step, History.resolve] at ok ⊢; first | exact ok.symm | split at ok <;> contradiction
 
 variable {s : History} {order calls : List (Invocation Call Reply)}
 
@@ -214,8 +214,8 @@ public def basic (engine : Engine) (rows : History) : Call → Reply × History
 public theorem basic_step (engine : Engine) : basic engine = step := by
   funext rows call; cases call with
   | read => rfl
-  | reserve k => cases h : rows k <;> simp [basic, step, HistoryOf.reserve, HistoryOf.read, h]
-  | resolve k d => cases engine <;> cases h : rows k <;> simp [basic, step, HistoryOf.resolve, HistoryOf.read, h, Prod.map, eq_comm] <;> grind
+  | reserve k => cases h : rows k <;> simp [basic, step, History.reserve, History.read, h]
+  | resolve k d => cases engine <;> cases h : rows k <;> simp [basic, step, History.resolve, History.read, h, Prod.map, eq_comm] <;> grind
 
 /-- Each definitive answer is the decoded result at that transaction's
 snapshot. `after` supplies the next snapshot, even if this answer was lost.
@@ -332,7 +332,7 @@ even when the resolver never received an acknowledgement. -/
 
 private abbrev execute (s : History) (i : Visit) := (step s i.call).2
 
-private theorem position {s : History} {order : List Visit} {target : Visit} (ok : Agrees step s order)
+private theorem position {s : History Outcome} {order : List Visit} {target : Visit} (ok : Agrees step s order)
     (precedence : order.Pairwise fun i j => ∀ r ∈ j.reply, i.start ≤ r.1)
     (valid : ∀ i ∈ order, ∀ r ∈ i.reply, i.start ≤ r.1)
     (known : (key, outcome) ∈ s.decisions ∨ Exposed order key outcome time)

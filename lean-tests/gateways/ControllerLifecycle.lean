@@ -63,6 +63,65 @@ private def checkClose (fail : Bool) : IO Unit := do
   finally
     release.resolve ()
 
+-- An unresolved diagnostic observer must not prevent a later positive
+-- selection. A subsequent conflict seals the invocation without losing the
+-- accepted diagnostic, the job, or a worker still running at backend exit.
+private def checkStreaming : IO Unit := do
+  let observing ← IO.Promise.new (α := Unit)
+  let started ← IO.Promise.new (α := Unit)
+  let release ← IO.Promise.new (α := Unit)
+  let finished ← IO.Promise.new (α := String → IO Unit)
+  let reports ← IO.mkRef (#[] : Array String)
+  let runs ← IO.mkRef 0
+  let backend : Backend String Nat String Unit := {
+    interpret := fun e => match e with
+      | "diag" => (["d"], .error "unavailable")
+      | "changed" => (["job"], .ok 8)
+      | _ => (["job"], .ok 7)
+    run := fun emit => do
+      let pending ← IO.asTask (prio := .dedicated) (emit "diag")
+      await observing.result!
+      try
+        emit "diag"
+        emit "job"
+        emit "job"
+        emit "changed"
+      finally
+        release.resolve ()
+        IO.ofExcept (← await pending)
+        finished.resolve emit }
+  let result ← runWith backend (⟨2, "source", ()⟩ : Hydra.Evaluation.InputObservation Nat String Unit)
+    (fun name table => if name == ["job"] && table.reports.size == 2 then
+        table.reports[name]?.bind Except.toOption else none)
+    (fun job => do
+      runs.modify (· + 1)
+      started.resolve ()
+      let emit ← await finished.result!
+      -- A duplicate is inert until the invocation is sealed. The worker
+      -- cannot finish before it observes rejection from the closed gate.
+      waitUntil do
+        let .error (.userError "evaluator reported after its invocation closed") ←
+          (emit "job").toBaseIO | return false
+        return true
+      return job + 1)
+    (fun event => do
+      reports.modify (·.push event)
+      if event == "diag" then
+        observing.resolve ()
+        await release.result!
+      else await started.result!)
+  let .error (.userError cause) := result.evaluation | throw (IO.userError "lost conflict")
+  unless cause == s!"conflicting evaluator reports for {repr ["job"]}" &&
+      (← reports.get) == #["diag", "job"] && (← runs.get) == 1 &&
+      result.work.any (fun (job, answer) => job == 7 && answer.toOption == some 8) do
+    throw (IO.userError "lost observation, conflict, or selected work")
+  let some (.error "unavailable") := result.table.reports[["d"]]?
+    | throw (IO.userError "lost diagnostic")
+  let some (.ok 7) := result.table.reports[["job"]]?
+    | throw (IO.userError "conflict changed accepted job")
+  let .sealed () none := result.table.phase | throw (IO.userError "wrong terminal")
+
 def main : IO Unit := do
   checkClose false
   checkClose true
+  checkStreaming

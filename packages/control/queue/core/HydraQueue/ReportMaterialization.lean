@@ -55,7 +55,7 @@ def step [DecidableEq Source]
     (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit :=
       fun _ _ => pure ()) :
     IO (Except Error (Progress Source Id InputKey Provenance Selection Evidence)) :=
-  Core.step reader (fun (report, _) => (report.name, report.result)) observeJob
+  Core.step .sequential reader (fun (report, _) => (report.name, report.result)) observeJob
     registry state limit select evidence onReceipt
 
 end Hydra.Controller.ReportMaterialization

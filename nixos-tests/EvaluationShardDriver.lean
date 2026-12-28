@@ -2,6 +2,8 @@ import HydraRegistryShardSQLite.Delegation
 import HydraAdmissionRpc.Shard.Calls
 import Std.Sync.Mutex
 
+open Hydra.Transport.Grpc (CallError)
+
 open Lean
 open Hydra.Controller.ParallelEvaluation
 open Hydra.Evaluator
@@ -82,11 +84,11 @@ private def drive (input : Input) (leftHost rightHost : String) (port : UInt16) 
   let leftEndpoint : Grpc.Endpoint := { host := leftHost, port }
   let rightEndpoint : Grpc.Endpoint := { host := rightHost, port }
   let attempt : Journal.Attempt := ⟨43, 1⟩
-  let left : Shard geometry Grpc.Start.Error := {
+  let left : Shard geometry CallError := {
     chunk := leftChunk, attempt, authority := "left-journal", originStore := "left-daemon"
     profile := "native-left", calls := Calls.grpc leftEndpoint
   }
-  let right : Shard geometry Grpc.Start.Error := {
+  let right : Shard geometry CallError := {
     chunk := rightChunk, attempt, authority := "right-journal", originStore := "right-daemon"
     profile := "native-right", calls := Calls.grpc rightEndpoint
   }

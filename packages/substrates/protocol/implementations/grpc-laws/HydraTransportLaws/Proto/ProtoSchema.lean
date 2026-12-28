@@ -43,7 +43,7 @@ open Hydra.Transport.Proto.WireRoundtrip
 public instance (s : ProtoSchema) : Decidable (ValidFieldNums s) := by unfold ValidFieldNums; exact inferInstance
 
 /-- A single field's payload fits in `UInt64`. -/
-@[expose] public def Fits64Field : (k : ScalarKind) → k.TypeOf → Prop
+@[expose] public def Fits64Field : (k : Strict.FieldKind) → k.TypeOf → Prop
   | .text, t => t.toUTF8.size < UInt64.size
   | .bytes, b => b.size < UInt64.size
   | .nonEmptyMessage, b => b.size < UInt64.size
@@ -85,7 +85,7 @@ public abbrev FitsStrictSchema (s : ProtoSchema) (vs : HValues s) : Prop :=
 
 /-- Every field in `s` agrees with `fieldsSpec` at 0-based index `f.num - 1`. -/
 @[expose] public def StrictSpecOk (fieldsSpec : Array Strict.FieldKind) (s : ProtoSchema) : Prop :=
-  ∀ f ∈ s, fieldsSpec[f.num - 1]? = some f.kind.toStrict
+  ∀ f ∈ s, fieldsSpec[f.num - 1]? = some f.kind
 
 /-- `StrictSpecOk` is decidable for any concrete `fieldsSpec` and `ProtoSchema`. -/
 public instance (fieldsSpec : Array Strict.FieldKind) (s : ProtoSchema) :
@@ -99,7 +99,7 @@ public instance (fieldsSpec : Array Strict.FieldKind) (s : ProtoSchema) :
 
 /-! ### Encoding concatenation laws -/
 
-private theorem encodeOne_eq_append (acc : ByteArray) (num : Nat) (k : ScalarKind) (v : k.TypeOf) :
+private theorem encodeOne_eq_append (acc : ByteArray) (num : Nat) (k : Strict.FieldKind) (v : k.TypeOf) :
     k.encodeOne acc num v = acc ++ k.encodeOne ByteArray.empty num v := by
   cases k with
   | uint32 => exact encodeUInt32_eq_append acc num v
@@ -237,52 +237,52 @@ private theorem fieldUInt64?_cons_match_encoded (num : Nat) (v : UInt64) (rest :
   rw [← Array.forIn_toList, List.forIn_cons]
   simp only [hb, ↓reduceIte, hd, bind, pure, Id.run]
 
-private theorem isDefault_eq_default (k : ScalarKind) (v : k.TypeOf)
+private theorem isDefault_eq_default (k : Strict.FieldKind) (v : k.TypeOf)
     (hd : k.isDefault v = true) : v = k.default := by
   cases k with
-  | uint32 => simpa [ScalarKind.isDefault, ScalarKind.default] using hd
-  | uint64 => simpa [ScalarKind.isDefault, ScalarKind.default] using hd
-  | bool => cases v <;> simp [ScalarKind.isDefault, ScalarKind.default] at hd ⊢
+  | uint32 => simpa [Strict.FieldKind.isDefault, Strict.FieldKind.default] using hd
+  | uint64 => simpa [Strict.FieldKind.isDefault, Strict.FieldKind.default] using hd
+  | bool => cases v <;> simp [Strict.FieldKind.isDefault, Strict.FieldKind.default] at hd ⊢
   | text => exact String.isEmpty_iff.mp hd
   | bytes => exact ByteArray.ext (Array.eq_empty_of_size_eq_zero (by
-      have : v.size = 0 := by simpa [ScalarKind.isDefault, ByteArray.isEmpty] using hd
+      have : v.size = 0 := by simpa [Strict.FieldKind.isDefault, ByteArray.isEmpty] using hd
       exact this))
   | nonEmptyMessage => exact ByteArray.ext (Array.eq_empty_of_size_eq_zero (by
-      have : v.size = 0 := by simpa [ScalarKind.isDefault, ByteArray.isEmpty] using hd
+      have : v.size = 0 := by simpa [Strict.FieldKind.isDefault, ByteArray.isEmpty] using hd
       exact this))
 
-private theorem lookupField_nil (num : Nat) (k : ScalarKind) :
+private theorem lookupField_nil (num : Nat) (k : Strict.FieldKind) :
     k.lookupField #[] num = none := by
   cases k with
   | uint32 => exact fieldUInt32?_nil num
   | uint64 => exact fieldUInt64?_nil num
-  | bool => simp [ScalarKind.lookupField, fieldUInt64?_nil]
-  | text => simp [ScalarKind.lookupField, fieldBytes?_nil]
+  | bool => simp [Strict.FieldKind.lookupField, fieldUInt64?_nil]
+  | text => simp [Strict.FieldKind.lookupField, fieldBytes?_nil]
   | bytes => exact fieldBytes?_nil num
   | nonEmptyMessage => exact fieldBytes?_nil num
 
-private theorem lookupField_cons_skip (f : Field) (rest : List Field) (num : Nat) (k : ScalarKind)
+private theorem lookupField_cons_skip (f : Field) (rest : List Field) (num : Nat) (k : Strict.FieldKind)
     (hne : f.number ≠ num) :
     k.lookupField ⟨f :: rest⟩ num = k.lookupField ⟨rest⟩ num := by
   cases k with
   | uint32 => exact fieldUInt32?_cons_skip f rest num (.inl hne)
   | uint64 => exact fieldUInt64?_cons_skip f rest num hne
-  | bool => simp [ScalarKind.lookupField, fieldUInt64?_cons_skip f rest num hne]
-  | text => simp [ScalarKind.lookupField, fieldBytes?_cons_skip f rest num (.inl hne)]
+  | bool => simp [Strict.FieldKind.lookupField, fieldUInt64?_cons_skip f rest num hne]
+  | text => simp [Strict.FieldKind.lookupField, fieldBytes?_cons_skip f rest num (.inl hne)]
   | bytes => exact fieldBytes?_cons_skip f rest num (.inl hne)
   | nonEmptyMessage => exact fieldBytes?_cons_skip f rest num (.inl hne)
 
-private theorem lookupField_cons_match (num : Nat) (k : ScalarKind) (v : k.TypeOf) (rest : List Field) :
+private theorem lookupField_cons_match (num : Nat) (k : Strict.FieldKind) (v : k.TypeOf) (rest : List Field) :
     k.lookupField ⟨⟨num, k.wireType, k.fieldPayload v⟩ :: rest⟩ num = some v := by
   cases k with
   | uint32 => exact fieldUInt32?_cons_match_encoded _ rest num v rfl rfl rfl
   | uint64 => exact fieldUInt64?_cons_match_encoded num v rest
   | bool =>
-    simp only [ScalarKind.lookupField, ScalarKind.wireType, ScalarKind.fieldPayload]
+    simp only [Strict.FieldKind.lookupField, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload]
     rw [fieldUInt64?_cons_match_encoded num (if v then (1 : UInt32) else 0).toUInt64 rest]
     cases v <;> decide
   | text =>
-    simp only [ScalarKind.lookupField, ScalarKind.wireType, ScalarKind.fieldPayload]
+    simp only [Strict.FieldKind.lookupField, Strict.FieldKind.wireType, Strict.FieldKind.fieldPayload]
     rw [fieldBytes?_cons_match _ rest num rfl rfl]
     exact fromUTF8?_toUTF8 v
   | bytes => exact fieldBytes?_cons_match _ rest num rfl rfl
@@ -310,7 +310,7 @@ private theorem mem_rawFields_num {s : ProtoSchema} {vs : HValues s} {fld : Fiel
   let ⟨g, hg, heq⟩ := mem_rawFields_spec hmem
   List.mem_map.mpr ⟨g, hg, heq.symm⟩
 
-private theorem lookupField_not_mem (fields : List Field) (num : Nat) (k : ScalarKind)
+private theorem lookupField_not_mem (fields : List Field) (num : Nat) (k : Strict.FieldKind)
     (hnot : ∀ fld ∈ fields, fld.number ≠ num) :
     k.lookupField ⟨fields⟩ num = none := by
   induction fields with
@@ -400,17 +400,17 @@ private theorem rawFields_valid_go (s full : ProtoSchema) (vs : HValues s) (seen
         have hdec := decodeVarint_encodeVarint_empty v.toUInt64
         rw [ByteArray.append_empty] at hdec
         have hlt : decide (v.toUInt64.toNat < UInt32.size) = true := decide_eq_true v.toBitVec.isLt
-        dsimp only [ScalarKind.fieldPayload, ScalarKind.wireType] at *
+        dsimp only [Strict.FieldKind.fieldPayload, Strict.FieldKind.wireType] at *
         simp only [hns, hdec, hlt, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
         exact htail
       | text =>
-        dsimp only [ScalarKind.fieldPayload, ScalarKind.wireType] at *
+        dsimp only [Strict.FieldKind.fieldPayload, Strict.FieldKind.wireType] at *
         have hutf : (String.fromUTF8? v.toUTF8).isNone = false := by
           simp [String.fromUTF8?, String.fromUTF8, v.isValidUTF8]
         simp only [hns, hutf, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
         exact htail
       | uint64 | bool | bytes | nonEmptyMessage =>
-        dsimp only [ScalarKind.fieldPayload, ScalarKind.wireType] at *
+        dsimp only [Strict.FieldKind.fieldPayload, Strict.FieldKind.wireType] at *
         simp only [hns, Bool.false_eq_true, ↓reduceIte]
         exact htail
     · exact ih vs seen hsub' (fun g hg => hnot g (List.mem_cons_of_mem f hg)) hdist.2

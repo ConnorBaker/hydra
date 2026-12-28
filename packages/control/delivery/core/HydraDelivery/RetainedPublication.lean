@@ -1,6 +1,5 @@
 module
 
-public import HydraAdmission.Recoverable
 public import HydraDelivery.ManagedPublication
 
 /-!
@@ -14,20 +13,20 @@ public section
 namespace Hydra.Controller.RetainedPublication
 
 open Hydra.Completion
-open Hydra.Completion.GrantRecovery (Dispatch)
+open Hydra.Agent.ExecutionAuthority (Handle)
 
 /-- Durable preparations for one completion authority and retention policy.
 The retention store preserves preparations across replacement and keeps the
 referenced observations retained through uncertain or rejected resolution.
 Reclamation requires a separate protocol. -/
-structure Retention (Work Publication Reference Current : Type) where
+structure Retention (OperationId Claimant Descriptor Publication Reference Current : Type) where
   /-- Recover the immutable preparation bound to this exact generation and
   dispatch. A missing preparation permits work to be attempted. -/
-  prepared : Key → Work → IO (Option Reference)
+  prepared : Handle OperationId Claimant Descriptor → IO (Option Reference)
   /-- Durably retain the accepted publication and bind its reference to the
   exact dispatch before returning it. Exact retries return the same reference.
   Incompatible preparations conflict. An I/O error can hide a preparation. -/
-  prepare : Key → Work → Publication → IO Reference
+  prepare : Handle OperationId Claimant Descriptor → Publication → IO Reference
   /-- Check the current retention of this exact reference. The observation
   must concern the accepted publication identified by the reference. -/
   observe : Reference → IO (Option Current)
@@ -36,7 +35,7 @@ structure Retention (Work Publication Reference Current : Type) where
 historical success. A failed check still leaves the history observable. -/
 structure Observation (Reference Current : Type) where
   /-- The decision read from the configured completion authority. -/
-  history : Evidenced.Observation Reference
+  history : Completion.Observation (Evidenced.Decision Reference)
   /-- The retention reply for the reference named by a successful decision. -/
   retention : match history with
     | .terminal (.succeeded _) => Except IO.Error (Option Current)
@@ -44,7 +43,7 @@ structure Observation (Reference Current : Type) where
 
 /-- Read the completion history and, for success, check the same reference
 at the retention store. These reads are distinct observations. -/
-def readWith (history : Key → IO (Evidenced.Observation Reference))
+def readWith (history : Key → IO (Completion.Observation (Evidenced.Decision Reference)))
     (observe : Reference → IO (Option Current))
     (key : Key) : IO (Observation Reference Current) := do
   match ← history key with
@@ -56,45 +55,30 @@ def readWith (history : Key → IO (Evidenced.Observation Reference))
   | .unknown => return ⟨.unknown, ()⟩
 
 /-- Observe evidence-bearing completion through its history operations. -/
-def read (completion : EvidenceStore OperationId Claimant Descriptor Reference)
-    (retention : Retention (Dispatch OperationId Claimant Descriptor) Publication Reference Current)
+def read (completion : RecoverableStore OperationId Claimant Descriptor (Evidenced.Decision Reference))
+    (retention : Retention OperationId Claimant Descriptor Publication Reference Current)
     (key : Key) : IO (Observation Reference Current) :=
   readWith completion.read retention.observe key
 
-private def prepareM (retention : Retention Work Publication Reference Current)
-    (key : Key) (dispatch : Work) (work : IO (Option Publication)) : OptionT IO Reference :=
-  OptionT.mk (retention.prepared key dispatch) <|> do
-    let publication ← OptionT.mk work
-    retention.prepare key dispatch publication
-
-private def prepare (retention : Retention Work Publication Reference Current)
-    (key : Key) (dispatch : Work) (work : IO (Option Publication)) : IO (Option Reference) :=
-  (prepareM retention key dispatch work).run
-
-private def accept (retention : Retention Work Publication Reference Current)
-    (reference : Reference) : IO (Option (Evidenced.Decision Reference)) := do
-  let retained ← retention.observe reference
-  return if retained.isSome then some (.succeeded reference) else none
+/-- View a `Retention` store as a `ManagedPublication.Preparation` with no
+separate staging step (`retain` is trivially satisfied). -/
+def Retention.toPreparation (retention : Retention Op Claimant Descriptor Publication Reference Current) :
+    ManagedPublication.Preparation Op Claimant Descriptor Publication Reference Current where
+  lookup := retention.prepared
+  reserve := retention.prepare
+  retain _ _ := pure true
+  observe _ := retention.observe
 
 /-- Prepare and check a publication for a caller that already holds an exact
 dispatch. This produces a proposal for the issuing completion authority.
 The caller has accepted the supplied work against the dispatch and can
 instead pass `pure none` to permit replay only. -/
-def propose (retention : Retention Work Publication Reference Current)
-    (key : Key) (dispatch : Work) (work : IO (Option Publication)) :
+def propose (retention : Retention Op Claimant Descriptor Publication Reference Current)
+    (handle : Handle Op Claimant Descriptor) (work : IO (Option Publication)) :
     IO (Option (Evidenced.Decision Reference)) := do
-  let some reference ← prepare retention key dispatch work | return none
-  accept retention reference
-
-/-- View a `Retention` store as a `ManagedPublication.Preparation` with no
-separate staging step (`retain` is trivially satisfied). -/
-def Retention.toPreparation
-    (retention : Retention Work Publication Reference Current) :
-    ManagedPublication.Preparation Work Publication Reference Current where
-  lookup := retention.prepared
-  reserve := retention.prepare
-  retain := fun _ _ _ => pure true
-  observe := fun _ _ => retention.observe
+  let some reference ← retention.toPreparation.prepare handle work | return none
+  let retained ← retention.observe reference
+  return if retained.isSome then some (.succeeded reference) else none
 
 /-- Prepare an accepted publication durably before trying the existing
 guarded completion. A replay of a pending dispatch can use the original
@@ -105,14 +89,9 @@ The caller accepts the publication against the dispatched work before
 returning it. This operation proposes successful decisions.
 The work callback can still be attempted concurrently before either caller
 prepares a reference. The retention store arbitrates those preparations. -/
-def run (completion : EvidenceStore OperationId Claimant Descriptor Reference)
-    (retention : Retention (Dispatch OperationId Claimant Descriptor) Publication Reference Current)
-    (key : Key)
-    (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Publication)) :
-    BaseIO (Recoverable.ClassifiedResult (Dispatch OperationId Claimant Descriptor) Reference
-      (Evidenced.Decision Reference)) :=
-  ManagedPublication.run (ManagedPublication.unmanagedAuthority completion)
-    retention.toPreparation
-    key work
+def run (completion : RecoverableStore OperationId Claimant Descriptor (Evidenced.Decision Reference))
+    (retention : Retention OperationId Claimant Descriptor Publication Reference Current)
+    (key : Key) (work : Handle OperationId Claimant Descriptor → IO (Option Publication)) :=
+  ManagedPublication.run (ManagedPublication.unmanagedAuthority completion) retention.toPreparation key work
 
 end Hydra.Controller.RetainedPublication

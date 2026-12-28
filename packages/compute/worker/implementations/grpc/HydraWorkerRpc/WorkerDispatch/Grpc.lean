@@ -9,7 +9,7 @@ public section
 
 namespace Hydra.Controller.WorkerDispatch
 
-private def failure : Hydra.Agent.Grpc.Error → Hydra.Agent.Control.Failure
+private def failure : Hydra.Transport.Grpc.CallError → Hydra.Agent.Control.Failure
   | .invalidRequest message => .invalidRequest message
   | .transport cause => .unobserved cause
   | .invalidReply message => .unobserved (IO.userError message)

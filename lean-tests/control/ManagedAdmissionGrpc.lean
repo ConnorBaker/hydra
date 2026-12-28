@@ -146,7 +146,7 @@ private def exercise (tx : Transaction) : IO Unit := do
       "crossed route qualified through RPC"
     let nonce := ByteArray.mk (Array.replicate 32 17)
     let legacy := Hydra.Agent.NamedAuthority.Managed.encodeRequest nonce route
-      (.claim ⟨1, 1, 7, route.claimant, 0, descriptor⟩ occurrence.boundary occurrence.occurrence)
+      (.claim ⟨⟨1, 1⟩, 7, route.claimant, 0, descriptor⟩ occurrence.boundary occurrence.occurrence)
     let legacyReply ← endpoint.callBefore (← endpoint.deadline) "hydra.authority.v1.ManagedAuthority" "Invoke" legacy
     let wrongSchema ← endpoint.callBefore (← endpoint.deadline) service method legacy
     require (legacyReply.status.code == .unimplemented && wrongSchema.status.code == .invalidArgument &&
@@ -155,7 +155,7 @@ private def exercise (tx : Transaction) : IO Unit := do
     cut.set .discardNext
     reject (claim actor) "discarded claim was observed as success or refusal"
     require ((← invocations.get) == before.push ⟨.claim, actor, handle, occurrence⟩ &&
-      (← pool.readInstance handle.key handle.dispatch occurrence) == some actor)
+      (← pool.readInstance handle occurrence) == some actor)
       "missing association between the lost reply and the protected admission"
     cut.set .repeatDiscarded
     reject (claim actor) "old acquisition was returned to a new invocation"
@@ -165,10 +165,10 @@ private def exercise (tx : Transaction) : IO Unit := do
     require ((← read other).isNone &&
       (← remote.readLaunchableAt route actor handle {occurrence with occurrence := "other"}).isNone)
       "protected read crossed the instance or occurrence"
-    let .claimed ← pool.journal.retire handle.key handle.dispatch
+    let .claimed ← pool.journal.retire handle
       | throw (IO.userError "lost the original managed claim during retirement")
     require ((← read actor).isNone && (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
-      (← pool.readInstance handle.key handle.dispatch occurrence) == some actor)
+      (← pool.readInstance handle occurrence) == some actor)
       "retirement opened physical entry or erased the historical hold"
 
     let fresh := {handle with key := ⟨2, 1⟩}
@@ -255,11 +255,11 @@ private def exerciseInstalled (tx : Transaction) (command : String)
       "crossed scope reached installed claimant"
     rejectRoute {route with claimant := 20} peer other
       "registered peer reached installed claimant"
-    let .unrecorded ← pool.journal.read other.key other.dispatch
+    let .unrecorded ← pool.journal.read other
       | throw (IO.userError "installed listener claimed another worker's permission")
     require ((← remote.claimAt route actor handle occurrence) == .acquired &&
       (← remote.claimAt route actor handle occurrence) == .alreadyClaimed && (← read).isSome &&
-      (← pool.readInstance handle.key handle.dispatch occurrence) == some actor)
+      (← pool.readInstance handle occurrence) == some actor)
       "installed listener did not retain the exact admitted occurrence"
   finally
     if (← child.tryWait).isNone then child.kill

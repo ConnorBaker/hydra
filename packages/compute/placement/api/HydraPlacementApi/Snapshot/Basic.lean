@@ -79,6 +79,11 @@ public structure Plan where
   selected : Array Selection
   deriving DecidableEq, Repr
 
+/-- Look up the original requests of a selected batch without assuming the
+planner preserved request order. Reuse this value across all reply pages. -/
+@[inline, expose] public def requestLookup (s : Snapshot) (count : Nat) : Array.KeyLookup String Request :=
+  s.requests.lookupByKey Request.id count
+
 @[expose] public def requireNames (kind : String) (values : Array String) : Except String Unit := do
   let mut seen : Std.HashSet String := ∅
   for value in values do

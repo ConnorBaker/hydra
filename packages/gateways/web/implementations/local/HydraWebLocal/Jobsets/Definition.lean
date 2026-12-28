@@ -28,29 +28,25 @@ public structure Jobset where
 public def Jobset.arguments (jobset : Jobset) : Array String :=
   jobset.evaluationArgs.push jobset.source
 
-private def routeName (name : String) : Bool :=
-  !name.trimAscii.isEmpty && name != "." && name != ".." && !name.contains '/'
-
 /-- Check the configured jobset identities, targets, and selected named outputs. -/
 public def validateJobsets (jobsets : Array Jobset) : IO Unit := do
   let mut identities : Std.HashSet (String × String) := {}
   for jobset in jobsets do
     let identity := (jobset.project, jobset.name)
-    unless routeName jobset.project && routeName jobset.name do
+    unless validScopeSegment jobset.project && validScopeSegment jobset.name do
       throw (IO.userError "each project and jobset name must be a nonempty path component")
     if identities.contains identity then
       throw (IO.userError s!"duplicate jobset {jobset.project}/{jobset.name}")
     identities := identities.insert identity
     unless !jobset.source.trimAscii.isEmpty && !jobset.source.startsWith "-" && !jobset.selections.isEmpty do
       throw (IO.userError s!"jobset {jobset.project}/{jobset.name} requires a source and selected outputs")
-    let mut selections : Std.HashSet (List String × String) := {}
+    let mut selections : Std.HashSet Selection := {}
     for selection in jobset.selections do
       unless validJob selection.name && validOutput selection.output do
         throw (IO.userError s!"invalid output selection in {jobset.project}/{jobset.name}")
-      let pair := (selection.name, selection.output)
-      if selections.contains pair then
+      if selections.contains selection then
         throw (IO.userError s!"duplicate output selection in {jobset.project}/{jobset.name}")
-      selections := selections.insert pair
+      selections := selections.insert selection
 
 /-- The run identity, configured source, and actual evaluator arguments. -/
 public abbrev Invocation := Evaluation.InputObservation Nat String (Array String)
@@ -65,7 +61,7 @@ public def freshEpoch (durable : Bool) : IO String := do
 /-- Set the continuation from the last displayed invocation. The reader
 must have observed a nonempty slice ending at the cut or filling the page. -/
 public def historySlice (project name : String) (cursor : Option HistoryCursor)
-    (limit : Nat) (through : RunHandle) (runs : Array RunHandle) : IO HistoryResult := do
+    (limit : Nat) (through : RunHandle) (runs : Array RunHandle) : IO (PageResult HistoryPage) := do
   let more := runs.back?.bind fun last =>
     if last.id < through.id then some (⟨last.id, through⟩ : HistoryCursor) else none
   let page : HistoryPage := ⟨project, name, runs, cursor.elim 0 (·.after), some through, more⟩

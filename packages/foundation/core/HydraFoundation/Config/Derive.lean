@@ -3,85 +3,16 @@ module
 public import HydraFoundation.Config
 public meta import Lean.Elab.Deriving.Basic
 
-/-! Compile-time deriving handlers (`StrictFromJson`, `JsonEnum`), string/tag
-enum bijection helper (`EnumBijection`), and order-preserving `UInt64 ↔ Int64`
-bit-flip conversion (`UInt64.toOrderedInt64` / `UInt64.ofOrderedInt64`).
+/-! Compile-time JSON deriving handlers, string/tag enum bijection helper
+(`EnumBijection`), and order-preserving `UInt64 ↔ Int64` bit-flip conversion
+(`UInt64.toOrderedInt64` / `UInt64.ofOrderedInt64`).
 
-`Lean.Json.parse` already rejects duplicate object keys in Lean 4.37.1, so
-pairing `Lean.Json.parse` with `StrictFromJson.fromJsonStrict` rejects
-duplicate keys, missing required fields, type mismatches, and unknown fields
-while accumulating field and unknown-key diagnostics in a single pass. -/
+`parseJson` pairs Lean 4.37.1's duplicate-key rejection with the derived
+`Lean.FromJson` decoder. Object decoders accumulate errors with `Validate`. -/
 
 @[expose] public section
 
 namespace Hydra.Config
-
-/-- Error-accumulating strict JSON decoder that rejects unknown and missing object fields. -/
-class StrictFromJson (α : Type u) where
-  /-- Decode a `Lean.Json` value strictly, collecting all diagnostics. -/
-  fromJsonStrict : Lean.Json → Except (Array String) α
-
-/-- Lift a leaf `Lean.FromJson` instance into `StrictFromJson` (for scalars or external leaf types). -/
-@[instance_reducible]
-def StrictFromJson.ofFromJson {α : Type u} [Lean.FromJson α] : StrictFromJson α where
-  fromJsonStrict j :=
-    match Lean.FromJson.fromJson? (α := α) j with
-    | .ok a => .ok a
-    | .error e => .error #[e]
-
-def strictJsonInt (j : Lean.Json) : Except (Array String) Int :=
-  match j with
-  | .num jn =>
-    if jn.exponent == 0 then .ok jn.mantissa
-    else .error #[s!"expected integer JSON number without exponent, got {j.compress}"]
-  | _ => .error #[s!"expected integer JSON number, got {j.compress}"]
-
-instance : StrictFromJson Bool := StrictFromJson.ofFromJson
-instance : StrictFromJson Int := ⟨strictJsonInt⟩
-instance : StrictFromJson Nat where
-  fromJsonStrict j := do
-    let i ← strictJsonInt j
-    if 0 ≤ i then .ok i.toNat
-    else .error #[s!"expected non-negative integer JSON number, got {j.compress}"]
-instance : StrictFromJson Float := StrictFromJson.ofFromJson
-instance : StrictFromJson String := StrictFromJson.ofFromJson
-instance : StrictFromJson Lean.Json := ⟨fun j => .ok j⟩
-instance : StrictFromJson UInt16 where
-  fromJsonStrict j := do
-    let n ← StrictFromJson.fromJsonStrict (α := Nat) j
-    if n < UInt16.size then .ok (UInt16.ofNat n)
-    else .error #[s!"value {n} out of range for UInt16"]
-instance : StrictFromJson UInt32 where
-  fromJsonStrict j := do
-    let n ← StrictFromJson.fromJsonStrict (α := Nat) j
-    if n < UInt32.size then .ok (UInt32.ofNat n)
-    else .error #[s!"value {n} out of range for UInt32"]
-instance : StrictFromJson UInt64 where
-  fromJsonStrict j :=
-    match j with
-    | .str s =>
-      if !s.isEmpty && (s == "0" || !s.startsWith "0") && s.all Char.isDigit then
-        match s.toNat? with
-        | some n =>
-          if n < UInt64.size then .ok (UInt64.ofNat n)
-          else .error #[s!"value {n} out of range for UInt64"]
-        | none => .error #[s!"invalid UInt64 string `{s}`"]
-      else .error #[s!"expected canonical decimal UInt64 string, got `{s}`"]
-    | _ => .error #[s!"expected canonical decimal UInt64 string, got {j.compress}"]
-instance : StrictFromJson System.FilePath where
-  fromJsonStrict j := do
-    let s ← StrictFromJson.fromJsonStrict (α := String) j
-    if s.isEmpty || s.contains '\x00' then
-      .error #["expected non-empty NUL-free file path"]
-    else .ok ⟨s⟩
-instance : StrictFromJson Hydra.Hex.HexBytes := StrictFromJson.ofFromJson
-instance {n : Nat} : StrictFromJson (Hydra.Hex.HexDigest n) where
-  fromJsonStrict j := do
-    let s ← StrictFromJson.fromJsonStrict (α := String) j
-    if h : Hydra.Hex.isLowerHex (2 * n) s = true then
-      .ok ⟨s, h⟩
-    else
-      .error #[s!"expected {2 * n} lowercase hex characters"]
 
 /-- Order-preserving bijection `UInt64 → Int64` (sign-bit flip `xor 2^63`) for
 signed-integer SQLite `INTEGER` primary keys without ASCII `TEXT` sorting bugs. -/
@@ -162,28 +93,7 @@ theorem _root_.UInt64.le_iff_toOrderedInt64_le (a b : UInt64) :
   rw [BitVec.le_def, BitVec.sle_iff_toInt_le, xor_signBit_toInt, xor_signBit_toInt]
   omega
 
-instance {α : Type u} [StrictFromJson α] : StrictFromJson (Option α) where
-  fromJsonStrict
-    | .null => .ok none
-    | j => StrictFromJson.fromJsonStrict j |>.map some
-
-instance {α : Type u} [StrictFromJson α] : StrictFromJson (Array α) where
-  fromJsonStrict j :=
-    match j.getArr? with
-    | .error e => .error #[e]
-    | .ok arr => Id.run do
-      let mut out : Array α := Array.mkEmpty arr.size
-      let mut errs : Array String := #[]
-      for i in [:arr.size] do
-        match StrictFromJson.fromJsonStrict (α := α) arr[i]! with
-        | .ok v => out := out.push v
-        | .error es => errs := errs ++ es.map (s!"[{i}]: {·}")
-      if errs.isEmpty then .ok out else .error errs
-
-instance {α : Type u} [StrictFromJson α] : StrictFromJson (List α) where
-  fromJsonStrict j := StrictFromJson.fromJsonStrict (α := Array α) j |>.map Array.toList
-
-/-- Field-level JSON encoding policy matching `StrictJsonField`:
+/-- Field-level JSON encoding policy:
 - `Option (Option α)`: `none` omits the key, `some none` emits `null`, `some (some v)` emits `v`.
   *(Note: for `Option (Option Lean.Json)`, `some (some .null)` encodes to `null` and decodes as `some none`.)*
 - `Option α`: `none` omits the key, `some v` emits `v`.
@@ -209,7 +119,7 @@ instance (priority := default) {α : Type} [Lean.ToJson α] :
     StrictJsonFieldEnc α where
   encodeAt acc k v := (k, Lean.toJson v) :: acc
 
-/-- Deriving marker for `Lean.ToJson` matching `StrictFromJson` optional-key omission. -/
+/-- Deriving marker for `Lean.ToJson` with optional-key omission. -/
 class StrictToJson (α : Type) where
   /-- Encode `α` to `Lean.Json`, omitting absent `Option` fields. -/
   toJsonStrict : α → Lean.Json
@@ -226,6 +136,11 @@ class ConfigFromJson (α : Type) where
 (rejects unknown keys and preserves `FromJson`-based field decoding and structure defaults). -/
 class SchemaFromJson (α : Type) where
 
+/-- Derive `Lean.FromJson` for closed wire objects of `Bool`, `String`, and nonempty,
+NUL-free `System.FilePath` fields. Only absence uses a default. Report field errors in
+declaration order before unknown keys in object-map order. -/
+class ClosedFromJson (α : Type) where
+
 /-- Decode a tri-state `Option (Option α)` field preserving absent (`default`),
 explicit `null` (`some none`), and value (`some (some v)`). -/
 def optOptFieldD {α : Type} [Lean.FromJson α] (obj : JsonObj) (key : String)
@@ -237,74 +152,26 @@ def optOptFieldD {α : Type} [Lean.FromJson α] (obj : JsonObj) (key : String)
     ((Validate.ofExcept (Lean.fromJson? (α := α) raw)).map (fun v => some (some v))).mapErrors
       fun err => s!"{key}: {err}"
 
-/-- Parse raw JSON text (rejecting duplicate object keys) and run `StrictFromJson.fromJsonStrict`. -/
-def parseStrict {α : Type u} [StrictFromJson α] (raw : String) :
-    Except (Array String) α :=
-  match Lean.Json.parse raw with
-  | .error e => .error #[e]
-  | .ok j => StrictFromJson.fromJsonStrict j
+/-- Reject empty and NUL-containing paths before opening the archive. -/
+def closedPath (json : Lean.Json) : Except String System.FilePath := do
+  let path ← json.getStr?
+  if path.isEmpty || path.contains '\x00' then throw "expected non-empty NUL-free file path"
+  return ⟨path⟩
 
-/-- Field-level decoding policy separating optional (`Option α`) from required fields
-(so required `Lean.Json` fields still fail when omitted, and `Option (Option α)`
-distinguishes absent keys from explicit `null`). -/
-class StrictJsonField (α : Type) where
-  /-- Decode field `k` from object `obj`. -/
-  decodeAt : Std.TreeMap.Raw String Lean.Json compare → String → Except (Array String) α
+/-- Closed objects use wire diagnostics distinct from `field` and `fieldD`. -/
+def closedField {α : Type} (obj : JsonObj) (key : String)
+    (decode : Lean.Json → Except String α) (fallback : Option α) : Validate String α :=
+  match obj.get? key, fallback with
+  | none, none => .fail s!"missing required field `{key}`"
+  | none, some value => .ok value
+  | some raw, _ => Validate.ofExcept <| (decode raw).mapError fun err => s!"field `{key}`: {err}"
 
-instance (priority := high + 10) {α : Type} [StrictFromJson α] :
-    StrictJsonField (Option (Option α)) where
-  decodeAt obj k :=
-    match obj.get? k with
-    | none => .ok none
-    | some .null => .ok (some none)
-    | some v =>
-      match StrictFromJson.fromJsonStrict (α := Option α) v with
-      | .ok a => .ok (some a)
-      | .error es => .error (es.map (s!"field `{k}`: {·}"))
-
-instance (priority := high) {α : Type} [StrictFromJson α] : StrictJsonField (Option α) where
-  decodeAt obj k :=
-    match obj.get? k with
-    | none => .ok none
-    | some .null => .ok none
-    | some v =>
-      match StrictFromJson.fromJsonStrict (α := α) v with
-      | .ok a => .ok (some a)
-      | .error es => .error (es.map (s!"field `{k}`: {·}"))
-
-instance (priority := default) {α : Type} [StrictFromJson α] : StrictJsonField α where
-  decodeAt obj k :=
-    match obj.get? k with
-    | none => .error #[s!"missing required field `{k}`"]
-    | some v =>
-      match StrictFromJson.fromJsonStrict (α := α) v with
-      | .ok a => .ok a
-      | .error es => .error (es.map (s!"field `{k}`: {·}"))
-
-/-- Decode a single JSON object field strictly, recursing into nested `StrictFromJson` values. -/
-def decodeField (obj : Std.TreeMap.Raw String Lean.Json compare) (k : String)
-    (α : Type) [StrictJsonField α] : Except (Array String) α :=
-  StrictJsonField.decodeAt obj k
-
-/-- Decode a JSON object field strictly when present, or use `default` when the key is absent. -/
-def decodeFieldWithDefault (obj : Std.TreeMap.Raw String Lean.Json compare) (k : String)
-    {α : Type} [StrictJsonField α] (default : α) : Except (Array String) α :=
-  if obj.contains k then StrictJsonField.decodeAt obj k else .ok default
-
-/-- Collect diagnostics for every key in `obj` not listed in `allowed`. -/
-def checkOnlyKeys (obj : Std.TreeMap.Raw String Lean.Json compare) (allowed : Array String) :
-    Array String :=
-  obj.foldl (init := #[]) fun errs k _ =>
-    if allowed.contains k then errs else errs.push s!"unknown field `{k}`"
-
-/-- Error-accumulating applicative apply for `Except (Array String)`. -/
-def apValidate {α β : Type} (ef : Except (Array String) (α → β))
-    (ea : Except (Array String) α) : Except (Array String) β :=
-  match ef, ea with
-  | .ok f, .ok a => .ok (f a)
-  | .error e1, .ok _ => .error e1
-  | .ok _, .error e2 => .error e2
-  | .error e1, .error e2 => .error (e1 ++ e2)
+/-- Report unknown keys last. Return the field result directly on the common path,
+without allocating the closure for `<*` when there are no unknown keys. -/
+def checkClosed {α : Type} (obj : JsonObj) (keys : Array String) (fields : Validate String α) :
+    Validate String α :=
+  let known := checkFields obj keys fun key => s!"unknown field `{key}`"
+  if let .ok _ := known then fields else fields <* known
 
 /-- Partial bijection between an enum type `α` and canonical tags `τ` (typically `String`).
 Induces an `Equiv` between `α` and the valid-tag subtype `{ t : τ // (ofTag t).isSome }`. -/
@@ -343,15 +210,6 @@ def fromJson? {α τ : Type} [Lean.FromJson τ] [ToString τ]
   match b.ofTag tag with
   | some a => .ok a
   | none => .error s!"invalid {label} `{tag}`"
-
-/-- Build a `StrictFromJson` instance from an `EnumBijection`. -/
-@[instance_reducible]
-def strictFromJson {α τ : Type} [Lean.FromJson τ] [ToString τ]
-    (b : EnumBijection α τ) (label : String) : StrictFromJson α where
-  fromJsonStrict j :=
-    match b.fromJson? label j with
-    | .ok a => .ok a
-    | .error e => .error #[e]
 
 end EnumBijection
 
@@ -415,89 +273,64 @@ private def getFieldDefaultTerm? (env : Environment) (declName fn : Name) :
     return some (term, isNone)
 
 open Lean Elab Command Meta Hydra.Config in
-/-- Deriving handler for `Hydra.Config.StrictFromJson` on single-constructor structures.
-Emits both `StrictFromJson` and `Lean.FromJson` delegating to it. -/
-private def Hydra.Config.mkStrictFromJsonHandler (typeNames : Array Name) : CommandElabM Bool := do
-  if typeNames.isEmpty then return false
-  let env ← getEnv
-  for declName in typeNames do
-    let some (info, ctor) ← checkDerivableStructure "StrictFromJson" declName | return false
-    let ctorName := ctor.name
-    let allowedTerms : Array Term := info.fieldNames.map (Syntax.mkStrLit ·.toString)
-    let objIdent := mkIdent `obj
-    let mut appTerm : Term ← `(Except.ok $(mkIdent ctorName))
-    for fn in info.fieldNames do
-      let fieldDecode ← match ← getFieldDefaultTerm? env declName fn with
-        | some (defaultTerm, _) =>
-          `(decodeFieldWithDefault $objIdent $(Syntax.mkStrLit fn.toString) $defaultTerm)
-        | none =>
-          `(decodeField $objIdent $(Syntax.mkStrLit fn.toString) _)
-      appTerm ← `(apValidate $appTerm $fieldDecode)
-    let tyId := mkIdent declName
-    elabCommand <| ← `(
-      instance : StrictFromJson $tyId where
-        fromJsonStrict j :=
-          match j.getObj? with
-          | .error e => .error #[e]
-          | .ok $objIdent =>
-            let unknownErrs := checkOnlyKeys $objIdent #[$allowedTerms,*]
-            match ($appTerm) with
-            | .ok val => if unknownErrs.isEmpty then .ok val else .error unknownErrs
-            | .error fieldErrs => .error (fieldErrs ++ unknownErrs))
-    elabCommand <| ← `(
-      instance : Lean.FromJson $tyId where
-        fromJson? j := (StrictFromJson.fromJsonStrict (α := $tyId) j).mapError
-          (fun errs => String.intercalate "; " errs.toList))
-  return true
-
-initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.StrictFromJson Hydra.Config.mkStrictFromJsonHandler
-
-open Lean Elab Command Meta Hydra.Config in
-/-- Shared deriving handler for `ConfigFromJson` (`strict := false`, `decodeObj`) and
-`SchemaFromJson` (`strict := true`, `HasSchemaObj` + `SchemaObj.decode`). Uses `Lean.FromJson`
-for field values so `UInt64`, `System.FilePath`, defaults, and `null` semantics match hand-written
-`Hydra.Config` decoders identically. -/
-private def Hydra.Config.mkObjFromJsonHandler (handlerName : String) (strict : Bool)
+/-- `ConfigFromJson` and `SchemaFromJson` use ordinary `Lean.FromJson` fields, including
+optional and tri-state fields. `ClosedFromJson` selects only known wire decoders, never a
+permissive fallback. All three apply the constructor to independent field validations. -/
+private def Hydra.Config.mkObjFromJsonHandler (marker : Name)
     (typeNames : Array Name) : CommandElabM Bool := do
+  let schema := marker == ``SchemaFromJson
+  let closed := marker == ``ClosedFromJson
   if typeNames.isEmpty then return false
   let env ← getEnv
   for declName in typeNames do
-    let some (info, ctor) ← checkDerivableStructure handlerName declName | return false
+    let some (info, ctor) ← checkDerivableStructure marker.getString! declName | return false
     let objIdent := mkIdent `obj
     let mut fieldTerms : Array Term := #[]
     for fn in info.fieldNames do
       let keyLit := Syntax.mkStrLit fn.toString
-      let (isOpt, isOptOpt) ← liftTermElabM do
+      let (ty, isOpt, isOptOpt) ← liftTermElabM do
         let (_, _, retTy) ← forallMetaTelescope (← getConstInfo (declName ++ fn)).type
+        -- Do not unfold domain types to their underlying scalar and bypass validation.
+        if closed then return (retTy, false, false)
         let ty ← whnf retTy
         if ty.isAppOfArity ``Option 1 then
           let inner ← whnf ty.appArg!
-          return (true, inner.isAppOfArity ``Option 1)
+          return (ty, true, inner.isAppOfArity ``Option 1)
         else
-          return (false, false)
+          return (ty, false, false)
       let default? ← getFieldDefaultTerm? env declName fn
       let term ←
-        if isOptOpt then
+        if closed then
+          let decode ←
+            if ty.isConstOf ``Bool then `(Lean.Json.getBool?)
+            else if ty.isConstOf ``String then `(Lean.Json.getStr?)
+            else if ty.isConstOf ``System.FilePath then `(Hydra.Config.closedPath)
+            else throwError "cannot derive ClosedFromJson for `{declName}`: unsupported field `{fn}` of type {ty}"
+          let fallback ← match default? with
+            | some (t, _) => `(some $t)
+            | none => `(none)
+          `(Hydra.Config.closedField $objIdent $keyLit $decode $fallback)
+        else if isOptOpt then
           let d ← match default? with
             | some (t, _) => pure t
             | none => `(none)
-          if strict then `(⟨#[$keyLit], fun obj => Hydra.Config.optOptFieldD obj $keyLit $d⟩)
+          if schema then `(⟨#[$keyLit], fun obj => Hydra.Config.optOptFieldD obj $keyLit $d⟩)
           else `(Hydra.Config.optOptFieldD $objIdent $keyLit $d)
         else if isOpt then
           match default? with
           | some (t, false) =>
-            if strict then `(Hydra.Config.SchemaObj.fieldD $keyLit $t)
+            if schema then `(Hydra.Config.SchemaObj.fieldD $keyLit $t)
             else `(Hydra.Config.fieldD $objIdent $keyLit $t)
           | _ =>
-            if strict then `(Hydra.Config.SchemaObj.optField $keyLit)
+            if schema then `(Hydra.Config.SchemaObj.optField $keyLit)
             else `(Hydra.Config.optField $objIdent $keyLit)
         else
           match default? with
           | some (t, _) =>
-            if strict then `(Hydra.Config.SchemaObj.fieldD $keyLit $t)
+            if schema then `(Hydra.Config.SchemaObj.fieldD $keyLit $t)
             else `(Hydra.Config.fieldD $objIdent $keyLit $t)
           | none =>
-            if strict then `(Hydra.Config.SchemaObj.field $keyLit)
+            if schema then `(Hydra.Config.SchemaObj.field $keyLit)
             else `(Hydra.Config.field $objIdent $keyLit)
       fieldTerms := fieldTerms.push term
     let mut appTerm : Term ←
@@ -508,7 +341,7 @@ private def Hydra.Config.mkObjFromJsonHandler (handlerName : String) (strict : B
     for i in [1:fieldTerms.size] do
       appTerm ← `($appTerm <*> $(fieldTerms[i]!))
     let tyId := mkIdent declName
-    if strict then
+    if schema then
       elabCommand <| ← `(
         instance : HasSchemaObj $tyId where
           schemaObj := $appTerm)
@@ -516,21 +349,17 @@ private def Hydra.Config.mkObjFromJsonHandler (handlerName : String) (strict : B
         instance : Lean.FromJson $tyId where
           fromJson? json := (HasSchemaObj.schemaObj (α := $tyId)).decode json)
     else
+      if closed then
+        let keys : Array Term := info.fieldNames.map (Syntax.mkStrLit ·.toString)
+        appTerm ← `(Hydra.Config.checkClosed $objIdent #[$keys,*] $appTerm)
       elabCommand <| ← `(
         instance : Lean.FromJson $tyId where
           fromJson? json := Hydra.Config.decodeObj json fun $objIdent => $appTerm)
   return true
 
-open Lean Elab Command Meta Hydra.Config in
-private def Hydra.Config.mkConfigFromJsonHandler (typeNames : Array Name) : CommandElabM Bool :=
-  Hydra.Config.mkObjFromJsonHandler "ConfigFromJson" false typeNames
-
-open Lean Elab Command Meta Hydra.Config in
-private def Hydra.Config.mkSchemaFromJsonHandler (typeNames : Array Name) : CommandElabM Bool :=
-  Hydra.Config.mkObjFromJsonHandler "SchemaFromJson" true typeNames
-
-initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.ConfigFromJson Hydra.Config.mkConfigFromJsonHandler
-initialize Lean.Elab.registerDerivingHandler ``Hydra.Config.SchemaFromJson Hydra.Config.mkSchemaFromJsonHandler
+initialize
+  for marker in [``Hydra.Config.ConfigFromJson, ``Hydra.Config.SchemaFromJson, ``Hydra.Config.ClosedFromJson] do
+    Lean.Elab.registerDerivingHandler marker (Hydra.Config.mkObjFromJsonHandler marker)
 
 open Lean Elab Command Meta Hydra.Config in
 /-- Deriving handler for `Hydra.Config.StrictToJson`: emits `Lean.ToJson` using
@@ -594,7 +423,7 @@ private def toCamelCase (s : String) : String :=
 
 open Lean Elab Command Meta Hydra.Config in
 /-- Deriving handler for nullary enum inductives parameterized by tag conversion `tagOf`.
-Emits `JsonEnum`, `Lean.ToJson`, `Lean.FromJson`, and `StrictFromJson` with proved round-trips. -/
+Emits `JsonEnum`, `Lean.ToJson`, and `Lean.FromJson` with proved round-trips. -/
 private def Hydra.Config.mkJsonEnumHandlerWith (handlerName : String) (tagOf : String → String)
     (extraClass? : Option Name := none) (typeNames : Array Name) : CommandElabM Bool := do
   if typeNames.isEmpty then return false
@@ -641,9 +470,6 @@ private def Hydra.Config.mkJsonEnumHandlerWith (handlerName : String) (tagOf : S
     elabCommand <| ← `(
       instance : Lean.FromJson $tyId where
         fromJson? j := (JsonEnum.bijection (α := $tyId)).fromJson? $label j)
-    elabCommand <| ← `(
-      instance : StrictFromJson $tyId :=
-        (JsonEnum.bijection (α := $tyId)).strictFromJson $label)
   return true
 
 open Lean Elab Command Meta Hydra.Config in

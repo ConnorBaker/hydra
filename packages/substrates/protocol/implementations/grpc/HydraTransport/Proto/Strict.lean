@@ -60,6 +60,14 @@ def readBool (source : Bytes.Slice) (start : Nat) (label : String := "protobuf")
     throw s!"invalid or non-canonical {label} bool varint"
   return (value, next)
 
+/-- Decode a length with the same width policy for known and skipped fields. -/
+@[inline] def readLength (source : Bytes.Slice) (start : Nat) (label : String) (maxLen64 : Bool) :
+    Except String (Nat × Nat) := do
+  if maxLen64 then
+    let (value, next) ← readUInt64 source start label
+    return (value.toNat, next)
+  else readUInt32 source start label
+
 def skipField (source : Bytes.Slice) (wireNat : Nat) (start : Nat)
     (label : String) (maxLen64 : Bool := false) : Except String Nat := do
   match wireNat with
@@ -71,10 +79,7 @@ def skipField (source : Bytes.Slice) (wireNat : Nat) (start : Nat)
     unless finish ≤ source.size do throw s!"truncated {label} field"
     return finish
   | 2 =>
-    let (len, next) ← if maxLen64 then
-        let (v64, next) ← readUInt64 source start label
-        pure (v64.toNat, next)
-      else readUInt32 source start label
+    let (len, next) ← readLength source start label maxLen64
     let finish := next + len
     unless finish ≤ source.size do throw s!"truncated {label} field"
     return finish
@@ -83,6 +88,53 @@ def skipField (source : Bytes.Slice) (wireNat : Nat) (start : Nat)
     unless finish ≤ source.size do throw s!"truncated {label} field"
     return finish
   | _ => throw s!"unsupported {label} wire type"
+
+/-- Decode the payload and the next cursor for a known field. The field kind
+fixes its wire type, so there are no inconsistent kind/wire pairs to handle. -/
+@[inline] def readPayload (bytes : ByteArray) (start : Nat) (label : String) (maxLen64 : Bool)
+    (kind : FieldKind) : Except String (ByteArray × Nat) := do
+  let source := Bytes.Slice.ofByteArray bytes
+  match kind with
+  | .uint32 =>
+    let (value, next) ← readUInt32 source start label
+    return (Proto.Wire.encodeVarint ByteArray.empty value.toUInt64, next)
+  | .uint64 =>
+    let (value, next) ← readUInt64 source start label
+    return (Proto.Wire.encodeVarint ByteArray.empty value, next)
+  | .bool =>
+    let (value, next) ← readBool source start label
+    return (Proto.Wire.encodeVarint ByteArray.empty value, next)
+  | .bytes | .text | .nonEmptyMessage =>
+    let (len, next) ← readLength source start label maxLen64
+    let finish := next + len
+    unless finish ≤ bytes.size do throw s!"truncated {label} field"
+    let payload := bytes.extract next finish
+    if kind == .text then
+      unless (String.fromUTF8? payload).isSome do throw s!"invalid {label} text"
+    if kind == .nonEmptyMessage && len == 0 then throw s!"empty {label} submessage"
+    return (payload, finish)
+
+/-- One bounded iteration: stop at EOF, skip a permitted unknown field, or
+consume a known field and mark its number as seen. -/
+@[inline] def decodeStep (allowUnknown : Bool) (bytes : ByteArray) (fieldsSpec : Array FieldKind)
+    (label : String) (maxLen64 : Bool) (st : Array Bool × Array Field × Nat) :
+    Except String (ForInStep (Array Bool × Array Field × Nat)) := do
+  let (seen, out, pos) := st
+  if pos == bytes.size then return .done st
+  let source := Bytes.Slice.ofByteArray bytes
+  let (key, start) ← readUInt32 source pos label
+  if key / 8 == 0 then throw s!"invalid {label} field number"
+  let index := key / 8 - 1
+  match fieldsSpec[index]? with
+  | none =>
+    unless allowUnknown do throw s!"unknown {label} field"
+    return .yield (seen, out, ← skipField source (key % 8) start label maxLen64)
+  | some expected =>
+    let wire := expected.wireType
+    unless key % 8 == wire.toNat && !(seen.getD index false) do
+      throw s!"wrong wire type or repeated {label} field"
+    let (payload, next) ← readPayload bytes start label maxLen64 expected
+    return .yield (seen.setIfInBounds index true, out.push ⟨index + 1, wire, payload⟩, next)
 
 /-- Decode a singular-field protobuf message strictly within `maxBytes`.
 Rejects trailing unconsumed bytes, field zero, unknown fields (unless
@@ -98,63 +150,12 @@ def decodeStrict (bytes : ByteArray) (fieldsSpec : Array FieldKind)
     Except String (Array Field) := do
   if let some limit := maxBytes then
     unless bytes.size ≤ limit do throw s!"{label} message exceeds its size limit"
-  let source := Bytes.Slice.ofByteArray bytes
-  let mut seen := Array.replicate fieldsSpec.size false
-  let mut out : Array Field := #[]
-  let mut pos := 0
   let maxSteps := if allowUnknown then bytes.size else fieldsSpec.size
-  for _ in [:maxSteps] do
-    if pos == bytes.size then break
-    let (key, start) ← readUInt32 source pos label
-    if key / 8 == 0 then throw s!"invalid {label} field number"
-    let index := key / 8 - 1
-    match fieldsSpec[index]? with
-    | none =>
-      if allowUnknown then
-        pos ← skipField source (key % 8) start label maxLen64
-      else
-        throw s!"unknown {label} field"
-    | some expected =>
-      let wire := expected.wireType
-      unless key % 8 == wire.toNat && !(seen.getD index false) do
-        throw s!"wrong wire type or repeated {label} field"
-      let payload ← match expected, wire with
-        | .uint64, .varint =>
-          let (v64, next) ← readUInt64 source start label
-          pos := next
-          pure (Proto.Wire.encodeVarint ByteArray.empty v64)
-        | .bool, .varint =>
-          let (vb, next) ← readBool source start label
-          pos := next
-          pure (Proto.Wire.encodeVarint ByteArray.empty vb)
-        | _, .varint =>
-          let (value, next) ← readUInt32 source start label
-          pos := next
-          pure (Proto.Wire.encodeVarint ByteArray.empty value.toUInt64)
-        | _, .lengthDelimited =>
-          let (value, next) ← if maxLen64 then
-              let (v64, next) ← readUInt64 source start label
-              pure (v64.toNat, next)
-            else readUInt32 source start label
-          let finish := next + value
-          unless finish ≤ bytes.size do throw s!"truncated {label} field"
-          pos := finish
-          let slice := bytes.extract next finish
-          match expected with
-          | .text =>
-            unless (String.fromUTF8? slice).isSome do throw s!"invalid {label} text"
-          | .nonEmptyMessage =>
-            if value == 0 then throw s!"empty {label} submessage"
-          | .bytes | .uint32 | .uint64 | .bool => pure ()
-          pure slice
-        | _, .fixed64 | _, .fixed32 | _, .startGroup | _, .endGroup =>
-          throw s!"unsupported {label} wire type"
-      out := out.push ⟨index + 1, wire, payload⟩
-      seen := seen.setIfInBounds index true
+  let (seen, out, pos) ← forIn [:maxSteps] (Array.replicate fieldsSpec.size false, #[], 0)
+    fun _ => decodeStep allowUnknown bytes fieldsSpec label maxLen64
   unless pos == bytes.size do throw s!"extra {label} fields"
-  for index in [:fieldsSpec.size] do
-    if required (index + 1) then
-      unless seen.getD index false do throw s!"missing {label} field"
+  unless fieldsSpec.size.allLTTR (fun i _ => !required (i + 1) || seen.getD i false) do
+    throw s!"missing {label} field"
   return out
 
 /-- Validate a protobuf message shape where fields `1..requiredCount` are mandatory. -/

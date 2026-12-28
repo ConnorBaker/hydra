@@ -29,38 +29,29 @@ public abbrev Assignment := Nat
 
 /-- The authority and terminal receipt of one generation, parameterized over
 the terminal outcome type. -/
-public inductive EntryOf (Outcome : Type*) where
+public inductive Entry (Outcome : Type* := by exact Hydra.Completion.Outcome) where
   | unknown
   | pending (assignment : Option Assignment)
   | terminal (assignment : Assignment) (outcome : Outcome)
   deriving DecidableEq, Repr
 
 /-- The caller's observation forgets assignments and their turnover. -/
-@[expose] public def EntryOf.observe {Outcome : Type*} : EntryOf Outcome → ObservationOf Outcome
+@[expose] public def Entry.observe {Outcome : Type*} : Entry Outcome → Observation Outcome
   | .unknown => .unknown
   | .pending _ => .pending
   | .terminal _ outcome => .terminal outcome
 
 /-- The assignment most recently granted for the generation. -/
-@[expose] public def EntryOf.assignment {Outcome : Type*} : EntryOf Outcome → Option Assignment
+@[expose] public def Entry.assignment {Outcome : Type*} : Entry Outcome → Option Assignment
   | .unknown => none
   | .pending assigned => assigned
   | .terminal assigned _ => some assigned
 
 /-- Functorial action on the terminal outcome carried by an entry. -/
-@[expose] public def EntryOf.map {α β : Type*} (f : α → β) : EntryOf α → EntryOf β
+@[expose] public def Entry.map {α β : Type*} (f : α → β) : Entry α → Entry β
   | .unknown => .unknown
   | .pending assigned => .pending assigned
   | .terminal assigned outcome => .terminal assigned (f outcome)
-
-/-- The authority and terminal receipt of one generation. -/
-public abbrev Entry := EntryOf Outcome
-
-/-- The caller's observation forgets assignments and their turnover. -/
-public abbrev Entry.observe : Entry → Observation := EntryOf.observe
-
-/-- The assignment most recently granted for the generation. -/
-public abbrev Entry.assignment : Entry → Option Assignment := EntryOf.assignment
 
 /-- A resolution can be rejected for stale assignment as well as by the history. -/
 public inductive ResolveResult where
@@ -80,38 +71,38 @@ public inductive ResolveResult where
   | .stale => none
 
 /-- Completion authority is scoped independently to each request generation. -/
-public abbrev StateOf (Outcome : Type*) := Key → EntryOf Outcome
+public abbrev State (Outcome : Type* := by exact Hydra.Completion.Outcome) := Key → Entry Outcome
 
-namespace StateOf
+namespace State
 
 variable {Outcome : Type*}
 
 /-- Before a reservation there is neither an assignment nor a decision. -/
-@[expose] public def empty : StateOf Outcome := fun _ => .unknown
+@[expose] public def empty : State Outcome := fun _ => .unknown
 
 /-- Interpret the state as the caller's completion history. -/
-@[expose] public def history (state : StateOf Outcome) : HistoryOf Outcome :=
-  EntryOf.observe ∘ state
+@[expose] public def history (state : State Outcome) : History Outcome :=
+  Entry.observe ∘ state
 
 /-- Observe a generation's completion. -/
-@[expose] public def read (state : StateOf Outcome) (key : Key) : ObservationOf Outcome :=
+@[expose] public def read (state : State Outcome) (key : Key) : Observation Outcome :=
   state.history.read key
 
 /-- Functorial projection on the terminal outcomes recorded in a state. -/
 @[expose] public def map {Outcome' : Type*} (f : Outcome → Outcome')
-    (state : StateOf Outcome) : StateOf Outcome' :=
-  EntryOf.map f ∘ state
+    (state : State Outcome) : State Outcome' :=
+  Entry.map f ∘ state
 
 /-- Reserve an unknown generation without granting authority to any attempt. -/
-@[expose] public def reserve (state : StateOf Outcome) (key : Key) : StateOf Outcome :=
+@[expose] public def reserve (state : State Outcome) (key : Key) : State Outcome :=
   match state key with
   | .unknown => Function.update state key (.pending none)
   | _ => state
 
 /-- Grant a fresh assignment for a pending generation if the expected assignment
 agrees with the current one. An expectation of `none` grants the first assignment. -/
-@[expose] public def assign (state : StateOf Outcome) (key : Key) (expected : Option Assignment) :
-    Option Assignment × StateOf Outcome :=
+@[expose] public def assign (state : State Outcome) (key : Key) (expected : Option Assignment) :
+    Option Assignment × State Outcome :=
   match state key with
   | .pending current =>
     if expected = current then
@@ -121,48 +112,48 @@ agrees with the current one. An expectation of `none` grants the first assignmen
   | _ => (none, state)
 
 /-- Reservation commutes with interpretation into the caller's history. -/
-public theorem history_reserve (state : StateOf Outcome) (key : Key) :
+public theorem history_reserve (state : State Outcome) (key : Key) :
     (state.reserve key).history = state.history.reserve key := by
   cases atKey : state key <;>
-    simp [reserve, HistoryOf.reserve, HistoryOf.read, history, atKey, EntryOf.observe,
+    simp [reserve, History.reserve, History.read, history, atKey, Entry.observe,
       Function.comp_update]
 
 /-- Assignment and replacement leave the entire caller's history unchanged. -/
-public theorem history_assign (state : StateOf Outcome) (key : Key) (expected : Option Assignment) :
+public theorem history_assign (state : State Outcome) (key : Key) (expected : Option Assignment) :
     (state.assign key expected).2.history = state.history := by
   cases atKey : state key with
   | unknown | terminal => simp [assign, atKey]
   | pending current =>
     by_cases agrees : expected = current
-    · simp [assign, atKey, agrees, history, Function.comp_update, EntryOf.observe]
+    · simp [assign, atKey, agrees, history, Function.comp_update, Entry.observe]
     · simp [assign, atKey, agrees]
 
 /-- Mapping outcomes commutes with reservation. -/
 public theorem map_reserve {Outcome' : Type*} (f : Outcome → Outcome')
-    (state : StateOf Outcome) (key : Key) :
+    (state : State Outcome) (key : Key) :
     (state.reserve key).map f = (state.map f).reserve key := by
   cases atKey : state key <;>
-    simp [map, reserve, atKey, EntryOf.map, Function.comp_update]
+    simp [map, reserve, atKey, Entry.map, Function.comp_update]
 
 /-- Mapping outcomes commutes with assignment. -/
 public theorem map_assign {Outcome' : Type*} (f : Outcome → Outcome')
-    (state : StateOf Outcome) (key : Key) (expected : Option Assignment) :
+    (state : State Outcome) (key : Key) (expected : Option Assignment) :
     (state.assign key expected).map id (map f) = (state.map f).assign key expected := by
   cases atKey : state key with
-  | unknown | terminal => simp [map, assign, atKey, EntryOf.map]
+  | unknown | terminal => simp [map, assign, atKey, Entry.map]
   | pending current =>
     by_cases agrees : expected = current
-    · simp [map, assign, atKey, agrees, EntryOf.map, Function.comp_update]
-    · simp [map, assign, atKey, agrees, EntryOf.map]
+    · simp [map, assign, atKey, agrees, Entry.map, Function.comp_update]
+    · simp [map, assign, atKey, agrees, Entry.map]
 
 /-- Assignment replaces the current pending authority with its successor. -/
-public theorem assign_successor (state : StateOf Outcome) (key : Key) (assignment : Assignment)
+public theorem assign_successor (state : State Outcome) (key : Key) (assignment : Assignment)
     (current : state key = .pending (some assignment)) :
     (state.assign key (some assignment)).1 = some assignment.succ ∧
       (state.assign key (some assignment)).2 key = .pending (some assignment.succ) := by
   simp [assign, current]
 
-@[expose] public def assignmentCount (state : StateOf Outcome) (key : Key) : Nat :=
+@[expose] public def assignmentCount (state : State Outcome) (key : Key) : Nat :=
   (state key).assignment.elim 0 Nat.succ
 
 section Resolve
@@ -171,8 +162,8 @@ variable [DecidableEq Outcome]
 
 /-- Check authority and record a first terminal decision in one transition.
 Replaying the decision requires the recorded assignment and the same outcome. -/
-@[expose] public def resolve (state : StateOf Outcome) (key : Key) (assignment : Assignment)
-    (outcome : Outcome) : ResolveResult × StateOf Outcome :=
+@[expose] public def resolve (state : State Outcome) (key : Key) (assignment : Assignment)
+    (outcome : Outcome) : ResolveResult × State Outcome :=
   match state key with
   | .unknown => (.unknown, state)
   | .pending current =>
@@ -186,7 +177,7 @@ Replaying the decision requires the recorded assignment and the same outcome. -/
 
 /-- An authorized proposal refines the caller's resolution, including its receipt.
 A stale proposal denotes no resolution and leaves the history unchanged. -/
-public theorem resolve_history (state : StateOf Outcome) (key : Key) (assignment : Assignment)
+public theorem resolve_history (state : State Outcome) (key : Key) (assignment : Assignment)
     (outcome : Outcome) :
     let result := (state.resolve key assignment outcome).1
     let after := (state.resolve key assignment outcome).2
@@ -195,95 +186,72 @@ public theorem resolve_history (state : StateOf Outcome) (key : Key) (assignment
       else (state.history.resolve key outcome).map some id := by
   cases atKey : state key with
   | unknown =>
-    simp [resolve, atKey, history, HistoryOf.resolve, HistoryOf.read, EntryOf.observe,
+    simp [resolve, atKey, history, History.resolve, History.read, Entry.observe,
       ResolveResult.toHistory]
   | pending current =>
     by_cases authorized : some assignment = current <;>
-      simp [resolve, atKey, authorized, history, HistoryOf.resolve, HistoryOf.read, EntryOf.observe,
+      simp [resolve, atKey, authorized, history, History.resolve, History.read, Entry.observe,
         ResolveResult.toHistory, Function.comp_update]
   | terminal assigned recorded =>
     by_cases authorized : assignment = assigned <;> by_cases same : outcome = recorded <;>
-      simp [resolve, atKey, authorized, same, history, HistoryOf.resolve, HistoryOf.read,
-        EntryOf.observe, ResolveResult.toHistory]
+      simp [resolve, atKey, authorized, same, history, History.resolve, History.read,
+        Entry.observe, ResolveResult.toHistory]
 
 /-- A known generation rejects a proposal from any assignment it does not recognize. -/
-public theorem resolve_stale (state : StateOf Outcome) (key : Key) (assignment : Assignment)
+public theorem resolve_stale (state : State Outcome) (key : Key) (assignment : Assignment)
     (outcome : Outcome) (known : state key ≠ .unknown)
     (different : some assignment ≠ (state key).assignment) :
     state.resolve key assignment outcome = (.stale, state) := by
   cases atKey : state key with
   | unknown => exact (known atKey).elim
-  | pending current => simpa [resolve, atKey, EntryOf.assignment] using different
+  | pending current => simpa [resolve, atKey, Entry.assignment] using different
   | terminal assigned recorded =>
-    simp [atKey, EntryOf.assignment] at different
+    simp [atKey, Entry.assignment] at different
     simp [resolve, atKey, different]
 
 /-- Whether a resolution commits is unaffected by mapping outcomes. -/
 public theorem resolve_committed_map_iff {Outcome' : Type*} [DecidableEq Outcome']
-    (f : Outcome → Outcome') (state : StateOf Outcome) (key : Key)
+    (f : Outcome → Outcome') (state : State Outcome) (key : Key)
     (assignment : Assignment) (outcome : Outcome) :
     ((state.map f).resolve key assignment (f outcome)).1 = .committed ↔
       (state.resolve key assignment outcome).1 = .committed := by
   cases atKey : state key <;>
-    simp only [map, resolve, atKey, EntryOf.map, Function.comp_apply] <;>
+    simp only [map, resolve, atKey, Entry.map, Function.comp_apply] <;>
     repeat' (split <;> simp_all)
 
 /-- Mapping outcomes commutes with the post-state of resolution. -/
 public theorem map_resolve_snd {Outcome' : Type*} [DecidableEq Outcome']
-    (f : Outcome → Outcome') (state : StateOf Outcome) (key : Key)
+    (f : Outcome → Outcome') (state : State Outcome) (key : Key)
     (assignment : Assignment) (outcome : Outcome) :
     (state.resolve key assignment outcome).2.map f =
       ((state.map f).resolve key assignment (f outcome)).2 := by
   cases atKey : state key <;>
-    simp only [map, resolve, atKey, EntryOf.map, Function.comp_apply] <;>
-    repeat' (split <;> simp_all [Function.comp_update, EntryOf.map])
+    simp only [map, resolve, atKey, Entry.map, Function.comp_apply] <;>
+    repeat' (split <;> simp_all [Function.comp_update, Entry.map])
+
+/-- Reservation, assignment, and resolution are the transitions of this state. -/
+public inductive Step : State Outcome → State Outcome → Prop where
+  | reserve (state : State Outcome) (key : Key) : Step state (state.reserve key)
+  | assign (state : State Outcome) (key : Key) (expected : Option Assignment) :
+    Step state (state.assign key expected).2
+  | resolve (state : State Outcome) (key : Key) (assignment : Assignment) (outcome : Outcome) :
+    Step state (state.resolve key assignment outcome).2
+
+/-- Every finite authority history preserves all caller-observable terminal decisions. -/
+public theorem decisions_subset_steps {before after : State Outcome}
+    (steps : Relation.ReflTransGen Step before after) :
+    before.history.decisions ⊆ after.history.decisions := by
+  induction steps with
+  | refl => exact Set.Subset.rfl
+  | @tail b _ prev step ih =>
+    refine ih.trans ?_; cases step with
+    | reserve key => rw [history_reserve]; exact History.decisions_subset_reserve _ key
+    | assign => rw [history_assign]
+    | resolve key assignment outcome =>
+      have h := congrArg Prod.snd (resolve_history b key assignment outcome)
+      dsimp only at h; split at h <;> rw [h]; exact History.decisions_subset_resolve _ key outcome
 
 end Resolve
-
-end StateOf
-
-public abbrev State := StateOf Outcome
-
-namespace State
-
-public abbrev empty : State := StateOf.empty
-public abbrev history (state : State) : History := StateOf.history state
-public abbrev read (state : State) (key : Key) : Observation := StateOf.read state key
-public abbrev reserve (state : State) (key : Key) : State := StateOf.reserve state key
-public abbrev assign (state : State) (key : Key) (expected : Option Assignment) :
-    Option Assignment × State := StateOf.assign state key expected
-public abbrev resolve (state : State) (key : Key) (assignment : Assignment) (outcome : Outcome) :
-    ResolveResult × State := StateOf.resolve state key assignment outcome
-public abbrev assignmentCount (state : State) (key : Key) : Nat :=
-  StateOf.assignmentCount state key
-
-public theorem history_reserve (state : State) (key : Key) :
-    (state.reserve key).history = state.history.reserve key :=
-  StateOf.history_reserve state key
-
-public theorem history_assign (state : State) (key : Key) (expected : Option Assignment) :
-    (state.assign key expected).2.history = state.history :=
-  StateOf.history_assign state key expected
-
-public theorem resolve_history (state : State) (key : Key) (assignment : Assignment)
-    (outcome : Outcome) :
-    let result := (state.resolve key assignment outcome).1
-    let after := (state.resolve key assignment outcome).2
-    (result.toHistory, after.history) =
-      if result = .stale then (none, state.history)
-      else (state.history.resolve key outcome).map some id :=
-  StateOf.resolve_history state key assignment outcome
-
-public theorem resolve_stale (state : State) (key : Key) (assignment : Assignment) (outcome : Outcome)
-    (known : state key ≠ .unknown) (different : some assignment ≠ (state key).assignment) :
-    state.resolve key assignment outcome = (.stale, state) :=
-  StateOf.resolve_stale state key assignment outcome known different
-
-public theorem assign_successor (state : State) (key : Key) (assignment : Assignment)
-    (current : state key = .pending (some assignment)) :
-    (state.assign key (some assignment)).1 = some assignment.succ ∧
-      (state.assign key (some assignment)).2 key = .pending (some assignment.succ) :=
-  StateOf.assign_successor state key assignment current
 
 end State
 

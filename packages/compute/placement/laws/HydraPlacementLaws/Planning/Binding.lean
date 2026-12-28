@@ -20,22 +20,6 @@ variable {OperationId Claimant Descriptor PlannerError : Type}
   {planner : Snapshot → IO (Except PlannerError Snapshot.Plan)}
   {offers : Offers OperationId Claimant Descriptor} {result : Snapshot.Plan} {s : Token}
 
-private def bindSelection {PlannerError : Type}
-    (offers : Offers OperationId Claimant Descriptor) (choice : Snapshot.Selection) :
-    Except (Error PlannerError) (BoundSelection OperationId Claimant Descriptor) :=
-  match offers.callFor choice.requestId choice.alternative.id with
-  | none => .error (.missingBinding choice.requestId choice.alternative.id)
-  | some call => .ok ⟨choice, call.val, call.property⟩
-
-private def recover {PlannerError : Type} (offers : Offers OperationId Claimant Descriptor)
-    (reply : Except IO.Error (Except (Error PlannerError) (Snapshot.Plan × Option PhaseAdvice.Effect))) :
-    Except (Error PlannerError) (Array (Call OperationId Claimant Descriptor)) :=
-  let interpreted : Except (Error PlannerError) (Array (BoundSelection OperationId Claimant Descriptor)) := do
-    let (plan, _) ← (reply.mapError Error.plannerIO).bind id
-    (offers.snapshot.validate plan).mapError .invalidPlan
-    plan.selected.mapM (bindSelection offers)
-  interpreted.map (·.map BoundSelection.call)
-
 section
 set_option experimental.vcgen true
 
@@ -47,25 +31,23 @@ private theorem inv_spec {PlannerError : Type}
     (invoked : invoke offers planner refiner first = .ok (.ok (plan, effect)) t) :
     ∃ incumbent u,
       planner offers.snapshot first = .ok (.ok incumbent) u ∧
+      offers.snapshot.validate incumbent = .ok () ∧
       match refiner with
       | none => plan = incumbent
-      | some compare => offers.snapshot.validate incumbent = .ok () ∧
+      | some compare =>
           ∃ advice t', compare offers incumbent u = .ok advice t' ∧
           advice.result.1 = plan := by
   apply Triple.of_ExceptT_ok invoked
   unfold invoke
   vcgen
-  all_goals subst_vars
-  · refine ⟨_, _, ExceptT.lift_ok_iff.mp ‹(ExceptT.lift (planner offers.snapshot)).run _ = _›, ?_,
-      _, _, ‹_ = EST.Out.ok _ _›, congrArg Prod.fst ‹_ = (plan, effect)›⟩
-    cases hv : offers.snapshot.validate _ with
-    | ok => rfl
-    | error e => exact absurd hv (‹∀ reason : String, _ = Except.error reason → False› e)
-  · cases ‹(_, none) = (plan, effect)›
-    have hp := ExceptT.lift_ok_iff.mp ‹(ExceptT.lift (planner offers.snapshot)).run _ = _›
-    cases ‹Option (OfferedRefinement OperationId Claimant Descriptor)›
-    · exact ⟨_, _, hp, rfl⟩
-    · exact absurd rfl (‹∀ c : OfferedRefinement _ _ _, some _ = some c → False› _)
+  all_goals
+    subst_vars
+    refine ⟨_, _, ExceptT.lift_ok_iff.mp ‹(ExceptT.lift (planner offers.snapshot)).run _ = _›, ?_, ?_⟩
+    · cases hv : offers.snapshot.validate _ with
+      | ok => rfl
+      | error e => exact absurd hv (‹∀ reason : String, _ = Except.error reason → False› e)
+  · exact (congrArg Prod.fst ‹(_, none) = (plan, effect)›).symm
+  · exact ⟨_, _, ‹_ = EST.Out.ok _ _›, congrArg Prod.fst ‹_ = (plan, effect)›⟩
 
 /-- Each hard offer in reply order retained its original local call. -/
 @[expose] public def Bound (offers : Offers OperationId Claimant Descriptor) (result : Snapshot.Plan)
@@ -87,26 +69,6 @@ public theorem Bound.keys {calls : Array (Call OperationId Claimant Descriptor)}
   | @cons choice call _ _ found _ ih =>
     obtain ⟨captured, _, rfl⟩ := Option.map_eq_some_iff.mp found
     simp only [List.map_cons, captured.property, ih]
-
-private theorem recovered {PlannerError : Type} {effect : Option PhaseAdvice.Effect}
-    {calls : Array (Call OperationId Claimant Descriptor)}
-    (ok : recover (PlannerError := PlannerError) offers (.ok (.ok (result, effect))) = .ok calls) :
-    offers.snapshot.validate result = .ok () ∧ Bound offers result calls := by
-  unfold recover at ok
-  cases valid : offers.snapshot.validate result <;>
-    simp_all [Except.mapError, Except.bind, Except.map, Bind.bind]
-  cases mapped : result.selected.toList.mapM (bindSelection (PlannerError := PlannerError) offers) with
-  | error => simp_all [Array.mapM_eq_mapM_toList]
-  | ok rows =>
-    simp only [Array.mapM_eq_mapM_toList, mapped] at ok
-    cases ok
-    unfold Bound
-    rw [Array.toList_map, List.toList_toArray, List.forall₂_map_right_iff]
-    refine List.Forall₂.imp (fun sel item found => ?_) (List.mapM_eq_ok_iff_forall₂.mp mapped)
-    unfold bindSelection at found
-    split at found
-    · cases found
-    · cases found; simp_all
 
 /-- Successful interpretation preserves the planner's ordered work. The
 incumbent and final selection both fit the captured offers. A refinement
@@ -135,7 +97,7 @@ public theorem candidates_bound {watch : Option (Observer OperationId Claimant D
     subst res
     have hstep : ∃ reply t,
         invoke offers planner refiner first = .ok reply t ∧
-        recover offers (.ok reply) = .ok calls := by
+        (reply.bind fun (plan, _) => plan.selected.mapM (bindSelection offers)).map (·.map BoundSelection.call) = .ok calls := by
       apply Triple.of_BaseIO hcand
       unfold candidates
       clear ok
@@ -151,27 +113,31 @@ public theorem candidates_bound {watch : Option (Observer OperationId Claimant D
           | contradiction
           | ((try rw [‹IO.monoMsNow _ = _›]);
              exact ⟨_, _, ‹invoke offers planner refiner _ = EST.Out.ok _ _›,
-               by simpa [recover, Except.mapError, Except.bind, Bind.bind, Except.map] using ‹_ = Except.ok calls›⟩)
+               by simpa [Except.mapError, Except.bind, Bind.bind, Except.map] using ‹_ = Except.ok calls›⟩)
     obtain ⟨reply, t, invoked, got⟩ := hstep
-    cases reply with
-    | error =>
-      exfalso
-      simp [recover, Except.mapError, Except.bind, Bind.bind, Except.map] at got
-    | ok pair =>
-      obtain ⟨plan, effect⟩ := pair
-      obtain ⟨checked, bound⟩ := recovered (PlannerError := PlannerError)
-        (result := plan) (effect := effect) got
-      obtain ⟨incumbent, u, solved, hrel⟩ := inv_spec invoked
+    obtain (_ | ⟨plan, effect⟩) := reply <;> simp only [Except.bind, Except.map] at got
+    · contradiction
+    obtain ⟨incumbent, u, solved, valid, refined⟩ := inv_spec invoked
+    cases mapped : plan.selected.toList.mapM (bindSelection (PlannerError := PlannerError) offers) with
+    | error => simp [Array.mapM_eq_mapM_toList, mapped] at got
+    | ok rows =>
+      simp only [Array.mapM_eq_mapM_toList, mapped] at got
+      cases got
+      have bound : Bound offers plan (rows.toArray.map BoundSelection.call) := by
+        unfold Bound
+        rw [Array.toList_map, List.toList_toArray, List.forall₂_map_right_iff]
+        refine List.Forall₂.imp (fun sel item found => ?_) (List.mapM_eq_ok_iff_forall₂.mp mapped)
+        unfold bindSelection at found
+        split at found <;> cases found; simp_all
       cases refiner with
       | none =>
-        simp only at hrel
-        subst hrel
-        exact ⟨_, _, _, solved, checked, checked, bound, rfl, rfl⟩
+        simp only at refined
+        subst plan
+        exact ⟨_, _, _, solved, valid, valid, bound, rfl, rfl⟩
       | some compare =>
-        obtain ⟨valid, advice, t', compared, samePlan⟩ := hrel
-        refine ⟨_, _, _, solved, valid, checked, bound, ?_, advice, _, compared, samePlan⟩
-        rw [← samePlan]
-        exact (advice.result_refines valid).1
+        obtain ⟨advice, t', compared, rfl⟩ := refined
+        have h := advice.result_refines valid
+        exact ⟨_, _, _, solved, valid, h.2, bound, h.1, advice, _, compared, rfl⟩
 
 end
 

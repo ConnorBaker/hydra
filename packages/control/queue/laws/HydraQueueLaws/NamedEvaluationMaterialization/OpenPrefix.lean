@@ -82,6 +82,7 @@ open Hydra.Evaluator.Journal (Attempt ReportAt)
 open Hydra.Evaluator.Iets (Job Diagnostic)
 open Hydra.Controller.ReportMaterialization (observeJob)
 open Hydra.Controller.ReportMaterialization.Core (AcceptedReport selectRow)
+open Hydra.Controller.ReportMaterialization.Runtime (selectRow_cited_iff selectRow_success)
 
 variable {Id Input Provenance Terminal Evidence : Type}
 local notation "Table" => ReportTable Id Input Provenance Job Diagnostic Terminal
@@ -91,21 +92,8 @@ local notation "Citation" => AcceptedReport Id Input Provenance Job
 evidence validation, parent remapping or any registry effect. -/
 public def Offers (rules : Array Rule) (evidence : Citation → String → Evidence)
     (attempt : Attempt) (table : Table) (row : ReportAt Answer) (intent : Item Evidence) : Prop :=
-  ∃ report output, (∃ next, selectRow observeJob attempt table row = .ok (next, some report)) ∧
+  ∃ report output, (∃ next, selectRow observeJob attempt table row = (next, .ok (some report))) ∧
     output ∈ selectedOutputs rules report.name report.job ∧ intent = report.intent evidence output
-
-private theorem cited_iff (attempt : Attempt) (table : Table) (row : ReportAt Answer) (report : Citation) :
-    (∃ next, selectRow observeJob attempt table row = .ok (next, some report)) ↔
-    table.phase = .open ∧ table.reports[row.report.1]? = none ∧
-      ∃ job, row.report.2 = .ok job ∧ report = ⟨attempt, table.source, row.ordinal, row.report.1, job⟩ := by
-  obtain ⟨_, name, answer⟩ := row
-  cases p : table.phase with
-  | sealed => simp [selectRow, ReportTable.offer, p, Hydra.Evaluation.Phase.offerDisposition]
-  | «open» =>
-    cases h : table.reports[name]? with
-    | none => cases answer <;> simp [selectRow, ReportTable.offer, p, h, Hydra.Evaluation.Phase.offerDisposition, Except.toOption, eq_comm]
-    | some old =>
-      cases old <;> cases answer <;> simp [selectRow, ReportTable.offer, p, h, Hydra.Evaluation.Phase.offerDisposition] <;> split_ifs <;> simp_all
 
 /-- Exact first-citation law. No terminal marker or known output path is required. -/
 public theorem offers_iff (rules : Array Rule) (evidence : Citation → String → Evidence)
@@ -118,44 +106,30 @@ public theorem offers_iff (rules : Array Rule) (evidence : Citation → String �
           evidence ⟨attempt, table.source, row.ordinal, row.report.1, job⟩ rule.output⟩ := by
   constructor
   · rintro ⟨_, _, cited, selected, rfl⟩
-    obtain ⟨phase, fresh, job, positive, rfl⟩ := (cited_iff ..).mp cited
+    obtain ⟨phase, fresh, job, positive, rfl⟩ := selectRow_cited_iff.mp cited
     obtain ⟨⟨rule, member, same, rfl⟩, path, present⟩ := (mem_selectedOutputs_iff ..).mp selected
     exact ⟨phase, fresh, job, rule, path, positive, member, same, present, rfl⟩
   · rintro ⟨phase, fresh, job, rule, path, positive, member, same, present, rfl⟩
-    exact ⟨_, _, (cited_iff ..).mpr ⟨phase, fresh, job, positive, rfl⟩,
+    exact ⟨_, _, selectRow_cited_iff.mpr ⟨phase, fresh, job, positive, rfl⟩,
       (mem_selectedOutputs_iff ..).mpr ⟨⟨rule, member, same, rfl⟩, path, present⟩, rfl⟩
-
-private theorem advance {attempt : Attempt} {table next : Table} {row : ReportAt Answer} {selected : Option Citation}
-    (step : selectRow observeJob attempt table row = .ok (next, selected)) (isOpen : table.phase = .open) (name : List String) :
-    next.phase = .open ∧ next.source = table.source ∧
-      (next.reports[name]? = none ↔ table.reports[name]? = none ∧ row.report.1 ≠ name) := by
-  obtain ⟨_, n, answer⟩ := row
-  cases h : table.reports[n]? with
-  | none =>
-    simp [selectRow, ReportTable.offer, isOpen, h, Hydra.Evaluation.Phase.offerDisposition] at step
-    rw [← step.1]; by_cases e : n = name <;> simp [Std.HashMap.getElem?_insert, e]
-  | some prior =>
-    have same : next = table := by
-      cases prior <;> cases answer <;>
-        simp [selectRow, ReportTable.offer, isOpen, h, Hydra.Evaluation.Phase.offerDisposition] at step <;> split_ifs at step <;> simp_all
-    subst next; refine ⟨isOpen, rfl, ?_⟩; by_cases e : n = name <;> simp_all
 
 /-- The classifier has consumed just the rows before `k`. Its open state
 retains the input observation and remembers every name, including diagnostics. -/
 private theorem after_prefix (attempt : Attempt) (rows : Array (ReportAt Answer))
     (tables : Nat → Table) (initial : (tables 0).phase = .open) (k : Nat) (bound : k ≤ rows.size)
     (steps : ∀ j : Fin rows.size, j.val < k → ∃ selected,
-      selectRow observeJob attempt (tables j.val) rows[j] = .ok (tables (j.val + 1), selected)) (name : List String) :
+      selectRow observeJob attempt (tables j.val) rows[j] = (tables (j.val + 1), .ok selected)) (name : List String) :
     (tables k).phase = .open ∧ (tables k).source = (tables 0).source ∧
       ((tables k).reports[name]? = none ↔ (tables 0).reports[name]? = none ∧
         ∀ j : Fin rows.size, j.val < k → rows[j].report.1 ≠ name) := by
   induction k with
   | zero => simp [initial]
   | succ k ih =>
-    obtain ⟨phase, source, earlier⟩ := ih (by omega) (fun j h => steps j (by omega))
+    obtain ⟨_, source, earlier⟩ := ih (by omega) (fun j h => steps j (by omega))
     obtain ⟨_, step⟩ := steps ⟨k, bound⟩ (Nat.lt_succ_self k)
-    obtain ⟨phase', source', fresh⟩ := advance step phase name
-    refine ⟨phase', source'.trans source, ?_⟩; rw [fresh, earlier]
+    obtain ⟨_, phase, input, lookup, _⟩ := selectRow_success step
+    refine ⟨phase, input.trans source, ?_⟩; rw [lookup, Option.or_eq_none_iff, earlier]
+    simp only [ite_eq_right_iff, reduceCtorEq, imp_false]
     exact ⟨fun ⟨⟨a, b⟩, l⟩ => ⟨a, fun j h => if e : j.val = k then (Fin.ext e : j = ⟨k, bound⟩) ▸ l else b j (by omega)⟩,
       fun ⟨a, b⟩ => ⟨⟨a, fun j h => b j (by omega)⟩, b ⟨k, bound⟩ (Nat.lt_succ_self k)⟩⟩
 
@@ -164,7 +138,7 @@ succeed. The page need not end here, and no later decision is assumed. -/
 private theorem offers_after_prefix_iff (rules : Array Rule) (evidence : Citation → String → Evidence)
     (attempt : Attempt) (rows : Array (ReportAt Answer)) (tables : Nat → Table) (initial : (tables 0).phase = .open) (i : Fin rows.size)
     (steps : ∀ j : Fin rows.size, j < i → ∃ selected,
-      selectRow observeJob attempt (tables j.val) rows[j] = .ok (tables (j.val + 1), selected)) (intent : Item Evidence) :
+      selectRow observeJob attempt (tables j.val) rows[j] = (tables (j.val + 1), .ok selected)) (intent : Item Evidence) :
     Offers rules evidence attempt (tables i.val) rows[i] intent ↔
       First (tables 0).interpret rows i ∧
       ∃ (job : Job) (rule : Rule) (path : Option String), rows[i].report.2 = .ok job ∧
@@ -181,7 +155,7 @@ public theorem offered_iff_required {Source : Type} (rules : Array Rule)
     (evidence : Citation → String → Evidence) (tables : Nat → Table)
     (initial : (tables 0).phase = .open) (batch : ReportBatch Source Terminal Evidence)
     (steps : ∀ j : Fin batch.page.reports.size, ∃ selected,
-      selectRow observeJob batch.cursor.attempt (tables j.val) batch.page.reports[j] = .ok (tables (j.val + 1), selected))
+      selectRow observeJob batch.cursor.attempt (tables j.val) batch.page.reports[j] = (tables (j.val + 1), .ok selected))
     (intent : Item Evidence) :
     (∃ i : Fin batch.page.reports.size, Offers rules evidence batch.cursor.attempt (tables i.val) batch.page.reports[i] intent) ↔
     Required rules (fun ordinal name job => evidence ⟨batch.cursor.attempt, (tables 0).source, ordinal, name, job⟩)

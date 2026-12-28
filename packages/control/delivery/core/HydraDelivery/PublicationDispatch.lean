@@ -12,7 +12,7 @@ public section
 namespace Hydra.Controller.PublicationDispatch
 
 open Lean Hydra.Completion
-open Hydra.Completion.GrantRecovery (Dispatch)
+open Hydra.Agent.ExecutionAuthority (Handle)
 
 /-- The selected realization at its original evaluation report. The generation
 key is assigned to this work by the enclosing registry. -/
@@ -54,21 +54,19 @@ private def mismatch : IO.Error :=
 /-- Check the exact attribution before touching the retention backend. On
 replay the caller supplies no work and can only recover the original binding. -/
 def propose
-    (retention : RetainedPublication.Retention
-      (Dispatch OperationId Claimant String) Publication Reference Current)
-    (key : Key) (dispatch : Dispatch OperationId Claimant String) (expected : Description)
+    (retention : RetainedPublication.Retention OperationId Claimant String Publication Reference Current)
+    (handle : Handle OperationId Claimant String) (expected : Description)
     (work : IO (Option Publication)) : IO (Option (Evidenced.Decision Reference)) :=
-  if expected.matches dispatch.descriptor then
-    RetainedPublication.propose retention key dispatch work
+  if expected.matches handle.descriptor then
+    RetainedPublication.propose retention handle work
   else throw mismatch
 
 /-- A mismatched proposal performs no transfer, preparation, or replay. -/
 theorem propose_refuses_mismatch
-    (retention : RetainedPublication.Retention
-      (Dispatch OperationId Claimant String) Publication Reference Current)
-    (key : Key) (dispatch : Dispatch OperationId Claimant String) (expected : Description)
-    (work : IO (Option Publication)) (different : ¬ expected.matches dispatch.descriptor) :
-    propose retention key dispatch expected work =
+    (retention : RetainedPublication.Retention OperationId Claimant String Publication Reference Current)
+    (handle : Handle OperationId Claimant String) (expected : Description)
+    (work : IO (Option Publication)) (different : ¬ expected.matches handle.descriptor) :
+    propose retention handle expected work =
       throw (IO.userError "publication work differs from the retained realization grant") := by
   simp [propose, different, mismatch]
 

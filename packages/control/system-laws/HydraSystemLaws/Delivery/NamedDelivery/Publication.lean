@@ -373,7 +373,7 @@ public theorem bindEntry_iff :
       q.attempt = 0 ∧ q.selection = e.issued.request.selection ∧
       q.receiver = e.issued.request.receiver ∧
       q.citation.history = e.issued.request.history ∧ q.citation.scope = e.issued.request.scope ∧
-      q.winner = handle e.winner ∧ q.workerPath.all (· == e.winner.path) = true ∧
+      q.winner = e.winner.handle ∧ q.workerPath.all (· == e.winner.path) = true ∧
       (e.issued.citation == q.citation) = true ∧ (e.issued.evidence == q.evidence) = true ∧
       (e.registration? == q.registration) = true ∧
       Issue.assemble q.selection.job q.selection.output q.citation e.winner
@@ -463,7 +463,7 @@ public theorem observed_read {registry : Retention.Registry} {transfer : Transfe
     (found : lookup q s = .ok (some e) u) (bound : bindEntry q e = some (order, reference))
     (opened : Receiver.openCallWith order registry transfer a = .ok call b)
     (ok : reader lookup call q s = ⟨.observed root, t⟩) :
-    q.winner = handle e.winner ∧ order.checkReport e.first = .ok reference ∧
+    q.winner = e.winner.handle ∧ order.checkReport e.first = .ok reference ∧
     root.path = e.winner.path ∧ (q.citation.path = none ∨ q.citation.path = some root.path) ∧
     IssuedCapture e order registry reference root := by
   obtain ⟨_, _, _, _, _, winner, _, _, _, _, issued, _, pin⟩ := bindEntry_iff.mp bound
@@ -515,7 +515,7 @@ public theorem received {origin project jobset trigger receiver route registrati
     item.origin.attempt.number = 0 ∧
     e.issued.request.selection = ⟨"/managed/" ++ origin, project, jobset, trigger, toString item.origin.attempt.invocation, item.origin.name, item.origin.selection⟩ ∧
     e.issued.request.receiver = receiver ∧ e.issued.request.history = route.history ∧ e.issued.request.scope = route.scope ∧
-    handle e.winner = h ∧ (e.registration? == some registration) = true ∧
+    e.winner.handle = h ∧ (e.registration? == some registration) = true ∧
     ∃ evidence, String.fromUTF8? item.evidence = some evidence ∧ (e.issued.evidence == toJson (item.ordinal, evidence)) = true ∧
       (order == e.issued.order) = true ∧ order.checkReport e.first = .ok reference ∧
       permits receipt.result.artifact order ∧ IssuedCapture e order registry reference receipt.result.artifact := by
@@ -657,7 +657,7 @@ public theorem published {Fact Id InputKey Provenance Job Diagnostic : Type*}
     ∀ i, ∃ (event : Entry) (order : Order),
       Issued successfulDispatch (targets i).query event ∧ (targets i).bind event = some order ∧
       event.issued.request.selection = ⟨registrations, project, jobset, trigger, toString invocation, name, i.val⟩ ∧
-      event.winner.derivation = selected.result.terminal ∧ handle event.winner = (targets i).query.winner ∧ event.issued.request.receiver = destination := by
+      event.winner.derivation = selected.result.terminal ∧ event.winner.handle = (targets i).query.winner ∧ event.issued.request.receiver = destination := by
   constructor
   · obtain ⟨cited, lookup, answer⟩ := selected.cited_realization history member root requested allowed facts admitted classify classified
     refine ⟨cited, lookup, answer, (selected.named_transfer initial fun i => ?_).exact.1⟩
@@ -701,9 +701,13 @@ private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMe
     prior, dir, dest, rfl, rfl, key, exactRef, wp, fun _ iss => iss.dispatch hBound wp⟩
 
 private theorem scheduled_rows {rows : List FamilyRow} {result : List (Publication.Entry × FamilyMember)}
-    (ok : rows.mapM readRow s = .ok result t) : List.Forall₂ ScheduledMember rows result :=
-  List.mapM_EIO_inv (fun pref acc _ => List.Forall₂ ScheduledMember pref acc) (fun _ _ _ _ _ _ _ _ hinv hstep => by
-    clear * - hinv hstep; induction hinv with | nil => exact .cons (scheduled_member hstep) .nil | cons h _ ih => exact .cons h ih) .nil ok
+    (ok : rows.mapM readRow s = .ok result t) : List.Forall₂ ScheduledMember rows result := by
+  have trace := (List.mapM_ok_iff (f := readRow) (step := fun x u y v => readRow x u = .ok y v)
+    (fun _ _ _ _ => Iff.rfl)).mp ok
+  clear ok
+  induction trace with
+  | nil => exact .nil
+  | cons head _ ih => exact .cons (scheduled_member head) ih
 
 /-- A successful scheduled retention checks the caller's exact selection
 and both protected histories before the family lock. Its durable evidence

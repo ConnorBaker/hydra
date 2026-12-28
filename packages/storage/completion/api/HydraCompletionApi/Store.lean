@@ -2,7 +2,7 @@ module
 
 public import HydraCompletionApi.Completion
 public import HydraCompletionApi.AuthorizedCompletion
-public import HydraCompletionApi.GrantRecovery
+public import HydraCompletionApi.EvidencedCompletion
 public import Init.System.IO
 
 namespace Hydra.Completion
@@ -36,9 +36,13 @@ public structure GuardedStore where
 calling protocol supplies the authenticated claimant. A lost reply can be
 recovered by repeating the same grant for its generation and operation. The
 calling protocol chooses the operation and claimant identifiers and the work
-descriptor type. -/
+descriptor type. The terminal decision can carry immutable evidence. Then
+successful resolution binds the exact accepted reference, not only a status;
+separate evidence storage must preserve access under the same recovery contract.
+Callers validate the evidence. A historical read does not establish current
+availability, retention or authority at a mutable destination. -/
 public structure RecoverableStore (OperationId : Type := UInt64) (Claimant : Type := UInt64)
-    (Descriptor : Type := String) where
+    (Descriptor : Type := String) (Decision : Type := Outcome) where
   /-- Reserve a generation while preserving all earlier receipts. -/
   reserve : Key → IO Unit
   /-- Record or replay an operation, including an unsuccessful comparison. -/
@@ -47,8 +51,8 @@ public structure RecoverableStore (OperationId : Type := UInt64) (Claimant : Typ
   resolution still checks the claimant and assignment. -/
   dispatch : Key → IO (Option (GrantRecovery.Dispatch OperationId Claimant Descriptor))
   /-- Resolve or replay a decision using the recorded claimant and assignment. -/
-  resolve : Key → Claimant → Authorized.Assignment → Outcome → IO Authorized.ResolveResult
+  resolve : Key → Claimant → Authorized.Assignment → Decision → IO Authorized.ResolveResult
   /-- Read the caller's completion observation. -/
-  read : Key → IO Observation
+  read : Key → IO (Observation Decision)
 
 end Hydra.Completion

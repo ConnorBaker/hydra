@@ -200,15 +200,13 @@ private def reconcileGrouped {ε : Type} (command : Command) (env : ReconcileEnv
   | .recover token =>
     Reconcile.recoverGroupWith link env.render env.scope token.toUTF8 c.evaluationPlacement env.id mkRender
     IO.println "recovered"
-  | .install => Roster.Group.install roster
+  | .install => roster.traversal.install
   | .visit action =>
     let route ← env.route
     let visit := fun bytes => Reconcile.visitGroup link env.render env.scope bytes
       c.evaluationPlacement route env.hooks.executionDecoder quiescent mkRender c.evaluationGroupBudget (some env.groupService)
-    let verify := do
-      Roster.Group.verify roster
-      discard <| DurableQueue.PostgresCursor.observe env.e.writer (Roster.Group.cursor roster)
-    runVisit env.json action verify pollRoster (Roster.Group.runOnce roster visit) visit
+    let scan := roster.traversal
+    runVisit env.json action scan.reopen pollRoster (scan.runOnce visit) visit
       (verifiedCommittedChild? link env.render env.scope c.evaluationPlacement env.id mkRender)
 
 private def reconcileSingle {ε : Type} (command : Command) (env : ReconcileEnv ε) : IO Unit := do
@@ -229,7 +227,7 @@ private def reconcileSingle {ε : Type} (command : Command) (env : ReconcileEnv 
   | .recover token =>
     Reconcile.recoverSelection link env.render env.scope token.toUTF8 c.evaluationPlacement env.id
     IO.println "recovered"
-  | .install => Roster.install roster
+  | .install => roster.traversal.install
   | .visit action =>
     let route ← env.route
     let visit := fun bytes => Reconcile.visit link env.render env.scope bytes
@@ -246,10 +244,8 @@ private def reconcileSingle {ε : Type} (command : Command) (env : ReconcileEnv 
         return false
       | .visited .deferred | .visited .skipped => return false
       | .visited (.rejected _) => throw (IO.userError "successor prefix rejected")
-    let verify := do
-      Roster.verify roster
-      discard <| DurableQueue.PostgresCursor.observe env.e.writer (Roster.cursor roster)
-    runVisit env.json action verify pollRoster (Roster.runOnce roster turn) visit
+    let scan := roster.traversal
+    runVisit env.json action scan.reopen pollRoster (scan.runOnce turn) visit
 
 def runReconcile {ε : Type} (hooks : RunnerHooks ε) (psql path : String) (command : Command) : IO Unit := do
   let json ← Hydra.Cli.parseJsonFile path

@@ -46,16 +46,13 @@ finishes any remaining suffix before wrapping. -/
   { p with nextSource := (p.nextSource + 1) % p.after.size
            after := p.after.setIfInBounds p.nextSource last }
 
-/-- One source in the fixed roster over an arbitrary effect monad `m`. -/
-structure RegistrationSourceM (m : Type → Type) where
+/-- One source in a fixed roster. Each callback observes one protected
+snapshot of the same append-only history. Pages are strictly ordered by key. -/
+structure RegistrationSource (m : Type → Type := IO) where
   /-- Greatest committed request at this source, if any. -/
   latest : m (Option UInt64)
   /-- Project work strictly after the anchor, through the inclusive cut. -/
   readPage : (after through : UInt64) → m (Array Work)
-
-/-- One source in the fixed roster. The registry supplies strictly ordered
-pages from a single protected append-only history. -/
-abbrev RegistrationSource := RegistrationSourceM IO
 
 /-- Work observed for a single source turn and its uncommitted cut. -/
 structure RegistrationPage where
@@ -66,27 +63,30 @@ structure RegistrationPage where
   /-- This source’s placements, in registration order. -/
   work : Array Work
 
-/-- Reuse the unfinished cut or capture a high-water mark once when
-opening a round. A reported zero cannot stand in for an empty source. -/
-def RegistrationSourceM.turn {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
-    (source : RegistrationSourceM m) (previous retained : UInt64) :
-    m (UInt64 × Array Work) := do
-  let latest ← if freshCut previous retained then
-      let latest ← source.latest
-      if latest == some 0 then throw (IO.userError "registration zero is reserved for the initial anchor")
-      pure (latest.getD 0)
+/-- Open an append-only source interval. Query the high water mark only at
+round boundaries and reject regression, including at wrap. Only `none`
+represents an empty history. -/
+@[expose] def registrationInterval {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
+    (previous retained : UInt64) (latest : m (Option UInt64)) (zero regressed : String) :
+    m (UInt64 × UInt64) := do
+  let high ← if freshCut previous retained then do
+      let high ← latest
+      if high == some 0 then throw (IO.userError zero)
+      pure (high.getD 0)
     else pure 0
-  let (after, cut) := registrationBounds previous retained latest
-  if previous > cut then throw (IO.userError "registration history behind retained cursor")
+  let (after, cut) := registrationBounds previous retained high
+  if previous > cut then throw (IO.userError regressed)
+  return (after, cut)
+
+/-- A missing retained suffix is a failed read, not permission to wrap. -/
+def RegistrationSource.turn {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
+    (source : RegistrationSource m) (previous retained : UInt64) :
+    m (UInt64 × Array Work) := do
+  let (after, cut) ← registrationInterval previous retained source.latest
+    "registration zero is reserved for the initial anchor" "registration history behind retained cursor"
   let work ← if cut == 0 then pure #[] else source.readPage after cut
   if work.isEmpty && after < cut then throw (IO.userError "missing retained registration suffix")
   return (cut, work)
-
-/-- Reuse the unfinished cut or capture a high-water mark once when
-opening a round. A reported zero cannot stand in for an empty source. -/
-def RegistrationSource.turn (source : RegistrationSource) (previous retained : UInt64) :
-    IO (UInt64 × Array Work) :=
-  RegistrationSourceM.turn source previous retained
 
 /-- Capture one bounded turn at this observed revision. Only the planner
 completion callback can advance this position after consideration. -/
@@ -108,8 +108,9 @@ def registrationPage (observe : IO WindowCursor)
   let (cut, work) ← source.turn previous retained
   return ⟨cursor, position.openAt cuts cut, work⟩
 
-/-- The registry ports required for bounded admission over an arbitrary effect monad `m`. -/
-structure RegistrationReaderM (m : Type → Type) where
+/-- For each append-only source, callbacks observe protected snapshots and
+return strictly ordered pages. Different sources need no common transaction. -/
+structure RegistrationReader (m : Type → Type := IO) where
   /-- Greatest invocation in the requested evaluation scope. -/
   latestInvocation : ByteArray → m (Option UInt64)
   /-- Original trigger and run pairs in ascending invocation order. -/
@@ -120,10 +121,6 @@ structure RegistrationReaderM (m : Type → Type) where
   /-- Original selected intents and keys in ascending request order. -/
   realizationPage : UInt64 → UInt64 → Nat →
     m (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key))
-
-/-- The registry ports required for bounded admission. Each callback reads
-one protected snapshot. Different sources need no common transaction. -/
-abbrev RegistrationReader := RegistrationReaderM IO
 
 /-- Validate the bounded provider reply before discarding arrivals beyond
 the retained cut. A role mix-up or a reversed suffix must fail the read. -/

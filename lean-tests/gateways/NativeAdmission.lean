@@ -37,7 +37,7 @@ private def closeUnused (store : ReservedStore)
   let some dispatch ← store.dispatch key | throw (IO.userError "missing worker dispatch")
   let .committed ← store.resolve key 0 0 .cancelled | throw (IO.userError "resolution failed")
   require ((← store.held) == #[(key, 0)]) "logical cancellation released the slot"
-  let .unused ← launches.retire key dispatch | throw (IO.userError "unexpected launch")
+  let .unused ← launches.retire ⟨key, dispatch⟩ | throw (IO.userError "unexpected launch")
   require (← store.release key 0) "unused dispatch did not release capacity"
 
 -- Each caller has observed the same vacant slot before either may submit.

@@ -146,7 +146,7 @@ private def checkTypedProvider : IO Unit := do
     observe := pure #[]
   }
   let state := Core.State.initial attempt original (fun _ => ())
-  let .ok progress ← Core.step reader interpret id registry state 2 (fun _ => #[()]) (fun report _ => report.job)
+  let .ok progress ← Core.step .sequential reader interpret id registry state 2 (fun _ => #[()]) (fun report _ => report.job)
     | throw (IO.userError "the shared materializer rejected a typed report provider")
   check "equivalent typed events created distinct registrations"
     (progress.state.cursor.next == 2 && progress.registrations.map (fun (intent, _) =>
@@ -173,7 +173,7 @@ private def checkMissingReply (commit : Bool) : IO Unit := do
     pure (.page ⟨a, (), start, #[⟨0, 11⟩, ⟨1, 12⟩], none⟩)⟩
   let initial := Core.State.initial attempt original (fun _ => ())
   let interpret := fun n => ((["job"], .ok n) : List String × Except Unit Nat)
-  let invoke := fun prior => Core.step reader interpret id registry prior 2
+  let invoke := fun prior => Core.step .sequential reader interpret id registry prior 2
     (fun _ => #["out", "debug", "extra"]) (fun report _ => report.job)
     (fun item key => returned.modify (·.push (item.origin.selection, key)))
   let (saved, .error (.materialization (.registrationIO 0 (.userError "missing reply")))) ←
@@ -190,6 +190,40 @@ private def checkMissingReply (commit : Bool) : IO Unit := do
     (retry "out" == .registered ⟨3, 0⟩ &&
       retry "debug" == (if commit then .registered ⟨4, 0⟩ else .exhausted))
 
+-- Both strategies report the first conflict. A batch, even via the mapM
+-- fallback, can already have registered a later intent without a callback.
+private def checkRegistrationEffects (batch conflict : Bool) : IO Unit := do
+  let prior : Selected := ⟨⟨attempt, ["a"], "out"⟩, 0, ("old", "out")⟩
+  let initial : Model := Hydra.Realization.Registration.State.empty 1
+  let store ← IO.mkRef (if conflict then (initial.ensure 10 prior).2 else initial)
+  let receipts ← IO.mkRef (#[] : Array Nat)
+  let registry : Registry Attempt (List String) String Evidence := {
+    ensure := fun item => store.modifyGet (·.ensure 10 item)
+    observe := pure #[]
+  }
+  let reader : Reader Unit String Unit := ⟨fun a start _ =>
+    pure (.page ⟨a, (), start, #[⟨0, "a"⟩, ⟨1, "b"⟩], none⟩)⟩
+  let interpret := fun name => (([name], .ok name) : List String × Except Unit String)
+  let state := Core.State.initial attempt original (fun _ => ())
+  let callback := fun (item : Selected) (_ : Key) => receipts.modify (·.push item.ordinal)
+  let evidence := fun (r : Core.AcceptedReport UInt64 String String String) (output : String) => (r.job, output)
+  let applyBatch := fun reg => Core.step .batch reader interpret id reg state 2 (fun _ => #["out"]) evidence callback
+  let result ← if batch then applyBatch registry
+  else Core.step .sequential reader interpret id registry state 2 (fun _ => #["out"]) evidence callback
+  match conflict, result with
+  | true, .error (.registrationConflict 0) => check "callback after conflict" (← receipts.get).isEmpty
+  | false, .ok page => check "wrong registration order" (page.state.cursor.next == 2 && (← receipts.get) == #[0, 1])
+  | _, _ => throw (IO.userError "unexpected registration result")
+  let later := (← store.get).bindings ⟨attempt, ["b"], "out"⟩
+  check "wrong committed suffix after registration" (later.isSome == (!conflict || batch))
+  if batch && conflict then
+    -- The fallback obtains all replies before inspecting the first one.
+    let failed := {registry with ensure := fun item =>
+      if item.ordinal == 1 then throw (IO.userError "lost suffix") else registry.ensure item}
+    let .error (.registrationIO 0 (.userError "lost suffix")) ← applyBatch failed
+      | throw (IO.userError "batch I/O failure did not supersede the conflict")
+    check "batch callbacks preceded I/O failure" (← receipts.get).isEmpty
+
 def main : IO Unit := do
   checkReadBounds
   checkContradictoryPage
@@ -197,6 +231,8 @@ def main : IO Unit := do
   checkTypedProvider
   checkMissingReply false
   checkMissingReply true
+  for batch in [false, true] do
+    for conflict in [false, true] do checkRegistrationEffects batch conflict
   let cursors ← IO.mkRef (#[] : Array Nat)
   let rawReader : Reader String ByteArray ByteArray := ⟨fun requested start limit => do
     cursors.modify (·.push start)

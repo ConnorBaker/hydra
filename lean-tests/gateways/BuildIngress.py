@@ -174,9 +174,18 @@ def exercise(headless, tools, executable, stack):
         held = client.Observe(query, timeout=10)
         assert held == wire.ObserveReply(query=query, registered=registration), held
 
-    # Corrupt just the winner's claimant in the returned page. The indexed
-    # receipt for the unmodified request still matches the same assignment.
-    alter_spec = f"replace\t42:19:{receipt['assignment']}:1\t42:20:{receipt['assignment']}:1"
+    # Prove the fixture actually intercepts this pinned winner read. Altering the
+    # held flag affects only the observation, never the durable reservation.
+    row = f"42:19:{receipt['assignment']}:1"
+    with start(revised, fault=f"replace\t{row}\t{row[:-1]}0") as client:
+        changed_hold = wire.ObserveReply()
+        changed_hold.CopyFrom(held)
+        changed_hold.registered.grant.charge_held = False
+        assert client.Observe(query, timeout=10) == changed_hold
+    assert job.held() == 1
+
+    # Keep the indexed receipt and assignment intact but cross the claimant.
+    alter_spec = f"replace\t{row}\t42:20:{receipt['assignment']}:1"
     with start(revised, fault=alter_spec) as client:
         try:
             client.Observe(query, timeout=10)

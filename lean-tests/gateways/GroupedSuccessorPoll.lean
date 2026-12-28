@@ -195,10 +195,18 @@ def main (args : List String) : IO Unit := do
       c.evaluator.resourceLimits c.evaluator.ledgerHistory
     let .committed ← store.authority.resolve ⟨invocation, 0⟩ placement.claimant 1 .cancelled
       | throw (IO.userError "missing terminal cut")
-    check ((← scan).endsWith "transferred\n" && (← children) == "1" && (← held) == "2")
+    -- Repair-only polling may deliver the accepted ticket, not settle either grant.
+    let holds := sql "ledger" s!"SELECT string_agg(g.assignment::text || ':' || s.held::text, ',' ORDER BY g.assignment)
+      FROM hydra_resource_reserved.slot_grants s JOIN hydra_resource_reserved.recoverable_grants g
+        USING (request_id, generation, operation)
+      WHERE s.request_id = {invocation} AND s.generation = 0"
+    check ((← holds) == "0:true,1:true" && (← children) == "0") "resolution changed the repair cut"
+    check ((← scan).endsWith "transferred\n" && (← children) == "1" && (← held) == "2" &&
+        (← holds) == "0:true,1:true")
       "terminal ticket did not repair offline"
     let saved ← delivery
-    check (!saved.isEmpty && (← scan).endsWith "transferred\n" && (← delivery) == saved)
+    check (!saved.isEmpty && (← scan).endsWith "transferred\n" && (← delivery) == saved &&
+        (← holds) == "0:true,1:true")
       "completed ticket changed on replay"
     let .accepted other false ← registered.register ("demo", "ci") "ordinary" false
       | throw (IO.userError "second registration failed")
@@ -370,7 +378,8 @@ def main (args : List String) : IO Unit := do
       WHERE request_id = {itemReady.origin.attempt.invocation} AND held"
     withProducer evaluator next do
       let sReady ← IO.ofExcept (Json.parse (← command #["--settle-grouped-successor", path, "ready"]))
-      check ((sReady.getObjValAs? String "status").toOption == some "settled")
+      check ((sReady.getObjValAs? String "status").toOption == some "settled" &&
+          (sReady.getObjValAs? Bool "released").toOption == some true && (← holds) == "0:true,1:false")
         s!"expected settled status for ready, got {sReady.compress}"
     withProducer evaluator old do
       let rReady ← IO.ofExcept (Json.parse (← command #["--retire-grouped-predecessor", path, "ready",

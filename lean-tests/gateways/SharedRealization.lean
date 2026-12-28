@@ -164,7 +164,7 @@ private def Fixture.sharedBuild (fixture : Fixture) (active : Bool) : IO Unit :=
   discard <| SQLiteHistory.query fixture.sqlite db "DROP TRIGGER skip_issue;"
   unless active do fixture.check "withdraw"
   let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
-  let expected : Attempt := ⟨scope.history, latest, ⟨0, 0, 0, "build the shared output"⟩⟩
+  let expected : Attempt := ⟨scope.history, ⟨latest, 0, 0, 0, "build the shared output"⟩⟩
   let launches ← IO.mkRef (0 : Nat)
   let ended ← IO.mkRef (none : Option Ended)
   let executor : Executor Ended := { offline with
@@ -188,7 +188,7 @@ private def Fixture.sharedBuild (fixture : Fixture) (active : Bool) : IO Unit :=
   replacement.advance
   expect ((← pending.issue).isNone && (← group.prepare).isNone &&
     (← authority.held) == #[(latest, 0)]) "repeated launch or settlement without quiescence"
-  ended.set (some ({expected with key := first}, true, path))
+  ended.set (some ({expected with handle.key := first}, true, path))
   expect (!(← replacement.reconcile) && (← authority.held) == #[(latest, 0)])
     "an older generation settled the current attempt"
   ended.set (some (expected, true, path))
@@ -214,11 +214,11 @@ private def Fixture.cancelBuild (fixture : Fixture) : IO Unit := do
       let some issued := lease | throw (IO.userError "missing issued lease")
       expect (!(← replacement.cancelUnused) && (← authority.held) == #[(first, 0)] &&
         (← group.history).status == .pending) "withdrawal settled uncertain use"
-      expect (!(← replacement.recoverCompleted fun _ _ => pure none) &&
+      expect (!(← replacement.recoverCompleted fun _ => pure none) &&
         (← authority.held) == #[(first, 0)]) "missing evidence released an issued call"
       expect (← issued.complete .failed) "finished lease could not settle"
     else
-      expect (!(← replacement.recoverCompleted fun _ _ => throw (IO.userError "unissued grant inspected")) &&
+      expect (!(← replacement.recoverCompleted fun _ => throw (IO.userError "unissued grant inspected")) &&
         (← replacement.cancelUnused) && (← group.history).status == .terminal .cancelled)
         "unused claim was not durably cancelled"
     expect (← authority.held).isEmpty "quiescent call kept its slot"
@@ -269,11 +269,11 @@ private def Fixture.activeWithdrawal (fixture : Fixture) : IO Unit := do
     let left := service.withdrawHeld scope .left second
     let db := fixture.directory / "group.sqlite"
     let before ← service.subscribers
-    for stale in [{call with history := "other"}, {call with key := first},
-        {call with dispatch := {call.dispatch with claimant := 1}},
-        {call with dispatch := {call.dispatch with operation := 1}},
-        {call with dispatch := {call.dispatch with assignment := 1}},
-        {call with dispatch := {call.dispatch with descriptor := "different"}}] do
+    for stale in [{call with history := "other"}, {call with handle.key := first},
+        {call with handle.claimant := 1},
+        {call with handle.operation := 1},
+        {call with handle.assignment := 1},
+        {call with handle.descriptor := "different"}] do
       expect (← left stale).isNone "crossed held attempt"
     expect ((← service.withdrawHeld scope .right second call).isNone &&
       (← service.withdrawHeld scope .left ⟨second.request, 1⟩ call).isNone &&
@@ -341,7 +341,7 @@ private def Fixture.issueRace (fixture : Fixture) (wrapper : System.FilePath)
   let edits ← IO.FS.readFile (fixture.directory / "edits")
   if issuedFirst then
     expect ((← owner.result) == .pending && (← authority.held) == #[(latest, 0)] &&
-      (← authority.dispatch latest) == some scope.attempt.dispatch)
+      (← authority.dispatch latest) == some scope.attempt.handle.dispatch)
       "issued attempt changed before recovery"
   else
     expect ((← owner.result) == .terminal .cancelled && (← authority.held).isEmpty)
@@ -440,7 +440,7 @@ private def Fixture.recoverLast (fixture : Fixture) : IO Unit := do
   let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
   let replacement ← fixture.openService scope offline
   let call := scope.attempt
-  let success := Evidenced.Observation.terminal (.succeeded path.toUTF8)
+  let success : Observation (Evidenced.Decision ByteArray) := .terminal (.succeeded path.toUTF8)
   let held := #[(latest, 0)]
   replacement.advance
   expect ((← replacement.result) == success && (← authority.held) == held &&
@@ -458,7 +458,7 @@ private def Fixture.recoverLast (fixture : Fixture) : IO Unit := do
   let recover := fun evidence => do
     let service ← fixture.openService scope {offline with inspect := fun _ => pure (some evidence)}
     service.reconcile
-  for report in [({call with key := first}, true, path), (call, false, path),
+  for report in [({call with handle.key := first}, true, path), (call, false, path),
       (call, true, path ++ "-different")] do
     expect (!(← recover report) && (← authority.held) == held && (← replacement.result) == success &&
       (← replacement.subscribers) == paid) "an inadmissible report changed settlement or subscribers"
@@ -486,7 +486,7 @@ private def Fixture.lastHeld (fixture : Fixture) : IO Unit := do
   let some builder ← launched.get | throw (IO.userError "missing shared builder")
   try
     fixture.waitFor "started"
-    expect ((← authority.dispatch latest) == some call.dispatch && (← authority.held) == #[(latest, 0)] &&
+    expect ((← authority.dispatch latest) == some call.handle.dispatch && (← authority.held) == #[(latest, 0)] &&
       (← service.withdrawHeld scope .left second call) == some [(later, "out")] &&
       (← service.withdrawHeld scope .right later call) == some []) "lost the final withdrawal"
     let replacement ← fixture.openService scope offline
@@ -525,7 +525,7 @@ open Hydra.WorkerExecution in
 private def withdrawal (lease : Hydra.Web.Jobsets.SharedResult.Lease) (descriptor : String) :
     IO Unit := do
   let call : Hydra.GrantProposal.Call UInt64 UInt64 String := ⟨first, 0, ⟨0, none, descriptor⟩⟩
-  let observed := (lease.key, lease.dispatch)
+  let observed := (lease.handle.key, lease.handle.dispatch)
   let earlier : Hydra.SharedAdmission.Subscriber Bool Nat := ⟨second, false, 7⟩
   let later : Key := ⟨second.request, second.generation + 1⟩
   for owner in [false, true] do
@@ -561,7 +561,7 @@ private def withdrawal (lease : Hydra.Web.Jobsets.SharedResult.Lease) (descripto
         "completion or settlement supplied missing quiescence"
       expect (current.interrupt [] observed false .active == .active)
         "withdrawal supplied interruption permission"
-      let other := (lease.key, {lease.dispatch with assignment := lease.dispatch.assignment + 1})
+      let other := (lease.handle.key, {lease.handle.dispatch with assignment := lease.handle.assignment + 1})
       expect (current.interrupt [] other true .active == .active)
         "a different assignment borrowed the original interruption"
 
@@ -610,7 +610,7 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   let pool ← openEvidenceSQLite fixture.sqlite database "direct evidence" 1
   let .acquired lease ← pool.acquire first description.encode | throw (IO.userError "could not acquire observed grant")
   let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite database "direct evidence" 1
-  let held := #[(first, lease.dispatch.assignment)]
+  let held := #[(first, lease.handle.assignment)]
   expect ((← authority.held) == held) "the original reservation was missing"
   withdrawal lease description.encode
   expect (!(← Hydra.Web.Jobsets.SharedResult.recover pool first description) &&
@@ -640,7 +640,7 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
     | throw (IO.userError "the exact historical result was not observed")
   expect (result.path == path && result.worker == some "original worker") "the recovered result lost historical identity"
   expect (← Hydra.Web.Jobsets.SharedResult.recover reopened first description) "the terminal receipt could not settle replay"
-  expect ((← authority.held).isEmpty && !(← authority.release first lease.dispatch.assignment))
+  expect ((← authority.held).isEmpty && !(← authority.release first lease.handle.assignment))
     "a recovered release left a charge or repeated a fresh change"
   expect (← Hydra.Web.Jobsets.SharedResult.recover reopened first description)
     "an already released dispatch could not replay"
@@ -657,12 +657,12 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   let rival ← openEvidenceSQLite fixture.sqlite rivalFile "direct evidence" 1
   let .acquired rivalLease ← rival.acquire first description.encode
     | throw (IO.userError "the independent ledger did not issue a grant")
-  expect (rivalLease.dispatch == lease.dispatch) "the rival dispatch must match exactly"
+  expect (rivalLease.handle.dispatch == lease.handle.dispatch) "the rival dispatch must match exactly"
   let original := fixture.directory / "original.sqlite"
   IO.FS.rename database original
   IO.FS.rename rivalFile database
   try
-    let .error _ ← (authority.release first lease.dispatch.assignment).toBaseIO
+    let .error _ ← (authority.release first lease.handle.assignment).toBaseIO
       | throw (IO.userError "a stale handle released the replacement ledger's charge")
   finally
     IO.FS.rename database rivalFile
@@ -675,7 +675,7 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
     "a competing history recovered without its own terminal decision"
   -- The low-level decision writer can copy bytes under a coincident grant.
   -- The receipt itself does not authenticate the ledger that produced it.
-  let .committed ← otherStore.resolve first 0 rivalLease.dispatch.assignment (.succeeded bytes)
+  let .committed ← otherStore.resolve first 0 rivalLease.handle.assignment (.succeeded bytes)
     | throw (IO.userError "could not inject the copied receipt through the low-level port")
   let (.terminal .succeeded, some copied) ← Hydra.Web.Jobsets.SharedResult.observe rival first description
     | throw (IO.userError "expected the same binding under the independent history")
@@ -683,8 +683,8 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
     "a coincident binding failed to reproduce the historical display"
   let next : Key := ⟨first.request, first.generation + 1⟩
   let .acquired other ← reopened.acquire next description.encode | throw (IO.userError "could not acquire next generation")
-  expect (!(← authority.release first lease.dispatch.assignment) &&
-    (← authority.held) == #[(next, other.dispatch.assignment)])
+  expect (!(← authority.release first lease.handle.assignment) &&
+    (← authority.held) == #[(next, other.handle.assignment)])
     "replaying the prior settlement changed the new generation"
   expect (← other.complete (.succeeded bytes)) "fixture could not substitute an original receipt using the low-level port"
   let (status, foreign) ← Hydra.Web.Jobsets.SharedResult.observe reopened next description
@@ -745,15 +745,15 @@ private def Fixture.offered (fixture : Fixture) (producer : Bool)
   let trap ← fixture.openService scope {offline with
     inspect := fun _ => throw (IO.userError "inspected a never-started attempt")}
   trap.advance
-  expect (!(← group.recoverCompleted fun _ _ => pure (some .failed)) &&
+  expect (!(← group.recoverCompleted fun _ => pure (some .failed)) &&
     (← gate.withdrawHeld scope .left second attempt) == some [(third, "out")] &&
     !(← gate.prevent attempt) && (← held)) "sibling lost its hold"
   let receipt := (second, "out")
   expect ((← gate.request ⟨scope, .receiver, .acknowledge second "out" second⟩) &&
     (← ordinary.subscribers) == ([(third, "out")], [receipt]))
     "a receipt discharged a sibling with the same occurrence"
-  for other in [{attempt with history := "different"}, {attempt with key := second},
-      {attempt with dispatch := {attempt.dispatch with assignment := 1}}] do
+  for other in [{attempt with history := "different"}, {attempt with handle.key := second},
+      {attempt with handle.assignment := 1}] do
     expect (!(← gate.prevent other) && !(← gate.beginOffered other)) "another attempt won"
   let withdrawLast := do
     expect ((← ordinary.withdrawHeld scope .right third attempt) == some [])

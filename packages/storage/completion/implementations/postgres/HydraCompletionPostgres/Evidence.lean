@@ -3,7 +3,7 @@ module
 public import HydraAuthority.GrantProposal
 public import HydraCompletionPostgres.Launch
 public import HydraCompletionPostgres.Publication
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 import all HydraCompletionPostgres.Store
 import all HydraCompletionPostgres.Launch
 import all HydraCompletionPostgres.Reserved
@@ -48,7 +48,7 @@ private def resolve (table : String) (execute : Transaction) (key : Key) (claima
     SELECT {table}.resolve_recoverable_request({key.request}, {key.generation}, {claimant},
       '{assignment}', '{Sql.outcomeName decision.status}', {reference})"
 
-public def read (table : String) (execute : Transaction) (key : Key) : IO (Evidenced.Observation ByteArray) :=
+public def read (table : String) (execute : Transaction) (key : Key) : IO (Observation (Evidenced.Decision ByteArray)) :=
   Sql.readEvidencedUsing "invalid evidenced PostgreSQL observation" "invalid PostgreSQL success reference"
     (execute · true) s!"
     SELECT COALESCE((
@@ -57,7 +57,7 @@ public def read (table : String) (execute : Transaction) (key : Key) : IO (Evide
     ), 'unknown')"
 
 /-- Current assignment, slot and exact terminal reference on this authority. -/
-public def Pool.store (pool : Pool) : ReservedEvidenceStore UInt64 UInt64 String ByteArray :=
+public def Pool.store (pool : Pool) : ReservedStore (Decision := Evidenced.Decision ByteArray) :=
   let execute := pool.adapter.execute
   ReservedPostgres.mkStore scope execute
     (ReservedPostgres.grant table execute)
@@ -175,10 +175,9 @@ public def ManagedPool.journal (managed : ManagedPool) : Hydra.Agent.Recovery.Jo
   launchJournal .evidenced adapter.execute (some adapter.lineage)
 
 /-- Observe a pending, held, unretired claim before entering local execution. -/
-public def ManagedPool.readLaunchable (managed : ManagedPool) (key : Key)
-    (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) :
+public def ManagedPool.readLaunchable (managed : ManagedPool) (h : Agent.Control.DispatchHandle) :
     IO (Option Hydra.Agent.Recovery.ManagedPermission) :=
-  readLaunchableIn .evidenced managed.pool.adapter.execute key dispatch "true"
+  readLaunchableIn .evidenced managed.pool.adapter.execute h "true"
 
 /-- Read the gateway route token created once in its policy transaction. -/
 public def ManagedPool.readActivation (managed : ManagedPool) : IO String := do
@@ -194,8 +193,8 @@ public def ManagedPool.readActivation (managed : ManagedPool) : IO String := do
 /-- Observations available to a detached executor under the original managed authority. -/
 public structure Detached where
   verify : IO Unit
-  readClaim : Key → GrantRecovery.Dispatch UInt64 UInt64 String → IO (Option Hydra.Agent.Recovery.ManagedPermission)
-  readLaunchable : Key → GrantRecovery.Dispatch UInt64 UInt64 String → IO (Option Hydra.Agent.Recovery.ManagedPermission)
+  readClaim : Agent.Control.DispatchHandle → IO (Option Hydra.Agent.Recovery.ManagedPermission)
+  readLaunchable : Agent.Control.DispatchHandle → IO (Option Hydra.Agent.Recovery.ManagedPermission)
 
 private def managedTransaction (authority : LaunchAuthority) (name : String) (slots : UInt64)
     (identity : String) : IO Transaction := do
@@ -218,8 +217,8 @@ public def detached (authority : LaunchAuthority) (name : String) (slots : UInt6
   let execute ← managedTransaction authority name slots identity
   return {
     verify := discard (execute "SELECT 1" true)
-    readClaim := fun key dispatch => readManaged .evidenced execute key dispatch
-    readLaunchable := fun key dispatch => readLaunchableIn .evidenced execute key dispatch "true" }
+    readClaim := fun h => readManaged .evidenced execute h
+    readLaunchable := fun h => readLaunchableIn .evidenced execute h "true" }
 
 open Hydra.Completion.Postgres.Publication (Target Link)
 
@@ -250,11 +249,11 @@ private def Pool.terminal (pool : Pool) (target : Target) : IO String := do
   let lineage := pool.adapter.lineage
   unless target.lineage.domain == lineage.domain && target.lineage.identity == lineage.identity do
     throw (IO.userError "native publication belongs to another completion ledger")
-  let d := target.dispatch
+  let d := target.handle
   let _ ← Sql.encodeDispatchDescriptor d.descriptor
   return s!"SELECT r.request_id, r.generation, r.success_reference
     FROM {table}.recoverable_requests AS r {winningGrantJoin scope}
-    WHERE (r.request_id, r.generation) = ({target.key.request}, {target.key.generation})
+    WHERE (r.request_id, r.generation) = ({d.request}, {d.generation})
       AND r.state = 'succeeded' AND r.success_reference = {Hydra.Sql.Postgres.sqlBytes target.result}
       AND g.operation = {d.operation} AND g.claimant = {d.claimant}
       AND g.assignment::text = '{d.assignment}' AND g.descriptor = {Hydra.Sql.Postgres.sqlUtf8Bytes d.descriptor}"

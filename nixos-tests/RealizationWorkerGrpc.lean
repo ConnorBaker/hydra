@@ -3,6 +3,7 @@ import HydraCompletionSQLite.Reserved
 import HydraTransport.Grpc.Connection
 import HydraWorker.LaunchDescriptor.Core
 
+open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra.Agent.Grpc Hydra.Completion

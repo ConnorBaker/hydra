@@ -6,7 +6,7 @@ import HydraPlacementRpc.Grpc.Upload.Lifetime
 import HydraTestSupport.Assertions
 
 open Hydra.Scheduler (Snapshot)
-open Hydra.Scheduler.Grpc (PlanError)
+open Hydra.Transport.Grpc (CallError)
 open hydra_scheduler_v1 (UploadHeader UploadInputPage UploadPosition UploadAck UploadOutputPage UploadId)
 open Std.Async Std.Net
 open Hydra.TestSupport (expect)
@@ -427,6 +427,26 @@ private def checkResults : IO Unit := do
       ⟨"build", .realization, #[⟨"second", "B", #[1]⟩]⟩]⟩
   let plan ← IO.ofExcept snapshot.plan
   let #[a, b] := plan.selected | throw (IO.userError "expected two solver choices")
+  -- Decode is also used before validation. A later duplicate request must not
+  -- supply an alternative missing from the first, even on an indexed page.
+  let later : Snapshot.Request := ⟨a.requestId, b.kind, #[b.alternative]⟩
+  let crossed := { snapshot with requests := snapshot.requests ++ Array.replicate 20 later }
+  let entry := Hydra.Scheduler.Grpc.encodeSelection { b with requestId := a.requestId }
+  let body := (Array.range 20).foldl (fun bs _ => Proto.Wire.encodeBytes bs 1 entry) ByteArray.empty
+  let .error "reply selected an alternative outside the request's offers" :=
+      Hydra.Scheduler.Grpc.decodeSelectionBatch crossed body
+    | throw (IO.userError "a later duplicate supplied an unoffered alternative")
+  -- A page claiming one row may carry many. Decode its final row before
+  -- diagnosing the extent; never let the hint affect error precedence.
+  let one := Hydra.Scheduler.Grpc.encodeSelection b
+  let repeated := (Array.range 20).foldl (fun bs _ => Proto.Wire.encodeBytes bs 1 one) ByteArray.empty
+  let accept := fun bytes => push "handle" crossed 1 #[] ⟨"handle", crossed.id, "0", "1"⟩
+    (fun _ => Hydra.Scheduler.Grpc.decodePage crossed 1 (crossed.requestLookup 1) bytes)
+  let .error "placement result has an empty page or exceeds its declared range" := accept repeated
+    | throw (IO.userError "accepted more selections than declared")
+  let .error "reply selected an alternative outside the request's offers" :=
+      accept (Proto.Wire.encodeBytes repeated 1 entry)
+    | throw (IO.userError "extent error hid the last malformed selection")
   let first : Page := ⟨⟨"handle", snapshot.id, "0", "2"⟩, #[b]⟩
   let last : Page := ⟨⟨"handle", snapshot.id, "1", "2"⟩, #[a]⟩
   let read := reconstruct "handle" snapshot
@@ -598,7 +618,7 @@ private def fixtureSnapshot : Snapshot :=
   ⟨"complete-placement", #[⟨"shared slots", 8, 0⟩],
     (Array.range 8).map fun index => ⟨toString index, .evaluation, #[⟨"offer", machine, #[1]⟩]⟩⟩
 
-private abbrev Rpc := String → ByteArray → IO (Except PlanError ByteArray)
+private abbrev Rpc := String → ByteArray → IO (Except CallError ByteArray)
 
 private def call (rpc : Rpc) (method : String) (data : ByteArray)
     (decode : ByteArray → Except String α) : IO α := do
@@ -1064,7 +1084,7 @@ private def checkRepeatedPlan : IO Unit := do
         (standalone := standalone) (observe := fun stream => streams.modify (·.push stream))
         (solve := fun index input =>
           if index == 0 then firstFitPlanner input else pure (.ok ⟨input.id, #[]⟩)) fun address calls => do
-      let twice (submit : IO (Except PlanError Snapshot.Plan)) := do
+      let twice (submit : IO (Except CallError Snapshot.Plan)) := do
         let .ok first ← submit | throw (IO.userError "first Plan failed")
         let .ok second ← submit | throw (IO.userError "second Plan failed")
         return (first, second)
@@ -1421,7 +1441,7 @@ private def checkFinishBudget : IO Unit := do
       let (_, accepted) ← invokeUpload server "Begin" header.encode
       expect (accepted.code == .ok) "refused Finish budget consumed the only upload slot"
   withServer snapshot fun address calls => do
-    let submit : Nat → IO (Except PlanError Snapshot.Plan) := fun budget => do
+    let submit : Nat → IO (Except CallError Snapshot.Plan) := fun budget => do
       let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked budget 2048)
       Upload.planBefore "127.0.0.1" address ((← IO.monoMsNow) + 5000) snapshot limits
     let .error (.invalidRequest "placement upload Finish exceeds the request limit") ← submit 68

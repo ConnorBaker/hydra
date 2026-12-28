@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletionApi.Store
+public import HydraCompletionApi.DispatchHandle
 public import HydraEvaluationApi.Capture
 public import HydraEvaluationApi.Remote
 
@@ -10,8 +10,7 @@ consumers can read the journal independently while this work is in progress.
 
 namespace Hydra.Controller.EvaluationWork
 
-open Hydra.Completion (Key)
-open Hydra.Completion.GrantRecovery (Dispatch)
+open Hydra.Agent.ExecutionAuthority (Handle)
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt Reader Store Terminal)
 
@@ -116,9 +115,9 @@ producer follows the serial callback contract of `runStream`. -/
 public def workStream [DecidableEq Input] [DecidableEq RecordedOutcome]
     (store : Store Input Report RecordedOutcome)
     (start : Input → (Event → IO Unit) → IO Outcome) (encode : Event → Report)
-    (observeTerminal : Outcome → Option RecordedOutcome) (_key : Key)
-    (dispatch : Dispatch OperationId Claimant (Descriptor Input)) : IO (Option (Evidence Input RecordedOutcome)) := do
-  match ← runStream store dispatch.descriptor start encode observeTerminal with
+    (observeTerminal : Outcome → Option RecordedOutcome)
+    (handle : Handle OperationId Claimant (Descriptor Input)) : IO (Option (Evidence Input RecordedOutcome)) := do
+  match ← runStream store handle.descriptor start encode observeTerminal with
   | .error cause => throw cause.asIOError
   | .ok .pending => return none
   | .ok (.sealed evidence) => return some evidence
@@ -127,8 +126,8 @@ public def workStream [DecidableEq Input] [DecidableEq RecordedOutcome]
 public def work [DecidableEq Input] [DecidableEq RecordedOutcome]
     (store : Store Input Report RecordedOutcome)
     (start : Input → Backend Event Job Diagnostic Outcome) (encode : Event → Report)
-    (observeTerminal : Outcome → Option RecordedOutcome) (_key : Key)
-    (dispatch : Dispatch OperationId Claimant (Descriptor Input)) : IO (Option (Evidence Input RecordedOutcome)) :=
-  workStream store (fun input => (start input).run) encode observeTerminal _key dispatch
+    (observeTerminal : Outcome → Option RecordedOutcome)
+    (handle : Handle OperationId Claimant (Descriptor Input)) : IO (Option (Evidence Input RecordedOutcome)) :=
+  workStream store (fun input => (start input).run) encode observeTerminal handle
 
 end Hydra.Controller.EvaluationWork

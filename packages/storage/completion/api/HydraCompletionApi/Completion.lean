@@ -35,7 +35,7 @@ public inductive Outcome where
 
 /-- The current observation of a request generation, parameterized over the
 terminal outcome type. -/
-public inductive ObservationOf (Outcome : Type*) where
+public inductive Observation (Outcome : Type* := by exact Hydra.Completion.Outcome) where
   /-- No reservation has been made for this key. -/
   | unknown
   /-- The reservation exists and awaits a terminal decision. -/
@@ -45,14 +45,11 @@ public inductive ObservationOf (Outcome : Type*) where
   deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
 /-- Functorial action on the terminal outcome carried by an observation. -/
-@[expose] public def ObservationOf.map {α β : Type*} (f : α → β) :
-    ObservationOf α → ObservationOf β
+@[expose] public def Observation.map {α β : Type*} (f : α → β) :
+    Observation α → Observation β
   | .unknown => .unknown
   | .pending => .pending
   | .terminal outcome => .terminal (f outcome)
-
-/-- The current observation of a request generation. -/
-public abbrev Observation := ObservationOf Outcome
 
 /-- How the history responds to a proposed terminal decision. -/
 public inductive ResolveResult where
@@ -67,27 +64,27 @@ public inductive ResolveResult where
   deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
 /-- A completion history assigns an observation to each request generation. -/
-public abbrev HistoryOf (Outcome : Type*) := Key → ObservationOf Outcome
+public abbrev History (Outcome : Type* := by exact Hydra.Completion.Outcome) := Key → Observation Outcome
 
-namespace HistoryOf
+namespace History
 
 variable {Outcome : Type*}
 
 /-- Before any reservations, every request generation is unknown. -/
-@[expose] public def empty : HistoryOf Outcome := fun _ => .unknown
+@[expose] public def empty : History Outcome := fun _ => .unknown
 
 /-- Observe the requested generation. -/
-@[expose] public def read (history : HistoryOf Outcome) (key : Key) : ObservationOf Outcome :=
+@[expose] public def read (history : History Outcome) (key : Key) : Observation Outcome :=
   history key
 
 /-- Create a pending reservation for an unknown generation. Existing reservations remain. -/
-@[expose] public def reserve (history : HistoryOf Outcome) (key : Key) : HistoryOf Outcome :=
+@[expose] public def reserve (history : History Outcome) (key : Key) : History Outcome :=
   match history.read key with
   | .unknown => Function.update history key .pending
   | _ => history
 
 /-- Reserving a key makes an unknown generation pending and preserves every other answer for it. -/
-public theorem read_reserve (history : HistoryOf Outcome) (key : Key) :
+public theorem read_reserve (history : History Outcome) (key : Key) :
     (history.reserve key).read key =
       match history.read key with
       | .unknown => .pending
@@ -96,18 +93,18 @@ public theorem read_reserve (history : HistoryOf Outcome) (key : Key) :
   exact Function.update_self _ _ _
 
 /-- No reservation for one generation changes the observation of a different key. -/
-public theorem read_reserve_of_ne (history : HistoryOf Outcome) {key other : Key}
+public theorem read_reserve_of_ne (history : History Outcome) {key other : Key}
     (different : other ≠ key) :
     (history.reserve key).read other = history.read other := by
   cases observed : history.read key <;> simp only [reserve, observed]
   exact Function.update_of_ne different _ _
 
 /-- The terminal decisions established by the history. -/
-@[expose] public def decisions (history : HistoryOf Outcome) : Set (Key × Outcome) :=
+@[expose] public def decisions (history : History Outcome) : Set (Key × Outcome) :=
   { decision | history.read decision.1 = .terminal decision.2 }
 
 /-- Reserving any generation preserves all terminal decisions. -/
-public theorem decisions_subset_reserve (history : HistoryOf Outcome) (key : Key) :
+public theorem decisions_subset_reserve (history : History Outcome) (key : Key) :
     history.decisions ⊆ (history.reserve key).decisions := by
   rintro ⟨other, outcome⟩ recorded
   change history.read other = .terminal outcome at recorded
@@ -122,8 +119,8 @@ section Resolve
 variable [DecidableEq Outcome]
 
 /-- Propose a terminal decision and return its receipt together with the revised history. -/
-@[expose] public def resolve (history : HistoryOf Outcome) (key : Key) (outcome : Outcome) :
-    ResolveResult × HistoryOf Outcome :=
+@[expose] public def resolve (history : History Outcome) (key : Key) (outcome : Outcome) :
+    ResolveResult × History Outcome :=
   match history.read key with
   | .unknown => (.unknown, history)
   | .pending => (.committed, Function.update history key (.terminal outcome))
@@ -131,7 +128,7 @@ variable [DecidableEq Outcome]
     (if outcome = recorded then .alreadyCommitted else .conflict, history)
 
 /-- A terminal decision changes the observation precisely when the generation is pending. -/
-public theorem read_resolve (history : HistoryOf Outcome) (key : Key) (outcome : Outcome) :
+public theorem read_resolve (history : History Outcome) (key : Key) (outcome : Outcome) :
     (history.resolve key outcome).2.read key =
       match history.read key with
       | .pending => .terminal outcome
@@ -140,14 +137,14 @@ public theorem read_resolve (history : HistoryOf Outcome) (key : Key) (outcome :
   exact Function.update_self _ _ _
 
 /-- A resolution leaves every other request generation's observation intact. -/
-public theorem read_resolve_of_ne (history : HistoryOf Outcome) {key other : Key}
+public theorem read_resolve_of_ne (history : History Outcome) {key other : Key}
     (different : other ≠ key) (outcome : Outcome) :
     (history.resolve key outcome).2.read other = history.read other := by
   cases observed : history.read key <;> simp only [resolve, observed]
   exact Function.update_of_ne different _ _
 
 /-- A pending generation accepts the decision and exposes it to subsequent reads. -/
-public theorem resolve_commits (history : HistoryOf Outcome) (key : Key) (outcome : Outcome)
+public theorem resolve_commits (history : History Outcome) (key : Key) (outcome : Outcome)
     (pending : history.read key = .pending) :
     (history.resolve key outcome).1 = .committed ∧
       (history.resolve key outcome).2.read key = .terminal outcome := by
@@ -155,25 +152,25 @@ public theorem resolve_commits (history : HistoryOf Outcome) (key : Key) (outcom
   exact ⟨rfl, Function.update_self _ _ _⟩
 
 /-- Resolution without a reservation is rejected and preserves the history. -/
-public theorem resolve_unknown (history : HistoryOf Outcome) (key : Key) (outcome : Outcome)
+public theorem resolve_unknown (history : History Outcome) (key : Key) (outcome : Outcome)
     (unknown : history.read key = .unknown) :
     history.resolve key outcome = (.unknown, history) := by
   simp [resolve, unknown]
 
 /-- Replaying the recorded decision succeeds and leaves the history unchanged. -/
-public theorem resolve_replay (history : HistoryOf Outcome) (key : Key) (outcome : Outcome)
+public theorem resolve_replay (history : History Outcome) (key : Key) (outcome : Outcome)
     (recorded : history.read key = .terminal outcome) :
     history.resolve key outcome = (.alreadyCommitted, history) := by
   simp [resolve, recorded]
 
 /-- A different decision conflicts and leaves the history unchanged. -/
-public theorem resolve_conflict (history : HistoryOf Outcome) (key : Key) {outcome recorded : Outcome}
+public theorem resolve_conflict (history : History Outcome) (key : Key) {outcome recorded : Outcome}
     (known : history.read key = .terminal recorded) (different : outcome ≠ recorded) :
     history.resolve key outcome = (.conflict, history) := by
   simp [resolve, known, different]
 
 /-- Proposing a resolution preserves all decisions already recorded, even across generations. -/
-public theorem decisions_subset_resolve (history : HistoryOf Outcome) (key : Key) (outcome : Outcome) :
+public theorem decisions_subset_resolve (history : History Outcome) (key : Key) (outcome : Outcome) :
     history.decisions ⊆ (history.resolve key outcome).2.decisions := by
   rintro ⟨other, previousOutcome⟩ recorded
   change history.read other = .terminal previousOutcome at recorded
@@ -184,34 +181,6 @@ public theorem decisions_subset_resolve (history : HistoryOf Outcome) (key : Key
   · exact (read_resolve_of_ne history same outcome).trans recorded
 
 end Resolve
-
-end HistoryOf
-
-/-- A completion history assigns an observation to each request generation. -/
-public abbrev History := HistoryOf Outcome
-
-namespace History
-
-public abbrev empty : History := HistoryOf.empty
-public abbrev read (history : History) (key : Key) : Observation := HistoryOf.read history key
-public abbrev reserve (history : History) (key : Key) : History := HistoryOf.reserve history key
-public abbrev resolve (history : History) (key : Key) (outcome : Outcome) :
-    ResolveResult × History := HistoryOf.resolve history key outcome
-public abbrev decisions (history : History) : Set (Key × Outcome) := HistoryOf.decisions history
-
-public theorem resolve_commits (history : History) (key : Key) (outcome : Outcome)
-    (pending : history.read key = .pending) :
-    (history.resolve key outcome).1 = .committed ∧
-      (history.resolve key outcome).2.read key = .terminal outcome :=
-  HistoryOf.resolve_commits history key outcome pending
-
-public theorem decisions_subset_reserve (history : History) (key : Key) :
-    history.decisions ⊆ (history.reserve key).decisions :=
-  HistoryOf.decisions_subset_reserve history key
-
-public theorem decisions_subset_resolve (history : History) (key : Key) (outcome : Outcome) :
-    history.decisions ⊆ (history.resolve key outcome).2.decisions :=
-  HistoryOf.decisions_subset_resolve history key outcome
 
 end History
 

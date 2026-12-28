@@ -50,7 +50,7 @@ private theorem openExecution_ok {config : Configuration} {resolve : String → 
           unless expected = (dir.managed (Output := Store.Realization.Bundle) fun _ =>
             throw (IO.userError "managed Nix requires a detached executor")).identity handle do return false
           discard dir.ledger
-          let some encoded ← dir.recoverResult ⟨handle.key, handle.dispatch⟩ | return false
+          let some encoded ← dir.recoverResult handle | return false
           let some (.joinedFailure failure) := decodeRetained encoded protect | return false
           (fun selected => supports selected && decide (failure.work = Work.ofSelection selected)) <$>
             resolve handle.dispatch.descriptor
@@ -60,7 +60,7 @@ private theorem openExecution_ok {config : Configuration} {resolve : String → 
 /-- The resolved decision name and the exact reads behind a positive
 retirement, including the final read following any prevention attempt. -/
 public def ObservedAt (dir : Boundary) (h : DispatchHandle) (q : Quiescence) (path : System.FilePath) : Prop :=
-  let grant : Binding := ⟨h.key, h.dispatch⟩
+  let grant := h
   ∃ s a prior b u v bytes,
     dir.decisionFile grant s = .ok path a ∧ readIfPresent path a = .ok prior b ∧
     (if prior.isNone then discard <| dir.decide path (grant.record "prevented-before-launch").toUTF8
@@ -71,13 +71,13 @@ public def ObservedAt (dir : Boundary) (h : DispatchHandle) (q : Quiescence) (pa
 /-- A physical execution directory and a complete requested grant.
 The initial absence check may have raced with either admission or prevention. -/
 public def Observed (dir : Boundary) (h : DispatchHandle) (q : Quiescence) : Prop :=
-  q.identity = dir.identity ⟨h.key, h.dispatch⟩ ∧ ∃ path, ObservedAt dir h q path
+  q.identity = dir.identity h ∧ ∃ path, ObservedAt dir h q path
 section
 variable {dir : Boundary} {h : DispatchHandle} {q : Quiescence} {s t : World}
 /-- A Nix retirement names its boundary occurrence and distinguishes
 permanent prevention from a checked join, even without retained output. -/
 public theorem Observed.classify (seen : Observed dir h q) :
-    q.identity = dir.identity ⟨h.key, h.dispatch⟩ ∧
+    q.identity = dir.identity h ∧
       (q.evidence = "prevented-before-launch" ∨ q.evidence = "whole-action-joined") :=
   let ⟨same, _, _, _, _, _, _, _, _, _, _, _, _, either⟩ := seen; ⟨same, either.imp And.right (·.2.2)⟩
 private theorem admission_of_join {path grant bytes result}
@@ -86,7 +86,7 @@ private theorem admission_of_join {path grant bytes result}
   unfold Boundary.readJoined at ok; split at ok <;> simp_all [EIO.pure_eq]
 /-- A positive retirement re-reads the winning decision even if it attempted
 to install prevention. A missing decision or missing join cannot suffice. -/
-private theorem observed_of_retire (ok : dir.retire ⟨h.key, h.dispatch⟩ s = .ok (some q) t) :
+private theorem observed_of_retire (ok : dir.retire h s = .ok (some q) t) :
     Observed dir h q := by
   unfold Boundary.retire at ok; (apply Triple.of_ok ok; vcgen) <;>
     simp only [Option.some.injEq, reduceCtorEq] at * <;> subst_vars
@@ -107,8 +107,9 @@ private theorem observed_of_open {config : Configuration} {resolve : String → 
     (opened : openExecution config resolve protect a = .ok adapter b) (ok : adapter.quiesce id h s = .ok (some q) t) :
     ∃ dir u v, Boundary.reopen config.directory u = .ok dir v ∧ id = q.identity ∧ Observed dir h q := by
   obtain ⟨dir, u, _, _, reopened, rfl⟩ := openExecution_ok opened; dsimp only [Boundary.managed] at ok
-  have ⟨same, checked⟩ : id = dir.identity ⟨h.key, h.dispatch⟩ ∧ ∃ v, dir.retire ⟨h.key, h.dispatch⟩ v = .ok (some q) t := by
-    (apply Triple.of_ok ok; vcgen) <;> simp_all <;> first | rfl | exact ⟨_, ‹dir.retire _ _ = _›⟩
+  have ⟨same, checked⟩ : id = dir.identity h ∧ ∃ v, dir.retire h v = .ok (some q) t := by
+    (apply Triple.of_ok ok; vcgen) <;> simp_all
+    exact ⟨_, ‹dir.retire _ _ = _›⟩
   have observed := observed_of_retire (h := h) checked.choose_spec
   exact ⟨dir, u, b, reopened, same.trans observed.1.symm, observed⟩
 /-- Issuance by a managed Nix adapter for this full grant. A journal may
@@ -120,10 +121,10 @@ remember a call by a worker that has since been replaced. -/
 the claim was retired. A fresh write need not be the first write. -/
 @[expose] public def Logged (launches : Launches) (journal : Log) (adapter : Adapter)
     (h : DispatchHandle) (v : World) (q : Quiescence) : Prop :=
-  ∃ u, journal.read h.key h.dispatch v = .ok (some ⟨q.identity, some q.evidence⟩) u ∨
-    (journal.read h.key h.dispatch v = .ok (some ⟨q.identity, none⟩) u ∧
-      ∃ x y z, launches.retire h.key h.dispatch u = .ok .claimed x ∧
-        adapter.quiesce q.identity h x = .ok (some q) y ∧ journal.recordQuiet h.key h.dispatch q y = .ok true z)
+  ∃ u, journal.read h v = .ok (some ⟨q.identity, some q.evidence⟩) u ∨
+    (journal.read h v = .ok (some ⟨q.identity, none⟩) u ∧
+      ∃ x y z, launches.retire h u = .ok .claimed x ∧
+        adapter.quiesce q.identity h x = .ok (some q) y ∧ journal.recordQuiet h q y = .ok true z)
 section
 variable {Decision : Type} {worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
     {journal : Log} {launches : Launches} {adapter : Adapter} {v : World}
@@ -132,7 +133,7 @@ The live branch recovers issuance from the worker's own callback. -/
 private theorem observed_of_quiet {config : Configuration} {resolve : String → IO NixSelection}
     {protect : Bool} {a b : World} (opened : openExecution config resolve protect a = .ok adapter b)
     (quiet : Worker.QuietRead h launches journal adapter v)
-    (prior : ∀ ref u, journal.read h.key h.dispatch v = .ok (some ⟨adapter.identity h, some ref⟩) u → Issued h ⟨adapter.identity h, ref⟩) :
+    (prior : ∀ ref u, journal.read h v = .ok (some ⟨adapter.identity h, some ref⟩) u → Issued h ⟨adapter.identity h, ref⟩) :
     ∃ ref, let receipt : Quiescence := ⟨adapter.identity h, ref⟩
            Logged launches journal adapter h v receipt ∧ ∃ dir, Observed dir h receipt := by
   obtain ⟨⟨id, evidence⟩, u, read, same, witness⟩ := quiet; dsimp only at same witness; subst id
@@ -149,7 +150,7 @@ public theorem confirmed {config : Configuration} {resolve : String → IO NixSe
     {protect : Bool} {a b : World} (opened : openExecution config resolve protect a = .ok adapter b)
     (route : worker.RetirementRoute launches journal adapter) (pending : worker.PendingConfirmation h s v)
     (ok : worker.confirmQuiescence h s = .ok (some .quiescent) t)
-    (prior : ∀ ref u, journal.read h.key h.dispatch v = .ok (some ⟨adapter.identity h, some ref⟩) u → Issued h ⟨adapter.identity h, ref⟩) :
+    (prior : ∀ ref u, journal.read h v = .ok (some ⟨adapter.identity h, some ref⟩) u → Issued h ⟨adapter.identity h, ref⟩) :
     ∃ ref, let receipt : Quiescence := ⟨adapter.identity h, ref⟩
            Logged launches journal adapter h v receipt ∧ ∃ dir, Observed dir h receipt :=
   observed_of_quiet opened (route.quiet pending ok) prior
@@ -165,23 +166,23 @@ private theorem publishOnce_ok {staging path : System.FilePath} {contents : Byte
   all_goals rename_i h1 _ h3 _ _; rw [← h1.1] at h3; simp [EIO.pure_eq] at h3
 /-- The admission staging file and the exclusive link at this handoff.
 A successful link can survive a later cleanup failure. -/
-public def Linked (dir : Boundary) (grant : Binding) (path : System.FilePath) (s : World) : Prop :=
+public def Linked (dir : Boundary) (grant : DispatchHandle) (path : System.FilePath) (s : World) : Prop :=
   ∃ nonce u handle v w x y,
     let staging := dir.directory / s!".{nonce}.pending"
     freshNonce s = .ok nonce u ∧ IO.FS.Handle.mk staging .writeNew u = .ok handle v ∧
     handle.write grant.admission.toUTF8 v = .ok () w ∧ handle.flush w = .ok () x ∧ IO.FS.hardLink staging path x = .ok () y
-private theorem linked_of_decide {path : System.FilePath} {grant : Binding}
+private theorem linked_of_decide {path : System.FilePath} {grant : DispatchHandle}
     (won : dir.decide path grant.admission.toUTF8 s = .ok true t) : Linked dir grant path s := by
   (apply Triple.of_ok won; unfold Boundary.decide; vcgen); simp_all
   obtain ⟨handle, v, w, x, y, hmk, hwr, hfl, hlk⟩ :=
     publishOnce_ok ‹Hydra.Fs.publishOnce _ _ _ (fun _ => pure ()) (fun _ => pure ()) _ = _›
   exact ⟨_, _, handle, v, w, x, y, ‹freshNonce _ = _›, hmk, hwr, hfl, hlk⟩
 /-- The concrete exclusive operation for the attempted publication. -/
-public theorem Linked.hardLink {grant : Binding} {path : System.FilePath} (linked : Linked dir grant path s) :
+public theorem Linked.hardLink {grant : DispatchHandle} {path : System.FilePath} (linked : Linked dir grant path s) :
     ∃ staging x y, IO.FS.hardLink staging path x = .ok () y :=
   let ⟨_, _, _, _, _, x, y, _, _, _, _, link⟩ := linked; ⟨_, x, y, link⟩
 /-- Decision target resolved at the start of the delayed handoff. -/
-public def DecisionTarget (dir : Boundary) (grant : Binding) (s : World) (path : System.FilePath) (x : World) : Prop :=
+public def DecisionTarget (dir : Boundary) (grant : DispatchHandle) (s : World) (path : System.FilePath) (x : World) : Prop :=
   dir.decisionFile grant s = .ok path x
 /-- The deployment places the retirement read and a delayed handoff
 in one protected history. The observed name remains occupied at the
@@ -189,7 +190,7 @@ attempt's target, possibly via an alias. A successful exclusive link
 requires an absent target. Equality of names or scope cannot justify
 the occupancy premise. -/
 public structure DecisionFence (dir : Boundary) (h : DispatchHandle) (q : Quiescence)
-    (later : Boundary) (grant : Binding) (s : World) (occupied : Nat → System.FilePath → Prop) (i j : Nat) : Prop where
+    (later : Boundary) (grant : DispatchHandle) (s : World) (occupied : Nat → System.FilePath → Prop) (i j : Nat) : Prop where
   /-- The retirement read comes at or before the delayed attempt's cut. -/
   ordered : i ≤ j
   /-- The observed decision occupies its name at the retirement cut. -/
@@ -201,7 +202,7 @@ public structure DecisionFence (dir : Boundary) (h : DispatchHandle) (q : Quiesc
   exclusive : ∀ target x, DecisionTarget later grant s target x → Linked later grant target x → ¬ occupied j target
 /-- The pre-action branch that refuses entry or propagates the exact
 error, including a staging cleanup error. -/
-public def Refused {Output : Type} (dir : Boundary) (grant : Binding) (s : World)
+public def Refused {Output : Type} (dir : Boundary) (grant : DispatchHandle) (s : World)
     (result : EST.Out IO.Error IO.RealWorld (Option Output)) : Prop :=
   (∃ e t, dir.decisionFile grant s = .error e t ∧ result = .error e t) ∨
   ∃ path u, dir.decisionFile grant s = .ok path u ∧
@@ -210,7 +211,7 @@ public def Refused {Output : Type} (dir : Boundary) (grant : Binding) (s : World
 /-- At a protected decision, both prevention and a retained join fence
 a delayed handoff. The worker reaches the refusal or error branch before
 the action. Already admitted work and its descendants remain external. -/
-public theorem Observed.fences {later : Boundary} {grant : Binding} {Output : Type}
+public theorem Observed.fences {later : Boundary} {grant : DispatchHandle} {Output : Type}
     {occupied : Nat → System.FilePath → Prop} {i j : Nat}
     (seen : Observed dir h q) (fence : DecisionFence dir h q later grant s occupied i j)
     (action : IO (Output × Option String)) : Refused later grant s (later.runRetaining grant action s) := by
@@ -321,19 +322,19 @@ private def handed [FromJson Ledger] (json : Json) (handoff : Handoff Ledger) : 
 public def noReader : RemoteReader := fun _ _ _ _ _ _ _ => throw (IO.userError "missing managed launch authority client")
 /-- An observation by the configured detached executor. A retained claim
 can already carry quiescence. It need not confer permission to start. -/
-public def ClaimRead (ledger : LaunchLedger) (binding : Binding)
+public def ClaimRead (ledger : LaunchLedger) (binding : DispatchHandle)
     (origin : Option (String × String)) (claim : Recovery.ManagedPermission) (s t : World)
     (remote : RemoteReader := noReader) (rooted : Bool := false) : Prop :=
-  ledger.observeWithReader ⟨binding.key, binding.dispatch⟩ origin remote rooted s = .ok (.observed (some claim)) t
+  ledger.observeWithReader binding origin remote rooted s = .ok (.observed (some claim)) t
 /-- Publish the exact binding at the resolved decision path and return
 from the staging cleanup before beginning the selected action. -/
-private def PublishedDecision (dir : Boundary) (grant : Binding) (path : System.FilePath) (k d : World) : Prop :=
+private def PublishedDecision (dir : Boundary) (grant : DispatchHandle) (path : System.FilePath) (k d : World) : Prop :=
   dir.decide path grant.admission.toUTF8 k = .ok true d
 /-- The winning publication returns after staging cleanup. Its continuation
 checks a derivation, reserves the output root when requested and hands that
 same root and the observed mode to the manager at state `u`. -/
 public def BuildEntry (config : ExecutionConfig Ledger) (mode : BuildMode)
-    (link : Option System.FilePath) (u : World) (dir : Boundary) (binding : Binding)
+    (link : Option System.FilePath) (u : World) (dir : Boundary) (binding : DispatchHandle)
     (path : System.FilePath) (k : World) : Prop :=
   ∃ (selected : ExecutionAuthority.NixSelection)
     (request : Evaluator.DerivationEvidence.Request selected.storeDir selected.job selected.output)
@@ -348,19 +349,19 @@ private theorem BuildEntry.linked {config : ExecutionConfig Ledger} {mode link u
     (entry : BuildEntry config mode link u dir grant path k) : Linked dir grant path k :=
   let ⟨_, _, _, _, _, _, won, _⟩ := entry; linked_of_decide won
 private def ClaimedJoinUsing [FromJson Ledger] (request : String) (config : ExecutionConfig Ledger)
-    (dir : Boundary) (binding : Binding) (report : String) (rooted : Bool) (b t : World)
-    (ops : LedgerOperations Ledger) (entry : Boundary → Binding → System.FilePath → World → Prop := Linked) : Prop :=
+    (dir : Boundary) (binding : DispatchHandle) (report : String) (rooted : Bool) (b t : World)
+    (ops : LedgerOperations Ledger) (entry : Boundary → DispatchHandle → System.FilePath → World → Prop := Linked) : Prop :=
   ∃ json handoff origin claim path c e g k w derivation,
     Json.parse request = .ok json ∧ handed json handoff ∧ handoff.configuration = config ∧ handoff.scope = dir.name ∧
-    handoff.origin = origin ∧ binding = ⟨handoff.handle.key, handoff.handle.dispatch⟩ ∧ dir.requireLedger origin b = .ok () c ∧
-    ops.observe config.launches ⟨binding.key, binding.dispatch⟩ origin rooted e = .ok (.observed (some claim)) g ∧
+    handoff.origin = origin ∧ binding = handoff.handle ∧ dir.requireLedger origin b = .ok () c ∧
+    ops.observe config.launches binding origin rooted e = .ok (.observed (some claim)) g ∧
     claim.identity = dir.identity binding ∧ DecisionTarget dir binding g path k ∧ entry dir binding path k ∧
     let transcript : Transcript := ⟨handoff.work, derivation, report⟩
     let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
     writeRecord (path.withExtension "quiescence") (toJson record).compress w = .ok () t
 /-- Specialize the managed join to the configured recovery provider. -/
 public def ClaimedJoin (request : String) (config : Configuration) (dir : Boundary)
-    (binding : Binding) (report : String) (rooted : Bool) (b t : World) (remote : RemoteReader := noReader) : Prop :=
+    (binding : DispatchHandle) (report : String) (rooted : Bool) (b t : World) (remote : RemoteReader := noReader) : Prop :=
   ClaimedJoinUsing request config dir binding report rooted b t (ledgerOperations remote)
 /-- Extract the observation and the exclusive publication at its continuation.
 A prior retirement for this dispatch cannot fence this successful entry.
@@ -370,20 +371,20 @@ public theorem ClaimedJoin.entry {request config dir binding report rooted b t r
     ∃ origin claim path c e g k, dir.requireLedger origin b = .ok () c ∧
       ClaimRead config.launches binding origin claim e g remote rooted ∧ claim.identity = dir.identity binding ∧
       DecisionTarget dir binding g path k ∧ Linked dir binding path k ∧
-      ∀ earlier q occupied i j, Observed earlier ⟨binding.key, binding.dispatch⟩ q →
-        ¬ DecisionFence earlier ⟨binding.key, binding.dispatch⟩ q dir binding g occupied i j := by
+      ∀ earlier q occupied i j, Observed earlier binding q →
+        ¬ DecisionFence earlier binding q dir binding g occupied i j := by
   obtain ⟨_, _, origin, claim, path, c, e, g, k, _, _, _, _, _, _, _, _, pinned, obs, id, tgt, adm, _⟩ := joined
   refine ⟨origin, claim, path, c, e, g, k, pinned, obs, id, tgt, adm, fun _ _ _ _ _ ⟨_, prev, seen⟩ fence =>
     fence.exclusive path k tgt adm (fence.retained prev path k seen tgt fence.ordered (fence.read prev seen))⟩
 private theorem ClaimedJoinUsing.mono [FromJson Ledger] {request : String} {config : ExecutionConfig Ledger}
-    {dir : Boundary} {binding : Binding} {report : String} {rooted : Bool} {b t : World}
-    {ops : LedgerOperations Ledger} {e₁ e₂ : Boundary → Binding → System.FilePath → World → Prop}
+    {dir : Boundary} {binding : DispatchHandle} {report : String} {rooted : Bool} {b t : World}
+    {ops : LedgerOperations Ledger} {e₁ e₂ : Boundary → DispatchHandle → System.FilePath → World → Prop}
     (imp : ∀ {d g p w}, e₁ d g p w → e₂ d g p w)
     (h : ClaimedJoinUsing request config dir binding report rooted b t ops e₁) :
     ClaimedJoinUsing request config dir binding report rooted b t ops e₂ :=
   let ⟨j, ho, o, cl, p, c, e, g, k, w, drv, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12⟩ := h
   ⟨j, ho, o, cl, p, c, e, g, k, w, drv, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, imp a11, a12⟩
-private theorem runRetaining_ok {Output : Type} {dir : Boundary} {binding : Binding}
+private theorem runRetaining_ok {Output : Type} {dir : Boundary} {binding : DispatchHandle}
     {action : IO (Output × Option String)} {res : Output} {s t : World}
     (ok : dir.runRetaining binding action s = .ok (some res) t) :
     ∃ path k d v retained w, DecisionTarget dir binding s path k ∧ dir.decide path binding.admission.toUTF8 k = .ok true d ∧
@@ -452,7 +453,7 @@ private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
     have linkMode : outLink.isSome = nixStore.isSome := by
       first | (obtain ⟨_, _, _, d⟩ := EIO.bind_ok linkRead; exact (EIO.pure_ok d).1 ▸ rfl) | exact (EIO.pure_ok linkRead).1 ▸ rfl
     obtain ⟨hrep, rfl⟩ := interpret_ok actionOk; subst hrep
-    exact ⟨_, _, ⟨handoff.handle.key, handoff.handle.dispatch⟩, _, _, outLink, observed, u, v'', _, _,
+    exact ⟨_, _, handoff.handle, _, _, outLink, observed, u, v'', _, _,
       boundary, reopened, eq_of_beq sameScope,
       ⟨json, handoff, _, _, path, _, _, _, k, _, captured.json, (IO.ofExcept_ok parsed).1, raw,
         rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, linkMode ▸ observedClaim, matched, decisionRead,
@@ -480,13 +481,13 @@ public theorem completed_admission {request report : String} {s t : World}
       ManagerReply config unit installable mode link observed u v ∧ observed.exitCode = 0 ∧ observed.report = report :=
   completed_admission_with_reader (remote := noReader) ok
 section
-variable {dir : Boundary} {grant : Binding} {s u t : World} {path : System.FilePath}
+variable {dir : Boundary} {grant : DispatchHandle} {s u t : World} {path : System.FilePath}
 /-- Admission ends at the real input world of the action. -/
-public def Entered (dir : Boundary) (grant : Binding) (path : System.FilePath) (s u : World) : Prop :=
+public def Entered (dir : Boundary) (grant : DispatchHandle) (path : System.FilePath) (s u : World) : Prop :=
   ∃ k, DecisionTarget dir grant s path k ∧ dir.decide path grant.admission.toUTF8 k = .ok true u
 /-- Validate the decision namespace again and publish the version-two
 record with exactly the bytes supplied by the joined action. -/
-public def JoinRecorded (dir : Boundary) (grant : Binding) (path : System.FilePath)
+public def JoinRecorded (dir : Boundary) (grant : DispatchHandle) (path : System.FilePath)
     (retained : Option String) (v t : World) : Prop :=
   ∃ w, (discard (dir.decisionFile grant) : IO Unit) v = .ok () w ∧
     let record : JoinedRecord := ⟨2, dir.name, grant.admission, retained⟩
@@ -559,8 +560,8 @@ private theorem joined_failure_of_open {config : Configuration} {resolve : Strin
     (opened : openExecution config resolve protect a = .ok adapter b)
     (installed : adapter.recoverJoinedFailure = some recover) (ok : recover id h s = .ok true t) :
     ∃ dir u v w x selected code,
-      Boundary.reopen config.directory u = .ok dir b ∧ id = dir.identity ⟨h.key, h.dispatch⟩ ∧
-      dir.ledger s = .ok v w ∧ dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (failureRecord selected code)) x ∧
+      Boundary.reopen config.directory u = .ok dir b ∧ id = dir.identity h ∧
+      dir.ledger s = .ok v w ∧ dir.recoverResult h w = .ok (some (failureRecord selected code)) x ∧
       resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size := by
   obtain ⟨dir, u, _, _, reopened, rfl⟩ := openExecution_ok opened; cases installed; apply Triple.of_ok ok; vcgen
   obtain ⟨_, _, nonzero, size⟩ := decoded_failure ‹decodeRetained _ protect = some (.joinedFailure _)›
@@ -585,9 +586,9 @@ public theorem FailureReceipt.nix {config : Configuration} {resolve : String →
     {protect : Bool} {adapter : Adapter} {a b s t : World} {h : DispatchHandle} {worker : Native} {journal : Journal}
     (opened : openExecution config resolve protect a = .ok adapter b) (accepted : worker.FailureReceipt journal adapter h s t) :
     ∃ dir u permission v origin w x selected code y receipt,
-      Boundary.reopen config.directory u = .ok dir b ∧ journal.read h.key h.dispatch s = .ok (some permission) v ∧
-      permission.identity = dir.identity ⟨h.key, h.dispatch⟩ ∧ dir.ledger v = .ok origin w ∧
-      dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (failureRecord selected code)) x ∧
+      Boundary.reopen config.directory u = .ok dir b ∧ journal.read h s = .ok (some permission) v ∧
+      permission.identity = dir.identity h ∧ dir.ledger v = .ok origin w ∧
+      dir.recoverResult h w = .ok (some (failureRecord selected code)) x ∧
       resolve h.dispatch.descriptor x = .ok selected y ∧ supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size ∧
       worker.Guard h .failed receipt y t ∧ (receipt = .committed ∨ receipt = .alreadyCommitted) := by
   obtain ⟨p, v, recover, y, receipt, read, identity, installed, positive, call, status⟩ := accepted

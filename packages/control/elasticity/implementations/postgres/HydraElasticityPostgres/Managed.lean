@@ -129,45 +129,42 @@ for both read-only inspection and plain-fleet enrollment. -/
 public def storage (tx : Transaction) (c : Config) : Storage :=
   ⟨openScaler tx c, inspect tx c⟩
 
-private abbrev Contract := GrantRecovery.Dispatch UInt64 UInt64 String
+open Agent.Control (DispatchHandle)
 
 /-- Supervisor ports for one fixed, authenticated worker listener.
 The store and journal are fleet-wide. Only claimAt can grant a launch. -/
 public structure Pool where
   /-- Named reservations with protected settlement and completion evidence. -/
-  store : ReservedEvidenceStore UInt64 UInt64 String ByteArray
+  store : ReservedStore (Decision := Evidenced.Decision ByteArray)
   /-- Live capacity from this same guarded writer for planning. -/
   capacity : IO (Array ResourceReservation.Load)
   /-- Maintenance, retirement and drain. Both generic claim paths refuse. -/
   journal : Agent.Recovery.Journal UInt64 UInt64 String
   /-- Original instance for this exact retained execution, even after replacement. -/
-  readInstance : Key → GrantRecovery.Dispatch UInt64 UInt64 String → ExecutionIdentity →
+  readInstance : DispatchHandle → ExecutionIdentity →
     IO (Option WorkerInstance)
   /-- Bind permission to one executor and execution occurrence on this route. -/
-  claimAt : Agent.NamedAuthority.Route → WorkerInstance → Key → GrantRecovery.Dispatch UInt64 UInt64 String → ExecutionIdentity → IO Claim
+  claimAt : Agent.NamedAuthority.Route → WorkerInstance → DispatchHandle → ExecutionIdentity → IO Claim
   /-- Read the exact still-launchable occurrence for the currently admitted instance. -/
-  readLaunchableAt : Agent.NamedAuthority.Route → WorkerInstance → Key →
-    GrantRecovery.Dispatch UInt64 UInt64 String → (occurrence : ExecutionIdentity) →
+  readLaunchableAt : Agent.NamedAuthority.Route → WorkerInstance → DispatchHandle → (occurrence : ExecutionIdentity) →
     IO (Option { observed : ExecutionIdentity // observed = occurrence })
 
 /-- Project the protected worker-side operations without exporting maintenance,
 historical inventory or a completion writer. -/
 public def Pool.admission (pool : Pool) : Agent.NamedAuthority.ManagedAdmission where
-  claimAt route worker handle occurrence :=
-    pool.claimAt route worker handle.key handle.dispatch occurrence
-  readLaunchableAt route worker handle occurrence :=
-    pool.readLaunchableAt route worker handle.key handle.dispatch occurrence
+  claimAt := pool.claimAt
+  readLaunchableAt := pool.readLaunchableAt
 
-private def acquire (execute : Transaction) (actor : WorkerInstance) (key : Key) (d : Contract)
+private def acquire (execute : Transaction) (actor : WorkerInstance) (d : DispatchHandle)
     (id : ExecutionIdentity) : IO Claim := do
-  let exact ← exactGrant key d
+  let exact ← exactGrant d
   let boundary ← encodePart id.boundary
   let occurrence ← encodePart id.occurrence
   let instanceId := bytes actor.text
   -- execute takes the pool lock before the fleet check. Resolution
   -- also needs the generation lock. Recheck all mutable state after
   -- waiting and return the UID from INSERT, never from a replay.
-  let answer ← execute s!"{lockGeneration .named key} {lockSlot .named key d}
+  let answer ← execute s!"{lockGeneration .named d.key} {lockSlot .named d}
     DO $claim_act_fence$
     DECLARE
       act_ok boolean := true;
@@ -222,7 +219,7 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
   let lineage : LedgerLineage := ⟨"hydra_resource_reserved", c.history, discard (execute "SELECT 1" true)⟩
   lineage.verify
   let hasBarrier ← hasActivationBarrierRo (Hydra.Sql.ReadOnlyTx.ofReader (execute · true))
-  let checkRoute := fun (submitted : Agent.NamedAuthority.Route) (d : Contract) => do
+  let checkRoute := fun (submitted : Agent.NamedAuthority.Route) (d : DispatchHandle) => do
     unless submitted == c.route claimant && d.claimant == claimant do
       throw (IO.userError "unexpected managed warm route")
   return fun actor =>
@@ -234,7 +231,7 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
     let store := pool.store
     let journal := pool.journal
     let managed := journal.managed.map fun methods =>
-      {methods with claim := fun _ _ _ => pure .refused}
+      {methods with claim := fun _ _ => pure .refused}
     {
       store := {store with grant := fun key op request => do
         checkClaimant c request.claimant "worker outside warm fleet"
@@ -248,16 +245,16 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
         ResourceReservedPostgres.grant supervised limits key op request extraEligibility}
       capacity := pool.capacity
       journal := {journal with managed}
-      readInstance := fun key d id => do
-        let exact ← exactGrant key d; let identity ← exactIdentity id
+      readInstance := fun d id => do
+        let exact ← exactGrant d; let identity ← exactIdentity id
         decodeInstance (← execute s!"SELECT COALESCE((SELECT encode(l.instance, 'hex')
           FROM hydra_resource_reserved.recoverable_grants g JOIN hydra_resource_reserved.launches l
             USING (request_id, generation, assignment) WHERE {exact} AND {identity}), '-')" true)
-      claimAt := fun submitted actor key d id => do checkRoute submitted d; acquire execute actor key d id
-      readLaunchableAt := fun submitted actor key d id => do
+      claimAt := fun submitted actor d id => do checkRoute submitted d; acquire execute actor d id
+      readLaunchableAt := fun submitted actor d id => do
         checkRoute submitted d
         let occurrence ← exactIdentity id; let instanceId := bytes actor.text
-        let some observed ← readLaunchableIn .named lockedExecute key d s!"{occurrence} AND l.instance = {instanceId}
+        let some observed ← readLaunchableIn .named lockedExecute d s!"{occurrence} AND l.instance = {instanceId}
           AND EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_workers w WHERE w.claimant = {claimant} AND w.instance = {instanceId})" | return none
         if exact : observed.identity = id then return some ⟨observed.identity, exact⟩
         throw (IO.userError "managed entry observation changed the execution occurrence")
@@ -519,26 +516,26 @@ public structure Supervisor (route : Route) (Output : Type) where
   worker : Agent.ExecutionAuthority.Worker UInt64 UInt64 String Output (Evidenced.Decision ByteArray)
   /-- Read the retained completion from the opened writer. Interpret evidence
   only against the original dispatch. -/
-  read : Key → IO (Evidenced.Observation ByteArray)
+  read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))
   /-- Recheck the protected PostgreSQL authority behind the wire route. -/
   verify : IO Unit
 
-private def requireClaimant (route : Route) (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) : IO Unit :=
-  unless dispatch.claimant = route.claimant do
+private def requireClaimant (route : Route) (h : DispatchHandle) : IO Unit :=
+  unless h.claimant = route.claimant do
     throw (IO.userError "managed supervisor received another claimant")
 
 private def executionFor (route : Route) (pool : Pool) (managed : ManagedJournal UInt64 UInt64 String)
     (handle : DispatchHandle) : Execution UInt64 UInt64 String Decision where
   dispatch key := do
-    requireClaimant route handle.dispatch
+    requireClaimant route handle
     unless key = handle.key do throw (IO.userError "unexpected managed dispatch key")
     let live ← pool.store.dispatch key
     return live.filter (· == handle.dispatch)
   resolve key claimant assignment decision := do
-    requireClaimant route handle.dispatch
+    requireClaimant route handle
     unless key = handle.key && claimant == route.claimant && assignment == handle.dispatch.assignment do
       throw (IO.userError "unexpected managed completion coordinates")
-    unless (← managed.read key handle.dispatch).isSome do
+    unless (← managed.read handle).isSome do
       throw (IO.userError "missing managed claim for completion")
     pool.store.resolve key claimant assignment decision
 
@@ -553,26 +550,26 @@ public def ScopedPool.openWorker {route : Route} {Output : Type} (opened : Scope
   let some original := pool.journal.managed | throw (IO.userError "missing managed launch journal")
   let lineage := { native with identity := route.history }
   let managed : ManagedJournal UInt64 UInt64 String := {
-    read := fun key dispatch => do requireClaimant route dispatch; original.read key dispatch
-    claim := fun key dispatch occurrence => do
-      if assigned : dispatch.claimant = route.claimant then
-        opened.admission.claim actor ⟨⟨key, dispatch⟩, assigned⟩ occurrence
+    read := fun h => do requireClaimant route h; original.read h
+    claim := fun h occurrence => do
+      if assigned : h.claimant = route.claimant then
+        opened.admission.claim actor ⟨h, assigned⟩ occurrence
       else return .refused
-    recordQuiet := fun key dispatch quiet => do requireClaimant route dispatch; original.recordQuiet key dispatch quiet
+    recordQuiet := fun h quiet => do requireClaimant route h; original.recordQuiet h quiet
     unsettled := fun scope scan => do
       let rows ← original.unsettled scope scan
       unless rows.all (·.dispatch.claimant == route.claimant) do throw (IO.userError "execution boundary shared by multiple claimants")
       return rows
-    retireUnsettled := fun key dispatch occurrence => do requireClaimant route dispatch; original.retireUnsettled key dispatch occurrence
+    retireUnsettled := fun h occurrence => do requireClaimant route h; original.retireUnsettled h occurrence
   }
   let journal : Agent.Recovery.Journal UInt64 UInt64 String := {
-    read := fun key dispatch => do requireClaimant route dispatch; pool.journal.read key dispatch
-    claim := fun _ _ => pure .refused
-    retire := fun key dispatch => do requireClaimant route dispatch; pool.journal.retire key dispatch
+    read := fun h => do requireClaimant route h; pool.journal.read h
+    claim := fun _ => pure .refused
+    retire := fun h => do requireClaimant route h; pool.journal.retire h
     managed := some managed, lineage := some lineage
   }
   let release := fun (handle : DispatchHandle) => do
-    match ← journal.read handle.key handle.dispatch with
+    match ← journal.read handle with
     | .retiredClaimed | .retiredUnused => pool.store.release handle.key handle.dispatch.assignment
     | _ => throw (IO.userError "managed launch has not retired")
   let worker ← openManagedWorkerAt (some lineage) (executionFor route pool managed) release journal boundary

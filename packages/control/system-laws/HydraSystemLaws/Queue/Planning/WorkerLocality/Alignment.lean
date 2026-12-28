@@ -79,10 +79,9 @@ open Hydra.Protocol.NamedAuthority (Delivered)
 open Hydra.Store.DerivationReplica (stage_trace)
 
 private theorem Target.selected_work {h : Control.DispatchHandle} {assignment : Nat}
-    (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
-      assignment, x.grant.val.request.descriptor⟩⟩) :
+    (assigned : h = x.grant.val.handle assignment) :
     ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) = .ok x.selection.work := by
-  rw [assigned]; dsimp only; rw [x.selection.decoded]; rfl
+  rw [assigned]; dsimp only [GrantProposal.Call.handle]; rw [x.selection.decoded]; rfl
 
 /-- If the measured offer became this dispatch and the same provisioned
 worker configuration gives a fresh Start, the copy request used the measured cache
@@ -96,8 +95,7 @@ private theorem Target.Measured.staged_start
     {worker configured : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}
     {h : Control.DispatchHandle} {assignment : Nat}
     (measured : x.Measured nix scopes ⟨scope, .direct cache⟩ bytes s t)
-    (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
-      assignment, x.grant.val.request.descriptor⟩⟩)
+    (assigned : h = x.grant.val.handle assignment)
     (created : openNix route call nix resolveWork trust (.bound i) observer opened = .ok worker installed)
     (checked : checkLaunches worker nix scopes
       (fun encoded => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret encoded) p = .ok configured q)
@@ -232,8 +230,7 @@ public theorem Target.retained_inventory
     {journal claims} {h : Control.DispatchHandle} {assignment : Nat}
     (quote : footprint nix scopes x.grant.val.request.descriptor s = .ok (some bytes) t)
     (dynamic : scopeFor scopes x.selection.work = some ⟨scope, .direct cache⟩)
-    (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
-      assignment, x.grant.val.request.descriptor⟩⟩)
+    (assigned : h = x.grant.val.handle assignment)
     (route : initial.ManagedLaunch journal claims (owner.managed nix scopes))
     (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h start = .ok .started finish) :
     let pair := endpoints scope cache h
@@ -255,7 +252,7 @@ public theorem Target.retained_inventory
         ⟨registry.destination, receipt.destination.scope.observation, registry.storeDir⟩
         pin.observation.roots (some pin.original) p = .ok pin.observation q) ∧
       launch.prepare nix e = .ok prepared f ∧ initial.Rechecked h f u ∧
-      claims.claim h.key h.dispatch (owner.boundary.identity h) u = .ok .acquired v ∧
+      claims.claim h (owner.boundary.identity h) u = .ok .acquired v ∧
       (initial.withLaunchCheck (owner.preflight nix scopes)).Handoff h start u v finish ∧
       (sameMetadata quoted receipt.advertised = true →
        sameMetadata receipt.destination.table pin.original = true →
@@ -301,8 +298,7 @@ public theorem correspondence
     {journal claims} {h : Control.DispatchHandle} {assignment : Nat}
     (quote : footprint nix scopes x.grant.val.request.descriptor s = .ok (some bytes) t)
     (dynamic : scopeFor scopes x.selection.work = some ⟨scope, .direct cache⟩)
-    (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
-      assignment, x.grant.val.request.descriptor⟩⟩)
+    (assigned : h = x.grant.val.handle assignment)
     (route : initial.ManagedLaunch journal claims (owner.managed nix scopes))
     (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h start = .ok .started finish) :
     let pair := endpoints scope cache h
@@ -329,7 +325,7 @@ public theorem correspondence
          ⟨registry.destination, receipt.destination.scope.observation, registry.storeDir⟩
          pin.observation.roots (some pin.original) p = .ok pin.observation q) ∧
        launch.prepare nix e = .ok prepared f ∧ initial.Rechecked h f u ∧
-       claims.claim h.key h.dispatch (owner.boundary.identity h) u = .ok .acquired v ∧
+       claims.claim h (owner.boundary.identity h) u = .ok .acquired v ∧
        (initial.withLaunchCheck (owner.preflight nix scopes)).Handoff h start u v finish ∧
        (∀ fresh, DerivationFootprint.missing pin.observation.table quoted.toList = some fresh →
          fresh = registered quoted pin.observation.table quoted ∧

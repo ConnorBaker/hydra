@@ -41,8 +41,8 @@ public theorem atomic_resolve_refines
     (report : Attempt Worker Provenance Time)
     (observation : WorkerObservation Reference Failure)
     (decision : Evidenced.Decision Reference)
-    (evidenced : Evidenced.State Op Worker Work Reference)
-    (aligned : evidenced.authority = s) :
+    (evidenced : GrantRecovery.State Op Worker Work (Evidenced.Decision Reference))
+    (aligned : evidenced.map Evidenced.Decision.status = s) :
     ((GrantRecovery.project s).postgresResolve report.key report.claimant report.assignment decision.status =
         (s.resolve report.key report.claimant report.assignment decision.status).map id GrantRecovery.project ∧
       (GrantRecovery.project s).sqliteResolve report.key report.claimant report.assignment decision.status =
@@ -84,15 +84,15 @@ public theorem overlapping_replacement_history
   refine ⟨?_, Authorized.State.decisions_subset_steps (GrantRecovery.State.authority_steps history)⟩
   obtain ⟨op, req, hlatest, hrec⟩ := (GrantRecovery.State.assigned_iff reachable key newAssign).mp replaced
   have hne : newAssign ≠ oldAssign := Nat.ne_of_gt older
-  unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve GrantRecovery.StateOf.currentRecord
+  unfold GrantRecovery.State.resolve GrantRecovery.State.currentRecord
   cases h : t.authority key with
-  | unknown => simp [h, Authorized.EntryOf.assignment] at replaced
+  | unknown => simp [h, Authorized.Entry.assignment] at replaced
   | pending a =>
-    simp only [h, Authorized.EntryOf.assignment] at replaced
+    simp only [h, Authorized.Entry.assignment] at replaced
     subst replaced
     simp [hlatest, hrec, hne]
   | terminal a e =>
-    simp only [h, Authorized.EntryOf.assignment] at replaced
+    simp only [h, Authorized.Entry.assignment] at replaced
     have ha := Option.some.inj replaced
     subst ha
     simp [hlatest, hrec, hne]

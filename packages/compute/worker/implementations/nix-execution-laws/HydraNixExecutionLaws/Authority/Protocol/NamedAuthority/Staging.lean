@@ -195,7 +195,7 @@ public theorem retained_start {Decision : Type} {owner : InputRetention}
       owner.registry nix scope c = .ok (registry, authority) d ∧
       registry.ensure (owner.boundary.occurrence h) receipt.destination (some (owner.attachment h)) d = .ok pin e ∧
       launch.prepare nix e = .ok prepared f ∧ initial.Rechecked h f u ∧
-      claims.claim h.key h.dispatch (owner.boundary.identity h) u = .ok .acquired v ∧
+      claims.claim h (owner.boundary.identity h) u = .ok .acquired v ∧
       (initial.withLaunchCheck (owner.preflight nix scopes)).Handoff h s u v t := by
   obtain ⟨u, v, claim, handoff⟩ := (route.withLaunchCheck _).start started
   obtain ⟨a, b, f, probe, ready, pending⟩ := handoff.checked

@@ -148,13 +148,13 @@ journal accepted the exact newly observed evidence. -/
 @[expose] public def Executor.Evidence (executor : Executor UInt64 UInt64 String Output)
     (handle : DispatchHandle) (launches : Journal UInt64 UInt64 String)
     (journal : ManagedJournal UInt64 UInt64 String) (v : World) : Prop :=
-  ∃ permission u, journal.read handle.key handle.dispatch v = .ok (some permission) u ∧
+  ∃ permission u, journal.read handle v = .ok (some permission) u ∧
     permission.identity = executor.managed.identity handle ∧
     (permission.quiescence.isSome ∨
       (permission.quiescence = none ∧ ∃ a receipt b c,
-          launches.retire handle.key handle.dispatch u = .ok .claimed a ∧
+          launches.retire handle u = .ok .claimed a ∧
           executor.Observed ⟨permission.identity, handle⟩ receipt a b ∧
-          receipt.identity = permission.identity ∧ journal.recordQuiet handle.key handle.dispatch receipt b = .ok true c))
+          receipt.identity = permission.identity ∧ journal.recordQuiet handle receipt b = .ok true c))
 
 /-- Distinguish a cached phase, retained journal evidence and freshly
 matched supervisor calls. Only the last branch requires the supervisor to

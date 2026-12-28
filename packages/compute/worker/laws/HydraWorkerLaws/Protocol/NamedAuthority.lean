@@ -78,52 +78,26 @@ open Hydra.WP Std.WP
 /-- Both the audience and the complete command are retained across the exchange. -/
 public abbrev Request := Route × Command
 
-/-- Values exchanged by the worker and capacity service. -/
-public abbrev Value := AuthorityCall.Value Request Reply
-
-/-- Synchronous communications of the two projected roles. -/
-public abbrev Label := Cfg.TrLabel.{0} AuthorityCall.Role Empty
-
 @[expose] public def answers (call : Call) (s t : World) (q : Request) (r : Reply) : Prop :=
   call q.1 q.2 s = .ok r t ∧ q.2.accepts r
 
-/-- Project the shared request and reply choreography at one IO boundary. -/
-public abbrev network : LTS (AuthorityCall.Configuration Request Reply) Label :=
-  AuthorityCall.serviceLts
-
 variable {call : Call} {s t : World} {q : Request} {r : Reply}
-
-/-- Invert every terminated run. The worker received a matching answer and
-the service cell holds the complete request, even on refusal. -/
-private theorem completed_trace {events : List Label} {old : Value} {final}
-    (run : network.MTr (AuthorityCall.initial (answers call s t) q old) events final)
-    (done : ∀ role, final.net role = .nil) :
-    ∃ r, events = [.com .client .service (.request q : Value), .com .service .client (.response q r : Value)] ∧
-      final.store .client () = .response q r ∧ final.store .service () = .request q ∧
-      call q.1 q.2 s = .ok r t ∧ q.2.accepts r :=
-  AuthorityCall.service_completed_trace (answers := answers call s t) run done
 
 /-- Both roles terminate and the worker sees this reply, independently of
 the previous service cell. -/
 public def Delivered (call : Call) (s t : World) (q : Request) (r : Reply) : Prop :=
-  ∀ old : Value, ∃ events final, network.MTr (AuthorityCall.initial (answers call s t) q old) events final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .client () = .response q r
+  AuthorityCall.Delivered (answers call s t) q r
 
 /-- A delivered answer is exactly a normal return of this operation with
 the matching reply constructor. -/
-public theorem exchange_iff : Delivered call s t q r ↔ call q.1 q.2 s = .ok r t ∧ q.2.accepts r := by
-  constructor
-  · intro delivered; obtain ⟨_, _, run, done, heard⟩ := delivered (.request q)
-    obtain ⟨_, _, stored, _, returned⟩ := completed_trace run done; cases stored.symm.trans heard; exact returned
-  · intro returned old; obtain ⟨final, run, heard, done⟩ :=
-      AuthorityCall.service_trace (answers := answers call s t) (request := q) (reply := r) returned old
-    exact ⟨_, final, run, done, heard⟩
+public theorem exchange_iff : Delivered call s t q r ↔ call q.1 q.2 s = .ok r t ∧ q.2.accepts r :=
+  AuthorityCall.delivered_iff
 
 /-- The worker's launch journal returns each claim outcome exactly when
 the corresponding response can be delivered for this dispatch and claim source. -/
 private theorem claim_iff (route : Route) (handle : DispatchHandle) (result : Agent.Recovery.Claim)
     (source : ClaimSource := .direct) :
-    (route.journal call source).claim handle.key handle.dispatch s = .ok result t ↔
+    (route.journal call source).claim handle s = .ok result t ↔
       Delivered call s t (route, source.command handle) (.claim result) := by
   rw [exchange_iff]; simp only [Route.journal, EIO.bind_ok_iff]
   constructor
@@ -157,7 +131,7 @@ public theorem served_claim {route submitted : Route} {observe : IO (String × O
     (delivered : Delivered (serve route observe ledger direct) s t (submitted, source.command handle) (.claim result)) :
     submitted = route ∧ direct.scope = route.scope ∧ handle.dispatch.claimant = route.claimant ∧
     ∃ u, observe s = .ok (route.history, some route.scope) u ∧
-      (match source with | .direct => direct.journal.claim handle.key handle.dispatch | .bound i => direct.claimAt i handle.key handle.dispatch) u = .ok result t := by
+      (match source with | .direct => direct.journal.claim handle | .bound i => direct.claimAt i handle) u = .ok result t := by
   cases source <;>
     { apply Triple.of_ok (exchange_iff.mp delivered).1; unfold serve ClaimSource.command Command.handle?; vcgen
       all_goals (simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.claim.injEq] at *; grind) }
@@ -171,7 +145,7 @@ public theorem served_resolve {decision : Outcome} {result : Authorized.ResolveR
     (delivered : Delivered (serve route observe ledger direct) s t (submitted, .resolve handle decision) (.resolve result)) :
     submitted = route ∧ direct.scope = route.scope ∧ handle.dispatch.claimant = route.claimant ∧
     ∃ u v p, observe s = .ok (route.history, some route.scope) u ∧
-      direct.journal.read handle.key handle.dispatch u = .ok p v ∧ (p = .claimed ∨ p = .retiredClaimed) ∧
+      direct.journal.read handle u = .ok p v ∧ (p = .claimed ∨ p = .retiredClaimed) ∧
       ledger.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision v = .ok result t := by
   apply Triple.of_ok (exchange_iff.mp delivered).1; unfold serve Command.handle? checkAttempt; vcgen
   all_goals (simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.resolve.injEq] at *; grind)
@@ -188,8 +162,7 @@ set_option experimental.vcgen true
 dispatch in its cache at the locked read. -/
 public def Cached (worker : Worker UInt64 UInt64 String Output) (h : DispatchHandle) (s : World) (phase : Phase) : Prop :=
   ∃ a rows b i row, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
-    ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ findEntry rows h = some (i, row) ∧
-    row.handle = h ∧ row.phase = phase
+    ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ findExact rows h = some (i, row) ∧ row.phase = phase
 
 /-- A direct worker settles through this named authority without a managed
 terminal sweep. Launch and completion credentials alone leave release unspecified. -/
@@ -205,19 +178,14 @@ before unlocking. Physical quiescence needs separate evidence. -/
 public def SettlementWrite (worker : Worker UInt64 UInt64 String Output) (h : DispatchHandle) (s b c t : World) : Prop :=
   ∃ a rows i row written, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
     ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ findExact rows h = some (i, row) ∧ row.phase = .quiescent ∧
-    let next := rows.set! i { row with phase := .settled }
+    let next := rows.replace i { row with phase := .settled }
     findExact next h = some (i, { row with phase := .settled }) ∧
     (set next : Std.AtomicT _ IO Unit) (Mutex.ref worker.entries) c = .ok () written ∧ (worker.entries.mutex.unlock written).state = t
 
-private theorem cached_exact {rows : Array (Entry UInt64 UInt64 String Output)} {i row phase}
-    (checked : worker.verify (worker.entries.mutex.lock s).state = .ok () a)
-    (read : ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩)
-    (found : findExact rows h = some (i, row)) (observed : row.phase = phase) : Cached worker h s phase := by
-  simp only [findExact, Option.filter_eq_some_iff, decide_eq_true_eq] at found; exact ⟨a, rows, b, i, row, checked, read, found.1, found.2, observed⟩
-
 /-- Every write followed a verified read of the quiescent phase for this handle. -/
 public theorem SettlementWrite.quiescent {t} (write : SettlementWrite worker h s b c t) : Cached worker h s .quiescent := by
-  obtain ⟨_, _, _, _, _, checked, read, found, phase, _⟩ := write; exact cached_exact checked read found phase
+  obtain ⟨_, _, _, _, _, checked, read, found, phase, _⟩ := write
+  exact ⟨_, _, _, _, _, checked, read, found, phase⟩
 
 end
 end

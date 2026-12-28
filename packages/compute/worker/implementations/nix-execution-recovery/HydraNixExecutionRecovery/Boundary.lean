@@ -80,27 +80,27 @@ public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64
   | .remoteNamed .. => throw (IO.userError "detached launch requires remote authority reader")
   | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
     let some (domain, identity) := origin | throw (IO.userError "missing SQLite ledger binding")
-    Recovery.readManagedSQLiteAt domain identity executable database grant.key grant.dispatch
+    Recovery.readManagedSQLiteAt domain identity executable database grant
   | .postgresEvidence service pool slots =>
-    (← RecoveryPostgres.detachedEvidence service pool slots origin).readClaim grant.key grant.dispatch
+    (← RecoveryPostgres.detachedEvidence service pool slots origin).readClaim grant
   | .postgresEvidenceRouted target pool slots =>
-    (← RecoveryPostgres.Routing.detachedEvidence target pool slots origin).readClaim grant.key grant.dispatch
+    (← RecoveryPostgres.Routing.detachedEvidence target pool slots origin).readClaim grant
   | .postgres service pool slots =>
-    RecoveryPostgres.readClaim service pool slots grant.key grant.dispatch
+    RecoveryPostgres.readClaim service pool slots grant
   | .postgresRouted target pool slots =>
-    RecoveryPostgres.SQLiteRoute.readClaim target pool slots grant.key grant.dispatch
+    RecoveryPostgres.SQLiteRoute.readClaim target pool slots grant
   | .postgresRoutedAuthority target pool slots =>
-    RecoveryPostgres.Routing.readClaim target pool slots grant.key grant.dispatch
+    RecoveryPostgres.Routing.readClaim target pool slots grant
 
 private def LaunchLedger.routedObservation? (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
     (origin : Option (String × String)) : Option (IO RecoveryPostgres.Routing.LaunchObservation) :=
   match ledger with
   | .postgresRouted target pool slots =>
-    some (RecoveryPostgres.Routing.observeLaunch target.routing pool slots grant.key grant.dispatch)
+    some (RecoveryPostgres.Routing.observeLaunch target.routing pool slots grant)
   | .postgresRoutedAuthority target pool slots =>
-    some (RecoveryPostgres.Routing.observeLaunch target pool slots grant.key grant.dispatch)
+    some (RecoveryPostgres.Routing.observeLaunch target pool slots grant)
   | .postgresEvidenceRouted target pool slots =>
-    some (RecoveryPostgres.Routing.observeEvidenceLaunch target pool slots origin grant.key grant.dispatch)
+    some (RecoveryPostgres.Routing.observeEvidenceLaunch target pool slots origin grant)
   | _ => none
 
 private def LaunchLedger.workDescriptor (ledger : LaunchLedger) (descriptor : String) : Except String String :=
@@ -115,7 +115,7 @@ private def LaunchLedger.observeClaim (ledger : LaunchLedger) (grant : Handle UI
   ledger.checkOrigin origin
   if let .postgresEvidence service pool slots := ledger then
     let reader ← RecoveryPostgres.detachedEvidence service pool slots origin
-    return .observed (← reader.readLaunchable grant.key grant.dispatch)
+    return .observed (← reader.readLaunchable grant)
   let some observe := ledger.routedObservation? grant origin
     | return .observed (← ledger.readClaim grant origin)
   let deadline := (← IO.monoMsNow) + 60000

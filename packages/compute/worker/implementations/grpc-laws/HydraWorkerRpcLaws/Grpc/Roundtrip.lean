@@ -24,8 +24,6 @@ import all HydraWorkerRpc.Grpc.Joint.Generated
 import all HydraWorkerRpc.Grpc.Wire
 import all HydraTransport.Proto.Strict
 import all Proto.Wire
-import Std.Data.String.ToNat
-import all Init.Data.Nat.ToString
 import all Init.Data.String.Basic
 
 /-! `ProtoSchema`/`MessageIso`-backed request round-trip laws for `HeldDispatch`,
@@ -36,24 +34,6 @@ namespace Hydra.WorkerRpcLaws.Roundtrip
 open Hydra.Transport.Proto
 open Hydra.Transport.Proto.ProtoSchema
 open Hydra.Transport.Proto.WireRoundtrip
-
-/-! ### Canonical decimal helpers -/
-
-public theorem canonicalNat_toString (n : Nat) (label : String) :
-    Strict.canonicalNat (toString n) label = .ok n := by
-  unfold Strict.canonicalNat
-  have hstr : toString n = n.repr := rfl
-  have hnat : n.repr.toNat? = some n := Nat.toNat?_repr n
-  rw [hstr, hnat]
-  simp only [toString, beq_self_eq_true, ↓reduceIte]
-  rfl
-
-public theorem toString_nat_isEmpty (n : Nat) : (toString n).isEmpty = false := by
-  have hpos : 0 < n.repr.length := Nat.length_repr_pos
-  rw [Bool.eq_false_iff]
-  intro h
-  have hempty : n.repr = "" := String.isEmpty_iff.mp h
-  rw [hempty] at hpos; simp at hpos
 
 /-- Universal `ProtoMessage` round-trip shorthand backed by `CanonicalCodec.ofProtoMessage_roundtrip`. -/
 public theorem protoMessage_decode_encode {α : Type} [ProtoMessage α] (m : α)
@@ -112,7 +92,7 @@ public theorem decodeHandle_encodeHandle {h : DispatchHandle}
     ⟨toString h.key.request, toString h.key.generation, toString h.dispatch.operation,
      toString h.dispatch.claimant, toString h.dispatch.assignment, h.dispatch.descriptor⟩
   have hstrict : Strict.checkPrefixRequired (HeldDispatch.encode m) 6
-      (Array.replicate 6 .text) (some Hydra.Agent.Grpc.maxDispatchBytes) "worker control" = .ok () :=
+      (denseKinds HeldDispatch.schema) (some Hydra.Agent.Grpc.maxDispatchBytes) "worker control" = .ok () :=
     checkPrefixRequired_allText m 6 Hydra.Agent.Grpc.maxDispatchBytes "worker control"
       ⟨by decide, by decide⟩ hsize (by decide) (by decide)
       ⟨fun _ => shouldEmit_text (toString_uint64_isEmpty _),
@@ -183,7 +163,7 @@ public theorem decodeRequest_encodeRequest {request : Hydra.Agent.Grpc.Request} 
     fitsStrict_cons_of_le (by decide) (Nat.le_trans (encodeSchema_tail_le ..) hsize) trivial <|
     fitsStrict_cons_of_le (by decide) (Nat.le_trans (encodeSchema_tail_le ..)
       (Nat.le_trans (encodeSchema_tail_le ..) hsize))
-      (fun he => size_pos_of_isEmpty_false (by simp [shouldEmit, ScalarKind.isDefault] at he; exact he)) <|
+      (fun he => size_pos_of_isEmpty_false (by simp [shouldEmit, Strict.FieldKind.isDefault] at he; exact he)) <|
     fitsStrict_cons_of_le (by decide) (Nat.le_trans (encodeSchema_tail_le ..)
       (Nat.le_trans (encodeSchema_tail_le ..) (Nat.le_trans (encodeSchema_tail_le ..) hsize))) trivial trivial
   have hstrict : Strict.checkPrefixRequired (ControlRequest.encode m) 2

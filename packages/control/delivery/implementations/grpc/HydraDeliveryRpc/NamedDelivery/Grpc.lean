@@ -15,7 +15,7 @@ namespace Hydra.Controller.NamedDelivery.Grpc
 private def service := "hydra.delivery.v1.Receiver"
 private def method := "Reconcile"
 
-private def encodeOrder (o : OrderWire) : ByteArray :=
+private def encodeOrder (o : Order) : ByteArray :=
   hydra_delivery_v1.Order.encode ⟨o.receiver, o.directory, o.history, o.scope,
     o.request, o.generation, o.operation, o.assignment, o.claimant, o.descriptor,
     o.source, o.receipt.compress.toUTF8⟩
@@ -23,7 +23,7 @@ private def encodeOrder (o : OrderWire) : ByteArray :=
 private def json (bytes : ByteArray) : Option Lean.Json := do
   (Lean.Json.parse (← String.fromUTF8? bytes)).toOption
 
-private def decodeOrder (bytes : ByteArray) : Option OrderWire := do
+private def decodeOrder (bytes : ByteArray) : Option Order := do
   let o ← (hydra_delivery_v1.Order.decode bytes).toOption
   return ⟨o.receiver, o.directory, o.history, o.scope, o.request, o.generation,
     o.operation, o.assignment, o.claimant, o.descriptor, o.source, ← json o.receipt⟩
@@ -77,19 +77,13 @@ def decodeReply (maxBytes : Nat) (q : Request) (bytes : ByteArray) : Option Repl
 /-- An unavailable action or an unencodable response may follow a commit.
 Neither authorizes upload. Never retry inside the transport. -/
 def handle (maxBytes : Nat) (call : Call) : _root_.Grpc.UnaryHandler :=
-  Hydra.Transport.Grpc.UnaryHandlerSpec.handler {
-    decode bytes := (decodeRequest maxBytes bytes).elim (.error "invalid delivery request") .ok
-    action q := do
-      let .ok reply ← (call q).toBaseIO
-        | return .error (.unavailable "delivery unconfirmed")
+  Hydra.Transport.Grpc.encodedHandler (decodeRequest maxBytes) "invalid delivery request" fun q =>
+    Hydra.Transport.Grpc.checkedAction (call q) "delivery unconfirmed" fun reply => do
       let response := encodeReply reply
-      if response.size > maxBytes then
-        return .error (.resourceExhausted "delivery reply exceeds limit")
+      if response.size > maxBytes then throw (.resourceExhausted "delivery reply exceeds limit")
       unless decodeReply maxBytes q response == some reply do
-        return .error (.unavailable "inconsistent delivery reply")
-      return .ok response
-    encode := id
-  }
+        throw (.unavailable "inconsistent delivery reply")
+      return response
 
 def handler (maxBytes : Nat) (call : Call) : H2.StreamHandler :=
   Hydra.Transport.Grpc.serveSingleFrameUnary service method maxBytes

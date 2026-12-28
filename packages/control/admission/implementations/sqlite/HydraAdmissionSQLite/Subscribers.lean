@@ -52,7 +52,7 @@ private def Snapshot.receipts (state : Snapshot) : List (Key × String) :=
 Registration retry preserves the original member order. -/
 public structure Group where
   private mk ::
-  private pool : Pool (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)
+  private pool : Pool (Evidenced.Decision ByteArray)
   private roster : SubscriberRoster
   private query : Array String → IO String
   private condition : String
@@ -151,7 +151,7 @@ public def observe (group : Group) : IO (List (Key × String) × List (Key × St
   return ((state.ledger group.roster).reasons state.receipts, state.receipts)
 
 /-- Observe the execution decision, including the retained success evidence. -/
-public def history (group : Group) : IO (Evidenced.Observation ByteArray) :=
+public def history (group : Group) : IO (Observation (Evidenced.Decision ByteArray)) :=
   group.pool.read group.roster.execution.key
 
 /-- A pending handle can only compete for the durable issuance update.
@@ -160,12 +160,8 @@ public structure Pending where
   private mk ::
   private group : Group
 
-private def dispatch (group : Group) : GrantRecovery.Dispatch UInt64 UInt64 String :=
-  let call := group.roster.execution
-  ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩
-
 private def claimed (group : Group) : IO Bool := do
-  return (← group.pool.reclaimClaimed group.roster.execution.key group.dispatch).isSome
+  return (← group.pool.reclaimClaimed (group.roster.execution.handle 0)).isSome
 
 /-- Reconcile a lost acquisition reply against the exact held dispatch and
 claim. Only the subscriber adapter can use this pool. Its initial claim is
@@ -190,26 +186,25 @@ public def cancelUnused (group : Group) : IO Bool := do
   if state.issued || !((state.ledger group.roster).reasons state.receipts).isEmpty then
     return false
   let call := group.roster.execution
-  let dispatch := group.dispatch
-  if (← group.pool.store.dispatch call.key) == some dispatch then
+  let handle := call.handle 0
+  if (← group.pool.store.dispatch call.key) == some handle.dispatch then
     -- A crash may have separated the grant from its claim.
-    discard <| group.pool.launches.claim call.key dispatch
+    discard <| group.pool.launches.claim handle
   group.pool.recoverCompleted call.key call.request.descriptor fun observed =>
-    pure (if observed == dispatch then some .cancelled else none)
+    pure (if observed == handle then some .cancelled else none)
 
 /-- Recover a lost decision or release reply for issued work. The caller
 must verify completion and quiescence of this execution and dispatch.
 Declining to attest leaves the charge in place. -/
 public def recoverCompleted (group : Group)
-    (inspect : Key → GrantRecovery.Dispatch UInt64 UInt64 String →
+    (inspect : Agent.Control.DispatchHandle →
       IO (Option (Evidenced.Decision ByteArray))) : IO Bool := do
   let state ← group.read
   unless state.issued && state.handoff?.all (· == .begun) do return false
   let call := group.roster.execution
   group.pool.recoverCompleted call.key call.request.descriptor fun observed => do
-    unless observed == ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩ do
-      return none
-    inspect call.key observed
+    unless observed == call.handle 0 do return none
+    inspect observed
 
 /-- Only an unissued claim with live demand may cross the launch boundary. -/
 @[expose] public def mayIssue (ledger : Ledger String String UInt64 UInt64 String)
@@ -220,9 +215,9 @@ public def recoverCompleted (group : Group)
 that cut participates in the check. A withdrawal after it cannot stop or
 settle the call. The executor may complete its lease only on quiescence. -/
 public def Pending.issue (pending : Pending) :
-    IO (Option (Lease (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray))) := do
+    IO (Option (Lease (Evidenced.Decision ByteArray))) := do
   let group := pending.group
-  let some lease ← group.pool.reclaimClaimed group.roster.execution.key group.dispatch | return none
+  let some lease ← group.pool.reclaimClaimed (group.roster.execution.handle 0) | return none
   let issued ← group.edit fun state =>
     if mayIssue (state.ledger group.roster) state.receipts state.issued then
       ({state with issued := true}, true)

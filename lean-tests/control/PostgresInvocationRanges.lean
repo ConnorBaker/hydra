@@ -8,7 +8,7 @@ import HydraTestSupport.Assertions
 
 open Hydra.Controller Hydra.Controller.JobsetRunRegistry
 open Hydra.WP (World)
-open Hydra.TestSupport (require reject)
+open Hydra.TestSupport (require reject rejectWith)
 
 private abbrev ByteRegistry := Registry ByteArray ByteArray ByteArray ByteArray
 private abbrev OpenRange := Allocation → IO ByteRegistry
@@ -74,6 +74,7 @@ private def checkOwner (owner : String) (legacy : IO ByteRegistry) (openRange : 
     let registry ← openRange allocation
     refused (stale.ensure scope trigger request binding) "old client issued from a pinned namespace"
     refused (stale.lookup scope trigger) "old client observed a pinned namespace"
+    refused (stale.inventoryScopes #[scope]) "old client inventoried a pinned namespace"
     beforeFirst allocation
     let .accepted first ← registry.ensure scope trigger request binding
       | throw (IO.userError "fresh registration refused")
@@ -234,6 +235,14 @@ private def compareHistory (registry : ByteRegistry) (authority : ByteArray) (al
     | throw (IO.userError "resumed page crossed the peer scope")
   require (key == next && same second tailRun) "resumed page lost the second trigger"
   checkLatest registry next second
+  -- Reverse SQL scope order, include a miss, and request one ordered history twice.
+  let scopes := #[peer, ByteArray.mk #[255], scope, scope]
+  let inventory ← registry.inventoryScopes scopes
+  require (inventory.map Prod.fst == scopes) "multi-scope inventory changed the requested scope order"
+  for (key, rows) in inventory do
+    let expected := AllocationHistory.rows allocation (initial :: remaining) key
+    require (rows.toList.isEqv expected fun (t, r) (k, v) => t == k && same r v)
+      "multi-scope inventory changed the scoped history"
   let mut model := before
   let continuation : List Command := [
     ⟨⟨(scope, trigger), request⟩, binding.push 3⟩,
@@ -309,6 +318,17 @@ private def checkAssignedPage (execute : Hydra.Sql.Postgres.Transaction) (pin : 
   require (lost.isEmpty && status.code == .unavailable && (← calls.get) == #[(query cursor Grpc.maxPageSize, true)])
     "an aborted page looked like an exhausted cursor"
 
+-- Check row boundaries and the first diagnostic even for an unrequested scope.
+private def checkBatchRows : IO Unit := do
+  let parse := JobsetRunRegistrySql.parseMultiScopeInventory "SQLite" #[ByteArray.empty]
+  let #[(_, #[(key, run)])] ← parse " :1::\n \nff " | throw (IO.userError "empty payload changed the inventory")
+  require (key.isEmpty && run.attempt == ⟨1, 0⟩) "wrong empty trigger or attempt"
+  for (raw, expected) in [("FF \nbad", "invalid scope hex from SQLite"),
+      ("gg  bad", "invalid multi-scope inventory row from SQLite"),
+      ("ff 00:x:ZZ:00\nbad", "invalid blob from SQL jobset run registry"),
+      (" :1::\n", "invalid multi-scope inventory row from SQLite")] do
+    rejectWith (parse raw) (fun e => e.toString == expected) "wrong inventory diagnostic"
+
 private def alternatives (seed : Bool) (psql sqlite database : String) : IO Unit := do
   let allocation ← assigned "test" #[⟨"test", maximum - 3, maximum⟩]
   let execute := Hydra.Sql.Postgres.transactionOn {
@@ -344,6 +364,7 @@ def main (args : List String) : IO Unit := do
   let [phase, psql, sqlite, database] := args
     | throw (IO.userError "expected seed|recover PSQL SQLITE DATABASE")
   require (phase == "seed" || phase == "recover") "unknown phase"
+  checkBatchRows
   if phase == "seed" then checkUsed psql
   let tx := Hydra.Sql.Postgres.transactionOn { cmd := psql }
   checkOwner "postgres" (PostgresJobsetRunRegistry.openWith tx)

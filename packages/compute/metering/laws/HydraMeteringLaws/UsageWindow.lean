@@ -6,6 +6,7 @@ public import Mathlib.Algebra.Order.Group.Nat
 public import Mathlib.Algebra.Order.Sub.Basic
 public import Mathlib.Data.List.Chain
 import all HydraMetering.EvaluationCost
+import Mathlib.Data.List.Perm.Basic
 
 /-! Finite accounting over distinct physical charges, revision refreshes, delivery
 histories, and provider partitioning. A key identifies one attempt, or one
@@ -120,31 +121,15 @@ public structure Batch (Time Key : Type*) where
   /-- Distinct charge identities reported in this batch. -/
   keys : Finset Key
 
-public instance : SemilatticeSup (Batch Time Key) where
-  sup a b := ⟨max a.cutoff b.cutoff, a.keys ∪ b.keys⟩
-  le a b := a.cutoff ≤ b.cutoff ∧ a.keys ⊆ b.keys
-  le_refl _ := ⟨le_rfl, Finset.Subset.rfl⟩
-  le_trans _ _ _ h1 h2 := ⟨h1.1.trans h2.1, h1.2.trans h2.2⟩
-  le_antisymm _ _ h1 h2 := Batch.ext (le_antisymm h1.1 h2.1) (Finset.Subset.antisymm h1.2 h2.2)
-  le_sup_left _ _ := ⟨le_max_left _ _, Finset.subset_union_left⟩
-  le_sup_right _ _ := ⟨le_max_right _ _, Finset.subset_union_right⟩
-  sup_le _ _ _ h1 h2 := ⟨max_le h1.1 h2.1, Finset.union_subset h1.2 h2.2⟩
-
-private theorem le_foldl_sup {α : Type*} [SemilatticeSup α] (l : List α) (x : α) :
-    x ≤ l.foldl (· ⊔ ·) x := by
-  induction l generalizing x with
-  | nil => exact le_rfl
-  | cons y ys ih => exact le_sup_left.trans (ih _)
+public instance : SemilatticeSup (Batch Time Key) :=
+  (show Batch Time Key ≃ Time × Finset Key from
+    ⟨fun b => (b.cutoff, b.keys), fun p => ⟨p.1, p.2⟩, fun _ => rfl, fun _ => rfl⟩).semilatticeSup
 
 public theorem foldl_sup_idem {α : Type*} [SemilatticeSup α] (a d : α) (l : List α)
     (mem : d ∈ l) : (l.foldl (· ⊔ ·) a) ⊔ d = l.foldl (· ⊔ ·) a := by
-  apply sup_eq_left.mpr
-  induction l generalizing a with
-  | nil => cases mem
-  | cons x xs ih =>
-    rcases List.mem_cons.mp mem with rfl | tail
-    · exact le_sup_right.trans (le_foldl_sup xs _)
-    · exact ih _ tail
+  obtain ⟨xs, ys, rfl⟩ := List.append_of_mem mem
+  rw [List.foldl_append, List.foldl_cons, sup_comm (xs.foldl (· ⊔ ·) a) d, List.foldl_assoc,
+    sup_right_comm, sup_idem]
 
 /-- Reference history retains expired identities. -/
 @[expose] public def Batch.merge (a b : Batch Time Key) : Batch Time Key :=
@@ -204,7 +189,7 @@ private theorem ingest_perm (history : Batch Time Key) {a b : List (Batch Time K
       b.foldl (ingest stamp charge) (rebuild stamp charge history) := by
   rw [ingest_exact, ingest_exact]
   exact congrArg (rebuild stamp charge)
-    (perm.foldl_eq' (fun _ _ _ _ _ => sup_right_comm ..) history)
+    (perm.foldl_op_eq (op := (· ⊔ ·)))
 
 /-- A duplicate contributes nothing even if intervening batches have
 expired the original keys. The first batch can follow any rebuilt prefix. -/

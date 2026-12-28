@@ -71,7 +71,7 @@ private def Installed.handoff (w : Installed) (q : Request) (expected : ByteArra
   unless expected = terminal.reference do return .refused
   let some attachment := String.fromUTF8? expected | return .refused
   let key := operation q
-  let id := session.directory.identity (NamedDemand.binding h)
+  let id := session.directory.identity h
   let directory := session.target.config.directory
   let client := session.target.client
   let registry := w.registry

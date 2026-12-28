@@ -28,7 +28,7 @@ operation. The allocation remains held through takeover or a completion
 decision until that exact attempt settles. -/
 public structure ReservedStoreM (m : Type → Type) (OperationId : Type := UInt64)
     (Claimant : Type := UInt64) (Descriptor : Type := String)
-    (Decision : Type := Outcome) (Read : Type := Observation) where
+    (Decision : Type := Outcome) (Read : Type := Observation Decision) where
   /-- Establish a logical generation, without acquiring capacity. -/
   reserve : Key → m Unit
   /-- Replay historical decisions before consulting the quota. A capacity
@@ -66,7 +66,7 @@ public structure ReservedStoreM (m : Type → Type) (OperationId : Type := UInt6
 
 /-- IO-specialized unit-slot reserved completion store. -/
 public abbrev ReservedStore (OperationId : Type := UInt64) (Claimant : Type := UInt64)
-    (Descriptor : Type := String) (Decision : Type := Outcome) (Read : Type := Observation) :=
+    (Descriptor : Type := String) (Decision : Type := Outcome) (Read : Type := Observation Decision) :=
   ReservedStoreM IO OperationId Claimant Descriptor Decision Read
 
 /-- Run the held-filtered dispatch and guarded resolution through the common
@@ -76,11 +76,5 @@ public def ReservedStoreM.execution {m : Type → Type}
     (store : ReservedStoreM m OperationId Claimant Descriptor Decision Read) :
     ExecutionM m OperationId Claimant Descriptor Decision :=
   ⟨store.dispatch, store.resolve⟩
-
-/-- Run the held-filtered dispatch and guarded resolution through the common
-execution interface. Physical settlement remains a separate operation. -/
-public def ReservedStore.execution (store : ReservedStore OperationId Claimant Descriptor Decision Read) :
-    Execution OperationId Claimant Descriptor Decision :=
-  ReservedStoreM.execution store
 
 end Hydra.Completion

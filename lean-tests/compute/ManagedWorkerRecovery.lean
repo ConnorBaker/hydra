@@ -62,9 +62,9 @@ private def claim (sqlite db : System.FilePath) : IO Unit := do
   let some managed := journal.managed | throw (IO.userError "expected a managed journal")
   let handle ← load store
   let execution := identity handle
-  require (decide ((← managed.claim handle.key handle.dispatch execution) = .acquired))
+  require (decide ((← managed.claim handle execution) = .acquired))
     "the managed identity did not commit with the claim"
-  require (!(← managed.recordQuiet handle.key handle.dispatch (evidence execution)))
+  require (!(← managed.recordQuiet handle (evidence execution)))
     "the journal accepted evidence before retiring the claimed permission"
   requireProtected store handle
   -- Leave a pre-upgrade journal with a live claim for the next process.
@@ -81,12 +81,12 @@ private def confirm (sqlite db : System.FilePath) : IO Unit := do
   requireProtected store handle
   require ((← managed.unsettled scope).size == 1) "reopening lost the protected claim"
   let execution := identity handle
-  require (decide ((← managed.claim handle.key handle.dispatch execution) = .alreadyClaimed))
+  require (decide ((← managed.claim handle execution) = .alreadyClaimed))
     "the managed claim could be consumed twice"
   let other ← grant store ⟨2, 1⟩ 2
-  require (!(← (managed.claim other.key other.dispatch execution).toBaseIO).isOk)
+  require (!(← (managed.claim other execution).toBaseIO).isOk)
     "another held grant reused a claimed physical identity"
-  require (decide ((← journal.read other.key other.dispatch) = .unrecorded))
+  require (decide ((← journal.read other) = .unrecorded))
     "a rejected physical identity consumed the other grant"
   -- A constraint conflict and an explicit statement abort must both
   -- roll back the preceding launch insert before the shell can commit.
@@ -95,22 +95,22 @@ private def confirm (sqlite db : System.FilePath) : IO Unit := do
     args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString, sql] }
   discard <| mutate "CREATE TRIGGER reject_binding AFTER INSERT ON hydra_worker_executions
     BEGIN SELECT RAISE(ABORT, 'binding rejected by fixture'); END;"
-  let .error cause ← (managed.claim other.key other.dispatch (identity other)).toBaseIO
+  let .error cause ← (managed.claim other (identity other)).toBaseIO
     | throw (IO.userError "a failed binding returned a claim")
   require (cause.toString.contains "binding rejected by fixture") s!"unexpected binding error {cause}"
   discard <| mutate "DROP TRIGGER reject_binding;"
-  require (decide ((← journal.read other.key other.dispatch) = .unrecorded))
+  require (decide ((← journal.read other) = .unrecorded))
     "a binding error left an orphan launch"
-  require ((← managed.read other.key other.dispatch).isNone)
+  require ((← managed.read other).isNone)
     "a binding error retained a managed execution"
-  require (decide ((← managed.claim other.key other.dispatch (identity other)) = .acquired))
+  require (decide ((← managed.claim other (identity other)) = .acquired))
     "a fresh occurrence could not consume the rolled-back grant"
   for held in [handle, other] do
-    let some saved ← managed.read held.key held.dispatch
+    let some saved ← managed.read held
       | throw (IO.userError "a managed execution is missing after retry")
     require (decide (saved.identity = identity held) && saved.quiescence.isNone)
       "retry changed a physical identity or recorded spurious quiescence"
-    require (decide ((← managed.claim held.key held.dispatch (identity held)) = .alreadyClaimed))
+    require (decide ((← managed.claim held (identity held)) = .alreadyClaimed))
       "replaying the exact occurrence consumed another permission"
     requireProtected store held
   let witness ← IO.mkRef none
@@ -148,13 +148,13 @@ private def settle (sqlite db : System.FilePath) : IO Unit := do
   let receipt := evidence (identity handle)
   let newer ← grant store handle.key 3 (some handle.dispatch.assignment)
   let wrongDispatch : Held := { handle with dispatch := { handle.dispatch with descriptor := "changed" } }
-  require ((← managed.read wrongDispatch.key wrongDispatch.dispatch).isNone)
+  require ((← managed.read wrongDispatch).isNone)
     "the managed journal disclosed a proof for a changed dispatch"
-  require (!(← managed.recordQuiet wrongDispatch.key wrongDispatch.dispatch receipt))
+  require (!(← managed.recordQuiet wrongDispatch receipt))
     "the managed journal accepted a proof for a changed dispatch"
-  require (!(← managed.recordQuiet handle.key handle.dispatch { receipt with evidence := "another proof" }))
+  require (!(← managed.recordQuiet handle { receipt with evidence := "another proof" }))
     "a conflicting evidence reference replaced an immutable receipt"
-  require (← managed.recordQuiet handle.key handle.dispatch receipt) "exact receipt retry failed"
+  require (← managed.recordQuiet handle receipt) "exact receipt retry failed"
   let worker ← openManagedWorker store journal
     (boundary fun _ => throw (IO.userError "recovery unnecessarily repeated the boundary observation"))
   require (decide ((← worker.bind handle) = .bound)) "the old quiescent hold failed to rebind after replacement"
@@ -189,15 +189,15 @@ private def seedCold (sqlite db : System.FilePath) : IO Unit := do
   let journal ← openSQLite sqlite db
   let some managed := journal.managed | throw (IO.userError "expected a managed journal")
   let take := fun (handle : Held) (execution : ExecutionIdentity) => do
-    require (decide ((← managed.claim handle.key handle.dispatch execution) = .acquired))
+    require (decide ((← managed.claim handle execution) = .acquired))
       "could not claim the exact cold recovery fixture"
 
   let retiredAndReleased ← grant store ⟨6, 1⟩ 26
   let releasedIdentity := identity retiredAndReleased
   take retiredAndReleased releasedIdentity
-  require (decide ((← journal.retire retiredAndReleased.key retiredAndReleased.dispatch) = .claimed))
+  require (decide ((← journal.retire retiredAndReleased) = .claimed))
     "could not retire the fixture released before cold recovery"
-  require (← managed.recordQuiet retiredAndReleased.key retiredAndReleased.dispatch (evidence releasedIdentity))
+  require (← managed.recordQuiet retiredAndReleased (evidence releasedIdentity))
     "fixture release had no proof"
   require (← store.release retiredAndReleased.key retiredAndReleased.dispatch.assignment)
     "fixture was not released"
@@ -209,19 +209,19 @@ private def seedCold (sqlite db : System.FilePath) : IO Unit := do
   take authorized (identity authorized)
   let retired ← grant store ⟨3, 1⟩ 23
   take retired (identity retired)
-  require (decide ((← journal.retire retired.key retired.dispatch) = .claimed))
+  require (decide ((← journal.retire retired) = .claimed))
     "could not request retirement of a current claimed launch"
   let foreign ← grant store ⟨4, 1⟩ 24
   take foreign { identity authorized with boundary := "other scope" }
   let legacy ← grant store ⟨5, 1⟩ 25
-  require (decide ((← journal.claim legacy.key legacy.dispatch) = .acquired))
+  require (decide ((← journal.claim legacy) = .acquired))
     "ordinary fixture had no claim"
   let resolved ← grant store ⟨7, 1⟩ 27
   take resolved (identity resolved)
   let .committed ← store.resolve resolved.key resolved.dispatch.claimant resolved.dispatch.assignment .failed
     | throw (IO.userError "fixture did not resolve while still holding a slot")
   let unused ← grant store ⟨8, 1⟩ 28
-  require (decide ((← journal.retire unused.key unused.dispatch) = .unused))
+  require (decide ((← journal.retire unused) = .unused))
     "unused fixture could not retire"
 
 private def recoverCold (sqlite db : System.FilePath) (retry : Bool) : IO Unit := do
@@ -245,7 +245,7 @@ private def recoverCold (sqlite db : System.FilePath) (retry : Bool) : IO Unit :
     discard <| checkSweep sweep 3 23 (.settled true)
     discard <| checkSweep sweep 7 27 (.settled true)
   let authorized ← checkSweep sweep 2 22 .busy
-  require (decide ((← journal.read authorized.key authorized.dispatch) = .claimed))
+  require (decide ((← journal.read authorized) = .claimed))
     "the sweep retired a current claim without a request to retire"
   let some current ← store.dispatch oldKey | throw (IO.userError "recovery lost the replacement dispatch")
   require (current.operation == 21) "recovery modified the replacement"
@@ -270,7 +270,7 @@ private def recoverPaged (sqlite db : System.FilePath) : IO Unit := do
   let some managed := journal.managed | throw (IO.userError "expected a managed journal")
   let #[old] ← managed.unsettled scope { after := none, limit := some 1 }
     | throw (IO.userError "expected the superseded claim on the first page")
-  let original : Held := ⟨old.key, old.dispatch⟩
+  let original := old.handle
   let successor ← load store
   require (old.key == oldKey && old.dispatch.operation == 20 && successor.dispatch.operation == 21)
     "wrong original or successor on the protected ledger"
@@ -279,9 +279,9 @@ private def recoverPaged (sqlite db : System.FilePath) : IO Unit := do
   let replay := fun (observed : String) => do
     let delayed := { managed with
       unsettled := fun _ _ => pure #[{old with occurrence := observed}]
-      retireUnsettled := fun key dispatch execution => do
+      retireUnsettled := fun h execution => do
         attempts.modify (· + 1)
-        managed.retireUnsettled key dispatch execution }
+        managed.retireUnsettled h execution }
     let stale ← openManagedWorker store { journal with managed := some delayed } executor
     let checked := stale.withLaunchCheck check
     let (_, answers) ← checked.reconcileManagedPage none 1
@@ -323,17 +323,17 @@ private def recoverPaged (sqlite db : System.FilePath) : IO Unit := do
   let #[(winner, _)] := releases
     | throw (IO.userError "two workers did not settle the recovered hold exactly once")
   require (winner.dispatch == original.dispatch) "recovery released a different assignment"
-  let some prior ← managed.read old.key old.dispatch | throw (IO.userError "missing retained evidence")
+  let some prior ← managed.read old.handle | throw (IO.userError "missing retained evidence")
   require (decide (prior.identity = identity original) &&
       prior.quiescence == some (evidence (identity original)).evidence)
     "the recovered hold lost its exact closure observation"
   let late ← checkSweep (← replay old.occurrence) 1 20 (.settled false)
-  let some kept ← managed.read old.key old.dispatch | throw (IO.userError "late retry erased the receipt")
+  let some kept ← managed.read old.handle | throw (IO.userError "late retry erased the receipt")
   require (late.dispatch == original.dispatch && (← attempts.get) == 1 &&
       decide (prior.identity = kept.identity) && prior.quiescence == kept.quiescence &&
       !(← store.held).contains (old.key, old.dispatch.assignment))
     "late retry changed the original settlement"
-  require (decide ((← journal.read current.key current.dispatch) = .claimed))
+  require (decide ((← journal.read current) = .claimed))
     "the sweeps retired an unretired current claim"
   require ((← store.held).contains (current.key, current.dispatch.assignment))
     "the sweeps released an unretired current claim"
@@ -356,31 +356,31 @@ private def separateLedgers (sqlite db : System.FilePath) : IO Unit := do
   let some evidenceManaged := evidenceJournal.managed | throw (IO.userError "missing evidenced managed journal")
   let ordinaryIdentity := identity handle
   let evidencedIdentity : ExecutionIdentity := { ordinaryIdentity with boundary := "evidenced scope" }
-  require (decide ((← managed.claim handle.key handle.dispatch ordinaryIdentity) = .acquired))
+  require (decide ((← managed.claim handle ordinaryIdentity) = .acquired))
     "could not claim ordinary fixture"
-  require ((← evidenceManaged.read matching.key matching.dispatch).isNone)
+  require ((← evidenceManaged.read matching).isNone)
     "evidence journal borrowed an ordinary claim"
-  require (decide ((← evidenceManaged.claim matching.key matching.dispatch evidencedIdentity) = .acquired))
+  require (decide ((← evidenceManaged.claim matching evidencedIdentity) = .acquired))
     "evidenced claim conflicted with the matching ordinary grant"
   let .committed ← evidenced.resolve matching.key matching.dispatch.claimant matching.dispatch.assignment .failed
     | throw (IO.userError "could not resolve exact evidence fixture")
-  require (← evidenceManaged.retireUnsettled matching.key matching.dispatch evidencedIdentity)
+  require (← evidenceManaged.retireUnsettled matching evidencedIdentity)
     "evidence journal did not retire its own finished dispatch"
   requireProtected evidenced matching
-  require (!(← managed.retireUnsettled handle.key handle.dispatch ordinaryIdentity))
+  require (!(← managed.retireUnsettled handle ordinaryIdentity))
     "ordinary journal saw the evidence ledger's resolution"
-  require (← evidenceManaged.recordQuiet matching.key matching.dispatch (evidence evidencedIdentity))
+  require (← evidenceManaged.recordQuiet matching (evidence evidencedIdentity))
     "evidenced quiescence was not retained"
   require (← evidenced.release matching.key matching.dispatch.assignment)
     "evidenced release failed"
   require (!(← evidenced.release matching.key matching.dispatch.assignment))
     "evidenced release replay freed capacity twice"
   let unused ← grant evidenced ⟨2, 1⟩ 2
-  let .unused ← evidenceJournal.retire unused.key unused.dispatch
+  let .unused ← evidenceJournal.retire unused
     | throw (IO.userError "unused retirement failed")
   require (← evidenced.release unused.key unused.dispatch.assignment) "unused release failed"
   let direct ← grant evidenced ⟨3, 1⟩ 3
-  let .acquired ← evidenceJournal.claim direct.key direct.dispatch
+  let .acquired ← evidenceJournal.claim direct
     | throw (IO.userError "direct claim failed")
   -- This direct claimant did no physical work.
   require (← evidenced.release direct.key direct.dispatch.assignment) "direct release failed"
@@ -426,7 +426,7 @@ private def exactLaunch (sqlite directory : System.FilePath) : IO Unit := do
   for dispatch in altered do
     let wrong : Held := ⟨h.key, dispatch⟩
     require (identity wrong == identity h) "expected an occurrence collision"
-    let .refused ← claims.claim h.key dispatch (identity wrong)
+    let .refused ← claims.claim ⟨h.key, dispatch⟩ (identity wrong)
       | throw (IO.userError "journal accepted the wrong dispatch")
     let .unavailable ← worker.bind wrong | throw (IO.userError "bound an unrecorded dispatch")
   let .bound ← worker.bind h | throw (IO.userError "valid handle refused")
@@ -460,22 +460,22 @@ private def pendingRevoke (sqlite directory : System.FilePath) (rollback : Bool)
     cmd := sqlite.toString
     args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString,
       s!"VACUUM INTO '{escaped}';"] }
-  let .acquired ← managed.claim h.key h.dispatch (identity h)
+  let .acquired ← managed.claim h (identity h)
     | throw (IO.userError "missing external claim")
   let some .pending ← worker.revoke h | throw (IO.userError "expected deferred revoke")
-  let .retiredClaimed ← journal.read h.key h.dispatch | throw (IO.userError "not retired")
+  let .retiredClaimed ← journal.read h | throw (IO.userError "not retired")
   if rollback then IO.FS.rename snapshot db
   let reopened ← ReservedSQLite.openStore sqlite db "revoke" 1
   require (reopened.lineage.map (·.identity) == some pin && (← load reopened) == h &&
     (← reopened.held) == #[(h.key, h.dispatch.assignment)]) "changed ledger pin, dispatch or charge"
   let before := if rollback then Permission.unrecorded else .retiredClaimed
-  require (decide ((← journal.read h.key h.dispatch) = before)) "unexpected permission before retry"
+  require (decide ((← journal.read h) = before)) "unexpected permission before retry"
   let some pre ← worker.observe h | throw (IO.userError "missing entry")
   require (pre.phase == .pending && pre.reply.isNone) "pending cache changed"
   let result ← worker.start h
   let some post ← worker.observe h | throw (IO.userError "missing observation")
   let after := if rollback then Permission.claimed else .retiredClaimed
-  require (decide ((← journal.read h.key h.dispatch) = after)) "unexpected permission after retry"
+  require (decide ((← journal.read h) = after)) "unexpected permission after retry"
   if rollback then
     let .started := result | throw (IO.userError "expected fresh start after rollback")
     require (post.phase == .active) "expected active"

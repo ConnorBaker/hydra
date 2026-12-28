@@ -51,7 +51,7 @@ def encodeHandle (handle : DispatchHandle) : ByteArray :=
 
 /-- Check the exact typed dispatch fields and bounded descriptor. -/
 def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
-  Strict.checkPrefixRequired bytes 6 (Array.replicate 6 .text) (some maxDispatchBytes) "worker control"
+  Strict.checkPrefixRequired bytes 6 (ProtoSchema.denseKinds HeldDispatch.schema) (some maxDispatchBytes) "worker control"
   let wire ← HeldDispatch.decode bytes
   unless validDescriptor wire.profile do
     throw "invalid worker dispatch descriptor size"

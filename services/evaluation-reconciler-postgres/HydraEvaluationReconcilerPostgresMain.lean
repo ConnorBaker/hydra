@@ -36,7 +36,7 @@ private def retryQuiescence (directory : System.FilePath) (id : JournalAuthority
     OptionT.lift <| claim.confirmed directory
   return confirmed.getD false
 
-private def hooks : RunnerHooks Evaluator.Grpc.Start.Error where
+private def hooks : RunnerHooks Hydra.Transport.Grpc.CallError where
   validHost := Hydra.Transport.Grpc.validClientHost
   defaultMaxBytes := Hydra.Evaluator.Grpc.maxReportBytes
   executionDecoder := IetsInventoryProfile.executionDecoder

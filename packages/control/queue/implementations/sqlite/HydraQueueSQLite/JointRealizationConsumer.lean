@@ -53,7 +53,7 @@ public structure Binding where
   item : RealizationHandoff.SelectedIntent
   key : Key
   offer : LiveAdmission.Placement UInt64 UInt64 String
-  authority : ReservedEvidenceStore UInt64 UInt64 String ByteArray
+  authority : ReservedStore (Decision := Evidenced.Decision ByteArray)
 
 private def Config.selection (c : Config) : IO (String × RealizationHandoff.SelectedIntent × Key × String) := do
   let (id, expected, actual) ← DurableQueue.Pins.readBound c.sqlite c.registrations c.ledger c.pool c.resourceLimits

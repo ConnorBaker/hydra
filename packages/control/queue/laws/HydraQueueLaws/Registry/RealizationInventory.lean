@@ -77,19 +77,12 @@ public scoped instance : LawfulMonad IO := inferInstance
 /-- A successful traversal preserves the input position of every returned row. -/
 public theorem mapped {α β : Type} {f : α → IO β} {xs : Array α} {ys : Array β} (h : xs.mapM f s = .ok ys t) :
     List.Forall₂ (fun x y => ∃ a b, f x a = .ok y b) xs.toList ys.toList := by
-  let R (x : α) (y : β) := ∃ a b, f x a = .ok y b
-  let inv : Std.WP.Invariant α (Array β) (World → Prop) := fun pref _ acc _ => List.Forall₂ R pref acc.toList
-  have ht := Spec.array_mapM (m := IO) (Pred := World → Prop) (EPosts := IO.Error → World → Prop)
-    (xs := xs) (f := f) (eposts := fun _ _ => True) inv fun pref _ _ _ ys => by
-      refine Triple.intro fun u hu => ?_; rw [EIO.wp_apply_eq]
-      cases hf : f _ u with
-      | error _ _ => trivial
-      | ok y v =>
-        have append {l₁ l₂ r₁ r₂} (h₁ : List.Forall₂ R l₁ r₁) (h₂ : List.Forall₂ R l₂ r₂) :
-            List.Forall₂ R (l₁ ++ l₂) (r₁ ++ r₂) := by
-          induction h₁ with | nil => exact h₂ | cons ha _ ih => exact .cons ha ih
-        simpa [inv] using append hu (.cons ⟨u, v, hf⟩ .nil)
-  have hwp := ht.le_wp s List.Forall₂.nil; rwa [EIO.wp_apply_eq, h] at hwp
+  have trace := (Array.mapM_ok_iff (f := f) (step := fun x u y v => f x u = .ok y v)
+    (fun _ _ _ _ => Iff.rfl)).mp h
+  clear h; generalize xs.toList = input, ys.toList = output at *
+  induction trace with
+  | nil => exact .nil
+  | cons head _ ih => exact .cons ⟨_, _, head⟩ ih
 
 end
 end Hydra.Controller.RealizationInventory

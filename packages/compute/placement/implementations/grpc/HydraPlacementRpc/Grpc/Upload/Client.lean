@@ -6,6 +6,8 @@ import HydraFoundation.Hex
 /-! SnapshotUpload caller. Each append packs complete requests up to the
 message bound. Only the current page is buffered. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 public section
 
 namespace Hydra.Scheduler.Grpc.Upload
@@ -17,17 +19,16 @@ def service := "hydra.scheduler.v1.SnapshotUpload"
 
 namespace Client
 
-def decodeAck (payload : ByteArray) : Except PlanError UploadAck :=
-  let text := (Proto.Wire.WireType.lengthDelimited, true)
-  (Grpc.checkFields payload #[text, text, text, text] *> UploadAck.decode payload).mapError
-    .invalidReply
+def decodeAck (payload : ByteArray) : Except CallError UploadAck :=
+  (Grpc.checkFields payload (Hydra.Transport.Proto.ProtoSchema.denseKinds UploadAck.schema) *>
+    UploadAck.decode payload).mapError .invalidReply
 
 def ack (method : String) (bytes : ByteArray) : Read.UploadM UploadAck := do
   let payload ← Read.callMethod method bytes
   MonadExcept.ofExcept (decodeAck payload)
 
 def check (wire : UploadAck) (token : String) (snapshot : Snapshot) (offset total : Nat) :
-    Except PlanError Unit :=
+    Except CallError Unit :=
   (Response.checkAck wire token snapshot.id offset total).mapError .invalidReply
 
 /-- A 32-byte handle represented as lowercase hexadecimal. -/
@@ -70,11 +71,11 @@ def sendPagesM : Read.UploadM Unit := fun env =>
   send 0 0 (overhead env.token 0) ByteArray.empty env.snapshot.requests.size env
 
 def sendPages (call : Read.Call) (limits : Limits) (token : String) (snapshot : Snapshot) :
-    IO (Except PlanError Unit) :=
+    IO (Except CallError Unit) :=
   (sendPagesM { call, limits, token, snapshot }).run
 
 def finishExtent (closed : UploadAck) (token : String) (snapshot : Snapshot) :
-    Except PlanError { extent : Nat // extent ≤ snapshot.requests.size } := do
+    Except CallError { extent : Nat // extent ≤ snapshot.requests.size } := do
   let some extent := closed.total.toNat? | throw (.invalidReply "invalid placement result extent")
   if h : extent ≤ snapshot.requests.size then
     check closed token snapshot 0 extent
@@ -102,7 +103,7 @@ theorem Opened.shape {snapshot : Snapshot} (opened : Opened snapshot) :
   rw [← opened.token_eq]
   exact opened.token.property
 
-def acceptBegin (snapshot : Snapshot) (wire : UploadAck) : Except PlanError (Opened snapshot) :=
+def acceptBegin (snapshot : Snapshot) (wire : UploadAck) : Except CallError (Opened snapshot) :=
   if good : Hydra.Hex.isLowerHex (2 * 32) wire.upload_id = true then
     match confirmed : check wire wire.upload_id snapshot 0 snapshot.requests.size with
     | .error cause => .error cause
@@ -118,7 +119,7 @@ private def exchangeM {snapshot : Snapshot} (opened : Opened snapshot) :
   fun env => ExceptT.mk (Read.readPlan env.call opened.token.val snapshot extent.val)
 
 def exchange (call : Read.Call) (limits : Limits) {snapshot : Snapshot} (opened : Opened snapshot) :
-    IO (Except PlanError Snapshot.Plan) :=
+    IO (Except CallError Snapshot.Plan) :=
   (exchangeM opened { call, limits, token := opened.token.val, snapshot }).run
 
 def header (snapshot : Snapshot) : UploadHeader :=
@@ -132,7 +133,7 @@ private def release (call : Read.Call) {snapshot : Snapshot} (opened : Opened sn
 /-- Ordinary Release errors are discarded. A thrown IO exception still
 propagates as in the underlying unary adapter. -/
 def run (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits) :
-    IO (Except PlanError Snapshot.Plan) := ExceptT.run do
+    IO (Except CallError Snapshot.Plan) := ExceptT.run do
   MonadExcept.ofExcept ((Snapshot.validate snapshot ⟨snapshot.id, #[]⟩).mapError .invalidRequest)
   let env : Read.UploadEnv := { call := endpoint deadline, limits, snapshot }
   let wire ← ack "Begin" (header snapshot).encode env
@@ -202,7 +203,7 @@ def openSessionEndpoint (endpoint : Hydra.Transport.Grpc.Endpoint) (limits : Lim
 end Client
 
 private def runChecked (endpoint : Client.Endpoint) (deadline : Nat) (snapshot : Snapshot)
-    (limits : Limits) : IO (Except PlanError Snapshot.Plan) :=
+    (limits : Limits) : IO (Except CallError Snapshot.Plan) :=
   if Client.finishBytes snapshot.requests.size > limits.requestBytes then
     pure (.error (.invalidRequest (Client.finishRefusal snapshot)))
   else
@@ -212,7 +213,7 @@ private def runChecked (endpoint : Client.Endpoint) (deadline : Nat) (snapshot :
 endpoint. Reject a Finish that cannot fit before opening an upload. Yield a plan
 only after validating the complete returned placement against the retained snapshot. -/
 def planWithEndpointBefore (endpoint : Client.Endpoint) (deadline : Nat) (snapshot : Snapshot)
-    (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+    (limits : Limits := .default) : IO (Except CallError Snapshot.Plan) :=
   runChecked endpoint deadline snapshot limits
 
 /-- Submit a logical snapshot in bounded contiguous request pages. Reject a
@@ -221,13 +222,13 @@ connection. Release can shorten the common deadline to 250 ms from
 cleanup start. Yield a plan only after
 validating the complete returned placement against the retained snapshot. -/
 def planBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
-    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except CallError Snapshot.Plan) :=
   planWithEndpointBefore (Client.defaultEndpoint host address limits) deadline snapshot limits
 
 /-- Ask the server to pack Read pages within the local response ceiling.
 The hint itself counts against the request ceiling. No call is retried. -/
 def planWithReadBudgetBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
-    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except CallError Snapshot.Plan) :=
   planWithEndpointBefore
     (fun untilMs => Client.withReadBudget limits (Client.defaultEndpoint host address limits untilMs))
     deadline snapshot limits
@@ -238,7 +239,7 @@ session to that connected address before `deadline`. -/
 def planWithReadBudgetEndpointBefore (endpoint : Hydra.Transport.Grpc.Endpoint)
     (deadline : Nat) (snapshot : Snapshot) (limits : Limits := .default)
     (resolve : Hydra.Transport.Grpc.AddressResolver := Hydra.Transport.Grpc.systemResolve) :
-    IO (Except PlanError Snapshot.Plan) := do
+    IO (Except CallError Snapshot.Plan) := do
   let sessionEndpoint ← Client.openSessionEndpoint endpoint limits resolve
   planWithEndpointBefore
     (fun untilMs => Client.withReadBudget limits (sessionEndpoint untilMs))
@@ -267,7 +268,7 @@ route all connections to one registration with the original upload still
 live. Reusing the configured address alone cannot establish that premise.
 A refusal, malformed reply or failed Read still ends the exchange. -/
 def planWithFinishRetryBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
-    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except CallError Snapshot.Plan) :=
   planWithEndpointBefore (Client.retryFinish (Client.defaultEndpoint host address limits))
     deadline snapshot limits
 

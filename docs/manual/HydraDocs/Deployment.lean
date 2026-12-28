@@ -271,7 +271,7 @@ Decoded PostgreSQL route transactions linearize to the sequential ledger, fencin
 tag := "replicated-controllers-deployment"
 %%%
 
-:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, worker-settlement-quiescence") (lean := "Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.recover, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.first, Hydra.Controller.NamedRealizationConsumer.Dispatch.joint_transaction_and_eventual_dispatch")
+:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, worker-settlement-quiescence") (lean := "Hydra.GrantProposal.Recorded.Issued.recover, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.first, Hydra.Controller.NamedRealizationConsumer.Dispatch.joint_transaction_and_eventual_dispatch")
 Each claim records a durable dispatch obligation recoverable before first send, preserving its winning assignment and scope through retries; joint SQL transactions commit grant, slot, and charge vector together and achieve eventual dispatch under fair retry.
 :::
 

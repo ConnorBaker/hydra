@@ -28,7 +28,7 @@ local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
 
 variable {h : DispatchHandle} {client : Client} {grant : Grant} {worker : Native}
     {s t : World} {released : Bool}
-    {read : Key → IO (Evidenced.Observation ByteArray)} {nix : System.FilePath}
+    {read : Key → IO (Completion.Observation (Evidenced.Decision ByteArray))} {nix : System.FilePath}
 
 
 section

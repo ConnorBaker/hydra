@@ -9,6 +9,7 @@ import HydraSqlApi.Identifier
 import HydraSqlApi.Reply
 import HydraFoundation.Config
 import HydraFoundation.Distinct
+public import HydraFoundation.KeysetScan
 import Std.Data.HashSet.Basic
 
 /-! One local SQLite authority for a finite vector of named limits.
@@ -238,9 +239,9 @@ public def validateLimits (pool : String) (limits : Array Limit) : Except String
 /-- Check the original exact hold and read its generation's winner in
 one snapshot, including after the winner's own release. The immutable
 comparison inputs are checked separately by exact grant receipt lookup. -/
-public def winnerWhileHeldUsing (execute : String → IO String) (key : Key)
-    (held : GrantRecovery.Dispatch UInt64 UInt64 String) :
+public def winnerWhileHeldUsing (execute : String → IO String) (h : Agent.Control.DispatchHandle) :
     IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) := do
+  let ⟨key, held⟩ := h
   let descriptor ← Sql.encodeDispatchDescriptor held.descriptor
   let answer ← execute s!"SELECT COALESCE((
       SELECT {SQLiteHistory.dispatchProjection "w."} FROM {tablePrefix}_grants AS g
@@ -253,10 +254,9 @@ public def winnerWhileHeldUsing (execute : String → IO String) (key : Key)
     ), 'none');"
   Sql.parseDispatch answer
 
-public def winnerWhileHeld (executable database : System.FilePath) (key : Key)
-    (held : GrantRecovery.Dispatch UInt64 UInt64 String) :
-    IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) :=
-  winnerWhileHeldUsing (fun sql => query executable database sql) key held
+public def winnerWhileHeld (executable database : System.FilePath) :
+    Agent.Control.DispatchHandle → IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) :=
+  winnerWhileHeldUsing (fun sql => query executable database sql)
 
 /-- Read the winning realization after success, including after slot release.
 The original history and active worker scope must match in the same snapshot.
@@ -319,16 +319,15 @@ public def RecordedGrant.anchor (grant : RecordedGrant) : String :=
 private def tuple (key : Key) (operation : UInt64) : String :=
   s!"({(toString key.request).length}, '{key.request}', {(toString key.generation).length}, '{key.generation}', {(toString operation).length}, '{operation}')"
 
-private def decodeAnchor (anchor : String) : IO (Key × UInt64) := do
+private def decodeAnchor (anchor : String) : Except String (Key × UInt64) := do
   let [request, generation, operation] := anchor.splitOn ":"
-    | throw (IO.userError "malformed named reservation inventory anchor")
-  let key : Key := ⟨← Sql.decodeUInt64 request, ← Sql.decodeUInt64 generation⟩
-  let operation ← Sql.decodeUInt64 operation
-  return (key, operation)
+    | throw "malformed named reservation inventory anchor"
+  return (⟨← Hydra.Sql.decodeUInt64Pure request, ← Hydra.Sql.decodeUInt64Pure generation⟩,
+    ← Hydra.Sql.decodeUInt64Pure operation)
 
 public def afterCondition (after : Option String) : IO String := do
   let some anchor := after | return ""
-  let (key, operation) ← decodeAnchor anchor
+  let (key, operation) ← IO.ofExcept (decodeAnchor anchor)
   return s!"AND (length(request_id), request_id, length(generation), generation, length(operation), operation) > {tuple key operation}"
 
 public def decodeRecordedGrant (line : String) : IO RecordedGrant := do
@@ -407,19 +406,13 @@ public def lastRequest (execute : String → IO String) (condition : String)
 public def grantRound (minimum maximum : UInt64) (after : Option String)
     (latest : IO (Option UInt64)) (page : UInt64 → Option String → IO (Array RecordedGrant)) :
     IO (Array RecordedGrant × Option String) := do
-  let read := fun through anchor => do
-    let rows ← page through anchor
-    return (rows, rows.back?.map fun last => (Lean.toJson (⟨last.anchor, through⟩ : Round)).compress)
-  if let some encoded := after then
+  Hydra.Semantics.KeysetScan.readRound after (fun encoded => do
     let round : Round ← IO.ofExcept (Json.parse encoded >>= fromJson?)
-    let (key, _) ← decodeAnchor round.after
+    let (key, _) ← IO.ofExcept (decodeAnchor round.after)
     unless minimum ≤ key.request && key.request ≤ round.through && round.through ≤ maximum do
       throw (IO.userError "grant scan marker outside its request range")
-    let page ← read round.through (some round.after)
-    unless page.1.isEmpty do return page
-  let some through ← latest | return (#[], none)
-  if through < minimum then return (#[], none)
-  read through none
+    return (round.through, round.after)) latest page
+    (fun through last => (Lean.toJson (⟨last.anchor, through⟩ : Round)).compress) minimum
 
 /-- Visit charged grants through the highest held request seen at the start
 of a round. Wrap on an empty suffix even if the previous boundary disappeared.

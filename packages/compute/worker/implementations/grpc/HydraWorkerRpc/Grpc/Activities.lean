@@ -11,6 +11,7 @@ public section
 
 namespace Hydra.Agent.Grpc.Activities
 
+open Hydra.Agent.Control (DispatchHandle)
 open hydra_activities_v1 (ActivityQuery ActivityReply)
 
 /-- A request for observations of the exact successful dispatch. -/

@@ -29,8 +29,8 @@ private def projectionOrder : IO Unit := do
     completion := fun _ => pure (.terminal .cancelled)
     byInvocation := BuildNotifications.decodeRegistration fun _ =>
       pure (some ((toJson scope).compress.toUTF8, ⟨ByteArray.empty, ⟨#[255]⟩, ⟨2, 4⟩⟩)) }
-  for status in [Hydra.Completion.ObservationOf.pending, .unknown] do
-    let waiting := {source with
+  for status in ([.pending, .unknown] : List (Hydra.Completion.Observation Hydra.Completion.Outcome)) do
+    let waiting : BuildNotifications.Source := {source with
       completion := fun _ => pure status
       byInvocation := fun _ => throw (IO.userError "read registration before terminal completion")}
     let .none ← waiting.project #[scope] intent key | throw (IO.userError "projected unfinished build")
@@ -45,7 +45,8 @@ private def projectionOrder : IO Unit := do
 -- selected intent and registration fixed while projecting both decisions.
 private def copiedAssignment : IO Unit := do
   let key : Hydra.Completion.Key := ⟨0, 0⟩
-  let pending := ((Hydra.Completion.Authorized.State.empty.reserve key).assign key none).2
+  let pending : Hydra.Completion.Authorized.State :=
+    ((Hydra.Completion.Authorized.State.empty.reserve key).assign key none).2
   let intent : RealizationHandoff.SelectedIntent := ⟨⟨⟨2, 3⟩, ["job"], "out"⟩, 0, "drv".toUTF8⟩
   let run : JobsetRunRegistry.Run ByteArray ByteArray :=
     ⟨"false".toUTF8, (toJson binding).compress.toUTF8, intent.origin.attempt⟩

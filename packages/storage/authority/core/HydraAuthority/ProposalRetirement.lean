@@ -151,7 +151,7 @@ private theorem lookup_missing (state : S) (call : Call) :
     lookup state call = none ↔ state.decisions (address call) = none := by
   have haddr : (call.key, call.operation) = address call := rfl
   unfold lookup State.retirements State.authority State.completionSlice
-  dsimp only [GrantRecovery.State.lookupGrantReceipt, GrantRecovery.StateOf.lookupGrantReceipt]
+  dsimp only [GrantRecovery.State.lookupGrantReceipt]
   rw [haddr]
   cases state.decisions (address call) with
   | none => simp
@@ -310,9 +310,9 @@ private theorem submit_authority_of_not_retired (state : S) (call : Call)
         (state.authority.completion.grant call.key call.operation call.request).2.records other =
           state.authority.completion.records other := by
       cases existing : state.authority.completion.records (call.key, call.operation) with
-      | none => simp [GrantRecovery.StateOf.grant, GrantRecovery.StateOf.remember, existing,
+      | none => simp [GrantRecovery.State.grant, GrantRecovery.State.remember, existing,
           updateKey, show other ≠ (call.key, call.operation) from distinct]
-      | some _ => simp [GrantRecovery.StateOf.grant, existing]
+      | some _ => simp [GrantRecovery.State.grant, existing]
     dsimp only [nextAuth, ReservedGrant.State.reserveGrant]
     split
     · rfl

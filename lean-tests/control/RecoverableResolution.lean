@@ -54,9 +54,9 @@ private def runReplacement (store peer : RecoverableStore) : IO Unit := do
   for k in [hiddenKey, overtaken] do
     store.reserve k
     let .recorded (.granted 0) ← store.grant k 1 offer | throw (IO.userError "initial grant")
-  let work := fun (_ : Key) (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) =>
-    pure (some dispatch.descriptor)
-  let classify := fun (_ : Key) (_ : GrantRecovery.Dispatch UInt64 UInt64 String) (value : String) =>
+  let work := fun (handle : Hydra.Agent.Control.DispatchHandle) =>
+    pure (some handle.descriptor)
+  let classify := fun (_ : Hydra.Agent.Control.DispatchHandle) (value : String) =>
     pure (if value = offer.descriptor then some Outcome.succeeded else none)
   let interrupted := Hydra.Controller.DecisionRecovery.Guarded.interruptAfterCommit
     store peer 2 replacement (IO.userError "lost after refused replacement")
@@ -65,9 +65,9 @@ private def runReplacement (store peer : RecoverableStore) : IO Unit := do
       Hydra.Controller.Recoverable.runClassified interrupted hiddenKey work classify
     | throw (IO.userError "did not lose the classified commit after replacement refusal")
   let ⟨.resolutionAttempted ⟨1, 7, 0, "build"⟩ "build" (.ok .stale), .succeeded⟩ ←
-      Hydra.Controller.Recoverable.runClassified interrupted overtaken work (fun k w e => do
-        let outcome ← classify k w e
-        let .recorded (.granted 1) ← peer.grant k 2 replacement
+      Hydra.Controller.Recoverable.runClassified interrupted overtaken work (fun handle e => do
+        let outcome ← classify handle e
+        let .recorded (.granted 1) ← peer.grant handle.key 2 replacement
           | throw (IO.userError "replacement failed before commit")
         return outcome)
     | throw (IO.userError "replaced proposal was not stale")
@@ -485,9 +485,8 @@ private def seedPeers (store peer : Store) (selectSide : Rival → Rival → Riv
 private def comparePeers (sqlite postgres : Store) : IO Unit := do
   let observe := fun (store : Store) (n : UInt64) (test : Rival) => do
     let actual ← retryAfterRestart store (generation n) .succeeded .failed
-    let expected := match test.winner with
-      | .succeeded => (ObservationOf.terminal .succeeded, ResolveResult.alreadyCommitted,
-          ResolveResult.conflict, ObservationOf.terminal .succeeded)
+    let expected : Observation × ResolveResult × ResolveResult × Observation := match test.winner with
+      | .succeeded => (.terminal .succeeded, .alreadyCommitted, .conflict, .terminal .succeeded)
       | .failed => (.terminal .failed, .conflict, .alreadyCommitted, .terminal .failed)
       | .cancelled => (.terminal .cancelled, .conflict, .conflict, .terminal .cancelled)
     let decision := PeerRestart.retained .succeeded test.applied (some test.proposal)
@@ -520,7 +519,7 @@ private def compareBasic (sqlite postgres : Store) : IO Unit := do
     let first ← retryAfterRestart sqlite k .succeeded .failed
     let second ← retryAfterRestart postgres k .succeeded .failed
     unless first == second do throw (IO.userError "backend changed the restart observations")
-    let before := if n == 2 then ObservationOf.pending else .terminal .succeeded
+    let before : Observation := if n == 2 then .pending else .terminal .succeeded
     let receipt := if n == 2 then ResolveResult.committed else .alreadyCommitted
     let decision := PeerRestart.retained .succeeded (n == 1) (if n == 3 then some .succeeded else none)
     unless first == (before, receipt, .conflict, .terminal .succeeded) &&

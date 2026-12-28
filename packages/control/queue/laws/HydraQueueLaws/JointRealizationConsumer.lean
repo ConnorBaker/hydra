@@ -3,7 +3,7 @@ module
 public import HydraQueue.JointRealizationConsumer
 public import HydraWorker.Protocol.WorkerControl.Joint
 import all HydraWorker.Protocol.WorkerControl.Joint
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 public import HydraFoundationProof.WP
 import all HydraQueue.JointRealizationConsumer
 

@@ -95,7 +95,7 @@ private def selected (reader : ScheduledObservation.Reader) (key : Key) :
   let offer ← Early.validateOffer r.config reader.rule item
   return (item, ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩)
 
-private def readNamedResult (handle : Agent.NativeResult.Dispatch) (bytes : ByteArray) :
+private def readNamedResult (handle : Agent.Control.DispatchHandle) (bytes : ByteArray) :
     Option (Agent.NativeResult.Receipt handle .named) :=
   Agent.NativeResult.read handle bytes .named
 
@@ -261,7 +261,7 @@ private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
       throw (IO.userError "changed scheduled output")
     let some receipt ← ManagedObservation.readResult readNamedResult
         reader.results item call q.assignment | return none
-    return NamedResult.recorded q (ManagedObservation.dispatch call q.assignment) receipt.result.evidence none
+    return NamedResult.recorded q (call.handle q.assignment) receipt.result.evidence none
 
 -- A grouped read has no admission or repair capability. In particular
 -- both destination checks run through the same read-only client.
@@ -408,7 +408,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     let endpoint ← receiver
     let directory ← endpoint.journalDirectory
     let r ← result
-    let winningHandle := ManagedObservation.dispatch r.grant.row.call r.grant.row.assignment
+    let winningHandle := r.grant.row.call.handle r.grant.row.assignment
     return {
       deadlineMs := endpoint.deadlineMs
       read receipt producer intent q seen deadline := do
@@ -432,7 +432,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
       unless matchesQuery q do
         throw (IO.userError "changed grouped result request")
       let some r := result | throw (IO.userError "missing grouped result")
-      let handle := ManagedObservation.dispatch r.grant.row.call r.grant.row.assignment
+      let handle := r.grant.row.call.handle r.grant.row.assignment
       let some accepted := NamedResult.recorded q handle r.evidence.result.evidence none
         | throw (IO.userError "grouped result differs from report")
       return some accepted }
@@ -447,7 +447,7 @@ private def observe (reader : ScheduledObservation.Reader) (lookup : Lookup)
   let (g, some (item, call)) ← OptionT.mk <| Successor.Observation.inspect reader trigger | failure
   let expected : NamedQueue.EvaluationGrant := ⟨g.authority, g.operation, g.assignment⟩
   guard (grant == expected && result.recorded && call.key == q.key &&
-    result.handle == ManagedObservation.dispatch call q.assignment)
+    result.handle == call.handle q.assignment)
   let (drv, outputs) ← OptionT.lift <| IO.ofExcept (citation run g item)
   guard (drv == q.derivationPath && outputs == q.outputs &&
     intent = {item with evidence := WorkEvidence.encode drv outputs})
@@ -751,7 +751,7 @@ private def reconcile (terminate interrupt : Signal.Waiter) (gateway : Gateway) 
       .case terminate.selector fun () => pure true,
       .case interrupt.selector fun () => pure true]).block
 
-private def withService (gateway : Gateway) (serve : Jobsets.Service → IO Bool) : IO Bool := do
+private def withService (gateway : Gateway) (serve : Hydra.Jobset.Service → IO Bool) : IO Bool := do
   match gateway with
   | .portfolio group _ => serve group.service
   | .managed jobs remote config holds grouped publication target =>

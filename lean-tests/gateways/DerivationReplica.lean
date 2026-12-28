@@ -208,7 +208,7 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
     unless ← owner.preflight nix scopes h do return false
     -- Run cleanup at the cut between successful preparation and claim.
     refuse
-    let .unrecorded ← journal.read key dispatch | throw (IO.userError "claim preceded collection")
+    let .unrecorded ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "claim preceded collection")
     collect warm
     require ((← valid warm job.drvPath) && !(← valid warm output)) "lost inputs or prebuilt output"
     if ← interrupt.get then
@@ -221,13 +221,13 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
   let hidden := root / "hidden.narinfo"
   IO.FS.rename info hidden
   let .error _ ← (worker.start handle).toBaseIO | throw (IO.userError "started without advertisement")
-  let .unrecorded ← journal.read key dispatch | throw (IO.userError "early managed claim")
+  let .unrecorded ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "early managed claim")
   require ((← hits.get) == 0 && (← store.held) == #[(key, 0)] && (← store.dispatch key) == some dispatch &&
     (← valid warm job.drvPath) && !(← valid warm output)) "lost charge or started despite absent advertisement"
   IO.FS.rename hidden info
   IO.FS.writeFile (directory / "inputs") "unavailable"
   let .error _ ← (worker.start handle).toBaseIO | throw (IO.userError "launched without input registry")
-  let .unrecorded ← journal.read key dispatch | throw (IO.userError "claim before retention")
+  let .unrecorded ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "claim before retention")
   require ((← hits.get) == 0 && (← store.held) == #[(key, 0)]) "retention failure changed the hold"
   IO.FS.removeFile (directory / "inputs")
   -- All archives remain offline. A warm quote cannot authorize a different
@@ -251,14 +251,14 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
     | throw (IO.userError "different operation adopted the retained inputs")
   require (conflict.toString == "retention key conflicts with a different closure")
     "crossed preflight failed before comparing the attachment"
-  let .unrecorded ← journal.read key dispatch | throw (IO.userError "preflight claimed permission")
+  let .unrecorded ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "preflight claimed permission")
   require ((← store.held) == #[(key, 0)] && (← store.dispatch key) == some dispatch &&
     (← hits.get) == 0 && (← quote) == some 0) "changed grant, execution or warm footprint"
   let .started ← worker.start handle | throw (IO.userError "managed retry failed")
   IO.FS.rename info hidden
   let .existing ← worker.start handle | throw (IO.userError "duplicate Start repeated preparation")
   IO.FS.rename hidden info
-  let .claimed ← journal.read key dispatch | throw (IO.userError "missing managed launch")
+  let .claimed ← journal.read ⟨key, dispatch⟩ | throw (IO.userError "missing managed launch")
   let some ref ← registry.lookupReference id.occurrence | throw (IO.userError "missing input binding")
   require (ref == original) "warm retry changed the input binding"
   let entered := (← IO.monoMsNow) + 20000
@@ -266,7 +266,7 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
     require ((← IO.monoMsNow) < entered) "missing managed entry"
     IO.sleep 50
   refuse
-  let .claimed ← journal.retire key dispatch | throw (IO.userError "retirement lost claim")
+  let .claimed ← journal.retire ⟨key, dispatch⟩ | throw (IO.userError "retirement lost claim")
   refuse
   require (← managed.quiesce id handle).isNone "running occurrence released inputs"
   gate.set true
@@ -322,10 +322,10 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
   let whereAt : Recovery.ManagedCursor := ⟨next, other.assignment⟩
   require (← owner.preflight nix scopes abandoned) "second preparation rejected"
   let .error _ ← (retry whereAt).toBaseIO | throw (IO.userError "unrecorded use appeared unused")
-  let .unused ← journal.retire next other | throw (IO.userError "unused tombstone missing")
+  let .unused ← journal.retire ⟨next, other⟩ | throw (IO.userError "unused tombstone missing")
   let .released ← retry whereAt | throw (IO.userError "unused preparation remained pinned")
   let some reader := journal.managed | throw (IO.userError "missing occurrence journal")
-  let .refused ← reader.claim next other (managed.identity abandoned)
+  let .refused ← reader.claim ⟨next, other⟩ (managed.identity abandoned)
     | throw (IO.userError "late launch acquired a cleaned occurrence")
   require ((← store.held) == #[(next, 0)] && (← hits.get) == 1) "cleanup changed capacity or execution"
   collect warm
@@ -397,7 +397,7 @@ private def replaceWorker (nix sqlite root : System.FilePath) (cache cold : Endp
     | throw (IO.userError "missing grant")
   let some dispatch ← ledger.dispatch key | throw (IO.userError "missing dispatch")
   let .error _ ← prior.toBaseIO | throw (IO.userError "expected stage failure")
-  let .unrecorded ← warm.journal.read key dispatch | throw (IO.userError "early claim")
+  let .unrecorded ← warm.journal.read ⟨key, dispatch⟩ | throw (IO.userError "early claim")
   require ((← failures.get) == #[old] && (← hits.get).isEmpty && (← ledger.held) == #[(key, 0)] &&
     (← ledger.dispatch key) == some dispatch && !(← valid cold output))
     "failed staging changed the pending grant or started a build"
@@ -410,7 +410,7 @@ private def replaceWorker (nix sqlite root : System.FilePath) (cache cold : Endp
     if (← ledger.held).isEmpty then break
     require ((← IO.monoMsNow) < deadline) "replacement did not settle"
     IO.sleep 100
-  let .retiredClaimed ← warm.journal.read key dispatch | throw (IO.userError "not retired")
+  let .retiredClaimed ← warm.journal.read ⟨key, dispatch⟩ | throw (IO.userError "not retired")
   let some base := (System.FilePath.mk output).fileName | throw (IO.userError "missing output basename")
   require ((← hits.get) == #[fresh] && (← valid cold output) &&
     (← IO.FS.readFile (root / "cold" / "nix" / "store" / base)) == "replicated payload\n")
@@ -434,7 +434,7 @@ private def replaceWorker (nix sqlite root : System.FilePath) (cache cold : Endp
   let .unavailable ← direct.bind ⟨other, issued⟩
     | throw (IO.userError "replacement bound a consumed permission")
   let .error _ ← next.toBaseIO | throw (IO.userError "replacement accepted consumed permit")
-  let .claimed ← warm.journal.read other issued | throw (IO.userError "claim forgotten")
+  let .claimed ← warm.journal.read ⟨other, issued⟩ | throw (IO.userError "claim forgotten")
   require ((← hits.get) == #[fresh] && (← ledger.held) == #[(other, 0)])
     "a fresh worker reused a consumed permission or lost the charge"
 

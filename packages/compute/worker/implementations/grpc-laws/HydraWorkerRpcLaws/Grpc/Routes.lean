@@ -98,7 +98,7 @@ private theorem observed (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (r
 
 end
 
-variable {old : Value ByteArray ByteArray}
+variable {old : Value ByteArray (fun _ => ByteArray)}
   {events : List (RequestReply.Event ByteArray ByteArray)}
 
 /-- The caller's receipt check and the handler projection concern the same
@@ -248,7 +248,7 @@ private theorem control_routes (pinned : Option String) (handle : Request → IO
 /-- Evidenced control installs the same paths but a different callback. -/
 public theorem evidenced
     (worker : Worker UInt64 UInt64 String Store.Realization.Bundle (Completion.Evidenced.Decision ByteArray))
-    (read : Key → IO (Completion.Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    (read : Key → IO (Completion.Observation (Completion.Evidenced.Decision ByteArray))) (nix : System.FilePath)
     (allowed : String → Bool) (authority : Option RouteAuthority) :
     let server := registerEvidenced (base enabled claimant scope scalar batch) worker read nix allowed authority
     Unique server ∧ (enabled → Probes claimant scope scalar batch server) :=
@@ -447,10 +447,11 @@ public noncomputable def checks (reply : ByteArray) (query : Query) (result : Ro
 The service relation uses the observed worker calls rather than a reply script. -/
 public def Delivered (identity : Option String) (authority : RouteAuthority) (allowed : String → Bool)
     (cache : Cache) (a b : World) (reply : ByteArray) (sent heard : Query) (result : Rows) : Prop :=
-  ∀ old : Value Query Rows,
-    (∃ final, (serviceLts (Request := Query) (Reply := Rows)).MTr
+  ∀ old : Value Query (fun _ => Rows),
+    (∃ final, (serviceLts (Request := Query) (Reply := fun _ => Rows)).MTr
         (initial (Answers identity authority allowed cache a b) sent old)
-        [.com .client .service (.request sent : Value Query Rows), .com .service .client (.response heard result : Value Query Rows)] final ∧
+        [.com .client .service (.request sent : Value Query (fun _ => Rows)),
+         .com .service .client (.response heard result : Value Query (fun _ => Rows))] final ∧
       (∀ role, final.net role = .nil) ∧ final.store .client () = .response heard result) ∧
     (RequestReply.caller sent (JointObservation.Accepts (checks reply))).MTr .ready [.request sent, .response (heard, result)] (.accepted (heard, result))
 

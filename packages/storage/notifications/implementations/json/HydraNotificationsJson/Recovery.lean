@@ -87,4 +87,70 @@ public abbrev TableRows := List ((String × String) × Entry String String Strin
 public def scopedEntries (rows : TableRows) (scope : String) : Entries :=
   (rows.filter fun p => p.1.1 == encodeScope scope).map fun p => (p.1.2, p.2)
 
+namespace RawSql
+
+/-- Shared write-result tag decoder for SQL notification adapters. -/
+@[expose] public def decodeTag (invalid : IO.Error) : String → IO WriteResult
+  | "recorded" => pure .recorded | "replayed" => pure .replayed
+  | "conflict" => pure .conflict | "unknown" => pure .unknown
+  | _ => throw invalid
+
+/-- Shared write-result tag encoder for SQL notification adapters. -/
+@[expose] public def encodeTag : WriteResult → String
+  | .recorded => "recorded" | .replayed => "replayed"
+  | .conflict => "conflict" | .unknown => "unknown"
+
+/-- A guarded, scoped journal. Inputs are hex fields, not SQL literals. A native
+batch returns just the result lines, in input order, from one transaction. -/
+public structure Backend where
+  separator : String
+  invalid : IO.Error
+  lossy : IO.Error
+  write : RawRow → Option String → IO String
+  batch : Array (RawRow × Option String) → IO (List String)
+  lookup : String → IO String
+  pending : IO String
+
+/-- Never open a transaction for an empty batch, even through the native callback. -/
+public def Backend.runBatch (sql : Backend) (entries : Array (RawRow × Option String)) :
+    IO (List String) :=
+  if entries.isEmpty then pure [] else sql.batch entries
+
+/-- Require exactly one result per input before decoding any of the tags. -/
+public def decodeBatch (invalid : IO.Error) (size : Nat) (lines : List String) : IO (Array WriteResult) := do
+  unless lines.length == size do throw invalid
+  lines.toArray.mapM (decodeTag invalid)
+
+end RawSql
+
+private def encodeLiteral {α : Type} [DecidableEq α] [ToJson α] [FromJson α]
+    (sql : RawSql.Backend) (value : α) : IO String := do
+  let field := encode value
+  unless (← decode sql.invalid field) = value do throw sql.lossy
+  return field
+
+variable [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
+
+private def checkedRow (sql : RawSql.Backend) (row : Occurrence I D P) : IO RawRow := do
+  return ⟨← encodeLiteral sql row.id, ⟨← encodeLiteral sql row.binding.destination,
+    ← encodeLiteral sql row.binding.payload⟩⟩
+
+/-- Interpret a journal with checked JSON fields. Validate the entire input,
+including every receipt, before submitting a native batch. -/
+public def storeOf (sql : RawSql.Backend) : Store I D P R where
+  record row := do
+    sql.write (← checkedRow sql row) none >>= RawSql.decodeTag sql.invalid
+  acknowledge row receipt := do
+    sql.write (← checkedRow sql row) (some (← encodeLiteral sql receipt)) >>= RawSql.decodeTag sql.invalid
+  recordBatch? := some fun rows => do
+    let entries ← rows.mapM fun row => do return (← checkedRow sql row, none)
+    sql.runBatch entries >>= RawSql.decodeBatch sql.invalid rows.size
+  acknowledgeBatch? := some fun rows => do
+    let entries ← rows.mapM fun pair => do
+      return (← checkedRow sql pair.1, some (← encodeLiteral sql pair.2))
+    sql.runBatch entries >>= RawSql.decodeBatch sql.invalid rows.size
+  lookup id := do
+    sql.lookup (← encodeLiteral sql id) >>= JournalJson.lookup sql.invalid
+  pending := sql.pending >>= JournalJson.pending sql.invalid sql.separator
+
 end Hydra.Controller.Notifications.JournalJson

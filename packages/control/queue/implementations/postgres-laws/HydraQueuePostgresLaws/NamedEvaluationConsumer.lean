@@ -224,12 +224,6 @@ public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoi
 
 namespace Retirement
 
-private theorem map_some_ok {ε α β : Type} {f : α → Option β} {x : EIO ε α} {b : β} {s t : World}
-    (h : (OptionT.mk (f <$> x)).run s = .ok (some b) t) :
-    ∃ a, x s = .ok a t ∧ f a = some b := by
-  change (f <$> x) s = .ok (some b) t at h
-  rw [map_eq_pure_bind] at h; obtain ⟨a, _, hx, hp⟩ := EIO.bind_ok h; obtain ⟨hf, rfl⟩ := EIO.pure_ok hp; exact ⟨a, hx, hf⟩
-
 private theorem prelaunch_seal_ok {ε α β γ δ : Type} [ToString ε]
     {v : Except ε PUnit} {p : EIO IO.Error (Except α β)} {q : EIO IO.Error (Except γ (Option δ))}
     {a : PUnit} {s u1 u2 u3 : World} {reply : β} {report : δ}
@@ -239,8 +233,9 @@ private theorem prelaunch_seal_ok {ε α β γ δ : Type} [ToString ε]
       .ok (some report) u3) :
     v = .ok () ∧ p s = .ok (.ok reply) u2 ∧ q u2 = .ok (.ok (some report)) u3 := by
   obtain ⟨hval, rfl⟩ := IO.ofExcept_ok (OptionT.lift_some h1)
-  obtain ⟨r1, h2', h2eq⟩ := map_some_ok h2; rcases r1 with _ | _ <;> simp [Except.toOption] at h2eq; cases h2eq
-  obtain ⟨r2, h3', h3eq⟩ := map_some_ok h3; rcases r2 with _ | (_ | _) <;> simp [Except.toOption] at h3eq; cases h3eq
+  simp only [OptionT.run, OptionT.mk, EIO.map_ok_iff] at h2 h3
+  obtain ⟨r1, h2', h2eq⟩ := h2; rcases r1 with _ | _ <;> simp [Except.toOption] at h2eq; cases h2eq
+  obtain ⟨r2, h3', h3eq⟩ := h3; rcases r2 with _ | (_ | _) <;> simp [Except.toOption] at h3eq; cases h3eq
   exact ⟨hval, h2', h3'⟩
 
 /-- Trace a positive retirement observation to the exact prelaunch

@@ -82,25 +82,25 @@ structure Progress (Source Id InputKey Provenance Event Job Diagnostic Terminal 
 
 /-- Classify one interpreted journal row before attempting any registration.
 Only a first positive binding supplies a citation. Compatible repetitions
-retain the original table, including the order of the original outputs. -/
+retain the original table, including the order of the original outputs.
+Thread the table through all decisions so callers need not retain a snapshot
+of every row in case the selection fails. Refusals leave it unchanged. -/
 def selectRow [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (observe : Job → Observation) (attempt : Attempt)
     (table : ReportTable Id InputKey Provenance Job Diagnostic Terminal)
     (row : Journal.ReportAt (List String × Except Diagnostic Job)) :
-    Except Error (ReportTable Id InputKey Provenance Job Diagnostic Terminal ×
-      Option (AcceptedReport Id InputKey Provenance Job)) :=
+    ReportTable Id InputKey Provenance Job Diagnostic Terminal ×
+      Except Error (Option (AcceptedReport Id InputKey Provenance Job)) :=
   let (name, answer) := row.report
   let (disposition, accepted) := table.offer name answer
-  match disposition with
-  | .inserted => .ok (accepted, answer.toOption.map fun job =>
-      ⟨attempt, accepted.source, row.ordinal, name, job⟩)
-  | .duplicate => .ok (table, none)
-  | .conflict =>
-    if let (some (.ok prior), .ok offered) := (table.reports[name]?, answer) then
-      if observe prior = observe offered then .ok (table, none)
+  (accepted, match disposition with
+    | .inserted => .ok (answer.toOption.map fun job => ⟨attempt, accepted.source, row.ordinal, name, job⟩)
+    | .duplicate => .ok none
+    | .conflict =>
+      if let (some (.ok prior), .ok offered) := (accepted.reports[name]?, answer) then
+        if observe prior = observe offered then .ok none else .error (.conflictingReport row.ordinal name)
       else .error (.conflictingReport row.ordinal name)
-    else .error (.conflictingReport row.ordinal name)
-  | .closed => .error (.closed row.ordinal)
+    | .closed => .error (.closed row.ordinal))
 
 /-- Form the exact registration request from the citation and chosen output.
 Evidence construction and any failure it reports belong to the adapter. -/
@@ -128,9 +128,10 @@ def registerRows [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observa
   let mut table := prior
   let mut registrations := #[]
   for row in rows do
-    let (accepted, selected) ← match selectRow observe attempt table ⟨row.ordinal, interpret row.report⟩ with
-      | .ok result => pure result | .error cause => return .error cause
+    let (accepted, result) := selectRow observe attempt table ⟨row.ordinal, interpret row.report⟩
     table := accepted
+    let selected ← match result with
+      | .ok result => pure result | .error cause => return .error cause
     let some observation := selected | continue
     for selection in select observation do
       let intent := observation.intent evidence selection
@@ -141,44 +142,8 @@ def registerRows [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observa
       | .error cause => return .error (.registrationIO row.ordinal cause)
   return .ok (table, registrations)
 
-/-- Read and materialize one page. The interpretation and observation must
-be stable for the attempt. The observation must distinguish positive answers
-that justify different work. Equal positive observations at a name retain its
-first accepted answer, ordinal and registrations. Diagnostics compare exactly.
-The cursor compares exact journal records when an ordinal is repeated.
-
-Notify the caller as each exact registration receipt arrives, even if a later
-report or registration prevents advancing the page. A callback failure
-propagates and leaves the prior checkpoint available. The caller can retry
-from that checkpoint or replay the attempt from zero. A replay uses the same
-selection and evidence for the accepted report, so `ensure` recovers its receipt.
-Reader I/O failures propagate. A producer marker closes the table without
-certifying absence. -/
-def step [DecidableEq Source] [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic]
-    [DecidableEq Terminal] [DecidableEq Observation]
-    (reader : Reader Source Event Terminal) (interpret : Event → List String × Except Diagnostic Job)
-    (observe : Job → Observation)
-    (registry : Registry Attempt (List String) Selection Evidence)
-    (state : State Source Id InputKey Provenance Event Job Diagnostic Terminal) (limit : Nat)
-    (select : AcceptedReport Id InputKey Provenance Job → Array Selection)
-    (evidence : AcceptedReport Id InputKey Provenance Job → Selection → Evidence)
-    (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit :=
-      fun _ _ => pure ()) :
-    IO (Except Error (Progress Source Id InputKey Provenance Event Job Diagnostic Terminal Selection Evidence)) := do
-  let progress ← match ← Remote.poll reader state.cursor limit with
-    | .ok progress => pure progress
-    | .error cause => return .error (.remote cause)
-  let (accepted, registrations) ← match ← registerRows interpret observe registry state.cursor.attempt
-      state.table progress.reports select evidence onReceipt with
-    | .ok result => pure result
-    | .error cause => return .error cause
-  let mut table := accepted
-  if let some outcome := progress.cursor.outcome then
-    table := table.finish outcome
-  return .ok ⟨⟨progress.cursor, table⟩, registrations⟩
-
-/-- Scan validated rows purely with `selectRow` to collect `(intent, ordinal)`
-pairs up to the first `selectRow` error, if any. -/
+/-- Scan validated rows purely with `selectRow` up to the first error, if any.
+Each pending intent already carries the ordinal of the row that supplied it. -/
 def scanRows [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (interpret : Event → List String × Except Diagnostic Job)
     (observe : Job → Observation)
@@ -187,24 +152,24 @@ def scanRows [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation
     (select : AcceptedReport Id InputKey Provenance Job → Array Selection)
     (evidence : AcceptedReport Id InputKey Provenance Job → Selection → Evidence) :
     ReportTable Id InputKey Provenance Job Diagnostic Terminal ×
-      Array (Intent Attempt (List String) Selection Evidence × Nat) ×
-      Option Error := _root_.Id.run do
+      Array (Intent Attempt (List String) Selection Evidence) × Option Error := _root_.Id.run do
   let mut table := prior
   let mut pending := #[]
-  let mut trailingError? : Option Error := none
   for row in rows do
-    match selectRow observe attempt table ⟨row.ordinal, interpret row.report⟩ with
-    | .error cause => trailingError? := some cause; break
-    | .ok (accepted, selected) =>
-      table := accepted
-      if let some observation := selected then
-        for selection in select observation do
-          pending := pending.push (observation.intent evidence selection, row.ordinal)
-  return (table, pending, trailingError?)
+    let (accepted, selected) := selectRow observe attempt table ⟨row.ordinal, interpret row.report⟩
+    table := accepted
+    match selected with
+    | .error cause => return (table, pending, some cause)
+    | .ok none => continue
+    | .ok (some observation) =>
+      for selection in select observation do
+        pending := pending.push (observation.intent evidence selection)
+  return (table, pending, none)
 
-/-- Like `registerRows`, but scans all valid rows first and enrolls their
-intents with a single `registry.ensureBatch` call. Preserves sequential
-short-circuiting on conflicts, exhaustion, and trailing `selectRow` errors. -/
+/-- Submit intents from the valid prefix in one `ensureBatch` call. Both
+native and fallback batches may process later intents after rejection,
+even committing fresh ones after a conflict. Receipt delivery stops at
+the first rejection, which takes precedence over a trailing `selectRow` error. -/
 def registerRowsBatch [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (interpret : Event → List String × Except Diagnostic Job)
     (observe : Job → Observation)
@@ -220,26 +185,44 @@ def registerRowsBatch [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Ob
   let (validTable, pending, trailingError?) :=
     scanRows interpret observe attempt prior rows select evidence
   let mut registrations := #[]
-  if !pending.isEmpty then
-    let firstOrdinal := (pending[0]?.map (·.2)).getD 0
-    let results ← match ← (registry.ensureBatch (pending.map (·.1))).toBaseIO with
+  if let some first := pending[0]? then
+    let results ← match ← (registry.ensureBatch pending).toBaseIO with
       | .ok rs => pure rs
-      | .error cause => return .error (.registrationIO firstOrdinal cause)
-    for (result, (intent, ordinal)) in results.zip pending do
+      | .error cause => return .error (.registrationIO first.ordinal cause)
+    for result in results, intent in pending do
       match result with
       | .registered key => onReceipt intent key; registrations := registrations.push (intent, key)
-      | .conflict => return .error (.registrationConflict ordinal)
-      | .exhausted => return .error (.registrationExhausted ordinal)
+      | .conflict => return .error (.registrationConflict intent.ordinal)
+      | .exhausted => return .error (.registrationExhausted intent.ordinal)
     if results.size < pending.size then
       throw (IO.userError "batch ensure returned fewer results than intents")
   if let some err := trailingError? then return .error err
   return .ok (validTable, registrations)
 
-/-- Like `step`, but registers all intents discovered in the polled page via
-`registerRowsBatch` (one `registry.ensureBatch` call per page). -/
-def stepBatch [DecidableEq Source] [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic]
+/-- Sequential registration stops at the first refusal. Batched registration
+submits the classified prefix together, before inspecting individual replies. -/
+inductive RegistrationMode where
+  | sequential
+  | batch
+
+/-- Read and materialize one page. The interpretation and observation must
+be stable for the attempt. The observation must distinguish positive answers
+that justify different work. Equal positive observations at a name retain its
+first accepted answer, ordinal and registrations. Diagnostics compare exactly.
+The cursor compares exact journal records when an ordinal is repeated.
+
+Notify the caller in order as receipts are confirmed, even if a later report
+or registration prevents advancing the page. With `batch`, `registerRowsBatch`
+uses one `registry.ensureBatch` call for a nonempty selection. A callback failure
+propagates and leaves the prior checkpoint available. The caller can retry
+from that checkpoint or replay the attempt from zero. A replay uses the same
+selection and evidence for the accepted report, so `ensure` recovers its receipt.
+Reader I/O failures propagate. A producer marker closes the table without
+certifying absence. -/
+def step [DecidableEq Source] [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic]
     [DecidableEq Terminal] [DecidableEq Observation]
-    (reader : Reader Source Event Terminal) (interpret : Event → List String × Except Diagnostic Job)
+    (mode : RegistrationMode) (reader : Reader Source Event Terminal)
+    (interpret : Event → List String × Except Diagnostic Job)
     (observe : Job → Observation)
     (registry : Registry Attempt (List String) Selection Evidence)
     (state : State Source Id InputKey Provenance Event Job Diagnostic Terminal) (limit : Nat)
@@ -249,10 +232,15 @@ def stepBatch [DecidableEq Source] [DecidableEq Event] [DecidableEq Job] [Decida
       fun _ _ => pure ()) :
     IO (Except Error (Progress Source Id InputKey Provenance Event Job Diagnostic Terminal Selection Evidence)) := do
   let progress ← match ← Remote.poll reader state.cursor limit with
-    | .ok progress => pure progress | .error cause => return .error (.remote cause)
-  let (accepted, registrations) ← match ← registerRowsBatch interpret observe registry state.cursor.attempt
-      state.table progress.reports select evidence onReceipt with
-    | .ok result => pure result | .error cause => return .error cause
+    | .ok progress => pure progress
+    | .error cause => return .error (.remote cause)
+  let register := match mode with
+    | .sequential => registerRows (onReceipt := onReceipt)
+    | .batch => registerRowsBatch (onReceipt := onReceipt)
+  let (accepted, registrations) ← match ← register interpret observe registry state.cursor.attempt
+      state.table progress.reports select evidence with
+    | .ok result => pure result
+    | .error cause => return .error cause
   return .ok ⟨⟨progress.cursor, progress.cursor.outcome.elim accepted accepted.finish⟩, registrations⟩
 
 /-- Decide which checkpoint survives the final notification for a successful

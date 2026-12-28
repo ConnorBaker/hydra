@@ -6,7 +6,6 @@ public import HydraWebGatewayLaws.Jobsets.Remote
 public import HydraEvaluationLaws.Execution.SharedAdmission
 public import HydraWebLocalLaws.Jobsets
 public import HydraFoundationProof.WP
-import HydraWebGatewayLaws.Jobsets.IOBridge
 import HydraFoundationProof.Distinct
 import all HydraAdmission.SharedRealization
 import all HydraAuthority.WorkerExecution
@@ -28,7 +27,7 @@ open Hydra.Completion Hydra.Jobset Hydra.WP
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
 /-- Classify terminal observations without consulting a cache or inferring
 a failure from absent work. -/
-public theorem direct (history : Observation) (active : Bool) :
+public theorem direct (history : Observation Outcome) (active : Bool) :
     (directStatus history active = .failed ↔ history = .terminal .failed) ∧
     (directStatus history active = .cancelled ↔ history = .terminal .cancelled) ∧
     (directStatus history active = .succeeded ↔ history = .terminal .succeeded) := by
@@ -141,7 +140,7 @@ private theorem buildUnreserved_observed {failure : JobsetDispatch.Failure}
   rw [EIO.bind_of_ok _ reserved, EIO.bind_of_ok _ assigned]; dsimp only
   unfold Hydra.Web.Jobsets.RemoteService.observeBuild Hydra.Web.Jobsets.RemoteService.withBuildActivity
   rw [EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active]), bind_assoc]
-  erw [IOBridge.tryFinally_bind_ok _ _ (a := .error failure) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
+  erw [EIO.tryFinally_bind_ok _ _ (a := .error failure) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
   cases failure with
   | unconfirmed _ =>
     unfold noteUnconfirmed note; apply congrArg (tryFinally · (clear service run key) z)

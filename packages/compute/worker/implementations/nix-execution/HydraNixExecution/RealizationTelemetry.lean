@@ -10,7 +10,8 @@ launch, result, or retirement state. The sampler is run outside that service. -/
 
 namespace Hydra.Agent.RealizationTelemetry
 
-open Hydra.Agent.ExecutionBoundary (Binding Boundary)
+open Hydra.Agent.ExecutionBoundary (Boundary)
+open Hydra.Agent.Control (DispatchHandle)
 
 open Hydra.Usage.PhaseSampler (Source)
 
@@ -32,7 +33,7 @@ public structure Target where
 
 /-- Read the exact admission and derive the unit name used by the executor.
 The configured worker name and comparison key are measurement metadata. -/
-public def Target.openAdmitted (boundary : Boundary) (binding : Binding)
+public def Target.openAdmitted (boundary : Boundary) (binding : DispatchHandle)
     (worker workKey : String) : IO Target := do
   unless !worker.trimAscii.isEmpty && !workKey.trimAscii.isEmpty do
     throw (IO.userError "telemetry requires a worker and work key")

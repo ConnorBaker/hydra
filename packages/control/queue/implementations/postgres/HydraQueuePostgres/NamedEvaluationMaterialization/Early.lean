@@ -47,7 +47,7 @@ public def classifyAt (start : Nat) (g : Grant) (rule : Rule) (render : Render) 
   let #[row] := page.reports | throw "expected one evaluation report"
   let table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
       IetsJournal.TerminalOutcome := .initial ⟨g.call, work.source, work.authority⟩
-  let .ok (_, some report) := ReportMaterialization.Core.selectRow observeJob work.attempt table
+  let (_, .ok (some report)) := ReportMaterialization.Core.selectRow observeJob work.attempt table
     ⟨row.ordinal, row.report.1.name, row.report.1.result⟩ | throw "missing first positive report"
   unless selectedOutputs #[rule] report.name report.job == #[rule.output] do
     throw "first report did not select this output"

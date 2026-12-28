@@ -33,12 +33,9 @@ public def Acquired (worker : Worker OperationId Claimant Descriptor Output Deci
     (handle : Handle OperationId Claimant Descriptor) (s t : World) : Prop :=
   match worker.managed with
   | some (journal, boundary) =>
-    journal.claim handle.key handle.dispatch (boundary.identity handle) s = .ok .acquired t
+    journal.claim handle (boundary.identity handle) s = .ok .acquired t
   | none => ∃ journal, worker.launches = some journal ∧
-      journal.claim handle.key handle.dispatch s = .ok .acquired t
-
-private abbrev Entries (OperationId Claimant Descriptor Output : Type) :=
-  Array (Entry OperationId Claimant Descriptor Output)
+      journal.claim handle s = .ok .acquired t
 
 private def sample (worker : Worker OperationId Claimant Descriptor Output Decision)
     (handle : Handle OperationId Claimant Descriptor) (s : World) (ready : Bool)
@@ -52,53 +49,38 @@ public def StartRead (worker : Worker OperationId Claimant Descriptor Output Dec
   ∃ ready rows u i row, sample worker handle s ready rows u ∧
     findExact rows handle = some (i, row) ∧ row.phase = p
 
-private theorem stable_find {α β : Type} (xs : Array α) (key : α → β) (p : β → Bool) (i : Nat)
-    (old replacement : α) (hit : xs[i]? = some old) (same : key old = key replacement) :
-    (xs.set! i replacement).findIdx? (p ∘ key) = xs.findIdx? (p ∘ key) := by
-  rw [← Array.findIdx?_map, ← Array.findIdx?_map]; congr 1; apply Array.ext_getElem?; intro j
-  rw [Array.set!_eq_setIfInBounds, Array.getElem?_map, Array.getElem?_map, Array.getElem?_setIfInBounds]
-  by_cases e : i = j
-  · subst j; rw [hit, ite_eq_left rfl, ite_eq_left (Array.getElem?_eq_some_iff.mp hit).choose]
-    exact congrArg some same.symm
-  · simp [e]
-
-private theorem post_exact {entries : Array (Entry OperationId Claimant Descriptor Output)}
+private theorem post_exact {entries : Entries OperationId Claimant Descriptor Output}
     {h : Handle OperationId Claimant Descriptor} {i row} (found : findExact entries h = some (i, row))
     (next : Entry OperationId Claimant Descriptor Output) (same : row.handle = next.handle) :
-    findExact (entries.set! i next) h = some (i, next) := by
-  unfold findExact findEntry at found ⊢
-  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.filter_eq_some_iff,
-    Option.pure_def, Option.some.injEq, Prod.mk.injEq, decide_eq_true_eq] at found ⊢
-  obtain ⟨⟨_, prior, _, got, rfl, rfl⟩, exactHandle⟩ := found
-  refine ⟨⟨_, (stable_find entries Entry.handle (fun r => r.key == h.key && r.dispatch.assignment == h.dispatch.assignment) _ _ _ got same).trans prior,
-    _, ?_, rfl, rfl⟩, same.symm.trans exactHandle⟩
-  simp [Array.set!_eq_setIfInBounds, (Array.getElem?_eq_some_iff.mp got).choose]
+    findExact (entries.replace i next) h = some (i, next) := by
+  obtain ⟨slot, _, owner⟩ := exact_iff.mp found
+  exact exact_iff.mpr ⟨slot, Std.ExtTreeMap.getElem?_insert_self, same.symm.trans owner⟩
+
+-- Describe one write and its exact locked read once, for both the
+-- existential handoff and continuity of arbitrary posted images.
+private def Posts (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (h : Handle OperationId Claimant Descriptor) (s u v t : World)
+    (updated : Entries OperationId Claimant Descriptor Output) : Prop :=
+  ∃ rows i row action written, sample worker h s true rows u ∧
+    findExact rows h = some (i, row) ∧ row.phase = .pending ∧
+    let launched := IO.asTask (worker.execute h) (prio := .dedicated) v
+    let next := { row with phase := .active, action := some action }
+    launched.val = action ∧ updated = rows.replace i next ∧ findExact updated h = some (i, next) ∧
+    (set updated : Std.AtomicT _ IO Unit) (Mutex.ref worker.entries) launched.state = .ok () written ∧
+    (worker.entries.mutex.unlock written).state = t
 
 /-- The worker submitted its exact action to the task runtime, installed
 the action and active phase and unlocked its cache. The task itself may be
 pending, unsuccessful or unobserved. -/
 public def Handoff (worker : Worker OperationId Claimant Descriptor Output Decision)
     (handle : Handle OperationId Claimant Descriptor) (s u v t : World) : Prop :=
-  ∃ rows i row action written, sample worker handle s true rows u ∧
-    findExact rows handle = some (i, row) ∧ row.phase = .pending ∧
-    let launched := IO.asTask (worker.execute handle) (prio := .dedicated) v
-    launched.val = action ∧
-    findExact (rows.set! i { row with phase := .active, action := some action }) handle =
-      some (i, { row with phase := .active, action := some action }) ∧
-    (set (rows.set! i { row with phase := .active, action := some action }) :
-      Std.AtomicT (Entries OperationId Claimant Descriptor Output) IO Unit) (Mutex.ref worker.entries) launched.state = .ok () written ∧
-    (worker.entries.mutex.unlock written).state = t
+  ∃ updated, worker.Posts handle s u v t updated
 
 private theorem sample_unique {r1 r2 : Bool} {xs1 xs2 : Entries OperationId Claimant Descriptor Output} {u1 u2 : World}
     (s1 : sample worker handle s r1 xs1 u1) (s2 : sample worker handle s r2 xs2 u2) :
     r1 = r2 ∧ xs1 = xs2 ∧ u1 = u2 := by
   obtain ⟨_, _, v1, e1, g1⟩ := s1; obtain ⟨_, _, v2, e2, g2⟩ := s2
   cases v1.symm.trans v2; cases e1.symm.trans e2; cases g1.symm.trans g2; exact ⟨rfl, rfl, rfl⟩
-
-private theorem set_EIO_of_ref {ε α : Type} {v : α} {r : IO.Ref α} {u z : World}
-    (h : ST.Ref.set (m := BaseIO) r v u = { val := (), state := z }) :
-    (set v : Std.AtomicT α (EIO ε) Unit) r u = .ok () z := by
-  rw [AtomicT.set_EIO_eq]; exact congrArg (fun x : ST.Out IO.RealWorld Unit => EST.Out.ok () x.state) h
 
 section
 set_option experimental.vcgen true
@@ -119,12 +101,12 @@ public theorem start_handoff
   all_goals first
     | (simp_all [Phase.start]; done)
     | (subst_vars
-       refine ⟨_, _, ?_, _, _, _, _, _, ⟨_, _, ‹_›, ‹_›, ‹_›⟩, ‹_›, hpend,
-         congrArg ST.Out.val ‹(worker.execute handle).asTask Task.Priority.dedicated _ = _›,
+       refine ⟨_, _, ?_, _, _, _, _, _, _, ⟨_, _, ‹_›, ‹_›, ‹_›⟩, ‹_›, hpend,
+         congrArg ST.Out.val ‹(worker.execute handle).asTask Task.Priority.dedicated _ = _›, rfl,
          post_exact (row := ‹Entry OperationId Claimant Descriptor Output›) ‹_› _ rfl, by
-           simp only [hpend] at *; rw [Array.set!_eq_setIfInBounds]
+           simp only [hpend] at *
            simp only [‹(worker.execute handle).asTask Task.Priority.dedicated _ = _›]
-           exact set_EIO_of_ref (ε := IO.Error) ‹_›, rfl⟩)
+           exact AtomicT.set_ok_iff.mpr ‹_›, rfl⟩)
   · unfold Acquired; rw [‹worker.managed = some _›]; exact ‹_›
   · unfold Acquired; cases hm : worker.managed
     · exact ⟨_, ‹worker.launches = some _›, ‹_›⟩
@@ -134,7 +116,7 @@ public theorem start_handoff
 The earlier eligibility check may refer to a different state. -/
 public theorem start_pending {p : Phase} (ok : worker.start handle s = .ok .started t)
     (journ : worker.Journaled) (seen : worker.StartRead handle s p) : p = .pending := by
-  obtain ⟨_, _, _, rows, i, row, _, _, s1, found, pending, _⟩ := start_handoff ok journ
+  obtain ⟨_, _, _, _, rows, i, row, _, _, s1, found, pending, _⟩ := start_handoff ok journ
   obtain ⟨_, _, _, _, _, s2, here, rfl⟩ := seen
   obtain ⟨_, rfl, _⟩ := sample_unique s1 s2; cases found.symm.trans here; exact pending
 
@@ -148,8 +130,9 @@ public def Attachment (worker : Worker OperationId Claimant Descriptor Output De
     match findEntry rows handle with
     | some (_, row) => inserted = false ∧ row.handle = handle ∧ row.phase = p ∧ b = z
     | none => inserted = true ∧ (p = .pending ∨ p = .active ∨ p = .quiescent) ∧
-        ∃ u, (set (rows.push ⟨handle, p, none⟩) : Std.AtomicT (Entries OperationId Claimant Descriptor Output) IO Unit)
-          (Mutex.ref worker.entries) u = .ok () z
+        let next := rows.attach handle p
+        findEntry next handle = some (rows.rows.size, ⟨handle, p, none⟩) ∧
+        ∃ u, (set next : Std.AtomicT _ IO Unit) (Mutex.ref worker.entries) u = .ok () z
 
 /-- Each positive Bind either recovers the exact entry or writes one of the
 three possible initial phases. The statement does not require a delivered
@@ -164,7 +147,7 @@ public theorem bind_attachment (ok : worker.bind handle s = .ok .bound t) :
     have hnone : findEntry entries handle = none := by
       cases hfe : findEntry entries handle with | none => rfl | some p => cases p; simp_all
     exact ⟨true, _, _, _, _, _, ‹_›, ‹_›, rfl, by
-      rw [hnone]; refine ⟨rfl, ?_, _, set_EIO_of_ref (ε := IO.Error) ‹_›⟩
+      rw [hnone]; refine ⟨rfl, ?_, by simp [findEntry, Entries.attach], _, AtomicT.set_ok_iff.mpr ‹_›⟩
       first
       | (cases ‹Option Recovery.ManagedPermission› <;> simp_all [Option.map]; split_ifs at * <;> simp_all)
       | (split_ifs at *; simp_all) | simp⟩
@@ -172,7 +155,8 @@ end
 
 /-- The pending read is recoverable from the exact task submission alone. -/
 public theorem Handoff.pending {u v} (handoff : worker.Handoff handle s u v t) : worker.StartRead handle s .pending := by
-  obtain ⟨rows, i, row, _, _, read, exactEntry, phase, _⟩ := handoff; exact ⟨true, rows, u, i, row, read, exactEntry, phase⟩
+  obtain ⟨_, rows, i, row, _, _, read, exactEntry, phase, _⟩ := handoff
+  exact ⟨true, rows, u, i, row, read, exactEntry, phase⟩
 
 open Hydra.Agent.Recovery Hydra.Completion
 variable {Read : Type} {store : ReservedStore OperationId Claimant Descriptor Decision Read}
@@ -181,7 +165,7 @@ variable {Read : Type} {store : ReservedStore OperationId Claimant Descriptor De
 omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
 /-- An ordinary journaled worker claims through the supplied journal. -/
 public theorem opened {execute attest} (opened : openWorker store execute attest (some journal) s = .ok worker t) :
-    worker.Journaled ∧ ∀ (h : Handle OperationId Claimant Descriptor) u v, worker.Acquired h u v ↔ journal.claim h.key h.dispatch u = .ok .acquired v := by
+    worker.Journaled ∧ ∀ (h : Handle OperationId Claimant Descriptor) u v, worker.Acquired h u v ↔ journal.claim h u = .ok .acquired v := by
   obtain ⟨_, rfl⟩ := openDirectWorker_eq opened; exact ⟨rfl, fun _ _ _ => by simp [Acquired]⟩
 
 /-- The managed claim and the posted action use one journal and one
@@ -211,7 +195,7 @@ public theorem ManagedLaunch.withLaunchCheck (route : worker.ManagedLaunch journ
 whose boundary action the worker posts to the task runtime. -/
 public theorem ManagedLaunch.start (route : worker.ManagedLaunch journal claims boundary)
     (ok : worker.start handle s = .ok .started t) :
-    ∃ u v, claims.claim handle.key handle.dispatch (boundary.identity handle) u = .ok .acquired v ∧
+    ∃ u v, claims.claim handle (boundary.identity handle) u = .ok .acquired v ∧
       worker.Handoff handle s u v t := by
   obtain ⟨u, v, acquired, posted⟩ := start_handoff ok (by simp [Journaled, route.1])
   exact ⟨u, v, by simpa [Acquired, route.2.1] using acquired, posted⟩
@@ -259,7 +243,7 @@ public theorem Handoff.checked {h : Handle OperationId Claimant Descriptor}
     {check : Handle OperationId Claimant Descriptor → IO Bool}
     (posted : (worker.withLaunchCheck check).Handoff h s u v t) :
     ∃ a b c, worker.Probed h s a b ∧ check h b = .ok true c ∧ worker.Rechecked h c u := by
-  obtain ⟨rows, i, row, _, _, ⟨z, c, verified, ready, cached⟩, exact, pending, _⟩ := posted
+  obtain ⟨_, rows, i, row, _, _, ⟨z, c, verified, ready, cached⟩, exact, pending, _⟩ := posted
   simp only [checkFreshLaunch, withLaunchCheck] at ready
   obtain ⟨first, a, initial, rest⟩ := EIO.bind_ok ready
   split at rest <;> try cases (EIO.pure_ok rest).1
@@ -283,7 +267,7 @@ the actual permission read and the successful call for the same identity. -/
 public def Recovered (worker : Worker OperationId Claimant Descriptor Output Decision)
     (h : Handle OperationId Claimant Descriptor) (output : Output) (s t : World) : Prop :=
   ∃ j boundary recover permission u, worker.managed = some (j, boundary) ∧ boundary.recoverResult = some recover ∧
-    j.read h.key h.dispatch s = .ok (some permission) u ∧ permission.identity = boundary.identity h ∧
+    j.read h s = .ok (some permission) u ∧ permission.identity = boundary.identity h ∧
     recover (boundary.identity h) h u = .ok (some output) t
 
 omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
@@ -294,82 +278,60 @@ public theorem Recovered.calls {h : Handle OperationId Claimant Descriptor} {out
     ∃ (j : Recovery.ManagedJournal OperationId Claimant Descriptor)
       (boundary : ManagedExecution OperationId Claimant Descriptor Output),
       ∃ recover permission x, boundary.recoverResult = some recover ∧
-        j.claim h.key h.dispatch (boundary.identity h) u = .ok .acquired v ∧
-        j.read h.key h.dispatch a = .ok (some permission) x ∧
+        j.claim h (boundary.identity h) u = .ok .acquired v ∧
+        j.read h a = .ok (some permission) x ∧
         permission.identity = boundary.identity h ∧ recover (boundary.identity h) h x = .ok (some output) b := by
   obtain ⟨j, m, recover, permission, x, route, configured, read, same, result⟩ := saved
   rw [Acquired, route] at claimed; exact ⟨j, m, recover, permission, x, configured, claimed, read, same, result⟩
 
-/-- The first exact hit retains its action between the Start write
+/-- The exact hit retains its action between the Start write
 and the observation's locked read. Require phase continuity separately
 when no retirement intervenes. Index and unrelated entries can change.
 Task equality in Lean is extensional. Retention of the physical task and
 faithful readiness samples remain runtime obligations. -/
 public def Carries (worker : Worker OperationId Claimant Descriptor Output Decision)
     (h : Handle OperationId Claimant Descriptor) (s t a : World) (keepPhase : Bool) : Prop :=
-  ∀ rows i row u v written x, sample worker h s true rows u → findExact rows h = some (i, row) →
-    row.phase = .pending → worker.Acquired h u v →
-    let launched := IO.asTask (worker.execute h) (prio := .dedicated) v
-    let updated := rows.set! i { row with phase := .active, action := some launched.val }
-    (set updated : Std.AtomicT (Entries OperationId Claimant Descriptor Output) IO Unit) (Mutex.ref worker.entries) launched.state = .ok () written →
-    (worker.entries.mutex.unlock written).state = t → worker.verify a = .ok () x →
+  ∀ u v updated x, worker.Acquired h u v → worker.Posts h s u v t updated → worker.verify a = .ok () x →
     ∀ m before n after, findExact updated h = some (m, before) →
       findExact (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
         some (n, after) → after.action = before.action ∧ (keepPhase → after.phase = before.phase)
 
-/-- A locked cache image in array order. Include every entry so that a
-read cannot silently skip an earlier conflicting binding. Task equality
-still needs a physical interpretation at the runtime. -/
-public abbrev CacheImageOf (OperationId Claimant Descriptor Output : Type) :=
-  Array (Handle OperationId Claimant Descriptor × Phase × Option (Task (Except IO.Error Output)))
-
-/-- Concrete `CacheImageOf` for `DispatchHandle`. -/
-public abbrev CacheImage (Output : Type) := CacheImageOf UInt64 UInt64 String Output
-
-private def image (rows : Entries OperationId Claimant Descriptor Output) :
-    CacheImageOf OperationId Claimant Descriptor Output :=
-  rows.map fun row => (row.handle, row.phase, row.action)
-private def entriesOf (snapshot : CacheImageOf OperationId Claimant Descriptor Output) :
-    Entries OperationId Claimant Descriptor Output :=
-  snapshot.map fun (h, p, action) => ⟨h, p, action⟩
-omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
-private theorem restore (rows : Entries OperationId Claimant Descriptor Output) : entriesOf (image rows) = rows := by
-  simp [entriesOf, image, Array.map_map, Function.comp_def]
+/-- The complete locked image: both the coordinate index and all rows in
+binding order. Equality is extensional, independent of tree shape. Task
+equality still needs a physical interpretation at the runtime. -/
+public def CacheImage (OperationId Claimant Descriptor Output : Type) :=
+  Entries OperationId Claimant Descriptor Output
 
 /-- Interpret the actual write of a successful Start in the provider's
 cache history. Existence of that write follows separately from handoff. -/
 public def Posted (worker : Worker OperationId Claimant Descriptor Output Decision)
     (h : Handle OperationId Claimant Descriptor) (s t : World)
-    (snapshot : CacheImageOf OperationId Claimant Descriptor Output) : Prop :=
-  ∀ rows i row u v written, sample worker h s true rows u → findExact rows h = some (i, row) →
-    row.phase = .pending → worker.Acquired h u v →
-    let launched := IO.asTask (worker.execute h) (prio := .dedicated) v
-    let updated := rows.set! i { row with phase := .active, action := some launched.val }
-    (set updated : Std.AtomicT (Entries OperationId Claimant Descriptor Output) IO Unit) (Mutex.ref worker.entries) launched.state = .ok () written →
-    (worker.entries.mutex.unlock written).state = t → image updated = snapshot
+    (snapshot : CacheImage OperationId Claimant Descriptor Output) : Prop :=
+  ∀ u v updated, worker.Acquired h u v → worker.Posts h s u v t updated → updated = snapshot
 
 /-- Bind verifies inside the lock. -/
 public def BindInput (worker : Worker OperationId Claimant Descriptor Output Decision) (s : World)
-    (snapshot : CacheImageOf OperationId Claimant Descriptor Output) : Prop :=
+    (snapshot : CacheImage OperationId Claimant Descriptor Output) : Prop :=
   ∀ x, worker.verify (worker.entries.mutex.lock s).state = .ok () x →
-    image (((Mutex.ref worker.entries).get : BaseIO _) x).val = snapshot
+    (((Mutex.ref worker.entries).get : BaseIO _) x).val = snapshot
 
 /-- Observe takes the lock after verification. -/
 public def ObserveInput (worker : Worker OperationId Claimant Descriptor Output Decision) (s : World)
-    (snapshot : CacheImageOf OperationId Claimant Descriptor Output) : Prop :=
+    (snapshot : CacheImage OperationId Claimant Descriptor Output) : Prop :=
   ∀ x, worker.verify s = .ok () x →
-    image (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val = snapshot
+    (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val = snapshot
 
-variable {snapshot : CacheImageOf OperationId Claimant Descriptor Output}
+variable {snapshot : CacheImage OperationId Claimant Descriptor Output}
 
 private theorem Posted.hit {h : Handle OperationId Claimant Descriptor} (posted : worker.Posted h s t snapshot)
     (start : worker.start h s = .ok .started t) (journal : worker.Journaled) :
-    ∃ i row, findExact (entriesOf snapshot) h = some (i, row) ∧ row.phase = .active := by
-  obtain ⟨u, v, claimed, rows, i, row, action, written, read, old, pending, rfl, hit, write, release⟩ :=
-    start_handoff start journal
-  rw [← posted rows i row u v written read old pending claimed write release, restore]; exact ⟨_, _, hit, rfl⟩
+    ∃ i row, findExact snapshot h = some (i, row) ∧ row.phase = .active := by
+  obtain ⟨u, v, claimed, updated, write⟩ := start_handoff start journal
+  rw [← posted u v updated claimed write]
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, hit, _⟩ := write
+  exact ⟨_, _, hit, rfl⟩
 
-/-- Reading back the posted array forces an exact repeat, excluding a
+/-- Reading back the posted image forces an exact repeat, excluding a
 restored active binding with no local task. -/
 public theorem Posted.rebound {h : Handle OperationId Claimant Descriptor} (posted : worker.Posted h s t snapshot)
     (start : worker.start h s = .ok .started t) (journal : worker.Journaled)
@@ -377,7 +339,7 @@ public theorem Posted.rebound {h : Handle OperationId Claimant Descriptor} (post
     inserted = false ∧ phase = .active := by
   obtain ⟨i, row, hit, active⟩ := posted.hit start journal
   obtain ⟨x, rows, _, _, verified, read, _, found⟩ := attached
-  rw [← seen x verified, read, restore] at hit; rw [(Option.filter_eq_some_iff.mp hit).1] at found
+  rw [← seen x verified, read] at hit; rw [(Option.filter_eq_some_iff.mp hit).1] at found
   exact ⟨found.1, found.2.2.1.symm.trans active⟩
 
 /-- A positive observation samples the active phase at that locked read.
@@ -388,13 +350,13 @@ public theorem Posted.observed {h : Handle OperationId Claimant Descriptor} (pos
     seen.phase = .active := by
   obtain ⟨i, row, hit, active⟩ := posted.hit start journal
   obtain ⟨x, _, check, value, same⟩ := local_phase read; obtain ⟨_, _, _, rfl, found, phase⟩ := local_read value
-  rw [← input x check, restore] at hit; cases hit.symm.trans found; exact same.symm.trans (phase.symm.trans active)
+  rw [← input x check] at hit; cases hit.symm.trans found; exact same.symm.trans (phase.symm.trans active)
 
 /-- The task and phase in the observed entry follow from the two actual
 cache operations and the last-write interpretation of their images. -/
 public theorem Posted.carries {h : Handle OperationId Claimant Descriptor} (posted : worker.Posted h s t snapshot)
     (input : worker.ObserveInput a snapshot) : worker.Carries h s t a true := by
-  intro rows i row u v written x read old pending claimed launched updated write release verified m before n after first second
-  have same := congrArg entriesOf ((posted rows i row u v written read old pending claimed write release).trans (input x verified).symm)
-  rw [restore, restore] at same; rw [← same] at second; cases first.symm.trans second; exact ⟨rfl, fun _ => rfl⟩
+  intro u v updated x claimed write verified m before n after first second
+  have same := (posted u v updated claimed write).trans (input x verified).symm
+  rw [← same] at second; cases first.symm.trans second; exact ⟨rfl, fun _ => rfl⟩
 end Hydra.Agent.ExecutionAuthority.Worker

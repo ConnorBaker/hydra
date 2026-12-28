@@ -6,7 +6,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.GroupExpansion
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 public import HydraCompletionApi.LaunchRecovery
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
@@ -37,7 +37,7 @@ public structure Target where
   /-- Service policy shared by admission and held visits. -/
   supports : LaunchDescriptor.Expected → Bool
   available : IO (LiveAdmission.Routes UInt64 UInt64 String)
-  attach : Tx → IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray ×
+  attach : Tx → IO (ReservedStore (Decision := Evidenced.Decision ByteArray) ×
     IO (Array ResourceReservation.Load))
 
 /-- Only first proposals accepted by the configured worker policy. -/
@@ -63,7 +63,7 @@ public def Target.port (target : Target) (source writer : Tx) (c : Identity.Conf
       return (← target.available) call }
 
 private def runAttached (source writer : Tx) (c : Identity.Config)
-    (attach : Tx → IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray × IO (Array ResourceReservation.Load)))
+    (attach : Tx → IO (ReservedStore (Decision := Evidenced.Decision ByteArray) × IO (Array ResourceReservation.Load)))
     (service : RegistrationAdmission.Port) (routes : IO (LiveAdmission.Routes UInt64 UInt64 String))
     (id : String) (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
     (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit)
@@ -136,7 +136,7 @@ public structure Group where
   /-- Enrolled jobset lanes targeting this fleet (one for single-jobset, ≥ 2 for shared). -/
   lanes : Array Lane
   /-- Open reservation and capacity operations through the guarded writer. -/
-  attach : Tx → IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray ×
+  attach : Tx → IO (ReservedStore (Decision := Evidenced.Decision ByteArray) ×
     IO (Array ResourceReservation.Load))
   /-- Optional admission-only availability check per claimant. When `none`,
   admission requires the live `owner.challenge`. -/
@@ -402,9 +402,9 @@ end Group
 
 namespace Replan
 
-local notation "Store" => ReservedEvidenceStore UInt64 UInt64 String ByteArray
+local notation "Store" => ReservedStore (Decision := Evidenced.Decision ByteArray)
 local notation "Journal" => Recovery.Journal UInt64 UInt64 String
-local notation "Dispatch" => GrantRecovery.Dispatch UInt64 UInt64 String
+open Hydra.Agent.Control (DispatchHandle)
 
 /-- Result of attempting to retire an unused cold grant and optionally replan
 it onto a fallback worker in the same enrolled group. -/
@@ -449,16 +449,15 @@ private def retireTarget {α : Type} (writer : Tx) (config : Identity.Config) (h
     (fallback : Option UInt64) (admissible : UInt64 → IO Bool)
     (releaseErr : String) (retired : α)
     (replanned : UInt64 → UInt64 → Authorized.Assignment → α)
-    (retire : Dispatch → IO (Except α Store))
+    (retire : DispatchHandle → IO (Except α Store))
     (fleetClaimants : Option (Array UInt64) := none) : IO α := do
   let o ← ManagedObservation.observe (writer · true) config history scope rule item key fleetClaimants
   let some (winIdx, grant) := o.winner | throw (IO.userError "no active grant to retire")
   let a := grant.row.assignment
   unless o.entry == .pending (some a) && grant.held &&
-      grant.row.call.request.claimant == targetClaimant do
+      grant.row.call.key == key && grant.row.call.request.claimant == targetClaimant do
     throw (IO.userError "grant is not a pending held assignment on the target claimant")
-  let d : Dispatch := ⟨grant.row.call.operation, targetClaimant, a, grant.row.call.request.descriptor⟩
-  match ← retire d with
+  match ← retire (grant.row.call.handle a) with
   | .error early => return early
   | .ok store =>
     unless ← store.release key a do throw (IO.userError releaseErr)
@@ -470,20 +469,20 @@ private def retireTarget {α : Type} (writer : Tx) (config : Identity.Config) (h
       return replanned nextClaimant nextInput.operation nextAssign
     | _ => return retired
 
-private def retireClaimed {Actor : Type} [BEq Actor] (key : Key) (targetClaimant : UInt64)
+private def retireClaimed {Actor : Type} [BEq Actor] (targetClaimant : UInt64)
     (vanishedActor : Actor) (evidence : String)
-    (openPool : UInt64 → IO (Journal × Store × (Key → Dispatch → Recovery.ExecutionIdentity → IO (Option Actor))))
-    (d : Dispatch) : IO (Except ClaimedLossOutcome Store) := do
+    (openPool : UInt64 → IO (Journal × Store × (DispatchHandle → Recovery.ExecutionIdentity → IO (Option Actor))))
+    (d : DispatchHandle) : IO (Except ClaimedLossOutcome Store) := do
   let (journal, store, readInstance) ← openPool targetClaimant
   let some managed := journal.managed | throw (IO.userError "missing managed launch journal")
-  let some perm ← managed.read key d | return .error .unrecorded
-  let some recordedActor ← readInstance key d perm.identity | return .error .wrongActor
+  let some perm ← managed.read d | return .error .unrecorded
+  let some recordedActor ← readInstance d perm.identity | return .error .wrongActor
   unless recordedActor == vanishedActor do return .error .wrongActor
-  match ← journal.retire key d with
+  match ← journal.retire d with
   | .unused => return .error .unrecorded
   | .unavailable => throw (IO.userError "launch journal unavailable for claimed-loss retirement")
   | .claimed =>
-    unless ← managed.recordQuiet key d ⟨perm.identity, evidence⟩ do
+    unless ← managed.recordQuiet d ⟨perm.identity, evidence⟩ do
       throw (IO.userError "failed to record external quiescence evidence")
     return .ok store
 
@@ -496,14 +495,14 @@ public def retireClaimedAndReplan {Actor : Type} [BEq Actor]
     (rule : Rule) (item : SelectedIntent) (key : Key) (targetClaimant : UInt64)
     (vanishedActor : Actor) (evidence : String)
     (fallback : Option UInt64) (admissible : UInt64 → IO Bool)
-    (openPool : UInt64 → IO (Journal × Store × (Key → Dispatch → Recovery.ExecutionIdentity → IO (Option Actor))))
+    (openPool : UInt64 → IO (Journal × Store × (DispatchHandle → Recovery.ExecutionIdentity → IO (Option Actor))))
     (fleetClaimants : Option (Array UInt64) := none) :
     IO ClaimedLossOutcome := do
   unless !evidence.isEmpty && evidence.toUTF8.size ≤ 4096 do
     throw (IO.userError "invalid external quiescence evidence")
   retireTarget writer config history scope rule item key targetClaimant fallback admissible
     "failed to release retired-claimed slot" .retiredClaimed .replanned
-    (retireClaimed key targetClaimant vanishedActor evidence openPool) fleetClaimants
+    (retireClaimed targetClaimant vanishedActor evidence openPool) fleetClaimants
 
 /-- Result of conditional unused retirement (optionally with
 `--require-replacement`). `claimed` never modifies an existing launch row, and

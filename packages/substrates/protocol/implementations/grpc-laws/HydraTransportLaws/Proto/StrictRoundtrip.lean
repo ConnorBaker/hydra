@@ -10,32 +10,31 @@ import all Init.Data.String.Basic
 
 namespace Hydra.Transport.Proto.WireRoundtrip
 
-/-! ### `Strict.canonicalUInt64` round-trip -/
+/-- Canonical decimal identifiers recover the exact natural number. -/
+public theorem canonicalNat_toString (n : Nat) (label : String) :
+    Strict.canonicalNat (toString n) label = .ok n := by
+  simp only [Strict.canonicalNat, Nat.toString_eq_repr, Nat.toNat?_repr, beq_self_eq_true, ↓reduceIte]
+  rfl
 
 /-- Any `UInt64` formatted with `toString` round-trips through `Strict.canonicalUInt64`. -/
 public theorem canonicalUInt64_toString (n : UInt64) (label : String := "identifier") :
     Strict.canonicalUInt64 (toString n) label = .ok n := by
-  have hstr : toString n = n.toNat.repr := rfl
-  have hnat : n.toNat.repr.toNat? = some n.toNat := Nat.toNat?_repr n.toNat
-  have hcanon : Strict.canonicalNat (toString n) label = .ok n.toNat := by
-    unfold Strict.canonicalNat
-    rw [hstr, hnat]
-    simp only [toString, beq_self_eq_true, ↓reduceIte]
-    rfl
+  have hcanon : Strict.canonicalNat (toString n) label = .ok n.toNat :=
+    canonicalNat_toString n.toNat label
   unfold Strict.canonicalUInt64
   rw [hcanon]
   simp only [bind, Except.bind, n.toNat_lt, ↓reduceDIte]
   rw [show UInt64.ofNatLT n.toNat n.toNat_lt = n from UInt64.toNat_inj.mp (UInt64.toNat_ofNatLT)]
   rfl
 
+/-- Decimal naturals are never the omitted default for a text field. -/
+public theorem toString_nat_isEmpty (n : Nat) : (toString n).isEmpty = false := by
+  have hpos : 0 < n.repr.length := Nat.length_repr_pos
+  exact Bool.eq_false_iff.mpr fun h => by rw [show n.repr = "" from String.isEmpty_iff.mp h] at hpos; simp at hpos
+
 /-- Decimal rendering of any `UInt64` is non-empty. -/
-public theorem toString_uint64_isEmpty (n : UInt64) : (toString n).isEmpty = false := by
-  have hpos : 0 < n.toNat.repr.length := Nat.length_repr_pos
-  rw [Bool.eq_false_iff]
-  intro h
-  have hempty : n.toNat.repr = "" := String.isEmpty_iff.mp h
-  rw [hempty] at hpos
-  simp at hpos
+public theorem toString_uint64_isEmpty (n : UInt64) : (toString n).isEmpty = false :=
+  toString_nat_isEmpty n.toNat
 
 public theorem decimal_utf8ByteSize_eq_length (m : Nat) :
     m.repr.utf8ByteSize = m.repr.length := by

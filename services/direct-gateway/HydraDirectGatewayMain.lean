@@ -1,7 +1,6 @@
 module
 
 import HydraFoundation.Cli
-import HydraFoundation.Config.Derive
 import HydraJobsetApi.AttemptLogs
 import HydraJobsetSQLite.AttemptLogs
 import HydraSqlSQLite.Client
@@ -9,12 +8,8 @@ import HydraWebLocal.Command
 
 open Lean Hydra.Web Hydra.Jobset
 
-private def archiveConfig (file : String) : IO SQLite.AttemptLogs.Config := do
-  let raw ← IO.FS.readFile file
-  match Hydra.Config.parseStrict (α := SQLite.AttemptLogs.Config) raw with
-  | .ok cfg => pure cfg
-  | .error errs =>
-    throw (IO.userError s!"invalid attempt archive configuration: {String.intercalate "; " errs.toList}")
+private def archiveConfig (file : String) : IO SQLite.AttemptLogs.Config :=
+  Hydra.Cli.readJsonFile file "invalid attempt archive configuration"
 
 private def usage := String.intercalate "\n" [
   "usage: hydra-direct-gateway CONFIG [PORT] (default 8089, IPv4 loopback)",

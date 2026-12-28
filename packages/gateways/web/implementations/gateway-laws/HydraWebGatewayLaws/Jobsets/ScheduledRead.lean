@@ -4,7 +4,6 @@ public import HydraRegistryLaws.Execution.RealizationRegistration
 public import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraWebGatewayLaws.Jobsets.Remote
-import HydraWebGatewayLaws.Jobsets.IOBridge
 import HydraWebLocalLaws.Jobsets
 import all HydraAdmission.EvaluationEnrollment.Selection
 import all HydraAdmission.RemoteEvaluationWork
@@ -33,13 +32,11 @@ local notation "Registry" => JobsetRunRegistry.Registry ByteArray ByteArray Byte
 
 /-- The historical lookup for each enrolled alternative in list order.
 No common snapshot or current dispatch is assumed. -/
-public inductive Scan (store : ReservedStore) (key : Key) :
-    List GrantOffer → Token → List GrantRead → Token → Prop where
-  | nil (s) : Scan store key [] s [] s
-  | cons {a op request answer xs ys s u t}
-      (read : store.lookupGrantReceipt key op request s = .ok answer u)
-      (tail : Scan store key xs u ys t) :
-      Scan store key ((a, op, request) :: xs) s ((a, op, answer) :: ys) t
+@[expose] public def Scan (store : ReservedStore) (key : Key) :
+    List GrantOffer → Token → List GrantRead → Token → Prop :=
+  Traversal fun offer s read t => ∃ result,
+    store.lookupGrantReceipt key offer.2.1 offer.2.2 s = .ok result t ∧
+    (offer.1, offer.2.1, result) = read
 
 variable {store : ReservedStore} {key : Key} {s t u : Token}
   {run : DurableReceipt} {cfg : NamedQueue.Config} {reg : Registry}
@@ -51,12 +48,9 @@ private def ask (store : ReservedStore) (key : Key) (offer : GrantOffer) : IO Gr
 
 private theorem scan_iff {xs : List GrantOffer} {ys : List GrantRead} :
     xs.mapM (ask store key) s = .ok ys t ↔ Scan store key xs s ys t := by
-  induction xs generalizing s ys with
-  | nil => simp [List.mapM_nil, EIO.pure_ok_iff]; exact ⟨fun ⟨h1, h2⟩ => h1 ▸ h2 ▸ .nil _, fun | .nil _ => ⟨rfl, rfl⟩⟩
-  | cons x xs ih =>
-    obtain ⟨a, op, request⟩ := x; rw [List.mapM_cons]; simp only [ask, EIO.bind_ok_iff, EIO.pure_ok_iff]
-    exact ⟨by rintro ⟨_, _, ⟨_, _, read, rfl, rfl⟩, _, _, tail, rfl, rfl⟩; exact .cons read (ih.mp tail),
-      fun | .cons read tail => ⟨_, _, ⟨_, _, read, rfl, rfl⟩, _, _, ih.mpr tail, rfl, rfl⟩⟩
+  apply List.mapM_ok_iff
+  intro x u y v; unfold ask
+  rw [bind_pure_comp, EIO.map_ok_iff]
 
 public abbrev attemptKey (run : DurableReceipt) : Key := ⟨run.attempt.invocation, run.attempt.number⟩
 
@@ -69,8 +63,7 @@ public theorem winner_iff {result : Option SelectedGrant}
   unfold NamedQueue.winner; rw [EIO.bind_of_ok _ registered]
   change (roster.mapM (ask store (attemptKey run)) >>= fun answers => IO.ofExcept (selectGrant answers.toList)) u = _ ↔ _
   rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp, bind_assoc]
-  simp only [pure_bind, EIO.bind_ok_iff, IO.ofExcept_ok_iff, scan_iff]
-  exact ⟨fun ⟨a, _, hs, hp, rfl⟩ => ⟨a, hs, hp⟩, fun ⟨a, hs, hp⟩ => ⟨a, t, hs, hp, rfl⟩⟩
+  simp only [pure_bind, IO.bind_ofExcept_ok_iff, scan_iff]
 
 local notation "Event" => Iets.Report × String
 local notation "Reader" => Journal.Reader ByteArray Event EvaluationOutcome
@@ -316,11 +309,9 @@ private theorem Scan.positive {xs ys a op n} (scan : Scan store key xs s ys t)
     (member : (a, op, some (.recorded (.granted n))) ∈ ys) :
     ∃ request, (a, op, request) ∈ xs ∧ ∃ before after,
       store.lookupGrantReceipt key op request before = .ok (some (.recorded (.granted n))) after := by
-  induction scan with
-  | nil => cases member
-  | cons call _ ih =>
-    exact (List.mem_cons.mp member).elim (fun h => by cases h; exact ⟨_, .head _, _, _, call⟩)
-      (fun tail => let ⟨r, inside, seen⟩ := ih tail; ⟨r, .tail _ inside, seen⟩)
+  obtain ⟨_, atIndex⟩ := List.getElem?_of_mem member
+  obtain ⟨⟨_, _, request⟩, _, _, offered, _, call, eq⟩ := Traversal.getElem? scan atIndex
+  cases eq; exact ⟨request, List.mem_of_getElem? offered, _, _, call⟩
 
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 
@@ -393,17 +384,14 @@ public theorem inspectAttempt_routes_successor
   obtain ⟨ans, u, hAssign, ok⟩ := EIO.bind_ok ok
   cases ans with | none => cases (EIO.pure_ok ok).1 | some gr =>
     rcases gr with ⟨grGrant, grRows⟩
-    obtain ⟨a, v, hAttempt, ok⟩ := EIO.bind_ok ok
-    obtain ⟨targetSource, w, hSource, ok⟩ := EIO.bind_ok ok
-    obtain ⟨res, _, hBase, ok⟩ := EIO.bind_ok ok
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok; cases hEq
+    peel_eio at ok
+    obtain ⟨a, v, hAttempt, targetSource, w, hSource, res, hBase, hEq⟩ := ok; cases hEq
     have ha := pinned u v a hAssign hAttempt; subst ha
     have hAction := EIO.lift_toBaseIO_ok hBase
     rw [succGrant] at hAction
     simp only [Option.isNone_some, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hAction
-    obtain ⟨sess, _, hOpen, hObs⟩ := EIO.bind_ok hAction
-    obtain ⟨obs, _, hRead, hRet⟩ := EIO.bind_ok hObs
-    obtain ⟨hPair, rfl⟩ := EIO.pure_ok hRet; cases hPair
+    peel_eio at hAction
+    obtain ⟨sess, _, hOpen, obs, hRead, hPair⟩ := hAction; cases hPair
     have hs := servedAt (attempt := some succAttempt) (expectedSource := targetSource) (successor := true)
       (.inl rfl) hOpen hRead
     exact ⟨u, v, w, targetSource, hAssign, hAttempt, hSource, hs.1, hs.2.1, hs.2.2⟩

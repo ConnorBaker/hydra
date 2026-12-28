@@ -21,7 +21,7 @@ open Cslib
 open Hydra.Evaluator.Journal (Attempt Page)
 open EvaluationStart (Request Admission observesWith)
 open EvaluationPages (Cursor Accepts)
-open AsyncEvaluationStart (Envelope transport)
+open AsyncEvaluationStart (Envelope dispatch)
 
 variable {Profile Binding Report Outcome : Type}
 
@@ -115,17 +115,17 @@ public theorem fresh_start {n : Nat} {sent : Request Profile Binding} {answer : 
     (step : (sweeps (Report := Report) plan).Tr s (.start n sent answer) t) :
     n = s.generation ∧ sent = plan.request ∧ t.generation = n + 1 ∧ t.cursor = s.cursor ∧
       ∃ before after : Attempt → Option Binding,
-        let observed : AsyncEvaluationStart.Observation Profile Binding :=
+        let observed : AsyncAuthorityCall.Observation (Request Profile Binding) EvaluationStart.Reply :=
           fun call => fun request reply => call = 0 ∧
             observesWith plan.journalBinding plan.profiles before after request reply
-        (transport sent observed).MTr .ready
+        (dispatch.transport sent observed).MTr .ready
           [.submit 0, .confirm (Envelope.forStart sent 0 answer)] (.complete 0 answer) ∧
         after sent.attempt = some plan.source := by
   cases step with
   | start answer before after _ heard =>
     refine ⟨rfl, rfl, rfl, rfl, before, after, ?_, ?_⟩
-    · exact .stepL AsyncEvaluationStart.Step.submit
-        (.stepL (AsyncEvaluationStart.Step.confirm ⟨rfl, rfl, rfl, rfl, rfl⟩ ⟨rfl, heard⟩) .refl)
+    · exact .stepL AsyncAuthorityCall.Step.submit
+        (.stepL (AsyncAuthorityCall.Step.confirm ⟨rfl, rfl, rfl, rfl, rfl⟩ ⟨rfl, heard⟩) .refl)
     · exact EvaluationStart.expected_journal_binding_recorded _ _ _ _ _ _ plan.expected heard
 
 /-- A lost Start reply retires its own session and provides no admission.
@@ -134,10 +134,10 @@ public theorem fresh_cut {n : Nat} {sent : Request Profile Binding}
     (step : (sweeps (Report := Report) plan).Tr s (.startCut n sent) t) :
     n = s.generation ∧ sent = plan.request ∧ t.generation = n + 1 ∧
       t.confirmed = s.confirmed ∧ t.cursor = s.cursor ∧
-      ∀ observed, (transport sent observed).MTr .ready [.submit 0, .cut 0] (.uncertain 0) := by
+      ∀ observed, (dispatch.transport sent observed).MTr .ready [.submit 0, .cut 0] (.uncertain 0) := by
   cases step
   exact ⟨rfl, rfl, rfl, rfl, rfl, fun _ =>
-    .stepL AsyncEvaluationStart.Step.submit (.stepL (AsyncEvaluationStart.Step.cut 0) .refl)⟩
+    .stepL AsyncAuthorityCall.Step.submit (.stepL (AsyncAuthorityCall.Step.cut 0) .refl)⟩
 
 /-- A second successful Start under the retained history must be historical. -/
 public theorem confirmed_replays {n : Nat} {sent : Request Profile Binding} {answer : Admission}

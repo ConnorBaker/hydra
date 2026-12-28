@@ -14,6 +14,8 @@ import all HydraPlacementRpc.Grpc.Upload
 /-! Consolidated upload response reconstruction, entry lifetime, read trace,
 delivery provenance, and serialized table history proofs. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 namespace Hydra.Scheduler.Grpc.Upload.Response
 
 open Hydra.Protocol
@@ -281,7 +283,7 @@ private theorem spec_run_ReaderT {ρ : Type} {m : Type → Type} {Pred EPosts : 
 @[local spec low]
 private theorem spec_call_UploadM {α : Type} (x : UploadM α)
     (post : α → UploadEnv → World → Prop)
-    (eposts : (PlanError → World → Prop) × (IO.Error → World → Prop)) :
+    (eposts : (CallError → World → Prop) × (IO.Error → World → Prop)) :
     Triple x
       (fun env s =>
         (∀ a t, (x env).run s = .ok (.ok a) t → post a env t) ∧
@@ -295,9 +297,9 @@ private theorem spec_call_UploadM {α : Type} (x : UploadM α)
   | ok res t => cases res with | ok a => exact h.1 a t hrun | error e => exact h.2.1 e t hrun
 
 @[local spec high]
-private theorem spec_ofExcept_UploadM {α : Type} (e : Except PlanError α)
+private theorem spec_ofExcept_UploadM {α : Type} (e : Except CallError α)
     (post : α → UploadEnv → World → Prop)
-    (eposts : (PlanError → World → Prop) × (IO.Error → World → Prop)) :
+    (eposts : (CallError → World → Prop) × (IO.Error → World → Prop)) :
     Triple (MonadExcept.ofExcept e : UploadM α)
       (fun env s => (∀ a, e = .ok a → post a env s) ∧ (∀ err, e = .error err → eposts.1 err s))
       post eposts := by
@@ -312,10 +314,10 @@ set_option experimental.vcgen true
 private abbrev readStep (extent : Nat) (selected : Response.Rows) (fuel : Nat) (env : UploadEnv) :=
   ReaderT.run (do
     let payload ← callMethod "Read" (UploadPosition.encode ⟨env.token, toString selected.size⟩)
-    let (range, bytes) ← MonadExcept.ofExcept ((decode payload).mapError PlanError.invalidReply)
+    let (range, bytes) ← MonadExcept.ofExcept ((decode payload).mapError CallError.invalidReply)
     let next ← MonadExcept.ofExcept ((Response.push env.token env.snapshot extent selected range
-      (fun _ => Grpc.decodeSelectionBatch env.snapshot bytes)).mapError PlanError.invalidReply)
-    loop extent next fuel) env
+      (fun _ => Grpc.decodePage env.snapshot extent (env.snapshot.requestLookup extent) bytes)).mapError CallError.invalidReply)
+    loop (env.snapshot.requestLookup extent) extent next fuel) env
 
 private theorem done_ok {env : UploadEnv}
     (ok : (done env.snapshot extent selected env).run before = .ok (.ok plan) after) :
@@ -326,7 +328,7 @@ private theorem done_ok {env : UploadEnv}
   exact ⟨[], .nil, h⟩
 
 private theorem loop_trace {fuel : Nat}
-    (ok : (loop extent selected fuel { call, token, snapshot }).run before = .ok (.ok plan) after) :
+    (ok : (loop (snapshot.requestLookup extent) extent selected fuel { call, token, snapshot }).run before = .ok (.ok plan) after) :
     ∃ pages, Trace call token snapshot selected.size before pages after ∧
       Response.reconstructFrom token snapshot extent selected pages = .ok plan := by
   induction fuel generalizing selected before with
@@ -338,8 +340,9 @@ private theorem loop_trace {fuel : Nat}
       change (readStep extent selected fuel { call, token, snapshot }).run before = .ok (.ok plan) after at ok
       unfold readStep at ok; apply Triple.of_ExceptT_ok ok; vcgen; simp_all [callMethod]
       obtain ⟨rows, batch, accepted⟩ := Response.push_decoded ‹Response.push token snapshot extent selected _ _ = .ok _›
+      rw [Grpc.decodePage_eq] at batch
       have appended := (Response.push_exact (page := ⟨_, rows⟩) accepted).2.2
-      obtain ⟨tail, chain, final⟩ := ih ‹(loop extent _ fuel _).run _ = .ok (.ok plan) after›
+      obtain ⟨tail, chain, final⟩ := ih ‹(loop (snapshot.requestLookup extent) extent _ fuel _).run _ = .ok (.ok plan) after›
       exact ⟨⟨_, rows⟩ :: tail, .cons ‹call "Read" _ before = .ok (.ok _) _› ‹decode _ = .ok _› batch
         (by simpa [appended] using chain), by simpa only [Response.reconstructFrom, accepted] using final⟩
 

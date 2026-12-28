@@ -72,7 +72,7 @@ private theorem inspected_member {reply : NativeWorker.Reply} {member : Option N
   apply Triple.of_ok h; unfold Pool.inspect
   set_option experimental.vcgen true in vcgen <;> first
     | grind [Except.toOption] | (cases observed <;> dsimp only [result] at * <;> grind [Except.toOption])
-private theorem pool_completed {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray} {result : Completed}
+private theorem pool_completed {store : ReservedStore (Decision := Evidenced.Decision ByteArray)} {result : Completed}
     (h : Pool.completed pool store key job output s = .ok (status, some result) t) :
     ∃ expected place, Config.expected (Pool.config pool) (Pool.tools pool) job output = .ok expected ∧
       Pool.placement pool expected = .ok place ∧ readCompleted store (place.firstCall key) s = .ok (status, some result) t := by
@@ -142,8 +142,8 @@ public theorem published
   obtain ⟨drvEq, nameEq, profile, dir, origin, target, encoded, claimant, operation, request, outputEq⟩ := selected dynamic chosen offered
   obtain ⟨_, assignment, bytes, v, w, authority, readBytes, lookup, handle, receipt⟩ := readCompleted_exact rc
   refine ⟨store, pub, result, current, bytes, evidence, assignment, expected, u, v, w, z, decoded, hs, hpub, authority,
-    readBytes, by rw [handle]; simpa only [LiveAdmission.Placement.firstCall, claimant, operation] using lookup, ho,
-    observe_exact ho, current.exactRoot, by rw [handle]; simp only [LiveAdmission.Placement.firstCall, claimant, operation],
+    readBytes, by rw [handle]; simpa only [Hydra.GrantProposal.Call.handle, LiveAdmission.Placement.firstCall, claimant, operation] using lookup, ho,
+    observe_exact ho, current.exactRoot, by rw [handle]; simp only [Hydra.GrantProposal.Call.handle, LiveAdmission.Placement.firstCall, claimant, operation],
     receipt, selection, statusEq hhist, by rw [workerEq, hr]; rfl, drv, hi, pathEq, by rw [handle]; exact encoded,
     drvEq, nameEq, profile, dir, origin, target, by rw [outputEq]; exact request.unique, fun decodedDesc => ?_⟩
   obtain ⟨a, b, c⟩ := result.receipt.known_output decodedDesc
@@ -178,15 +178,11 @@ private theorem receiving_capture {current : Current target result} {registry : 
       (some current.retained.original) a = .ok current.retained.observation b) :
     Receiving target result result.receipt.result.artifact current.retained registry tag b := by
   have verified := retained_read captured; refine ⟨configured, current.exactRoot, verified, fun view meaning => ?_⟩
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, same⟩ := capture_calls captured
-  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify last; have coherent := verified_rows (receiver := view) same rows trusted
+  have coherent := verified.coherent meaning
   have usable := current.retained.observation.usable coherent; obtain ⟨closure, accepted⟩ := verified.closure meaning
   have roots : {x | x ∈ current.retained.observation.roots} = ({result.receipt.result.artifact} : Set Artifact) := by ext x; simp [current.exactRoot]
-  rw [roots] at usable closure accepted; refine ⟨?_, usable, closure, closure.symm ▸ accepted⟩
-  have checked := current.retained.observation.checked; simp only [checkClosure, Bool.and_eq_true] at checked
-  obtain ⟨_, found, id⟩ := Option.map_eq_some_iff.mp <| of_decide_eq_true <|
-    Array.all_eq_true_iff_forall_mem.mp checked.1.2 result.receipt.result.artifact (by simp [current.exactRoot])
-  exact (coherent found).1.trans (congrArg some id)
+  rw [roots] at usable closure accepted
+  exact ⟨Joint.Coherent.root_resolves coherent (by simp [current.exactRoot]), usable, closure, closure.symm ▸ accepted⟩
 /-- A retained native read identifies the exact root, including NAR hash
 and size. The final recursive query must be interpreted together with
 verification, including all addresses and direct references. -/
@@ -314,11 +310,13 @@ open Hydra.Jobset (Build)
 
 section Caller
 open DurableService Hydra.Web.Http.ReadRecovery Hydra.Agent.ExecutionAuthority.CompletionHistory
+open GrantRecovery.State (Step retained)
 open Hydra.Store.PublicationEvidence Hydra.Store.PublicationRefinement
 open Hydra.Controller.RealizationInventory (Reflects Registered)
 open Hydra.Web.Http.Observation (callerTraces_eq submit_registered_iff historical_ok_iff
   handleRequest dispatched historical_body_iff)
-open Hydra.Protocol.JobsetGateway (callerTraces replies endpointLts exchange_trace)
+open Hydra.Protocol.JobsetGateway (callerTraces replies)
+open Hydra.Protocol.AuthorityCall (response_mem)
 open Hydra.Agent.ExecutionAuthority (Worker)
 open Hydra.Agent.Grpc (InterpretedCompletion interpreted_completion interpret completeEvidenced)
 open Lean (Json toJson)
@@ -331,7 +329,7 @@ local notation "View" => Hydra.Protocol.JobsetRegistryRead.Snapshot ByteArray By
 local notation "Issued" => Hydra.Protocol.JobsetRegistration.Service.Command (ByteArray × ByteArray)
   ByteArray ByteArray → Evaluator.Journal.Attempt → Prop
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle (Evidenced.Decision ByteArray)
-local notation "Reader" => Key → IO (Evidenced.Observation ByteArray)
+local notation "Reader" => Key → IO (Observation (Evidenced.Decision ByteArray))
 local notation "LedgerRead" => GrantRecovery.State UInt64 UInt64 String
 variable {service : RemoteService} {pool : NativeWorker.Pool} {scope : DynamicScope}
   {build : Build} {i : Nat} {info : Jobset.Publication} {path : String} {s : World}
@@ -346,7 +344,7 @@ public abbrev TriggerHistory (initial : DurableService) (old : Port) (wake : Dur
     reader r.val b = .ok shown c ∧ detail = ⟨p, n, epoch, r.val.binding.selections, shown.val, restartParent r.val⟩
 /-- Shared gateway store, capture and receipt agreement for a committed native completion. -/
 public abbrev CommitDisplay (pool : Pool) (intent : SelectedIntent) (build : Build) (path : String)
-    (h : NativeResult.Dispatch) (echo : Control.Evidence) (bytes : ByteArray)
+    (h : Control.DispatchHandle) (echo : Control.Evidence) (bytes : ByteArray)
     (receipt : NativeResult.Receipt h) (pub : Publication) (result : Completed)
     (current : Current (Publication.destination pub) result) (s t : World) : Prop :=
   ∃ store evidence q v w z, receipt.result.evidence = echo ∧ WorkEvidence.decode intent s = .ok evidence q ∧
@@ -395,7 +393,7 @@ private theorem attributed_at {observed : Option RunObservation} {all : Array (S
 including its operation and descriptor. The common cut may follow more
 ledger transitions. No gateway read enters this premise. -/
 public def WriterProjection (cut : Ledger) (writer : Native) (reader : Reader)
-    (nix : System.FilePath) (h : NativeResult.Dispatch) (echo : Control.Evidence)
+    (nix : System.FilePath) (h : Control.DispatchHandle) (echo : Control.Evidence)
     (a b : World) : Prop :=
   ∀ receipt history u phase bundle v w,
     reader h.key a = .ok history u →
@@ -405,7 +403,7 @@ public def WriterProjection (cut : Ledger) (writer : Native) (reader : Reader)
     writer.Guard h (.succeeded receipt.encode) .committed w b →
     ∃ first prior : Ledger,
       let step := prior.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded receipt.encode)
-      first.authority.pendingDispatch h.key = some h.dispatch ∧
+      first.pendingDispatch h.key = some h.dispatch ∧
       Relation.ReflTransGen Step first prior ∧ step.1 = .committed ∧
       Relation.ReflTransGen Step step.2 cut
 /-- Locate the terminal read on the gateway's own store at or after the
@@ -421,7 +419,7 @@ public def GatewayProjection (cut : Ledger) (pool : Pool) (intent : SelectedInte
       after.read key = .terminal (.succeeded bytes)
 /-- Worker completion and gateway projections determine the committed receipt and capture. -/
 public abbrev CommitClaim (pool : Pool) (prior : SelectedIntent) (build : Build) (path : String)
-    (h : NativeResult.Dispatch) (x y : World)
+    (h : Control.DispatchHandle) (x y : World)
     (extra : ∀ {pub result}, NativeResult.Receipt h →
       Current (Publication.destination pub) result → Prop := fun {_ _} _ _ => True) : Prop :=
   ∀ (writer : Native) (reader : Reader) (cut : Ledger) (nix : System.FilePath)
@@ -437,7 +435,7 @@ public abbrev CommitClaim (pool : Pool) (prior : SelectedIntent) (build : Build)
       completed cut h.key = some (.completed h (.succeeded receipt.encode)) ∧
       CommitDisplay pool prior build path h echo receipt.encode receipt pub result current x y ∧ extra receipt current
 private theorem commit_display_of_published {observed : Option RunObservation} {intent : SelectedIntent}
-    {cut : Ledger} {h : NativeResult.Dispatch} {echo : Control.Evidence} {t : World}
+    {cut : Ledger} {h : Control.DispatchHandle} {echo : Control.Evidence} {t : World}
     (worker : Stores.worker (RemoteService.stores service) = some pool.observer) (dynamic : (Pool.config pool).dynamicScope = some scope)
     (read : RemoteService.readUnreserved service observed intent h.key s = .ok build t)
     (publication : build.publication = some info) (advertised : build.outputPath = some path)
@@ -458,7 +456,7 @@ projections and the origin of the supplied intent and key. -/
 private theorem advertised_commit
     {observed : Option RunObservation} {intent : SelectedIntent}
     {writer : Native} {reader : Reader} {cut : Ledger}
-    {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b t : World}
+    {nix : System.FilePath} {h : Control.DispatchHandle} {echo : Control.Evidence} {a b t : World}
     (called : InterpretedCompletion writer reader nix h echo .committed a b)
     (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
     (dynamic : (Pool.config pool).dynamicScope = some scope)
@@ -486,7 +484,7 @@ with an earlier pending read need not satisfy this premise. -/
 public def RetryProjection (cut : Ledger) (reader : Reader) (key : Key) (a : World) : Prop :=
   ∀ answer u, reader key a = .ok answer u →
     ∃ after : Ledger, Relation.ReflTransGen Step cut after ∧ after.read key = answer
-private theorem session_read {h : NativeResult.Dispatch} {cut : Ledger} {bytes : ByteArray}
+private theorem session_read {h : Control.DispatchHandle} {cut : Ledger} {bytes : ByteArray}
     (session : completed cut h.key = some (.completed h (.succeeded bytes))) :
     cut.read h.key = .terminal (.succeeded bytes) := by
   unfold ExecutionAuthority.CompletionHistory.completed at session; split at session
@@ -500,7 +498,7 @@ only replay the stored receipt. Its final world is the read's final world.
 The handler itself supplies the successful decoding. -/
 public theorem recovered_completion
     {writer : Native} {reader : Reader} {cut : Ledger} {bytes : ByteArray}
-    {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b : World}
+    {nix : System.FilePath} {h : Control.DispatchHandle} {echo : Control.Evidence} {a b : World}
     {status : Authorized.ResolveResult}
     (session : completed cut h.key = some (.completed h (.succeeded bytes)))
     (called : InterpretedCompletion writer reader nix h echo status a b)
@@ -518,7 +516,7 @@ public theorem recovered_completion
 /-- Both views of one success. The gateway's own grant lookup, destination
 capture and retained root remain explicit. -/
 public def ReplayDisplay (pool : Pool) (intent : SelectedIntent) (build : Build) (path : String)
-    (h : NativeResult.Dispatch) (echo : Control.Evidence) (bytes : ByteArray)
+    (h : Control.DispatchHandle) (echo : Control.Evidence) (bytes : ByteArray)
     (reader : Reader) (a b s t : World) : Prop :=
   ∃ (receipt : NativeResult.Receipt h), ∃ pub result current,
     bytes = receipt.encode ∧
@@ -530,7 +528,7 @@ decision. Neither view supplies the other's receipt as a premise. -/
 private theorem advertised_replay
     {observed : Option RunObservation} {intent : SelectedIntent}
     {writer : Native} {reader : Reader} {cut : Ledger} {bytes : ByteArray}
-    {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b t : World}
+    {nix : System.FilePath} {h : Control.DispatchHandle} {echo : Control.Evidence} {a b t : World}
     {status : Authorized.ResolveResult}
     (session : completed cut h.key = some (.completed h (.succeeded bytes)))
     (called : InterpretedCompletion writer reader nix h echo status a b)
@@ -610,7 +608,8 @@ Only the completion projections order ledger transitions. The two
 caller observations can use different services and initial IO states. -/
 private theorem caller_commit {a b : World} {answer logs} {firstReport nextReport : IO.Error → IO Unit}
     (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
-    (triggered : [.request, .response (.observed (.registered id replayed))] ∈
+    (triggered : [.call (.trigger p n force (some token)),
+        .response (.trigger p n force (some token)) (.observed (.registered id replayed))] ∈
       callerTraces (replies first firstReport s) (.trigger p n force (some token)))
     (covered : Protects before initial old p n token force replayed s) (serving : Serves issued before (scopeBytes (p, n)) view)
     (opened : (RemoteService.durable service).Uses current)
@@ -619,7 +618,7 @@ private theorem caller_commit {a b : World} {answer logs} {firstReport nextRepor
     (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service))
     (direct : RemoteService.scheduled service = none) (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
     (worker : Stores.worker (RemoteService.stores service) = some pool.observer) (dynamic : (Pool.config pool).dynamicScope = some scope)
-    (returned : [.request, .response (.observed (some (answer, logs)))] ∈
+    (returned : [.call (.run p n epoch id), .response (.run p n epoch id) (.observed (some (answer, logs)))] ∈
       callerTraces (replies front nextReport a) (.run p n epoch id))
     (atIndex : answer.val.run.builds[i]? = some build)
     (publication : build.publication = some info) (advertised : build.outputPath = some path) :
@@ -630,13 +629,14 @@ private theorem caller_commit {a b : World} {answer logs} {firstReport nextRepor
         (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
         AttributedRow service observed all r.val i build row ∧
         RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y ∧
-        ∀ base calls (prior : SelectedIntent) (h : NativeResult.Dispatch),
+        ∀ base calls (prior : SelectedIntent) (h : Control.DispatchHandle),
           Registered base calls (prior, h.key) →
           Reflects (ReportMaterialization.Runtime.history base calls) all →
           prior.origin = ⟨r.val.attempt, build.selection.name, build.selection.output⟩ →
           row = (prior, h.key) ∧ CommitClaim pool prior build path h x y := by
   rw [callerTraces_eq] at triggered returned
-  obtain ⟨t, accepted⟩ := triggered.2 (.observed (.registered id replayed)) (by simp); obtain ⟨c, reply⟩ := returned.2 (.observed (some (answer, logs))) (by simp)
+  obtain ⟨t, accepted⟩ := response_mem triggered (reply := .observed (.registered id replayed)) (by simp)
+  obtain ⟨c, reply⟩ := response_mem returned (reply := .observed (some (answer, logs))) (by simp)
   obtain ⟨r, th, all, observed, row, v, w, x, y, inventory, attr, read, _⟩ := trigger_retained start uses accepted covered serving opened page route direct unreserved worker dynamic reply atIndex publication advertised
   refine ⟨r, c, th.weaken (fun _ _ => trivial), all, observed, row, v, w, x, y, inventory, attr, read, fun base calls prior h registered reflected origin => ?_⟩
   have exactRow := attr.2.2 base calls _ registered reflected origin; rw [exactRow] at read
@@ -659,6 +659,39 @@ private theorem http_historical_ok {front : Jobset.Service} {p n token epoch seg
   obtain ⟨_, _, parsed, accepted⟩ := submit_registered_iff.mp submitted; rw [decoded] at parsed; cases parsed
   obtain ⟨canonical, _, answer, logs, reply, rendered⟩ := (historical_ok_iff sameId).mp returned
   have flag := ((Http.Observation.run_iff _).mp reply).2; simp only [Option.all_some, beq_iff_eq] at flag; subst logs; exact ⟨accepted, canonical, answer, reply, rendered⟩
+
+/-- A single intent inventory attributes the displayed builds to this attempt.
+Each advertised path has its own verified receiving observation; these need
+not be simultaneous. -/
+@[expose] public def HistoricalRows (service : RemoteService) (pool : Pool) (scope : DynamicScope)
+    (receipt : DurableReceipt) (builds : Array Build) : Prop :=
+  ∃ all observed v w,
+    (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
+    (all.filter (·.1.origin.attempt == receipt.attempt)).size = builds.size ∧
+    ∀ (i : Nat) (build : Build), builds[i]? = some build →
+      ∃ row, AttributedRow service observed all receipt i build row ∧
+        ∀ info path, build.publication = some info → build.outputPath = some path →
+          ∃ x y store pub result live bytes,
+            RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y ∧
+            PublishedRead pool scope row.1 row.2 build info path x y store pub result live bytes ∧
+            ∃ registry tag u v z stdout after,
+              (Publication.destination pub).targets result registry live.retained.handle.key ∧
+              result.receipt.result.storeDir = registry.storeDir.toString ∧
+              Store.PublicationEvidence.Command registry.nix registry.client #["store", "verify", "--stdin"]
+                (some (String.intercalate "\n"
+                  (live.retained.observation.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
+              Store.PublicationEvidence.Query registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
+                #[result.receipt.result.artifact] after v z ∧
+              sameObservation live.retained.observation.table after = true ∧
+              ∀ receiver : DestinationObservation Artifact String,
+                (∀ address entry, after[address]? = some entry →
+                  receiver.resolve address = some (entry.artifact address) ∧
+                  receiver.references (entry.artifact address) = {a | a ∈ entry.references}) →
+                (∀ address ∈ live.retained.observation.table.toList.map Prod.fst, ∀ artifact,
+                  receiver.resolve address = some artifact → artifact ∈ receiver.accepted) →
+                AddressedClosure.usable receiver.references receiver.resolve receiver.accepted
+                  {result.receipt.result.artifact}
+
 /-- Correlate the two HTTP handler results by jobset and invocation.
 The POST need only have produced its durable reply, even if delivery
 failed. Every published path in the historical payload has a receiving
@@ -688,32 +721,7 @@ public theorem historical_publication {segment : String} {t a b c : World} {body
       ∃ (r : Matched (p, n) token force),
         TriggerHistory initial old wake p n token epoch force replayed id s b c
           (RemoteService.readRun service) r detail (· = t) ∧
-        ∃ all observed v w,
-          (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
-          (all.filter (·.1.origin.attempt == r.val.attempt)).size = detail.run.builds.size ∧
-          ∀ (i : Nat) (build : Build), detail.run.builds[i]? = some build →
-            ∃ row, AttributedRow service observed all r.val i build row ∧
-              ∀ info path, build.publication = some info → build.outputPath = some path →
-                ∃ x y store pub result live bytes,
-                  RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y ∧
-                  PublishedRead pool scope row.1 row.2 build info path x y store pub result live bytes ∧
-                  ∃ registry tag u v z stdout after,
-                    (Publication.destination pub).targets result registry live.retained.handle.key ∧
-                    result.receipt.result.storeDir = registry.storeDir.toString ∧
-                    Store.PublicationEvidence.Command registry.nix registry.client #["store", "verify", "--stdin"]
-                      (some (String.intercalate "\n"
-                        (live.retained.observation.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
-                    Store.PublicationEvidence.Query registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
-                      #[result.receipt.result.artifact] after v z ∧
-                    sameObservation live.retained.observation.table after = true ∧
-                    ∀ receiver : DestinationObservation Artifact String,
-                      (∀ address entry, after[address]? = some entry →
-                        receiver.resolve address = some (entry.artifact address) ∧
-                        receiver.references (entry.artifact address) = {a | a ∈ entry.references}) →
-                      (∀ address ∈ live.retained.observation.table.toList.map Prod.fst, ∀ artifact,
-                        receiver.resolve address = some artifact → artifact ∈ receiver.accepted) →
-                      AddressedClosure.usable receiver.references receiver.resolve receiver.accepted
-                        {result.receipt.result.artifact} := by
+        HistoricalRows service pool scope r.val detail.run.builds := by
   obtain ⟨accepted, canonical, answer, reply, rendered⟩ := http_historical_ok decoded submitted sameId returned
   obtain ⟨project, name, era, number, _⟩ := answer.property
   obtain ⟨r, all, observed, v, w, th, inventory, pairs⟩ := history_inventory start uses accepted covered serving opened page route direct unreserved worker reply
@@ -730,7 +738,8 @@ historical response. The worker may have been replaced since the commit.
 The trigger's replay flag and the worker's completion status are independent. -/
 public theorem caller_replay {a b : World} {answer logs} {firstReport nextReport : IO.Error → IO Unit}
     (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
-    (triggered : [.request, .response (.observed (.registered id replayed))] ∈
+    (triggered : [.call (.trigger p n force (some token)),
+        .response (.trigger p n force (some token)) (.observed (.registered id replayed))] ∈
       callerTraces (replies first firstReport s) (.trigger p n force (some token)))
     (covered : Protects before initial old p n token force replayed s) (serving : Serves issued before (scopeBytes (p, n)) view)
     (opened : (RemoteService.durable service).Uses current)
@@ -739,7 +748,7 @@ public theorem caller_replay {a b : World} {answer logs} {firstReport nextReport
     (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service) (RemoteService.readRun service))
     (direct : RemoteService.scheduled service = none) (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
     (worker : Stores.worker (RemoteService.stores service) = some pool.observer) (dynamic : (Pool.config pool).dynamicScope = some scope)
-    (returned : [.request, .response (.observed (some (answer, logs)))] ∈
+    (returned : [.call (.run p n epoch id), .response (.run p n epoch id) (.observed (some (answer, logs)))] ∈
       callerTraces (replies front nextReport a) (.run p n epoch id))
     (atIndex : answer.val.run.builds[i]? = some build)
     (publication : build.publication = some info) (advertised : build.outputPath = some path) :
@@ -750,7 +759,7 @@ public theorem caller_replay {a b : World} {answer logs} {firstReport nextReport
         (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
         AttributedRow service observed all r.val i build row ∧
         RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y ∧
-        ∀ base calls (prior : SelectedIntent) (h : NativeResult.Dispatch),
+        ∀ base calls (prior : SelectedIntent) (h : Control.DispatchHandle),
           Registered base calls (prior, h.key) →
           Reflects (ReportMaterialization.Runtime.history base calls) all →
           prior.origin = ⟨r.val.attempt, build.selection.name, build.selection.output⟩ →

@@ -29,9 +29,9 @@ private def addForecast (forecast : Forecast) (request : Snapshot.Request) :
     else some { offer with charges := offer.charges ++ estimated }
   return { request with alternatives }
 
-private def originalOffer (snapshot : Snapshot) (selection : Snapshot.Selection) :
+private def originalOffer (requests : Array.KeyLookup String Snapshot.Request) (selection : Snapshot.Selection) :
     Option Snapshot.Selection := do
-  let request ← snapshot.requests.find? (·.id == selection.requestId)
+  let request ← requests.get selection.requestId
   let offer ← request.alternatives.find? fun alternative =>
     alternative.id == selection.alternative.id && alternative.machine == selection.alternative.machine
   return ⟨request.id, request.kind, offer⟩
@@ -41,8 +41,9 @@ private def project (snapshot : Snapshot) (incumbent : Snapshot.Plan) (forecast 
   guard (forecast.snapshotId == snapshot.id)
   guard (!incumbent.selected.isEmpty && !forecast.dimensions.isEmpty)
   -- An external planner may select work in a different order from the input.
+  let requests := snapshot.requestLookup incumbent.selected.size
   let requests ← incumbent.selected.mapM fun selection => do
-    let request ← snapshot.requests.find? (·.id == selection.requestId)
+    let request ← requests.get selection.requestId
     addForecast forecast request
   let projection : Snapshot :=
     ⟨snapshot.id ++ "/forecast", snapshot.resources ++ forecast.dimensions, requests⟩
@@ -115,7 +116,7 @@ private def restore (comparison : Comparison) (projection : Snapshot) (proposed 
     Option (Proposal comparison.snapshot comparison.incumbent) := do
   -- Validate before restoring hard charges so malformed offers are not repaired.
   let () ← (projection.validate proposed).toOption
-  let selections ← proposed.selected.mapM (originalOffer comparison.snapshot)
+  let selections ← proposed.selected.mapM (originalOffer (comparison.snapshot.requestLookup proposed.selected.size))
   checkProposal comparison.snapshot comparison.incumbent ⟨comparison.snapshot.id, selections⟩
 
 private def judge {snapshot : Snapshot} {incumbent : Snapshot.Plan}

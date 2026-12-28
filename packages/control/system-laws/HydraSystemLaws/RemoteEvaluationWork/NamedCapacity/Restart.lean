@@ -95,7 +95,7 @@ public theorem lost {store call endpoint s t cause} {id server : JournalAuthorit
     server = id ∧ ∃ hidden,
       Sent store (Protected.grpc id claimant endpoint budget) call work assignment (.error (.transport cause)) s t ∧
       i.Handled work hidden := by
-  obtain ⟨n, result, sent, answer⟩ := begin_sent (result := .error (Hydra.Evaluator.Grpc.Start.Error.transport cause)) decoded ran
+  obtain ⟨n, result, sent, answer⟩ := begin_sent (result := .error (Hydra.Transport.Grpc.CallError.transport cause)) decoded ran
   cases result with
   | ok => cases answer
   | error failure =>

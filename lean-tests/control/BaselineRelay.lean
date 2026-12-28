@@ -103,6 +103,10 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
   check (← read).isNone "published before any sample"
   let (_, status) ← Grpc.handle (throw (IO.userError "unexpected read")) ByteArray.empty
   check (status.code == .invalidArgument) "missing challenge"
+  let challenge := Grpc.encodeRequest (ByteArray.mk (Array.replicate 32 0))
+  for latest in [source.latest, throw (IO.userError "lost sample")] do
+    let (body, unavailable) ← Grpc.handle latest challenge
+    check (body.isEmpty && unavailable == .unavailable "no baseline observation") "missing or failed sample"
   let high := pair 1 500
   let bad := pair 100 500
   for p in [{ bad with meter := { meter with worker := "other" } },

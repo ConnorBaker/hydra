@@ -101,14 +101,6 @@ private def parsePgBool (errMsg s : String) : IO Bool :=
   | "false" | "f" => pure false
   | _ => throw (IO.userError errMsg)
 
-private def syncGroupBudget (link : GroupLink)
-    (groupBudget : Option GroupEvaluationBudget.Policy)
-    (groupService : Option Hydra.Sql.Postgres.Service) : IO Unit := do
-  if groupBudget.isSome then
-    let gSvc ← GroupEvaluationBudget.Postgres.requireService groupService
-    discard <| GroupEvaluationBudget.Postgres.reconcileLane gSvc.session
-      (fun sql _ => link.evaluator.writer sql true) link.evaluator.config.pin.identity
-
 private def parseReleaseCount (errMsg answer : String) : IO Bool :=
   match answer with
   | "0" => pure false | "1" => pure true
@@ -182,11 +174,7 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
   let link ← verifiedGroup l
   let some d ← discoverWith link scope placement original target token mkRender
     | throw (IO.userError "missing grouped successor transfer")
-  let parent := PostgresSql.parentKey d.receipt.original.call.key
-  let hasTicket ← link.tx s!"SELECT CASE
-    WHEN EXISTS (SELECT FROM {table}.successor_selection WHERE {parent}) THEN 'accepted'
-    WHEN EXISTS (SELECT FROM {table}.successor_delivery WHERE {parent}) THEN 'orphan'
-    ELSE 'absent' END" true
+  let hasTicket ← Selection.ticketState link d.receipt.original.call.key
   let requireTicket ← match hasTicket with
     | "accepted" =>
       discard <| Selection.repairGroup link render d.intent target replacement.claimant mkRender
@@ -209,7 +197,7 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
   match view.entry with
   | .terminal 1 _ =>
     let released ← if winner.held then store.authority.release d.receipt.successor.key 1 else pure false
-    syncGroupBudget link groupBudget groupService
+    Reconcile.syncGroupBudget link groupBudget groupService
     verifyFrozenPrefix link d requireTicket
     return .settled d.receipt.successor.key d.receipt.successor.operation .alreadyCommitted released
   | .pending (some 1) =>
@@ -217,7 +205,7 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
     | .ok .open => return .open
     | .ok (.awaitingQuiescence _) | .ok (.withheldDecision _) => return .awaitingQuiescence
     | .ok (.settled _ decision released) =>
-      syncGroupBudget link groupBudget groupService
+      Reconcile.syncGroupBudget link groupBudget groupService
       verifyFrozenPrefix link d requireTicket
       return .settled d.receipt.successor.key d.receipt.successor.operation decision released
     | .error err =>
@@ -343,12 +331,12 @@ public def retirePredecessorGroup (l : GroupLink) (scope : String)
   if let some (savedMode, savedBytes, stillHeld) ← readExistingRetirement link key then
     checkEvidenceMatches savedMode savedBytes ev "conflicting predecessor retirement evidence"
     let released ← if stillHeld then commitRetirementAt link key pred succ frontier savedMode savedBytes else pure false
-    syncGroupBudget link groupBudget groupService
+    Reconcile.syncGroupBudget link groupBudget groupService
     return ⟨key, pred, savedMode, released⟩
   let (mode, evBytes) ← resolvePredecessorEvidence source d.receipt.original decode quiescent ev
     "original evaluator route is required for journal-quiescent retirement"
   let released ← commitRetirementAt link key pred succ frontier mode evBytes
-  syncGroupBudget link groupBudget groupService
+  Reconcile.syncGroupBudget link groupBudget groupService
   return ⟨key, pred, mode, released⟩
 
 /-- Outcome of disposing an abandoned assignment-0 evaluation (H12). -/
@@ -444,12 +432,12 @@ public def disposeAbandonedPredecessor (l : GroupLink) (scope : String)
     unless savedOp == op do throw (IO.userError "conflicting abandoned evaluation operation")
     checkEvidenceMatches savedMode savedBytes ev
     let released ← if stillHeld || reqState == "pending" then commitAbandoned link key op savedMode savedBytes else pure false
-    syncGroupBudget link groupBudget groupService
+    Reconcile.syncGroupBudget link groupBudget groupService
     return ⟨key, op, savedMode, released⟩
   let (mode, evBytes) ← resolvePredecessorEvidence source g decode quiescent ev
     "original evaluator route is required for journal-fenced disposal"
   let released ← commitAbandoned link key op mode evBytes
-  syncGroupBudget link groupBudget groupService
+  Reconcile.syncGroupBudget link groupBudget groupService
   return ⟨key, op, mode, released⟩
 
 /-- Outcome of fenced takeover routing for a grouped evaluation (H12). -/
@@ -566,12 +554,12 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     if let some (savedMode, savedBytes, stillHeld) ← readExistingRetirement link key then
       checkEvidenceMatches savedMode savedBytes ev
       let released ← if stillHeld then commitRetirementAt link key pred savedSucc frontier savedMode savedBytes else pure false
-      syncGroupBudget link groupBudget groupService
+      Reconcile.syncGroupBudget link groupBudget groupService
       return ⟨key, pred, savedSucc, frontier, false, false, released, savedMode⟩
     let (mode, evBytes) ← resolvePredecessorEvidence source g decode quiescent ev
       "original evaluator route is required for journal-fenced takeover"
     let released ← commitRetirementAt link key pred savedSucc frontier mode evBytes
-    syncGroupBudget link groupBudget groupService
+    Reconcile.syncGroupBudget link groupBudget groupService
     return ⟨key, pred, savedSucc, frontier, false, false, released, mode⟩
   let hasAbandoned ← link.tx s!"SELECT to_regclass('{table}.abandoned_evaluations') IS NOT NULL" true
   if hasAbandoned == "t" then
@@ -579,7 +567,7 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
       throw (IO.userError "evaluation was already disposed in abandoned_evaluations")
   let (_, frontier) ← readCursorForTakeover link g
   let page ← readTakeoverPage link g frontier
-  unless (← ManagedWarm.inventory link (← IO.ofExcept g.work)).isEmpty do
+  unless (← ManagedWarm.inventory link (← IO.ofExcept g.work).attempt).isEmpty do
     throw (IO.userError "existing predecessor child; use --dispose-abandoned-evaluation")
   let (nextOp, nextToken) ← deriveTakeoverSuccessor link scope token g.call target frontier
   let intent : Intent := ⟨trigger, original, frontier, 1, nextOp, nextToken⟩

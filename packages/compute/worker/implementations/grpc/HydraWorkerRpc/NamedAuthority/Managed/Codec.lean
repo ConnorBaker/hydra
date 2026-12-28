@@ -11,25 +11,11 @@ public section
 
 namespace Hydra.Agent.NamedAuthority.Managed
 
-open Hydra.Agent.Grpc (decodeHandle decodeRepeatedBytes encodeHandle encodeRepeatedBytes maxIdentityBytes nonEmptyBounded validDescriptor)
+open Hydra.Agent.Control (DispatchHandle)
+open Hydra.Agent.Recovery (ManagedCursor ManagedBinding)
+open Hydra.Agent.Grpc (decodeRepeatedBytes encodeHandle encodeRepeatedBytes maxIdentityBytes nonEmptyBounded validDescriptor)
 open Hydra.Transport.Proto.Strict (canonicalNat canonicalUInt64)
 open hydra_authority_v1 (ManagedRequest ManagedReply ManagedRow ManagedOffer)
-
-/-- Managed dispatch record carried across managed authority requests and scan pages. -/
-structure Dispatch where
-  /-- Request identifier within the reservation ledger. -/
-  request : UInt64
-  /-- Generation number for the request key. -/
-  generation : UInt64
-  /-- Operation identifier for this grant attempt. -/
-  operation : UInt64
-  /-- Authorized claimant identifier. -/
-  claimant : UInt64
-  /-- Ledger-assigned slot number. -/
-  assignment : Nat
-  /-- Launch descriptor or profile string. -/
-  descriptor : String
-  deriving DecidableEq
 
 /-- Grant coordinates queried against the managed authority winner index. -/
 structure Grant where
@@ -69,15 +55,15 @@ inductive Answer where
 /-- Operations accepted by the managed authority service. -/
 inductive Command where
   /-- Read the managed permission and quiescence state for `dispatch`. -/
-  | read (dispatch : Dispatch)
+  | read (dispatch : DispatchHandle)
   /-- Claim execution permission for `dispatch` under `boundary` and `occurrence`. -/
-  | claim (dispatch : Dispatch) (boundary occurrence : String)
+  | claim (dispatch : DispatchHandle) (boundary occurrence : String)
   /-- Record quiescence `evidence` for a claimed `dispatch`. -/
-  | quiet (dispatch : Dispatch) (boundary occurrence evidence : String)
+  | quiet (dispatch : DispatchHandle) (boundary occurrence evidence : String)
   /-- Retire an unsettled claim for `dispatch`. -/
-  | retire (dispatch : Dispatch) (boundary occurrence : String)
+  | retire (dispatch : DispatchHandle) (boundary occurrence : String)
   /-- Scan held dispatches for `boundary` after optional `cursor`, up to `limit`. -/
-  | scan (boundary : String) (after : Option (UInt64 × UInt64 × Nat)) (limit : Nat)
+  | scan (boundary : String) (after : Option ManagedCursor) (limit : Nat)
   /-- Query the winning or retired grant state. -/
   | winner (request : Query)
   deriving DecidableEq
@@ -97,7 +83,7 @@ inductive Result where
   /-- Whether the unsettled claim was retired. -/
   | retire (retired : Bool)
   /-- Page of `(dispatch, occurrence)` pairs returned by `scan`. -/
-  | scan (held : Array (Dispatch × String))
+  | scan (held : Array (ManagedBinding UInt64 UInt64 String))
   /-- Typed answer to a `winner` query. -/
   | winner (result : Answer)
   deriving DecidableEq
@@ -120,15 +106,6 @@ private def descriptor (s : String) : Except String String := do
     throw "invalid managed descriptor"
   return s
 
-private def Dispatch.encode (d : Dispatch) : ByteArray :=
-  encodeHandle ⟨⟨d.request, d.generation⟩, d.operation, d.claimant, d.assignment, d.descriptor⟩
-
-private def decodeDispatch (bytes : ByteArray) (route : Route) : Except String Dispatch := do
-  let h ← decodeHandle bytes
-  unless h.dispatch.claimant == route.claimant do throw "unexpected managed claimant"
-  return ⟨h.key.request, h.key.generation, h.dispatch.operation, h.dispatch.claimant,
-    h.dispatch.assignment, h.dispatch.descriptor⟩
-
 private def grantFields (w : ManagedRequest) (g : Grant) : ManagedRequest :=
   { w with
     request := toString g.request, generation := toString g.generation,
@@ -139,15 +116,17 @@ def encodeRequest (nonce : ByteArray) (route : Route) (command : Command) : Byte
     invocation := nonce, history := route.history, scope := route.scope,
     claimant := toString route.claimant }
   ManagedRequest.encode <| match command with
-  | .read d => { w with kind := 1, dispatch := d.encode }
-  | .claim d b o => { w with kind := 2, dispatch := d.encode, boundary := b, occurrence := o }
+  | .read d => { w with kind := 1, dispatch := encodeHandle d }
+  | .claim d b o => { w with kind := 2, dispatch := encodeHandle d, boundary := b, occurrence := o }
   | .quiet d b o e =>
-    { w with kind := 3, dispatch := d.encode, boundary := b, occurrence := o, evidence := e }
-  | .retire d b o => { w with kind := 4, dispatch := d.encode, boundary := b, occurrence := o }
+    { w with kind := 3, dispatch := encodeHandle d, boundary := b, occurrence := o, evidence := e }
+  | .retire d b o => { w with kind := 4, dispatch := encodeHandle d, boundary := b, occurrence := o }
   | .scan b cursor limit =>
     let page := { w with kind := 5, boundary := b, limit := if limit ≤ 32 then limit.toUInt32 else 0 }
-    cursor.elim page fun (r, g, a) =>
-      { page with request := toString r, generation := toString g, assignment := toString a }
+    cursor.elim page fun c =>
+      { page with
+        request := toString c.key.request, generation := toString c.key.generation,
+        assignment := toString c.assignment }
   | .winner (.dispatch r g) => { w with kind := 6, request := toString r, generation := toString g }
   | .winner (.retired grant) => { grantFields w grant with kind := 7 }
   | .winner (.approved grant a t b r d) =>
@@ -160,7 +139,7 @@ private def grant (w : ManagedRequest) : Except String Grant := do
     toString (← assignment w.assignment)⟩
 
 private def parseCommand (route : Route) (w : ManagedRequest) : Except String Command := do
-  let dispatch := decodeDispatch w.dispatch route
+  let dispatch := Grpc.decodeDispatch w.dispatch route.claimant "unexpected managed claimant"
   match w.kind with
   | 1 => return .read (← dispatch)
   | 2 => return .claim (← dispatch) (← identityPart w.boundary) (← identityPart w.occurrence)
@@ -169,7 +148,7 @@ private def parseCommand (route : Route) (w : ManagedRequest) : Except String Co
   | 5 =>
     unless 0 < w.limit && w.limit ≤ 32 do throw "invalid managed page size"
     let cursor ← if w.request.isEmpty then pure none else do
-      pure (some (← number w.request, ← number w.generation, ← assignment w.assignment))
+      pure (some ⟨⟨← number w.request, ← number w.generation⟩, ← assignment w.assignment⟩)
     return .scan (← identityPart w.boundary) cursor w.limit.toNat
   | 6 => return .winner (.dispatch (← number w.request) (← number w.generation))
   | 7 => return .winner (.retired (← grant w))
@@ -206,7 +185,8 @@ def encodeReply (request : ByteArray) (result : Result) : ByteArray :=
   | .quiet ok => { w with outcome := 7, accepted := ok }
   | .retire ok => { w with outcome := 8, accepted := ok }
   | .scan entries =>
-    { w with outcome := 9, rows := encodeRepeatedBytes entries fun (d, o) => ManagedRow.encode ⟨d.encode, o⟩ }
+    { w with outcome := 9, rows := encodeRepeatedBytes entries fun row =>
+        ManagedRow.encode ⟨encodeHandle row.handle, row.occurrence⟩ }
   | .winner .absent => { w with outcome := 10 }
   | .winner (.dispatch op a d) =>
     { w with outcome := 11, operation := toString op, assignment := toString a, descriptor := d }
@@ -234,10 +214,10 @@ private def parseReply (route : Route) (bytes : ByteArray) : Except String Resul
   | 9 =>
     let encoded ← decodeRepeatedBytes w.rows
     unless encoded.size ≤ 32 do throw "oversized managed page"
-    let page ← encoded.mapM fun row => do
+    return .scan (← encoded.mapM fun row => do
       let entry ← ManagedRow.decode row
-      return (← decodeDispatch entry.dispatch route, ← identityPart entry.occurrence)
-    return .scan page
+      return ⟨← Grpc.decodeDispatch entry.dispatch route.claimant "unexpected managed claimant",
+        ← identityPart entry.occurrence⟩)
   | 10 => return .winner .absent
   | 11 => return .winner (.dispatch (← number w.operation) (← assignment w.assignment)
       (← descriptor w.descriptor))
@@ -253,17 +233,16 @@ private def parseReply (route : Route) (bytes : ByteArray) : Except String Resul
 
 -- The named SQLite authority orders each column numerically (UInt64 request/generation, Nat assignment).
 
-private def positionLt (a b : UInt64 × UInt64 × Nat) : Bool :=
-  (compare a.1 b.1 |>.then (compare a.2.1 b.2.1) |>.then (compare a.2.2 b.2.2)) == .lt
+private def positionLt (a b : ManagedCursor) : Bool :=
+  (compare a.key.request b.key.request |>.then (compare a.key.generation b.key.generation)
+    |>.then (compare a.assignment b.assignment)) == .lt
 
-private def advances (route : Route) (cursor : Option (UInt64 × UInt64 × Nat))
-    (page : Array (Dispatch × String)) : Bool := Id.run do
+private def advances (route : Route) (cursor : Option ManagedCursor)
+    (page : Array (ManagedBinding UInt64 UInt64 String)) : Bool := Id.run do
   let mut previous := cursor
-  for (d, _) in page do
-    let current := (d.request, d.generation, d.assignment)
-    unless d.claimant == route.claimant && previous.all (fun p => positionLt p current) do
-      return false
-    previous := some current
+  for row in page do
+    unless row.claimant == route.claimant && previous.all (positionLt · row.cursor) do return false
+    previous := some row.cursor
   return true
 
 def Command.accepts (command : Command) (route : Route) (result : Result) : Bool :=
@@ -280,18 +259,16 @@ def Command.accepts (command : Command) (route : Route) (result : Result) : Bool
   | .scan _ cursor limit, .scan page => page.size ≤ limit && advances route cursor page
   | _, _ => false
 
-private def validDispatch (route : Route) (d : Dispatch) : Bool :=
-  d.claimant == route.claimant &&
-    Hydra.Agent.Grpc.validHandle ⟨⟨d.request, d.generation⟩, d.operation, d.claimant, d.assignment, d.descriptor⟩
+private def validDispatch (route : Route) (d : DispatchHandle) : Bool :=
+  d.claimant == route.claimant && Hydra.Agent.Grpc.validHandle d
 
 private def validIdentity (s : String) : Bool :=
   !s.isEmpty && s.utf8ByteSize ≤ maxIdentityBytes
 
 private def validCommand (route : Route) : Command → Bool
   | .read d => validDispatch route d
-  | .claim d b o => validDispatch route d && validIdentity b && validIdentity o
+  | .claim d b o | .retire d b o => validDispatch route d && validIdentity b && validIdentity o
   | .quiet d b o e => validDispatch route d && validIdentity b && validIdentity o && validIdentity e
-  | .retire d b o => validDispatch route d && validIdentity b && validIdentity o
   | .scan b _ limit => validIdentity b && 0 < limit && limit ≤ 32
   | .winner (.dispatch ..) => true
   | .winner (.retired g) => (assignment g.assignment).isOk

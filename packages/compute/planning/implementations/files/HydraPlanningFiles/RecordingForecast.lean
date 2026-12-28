@@ -17,6 +17,6 @@ public def generate (config : Config) : IO Report := do
   IO.ofExcept config.check
   let history ← readHistory config.recordings
   let acquiredAtMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
-  IO.ofExcept (project config history acquiredAtMs)
+  IO.ofExcept (project config (byCitation history) acquiredAtMs)
 
 end Hydra.Scheduler.RecordingForecast

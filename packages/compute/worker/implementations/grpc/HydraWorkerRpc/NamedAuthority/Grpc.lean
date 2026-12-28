@@ -44,9 +44,9 @@ def encodeRequest (token : ByteArray) (route : Route) (command : Command) : Byte
       { base with operation := 6, dispatch := encodeHandle h, decision := tag }
     | .release h => { base with operation := 7, dispatch := encodeHandle h }
 
-private def decodeDispatch (bytes : ByteArray) (claimant : UInt64) : Except String DispatchHandle := do
+def decodeDispatch (bytes : ByteArray) (claimant : UInt64) (error := "unexpected named authority claimant") : Except String DispatchHandle := do
   let h ← decodeHandle bytes
-  unless h.dispatch.claimant == claimant do throw "unexpected named authority claimant"
+  unless h.dispatch.claimant == claimant do throw error
   return h
 
 /-- Reject extra fields and noncanonical numbers by comparing the

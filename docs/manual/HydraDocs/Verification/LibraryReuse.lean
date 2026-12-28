@@ -69,7 +69,7 @@ Reference closure is a `ClosureOperator` with a `GaloisConnection` to usable roo
 tag := "reuse-protocols"
 %%%
 
-Hydra reuses CSLib choreography, synchronous endpoint semantics, `LTS.IsSimulationMap`, and `FreeM.liftM_lift_bind` across evaluator, placement, worker, registration, retention, and release exchanges. `AuthorityCall` also proves infinite-trace soundness via `coinductive_fixpoint` (`FollowsSession`, `infinite_trace_projection`).
+Hydra reuses CSLib choreography, synchronous endpoint semantics, `LTS.IsSimulationMap`, and `FreeM.liftM_lift_bind` across evaluator, placement, worker, registration, retention, and release exchanges. `AuthorityCall` uses the same simulation for finite and infinite traces: `LTS.mapHom` hides internal steps, and `OmegaExecution.extract_mTr` recovers every finite prefix.
 
 # API and representation boundaries
 %%%
@@ -77,3 +77,5 @@ tag := "reuse-representations"
 %%%
 
 Build ingress codecs form `Function.IsPartialInv`. `List.Perm` and `Multiset` capture unordered views while ordered rows preserve ordinals. Private `Std.Http.Body.Full.data` is wrapped once via non-exposed `Hydra.Web.Http.Observation.bodyData` in `HydraWebGatewayLaws.Http.Historical` (`import all Std.Http.Data.Body.Full`), shared across HTTP and system law modules; `HydraFoundation.Config` and `Std.TreeMap` replace bespoke JSON/sorted-array code; `HydraFoundationProof.WP` builds on `Std.WP`/`vcgen`; and `HydraFoundationIo` isolates JSON-free IO primitives.
+
+The pause and subscriber request bodies, attempt archive configuration and managed successor policy derive `Lean.FromJson` via `Hydra.Config.ClosedFromJson`. Their wire contract differs from `SchemaFromJson`: `Validate` reports declared fields first, then unknown keys in map order. Only missing fields take defaults. The handler accepts `Bool`, `String` and nonempty, NUL-free `System.FilePath` fields, not arbitrary `FromJson` instances. Absolute path and archive identity checks remain separate.

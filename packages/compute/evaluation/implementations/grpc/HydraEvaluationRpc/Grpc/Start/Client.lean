@@ -10,6 +10,8 @@ import HydraTransport.Proto.Strict
 /-! Native unary calls to an evaluator. The client and serving callbacks
 share the same wire names, payload limits and codecs. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 public section
 
 namespace Hydra.Evaluator.Grpc.Start
@@ -25,14 +27,6 @@ def Wire.serviceName := "hydra.evaluator.v1.JobsetEvaluation"
 def Wire.methodName := "Start"
 private def maxRequestBytes : Nat := 64 * 1024
 private def maxReplyBytes : Nat := 512
-
-/-- A failed call supplies no successful begin observation. -/
-abbrev Error := Hydra.Transport.Grpc.CallError
-@[match_pattern] abbrev Error.invalidRequest : String → Error := Hydra.Transport.Grpc.CallError.invalidRequest
-@[match_pattern] abbrev Error.transport : IO.Error → Error := Hydra.Transport.Grpc.CallError.transport
-@[match_pattern] abbrev Error.status : _root_.Grpc.Status → Error := Hydra.Transport.Grpc.CallError.status
-@[match_pattern] abbrev Error.invalidReply : String → Error := Hydra.Transport.Grpc.CallError.invalidReply
-abbrev Error.message : Error → String := Hydra.Transport.Grpc.CallError.message
 
 private def identifier (value : String) : Except String UInt64 :=
   Strict.canonicalUInt64 value "start identifier"
@@ -93,12 +87,12 @@ private abbrev receiveChecked {α : Type} :=
 
 private def send (endpoint : Endpoint) (request : Request)
     (bytes : ByteArray) (operation : Option ByteArray) :
-    IO (Except Error Admission) := do
+    IO (Except CallError Admission) := do
   let deadline ← endpoint.deadline
   receiveChecked (Legacy.receive endpoint deadline bytes) (Legacy.decodeReply request operation)
 
 private def call (endpoint : Endpoint) (request : Request) (binding : Option ByteArray) :
-    IO (Except Error Admission) := ExceptT.run do
+    IO (Except CallError Admission) := ExceptT.run do
   unless Profiles.validKey request.profile do throw (.invalidRequest "invalid evaluation profile key")
   let bytes := Legacy.encode request binding none
   if bytes.size > maxRequestBytes then throw (.invalidRequest "evaluation start request exceeds its size limit")
@@ -107,13 +101,13 @@ private def call (endpoint : Endpoint) (request : Request) (binding : Option Byt
 /-- Request evaluation using the worker's current configured profile.
 Successful replies match the profile and attempt and include explicit successful
 gRPC trailers. The payload must contain exactly one complete reply. -/
-def startOn (endpoint : Endpoint) (request : Request) : IO (Except Error Admission) :=
+def startOn (endpoint : Endpoint) (request : Request) : IO (Except CallError Admission) :=
   call endpoint request none
 
 /-- Request an evaluation for an originally retained binding. Retry an
 unconfirmed call with the same profile, attempt, and binding. -/
 def startBoundOn (endpoint : Endpoint) (request : Request) (expectedBinding : ByteArray) :
-    IO (Except Error Admission) := do
+    IO (Except CallError Admission) := do
   if expectedBinding.isEmpty then return .error (.invalidRequest "expected evaluation binding is empty")
   call endpoint request (some expectedBinding)
 
@@ -121,7 +115,7 @@ def startBoundOn (endpoint : Endpoint) (request : Request) (expectedBinding : By
 reply must echo its operation token. The worker separately verifies the
 expected profile against its execution configuration. -/
 private def startAttributedImpl (endpoint : Endpoint) (request : Request)
-    (expectedBinding operation : ByteArray) : IO (Except Error Admission) := do
+    (expectedBinding operation : ByteArray) : IO (Except CallError Admission) := do
   unless !expectedBinding.isEmpty && Profiles.validOperation operation do
     return .error (.invalidRequest "attributed start requires the retained profile binding and operation token")
   unless Profiles.validKey request.profile do return .error (.invalidRequest "invalid evaluation profile key")
@@ -201,7 +195,7 @@ private def mutationSpec (method : String) : Hydra.Transport.Grpc.UnaryEndpoint 
 
 private def callMutation (endpoint : Endpoint) (authority : JournalAuthority.Id) (method : String) (request : Prelaunch.Request)
     (bytes : ByteArray) (decode : (id : JournalAuthority.Id) → Prelaunch.Request → ByteArray → Except String (JournalAuthority.Receipt id α)) :
-    IO (Except Error (JournalAuthority.Receipt authority α)) := do
+    IO (Except CallError (JournalAuthority.Receipt authority α)) := do
   if bytes.size > Wire.maxAuthorityRequestBytes then return .error (.invalidRequest "oversized evaluator request")
   if let .error cause := request.validate then return .error (.invalidRequest cause)
   let deadline ← endpoint.deadline
@@ -216,7 +210,7 @@ def Authority.encode (id : JournalAuthority.Id) (q : Prelaunch.Request) : ByteAr
 /-- Start only at the selected journal, requiring the full attributed request
 and authority in the receipt. A missing method never triggers legacy Start. -/
 private def startAtAuthorityImpl (endpoint : Endpoint) (authority : JournalAuthority.Id) (request : Request)
-    (expectedBinding operation : ByteArray) : IO (Except Error (JournalAuthority.Receipt authority Admission)) :=
+    (expectedBinding operation : ByteArray) : IO (Except CallError (JournalAuthority.Receipt authority Admission)) :=
   let identity : Prelaunch.Request := ⟨request.attempt, request.profile, expectedBinding, operation⟩
   callMutation endpoint authority Wire.authorityMethod identity (Authority.encode authority identity) Authority.decodeReply
 
@@ -224,7 +218,7 @@ private def startAtAuthorityImpl (endpoint : Endpoint) (authority : JournalAutho
 Only the dedicated created and replayed receipts identify that decision.
 A failure gives no observation and must never fall back to Start. -/
 def prelaunchOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request : Prelaunch.Request) :
-    IO (Except Error (JournalAuthority.Receipt authority PrelaunchResult)) :=
+    IO (Except CallError (JournalAuthority.Receipt authority PrelaunchResult)) :=
   let bytes := PrelaunchRequest.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
     request.profile, request.profileBinding, request.operation, authority.val⟩
   callMutation endpoint authority Wire.prelaunchMethod request bytes decodePrelaunchReply
@@ -238,7 +232,7 @@ def prelaunchOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request
 authority-qualified (`some id`) mode. -/
 def startModeOn (endpoint : Endpoint) (mode : Option JournalAuthority.Id)
     (request : Request) (expectedBinding operation : ByteArray) :
-    IO (Except Error (ModeReply mode)) :=
+    IO (Except CallError (ModeReply mode)) :=
   match mode with
   | none => startAttributedImpl endpoint request expectedBinding operation
   | some id => startAtAuthorityImpl endpoint id request expectedBinding operation
@@ -247,13 +241,13 @@ def startModeOn (endpoint : Endpoint) (mode : Option JournalAuthority.Id)
 reply must echo its operation token. The worker separately verifies the
 expected profile against its execution configuration. -/
 def startAttributedOn (endpoint : Endpoint) (request : Request)
-    (expectedBinding operation : ByteArray) : IO (Except Error Admission) :=
+    (expectedBinding operation : ByteArray) : IO (Except CallError Admission) :=
   startModeOn endpoint none request expectedBinding operation
 
 /-- Start only at the selected journal, requiring the full attributed request
 and authority in the receipt. A missing method never triggers legacy Start. -/
 def startAtAuthorityOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request : Request)
-    (expectedBinding operation : ByteArray) : IO (Except Error (JournalAuthority.Receipt authority Admission)) :=
+    (expectedBinding operation : ByteArray) : IO (Except CallError (JournalAuthority.Receipt authority Admission)) :=
   startModeOn endpoint (some authority) request expectedBinding operation
 
 def Wire.inspectListenerMethod := "InspectListener"
@@ -377,7 +371,7 @@ def Wire.decodeListenerStatus (expectedAuthority : Option String) (expectedEpoch
 
 private def callListenerControl (endpoint : Endpoint) (method : String)
     (authority : Option String) (epoch : Option UInt64)
-    (expectedInstance : Option String) (requireDraining : Bool) : IO (Except Error ListenerReport) := do
+    (expectedInstance : Option String) (requireDraining : Bool) : IO (Except CallError ListenerReport) := do
   let bytes := Wire.encodeListenerControl authority epoch expectedInstance
   if bytes.size > Wire.maxAuthorityRequestBytes then
     return .error (.invalidRequest "oversized listener control request")
@@ -390,14 +384,14 @@ private def callListenerControl (endpoint : Endpoint) (method : String)
 /-- Read one evaluator listener's live drain and active-producer status without
 fencing new Starts. -/
 def inspectListenerOn (endpoint : Endpoint) (authority : Option String) (epoch : Option UInt64)
-    (expectedInstance : Option String := none) : IO (Except Error ListenerReport) :=
+    (expectedInstance : Option String := none) : IO (Except CallError ListenerReport) :=
   callListenerControl endpoint Wire.inspectListenerMethod authority epoch expectedInstance false
 
 /-- Fence new Start requests on one evaluator listener instance (including
 existing HTTP/2 connections) and return its quiescence status bound to
 `(authority, epoch, listenerInstance)`. -/
 def drainListenerOn (endpoint : Endpoint) (authority : Option String) (epoch : Option UInt64)
-    (expectedInstance : Option String := none) : IO (Except Error ListenerReport) :=
+    (expectedInstance : Option String := none) : IO (Except CallError ListenerReport) :=
   callListenerControl endpoint Wire.drainListenerMethod authority epoch expectedInstance true
 
 end Hydra.Evaluator.Grpc.Start

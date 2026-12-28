@@ -2,7 +2,7 @@ module
 
 public import HydraCompletionSQLite.ResourceReserved
 public import HydraEvaluation.IetsJournal.Reader
-public import HydraQueueSQLite.DurableQueue.Cursor
+public import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlApi.Reply
@@ -18,11 +18,7 @@ open Hydra.Completion.ResourceReservedSQLite
 open Hydra.Evaluator
 open Lean (toJson)
 
-/-- A position in an exact grant's journal. The first marker can precede
-the last report by arbitrarily many visits. -/
-public structure Position where
-  next : Nat
-  terminal : Option (Journal.Terminal IetsJournal.TerminalOutcome)
+open Checkpoint (Position)
 
 public abbrev Seal := Option (Journal.Terminal IetsJournal.TerminalOutcome)
 
@@ -71,7 +67,7 @@ public structure Journal where
   scope : Scope
   /-- Read one page of unfinished grants. After visiting it, advance the
   observed cursor with the returned marker, if present. -/
-  readRound : DurableQueue.WindowCursor → Nat → IO (Array RecordedGrant × Option String)
+  readRound : Nat → Option String → IO (Array RecordedGrant × Option String)
   /-- Recheck eligibility before a further visit in this round. -/
   resume : RecordedGrant → IO Bool
   /-- Restore only the frontier, independently of the number of reports. -/
@@ -136,11 +132,11 @@ private def page (maximumRequest : UInt64) (after : Option String) (limit : Nat)
 
 -- Include completed grants so that finishing the last one cannot lower the
 -- boundary. A delayed grant below the anchor waits for the following round.
-private def readRound (maximumRequest : UInt64) (cursor : DurableQueue.WindowCursor) (limit : Nat) :
+private def readRound (maximumRequest : UInt64) (limit : Nat) (after : Option String) :
     JournalM (Array RecordedGrant × Option String) := do
   let ctx ← read
   unless 0 < limit && limit ≤ 32 do throw (IO.userError "report grant inventory limit must be in 1 through 32")
-  grantRound 0 maximumRequest cursor.after
+  grantRound 0 maximumRequest after
     (lastRequest (SQLiteHistory.queryPinnedWhen ctx.scope.lineage ctx.sqlite ctx.ledger 5000 ctx.scope.selected)
       "assignment IS NOT NULL AND expected IS NULL" maximumRequest)
     (fun through anchor => (page through anchor limit).run ctx)
@@ -409,7 +405,7 @@ private def append (sqlite ledger : System.FilePath) (scope : Scope) (grant : Re
 
 private def handle (sqlite ledger : System.FilePath) (scope : Scope) (maximumRequest : UInt64) : Journal :=
   let ctx : SQLiteCtx := ⟨sqlite, ledger, scope⟩
-  ⟨scope, fun cursor limit => (readRound maximumRequest cursor limit).run ctx,
+  ⟨scope, fun limit after => (readRound maximumRequest limit after).run ctx,
     fun grant => (resume grant).run ctx, position sqlite ledger scope, prior sqlite ledger scope,
     fun grant before => (pending grant before).run ctx, fun grant before rows terminal => (accept grant before rows terminal).run ctx,
     fun grant observe => (verify grant observe).run ctx, append sqlite ledger scope, readback sqlite ledger scope,

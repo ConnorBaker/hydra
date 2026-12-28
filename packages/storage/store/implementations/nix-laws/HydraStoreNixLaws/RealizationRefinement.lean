@@ -3,7 +3,7 @@ module
 public import HydraStore.RealizationObservations
 public import HydraNixLaws.Realization
 public import HydraStoreLaws.Realization
-import HydraStoreNixLaws.PublicationEvidence
+import HydraFoundationProof.WP
 import all HydraStore.RealizationObservations
 import Std.Data.ExtTreeMap
 import Std.Data.ExtTreeSet
@@ -103,7 +103,7 @@ private theorem addPaths_lookup
     simp
   | cons first rest ih =>
     rw [List.foldlM_cons] at added
-    obtain ⟨middle, step, added⟩ := except_bind_ok added
+    obtain ⟨middle, step, added⟩ := Hydra.WP.Except.bind_ok added
     rw [ih added, addPath_lookup step]
     cases first
     simp only [Prod.mk.injEq, List.mem_cons]
@@ -117,7 +117,7 @@ private theorem Observations.accept_data
   unfold Observations.accept at accepted
   split at accepted
   next yes =>
-    obtain ⟨paths, result, hPure⟩ := except_bind_ok accepted
+    obtain ⟨paths, result, hPure⟩ := Hydra.WP.Except.bind_ok accepted
     cases hPure
     simp only [Bool.and_eq_true, beq_iff_eq] at yes
     exact ⟨paths, result, rfl, congrArg₂ Nix.Client.mk yes.1.1 yes.1.2, yes.2⟩
@@ -192,8 +192,8 @@ private theorem observeChain_sound
     · exact (Hydra.Realization.Interpretation.extends_iff _ _).mpr (fun _ _ _ x => x)
     · exact Hydra.Realization.Interpretation.resolveChain_nil _ _ _
   | cons report rest recurse =>
-    obtain ⟨child, observed, accepted⟩ := except_bind_ok accepted
-    obtain ⟨next, merged, accepted⟩ := except_bind_ok accepted
+    obtain ⟨child, observed, accepted⟩ := Hydra.WP.Except.bind_ok accepted
+    obtain ⟨next, merged, accepted⟩ := Hydra.WP.Except.bind_ok accepted
     obtain ⟨later, laterDerivations, terminal, client, storeDir, tail⟩ :=
       recurse accepted (Observations.accept_supplies merged)
     have retains := (Hydra.Realization.Interpretation.extends_iff _ _).mp later
@@ -224,7 +224,7 @@ public theorem observeGeneratedChain_sound
       result.observed.interpretation.resolveChain result.observed.asDerivation root.derivationPath
         (reports.map GeneratedReport.outputName) = some result.terminal.derivationPath := by
   unfold observeGeneratedChain at accepted
-  obtain ⟨initial, initialized, accepted⟩ := except_bind_ok accepted
+  obtain ⟨initial, initialized, accepted⟩ := Hydra.WP.Except.bind_ok accepted
   have rootInInitial := Observations.accept_supplies initialized
   obtain ⟨later, _, terminal, client, storeDir, resolved⟩ := observeChain_sound accepted rootInInitial
   have base := Observations.accept_scope initialized

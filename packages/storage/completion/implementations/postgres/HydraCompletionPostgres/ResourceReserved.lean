@@ -76,22 +76,11 @@ public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
   s!"ARRAY[{String.intercalate "," values.toList}]::bigint[]"
 
 @[expose] public def chargeVector (limits : Array Limit) (descriptor : String) : Except String (Array (Option Nat)) := do
-  let binding ← Binding.decode descriptor
-  let canonicalLimits ← ResourceReservation.CanonicalLimits.ofArray limits
-  let canonicalDemand ← ResourceReservation.CanonicalCharges.ofArray binding.demand
-  unless canonicalDemand.entries.all (·.units ≤ maximum) do
-    throw "PostgreSQL resource demand requires configured names and signed 64-bit quantities"
-  -- Preserve caller limit ordering when `limits` is already canonical; otherwise
-  -- fall back to name-keyed lookup so uncanonical `limits` keep exact behavior.
-  if canonicalLimits.entries == limits then
-    (canonicalDemand.alignTo canonicalLimits).map Subtype.val |>.mapError fun _ =>
-      "PostgreSQL resource demand requires configured names and signed 64-bit quantities"
-  else
-    let amounts := Std.ExtTreeMap.ofList (binding.demand.toList.map fun c => (c.name, c.units)) compare
-    let entries := limits.map fun l => amounts[l.name]?
-    unless (entries.filter Option.isSome).size == amounts.size do
-      throw "PostgreSQL resource demand requires configured names and signed 64-bit quantities"
-    return entries
+  let (binding, amounts) ← Binding.indexed descriptor
+  let invalid := "PostgreSQL resource demand requires configured names and signed 64-bit quantities"
+  let aligned ← amounts.alignTo limits invalid
+  unless binding.demand.all (·.units ≤ maximum) do throw invalid
+  return aligned.val
 
 @[expose] public def charges (limits : Array Limit) (descriptor : String) : Except String String := do
   return vector ((← chargeVector limits descriptor).map fun n => n.elim "NULL" toString)
@@ -209,8 +198,9 @@ public def readActivationBarrierRo (tx : Hydra.Sql.ReadOnlyTx) : IO Bool := do
 
 public abbrev Dispatch := GrantRecovery.Dispatch UInt64 UInt64 String
 
-@[expose] public def winnerWhileHeld (execute : Transaction) (limits : Array Limit) (key : Key)
-    (held : Dispatch) : IO (Option Dispatch) := do
+@[expose] public def winnerWhileHeld (execute : Transaction) (limits : Array Limit)
+    (h : Agent.Control.DispatchHandle) : IO (Option Dispatch) := do
+  let ⟨key, held⟩ := h
   let demand := (charges limits held.descriptor).toOption.getD "NULL::bigint[]"
   let _ ← Sql.encodeDispatchDescriptor held.descriptor
   Sql.parseDispatch (← execute s!"SELECT COALESCE((
@@ -604,7 +594,7 @@ public def attachWith (limits : Array Limit) (lineage : LedgerLineage)
   representation.2 ⟨limits, lineage, execute⟩
 
 /-- Completion status and exact result reference survive retirement and settlement. -/
-public def Pool.store (pool : Pool) : ReservedEvidenceStore UInt64 UInt64 String ByteArray :=
+public def Pool.store (pool : Pool) : ReservedStore (Decision := Evidenced.Decision ByteArray) :=
   let execute := pool.adapter.execute
   ReservedPostgres.mkStore scope execute
     (fun k op req => grant execute pool.adapter.limits k op req)
@@ -623,15 +613,14 @@ public def Pool.capacity (pool : Pool) : IO (Array Load) :=
   ResourceReservedPostgres.capacity pool.adapter.execute pool.adapter.limits
 
 /-- Check the exact held assignment and its complete retained charge vector. -/
-public def Pool.winnerWhileHeld (pool : Pool) (key : Key) (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) :
-    IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) :=
-  ResourceReservedPostgres.winnerWhileHeld pool.adapter.execute pool.adapter.limits key dispatch
+public def Pool.winnerWhileHeld (pool : Pool) : Agent.Control.DispatchHandle → IO (Option Dispatch) :=
+  ResourceReservedPostgres.winnerWhileHeld pool.adapter.execute pool.adapter.limits
 
 /-- Observe a consumed permission for the still-held pending winner.
 The execution boundary must independently arbitrate entry against drain. -/
-public def Pool.readLaunchable (pool : Pool) (key : Key) (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) :
+public def Pool.readLaunchable (pool : Pool) (h : Agent.Control.DispatchHandle) :
     IO (Option Hydra.Agent.Recovery.ManagedPermission) :=
-  readLaunchableIn .named pool.adapter.execute key dispatch "true"
+  readLaunchableIn .named pool.adapter.execute h "true"
 
 end Launch
 

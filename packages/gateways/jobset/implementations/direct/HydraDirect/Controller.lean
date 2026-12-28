@@ -22,12 +22,12 @@ open Hydra.Evaluator
 open Hydra.Evaluator.Ingestion (ReportTable)
 
 /-- Accepted reports and the separate observations of evaluation and selected work. -/
-public structure BackendResult
+public structure RunResult
     (Id Key Provenance Job Diagnostic Outcome Admission Output : Type) where
   /-- The terminal table with all accepted reports and no coverage certificate. -/
   table : ReportTable Id Key Provenance Job Diagnostic Unit
-  /-- The backend outcome, or an I/O error that escaped the invocation. -/
-  evaluation : Except IO.Error Outcome
+  /-- The terminal observation of the evaluator invocation, including failures. -/
+  evaluation : Outcome
   /-- The admission evidence and result of the selected work, if dispatched. -/
   work : Option (Admission × Except IO.Error Output)
 
@@ -48,22 +48,24 @@ public def runWith {Id Key Provenance Event Job Diagnostic Outcome Admission Out
     (source : InputObservation Id Key Provenance)
     (select : List String → ReportTable Id Key Provenance Job Diagnostic Unit → Option Admission)
     (dispatch : Admission → IO Output) (onReport : Event → IO Unit := fun _ => pure ()) :
-    IO (BackendResult Id Key Provenance Job Diagnostic Outcome Admission Output) := do
+    IO (RunResult Id Key Provenance Job Diagnostic (Except IO.Error Outcome) Admission Output) := do
   let initial := ReportTable.initial (Job := Job) (Diagnostic := Diagnostic) (Terminal := Unit) source
   let gate ← Std.Mutex.new (initial, (none : Option (Admission × Task (Except IO.Error Output))), 0)
   let drained ← IO.Promise.new (α := Unit)
   let evaluation ← (backend.run fun event => do
     let (name, answer) := backend.interpret event
     let inserted ← gate.atomically do
-      let (table, worker, active) ← get
-      let (disposition, accepted) := table.offer name answer
+      -- The serial Iets path can reuse the buckets. Passing the emitter across
+      -- tasks can still mark the whole gate shared in the Lean runtime.
+      let disposition ← modifyGet fun (table, rest) =>
+        let (decision, accepted) := table.offer name answer
+        (decision, accepted, rest)
       match disposition with
       | .inserted =>
-        let mut selected := worker
-        if worker.isNone then
-          if let some admission := select name accepted then
-            let task ← IO.asTask (prio := .dedicated) (dispatch admission)
-            selected := some (admission, task)
+        let (accepted, worker, active) ← get
+        let selected ← if worker.isSome then pure worker else
+          (select name accepted).mapM fun admission => do
+            return (admission, ← IO.asTask (prio := .dedicated) (dispatch admission))
         set (accepted, selected, active + 1)
         return true
       | .duplicate => return false
@@ -77,24 +79,13 @@ public def runWith {Id Key Provenance Event Job Diagnostic Outcome Admission Out
           set (table, worker, active - 1)
           if let .sealed .. := table.phase then
             if active == 1 then drained.resolve ()).toBaseIO
-  let (table, worker, active) ← gate.atomically do
-    let (table, worker, active) ← get
-    let closed := (table.finish (), worker, active)
-    set closed
-    return closed
+  let (table, worker, active) ← gate.atomically <| modifyGet fun (table, rest) =>
+    let closed := (table.finish (), rest)
+    (closed, closed)
   if active != 0 then IO.wait drained.result!
   let work ← worker.mapM fun (admission, task) => do
     return (admission, ← IO.wait task)
   return ⟨table, evaluation, work⟩
-
-/-- Observations of an evaluation and its optional selected work. -/
-public structure RunResult (Id Key Provenance Output : Type) where
-  /-- The terminal table with all accepted reports and no coverage certificate. -/
-  table : ReportTable Id Key Provenance Iets.Job Iets.Diagnostic Unit
-  /-- The terminal observation of the evaluator invocation. -/
-  evaluation : Except Iets.RunError Unit
-  /-- The admission evidence and result of the selected work, if it was dispatched. -/
-  work : Option (Scheduler.Admission Id Key Provenance × Except IO.Error Output)
 
 /-- Dispatch on the first accepted report that meets the selection while the
 evaluator continues reading. The observer receives each inserted report after
@@ -105,7 +96,8 @@ public def runOne {Id Key Provenance Output : Type}
     (executable : String) (args : Array String) (source : InputObservation Id Key Provenance)
     (selection : Scheduler.Selection) (dispatch : Scheduler.Admission Id Key Provenance → IO Output)
     (onReport : Iets.Report → String → IO Unit := fun _ _ => pure ()) :
-    IO (RunResult Id Key Provenance Output) := do
+    IO (RunResult Id Key Provenance Iets.Job Iets.Diagnostic (Except Iets.RunError Unit)
+      (Scheduler.Admission Id Key Provenance) Output) := do
   let result ← runWith (Iets.backend executable args) source
     (fun name table => if name == selection.name then Scheduler.admit selection table else none)
     dispatch (fun (report, line) => onReport report line)

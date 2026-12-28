@@ -2,10 +2,6 @@ module
 
 public import HydraEvaluationSession.Protocol.EvaluationPages
 public import HydraSessions.AuthorityCall
-public import HydraSessions.RequestReplyChoreo
-import all HydraSessions.AuthorityCall
-import Cslib.Foundations.Semantics.LTS.MapHom
-import Cslib.Foundations.Semantics.LTS.Simulation
 
 /-! One exact evaluation start against an immutable profile inventory. The
 observed reply describes the journal begin. Launch and liveness are separate
@@ -13,7 +9,6 @@ observations. -/
 
 namespace Hydra.Protocol.EvaluationStart
 
-open Cslib Cslib.StatefulProcesses
 open Hydra.Evaluator.Journal (Attempt Page)
 open Hydra.Protocol.EvaluationPages (Accepts Cursor)
 
@@ -165,76 +160,11 @@ public theorem report_page_matches_begin (profiles : Profile → Option Binding)
   report_page_matches_journal_binding (fun value _ => value) profiles before after request admission
     cursor received expectedAttempt expectedBinding rfl accepted
 
-/-- The caller phases of one immutable start and its exact retries. -/
-public inductive Phase (request : Request Profile Binding) where
-  /-- The proposal may be submitted. -/
-  | ready
-  /-- The caller awaits an observation of its submission. -/
-  | awaiting
-  /-- The call left the begin effect uncertain. -/
-  | uncertain
-  /-- The caller observed the first successful begin. -/
-  | admitted
-  /-- The caller observed an exact historical begin. -/
-  | existing
-  /-- The caller observed a refusal. -/
-  | refused (reason : Refusal)
-
-/-- Legal caller moves, indexed by the exact request and supported replies. -/
-public inductive Message (request : Request Profile Binding) (Observed : Request Profile Binding → Reply → Prop) :
-    Phase request → Phase request → Type where
-  /-- Attempt to start the fixed profile and attempt. -/
-  | request : Message request Observed .ready .awaiting
-  /-- Retry the original request after an uncertain observation. -/
-  | retry : Message request Observed .uncertain .awaiting
-  /-- Receive no response after a cut. -/
-  | cut : Message request Observed .awaiting .uncertain
-  /-- Observe an unavailable reply. -/
-  | unavailable (heard : Observed request .unavailable) : Message request Observed .awaiting .uncertain
-  /-- Observe a first successful begin. -/
-  | admitted (heard : Observed request (.accepted .admitted)) : Message request Observed .awaiting .admitted
-  /-- Observe the same binding from an earlier begin. -/
-  | existing (heard : Observed request (.accepted .existing)) : Message request Observed .awaiting .existing
-  /-- Observe an authority refusal for this request. -/
-  | refused (reason : Refusal) (heard : Observed request (.refused reason)) :
-      Message request Observed .awaiting (.refused reason)
-
-/-- The caller's labeled observations. -/
-public inductive Event (Profile Binding : Type) where
-  /-- The original request or its exact retry. -/
-  | submit (request : Request Profile Binding)
-  /-- No reply was observed for the pending request. -/
-  | cut
-  /-- A reply was observed. -/
-  | response (reply : Reply)
-
-variable {request : Request Profile Binding} {Observed : Request Profile Binding → Reply → Prop}
-
-private def Message.event {before after : Phase request} : Message request Observed before after → Event Profile Binding
-  | .request | .retry => .submit request
-  | .cut => .cut
-  | .unavailable _ => .response .unavailable
-  | .admitted _ => .response (.accepted .admitted)
-  | .existing _ => .response (.accepted .existing)
-  | .refused reason _ => .response (.refused reason)
-
-/-- Admit exactly the typed caller transitions in CSLib's LTS. -/
-public def caller (request : Request Profile Binding) (Observed : Request Profile Binding → Reply → Prop) :
-    LTS (Phase request) (Event Profile Binding) :=
-  ⟨fun before event after => ∃ message : Message request Observed before after, message.event = event⟩
-
-/-- Every submission along a finite caller trace retains the original request. -/
-public theorem trace_keeps_request {before after : Phase request} {events : List (Event Profile Binding)}
-    (trace : (caller request Observed).MTr before events after) :
-    ∀ sent, .submit sent ∈ events → sent = request := by
-  induction trace with
-  | refl => simp
-  | stepL first _ ih =>
-    obtain ⟨message, rfl⟩ := first
-    intro sent member
-    rcases List.mem_cons.mp member with head | tail
-    · cases message <;> simp_all [Message.event]
-    · exact ih sent tail
+/-- Only a cut or explicit unavailability permits another attempt. The
+latter is an observed response, not an authoritative refusal. -/
+@[expose] public def retryable (_ : Request Profile Binding) : Option Reply → Bool
+  | none | some .unavailable => true
+  | _ => false
 
 /-- When the exact begin is already recorded, a retry after a cut admits a
 historical reply. The premise concerns the binding, independent of the
@@ -244,116 +174,19 @@ public theorem replay_after_cut_with (journalBinding : Binding → Option ByteAr
     (request : Request Profile Binding) {binding : Binding} (configured : profiles request.profile = some binding)
     (permitted : request.permits binding)
     (recorded : journal request.attempt = some (journalBinding binding request.operation)) :
-    (caller request (observesWith journalBinding profiles journal journal)).MTr .ready
-      [.submit request, .cut, .submit request, .response (.accepted .existing)] .existing :=
-  .stepL ⟨.request, rfl⟩ (.stepL ⟨.cut, rfl⟩ (.stepL ⟨.retry, rfl⟩
-    (.stepL ⟨.existing ⟨binding, configured, permitted, recorded, recorded⟩, rfl⟩ .refl)))
+    (AuthorityCall.caller request (observesWith journalBinding profiles journal journal) retryable).MTr .ready
+      [.call request, .cut request, .call request, .response request (.accepted .existing)]
+      (.answered (.accepted .existing)) :=
+  (AuthorityCall.retry_iff rfl).mpr ⟨binding, configured, permitted, recorded, recorded⟩
 
 /-- Unattributed replay uses the configured binding directly and ignores any token. -/
 public theorem replay_after_cut (profiles : Profile → Option Binding) (journal : Attempt → Option Binding)
     (request : Request Profile Binding) {binding : Binding} (configured : profiles request.profile = some binding)
     (permitted : request.permits binding)
     (recorded : journal request.attempt = some binding) :
-    (caller request (observes profiles journal journal)).MTr .ready
-      [.submit request, .cut, .submit request, .response (.accepted .existing)] .existing :=
+    (AuthorityCall.caller request (observes profiles journal journal) retryable).MTr .ready
+      [.call request, .cut request, .call request, .response request (.accepted .existing)]
+      (.answered (.accepted .existing)) :=
   replay_after_cut_with (fun value _ => value) profiles journal request configured permitted recorded
-
-/-- The caller and evaluator controlling one begin. -/
-public inductive Role where
-  /-- The caller selects the configured profile and attempt. -/
-  | caller
-  /-- The evaluator observes the begin result for the actual request. -/
-  | evaluator
-  deriving DecidableEq
-
-/-- The messages communicated in one start call. -/
-public inductive Value (Profile Binding : Type) where
-  /-- The profile, attempt, and optional operation token sent by the caller. -/
-  | request (request : Request Profile Binding)
-  /-- The evaluator's observation of that request. -/
-  | reply (reply : Reply)
-
-/-- Evaluator reply relation lifted to `Value Profile Binding`. -/
-@[expose] public def replyRel (observed : Request Profile Binding → Reply → Prop) :
-    Value Profile Binding → Value Profile Binding → Prop
-  | .request req, .reply ans => observed req ans
-  | _, _ => False
-
-open _root_.Hydra.Sessions
-
-/-- One synchronous call. The evaluator computes the reply from the received request. -/
-@[expose] public def exchange (observed : Request Profile Binding → Reply → Prop) :
-    Languages.Mech.Choreography Role (RequestReplyChoreo.sig Role (Value Profile Binding)) Empty Empty :=
-  RequestReplyChoreo.exchange .caller .evaluator (by decide) (replyRel observed)
-
-/-- A role's synchronous program for the call. -/
-public abbrev Endpoint (Profile Binding : Type) :=
-  Process Role (RequestReplyChoreo.localSig (Value Profile Binding)) Empty Empty
-
-/-- Project the two communication prefixes to the caller and evaluator roles. -/
-@[expose] public def endpoints (observed : Request Profile Binding → Reply → Prop) (role : Role) :
-    Endpoint Profile Binding :=
-  RequestReplyChoreo.endpoints .caller .evaluator (by decide) (replyRel observed) role
-
-/-- The synchronous network configuration for one start exchange. -/
-public abbrev Configuration (Profile Binding : Type) :=
-  Cfg Role (RequestReplyChoreo.sig Role (Value Profile Binding)) Empty Empty
-
-/-- Labels recording communication of the exact request and its result. -/
-public abbrev Label (_Profile _Binding : Type) := Cfg.TrLabel.{0} Role Empty
-
-/-- Execute the projected network with the embedded observation relation. -/
-public abbrev endpointLts {Profile Binding : Type} :
-    LTS (Configuration Profile Binding) (Label Profile Binding) :=
-  Cfg.lts
-
-/-- Load the caller's proposed profile and attempt. -/
-public def initial (observed : Request Profile Binding → Reply → Prop) (request : Request Profile Binding)
-    (evaluatorValue : Value Profile Binding) : Configuration Profile Binding :=
-  ⟨endpoints observed, fun | .caller, _ => .request request | .evaluator, _ => evaluatorValue⟩
-
-/-- With a supplied valid response, the projected endpoints trace the exact
-start and response. Both endpoints terminate and the caller retains the reply. -/
-public theorem exchange_trace (observed : Request Profile Binding → Reply → Prop) (request : Request Profile Binding)
-    (evaluatorValue : Value Profile Binding) (answer : Reply) (heard : observed request answer) :
-    ∃ final : Configuration Profile Binding,
-      (endpointLts (Profile := Profile) (Binding := Binding)).MTr (initial observed request evaluatorValue)
-        [.com .caller .evaluator (.request request : Value Profile Binding),
-         .com .evaluator .caller (.reply answer : Value Profile Binding)] final ∧
-      final.store .caller () = .reply answer ∧ ∀ role, final.net role = .nil :=
-  let ⟨final, run, hcaller, _, done⟩ :=
-    RequestReplyChoreo.trace Role.caller Role.evaluator (by decide) (replyRel observed)
-      (req := .request request) (resp := .reply answer) heard
-      (fun | .caller, _ => .request request | .evaluator, _ => evaluatorValue) rfl
-  ⟨final, run, hcaller, done⟩
-
-/-- Project an `EvaluationStart` phase to its `AuthorityCall.Phase`. -/
-@[expose] public def callPhase : Phase request → AuthorityCall.Phase Reply
-  | .ready => .ready | .awaiting => .awaiting | .uncertain => .uncertain
-  | .admitted => .answered (.accepted .admitted) | .existing => .answered (.accepted .existing)
-  | .refused reason => .answered (.refused reason)
-
-/-- Project an `EvaluationStart` event to its `AuthorityCall.Event`, treating
-an `.unavailable` response as a cut. -/
-@[expose] public def callEvent (request : Request Profile Binding) :
-    Event Profile Binding → AuthorityCall.Event (Request Profile Binding) Reply
-  | .submit req => .call req | .cut | .response .unavailable => .cut request
-  | .response reply => .response request reply
-
-/-- Every finite `EvaluationStart.caller` trace simulates `AuthorityCall.caller`. -/
-public theorem project_to_authorityCall {before after : Phase request}
-    {events : List (Event Profile Binding)}
-    (trace : (caller request Observed).MTr before events after) :
-    (AuthorityCall.caller request (Observed request)).MTr
-      (callPhase before) (events.map (callEvent request)) (callPhase after) :=
-  AuthorityCall.simulate_caller' callPhase (callEvent request) (by
-    rintro _ _ _ ⟨msg, rfl⟩
-    cases msg with
-    | request => exact ⟨.request, rfl⟩
-    | retry => exact ⟨.retry, rfl⟩
-    | cut | unavailable _ => exact ⟨.transportCut, rfl⟩
-    | admitted h => exact ⟨.response (Reply.accepted .admitted) h, rfl⟩
-    | existing h => exact ⟨.response (Reply.accepted .existing) h, rfl⟩
-    | refused r h => exact ⟨.response (Reply.refused r) h, rfl⟩) trace
 
 end Hydra.Protocol.EvaluationStart

@@ -72,8 +72,7 @@ def submit (policy : Policy Credential Receipt) (scope : Scope)
 /-- The retained physical operation, including the history that issued it. -/
 structure Attempt where
   history : String
-  key : Key
-  dispatch : GrantRecovery.Dispatch UInt64 UInt64 String
+  handle : Agent.Control.DispatchHandle
   deriving DecidableEq
 
 /-- An issued offer retains its launch permission inside the controller until
@@ -127,8 +126,7 @@ variable {Evidence : Type}
 
 /-- A closed scope authorizes the initial dispatch only. -/
 @[expose] def Scope.attempt (scope : Scope) : Attempt :=
-  ⟨scope.history, scope.call.key, ⟨scope.call.operation, scope.call.request.claimant, 0,
-    scope.call.request.descriptor⟩⟩
+  ⟨scope.history, scope.call.handle 0⟩
 
 /-- Narrow existing withdrawal authority to one attempt. Actual occupancy
 must be checked by the provider during the edit. -/

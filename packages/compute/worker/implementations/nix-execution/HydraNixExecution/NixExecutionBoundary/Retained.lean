@@ -66,13 +66,13 @@ public def supports (selection : NixSelection) : Bool :=
 public def recoverJoined (boundary : Boundary) (resolve : String → IO NixSelection)
     (protectOutput : Bool) (expected : Recovery.ExecutionIdentity) (handle : Handle UInt64 UInt64 String) :
     IO (Option Store.Realization.Bundle) := OptionT.run do
-  guard (expected = boundary.identity ⟨handle.key, handle.dispatch⟩)
+  guard (expected = boundary.identity handle)
   OptionT.lift (discard boundary.ledger)
-  let encoded ← OptionT.mk (boundary.recoverResult ⟨handle.key, handle.dispatch⟩)
+  let encoded ← OptionT.mk (boundary.recoverResult handle)
   let .succeeded transcript ← OptionT.mk (pure (decodeRetained encoded protectOutput)) | failure
   let selected ← OptionT.lift (resolve handle.dispatch.descriptor)
   guard (supports selected)
-  let request : Request Recovery.ExecutionIdentity Work := ⟨boundary.identity ⟨handle.key, handle.dispatch⟩, Work.ofSelection selected⟩
+  let request : Request Recovery.ExecutionIdentity Work := ⟨boundary.identity handle, Work.ofSelection selected⟩
   let payload : Result.Payload := ⟨transcript.derivation, transcript.report⟩
   -- The protected lookup supplies the binding for the decoded result.
   OptionT.mk (pure (request.checkTranscript ⟨expected, transcript.work, payload⟩ (·.interpret selected)))

@@ -31,11 +31,12 @@ public structure Placement (Allocation Claim Descriptor : Type*) where
   deriving DecidableEq
 
 /-- The shared reservation and grant state of an authoritative scope. -/
-public structure State (Allocation Context OperationId Claimant Claim Descriptor : Type*) where
+public structure State (Allocation Context OperationId Claimant Claim Descriptor : Type*)
+    (Decision : Type* := by exact Hydra.Completion.Outcome) where
   /-- Capacity and placement policy context. -/
   reservation : Reservation.State Allocation Context
   /-- Current assignment authority and immutable placement receipts. -/
-  completion : GrantRecovery.State OperationId Claimant (Placement Allocation Claim Descriptor)
+  completion : GrantRecovery.State OperationId Claimant (Placement Allocation Claim Descriptor) Decision
 
 /-- An authoritative result, with reservation refusal distinct from a grant receipt. -/
 public inductive Result where
@@ -47,7 +48,7 @@ public inductive Result where
 
 namespace State
 
-variable {Allocation Context OperationId Claimant Claim Descriptor Resource Quantity : Type*}
+variable {Allocation Context OperationId Claimant Claim Descriptor Resource Quantity Decision : Type*}
 
 /-- Check policy with the request generation and the claimant from the grant
 request, as well as its additional allocations. -/
@@ -67,10 +68,10 @@ variable [DecidableRel authorized] [DecidableRel eligible]
 
 /-- Record new capacity and dispatch authority together. Recovering a recorded
 operation consults its historical receipt and leaves the current state intact. -/
-@[expose] public def reserveGrant (state : State Allocation Context OperationId Claimant Claim Descriptor)
+@[expose] public def reserveGrant (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor)) : Result ×
-      State Allocation Context OperationId Claimant Claim Descriptor :=
+      State Allocation Context OperationId Claimant Claim Descriptor Decision :=
   match state.completion.records (key, operation) with
   | some _ => (.grant (state.completion.grant key operation request).1, state)
   | none =>
@@ -86,7 +87,7 @@ operation consults its historical receipt and leaves the current state intact. -
 
 /-- A fresh operation refused by the reservation leaves the entire state intact. -/
 public theorem reservation_refusal_unchanged
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (fresh : state.completion.records (key, operation) = none)
@@ -99,7 +100,7 @@ public theorem reservation_refusal_unchanged
 /-- An exact replay returns its original receipt without acquiring allocations
 again or changing the current dispatch. -/
 public theorem replay
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (receipt : GrantRecovery.Receipt)
@@ -111,7 +112,7 @@ public theorem replay
 /-- Reusing an operation with a changed placement conflicts even if both
 proposals carry the original claimant. -/
 public theorem operation_conflict
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     {original request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor)}
     (receipt : GrantRecovery.Receipt)
@@ -125,7 +126,7 @@ public theorem operation_conflict
   simp [reserveGrant, recorded, conflict]
 
 private theorem fresh_receipt
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (fresh : state.completion.records (key, operation) = none) :
@@ -137,7 +138,7 @@ private theorem fresh_receipt
 /-- A fresh successful grant requires an admissible placement in the current
 reservation state and a successful comparison against current assignment authority. -/
 public theorem fresh_grant_iff
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (assignment : Authorized.Assignment) (fresh : state.completion.records (key, operation) = none) :
@@ -154,7 +155,7 @@ public theorem fresh_grant_iff
 /-- If capacity and policy would accept but assignment authority refuses, keep
 the durable grant decision and leave the held allocations intact. -/
 public theorem fresh_grant_refusal
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (fresh : state.completion.records (key, operation) = none)
@@ -169,7 +170,7 @@ public theorem fresh_grant_refusal
 /-- Once a comparison is made, repeating the request after losing its reply
 returns the original decision and changes neither part of the state. -/
 public theorem retry_after_comparison
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (fresh : state.completion.records (key, operation) = none)
@@ -196,7 +197,7 @@ public theorem retry_after_comparison
 /-- A fresh successful grant installs the same placement in the allocation
 scope and the current dispatch, preserving the policy context. -/
 public theorem fresh_grant_installs
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (assignment : Authorized.Assignment) (fresh : state.completion.records (key, operation) = none)
@@ -220,7 +221,7 @@ public theorem fresh_grant_installs
 
 /-- The decision preserves all current capacity limits from a state that fits. -/
 public theorem reserveGrant_preserves_capacity
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (within : Capacity.withinCapacity (limit state.reservation.context)
@@ -244,7 +245,7 @@ public theorem reserveGrant_preserves_capacity
 /-- A crash between separate writes can leave either a newly held allocation
 without its dispatch, or a new dispatch without its required allocation. -/
 public theorem split_write_counterexample
-    (state : State Allocation Context OperationId Claimant Claim Descriptor)
+    (state : State Allocation Context OperationId Claimant Claim Descriptor Decision)
     (key : Key) (operation : OperationId)
     (request : GrantRecovery.Request Claimant (Placement Allocation Claim Descriptor))
     (assignment : Authorized.Assignment) (allocation : Allocation)

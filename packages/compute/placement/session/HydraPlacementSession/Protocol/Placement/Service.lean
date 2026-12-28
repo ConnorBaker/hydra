@@ -23,10 +23,10 @@ open AuthorityCall (Role)
 public abbrev Producer := Snapshot → Snapshot.Plan → Prop
 
 /-- Messages in the projected client and planner cells. -/
-public abbrev Value := AuthorityCall.Value Snapshot Snapshot.Plan
+public abbrev Value := AuthorityCall.Value Snapshot (fun _ => Snapshot.Plan)
 
 /-- State of the two projected endpoints. -/
-public abbrev Configuration := AuthorityCall.Configuration Snapshot Snapshot.Plan
+public abbrev Configuration := AuthorityCall.Configuration Snapshot (fun _ => Snapshot.Plan)
 
 /-- Synchronous actions with the original observation attached to the response. -/
 public abbrev Label := Cfg.TrLabel.{0} Role Empty
@@ -36,7 +36,7 @@ public abbrev Label := Cfg.TrLabel.{0} Role Empty
 
 /-- Start with the client's complete snapshot and any old planner cell. -/
 public abbrev initial (produces : Producer) :=
-  @AuthorityCall.initial Snapshot Snapshot.Plan (answers produces)
+  @AuthorityCall.initial Snapshot (fun _ => Snapshot.Plan) (answers produces)
 
 /-- The planner computes a checked proposal for the received snapshot. -/
 public abbrev network : LTS Configuration Label :=

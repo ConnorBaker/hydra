@@ -206,20 +206,36 @@ tag := "design-completion"
 Request decisions and assignment authority
 :::
 
-:::definition "request-resolution" (parent := "requests-and-reports") (uses := "evidence-demand") (lean := "Hydra.RequestResolution.Request, Hydra.RequestResolution.Policy, Hydra.Completion.Authorized.State")
-A request binds generation, owner, and policy requiring positive evidence for success and definitive evidence for failure (cuts abstain). An `Authorized.State` guards resolution on the currently assigned worker and operation.
+:::definition "request-resolution" (parent := "requests-and-reports") (uses := "evidence-demand") (lean := "Hydra.RequestResolution.Request, Hydra.RequestResolution.Policy, Hydra.Completion.Authorized.State, Hydra.Completion.GrantRecovery.State, Hydra.Completion.Evidenced.Decision")
+A request binds generation, owner, and policy requiring positive evidence for success and definitive evidence for failure (cuts abstain). `Authorized.State` checks the current assignment. `GrantRecovery.State` also checks the claimant against its latest grant. Both record either a status (`Outcome`) or an exact decision (`Evidenced.Decision`), according to the history’s type.
 :::
 
 :::theorem "request-evidence-guard" (parent := "requests-and-reports") (uses := "request-resolution") (lean := "Hydra.RequestResolution.Request.propose_eq_some_iff, Hydra.RequestResolution.Request.settleJoined_commits, Hydra.RequestResolution.Refinement.adapter_decision_iff")
 Policy-admitted proposals commit under the current claimant and assignment while unconfirmed observations leave history unchanged; mutually agreeing policies preserve transitions, and joined quiescent retirement affects only the decision side while allowing fresh successor grants.
 :::
 
-:::theorem "completion-preserves-decisions" (parent := "requests-and-reports") (uses := "request-resolution") (lean := "Hydra.Completion.History.resolve_commits, Hydra.Completion.Authorized.State.resolve_commits_iff, Hydra.Completion.Authorized.State.stale_after_replacement")
-`pending` commits once, `unknown` refuses, exact retry replays, and conflicting proposals fail without mutating history. Replacement permanently invalidates the prior assignment, making stale proposals inert even if they agree on the outcome.
+:::theorem "completion-resolution" (parent := "requests-and-reports") (uses := "request-resolution") (lean := "Hydra.Completion.History.resolve_commits, Hydra.Completion.History.resolve_unknown, Hydra.Completion.History.resolve_replay, Hydra.Completion.History.resolve_conflict")
+A pending generation commits once. An unknown generation refuses resolution. Exact retry replays the decision and a conflicting proposal fails, both without changing the history.
 :::
 
-:::theorem "grant-receipt-replay" (parent := "requests-and-reports") (uses := "completion-preserves-decisions") (lean := "Hydra.Completion.GrantRecovery.State.fresh_grant_refines, Hydra.Completion.GrantRecovery.State.replay, Hydra.Completion.DispatchDiscovery.mem_eligibleKeys_iff")
-Fresh grants refine guarded assignment; exact replay and read-only lookup return the recorded receipt without mutation while changed terms conflict and different claimants mismatch. Conflicting success evidence references preserve the original decision.
+:::theorem "completion-preserves-decisions" (parent := "requests-and-reports") (uses := "completion-resolution") (lean := "Hydra.Completion.Authorized.State.resolve_commits_iff, Hydra.Completion.Authorized.State.stale_after_replacement, Hydra.Completion.GrantRecovery.State.retained, Hydra.Completion.Authorized.State.stale_through_steps")
+A first decision requires the current pending assignment. After replacement an older assignment stays stale through all subsequent legal transitions, even if it proposes the same outcome. A terminal read survives every later grant-history transition.
+:::
+
+:::theorem "completion-status-erasure" (parent := "requests-and-reports") (uses := "completion-preserves-decisions") (lean := "Hydra.Completion.GrantRecovery.State.map_steps, Hydra.Completion.GrantRecovery.State.resolve_replay, Hydra.Completion.GrantRecovery.State.resolve_conflicting_evidence, Hydra.Completion.GrantRecovery.State.status_erasure_receipt_counterexample")
+Erasing references preserves legal histories, but not all replay receipts. For a recorded success, suppose the claimant and assignment would receive `alreadyCommitted` on a status-only retry. With evidence, the recorded reference replays and a different reference conflicts. A superseded assignment remains stale.
+:::
+
+:::theorem "grant-receipt-replay" (parent := "requests-and-reports") (uses := "completion-preserves-decisions") (lean := "Hydra.Completion.GrantRecovery.State.replay, Hydra.Completion.GrantRecovery.State.lookupGrantReceipt_recorded, Hydra.Completion.GrantRecovery.State.conflict, Hydra.Completion.GrantRecovery.State.claimant_mismatch")
+An exact replay or lookup returns the recorded grant receipt without mutation. Reusing the operation with changed terms conflicts; a different claimant gets a mismatch.
+:::
+
+:::theorem "grant-dispatch-eligibility" (parent := "requests-and-reports") (uses := "grant-receipt-replay") (lean := "Hydra.Completion.GrantRecovery.State.fresh_grant_refines, Hydra.Completion.DispatchDiscovery.mem_eligibleKeys_iff, Hydra.Completion.DispatchDiscovery.Observes.mem_iff")
+Fresh grants refine guarded assignment. At the observed state, an exact discovery lists precisely the generations in the configured scope with a pending dispatch.
+:::
+
+:::theorem "grant-operation-retention" (parent := "requests-and-reports") (uses := "grant-dispatch-eligibility") (lean := "Hydra.Completion.GrantRecovery.State.same_latest, Hydra.Completion.GrantRecovery.State.terminal_and_latest, Hydra.Completion.GrantRecovery.State.assigned_iff, Hydra.Completion.GrantRecovery.State.records_survive_steps")
+An unchanged assignment count preserves the latest operation for that generation. In histories reachable from the empty state, the latest operation for an assignment has a recorded grant receipt. Once terminal, the decision, operation and receipt remain fixed through every further legal step.
 :::
 
 # Standing policies and delivery

@@ -17,10 +17,21 @@ public def Report.forecast (report : Report) (snapshotId : String)
     (nowMs : Option Nat := none) : PhaseAdvice.Forecast :=
   if !report.forecastGuard.acceptsAt? snapshotId nowMs then
     ⟨snapshotId, #[], fun _ _ => none⟩
-  else ⟨snapshotId, report.resources, fun request alternative => do
-    let offer ← report.offers.find? fun offer => offer.request == request.id &&
-      offer.alternative == alternative.id && offer.machine == alternative.machine && offer.kind == request.kind
-    return offer.charges⟩
+  else
+    let offers := report.offers.firstByKey fun o => (o.request, o.alternative, o.machine, o.kind)
+    ⟨snapshotId, report.resources, fun request alternative =>
+      offers[(request.id, alternative.id, alternative.machine, request.kind)]?.map (·.charges)⟩
+
+/-- A fresh report supplies the first complete identity match. Even an
+unvalidated report may repeat a request and placement on other machines. -/
+public theorem Report.charge_accepted (report : Report) (id : String) (now : Option Nat)
+    (accepted : report.forecastGuard.acceptsAt? id now = true)
+    (request : Snapshot.Request) (alternative : Snapshot.Alternative) :
+    (report.forecast id now).charge request alternative =
+      (report.offers.find? fun o => o.request == request.id && o.alternative == alternative.id &&
+        o.machine == alternative.machine && o.kind == request.kind).map (·.charges) := by
+  simp [forecast, accepted, Array.getElem?_firstByKey, Bool.and_assoc]
+  rfl
 
 /-- A rejected report cannot change a checked plan for this snapshot,
 even if a planner supplies a reply without a comparison snapshot. -/

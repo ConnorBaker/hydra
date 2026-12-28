@@ -10,9 +10,8 @@ universe u v w
 /-- Fold a Mealy step function over a list of commands starting from `init`,
 returning the final state. -/
 @[expose] public def replayFrom {Cmd : Type u} {St : Type v} {Reply : Type w}
-    (step : Cmd → St → Reply × St) (init : St) : List Cmd → St
-  | [] => init
-  | cmd :: rest => replayFrom step (step cmd init).2 rest
+    (step : Cmd → St → Reply × St) (init : St) (cmds : List Cmd) : St :=
+  cmds.foldl (fun s cmd => (step cmd s).2) init
 
 /-- Run a Mealy step function over a list of commands starting from `init`,
 collecting the reply emitted by each command in order. -/
@@ -41,9 +40,7 @@ state reached after the prefix. -/
 @[simp]
 public theorem replayFrom_append (init : St) (xs ys : List Cmd) :
     replayFrom step init (xs ++ ys) = replayFrom step (replayFrom step init xs) ys := by
-  induction xs generalizing init with
-  | nil => rfl
-  | cons cmd rest ih => exact ih (step cmd init).2
+  exact List.foldl_append
 
 @[simp]
 public theorem repliesFrom_nil (init : St) :
@@ -74,50 +71,6 @@ public theorem repliesFrom_length (init : St) (xs : List Cmd) :
   | cons cmd rest ih => simp [repliesFrom_cons, ih]
 
 end Laws
-
-/-- Fold a partial transition function (`Cmd → St → Option St`) over a list of
-commands starting from `init`, stopping at the first `none`. -/
-@[expose] public def replayOption {Cmd : Type u} {St : Type v}
-    (step : Cmd → St → Option St) (init : St) : List Cmd → Option St
-  | [] => some init
-  | cmd :: rest =>
-    match step cmd init with
-    | some next => replayOption step next rest
-    | none => none
-
-section OptionLaws
-
-variable {Cmd : Type u} {St : Type v}
-variable (step : Cmd → St → Option St)
-
-@[simp]
-public theorem replayOption_nil (init : St) :
-    replayOption step init [] = some init := rfl
-
-@[simp]
-public theorem replayOption_cons (init : St) (cmd : Cmd) (rest : List Cmd) :
-    replayOption step init (cmd :: rest) =
-      match step cmd init with
-      | some next => replayOption step next rest
-      | none => none := rfl
-
-/-- Replaying a concatenated command log with `replayOption` equals replaying
-the suffix from the state reached after the prefix, propagating failure. -/
-@[simp]
-public theorem replayOption_append (init : St) (xs ys : List Cmd) :
-    replayOption step init (xs ++ ys) =
-      match replayOption step init xs with
-      | some mid => replayOption step mid ys
-      | none => none := by
-  induction xs generalizing init with
-  | nil => rfl
-  | cons cmd rest ih =>
-    simp only [List.cons_append, replayOption_cons]
-    cases step cmd init with
-    | none => rfl
-    | some next => exact ih next
-
-end OptionLaws
 
 /-- A deterministic Mealy machine bundled with its initial state. -/
 public structure Machine (Cmd : Type u) (St : Type v) (Reply : Type w) where

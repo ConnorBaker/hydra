@@ -61,7 +61,7 @@ open Hydra.Completion
 
 variable {s t : World} {journal : SQLite.Journal} {registry : Writer} {limits : Array Limit}
     {rules : Array Rule} {work : Descriptor} {grant : RecordedGrant}
-    {sqlite ledger : System.FilePath} {page : Batch} {before : SQLite.Position}
+    {sqlite ledger : System.FilePath} {page : Batch} {before : Checkpoint.Position}
 
 /-- A handle returned by the SQLite journal opener. It exposes the
 reservation identity and selection policy used by its operations. -/
@@ -182,11 +182,11 @@ Handles may be reopened between visits. Identify the retained history
 and the producer separately. Hidden commits require additional evidence. -/
 public inductive Replay (sqlite ledger : System.FilePath) (registry : Writer)
     (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant) (work : Descriptor) :
-    List Row → SQLite.Position → Prop where
+    List Row → Checkpoint.Position → Prop where
   /-- Begin at ordinal zero. -/
   | empty : Replay sqlite ledger registry limits rules grant work [] ⟨0, none⟩
   /-- One returned append, including the actual query at the prior-read state. -/
-  | append {prefixRows : List Row} {before : SQLite.Position} {journal : SQLite.Journal} {page : Batch} {s t : World}
+  | append {prefixRows : List Row} {before : Checkpoint.Position} {journal : SQLite.Journal} {page : Batch} {s t : World}
       (history : Replay sqlite ledger registry limits rules grant work prefixRows before)
       (opened : Opened sqlite ledger journal) (lookup : Lookup sqlite ledger journal.scope grant prefixRows before.next page.reports s)
       (done : Appended journal registry limits rules grant work before page s t) :
@@ -230,7 +230,7 @@ private theorem ordinals {xs : List Row} {i stop next : Nat} {last : Std.Legacy.
     obtain ⟨heq, rfl, rfl⟩ := hstep; have rest := ih (i := i+1) (by simp at size; omega) more
     exact ⟨by simp [List.range'_succ, eq_of_beq heq, rest.1, Nat.add_assoc], rest.2⟩
 
-private theorem interruption {observe : IO (Option SQLite.Position)} {cause : IO.Error} :
+private theorem interruption {observe : IO (Option Checkpoint.Position)} {cause : IO.Error} :
     SQLite.interrupted observe cause s ≠ .ok () t := by
   intro h; unfold SQLite.interrupted at h; apply Triple.of_ok h; vcgen
 
@@ -286,7 +286,7 @@ private theorem Observed.sealed_page (done : Observed endpoint journal registry 
   exact ⟨applied, accepted.withinTerminal marker known, accepted.includesUnread marker known⟩
 
 /-- The frontier accounts for every row and for the exact outcome. -/
-@[expose] public def Complete (marker : Marker) (pos : SQLite.Position) : Prop :=
+@[expose] public def Complete (marker : Marker) (pos : Checkpoint.Position) : Prop :=
   pos.next = marker.reportCount ∧ pos.terminal = some marker
 
 /-- A selected visit in a trace. Record just the calls needed to relate
@@ -312,7 +312,7 @@ public structure Contact (ε : Type) where
 /-- The visit observed a page at this exact durable position. Its
 effective terminal may have come from the previously saved position. -/
 @[expose] public def Contact.Sealed (c : Contact ε) (registry : Writer) (limits : Array Limit)
-    (rules : Array Rule) (grant : RecordedGrant) (work : Descriptor) (pos : SQLite.Position) (marker : Marker) : Prop :=
+    (rules : Array Rule) (grant : RecordedGrant) (work : Descriptor) (pos : Checkpoint.Position) (marker : Marker) : Prop :=
   Observed c.endpoint c.journal registry limits rules grant work c.limit c.start c.finish ∧
   c.journal.position grant c.start = .ok pos c.read ∧
   Remote.pollFresh (admittedReader c.journal grant work pos c.endpoint.reader) work.attempt work.source
@@ -321,7 +321,7 @@ effective terminal may have come from the previously saved position. -/
 /-- If the grant stays unfinished, require arbitrarily late successful
 visits with its seal. Persist those returned appends in the same history.
 Other steps may stall or advance farther. No time bound follows. -/
-public theorem eventually_complete {pos : Nat → SQLite.Position} {contact : Nat → Contact ε → Prop}
+public theorem eventually_complete {pos : Nat → Checkpoint.Position} {contact : Nat → Contact ε → Prop}
     (bounded : ∀ i, (pos i).next ≤ marker.reportCount) (forward : Monotone fun i => (pos i).next)
     (retained : ∀ i, (pos i).terminal = some marker → (pos (i+1)).terminal = some marker)
     (fair : (∀ i, ¬Complete marker (pos i)) → ∃ᶠ i in atTop, ∃ c, contact i c)
@@ -416,7 +416,7 @@ call which threw and the one which returned use identical parent evidence.
 No seal or agreement beyond this row is needed. The error does not tell
 whether the first call committed or what key it might have allocated. -/
 private theorem Interrupted.retry {journal : SQLite.Journal} {other : Writer} {x y : World}
-    {pos : SQLite.Position} {page : Batch}
+    {pos : Checkpoint.Position} {page : Batch}
     (failed : Interrupted registry limits rules grant work prior rows s t n cause)
     (done : Appended journal other limits rules grant work pos page x y)
     (through : ∀ first row later, rows.toList = first ++ row :: later → row.ordinal = n → first ++ [row] <+: page.reports.toList)
@@ -459,7 +459,7 @@ That premise is additional evidence, never inferred from an IO exception.
 The retry may read a different suffix after the interrupted row. -/
 public theorem Interrupted.recovered {sqlite ledger : System.FilePath}
     {old journal : SQLite.Journal} {other : Writer} {a x y : World}
-    {pos : SQLite.Position} {page : Batch} {prefixRows : List Row}
+    {pos : Checkpoint.Position} {page : Batch} {prefixRows : List Row}
     {view nextView : World → Model → Prop} {initial : Model} {known : Hydra.Completion.Key}
     (history : Replay sqlite ledger other limits rules grant work prefixRows pos)
     (opened : Opened sqlite ledger old) (lookup : Lookup sqlite ledger old.scope grant prefixRows pos.next rows a)
@@ -552,7 +552,7 @@ public def Inventory (sqlite : System.FilePath) (registrations : RegistrationSou
 /-- Preserve the keys from the registration loop through submission even
 if the journal subsequently raises an error. No registry model is needed. -/
 public theorem SubmittedAs.encoded {sqlite : System.FilePath} {registrations : RegistrationSource}
-    {journal : SQLite.Journal} {pos : SQLite.Position} {page : Batch}
+    {journal : SQLite.Journal} {pos : Checkpoint.Position} {page : Batch}
     {result : EST.Out IO.Error IO.RealWorld Unit} {evidence : SQLite.Coverage}
     (done : SubmittedAs sqlite registrations journal registry limits rules grant work prior pos page s t result evidence) :
     ∃ parents, Runtime.Rounds registry (fun _ _ => pure ()) s parents t ∧
@@ -623,9 +623,7 @@ public theorem Rejected.requests (failed : Rejected registry limits rules grant 
   · cases eq
     refine ⟨first, _, [], t, ⟨_, split.symm⟩, ⟨z.1, ?_⟩, positive rounds, .inl ⟨row, later, split, rfl, rfl, ?_⟩⟩
     · rw [List.toList_toArray, List.append_nil, ← order]; exact previous
-    · unfold Core.selectRow at bad; dsimp only at bad; repeat' split at bad
-      all_goals cases bad
-      all_goals first | exact .inl rfl | exact .inr rfl
+    · exact (Runtime.selectRow_rejected bad).2
   · refine ⟨first ++ [row], _, item :: rest, u, ⟨later, by simp [split]⟩, ⟨next, ?_⟩, positive rounds, .inr ?_⟩
     · simp only [List.foldlM_append, previous, List.foldlM_cons, List.foldlM_nil, Option.bind_eq_bind, Option.bind_some, last]; rfl
     cases reply with

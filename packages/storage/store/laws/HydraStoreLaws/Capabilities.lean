@@ -149,7 +149,7 @@ and still accept the root. The historical decision continues to cite the
 original publication observation. -/
 public theorem completion_survives_unusable_destinations :
     let key : Key := ⟨0, 0⟩
-    let initial : State Unit Unit Unit (Bool × Bool) := .empty
+    let initial : GrantRecovery.State Unit Unit Unit (Decision (Bool × Bool)) := .empty
     let pending := (initial.reserve key).grant key () ⟨(), none, ()⟩
     let completed := pending.2.resolve key () 0 (.succeeded (false, false))
     let declared (artifact : Bool) : Set Bool := if artifact then ∅ else {true}

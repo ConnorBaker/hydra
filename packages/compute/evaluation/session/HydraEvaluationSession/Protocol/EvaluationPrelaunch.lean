@@ -3,7 +3,6 @@ module
 public import HydraEvaluationApi.Prelaunch.Model
 public import HydraEvaluationApi.Prelaunch
 public import HydraSessions.AuthorityCall
-import all HydraSessions.AuthorityCall
 import Mathlib.Logic.Function.Basic
 
 /-!
@@ -22,7 +21,6 @@ receipt. Physical quiescence of a producer that won remains independent.
 
 namespace Hydra.Protocol.EvaluationPrelaunch
 
-open Cslib
 open Hydra.Evaluation.Prelaunch
 open Hydra.Evaluator.Journal (Attempt PrelaunchResult)
 open Hydra.Evaluator.Prelaunch (Request encodedOutcome)
@@ -40,87 +38,10 @@ public def perform (before : History) (request : Request) : PrelaunchResult × H
   let (answer, next) := prelaunch (before request.attempt) request.source encodedOutcome
   (answer, Function.update before request.attempt next)
 
-/-- The caller's knowledge after submitting one immutable request. -/
-public inductive Phase where
-  /-- The controller can submit the original request. -/
-  | ready
-  /-- The request is outstanding. -/
-  | awaiting
-  /-- A cut left the authority effect unknown. -/
-  | uncertain
-  /-- The unused-attempt seal won. -/
-  | excluded
-  /-- An ordinary begin had already acquired this attempt. -/
-  | occupied
-  /-- The existing binding or prelaunch outcome differs. -/
-  | conflict
-
-/-- Only an original or replayed prelaunch win excludes a producer. -/
-public inductive Message : Phase → Phase → Type where
-  /-- Submit the request for the first time. -/
-  | submit : Message .ready .awaiting
-  /-- Lose the connection before receiving a reply. -/
-  | cut : Message .awaiting .uncertain
-  /-- Repeat the exact request. -/
-  | retry : Message .uncertain .awaiting
-  /-- Observe the atomic binding and zero-report seal. -/
-  | created : Message .awaiting .excluded
-  /-- Recover the same winning prelaunch decision. -/
-  | replayed : Message .awaiting .excluded
-  /-- Observe that an ordinary begin won for this source. -/
-  | occupied : Message .awaiting .occupied
-  /-- Observe an incompatible retained decision. -/
-  | conflict : Message .awaiting .conflict
-
-/-- Every visible event retains the complete original request. -/
-public abbrev Event := AuthorityCall.Event Request PrelaunchResult
-
-private def Message.event (request : Request) {s t : Phase} : Message s t → Event
-  | .submit | .retry => .call request
-  | .cut => .cut request
-  | .created => .response request .created
-  | .replayed => .response request .replayed
-  | .occupied => .response request .occupied
-  | .conflict => .response request .conflict
-
-/-- The controller's local session for this request. -/
-public def caller (request : Request) : LTS Phase Event :=
-  ⟨fun s event t => ∃ message : Message s t, message.event request = event⟩
-
 /-- Authority application is hidden and only a delivered reply confirms it. -/
 public abbrev network (request : Request) := AuthorityCall.network perform request Preserves
 
-/-- Forget which physical step is pending and distinguish the two sorts
-of negative replies. -/
-public def phase : AuthorityCall.Phase PrelaunchResult → Phase
-  | .ready => .ready
-  | .awaiting => .awaiting
-  | .uncertain => .uncertain
-  | .answered .created | .answered .replayed => .excluded
-  | .answered .occupied => .occupied
-  | .answered .conflict => .conflict
-
-variable {request : Request} {events : List (Option Event)}
-
-/-- Every finite asynchronous exchange projects to a controller session.
-Neither side of a cut can change the request carried by a retry. -/
-public theorem project_trace {s t : AuthorityCall.World perform request}
-    (trace : (network request).MTr s events t) :
-    (caller request).MTr (phase s.2.phase) (events.filterMap id) (phase t.2.phase) := by
-  have sim : (AuthorityCall.caller request (AuthorityCall.Supports perform request)).IsSimulationMap
-      (caller request) phase := by
-    rintro _ _ _ ⟨msg, rfl⟩
-    cases msg with
-    | request => exact ⟨.submit, rfl⟩
-    | transportCut => exact ⟨.cut, rfl⟩
-    | retry => exact ⟨.retry, rfl⟩
-    | response reply _ =>
-      cases reply with
-      | created => exact ⟨.created, rfl⟩
-      | replayed => exact ⟨.replayed, rfl⟩
-      | occupied => exact ⟨.occupied, rfl⟩
-      | conflict => exact ⟨.conflict, rfl⟩
-  exact sim.sim_trace (AuthorityCall.trace_projection trace)
+variable {request : Request} {events : List (Option (AuthorityCall.Event Request (fun _ => PrelaunchResult)))}
 
 variable {before after : History} {answer : PrelaunchResult}
 
@@ -129,16 +50,11 @@ history. At that point the projected synchronous endpoints can communicate
 the same request and reply for any initial evaluator value. -/
 public theorem exchange_trace
     (trace : (network request).MTr (before, .ready) events (after, .answered answer))
-    (initial : AuthorityCall.Value Request PrelaunchResult) :
+    (initial : AuthorityCall.Value Request (fun _ => PrelaunchResult)) :
     ∃ prior, perform prior request = (answer, after) ∧
-      ∃ final, (AuthorityCall.endpointLts (Request := Request) (Reply := PrelaunchResult)).MTr
-        (AuthorityCall.initial (fun q answer => (perform prior q).1 = answer) request initial)
-        [.com .client .service (.request request : AuthorityCall.Value Request PrelaunchResult),
-         .com .service .client (.response request answer : AuthorityCall.Value Request PrelaunchResult)] final ∧
-        final.store .client () = .response request answer ∧ ∀ role, final.net role = .nil := by
+      AuthorityCall.Exchange (fun q r => (perform prior q).1 = r) request answer initial := by
   obtain ⟨prior, _, step⟩ := AuthorityCall.delivered_at trace (.inl rfl)
   refine ⟨prior, step, ?_⟩
   simpa only [step] using AuthorityCall.exchange_trace (perform := perform) prior request initial
-
 
 end Hydra.Protocol.EvaluationPrelaunch

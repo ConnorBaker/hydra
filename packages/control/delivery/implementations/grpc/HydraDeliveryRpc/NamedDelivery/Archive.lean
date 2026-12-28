@@ -64,19 +64,14 @@ def decodeReply (limit : Nat) (q : Request) (payload : ByteArray) : Option (Opti
 full protected occurrence is compared before disclosing the entry. -/
 def handle (limit : Nat) (resolve : Issuance.Selection → String → Option System.FilePath) :
     _root_.Grpc.UnaryHandler :=
-  Hydra.Transport.Grpc.UnaryHandlerSpec.handler {
-    decode payload := (decodeRequest limit payload).elim (.error "invalid archive request") .ok
-    action q := do
-      let some path := resolve q.selection q.receiver
-        | return .error (.permissionDenied "unconfigured publication")
-      let .ok event ← (loadAck path).toBaseIO
-        | return .error (.unavailable "unconfirmed publication")
-      unless matchesRequest q event do return .error (.unavailable "changed publication")
+  Hydra.Transport.Grpc.encodedHandler (decodeRequest limit) "invalid archive request" fun q => do
+    let some path := resolve q.selection q.receiver
+      | return .error (.permissionDenied "unconfigured publication")
+    Hydra.Transport.Grpc.checkedAction (loadAck path) "unconfirmed publication" fun event => do
+      unless matchesRequest q event do throw (.unavailable "changed publication")
       let reply := encodeReply q event
-      if reply.size > limit then return .error (.resourceExhausted "archive reply exceeds limit")
-      return .ok reply
-    encode := id
-  }
+      if reply.size > limit then throw (.resourceExhausted "archive reply exceeds limit")
+      return reply
 
 def serve (host : String) (port : UInt16) (limit : Nat)
     (resolve : Issuance.Selection → String → Option System.FilePath) : IO Unit := do

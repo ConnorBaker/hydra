@@ -40,9 +40,10 @@ private def choices (s : Snapshot) (inc : Snapshot.Plan)
   let mut count := 0
   let mut product := 1
   let mut groups := []
+  guard (inc.selected.all (·.kind == .realization))
+  let requests := s.requestLookup inc.selected.size
   for selected in inc.selected do
-    guard (selected.kind == .realization)
-    let request ← s.requests.find? (·.id == selected.requestId)
+    let request ← requests.get selected.requestId
     count := count + request.alternatives.size
     guard (count ≤ maxOffers)
     product := product * request.alternatives.size
@@ -54,12 +55,11 @@ private def choices (s : Snapshot) (inc : Snapshot.Plan)
 private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
 
 -- A plan can share a path within one receiving store only.
-private def price {q : Request} (rows : Accepted q) (plan : Snapshot.Plan) : Option Nat := do
+private def price (rows : Array.KeyLookup (String × String) Reply) (plan : Snapshot.Plan) : Option Nat := do
   let mut seen : Std.ExtTreeSet (UInt64 × String) lexOrd.compare := {}
   let mut total := 0
   for choice in plan.selected do
-    let row ← rows.val.find? fun r =>
-      requestId r.item.grant.key == choice.requestId && r.item.alternative == choice.alternative.id
+    let row ← rows.get (choice.requestId, choice.alternative.id)
     for (path, bytes) in row.missing do
       let key := (row.item.grant.request.claimant, path)
       unless seen.contains key do
@@ -69,6 +69,7 @@ private def price {q : Request} (rows : Accepted q) (plan : Snapshot.Plan) : Opt
 
 private def choose {q : Request} (rows : Accepted q) (groups : Choices)
     (inc : Snapshot.Plan) : Option Snapshot.Plan := do
+  let rows := rows.val.lookupByKey (fun row => (requestId row.item.grant.key, row.item.alternative)) rows.val.size
   let mut best := inc
   let mut cost ← price rows inc
   let assignments : List (List Snapshot.Selection) := groups.mapM id

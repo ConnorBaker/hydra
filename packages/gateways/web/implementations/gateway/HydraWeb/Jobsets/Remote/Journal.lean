@@ -18,7 +18,7 @@ namespace Hydra.Web.Jobsets
 
 open Lean Hydra.Controller Hydra.Evaluator Hydra.Jobset
 open Hydra.Evaluator.Journal (Attempt Terminal)
-open Hydra.Completion (GuardedStore Key)
+open Hydra.Completion (Key)
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open DurableEvaluator (Accounting reportConflictMessage)
 
@@ -127,11 +127,7 @@ private def checkReportAccounting (grant : Option NamedQueue.EvaluationGrant)
     if previous.ordinal == intent.ordinal && previous.evidence.data == intent.evidence.data then
       return .registered key
     return .conflict
-  let registry : IntentRegistry := {
-    observe := pure retained
-    ensure := checkOne
-    ensureBatch? := some fun intents => intents.mapM checkOne }
-  session.account registry 32 marker retained.size
+  session.account { observe := pure retained, ensure := checkOne } 32 marker retained.size
 
 def readAccounting (accounts : Std.Mutex (Std.HashMap Scope AccountingCache))
     (recovery : Recovery) (receipt : DurableReceipt)
@@ -239,12 +235,12 @@ def RemoteService.buildUnreserved (service : RemoteService) (run : DurableReceip
     return ← service.observeBuild run key do
       match ← runtime.observeBundleFrom evidence.originStore admission with
       | .ok realized =>
-        if let some message ← publication.complete key admission realized then
+        if let some message ← work.complete realized then
           service.unconfirmedPublication run key message
         return some (.ok realized.result)
       | .error failure =>
         if let .failed _ := failure then
-          unless ← publication.fail key work do return none
+          unless ← work.fail do return none
         return some (.error failure.message)
   let store := service.stores.completion
   store.reserve key

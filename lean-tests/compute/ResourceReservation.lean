@@ -12,6 +12,17 @@ open Hydra.TestSupport (expect)
 private abbrev Offer := Call UInt64 UInt64 String
 private abbrev ResourceStore := ResourceReservation.Store
 
+-- SQL projections follow caller order, not the canonical JSON order. A
+-- missing demand is NULL even next to an explicit zero at a zero limit.
+#guard Id.run do
+  let limits : Array Limit := #[⟨"z", 1⟩, ⟨"b", 3⟩, ⟨"a", 0⟩]
+  let .ok raw := Binding.encode ⟨"job", #[⟨"b", 2⟩, ⟨"a", 0⟩]⟩ | return false
+  let .ok #[none, some 2, some 0] := ResourceReservedPostgres.chargeVector limits raw | return false
+  let .error "resource limits require distinct names" :=
+    ResourceReservedPostgres.chargeVector (limits ++ #[⟨" ", 1⟩, ⟨"a", 1⟩]) raw | return false
+  return (ResourceReservedPostgres.chargeVector limits.pop raw).isOk.not &&
+    (Binding.decode (" " ++ raw)).isOk.not
+
 private def offer (key : Key) (operation claimant : UInt64) (expected : Option Nat)
     (work : String) (demand : Array Charge) : IO Offer := do
   let descriptor ← IO.ofExcept (Binding.encode ⟨work, demand⟩)
@@ -134,13 +145,13 @@ private def zero (store : ResourceStore) (seed : Bool) : IO Unit := do
     let .committed ← authority.resolve key 19 1 .succeeded
       | throw (IO.userError "successor failed")
     expect (← authority.release key 1) "successor did not settle"
-  let original : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨71, 19, 0, first.request.descriptor⟩
-  let some winner ← store.winnerWhileHeld key original
+  let original := first.handle 0
+  let some winner ← store.winnerWhileHeld original
     | throw (IO.userError "original zero hold lost")
   expect (winner.operation == 73 && winner.assignment == 1 &&
     winner.descriptor == next.request.descriptor && (← authority.dispatch key).isNone &&
     (← amount store "gpu") == 0 && (← amount store "io") == 1) "wrong settled winner or load"
-  expect ((← store.winnerWhileHeld key { original with descriptor := "{}" }).isNone)
+  expect ((← store.winnerWhileHeld { original with descriptor := "{}" }).isNone)
     "invalid descriptor matched the held comparison"
   -- The replacement still holds one CPU on A. Only the retried loser
   -- remains pending, with two units on its own worker.

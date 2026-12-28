@@ -13,7 +13,9 @@ import all Grpc.Server
 /-! Pair qualified journal range calls at the unified blob payload boundary.
 The callback and client can enforce different reconstruction budgets. -/
 
-open Hydra.Evaluator.Grpc (ReadEnv ReadM ReadError)
+open Hydra.Transport.Grpc (CallError)
+
+open Hydra.Evaluator.Grpc (ReadEnv ReadM)
 open Hydra.Evaluator.ReportRanges (World)
 open Hydra.WP hiding World
 open Std.WP
@@ -25,15 +27,13 @@ namespace Hydra.Evaluator.Grpc.Qualified
 open PageWire
 open ReportRanges (World Returns)
 
-private theorem bind_ok {α β : Type} {x : Except String α} {k : α → Except String β} {y} (ok : (x >>= k) = .ok y) : ∃ a, x = .ok a ∧ k a = .ok y := by cases x with | error => cases ok | ok a => exact ⟨a, rfl, ok⟩
-
 public theorem extracted {kind : ReadMethod} {id : JournalAuthority.Id} {bytes echo body} (ok : ReadMethod.extract kind id bytes = .ok (echo, body)) : bytes = kind.echo id.val body ∧ body.size ≤ maxPageBytes := by
-  unfold ReadMethod.extract at ok; cases kind <;> repeat obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok
+  unfold ReadMethod.extract at ok; cases kind <;> repeat obtain ⟨_, _, ok⟩ := Hydra.WP.Except.bind_ok ok
   all_goals simp only at ok; split at ok <;> [rename_i b; cases ok]; cases ok; simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at b; exact ⟨b.2.symm, b.1⟩
 
 private theorem callRead_qualified {endpoint : Endpoint} {deadline : Nat} {kind : ReadMethod} {id : JournalAuthority.Id} {packet : ByteArray} (small : packet.size ≤ maxRequestBytes) :
     callRead endpoint deadline kind (some id) packet = (readUnary endpoint deadline kind.qualified (ReadMethod.wrap kind id.val packet) (maxPageBytes + kind.allowance) >>=
-      ExceptT.bindCont fun bs => Pure.pure (f := IO) ((ReadMethod.extract kind id bs).mapError ReadError.invalidReply)) := by
+      ExceptT.bindCont fun bs => Pure.pure (f := IO) ((ReadMethod.extract kind id bs).mapError CallError.invalidReply)) := by
   unfold callRead callReadM; rw [ite_eq_right (Nat.not_lt_of_le small)]; dsimp only; rw [ReaderT.run_read_bind]; dsimp only [Bind.bind, ReaderT.bind, ReaderT.run, liftInvalidReply, liftReadIO, ExceptT.mk]
   rw [show readUnaryM kind.qualified (ReadMethod.wrap kind id.val packet) (maxPageBytes + kind.allowance)
       { endpoint := endpoint, deadline := deadline, authority := some id } =
@@ -93,10 +93,10 @@ public def DecodedBlob (endpoint : Endpoint) (deadline : Nat) (id : JournalAutho
 public theorem decodeBlobPayload_ok {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} {bytes : ByteArray} {payload : BlobPayload} (ok : decodeBlobPayload attempt query offset budget bytes = .ok payload) :
     validateBlobPayload attempt query offset maxChunkBytes budget payload = .ok () ∧ encodeBlobPayload payload = bytes := by
   unfold decodeBlobPayload at ok
-  obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok; obtain ⟨wire, _, ok⟩ := Qualified.bind_ok ok; dsimp only at ok
+  obtain ⟨_, _, ok⟩ := Hydra.WP.Except.bind_ok ok; obtain ⟨wire, _, ok⟩ := Hydra.WP.Except.bind_ok ok; dsimp only at ok
   cases hkind : wire.kind == query.wireKind
   · simp [hkind, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at ok
-  · simp only [hkind, ↓reduceIte] at ok; repeat obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok
+  · simp only [hkind, ↓reduceIte] at ok; repeat obtain ⟨_, _, ok⟩ := Hydra.WP.Except.bind_ok ok
     have finish : ∀ p, (do
         validateBlobPayload attempt query offset maxChunkBytes budget p
         unless encodeBlobPayload p == bytes do throw "noncanonical blob range"
@@ -109,8 +109,8 @@ public theorem decodeBlobPayload_ok {attempt : Journal.Attempt} {query : BlobQue
         · cases hp; rename_i hne; exact ⟨hv, by simpa [beq_iff_eq] using hne⟩
         · cases hp
     cases query with
-    | report _ | record _ _ => dsimp (zetaHave := true) only at ok; split at ok <;> repeat (first | exact finish _ ok | obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok)
-    | terminal _ | openSource _ => repeat (first | exact finish _ ok | obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok)
+    | report _ | record _ _ => dsimp (zetaHave := true) only at ok; split at ok <;> repeat (first | exact finish _ ok | obtain ⟨_, _, ok⟩ := Hydra.WP.Except.bind_ok ok)
+    | terminal _ | openSource _ => repeat (first | exact finish _ ok | obtain ⟨_, _, ok⟩ := Hydra.WP.Except.bind_ok ok)
 
 /-- Match successful qualified blob replies to the handler installed by `registerBlobChunks`. -/
 public def PairedBlob (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (query : BlobQuery) (offset clientBudget : Nat) (base : _root_.Grpc.Server) (handlers : BlobHandlers) (server : JournalAuthority.Id) (serverBudget : Nat) : Prop :=
@@ -146,7 +146,7 @@ public theorem associated_blob {endpoint : Endpoint} {deadline : Nat} {server id
 private theorem callBlobM_run_eq {endpoint : Endpoint} {deadline : Nat} {authority : Option JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} :
     (callBlobM attempt query offset budget).run ⟨endpoint, deadline, authority⟩ =
       (callRead endpoint deadline .blob authority (encodeBlobRequest attempt query offset maxChunkBytes) >>=
-        ExceptT.bindCont fun p => Pure.pure (f := IO) (((decodeBlobPayload attempt query offset budget p.2).mapError ReadError.invalidReply).map (p.1, ·))) := by
+        ExceptT.bindCont fun p => Pure.pure (f := IO) (((decodeBlobPayload attempt query offset budget p.2).mapError CallError.invalidReply).map (p.1, ·))) := by
   unfold callBlobM callRead liftInvalidReply liftReadIO; rw [ReaderT.run_bind]; change ExceptT.run (m := IO) _ = _; rw [ExceptT.run_bind]
   congr 2; funext x; cases x with | error => rfl | ok p =>
     dsimp only [ExceptT.bindCont, ExceptT.run_mk]; rw [ReaderT.run_bind]; dsimp only [ReaderT.run_pure]; rw [ExceptT.run_bind]
@@ -158,10 +158,10 @@ private theorem callBlobM_ok {endpoint : Endpoint} {deadline : Nat} {id : Journa
   · cases (EIO.pure_ok hRest).1
   · dsimp only [ExceptT.bindCont] at hRest; cases hd : decodeBlobPayload attempt query offset budget bytes <;> simp [hd, Except.mapError, Except.map, EIO.pure_eq] at hRest
     obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hRest; exact ⟨bytes, hCall, hd⟩
-private theorem callBlobM_error {endpoint : Endpoint} {deadline : Nat} {id : JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} {s t : World} {err : ReadError}
+private theorem callBlobM_error {endpoint : Endpoint} {deadline : Nat} {id : JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} {s t : World} {err : CallError}
     (failed : Returns (callRead endpoint deadline .blob (some id) (encodeBlobRequest attempt query offset maxChunkBytes)) s (.error err) t) : (callBlobM attempt query offset budget).run ⟨endpoint, deadline, some id⟩ s = .ok (.error err) t := by
   rw [callBlobM_run_eq, EIO.bind_of_ok _ failed]; exact EIO.pure_eq _ t
-private theorem try_callBlobM_ok {α : Type} {act : ReadM α} {h : ReadError → ReadM α} {env : ReadEnv} {s t : World} {v : α}
+private theorem try_callBlobM_ok {α : Type} {act : ReadM α} {h : CallError → ReadM α} {env : ReadEnv} {s t : World} {v : α}
     (ok : (tryCatch act h : ReadM α).run env s = .ok (.ok v) t) (throws : ∀ e, ∃ err, h e = throw err) : act.run env s = .ok (.ok v) t := by
   dsimp only [tryCatch, MonadExcept.tryCatch, MonadExceptOf.tryCatch, ExceptT.tryCatch, ReaderT.run] at ok
   obtain ⟨res, _, r, rest⟩ := EIO.bind_ok ok
@@ -194,7 +194,7 @@ public def Paired (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.
 
 section
 variable {endpoint : Endpoint} {deadline ordinal clientBudget serverBudget : Nat} {attempt : Journal.Attempt} {id server : JournalAuthority.Id}
-  {base : _root_.Grpc.Server} {handlers : BlobHandlers} {reader : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)} {read : Nat → IO (Except ReadError Fragment)}
+  {base : _root_.Grpc.Server} {handlers : BlobHandlers} {reader : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)} {read : Nat → IO (Except CallError Fragment)}
 
 private theorem fits {offset budget : Nat} {c : BytesChunk} (valid : validateBlobPayload attempt (.report ordinal) offset maxChunkBytes budget (.report c) = .ok ()) : c.header.size ≤ budget := by
   simp (zetaHave := true) only [validateBlobPayload, validateRangePosition, BlobPayload.queryOf, Bind.bind, Except.bind, Pure.pure, Except.pure,
@@ -245,11 +245,11 @@ public theorem associated {serverBudget offset : Nat} {server : JournalAuthority
   Qualified.associated_arm (paired.2 offset) decoded fun same vc vs ⟨_, _, a, b, hop, hpay, inv⟩ => by
     cases hpay; rw [paired.1] at hop; cases hop; exact ⟨same, (checked vc).2.2.2, (checked vs).2.2.2, a, b, inv⟩
 /-- Single-step open-source range call adapter wrapped for `pullBlobM`. -/
-public def openRead (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal clientBudget : Nat) (absent : _root_.Grpc.Status) (offset : Nat) (_ : Unit) : IO (Except ReadError (ReportRanges.Fragment × Unit)) := do
-  let res ← (do try callBlobM attempt (.openSource ordinal) offset clientBudget catch | .status rpc => throw (ReadError.status (if offset == 0 && (rpc.code == .unimplemented || rpc.code == .notFound) then absent else rpc)) | err => throw err : ReadM _).run ⟨endpoint, deadline, some id⟩
+public def openRead (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal clientBudget : Nat) (absent : _root_.Grpc.Status) (offset : Nat) (_ : Unit) : IO (Except CallError (ReportRanges.Fragment × Unit)) := do
+  let res ← (do try callBlobM attempt (.openSource ordinal) offset clientBudget catch | .status rpc => throw (CallError.status (if offset == 0 && (rpc.code == .unimplemented || rpc.code == .notFound) then absent else rpc)) | err => throw err : ReadM _).run ⟨endpoint, deadline, some id⟩
   match res with | .error err => return .error err | .ok (echo, .openSource c) => return .ok (fragment echo c, ()) | .ok _ => return .error (.invalidReply "unexpected blob payload kind")
 /-- Any failing open-source read after a continuing prefix propagates its error whenever fuel remains. -/
-public theorem refused {fs : List ReportRanges.Fragment} {sess : Session ⟨some id.val, attempt, ordinal, maxChunkBytes⟩} {before mid after : World} {err : ReadError}
+public theorem refused {fs : List ReportRanges.Fragment} {sess : Session ⟨some id.val, attempt, ordinal, maxChunkBytes⟩} {before mid after : World} {err : CallError}
     (calls : ReportRanges.BlobCalls ⟨some id.val, attempt, ordinal, maxChunkBytes⟩ (openRead endpoint deadline id attempt ordinal clientBudget absent) () before fs sess () mid)
     (cont : ReportRanges.BlobContinuing (fun _ next frag => if next.bytes.size == next.header.elim 0 (·.size) then .ok (some (frag.echo, (.page ⟨attempt, next.bytes, ordinal, #[], none⟩ : BytesResult))) else .ok none) calls)
     (within : fs.length < rangeFuel clientBudget) (failed : Returns (callRead endpoint deadline .blob (some id) (encodeBlobRequest attempt (.openSource ordinal) sess.bytes.size maxChunkBytes)) mid (.error err) after)
@@ -258,7 +258,7 @@ public theorem refused {fs : List ReportRanges.Fragment} {sess : Session ⟨some
   unfold Returns
   have hTry : (ReaderT.run (tryCatch (callBlobM attempt (.openSource ordinal) sess.bytes.size clientBudget) fun x =>
       match x with
-      | ReadError.status rpc => throw (.status (if (sess.bytes.size == 0 && (rpc.code == .unimplemented || rpc.code == .notFound)) = true then absent else rpc))
+      | CallError.status rpc => throw (.status (if (sess.bytes.size == 0 && (rpc.code == .unimplemented || rpc.code == .notFound)) = true then absent else rpc))
       | err => throw err) { endpoint := endpoint, deadline := deadline, authority := some id }).run mid = .ok (.error err) after := by
     dsimp only [tryCatch, MonadExcept.tryCatch, MonadExceptOf.tryCatch, tryCatchThe, ExceptT.tryCatch, ExceptT.run_mk, ReaderT.run]
     erw [EIO.bind_of_ok _ (Qualified.callBlobM_error failed)]; dsimp only
@@ -380,8 +380,8 @@ public inductive Component (r : Route) (field : Journal.RecordField) : Session r
   /-- Stop on the first complete prefix. -/ | done {prior next h k a b c size} (read : Step r field prior next h k a b c size) (full : next.bytes.size = size) : Component r field prior h a [c] k next.bytes b
   /-- Continue at the next byte using the updated header. -/ | more {prior next h k a b c size cs final result t} (read : Step r field prior next h k a b c size) (incomplete : next.bytes.size ≠ size) (rest : Component r field next k b cs final result t) : Component r field prior h a (c :: cs) final result t
 
-private def compRead (r : Route) (kind : Journal.RecordField) (refused : _root_.Grpc.Status) (offset : Nat) (st : RecordHeader × Nat) : IO (Except ReadError (Fragment × (RecordHeader × Nat))) := do
-  match ← (do try callBlobM r.attempt (.record r.ordinal kind) offset r.budget catch | .status rpc => throw (ReadError.status (if st.1.identity.isNone && rpc.code == .unimplemented then refused else rpc)) | err => throw err : ReadM _).run ⟨r.endpoint, r.deadline, r.authority⟩ with
+private def compRead (r : Route) (kind : Journal.RecordField) (refused : _root_.Grpc.Status) (offset : Nat) (st : RecordHeader × Nat) : IO (Except CallError (Fragment × (RecordHeader × Nat))) := do
+  match ← (do try callBlobM r.attempt (.record r.ordinal kind) offset r.budget catch | .status rpc => throw (CallError.status (if st.1.identity.isNone && rpc.code == .unimplemented then refused else rpc)) | err => throw err : ReadM _).run ⟨r.endpoint, r.deadline, r.authority⟩ with
   | .error failure => return .error failure | .ok (echo, .record c) => match st.1.advance c, c.size? with | .error e, _ => return .error e | .ok _, none => return .error (.invalidReply "missing outcome") | .ok updated, some size => return .ok (slice echo c offset size, (updated, size))
   | .ok _ => return .error (.invalidReply "unexpected blob payload kind")
 
@@ -460,7 +460,7 @@ public theorem Calls.agree {r : Route} {a b : World} {cs : List Journal.RecordCh
 /-- Extract the unified `Calls` trace from a successful `readRecord` call. -/
 public theorem calls {r : Route} {a b : World} {refused : _root_.Grpc.Status} {tag : Option String} {result : BytesResult} (ok : Returns (readRecord r.endpoint r.deadline r.attempt r.ordinal r.authority r.budget refused) a (.ok (tag, result)) b) :
     tag = r.position.authority ∧ ∃ cs, Calls r a cs result b ∧ cs.Pairwise Agrees := by
-  have hl : ∀ {α β : Type} (act : IO (Except ReadError α)) (k : α → ReadM β) (env : ReadEnv),
+  have hl : ∀ {α β : Type} (act : IO (Except CallError α)) (k : α → ReadM β) (env : ReadEnv),
       (liftReadIO act >>= k).run env = act >>= ExceptT.bindCont fun x => (k x).run env := fun _ _ _ => rfl
   have hp : ∀ {α β : Type} (v : α) (k : α → ReadM β) (env : ReadEnv),
       (Pure.pure (f := ReadM) v >>= k).run env = (k v).run env := fun v k env => pure_bind (m := IO) (Except.ok v) (ExceptT.bindCont fun x => (k x).run env)

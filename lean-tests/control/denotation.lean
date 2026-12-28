@@ -167,24 +167,24 @@ private def checkReconciliation : IO Unit := do
   let releaseFirst ← IO.Promise.new (α := Unit)
   let releaseSecond ← IO.Promise.new (α := Unit)
   let activity ← Std.Mutex.new ({} : WorkActivity)
-  let work := fun (key : Key) (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) => do
+  let work := fun (handle : Agent.Control.DispatchHandle) => do
     activity.atomically (modify fun state =>
       { active := state.active + 1, peak := max state.peak (state.active + 1) })
     try
-      if key == first then
+      if handle.key == first then
         firstStarted.resolve ()
         IO.wait releaseFirst.result!
         throw (IO.userError "first worker failed")
-      if key == second then
+      if handle.key == second then
         secondStarted.resolve ()
         IO.wait releaseSecond.result!
-      if key == third then
+      if handle.key == third then
         thirdStarted.resolve ()
-      return some dispatch.descriptor
+      return some handle.descriptor
     finally
       activity.atomically (modify fun state => { state with active := state.active - 1 })
-  let accept := fun (_ : Key) (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) evidence =>
-    pure (evidence == dispatch.descriptor)
+  let accept := fun (handle : Agent.Control.DispatchHandle) evidence =>
+    pure (evidence == handle.descriptor)
   let sweep ← BaseIO.asTask (prio := .dedicated)
     (Controller.ReconciliationTrace.run discovery store 2 work accept)
   try

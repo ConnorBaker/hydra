@@ -705,11 +705,11 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
       | throw (IO.userError s!"failed worker grant for child {childReq}")
     let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨80, 19, 0, desc⟩
     let occ : Hydra.Agent.Recovery.ExecutionIdentity := ⟨"b", toString childReq⟩
-    let .acquired ← pool.claimAt (fleet.route 19) wActor key dispatch occ
+    let .acquired ← pool.claimAt (fleet.route 19) wActor ⟨key, dispatch⟩ occ
       | throw (IO.userError s!"failed worker claim for child {childReq}")
     let some mgd := pool.journal.managed | throw (IO.userError "missing managed journal")
-    discard <| pool.journal.retire key dispatch
-    discard <| mgd.recordQuiet key dispatch ⟨occ, "whole-action-joined"⟩
+    discard <| pool.journal.retire ⟨key, dispatch⟩
+    discard <| mgd.recordQuiet ⟨key, dispatch⟩ ⟨occ, "whole-action-joined"⟩
     discard <| pool.store.resolve key 19 0 (.succeeded "done".toUTF8)
     let rel ← pool.store.release key 0
     check rel s!"expected worker release for child {childReq}"
@@ -815,6 +815,45 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
       check ((← startCountB.get) == startsBeforeB) "succ-14 unexpectedly re-started replacement producer"
       let some childReq := Hydra.Sql.parseUInt64 childKey1 | throw (IO.userError s!"invalid child key {childKey1}")
       workerClaimComplete childReq "w19-succ-14"
+  -- The first discovery is truthful, but stale before the ordinary visitor reads
+  -- its winner. Interleave a second reconciler after that SQL result, not a timer.
+  for (req, outcome, status) in [(15, Outcome.cancelled, "cancelled"), (16, .succeeded, "succeeded")] do
+    let reqU := req.toUInt64
+    let (tok, _, _) ← seedEval linkA eTxA scopeA authA s!"late-{req}" reqU
+    let store ← ResourceReservedPostgres.reopen eTxA eCfgA.pool eCfgA.limits eCfgA.pin.identity
+    let inserted ← IO.mkRef false
+    let writer : Sql.Postgres.Transaction := fun sql readOnly => do
+      let answer ← eTxA sql readOnly
+      if answer == "ordinary" && sql.contains "THEN 'ordinary'" && sql.contains s!"({reqU}::numeric," then
+        check (!(← inserted.swap true)) "duplicate absent transfer read"
+        let tk ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
+          execDecode (fun _ => pure false) tok (.termination evTerm)
+        check (tk.reserved && tk.releasedPredecessor) "late takeover failed"
+        let some d ← Successor.discoverWith linkA scopeA evalPlacement authA authB tok
+          | throw (IO.userError "missing late successor")
+        let w := d.producer
+        setPage pagesB ⟨w.attempt, w.source, 0, #[⟨0, jobLine⟩], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩
+        check (← Successor.selectGroup linkA render protB d) "late selection failed"
+        let .committed ← store.authority.resolve ⟨reqU, 0⟩ evalPlacement.claimant 1 outcome
+          | throw (IO.userError "late resolution failed")
+        check ((← readReqState eTxA reqU) == status ++ ":true:0") "late ticket cut changed"
+      return answer
+    let late := { linkA with evaluator := {linkA.evaluator with writer} }
+    let passive := {pollCfgA with group := {rosterA with link := late}, autoSettle := false}
+    let before ← startCountB.get
+    for _ in [:25] do
+      let some res ← Successor.GroupPoll.runOnce passive render protA countingProtB execDecode (fun _ => pure true)
+        | break
+      if res.invocation != reqU then continue
+      let .ok true := res.outcome | throw (IO.userError s!"late repair did not confirm: {res.outcome}")
+      break
+    let state ← readReqState eTxA reqU
+    check ((← inserted.get) && state == status ++ ":true:1" && (← startCountB.get) == before)
+      s!"late repair {req} expected {status}:true:1 without Start, got {state}"
+    let .settled _ _ _ true ← Successor.Settlement.settleSuccessorGroup linkA render scopeA evalPlacement
+      (original := authA) protB execDecode (fun _ => pure true) tok
+      | throw (IO.userError "late explicit settlement failed")
+    check ((← readReqState eTxA reqU) == status ++ ":false:1") "late explicit release changed delivery"
   let (unfAFinal, heldAFinal, unpAFinal) ← auditCounts eTxA
   check (unfAFinal == "0" && heldAFinal == "0" && unpAFinal == "0")
     s!"lane A final audit after H12 recovery expected (0,0,0), got ({unfAFinal},{heldAFinal},{unpAFinal})"

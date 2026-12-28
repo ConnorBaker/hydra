@@ -99,7 +99,7 @@ private def exercise (sqlite db : System.FilePath) (terminal : Bool)
     let .grant (.recorded (.granted 0)) ← peer.authority.grant key 7 ⟨2, none, descriptor⟩
       | throw (IO.userError "missing peer grant")
     let some managed := journal.managed | throw (IO.userError "missing peer launch authority")
-    let .acquired ← managed.claim key dispatch (execution.identity handle)
+    let .acquired ← managed.claim ⟨key, dispatch⟩ (execution.identity handle)
       | throw (IO.userError "missing peer claim")
     let otherExecution ← adapter other
     let .error failure ← (openManagedWorker peer.authority journal otherExecution).toBaseIO

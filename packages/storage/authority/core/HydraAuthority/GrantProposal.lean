@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionApi.ReservedGrant
+public import HydraCompletionApi.DispatchHandle
 import HydraCompletionApi.AuthorizedCompletion
 import HydraCompletionApi.GrantRecovery
 
@@ -32,6 +33,12 @@ public structure Call (OperationId Claimant Descriptor : Type*) where
   /-- The original grant request, including any placement in its descriptor. -/
   request : GrantRecovery.Request Claimant Descriptor
   deriving DecidableEq
+
+/-- The receipt contributes the assigned slot; all other coordinates come
+from the immutable call. The expectation belongs to replay, not dispatch. -/
+@[expose] public def Call.handle (call : Call OperationId Claimant Descriptor)
+    (assignment : Authorized.Assignment) : Agent.ExecutionAuthority.Handle OperationId Claimant Descriptor :=
+  ⟨call.key, call.operation, call.request.claimant, assignment, call.request.descriptor⟩
 
 /-- A recorded grant call paired with the assignment returned by the
 original comparison. Backend-neutral across storage and transport layers. -/
@@ -194,8 +201,8 @@ public theorem refreshing_expected_conflicts :
   intro key operation original before after refreshed
   have fresh : before.records (key, operation) = none := rfl
   have assigned : (before.authority.assign key original.expected).1 = some 0 := by
-    simp [before, original, GrantRecovery.StateOf.reserve, GrantRecovery.StateOf.empty,
-      Authorized.StateOf.reserve, Authorized.StateOf.empty, Authorized.StateOf.assign]
+    simp [before, original, GrantRecovery.State.reserve, GrantRecovery.State.empty,
+      Authorized.State.reserve, Authorized.State.empty, Authorized.State.assign]
   have recorded : after.records (key, operation) = some ⟨original, .granted 0⟩ := by
     simpa [assigned] using before.fresh_grant_record key operation original fresh
   have current := after.pending_dispatch_authority key
@@ -204,6 +211,6 @@ public theorem refreshing_expected_conflicts :
   apply after.conflict key operation (request := refreshed) recorded rfl
   intro same
   have sameExpectation := congrArg GrantRecovery.Request.expected same
-  simp [refreshed, original, current, Authorized.EntryOf.assignment] at sameExpectation
+  simp [refreshed, original, current, Authorized.Entry.assignment] at sameExpectation
 
 end Hydra.GrantProposal

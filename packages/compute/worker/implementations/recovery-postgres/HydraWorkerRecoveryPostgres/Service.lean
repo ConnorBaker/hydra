@@ -8,7 +8,7 @@ public import HydraSqlPostgres.Service
 namespace Hydra.Agent.RecoveryPostgres
 
 open Hydra.Completion
-open Hydra.Completion.GrantRecovery (Dispatch)
+open Control (DispatchHandle)
 open Hydra.Agent.Recovery
 
 /-- Fixed writer shared by the worker and its detached executor. -/
@@ -25,8 +25,7 @@ public def openService (service : Service) (pool : String) (slots : UInt64) :
 
 /-- Read the exact occurrence and pool binding from one committed fixed-writer
 snapshot. The detached executor does not initialize or modify the ledger. -/
-public def readClaim (service : Service) (pool : String) (slots : UInt64) (key : Key)
-    (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) :=
-  readClaimWith (LaunchAuthority.fixedService service) pool slots key dispatch
+public def readClaim (service : Service) (pool : String) (slots : UInt64) (h : DispatchHandle) : IO (Option ManagedPermission) :=
+  readClaimWith (LaunchAuthority.fixedService service) pool slots h
 
 end Hydra.Agent.RecoveryPostgres

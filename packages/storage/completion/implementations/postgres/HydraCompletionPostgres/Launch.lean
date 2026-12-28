@@ -26,7 +26,7 @@ namespace Hydra.Agent.RecoveryPostgres
 
 open Hydra.Completion
 open Hydra.Sql.Postgres (Transaction)
-open Hydra.Completion.GrantRecovery (Dispatch)
+open Control (DispatchHandle)
 open Hydra.Agent.Recovery
 open Lean (FromJson ToJson toJson)
 
@@ -190,24 +190,22 @@ BEGIN
 END; $claim_launch$;
 "
 
-public abbrev Contract := Dispatch UInt64 UInt64 String
-
 private def bytea (hex : String) : IO String :=
   (·.sqlBytea) <$> IO.ofExcept (Hydra.Sql.Postgres.PgHex.parse hex)
 
-public def exactGrant (key : Key) (dispatch : Contract) : IO String := do
-  let descriptor ← bytea (← Sql.encodeDispatchDescriptor dispatch.descriptor)
+public def exactGrant (h : DispatchHandle) : IO String := do
+  let descriptor ← bytea (← Sql.encodeDispatchDescriptor h.descriptor)
   return s!"(g.request_id, g.generation, g.operation, g.claimant) =
-    ({key.request}, {key.generation}, {dispatch.operation}, {dispatch.claimant})
-    AND g.assignment::text = '{dispatch.assignment}' AND g.descriptor = {descriptor}"
+    ({h.request}, {h.generation}, {h.operation}, {h.claimant})
+    AND g.assignment::text = '{h.assignment}' AND g.descriptor = {descriptor}"
 
 public def lockGeneration (history : LaunchHistory) (key : Key) : String := s!"
   DO $$ BEGIN PERFORM 1 FROM {history.table}.recoverable_requests
     WHERE (request_id, generation) = ({key.request}, {key.generation}) FOR UPDATE; END $$;"
 
-public def lockSlot (history : LaunchHistory) (key : Key) (dispatch : Contract) : String := s!"
+public def lockSlot (history : LaunchHistory) (h : DispatchHandle) : String := s!"
   DO $$ BEGIN PERFORM 1 FROM {history.table}.slot_grants
-    WHERE (request_id, generation, operation) = ({key.request}, {key.generation}, {dispatch.operation})
+    WHERE (request_id, generation, operation) = ({h.request}, {h.generation}, {h.operation})
     FOR UPDATE; END $$;"
 
 public def heldSlot (history : LaunchHistory) : String := ReservedPostgres.heldGrantJoin history.table
@@ -227,9 +225,9 @@ private structure LaunchEnv where
 
 private abbrev LaunchM := ReaderT LaunchEnv IO
 
-private def readPermissionM (key : Key) (dispatch : Contract) : LaunchM Permission := do
+private def readPermissionM (h : DispatchHandle) : LaunchM Permission := do
   let env ← read
-  let exact ← exactGrant key dispatch
+  let exact ← exactGrant h
   Sql.parsePermission invalid (← env.execute (permission env.history exact) true)
 
 public def encodePart (value : String) : IO String :=
@@ -240,21 +238,21 @@ public def exactIdentity (identity : ExecutionIdentity) : IO String := do
   let occurrence ← encodePart identity.occurrence
   return s!"l.boundary = {boundary} AND l.occurrence = {occurrence}"
 
-private def claimM (key : Key) (dispatch : Contract) (identity : ExecutionIdentity) : LaunchM Claim := do
+private def claimM (h : DispatchHandle) (identity : ExecutionIdentity) : LaunchM Claim := do
   let env ← read
-  let descriptor ← bytea (← Sql.encodeDispatchDescriptor dispatch.descriptor)
+  let descriptor ← bytea (← Sql.encodeDispatchDescriptor h.descriptor)
   let boundary ← encodePart identity.boundary
   let occurrence ← encodePart identity.occurrence
   -- Grant allocation and logical resolution acquire the same generation lock.
   let answer ← env.execute s!"
-    SELECT {env.history.table}.claim_launch({key.request}, {key.generation}, {dispatch.operation}, {dispatch.claimant},
-      '{dispatch.assignment}', {descriptor}, {boundary}, {occurrence});" false
+    SELECT {env.history.table}.claim_launch({h.request}, {h.generation}, {h.operation}, {h.claimant},
+      '{h.assignment}', {descriptor}, {boundary}, {occurrence});" false
   Sql.parseClaim invalid answer
 
-private def retireM (key : Key) (dispatch : Contract) : LaunchM Retirement := do
+private def retireM (h : DispatchHandle) : LaunchM Retirement := do
   let env ← read
-  let exact ← exactGrant key dispatch
-  let answer ← env.execute s!"{lockSlot env.history key dispatch}
+  let exact ← exactGrant h
+  let answer ← env.execute s!"{lockSlot env.history h}
     INSERT INTO {env.history.table}.launches AS l (request_id, generation, assignment, state)
     SELECT g.request_id, g.generation, g.assignment, 'retired-unused'
     FROM {env.history.table}.recoverable_grants AS g {heldSlot env.history} WHERE {exact}
@@ -263,10 +261,10 @@ private def retireM (key : Key) (dispatch : Contract) : LaunchM Retirement := do
     {permission env.history exact};" false
   Sql.parseRetirement invalid answer
 
-private def readManagedM (key : Key) (dispatch : Contract) (pool := "true") :
+private def readManagedM (h : DispatchHandle) (pool := "true") :
     LaunchM (Option ManagedPermission) := do
   let env ← read
-  let exact ← exactGrant key dispatch
+  let exact ← exactGrant h
   let answer ← env.execute s!"
     SELECT concat(encode(l.boundary, 'hex'), ':', encode(l.occurrence, 'hex'), ':', encode(l.quiet_evidence, 'hex'))
     FROM {env.history.table}.recoverable_grants AS g JOIN {env.history.table}.launches AS l
@@ -274,18 +272,18 @@ private def readManagedM (key : Key) (dispatch : Contract) (pool := "true") :
     WHERE {exact} AND l.boundary IS NOT NULL AND {pool}" true
   Sql.parseManagedPermission invalid answer
 
-private def readManaged (history : LaunchHistory) (execute : Transaction) (key : Key) (dispatch : Contract)
+private def readManaged (history : LaunchHistory) (execute : Transaction) (h : DispatchHandle)
     (pool := "true") :
     IO (Option ManagedPermission) :=
-  (readManagedM key dispatch pool).run ⟨history, execute⟩
+  (readManagedM h pool).run ⟨history, execute⟩
 
-private def recordQuietM (key : Key) (dispatch : Contract) (receipt : Quiescence) : LaunchM Bool := do
+private def recordQuietM (h : DispatchHandle) (receipt : Quiescence) : LaunchM Bool := do
   let env ← read
-  let exact ← exactGrant key dispatch
+  let exact ← exactGrant h
   let identity ← exactIdentity receipt.identity
   let evidence ← encodePart receipt.evidence
   Sql.parseBoolIO "t" "f" "unexpected worker launch observation from PostgreSQL" (← env.execute s!"
-    {lockSlot env.history key dispatch}
+    {lockSlot env.history h}
     UPDATE {env.history.table}.launches AS l SET quiet_evidence = {evidence}
     FROM {env.history.table}.recoverable_grants AS g
     WHERE (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
@@ -309,12 +307,12 @@ private def unsettledM (boundary : String) (scan : ManagedScan) :
     WHERE l.boundary = {boundary} {after} ORDER BY g.request_id, g.generation, g.assignment {limit}" true
   Sql.parseManagedBindings invalid answer
 
-private def retireUnsettledM (key : Key) (dispatch : Contract) (execution : ExecutionIdentity) : LaunchM Bool := do
+private def retireUnsettledM (h : DispatchHandle) (execution : ExecutionIdentity) : LaunchM Bool := do
   let env ← read
-  let exact ← exactGrant key dispatch
+  let exact ← exactGrant h
   let identity ← exactIdentity execution
   Sql.parseBoolIO "t" "f" "unexpected worker launch observation from PostgreSQL" (← env.execute s!"
-    {lockGeneration env.history key} {lockSlot env.history key dispatch}
+    {lockGeneration env.history h.key} {lockSlot env.history h}
     UPDATE {env.history.table}.launches AS l SET state = 'retired-claimed'
     FROM {env.history.table}.recoverable_requests AS r
     JOIN {env.history.table}.recoverable_grants AS g ON (g.request_id, g.generation) = (r.request_id, r.generation) {heldSlot env.history}
@@ -330,15 +328,15 @@ private def launchJournal (history : LaunchHistory) (execute : Transaction)
     (lineage : Option LedgerLineage) : Recovery.Journal UInt64 UInt64 String :=
   let env : LaunchEnv := ⟨history, execute⟩
   { lineage
-    read := fun key dispatch => (readPermissionM key dispatch).run env
-    claim := fun _ _ => pure .refused
-    retire := fun key dispatch => (retireM key dispatch).run env
+    read := fun h => (readPermissionM h).run env
+    claim := fun _ => pure .refused
+    retire := fun h => (retireM h).run env
     managed := some {
-      read := fun key dispatch => (readManagedM key dispatch).run env
-      claim := fun key dispatch identity => (claimM key dispatch identity).run env
-      recordQuiet := fun key dispatch receipt => (recordQuietM key dispatch receipt).run env
+      read := fun h => (readManagedM h).run env
+      claim := fun h identity => (claimM h identity).run env
+      recordQuiet := fun h receipt => (recordQuietM h receipt).run env
       unsettled := fun boundary scan => (unsettledM boundary scan).run env
-      retireUnsettled := fun key dispatch execution => (retireUnsettledM key dispatch execution).run env } }
+      retireUnsettled := fun h execution => (retireUnsettledM h execution).run env } }
 
 private def textLiteral (value : String) : String :=
   Hydra.Sql.Postgres.sqlUtf8Text value
@@ -394,12 +392,12 @@ private def poolCondition (pool : String) (slots : UInt64) (mode : AuthorityMode
 The detached executor can use this operation without initializing the pool.
 The fixed mode also reads a legacy pool with no mode column. -/
 public def readClaimWith (authority : LaunchAuthority) (pool : String) (slots : UInt64)
-    (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) := do
-  readManaged .status authority.transaction key dispatch (← poolCondition pool slots authority.mode)
+    (h : DispatchHandle) : IO (Option ManagedPermission) := do
+  readManaged .status authority.transaction h (← poolCondition pool slots authority.mode)
 
 public def readLaunchableIn (history : LaunchHistory) (execute : Transaction)
-    (key : Key) (dispatch : Contract) (pool : String) : IO (Option ManagedPermission) := do
-  readManaged history execute key dispatch s!"{pool} AND l.state = 'claimed' AND l.quiet_evidence IS NULL
+    (h : DispatchHandle) (pool : String) : IO (Option ManagedPermission) := do
+  readManaged history execute h s!"{pool} AND l.state = 'claimed' AND l.quiet_evidence IS NULL
     AND EXISTS (
       SELECT 1 FROM {history.table}.recoverable_requests AS r
       JOIN {history.table}.slot_grants AS s ON (s.request_id, s.generation) = (r.request_id, r.generation)
@@ -410,7 +408,7 @@ public def readLaunchableIn (history : LaunchHistory) (execute : Transaction)
 unretired dispatch. This is an observation before the executor tries to enter
 its separate local boundary. The boundary still arbitrates with retirement. -/
 public def readLaunchableWith (authority : LaunchAuthority) (pool : String) (slots : UInt64)
-    (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) := do
-  readLaunchableIn .status authority.transaction key dispatch (← poolCondition pool slots authority.mode)
+    (h : DispatchHandle) : IO (Option ManagedPermission) := do
+  readLaunchableIn .status authority.transaction h (← poolCondition pool slots authority.mode)
 
 end Hydra.Agent.RecoveryPostgres

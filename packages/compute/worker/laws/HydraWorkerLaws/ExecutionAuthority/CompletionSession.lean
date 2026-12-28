@@ -21,23 +21,6 @@ completion sessions. Only the guard's key, claimant and assignment identify
 a report; the operation and descriptor are recovered from the dispatch observed
 in the same history. -/
 
-namespace Hydra.Completion.GrantRecovery.State
-variable {Op Claimant Work : Type*} {s : State Op Claimant Work} {k : Key} {d : Dispatch Op Claimant Work}
-
-public theorem pending_iff_record :
-    s.pendingDispatch k = some d ↔ s.authority k = .pending (some d.assignment) ∧
-      s.latest k = some d.operation ∧ ∃ expected, s.records (k, d.operation) =
-        some ⟨⟨d.claimant, expected, d.descriptor⟩, .granted d.assignment⟩ := by
-  constructor
-  · intro current; unfold GrantRecovery.State.pendingDispatch GrantRecovery.StateOf.pendingDispatch at current
-    split at current; swap; contradiction
-    rename_i _ _ record auth latest; split at current; swap; contradiction
-    rename_i win; cases current; refine ⟨auth, ?_⟩; unfold GrantRecovery.StateOf.currentRecord at latest
-    split at latest; contradiction
-    rename_i h; simp at latest; obtain ⟨found, rfl⟩ := latest; exact ⟨h, record.request.expected, by simp [found, ← win]⟩
-  · rintro ⟨pending, latest, _, stored⟩; simp [GrantRecovery.StateOf.pendingDispatch, GrantRecovery.StateOf.currentRecord, pending, latest, stored]
-end Hydra.Completion.GrantRecovery.State
-
 namespace Hydra.Agent.ExecutionAuthority.Worker
 open Hydra.Completion Hydra.Protocol.CompletionSession
 open Hydra.Agent.Control (DispatchHandle)
@@ -68,37 +51,7 @@ private theorem guarded (observed : worker.Report h d r s) :
   obtain ⟨_, _, _, _, called, installed, interpret⟩ := observed
   obtain ⟨_, _, _, _, _, _, _, _, guard⟩ := complete_proposed called; exact interpret _ (guard.call_at installed)
 
-open Authorized.State (assignmentCount assignmentCount_le_of_steps)
-
-private theorem same_latest {p q : Ledger}
-    (steps : Relation.ReflTransGen State.Step p q)
-    (same : assignmentCount p.authority k = assignmentCount q.authority k) :
-    q.latest k = p.latest k := by
-  induction steps with
-  | refl => rfl
-  | @tail before after prior step ih =>
-  have eq := Nat.le_antisymm (assignmentCount_le_of_steps (GrantRecovery.State.authority_steps prior) k)
-    ((assignmentCount_le_of_steps (GrantRecovery.State.authority_steps (.single step)) k).trans_eq same.symm)
-  rw [← ih eq]; have equal := eq.symm.trans same
-  cases step with
-  | reserve => rfl
-  | resolve => unfold GrantRecovery.StateOf.resolve; split <;> (try split) <;> rfl
-  | grant target op req =>
-    unfold GrantRecovery.StateOf.grant at equal ⊢; split <;> try rfl
-    simp only [Prod.map, id_eq, GrantRecovery.StateOf.remember] at equal ⊢; split
-    · rename_i accepted; by_cases key : k = target
-      · subst target; cases entry : before.authority k <;> simp [Authorized.StateOf.assign, entry] at accepted
-        rename_i current; split at accepted
-        · cases current <;> simp [Authorized.StateOf.assignmentCount, Authorized.StateOf.assign, *, Authorized.EntryOf.assignment] at equal
-        · contradiction
-      · exact ite_eq_right key
-    · rfl
-
-public theorem keep {k : Key} {a : Authorized.Assignment}
-    (terminal : s.authority k = .terminal a d) (steps : Relation.ReflTransGen State.Step s t) :
-    t.authority k = .terminal a d ∧ t.latest k = s.latest k := by
-  have kept := Authorized.State.terminal_survives_steps (State.authority_steps steps) terminal
-  exact ⟨kept, same_latest steps (by simp [Authorized.StateOf.assignmentCount, terminal, kept, Authorized.EntryOf.assignment])⟩
+open Authorized.State (assignmentCount_le_of_steps)
 
 private def winner (s : Ledger) (h : DispatchHandle) : Prop :=
   (s.currentRecord h.key).map (fun (_, row) => (row.request.claimant, row.receipt)) =
@@ -110,16 +63,16 @@ private theorem committed_authority {s : Ledger} {h : DispatchHandle} {d : Outco
       (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2.authority h.key =
         .terminal h.dispatch.assignment d ∧
       winner (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2 h := by
-  unfold GrantRecovery.State.resolve GrantRecovery.StateOf.resolve at ok ⊢; unfold winner at *
+  unfold GrantRecovery.State.resolve at ok ⊢; unfold winner at *
   cases known : s.authority h.key <;> simp [known] at ok ⊢
   · split at ok
-    · rename_i won; simp only [won, ↓reduceIte, Authorized.StateOf.resolve, known] at ok ⊢
+    · rename_i won; simp only [won, ↓reduceIte, Authorized.State.resolve, known] at ok ⊢
       split at ok
-      · subst_vars; simp [GrantRecovery.StateOf.currentRecord] at *
+      · subst_vars; simp [GrantRecovery.State.currentRecord] at *
         exact won
       · cases ok
     · cases ok
-  · split at ok <;> simp_all [Authorized.StateOf.resolve]
+  · split at ok <;> simp_all [Authorized.State.resolve]
     split at ok <;> simp_all; split_ifs at ok
 
 private theorem pending (first : worker.Report h d .committed s) :
@@ -131,8 +84,8 @@ private theorem retained (first : worker.Report h d .committed s)
       (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2 t) :
     t.authority h.key = .terminal h.dispatch.assignment d ∧ winner t h := by
   obtain ⟨terminal, bound⟩ := (committed_authority first.guarded).2.2
-  obtain ⟨last, latest⟩ := keep terminal steps; refine ⟨last, ?_⟩
-  unfold winner GrantRecovery.State.currentRecord GrantRecovery.StateOf.currentRecord at bound ⊢; rw [latest]; split at bound; · contradiction
+  obtain ⟨last, latest⟩ := State.terminal_and_latest terminal steps; refine ⟨last, ?_⟩
+  unfold winner GrantRecovery.State.currentRecord at bound ⊢; rw [latest]; split at bound; · contradiction
   cases stored : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2.records (h.key, ‹_›) <;>
     simp_all [State.records_survive_steps steps]
 
@@ -147,7 +100,7 @@ public theorem pending_dispatch (first : worker.Report h d .committed s) :
     ∃ dispatch, s.pendingDispatch h.key = some dispatch ∧
       identity ⟨h.key, dispatch⟩ = identity h := by
   obtain ⟨before, won⟩ := first.pending; unfold winner at won
-  cases current : s.currentRecord h.key <;> simp_all [GrantRecovery.StateOf.pendingDispatch, identity]
+  cases current : s.currentRecord h.key <;> simp_all [GrantRecovery.State.pendingDispatch, identity]
 
 /-- Once a successor assignment has been observed, an older worker report
 must be stale, even if the successor has since committed the same outcome. -/
@@ -158,8 +111,8 @@ public theorem superseded {assignment : Authorized.Assignment}
     r = .stale ∧ t.resolve h.key h.dispatch.claimant h.dispatch.assignment d = (.stale, t) := by
   have stale := Authorized.State.stale_through_steps (State.authority_steps steps) _ observed older d
   rw [← later.guarded]; cases known : t.authority h.key with
-  | unknown => simp [Authorized.StateOf.resolve, known] at stale
-  | _ => simp [GrantRecovery.StateOf.resolve, known, stale]
+  | unknown => simp [Authorized.State.resolve, known] at stale
+  | _ => simp [GrantRecovery.State.resolve, known, stale]
 
 /-- A successful first call fixes the assignment and outcome through all
 later reservations, grants and reports. A subsequent call cannot commit again.
@@ -177,7 +130,7 @@ public theorem retry (first : worker.Report h d .committed s)
   unfold winner at bound; rw [← later.guarded]
   by_cases claimant : g.dispatch.claimant = h.dispatch.claimant <;>
     by_cases assignment : g.dispatch.assignment = h.dispatch.assignment <;>
-    simp [identity, same, GrantRecovery.StateOf.resolve, last, bound, Authorized.StateOf.resolve, claimant, assignment,
+    simp [identity, same, GrantRecovery.State.resolve, last, bound, Authorized.State.resolve, claimant, assignment,
       eq_comm (a := h.dispatch.claimant), eq_comm (a := h.dispatch.assignment)]
 
 /-- Replaying agreement identifies a message for the issued session. It
@@ -191,8 +144,8 @@ public theorem session (first : worker.Report h d .committed s)
       ¬ Path (.completed (identity h) d) (.completed (identity g) e) := by
   obtain ⟨dispatch, issued, matched⟩ := first.pending_dispatch
   obtain ⟨recorded, _, receipt⟩ := first.retry later same steps
-  refine ⟨by simp [Authorized.StateOf.read, Authorized.StateOf.history, HistoryOf.read, recorded, Authorized.EntryOf.observe],
-    by simp [GrantRecovery.StateOf.pendingDispatch, recorded], dispatch, issued, ?_, terminal_has_no_path _ _ _⟩
+  refine ⟨by simp [Authorized.State.read, Authorized.State.history, History.read, recorded, Authorized.Entry.observe],
+    by simp [GrantRecovery.State.pendingDispatch, recorded], dispatch, issued, ?_, terminal_has_no_path _ _ _⟩
   rw [matched, receipt]
   exact ⟨fun a => by split_ifs at a; rename_i eq1 eq2; exact ⟨eq1 ▸ ⟨.complete ..⟩, eq2⟩,
     fun ⟨⟨msg⟩, h⟩ => by subst h; simp [completion_keeps_identity msg]⟩
@@ -203,9 +156,9 @@ private theorem original (issued : s.pendingDispatch h.key = some h.dispatch)
     (steps : Relation.ReflTransGen State.Step s t) (current : (t.authority h.key).assignment = some h.dispatch.assignment) :
     winner t h := by
   obtain ⟨pending, latest_s, _, stored⟩ := GrantRecovery.State.pending_iff_record.mp issued
-  have latest := same_latest steps (k := h.key) (by
-    dsimp only [Authorized.EntryOf.assignment] at current; simp [Authorized.StateOf.assignmentCount, current, pending, Authorized.EntryOf.assignment])
-  simp [winner, GrantRecovery.StateOf.currentRecord, latest, latest_s, State.records_survive_steps steps stored]
+  have latest := GrantRecovery.State.same_latest steps (k := h.key) (by
+    dsimp only [Authorized.Entry.assignment] at current; simp [Authorized.State.assignmentCount, current, pending, Authorized.Entry.assignment])
+  simp [winner, GrantRecovery.State.currentRecord, latest, latest_s, State.records_survive_steps steps stored]
 
 /-- A report for an issued handle either finds a replacement, commits the
 pending assignment, or compares against its terminal decision. Intervening
@@ -216,7 +169,7 @@ public theorem after_dispatch (issued : s.pendingDispatch h.key = some h.dispatc
     (r = .committed ∧ t.authority h.key = .pending (some h.dispatch.assignment)) ∨
     (∃ e, t.authority h.key = .terminal h.dispatch.assignment e ∧ r = if d = e then .alreadyCommitted else .conflict) := by
   have bound := assignmentCount_le_of_steps (State.authority_steps steps) h.key
-  unfold Authorized.State.assignmentCount Authorized.StateOf.assignmentCount at bound; rw [State.pending_dispatch_authority _ _ issued] at bound
+  unfold Authorized.State.assignmentCount at bound; rw [State.pending_dispatch_authority _ _ issued] at bound
   change h.dispatch.assignment + 1 ≤ _ at bound
   cases found : (t.authority h.key).assignment with
   | none => simp [found] at bound
@@ -224,8 +177,8 @@ public theorem after_dispatch (issued : s.pendingDispatch h.key = some h.dispatc
     simp [found] at bound; rcases Nat.lt_or_eq_of_le bound with older | same
     · exact .inl ⟨(later.superseded .refl found older).1, a, rfl, older⟩
     subst a; have won := original issued steps found; unfold winner at won; rw [← later.guarded]
-    cases entry : t.authority h.key <;> simp [entry, Authorized.EntryOf.assignment] at found <;>
-      simp [GrantRecovery.StateOf.resolve, entry, won, found, Authorized.StateOf.resolve]
+    cases entry : t.authority h.key <;> simp [entry, Authorized.Entry.assignment] at found <;>
+      simp [GrantRecovery.State.resolve, entry, won, found, Authorized.State.resolve]
 
 /-- For the exact dispatch in the same history, staleness detects
 replacement even if the successor has already resolved. -/
@@ -247,80 +200,39 @@ end Hydra.Agent.ExecutionAuthority.Worker
 namespace Hydra.Agent.ExecutionAuthority.CompletionHistory
 open Hydra.Completion Hydra.WP
 open Control (DispatchHandle)
-variable {s t : Ledger} {h : DispatchHandle} {k : Key} {a : Authorized.Assignment} {who : UInt64} {bytes : ByteArray}
-
-private theorem grants (steps : Relation.ReflTransGen Step s t) :
-    Relation.ReflTransGen GrantRecovery.State.Step s.authority t.authority := by
-  induction steps with
-  | refl => exact .refl
-  | @tail s _ _ step ih =>
-    cases step with
-    | reserve key =>
-      have hres := s.authority_reserve key
-      rw [hres]; exact ih.tail (.reserve s.authority key)
-    | grant key op req =>
-      have hgr := congrArg Prod.snd (s.authority_grant key op req)
-      simp only [Prod.map, id_eq] at hgr
-      rw [hgr]; exact ih.tail (.grant s.authority key op req)
-    | resolve key claimant n d => rw [Evidenced.State.resolve_forget]; exact ih.tail (.resolve s.authority key claimant n d.status)
-
-open Authorized.State (assignmentCount assignmentCount_le_of_steps)
-private theorem same_latest {p q : GrantRecovery.State UInt64 UInt64 String}
-    (steps : Relation.ReflTransGen GrantRecovery.State.Step p q)
-    (same : assignmentCount p.authority k = assignmentCount q.authority k) : q.latest k = p.latest k := Worker.Report.same_latest steps same
-
-private theorem accepted
-    (positive : (s.resolve k who a (.succeeded bytes)).1 = .committed ∨
-      (s.resolve k who a (.succeeded bytes)).1 = .alreadyCommitted) :
-    (s.resolve k who a (.succeeded bytes)).2.authority.authority k = .terminal a .succeeded := by
-  simp only [Evidenced.State.resolve, GrantRecovery.StateOf.resolve, Evidenced.State.authority,
-    GrantRecovery.StateOf.map, Authorized.StateOf.map, Authorized.StateOf.resolve, Prod.map, id_eq] at positive ⊢
-  cases e : s.raw.authority k <;> simp only [e] at positive ⊢
-  · simp at positive
-  · split at positive <;> simp_all [Authorized.EntryOf.map, Evidenced.Decision.status]
-    split at positive <;> simp_all
-  · split at positive <;> simp_all [Authorized.EntryOf.map, Evidenced.Decision.status]
-    split at positive <;> simp_all; split at positive <;> simp_all; subst_vars; rfl
+open GrantRecovery.State (Step retained positive_read positive_terminal)
+variable {s t : Ledger} {h : DispatchHandle} {bytes : ByteArray}
 
 /-- Recover the terminal session from the authority's winning grant and
 decision. Physical retention and execution are outside this projection. -/
 public def completed (state : Ledger) (key : Key) :
     Option (Protocol.CompletionSession.Phase DispatchHandle (Evidenced.Decision ByteArray)) := do
   let .terminal decision := state.read key | none
-  let op ← state.authority.latest key
-  let record ← state.authority.records (key, op)
+  let op ← state.latest key
+  let record ← state.records (key, op)
   let .granted assignment := record.receipt | none
-  guard (state.authority.authority key = .terminal assignment decision.status)
+  guard (state.authority key = .terminal assignment decision)
   return .completed ⟨key, GrantRecovery.Dispatch.mk op record.request.claimant assignment record.request.descriptor⟩ decision
 
-private theorem confirmed_from_grant {first : GrantRecovery.State UInt64 UInt64 String}
+/-- A pending dispatch and a successful guard in the same history fix the
+entire terminal session. The same guarded retry confirms without mutation. -/
+public theorem confirmed {first : Ledger}
     (pending : first.pendingDispatch h.key = some h.dispatch)
-    (prefixSteps : Relation.ReflTransGen GrantRecovery.State.Step first s.authority)
+    (prefixSteps : Relation.ReflTransGen Step first s)
     (positive : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)).1 = .committed ∨
       (s.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)).1 = .alreadyCommitted)
     (suffix : Relation.ReflTransGen Step (s.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)).2 t) :
     completed t h.key = some (.completed h (.succeeded bytes)) ∧ t.read h.key = .terminal (.succeeded bytes) ∧
       t.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) = (.alreadyCommitted, t) := by
   have assigned := first.pending_dispatch_authority h.key pending
-  obtain ⟨decided, _⟩ := Worker.Report.keep (accepted positive) (grants suffix)
-  have history := prefixSteps.trans (grants (suffix.head (.resolve s h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes))))
-  have latest := same_latest history (k := h.key) (by simp [Authorized.StateOf.assignmentCount, assigned, decided, Authorized.EntryOf.assignment])
+  obtain ⟨decided, _⟩ := GrantRecovery.State.terminal_and_latest (positive_terminal positive) suffix
+  have history := prefixSteps.trans (suffix.head (.resolve s h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)))
+  have latest := GrantRecovery.State.same_latest history (k := h.key) (by simp [Authorized.State.assignmentCount, assigned, decided, Authorized.Entry.assignment])
   have seen := retained suffix (positive_read positive)
   obtain ⟨_, original, _, stored⟩ := GrantRecovery.State.pending_iff_record.mp pending
   have kept := GrantRecovery.State.records_survive_steps history stored; rw [original] at latest
-  exact ⟨by simp [completed, seen, latest, kept, decided, Evidenced.Decision.status, guard], seen,
-    t.resolve_replay _ _ _ _ (by simp [Evidenced.Decision.status, GrantRecovery.StateOf.resolve, decided,
-      GrantRecovery.StateOf.currentRecord, latest, kept, Authorized.StateOf.resolve]) seen⟩
-
-/-- A pending dispatch and a successful guard in the same history fix the
-entire terminal session. The same guarded retry confirms without mutation. -/
-public theorem confirmed {first : Ledger}
-    (pending : first.authority.pendingDispatch h.key = some h.dispatch) (prefixSteps : Relation.ReflTransGen Step first s)
-    (positive : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)).1 = .committed ∨
-      (s.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)).1 = .alreadyCommitted)
-    (suffix : Relation.ReflTransGen Step (s.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)).2 t) :
-    completed t h.key = some (.completed h (.succeeded bytes)) ∧ t.read h.key = .terminal (.succeeded bytes) ∧
-      t.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) = (.alreadyCommitted, t) :=
-  confirmed_from_grant pending (grants prefixSteps) positive suffix
+  exact ⟨by simp [completed, seen, latest, kept, decided, guard], seen,
+    by simp [GrantRecovery.State.resolve, decided, GrantRecovery.State.currentRecord,
+      latest, kept, Authorized.State.resolve]⟩
 
 end Hydra.Agent.ExecutionAuthority.CompletionHistory

@@ -61,16 +61,10 @@ private def Work.selection (work : Work) (nixStore : System.FilePath) : NixSelec
   ⟨⟨nixStore, work.originStore⟩, ⟨nixStore, work.targetStore⟩, work.storeDir,
     ⟨work.derivationPath, #[(work.output, work.expectedPath)]⟩, work.output⟩
 
-public structure Handoff (Ledger : Type) where
+public structure Handoff (Ledger : Type) extends handle : Control.DispatchHandle where
   configuration : ExecutionConfig Ledger
   scope : String
   origin : Option (String × String)
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
-  claimant : UInt64
-  assignment : Authorized.Assignment
-  descriptor : String
   work : Work
   deriving FromJson, ToJson
 
@@ -87,18 +81,13 @@ public structure AdmittedHandoff (Ledger : Type) where
   execution : ProtectedHandoff Ledger
   deriving FromJson, ToJson
 
-private def Handoff.handle (handoff : Handoff Ledger) : Handle UInt64 UInt64 String :=
-  ⟨⟨handoff.request, handoff.generation⟩,
-    ⟨handoff.operation, handoff.claimant, handoff.assignment, handoff.descriptor⟩⟩
-
 private def ExecutionConfig.validate (config : ExecutionConfig Ledger) (validate : Ledger → IO Unit) : IO Unit := do
   unless [config.directory, config.nix, config.systemdRun, config.worker].all System.FilePath.isAbsolute do
     throw (IO.userError "managed Nix execution requires absolute authority and executable paths")
   validate config.launches
 
 public def Handoff.identity (handoff : Handoff Ledger) : Recovery.ExecutionIdentity :=
-  let binding : Binding := ⟨handoff.handle.key, handoff.handle.dispatch⟩
-  ⟨handoff.scope, binding.occurrence⟩
+  ⟨handoff.scope, handoff.handle.occurrence⟩
 
 private inductive ProcessRole where
   | executor
@@ -167,7 +156,7 @@ public def ExecutionConfig.joinBuild (config : ExecutionConfig Ledger) (identity
 
 /-- Recheck a managed claim at the pinned remote route before local admission. -/
 public abbrev RemoteReader :=
-  String → String → UInt64 → String → Nat → Nat → Handle UInt64 UInt64 String →
+  String → String → UInt64 → String → Nat → Nat → Control.DispatchHandle →
     IO (Option Recovery.ManagedPermission)
 
 public def validateNamedRoute (history scope host : String) (port timeoutMs : Nat) : IO Unit := do
@@ -180,7 +169,7 @@ public def verifyNamedHistory (history : String) (expected : LedgerLineage) : IO
   expected.verify
 
 public def observeNamed (read : RemoteReader) (history scope : String) (claimant : UInt64)
-    (host : String) (port timeoutMs : Nat) (grant : Handle UInt64 UInt64 String)
+    (host : String) (port timeoutMs : Nat) (grant : Control.DispatchHandle)
     (origin : Option (String × String)) (rooted : Bool) : IO ClaimObservation := do
   unless origin == some ("hydra_resource_reserved", history) &&
       grant.dispatch.claimant == claimant && rooted do
@@ -204,7 +193,7 @@ public structure LedgerOperations (Ledger : Type) where
   validate : Ledger → IO Unit
   pin : Ledger → Boundary → Option LedgerLineage → IO Unit
   workDescriptor : Ledger → String → Except String String
-  observe : Ledger → Handle UInt64 UInt64 String → Option (String × String) →
+  observe : Ledger → Control.DispatchHandle → Option (String × String) →
     Bool → IO ClaimObservation
   executorOptions : Ledger → Array String
 
@@ -229,7 +218,6 @@ public def executeWith [FromJson Ledger] [ToJson Ledger] (request : String)
     throw (IO.userError "managed Nix execution scope changed")
   boundary.requireLedger handoff.origin
   let grant := handoff.handle
-  let binding : Binding := ⟨grant.key, grant.dispatch⟩
   let selected := handoff.work.selection (nixStore.getD config.nix)
   unless supports selected do
     throw (IO.userError "managed Nix execution requires the prepared local store")
@@ -242,9 +230,9 @@ public def executeWith [FromJson Ledger] [ToJson Ledger] (request : String)
   let observation ← ops.observe config.launches grant handoff.origin nixStore.isSome
   let .observed claim := observation | return .retryPendingRoute
   let some claim := claim | throw (IO.userError "managed Nix launch permission missing or ineligible")
-  unless claim.identity = boundary.identity binding do
+  unless claim.identity = boundary.identity grant do
     throw (IO.userError "managed Nix launch permission belongs to another execution boundary")
-  let some result ← boundary.runRetaining binding (do
+  let some result ← boundary.runRetaining grant (do
     let .ok captured ← (Agent.observeDerivation config.nix selected.target request).toBaseIO
       | return (.error (IO.userError "managed Nix derivation could not be checked"), none)
     let outLink ← nixStore.mapM fun _ => OutputRoot.reserve config.directory claim.identity
@@ -277,10 +265,10 @@ public def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
   let adapter : ManagedExecution UInt64 UInt64 String Store.Realization.Bundle :=
     boundary.managed fun _ => throw (IO.userError "managed Nix requires a detached executor")
   let recoverResult := recoverJoined boundary resolve protectOutput
-  let recoverJoinedFailure := fun expected (handle : Handle UInt64 UInt64 String) => do
+  let recoverJoinedFailure := fun expected (handle : Control.DispatchHandle) => do
     unless expected = adapter.identity handle do return false
     discard boundary.ledger
-    let some encoded ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return false
+    let some encoded ← boundary.recoverResult handle | return false
     let some (.joinedFailure failure) := decodeRetained encoded protectOutput | return false
     let selected ← resolve handle.dispatch.descriptor
     return supports selected && decide (failure.work = Work.ofSelection selected)
@@ -294,10 +282,8 @@ public def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
         throw (IO.userError "managed Nix execution requires the prepared local store")
       unless expected = adapter.identity handle do
         throw (IO.userError "managed Nix handoff selected a different occurrence")
-      let handoff : Handoff Ledger := ⟨config, expected.boundary, ← boundary.ledger,
-        handle.key.request, handle.key.generation,
-        handle.dispatch.operation, handle.dispatch.claimant, handle.dispatch.assignment,
-        handle.dispatch.descriptor, Work.ofSelection selected⟩
+      let handoff : Handoff Ledger :=
+        ⟨handle, config, expected.boundary, ← boundary.ledger, Work.ofSelection selected⟩
       let options := #["--property=UnsetEnvironment=PGPASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE AWS_PROFILE AWS_DEFAULT_PROFILE AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN"] ++ ops.executorOptions config.launches
       let rooted : ProtectedHandoff Ledger := ⟨handoff, selected.target.executable⟩
       let admittedCommand := match manager with

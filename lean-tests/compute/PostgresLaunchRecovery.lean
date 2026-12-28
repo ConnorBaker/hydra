@@ -44,14 +44,14 @@ private def race (store : ReservedStore) (journal : Hydra.Agent.Recovery.Journal
   grant store racing
   let start ← IO.Promise.new (α := Unit)
   let first ← IO.asTask (prio := .dedicated)
-    (IO.wait start.result! *> journal'.claim racing.key racing.dispatch (identity racing))
+    (IO.wait start.result! *> journal'.claim racing (identity racing))
   let second ← IO.asTask (prio := .dedicated)
-    (IO.wait start.result! *> journal'.claim racing.key racing.dispatch (identity racing))
+    (IO.wait start.result! *> journal'.claim racing (identity racing))
   start.resolve ()
   let replies ← (·, ·) <$> IO.ofExcept (← IO.wait first) <*> IO.ofExcept (← IO.wait second)
   require (replies = (.acquired, .alreadyClaimed) ∨ replies = (.alreadyClaimed, .acquired))
     "two independent transactions did not consume the permission exactly once"
-  let current ← journal'.retireUnsettled racing.key racing.dispatch (identity racing)
+  let current ← journal'.retireUnsettled racing (identity racing)
   require (current = false) "background recovery retired a current unrevoked grant"
 
 private def request (a : Attempt) : GrantRecovery.Request UInt64 String :=
@@ -121,7 +121,7 @@ private def lastSlot (psql : System.FilePath) (store : ReservedStore) : IO Unit 
     let held ← peer.held
     require (held.size = 3 ∧ held.contains (a.key, 0) ∧ baseline.all held.contains)
       "the grant changed another hold or exceeded the last slot"
-    require ((← journal.retire a.key a.dispatch) = .unused) "unused winner did not retire"
+    require ((← journal.retire a) = .unused) "unused winner did not retire"
     require (← store.release a.key 0) "unused winner did not release its slot"
   require ((← receipt store loser) = none ∧ (← submit reopened loser) = .reservationRefused ∧
     (← receipt peer loser) = none ∧
@@ -161,15 +161,15 @@ private def seedEvidence (psql : System.FilePath) : IO Unit := do
   let ⟨key, dispatch⟩ := original
   -- An identical scalar grant is already held, but grants and permissions
   -- in that namespace cannot be consumed in this one.
-  require ((← guard.claim key dispatch occurrence) = .refused) "claimed the scalar grant"
+  require ((← guard.claim original occurrence) = .refused) "claimed the scalar grant"
   grant store original
-  require ((← guard.claim key dispatch occurrence) = .acquired) "missing managed evidenced permission"
-  let some live ← authority.readLaunchable key dispatch | throw (IO.userError "no current claim")
+  require ((← guard.claim original occurrence) = .acquired) "missing managed evidenced permission"
+  let some live ← authority.readLaunchable original | throw (IO.userError "no current claim")
   require (live.identity = occurrence ∧ live.quiescence.isNone) "wrong launchable occurrence"
   rejected (store.release key dispatch.assignment) "slot settlement requires exact launch closure"
   let .committed ← store.resolve key dispatch.claimant dispatch.assignment (.succeeded result)
     | throw (IO.userError "missing evidenced decision")
-  require ((← authority.readLaunchable key dispatch).isNone) "terminal claim remained launchable"
+  require ((← authority.readLaunchable original).isNone) "terminal claim remained launchable"
   rejected (store.release key dispatch.assignment) "slot settlement requires exact launch closure"
 
 private def recoverEvidence (psql : System.FilePath) : IO Unit := do
@@ -185,10 +185,10 @@ private def recoverEvidence (psql : System.FilePath) : IO Unit := do
   let .terminal (.succeeded bytes) ← store.read key | throw (IO.userError "lost terminal evidence")
   require (bytes == result) "altered terminal evidence"
   let #[attempt] ← guard.unsettled occurrence.boundary | throw (IO.userError "lost held occurrence")
-  require (attempt.key = key ∧ attempt.dispatch = dispatch ∧ attempt.occurrence = occurrence.occurrence)
+  require (attempt.handle = original ∧ attempt.occurrence = occurrence.occurrence)
     "held occurrence changed on restart"
-  require (← guard.retireUnsettled key dispatch occurrence) "could not retire terminal claim"
-  require (!(← guard.recordQuiet key dispatch ⟨identity original, "joined"⟩)) "accepted scalar occurrence"
+  require (← guard.retireUnsettled original occurrence) "could not retire terminal claim"
+  require (!(← guard.recordQuiet original ⟨identity original, "joined"⟩)) "accepted scalar occurrence"
   rejected (store.release key dispatch.assignment) "slot settlement requires exact launch closure"
   let sql := fun command => Hydra.Sql.Postgres.transactionOn { cmd := psql.toString } command false
   discard <| sql "ALTER TABLE hydra_reserved_evidenced.slot_grants DISABLE TRIGGER require_launch_settlement"
@@ -198,7 +198,7 @@ private def recoverEvidence (psql : System.FilePath) : IO Unit := do
     ALTER TABLE hydra_reserved_evidenced.launches RENAME TO missing"
   rejected (Postgres.Evidence.openManagedPool client pool 1) "different pool or routing authority"
   discard <| sql "ALTER TABLE hydra_reserved_evidenced.missing RENAME TO launches"
-  require (← guard.recordQuiet key dispatch ⟨occurrence, "joined"⟩) "missing exact quiescence"
+  require (← guard.recordQuiet original ⟨occurrence, "joined"⟩) "missing exact quiescence"
   require (← store.release key dispatch.assignment) "could not release the closed grant"
   require (!(← store.release key dispatch.assignment)) "released the same grant twice"
 
@@ -210,21 +210,21 @@ private def seed (executable : System.FilePath) : IO Unit := do
   require ((← plain.read original.key) = .unknown) "ordinary reserved store accessed launch history"
   let closed ← (store.release original.key original.dispatch.assignment).toBaseIO
   require (!closed.isOk) "release bypassed durable launch closure"
-  require ((← journal.claim original.key original.dispatch) = .refused)
+  require ((← journal.claim original) = .refused)
     "an unmanaged call consumed a permission without a recoverable occurrence"
   let journal' ← managed journal
   let wrong := { original.dispatch with descriptor := "other descriptor" }
-  require ((← journal'.claim original.key wrong (identity original)) = .refused)
+  require ((← journal'.claim ⟨original.key, wrong⟩ (identity original)) = .refused)
     "mismatched work descriptor acquired the held slot"
   race store journal
   grant store abandoned
-  let conflict ← (journal'.claim abandoned.key abandoned.dispatch (identity racing)).toBaseIO
+  let conflict ← (journal'.claim abandoned (identity racing)).toBaseIO
   require (!conflict.isOk) "another grant acquired the same physical occurrence"
-  require ((← journal.read abandoned.key abandoned.dispatch) = .unrecorded)
+  require ((← journal.read abandoned) = .unrecorded)
     "a failed occurrence claim consumed another slot's permission"
-  require ((← journal.retire abandoned.key abandoned.dispatch) = .unused)
+  require ((← journal.retire abandoned) = .unused)
     "unused retirement did not close the launch permission"
-  require ((← journal'.claim abandoned.key abandoned.dispatch (identity abandoned)) = .refused)
+  require ((← journal'.claim abandoned (identity abandoned)) = .refused)
     "a delayed claim stepped around the retirement tombstone"
   require (← store.release abandoned.key abandoned.dispatch.assignment) "unused hold did not settle"
   lastSlot executable store
@@ -232,9 +232,9 @@ private def seed (executable : System.FilePath) : IO Unit := do
 private def loseReply (executable : System.FilePath) : IO Unit := do
   let (_, journal) ← Hydra.Agent.RecoveryPostgres.openWith (Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := executable.toString })) pool slots
   let journal' ← managed journal
-  let unobserved ← (journal'.claim original.key original.dispatch (identity original)).toBaseIO
+  let unobserved ← (journal'.claim original (identity original)).toBaseIO
   require (!unobserved.isOk) "fixture did not lose the committed claim reply"
-  let some claim ← journal'.read original.key original.dispatch
+  let some claim ← journal'.read original
     | throw (IO.userError "claim failed before commit")
   require (claim.identity = identity original ∧ claim.quiescence = none)
     "lost reply did not leave the exact uncertain occurrence"
@@ -263,30 +263,30 @@ private def recover (executable : System.FilePath) : IO Unit := do
   require ((← recovering.settle original) = .busy) "uncertain occurrence settled without evidence"
   require ((← store.held).contains (original.key, original.dispatch.assignment))
     "replay released the original slot"
-  require ((← journal'.claim original.key original.dispatch exact) = .alreadyClaimed)
+  require ((← journal'.claim original exact) = .alreadyClaimed)
     "restart or lost reply reissued launch permission"
   let current ← journal'.unsettled boundary
   require (current.size = 2) "unexpected number of held managed occurrences"
   for attempt in [original, racing] do
-    require (current.any fun entry => entry.key == attempt.key && entry.dispatch == attempt.dispatch &&
+    require (current.any fun entry => entry.handle == attempt &&
       entry.occurrence == (identity attempt).occurrence)
       "a cold process could not reconstruct an exact held managed occurrence"
-  let installed ← journal'.recordQuiet original.key original.dispatch receipt
+  let installed ← journal'.recordQuiet original receipt
   require (installed = false) "evidence was accepted before retirement"
   let replacement : Attempt := {
     original with dispatch := { original.dispatch with operation := 2, assignment := 1 } }
   grant store replacement (some original.dispatch.assignment)
-  require (← journal'.retireUnsettled original.key original.dispatch exact)
+  require (← journal'.retireUnsettled original exact)
     "authority could not retire the superseded exact claim"
-  require ((← journal'.claim original.key original.dispatch exact) = .refused)
+  require ((← journal'.claim original exact) = .refused)
     "superseded and retired grant rearmed launch permission"
   let ambiguous ← (store.release original.key original.dispatch.assignment).toBaseIO
   require (!ambiguous.isOk) "retiring an uncertain claim released capacity without evidence"
-  let wrong ← journal'.recordQuiet original.key original.dispatch { receipt with identity := identity racing }
+  let wrong ← journal'.recordQuiet original { receipt with identity := identity racing }
   require (wrong = false) "evidence for another occurrence closed the original claim"
-  require (← journal'.recordQuiet original.key original.dispatch receipt)
+  require (← journal'.recordQuiet original receipt)
     "exact positive evidence was refused"
-  let contradictory ← journal'.recordQuiet original.key original.dispatch { receipt with evidence := "changed" }
+  let contradictory ← journal'.recordQuiet original { receipt with evidence := "changed" }
   require (contradictory = false) "a different receipt replaced the first settlement evidence"
   let worker ← openManagedWorker store journal backend
   require ((← worker.bind original) = .bound) "cold worker could not recover the exact occurrence"

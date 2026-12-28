@@ -102,14 +102,13 @@ open NamedRealizationConsumer.Postgres.Execution in
 private def complete (round : Round) (j : Job) (worker : String) (dir : System.FilePath)
     (expected : Hydra.Agent.Control.DispatchHandle) (verifyCharges : IO Unit) : IO Unit := do
   let boundary ← Hydra.Agent.ExecutionBoundary.Boundary.reopen (dir / "boundary")
-  let binding : Hydra.Agent.ExecutionBoundary.Binding := ⟨expected.key, expected.dispatch⟩
   let entered := dir / "entered"
   let finish := dir / "finish"
   let once := s!"build --no-link --json -- {drv}^out\n"
   check (!(← entered.pathExists) && !(← finish.pathExists)) "early build or open gate"
   let some journal := j.pool.journal.managed | throw (IO.userError "missing launch authority")
   let claim := do
-    let some current ← journal.read expected.key expected.dispatch
+    let some current ← journal.read expected
       | throw (IO.userError "missing exact launch")
     return current
   let policy : Policy := ⟨fun h => check (decide (h = expected)) "changed preparation",
@@ -168,7 +167,7 @@ private def complete (round : Round) (j : Job) (worker : String) (dir : System.F
           s!"missing interrupted Start {← commands.get}"
         verifyCharges
         let held ← claim
-        check (held.identity == boundary.identity binding && held.quiescence.isNone)
+        check (held.identity == boundary.identity expected && held.quiescence.isNone)
           "missing outstanding attempt"
         resumed.runOnce 1
         let peer ← cursor
@@ -194,8 +193,8 @@ private def complete (round : Round) (j : Job) (worker : String) (dir : System.F
       check ((← IO.FS.readFile entered) == once) "expected one controlled command"
       verifyCharges
       let first ← claim
-      check (first.identity == boundary.identity binding &&
-        (← boundary.observesUnjoinedAdmission binding)) "wrong or joined build occurrence"
+      check (first.identity == boundary.identity expected &&
+        (← boundary.observesUnjoinedAdmission expected)) "wrong or joined build occurrence"
       check (first.quiescence.isNone && !(← (drained j expected).toBaseIO).isOk &&
         !(← (settle j policy).toBaseIO).isOk) "settled before result and drain"
       verifyCharges
@@ -224,8 +223,8 @@ private def complete (round : Round) (j : Job) (worker : String) (dir : System.F
     check (final.entry == .terminal 0 .succeeded && final.charged == some false &&
       (← j.pool.pool.store.held).isEmpty) "missing worker or source settlement"
     let result ← closed j policy
-    check ((← boundary.recoverResult binding).isSome &&
-      decide ((← boundary.retire binding) = some result.quiet)) "different retained join"
+    check ((← boundary.recoverResult expected).isSome &&
+      decide ((← boundary.retire expected) = some result.quiet)) "different retained join"
     let some receipt := Hydra.Agent.NativeResult.read expected result.receipt
       | throw (IO.userError "missing original result")
     check (decide (result.handle = expected) && decide (result.quiet.identity = initial) &&
@@ -259,7 +258,7 @@ private def dispatchRecovery (source ledger : Hydra.Sql.Postgres.Transaction) (c
       "changed original dispatch, worker slot or named charge"
   let verify := do
     verifyCharges
-    let .unrecorded ← pool.journal.read call.key expected.dispatch
+    let .unrecorded ← pool.journal.read ⟨call.key, expected.dispatch⟩
       | throw (IO.userError "launch permission consumed")
   -- Only the scan discovers the key. The first pass stops after slot acquisition.
   let prepared ← IO.mkRef (none : Option Hydra.Agent.Control.DispatchHandle)

@@ -45,7 +45,7 @@ open Hydra.Protocol.JobsetGateway in
   let root : Hydra.Jobset.RunDetail := {
     project := "p", name := "n", epoch := "456", selections := #[]
     run := { id := 9, source := "revision" } }
-  let .observed (some _) := checkedRun true "p" "n" "456" 9 (some root) | return false
+  let .observed (some _) := checkReply ⟨true, false⟩ (.run "p" "n" "456" 9) (some root) | return false
   let child := { root with parent := some ⟨some "123", 7⟩ }
   for replayed in [false, true] do
     let some a := restartAcceptance? "p" "n" "token" ⟨"123", 7, false⟩ (.registered 9 "456" replayed)
@@ -2005,11 +2005,11 @@ private def checkTriggerLookup : IO Unit := do
       (← alloc2.get) == 2 && (← dur2.latest ("demo", "a")).any (·.attempt.invocation == 1) do
     throw (IO.userError "second history lookup did not preserve distinct epoch for runId=1")
   -- H2 safe diagnostics never leak triggerId secrets and preserve run coordinates.
-  let runDesc := Hydra.Protocol.JobsetGateway.describeCommand (.run "demo" "b" "ep-1" 1003)
+  let runDesc := (Hydra.Protocol.JobsetGateway.operation (.run "demo" "b" "ep-1" 1003)).describe false
   unless runDesc.contains "demo/b" && runDesc.contains "ep-1" && runDesc.contains "1003" do
     throw (IO.userError s!"run diagnostic missing coordinates: {runDesc}")
-  let trigDesc := Hydra.Protocol.JobsetGateway.describeCommand (.trigger "demo" "b" true (some "secret-tok"))
-  let lookupDesc := Hydra.Protocol.JobsetGateway.describeCommand (.lookupTrigger "demo" "b" "secret-tok")
+  let trigDesc := (Hydra.Protocol.JobsetGateway.operation (.trigger "demo" "b" true (some "secret-tok"))).describe false
+  let lookupDesc := (Hydra.Protocol.JobsetGateway.operation (.lookupTrigger "demo" "b" "secret-tok")).describe false
   if trigDesc.contains "secret-tok" || lookupDesc.contains "secret-tok" then
     throw (IO.userError "command diagnostic leaked triggerId")
 

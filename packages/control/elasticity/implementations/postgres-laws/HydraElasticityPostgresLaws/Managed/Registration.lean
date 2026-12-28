@@ -4,7 +4,7 @@ public import HydraElasticityPostgres.Managed
 public import HydraElasticityPostgres.Managed.Intake
 public import HydraDirectoryPostgres.ExecutorDirectory.Refresh
 public import HydraElasticityPostgres.WarmPool
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 public import HydraCompletionApi.ResourceReservation
 public import HydraElasticity.WarmPool.Host
 public import HydraElasticityLaws.WarmPool.Host

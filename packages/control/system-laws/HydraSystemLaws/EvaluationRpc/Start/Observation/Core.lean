@@ -37,6 +37,8 @@ import all HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 client observation decomposition, and logical exchange projections for legacy
 and authority-qualified `Start` calls. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 namespace Hydra.Evaluator.Grpc.Start.Core
 
 open Hydra.Evaluator.Profiles (Admission Request Service)
@@ -222,7 +224,7 @@ public def Invocation.applied (i : Invocation) (q : Submission)
 /-- The response consumed on this attempt, independently of its origin. -/
 public def Received {α : Type} (endpoint : Endpoint)
     (call : Nat → IO (Except String _root_.Grpc.CallResult))
-    (limit : Nat) (decode : ByteArray → Except String α) (s t : World) : Except Error α → Prop
+    (limit : Nat) (decode : ByteArray → Except String α) (s t : World) : Except CallError α → Prop
   | .ok value => ∃ deadline u result, (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
       call deadline u = .ok (.ok result) t ∧ Hydra.Transport.Grpc.Framed limit result ∧
       result.status.code = .ok ∧ decode result.message = .ok value
@@ -237,8 +239,8 @@ public def Received {α : Type} (endpoint : Endpoint)
 theorem receiveChecked_observed {α : Type} {limit : Nat}
     {call : Nat → IO (Except String _root_.Grpc.CallResult)}
     (framed_of : ∀ {d result u v}, call d u = .ok (.ok result) v → Hydra.Transport.Grpc.Framed limit result)
-    {decode : ByteArray → Except String α} {answer : Except Error α} {deadline : Nat} {u t : World}
-    {R : Except Error α → Prop} (clock : (liftM endpoint.deadline : IO Nat) s = .ok deadline u)
+    {decode : ByteArray → Except String α} {answer : Except CallError α} {deadline : Nat} {u t : World}
+    {R : Except CallError α → Prop} (clock : (liftM endpoint.deadline : IO Nat) s = .ok deadline u)
     (rest : Hydra.Transport.Grpc.receiveChecked (call deadline) decode u = .ok answer t)
     (onOk : ∀ {a result}, answer = .ok a → call deadline u = .ok (.ok result) t →
       result.status.code = .ok → decode result.message = .ok a → R answer)
@@ -265,7 +267,8 @@ theorem receiveChecked_observed {α : Type} {limit : Nat}
 
 open Hydra.Protocol
 open Hydra.Evaluation.Prelaunch (Winner)
-open Hydra.Protocol.AsyncEvaluationStart (transport Step Envelope)
+open Hydra.Protocol.AsyncEvaluationStart (dispatch Envelope)
+open Hydra.Protocol.AsyncAuthorityCall (Step)
 
 /-- Full attributed request, including the binding absent from legacy reply bytes. -/
 public def Submission.logical (q : Submission) : EvaluationStart.Request String ByteArray :=
@@ -303,12 +306,7 @@ public def admission : Admission → EvaluationStart.Admission
 /-- Observable exchange between the projected caller and evaluator. -/
 public def Exchange (i : Invocation) (q : Submission) (before after : Entry)
     (answer : EvaluationStart.Reply) :=
-  ∃ final : EvaluationStart.Configuration String ByteArray,
-    EvaluationStart.endpointLts.MTr
-      (EvaluationStart.initial (i.heard q before after) q.logical (.request q.logical))
-      [.com .caller .evaluator (.request q.logical : EvaluationStart.Value String ByteArray),
-       .com .evaluator .caller (.reply answer : EvaluationStart.Value String ByteArray)] final ∧
-    final.store .caller () = .reply answer ∧ ∀ role, final.net role = .nil
+  AuthorityCall.Exchange (i.heard q before after) q.logical answer (.request q.logical)
 
 theorem unknownProfile_heard {i : Invocation} {q : Submission} {prior : Entry}
     (absent : (i.worker.profileBinding? q.request.profile).toOption.join = none) :
@@ -332,18 +330,18 @@ public theorem Invocation.exchange {i : Invocation} {q : Submission} {prior : En
       rcases prior with _ | ⟨original | ⟨original, terminal⟩⟩ <;>
       simp [Hydra.Evaluation.Prelaunch.begin, Profiles.Service.decision, Submission.view, Submission.logical] at decision ⊢ <;>
       first | rfl | exact decision.symm | split at decision <;> contradiction
-  exact ⟨exactCall, configured, heard, EvaluationStart.exchange_trace _ _ _ _ heard⟩
+  exact ⟨exactCall, configured, heard, AuthorityCall.service_trace heard (.request q.logical)⟩
 
 /-- Two-call explanation attributing the observed admission only to the retry. -/
 public def retryObservation (i : Invocation) (q : Submission) (prior : Entry) :
-    AsyncEvaluationStart.Observation String ByteArray :=
+    AsyncAuthorityCall.Observation (EvaluationStart.Request String ByteArray) EvaluationStart.Reply :=
   fun call request reply => call = 1 ∧ i.heard q prior (Hydra.Evaluation.Prelaunch.begin prior q.source).2 request reply
 
 /-- A retained decision precludes fresh admission on the exact retry. -/
 public theorem Invocation.retry {i : Invocation} {q : Submission} {prior initial : Entry} {a : Admission}
     (applied : i.applied q (.ok a)) (faithful : i.Faithful q prior)
     (kept : Hydra.Evaluation.Prelaunch.Extends (Hydra.Evaluation.Prelaunch.begin initial q.source).2 prior) :
-    a = .existing ∧ (transport q.logical (retryObservation i q prior)).MTr .ready
+    a = .existing ∧ (dispatch.transport q.logical (retryObservation i q prior)).MTr .ready
       [.submit 0, .cut 0, .submit 1, .confirm (Envelope.forStart q.logical 1 .existing)] (.complete 1 .existing) := by
   have occupied : prior ≠ none := by
     rcases initial with _ | ⟨source | ⟨source, terminal⟩⟩ <;> · rw [kept _ rfl]; intro h; cases h

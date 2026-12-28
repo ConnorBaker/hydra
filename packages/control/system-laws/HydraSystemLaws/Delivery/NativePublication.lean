@@ -14,21 +14,21 @@ namespace Hydra.Controller.NativePublication
 open Hydra.Agent Hydra.Completion Hydra.Controller.WorkerDispatch
 open Hydra.WP
 
-private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
-    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {s t : World} {status : Observation} {result : Completed}
+private theorem completed {store : ReservedStore (Decision := Evidenced.Decision ByteArray)}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {s t : World} {status : Observation Outcome} {result : Completed}
     (h : readCompleted store call s = .ok (status, some result) t) :
     ∃ assignment bytes u v,
       store.authority call.key s = .ok (.terminal assignment .succeeded) u ∧
       store.read call.key u = .ok (.terminal (.succeeded bytes)) v ∧
       store.lookupGrantReceipt call.key call.operation call.request v = .ok (some (.recorded (.granted assignment))) t ∧
-      result.handle = ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩ ∧
+      result.handle = call.handle assignment ∧
       NativeResult.read result.handle bytes = some result.receipt ∧
       ((box Success).unwrap result).lineage = store.lineage ∧ status = .terminal .succeeded := by
   apply Triple.of_ok h; unfold readCompleted; set_option experimental.vcgen true in vcgen
   all_goals try (cases (Prod.mk.inj ‹(_, _) = (_, _)›).2; done)
   cases ‹_ = t›; obtain ⟨h1, h2⟩ := Prod.mk.inj ‹(_, _) = (_, _)›
   have ⟨_, ha_eq⟩ : ∃ a, authority = .terminal a .succeeded := ⟨_, by assumption⟩
-  cases ha_eq; cases ‹Authorized.EntryOf.terminal _ _ = _›; cases ‹_ = Evidenced.Observation.terminal _›
+  cases ha_eq; cases ‹Authorized.Entry.terminal _ _ = _›; cases ‹_ = Observation.terminal _›
   cases ‹_ = Recovery.granted _›; cases Option.some.inj h2
   obtain ⟨_, look, eq⟩ := (recover_iff _ _ _).mp ‹recover store call _ = _›
   rw [eq] at ‹(_ == _) = true›; cases eq_of_beq ‹(_ == _) = true›
@@ -38,25 +38,26 @@ private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String By
 /-- A successful read threads the world through the terminal authority,
 terminal bytes and original grant lookup. The assignment, decoded handle
 and receipt determined by those calls survive the opaque wrapper. -/
-public theorem readCompleted_exact {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
-    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {s t : World} {status : Observation} {result : Completed}
+public theorem readCompleted_exact {store : ReservedStore (Decision := Evidenced.Decision ByteArray)}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {s t : World} {status : Observation Outcome} {result : Completed}
     (h : readCompleted store call s = .ok (status, some result) t) :
     status = .terminal .succeeded ∧ ∃ assignment bytes u v,
       store.authority call.key s = .ok (.terminal assignment .succeeded) u ∧
       store.read call.key u = .ok (.terminal (.succeeded bytes)) v ∧
       store.lookupGrantReceipt call.key call.operation call.request v =
         .ok (some (.recorded (.granted assignment))) t ∧
-      result.handle = ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩ ∧
+      result.handle = call.handle assignment ∧
       NativeResult.read result.handle bytes = some result.receipt :=
   let ⟨a, b, u, v, h1, h2, h3, h4, h5, _, hst⟩ := completed h; ⟨hst, a, b, u, v, h1, h2, h3, h4, h5⟩
 
 open Hydra.Store
 variable {journal : Journal} {destination : Destination} {result : Completed} {reference : ByteArray} {s t : World}
 
-private theorem proposed {work : IO (Option P)} {retention : RetainedPublication.Retention W P ByteArray C}
-    {key : Key} {dispatch : W} (h : RetainedPublication.propose retention key dispatch work s = .ok (some (.succeeded reference)) t) :
+private theorem proposed {work : IO (Option P)} {retention : RetainedPublication.Retention Op Claimant Descriptor P ByteArray C}
+    {handle : ExecutionAuthority.Handle Op Claimant Descriptor}
+    (h : RetainedPublication.propose retention handle work s = .ok (some (.succeeded reference)) t) :
     ∃ u current, retention.observe reference u = .ok (some current) t := by
-  apply Triple.of_ok h; unfold RetainedPublication.propose RetainedPublication.accept
+  apply Triple.of_ok h; unfold RetainedPublication.propose
   set_option experimental.vcgen true in vcgen <;> simp_all; cases retained <;> simp_all; exact ⟨_, _, by assumption⟩
 
 private theorem observeReference_of_observe {registry : Retention.Registry} {reference : ByteArray}

@@ -15,13 +15,6 @@ open Hydra.Completion Hydra.Agent.Recovery
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Transport.Grpc
 
-private def pack (h : DispatchHandle) : Dispatch :=
-  ⟨h.key.request, h.key.generation, h.dispatch.operation, h.dispatch.claimant,
-    h.dispatch.assignment, h.dispatch.descriptor⟩
-
-private def Dispatch.handle (h : Dispatch) : DispatchHandle :=
-  ⟨⟨h.request, h.generation⟩, h.operation, h.claimant, h.assignment, h.descriptor⟩
-
 private def service := "hydra.authority.v1.ManagedAuthority"
 
 private def mismatch := IO.userError "unexpected managed authority reply"
@@ -42,32 +35,31 @@ def winner (endpoint : Endpoint) (route : Route) (request : Query) : IO Answer :
 
 /-- The detached process reads the original managed launch identity. -/
 def read (endpoint : Endpoint) (route : Route) (h : DispatchHandle) : IO (Option ManagedPermission) := do
-  let .read claim ← call endpoint route (.read (pack h)) | throw mismatch
+  let .read claim ← call endpoint route (.read h) | throw mismatch
   return claim.map fun (b, o, q) => ⟨⟨b, o⟩, q⟩
 
 private def managed (endpoint : Endpoint) (route : Route) :
     ManagedJournal UInt64 UInt64 String where
-  read k d := read endpoint route ⟨k, d⟩
-  claim k d i := do
-    match ← call endpoint route (.claim (pack ⟨k, d⟩) i.boundary i.occurrence) with
+  read := read endpoint route
+  claim h i := do
+    match ← call endpoint route (.claim h i.boundary i.occurrence) with
     | .acquired => return .acquired
     | .alreadyClaimed => return .alreadyClaimed
     | .refused => return .refused
     | _ => throw mismatch
-  recordQuiet k d q := do
-    let .quiet ok ← call endpoint route (.quiet (pack ⟨k, d⟩) q.identity.boundary
+  recordQuiet h q := do
+    let .quiet ok ← call endpoint route (.quiet h q.identity.boundary
       q.identity.occurrence q.evidence) | throw mismatch
     return ok
-  retireUnsettled k d i := do
-    let .retire ok ← call endpoint route (.retire (pack ⟨k, d⟩) i.boundary i.occurrence)
+  retireUnsettled h i := do
+    let .retire ok ← call endpoint route (.retire h i.boundary i.occurrence)
       | throw mismatch
     return ok
   unsettled b scan := do
-    let cursor := scan.after.map fun a => (a.key.request, a.key.generation, a.assignment)
     let some size := scan.limit | throw (IO.userError "managed remote inventory requires a bounded page")
-    let .scan rows ← call endpoint route (.scan b cursor size) | throw mismatch
-    unless rows.size ≤ size && rows.all (·.1.claimant == route.claimant) do throw mismatch
-    return rows.map fun (d, o) => ⟨d.handle.key, d.handle.dispatch, o⟩
+    let .scan rows ← call endpoint route (.scan b scan.after size) | throw mismatch
+    unless rows.size ≤ size && rows.all (·.claimant == route.claimant) do throw mismatch
+    return rows
 
 /-- Managed claim and retirement share the same lineage as completion. -/
 def openWorker (endpoint : Endpoint) (route : Route)
@@ -82,33 +74,31 @@ def openWorker (endpoint : Endpoint) (route : Route)
 
 private def invoke (route : Route) (journal : ManagedJournal UInt64 UInt64 String)
     (lookup : Query → IO Answer) (command : Command) : IO Result := do
-  let check := fun (d : Dispatch) => do
+  let check := fun (d : DispatchHandle) => do
     unless d.claimant == route.claimant do throw (IO.userError "unexpected managed claimant")
-    pure d.handle
   match command with
-  | .read d =>
-    let h ← check d
-    return .read ((← journal.read h.key h.dispatch).map fun p =>
+  | .read h =>
+    check h
+    return .read ((← journal.read h).map fun p =>
       (p.identity.boundary, p.identity.occurrence, p.quiescence))
-  | .claim d b o =>
-    let h ← check d
-    match ← journal.claim h.key h.dispatch ⟨b, o⟩ with
+  | .claim h b o =>
+    check h
+    match ← journal.claim h ⟨b, o⟩ with
     | .acquired => return .acquired
     | .alreadyClaimed => return .alreadyClaimed
     | .refused => return .refused
-  | .quiet d b o e =>
-    let h ← check d
-    return .quiet (← journal.recordQuiet h.key h.dispatch ⟨⟨b, o⟩, e⟩)
-  | .retire d b o =>
-    let h ← check d
-    return .retire (← journal.retireUnsettled h.key h.dispatch ⟨b, o⟩)
+  | .quiet h b o e =>
+    check h
+    return .quiet (← journal.recordQuiet h ⟨⟨b, o⟩, e⟩)
+  | .retire h b o =>
+    check h
+    return .retire (← journal.retireUnsettled h ⟨b, o⟩)
   | .scan b cursor size =>
     unless 0 < size && size ≤ 32 do throw (IO.userError "invalid managed page size")
-    let after := cursor.map fun (r, g, a) => ManagedCursor.mk ⟨r, g⟩ a
-    let rows ← journal.unsettled b { after, limit := some size }
+    let rows ← journal.unsettled b { after := cursor, limit := some size }
     unless rows.all (·.dispatch.claimant == route.claimant) do
       throw (IO.userError "execution boundary shared by multiple claimants")
-    return .scan (rows.map fun row => (pack ⟨row.key, row.dispatch⟩, row.occurrence))
+    return .scan rows
   | .winner request => return .winner (← lookup request)
 
 /-- Register common control operations separately from managed journal
@@ -127,23 +117,23 @@ def serve (host : String) (port : UInt16) (route : Route) (verify : IO Unit)
     | .verify => return .verified
     | .permission h =>
       check h
-      return .permission (← launches.read h.key h.dispatch)
+      return .permission (← launches.read h)
     | .current h =>
       check h
       return .current (decide ((← store.dispatch h.key) = some h.dispatch))
     | .retire h =>
       check h
-      return .retire (← launches.retire h.key h.dispatch)
+      return .retire (← launches.retire h)
     | .resolve h outcome =>
       check h
-      unless (← journal.read h.key h.dispatch).isSome do throw (IO.userError "missing managed claim")
+      unless (← journal.read h).isSome do throw (IO.userError "missing managed claim")
       return .resolve (← store.resolve h.key route.claimant h.dispatch.assignment outcome)
     | .release h =>
       check h
-      match ← launches.read h.key h.dispatch with
+      match ← launches.read h with
       | .retiredUnused => pure ()
       | .retiredClaimed =>
-        unless (← journal.read h.key h.dispatch).any (·.quiescence.isSome) do
+        unless (← journal.read h).any (·.quiescence.isSome) do
           throw (IO.userError "managed execution has not drained")
       | _ => throw (IO.userError "launch has not retired")
       return .release (← store.release h.key h.dispatch.assignment)

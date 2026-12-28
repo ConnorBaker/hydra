@@ -58,8 +58,7 @@ private def Fixture.payload (fixture : Fixture) (name : String) : IO Unit := do
 private def Fixture.executor (fixture : Fixture) : IO Unit := do
   let handle ← activeHandle (← fixture.store)
   let boundary ← Boundary.reopen fixture.boundary
-  let binding : Binding := ⟨handle.key, handle.dispatch⟩
-  let some status ← boundary.runRetaining binding (do
+  let some status ← boundary.runRetaining handle (do
     let payload ← fixture.launch "payload"
     let delegated ← fixture.launch "delegated"
     let status ← payload.wait
@@ -120,7 +119,7 @@ private def Fixture.delayedHandoff (fixture : Fixture) (cut : HandoffCase) (afte
   let .grant (.recorded (.granted assignment)) ← store.grant key 1 ⟨7, none, actionDescriptor⟩
     | throw (IO.userError "missing grant")
   let handle : Handle UInt64 UInt64 String := ⟨key, ⟨1, 7, assignment, actionDescriptor⟩⟩
-  let grant : Binding := ⟨key, handle.dispatch⟩
+  let grant : Hydra.Agent.Control.DispatchHandle := ⟨key, handle.dispatch⟩
   -- The real quiescence callback needs neither Nix nor systemd.
   let unused := base / "must-not-be-executed"
   let make := fun path => NixExecutionBoundary.openExecution
@@ -141,11 +140,11 @@ private def Fixture.delayedHandoff (fixture : Fixture) (cut : HandoffCase) (afte
   check (decide ((← second.bind handle) = .bound)) "expected replica bind"
   let identity := primary.identity handle
   check (decide (identity = replica.identity handle)) "workers resolved different occurrences"
-  check (decide ((← managed.claim key handle.dispatch identity) = .acquired)) "expected fresh claim"
-  check (decide ((← managed.claim key handle.dispatch identity) = .alreadyClaimed)) "retry did not report an already consumed permission"
+  check (decide ((← managed.claim handle identity) = .acquired)) "expected fresh claim"
+  check (decide ((← managed.claim handle identity) = .alreadyClaimed)) "retry did not report an already consumed permission"
   check ((← second.confirmQuiescence handle) == some .quiescent) "replica did not confirm"
   check ((← first.confirmQuiescence handle) == some .quiescent) "retained evidence rejected"
-  let some prior ← managed.read key handle.dispatch | throw (IO.userError "no record")
+  let some prior ← managed.read handle | throw (IO.userError "no record")
   check (prior.quiescence == some "prevented-before-launch") "expected permanent prevention before launch"
   check ((← store.held).contains (handle.key, handle.dispatch.assignment)) "confirmation released the hold"
   if cut == .moved then
@@ -209,7 +208,7 @@ private def Fixture.delayedHandoff (fixture : Fixture) (cut : HandoffCase) (afte
   let some later ← primary.quiesce identity handle | throw (IO.userError "missing retirement evidence in the original directory")
   check (later.evidence == if violated then "whole-action-joined" else "prevented-before-launch")
     "original boundary reported the wrong retirement decision"
-  let some earlier ← managed.read key handle.dispatch | throw (IO.userError "lost claim")
+  let some earlier ← managed.read handle | throw (IO.userError "lost claim")
   check (earlier.quiescence == prior.quiescence) "journal lost its original prevention receipt"
   IO.println s!"{scenario}: delayed handoff entered = {fired}"
 
@@ -226,11 +225,11 @@ private def Fixture.cancelledHandoff (fixture : Fixture) : IO Unit := do
   let .grant (.recorded (.granted assignment)) ← store.grant key 1 ⟨7, none, "action"⟩
     | throw (IO.userError "missing grant before cancellation")
   let h : Handle UInt64 UInt64 String := ⟨key, ⟨1, 7, assignment, "action"⟩⟩
-  let grant : Binding := ⟨key, h.dispatch⟩
+  let grant : Hydra.Agent.Control.DispatchHandle := ⟨key, h.dispatch⟩
   let identity := boundary.identity grant
   boundary.pinLedger journal.lineage
   let origin ← boundary.ledger
-  let .acquired ← managed.claim key h.dispatch identity
+  let .acquired ← managed.claim h identity
     | throw (IO.userError "missing claim before cancellation")
   let .stale ← store.resolve key 7 (assignment + 1) .cancelled
     | throw (IO.userError "wrong assignment cancelled the work")
@@ -250,7 +249,7 @@ private def Fixture.cancelledHandoff (fixture : Fixture) : IO Unit := do
       | throw (IO.userError "recovery released a cancelled, unjoined action")
     require (found == h && (← store.held) == #[(key, assignment)]) "lost cancelled hold"
     require (← boundary.observesUnjoinedAdmission grant) "lost unjoined admission"
-    let some busy ← managed.read key h.dispatch | throw (IO.userError "missing busy claim")
+    let some busy ← managed.read h | throw (IO.userError "missing busy claim")
     require (busy.identity == identity && busy.quiescence.isNone) "premature quiescence receipt"
     return ((), some "late result"))
     | throw (IO.userError "delayed action was already fenced")
@@ -260,7 +259,7 @@ private def Fixture.cancelledHandoff (fixture : Fixture) : IO Unit := do
   let #[(found, .ok (.settled true))] ← worker.recoverUnsettled
     | throw (IO.userError "joined cancelled attempt kept its hold")
   require (found == h && (← store.held).isEmpty) "wrong cancelled settlement"
-  let some saved ← managed.read key h.dispatch | throw (IO.userError "missing retirement")
+  let some saved ← managed.read h | throw (IO.userError "missing retirement")
   require (saved.identity == identity && saved.quiescence == some "whole-action-joined")
     "missing exact join on cancelled occurrence"
   let .terminal .cancelled ← store.read key | throw (IO.userError "late success replaced cancellation")
@@ -301,7 +300,7 @@ private def Fixture.beforeAdmission (fixture : Fixture) : IO Unit := do
     let worker ← openManagedWorker store journal (← reopen)
     let #[(current, .ok .busy)] ← worker.recoverUnsettled
       | throw (IO.userError "unrequested retirement of current permission")
-    let .claimed ← journal.read key h.dispatch | throw (IO.userError "premature retirement")
+    let .claimed ← journal.read h | throw (IO.userError "premature retirement")
     require (current == h) "wrong current occurrence"
     let .committed ← store.resolve key 7 assignment .cancelled
       | throw (IO.userError "missing guarded cancellation")
@@ -310,7 +309,7 @@ private def Fixture.beforeAdmission (fixture : Fixture) : IO Unit := do
     let compete := store.grant other 2 ⟨7, none, "other"⟩
     let checkHeld := do
       let .reservationRefused ← compete | throw (IO.userError "unconfirmed slot reused")
-      let some p ← managed.read key h.dispatch | throw (IO.userError "missing consumed permission")
+      let some p ← managed.read h | throw (IO.userError "missing consumed permission")
       require (p.identity == gate.identity h && p.quiescence.isNone &&
         (← store.held) == #[(key, assignment)]) "unconfirmed permission lost its charge"
     let offline ← openManagedWorker store journal { (← reopen) with quiesce := fun _ _ => pure none }
@@ -319,10 +318,10 @@ private def Fixture.beforeAdmission (fixture : Fixture) : IO Unit := do
     require (waiting == h) "wrong waiting dispatch"
     let .unavailable ← offline.start h | throw (IO.userError "replacement relaunched")
     checkHeld
-    let .retiredClaimed ← journal.read key h.dispatch | throw (IO.userError "missing retirement")
+    let .retiredClaimed ← journal.read h | throw (IO.userError "missing retirement")
     let attempted ← IO.mkRef false
-    let blocked := { managed with recordQuiet := fun k d q => do
-      require (k == key && d == h.dispatch && q.identity == gate.identity h &&
+    let blocked := { managed with recordQuiet := fun grant q => do
+      require (grant == h && q.identity == gate.identity h &&
         q.evidence == "prevented-before-launch") "wrong pre-admission receipt"
       attempted.set true
       return false }
@@ -337,7 +336,7 @@ private def Fixture.beforeAdmission (fixture : Fixture) : IO Unit := do
       (← openSQLite fixture.sqlite db) (← reopen)
     let #[(found, .ok (.settled true))] ← cold.recoverUnsettled
       | throw (IO.userError "could not recover the stranded charge")
-    let some saved ← managed.read key h.dispatch | throw (IO.userError "missing settled occurrence")
+    let some saved ← managed.read h | throw (IO.userError "missing settled occurrence")
     require (found == h && saved.identity == gate.identity h && saved.quiescence == some "prevented-before-launch" &&
       (← IO.FS.readBinFile file) == prevented &&
       (← store.held).isEmpty && (← cold.recoverUnsettled).isEmpty) "wrong settlement or repeated release"
@@ -374,10 +373,10 @@ private def Fixture.aliases (fixture : Fixture) (copied : Bool) : IO Unit := do
   store.reserve key
   let .grant (.recorded (.granted assignment)) ← store.grant key 1 ⟨7, none, "action"⟩
     | throw (IO.userError "missing race grant")
-  let grant : Binding := ⟨key, ⟨1, 7, assignment, "action"⟩⟩
+  let grant : Hydra.Agent.Control.DispatchHandle := ⟨key, ⟨1, 7, assignment, "action"⟩⟩
   let identity := first.identity grant
   require (decide (second.identity grant = identity)) "aliases changed the execution identity"
-  let .acquired ← managed.claim key grant.dispatch identity | throw (IO.userError "missing claim")
+  let .acquired ← managed.claim grant identity | throw (IO.userError "missing claim")
   let begin ← IO.Promise.new (α := Unit)
   let release ← IO.Promise.new (α := Unit)
   let tasks ← [first, second].mapM fun boundary => do
@@ -385,7 +384,7 @@ private def Fixture.aliases (fixture : Fixture) (copied : Bool) : IO Unit := do
     let entered ← IO.Promise.new (α := Bool)
     let task ← IO.asTask (prio := .dedicated) do
       boundary.requireLedger origin
-      let some seen ← managed.read key grant.dispatch | throw (IO.userError "missing readback")
+      let some seen ← managed.read grant | throw (IO.userError "missing readback")
       require (decide (seen.identity = identity) && seen.quiescence.isNone) "wrong readback"
       ready.resolve ()
       IO.wait begin.result!
@@ -426,9 +425,8 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   let .grant (.recorded (.granted _)) ← store.grant activeKey 1 ⟨7, none, "joined payload"⟩
     | throw (IO.userError "could not grant the fixture assignment")
   let handle ← activeHandle store
-  let binding : Binding := ⟨handle.key, handle.dispatch⟩
-  let otherBinding : Binding :=
-    { binding with dispatch := { binding.dispatch with descriptor := "different payload" } }
+  let otherBinding : Hydra.Agent.Control.DispatchHandle :=
+    { handle with descriptor := "different payload" }
 
   let controller ← fixture.launch "controller"
   try
@@ -446,22 +444,21 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     let supplied ← IO.mkRef none
     let executor : SupervisedExecution.Executor UInt64 UInt64 String UInt32 := {
       scope := reloaded.name
-      occurrence handle := (⟨handle.key, handle.dispatch⟩ : Binding).occurrence
+      occurrence handle := handle.occurrence
       launch := fun _ => throw (IO.userError "unexpected local execution")
       close := fun received => do
         closes.modify (· + 1)
-        require (received.identity == reloaded.identity binding && received.handle == handle)
+        require (received.identity == reloaded.identity handle && received.handle == handle)
           "the supervisor closed a different occurrence"
         require (← managerAvailable.get) "external manager reply was lost"
-        let binding : Binding := ⟨received.handle.key, received.handle.dispatch⟩
-        let terminal ← reloaded.retire binding
-        unless terminal.isSome || (← reloaded.observesUnjoinedAdmission binding) do return none
+        let terminal ← reloaded.retire received.handle
+        unless terminal.isSome || (← reloaded.observesUnjoinedAdmission received.handle) do return none
         return some ((← alterFence.get) ⟨received, "launch-fenced"⟩)
       observeJoin := fun received fence => do
         joins.modify (· + 1)
-        require (received.identity == reloaded.identity binding && received.handle == handle &&
+        require (received.identity == reloaded.identity handle && received.handle == handle &&
           fence == "launch-fenced") "the join query changed the fenced occurrence"
-        let some terminal ← reloaded.retire ⟨received.handle.key, received.handle.dispatch⟩
+        let some terminal ← reloaded.retire received.handle
           | return none
         let reply := (← alterJoin.get) ⟨received, fence, terminal.evidence⟩
         supplied.set (some reply)
@@ -469,7 +466,7 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     let direct := executor.managed
     let adapter := { direct with recoverResult := some fun expected handle => do
       unless expected = direct.identity handle do return none
-      let result ← reloaded.recoverResult ⟨handle.key, handle.dispatch⟩
+      let result ← reloaded.recoverResult handle
       return if result == some "payload-joined" then some 0 else none }
     let replacement ← openManagedWorker (← fixture.store) (← fixture.journal)
       (adapter : ManagedExecution UInt64 UInt64 String UInt32)
@@ -481,9 +478,9 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     let some live := reconnect.managed | throw (IO.userError "missing second managed journal")
     let crossed ← IO.mkRef false
     let reads ← IO.mkRef 0
-    let monitored := { live with read := fun key dispatch => do
+    let monitored := { live with read := fun grant => do
       reads.modify (· + 1)
-      let row ← live.read key dispatch
+      let row ← live.read grant
       if ← crossed.get then
         return row.map fun p => { p with identity.occurrence := "different occurrence" }
       return row }
@@ -512,7 +509,6 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
       | throw (IO.userError "missing rival generation")
     require ((← store.dispatch alternate.key) == some handle.dispatch)
       "the alternate dispatch differed beyond generation"
-    let peer : Binding := ⟨alternate.key, alternate.dispatch⟩
     let gate := reloaded.managed fun received => do
       require (received == alternate) "wrong second launch"
       let child ← fixture.launch "second"
@@ -532,13 +528,13 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
       let held ← store.held
       require (held.size == 2 && held.contains (handle.key, handle.dispatch.assignment) &&
         held.contains (alternate.key, alternate.dispatch.assignment)) "lost one of two charges"
-      let some saved ← live.read alternate.key alternate.dispatch
+      let some saved ← live.read alternate
         | throw (IO.userError "second launch not journaled")
-      require (saved.identity == reloaded.identity peer && saved.identity != reloaded.identity binding &&
-        saved.quiescence.isNone && (← reloaded.observesUnjoinedAdmission peer))
+      require (saved.identity == reloaded.identity alternate && saved.identity != reloaded.identity handle &&
+        saved.quiescence.isNone && (← reloaded.observesUnjoinedAdmission alternate))
         "wrong second identity or premature join"
     checkOverlap
-    require (← reloaded.observesUnjoinedAdmission binding) "first generation already joined"
+    require (← reloaded.observesUnjoinedAdmission handle) "first generation already joined"
 
     IO.FS.writeFile (fixture.root / "join-delegated") ""
     fixture.waitFor "executor-joined"
@@ -564,8 +560,8 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     require (decide ((← replacement.settle handle) = .busy))
       "recovering a successful result released before confirming quiescence"
     let some managed := journal.managed | throw (IO.userError "missing execution journal")
-    let some prior ← managed.read handle.key handle.dispatch | throw (IO.userError "missing claim")
-    require (prior.identity == reloaded.identity binding && prior.quiescence.isNone)
+    let some prior ← managed.read handle | throw (IO.userError "missing claim")
+    require (prior.identity == reloaded.identity handle && prior.quiescence.isNone)
       "a rejected supervisor reply recorded quiescence"
     let beforeClose ← closes.get
     let beforeJoin ← joins.get
@@ -573,8 +569,8 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
       "the replacement did not observe the joined payload"
     require ((← closes.get) == beforeClose + 1 && (← joins.get) == beforeJoin + 1)
       "fresh confirmation did not close and join exactly once"
-    let saved ← managed.read handle.key handle.dispatch
-    let expected : Quiescence := ⟨reloaded.identity binding, "whole-action-joined"⟩
+    let saved ← managed.read handle
+    let expected : Quiescence := ⟨reloaded.identity handle, "whole-action-joined"⟩
     require (decide ((saved.map (·.identity)) = some expected.identity))
       "the terminal observation was saved under a different identity"
     require (decide ((saved.bind (·.quiescence)) = some expected.evidence))
@@ -588,8 +584,8 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     let queried ← IO.mkRef false
     let mixed := { executor with
       close := fun received => do
-        require (received.handle == alternate && received.identity == reloaded.identity peer &&
-          (← reloaded.observesUnjoinedAdmission peer)) "wrong second fence"
+        require (received.handle == alternate && received.identity == reloaded.identity alternate &&
+          (← reloaded.observesUnjoinedAdmission alternate)) "wrong second fence"
         return some ⟨received, "launch-fenced"⟩
       observeJoin := fun _ _ => do queried.set true; return some borrowed }
     let recovering ← openManagedWorker (← fixture.store) (← fixture.journal) mixed.managed
@@ -653,7 +649,7 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     let .unavailable ← cleanup.start alternate | throw (IO.userError "second claim reused")
     let some .active ← cleanup.confirmQuiescence alternate | throw (IO.userError "premature join")
     let .busy ← cleanup.settle alternate | throw (IO.userError "second child lost its charge")
-    require ((← revived.recoverResult peer).isNone && (← store.held) ==
+    require ((← revived.recoverResult alternate).isNone && (← store.held) ==
       #[(alternate.key, alternate.dispatch.assignment)]) "crossed result or charge"
     IO.FS.writeFile (fixture.root / "join-second") ""
     let .ok 0 ← IO.wait finished.result! | throw (IO.userError "second child did not join")
@@ -671,8 +667,8 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     let .bound ← unusedWorker.bind unused | throw (IO.userError "unused bind")
     let .settled true ← unusedWorker.settle unused | throw (IO.userError "unused release")
     require (← store.held).isEmpty "settled capacity remained reserved"
-    require (decide ((← boundary.retire binding) = some expected)) "terminal evidence changed"
-    require ((← boundary.run binding (throw (IO.userError "fenced launch ran") : IO Unit)).isNone)
+    require (decide ((← boundary.retire handle) = some expected)) "terminal evidence changed"
+    require ((← boundary.run handle (throw (IO.userError "fenced launch ran") : IO Unit)).isNone)
       "a delayed executor passed an already consumed handoff"
   finally
     IO.FS.writeFile (fixture.root / "join-payload") ""
@@ -686,37 +682,36 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     | throw (IO.userError "could not grant the delayed assignment")
   let some delayedDispatch ← store.dispatch delayedKey
     | throw (IO.userError "expected the delayed fixture grant")
-  let delayed : Binding := ⟨delayedKey, delayedDispatch⟩
-  let delayedHandle : Handle UInt64 UInt64 String := ⟨delayedKey, delayedDispatch⟩
+  let delayed : Hydra.Agent.Control.DispatchHandle := ⟨delayedKey, delayedDispatch⟩
   let delayedWorker ← openManagedWorker store journal (boundary.managed fun _ => pure ())
   let some managed := journal.managed | throw (IO.userError "expected the execution journal")
-  require (decide ((← managed.claim delayedKey delayedDispatch (boundary.identity delayed)) = .acquired))
+  require (decide ((← managed.claim ⟨delayedKey, delayedDispatch⟩ (boundary.identity delayed)) = .acquired))
     "could not commit the permission with a delayed handoff"
-  require (decide ((← delayedWorker.bind delayedHandle) = .bound))
+  require (decide ((← delayedWorker.bind delayed) = .bound))
     "could not recover the consumed permission before handoff"
-  require (decide ((← delayedWorker.confirmQuiescence delayedHandle) = some .quiescent))
+  require (decide ((← delayedWorker.confirmQuiescence delayed) = some .quiescent))
     "a consumed permission delayed before handoff could not retire"
   let prevented : Quiescence := ⟨boundary.identity delayed, "prevented-before-launch"⟩
   require (decide ((← boundary.retire delayed) = some prevented)) "the prevention decision was not stable"
   require ((← boundary.run delayed (throw (IO.userError "fenced launch ran") : IO Unit)).isNone)
     "the previous claimant passed a handoff permanently closed before launch"
-  require (decide ((← delayedWorker.settle delayedHandle) = .settled true))
+  require (decide ((← delayedWorker.settle delayed) = .settled true))
     "a permanently prevented launch kept its capacity hold"
 
-  let interrupted : Binding := { binding with key := ⟨3, 1⟩ }
+  let interrupted : Hydra.Agent.Control.DispatchHandle := { handle with key := ⟨3, 1⟩ }
   let result ← (boundary.run interrupted (throw (IO.userError "interrupted") : IO Unit)).toBaseIO
   require (!result.isOk) "the boundary swallowed an uncertain executor failure"
   require ((← boundary.retire interrupted).isNone) "a failed executor certified physical quiescence"
   require ((← boundary.run interrupted (pure ())).isNone) "an uncertain executor could launch twice"
   -- Copy an actual successful terminal record to a different admitted occurrence.
-  let terminal ← IO.FS.readBinFile (fixture.boundary / s!"{binding.occurrence}.quiescence")
+  let terminal ← IO.FS.readBinFile (fixture.boundary / s!"{handle.occurrence}.quiescence")
   IO.FS.writeBinFile (fixture.boundary / s!"{interrupted.occurrence}.quiescence") terminal
   require ((← boundary.recoverResult interrupted).isNone)
     "a copied result authorized success for a different occurrence"
   require ((← boundary.retire interrupted).isNone)
     "a copied receipt authorized settlement for a different occurrence"
 
-  let statusOnly : Binding := { binding with key := ⟨5, 1⟩ }
+  let statusOnly : Hydra.Agent.Control.DispatchHandle := { handle with key := ⟨5, 1⟩ }
   require ((← boundary.run statusOnly (pure ())).isSome) "status-only execution did not enter"
   require ((← boundary.retire statusOnly).isSome) "an exact status-only join was not retained"
   require ((← boundary.recoverResult statusOnly).isNone) "a join alone recovered a result"
@@ -729,7 +724,7 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   require ((← boundary.retire interrupted).isNone)
     "a legacy marker supplied evidence for a new admission"
 
-  let legacy : Binding := { binding with key := ⟨6, 1⟩ }
+  let legacy : Hydra.Agent.Control.DispatchHandle := { handle with key := ⟨6, 1⟩ }
   let admission := (Json.mkObj [
     ("request", toJson (toString legacy.key.request)),
     ("generation", toJson (toString legacy.key.generation)),
@@ -754,7 +749,7 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   require ((← boundary.recoverResult legacy).isNone)
     "a legacy versioned occurrence recovered a result"
 
-  let competing : Binding := { binding with key := ⟨4, 1⟩ }
+  let competing : Hydra.Agent.Control.DispatchHandle := { handle with key := ⟨4, 1⟩ }
   let start ← IO.asTask (boundary.run competing (pure ())) (prio := .dedicated)
   let close ← IO.asTask (boundary.retire competing) (prio := .dedicated)
   let entered ← IO.ofExcept (← IO.wait start)

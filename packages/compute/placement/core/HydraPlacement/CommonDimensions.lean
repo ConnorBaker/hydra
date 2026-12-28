@@ -30,17 +30,23 @@ public def completeColumns : Array Nat :=
   (Array.range dimensions.size).filter fun i =>
     (label dimensions i).isSome && charges.all fun row => row[i]?.join.isSome
 
+/-- Offered destinations and the columns supported across them, in grid order. -/
+public structure Support where
+  offered : Std.HashSet String
+  indices : Array Nat
+
 /-- Keep complete columns for offered workers only, requiring the same key
 on every destination. Malformed row counts or widths disable comparison.
 No retained columns means no usable comparison. -/
-public def keep [BEq α] [Hashable α] [LawfulBEq α] (workers : Array String) (dimensions : Array (Dimension α)) (charges : Array Row) :
-    Array Nat :=
-  if workers.size == charges.size && charges.all (fun row => row.size == dimensions.size) then
+public def keep [BEq α] [Hashable α] [LawfulBEq α] (workers : Array String)
+    (dimensions : Array (Dimension α)) (charges : Array Row) : Support :=
+  let offered := Std.HashSet.ofList workers.toList
+  ⟨offered, if workers.size == charges.size && charges.all (fun row => row.size == dimensions.size) then
     let indices := completeColumns dimensions charges
     let available := Std.HashSet.ofList (indices.toList.filterMap (label dimensions))
     indices.filter fun i => (label dimensions i).any fun (worker, key) =>
-      workers.contains worker && workers.all fun w => available.contains (w, key)
-  else #[]
+      offered.contains worker && offered.all fun w => available.contains (w, key)
+  else #[]⟩
 
 /-- Project a row using the same indices as the baseline, failing on any
 missing coordinate. Each position reads its indicated original cell. -/
@@ -82,16 +88,16 @@ variable [BEq α] [Hashable α] [LawfulBEq α]
 matrix has the required shape and this offered worker's supported key is
 also supported for every offered worker, including repeated destinations. -/
 public theorem mem_keep_iff (workers : Array String) (i : Nat) :
-    i ∈ keep workers dimensions charges ↔
+    i ∈ (keep workers dimensions charges).indices ↔
       workers.size = charges.size ∧ (∀ row ∈ charges, row.size = dimensions.size) ∧
       ∃ worker key, Supported dimensions charges i worker key ∧ worker ∈ workers ∧
         ∀ w ∈ workers, ∃ j, Supported dimensions charges j w key := by
-  unfold keep
+  simp only [keep]
   split
   · rename_i sizes
     simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at sizes
     simp only [Array.mem_filter, Option.any_eq_true, Prod.exists, Bool.and_eq_true,
-      Array.contains_iff_mem, Array.all_eq_true_iff_forall_mem, Std.HashSet.contains_iff_mem,
+      Std.HashSet.all_eq_true_iff_forall_mem, Std.HashSet.contains_iff_mem,
       Std.HashSet.mem_ofList, List.contains_iff_mem, List.mem_filterMap, Array.mem_toList_iff,
       mem_complete_label]
     constructor
@@ -106,8 +112,8 @@ public theorem mem_keep_iff (workers : Array String) (i : Nat) :
 
 /-- Projection keeps the original column order without repeating an index. -/
 public theorem keep_strict (workers : Array String) :
-    (keep workers dimensions charges).toList.Pairwise (· < ·) := by
-  unfold keep
+    (keep workers dimensions charges).indices.toList.Pairwise (· < ·) := by
+  simp only [keep]
   split
   · simp only [completeColumns, Array.toList_filter, Array.toList_range]
     exact (List.pairwise_lt_range.filter _).filter _
@@ -115,9 +121,9 @@ public theorem keep_strict (workers : Array String) :
 
 /-- Every surviving key has a surviving column at each offered destination. -/
 public theorem peer_kept {workers : Array String} {i : Nat}
-    (kept : i ∈ keep workers dimensions charges) :
+    (kept : i ∈ (keep workers dimensions charges).indices) :
     ∃ worker key, Supported dimensions charges i worker key ∧
-      ∀ w ∈ workers, ∃ j ∈ keep workers dimensions charges,
+      ∀ w ∈ workers, ∃ j ∈ (keep workers dimensions charges).indices,
         Supported dimensions charges j w key := by
   obtain ⟨count, widths, worker, key, good, _, peers⟩ := (mem_keep_iff ..).mp kept
   refine ⟨worker, key, good, ?_⟩
@@ -145,8 +151,8 @@ private theorem project_spec (indices : Array Nat) (row : Row) :
 when using the retained indices, even if only an empty grid remains. -/
 public theorem project_keep (workers : Array String) (row : Row)
     (present : row = dimensions.map (·.2.2) ∨ row ∈ charges) :
-    ∃ values, project? (keep workers dimensions charges) row = some values := by
-  have known : (keep workers dimensions charges).all (fun i => row[i]?.join.isSome) = true := by
+    ∃ values, project? (keep workers dimensions charges).indices row = some values := by
+  have known : (keep workers dimensions charges).indices.all (fun i => row[i]?.join.isSome) = true := by
     rw [Array.all_eq_true_iff_forall_mem]
     intro i member
     obtain ⟨_, _, worker, key, ⟨⟨held, found⟩, cells⟩, _, _⟩ := (mem_keep_iff ..).mp member
@@ -154,8 +160,8 @@ public theorem project_keep (workers : Array String) (row : Row)
     · simp [Array.getElem?_map, found]
     · obtain ⟨n, h⟩ := cells row included
       simp [h]
-  have spec := project_spec (keep workers dimensions charges) row
-  cases h : project? (keep workers dimensions charges) row <;> simp_all
+  have spec := project_spec (keep workers dimensions charges).indices row
+  cases h : project? (keep workers dimensions charges).indices row <;> simp_all
 
 /-- Every projected position carries exactly the known value in its
 original cell. Zero must already have been present in the input. -/

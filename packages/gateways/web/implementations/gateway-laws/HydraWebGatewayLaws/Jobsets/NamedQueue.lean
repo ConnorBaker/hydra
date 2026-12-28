@@ -4,7 +4,6 @@ public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 public import HydraWorkerServerLaws.Grpc
 public import HydraFoundationProof.WP
-public import HydraWebGatewayLaws.Jobsets.IOBridge
 import HydraNixExecutionLaws.NativeResult
 import all HydraJobsetApi.Service.Types.Core
 import all HydraQueue.NamedRealizationConsumer.Route
@@ -110,9 +109,9 @@ public theorem observe_exact {sources : Array Source} {read : Reader} {verify : 
       (∀ ms, cut = some ms → ∃ b, verify a = .ok () b ∧ clock b = .ok (some ms) t) := by
   open Hydra.WP Std.WP in
   unfold observe at ok
-  obtain ⟨samples, a, readings, ok⟩ := EIO.bind_ok ok
-  obtain ⟨cut, u, stamp, ok⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
+  peel_eio at ok
+  obtain ⟨samples, a, readings, cut, stamp, rfl⟩ := ok
   refine ⟨project_claimants .., samples, a, cut, readings, rfl, fun ms h => ?_⟩
-  subst h; apply Triple.of_ok (IOBridge.tryCatch_ok_of_fallback_none stamp)
+  subst h; apply Triple.of_ok (EIO.tryCatch_some stamp)
   set_option experimental.vcgen true in (vcgen; grind)
 end Hydra.Web.Jobsets.RouteLoad

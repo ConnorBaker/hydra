@@ -65,7 +65,7 @@ def main (args : List String) : IO Unit := do
   let request : GrantRecovery.Request UInt64 String := ⟨5, none, work⟩
   let call : ResourceReservedPostgres.Decision.Call := ⟨key, 7, request⟩
   let decision := ResourceReservedPostgres.Decision.read tx pin "named" limits call .managed
-  let checkDecision (entry : Authorized.Entry) (held : Bool) := do
+  let checkDecision (entry : Authorized.Entry Outcome) (held : Bool) := do
     let view ← decision
     let grant : ResourceReservedPostgres.Decision.Grant := ⟨⟨call, 0, #[some 2, some 5]⟩, held⟩
     require (view = ⟨entry, some grant, some (.recorded (.granted 0)), some held⟩)
@@ -86,22 +86,22 @@ def main (args : List String) : IO Unit := do
     require ((← store.grant key 7 request) = .grant (.recorded (.granted 0))) "grant"
     checkDecision (.pending (some 0)) true
     reject (store.release key 0) guarded
-    require ((← pool.journal.claim key d) = .refused) "unmanaged claim"
+    require ((← pool.journal.claim ⟨key, d⟩) = .refused) "unmanaged claim"
     for wrong in [{d with claimant := 6}, {d with operation := 8}, {d with assignment := 1},
                   {d with descriptor := work ++ " "}] do
-      require ((← journal.claim key wrong actor) = .refused) "wrong dispatch"
+      require ((← journal.claim ⟨key, wrong⟩ actor) = .refused) "wrong dispatch"
     let uncertain ← openManaged (lose tx) "named" limits
-    reject ((← managed uncertain).claim key d actor) "lost acquired"
-    let some retained ← pool.readLaunchable key d | throw (IO.userError "missing prospective permission")
+    reject ((← managed uncertain).claim ⟨key, d⟩ actor) "lost acquired"
+    let some retained ← pool.readLaunchable ⟨key, d⟩ | throw (IO.userError "missing prospective permission")
     require (retained.identity = actor ∧ retained.quiescence.isNone) "wrong occurrence"
-    require ((← journal.claim key d actor) = .alreadyClaimed) "fresh claim replay"
+    require ((← journal.claim ⟨key, d⟩ actor) = .alreadyClaimed) "fresh claim replay"
     reject (uncertain.store.resolve key 5 0 (.succeeded result)) "lost committed"
   else
     require (phase = "recover") "unknown phase"
-  require ((← pool.readLaunchable key d).isNone) "terminal launch"
+  require ((← pool.readLaunchable ⟨key, d⟩).isNone) "terminal launch"
   require ((← store.read key) = .terminal (.succeeded result)) "missing success bytes"
   checkDecision (.terminal 0 .succeeded) true
-  require ((← pool.winnerWhileHeld key d) = some d) "missing held winner"
+  require ((← pool.winnerWhileHeld (call.handle 0)) = some d) "missing held winner"
   require ((← pool.capacity) = #[⟨"cpu", 2, 2⟩, ⟨"memory", 7, 5⟩]) "lost charge"
   let ([row], _) ← page | throw (IO.userError "missing held page")
   require (row.call.key = key ∧ row.call.operation = 7 ∧ row.call.request = request ∧
@@ -112,17 +112,17 @@ def main (args : List String) : IO Unit := do
   require ((← store.resolve key 5 0 (.succeeded result)) = .alreadyCommitted) "lost replay"
   require ((← store.resolve key 5 0 (.succeeded (result.push 0))) = .conflict) "changed reference"
   require ((← store.resolve key 6 0 (.succeeded result)) = .stale) "wrong claimant"
-  let some retained ← journal.read key d | throw (IO.userError "lost claim")
+  let some retained ← journal.read ⟨key, d⟩ | throw (IO.userError "lost claim")
   require (retained.identity = actor ∧ retained.quiescence.isNone) "lost occurrence"
   let #[row] ← journal.unsettled actor.boundary ⟨none, none⟩ | throw (IO.userError "unsettled scan")
   require (row.key = key ∧ row.dispatch = d ∧ row.occurrence = actor.occurrence) "unsettled scan"
-  require (← journal.retireUnsettled key d actor) "retirement"
-  require ((← journal.claim key d actor) = .refused) "rearmed"
+  require (← journal.retireUnsettled ⟨key, d⟩ actor) "retirement"
+  require ((← journal.claim ⟨key, d⟩ actor) = .refused) "rearmed"
   reject (store.release key 0) guarded
-  require (!(← journal.recordQuiet key d ⟨⟨"boundary", "other"⟩, "joined"⟩)) "wrong occurrence"
+  require (!(← journal.recordQuiet ⟨key, d⟩ ⟨⟨"boundary", "other"⟩, "joined"⟩)) "wrong occurrence"
   reject (store.release key 0) guarded
-  require (← journal.recordQuiet key d ⟨actor, "joined"⟩) "drain"
-  require (!(← journal.recordQuiet key d ⟨actor, "changed"⟩)) "changed drain"
+  require (← journal.recordQuiet ⟨key, d⟩ ⟨actor, "joined"⟩) "drain"
+  require (!(← journal.recordQuiet ⟨key, d⟩ ⟨actor, "changed"⟩)) "changed drain"
   require (← store.release key 0) "release"
   require (!(← store.release key 0)) "duplicate release"
   checkDecision (.terminal 0 .succeeded) false
@@ -130,7 +130,7 @@ def main (args : List String) : IO Unit := do
   let ([], none) ← page | throw (IO.userError "settled page")
   require ((← store.grant other 8 request) = .grant (.recorded (.granted 0))) "retry"
   let unused := { d with operation := 8 }
-  require ((← pool.journal.retire other unused) = .unused) "unused retirement"
-  require ((← journal.claim other unused actor) = .refused) "late launch"
+  require ((← pool.journal.retire ⟨other, unused⟩) = .unused) "unused retirement"
+  require ((← journal.claim ⟨other, unused⟩ actor) = .refused) "late launch"
   require (← store.release other 0) "unused release"
   require ((← pool.capacity) = #[⟨"cpu", 2, 0⟩, ⟨"memory", 7, 0⟩]) "residual charge"

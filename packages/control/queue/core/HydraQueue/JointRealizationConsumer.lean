@@ -1,7 +1,7 @@
 module
 
 public import HydraWorker.Protocol.WorkerControl.Joint
-public import HydraCompletionApi.ReservedEvidence
+public import HydraCompletionApi.Reserved
 
 /-! One visit to an admitted family. A worker is the only party here
 that can start, commit, hand off artifacts or release an assignment. -/
@@ -19,7 +19,7 @@ open WorkerDispatch (Grant)
 /-- The successor is durable on the caller side before seeking settlement.
 The protected source and ledger must remain stable through each effect. -/
 structure Client (R T : Type) where
-  authority : ReservedEvidenceStore UInt64 UInt64 String R
+  authority : ReservedStore (Decision := Evidenced.Decision R)
   route : Route
   port : Port R T
   valid : Request R → R → Bool

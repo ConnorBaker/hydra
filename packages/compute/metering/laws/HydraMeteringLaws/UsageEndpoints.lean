@@ -33,15 +33,9 @@ public structure CpuCut (Key : Type) where
   /-- Reported identities and inclusive cutoff. -/
   batch : Batch Nat Key
 
-public instance [DecidableEq Key] : SemilatticeSup (CpuCut Key) where
-  sup a b := ⟨max a.revision b.revision, a.batch ⊔ b.batch⟩
-  le a b := a.revision ≤ b.revision ∧ a.batch ≤ b.batch
-  le_refl _ := ⟨le_rfl, le_rfl⟩
-  le_trans _ _ _ h1 h2 := ⟨h1.1.trans h2.1, h1.2.trans h2.2⟩
-  le_antisymm _ _ h1 h2 := CpuCut.ext (le_antisymm h1.1 h2.1) (le_antisymm h1.2 h2.2)
-  le_sup_left _ _ := ⟨le_max_left _ _, le_sup_left⟩
-  le_sup_right _ _ := ⟨le_max_right _ _, le_sup_right⟩
-  sup_le _ _ _ h1 h2 := ⟨max_le h1.1 h2.1, sup_le h1.2 h2.2⟩
+public instance [DecidableEq Key] : SemilatticeSup (CpuCut Key) :=
+  (show CpuCut Key ≃ Nat × Batch Nat Key from
+    ⟨fun c => (c.revision, c.batch), fun p => ⟨p.1, p.2⟩, fun _ => rfl, fun _ => rfl⟩).semilatticeSup
 
 /-- Replaying an older delivery cannot replace a correction or lower the cutoff. -/
 @[expose] public def CpuCut.merge [DecidableEq Key] (a b : CpuCut Key) : CpuCut Key :=
@@ -140,10 +134,6 @@ public theorem exact_of_run {start : CpuCut Key} {steps : List (CpuCut Key)} {st
   · cases Option.some.inj done; exact ⟨rfl, ‹_›, rfl⟩
   · cases done
 
-private theorem absorbed (a d : CpuCut Key) (steps : List (CpuCut Key)) (seen : d ∈ steps) :
-    (steps.foldl CpuCut.merge a).merge d = steps.foldl CpuCut.merge a :=
-  foldl_sup_idem a d steps seen
-
 /-- A lost acknowledgement can cause any earlier delivery to recur after
 correction or expiry. Its old revision does not roll back the provider view. -/
 public theorem replay {start : CpuCut Key} {steps : List (CpuCut Key)} {state}
@@ -152,7 +142,7 @@ public theorem replay {start : CpuCut Key} {steps : List (CpuCut Key)} {state}
     h.run start (steps ++ d :: suffix) = h.run start (steps ++ suffix) := by
   rw [h.restart ok, h.restart ok, run, run]
   generalize eq : steps.foldl CpuCut.merge start = c
-  have unchanged : c.merge d = c := eq ▸ absorbed start d steps seen
+  have unchanged : c.merge d = c := eq ▸ foldl_sup_idem start d steps seen
   unfold recover
   split
   · simp only [bind, Option.bind, List.foldlM_cons, commit_exact, unchanged]

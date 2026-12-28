@@ -127,8 +127,8 @@ private theorem no_local_acceptance {initial : DurableService} {wake} {id reused
     (start : @Jobset.Service.trigger front = initial.trigger wake)
     (called : dispatch front (.trigger p n false (some token)) s = .ok (.observed (.accepted id reused)) t) : False := by
   rw [dispatch_observed_iff] at called; obtain ⟨raw, call, checked⟩ := called
-  simp only [operation, invoke, start] at call
-  cases raw <;> simp only [checkReply, checkedTrigger] at checked <;> try cases checked
+  simp only [start] at call
+  cases raw <;> simp only [operation, Operation.direct] at checked <;> try cases checked
   · open Hydra.WP Std.WP in
     apply Triple.of_ok call; unfold DurableService.trigger
     set_option experimental.vcgen true in vcgen <;> subst_vars <;> simp_all

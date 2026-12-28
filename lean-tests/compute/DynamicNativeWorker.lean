@@ -6,6 +6,8 @@ import HydraNixApi.DerivationEvidence
 import HydraEvaluationRpc.Grpc.Endpoint
 import HydraTestSupport.Assertions
 
+open Hydra.Transport.Grpc (CallError)
+open Hydra.Agent.Control (DispatchHandle)
 open Lean Hydra Hydra.Agent Hydra.Agent.Grpc Hydra.Completion
 open Hydra.Evaluator.Grpc (Endpoint)
 open Hydra.TestSupport (expectDecEq)
@@ -58,7 +60,7 @@ private def vacantPort : IO UInt16 := do
     socket.close
 
 private def request (endpoint : Endpoint) (handle : DispatchHandle) (action : Hydra.Agent.Grpc.Command) :
-    IO (Except Error Reply) := do
+    IO (Except CallError Reply) := do
   let deadline ← endpoint.deadline
   callVia (endpoint.callBefore deadline) { handle, command := action }
 
@@ -177,7 +179,7 @@ def main (arguments : List String) : IO Unit := do
       | throw (IO.userError "ineligible derivation reached Start")
     unless denied.code == .unavailable do throw (IO.userError "unexpected preflight failure classification")
     expect "eligibility failure consumed no launch permission"
-      (← journal.read refused.key refused.dispatch) .unrecorded
+      (← journal.read refused) .unrecorded
     expect "unused permission can be retired" (← command endpoint refused .revoke) (.phase (some .quiescent))
     expect "unused ineligible dispatch released exactly its hold" (← command endpoint refused .settle)
       (.settlement (.settled true))

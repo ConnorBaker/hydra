@@ -27,12 +27,6 @@ private theorem Mutex.atomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
   unfold Mutex.ref Std.Mutex.atomically
   rfl
 
-/-- Return value of a `BaseIO` `Std.Mutex.atomically` call. -/
-public theorem Mutex.atomically_BaseIO_val {α β : Type} (m : Std.Mutex α)
-    (body : Std.AtomicT α BaseIO β) (s : World) :
-    (m.atomically body s).val = (body (Mutex.ref m) (m.mutex.lock s).state).val := by
-  rw [Mutex.atomically_BaseIO_eq]
-
 /-- Exact `EIO` transition of `Std.Mutex.atomically`, unlocking on both `.ok` and `.error`. -/
 private theorem Mutex.atomically_eq {ε α β : Type} (m : Std.Mutex α)
     (body : Std.AtomicT α (EIO ε) β) (s : World) :
@@ -41,12 +35,8 @@ private theorem Mutex.atomically_eq {ε α β : Type} (m : Std.Mutex α)
       | .ok r u => .ok r (m.mutex.unlock u).state
       | .error e u => .error e (m.mutex.unlock u).state := by
   unfold Mutex.ref Std.Mutex.atomically
-  dsimp only [tryFinally, MonadFinally.tryFinally', instMonadFinallyEIO, instMonadFinallyEIO._aux_1,
-    Functor.map, instMonadEIO, instMonadEIO._aux_1, instMonadEIO._aux_13,
-    Bind.bind, EST.bind, Pure.pure, EST.pure,
-    liftM, MonadLiftT.monadLift, MonadLift.monadLift, BaseIO.toEIO]
-  cases m.mutex.lock s
-  cases body m.ref _ <;> simp <;> cases m.mutex.unlock _ <;> rfl
+  rw [EIO.tryFinally_eq, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _)]
+  cases body m.ref _ <;> simp only [EIO.lift_BaseIO_eq]
 
 /-- Invert a successful `EIO` `Std.Mutex.atomically` call. -/
 public theorem Mutex.atomically_ok_iff {ε α β : Type} (m : Std.Mutex α)
@@ -54,14 +44,7 @@ public theorem Mutex.atomically_ok_iff {ε α β : Type} (m : Std.Mutex α)
     m.atomically body s = .ok r t ↔
       ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .ok r u ∧ (m.mutex.unlock u).state = t := by
   rw [Mutex.atomically_eq]
-  cases h : body (Mutex.ref m) (m.mutex.lock s).state with
-  | ok r' u =>
-    simp only [EST.Out.ok.injEq]
-    constructor
-    · rintro ⟨rfl, rfl⟩; exact ⟨u, ⟨rfl, rfl⟩, rfl⟩
-    · rintro ⟨u', ⟨rfl, rfl⟩, hu⟩; exact ⟨rfl, hu⟩
-  | error e u =>
-    simp
+  cases body (Mutex.ref m) (m.mutex.lock s).state <;> simp [and_assoc, exists_and_left]
 
 /-- Invert a failing `EIO` `Std.Mutex.atomically` call. -/
 public theorem Mutex.atomically_error_iff {ε α β : Type} (m : Std.Mutex α)
@@ -69,14 +52,7 @@ public theorem Mutex.atomically_error_iff {ε α β : Type} (m : Std.Mutex α)
     m.atomically body s = .error e t ↔
       ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .error e u ∧ (m.mutex.unlock u).state = t := by
   rw [Mutex.atomically_eq]
-  cases h : body (Mutex.ref m) (m.mutex.lock s).state with
-  | ok r u =>
-    simp
-  | error e' u =>
-    simp only [EST.Out.error.injEq]
-    constructor
-    · rintro ⟨rfl, rfl⟩; exact ⟨u, ⟨rfl, rfl⟩, rfl⟩
-    · rintro ⟨u', ⟨rfl, rfl⟩, hu⟩; exact ⟨rfl, hu⟩
+  cases body (Mutex.ref m) (m.mutex.lock s).state <;> simp [and_assoc, exists_and_left]
 
 /-- Exact `BaseIO` transition of `Std.Mutex.tryAtomically`. -/
 private theorem Mutex.tryAtomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
@@ -88,18 +64,10 @@ private theorem Mutex.tryAtomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
         let res := body (Mutex.ref m) u
         .mk (some res.val) (m.mutex.unlock res.state).state := by
   unfold Mutex.ref Std.Mutex.tryAtomically
-  dsimp only [Bind.bind, ST.bind, Pure.pure, ST.pure, Functor.map,
-    instMonadBaseIO, instMonadBaseIO._aux_1, instMonadBaseIO._aux_13, instMonadBaseIO._aux_5,
-    liftM, MonadLiftT.monadLift, MonadLift.monadLift,
-    tryFinally, MonadFinally.tryFinally', instMonadFinallyBaseIO]
+  rw [BaseIO.bind_eq]
+  change (if (m.mutex.tryLock s).val then tryFinally (some <$> body m.ref) m.mutex.unlock else pure none) (m.mutex.tryLock s).state = _
   cases m.mutex.tryLock s with
-  | mk ok u =>
-    cases ok <;> dsimp only
-    · simp only [Bool.false_eq_true, ↓reduceIte]; rfl
-    · simp only [↓reduceIte]
-      unfold instMonadFinallyBaseIO._aux_1 ST.bind ST.pure
-      cases hbody : body m.ref u with
-      | mk b v => simp [hbody]; rfl
+  | mk ok u => cases ok <;> simp [BaseIO.pure_eq, BaseIO.tryFinally_eq, BaseIO.map_eq]
 
 /-- Exact `EIO` transition of `Std.Mutex.tryAtomically`. -/
 private theorem Mutex.tryAtomically_eq {ε α β : Type} (m : Std.Mutex α)
@@ -112,206 +80,75 @@ private theorem Mutex.tryAtomically_eq {ε α β : Type} (m : Std.Mutex α)
         | .ok r v => .ok (some r) (m.mutex.unlock v).state
         | .error e v => .error e (m.mutex.unlock v).state := by
   unfold Mutex.ref Std.Mutex.tryAtomically
-  dsimp only [tryFinally, MonadFinally.tryFinally', instMonadFinallyEIO,
-    Functor.map, instMonadEIO, instMonadEIO._aux_1, instMonadEIO._aux_13, instMonadEIO._aux_5,
-    Bind.bind, EST.bind, Pure.pure, EST.pure,
-    liftM, MonadLiftT.monadLift, MonadLift.monadLift, BaseIO.toEIO]
+  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _)]
   cases m.mutex.tryLock s with
   | mk ok u =>
-    cases ok <;> dsimp only
-    · simp only [Bool.false_eq_true, ↓reduceIte]; rfl
-    · simp only [↓reduceIte]
-      unfold instMonadFinallyEIO._aux_1 EST.bind EST.pure BaseIO.toEIO
-      cases hbody : body m.ref u <;> simp [hbody] <;> rfl
+    cases ok <;> simp [EIO.pure_eq, EIO.tryFinally_eq, EIO.map_eq]
+    cases body m.ref u <;> simp only [EIO.lift_BaseIO_eq]
 
-/-- Evaluate `Std.AtomicT` bind by passing the shared reference to both steps. -/
-public theorem AtomicT.bind_apply {α β γ : Type} {m : Type → Type} [Monad m]
-    (x : Std.AtomicT α m β) (f : β → Std.AtomicT α m γ) (r : IO.Ref α) :
-    (x >>= f) r = x r >>= fun b => f b r := rfl
+/-- A successful atomic write is exactly the reference write, including its final world. -/
+public theorem AtomicT.set_ok_iff {ε α : Type} {v : α} {r : IO.Ref α} {s t : World} :
+    (set v : Std.AtomicT α (EIO ε) Unit) r s = .ok () t ↔ (r.set v : BaseIO Unit) s = .mk () t :=
+  BaseIO.toEIO_eq_ok (x := (r.set v : BaseIO Unit))
 
-/-- Invert a successful `Std.AtomicT α (EIO ε)` bind. -/
-public theorem AtomicT.bind_ok {ε α β γ : Type} {r : IO.Ref α}
-    {x : Std.AtomicT α (EIO ε) β} {f : β → Std.AtomicT α (EIO ε) γ}
-    {c : γ} {s t : World} :
-    (x >>= f) r s = .ok c t ↔ ∃ b u, x r s = .ok b u ∧ f b r u = .ok c t :=
-  EIO.bind_ok_iff
+/- `AtomicT` is `StateRefT' IO.RealWorld`, a reader of the cell, not of its contents.
+Use the standard reader interpretation, leaving all reads and writes in the base monad. -/
+section
+variable {α β : Type} {m : Type → Type} {Pred EPosts : Type}
+  [Monad m] [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
 
-/-- Unfold `get` on `Std.AtomicT` to `IO.Ref.get`. -/
-public theorem AtomicT.get_apply {α : Type} {m : Type → Type} [MonadLiftT (ST IO.RealWorld) m]
-    (r : IO.Ref α) :
-    (get : Std.AtomicT α m α) r = r.get := by
-  change StateRefT'.get r = r.get
-  unfold StateRefT'.get
-  rfl
+public instance AtomicT.instWP : WP (Std.AtomicT α m β) β (IO.Ref α → Pred) EPosts :=
+  inferInstanceAs (WP (ReaderT (IO.Ref α) m β) β (IO.Ref α → Pred) EPosts)
 
-/-- Unfold `pure` on `Std.AtomicT`. -/
-private theorem AtomicT.pure_apply {α β : Type} {m : Type → Type} [Monad m]
-    (a : β) (r : IO.Ref α) :
-    (pure a : Std.AtomicT α m β) r = pure a := rfl
+public instance AtomicT.instWPMonad : WPMonad (Std.AtomicT α m) (IO.Ref α → Pred) EPosts :=
+  inferInstanceAs (WPMonad (ReaderT (IO.Ref α) m) (IO.Ref α → Pred) EPosts)
 
-/-- Evaluate `pure` on `Std.AtomicT α BaseIO`. -/
-public theorem AtomicT.pure_BaseIO_eq {α β : Type} (a : β) (r : IO.Ref α) (s : World) :
-    (pure a : Std.AtomicT α BaseIO β) r s = .mk a s := by
-  rw [AtomicT.pure_apply]
-  change ST.pure a s = .mk a s
-  rfl
+public instance AtomicT.instWPConjunctive (x : Std.AtomicT α m β) [base : ∀ r, WPConjunctive (x r)] :
+    WPConjunctive x :=
+  Std.WP.ReaderT.instWPConjunctive (x : ReaderT (IO.Ref α) m β) (base := base)
 
-/-- Evaluate `pure` on `Std.AtomicT α (EIO ε)`. -/
-public theorem AtomicT.pure_eq {ε α β : Type} (a : β) (r : IO.Ref α) (s : World) :
-    (pure a : Std.AtomicT α (EIO ε) β) r s = .ok a s := by
-  rw [AtomicT.pure_apply]
-  change EST.pure a s = .ok a s
-  rfl
-
-/-- Invert a successful `pure` on `Std.AtomicT α (EIO ε)`. -/
-public theorem AtomicT.pure_ok {ε α β : Type} {a b : β} {r : IO.Ref α} {s t : World}
-    (h : (pure a : Std.AtomicT α (EIO ε) β) r s = .ok b t) : a = b ∧ s = t := by
-  rw [AtomicT.pure_eq] at h
-  exact EST.Out.ok.inj h
-
-/-- Invert `(Option.mapM (fun x' => liftM x') (some x) : Std.AtomicT α (EIO ε) (Option β)) r s = .ok (some b) t`. -/
-public theorem AtomicT.some_mapM_lift_EIO_ok {ε α β : Type} {x : EIO ε β} {r : IO.Ref α}
-    {p : Option β} {s t : World}
-    (h : (Option.mapM (fun x' => liftM x') (some x) : Std.AtomicT α (EIO ε) (Option β)) r s = .ok p t) :
-    ∃ b, p = some b ∧ x s = .ok b t := by
-  change (some <$> x) s = .ok p t at h
-  rw [map_eq_pure_bind] at h
-  cases hx : x s with
-  | error e u => rw [EIO.bind_of_error _ hx] at h; cases h
-  | ok b u =>
-    rw [EIO.bind_of_ok _ hx] at h
-    change EST.pure (some b) u = .ok p t at h
-    obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj h
-    exact ⟨b, rfl, rfl⟩
-
-/-- Return value of `(f <$> (liftM x : Std.AtomicT α BaseIO β)) r s`. -/
-public theorem AtomicT.map_lift_BaseIO_val {α β γ : Type} (f : β → γ) (x : BaseIO β)
-    (r : IO.Ref α) (s : World) :
-    ((f <$> (liftM x : Std.AtomicT α BaseIO β)) r s).val = f (x s).val := by
-  change ((f <$> x) s).val = f (x s).val
-  rw [map_eq_pure_bind]
-  change ((ST.bind x fun b => ST.pure (f b)) s).val = f (x s).val
-  unfold ST.bind ST.pure
-  cases x s
-  rfl
-
-/-- Evaluate `(set v : Std.AtomicT α (EIO ε) Unit) r s`. -/
-public theorem AtomicT.set_EIO_eq {ε α : Type} (v : α) (r : IO.Ref α) (s : World) :
-    (set v : Std.AtomicT α (EIO ε) Unit) r s = .ok () ((r.set v : BaseIO Unit) s).state := by
-  change BaseIO.toEIO (r.set v : BaseIO Unit) s = _
-  unfold BaseIO.toEIO
-  cases (r.set v : BaseIO Unit) s with
-  | mk u w => cases u; rfl
-
-public instance AtomicT.instWP {α β : Type} {m : Type → Type} {Pred EPosts : Type}
-    [Monad m] [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts] :
-    WP (Std.AtomicT α m β) β (IO.Ref α → Pred) EPosts where
-  trans x := PredTrans.mk (fun post eposts r => wp (x r) (fun a => post a r) eposts)
-    fun hpost heposts r => WP.wp_monotone (fun a => hpost a r) heposts
-
-/-- Unfold `wp` on a `Std.AtomicT` action to its underlying monad at `r`. -/
 @[simp, grind =]
-public theorem AtomicT.wp_apply_eq {α β : Type} {m : Type → Type} {Pred EPosts : Type}
-    [Monad m] [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
-    (x : Std.AtomicT α m β) (post : β → IO.Ref α → Pred) (eposts : EPosts) (r : IO.Ref α) :
-    wp x post eposts r = wp (x r) (fun a => post a r) eposts := by
-  simp only [WP.wp, WP.trans, PredTrans.apply_mk]
+public theorem AtomicT.wp_apply_eq (x : Std.AtomicT α m β) (post : β → IO.Ref α → Pred)
+    (eposts : EPosts) (r : IO.Ref α) :
+    wp x post eposts r = wp (x r) (fun a => post a r) eposts :=
+  Std.WP.ReaderT.wp_apply_eq x post eposts r
 
-public instance AtomicT.instWPMonad {α : Type} {m : Type → Type} {Pred EPosts : Type}
-    [Monad m] [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts] :
-    WPMonad (Std.AtomicT α m) (IO.Ref α → Pred) EPosts where
-  toWP _ := inferInstance
-  pure_le_wp_pure x post eposts r := by
-    rw [AtomicT.wp_apply_eq]
-    exact WPMonad.pure_le_wp_pure x (fun a => post a r) eposts
-  bind_le_wp_bind x f post eposts r := by
-    rw [AtomicT.wp_apply_eq, AtomicT.wp_apply_eq]
-    have hb : (x >>= f) r = x r >>= fun a => f a r := rfl
-    have hf : (fun a => wp (f a) post eposts r) = (fun a => wp (f a r) (fun b => post b r) eposts) :=
-      funext fun a => AtomicT.wp_apply_eq (f a) post eposts r
-    rw [hb, hf]
-    exact WPMonad.bind_le_wp_bind (x r) (fun a => f a r) (fun a => post a r) eposts
+@[spec]
+public theorem Spec.monadLift_AtomicT (x : m α) (post : α → IO.Ref β → Pred) (eposts : EPosts) :
+    Triple (MonadLift.monadLift x : Std.AtomicT β m α)
+      (fun r => wp x (fun a => post a r) eposts) post eposts :=
+  Std.WP.Spec.monadLift_ReaderT x post
 
-public instance AtomicT.instWPConjunctive {α β : Type} {m : Type → Type} {Pred EPosts : Type}
-    [Monad m] [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
-    (x : Std.AtomicT α m β) [∀ r, WPConjunctive (x r)] : WPConjunctive x where
-  wp_meet_wp_le Q₁ Q₂ E₁ E₂ r := by
-    simp only [WP.trans_apply_eq, AtomicT.wp_apply_eq, meet_apply]
-    have h := (inferInstance : WPConjunctive (x r)).wp_meet_wp_le (fun a => Q₁ a r) (fun a => Q₂ a r) E₁ E₂
-    have heq : ((fun a => Q₁ a r) ⊓ (fun a => Q₂ a r)) = (fun a => Q₁ a r ⊓ Q₂ a r) :=
-      funext fun _ => meet_apply _ _ _
-    simp only [WP.trans_apply_eq, heq] at h
-    exact h
+/-- Pointwise specifications for computations with a shared reference. -/
+public theorem Triple.atomicT {x : Std.AtomicT α m β} {pre : IO.Ref α → Pred}
+    {post : β → IO.Ref α → Pred} {eposts : EPosts}
+    (h : ∀ r, Triple (x r) (pre r) (fun b => post b r) eposts) : Triple x pre post eposts :=
+  Triple.intro fun r => by rw [AtomicT.wp_apply_eq]; exact (h r).le_wp
+end
 
 @[spec]
 public theorem Spec.atomicT_get_BaseIO {α : Type}
     (post : α → IO.Ref α → World → Prop) (eposts : EStack⟨⟩) :
     Triple (get : Std.AtomicT α BaseIO α)
       (fun r s => ∀ a u, (r.get : BaseIO α) s = .mk a u → post a r u)
-      post eposts := by
-  refine Triple.intro fun r s h => ?_
-  rw [AtomicT.wp_apply_eq, BaseIO.wp_apply_eq]
-  change match (r.get : BaseIO α) s with | .mk a u => post a r u
-  cases hget : (r.get : BaseIO α) s with
-  | mk a u => exact h a u hget
-
-@[spec]
-public theorem Spec.stateRefT_get_BaseIO {α : Type}
-    (post : α → IO.Ref α → World → Prop) (eposts : EStack⟨⟩) :
-    Triple (StateRefT'.get : Std.AtomicT α BaseIO α)
-      (fun r s => ∀ a u, (r.get : BaseIO α) s = .mk a u → post a r u)
       post eposts :=
-  Spec.atomicT_get_BaseIO post eposts
+  Triple.atomicT fun r => Spec.stRef_get_BaseIO r (fun a => post a r) eposts
 
 @[spec]
 public theorem Spec.atomicT_set_BaseIO {α : Type} (v : α)
     (post : PUnit → IO.Ref α → World → Prop) (eposts : EStack⟨⟩) :
     Triple (set v : Std.AtomicT α BaseIO Unit)
       (fun r s => ∀ u, (r.set v : BaseIO Unit) s = .mk () u → post () r u)
-      post eposts := by
-  refine Triple.intro fun r s h => ?_
-  rw [AtomicT.wp_apply_eq, BaseIO.wp_apply_eq]
-  change match (r.set v : BaseIO Unit) s with | .mk () u => post () r u
-  cases hset : (r.set v : BaseIO Unit) s with
-  | mk a u => cases a; exact h u hset
-
-@[spec]
-public theorem Spec.stateRefT_set_BaseIO {α : Type} (v : α)
-    (post : PUnit → IO.Ref α → World → Prop) (eposts : EStack⟨⟩) :
-    Triple (StateRefT'.set v : Std.AtomicT α BaseIO Unit)
-      (fun r s => ∀ u, (r.set v : BaseIO Unit) s = .mk () u → post () r u)
       post eposts :=
-  Spec.atomicT_set_BaseIO v post eposts
+  Triple.atomicT fun r => Spec.stRef_set_BaseIO r v (fun a => post a r) eposts
 
 @[spec]
 public theorem Spec.atomicT_modifyGet_BaseIO {α β : Type} (f : α → β × α)
     (post : β → IO.Ref α → World → Prop) (eposts : EStack⟨⟩) :
     Triple (modifyGet f : Std.AtomicT α BaseIO β)
       (fun r s => ∀ b u, (r.modifyGet f : BaseIO β) s = .mk b u → post b r u)
-      post eposts := by
-  refine Triple.intro fun r s h => ?_
-  rw [AtomicT.wp_apply_eq, BaseIO.wp_apply_eq]
-  change match (r.modifyGet f : BaseIO β) s with | .mk b u => post b r u
-  cases hmod : (r.modifyGet f : BaseIO β) s with
-  | mk b u => exact h b u hmod
-
-@[spec]
-public theorem Spec.stateRefT_modifyGet_BaseIO {α β : Type} (f : α → β × α)
-    (post : β → IO.Ref α → World → Prop) (eposts : EStack⟨⟩) :
-    Triple (StateRefT'.modifyGet f : Std.AtomicT α BaseIO β)
-      (fun r s => ∀ b u, (r.modifyGet f : BaseIO β) s = .mk b u → post b r u)
       post eposts :=
-  Spec.atomicT_modifyGet_BaseIO f post eposts
-
-private theorem Triple.atomicT_of_BaseIO_lift {ε α β : Type}
-    (x : Std.AtomicT α BaseIO β) (y : Std.AtomicT α (EIO ε) β)
-    {pre : IO.Ref α → World → Prop} {post : β → IO.Ref α → World → Prop} {eposts : ε → World → Prop}
-    (hy : ∀ r, y r = MonadLift.monadLift (x r)) (ht : Triple x pre post estack⟨⟩) :
-    Triple y pre post eposts :=
-  Triple.intro fun r s h => by
-    rw [AtomicT.wp_apply_eq, hy]
-    exact (Spec.monadLift_BaseIO_EIO (ε := ε) (x r) (fun a => post a r) eposts).le_wp s
-      (by simpa [AtomicT.wp_apply_eq] using ht.le_wp r s h)
+  Triple.atomicT fun r => Spec.call_BaseIO (r.modifyGet f) (fun b => post b r) eposts
 
 @[spec]
 public theorem Spec.atomicT_get_EIO {ε α : Type}
@@ -319,15 +156,7 @@ public theorem Spec.atomicT_get_EIO {ε α : Type}
     Triple (get : Std.AtomicT α (EIO ε) α)
       (fun r s => ∀ a u, (r.get : BaseIO α) s = .mk a u → post a r u)
       post eposts :=
-  Triple.atomicT_of_BaseIO_lift get get (fun _ => rfl) (Spec.atomicT_get_BaseIO post estack⟨⟩)
-
-@[spec]
-public theorem Spec.stateRefT_get_EIO {ε α : Type}
-    (post : α → IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
-    Triple (StateRefT'.get : Std.AtomicT α (EIO ε) α)
-      (fun r s => ∀ a u, (r.get : BaseIO α) s = .mk a u → post a r u)
-      post eposts :=
-  Spec.atomicT_get_EIO post eposts
+  Triple.atomicT fun r => Spec.stRef_get_EIO r (fun a => post a r) eposts
 
 @[spec]
 public theorem Spec.atomicT_set_EIO {ε α : Type} (v : α)
@@ -335,16 +164,7 @@ public theorem Spec.atomicT_set_EIO {ε α : Type} (v : α)
     Triple (set v : Std.AtomicT α (EIO ε) Unit)
       (fun r s => ∀ u, (r.set v : BaseIO Unit) s = .mk () u → post () r u)
       post eposts :=
-  Triple.atomicT_of_BaseIO_lift (set v) (set v) (fun _ => rfl)
-    (Spec.atomicT_set_BaseIO v post estack⟨⟩)
-
-@[spec]
-public theorem Spec.stateRefT_set_EIO {ε α : Type} (v : α)
-    (post : PUnit → IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
-    Triple (StateRefT'.set v : Std.AtomicT α (EIO ε) Unit)
-      (fun r s => ∀ u, (r.set v : BaseIO Unit) s = .mk () u → post () r u)
-      post eposts :=
-  Spec.atomicT_set_EIO v post eposts
+  Triple.atomicT fun r => Spec.stRef_set_EIO r v (fun a => post a r) eposts
 
 @[spec]
 public theorem Spec.atomicT_modifyGet_EIO {ε α β : Type} (f : α → β × α)
@@ -352,36 +172,14 @@ public theorem Spec.atomicT_modifyGet_EIO {ε α β : Type} (f : α → β × α
     Triple (modifyGet f : Std.AtomicT α (EIO ε) β)
       (fun r s => ∀ b u, (r.modifyGet f : BaseIO β) s = .mk b u → post b r u)
       post eposts :=
-  Triple.atomicT_of_BaseIO_lift (modifyGet f) (modifyGet f) (fun _ => rfl)
-    (Spec.atomicT_modifyGet_BaseIO f post estack⟨⟩)
-
-@[spec]
-public theorem Spec.stateRefT_modifyGet_EIO {ε α β : Type} (f : α → β × α)
-    (post : β → IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
-    Triple (StateRefT'.modifyGet f : Std.AtomicT α (EIO ε) β)
-      (fun r s => ∀ b u, (r.modifyGet f : BaseIO β) s = .mk b u → post b r u)
-      post eposts :=
-  Spec.atomicT_modifyGet_EIO f post eposts
-
-@[spec]
-public theorem Spec.monadLift_AtomicT {α β : Type} {m : Type → Type} {Pred EPosts : Type}
-    [Monad m] [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
-    (x : m α) (post : α → IO.Ref β → Pred) (eposts : EPosts) :
-    Triple (MonadLift.monadLift x : Std.AtomicT β m α)
-      (fun r => wp x (fun a => post a r) eposts)
-      post eposts := by
-  refine Triple.intro fun r => ?_
-  rw [AtomicT.wp_apply_eq]
-  exact PartialOrder.rel_refl
+  Triple.atomicT fun r => Triple.of_BaseIO_lift _ (Spec.call_BaseIO (r.modifyGet f) (fun b => post b r) estack⟨⟩)
 
 @[spec]
 public theorem Spec.atomicT_throw_EIO {ε α β : Type} (e : ε)
     (post : β → IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
     Triple (MonadExceptOf.throw e : Std.AtomicT α (EIO ε) β)
-      (fun _ => eposts e) post eposts := by
-  refine Triple.intro fun r s h => ?_
-  rw [AtomicT.wp_apply_eq, EIO.wp_apply_eq]
-  exact h
+      (fun _ => eposts e) post eposts :=
+  Triple.atomicT fun r => Spec.throw_EIO e (fun a => post a r) eposts
 
 @[spec]
 public theorem Spec.atomicT_tryCatch_EIO {ε α β : Type}
@@ -389,18 +187,10 @@ public theorem Spec.atomicT_tryCatch_EIO {ε α β : Type}
     (post : β → IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
     Triple (MonadExceptOf.tryCatch x h)
       (fun r s => wp x post (fun e s' => wp (h e) post eposts r s') r s)
-      post eposts := by
-  refine Triple.intro fun r s hs => ?_
-  rw [AtomicT.wp_apply_eq, EIO.wp_apply_eq] at hs ⊢
-  change match EST.tryCatch (x r) (fun e => h e r) s with | .ok a s' => post a r s' | .error e s' => eposts e s'
-  unfold EST.tryCatch
-  cases hxr : x r s with
-  | ok a s' => rw [hxr] at hs; exact hs
-  | error e s' =>
-    rw [hxr] at hs
-    dsimp only at hs
-    rw [AtomicT.wp_apply_eq, EIO.wp_apply_eq] at hs
-    exact hs
+      post eposts :=
+  Triple.atomicT fun r => by
+    simp only [AtomicT.wp_apply_eq]
+    exact Spec.tryCatch_EIO (x r) (fun e => h e r) (fun a => post a r) eposts
 
 @[spec]
 public theorem Spec.atomicT_tryCatch_MonadExcept_EIO {ε α β : Type}
@@ -414,23 +204,16 @@ public theorem Spec.atomicT_tryCatch_MonadExcept_EIO {ε α β : Type}
 @[spec low]
 public theorem Spec.call_AtomicT_BaseIO {α β : Type} (x : Std.AtomicT α BaseIO β)
     (post : β → IO.Ref α → World → Prop) (eposts : EStack⟨⟩) :
-    Triple x (fun r s => ∀ a u, x r s = .mk a u → post a r u) post eposts := by
-  refine Triple.intro fun r s h => ?_
-  rw [AtomicT.wp_apply_eq, BaseIO.wp_apply_eq]
-  cases hxs : x r s with
-  | mk a u => exact h a u hxs
+    Triple x (fun r s => ∀ a u, x r s = .mk a u → post a r u) post eposts :=
+  Triple.atomicT fun r => Spec.call_BaseIO (x r) (fun b => post b r) eposts
 
 @[spec low]
 public theorem Spec.call_AtomicT_EIO {ε α β : Type} (x : Std.AtomicT α (EIO ε) β)
     (post : β → IO.Ref α → World → Prop) (eposts : ε → World → Prop) :
     Triple x
       (fun r s => (∀ a u, x r s = .ok a u → post a r u) ∧ (∀ e u, x r s = .error e u → eposts e u))
-      post eposts := by
-  refine Triple.intro fun r s ⟨hok, herr⟩ => ?_
-  rw [AtomicT.wp_apply_eq, EIO.wp_apply_eq]
-  cases hxs : x r s with
-  | ok a u => exact hok a u hxs
-  | error e u => exact herr e u hxs
+      post eposts :=
+  Triple.atomicT fun r => Spec.call_EIO (x r) (fun b => post b r) eposts
 
 @[spec]
 public theorem Spec.atomically_BaseIO {α β : Type} (m : Std.Mutex α)
@@ -442,8 +225,7 @@ public theorem Spec.atomically_BaseIO {α β : Type} (m : Std.Mutex α)
   refine Triple.intro fun s hs => ?_
   rw [AtomicT.wp_apply_eq, BaseIO.wp_apply_eq] at hs
   rw [BaseIO.wp_apply_eq, Mutex.atomically_BaseIO_eq]
-  cases hbody : body (Mutex.ref m) (m.mutex.lock s).state with
-  | mk b u => rw [hbody] at hs; exact hs
+  exact hs
 
 @[spec]
 public theorem Spec.atomically_EIO {ε α β : Type} (m : Std.Mutex α)
@@ -519,7 +301,6 @@ public theorem Spec.mutex_new_EIO {ε α : Type} (a : α)
     Triple (liftM (Std.Mutex.new a) : EIO ε (Std.Mutex α))
       (fun s => ∀ m u, Std.Mutex.new a s = .mk m u → post m u)
       post eposts :=
-  Triple.intro fun s h => (Spec.monadLift_BaseIO_EIO (ε := ε) (Std.Mutex.new a) post eposts).le_wp s
-    ((Spec.mutex_new_BaseIO a post estack⟨⟩).le_wp s h)
+  Triple.of_BaseIO_lift _ (Spec.mutex_new_BaseIO a post estack⟨⟩)
 
 end Hydra.WP

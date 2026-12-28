@@ -46,7 +46,7 @@ public theorem recover_iff (authority : ReservedStore UInt64 UInt64 String Decis
     recover authority call s = .ok (.granted grant) t ↔
       ∃ assignment, authority.lookupGrantReceipt call.key call.operation call.request s =
           .ok (some (.recorded (.granted assignment))) t ∧
-        grant.handle = ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩ := by
+        grant.handle = call.handle assignment := by
   unfold recover; rw [EIO.bind_eq]
   cases authority.lookupGrantReceipt call.key call.operation call.request s with
   | error => simp

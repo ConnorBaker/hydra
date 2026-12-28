@@ -131,21 +131,21 @@ def main (args : List String) : IO Unit := do
   let some (j, next) := (← seen second other).winner | throw (IO.userError "missing second grant")
   check (j.val == 0 && next.held) "wrong second claimant"
   reject (g.visitPage 8)
-  check ((← sends.get) == #[dispatch next.row.call 0]) "failed hold hid its peer or crossed a route"
+  check ((← sends.get) == #[next.row.call.handle 0]) "failed hold hid its peer or crossed a route"
   gate.reopen 20 original
   sends.set #[]
   reject (g.visitPage 8)
   let all ← sends.get
-  check (all.size == 2 && all.contains (dispatch b 0) && all.contains (dispatch next.row.call 0))
+  check (all.size == 2 && all.contains (b.handle 0) && all.contains (next.row.call.handle 0))
     "shared held cursor omitted a winner"
 
   -- The endpoint is a fixture. The launch permission, actor, occurrence,
   -- grant and comparison all come from the protected writer.
   let worker ← Managed.reopen tx fleet 20
   let route := fleet.route 20
-  let h := dispatch b 0
+  let h := b.handle 0
   let occurrence : Agent.Recovery.ExecutionIdentity := ⟨"group", "held"⟩
-  let .acquired ← worker.claimAt route original h.key h.dispatch occurrence
+  let .acquired ← worker.claimAt route original h occurrence
     | throw (IO.userError "missing grouped launch permission")
   let serving ← IO.mkRef (original, occurrence)
   let answering := fun (id : UInt64) => {owner id with
@@ -153,8 +153,8 @@ def main (args : List String) : IO Unit := do
       check (row.call.request.claimant == id) "crossed claimant"
       if id == 20 then
         let (actor, identity) ← serving.get
-        let actual := dispatch row.call row.assignment
-        check (← worker.readLaunchableAt route actor actual.key actual.dispatch identity).isSome
+        let actual := row.call.handle row.assignment
+        check (← worker.readLaunchableAt route actor actual identity).isSome
           "unconfirmed held launch"
     transport := ⟨fun _ target command => do
       sends.modify (·.push target)
@@ -167,7 +167,7 @@ def main (args : List String) : IO Unit := do
   active.visitPage 8
   let actual ← sends.get
   check (actual.size == 4 && (actual.filter (· == h)).size == 2 &&
-    (actual.filter (· == dispatch next.row.call 0)).size == 2) "changed active dispatch"
+    (actual.filter (· == next.row.call.handle 0)).size == 2) "changed active dispatch"
   let checked := active.checkedOwner (answering 20)
   let client ← checked.connect pin win.row h
   sends.set #[]
@@ -194,14 +194,14 @@ def main (args : List String) : IO Unit := do
   let settleHeld (target : Agent.Control.DispatchHandle) (claimant : UInt64)
       (receipt := "ok".toUTF8) := do
     let w ← Managed.reopen tx fleet claimant
-    match ← w.journal.read target.key target.dispatch with
-    | .unrecorded => discard <| w.journal.retire target.key target.dispatch
+    match ← w.journal.read target with
+    | .unrecorded => discard <| w.journal.retire target
     | .claimed | .retiredClaimed =>
-      discard <| w.journal.retire target.key target.dispatch
+      discard <| w.journal.retire target
       let some m := w.journal.managed | throw (IO.userError "missing managed journal")
-      let some perm ← m.read target.key target.dispatch | throw (IO.userError "missing managed claim")
+      let some perm ← m.read target | throw (IO.userError "missing managed claim")
       if perm.quiescence.isNone then
-        check (← m.recordQuiet target.key target.dispatch ⟨perm.identity, "whole-action-joined"⟩)
+        check (← m.recordQuiet target ⟨perm.identity, "whole-action-joined"⟩)
           "failed to record quiescence"
     | _ => pure ()
     discard <| pool.store.resolve target.key claimant target.dispatch.assignment (.succeeded receipt)
@@ -216,7 +216,7 @@ def main (args : List String) : IO Unit := do
     check (decoded.index.val == expectedIdx && decoded.grant.row.assignment == 1 &&
       decoded.evidence == receipt) "wrong decoded assignment 1 result"
   settleHeld h 20
-  settleHeld (dispatch next.row.call 0) 19
+  settleHeld (next.row.call.handle 0) 19
   closeIdle 19
   closeIdle 20
 
@@ -255,7 +255,7 @@ def main (args : List String) : IO Unit := do
   sends.set #[]
   coldGroup.visitPage 8
   let woke ← sends.get
-  check (woke.size == 2 && woke.all (· == dispatch liveGrant 0))
+  check (woke.size == 2 && woke.all (· == liveGrant.handle 0))
     "partial wake-up did not visit solely the admitted worker"
 
   -- Item #3: Spot no-show -> unused retirement & On-Demand replanning (assignment 1)!
@@ -265,7 +265,7 @@ def main (args : List String) : IO Unit := do
   -- Release claimant 19's prior hold so On-Demand (claimant 19) has free capacity for fallback.
   let (odKey, odCall) :=
     if w3.row.call.request.claimant == 19 then (key3, w3.row.call) else (key4, w4.row.call)
-  settleHeld (dispatch odCall 0) 19
+  settleHeld (odCall.handle 0) 19
   closeIdle 19
   let openPool (who : UInt64) := do
     let p ← Managed.reopen tx fleet who
@@ -277,8 +277,8 @@ def main (args : List String) : IO Unit := do
   -- Late Spot Pod trying to claim retired-unused assignment 0 MUST be refused!
   gate.reopen 20 original
   let spotPool ← Managed.reopen tx fleet 20
-  let lateSpot ← spotPool.claimAt (fleet.route 20) original spotKey
-    ⟨spotWin.row.call.operation, 20, 0, spotWin.row.call.request.descriptor⟩ ⟨"group", "late-spot"⟩
+  let lateSpot ← spotPool.claimAt (fleet.route 20) original
+    ⟨spotKey, spotWin.row.call.operation, 20, 0, spotWin.row.call.request.descriptor⟩ ⟨"group", "late-spot"⟩
   check (lateSpot == .refused) s!"late Spot claim on retired-unused assignment 0 was not refused: {repr lateSpot}"
   -- Spot worker 20 is no longer charged (scaler can drain to 0), while On-Demand 19 IS charged!
   check (!(← gate.observe 20).charged && (← gate.observe 19).charged) "wrong charges after replan"
@@ -290,8 +290,8 @@ def main (args : List String) : IO Unit := do
     winGrant1.row.call.request.claimant == 19) "unexpected replacement observation"
   -- Claim assignment 1 on On-Demand 19, then verify replan refuses an already-claimed grant!
   let odPool ← Managed.reopen tx fleet 19
-  let h1 := dispatch winGrant1.row.call 1
-  let .acquired ← odPool.claimAt (fleet.route 19) original h1.key h1.dispatch ⟨"group", "od-repl"⟩
+  let h1 := winGrant1.row.call.handle 1
+  let .acquired ← odPool.claimAt (fleet.route 19) original h1 ⟨"group", "od-repl"⟩
     | throw (IO.userError "failed to claim replacement assignment 1")
   let claimedRes ← PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
     tx c fleet.wireHistory fleet.scope rule spotItem spotKey 19 (some 20) (fun _ => pure true) openPool
@@ -315,9 +315,9 @@ def main (args : List String) : IO Unit := do
   let some (w5i, w5) := (← seen5).winner | throw (IO.userError "missing fifth grant")
   check (w5i.val == 0 && w5.row.assignment == 0 && w5.held && w5.row.call.request.claimant == 19)
     "expected fifth grant on claimant 19"
-  let h5 := dispatch w5.row.call 0
+  let h5 := w5.row.call.handle 0
   let p19 ← Managed.reopen tx fleet 19
-  let .acquired ← p19.claimAt (fleet.route 19) vanishedPod h5.key h5.dispatch ⟨"group", "lost-pod-occ"⟩
+  let .acquired ← p19.claimAt (fleet.route 19) vanishedPod h5 ⟨"group", "lost-pod-occ"⟩
     | throw (IO.userError "vanishedPod failed to claim fifth grant")
   -- Close gate while vanishedPod still holds unquieted claim; freshPod MUST be blocked by activationGuard!
   reject (gate.reopen 19 freshPod)
@@ -347,9 +347,9 @@ def main (args : List String) : IO Unit := do
   let some (w5bi, w5b) := obs5.winner | throw (IO.userError "missing fallback winner for fifth")
   check (w5bi.val == 1 && w5b.row.assignment == 1 && w5b.held && w5b.row.call.request.claimant == 20)
     "unexpected fallback observation for fifth"
-  let h5b := dispatch w5b.row.call 1
+  let h5b := w5b.row.call.handle 1
   let p20 ← Managed.reopen tx fleet 20
-  let .acquired ← p20.claimAt (fleet.route 20) original h5b.key h5b.dispatch ⟨"group", "fallback-5"⟩
+  let .acquired ← p20.claimAt (fleet.route 20) original h5b ⟨"group", "fallback-5"⟩
     | throw (IO.userError "fallback 20 failed to claim assignment 1")
   verifySettled 20 h5b fifth key5 1 "lost-pod-recovered-assignment-1".toUTF8
   IO.println "Vanished claimed Pod retired with external quiescence, unblocked activationGuard, replanned assignment 1 onto fallback, and settled"
@@ -381,9 +381,9 @@ def main (args : List String) : IO Unit := do
   let l6Count ← tx s!"SELECT count(*) FROM hydra_resource_reserved.launches WHERE request_id = {key6.request} AND generation = {key6.generation}" true
   check (l6Count == "0") "fallbackOccupied unexpectedly wrote launches row"
   -- 2. Retiring when worker already claimed returns .claimed WITHOUT fencing launches.state.
-  let h6 := dispatch w6.row.call 0
+  let h6 := w6.row.call.handle 0
   let p6 ← Managed.reopen tx fleet c6
-  let .acquired ← p6.claimAt (fleet.route c6) original h6.key h6.dispatch ⟨"group", "h11-claim"⟩
+  let .acquired ← p6.claimAt (fleet.route c6) original h6 ⟨"group", "h11-claim"⟩
     | throw (IO.userError "failed to claim sixth grant")
   let claimedUnfenced ← PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
     tx c fleet.wireHistory fleet.scope rule sixth key6 c6 (some c7) (fun _ => pure true) openPool
@@ -393,14 +393,14 @@ def main (args : List String) : IO Unit := do
   check (l6State == "claimed") s!"retireAndReplanConditional fenced launch row to {l6State}"
   -- 3. Post-join state: retired-claimed + whole-action-joined + held = false + request pending.
   -- replanQuiesced grants replacement assignment 1 onto free fallback!
-  discard <| p6.journal.retire h6.key h6.dispatch
+  discard <| p6.journal.retire h6
   let some m6 := p6.journal.managed | throw (IO.userError "missing managed journal for h11")
-  let some perm6 ← m6.read h6.key h6.dispatch | throw (IO.userError "missing claim for h11")
-  check (← m6.recordQuiet h6.key h6.dispatch ⟨perm6.identity, "whole-action-joined"⟩)
+  let some perm6 ← m6.read h6 | throw (IO.userError "missing claim for h11")
+  check (← m6.recordQuiet h6 ⟨perm6.identity, "whole-action-joined"⟩)
     "failed to record whole-action-joined for h11"
   check (← p6.store.release h6.key 0) "failed to release quieted h11 slot"
   -- Free c7 first so fallback has capacity.
-  settleHeld (dispatch w7.row.call 0) c7
+  settleHeld (w7.row.call.handle 0) c7
   closeIdle c7
   gate.reopen c7 original
   let rqRes ← PostgresAdmission.ManagedWarm.Replan.replanQuiesced

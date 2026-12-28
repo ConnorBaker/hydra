@@ -11,6 +11,8 @@ import HydraFoundation.Distinct
 /-! Run a fixed partition from a retained web trigger. The named positives
 of that trigger determine which work can enter realization. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 public section
 
 namespace Hydra.Web.Jobsets.Sharded
@@ -70,9 +72,9 @@ After a move, check the original grant when reserved and only probe the journal.
 The original opening action may issue Start and is confined to the old address. -/
 def openJournal (moved : Bool) (request : Profiles.Request) (expected source : ByteArray)
     (reader : Journal.Reader ByteArray ByteArray ByteArray) (checkOpen : IO Unit)
-    (original : IO (Except Grpc.Start.Error Profiles.Opening))
+    (original : IO (Except CallError Profiles.Opening))
     (supplied : Profiles.Request) (binding : ByteArray) :
-    IO (Except Grpc.Start.Error Profiles.Opening) := ExceptT.run do
+    IO (Except CallError Profiles.Opening) := ExceptT.run do
   unless supplied == request && binding == expected do
     throw (.invalidRequest "the shard opening differs from its retained attempt")
   if !moved then return ← ExceptT.mk original
@@ -139,7 +141,7 @@ private def validateReplacements (run : DurableReceipt) (live : Option ShardConf
 private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Option ShardConfig.Plan)
     (geometry : ShardPlanner.Geometry) (operation : ByteArray) (pool : Option EvaluationAdmission.Pool)
     (reconstructionBytes : Nat) (requests : Array ShardConfig.Reassignment) (identity : JournalBinding.Identity) :
-    IO (Option (ParallelEvaluation.Calls Grpc.Start.Error)) := OptionT.run do
+    IO (Option (ParallelEvaluation.Calls CallError)) := OptionT.run do
   let input := inputFor run plan
   let (index, worker, attempt) ← OptionT.mk (pure (geometry.chunks.findSome? (fun chunk => do
     let original ← plan.workers[chunk.val]?
@@ -191,7 +193,7 @@ private def manifestFor (run : DurableReceipt) : Except String IetsCoverage.Mani
 private def configuration (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool := none)
     (replayBudget : Option Nat := none) (live : Option ShardConfig.Plan := none)
     (reconstructionBytes : Nat := Grpc.maxReportBytes) (requests : Array ShardConfig.Reassignment := #[]) :
-    IO (IetsRun.Config Grpc.Start.Error) := do
+    IO (IetsRun.Config CallError) := do
   let some plan := run.binding.producer.shards | throw (IO.userError "run has no retained shard plan")
   let some operation := run.binding.producer.operation
     | throw (IO.userError "run has no retained shard operation identity")
@@ -226,7 +228,7 @@ private def openRun (sqlite database : System.FilePath) (realizations : Material
     (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool := none)
     (replayBudget : Option Nat := none) (live : Option ShardConfig.Plan := none)
     (reconstructionBytes : Nat := Grpc.maxReportBytes) (requests : Array ShardConfig.Reassignment := #[]) :
-    IO (IetsRun.Service Grpc.Start.Error) := do
+    IO (IetsRun.Service CallError) := do
   let config ← configuration run pool replayBudget live reconstructionBytes requests
   IetsRun.openSQLite sqlite database config realizations
 
@@ -252,7 +254,7 @@ private def assignedResult (msg : String) :
 
 -- The commissioning address is part of the operation. A replay with a
 -- different address cannot turn a relocation into permission to start there.
-private def reassign (service : IetsRun.Service Grpc.Start.Error)
+private def reassign (service : IetsRun.Service CallError)
     (chunk : Fin service.config.geometry.count) (request : ShardConfig.Reassignment) :
     IO SQLite.Assignment := do
   let config := service.config
@@ -272,7 +274,7 @@ private def reassign (service : IetsRun.Service Grpc.Start.Error)
   assignedResult "the replacement shard assignment could not be confirmed"
     (← Replacement.claim service operation id request.expectedEpoch ⟨target.authority, target.originStore, target.profile⟩)
 
-private def provision (service : IetsRun.Service Grpc.Start.Error) (run : DurableReceipt)
+private def provision (service : IetsRun.Service CallError) (run : DurableReceipt)
     (requests : Array ShardConfig.Reassignment) :
     IO (Array SQLite.Assignment) := do
   let some plan := run.binding.producer.shards | throw (IO.userError "run has no retained shard plan")
@@ -297,7 +299,7 @@ private def dispatch (deliver : IntentSink) (materialized : Materialize.Material
     | .error cause => registrationError := some cause
   if let some cause := registrationError then throw cause
 
-private def terminalEntry (service : IetsRun.Service Grpc.Start.Error) (assignments : Array SQLite.Assignment)
+private def terminalEntry (service : IetsRun.Service CallError) (assignments : Array SQLite.Assignment)
     (origin : ParallelEvaluation.Attribution) (failed : Bool) : IO Unit := do
   let config := service.config
   let occurrence := toString origin.chunk

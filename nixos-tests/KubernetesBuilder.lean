@@ -5,6 +5,7 @@ import HydraTransport.Grpc.Connection
 
 namespace HydraKubernetesBuilderTest
 
+open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra Agent.Grpc Completion

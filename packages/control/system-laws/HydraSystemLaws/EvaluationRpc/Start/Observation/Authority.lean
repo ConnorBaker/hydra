@@ -8,6 +8,8 @@ import all HydraEvaluationRpc.Grpc.Start.Client
 /-! Authority-qualified `StartAtAuthority` transport observation laws,
 specialized from `Observation.Core`. -/
 
+open Hydra.Transport.Grpc (CallError)
+
 namespace Hydra.Evaluator.Grpc.Start.Authority
 
 open Hydra.Protocol Hydra.Evaluator.JournalAuthority
@@ -121,7 +123,7 @@ public theorem decoded {request : Prelaunch.Request} (ok : decodeReply id reques
     all_goals try contradiction
     rw [(Wire.checked_value ok).2]; exact beq_iff_eq.mp (by assumption)
 
-open Hydra.Transport.Proto.ProtoSchema in
+open Hydra.Transport.Proto Hydra.Transport.Proto.ProtoSchema in
 private theorem last (answer : Admission) (name request) :
     (encodeReply name request answer).data.back? = some (match answer with | .admitted => 1 | .existing => 2) := by
   have push (n : UInt32) (small : n.toUInt64 < 128) (x : ByteArray) :
@@ -131,7 +133,7 @@ private theorem last (answer : Admission) (name request) :
     simp [encodeReply, StartAtAuthorityReply.encode, MessageIso.encode,
       StartAtAuthorityReply.iso, StartAtAuthorityReply.schema,
       encodeSchema, encodeSchemaAux, encodeField, shouldEmit,
-      ScalarKind.isDefault, ScalarKind.encodeOne, push]
+      Strict.FieldKind.isDefault, Strict.FieldKind.encodeOne, push]
 
 private theorem unique {a b : Admission} {name request}
     (same : encodeReply name request a = encodeReply name request b) : a = b := by
@@ -165,7 +167,7 @@ private theorem missing {status : _root_.Grpc.Status}
 /-- Match admissions to the worker and expose the transport observation for
 status replies and failed attempts. -/
 public def Result (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
-    (s t : World) : Except Error (Receipt id Admission) → Prop
+    (s t : World) : Except CallError (Receipt id Admission) → Prop
   | .ok r => Delivered i server id q endpoint s t → server = id ∧ i.applied q (.ok r.value)
   | .error (.status status) => Core.Received endpoint (fun d => receive endpoint d (encode id (identity q)))
       maxAuthorityReplyBytes (decodeReply id (identity q)) s t (.error (.status status))
@@ -233,20 +235,18 @@ private theorem refusal_call {status : _root_.Grpc.Status}
 /-- Refusal trace projected onto the caller and evaluator. -/
 public def RefusalTrace (i : Invocation) (q : Submission) (entry : Entry) (reason : EvaluationStart.Refusal) :=
   Core.Exchange i q entry entry (.refused reason) ∧
-    (EvaluationStart.caller q.logical (i.heard q entry entry)).MTr .ready
-      [.submit q.logical, .response (.refused reason)] (.refused reason)
+    (AuthorityCall.caller q.logical (i.heard q entry entry) EvaluationStart.retryable).MTr .ready
+      [.call q.logical, .response q.logical (.refused reason)] (.answered (.refused reason))
 
 private theorem refusal_trace {reason : EvaluationStart.Refusal}
     (heard : i.heard q prior prior q.logical (.refused reason)) : RefusalTrace i q prior reason :=
-  ⟨EvaluationStart.exchange_trace _ _ _ _ heard, .stepL ⟨.request, rfl⟩ (.stepL ⟨.refused reason heard, rfl⟩ .refl)⟩
+  ⟨AuthorityCall.service_trace heard (.request q.logical), AuthorityCall.response_trace heard⟩
 
 private theorem refused {status : _root_.Grpc.Status}
     (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.error (.status status)) t)
     (absent : status.code = .notFound) (paired : StatusDelivered i server id q endpoint s t) :
     server = id ∧ (i.worker.profileBinding? q.request.profile).toOption.join = none ∧
-    i.initial = i.final ∧ ∀ initial, Core.Exchange i q initial initial (.refused .unknownProfile) ∧
-      (EvaluationStart.caller q.logical (i.heard q initial initial)).MTr .ready
-        [.submit q.logical, .response (.refused .unknownProfile)] (.refused .unknownProfile) := by
+    i.initial = i.final ∧ ∀ initial, RefusalTrace i q initial .unknownProfile := by
   obtain ⟨codec, _, _, call, same⟩ := refusal_call run paired
   obtain ⟨matched, unavailable, unchanged⟩ := missing codec call (same.trans absent)
   exact ⟨matched, unavailable, unchanged, fun _ => refusal_trace (Core.unknownProfile_heard unavailable)⟩
@@ -318,7 +318,7 @@ public theorem accepted
   obtain ⟨same, effect⟩ := (attributed (i := i) (server := server) run) paired
   exact ⟨same, Invocation.exchange effect faithful⟩
 
-open AsyncEvaluationStart (transport Envelope)
+open AsyncEvaluationStart (dispatch Envelope)
 
 /-- Qualified retry across endpoints. -/
 public theorem retry {old : Endpoint} {x y : World} {cause : IO.Error} {first : Invocation}
@@ -334,7 +334,7 @@ public theorem retry {old : Endpoint} {x y : World} {cause : IO.Error} {first : 
     original = id ∧ server = id ∧
     (∃ a, first.applied q (.ok a) ∧ (Hydra.Evaluation.Prelaunch.begin initial q.source).1 = Profiles.Service.decision a) ∧
     receipt.value = .existing ∧
-    (transport q.logical (Core.retryObservation i q prior)).MTr .ready
+    (dispatch.transport q.logical (Core.retryObservation i q prior)).MTr .ready
       [.submit 0, .cut 0, .submit 1, .confirm (Envelope.forStart q.logical 1 .existing)] (.complete 1 .existing) := by
   have codec := (submission_codec run).resolve_right (by rintro ⟨_, h⟩; cases h)
   obtain ⟨oldId, a, applied, _⟩ := issued codec hidden

@@ -219,31 +219,17 @@ public theorem scopedEntries_scan {rows : TableRows} {table : String → Raw} (s
 
 namespace RawSql
 
-/-- Shared write-result tag decoder for SQL notification adapters. -/
-@[expose] public def decodeTag (invalid : IO.Error) : String → IO WriteResult
-  | "recorded" => pure .recorded | "replayed" => pure .replayed
-  | "conflict" => pure .conflict | "unknown" => pure .unknown
-  | _ => throw invalid
+/-- Every canonical SQL tag decodes without changing world state. -/
+public theorem decodeTag_ok {invalid : IO.Error} (result : WriteResult) :
+    decodeTag invalid (encodeTag result) = pure result := by
+  cases result <;> rfl
 
-/-- Shared write-result tag encoder for SQL notification adapters. -/
-@[expose] public def encodeTag : WriteResult → String
-  | .recorded => "recorded" | .replayed => "replayed"
-  | .conflict => "conflict" | .unknown => "unknown"
-
-/-- Every canonical SQL tag decodes to its corresponding `WriteResult` without changing world state. -/
-public theorem decodeTag_ok {tag : WriteResult → String} {invalid : IO.Error}
-    (htag : ∀ r, tag r = encodeTag r)
-    (w : World) (result : WriteResult) : decodeTag invalid (tag result) w = .ok result w := by
-  rw [htag]; cases result <;> exact EIO.pure_eq _ _
-
-/-- Shared proof that an adapter's 4-tag decoder equals `RawSql.decodeTag`. -/
-public theorem decodeTag_eq {invalid : IO.Error} {dec : String → IO WriteResult}
-    (h : ∀ a, dec a = match a with
-      | "recorded" => pure .recorded | "replayed" => pure .replayed
-      | "conflict" => pure .conflict | "unknown" => pure .unknown
-      | _ => throw invalid) :
-    dec = decodeTag invalid := by
-  funext a; rw [h]; unfold decodeTag; split <;> rfl
+/-- A batch of canonical replies preserves order, multiplicity and cardinality. -/
+public theorem decodeBatch_ok (invalid : IO.Error) (results : Array WriteResult) :
+    decodeBatch invalid results.size (results.map encodeTag).toList = pure results := by
+  simp only [decodeBatch, Array.length_toList, Array.size_map, beq_self_eq_true, ↓reduceIte,
+    Array.toArray_toList, Array.mapM_map, Function.comp_def, decodeTag_ok]
+  exact (Array.mapM_pure (f := id) (xs := results)).trans (congrArg pure (Array.map_id results))
 
 /-- Shared single-snapshot pending-inventory framing contract parameterized by the read predicate. -/
 public def PendingFrameOf (separator scope : String) (raw : Raw) (read : String → Prop) : Prop :=
@@ -256,9 +242,7 @@ public def PendingFrameOf (separator scope : String) (raw : Raw) (read : String 
       [r.id, r.binding.destination, r.binding.payload]) (selected (scopedEntries entries scope)) lines
 
 /-- Shared raw-SQL codecs and representation invariant for both SQLite and PostgreSQL. -/
-public structure JournalSpec {I D P R : Type}
-    [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-    [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+public structure JournalSpec
     (raw : Raw) (state : State I D P R) : Prop where
   rep : Represents raw state
   key : Canonical I
@@ -267,62 +251,46 @@ public structure JournalSpec {I D P R : Type}
   evidence : Canonical R
 
 /-- Parameterized conditional-write contract for any SQL notification adapter. -/
-public structure RecordSpec {I D P R : Type}
-    [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-    [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+public structure RecordSpec
     (raw after : Raw) (state : State I D P R)
     (row : Occurrence I D P) (op : IO String) (s t : World) : Prop extends JournalSpec raw state where
   effect : after = (raw.record (encodeRow row).id (encodeRow row).binding).2
   run : op s = .ok (encodeTag (raw.record (encodeRow row).id (encodeRow row).binding).1) t
 
 /-- Parameterized lost-reply conditional-record contract. -/
-public structure LostRecordSpec {I D P R : Type}
-    [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-    [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+public structure LostRecordSpec
     (raw after : Raw) (state : State I D P R)
     (row : Occurrence I D P) (op : IO String) (cause : IO.Error) (s t : World) : Prop extends JournalSpec raw state where
   effect : after = (raw.record (encodeRow row).id (encodeRow row).binding).2
   run : op s = .error cause t
 
 /-- Parameterized conditional-acknowledge contract. -/
-public structure AcknowledgeSpec {I D P R : Type}
-    [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-    [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+public structure AcknowledgeSpec
     (raw after : Raw) (state : State I D P R)
     (row : Occurrence I D P) (receipt : R) (op : IO String) (s t : World) : Prop extends JournalSpec raw state where
   effect : after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2
   run : op s = .ok (encodeTag (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).1) t
 
 /-- Parameterized lost-reply conditional-acknowledge contract. -/
-public structure LostAcknowledgeSpec {I D P R : Type}
-    [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-    [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+public structure LostAcknowledgeSpec
     (raw after : Raw) (state : State I D P R)
     (row : Occurrence I D P) (receipt : R) (op : IO String) (cause : IO.Error) (s t : World) : Prop extends JournalSpec raw state where
   effect : after = (raw.acknowledge (encodeRow row).id (encodeRow row).binding (encode receipt)).2
   run : op s = .error cause t
 
 /-- Parameterized single-key lookup contract. -/
-public structure LookupSpec {I D P R : Type}
-    [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-    [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+public structure LookupSpec
     (raw : Raw) (state : State I D P R) (id : I) (query : IO String) (s t : World) : Prop extends JournalSpec raw state where
   run : ∃ answer, LookupAnswer (raw (encode id)) answer ∧ query s = .ok answer t
 
 /-- Parameterized pending-inventory scan contract. -/
-public structure PendingSpec {I D P R : Type}
-    [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-    [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+public structure PendingSpec
     (separator scope : String) (raw : Raw) (state : State I D P R)
     (query : IO String) (s t : World) : Prop extends JournalSpec raw state where
   run : PendingFrameOf separator scope raw (fun answer => query s = .ok answer t)
 
 section
-variable {I D P R : Type}
-  [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-  [ToJson P] [FromJson P] [ToJson R] [FromJson R]
-  {raw after : Raw} {state : State I D P R}
-  {row : Occurrence I D P} {receipt : R} {s t : World}
+variable {after : Raw} {row : Occurrence I D P} {receipt : R} {s t : World}
 
 /-- Generic lookup soundness shared by SQLite and PostgreSQL notification stores. -/
 public theorem LookupSpec.result {id : I} {query : IO String} {action : IO (Option (Entry D P R))}
@@ -355,10 +323,6 @@ public theorem lost_result {action : IO WriteResult} {op : IO String}
     (haction : action = (op >>= decode)) (run : op s = .error cause t) :
     action s = .error cause t := haction ▸ EIO.bind_of_error _ run
 
-private theorem decodeTag_encodeTag_ok {invalid : IO.Error} (w : World) (result : WriteResult) :
-    decodeTag invalid (encodeTag result) w = .ok result w :=
-  decodeTag_ok (fun _ => rfl) w result
-
 variable [DecidableEq I] [DecidableEq D] [DecidableEq P]
 
 /-- Interpret a durable record cut independently of reply delivery. -/
@@ -378,7 +342,7 @@ public theorem RecordSpec.result {invalid : IO.Error} {op : IO String} {action :
     (h : RecordSpec raw after state row op s t)
     (haction : action = (op >>= decodeTag invalid)) :
     action s = .ok (state.record row.id row.binding).1 t := by
-  rw [haction, ← (h.rep.record h.key h.dest h.payload row).1, EIO.bind_of_ok _ h.run, decodeTag_encodeTag_ok]
+  rw [haction, ← (h.rep.record h.key h.dest h.payload row).1, EIO.bind_of_ok _ h.run, decodeTag_ok, EIO.pure_eq]
 
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] in
 /-- Propagate a transport error on a record operation. -/
@@ -406,7 +370,7 @@ public theorem AcknowledgeSpec.result {invalid : IO.Error} {op : IO String} {act
     (h : AcknowledgeSpec raw after state row receipt op s t)
     (haction : action = (op >>= decodeTag invalid)) :
     action s = .ok (state.acknowledge row.id row.binding receipt).1 t := by
-  rw [haction, ← (h.rep.acknowledge h.key h.dest h.payload h.evidence row receipt).1, EIO.bind_of_ok _ h.run, decodeTag_encodeTag_ok]
+  rw [haction, ← (h.rep.acknowledge h.key h.dest h.payload h.evidence row receipt).1, EIO.bind_of_ok _ h.run, decodeTag_ok, EIO.pure_eq]
 
 omit [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R] in
 /-- Propagate a transport error on an acknowledge operation. -/
@@ -423,32 +387,66 @@ public structure Ops (I D P R : Type) where
   invalid : IO.Error
   recordOp : Occurrence I D P → IO String
   acknowledgeOp : Occurrence I D P → R → IO String
+  recordBatchOp : Array (Occurrence I D P) → IO (List String)
+  acknowledgeBatchOp : Array (Occurrence I D P × R) → IO (List String)
   lookupOp : I → IO String
   pendingOp : IO String
 
-/-- Soundness witness tying a backend `Store` to its raw `IO String` SQL operations
+/-- The raw calls on canonical rows, without the runtime round-trip checks. -/
+public def Backend.ops (sql : Backend) : Ops I D P R where
+  separator := sql.separator
+  invalid := sql.invalid
+  recordOp row := sql.write (encodeRow row) none
+  acknowledgeOp row receipt := sql.write (encodeRow row) (some (encode receipt))
+  recordBatchOp rows := sql.runBatch (rows.map fun row => (encodeRow row, none))
+  acknowledgeBatchOp rows := sql.runBatch (rows.map fun pair => (encodeRow pair.1, some (encode pair.2)))
+  lookupOp id := sql.lookup (encode id)
+  pendingOp := sql.pending
+
+/-- Soundness witness tying a backend `Store` to its raw SQL operations
 under canonical codecs (`JournalSpec`). -/
-public structure Refines {I D P R : Type}
-    [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-    [ToJson P] [FromJson P] [ToJson R] [FromJson R]
+public structure Refines
     [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
     (store : Store I D P R) (ops : Ops I D P R) : Prop where
   record_eq : ∀ {raw : Raw} {state : State I D P R}, JournalSpec raw state → ∀ row,
     store.record row = (ops.recordOp row >>= decodeTag ops.invalid)
   acknowledge_eq : ∀ {raw : Raw} {state : State I D P R}, JournalSpec raw state → ∀ row receipt,
     store.acknowledge row receipt = (ops.acknowledgeOp row receipt >>= decodeTag ops.invalid)
+  recordBatch_eq : ∀ {raw : Raw} {state : State I D P R}, JournalSpec raw state →
+    store.recordBatch? = some fun rows => ops.recordBatchOp rows >>= decodeBatch ops.invalid rows.size
+  acknowledgeBatch_eq : ∀ {raw : Raw} {state : State I D P R}, JournalSpec raw state →
+    store.acknowledgeBatch? = some fun rows => ops.acknowledgeBatchOp rows >>= decodeBatch ops.invalid rows.size
   lookup_eq : ∀ {raw : Raw} {state : State I D P R}, JournalSpec raw state → ∀ id,
     store.lookup id = (ops.lookupOp id >>= JournalJson.lookup ops.invalid)
   pending_eq : store.pending = (ops.pendingOp >>= JournalJson.pending ops.invalid ops.separator)
 
 section
-variable {I D P R : Type}
-  [ToJson I] [FromJson I] [ToJson D] [FromJson D]
-  [ToJson P] [FromJson P] [ToJson R] [FromJson R]
-  [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
-  {store : Store I D P R} {ops : Ops I D P R}
-  {raw after : Raw} {state : State I D P R}
+variable [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
+  {store : Store I D P R} {ops : Ops I D P R} {after : Raw}
   {row : Occurrence I D P} {receipt : R} {id : I} {cause : IO.Error} {s t : World}
+
+private theorem encodeLiteral_ok {α : Type} [DecidableEq α] [ToJson α] [FromJson α]
+    (valid : Canonical α) (sql : Backend) (value : α) : encodeLiteral sql value = pure (encode value) := by
+  simp [encodeLiteral, valid value sql.invalid]
+
+omit [DecidableEq R] in
+private theorem checkedRow_ok (j : JournalSpec raw state) (sql : Backend) (row : Occurrence I D P) :
+    checkedRow sql row = pure (encodeRow row) := by
+  simp only [checkedRow, encodeLiteral_ok j.key, encodeLiteral_ok j.dest, encodeLiteral_ok j.payload,
+    pure_bind, encodeRow, encodeBinding]
+
+/-- The checked store makes exactly the canonical raw calls, including one
+ordered backend call for each nonempty batch, not a loop of single writes. -/
+public theorem storeOf_refines (sql : Backend) :
+    Refines (storeOf sql : Store I D P R) sql.ops where
+  record_eq j row := by simp only [storeOf, Backend.ops, checkedRow_ok j, pure_bind]
+  acknowledge_eq j row receipt := by
+    simp only [storeOf, Backend.ops, checkedRow_ok j, encodeLiteral_ok j.evidence, pure_bind]
+  recordBatch_eq j := by simp only [storeOf, Backend.ops, checkedRow_ok j, pure_bind, Array.mapM_pure]
+  acknowledgeBatch_eq j := by
+    simp only [storeOf, Backend.ops, checkedRow_ok j, encodeLiteral_ok j.evidence, pure_bind, Array.mapM_pure]
+  lookup_eq j id := by simp only [storeOf, Backend.ops, encodeLiteral_ok j.key, pure_bind]
+  pending_eq := rfl
 
 public theorem RecordSpec.result_of (hr : Refines store ops)
     (h : RecordSpec raw after state row (ops.recordOp row) s t) :

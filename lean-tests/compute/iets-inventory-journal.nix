@@ -19,7 +19,7 @@ pkgs.runCommand "hydra-iets-inventory-journal" { } ''
   check_lean ${./IetsInventory.lean} "$observations"
   check_lean ${./IetsInventoryJournal.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$TMPDIR/inventory.sqlite3" "$observations"
-  IETS_OFFLINE=1 IETS_CACHE=false IETS_PROGRESS=false \
+  NIX_REMOTE="local?root=$TMPDIR/stock" IETS_OFFLINE=1 IETS_CACHE=false IETS_PROGRESS=false \
     XDG_CONFIG_HOME="$TMPDIR/no-config" NIX_CONF_DIR="$TMPDIR/no-config" \
     NIX_USER_CONF_FILES= XDG_CACHE_HOME="$TMPDIR" \
     NIX_CONFIG="restrict-eval = true

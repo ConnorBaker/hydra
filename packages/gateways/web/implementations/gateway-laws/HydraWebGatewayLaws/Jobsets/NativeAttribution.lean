@@ -61,7 +61,7 @@ public structure Sample where
   ordinal : Nat
   evidence : ByteArray
   prior : Option Nat
-  handle : NativeResult.Dispatch
+  handle : Control.DispatchHandle
   bytes : ByteArray
   receipt : NativeResult.Receipt handle
 
@@ -76,10 +76,10 @@ public structure Seen (a : Allocation) (s : Cut) (x : Sample) : Prop where
   registered : (AllocationHistory.recover a s.calls).history x.address = some x.run
   evaluator : s.evaluations.records (x.attemptKey, 0) = some ⟨x.evaluation, .granted x.assignment⟩
   selection : s.intents.bindings x.origin = some ⟨x.ordinal, x.evidence, x.handle.key⟩
-  granted : s.worker.authority.records (x.handle.key, x.handle.dispatch.operation) =
+  granted : s.worker.records (x.handle.key, x.handle.dispatch.operation) =
     some ⟨⟨x.handle.dispatch.claimant, x.prior, x.handle.dispatch.descriptor⟩,
       .granted x.handle.dispatch.assignment⟩
-  winner : s.worker.authority.authority x.handle.key = .terminal x.handle.dispatch.assignment .succeeded
+  winner : (s.worker.map Evidenced.Decision.status).authority x.handle.key = .terminal x.handle.dispatch.assignment .succeeded
   terminal : s.worker.read x.handle.key = .terminal (.succeeded x.bytes)
   decoded : NativeResult.read x.handle x.bytes = some x.receipt
   descriptor : ∃ expected, LaunchDescriptor.decode x.handle.dispatch.descriptor = .ok expected ∧
@@ -92,7 +92,7 @@ public structure Extends (upper : Nat) (s t : Cut) : Prop where
   trigger : s.calls <+: t.calls
   evaluation : Relation.ReflTransGen GrantRecovery.State.Step s.evaluations t.evaluations
   selections : Relation.ReflTransGen (updates upper) s.intents t.intents
-  completion : Relation.ReflTransGen ExecutionAuthority.CompletionHistory.Step s.worker t.worker
+  completion : Relation.ReflTransGen GrantRecovery.State.Step s.worker t.worker
 
 private theorem kept {upper : Nat} {s t : Registry} {origin binding}
     (suffix : Relation.ReflTransGen (updates upper) s t) (valid : s.Valid)
@@ -117,31 +117,17 @@ variable {a : Allocation} {s t : Cut} {x y : Sample} {upper : Nat}
 public theorem Seen.output (seen : Seen a s x) : x.receipt.result.outputName = x.output := by
   obtain ⟨expected, decoded, name⟩ := seen.descriptor; exact (x.receipt.known_output decoded).2.1.trans name
 
-private theorem projected {u v : Ledger}
-    (steps : Relation.ReflTransGen ExecutionAuthority.CompletionHistory.Step u v) :
-    Relation.ReflTransGen GrantRecovery.State.Step u.authority v.authority := by
-  induction steps with
-  | refl => exact .refl
-  | @tail w _ _ step ih =>
-    cases step with
-    | reserve k => rw [w.authority_reserve k]; exact ih.tail (.reserve _ k)
-    | grant k op req =>
-      have h := congrArg Prod.snd (w.authority_grant k op req)
-      rw [show (w.grant k op req).2.authority = (w.authority.grant k op req).2 by simpa [Prod.map] using h]
-      exact ih.tail (.grant _ k op req)
-    | resolve k c n decision => rw [Evidenced.State.resolve_forget]; exact ih.tail (.resolve _ k c n decision.status)
-
 /-- Every historical observation survives, including the winning assignment.
 No successful second read or continued physical availability is required. -/
 public theorem Seen.retained (seen : Seen a s x) (steps : Extends upper s t) (valid : s.intents.Valid) :
     Seen a t x := by
-  have suffix := projected steps.completion
+  have suffix := GrantRecovery.State.map_steps Evidenced.Decision.status steps.completion
   exact ⟨AllocationHistory.persists steps.trigger seen.registered,
     GrantRecovery.State.records_survive_steps steps.evaluation seen.evaluator,
     (kept steps.selections valid seen.selection).2,
     GrantRecovery.State.records_survive_steps suffix seen.granted,
-    (ExecutionAuthority.Worker.Report.keep seen.winner suffix).1,
-    ExecutionAuthority.CompletionHistory.retained steps.completion seen.terminal,
+    (GrantRecovery.State.terminal_and_latest seen.winner suffix).1,
+    GrantRecovery.State.retained steps.completion seen.terminal,
     seen.decoded, seen.descriptor⟩
 
 /-- Repeating a scoped trigger and selection fixes the original registration,
@@ -155,7 +141,7 @@ public theorem recovered (first : Seen a s x) (second : Seen a t y) (steps : Ext
   simp only [Semantics.WithReceipts.Record.mk.injEq, GrantRecovery.Receipt.granted.injEq] at eq
   have bound := Option.some.inj (((by simp only [Sample.origin, run, same.2.1, same.2.2] : x.origin = y.origin) ▸ preserved.selection).symm.trans second.selection)
   simp only [Realization.Registration.Binding.mk.injEq] at bound
-  have bytes := Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj ((bound.2.2 ▸ preserved.terminal).symm.trans second.terminal))
+  have bytes := Evidenced.Decision.succeeded.inj (Observation.terminal.inj ((bound.2.2 ▸ preserved.terminal).symm.trans second.terminal))
   have matchResult := Hydra.Agent.Grpc.Completion.read_unique (bytes ▸ first.decoded) second.decoded
   have prior := Option.some.inj ((matchResult.1 ▸ preserved.granted).symm.trans second.granted)
   simp only [Semantics.WithReceipts.Record.mk.injEq, GrantRecovery.Request.mk.injEq, true_and, and_true] at prior
@@ -299,8 +285,9 @@ public def Positive (run : DurableReceipt) (row : Row) (item : Intent) : Prop :=
     item = ⟨⟨run.attempt, row.report.1.name, rule.output⟩, row.ordinal, WorkEvidence.encode job.drvPath job.outputs⟩
 
 private theorem offered {table next : Table} {row : Row} {item : Intent} {citation : Option Citation}
-    (accepted : Core.selectRow observeJob r.attempt table ⟨row.ordinal, interpret row.report⟩ = .ok (next, citation))
-    (member : item ∈ Runtime.requests (select r) evidence citation) : Positive r row item := by
+    (accepted : Core.selectRow observeJob r.attempt table ⟨row.ordinal, interpret row.report⟩ = (next, .ok citation))
+    (member : item ∈ Runtime.requests (select r) evidence citation) :
+    Positive r row item ∧ table.reports[row.report.1.name]? = none := by
   cases citation with
   | none => contradiction
   | some c =>
@@ -309,33 +296,8 @@ private theorem offered {table next : Table} {row : Row} {item : Intent} {citati
     obtain ⟨mem, agrees⟩ := Array.mem_filter.mp valid
     simp only [Bool.and_eq_true, beq_iff_eq, Array.contains_iff_mem, Array.mem_map] at agrees
     obtain ⟨name, ⟨out, path⟩, declared, eq⟩ := agrees; cases (eq : out = rule.output)
-    unfold Core.selectRow at accepted; dsimp only [interpret] at accepted; split at accepted
-    · cases result : row.report.1.result <;> rw [result] at accepted <;> cases accepted
-      exact ⟨_, rule, path, result, mem, name, declared, rfl⟩
-    · cases accepted
-    · split at accepted <;> try contradiction
-      split at accepted <;> cases accepted
-    · contradiction
-
-private theorem selectRow_kept {before next : Table} {row : Row} {citation : Option Citation}
-    (step : Core.selectRow observeJob r.attempt before ⟨row.ordinal, interpret row.report⟩ = .ok (next, citation)) :
-    next.source = before.source ∧
-    (∀ (n : List String) a, before.reports[n]? = some a → next.reports[n]? = some a) ∧
-    (citation ≠ none → next.reports[row.report.1.name]? = some row.report.1.result) := by
-  cases phase : before.phase with
-  | sealed => simp [Core.selectRow, Ingestion.ReportTable.offer, phase, Evaluation.Phase.offerDisposition] at step
-  | «open» =>
-    cases prior : before.reports[row.report.1.name]? with
-    | none =>
-      simp [Core.selectRow, interpret, Ingestion.ReportTable.offer, phase, prior, Evaluation.Phase.offerDisposition] at step
-      rw [← step.1]; exact ⟨rfl, fun n a found => by
-        simp [Std.HashMap.getElem?_insert, show row.report.1.name ≠ n from fun h => by rw [← h, prior] at found; contradiction, found], by simp⟩
-    | some old =>
-      have : before = next ∧ citation = none := by
-        cases old <;> cases e : row.report.1.result <;>
-          simp [Core.selectRow, interpret, Ingestion.ReportTable.offer, phase, prior,
-            Evaluation.Phase.offerDisposition, e] at step <;> split_ifs at step <;> simp_all
-      simp [← this.1, this.2]
+    obtain ⟨_, fresh, job, result, rfl⟩ := Runtime.selectRow_cited_iff.mp ⟨next, accepted⟩
+    exact ⟨⟨job, rule, path, result, mem, name, declared, rfl⟩, fresh⟩
 
 private theorem from_rows {before after : Table × List Intent} {rows : List Row}
     (fold : rows.foldlM (Runtime.appendRow interpret observeJob r.attempt (select r) evidence) before = some after) :
@@ -346,17 +308,19 @@ private theorem from_rows {before after : Table × List Intent} {rows : List Row
   induction rows generalizing before with
   | nil => cases fold; simp
   | cons row rows ih =>
-    rw [List.foldlM_cons] at fold; unfold Runtime.appendRow at fold
-    cases step : Core.selectRow observeJob r.attempt before.1 ⟨row.ordinal, interpret row.report⟩ with
-    | error => rw [step] at fold; cases fold
-    | ok pair =>
-      rw [step] at fold; obtain ⟨source, retain, here⟩ := selectRow_kept step
-      obtain ⟨same, later, selected⟩ := ih (before := (pair.1, before.2 ++ Runtime.requests (select r) evidence pair.2)) fold
-      refine ⟨same.trans source, fun n a found => later n a (retain n a found), fun item mem => ?_⟩
-      exact (selected item mem).elim
-        (fun old => (List.mem_append.mp old).elim .inl fun fresh =>
-          .inr ⟨row, .head _, offered step fresh, later _ _ (here fun eq => by rw [eq] at fresh; contradiction)⟩)
-        (fun ⟨other, there, pos⟩ => .inr ⟨other, .tail _ there, pos⟩)
+    rw [List.foldlM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at fold
+    obtain ⟨middle, one, tail⟩ := fold
+    obtain ⟨_, step, items⟩ := Runtime.appendRow_success one
+    obtain ⟨_, _, source, lookup, _⟩ := Runtime.selectRow_success step
+    obtain ⟨same, later, selected⟩ := ih tail
+    refine ⟨same.trans source, fun n a found => later n a (by rw [lookup, found]; rfl), fun item mem => ?_⟩
+    rcases selected item mem with old | ⟨other, there, pos⟩
+    · rw [items, List.mem_append] at old
+      rcases old with earlier | new
+      · exact .inl earlier
+      obtain ⟨pos, fresh⟩ := offered step new
+      exact .inr ⟨row, .head _, pos, later _ _ (by simp [lookup, interpret, fresh])⟩
+    · exact .inr ⟨other, .tail _ there, pos⟩
 
 local notation "Checkpoint" => Core.State ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome
 local notation "Progress" => Core.Progress ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome String ByteArray
@@ -381,7 +345,7 @@ public def Applied (run : DurableReceipt) (prior : Checkpoint) (reader : Reader)
     (reg : Register) (callback : Note) (progress : Progress) (a b : World) : Prop :=
   prior.cursor.attempt = run.attempt ∧ prior.cursor.source = run.binding.producer.reportSource ∧
   prior.cursor.outcome = none ∧
-  Core.step reader interpret observeJob reg prior limit (select run) evidence callback a = .ok (.ok progress) b
+  Core.step .sequential reader interpret observeJob reg prior limit (select run) evidence callback a = .ok (.ok progress) b
 
 variable {reader : Reader} {prior : Checkpoint} {limit : Nat} {progress : Progress} {a b : World}
 

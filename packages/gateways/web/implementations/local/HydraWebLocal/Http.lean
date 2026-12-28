@@ -24,7 +24,7 @@ def reportFailure (cause : IO.Error) : IO Unit :=
 serialization. Unavailability leaves a trigger's effect uncertain. The caller
 is responsible for authorization before submitting a command. -/
 def reportCommandFailure (command : Jobset.Command) (cause : IO.Error) : IO Unit :=
-  IO.eprintln s!"Hydra jobset gateway [{Hydra.Protocol.JobsetGateway.describeCommand command}]: {cause}"
+  IO.eprintln s!"Hydra jobset gateway [{(Hydra.Protocol.JobsetGateway.operation command).describe false}]: {cause}"
 
 def dispatch (service : Jobset.Service) (command : Jobset.Command) : IO (Result command) :=
   handle service (reportCommandFailure command) command
@@ -89,21 +89,22 @@ private def restart (service : Jobset.Service) (project name : String) (identity
   | .exhausted =>
     errorResponse .serviceUnavailable "run identity allocation is exhausted" (code := some "run_identity_exhausted")
   | .registered runId epoch replayed =>
-    jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
-      ("epoch", toJson epoch), ("durable", toJson true), ("replayed", toJson replayed)])
+    jsonResponse .accepted (toJson (Jobset.TriggerResult.registered runId replayed (some epoch)))
 
 private structure ForceField where
   force : Bool
   deriving FromJson
 
+private def objectBody (bytes : ByteArray) (expected : String) :
+    Except Json (Json × Std.TreeMap.Raw String Json compare) := do
+  let some body := String.fromUTF8? bytes | throw (errorJson "expected UTF-8 JSON")
+  let .ok payload := Json.parse body | throw (errorJson "expected valid JSON")
+  let .ok fields := payload.getObj? | throw (errorJson expected)
+  return (payload, fields)
+
 private def decodeBody (bytes : ByteArray) :
     Except Json (Bool × Option String × Json × Std.TreeMap.Raw String Json compare) := do
-  let some body := String.fromUTF8? bytes
-    | throw (errorJson "expected UTF-8 JSON")
-  let .ok payload := Json.parse body
-    | throw (errorJson "expected valid JSON")
-  let .ok fields := payload.getObj?
-    | throw (errorJson "expected a JSON object with a Boolean force field")
+  let (payload, fields) ← objectBody bytes "expected a JSON object with a Boolean force field"
   let .ok bodyFields := fromJson? (α := ForceField) payload
     | throw (errorJson "expected a JSON object with a Boolean force field")
   let identity : Except Unit (Option String) := match fields.get? "triggerId" with
@@ -134,36 +135,21 @@ def reply : Jobset.TriggerResult → Status × Json
     (.conflict, errorJson "triggerId already identifies a different request" (some "trigger_conflict"))
   | .exhausted =>
     (.serviceUnavailable, errorJson "run identity allocation is exhausted" (some "run_identity_exhausted"))
-  | .accepted runId reused =>
-    (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
-      ("reused", toJson reused)])
-  | .registered runId replayed epoch =>
-    let fields := [("accepted", toJson true), ("runId", toJson runId),
-      ("durable", toJson true), ("replayed", toJson replayed)]
-    let fields := fields ++ epoch.toList.map fun e => ("epoch", toJson e)
-    (.accepted, Json.mkObj fields)
+  | answer@(.accepted ..) | answer@(.registered ..) => (.accepted, toJson answer)
 
 /-- Decode a read-only trigger lookup request body. Requires a nonblank
 `triggerId`, accepts optional Boolean `force`, and rejects unknown fields
 (including `epoch` and `runId`). -/
 def decodeLookup (bytes : ByteArray) : Except Json (String × Option Bool) := do
-  let some body := String.fromUTF8? bytes
-    | throw (errorJson "expected UTF-8 JSON")
-  let .ok payload := Json.parse body
-    | throw (errorJson "expected valid JSON")
-  let .ok fields := payload.getObj?
-    | throw (errorJson "expected a JSON object with a nonblank triggerId string")
+  let (_, fields) ← objectBody bytes "expected a JSON object with a nonblank triggerId string"
   if fields.contains "epoch" || fields.contains "runId" then
     throw (errorJson "unexpected run handle field in trigger lookup" (some "invalid_trigger_id"))
   for (key, _) in fields.toList do
     unless key == "triggerId" || key == "force" do
       throw (errorJson s!"unexpected field '{key}' in trigger lookup" (some "invalid_trigger_lookup"))
-  let triggerId ← match fields.get? "triggerId" with
-    | some (.str id) =>
-      if id.trimAscii.isEmpty then
-        throw (errorJson "expected a nonblank triggerId string" (some "invalid_trigger_id"))
-      else pure id
-    | _ => throw (errorJson "expected a nonblank triggerId string" (some "invalid_trigger_id"))
+  let invalid := errorJson "expected a nonblank triggerId string" (some "invalid_trigger_id")
+  let some (.str triggerId) := fields.get? "triggerId" | throw invalid
+  if triggerId.trimAscii.isEmpty then throw invalid
   let force ← match fields.get? "force" with
     | none => pure none
     | some (.bool b) => pure (some b)
@@ -189,12 +175,6 @@ def lookup (service : Jobset.Service) (project name : String) (bytes : ByteArray
         | _ => replyStatus
       return (status, payload)
 
-/-- The POST continuation for read-only trigger lookup once the request body arrives. -/
-def respondLookup (service : Jobset.Service) (project name : String) (body : ByteArray) :
-    ContextAsync (Response Body.Full) := do
-  let (status, payload) ← EAsync.lift (lookup service project name body)
-  jsonResponse status payload
-
 /-- Serve one complete JSON body after selecting POST /trigger and its jobset.
 The outer HTTP handler still has to send the response. -/
 def submit (service : Jobset.Service) (project name : String) (bytes : ByteArray) :
@@ -206,24 +186,16 @@ def submit (service : Jobset.Service) (project name : String) (bytes : ByteArray
       | return failedPair
     return reply answer
 
-/-- The ordinary POST continuation once the complete request body arrives. -/
-def respond (service : Jobset.Service) (project name : String) (body : ByteArray) :
-    ContextAsync (Response Body.Full) := do
-  let (status, payload) ← EAsync.lift (submit service project name body)
-  jsonResponse status payload
-
 end Trigger
 
-private def trigger (service : Jobset.Service) (project name : String) (linked : Bool)
-    (request : Request Body.Stream) : ContextAsync (Response Body.Full) := do
-  unless hasJsonBody request do
-    return ← unsupportedMediaType
-  let body ← request.body.readAll (α := ByteArray)
-  if linked then
-    match decodeBody body with
-    | .error problem => return ← jsonResponse .badRequest problem
-    | .ok (_, identity, payload, _) => return ← restart service project name identity payload
-  Trigger.respond service project name body
+private def respond (action : IO (Status × Json)) : ContextAsync (Response Body.Full) := do
+  let (status, payload) ← EAsync.lift action
+  jsonResponse status payload
+
+private def withBytes (req : Request Body.Stream) (k : ByteArray → ContextAsync (Response Body.Full)) :
+    ContextAsync (Response Body.Full) := do
+  unless hasJsonBody req do return ← unsupportedMediaType
+  k (← req.body.readAll (α := ByteArray))
 
 private def decimal? (segment : String) : Option Nat := do
   let value ← segment.toNat?
@@ -235,10 +207,10 @@ private def pageLimit? (width : String) : Option Nat := do
   guard (0 < limit && limit ≤ Jobset.maxHistoryPageSize)
   return limit
 
-private def pageReply [ToJson α] : Option (Option α) → ContextAsync (Response Body.Full)
-  | none => unknownJobset
-  | some none => errorResponse .notFound "history cursor expired" (code := some "expired_history")
-  | some (some page) => jsonResponse .ok (toJson page)
+private def pageReply [ToJson α] : Jobset.PageResult α → ContextAsync (Response Body.Full)
+  | .unknown => unknownJobset
+  | .expired => errorResponse .notFound "history cursor expired" (code := some "expired_history")
+  | .page page => jsonResponse .ok (toJson page)
 
 private def historyPage (service : Jobset.Service) (p n width : String)
     (resume : Option (String × String × Option String)) (encodedJob : Option String := none) :
@@ -259,9 +231,9 @@ private def historyPage (service : Jobset.Service) (p n width : String)
     let .ok job := Hydra.Config.parseJson (α := List String) encoded | throw (← invalidJob)
     unless Jobset.validJob job do throw (← invalidJob)
     let .observed answer ← dispatch service (.jobPage p n job cursor limit) | throw (← unavailable)
-    return ← pageReply (match answer.val with | .unknown => none | .expired => some none | .page page => some (some page))
+    return ← pageReply answer.val
   let .observed answer ← dispatch service (.historyPage p n cursor limit) | throw (← unavailable)
-  pageReply (match answer.val with | .unknown => none | .expired => some none | .page page => some (some page))
+  pageReply answer.val
 
 def withLogFlag (enabled : Bool) (detail : Json) : Json :=
   if enabled then detail.setObjVal! "logsEnabled" true else detail
@@ -442,14 +414,17 @@ end Attempt
 registration probes across requests. No completed result is cached. -/
 structure Routes where
   private mk ::
-  private lanes : Array (String × String × IO Jobset.Service × IO (Task Bool))
+  private byScope : Std.HashMap (String × String) (IO Jobset.Service × IO (Task Bool))
+  private probes : Array (IO (Task Bool))
   private budgetMs : Nat
 
 /-- Keep at most one outstanding readiness read per configured jobset.
 A successful probe sees one registration summary at its exact scope. -/
 def Routes.create (members : Array (String × String × IO Jobset.Service)) (budgetMs : Nat) : IO Routes := do
   unless budgetMs > 0 && !members.isEmpty do throw (IO.userError "expected routes and a positive readiness budget")
-  let lanes ← members.mapM fun (p, n, acquire) => do
+  let mut byScope := ∅
+  let mut probes := Array.emptyWithCapacity members.size
+  for (p, n, acquire) in members do
     let pending ← Std.Mutex.new (none : Option (Task Bool))
     let probe : IO (Task Bool) := pending.atomically do
       if let some task ← get then
@@ -462,8 +437,9 @@ def Routes.create (members : Array (String × String × IO Jobset.Service)) (bud
         return ok.isSome
       set (some task)
       return task
-    return (p, n, acquire, probe)
-  return ⟨lanes, budgetMs⟩
+    byScope := Std.HashMap.insertIfNew byScope (p, n) (acquire, probe)
+    probes := probes.push probe
+  return ⟨byScope, probes, budgetMs⟩
 
 private def readiness (ready : Bool) : ContextAsync (Response Body.Full) :=
   jsonResponse (if ready then .ok else .serviceUnavailable) (Json.mkObj [("ready", toJson ready)])
@@ -484,15 +460,13 @@ private def probeAny (probes : Array (IO (Task Bool))) (budgetMs : Nat) :
   readiness false
 
 private def dispatchField (service : Jobset.Service) (c : Jobset.Command) (field : String)
-    [ToJson (Hydra.Protocol.JobsetGateway.Reply c)] : ContextAsync (Response Body.Full) := do
+    [ToJson (Hydra.Protocol.JobsetGateway.operation c).Checked] : ContextAsync (Response Body.Full) := do
   let .observed value ← dispatch service c | unavailable
   jsonResponse .ok (Json.mkObj [(field, toJson value)])
 
 private def decodeJsonWith (req : Request Body.Stream) {α : Type}
     (decode : String → Except String α) (k : α → ContextAsync (Response Body.Full)) :
-    ContextAsync (Response Body.Full) := do
-  unless hasJsonBody req do return ← unsupportedMediaType
-  let bytes ← req.body.readAll (α := ByteArray)
+    ContextAsync (Response Body.Full) := withBytes req fun bytes => do
   let some text := String.fromUTF8? bytes
     | return ← errorResponse .badRequest "expected UTF-8 JSON" (code := some "invalid_request")
   match decode text with
@@ -505,12 +479,6 @@ private def withDecodedJson {α : Type} [FromJson α] (req : Request Body.Stream
     | .ok json => fromJson? (α := α) json
     | .error _ => .error "expected valid JSON") k
 
-private def withDecodedStrictJson {α : Type} [Hydra.Config.StrictFromJson α]
-    (req : Request Body.Stream) (k : α → ContextAsync (Response Body.Full)) :
-    ContextAsync (Response Body.Full) :=
-  decodeJsonWith req (fun text => (Hydra.Config.parseStrict (α := α) text).mapError
-    (fun errs => String.intercalate "; " errs.toList)) k
-
 private def badReq (msg : String) (code : String := "invalid_request") : ContextAsync (Response Body.Full) :=
   errorResponse .badRequest msg (code := some code)
 
@@ -518,23 +486,16 @@ private def guardMatch (cond : Bool) (msg : String) (act : ContextAsync (Respons
     ContextAsync (Response Body.Full) :=
   if cond then act else badReq msg
 
-private def parityQueryResponse (service : Jobset.Service) (query : Jobset.ParityQuery) :
-    ContextAsync (Response Body.Full) := do
-  let .observed answer ← EAsync.lift (dispatch service (.parityQuery query)) | unavailable
-  let okField (k : String) {α} [ToJson α] (v : α) := jsonResponse .ok (Json.mkObj [(k, toJson v)])
+private abbrev Handler := Jobset.Service → ContextAsync (Response Body.Full)
+
+private def query (q : Jobset.ParityQuery) (field : String) [ToJson q.projection.Payload] : Handler := fun service => do
+  let .observed answer ← EAsync.lift (dispatch service (.parityQuery q)) | unavailable
   match answer.val with
   | .unsupported => errorResponse .notImplemented "parity query unsupported" (code := some "unsupported_parity")
   | .notFound => errorResponse .notFound "not found" (code := some "not_found")
-  | .projects xs => okField "projects" xs | .project x => okField "projectInfo" x | .jobsetConfig x => okField "jobsetConfig" x
-  | .runDiagnostics x => okField "diagnostics" x | .runComparison x => okField "comparison" x | .evaluatedJobs xs => okField "evaluatedJobs" xs
-  | .aggregateConstituents x => okField "constituents" x | .jobAnalytics x => okField "analytics" x | .stepProgress x => okField "stepProgress" x
-  | .stepComparison x => okField "stepComparison" x | .globalQueue x => okField "globalQueue" x | .dependencies x => okField "dependencies" x
-  | .reproduction x => okField "reproduction" x | .products xs => okField "products" xs | .channels xs => okField "channels" xs
-  | .cacheInfo x => okField "cacheInfo" x | .narInfo x => okField "narInfo" x | .adminStatus x => okField "admin" x
-  | .subscribers x => okField "subscribers" x
+  | .found value => jsonResponse .ok (Json.mkObj [(field, toJson value)])
 
-private def parityControlResponse (service : Jobset.Service) (control : Jobset.ParityControl) :
-    ContextAsync (Response Body.Full) := do
+private def control (control : Jobset.ParityControl) : Handler := fun service => do
   let .observed answer ← EAsync.lift (dispatch service (.parityControl control)) | unavailable
   match answer with
   | .unsupported => errorResponse .notImplemented "parity control unsupported" (code := some "unsupported_parity")
@@ -554,21 +515,21 @@ private def parseSelection? (encoded : String) : Option Jobset.Selection := do
 
 private structure PauseField where
   paused : Bool
-  deriving Hydra.Config.StrictFromJson
+  deriving Hydra.Config.ClosedFromJson
 private structure SubscriberRegisterBody where
   subscriberId : String
   owner : String
   occurrence : String
-  deriving Hydra.Config.StrictFromJson
+  deriving Hydra.Config.ClosedFromJson
 private structure SubscriberWithdrawBody where
   subscriberId : String
   owner : String
-  deriving Hydra.Config.StrictFromJson
+  deriving Hydra.Config.ClosedFromJson
 private structure SubscriberAckBody where
   subscriberId : String
   occurrence : String
   receipt : String
-  deriving Hydra.Config.StrictFromJson
+  deriving Hydra.Config.ClosedFromJson
 
 private def withRunId (id epoch invalidMsg code : String)
     (k : Nat → ContextAsync (Response Body.Full)) : ContextAsync (Response Body.Full) :=
@@ -584,219 +545,180 @@ private def withRunPair (be bi te ti invalidMsg code : String)
     else k bId tId
   | _, _ => badReq invalidMsg code
 
-private def withRunSelection (id epoch encodedSel invalidMsg : String)
-    (k : Nat → Jobset.Selection → ContextAsync (Response Body.Full)) :
-    ContextAsync (Response Body.Full) :=
-  match decimal? id, parseSelection? encodedSel with
-  | some runId, some sel => if epoch.trimAscii.isEmpty then badReq "invalid epoch" "invalid_run" else k runId sel
-  | _, _ => badReq invalidMsg
+/-- Match the path first. Reject wrong methods before acquiring a lane,
+reading a body or invoking any service. -/
+private inductive Endpoint where
+  | get (read : Handler)
+  | post (write : Handler)
+  | both (read write : Handler)
 
-private structure RouteSpec where
-  allow : String
-  allows : Method → Bool
-  scopedJobset : Option (String × String) := none
-  handle : Method → Jobset.Service → Request Body.Stream → Option Jobset.AttemptLogs.Reader → ContextAsync (Response Body.Full)
+private def Endpoint.select : Endpoint → Method → Except String Handler
+  | .get read, .get | .both read _, .get => .ok read
+  | .post write, .post | .both _ write, .post => .ok write
+  | .get _, _ => .error "GET"
+  | .post _, _ => .error "POST"
+  | .both .., _ => .error "GET, POST"
 
-private abbrev PathPrism (α : Type) := List String → Option α
-private def PathPrism.exact (segs : List String) : PathPrism Unit := fun xs => if xs == segs then some () else none
-private def PathPrism.seg1 (pre : List String) (post : List String := []) : PathPrism String := fun xs =>
-  if xs.length == pre.length + 1 + post.length && xs.take pre.length == pre && xs.drop (pre.length + 1) == post then xs[pre.length]? else none
-private abbrev EndpointSpec := List String → Option RouteSpec
-private def endpoint {α : Type} (prism : PathPrism α) (mk : α → RouteSpec) : EndpointSpec := fun parts => (prism parts).map mk
-private def dispatchEndpoints (table : List EndpointSpec) (parts : List String) : Option RouteSpec := table.findSome? (· parts)
-private abbrev RouteFn := Jobset.Service → Request Body.Stream → Option Jobset.AttemptLogs.Reader → ContextAsync (Response Body.Full)
-private def getSpec (s : Option (String × String) := none) (h : RouteFn) : RouteSpec := ⟨"GET", fun | .get => true | _ => false, s, fun _ => h⟩
-private def postSpec (s : Option (String × String) := none) (h : RouteFn) : RouteSpec := ⟨"POST", fun | .post => true | _ => false, s, fun _ => h⟩
-private def postJsonSpec {α} [FromJson α] (s : Option (String × String) := none) (h : Jobset.Service → α → ContextAsync (Response Body.Full)) : RouteSpec :=
-  postSpec s fun svc req _ => withDecodedJson req (h svc)
-private def postStrictJsonSpec {α} [Hydra.Config.StrictFromJson α] (s : Option (String × String) := none) (h : Jobset.Service → α → ContextAsync (Response Body.Full)) : RouteSpec :=
-  postSpec s fun svc req _ => withDecodedStrictJson req (h svc)
-private def getPostSpec (s : Option (String × String) := none) (get post : RouteFn) : RouteSpec :=
-  ⟨"GET, POST", fun | .get | .post => true | _ => false, s, fun | .get => get | _ => post⟩
-private def methodNotAllowed (allow : String) : ContextAsync (Response Body.Full) :=
-  errorResponse .methodNotAllowed (if allow == "GET, POST" then "expected GET or POST" else s!"expected {allow}") (some allow)
-
-private def v2Endpoints : List EndpointSpec := [
-  endpoint (PathPrism.exact ["jobsets", "attempt-logs"]) fun _ => getPostSpec
-    (get := fun _ _ attempts => jsonResponse .ok (Json.mkObj [("enabled", toJson attempts.isSome)]))
-    (post := fun _ req attempts => Attempt.request attempts req),
-  fun | ["jobsets", p, n, "attempt-logs", epoch, id, selection, step] =>
-        some <| getSpec (h := fun _ _ attempts => Attempt.bindingsRequest attempts p n epoch id selection step)
-      | _ => none,
-  endpoint (PathPrism.exact ["jobsets", "attempt-result"]) fun _ => postSpec (h := fun _ req attempts => Attempt.resultRequest attempts req)]
-private def matchV2 (parts : List String) : Option RouteSpec := dispatchEndpoints v2Endpoints parts
-
-private def matchHistoryPageCursor :
-    List String → Option (String × Option (String × String × Option String))
-  | [width, "first"] => some (width, none)
-  | [width, after, bound] => some (width, some (after, bound, none))
-  | [width, after, bound, epoch] => some (width, some (after, bound, some epoch))
+private def pageEndpoint (p n : String) (job : Option String) : List String → Option Endpoint
+  | [w, "first"] => some (.get fun s => historyPage s p n w none job)
+  | [w, after, bound] => some (.get fun s => historyPage s p n w (some (after, bound, none)) job)
+  | [w, after, bound, epoch] => some (.get fun s => historyPage s p n w (some (after, bound, some epoch)) job)
   | _ => none
 
-private def v1JobsetEndpoints (p n : String) : List EndpointSpec :=
-  let scope := some (p, n)
-  let selSpec (m : Method) (tag : String) (suffix : List String) (invalidMsg : String)
-      (h : Jobset.Service → Request Body.Stream → String → Nat → Jobset.Selection → ContextAsync (Response Body.Full)) : EndpointSpec := fun
-    | t :: epoch :: id :: encodedSel :: rest =>
-      if t == tag && rest == suffix then
-        some ⟨if m == .get then "GET" else "POST", (· == m), scope, fun _ s req _ =>
-          withRunSelection id epoch encodedSel invalidMsg (h s req epoch)⟩
-      else none
-    | _ => none
-  let selGet (tag : String) (suffix : List String) (invalidMsg : String)
-      (mk : String → Nat → Jobset.Selection → Jobset.ParityQuery) : EndpointSpec :=
-    selSpec .get tag suffix invalidMsg fun s _ ep runId sel => parityQueryResponse s (mk ep runId sel)
-  let selPost {α : Type}
-      (decode : Request Body.Stream → (α → ContextAsync (Response Body.Full)) → ContextAsync (Response Body.Full))
-      (tag : String) (suffix : List String) (invalidMsg : String)
-      (mk : String → Nat → Jobset.Selection → α → Jobset.ParityControl) : EndpointSpec :=
-    selSpec .post tag suffix invalidMsg fun s req ep runId sel =>
-      decode req fun body => parityControlResponse s (mk ep runId sel body)
-  let jobQuery (job : String) (mk : List String → Jobset.ParityQuery) : RouteSpec :=
-    getSpec scope fun s _ _ =>
-      match parseJobSegments? job with
-      | some segs => parityQueryResponse s (mk segs)
-      | none => badReq "invalid job name" "invalid_job"
-  [
-    endpoint (PathPrism.exact []) fun _ => getSpec scope fun s _ _ => do
-      let (status, payload) := detailReply (← EAsync.lift (dispatch s (.read p n)))
-      jsonResponse status payload,
-    endpoint (PathPrism.exact ["runs"]) fun _ => getSpec scope fun s _ _ => do
-      let .observed answer ← dispatch s (.history p n) | unavailable
-      match answer with | some history => jsonResponse .ok (toJson history.val) | none => unknownJobset,
-    fun
-      | ["runs", epoch, id] => some <| getSpec scope fun s _ _ => do
-        let (status, payload) ← EAsync.lift (Historical.read s p n epoch id); jsonResponse status payload
-      | "jobs" :: job :: "page" :: rest =>
-        (matchHistoryPageCursor rest).map fun (w, c) => getSpec scope fun s _ _ => historyPage s p n w c (some job)
-      | "runs" :: "page" :: rest =>
-        (matchHistoryPageCursor rest).map fun (w, c) => getSpec scope fun s _ _ => historyPage s p n w c
-      | ["inputs", epoch, id, sel] => some <| getSpec scope fun s _ _ => do
-        let (status, payload) ← EAsync.lift (Historical.inputs s p n epoch id sel); jsonResponse status payload
-      | ["logs", epoch, id, sel] => some <| getSpec scope fun s _ _ => logRequest s p n epoch id sel none
-      | ["logs", epoch, id, sel, step] => some <| getSpec scope fun s _ _ => logRequest s p n epoch id sel (some step)
-      | ["runs", epoch, id, "diagnostics"] => some <| getSpec scope fun s _ _ =>
-        withRunId id epoch "invalid run ID" "invalid_run" fun runId => parityQueryResponse s (.runDiagnostics p n epoch runId)
-      | ["jobs", job, "constituents"] => some <| jobQuery job (.aggregateConstituents p n)
-      | ["jobs", job, "analytics"] => some <| jobQuery job (.jobAnalytics p n)
-      | _ => none,
-    selGet "steps" [] "invalid step progress request" (.stepProgress p n),
-    selGet "dependencies" [] "invalid dependencies request" (.dependencies p n),
-    selGet "reproduction" [] "invalid reproduction request" (.reproduction p n),
-    selGet "products" [] "invalid products request" (.products p n),
-    selGet "builds" ["subscribers"] "invalid subscribers request" (.readSubscribers p n),
-    selPost withDecodedJson "builds" ["control"] "invalid build control request" (.buildControl p n),
-    selPost withDecodedStrictJson "builds" ["subscribers", "register"] "invalid subscriber registration"
-      (fun ep runId sel (b : SubscriberRegisterBody) => .registerSubscriber p n ep runId sel b.subscriberId b.owner b.occurrence),
-    selPost withDecodedStrictJson "builds" ["subscribers", "withdraw"] "invalid subscriber withdrawal"
-      (fun ep runId sel (b : SubscriberWithdrawBody) => .withdrawSubscriberReason p n ep runId sel b.subscriberId b.owner),
-    selPost withDecodedStrictJson "builds" ["subscribers", "acknowledge"] "invalid subscriber acknowledgement"
-      (fun ep runId sel (b : SubscriberAckBody) => .acknowledgeSubscriberDelivery p n ep runId sel b.subscriberId b.occurrence b.receipt),
-    endpoint (PathPrism.exact ["trigger"]) fun _ => postSpec scope fun s req _ => trigger s p n false req,
-    endpoint (PathPrism.exact ["trigger", "lookup"]) fun _ => postSpec scope fun s req _ => do
-      unless hasJsonBody req do return ← unsupportedMediaType
-      Trigger.respondLookup s p n (← req.body.readAll (α := ByteArray)),
-    endpoint (PathPrism.exact ["restart"]) fun _ => postSpec scope fun s req _ => trigger s p n true req,
-    endpoint (PathPrism.exact ["config"]) fun _ => getPostSpec scope (get := fun s _ _ => parityQueryResponse s (.jobsetConfig p n))
-      (post := fun s req _ => withDecodedJson req fun (cfg : Jobset.JobsetConfig) =>
-        guardMatch (cfg.project == p && cfg.name == n) "jobset config identity mismatch" (parityControlResponse s (.updateJobset cfg))),
-    endpoint (PathPrism.exact ["clone"]) fun _ => postJsonSpec scope fun s (r : Jobset.JobsetCloneRequest) =>
-      guardMatch (r.project == p && r.sourceName == n) "clone source identity mismatch" (parityControlResponse s (.cloneJobset r)),
-    endpoint (PathPrism.exact ["delete"]) fun _ => postSpec scope fun s _ _ => parityControlResponse s (.deleteJobset p n),
-    endpoint (PathPrism.exact ["evaluated-jobs"]) fun _ => getSpec scope fun s _ _ => parityQueryResponse s (.evaluatedJobs p n),
-    endpoint (PathPrism.exact ["channels"]) fun _ => getSpec scope fun s _ _ => parityQueryResponse s (.channels p (some n))
-  ]
+private def jobsetEndpoint (p n : String) (req : Request Body.Stream) (tail : List String) : Option Endpoint :=
+  let selected (e i token msg : String) (k : Jobset.InputKey → Handler) : Handler := fun s =>
+    match decimal? i, parseSelection? token with
+    | some id, some sel => if e.trimAscii.isEmpty then badReq "invalid epoch" "invalid_run" else k ⟨p, n, e, id, sel⟩ s
+    | _, _ => badReq msg
+  let jobQuery (encoded : String) (k : List String → Handler) : Endpoint := .get fun s =>
+    match parseJobSegments? encoded with
+    | some job => k job s
+    | none => badReq "invalid job name" "invalid_job"
+  match tail with
+  | [] => some <| .get fun s => do
+    let (status, payload) := detailReply (← EAsync.lift (dispatch s (.read p n)))
+    jsonResponse status payload
+  | ["runs"] => some <| .get fun s => do
+    let .observed answer ← dispatch s (.history p n) | unavailable
+    match answer with | some history => jsonResponse .ok (toJson history.val) | none => unknownJobset
+  | ["runs", epoch, id] => some <| .get fun s => respond (Historical.read s p n epoch id)
+  | "jobs" :: job :: "page" :: rest => pageEndpoint p n (some job) rest
+  | "runs" :: "page" :: rest => pageEndpoint p n none rest
+  | ["inputs", epoch, id, sel] => some <| .get fun s => respond (Historical.inputs s p n epoch id sel)
+  | ["logs", epoch, id, sel] => some <| .get fun s => logRequest s p n epoch id sel none
+  | ["logs", epoch, id, sel, step] => some <| .get fun s => logRequest s p n epoch id sel (some step)
+  | ["runs", epoch, id, "diagnostics"] => some <| .get fun s =>
+    withRunId id epoch "invalid run ID" "invalid_run" fun runId => query (.runDiagnostics p n epoch runId) "diagnostics" s
+  | ["jobs", job, "constituents"] => some <| jobQuery job fun j => query (.aggregateConstituents p n j) "constituents"
+  | ["jobs", job, "analytics"] => some <| jobQuery job fun j => query (.jobAnalytics p n j) "analytics"
+  | ["steps", e, i, sel] => some <| .get <| selected e i sel "invalid step progress request" fun k =>
+    query (.stepProgress k) "stepProgress"
+  | ["dependencies", e, i, sel] => some <| .get <| selected e i sel "invalid dependencies request" fun k =>
+    query (.dependencies k) "dependencies"
+  | ["reproduction", e, i, sel] => some <| .get <| selected e i sel "invalid reproduction request" fun k =>
+    query (.reproduction k) "reproduction"
+  | ["products", e, i, sel] => some <| .get <| selected e i sel "invalid products request" fun k =>
+    query (.products k) "products"
+  | ["builds", e, i, sel, "subscribers"] => some <| .get <| selected e i sel "invalid subscribers request" fun k =>
+    query (.readSubscribers k) "subscribers"
+  | ["builds", e, i, sel, "control"] => some <| .post <| selected e i sel "invalid build control request" fun k s =>
+    withDecodedJson req fun action => control (.buildControl k action) s
+  | ["builds", e, i, sel, "subscribers", "register"] => some <| .post <|
+    selected e i sel "invalid subscriber registration" fun k s =>
+      decodeJsonWith req Hydra.Config.parseJson fun (b : SubscriberRegisterBody) =>
+        control (.registerSubscriber k b.subscriberId b.owner b.occurrence) s
+  | ["builds", e, i, sel, "subscribers", "withdraw"] => some <| .post <|
+    selected e i sel "invalid subscriber withdrawal" fun k s =>
+      decodeJsonWith req Hydra.Config.parseJson fun (b : SubscriberWithdrawBody) =>
+        control (.withdrawSubscriberReason k b.subscriberId b.owner) s
+  | ["builds", e, i, sel, "subscribers", "acknowledge"] => some <| .post <|
+    selected e i sel "invalid subscriber acknowledgement" fun k s =>
+      decodeJsonWith req Hydra.Config.parseJson fun (b : SubscriberAckBody) =>
+        control (.acknowledgeSubscriberDelivery k b.subscriberId b.occurrence b.receipt) s
+  | ["trigger"] => some <| .post fun s => withBytes req fun bytes => respond (Trigger.submit s p n bytes)
+  | ["trigger", "lookup"] => some <| .post fun s => withBytes req fun bytes => respond (Trigger.lookup s p n bytes)
+  | ["restart"] => some <| .post fun s => withBytes req fun bytes =>
+    match decodeBody bytes with
+    | .error problem => jsonResponse .badRequest problem
+    | .ok (_, identity, payload, _) => restart s p n identity payload
+  | ["config"] => some <| .both (query (.jobsetConfig p n) "jobsetConfig") fun s =>
+    withDecodedJson req fun (cfg : Jobset.JobsetConfig) =>
+      guardMatch (cfg.project == p && cfg.name == n) "jobset config identity mismatch" (control (.updateJobset cfg) s)
+  | ["clone"] => some <| .post fun s => withDecodedJson req fun (r : Jobset.JobsetCloneRequest) =>
+    guardMatch (r.project == p && r.sourceName == n) "clone source identity mismatch" (control (.cloneJobset r) s)
+  | ["delete"] => some <| .post (control (.deleteJobset p n))
+  | ["evaluated-jobs"] => some <| .get (query (.evaluatedJobs p n) "evaluatedJobs")
+  | ["channels"] => some <| .get (query (.channels p (some n)) "channels")
+  | _ => none
 
-private def matchV1Jobset (p n : String) (parts : List String) : Option RouteSpec := dispatchEndpoints (v1JobsetEndpoints p n) parts
-
-private def v1GlobalEndpoints : List EndpointSpec := [
-  endpoint (PathPrism.exact ["ready"]) fun _ => getSpec none fun s _ _ => do
+private def globalEndpoint (req : Request Body.Stream) : List String → Option Endpoint
+  | ["ready"] => some <| .get fun s => do
     let .observed _ ← dispatch s .list | readiness false
-    readiness true,
-  endpoint (PathPrism.exact ["operations"]) fun _ => getSpec none fun s _ _ => dispatchField s .operations "operations",
-  endpoint (PathPrism.exact ["steps"]) fun _ => getSpec none fun s _ _ => dispatchField s .steps "steps",
-  endpoint (PathPrism.exact ["jobsets"]) fun _ => getSpec none fun s _ _ => dispatchField s .list "jobsets",
-  endpoint (PathPrism.exact ["projects"]) fun _ => getSpec none fun s _ _ => parityQueryResponse s .projects,
-  endpoint (PathPrism.seg1 ["projects"]) fun p =>
-    getPostSpec (get := fun s _ _ => parityQueryResponse s (.project p))
-      (post := fun s req _ => withDecodedJson req fun (body : Jobset.ProjectUpsert) =>
-        guardMatch (body.name == p) "project name mismatch" (parityControlResponse s (.upsertProject body))),
-  endpoint (PathPrism.seg1 ["projects"] ["delete"]) fun p => postSpec none fun s _ _ => parityControlResponse s (.deleteProject p),
-  endpoint (PathPrism.seg1 ["projects"] ["channels"]) fun p => getSpec none fun s _ _ => parityQueryResponse s (.channels p none),
-  endpoint (PathPrism.exact ["queue"]) fun _ => getSpec none fun s _ _ => parityQueryResponse s .globalQueue,
-  endpoint (PathPrism.exact ["cache", "nix-cache-info"]) fun _ => getSpec none fun s _ _ => parityQueryResponse s .cacheInfo,
-  endpoint (PathPrism.seg1 ["cache", "narinfo"]) fun hash => getSpec none fun s _ _ =>
-    if Jobset.validNixStoreHash hash then parityQueryResponse s (.narInfo hash)
-    else badReq "invalid store hash",
-  endpoint (PathPrism.exact ["admin"]) fun _ => getSpec none fun s _ _ => parityQueryResponse s .adminStatus,
-  endpoint (PathPrism.seg1 ["admin", "accounts"]) fun u => postJsonSpec none fun s (acc : Jobset.AdminAccount) =>
-    guardMatch (acc.username == u) "account username mismatch" (parityControlResponse s (.upsertAccount acc)),
-  endpoint (PathPrism.seg1 ["admin", "accounts"] ["delete"]) fun u => postSpec none fun s _ _ => parityControlResponse s (.deleteAccount u),
-  endpoint (PathPrism.exact ["admin", "pause"]) fun _ => postStrictJsonSpec none fun s (field : PauseField) => parityControlResponse s (.setEvaluationsPaused field.paused),
-  endpoint (PathPrism.exact ["admin", "clear-queue"]) fun _ => postSpec none fun s _ _ => parityControlResponse s .clearNonCurrentQueue,
-  fun
-    | ["catalog", "page", width, "first"] => some <| getSpec none fun s _ _ => catalog s width none
-    | ["catalog", "page", width, before, scope] => some <| getSpec none fun s _ _ => catalog s width (some (before, scope))
-    | ["compare", "runs", bp, bn, be, bi, tp, tn, te, ti] => some <| getSpec none fun s _ _ =>
-      withRunPair be bi te ti "invalid run ID" "invalid_run" fun bId tId =>
-        parityQueryResponse s (.compareRuns bp bn be bId tp tn te tId)
-    | ["compare", "steps", bp, bn, be, bi, bs, tp, tn, te, ti, ts] => some <| getSpec none fun s _ _ =>
-      match parseSelection? bs, parseSelection? ts with
-      | some bSel, some tSel =>
-        withRunPair be bi te ti "invalid step comparison request" "invalid_request" fun bId tId =>
-          parityQueryResponse s (.compareSteps bp bn be bId bSel tp tn te tId tSel)
-      | _, _ => badReq "invalid step comparison request"
-    | _ => none
-]
-
-private def matchRoute (parts : Array String) : Option RouteSpec :=
-  match parts.toList with
-  | "api" :: "v2" :: rest => matchV2 rest
-  | "api" :: "v1" :: "jobsets" :: p :: n :: tail => matchV1Jobset p n tail
-  | "api" :: "v1" :: rest => dispatchEndpoints v1GlobalEndpoints rest
+    readiness true
+  | ["operations"] => some <| .get fun s => dispatchField s .operations "operations"
+  | ["steps"] => some <| .get fun s => dispatchField s .steps "steps"
+  | ["jobsets"] => some <| .get fun s => dispatchField s .list "jobsets"
+  | ["projects"] => some <| .get (query .projects "projects")
+  | ["projects", p] => some <| .both (query (.project p) "projectInfo") fun s =>
+    withDecodedJson req fun (body : Jobset.ProjectUpsert) =>
+      guardMatch (body.name == p) "project name mismatch" (control (.upsertProject body) s)
+  | ["projects", p, "delete"] => some <| .post (control (.deleteProject p))
+  | ["projects", p, "channels"] => some <| .get (query (.channels p none) "channels")
+  | ["queue"] => some <| .get (query .globalQueue "globalQueue")
+  | ["cache", "nix-cache-info"] => some <| .get (query .cacheInfo "cacheInfo")
+  | ["cache", "narinfo", hash] => some <| .get fun s =>
+    if Jobset.validNixStoreHash hash then query (.narInfo hash) "narInfo" s else badReq "invalid store hash"
+  | ["admin"] => some <| .get (query .adminStatus "admin")
+  | ["admin", "accounts", u] => some <| .post fun s => withDecodedJson req fun (acc : Jobset.AdminAccount) =>
+    guardMatch (acc.username == u) "account username mismatch" (control (.upsertAccount acc) s)
+  | ["admin", "accounts", u, "delete"] => some <| .post (control (.deleteAccount u))
+  | ["admin", "pause"] => some <| .post fun s => decodeJsonWith req Hydra.Config.parseJson fun (field : PauseField) =>
+    control (.setEvaluationsPaused field.paused) s
+  | ["admin", "clear-queue"] => some <| .post (control .clearNonCurrentQueue)
+  | ["catalog", "page", width, "first"] => some <| .get fun s => catalog s width none
+  | ["catalog", "page", width, before, scope] => some <| .get fun s => catalog s width (some (before, scope))
+  | ["compare", "runs", bp, bn, be, bi, tp, tn, te, ti] => some <| .get fun s =>
+    withRunPair be bi te ti "invalid run ID" "invalid_run" fun bId tId =>
+      query (.compareRuns bp bn be bId tp tn te tId) "comparison" s
+  | ["compare", "steps", bp, bn, be, bi, bs, tp, tn, te, ti, ts] => some <| .get fun s =>
+    match parseSelection? bs, parseSelection? ts with
+    | some bSel, some tSel =>
+      withRunPair be bi te ti "invalid step comparison request" "invalid_request" fun bId tId =>
+        query (.compareSteps ⟨bp, bn, be, bId, bSel⟩ ⟨tp, tn, te, tId, tSel⟩) "stepComparison" s
+    | _, _ => badReq "invalid step comparison request"
   | _ => none
+
+private def attemptEndpoint (req : Request Body.Stream) (reader : Option Jobset.AttemptLogs.Reader) :
+    List String → Option Endpoint
+  | ["jobsets", p, n, "attempt-logs", epoch, id, selection, step] => some <| .get fun _ =>
+    Attempt.bindingsRequest reader p n epoch id selection step
+  | ["jobsets", "attempt-logs"] => some <| .both
+    (fun _ => jsonResponse .ok (Json.mkObj [("enabled", toJson reader.isSome)])) (fun _ => Attempt.request reader req)
+  | ["jobsets", "attempt-result"] => some <| .post fun _ => Attempt.resultRequest reader req
+  | _ => none
+
+private def serveEndpoint (method : Method) (endpoint : Option Endpoint)
+    (serve : Handler → ContextAsync (Response Body.Full)) : ContextAsync (Response Body.Full) :=
+  match endpoint with
+  | none => errorResponse .notFound "unknown route"
+  | some matched => match matched.select method with
+    | .ok handler => serve handler
+    | .error allow => errorResponse .methodNotAllowed
+        (if allow == "GET, POST" then "expected GET or POST" else s!"expected {allow}") (some allow)
 
 private def route (service : Jobset.Service) (request : Request Body.Stream)
-    (attempts : Option Jobset.AttemptLogs.Reader := none) :
+    (attempts : Option Jobset.AttemptLogs.Reader := none) (routes : Option Routes := none) :
     ContextAsync (Response Body.Full) := do
   let .originForm path _ := request.line.uri
     | errorResponse .badRequest "expected an origin-form request target"
   let some parts := path.segments.mapM URI.EncodedSegment.decode
     | errorResponse .badRequest "expected UTF-8 path segments"
-  match matchRoute parts with
-  | some spec =>
-    if spec.allows request.line.method then
-      spec.handle request.line.method service request attempts
-    else
-      methodNotAllowed spec.allow
-  | none => errorResponse .notFound "unknown route"
-
-private def routePortfolio (service : Jobset.Service) (routes : Routes) (request : Request Body.Stream) :
-    ContextAsync (Response Body.Full) := do
-  let .originForm path _ := request.line.uri | return ← route service request
-  let some parts := path.segments.mapM URI.EncodedSegment.decode | return ← route service request
-  let method := request.line.method
-  if parts == #["api", "v1", "ready"] && method == .get then
-    return ← probeAny (routes.lanes.map (·.2.2.2)) routes.budgetMs
-  let (p, n, tail?) ← match parts with
-    | #["api", "v1", "jobsets", p, n, "ready"] => pure (p, n, some "ready")
-    | #["api", "v1", "jobsets", p, n, "operations"] => pure (p, n, some "operations")
-    | _ =>
-      let some spec := matchRoute parts | return ← route service request
-      let some (p, n) := spec.scopedJobset | return ← route service request
-      unless spec.allows method do return ← methodNotAllowed spec.allow
-      pure (p, n, none)
-  if tail?.isSome && method != .get then return ← methodNotAllowed "GET"
-  let some (_, _, acquire, probe) := routes.lanes.find? (fun lane => lane.1 == p && lane.2.1 == n)
-    | return ← unknownJobset
-  if tail? == some "ready" then return ← probeAny #[probe] routes.budgetMs
-  let .ok lane ← acquire.toBaseIO
-    | return ← errorResponse .serviceUnavailable "jobset unavailable"
-  if tail? == some "operations" then
-    let .observed status ← dispatch lane .operations
-      | return ← errorResponse .serviceUnavailable "jobset unavailable"
-    return ← jsonResponse .ok (Json.mkObj [("operations", toJson status)])
-  route lane request
+  let serve := serveEndpoint request.line.method
+  match parts.toList with
+  | "api" :: "v2" :: tail => serve (attemptEndpoint request attempts tail) (· service)
+  | "api" :: "v1" :: "jobsets" :: p :: n :: tail =>
+    let ordinary := jobsetEndpoint p n request tail
+    let some r := routes | serve ordinary (· service)
+    if tail == ["ready"] then
+      return ← serve (some (.get fun _ => match r.byScope[(p, n)]? with
+        | some (_, probe) => probeAny #[probe] r.budgetMs
+        | none => unknownJobset)) (· service)
+    let failed := errorResponse .serviceUnavailable "jobset unavailable"
+    let selected := if tail == ["operations"] then
+      some <| Endpoint.get fun s => do
+        let .observed status ← dispatch s .operations | failed
+        jsonResponse .ok (Json.mkObj [("operations", toJson status)])
+      else ordinary
+    serve selected fun handler => do
+      let some (acquire, _) := r.byScope[(p, n)]? | return ← unknownJobset
+      let .ok member ← acquire.toBaseIO | return ← failed
+      handler member
+  | "api" :: "v1" :: tail =>
+    if let some r := routes then
+      if tail == ["ready"] && request.line.method == .get then
+        return ← probeAny r.probes r.budgetMs
+    serve (globalEndpoint request tail) (· service)
+  | _ => errorResponse .notFound "unknown route"
 
 -- Keep a blocked opener or aggregate read off the shared HTTP task pool.
 private def isolated (action : ContextAsync α) : ContextAsync α := fun ctx => do
@@ -814,7 +736,7 @@ private instance : Server.Handler Gateway where
     try
       match gateway with
       | .mk service => route service request
-      | .portfolio service routes => isolated (routePortfolio service routes request)
+      | .portfolio service routes => isolated (route service request none (some routes))
       | .withAttempts service reader => route service request (some reader)
     catch error =>
       discard (reportFailure error).toBaseIO

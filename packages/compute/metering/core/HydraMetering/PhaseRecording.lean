@@ -142,14 +142,23 @@ public theorem Selection.check_ok_iff (s : Selection) (r : Recording) (cutMs : N
   repeat' split
   all_goals simp_all <;> omega
 
+/-- All occurrences in a single observation, grouped before any validation.
+Build once on first selection, not for rejected grids or empty offer sets. -/
+public structure History where
+  private mk ::
+  private rows : Thunk (Std.HashMap Citation (List Recording))
+
+public def byCitation (rows : Array Recording) : History :=
+  ⟨Thunk.mk fun _ => rows.toList.groupByKey (·.profile.citation)⟩
+
 /-- Reject ambiguous citations even if only one candidate passes the checks. -/
-public def Selection.select (selection : Selection) (history : Array Recording)
+public def Selection.select (selection : Selection) (history : History)
     (cutMs : Nat) : Except String Recording := do
-  match history.filter (·.profile.citation == selection.profile) with
-  | #[recording] =>
+  match history.rows.get[selection.profile]?.getD [] with
+  | [recording] =>
     selection.check recording cutMs
     return recording
-  | #[] => throw "recording citation missing"
+  | [] => throw "recording citation missing"
   | _ => throw "recording citation ambiguous"
 
 end Hydra.Usage.PhaseRecording

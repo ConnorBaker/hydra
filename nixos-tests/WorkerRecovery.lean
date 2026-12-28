@@ -5,6 +5,7 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraWorker.LaunchDescriptor.Core
 import HydraTransport.Grpc.Connection
 
+open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra.Agent.Grpc Hydra.Completion
@@ -116,17 +117,17 @@ private def offline (sqlite path drv output : String) (seedPool : Bool) : IO Uni
       let previous := if n == 0 then none else some (n - 1)
       expect "successive named grant"
         (← ledger.grant key d.operation ⟨d.claimant, previous, one⟩) (.grant (.recorded (.granted n)))
-      if n == 2 then expect "consume before takeover" (← journal.claim key d) .acquired
+      if n == 2 then expect "consume before takeover" (← journal.claim ⟨key, d⟩) .acquired
     expect "no space for fresh work" (← ledger.grant fresh 14 ⟨24, none, two⟩) .reservationRefused
   else
     for n in [:2] do
-      expect "unused tombstone" (← journal.read key (dispatch n)) .retiredUnused
-      expect "stale start cannot claim" (← journal.claim key (dispatch n)) .refused
+      expect "unused tombstone" (← journal.read ⟨key, (dispatch n)⟩) .retiredUnused
+      expect "stale start cannot claim" (← journal.claim ⟨key, (dispatch n)⟩) .refused
     expect "new work can now use both units"
       (← ledger.grant fresh 14 ⟨24, none, two⟩) (.grant (.recorded (.granted 0)))
     expect "both other holds survive" ((← ledger.held).size) 3
   expect "replacement still current" (← ledger.dispatch key) (some (dispatch 3))
-  expect "replacement never started" (← journal.read key (dispatch 3)) .unrecorded
+  expect "replacement never started" (← journal.read ⟨key, (dispatch 3)⟩) .unrecorded
 
 def main : List String → IO Unit
   | ["seed-offline", sqlite, path, drv, output] => offline sqlite path drv output true

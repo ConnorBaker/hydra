@@ -142,7 +142,8 @@ private def awaitEvidence (call : Command → IO Reply) : IO Evidence := do
 -- Its own read cannot replay the result. Deliberately substituting a read
 -- from the completed history breaks that guarantee at the registration API.
 private def checkReadOrigin (sqlite database nix : System.FilePath) (scope identity : String)
-    (handle : DispatchHandle) (echo : Evidence) (foreignRead : Key → IO (Evidenced.Observation ByteArray)) :
+    (handle : DispatchHandle) (echo : Evidence)
+    (foreignRead : Key → IO (Hydra.Completion.Observation (Evidenced.Decision ByteArray))) :
     IO Unit := do
   let other ← ReservedSQLite.openEvidenceStore sqlite database "named-mode" 1
   let some pin := other.lineage | throw (IO.userError "missing independent history")
@@ -210,13 +211,13 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) (intercep
     let some selected := LaunchDescriptor.resolve (fun _ => some selection) inner
       | throw (IO.userError "reservation selected another derivation")
     return selected) (fun _ => pure false)
-  let serve := fun (authority : ReservedEvidenceStore UInt64 UInt64 String ByteArray) executor mode =>
+  let serve := fun (authority : ReservedStore (Decision := Evidenced.Decision ByteArray)) executor mode =>
     Hydra.Agent.Grpc.registerEvidenced (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
       executor authority.read nix (fun _ => true) (some route) mode
   let actor ← IO.ofExcept (WorkerInstance.parse "completion-fixture")
   let audience : NamedAuthority.Route := ⟨pin.identity, scope, 9⟩
   let reads ← IO.mkRef 0
-  let warm := fun (authority : ReservedEvidenceStore UInt64 UInt64 String ByteArray) executor =>
+  let warm := fun (authority : ReservedStore (Decision := Evidenced.Decision ByteArray)) executor =>
     let observed := {route with read := do reads.modify (· + 1); route.read}
     let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
     let control := Hydra.Agent.Grpc.registerEvidenced base executor authority.read nix
@@ -279,6 +280,10 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) (intercep
   let crossed := { handle with dispatch.descriptor := changedDemand }
   require (NativeResult.accepts crossed receipt.result .named && (NativeResult.read crossed bytes .named).isNone)
     "the same artifact was accepted as a receipt for a different demand"
+  for other in [{handle with request := handle.request + 1}, {handle with generation := handle.generation + 1},
+      {handle with operation := handle.operation + 1}, {handle with claimant := handle.claimant + 1},
+      {handle with assignment := handle.assignment + 1}] do
+    require ((NativeResult.read other bytes .named).isNone) "receipt crossed immutable grant coordinates"
   require ((NativeResult.read handle bytes).isNone &&
     (NativeResult.read {handle with dispatch.descriptor := work} bytes .named).isNone)
     "a terminal receipt crossed descriptor modes"

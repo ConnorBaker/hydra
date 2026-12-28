@@ -55,20 +55,10 @@ public structure Row where
 
 /-- The compact reference is compared to the independently expected ledger,
 boundary and complete dispatch, including the exact versioned descriptor. -/
-public structure Subject where
+public structure Subject extends handle : Control.DispatchHandle where
   ledger : String × String
   boundary : String
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
-  claimant : UInt64
-  assignment : Authorized.Assignment
-  descriptor : String
   deriving DecidableEq, FromJson, ToJson
-
-public def subject (ledger : String × String) (boundary : String) (h : Control.DispatchHandle) : Subject :=
-  ⟨ledger, boundary, h.key.request, h.key.generation, h.dispatch.operation, h.dispatch.claimant,
-    h.dispatch.assignment, h.dispatch.descriptor⟩
 
 /-- Interpret compact completion bytes for the expected original dispatch. -/
 public def readReference (owner : Subject) (bytes : ByteArray) : Option (List Row) := do
@@ -87,8 +77,7 @@ public def operation (q : Request ByteArray) : String :=
   s!"joint-{q.route.history}-{q.handle.key.request}-{q.handle.key.generation}"
 
 public def valid (q : Request ByteArray) (bytes : ByteArray) : Bool :=
-  (readReference (subject ("hydra_reserved_evidenced", q.route.history)
-    q.route.boundary q.handle) bytes).isSome
+  (readReference ⟨q.handle, ("hydra_reserved_evidenced", q.route.history), q.route.boundary⟩ bytes).isSome
 
 /-- The authenticated worker verifies the actual immutable binding and
 attachment. The caller verifies the operation and registry independently. -/

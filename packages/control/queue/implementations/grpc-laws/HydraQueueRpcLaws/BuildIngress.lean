@@ -62,38 +62,13 @@ public theorem owned_iff {Owner Q R : Type} {answers : Q → R → Prop}
 /-- One lost attempt and a fresh attempt at exactly the same request.
 Only the second attempt has a delivered reply. -/
 public def Retried {Q R : Type} (answers : Q → R → Prop) (q : Q) (r : R) : Prop :=
-  (AuthorityCall.caller q (answers q)).MTr .ready
+  (AuthorityCall.caller q answers).MTr .ready
     [.call q, .cut q, .call q, .response q r] (.answered r)
 
-private theorem retried_iff {Q R : Type} {answers : Q → R → Prop} {q : Q} {r : R} :
-    Retried answers q r ↔ answers q r := by
-  constructor
-  · intro trace
-    cases trace with
-    | stepL a t =>
-      obtain ⟨m, _⟩ := a
-      cases m
-      cases t with
-      | stepL b t =>
-        obtain ⟨m, eq⟩ := b
-        cases m <;> cases eq
-        cases t with
-        | stepL c t =>
-          obtain ⟨m, _⟩ := c
-          cases m
-          cases t with
-          | stepL d t =>
-            obtain ⟨m, eq⟩ := d
-            cases m <;> cases eq
-            assumption
-  · intro ok
-    exact .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
-      (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response r ok, rfl⟩ .refl)))
-
 private theorem retry_projection {Q R : Type} (answers : Q → R → Prop) (q : Q) (r : R)
-    (old : Value Q R) :
+    (old : Value Q (fun _ => R)) :
     Retried answers q r ↔ Projected answers q old [.request q, .response r] := by
-  rw [retried_iff, projected_iff]
+  rw [Retried, AuthorityCall.retry_iff rfl, projected_iff]
   constructor
   · exact fun ok => ⟨r, RequestReply.response_trace ok⟩
   · rintro ⟨_, trace⟩
@@ -129,7 +104,7 @@ public theorem retry_recovers_iff {request : Submission} {query echo : Query}
       (query.expected = none ∨ query.expected = some found) ∧
       replay stored request.build key = .registered found := by
   intro reply
-  rw [retried_iff]
+  rw [Retried, AuthorityCall.retry_iff rfl]
   constructor
   · rintro ⟨checked, _, same, _, _, eq⟩
     have expected : ∀ k, query.expected = some k → k = key := checked.2

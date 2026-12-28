@@ -99,7 +99,7 @@ private def proposal (directory : System.FilePath) :
   return ⟨key, 7, ⟨9, none, ← IO.ofExcept (LaunchDescriptor.encode launch)⟩⟩
 
 private def ledger (sqlite directory : System.FilePath) :
-    IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray) :=
+    IO (ReservedStore (Decision := Evidenced.Decision ByteArray)) :=
   ReservedSQLite.openEvidenceStore sqlite (directory / "ledger.sqlite") "native" 1
 
 private def openFixture (sqlite nix nixStore directory : System.FilePath) (available := true) :
@@ -116,7 +116,7 @@ private def openFixture (sqlite nix nixStore directory : System.FilePath) (avail
   let destination ← openDestination nix nixStore "/nix/store" (settings directory available)
   return (completed, journal, destination)
 
-private def seedWith (store : ReservedEvidenceStore UInt64 UInt64 String ByteArray)
+private def seedWith (store : ReservedStore (Decision := Evidenced.Decision ByteArray))
     (nix nixStore directory : System.FilePath) (beforeResolve : IO Unit) : IO Unit := do
   let expected ← proposal directory
   let blocked := { expected with operation := 6, request.claimant := 8 }
@@ -131,7 +131,7 @@ private def seedWith (store : ReservedEvidenceStore UInt64 UInt64 String ByteArr
     | throw (IO.userError "the native grant was refused")
   let (_, early) ← readCompleted store call
   require early.isNone "a pending grant became completed"
-  let handle : NativeResult.Dispatch :=
+  let handle : Control.DispatchHandle :=
     ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩
   let drv ← IO.FS.readFile (directory / "derivation")
   let paths ← IO.Process.run {
@@ -314,7 +314,7 @@ private def recordResult (directory : System.FilePath) (completed : Completed)
     ("output", toJson result.outputName), ("path", toJson result.path), ("closure", toJson table.toList)]
   IO.FS.writeFile (directory / "comparison.json") record.compress
 
-private def verifyAfterCollection (store : ReservedEvidenceStore UInt64 UInt64 String ByteArray)
+private def verifyAfterCollection (store : ReservedStore (Decision := Evidenced.Decision ByteArray))
     (nixStore : System.FilePath) (config : Config) (journal : Journal) (destination : Destination)
     (completed : Completed) (current : Current destination completed) : IO Unit := do
   -- The same acknowledgment survives actual collection. Neither the

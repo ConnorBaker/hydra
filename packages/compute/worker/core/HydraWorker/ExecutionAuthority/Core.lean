@@ -4,8 +4,8 @@ public import HydraWorker.Control
 public import HydraWorkerRecovery.Recovery.Core
 public import HydraCompletionApi.Reserved
 public import HydraAuthority.WorkerExecution
-public import HydraFoundation.PureStep
-import Std.Sync.Mutex
+public import Std.Sync.Mutex
+public import Std.Data.ExtTreeMap
 
 /-!
 # Live realization authority
@@ -51,6 +51,15 @@ private structure Entry (OperationId Claimant Descriptor Output : Type) where
   phase : Phase
   action : Option (Task (Except IO.Error Output))
 
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
+/-- One immutable slot per request, generation and assignment. Rows never
+leave, even after settlement: their increasing slots give inventory order.
+Both trees support path-copying writes from the locked snapshot. -/
+private structure Entries (OperationId Claimant Descriptor Output : Type) where
+  slots : Std.ExtTreeMap (UInt64 × UInt64 × Nat) Nat := {}
+  rows : Std.ExtTreeMap Nat (Entry OperationId Claimant Descriptor Output) := {}
+
 /-- A trusted boundary for complete physical execution occurrences. All
 launches, including delegated work, must use this boundary. A positive
 quiescence receipt permanently excludes any further work under the identity,
@@ -89,7 +98,7 @@ public structure Worker (OperationId Claimant Descriptor Output : Type) (Decisio
   private launches : Option (Recovery.Journal OperationId Claimant Descriptor)
   private managed : Option (Recovery.ManagedJournal OperationId Claimant Descriptor ×
     ManagedExecution OperationId Claimant Descriptor Output)
-  private entries : Std.Mutex (Array (Entry OperationId Claimant Descriptor Output))
+  private entries : Std.Mutex (Entries OperationId Claimant Descriptor Output)
   private launchCheck : Option (Handle OperationId Claimant Descriptor → IO Bool)
   private terminalFailure : Option (Claimant × Decision)
 
@@ -136,7 +145,7 @@ public def openDirectWorker (lineage : Option LedgerLineage)
     (launches : Option (Recovery.Journal OperationId Claimant Descriptor)) :
     IO (Worker OperationId Claimant Descriptor Output Decision) := do
   checkLedger lineage launches
-  return ⟨lineage, execution, release, execute, attest, launches, none, ← Std.Mutex.new #[], none, none⟩
+  return ⟨lineage, execution, release, execute, attest, launches, none, ← Std.Mutex.new {}, none, none⟩
 
 /-- Create the live worker. The action executes the supplied handle's work.
 Quiescence evidence covers all physical work for exactly that handle, including
@@ -163,7 +172,7 @@ public def openManagedWorkerAt (lineage : Option LedgerLineage)
     | throw (IO.userError "worker launch journal does not support managed execution")
   boundary.pinLedger lineage
   return ⟨lineage, execution, release, (fun h => boundary.execute (boundary.identity h) h),
-    (fun _ _ => pure false), some launches, some (journal, boundary), ← Std.Mutex.new #[], none, none⟩
+    (fun _ _ => pure false), some launches, some (journal, boundary), ← Std.Mutex.new {}, none, none⟩
 
 /-- Create a worker whose exact execution occurrences survive supervisor
 replacement. The journal and the boundary must be shared by every managed
@@ -191,16 +200,27 @@ public def Worker.withTerminalJoinedFailure (worker : Worker OperationId Claiman
     (claimant : Claimant) : Worker OperationId Claimant Descriptor Output :=
   { worker with terminalFailure := some (claimant, .failed) }
 
-private def findEntry (entries : Array (Entry OperationId Claimant Descriptor Output))
+private def Handle.coordinates (h : Handle OperationId Claimant Descriptor) :=
+  (h.request, h.generation, h.assignment)
+
+private def Entries.attach (entries : Entries OperationId Claimant Descriptor Output)
+    (handle : Handle OperationId Claimant Descriptor) (phase : Phase) : Entries OperationId Claimant Descriptor Output :=
+  let i := entries.rows.size
+  ⟨entries.slots.insert handle.coordinates i, entries.rows.insert i ⟨handle, phase, none⟩⟩
+
+private def Entries.replace (entries : Entries OperationId Claimant Descriptor Output)
+    (i : Nat) (row : Entry OperationId Claimant Descriptor Output) :=
+  { entries with rows := entries.rows.insert i row }
+
+private def findEntry (entries : Entries OperationId Claimant Descriptor Output)
     (handle : Handle OperationId Claimant Descriptor) :
     Option (Nat × Entry OperationId Claimant Descriptor Output) := do
-  let index ← entries.findIdx? fun row =>
-    row.handle.key == handle.key && row.handle.dispatch.assignment == handle.dispatch.assignment
-  return (index, ← entries[index]?)
+  let i ← entries.slots[handle.coordinates]?
+  return (i, ← entries.rows[i]?)
 
 variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
 
-private def findExact (entries : Array (Entry OperationId Claimant Descriptor Output))
+private def findExact (entries : Entries OperationId Claimant Descriptor Output)
     (handle : Handle OperationId Claimant Descriptor) :
     Option (Nat × Entry OperationId Claimant Descriptor Output) :=
   (findEntry entries handle).filter fun (_, row) => decide (row.handle = handle)
@@ -217,7 +237,7 @@ namespace Worker
 private def managedPermission (journal : Recovery.ManagedJournal OperationId Claimant Descriptor)
     (boundary : ManagedExecution OperationId Claimant Descriptor Output)
     (handle : Handle OperationId Claimant Descriptor) : IO (Option Recovery.ManagedPermission) := do
-  return (← journal.read handle.key handle.dispatch).filter fun permission =>
+  return (← journal.read handle).filter fun permission =>
     decide (permission.identity = boundary.identity handle)
 
 /-- Bind the exact current held dispatch. Exact repeats recover the live
@@ -233,7 +253,7 @@ public def bind (worker : Worker OperationId Claimant Descriptor Output Decision
   if let some (_, row) := findEntry entries handle then
     return if row.handle = handle then .bound else .conflict
   let permission : Option Recovery.Permission ←
-    worker.launches.mapM fun journal => journal.read handle.key handle.dispatch
+    worker.launches.mapM fun journal => journal.read handle
   let phase : Option Phase ← match permission with
     | some .retiredUnused => pure (some .quiescent)
     | none | some .unrecorded =>
@@ -246,7 +266,7 @@ public def bind (worker : Worker OperationId Claimant Descriptor Output Decision
         if claim.quiescence.isSome then .quiescent else .active
     | some .unknown => pure none
   let some phase := phase | return .unavailable
-  set (entries.push ⟨handle, phase, none⟩)
+  set (entries.attach handle phase)
   return .bound
 
 private def checkFreshLaunch (worker : Worker OperationId Claimant Descriptor Output Decision)
@@ -276,15 +296,15 @@ public def start (worker : Worker OperationId Claimant Descriptor Output Decisio
     | .started =>
       unless ready do return .unavailable
       if let some (journal, boundary) := worker.managed then
-        unless (← journal.claim handle.key handle.dispatch (boundary.identity handle)) = .acquired do
+        unless (← journal.claim handle (boundary.identity handle)) = .acquired do
           return .unavailable
       else if let some journal := worker.launches then
-        unless (← journal.claim handle.key handle.dispatch) = .acquired do return .unavailable
+        unless (← journal.claim handle) = .acquired do return .unavailable
       else
         let current ← (worker.execution handle).dispatch handle.key
         unless current = some handle.dispatch do return .unavailable
       let action ← IO.asTask (worker.execute handle) (prio := .dedicated)
-      set (entries.setIfInBounds index { row with phase := next, action := some action })
+      set (entries.replace index { row with phase := next, action := some action })
       return .started
     | .existing | .unavailable => return reply
 
@@ -325,10 +345,10 @@ public def observeRetired (worker : Worker OperationId Claimant Descriptor Outpu
     let launches ← OptionT.mk (pure worker.launches)
     OptionT.lift worker.verify
     guard ((← OptionT.lift (winner handle.key)) = some handle.dispatch)
-    guard ((← OptionT.lift (launches.read handle.key handle.dispatch)) = .retiredClaimed)
+    guard ((← OptionT.lift (launches.read handle)) = .retiredClaimed)
     let claim ← OptionT.mk (managedPermission journal boundary handle)
     guard claim.quiescence.isSome
-    let entries ← OptionT.lift (Std.Mutex.new #[⟨handle, .quiescent, none⟩])
+    let entries ← OptionT.lift (Std.Mutex.new (Entries.attach {} handle .quiescent))
     let attached := { worker with entries }
     let value ← OptionT.mk (attached.observe handle)
     guard (value.reply.any (·.isOk))
@@ -340,9 +360,9 @@ public def inventory (worker : Worker OperationId Claimant Descriptor Output Dec
     IO (Array (Handle OperationId Claimant Descriptor × Observation Output)) := do
   worker.verify
   worker.entries.atomically do
-    let entries ← get
-    (entries.filter (fun row => decide (row.phase ≠ .settled))).mapM fun row =>
-      return (row.handle, ← row.observe)
+    let unsettled := (← get).rows.foldl (init := #[]) fun acc _ row =>
+      if row.phase = .settled then acc else acc.push row
+    unsettled.mapM fun row => return (row.handle, ← row.observe)
 
 /-- Disable future local launches under the exact handle. A pending local
 binding can certify quiescence only when durable retirement finds no prior
@@ -353,7 +373,7 @@ public def revoke (worker : Worker OperationId Claimant Descriptor Output Decisi
   let entries ← get
   let some (index, row) := findExact entries handle | return none
   if let some journal := worker.launches then
-    match ← journal.retire handle.key handle.dispatch with
+    match ← journal.retire handle with
     | .unavailable => return none
     | .claimed =>
       -- Journal retirement alone cannot close a handoff already authorized by the durable claim.
@@ -361,7 +381,7 @@ public def revoke (worker : Worker OperationId Claimant Descriptor Output Decisi
       if row.phase = .pending then return none
     | .unused => pure ()
   let next := row.phase.advance (.revoke : Event Unit)
-  set (entries.setIfInBounds index { row with phase := next })
+  set (entries.replace index { row with phase := next })
   return some next
 
 private def recordManagedQuiescence (worker : Worker OperationId Claimant Descriptor Output Decision)
@@ -371,20 +391,19 @@ private def recordManagedQuiescence (worker : Worker OperationId Claimant Descri
   let launches ← OptionT.mk (pure worker.launches)
   let managed ← OptionT.mk (managedPermission journal boundary handle)
   if managed.quiescence.isNone then
-    guard ((← OptionT.lift (launches.retire handle.key handle.dispatch)) = .claimed)
+    guard ((← OptionT.lift (launches.retire handle)) = .claimed)
     let evidence ← OptionT.mk (boundary.quiesce managed.identity handle)
     guard (evidence.identity = managed.identity)
-    guard (← OptionT.lift (journal.recordQuiet handle.key handle.dispatch evidence))
+    guard (← OptionT.lift (journal.recordQuiet handle evidence))
 
-private def stepPhase (update : Phase → Phase)
-    (entries : Array (Entry OperationId Claimant Descriptor Output))
-    (handle : Handle OperationId Claimant Descriptor) :
-    Except String (Option Phase × Array (Entry OperationId Claimant Descriptor Output)) :=
-  match findExact entries handle with
-  | none => .ok (none, entries)
-  | some (index, row) =>
-    let next := update row.phase
-    .ok (some next, entries.setIfInBounds index { row with phase := next })
+private def updatePhase (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (handle : Handle OperationId Claimant Descriptor) (update : Phase → Phase) : IO (Option Phase) :=
+  worker.entries.atomically <| modifyGet fun entries =>
+    match findExact entries handle with
+    | none => (none, entries)
+    | some (index, row) =>
+      let next := update row.phase
+      (some next, entries.replace index { row with phase := next })
 
 private def confirmManaged (worker : Worker OperationId Claimant Descriptor Output Decision)
     (handle : Handle OperationId Claimant Descriptor)
@@ -394,8 +413,7 @@ private def confirmManaged (worker : Worker OperationId Claimant Descriptor Outp
   if previous = .settled || previous = .quiescent then return some previous
   if (← (recordManagedQuiescence worker handle journal boundary).run).isNone then
     return some previous
-  Hydra.mutexRunPureStep (stepPhase fun p => if p = .settled then .settled else .quiescent)
-    worker.entries handle
+  worker.updatePhase handle fun p => if p = .settled then .settled else .quiescent
 
 /-- Seek positive whole-attempt evidence. Ordinary workers observe the
 boundary only after a local action returns. Managed workers can recover
@@ -410,8 +428,7 @@ public def confirmQuiescence (worker : Worker OperationId Claimant Descriptor Ou
   match observed.phase, observed.reply with
   | .active, some result | .stopping, some result =>
     unless ← worker.attestQuiescence handle result.isOk do return some observed.phase
-    Hydra.mutexRunPureStep (stepPhase fun p => p.advance (.confirmQuiescence : Event Unit))
-      worker.entries handle
+    worker.updatePhase handle fun p => p.advance (.confirmQuiescence : Event Unit)
   | _, _ => return some observed.phase
 
 /-- Interpret the returned local evidence and propose the policy's decision
@@ -444,10 +461,10 @@ public def settle (worker : Worker OperationId Claimant Descriptor Output Decisi
       unless handle.dispatch.claimant = claimant do return .unknown
       if (← (worker.execution handle).dispatch handle.key) = some handle.dispatch then
         let some launches := worker.launches | return .busy
-        unless (← launches.read handle.key handle.dispatch) = .retiredUnused do return .busy
+        unless (← launches.read handle) = .retiredUnused do return .busy
     let released ← worker.release handle
     let next := row.phase.advance (.settle : Event Unit)
-    set (entries.setIfInBounds index { row with phase := next })
+    set (entries.replace index { row with phase := next })
     return .settled released
   | _ => return .busy
 
@@ -462,7 +479,7 @@ private def recoverBinding (worker : Worker OperationId Claimant Descriptor Outp
     (boundary : ManagedExecution OperationId Claimant Descriptor Output)
     (binding : Recovery.ManagedBinding OperationId Claimant Descriptor) (joinedFailures : Bool) :
     IO (Handle OperationId Claimant Descriptor × Except IO.Error Settlement) := do
-  let handle : Handle OperationId Claimant Descriptor := ⟨binding.key, binding.dispatch⟩
+  let handle := binding.handle
   let result : IO Settlement := do
     let execution := boundary.identity handle
     unless binding.occurrence = execution.occurrence do return .unknown
@@ -478,7 +495,7 @@ private def recoverBinding (worker : Worker OperationId Claimant Descriptor Outp
         match ← (worker.execution handle).resolve handle.key claimant handle.dispatch.assignment failure with
         | .committed | .alreadyCommitted => pure ()
         | _ => return .unknown
-    unless ← journal.retireUnsettled handle.key handle.dispatch execution do
+    unless ← journal.retireUnsettled handle execution do
       if worker.terminalFailure.isSome then return .busy
       unless joinedFailures do return .busy
       let some recover := boundary.recoverJoinedFailure | return .busy

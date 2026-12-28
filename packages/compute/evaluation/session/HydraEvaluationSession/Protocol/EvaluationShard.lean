@@ -98,7 +98,7 @@ public structure Claim.Authorized {assignment : Assignment Profile Name Source}
 then offers the parent one verified claim. -/
 public inductive Phase (assignment : Assignment Profile Name Source) (Outcome Evidence : Type) where
   /-- The start consumer is establishing its exact binding. -/
-  | starting (phase : EvaluationStart.Phase assignment.request)
+  | starting (phase : AuthorityCall.Phase EvaluationStart.Reply)
   /-- The consumer reads pages after a successful begin or replay. -/
   | reading (phase : EvaluationPages.Phase (Binding Name Source) Outcome)
   /-- The consumer has issued a scoped claim backed by the retained cursor. -/
@@ -118,12 +118,13 @@ public inductive Message (assignment : Assignment Profile Name Source)
     (policy : Policy assignment Report Outcome Evidence) :
     Phase assignment Outcome Evidence → Phase assignment Outcome Evidence → Type where
   /-- Carry the existing bound start exchange. -/
-  | start (message : EvaluationStart.Message assignment.request policy.observedBegin before after) :
+  | start (message : AuthorityCall.Message (policy.observedBegin assignment.request)
+      (EvaluationStart.retryable assignment.request) before after) :
       Message assignment policy (.starting before) (.starting after)
   /-- Start reading a new child at its initial cursor. -/
-  | readNew : Message assignment policy (.starting .admitted) (.reading (.ready assignment.cursor))
+  | readNew : Message assignment policy (.starting (.answered (.accepted .admitted))) (.reading (.ready assignment.cursor))
   /-- Read the retained child after observing an exact replay. -/
-  | readReplay : Message assignment policy (.starting .existing) (.reading (.ready assignment.cursor))
+  | readReplay : Message assignment policy (.starting (.answered (.accepted .existing))) (.reading (.ready assignment.cursor))
   /-- Advance the page session with reports whose names lie within the scope. -/
   | page (message : EvaluationPages.Message Report before after)
       (inScope : scopedMessage policy.reportNames assignment.binding.scope message) :

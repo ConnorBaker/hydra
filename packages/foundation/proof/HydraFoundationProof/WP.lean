@@ -32,30 +32,59 @@ public theorem Spec.tryFinally_EIO {ε α β : Type} (x : EIO ε α) (cleanup : 
     (Spec.tryFinally x cleanup post eposts).le_wp s
       ((Spec.tryFinally'_EIO x (fun _ => cleanup) (fun p => post p.1) eposts).le_wp s hs)
 
+/-- Run cleanup in the body's final world. A failing cleanup replaces either outcome. -/
+public theorem EIO.tryFinally_eq {ε α β : Type} (x : EIO ε α) (cleanup : EIO ε β) (s : World) :
+    tryFinally x cleanup s = match x s with
+      | .ok a u => match cleanup u with
+        | .ok _ t => .ok a t
+        | .error e t => .error e t
+      | .error e u => match cleanup u with
+        | .ok _ t => .error e t
+        | .error e' t => .error e' t := by
+  unfold tryFinally
+  rw [map_eq_pure_bind, EIO.bind_eq]
+  dsimp only [MonadFinally.tryFinally', instMonadFinallyEIO, instMonadFinallyEIO._aux_1]
+  cases x s <;> dsimp only <;> cases cleanup _ <;> rfl
+
+public theorem BaseIO.tryFinally_eq {α β : Type} (x : BaseIO α) (cleanup : BaseIO β) (s : World) :
+    tryFinally x cleanup s = .mk (x s).val (cleanup (x s).state).state := by
+  unfold tryFinally; rfl
+
 public theorem EIO.tryFinally_ok {ε α : Type} {x : EIO ε α} {cleanup : EIO ε Unit}
     {a : α} {s t : World} (h : tryFinally x cleanup s = .ok a t) :
     ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := by
-  have hwp := (Spec.tryFinally_EIO x cleanup
-    (fun r v => r = a → v = t → ∃ u, x s = .ok a u ∧ cleanup u = .ok () t) (fun _ _ => True)).le_wp s (by
-    rw [EIO.wp_apply_eq]; cases hxs : x s with
-    | error _ u => dsimp only; rw [EIO.wp_apply_eq]; cases cleanup u <;> trivial
-    | ok _ u => dsimp only; rw [EIO.wp_apply_eq]; cases hcu : cleanup u with
-      | error _ _ => trivial | ok u' _ => cases u'; intro hr hv; subst hr hv; exact ⟨u, rfl, hcu⟩)
-  rw [EIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
+  rw [EIO.tryFinally_eq] at h
+  cases hx : x s <;> rw [hx] at h <;> dsimp only at h <;>
+    cases hc : cleanup _ <;> rw [hc] at h <;> cases h
+  exact ⟨_, rfl, hc⟩
 
-public theorem EIO.tryFinally_ok_of {ε α β : Type} {x : EIO ε α} {cleanup : EIO ε β}
-    {a : α} {b : β} {s u t : World} (hx : x s = .ok a u) (hc : cleanup u = .ok b t) :
-    tryFinally x cleanup s = .ok a t := by
-  refine Triple.ok_of (Triple.intro fun w hw => ?_); cases hw
-  refine (Spec.tryFinally_EIO x cleanup (fun r v => r = a ∧ v = t) (fun _ _ => False)).le_wp s ?_
-  rw [EIO.wp_apply_eq, hx]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
+/-- Commute a successful prefix out of `tryFinally`, even if cleanup fails. -/
+public theorem EIO.tryFinally_bind_ok {ε α β γ : Type} {f : EIO ε α} {a : α} {s t : World}
+    (k : α → EIO ε β) (cleanup : EIO ε γ) (h : f s = .ok a t) :
+    tryFinally (f >>= k) cleanup s = tryFinally (k a) cleanup t := by
+  rw [EIO.tryFinally_eq, EIO.tryFinally_eq, EIO.bind_of_ok _ h]
 
-public theorem EIO.tryFinally_error_of {ε α β : Type} {x : EIO ε α} {cleanup : EIO ε β}
-    {e : ε} {b : β} {s u t : World} (hx : x s = .error e u) (hc : cleanup u = .ok b t) :
-    tryFinally x cleanup s = .error e t := by
-  refine Triple.error_of (Triple.intro fun w hw => ?_); cases hw
-  refine (Spec.tryFinally_EIO x cleanup (fun _ _ => False) (fun err v => err = e ∧ v = t)).le_wp s ?_
-  rw [EIO.wp_apply_eq, hx]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
+/-- A positive result cannot have come from the fallback. -/
+public theorem EIO.tryCatch_some {ε α : Type} {x : EIO ε (Option α)} {a : α}
+    {s t : World} (h : tryCatch x (fun _ => pure none) s = .ok (some a) t) :
+    x s = .ok (some a) t := by
+  apply Triple.of_ok h; set_option experimental.vcgen true in vcgen <;> grind
+
+/-- Mapping leaves the action's final world unchanged, on either outcome. -/
+public theorem EIO.map_eq {ε α β : Type} (f : α → β) (x : EIO ε α) (s : World) :
+    (f <$> x) s = match x s with
+      | .ok a t => .ok (f a) t
+      | .error e t => .error e t := by
+  rw [map_eq_pure_bind, EIO.bind_eq]; cases x s <;> rfl
+
+public theorem EIO.map_ok_iff {ε α β : Type} {f : α → β} {x : EIO ε α} {s t : World} {b : β} :
+    (f <$> x) s = .ok b t ↔ ∃ a, x s = .ok a t ∧ f a = b := by
+  rw [EIO.map_eq]; cases x s <;> simp [and_assoc]
+  exact and_comm
+
+public theorem EIO.map_error_iff {ε α β : Type} {f : α → β} {x : EIO ε α} {s t : World} {e : ε} :
+    (f <$> x) s = .error e t ↔ x s = .error e t := by
+  rw [EIO.map_eq]; cases x s <;> simp
 
 public theorem IO.ofExcept_eq {ε α : Type} [ToString ε] (e : Except ε α) :
     IO.ofExcept e = match e with | .ok a => pure a | .error err => throw (IO.userError (toString err)) := by
@@ -136,7 +165,7 @@ public theorem ST.Ref.set_IO_eq {α : Type} (r : IO.Ref α) (a : α) (s : World)
   change (ST.bind (ST.Prim.Ref.get r) fun v => ST.Prim.Ref.set r (f v)) s = _
   unfold ST.bind; cases hget : (ST.Prim.Ref.get r : BaseIO α) s with | mk _ _ => dsimp only
 
-private theorem Triple.of_BaseIO_lift {ε α : Type} (x : BaseIO α)
+public theorem Triple.of_BaseIO_lift {ε α : Type} (x : BaseIO α)
     {pre : World → Prop} {post : α → World → Prop} {eposts : ε → World → Prop}
     (ht : Triple x pre post estack⟨⟩) : Triple (MonadLift.monadLift x : EIO ε α) pre post eposts :=
   Triple.intro fun s h => (Spec.monadLift_BaseIO_EIO (ε := ε) x post eposts).le_wp s (ht.le_wp s h)
@@ -314,22 +343,66 @@ public theorem OptionT.ofExcept_IO_some_ok {ε α : Type} [ToString ε] {x : Exc
     {y : α} {s t : World} (h : OptionT.run (IO.ofExcept x) s = .ok (some y) t) :
     x = .ok (some y) ∧ s = t := IO.ofExcept_ok h
 
+/-- Ordered successful observations, with a separate world transition at
+*each occurrence*. Repeated inputs need not return the same answer. -/
+public inductive Traversal {α β : Type} (step : α → World → β → World → Prop) :
+    List α → World → List β → World → Prop where
+  | nil (s) : Traversal step [] s [] s
+  | cons {x xs y ys s u t} (head : step x s y u) (tail : Traversal step xs u ys t) :
+      Traversal step (x :: xs) s (y :: ys) t
+
+section
+variable {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β} {s t : World}
+  {step : α → World → β → World → Prop}
+
+public theorem Traversal.length_eq (h : Traversal step xs s ys t) : xs.length = ys.length := by
+  induction h <;> simp_all
+
+public theorem Traversal.getElem? {i : Nat} {y : β}
+    (h : Traversal step xs s ys t) (row : ys[i]? = some y) :
+    ∃ x u v, xs[i]? = some x ∧ step x u y v := by
+  induction h generalizing i with
+  | nil => simp at row
+  | cons head _ ih =>
+    cases i with
+    | zero => cases row; exact ⟨_, _, _, rfl, head⟩
+    | succ i => exact ih (i := i) row
+
+public theorem List.mapM_ok_iff
+    (exactStep : ∀ x u y v, f x u = .ok y v ↔ step x u y v) :
+    xs.mapM f s = .ok ys t ↔ Traversal step xs s ys t := by
+  induction xs generalizing s ys with
+  | nil =>
+    rw [List.mapM_nil, EIO.pure_ok_iff]
+    exact ⟨fun ⟨rfl, rfl⟩ => .nil _, fun | .nil _ => ⟨rfl, rfl⟩⟩
+  | cons x xs ih =>
+    rw [List.mapM_cons, EIO.bind_ok_iff]
+    simp only [bind_pure_comp, EIO.map_ok_iff, exactStep, ih]
+    exact ⟨fun ⟨_, _, head, _, tail, h⟩ => h ▸ .cons head tail,
+      fun | .cons head tail => ⟨_, _, head, _, tail, rfl⟩⟩
+
+public theorem Array.mapM_ok_iff {xs : Array α} {ys : Array β}
+    (exactStep : ∀ x u y v, f x u = .ok y v ↔ step x u y v) :
+    xs.mapM f s = .ok ys t ↔ Traversal step xs.toList s ys.toList t := by
+  rw [← List.mapM_ok_iff exactStep, ← Array.toList_mapM, EIO.map_ok_iff]
+  simp
+
+end
+
 public theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
     {s t : World} (Inv : List α → List β → World → Prop)
     (hstep : ∀ pref cur suff acc u y v,
       xs = pref ++ cur :: suff → Inv pref acc u → f cur u = .ok y v → Inv (pref ++ [cur]) (acc ++ [y]) v)
     (hinit : Inv [] [] s) (run : xs.mapM f s = .ok ys t) : Inv xs ys t := by
-  induction xs generalizing s ys Inv with
-  | nil =>
-    rw [List.mapM_nil] at run; obtain ⟨hm, rfl⟩ := EIO.pure_ok run; cases hm; exact hinit
-  | cons x xs ih =>
-    rw [List.mapM_cons] at run
-    obtain ⟨y, u, first, rest⟩ := EIO.bind_ok run
-    obtain ⟨ys', v, tail, done⟩ := EIO.bind_ok rest
-    obtain ⟨hd, rfl⟩ := EIO.pure_ok done; cases hd
+  have trace := (List.mapM_ok_iff (f := f) (step := fun x u y v => f x u = .ok y v)
+    (fun _ _ _ _ => Iff.rfl)).mp run
+  clear run
+  induction trace generalizing Inv with
+  | nil => exact hinit
+  | @cons x _ y _ _ _ _ first _ ih =>
     exact ih (fun pref acc w => Inv (x :: pref) (y :: acc) w)
       (fun pref cur suff acc w z v' hxs => hstep (x :: pref) cur suff (y :: acc) w z v' (by simpa using hxs))
-      (hstep [] x xs [] s y u rfl hinit first) tail
+      (hstep [] x _ [] _ y _ rfl hinit first)
 
 @[spec]
 public theorem Spec.ofExcept_ExceptT {ε ε' α : Type} (e : Except ε α)
@@ -416,23 +489,9 @@ public theorem Array.mapM_EIO_getElem? {ε α β : Type} {xs : Array α} {ys : A
     {f : α → EIO ε β} {s t : World} {index : Nat} {y : β}
     (done : xs.mapM f s = .ok ys t) (row : ys[index]? = some y) :
     ∃ x a b, xs[index]? = some x ∧ f x a = .ok y b := by
-  have mapped : xs.toList.mapM f s = .ok ys.toList t := by
-    rw [← Array.toList_mapM, ← bind_pure_comp]; exact EIO.bind_ok_iff.mpr ⟨ys, t, done, EIO.pure_eq _ _⟩
-  have inv := List.mapM_EIO_inv (f := f) (xs := xs.toList) (ys := ys.toList)
-    (fun pref acc _ => acc.length = pref.length ∧
-      ∀ (i : Nat) (y' : β), acc[i]? = some y' → ∃ x a b, pref[i]? = some x ∧ f x a = .ok y' b)
-    (fun pref cur _ acc u y' v _ ⟨hlen, hacc⟩ hf => ⟨by simp [hlen], fun i z hz => by
-      rw [List.getElem?_append] at hz; split at hz
-      · obtain ⟨x, a, b, hx, hfx⟩ := hacc i z hz
-        have hlt : i < pref.length := by cases Nat.lt_or_ge i pref.length with | inl h => exact h | inr hge => simp [List.getElem?_eq_none hge] at hx
-        exact ⟨x, a, b, by rw [List.getElem?_append_left hlt]; exact hx, hfx⟩
-      · have hidx : i = pref.length := by
-          cases Nat.lt_or_ge (i - acc.length) 1 with | inl _ => omega | inr hgt => simp [List.getElem?_eq_none (by simpa using hgt : [y'].length ≤ i - acc.length)] at hz
-        subst hidx; simp only [hlen, Nat.sub_self, List.getElem?_cons_zero, Option.some.injEq] at hz; subst hz
-        exact ⟨cur, u, v, by rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]; rfl, hf⟩⟩)
-    ⟨rfl, fun _ _ h => by simp at h⟩ mapped
-  obtain ⟨x, a, b, hx, hfx⟩ := inv.2 index y (by simpa using row)
-  exact ⟨x, a, b, by simpa using hx, hfx⟩
+  have trace := (Array.mapM_ok_iff (f := f) (step := fun x a b t => f x a = .ok b t)
+    (fun _ _ _ _ => Iff.rfl)).mp done
+  simpa using trace.getElem? (i := index) (y := y) (by simpa using row)
 
 public theorem Array.forIn_EIO_inv {ε α β : Type} {xs : Array α} {init out : β}
     {step : α → β → EIO ε (ForInStep β)} {s t : World}
@@ -452,5 +511,25 @@ public theorem of_except_ok {ε α : Type} {x : Except ε α} {a : α} {P : Prop
 public theorem EIO.toBaseIO_ok {ε α : Type} {act : EIO ε α} {a : α} {s t : World}
     (h1 : (EIO.toBaseIO act s).1 = .ok a) (h2 : (EIO.toBaseIO act s).2 = t) : act s = .ok a t :=
   EIO.toBaseIO_eq_ok.mp (by cases heq : EIO.toBaseIO act s; simp_all)
+
+/-- A trailing pure decoder does not introduce an extra world witness. -/
+public theorem IO.bind_ofExcept_ok_iff {ε α β : Type} [ToString ε] {x : IO α} {f : α → Except ε β}
+    {s t : World} {b : β} :
+    (x >>= fun a => IO.ofExcept (f a)) s = .ok b t ↔ ∃ a, x s = .ok a t ∧ f a = .ok b := by
+  rw [EIO.bind_ok_iff]
+  simp only [IO.ofExcept_ok_iff]
+  exact ⟨fun ⟨a, _, h, k, rfl⟩ => ⟨a, h, k⟩, fun ⟨a, h, k⟩ => ⟨a, t, h, k, rfl⟩⟩
+
+/-- Invert straight-line actions. Bind retains the intermediate world;
+only pure steps can eliminate a world. Leave branch choices to the caller. -/
+macro "peel_eio" loc:(Lean.Parser.Tactic.location)? : tactic =>
+  `(tactic| simp only [↓pure_bind, ↓bind_pure, ↓bind_pure_comp, ↓IO.bind_ofExcept_ok_iff,
+      EIO.bind_ok_iff, EIO.bind_error_iff,
+      EIO.pure_eq, EIO.throw_eq, EST.Out.ok.injEq, EST.Out.error.injEq,
+      EIO.map_ok_iff, EIO.map_error_iff, IO.ofExcept_ok_iff, IO.ofExcept_error_iff,
+      ExceptT.bind_ok_iff, ExceptT.lift_ok_iff, OptionT.bind_some_iff,
+      OptionT.lift_some_iff, OptionT.guard_some_iff, OptionT.readerT_guard_some_iff,
+      OptionT.pure_some_iff, ReaderT.bind_ok_iff, ReaderT.lift_ok_iff,
+      and_assoc, exists_and_left, exists_eq_left', exists_eq_right, exists_eq_right', true_and, false_and, or_false, false_or] $[$loc]?)
 
 end Hydra.WP

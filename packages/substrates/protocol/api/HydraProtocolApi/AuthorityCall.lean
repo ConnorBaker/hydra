@@ -20,26 +20,26 @@ public abbrev Supports (perform : Authority → Request → Reply × Authority)
     (request : Request) (reply : Reply) : Prop :=
   ∃ before after, perform before request = (reply, after)
 
-/-- Role-local messages refer to one retained operation throughout. -/
-public inductive Message (request : Request) (observed : Reply → Prop) :
+/-- One retry policy. `none` denotes a transport cut; `some` retains the
+actual observation, including an explicit refusal or unavailable reply. -/
+public inductive Message (observed : Reply → Prop) (retryable : Option Reply → Bool) :
     Phase Reply → Phase Reply → Type where
-  /-- Submit the retained request for the first time. -/
-  | request : Message request observed .ready .awaiting
-  /-- Submit the same request when the effect of the prior call is unknown. -/
-  | retry : Message request observed .uncertain .awaiting
-  /-- Observe a lost connection without receiving a response. -/
-  | transportCut : Message request observed .awaiting .uncertain
-  /-- Hear the exact reply associated with this request. -/
-  | response (reply : Reply) (heard : observed reply) : Message request observed .awaiting (.answered reply)
+  | request : Message observed retryable .ready .awaiting
+  | retry (allowed : retryable none) : Message observed retryable .uncertain .awaiting
+  | retryReply (reply : Reply) (allowed : retryable (some reply)) :
+      Message observed retryable (.answered reply) .awaiting
+  | transportCut : Message observed retryable .awaiting .uncertain
+  | response (reply : Reply) (heard : observed reply) :
+      Message observed retryable .awaiting (.answered reply)
 
-/-- The caller's visible submission, cut, and response labels. -/
-public inductive Event (Request Reply : Type) where
-  /-- A submission identifies the exact request, including any proposed effects. -/
+/-- Every label names the retained request. The response type can depend on it. -/
+public inductive Event (Request : Type) (Reply : Request → Type) where
   | call (request : Request)
-  /-- A cut leaves the effect of this submission unknown to the caller. -/
   | cut (request : Request)
-  /-- A delivered response is correlated with the request. -/
-  | response (request : Request) (reply : Reply)
+  | response (request : Request) (reply : Reply request)
 
+/-- The exact operation named by a visible label. -/
+@[expose] public def Event.request {Request : Type} {Reply : Request → Type} : Event Request Reply → Request
+  | .call q | .cut q | .response q _ => q
 
 end Hydra.Protocol.AuthorityCall

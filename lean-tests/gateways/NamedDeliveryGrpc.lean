@@ -95,6 +95,21 @@ private def checks (q : Request) : IO Unit := do
   unless seen == q && encodeRequest seen == bytes &&
       objectRoot seen.order.receipt != objectRoot q.order.receipt do
     throw (IO.userError "expected the same worker receipt with a different object tree")
+  -- These refusals all follow the action. A crossed echo that also exceeds
+  -- the limit must be refused for size before trying to validate it.
+  let calls ← IO.mkRef 0
+  let crossed : Call := fun req => do
+    calls.modify (· + 1)
+    return ⟨{req with nonce := ident '1'}, .confirmed good⟩
+  let (bad, wrong) ← handle limit crossed bytes
+  let (large, over) ← handle bytes.size crossed bytes
+  let (lost, failed) ← handle limit (fun _ => do
+    calls.modify (· + 1)
+    throw (IO.userError "lost after installation")) bytes
+  unless (← calls.get) == 3 && bad.isEmpty && large.isEmpty && lost.isEmpty &&
+      wrong == .unavailable "inconsistent delivery reply" &&
+      over == .resourceExhausted "delivery reply exceeds limit" && failed == .unavailable "delivery unconfirmed" do
+    throw (IO.userError "delivery retry or wrong refusal after the action")
   let hits ← IO.mkRef 0
   let dispatch := handler limit fun req => do
     hits.modify (· + 1)
@@ -286,6 +301,11 @@ private def archiveChecks (one two : System.FilePath) (q wrong : Publication.Que
   let (crossed, denied) ← Archive.handle 65536 (fun _ _ => some two) bytes
   let (foreign, refused) ← Archive.handle 65536 resolve (Archive.encodeRequest {req with receiver := "other"})
   let (oversized, limited) ← Archive.handle bytes.size resolve bytes
+  let (privateBody, changed) ← Archive.handle bytes.size (fun _ _ => some two) bytes
+  let (missing, unknown) ← Archive.handle 65536 (fun _ _ => none) bytes
+  unless privateBody.isEmpty && changed == .unavailable "changed publication" &&
+      missing.isEmpty && unknown == .permissionDenied "unconfigured publication" do
+    throw (IO.userError "archive encoded a foreign entry or disclosed a lookup for an unknown path")
   unless denied.code == .unavailable && crossed.isEmpty && refused.code == .unavailable &&
       foreign.isEmpty && limited.code == .resourceExhausted && oversized.isEmpty do
     throw (IO.userError "archive leaked a crossed or oversized entry")
@@ -330,7 +350,7 @@ private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun di
     Command.save file o
     Command.save (file.toString ++ ".issuance") event
     let query : Publication.Query := ⟨request.selection, 0, citation, event.evidence,
-      Publication.handle winner, o.receiver, some winner.path, event.registration?⟩
+      winner.handle, o.receiver, some winner.path, event.registration?⟩
     let target : Target := ⟨scope, key, "out", query, source, o.directory, received 'b',
       ⟨path "pkg", "root-hash", 17⟩⟩
     return (file, target)
@@ -383,7 +403,7 @@ private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun di
   let some paid ← recover first one (wire 65536 good) | throw (IO.userError "missing first receipt")
   let some sibling ← recover second two (wire 65536 good) | throw (IO.userError "missing sibling receipt")
   let badWinner := {winner with assignment := 3}
-  let wrong := {first with query := {first.query with winner := Publication.handle badWinner}}
+  let wrong := {first with query := {first.query with winner := badWinner.handle}}
   let lost : Call := fun _ => throw (IO.userError "offline")
   archiveChecks one two first.query wrong.query
   let trigger := {first.query.selection with trigger := "second"}
@@ -489,7 +509,7 @@ private def separateCaptures : IO Unit := IO.FS.withTempDir fun dir => do
     Command.save ack (Json.mkObj [("order", toJson issued), ("report", report dst "first" 3 name)])
     IO.FS.writeFile (ack.toString ++ ".lock") ""
     let query : Publication.Query := ⟨request.selection, 0, citation, event.evidence,
-      Publication.handle winner, o.receiver, some winner.path, event.registration?⟩
+      winner.handle, o.receiver, some winner.path, event.registration?⟩
     return (issued, dst, query)
   let (out, first, q) ← issue "out" 17 'a' 'b'
   let (dev, second, r) ← issue "dev" 18 'c' 'd'

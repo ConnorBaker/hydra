@@ -142,7 +142,7 @@ private def checkSelections (sqlite : System.FilePath) (registrations : Registra
 -- A conflicting producer answer must not poison a durable retry. Classify
 -- the complete page before accepting any of it, without issuing children.
 private def checkRows (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
-    (position : SQLite.Position) (rows : SQLite.Rows) : IO Unit := do
+    (position : Checkpoint.Position) (rows : SQLite.Rows) : IO Unit := do
   let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
       IetsJournal.TerminalOutcome := .initial ⟨grant.call, work.source, work.authority⟩
   for row in ← journal.prior grant rows do
@@ -150,7 +150,7 @@ private def checkRows (journal : SQLite.Journal) (grant : RecordedGrant) (work :
     table := (table.offer row.report.1.name row.report.1.result).2
   for row in rows do
     let answer := row.report.1
-    let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
+    let (next, .ok _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
       work.attempt table ⟨row.ordinal, answer.name, answer.result⟩
       | throw (IO.userError s!"conflicting evaluator binding at ordinal {row.ordinal} for {toJson answer.name}")
     table := next
@@ -161,7 +161,7 @@ retry neither contacts the producer nor extends the page with a later seal.
 For a fresh answer preserve invalid replies for rejection by pollFresh.
 Only a successful, active poll can yield work to the registration loop. -/
 public def admittedReader (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
-    (position : SQLite.Position) (reader : Journal.Reader ByteArray ByteArray ByteArray) :
+    (position : Checkpoint.Position) (reader : Journal.Reader ByteArray ByteArray ByteArray) :
     Journal.Reader ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome where
   readPage := fun attempt start limit => do
     if let some (rows, terminal) ← journal.pending grant position then
@@ -278,9 +278,7 @@ private def openRoundsUsing (sqlite ledger registrations : System.FilePath) (poo
   let journal ← SQLite.openJournal sqlite ledger ⟨lineage, policy⟩ maximumEvaluation
   let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger lineage policy
   let starts := maxReportPage / width
-  return fun sliceMs => do
-    let cursor ← observe
-    let (rows, marker) ← journal.readRound cursor batch
+  return fun sliceMs => DurableQueue.WindowCursor.withPage observe (journal.readRound batch) fun rows finish => do
     let start ← IO.monoMsNow
     let workers ← rows.mapM fun grant => IO.asTask (prio := .dedicated) <|
       let guarded := { registry with
@@ -298,36 +296,20 @@ private def openRoundsUsing (sqlite ledger registrations : System.FilePath) (poo
       match ← IO.wait worker with
       | .ok pending => busy := busy || pending
       | .error cause => failed := true; log s!"hydra-scheduler: evaluation reports {grant.anchor}: {cause}"
-    if let some next := marker then discard <| cursor.advance next
-    let elapsed := (← IO.monoMsNow) - start
-    return ⟨failed, if busy then min sliceMs elapsed else 0⟩
+    finish do
+      let elapsed := (← IO.monoMsNow) - start
+      return ⟨failed, if busy then min sliceMs elapsed else 0⟩
 
-/-- Open a report round with a caller-supplied time slice in milliseconds and
-a configurable log sink. -/
-public def openRoundsWithLog (log : String → IO Unit)
-    (sqlite ledger registrations : System.FilePath) (pool : String)
+/-- Open report materialization for the protected registration source and
+named ledger. A zero time slice gives one visit per grant. Even a full slice
+cannot start more report positions per grant than one maximum-sized page. -/
+public def openRounds (sqlite ledger registrations : System.FilePath) (pool : String)
     (store : ResourceReservation.Store) (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat)
-    (config : Config) (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) :=
+    (config : Config) (resolve : String → Option (Endpoint StartFailure))
+    (log : String → IO Unit := IO.eprintln) : IO (Nat → IO Round) :=
   openRoundsUsing sqlite ledger registrations pool store limits maximumEvaluation batch false (validation limits config)
     (config.selections.all (fun rule => (resolve rule.authority).isSome))
     (toJson config.selections).compress.toUTF8 (config.reportPage.getD 32)
     (fun source journal registry => advanceBatch sqlite source store resolve journal registry limits config) log
-
-/-- Open a report round with a caller-supplied time slice in milliseconds.
-Zero gives one visit per grant. Even a full slice cannot start requests for
-more report positions per grant than one maximum-sized page. -/
-public def openRounds (sqlite ledger registrations : System.FilePath) (pool : String)
-    (store : ResourceReservation.Store) (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat)
-    (config : Config) (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) :=
-  openRoundsWithLog IO.eprintln sqlite ledger registrations pool store limits maximumEvaluation batch config resolve
-
-/-- Open report materialization for the queue's protected registration source
-and its established named ledger. The returned operation processes one
-bounded round of report pages, including after evaluator capacity release. -/
-public def openSweep (sqlite ledger registrations : System.FilePath) (pool : String)
-    (store : ResourceReservation.Store) (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat)
-    (config : Config) (resolve : String → Option (Endpoint StartFailure)) : IO (IO Bool) := do
-  let run ← openRounds sqlite ledger registrations pool store limits maximumEvaluation batch config resolve
-  return (·.failed) <$> run 0
 
 end Hydra.Controller.NamedEvaluationMaterialization

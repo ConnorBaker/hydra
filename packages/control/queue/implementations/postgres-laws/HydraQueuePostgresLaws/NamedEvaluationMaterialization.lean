@@ -461,23 +461,34 @@ public theorem selected {after through rows row} (ok : select after through rows
     obtain ⟨mem, _, low, high⟩ := (boundedRegistrations_exact h).2.2.2.2.2.2 x |>.mp (by simp)
     exact ⟨mem, low, high⟩
 
+/-- A configured traversal uses precisely the installed ledger and verifier.
+The opaque policy prevents replacing either while retaining the cursor. -/
+public theorem Config.traversal_policy (c : Config) :
+    c.traversal.evaluator = c.link.evaluator ∧ c.traversal.verify = verify c := by
+  simp [Config.traversal, Traversal.evaluator, Traversal.verify, Traversal.policy]
+
+/-- The group traversal rechecks the entire ordered fleet, not just one worker. -/
+public theorem Group.Config.traversal_policy (c : Group.Config) :
+    c.traversal.evaluator = c.link.evaluator ∧ c.traversal.verify = Group.verify c := by
+  simp [Group.Config.traversal, Traversal.evaluator, Traversal.verify, Traversal.policy]
+
 /-- A returned comparison, including a loss, follows an actual visit of
 the selected token with the reported outcome between two checks of that
 full registration. It compares the observed cursor using that invocation
 and retained cut. Trust the source to preserve its history between reads. -/
-public theorem attempted {c visit result} {s t : World}
-    (ok : runOnce c visit s = .ok (some result) t) :
-    ∃ turn a b d e f, next c s = .ok (some turn) a ∧
-      Scheduled.lookup c.link.evaluator turn.trigger a = .ok turn.trigger.run b ∧
+public theorem attempted {c : Traversal} {visit result} {s t : World}
+    (ok : c.runOnce visit s = .ok (some result) t) :
+    ∃ turn a b d e f, c.next s = .ok (some turn) a ∧
+      Scheduled.lookup c.evaluator turn.trigger a = .ok turn.trigger.run b ∧
       (match result.outcome with
        | .ok value => visit turn.trigger.token b = .ok value d
        | .error cause => visit turn.trigger.token b = .error cause d) ∧
-      verify c d = .ok () e ∧
-      Scheduled.lookup c.link.evaluator turn.trigger e = .ok turn.trigger.run f ∧
+      c.verify d = .ok () e ∧
+      Scheduled.lookup c.evaluator turn.trigger e = .ok turn.trigger.run f ∧
       result.invocation = turn.trigger.run.attempt.invocation ∧
-      turn.saved.advance (marker c (result.invocation, turn.through)) f =
+      turn.saved.advance (c.marker (result.invocation, turn.through)) f =
         .ok result.advanced t := by
-  apply Triple.of_ok ok; unfold runOnce Traversal.runOnce Traversal.attempt; vcgen
+  apply Triple.of_ok ok; unfold Traversal.runOnce Traversal.attempt; vcgen
   all_goals try (exfalso; grind)
   all_goals
     rename_i hlook1 _ _ hvisit _ _ hver _ _ hlook2 _ _ hadv hsome _

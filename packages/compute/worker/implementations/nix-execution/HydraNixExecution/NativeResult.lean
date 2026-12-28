@@ -19,25 +19,9 @@ the historical result independently of current availability.
 namespace Hydra.Agent.NativeResult
 
 open Lean Hydra.Completion
-open Hydra.Agent.ExecutionAuthority (Handle)
+open Control (DispatchHandle)
 open Hydra.Protocol.WorkerControl (Evidence)
 open Hydra.Store.PublicationEvidence (Artifact)
-
-/-- The exact native worker grant to which a result belongs. -/
-public abbrev Dispatch := Handle UInt64 UInt64 String
-
-private structure Binding where
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
-  claimant : UInt64
-  assignment : Authorized.Assignment
-  descriptor : String
-  deriving DecidableEq, FromJson, ToJson
-
-private def Binding.ofHandle (handle : Dispatch) : Binding :=
-  ⟨handle.key.request, handle.key.generation, handle.dispatch.operation, handle.dispatch.claimant,
-    handle.dispatch.assignment, handle.dispatch.descriptor⟩
 
 /-- The named realization and exact NAR observed at the provisioned target. -/
 public structure Result where
@@ -83,7 +67,7 @@ private abbrev DescriptorMode.decode (mode : DescriptorMode) (descriptor : Strin
 
 /-- The observed name, store, and any previously known output path must
 agree with the entire routed launch retained by the reservation authority. -/
-public def accepts (handle : Dispatch) (result : Result) (mode : DescriptorMode := .exact) : Bool :=
+public def accepts (handle : DispatchHandle) (result : Result) (mode : DescriptorMode := .exact) : Bool :=
   match (mode.decode handle.dispatch.descriptor).toOption with
   | some expected =>
     expected.derivationPath == result.derivationPath && expected.outputName == result.outputName &&
@@ -95,13 +79,13 @@ public def accepts (handle : Dispatch) (result : Result) (mode : DescriptorMode 
 
 private structure Encoded where
   version : Nat
-  binding : Binding
+  binding : DispatchHandle
   result : Result
   closureSha256 : String
   deriving FromJson, ToJson
 
 /-- A receipt checked against its original immutable grant. -/
-public structure Receipt (handle : Dispatch) (mode : DescriptorMode := .exact) where
+public structure Receipt (handle : DispatchHandle) (mode : DescriptorMode := .exact) where
   private mk ::
   /-- The historical result accepted by the guard. -/
   result : Result
@@ -115,12 +99,12 @@ private def validDigest (hash : String) : Bool :=
 
 /-- Read an accepted terminal receipt for one exact historical grant.
 This check consults no files or live store metadata. -/
-public def read (handle : Dispatch) (bytes : ByteArray) (mode : DescriptorMode := .exact) :
+public def read (handle : DispatchHandle) (bytes : ByteArray) (mode : DescriptorMode := .exact) :
     Option (Receipt handle mode) := do
   let text ← String.fromUTF8? bytes
   let encoded : Encoded ← ((Json.parse text).bind fromJson?).toOption
   unless validDigest encoded.closureSha256 &&
-      encoded.version == 2 && encoded.binding == Binding.ofHandle handle &&
+      encoded.version == 2 && encoded.binding == handle &&
       (toJson encoded).compress == text do none
   if accepted : accepts handle encoded.result mode = true then
     return ⟨encoded.result, accepted, encoded.closureSha256⟩
@@ -128,9 +112,9 @@ public def read (handle : Dispatch) (bytes : ByteArray) (mode : DescriptorMode :
     none
 
 /-- The canonical success reference retained atomically with the decision. -/
-public def Receipt.encode {handle : Dispatch} {mode : DescriptorMode}
+public def Receipt.encode {handle : DispatchHandle} {mode : DescriptorMode}
     (receipt : Receipt handle mode) : ByteArray :=
-  (toJson (⟨2, Binding.ofHandle handle, receipt.result, receipt.closureSha256⟩ : Encoded)).compress.toUTF8
+  (toJson (⟨2, handle, receipt.result, receipt.closureSha256⟩ : Encoded)).compress.toUTF8
 
 /-- Extract the one named output from a checked worker bundle. -/
 public def evidenceOf (bundle : Store.Realization.Bundle) : Option Evidence :=
@@ -143,7 +127,7 @@ public def evidenceOf (bundle : Store.Realization.Bundle) : Option Evidence :=
 observation so a worker can durably publish that exact closure before
 committing terminal success. Both exact and named receipts commit to the
 full closure SHA-256 digest (version 2). -/
-public def captureWithClosureIn (mode : DescriptorMode) (nix : System.FilePath) (handle : Dispatch)
+public def captureWithClosureIn (mode : DescriptorMode) (nix : System.FilePath) (handle : DispatchHandle)
     (echo : Evidence) (bundle : Store.Realization.Bundle) :
     IO (Option (Receipt handle mode × Store.PublicationEvidence.Receipt)) := do
   unless evidenceOf bundle = some echo do return none
@@ -163,13 +147,13 @@ public def captureWithClosureIn (mode : DescriptorMode) (nix : System.FilePath) 
 Ask Nix to verify the named artifact and its closure while reading its NAR
 identity. A deployment must establish that the store supplies a coherent
 observation for that checked build. This operation grants no retention. -/
-public def captureIn (mode : DescriptorMode) (nix : System.FilePath) (handle : Dispatch)
+public def captureIn (mode : DescriptorMode) (nix : System.FilePath) (handle : DispatchHandle)
     (echo : Evidence) (bundle : Store.Realization.Bundle) : IO (Option (Receipt handle mode)) := do
   let some (receipt, _) ← captureWithClosureIn mode nix handle echo bundle | return none
   return some receipt
 
 /-- Capture a success whose dispatch uses an exact Nix descriptor. -/
-public def capture (nix : System.FilePath) (handle : Dispatch) (echo : Evidence)
+public def capture (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
     (bundle : Store.Realization.Bundle) : IO (Option (Receipt handle)) :=
   captureIn .exact nix handle echo bundle
 
