@@ -108,6 +108,13 @@ private theorem preserves {before after : Acknowledgements} (history : Relation.
   | refl => exact ⟨rfl, Nat.le_refl _⟩
   | tail _ step ih => exact step.preserves.trans ih
 
+/-- The final reply gate covers every authorization, including a reply
+whose delivery is delayed until after close or lost altogether. -/
+public theorem authorized_prefix {before next later : Acknowledgements} {scope writer pos}
+    (ack : before.authorize scope writer pos = (true, next))
+    (steps : Relation.ReflTransGen Step next later) : later.watermark.Covers pos := by
+  rw [← (authorize_effect ack).1]; exact preserves steps
+
 /-- Once acknowledgement admission is closed for a request, no subsequent
 transition can authorize a new reply, advance the watermark, or accept a
 different close request; exact retries return the original cut unchanged. -/
@@ -313,5 +320,51 @@ public def Sources.fence (sources : Sources) (request : Request) : IO (Option Fe
   let some cut ← sources.closeAcknowledgements request | return none
   unless validCut request cut do return none
   return check request cut (← sources.excludeWriter cut)
+
+/-- A hold without a confirmed stop (including a timeout or an unreachable
+process) still permits an in-flight commit. Even a valid cut cannot fence it. -/
+public theorem Supervisor.live_not_excluded (q : Request) (cut : Cut) :
+    let held : Supervisor := ⟨q.expected, some q, false⟩
+    held.Step held ∧ held.confirm q = none ∧ check q cut (held.confirm q) = none := by
+  intro held
+  exact ⟨.commit rfl, by simp [held, confirm], by simp [held, confirm, check]⟩
+
+open Hydra.WP
+
+variable {q : Request} {routes : Routes} {backend : Backend} {a b c d : World}
+
+/-- A partition can prevent progress indefinitely. On an unconfirmed
+exclusion the coordinator returns at that exact boundary, without replay,
+activation or installation, even after a successful acknowledgement close. -/
+public theorem Sources.refuse_unconfirmed {src : Sources} {cut : Cut}
+    (valid : q.valid) (pending : routes.begin q a = .ok .pending b)
+    (uses : backend.fence = src.fence)
+    (closed : src.closeAcknowledgements q b = .ok (some cut) c)
+    (same : cut.request = q) (covers : cut.watermark.Covers q.watermark)
+    (unknown : src.excludeWriter cut c = .ok none d) :
+    run routes backend q a = .ok (.refused .fence) d := by
+  have missing : src.fence q b = .ok none d := by
+    simp only [fence, valid, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+      EIO.bind_of_ok _ closed, validCut, same, covers, and_self, EIO.bind_of_ok _ unknown,
+      check, reduceCtorEq, and_false]
+    exact EIO.pure_eq _ _
+  rw [← uses] at missing
+  simp only [run, runM, valid, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    EIO.bind_of_ok _ pending, EIO.bind_of_ok _ missing]
+  exact EIO.pure_eq _ _
+
+/-- Replaying the reservation watermark is insufficient if protection
+advanced during withdrawal. Wrong lineage also stops before activation. -/
+public theorem refuse_stale_replay {cut : Position} {sample : Observation}
+    (valid : q.valid) (pending : routes.begin q a = .ok .pending b)
+    (closed : backend.fence q b = .ok (some ⟨q, cut⟩) c) (covers : cut.Covers q.watermark)
+    (read : backend.replay q c = .ok (some sample) d) (stale : ¬sample.applied.Covers cut) :
+    run routes backend q a = .ok (.refused .replay) d := by
+  have refused : Ready.check q ⟨q, cut⟩ sample = none := by
+    simp only [Ready.check, stale, ↓reduceDIte]; split_ifs <;> rfl
+  simp only [run, runM, valid, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    EIO.bind_of_ok _ pending, EIO.bind_of_ok _ closed, validFence, covers, and_self,
+    EIO.bind_of_ok _ read, refused]
+  exact EIO.pure_eq _ _
 
 end Hydra.Completion.Promotion.PartitionFence

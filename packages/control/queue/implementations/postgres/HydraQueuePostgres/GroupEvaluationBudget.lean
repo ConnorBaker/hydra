@@ -18,9 +18,10 @@ Every mutation runs inside an interactive `Hydra.Sql.Session` transaction
 locking the singleton `{table}.group_evaluation_pool` row `FOR UPDATE`, loading
 state into Lean, applying the verified pure transitions from
 `Hydra.Controller.GroupEvaluationBudget.State`, and writing parameterized
-`INSERT`/`UPDATE`/`DELETE` statements. The monotone invariant
-`[group_held >= local_held]` is preserved by consulting the source evaluator
-ledger read-only before releasing any group hold. -/
+`INSERT`/`UPDATE`/`DELETE` statements. The intended coverage
+condition is not implied by a read of the source evaluator
+ledger alone. A stale repair or still-committing transfer requires separate
+writer coordination. See `HydraQueuePostgresLaws.GroupEvaluationBudget`. -/
 
 namespace Hydra.Controller.GroupEvaluationBudget.Postgres
 
@@ -653,9 +654,9 @@ public def reconcileLane (managedSession : Session) (ledgerReadTx : Tx) (ledgerH
     return released
 
 /-- Release a single group hold only after querying `ledgerReadTx` first to
-confirm it is NOT held locally (preserving `[group_held >= local_held]`).
+confirm it is NOT held locally. A still-possible grant requires independent fencing.
 If another operation on `(id.request, id.generation)` is locally held,
-delegates to `reconcileLane` so a cancelled staged swap cannot drop coverage. -/
+delegates to `reconcileLane`. That snapshot must still justify the later write. -/
 public def releaseHold (managedSession : Session) (ledgerReadTx : Tx) (id : GrantId)
     (releaseIfAbsent : Bool := false) : IO Unit := do
   let status ← readLocalGrantStatus ledgerReadTx id

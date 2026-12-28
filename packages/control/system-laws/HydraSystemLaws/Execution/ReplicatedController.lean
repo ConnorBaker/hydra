@@ -1,10 +1,14 @@
 module
 
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
+public import HydraStore.MutablePublication
 public import HydraSystemLaws.Execution.DatabaseFailover
 public import HydraAuthorityLaws.Execution.BackendSubstitution
 public import HydraCompletionLaws.Execution.BackendSubstitution.Refinement
 public import HydraCompletionLaws.Execution.Persistence
+import all HydraStore.MutablePublication
+import all HydraStore.Retention
+import all HydraSystemLaws.Store.PublicationRefinement
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.Completion
 
@@ -145,23 +149,7 @@ public theorem safety_refinement {Scope Value : Type*}
   refine ⟨fun s => ?_, fun s k oldA newA d lt cur => ?_, fun s q old vis => ?_, hInv trace⟩
   · obtain ⟨hc, hd⟩ := perScope s
     exact ⟨hc, Authorized.State.decisions_subset_steps hc, hd, Cell.epoch_le_of_steps hd⟩
-  · cases h : final.completion s k with
-    | unknown => simp [h, Authorized.Entry.assignment] at cur
-    | pending a =>
-      cases a with
-      | none => simp [h, Authorized.Entry.assignment] at cur
-      | some n =>
-        simp only [h, Authorized.Entry.assignment] at cur
-        have hEq := Option.some.inj cur
-        subst hEq
-        have hne : n ≠ oldA := Nat.ne_of_gt lt
-        simp [Authorized.State.resolve, h, Ne.symm hne]
-    | terminal a e =>
-      simp only [h, Authorized.Entry.assignment] at cur
-      have hEq := Option.some.inj cur
-      subst hEq
-      have hne : a ≠ oldA := Nat.ne_of_gt lt
-      simp [Authorized.State.resolve, h, Ne.symm hne]
+  · exact Authorized.State.stale_through_steps .refl k cur lt d
   · exact Hydra.Fencing.Update.delayed q (atName s) rank (initial.destination s) (final.destination s)
       (perScope s).2 old vis
 
@@ -222,5 +210,167 @@ public theorem progress_under_failover
     fun states labels h0 hrel exec fair => ?_⟩
   have related : rel (states 0) startS := h0.symm ▸ hrel
   exact ⟨matchSim.omega related exec, matchSim.recurring progress related waiting exec fair⟩
+
+open Hydra.Store Hydra.Store.MutablePublication Hydra.Store.Retention Hydra.WP
+
+/-- The write inside the retention lock, ending at rename, not at unlock.
+This is the actual body passed by `MutablePublication.publish` to the guard. -/
+public def Renamed (registry : Registry) (id : Hydra.Fencing.Destination)
+    (update : Hydra.Fencing.Update Release) (pin : Retained) (start finish : World) : Prop :=
+  MutablePublication.commit registry id update pin start = .ok () finish
+
+/-- The inner lock tail executed before cleanup. -/
+public def unlockAfter (registry : Registry) (id : Hydra.Fencing.Destination)
+    (update : Hydra.Fencing.Update Release) (pin : Retained) (lock : IO.FS.Handle) : IO Unit :=
+  tryFinally (MutablePublication.commit registry id update pin) lock.unlock
+
+/-- The exact prefix of `publish` reaching the locked comparison. Unlike
+`GuardedBy`, this stops *before* the handoff and requires no cleanup result.
+Execution of this particular call must still be observed independently. -/
+public def PublicationEntry (registry : Registry)
+    (q : Hydra.Fencing.Update Release) (pin : Retained) (lock : IO.FS.Handle)
+    (outer start : World) : Prop :=
+  q.next = releaseOf q.next.rank pin ∧ q.next.reference.toUTF8 = pin.handle.reference ∧
+  q.next.roots ≠ #[] ∧ ∃ a b c d e f binding,
+    registry.checkHandle pin.handle outer = .ok () a ∧
+    IO.FS.Handle.mk (registry.directory / ".lock") .append a = .ok lock b ∧
+    lock.lock true b = .ok () c ∧ readForHandle registry pin.handle c = .ok (some binding) d ∧
+    released registry pin.handle.key d = .ok false e ∧ binding.roots e = .ok pin.observation.roots f ∧
+    PublicationEvidence.sameMetadata binding.table pin.original = true ∧
+    rootsRegistered registry binding f = .ok true start
+
+/-- Reaching the inner comparison requires all three outer selection tests. -/
+public theorem PublicationEntry.selection {registry : Registry} {q : Hydra.Fencing.Update Release}
+    {pin : Retained} {lock : IO.FS.Handle} {outer start : World}
+    (entered : PublicationEntry registry q pin lock outer start) :
+    q.next = releaseOf q.next.rank pin ∧ q.next.reference.toUTF8 = pin.handle.reference ∧
+      q.next.roots ≠ #[] := ⟨entered.1, entered.2.1, entered.2.2.1⟩
+
+/-- The selected call continues with exactly this commit and this unlock,
+including an error returned by cleanup after a visible write. -/
+public theorem PublicationEntry.continuation {registry : Registry} {id : Hydra.Fencing.Destination}
+    {q : Hydra.Fencing.Update Release} {pin : Retained} {lock : IO.FS.Handle} {outer start : World}
+    (entered : PublicationEntry registry q pin lock outer start) :
+    MutablePublication.publish registry id q pin outer = unlockAfter registry id q pin lock start := by
+  obtain ⟨selected, refEq, roots, a, b, c, d, e, f, binding, checked, opened, locked,
+    found, active, exactRoots, metadata, registered⟩ := entered
+  unfold MutablePublication.publish
+  split
+  · simp only [Registry.withRetained, Registry.withLock, IO.FS.withFile_eq,
+      EIO.bind_of_ok _ checked, BEq.rfl, ↓reduceIte, EIO.bind_of_ok _ opened,
+      EIO.bind_of_ok _ locked, EIO.tryFinally_bind_ok _ _ found,
+      EIO.tryFinally_bind_ok _ _ active, Bool.false_eq_true,
+      EIO.tryFinally_bind_ok _ _ exactRoots, EIO.tryFinally_bind_ok _ _ registered,
+      metadata, Bool.and_self, unlockAfter]
+  · rename_i rejected; exact (rejected ⟨selected, refEq, roots⟩).elim
+
+/-- The inner write is already visible when cleanup fails. In particular an
+old comparison before promotion cannot be excused by a lost return. -/
+public theorem Renamed.failed_unlock {registry : Registry} {id : Hydra.Fencing.Destination}
+    {update : Hydra.Fencing.Update Release} {pin : Retained} {a b c : World}
+    (written : Renamed registry id update pin a b) {lock : IO.FS.Handle} {err : IO.Error}
+    (failed : lock.unlock b = .error err c) :
+    unlockAfter registry id update pin lock a = .error err c := by
+  unfold Renamed at written
+  rw [unlockAfter, EIO.tryFinally_eq, written]; simp only [failed]
+
+/-- The comparison belongs to this very rename, not another observed head. -/
+public theorem Renamed.checked {registry : Registry} {id : Hydra.Fencing.Destination}
+    {q : Hydra.Fencing.Update Release} {pin : Retained} {start finish : World}
+    (ok : Renamed registry id q pin start finish) :
+      ∃ current u receipt v,
+        IO.FS.readFile (file registry id.name) start = .ok (encode registry id current) u ∧
+        q.accept id Release.rank current ∧
+        PublicationEvidence.capture registry.nix registry.client
+          ⟨registry.destination, id.history, registry.storeDir⟩ pin.observation.roots
+          (some pin.original) u = .ok receipt v ∧
+        receipt.roots = pin.observation.roots ∧
+        writeRecord (file registry id.name) (encode registry id ⟨current.epoch, some q.next⟩)
+          v = .ok () finish := by
+  change MutablePublication.commit registry id q pin start = .ok () finish at ok
+  unfold MutablePublication.commit at ok
+  obtain ⟨current, u, observed, rest⟩ := EIO.bind_ok ok
+  split at rest
+  · rename_i accepted
+    obtain ⟨_, v, captured, written⟩ := EIO.bind_ok rest
+    obtain ⟨receipt, got⟩ := EIO.discard_ok captured
+    rw [(Hydra.Fencing.Update.committed accepted).1] at written
+    have read : IO.FS.readFile (file registry id.name) start = .ok (encode registry id current) u := by
+      apply Triple.of_ok observed; unfold MutablePublication.readLocked
+      set_option experimental.vcgen true in vcgen
+      subst current; rwa [beq_iff_eq.mp ‹(encode _ _ _ == _) = true›, ← ‹_ = u›]
+    exact ⟨current, u, receipt, v, read, accepted, got,
+      (PublicationEvidence.capture_result got).2.2, written⟩
+  · exact (EIO.throw_bind_ok_absurd rest).elim
+
+/-- The provider checked the very release it writes, under the same live
+retention guard. This is a statement about successful calls, not a converse:
+a failed reply can follow a successful rename. -/
+public theorem published_under_guard {registry : Registry} {id : Hydra.Fencing.Destination}
+    {q : Hydra.Fencing.Update Release} {pin : Retained} {a b : World}
+    (published : MutablePublication.publish registry id q pin a = .ok () b) :
+    q.next = releaseOf q.next.rank pin ∧ q.next.reference.toUTF8 = pin.handle.reference ∧
+    q.next.roots ≠ #[] ∧ GuardedBy registry pin.handle.key pin (fun start finish =>
+      ∃ current u receipt v,
+        IO.FS.readFile (file registry id.name) start = .ok (encode registry id current) u ∧
+        q.accept id Release.rank current ∧
+        PublicationEvidence.capture registry.nix registry.client
+          ⟨registry.destination, id.history, registry.storeDir⟩ pin.observation.roots
+          (some pin.original) u = .ok receipt v ∧
+        receipt.roots = pin.observation.roots ∧
+        writeRecord (file registry id.name) (encode registry id ⟨current.epoch, some q.next⟩)
+          v = .ok () finish) a b := by
+  unfold MutablePublication.publish at published
+  split at published
+  · rename_i selected
+    refine ⟨selected.1, selected.2.1, selected.2.2, ?_⟩
+    apply GuardedBy.map (Registry.withRetained_guarded published).2
+    intro start finish ok
+    exact Renamed.checked (registry := registry) (id := id) (q := q) (pin := pin) ok
+  · exact (EIO.throw_bind_ok_absurd published).elim
+
+/-- Even before a first publication, a delayed request from the old writer
+cannot pass the destination comparison once its successor epoch is installed.
+No ordering assumption about delivery, rank or the incumbent is needed. -/
+public theorem delayed_after_install {Value : Type*} [DecidableEq Value]
+    {initial current : Cell (Option Value)} {epoch : Nat}
+    (steps : Relation.ReflTransGen Cell.Step (initial.install epoch) current)
+    (id : Hydra.Fencing.Destination) (rank : Value → Nat)
+    (q : Hydra.Fencing.Update Value) (old : q.epoch < epoch) :
+    ¬ q.accept id rank current ∧ q.apply id rank current = current := by
+  have stale := old.trans_le ((Nat.le_max_right _ _).trans (Cell.epoch_le_of_steps steps))
+  have denied : ¬q.accept id rank current := fun accepted =>
+    stale.ne ((Hydra.Fencing.Update.accept_iff ..).mp accepted).2.1
+  exact ⟨denied, by simp [Hydra.Fencing.Update.apply, denied]⟩
+
+/-- A verified promotion alone changes no destination epoch. An old writer
+can still publish at a destination on which the new epoch was not installed. -/
+public theorem unguarded_destination (p : Promotion.VerifiedPromotion) (id : Hydra.Fencing.Destination) :
+    let epoch := p.ready.request.expected.epoch
+    let old : Cell (Option Nat) := ⟨epoch, none⟩
+    let q : Hydra.Fencing.Update Nat := ⟨id, epoch, none, 1⟩
+    q.apply id (fun x => x) old = ⟨epoch, some 1⟩ ∧
+    q.apply id (fun x => x) (old.install p.ready.request.candidate.epoch) =
+      old.install p.ready.request.candidate.epoch := by
+  intro epoch old q
+  exact ⟨(Hydra.Fencing.Update.committed ((Hydra.Fencing.Update.accept_iff ..).mpr
+      ⟨rfl, rfl, rfl, by simp [old]⟩)).1,
+    (delayed_after_install .refl id (fun x => x) q (Promotion.Request.epoch_advances p.ready.valid)).2⟩
+
+/-- A stale successful publication would exhibit the stale *encoded read*
+inside this call's own guarded interval, even if a different execution
+observed a newer head. The registry owner must exclude that rollback. -/
+public theorem stale_publish_refused {registry : Registry} {id : Hydra.Fencing.Destination}
+    {q : Hydra.Fencing.Update Release} {pin : Retained} {a b : World} {epoch : Nat}
+    (stale : q.epoch < epoch)
+    (noRollback : ¬GuardedBy registry pin.handle.key pin (fun start _ =>
+      ∃ current u, IO.FS.readFile (file registry id.name) start = .ok (encode registry id current) u ∧
+        current.epoch < epoch) a b) :
+    MutablePublication.publish registry id q pin a ≠ .ok () b := by
+  intro success
+  apply noRollback
+  apply GuardedBy.map (published_under_guard success).2.2.2
+  rintro _ _ ⟨current, u, _, _, read, accepted, _⟩
+  exact ⟨current, u, read, ((Hydra.Fencing.Update.accept_iff ..).mp accepted).2.1 ▸ stale⟩
 
 end Hydra.Controller.Replicated

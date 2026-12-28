@@ -1,6 +1,7 @@
 module
 
 public import HydraSystemLaws.Store.PublicationRefinement
+public import HydraSystemLaws.Delivery.ManagedPublication.LateCompletion
 public import HydraNixExecutionLaws.NixExecutionBoundary.JointFence
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraSystemLaws.Web.Jobsets.PublicationReads

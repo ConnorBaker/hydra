@@ -10,9 +10,8 @@ import HydraFoundation.Config
 Durable binary-cache publication and cold recovery for Nix closures.
 
 A worker supervisor publishes a freshly captured closure to a provisioned binary
-cache (such as a private S3 bucket authenticated via EKS Pod Identity or IAM
-role credentials) and verifies every path's metadata and signature at the
-destination before committing terminal realization success. AWS credentials and
+cache. Before proposing fresh realization success it checks closure metadata,
+signer labels and Nix acceptance at the publisher's cache endpoint. AWS credentials and
 signing keys stay strictly outside the sandboxed Nix build process.
 -/
 
@@ -196,14 +195,14 @@ public def Target.publicKey (target : Target) (nix : System.FilePath) : IO Strin
     throw (IO.userError "derived binary cache public key is invalid")
   return pub
 
-/-- Evidence that a freshly captured local closure was durably copied to and
-verified (exact closure metadata + signatures on every member) at the
-provisioned destination cache. -/
+/-- The upload returned and the publisher checked the matching closure at the
+provisioned cache. Durability and an independent reader’s ability to fetch
+every NAR are separate provider obligations. -/
 public structure PublishedReceipt (origin : Receipt) where
   private mk ::
   /-- Read-only selector of the verified destination cache. -/
   destinationSelector : String
-  /-- Public key whose signature was verified on every closure member. -/
+  /-- Public key selected for the remote Nix trust check. -/
   publicKey : String
   /-- Remote metadata table observed with fresh narinfo TTLs after upload. -/
   destinationTable : Table
@@ -228,9 +227,9 @@ private def readRemoteClosure (nix : System.FilePath) (storeSelector : String)
   return (json, table)
 
 /-- Require every path in the remote `path-info` response to carry a signature
-from the named trusted key. This closes Nix's `--no-contents` gap on
-content-addressed paths, which Nix otherwise treats as self-verifying without
-checking signatures. -/
+labelled with the expected key name. This is not verification of that
+signature. Nix can accept content-addressed paths independently of the
+signer; a per-path signer guarantee needs separate evidence. -/
 private def checkSignerPresent (rawJson : String) (trustedPublicKey : String) : Except String Unit := do
   let [keyName, _] := trustedPublicKey.splitOn ":"
     | throw "invalid trusted public key"
@@ -275,7 +274,7 @@ private def verifyRemoteSignatures (nix : System.FilePath) (storeSelector : Stri
 
 /-- Sign and copy the exact captured closure from `originClient` to the
 provisioned durable cache, then re-read the remote closure with fresh narinfo
-TTLs and verify signatures on every member before returning. -/
+TTLs and check signer labels and the configured Nix trust policy. -/
 public def publish (nix : System.FilePath) (originClient : Nix.Client)
     (origin : Receipt) (target : Target) : IO (PublishedReceipt origin) := do
   let (readSel, writeSel) ← IO.ofExcept target.selectors
@@ -295,8 +294,8 @@ public def publish (nix : System.FilePath) (originClient : Nix.Client)
 /-- Recover and locally verify a worker-published closure directly from a
 read-only binary cache (such as `PrivateS3Cache` authenticated via EKS Pod
 Identity or IAM) using the exact artifact identity and optional closure digest
-from PostgreSQL. Fails closed on bad credentials, missing dependencies,
-unsigned entries, or metadata mismatch. -/
+from PostgreSQL. With a pinned key, require the signer label as well
+as Nix acceptance. Local recapture checks the actual recovered contents. -/
 public def recover (nix : System.FilePath) (cache : Nix.Client) (destination : Nix.Client)
     (scope : Scope) (root : Artifact) (expectedClosureSha256 : Option String)
     (trustedPublicKey : Option String := none) (derivationMode : Bool := false) : IO Receipt := do

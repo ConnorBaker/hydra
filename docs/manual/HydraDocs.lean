@@ -9,6 +9,7 @@ import HydraDocs.Interfaces
 import HydraDocs.Protocols
 import HydraDocs.Publishing.FormulaTests
 import HydraDocs.Publishing.SourcePages
+import HydraDocs.Recovery
 import HydraDocs.Review
 import HydraDocs.Roadmap
 import HydraDocs.Semantics
@@ -107,10 +108,12 @@ tag := "conformance"
 %%%
 
 * {ref "roadmap-evidence"}[Lean declarations] give exact hypotheses. Expand *Lean* on a claim to inspect its statement and source.
+* {ref "recovery-across-authorities"}[Recovery across authorities] separates checked session and ledger laws from outstanding deployment obligations.
 * {ref "verification"}[Integration tests] cover specific inputs, adapters and failures. {ref "verification-commands"}[Reproduce the checks] on Linux.
 * The {ref "completion-checklist"}[completion checklist] tracks open claims and deployment acceptance work.
 
 {include 2 HydraDocs.Roadmap}
+{include 2 HydraDocs.Recovery}
 {include 2 HydraDocs.Verification}
 
 # Operator guide

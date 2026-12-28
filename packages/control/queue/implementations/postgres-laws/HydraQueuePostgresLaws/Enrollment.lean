@@ -1,6 +1,9 @@
 module
 
 public import HydraQueuePostgres.Enrollment
+public import HydraQueuePostgres.RegistrationAdmission
+import all HydraQueuePostgres.RegistrationAdmission
+import HydraFoundationProof.Hex
 public import HydraQueuePostgres.RegistrationPage
 public import HydraQueuePostgres.Cursor
 public import HydraQueue.DurableQueue.Capacity.Placements
@@ -180,3 +183,30 @@ end
 end Cursor
 
 end Hydra.Controller.DurableQueue.PostgresRegistration
+
+namespace Hydra.Controller.DurableQueue.PostgresAdmission.Enrollment
+
+open Lean (toJson)
+local notation "Scope" => PostgresRegistration.Cursor.Scope
+local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+
+/-- Open JSON codec boundary for canonical typed proposal observations. -/
+public def EnrollmentCodec : Prop :=
+  ∀ r : Record, Hydra.Config.parseJsonAs (toJson r).compress = .ok r
+
+/-- Both the current and retried scope migration reproduce the entire request,
+placement and original item. No claim about conflicting ON CONFLICT rows. -/
+public theorem reencode_preserves (codec : EnrollmentCodec) (s t : Scope) (call : Call) (item : Expected)
+    (first : call.request.expected = none) :
+    reencodeScope s t (encode s call item) = .ok (encode t call item) ∧
+    reencodeScope s t (encode t call item) = .ok (encode t call item) ∧
+    decode t call (encode t call item) = .ok item := by
+  unfold EnrollmentCodec at codec
+  refine ⟨?_, ?_, ?_⟩
+  · simp [reencodeScope, encode, codec, bind, Except.bind]; rfl
+  · simp [reencodeScope, encode, codec, bind, Except.bind]; split <;> rfl
+  · rcases item with ⟨entry, id, worker⟩; cases entry <;>
+      simp [decode, encode, codec, first, bind, Except.bind, Sql.decodeHex, Sql.decodeBlobPure,
+        Sql.encodeBlob, Hex.decode_encode, pure, Except.pure]
+
+end Hydra.Controller.DurableQueue.PostgresAdmission.Enrollment

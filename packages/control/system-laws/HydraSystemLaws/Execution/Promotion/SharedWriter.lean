@@ -614,7 +614,66 @@ public theorem publish (r : Replay d Entry) {closed : Request → AuthorityHando
     (project (r.history seen.targetPin).log p.ready.request.scope) (by rw [pin]; exact transferred old member) (project_prefix (r.history seen.targetPin).ordered _)
   exact ⟨route, pending, next, step, live, auth, ((kept next (.single step)).2 _ _ auth).trans (project_prefix (r.history seen.targetPin).ordered _ applied), kept⟩
 
+/-- Project the same physical prefix for every affected service, including
+scopes other than the one requesting activation. Include every snapshot
+protected at the reply gate, whether the reply was delivered or not. -/
+public theorem protected_services (r : Replay d Entry) {closed : Request → AuthorityHandoff.State Entry}
+    (old : r.Closed closed) {q : Request} (member : q ∈ d.observed.plan.routes) :
+    let source := r.history s.binding.sourcePin
+    let target := r.history s.binding.targetPin
+    let gate := (d.cuts q.scope).gate
+    (closed q).authority.protectedLog <+: project target.log q.scope target.applied ∧
+    ∀ {before next : PartitionFence.Acknowledgements} {pos : Position},
+      before.authorize q.scope q.expected pos = (true, next) →
+      Relation.ReflTransGen PartitionFence.Acknowledgements.Step next gate →
+      project source.log q.scope pos <+: project target.log q.scope target.applied := by
+  intro source target gate
+  obtain ⟨e, present, rfl, _, _, _, applied, eligible⟩ := r.covers old q member
+  refine ⟨eligible.2.trans (project_prefix target.ordered _ applied), ?_⟩
+  intro before next pos ack steps
+  have covered := PartitionFence.Acknowledgements.authorized_prefix ack steps
+  have kept := (r.gates e present).trans covered
+  rw [show project source.log _ pos = project target.log _ pos from project_eq r.same kept _]
+  exact project_prefix target.ordered _ (r.target.trans kept)
+
+/-- Replaying the grant journal after one physical handoff returns the
+original receipt without allowing the old worker to commit. Other services
+may have effects in the very same commits; select only this ledger's entries. -/
+public theorem superseded_grant {Op Worker Descriptor Decision : Type*}
+    [DecidableEq Op] [DecidableEq Worker] [DecidableEq Descriptor] [DecidableEq Decision]
+    (r : Replay d Entry) {closed : Request → AuthorityHandoff.State Entry} (old : r.Closed closed)
+    {q : Request} (member : q ∈ d.observed.plan.routes)
+    (ledger : Entry → Option (Journal.Command Op Worker Descriptor Decision))
+    (k : Key) (op : Op) (request : GrantRecovery.Request Worker Descriptor)
+    (outcome : Decision) {previous current : Authorized.Assignment}
+    (recorded : (Journal.recover ((closed q).authority.protectedLog.filterMap ledger)).records
+      (k, op) = some ⟨request, .granted previous⟩)
+    (assigned : ((Journal.recover ((closed q).authority.protectedLog.filterMap ledger)).authority k).assignment = some current)
+    (superseded : previous < current) :
+    let target := r.history s.binding.targetPin
+    let state := Journal.recover ((project target.log q.scope target.applied).filterMap ledger)
+    state.grant k op request = (.recorded (.granted previous), state) ∧
+      state.resolve k request.claimant previous outcome = (.stale, state) := by
+  intro target state
+  obtain ⟨tail, eq⟩ := (r.protected_services old member).1.filterMap ledger
+  unfold state target; rw [← eq]
+  exact GrantRecovery.State.replay_superseded (Journal.steps_of_append _ tail)
+    k op request outcome recorded assigned superseded
+
 end Replay
+
+/-- All the route projections can be identical even though the candidate
+split one atomic commit: a reader of both services distinguishes the cut.
+Comparing the final per-route journals is not a WAL correspondence check. -/
+public theorem split_commit :
+    let source : List (Batch Nat) := [⟨2, [("job", 1), ("grant", 1)]⟩]
+    let target : List (Batch Nat) := [⟨1, [("job", 1)]⟩, ⟨2, [("grant", 1)]⟩]
+    let cut : Position := ⟨"cluster", 2⟩
+    let mid : Position := ⟨"cluster", 1⟩
+    cut.Covers mid ∧ project source "job" cut = project target "job" cut ∧
+      project source "grant" cut = project target "grant" cut ∧
+      project source "job" mid ≠ project target "job" mid ∧
+      through source cut.offset ≠ through target cut.offset := by decide
 
 /-- Filtering a reordered history by increasing offsets can prepend an
 entry to a journal whose earlier projection was already visible. -/

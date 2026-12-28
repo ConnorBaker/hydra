@@ -1,5 +1,6 @@
 module
 
+public import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.InvocationAllocation
 public import HydraWebGatewayLaws.Jobsets.SQLiteLoopback
@@ -9,6 +10,9 @@ public import HydraRegistryStorageLaws.JobsetTransfer
 public import HydraAuthorityLaws.Execution.ExecutionAuthority
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import all HydraWeb.Jobsets.EvaluationAdmission
+import all HydraWeb.Bootstrap
+meta import HydraWeb.Bootstrap
+import all HydraWeb.Runtime.NamedPublication
 
 /-! Native loopback gateway registration and replay across independently opened,
 scoped registration and admission authorities. -/
@@ -281,3 +285,195 @@ public theorem replay {old next : Site a} {service replacement : DurableService}
     retried, evaluator, grant, opened, assignment, m, n, reserved, issued, read, charge.continuous grant reserved issued⟩
 
 end Hydra.Web.Jobsets.EvaluationAdmission.Scoped
+
+namespace HydraWebGateway.ManagedWarm
+
+open Hydra.Controller.JobsetRunRegistry Hydra.Controller.NamedEvaluationMaterialization.Postgres
+open ScheduledConfig (RangePin)
+
+/-- False for the current portfolio check (executable witness below). The same
+journal namespace or realization history must not reuse an invocation. -/
+public def PortfolioSeparated : Prop :=
+  ∀ (a b : Member) (pa pb : RangePin) (x y : Assignment),
+    validPortfolioMembers #[a, b] →
+    (a.config.rule.authority = b.config.rule.authority ∨
+      a.config.destination.ledgerHistory = b.config.destination.ledgerHistory) →
+    a.config.evaluator.invocationRange = some pa → b.config.evaluator.invocationRange = some pb →
+    pa.assignment = .ok x → pb.assignment = .ok y →
+    Disjoint (Set.Icc x.allocation.first x.allocation.last) (Set.Icc y.allocation.first y.allocation.last)
+
+-- Isolate the actual preflight, not subsequent service opening or provisioning.
+#guard Id.run do
+  let plan (first second : String) : Array InvocationRange := #[⟨first, 1, 10⟩, ⟨second, 11, 20⟩]
+  let a : RangePin := ⟨"A", plan "A" "B"⟩
+  let b : RangePin := ⟨"B", a.ranges⟩
+  let swapped : RangePin := ⟨"B", plan "B" "A"⟩
+  let interval (p : RangePin) := p.assignment.toOption.map fun x => (x.allocation.first, x.allocation.last)
+  let history (label : String) (pin : Option RangePin) : ScheduledConfig.History :=
+    let target := Hydra.Sql.Postgres.ServiceTarget.mk label "services"
+    ⟨target, target, label ++ "-eval", label ++ "-build", label, "pool", #[], none, pin⟩
+  let member (label : String) (p : RangePin) : Member :=
+    let c : Config := ⟨history label (some p), history "shared" none, "wire", "scope",
+      ⟨"worker", 0, 1, #[]⟩, ⟨"shared", "profile", ["ci"], "out", "store", "store", #[]⟩, none⟩
+    ⟨"p", label, { registry := .postgres none (.target c.evaluator.registry) }, c, false, none, true, none⟩
+  let accepts (p : RangePin) := validPortfolioMembers #[member "a" a, member "b" p]
+  return !accepts a && accepts b && accepts swapped && disjointRanges (member "a" a) (member "b" swapped) &&
+    interval a == some (1, 10) && interval b == some (11, 20) && interval swapped == interval a
+
+/-- Misplaced mode flags are configuration errors, before any history opens. -/
+public def NestedModeRefusal : Prop := ∀ {raw : Lean.Json} {fields}, raw.getObj? = .ok fields →
+    (fields.contains "managedSuccessor" || fields.contains "groupedManaged") → ∀ s : Hydra.WP.World,
+    readQueue raw s = .error (IO.userError (if fields.contains "managedSuccessor" then
+      "set managedSuccessor at the top level" else "set groupedManaged at the top level")) s
+
+public theorem readQueue_nested : NestedModeRefusal := by
+  intro raw fields object nested s
+  open Hydra.WP in
+  unfold readQueue; rw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨object, rfl⟩)]
+  unfold Hydra.Web.Runtime.NamedPublication.rejectNestedManagedKeys
+  cases hm : fields.contains "managedSuccessor" <;> simp_all [EIO.bind_throw_eq]
+
+open Hydra.Controller Hydra.Completion Hydra.Evaluator Hydra.WP Hydra.Web.Jobsets
+
+/-- The original winner with a delivered child: a terminal success gives
+positive fallback even without a live journal, but the same child with a
+pending parent and no disposition cannot. -/
+public def OriginalSettlement : Prop :=
+  ∀ (link : ManagedWarm.GroupLink) render trigger id call (view : ResourceReservedPostgres.Decision.View) winner,
+    view.winner = some winner → winner.row.assignment = 0 → ∀ s : World,
+    let read := ledgerSettledEvaluationOf link.evaluator link render trigger id true call view
+    (view.entry = .terminal 0 .succeeded → read s = .ok (some ⟨.succeeded, none⟩) s) ∧
+    (view.entry = .pending (some 0) → ∀ t,
+      ledgerAbandonedEvaluationOf link.evaluator call view s = .ok none t → read s = .ok none t)
+
+public theorem original_settlement : OriginalSettlement := by
+  intro link render trigger id call view winner saved original s
+  simp only [ledgerSettledEvaluationOf, saved, original, beq_self_eq_true, ↓reduceIte]
+  constructor <;> intro state <;> simp [state, EIO.pure_eq]
+
+/-- **Open adapter refinement.** For the named protected histories at each
+IO cut, including interleavings during publication or takeover, associate a
+grouped observation with the exact trigger, winner, delivery and status.
+`cursor`, `delivery`, `retainedPolicy` and `migration` come from independent
+committed rows, not SQL success flags. Only a terminal parent may rely on a
+historical ticket. The chain check witnesses its provenance; the terminal
+fallback itself does not re-read or re-decode the ticket. -/
+public def GroupedReadRefinement (run : DurableReceipt)
+    (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
+    (raw : JobsetRunRegistry.Run ByteArray ByteArray) (parentHistory childHistory : String)
+    (ledger : World → GrantRecovery.State UInt64 UInt64 String)
+    (children : World → Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray)
+    (cursor : World → Key → UInt64 → Option NamedEvaluationMaterialization.Checkpoint.Position)
+    (delivery : World → Key → Option (ByteArray × Key))
+    (retainedPolicy : World → String → Prop) (migration : World → Lean.Json → Prop) : Prop :=
+  ∀ (link : ManagedWarm.GroupLink), link.evaluator.config.pin.identity = parentHistory →
+    link.destination.config.pin.identity = childHistory →
+    ∀ placement id target receiver gateway observer s t,
+    groupedQueue link registry.lookup placement id target receiver run s = .ok (gateway, observer) t →
+    ∀ grant rows a b attempt c source d,
+    gateway.evaluation run a = .ok (some (grant, rows)) b →
+    gateway.evaluationAttempt run b = .ok attempt c → gateway.evaluationSource run c = .ok source d →
+    let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+    let actual := attempt.getD run.attempt
+    let binding := source.getD run.binding.producer.reportSource
+    let trigger : Scheduled.Trigger := ⟨(Lean.toJson run.scope).compress, run.triggerId.toUTF8, raw⟩
+    (∃ w, registry.lookup trigger.scope.toUTF8 trigger.token s = .ok (some raw) w) ∧
+    raw.attempt = run.attempt ∧ raw.request = run.request ∧
+    (∃ request work, (ledger t).records (key, grant.operation) = some ⟨request, .granted grant.assignment⟩ ∧
+      RemoteEvaluationWork.NamedCapacity.interpret request.descriptor = .ok work ∧
+      work.attempt = actual ∧ work.authority = grant.authority ∧ work.source = binding ∧
+      work.profile = run.binding.producer.profile ∧ work.requiresAuthority ∧
+      ((grant.assignment = 0 ∧ attempt = none ∧ source = none ∧ work.authority = id.val) ∨
+       (grant.assignment = 1 ∧ work.attempt.invocation = key.request ∧ run.attempt.number < work.attempt.number ∧
+        ∃ peer, target = some peer ∧ peer.val = work.authority ∧ peer.val ≠ id.val))) ∧
+    rows.size ≤ 1 ∧ (∀ row ∈ rows, ∃ item drv outputs,
+      (children t).bindings item.origin = some ⟨item.ordinal, item.evidence, row.2⟩ ∧
+      NamedQueue.citedReportAt run grant.authority grant.operation grant.assignment actual binding item =
+        .ok (drv, outputs) ∧ row.1 = {item with evidence := WorkEvidence.encode drv outputs}) ∧
+    (∀ u v status, gateway.abandonedEvaluation run u = .ok (some status) v →
+      status.status = .failed ∧ grant.assignment = 0 ∧ (ledger v).latest key = some grant.operation ∧
+      (ledger v).authority key = .terminal 0 .cancelled) ∧
+    (∀ u v status, gateway.settledEvaluation run u = .ok (some status) v →
+      (ledger v).latest key = some grant.operation ∧
+      match status.status with
+      | .failed => (ledger v).authority key = .terminal grant.assignment .failed ∨
+          (ledger v).authority key = .terminal grant.assignment .cancelled
+      | .succeeded =>
+        let terminal := (ledger v).authority key = .terminal grant.assignment .succeeded
+        if grant.assignment = 0 then terminal ∧ (rows.size = 1 ∨
+          ∃ n, cursor v key grant.operation = some ⟨n, some ⟨n, .completed⟩⟩)
+        else ∃ bytes child original decoded applicable view winner x y expected z q,
+          delivery v key = some (bytes, child) ∧ original.call.key = key ∧ original.authority = id.val ∧
+          original.assignment = 0 ∧ (ledger v).records (key, original.call.operation) =
+            some ⟨original.call.request, .granted 0⟩ ∧
+          Scheduled.proposalAt link trigger id placement.claimant x = .ok (original.call, expected) y ∧
+          (let e := link.evaluator
+           ∃ w, ResourceReservedPostgres.Decision.read e.readTx e.config.pin e.config.pool e.config.limits
+             original.call .ordinary z = .ok view w) ∧
+          ledgerSettledEvaluationOf link.evaluator link (NamedPlacement.encodeOffer link.destination.config.limits)
+            trigger id rows.isEmpty.not original.call view q = .ok (some status) v ∧
+          view.receipt = some (.recorded (.granted 0)) ∧ view.winner = some winner ∧ winner.row.assignment = 1 ∧
+          winner.row.call = decoded.receipt.successor ∧ decoded.receipt.original = original ∧
+          Successor.Selection.decode applicable (NamedPlacement.encodeOffer applicable.destination.config.limits)
+            trigger original bytes = .ok decoded ∧
+          decoded.receipt.successor.key = key ∧ decoded.receipt.successor.operation = grant.operation ∧
+          (ledger v).records (key, grant.operation) = some ⟨decoded.receipt.successor.request, .granted 1⟩ ∧
+          decoded.suffix.attempt = actual ∧ decoded.suffix.source = binding ∧
+          (children v).bindings decoded.selection.registered.origin = some
+            ⟨decoded.selection.registered.ordinal, decoded.selection.registered.evidence, child⟩ ∧
+          ((view.entry = .terminal 1 .succeeded ∧ terminal ∧
+            (applicable = link ∨ ∃ chain hist prior w,
+              GroupExpansion.historicalChain (link.evaluator.readTx · true) (link.destination.writer · true)
+                (Hydra.Sql.encodeBlob link.policyBytes) prior = .ok chain w ∧ hist ∈ chain ∧
+              applicable = { link with rule := hist.oldRule, destination := { link.destination with
+                config := { link.destination.config with limits := hist.oldLimits } } } ∧
+              hist.oldPolicy = Hydra.Sql.encodeBlob applicable.policyBytes ∧ retainedPolicy v hist.oldPolicy ∧
+              migration v (Lean.toJson hist) ∧
+              Relation.ReflTransGen (fun older newer => ∃ edge ∈ chain,
+                migration v (Lean.toJson edge) ∧ retainedPolicy v edge.oldPolicy ∧
+                edge.oldPolicy = older ∧ edge.newPolicy = newer)
+                hist.newPolicy (Hydra.Sql.encodeBlob link.policyBytes))) ∨
+           (view.entry = .pending (some 1) ∧ applicable = link ∧
+             ∃ n, decoded.suffix.terminal = some ⟨n, .completed⟩))
+      | _ => False)
+
+/-- A terminal decision needs the delivery join, not a current-policy
+re-decode. The pending path really must decode and find a completed seal
+under the current policy, even if an old policy would accept the ticket. -/
+public def SuccessorFallback : Prop :=
+  ∀ (link : ManagedWarm.GroupLink) render trigger id child call (view : ResourceReservedPostgres.Decision.View) winner,
+    view.winner = some winner → winner.row.assignment = 1 →
+    let read := ledgerSettledEvaluationOf link.evaluator link render trigger id child call view
+    (view.entry = .terminal 1 .succeeded → ∀ render' trigger' id',
+      read = ledgerSettledEvaluationOf link.evaluator link render' trigger' id' child call view) ∧
+    (view.entry = .pending (some 1) → ∀ s t, read s = .ok (some ⟨.succeeded, none⟩) t →
+      ∃ bytes decoded n,
+        Successor.Selection.decode link render trigger ⟨call, 0, id.val⟩ bytes = .ok decoded ∧
+        decoded.suffix.terminal = some ⟨n, .completed⟩)
+
+public theorem successor_fallback : SuccessorFallback := by
+  intro link render trigger id child call view winner saved assignment
+  simp only [ledgerSettledEvaluationOf, saved, assignment, beq_self_eq_true, ↓reduceIte]
+  constructor
+  · intro state; simp [state]
+  · intro state s t read
+    simp [state] at read
+    obtain ⟨raw, _, _, rest⟩ := EIO.bind_ok read
+    split at rest; · cases (EIO.pure_ok rest).1
+    cases h : Hydra.Sql.decodeBlob raw with
+    | none => rw [h] at rest; cases (EIO.pure_ok rest).1
+    | some bytes =>
+      rw [h] at rest; dsimp only at rest
+      cases decode : Successor.Selection.decode link render trigger ⟨call, 0, id.val⟩ bytes with
+      | error => rw [decode] at rest; cases (EIO.pure_ok rest).1
+      | ok result =>
+        rw [decode] at rest; dsimp only at rest
+        cases terminal : result.suffix.terminal with
+        | none => rw [terminal] at rest; cases (EIO.pure_ok rest).1
+        | some marker =>
+          rw [terminal] at rest; dsimp only at rest
+          split at rest; swap; · cases (EIO.pure_ok rest).1
+          rename_i completed
+          exact ⟨_, _, marker.reportCount, decode, by rw [terminal, ← completed]⟩
+
+end HydraWebGateway.ManagedWarm

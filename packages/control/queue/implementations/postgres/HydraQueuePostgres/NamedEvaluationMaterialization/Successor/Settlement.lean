@@ -501,6 +501,94 @@ private def deriveTakeoverSuccessor (link : Transfer grouped) (scope : String) (
   decodeAutoSuccessorReply nextOpStr tokHex
     "invalid deterministic takeover token" "expected 32-byte deterministic takeover token"
 
+-- The local atomic replacement. Keep the exact statement available to the
+-- proof of which staged proposal the coordinator submits on this lane.
+private def takeoverStatement (link : GroupLink) (intent : Intent) (receipt : Receipt)
+    (retireMode : String) (retireEvBytes : ByteArray) (guard : String)
+    (limits : Array ResourceReservation.Limit) (demand : String) : String :=
+  let (g, page, nextCall) := (receipt.original, receipt.retained, receipt.successor)
+  let (key, pred, nextOp, frontier) := (g.call.key, g.call.operation, intent.operation, intent.frontier)
+  let parent := PostgresSql.parentKey key
+  let transferEvSql := evidence link intent receipt
+  let retireEvSql := Hydra.Sql.Postgres.sqlBytes retireEvBytes
+  let rowBlobs := page.reports.toList.map fun row => Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8
+  let quota := ResourceReservedPostgres.vector (limits.map fun lim => toString lim.maximum)
+  let nextDescSql := Hydra.Sql.Postgres.sqlBytes nextCall.request.descriptor.toUTF8
+  s!"{ResourceReservedPostgres.lock}
+    DO $takeover$
+    DECLARE
+      demand bigint[] := {demand};
+      quota bigint[] := {quota};
+      res text;
+      seeded boolean := false;
+      abandoned_hit boolean := false;
+    BEGIN
+      PERFORM FROM {table}.recoverable_requests
+        WHERE {parent} AND state = 'pending' AND winning_operation = {pred} FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'predecessor is not the active pending operation'; END IF;
+      IF EXISTS (SELECT 1 FROM {table}.report_successors WHERE {parent}) THEN
+        RAISE EXCEPTION 'grouped successor transfer already exists';
+      END IF;
+      IF to_regclass('{table}.abandoned_evaluations') IS NOT NULL THEN
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.abandoned_evaluations WHERE request_id = %s AND generation = %s)',
+          '{table}', {key.request}, {key.generation}) INTO abandoned_hit;
+        IF abandoned_hit THEN RAISE EXCEPTION 'evaluation was already disposed in abandoned_evaluations'; END IF;
+      END IF;
+      IF EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextOp}) THEN
+        RAISE EXCEPTION 'takeover successor operation already allocated';
+      END IF;
+      IF NOT ({guard}) THEN RAISE EXCEPTION 'changed evaluator policy or original grant'; END IF;
+      IF NOT EXISTS (SELECT 1 FROM {table}.slot_grants WHERE {parent} AND operation = {pred} AND held) THEN
+        RAISE EXCEPTION 'predecessor hold is not active';
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM {table}.report_cursor WHERE {parent} AND operation = {pred}) THEN
+        INSERT INTO {table}.report_cursor (request_id, generation, operation)
+          VALUES ({key.request}, {key.generation}, {pred});
+        seeded := true;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM {table}.report_cursor
+          WHERE {parent} AND operation = {pred} AND frontier = {frontier}
+            AND total IS NULL AND outcome IS NULL AND pending IS NULL)
+        OR ARRAY(SELECT report FROM {table}.report_rows
+            WHERE {parent} AND operation = {pred} ORDER BY ordinal)
+          <> ARRAY[{String.intercalate "," rowBlobs}]::bytea[] THEN
+        RAISE EXCEPTION 'changed or sealed predecessor cursor or prefix';
+      END IF;
+      IF EXISTS (SELECT 1 FROM {table}.report_rows
+          WHERE {parent} AND operation = {pred}
+            AND name = {Hydra.Sql.Postgres.sqlUtf8Bytes (Lean.toJson link.rule.name).compress}) THEN
+        RAISE EXCEPTION 'cannot take over a selected predecessor prefix; use --dispose-abandoned-evaluation';
+      END IF;
+      IF EXISTS (SELECT 1 FROM generate_subscripts(quota, 1) AS i
+          WHERE demand[i] > quota[i] - (
+            SELECT COALESCE(sum(s.charges[i]), 0) FROM {table}.slot_grants s
+            WHERE s.held AND NOT (s.request_id = {key.request} AND s.generation = {key.generation} AND s.operation = {pred})
+          )) THEN
+        RAISE EXCEPTION 'insufficient replacement capacity after predecessor release';
+      END IF;
+      UPDATE {table}.slot_grants SET held = false WHERE {parent} AND operation = {pred} AND held;
+      IF NOT FOUND THEN RAISE EXCEPTION 'failed to release predecessor hold during takeover'; END IF;
+      res := {table}.record_grant_request({key.request}, {key.generation}, {nextOp},
+        {nextCall.request.claimant}, '0', {nextDescSql});
+      IF res IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'unexpected takeover successor assignment: %', res; END IF;
+      INSERT INTO {table}.slot_grants (request_id, generation, operation, held, charges)
+        VALUES ({key.request}, {key.generation}, {nextOp}, true, demand);
+      INSERT INTO {table}.report_successors (request_id, generation, predecessor, successor, evidence)
+        VALUES ({key.request}, {key.generation}, {pred}, {nextOp}, {transferEvSql});
+      INSERT INTO {table}.predecessor_retirements (request_id, generation, predecessor, successor, mode, evidence)
+        VALUES ({key.request}, {key.generation}, {pred}, {nextOp}, {Hydra.Sql.Postgres.sqlUtf8Text retireMode}, {retireEvSql});
+      IF NOT EXISTS (SELECT 1 FROM {table}.recoverable_requests WHERE {parent} AND state = 'pending' AND winning_operation = {nextOp})
+        OR NOT EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextOp} AND assignment = 1)
+        OR NOT EXISTS (SELECT 1 FROM {table}.slot_grants WHERE {parent} AND operation = {nextOp} AND held)
+        OR NOT EXISTS (SELECT 1 FROM {table}.slot_grants WHERE {parent} AND operation = {pred} AND NOT held)
+        OR NOT EXISTS (SELECT 1 FROM {table}.report_successors WHERE {parent} AND predecessor = {pred} AND successor = {nextOp})
+        OR NOT EXISTS (SELECT 1 FROM {table}.predecessor_retirements WHERE {parent} AND predecessor = {pred} AND successor = {nextOp}) THEN
+        RAISE EXCEPTION 'incomplete takeover commit verification';
+      END IF;
+      PERFORM set_config('hydra.takeover_seeded', seeded::text, true);
+    END $takeover$;
+    SELECT current_setting('hydra.takeover_seeded')"
+
 /-- Fenced takeover routing for a grouped evaluation in an **unselected**
 state: `fresh` (no cursor), `begun` (durable attempt, no cursor), or open
 `0 ≤ frontier ≤ 256` with no report matching `link.rule.name` and no existing
@@ -578,14 +666,9 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
     "original evaluator route is required for journal-fenced takeover"
   let guard ← IO.ofExcept (exact link.policy g)
   let receipt : Receipt := ⟨g, page, nextCall⟩
-  let transferEvSql := evidence link intent receipt
-  let retireEvSql := Hydra.Sql.Postgres.sqlBytes retireEvBytes
-  let rowBlobs := page.reports.toList.map fun row => Hydra.Sql.Postgres.sqlBytes row.report.2.toUTF8
   let c := link.evaluator.config
   let limits ← ResourceReservedPostgres.ordered c.pool c.limits
   let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextCall.request.descriptor)
-  let quota := ResourceReservedPostgres.vector (limits.map fun lim => toString lim.maximum)
-  let nextDescSql := Hydra.Sql.Postgres.sqlBytes nextCall.request.descriptor.toUTF8
   let lro : Hydra.Sql.Postgres.Transaction := fun sql _ => link.evaluator.writer sql true
   let predGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity g.call
   let succGid := GroupEvaluationBudget.Postgres.grantId c.pin.identity nextCall
@@ -602,80 +685,7 @@ public def fenceAndRouteSuccessor (l : GroupLink) (scope : String)
         throw (IO.userError "group evaluation budget saturated for takeover swap")
       pure (some (gSvc, policy, gd, tok))
   let seededReply ← try
-    link.tx s!"{ResourceReservedPostgres.lock}
-    DO $takeover$
-    DECLARE
-      demand bigint[] := {demand};
-      quota bigint[] := {quota};
-      res text;
-      seeded boolean := false;
-      abandoned_hit boolean := false;
-    BEGIN
-      PERFORM FROM {table}.recoverable_requests
-        WHERE {parent} AND state = 'pending' AND winning_operation = {pred} FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'predecessor is not the active pending operation'; END IF;
-      IF EXISTS (SELECT 1 FROM {table}.report_successors WHERE {parent}) THEN
-        RAISE EXCEPTION 'grouped successor transfer already exists';
-      END IF;
-      IF to_regclass('{table}.abandoned_evaluations') IS NOT NULL THEN
-        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.abandoned_evaluations WHERE request_id = %s AND generation = %s)',
-          '{table}', {key.request}, {key.generation}) INTO abandoned_hit;
-        IF abandoned_hit THEN RAISE EXCEPTION 'evaluation was already disposed in abandoned_evaluations'; END IF;
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextOp}) THEN
-        RAISE EXCEPTION 'takeover successor operation already allocated';
-      END IF;
-      IF NOT ({guard}) THEN RAISE EXCEPTION 'changed evaluator policy or original grant'; END IF;
-      IF NOT EXISTS (SELECT 1 FROM {table}.slot_grants WHERE {parent} AND operation = {pred} AND held) THEN
-        RAISE EXCEPTION 'predecessor hold is not active';
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM {table}.report_cursor WHERE {parent} AND operation = {pred}) THEN
-        INSERT INTO {table}.report_cursor (request_id, generation, operation)
-          VALUES ({key.request}, {key.generation}, {pred});
-        seeded := true;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM {table}.report_cursor
-          WHERE {parent} AND operation = {pred} AND frontier = {frontier}
-            AND total IS NULL AND outcome IS NULL AND pending IS NULL)
-        OR ARRAY(SELECT report FROM {table}.report_rows
-            WHERE {parent} AND operation = {pred} ORDER BY ordinal)
-          <> ARRAY[{String.intercalate "," rowBlobs}]::bytea[] THEN
-        RAISE EXCEPTION 'changed or sealed predecessor cursor or prefix';
-      END IF;
-      IF EXISTS (SELECT 1 FROM {table}.report_rows
-          WHERE {parent} AND operation = {pred}
-            AND name = {Hydra.Sql.Postgres.sqlUtf8Bytes (Lean.toJson link.rule.name).compress}) THEN
-        RAISE EXCEPTION 'cannot take over a selected predecessor prefix; use --dispose-abandoned-evaluation';
-      END IF;
-      IF EXISTS (SELECT 1 FROM generate_subscripts(quota, 1) AS i
-          WHERE demand[i] > quota[i] - (
-            SELECT COALESCE(sum(s.charges[i]), 0) FROM {table}.slot_grants s
-            WHERE s.held AND NOT (s.request_id = {key.request} AND s.generation = {key.generation} AND s.operation = {pred})
-          )) THEN
-        RAISE EXCEPTION 'insufficient replacement capacity after predecessor release';
-      END IF;
-      UPDATE {table}.slot_grants SET held = false WHERE {parent} AND operation = {pred} AND held;
-      IF NOT FOUND THEN RAISE EXCEPTION 'failed to release predecessor hold during takeover'; END IF;
-      res := {table}.record_grant_request({key.request}, {key.generation}, {nextOp},
-        {nextCall.request.claimant}, '0', {nextDescSql});
-      IF res IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'unexpected takeover successor assignment: %', res; END IF;
-      INSERT INTO {table}.slot_grants (request_id, generation, operation, held, charges)
-        VALUES ({key.request}, {key.generation}, {nextOp}, true, demand);
-      INSERT INTO {table}.report_successors (request_id, generation, predecessor, successor, evidence)
-        VALUES ({key.request}, {key.generation}, {pred}, {nextOp}, {transferEvSql});
-      INSERT INTO {table}.predecessor_retirements (request_id, generation, predecessor, successor, mode, evidence)
-        VALUES ({key.request}, {key.generation}, {pred}, {nextOp}, {Hydra.Sql.Postgres.sqlUtf8Text retireMode}, {retireEvSql});
-      IF NOT EXISTS (SELECT 1 FROM {table}.recoverable_requests WHERE {parent} AND state = 'pending' AND winning_operation = {nextOp})
-        OR NOT EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextOp} AND assignment = 1)
-        OR NOT EXISTS (SELECT 1 FROM {table}.slot_grants WHERE {parent} AND operation = {nextOp} AND held)
-        OR NOT EXISTS (SELECT 1 FROM {table}.slot_grants WHERE {parent} AND operation = {pred} AND NOT held)
-        OR NOT EXISTS (SELECT 1 FROM {table}.report_successors WHERE {parent} AND predecessor = {pred} AND successor = {nextOp})
-        OR NOT EXISTS (SELECT 1 FROM {table}.predecessor_retirements WHERE {parent} AND predecessor = {pred} AND successor = {nextOp}) THEN
-        RAISE EXCEPTION 'incomplete takeover commit verification';
-      END IF;
-      PERFORM set_config('hydra.takeover_seeded', seeded::text, true);
-    END $takeover$;
-    SELECT current_setting('hydra.takeover_seeded')" false
+    link.tx (takeoverStatement link intent receipt retireMode retireEvBytes guard limits demand) false
   catch err =>
     if let some (gSvc, _, _, tok) := stageToken? then
       discard <| (GroupEvaluationBudget.Postgres.cancelTakeoverSwap gSvc.session lro predGid succGid tok).toBaseIO

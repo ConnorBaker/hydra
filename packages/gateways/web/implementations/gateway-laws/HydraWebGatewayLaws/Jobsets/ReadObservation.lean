@@ -248,11 +248,35 @@ public theorem history_iff {jobs p n epoch id detail} :
     simp only [found, pos, bounded, decide_true, Bool.and_self, ↓reduceIte]; rw [EIO.bind_of_ok _ page]
     simp only [first, number, handle, beq_self_eq_true, Bool.and_self, ↓reduceIte]; rw [EIO.bind_of_ok _ seen, EIO.pure_eq]
 
-open Hydra.Jobset Hydra.Protocol.JobsetRegistryRead
-
 end
 
-open Hydra.Jobset Hydra.Protocol.JobsetRegistryRead
+/-- Changing the epoch or seeking a gap cannot invoke the run reader on
+an unrelated next row, even if that row is the latest. -/
+public theorem history_refused {jobs p n epoch id rows}
+    (configured : jobs.any (fun j : Jobset => (j.project, j.name) == (p,n)) = true)
+    (positive : 0 < id) (bounded : id < UInt64.size)
+    (page : service.inventoryPage (p,n) (id - 1).toUInt64 1 s = .ok rows t)
+    (wrong : ∀ r, rows[0]? = some r → r.attempt.invocation.toNat ≠ id ∨ r.binding.producer.historyEpoch ≠ some epoch) :
+    service.readHistory jobs reader p n epoch id s = .ok none t := by
+  simp only [readHistory, configured, positive, bounded, decide_true, Bool.and_self, ↓reduceIte]
+  rw [EIO.bind_of_ok _ page]
+  cases first : rows[0]? with
+  | none => exact EIO.pure_eq _ _
+  | some r => rcases wrong r first with h | h <;> simp [h, EIO.pure_eq]
+
+/-- Missing tokens never fall back to another registration. A failed
+registry read stays an error rather than evidence that no commit exists. -/
+public theorem lookup_absence {p n k expected} (valid : ¬ k.trimAscii.isEmpty = true)
+    {registry : Registry ByteArray ByteArray ByteArray ByteArray} (uses : service.Uses registry) :
+    (registry.lookup (scopeBytes (p,n)) k.toUTF8 s = .ok none t →
+      service.lookupTrigger p n k expected s = .ok none t ∨
+      service.lookupTrigger p n k expected s = .ok (some .unknown) t) ∧
+    (∀ err, registry.lookup (scopeBytes (p,n)) k.toUTF8 s = .error err t →
+      service.lookupTrigger p n k expected s = .error err t) := by
+  cases uses; simp only [lookupTrigger, valid, Bool.false_eq_true, ↓reduceIte, scopeBytes]
+  constructor
+  · intro miss; rw [EIO.bind_of_ok _ miss]; dsimp only; split <;> simp [EIO.pure_eq]
+  · intro err failed; rw [EIO.bind_of_error _ failed]
 
 end Read
 
