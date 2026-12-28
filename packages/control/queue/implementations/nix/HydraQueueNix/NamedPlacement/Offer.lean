@@ -15,14 +15,10 @@ namespace Hydra.Controller.NamedPlacement
 
 open Hydra.Completion.ResourceReservation (Limit)
 open Hydra.Evaluator
+open NamedEvaluationMaterialization (Render)
 open Lean (Json toJson)
 
-private def validStore (value : String) : Bool :=
-  !value.trimAscii.isEmpty && !value.startsWith "-" && !value.startsWith "ssh://" &&
-    !value.startsWith "ssh-ng://"
-
-/-- Encode the exact output restriction and charged worker offer retained for replay. -/
-public def encodeOffer (limits : Array Limit) (storeDir originStore output : String) (job : Iets.Job)
+private def encode (mode : DurableQueue.Capacity.Mode) (storeDir originStore output : String) (job : Iets.Job)
     (placement : NamedPlacement) : Except String Json := do
   let selected ← DerivationEvidence.request storeDir job output
   let work ← Hydra.Agent.LaunchDescriptor.encode {
@@ -36,13 +32,17 @@ public def encodeOffer (limits : Array Limit) (storeDir originStore output : Str
   let offer := Json.mkObj [("id", toJson placement.id), ("worker", toJson placement.worker),
     ("operation", toJson (toString placement.operation)), ("claimant", toJson (toString placement.claimant)),
     ("descriptor", toJson work), ("demand", toJson placement.demand)]
-  discard <| (DurableQueue.Capacity.Mode.named limits).descriptor offer
+  discard <| mode.descriptor offer
   return offer
+
+private def validStore (value : String) : Bool :=
+  !value.trimAscii.isEmpty && !value.startsWith "-" && !value.startsWith "ssh://" &&
+    !value.startsWith "ssh-ng://"
 
 /-- Check the worker inventory before any derivation has been selected.
 Validate the actual launch descriptor and resource binding format using a
 placeholder derivation in the configured logical store. -/
-public def validate (limits : Array Limit) (storeDir originStore output : String)
+private def validate (mode : DurableQueue.Capacity.Mode) (storeDir originStore output : String)
     (placements : Array NamedPlacement) : Except String Unit := do
   unless validStore originStore && !placements.isEmpty do
     throw "headless report selection requires an authority, profile, provisioned origin, and placements"
@@ -54,6 +54,11 @@ public def validate (limits : Array Limit) (storeDir originStore output : String
     unless !placement.id.trimAscii.isEmpty && !placement.worker.trimAscii.isEmpty &&
         validStore placement.targetStore do
       throw "headless report placements require a named worker and provisioned target"
-    discard <| encodeOffer limits storeDir originStore output job placement
+    discard <| encode mode storeDir originStore output job placement
+
+/-- Encode the exact output restriction and charged worker offers retained for replay. -/
+public def encodeOffer (limits : Array Limit) : Render :=
+  let mode := DurableQueue.Capacity.Mode.named limits
+  ⟨encode mode, validate mode⟩
 
 end Hydra.Controller.NamedPlacement

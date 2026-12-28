@@ -32,23 +32,18 @@ set_option experimental.vcgen true
 
 section Registration
 
-private theorem refreshedWith {mode tx c claimant expected worker address s t}
-    (ok : refreshWith mode tx c claimant expected worker address s = .ok true t) :
+private theorem refreshedWith {mode tx c claimant expected worker address authorize s t}
+    (ok : refreshWith mode tx c claimant expected worker address authorize s = .ok true t) :
     ∃ guard sql u v,
-      registrationGuard c claimant worker s = .ok guard u ∧
+      authorize s = .ok guard u ∧
       ExecutorDirectory.Postgres.refreshStatement ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
         claimant expected worker address u = .ok sql v ∧
       tx (guard ++ mode ++ sql) false v = .ok "t" t := by
   unfold refreshWith at ok
   obtain ⟨guard, u, guarded, ok⟩ := EIO.bind_ok ok
-  have okDir : ∃ sql v,
-      ExecutorDirectory.Postgres.refreshStatement ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
-        claimant expected worker address u = .ok sql v ∧
-      tx (guard ++ mode ++ sql) false v = .ok "t" t := by
-    apply Triple.of_ok ok; unfold ExecutorDirectory.Postgres.refresh; vcgen
-    unfold Hydra.Sql.parseBoolIO Hydra.Sql.parseBool at *; simp_all; grind
-  obtain ⟨sql, v, formed, sent⟩ := okDir
-  exact ⟨guard, sql, u, v, guarded, formed, sent⟩
+  refine ⟨guard, ?_⟩
+  apply Triple.of_ok ok; unfold ExecutorDirectory.Postgres.refresh; vcgen
+  unfold Hydra.Sql.parseBoolIO Hydra.Sql.parseBool at *; simp_all; grind
 
 /-- Success uses one writer invocation with the fleet and actor guard before
 the directory comparison for the same claimant and instance. The writer

@@ -16,20 +16,13 @@ These theorems establish that:
 - Any duplicate-free local view of held grants that is backed by held entries in
   `s.grants` satisfies the monotone bracket `localHeldCount ≤ laneHeldCount`,
   and is therefore bounded by `cap` whenever `s.fitsPolicy = true` and
-  `s.policy.maxPerLane = some cap`. -/
+  `s.policy.maxPerLane = some cap` and no swaps are staged.
+- Indexed accounting equals the simultaneous-demand specification, across
+  all grants and when restricted to any ledger, without validity premises. -/
 
 namespace Hydra.Controller.GroupEvaluationBudget
 
 open Hydra.Completion.ResourceReservation (Charge Limit)
-
-private theorem laneHeldCount_eq_filter_length (grants : Array HoldEntry)
-    (ledgerHistory : String) :
-    laneHeldCount grants ledgerHistory =
-      (grants.toList.filter fun e => e.held && e.id.ledgerHistory == ledgerHistory).length := by
-  unfold laneHeldCount
-  rw [← Array.foldl_toList]
-  rw [← List.foldl_filter (f := fun (n : Nat) (_ : HoldEntry) => n + 1)]
-  simp
 
 /-- Enrolling a jobset lane (`1..k`) never alters the shared capacity policy or
 existing grant holds. -/
@@ -37,17 +30,8 @@ public theorem enrollLane_preserves_policy {s t : State} {lane : LaneSpec}
     (h : s.enrollLane lane = .ok t) :
     t.policy = s.policy ∧ t.grants = s.grants := by
   unfold State.enrollLane at h
-  split at h
-  · simp only [pure, Except.pure, Except.ok.injEq] at h
-    exact ⟨by rw [← h], by rw [← h]⟩
-  · cases hcan : canEnrollLane s.lanes lane with
-    | error e =>
-      simp only [hcan, bind, Except.bind] at h
-      contradiction
-    | ok _ =>
-      simp only [hcan, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at h
-      subst h
-      exact ⟨rfl, rfl⟩
+  cases hcan : canEnrollLane s.lanes lane <;>
+    simp [hcan, bind, Except.bind, pure, Except.pure] at h <;> grind
 
 /-- `acquire` leaves the state unchanged on exact replay and guarantees
 `fitsPolicy = true` on any newly granted hold. -/
@@ -55,23 +39,7 @@ public theorem acquire_preserves_fitsPolicy {s t : State} {entry : HoldEntry} {r
     (h : s.acquire entry = .granted t replayed) :
     (replayed = true → t = s) ∧ (replayed = false → t.fitsPolicy = true) := by
   unfold State.acquire at h
-  split at h
-  · cases h
-  · cases hfind : s.findGrant? entry.id with
-    | none =>
-      simp only [hfind] at h
-      split at h
-      · cases h; exact ⟨by simp, fun _ => by assumption⟩
-      · cases h
-    | some existing =>
-      simp only [hfind] at h
-      split at h
-      · split at h
-        · cases h; exact ⟨fun _ => rfl, by simp⟩
-        · cases h
-      · split at h
-        · cases h; exact ⟨by simp, fun _ => by assumption⟩
-        · cases h
+  split at h <;> grind
 
 /-- Replaying an already-held identical grant on an enrolled lane is idempotent,
 preserves lane attribution, and never double-charges the budget. -/
@@ -84,8 +52,10 @@ public theorem acquire_idempotent_held {s : State} {entry e : HoldEntry}
     (hdemand : e.demand = entry.demand)
     (hswap : e.swappingFrom = entry.swappingFrom) :
     s.acquire entry = .granted s true := by
-  unfold State.acquire
-  simp [henrolled, hfind, hheld, hassign, hclaim, hdemand, hswap]
+  rw [State.findGrant?, Array.find?_eq_map_findFinIdx?_getElem, Option.map_eq_some_iff] at hfind
+  obtain ⟨i, hi, rfl⟩ := hfind
+  simp [State.acquire, henrolled, hi, HoldEntry.sameAssignment]
+  grind
 
 /-- `beginSwap` leaves the state unchanged on exact replay (without a new
 stage token) and guarantees `fitsPolicy = true` on any newly staged atomic
@@ -95,22 +65,8 @@ public theorem beginSwap_preserves_fitsPolicy {s t : State} {succ : HoldEntry}
     (h : s.beginSwap succ predOp = .staged t replayed) :
     (replayed = true → t = s) ∧ (replayed = false → t.fitsPolicy = true) := by
   unfold State.beginSwap at h
-  cases hfind : s.findGrant? succ.id with
-  | some existing =>
-    simp only [hfind, addStageToken, show ("" : String).isEmpty = true by rfl, Bool.true_or,
-      ↓reduceIte, beq_self_eq_true] at h
-    split at h
-    · cases h; exact ⟨fun _ => rfl, by simp⟩
-    · cases h
-  | none =>
-    simp only [hfind] at h
-    split at h
-    · cases h
-    · split at h
-      · cases h
-      · split at h
-        · cases h; exact ⟨by simp, fun _ => by assumption⟩
-        · cases h
+  simp [addStageToken] at h
+  grind
 
 /-- With an arbitrary caller `stageToken`, `beginSwap` always preserves
 `policy` and `lanes`, guarantees `fitsPolicy = true` on a fresh stage, and on
@@ -122,27 +78,7 @@ public theorem beginSwap_token_preserves_policy {s t : State} {succ : HoldEntry}
     t.policy = s.policy ∧ t.lanes = s.lanes ∧
       (replayed = false → t.fitsPolicy = true) := by
   unfold State.beginSwap at h
-  cases hfind : s.findGrant? succ.id with
-  | some existing =>
-    simp only [hfind] at h
-    split at h
-    · split at h
-      · cases h; exact ⟨rfl, rfl, by simp⟩
-      · cases h; exact ⟨rfl, rfl, by simp⟩
-    · cases h
-  | none =>
-    simp only [hfind] at h
-    split at h
-    · cases h
-    · split at h
-      · cases h
-      · split at h
-        · cases h; exact ⟨rfl, rfl, fun _ => by assumption⟩
-        · cases h
-
-private theorem grantId_beq_self (g : GrantId) : (g == g) = true := by
-  cases g
-  simp [BEq.beq, instBEqGrantId.beq]
+  grind
 
 /-- Multi-caller staging safety: when `e` is actively staged under
 `swappingFrom = some predOp` and holds a distinct caller's token `t2` alongside
@@ -161,25 +97,11 @@ public theorem cancelSwap_preserves_other_caller {s : State} {e : HoldEntry}
       e'.held = e.held ∧
       e'.swappingFrom = some predOp ∧
       t2 ∈ e'.stageTokens.toList := by
-  unfold State.cancelSwap
-  have hnotempty : (e.stageTokens.filter (· != t1)).isEmpty = false := by
-    rw [Array.isEmpty_eq_false_iff_exists_mem]
-    refine ⟨t2, ?_⟩
-    rw [Array.mem_filter]
-    exact ⟨by simpa using ht2, bne_iff_ne.mpr htne⟩
-  have ht1empty : t1.isEmpty = false := by
-    cases h : t1.isEmpty
-    · rfl
-    · exact absurd (String.isEmpty_iff.mp h) ht1ne
-  refine ⟨{ e with stageTokens := e.stageTokens.filter (· != t1) }, ?_, hid, rfl, hswap, ?_⟩
-  · rw [Array.toList_map]
-    refine List.mem_map.mpr ⟨e, hmem, ?_⟩
-    have hbeq : (e.id == succId) = true := by
-      rw [hid]
-      exact grantId_beq_self succId
-    simp [hbeq, hswap, ht1empty, hnotempty]
-  · rw [Array.toList_filter]
-    exact List.mem_filter.mpr ⟨ht2, bne_iff_ne.mpr htne⟩
+  have hmem' : t2 ∈ e.stageTokens.filter (· != t1) := by simpa [htne] using ht2
+  have hn := Array.isEmpty_eq_false_iff_exists_mem.mpr ⟨_, hmem'⟩
+  refine ⟨{ e with stageTokens := e.stageTokens.filter (· != t1) }, ?_, hid, rfl, hswap, by simpa using hmem'⟩
+  rw [State.cancelSwap, Array.toList_map]
+  exact List.mem_map.mpr ⟨e, hmem, by simp [hid, hswap, ht1ne, hn]⟩
 
 /-- Once every other token has been removed (leaving only `t`), cancelling with
 `t` unholds `succId`, clears `swappingFrom`, and empties `stageTokens`. -/
@@ -194,65 +116,186 @@ public theorem cancelSwap_last_caller_releases {s : State} {e : HoldEntry}
       e'.held = false ∧
       e'.swappingFrom = none ∧
       e'.stageTokens = #[] := by
-  unfold State.cancelSwap
   refine ⟨{ e with held := false, swappingFrom := none, stageTokens := #[] }, ?_, hid, rfl, rfl, rfl⟩
-  rw [Array.toList_map]
-  refine List.mem_map.mpr ⟨e, hmem, ?_⟩
-  have hbeq : (e.id == succId) = true := by
-    rw [hid]
-    exact grantId_beq_self succId
-  by_cases hempty : t.isEmpty = true
-  · simp [hbeq, hswap, hempty]
-  · simp [hbeq, hswap, hempty, htokens]
+  rw [State.cancelSwap, Array.toList_map]
+  exact List.mem_map.mpr ⟨e, hmem, by simp [hid, hswap, htokens, HoldEntry.settle]⟩
 
 /-- Releasing a hold never modifies the group policy or enrolled lanes. -/
 public theorem release_preserves_policy (s : State) (id : GrantId) :
-    (s.release id).policy = s.policy ∧ (s.release id).lanes = s.lanes := by
-  unfold State.release
-  exact ⟨rfl, rfl⟩
+    (s.release id).policy = s.policy ∧ (s.release id).lanes = s.lanes := ⟨rfl, rfl⟩
 
 /-- Completing a staged takeover swap never modifies the group policy or enrolled lanes. -/
 public theorem completeSwap_preserves_policy (s : State) (succId : GrantId) :
     (s.completeSwap succId).policy = s.policy ∧ (s.completeSwap succId).lanes = s.lanes := by
   unfold State.completeSwap
-  cases h : s.findGrant? succId with
-  | none => exact ⟨rfl, rfl⟩
-  | some succ =>
-    cases h' : succ.predId? with
-    | none => simp [h']
-    | some _ => simp [h']
+  split <;> grind
 
 /-- Cancelling a staged takeover swap never modifies the group policy or enrolled lanes. -/
 public theorem cancelSwap_preserves_policy (s : State) (succId : GrantId) :
-    (s.cancelSwap succId).policy = s.policy ∧ (s.cancelSwap succId).lanes = s.lanes := by
-  unfold State.cancelSwap
-  exact ⟨rfl, rfl⟩
+    (s.cancelSwap succId).policy = s.policy ∧ (s.cancelSwap succId).lanes = s.lanes := ⟨rfl, rfl⟩
+
+/-- Simultaneous-demand specification. A superseded row contributes nothing;
+the first held predecessor contributes through its successor's per-name maximum. -/
+public def isEffectiveHold (grants : Array HoldEntry) (e : HoldEntry) : Bool :=
+  e.held && !grants.any (fun s => s.held && s.predId? == some e.id)
+
+public def effectiveEntryDemand (grants : Array HoldEntry) (e : HoldEntry) (name : String) : Nat :=
+  if isEffectiveHold grants e then
+    let pred := e.predId?.bind fun id => grants.find? (fun p => p.held && p.id == id)
+    max ((pred.map fun p => chargeFor p.demand name).getD 0) (chargeFor e.demand name)
+  else 0
+
+/-- Effective simultaneous demand for resource `name` across `grants`.
+A held takeover-swap pair `(pred, succ)` contributes `max(pred, succ)` once;
+every other held entry contributes its full demand. -/
+public def effectiveDemand (grants : Array HoldEntry) (name : String) : Nat :=
+  grants.foldl (init := 0) fun acc e => acc + effectiveEntryDemand grants e name
+
+/-- Number of currently held grants attributed to `ledgerHistory`. -/
+public def laneHeldCount (grants : Array HoldEntry) (ledgerHistory : String) : Nat :=
+  grants.countP fun e => e.held && e.id.ledgerHistory == ledgerHistory
+
+/-- Number of currently held grants attributed to `ledgerHistory`, counting an
+active takeover-swap pair `(pred, succ)` once. -/
+public def effectiveLaneHeldCount (grants : Array HoldEntry) (ledgerHistory : String) : Nat :=
+  grants.countP fun e => isEffectiveHold grants e && e.id.ledgerHistory == ledgerHistory
+
+/-- Check that `grants` satisfies the global resource bound for every limit in `policy`. -/
+public def withinLimits (policy : Policy) (grants : Array HoldEntry) : Prop :=
+  ∀ lim ∈ policy.canonicalLimits.toList, effectiveDemand grants lim.name ≤ lim.maximum
+
+open Std (ExtTreeMap)
+
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+
+private theorem firstHeld_lookup (grants : Array HoldEntry) (key : HoldEntry → Option GrantId) (id : GrantId) :
+    (firstHeld grants key)[id]? = grants.find? fun e => e.held && key e == some id := by
+  have cmp (i : GrantId) : compareOn GrantId.key i id = .eq ↔ i = id := by
+    cases i; cases id; simp [compareOn, GrantId.key]
+  rw [firstHeld, ← Array.foldr_toList, ← Array.find?_toList]
+  induction grants.toList with
+  | nil => simp
+  | cons e es ih =>
+    cases h : e.held <;> cases hk : key e <;>
+      simp [List.find?_cons, h, hk, ExtTreeMap.getElem?_insert, cmp, ih]
+    split <;> grind
+
+private theorem get_combine (op : Nat → Nat → Nat) (h : ∀ n, op n 0 = n)
+    (a b : ExtTreeMap String Nat) (k : String) :
+    (combine op a b).getD k 0 = op (a.getD k 0) (b.getD k 0) := by
+  rw [combine, ExtTreeMap.getD_union, ExtTreeMap.getD_map, ExtTreeMap.getD_eq_getD_getElem? (t := b)]
+  cases b[k]? <;> simp [h]
+
+private theorem get_charges (demand : Array Charge) (k : String) :
+    (charges demand).getD k 0 = chargeFor demand k := by
+  unfold charges chargeFor
+  refine Array.foldl_rel (r := fun (m : ExtTreeMap String Nat) n => m.getD k 0 = n) ExtTreeMap.getD_empty ?_
+  intro c _ m n h
+  simp [ExtTreeMap.getD_alter, h, ← ExtTreeMap.getD_eq_getD_getElem?]
+  split <;> simp_all
+
+public theorem accounting_global (grants : Array HoldEntry) (name : String) :
+    (accounting grants).global.units.getD name 0 = effectiveDemand grants name := by
+  unfold accounting effectiveDemand
+  refine Array.foldl_rel (r := fun (a : Accounting) n => a.global.units.getD name 0 = n) (by simp) ?_
+  intro e _ a n h
+  simp only [Thunk.get, firstHeld_lookup, Array.isSome_find?, effectiveEntryDemand, isEffectiveHold,
+    Option.some_beq_some]
+  by_cases he : e.held = true <;>
+    by_cases hc : grants.any (fun s => s.held && s.predId? == some e.id) = true <;>
+      simp [he, hc, h, Usage.add, get_combine (· + ·) Nat.add_zero,
+        -Option.map_bind, -Array.any_eq_true, -Array.any_eq_false]
+  split <;> simp [*, get_combine max Nat.max_zero, get_charges, -Option.map_bind]
+
+private theorem firstHeld_filter (grants : Array HoldEntry) (history : String)
+    (key : HoldEntry → Option GrantId) (id : GrantId)
+    (localId : ∀ e, key e = some id → e.id.ledgerHistory = history) :
+    (firstHeld (grants.filter (·.id.ledgerHistory == history)) key)[id]? = (firstHeld grants key)[id]? := by
+  simp only [firstHeld_lookup, Array.find?_filter]
+  congr 1
+  funext e
+  apply Bool.eq_iff_iff.mpr
+  simp; grind
+
+/-- Restricting to one lane commutes with accounting, including swap resolution. -/
+public theorem accounting_lane (grants : Array HoldEntry) (history : String) :
+    (accounting grants).lane history = (accounting (grants.filter (·.id.ledgerHistory == history))).global := by
+  simp only [accounting, Thunk.get, Array.foldl_filter]
+  refine Array.foldl_rel (r := fun (a b : Accounting) => a.lane history = b.global) (by simp [Accounting.lane]) ?_
+  intro e _ a b ih
+  unfold Accounting.lane at *
+  by_cases h : e.id.ledgerHistory = history
+  · have h₁ := firstHeld_filter grants history HoldEntry.predId? e.id (by
+      intro p hpred
+      simp [HoldEntry.predId?] at hpred
+      grind)
+    have h₂ : (e.predId?.bind fun id => (firstHeld (grants.filter (·.id.ledgerHistory == history))
+        (some ·.id))[id]?) = (e.predId?.bind fun id => (firstHeld grants (some ·.id))[id]?) := by
+      unfold HoldEntry.predId?
+      cases e.swappingFrom <;> simp
+      apply firstHeld_filter
+      simp; grind
+    by_cases he : e.held = true <;>
+      simp [he, h, h₁, h₂, ← ExtTreeMap.getD_eq_getD_getElem?, ih]
+  · by_cases he : e.held = true <;> simp [he, h, ExtTreeMap.getD_alter, ih]
+
+public theorem accounting_held (grants : Array HoldEntry) (history : String) :
+    ((accounting grants).lane history).heldCount = laneHeldCount grants history := by
+  rw [accounting, laneHeldCount, ← Array.countP_reverse, Array.countP,
+    Array.foldr_eq_foldl_reverse, Array.reverse_reverse]
+  refine Array.foldl_rel (r := fun (a : Accounting) n => (a.lane history).heldCount = n)
+    (by simp [Accounting.lane]) ?_
+  intro e _ a n h
+  unfold Accounting.lane at *
+  by_cases held : e.held = true <;> by_cases same : e.id.ledgerHistory = history <;>
+    simp [Bool.cond_eq_ite, held, same, ExtTreeMap.getD_alter, ← ExtTreeMap.getD_eq_getD_getElem?, h, Usage.add]
+  split <;> simp
+
+public theorem accounting_effective (grants : Array HoldEntry) (history : String) :
+    ((accounting grants).lane history).effectiveCount = effectiveLaneHeldCount grants history := by
+  rw [accounting, effectiveLaneHeldCount, ← Array.countP_reverse, Array.countP,
+    Array.foldr_eq_foldl_reverse, Array.reverse_reverse]
+  refine Array.foldl_rel (r := fun (a : Accounting) n => (a.lane history).effectiveCount = n)
+    (by simp [Accounting.lane]) ?_
+  intro e _ a n h
+  unfold Accounting.lane at *
+  simp only [firstHeld_lookup, Array.isSome_find?, isEffectiveHold]
+  by_cases held : e.held = true <;> by_cases same : e.id.ledgerHistory = history <;>
+    simp [Bool.cond_eq_ite, held, same, ExtTreeMap.getD_alter, ← ExtTreeMap.getD_eq_getD_getElem?, h,
+      -Array.any_eq_true, -Array.any_eq_false]
+  split <;> simp_all [Usage.add]
+
+/-- Admission is exact, even for duplicate limits and grants in unenrolled lanes. -/
+public theorem fitsPolicy_iff (s : State) : s.fitsPolicy = true ↔ withinLimits s.policy s.grants ∧
+    ∀ cap, s.policy.maxPerLane = some cap → ∀ history, effectiveLaneHeldCount s.grants history ≤ cap := by
+  unfold State.fitsPolicy
+  split
+  · rename_i h
+    simp at h
+    simp [withinLimits, Policy.canonicalLimits, h.1, h.2]
+  simp only [withinLimits, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem,
+    List.all_eq_true, Policy.mem_canonicalLimits,
+    accounting_global, Option.all_eq_true, decide_eq_true_eq, ← accounting_effective, Accounting.lane]
+  simp only [ExtTreeMap.getD_eq_getD_getElem?]
+  refine and_congr_right fun _ => forall_congr' fun cap => imp_congr_right fun _ => ⟨?_, ?_⟩
+  · intro h history
+    cases hrow : (accounting s.grants).lanes[history]? with
+    | none => exact Nat.zero_le _
+    | some row => exact h (history, row) (ExtTreeMap.mem_toList_iff_getElem?_eq_some.mpr hrow)
+  · rintro h ⟨k, v⟩ hkv
+    simpa [ExtTreeMap.mem_toList_iff_getElem?_eq_some.mp hkv] using h k
 
 /-- `fitsPolicy = true` implies every canonicalized global resource limit holds. -/
 public theorem withinLimits_of_fitsPolicy {s : State} (hfit : s.fitsPolicy = true) :
-    withinLimits s.policy s.grants := by
-  unfold State.fitsPolicy at hfit
-  rw [Bool.and_eq_true, Array.all_eq_true] at hfit
-  intro lim hlim
-  have hidx : lim ∈ s.policy.canonicalLimits := by simpa using hlim
-  obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hidx
-  have := hfit.1 i hi
-  simpa using this
-
-private theorem isSupersededBySwap_eq_false_of_no_swaps (grants : Array HoldEntry) (e : HoldEntry)
-    (hnoswap : ∀ g ∈ grants.toList, g.swappingFrom = none) :
-    isSupersededBySwap grants e = false := by
-  unfold isSupersededBySwap
-  have hnone : (grants.any fun s => s.held && s.predId? == some e.id) = false := by
-    rw [← Array.any_toList, List.any_eq_false]
-    intro g hg
-    simp [HoldEntry.predId?, hnoswap g hg]
-  simp [hnone]
+    withinLimits s.policy s.grants := ((fitsPolicy_iff s).mp hfit).1
 
 private theorem isEffectiveHold_eq_held_of_no_swaps (grants : Array HoldEntry) (e : HoldEntry)
     (hnoswap : ∀ g ∈ grants.toList, g.swappingFrom = none) :
     isEffectiveHold grants e = e.held := by
-  simp [isEffectiveHold, isSupersededBySwap_eq_false_of_no_swaps grants e hnoswap]
+  have hnone : (grants.any fun s => s.held && s.predId? == some e.id) = false := by
+    rw [← Array.any_toList, List.any_eq_false]
+    exact fun g hg => by simp [HoldEntry.predId?, hnoswap g hg]
+  simp [isEffectiveHold, hnone]
 
 /-- Under a swap-free state, `effectiveDemand` equals the plain sum of held
 entry demands. -/
@@ -282,9 +325,7 @@ public theorem effectiveLaneHeldCount_eq_laneHeldCount_of_no_swaps
     (grants : Array HoldEntry) (ledgerHistory : String)
     (hnoswap : ∀ e ∈ grants.toList, e.swappingFrom = none) :
     effectiveLaneHeldCount grants ledgerHistory = laneHeldCount grants ledgerHistory := by
-  unfold effectiveLaneHeldCount laneHeldCount
-  rw [← Array.foldl_toList, ← Array.foldl_toList]
-  simp only [isEffectiveHold_eq_held_of_no_swaps grants _ hnoswap]
+  simp only [effectiveLaneHeldCount, laneHeldCount, isEffectiveHold_eq_held_of_no_swaps grants _ hnoswap]
 
 /-- Monotone bracket invariant for active holds: if a duplicate-free local view
 `localGrants` has every held grant backed by a held grant with the same
@@ -301,49 +342,17 @@ public theorem bracket_bounds_local_count {s : State} {localGrants : Array HoldE
     (∀ cap : Nat, s.fitsPolicy = true → s.policy.maxPerLane = some cap →
       (∀ e ∈ s.grants.toList, e.swappingFrom = none) →
       ∀ lane ∈ s.lanes.toList, laneHeldCount localGrants lane.ledgerHistory ≤ cap) := by
-  have hle : ∀ ledgerHistory : String,
-      laneHeldCount localGrants ledgerHistory ≤ laneHeldCount s.grants ledgerHistory := by
-    intro ledgerHistory
-    rw [laneHeldCount_eq_filter_length, laneHeldCount_eq_filter_length]
-    let p : HoldEntry → Bool := fun e => e.held && e.id.ledgerHistory == ledgerHistory
-    have hnodupFilt : ((localGrants.toList.filter p).map (·.id)).Nodup := by
-      have hsub : (localGrants.toList.filter p).Sublist localGrants.toList :=
-        List.filter_sublist
-      exact hnodup.sublist (hsub.map (·.id))
-    have hsubIds : ∀ id ∈ (localGrants.toList.filter p).map (·.id),
-        id ∈ (s.grants.toList.filter p).map (·.id) := by
-      intro id hid
-      obtain ⟨e, he, rfl⟩ := List.mem_map.mp hid
-      obtain ⟨hemem, hep⟩ := List.mem_filter.mp he
-      have hep' := Bool.and_eq_true_iff.mp hep
-      obtain ⟨g, hgmem, hgid, hgheld⟩ := hbracket e hemem hep'.1
-      refine List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨hgmem, ?_⟩, hgid⟩
-      simp [p, hgheld, hgid, hep'.2]
-    have hcard := hnodupFilt.length_le_of_subset (fun _ => hsubIds _)
-    simpa [List.length_map] using hcard
-  refine ⟨hle, ?_⟩
-  intro cap hfit hcap hnoswap lane _
-  have hlocal := hle lane.ledgerHistory
-  cases hzero : laneHeldCount localGrants lane.ledgerHistory with
-  | zero => exact Nat.zero_le cap
-  | succ n =>
-    have hpos : 0 < (s.grants.toList.filter fun e =>
-        e.held && e.id.ledgerHistory == lane.ledgerHistory).length := by
-      rw [← laneHeldCount_eq_filter_length]
-      omega
-    obtain ⟨g, hg⟩ := List.length_pos_iff_exists_mem.mp hpos
-    obtain ⟨hgmem, hgp⟩ := List.mem_filter.mp hg
-    have hgp' := Bool.and_eq_true_iff.mp hgp
-    have hlh : g.id.ledgerHistory = lane.ledgerHistory := eq_of_beq hgp'.2
-    unfold State.fitsPolicy at hfit
-    rw [Bool.and_eq_true] at hfit
-    have hcapAll := hfit.2
-    rw [hcap] at hcapAll
-    simp only [Option.all_some, Array.all_eq_true] at hcapAll
-    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp (by simpa using hgmem)
-    have hgbound := hcapAll i hi
-    simp only [hgp'.1, Bool.not_true, Bool.false_or, decide_eq_true_eq] at hgbound
-    rw [hlh, effectiveLaneHeldCount_eq_laneHeldCount_of_no_swaps s.grants lane.ledgerHistory hnoswap] at hgbound
-    omega
+  suffices hle : ∀ history, laneHeldCount localGrants history ≤ laneHeldCount s.grants history by
+    refine ⟨hle, fun cap hfit hcap hnoswap lane _ => (hle _).trans ?_⟩
+    rw [← effectiveLaneHeldCount_eq_laneHeldCount_of_no_swaps _ _ hnoswap]
+    exact ((fitsPolicy_iff s).mp hfit).2 cap hcap _
+  intro history
+  simp only [laneHeldCount, ← Array.countP_toList, List.countP_eq_length_filter]
+  let p : HoldEntry → Bool := fun e => e.held && e.id.ledgerHistory == history
+  have distinct := hnodup.sublist (List.filter_sublist (p := p) |>.map HoldEntry.id)
+  suffices (localGrants.toList.filter p).map HoldEntry.id ⊆ (s.grants.toList.filter p).map HoldEntry.id by
+    simpa using distinct.length_le_of_subset this
+  simp only [List.subset_def, List.mem_map, List.mem_filter, p, Bool.and_eq_true, beq_iff_eq]
+  grind
 
 end Hydra.Controller.GroupEvaluationBudget

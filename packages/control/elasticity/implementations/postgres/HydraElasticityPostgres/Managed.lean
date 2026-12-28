@@ -93,7 +93,7 @@ private def openScaler (tx : Transaction) (c : Config) : IO Scaler := do
     DO $plain$ BEGIN
       IF NOT ({plain}) THEN RAISE EXCEPTION 'managed scaler requires a plain fleet'; END IF;
     END $plain$;"
-  enrollWithEpoch tx c { b with lock } activationGuard
+  enrollWithEpoch tx { b with lock } activationGuard
 
 /-- Acquire scaler ownership of a managed fleet without controlled intake.
 A gate change waits for exact closure of every foreign retained claim.
@@ -102,10 +102,24 @@ separate settlement. -/
 public def openLedger (tx : Transaction) (c : Config) : IO Ledger :=
   (·.ledger) <$> openScaler tx c
 
+-- A private constructor alone does not protect prevalidated SQL from `constructor`.
+private opaque installationRep : Σ carrier : Type, (Config × Binding × String) ≃ carrier :=
+  ⟨_, Equiv.refl _⟩
+
+/-- One managed configuration, checked roster and guards. Never caches a DB observation. -/
+public def Installation := installationRep.1
+public def Installation.config (i : Installation) := (installationRep.2.symm i).1
+public def Installation.binding (i : Installation) := (installationRep.2.symm i).2.1
+private def Installation.guard (i : Installation) := (installationRep.2.symm i).2.2
+
+public def installation (c : Config) : IO Installation := do
+  let b ← bind c .managedWarm
+  return installationRep.2 (c, b, guardFleet b none)
+
 /-- Read one ordered snapshot of the configured plain fleet without
 advancing the epoch or taking a writer lock. -/
-public def inspect (tx : Transaction) (c : Config) : IO (Array Observation) := do
-  let b ← bind c .managedWarm
+public def Installation.inspect (i : Installation) (tx : Transaction) : IO (Array Observation) := do
+  let (c, b) := (i.config, i.binding)
   let ordered := String.intercalate "," (c.claimants.toList.map toString)
   let result ← tx s!"SELECT w.claimant::text || ':' || f.epoch::text || ':' || {demandColumns}
     FROM hydra_resource_reserved.pool p
@@ -127,7 +141,7 @@ public def inspect (tx : Transaction) (c : Config) : IO (Array Observation) := d
 /-- The caller supplies the original protected writer and fixed binding
 for both read-only inspection and plain-fleet enrollment. -/
 public def storage (tx : Transaction) (c : Config) : Storage :=
-  ⟨openScaler tx c, inspect tx c⟩
+  ⟨openScaler tx c, do (← installation c).inspect tx⟩
 
 open Agent.Control (DispatchHandle)
 
@@ -206,16 +220,13 @@ private def requireSupervisor (claimant : UInt64) (actor : WorkerInstance) : Str
 
 -- Lock the pool before locking the actor row, the same order as gate changes.
 -- A stale snapshot may not authorize a write using the superseded row version.
-private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
-    IO (Option WorkerInstance → Pool) := do
-  checkClaimant c claimant "unconfigured worker listener"
-  let limits ← ordered c.pool c.limits
-  let b ← bind c .managedWarm
-  let guard := guardFleet b none
-  let guardRead := guardFleetRead b none
+private def Installation.openPools (i : Installation) (tx : Transaction) (limits : Array ResourceReservation.Limit)
+    (guardRead : String) (claimant : UInt64) : IO (Option WorkerInstance → Pool) := do
+  let (c, b, guard) := (i.config, i.binding, i.guard)
   let lockedExecute : Transaction := fun sql _ => tx (guard ++ sql) false
   let execute : Transaction := fun sql ro =>
-    if ro then tx (guardRead ++ sql) true else tx (guard ++ sql) false
+    if ro then tx (guardRead ++ sql) true else lockedExecute sql false
+  unless b.members.contains claimant do throw (IO.userError "unconfigured worker listener")
   let lineage : LedgerLineage := ⟨"hydra_resource_reserved", c.history, discard (execute "SELECT 1" true)⟩
   lineage.verify
   let hasBarrier ← hasActivationBarrierRo (Hydra.Sql.ReadOnlyTx.ofReader (execute · true))
@@ -234,7 +245,7 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
       {methods with claim := fun _ _ => pure .refused}
     {
       store := {store with grant := fun key op request => do
-        checkClaimant c request.claimant "worker outside warm fleet"
+        unless b.members.contains request.claimant do throw (IO.userError "worker outside warm fleet")
         let extraEligibility :=
           if hasBarrier then
             s!"EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_worker_activations a
@@ -260,11 +271,29 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
         throw (IO.userError "managed entry observation changed the execution occurrence")
     }
 
+/-- A listener factory pinned to one installation and writer. -/
+public structure Listeners where
+  private mk ::
+  installation : Installation
+  private openAt : UInt64 → IO (Option WorkerInstance → Pool)
+
+/-- Share the immutable roster and guard text, never a database observation.
+Check the first listener before pool validation, as for an individual open. -/
+public def listeners (tx : Transaction) (c : Config) (first : UInt64) : IO Listeners := do
+  checkClaimant c first "unconfigured worker listener"
+  let limits ← ordered c.pool c.limits
+  let i ← installation c
+  return ⟨i, i.openPools tx limits (guardFleetRead i.binding none)⟩
+
+/-- Open one controller port, checking its route against the prepared roster. -/
+public def Listeners.reopen (l : Listeners) (claimant : UInt64) : IO Pool :=
+  return (← l.openAt claimant) none
+
 /-- Reopen the trusted controller ports without provisioning. Every effect
 checks the retained native and wire histories, roster, deployment scope,
 limits and pool mode. -/
-public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool :=
-  return (← openPools tx c claimant) none
+public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool := do
+  (← listeners tx c claimant).reopen claimant
 
 /-- An opened authority whose admission and worker ports use one protected writer. -/
 public structure ScopedPool (route : Agent.NamedAuthority.Route) where
@@ -275,7 +304,7 @@ public structure ScopedPool (route : Agent.NamedAuthority.Route) where
 /-- Check the retained native history and retain the configured worker route. -/
 public def reopenScoped (tx : Transaction) (c : Config) (claimant : UInt64) :
     IO (ScopedPool (c.route claimant)) := do
-  let pools ← openPools tx c claimant
+  let pools ← (← listeners tx c claimant).openAt claimant
   return ⟨pools none, fun actor => pools (some actor)⟩
 
 /-- Project only the admission operations from the checked pool. -/
@@ -294,15 +323,14 @@ public def reopenAdmission (tx : Transaction) (c : Config) (claimant : UInt64) :
 before comparing the corresponding realization role. -/
 public def registrationGuard (c : Config) (claimant : UInt64) (worker : WorkerInstance) : IO String := do
   checkClaimant c claimant "worker outside managed fleet"
-  let b ← bind c .managedWarm
-  return guardFleet b none ++ requireSupervisor claimant worker
+  return (← installation c).guard ++ requireSupervisor claimant worker
 
 private def refreshWith (mode : String) (tx : Transaction) (c : Config) (claimant : UInt64) (expected : Nat)
-    (worker : WorkerInstance) (address : ExecutorDirectory.Address) : IO Bool := do
-  let guard ← registrationGuard c claimant worker
-  let guarded : Transaction := fun sql _ => tx (guard ++ mode ++ sql) false
-  ExecutorDirectory.Postgres.refresh guarded ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
-    claimant expected worker address
+    (worker : WorkerInstance) (address : ExecutorDirectory.Address)
+    (authorize : IO String := registrationGuard c claimant worker) : IO Bool := do
+  let guard ← authorize
+  ExecutorDirectory.Postgres.refresh (fun sql _ => tx (guard ++ mode ++ sql) false)
+    ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩ claimant expected worker address
 
 /-- Enroll or refresh one admitted worker on a fixed Service route. Supply
 the protected READ COMMITTED writer, using the current owner's ordered
@@ -310,7 +338,7 @@ transaction where an epoch is required. Authenticate the endpoint and worker
 independently. This neither opens intake nor grants launch permission. -/
 public def refresh (tx : Transaction) (c : Config) (claimant : UInt64) (expected : Nat)
     (worker : WorkerInstance) (address : ExecutorDirectory.Address) : IO Bool :=
-    refreshWith "" tx c claimant expected worker address
+  refreshWith "" tx c claimant expected worker address
 
 /-- Refuse independent directory publication on a controlled installation. -/
 public def plainGuard : String := "
@@ -324,11 +352,13 @@ public def plainGuard : String := "
 /-- Publish from an independent observer only on a fleet installed without
 controlled intake. Check the installation under the same fleet lock as the actor
 and role comparison. An intake owner must use its own ordered writer instead. -/
-public def refreshPlain (tx : Transaction) (c : Config) (claimant : UInt64) (expected : Nat)
-    (worker : WorkerInstance) (address : ExecutorDirectory.Address) : IO Bool :=
-    refreshWith plainGuard tx c claimant expected worker address
+public def Installation.refreshPlain (i : Installation) (tx : Transaction) (claimant : UInt64) (expected : Nat)
+    (worker : WorkerInstance) (address : ExecutorDirectory.Address) : IO Bool := do
+  refreshWith plainGuard tx i.config claimant expected worker address do
+    unless i.binding.members.contains claimant do throw (IO.userError "worker outside managed fleet")
+    return i.guard ++ requireSupervisor claimant worker
 
-private def needsAdvertisement (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address)
+public def needsAdvertisement (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address)
     (role : ExecutorDirectory.Role) (actor : WorkerInstance) (address : ExecutorDirectory.Address) : Bool :=
   snapshot.refreshableAt role address && (snapshot.lookup role).all (·.worker != actor)
 
@@ -342,10 +372,12 @@ public def advertise (tx : Transaction) (c : Config) (claimant : UInt64)
   let directory ← ExecutorDirectory.Postgres.openWith tx ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
   let snapshot ← directory.read
   let role := ExecutorDirectory.Role.realization claimant
-  let some actor ← admitted tx c claimant | return none
+  checkClaimant c claimant "worker outside managed fleet"
+  let i ← installation c
+  let some actor ← readInstance tx i.binding claimant | return none
   unless needsAdvertisement snapshot role actor address do return none
   unless ← check actor do throw (IO.userError "unconfirmed managed worker instance")
-  unless ← refreshPlain tx c claimant (snapshot.revision role) actor address do
+  unless ← i.refreshPlain tx claimant (snapshot.revision role) actor address do
     throw (IO.userError "managed directory comparison failed")
   return some actor
 
@@ -457,8 +489,9 @@ private def pause (ms : Nat) : IO Unit := do
   unless completed do
     throw (IO.userError "scaler election cancelled")
 
-private def owner (tx : Transaction) (c : Config) (b : Binding) (epoch pulse : Nat) : IO Scaler := do
-  let pending ← IO.mkRef (c.claimants, pulse)
+private def owner (tx : Transaction) (b : Binding) (epoch pulse : Nat) : IO Scaler := do
+  -- Persistent erasure shares the untouched branches with the reset roster.
+  let pending ← IO.mkRef (b.members, pulse)
   let guard := guardFleet b (some epoch)
   let completed := fun (who : UInt64) => do
     let (waiting, previous) ← pending.get
@@ -466,8 +499,8 @@ private def owner (tx : Transaction) (c : Config) (b : Binding) (epoch pulse : N
     if !rest.isEmpty then pending.set (rest, previous) else
       let result ← tx s!"{guard} UPDATE hydra_resource_reserved.warm_fleet SET pulse = pulse + 1 WHERE pulse = {previous} AND elected RETURNING pulse" false
       unless result == toString (previous + 1) do throw (IO.userError "unconfirmed scaler progress")
-      pending.set (c.claimants, previous + 1)
-  let scaler ← scalerAt tx c b epoch activationGuard (some completed)
+      pending.set (b.members, previous + 1)
+  let scaler ← scalerAt tx b epoch activationGuard (some completed)
   return { scaler with checkUsable := do
     scaler.checkUsable
     unless (← tx (guard ++ "SELECT 1 FROM hydra_resource_reserved.warm_fleet WHERE elected") false) == "1" do throw (IO.userError "unconfirmed scaler ownership") }
@@ -496,7 +529,7 @@ public def acquire (tx : Transaction) (c : Config) (quietMs : Nat) : IO (Option 
     SELECT COALESCE((SELECT epoch::text FROM won), 'changed')" false
   if result == "changed" then return none
   unless result == toString (epoch + 1) do throw (IO.userError "unconfirmed scaler election")
-  return some (← owner tx c b (epoch + 1) (pulse + 1))
+  return some (← owner tx b (epoch + 1) (pulse + 1))
 
 end Election
 

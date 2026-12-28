@@ -96,9 +96,9 @@ public def acquire (tx : Transaction) (c : Config) : IO Owner := do
       IF ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_intake ORDER BY claimant)
           <> {b.roster} THEN RAISE EXCEPTION 'missing or changed warm intake'; END IF;
     END $$;{sql}" false
-  let ⟨epoch, ledger, _, _⟩ ← enrollWithEpoch checked c b activationGuard
+  let ⟨epoch, ledger, _, _⟩ ← enrollWithEpoch checked b activationGuard
   let run := fun (who : UInt64) (sql : String) => do
-    checkClaimant c who "unknown intake claimant"
+    unless b.members.contains who do throw (IO.userError "unknown intake claimant")
     tx (guardFleet b (some epoch) ++ sql) false
   return {
     ledger

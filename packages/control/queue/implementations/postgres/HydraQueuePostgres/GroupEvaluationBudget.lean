@@ -24,9 +24,9 @@ ledger read-only before releasing any group hold. -/
 
 namespace Hydra.Controller.GroupEvaluationBudget.Postgres
 
-open Lean (Json ToJson FromJson toJson fromJson?)
+open Lean (Json FromJson toJson fromJson?)
 open Hydra.Completion
-open Hydra.Completion.ResourceReservation (Charge Limit)
+open Hydra.Completion.ResourceReservation (Canonical Charge Limit)
 open Hydra.Sql (ConnTx Session SqlParam)
 open Hydra.Sql.Postgres (Transaction sqlBytes sqlUtf8Text sqlHex? immutableTableTriggerSql withSchemaLockSql)
 open Hydra.Controller.GroupEvaluationBudget
@@ -36,30 +36,25 @@ local notation "table" => ResourceReservedPostgres.table
 
 /-- Validate and canonicalize a charge vector (nonblank distinct names, sorted). -/
 public def canonicalDemand (demand : Array Charge) : Except String (Array Charge) := do
-  unless demand.all (fun c => !c.name.trimAscii.isEmpty) && demand.allDistinctBy (·.name) do
-    throw "group evaluation demand requires distinct nonblank resource names"
-  return demand.qsort (fun a b => a.name < b.name)
+  let charges ← (Canonical.ofArray demand).mapError fun _ =>
+    "group evaluation demand requires distinct nonblank resource names"
+  return charges.entries
+
+-- Retain the name index produced by the PostgreSQL validator, not just its sorted rows.
+private def validatedLimits (policy : Policy) : IO (Canonical Limit) := do
+  if policy.pool.trimAscii.isEmpty then
+    throw (IO.userError "group evaluation budget pool name must be non-empty")
+  let limits ← IO.ofExcept
+    (Completion.Sql.validateLimits policy.pool policy.resourceLimits ResourceReservedPostgres.maximum)
+  if let some cap := policy.maxPerLane then
+    if cap == 0 then throw (IO.userError "group evaluation budget maxPerLane must be positive")
+    unless cap ≤ Hydra.Config.maxSignedInt64 do
+      throw (IO.userError "group evaluation budget maxPerLane exceeds signed 64-bit bound")
+  return limits
 
 /-- Validate a `Policy` and return it with sorted resource limits. -/
 public def validatePolicy (policy : Policy) : IO Policy := do
-  unless !policy.pool.trimAscii.isEmpty do
-    throw (IO.userError "group evaluation budget pool name must be non-empty")
-  ResourceReservedPostgres.validateLimits policy.pool policy.resourceLimits
-  if policy.maxPerLane == some 0 then
-    throw (IO.userError "group evaluation budget maxPerLane must be positive")
-  if let some cap := policy.maxPerLane then
-    unless cap ≤ Hydra.Config.maxSignedInt64 do
-      throw (IO.userError "group evaluation budget maxPerLane exceeds signed 64-bit bound")
-  return { policy with resourceLimits := policy.canonicalLimits }
-
-/-- Ensure every demand dimension is declared in `policy.resourceLimits`. -/
-private def checkDemandFitsPolicy (policy : Policy) (demand : Array Charge) :
-    Except String (Array Charge) := do
-  let sorted ← canonicalDemand demand
-  let known := policy.resourceLimits.map (·.name)
-  unless sorted.all (fun c => known.contains c.name && c.units ≤ Hydra.Config.maxSignedInt64) do
-    throw "group evaluation demand references unconfigured resource or exceeds signed 64-bit bound"
-  return sorted
+  return { policy with resourceLimits := (← validatedLimits policy).entries }
 
 /-- Validate a `LaneSpec` prior to SQL enrollment or read-only verification. -/
 private def validateLaneSpec (lane : LaneSpec) : IO Unit := do
@@ -80,13 +75,11 @@ public def grantId (ledgerHistory : String) (call : Hydra.GrantProposal.Call UIn
     GrantId :=
   ⟨ledgerHistory, call.key.request, call.key.generation, call.operation⟩
 
-private def optTextParam {α : Type} [ToString α] : Option α → SqlParam
-  | none => .null
-  | some n => .text (toString n)
+private def optTextParam {α : Type} [ToString α] (value : Option α) : SqlParam :=
+  value.elim .null (SqlParam.text ∘ toString)
 
-private def sqlOpt {α : Type} [ToString α] : Option α → String
-  | none => "NULL"
-  | some n => toString n
+private def sqlOpt {α : Type} [ToString α] (value : Option α) : String :=
+  value.elim "NULL" toString
 
 private def sqlJsonb (j : Json) : String := s!"({sqlUtf8Text j.compress})::jsonb"
 
@@ -109,9 +102,6 @@ private def checkSwapPair (predId succId : GrantId) : IO Unit := do
       predId.operation != succId.operation do
     throw (IO.userError "takeover swap requires distinct operations on the same evaluation request")
 
-private def sqlValues (rows : List String) : String :=
-  String.intercalate "," rows
-
 private def emptyTextArr : String := "'{}'::text[]"
 
 private def ensureStageTokensColumn (tx : ConnTx) : IO Unit := do
@@ -124,30 +114,17 @@ private def ensureStageTokensColumn (tx : ConnTx) : IO Unit := do
       ADD COLUMN IF NOT EXISTS stage_tokens text[] NOT NULL DEFAULT {emptyTextArr};"
 
 private def parseRequiredCell (row : Array (Option String)) (idx : Nat) (label : String) : IO String :=
-  match row[idx]? with
-  | some (some v) => pure v
-  | _ => throw (IO.userError s!"missing group evaluation budget column: {label}")
-
-private def parseOptCell (row : Array (Option String)) (idx : Nat) : Option String :=
-  row[idx]?.join
+  row[idx]?.join.getDM (throw (IO.userError s!"missing group evaluation budget column: {label}"))
 
 private def parseUInt64Cell (row : Array (Option String)) (idx : Nat) (label : String) : IO UInt64 := do
   let raw ← parseRequiredCell row idx label
-  let some n := Hydra.Sql.parseUInt64 raw
-    | throw (IO.userError s!"invalid uint64 in group evaluation budget column {label}: {raw}")
-  return n
+  (Hydra.Sql.parseUInt64 raw).getDM
+    (throw (IO.userError s!"invalid uint64 in group evaluation budget column {label}: {raw}"))
 
 private def parseOptUInt64Cell (row : Array (Option String)) (idx : Nat) (label : String) :
     IO (Option UInt64) :=
-  match parseOptCell row idx with
-  | none => pure none
-  | some s =>
-    match Hydra.Sql.parseUInt64 s with
-    | some n => pure (some n)
-    | none => throw (IO.userError s!"invalid {label}: {s}")
-
-private def parseNatCell (row : Array (Option String)) (idx : Nat) (label : String) : IO Nat := do
-  Hydra.Sql.parseNatIO s!"invalid nat in group evaluation budget column {label}" (← parseRequiredCell row idx label)
+  row[idx]?.join.mapM fun s =>
+    (Hydra.Sql.parseUInt64 s).getDM (throw (IO.userError s!"invalid {label}: {s}"))
 
 private def parseBoolCell (row : Array (Option String)) (idx : Nat) (label : String) : IO Bool := do
   match ← parseRequiredCell row idx label with
@@ -155,21 +132,14 @@ private def parseBoolCell (row : Array (Option String)) (idx : Nat) (label : Str
   | "f" | "false" => return false
   | other => throw (IO.userError s!"invalid bool in group evaluation budget column {label}: {other}")
 
-private def parseJsonCell {α : Type} [FromJson α] (row : Array (Option String)) (idx : Nat) (label : String) : IO α := do
-  IO.ofExcept ((Json.parse (← parseRequiredCell row idx label)).bind fromJson?)
-
-private def parseSqlBool (errMsg reply : String) : IO Bool :=
-  match reply with
-  | "t" => pure true
-  | "f" => pure false
-  | _ => throw (IO.userError errMsg)
-
 private def validateGrantInput (policy : Policy) (ledgerHistory : String) (demand : Array Charge) :
     IO (Policy × Array Charge) := do
-  let policy ← validatePolicy policy
-  let demand ← IO.ofExcept (checkDemandFitsPolicy policy demand)
+  let limits ← validatedLimits policy
+  let sorted ← IO.ofExcept (canonicalDemand demand)
+  unless sorted.all (fun c => limits.map.contains c.name && c.units ≤ Hydra.Config.maxSignedInt64) do
+    throw (IO.userError "group evaluation demand references unconfigured resource or exceeds signed 64-bit bound")
   discard <| IO.ofExcept (sqlHex? ledgerHistory)
-  return (policy, demand)
+  return ({ policy with resourceLimits := limits.entries }, sorted)
 
 private def lockPoolRow (tx : ConnTx) : IO (Array (Option String)) := do
   let some row ← tx.queryOneRow? s!"
@@ -182,10 +152,8 @@ private def lockPoolAndCheck (tx : ConnTx) (policy : Policy)
     (binding? : Option (String × String) := none) : IO Unit := do
   let row ← lockPoolRow tx
   let dbPool ← parseRequiredCell row 2 "pool"
-  let dbLimits : Array Limit ← parseJsonCell row 3 "resource_limits"
-  let dbMaxLane : Option Nat ← match parseOptCell row 4 with
-    | none => pure none
-    | some s => some <$> Hydra.Sql.parseNatIO "invalid max_per_lane" s
+  let dbLimits ← Hydra.Config.parseJsonIO (← parseRequiredCell row 3 "resource_limits")
+  let dbMaxLane ← row[4]?.join.mapM (Hydra.Sql.parseNatIO "invalid max_per_lane")
   let dbPolicy : Policy := ⟨dbPool, dbLimits, dbMaxLane⟩
   match binding? with
   | some (wireHistory, scope) =>
@@ -216,12 +184,13 @@ private def decodeHoldRow (r : Array (Option String)) : IO HoldEntry := do
     ← parseUInt64Cell r 1 "request_id",
     ← parseUInt64Cell r 2 "generation",
     ← parseUInt64Cell r 3 "operation"⟩
-  let assignment ← parseNatCell r 4 "assignment"
+  let assignment ← Hydra.Sql.parseNatIO "invalid nat in group evaluation budget column assignment"
+    (← parseRequiredCell r 4 "assignment")
   let claimant ← parseUInt64Cell r 5 "claimant"
-  let demand : Array Charge ← parseJsonCell r 6 "demand"
+  let demand ← Hydra.Config.parseJsonIO (← parseRequiredCell r 6 "demand")
   let held ← parseBoolCell r 7 "held"
   let swappingFrom ← parseOptUInt64Cell r 8 "swapping_from"
-  let stageTokens : Array String ← parseJsonCell r 9 "stage_tokens"
+  let stageTokens ← Hydra.Config.parseJsonIO (← parseRequiredCell r 9 "stage_tokens")
   return ⟨id, assignment, claimant, demand, held, swappingFrom, stageTokens⟩
 
 private def grantSelectCols : String :=
@@ -247,10 +216,10 @@ private def loadHeldAndTarget (tx : ConnTx) (targets : Array GrantId) : IO (Arra
   rows.mapM decodeHoldRow
 
 private def loadGrant? (tx : ConnTx) (id : GrantId) : IO (Option HoldEntry) := do
-  let some row ← tx.queryOneRow? s!"
+  let row ← tx.queryOneRow? s!"
     SELECT {grantSelectCols} FROM {table}.group_evaluation_grants WHERE {grantKeyWhere}"
-    (grantKeyParams id) | return none
-  return some (← decodeHoldRow row)
+    (grantKeyParams id)
+  row.mapM decodeHoldRow
 
 private def upsertGrant (tx : ConnTx) (id : GrantId) (assignment : Nat) (claimant : UInt64)
     (demand : Array Charge) (swappingFrom : Option UInt64) (stageTokens : Array String)
@@ -265,20 +234,17 @@ private def upsertGrant (tx : ConnTx) (id : GrantId) (assignment : Nat) (claiman
           demand = EXCLUDED.demand, held = true, swapping_from = EXCLUDED.swapping_from,
           stage_tokens = EXCLUDED.stage_tokens
       {cond}"
-    #[.text id.ledgerHistory, .text (toString id.request), .text (toString id.generation),
-      .text (toString id.operation), .text (toString assignment), .text (toString claimant),
-      .text (toJson demand).compress, optTextParam swappingFrom, .textArray stageTokens]
+    (grantKeyParams id ++ #[.text (toString assignment), .text (toString claimant),
+      .text (toJson demand).compress, optTextParam swappingFrom, .textArray stageTokens])
 
 private def loadLockedState (tx : ConnTx) (policy : Policy) (targets : Array GrantId) :
-    IO (State × Array HoldEntry) := do
+    IO State := do
   lockPoolAndCheck tx policy
-  let lanes ← loadLanes tx
-  let grants ← loadHeldAndTarget tx targets
-  return (⟨policy, lanes, grants⟩, grants)
+  return ⟨policy, ← loadLanes tx, ← loadHeldAndTarget tx targets⟩
 
 /-- Check whether the shared group evaluation budget pool schema exists on `managed`. -/
 public def hasGroupPool (managedTx : Tx) : IO Bool := do
-  parseSqlBool "unconfirmed group evaluation pool check"
+  Hydra.Sql.parseBoolIO "t" "f" "unconfirmed group evaluation pool check"
     (← managedTx s!"SELECT to_regclass('{table}.group_evaluation_pool') IS NOT NULL" true)
 
 /-- Provision the singleton group evaluation budget pool and its lane/grant
@@ -452,7 +418,7 @@ public def acquireHold (managedSession : Session) (policy : Policy) (id : GrantI
     (assignment : Nat) (claimant : UInt64) (demand : Array Charge) : IO Bool := do
   let (policy, demand) ← validateGrantInput policy id.ledgerHistory demand
   managedSession.withWrite fun tx => do
-    let (st, _) ← loadLockedState tx policy #[id]
+    let st ← loadLockedState tx policy #[id]
     match st.acquire ⟨id, assignment, claimant, demand, true, none, #[]⟩ with
     | .unknownLane => throw (IO.userError "unknown lane in group evaluation budget")
     | .conflicting => throw (IO.userError "conflicting group evaluation hold")
@@ -471,14 +437,14 @@ public def beginTakeoverSwap (managedSession : Session) (policy : Policy)
   checkStageToken stageToken
   let (policy, demand) ← validateGrantInput policy succId.ledgerHistory demand
   managedSession.withWrite fun tx => do
-    let (st, grants) ← loadLockedState tx policy #[succId]
+    let st ← loadLockedState tx policy #[succId]
     let entry : HoldEntry := ⟨succId, assignment, claimant, demand, true, some predId.operation, #[stageToken]⟩
     match st.beginSwap entry predId.operation stageToken with
     | .missingPredecessor => throw (IO.userError "missing held predecessor for group evaluation takeover swap")
     | .conflicting => throw (IO.userError "conflicting group evaluation takeover swap")
     | .saturated => return false
     | .staged next true =>
-      let prevTokens := (grants.find? (·.id == succId)).map (·.stageTokens) |>.getD #[]
+      let prevTokens := (st.findGrant? succId).map (·.stageTokens) |>.getD #[]
       let nextTokens := (next.findGrant? succId).map (·.stageTokens) |>.getD #[]
       if nextTokens != prevTokens then
         tx.execParams s!"UPDATE {table}.group_evaluation_grants SET stage_tokens = $5 WHERE {grantKeyWhere}"
@@ -529,17 +495,15 @@ public def completeTakeoverSwapWith (managedSession : Session) (policy : Policy)
   checkSwapPair predId succId
   let (policy, demand) ← validateGrantInput policy succId.ledgerHistory demand
   managedSession.withWrite fun tx => do
-    let (st, grants) ← loadLockedState tx policy #[predId, succId]
-    let predHeld := grants.any (fun e => e.id == predId && e.held)
-    if let some succ := grants.find? (·.id == succId) then
+    let st ← loadLockedState tx policy #[predId, succId]
+    let predHeld := st.grants.any (fun e => e.id == predId && e.held)
+    if let some succ := st.findGrant? succId then
       if succ.held then
         if succ.assignment == assignment && succ.claimant == claimant && succ.demand == demand then
           if ← tryFinishSwap tx predId succId succ predHeld then return
         throw (IO.userError "conflicting group evaluation takeover swap")
     if predHeld then
-      let swapped := upsertEntry
-        (grants.map fun e => if e.id == predId then { e with held := false, swappingFrom := none, stageTokens := #[] } else e)
-        ⟨succId, assignment, claimant, demand, true, none, #[]⟩
+      let swapped := upsertEntry (st.release predId).grants ⟨succId, assignment, claimant, demand, true, none, #[]⟩
       unless ({ st with grants := swapped } : State).fitsPolicy do
         throw (IO.userError "hydra_group_budget_saturated")
       tx.execParams releaseGrantSql (grantKeyParams predId)
@@ -582,22 +546,33 @@ public def cancelTakeoverSwap (managedSession : Session) (ledgerReadTx : Tx)
       tx.execParams s!"{releaseGrantSql} AND swapping_from = $5::numeric"
         (grantKeyParams succId ++ #[.text (toString predId.operation)])
 
-private structure HeldRow where
-  request : UInt64
-  generation : UInt64
+private structure HeldRow extends key : Key where
   operation : UInt64
   swappingFrom : Option UInt64
-  deriving FromJson, ToJson
 
-private structure LocalCheck where
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
-  swappingFrom : Option UInt64
+private structure LocalCheck extends HeldRow where
   slotStatus : String
   reqState : String
   predHeld : Bool
   deriving FromJson
+
+-- Same operation key as the ledger's grant record. Neither assignment nor
+-- cardinality witnesses coverage (a predecessor and successor may coexist).
+private def missingLocal (heldRows : Array HeldRow) (localHeld : Array Agent.Control.DispatchHandle) : Bool :=
+  if localHeld.isEmpty then false else
+    let held := heldRows.lookupByKey (fun h => (h.key, h.operation)) localHeld.size
+    localHeld.any fun lr => (held.get (lr.key, lr.operation)).isNone
+
+private theorem missingLocal_eq (heldRows : Array HeldRow) (localHeld : Array Agent.Control.DispatchHandle) :
+    missingLocal heldRows localHeld = localHeld.any fun lr =>
+      !heldRows.any fun h => h.request == lr.request && h.generation == lr.generation && h.operation == lr.operation := by
+  have eq (k l : Key) (o p : UInt64) : ((k, o) == (l, p)) =
+      (k.request == l.request && k.generation == l.generation && o == p) := by
+    cases k; cases l; apply Bool.eq_iff_iff.mpr; simp
+  unfold missingLocal
+  split
+  · rename_i h; simp [Array.isEmpty_iff.mp h]
+  · simp only [Array.lookupByKey_eq, ← Option.not_isSome, Array.isSome_find?, eq]
 
 private structure LedgerSnapshot where
   localHeld : Array Agent.Control.DispatchHandle
@@ -623,7 +598,7 @@ public def reconcileLane (managedSession : Session) (ledgerReadTx : Tx) (ledgerH
   let checksExpr :=
     if heldRows.isEmpty then "'[]'::json"
     else
-      let valuesSql := sqlValues (heldRows.toList.map fun h =>
+      let valuesSql := String.intercalate "," (heldRows.toList.map fun h =>
         s!"({h.request}::numeric, {h.generation}::numeric, {h.operation}::numeric, {sqlOpt h.swappingFrom}::numeric)")
       s!"COALESCE((SELECT json_agg(json_build_object(
         'request', h.request_id::text, 'generation', h.generation::text,
@@ -644,39 +619,36 @@ public def reconcileLane (managedSession : Session) (ledgerReadTx : Tx) (ledgerH
         FROM {table}.slot_grants sg JOIN {table}.recoverable_grants rg USING (request_id, generation, operation)
         WHERE sg.held), '[]'::json),
       'checks', {checksExpr})::text" true
-  let snap : LedgerSnapshot ← IO.ofExcept ((Json.parse rawSnap).bind fromJson?)
-  let localHeld := snap.localHeld
-  if heldRows.isEmpty && localHeld.isEmpty then return 0
-  let missingLocal := localHeld.any fun lr =>
-    !heldRows.any fun h => h.request == lr.request && h.generation == lr.generation && h.operation == lr.operation
-  let mut toRelease : Array (UInt64 × UInt64 × UInt64) := #[]
-  let mut toFinalize : Array (UInt64 × UInt64 × UInt64 × UInt64) := #[]
+  let snap : LedgerSnapshot ← Hydra.Config.parseJsonIO rawSnap
+  if heldRows.isEmpty && snap.localHeld.isEmpty then return 0
+  let mut toRelease : Array GrantId := #[]
+  let mut toFinalize : Array (GrantId × UInt64) := #[]
   for c in snap.checks do
+    let id : GrantId := ⟨ledgerHistory, c.request, c.generation, c.operation⟩
     let isTerminal := c.reqState == "succeeded" || c.reqState == "failed" || c.reqState == "cancelled"
     if c.slotStatus == "released" || (isTerminal && c.slotStatus != "held") ||
         (releaseIfAbsent && c.slotStatus == "absent" && c.swappingFrom.isNone) then
-      toRelease := toRelease.push (c.request, c.generation, c.operation)
+      toRelease := toRelease.push id
     else if let some predOp := c.swappingFrom then
       if c.slotStatus == "held" && !c.predHeld then
-        toFinalize := toFinalize.push (c.request, c.generation, c.operation, predOp)
-  if !missingLocal && toRelease.isEmpty && toFinalize.isEmpty then return 0
-  let decodedLocal ← localHeld.mapM fun lr => do
-    let d ← IO.ofExcept do
-      let decoded ← ResourceReservation.Binding.decode lr.descriptor
-      canonicalDemand decoded.demand
-    pure (lr, d)
+        toFinalize := toFinalize.push (id, predOp)
+  if toRelease.isEmpty && toFinalize.isEmpty && !missingLocal heldRows snap.localHeld then return 0
+  let decodedLocal ← snap.localHeld.mapM fun lr => do
+    -- Binding.decode already checks, orders and retains the canonical demand.
+    let binding ← IO.ofExcept (ResourceReservation.Binding.decode lr.descriptor)
+    return (lr, binding.demand)
   managedSession.withWrite fun tx => do
     discard <| lockPoolRow tx
     for (lr, d) in decodedLocal do
       upsertGrant tx ⟨ledgerHistory, lr.request, lr.generation, lr.operation⟩
         lr.assignment lr.claimant d none #[] (onlyIfUnheld := true)
-    for (r, g, o, p) in toFinalize do
+    for (id, p) in toFinalize do
       tx.execParams s!"UPDATE {table}.group_evaluation_grants SET swapping_from = NULL, stage_tokens = {emptyTextArr}
         WHERE {grantKeyWhere} AND swapping_from = $5::numeric AND held"
-        (grantKeyParams ⟨ledgerHistory, r, g, o⟩ ++ #[.text (toString p)])
+        (grantKeyParams id ++ #[.text (toString p)])
     let mut released : Nat := 0
-    for (r, g, o) in toRelease do
-      let rows ← tx.queryCells s!"{releaseGrantSql} AND held RETURNING 1" (grantKeyParams ⟨ledgerHistory, r, g, o⟩)
+    for id in toRelease do
+      let rows ← tx.queryCells s!"{releaseGrantSql} AND held RETURNING 1" (grantKeyParams id)
       released := released + rows.size
     return released
 
@@ -694,24 +666,18 @@ public def releaseHold (managedSession : Session) (ledgerReadTx : Tx) (id : Gran
   | other => throw (IO.userError s!"unexpected local grant status: {other}")
   let peerHeld ← ledgerReadTx s!"SELECT EXISTS (SELECT 1 FROM {table}.slot_grants
       WHERE request_id = {id.request} AND generation = {id.generation} AND operation <> {id.operation} AND held)" true
-  if ← parseSqlBool s!"unexpected peer local grant status: {peerHeld}" peerHeld then
+  if ← Hydra.Sql.parseBoolIO "t" "f" s!"unexpected peer local grant status: {peerHeld}" peerHeld then
     discard <| reconcileLane managedSession ledgerReadTx id.ledgerHistory
     return
   managedSession.withWrite fun tx => do
     discard <| lockPoolRow tx
     tx.execParams s!"{releaseGrantSql} AND held" (grantKeyParams id)
 
-private structure RawPoolRow where
-  pool : String
-  resourceLimits : Array Limit
-  maxPerLane : Option Nat
+-- Keep the flat SQL field order and the decoder's diagnostic names.
+private structure RawPoolRow extends Policy where
   deriving FromJson
 
-private structure RawGrantRow where
-  ledgerHistory : String
-  request : UInt64
-  generation : UInt64
-  operation : UInt64
+private structure RawGrantRow extends id : GrantId where
   assignment : Nat
   claimant : UInt64
   demand : Array Charge
@@ -729,9 +695,9 @@ private def countQueuedForLane (lane : LaneSpec) (ledgerReadTx : Tx)
     FROM hydra_jobset_run_registry.runs
     WHERE scope = {sqlBytes scopeStr.toUTF8}
       AND invocation BETWEEN {lane.firstInvocation} AND {lane.lastInvocation}" true
-  let invs : Array UInt64 ← IO.ofExcept ((Json.parse rawInvs).bind fromJson?)
+  let invs : Array UInt64 ← Hydra.Config.parseJsonIO rawInvs
   if invs.isEmpty then return some 0
-  let vals := sqlValues (invs.toList.map fun i => s!"({i}::numeric)")
+  let vals := String.intercalate "," (invs.toList.map fun i => s!"({i}::numeric)")
   let reply ← ledgerReadTx s!"
     SELECT count(*)::text
     FROM (VALUES {vals}) AS r(invocation)
@@ -741,6 +707,21 @@ private def countQueuedForLane (lane : LaneSpec) (ledgerReadTx : Tx)
         AND rr.state IN ('pending', 'succeeded', 'failed', 'cancelled')
     )" true
   return some (← Hydra.Sql.parseNatIO "invalid queued registrations count" reply)
+
+private local instance laneHash : Hashable LaneSpec where
+  hash l := hash (l.project, l.jobset, l.ledgerHistory, l.evaluationOrigin, l.firstInvocation, l.lastInvocation)
+
+private def observeLanes (lanes : Array LaneSpec) (limits : Array Limit) (usage : Accounting)
+    (laneReaders : Array (LaneSpec × Tx × Option Tx)) : IO (Array LaneObservation) := do
+  -- Preserve operator order and the first exact reader for each lane.
+  let readers := laneReaders.firstByKey Prod.fst
+  lanes.mapM fun lane => do
+    let row := usage.lane lane.ledgerHistory
+    let queued ← match readers[lane]? with
+      | some (_, ledTx, regTx?) => countQueuedForLane lane ledTx regTx?
+      | none => pure none
+    return ⟨lane.project, lane.jobset, lane.ledgerHistory,
+      row.heldCount, row.usedUnits limits, queued⟩
 
 /-- Read-only operator inspection snapshot matching `GroupEvaluationBudget.Snapshot`. -/
 public def inspect (managedReadTx : Tx) (laneReaders : Array (LaneSpec × Tx × Option Tx)) :
@@ -779,32 +760,18 @@ public def inspect (managedReadTx : Tx) (laneReaders : Array (LaneSpec × Tx × 
   if poolJson == .null then
     throw (IO.userError "missing group evaluation budget pool")
   let poolRow : RawPoolRow ← IO.ofExcept (fromJson? poolJson)
-  let policy : Policy := ⟨poolRow.pool, poolRow.resourceLimits, poolRow.maxPerLane⟩
+  let policy := poolRow.toPolicy
   let lanes : Array LaneSpec ← IO.ofExcept (obj.getObjValAs? (Array LaneSpec) "lanes")
   let rawGrants : Array RawGrantRow ← IO.ofExcept (obj.getObjValAs? (Array RawGrantRow) "grants")
   let grants : Array HoldEntry := rawGrants.map fun g =>
-    ⟨⟨g.ledgerHistory, g.request, g.generation, g.operation⟩,
-      g.assignment, g.claimant, g.demand, g.held, g.swappingFrom, g.stageTokens⟩
-  let state : State := ⟨policy, lanes, grants⟩
-  let mut laneObs : Array LaneObservation := #[]
-  for lane in lanes do
-    let laneGrants := grants.filter (·.id.ledgerHistory == lane.ledgerHistory)
-    let laneUsed := policy.canonicalLimits.map fun lim =>
-      ⟨lim.name, effectiveDemand laneGrants lim.name⟩
-    let queued ← match laneReaders.find? (fun (spec, _, _) => spec == lane) with
-      | some (_, ledTx, regTx?) => countQueuedForLane lane ledTx regTx?
-      | none => pure none
-    laneObs := laneObs.push ⟨lane.project, lane.jobset, lane.ledgerHistory,
-      laneHeldCount grants lane.ledgerHistory, laneUsed, queued⟩
-  let snap : Snapshot := {
-    pool := policy.pool
-    resourceLimits := policy.canonicalLimits
-    maxPerLane := policy.maxPerLane
-    usedUnits := state.usedUnits
-    availableUnits := state.availableUnits
-    enrolledLanes := laneObs
-    heldGrants := grants
-  }
-  return toJson snap
+    ⟨g.id, g.assignment, g.claimant, g.demand, g.held, g.swappingFrom, g.stageTokens⟩
+  let usage := accounting grants
+  let limits := policy.canonicalLimits
+  let laneObs ← observeLanes lanes limits usage laneReaders
+  return toJson ({
+    pool := policy.pool, resourceLimits := limits, maxPerLane := policy.maxPerLane
+    usedUnits := usage.global.usedUnits limits, availableUnits := usage.global.availableUnits limits
+    enrolledLanes := laneObs, heldGrants := grants
+  } : Snapshot)
 
 end Hydra.Controller.GroupEvaluationBudget.Postgres

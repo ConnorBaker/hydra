@@ -15,11 +15,11 @@ open Hydra.Completion
 
 public def Mode.requestsTable : Mode → String
   | .unit _ => "hydra_reserved_requests"
-  | .named _ => "hydra_resource_reserved_requests"
+  | .resources .. => "hydra_resource_reserved_requests"
 
 private def Mode.name : Mode → String
   | .unit _ => "unit"
-  | .named _ => "named"
+  | .resources .. => "named"
 
 /-- Validate the accounting configuration before opening either namespace. -/
 public def Mode.validate (mode : Mode) (pool : String) : Except String Unit :=
@@ -27,7 +27,7 @@ public def Mode.validate (mode : Mode) (pool : String) : Except String Unit :=
   | .unit slots =>
     unless !pool.trimAscii.isEmpty && slots > 0 && slots < UInt64.size do
       throw "configure a named pool and positive uint64 quota"
-  | .named limits => ResourceReservedSQLite.validateLimits pool limits
+  | .resources limits _ _ => ResourceReservedSQLite.validateLimits pool limits
 
 /-- Claim the dedicated queue ledger for exactly one accounting mode before
 opening a grant authority. Existing unit ledgers can retain their mode when
@@ -36,7 +36,7 @@ namespaces for an already admitted request. -/
 public def Mode.bind (mode : Mode) (sqlite ledger : System.FilePath) : IO Unit := do
   let otherTable := match mode with
     | .unit _ => (Mode.named #[]).requestsTable
-    | .named _ => (Mode.unit 1).requestsTable
+    | .resources .. => (Mode.unit 1).requestsTable
   let status ← Hydra.Sql.SQLite.query sqlite ledger s!"
     BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS hydra_queue_capacity_mode (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), mode TEXT NOT NULL CHECK (mode IN ('unit', 'named'))) STRICT;

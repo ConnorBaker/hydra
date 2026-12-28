@@ -57,12 +57,12 @@ private def evaluator (sqlite ledger : System.FilePath) (lineage : LedgerLineage
   ensure (DurableQueue.hasExactOffer offers grant.call) "evaluation grant outside the registered schedule"
   return grant
 
-private def policy (sqlite ledger : System.FilePath) (lineage : LedgerLineage) (limits : Array Limit) :
+private def policy (sqlite ledger : System.FilePath) (lineage : LedgerLineage) (render : Render) :
     IO (SQLite.Scope × Array Rule) := do
   let row ← SQLiteHistory.queryPinned lineage sqlite ledger "SELECT lower(hex(binding)) FROM hydra_queue_report_policy WHERE singleton = 1;"
   let bytes ← Hydra.Sql.decodeBlobIO "missing report policy" row
   let selections ← IO.ofExcept (fromJson? (← json bytes))
-  IO.ofExcept (validation limits ⟨selections, none⟩)
+  IO.ofExcept (validation render ⟨selections, none⟩)
   return (⟨lineage, bytes⟩, selections)
 
 private def positive (sqlite ledger : System.FilePath) (scope : SQLite.Scope)
@@ -113,12 +113,13 @@ public def read (sqlite registrations ledger : System.FilePath) (history scope :
   let work ← IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret grant.call.request.descriptor)
   let mode ← IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding)
   ensure (work.attempt == run.attempt && mode.isNone) "expected the registered attempt and ordinary evaluator reports"
-  let (reportScope, selections) ← policy sqlite ledger lineage limits
+  let render := NamedPlacement.encodeOffer limits
+  let (reportScope, selections) ← policy sqlite ledger lineage render
   let rules := rulesFor selections work
   checkSelections sqlite source grant rules
   let value ← positive sqlite ledger reportScope grant job intent.ordinal
   let #[(_, path)] := value.outputs.filter (·.1 == output) | throw (IO.userError "expected one entry for the selected output")
-  let expected ← IO.ofExcept (evidence limits rules grant ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩, intent.ordinal, job, value⟩ output)
+  let expected ← IO.ofExcept (evidence render rules grant ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩, intent.ordinal, job, value⟩ output)
   ensure (intent.evidence == expected) "inconsistent registered report citation"
   let offers ← DurableQueue.placements (.named limits) expected
   if offers.isEmpty then throw (IO.userError "missing registered worker offers")

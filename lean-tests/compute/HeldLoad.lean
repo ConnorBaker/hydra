@@ -54,6 +54,13 @@ def main : IO Unit := do
       update fun d => { d with maxAgeUsec := 399 }] do
     expect (held c samples == unavailable) "accepted a partial slot or stale observation"
   let m := busy.meter
+  -- A conflicting scope or incarnation matters even on an unbudgeted worker.
+  for other in [{ m with worker := "C", incarnation := "new" },
+      { m with worker := "C", scope.identity := "new" }, m] do
+    let add (x : Meter) := { config with plan.bindings := config.plan.bindings.push ⟨x, 1400, 400, 2100⟩ }
+    expect (held (add other) samples == unavailable) "duplicate or aliased population became known"
+    if other.worker == "C" then
+      expect (held (add { other with clockId := "new" }) samples == held config samples) "cross-clock alias"
   for wrong in [{ m with clockId := "other" }, { m with scope := { m.scope with identity := "other" } },
       { m with scope := { m.scope with provider := "other" } }] do
     expect (held config #[{ busy with meter := wrong }, idle] == unavailable)

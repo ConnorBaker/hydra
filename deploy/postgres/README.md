@@ -1,5 +1,7 @@
 # PostgreSQL fleet observer
 
+The `hydra.lib.fleetObserver` flake output is this directory, including both SQL files.
+
 Provision **after** installing both grouped lanes and their successor rosters,
 as the trusted schema owner in each dedicated database. Use a different,
 pre-existing login for observation. Arrange CONNECT separately. For example:
@@ -81,7 +83,8 @@ snapshot.
 Delivery checks target one selected job with one input-addressed output, local
 stores, a generation-zero request, and either direct delivery or the grouped
 one-page prefix followed by a one-page successor selection. The managed view
-compares each retired placement with its cited policy and checks the native V2
+checks each assignment’s own cited profile and canonical demand. A replan can
+change both, but not the selected work. Only the winner binds the native V2
 result. These are narrower conditions than generic Hydra success. Cancellations,
 unfinished work, unsupported shapes and incomplete facts are not successful
 settlement. An empty fleet cannot prove that an expected run existed. The

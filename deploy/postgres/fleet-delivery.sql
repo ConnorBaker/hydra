@@ -208,21 +208,16 @@ CREATE VIEW hydra_fleet_observer._delivery_rows (invocation, enrollment, selecti
          AND item #>> '{headlessReport,derivation}' = drv
          -- One input-addressed output must already be known at evaluation.
          -- A missing or deferred path is not evidence for this maintenance check.
-         AND outputs = jsonb_build_object(rule->>'output', native #>> '{result,path}')
+         AND CASE WHEN rule->>'output' IS NOT NULL THEN
+               outputs = jsonb_build_object(rule->>'output', native #>> '{result,path}') END
          AND item #> '{headlessReport,outputs}' =
              jsonb_build_array(jsonb_build_array(rule->>'output', outputs->(rule->>'output')))
          AND r.generation = 0 AND r.state = 'succeeded'
-         -- A matching child citation and a joined launch do not identify
-         -- the work. Bind both the winning grant and its native V2 result.
-         AND EXISTS (SELECT FROM jsonb_array_elements(rule->'placements') p
-                     WHERE p->>'claimant'=g.claimant::text AND p->>'operation'=g.operation::text
-                       AND p->'demand' = convert_from(g.descriptor,'UTF8')::jsonb->'demand')
-         AND starts_with(work, 'hydra-realization:1:')
-         AND substring(work FROM length('hydra-realization:1:') + 1)::jsonb = jsonb_build_object(
-           'derivationPath', drv, 'outputName', rule->>'output', 'outputPath', outputs->>(rule->>'output'),
-           'profile', (SELECT p->>'profile' FROM jsonb_array_elements(rule->'placements') p
-                       WHERE p->>'claimant'=g.claimant::text AND p->>'operation'=g.operation::text),
-           'originStore', 'local', 'targetStore', 'local', 'storeDir', '/nix/store')
+         -- Refusals have no assignment. Unique nonnegative assignment numbers
+         -- and the bound at the winner make this a contiguous chain from zero.
+         AND chain.n = g.assignment + 1 AND chain.valid
+         AND rule->>'originStore' = 'local' AND rule->>'storeDir' = '/nix/store'
+         -- The V2 result binds the exact winning descriptor, not an earlier one.
          AND native->'version' = '2'::jsonb
          AND native->'binding' = jsonb_build_object(
            'request', g.request_id::text, 'generation', g.generation::text,
@@ -235,55 +230,57 @@ CREATE VIEW hydra_fleet_observer._delivery_rows (invocation, enrollment, selecti
          AND jsonb_typeof(native #> '{result,narSize}') = 'number' AND native #>> '{result,narSize}' ~ '^[1-9][0-9]*$'
          AND jsonb_typeof(native->'closureSha256') = 'string'
          AND native->>'closureSha256' ~ '^[0-9a-f]{64}$'
-         AND l.state = 'retired-claimed' AND octet_length(l.instance) > 0
-         AND l.quiet_evidence = convert_to('whole-action-joined','UTF8')
-         -- Refused proposals have no assignment. The other receipts must
-         -- form one contiguous chain from zero to the native winner. The
-         -- store enforces unique nonnegative integral assignment numbers.
-         AND g.expected IS NOT DISTINCT FROM CASE WHEN g.assignment > 0 THEN (g.assignment-1)::text END
-         AND g.assignment = (
-           SELECT count(*) FROM hydra_resource_reserved.recoverable_grants other
-            WHERE (other.request_id,other.generation) = (r.request_id,r.generation)
-              AND other.assignment IS NOT NULL AND other.operation <> r.winning_operation
-         )
-         AND NOT EXISTS (
-           SELECT FROM hydra_resource_reserved.recoverable_grants prior
-             LEFT JOIN hydra_resource_reserved.launches old USING (request_id,generation,assignment)
-             CROSS JOIN LATERAL (SELECT convert_from(old.quiet_evidence,'UTF8') AS proof) retirement
-            WHERE (prior.request_id,prior.generation) = (r.request_id,r.generation)
-              AND prior.assignment IS NOT NULL AND prior.operation <> r.winning_operation
-              AND (prior.assignment < g.assignment
-                   AND prior.expected IS NOT DISTINCT FROM CASE WHEN prior.assignment > 0 THEN (prior.assignment-1)::text END
-                   AND EXISTS (SELECT FROM jsonb_array_elements(rule->'placements') p
-                               WHERE p->>'claimant'=prior.claimant::text AND p->>'operation'=prior.operation::text
-                                 AND p->'demand' = convert_from(prior.descriptor,'UTF8')::jsonb->'demand')
-                   AND (convert_from(prior.descriptor,'UTF8')::jsonb ->> 'work') = work
-                   AND ((old.state = 'retired-unused' AND old.instance IS NULL AND proof IS NULL)
-                     OR (old.state = 'retired-claimed' AND octet_length(old.instance) > 0
-                       AND (proof = 'whole-action-joined' OR (
-                         -- Shape and actor only. Never infer or issue a
-                         -- termination from a failed health check.
-                         proof ~ '^host-terminated:([A-Za-z0-9._-]{1,128}:){3}[A-Za-z0-9._-]{1,128}$'
-                         AND (split_part(proof,':',2) || ':' || split_part(proof,':',3) || ':' || split_part(proof,':',5))
-                               !~* '(timeout|timed[-_]?out|health[-_]?check|unreachable|probe[-_]failed|heartbeat|liveness|readiness)'
-                         AND split_part(proof,':',4) = convert_from(old.instance,'UTF8')
-                       ))))) IS NOT TRUE
-         )
     FROM (SELECT *, convert_from(evidence,'UTF8')::jsonb AS item
             FROM hydra_realization_registration.bindings) b
     FULL JOIN hydra_resource_reserved.recoverable_requests r ON r.request_id = b.request_id
     LEFT JOIN hydra_resource_reserved.recoverable_grants g
       ON (g.request_id,g.generation,g.operation) = (r.request_id,r.generation,r.winning_operation)
-    LEFT JOIN hydra_resource_reserved.launches l
-      ON (l.request_id,l.generation,l.assignment) = (g.request_id,g.generation,g.assignment)
     CROSS JOIN LATERAL (SELECT convert_from(decode(item #>> '{managedEvaluation,0}','hex'),'UTF8')::jsonb AS policy) doc
     CROSS JOIN LATERAL (SELECT policy #> '{1,1,1}' AS rule) route
     CROSS JOIN LATERAL (
       SELECT (item #>> '{firstEvaluation,1,1}')::jsonb ->> 'drvPath' AS drv,
              (item #>> '{firstEvaluation,1,1}')::jsonb -> 'outputs' AS outputs,
-             convert_from(g.descriptor,'UTF8')::jsonb ->> 'work' AS work,
              CASE WHEN r.state = 'succeeded' THEN convert_from(r.success_reference,'UTF8')::jsonb END AS native
-    ) winner;
+    ) winner
+    CROSS JOIN LATERAL (
+      -- Replanning preserves the selected output, not the worker profile
+      -- or vector. Compare each assignment with its own cited placement.
+      SELECT count(*) AS n, bool_and((
+        a.expected IS NOT DISTINCT FROM CASE WHEN a.assignment > 0 THEN (a.assignment-1)::text END
+        AND matches = 1 AND jsonb_typeof(p->'demand') = 'array'
+        AND p->>'targetStore' = 'local' AND jsonb_typeof(p->'profile') = 'string'
+        AND descriptor_json->'demand' = (
+          SELECT coalesce(jsonb_agg(c ORDER BY convert_to(c->>'name','UTF8')), '[]'::jsonb)
+            FROM jsonb_array_elements(p->'demand') c)
+        AND CASE WHEN starts_with(work,'hydra-realization:1:') THEN
+              substring(work FROM length('hydra-realization:1:') + 1)::jsonb END = jsonb_build_object(
+          'derivationPath', drv, 'outputName', rule->>'output', 'outputPath', outputs->>(rule->>'output'),
+          'profile', p->'profile', 'originStore', 'local', 'targetStore', 'local', 'storeDir', '/nix/store')
+        AND CASE WHEN a.operation = r.winning_operation THEN
+          l.state = 'retired-claimed' AND octet_length(l.instance) > 0 AND proof = 'whole-action-joined'
+        ELSE a.assignment < g.assignment
+          AND ((l.state = 'retired-unused' AND l.instance IS NULL AND proof IS NULL)
+            OR (l.state = 'retired-claimed' AND octet_length(l.instance) > 0
+              AND (proof = 'whole-action-joined' OR (
+                -- Shape and actor only. Never infer or issue a
+                -- termination from a failed health check.
+                proof ~ '^host-terminated:([A-Za-z0-9._-]{1,128}:){3}[A-Za-z0-9._-]{1,128}$'
+                AND (split_part(proof,':',2) || ':' || split_part(proof,':',3) || ':' || split_part(proof,':',5))
+                      !~* '(timeout|timed[-_]?out|health[-_]?check|unreachable|probe[-_]failed|heartbeat|liveness|readiness)'
+                AND split_part(proof,':',4) = convert_from(l.instance,'UTF8')
+              )))) END
+      ) IS TRUE) AS valid
+      FROM hydra_resource_reserved.recoverable_grants a
+      LEFT JOIN hydra_resource_reserved.launches l USING (request_id,generation,assignment)
+      LEFT JOIN (
+        SELECT p, count(*) OVER (PARTITION BY p->>'claimant', p->>'operation') AS matches
+          FROM jsonb_array_elements(rule->'placements') p
+      ) placement ON p->>'claimant' = a.claimant::text AND p->>'operation' = a.operation::text
+      CROSS JOIN LATERAL (SELECT convert_from(a.descriptor,'UTF8')::jsonb AS descriptor_json,
+                                 convert_from(l.quiet_evidence,'UTF8') AS proof) receipt
+      CROSS JOIN LATERAL (SELECT descriptor_json->>'work' AS work) launch
+      WHERE (a.request_id,a.generation) = (r.request_id,r.generation) AND a.assignment IS NOT NULL
+    ) chain;
 \endif
 
 CREATE VIEW hydra_fleet_observer._delivery WITH (security_barrier) AS

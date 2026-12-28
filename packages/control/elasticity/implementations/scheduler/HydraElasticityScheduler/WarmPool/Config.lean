@@ -27,10 +27,9 @@ public structure Config where
 /-- Read the original SQLite command format, also used by the directory
 observer to check the scheduler's retained binding. -/
 public def parseConfig (json : Json) : Except String Config :=
-  Hydra.Config.decodeObj json fun obj =>
-    let allowed := Hydra.Config.rejectUnknownFields obj
-      #["sqlite", "ledger", "history", "scope", "parallelism", "intervalMs", "graceMs",
-        "kubernetes", "workers", "pressure"]
+  Hydra.Config.decodeStrictObj json
+    #["sqlite", "ledger", "history", "scope", "parallelism", "intervalMs", "graceMs",
+      "kubernetes", "workers", "pressure"] fun obj =>
     let scopeAndHistory :=
       (Prod.mk <$>
           Hydra.Config.field (α := String) obj "history" <*>
@@ -39,12 +38,9 @@ public def parseConfig (json : Json) : Except String Config :=
           (Agent.ReservationScope.valid history && Agent.ReservationScope.valid scope)
           "expected retained warm pool history and scope"
           (history, scope)
-    allowed *>
-      ((fun sqlite ledger (history, scope) settings => ⟨sqlite, ledger, history, scope, settings⟩) <$>
-        Hydra.Config.optField (α := System.FilePath) obj "sqlite" <*>
-        Hydra.Config.field (α := System.FilePath) obj "ledger" <*>
-        scopeAndHistory <*>
-        Hydra.Config.Validate.ofExcept (parseSettings json))
+    (fun sqlite ledger (history, scope) settings => ⟨sqlite, ledger, history, scope, settings⟩) <$>
+      Hydra.Config.optField obj "sqlite" <*> Hydra.Config.field obj "ledger" <*>
+      scopeAndHistory <*> Hydra.Config.Validate.ofExcept (parseSettings json)
 
 /-- Select one pinned Kubernetes target for an independent observer.
 Parsing the scaler configuration acquires no epoch and opens no gates. -/
@@ -53,7 +49,7 @@ public def readTarget (file ledger : System.FilePath) (history scope : String) (
   let config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind parseConfig)
   unless config.ledger == ledger && config.history == history && config.scope == scope do
     throw (IO.userError "warm pool does not match the named queue")
-  let some target := config.settings.workers.find? (·.claimant == claimant)
+  let some target := config.settings.targets.val[claimant]?
     | throw (IO.userError "expected a configured warm pool claimant")
   return (config.settings.kubernetes, target)
 

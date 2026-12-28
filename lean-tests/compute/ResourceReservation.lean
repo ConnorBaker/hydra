@@ -23,6 +23,14 @@ private abbrev ResourceStore := ResourceReservation.Store
   return (ResourceReservedPostgres.chargeVector limits.pop raw).isOk.not &&
     (Binding.decode (" " ++ raw)).isOk.not
 
+-- The first observation wins even if a later duplicate has more headroom.
+#guard Id.run do
+  let loads := #[ResourceReservation.Load.mk "cpu" 1 1] ++
+    (Array.range 80).map (fun n => ⟨toString n, 1, 0⟩) ++ #[⟨"cpu", 100, 0⟩]
+  let demand := (Array.replicate 17 (Charge.mk "cpu" 1)).push ⟨"missing", 0⟩
+  return ResourceReservation.diagnoseNamedDemand loads demand ==
+    (Array.replicate 17 (.poolSaturated "cpu" 1)).push (.unknownResource "missing" 0)
+
 private def offer (key : Key) (operation claimant : UInt64) (expected : Option Nat)
     (work : String) (demand : Array Charge) : IO Offer := do
   let descriptor ← IO.ofExcept (Binding.encode ⟨work, demand⟩)

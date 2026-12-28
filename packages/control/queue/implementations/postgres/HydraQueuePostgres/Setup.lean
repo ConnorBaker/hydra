@@ -43,8 +43,7 @@ structure SetupHooks (ε Issue Term : Type) where
   validJobName : List String → Bool
   validOutputName : String → Bool
   validHost : String → Bool
-  validatePlacements : Array ResourceReservation.Limit → String → String → String →
-    Array NamedEvaluationMaterialization.Placement → Except String Unit
+  encodeOffer : Array ResourceReservation.Limit → NamedEvaluationMaterialization.Render
   provisionManagedAdmission : Json → String → UInt64 → String →
     Except String (Option RegistrationAdmission.ManagedPolicy)
   evaluatorRoutes : String → UInt64 → String → UInt16 → IO (Array (Endpoint ε))
@@ -158,29 +157,28 @@ private def provisionMode {Issue Term ε : Type} (hooks : SetupHooks ε Issue Te
   unless c.issue.all hooks.issueValid do throw (IO.userError "invalid initial controller identity")
   return if elastic then .elastic election workerBarrier else .controlled c.issue
 
-private def decodeSortedLimits (poolLabel : String) (value : Json) (errMsg : String) : IO (Array ResourceReservation.Limit) := do
+private def decodeLimits (poolLabel : String) (value : Json) (errMsg : String) :
+    IO (ResourceReservation.Canonical ResourceReservation.Limit) := do
   let configured : Array ResourceReservation.Limit ← IO.ofExcept (Lean.fromJson? value)
   unless toJson configured == value do throw (IO.userError errMsg)
-  ResourceReservedPostgres.validateLimits poolLabel configured
-  return configured.qsort (fun a b => a.name < b.name)
+  ResourceReservedPostgres.configured poolLabel configured
 
 private def evaluatorLimits {Issue : Type} (c : Config Issue) (input : Option Json) : IO (Array ResourceReservation.Limit) := do
   let demand := c.evaluationPlacement.demand
   let some value := input | do
     unless demand == #[⟨"cpu", 1⟩] do throw (IO.userError "expected one CPU for the evaluator")
     return defaultLimits
-  let configured ← decodeSortedLimits "evaluation" value "expected named evaluation resource limits"
-  discard <| IO.ofExcept (ResourceReservation.Binding.encode ⟨"", demand⟩)
-  unless demand.all (fun ch => configured.any (fun b => ch.name == b.name && ch.units ≤ b.maximum)) do
-    throw (IO.userError "evaluation placement exceeds configured limits")
-  return configured
+  let configured ← decodeLimits "evaluation" value "expected named evaluation resource limits"
+  let charges ← IO.ofExcept (ResourceReservation.Canonical.ofArray demand)
+  unless configured.covers charges do throw (IO.userError "evaluation placement exceeds configured limits")
+  return configured.entries
 
 private def realizationLimits {Issue : Type} (c : Config Issue) (input : Option Json) (grouped : Bool) : IO (Array ResourceReservation.Limit) := do
   let some value := input | do
     unless c.rule.placements.all (·.demand == #[⟨"cpu", 1⟩]) do throw (IO.userError "expected one CPU per worker")
     return defaultLimits
   unless grouped do throw (IO.userError "realizationResourceLimits requires groupedManaged")
-  decodeSortedLimits "warm" value "expected named realization resource limits"
+  return (← decodeLimits "warm" value "expected named realization resource limits").entries
 
 private def validateSetup {ε Issue Term : Type} (hooks : SetupHooks ε Issue Term)
     (c : Config Issue) (grouped : Bool) (destLimits : Array ResourceReservation.Limit) : IO NamedEvaluationMaterialization.Placement := do
@@ -192,7 +190,7 @@ private def validateSetup {ε Issue Term : Type} (hooks : SetupHooks ε Issue Te
       hooks.validHost c.host && 0 < c.port && c.port < UInt16.size && c.rule.placements.all (·.targetStore == "local") do
     throw (IO.userError "expected one named job, evaluator route and local Nix stores")
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
-  IO.ofExcept (hooks.validatePlacements destLimits c.rule.storeDir c.rule.originStore c.rule.output c.rule.placements)
+  IO.ofExcept ((hooks.encodeOffer destLimits).validateRule c.rule)
   return offer
 
 private def sqlText (s : String) : String := s!"pg_catalog.convert_from({(PgHex.ofUtf8 s).sqlBytea}, 'UTF8')"
@@ -800,8 +798,7 @@ def executeCommand {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHo
   | .expandGroup psql path allowNew => do
     let cfg : GroupExpansion.Config ← IO.ofExcept (Lean.fromJson? (← Hydra.Cli.parseJsonFile path))
     let cfg := if allowNew then { cfg with allowNewResourceNames := true } else cfg
-    IO.println (← GroupExpansion.expandGroup psql cfg
-      (fun lim r => hooks.validatePlacements lim r.storeDir r.originStore r.output r.placements)).compress
+    IO.println (← GroupExpansion.expandGroup psql cfg (fun lim => (hooks.encodeOffer lim).validateRule)).compress
   | .setup psql path verifyJournal => do
     let (raw, c) ← loadSetup (Issue := Issue) path
     IO.println (← runFreshSetup hooks psql c raw false verifyJournal).compress

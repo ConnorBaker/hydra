@@ -13,7 +13,7 @@ import all HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import all HydraQueuePostgres.RegistrationAdmission
 import HydraCompletionPostgres.ResourceReserved
-import HydraFoundation.Distinct
+public import HydraFoundation.Distinct
 import HydraRegistryPostgres.JobsetRunRegistry
 import Lean.Data.Json
 import HydraQueuePostgres.Cursor
@@ -133,6 +133,8 @@ public structure Group where
   claimants : Array UInt64
   /-- Worker command ports in claimant order. -/
   owners : Array Consumer
+  /-- Lookup always selects the first port from this exact roster. -/
+  ownerIndex : { m : Std.HashMap UInt64 Consumer // m = owners.firstByKey (·.claimant) } := ⟨_, rfl⟩
   /-- Enrolled jobset lanes targeting this fleet (one for single-jobset, ≥ 2 for shared). -/
   lanes : Array Lane
   /-- Open reservation and capacity operations through the guarded writer. -/
@@ -192,7 +194,7 @@ private def role (g : Group) : HeldRound.Role := .realization firstRealization l
 private def cursor (g : Group) : HeldRound.Postgres.Cursor.Scope :=
   ⟨g.role, g.config.pin, g.config.pool, g.config.limits, .managedWarm⟩
 private def ownerFor (g : Group) (call : Decision.Call) : IO Consumer := do
-  let some owner := g.owners.find? (·.claimant == call.request.claimant) | throw (IO.userError "unconfigured managed claimant")
+  let some owner := g.ownerIndex.val[call.request.claimant]? | throw (IO.userError "unconfigured managed claimant")
   return owner
 
 /-- Select the configured lane and effective pre/post-expansion rule for `item`.
@@ -206,22 +208,18 @@ public def resolveLane (g : Group)
     let lane ← IO.ofExcept (selectLane g.lanes item)
     return (lane, lane.rule)
   let itemHex ← IO.ofExcept (policyHex item)
-  let mut exactMatches : Array (Lane × Rule) := #[]
-  for idx in [:g.lanes.size] do
-    let some lane := g.lanes[idx]? | continue
-    let some (polBytes, _) := metaArr[idx]? | continue
-    if itemHex == Hydra.Sql.encodeBlob polBytes then
-      exactMatches := exactMatches.push (lane, lane.rule)
-  if !exactMatches.isEmpty then
-    match exactMatches.toList with
-    | [pair] => return pair
-    | _ => throw (IO.userError "ambiguous jobset lane policy")
+  -- As before, only the common prefix participates for incomplete metadata.
+  let mut exact := #[]
+  for lane in g.lanes, (bytes, _) in metaArr do
+    if itemHex == Hydra.Sql.encodeBlob bytes then exact := exact.push lane
+  match exact with
+  | #[lane] => return (lane, lane.rule)
+  | #[] => pure ()
+  | _ => throw (IO.userError "ambiguous jobset lane policy")
   let dRead := (g.writer · true)
   let mut matched : Array (Lane × Rule) := #[]
-  for idx in [:g.lanes.size] do
-    let some lane := g.lanes[idx]? | continue
-    let some (polBytes, eRead) := metaArr[idx]? | continue
-    let curHex := Hydra.Sql.encodeBlob polBytes
+  for lane in g.lanes, (bytes, eRead) in metaArr do
+    let curHex := Hydra.Sql.encodeBlob bytes
     if let some (effRule, _, _) ← NamedEvaluationMaterialization.Postgres.GroupExpansion.resolveRuleForItem?
         eRead dRead curHex lane.rule g.config.limits item then
       matched := matched.push (lane, effRule)
@@ -272,7 +270,7 @@ public def eligibleOffers (g : Group)
       | some check => check owner.claimant
   let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error Bool)))
   let mut routeReady : Std.ExtTreeMap UInt64 (Except IO.Error Bool) compare := {}
-  for (owner, result) in g.owners.zip probeResults do
+  for owner in g.owners, result in probeResults do
     routeReady := routeReady.insert owner.claimant result
   let cache ← Std.Mutex.new ({} : Std.ExtTreeMap (UInt64 × UInt64)
     (Task (Except IO.Error (Hydra.Controller.RealizationHandoff.SelectedIntent ×
@@ -353,6 +351,11 @@ private def visit (g : Group) (grant : HeldRound.Grant g.role g.config.pin)
     if let .pending ← owner.store.read row.call.key then if ← isDormant owner.claimant then return
   discard <| NamedRealizationConsumer.Postgres.ManagedWarm.visit (g.checkedOwner owner laneMeta) g.config.pin row
 
+private def verifyPolicies (g : Group) : IO Unit := do
+  let tasks ← g.lanes.mapM fun lane => IO.asTask (prio := .dedicated) lane.verifyPolicy
+  let results ← tasks.mapM fun t => (IO.wait t : IO (Except IO.Error Unit))
+  results.forM IO.ofExcept
+
 /-- Refuse a missing shared observer, mismatched roster, or colliding lane
 policies before making a fresh proposal. -/
 public def verify (g : Group) (batch : Nat) : IO Unit := do
@@ -366,10 +369,7 @@ public def verify (g : Group) (batch : Nat) : IO Unit := do
   for lane in g.lanes do
     let _ ← IO.ofExcept (PlacementSet.validate lane.rule)
     unless lane.rule.placements.map (·.claimant) == g.claimants do throw (IO.userError "grouped lane claimants differ from fleet order")
-  let verifyTasks ← g.lanes.mapM fun lane => IO.asTask (prio := .dedicated) lane.verifyPolicy
-  let verifyResults ← verifyTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error Unit)))
-  for result in verifyResults do
-    IO.ofExcept result
+  g.verifyPolicies
   discard <| HeldRound.Postgres.Cursor.openSource g.writer g.cursor batch
 
 /-- Recover pending proposals before considering fresh alternatives.
@@ -391,10 +391,7 @@ When `laneMeta` is supplied, resolves pre-expansion held grants against the
 expanded fleet roster. -/
 public def visitPage (g : Group) (batch : Nat)
     (laneMeta : Option (Array (ByteArray × (String → IO String))) := none) : IO Unit := do
-  let verifyTasks ← g.lanes.mapM fun lane => IO.asTask (prio := .dedicated) lane.verifyPolicy
-  let verifyResults ← verifyTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error Unit)))
-  for result in verifyResults do
-    IO.ofExcept result
+  g.verifyPolicies
   let page ← HeldRound.Postgres.Cursor.openSource g.writer g.cursor batch
   HeldRound.run page (g.visit · laneMeta) g.config.pin.verify true
 

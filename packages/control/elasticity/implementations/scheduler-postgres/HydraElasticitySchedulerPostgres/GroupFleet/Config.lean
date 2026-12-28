@@ -170,7 +170,7 @@ def HostConfig.desired (c : HostConfig) : IO Bool := do
   | "stopped" => return false
   | _ => throw (IO.userError "expected running or stopped")
 
-def HostConfig.fleet (c : HostConfig) : WarmPool.Postgres.Config :=
+def WarmConfig.fleet (c : WarmConfig) : WarmPool.Postgres.Config :=
   ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
 
 def HostConfig.directoryId (c : HostConfig) : ExecutorDirectory.Identity :=
@@ -284,8 +284,7 @@ def validateGroupQueue (routes : Array Route)
         Hydra.Agent.LaunchDescriptor.validProfile p.profile) do
     throw "expected ordered live managed worker routes"
   discard <| NamedEvaluationMaterialization.PlacementSet.validate q.rule
-  NamedPlacement.validate d.resourceLimits q.rule.storeDir q.rule.originStore
-    q.rule.output q.rule.placements
+  (NamedPlacement.encodeOffer d.resourceLimits).validateRule q.rule
 
 structure SharedLaneConfig where
   project : String
@@ -401,12 +400,5 @@ def GroupConfig.read (raw : Json) : Except String GroupConfig :=
 
 def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig :=
   readGroup raw true id
-
-def findRoute (routes : Array Route) (claimant : UInt64) : IO Route := do
-  let some r := routes.find? (·.claimant == claimant)
-    | throw (IO.userError "unconfigured managed group route")
-  return r
-
-abbrev decodeHexTextIO := Hydra.Sql.decodeTextBlobIO
 
 end Hydra.Controller.SchedulerPostgresHost.GroupFleet

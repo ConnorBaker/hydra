@@ -142,6 +142,9 @@
     in
     rec {
 
+      lib.fleetObserver = ./deploy/postgres;
+      lib.fleetHelm = ./deploy/helm;
+
       lib.mkLeanInterface =
         { system, modules }:
         leanFor.${system}.interface.fromModules modules;
@@ -316,6 +319,7 @@
           };
           managed-warm-worker-service = import ./lean-tests/control/managed-warm-worker-service.nix {
             inherit pkgs;
+            inherit (self.lib) fleetObserver;
             leanRuntime = packages.${system}.hydra-lean-runtime;
             detachedWorker =
               pkgs.callPackage packages.${system}.hydra-lean-runtime.components.hydra-managed-warm-executor.wrap
@@ -673,7 +677,7 @@
           hydra-init-evaluator-comparison = pkgs.callPackage ./examples/evaluator-comparison/initializer.nix {
             inherit (packages.${system}) hydra-evaluator-comparison hydra-evaluator-worker;
           };
-          hydra-helm-examples = pkgs.callPackage ./nixos-tests/helm { };
+          hydra-helm-examples = pkgs.callPackage ./nixos-tests/helm { inherit (self.lib) fleetHelm; };
           hydra-lean-runtime = leanRuntime;
           hydra-lean-beam = pkgs.callPackage ./packaging/lean/beam.nix {
             inherit (lean) leanToolchain;

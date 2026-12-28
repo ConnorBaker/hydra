@@ -3,6 +3,7 @@ module
 public import HydraQueue.NamedEvaluationMaterialization.Selection
 public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueue.DurableQueue.RequestRange
+public import HydraFoundation.Distinct
 import HydraQueue.DurableQueue.EnrollmentPlacements
 import HydraQueue.DurableQueue.Capacity.Placements
 import all HydraQueue.DurableQueue.RealizationEnrollment
@@ -37,13 +38,23 @@ namespace PlacementSet
 
 variable {rule : Rule} {limits : Array ResourceReservation.Limit} {expected retained : SelectedIntent}
 
+/-- Test the projections independently: distinct tuples alone permit shared claimants. -/
+@[expose] def independent (ps : Array Placement) : Bool :=
+  ps.allDistinctBy (·.id) && ps.allDistinctBy (·.operation) &&
+  ps.allDistinctBy (·.worker) && ps.allDistinctBy (·.claimant)
+
+theorem independent_iff (ps : Array Placement) : independent ps = true ↔
+    ∀ i j : Fin ps.size, i = j ∨ Separated ps[i] ps[j] := by
+  simp only [independent, Bool.and_eq_true, Array.allDistinctBy_iff_injective, Separated]
+  grind
+
 /-- Check the configured identities without changing their order. -/
 def validate (r : Rule) : Except String (PlacementSet r) :=
   if h : 0 < r.placements.size then
     if named : ∀ i : Fin r.placements.size,
         (!r.placements[i].id.trimAscii.isEmpty && !r.placements[i].worker.trimAscii.isEmpty) = true then
-      if distinct : ∀ i j : Fin r.placements.size, i = j ∨ Separated r.placements[i] r.placements[j] then
-        .ok ⟨h, named, distinct⟩
+      if distinct : independent r.placements then
+        .ok ⟨h, named, (independent_iff _).mp distinct⟩
       else .error "repeated placement identity"
     else .error "blank placement or worker"
   else .error "empty placement set"

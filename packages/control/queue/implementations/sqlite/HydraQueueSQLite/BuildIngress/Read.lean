@@ -56,10 +56,10 @@ private def evidence (limits : Array Limit) (target : Target) : Except String By
     unless [placement.worker, placement.id, placement.profile, placement.targetStore].all validText &&
         placement.demand.all (fun charge => validText charge.name) do
       throw "invalid worker placement text"
-  NamedPlacement.validate limits b.storeDir target.originStore b.outputName target.placements
+  let render := NamedPlacement.encodeOffer limits
+  render.validate b.storeDir target.originStore b.outputName target.placements
   let job : Evaluator.Iets.Job := ⟨b.derivationPath, #[(b.outputName, b.expectedPath)]⟩
-  let offers ← target.placements.mapM
-    (NamedPlacement.encodeOffer limits b.storeDir target.originStore b.outputName job)
+  let offers ← target.placements.mapM (render.offer b.storeDir target.originStore b.outputName job)
   return (Json.mkObj [("directBuild", toJson target), ("placements", toJson offers)]).compress.toUTF8
 
 private def prepareTarget (limits : Array Limit) (json : Json) : Except String (Build × ByteArray) := do

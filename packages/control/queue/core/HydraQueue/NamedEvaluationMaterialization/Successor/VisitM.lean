@@ -38,18 +38,6 @@ public structure VisitOps (m : Type → Type)
   /-- Construct the matched comparison result from the verified observations. -/
   finish : (rec : Recovered) → Admission → Confirmed rec → Matched
 
-/-- Translate every callback of `VisitOps` along a natural transformation. -/
-@[expose] public def VisitOps.map {m n : Type → Type} (f : ∀ {α}, m α → n α)
-    {Confirmed : Recovered → Type}
-    (ops : VisitOps m Recovered Store Admission Error Matched Confirmed) :
-    VisitOps n Recovered Store Admission Error Matched Confirmed where
-  recover := f ops.recover
-  reopen := fun r => f (ops.reopen r)
-  begin := fun s r => f (ops.begin s r)
-  compare := fun r => f (ops.compare r)
-  dispatched := fun s r => f (ops.dispatched s r)
-  finish := ops.finish
-
 /-- Visit one successor candidate: recover, reopen store, check/begin Start,
 compare the retained prefix, and recheck dispatch before returning `matched`. -/
 @[expose] public def visitM {m : Type → Type} [Monad m]
@@ -90,15 +78,6 @@ public structure PollOps (m : Type → Type) (Discovery Visit : Type) where
   active : Discovery → Bool
   /-- Visit the live successor transfer. -/
   visit : Discovery → m Visit
-
-/-- Translate every callback of `PollOps` along a natural transformation. -/
-@[expose] public def PollOps.map {m n : Type → Type} (f : ∀ {α}, m α → n α)
-    (ops : PollOps m Discovery Visit) : PollOps n Discovery Visit where
-  discover := f ops.discover
-  ticket := fun d => f (ops.ticket d)
-  repair := fun d => f (ops.repair d)
-  active := ops.active
-  visit := fun d => f (ops.visit d)
 
 /-- Route one discovered successor token: absent discovery returns `.ordinary`,
 an accepted ticket repairs without visiting, inactive returns `.inactive`, and

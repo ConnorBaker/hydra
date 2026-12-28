@@ -56,6 +56,19 @@ open NamedEvaluationMaterialization RealizationHandoff
 open NamedEvaluationMaterialization.Postgres
 open Std.Async Std.Net
 
+-- A roster takes a transfer observation, not a standalone repair-and-release
+-- result. Its post-delivery operation is indexed by the configured policy.
+open Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation in
+example (passive : Ops IO Nat false) (automatic : Ops IO Nat true) (_standalone : IO Bool)
+    (observed : IO (Original Nat)) : IO Bool := by
+  fail_if_success have : IO Bool := poll passive _standalone
+  fail_if_success have : IO Unit := passive.afterDelivery .settle
+  fail_if_success have : IO Unit := automatic.afterDelivery (.mirror 1)
+  have : IO Unit := passive.afterDelivery (.mirror 1)
+  have : IO Unit := automatic.afterDelivery .settle
+  exact poll passive observed
+
+
 private def check (ok : Bool) (reason : String) : IO Unit :=
   unless ok do throw (IO.userError reason)
 
@@ -753,7 +766,7 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
   let rosterA : Roster.Group.Config := ⟨linkA, scopeA, evalPlacement, true⟩
   let pollCfgA : Successor.GroupPoll.Config := ⟨rosterA, authB, false, true⟩
   Successor.GroupPoll.install pollCfgA
-  for (req, cut) in [(13, "succeeded:true:0"), (14, "succeeded:false:0")] do
+  for (req, cut) in [(13, "succeeded:true:0"), (14, "succeeded:false:0"), (15, "succeeded:true:0")] do
     let reqU := req.toUInt64
     let (tok, _call, _desc) ← seedEval linkA eTxA scopeA authA s!"interrupt-succ-{req}" reqU
     let tk ← Successor.Settlement.fenceAndRouteSuccessor linkA scopeA evalPlacement (some protA) protB
@@ -785,39 +798,29 @@ private def runPostgresSuite (psql services : String) : IO Unit := do
           | .ok false => throw (IO.userError "succ-13 poll returned false")
           | .error err => throw (IO.userError s!"succ-13 poll failed: {err}")
       check reached13 "succ-13 was not reached by GroupPoll.runOnce"
-      check ((← readReqState eTxA reqU (some succOp)) == "succeeded:false:1")
-        s!"succ-13 expected succeeded:false:1 after GroupPoll, got {← readReqState eTxA reqU (some succOp)}"
-      let childKey1 ← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true
-      for _ in [:11] do
-        check (← Reconcile.visitGroup linkA render scopeA tok evalPlacement protA execDecode (fun _ => pure true))
-          "succ-13 visitGroup revisit returned false"
-      check ((← readReqState eTxA reqU (some succOp)) == "succeeded:false:1") "succ-13 unstable"
-      check ((← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true) == childKey1)
-        "succ-13 child identity changed"
-      check ((← startCountB.get) == startsBeforeB) "succ-13 unexpectedly re-started replacement producer"
-      let some childReq := Hydra.Sql.parseUInt64 childKey1 | throw (IO.userError s!"invalid child key {childKey1}")
-      workerClaimComplete childReq "w19-succ-13"
     else
-      -- Accept the ticket first (no Start on terminal succeeded), then recover delivery+release via visitGroup!
-      check (← Successor.selectGroup linkA render countingProtB d) "succ-14 selectGroup failed"
-      check ((← startCountB.get) == startsBeforeB) "succ-14 selectGroup unexpectedly started replacement producer"
+      -- Standalone recovery must handle both an already released grant (14)
+      -- and a still-held terminal successor (15), without restarting it.
+      check (← Successor.selectGroup linkA render countingProtB d) s!"succ-{req} selectGroup failed"
+      check ((← startCountB.get) == startsBeforeB) s!"succ-{req} selectGroup unexpectedly started replacement producer"
+      check ((← readReqState eTxA reqU (some succOp)) == cut) s!"succ-{req} selection changed hold or delivery"
       check (← Reconcile.visitGroup linkA render scopeA tok evalPlacement protA execDecode (fun _ => pure true))
-        "succ-14 visitGroup delivery returned false"
-      check ((← readReqState eTxA reqU (some succOp)) == "succeeded:false:1")
-        s!"succ-14 expected succeeded:false:1 after visitGroup, got {← readReqState eTxA reqU (some succOp)}"
-      let childKey1 ← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true
-      for _ in [:11] do
-        check (← Reconcile.visitGroup linkA render scopeA tok evalPlacement protA execDecode (fun _ => pure true))
-          "succ-14 visitGroup revisit returned false"
-      check ((← readReqState eTxA reqU (some succOp)) == "succeeded:false:1") "succ-14 unstable"
-      check ((← mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true) == childKey1)
-        "succ-14 child identity changed"
-      check ((← startCountB.get) == startsBeforeB) "succ-14 unexpectedly re-started replacement producer"
-      let some childReq := Hydra.Sql.parseUInt64 childKey1 | throw (IO.userError s!"invalid child key {childKey1}")
-      workerClaimComplete childReq "w19-succ-14"
+        s!"succ-{req} visitGroup delivery returned false"
+    let delivered ← readReqState eTxA reqU (some succOp)
+    check (delivered == "succeeded:false:1") s!"succ-{req} expected succeeded:false:1 after recovery, got {delivered}"
+    let child := mTx s!"SELECT request_id::text FROM hydra_realization_registration.bindings WHERE invocation = {reqU}" true
+    let childKey1 ← child
+    for _ in [:11] do
+      check (← Reconcile.visitGroup linkA render scopeA tok evalPlacement protA execDecode (fun _ => pure true))
+        s!"succ-{req} visitGroup revisit returned false"
+    check ((← readReqState eTxA reqU (some succOp)) == "succeeded:false:1") s!"succ-{req} unstable"
+    check ((← child) == childKey1) s!"succ-{req} child identity changed"
+    check ((← startCountB.get) == startsBeforeB) s!"succ-{req} unexpectedly re-started replacement producer"
+    let some childReq := Hydra.Sql.parseUInt64 childKey1 | throw (IO.userError s!"invalid child key {childKey1}")
+    workerClaimComplete childReq s!"w19-succ-{req}"
   -- The first discovery is truthful, but stale before the ordinary visitor reads
   -- its winner. Interleave a second reconciler after that SQL result, not a timer.
-  for (req, outcome, status) in [(15, Outcome.cancelled, "cancelled"), (16, .succeeded, "succeeded")] do
+  for (req, outcome, status) in [(16, Outcome.cancelled, "cancelled"), (17, .succeeded, "succeeded")] do
     let reqU := req.toUInt64
     let (tok, _, _) ← seedEval linkA eTxA scopeA authA s!"late-{req}" reqU
     let store ← ResourceReservedPostgres.reopen eTxA eCfgA.pool eCfgA.limits eCfgA.pin.identity

@@ -5,6 +5,7 @@ public import HydraCompletionApi.Reserved
 import HydraWorkerRecoverySQLite.Recovery.WarmSQLite
 import HydraWorker.ReservationScope.Core
 import HydraCompletionSQLite.History
+import Std.Data.HashSet.Basic
 
 /-! Bind warm workers to an existing named grant history. -/
 
@@ -30,8 +31,9 @@ public def openScaler (sqlite database : System.FilePath) (lineage : LedgerLinea
   unless (← query (enroll scope claimants prior)) == "1" do
     throw (IO.userError "inactive route, held new worker or conflicting scaler enrollment")
   let owner := prior + 1
+  let members := Std.HashSet.ofArray claimants
   let run := fun (who : UInt64) (sql : String) => do
-    unless claimants.contains who do throw (IO.userError "worker outside configured fleet")
+    unless members.contains who do throw (IO.userError "worker outside configured fleet")
     query sql
   let invalid := IO.userError "missing, inconsistent or superseded warm worker gate"
   let ledger : Ledger := {

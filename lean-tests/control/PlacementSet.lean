@@ -42,6 +42,18 @@ private def check (rows : Array Placement) (item : SelectedIntent) : IO Unit := 
   reject (d.inputs ⟨7, 0⟩) "evaluation key"
   reject (d.inputs ⟨key.request, 1⟩) "later generation"
 
+-- Limit membership precedes demand canonicalization. Repeated or blank
+-- declarations are checked at provisioning, not when replaying offers.
+#guard Id.run do
+  let render := NamedPlacement.encodeOffer #[⟨"a", 1⟩, ⟨" ", 1⟩, ⟨"a", 2⟩]
+  let attempt := fun d => render.validateRule (rule #[{a with demand := d}])
+  let .ok () := attempt #[⟨"a", 0⟩] | return false
+  let .error "resource demand requires nonblank names" := attempt #[⟨" ", 0⟩] | return false
+  let .error "resource demand requires distinct names" := attempt #[⟨" ", 0⟩, ⟨" ", 1⟩] | return false
+  let .error "placement charges an undeclared resource" := attempt #[⟨" ", 0⟩, ⟨" ", 1⟩, ⟨"x", 0⟩]
+    | return false
+  return true
+
 def main : IO Unit := do
   check #[a] (← rendered #[a])
   let rows := #[a, b]
@@ -80,4 +92,5 @@ def main : IO Unit := do
   let changed := {item with ordinal := 3}
   reject (read changed changed) "uncited ordinal"
   reject (PlacementSet.discover (rule rows) #[⟨"a", 1⟩] item item) "unknown charge"
+  reject (PlacementSet.discover (rule rows) #[⟨"a", 1⟩, ⟨"c", 1⟩] item item) "wrong names at equal size"
   IO.println "checked ordered placement alternatives"

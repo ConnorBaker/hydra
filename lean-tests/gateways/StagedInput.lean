@@ -278,13 +278,14 @@ private def locality (sqlite dir : System.FilePath) (w : Warm) (second : Route)
     let expanded ← IO.ofExcept (EvaluationEnrollment.expand enrollment run.attempt)
     let #[a, b] ← IO.ofExcept (expanded.getObjValAs? (Array Json) "placements")
       | throw (IO.userError "missing evaluator alternatives")
+    let mode := DurableQueue.Capacity.Mode.named limits
     let row (entry : Json) (observed : InputQuote) : IO Json := do
       let work ← IO.ofExcept (entry.getObjValAs? String "descriptor" >>= Descriptor.decode)
       check (work.authority == observed.authority && work.attempt == run.attempt &&
         work.operation == token && work.profile == observed.profile &&
         work.profileBinding == observed.profileBinding) "wrong evaluation call"
       let worker ← IO.ofExcept (entry.getObjVal? "worker")
-      let descriptor ← IO.ofExcept (DurableQueue.Capacity.Mode.descriptor (.named limits) entry)
+      let descriptor ← IO.ofExcept (mode.descriptor entry)
       return entry.setObjVal! "request" (toJson (Planning.requestId key))
         |>.setObjVal! "alternative" worker |>.setObjVal! "machine" worker
         |>.setObjVal! "kind" (toJson "evaluation") |>.setObjVal! "evaluationInput" (toJson observed)
@@ -311,7 +312,7 @@ private def locality (sqlite dir : System.FilePath) (w : Warm) (second : Route)
     discard <| DurableQueue.run (← IO.ofExcept (fromJson? config)) true
     let some grant ← store.authority.dispatch key | throw (IO.userError "no held evaluator grant")
     let (entry, op, claimant, slots) := if trial == "valid" then (b, 2, 12, 2) else (a, 1, 11, 1)
-    let descriptor ← IO.ofExcept (DurableQueue.Capacity.Mode.descriptor (.named limits) entry)
+    let descriptor ← IO.ofExcept (mode.descriptor entry)
     check (grant.operation == op && grant.claimant == claimant && grant.descriptor == descriptor &&
       (← store.capacity) == #[⟨"slot", 2, slots⟩]) s!"{trial} lost the exact call or changed the hard charge"
   let stage ← IO.ofExcept (profile.prepareInput (some second))

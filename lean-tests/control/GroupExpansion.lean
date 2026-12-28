@@ -210,7 +210,7 @@ def main (args : List String) : IO Unit := do
   let expandCfg : GroupExpansion.Config := {
     realizationResourceLimits := newLimits
     lanes := #[⟨recA, newRuleA⟩, ⟨recB, newRuleB⟩] }
-  let validate := fun lim r => NamedPlacement.validate lim r.storeDir r.originStore r.output r.placements
+  let validate := fun lim => (NamedPlacement.encodeOffer lim).validateRule
   let updated1 ← GroupExpansion.expandGroup psql expandCfg validate
   let epoch1 ← mTx "SELECT epoch FROM hydra_resource_reserved.warm_fleet LIMIT 1" true
   check (epoch1 == "1") s!"expected epoch 1 after first expansion, got {epoch1}"

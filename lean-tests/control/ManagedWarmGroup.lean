@@ -15,6 +15,10 @@ open NamedEvaluationMaterialization RealizationHandoff PostgresAdmission Postgre
 open WarmPool.Postgres NamedRealizationConsumer.Postgres.ManagedObservation
 open Hydra.TestSupport (check)
 
+example (g : PostgresAdmission.ManagedWarm.Group) (claimant : UInt64) :
+    g.ownerIndex.val[claimant]? = g.owners.find? (·.claimant == claimant) := by
+  rw [g.ownerIndex.property, Array.getElem?_firstByKey]
+
 private def limits : Array ResourceReservation.Limit := #[⟨"a", 1⟩, ⟨"b", 1⟩]
 
 private def rule : Rule := {
@@ -91,7 +95,7 @@ def main (args : List String) : IO Unit := do
   HeldRound.Postgres.Cursor.provision tx pin fleet.pool limits
     #[.realization firstRealization lastRealization #[19, 20]] .managedWarm
   g.verify 8
-  reject ({g with owners := g.owners.reverse}.verify 8)
+  reject ({g with owners := g.owners.reverse, ownerIndex := ⟨_, rfl⟩}.verify 8)
   let pass := fun (candidate : PostgresAdmission.ManagedWarm.Group) =>
     candidate.admit 8 (fun s => pure s.plan) fun events => do
       for ev in events do
@@ -162,7 +166,7 @@ def main (args : List String) : IO Unit := do
       | .bind => return .ok (.binding .bound)
       | .observe => return .ok (.observation (some ⟨.active, none⟩))
       | _ => return .error (.unobserved (IO.userError "unexpected command"))⟩}
-  let active := {g with owners := #[answering 19, answering 20]}
+  let active := {g with owners := #[answering 19, answering 20], ownerIndex := ⟨_, rfl⟩}
   sends.set #[]
   active.visitPage 8
   let actual ← sends.get
@@ -232,8 +236,7 @@ def main (args : List String) : IO Unit := do
   -- Disabled claimant is refused even in cold mode; dormant claimants are admitted.
   let disabled : IO.Ref (Array UInt64) ← IO.mkRef #[19]
   let coldGroup : PostgresAdmission.ManagedWarm.Group := {
-    g with
-    owners := #[answering 19, answering 20]
+    active with
     admissible := some fun id => do return !(← disabled.get).contains id
     deferCold := some fun id => do
       return !(← disabled.get).contains id && (← Managed.admitted tx fleet id).isNone }

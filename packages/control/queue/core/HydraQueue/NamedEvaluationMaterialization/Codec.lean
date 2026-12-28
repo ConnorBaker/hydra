@@ -3,7 +3,7 @@ module
 public import HydraQueue.NamedEvaluationMaterialization.Selection
 public import HydraQueue.ReportMaterialization
 public import HydraAdmission.RemoteEvaluationWork.Descriptor
-import HydraQueue.NamedPlacement.Codec
+public import HydraQueue.NamedPlacement.Codec
 import HydraFoundation.Hex
 
 public section
@@ -43,8 +43,9 @@ def verifySelections (binding : ByteArray) (rules : Array Rule) : Except String 
   unless requested.size == rules.size && rules.all (fun rule => requested.contains ⟨rule.name, rule.output⟩) do
     throw "report policy does not match the retained evaluation selections"
 
-/-- Render one offer with the configured store and execution adapter. -/
-abbrev Render := String → String → String → Iets.Job → Placement → Except String Json
+/-- Validate the exact placements and output of a retained rule. -/
+def Render.validateRule (render : Render) (rule : Rule) : Except String Unit :=
+  render.validate rule.storeDir rule.originStore rule.output rule.placements
 
 /-- Encode the original citation and selected launch alternatives. -/
 def renderEvidence (render : Render) (rules : Array Rule) (operation : UInt64) (assignment : Nat)
@@ -52,7 +53,7 @@ def renderEvidence (render : Render) (rules : Array Rule) (operation : UInt64) (
   let some rule := rules.find? (fun rule => rule.name == report.name && rule.output == selection)
     | throw "the selected output has no retained placement rule"
   let placements ← rule.placements.mapM
-    (render rule.storeDir rule.originStore rule.output report.job)
+    (render.offer rule.storeDir rule.originStore rule.output report.job)
   let reference := Json.mkObj [
     ("authority", toJson report.source.provenance),
     ("invocation", toJson (toString report.attempt.invocation)),

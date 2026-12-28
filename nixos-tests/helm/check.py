@@ -1006,11 +1006,12 @@ def check(chart, directory, fixture):
         "backend.yaml", "evaluator-postgres.yaml", "evaluator-managed.yaml",
         "web.yaml", "web-concurrent.yaml", "workers.yaml", "managed-warm-workers.yaml",
     }
-    return examples
+    return examples, package
 
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("chart", type=Path)
+parser.add_argument("--archive", type=Path, help="retain the exact checked Helm archive")
 parser.add_argument("--fixture", type=Path, help="compare packaged renders with the K3s chart")
 parser.add_argument("output", nargs="?", type=Path, help="new directory for the checked example manifests")
 parser.add_argument("--verify-workers", type=Path,
@@ -1019,7 +1020,9 @@ args = parser.parse_args()
 if not __debug__:
     parser.error("chart checks require enabled assertions")
 with TemporaryDirectory() as directory:
-    examples = check(args.chart, directory, args.fixture)
+    examples, archive = check(args.chart, directory, args.fixture)
+    if args.archive:
+        args.archive.write_bytes(archive.read_bytes())
 if args.output:
     args.output.mkdir()
     for name, manifest in examples.items():

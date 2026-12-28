@@ -2,7 +2,6 @@ module
 
 public import HydraPlanning.PhaseTelemetry.Projection
 public import HydraMetering.PhaseRecording
-import HydraPlacement.CommonDimensions
 import HydraMetering.PhaseAlignment
 
 /-! Replay a named history of explicitly aligned recordings. The planning
@@ -127,8 +126,13 @@ private def Column.dimension (c : Column) : CommonDimensions.Dimension Key :=
 @[expose] public def Offer.observation (offer : Offer) : PhaseTelemetry.Offer :=
   ⟨offer.request, offer.alternative, false, offer.selection.profile, none, offer.selection.kind⟩
 
-private def seriesCharges (grid : Grid) (offer : Offer) (profile : PhaseTelemetry.Profile)
-    (aligned : Nat) (series : Series) : Array (Except String Nat) :=
+/-- Project a series from an already selected recording. The selection
+check is separate. The proposed event and the first reading both contribute
+to the offset. Missing local readings remain unavailable. -/
+public def Offer.recordedCharges (offer : Offer) (grid : Grid) (recording : Recording)
+    (acquiredAtMs : Nat) (series : Series) : Array (Except String Nat) :=
+  let profile := PhaseTelemetry.Profile.native recording.profile acquiredAtMs
+  let aligned := offer.offsetUsec + recording.offsetUsec
   -- Worker-local dimensions assume no contribution on another destination.
   if series.worker != offer.selection.worker then Array.replicate series.held.size (.ok 0)
   else match PhaseTelemetry.checkMeasurement grid.clock series offer.observation profile with
@@ -139,13 +143,6 @@ private def seriesCharges (grid : Grid) (offer : Offer) (profile : PhaseTelemetr
     cells.map fun
       | some n => .ok n
       | none => .error "slot lacks full recorded coverage or a required reading"
-
-/-- Project a series from an already selected recording. The selection
-check is separate. The proposed event and the first reading both contribute
-to the offset. Missing local readings remain unavailable. -/
-public def Offer.recordedCharges (offer : Offer) (grid : Grid) (recording : Recording)
-    (acquiredAtMs : Nat) (series : Series) : Array (Except String Nat) :=
-  seriesCharges grid offer (.native recording.profile acquiredAtMs) (offer.offsetUsec + recording.offsetUsec) series
 
 public def Config.check (config : Config) : Except String Unit := do
   config.grid.validate config.history
@@ -159,11 +156,12 @@ private structure Estimate where
   issues : Array Issue
 
 private def projectOffer (config : Config) (history : History) (acquiredAtMs : Nat)
-    (destinations : Std.HashSet String) (columns : Array Column) (offer : Offer) : Estimate := Id.run do
+    (destinations : Std.HashMap String (List (Fin config.grid.series.size))) (offer : Offer) : Estimate := Id.run do
   let target := offer.observation
   let selected := offer.selection
   match selected.select history config.cutMs with
-  | .error reason => return ⟨Array.replicate columns.size none, none, #[target.issue none reason]⟩
+  | .error reason =>
+    return ⟨Array.replicate (config.grid.series.size * config.grid.slots) none, none, #[target.issue none reason]⟩
   | .ok recording =>
     let aligned := offer.offsetUsec + recording.offsetUsec
     let profile := PhaseTelemetry.Profile.native recording.profile acquiredAtMs
@@ -171,15 +169,9 @@ private def projectOffer (config : Config) (history : History) (acquiredAtMs : N
     let alignment : Alignment := ⟨offer.request, offer.alternative, selected.worker, selected.workKey,
       selected.maxAgeMs, recording.reference, offer.offsetUsec, recording.offsetUsec, aligned,
       aligned + observed.trackedUsec, recording.stopped⟩
-    let mut issues := #[]
-    if !destinations.contains selected.worker then
-      issues := issues.push (target.issue none "no destination worker metrics")
-    -- Each series emits one charge per held slot, in column order.
-    let values := config.grid.series.flatMap (seriesCharges config.grid offer profile aligned)
-    for column in columns, value in values do
-      if let .error reason := value then
-        issues := issues.push (target.issue (some column.name) reason)
-    return ⟨values.map Except.toOption, some (observed, alignment), issues⟩
+    let (row, issues) := config.grid.row target (destinations[selected.worker]?.getD [])
+      (offer.recordedCharges config.grid recording acquiredAtMs)
+    return ⟨row, some (observed, alignment), issues⟩
 
 /-- Project an explicit replay, retaining only fully observed metric slots
 with comparable measurement bases across every configured destination.
@@ -192,7 +184,7 @@ public def project (config : Config) (history : History) (acquiredAtMs : Nat) : 
   let columns : Array Column := grid.series.flatMap fun series =>
     series.held.mapIdx fun index held => ⟨series, index, held⟩
   let workers := config.offers.map (·.selection.worker)
-  let estimates := config.offers.map (projectOffer config history acquiredAtMs grid.destinations columns)
+  let estimates := config.offers.map (projectOffer config history acquiredAtMs grid.destinations)
   let rows := estimates.map (·.row)
   let support := CommonDimensions.keep workers (columns.map Column.dimension) rows
   let indices := support.indices
@@ -200,9 +192,8 @@ public def project (config : Config) (history : History) (acquiredAtMs : Nat) : 
     let some c := columns[i]? | throw "missing retained baseline"
     let some held := c.held | throw "missing retained baseline"
     return (⟨c.name, c.series.limit, held⟩ : Snapshot.Resource)
-  let retained := Std.HashSet.ofList indices.toList
   let omitted := columns.zipIdx.filterMap fun (column, i) =>
-    if retained.contains i then none else
+    if support.mask[i]?.getD false then none else
       let reason := if !support.offered.contains column.series.worker then "worker has no configured offers"
         else if column.held.isNone then "held load is unavailable"
         else "dimension lacks common support across offered destinations"

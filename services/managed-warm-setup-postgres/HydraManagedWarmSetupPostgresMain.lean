@@ -31,7 +31,7 @@ private def hooks : SetupHooks Hydra.Transport.Grpc.CallError
   validJobName := Hydra.Jobset.validJob
   validOutputName := Hydra.Jobset.validOutput
   validHost := Hydra.Transport.Grpc.validClientHost
-  validatePlacements := NamedPlacement.validate
+  encodeOffer := NamedPlacement.encodeOffer
   provisionManagedAdmission := RealizationEligibility.provisionManaged
   evaluatorRoutes := fun authority claimant host port => do
     let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse authority)

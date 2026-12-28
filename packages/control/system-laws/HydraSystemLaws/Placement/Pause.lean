@@ -574,13 +574,13 @@ public theorem cell_measurement {c : Config} {samples : Array Sample} {budget : 
       | .memoryBytes => s.last.memoryBytes = some v ∧ ∃ basis,
           s.meter.scope.memoryBasis = some basis ∧ budget.measurement.memoryBasis = some basis := by
   obtain ⟨_, o, found, _, _, _, _, _, rfl⟩ := (cell_eq_some_iff ..).mp known
-  delta observe at found
+  simp only [observe, sources, Sources.observe, CommonDimensions.group_eq_filter, ← Array.toList_filter] at found
   generalize c.plan.bindings.filter (·.expected.worker == budget.worker) = bs at found ⊢
   rcases bs with ⟨_ | ⟨b, _ | _⟩⟩ <;> try contradiction
   generalize samples.filter (·.meter.worker == budget.worker) = ss at found ⊢
   rcases ss with ⟨_ | ⟨s, _ | _⟩⟩ <;> try contradiction
   obtain ⟨_, check, found⟩ := Option.bind_eq_some_iff.mp found
-  simp [guard, Option.bind_eq_some_iff, Array.getLit] at check found; obtain ⟨_, _, domain, read⟩ := found
+  simp [guard, Option.bind_eq_some_iff] at check found; obtain ⟨_, _, domain, read⟩ := found
   have ⟨basis, p, step, result⟩ :
       (budget.metric = .memoryBytes → ∃ basis, b.expected.scope.memoryBasis = some basis ∧ budget.measurement.memoryBasis = some basis) ∧
       ∃ p, PhaseSampler.interval s.first s.last = some p ∧ pointValue p budget.metric = some o.value := by
@@ -634,21 +634,11 @@ public theorem cpu_cell_iff {c : Config} {samples : Array Sample} {budget : Budg
       ∃ start delta, s.first.cpuUsec = some start ∧ s.last.cpuUsec = some (start + delta) ∧
         ∀ rate, v ≤ rate ↔ delta * 1000 ≤ rate * (s.last.clockUsec - s.first.clockUsec) := by
   rw [cell_eq_some_iff]
-  have parse {o : Observation} : observe c.plan samples budget = some o ↔
-      s.meter = b.expected ∧ s.first.incarnation = b.expected.incarnation ∧
-      (∀ field ∈ [b.expected.worker, b.expected.scope.provider, b.expected.scope.identity,
-        b.expected.incarnation, b.expected.clockId], field.trimAscii.isEmpty = false) ∧
-      (∀ other ∈ c.plan.bindings, other.expected.worker ≠ budget.worker →
-        b.expected.clockId = other.expected.clockId → b.expected.scope.provider = other.expected.scope.provider →
-        b.expected.scope.identity ≠ other.expected.scope.identity ∧ b.expected.incarnation ≠ other.expected.incarnation) ∧
-      b.expected.scope.domain = budget.measurement.domain ∧
-      ∃ p v, PhaseSampler.interval s.first s.last = some p ∧ pointValue p .cpuMilli = some v ∧
-        (⟨b, s.first.clockUsec, s.last.clockUsec, v⟩ : Observation) = o := by
-    delta observe; rw [bound, read]; refine Option.bind_eq_some_iff.trans ?_
-    have members (p : Binding → Prop) : (∀ x ∈ c.plan.bindings, p x) ↔ ∀ i (h : i < c.plan.bindings.size), p c.plan.bindings[i] :=
-      ⟨fun all i h => all _ (Array.getElem_mem h), fun all x hx => let ⟨i, h, e⟩ := Array.mem_iff_getElem.mp hx; e ▸ all i h⟩
-    simp [cpu, aliases, guard, Option.bind_eq_some_iff, Array.getLit, members, and_assoc]
-  simp [parse, cpu_pair_iff]; intro _; grind only
+  simp only [observe, sources, Sources.observe, CommonDimensions.group_eq_filter, ← Array.toList_filter,
+    bound, read]
+  simp [cpu, population, guard, Option.bind_eq_some_iff, Array.forall_mem_iff_forall_getElem, and_assoc]
+  simp only [← and_assoc, exists_and_right, cpu_pair_iff]
+  grind
 
 end Hydra.Scheduler.HeldLoad
 

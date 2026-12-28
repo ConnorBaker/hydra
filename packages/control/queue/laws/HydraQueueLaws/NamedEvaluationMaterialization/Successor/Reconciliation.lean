@@ -78,30 +78,46 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliati
 
 open Hydra.WP Std.WP
 
+/-- A late winner resumes the pinned policy exactly once with a failing
+absence continuation, independently of the evidence used by standalone repair. -/
+public theorem late {a : Ops IO α b} {original : IO (Original β)} {w : β} {s u v : World}
+    (empty : a.discover s = .ok none u) (won : original u = .ok (.transferred w) v) :
+    poll a original s = run a (throw (IO.userError "missing grouped successor transfer")) v := by
+  unfold poll run
+  rw [EIO.bind_of_ok _ empty]
+  exact EIO.bind_of_ok _ won
+
+/-- At the callback boundary passive completion can only request mirroring
+of the same transfer. The adapter still owes the effects of each callback. -/
+public theorem passive {a : Ops IO α false} (d : α) :
+    a.complete d = (do a.repair d; a.afterDelivery (.mirror d)) := rfl
+
+variable {a : Ops IO α b} {absent : IO Bool}
+
 /-- A confirmed transfer either reused a ticket or accepted one while
-active. Both paths completed repair for that same discovered transfer. -/
-public theorem confirmed {a : Actions α} {s t : World} (ok : run a s = .ok true t) :
-    (∃ u, a.discover s = .ok none u ∧ a.ordinary u = .ok true t) ∨
+active. Both paths completed repair and the authorized follow-up for that same discovered transfer. -/
+public theorem confirmed {s t : World} (ok : run a absent s = .ok true t) :
+    (∃ u, a.discover s = .ok none u ∧ absent u = .ok true t) ∨
     ∃ d u v, a.discover s = .ok (some d) u ∧
       (a.selected d u = .ok true v ∨
         ∃ w, a.selected d u = .ok false w ∧ a.active d = true ∧ a.accept d w = .ok true v) ∧
-      a.repair d v = .ok () t := by
-  apply Triple.of_ok ok; unfold run runM; set_option experimental.vcgen true in vcgen; all_goals try (exfalso; grind)
+      a.complete d v = .ok () t := by
+  apply Triple.of_ok ok; unfold run; set_option experimental.vcgen true in vcgen; all_goals try (exfalso; grind)
   · subst_vars; exact .inr ⟨_, _, _, ‹_›, .inl ‹_›, ‹_›⟩
   · simp only [Bool.not_eq_true] at *; subst_vars; exact .inr ⟨_, _, _, ‹_›, .inr ⟨_, ‹_›, ‹_›, ‹_›⟩, ‹_›⟩
   · subst_vars; cases Option.eq_none_iff_forall_ne_some.mpr ‹_›; exact .inl ⟨_, ‹_›, ‹_›⟩
 
 /-- Without a ticket the inactive path returns at the read cut. -/
-public theorem inactive {a : Actions α} {s u t : World} {d : α}
+public theorem inactive {s u t : World} {d : α}
     (found : a.discover s = .ok (some d) u) (empty : a.selected d u = .ok false t) (stale : a.active d = false) :
-    run a s = .ok false t := by
-  apply Triple.ok_of; unfold run runM; set_option experimental.vcgen true in vcgen <;> simp_all
+    run a absent s = .ok false t := by
+  apply Triple.ok_of; unfold run; set_option experimental.vcgen true in vcgen <;> simp_all
 
-/-- With a ticket even a terminal transfer uses only repair after the read. -/
-public theorem retained {a : Actions α} {s u v t : World} {d : α}
-    (found : a.discover s = .ok (some d) u) (seen : a.selected d u = .ok true v) (repaired : a.repair d v = .ok () t) :
-    run a s = .ok true t := by
-  apply Triple.ok_of; unfold run runM; set_option experimental.vcgen true in vcgen <;> simp_all
+/-- With a ticket even a terminal transfer uses the repair path after the read. -/
+public theorem retained {s u v t : World} {d : α}
+    (found : a.discover s = .ok (some d) u) (seen : a.selected d u = .ok true v) (repaired : a.complete d v = .ok () t) :
+    run a absent s = .ok true t := by
+  apply Triple.ok_of; unfold run; set_option experimental.vcgen true in vcgen <;> simp_all
 
 end Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation
 

@@ -3,6 +3,7 @@ module
 public import HydraCompletionApi.ResourceReservation
 public import HydraCompletionApi.ResourceReservation.Json
 public import Lean.Data.Json
+import Batteries.Data.Array.QSort
 
 /-! Pure durable group-evaluation admission budget shared across independent
 jobset lanes. Keeps per-source ledger attribution and invocation ranges
@@ -13,7 +14,7 @@ An atomic takeover (`beginSwap` → local single-tx exchange → `completeSwap`)
 charges `max(demand(predecessor), demand(successor))` once across the swapping
 pair so an exchange can proceed even at full saturation without exceeding the
 configured group bound. Ordinary concurrent predecessor + successor holds
-(`swappingFrom = none`) both count toward `effectiveDemand`. -/
+(`swappingFrom = none`) both count toward simultaneous demand. -/
 
 public section
 
@@ -36,6 +37,9 @@ structure Policy where
 def Policy.canonicalLimits (p : Policy) : Array Limit :=
   p.resourceLimits.qsort (fun a b => a.name < b.name)
 
+private theorem Policy.mem_canonicalLimits (p : Policy) (l : Limit) :
+    l ∈ p.canonicalLimits.toList ↔ l ∈ p.resourceLimits := by simp [canonicalLimits]
+
 /-- Compare two policies up to limit ordering. -/
 def Policy.equiv (a b : Policy) : Bool :=
   a.pool == b.pool && a.maxPerLane == b.maxPerLane && a.canonicalLimits == b.canonicalLimits
@@ -50,7 +54,7 @@ structure GrantId where
   generation : UInt64
   /-- Operation ID on that ledger. -/
   operation : UInt64
-  deriving BEq, DecidableEq, Hashable, FromJson, ToJson
+  deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Hashable, FromJson, ToJson
 
 /-- Source attribution and disjoint invocation range for one enrolled lane. -/
 structure LaneSpec where
@@ -103,18 +107,10 @@ instance : ToJson HoldEntry where
 
 instance : FromJson HoldEntry where
   fromJson? j := do
-    let id ← j.getObjValAs? GrantId "id"
-    let assignment ← j.getObjValAs? Nat "assignment"
-    let claimant ← j.getObjValAs? UInt64 "claimant"
-    let demand ← j.getObjValAs? (Array Charge) "demand"
-    let held ← j.getObjValAs? Bool "held"
-    let swappingFrom ← match j.getObjVal? "swappingFrom" with
-      | .error _ | .ok .null => pure none
-      | .ok v => some <$> Lean.fromJson? (α := UInt64) v
-    let stageTokens ← match j.getObjVal? "stageTokens" with
-      | .error _ | .ok .null => pure #[]
-      | .ok v => Lean.fromJson? (α := Array String) v
-    pure ⟨id, assignment, claimant, demand, held, swappingFrom, stageTokens⟩
+    return ⟨← j.getObjValAs? GrantId "id", ← j.getObjValAs? Nat "assignment",
+      ← j.getObjValAs? UInt64 "claimant", ← j.getObjValAs? (Array Charge) "demand",
+      ← j.getObjValAs? Bool "held", ← j.getObjValAs? (Option UInt64) "swappingFrom",
+      (← j.getObjValAs? (Option (Array String)) "stageTokens").getD #[]⟩
 
 /-- Pure group-budget state across all enrolled lanes. -/
 structure State where
@@ -134,32 +130,14 @@ structure LaneObservation where
   heldCount : Nat
   usedUnits : Array Charge
   queuedRegistrations : Option Nat
-  deriving BEq, DecidableEq
+  deriving BEq, DecidableEq, ToJson
 
-instance : ToJson LaneObservation where
-  toJson o := Lean.Json.mkObj [
-    ("project", Lean.toJson o.project),
-    ("jobset", Lean.toJson o.jobset),
-    ("ledgerHistory", Lean.toJson o.ledgerHistory),
-    ("heldCount", Lean.toJson o.heldCount),
-    ("usedUnits", Lean.toJson o.usedUnits),
-    ("queuedRegistrations", match o.queuedRegistrations with
-      | some n => Lean.toJson n
-      | none => Lean.Json.null)
-  ]
-
+-- The queued count is nullable, but the field is required even when unknown.
 instance : FromJson LaneObservation where
   fromJson? j := do
-    let project ← j.getObjValAs? String "project"
-    let jobset ← j.getObjValAs? String "jobset"
-    let ledgerHistory ← j.getObjValAs? String "ledgerHistory"
-    let heldCount ← j.getObjValAs? Nat "heldCount"
-    let usedUnits ← j.getObjValAs? (Array Charge) "usedUnits"
-    let queuedVal ← j.getObjVal? "queuedRegistrations"
-    let queuedRegistrations ← match queuedVal with
-      | .null => pure none
-      | v => some <$> Lean.fromJson? (α := Nat) v
-    pure ⟨project, jobset, ledgerHistory, heldCount, usedUnits, queuedRegistrations⟩
+    return ⟨← j.getObjValAs? String "project", ← j.getObjValAs? String "jobset",
+      ← j.getObjValAs? String "ledgerHistory", ← j.getObjValAs? Nat "heldCount",
+      ← j.getObjValAs? (Array Charge) "usedUnits", ← Lean.fromJson? (← j.getObjVal? "queuedRegistrations")⟩
 
 /-- Complete operator inspection snapshot of a shared evaluation budget. -/
 structure Snapshot where
@@ -184,66 +162,73 @@ def State.findGrant? (s : State) (id : GrantId) : Option HoldEntry :=
 def HoldEntry.predId? (e : HoldEntry) : Option GrantId :=
   e.swappingFrom.map fun predOp => { e.id with operation := predOp }
 
-/-- True iff `pred` is currently covered by some active held takeover swap entry
-in `grants` (so its demand is folded into `max(pred, succ)` on the swap entry). -/
-def isSupersededBySwap (grants : Array HoldEntry) (pred : HoldEntry) : Bool :=
-  pred.held && grants.any fun s => s.held && s.predId? == some pred.id
+open Std (ExtTreeMap)
 
-/-- True iff `e` is actively held and not currently superseded by a takeover swap
-entry in `grants`. -/
-def isEffectiveHold (grants : Array HoldEntry) (e : HoldEntry) : Bool :=
-  e.held && !isSupersededBySwap grants e
+private local instance {α β} [Ord α] [Ord β] : Ord (α × β) := lexOrd
+private def GrantId.key (g : GrantId) := (g.ledgerHistory, g.request, g.generation, g.operation)
 
-/-- Effective resource demand contributed by one hold entry `e` for resource `name`.
-Entries that are not effective holds contribute `0`; an active swap pair `(pred, succ)`
-contributes `max(pred, succ)` on the swap entry; every other effective hold contributes
-its own demand. -/
-def effectiveEntryDemand (grants : Array HoldEntry) (e : HoldEntry) (name : String) : Nat :=
-  if isEffectiveHold grants e then
-    match e.predId? with
-    | some predId =>
-      match grants.find? (fun p => p.id == predId && p.held) with
-      | some pred => max (chargeFor pred.demand name) (chargeFor e.demand name)
-      | none => chargeFor e.demand name
-    | none => chargeFor e.demand name
-  else 0
+/-- Index **all** held rows before excluding covered ones. Right-to-left insertion
+retains the first held match, even on malformed histories with duplicate IDs. -/
+private def firstHeld (grants : Array HoldEntry) (key : HoldEntry → Option GrantId) :
+    ExtTreeMap GrantId HoldEntry (compareOn GrantId.key) :=
+  grants.foldr (init := ∅) fun e m =>
+    if e.held then (key e).elim m (fun k => m.insert k e) else m
 
-/-- Effective simultaneous demand for resource `name` across `grants`.
-A held takeover-swap pair `(pred, succ)` contributes `max(pred, succ)` once;
-every other held entry contributes its full demand. -/
-def effectiveDemand (grants : Array HoldEntry) (name : String) : Nat :=
-  grants.foldl (init := 0) fun acc e => acc + effectiveEntryDemand grants e name
+/-- Pointwise combination with zero as identity. The map visits only the incoming
+vector; right-biased union inserts the smaller tree into the larger one. -/
+private def combine (op : Nat → Nat → Nat) (a b : ExtTreeMap String Nat) : ExtTreeMap String Nat :=
+  a ∪ b.map (fun k n => op (a.getD k 0) n)
 
-/-- Total used units per configured resource limit. -/
-def State.usedUnits (s : State) : Array Charge :=
-  s.policy.canonicalLimits.map fun lim => ⟨lim.name, effectiveDemand s.grants lim.name⟩
+private def charges (demand : Array Charge) : ExtTreeMap String Nat :=
+  demand.foldl (init := ∅) fun m c => m.alter c.name fun n => some (n.getD 0 + c.units)
 
-/-- Remaining available units per configured resource limit (saturating at 0). -/
-def State.availableUnits (s : State) : Array Charge :=
-  s.policy.canonicalLimits.map fun lim =>
-    ⟨lim.name, lim.maximum - effectiveDemand s.grants lim.name⟩
+/-- Raw holds for inspection, effective holds for fairness, and simultaneous
+units. A covered predecessor is still held but not independently charged. -/
+structure Usage where
+  heldCount : Nat := 0
+  effectiveCount : Nat := 0
+  units : ExtTreeMap String Nat := ∅
 
-/-- Number of currently held grants attributed to `ledgerHistory`. -/
-def laneHeldCount (grants : Array HoldEntry) (ledgerHistory : String) : Nat :=
-  grants.foldl (fun acc e => if e.held && e.id.ledgerHistory == ledgerHistory then acc + 1 else acc) 0
+-- A covered hold (`none`) differs from an effective hold with zero demand (`some ∅`).
+private def Usage.add (u : Usage) : Option (ExtTreeMap String Nat) → Usage
+  | none => { u with heldCount := u.heldCount + 1 }
+  | some delta => ⟨u.heldCount + 1, u.effectiveCount + 1, combine (· + ·) u.units delta⟩
 
-/-- Number of currently held grants attributed to `ledgerHistory`, counting an
-active takeover-swap pair `(pred, succ)` once. -/
-def effectiveLaneHeldCount (grants : Array HoldEntry) (ledgerHistory : String) : Nat :=
-  grants.foldl (init := 0) fun acc e =>
-    if isEffectiveHold grants e && e.id.ledgerHistory == ledgerHistory then
-      acc + 1
-    else acc
+/-- One accounting observation for admission and all rows of the operator report. -/
+structure Accounting where
+  global : Usage := {}
+  lanes : ExtTreeMap String Usage := ∅
 
-/-- True iff every configured limit and the optional per-lane fairness cap are satisfied. -/
+def Accounting.lane (a : Accounting) (history : String) : Usage := a.lanes.getD history {}
+
+/-- Charge each effective row once, adding duplicate dimensions *before* taking
+per-name swap maxima. A swap cannot cross ledger, request, or generation. -/
+def accounting (grants : Array HoldEntry) : Accounting :=
+  -- No predecessor table is needed until an effective swap actually refers to one.
+  let active := Thunk.mk fun _ => firstHeld grants (some ·.id)
+  let replaced := firstHeld grants HoldEntry.predId?
+  grants.foldl (init := {}) fun a e =>
+    if !e.held then a else
+    let delta := if replaced[e.id]?.isSome then none else
+      let own := charges e.demand
+      some <| match e.predId?.bind (active.get[·]?) with
+        | none => own
+        | some p => combine max (charges p.demand) own
+    ⟨a.global.add delta, a.lanes.alter e.id.ledgerHistory fun row => some ((row.getD {}).add delta)⟩
+
+/-- Preserve the supplied inventory order and multiplicity, including missing names. -/
+def Usage.usedUnits (u : Usage) (limits : Array Limit) : Array Charge :=
+  limits.map fun l => ⟨l.name, u.units.getD l.name 0⟩
+
+def Usage.availableUnits (u : Usage) (limits : Array Limit) : Array Charge :=
+  limits.map fun l => ⟨l.name, l.maximum - u.units.getD l.name 0⟩
+
+/-- Check every configured limit and every held lane, even if not enrolled. -/
 def State.fitsPolicy (s : State) : Bool :=
-  s.policy.canonicalLimits.all (fun lim => effectiveDemand s.grants lim.name ≤ lim.maximum) &&
-  s.policy.maxPerLane.all (fun cap =>
-    s.grants.all fun e => !e.held || effectiveLaneHeldCount s.grants e.id.ledgerHistory ≤ cap)
-
-/-- Check that `grants` satisfies the global resource bound for every limit in `policy`. -/
-def withinLimits (policy : Policy) (grants : Array HoldEntry) : Prop :=
-  ∀ lim ∈ policy.canonicalLimits.toList, effectiveDemand grants lim.name ≤ lim.maximum
+  if s.policy.resourceLimits.isEmpty && s.policy.maxPerLane.isNone then true else
+  let a := accounting s.grants
+  s.policy.resourceLimits.all (fun l => a.global.units.getD l.name 0 ≤ l.maximum) &&
+  s.policy.maxPerLane.all (fun cap => a.lanes.toList.all (fun row => row.2.effectiveCount ≤ cap))
 
 /-- Check whether two closed invocation intervals are disjoint. -/
 def rangesDisjoint (a b : LaneSpec) : Bool :=
@@ -283,31 +268,28 @@ inductive AcquireResult where
 
 /-- Insert or replace an entry in `grants` by `GrantId`. -/
 def upsertEntry (grants : Array HoldEntry) (entry : HoldEntry) : Array HoldEntry :=
-  match grants.findIdx? (·.id == entry.id) with
-  | some idx => grants.setIfInBounds idx entry
+  match grants.findFinIdx? (·.id == entry.id) with
+  | some i => grants.set i entry
   | none => grants.push entry
+
+private def HoldEntry.sameAssignment (a b : HoldEntry) : Bool :=
+  a.assignment == b.assignment && a.claimant == b.claimant && a.demand == b.demand
 
 /-- Acquire a hold in the shared group budget. Replaying an already-held
 identical `GrantId` is idempotent and does not double-charge. -/
-def State.acquire (s : State) (entry : HoldEntry) : AcquireResult :=
-  if !s.lanes.any (·.ledgerHistory == entry.id.ledgerHistory) then
-    .unknownLane
-  else
-    match s.findGrant? entry.id with
-    | some existing =>
+def State.acquire (s : State) (entry : HoldEntry) : AcquireResult := Id.run do
+  unless s.lanes.any (·.ledgerHistory == entry.id.ledgerHistory) do return .unknownLane
+  let grant := { entry with held := true }
+  let grants ← match s.grants.findFinIdx? (·.id == entry.id) with
+    | none => pure (s.grants.push grant)
+    | some i =>
+      let existing := s.grants[i]
       if existing.held then
-        if existing.assignment == entry.assignment &&
-            existing.claimant == entry.claimant &&
-            existing.demand == entry.demand &&
-            existing.swappingFrom == entry.swappingFrom then
-          .granted s true
-        else .conflicting
-      else
-        let candidate : State := { s with grants := upsertEntry s.grants { entry with held := true } }
-        if candidate.fitsPolicy then .granted candidate false else .saturated
-    | none =>
-      let candidate : State := { s with grants := s.grants.push { entry with held := true } }
-      if candidate.fitsPolicy then .granted candidate false else .saturated
+        return if existing.sameAssignment entry && existing.swappingFrom == entry.swappingFrom then
+          .granted s true else .conflicting
+      pure (s.grants.set i grant)
+  let candidate := { s with grants }
+  return if candidate.fitsPolicy then .granted candidate false else .saturated
 
 /-- Result of staging an atomic takeover swap. -/
 inductive SwapResult where
@@ -330,15 +312,10 @@ staged swap. -/
 def State.beginSwap (s : State) (succ : HoldEntry) (predOp : UInt64)
     (stageToken : String := "") : SwapResult :=
   let predId : GrantId := { succ.id with operation := predOp }
-  let initialTokens : Array String := addStageToken #[] stageToken
-  let stagedEntry : HoldEntry :=
-    { succ with held := true, swappingFrom := some predOp, stageTokens := initialTokens }
   match s.findGrant? succ.id with
   | some existing =>
     if existing.held && existing.swappingFrom == some predOp &&
-        existing.assignment == succ.assignment &&
-        existing.claimant == succ.claimant &&
-        existing.demand == succ.demand then
+        existing.sameAssignment succ then
       let updatedTokens := addStageToken existing.stageTokens stageToken
       if updatedTokens == existing.stageTokens then
         .staged s true
@@ -355,24 +332,24 @@ def State.beginSwap (s : State) (succ : HoldEntry) (predOp : UInt64)
           s.grants.any (fun e => e.held && e.predId? == some predId) then
         .conflicting
       else
-        let candidate : State := { s with grants := s.grants.push stagedEntry }
+        let staged := { succ with
+          held := true, swappingFrom := some predOp, stageTokens := addStageToken #[] stageToken }
+        let candidate := { s with grants := s.grants.push staged }
         if candidate.fitsPolicy then .staged candidate false else .saturated
 
+private def HoldEntry.settle (e : HoldEntry) (held := false) : HoldEntry :=
+  { e with held, swappingFrom := none, stageTokens := #[] }
+
 /-- Finalize a staged takeover swap after the source ledger confirms `predOp` is
-no longer held and `succId` is held: marks `predOp` unheld and clears
-`swappingFrom` and `stageTokens`. -/
+no longer held and `succId` is held: release `predOp` and clear the staged swap. -/
 def State.completeSwap (s : State) (succId : GrantId) : State :=
-  match s.findGrant? succId with
+  match (s.findGrant? succId).bind HoldEntry.predId? with
   | none => s
-  | some succ =>
-    match succ.predId? with
-    | none => s
-    | some predId =>
-      let next := s.grants.map fun e =>
-        if e.id == predId then { e with held := false, swappingFrom := none, stageTokens := #[] }
-        else if e.id == succId then { e with swappingFrom := none, stageTokens := #[] }
-        else e
-      { s with grants := next }
+  | some predId =>
+    let next := s.grants.map fun e =>
+      if e.id == predId then e.settle
+      else if e.id == succId then e.settle e.held else e
+    { s with grants := next }
 
 /-- Cancel a caller's lease on a staged takeover swap when its local takeover
 transaction did not commit. When `stageToken` is non-empty, removes only that
@@ -382,22 +359,13 @@ and clears `swappingFrom` and `stageTokens`, leaving `predOp` held. -/
 def State.cancelSwap (s : State) (succId : GrantId) (stageToken : String := "") : State :=
   let next := s.grants.map fun e =>
     if e.id == succId && e.swappingFrom.isSome then
-      if stageToken.isEmpty then
-        { e with held := false, swappingFrom := none, stageTokens := #[] }
-      else
-        let remaining := e.stageTokens.filter (· != stageToken)
-        if remaining.isEmpty then
-          { e with held := false, swappingFrom := none, stageTokens := #[] }
-        else
-          { e with stageTokens := remaining }
+      let remaining := if stageToken.isEmpty then #[] else e.stageTokens.filter (· != stageToken)
+      if remaining.isEmpty then e.settle else { e with stageTokens := remaining }
     else e
   { s with grants := next }
 
 /-- Release a single grant hold after the source ledger confirms `NOT held`. -/
 def State.release (s : State) (id : GrantId) : State :=
-  let next := s.grants.map fun e =>
-    if e.id == id then { e with held := false, swappingFrom := none, stageTokens := #[] }
-    else e
-  { s with grants := next }
+  { s with grants := s.grants.map fun e => if e.id == id then e.settle else e }
 
 end Hydra.Controller.GroupEvaluationBudget

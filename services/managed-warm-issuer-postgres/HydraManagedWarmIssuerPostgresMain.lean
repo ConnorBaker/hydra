@@ -34,8 +34,6 @@ private structure Policy where
   destination : NamedDelivery.Issue.Target
   deriving FromJson
 
-private def placementHooks : PlacementHooks := ⟨NamedPlacement.validate, NamedPlacement.encodeOffer⟩
-
 private def receivingCache (json : Json) : Except String String := do
   let policy ← match Store.DurablePublication.CachePolicy.fromJsonFields json with
     | .ok p => pure p
@@ -79,13 +77,13 @@ private def runShared (psql file : System.FilePath) (token : String) (action : A
   let historyEnv : HistoryEnv := ⟨psql, c, p.project, p.jobset⟩
   let selected ← match grouped with
     | true => do
-      let (authority, _, _, link) ← (openReadOnlyGroupLinkM placementHooks "write during grouped publication observation").run historyEnv
+      let (authority, _, _, link) ← (openReadOnlyGroupLinkM NamedPlacement.encodeOffer "write during grouped publication observation").run historyEnv
       NamedDelivery.Postgres.Journal.scheduledFor true
         (link, NamedPlacement.encodeOffer c.destination.resourceLimits, authority, some NamedPlacement.encodeOffer)
         p.project p.jobset token c.evaluationPlacement target
     | false => do
       let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
-      let reader ← (openReaderM placementHooks offer.claimant).run historyEnv
+      let reader ← (openReaderM NamedPlacement.encodeOffer offer.claimant).run historyEnv
       NamedDelivery.Postgres.Journal.scheduledFor false reader
         p.project p.jobset token c.evaluationPlacement target
   let j : NamedDelivery.Postgres.Journal := ⟨(p.postgres.connection psql).transaction, p.identity⟩
@@ -129,7 +127,7 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
   unless (← IO.FS.realPath p.directory).toString == p.directory do
     throw (IO.userError "expected canonical receiving registry directory")
   let (req, gen, assignment, ⟨_, evidence⟩) ←
-    readPublishedFor placementHooks (fun h b => Agent.NativeResult.read h b .named)
+    readPublishedFor NamedPlacement.encodeOffer (fun h b => Agent.NativeResult.read h b .named)
       grouped ⟨psql, c, p.project, p.jobset⟩ c json (toJson (p.project, p.jobset)).compress token
   let (artifact, expectedSha256) := (evidence.result.artifact, evidence.closureSha256)
   let key := s!"published-{c.wireHistory}-{req}-{gen}-{assignment}"
@@ -178,7 +176,7 @@ private def issueOne (psql nix nixStore file token order : String) : IO Unit := 
         w.claimants.contains w.claimant && w.directory.isAbsolute &&
         c.destination.registry == c.destination.ledger && c.destination.admissionPolicy.isNone do
       throw (IO.userError "invalid grouped issuer roster")
-    let (authority, e, d) ← (openHistoriesM placementHooks).run historyEnv
+    let (authority, e, d) ← (openHistoriesM NamedPlacement.encodeOffer).run historyEnv
     let tx := (w.postgres.connection psql).transaction
     GroupEvaluationBudget.Postgres.verifySetupLane
       (Hydra.Sql.Postgres.readOnlyTx "write during grouped issuance budget check" (tx · true))
@@ -195,7 +193,7 @@ private def issueOne (psql nix nixStore file token order : String) : IO Unit := 
     return
   let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
   unless w.claimant == offer.claimant do throw (IO.userError "managed issuance belongs to another fleet or claimant")
-  let reader ← (openReaderM placementHooks w.claimant).run historyEnv
+  let reader ← (openReaderM NamedPlacement.encodeOffer w.claimant).run historyEnv
   let fleet : WarmPool.Postgres.Config := ⟨w.history, w.wireHistory, w.pool, w.resourceLimits, w.scope, w.claimants⟩
   let pool ← WarmPool.Postgres.Managed.reopen (w.postgres.connection psql).transaction fleet w.claimant
   let (worker, _) ← Store.Retention.openLocal nix client policy.registry "local" "/nix/store"

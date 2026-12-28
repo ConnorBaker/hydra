@@ -20,6 +20,11 @@ import Mathlib.Algebra.BigOperators.Ring.List
 /-! Replay a changed file comparison on its original recordings, held inputs,
 and settled CPU observations without a second file read. -/
 
+private theorem related {α β} {R : α → β → Prop} {xs ys} {y : β}
+    (paired : List.Forall₂ R xs ys) (mem : y ∈ ys) : ∃ x ∈ xs, R x y := by
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem mem
+  exact ⟨_, List.getElem_mem _, paired.get (by rw [paired.length_eq]; exact hi) hi⟩
+
 namespace Hydra.Scheduler.RecordingForecast
 
 open Hydra.Usage.PhaseRecording (Recording byCitation)
@@ -36,12 +41,8 @@ private theorem projected {cfg : Config} {rows : Array Recording} {now : Nat} {f
   cases ret
   have listed := congrArg (Functor.map Array.toList) built
   rw [Array.toList_mapM] at listed
-  have spec := List.mapM_eq_ok_iff_forall₂.mp listed
   intro res mem
-  change res ∈ resources at mem
-  rw [← Array.mem_toList_iff] at mem
-  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem mem
-  have cell := spec.get (by rw [spec.length_eq]; exact hi) hi
+  obtain ⟨i, _, cell⟩ := related (List.mapM_eq_ok_iff_forall₂.mp listed) (Array.mem_toList_iff.mpr mem)
   split at cell <;> [skip; contradiction]
   rename_i c found
   split at cell <;> [skip; contradiction]
@@ -49,7 +50,6 @@ private theorem projected {cfg : Config} {rows : Array Recording} {now : Nat} {f
   obtain ⟨idx, h⟩ := Array.getElem?_eq_some_iff.mp found
   obtain ⟨series, present, hit⟩ := Array.mem_flatMap.mp (h ▸ Array.getElem_mem idx)
   obtain ⟨slot, bound, rfl⟩ := Array.mem_mapIdx.mp hit
-  simp only [List.get_eq_getElem] at cell
   rw [← Except.ok.inj cell]
   exact ⟨_, present, slot, bound, rfl, rfl, by rw [Array.getElem?_eq_getElem bound]; exact congrArg some known⟩
 
@@ -214,17 +214,6 @@ public def gridNames (cfg : Config) :=
 public def identifiesCpu (names : Std.HashMap String (List (String × PhaseTelemetry.Metric × Nat)))
     (worker : String) (slot : Nat) : Bool :=
   (names[PhaseTelemetry.name worker .cpuMilli slot]?.getD []).all (· == (worker, .cpuMilli, slot))
-
-private theorem related {ps : List (Baseline.FilePolicy × Baseline.Pair)} {bs : List HeldLoad.Binding}
-    {b : HeldLoad.Binding} {cut : Nat}
-    (bindings : List.Forall₂ (fun px q => Baseline.bindAt cut px.1.toPolicy px.2 = some q) ps bs)
-    (mem : b ∈ bs) : ∃ p ∈ ps, Baseline.bindAt cut p.1.toPolicy p.2 = some b := by
-  induction bindings with
-  | nil => cases mem
-  | cons matchHead _ ih =>
-    rcases List.mem_cons.mp mem with rfl | rest
-    · exact ⟨_, List.mem_cons_self, matchHead⟩
-    · obtain ⟨pair, inside, aligned⟩ := ih rest; exact ⟨pair, List.mem_cons_of_mem _ inside, aligned⟩
 
 private theorem pair_read {policies : List Baseline.FilePolicy} {pairs : List Baseline.Pair}
     {s t : World} {policy : Baseline.FilePolicy} {pair : Baseline.Pair}

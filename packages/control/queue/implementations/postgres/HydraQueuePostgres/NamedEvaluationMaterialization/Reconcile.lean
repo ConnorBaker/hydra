@@ -6,7 +6,7 @@ public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 public import HydraQueuePostgres.GroupEvaluationBudget
 public import HydraQueue.NamedEvaluationMaterialization.Delivery
 public import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
-import HydraFoundationAlgebras.TicketedHandoff
+public import HydraQueue.NamedEvaluationMaterialization.Successor.Reconciliation
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
@@ -541,11 +541,20 @@ private def prepareWinner (g : Grant) (succCall : GrantCall) (bytes : ByteArray)
     throw "changed successor winner"
   Successor.Selection.restore ticket g succCall (← g.work) work
 
+open NamedEvaluationMaterialization.Successor.Reconciliation
+
+-- Only constructed after validating the original receipt and enrollment.
+private structure Transferred where
+  link : GroupLink
+  trigger : Scheduled.Trigger
+  original : Grant
+  winner : ResourceReservedPostgres.Decision.Grant
+  entry : Authorized.Entry
+
 open Successor.Selection in
-private def repairTransferredWinner (link : GroupLink) (render : Render)
-    (trigger : Scheduled.Trigger) (g : Grant) (winner : ResourceReservedPostgres.Decision.Grant)
-    (entry : Authorized.Entry)
+private def repairTransferredWinner (render : Render) (transfer : Transferred)
     (mkRender : Option (Array ResourceReservation.Limit → Render)) : IO Bool := do
+  let ⟨link, trigger, g, winner, entry⟩ := transfer
   let e := link.evaluator
   let d := link.destination
   let c := e.config
@@ -569,66 +578,48 @@ private def repairTransferredWinner (link : GroupLink) (render : Render)
       let store ← ResourceReservedPostgres.reopen link.tx c.pool c.limits c.pin.identity
       discard <| store.authority.release g.call.key 1
   | _ => pure ()
-  let state ← ticketState link g.call.key
-  let fleetClaimants := mkRender.map fun _ => link.rule.placements.map (·.claimant)
-  let port : Hydra.Semantics.TicketedHandoff.Port IO
-      (GroupLink × SelectedIntent × Option Key × ByteArray) Key
-      (Option (GroupLink × SelectedIntent × Key)) := {
-    inspect := do
-      match state with
-      | "absent" => return .idle
-      | "accepted" =>
-        let text ← link.tx s!"SELECT encode(ticket, 'hex') FROM {table}.successor_selection
+  let stopped := entry == .terminal 1 .failed || entry == .terminal 1 .cancelled
+  match ← ticketState link g.call.key with
+  | "absent" => return stopped
+  | "accepted" => pure ()
+  | _ => throw (IO.userError "invalid successor ticket observation")
+  let text ← link.tx s!"SELECT encode(ticket, 'hex') FROM {table}.successor_selection
           WHERE {parent}" true
-        let some bytes := Sql.decodeBlob text | throw (IO.userError "missing successor selection")
-        let prepared := prepareWinner g succCall bytes
-        let attempt (l : GroupLink) (render : Render) : IO _ := do
-          let comparison ← IO.ofExcept prepared
-          return (l, ← IO.ofExcept (comparison.check l render trigger bytes))
-        let (ticketLink, selection) ← retryTicket link mkRender (attempt link render) attempt
-        let item := selection.registered
-        let existing ← inventory link selection
-        discard <| IO.ofExcept (PlacementSet.discover ticketLink.rule d.config.limits item item)
-        let delReply ← link.tx s!"SELECT coalesce((SELECT child::text FROM {table}.successor_delivery WHERE {parent}), 'pending')" true
-        match ← deliveredKey delReply, entry with
-        | none, .terminal 1 .failed | none, .terminal 1 .cancelled => return .settled none
-        | none, _ => return .pending (ticketLink, item, existing, bytes)
-        | some child, _ => return .settled (some (ticketLink, item, ← deliveredChild existing child))
-      | _ => throw (IO.userError "invalid successor ticket observation")
-    stage := fun _ => return .error "unexpected successor ticket stage"
-    commit := fun (ticketLink, item, _, bytes) k => do
-      discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
-        link.route.history link.route.scope ticketLink.rule item k fleetClaimants
-      let recReply ← link.tx s!"INSERT INTO {table}.successor_delivery (request_id, generation, child)
+  let some bytes := Sql.decodeBlob text | throw (IO.userError "missing successor selection")
+  let prepared := prepareWinner g succCall bytes
+  let attempt (l : GroupLink) (r : Render) : IO _ := do
+    return (l, ← IO.ofExcept ((← IO.ofExcept prepared).check l r trigger bytes))
+  let (ticketLink, selection) ← retryTicket link mkRender (attempt link render) attempt
+  let item := selection.registered
+  let existing ← inventory link selection
+  discard <| IO.ofExcept (PlacementSet.discover ticketLink.rule d.config.limits item item)
+  let reply ← link.tx s!"SELECT coalesce((SELECT child::text FROM {table}.successor_delivery WHERE {parent}), 'pending')" true
+  let delivered ← deliveredKey reply
+  if delivered.isNone && stopped then return true
+  let k ← match delivered with
+    | some child => deliveredChild existing child
+    | none => do
+      let k ← Early.confirm d.source d.config item
+      unless existing.all (· == k) do throw (IO.userError "unconfirmed successor child")
+      discard <| PostgresAdmission.Enrollment.retainRegistered d.writer d.config ticketLink.rule item k
+      pure k
+  discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
+    link.route.history link.route.scope ticketLink.rule item k (mkRender.map fun _ => link.rule.placements.map (·.claimant))
+  if delivered.isNone then
+    let recReply ← link.tx s!"INSERT INTO {table}.successor_delivery (request_id, generation, child)
         SELECT {g.call.key.request}, {g.call.key.generation}, {k.request}
         WHERE EXISTS (SELECT FROM {table}.successor_selection WHERE {parent} AND ticket = {Hydra.Sql.Postgres.sqlBytes bytes})
         ON CONFLICT DO NOTHING;
         SELECT coalesce((SELECT child::text FROM {table}.successor_delivery WHERE {parent}), 'missing')" false
-      unless recReply == toString k.request do
-        return .error "unconfirmed successor delivery"
-      return .ok (some (ticketLink, item, k)) }
-  match ← Hydra.Semantics.TicketedHandoff.stepM port (pure none) fun (ticketLink, item, existing, _) => do
-      let k ← Early.confirm d.source d.config item
-      unless existing.all (· == k) do throw (IO.userError "unconfirmed successor child")
-      discard <| PostgresAdmission.Enrollment.retainRegistered d.writer d.config ticketLink.rule item k
-      return k with
-  | .replayed (some (ticketLink, item, k)) =>
-    discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
-      link.route.history link.route.scope ticketLink.rule item k fleetClaimants
-    return true
-  | .replayed none | .committed _ => return true
-  | .nothingToDo =>
-    match entry with
-    | .terminal 1 .failed | .terminal 1 .cancelled => return true
-    | _ => return false
-  | .conflict err => throw (IO.userError err)
+    unless recReply == toString k.request do throw (IO.userError "unconfirmed successor delivery")
+  return true
 
-private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
+private def visitOriginal (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
-    (held : IO Unit) (rediscover : Option (IO Bool))
+    (held : IO Unit)
     (mkRender : Option (Array ResourceReservation.Limit → Render) := none)
     (groupBudget : Option GroupEvaluationBudget.Policy := none)
-    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO Bool := do
+    (groupService : Option Hydra.Sql.Postgres.Service := none) : IO (Original Transferred) := do
   let link ← verifiedGroup l
   let trigger ← triggerAt link.evaluator scope token placement
   let (call, original) ← Scheduled.proposal link trigger route
@@ -640,22 +631,14 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
   let view ← ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits call
   match view.winner with
   | none =>
-    let some g ← admitAndObserve link trigger route held groupBudget groupService | return false
-    ManagedWarm.deliverGroup link render g route
+    let some g ← admitAndObserve link trigger route held groupBudget groupService | return .observed false
+    return .observed (← ManagedWarm.deliverGroup link render g route)
   | some winner =>
     if winner.row.assignment == 1 then
       unless view.receipt = some (.recorded (.granted 0)) ∧
           (← PostgresAdmission.Identity.recover e.source e.writer c call) = some original do
         throw (IO.userError "unconfirmed scheduled evaluator grant")
-      -- A roster may have observed absence before this transfer won. Its pinned
-      -- replacement and settlement policy must take precedence over ordinary repair.
-      if let some retry := rediscover then return ← retry
-      let res ← repairTransferredWinner link render trigger ⟨call, 0, id.val⟩ winner view.entry mkRender
-      sync
-      -- Without a ticket only the pinned successor may advance a pending transfer.
-      if !res && view.entry == .pending (some 1) then
-        throw (IO.userError "pending grouped transfer requires the successor coordinator")
-      return res
+      return .transferred ⟨link, trigger, ⟨call, 0, id.val⟩, winner, view.entry⟩
     unless winner.row.assignment == 0 ∧
         view.receipt = some (.recorded (.granted 0)) ∧
         winner.row.call = call ∧
@@ -678,33 +661,33 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
       return false
     if (← checkAbandoned) || view.entry == .terminal 0 .failed then
       releaseIfTerminalHeld view
-      return true
+      return .observed true
     let (pending, snapshot) ← selectionStatus link.tx link.policy g
     let work ← IO.ofExcept g.work
     let repair := match mkRender with
       | none => restoreGroup link render g
       | some mk => restoreGroupHistorical link render mk g
-    let finishAndSettle (doRepair : Bool) : IO Bool := do
+    let finishAndSettle (doRepair : Bool) : IO (Original Transferred) := do
       if doRepair then repair
       releaseIfTerminalHeld view
       if view.entry == .pending (some 0) then held; sync
-      return true
+      return .observed true
     if pending then return (← finishAndSettle true)
     if (← IO.ofExcept (ManagedWarm.resume link work snapshot)) != snapshot.position.next then
       return (← finishAndSettle (!(← alreadyDelivered link render g work snapshot mkRender)))
     if view.entry == .terminal 0 .succeeded then
       releaseIfTerminalHeld view
-      if snapshot.position.exhausted then return true
-      if ← ManagedWarm.deliverGroup link render g route then return true
-      return (← selectionStatus link.tx link.policy g).2.position.exhausted
-    let some g' ← admitAndObserve link trigger route held groupBudget groupService | return false
-    if ← ManagedWarm.deliverGroup link render g' route then return true
+      if snapshot.position.exhausted then return .observed true
+      if ← ManagedWarm.deliverGroup link render g route then return .observed true
+      return .observed (← selectionStatus link.tx link.policy g).2.position.exhausted
+    let some g' ← admitAndObserve link trigger route held groupBudget groupService | return .observed false
+    if ← ManagedWarm.deliverGroup link render g' route then return .observed true
     if (← selectionStatus link.tx link.policy g').2.position.exhausted then
       let view' ← ResourceReservedPostgres.Decision.read e.readTx c.pin c.pool c.limits g'.call
       match view'.entry with
-      | .terminal 0 _ => releaseIfTerminalHeld view'; return true
-      | _ => return false
-    return false
+      | .terminal 0 _ => releaseIfTerminalHeld view'; return .observed true
+      | _ => return .observed false
+    return .observed false
 
 /-- A retained selection can only repair its original group. Fresh work
 still requires current evaluator admission and a live protected journal. -/
@@ -715,9 +698,16 @@ public def visitGroup (l : GroupLink) (render : Render) (scope : String) (token 
     (groupBudget : Option GroupEvaluationBudget.Policy := none)
     (groupService : Option Hydra.Sql.Postgres.Service := none) : IO Bool := do
   let e := l.evaluator
-  visitGroupUsing l render scope token placement route
+  match ← visitOriginal l render scope token placement route
     (NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config #[Endpoint.bound route] decode quiescent 8)
-    none mkRender groupBudget groupService
+    mkRender groupBudget groupService with
+  | .observed b => return b
+  | .transferred t =>
+    let res ← repairTransferredWinner render t mkRender
+    syncGroupBudget t.link groupBudget groupService
+    if !res && t.entry == .pending (some 1) then
+      throw (IO.userError "pending grouped transfer requires the successor coordinator")
+    return res
 
 end Reconcile
 

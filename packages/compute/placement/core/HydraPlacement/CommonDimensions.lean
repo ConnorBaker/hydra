@@ -4,8 +4,8 @@ public import Std.Data.HashSet.Lemmas
 
 /-!
 Compare a partial forecast using exactly the coordinates available on every
-offered destination. The caller supplies distinct worker/key pairs and keys
-that identify comparable measurements (metric, slot and relevant basis).
+offered destination. Keys identify comparable measurements (metric, slot and relevant basis).
+Repeated worker/key columns retain their own availability and position.
 The same worker can occur in several offer rows. A known zero, including a
 justified structural zero for an unrelated worker, is different from a gap.
 These are advisory columns only. Hard resources remain with the planner.
@@ -19,39 +19,30 @@ public abbrev Dimension (α : Type) := String × α × Option Nat
 /-- One alternative's estimates in the original grid order. -/
 public abbrev Row := Array (Option Nat)
 
-variable {α : Type} (dimensions : Array (Dimension α)) (charges : Array Row)
-
-private def label (i : Nat) : Option (String × α) :=
-  dimensions[i]?.bind fun (worker, key, held) => held.map fun _ => (worker, key)
-
-/-- Indices with both a held load and a known value in every offer row,
-before checking peer coverage. -/
-public def completeColumns : Array Nat :=
-  (Array.range dimensions.size).filter fun i =>
-    (label dimensions i).isSome && charges.all fun row => row[i]?.join.isSome
+/-- Lookup recovers the entire subsequence, including duplicates, in source order. -/
+public theorem group_eq_filter {α β : Type} [BEq β] [Hashable β] [LawfulBEq β]
+    (xs : List α) (key : α → β) (k : β) :
+    (xs.groupByKey key)[k]?.getD [] = xs.filter (key · == k) := by
+  unfold List.groupByKey
+  induction xs with
+  | nil => simp
+  | cons x xs ih => by_cases e : key x = k <;> simp [Std.HashMap.getElem?_alter, e, ih]
 
 /-- Offered destinations and the columns supported across them, in grid order. -/
 public structure Support where
   offered : Std.HashSet String
-  indices : Array Nat
+  mask : Array Bool
 
-/-- Keep complete columns for offered workers only, requiring the same key
-on every destination. Malformed row counts or widths disable comparison.
-No retained columns means no usable comparison. -/
-public def keep [BEq α] [Hashable α] [LawfulBEq α] (workers : Array String)
-    (dimensions : Array (Dimension α)) (charges : Array Row) : Support :=
-  let offered := Std.HashSet.ofList workers.toList
-  ⟨offered, if workers.size == charges.size && charges.all (fun row => row.size == dimensions.size) then
-    let indices := completeColumns dimensions charges
-    let available := Std.HashSet.ofList (indices.toList.filterMap (label dimensions))
-    indices.filter fun i => (label dimensions i).any fun (worker, key) =>
-      offered.contains worker && offered.all fun w => available.contains (w, key)
-  else #[]⟩
+/-- One decision per column serves both ordered projection and omission diagnostics. -/
+public def Support.indices (s : Support) : Array Nat :=
+  (Array.range s.mask.size).filter fun i => s.mask[i]?.getD false
 
-/-- Project a row using the same indices as the baseline, failing on any
-missing coordinate. Each position reads its indicated original cell. -/
-public def project? (indices : Array Nat) (row : Row) : Option (Array Nat) :=
-  indices.mapM fun i => row[i]?.join
+public theorem Support.mem_indices_iff (s : Support) (i : Nat) :
+    i ∈ s.indices ↔ s.mask[i]?.getD false = true := by
+  simp only [indices, Array.mem_filter, Array.mem_range]
+  by_cases h : i < s.mask.size <;> simp [*]
+
+variable {α : Type} (dimensions : Array (Dimension α)) (charges : Array Row)
 
 /-- A column at its original position has the stated worker and key, a
 known held load and a known value for each alternative. -/
@@ -59,30 +50,47 @@ known held load and a known value for each alternative. -/
   (∃ held, dimensions[i]? = some (worker, key, some held)) ∧
     ∀ row ∈ charges, ∃ n, row[i]? = some (some n)
 
-private theorem label_eq (i : Nat) (worker : String) (key : α) :
-    label dimensions i = some (worker, key) ↔
-      ∃ held, dimensions[i]? = some (worker, key, some held) := by
-  cases h : dimensions[i]? with
-  | none => simp [label, h]
-  | some d =>
-    obtain ⟨owner, metric, load⟩ := d
-    cases load <;> simp [label, h]
+private def labels (offered : Std.HashSet String) :=
+  dimensions.mapIdx fun i (worker, key, held) =>
+    if held.isSome && offered.contains worker && charges.all (fun row => row[i]?.join.isSome)
+    then some (worker, key) else none
 
-private theorem mem_complete_label (i : Nat) (worker : String) (key : α) :
-    i ∈ completeColumns dimensions charges ∧ label dimensions i = some (worker, key) ↔
-      Supported dimensions charges i worker key := by
-  rw [completeColumns, Array.mem_filter, Array.mem_range, Bool.and_eq_true,
-    Array.all_eq_true_iff_forall_mem]
-  simp only [Option.isSome_iff_exists, Option.join_eq_some_iff]
-  constructor
-  · rintro ⟨⟨_, _, known⟩, name⟩
-    exact ⟨(label_eq ..).mp name, known⟩
-  · rintro ⟨held, known⟩
-    have name := (label_eq ..).mpr held
-    obtain ⟨n, found⟩ := held
-    exact ⟨⟨(Array.getElem?_eq_some_iff.mp found).choose, ⟨_, name⟩, known⟩, name⟩
+private theorem label_eq (workers : Array String) (i : Nat) (worker : String) (key : α) :
+    (labels dimensions charges (.ofArray workers))[i]?.join = some (worker, key) ↔
+      Supported dimensions charges i worker key ∧ worker ∈ workers := by
+  cases e : dimensions[i]? with
+  | none => simp [labels, Supported, Array.getElem?_mapIdx, e]
+  | some d =>
+    obtain ⟨w, k, _ | held⟩ := d <;>
+      simp [labels, Supported, Array.getElem?_mapIdx, e, Std.HashSet.ofArray_eq_ofList,
+        Option.isSome_iff_exists, Option.join_eq_some_iff, Array.forall_mem_iff_forall_getElem] <;> grind
+
+private def covers (offered : Std.HashSet String) (group : List (String × α)) : Bool :=
+  Std.HashSet.ofList (group.map Prod.fst) == offered
+
+/-- Keep complete columns for offered workers only, requiring the same key
+on every destination. Compare sets once per key, not once per column;
+duplicates cannot fill a gap. Malformed counts or widths disable comparison. -/
+public def keep [BEq α] [Hashable α] [LawfulBEq α] (workers : Array String)
+    (dimensions : Array (Dimension α)) (charges : Array Row) : Support :=
+  let offered := Std.HashSet.ofArray workers
+  ⟨offered, if workers.size == charges.size && charges.all (fun row => row.size == dimensions.size) then
+    let cells := labels dimensions charges offered
+    let peers := ((cells.toList.filterMap id).groupByKey Prod.snd).map fun _ => covers offered
+    let empty := covers (α := α) offered []
+    cells.map fun cell => cell.any fun (_, key) => peers[key]?.getD empty
+  else #[]⟩
+
+/-- Project a row using the same indices as the baseline, failing on any
+missing coordinate. Each position reads its indicated original cell. -/
+public def project? (indices : Array Nat) (row : Row) : Option (Array Nat) :=
+  indices.mapM fun i => row[i]?.join
 
 variable [BEq α] [Hashable α] [LawfulBEq α]
+
+public theorem mem_offered_iff (workers : Array String) (w : String) :
+    w ∈ (keep workers dimensions charges).offered ↔ w ∈ workers := by
+  simp [keep, Std.HashSet.ofArray_eq_ofList]
 
 /-- The complete intersection. An index survives precisely when the
 matrix has the required shape and this offered worker's supported key is
@@ -92,32 +100,30 @@ public theorem mem_keep_iff (workers : Array String) (i : Nat) :
       workers.size = charges.size ∧ (∀ row ∈ charges, row.size = dimensions.size) ∧
       ∃ worker key, Supported dimensions charges i worker key ∧ worker ∈ workers ∧
         ∀ w ∈ workers, ∃ j, Supported dimensions charges j w key := by
-  simp only [keep]
+  simp only [Support.mem_indices_iff, keep, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem]
   split
-  · rename_i sizes
-    simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at sizes
-    simp only [Array.mem_filter, Option.any_eq_true, Prod.exists, Bool.and_eq_true,
-      Std.HashSet.all_eq_true_iff_forall_mem, Std.HashSet.contains_iff_mem,
-      Std.HashSet.mem_ofList, List.contains_iff_mem, List.mem_filterMap, Array.mem_toList_iff,
-      mem_complete_label]
-    constructor
-    · rintro ⟨present, worker, key, name, offered, peers⟩
-      exact ⟨sizes.1, sizes.2, worker, key, (mem_complete_label ..).mp ⟨present, name⟩, offered, peers⟩
-    · rintro ⟨_, _, worker, key, supported, offered, peers⟩
-      obtain ⟨present, name⟩ := (mem_complete_label ..).mpr supported
-      exact ⟨present, worker, key, name, offered, peers⟩
-  · rename_i bad
-    simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at bad
-    exact iff_of_false (by simp) fun h => bad ⟨h.1, h.2.1⟩
+  · rename_i shape
+    have groups (w : String) (k : α) :
+        (w, k) ∈ (labels dimensions charges (.ofArray workers)).toList.filterMap id ↔
+          ∃ j, Supported dimensions charges j w k ∧ w ∈ workers := by
+      simp only [List.mem_filterMap, id_eq, Array.mem_toList_iff, exists_eq_right,
+        Array.mem_iff_getElem?, ← Option.join_eq_some_iff, label_eq]
+    have access (f : String × α → Bool) (x : Option (Option (String × α))) :
+        (x.map (·.any f)).getD false = x.join.any f := by cases x <;> rfl
+    simp only [Array.getElem?_map, access, Option.any_eq_true, Prod.exists,
+      Std.HashMap.getElem?_map, Option.getD_map, group_eq_filter, label_eq]
+    simp only [covers, Std.HashSet.beq_iff_equiv, Std.HashSet.equiv_iff_forall_mem_iff,
+      Std.HashSet.ofArray_eq_ofList, Std.HashSet.mem_ofList, List.contains_iff_mem,
+      Array.mem_toList_iff, List.mem_map, Prod.exists, List.mem_filter, beq_iff_eq] at groups ⊢
+    simp only [groups, exists_and_right, and_assoc]
+    grind
+  · rename_i bad; exact iff_of_false (by simp) fun h => bad ⟨h.1, h.2.1⟩
 
 /-- Projection keeps the original column order without repeating an index. -/
 public theorem keep_strict (workers : Array String) :
     (keep workers dimensions charges).indices.toList.Pairwise (· < ·) := by
-  simp only [keep]
-  split
-  · simp only [completeColumns, Array.toList_filter, Array.toList_range]
-    exact (List.pairwise_lt_range.filter _).filter _
-  · simp
+  rw [Support.indices, Array.toList_filter, Array.toList_range]
+  exact List.pairwise_lt_range.filter _
 
 /-- Every surviving key has a surviving column at each offered destination. -/
 public theorem peer_kept {workers : Array String} {i : Nat}

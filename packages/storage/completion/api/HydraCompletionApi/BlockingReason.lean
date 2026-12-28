@@ -2,6 +2,7 @@ module
 
 public import HydraCompletionApi.Reservation
 public import HydraCompletionApi.ResourceReservation
+public import HydraFoundation.Distinct
 
 /-!
 # Expressive blocking reasons for reservation and named-capacity admission
@@ -188,61 +189,44 @@ public inductive NamedBlockingReason where
 @[expose] public def chargeFits (loads : Array Load) (c : Charge) : Prop :=
   ∃ l ∈ loads, l.name = c.name ∧ l.held + c.units ≤ l.limit
 
+/-- Test one charge against its first matching load, if any. -/
+@[expose] public def Charge.blockedBy (c : Charge) : Option Load → Option NamedBlockingReason
+  | none => some (.unknownResource c.name c.units)
+  | some l =>
+    if l.held + c.units ≤ l.limit then none
+    else if l.held ≥ l.limit then some (.poolSaturated l.name l.limit)
+    else some (.insufficientHeadroom l.name l.held c.units l.limit)
+
 /-- Diagnose every named demand entry that cannot be satisfied by `loads`. -/
 @[expose] public def diagnoseNamedDemand (loads : Array Load) (demand : Array Charge) :
     Array NamedBlockingReason :=
-  demand.filterMap fun c =>
-    match loads.find? (fun l => l.name == c.name) with
-    | none => some (.unknownResource c.name c.units)
-    | some l =>
-      if l.held + c.units ≤ l.limit then none
-      else if l.held ≥ l.limit then some (.poolSaturated l.name l.limit)
-      else some (.insufficientHeadroom l.name l.held c.units l.limit)
+  let byName := loads.lookupByKey Load.name demand.size
+  demand.filterMap fun c => c.blockedBy (byName.get c.name)
+
+/-- Even malformed snapshots use the first matching load, in demand order. -/
+public theorem diagnoseNamedDemand_eq (loads : Array Load) (demand : Array Charge) :
+    diagnoseNamedDemand loads demand =
+      demand.filterMap (fun c => c.blockedBy (loads.find? (·.name == c.name))) := by
+  simp only [diagnoseNamedDemand, Array.lookupByKey_eq]
 
 /-- Diagnostics are empty iff every requested charge matches a configured load
 with sufficient remaining capacity (assuming unique load names). -/
 public theorem diagnoseNamedDemand_isEmpty_iff (loads : Array Load) (demand : Array Charge)
     (uniqueNames : ∀ l₁ ∈ loads, ∀ l₂ ∈ loads, l₁.name = l₂.name → l₁ = l₂) :
     (diagnoseNamedDemand loads demand).isEmpty = true ↔ ∀ c ∈ demand, chargeFits loads c := by
-  rw [Array.isEmpty_iff]
-  have : (diagnoseNamedDemand loads demand = #[]) ↔
-      (diagnoseNamedDemand loads demand).toList = [] := by
-    constructor
-    · intro h; simp [h]
-    · intro h; exact Array.toList_eq_nil_iff.mp h
-  rw [this]
-  unfold diagnoseNamedDemand
-  rw [Array.toList_filterMap, List.eq_nil_iff_forall_not_mem]
-  simp only [List.mem_filterMap, Array.mem_toList_iff]
-  constructor
-  · intro hempty c hc
-    cases hfind : loads.find? (fun l => l.name == c.name) with
-    | none =>
-      exfalso
-      exact hempty (.unknownResource c.name c.units) ⟨c, hc, by simp [hfind]⟩
-    | some l =>
-      have hl_mem : l ∈ loads := Array.mem_of_find?_eq_some hfind
-      have hl_eq : l.name = c.name := by
-        simpa [beq_iff_eq] using Array.find?_some hfind
-      by_cases hfit : l.held + c.units ≤ l.limit
-      · exact ⟨l, hl_mem, hl_eq, hfit⟩
-      · exfalso
-        by_cases hsat : l.held ≥ l.limit
-        · exact hempty (.poolSaturated l.name l.limit) ⟨c, hc, by simp [hfind, hfit, hsat]⟩
-        · exact hempty (.insufficientHeadroom l.name l.held c.units l.limit)
-            ⟨c, hc, by simp [hfind, hfit, hsat]⟩
-  · intro hall reason ⟨c, hc, hopt⟩
-    obtain ⟨l, hl_mem, hl_name, hfit⟩ := hall c hc
-    cases hfind : loads.find? (fun x => x.name == c.name) with
-    | none =>
-      have hnot := Array.find?_eq_none.mp hfind l hl_mem
-      simp [hl_name] at hnot
-    | some found =>
-      have hf_mem : found ∈ loads := Array.mem_of_find?_eq_some hfind
-      have hf_name : found.name = c.name := by
-        simpa [beq_iff_eq] using Array.find?_some hfind
-      have heq : found = l := uniqueNames found hf_mem l hl_mem (hf_name.trans hl_name.symm)
-      subst heq
-      simp [hfind, hfit] at hopt
+  rw [diagnoseNamedDemand_eq, Array.isEmpty_iff, Array.filterMap_eq_empty_iff]
+  refine forall_congr' fun c => imp_congr_right fun _ => ?_
+  cases h : loads.find? (·.name == c.name) with
+  | none =>
+    simp only [Array.find?_eq_none, beq_iff_eq] at h
+    exact iff_of_false (by simp [Charge.blockedBy]) (fun ⟨l, hl, eq, _⟩ => h l hl eq)
+  | some l =>
+    have mem := Array.mem_of_find?_eq_some h
+    have name : l.name = c.name := by simpa using Array.find?_some h
+    have fits : c.blockedBy (some l) = none ↔ l.held + c.units ≤ l.limit := by
+      simp only [Charge.blockedBy]; split_ifs <;> simp_all
+    rw [fits]
+    exact ⟨fun fit => ⟨l, mem, name, fit⟩, fun ⟨x, hx, eq, fit⟩ =>
+      uniqueNames x hx l mem (eq.trans name.symm) ▸ fit⟩
 
 end Hydra.Completion.ResourceReservation

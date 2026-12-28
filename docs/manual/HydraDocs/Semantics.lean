@@ -45,6 +45,7 @@ import HydraEvaluationLaws.Execution.SharedAdmission
 import HydraAuthorityLaws.Execution.StandingObligation
 import HydraAuthority.WorkerExecution
 import HydraPlacementLaws.Admission
+import HydraQueueLaws.NamedEvaluationMaterialization.Successor.Reconciliation
 import HydraQueueLaws.DurableQueue.HeldDecision
 import HydraSystemLaws.Queue.DurableQueue.HeldService
 import HydraPlacement.Snapshot
@@ -224,6 +225,10 @@ A first decision requires the current pending assignment. After replacement an o
 
 :::theorem "completion-status-erasure" (parent := "requests-and-reports") (uses := "completion-preserves-decisions") (lean := "Hydra.Completion.GrantRecovery.State.map_steps, Hydra.Completion.GrantRecovery.State.resolve_replay, Hydra.Completion.GrantRecovery.State.resolve_conflicting_evidence, Hydra.Completion.GrantRecovery.State.status_erasure_receipt_counterexample")
 Erasing references preserves legal histories, but not all replay receipts. For a recorded success, suppose the claimant and assignment would receive `alreadyCommitted` on a status-only retry. With evidence, the recorded reference replays and a different reference conflicts. A superseded assignment remains stale.
+:::
+
+:::theorem "pinned-transfer-recovery" (parent := "requests-and-reports") (uses := "completion-preserves-decisions") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation.late, Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation.passive, Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation.confirmed")
+A transfer can win between an empty discovery and the original visit. The pinned poll then repeats discovery once under the same policy; a second absence fails. Passive delivery requests repair and mirroring of the same transfer, not settlement. These are callback laws, not a proof of the callbacks’ SQL effects. `EvaluatorOutageProgress.lean` checks both hold states and delivery across the race.
 :::
 
 :::theorem "grant-receipt-replay" (parent := "requests-and-reports") (uses := "completion-preserves-decisions") (lean := "Hydra.Completion.GrantRecovery.State.replay, Hydra.Completion.GrantRecovery.State.lookupGrantReceipt_recorded, Hydra.Completion.GrantRecovery.State.conflict, Hydra.Completion.GrantRecovery.State.claimant_mismatch")

@@ -120,7 +120,7 @@ private theorem positive {pairs : List (Pending × Key)} {producer : Attempt}
 
 /-- The queue's own placement and evidence encoder, including its failures. -/
 public def build (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant) :
-    Citation → String → Except String ByteArray := evidence limits rules grant
+    Citation → String → Except String ByteArray := evidence (NamedPlacement.encodeOffer limits) rules grant
 
 /-- The row classifier runs over the restored table with the selected
 producer's rules and the original grant's evidence builder. -/
@@ -166,12 +166,13 @@ public def SubmittedAs (sqlite : System.FilePath) (registrations : RegistrationS
     (page : Batch) (s t : World) (result : EST.Out IO.Error IO.RealWorld Unit) : Prop :=
   ∃ evidence, SubmittedAs sqlite registrations journal registry limits rules grant work prior pos page s t result evidence
 
-/-- A normal return of the actual private action launched per grant by
-openRounds. This predicate makes no assertion about scheduling that action. -/
+/-- A normal return of the sequential per-grant action. `openRounds` uses
+the same prepared renderer but batched registration, not covered by this law. -/
 public def Returned (sqlite : System.FilePath) (registrations : RegistrationSource) (store : Store)
     (resolve : String → Option (Endpoint ε)) (journal : SQLite.Journal) (registry : Writer)
     (limits : Array Limit) (config : Config) (grant : RecordedGrant) (s t : World) : Prop :=
-  ∃ more, advance sqlite registrations store resolve journal registry limits config grant s = .ok more t
+  ∃ more, advance sqlite registrations store resolve journal registry (NamedPlacement.encodeOffer limits)
+    config grant .sequential s = .ok more t
 
 /-- The actual enrollment check returned normally for the filtered rules. -/
 public def Checked (sqlite : System.FilePath) (registrations : RegistrationSource) (grant : RecordedGrant)

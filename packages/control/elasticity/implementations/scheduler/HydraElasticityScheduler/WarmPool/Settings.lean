@@ -3,6 +3,7 @@ module
 public import HydraElasticityKubernetes.WarmPool
 public import HydraElasticityFiles.WarmPool.Pressure
 import HydraFoundation.Config
+public import HydraFoundation.Distinct
 
 /-! Kubernetes roster, lane policy and optional pressure inputs for a warm pool. -/
 
@@ -25,35 +26,30 @@ public structure Settings where
   workers : Array Kubernetes.Target
   /-- Optional file-based pressure evidence for selected targets. -/
   pressure : Option (Array Pressure.FileRule) := none
-  deriving FromJson
-
-private def checkObjFields (allowed : Array String) (json : Json) :
-    Hydra.Config.Validate String Hydra.Config.JsonObj :=
-  match json.getObj? with
-  | .error err => .fail err
-  | .ok obj => Hydra.Config.rejectUnknownFields obj allowed *> .ok obj
+  /-- The lookup cannot silently drift from the provider roster or reorder it. -/
+  targets : { m : Std.HashMap UInt64 Kubernetes.Target // m = workers.firstByKey (·.claimant) } := ⟨_, rfl⟩
 
 private def checkObj [FromJson α] (allowed : Array String) (json : Json) :
     Hydra.Config.Validate String α :=
-  (checkObjFields allowed json).andThen fun _ => Hydra.Config.Validate.ofExcept (fromJson? json)
+  (Hydra.Config.onlyFieldsJson json allowed).andThen fun _ => Hydra.Config.Validate.ofExcept (fromJson? json)
 
 private def checkRule (json : Json) : Hydra.Config.Validate String Pressure.FileRule :=
-  (checkObjFields #["source", "standby", "meter", "cpuMilli", "minIntervalUsec"] json).andThen
+  (Hydra.Config.onlyFieldsJson json #["source", "standby", "meter", "cpuMilli", "minIntervalUsec"]).andThen
     fun ruleObj =>
       let meterCheck := Hydra.Config.fieldWith ruleObj "meter" fun raw =>
-        (checkObjFields #["sample", "expected", "maxAgeUsec", "persistUsec"] raw).andThen
+        (Hydra.Config.onlyFieldsJson raw #["sample", "expected", "maxAgeUsec", "persistUsec"]).andThen
           fun meterObj =>
             Hydra.Config.fieldWith meterObj "expected" fun expRaw =>
-              (checkObjFields #["worker", "scope", "clockId", "incarnation"] expRaw).andThen
+              (Hydra.Config.onlyFieldsJson expRaw #["worker", "scope", "clockId", "incarnation"]).andThen
                 fun expObj =>
                   Hydra.Config.fieldWith expObj "scope"
-                    (checkObjFields #["provider", "identity", "domain", "memoryBasis"])
+                    (Hydra.Config.onlyFieldsJson · #["provider", "identity", "domain", "memoryBasis"])
       meterCheck *> Hydra.Config.Validate.ofExcept (fromJson? json)
 
-private def validateRule (workers : List Kubernetes.Target) (rule : Pressure.FileRule) : Except String Unit := do
-  let some source := workers.find? (·.claimant == rule.source)
+private def Settings.validateRule (c : Settings) (rule : Pressure.FileRule) : Except String Unit := do
+  let some source := c.targets.val[rule.source]?
     | throw "unknown pressure source"
-  let some standby := workers.find? (·.claimant == rule.standby)
+  let some standby := c.targets.val[rule.standby]?
     | throw "unknown pressure standby"
   unless source.claimant != standby.claimant && !standby.baseline do
     throw "pressure requires a distinct standby outside the warm baseline"
@@ -90,14 +86,14 @@ public def parseSettings (json : Json) : Except String Settings := do
   unless 0 < config.intervalMs && config.intervalMs < UInt32.size && 0 < config.graceMs do
     throw "expected a positive uint32 intervalMs and positive graceMs"
   unless 0 < config.parallelism do throw "expected positive warm pool parallelism"
-  let workers := config.workers.toList
-  unless !workers.isEmpty && (workers.map (·.claimant)).Nodup &&
-      (workers.map (·.name)).Nodup && (workers.map (·.uid)).Nodup do
+  let workers := config.workers
+  unless !workers.isEmpty && config.targets.val.size == workers.size &&
+      workers.allDistinctBy (·.name) && workers.allDistinctBy (·.uid) do
     throw "expected a nonempty warm pool with distinct claimants, names and UIDs"
   let rules := config.pressure.getD #[]
-  unless (rules.toList.map (·.standby)).Nodup do
+  unless rules.allDistinctBy (·.standby) do
     throw "configure at most one pressure rule per standby"
-  for rule in rules do validateRule workers rule
+  for rule in rules do config.validateRule rule
   return config
 
 end Hydra.Controller.WarmPool

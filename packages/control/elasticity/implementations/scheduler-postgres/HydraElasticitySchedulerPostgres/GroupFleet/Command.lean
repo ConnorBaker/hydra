@@ -55,7 +55,7 @@ def advertiseWarm (psql file : System.FilePath) (once : Bool) : IO Unit := do
   let service := c.postgres.connection psql
   service.validate
   let pass : IO Unit := do
-    let changed ← advertiseRoute service.transaction (warmFleet c) c.route
+    let changed ← advertiseRoute service.transaction c.fleet c.route
     if changed.isSome then IO.println "advertised"
     else if once then IO.println "unchanged"
   runMode "managed warm advertisement" (some interval) once pass

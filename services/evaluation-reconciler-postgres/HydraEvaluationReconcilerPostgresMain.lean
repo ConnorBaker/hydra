@@ -44,7 +44,6 @@ private def hooks : RunnerHooks Hydra.Transport.Grpc.CallError where
   makeProtected := fun id claimant host port deadline budget => Protected.grpc id claimant ⟨host, port, deadline⟩ budget
   makeBoundEndpoint := fun id claimant host port deadline budget => Endpoint.bound (Protected.grpc id claimant ⟨host, port, deadline⟩ budget)
   retryQuiescence := retryQuiescence
-  validatePlacements := NamedPlacement.validate
   encodeOffer := NamedPlacement.encodeOffer
 
 private def usage := String.intercalate "\n" [

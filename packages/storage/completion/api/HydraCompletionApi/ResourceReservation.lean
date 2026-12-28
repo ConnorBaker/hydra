@@ -130,6 +130,10 @@ public theorem find_charge (charges : Canonical Charge) (k : String) :
   | none => exact (ExtTreeMap.getElem?_eq_none (ExtTreeMap.find?_toList_eq_none_iff_not_mem.mp hf)).symm
   | some p => exact (ExtTreeMap.find?_toList_eq_some_iff_getKey?_eq_some_and_getElem?_eq_some.mp hf).2.symm
 
+/-- Every charge, even a zero, requires a configured dimension. -/
+public def covers (limits : Canonical Limit) (demand : Canonical Charge) : Bool :=
+  demand.map.all fun k units => limits.map[k]?.any (units ≤ ·)
+
 /-- Validate limits and reject unconfigured charges. Preserve the caller's
 order, including for noncanonical input; `none` differs from `some 0`. -/
 public def alignTo (charges : Canonical Charge) (limits : Array Limit)

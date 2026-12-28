@@ -1,7 +1,6 @@
 module
 
 public import HydraPlanning.RecordingForecast
-import Std.Data.HashSet.Lemmas
 
 /-! A comparison can rely on the common measured slots alone or require
 every configured metric slot on the workers with offers. The policy acts
@@ -43,11 +42,9 @@ public def Refusal.message : Refusal → String
 /-- All requested worker, metric and slot names in grid order. Ignore
 series for workers without offers, as in the common projection. -/
 public def Report.required (feed : Report) : Array String :=
-  let workers := Std.HashSet.ofList (feed.report.offers.toList.map (·.machine))
-  feed.report.series.flatMap fun series =>
-    if workers.contains series.worker then
-      (Array.range feed.report.slots).map (PhaseTelemetry.name series.worker series.metric)
-    else #[]
+  let workers := Std.HashSet.ofArray (feed.report.offers.map (·.machine))
+  (feed.report.series.filter (workers.contains ·.worker)).flatMap fun series =>
+    (Array.range feed.report.slots).map (PhaseTelemetry.name series.worker series.metric)
 
 /-- Check the retained names themselves so a repeated slot cannot stand
 in for a missing one. Recording selection and measurement validation are
@@ -75,8 +72,6 @@ public theorem Report.mem_required_iff (feed : Report) (name : String) :
       ∃ series ∈ feed.report.series,
         (∃ offer ∈ feed.report.offers, offer.machine = series.worker) ∧
         ∃ slot < feed.report.slots, PhaseTelemetry.name series.worker series.metric slot = name := by
-  simp only [required, Array.mem_flatMap]
-  refine exists_congr fun series => and_congr_right fun _ => ?_
-  split <;> simp_all
+  simp [required, Std.HashSet.ofArray_eq_ofList, and_assoc]
 
 end Hydra.Scheduler.RecordingForecast

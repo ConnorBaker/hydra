@@ -228,12 +228,16 @@ public inductive Mode where
   | .managed => (Lean.toJson ("managed", pool, limits)).compress
   | .ordinary => (Lean.toJson (pool, limits)).compress
 
+/-- Retain the validated index when checking a demand during provisioning. -/
+@[expose] public def configured (pool : String) (limits : Array Limit) : IO (ResourceReservation.Canonical Limit) :=
+  IO.ofExcept (Sql.validateLimits pool limits maximum)
+
 @[expose] public def ordered (pool : String) (limits : Array Limit) : IO (Array Limit) :=
-  return (← IO.ofExcept (Sql.validateLimits pool limits maximum)).entries
+  return (← configured pool limits).entries
 
 /-- Check the provisioning constraints locally, without opening a ledger. -/
 public def validateLimits (pool : String) (limits : Array Limit) : IO Unit :=
-  discard <| ordered pool limits
+  discard <| configured pool limits
 
 @[expose] public def pinned (transaction : Transaction) (binding id : String) (managed : Bool) :
     LedgerLineage × Transaction :=

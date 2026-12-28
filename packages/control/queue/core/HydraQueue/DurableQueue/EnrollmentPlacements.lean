@@ -59,7 +59,7 @@ public def placementsWithLog (log : String → IO Unit) (mode : Capacity.Mode) (
     let json ← evaluation.elim (.ok json) (EvaluationEnrollment.expand json)
     let rows ← mode.decodePlacements json
     match mode, intent with
-    | .named _, some selection =>
+    | .resources .., some selection =>
       return RealizationEnrollment.filter selection (← RealizationEnrollment.citation json) rows
     | _, _ => return rows
   match decoded with

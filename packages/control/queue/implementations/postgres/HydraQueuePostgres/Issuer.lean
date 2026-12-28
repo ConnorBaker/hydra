@@ -151,36 +151,30 @@ structure HistoryEnv where
   project : String
   jobset : String
 
-structure PlacementHooks where
-  validatePlacements : Array ResourceReservation.Limit → String → String → String →
-    Array NamedEvaluationMaterialization.Placement → Except String Unit
-  encodeOffer : Array ResourceReservation.Limit → NamedEvaluationMaterialization.Render
-
-def openHistoriesM (hooks : PlacementHooks) :
+def openHistoriesM (render : Array ResourceReservation.Limit → Render) :
     ReaderT HistoryEnv IO (Evaluator.JournalAuthority.Id × ScheduledObservation.History ×
       ScheduledObservation.History) := fun env => do
   let c := env.queue
   let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
-  IO.ofExcept (hooks.validatePlacements c.destination.resourceLimits c.rule.storeDir c.rule.originStore
-    c.rule.output c.rule.placements)
+  IO.ofExcept ((render c.destination.resourceLimits).validateRule c.rule)
   let scope := (toJson (env.project, env.jobset)).compress
   let e ← c.evaluator.open env.psql #[scope] .ordinary
   let d ← c.destination.open env.psql #[] .managedWarm
   return (authority, e, d)
 
-def openReaderM (hooks : PlacementHooks) (claimant : UInt64) :
+def openReaderM (render : Array ResourceReservation.Limit → Render) (claimant : UInt64) :
     ReaderT HistoryEnv IO ScheduledObservation.Reader := fun env => do
   let c := env.queue
-  let (authority, e, d) ← (openHistoriesM hooks).run env
+  let (authority, e, d) ← (openHistoriesM render).run env
   return ⟨e, d, authority, c.evaluationPlacement.claimant,
-    ⟨c.wireHistory, c.scope, claimant⟩, c.rule, hooks.encodeOffer d.config.limits⟩
+    ⟨c.wireHistory, c.scope, claimant⟩, c.rule, render d.config.limits⟩
 
-def openReadOnlyGroupLinkM (hooks : PlacementHooks) (message : String) :
+def openReadOnlyGroupLinkM (render : Array ResourceReservation.Limit → Render) (message : String) :
     ReaderT HistoryEnv IO (Evaluator.JournalAuthority.Id × ScheduledObservation.History ×
       ScheduledObservation.History × ManagedWarm.GroupLink) := fun env => do
   let c := env.queue
-  let (authority, e, d) ← (openHistoriesM hooks).run env
+  let (authority, e, d) ← (openHistoriesM render).run env
   let tx := Hydra.Sql.Postgres.readOnlyTx message
   GroupEvaluationBudget.Postgres.verifySetupLane (tx d.ledger) c.wireHistory c.scope
     c.evaluationGroupBudget env.project env.jobset e.config.pin.identity
@@ -190,7 +184,7 @@ def openReadOnlyGroupLinkM (hooks : PlacementHooks) (message : String) :
       ⟨c.wireHistory, c.scope⟩, c.rule⟩
   return (authority, e, d, link)
 
-def readPublishedFor {Result : Agent.Control.DispatchHandle → Type} (hooks : PlacementHooks)
+def readPublishedFor {Result : Agent.Control.DispatchHandle → Type} (render : Array ResourceReservation.Limit → Render)
     (readResult : (h : Agent.Control.DispatchHandle) → ByteArray → Option (Result h))
     (grouped : Bool) (historyEnv : HistoryEnv) (c : ScheduledConfig.Config)
     (json : Json) (scopeStr token : String) :
@@ -200,10 +194,10 @@ def readPublishedFor {Result : Agent.Control.DispatchHandle → Type} (hooks : P
     unless 0 < c.rule.placements.size && c.destination.registry == c.destination.ledger do
       throw (IO.userError "expected a grouped placement configuration")
     IO.ofExcept (Hydra.Config.decodeObj json (checkGroupQueue · c))
-    let (authority, e, d, link) ← (openReadOnlyGroupLinkM hooks "write during grouped publication observation").run historyEnv
+    let (authority, e, d, link) ← (openReadOnlyGroupLinkM render "write during grouped publication observation").run historyEnv
     let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroup link
-        (hooks.encodeOffer d.config.limits) scopeStr token.toUTF8 c.evaluationPlacement authority
-        (some hooks.encodeOffer)
+        (render d.config.limits) scopeStr token.toUTF8 c.evaluationPlacement authority
+        (some render)
       | throw (IO.userError "missing grouped realization")
     let (effRule, _, _) ← GroupExpansion.resolveRuleForItem
       e.ledger d.ledger (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link))
@@ -217,7 +211,7 @@ def readPublishedFor {Result : Agent.Control.DispatchHandle → Type} (hooks : P
     return (row.call.key.request, row.call.key.generation, row.assignment, ⟨_, result.evidence⟩)
   | false => do
     let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
-    let reader ← (openReaderM hooks offer.claimant).run historyEnv
+    let reader ← (openReaderM render offer.claimant).run historyEnv
     reader.verifyPolicy
     let e := reader.evaluator
     let registry ← Scheduled.registry ⟨fun sql _ => e.source sql, fun sql _ => e.ledger sql, e.config⟩

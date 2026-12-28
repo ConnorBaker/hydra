@@ -13,9 +13,9 @@ private def Settings.prepare (settings : Settings) (history scope program : Stri
   let sources := Pressure.fileSources (settings.pressure.getD #[])
   let roster ← settings.workers.mapM fun target => do
     let provider ← Kubernetes.provider settings.kubernetes history scope target
-    let link := (sources target.claimant).map Prod.fst
+    let link := sources[target.claimant]?.map Prod.fst
     return (⟨⟨target.claimant, target.baseline⟩, target.name, provider, link⟩ : Fleet.Descriptor)
-  return ⟨program, roster, fun standby => ((sources standby).map Prod.snd).getD (pure none)⟩
+  return ⟨program, roster, fun standby => (sources[standby]?.map Prod.snd).getD (pure none)⟩
 
 /-- Inspect the original provider roster without taking ownership. -/
 public def inspectPrepared (storage : Storage) (settings : Settings) (wireHistory scope : String)

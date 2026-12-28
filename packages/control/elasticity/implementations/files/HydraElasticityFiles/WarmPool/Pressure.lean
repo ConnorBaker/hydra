@@ -2,7 +2,7 @@ module
 
 public import HydraElasticity.WarmPool.Pressure
 public import HydraPlanning.Planning.Baseline.Json
-import Std.Data.HashMap.Basic
+public import Std.Data.HashMap.Basic
 
 /-! Sample files supply optional pressure evidence independently of the ledger backend. -/
 
@@ -38,11 +38,10 @@ public def Pressure.readFile (path : System.FilePath) : IO (Option Planning.Base
 measure the same source through different files. The command validates
 standby uniqueness before creating the index. -/
 public def Pressure.fileSources (rules : Array Pressure.FileRule) :
-    UInt64 → Option (Pressure.Rule × IO (Option Planning.Baseline.Pair)) :=
-  let sources := rules.foldl (fun index file =>
+    Std.HashMap UInt64 (Pressure.Rule × IO (Option Planning.Baseline.Pair)) :=
+  rules.foldl (fun index file =>
     let rule : Pressure.Rule := ⟨file.source, file.standby, file.meter.toPolicy, file.minIntervalUsec, file.cpuMilli⟩
     index.insert file.standby (rule, Pressure.readFile file.meter.sample))
-    (∅ : Std.HashMap UInt64 (Pressure.Rule × IO (Option Planning.Baseline.Pair)))
-  fun standby => sources[standby]?
+    (.emptyWithCapacity rules.size)
 
 end Hydra.Controller.WarmPool

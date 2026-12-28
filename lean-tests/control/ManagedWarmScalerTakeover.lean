@@ -26,7 +26,7 @@ private def election (tx : Transaction) (c : Config) : IO Unit := do
   check (first.isNone && owner.epoch == 1) "both candidates won"
   owner.completed 19
   owner.completed 19
-  discard <| Managed.inspect tx c
+  discard <| (Managed.storage tx c).inspect
   check ((← counters) == "1:1") "a partial roster or inspector advanced progress"
   let delayed ← Managed.Election.acquire (interrupt (owner.completed 20)) c 1
   check (delayed.isNone && (← counters) == "1:2") "delayed election ignored roster progress"

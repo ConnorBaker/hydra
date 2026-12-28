@@ -19,6 +19,7 @@ public import HydraWorkerRecoverySQLite.Recovery
 public import HydraWorkerRecoverySQLite.Recovery.DirectObservation
 public import HydraWorkerRecoverySQLite.ReservationScope
 public import HydraCompletionSQLite.ResourceReserved
+import HydraCompletionSql.Codec
 public import HydraAdmission.EvaluationEnrollment
 public import HydraAdmission.EvaluationEnrollment.Selection
 public import HydraAdmissionSQLite.GrantProposalJournal
@@ -366,8 +367,9 @@ private def offers (config : Config) (json : Json) (attempt : Evaluator.Journal.
     throw "missing scheduled evaluator enrollment"
   let expanded ← EvaluationEnrollment.expand json attempt
   let rows ← expanded.getObjValAs? (Array Json) "placements"
+  let mode := DurableQueue.Capacity.Mode.named config.resourceLimits
   rows.mapM fun offer => do
-    let descriptor ← (DurableQueue.Capacity.Mode.named config.resourceLimits).descriptor offer
+    let descriptor ← mode.descriptor offer
     EvaluationEnrollment.grantOffer (← offer.getObjValAs? UInt64 "operation")
       (← offer.getObjValAs? UInt64 "claimant") descriptor
 
@@ -653,21 +655,18 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
   unless config.ledger.isAbsolute do throw (IO.userError "expected an absolute named queue ledger path")
   IO.ofExcept (config.checkRoster database)
   preflightLoads sqlite config
-  let mode := DurableQueue.Capacity.Mode.named config.resourceLimits
-  IO.ofExcept (mode.validate config.pool)
+  let limits ← IO.ofExcept (Hydra.Completion.Sql.validateLimits config.pool config.resourceLimits)
   IO.ofExcept config.evaluation.validate
   for placement in config.evaluation.placements do
-    discard <| IO.ofExcept (ResourceReservation.Binding.encode ⟨"", placement.demand⟩)
-    for charge in placement.demand do
-      unless config.resourceLimits.any (fun limit => limit.name == charge.name && charge.units ≤ limit.maximum) do
-        throw (IO.userError "the evaluator demand does not fit this queue")
+    let demand ← IO.ofExcept (ResourceReservation.Canonical.ofArray placement.demand)
+    unless limits.covers demand do throw (IO.userError "the evaluator demand does not fit this queue")
   discard <| SQLiteGrantProposalJournal.openJournal sqlite config.ledger config.pool
-  mode.bind sqlite config.ledger
+  (DurableQueue.Capacity.Mode.named config.resourceLimits).bind sqlite config.ledger
   let store ← ResourceReservedSQLite.openStore sqlite config.ledger config.pool config.resourceLimits
   DurableQueue.SQLiteIdentity.bind sqlite database config.ledger true
   let identity ← Agent.ReservationScope.readNamedSQLite sqlite config.ledger
   let binding := Json.mkObj [("namedQueue.v1", toJson identity), ("pool", toJson config.pool),
-    ("limits", toJson (config.resourceLimits.qsort (fun left right => left.name < right.name)))]
+    ("limits", toJson limits)]
   SQLiteMode.bind sqlite database (.namedQueue binding.compress.toUTF8)
   DurableQueue.SQLiteIdentity.pin sqlite database identity
   let launches ← Agent.Recovery.openNamedSQLite sqlite config.ledger

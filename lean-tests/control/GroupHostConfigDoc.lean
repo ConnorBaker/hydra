@@ -24,4 +24,15 @@ def main (args : List String) : IO Unit := do
   let some expected := member.expectedWorker | throw (IO.userError "expected documented expectedWorker")
   unless expected.text == "worker-19-boot-1" && cfg.claimants == #[19] && member.claimant == 19 do
     throw (IO.userError s!"unexpected documented GroupHostConfig member values: {repr member}")
+  -- Member order need not be claimant order, nor must every claimant have
+  -- a host. A crossed roster still fails before a controller can start.
+  let other := {member with claimant := 27}
+  let roster := {cfg with claimants := #[19, 23, 27], members := #[other, member]}
+  IO.ofExcept roster.validate
+  let b ← Hydra.Controller.WarmPool.Postgres.bind {roster.toWarmFleet with claimants := #[27, 19, 23]} .managedWarm
+  unless b.roster == "ARRAY[19,23,27]::numeric[]" && b.members.contains 23 && !b.members.contains 28 do
+    throw (IO.userError "gate membership and canonical SQL roster disagree")
+  for invalid in #[{roster with claimants := #[19, 23]}, {roster with claimants := #[27, 19, 27]},
+      {roster with members := #[other, other]}] do
+    if invalid.validate.isOk then throw (IO.userError "accepted missing or duplicate claimant")
   IO.println "Documented GroupHostConfig JSON sample parses verbatim with valid hex pins and expectedWorker"

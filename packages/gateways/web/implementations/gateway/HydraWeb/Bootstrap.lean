@@ -498,8 +498,7 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
       Agent.ReservationScope.valid c.wireHistory && c.evaluator.ledgerHistory != c.destination.ledgerHistory do
     throw (IO.userError "changed managed evaluator, selection or route")
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
-  IO.ofExcept (NamedPlacement.validate c.destination.resourceLimits c.rule.storeDir c.rule.originStore
-    c.rule.output c.rule.placements)
+  IO.ofExcept ((NamedPlacement.encodeOffer c.destination.resourceLimits).validateRule c.rule)
   discard <| validateScheduledGateway jobs remote
   let writer := writable.connection psql
   writer.validate

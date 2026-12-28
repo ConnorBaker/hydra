@@ -84,15 +84,14 @@ public theorem EnrollmentPlacements.placements_nonempty_realization
       s = t := by
   apply Triple.of_ok ok; unfold placements placementsWithLog; vcgen <;> try (exfalso; grind)
   subst_vars; rename_i decoded _ hdec; dsimp only [decoded] at hdec
-  cases hutf : String.fromUTF8? intent.evidence <;> simp [hutf] at hdec
-  case some text =>
-    cases hparse : Json.parse text <;> simp [hparse, Bind.bind, Except.bind] at hdec
-    case ok json =>
-      cases hobj : json.getObj? <;> simp [hobj] at hdec
-      case ok fields =>
-        cases hjoint : (fields.contains "jointReport" || isJointSelection intent.origin.selection) with
-        | true => simp_all; exact (nonempty (Except.ok.inj hdec).symm).elim
-        | false => cases hrows : (Capacity.Mode.named limits).decodePlacements json <;> simp_all
+  cases utf : String.fromUTF8? intent.evidence <;> simp only [utf, Except.bind_ok_iff] at hdec
+  · contradiction
+  obtain ⟨json, parsed, obj, _, read⟩ := hdec
+  split at read
+  · exact (nonempty (Except.ok.inj read).symm).elim
+  simp only [Capacity.Mode.named, Option.elim_none, Except.bind_ok_iff, pure, Except.pure, Except.ok.injEq] at read
+  obtain ⟨_, rfl, rows, decoded, citation, cited, rfl⟩ := read
+  exact ⟨_, json, rows, citation, rfl, parsed, decoded, cited, rfl, rfl⟩
 
 namespace RegistrationBinding
 

@@ -130,6 +130,24 @@ theorem List.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
     xs.allDistinctBy key = true ↔ (xs.map key).Nodup := by
   simp [List.allDistinctBy, List.fresh_iff]
 
+/-- `Array.allDistinctBy` holds iff the mapped keys form a duplicate-free list. -/
+theorem Array.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
+    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
+    (xs : Array α) (key : α → β) :
+    xs.allDistinctBy key = true ↔ (xs.toList.map key).Nodup := by
+  simpa [Array.allDistinctBy, List.allDistinctBy] using List.allDistinctBy_eq_true_iff_nodup xs.toList key
+
+/-- Hashing tests exactly injectivity on positions, without requiring an
+ordering or discarding repeated rows before checking them. -/
+theorem Array.allDistinctBy_iff_injective {α : Type u} {β : Type v}
+    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β] (xs : Array α) (key : α → β) :
+    xs.allDistinctBy key = true ↔ ∀ i j : Fin xs.size, key xs[i] = key xs[j] → i = j := by
+  rw [allDistinctBy_eq_true_iff_nodup, List.nodup_iff_eq_of_getElem_eq]
+  simp only [List.length_map, Array.length_toList, List.getElem_map, Array.getElem_toList]
+  constructor
+  · exact fun h i j e => Fin.ext (h i j i.isLt j.isLt e)
+  · exact fun h i j hi hj e => congrArg Fin.val (h ⟨i, hi⟩ ⟨j, hj⟩ e)
+
 /-- `List.allDistinct` holds iff `xs` has no duplicates. -/
 theorem List.allDistinct_eq_true_iff_nodup {α : Type u}
     [BEq α] [LawfulBEq α] [Hashable α] [LawfulHashable α]

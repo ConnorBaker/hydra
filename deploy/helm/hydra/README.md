@@ -1,5 +1,7 @@
 # Hydra on Kubernetes
 
+For flake consumers, `hydra.lib.fleetHelm` contains `hydra/` (this chart) and `verify-workers.py`.
+
 ## Example setups
 
 [Render the examples locally](#try-the-chart) to inspect the resources.
@@ -37,7 +39,10 @@ The output contains `backend.yaml`, `evaluator-postgres.yaml`, `evaluator-manage
 `web.yaml`, `web-concurrent.yaml`, `workers.yaml`, `managed-warm-workers.yaml`
 and `managed-warm-publication.yaml`. The two web manifests are alternatives
 for one release. The last two are alternative worker bootstrap records.
-For installation, customize the input values linked below.
+The `chart` output of the same derivation is the exact checked archive.
+`services.k3s.charts.hydra = hydra.packages.${system}.hydra-helm-examples.chart;`
+serves it on a NixOS K3s server without installing a release. For installation,
+customize the input values linked below. Keep secrets out of Nix values.
 
 With Helm available, render individual profiles from your checkout.
 

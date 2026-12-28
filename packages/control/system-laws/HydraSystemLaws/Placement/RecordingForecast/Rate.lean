@@ -122,7 +122,7 @@ private theorem Offer.recorded_value_iff (offer : Offer) (grid : Grid) (recordin
         (offer.offsetUsec + recording.offsetUsec) (slot * grid.slotUsec) grid.slotUsec =
         some value := by
   dsimp only
-  simp only [Offer.recordedCharges, seriesCharges, target, bne_self_eq_false, Bool.false_eq_true, ite_false]
+  simp only [Offer.recordedCharges, target, bne_self_eq_false, Bool.false_eq_true, ite_false]
   cases checkMeasurement _ _ _ _ with
   | error => simp [valid]
   | ok =>
@@ -186,7 +186,7 @@ public theorem Offer.aligned {series : Series} {i n : Nat}
     offer.offsetUsec + r.offsetUsec ≤ i * grid.slotUsec := by
   have valid : i < series.held.size := by
     have h := (Array.getElem?_eq_some_iff.mp measured).choose
-    simp only [Offer.recordedCharges, seriesCharges, locality, bne_self_eq_false, Bool.false_eq_true,
+    simp only [Offer.recordedCharges, locality, bne_self_eq_false, Bool.false_eq_true,
       ite_false] at h
     split at h <;> simpa [sweep_eq_map] using h
   exact ((estimate_eq_some_iff ..).mp ((offer.recorded_value_iff grid r acq series i n locality valid).mp measured).2).2.1
@@ -211,16 +211,8 @@ worker, kind or execution to restore uniqueness. -/
 public theorem select_ok_iff :
     s.select (byCitation h) cut = .ok r ↔
     h.filter (·.profile.citation == s.profile) = #[r] ∧ s.check r cut = .ok () := by
-  have groups : (byCitation h).rows.get[s.profile]?.getD [] =
-      (h.filter (·.profile.citation == s.profile)).toList := by
-    simp only [byCitation, Thunk.get, List.groupByKey, Array.toList_filter]
-    induction h.toList with
-    | nil => simp
-    | cons x xs ih =>
-      by_cases eq : x.profile.citation = s.profile <;>
-        simp [Std.HashMap.getElem?_alter, eq, ih]
-  unfold Selection.select
-  rw [groups, ← Array.toList_inj]
+  simp only [Selection.select, byCitation, Thunk.get, Hydra.Scheduler.CommonDimensions.group_eq_filter,
+    ← Array.toList_filter, ← Array.toList_inj]
   generalize (h.filter _).toList = a
   rcases a with _ | ⟨a, _ | ⟨b, xs⟩⟩
   · exact iff_of_false (by intro h; cases h) (by simp)
@@ -255,12 +247,12 @@ public theorem project_missing {offer : Offer} {reason : String}
     out.report.resources = #[] ∧ out.report.offers = #[] := by
   unfold project at done
   obtain ⟨_, _, finish⟩ := bind_ok done
-  have bad (cols : Array Column) : ∃ row ∈
-      (cfg.offers.map (projectOffer cfg h acq cfg.grid.destinations cols)).map Estimate.row,
+  have bad : ∃ row ∈
+      (cfg.offers.map (projectOffer cfg h acq cfg.grid.destinations)).map Estimate.row,
       ∀ i : Nat, row[i]?.join = none := by
     refine ⟨_, Array.mem_map.mpr ⟨_, Array.mem_map.mpr ⟨offer, member, rfl⟩, rfl⟩, fun i => ?_⟩
     simp [projectOffer, failed, Array.getElem?_replicate]; split <;> rfl
-  simp only [missing_keep (bad _), Array.mapM_empty] at finish
+  simp only [missing_keep bad, Array.mapM_empty] at finish
   cases finish; exact ⟨rfl, rfl⟩
 
 end Selection

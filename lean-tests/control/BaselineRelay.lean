@@ -52,7 +52,7 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
     ⟨19, 21, {config.meter with sample := cold}, 1000, 500⟩,
     ⟨19, 20, config.meter, 1000, 500⟩]
   let sources := Pressure.fileSources files
-  let some (rule, readHot) := sources 20 | throw (IO.userError "missing pressure rule")
+  let some (rule, readHot) := sources[(20 : UInt64)]? | throw (IO.userError "missing pressure rule")
   let worker : Worker := ⟨20, false⟩
   let view ← IO.mkRef (⟨"a", false, none⟩ : View)
   let provider : Provider := {
@@ -146,14 +146,14 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
     "inspection lost measured zero"
   let unknown := {zero with last := {zero.last with cpuUsec := none}}
   check (Inspection.pressure rule worker charged unknown now).isNone "inspection invented zero CPU"
-  let roster ← #[20, 21].mapM fun id => do
-    let some (link, _) := sources id | throw (IO.userError "missing standby")
+  let roster ← (#[20, 21] : Array UInt64).mapM fun id => do
+    let some (link, _) := sources[id]? | throw (IO.userError "missing standby")
     return (⟨⟨id, false⟩, toString id, provider, some link⟩ : Fleet.Descriptor)
   for lane in (Fleet.lanes 2 roster).reverse do
     for state in lane do
       let target := state.descriptor.worker
       let some link := state.descriptor.link | throw (IO.userError "missing pressure link")
-      let some (_, sampleFor) := sources link.standby | throw (IO.userError "missing reader")
+      let some (_, sampleFor) := sources[link.standby]? | throw (IO.userError "missing reader")
       let actual ← checkPressure pool sampleFor link target start 0
       check (actual == if target.claimant == 20 then expected else (zero.last.clockUsec, none))
         "pressure followed source or lane position instead of standby"
@@ -204,7 +204,7 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
       provider.set who version desired
       if calls.isEmpty then throw (IO.userError "lost replica reply") }
   let turn := Fleet.turn pool 60000 fun link target mark => do
-    let some (_, reader) := sources link.standby | throw (IO.userError "lost pressure reader")
+    let some (_, reader) := sources[link.standby]? | throw (IO.userError "lost pressure reader")
     checkPressure pool reader link target (some (now - 100000)) mark
   let state : Fleet.State := ⟨⟨worker, "standby", replica, some rule⟩, none, seen⟩
   let (waiting, none, .ok .waiting) ← turn state | throw (IO.userError "missing idle interval")

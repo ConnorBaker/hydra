@@ -141,4 +141,4 @@ lake exe loogle --module Init.Data.List.Count 'List.countP, List.filter'
 lake exe loogle --module Mathlib.Data.List.MinMax 'List.argmin, "index"'
 ```
 
-Use the matching revision's built artifacts to check names, definitions and owning modules with `#check`, `#print`, `Environment.getModuleIdxFor?` and a private Lean Beam session. Use the [runnable verification gates](HydraDocs/Verification.lean) for adapter observations and deployment claims, and consult the [Lean 4.38 migration guide](lean-438-migration.md) for upcoming `v4.38.0-rc1`/`rc2` and `mathlib4@v4.38.0-rc1` upgrade blockers and adoption opportunities.
+Use the matching revision's built artifacts to check names, definitions and owning modules with `#check`, `#print`, `Environment.getModuleIdxFor?` and a private Lean Beam session. Use the [runnable verification gates](HydraDocs/Verification.lean) for adapter observations and deployment claims, and consult the [Lean 4.38 migration guide](lean-438-migration.md) for the RC1/RC2 dependency audit, upgrade blockers and simplifications to test.

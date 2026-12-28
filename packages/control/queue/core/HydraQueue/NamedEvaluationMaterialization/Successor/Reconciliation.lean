@@ -1,16 +1,26 @@
 module
 
 /-! One registered token. An existing selection takes precedence over
-liveness. The coordinator has no replacement grant or release callback. -/
+liveness. Only automatic polling requests settlement after delivery. -/
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation
 
+/-- A superseded original is neither ordinary progress nor an ordinary refusal.
+Only the standalone coordinator uses its authenticated observations locally. -/
+public inductive Original (Witness : Type) where
+  | observed (confirmed : Bool)
+  | transferred (winner : Witness)
+
+/-- Passive delivery may mirror that transfer's holds. Automatic settlement
+must rediscover the transfer; the old observation is not release evidence. -/
+public inductive FollowUp (Transfer : Type) : Bool → Type where
+  | mirror (transfer : Transfer) : FollowUp Transfer false
+  | settle : FollowUp Transfer true
+
 /-- Operations on one authenticated history in an arbitrary effect monad. -/
-public structure Ops (m : Type → Type) (Transfer : Type) where
+public structure Ops (m : Type → Type) (Transfer : Type) (autoSettle : Bool) where
   /-- Confirm absence or recover an exact transfer. Uncertain reads must fail. -/
   discover : m (Option Transfer)
-  /-- Visit an original registration. -/
-  ordinary : m Bool
   /-- Look for a durable selection, including completed delivery. -/
   selected : Transfer → m Bool
   /-- Eligibility for a fresh dispatch check. -/
@@ -19,32 +29,31 @@ public structure Ops (m : Type → Type) (Transfer : Type) where
   accept : Transfer → m Bool
   /-- Complete or recheck the exact committed child. -/
   repair : Transfer → m Unit
+  /-- Interpret only the action authorized by this roster's policy. -/
+  afterDelivery : FollowUp Transfer autoSettle → m Unit
 
-/-- Translate every monadic callback in `Ops` along a natural transformation. -/
-@[expose] public def Ops.map {m n : Type → Type} (f : ∀ {β}, m β → n β) (a : Ops m α) : Ops n α where
-  discover := f a.discover
-  ordinary := f a.ordinary
-  selected := fun d => f (a.selected d)
-  active := a.active
-  accept := fun d => f (a.accept d)
-  repair := fun d => f (a.repair d)
+variable {m : Type → Type} [Monad m] {automatic : Bool}
 
-/-- Operations on one authenticated history. -/
-public abbrev Actions (Transfer : Type) := Ops IO Transfer
+/-- Selection repair precedes any policy-specific action. -/
+@[expose] public def Ops.complete (a : Ops m α automatic) (d : α) : m Unit := do
+  a.repair d
+  a.afterDelivery (match automatic with | false => .mirror d | true => .settle)
 
-/-- Only confirmed absence reaches ordinary processing. False means this
-visit cannot confirm delivery. Failure propagates without fallback. -/
-@[expose] public def runM {m : Type → Type} [Monad m] (a : Ops m α) : m Bool := do
-  let some d ← a.discover | return ← a.ordinary
+/-- Only confirmed absence reaches the supplied continuation. -/
+@[expose] public def run (a : Ops m α automatic) (absent : m Bool) : m Bool := do
+  let some d ← a.discover | return ← absent
   unless ← a.selected d do
     unless a.active d do return false
     unless ← a.accept d do return false
-  a.repair d
+  a.complete d
   return true
 
-/-- Only confirmed absence reaches ordinary processing. False means this
-visit cannot confirm delivery. Failure propagates without fallback. -/
-@[expose] public def run (a : Actions α) : IO Bool :=
-  runM a
+/-- On a late transfer repeat the same pinned discovery once. Absence on
+that second read cannot re-enter ordinary admission or local release. -/
+@[expose] public def poll (a : Ops IO α automatic) (original : IO (Original β)) : IO Bool :=
+  run a do
+    match ← original with
+    | .observed b => return b
+    | .transferred _ => run a (throw (IO.userError "missing grouped successor transfer"))
 
 end Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation

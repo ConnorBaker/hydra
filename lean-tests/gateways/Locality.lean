@@ -35,8 +35,9 @@ private def check (sqlite dir : System.FilePath) (solver : Highs.Config) (test :
   let binding := (Json.mkObj [("placements", toJson placements)]).compress.toUTF8
   let .registered key ← jobs.ensure ⟨⟨⟨1, 0⟩, ["ci"], "out"⟩, 0, binding⟩
     | throw (IO.userError "could not enroll job")
+  let mode := DurableQueue.Capacity.Mode.named limits
   let row (entry : Json) (bytes : Nat) : IO Json := do
-    let descriptor ← IO.ofExcept (DurableQueue.Capacity.Mode.descriptor (.named limits) entry)
+    let descriptor ← IO.ofExcept (mode.descriptor entry)
     return entry.setObjVal! "request" (toJson (Planning.requestId key))
       |>.setObjVal! "alternative" (← IO.ofExcept (entry.getObjVal? "id"))
       |>.setObjVal! "machine" (← IO.ofExcept (entry.getObjVal? "worker"))
@@ -105,7 +106,7 @@ private def check (sqlite dir : System.FilePath) (solver : Highs.Config) (test :
   let some chosen ← store.authority.dispatch key | throw (IO.userError "missing grant")
   let original := (← primary.get).getD "A"
   let expectB := (original == "B") != (test == .inline || test == .highs || test == .origin)
-  let expected ← IO.ofExcept (DurableQueue.Capacity.Mode.descriptor (.named limits) (if expectB then b else a))
+  let expected ← IO.ofExcept (mode.descriptor (if expectB then b else a))
   unless chosen.operation == (if expectB then 20 else 10) && chosen.claimant == (if expectB then 21 else 11) &&
       chosen.descriptor == expected && (← store.capacity) == #[⟨"cpu", 2, if expectB then 2 else 1⟩] &&
       (← calls.get) == (if useSolver then 2 else 0) do

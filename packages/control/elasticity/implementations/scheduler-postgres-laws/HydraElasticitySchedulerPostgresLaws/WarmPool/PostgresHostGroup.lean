@@ -27,9 +27,8 @@ public theorem held_never_closed
 
 private theorem validate_ok {c : GroupHostConfig} (ok : c.validate = .ok ()) :
     c.members.allDistinctBy (·.claimant) = true := by
-  unfold GroupHostConfig.validate at ok
-  repeat (first | (split at ok; · cases ok) | cases ok)
-  simp_all
+  simp only [GroupHostConfig.validate] at ok
+  grind
 
 /-- Duplicate member claimants are rejected by `GroupHostConfig.validate`. -/
 public theorem duplicate_member_claimants_rejected (c : GroupHostConfig)

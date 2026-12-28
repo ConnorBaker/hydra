@@ -154,6 +154,14 @@ Successful classification retains the first answer at each name. A rejected row 
 Starting from an open table, if all rows classify successfully, the offered intents are exactly those required by the selected outputs (`offered_iff_required`). A bounded, nondecreasing SQLite checkpoint that retains the seal eventually stays complete if an unfinished grant receives arbitrarily late successful sealed visits and their appends persist (`eventually_complete`).
 :::
 
-:::theorem "group-evaluation-budget" (parent := "evaluation-admission-implementation") (uses := "postgres-named-capacity-ledger, atomic-reservation-and-grant") (lean := "Hydra.Controller.GroupEvaluationBudget.acquire_preserves_fitsPolicy, Hydra.Controller.GroupEvaluationBudget.beginSwap_preserves_fitsPolicy, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_preserves_old, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_new_is_none")
-Fresh holds and staged swaps satisfy `fitsPolicy`; reindexing preserves charges for matching names in a duplicate-free old inventory and leaves new dimensions uncharged (`none`).
+:::theorem "group-evaluation-accounting" (parent := "evaluation-admission-implementation") (uses := "postgres-named-capacity-ledger") (lean := "Hydra.Controller.GroupEvaluationBudget.accounting_global, Hydra.Controller.GroupEvaluationBudget.accounting_lane, Hydra.Controller.GroupEvaluationBudget.accounting_held, Hydra.Controller.GroupEvaluationBudget.accounting_effective")
+Indexed demand agrees with charging each effective successor the per-resource maximum of its demand and that of its first held predecessor, if any. Restricting the index to a lane agrees with filtering first. For an ordinary swap pair, inspection counts both held rows but fairness counts only the successor.
+:::
+
+:::theorem "group-evaluation-budget" (parent := "evaluation-admission-implementation") (uses := "group-evaluation-accounting, atomic-reservation-and-grant") (lean := "Hydra.Controller.GroupEvaluationBudget.acquire_preserves_fitsPolicy, Hydra.Controller.GroupEvaluationBudget.beginSwap_preserves_fitsPolicy, Hydra.Controller.GroupEvaluationBudget.beginSwap_token_preserves_policy, Hydra.Controller.GroupEvaluationBudget.fitsPolicy_iff")
+Fresh grants and freshly staged swaps, including those with a caller token, satisfy `fitsPolicy`. Replay alone does not certify the input state. A state fits exactly when simultaneous demand respects every resource limit and effective holds respect the optional cap in every lane.
+:::
+
+:::theorem "group-charge-reindexing" (parent := "evaluation-admission-implementation") (uses := "postgres-named-capacity-ledger") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_preserves_old, Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion.reindexChargeVector_new_is_none")
+For a charge vector aligned with a duplicate-free old inventory, reindexing preserves the charge of every matching name. A name absent from the old inventory receives `none`, not an explicit zero.
 :::

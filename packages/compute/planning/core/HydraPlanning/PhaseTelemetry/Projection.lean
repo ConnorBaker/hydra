@@ -3,8 +3,8 @@ module
 public import HydraPlanning.ForecastGuard
 public import HydraPlanning.PhaseTelemetry.Metric
 public import HydraPlacementApi.Snapshot.Basic
+public import HydraPlacement.CommonDimensions
 import HydraMetering.PhaseAlignment
-import Std.Data.HashSet.Basic
 
 /-! Project observed evaluation and realization profiles onto a caller-supplied planning grid.
 The projection is placement advice. Current held load and equipment limits
@@ -192,26 +192,46 @@ checks measurement compatibility and decides which dimensions to export. -/
 public def Grid.validate (grid : Grid) (history : String) : Except String Unit := do
   unless !history.trimAscii.isEmpty && grid.slotUsec > 0 && grid.slots > 0 && !grid.series.isEmpty do
     throw "expected a history, positive grid dimensions, and at least one worker metric"
-  let mut metrics : Std.HashSet (String × Metric) := {}
+  let mut metrics := {}
   for series in grid.series do
     unless !series.worker.trimAscii.isEmpty && series.held.size == grid.slots do
       throw "each worker metric needs one held reading per slot"
-    let (duplicate, next) := metrics.containsThenInsert (series.worker, series.metric)
-    if duplicate then throw "duplicate worker metric"
+    let some next := Array.insertFresh id metrics (series.worker, series.metric) | throw "duplicate worker metric"
     metrics := next
-
-public def Grid.destinations (grid : Grid) : Std.HashSet String :=
-  Std.HashSet.ofArray (grid.series.map (·.worker))
 
 /-- Both projectors require a nonblank, distinct placement within each request. -/
 public def checkOffers {α} (offers : Array α) (key : α → String × String) : Except String Unit := do
-  let mut keys : Std.HashSet (String × String) := {}
+  let mut keys := {}
   for offer in offers do
-    let id := key offer
-    if id.1.trimAscii.isEmpty || id.2.trimAscii.isEmpty then throw "blank plan offer identifier"
-    let (duplicate, next) := keys.containsThenInsert id
-    if duplicate then throw "duplicate plan offer"
+    let k := key offer
+    if k.1.trimAscii.isEmpty || k.2.trimAscii.isEmpty then throw "blank plan offer identifier"
+    let some next := Array.insertFresh id keys k | throw "duplicate plan offer"
     keys := next
+
+/-- Original series ordinals, grouped without changing diagnostic order. -/
+public def Grid.destinations (grid : Grid) :=
+  (List.finRange grid.series.size).groupByKey fun i => grid.series[i].worker
+
+public theorem Grid.destination_eq (grid : Grid) (worker : String) :
+    grid.destinations[worker]?.getD [] =
+      (List.finRange grid.series.size).filter (fun i => grid.series[i].worker == worker) :=
+  CommonDimensions.group_eq_filter ..
+
+/-- Only destination blocks require measurement. Share the structural zero
+block until flattening in grid order, preserving gaps and issue order. -/
+public def Grid.row (grid : Grid) (offer : Offer) (blocks : List (Fin grid.series.size))
+    (estimate : Series → Array (Except String Nat)) : CommonDimensions.Row × Array Issue := Id.run do
+  let mut row := Vector.replicate grid.series.size (Array.replicate grid.slots (some 0))
+  let mut issues := #[]
+  if blocks.isEmpty then issues := issues.push (offer.issue none "no destination worker metrics")
+  for j in blocks do
+    let series := grid.series[j]
+    let cells := estimate series
+    row := row.set j (cells.map Except.toOption)
+    for (cell, i) in cells.zipIdx do
+      if let .error reason := cell then
+        issues := issues.push (offer.issue (some (name series.worker series.metric i)) reason)
+  return (row.toArray.flatten, issues)
 
 /-- Build the finite placement feed. Worker dimensions outside an offer's
 destination contribute zero. Destination readings use the grid clock and
@@ -234,48 +254,29 @@ public def project (history : String) (grid : Grid)
   let mut complete : Array Charges := #[]
   let mut observed : Array Observed := #[]
   for (offer, archived) in offers do
-    let profile ← match archived with
-      | .ok profile => pure profile
+    let source : Except String _ := do
+      let profile ← archived
+      checkAttribution offer profile
+      if profile.citation.recordedAtMs > grid.originMs then throw "profile was recorded after the planning origin"
+      let some blocks := workers[offer.profile.worker]? | throw "no destination worker metrics"
+      let summary := profile.observe offer
+      if summary.trackedUsec == 0 then throw "profile has no measured time span"
+      return (profile, blocks, summary)
+    let (profile, blocks, summary) ← match source with
+      | .ok result => pure result
       | .error reason =>
         issues := issues.push (offer.issue none reason)
         continue
-    if let .error reason := checkAttribution offer profile then
-      issues := issues.push (offer.issue none reason)
-      continue
-    if profile.citation.recordedAtMs > grid.originMs then
-      issues := issues.push (offer.issue none "profile was recorded after the planning origin")
-      continue
-    if !workers.contains offer.profile.worker then
-      issues := issues.push (offer.issue none "no destination worker metrics")
-      continue
-    let summary := profile.observe offer
-    if summary.trackedUsec == 0 then
-      issues := issues.push (offer.issue none "profile has no measured time span")
-      continue
     observed := observed.push summary
-    let mut charges := #[]
-    for series in grid.series do
-      if series.worker != offer.profile.worker then
-        charges := charges ++ Array.replicate grid.slots 0
-      else if let .error reason := checkMeasurement grid.clock series offer profile then
-        for index in Array.range grid.slots do
-          issues := issues.push (offer.issue (some (name series.worker series.metric index)) reason)
-      else
-        let cells := Hydra.Usage.PhaseAlignment.sweepSeries profile.points
-          (fun point => pointValue point series.metric)
-          grid.slotUsec grid.slots offer.assumeFinished
-        for (estimated, index) in cells.zipIdx do
-          match estimated with
-          | .ok value => charges := charges.push value
-          | .error reason => issues := issues.push (offer.issue (some (name series.worker series.metric index)) reason)
-    if baselineComplete && charges.size == resources.size then
-      complete := complete.push {
-        request := offer.request
-        alternative := offer.alternative
-        machine := offer.profile.worker
-        kind := profile.kind
-        charges
-      }
+    let (row, gaps) := grid.row offer blocks fun series =>
+      match checkMeasurement grid.clock series offer profile with
+      | .error reason => Array.replicate grid.slots (.error reason)
+      | .ok () => Hydra.Usage.PhaseAlignment.sweepSeries profile.points
+          (fun point => pointValue point series.metric) grid.slotUsec grid.slots offer.assumeFinished
+    issues := issues ++ gaps
+    if baselineComplete && row.size == resources.size then
+      if let some charges := row.mapM id then
+        complete := complete.push ⟨offer.request, offer.alternative, offer.profile.worker, profile.kind, charges⟩
   return ⟨history, grid.originMs, grid.slotUsec, grid.slots, grid.clock, grid.series,
     if baselineComplete then resources else #[], complete, observed, issues, none, none⟩
 

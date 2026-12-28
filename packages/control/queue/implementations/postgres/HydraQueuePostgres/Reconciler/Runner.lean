@@ -29,8 +29,6 @@ structure RunnerHooks (ε : Type) where
   makeProtected : (id : JournalAuthority.Id) → UInt64 → String → UInt16 → Nat → Nat → Protected ε id
   makeBoundEndpoint : (id : JournalAuthority.Id) → UInt64 → String → UInt16 → Nat → Nat → Endpoint ε
   retryQuiescence : System.FilePath → JournalAuthority.Id → Seal → IO Bool
-  validatePlacements : Array ResourceReservation.Limit → String → String → String →
-    Array NamedEvaluationMaterialization.Placement → Except String Unit
   encodeOffer : Array ResourceReservation.Limit → NamedEvaluationMaterialization.Render
 
 private def resolveRoute {ε : Type} (hooks : RunnerHooks ε) (r : Route) :
@@ -262,8 +260,7 @@ def runReconcile {ε : Type} (hooks : RunnerHooks ε) (psql path : String) (comm
     unless c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
   let id ← IO.ofExcept (JournalAuthority.parse c.rule.authority)
   IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
-  IO.ofExcept (hooks.validatePlacements c.destination.resourceLimits c.rule.storeDir c.rule.originStore
-    c.rule.output c.rule.placements)
+  IO.ofExcept ((hooks.encodeOffer c.destination.resourceLimits).validateRule c.rule)
   let scope := (toJson (cfg.project, cfg.jobset)).compress
   let e ← openLedger psql c.evaluator #[scope] .ordinary
   let d ← openLedger psql c.destination #[] .managedWarm

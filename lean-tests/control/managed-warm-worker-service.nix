@@ -2,6 +2,7 @@
   pkgs,
   leanRuntime,
   detachedWorker,
+  fleetObserver,
 }:
 
 let
@@ -247,20 +248,32 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     ${timeout} --kill-after=5s 20s ${postgres}/bin/pg_ctl -w -l "$root/postgres.log" start
   }
   PATH=${postgres}/bin:$PATH ${timeout} --kill-after=5s 90s \
-    ${pkgs.python3}/bin/python3 ${./FleetObserver.py} ${../../deploy/postgres}/fleet-observer.sql
+    ${pkgs.python3}/bin/python3 ${./FleetObserver.py} ${fleetObserver}/fleet-observer.sql
   startWarmCluster "$TMPDIR"
-  for role in plain protected; do
-    ${postgres}/bin/createdb "$role"
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-      "$role" "$PGHOST" "$PGPORT" "$PGUSER" "$role" >> "$TMPDIR/refresh.conf"
-  done
+  pg=${postgres}/bin
+  serviceEntry() {
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' "$1" "$PGHOST" "$PGPORT" "$2" "$3"
+  }
+  fixtureDB() {
+    "$pg/createdb" "$1"
+    serviceEntry fixture "$PGUSER" "$1" > "$TMPDIR/$1.conf"
+  }
+  # Name each service independently of the database prefix of this test.
+  serviceDBs() {
+    local file=$1 prefix=$2 section
+    shift 2
+    for section do
+      "$pg/createdb" "$prefix$section"
+      serviceEntry "$section" "$PGUSER" "$prefix$section" >> "$file"
+    done
+  }
+  serviceDBs "$TMPDIR/refresh.conf" "" plain protected
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
     ${lean} -DwarningAsError=true --run ${./ManagedWarmRefresh.lean} \
       ${postgres}/bin/psql ${pkgs.lib.getExe scheduler} "$TMPDIR/refresh.conf"
   ${pkgs.python3}/bin/python3 ${./ManagedWarmScaler.py} \
     ${pkgs.lib.getExe scaler} "$TMPDIR/refresh.conf"
-  printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-    "$PGHOST" "$PGPORT" "$PGUSER" "$PGDATABASE" > "$TMPDIR/service.conf"
+  serviceEntry fixture "$PGUSER" "$PGDATABASE" > "$TMPDIR/service.conf"
   if ! PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 75s \
     ${lean} -DwarningAsError=true --run ${../gateways/ManagedWarmWorkerService.lean} \
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/service.conf" "$TMPDIR/worker" \
@@ -271,11 +284,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     exit 1
   fi
   mkdir -p "$TMPDIR/installation"
-  for db in election static {elastic,host,lease,elected}{source,ledger,managed}; do
-    ${postgres}/bin/createdb "$db"
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-      "$db" "$PGHOST" "$PGPORT" "$PGUSER" "$db" >> "$TMPDIR/installation/services.conf"
-  done
+  serviceDBs "$TMPDIR/installation/services.conf" "" election static {elastic,host,lease,elected}{source,ledger,managed}
   ${pkgs.lib.getExe pkgs.jq} '
     .rule.authority = ("hydra-journal-v1:" + ("a" * 64)) |
     .rule.name = ["build"] |
@@ -290,9 +299,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${postgres}/bin/psql ${pkgs.lib.getExe setup} ${pkgs.lib.getExe scheduler} \
       "$TMPDIR/installation/services.conf" "$TMPDIR/installation/template.json" "$TMPDIR/installation"
   for role in cold retained; do
-    ${postgres}/bin/createdb "$role"
-    printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-      "$PGHOST" "$PGPORT" "$PGUSER" "$role" > "$TMPDIR/$role.conf"
+    fixtureDB "$role"
     PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 120s \
       ${lean} -DwarningAsError=true --run ${../gateways/ManagedWarmWorkerService.lean} "$role" \
         ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/$role.conf" "$TMPDIR/$role" \
@@ -307,24 +314,18 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       fixtureNix
       ;
   }}
-  ${postgres}/bin/createdb controlled
-  printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=controlled\n' \
-    "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/controlled.conf"
+  fixtureDB controlled
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
     ${lean} -DwarningAsError=true --run ${../gateways/ManagedWarmWorkerService.lean} controlled \
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/controlled.conf" "$TMPDIR/controlled" \
       ${pkgs.lib.getExe scheduler}
-  ${postgres}/bin/createdb planned
-  printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=planned\n' \
-    "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/planned.conf"
+  fixtureDB planned
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
     ${lean} -DwarningAsError=true --run ${../gateways/ManagedWarmWorkerService.lean} highs \
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/planned.conf" "$TMPDIR/planned" \
       ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe adviser}
   for db in admission strict metadata registration_progress; do
-    ${postgres}/bin/createdb "$db"
-    printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-      "$PGHOST" "$PGPORT" "$PGUSER" "$db" > "$TMPDIR/$db.conf"
+    fixtureDB "$db"
   done
   ${timeout} --kill-after=5s 60s \
     ${lean} -DwarningAsError=true --run ${../gateways/ManagedWarmAdmission.lean} progress \
@@ -335,21 +336,12 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   ${timeout} --kill-after=5s 90s ${pkgs.python3}/bin/python3 ${./ManagedWarmMetadata.py} \
     ${lean} ${../gateways/ManagedWarmAdmission.lean} ${postgres}/bin/psql "$TMPDIR/metadata.conf" \
     ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store
-  for name in idle active; do
-    ${postgres}/bin/createdb "$name"
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/poll.conf"
-  done
+  serviceDBs "$TMPDIR/poll.conf" "" idle active
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
     ${lean} -DwarningAsError=true --run ${../gateways/ManagedWarmWorkerService.lean} poll \
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/poll.conf" "$TMPDIR/poll" \
       ${pkgs.lib.getExe scheduler}
-  pg=${postgres}/bin
-  for name in source ledger managed original successor; do
-    "$pg/createdb" "group-poll-$name"
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=group-poll-%s\n' \
-      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/group-poll.conf"
-  done
+  serviceDBs "$TMPDIR/group-poll.conf" "group-poll-" source ledger managed original successor
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
     ${lean} -DwarningAsError=true --run ${../gateways/GroupedSuccessorPoll.lean} \
       "$pg/psql" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
@@ -367,11 +359,9 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
           "$pg/psql" -d "capacity-$policy-$name" -c '
             ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO group_reader;
             ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO group_reader'
-          printf '[%s]\nhost=%s\nport=%s\nuser=group_reader\ndbname=capacity-grouped-%s\n' \
-            "$name" "$PGHOST" "$PGPORT" "$name" >> "$capacity/group-reader.conf"
+          serviceEntry "$name" group_reader "capacity-grouped-$name" >> "$capacity/group-reader.conf"
         fi
-        printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=capacity-%s-%s\n' \
-          "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$policy" "$name" >> "$capacity/$policy.conf"
+        serviceEntry "$name" "$PGUSER" "capacity-$policy-$name" >> "$capacity/$policy.conf"
       done
     done
     for suite in ordinary grouped; do
@@ -398,11 +388,9 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
         "$pg/psql" -d "$suite-$name" -c '
           ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO group_reader;
           ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO group_reader'
-        printf '[%s]\nhost=%s\nport=%s\nuser=group_reader\ndbname=%s-%s\n' \
-          "$name" "$PGHOST" "$PGPORT" "$suite" "$name" >> "$TMPDIR/$suite-reader.conf"
+        serviceEntry "$name" group_reader "$suite-$name" >> "$TMPDIR/$suite-reader.conf"
       fi
-      printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s-%s\n' \
-        "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$suite" "$name" >> "$TMPDIR/$suite.conf"
+      serviceEntry "$name" "$PGUSER" "$suite-$name" >> "$TMPDIR/$suite.conf"
     done
     PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
       ${lean} -DwarningAsError=true --run ${../gateways/ManagedGroupInstallation.lean} \
@@ -410,11 +398,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
         "$TMPDIR/$suite" ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
   }
   installManagedGroup group
-  for name in source ledger managed journal; do
-    "$pg/createdb" "group-cold-$name"
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=group-cold-%s\n' \
-      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/group-cold.conf"
-  done
+  serviceDBs "$TMPDIR/group-cold.conf" "group-cold-" source ledger managed journal
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
     ${lean} -DwarningAsError=true --run ${../gateways/ManagedGroupInstallation.lean} cold \
       "$pg/psql" "$TMPDIR/group-cold.conf" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
@@ -423,11 +407,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       "$TMPDIR/group-cold" ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
   ${timeout} --kill-after=5s 120s ${pkgs.python3}/bin/python3 ${./InspectionGuards.py} \
     "$pg/psql" ${pkgs.lib.getExe scheduler} "$TMPDIR/group-cold"
-  for name in source_a ledger_a source_b ledger_b managed journal; do
-    "$pg/createdb" "group-shared-$name"
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=group-shared-%s\n' \
-      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/group-shared.conf"
-  done
+  serviceDBs "$TMPDIR/group-shared.conf" "group-shared-" source_a ledger_a source_b ledger_b managed journal
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
     ${lean} -DwarningAsError=true --run ${../gateways/ManagedGroupInstallation.lean} shared \
       "$pg/psql" "$TMPDIR/group-shared.conf" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
@@ -437,7 +417,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   ${timeout} --kill-after=5s 120s ${pkgs.python3}/bin/python3 ${./FleetSnapshot.py} \
     "$pg" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
     ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} \
-    ${../../deploy/postgres}/fleet-observer.sql "$TMPDIR/group-shared"
+    ${fleetObserver}/fleet-observer.sql "$TMPDIR/group-shared"
   ${timeout} --kill-after=5s 120s \
     ${lean} -DwarningAsError=true --run ${./ManagedWarmRefresh.lean} group \
       "$pg/psql" ${pkgs.lib.getExe scheduler} "$TMPDIR/group/receipt.json"
@@ -445,20 +425,12 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     ${lean} -DwarningAsError=true --run ${../gateways/ManagedGroupGateway.lean} \
       "$pg/psql" ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
       "$TMPDIR/group" "$TMPDIR/group-reader.conf" ${producer}
-  for name in evaluation destination; do
-    "$pg/createdb" "$name"
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/roster.conf"
-  done
+  serviceDBs "$TMPDIR/roster.conf" "" evaluation destination
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
     ${lean} -DwarningAsError=true --run ${../gateways/ScheduledRoster.lean} \
       "$pg/psql" "$TMPDIR/roster.conf" ${pkgs.lib.getExe reconciler} "$TMPDIR/roster" \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
-  for name in evaluation destination; do
-    "$pg/createdb" "grouped_$name"
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=grouped_%s\n' \
-      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/grouped-roster.conf"
-  done
+  serviceDBs "$TMPDIR/grouped-roster.conf" "grouped_" evaluation destination
   for phase in seed resume; do
     ${timeout} --kill-after=5s 90s \
       ${lean} -DwarningAsError=true --run ${./GroupedRoster.lean} \
@@ -467,12 +439,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
   scopedGateway="$TMPDIR/scoped-gateway"
   mkdir "$scopedGateway"
   for project in alpha beta; do
-    for role in evaluation destination; do
-      db="scoped_$project-$role"
-      "$pg/createdb" "$db"
-      printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-        "$role" "$PGHOST" "$PGPORT" "$PGUSER" "$db" >> "$scopedGateway/$project.conf"
-    done
+    serviceDBs "$scopedGateway/$project.conf" "scoped_$project-" evaluation destination
   done
   ${timeout} --kill-after=5s 120s \
     ${lean} -DwarningAsError=true --run ${./ScopedManagedGateway.lean} \
@@ -484,10 +451,8 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     "$pg/psql" -d "$name" -c '
       ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO web_reader;
       ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO web_reader'
-    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
-      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/web.conf"
-    printf '[%s_ro]\nhost=%s\nport=%s\nuser=web_reader\ndbname=%s\n' \
-      "$name" "$PGHOST" "$PGPORT" "$name" >> "$TMPDIR/web.conf"
+    serviceEntry "$name" "$PGUSER" "$name" >> "$TMPDIR/web.conf"
+    serviceEntry "''${name}_ro" web_reader "$name" >> "$TMPDIR/web.conf"
   done
   # Use an isolated, stock two-path closure for the managed HTTP receipt.
   export NIX_CONF_DIR="$TMPDIR/conf" NIX_USER_CONF_FILES= XDG_CACHE_HOME="$TMPDIR/cache"

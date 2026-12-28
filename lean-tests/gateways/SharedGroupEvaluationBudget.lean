@@ -250,6 +250,11 @@ private def runMain (psql : System.FilePath) (services : String) : IO Unit := do
     s!"unexpected lane a obs: held={obsA.heldCount} queued={repr obsA.queuedRegistrations}"
   check (obsB.heldCount == 0 && obsB.queuedRegistrations == some 4)
     s!"unexpected lane b obs: held={obsB.heldCount} queued={repr obsB.queuedRegistrations}"
+  -- Match the whole spec, and never call a later reader for a duplicate spec.
+  let unexpected : Transaction := fun _ _ => throw (IO.userError "wrong lane reader")
+  let near := { specA with lastInvocation := specA.lastInvocation - 1 }
+  let shadowed := #[(near, unexpected, some unexpected)] ++ readers ++ #[(specA, unexpected, some unexpected)]
+  check ((← inspect managedRo shadowed) == snap1) "first exact reader changed the snapshot"
   -- Single-reader inspect must emit explicit JSON null for unobserved peer lanes.
   let snapOnlyA ← inspect managedRo #[(specA, roLedgerA, some roSourceA)]
   let parsedOnlyA : Snapshot ← IO.ofExcept (fromJson? snapOnlyA)

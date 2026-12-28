@@ -270,12 +270,13 @@ def verify_winner(change, view):
     work = {k: result[k] for k in ('derivationPath', 'outputName', 'targetStore', 'storeDir')}
     work.update(outputPath=path, profile='ci', originStore='local')
     spec = 'hydra-realization:1:' + json.dumps(work)
-    placements = [dict(claimant=str(i), operation=str(i), profile='ci', demand=[dict(name='cpu', units=1)])
+    placements = [dict(claimant=str(i), operation=str(i), targetStore='local', profile='ci',
+                       demand=[dict(name='cpu', units=1)])
                   for i in (2, 10)]
     descriptor = json.dumps(dict(work=spec, demand=placements[0]['demand']))
     binding = dict(request='1', generation='0', operation='10', claimant='10', assignment=1, descriptor=descriptor)
     success = dict(version=2, binding=binding, result=result, closureSha256='a' * 64)
-    job = dict(output='out', name=['selected'], placements=placements)
+    job = dict(output='out', name=['selected'], originStore='local', storeDir='/nix/store', placements=placements)
     policy = ['managed-first-report-group-v2', [None, [None, job]]]
     page = dict(drvPath=result['derivationPath'], outputs={'out': path})
     citation = dict(managedEvaluation=[hexof(json.dumps(policy)), ['7', '0']],
@@ -304,6 +305,71 @@ def verify_winner(change, view):
         assert delivery() == valid | dict(invalid=1)
         change(f'UPDATE recoverable_grants SET {field}=2 WHERE assignment=0')
     assert delivery() == valid
+
+    # Replan: this grant has its own profile and a different, unsorted policy
+    # vector. The canonical binding must still select the very same output.
+    def pin_policy():
+        citation['managedEvaluation'][0] = hexof(json.dumps(policy))
+        change(f"UPDATE hydra_realization_registration.bindings SET evidence={blob(citation)}")
+
+    def assign(profile='earlier', demand=None, **fields):
+        launch = 'hydra-realization:1:' + json.dumps(dict(work, profile=profile, **fields))
+        earlier = dict(work=launch, demand=placements[0]['demand'][::-1] if demand is None else demand)
+        change(f"UPDATE recoverable_grants SET descriptor={blob(earlier)} WHERE assignment=0")
+        return delivery()
+
+    placements[0]['profile'] = 'earlier'
+    pin_policy()
+    assert delivery()['invalid'] == 1  # crossed with winner profile
+    assert assign()['invalid'] == 0
+    placements[0]['demand'].append(dict(name='cache', units=0))
+    pin_policy()
+    assert delivery()['invalid'] == 1  # absent is not explicit zero
+    replanned = assign()
+    assert replanned['invalid'] == 0 and len(replanned['tokens']) == 1
+    for crossed in [assign(profile='ci'), assign(demand=placements[0]['demand']), assign(outputPath=path + '-other'),
+                    assign(outputName='dev'), assign(derivationPath=path + '-other.drv'), assign(targetStore='other')]:
+        assert crossed == replanned | dict(invalid=1)
+    assert assign() == replanned
+    placements[1]['profile'] = 'earlier'
+    pin_policy()
+    assert delivery()['invalid'] == 1
+    placements[1]['profile'] = 'ci'
+    placements.append(placements[0])
+    pin_policy()
+    assert delivery()['invalid'] == 1
+    placements.pop()
+    pin_policy()
+    assert delivery() == replanned
+
+    def invalid():
+        assert delivery()['invalid'] == 1
+
+    # Test a missing binding against an otherwise valid assignment chain.
+    change('DELETE FROM hydra_realization_registration.bindings')
+    invalid()
+    change(f"INSERT INTO hydra_realization_registration.bindings VALUES(1,7,0,'0',{blob(job['name'])},'out',{blob(citation)})")
+    assert delivery() == replanned
+    change("UPDATE recoverable_grants SET expected='9' WHERE assignment=1")
+    invalid()
+    change("UPDATE recoverable_grants SET expected='0' WHERE assignment=1; "
+           "UPDATE launches SET state='retired-claimed', instance='prior' WHERE assignment=0")
+    invalid()  # no evidence of quiescence
+    change("UPDATE launches SET quiet_evidence='host-terminated:a:b:prior:c' WHERE assignment=0")
+    assert delivery() == replanned
+    change("UPDATE launches SET quiet_evidence='host-terminated:a:b:other:c' WHERE assignment=0")
+    invalid()
+    change("UPDATE launches SET quiet_evidence='whole-action-joined' WHERE assignment=0")
+    assert delivery() == replanned
+    change('DELETE FROM launches WHERE assignment=0')
+    invalid()
+    # With only the winner left, a duplicate policy match would give the
+    # expected count despite a gap at assignment zero.
+    change('DELETE FROM recoverable_grants WHERE assignment=0')
+    placements.append(placements[1])
+    pin_policy()
+    invalid()
+    print('Verified assignment profiles, canonical demand, selected work, retirement, continuity and unique placement')
 
 
 def main(installer):

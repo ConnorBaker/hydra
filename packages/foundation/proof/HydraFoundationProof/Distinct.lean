@@ -9,13 +9,6 @@ import Std.Data.HashSet.Lemmas
 
 public section
 
-/-- `Array.allDistinctBy` holds iff the mapped keys form a duplicate-free list. -/
-theorem Array.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
-    [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
-    (xs : Array α) (key : α → β) :
-    xs.allDistinctBy key = true ↔ (xs.toList.map key).Nodup := by
-  simpa [Array.allDistinctBy, List.allDistinctBy] using List.allDistinctBy_eq_true_iff_nodup xs.toList key
-
 /-- `Array.allDistinct` holds iff `xs.toList` has no duplicates. -/
 theorem Array.allDistinct_eq_true_iff_nodup {α : Type u}
     [BEq α] [LawfulBEq α] [Hashable α] [LawfulHashable α]

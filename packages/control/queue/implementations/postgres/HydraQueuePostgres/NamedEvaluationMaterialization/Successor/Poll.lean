@@ -128,7 +128,7 @@ private def isOriginalUnreachable (err : IO.Error) : Bool :=
 
 private def originals (l : ManagedWarm.GroupLink) {id : JournalAuthority.Id}
     (route : Protected ε id) (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
-    (sawUnreachable : Option (IO.Ref Bool) := none) : IO Unit := do
+    (sawUnreachable : IO.Ref Bool) : IO Unit := do
   let e := l.evaluator
   let c := e.config
   let routes := #[Endpoint.bound route]
@@ -145,8 +145,7 @@ private def originals (l : ManagedWarm.GroupLink) {id : JournalAuthority.Id}
     try
       NamedEvaluationConsumer.Postgres.visit e.source e.writer c routes decode quiescent store row
     catch err =>
-      if let some flag := sawUnreachable then
-        if isOriginalUnreachable err then flag.set true
+      if isOriginalUnreachable err then sawUnreachable.set true
       throw err) verify true
 
 /-- Visit one token from the authenticated window. No replacement is
@@ -166,30 +165,27 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
     throw (IO.userError "crossed grouped evaluator route")
   (traversal c).runOnce fun token => do
     let sawUnreachable ← IO.mkRef false
-    let reconcile (ordinary : IO Bool) := Reconciliation.run {
-      discover := discoverWith l g.scope g.placement original target token mkRender
-      ordinary
-      selected := fun d => ticket l true d.receipt
-      active := Discovery.canSelect
-      accept := selectGroup l render replacement
-      repair := fun d => do
-        discard <| Selection.repairGroup l render d.intent target replacement.claimant mkRender
-        if c.autoSettle then
+    let afterDelivery {b : Bool} : Reconciliation.FollowUp Discovery b → IO Unit := fun
+        | .settle =>
           discard <| Settlement.settleSuccessorGroup l render g.scope g.placement
             (original := original) (target := target) replacement decode quiescent token mkRender
             groupBudget groupService
-        else
+        | .mirror d => do
           -- Repairing delivery is not permission to settle an evaluator. Only
           -- mirror holds already changed by a separate settlement operation.
           let cfg := l.evaluator.config
           let view ← ResourceReservedPostgres.Decision.read l.tx cfg.pin cfg.pool cfg.limits d.receipt.successor
           if let .terminal 1 _ := view.entry then
-            Reconcile.syncGroupBudget l groupBudget groupService }
-    -- Rediscover at most once. A winner without a matching transfer is not an
-    -- ordinary request and must never re-enter admission or local settlement.
-    let late := reconcile (throw (IO.userError "missing grouped successor transfer"))
-    let runReconcile := reconcile <| Reconcile.visitGroupUsing l render g.scope token g.placement source
-      (originals l source decode quiescent (some sawUnreachable)) (some late) mkRender groupBudget groupService
+            Reconcile.syncGroupBudget l groupBudget groupService
+    let actions : Reconciliation.Ops IO Discovery c.autoSettle := {
+      discover := discoverWith l g.scope g.placement original target token mkRender
+      selected := fun d => ticket l true d.receipt
+      active := Discovery.canSelect
+      accept := selectGroup l render replacement
+      repair := fun d => discard <| Selection.repairGroup l render d.intent target replacement.claimant mkRender
+      afterDelivery := afterDelivery }
+    let runReconcile := Reconciliation.poll actions <| Reconcile.visitOriginal l render g.scope token g.placement source
+      (originals l source decode quiescent sawUnreachable) mkRender groupBudget groupService
     if !c.autoRoute then runReconcile
     else try runReconcile catch originalErr =>
       let unreachable := isOriginalUnreachable originalErr || (← sawUnreachable.get)

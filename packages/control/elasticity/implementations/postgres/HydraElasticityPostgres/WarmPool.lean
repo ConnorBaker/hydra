@@ -10,6 +10,7 @@ public import HydraWorker.NamedAuthority
 import HydraWorker.ReservationScope.Core
 import HydraWorkerRecovery.WorkerInstance
 public import HydraFoundation.Distinct
+public import Std.Data.ExtTreeSet.Basic
 import Std.Sync.Mutex
 
 /-!
@@ -53,6 +54,8 @@ public def Config.route (c : Config) (claimant : UInt64) : Agent.NamedAuthority.
 deployment scope, and canonical claimant roster. -/
 public structure Fleet where
   private mk ::
+  /-- Local gate membership and progress, derived alongside the SQL roster. -/
+  members : Std.ExtTreeSet UInt64
   /-- Canonical PostgreSQL `ARRAY[...]::numeric[]` literal for the sorted roster. -/
   roster : String
   /-- Validated `pg_catalog.decode(..., 'hex')` literal for the 32-byte wire history. -/
@@ -87,21 +90,20 @@ roster, rejecting empty inputs, duplicates, and overlaps. -/
       | .error _ => .error "claimant additions overlap existing roster"
       | .ok merged => .ok merged.claimants
 
-private def rosterSql (roster : CanonicalRoster) : String :=
-  let items := String.intercalate "," (roster.claimants.toList.map toString)
-  s!"ARRAY[{items}]::numeric[]"
-
 private def checkClaimant (c : Config) (claimant : UInt64)
     (msg : String := "worker outside configured fleet") : IO Unit := do
   unless c.claimants.contains claimant do throw (IO.userError msg)
 
 private def fleet (c : Config) : IO Fleet := do
-  let invalid := fun _ => "invalid PostgreSQL warm pool identity, scope or roster"
-  let wireHex ← IO.ofExcept ((PgHex.parse c.wireHistory (some 32)).mapError invalid)
-  let scopeHex ← IO.ofExcept ((PgHex.parse c.scope (some 32)).mapError invalid)
-  let roster ← IO.ofExcept ((CanonicalRoster.ofArray c.claimants).mapError invalid)
+  let invalid := "invalid PostgreSQL warm pool identity, scope or roster"
+  let wireHex ← IO.ofExcept ((PgHex.parse c.wireHistory (some 32)).mapError fun _ => invalid)
+  let scopeHex ← IO.ofExcept ((PgHex.parse c.scope (some 32)).mapError fun _ => invalid)
+  let members := Std.ExtTreeSet.ofArray c.claimants
+  unless !members.isEmpty && members.size == c.claimants.size do throw (IO.userError invalid)
+  let items := String.intercalate "," (members.toList.map toString)
   return {
-    roster := rosterSql roster
+    members
+    roster := s!"ARRAY[{items}]::numeric[]"
     wireHistory := wireHex.sqlBytea
     scope := scopeHex.sqlBytea
   }
@@ -216,7 +218,7 @@ confers permission to launch or authenticates the caller. -/
 public def observeRoute (tx : Transaction) (c : Config) (claimant : UInt64)
     (submitted : Agent.NamedAuthority.Route) : IO (Option Agent.WorkerInstance) := do
   let b ← bind c
-  unless c.claimants.contains claimant && submitted == ⟨c.wireHistory, c.scope, claimant⟩ do
+  unless b.members.contains claimant && submitted == c.route claimant do
     throw (IO.userError "unexpected warm worker route")
   readInstance tx b claimant
 
@@ -232,17 +234,19 @@ private def demandColumns :=
   s!"{held "w.claimant"}::text || ':' || {instanceBytes} || ':' || {grantCount}"
 
 -- Construct a local handle only after the writer confirms the exact epoch.
-private def scalerAt (tx : Transaction) (c : Config) (b : Binding) (epoch : Nat)
+private def scalerAt (tx : Transaction) (b : Binding) (epoch : Nat)
     (activationGuard : UInt64 → Agent.WorkerInstance → String)
     (onTurn : Option (UInt64 → IO Unit) := none) : IO Scaler := do
   -- Hold the lock through reply validation. A waiting lane must see a
   -- disabled ledger before it can submit another command in this epoch.
   let usable ← Std.Mutex.new true
+  let checkMember (who : UInt64) : IO Unit := do
+    unless b.members.contains who do throw (IO.userError "worker outside configured fleet")
   let checkEnabled (msg : String) : Std.AtomicT Bool IO Unit := do
     unless ← get do throw (IO.userError msg)
   let run := fun (who : UInt64) (mutating : Bool) (sql : String) => show IO String from usable.atomically do
     checkEnabled "uncertain warm gate write, replace the scaler"
-    checkClaimant c who
+    checkMember who
     if mutating then set false
     let result ← tx (guardFleet b (some epoch) ++ sql) false
     if mutating then
@@ -270,29 +274,24 @@ private def scalerAt (tx : Transaction) (c : Config) (b : Binding) (epoch : Nat)
     | none => fun _ => pure ()
     | some record => fun who => usable.atomically do
       checkEnabled "disabled warm scaler"
-      checkClaimant c who
+      checkMember who
       set false
       record who
       set true
   return ⟨epoch, ledger, checkUsable, completed⟩
 
-private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
+private def enrollWithEpoch (tx : Transaction) (b : Binding)
     (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO Scaler := do
   let prior ← Sql.parseNatIO "missing warm scaler epoch"
     (← tx (guardFleet b none ++ "SELECT epoch FROM hydra_resource_reserved.warm_fleet") false)
   let answer ← tx (guardFleet b (some prior) ++
     "UPDATE hydra_resource_reserved.warm_fleet SET epoch = epoch + 1 RETURNING epoch") false
   unless answer.toNat? == some (prior + 1) do throw (IO.userError "unconfirmed warm scaler epoch")
-  scalerAt tx c b (prior + 1) activationGuard
-
-private def enroll (tx : Transaction) (c : Config) (b : Binding)
-    (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO Ledger :=
-  (·.ledger) <$> enrollWithEpoch tx c b activationGuard
+  scalerAt tx b (prior + 1) activationGuard
 
 /-- Acquire the next epoch without resetting any admitted instance.
 An enrollment delayed past another successful acquisition fails. -/
 public def openLedger (tx : Transaction) (c : Config) : IO Ledger := do
-  let b ← bind c
-  enroll tx c b
+  return (← enrollWithEpoch tx (← bind c)).ledger
 
 end Hydra.Controller.WarmPool.Postgres
