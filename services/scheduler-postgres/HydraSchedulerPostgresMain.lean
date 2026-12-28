@@ -11,7 +11,7 @@ open Hydra.Controller.SchedulerPostgresHost.GroupFleet
 private def usage :=
   "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | " ++
   "schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | " ++
-  "inspect-assignment-managed-warm-group CONFIG TRIGGER_ID | " ++
+  "inspect-assignment-managed-warm-group CONFIG TRIGGER_ID [--single-selection] | " ++
   "replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] [--require-replacement] | " ++
   "replan-quiesced-managed-warm-group CONFIG TRIGGER_ID CLAIMANT FALLBACK_CLAIMANT | " ++
   "replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] [--host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW] | " ++
@@ -25,14 +25,10 @@ private def usage :=
   "reconcile-managed-host CONFIG VERSION --once | (transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
 
 private def parseClaimant (label text : String) : Except String UInt64 :=
-  match Cli.ParseableType.parse? (τ := UInt64) text with
-  | some value => .ok value
-  | none => .error s!"invalid {label} claimant"
+  (Cli.ParseableType.parse? (τ := UInt64) text).elim (.error s!"invalid {label} claimant") Except.ok
 
 private def parseStrictNat (label text : String) : Except String Nat :=
-  match Hydra.ServiceCli.parseCanonicalNat? text with
-  | some n => .ok n
-  | none => .error s!"invalid {label}"
+  (Hydra.ServiceCli.parseCanonicalNat? text).elim (.error s!"invalid {label}") Except.ok
 
 private def parseLostTail : List String → Except String (Option Hydra.Agent.TerminationEvidence.Spec × Option UInt64)
   | [] => .ok (none, none)
@@ -93,6 +89,7 @@ private def parseArgs : List String → Except String SchedulerPostgresCommand
     | "schedule-managed-warm", file :: tail => (.scheduleWarm psql nix nixStore file ·) <$> optOnce tail
     | "execute-realizations", [file, "--once"] => .ok (.executeRealizations psql nix nixStore file)
     | "inspect-assignment-managed-warm-group", [file, t] => .ok (.inspectAssignment psql file t)
+    | "inspect-assignment-managed-warm-group", [file, t, "--single-selection"] => .ok (.inspectSingleAssignment psql file t)
     | "replan-unused-managed-warm-group", file :: t :: c :: tail => do
       let target ← parseClaimant "target" c
       match tail with

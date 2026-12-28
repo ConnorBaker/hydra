@@ -183,6 +183,8 @@ For managed evaluation on two systemd hosts, use `examples/evaluator-managed.yam
 
 Set `namedAuthority.warmPool` on each worker and `warmPool` on each authority listener. The chart requires explicit `workers[].config.namedAuthority.trustDirectSuccess`. The walkthrough overrides the example with `false`. Enable only if success covers all charged descendants and delegated builds. Select a {ref "headless-admission-deployment"}[CI entry point] separately.
 
+For grouped managed Pods, `deploy/helm/hydra/examples/managed-warm-publication.yaml` opts into signed private cache publication. Verify the saved bootstrap render against the approved placement plan and setup receipt with `deploy/helm/verify-workers.py`. Create only missing objects; the scaler owns live replicas. Pin actual Deployment UIDs separately and test cold recovery using a read-only cache identity.
+
 ### Run two Helm gateways with one fixed managed host
 
 The fixed-host profile (`examples/managed-warm-helm/README.md`) uses `backend.yaml` for the external builder Service and `gateways.yaml` for two gateway Pods behind one Service. Provision managed Iets separately. One Linux host runs the systemd worker. The operator sets its desired state to `running` or `stopped`. This profile does not scale worker Pods.

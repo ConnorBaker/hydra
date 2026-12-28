@@ -504,9 +504,12 @@ public def Config.groupedSchema (style : RefusalStyle)
     base *> canonCheck *> budgetCheck
 
 public def History.open (h : History) (psql : System.FilePath) (scopes : Array String)
-    (mode : ResourceReservedPostgres.Mode) : IO ScheduledObservation.History := do
-  let source := (h.registry.connection psql).transaction
-  let ledger := (h.ledger.connection psql).transaction
+    (mode : ResourceReservedPostgres.Mode) (inspection := false) : IO ScheduledObservation.History := do
+  let client (target : ServiceTarget) :=
+    let svc := target.connection psql
+    if inspection then svc.observation.asTransaction "assignment inspection" else svc.transaction
+  let source := client h.registry
+  let ledger := client h.ledger
   let limits := h.resourceLimits.qsort (fun a b => a.name < b.name)
   let window : ResourceReservedPostgres.HeldPage.Window := ⟨h.ledgerHistory, h.pool, limits, 0, 0, mode⟩
   let verify := do

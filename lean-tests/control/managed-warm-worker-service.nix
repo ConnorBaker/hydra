@@ -246,6 +246,8 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
     ${timeout} --kill-after=5s 20s ${postgres}/bin/pg_ctl -w -l "$root/postgres.log" start
   }
+  PATH=${postgres}/bin:$PATH ${timeout} --kill-after=5s 90s \
+    ${pkgs.python3}/bin/python3 ${./FleetObserver.py} ${../../deploy/postgres}/fleet-observer.sql
   startWarmCluster "$TMPDIR"
   for role in plain protected; do
     ${postgres}/bin/createdb "$role"
@@ -419,6 +421,8 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe adviser} \
       ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
       "$TMPDIR/group-cold" ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
+  ${timeout} --kill-after=5s 120s ${pkgs.python3}/bin/python3 ${./InspectionGuards.py} \
+    "$pg/psql" ${pkgs.lib.getExe scheduler} "$TMPDIR/group-cold"
   for name in source_a ledger_a source_b ledger_b managed journal; do
     "$pg/createdb" "group-shared-$name"
     printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=group-shared-%s\n' \
@@ -430,6 +434,10 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe adviser} \
       ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
       "$TMPDIR/group-shared" ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
+  ${timeout} --kill-after=5s 120s ${pkgs.python3}/bin/python3 ${./FleetSnapshot.py} \
+    "$pg" ${pkgs.lib.getExe setup} ${pkgs.lib.getExe reconciler} \
+    ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} \
+    ${../../deploy/postgres}/fleet-observer.sql "$TMPDIR/group-shared"
   ${timeout} --kill-after=5s 120s \
     ${lean} -DwarningAsError=true --run ${./ManagedWarmRefresh.lean} group \
       "$pg/psql" ${pkgs.lib.getExe scheduler} "$TMPDIR/group/receipt.json"

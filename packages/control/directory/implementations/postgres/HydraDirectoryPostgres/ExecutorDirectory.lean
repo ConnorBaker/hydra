@@ -140,11 +140,11 @@ private def invalid := IO.userError "invalid executor directory row"
 private def text (encoded : String) : IO String :=
   Hydra.Sql.decodeTextBlobIO "invalid executor directory row" encoded
 
-private def read (execute : Transaction) (id : Identity) (verify : String) : IO (Snapshot Address) := do
-  let rows ← execute (verify ++ "
-    SELECT concat_ws(':', claimant, encode(journal,'hex'), revision,
-      COALESCE(encode(worker,'hex'), ''), COALESCE(encode(host,'hex'), ''),
-      COALESCE(port,0), draining::int) FROM hydra_executor_directory.roles;") false
+/-- Lossless representation shared by the locked provider and the bounded observer. -/
+public def encodedRow := "concat_ws(':', claimant, encode(journal,'hex'), revision,
+  COALESCE(encode(worker,'hex'), ''), COALESCE(encode(host,'hex'), ''), COALESCE(port,0), draining::int)"
+
+public def decodeRows (id : Identity) (rows : String) : IO (Snapshot Address) := do
   if rows.isEmpty then return .empty id
   let mut entries : Std.ExtTreeMap Role (PosVersioned Address) := ∅
   for row in rows.splitOn "\n" do
@@ -176,7 +176,7 @@ public def openWith (execute : Transaction) (id : Identity) : IO (Provider Addre
   let verify ← checkPin id
   unless (← execute verify false).isEmpty do throw (IO.userError "unexpected directory pin result")
   return {
-    read := read execute id verify
+    read := do decodeRows id (← execute (verify ++ s!"SELECT {encodedRow} FROM hydra_executor_directory.roles;") false)
     update := fun wanted role revision change =>
       if wanted = id then write execute verify role revision change else pure false }
 

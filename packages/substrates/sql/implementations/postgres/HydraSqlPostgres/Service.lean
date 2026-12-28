@@ -83,15 +83,14 @@ public def Service.client (service : Service) : IO IO.Process.SpawnArgs := do
     inheritEnv := false
   }
 
-/-- Supply one fixed-writer transaction runner for trusted adapter SQL. Uses
-the persistent `libpq` C-FFI pool for stock `psql`, and falls back to spawning
-custom client wrappers (or when `HYDRA_SQL_DISABLE_FFI` is set). -/
-public def Service.transaction (service : Service) : Postgres.Transaction := fun command readOnly => do
+private def runTransaction (service : Service) (repeatable : Bool) : Postgres.Transaction := fun sql ro => do
   service.validate
-  if ← useFfiClient service.psql then
-    Hydra.Sql.PostgresFfi.Pool.pooledTransaction service.serviceFile service.name false command readOnly
-  else
-    Postgres.transactionOn (← service.client) command readOnly
+  if ← useFfiClient service.psql then Hydra.Sql.PostgresFfi.Pool.pooledTransaction service.serviceFile service.name repeatable sql ro
+  else if repeatable then Postgres.transactionOnRepeatableRead (← service.client) sql ro
+  else Postgres.transactionOn (← service.client) sql ro
+
+/-- Fixed service, using libpq for stock psql and the configured client otherwise. -/
+public def Service.transaction (service : Service) := runTransaction service false
 
 /-- Supply a capability-typed read-only transaction handle for `service`. -/
 public def Service.readTx (service : Service) : Hydra.Sql.ReadOnlyTx :=
@@ -106,13 +105,15 @@ public def Service.writeTx (service : Service) : Hydra.Sql.WriteTx :=
 snapshot without read-tear. Uses the persistent `libpq` C-FFI pool for stock
 `psql`, and falls back to spawning custom client wrappers (or when
 `HYDRA_SQL_DISABLE_FFI` is set). -/
-public def Service.repeatableReadTransaction (service : Service) : Postgres.Transaction :=
-  fun command readOnly => do
-    service.validate
-    if ← useFfiClient service.psql then
-      Hydra.Sql.PostgresFfi.Pool.pooledTransaction service.serviceFile service.name true command readOnly
-    else
-      Postgres.transactionOnRepeatableRead (← service.client) command readOnly
+public def Service.repeatableReadTransaction (service : Service) := runTransaction service true
+
+/-- An operational observation must not silently see filtered or replica rows.
+The statement budget applies to both the psql and libpq clients. -/
+public def Service.observation (service : Service) : Hydra.Sql.ReadOnlyTx :=
+  .ofReader fun sql => service.repeatableReadTransaction ("SET LOCAL statement_timeout = 10000;
+    SET LOCAL row_security = off;
+    DO $observer$ BEGIN IF pg_is_in_recovery() OR current_setting('transaction_read_only') <> 'on'
+      THEN RAISE EXCEPTION 'expected read-only primary observation'; END IF; END $observer$; " ++ sql) true
 
 /-- Supply a fixed-writer transaction runner that guards every query with
 `primaryWriteGuard` so replica or read-only sessions fail cleanly. -/

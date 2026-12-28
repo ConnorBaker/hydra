@@ -18,5 +18,5 @@ runCommand "hydra-helm-chart"
   ''
     export HOME="$TMPDIR"
     test ! -e ${fixture}/README.md
-    python3 ${./check.py} ${chart} "$out" --fixture ${fixture}
+    python3 ${./check.py} --verify-workers ${../../deploy/helm/verify-workers.py} ${chart} "$out" --fixture ${fixture}
   ''

@@ -117,7 +117,7 @@ Minimal configuration (omitted `drainRequested` defaults to `false`, `quietMs` t
 * * Command
   * Purpose
 * * `hydra-scheduler-postgres inspect-managed-host-group CONFIG`
-  * Read-only view of host-group members, gates, and active epoch.
+  * The `demand` object reads selected bindings, all nonterminal generations (including missing reservations), held charges, pulse and the directory in one primary statement. It refuses more than 4096 routes, including withdrawn or unconfigured rows. Without the bindings table, `demand` is null. Member gates and live probes are separate observations.
 * * `hydra-scheduler-postgres register-managed-host-group CONFIG CLAIMANT INVOCATION [--no-advertise] [--once]`
   * Register a host-group member claimant and optional route advertisement.
 * * `hydra-scheduler-postgres activate-managed-host-group CONFIG (--binding BINDING_FILE | CLAIMANT INVOCATION HOST PORT GENERATION DIRECTORY_REVISION ACTIVATION_TOKEN) [--once]`
@@ -126,8 +126,8 @@ Minimal configuration (omitted `drainRequested` defaults to `false`, `quietMs` t
   * Request draining of a host-group member claimant without closing held slots.
 * * `hydra-scheduler-postgres recover-prejoin-managed-host CONFIG CLAIMANT (--host-termination PROVIDER INSTANCE PROOF | --never-admitted) [FALLBACK_CLAIMANT]`
   * Recover a pre-join host-group member using termination proof or never-admitted evidence.
-* * `hydra-scheduler-postgres inspect-assignment-managed-warm-group CONFIG TRIGGER_ID`
-  * Inspect the active warm-group assignment and grant lineage for a trigger.
+* * `hydra-scheduler-postgres inspect-assignment-managed-warm-group CONFIG TRIGGER_ID [--single-selection]`
+  * Inspect the active assignment for a registered trigger. Use `--single-selection` only for a dedicated registry with one trigger across scopes, one binding for its invocation and only generation zero. Strict mode brackets the assignment with the exact registration, refuses ambiguity without a fallback, and does not authorize a later write.
 * * `hydra-scheduler-postgres replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] [--require-replacement]`
   * Replan an unused warm-group assignment onto an eligible claimant.
 * * `hydra-scheduler-postgres replan-quiesced-managed-warm-group CONFIG TRIGGER_ID CLAIMANT FALLBACK_CLAIMANT`

@@ -56,9 +56,7 @@ public instance : ToJson HostMember where
     , ("port", toJson m.port)
     , ("timeoutMs", toJson m.timeoutMs)
     , ("drainRequested", toJson m.drainRequested)
-    ] ++ match m.expectedWorker with
-      | none => []
-      | some w => [("expectedWorker", Json.str w.text)]
+    ] ++ Json.opt "expectedWorker" m.expectedWorker
 
 /-- Deployment configuration for an elected multi-host warm pool controller. -/
 public structure GroupHostConfig where
@@ -78,16 +76,11 @@ public structure GroupHostConfig where
 public def decodeIndexedMembers (json : Json) : Hydra.Config.Validate String (Array HostMember) :=
   match json.getArr? with
   | .error err => .fail err
-  | .ok items =>
-    Id.run do
-      let mut acc : Hydra.Config.Validate String (Array HostMember) :=
-        .ok (Array.emptyWithCapacity items.size)
-      for h : i in [:items.size] do
-        let decoded : Hydra.Config.Validate String HostMember := match items[i].getObj? with
-          | .error err => .fail err
-          | .ok obj => (Hydra.Config.HasSchemaObj.schemaObj (α := HostMember)).checkObj obj
-        acc := Array.push <$> acc <*> decoded.mapErrors fun err => s!"members[{i}]: {err}"
-      return acc
+  | .ok items => Hydra.Config.Validate.traverse (fun (item, i) =>
+      let decoded := match Json.getObj? item with
+        | .error err => Hydra.Config.Validate.fail err
+        | .ok obj => (Hydra.Config.HasSchemaObj.schemaObj (α := HostMember)).checkObj obj
+      decoded.mapErrors fun err => s!"members[{i}]: {err}") items.zipIdx
 
 public instance : FromJson GroupHostConfig where
   fromJson? json :=
@@ -180,19 +173,8 @@ private def directoryMatchesEntry
     (entry : Option (ExecutorDirectory.Entry ExecutorDirectory.Address))
     (admitted : Option WorkerInstance)
     (address : ExecutorDirectory.Address) : Bool :=
-  match entry, admitted with
-  | some e, some a => !e.draining && e.route == address && e.worker == a
-  | _, _ => false
+  entry.any fun e => !e.draining && e.route == address && some e.worker == admitted
 
-private def directoryRefreshable
-    (revision : Nat)
-    (entry : Option (ExecutorDirectory.Entry ExecutorDirectory.Address))
-    (address : ExecutorDirectory.Address) : Bool :=
-  ExecutorDirectory.Entry.refreshableAt revision entry address
-
-private def optWorkerJson : Option WorkerInstance → Json
-  | some w => Json.str w.text
-  | none => Json.null
 
 private def memberEndpoint (m : HostMember) : Hydra.Transport.Grpc.Endpoint :=
   ⟨m.host, m.port.toUInt16, m.timeoutMs.getD 5000⟩
@@ -211,24 +193,16 @@ private def memberErrorJson (m : HostMember) (errClass msg : String) : Json :=
 private def probeMember
     (endpoint : Hydra.Transport.Grpc.Endpoint)
     (route : Hydra.Agent.NamedAuthority.Route)
-    (expectedWorker : Option WorkerInstance)
-    (admitted : Option WorkerInstance)
-    (directoryWorker : Option WorkerInstance) : IO (Option WorkerInstance × Bool) := do
+    (expectedWorker admitted directoryWorker : Option WorkerInstance) :
+    IO (Option WorkerInstance × Bool) := do
   -- Check basic reachability once first so an offline peer incurs at most one timeout.
-  let routeReachable ← Hydra.Agent.Grpc.RouteCheck.client endpoint route
-  unless routeReachable do
-    return (none, false)
-  if let some expected := expectedWorker then
-    if ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route expected then
-      return (some expected, true)
-    return (none, true)
-  if let some a := admitted then
-    if ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route a then
-      return (some a, true)
-  if let some w := directoryWorker then
-    if some w != admitted then
-      if ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route w then
-        return (some w, true)
+  unless ← Hydra.Agent.Grpc.RouteCheck.client endpoint route do return (none, false)
+  let candidates := match expectedWorker with
+    | some expected => [expected]
+    | none => (admitted.toList ++ directoryWorker.toList).eraseDups
+  for actor in candidates do
+    if ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route actor then
+      return (some actor, true)
   return (none, true)
 
 private def classifyGateError (attemptedGateWrite : Bool) (err : IO.Error) : String :=
@@ -252,16 +226,16 @@ private def memberFields (allowReopen allowDrain : Bool) (m : HostMember) (deman
   , ("host", toJson m.host)
   , ("port", toJson m.port)
   , ("drainRequested", toJson m.drainRequested)
-  , ("expectedWorker", optWorkerJson m.expectedWorker)
+  , ("expectedWorker", toJson m.expectedWorker)
   , ("held", toJson demand.charged)
   , ("generation", toJson demand.generation)
-  , ("admitted", optWorkerJson demand.admitted)
-  , ("live", optWorkerJson live)
+  , ("admitted", toJson demand.admitted)
+  , ("live", toJson live)
   , ("routeReachable", toJson routeReachable)
   , ("directoryRevision", toJson revision)
-  , ("directoryWorker", optWorkerJson (entry.map (·.worker)))
-  , ("directoryHost", match entry with | some e => Json.str e.route.host | none => Json.null)
-  , ("directoryPort", match entry with | some e => toJson e.route.port | none => Json.null)
+  , ("directoryWorker", toJson (entry.map (·.worker)))
+  , ("directoryHost", toJson (entry.map (·.route.host)))
+  , ("directoryPort", toJson (entry.map (·.route.port)))
   , ("directoryDraining", toJson (entry.map (·.draining) |>.getD false))
   , ("directoryMatches", toJson directoryMatches)
   , ("readyForLaunch", toJson reasons.isEmpty)
@@ -269,31 +243,46 @@ private def memberFields (allowReopen allowDrain : Bool) (m : HostMember) (deman
   , ("action", toJson action.label)
   ] ++ actFields
 
-private def readDemandSnapshotRo (tx : Hydra.Sql.ReadOnlyTx) : IO (Option Json × Option Nat) := do
-  let pulseStr ← tx.query "SELECT COALESCE((SELECT pulse::text FROM hydra_resource_reserved.warm_fleet WHERE singleton), '')"
-  let pulse := pulseStr.toNat?
-  let hasBindings ← tx.query "SELECT to_regclass('hydra_realization_registration.bindings') IS NOT NULL"
-  if hasBindings != "t" then
-    return (none, pulse)
-  let raw ← tx.query "SELECT json_build_object(
-    'selected', (SELECT count(*) FROM hydra_realization_registration.bindings),
-    'pending', (SELECT count(*) FROM hydra_realization_registration.bindings b
-      LEFT JOIN hydra_resource_reserved.recoverable_requests r
-        ON r.request_id = b.request_id AND r.generation = 0
-      WHERE r.state IS NULL OR r.state NOT IN ('succeeded','failed','cancelled')),
-    'unreserved', (SELECT count(*) FROM hydra_realization_registration.bindings b
-      LEFT JOIN hydra_resource_reserved.recoverable_requests r
-        ON r.request_id = b.request_id AND r.generation = 0
-      WHERE r.state IS NULL OR r.state = 'unknown'),
-    'charged', (SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held),
-    'singleStatementSnapshot', true)::text"
-  let parsed ← IO.ofExcept (Json.parse raw)
-  return (some parsed, pulse)
+-- Bound the whole ledger directory, not just configured members. An extra row
+-- detects overflow; never report a prefix as the complete capacity observation.
+private def routeLimit : Nat := 4096
 
-private structure PreProbe where
+private def readDemandSnapshotRo (tx : Hydra.Sql.ReadOnlyTx) (fleet : WarmPool.Postgres.Config) :
+    IO (ExecutorDirectory.Snapshot ExecutorDirectory.Address × Json × Json) := do
+  let hasBindings ← Hydra.Sql.parseBoolIO "t" "f" "invalid bindings presence" (← tx.query
+    "SELECT to_regclass('hydra_realization_registration.bindings') IS NOT NULL")
+  let b ← WarmPool.Postgres.bind fleet .managedWarm
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  let pin ← IO.ofExcept (ExecutorDirectory.Postgres.pinMatchSql id)
+  let counts := if !hasBindings then "NULL" else "(SELECT json_build_object(
+      'selected', (SELECT count(*) FROM hydra_realization_registration.bindings),
+      'pending', count(*) FILTER (WHERE r.state IS NULL OR r.state NOT IN ('succeeded','failed','cancelled')),
+      'unreserved', count(*) FILTER (WHERE r.state IS NULL OR r.state = 'unknown'),
+      'charged', (SELECT count(*) FROM hydra_resource_reserved.slot_grants WHERE held),
+      'singleStatementSnapshot', true)
+    FROM hydra_realization_registration.bindings b
+    LEFT JOIN hydra_resource_reserved.recoverable_requests r USING (request_id))"
+  let raw ← tx.query s!"SELECT json_build_array(f.pulse, {counts}, ARRAY(
+        SELECT {ExecutorDirectory.Postgres.encodedRow} FROM hydra_executor_directory.roles LIMIT {routeLimit + 1}))
+    FROM hydra_resource_reserved.pool p JOIN hydra_resource_reserved.warm_fleet f USING (singleton, lineage, binding)
+    WHERE {b.poolMatch} AND {WarmPool.Postgres.fleetMatch b.toFleet}
+      AND EXISTS (SELECT 1 FROM hydra_executor_directory.pin WHERE {pin})"
+  if raw.isEmpty then throw (IO.userError "missing or changed warm fleet or directory pin")
+  let .arr #[pulse, demand, rows] ← IO.ofExcept (Json.parse raw) | throw (IO.userError "missing directory")
+  let encoded : List String ← IO.ofExcept (fromJson? rows)
+  if encoded.length > routeLimit then throw (IO.userError s!"executor directory exceeds {routeLimit} routes")
+  let snapshot ← ExecutorDirectory.Postgres.decodeRows id (String.intercalate "\n" encoded)
+  let stamp ← IO.ofExcept pulse.getNat?
+  if !hasBindings then return (snapshot, .null, pulse)
+  let routes := snapshot.entries.toList.map fun (role, value) =>
+    let key := #[toJson role.toProd.1, toJson (toString value.revision.val)]
+    Json.arr (key ++ match value.entry with
+      | none => #[Json.null, Json.null, Json.null, toJson false]
+      | some e => #[toJson e.worker, toJson e.route.host, toJson e.route.port, toJson e.draining])
+  return (snapshot, (demand.setObjVal! "routes" (toJson routes)).setObjVal! "pulse" (toJson stamp), pulse)
+
+private structure PreProbe extends demand : WarmPool.Demand where
   member : HostMember
-  admitted : Option WorkerInstance
-  generation : Nat
   revision : Nat
   result : Except IO.Error (Option WorkerInstance × Bool)
 
@@ -302,9 +291,7 @@ private def collectProbes (cfg : GroupHostConfig) (fleet : WarmPool.Postgres.Con
     (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address) :
     IO (Array PreProbe) := do
   let sortedMembers := cfg.members.qsort (fun a b => a.claimant < b.claimant)
-  let mut tasks : Array (HostMember × Option WorkerInstance × Nat × Nat ×
-      Task (Except IO.Error (Option WorkerInstance × Bool))) := #[]
-  for m in sortedMembers do
+  let tasks ← sortedMembers.mapM fun m => do
     let some (_, _, demand) := observations.find? (fun obs => obs.1 == m.claimant)
       | throw (IO.userError s!"missing warm pool observation for claimant {m.claimant}")
     let role := ExecutorDirectory.Role.realization m.claimant
@@ -313,30 +300,28 @@ private def collectProbes (cfg : GroupHostConfig) (fleet : WarmPool.Postgres.Con
     let task ← IO.asTask (prio := .dedicated) <|
       probeMember (memberEndpoint m) (fleet.route m.claimant)
         m.expectedWorker demand.admitted (entry.map (·.worker))
-    tasks := tasks.push (m, demand.admitted, demand.generation, revision, task)
-  tasks.mapM fun (m, adm, gen, rev, t) => return ⟨m, adm, gen, rev, ← IO.wait t⟩
+    return (m, demand, revision, task)
+  tasks.mapM fun (member, demand, revision, task) => do
+    let result ← IO.wait task
+    return { member, demand, revision, result }
 
-/-- Read-only inspection of the managed warm fleet, directory snapshot,
-single-statement demand counts (including unreserved selected requests), and
-worker `RouteCheck` probes without writing PostgreSQL or advancing the epoch. -/
+/-- Only `demand` (including its pulse and up to 4096 complete directory rows)
+is a single statement. Without bindings `demand` is null. Gate observations
+and live `RouteCheck` probes are separate reads.
+Inspection neither writes PostgreSQL nor advances the epoch. -/
 public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Json := do
   IO.ofExcept cfg.validate
   let svc := cfg.postgres.connection psql
-  let tx := svc.transaction
-  let roTx := svc.readTx
+  let roTx := svc.observation
   let fleet := cfg.toWarmFleet
   let hasBarrier ← checkBarrierCompatRo roTx cfg.workerActivationBarrier
   let actRows ← if hasBarrier then readActivationRowsRo roTx cfg.claimants else pure {}
-  let observations ← WarmPool.Postgres.Managed.inspect tx fleet
-  let directory ← openDirectory tx cfg
-  let snapshot ← directory.read
-  let (demandJson, pulse) ← readDemandSnapshotRo roTx
+  let observations ← WarmPool.Postgres.Managed.inspect (roTx.asTransaction "host inspection") fleet
+  let (snapshot, demandJson, pulse) ← readDemandSnapshotRo roTx fleet
   let preProbes ← collectProbes cfg fleet observations snapshot
-  let mut memberReports : Array Json := #[]
-  for pre in preProbes do
+  let memberReports ← preProbes.mapM fun pre => do
     let m := pre.member
-    let some (_, _, demand) := observations.find? (fun obs => obs.1 == m.claimant)
-      | throw (IO.userError s!"missing warm pool observation for claimant {m.claimant}")
+    let demand := pre.demand
     let (live, routeReachable) ← IO.ofExcept pre.result
     let role := ExecutorDirectory.Role.realization m.claimant
     let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
@@ -344,15 +329,15 @@ public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Js
     let directoryMatches := directoryMatchesEntry entry demand.admitted address
     let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested
       demand.admitted demand.charged live directoryMatches
-    memberReports := memberReports.push (Json.mkObj
-      (memberFields cfg.allowReopen cfg.allowDrain m demand live routeReachable pre.revision entry address directoryMatches action hasBarrier actRows[m.claimant]? (some fleet)))
+    return Json.mkObj (memberFields cfg.allowReopen cfg.allowDrain m demand live routeReachable
+      pre.revision entry address directoryMatches action hasBarrier actRows[m.claimant]? (some fleet))
   let observedEpoch := observations[0]? |>.map (·.2.1)
   return Json.mkObj
     ([ ("status", Json.str "ok"), ("mode", Json.str "inspect") ] ++ fleetMeta cfg ++
     (if hasBarrier then [("workerActivationBarrier", toJson true)] else []) ++
     [ ("wireHistory", Json.str cfg.wireHistory), ("scope", Json.str cfg.scope)
-    , ("epoch", observedEpoch.elim Json.null toJson), ("pulse", pulse.elim Json.null toJson)
-    , ("demand", demandJson.getD Json.null), ("members", Json.arr memberReports) ])
+    , ("epoch", observedEpoch.elim Json.null toJson), ("pulse", pulse)
+    , ("demand", demandJson), ("members", Json.arr memberReports) ])
 
 /-- Apply member reconciliation decisions using pre-fetched `RouteCheck` probe
 results so zero worker network RPCs execute while holding the scaler election. -/
@@ -399,7 +384,7 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
       | .advertise =>
         let some actor := demand.admitted
           | throw (IO.userError "cannot advertise without an admitted worker instance")
-        if directoryRefreshable revision entry address then
+        if ExecutorDirectory.Entry.refreshableAt revision entry address then
           attemptedWrite := true
           let refreshed ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address
           if !attemptedGateWrite then attemptedWrite := false
@@ -415,7 +400,7 @@ private def reconcileGroupWithProbes (tx : Hydra.Sql.Postgres.Transaction) (cfg 
         if demand.admitted != some actor &&
             (demand.admitted != pre.admitted || demand.generation != pre.generation || revision != pre.revision) then
           throw (IO.userError "member admission or directory state changed during election")
-        if entry.all (·.worker != actor) && !directoryRefreshable revision entry address then
+        if entry.all (·.worker != actor) && !ExecutorDirectory.Entry.refreshableAt revision entry address then
           throw (IO.userError "executor directory role is draining or bound to a different route")
         attemptedGateWrite := true
         attemptedWrite := true
@@ -558,8 +543,8 @@ public def drainGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
     , ("elected", toJson true), ("epoch", toJson scaler.epoch) ] ++ fleetMeta cfg ++
     [ ("claimant", toJson claimant), ("closed", toJson closed)
     , ("alreadyClosed", toJson demand.admitted.isNone), ("held", toJson postDemand.charged)
-    , ("generation", toJson postDemand.generation), ("admitted", optWorkerJson postDemand.admitted)
-    , ("directoryRevision", toJson revision), ("directoryWorker", optWorkerJson (entry.map (·.worker))) ])
+    , ("generation", toJson postDemand.generation), ("admitted", toJson postDemand.admitted)
+    , ("directoryRevision", toJson revision), ("directoryWorker", toJson (entry.map (·.worker))) ])
 
 /-- Explicitly verify and admit one operator-supplied `WorkerInstance` for a
 configured group member under the managed scaler election, invoking
@@ -618,7 +603,7 @@ public def registerGroupMemberWithHook (psql : System.FilePath) (cfg : GroupHost
       throw (IO.userError "[known_refusal] route did not confirm the expected systemd invocation under election")
   let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
   let needsRefresh := advertiseDirectory && entry.all (·.worker != actor)
-  if needsRefresh && !directoryRefreshable revision entry address then
+  if needsRefresh && !ExecutorDirectory.Entry.refreshableAt revision entry address then
     throw (IO.userError "[known_refusal] executor directory role is draining or bound to a different route")
   let mut attemptedGateWrite := false
   let mut attemptedWrite := false
@@ -656,9 +641,9 @@ public def registerGroupMemberWithHook (psql : System.FilePath) (cfg : GroupHost
     , ("gateOpenedUnadvertised", toJson unadvertised), ("elected", toJson true)
     , ("epoch", toJson scaler.epoch) ] ++ fleetMeta cfg ++
     [ ("claimant", toJson claimant), ("held", toJson postDemand.charged)
-    , ("generation", toJson postDemand.generation), ("admitted", optWorkerJson postDemand.admitted)
+    , ("generation", toJson postDemand.generation), ("admitted", toJson postDemand.admitted)
     , ("reopened", toJson needsReopen), ("directoryUpdated", toJson needsRefresh)
-    , ("directoryRevision", toJson postRevision), ("directoryWorker", optWorkerJson (postEntry.map (·.worker)))
+    , ("directoryRevision", toJson postRevision), ("directoryWorker", toJson (postEntry.map (·.worker)))
     , ("directoryDraining", toJson (postEntry.map (·.draining) |>.getD false))
     , ("directoryMatches", toJson postDirectoryMatches) ])
 
@@ -802,7 +787,7 @@ public def recoverPrejoinHost (psql : System.FilePath) (cfg : GroupHostConfig)
       let fbReady := fbDemand.admitted.isSome && fbReachable
       pure [
         ("fallbackClaimant", toJson fb),
-        ("fallbackAdmitted", optWorkerJson fbDemand.admitted),
+        ("fallbackAdmitted", toJson fbDemand.admitted),
         ("fallbackReachable", toJson fbReachable),
         ("fallbackReady", toJson fbReady),
         ("replanAction", Json.str (if retired.isEmpty && reconciled.isEmpty then "none" else "replan-quiesced-managed-warm-group"))

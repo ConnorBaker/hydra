@@ -1,25 +1,12 @@
 module
 
 public import HydraFoundation.Cli
-public import HydraFoundation.Config
 public import HydraFoundation.Distinct
 public import HydraQueue.DurableQueue.RequestRange
 public import HydraQueue.NamedEvaluationMaterialization.PlacementSet
-public import HydraQueuePostgres.GroupEvaluationBudget
-public import HydraQueuePostgres.HeldRound
 public import HydraQueuePostgres.NamedEvaluationConsumer
-public import HydraQueuePostgres.NamedEvaluationMaterialization.GroupExpansion
-public import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
-public import HydraQueuePostgres.RegistrationAdmission
-public import HydraRegistryPostgres.JobsetRunRegistry
-public import HydraRegistryPostgres.RealizationRegistration
-public import HydraSqlApi.Batch
-public import HydraSqlPostgres.Codec
-public import HydraSqlPostgres.Service
-public import HydraCompletionPostgres.ResourceReserved
 
 /-! Provisioning, precommit/receipt verification, inspection, and recovery runner
 for `hydra-managed-warm-setup-postgres`. Warm-pool, executor-directory, jobset
@@ -119,9 +106,6 @@ private structure TripleReadOnly where
   source : ReadOnlyTx
   ledger : ReadOnlyTx
   managed : ReadOnlyTx
-
-private def TripleReadOnly.ofTargets {Issue : Type} (psql : System.FilePath) (c : Config Issue) : TripleReadOnly :=
-  ⟨(c.source.connection psql).readTx, (c.ledger.connection psql).readTx, (c.managed.connection psql).readTx⟩
 
 private structure TripleWrite where
   sourceTx : Tx
@@ -236,16 +220,13 @@ private def historyJson (c : PostgresAdmission.Identity.Config)
   let fields := match c.policy with | none => fields | some p => fields.setObjVal! "admissionPolicy" (toJson p)
   match range with | none => fields | some pin => fields.setObjVal! "invocationRange" (toJson pin)
 
-private def hasTableTx (tx : Tx) (rel : String) : IO Bool :=
-  (· == "t") <$> tx s!"SELECT to_regclass('{rel}') IS NOT NULL" true
-
 private def readPoolLineage (tx : Tx) : IO String :=
   tx s!"SELECT encode(uuid_send(lineage), 'hex') FROM {ResourceReservedPostgres.table}.pool WHERE singleton" true
 
 private def installHistory (source writer : Tx) (c : PostgresAdmission.Identity.Config)
     (mode : ResourceReservedPostgres.Mode) (idempotent : Bool := false) : IO Unit := do
   let run (tx : Tx) (rel : String) (act : IO Unit) : IO Unit := do
-    if !idempotent || !(← hasTableTx tx rel) then act
+    if !idempotent || !(← hasTableRo tx.toReadOnly rel) then act
   run source "hydra_jobset_run_registry.runs" <| match c.allocation with
     | none => discard <| PostgresJobsetRunRegistry.openWith source
     | some a => discard <| PostgresJobsetRunRegistry.openAssigned source a
@@ -275,13 +256,9 @@ private def setupResult {Issue Term : Type} (encodeTerm : Term → Json)
     let base := if election then g.setObjVal! "scalerElection" true else g
     if workerBarrier then base.setObjVal! "workerActivationBarrier" true else base
 
-private partial def canonicalizeJson : Json → Json
-  | .obj fields => Json.mkObj ((fields.toArray.qsort (·.1 < ·.1)).toList.map fun (k, v) => (k, canonicalizeJson v))
-  | .arr items => Json.arr (items.map canonicalizeJson)
-  | other => other
-
+-- Json.obj is already a sorted map; compress traverses those keys in order.
 private def canonicalIntentBytes (kind : String) (raw : Json) : ByteArray :=
-  (Json.mkObj [("kind", toJson kind), ("intent", canonicalizeJson raw)]).compress.toUTF8
+  (Json.mkObj [("kind", toJson kind), ("intent", raw)]).compress.toUTF8
 
 private local instance : Lean.ToJson RegistrationOrigin where
   toJson o := Json.mkObj [("evaluation", toJson o.evaluation), ("realization", toJson o.realization)]
@@ -321,7 +298,7 @@ private def installEvaluatorHistory {Issue : Type} (source ledger : Tx) (c : Con
     (capacity : Array ResourceReservation.Limit) (alloc : Option JobsetRunRegistry.Assignment)
     (plannedOrigin : RegistrationOrigin) (idempotent : Bool := false) : IO PostgresAdmission.Identity.Config := do
   let table := ResourceReservedPostgres.table
-  let pin ← if idempotent && (← hasTableTx ledger s!"{table}.pool") then do
+  let pin ← if idempotent && (← hasTableRo ledger.toReadOnly s!"{table}.pool") then do
       let raw ← readPoolLineage ledger
       let binding := ResourceReservedPostgres.poolBinding "evaluation" (capacity.qsort (·.name < ·.name)) .ordinary
       let (_, guarded) := ResourceReservedPostgres.pinned ledger (ResourceReservedPostgres.bytes binding) raw false
@@ -337,7 +314,7 @@ private def installEvaluatorHistory {Issue : Type} (source ledger : Tx) (c : Con
 
 private def finishEvaluatorProvision {ε : Type} (source ledger : Tx) (e : PostgresAdmission.Identity.Config)
     (routes : Array (Endpoint ε)) (idempotent : Bool := false) : IO Unit := do
-  unless idempotent && (← hasTableTx ledger s!"{ResourceReservedPostgres.table}.held_cursor") do
+  unless idempotent && (← hasTableRo ledger.toReadOnly s!"{ResourceReservedPostgres.table}.held_cursor") do
     NamedEvaluationConsumer.Postgres.provision source ledger e routes
   discard <| HeldRound.Postgres.Cursor.openSource ledger
     ⟨NamedEvaluationConsumer.Postgres.role routes, e.pin, e.pool, e.limits, .ordinary⟩ 1
@@ -685,13 +662,14 @@ private def preflightAndApply {ε Issue Term : Type} {kind : InstallKind} (hooks
     (psql : System.FilePath) (c : Config Issue) (raw : Json) (continuing verifyJournal grouped : Bool)
     (destLimits : Array ResourceReservation.Limit) (offer : NamedEvaluationMaterialization.Placement)
     (evalLimits : Option Json) (alloc : Option JobsetRunRegistry.Assignment) (dest : DestinationMode Issue kind)
-    (reportUnconfirmed : Bool := false) : IO (TripleReadOnly × Json) := do
+    (reportUnconfirmed : Bool := false) : IO Json := do
   let capacity ← evaluatorLimits c evalLimits
   let routes ← hooks.evaluatorRoutes c.rule.authority c.evaluationPlacement.claimant c.host c.port.toUInt16
-  let ro := TripleReadOnly.ofTargets psql c
+  let w := TripleWrite.ofTargets psql c
+  let ro := w.toReadOnly
   let act := do
     let pf ← preflightDb (kind := kind) hooks psql ro c raw continuing verifyJournal grouped destLimits offer capacity routes alloc dest
-    return (ro, ← applyInstall hooks psql (TripleWrite.ofTargets psql c) pf)
+    applyInstall hooks psql w pf
   if reportUnconfirmed then
     try act catch error =>
       reportRo "source" ro.source; reportRo "ledger" ro.ledger; reportRo "managed" ro.managed
@@ -715,7 +693,7 @@ private def runFreshSetup {ε Issue Term : Type} (hooks : SetupHooks ε Issue Te
   let offer ← validateSetup hooks c grouped destLimits
   let admission ← IO.ofExcept (hooks.provisionManagedAdmission raw offer.worker offer.claimant offer.profile)
   let alloc ← IO.ofExcept (c.invocationRange.mapM (·.assignment))
-  Prod.snd <$> preflightAndApply (kind := .setup) hooks psql c raw continuing verifyJournal grouped
+  preflightAndApply (kind := .setup) hooks psql c raw continuing verifyJournal grouped
     destLimits offer evalLimits alloc (.fresh policy admission) (reportUnconfirmed := !continuing)
 
 private def runAttachGroup {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHooks ε Issue Term)
@@ -739,11 +717,38 @@ private def runAttachGroup {ε Issue Term : Type} [Lean.FromJson Issue] (hooks :
   let offer ← validateSetup hooks c true destLimits
   IO.ofExcept (checkGroupedRule c.rule)
   if let some budget := c.evaluationGroupBudget then discard <| GroupEvaluationBudget.Postgres.validatePolicy budget
-  let (_, out) ← preflightAndApply (kind := .attachGroup) hooks psql c raw continuing verifyJournal true
+  let out ← preflightAndApply (kind := .attachGroup) hooks psql c raw continuing verifyJournal true
     destLimits offer evalLimits (some alloc) (.existing existing election)
   IO.println out.compress
 
+/-- One read-only statement per fixed logical service. No partial output, no
+cross-database snapshot or authority to continue setup or release a charge. -/
+private def inspectFleet (psql file : System.FilePath) : IO Unit := do
+  let services := ["source_a", "ledger_a", "journal_a", "source_b", "ledger_b", "journal_b", "managed"]
+  let rows ← services.mapM fun name => do
+    let svc : Hydra.Sql.Postgres.Service := ⟨psql, file, name⟩
+    let raw ← svc.observation.query "SELECT evidence FROM hydra_fleet_observer.snapshot"
+    let row ← IO.ofExcept (Json.parse raw)
+    let pins ← IO.ofExcept (row.getObjVal? "installation")
+    let id : DbOidRow ← IO.ofExcept (Lean.fromJson? pins)
+    let kind ← IO.ofExcept (pins.getObjValAs? String "kind")
+    unless kind == (name.takeWhile (· != '_')).toString do
+      throw (IO.userError s!"wrong fleet database kind for {name}")
+    return ((id.sysId, id.oid), (name, row))
+  unless (rows.map Prod.fst).allDistinct do throw (IO.userError "aliased fleet databases")
+  let report := Json.mkObj (rows.map Prod.snd)
+  let pin (service field : String) : IO String := IO.ofExcept do
+    let installation ← (← report.getObjVal? service).getObjVal? "installation"
+    installation.getObjValAs? String field
+  for lane in ["a", "b"] do
+    unless (← pin ("source_" ++ lane) "ledgerHistory") == (← pin ("ledger_" ++ lane) "lineage") do
+      throw (IO.userError s!"crossed source and ledger for lane {lane}")
+  if (← pin "journal_a" "authority") == (← pin "journal_b" "authority") then
+    throw (IO.userError "aliased journal authorities")
+  IO.println report.compress
+
 inductive SetupCommand where
+  | inspectFleet (psql file : System.FilePath)
   | setup (psql path : System.FilePath) (verifyJournal : Bool)
   | attachGroup (psql path : System.FilePath) (verifyJournal : Bool)
   | expandGroup (psql path : System.FilePath) (allowNewResourceNames : Bool)
@@ -753,10 +758,11 @@ inductive SetupCommand where
 
 def executeCommand {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHooks ε Issue Term) :
     SetupCommand → IO Unit
+  | .inspectFleet psql file => inspectFleet psql file
   | .attachGroup psql path verifyJournal => runAttachGroup hooks psql path false verifyJournal
   | .recoverReceipt psql path kind verifyJournal => do
     let (raw, c) ← loadSetup (Issue := Issue) path
-    let ro := TripleReadOnly.ofTargets psql c
+    let ro := (TripleWrite.ofTargets psql c).toReadOnly
     unless ← hasTableRo ro.managed s!"{ResourceReservedPostgres.table}.installation_receipts" do
       throw (IO.userError s!"installation receipt table missing for {kind} recovery")
     let some savedReceipt ← tryVerifySavedReceiptRo hooks psql ro c kind raw verifyJournal
@@ -764,7 +770,7 @@ def executeCommand {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHo
     IO.println savedReceipt
   | .inspectInstallation psql path kind verifyJournal => do
     let (raw, c) ← loadSetup (Issue := Issue) path
-    let ro := TripleReadOnly.ofTargets psql c
+    let ro := (TripleWrite.ofTargets psql c).toReadOnly
     let (srcInfo, ledInfo, manInfo) ← checkDistinctThreeRo ro
     if let some savedReceipt ← tryVerifySavedReceiptRo hooks psql ro c kind.label raw verifyJournal then
       IO.println (Json.mkObj [("status", Json.str "committed"), ("kind", Json.str kind.label), ("resumable", toJson false), ("receipt", ← IO.ofExcept (Json.parse savedReceipt))]).compress
@@ -786,7 +792,7 @@ def executeCommand {ε Issue Term : Type} [Lean.FromJson Issue] (hooks : SetupHo
   | .continueSetup psql path .attachGroup verifyJournal => runAttachGroup hooks psql path true verifyJournal
   | .continueSetup psql path .setup verifyJournal => do
     let (raw, c) ← loadSetup (Issue := Issue) path
-    let ro := TripleReadOnly.ofTargets psql c
+    let ro := (TripleWrite.ofTargets psql c).toReadOnly
     discard <| checkDistinctThreeRo ro
     if let some savedReceipt ← tryVerifySavedReceiptRo hooks psql ro c "setup" raw verifyJournal then
       IO.println savedReceipt; return

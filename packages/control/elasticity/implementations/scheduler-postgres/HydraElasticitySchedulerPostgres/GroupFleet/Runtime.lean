@@ -1,32 +1,10 @@
 module
 
-public import HydraAdmission.AdmissionLoop
 public import HydraAdmission.AdmissionReport
-public import HydraCompletionPostgres.Evidence
-public import HydraCompletionPostgres.ResourceReserved
-public import HydraDirectoryPostgres.ExecutorDirectory
-public import HydraElasticity.WarmPool
-public import HydraElasticityPostgres.Managed
 public import HydraElasticitySchedulerPostgres.GroupFleet.Config
-public import HydraFoundation.Distinct
-public import HydraFoundation.Hex
-public import HydraNixExecution.LaunchScope
-public import HydraNixExecution.NativeResult
-public import HydraPlacementRpc.Grpc
-public import HydraPlacementRpc.Grpc.Upload.Client
-public import HydraPlacementRpc.RemotePlanner
-public import HydraQueue.Directory.ExecutorDirectory
-public import HydraQueueNix.NamedPlacement.Offer
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
-public import HydraQueuePostgres.NamedRealizationConsumer
-public import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
-public import HydraQueuePostgres.RegistrationAdmission
 public import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
-public import HydraSqlPostgres.Service
 public import HydraWorkerRpc.Grpc.RouteCheck
 public import HydraWorkerRpc.WorkerDispatch.Grpc
-public import Std.Data.ExtTreeMap.Basic
 
 /-! Runtime passes for PostgreSQL-backed reconciliation, realization dispatch,
 warm route advertisement, grouped managed fleets, and unused-grant replanning. -/
@@ -364,16 +342,12 @@ def queryGroupRouteStatusesRo (tx : Hydra.Sql.ReadOnlyTx) (fleet : WarmPool.Post
     let [claimantText, fleetOk, pinOk, gateHex, revText, workerHex, hostHex, portText, drainText, actOk] :=
         row.splitOn ":"
       | throw (IO.userError "missing or inconsistent managed route status")
-    let some claimantNat := claimantText.toNat?
+    let some claimant := Hydra.Sql.parseUInt64 claimantText
       | throw (IO.userError "invalid managed route claimant")
-    if h : claimantNat < UInt64.size then
-      let claimant := UInt64.ofNatLT claimantNat h
-      let some r := routeByClaimant[claimant]?
-        | throw (IO.userError "unexpected managed route status row")
-      let parsed ← parseGroupRouteStatusRow r fleetOk pinOk gateHex revText workerHex hostHex portText drainText actOk
-      result := result.insert claimant parsed
-    else
-      throw (IO.userError "invalid managed route claimant")
+    let some r := routeByClaimant[claimant]?
+      | throw (IO.userError "unexpected managed route status row")
+    let parsed ← parseGroupRouteStatusRow r fleetOk pinOk gateHex revText workerHex hostHex portText drainText actOk
+    result := result.insert claimant parsed
   for r in routes do
     unless result.contains r.claimant do
       throw (IO.userError "missing or inconsistent managed route status")
@@ -429,16 +403,17 @@ def checkActivationBarrierCompat (tx : Hydra.Sql.Postgres.Transaction)
     unless actual == expected do
       throw (IO.userError s!"[known_refusal] workerActivationBarrier mismatch: config expects {expected}, database has {actual}")
 
-def openGroupContext (env : GroupEnv) (guarded : Bool) :
+def openGroupContext (env : GroupEnv) (guarded : Bool) (singleSelection := false) :
     IO (NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink × WarmPool.Postgres.Config) := do
   let c := env.config
   ManagedWarm.validateInventoryBatch c.realizationBatch
   let q := c.managedWarmQueue
   let scope := (Lean.toJson (c.project, c.jobset)).compress
-  let e ← q.evaluator.open env.psql #[scope] .ordinary
-  let d ← q.destination.open env.psql #[] .managedWarm
+  let e ← q.evaluator.open env.psql #[scope] .ordinary singleSelection
+  let d ← q.destination.open env.psql #[] .managedWarm singleSelection
   let tx : Hydra.Sql.Postgres.Transaction :=
-    if guarded then
+    if singleSelection then Hydra.Sql.Postgres.readOnlyTx "write during assignment inspection" d.ledger
+    else if guarded then
       let writer := (q.destination.ledger.connection env.psql).primaryTransaction
       fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
     else (q.destination.ledger.connection env.psql).transaction
@@ -446,13 +421,8 @@ def openGroupContext (env : GroupEnv) (guarded : Bool) :
   let roWrap (read : String → IO String) : Hydra.Sql.Postgres.Transaction :=
     if guarded then fun sql _ => read sql
     else Hydra.Sql.Postgres.readOnlyTx "write during claimed-loss replanning observation" read
-  let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
-    ⟨⟨roWrap e.source, roWrap e.ledger, e.config⟩, ⟨tx, tx, d.config⟩,
-      ⟨q.wireHistory, q.scope⟩, q.rule⟩
-  let fleet : WarmPool.Postgres.Config :=
-    ⟨d.config.pin.identity, q.wireHistory, d.config.pool, d.config.limits, q.scope,
-      c.routes.map (·.claimant)⟩
-  return (link, fleet)
+  return (⟨⟨roWrap e.source, roWrap e.ledger, e.config⟩, ⟨tx, tx, d.config⟩, ⟨q.wireHistory, q.scope⟩, q.rule⟩,
+    ⟨d.config.pin.identity, q.wireHistory, d.config.pool, d.config.limits, q.scope, c.routes.map (·.claimant)⟩)
 
 -- Compare the complete installation before any publication. Read the directory
 -- and fleet observations once, probe only routes needing advertisement in
@@ -516,13 +486,9 @@ def groupColdHooks (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postg
     let some (state, _) := statuses[claimant]?
       | throw (IO.userError "unconfigured managed group route")
     return state
-  let admissible := if cold then some fun (claimant : UInt64) => do
-    return (← readState claimant) != RouteState.disabled
-    else none
-  let deferCold := if cold then some fun (claimant : UInt64) => do
-    return (← readState claimant) == RouteState.dormant
-    else none
-  (attach, admissible, deferCold)
+  let whenCold (test : RouteState → Bool) :=
+    if cold then some (fun claimant => test <$> readState claimant) else none
+  (attach, whenCold (· != .disabled), whenCold (· == .dormant))
 
 def runGroupFleet (psql nixStore : System.FilePath)
     (lanes : Array SharedLaneConfig) (routes : Array Route) (cold : Bool)
@@ -642,16 +608,42 @@ def replanQuiescedGroupM (triggerId : String) (targetClaimant fallbackClaimant :
 /-- Read-only bracketed inspection of a grouped trigger's realization
 assignments, hold state, launch fence state, actor identity, and quiescence
 evidence. Performs zero database mutations. -/
-def inspectAssignmentGroupM (triggerId : String) : ReaderT GroupEnv IO Unit := fun env => do
+def inspectAssignmentGroupM (triggerId : String) (singleSelection := false) : ReaderT GroupEnv IO Unit := fun env => do
   let c := env.config
-  let (link, _) ← openGroupContext env false
-  let (itemBefore, keyBefore) ← readGroupAssignment link c triggerId
-  let table := Hydra.Completion.ResourceReservedPostgres.table
+  let (link, _) ← openGroupContext env false singleSelection
+  let e := link.evaluator
+  let registration : IO String := do
+    if !singleSelection then return ""
+    let scope := (Lean.toJson (c.project, c.jobset)).compress
+    -- Count across scopes before checking the scope; compare opaque bytes, not decoded JSON.
+    let row ← DurableQueue.PostgresAdmission.Identity.read e.source e.config s!"SELECT (
+      SELECT CASE WHEN scope = {Hydra.Sql.Postgres.sqlUtf8Bytes scope}
+          AND octet_length(submission) > 0 AND octet_length(binding) > 0 THEN
+        invocation::text || ':' || encode(sha256(submission), 'hex') || encode(sha256(binding), 'hex') END
+      FROM hydra_jobset_run_registry.runs WHERE trigger_id = {Hydra.Sql.Postgres.sqlUtf8Bytes triggerId} LIMIT 2)"
+    if row.isEmpty then throw (IO.userError "Expected one registered trigger")
+    return row
+  let before ← registration
+  let (item, key) ← readGroupAssignment link c triggerId
+  let a := item.origin.attempt
+  let table := ResourceReservedPostgres.table
+  let stamp := s!"{a.invocation}:"
+  if singleSelection && !(before.startsWith stamp && before.length == stamp.length + 128) then
+    throw (IO.userError "registration changed during assignment inspection")
+  -- Scalar subqueries reject a second row, including a binding with no request.
+  let exact := if !singleSelection then "" else s!"
+      AND r.generation = 0 AND (SELECT generation FROM {table}.recoverable_requests
+        WHERE request_id = r.request_id LIMIT 2) = 0
+      AND (SELECT request_id = r.request_id AND attempt = {a.number} AND ordinal = '{item.ordinal}'
+          AND name = {Hydra.Sql.Postgres.sqlUtf8Bytes (Lean.toJson item.origin.name).compress}
+          AND selection = {Hydra.Sql.Postgres.sqlUtf8Bytes item.origin.selection}
+          AND evidence = {Hydra.Sql.Postgres.sqlBytes item.evidence}
+        FROM hydra_realization_registration.bindings WHERE invocation = {a.invocation} LIMIT 2)"
   let sql := s!"SELECT COALESCE((SELECT json_build_object(
       'project', {Hydra.Sql.Postgres.sqlUtf8Text c.project},
       'jobset', {Hydra.Sql.Postgres.sqlUtf8Text c.jobset},
       'trigger', {Hydra.Sql.Postgres.sqlUtf8Text triggerId},
-      'invocation', '{itemBefore.origin.attempt.invocation}',
+      'invocation', '{a.invocation}',
       'request', r.request_id::text,
       'generation', r.generation::text,
       'state', r.state,
@@ -676,15 +668,24 @@ def inspectAssignmentGroupM (triggerId : String) : ReaderT GroupEnv IO Unit := f
           AND COALESCE(g.generation, s.generation) = r.generation
         ORDER BY g.assignment, g.operation), ARRAY[]::json[]))::text
     FROM {table}.recoverable_requests r
-    WHERE r.request_id = {keyBefore.request} AND r.generation = {keyBefore.generation}), 'absent')"
-  let raw ← link.destination.writer sql true
+    WHERE r.request_id = {key.request} AND r.generation = {key.generation}{exact}), 'absent')"
+  let d := link.destination
+  let tx := DurableQueue.PostgresAdmission.Identity.scopedLedger d.source d.writer d.config .managedWarm
+  let raw ← if singleSelection then DurableQueue.PostgresAdmission.Identity.read tx d.config sql
+    else d.writer sql true
   if raw == "absent" then
     throw (IO.userError "missing recoverable request for trigger")
-  let (itemAfter, keyAfter) ← readGroupAssignment link c triggerId
+  let after ← readGroupAssignment link c triggerId
     "registration disappeared during assignment inspection"
-  unless itemBefore == itemAfter && keyBefore == keyAfter do
+  unless (item, key) == after && before == (← registration) do
     throw (IO.userError "registration changed during assignment inspection")
   let parsed ← IO.ofExcept (Json.parse raw)
+  if singleSelection then
+    unless (← IO.ofExcept parsed.getObj?).size == 10 do throw (IO.userError "incomplete assignment inspection")
+    for (name, value) in [("project", c.project), ("jobset", c.jobset), ("trigger", triggerId),
+        ("invocation", toString a.invocation), ("request", toString key.request), ("generation", "0")] do
+      unless (← IO.ofExcept (parsed.getObjValAs? String name)) == value do
+        throw (IO.userError "crossed assignment inspection")
   IO.println parsed.compress
 
 end Hydra.Controller.SchedulerPostgresHost.GroupFleet

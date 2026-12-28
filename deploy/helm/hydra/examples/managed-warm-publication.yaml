@@ -1,0 +1,32 @@
+managedWarmWorkers:
+  history: "11111111111111111111111111111111"
+  wireHistory: "2222222222222222222222222222222222222222222222222222222222222222"
+  scope: "3333333333333333333333333333333333333333333333333333333333333333"
+  pool: warm
+  resourceLimits:
+    - name: cpu
+      maximum: 2
+  publicationCache:
+    privateS3Cache:
+      bucket: hydra-builds
+      region: us-east-2
+    signingKeySecret: hydra-cache-key
+    serviceAccountName: hydra-cache-writer
+  workers:
+    - name: worker-builds-1
+      claimant: "1101"
+      baseline: true
+      builderPool: builds
+      image: registry.example.org/hydra/managed-worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      imagePullPolicy: IfNotPresent
+      port: 20070
+      postgresSecret: managed-worker-postgres-v1
+      launchScopes:
+        - key: builder
+          systems: [x86_64-linux]
+      advertisedDerivationCaches:
+        builder: https://cache.example.org/ci/
+      trustedPublicKeys:
+        - "cache-signing-key:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      cacheSecret: read-only-input-cache-v1
+      cacheCASecret: input-cache-ca-v1

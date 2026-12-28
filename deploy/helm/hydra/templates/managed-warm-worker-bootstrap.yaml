@@ -1,20 +1,35 @@
 {{- define "hydra.managedWarmWorkerManifest" -}}
 {{- $worker := .worker }}
 {{- $name := $worker.name }}
+{{- $publication := .fleet.publicationCache }}
+{{- $input := ternary "input-cache" "cache" (not (empty $publication)) }}
 {{- $labels := dict "hydra.io/worker" $name "hydra.io/claimant" $worker.claimant "hydra.io/autoscale" "true" }}
 {{- $config := merge (dict "claimant" $worker.claimant "port" (int $worker.port) "host" "0.0.0.0" "directory" "/execution" "launchScopes" $worker.launchScopes "postgres" (dict "service" "managed" "serviceFile" "/run/hydra/postgres/pg_service.conf")) .binding }}
 {{- with $worker.advertisedDerivationCaches }}
   {{- $_ := set $config "advertisedDerivationCaches" . }}
+  {{- if $publication }}
+    {{- $_ := set $config "importAdvertisedSignatures" true }}
+  {{- end }}
+{{- end }}
+{{- with $publication }}
+  {{- $s3 := pick .privateS3Cache "bucket" "region" "endpoint" "compression" }}
+  {{- $_ := set $config "publicationCache" (dict "privateS3Cache" $s3 "signingKey" "/run/hydra-cache/signing-key") }}
+{{- end }}
+{{- $json := mustToJson $config }}
+{{- $configName := $name }}
+{{- if $publication }}
+  {{- $hash := dict "worker.json" $json | mustToJson | sha256sum | trunc 10 }}
+  {{- $configName = printf "%s-%s" $name $hash }}
 {{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $name | quote }}
+  name: {{ $configName | quote }}
   namespace: {{ .namespace | quote }}
 immutable: true
 data:
-  worker.json: {{ mustToJson $config | quote }}
+  worker.json: {{ $json | quote }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -26,7 +41,7 @@ metadata:
     hydra.io/history: {{ .binding.wireHistory | quote }}
     hydra.io/scope: {{ .binding.scope | quote }}
 spec:
-  replicas: 0
+  replicas: {{ ternary 1 0 (default false $worker.baseline) }}
   strategy:
     type: Recreate
   selector:
@@ -34,8 +49,30 @@ spec:
   template:
     metadata:
       labels: {{- $labels | toYaml | nindent 8 }}
+      {{- if $publication }}
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+      {{- end }}
     spec:
       automountServiceAccountToken: false
+      {{- with $publication }}
+      serviceAccountName: {{ .serviceAccountName | quote }}
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        hydra.io/builder: {{ $worker.builderPool | quote }}
+      tolerations:
+        - key: hydra.io/builder
+          operator: Equal
+          value: {{ $worker.builderPool | quote }}
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  hydra.io/autoscale: "true"
+      {{- end }}
       {{- with $worker.imagePullSecrets }}
       imagePullSecrets:
         {{- range . }}
@@ -65,13 +102,31 @@ spec:
           readinessProbe:
             grpc:
               port: {{ $worker.port }}
-            periodSeconds: 1
+            periodSeconds: {{ if $publication }}2{{ else }}1{{ end }}
+          {{- if $publication }}
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+          {{- end }}
           env:
             - name: HYDRA_WORKER_INSTANCE
               valueFrom:
                 fieldRef:
                   apiVersion: v1
                   fieldPath: metadata.uid
+            {{- with $publication }}
+            - name: AWS_CA_BUNDLE
+              value: /etc/ssl/certs/ca-bundle.crt
+            {{- if .credentialsSecret }}
+            - name: AWS_SHARED_CREDENTIALS_FILE
+              value: /run/hydra/s3-credentials/credentials
+            - name: AWS_CONFIG_FILE
+              value: /dev/null
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
+            {{- end }}
+            {{- end }}
             {{- with $worker.advertisedDerivationCaches }}
             - name: NIX_CONFIG
               value: |-
@@ -82,10 +137,10 @@ spec:
                 narinfo-cache-negative-ttl = 0
                 narinfo-cache-positive-ttl = 0
                 {{- if $worker.cacheSecret }}
-                netrc-file = /run/hydra/cache/netrc
+                netrc-file = /run/hydra/{{ $input }}/netrc
                 {{- end }}
                 {{- if $worker.cacheCASecret }}
-                ssl-cert-file = /run/hydra/cache-ca/ca.crt
+                ssl-cert-file = /run/hydra/{{ $input }}-ca/ca.crt
                 {{- end }}
             {{- end }}
           volumeMounts:
@@ -97,39 +152,64 @@ spec:
               readOnly: true
             - name: execution
               mountPath: /execution
+            {{- with $publication }}
+            - name: cache-key
+              mountPath: /run/hydra-cache
+              readOnly: true
+            {{- if .credentialsSecret }}
+            - name: s3-credentials
+              mountPath: /run/hydra/s3-credentials
+              readOnly: true
+            {{- end }}
+            {{- end }}
             {{- if $worker.cacheSecret }}
-            - name: cache
-              mountPath: /run/hydra/cache
+            - name: {{ $input }}
+              mountPath: /run/hydra/{{ $input }}
               readOnly: true
             {{- end }}
             {{- if $worker.cacheCASecret }}
-            - name: cache-ca
-              mountPath: /run/hydra/cache-ca
+            - name: {{ $input }}-ca
+              mountPath: /run/hydra/{{ $input }}-ca
               readOnly: true
             {{- end }}
       volumes:
         - name: worker
           configMap:
-            name: {{ $name | quote }}
+            name: {{ $configName | quote }}
         - name: postgres
           secret:
             secretName: {{ $worker.postgresSecret | quote }}
             defaultMode: 256
         - name: execution
           emptyDir: {}
+        {{- with $publication }}
+        - name: cache-key
+          secret:
+            secretName: {{ .signingKeySecret | quote }}
+            defaultMode: 256
+            items: [{key: signing-key, path: signing-key}]
+        {{- with .credentialsSecret }}
+        - name: s3-credentials
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 256
+            items: [{key: credentials, path: credentials}]
+        {{- end }}
+        {{- end }}
         {{- with $worker.cacheSecret }}
-        - name: cache
+        - name: {{ $input }}
           secret:
             secretName: {{ . | quote }}
             defaultMode: 256
             items: [{key: netrc, path: netrc}]
         {{- end }}
         {{- with $worker.cacheCASecret }}
-        - name: cache-ca
+        - name: {{ $input }}-ca
           secret:
             secretName: {{ . | quote }}
             items: [{key: ca.crt, path: ca.crt}]
         {{- end }}
+{{- if not .fleet.externalServices }}
 ---
 apiVersion: v1
 kind: Service
@@ -144,8 +224,10 @@ spec:
       targetPort: grpc
       appProtocol: kubernetes.io/h2c
 {{- end }}
+{{- end }}
 
 {{- with .Values.managedWarmWorkers }}
+{{- $fleet := . }}
 {{- $limits := list }}
 {{- range .resourceLimits }}
   {{- $limits = append $limits (dict "name" .name "maximum" (int64 .maximum)) }}
@@ -166,6 +248,6 @@ metadata:
     app.kubernetes.io/component: managed-warm-worker-bootstrap
 data:
   workers.yaml: |-
-    {{- include "hydra.managedWarmWorkerManifest" (dict "worker" . "binding" $binding "namespace" $.Release.Namespace) | nindent 4 }}
+    {{- include "hydra.managedWarmWorkerManifest" (dict "worker" . "binding" $binding "namespace" $.Release.Namespace "fleet" $fleet) | nindent 4 }}
 {{- end }}
 {{- end }}

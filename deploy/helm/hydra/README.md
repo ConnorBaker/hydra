@@ -34,7 +34,9 @@ cat "$examples/web-concurrent.yaml"
 ```
 
 The output contains `backend.yaml`, `evaluator-postgres.yaml`, `evaluator-managed.yaml`,
-`web.yaml`, `web-concurrent.yaml` and `workers.yaml`. The two web manifests are alternatives for one release.
+`web.yaml`, `web-concurrent.yaml`, `workers.yaml`, `managed-warm-workers.yaml`
+and `managed-warm-publication.yaml`. The two web manifests are alternatives
+for one release. The last two are alternative worker bootstrap records.
 For installation, customize the input values linked below.
 
 With Helm available, render individual profiles from your checkout.
@@ -569,14 +571,43 @@ for claimants and quote resource maxima above 9007199254740991. A worker's
 history annotation uses the wire history. Its JSON also carries the native
 PostgreSQL history and the complete claimant roster.
 
-Use a versioned, immutable PostgreSQL Secret per worker. Its `pg_service.conf`
+**Before creating any worker, validate the render outside Helm.** The chart
+has neither the protected setup receipt nor the live inventory. Refuse to
+proceed on missing evidence or any mismatch:
+
+* Match the ordered worker names and claimants against
+  `managedWarmQueue.rule.placements` (`id`, `worker`, `claimant`), not just
+  a set of names. Check the complete placements against the approved inventory,
+  including operation, launch profile, target store and demand.
+* Check `history` against `destination.ledgerHistory`, `wireHistory` and
+  `scope` against the queue and `pool` and the full ordered `resourceLimits`
+  against its destination. Match every name and exact integer maximum,
+  including zero. Use the same binding and roster in the scaler.
+* Check each builder pool and initial replica count against the approved
+  inventory. The initial warm set must match the scaler's `baseline` flags
+  **by worker and claimant**, not just by count. Recheck the scaler roster
+  with the actual Deployment UIDs after creation.
+
+By default each bootstrap includes a worker Service. If a foundation already
+owns **all** worker Services, set `managedWarmWorkers.externalServices: true`
+only after independently verifying them. Check the namespace and worker
+name, exact selector (`hydra.io/worker`, `hydra.io/claimant`,
+`hydra.io/autoscale: "true"`) and `grpc` TCP port with
+`appProtocol: kubernetes.io/h2c` targeting the configured worker port
+(numerically or via the named `grpc` port). Check the intended network
+policy as well. This option omits only the embedded Services; the chart
+does not look them up, create replacements or adopt them.
+
+Supply a versioned, immutable PostgreSQL Secret to each worker. Its `pg_service.conf`
 defines the `[managed]` writer service. The worker mounts it and any referenced
 certificate files at `/run/hydra/postgres`. When fetching inputs, give each
 launch scope a fixed HTTP(S) binary cache and provision its trusted Nix public
 key. Optional `cacheSecret` and `cacheCASecret` supply `netrc` and `ca.crt`
-respectively. Keep cache credentials, database credentials and any registry
-pull Secrets separate. Without an advertised cache, provide the exact
-derivation closure in the worker store before allowing Start.
+respectively. A Secret name may be shared across workers only for the same
+role. For example, a PostgreSQL Secret for one worker cannot also be a
+`cacheSecret` or registry pull Secret for another. Without an advertised
+cache, provide the exact derivation closure in the worker store before
+allowing Start.
 
 Build the stock worker image with `nix build .#hydra-managed-warm-worker-postgres-pod-image`.
 The result is an OCI archive tagged `stock` for the selected Linux system.
@@ -588,24 +619,58 @@ deployment. Use a registry reference and set `imagePullPolicy` to
 `IfNotPresent` or `Always` to pull the image. The default is `Never` for a
 preloaded image.
 
-Render the bootstrap records and create their contents once. Use a tools
-environment with Helm, `yq` and `kubectl`.
+For **signed, elected** fleets, verify the saved worker-only render with
+`deploy/helm/verify-workers.py` (Python 3 with PyYAML). It compares the render
+to the original grouped `receipt.json` and a separately approved `plan.json`.
+Use this plan format, replacing **all** example values with site data:
 
-```sh
-helm template workers deploy/helm/hydra -n hydra -f site-workers.yaml \
-  --show-only templates/managed-warm-worker-bootstrap.yaml \
-  | yq -r '.data["workers.yaml"]' \
-  | kubectl -n hydra create -f -
+```json
+{
+  "namespace":"hydra", "pool":"warm",
+  "history":"11111111111111111111111111111111",
+  "wireHistory":"2222222222222222222222222222222222222222222222222222222222222222",
+  "scope":"3333333333333333333333333333333333333333333333333333333333333333",
+  "resourceLimits":[{"name":"cpu","maximum":2}],
+  "placements":[{"id":"builds","worker":"worker-builds-1","claimant":"1101",
+    "operation":"81","profile":"builder","targetStore":"local","demand":[{"name":"cpu","units":1}]}],
+  "workers":[{"name":"worker-builds-1","claimant":"1101","baseline":true,
+    "port":20070,"builderPool":"builds"}]
+}
 ```
 
+`placements` is the entire ordered setup rule. `workers` binds each intended
+scaler identity and its warm flag to the approved port and pool. Use an exact
+JSON integer for every maximum. If Services are external, pass
+`--services services.json` with a `kubectl get -o json` List of just those
+ClusterIP Services. Do not gather them through an unchecked pipeline.
+The verifier checks correspondence, not Secret contents, IAM, image trust,
+network reachability, freshness of the saved inputs or live Deployment UIDs.
+Keep these files private. In a new directory, with site inputs prepared:
+
+```sh
+set -eu
+umask 077
+helm template workers deploy/helm/hydra -n hydra -f site-workers.yaml \
+  --show-only templates/managed-warm-worker-bootstrap.yaml > records.yaml
+python3 deploy/helm/verify-workers.py receipt.json plan.json records.yaml
+yq -r '.data["workers.yaml"]' records.yaml > workers.yaml
+kubectl -n hydra create -f workers.yaml
+```
+
+Use `yq` v4 and preserve the YAML document separators. For unsigned cold
+workers perform the manual binding checks above instead of the signed
+preflight. Never use a failed preflight as permission to fall back.
+
 Each Helm result holds manifests for one worker in a bootstrap ConfigMap.
-The worker Deployment, immutable settings and Service are created outside the
-Helm release. A later render or upgrade changes only the bootstrap records.
+The worker Deployment, immutable settings and any included Service are created
+outside the Helm release. A later render or upgrade changes only the bootstrap records.
 If the create is interrupted, inspect the existing objects and create only
 the missing resources. Record the actual Deployment UIDs for the scaler
-roster. Every Deployment starts at zero with `Recreate`. After bootstrap the
-scaler controls replicas and ownership labels. Use a protected drain and fence
-the current scaler before replacing a worker or changing its configuration.
+roster. Never apply a bootstrap manifest over a live Deployment or infer
+its UID from its name. Every Deployment uses `Recreate` and starts at zero
+unless configured for a warm start below. After creation only the scaler
+controls replicas and ownership labels. Use a protected drain and fence the
+current scaler before replacing a worker or changing its configuration.
 
 The Pod binds its supervisor to the Downward API UID. Its private execution
 volume holds the one-shot startup marker until deletion. A restarted
@@ -614,6 +679,55 @@ Pod supplies no join evidence for an outstanding charge. The gRPC readiness
 probe checks the listener. The managed route observer separately challenges
 the admitted UID through the stable worker Service before publishing it to
 the directory. Grant access to that route only to the configured callers.
+
+#### Publish signed outputs to private S3
+
+For the whole fleet, use [managed-warm-publication.yaml](examples/managed-warm-publication.yaml)
+instead of the default worker example. Set `managedWarmWorkers.publicationCache`
+with `privateS3Cache.bucket`, `privateS3Cache.region`, `signingKeySecret` and
+`serviceAccountName`. This enables the worker's native signed publication and
+closure verification before success. With trusted advertised inputs it also
+enables `importAdvertisedSignatures` before launch. Without advertised inputs
+that flag is omitted. The immutable ConfigMap name includes a hash of its
+contents; the Deployment and Service keep the stable worker name.
+
+* Pre-provision a dedicated writer ServiceAccount (for example,
+  `hydra-cache-writer` with EKS Pod Identity or IRSA). Grant only the access
+  needed to publish and verify this cache. Kubernetes API token automount
+  stays disabled. Use a separate read-only identity for recovery.
+* Supply a separate immutable Secret containing `signing-key`. Only that file
+  is mounted, read-only, mode `0400`, at `/run/hydra-cache/signing-key`.
+  Keep key material and AWS credentials out of values. Use distinct Secrets
+  for signing, output credentials, input trust, PostgreSQL and registry pulls.
+* Replace `nodeSelector` and `tolerations` with `builderPool` on each worker.
+  Label and taint the intended nodes `hydra.io/builder=<builderPool>`
+  (`NoSchedule`). Workers require different hosts within the namespace, request
+  `500m` CPU and `1Gi` memory and mark their Pods unsafe for autoscaler eviction.
+  Set each `baseline` to the same boolean as the scaler roster: `true` starts
+  one replica, `false` starts zero. Allow enough nodes for the warm baseline
+  and any additional workers that must run concurrently.
+
+For Garage on an isolated test network, replace just the publication settings:
+
+```yaml
+managedWarmWorkers:
+  publicationCache:
+    privateS3Cache:
+      bucket: hydra-cache
+      region: garage
+      endpoint: http://infra:3900
+      compression: none
+    signingKeySecret: hydra-cache-key
+    serviceAccountName: hydra-cache-writer
+    credentialsSecret: garage-writer
+```
+
+Use a ServiceAccount without a cloud role for this case. `credentialsSecret`
+requires an explicit endpoint and supplies only `credentials`, a mode `0400`
+read-only AWS shared credentials file. This sets `AWS_CONFIG_FILE=/dev/null`
+and disables EC2 metadata lookup. Endpoints must be HTTP(S) origins with no
+path, credentials, query or fragment. Use HTTPS outside disposable tests.
+Compression, if specified, is `none`, `xz`, `bzip2` or `zstd`.
 
 ### Run elected PostgreSQL scaler replicas
 

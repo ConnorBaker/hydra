@@ -79,6 +79,125 @@ private def openPage (address : Hydra.Evaluator.Grpc.Endpoint) (id : JournalAuth
     IO.sleep 50
   throw (IO.userError "missing retained open report")
 
+-- The producer has stopped and neither worker has started. Inspecting a
+-- trigger must not advance either ledger, even when inspection refuses.
+private def inspectColdBurst (scheduler file : String) (source ledger managed : Sql.Postgres.Transaction)
+    (a b : Journal.Attempt) (placements : Array NamedPlacement) : IO Unit := do
+  let runs := "hydra_jobset_run_registry.runs"
+  let bindings := "hydra_realization_registration.bindings"
+  let registries := [runs, "hydra_jobset_run_registry.queue_origin", bindings,
+    "hydra_realization_registration.allocator"]
+  let table := "hydra_resource_reserved"
+  let requests := s!"{table}.recoverable_requests"
+  let histories := [requests, s!"{table}.recoverable_grants", s!"{table}.slot_grants",
+    s!"{table}.registration_cursor", s!"{table}.held_cursor", s!"{table}.proposal_enrollment",
+    "hydra_grant_proposals.calls"]
+  let rows := fun (tx : Sql.Postgres.Transaction) (tables : List String) =>
+    let parts := tables.map fun name => s!"(SELECT json_agg(t ORDER BY t::text) FROM {name} t)"
+    let counter := "(SELECT json_build_array(last_value, is_called) FROM hydra_jobset_run_registry.invocations)"
+    let parts := if tables.contains runs then counter :: parts else parts
+    tx ("SELECT json_build_array(" ++ String.intercalate "," parts ++ ")") true
+  let snapshot := do
+    let registrations ← rows source registries
+    let parents ← rows ledger (histories ++ [s!"{table}.trigger_cursor", s!"{table}.report_cursor",
+      s!"{table}.report_rows", s!"{table}.report_policy"])
+    let children ← rows managed (histories ++ registries ++ [s!"{table}.launches",
+      s!"{table}.warm_fleet", s!"{table}.warm_workers"])
+    pure (registrations, parents, children)
+  let original ← snapshot
+  let cmd := "inspect-assignment-managed-warm-group"
+  let strict := "--single-selection"
+  let args := fun token => #[cmd, file, token]
+  let invoke := fun argv => do
+    let before ← snapshot
+    let result ← IO.Process.output {cmd := scheduler, args := argv}
+    check ((← snapshot) == before) s!"inspection changed cold state: {argv}"
+    pure result
+  let success := fun argv => do
+    let result ← invoke argv
+    check (result.exitCode == 0) s!"{argv}: {result.stderr}"
+    pure result.stdout
+  let refuse := fun argv => do
+    let result ← invoke argv
+    check (result.exitCode != 0 && result.stdout.isEmpty) s!"expected silent refusal: {argv}"
+  -- Use the registered attempt and held grant, not the standard command,
+  -- as the oracle. HiGHS can choose either worker for either trigger.
+  let inspect := fun (token : String) (attempt : Journal.Attempt) => do
+    let #[(_, key)] ← PostgresRealizationRegistration.byAttemptUsing (managed · true) attempt
+      | throw (IO.userError s!"expected one realization for {token}")
+    let who ← managed s!"SELECT g.claimant FROM {table}.recoverable_grants g
+      JOIN {table}.slot_grants s USING (request_id, generation, operation)
+      JOIN {requests} r USING (request_id, generation)
+      WHERE g.request_id = {key.request} AND g.generation = 0 AND g.assignment = 0
+        AND s.held AND r.state = 'pending' AND r.winning_operation = g.operation" true
+    let some offer := placements.find? (fun p => toString p.claimant == who)
+      | throw (IO.userError s!"no matching held worker for {token}")
+    let op := toJson (toString offer.operation)
+    let expected := Json.mkObj [
+      ("project", "demo"), ("jobset", "ci"), ("trigger", toJson token),
+      ("invocation", toJson (toString attempt.invocation)), ("request", toJson (toString key.request)),
+      ("generation", "0"), ("state", "pending"), ("winning", op),
+      ("occupied", toJson #["19", "20"]), ("assignments", Json.arr #[Json.mkObj [
+        ("assignment", toJson 0), ("operation", op), ("claimant", toJson who), ("held", true),
+        ("launch", .null), ("actor", .null), ("quiet", .null)]])]
+    let normal ← success (args token)
+    let raw ← success ((args token).push strict)
+    check ((← IO.ofExcept (Json.parse raw)) == expected && normal == raw &&
+      (← success ((args token).push strict)) == raw) s!"wrong or unstable inspection for {token}: {raw}"
+    pure (key.request, raw)
+  let (request, first) ← inspect "burst-1" a
+  let (_, second) ← inspect "burst-2" b
+  let ordinary := args "burst-1"
+  let single := ordinary.push strict
+  let otherFile := file ++ ".other.json"
+  let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  try
+    IO.FS.writeFile otherFile (config.setObjVal! "jobset" "other").compress
+    let crossed := #[cmd, otherFile, "burst-1"]
+    refuse crossed
+    refuse (crossed.push strict)
+  finally
+    if ← (System.FilePath.mk otherFile).pathExists then IO.FS.removeFile otherFile
+  let unknown := args "no such ' trigger"
+  for bad in [#[cmd, file], #[cmd, file, strict], #[cmd, file, strict, "burst-1"],
+      single.push strict, ordinary.push "--unknown", unknown, unknown.push strict] do
+    refuse bad
+  let inconsistent := fun (tx : Sql.Postgres.Transaction) (change restore : String) (stillScoped : Bool) => do
+    let changed ← tx (change ++ " RETURNING 1") false
+    try
+      check (changed == "1") s!"expected exactly one changed row: {change}"
+      if stillScoped then
+        check ((← success ordinary) == first) "ambiguity changed the standard scoped lookup"
+      else
+        refuse ordinary
+      refuse single
+      check ((← success ((args "burst-2").push strict)) == second) "unrelated trigger was affected"
+    finally
+      check ((← tx (restore ++ " RETURNING 1") false) == "1") s!"failed to restore: {restore}"
+    check ((← snapshot) == original && (← success single) == first) "cold inspection did not recover"
+  let scope := "convert_to('[\"demo\",\"ci\"]','UTF8')"
+  let wrong := "convert_to('[\"demo\",\"other\"]','UTF8')"
+  let run := s!"invocation = {a.invocation} AND trigger_id = convert_to('burst-1','UTF8')"
+  inconsistent source
+    s!"UPDATE {runs} SET scope = {wrong} WHERE {run} AND scope = {scope}"
+    s!"UPDATE {runs} SET scope = {scope} WHERE {run} AND scope = {wrong}" false
+  -- This dedicated registry has no range pin. Skip the other live invocation.
+  inconsistent source
+    s!"INSERT INTO {runs} (invocation, scope, trigger_id, submission, binding)
+       SELECT invocation + 2, {wrong}, trigger_id, submission, binding FROM {runs} WHERE {run}"
+    s!"DELETE FROM {runs} WHERE invocation = {a.invocation} + 2 AND scope = {wrong}" true
+  -- A different attempt is invisible to an attempt-only lookup, and a
+  -- binding without a request is invisible to an inner join on requests.
+  inconsistent managed
+    s!"INSERT INTO {bindings} (request_id, invocation, attempt, name, selection, ordinal, evidence)
+       SELECT b.request_id + 2, b.invocation, b.attempt + 1, b.name, b.selection, b.ordinal, b.evidence
+       FROM {bindings} b WHERE b.request_id = {request} AND b.invocation = {a.invocation}
+         AND NOT EXISTS (SELECT FROM {requests} r WHERE r.request_id = b.request_id + 2)"
+    s!"DELETE FROM {bindings} WHERE request_id = {request} + 2 AND invocation = {a.invocation}" true
+  inconsistent managed
+    s!"INSERT INTO {requests} (request_id, generation, state) VALUES ({request}, 1, 'pending')"
+    s!"DELETE FROM {requests} WHERE request_id = {request} AND generation = 1" true
+
 private def coldBurst (psql services setup exe scheduler adviser gateway curl dir evaluator producer : String) : IO Unit := do
   let directory := System.FilePath.mk dir
   IO.FS.createDirAll directory
@@ -139,9 +258,9 @@ private def coldBurst (psql services setup exe scheduler adviser gateway curl di
             historyEpoch := some (← Hydra.Web.Jobsets.freshEpoch true)}
   let registered := service.withField "evaluationPlacement" (toJson placement) fun json =>
     discard (EvaluationEnrollment.Schedule.decode json)
-  let .accepted _ false ← registered.register ("demo", "ci") "burst-1" false
+  let .accepted burst1 false ← registered.register ("demo", "ci") "burst-1" false
     | throw (IO.userError "first cold trigger registration failed")
-  let .accepted _ false ← registered.register ("demo", "ci") "burst-2" false
+  let .accepted burst2 false ← registered.register ("demo", "ci") "burst-2" false
     | throw (IO.userError "second cold trigger registration failed")
   IO.FS.writeFile (directory / "release.nix.report") "ready"
   let evalDir := directory / "eval"
@@ -197,6 +316,8 @@ private def coldBurst (psql services setup exe scheduler adviser gateway curl di
     check (held == "19\n20") s!"expected both cold workers charged concurrently, got: {held}"
     let gates ← tx "SELECT claimant::text || ':' || coalesce(convert_from(instance,'UTF8'),'') FROM hydra_resource_reserved.warm_workers ORDER BY claimant" true
     check (gates == "19:\n20:") s!"expected both worker gates still closed while cold, got: {gates}"
+    inspectColdBurst scheduler schedFile (src.connection psql).transaction (ledger.connection psql).transaction
+      tx burst1.attempt burst2.attempt rule.placements
     -- Verify web-gateway accepts groupedManaged + reserveWhileCold and serves /api/v1/ready.
     let gwPort ← unusedPort
     let gwFile := (directory / "gateway.json").toString

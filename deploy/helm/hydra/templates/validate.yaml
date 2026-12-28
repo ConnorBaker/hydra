@@ -1,3 +1,12 @@
+{{- define "hydra.validateCachePort" }}
+  {{- $authority := regexFind "^https?://[^/]+" .url }}
+  {{- with regexFind ":[0-9]+$" $authority }}
+    {{- $port := atoi (trimPrefix ":" .) }}
+    {{- if or (lt $port 1) (gt $port 65535) }}
+      {{- fail (printf "Managed %s cache port must be between 1 and 65535" $.kind) }}
+    {{- end }}
+  {{- end }}
+{{- end }}
 {{- define "hydra.validateResourceLimits" }}
   {{- $names := dict }}
   {{- range . }}
@@ -125,8 +134,48 @@
 {{- end }}
 {{- with .Values.managedWarmWorkers }}
   {{- include "hydra.validateResourceLimits" .resourceLimits }}
+  {{- if and (hasKey . "externalServices") (not (kindIs "bool" .externalServices)) }}
+    {{- fail "externalServices must be a boolean" }}
+  {{- end }}
   {{- $claimants := dict }}
+  {{- $secretRoles := dict }}
+  {{- $publication := default (dict) .publicationCache }}
+  {{- if hasKey . "publicationCache" }}
+    {{- if not (and $publication $publication.privateS3Cache
+          $publication.privateS3Cache.bucket $publication.privateS3Cache.region
+          $publication.signingKeySecret $publication.serviceAccountName) }}
+      {{- fail "Incomplete managed worker publicationCache" }}
+    {{- end }}
+    {{- if has $publication.serviceAccountName (list "default" "hydra-managed-warm-scaler" "hydra-scaler" "hydra-cache-reader") }}
+      {{- fail "Use a dedicated publicationCache serviceAccountName" }}
+    {{- end }}
+    {{- if and (hasKey $publication "credentialsSecret") (not (and $publication.credentialsSecret $publication.privateS3Cache.endpoint)) }}
+      {{- fail "Explicit publication credentialsSecret requires an endpoint" }}
+    {{- end }}
+    {{- with $publication.privateS3Cache.endpoint }}
+      {{- include "hydra.validateCachePort" (dict "kind" "publication" "url" .) }}
+    {{- end }}
+  {{- end }}
   {{- range .workers }}
+    {{- if $publication }}
+      {{- if not (and .builderPool (kindIs "bool" .baseline)) }}
+        {{- fail "publicationCache requires a builderPool and boolean baseline for every worker" }}
+      {{- end }}
+      {{- if or (hasKey . "nodeSelector") (hasKey . "tolerations") }}
+        {{- fail "builderPool replaces nodeSelector and tolerations" }}
+      {{- end }}
+    {{- else if or (hasKey . "builderPool") (hasKey . "baseline") }}
+      {{- fail "builderPool and baseline require publicationCache" }}
+    {{- end }}
+    {{- $refs := pick . "postgresSecret" "cacheSecret" "cacheCASecret" "imagePullSecrets" }}
+    {{- range $role, $names := merge $refs (pick $publication "signingKeySecret" "credentialsSecret") }}
+      {{- range $secret := toStrings $names }}
+        {{- if and (hasKey $secretRoles $secret) (ne (get $secretRoles $secret) $role) }}
+          {{- fail "Use separate signing, output, input, PostgreSQL and pull Secrets across the fleet" }}
+        {{- end }}
+        {{- $_ := set $secretRoles $secret $role }}
+      {{- end }}
+    {{- end }}
     {{- if or (eq .name "hydra-evaluator" "hydra-web" "hydra-managed-warm-scaler" "hydra-managed-warm-coordinator" "hydra-managed-warm-gateway") (hasPrefix "hydra-web-" .name) }}
       {{- fail (printf "Reserved managed worker name %s" .name) }}
     {{- end }}
@@ -152,13 +201,7 @@
       {{- if not (hasKey $scopes $profile) }}
         {{- fail (printf "No managed worker launch scope for advertised cache %s" $profile) }}
       {{- end }}
-      {{- $authority := regexFind "^https?://[^/]+" $cache }}
-      {{- with regexFind ":[0-9]+$" $authority }}
-        {{- $port := atoi (trimPrefix ":" .) }}
-        {{- if or (lt $port 1) (gt $port 65535) }}
-          {{- fail "Managed advertised cache port must be between 1 and 65535" }}
-        {{- end }}
-      {{- end }}
+      {{- include "hydra.validateCachePort" (dict "kind" "advertised" "url" $cache) }}
     {{- end }}
     {{- if and .advertisedDerivationCaches (not .trustedPublicKeys) }}
       {{- fail "Managed advertised caches require trustedPublicKeys" }}
@@ -168,6 +211,9 @@
     {{- end }}
     {{- $signers := dict }}
     {{- range .trustedPublicKeys }}
+      {{- if regexMatch "[[:space:]$]" . }}
+        {{- fail "Invalid managed worker trustedPublicKeys entry" }}
+      {{- end }}
       {{- $signer := first (splitList ":" .) }}
       {{- if hasKey $signers $signer }}
         {{- fail "Duplicate managed worker public key name" }}

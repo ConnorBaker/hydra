@@ -1,15 +1,8 @@
 module
 
-public import HydraElasticityPostgres.Managed.Intake
-public import HydraElasticitySchedulerPostgres.GroupFleet.Config
 public import HydraElasticitySchedulerPostgres.GroupFleet.Runtime
 public import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
-public import HydraElasticitySystemd.WarmPool
 public import HydraFoundation.Cli
-public import HydraFoundation.Config
-public import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
-public import HydraSqlApi.Contention
-public import HydraSqlPostgres.Service
 public import HydraWorkerRecovery.TerminationEvidence
 
 /-! Command dispatch, polling loops, and warm-route lifecycle runners for
@@ -24,20 +17,15 @@ open Hydra.Controller.SchedulerPostgresHost
 open Lean (FromJson Json fromJson?)
 
 def isContentionError (cause : IO.Error) : Bool :=
-  if DurableQueue.RegistrationAdmission.isOptimisticContention cause ||
-      Hydra.Sql.isSerializationOrDeadlock cause.toString then
-    true
-  else
-    let msg := cause.toString
-    msg.contains "managed directory comparison failed" ||
+  let msg := cause.toString
+  DurableQueue.RegistrationAdmission.isOptimisticContention cause ||
+    Hydra.Sql.isSerializationOrDeadlock msg || msg.contains "managed directory comparison failed" ||
     msg.contains "directory revision"
 
 def poll (label : String) (interval : Nat) (pass : IO Unit) : IO Unit :=
   Hydra.Cli.pollUnitWithSignals interval pass fun cause =>
-    if isContentionError cause then
-      IO.eprintln s!"hydra-scheduler-postgres: {label}: optimistic contention (retrying next pass): {cause}"
-    else
-      IO.eprintln s!"hydra-scheduler-postgres: {label}: {cause}"
+    let retry := if isContentionError cause then "optimistic contention (retrying next pass): " else ""
+    IO.eprintln s!"hydra-scheduler-postgres: {label}: {retry}{cause}"
 
 def runMode (label : String) (interval : Option Nat) (once : Bool) (pass : IO Unit) : IO Unit :=
   if once then pass else poll label (interval.getD 1000) pass
@@ -64,16 +52,13 @@ def advertiseWarm (psql file : System.FilePath) (once : Bool) : IO Unit := do
   if c.controllerTerm.isSome || controlled then
     throw (IO.userError "managed refresh requires the intake owner")
   unless 0 < interval && interval < UInt32.size do throw (IO.userError "invalid advertisement interval")
-  let r := c.route
-  let fleet : WarmPool.Postgres.Config :=
-    ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
   let service := c.postgres.connection psql
   service.validate
   let pass : IO Unit := do
-    let changed ← advertiseRoute service.transaction fleet r
+    let changed ← advertiseRoute service.transaction (warmFleet c) c.route
     if changed.isSome then IO.println "advertised"
     else if once then IO.println "unchanged"
-  if once then pass else poll "managed warm advertisement" interval pass
+  runMode "managed warm advertisement" (some interval) once pass
 
 def replanLostGroupM (triggerId : String) (targetClaimant : UInt64)
     (vanishedText : String) (spec : Option Hydra.Agent.TerminationEvidence.Spec)
@@ -119,11 +104,19 @@ inductive SchedulerPostgresCommand where
   | scheduleWarm (psql nix nixStore file : System.FilePath) (once : Bool)
   | executeRealizations (psql nix nixStore file : System.FilePath)
   | inspectAssignment (psql file triggerId : String)
+  | inspectSingleAssignment (psql file triggerId : String)
   | replanUnused (psql file triggerId : String) (claimant : UInt64) (fallback : Option UInt64)
       (requireReplacement : Bool)
   | replanQuiesced (psql file triggerId : String) (claimant fallback : UInt64)
   | replanLost (psql file triggerId : String) (claimant : UInt64) (actor : String)
       (spec : Option Hydra.Agent.TerminationEvidence.Spec) (fallback : Option UInt64)
+
+def withGroup (psql file : System.FilePath) (act : ReaderT GroupEnv IO Unit) : IO Unit := do
+  act.run ⟨← Hydra.Cli.readJsonWith file GroupConfig.read, psql⟩
+
+def scheduleFleet (label : String) (psql nixStore : System.FilePath) (once : Bool) (c : SharedGroupConfig) : IO Unit :=
+  runMode label c.interval once <| runGroupFleet psql nixStore c.lanes c.routes
+    (c.reserveWhileCold.getD false) c.admissionBatch c.realizationBatch c.remotePlanner c.workerActivationBarrier
 
 def executeCommand : SchedulerPostgresCommand → IO Unit
   | .installHost file => do WarmPool.Systemd.install (← HostConfig.read file).actuator
@@ -166,23 +159,13 @@ def executeCommand : SchedulerPostgresCommand → IO Unit
     let config : WarmConfig ← Hydra.Cli.readJsonFile file
     Postgres.ManagedWarm.validateInventoryBatch config.realizationBatch
     runWarm config psql nixStore none
-  | .advertiseGroup psql file once => do
-    let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    let env : GroupEnv := ⟨c, psql⟩
-    if once then (advertiseGroupM true).run env
-    else runMode "managed group advertisement" c.interval false ((advertiseGroupM false).run env)
+  | .advertiseGroup psql file once => withGroup psql file fun env =>
+    runMode "managed group advertisement" env.config.interval once ((advertiseGroupM once).run env)
   | .scheduleGroup psql nixStore file once => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    runMode "managed group" c.interval once <|
-      runGroupFleet psql nixStore #[⟨c.project, c.jobset, c.managedWarmQueue⟩]
-        c.routes (c.reserveWhileCold.getD false) c.admissionBatch c.realizationBatch c.remotePlanner
-        c.workerActivationBarrier
+    scheduleFleet "managed group" psql nixStore once (.ofSingle c)
   | .scheduleSharedGroup psql nixStore file once => do
-    let c ← Hydra.Cli.readJsonWith file SharedGroupConfig.read
-    runMode "managed shared group" c.interval once <|
-      runGroupFleet psql nixStore c.lanes c.routes
-        (c.reserveWhileCold.getD false) c.admissionBatch c.realizationBatch c.remotePlanner
-        c.workerActivationBarrier
+    scheduleFleet "managed shared group" psql nixStore once (← Hydra.Cli.readJsonWith file SharedGroupConfig.read)
   | .scheduleWarm psql nix nixStore file once => do
     let json ← Hydra.Cli.parseJsonFile file
     let c : WarmConfig ← IO.ofExcept (fromJson? json)
@@ -196,18 +179,11 @@ def executeCommand : SchedulerPostgresCommand → IO Unit
       pollWarm c config psql nixStore interval
   | .executeRealizations psql nix nixStore file => do
     run (← Hydra.Cli.readJsonFile file) psql nix nixStore
-  | .inspectAssignment psql file triggerId => do
-    let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    (inspectAssignmentGroupM triggerId).run ⟨c, psql⟩
-  | .replanUnused psql file triggerId who fb reqRepl => do
-    let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    (replanUnusedGroupConditionalM triggerId who fb reqRepl).run ⟨c, psql⟩
-  | .replanQuiesced psql file triggerId who fb => do
-    let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    (replanQuiescedGroupM triggerId who fb).run ⟨c, psql⟩
-  | .replanLost psql file triggerId who actor spec fb => do
-    let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    (replanLostGroupM triggerId who actor spec fb).run ⟨c, psql⟩
+  | .inspectAssignment psql file t => withGroup psql file (inspectAssignmentGroupM t)
+  | .inspectSingleAssignment psql file t => withGroup psql file (inspectAssignmentGroupM t true)
+  | .replanUnused psql file t who fb req => withGroup psql file (replanUnusedGroupConditionalM t who fb req)
+  | .replanQuiesced psql file t who fb => withGroup psql file (replanQuiescedGroupM t who fb)
+  | .replanLost psql file t who actor spec fb => withGroup psql file (replanLostGroupM t who actor spec fb)
 
 def runMainWith (usage : String) (parseArgs : List String → Except String SchedulerPostgresCommand)
     (args : List String) : IO UInt32 :=
@@ -216,11 +192,8 @@ def runMainWith (usage : String) (parseArgs : List String → Except String Sche
       executeCommand cmd
       pure 0
     catch cause =>
-      if isContentionError cause then
-        IO.eprintln s!"hydra-scheduler-postgres: optimistic contention: {cause}"
-        pure 1
-      else
-        throw cause
+      unless isContentionError cause do throw cause
+      Hydra.Cli.exitError s!"hydra-scheduler-postgres: optimistic contention: {cause}"
     finally
       Hydra.Sql.Postgres.closePool) args
 

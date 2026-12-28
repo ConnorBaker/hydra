@@ -22,6 +22,8 @@ Real PostgreSQL integration test for Wave 2.5 Slice 2.5-C (`H14` + `recoverPrejo
 3. Single-statement read-only `inspectGroup` reports `pulse`, `directoryHost`/`directoryPort`,
    and `demand` (`selected = 2, pending = 2, unreserved = 1, charged = 1`) when 1 binding is
    unreserved and 1 binding is reserved+granted.
+   Only the demand object (including routes and pulse) is one statement;
+   gate and live member observations need not share its snapshot.
 4. `drainGroupMember` on a held slot fails closed with `[known_refusal]` and leaves it held.
 5. `recoverPrejoinHost`:
    - `--never-admitted` on closed peer `20` (`generation > 0`, `directoryRevision == 1`) refuses.
@@ -97,6 +99,51 @@ private def mkRouteServer (fleet : WarmPool.Postgres.Config) (claimant : UInt64)
 private def firstRealization : UInt64 := 9223372036854775808
 private def lastRealization : UInt64 := 9223372036854776808
 
+-- Independent of gate readiness: use a partial member list, two generations
+-- of the first selected request, a missing second request and unrelated holds.
+private def checkDemandHistory (psql : System.FilePath) (tx : Sql.Postgres.Transaction)
+    (cfg : GroupHostConfig) : IO Unit := do
+  let partialCfg := { cfg with members := cfg.members.filter (·.claimant == 19) }
+  let sample (pending unreserved : Nat) : IO (Array Json) := do
+    let report ← inspectGroup psql partialCfg
+    let demand ← IO.ofExcept (report.getObjVal? "demand")
+    let pulse ← IO.ofExcept (report.getObjValAs? Nat "pulse")
+    check ((demand.getObjValAs? Nat "pulse").toOption == some pulse &&
+           (demand.getObjValAs? Nat "selected").toOption == some 2 &&
+           (demand.getObjValAs? Nat "pending").toOption == some pending &&
+           (demand.getObjValAs? Nat "unreserved").toOption == some unreserved &&
+           (demand.getObjValAs? Nat "charged").toOption == some 3 &&
+           (demand.getObjValAs? Bool "singleStatementSnapshot").toOption == some true)
+      s!"unexpected demand history: {demand.compress}"
+    IO.ofExcept (demand.getObjValAs? (Array Json) "routes")
+  discard <| tx s!"
+    INSERT INTO hydra_executor_directory.roles (claimant,journal,revision,worker,host,port,draining)
+      VALUES (18446744073709551615,'journal'::bytea,9007199254740993,'draining','other',8010,true),
+             (2,''::bytea,2,NULL,NULL,NULL,false);
+    INSERT INTO hydra_resource_reserved.recoverable_requests (request_id,generation,state)
+      VALUES ({firstRealization},1,'pending')" false
+  let routes ← sample 3 1
+  let tombstone := Json.arr #[.str "2", .str "2", .null, .null, .null, toJson false]
+  let draining := Json.arr #[.str "18446744073709551615", .str "9007199254740993",
+    .str "draining", .str "other", toJson (8010 : Nat), toJson true]
+  check (routes.size == 5 && routes[0]? == some tombstone && routes[4]? == some draining)
+    s!"missing, misordered or changed directory rows: {(Json.arr routes).compress}"
+  -- The original winner remains charged after success. Generation 1 is still pending.
+  discard <| tx s!"UPDATE hydra_resource_reserved.recoverable_requests
+    SET state='succeeded', success_reference='result'::bytea
+    WHERE request_id={firstRealization} AND generation=0" false
+  discard <| sample 2 1
+  discard <| tx s!"INSERT INTO hydra_resource_reserved.recoverable_requests (request_id,generation,state)
+    VALUES ({firstRealization},2,'unknown')" false
+  discard <| sample 3 2
+  -- 4096 exact rows are permitted; one more must not yield a partial answer.
+  discard <| tx "INSERT INTO hydra_executor_directory.roles (claimant,journal,revision,draining)
+    SELECT n,''::bytea,2,false FROM generate_series(100,4190) n" false
+  check ((← sample 3 2).size == 4096) "directory truncated at the permitted bound"
+  discard <| tx "INSERT INTO hydra_executor_directory.roles (claimant,journal,revision,draining)
+    VALUES (4191,''::bytea,2,false)" false
+  rejectContaining (inspectGroup psql partialCfg) "exceeds 4096 routes" "directory overflow"
+
 def main (args : List String) : IO Unit := do
   let [psql, services, _dir] := args
     | throw (IO.userError "expected psql services directory")
@@ -143,6 +190,13 @@ def main (args : List String) : IO Unit := do
         check ((r19Unadv.getObjValAs? Bool "gateOpenedUnadvertised").toOption == some true)
           "expected gateOpenedUnadvertised=true"
         let inspUnadv ← inspectGroup psql cfg
+        let emptyDemand ← IO.ofExcept (inspUnadv.getObjVal? "demand")
+        check ((emptyDemand.getObjValAs? (Array Json) "routes").toOption == some #[] &&
+               (emptyDemand.getObjValAs? Nat "selected").toOption == some 0 &&
+               (emptyDemand.getObjValAs? Nat "pending").toOption == some 0 &&
+               (emptyDemand.getObjValAs? Nat "unreserved").toOption == some 0 &&
+               (emptyDemand.getObjValAs? Nat "charged").toOption == some 0)
+          s!"unexpected fresh demand: {emptyDemand.compress}"
         let membersUnadv ← IO.ofExcept (inspUnadv.getObjValAs? (Array Json) "members")
         let some m19u := membersUnadv.find? (fun j => (j.getObjValAs? UInt64 "claimant").toOption == some 19)
           | throw (IO.userError "missing claimant 19 in inspectGroup")
@@ -236,6 +290,11 @@ def main (args : List String) : IO Unit := do
                (m20.getObjValAs? Nat "directoryPort").toOption == some dirPort20 &&
                (m20.getObjValAs? Nat "port").toOption == some blackPort.toNat)
           s!"expected directoryHost/directoryPort ({dirPort20}) distinct from config port ({blackPort}) on closed peer 20: {m20.compress}"
+        let route (who actor : String) (port : Nat) :=
+          Json.arr #[.str who, .str "1", .str actor, .str "127.0.0.1", toJson port, toJson false]
+        check ((demand.getObjValAs? (Array Json) "routes").toOption == some #[
+          route "19" actor19.text port19.toNat, route "20" actor20.text dirPort20])
+          s!"expected exact routes including closed peer 20: {demand.compress}"
         -- Held slot refuses targeted drain with [known_refusal].
         rejectContaining (drainGroupMember psql cfgRoutine 19) "[known_refusal]"
           "drainGroupMember must refuse held slot"
@@ -396,6 +455,7 @@ def main (args : List String) : IO Unit := do
               (recoverPrejoinHost psql cfg22b 21 "never-admitted" "never-admitted" true none)
               "warm_worker_admissions history is missing"
               "recoverPrejoinHost --never-admitted must reject missing warm_worker_admissions table"
+        checkDemandHistory psql tx cfgRoutine
         let _ := dPin
     IO.println "HostGroupElection: H14 offline-peer timing control, outcome classification, single-snapshot demand, registration race, mandatory admissions, and incident-bound recoverPrejoinHost verified"
   finally
