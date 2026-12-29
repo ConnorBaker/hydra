@@ -153,10 +153,15 @@ let
         ''
         + lib.optionalString (cFiles != [ ]) ''
           mkdir -p .lake/build/c
+          # Check each FFI definition against Lean's actual declarations before
+          # linking. The linker alone would accept incompatible C signatures.
+          sed 's/\.o\.export$//' objects > .lake/build/c/units
+          cflags=(-fPIC -O2 -I"${leanToolchain}/include" ${lib.escapeShellArgs cFlags})
           for c_file in ${lib.escapeShellArgs cFiles}; do
             c_obj=".lake/build/c/''${c_file}.o"
             mkdir -p "$(dirname "$c_obj")"
-            "$CC" -fPIC -O2 -I"${leanToolchain}/include" ${lib.escapeShellArgs cFlags} -c "$c_file" -o "$c_obj"
+            "$CC" "''${cflags[@]}" -fsyntax-only -include "$c_file" @.lake/build/c/units
+            "$CC" "''${cflags[@]}" -c "$c_file" -o "$c_obj"
             printf '%s\n' "$c_obj" >> objects
           done
         ''

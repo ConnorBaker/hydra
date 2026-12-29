@@ -190,9 +190,7 @@ static lean_obj_res mk_pg_result_error(const char *prefix, const PGresult *res) 
 }
 
 lean_obj_res hydra_pg_check_service_permissions(b_lean_obj_arg service_file_obj,
-                                                b_lean_obj_arg service_obj,
-                                                lean_obj_arg w) {
-  (void)w;
+                                                b_lean_obj_arg service_obj) {
   if (cstr_has_embedded_nul(service_file_obj) || cstr_has_embedded_nul(service_obj)) {
     return mk_user_error("PostgreSQL service configuration contains embedded NUL byte");
   }
@@ -671,8 +669,7 @@ static lean_obj_res hydra_pg_open_impl(b_lean_obj_arg service_file_obj, b_lean_o
 }
 
 lean_obj_res hydra_pg_open(b_lean_obj_arg service_file_obj, b_lean_obj_arg service_obj,
-                           uint32_t connect_timeout_sec, lean_obj_arg w) {
-  (void)w;
+                           uint32_t connect_timeout_sec) {
   return hydra_pg_open_impl(service_file_obj, service_obj, connect_timeout_sec, 0, 0);
 }
 
@@ -680,16 +677,14 @@ lean_obj_res hydra_pg_open(b_lean_obj_arg service_file_obj, b_lean_obj_arg servi
  * `host` is a hostname rather than an IP literal (`hostaddr`), so callers needing
  * strict connect deadlines should supply numeric IP literals via hostaddr/host. */
 lean_obj_res hydra_pg_open_timeout(b_lean_obj_arg service_file_obj, b_lean_obj_arg service_obj,
-                                   uint32_t timeout_ms, lean_obj_arg w) {
-  (void)w;
+                                   uint32_t timeout_ms) {
   uint64_t sec64 = ((uint64_t)timeout_ms + 999ULL) / 1000ULL;
   if (sec64 < 1ULL) sec64 = 1ULL;
   if (sec64 > (uint64_t)INT_MAX) sec64 = (uint64_t)INT_MAX;
   return hydra_pg_open_impl(service_file_obj, service_obj, (uint32_t)sec64, 1, timeout_ms);
 }
 
-lean_obj_res hydra_pg_close(b_lean_obj_arg conn_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_pg_close(b_lean_obj_arg conn_obj) {
   hydra_pg_conn *c = (hydra_pg_conn *)lean_get_external_data(conn_obj);
   pthread_mutex_lock(&c->mu);
   if (!c->closed && c->conn) {
@@ -1493,53 +1488,45 @@ static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
   return lean_io_result_mk_ok(s);
 }
 
-lean_obj_res hydra_pg_exec(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_pg_exec(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj) {
   return run_pg_impl(conn_obj, sql_obj, NULL, 0);
 }
 
-lean_obj_res hydra_pg_query_lines(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_pg_query_lines(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj) {
   return run_pg_impl(conn_obj, sql_obj, NULL, 1);
 }
 
 lean_obj_res hydra_pg_exec_params(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
-                                  b_lean_obj_arg params_obj, lean_obj_arg w) {
-  (void)w;
+                                  b_lean_obj_arg params_obj) {
   return run_pg_impl(conn_obj, sql_obj, params_obj, 0);
 }
 
 lean_obj_res hydra_pg_query_lines_params(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
-                                         b_lean_obj_arg params_obj, lean_obj_arg w) {
-  (void)w;
+                                         b_lean_obj_arg params_obj) {
   return run_pg_impl(conn_obj, sql_obj, params_obj, 1);
 }
 
 lean_obj_res hydra_pg_query_lines_binary(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
                                          b_lean_obj_arg oids_obj, b_lean_obj_arg formats_obj,
-                                         b_lean_obj_arg values_obj, lean_obj_arg w) {
-  (void)w;
+                                         b_lean_obj_arg values_obj) {
   return run_pg_binary_impl(conn_obj, sql_obj, oids_obj, formats_obj, values_obj, 0, 0);
 }
 
 lean_obj_res hydra_pg_query_lines_prepared(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
                                            b_lean_obj_arg oids_obj, b_lean_obj_arg formats_obj,
-                                           b_lean_obj_arg values_obj, lean_obj_arg w) {
-  (void)w;
+                                           b_lean_obj_arg values_obj) {
   return run_pg_binary_impl(conn_obj, sql_obj, oids_obj, formats_obj, values_obj, 1, 0);
 }
 
 lean_obj_res hydra_pg_query_rows_prepared(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
                                           b_lean_obj_arg oids_obj, b_lean_obj_arg formats_obj,
-                                          b_lean_obj_arg values_obj, lean_obj_arg w) {
-  (void)w;
+                                          b_lean_obj_arg values_obj) {
   return run_pg_binary_impl(conn_obj, sql_obj, oids_obj, formats_obj, values_obj, 1, 1);
 }
 
 lean_obj_res hydra_pg_query_cells_prepared(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
                                            b_lean_obj_arg oids_obj, b_lean_obj_arg formats_obj,
-                                           b_lean_obj_arg values_obj, lean_obj_arg w) {
-  (void)w;
+                                           b_lean_obj_arg values_obj) {
   return run_pg_binary_impl(conn_obj, sql_obj, oids_obj, formats_obj, values_obj, 1, 2);
 }
 
@@ -1574,8 +1561,7 @@ static void close_pg_conn_locked(hydra_pg_conn *c) {
 }
 
 lean_obj_res hydra_pg_query_lines_timeout(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
-                                          uint32_t timeout_ms, lean_obj_arg w) {
-  (void)w;
+                                          uint32_t timeout_ms) {
   if (cstr_has_embedded_nul(sql_obj)) {
     return mk_user_error("PostgreSQL query contains embedded NUL byte");
   }
@@ -1735,8 +1721,7 @@ lean_obj_res hydra_pg_query_lines_timeout(b_lean_obj_arg conn_obj, b_lean_obj_ar
   return lean_io_result_mk_ok(s);
 }
 
-lean_obj_res hydra_pg_in_transaction(b_lean_obj_arg conn_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_pg_in_transaction(b_lean_obj_arg conn_obj) {
   hydra_pg_conn *c = (hydra_pg_conn *)lean_get_external_data(conn_obj);
   pthread_mutex_lock(&c->mu);
   if (c->closed || !c->conn) {
@@ -1761,8 +1746,7 @@ static int same_service_file_locked(const hydra_pg_conn *c) {
          cur.st_mode == c->mode;
 }
 
-lean_obj_res hydra_pg_is_ok(b_lean_obj_arg conn_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_pg_is_ok(b_lean_obj_arg conn_obj) {
   hydra_pg_conn *c = (hydra_pg_conn *)lean_get_external_data(conn_obj);
   pthread_mutex_lock(&c->mu);
   int ok = (!c->closed && c->conn != NULL &&

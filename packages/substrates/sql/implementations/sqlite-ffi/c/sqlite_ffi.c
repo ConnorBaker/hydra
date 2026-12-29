@@ -812,8 +812,7 @@ static void refresh_sqlite_stat_locked(hydra_sqlite_conn *c) {
 
 lean_obj_res hydra_sqlite_open(b_lean_obj_arg path_obj, uint8_t create, uint8_t read_only,
                                uint32_t busy_ms, uint8_t foreign_keys,
-                               uint8_t require_delete_mode, lean_obj_arg w) {
-  (void)w;
+                               uint8_t require_delete_mode) {
   if (cstr_has_embedded_nul(path_obj)) {
     return mk_user_error("SQLite database path contains embedded NUL byte");
   }
@@ -912,8 +911,7 @@ lean_obj_res hydra_sqlite_open(b_lean_obj_arg path_obj, uint8_t create, uint8_t 
   return lean_io_result_mk_ok(lean_alloc_external(sqlite_conn_class(), c));
 }
 
-lean_obj_res hydra_sqlite_close(b_lean_obj_arg conn_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_sqlite_close(b_lean_obj_arg conn_obj) {
   hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
   pthread_mutex_lock(&c->mu);
   stmt_cache_clear(c);
@@ -965,31 +963,26 @@ static lean_obj_res run_conn_sql(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj
   return lean_io_result_mk_ok(s);
 }
 
-lean_obj_res hydra_sqlite_exec(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_sqlite_exec(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj) {
   return run_conn_sql(conn_obj, sql_obj, NULL, 0);
 }
 
-lean_obj_res hydra_sqlite_query_lines(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_sqlite_query_lines(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj) {
   return run_conn_sql(conn_obj, sql_obj, NULL, 1);
 }
 
 lean_obj_res hydra_sqlite_exec_params(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
-                                      b_lean_obj_arg params_obj, lean_obj_arg w) {
-  (void)w;
+                                      b_lean_obj_arg params_obj) {
   return run_conn_sql(conn_obj, sql_obj, params_obj, 0);
 }
 
 lean_obj_res hydra_sqlite_query_lines_params(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
-                                             b_lean_obj_arg params_obj, lean_obj_arg w) {
-  (void)w;
+                                             b_lean_obj_arg params_obj) {
   return run_conn_sql(conn_obj, sql_obj, params_obj, 1);
 }
 
 lean_obj_res hydra_sqlite_query_cells_params(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
-                                             b_lean_obj_arg params_obj, lean_obj_arg w) {
-  (void)w;
+                                             b_lean_obj_arg params_obj) {
   if (cstr_has_embedded_nul(sql_obj)) {
     return mk_user_error("SQLite query contains embedded NUL byte");
   }
@@ -1039,9 +1032,7 @@ lean_obj_res hydra_sqlite_exec_batch_params(b_lean_obj_arg conn_obj,
                                             b_lean_obj_arg begin_sql_obj,
                                             b_lean_obj_arg stmt_sql_obj,
                                             b_lean_obj_arg rows_obj,
-                                            b_lean_obj_arg commit_sql_obj,
-                                            lean_obj_arg w) {
-  (void)w;
+                                            b_lean_obj_arg commit_sql_obj) {
   if (cstr_has_embedded_nul(begin_sql_obj) ||
       cstr_has_embedded_nul(stmt_sql_obj) ||
       cstr_has_embedded_nul(commit_sql_obj)) {
@@ -1117,8 +1108,7 @@ lean_obj_res hydra_sqlite_exec_batch_params(b_lean_obj_arg conn_obj,
   return lean_io_result_mk_ok(s);
 }
 
-lean_obj_res hydra_sqlite_in_transaction(b_lean_obj_arg conn_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_sqlite_in_transaction(b_lean_obj_arg conn_obj) {
   hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
   pthread_mutex_lock(&c->mu);
   if (c->closed || !c->db) {
@@ -1130,8 +1120,7 @@ lean_obj_res hydra_sqlite_in_transaction(b_lean_obj_arg conn_obj, lean_obj_arg w
   return lean_io_result_mk_ok(lean_box((uint8_t)(active ? 1 : 0)));
 }
 
-lean_obj_res hydra_sqlite_is_open(b_lean_obj_arg conn_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_sqlite_is_open(b_lean_obj_arg conn_obj) {
   hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
   pthread_mutex_lock(&c->mu);
   int open = (!c->closed && c->db != NULL);
@@ -1139,8 +1128,7 @@ lean_obj_res hydra_sqlite_is_open(b_lean_obj_arg conn_obj, lean_obj_arg w) {
   return lean_io_result_mk_ok(lean_box((uint8_t)(open ? 1 : 0)));
 }
 
-lean_obj_res hydra_sqlite_reset_temp(b_lean_obj_arg conn_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_sqlite_reset_temp(b_lean_obj_arg conn_obj) {
   hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
   pthread_mutex_lock(&c->mu);
   if (!c->closed && c->db != NULL && sqlite3_get_autocommit(c->db)) {
@@ -1152,8 +1140,7 @@ lean_obj_res hydra_sqlite_reset_temp(b_lean_obj_arg conn_obj, lean_obj_arg w) {
   return lean_io_result_mk_ok(lean_box(0));
 }
 
-lean_obj_res hydra_sqlite_same_file(b_lean_obj_arg conn_obj, b_lean_obj_arg path_obj, lean_obj_arg w) {
-  (void)w;
+lean_obj_res hydra_sqlite_same_file(b_lean_obj_arg conn_obj, b_lean_obj_arg path_obj) {
   if (cstr_has_embedded_nul(path_obj)) {
     return lean_io_result_mk_ok(lean_box(0));
   }
